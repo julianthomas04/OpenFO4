@@ -48,15 +48,17 @@ Every run writes `<install dir>/logs/openfo4-YYYY-MM-DD_HH-MM-SS.log` (local ses
 ```powershell
 cd src/engine
 cargo test --locked                    # unit tests, tests/ integration tests, doctests
-cargo test --locked -- --ignored       # additionally the GPU and real-install tests (GPU adapter, OPENFO4_INSTALL_DIR)
+cargo test --locked --no-fail-fast -- --ignored   # additionally the GPU and real-install tests (GPU adapter, OPENFO4_INSTALL_DIR)
 ```
 
 The real-install tests read the install from `OPENFO4_INSTALL_DIR`; `OPENFO4_DB` optionally overrides only the database. To run every ignored test:
 
 ```powershell
 $env:OPENFO4_INSTALL_DIR = '<install>'
-./ci.ps1 -IncludeIgnored               # or, from src/engine: cargo test --locked -- --ignored
+./ci.ps1 -IncludeIgnored               # or, from src/engine: cargo test --locked --no-fail-fast -- --ignored
 ```
+
+Without `--no-fail-fast`, cargo stops at the first failing test binary, so a failure in the library's ignored tests hides the integration tests. Some ignored tests document open defects and fail until those are fixed; their ignore reason says so (for example `sim::player::tests::a_player_can_stand_on_a_crate_without_pushing_it_through_the_ground`).
 
 - Unit tests live in `#[cfg(test)] mod tests` at the bottom of the file under test; cross-module tests live in `src/engine/tests/`.
 - Tests marked `#[ignore = "needs a GPU adapter"]` need a real adapter and are skipped in CI. Run them locally with `--ignored` or `ci.ps1 -IncludeIgnored`.
@@ -111,7 +113,7 @@ pwsh ci.ps1 -SkipRust            # C# only
 pwsh ci.ps1 -SkipDeps            # without cargo-deny / cargo-machete
 pwsh ci.ps1 -SkipNaga            # naga-cli not required (the WGSL validation tests skip unless OPENFO4_NAGA is preset)
 pwsh ci.ps1 -SkipGuard           # without the repo guard and its tests
-pwsh ci.ps1 -IncludeIgnored      # also the GPU tests
+pwsh ci.ps1 -IncludeIgnored      # also the GPU and real-install tests
 ```
 
 
