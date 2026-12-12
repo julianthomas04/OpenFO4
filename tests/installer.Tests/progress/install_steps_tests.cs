@@ -166,11 +166,24 @@ namespace InstallerTests.Progress
         }
 
         [Fact]
-        public void OnlyInstallingTheGameAndTheCleanupBelongToNoAssetGroup()
+        public void OnlyInstallingTheGameTheBakeOfThePhysicsCacheAndTheCleanupBelongToNoAssetGroup()
         {
             var ungrouped = InstallSteps.All.Where(step => step.Groups.Count == 0).Select(step => step.Name);
 
-            Assert.Equal([InstallSteps.InstallGame, InstallSteps.RemoveStaging], ungrouped);
+            Assert.Equal([InstallSteps.InstallGame, InstallSteps.BakePhysicsCache, InstallSteps.RemoveStaging], ungrouped);
+        }
+
+        [Fact]
+        public void BakingThePhysicsCacheIsAStepOfItsOwnWithAnUnknownTotalInALaneOfItsOwnBeforeTheCleanup()
+        {
+            var step = InstallSteps.All.Single(s => s.Name == InstallSteps.BakePhysicsCache);
+
+            Assert.True(step.Weight > 0);
+            Assert.Null(step.KnownTotal);
+            Assert.Equal(InstallSteps.BakePhysicsCache, step.VisibleName);
+            Assert.Equal([InstallSteps.BakePhysicsCache], InstallSteps.PhysicsCacheLane);
+            Assert.Contains(InstallSteps.PhysicsCacheLane, InstallSteps.Lanes);
+            Assert.Equal(InstallSteps.BakePhysicsCache, InstallSteps.All[^2].Name);
         }
 
         [Fact]
@@ -185,13 +198,13 @@ namespace InstallerTests.Progress
         public void StepsOfKeptGroupsAreNotPlanned()
         {
             Assert.Equal(
-                [InstallSteps.InstallGame, InstallSteps.ConvertShaders, InstallSteps.RemoveStaging],
+                [InstallSteps.InstallGame, InstallSteps.ConvertShaders, InstallSteps.BakePhysicsCache, InstallSteps.RemoveStaging],
                 PlannedNames(PlanReconverting(AssetGroup.Shaders)));
             Assert.Equal(
-                [InstallSteps.InstallGame, InstallSteps.ConvertAudio, InstallSteps.ConvertVideo, InstallSteps.RemoveStaging],
+                [InstallSteps.InstallGame, InstallSteps.ConvertAudio, InstallSteps.ConvertVideo, InstallSteps.BakePhysicsCache, InstallSteps.RemoveStaging],
                 PlannedNames(PlanReconverting(AssetGroup.Audio, AssetGroup.Video)));
             Assert.Equal(
-                [InstallSteps.InstallGame, InstallSteps.RemoveStaging],
+                [InstallSteps.InstallGame, InstallSteps.BakePhysicsCache, InstallSteps.RemoveStaging],
                 PlannedNames(PlanReconverting()));
         }
 
@@ -211,7 +224,7 @@ namespace InstallerTests.Progress
         public void TheMeshExtractionIsPlannedWhenAnyGroupThatReadsItsOutputIsConverted()
         {
             Assert.Equal(
-                [InstallSteps.InstallGame, InstallSteps.ExtractMeshes, InstallSteps.ExtractCollision, InstallSteps.RemoveStaging],
+                [InstallSteps.InstallGame, InstallSteps.ExtractMeshes, InstallSteps.ExtractCollision, InstallSteps.BakePhysicsCache, InstallSteps.RemoveStaging],
                 PlannedNames(PlanReconverting(AssetGroup.Collision)));
             Assert.Contains(InstallSteps.ExtractMeshes, PlannedNames(PlanReconverting(AssetGroup.Animations)));
             Assert.Contains(InstallSteps.ExtractMeshes, PlannedNames(PlanReconverting(AssetGroup.TexturesDatabase)));

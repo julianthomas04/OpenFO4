@@ -451,6 +451,15 @@ namespace AssetConverter.Pipeline
             _lodWater = heights;
         }
 
+        /// <summary>Starts the installed game to bake its physics cache from the installed assets; the engine owns what it writes.</summary>
+        /// <exception cref="InvalidOperationException">The bake failed.</exception>
+        public void BakePhysicsCache()
+        {
+            int phase = InstallProgress.BeginPhase(InstallSteps.BakePhysicsCache, null);
+            PhysicsCacheBake.Run(_paths, phase, _memory, _ct);
+            InstallProgress.EndPhase(phase);
+        }
+
         /// <summary>
         /// Everything that needs the finished database, the converted GLBs, the extracted textures and the palette bakes. The MODC swap
         /// synthesis comes first: it reads the model paths as the ESM load wrote them and the statics before the LOD backfill.

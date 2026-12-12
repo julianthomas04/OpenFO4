@@ -14,7 +14,7 @@ namespace InstallerTests
         private readonly ConcurrentQueue<string> _calls = new();
         private readonly ConcurrentDictionary<string, Action> _hooks = new();
 
-        public IReadOnlyCollection<string> Calls => [.. _calls];
+        public IReadOnlyCollection<string> Calls => _calls.ToArray();
 
         /// <summary>What <see cref="ExtractMeshArchives"/> reports: whether every archive entry extracted.</summary>
         public bool MeshArchivesExtractCleanly { get; set; } = true;
@@ -100,6 +100,8 @@ namespace InstallerTests
         public void ScanLodWater() => Record(nameof(ScanLodWater));
 
         public void FinalizeDatabase(Task databaseLoaded) => Record(nameof(FinalizeDatabase));
+
+        public void BakePhysicsCache() => Record(nameof(BakePhysicsCache));
 
         public StagingRemovalResult RemoveStaging() => throw new NotSupportedException("The wiring tests keep the staging folder.");
 

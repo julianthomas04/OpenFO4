@@ -1,4 +1,3 @@
-using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
 using System.Runtime.ExceptionServices;
@@ -24,14 +23,12 @@ namespace AssetConverter
 
         private const string ScriptRelativePath = "src/installer/python/fo4_collision_worker.py";
 
-        private static readonly TimeSpan GraceAfterKill = TimeSpan.FromSeconds(10);
-
         public static void RunFromList(string sourceDir, string destDir, string nifListPath, int nifCount, int progressPhase, MemoryBudget memory, CancellationToken ct)
         {
             using var pool = ReservePool(memory, ct, out int jobs);
             using var covered = pool.CoverChildProcesses();
             using var worker = Worker.Start(CreateStartInfo(sourceDir, destDir, nifListPath, jobs), progressPhase, nifCount);
-            WaitForWorker(worker.Process, worker.Kill, ct);
+            WorkerProcesses.WaitForWorker(worker.Process, worker.Kill, ct);
             worker.RequireExitCodeZero();
             worker.Finish();
         }
@@ -61,7 +58,7 @@ namespace AssetConverter
             var feeding = Task.Run(() => Feed(worker, sourceDir, candidates, stopFeeding.Token), CancellationToken.None);
             try
             {
-                WaitForWorker(worker.Process, worker.Kill, ct);
+                WorkerProcesses.WaitForWorker(worker.Process, worker.Kill, ct);
             }
             finally
             {
@@ -205,10 +202,9 @@ namespace AssetConverter
                 try
                 {
                     process.Start();
-                    worker._job = TryContainInJob(process);
-                    if (OperatingSystem.IsWindows())
-                        MemoryLease.AttachToCovering(footprint => worker._job?.Memory(footprint) ?? ChildProcessMemory.Of(process, footprint));
-                    LowerPriority(process);
+                    worker._job = WorkerProcesses.TryContainInJob(process);
+                    WorkerProcesses.AttachToCoveringLease(process, worker._job);
+                    WorkerProcesses.LowerPriority(process);
                     process.BeginOutputReadLine();
                     process.BeginErrorReadLine();
                     return worker;
@@ -222,22 +218,7 @@ namespace AssetConverter
             }
 
             /// <summary>Ends the worker and every process it started, including ones it starts while this runs.</summary>
-            public void Kill()
-            {
-                if (_job != null)
-                {
-                    try
-                    {
-                        _job.Terminate();
-                        return;
-                    }
-                    catch (Win32Exception ex)
-                    {
-                        Console.Error.WriteLine($"WARNING: could not end the worker's job, stopping its process tree instead: {ex.Message}");
-                    }
-                }
-                KillWorker(Process);
-            }
+            public void Kill() => WorkerProcesses.Terminate(_job, Process);
 
             /// <exception cref="InvalidOperationException">The worker exited with an error code.</exception>
             public void RequireExitCodeZero()
@@ -258,73 +239,6 @@ namespace AssetConverter
             {
                 _job?.Dispose();
                 Process.Dispose();
-            }
-        }
-
-        /// <summary>
-        /// Best-effort first line of defence, covering the worker's start-up: a worker that keeps normal priority still produces the same
-        /// output, only slower for the other lanes, so a failure is a warning. The worker also lowers its own priority class (which its
-        /// pool processes inherit), because the process started here may be a launcher stub in front of the real interpreter.
-        /// </summary>
-        internal static void LowerPriority(Process worker)
-        {
-            try
-            {
-                worker.PriorityClass = ProcessPriorityClass.BelowNormal;
-            }
-            catch (Exception ex) when (ex is InvalidOperationException or Win32Exception or NotSupportedException)
-            {
-                Console.Error.WriteLine($"WARNING: could not lower the priority of the worker process: {ex.Message}");
-            }
-        }
-
-        /// <summary>
-        /// Waits for the worker to exit and its output to end; cancelling <paramref name="ct"/> calls <paramref name="kill"/>, waits a
-        /// bounded time for the exit and throws <see cref="OperationCanceledException"/>.
-        /// </summary>
-        internal static void WaitForWorker(Process worker, Action kill, CancellationToken ct)
-        {
-            try
-            {
-                worker.WaitForExitAsync(ct).GetAwaiter().GetResult();
-            }
-            catch (OperationCanceledException)
-            {
-                kill();
-                if (!worker.WaitForExit((int)GraceAfterKill.TotalMilliseconds))
-                    Console.Error.WriteLine($"WARNING: the worker process did not exit within {GraceAfterKill.TotalSeconds:0} s of being killed.");
-                throw;
-            }
-        }
-
-        /// <summary>Puts the worker's process tree in a job; without one, <see cref="Worker.Kill"/> can only stop the tree as it is at that moment.</summary>
-        private static WorkerProcessJob? TryContainInJob(Process worker)
-        {
-            if (!OperatingSystem.IsWindows()) return null;
-            try
-            {
-                return WorkerProcessJob.Contain(worker);
-            }
-            catch (Win32Exception ex)
-            {
-                Console.Error.WriteLine($"WARNING: could not put the worker process in a job object, so processes it starts late may outlive a cancellation: {ex.Message}");
-                return null;
-            }
-        }
-
-        internal static void KillWorker(Process worker)
-        {
-            try
-            {
-                worker.Kill(entireProcessTree: true);
-            }
-            catch (InvalidOperationException)
-            {
-                // Already exited: nothing left to kill.
-            }
-            catch (Exception ex) when (ex is Win32Exception or AggregateException or NotSupportedException)
-            {
-                Console.Error.WriteLine($"WARNING: could not stop the worker process tree: {ex.Message}");
             }
         }
     }
