@@ -176,6 +176,19 @@ pub struct ShapeBakeCache {
     /// Fingerprint of the player layer table the sidecars are filtered by; part of every
     /// object blob key, so a changed table cannot be served stale blobs.
     layer_table: u64,
+    /// Offline bake only: an existing blob file counts as done without being
+    /// decoded. The game never sets it, so a corrupt blob still heals there.
+    trust_existing_blobs: bool,
+    blobs_built: AtomicU64,
+    blobs_reused: AtomicU64,
+}
+
+/// Disk-blob traffic of one `ShapeBakeCache`: blobs this cache wrote versus
+/// blobs it found already on disk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct BlobStats {
+    pub built: u64,
+    pub reused: u64,
 }
 
 const BAKE_CACHE_CAP: u64 = 512;
@@ -292,6 +305,9 @@ impl ShapeBakeCache {
             cache: SharedCache::new(BAKE_CACHE_CAP),
             ragdoll_cache: SharedCache::new(RAGDOLL_BAKE_CACHE_CAP),
             layer_table: PlayerCollisionLayers::all_solid().fingerprint(),
+            trust_existing_blobs: false,
+            blobs_built: AtomicU64::new(0),
+            blobs_reused: AtomicU64::new(0),
             sidecar_hashes: SidecarHasher::new(
                 disk_dir.as_deref(),
                 disk_dir
@@ -303,10 +319,24 @@ impl ShapeBakeCache {
         }
     }
 
-    /// Persists the sidecar hash index if it grew. Call once the initial load
-    /// is done; it also runs when the cache is dropped.
+    /// Persists the sidecar hash index if it grew, and logs how many blobs this
+    /// cache had to build (a nonzero count after the first load is a cold miss).
+    /// Call once the initial load is done; the index flush also runs on drop.
     pub fn flush_sidecar_index(&self) {
         self.sidecar_hashes.flush();
+        let stats = self.stats();
+        tracing::info!(
+            "collision cache: {} blobs built, {} reused from disk",
+            stats.built,
+            stats.reused
+        );
+    }
+
+    pub fn stats(&self) -> BlobStats {
+        BlobStats {
+            built: self.blobs_built.load(Ordering::Relaxed),
+            reused: self.blobs_reused.load(Ordering::Relaxed),
+        }
     }
 
     // Cache keys are pipe-joined strings (`terrain|…` / `obj|…`). They are pure
@@ -361,18 +391,19 @@ impl ShapeBakeCache {
     /// this build (same shapes → same bytes), so if another writer won the race
     /// the temp is dropped rather than replacing it; a genuine rename failure
     /// (permissions, disk full) is logged rather than silently swallowed.
-    fn disk_store(&self, key: &str, shapes: &[CachedShape]) {
+    /// Returns whether this call put a new blob on disk.
+    fn disk_store(&self, key: &str, shapes: &[CachedShape]) -> bool {
         if shapes.is_empty() {
-            return;
+            return false;
         }
         let Some(path) = self.blob_path(key) else {
-            return;
+            return false;
         };
         let bytes = match bincode::serialize(&CachedBlobRef { key, shapes }) {
             Ok(b) => b,
             Err(e) => {
                 tracing::warn!("collision cache: serialize failed for {key}: {e}");
-                return;
+                return false;
             }
         };
         let tmp = path.with_extension(format!(
@@ -385,13 +416,17 @@ impl ShapeBakeCache {
                 "collision cache: temp write failed for {}: {e}",
                 tmp.display()
             );
-            return;
+            return false;
         }
         if path.exists() {
             let _ = std::fs::remove_file(&tmp); // another writer won — benign
+            false
         } else if let Err(e) = std::fs::rename(&tmp, &path) {
             tracing::warn!("collision cache: rename failed for {}: {e}", path.display());
             let _ = std::fs::remove_file(&tmp);
+            false
+        } else {
+            true
         }
     }
 
@@ -404,11 +439,32 @@ impl ShapeBakeCache {
         build: impl FnOnce() -> Vec<CachedShape>,
     ) -> Vec<CachedShape> {
         if let Some(hit) = self.disk_load(key) {
+            self.blobs_reused.fetch_add(1, Ordering::Relaxed);
             return hit;
         }
         let built = build();
-        self.disk_store(key, &built);
+        if self.disk_store(key, &built) {
+            self.blobs_built.fetch_add(1, Ordering::Relaxed);
+        }
         built
+    }
+
+    /// Makes sure the blob for `key` is on disk without handing back its
+    /// shapes. With `trust_existing_blobs` an existing file is not decoded.
+    fn ensure_blob(&self, key: &str, build: impl FnOnce() -> Vec<CachedShape>) {
+        let exists = self.blob_path(key).is_some_and(|path| path.is_file());
+        if self.trust_existing_blobs && exists {
+            self.blobs_reused.fetch_add(1, Ordering::Relaxed);
+        } else {
+            drop(self.cached_or_build(key, build));
+        }
+    }
+
+    /// Offline bake: skip decoding blobs that already exist (see `ensure_blob`).
+    #[must_use]
+    pub fn trusting_existing_blobs(mut self) -> Self {
+        self.trust_existing_blobs = true;
+        self
     }
 
     /// Keys the object blobs by the layer table the sidecars are filtered with.
@@ -443,78 +499,34 @@ impl ShapeBakeCache {
         joint_fingerprint: impl Fn(&str) -> Option<u64> + Sync,
         sidecar_path: impl Fn(&str) -> Option<String> + Sync,
     ) -> BakedCellColliders {
-        // Terrain has no (path, scale) identity, so it's keyed by a content
-        // hash of its geometry — content-addressing the disk blob. Unique per
-        // cell in memory, but shared on disk across runs (and across any two
-        // cells that happen to have identical terrain).
         let terrain = batch.terrain.spec().and_then(|t| {
-            let key = format!(
-                "terrain|{:016x}|{}|v{}",
-                content_hash(&t.vertices, &t.indices),
-                TERRAIN_TRIMESH_FLAGS.bits(),
-                COLLIDER_CACHE_VERSION,
-            );
-            let mut shapes = self.cached_or_build(&key, || match build_terrain_shape(t) {
-                Ok(shape) => vec![CachedShape {
-                    shape,
-                    local_pose: Pose::IDENTITY,
-                    joint: None,
-                    material: 0,
-                }],
-                Err(e) => {
-                    // add_cell's fallback will retry (and re-warn) once on
-                    // the main thread; accepted for a degenerate-mesh rarity.
-                    tracing::warn!("collision: terrain trimesh bake failed: {e}");
-                    Vec::new()
-                }
-            });
+            let mut shapes = self.cached_or_build(&terrain_disk_key(t), || terrain_blob_shapes(t));
             shapes.pop().map(|c| c.shape)
         });
 
         // Unique (path, scale) pairs this cell needs. The actual shapes are
         // pulled lazily via `load_shapes` inside the build closure, so a pair
         // already on disk as a `.colbin` never triggers a shape read.
-        let mut sources: HashMap<ShapeKey, f32> = HashMap::new();
-        for group in &batch.objects {
-            for placement in &group.placements {
-                sources
-                    .entry((group.path.clone(), placement.scale.to_bits()))
-                    .or_insert(placement.scale);
-            }
-        }
-        let dynamic_paths: HashSet<&str> = batch
-            .objects
-            .iter()
-            .filter(|group| group.dynamic)
-            .map(|group| group.path.as_str())
-            .collect();
+        let sources = object_sources(batch);
+        let dynamic_paths = dynamic_paths(batch);
         let unfiltered_table = PlayerCollisionLayers::all_solid().fingerprint();
         let keys: Vec<ShapeKey> = sources.keys().cloned().collect();
         let resolved = self.cache.resolve(
             &keys,
             |key| {
                 let scale = sources[key];
-                let sidecar = sidecar_path(&key.0).map_or(SidecarLookup::Absent, |path| {
-                    self.sidecar_hashes.lookup(&path)
-                });
-                let layer_table = if dynamic_paths.contains(key.0.as_str()) {
-                    unfiltered_table
-                } else {
-                    self.layer_table
-                };
                 let build = || build_shapes(&load_shapes(&key.0), scale, &key.0);
-                Arc::new(
-                    match object_disk_key(
-                        &key.0,
-                        key.1,
-                        joint_fingerprint(&key.0),
-                        sidecar,
-                        layer_table,
-                    ) {
-                        Some(disk_key) => self.cached_or_build(&disk_key, build),
-                        None => build(),
-                    },
-                )
+                let disk_key = self.object_blob_key(
+                    key,
+                    dynamic_paths.contains(key.0.as_str()),
+                    unfiltered_table,
+                    joint_fingerprint(&key.0),
+                    sidecar_path(&key.0),
+                );
+                Arc::new(match disk_key {
+                    Some(disk_key) => self.cached_or_build(&disk_key, build),
+                    None => build(),
+                })
             },
             |_| 1,
         );
@@ -533,6 +545,61 @@ impl ShapeBakeCache {
             objects,
             ragdolls: self.bake_ragdolls(batch),
         }
+    }
+
+    /// Offline-bake twin of `bake_cell`: puts every terrain and object blob of
+    /// the batch on disk and returns nothing, so with `trust_existing_blobs` a
+    /// warm blob costs one stat instead of a read and decode. Ragdolls are never
+    /// stored on disk and are skipped. Runs sequentially on the calling thread
+    /// and has no in-memory tier, so the caller dedups repeated (path, scale)
+    /// pairs across batches.
+    pub fn ensure_cell_blobs(
+        &self,
+        batch: &CellColliderBatch,
+        load_shapes: impl Fn(&str) -> Arc<Vec<PartShape>>,
+        joint_fingerprint: impl Fn(&str) -> Option<u64>,
+        sidecar_path: impl Fn(&str) -> Option<String>,
+    ) {
+        if let Some(t) = batch.terrain.spec() {
+            self.ensure_blob(&terrain_disk_key(t), || terrain_blob_shapes(t));
+        }
+        let dynamic_paths = dynamic_paths(batch);
+        let unfiltered_table = PlayerCollisionLayers::all_solid().fingerprint();
+        for (key, scale) in object_sources(batch) {
+            let disk_key = self.object_blob_key(
+                &key,
+                dynamic_paths.contains(key.0.as_str()),
+                unfiltered_table,
+                joint_fingerprint(&key.0),
+                sidecar_path(&key.0),
+            );
+            if let Some(disk_key) = disk_key {
+                self.ensure_blob(&disk_key, || {
+                    build_shapes(&load_shapes(&key.0), scale, &key.0)
+                });
+            }
+        }
+    }
+
+    /// Disk key of one object bake; dynamic meshes are never layer-filtered, so
+    /// they key by the unfiltered table.
+    fn object_blob_key(
+        &self,
+        (path, scale_bits): &ShapeKey,
+        dynamic: bool,
+        unfiltered_table: u64,
+        joint_fingerprint: Option<u64>,
+        sidecar_path: Option<String>,
+    ) -> Option<String> {
+        let sidecar = sidecar_path.map_or(SidecarLookup::Absent, |sidecar| {
+            self.sidecar_hashes.lookup(&sidecar)
+        });
+        let layer_table = if dynamic {
+            unfiltered_table
+        } else {
+            self.layer_table
+        };
+        object_disk_key(path, *scale_bits, joint_fingerprint, sidecar, layer_table)
     }
 
     /// Parses each ragdoll sidecar of the batch and builds its body shapes, so
@@ -563,6 +630,57 @@ impl ShapeBakeCache {
                 outcome,
             })
             .collect()
+    }
+}
+
+/// Unique (path, scale) pairs a batch places, with the scale as an f32.
+fn object_sources(batch: &CellColliderBatch) -> HashMap<ShapeKey, f32> {
+    let mut sources = HashMap::new();
+    for group in &batch.objects {
+        for placement in &group.placements {
+            sources
+                .entry((group.path.clone(), placement.scale.to_bits()))
+                .or_insert(placement.scale);
+        }
+    }
+    sources
+}
+
+fn dynamic_paths(batch: &CellColliderBatch) -> HashSet<&str> {
+    batch
+        .objects
+        .iter()
+        .filter(|group| group.dynamic)
+        .map(|group| group.path.as_str())
+        .collect()
+}
+
+/// Terrain has no (path, scale) identity, so its blob is content-addressed by
+/// the geometry hash: unique per cell in memory, shared on disk across runs and
+/// across any two cells with identical terrain.
+fn terrain_disk_key(terrain: &TerrainColliderSpec) -> String {
+    format!(
+        "terrain|{:016x}|{}|v{}",
+        content_hash(&terrain.vertices, &terrain.indices),
+        TERRAIN_TRIMESH_FLAGS.bits(),
+        COLLIDER_CACHE_VERSION,
+    )
+}
+
+fn terrain_blob_shapes(terrain: &TerrainColliderSpec) -> Vec<CachedShape> {
+    match build_terrain_shape(terrain) {
+        Ok(shape) => vec![CachedShape {
+            shape,
+            local_pose: Pose::IDENTITY,
+            joint: None,
+            material: 0,
+        }],
+        Err(e) => {
+            // add_cell's fallback will retry (and re-warn) once on the main
+            // thread; accepted for a degenerate-mesh rarity.
+            tracing::warn!("collision: terrain trimesh bake failed: {e}");
+            Vec::new()
+        }
     }
 }
 
@@ -1196,6 +1314,125 @@ mod tests {
             &counter,
         );
         assert_eq!(loads(&counter), 2, "the rewritten blob is good again");
+    }
+
+    fn ensure_crate(cache: &ShapeBakeCache, batch: &CellColliderBatch, loads: &AtomicUsize) {
+        cache.ensure_cell_blobs(
+            batch,
+            |_| {
+                loads.fetch_add(1, Ordering::SeqCst);
+                Arc::new(vec![box_shape(0.5)])
+            },
+            |_| None,
+            |_| None,
+        );
+    }
+
+    #[test]
+    fn the_stats_count_built_blobs_on_a_cold_bake_and_reused_blobs_on_a_relaunch() {
+        let dir = tempfile::tempdir().unwrap();
+        let counter = AtomicUsize::new(0);
+        let cold = ShapeBakeCache::new(dir.path().to_owned());
+        bake_crate(&cold, &crate_batch(1.0), 0.5, None, &counter);
+        assert_eq!(
+            cold.stats(),
+            BlobStats {
+                built: 1,
+                reused: 0
+            }
+        );
+        let relaunched = ShapeBakeCache::new(dir.path().to_owned());
+        bake_crate(&relaunched, &crate_batch(1.0), 0.5, None, &counter);
+        assert_eq!(
+            relaunched.stats(),
+            BlobStats {
+                built: 0,
+                reused: 1
+            }
+        );
+    }
+
+    #[test]
+    fn ensuring_a_cold_batch_writes_its_object_and_terrain_blobs() {
+        let dir = tempfile::tempdir().unwrap();
+        let counter = AtomicUsize::new(0);
+        let cache = ShapeBakeCache::new(dir.path().to_owned());
+        let mut batch = ground_batch();
+        batch.objects = crate_batch(1.0).objects;
+        ensure_crate(&cache, &batch, &counter);
+        assert_eq!(colbin_files(dir.path()).len(), 2);
+        assert_eq!(
+            cache.stats(),
+            BlobStats {
+                built: 2,
+                reused: 0
+            }
+        );
+    }
+
+    #[test]
+    fn a_trusting_cache_leaves_an_existing_blob_undecoded_and_unrebuilt() {
+        let dir = tempfile::tempdir().unwrap();
+        let counter = AtomicUsize::new(0);
+        ensure_crate(
+            &ShapeBakeCache::new(dir.path().to_owned()),
+            &crate_batch(1.0),
+            &counter,
+        );
+        let blob = colbin_files(dir.path()).remove(0);
+        std::fs::write(&blob, b"definitely not bincode").unwrap();
+        let trusting = ShapeBakeCache::new(dir.path().to_owned()).trusting_existing_blobs();
+        ensure_crate(&trusting, &crate_batch(1.0), &counter);
+        assert_eq!(loads(&counter), 1, "the trusted blob was not rebuilt");
+        assert_eq!(std::fs::read(&blob).unwrap(), b"definitely not bincode");
+        assert_eq!(
+            trusting.stats(),
+            BlobStats {
+                built: 0,
+                reused: 1
+            }
+        );
+    }
+
+    #[test]
+    fn a_trusting_cache_still_builds_a_missing_blob() {
+        let dir = tempfile::tempdir().unwrap();
+        let counter = AtomicUsize::new(0);
+        let trusting = ShapeBakeCache::new(dir.path().to_owned()).trusting_existing_blobs();
+        ensure_crate(&trusting, &crate_batch(1.0), &counter);
+        assert_eq!(loads(&counter), 1);
+        assert_eq!(colbin_files(dir.path()).len(), 1);
+        assert_eq!(
+            trusting.stats(),
+            BlobStats {
+                built: 1,
+                reused: 0
+            }
+        );
+    }
+
+    #[test]
+    fn an_untrusting_ensure_heals_a_corrupt_blob() {
+        let dir = tempfile::tempdir().unwrap();
+        let counter = AtomicUsize::new(0);
+        ensure_crate(
+            &ShapeBakeCache::new(dir.path().to_owned()),
+            &crate_batch(1.0),
+            &counter,
+        );
+        let blob = colbin_files(dir.path()).remove(0);
+        std::fs::write(&blob, b"definitely not bincode").unwrap();
+        let healing = ShapeBakeCache::new(dir.path().to_owned());
+        ensure_crate(&healing, &crate_batch(1.0), &counter);
+        assert_eq!(loads(&counter), 2);
+        assert_eq!(
+            healing.stats(),
+            BlobStats {
+                built: 1,
+                reused: 0
+            }
+        );
+        assert_ne!(std::fs::read(&blob).unwrap(), b"definitely not bincode");
     }
 
     #[test]
