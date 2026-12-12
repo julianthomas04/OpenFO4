@@ -28,6 +28,36 @@ impl ClipSource for AnimPathResolver<'_> {
     }
 }
 
+/// Clips for any subgraph, looked up through the subgraph's animation paths: what an actor that
+/// swaps subgraphs keeps, so each swap can bind the new graph's clips.
+pub trait PathClipSource {
+    fn clip(&mut self, raw_animation_name: &str, anim_paths: &[String]) -> Option<BoundClip>;
+}
+
+impl PathClipSource for ClipCatalog {
+    fn clip(&mut self, raw_animation_name: &str, anim_paths: &[String]) -> Option<BoundClip> {
+        AnimPathResolver::new(self, anim_paths).clip(raw_animation_name)
+    }
+}
+
+/// A [`PathClipSource`] narrowed to one subgraph's animation paths.
+pub struct SubgraphClips<'a> {
+    source: &'a mut dyn PathClipSource,
+    anim_paths: &'a [String],
+}
+
+impl<'a> SubgraphClips<'a> {
+    pub fn new(source: &'a mut dyn PathClipSource, anim_paths: &'a [String]) -> Self {
+        Self { source, anim_paths }
+    }
+}
+
+impl ClipSource for SubgraphClips<'_> {
+    fn clip(&mut self, raw_animation_name: &str) -> Option<BoundClip> {
+        self.source.clip(raw_animation_name, self.anim_paths)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

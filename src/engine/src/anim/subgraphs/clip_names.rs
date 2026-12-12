@@ -69,25 +69,29 @@ impl ClipNames {
     }
 
     fn folder_below_root(&self, anim_path: &str) -> Option<String> {
-        let path = normalize_folder(anim_path);
-        let below = path.strip_prefix(&self.animations_root)?;
-        match below {
-            "" => Some(String::new()),
-            _ => below.strip_prefix('/').map(str::to_owned),
-        }
+        below_folder(&normalize_folder(anim_path), &self.animations_root).map(str::to_owned)
     }
 }
 
-fn canonical(name: &str) -> String {
+pub(super) fn canonical(name: &str) -> String {
     name.replace('\\', "/").to_lowercase()
 }
 
-fn normalize_folder(path: &str) -> String {
+pub(super) fn normalize_folder(path: &str) -> String {
     canonical(path).trim_end_matches('/').to_owned()
 }
 
+/// The part of the normalized `path` below the normalized `folder` (empty for the folder
+/// itself), or `None` when `path` lies outside it.
+pub(super) fn below_folder<'p>(path: &'p str, folder: &str) -> Option<&'p str> {
+    match path.strip_prefix(folder)? {
+        "" => Some(""),
+        below => below.strip_prefix('/'),
+    }
+}
+
 /// Lower case, forward slashes and no extension on the last component.
-fn normalize(name: &str) -> String {
+pub(super) fn normalize(name: &str) -> String {
     let name = canonical(name);
     let (folder, file) = name.rsplit_once('/').unwrap_or(("", &name));
     let stem = file.rsplit_once('.').map_or(file, |(stem, _)| stem);
