@@ -132,6 +132,32 @@ namespace InstallerTests.Havok
         }
 
         [Fact]
+        public void ReadString_LongerThanAnyFixedNameLimit_ReturnsTheWholeText()
+        {
+            var b = new HkxBuilder();
+            int holder = b.NewObject("hkHolder", 0x20);
+            string text = new('a', 5000);
+            b.StringField(holder, text);
+            var pack = HavokPackfile.Load(b.Build());
+
+            Assert.Equal(text, pack.ReadString(pack.Objects[0].Offset));
+        }
+
+        [Fact]
+        public void ReadString_RunningToTheEndOfTheSectionWithoutATerminator_NamesTheMissingTerminator()
+        {
+            var b = new HkxBuilder();
+            int holder = b.NewObject("hkHolder", 0x20);
+            int text = b.AddString("0123456789abcde");
+            b.U8(text + 15, (byte)'x');
+            b.Ptr(holder, text);
+            var pack = HavokPackfile.Load(b.Build());
+
+            var ex = Assert.Throws<HavokFormatException>(() => pack.ReadString(pack.Objects[0].Offset));
+            Assert.Contains("no string terminator within the 16 bytes available", ex.Message, StringComparison.Ordinal);
+        }
+
+        [Fact]
         public void ReadArray_ValidArray_ReturnsPayloadOffsetAndCount()
         {
             var b = new HkxBuilder();
