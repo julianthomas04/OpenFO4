@@ -1425,12 +1425,14 @@ impl State {
     }
 
     /// Assembles the renderer state on the startup worker from the main thread's boot parts.
+    /// Boxed, so the hand-off to the main thread moves a pointer: unoptimized builds keep a copy
+    /// of the state in every frame it passes through, and those copies overflow the main thread's stack.
     #[instrument(skip_all)]
     pub fn build(
         parts: BootParts,
         inputs: StateInputs,
         timer: &mut StartupTimer,
-    ) -> Result<State, StartupError> {
+    ) -> Result<Box<State>, StartupError> {
         let BootParts {
             window,
             gpu,
@@ -2060,7 +2062,7 @@ impl State {
             preview: LoadScreenPreview::default(),
         };
         let pick = settings.pick;
-        Ok(Self {
+        Ok(Box::new(Self {
             surface,
             device,
             device_loss,
@@ -2231,7 +2233,7 @@ impl State {
             vram_last_refresh: Instant::now(),
             cull_stats,
             gpu_profiler,
-        })
+        }))
     }
 
     /// The world-pass material bind group plus, unless masking is disabled
