@@ -10,7 +10,7 @@ namespace InstallerTests
     /// </summary>
     public sealed class EsmSelfAnimationRealInstallTests : IDisposable
     {
-        const string PistolEditorId = "10mmPistol";
+        const string PistolEditorId = "10mm";
         const string PlayerRaceEditorId = "HumanRace";
 
         readonly IFallout4ModDisposableGetter _file;
@@ -25,19 +25,28 @@ namespace InstallerTests
         public void Dispose() => _file.Dispose();
 
         [Fact(Explicit = true)]
-        public void The10mmPistolHasAFirstPersonModelAndEquipSounds()
+        public void The10mmPistolHasEquipSounds()
         {
             var pistol = _file.Weapons.Single(weapon => weapon.EditorID == PistolEditorId);
 
-            Assert.False(string.IsNullOrWhiteSpace(pistol.FirstPersonModel?.File));
             Assert.False(pistol.EquipSound.IsNull);
             Assert.False(pistol.UnequipSound.IsNull);
         }
 
+        // Assembled guns such as the 10mm pistol take their first-person parts from their mods; only some base records name a model.
         [Fact(Explicit = true)]
-        public void ThePlayerRaceHasAFirstPersonPipboySubgraphWithAGraphAndAnimationPaths()
+        public void SomeWeaponsNameAFirstPersonModelOnTheBaseRecord()
         {
-            var race = _file.Races.Single(candidate => candidate.EditorID == PlayerRaceEditorId);
+            Assert.Contains(_file.Weapons, weapon => !string.IsNullOrWhiteSpace(weapon.FirstPersonModel?.File));
+        }
+
+        [Fact(Explicit = true)]
+        public void ThePlayerRacesSubgraphTemplateRaceHasAFirstPersonPipboySubgraphWithAGraphAndAnimationPaths()
+        {
+            var cache = _file.ToImmutableLinkCache();
+            var player = _file.Races.Single(candidate => candidate.EditorID == PlayerRaceEditorId);
+            var race = player.SubgraphTemplateRace.TryResolve(cache);
+            Assert.NotNull(race);
 
             var pipboy = race.Subgraphs.Where(subgraph => subgraph.Role == Subgraph.SubgraphRole.Pipboy && subgraph.Perspective == Perspective.First).ToList();
 
