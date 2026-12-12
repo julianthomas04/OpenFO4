@@ -11,6 +11,7 @@ namespace AssetConverter.Havok.Behavior
         private const string DataSectionName = "__data__";
         private const string BindingSetClass = "hkbVariableBindingSet";
         private const int MaxOpaqueNameLength = 256;
+        private const int PointerSize = 8;
 
         private readonly BehaviorDecoderRegistry _registry;
         private readonly Dictionary<int, int> _ids = new();
@@ -103,7 +104,8 @@ namespace AssetConverter.Havok.Behavior
 
         /// <summary>
         /// Keeps the class and, where the object visibly has them, the hkbNode name and the bindings: a fixup at the member's offset
-        /// that points at a printable string or an hkbVariableBindingSet, inside the object's extent.
+        /// that points at a printable string or an hkbVariableBindingSet, inside the object's extent. The objects it points at are not
+        /// followed, so the subtree below it is cut; that is reported.
         /// </summary>
         private BehaviorNode DecodeOpaque(HavokObject havokObject, int id, HavokObjectReader reader)
         {
@@ -112,7 +114,30 @@ namespace AssetConverter.Havok.Behavior
             string? name = extent >= HkbBaseLayout.NodeName + 8 ? ReadOpaqueName(havokObject.Offset + HkbBaseLayout.NodeName) : null;
             bool hasBindings = extent >= HkbBaseLayout.VariableBindingSet + 8 && PointsAtBindingSet(havokObject.Offset + HkbBaseLayout.VariableBindingSet);
             var bindings = hasBindings ? BehaviorStructs.ReadBindings(reader, this, $"{havokObject.ClassName} node {id}") : Array.Empty<BehaviorBinding>();
+            WarnAboutCutSubtree(havokObject, id, extent);
             return new BehaviorNode(id, havokObject.ClassName, name, null, bindings);
+        }
+
+        /// <summary>Warns when the opaque object points at other objects (directly or through a pointer array) besides its binding set.</summary>
+        private void WarnAboutCutSubtree(HavokObject opaque, int id, int extent)
+        {
+            var childClasses = new SortedSet<string>(StringComparer.Ordinal);
+            for (int field = opaque.Offset; field + PointerSize <= opaque.Offset + extent; field += PointerSize)
+            {
+                if (field == opaque.Offset + HkbBaseLayout.VariableBindingSet || !Pack.HasPointer(field)) continue;
+                var child = ObjectBehind(Pack.ReadPointer(field));
+                if (child is not null) childClasses.Add(child.ClassName);
+            }
+            if (childClasses.Count > 0)
+                Diagnostics.Warn($"{opaque.ClassName} node {id} is opaque: the objects below it are not converted ({string.Join(", ", childClasses)})");
+        }
+
+        /// <summary>The object a pointer targets, or the object the first entry of a pointer array it targets points at.</summary>
+        private HavokObject? ObjectBehind(int? target)
+        {
+            if (target is null) return null;
+            if (Pack.TryGetObjectAt(target.Value) is { } direct) return direct;
+            return Pack.HasPointer(target.Value) ? Pack.TryGetObjectAt(Pack.ReadPointer(target.Value)) : null;
         }
 
         private int ObjectEnd(int offset)

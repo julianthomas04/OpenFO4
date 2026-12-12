@@ -248,6 +248,37 @@ namespace InstallerTests.Havok
         }
 
         [Fact]
+        public void Convert_OpaqueNodeWithChildPointers_WarnsThatTheObjectsBelowItAreNotConverted()
+        {
+            var conversion = HkbConvert.WithRoot(b =>
+            {
+                int opaque = b.Node("BSUnknownGenerator", 0xB0, "Mystery");
+                b.Raw.ObjectPtr(opaque + 0x90, b.Clip("Hidden", "Animations\\Hidden.hkx"));
+                b.Raw.PointerArray(opaque + 0xA0, b.Node("BSUnknownChild", 0x40, null));
+                return opaque;
+            });
+
+            var document = Assert.IsType<BehaviorFileDocument>(conversion.Document);
+            Assert.Equal(["BSUnknownGenerator"], document.Nodes.Select(n => n.ClassName));
+            Assert.Equal(
+                ["BSUnknownGenerator node 0 is opaque: the objects below it are not converted (BSUnknownChild, hkbClipGenerator)"],
+                conversion.DataWarnings);
+        }
+
+        [Fact]
+        public void Convert_OpaqueNodeWithOnlyANameAndBindings_RaisesNoSubtreeWarning()
+        {
+            var conversion = HkbConvert.WithRoot(b =>
+            {
+                int opaque = b.Node("BSUnknownGenerator", 0x90, "Mystery");
+                b.Bindings(opaque, new HkBinding("bSomething", 0));
+                return opaque;
+            });
+
+            Assert.Empty(conversion.DataWarnings);
+        }
+
+        [Fact]
         public void Convert_InlineHelperOfAnotherClass_FailsBecauseTheContainerCannotBeDecoded()
         {
             var b = new HkbBuilder();

@@ -49,6 +49,9 @@ namespace AssetConverter.Havok
         public IEnumerable<HavokObject> ObjectsOfClass(string className) =>
             _objects.Where(o => o.ClassName == className);
 
+        /// <summary>The object that starts at <paramref name="offset"/>; null when none does.</summary>
+        public HavokObject? TryGetObjectAt(int? offset) => offset is { } at && _objectsByOffset.TryGetValue(at, out var obj) ? obj : null;
+
         public HavokObject RequireObjectAt(int offset, string what)
         {
             if (!_objectsByOffset.TryGetValue(offset, out var obj))
