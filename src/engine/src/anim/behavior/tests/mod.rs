@@ -1,0 +1,379 @@
+//! Behavior graphs built as JSON in the installer's schema, run against synthetic clips.
+
+mod blending;
+mod linking;
+mod modifiers;
+mod reporting;
+mod state_machines;
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use glam::Vec3;
+use serde_json::{Value as Json, json};
+
+use super::format::BehaviorFile;
+use super::{
+    AnimOutput, Annotation, BehaviorInstance, BehaviorResolver, BoundClip, ClipSource,
+    CompiledBehavior, EventId, Value, VariableId, compile,
+};
+use crate::anim::binding::ClipBinding;
+use crate::anim::clip::{Clip, Cycle, Interpolation, Keys, Marker, NodeTrack};
+use crate::anim::skeleton::{Skeleton, Trs};
+
+pub(super) const REST_X: f32 = -5.0;
+
+/// Two joints, `Root` and its child `Arm`, both resting at x = [`REST_X`].
+pub(super) fn skeleton() -> Skeleton {
+    let rest = Trs {
+        translation: Vec3::new(REST_X, 0.0, 0.0),
+        ..Trs::IDENTITY
+    };
+    Skeleton::new(
+        vec!["Root".to_owned(), "Arm".to_owned()],
+        vec![None, Some(0)],
+        vec![rest; 2],
+    )
+    .unwrap()
+}
+
+fn x_track(joint: &str, times: Vec<f32>, xs: Vec<f32>) -> NodeTrack {
+    NodeTrack {
+        node_name: joint.to_owned(),
+        translation: Some(
+            Keys::new(
+                times,
+                xs.into_iter().map(|x| Vec3::new(x, 0.0, 0.0)).collect(),
+                Interpolation::Linear,
+            )
+            .unwrap(),
+        ),
+        rotation: None,
+        scale: None,
+    }
+}
+
+/// A clip that holds `Root` at x = `x` for `duration` seconds.
+pub(super) fn constant_clip(name: &str, duration: f32, x: f32) -> Clip {
+    clip_on(name, duration, &[("Root", x)], vec![])
+}
+
+/// A clip holding each listed joint at its x, with markers.
+pub(super) fn clip_on(
+    name: &str,
+    duration: f32,
+    joints: &[(&str, f32)],
+    markers: Vec<Marker>,
+) -> Clip {
+    let tracks = joints
+        .iter()
+        .map(|(joint, x)| x_track(joint, vec![0.0, duration], vec![*x, *x]))
+        .collect();
+    Clip::new(name.to_owned(), duration, Cycle::Loop, tracks, markers).unwrap()
+}
+
+/// A clip whose `Root` x equals its clip time.
+pub(super) fn ramp_clip(name: &str, duration: f32) -> Clip {
+    let tracks = vec![x_track("Root", vec![0.0, duration], vec![0.0, duration])];
+    Clip::new(name.to_owned(), duration, Cycle::Loop, tracks, vec![]).unwrap()
+}
+
+pub(super) fn marker(time: f32, text: &str) -> Marker {
+    Marker {
+        time,
+        text: text.to_owned(),
+    }
+}
+
+#[derive(Default)]
+pub(super) struct TestClips(HashMap<String, BoundClip>);
+
+impl TestClips {
+    pub fn with(mut self, animation: &str, clip: Clip) -> Self {
+        let binding = ClipBinding::resolve(&clip, &skeleton()).unwrap();
+        self.0.insert(
+            animation.to_owned(),
+            BoundClip {
+                clip: Arc::new(clip),
+                binding: Arc::new(binding),
+            },
+        );
+        self
+    }
+}
+
+impl ClipSource for TestClips {
+    fn clip(&mut self, raw_animation_name: &str) -> Option<BoundClip> {
+        self.0.get(raw_animation_name).cloned()
+    }
+}
+
+#[derive(Default)]
+pub(super) struct TestBehaviors(HashMap<String, Arc<BehaviorFile>>);
+
+impl TestBehaviors {
+    pub fn with(mut self, raw_name: &str, file: BehaviorFile) -> Self {
+        self.0.insert(raw_name.to_owned(), Arc::new(file));
+        self
+    }
+}
+
+impl BehaviorResolver for TestBehaviors {
+    fn behavior(&mut self, raw_behavior_name: &str) -> Option<Arc<BehaviorFile>> {
+        self.0.get(raw_behavior_name).cloned()
+    }
+}
+
+/// Builds one behavior file node by node; ids are assigned in order.
+pub(super) struct Graph {
+    file: String,
+    events: Vec<String>,
+    variables: Vec<Json>,
+    nodes: Vec<Json>,
+}
+
+impl Graph {
+    pub fn new(file: &str) -> Self {
+        Self {
+            file: file.to_owned(),
+            events: Vec::new(),
+            variables: Vec::new(),
+            nodes: Vec::new(),
+        }
+    }
+
+    pub fn event(&mut self, name: &str) -> i32 {
+        if let Some(index) = self.events.iter().position(|event| event == name) {
+            return index as i32;
+        }
+        self.events.push(name.to_owned());
+        self.events.len() as i32 - 1
+    }
+
+    pub fn variable(&mut self, name: &str, ty: &str, initial: Json) -> i32 {
+        let mut variable = json!({ "name": name, "type": ty });
+        variable["initial"] = initial;
+        self.variables.push(variable);
+        self.variables.len() as i32 - 1
+    }
+
+    pub fn node(&mut self, class: &str, name: Option<&str>, fields: Json) -> i32 {
+        let id = self.nodes.len() as i32;
+        let mut node = json!({ "id": id, "class": class, "name": name, "bindings": [] });
+        node["fields"] = fields;
+        self.nodes.push(node);
+        id
+    }
+
+    pub fn bind(&mut self, node: i32, member: &str, variable: i32) {
+        self.nodes[node as usize]["bindings"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({
+                "memberPath": member, "variableIndex": variable, "bitIndex": -1, "bindingType": "variable"
+            }));
+    }
+
+    pub fn clip(&mut self, name: &str, animation: &str, mode: &str) -> i32 {
+        self.clip_with_triggers(name, animation, mode, vec![])
+    }
+
+    pub fn clip_with_triggers(
+        &mut self,
+        name: &str,
+        animation: &str,
+        mode: &str,
+        triggers: Vec<Json>,
+    ) -> i32 {
+        self.node(
+            "hkbClipGenerator",
+            Some(name),
+            json!({
+                "animationName": animation, "triggers": Json::Array(triggers), "cropStartAmountLocalTime": 0.0,
+                "cropEndAmountLocalTime": 0.0, "startTime": 0.0, "playbackSpeed": 1.0, "enforcedDuration": 0.0,
+                "userControlledTimeFraction": 0.0, "mode": mode, "flags": []
+            }),
+        )
+    }
+
+    pub fn state(
+        &mut self,
+        name: &str,
+        state_id: i32,
+        generator: i32,
+        transitions: Vec<Json>,
+    ) -> i32 {
+        self.node(
+            "hkbStateMachineStateInfo",
+            Some(name),
+            json!({
+                "listeners": [], "enterNotifyEvents": [], "exitNotifyEvents": [], "transitions": Json::Array(transitions),
+                "generator": generator, "stateId": state_id, "probability": 1.0, "enable": true
+            }),
+        )
+    }
+
+    pub fn machine(
+        &mut self,
+        name: &str,
+        states: &[i32],
+        start_state_id: i32,
+        wildcards: Vec<Json>,
+    ) -> i32 {
+        self.node(
+            "hkbStateMachine",
+            Some(name),
+            json!({
+                "eventToSendWhenStateOrTransitionChanges": null, "startStateIdSelector": null,
+                "startStateId": start_state_id, "returnToPreviousStateEventId": -1, "randomTransitionEventId": -1,
+                "transitionToNextHigherStateEventId": -1, "transitionToNextLowerStateEventId": -1,
+                "syncVariableIndex": -1, "wrapAroundStateId": false, "maxSimultaneousTransitions": 32,
+                "startStateMode": "default", "selfTransitionMode": "noTransition", "states": states,
+                "wildcardTransitions": Json::Array(wildcards)
+            }),
+        )
+    }
+
+    pub fn blend_effect(&mut self, duration: f32, curve: &str) -> i32 {
+        self.blend_effect_with(duration, curve, "default")
+    }
+
+    pub fn blend_effect_with(&mut self, duration: f32, curve: &str, event_mode: &str) -> i32 {
+        self.node(
+            "hkbBlendingTransitionEffect",
+            Some("Blend"),
+            json!({
+                "selfTransitionMode": "continueIfCyclicBlendIfAcyclic", "eventMode": event_mode, "duration": duration,
+                "toGeneratorStartTimeFraction": 0.0, "flags": [], "endMode": "none", "blendCurve": curve,
+                "alignmentBone": null
+            }),
+        )
+    }
+
+    pub fn condition(&mut self, expression: &str) -> i32 {
+        self.node(
+            "hkbExpressionCondition",
+            None,
+            json!({ "expression": expression }),
+        )
+    }
+
+    pub fn blender(&mut self, name: &str, children: &[i32], flags: &[&str]) -> i32 {
+        self.node(
+            "hkbBlenderGenerator",
+            Some(name),
+            json!({
+                "referencePoseWeightThreshold": 0.0, "blendParameter": 0.0, "minCyclicBlendParameter": 0.0,
+                "maxCyclicBlendParameter": 1.0, "indexOfSyncMasterChild": -1, "flags": flags,
+                "subtractLastChild": false, "children": children
+            }),
+        )
+    }
+
+    pub fn blender_child(&mut self, generator: i32, weight: f32, bone_weights: Option<i32>) -> i32 {
+        self.node(
+            "hkbBlenderGeneratorChild",
+            None,
+            json!({ "generator": generator, "boneWeights": bone_weights, "weight": weight, "worldFromModelWeight": 1.0 }),
+        )
+    }
+
+    pub fn modifier_generator(&mut self, modifier: i32, generator: i32) -> i32 {
+        self.node(
+            "hkbModifierGenerator",
+            Some("Modified"),
+            json!({ "modifier": modifier, "generator": generator }),
+        )
+    }
+
+    pub fn file(&self, root: i32) -> BehaviorFile {
+        serde_json::from_value(json!({
+            "schema": 1, "file": self.file, "events": self.events, "variables": self.variables,
+            "characterProperties": [], "nodes": self.nodes, "root": root
+        }))
+        .unwrap()
+    }
+}
+
+pub(super) fn transition(event: i32, to_state_id: i32) -> Json {
+    transition_with(event, to_state_id, None, None, &[])
+}
+
+pub(super) fn transition_with(
+    event: i32,
+    to_state_id: i32,
+    condition: Option<i32>,
+    effect: Option<i32>,
+    flags: &[&str],
+) -> Json {
+    json!({
+        "triggerInterval": null, "initiateInterval": null, "transition": effect, "condition": condition,
+        "eventId": event, "toStateId": to_state_id, "fromNestedStateId": 0, "toNestedStateId": 0, "priority": 0,
+        "flags": flags
+    })
+}
+
+pub(super) fn trigger(local_time: f32, event: i32, relative_to_end: bool) -> Json {
+    json!({
+        "localTime": local_time, "event": { "id": event, "payload": null }, "relativeToEndOfClip": relative_to_end,
+        "acyclic": false, "isAnnotation": false
+    })
+}
+
+pub(super) fn compiled(
+    file: &BehaviorFile,
+    behaviors: &mut TestBehaviors,
+) -> Arc<CompiledBehavior> {
+    Arc::new(compile(file, None, &skeleton(), behaviors).unwrap())
+}
+
+pub(super) fn instance(file: &BehaviorFile, clips: &mut TestClips) -> BehaviorInstance {
+    BehaviorInstance::new(compiled(file, &mut TestBehaviors::default()), clips)
+}
+
+pub(super) fn root_x(output: &AnimOutput) -> f32 {
+    output.local_pose[0].translation.x
+}
+
+pub(super) fn arm_x(output: &AnimOutput) -> f32 {
+    output.local_pose[1].translation.x
+}
+
+pub(super) fn event(instance: &BehaviorInstance, name: &str) -> EventId {
+    instance.behavior().names().event_id(name).unwrap()
+}
+
+pub(super) fn variable(instance: &BehaviorInstance, name: &str) -> VariableId {
+    instance.behavior().names().variable_id(name).unwrap()
+}
+
+pub(super) fn tick(instance: &mut BehaviorInstance, dt: f32) -> AnimOutput {
+    instance.tick(dt, &[], &[]).unwrap()
+}
+
+pub(super) fn tick_event(instance: &mut BehaviorInstance, dt: f32, name: &str) -> AnimOutput {
+    let event = event(instance, name);
+    instance.tick(dt, &[], &[event]).unwrap()
+}
+
+pub(super) fn tick_with(
+    instance: &mut BehaviorInstance,
+    dt: f32,
+    name: &str,
+    value: Value,
+) -> AnimOutput {
+    let variable = variable(instance, name);
+    instance.tick(dt, &[(variable, value)], &[]).unwrap()
+}
+
+pub(super) fn assert_close(actual: f32, expected: f32) {
+    assert!((actual - expected).abs() < 1e-4, "{actual} vs {expected}");
+}
+
+pub(super) fn event_names(instance: &BehaviorInstance, output: &AnimOutput) -> Vec<String> {
+    output
+        .graph_events
+        .iter()
+        .map(|&event| instance.behavior().names().event_name(event).to_owned())
+        .collect()
+}

@@ -1,4 +1,5 @@
 pub mod active_set;
+pub mod behavior;
 pub mod binding;
 pub mod character_assets;
 pub mod clip;

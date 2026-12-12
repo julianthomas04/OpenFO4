@@ -1,0 +1,181 @@
+use super::*;
+use crate::anim::behavior::Value;
+
+#[test]
+fn blender_weights_follow_bound_variables() {
+    let mut graph = Graph::new("Behaviors/Test.hkx");
+    let walk_weight = graph.variable("WalkWeight", "real", json!(0.0));
+    let idle_clip = graph.clip("IdleClip", "Idle.hkx", "looping");
+    let walk_clip = graph.clip("WalkClip", "Walk.hkx", "looping");
+    let idle_child = graph.blender_child(idle_clip, 1.0, None);
+    let walk_child = graph.blender_child(walk_clip, 0.0, None);
+    graph.bind(walk_child, "weight", walk_weight);
+    let blender = graph.blender("Blend", &[idle_child, walk_child], &[]);
+    let file = graph.file(blender);
+    let mut clips = TestClips::default()
+        .with("Idle.hkx", constant_clip("Idle", 1.0, 1.0))
+        .with("Walk.hkx", constant_clip("Walk", 1.0, 3.0));
+    let mut instance = instance(&file, &mut clips);
+
+    assert_close(root_x(&tick(&mut instance, 0.1)), 1.0);
+    assert_close(
+        root_x(&tick_with(
+            &mut instance,
+            0.1,
+            "WalkWeight",
+            Value::Real(1.0),
+        )),
+        2.0,
+    );
+    assert_close(
+        root_x(&tick_with(
+            &mut instance,
+            0.1,
+            "WalkWeight",
+            Value::Real(3.0),
+        )),
+        2.5,
+    );
+}
+
+#[test]
+fn parametric_blend_parameter_picks_the_neighbouring_children() {
+    let mut graph = Graph::new("Behaviors/Test.hkx");
+    let direction = graph.variable("Direction", "real", json!(0.25));
+    let slow_clip = graph.clip("SlowClip", "Slow.hkx", "looping");
+    let fast_clip = graph.clip("FastClip", "Fast.hkx", "looping");
+    let slow = graph.blender_child(slow_clip, 0.0, None);
+    let fast = graph.blender_child(fast_clip, 1.0, None);
+    let blender = graph.blender("Blend", &[slow, fast], &["parametricBlend"]);
+    graph.bind(blender, "blendParameter", direction);
+    let file = graph.file(blender);
+    let mut clips = TestClips::default()
+        .with("Slow.hkx", constant_clip("Slow", 1.0, 1.0))
+        .with("Fast.hkx", constant_clip("Fast", 1.0, 2.0));
+    let mut instance = instance(&file, &mut clips);
+
+    assert_close(root_x(&tick(&mut instance, 0.1)), 1.25);
+}
+
+#[test]
+fn child_bone_weights_limit_a_child_to_its_bones() {
+    let mut graph = Graph::new("Behaviors/Test.hkx");
+    let body_clip = graph.clip("BodyClip", "Body.hkx", "looping");
+    let arm_clip = graph.clip("ArmClip", "Arm.hkx", "looping");
+    let arm_only = graph.node(
+        "hkbBoneWeightArray",
+        None,
+        json!({ "boneWeights": { "Arm": 1.0 } }),
+    );
+    let body = graph.blender_child(body_clip, 1.0, None);
+    let arm = graph.blender_child(arm_clip, 1.0, Some(arm_only));
+    let blender = graph.blender("Layered", &[body, arm], &[]);
+    let file = graph.file(blender);
+    let mut clips = TestClips::default()
+        .with(
+            "Body.hkx",
+            clip_on("Body", 1.0, &[("Root", 1.0), ("Arm", 1.0)], vec![]),
+        )
+        .with(
+            "Arm.hkx",
+            clip_on("Arm", 1.0, &[("Root", 9.0), ("Arm", 9.0)], vec![]),
+        );
+    let mut instance = instance(&file, &mut clips);
+
+    let output = tick(&mut instance, 0.1);
+    assert_close(root_x(&output), 1.0);
+    assert_close(arm_x(&output), 5.0);
+}
+
+#[test]
+fn a_joint_no_child_animates_keeps_the_reference_pose() {
+    let mut graph = Graph::new("Behaviors/Test.hkx");
+    let clip = graph.clip("RootOnly", "Root.hkx", "looping");
+    let file = graph.file(clip);
+    let mut clips = TestClips::default().with("Root.hkx", constant_clip("Root", 1.0, 4.0));
+    let output = tick(&mut instance(&file, &mut clips), 0.1);
+    assert_eq!(root_x(&output), 4.0);
+    assert_eq!(arm_x(&output), REST_X);
+}
+
+/// Two looping cycles of different length, each with one footstep marker halfway through.
+fn synced_walk_run(flags: &[&str]) -> (BehaviorFile, TestClips) {
+    let mut graph = Graph::new("Behaviors/Test.hkx");
+    let run_weight = graph.variable("RunWeight", "real", json!(0.7));
+    let walk_clip = graph.clip("WalkClip", "Walk.hkx", "looping");
+    let run_clip = graph.clip("RunClip", "Run.hkx", "looping");
+    let walk = graph.blender_child(walk_clip, 0.3, None);
+    let run = graph.blender_child(run_clip, 0.7, None);
+    graph.bind(run, "weight", run_weight);
+    let blender = graph.blender("Move", &[walk, run], flags);
+    let file = graph.file(blender);
+    let clips = TestClips::default()
+        .with(
+            "Walk.hkx",
+            clip_on("Walk", 1.0, &[("Root", 1.0)], vec![marker(0.5, "FootLeft")]),
+        )
+        .with(
+            "Run.hkx",
+            clip_on("Run", 2.0, &[("Root", 2.0)], vec![marker(1.0, "FootLeft")]),
+        );
+    (file, clips)
+}
+
+fn annotations(instance: &mut BehaviorInstance, ticks: usize, dt: f32) -> Vec<(String, String)> {
+    (0..ticks)
+        .flat_map(|_| tick(instance, dt).annotations)
+        .map(|annotation| (annotation.text, annotation.clip))
+        .collect()
+}
+
+#[test]
+fn a_synced_blend_annotates_only_from_its_heaviest_child() {
+    let (file, mut clips) = synced_walk_run(&["sync"]);
+    let mut instance = instance(&file, &mut clips);
+    let cycle = 0.3 * 1.0 + 0.7 * 2.0;
+    let fired = annotations(&mut instance, 17, cycle / 16.0);
+    assert_eq!(fired, [("FootLeft".to_owned(), "Run".to_owned())]);
+
+    let fired = annotations(&mut instance, 1, 0.0);
+    assert_eq!(fired, Vec::<(String, String)>::new());
+    let walk_heavier = tick_with(&mut instance, 0.0, "RunWeight", Value::Real(0.1));
+    assert_eq!(walk_heavier.annotations, Vec::<Annotation>::new());
+    let cycle = 0.75 * 1.0 + 0.25 * 2.0;
+    let fired = annotations(&mut instance, 16, cycle / 16.0);
+    assert_eq!(fired, [("FootLeft".to_owned(), "Walk".to_owned())]);
+}
+
+#[test]
+fn an_unsynced_blend_annotates_from_every_weighted_child() {
+    let (file, mut clips) = synced_walk_run(&[]);
+    let mut instance = instance(&file, &mut clips);
+    let fired = annotations(&mut instance, 21, 0.1);
+    assert_eq!(
+        fired,
+        [
+            ("FootLeft".to_owned(), "Walk".to_owned()),
+            ("FootLeft".to_owned(), "Run".to_owned()),
+            ("FootLeft".to_owned(), "Walk".to_owned()),
+        ]
+    );
+}
+
+#[test]
+fn synced_children_stay_in_phase() {
+    let mut graph = Graph::new("Behaviors/Test.hkx");
+    let short = graph.clip("Short", "Short.hkx", "looping");
+    let long = graph.clip("Long", "Long.hkx", "looping");
+    let short_child = graph.blender_child(short, 0.5, None);
+    let long_child = graph.blender_child(long, 0.5, None);
+    let blender = graph.blender("Synced", &[short_child, long_child], &["sync"]);
+    let file = graph.file(blender);
+    let mut clips = TestClips::default()
+        .with("Short.hkx", ramp_clip("Short", 1.0))
+        .with("Long.hkx", ramp_clip("Long", 3.0));
+    let mut instance = instance(&file, &mut clips);
+    // The shared cycle lasts 0.5 * 1 + 0.5 * 3 = 2 s; after 0.5 s both are a quarter through.
+    tick(&mut instance, 0.0);
+    let output = tick(&mut instance, 0.5);
+    let blended = 0.5 * 0.25 + 0.5 * 0.75;
+    assert_close(root_x(&output), blended);
+}

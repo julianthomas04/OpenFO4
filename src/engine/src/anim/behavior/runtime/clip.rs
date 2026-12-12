@@ -1,0 +1,252 @@
+//! Clip generator playback: local time per playback mode, triggers as graph events, and clip
+//! markers as annotations.
+
+use crate::anim::behavior::clips::BoundClip;
+use crate::anim::behavior::format::PlaybackMode;
+use crate::anim::behavior::graph::{ClipNode, clip_params};
+use crate::anim::behavior::names::EventId;
+use crate::anim::sampler::ClipCursors;
+
+/// Bounds the trigger work of one advance however short a looping clip is.
+const MAX_WRAPS_PER_ADVANCE: u32 = 8;
+
+#[derive(Clone, Debug, Default)]
+pub(in crate::anim::behavior) struct ClipState {
+    pub bound: Option<BoundClip>,
+    pub cursors: Option<ClipCursors>,
+    /// Clip time in seconds, inside the cropped window.
+    pub time: f32,
+    /// Ping-pong direction: 1 forwards, -1 backwards.
+    direction: f32,
+    /// Set on activation: events exactly at the start time fire on the first advance.
+    fresh: bool,
+    /// Completed cycles since activation; acyclic triggers only fire in the first.
+    cycles: u32,
+}
+
+/// One stretch of clip time crossed during an advance.
+#[derive(Clone, Copy, Debug)]
+struct Segment {
+    from: f32,
+    to: f32,
+    include_from: bool,
+    /// Completed cycles when the segment was crossed.
+    cycle: u32,
+}
+
+impl Segment {
+    fn contains(&self, t: f32) -> bool {
+        let past_from = if self.to >= self.from {
+            t > self.from
+        } else {
+            t < self.from
+        };
+        let within_to = if self.to >= self.from {
+            t <= self.to
+        } else {
+            t >= self.to
+        };
+        #[allow(clippy::float_cmp, reason = "an event exactly at the start time")]
+        let at_from = self.include_from && t == self.from;
+        (past_from || at_from) && within_to
+    }
+}
+
+/// What crossing clip time produced.
+#[derive(Debug, Default)]
+pub(in crate::anim::behavior) struct Fired {
+    pub events: Vec<EventId>,
+    /// Indices into the clip's markers.
+    pub markers: Vec<usize>,
+}
+
+/// The cropped window `[start, end]` of the clip, in clip time.
+fn window(duration: f32, params: &[f32]) -> (f32, f32) {
+    let start = params[clip_params::CROP_START].clamp(0.0, duration);
+    let end = (duration - params[clip_params::CROP_END]).max(start);
+    (start, end)
+}
+
+fn effective_speed(params: &[f32], span: f32) -> f32 {
+    let speed = params[clip_params::SPEED];
+    let enforced = params[clip_params::ENFORCED_DURATION];
+    if enforced > 0.0 && span > 0.0 {
+        speed * span / enforced
+    } else {
+        speed
+    }
+}
+
+impl ClipState {
+    pub fn bind(&mut self, bound: Option<BoundClip>) {
+        self.cursors = bound.as_ref().map(|bound| ClipCursors::new(&bound.clip));
+        self.bound = bound;
+    }
+
+    pub fn activate(&mut self, params: &[f32]) {
+        let duration = self.bound.as_ref().map_or(0.0, |b| b.clip.duration());
+        let (start, end) = window(duration, params);
+        self.time = (start + params[clip_params::START_TIME]).clamp(start, end);
+        self.direction = 1.0;
+        self.fresh = true;
+        self.cycles = 0;
+    }
+
+    /// Seconds one cycle takes at the current speed; `None` when the clip cannot be synced.
+    pub fn sync_duration(&self, node: &ClipNode, params: &[f32]) -> Option<f32> {
+        let bound = self.bound.as_ref()?;
+        let (start, end) = window(bound.clip.duration(), params);
+        let span = end - start;
+        let speed = effective_speed(params, span).abs();
+        (node.mode != PlaybackMode::UserControlled && span > 0.0 && speed > 0.0)
+            .then(|| span / speed)
+    }
+
+    pub fn set_phase(&mut self, params: &[f32], phase: f32) {
+        if let Some(bound) = &self.bound {
+            let (start, end) = window(bound.clip.duration(), params);
+            self.time = start + phase.clamp(0.0, 1.0) * (end - start);
+        }
+    }
+
+    pub fn advance(&mut self, node: &ClipNode, params: &[f32], dt: f32) -> Fired {
+        let Some(bound) = &self.bound else {
+            return Fired::default();
+        };
+        let (start, end) = window(bound.clip.duration(), params);
+        let delta = dt * effective_speed(params, end - start);
+        let mut segments = Vec::new();
+        match node.mode {
+            PlaybackMode::SinglePlay => {
+                let to = (self.time + delta).clamp(start, end);
+                segments.push(self.segment_to(to));
+            }
+            PlaybackMode::UserControlled => {
+                let fraction = params[clip_params::USER_FRACTION].clamp(0.0, 1.0);
+                segments.push(self.segment_to(start + fraction * (end - start)));
+            }
+            PlaybackMode::Looping => self.advance_looping(delta, start, end, &mut segments),
+            PlaybackMode::PingPong => self.advance_ping_pong(delta, start, end, &mut segments),
+        }
+        self.fresh = false;
+        self.fire(node, start, end, &segments)
+    }
+
+    fn segment_to(&mut self, to: f32) -> Segment {
+        let segment = Segment {
+            from: self.time,
+            to,
+            include_from: self.fresh,
+            cycle: self.cycles,
+        };
+        self.time = to;
+        segment
+    }
+
+    fn advance_looping(&mut self, delta: f32, start: f32, end: f32, segments: &mut Vec<Segment>) {
+        if end <= start {
+            segments.push(self.segment_to(start));
+            return;
+        }
+        let forward = delta >= 0.0;
+        let mut remaining = delta.abs();
+        let mut include_from = self.fresh;
+        for wraps in 0..=MAX_WRAPS_PER_ADVANCE {
+            let boundary = if forward { end } else { start };
+            let room = (boundary - self.time).abs();
+            if remaining < room || wraps == MAX_WRAPS_PER_ADVANCE {
+                let to = self.time + remaining.min(room).copysign(delta);
+                segments.push(Segment {
+                    from: self.time,
+                    to,
+                    include_from,
+                    cycle: self.cycles,
+                });
+                self.time = to;
+                return;
+            }
+            segments.push(Segment {
+                from: self.time,
+                to: boundary,
+                include_from,
+                cycle: self.cycles,
+            });
+            remaining -= room;
+            self.time = if forward { start } else { end };
+            include_from = true;
+            self.cycles += 1;
+        }
+    }
+
+    fn advance_ping_pong(&mut self, delta: f32, start: f32, end: f32, segments: &mut Vec<Segment>) {
+        if end <= start {
+            segments.push(self.segment_to(start));
+            return;
+        }
+        let mut remaining = delta.abs();
+        let mut include_from = self.fresh;
+        let sign = delta.signum();
+        for turns in 0..=MAX_WRAPS_PER_ADVANCE {
+            let forward = self.direction * sign >= 0.0;
+            let boundary = if forward { end } else { start };
+            let room = (boundary - self.time).abs();
+            if remaining < room || turns == MAX_WRAPS_PER_ADVANCE {
+                let step = remaining.min(room);
+                let to = if forward {
+                    self.time + step
+                } else {
+                    self.time - step
+                };
+                segments.push(Segment {
+                    from: self.time,
+                    to,
+                    include_from,
+                    cycle: self.cycles,
+                });
+                self.time = to;
+                return;
+            }
+            segments.push(Segment {
+                from: self.time,
+                to: boundary,
+                include_from,
+                cycle: self.cycles,
+            });
+            remaining -= room;
+            self.time = boundary;
+            self.direction = -self.direction;
+            include_from = false;
+            if !forward {
+                self.cycles += 1;
+            }
+        }
+    }
+
+    fn fire(&self, node: &ClipNode, start: f32, end: f32, segments: &[Segment]) -> Fired {
+        let mut fired = Fired::default();
+        let Some(bound) = &self.bound else {
+            return fired;
+        };
+        for segment in segments {
+            for trigger in &node.triggers {
+                if trigger.acyclic && segment.cycle > 0 {
+                    continue;
+                }
+                let time = if trigger.relative_to_end {
+                    end + trigger.local_time
+                } else {
+                    start + trigger.local_time
+                };
+                if segment.contains(time) {
+                    fired.events.push(trigger.event);
+                }
+            }
+            for (marker_index, marker) in bound.clip.markers().iter().enumerate() {
+                if segment.contains(marker.time) {
+                    fired.markers.push(marker_index);
+                }
+            }
+        }
+        fired
+    }
+}

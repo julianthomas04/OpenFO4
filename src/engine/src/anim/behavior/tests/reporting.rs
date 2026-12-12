@@ -1,0 +1,188 @@
+use super::*;
+use crate::anim::behavior::{Issue, NodeLabel};
+
+fn issues(behavior: &CompiledBehavior) -> Vec<(Option<String>, Issue)> {
+    behavior
+        .report()
+        .entries()
+        .iter()
+        .map(|entry| {
+            (
+                entry.node.as_ref().and_then(|node| node.name.clone()),
+                entry.issue.clone(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn an_unknown_generator_is_reported_and_yields_the_reference_pose() {
+    let mut graph = Graph::new("Behaviors/Odd.hkx");
+    let odd = graph.node("hkbPoseMatchingGenerator", Some("Matcher"), Json::Null);
+    let file = graph.file(odd);
+    let behavior = compiled(&file, &mut TestBehaviors::default());
+    let entry = &behavior.report().entries()[0];
+    assert_eq!(entry.file, "Behaviors/Odd.hkx");
+    assert_eq!(
+        entry.node,
+        Some(NodeLabel {
+            id: 0,
+            class: "hkbPoseMatchingGenerator".to_owned(),
+            name: Some("Matcher".to_owned()),
+        })
+    );
+    assert_eq!(
+        entry.issue,
+        Issue::UnsupportedClass {
+            class: "hkbPoseMatchingGenerator".to_owned()
+        }
+    );
+    let mut instance = BehaviorInstance::new(behavior, &mut TestClips::default());
+    let output = tick(&mut instance, 0.1);
+    assert_eq!(root_x(&output), REST_X);
+    assert_eq!(arm_x(&output), REST_X);
+}
+
+#[test]
+fn an_opaque_node_of_a_supported_class_is_reported_as_opaque() {
+    let mut graph = Graph::new("Behaviors/Test.hkx");
+    let clip = graph.clip("Clip", "Idle.hkx", "looping");
+    let opaque = graph.node("hkbEvaluateExpressionModifier", Some("Eval"), Json::Null);
+    let root = graph.modifier_generator(opaque, clip);
+    let behavior = compiled(&graph.file(root), &mut TestBehaviors::default());
+    assert_eq!(
+        issues(&behavior),
+        [(
+            Some("Eval".to_owned()),
+            Issue::OpaqueNode {
+                class: "hkbEvaluateExpressionModifier".to_owned()
+            }
+        )]
+    );
+}
+
+#[test]
+fn pose_refinement_modifiers_are_reported_as_skipped() {
+    let mut graph = Graph::new("Behaviors/Test.hkx");
+    let clip = graph.clip("Clip", "Idle.hkx", "looping");
+    let ik = graph.node("hkbFootIkControlsModifier", Some("FootIk"), Json::Null);
+    let root = graph.modifier_generator(ik, clip);
+    let file = graph.file(root);
+    let behavior = compiled(&file, &mut TestBehaviors::default());
+    assert_eq!(
+        issues(&behavior),
+        [(
+            Some("FootIk".to_owned()),
+            Issue::PoseRefinementSkipped {
+                class: "hkbFootIkControlsModifier".to_owned()
+            }
+        )]
+    );
+    let mut clips = TestClips::default().with("Idle.hkx", constant_clip("Idle", 1.0, 1.0));
+    let mut instance = BehaviorInstance::new(behavior, &mut clips);
+    assert_eq!(root_x(&tick(&mut instance, 0.1)), 1.0);
+}
+
+#[test]
+fn bad_references_unknown_states_and_unsupported_bindings_are_reported() {
+    let mut graph = Graph::new("Behaviors/Test.hkx");
+    let flag = graph.variable("Flag", "bool", json!(false));
+    let clip = graph.clip("Clip", "Idle.hkx", "looping");
+    graph.bind(clip, "mode", flag);
+    let state = graph.state("Only", 0, clip, vec![transition(7, 0), transition(-1, 5)]);
+    let machine = graph.machine("Machine", &[state, 42], 0, vec![]);
+    let behavior = compiled(&graph.file(machine), &mut TestBehaviors::default());
+    let found = issues(&behavior);
+    for expected in [
+        (
+            Some("Clip".to_owned()),
+            Issue::UnsupportedBinding {
+                member: "mode".to_owned(),
+            },
+        ),
+        (
+            Some("Only".to_owned()),
+            Issue::UnknownEvent { id: 7, count: 0 },
+        ),
+        (
+            Some("Machine".to_owned()),
+            Issue::DanglingNode { id: 42, count: 3 },
+        ),
+        (
+            Some("Machine".to_owned()),
+            Issue::UnknownState { state_id: 5 },
+        ),
+    ] {
+        assert!(
+            found.contains(&expected),
+            "{expected:?} missing from {found:?}"
+        );
+    }
+}
+
+#[test]
+fn an_invalid_expression_is_reported_and_its_transition_never_fires() {
+    let mut graph = Graph::new("Behaviors/Test.hkx");
+    let go = graph.event("Go");
+    let condition = graph.condition("Speed >> 2");
+    graph.variable("Speed", "real", json!(5.0));
+    let idle_clip = graph.clip("IdleClip", "Idle.hkx", "looping");
+    let walk_clip = graph.clip("WalkClip", "Walk.hkx", "looping");
+    let idle = graph.state(
+        "Idle",
+        0,
+        idle_clip,
+        vec![transition_with(go, 1, Some(condition), None, &[])],
+    );
+    let walk = graph.state("Walk", 1, walk_clip, vec![]);
+    let machine = graph.machine("Machine", &[idle, walk], 0, vec![]);
+    let file = graph.file(machine);
+    let behavior = compiled(&file, &mut TestBehaviors::default());
+    assert!(matches!(
+        &issues(&behavior)[..],
+        [(None, Issue::Expression { expression, .. })] if expression == "Speed >> 2"
+    ));
+    let mut instance = BehaviorInstance::new(behavior, &mut TestClips::default());
+    assert_eq!(
+        tick_event(&mut instance, 0.1, "Go").active_state_path,
+        ["Idle"]
+    );
+}
+
+#[test]
+fn a_missing_clip_is_reported_once_and_yields_the_reference_pose() {
+    let mut graph = Graph::new("Behaviors/Test.hkx");
+    let clip = graph.clip("Lost", "Lost.hkx", "looping");
+    let file = graph.file(clip);
+    let mut instance = instance(&file, &mut TestClips::default());
+    let entries = instance.clip_report().entries();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(
+        entries[0].issue,
+        Issue::UnresolvedClip {
+            animation: "Lost.hkx".to_owned()
+        }
+    );
+    assert_eq!(root_x(&tick(&mut instance, 0.1)), REST_X);
+}
+
+#[test]
+fn rebinding_clips_replaces_the_clip_report() {
+    let mut graph = Graph::new("Behaviors/Test.hkx");
+    let clip = graph.clip("Late", "Late.hkx", "looping");
+    let file = graph.file(clip);
+    let mut instance = instance(&file, &mut TestClips::default());
+    assert_eq!(instance.clip_report().entries().len(), 1);
+    instance
+        .bind_clips(&mut TestClips::default().with("Late.hkx", constant_clip("Late", 1.0, 6.0)));
+    assert!(instance.clip_report().is_empty());
+    assert_close(root_x(&tick(&mut instance, 0.1)), 6.0);
+}
+
+#[test]
+fn a_file_of_another_schema_is_rejected() {
+    let mut file = Graph::new("Behaviors/Test.hkx").file(0);
+    file.schema = 2;
+    let error = compile(&file, None, &skeleton(), &mut TestBehaviors::default()).unwrap_err();
+    assert!(error.to_string().contains("schema 2"), "{error}");
+}
