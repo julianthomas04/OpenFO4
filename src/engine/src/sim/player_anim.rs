@@ -8,7 +8,7 @@ use std::f32::consts::{PI, TAU};
 use glam::Vec2;
 
 use super::pipboy::inventory::ItemDetails;
-use super::pipboy::{ItemId, PipBoyModel};
+use super::pipboy::{ItemId, PipBoyModel, PipBoyPresence};
 use super::player::PlayerState;
 use super::{FIXED_DT, MAX_SUBSTEPS_PER_TICK, SimWorld};
 use crate::anim::actor::{ActorAnimator, ActorCommand, ActorEvent, LocomotionSignals};
@@ -18,6 +18,9 @@ use crate::utils::error_once;
 
 /// Record type of weapons in the items table.
 const WEAPON_ITEM_TYPE: &str = "WEAP";
+/// How long a raise may take before the Pip-Boy counts as up without the graph's word, so a graph
+/// that never reports the raise cannot keep the world from pausing.
+const RAISE_TIMEOUT_SECONDS: f32 = 5.0;
 
 /// The keyword form keys of every weapon record that has keywords, by weapon form key.
 pub fn weapon_keywords(items: &[ItemRow]) -> HashMap<String, Vec<String>> {
@@ -69,6 +72,10 @@ pub struct PlayerAnimation {
     events: Vec<ActorEvent>,
     /// Time not yet stepped while the world is paused; zero while it runs.
     paused_accumulator: f32,
+    /// Follows the Pip-Boy commands this animation was given and the arm's reports.
+    presence: PipBoyPresence,
+    /// Seconds the current raise has taken.
+    raising_for: f32,
 }
 
 impl PlayerAnimation {
@@ -83,6 +90,8 @@ impl PlayerAnimation {
             commands: Vec::new(),
             events: Vec::new(),
             paused_accumulator: 0.0,
+            presence: PipBoyPresence::Down,
+            raising_for: 0.0,
         }
     }
 
@@ -99,6 +108,7 @@ impl PlayerAnimation {
         self.derive_commands(observation);
         let signals = self.signals(observation, dt);
         let commands = std::mem::take(&mut self.commands);
+        let first_new_event = self.events.len();
         if let Err(error) = self
             .animator
             .tick(dt, &signals, &commands, &mut self.events)
@@ -106,6 +116,29 @@ impl PlayerAnimation {
             error_once(&format!("player-animation:{error}"), || {
                 format!("player animation: the step failed: {error}")
             });
+        }
+        self.follow_presence(first_new_event, dt);
+    }
+
+    /// Moves the presence on by the arm's reports since `first_new_event`; a raise that takes too
+    /// long ends without one.
+    fn follow_presence(&mut self, first_new_event: usize, dt: f32) {
+        for event in &self.events[first_new_event..] {
+            self.presence = match event {
+                ActorEvent::PipboyRaised => self.presence.raised(),
+                ActorEvent::PipboyLowered => self.presence.lowered(),
+                _ => self.presence,
+            };
+        }
+        if self.presence != PipBoyPresence::Raising {
+            return;
+        }
+        self.raising_for += dt;
+        if self.raising_for > RAISE_TIMEOUT_SECONDS {
+            tracing::warn!(
+                "player animation: the Pip-Boy raise did not end within {RAISE_TIMEOUT_SECONDS} s; it counts as up"
+            );
+            self.presence = self.presence.raised();
         }
     }
 
@@ -143,6 +176,11 @@ impl PlayerAnimation {
             } else {
                 ActorCommand::PipboyClose
             });
+            let presence = self.presence.commanded(observation.pipboy_open);
+            if presence == PipBoyPresence::Raising && self.presence != PipBoyPresence::Raising {
+                self.raising_for = 0.0;
+            }
+            self.presence = presence;
         }
         if observation.launched {
             self.commands.push(ActorCommand::Jump);
@@ -239,13 +277,29 @@ impl SimWorld {
         if !self.player.spawned || self.player.pending_spawn.is_some() {
             return None;
         }
-        let alpha = if self.pipboy.open {
+        let alpha = if self.world_paused() {
             (animation.paused_accumulator / FIXED_DT).clamp(0.0, 1.0)
         } else {
             self.interp_alpha()
         };
         animation.animator.pose(alpha, out);
         Some(out)
+    }
+
+    /// Where the Pip-Boy is. Without an animated player there is no arm to wait for: it is up
+    /// while open and down while closed.
+    pub fn pipboy_presence(&self) -> PipBoyPresence {
+        match &self.player_animation {
+            Some(animation) => animation.presence,
+            None if self.pipboy.open => PipBoyPresence::Up,
+            None => PipBoyPresence::Down,
+        }
+    }
+
+    /// The world stands still while the Pip-Boy is up and still wanted; closing it lets the world
+    /// run again at once, while the arm lowers it.
+    pub(super) fn world_paused(&self) -> bool {
+        self.pipboy.open && self.pipboy_presence() == PipBoyPresence::Up
     }
 
     /// The player's animation events since the last drain, in order.
@@ -273,8 +327,8 @@ impl SimWorld {
         });
     }
 
-    /// Keeps the player's animation running while the world is paused (the Pip-Boy is open), so
-    /// the Pip-Boy can be raised and lowered; the player stands still meanwhile.
+    /// Keeps the player's animation running while the world is paused (the Pip-Boy is up), so the
+    /// Pip-Boy can be lowered again; the player stands still meanwhile.
     pub(super) fn animate_player_while_paused(&mut self, frame_dt: f32) {
         self.animate_player(false, true, |animation, observation| {
             animation.step_paused(observation, frame_dt);
@@ -373,16 +427,93 @@ mod tests {
         );
     }
 
-    #[test]
-    fn the_pipboy_is_raised_and_lowered_while_the_world_stays_paused() {
+    /// An animated player with the Pip-Boy raised and the world paused.
+    fn pipboy_up() -> SimWorld {
         let mut sim = animated_player();
-        let before = position(&sim);
         sim.apply(SimCommand::PipBoy(PipBoyAction::Open));
         assert_eq!(frames(&mut sim, 1.0), [ActorEvent::PipboyRaised]);
+        sim
+    }
+
+    #[test]
+    fn the_world_runs_while_the_pipboy_is_raised_and_pauses_once_it_is_up() {
+        let mut sim = animated_player();
+        sim.apply(SimCommand::PipBoy(PipBoyAction::Open));
+        assert_eq!(sim.world_dt(0.1), 0.1, "world time passes during the raise");
+        sim.tick(FIXED_DT);
+        assert_eq!(sim.pipboy_presence(), PipBoyPresence::Raising);
+        assert_eq!(
+            sim.stats().steps_last_tick,
+            1,
+            "the world steps during the raise"
+        );
+
+        assert_eq!(frames(&mut sim, 1.0), [ActorEvent::PipboyRaised]);
+        assert_eq!(sim.pipboy_presence(), PipBoyPresence::Up);
+        let before = position(&sim);
+        sim.tick(FIXED_DT);
         assert_eq!(sim.stats().steps_last_tick, 0, "the world is paused");
+        assert_eq!(sim.world_dt(0.1), 0.0);
         assert_eq!(position(&sim), before);
+    }
+
+    #[test]
+    fn closing_lets_the_world_run_at_once_while_the_arm_lowers() {
+        let mut sim = pipboy_up();
         sim.apply(SimCommand::PipBoy(PipBoyAction::Close));
+        assert_eq!(sim.world_dt(0.1), 0.1);
+        sim.tick(FIXED_DT);
+        assert_eq!(sim.stats().steps_last_tick, 1);
+        assert_eq!(sim.pipboy_presence(), PipBoyPresence::Lowering);
         assert_eq!(frames(&mut sim, 1.0), [ActorEvent::PipboyLowered]);
+        assert_eq!(sim.pipboy_presence(), PipBoyPresence::Down);
+    }
+
+    #[test]
+    fn reopening_while_the_arm_lowers_raises_it_again_and_pauses_once_up() {
+        let mut sim = pipboy_up();
+        sim.apply(SimCommand::PipBoy(PipBoyAction::Close));
+        sim.tick(FIXED_DT);
+        sim.apply(SimCommand::PipBoy(PipBoyAction::Open));
+        sim.tick(FIXED_DT);
+        assert_eq!(sim.pipboy_presence(), PipBoyPresence::Raising);
+        assert_eq!(frames(&mut sim, 1.0), [ActorEvent::PipboyRaised]);
+        assert_eq!(sim.pipboy_presence(), PipBoyPresence::Up);
+        sim.tick(FIXED_DT);
+        assert_eq!(sim.stats().steps_last_tick, 0);
+    }
+
+    #[test]
+    fn opening_and_closing_between_two_steps_leaves_the_pipboy_down() {
+        let mut sim = animated_player();
+        sim.apply(SimCommand::PipBoy(PipBoyAction::Open));
+        sim.apply(SimCommand::PipBoy(PipBoyAction::Close));
+        assert_eq!(frames(&mut sim, 1.0), []);
+        assert_eq!(sim.pipboy_presence(), PipBoyPresence::Down);
+    }
+
+    #[test]
+    fn a_raise_the_graph_never_reports_counts_as_up_after_the_timeout() {
+        let mut animation = PlayerAnimation::new(Box::new(test_animator()), HashMap::new());
+        animation.presence = PipBoyPresence::Raising;
+        animation.follow_presence(0, RAISE_TIMEOUT_SECONDS);
+        assert_eq!(
+            animation.presence,
+            PipBoyPresence::Raising,
+            "not past the timeout"
+        );
+        animation.follow_presence(0, FIXED_DT);
+        assert_eq!(animation.presence, PipBoyPresence::Up);
+    }
+
+    #[test]
+    fn without_an_animated_player_the_pipboy_is_up_while_open() {
+        let mut sim = spawned_at(flat_world(), SPAWN_AT);
+        assert_eq!(sim.pipboy_presence(), PipBoyPresence::Down);
+        sim.apply(SimCommand::PipBoy(PipBoyAction::Open));
+        assert_eq!(sim.pipboy_presence(), PipBoyPresence::Up);
+        sim.apply(SimCommand::PipBoy(PipBoyAction::Close));
+        assert_eq!(sim.pipboy_presence(), PipBoyPresence::Down);
     }
 
     #[test]

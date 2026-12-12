@@ -1,0 +1,78 @@
+//! Where the Pip-Boy is: down at the player's side, raised to the face, or on its way.
+
+/// Where the Pip-Boy is. The world pauses only while it is up; it keeps running while the arm
+/// raises and lowers it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PipBoyPresence {
+    #[default]
+    Down,
+    Raising,
+    Up,
+    Lowering,
+}
+
+impl PipBoyPresence {
+    /// The presence once the arm was told to open (`true`) or to close the Pip-Boy.
+    #[must_use]
+    pub fn commanded(self, open: bool) -> Self {
+        match (self, open) {
+            (Self::Up, true) => Self::Up,
+            (_, true) => Self::Raising,
+            (Self::Down, false) => Self::Down,
+            (_, false) => Self::Lowering,
+        }
+    }
+
+    /// The presence once the arm reports the Pip-Boy raised; only a raise in progress ends.
+    #[must_use]
+    pub fn raised(self) -> Self {
+        if self == Self::Raising {
+            Self::Up
+        } else {
+            self
+        }
+    }
+
+    /// The presence once the arm reports the Pip-Boy lowered; only a lowering in progress ends.
+    #[must_use]
+    pub fn lowered(self) -> Self {
+        if self == Self::Lowering {
+            Self::Down
+        } else {
+            self
+        }
+    }
+
+    pub fn is_down(self) -> bool {
+        self == Self::Down
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::PipBoyPresence::{Down, Lowering, Raising, Up};
+
+    #[test]
+    fn opening_raises_from_anywhere_but_up_and_closing_lowers_from_anywhere_but_down() {
+        assert_eq!(Down.commanded(true), Raising);
+        assert_eq!(Lowering.commanded(true), Raising);
+        assert_eq!(Raising.commanded(true), Raising);
+        assert_eq!(Up.commanded(true), Up);
+        assert_eq!(Up.commanded(false), Lowering);
+        assert_eq!(Raising.commanded(false), Lowering);
+        assert_eq!(Lowering.commanded(false), Lowering);
+        assert_eq!(Down.commanded(false), Down);
+    }
+
+    #[test]
+    fn only_the_movement_in_progress_ends_on_the_arms_report() {
+        assert_eq!(Raising.raised(), Up);
+        assert_eq!(Lowering.raised(), Lowering, "a late raise after a close");
+        assert_eq!(Lowering.lowered(), Down);
+        assert_eq!(Raising.lowered(), Raising, "a late lowering after a reopen");
+        for settled in [Down, Up] {
+            assert_eq!(settled.raised(), settled);
+            assert_eq!(settled.lowered(), settled);
+        }
+    }
+}

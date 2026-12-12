@@ -360,9 +360,10 @@ impl SimWorld {
         self.weather.as_ref().map(WeatherCycle::snapshot)
     }
 
-    /// The seconds of world time a frame of `dt` seconds carries: none while the Pip-Boy is open.
+    /// The seconds of world time a frame of `dt` seconds carries: none while the Pip-Boy pauses
+    /// the world.
     pub fn world_dt(&self, dt: f32) -> f32 {
-        if self.pipboy.open { 0.0 } else { dt }
+        if self.world_paused() { 0.0 } else { dt }
     }
 
     /// Advances the world clock and the weather for one frame. The clock runs only in gameplay
@@ -715,7 +716,7 @@ impl SimWorld {
     /// `RUST_LOG=openfo4=trace OPENFO4_LOG_SPANS=1`.
     pub fn tick(&mut self, frame_dt: f32) {
         self.place_pending_player_marker();
-        if self.pipboy.open {
+        if self.world_paused() {
             self.accumulator = 0.0;
             self.steps_last_tick = 0;
             self.animate_player_while_paused(frame_dt);
@@ -1325,8 +1326,10 @@ mod tests {
         sim.apply(SimCommand::PipBoy(action));
     }
 
+    /// Without an animated player there is no raise to wait for: the Pip-Boy pauses the world as
+    /// soon as it opens. The animated player's timing is tested in `player_anim`.
     #[test]
-    fn no_steps_run_while_the_pipboy_is_open() {
+    fn without_an_animated_player_no_steps_run_while_the_pipboy_is_open() {
         let mut sim = SimWorld::new(
             PlayerMovement::default(),
             EyeHeights::default(),
@@ -1338,7 +1341,7 @@ mod tests {
     }
 
     #[test]
-    fn closing_the_pipboy_resumes_stepping_without_a_catch_up_burst() {
+    fn without_an_animated_player_closing_the_pipboy_resumes_stepping_without_a_catch_up_burst() {
         let mut sim = SimWorld::new(
             PlayerMovement::default(),
             EyeHeights::default(),
@@ -1908,7 +1911,7 @@ mod tests {
         }
 
         #[test]
-        fn an_open_pipboy_stops_the_clock_and_the_world_time_of_the_frame() {
+        fn without_an_animated_player_an_open_pipboy_stops_the_clock_and_the_world_time() {
             let mut sim = SimWorld::new(
                 PlayerMovement::default(),
                 EyeHeights::default(),
