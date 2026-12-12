@@ -9,7 +9,7 @@ pub mod scene;
 pub mod skin_joints;
 pub mod skin_vertex;
 #[cfg(test)]
-mod test_fixtures;
+pub(crate) mod test_fixtures;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, mpsc};

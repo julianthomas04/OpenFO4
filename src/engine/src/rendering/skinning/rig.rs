@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use glam::{Mat4, Vec3};
 
 use super::gpu_mesh::GpuSkinnedMesh;
-use super::materials::{CharacterGpuContext, MaterialOverride, PartPolicy};
+use super::materials::{CharacterGpuContext, MaterialOverride, NodeMaterial, PartPolicy};
 use super::skin_joints::{JointMergeError, merge_missing_skin_joints};
 use crate::anim::character_assets::{
     AnimationFileError, CharacterAssets, CharacterAssetsError, ClipPackEntry, SkeletonLoadError,
@@ -39,6 +39,8 @@ pub enum CreatureLoadError {
     JointMerge(#[from] JointMergeError),
     #[error("creature has no body meshes")]
     NoBodies,
+    #[error("the carrier skeleton has no '{joint}' joint to attach '{path}' to")]
+    NoAttachmentJoint { path: String, joint: String },
     #[error("body '{path}' does not exist")]
     BodyMissing { path: String },
     #[error("body '{path}': {source}")]
@@ -75,6 +77,20 @@ impl LoadedPack {
     pub fn clip_named(&self, name: &str) -> Option<&Clip> {
         self.by_name.get(name).map(|&index| &self.clips[index])
     }
+}
+
+/// A rigid model and the carrier joint it rides, e.g. the Pip-Boy on `PipboyBone` or a weapon on
+/// `WEAPON`.
+#[derive(Clone, Copy, Debug)]
+pub struct RigidAttachmentDef<'a> {
+    /// Full file path of the model.
+    pub path: &'a str,
+    /// The carrier's joint the model's root rides on.
+    pub joint: &'a str,
+    /// Nodes left out with their subtrees, besides those the converter hides.
+    pub skipped_nodes: &'a [&'a str],
+    /// Mesh nodes that draw with a material made elsewhere instead of their own.
+    pub node_materials: &'a [NodeMaterial<'a>],
 }
 
 /// Everything shared by all instances of one creature. Clip packs load on first use.
@@ -139,6 +155,40 @@ impl CreatureRig {
             assets.skeleton,
             assets.rest_model_pose,
             meshes,
+            String::new(),
+            Vec::new(),
+        ))
+    }
+
+    /// A rigid model riding a joint of `carrier`, as a rig of the carrier's skeleton: an instance
+    /// posed with the carrier's model pose and placed with its transform draws the model on the
+    /// joint. It has no clip packs; its name is the model path.
+    pub fn rigid_attachment(
+        carrier: &CreatureRig,
+        def: &RigidAttachmentDef<'_>,
+        gpu: &mut CharacterGpuContext,
+    ) -> Result<Self, CreatureLoadError> {
+        require_body_file(def.path)?;
+        let joint = carrier.skeleton.index_of(def.joint).ok_or_else(|| {
+            CreatureLoadError::NoAttachmentJoint {
+                path: def.path.to_owned(),
+                joint: def.joint.to_owned(),
+            }
+        })?;
+        let body_error = |source| CreatureLoadError::Body {
+            path: def.path.to_owned(),
+            source,
+        };
+        let mesh =
+            SkinnedMesh::load_rigid_attached(def.path, &carrier.skeleton, joint, def.skipped_nodes)
+                .map_err(body_error)?;
+        let mesh = GpuSkinnedMesh::upload(&mesh, PartPolicy::Attachment(def.node_materials), gpu)
+            .map_err(body_error)?;
+        Ok(Self::assemble(
+            def.path.to_owned(),
+            carrier.skeleton.clone(),
+            carrier.rest_model_pose.clone(),
+            vec![mesh],
             String::new(),
             Vec::new(),
         ))

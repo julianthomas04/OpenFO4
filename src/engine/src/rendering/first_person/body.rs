@@ -10,6 +10,7 @@ use crate::anim::first_person_eye::CAMERA_BONE;
 use crate::anim::pose::{PoseError, local_to_model};
 use crate::anim::skeleton::{JointIndex, Trs};
 use crate::bethesda_space::rotation_to_engine;
+use crate::rendering::first_person::attachment::CarrierPose;
 use crate::rendering::skinning::CharacterSystem;
 use crate::rendering::skinning::character::CharacterId;
 use crate::rendering::skinning::materials::CharacterGpuContext;
@@ -27,6 +28,8 @@ pub const DEFAULT_OUTFIT: [&str; 2] = [
 pub enum BodyError {
     #[error("first-person body: {0}; re-run the installer")]
     Load(#[from] CreatureLoadError),
+    #[error("first-person attachment: {0}; re-run the installer")]
+    Attachment(CreatureLoadError),
     #[error("first-person skeleton has no '{CAMERA_BONE}' bone to anchor the body at the eye")]
     NoCameraBone,
     #[error("the first-person body is not in the character system")]
@@ -84,14 +87,20 @@ impl FirstPersonBody {
         })
     }
 
+    /// The rig attachments are loaded onto.
+    pub fn rig(&self) -> &CreatureRig {
+        &self.rig
+    }
+
     /// Shows the body in `local_pose` (the first joints of the rig, the rest at rest) with its
-    /// `Camera` bone at the eye, facing and pitched like the view.
+    /// `Camera` bone at the eye, facing and pitched like the view; returns the pose and place the
+    /// attachments follow.
     pub fn show(
         &mut self,
         system: &mut CharacterSystem,
         local_pose: &[Trs],
         view: &BodyView,
-    ) -> Result<(), BodyError> {
+    ) -> Result<CarrierPose<'_>, BodyError> {
         let joints = self.local.len();
         if local_pose.len() > joints {
             return Err(BodyError::PoseLength {
@@ -111,7 +120,10 @@ impl FirstPersonBody {
         let character = system.character_mut(id).ok_or(BodyError::NotSpawned)?;
         character.set_model_pose(&self.model);
         character.set_transform(transform);
-        Ok(())
+        Ok(CarrierPose {
+            model_pose: &self.model,
+            transform,
+        })
     }
 
     /// Takes the body out of the character system until it is shown again.

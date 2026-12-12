@@ -80,3 +80,30 @@ pub(crate) fn write(dir: &tempfile::TempDir, name: &str, bytes: &[u8]) -> String
     std::fs::write(&path, bytes).unwrap();
     path.to_string_lossy().into_owned()
 }
+
+/// `nodes` are the JSON objects of the hierarchy; a node with `"mesh":0` carries an unskinned
+/// triangle at (0,0,0), (1,0,0), (0,1,0) in its own space.
+pub(crate) fn rigid_glb(nodes: &str) -> Vec<u8> {
+    let mut bin: Vec<u8> = [0.0_f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0]
+        .into_iter()
+        .flat_map(f32::to_le_bytes)
+        .collect();
+    let positions_length = bin.len();
+    bin.extend([0_u16, 1, 2].into_iter().flat_map(u16::to_le_bytes));
+    let indices_length = bin.len() - positions_length;
+    bin.resize(bin.len().next_multiple_of(4), 0);
+    let json = format!(
+        r#"{{"asset":{{"version":"2.0"}},
+        "buffers":[{{"byteLength":{length}}}],
+        "bufferViews":[
+            {{"buffer":0,"byteOffset":0,"byteLength":{positions_length}}},
+            {{"buffer":0,"byteOffset":{positions_length},"byteLength":{indices_length}}}],
+        "accessors":[
+            {{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]}},
+            {{"bufferView":1,"componentType":5123,"count":3,"type":"SCALAR"}}],
+        "meshes":[{{"primitives":[{{"attributes":{{"POSITION":0}},"indices":1}}]}}],
+        "nodes":[{nodes}]}}"#,
+        length = bin.len(),
+    );
+    glb_container(&json, &bin)
+}

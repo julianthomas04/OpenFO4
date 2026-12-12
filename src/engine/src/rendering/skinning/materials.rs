@@ -37,6 +37,28 @@ pub struct MaterialOverride {
     pub replacement: String,
 }
 
+/// A material made outside the asset, e.g. over a render target: the parts read from `node` draw
+/// with it, and the rig holds no reference to its textures.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NodeMaterial<'a> {
+    pub node: &'a str,
+    pub material_id: u32,
+}
+
+impl NodeMaterial<'_> {
+    fn resolved(self) -> ResolvedMaterial {
+        ResolvedMaterial {
+            material_id: self.material_id,
+            kind: SurfaceKind::Opaque,
+            is_effect: false,
+            two_sided: false,
+            alpha_cutoff: 0.0,
+            alpha_mult: 1.0,
+            texture_refs: Vec::new(),
+        }
+    }
+}
+
 /// How a mesh's parts are turned into draws.
 #[derive(Clone, Copy)]
 pub enum PartPolicy<'a> {
@@ -45,9 +67,23 @@ pub enum PartPolicy<'a> {
     /// A placed prop follows the static path: material swaps apply, helper and
     /// water shapes are not drawn, effect shapes are.
     Prop(&'a [MaterialOverride]),
+    /// A model carried on a joint: every part draws with its own material, except the parts of
+    /// the nodes given a material of their own.
+    Attachment(&'a [NodeMaterial<'a>]),
 }
 
 impl<'a> PartPolicy<'a> {
+    /// The material a part of `node` draws with instead of resolving its own, if any.
+    pub fn node_material(self, node: &str) -> Option<ResolvedMaterial> {
+        let Self::Attachment(materials) = self else {
+            return None;
+        };
+        materials
+            .iter()
+            .find(|material| material.node == node)
+            .map(|material| material.resolved())
+    }
+
     /// Whether a part draws only while the debug "Show FX" toggle is on. A
     /// placed prop follows the static path's rule for skinned shapes; creatures always draw.
     pub fn hides_part_by_default(self, name: Option<&str>) -> bool {
