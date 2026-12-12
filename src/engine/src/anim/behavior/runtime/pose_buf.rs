@@ -1,7 +1,7 @@
 //! Pose buffers with per-joint coverage: how much of each joint the generator actually animates.
 //! A clip that lacks a joint's track covers it with 0, so blends fill it from the other inputs.
 
-use crate::anim::pose_ops::{BoneWeights, PoseOpError, add_additive, blend_masked};
+use crate::anim::pose_ops::{BoneWeights, PoseOpError, add_additive, blend};
 use crate::anim::skeleton::Trs;
 
 #[derive(Clone, Debug)]
@@ -50,10 +50,7 @@ impl PoseBuf {
         mask: Option<&BoneWeights>,
     ) -> Result<(), PoseOpError> {
         for (joint, (local, change)) in self.local.iter_mut().zip(&delta.local).enumerate() {
-            let mask = mask.map_or(1.0, |mask| {
-                mask.weights().get(joint).copied().unwrap_or(0.0)
-            });
-            let joint_weight = weight * delta.coverage[joint] * mask;
+            let joint_weight = weight * delta.coverage[joint] * mask_weight(mask, joint);
             if joint_weight > 0.0 {
                 add_additive(
                     std::slice::from_mut(local),
@@ -70,13 +67,14 @@ impl PoseBuf {
         if !self.additive {
             return Ok(());
         }
-        let delta = PoseBuf {
-            local: std::mem::replace(&mut self.local, rest.to_vec()),
-            coverage: self.coverage.clone(),
-            additive: true,
-        };
         self.additive = false;
-        self.apply_additive(&delta, 1.0, None)
+        for ((local, base), &covered) in self.local.iter_mut().zip(rest).zip(&self.coverage) {
+            let delta = std::mem::replace(local, *base);
+            if covered > 0.0 {
+                add_additive(std::slice::from_mut(local), &[delta], covered)?;
+            }
+        }
+        Ok(())
     }
 
     /// Adds `src` with `weight` (scaled per joint by `mask` and by `src`'s coverage) to a weighted
@@ -87,52 +85,50 @@ impl PoseBuf {
         weight: f32,
         mask: Option<&BoneWeights>,
     ) -> Result<(), PoseOpError> {
-        let fractions = self
-            .coverage
-            .iter_mut()
-            .zip(&src.coverage)
-            .enumerate()
-            .map(|(joint, (total, covered))| {
-                let mask = mask.map_or(1.0, |mask| {
-                    mask.weights().get(joint).copied().unwrap_or(0.0)
-                });
-                let added = weight * covered * mask;
-                if added <= 0.0 {
-                    return 0.0;
-                }
-                *total += added;
-                added / *total
-            })
-            .collect();
-        blend_masked(
-            &mut self.local,
-            &src.local,
-            1.0,
-            &BoneWeights::new(fractions),
-        )
+        for joint in 0..self.local.len() {
+            let added = weight * src.coverage[joint] * mask_weight(mask, joint);
+            if added <= 0.0 {
+                continue;
+            }
+            self.coverage[joint] += added;
+            blend_joint(
+                &mut self.local[joint],
+                &src.local[joint],
+                added / self.coverage[joint],
+            )?;
+        }
+        Ok(())
     }
 
     /// Replaces the joints `mask` selects with `src`, keeping the rest.
     pub fn overlay(&mut self, src: &PoseBuf, mask: &BoneWeights) -> Result<(), PoseOpError> {
-        let fractions = self
-            .coverage
-            .iter_mut()
-            .zip(&src.coverage)
-            .enumerate()
-            .map(|(joint, (total, covered))| {
-                let fraction =
-                    (covered * mask.weights().get(joint).copied().unwrap_or(0.0)).clamp(0.0, 1.0);
-                *total += (1.0 - *total) * fraction;
-                fraction
-            })
-            .collect();
-        blend_masked(
-            &mut self.local,
-            &src.local,
-            1.0,
-            &BoneWeights::new(fractions),
-        )
+        for joint in 0..self.local.len() {
+            let fraction = (src.coverage[joint] * mask_weight(Some(mask), joint)).clamp(0.0, 1.0);
+            if fraction <= 0.0 {
+                continue;
+            }
+            self.coverage[joint] += (1.0 - self.coverage[joint]) * fraction;
+            blend_joint(&mut self.local[joint], &src.local[joint], fraction)?;
+        }
+        Ok(())
     }
+}
+
+fn mask_weight(mask: Option<&BoneWeights>, joint: usize) -> f32 {
+    mask.map_or(1.0, |mask| {
+        mask.weights().get(joint).copied().unwrap_or(0.0)
+    })
+}
+
+/// Moves `joint` the `fraction` of the way to `target`.
+fn blend_joint(joint: &mut Trs, target: &Trs, fraction: f32) -> Result<(), PoseOpError> {
+    let current = *joint;
+    blend(
+        std::slice::from_mut(joint),
+        &[current],
+        std::slice::from_ref(target),
+        fraction,
+    )
 }
 
 /// Reuses pose buffers across the recursive pose build.

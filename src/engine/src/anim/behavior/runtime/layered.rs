@@ -10,6 +10,7 @@ use crate::anim::behavior::format::BlendCurve;
 use crate::anim::behavior::graph::{NodeId, cyclic_params, offset_params};
 use crate::anim::behavior::names::EventId;
 use crate::anim::pose_ops::{Crossfade, blend};
+use crate::anim::skeleton::Trs;
 use crate::utils::warn_once;
 
 fn warn(ctx: &Ctx<'_>, id: NodeId, topic: &str, message: impl FnOnce() -> String) {
@@ -82,9 +83,14 @@ pub(super) fn generate_offset(
 
 #[derive(Clone, Debug, Default)]
 pub(in crate::anim::behavior) struct CyclicState {
-    /// The last pose this node produced, the start of the next cross-blend.
-    last: Option<PoseBuf>,
-    fade: Option<(Crossfade, PoseBuf)>,
+    /// The last pose this node produced (empty before the first), the start of the next
+    /// cross-blend.
+    last: Vec<Trs>,
+    last_coverage: Vec<f32>,
+    /// The pose a running cross-blend starts from.
+    from: Vec<Trs>,
+    from_coverage: Vec<f32>,
+    fade: Option<Crossfade>,
 }
 
 fn cyclic_state<'s>(ctx: &'s mut Ctx<'_>, id: NodeId) -> &'s mut CyclicState {
@@ -102,7 +108,7 @@ fn set_frozen(ctx: &mut Ctx<'_>, blender: Option<NodeId>, frozen: bool) {
 
 pub(super) fn advance_cyclic(ctx: &mut Ctx<'_>, id: NodeId, blender: Option<NodeId>, dt: f32) {
     let state = cyclic_state(ctx, id);
-    if let Some((fade, _)) = &mut state.fade {
+    if let Some(fade) = &mut state.fade {
         fade.advance(dt);
         if fade.is_complete() {
             state.fade = None;
@@ -130,10 +136,11 @@ pub(super) fn cyclic_event(
         set_frozen(ctx, blender, false);
         let duration = ctx.param(id, cyclic_params::DURATION);
         let state = cyclic_state(ctx, id);
-        state.fade = state
-            .last
-            .clone()
-            .map(|from| (Crossfade::new(duration), from));
+        if !state.last.is_empty() {
+            state.from.clone_from(&state.last);
+            state.from_coverage.clone_from(&state.last_coverage);
+            state.fade = Some(Crossfade::new(duration));
+        }
     }
     if let Some(blender) = blender {
         handle_event(ctx, blender, event);
@@ -142,7 +149,10 @@ pub(super) fn cyclic_event(
 
 pub(super) fn deactivate_cyclic(ctx: &mut Ctx<'_>, id: NodeId, blender: Option<NodeId>) {
     set_frozen(ctx, blender, false);
-    *cyclic_state(ctx, id) = CyclicState::default();
+    let state = cyclic_state(ctx, id);
+    state.last.clear();
+    state.last_coverage.clear();
+    state.fade = None;
 }
 
 pub(super) fn generate_cyclic(
@@ -156,18 +166,27 @@ pub(super) fn generate_cyclic(
         generate_absolute(ctx, blender, out);
     }
     let state = cyclic_state(ctx, id);
-    if let Some((fade, from)) = &state.fade {
-        let target = out.local.clone();
+    let mut failure = None;
+    if let Some(fade) = &state.fade {
         let weight = shape(curve, fade.weight());
-        let blended = blend(&mut out.local, &from.local, &target, weight);
-        for (coverage, from) in out.coverage.iter_mut().zip(&from.coverage) {
-            *coverage = coverage.max(*from);
-        }
-        if let Err(error) = blended {
-            warn(ctx, id, "cyclic-blend", || {
-                format!("cross-blend failed: {error}")
-            });
+        for (joint, (target, from)) in out.local.iter_mut().zip(&state.from).enumerate() {
+            let goal = *target;
+            if let Err(error) = blend(
+                std::slice::from_mut(target),
+                std::slice::from_ref(from),
+                &[goal],
+                weight,
+            ) {
+                failure = Some(error);
+            }
+            out.coverage[joint] = out.coverage[joint].max(state.from_coverage[joint]);
         }
     }
-    cyclic_state(ctx, id).last = Some(out.clone());
+    state.last.clone_from(&out.local);
+    state.last_coverage.clone_from(&out.coverage);
+    if let Some(error) = failure {
+        warn(ctx, id, "cyclic-blend", || {
+            format!("cross-blend failed: {error}")
+        });
+    }
 }

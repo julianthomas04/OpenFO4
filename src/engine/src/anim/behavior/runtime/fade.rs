@@ -102,49 +102,57 @@ impl FadeStack {
         }
     }
 
-    /// Effective blend weight of each layer's target, bottom first; the weights sum to 1.
-    pub fn weights(&self) -> Vec<(usize, f32)> {
+    /// Writes the effective blend weight of each layer's target into `out`, bottom first; the
+    /// weights sum to 1.
+    pub fn weights_into(&self, out: &mut Vec<(usize, f32)>) {
+        out.clear();
         let mut remaining = 1.0;
-        let mut weights: Vec<_> = self
-            .layers
-            .iter()
-            .rev()
-            .map(|layer| {
-                let weight = layer.weight() * remaining;
-                remaining -= weight;
-                (layer.target, weight)
-            })
-            .collect();
-        weights.reverse();
-        weights
+        for layer in self.layers.iter().rev() {
+            let weight = layer.weight() * remaining;
+            remaining -= weight;
+            out.push((layer.target, weight));
+        }
+        out.reverse();
     }
 
-    /// Each target with whether its events and annotations count: a fading-in layer with
-    /// `ignoreToGenerator` does not, and neither does anything below a layer with `ignoreFromGenerator`.
-    pub fn targets_with_output(&self) -> Vec<(usize, bool)> {
+    /// Writes each target with whether its events and annotations count into `out`: a fading-in
+    /// layer with `ignoreToGenerator` does not, and neither does anything below a layer with
+    /// `ignoreFromGenerator`.
+    pub fn targets_with_output_into(&self, out: &mut Vec<(usize, bool)>) {
+        out.clear();
         let below_ignored = self.layers.iter().rposition(|layer| {
             layer.fade.is_some() && layer.event_mode == EffectEventMode::IgnoreFromGenerator
         });
-        self.layers
-            .iter()
-            .enumerate()
-            .map(|(index, layer)| {
-                let ignored_as_to =
-                    layer.fade.is_some() && layer.event_mode == EffectEventMode::IgnoreToGenerator;
-                let ignored_as_from = below_ignored.is_some_and(|top| index < top);
-                (layer.target, !ignored_as_to && !ignored_as_from)
-            })
-            .collect()
-    }
-
-    pub fn targets(&self) -> impl Iterator<Item = usize> + '_ {
-        self.layers.iter().map(|layer| layer.target)
+        out.extend(self.layers.iter().enumerate().map(|(index, layer)| {
+            let ignored_as_to =
+                layer.fade.is_some() && layer.event_mode == EffectEventMode::IgnoreToGenerator;
+            let ignored_as_from = below_ignored.is_some_and(|top| index < top);
+            (layer.target, !ignored_as_to && !ignored_as_from)
+        }));
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    impl FadeStack {
+        fn weights(&self) -> Vec<(usize, f32)> {
+            let mut out = Vec::new();
+            self.weights_into(&mut out);
+            out
+        }
+
+        fn targets(&self) -> impl Iterator<Item = usize> + '_ {
+            self.layers.iter().map(|layer| layer.target)
+        }
+
+        fn targets_with_output(&self) -> Vec<(usize, bool)> {
+            let mut out = Vec::new();
+            self.targets_with_output_into(&mut out);
+            out
+        }
+    }
 
     fn linear(duration: f32) -> FadeSpec {
         FadeSpec {

@@ -283,9 +283,10 @@ fn advance_damping(ctx: &mut Ctx<'_>, id: NodeId, dt: f32) {
 }
 
 fn evaluate_expressions(ctx: &mut Ctx<'_>, id: NodeId, list: &[ExpressionNode]) {
-    let ModifierState::Expressions(mut memory) = state(ctx, id).clone() else {
+    let ModifierState::Expressions(memory) = state(ctx, id) else {
         return;
     };
+    let mut memory = std::mem::take(memory);
     for (expression, memory) in list.iter().zip(&mut memory) {
         let value = expression
             .statement

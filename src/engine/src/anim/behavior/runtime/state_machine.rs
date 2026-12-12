@@ -15,24 +15,51 @@ use crate::utils::warn_once;
 /// A selector cross-fades from the previous child to the newly selected one.
 const SELECTOR_MAX_FADES: usize = 2;
 
+/// A fade stack with the buffers its per-tick walks reuse. A state machine's targets are indices
+/// into its states, a selector's into its generators.
 #[derive(Clone, Debug, Default)]
-pub(in crate::anim::behavior) struct MachineState {
-    /// Targets are indices into the machine's states.
+pub(in crate::anim::behavior) struct FadeState {
     pub fades: FadeStack,
+    layers: Vec<(usize, f32)>,
+    targets: Vec<(usize, bool)>,
 }
 
-#[derive(Clone, Debug, Default)]
-pub(in crate::anim::behavior) struct SelectorState {
-    /// Targets are indices into the selector's generators.
-    pub fades: FadeStack,
+pub(in crate::anim::behavior) type MachineState = FadeState;
+pub(in crate::anim::behavior) type SelectorState = FadeState;
+
+fn fade_state<'s>(ctx: &'s mut Ctx<'_>, id: NodeId) -> &'s mut FadeState {
+    match &mut ctx.states[id.index()].data {
+        NodeData::StateMachine(state) | NodeData::Selector(state) => state,
+        other => unreachable!("node {id:?} has no fade stack: {other:?}"),
+    }
 }
 
 fn fades<'s>(ctx: &'s mut Ctx<'_>, id: NodeId) -> &'s mut FadeStack {
-    match &mut ctx.states[id.index()].data {
-        NodeData::StateMachine(state) => &mut state.fades,
-        NodeData::Selector(state) => &mut state.fades,
-        other => unreachable!("node {id:?} has no fade stack: {other:?}"),
-    }
+    &mut fade_state(ctx, id).fades
+}
+
+/// The node's targets with whether their output counts, in a buffer to hand back with
+/// [`return_targets`]. Children never reach this node's state, so it is safe to walk them.
+fn borrow_targets(ctx: &mut Ctx<'_>, id: NodeId) -> Vec<(usize, bool)> {
+    let state = fade_state(ctx, id);
+    let mut targets = std::mem::take(&mut state.targets);
+    state.fades.targets_with_output_into(&mut targets);
+    targets
+}
+
+fn return_targets(ctx: &mut Ctx<'_>, id: NodeId, targets: Vec<(usize, bool)>) {
+    fade_state(ctx, id).targets = targets;
+}
+
+fn borrow_layers(ctx: &mut Ctx<'_>, id: NodeId) -> Vec<(usize, f32)> {
+    let state = fade_state(ctx, id);
+    let mut layers = std::mem::take(&mut state.layers);
+    state.fades.weights_into(&mut layers);
+    layers
+}
+
+fn return_layers(ctx: &mut Ctx<'_>, id: NodeId, layers: Vec<(usize, f32)>) {
+    fade_state(ctx, id).layers = layers;
 }
 
 fn state_info<'a>(
@@ -217,7 +244,8 @@ pub(super) fn advance_machine(ctx: &mut Ctx<'_>, id: NodeId, machine: &StateMach
         start_transition(ctx, id, machine, current, to, transition.effect);
     }
     fades(ctx, id).advance(dt);
-    for (target, keep_output) in fades(ctx, id).targets_with_output() {
+    let targets = borrow_targets(ctx, id);
+    for &(target, keep_output) in &targets {
         let mark = ctx.output_mark();
         visit(ctx, machine.states[target], 0.0);
         if let Some(generator) = state_generator(ctx.behavior, machine, target) {
@@ -227,6 +255,7 @@ pub(super) fn advance_machine(ctx: &mut Ctx<'_>, id: NodeId, machine: &StateMach
             ctx.discard_output_since(mark);
         }
     }
+    return_targets(ctx, id, targets);
 }
 
 pub(super) fn machine_event(
@@ -235,17 +264,18 @@ pub(super) fn machine_event(
     machine: &StateMachineNode,
     event: EventId,
 ) {
-    let receivers: Vec<usize> = fades(ctx, id).targets().collect();
+    let receivers = borrow_targets(ctx, id);
     if let Some(current) = fades(ctx, id).current()
         && let Some((to, transition)) = find_transition(ctx, machine, current, Some(event))
     {
         start_transition(ctx, id, machine, current, to, transition.effect);
     }
-    for receiver in receivers {
+    for &(receiver, _) in &receivers {
         if let Some(generator) = state_generator(ctx.behavior, machine, receiver) {
             handle_event(ctx, generator, event);
         }
     }
+    return_targets(ctx, id, receivers);
 }
 
 /// Blends the generators of the fade stack's layers into `out`. The output is a delta when the
@@ -253,22 +283,36 @@ pub(super) fn machine_event(
 fn generate_layers(
     ctx: &mut Ctx<'_>,
     id: NodeId,
-    layers: Vec<(Option<NodeId>, f32)>,
+    generator_of: impl Fn(usize) -> Option<NodeId>,
     out: &mut PoseBuf,
 ) {
-    if let [(Some(generator), _)] = layers.as_slice() {
-        generate(ctx, *generator, out);
+    let layers = borrow_layers(ctx, id);
+    generate_layer_poses(ctx, id, &layers, generator_of, out);
+    return_layers(ctx, id, layers);
+}
+
+fn generate_layer_poses(
+    ctx: &mut Ctx<'_>,
+    id: NodeId,
+    layers: &[(usize, f32)],
+    generator_of: impl Fn(usize) -> Option<NodeId>,
+    out: &mut PoseBuf,
+) {
+    if let [(only, _)] = layers {
+        if let Some(generator) = generator_of(*only) {
+            generate(ctx, generator, out);
+        }
         return;
     }
-    let current = layers.last().and_then(|(generator, _)| *generator);
+    let current = layers.last().and_then(|(target, _)| generator_of(*target));
     let additive = current.is_some_and(|current| output_is_additive(ctx.view(), current));
     if additive {
         out.identity_delta();
     }
     let behavior = ctx.behavior;
     let rest = &behavior.rest_pose;
-    for (generator, weight) in layers {
-        let Some(generator) = generator.filter(|_| weight > 0.0) else {
+    for &(target, weight) in layers {
+        let Some(generator) = generator_of(target).filter(|_| weight > 0.0) else {
             continue;
         };
         if output_is_additive(ctx.view(), generator) != additive {
@@ -294,12 +338,13 @@ pub(super) fn generate_machine(
     machine: &StateMachineNode,
     out: &mut PoseBuf,
 ) {
-    let layers = fades(ctx, id)
-        .weights()
-        .into_iter()
-        .map(|(state, weight)| (state_generator(ctx.behavior, machine, state), weight))
-        .collect();
-    generate_layers(ctx, id, layers, out);
+    let behavior = ctx.behavior;
+    generate_layers(
+        ctx,
+        id,
+        |state| state_generator(behavior, machine, state),
+        out,
+    );
 }
 
 fn selected_index(ctx: &Ctx<'_>, id: NodeId, selector: &SelectorNode) -> Option<usize> {
@@ -334,13 +379,15 @@ pub(super) fn advance_selector(ctx: &mut Ctx<'_>, id: NodeId, selector: &Selecto
         fades(ctx, id).push(index, spec, SELECTOR_MAX_FADES);
     }
     fades(ctx, id).advance(dt);
-    for (target, keep_output) in fades(ctx, id).targets_with_output() {
+    let targets = borrow_targets(ctx, id);
+    for &(target, keep_output) in &targets {
         let mark = ctx.output_mark();
         visit(ctx, selector.generators[target], dt);
         if !keep_output {
             ctx.discard_output_since(mark);
         }
     }
+    return_targets(ctx, id, targets);
 }
 
 pub(super) fn selector_event(
@@ -349,10 +396,11 @@ pub(super) fn selector_event(
     selector: &SelectorNode,
     event: EventId,
 ) {
-    let receivers: Vec<usize> = fades(ctx, id).targets().collect();
-    for target in receivers {
+    let receivers = borrow_targets(ctx, id);
+    for &(target, _) in &receivers {
         handle_event(ctx, selector.generators[target], event);
     }
+    return_targets(ctx, id, receivers);
 }
 
 pub(super) fn generate_selector(
@@ -361,10 +409,5 @@ pub(super) fn generate_selector(
     selector: &SelectorNode,
     out: &mut PoseBuf,
 ) {
-    let layers = fades(ctx, id)
-        .weights()
-        .into_iter()
-        .map(|(index, weight)| (Some(selector.generators[index]), weight))
-        .collect();
-    generate_layers(ctx, id, layers, out);
+    generate_layers(ctx, id, |index| Some(selector.generators[index]), out);
 }
