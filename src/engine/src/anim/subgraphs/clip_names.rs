@@ -1,6 +1,7 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use crate::anim::character_assets::ClipPackEntry;
+use crate::anim::pose_ops::AdditiveMode;
 
 /// The clip names of a converted character folder, and how a graph's authored clip name finds
 /// its clip there.
@@ -14,7 +15,7 @@ use crate::anim::character_assets::ClipPackEntry;
 pub struct ClipNames {
     animations_root: String,
     by_key: HashMap<String, String>,
-    additive: HashSet<String>,
+    additive: HashMap<String, AdditiveMode>,
 }
 
 impl ClipNames {
@@ -23,14 +24,18 @@ impl ClipNames {
     /// another unit and are skipped.
     pub fn from_packs(animations_root: &str, packs: &[ClipPackEntry]) -> Self {
         let mut by_key = HashMap::new();
-        let mut additive = HashSet::new();
+        let mut additive = HashMap::new();
         for pack in packs {
             for clip in &pack.clips {
                 by_key
                     .entry(normalize(clip))
                     .or_insert_with(|| clip.clone());
             }
-            additive.extend(pack.additive_clips.iter().cloned());
+            additive.extend(
+                pack.additive_modes()
+                    .into_iter()
+                    .map(|(clip, mode)| (clip.to_owned(), mode)),
+            );
         }
         Self {
             animations_root: normalize_folder(animations_root),
@@ -63,9 +68,9 @@ impl ClipNames {
             .map(String::as_str)
     }
 
-    /// Whether the converter marked the clip (by converted name) as additive.
-    pub fn is_additive(&self, converted_name: &str) -> bool {
-        self.additive.contains(converted_name)
+    /// How the clip (by converted name) applies its deltas; `None` for a full-pose clip.
+    pub fn additive_mode(&self, converted_name: &str) -> Option<AdditiveMode> {
+        self.additive.get(converted_name).copied()
     }
 
     fn folder_below_root(&self, anim_path: &str) -> Option<String> {
@@ -105,6 +110,7 @@ pub(super) fn normalize(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::anim::character_assets::ClipBlendHint;
 
     const ROOT: &str = r"Unit\Animations";
 
@@ -113,6 +119,7 @@ mod tests {
             file: "Pack.anims.glb".to_owned(),
             clips: clips.iter().map(|c| (*c).to_owned()).collect(),
             additive_clips: additive.iter().map(|c| (*c).to_owned()).collect(),
+            clip_blend_hints: None,
         }
     }
 
@@ -222,9 +229,26 @@ mod tests {
     }
 
     #[test]
-    fn additive_clips_are_those_the_index_lists() {
+    fn without_blend_hints_the_listed_additive_clips_apply_in_the_parent_frame() {
         let names = names();
-        assert!(names.is_additive("Common/Reload"));
-        assert!(!names.is_additive("Common/Idle"));
+        assert_eq!(
+            names.additive_mode("Common/Reload"),
+            Some(AdditiveMode::Parent)
+        );
+        assert_eq!(names.additive_mode("Common/Idle"), None);
+    }
+
+    #[test]
+    fn blend_hints_choose_each_clips_additive_order() {
+        let mut hinted = pack(&["A/Full", "A/Local", "A/Parent"], &[]);
+        hinted.clip_blend_hints = Some(vec![
+            ClipBlendHint::Normal,
+            ClipBlendHint::Additive,
+            ClipBlendHint::AdditiveDeprecated,
+        ]);
+        let names = ClipNames::from_packs(ROOT, &[hinted]);
+        assert_eq!(names.additive_mode("A/Full"), None);
+        assert_eq!(names.additive_mode("A/Local"), Some(AdditiveMode::Local));
+        assert_eq!(names.additive_mode("A/Parent"), Some(AdditiveMode::Parent));
     }
 }

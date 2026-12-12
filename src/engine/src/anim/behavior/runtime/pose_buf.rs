@@ -1,15 +1,15 @@
 //! Pose buffers with per-joint coverage: how much of each joint the generator actually animates.
 //! A clip that lacks a joint's track covers it with 0, so blends fill it from the other inputs.
 
-use crate::anim::pose_ops::{BoneWeights, PoseOpError, add_additive, blend};
+use crate::anim::pose_ops::{AdditiveMode, BoneWeights, PoseOpError, add_additive_in, blend};
 use crate::anim::skeleton::Trs;
 
 #[derive(Clone, Debug)]
 pub(in crate::anim::behavior) struct PoseBuf {
     pub local: Vec<Trs>,
     pub coverage: Vec<f32>,
-    /// `local` holds deltas from an additive clip, to apply on top of another pose.
-    pub additive: bool,
+    /// `Some` when `local` holds deltas to apply on top of another pose, in that order.
+    pub additive: Option<AdditiveMode>,
 }
 
 impl PoseBuf {
@@ -17,7 +17,7 @@ impl PoseBuf {
         Self {
             local: rest.to_vec(),
             coverage: vec![0.0; rest.len()],
-            additive: false,
+            additive: None,
         }
     }
 
@@ -25,7 +25,7 @@ impl PoseBuf {
     pub fn reset(&mut self, rest: &[Trs]) {
         self.local.copy_from_slice(rest);
         self.coverage.fill(0.0);
-        self.additive = false;
+        self.additive = None;
     }
 
     /// The reference pose as a generator's full output.
@@ -35,27 +35,29 @@ impl PoseBuf {
     }
 
     /// An empty delta: identity transforms, covering nothing.
-    pub fn identity_delta(&mut self) {
+    pub fn identity_delta(&mut self, mode: AdditiveMode) {
         self.local.fill(Trs::IDENTITY);
         self.coverage.fill(0.0);
-        self.additive = true;
+        self.additive = Some(mode);
     }
 
     /// Applies the deltas of `delta` on top of this pose, per joint scaled by `weight`, the delta's
-    /// coverage and `mask`.
+    /// coverage and `mask`, in the delta's order.
     pub fn apply_additive(
         &mut self,
         delta: &PoseBuf,
         weight: f32,
         mask: Option<&BoneWeights>,
     ) -> Result<(), PoseOpError> {
+        let mode = delta.additive.unwrap_or_default();
         for (joint, (local, change)) in self.local.iter_mut().zip(&delta.local).enumerate() {
             let joint_weight = weight * delta.coverage[joint] * mask_weight(mask, joint);
             if joint_weight > 0.0 {
-                add_additive(
+                add_additive_in(
                     std::slice::from_mut(local),
                     std::slice::from_ref(change),
                     joint_weight,
+                    mode,
                 )?;
             }
         }
@@ -64,14 +66,13 @@ impl PoseBuf {
 
     /// Turns a delta into a pose by applying it to the reference pose; a pose stays as it is.
     pub fn resolve_additive(&mut self, rest: &[Trs]) -> Result<(), PoseOpError> {
-        if !self.additive {
+        let Some(mode) = self.additive.take() else {
             return Ok(());
-        }
-        self.additive = false;
+        };
         for ((local, base), &covered) in self.local.iter_mut().zip(rest).zip(&self.coverage) {
             let delta = std::mem::replace(local, *base);
             if covered > 0.0 {
-                add_additive(std::slice::from_mut(local), &[delta], covered)?;
+                add_additive_in(std::slice::from_mut(local), &[delta], covered, mode)?;
             }
         }
         Ok(())
@@ -170,7 +171,7 @@ mod tests {
         PoseBuf {
             local: xs.iter().map(|&x| at(x)).collect(),
             coverage: coverage.to_vec(),
-            additive: false,
+            additive: None,
         }
     }
 
@@ -210,10 +211,10 @@ mod tests {
     #[test]
     fn a_delta_resolves_onto_the_reference_pose_where_it_is_covered() {
         let mut delta = pose(&[2.0, 2.0], &[1.0, 0.0]);
-        delta.additive = true;
+        delta.additive = Some(AdditiveMode::Parent);
         delta.resolve_additive(&[at(1.0), at(1.0)]).unwrap();
         assert_eq!(xs(&delta), [3.0, 1.0]);
-        assert!(!delta.additive);
+        assert_eq!(delta.additive, None);
     }
 
     #[test]

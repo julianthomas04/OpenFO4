@@ -79,7 +79,7 @@ impl ClipCatalog {
             Ok((clip, binding)) => Some(BoundClip {
                 clip,
                 binding: Arc::new(binding),
-                additive: self.names.is_additive(name),
+                additive: self.names.additive_mode(name),
             }),
             Err(error) => {
                 tracing::warn!("clip '{name}' is unusable: {error}");

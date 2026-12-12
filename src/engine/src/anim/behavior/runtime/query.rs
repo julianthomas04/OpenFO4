@@ -5,6 +5,7 @@ use std::sync::Arc;
 use super::{NodeData, NodeState, blender, state_machine};
 use crate::anim::behavior::format::PlaybackMode;
 use crate::anim::behavior::graph::{CompiledBehavior, NodeId, NodeKind};
+use crate::anim::pose_ops::AdditiveMode;
 
 /// The node states of one compiled behavior, read-only.
 #[derive(Clone, Copy)]
@@ -102,20 +103,24 @@ pub(super) fn is_cyclic(view: View<'_>, id: NodeId) -> bool {
 
 /// Whether a generator outputs deltas. Blenders always output a full pose.
 pub(super) fn output_is_additive(view: View<'_>, id: NodeId) -> bool {
+    output_additive_mode(view, id).is_some()
+}
+
+/// The order a generator's deltas apply in; `None` for a full pose.
+pub(super) fn output_additive_mode(view: View<'_>, id: NodeId) -> Option<AdditiveMode> {
     match (view.kind(id), &view.state(id).data) {
-        (NodeKind::Clip(_), NodeData::Clip(clip)) => {
-            clip.bound.as_ref().is_some_and(|bound| bound.additive)
+        (NodeKind::Clip(_), NodeData::Clip(clip)) => clip.bound.as_ref()?.additive,
+        (NodeKind::StateMachine(_) | NodeKind::Selector(_), _) => {
+            output_additive_mode(view, view.current_child(id)?)
         }
-        (NodeKind::StateMachine(_) | NodeKind::Selector(_), _) => view
-            .current_child(id)
-            .is_some_and(|child| output_is_additive(view, child)),
         (
             NodeKind::ModifierGenerator { .. } | NodeKind::Wrapper { .. } | NodeKind::GraphSwap,
             _,
-        ) => view
-            .inner(id)
-            .is_some_and(|(inner_view, inner)| output_is_additive(inner_view, inner)),
-        _ => false,
+        ) => {
+            let (inner_view, inner) = view.inner(id)?;
+            output_additive_mode(inner_view, inner)
+        }
+        _ => None,
     }
 }
 

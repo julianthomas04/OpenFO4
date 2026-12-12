@@ -6,13 +6,15 @@ use std::sync::Arc;
 use super::format::BehaviorFile;
 use crate::anim::binding::ClipBinding;
 use crate::anim::clip::Clip;
+use crate::anim::pose_ops::AdditiveMode;
 
 #[derive(Clone, Debug)]
 pub struct BoundClip {
     pub clip: Arc<Clip>,
     pub binding: Arc<ClipBinding>,
-    /// The clip stores deltas to apply on top of another pose (`additiveClips` of the pack index).
-    pub additive: bool,
+    /// `Some` when the clip stores deltas to apply on top of another pose, in the order its blend
+    /// hint gives (see the pack index's `clipBlendHints` and `additiveClips`).
+    pub additive: Option<AdditiveMode>,
 }
 
 /// Resolves the raw animation file name of a clip generator (as authored, e.g.

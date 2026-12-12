@@ -10,6 +10,7 @@ use thiserror::Error;
 
 use super::gltf_import::{AnimationAsset, ImportError};
 use super::pose::{PoseError, local_to_model};
+use super::pose_ops::AdditiveMode;
 use super::skeleton::Skeleton;
 use crate::assets::layout::MESHES_DIR;
 
@@ -30,6 +31,13 @@ pub enum AnimIndexError {
     Malformed {
         path: String,
         source: serde_json::Error,
+    },
+    #[error("animation index '{path}': pack '{pack}' has {hints} blend hints for {clips} clips")]
+    BlendHintCount {
+        path: String,
+        pack: String,
+        hints: usize,
+        clips: usize,
     },
 }
 
@@ -78,6 +86,46 @@ pub struct ClipPackEntry {
     /// the converter listed them has none.
     #[serde(default, rename = "additiveClips")]
     pub additive_clips: Vec<String>,
+    /// The Havok blend hint of each clip of `clips`, in the same order. Older indexes have none.
+    #[serde(default, rename = "clipBlendHints")]
+    pub clip_blend_hints: Option<Vec<ClipBlendHint>>,
+}
+
+/// How a clip combines with the pose below it: the blend hint of its Havok animation binding.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum ClipBlendHint {
+    Normal,
+    /// `ADDITIVE`: deltas in the joint's own frame.
+    Additive,
+    /// `ADDITIVE_DEPRECATED`: deltas in the parent's frame.
+    AdditiveDeprecated,
+}
+
+impl ClipPackEntry {
+    /// Each additive clip of the pack with the order its deltas apply in. Without blend hints the
+    /// clips of `additiveClips` count as deprecated-style additive, the convention used so far.
+    pub fn additive_modes(&self) -> Vec<(&str, AdditiveMode)> {
+        match &self.clip_blend_hints {
+            Some(hints) => self
+                .clips
+                .iter()
+                .zip(hints)
+                .filter_map(|(clip, hint)| match hint {
+                    ClipBlendHint::Normal => None,
+                    ClipBlendHint::Additive => Some((clip.as_str(), AdditiveMode::Local)),
+                    ClipBlendHint::AdditiveDeprecated => {
+                        Some((clip.as_str(), AdditiveMode::Parent))
+                    }
+                })
+                .collect(),
+            None => self
+                .additive_clips
+                .iter()
+                .map(|clip| (clip.as_str(), AdditiveMode::Parent))
+                .collect(),
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -126,10 +174,24 @@ fn read_index(path: &str) -> Result<AnimIndex, AnimIndexError> {
             source,
         },
     })?;
-    serde_json::from_str(&text).map_err(|source| AnimIndexError::Malformed {
-        path: path.to_owned(),
-        source,
-    })
+    let index: AnimIndex =
+        serde_json::from_str(&text).map_err(|source| AnimIndexError::Malformed {
+            path: path.to_owned(),
+            source,
+        })?;
+    for pack in &index.packs {
+        if let Some(hints) = &pack.clip_blend_hints
+            && hints.len() != pack.clips.len()
+        {
+            return Err(AnimIndexError::BlendHintCount {
+                path: path.to_owned(),
+                pack: pack.file.clone(),
+                hints: hints.len(),
+                clips: pack.clips.len(),
+            });
+        }
+    }
+    Ok(index)
 }
 
 /// Resolves the index's `skeleton` against the index folder (both relative to
@@ -281,6 +343,57 @@ mod tests {
         assert!(matches!(
             load_skeleton(path.to_str().unwrap()),
             Err(SkeletonLoadError::Empty(_))
+        ));
+    }
+
+    fn open_index(text: &str) -> Result<CharacterAssets, CharacterAssetsError> {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("meshes/Unit");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(ANIM_INDEX_FILE), text).unwrap();
+        CharacterAssets::open(root.path().to_str().unwrap(), "meshes/Unit")
+    }
+
+    #[test]
+    fn blend_hints_are_read_per_clip() {
+        let assets = open_index(
+            r#"{"skeleton":"rig.glb","packs":[{"file":"P.glb","clips":["A","B"],
+                "clipBlendHints":["normal","additive"]}]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            assets.packs[0].clip_blend_hints,
+            Some(vec![ClipBlendHint::Normal, ClipBlendHint::Additive])
+        );
+        assert_eq!(
+            assets.packs[0].additive_modes(),
+            [("B", AdditiveMode::Local)]
+        );
+    }
+
+    #[test]
+    fn an_index_without_blend_hints_still_loads() {
+        let assets =
+            open_index(r#"{"skeleton":"rig.glb","packs":[{"file":"P.glb","clips":["A"]}]}"#)
+                .unwrap();
+        assert_eq!(assets.packs[0].clip_blend_hints, None);
+    }
+
+    #[test]
+    fn blend_hints_that_do_not_match_the_clips_are_a_load_error() {
+        let result = open_index(
+            r#"{"skeleton":"rig.glb","packs":[{"file":"P.glb","clips":["A","B"],
+                "clipBlendHints":["normal"]}]}"#,
+        );
+        assert!(matches!(
+            result,
+            Err(CharacterAssetsError::Index(
+                AnimIndexError::BlendHintCount {
+                    hints: 1,
+                    clips: 2,
+                    ..
+                }
+            ))
         ));
     }
 

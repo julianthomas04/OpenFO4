@@ -63,6 +63,7 @@ mod tests {
     use super::*;
     use crate::anim::character_assets::ANIM_INDEX_FILE;
     use crate::anim::clip_library::ClipLibrary;
+    use crate::anim::pose_ops::AdditiveMode;
     use crate::anim::skeleton::{Skeleton, Trs};
     use crate::anim::test_glb::{TranslationClip, translation_pack_glb};
     use std::sync::Arc;
@@ -126,7 +127,7 @@ mod tests {
             .clip(r"Animations\Generic\Fire.hkt")
             .unwrap();
         assert_eq!(found.clip.name(), SPECIAL);
-        assert!(!found.additive);
+        assert_eq!(found.additive, None);
     }
 
     #[test]
@@ -142,7 +143,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let mut catalog = catalog(&root);
         let found = AnimPathResolver::new(&mut catalog, &[]).clip(r"Animations\Common\Aim.hkt");
-        assert!(found.unwrap().additive);
+        assert_eq!(found.unwrap().additive, Some(AdditiveMode::Parent));
     }
 
     #[test]

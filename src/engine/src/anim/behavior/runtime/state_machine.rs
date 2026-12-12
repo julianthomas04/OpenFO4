@@ -2,7 +2,7 @@
 //! which share the fade stack.
 
 use super::fade::{FadeSpec, FadeStack};
-use super::query::{is_cyclic, output_is_additive};
+use super::query::{is_cyclic, output_additive_mode, output_is_additive};
 use super::{Ctx, NodeData, PoseBuf, generate, handle_event, reset_subtree, visit};
 use crate::anim::behavior::format::EffectSelfTransitionMode;
 use crate::anim::behavior::graph::{
@@ -305,9 +305,10 @@ fn generate_layer_poses(
         return;
     }
     let current = layers.last().and_then(|(target, _)| generator_of(*target));
-    let additive = current.is_some_and(|current| output_is_additive(ctx.view(), current));
-    if additive {
-        out.identity_delta();
+    let mode = current.and_then(|current| output_additive_mode(ctx.view(), current));
+    let additive = mode.is_some();
+    if let Some(mode) = mode {
+        out.identity_delta(mode);
     }
     let behavior = ctx.behavior;
     let rest = &behavior.rest_pose;

@@ -374,7 +374,7 @@ pub(super) fn generate_blend(ctx: &mut Ctx<'_>, id: NodeId, node: &BlenderNode, 
         let mut delta = ctx.scratch.pool.take(rest);
         generate(ctx, generator, &mut delta);
         let mask = ctx.mask(info.mask, info.mask_binding);
-        let applied = if delta.additive {
+        let applied = if delta.additive.is_some() {
             out.apply_additive(&delta, weight, mask)
         } else {
             out.accumulate(&delta, weight, mask)

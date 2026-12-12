@@ -22,6 +22,7 @@ use super::{
 };
 use crate::anim::binding::ClipBinding;
 use crate::anim::clip::{Clip, Cycle, Interpolation, Keys, Marker, NodeTrack};
+use crate::anim::pose_ops::AdditiveMode;
 use crate::anim::skeleton::{Skeleton, Trs};
 
 pub(crate) const REST_X: f32 = -5.0;
@@ -98,14 +99,14 @@ pub(crate) struct TestClips(HashMap<String, BoundClip>);
 
 impl TestClips {
     pub fn with(self, animation: &str, clip: Clip) -> Self {
-        self.insert(animation, clip, false)
+        self.insert(animation, clip, None)
     }
 
     pub fn with_additive(self, animation: &str, clip: Clip) -> Self {
-        self.insert(animation, clip, true)
+        self.insert(animation, clip, Some(AdditiveMode::Parent))
     }
 
-    fn insert(mut self, animation: &str, clip: Clip, additive: bool) -> Self {
+    fn insert(mut self, animation: &str, clip: Clip, additive: Option<AdditiveMode>) -> Self {
         let binding = ClipBinding::resolve(&clip, &skeleton()).unwrap();
         self.0.insert(
             animation.to_owned(),

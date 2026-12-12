@@ -564,8 +564,8 @@ fn generate_clip(ctx: &mut Ctx<'_>, id: NodeId, out: &mut PoseBuf) {
     let (Some(bound), Some(cursors)) = (&clip.bound, &mut clip.cursors) else {
         return;
     };
-    if bound.additive {
-        out.identity_delta();
+    if let Some(mode) = bound.additive {
+        out.identity_delta(mode);
     }
     let animated = &mut ctx.scratch.animated;
     animated.resize(out.local.len(), false);

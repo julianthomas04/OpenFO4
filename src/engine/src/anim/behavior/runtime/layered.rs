@@ -67,7 +67,7 @@ pub(super) fn generate_offset(
     let behavior = ctx.behavior;
     let mut offset = ctx.scratch.pool.take(&behavior.rest_pose);
     generate(ctx, offset_clip, &mut offset);
-    if offset.additive {
+    if offset.additive.is_some() {
         if let Err(error) = out.apply_additive(&offset, 1.0, None) {
             warn(ctx, id, "offset-apply", || {
                 format!("offset failed to apply: {error}")
