@@ -172,7 +172,8 @@ impl PhysicsContext {
             return "mesh=? ref=? cell=?".to_owned();
         };
         let user_data = collider.user_data;
-        let mesh = if self.terrain_colliders.contains(&handle) {
+        let is_terrain = self.terrain_colliders.contains(&handle);
+        let mesh = if is_terrain {
             "terrain"
         } else {
             self.paths
@@ -188,10 +189,13 @@ impl PhysicsContext {
             || "?".to_owned(),
             |plugin| format!("{form_id:06X}:{plugin}"),
         );
-        format!(
-            "mesh={mesh} ref={reference} cell={:?}",
-            unpack_grid(user_data)
-        )
+        // A terrain collider spans several cells and carries no grid.
+        let cell = if is_terrain {
+            "*".to_owned()
+        } else {
+            format!("{:?}", unpack_grid(user_data))
+        };
+        format!("mesh={mesh} ref={reference} cell={cell}")
     }
 
     fn quarantine(&mut self, finding: &Finding) {
@@ -293,6 +297,7 @@ mod tests {
     #[test]
     fn a_static_collider_with_a_nan_pose_is_removed_and_the_step_survives() {
         let mut context = context_with_dynamic_crate();
+        context.fold();
         let before = context.collider_count();
         context.world.insert_collider(
             ColliderBuilder::cuboid(1.0, 1.0, 1.0).translation(nan_x()),

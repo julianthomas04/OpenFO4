@@ -53,11 +53,6 @@ impl TerrainField {
         Some(cell_bounds(grid, &heights))
     }
 
-    /// Whether [`sync`](Self::sync) has colliders to change.
-    pub fn is_dirty(&self) -> bool {
-        self.dirty
-    }
-
     /// Brings the world's terrain colliders in line with the loaded cells; true when it changed
     /// the world. A group that overlaps an installed one keeps its collider and only swaps the
     /// shape (a body resting on it stays put, bench: 4e-5 units); anything else is inserted or
@@ -420,7 +415,9 @@ mod tests {
         let cpu = render_cell(grid, hills);
         let render: HashSet<_> = cpu
             .indices
-            .chunks_exact(3)
+            .as_chunks::<3>()
+            .0
+            .iter()
             .map(|triangle| {
                 triangle_key(
                     [0, 1, 2]
@@ -455,7 +452,7 @@ mod tests {
         let group = only_group(&cells);
         let (mesh, mesh_pose) = cell_trimesh(grid, &cells[&grid]);
         let origin = grid_origin(grid);
-        let mut rng = Rng(0xC0FFEE);
+        let mut rng = Rng(0x00C0_FFEE);
 
         for _ in 0..2_000 {
             let x = origin.x + (0.001 + 0.998 * rng.unit()) * CELL_SIZE_WORLD;
@@ -825,9 +822,7 @@ mod tests {
         let mut field = TerrainField::default();
         assert!(!field.sync(&mut world, &mut terrain_colliders));
         field.set_cell((0, 0), TerrainColliderSpec::flat(0.0).heights);
-        assert!(field.is_dirty());
         assert!(field.sync(&mut world, &mut terrain_colliders));
-        assert!(!field.is_dirty());
         assert!(!field.sync(&mut world, &mut terrain_colliders));
     }
 

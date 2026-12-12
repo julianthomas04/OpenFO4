@@ -188,6 +188,9 @@ mod tests {
         assert_eq!(empty.progress.stream, counts);
 
         let settled = settle_colliders(&mut sim, vec![ground_cell((0, 0))], Duration::MAX);
+        // The terrain collider is built by the fold, which a held sim postpones.
+        sim.set_fold_hold(false);
+        sim.flush_colliders();
         let filled = readiness(settled, &sim, report(false));
 
         assert!(filled.progress.installed_colliders > empty.progress.installed_colliders);

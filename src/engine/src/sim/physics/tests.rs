@@ -224,6 +224,7 @@ fn a_dynamic_placement_without_a_form_key_stays_a_static_collider() {
     let baked = bake(&batch, &[(CRATE_PATH, vec![box_shape(CRATE_HALF_EXTENT)])]);
     let mut context = wake_context();
     context.add_cell(GROUND_CELL, &batch, Some(&baked));
+    context.fold();
     assert_eq!(context.dynamic_body_count(), 0);
     assert_eq!(context.collider_count(), 2, "terrain plus the static crate");
 }
@@ -241,6 +242,7 @@ fn assert_non_finite_placement_is_skipped_and_stepping_survives(dynamic: bool) {
     let baked = bake(&batch, &[(CRATE_PATH, vec![box_shape(CRATE_HALF_EXTENT)])]);
     let mut context = wake_context();
     context.add_cell(GROUND_CELL, &batch, Some(&baked));
+    context.fold();
     assert_eq!(context.dynamic_body_count(), 0);
     assert_eq!(context.collider_count(), 1, "terrain only");
     for _ in 0..3 {
@@ -575,7 +577,68 @@ fn a_cell_whose_terrain_lacks_samples_gets_no_ground_and_does_not_panic() {
     terrain_mut(&mut batch).heights = vec![0.0; 3].into();
     let mut context = wake_context();
     context.add_cell(GROUND_CELL, &batch, None);
+    context.fold();
     assert!(!context.spawn_ready(GROUND_CELL));
+    assert!(context.terrain_colliders.is_empty());
+}
+
+#[test]
+fn a_cell_whose_terrain_has_a_non_finite_height_gets_no_ground_and_does_not_panic() {
+    let mut batch = ground_batch();
+    let mut heights = terrain_mut(&mut batch).heights.to_vec();
+    heights[100] = f32::NAN;
+    terrain_mut(&mut batch).heights = heights.into();
+    let mut context = wake_context();
+    context.add_cell(GROUND_CELL, &batch, None);
+    context.fold();
+    assert!(!context.spawn_ready(GROUND_CELL));
+    assert!(context.terrain_colliders.is_empty());
+}
+
+#[test]
+fn neighbouring_cells_share_one_terrain_collider_until_their_last_cell_goes() {
+    let mut context = wake_context();
+    context.add_cell(GROUND_CELL, &ground_batch(), None);
+    context.add_cell((1, 0), &ground_batch(), None);
+    context.fold();
+    assert_eq!(context.terrain_colliders.len(), 1);
+
+    context.remove_cell(GROUND_CELL);
+    context.fold();
+    assert_eq!(context.terrain_colliders.len(), 1);
+    assert!(context.spawn_ready((1, 0)));
+    assert!(!context.spawn_ready(GROUND_CELL));
+
+    context.remove_cell((1, 0));
+    context.fold();
+    assert!(context.terrain_colliders.is_empty());
+    assert_eq!(context.collider_count(), 0);
+}
+
+#[test]
+fn removing_the_cell_under_a_sleeping_body_wakes_it_so_it_falls_with_the_ground() {
+    let mut batch = CellColliderBatch::default();
+    batch.objects.push(object_group(
+        CRATE_PATH,
+        vec![placement(
+            CRATE_REF,
+            Vec3::new(100.0, CRATE_HALF_EXTENT, -400.0),
+        )],
+        true,
+        Some(CRATE_MASS),
+    ));
+    let baked = bake(&batch, &[(CRATE_PATH, vec![box_shape(CRATE_HALF_EXTENT)])]);
+    let mut context = sleeping_context();
+    context.add_cell(GROUND_CELL, &ground_batch(), None);
+    context.add_cell(NEIGHBOUR_CELL, &batch, Some(&baked));
+    context.set_physics_center(NEIGHBOUR_CELL, 1);
+    run_ticks(&mut context, 60);
+    assert!(the_crate(&context).is_sleeping());
+
+    context.remove_cell(GROUND_CELL);
+    run_ticks(&mut context, 60);
+
+    assert!(the_crate(&context).translation().y < CRATE_HALF_EXTENT - 1.0);
 }
 
 #[test]
@@ -1372,6 +1435,7 @@ mod ground_surface {
         ));
         assert_eq!(context.terrain_colliders.len(), 1);
         context.remove_cell(GROUND_CELL);
+        context.fold();
         assert!(context.terrain_colliders.is_empty());
     }
 }

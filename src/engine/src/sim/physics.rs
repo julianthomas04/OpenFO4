@@ -7,7 +7,7 @@ use std::time::Instant;
 use glam::Vec3;
 use rapier3d::prelude::*;
 
-use super::bake::{BakedCellColliders, CachedShape, RagdollBake, ShapeKey, build_terrain_shape};
+use super::bake::{BakedCellColliders, CachedShape, RagdollBake, ShapeKey};
 use super::carry::{ReleaseReason, THROW_MAX_SPEED};
 use super::collider_user_data::{
     ColliderTag, pack_grid, pack_path, pack_ref, unpack_path, unpack_ref,
@@ -25,11 +25,11 @@ use super::ragdoll_pose::authored_body_poses;
 use super::ragdoll_tuning::RagdollSettings;
 use super::solid_mass::solid_collider;
 use super::sound_pose::{pose_is_sound, vec_is_sound};
+use super::terrain_field::TerrainField;
 use super::water_materials::{MaterialBuoyancy, WaterBodyProps};
 use super::water_physics::{WaterBodyState, WaterPhysics, WaterQuery, WaterTarget};
 use super::{
-    CellGrid, DynamicPose, EntityId, FIXED_DT, RUNTIME_REF_PLUGIN, RayHit, grid_origin,
-    refr_entity_id,
+    CellGrid, DynamicPose, EntityId, FIXED_DT, RUNTIME_REF_PLUGIN, RayHit, refr_entity_id,
 };
 use crate::bethesda_space::ENGINE_UNITS_PER_METER;
 use crate::footsteps::events::SurfaceMaterial;
@@ -221,11 +221,15 @@ impl<'a> GroupSlots<'a> {
 pub(crate) struct PhysicsContext {
     pub world: PhysicsWorld,
     cell_colliders: HashMap<CellGrid, Vec<ColliderHandle>>,
-    /// Cells whose collision batch is installed with its ground usable: the terrain trimesh is
+    /// Cells whose collision batch is installed with its ground usable: the terrain heights are
     /// registered, or the cell has no terrain at all and stands on its objects. The player only
     /// moves inside ready cells, so it can never fall through unloaded world.
     ground_ready: HashSet<CellGrid>,
-    /// The terrain colliders; any other collider is attributed through the path registry.
+    /// The heights of the loaded cells' terrain; their colliders are rebuilt at the start of a
+    /// step or a fold, after the cells arrived or left.
+    terrain: TerrainField,
+    /// The terrain colliders (one per group of neighbouring cells, so not tied to a cell); any
+    /// other collider is attributed through the path registry.
     terrain_colliders: HashSet<ColliderHandle>,
     shape_cache: HashMap<ShapeKey, CacheEntry>,
     /// Cache keys each cell holds a refcount on (one entry per placement).
@@ -321,6 +325,7 @@ impl PhysicsContext {
             world,
             cell_colliders: HashMap::new(),
             ground_ready: HashSet::new(),
+            terrain: TerrainField::default(),
             terrain_colliders: HashSet::new(),
             shape_cache: HashMap::new(),
             cell_cache_keys: HashMap::new(),
@@ -562,6 +567,7 @@ impl PhysicsContext {
                 db.prev_pose = db.cur_pose;
             }
         }
+        self.sync_terrain();
         self.audit_before_step();
         {
             let _span = tracing::info_span!("sim_world_step").entered();
@@ -609,6 +615,7 @@ impl PhysicsContext {
             return;
         }
         let _span = tracing::info_span!("sim_fold_world_step").entered();
+        self.sync_terrain();
         self.audit_before_step();
         let dt = self.world.integration_parameters.dt;
         self.world.integration_parameters.dt = 0.0;
@@ -616,6 +623,17 @@ impl PhysicsContext {
         self.world.integration_parameters.dt = dt;
         self.change_counter += 1;
         self.dirty = false;
+    }
+
+    /// Rebuilds the terrain colliders after cells arrived or left, so that the step or fold that
+    /// follows (and every query after it) sees the ground of all loaded cells.
+    fn sync_terrain(&mut self) {
+        if self
+            .terrain
+            .sync(&mut self.world, &mut self.terrain_colliders)
+        {
+            self.dirty = true;
+        }
     }
 
     /// Generation of the queryable collider set (see `change_counter`).
@@ -770,26 +788,16 @@ impl PhysicsContext {
         let mut handles = Vec::new();
 
         match &batch.terrain {
-            TerrainCollision::Present(terrain) => {
-                let shape = match baked.and_then(|b| b.terrain.clone()) {
-                    Some(shape) => Ok(shape),
-                    None => build_terrain_shape(terrain),
-                };
-                match shape {
-                    Ok(shape) => {
-                        let collider = ColliderBuilder::new(shape)
-                            .position(Pose::from_translation(grid_origin(grid)))
-                            .user_data(pack_grid(grid));
-                        let handle = self.world.insert_collider(collider, None);
-                        self.terrain_colliders.insert(handle);
-                        handles.push(handle);
-                        self.ground_ready.insert(grid);
-                    }
-                    Err(e) => {
-                        tracing::warn!("collision: terrain trimesh failed for cell {grid:?}: {e}");
-                    }
+            TerrainCollision::Present(terrain) => match terrain.validate() {
+                Ok(()) => {
+                    self.terrain.set_cell(grid, terrain.heights.clone());
+                    self.ground_ready.insert(grid);
+                    self.dirty = true;
                 }
-            }
+                Err(e) => {
+                    tracing::warn!("collision: terrain of cell {grid:?} is unusable: {e}");
+                }
+            },
             TerrainCollision::Absent => {
                 self.ground_ready.insert(grid);
             }
@@ -1122,19 +1130,26 @@ impl PhysicsContext {
     }
 
     pub fn remove_cell(&mut self, grid: CellGrid) {
-        let mut removed_bounds: Option<Aabb> = None;
+        let terrain_bounds = self.terrain.remove_cell(grid);
+        if terrain_bounds.is_some() {
+            self.dirty = true;
+        }
+        let mut removed_bounds = terrain_bounds;
         if let Some(handles) = self.cell_colliders.remove(&grid) {
             if !handles.is_empty() {
                 self.dirty = true;
             }
             tracing::debug!("sim: remove_cell {grid:?} colliders={}", handles.len());
-            removed_bounds = handles
+            let object_bounds = handles
                 .iter()
                 .filter_map(|handle| self.world.colliders.get(*handle))
                 .map(rapier3d::geometry::Collider::compute_aabb)
                 .reduce(|merged, bounds| merged.merged(&bounds));
+            removed_bounds = removed_bounds
+                .into_iter()
+                .chain(object_bounds)
+                .reduce(|merged, bounds| merged.merged(&bounds));
             for h in handles {
-                self.terrain_colliders.remove(&h);
                 self.world.remove_collider(h);
             }
             self.wake_bodies_near_cell(grid);
