@@ -1,0 +1,103 @@
+//! What a placed reference draws and collides as, shared by cell assembly and anything that has
+//! to walk a cell's references the same way.
+
+use super::placeholders::Effective;
+use super::weapons::WeaponBase;
+use super::{BaseObjectInfo, WorkerShared};
+use crate::assets::db::placed_objects::PlacedObject;
+use crate::assets::types::glb_key::glb_key;
+
+/// The model a placed reference stands for.
+pub(super) enum RefModel<'a> {
+    /// A weapon base, drawn and collided as the assembly of its default mods. Full-detail
+    /// cells only.
+    Weapon {
+        weapon: &'a WeaponBase,
+        info: &'a BaseObjectInfo,
+        base_key: &'a str,
+        item_count: Option<i64>,
+    },
+    Mesh(MeshRef<'a>),
+}
+
+/// A reference drawn as the single model at `mesh_path`.
+pub(super) struct MeshRef<'a> {
+    pub(super) mesh_path: String,
+    pub(super) info: &'a BaseObjectInfo,
+    pub(super) base_key: &'a str,
+    pub(super) item_count: Option<i64>,
+    /// A toggleable marker: hidden at runtime, never collides.
+    pub(super) is_marker: bool,
+    /// A placed effect model, hidden unless the debug "Show FX" toggle shows it.
+    pub(super) is_fx: bool,
+}
+
+/// Resolves a placed reference to its model in a full-detail cell or, with `is_lod`, in a
+/// distant-LOD cell; `None` when it has none there. `effective` is what the reference stands
+/// for after its leveled roll.
+pub(super) fn resolve_ref_model<'a>(
+    obj: &'a PlacedObject,
+    effective: &'a Effective,
+    is_lod: bool,
+    shared: &'a WorkerShared,
+) -> Option<RefModel<'a>> {
+    let (base_key, item_count) = effective.item_entry(obj, obj.base_object.as_deref()?)?;
+
+    // A light base without a model has no entry here: its ref is only
+    // a light.
+    let info = shared.base_object_lookup.get(base_key)?;
+
+    if let Some(weapon) = info.weapon.as_deref() {
+        return (!is_lod).then_some(RefModel::Weapon {
+            weapon,
+            info,
+            base_key,
+            item_count,
+        });
+    }
+
+    // Record flag 0x800000 "Is Marker" (set on ACTI/DOOR/FURN/STAT)
+    // is the runtime hide signal — except Bethesda also sets it on
+    // LOD-only statics (meshes under LOD\) to suppress their
+    // full-detail render: those belong to the distant-LOD pass
+    // only and are not toggleable markers. XPRM primitives and
+    // filename heuristics are deliberately NOT used: vanilla
+    // renders refs with primitives normally (occlusion volumes on
+    // real geometry), and marker NIFs hide via their geometry
+    // (EditorMarker shapes / untextured effect shaders), which is
+    // handled at submesh level in build_mesh_group.
+    let lp = info.model_path.to_ascii_lowercase();
+    let is_lod_shell = info.is_marker && (lp.starts_with("lod\\") || lp.starts_with("lod/"));
+    let is_marker = info.is_marker && !is_lod_shell;
+    // Marker semantics win when both apply.
+    let is_fx = info.is_fx && !is_marker;
+    if is_lod {
+        if is_marker {
+            // True markers have no LOD representation.
+            return None;
+        }
+    } else if is_lod_shell {
+        return None;
+    }
+
+    let mesh_path = if is_lod {
+        if let Some(lod_path) = &info.lod_model_path {
+            glb_key(lod_path)
+        } else if info.has_distant_lod {
+            glb_key(&info.model_path)
+        } else {
+            return None;
+        }
+    } else {
+        glb_key(&info.model_path)
+    };
+
+    Some(RefModel::Mesh(MeshRef {
+        mesh_path,
+        info,
+        base_key,
+        item_count,
+        is_marker,
+        is_fx,
+    }))
+}

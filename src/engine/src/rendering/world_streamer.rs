@@ -111,11 +111,13 @@ pub(crate) use fire_hooks::{LightKey, ModelLight, ParticleHost};
 use item_boxes::ItemBoxes;
 mod load_pacing;
 mod placeholders;
+mod ref_model;
 mod row_poses;
 mod weapons;
 mod world_edits;
 use load_pacing::{IntegrationProgress, LoadFrameMeter, integration_must_stop};
 use placeholders::{Placeholders, RollState, read_leveled_lists};
+use ref_model::{MeshRef, RefModel, resolve_ref_model};
 use weapons::{
     BodyKind, WeaponAssemblies, WeaponBase, WeaponRecords, WeaponRefr, WeaponSinks,
     add_weapon_parts, trace_enabled,
@@ -5633,14 +5635,7 @@ fn process_request(request: &CellRequest, db: &DbClient, shared: &WorkerShared) 
                         let collision = if is_lod {
                             TerrainCollision::Absent
                         } else {
-                            TerrainCollision::Present(TerrainColliderSpec {
-                                vertices: cpu
-                                    .vertices
-                                    .iter()
-                                    .map(|v| Vec3::from(v.position))
-                                    .collect(),
-                                indices: cpu.indices.as_chunks::<3>().0.to_vec(),
-                            })
+                            TerrainCollision::Present(terrain_collider_spec(&cpu))
                         };
                         Ok((cpu, collision))
                     },
@@ -5838,6 +5833,19 @@ struct CellTerrain<C> {
     collision: TerrainCollision,
     /// Why the lookup or the build failed, when `collision` is `Failed`.
     failure: Option<String>,
+}
+
+/// The collider of a cell's full-detail terrain mesh: the exact positions and triangles the
+/// renderer uploads.
+fn terrain_collider_spec(cpu: &terrain::TerrainCellCpu) -> TerrainColliderSpec {
+    TerrainColliderSpec {
+        vertices: cpu
+            .vertices
+            .iter()
+            .map(|v| Vec3::from(v.position))
+            .collect(),
+        indices: cpu.indices.as_chunks::<3>().0.to_vec(),
+    }
 }
 
 /// Looks up and builds a cell's terrain. `Absent` means legitimately landless; a failed lookup or
@@ -6114,19 +6122,24 @@ fn assemble_cell_payload<'a>(
                 Some(roll) => shared.placeholders.effective(obj, roll, &is_item),
                 None => shared.placeholders.at_reduced_detail(obj),
             };
-            let Some((base_key, item_count)) = effective.item_entry(obj, base_key) else {
+            let Some(model) = resolve_ref_model(obj, &effective, is_lod, shared) else {
                 continue;
             };
-
-            // A light base without a model has no entry here: its ref is only
-            // a light.
-            let Some(info) = shared.base_object_lookup.get(base_key) else {
-                continue;
-            };
-
-            if let Some(weapon) = &info.weapon {
-                if !is_lod
-                    && expand_weapon_refr(
+            let MeshRef {
+                mesh_path,
+                info,
+                base_key,
+                item_count,
+                is_marker,
+                is_fx,
+            } = match model {
+                RefModel::Weapon {
+                    weapon,
+                    info,
+                    base_key,
+                    item_count,
+                } => {
+                    if expand_weapon_refr(
                         obj,
                         weapon,
                         info,
@@ -6138,15 +6151,17 @@ fn assemble_cell_payload<'a>(
                         },
                     )
                     .holds_item_body(dropped)
-                    && info.pickable
-                    && let Some(form_key) = obj.form_key.as_deref()
-                {
-                    result
-                        .items
-                        .push(placed_item_of(obj, form_key, base_key, item_count));
+                        && info.pickable
+                        && let Some(form_key) = obj.form_key.as_deref()
+                    {
+                        result
+                            .items
+                            .push(placed_item_of(obj, form_key, base_key, item_count));
+                    }
+                    continue;
                 }
-                continue;
-            }
+                RefModel::Mesh(mesh) => mesh,
+            };
 
             // Effective material swap: the ref's XMSP overrides the base
             // record's MODS. Applies to LOD passes too — vanilla authors
@@ -6161,43 +6176,6 @@ fn assemble_cell_payload<'a>(
                 .clone()
                 .or_else(|| shared.base_material_swaps.get(base_key).cloned())
                 .filter(|s| shared.swap_entries.contains_key(s));
-
-            // Record flag 0x800000 "Is Marker" (set on ACTI/DOOR/FURN/STAT)
-            // is the runtime hide signal — except Bethesda also sets it on
-            // LOD-only statics (meshes under LOD\) to suppress their
-            // full-detail render: those belong to the distant-LOD pass
-            // only and are not toggleable markers. XPRM primitives and
-            // filename heuristics are deliberately NOT used: vanilla
-            // renders refs with primitives normally (occlusion volumes on
-            // real geometry), and marker NIFs hide via their geometry
-            // (EditorMarker shapes / untextured effect shaders), which is
-            // handled at submesh level in build_mesh_group.
-            let lp = info.model_path.to_ascii_lowercase();
-            let is_lod_shell =
-                info.is_marker && (lp.starts_with("lod\\") || lp.starts_with("lod/"));
-            let is_marker = info.is_marker && !is_lod_shell;
-            // Marker semantics win when both apply.
-            let is_fx = info.is_fx && !is_marker;
-            if is_lod {
-                if is_marker {
-                    // True markers have no LOD representation.
-                    continue;
-                }
-            } else if is_lod_shell {
-                continue;
-            }
-
-            let mesh_path = if is_lod {
-                if let Some(lod_path) = &info.lod_model_path {
-                    glb_key(lod_path)
-                } else if info.has_distant_lod {
-                    glb_key(&info.model_path)
-                } else {
-                    continue;
-                }
-            } else {
-                glb_key(&info.model_path)
-            };
 
             let scale = obj.scale as f32;
             let transform = refr_world(obj);
