@@ -213,7 +213,7 @@ namespace InstallerTests
             Assert.Equal(1, data.GetProperty("type").GetInt32());
             Assert.Equal(1.5, data.GetProperty("gravity_velocity").GetDouble());
             Assert.Equal(0.25, data.GetProperty("particle_size_x").GetDouble());
-            Assert.Equal(4, data.GetProperty("subtextures_x").GetInt32());
+            Assert.Equal(8, data.GetProperty("subtextures_x").GetInt32());
             Assert.Equal(2, data.GetProperty("subtextures_y").GetInt32());
             Assert.Equal(4096, data.GetProperty("box_size").GetInt64());
             Assert.Equal(0.5, data.GetProperty("particle_density").GetDouble());

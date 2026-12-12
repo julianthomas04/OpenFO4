@@ -9,7 +9,7 @@ const fn metres(length: f32) -> f32 {
 }
 
 /// Drops per unit of the weather's particle density at full intensity. Every drop is a card
-/// of the whole streak texture, eight streaks of the game's, and a card the GPU fills, so this is
+/// of one streak cell of the game's atlas, and a card the GPU fills, so this is
 /// the knob for the fill rate of a downpour. A heuristic: retune it against the game.
 pub const DROPS_PER_DENSITY: f32 = 1000.0;
 /// The most drops a frame draws, however dense the weather asks the rain to be.

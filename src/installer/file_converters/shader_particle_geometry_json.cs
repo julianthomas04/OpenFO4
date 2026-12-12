@@ -16,8 +16,8 @@ namespace AssetConverter
             ["center_offset_min"] = record.CenterOffsetMin,
             ["center_offset_max"] = record.CenterOffsetMax,
             ["initial_rotation"] = record.InitialRotation,
-            ["subtextures_x"] = (int)Math.Round(record.NumSubtexturesX),
-            ["subtextures_y"] = (int)Math.Round(record.NumSubtexturesY),
+            ["subtextures_x"] = SubtextureCount(record.NumSubtexturesX),
+            ["subtextures_y"] = SubtextureCount(record.NumSubtexturesY),
             ["box_size"] = record.BoxSize,
             ["particle_density"] = record.ParticleDensity
         };
@@ -40,6 +40,9 @@ namespace AssetConverter
                 ["lighting_influence"] = material.LightingInfluence
             };
         }
+
+        // The record stores the counts as u32 but Mutagen types them float, so the value is in the float's bits.
+        private static int SubtextureCount(float storedBits) => (int)BitConverter.SingleToUInt32Bits(storedBits);
 
         private static int Byte(float channel) => (int)MathF.Round(Math.Clamp(channel, 0f, 1f) * 255f);
     }
