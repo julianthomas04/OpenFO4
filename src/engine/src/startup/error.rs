@@ -1,9 +1,11 @@
+use crate::anim::actor::first_person::FirstPersonAnimationError;
 use crate::anim::character_assets::CharacterAssetsError;
 use crate::anim::first_person_eye::FirstPersonEyeError;
 use crate::assets::ini::IniError;
 use crate::assets::pipboy_art::ArtManifestError;
 use crate::audio::AudioError;
 use crate::game_flow::spawn_locations::SpawnLocationError;
+use crate::rendering::first_person::body::BodyError;
 use crate::rendering::hud::HudArtError;
 use crate::rendering::menu::MenuError;
 use crate::rendering::pipboy::perk_grid::PerkGridError;
@@ -61,6 +63,12 @@ pub enum StartupError {
     FirstPersonCamera(#[from] FirstPersonEyeError),
     #[error("player eye heights: {0}")]
     EyeHeights(#[from] EyeHeightsError),
+    #[error("first-person animation: {0}")]
+    FirstPersonAnimation(#[from] FirstPersonAnimationError),
+    #[error("cannot read the weapon keywords: {0:#}; re-run the installer")]
+    WeaponKeywords(anyhow::Error),
+    #[error(transparent)]
+    FirstPersonBody(#[from] BodyError),
     #[error("cannot create the HUD: {0:#}")]
     Hud(anyhow::Error),
     #[error("HUD art: {0}")]

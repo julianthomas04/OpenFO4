@@ -135,6 +135,7 @@ use crate::audio::{
 use crate::bethesda_space::UNITS_FROM_ENGINE;
 use crate::conditions::GameTime;
 use crate::game_flow::{GameFlow, Phase, SpawnLocation, SpawnPlace, StartMode};
+use crate::rendering::first_person::player::FirstPersonPlayer;
 use crate::rendering::water::ssr::constants::Surroundings;
 use crate::rendering::{
     anim_debug_panel::{AnimDebugPanel, characters_section},
@@ -683,6 +684,7 @@ pub struct State {
 
     // Skinned characters
     characters: CharacterSystem,
+    first_person: FirstPersonPlayer,
     skinned_pipelines: SkinnedPipelines,
     anim_panel: AnimDebugPanel,
 
@@ -2146,6 +2148,23 @@ impl State {
         if let Some((x, y)) = player_marker {
             sim.set_start_player_marker(x, y);
         }
+        let (mut texture_array, mut texture_residency, mut material_registry) =
+            (texture_array, texture_residency, material_registry);
+        let first_person = FirstPersonPlayer::boot(
+            asset_server.asset_location(),
+            &crate::assets::db::DbClient::new(&db_path).map_err(StartupError::Database)?,
+            &first_person::body::DEFAULT_OUTFIT,
+            &mut sim,
+            &mut CharacterGpuContext {
+                device: &device,
+                queue: &queue,
+                texture_array: &mut texture_array,
+                residency: &mut texture_residency,
+                material_registry: &mut material_registry,
+                cube_array: &mut cube_array,
+            },
+        )?;
+        timer.mark("first_person")?;
 
         let cull_stats = CullStatsReadback::new(&device);
         let gpu_profiler = GpuProfiler::new(&device, &queue);
@@ -2238,6 +2257,7 @@ impl State {
             splatmaps,
             material_registry,
             characters,
+            first_person,
             skinned_pipelines,
             anim_panel: AnimDebugPanel::default(),
             object_indirect,
@@ -4321,6 +4341,10 @@ impl State {
         }
 
         drop(sim_tick_span);
+        let look = (self.input_mode == InputMode::Walk)
+            .then(|| (self.camera_controller.yaw(), self.camera_controller.pitch()));
+        self.first_person
+            .sync(&mut self.characters, &mut self.sim, look);
         self.follow_carry_outcome();
         // After the camera follows the player: placement needs this frame's eye and look direction.
         self.auto_characters.tick(
