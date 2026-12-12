@@ -1,5 +1,5 @@
-// Class layouts here were derived from DSMapStudio's HKX2 class definitions (MIT) and xEdit's definitions (MPL-2.0), used as format references only,
-// and confirmed against installed files.
+// Class layouts here follow the HKX2 class definitions of DSMapStudio (MIT), used as a format reference only and confirmed against
+// installed files. No code was copied.
 using AssetConverter.Havok.Behavior.Decoders;
 
 namespace AssetConverter.Havok.Behavior
