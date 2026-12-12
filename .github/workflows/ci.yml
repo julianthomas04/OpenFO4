@@ -170,7 +170,16 @@ jobs:
           path: ~/.nuget/packages
           key: ${{ steps.nuget-cache.outputs.cache-primary-key }}
       - name: Format check
-        run: dotnet format OpenFO4.sln --no-restore --verify-no-changes
+        run: |
+          # dotnet-format sometimes loses the output of its `dotnet --version` probe: https://github.com/dotnet/sdk/issues/44957
+          $maxAttempts = 3
+          for ($attempt = 1; ; $attempt++) {
+            dotnet format OpenFO4.sln --no-restore --verify-no-changes 2>&1 | Tee-Object -Variable formatOutput
+            $formatExit = $LASTEXITCODE
+            if ($formatExit -eq 0 -or $attempt -ge $maxAttempts -or "$formatOutput" -notmatch 'Unable to locate dotnet CLI') { break }
+            Write-Host "dotnet format hit the CLI probe flake (attempt $attempt of $maxAttempts), retrying"
+          }
+          exit $formatExit
       - name: Build (warnings are errors)
         run: dotnet build OpenFO4.sln -c Release --no-restore -warnaserror
       - name: Locate naga-cli (same version as the engine's naga)
@@ -201,13 +210,13 @@ jobs:
       - name: Test with coverage
         run: dotnet test OpenFO4.sln -c Release --no-build --collect:"XPlat Code Coverage" --results-directory coverage/dotnet/raw
       - name: Coverage report
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && hashFiles('coverage/dotnet/raw/**/coverage.cobertura.xml') != '' }}
         run: |
           dotnet tool run reportgenerator "-reports:coverage/dotnet/raw/**/coverage.cobertura.xml" "-targetdir:coverage/dotnet/report" "-reporttypes:MarkdownSummaryGithub;TextSummary;Cobertura"
           "## C# coverage (reported only, no target)" | Add-Content -Path $env:GITHUB_STEP_SUMMARY
           Get-Content coverage/dotnet/report/SummaryGithub.md | Add-Content -Path $env:GITHUB_STEP_SUMMARY
       - uses: actions/upload-artifact@v7
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && hashFiles('coverage/dotnet/raw/**/coverage.cobertura.xml') != '' }}
         with:
           name: dotnet-coverage
           path: coverage/dotnet/report
