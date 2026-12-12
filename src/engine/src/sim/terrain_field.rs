@@ -8,7 +8,7 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::f32::consts::FRAC_PI_2;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use glam::{Quat, Vec3};
 use rapier3d::parry::shape::{HeightField, HeightFieldCellStatus, HeightFieldFlags};
@@ -253,6 +253,43 @@ fn build_group(cells: &HashMap<CellGrid, Arc<[f32]>>, members: Vec<CellGrid>) ->
 // TEMP(terrain-compare): the per-cell triangle mesh the heightfield replaces, kept for the
 // OPENFO4_TERRAIN_COLLIDER=trimesh comparison and as the test reference. Remove with the switch.
 
+/// TEMP(terrain-compare): which collider the terrain gets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum TerrainColliderMode {
+    Heightfield,
+    /// One triangle mesh per cell, built at load without a disk cache.
+    Trimesh,
+}
+
+impl TerrainColliderMode {
+    const ENV_VAR: &'static str = "OPENFO4_TERRAIN_COLLIDER";
+
+    /// `trimesh` selects the triangle meshes; anything else, or nothing, the heightfield.
+    fn parse(value: Option<&str>) -> Self {
+        match value {
+            Some("trimesh") => Self::Trimesh,
+            _ => Self::Heightfield,
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Heightfield => "heightfield",
+            Self::Trimesh => "trimesh",
+        }
+    }
+
+    /// The mode of this run: the variable is read once, and the mode logged once.
+    pub fn current() -> Self {
+        static MODE: OnceLock<TerrainColliderMode> = OnceLock::new();
+        *MODE.get_or_init(|| {
+            let mode = Self::parse(std::env::var(Self::ENV_VAR).ok().as_deref());
+            tracing::info!("terrain collider mode: {}", mode.name());
+            mode
+        })
+    }
+}
+
 /// Terrain additionally gets `ORIENTED`, which computes outward pseudo-normals for a
 /// heightmap-derived mesh with consistent winding. It was meant to push a body whose centre
 /// crossed the surface back out, but measured on a standalone probe it has no such effect: a
@@ -466,6 +503,15 @@ mod tests {
         });
         key.sort_unstable();
         key
+    }
+
+    #[test]
+    fn only_the_word_trimesh_selects_the_triangle_meshes() {
+        let parse = TerrainColliderMode::parse;
+        assert_eq!(parse(Some("trimesh")), TerrainColliderMode::Trimesh);
+        assert_eq!(parse(None), TerrainColliderMode::Heightfield);
+        assert_eq!(parse(Some("heightfield")), TerrainColliderMode::Heightfield);
+        assert_eq!(parse(Some("Trimesh ")), TerrainColliderMode::Heightfield);
     }
 
     #[test]
