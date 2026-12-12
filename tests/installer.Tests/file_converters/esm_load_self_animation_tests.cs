@@ -182,11 +182,11 @@ namespace InstallerTests
         }
 
         [Fact]
-        public void ArmorAddonLinks_ListTheArmatureAddonsInOrderSkippingEmptyEntries()
+        public void ArmorAddonLinks_KeepTheRecordIndexAsOrdinalAndLeaveAGapForEmptyEntries()
         {
             var links = db.Query<LinkRow>("SELECT * FROM armor_addon_links WHERE armor = @key ORDER BY ordinal", new { key = db.KeyOf("AddonArmor") });
 
-            Assert.Equal([(0L, db.KeyOf("BareAddon"), (long?)null), (1L, db.KeyOf("HumanAddon"), (long?)4)], links.Select(link => (link.Ordinal, link.Addon, link.AddonIndex)));
+            Assert.Equal([(0L, db.KeyOf("BareAddon"), (long?)null), (2L, db.KeyOf("HumanAddon"), (long?)4)], links.Select(link => (link.Ordinal, link.Addon, link.AddonIndex)));
         }
 
         [Fact]

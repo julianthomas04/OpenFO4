@@ -706,7 +706,6 @@ namespace AssetConverter
             ("armor_addons", "priority_female", "INTEGER"),
             ("armor_addons", "skin_texture_male", "TEXT"),
             ("armor_addons", "skin_texture_female", "TEXT"),
-            ("armor_addon_links", "addon_index", "INTEGER"),
         };
 
         private async Task AddColumnIfMissingAsync(string table, string column, string type)
@@ -1583,11 +1582,11 @@ namespace AssetConverter
             }, transaction);
 
             const string linkSql = "INSERT OR REPLACE INTO armor_addon_links (armor, ordinal, addon, addon_index) VALUES (@Armor, @Ordinal, @Addon, @AddonIndex)";
-            int ordinal = 0;
-            foreach (var armature in record.Armatures)
+            for (int ordinal = 0; ordinal < record.Armatures.Count; ordinal++)
             {
+                var armature = record.Armatures[ordinal];
                 if (armature.ArmorAddon.IsNull) continue;
-                await conn.ExecuteAsync(linkSql, new { Armor = formKey, Ordinal = ordinal++, Addon = armature.ArmorAddon.FormKey.ToString(), AddonIndex = (int?)armature.AddonIndex }, transaction);
+                await conn.ExecuteAsync(linkSql, new { Armor = formKey, Ordinal = ordinal, Addon = armature.ArmorAddon.FormKey.ToString(), AddonIndex = (int?)armature.AddonIndex }, transaction);
             }
         }
     }

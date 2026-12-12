@@ -59,7 +59,7 @@ namespace InstallerTests
             plugin.AddArmor("AddonArmor", armor =>
             {
                 armor.Armatures.Add(new ArmorAddonModel { ArmorAddon = { FormKey = plugin.FormKeyOf("BareAddon") } });
-                armor.Armatures.Add(new ArmorAddonModel());
+                armor.Armatures.Add(new ArmorAddonModel { AddonIndex = 9 });
                 armor.Armatures.Add(new ArmorAddonModel { AddonIndex = 4, ArmorAddon = { FormKey = plugin.FormKeyOf("HumanAddon") } });
             });
 

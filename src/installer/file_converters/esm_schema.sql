@@ -313,7 +313,7 @@ CREATE TABLE IF NOT EXISTS armors (
 -- Armor addons an armor is worn through (ARMO Armature list), in record order
 CREATE TABLE IF NOT EXISTS armor_addon_links (
     armor TEXT NOT NULL,                -- armors.form_key
-    ordinal INTEGER NOT NULL,
+    ordinal INTEGER NOT NULL,           -- index of the entry in the record's Armature list; empty entries leave a gap
     addon TEXT NOT NULL,                -- armor_addons.form_key
     addon_index INTEGER,                -- the Armature entry's own index, NULL when absent
     PRIMARY KEY (armor, ordinal)
