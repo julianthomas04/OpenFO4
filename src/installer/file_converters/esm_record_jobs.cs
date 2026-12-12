@@ -81,8 +81,10 @@ namespace AssetConverter
         protected override async Task ProcessSpecificRecordAsync(IArmorAddonGetter record, string formKey, SqliteConnection conn, SqliteTransaction transaction)
         {
             const string sql = @"INSERT OR REPLACE INTO armor_addons
-                    (form_key, editor_id, race, additional_races, biped_slots, male_model, female_model, male_fp_model, female_fp_model)
-                VALUES (@FormKey, @EditorId, @Race, @AdditionalRaces, @BipedSlots, @MaleModel, @FemaleModel, @MaleFpModel, @FemaleFpModel)";
+                    (form_key, editor_id, race, additional_races, biped_slots, male_model, female_model, male_fp_model, female_fp_model,
+                     priority_male, priority_female, skin_texture_male, skin_texture_female)
+                VALUES (@FormKey, @EditorId, @Race, @AdditionalRaces, @BipedSlots, @MaleModel, @FemaleModel, @MaleFpModel, @FemaleFpModel,
+                     @PriorityMale, @PriorityFemale, @SkinTextureMale, @SkinTextureFemale)";
             await conn.ExecuteAsync(sql, new
             {
                 FormKey = formKey,
@@ -93,7 +95,11 @@ namespace AssetConverter
                 MaleModel = ModelPaths.Lower(record.WorldModel?.Male?.File),
                 FemaleModel = ModelPaths.Lower(record.WorldModel?.Female?.File),
                 MaleFpModel = ModelPaths.Lower(record.FirstPersonModel?.Male?.File),
-                FemaleFpModel = ModelPaths.Lower(record.FirstPersonModel?.Female?.File)
+                FemaleFpModel = ModelPaths.Lower(record.FirstPersonModel?.Female?.File),
+                PriorityMale = (int?)record.Priority?.Male,
+                PriorityFemale = (int?)record.Priority?.Female,
+                SkinTextureMale = record.SkinTexture?.Male is { } male ? LinkKey.Text(male) : null,
+                SkinTextureFemale = record.SkinTexture?.Female is { } female ? LinkKey.Text(female) : null
             }, transaction);
         }
     }

@@ -218,7 +218,13 @@ CREATE TABLE IF NOT EXISTS races (
     size TEXT,                          -- JSON: Height, weight
     template_race TEXT,                 -- subgraph template race (SRAC)
     additive_race TEXT,                 -- subgraph additive race (SADD)
-    behavior_graph TEXT                 -- JSON {"male": path, "female": path}: behavior graph of each sex, absent key = none
+    behavior_graph TEXT,                -- JSON {"male": path, "female": path}: behavior graph of each sex, absent key = none
+    skeleton_male TEXT,                 -- lower-case skeleton model path
+    skeleton_female TEXT,
+    movt_walk TEXT,                     -- default movement type (movement_types form key)
+    movt_sneak TEXT,
+    height_male REAL,
+    height_female REAL
 );
 
 -- Animation subgraphs of a race, in record order. role: MT, Weapon, Furniture, Idle, Pipboy; perspective: First, Third.
@@ -308,6 +314,7 @@ CREATE TABLE IF NOT EXISTS armor_addon_links (
     armor TEXT NOT NULL,                -- armors.form_key
     ordinal INTEGER NOT NULL,
     addon TEXT NOT NULL,                -- armor_addons.form_key
+    addon_index INTEGER,                -- the Armature entry's own index, NULL when absent
     PRIMARY KEY (armor, ordinal)
 );
 
@@ -321,7 +328,11 @@ CREATE TABLE IF NOT EXISTS armor_addons (
     male_model TEXT,                    -- lower-case model paths
     female_model TEXT,
     male_fp_model TEXT,
-    female_fp_model TEXT
+    female_fp_model TEXT,
+    priority_male INTEGER,
+    priority_female INTEGER,
+    skin_texture_male TEXT,             -- texture set form keys
+    skin_texture_female TEXT
 );
 
 -- Object modifications (weapon/armor mods)

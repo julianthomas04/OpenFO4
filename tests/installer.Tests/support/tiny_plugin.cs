@@ -160,6 +160,20 @@ namespace InstallerTests
             return record;
         }
 
+        public MovementType AddMovementType(string editorId)
+        {
+            var record = _mod.MovementTypes.AddNew(editorId);
+            Register(editorId, record.FormKey);
+            return record;
+        }
+
+        public TextureSet AddTextureSet(string editorId)
+        {
+            var record = _mod.TextureSets.AddNew(editorId);
+            Register(editorId, record.FormKey);
+            return record;
+        }
+
         public Component AddComponent(string editorId)
         {
             var record = _mod.Components.AddNew(editorId);

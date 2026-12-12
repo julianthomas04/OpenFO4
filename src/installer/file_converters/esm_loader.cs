@@ -695,6 +695,17 @@ namespace AssetConverter
             ("armor_addons", "female_model", "TEXT"),
             ("armor_addons", "male_fp_model", "TEXT"),
             ("armor_addons", "female_fp_model", "TEXT"),
+            ("races", "skeleton_male", "TEXT"),
+            ("races", "skeleton_female", "TEXT"),
+            ("races", "movt_walk", "TEXT"),
+            ("races", "movt_sneak", "TEXT"),
+            ("races", "height_male", "REAL"),
+            ("races", "height_female", "REAL"),
+            ("armor_addons", "priority_male", "INTEGER"),
+            ("armor_addons", "priority_female", "INTEGER"),
+            ("armor_addons", "skin_texture_male", "TEXT"),
+            ("armor_addons", "skin_texture_female", "TEXT"),
+            ("armor_addon_links", "addon_index", "INTEGER"),
         };
 
         private async Task AddColumnIfMissingAsync(string table, string column, string type)
@@ -1331,8 +1342,10 @@ namespace AssetConverter
         protected override async Task ProcessSpecificRecordAsync(IRaceGetter record, string formKey, SqliteConnection conn, SqliteTransaction transaction)
         {
             const string sql = @"
-                INSERT OR REPLACE INTO races (form_key, editor_id, name, description, skin, body_data, flags, starting_stats, size, spells, template_race, additive_race, behavior_graph)
-                VALUES (@FormKey, @EditorId, @Name, @Description, @Skin, @BodyData, @Flags, @StartingStats, @Size, @Spells, @TemplateRace, @AdditiveRace, @BehaviorGraph)";
+                INSERT OR REPLACE INTO races (form_key, editor_id, name, description, skin, body_data, flags, starting_stats, size, spells, template_race, additive_race, behavior_graph,
+                    skeleton_male, skeleton_female, movt_walk, movt_sneak, height_male, height_female)
+                VALUES (@FormKey, @EditorId, @Name, @Description, @Skin, @BodyData, @Flags, @StartingStats, @Size, @Spells, @TemplateRace, @AdditiveRace, @BehaviorGraph,
+                    @SkeletonMale, @SkeletonFemale, @MovtWalk, @MovtSneak, @HeightMale, @HeightFemale)";
 
             var spells = record.ActorEffect?.Select(s => s.FormKey.ToString()).ToList();
 
@@ -1350,7 +1363,13 @@ namespace AssetConverter
                 Spells = SafeSerialize(spells),
                 TemplateRace = LinkKey.Text(record.SubgraphTemplateRace),
                 AdditiveRace = LinkKey.Text(record.SubgraphAdditiveRace),
-                BehaviorGraph = BehaviorGraphJson(record)
+                BehaviorGraph = BehaviorGraphJson(record),
+                SkeletonMale = ModelPaths.Lower(record.SkeletalModel?.Male?.File),
+                SkeletonFemale = ModelPaths.Lower(record.SkeletalModel?.Female?.File),
+                MovtWalk = LinkKey.Text(record.BaseMovementDefault),
+                MovtSneak = LinkKey.Text(record.BaseMovementDefaultSneak),
+                HeightMale = record.Height?.Male,
+                HeightFemale = record.Height?.Female
             }, transaction);
 
             const string subgraphSql = @"
@@ -1561,12 +1580,12 @@ namespace AssetConverter
                 Template = template
             }, transaction);
 
-            const string linkSql = "INSERT OR REPLACE INTO armor_addon_links (armor, ordinal, addon) VALUES (@Armor, @Ordinal, @Addon)";
+            const string linkSql = "INSERT OR REPLACE INTO armor_addon_links (armor, ordinal, addon, addon_index) VALUES (@Armor, @Ordinal, @Addon, @AddonIndex)";
             int ordinal = 0;
             foreach (var armature in record.Armatures)
             {
                 if (armature.ArmorAddon.IsNull) continue;
-                await conn.ExecuteAsync(linkSql, new { Armor = formKey, Ordinal = ordinal++, Addon = armature.ArmorAddon.FormKey.ToString() }, transaction);
+                await conn.ExecuteAsync(linkSql, new { Armor = formKey, Ordinal = ordinal++, Addon = armature.ArmorAddon.FormKey.ToString(), AddonIndex = (int?)armature.AddonIndex }, transaction);
             }
         }
     }

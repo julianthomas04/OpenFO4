@@ -13,12 +13,18 @@ namespace InstallerTests
         public const string PipboyAnimationPath = @"Actors\Character\Animations\Pipboy";
         public const string WeaponGraphPath = @"Actors\Character\Behaviors\GunBehavior.hkx";
         public const string FirstPersonWeaponModel = @"Weapons\Test\FirstPerson.NIF";
+        public const float MaleHeight = 1.02f;
+        public const float FemaleHeight = 0.98f;
         public const uint ArmorAddonSlots = (uint)(BipedObjectFlag.Body | BipedObjectFlag.LeftHand | BipedObjectFlag.RightHand);
 
         public static void Describe(TinyPlugin plugin)
         {
             plugin.AddKeyword("ActorKeyword");
             plugin.AddKeyword("TargetKeyword");
+            plugin.AddMovementType("WalkMovement");
+            plugin.AddMovementType("SneakMovement");
+            plugin.AddTextureSet("MaleSkin");
+            plugin.AddTextureSet("FemaleSkin");
             plugin.AddRace("TemplateRace");
             plugin.AddRace("AdditiveRace");
             plugin.AddRace("SubgraphRace", race =>
@@ -26,6 +32,10 @@ namespace InstallerTests
                 race.SubgraphTemplateRace.FormKey = plugin.FormKeyOf("TemplateRace");
                 race.SubgraphAdditiveRace.FormKey = plugin.FormKeyOf("AdditiveRace");
                 race.BehaviorGraph = new GenderedItem<Model?>(new Model { File = BehaviorGraphPath }, new Model { File = FemaleBehaviorGraphPath });
+                race.SkeletalModel = new GenderedItem<SimpleModel?>(new SimpleModel { File = @"Actors\Character\CharacterAssets\Skeleton.NIF" }, new SimpleModel { File = @"Actors\Character\CharacterAssets\FemaleSkeleton.NIF" });
+                race.BaseMovementDefault.FormKey = plugin.FormKeyOf("WalkMovement");
+                race.BaseMovementDefaultSneak.FormKey = plugin.FormKeyOf("SneakMovement");
+                race.Height = new GenderedItem<float>(1.02f, 0.98f);
                 race.Subgraphs.Add(PipboySubgraph(plugin));
                 race.Subgraphs.Add(WeaponSubgraph(plugin));
             });
@@ -38,6 +48,9 @@ namespace InstallerTests
                 addon.AdditionalRaces.Add(new FormLink<IRaceGetter>(plugin.FormKeyOf("PlainRace")));
                 addon.BodyTemplate = new BodyTemplate { FirstPersonFlags = (BipedObjectFlag)ArmorAddonSlots };
                 addon.WorldModel = new GenderedItem<Model?>(new Model { File = @"Armor\Test\Male.NIF" }, new Model { File = @"Armor\Test\Female.NIF" });
+                addon.Priority = new GenderedItem<byte>(30, 31);
+                addon.SkinTexture = new GenderedItem<IFormLinkNullableGetter<ITextureSetGetter>>(
+                    new FormLinkNullable<ITextureSetGetter>(plugin.FormKeyOf("MaleSkin")), new FormLinkNullable<ITextureSetGetter>(plugin.FormKeyOf("FemaleSkin")));
                 addon.FirstPersonModel = new GenderedItem<Model?>(new Model { File = @"Armor\Test\MaleFirstPerson.NIF" }, new Model { File = @"Armor\Test\FemaleFirstPerson.NIF" });
             });
             plugin.AddArmorAddon("BareAddon");
@@ -45,7 +58,7 @@ namespace InstallerTests
             {
                 armor.Armatures.Add(new ArmorAddonModel { ArmorAddon = { FormKey = plugin.FormKeyOf("BareAddon") } });
                 armor.Armatures.Add(new ArmorAddonModel());
-                armor.Armatures.Add(new ArmorAddonModel { ArmorAddon = { FormKey = plugin.FormKeyOf("HumanAddon") } });
+                armor.Armatures.Add(new ArmorAddonModel { AddonIndex = 4, ArmorAddon = { FormKey = plugin.FormKeyOf("HumanAddon") } });
             });
 
             plugin.AddEquipType("RightHandEquip");

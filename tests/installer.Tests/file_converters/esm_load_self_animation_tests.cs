@@ -23,6 +23,12 @@ namespace InstallerTests
             public string? TemplateRace { get; init; }
             public string? AdditiveRace { get; init; }
             public string? BehaviorGraph { get; init; }
+            public string? SkeletonMale { get; init; }
+            public string? SkeletonFemale { get; init; }
+            public string? MovtWalk { get; init; }
+            public string? MovtSneak { get; init; }
+            public double? HeightMale { get; init; }
+            public double? HeightFemale { get; init; }
         }
 
         sealed class AddonRow
@@ -34,12 +40,17 @@ namespace InstallerTests
             public string? FemaleModel { get; init; }
             public string? MaleFpModel { get; init; }
             public string? FemaleFpModel { get; init; }
+            public long? PriorityMale { get; init; }
+            public long? PriorityFemale { get; init; }
+            public string? SkinTextureMale { get; init; }
+            public string? SkinTextureFemale { get; init; }
         }
 
         sealed class LinkRow
         {
             public long Ordinal { get; init; }
             public string? Addon { get; init; }
+            public long? AddonIndex { get; init; }
         }
 
         sealed class WeaponRow
@@ -79,6 +90,19 @@ namespace InstallerTests
         }
 
         [Fact]
+        public void Race_StoresSkeletonsLowerCaseMovementTypesAndHeightsPerSex()
+        {
+            var row = db.QuerySingle<RaceRow>("SELECT * FROM races WHERE form_key = @key", new { key = db.KeyOf("SubgraphRace") });
+
+            Assert.Equal(@"actors\character\characterassets\skeleton.nif", row.SkeletonMale);
+            Assert.Equal(@"actors\character\characterassets\femaleskeleton.nif", row.SkeletonFemale);
+            Assert.Equal(db.KeyOf("WalkMovement"), row.MovtWalk);
+            Assert.Equal(db.KeyOf("SneakMovement"), row.MovtSneak);
+            Assert.Equal(SelfAnimationFixture.MaleHeight, (float)row.HeightMale!.Value);
+            Assert.Equal(SelfAnimationFixture.FemaleHeight, (float)row.HeightFemale!.Value);
+        }
+
+        [Fact]
         public void RaceWithoutSubgraphData_HasNullSubgraphColumnsAndNoSubgraphRows()
         {
             var row = db.QuerySingle<RaceRow>("SELECT * FROM races WHERE form_key = @key", new { key = db.KeyOf("PlainRace") });
@@ -86,6 +110,8 @@ namespace InstallerTests
             Assert.Null(row.TemplateRace);
             Assert.Null(row.AdditiveRace);
             Assert.Null(row.BehaviorGraph);
+            Assert.Null(row.SkeletonMale);
+            Assert.Null(row.MovtWalk);
             Assert.Empty(Subgraphs("PlainRace"));
         }
 
@@ -131,6 +157,16 @@ namespace InstallerTests
         }
 
         [Fact]
+        public void ArmorAddon_StoresPriorityAndSkinTexturePerSex()
+        {
+            var row = Addon("HumanAddon");
+
+            Assert.Equal((30L, 31L), (row.PriorityMale, row.PriorityFemale));
+            Assert.Equal(db.KeyOf("MaleSkin"), row.SkinTextureMale);
+            Assert.Equal(db.KeyOf("FemaleSkin"), row.SkinTextureFemale);
+        }
+
+        [Fact]
         public void ArmorAddonWithoutData_KeepsItsRowWithNullColumns()
         {
             var row = Addon("BareAddon");
@@ -139,6 +175,7 @@ namespace InstallerTests
             Assert.Null(row.MaleModel);
             Assert.Null(row.FemaleFpModel);
             Assert.Null(row.BipedSlots);
+            Assert.Null(row.SkinTextureMale);
         }
 
         [Fact]
@@ -146,7 +183,7 @@ namespace InstallerTests
         {
             var links = db.Query<LinkRow>("SELECT * FROM armor_addon_links WHERE armor = @key ORDER BY ordinal", new { key = db.KeyOf("AddonArmor") });
 
-            Assert.Equal([(0L, db.KeyOf("BareAddon")), (1L, db.KeyOf("HumanAddon"))], links.Select(link => (link.Ordinal, link.Addon)));
+            Assert.Equal([(0L, db.KeyOf("BareAddon"), (long?)null), (1L, db.KeyOf("HumanAddon"), (long?)4)], links.Select(link => (link.Ordinal, link.Addon, link.AddonIndex)));
         }
 
         [Fact]
