@@ -54,12 +54,20 @@ namespace AssetConverter.Pipeline
             return JobObjectNative.GetProcessMemoryInfo(process, ref counters, counters.Size) ? (ulong)counters.PrivateUsage : null;
         }
 
-        private static ulong? ReadPrivateWorkingSet(SafeProcessHandle process)
+        private static ulong? ReadPrivateWorkingSet(SafeProcessHandle process) => ReadWorkingSets(process)?.Private;
+
+        /// <summary>Both working sets from one reading, which the system may trim between two readings.</summary>
+        internal static WorkingSets? ReadWorkingSets(SafeProcessHandle process)
         {
             uint size = (uint)Marshal.SizeOf<JobObjectNative.ProcessMemoryCountersEx2>();
             var counters = new JobObjectNative.ProcessMemoryCountersEx2 { Ex = { Size = size } };
-            return JobObjectNative.GetProcessMemoryInfo(process, ref counters, size) ? (ulong)counters.PrivateWorkingSetSize : null;
+            return JobObjectNative.GetProcessMemoryInfo(process, ref counters, size)
+                ? new WorkingSets((ulong)counters.Ex.WorkingSetSize, (ulong)counters.PrivateWorkingSetSize)
+                : null;
         }
+
+        /// <summary>The physical memory of a process: all of it, and the part of it that no other process shares.</summary>
+        internal readonly record struct WorkingSets(ulong Total, ulong Private);
     }
 
     /// <summary>A child process, read through a handle of its own, so it stays readable whatever becomes of the <see cref="Process"/> that started it.</summary>

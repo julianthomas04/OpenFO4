@@ -166,7 +166,7 @@ namespace InstallerTests
         {
             RequireWindows();
             using var scratch = new TempDirectory();
-            var budget = new MemoryBudget(4L * MemoryEstimates.CollisionPoolProcessBytes);
+            var budget = QuietMemoryBudget.OfCapacity(4L * MemoryEstimates.CollisionPoolProcessBytes);
             using var cancel = CancellationTokenSource.CreateLinkedTokenSource(Ct);
             var queue = Queued(finished: false);
             int phase = BeginPhaseFor(queue);

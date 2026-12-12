@@ -240,7 +240,7 @@ namespace InstallerTests.Video
         public void EachVideoHoldsItsEstimateFromTheBudgetWhileItConvertsAndReleasesItAfterwards()
         {
             WriteVideos();
-            var budget = new MemoryBudget(2 * MemoryEstimates.VideoConversionBytes);
+            var budget = QuietMemoryBudget.OfCapacity(2 * MemoryEstimates.VideoConversionBytes);
             var reservedDuringConversion = new ConcurrentBag<long>();
             VideoEncoder encoder = (source, output, _) =>
             {
@@ -259,7 +259,7 @@ namespace InstallerTests.Video
         public async Task AVideoWaitsForTheBudgetWhileAnotherOneConverts()
         {
             WriteVideos();
-            var budget = new MemoryBudget(MemoryEstimates.VideoConversionBytes);
+            var budget = QuietMemoryBudget.OfCapacity(MemoryEstimates.VideoConversionBytes);
             using var firstStarted = new ManualResetEventSlim();
             using var releaseFirst = new ManualResetEventSlim();
             VideoEncoder encoder = (source, output, _) =>
@@ -288,7 +288,7 @@ namespace InstallerTests.Video
         public void AFailedConversionReleasesItsReservation()
         {
             WriteVideos();
-            var budget = new MemoryBudget(MemoryEstimates.VideoConversionBytes);
+            var budget = QuietMemoryBudget.OfCapacity(MemoryEstimates.VideoConversionBytes);
 
             var conversion = VideoConversion.Plan(_game.Path, VideoOut, Encoder(_ => true), ToolV1, workers: 1, memory: budget);
 

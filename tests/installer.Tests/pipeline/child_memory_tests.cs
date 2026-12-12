@@ -78,10 +78,11 @@ namespace InstallerTests.Pipeline
             var process = StartWaitingForInput();
             using var memory = ChildProcessMemory.Of(process, ChildFootprint.PrivateWorkingSet);
 
-            long? privateWorkingSet = memory.ReadBytes();
-            process.Refresh();
+            var workingSets = ProcessFootprint.ReadWorkingSets(process.SafeHandle);
 
-            Assert.InRange(privateWorkingSet.GetValueOrDefault(), 1, process.WorkingSet64 - 1);
+            Assert.NotNull(workingSets);
+            Assert.InRange(workingSets.Value.Private, 1UL, workingSets.Value.Total - 1);
+            Assert.True(memory.ReadBytes() > 0);
         }
 
         [Fact]

@@ -288,7 +288,7 @@ namespace InstallerTests.Audio
         public async Task AnEntryWaitsForTheBudgetWhileAnotherOneConverts()
         {
             WriteDefaultArchives();
-            var budget = new MemoryBudget(MemoryEstimates.AudioConversionBytes(1000));
+            var budget = QuietMemoryBudget.OfCapacity(MemoryEstimates.AudioConversionBytes(1000));
             using var firstStarted = new ManualResetEventSlim();
             using var releaseFirst = new ManualResetEventSlim();
             AudioEncoder encoder = (entry, content, outputPath, _) =>

@@ -42,7 +42,7 @@ namespace InstallerTests.Pipeline
         public async Task TheExtractionWaitsForTheMemoryBudgetAndWritesEveryFileOnceItIsReleased()
         {
             WriteArchive("a.ba2", Entry(@"meshes\x.nif", 700, 1), Entry(@"meshes\y.nif", 100, 2));
-            var memory = new MemoryBudget(20_000);
+            var memory = QuietMemoryBudget.OfCapacity(20_000);
             var other = await memory.ReserveAsync(memory.Capacity, Ct);
             using var extraction = StagingExtraction.Open(_game.Path, _staging.Path, [Source("a.ba2")], memory);
 

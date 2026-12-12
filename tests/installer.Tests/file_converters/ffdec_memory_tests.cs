@@ -26,7 +26,7 @@ namespace InstallerTests
         public async Task AnInvocationWaitsForTheBudgetAndReleasesItWhenDone()
         {
             SkipWithoutFfdec();
-            var budget = new MemoryBudget(Ffdec.VersionProbeBytes);
+            var budget = QuietMemoryBudget.OfCapacity(Ffdec.VersionProbeBytes);
             var other = await budget.ReserveAsync(1, Ct);
 
             var version = Task.Run(() => Ffdec.Version(budget, Ct), Ct);
@@ -42,7 +42,7 @@ namespace InstallerTests
         public async Task AnInvocationCancelledWhileWaitingEndsWithACancellationAndReservesNothing()
         {
             SkipWithoutFfdec();
-            var budget = new MemoryBudget(Ffdec.VersionProbeBytes);
+            var budget = QuietMemoryBudget.OfCapacity(Ffdec.VersionProbeBytes);
             using var other = await budget.ReserveAsync(1, Ct);
             using var cancel = new CancellationTokenSource();
 

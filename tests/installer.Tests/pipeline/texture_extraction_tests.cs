@@ -152,7 +152,7 @@ namespace InstallerTests.Pipeline
             WriteArchive("t1.ba2", Texture(@"a\one.dds", 10, 1));
             WriteArchive("t2.ba2", Texture(@"b\two.dds", 10, 2));
             using var set = Open("t1.ba2", "t2.ba2");
-            var memory = new MemoryBudget(1L << 20);
+            var memory = QuietMemoryBudget.OfCapacity(1L << 20);
             var seen = new List<MemoryBudget>();
             var extraction = new TextureExtraction(set, memory, (job, _) =>
             {
