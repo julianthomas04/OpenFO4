@@ -2,20 +2,20 @@
 //! graphs, the race's subgraph data and the clip packs together. Run with
 //! `OPENFO4_INSTALL_DIR=<install> cargo test --lib real_install_self_animation -- --ignored --nocapture`.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use super::behavior::format::{BehaviorFile, CharacterFile};
+use super::behavior::format::BehaviorFile;
 use super::behavior::{
-    AnimOutput, BehaviorInstance, BehaviorResolver, CompiledBehavior, GraphReport, Issue, Value,
-    compile,
+    AnimOutput, BehaviorInstance, CompiledBehavior, GraphReport, Issue, Value, compile,
 };
 use super::character_assets::FIRST_PERSON_ASSETS_DIR;
 use super::clip_library::ClipLibrary;
 use super::skeleton::Skeleton;
 use super::subgraphs::{
-    AnimPathResolver, ClipCatalog, Perspective, Situation, Subgraph, SubgraphSelector,
+    AnimPathResolver, BehaviorFiles, ClipCatalog, Perspective, Situation, Subgraph,
+    SubgraphSelector,
 };
 use crate::assets::db::DbClient;
 use crate::assets::db::test_support::installed_database;
@@ -24,9 +24,9 @@ use crate::assets::{AssetRootEnv, resolve_asset_root};
 const PLAYER_RACE: &str = "HumanRace";
 const WEAPON_EDITOR_ID: &str = "10mm";
 const UNIT_ANIMATIONS: &str = r"Actors\Character\_1stPerson\Animations";
+const UNIT: &str = r"Actors\Character\_1stPerson";
 const UNIT_DIR: &str = "meshes/Actors/Character/_1stPerson";
-const CHARACTER_FILE: &str = "Characters/FirstPerson.character.json";
-const ROOT_BEHAVIOR_FILE: &str = "Behaviors/RootBehavior.behavior.json";
+const CHARACTER_FILE: &str = r"Characters\FirstPerson.hkx";
 const BEHAVIOR_SUFFIX: &str = ".behavior.json";
 
 const SPEED_VARIABLE: &str = "FirstPersonSpeedSmoothed";
@@ -42,59 +42,6 @@ const TICK_SECONDS: f32 = 1.0 / 60.0;
 const WALK_SECONDS: f32 = 5.0;
 const PIPBOY_SECONDS: f32 = 3.0;
 const MIN_FOOTSTEPS: usize = 4;
-
-/// Loads behavior files from the install by the raw names the graphs and the race data use, and
-/// remembers every name that was asked for.
-struct FileBehaviors {
-    dir: PathBuf,
-    loaded: HashMap<String, Arc<BehaviorFile>>,
-    requested: Vec<String>,
-    missing: Vec<String>,
-}
-
-impl FileBehaviors {
-    fn new(assets: &str) -> Self {
-        Self {
-            dir: PathBuf::from(assets).join(UNIT_DIR).join("Behaviors"),
-            loaded: HashMap::new(),
-            requested: Vec::new(),
-            missing: Vec::new(),
-        }
-    }
-
-    fn read(&self, stem: &str) -> Result<BehaviorFile, String> {
-        let path = self.dir.join(format!("{stem}{BEHAVIOR_SUFFIX}"));
-        let text = std::fs::read_to_string(&path).map_err(|e| format!("{path:?}: {e}"))?;
-        serde_json::from_str(&text).map_err(|e| format!("{path:?}: {e}"))
-    }
-}
-
-fn behavior_stem(raw_name: &str) -> &str {
-    let file = raw_name.rsplit(['\\', '/']).next().unwrap_or(raw_name);
-    file.rsplit_once('.').map_or(file, |(stem, _)| stem)
-}
-
-impl BehaviorResolver for FileBehaviors {
-    fn behavior(&mut self, raw_behavior_name: &str) -> Option<Arc<BehaviorFile>> {
-        self.requested.push(raw_behavior_name.to_owned());
-        let stem = behavior_stem(raw_behavior_name).to_owned();
-        if let Some(file) = self.loaded.get(&stem) {
-            return Some(Arc::clone(file));
-        }
-        match self.read(&stem) {
-            Ok(file) => {
-                let file = Arc::new(file);
-                self.loaded.insert(stem, Arc::clone(&file));
-                Some(file)
-            }
-            Err(error) => {
-                eprintln!("behavior {raw_behavior_name:?} not loadable: {error}");
-                self.missing.push(raw_behavior_name.to_owned());
-                None
-            }
-        }
-    }
-}
 
 struct Install {
     assets: String,
@@ -127,10 +74,9 @@ impl Install {
         ClipCatalog::new(library, Arc::new(self.skeleton()), UNIT_ANIMATIONS)
     }
 
-    fn read_json<T: serde::de::DeserializeOwned>(&self, relative: &str) -> T {
-        let path = PathBuf::from(&self.assets).join(UNIT_DIR).join(relative);
-        let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path:?}: {e}"));
-        serde_json::from_str(&text).unwrap_or_else(|e| panic!("{path:?}: {e}"))
+    /// The unit's converted behavior, character and project files, as the game loads them.
+    fn behavior_files(&self) -> BehaviorFiles {
+        BehaviorFiles::open(&self.assets, UNIT).expect("first-person behavior files")
     }
 
     fn selector(&self) -> SubgraphSelector {
@@ -156,14 +102,23 @@ impl Install {
 
 fn compile_root(
     install: &Install,
-    behaviors: &mut FileBehaviors,
+    behaviors: &mut BehaviorFiles,
 ) -> (Arc<CompiledBehavior>, GraphReport) {
-    let root: BehaviorFile = install.read_json(ROOT_BEHAVIOR_FILE);
-    let character: CharacterFile = install.read_json(CHARACTER_FILE);
+    let character = behaviors
+        .character(CHARACTER_FILE)
+        .expect("first-person character");
+    let root_name = character
+        .behavior
+        .clone()
+        .expect("the character names its root behavior");
+    let root = behaviors
+        .load_behavior(&root_name)
+        .expect("first-person root behavior");
+    let project = behaviors.project().clone();
     let compiled = compile(
         &root,
         Some(&character),
-        None,
+        Some(&project),
         &install.skeleton(),
         behaviors,
     )
@@ -231,7 +186,7 @@ struct Player {
 }
 
 fn player_with(install: &Install, subgraph: &Subgraph) -> Player {
-    let mut behaviors = FileBehaviors::new(&install.assets);
+    let mut behaviors = install.behavior_files();
     let (root, _) = compile_root(install, &mut behaviors);
     let mut catalog = install.catalog();
     let mut instance = BehaviorInstance::new(root, &mut AnimPathResolver::new(&mut catalog, &[]));
@@ -368,20 +323,26 @@ fn the_first_person_behaviors_parse_and_the_root_compiles_with_everything_it_ref
     }
     assert!(parsed > 0, "no behavior files in {dir:?}");
 
-    let mut behaviors = FileBehaviors::new(&install.assets);
+    let mut behaviors = install.behavior_files();
     let (root, report) = compile_root(&install, &mut behaviors);
-    let mut referenced: Vec<_> = behaviors.loaded.keys().cloned().collect();
-    referenced.sort();
+    let mut loaded: Vec<_> = behaviors.loaded().collect();
+    loaded.sort_unstable();
     eprintln!(
-        "parsed {parsed} behavior files; the root compiled ({} joints) with {} referenced graphs: {referenced:?}",
+        "parsed {parsed} behavior files; the root compiled ({} joints) from {} behaviors: {loaded:?}; \
+         project default event mode {:?}",
         root.joint_count(),
-        referenced.len()
+        loaded.len(),
+        behaviors.project().default_event_mode
     );
     print_report("root graph report", &report);
+    let unusable: Vec<_> = behaviors.unusable().collect();
     assert!(
-        behaviors.missing.is_empty(),
-        "referenced behaviors that did not load: {:?}",
-        behaviors.missing
+        unusable.is_empty(),
+        "referenced behaviors that did not load: {unusable:?}"
+    );
+    assert!(
+        behaviors.project().default_event_mode.is_some(),
+        "the project file names its default event mode"
     );
 }
 

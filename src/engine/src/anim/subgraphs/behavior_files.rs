@@ -6,7 +6,7 @@ use serde::de::DeserializeOwned;
 
 use super::clip_names::{below_folder, canonical, normalize, normalize_folder};
 use crate::anim::behavior::BehaviorResolver;
-use crate::anim::behavior::format::{BehaviorFile, CharacterFile};
+use crate::anim::behavior::format::{BehaviorFile, CharacterFile, ProjectFile};
 use crate::assets::layout::MESHES_DIR;
 
 /// The folders of a converted unit that hold behavior and character files, and the suffix the
@@ -15,6 +15,8 @@ const CONVERTED_FOLDERS: [(&str, &str); 2] = [
     ("Behaviors", ".behavior.json"),
     ("Characters", ".character.json"),
 ];
+/// The suffix of the converted project file, which sits directly in the unit folder.
+const PROJECT_SUFFIX: &str = ".project.json";
 
 #[derive(Debug, thiserror::Error)]
 pub enum BehaviorFileError {
@@ -29,6 +31,12 @@ pub enum BehaviorFileError {
         "'{name}' has no converted file in '{unit}'; re-run the installer's animation conversion"
     )]
     NotFound { name: String, unit: String },
+    #[error(
+        "unit '{unit}' has no converted project file; re-run the installer's animation conversion"
+    )]
+    NoProject { unit: String },
+    #[error("unit '{unit}' has several project files: {files:?}")]
+    SeveralProjects { unit: String, files: Vec<String> },
     #[error("'{path}' cannot be read: {source}")]
     Unreadable {
         path: String,
@@ -54,6 +62,7 @@ pub struct BehaviorFiles {
     behaviors: HashMap<String, Arc<BehaviorFile>>,
     /// Names already reported as unusable, so each is logged once.
     reported: HashSet<String>,
+    project: ProjectFile,
 }
 
 impl BehaviorFiles {
@@ -73,13 +82,30 @@ impl BehaviorFiles {
             }
             index_folder(Path::new(&unit_dir), &dir, suffix, &mut files)?;
         }
+        let project = read_json(&project_path(Path::new(&unit_dir))?)?;
         Ok(Self {
             unit_dir,
             unit_path: normalize_folder(unit_path),
             files,
             behaviors: HashMap::new(),
             reported: HashSet::new(),
+            project,
         })
+    }
+
+    /// The unit's project file: among others, what a transition effect's default event mode is.
+    pub fn project(&self) -> &ProjectFile {
+        &self.project
+    }
+
+    /// Unit-relative names (normalized, without extension) of the behaviors read so far.
+    pub fn loaded(&self) -> impl Iterator<Item = &str> {
+        self.behaviors.keys().map(String::as_str)
+    }
+
+    /// Unit-relative names of the behaviors a resolver request could not use.
+    pub fn unusable(&self) -> impl Iterator<Item = &str> {
+        self.reported.iter().map(String::as_str)
     }
 
     /// The character file `raw_name` names (e.g. `Characters\X.hkx`).
@@ -134,6 +160,38 @@ impl BehaviorResolver for BehaviorFiles {
     }
 }
 
+/// The one file directly in `unit_dir` ending in the project suffix (any case).
+fn project_path(unit_dir: &Path) -> Result<PathBuf, BehaviorFileError> {
+    let unit = || unit_dir.display().to_string();
+    let unlistable = |source| BehaviorFileError::Unlistable {
+        path: unit(),
+        source,
+    };
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(unit_dir).map_err(unlistable)? {
+        let path = entry.map_err(unlistable)?.path();
+        let is_project = path.file_name().is_some_and(|name| {
+            name.to_string_lossy()
+                .to_lowercase()
+                .ends_with(PROJECT_SUFFIX)
+        });
+        if is_project && path.is_file() {
+            found.push(path);
+        }
+    }
+    match found.len() {
+        0 => Err(BehaviorFileError::NoProject { unit: unit() }),
+        1 => Ok(found.remove(0)),
+        _ => Err(BehaviorFileError::SeveralProjects {
+            unit: unit(),
+            files: found
+                .iter()
+                .map(|path| path.display().to_string())
+                .collect(),
+        }),
+    }
+}
+
 /// Adds every file below `dir` ending in `suffix` (any case) to `files`, keyed by its path
 /// relative to `unit_dir` without the suffix.
 fn index_folder(
@@ -178,6 +236,7 @@ fn read_json<T: DeserializeOwned>(path: &Path) -> Result<T, BehaviorFileError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::anim::behavior::format::EffectEventMode;
 
     const UNIT: &str = r"Actors\Unit";
 
@@ -199,6 +258,12 @@ mod tests {
         )
         .unwrap();
         std::fs::write(unit.join("Behaviors/Broken.behavior.json"), "{").unwrap();
+        std::fs::write(
+            unit.join("Unit.project.json"),
+            r#"{"schema":1,"file":"Unit.hkx","characters":["Characters\\Body.hkx"],"behaviors":[],
+                "defaultEventMode":"ignoreFromGenerator"}"#,
+        )
+        .unwrap();
         std::fs::write(
             unit.join("Characters/Body.character.json"),
             r#"{"schema":1,"file":"Characters/Body.hkx","name":"Body","rig":null,"behavior":"Behaviors\\Sub\\Walk.hkx",
@@ -269,6 +334,40 @@ mod tests {
             character.behavior.as_deref(),
             Some(r"Behaviors\Sub\Walk.hkx")
         );
+    }
+
+    #[test]
+    fn the_units_project_file_is_read_with_the_folders() {
+        let root = unit();
+        assert_eq!(
+            open(&root).project().default_event_mode,
+            Some(EffectEventMode::IgnoreFromGenerator)
+        );
+    }
+
+    #[test]
+    fn a_unit_without_a_project_file_is_a_load_error() {
+        let root = unit();
+        std::fs::remove_file(root.path().join("meshes/Actors/Unit/Unit.project.json")).unwrap();
+        assert!(matches!(
+            BehaviorFiles::open(root.path().to_str().unwrap(), UNIT),
+            Err(BehaviorFileError::NoProject { .. })
+        ));
+    }
+
+    #[test]
+    fn a_unit_with_two_project_files_is_a_load_error() {
+        let root = unit();
+        let unit_dir = root.path().join("meshes/Actors/Unit");
+        std::fs::copy(
+            unit_dir.join("Unit.project.json"),
+            unit_dir.join("Other.project.json"),
+        )
+        .unwrap();
+        assert!(matches!(
+            BehaviorFiles::open(root.path().to_str().unwrap(), UNIT),
+            Err(BehaviorFileError::SeveralProjects { .. })
+        ));
     }
 
     #[test]
