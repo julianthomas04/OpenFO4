@@ -71,6 +71,9 @@ pub struct SharedCache<K, V> {
     /// Maximum total weight before LRU eviction. With a weigher of `|_| 1`
     /// this is an entry cap; with a byte weigher it's a byte cap.
     max_weight: u64,
+    /// Pool that runs this cache's big batches; `None` means [`loader_pool`].
+    /// Only tests set it, to get a pool small enough to exhaust.
+    pool: Option<&'static rayon::ThreadPool>,
 }
 
 impl<K, V> SharedCache<K, V>
@@ -87,7 +90,20 @@ where
                 tick: 0,
             }),
             max_weight,
+            pool: None,
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_loader_pool(max_weight: u64, pool: &'static rayon::ThreadPool) -> Self {
+        Self {
+            pool: Some(pool),
+            ..Self::new(max_weight)
+        }
+    }
+
+    fn pool(&self) -> &'static rayon::ThreadPool {
+        self.pool.unwrap_or_else(loader_pool)
     }
 
     /// Resolve every key to its value, loading uncached ones in parallel
@@ -148,7 +164,7 @@ where
             // batches (initial loads, ring shifts) fan out on the dedicated
             // loader pool (see loader_pool for why not the global one).
             if owned.len() >= PAR_LOAD_THRESHOLD {
-                loader_pool().install(|| {
+                self.pool().install(|| {
                     owned.par_iter().for_each(|(key, cell)| {
                         // set() can't fail: inflight claiming makes this
                         // thread the only writer (duplicate keys in one
