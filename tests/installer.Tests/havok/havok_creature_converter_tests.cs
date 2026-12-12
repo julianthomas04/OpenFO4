@@ -21,10 +21,18 @@ namespace InstallerTests.Havok
         private static readonly HkBone[] RagdollBones = [new("Ragdoll_Root", -1, Vector3.Zero, Quaternion.Identity, Vector3.One)];
 
         private readonly ArchiveTempDir _dir = new();
+        private readonly bool _stageLayout;
 
-        public string Source => Path.Combine(_dir.Path, "staging");
+        /// <param name="stageLayout">Lay the trees out as <see cref="AssetConverter.HavokAnimationStage"/> expects them: Meshes/Actors under <see cref="StagingRoot"/> and Actors under <see cref="MeshesOut"/>.</param>
+        public CreatureFixture(bool stageLayout = false) => _stageLayout = stageLayout;
 
-        public string Output => Path.Combine(_dir.Path, "assets");
+        public string StagingRoot => Path.Combine(_dir.Path, "staging");
+
+        public string MeshesOut => Path.Combine(_dir.Path, "assets");
+
+        public string Source => _stageLayout ? Path.Combine(StagingRoot, "Meshes", "Actors") : StagingRoot;
+
+        public string Output => _stageLayout ? Path.Combine(MeshesOut, "Actors") : MeshesOut;
 
         public string CreatureSource => Path.Combine(Source, "Dog");
 

@@ -1,4 +1,3 @@
-using System.Text.Json;
 using AssetConverter.Pipeline;
 
 namespace AssetConverter.Havok
@@ -26,13 +25,12 @@ namespace AssetConverter.Havok
 
         private const int InFlightPerWorker = 2;
         private const string ClipSearchPattern = "*.hkx";
-        private static readonly JsonSerializerOptions IndexJsonOptions = new() { WriteIndented = true, PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
 
         private sealed record ClipSource(string Name, string Path, string Pack);
 
         private sealed record ClipOutcome(ClipSource Source, IReadOnlyList<HavokClip>? Clips, string? Error, bool NonAnimation, string? Warning = null, int DroppedTracks = 0);
 
-        /// <param name="AdditiveClips">The clips whose animation binding blend hint is additive; every other clip is a normal pose clip.</param>
+        /// <param name="AdditiveClips">The clips whose animation binding blend hint is additive or additiveDeprecated; every other clip is a normal pose clip.</param>
         /// <param name="ClipBlendHints">The blend hint of each clip, parallel to <paramref name="Clips"/>: normal, additive or additiveDeprecated.</param>
         private sealed record PackIndexEntry(string File, IReadOnlyList<string> Clips, IReadOnlyList<string> AdditiveClips, IReadOnlyList<string> ClipBlendHints);
 
@@ -267,7 +265,7 @@ namespace AssetConverter.Havok
                 .OrderBy(p => p.File.StartsWith(RootPackName + PackSuffix, StringComparison.OrdinalIgnoreCase) ? 0 : 1)
                 .ThenBy(p => p.File, StringComparer.OrdinalIgnoreCase)
                 .ToList();
-            File.WriteAllText(path, JsonSerializer.Serialize(new AnimationIndex(skeletonReference, packs), IndexJsonOptions));
+            AtomicPublish.File(path, HavokJson.Serialize(new AnimationIndex(skeletonReference, packs)));
         }
 
         /// <summary>The skeleton path as seen from the index file, '/' separated.</summary>
@@ -283,6 +281,7 @@ namespace AssetConverter.Havok
             foreach (string stale in Directory.EnumerateFiles(assetsOut, "*" + PackSuffix))
                 File.Delete(stale);
             File.Delete(Path.Combine(assetsOut, IndexOutputName));
+            File.Delete(Path.Combine(assetsOut, IndexOutputName + AtomicPublish.TemporarySuffix));
             File.Delete(Path.Combine(assetsOut, LegacySkeletonOutputName));
         }
     }

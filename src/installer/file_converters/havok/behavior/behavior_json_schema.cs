@@ -11,17 +11,8 @@ namespace AssetConverter.Havok.Behavior
     {
         public const int SchemaVersion = 1;
 
-        private static readonly JsonSerializerOptions Options = new() { WriteIndented = true, PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
-
-        /// <summary>
-        /// Serializes by runtime type, so the per-class node field records and variable values keep their members. Lines end with "\n" on
-        /// every platform, so the output is byte-identical wherever it is converted.
-        /// </summary>
-        public static string Serialize(IBehaviorDocument document)
-        {
-            ArgumentNullException.ThrowIfNull(document);
-            return JsonSerializer.Serialize(document, document.GetType(), Options).ReplaceLineEndings("\n");
-        }
+        /// <summary>Serializes by runtime type, so the per-class node field records and variable values keep their members.</summary>
+        public static string Serialize(IBehaviorDocument document) => HavokJson.Serialize(document);
     }
 
     public interface IBehaviorDocument

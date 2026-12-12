@@ -78,7 +78,7 @@ namespace AssetConverter.Havok
             return new HavokBehaviorReport(converted, failed, notBehavior, unsupported, errors, warnings, bytes);
         }
 
-        /// <summary>Removes the behavior outputs of an earlier run, so a file that no longer converts leaves nothing stale behind.</summary>
+        /// <summary>Removes the behavior outputs of an earlier run, including temporary files a crash left behind, so a file that no longer converts leaves nothing stale behind.</summary>
         public static void DeleteStaleOutputs(HavokSkeletonUnit unit)
         {
             ArgumentNullException.ThrowIfNull(unit);
@@ -88,15 +88,23 @@ namespace AssetConverter.Havok
             {
                 string dir = Path.Combine(outputDir, folder);
                 if (!Directory.Exists(dir)) continue;
-                foreach (string stale in Directory.EnumerateFiles(dir, "*.json", SearchOption.AllDirectories).Where(IsBehaviorOutput))
+                foreach (string stale in Directory.EnumerateFiles(dir, "*.json*", SearchOption.AllDirectories).Where(IsBehaviorOutput))
                     File.Delete(stale);
             }
-            foreach (string stale in Directory.EnumerateFiles(outputDir, "*" + ProjectSuffix, SearchOption.TopDirectoryOnly))
+            foreach (string stale in Directory.EnumerateFiles(outputDir, "*" + ProjectSuffix + "*", SearchOption.TopDirectoryOnly).Where(IsProjectOutput))
                 File.Delete(stale);
         }
 
-        private static bool IsBehaviorOutput(string path) =>
-            path.EndsWith(BehaviorSuffix, StringComparison.OrdinalIgnoreCase) || path.EndsWith(CharacterSuffix, StringComparison.OrdinalIgnoreCase);
+        private static bool IsBehaviorOutput(string path)
+        {
+            string output = WithoutTemporarySuffix(path);
+            return output.EndsWith(BehaviorSuffix, StringComparison.OrdinalIgnoreCase) || output.EndsWith(CharacterSuffix, StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static bool IsProjectOutput(string path) => WithoutTemporarySuffix(path).EndsWith(ProjectSuffix, StringComparison.OrdinalIgnoreCase);
+
+        private static string WithoutTemporarySuffix(string path) =>
+            path.EndsWith(AtomicPublish.TemporarySuffix, StringComparison.OrdinalIgnoreCase) ? path[..^AtomicPublish.TemporarySuffix.Length] : path;
 
         /// <summary>The unit's Behaviors and Characters folders (with their subfolders) and the .hkx files beside them.</summary>
         private static IEnumerable<string> EnumerateSources(string sourceDir)

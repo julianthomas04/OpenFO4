@@ -1,5 +1,7 @@
 using System.Text.Json;
+using AssetConverter;
 using AssetConverter.Havok;
+using AssetConverter.Pipeline;
 using Xunit;
 
 namespace InstallerTests.Havok
@@ -72,6 +74,17 @@ namespace InstallerTests.Havok
         }
 
         [Fact]
+        public void Stage_SummarizesBehaviorFilesAndOtherHavokFilesAcrossTheUnits()
+        {
+            using var fx = new CreatureFixture(stageLayout: true).WithSkeleton(ragdollFirst: false).WithRenderSkeleton()
+                .WithSourceFile("Behaviors/Root.hkx", BehaviorFile()).WithSourceFile("Other.hkx", NonBehaviorFile());
+
+            var summary = HavokAnimationStage.Convert(fx.StagingRoot, fx.MeshesOut, MemoryBudget.Unlimited(), Ct);
+
+            Assert.Equal((1, 0, 1), (summary.BehaviorsConverted, summary.BehaviorsFailed, summary.NonBehaviorFiles));
+        }
+
+        [Fact]
         public void Convert_SumsTheOpaqueClassCountsOfAllFilesAndRaisesNoDataWarning()
         {
             using var fx = new CreatureFixture().WithSkeleton(ragdollFirst: false).WithRenderSkeleton()
@@ -134,15 +147,37 @@ namespace InstallerTests.Havok
             Directory.CreateDirectory(Path.Combine(unitOutput, "Behaviors", "Sub"));
             Directory.CreateDirectory(Path.Combine(unitOutput, "Characters"));
             Directory.CreateDirectory(Path.Combine(unitOutput, "Nested", "CharacterAssets"));
-            string[] stale = ["Behaviors/Old.behavior.json", "Behaviors/Sub/Old.behavior.json", "Characters/Old.character.json", "Old.project.json"];
-            string[] kept = ["Behaviors/notes.json", "Nested/Other.project.json"];
+            string[] stale =
+            [
+                "Behaviors/Old.behavior.json", "Behaviors/Sub/Old.behavior.json", "Characters/Old.character.json", "Old.project.json",
+                "Behaviors/Crashed.behavior.json.tmp", "Characters/Crashed.character.json.tmp", "Crashed.project.json.tmp",
+            ];
+            string[] kept = ["Behaviors/notes.json", "Behaviors/notes.json.tmp", "Nested/Other.project.json"];
             foreach (string path in stale.Concat(kept))
                 File.WriteAllText(Path.Combine(unitOutput, path), "{}");
+            File.WriteAllText(Path.Combine(fx.CreatureOutput, "skeleton.anims.json.tmp"), "{}");
 
             fx.Convert(ct: Ct);
 
             Assert.All(stale, path => Assert.False(File.Exists(Path.Combine(unitOutput, path)), path));
+            Assert.False(File.Exists(Path.Combine(fx.CreatureOutput, "skeleton.anims.json.tmp")));
             Assert.All(kept, path => Assert.True(File.Exists(Path.Combine(unitOutput, path)), path));
+        }
+
+        [Fact]
+        public void Convert_AWriteThatFails_LeavesTheExistingOutputIntactAndNoTemporaryFile()
+        {
+            using var fx = FixtureWithBehaviorFiles();
+            string output = Path.Combine(fx.CreatureUnitOutput, "Behaviors", "Root.behavior.json");
+            Directory.CreateDirectory(Path.GetDirectoryName(output)!);
+            File.WriteAllText(output, "{\"previous\":true}");
+            Directory.CreateDirectory(output + AtomicPublish.TemporarySuffix);
+
+            var report = HavokBehaviorUnitConverter.Convert(fx.Unit(), HkbConvert.Bones, Ct);
+
+            Assert.Equal("{\"previous\":true}", File.ReadAllText(output));
+            Assert.Contains(report.Errors, error => error.StartsWith("Behaviors/Root.hkx", StringComparison.Ordinal));
+            Assert.Equal(3, report.Converted);
         }
 
         [Fact]
@@ -182,8 +217,10 @@ namespace InstallerTests.Havok
 
             using var index = JsonDocument.Parse(File.ReadAllText(Path.Combine(fx.CreatureOutput, "skeleton.anims.json")));
             var pack = Assert.Single(index.RootElement.GetProperty("packs").EnumerateArray());
-            var hints = pack.GetProperty("clips").EnumerateArray().Select(c => c.GetString()!)
-                .Zip(pack.GetProperty("clipBlendHints").EnumerateArray().Select(h => h.GetString()!)).ToDictionary(pair => pair.First, pair => pair.Second);
+            var clips = pack.GetProperty("clips").EnumerateArray().Select(c => c.GetString()!).ToList();
+            var clipHints = pack.GetProperty("clipBlendHints").EnumerateArray().Select(h => h.GetString()!).ToList();
+            Assert.Equal(clips.Count, clipHints.Count);
+            var hints = clips.Zip(clipHints).ToDictionary(pair => pair.First, pair => pair.Second);
             Assert.Equal(
                 new Dictionary<string, string> { ["Idle"] = "normal", ["New"] = "additive", ["Old"] = "additiveDeprecated" }, hints);
         }
