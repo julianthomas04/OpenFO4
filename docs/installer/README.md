@@ -24,11 +24,12 @@ was cancelled.
 
 `BakePhysicsCache` is the last step before cleanup. It is not an asset group,
 so it runs on every install, even when every group is kept. Its lane waits for
-the meshes, collision and database lanes, and the game files are already
+the meshes, collision and tail (`FinalizeDatabase`) lanes, and the game files are already
 installed by then. The step starts the installed `openfo4.exe` with
 `--bake-physics-cache` and `OPENFO4_INSTALL_DIR` set to the install root, and
 the engine writes `cache/` (see [simulation](../engine/simulation.md#collider-cache)).
-The child runs at below-normal priority inside a Job Object, holds
+The child runs at below-normal priority inside a Job Object (best effort: if the job cannot be created, a warning is
+logged and the bake runs without it), holds
 `MemoryEstimates.PhysicsCacheBakeBytes` of the memory budget while it runs, and
 is killed when the install is cancelled.
 

@@ -43,15 +43,16 @@ added, the simulation owns the physics bodies until the cell is removed.
 Building a collider shape is expensive, so `sim/bake.rs` keeps each baked shape
 list as a blob, `cache/physics/v<version>/<hash>.colbin`, where the version is
 `COLLIDER_CACHE_VERSION`. A blob stores the key it was built for, and a blob
-whose key differs or that cannot be decoded is rebuilt. Blobs are written to a
+whose key differs or that cannot be decoded is rebuilt in memory; a blob that
+is already on disk is never replaced by a write. Blobs are written to a
 temporary file and renamed, so concurrent writers are safe. Directories of other
 versions are purged.
 
 An object blob is keyed by the mesh path, the reference scale, the trimesh
 flags, the content hash of the mesh's [collision sidecar](../installer/collision.md),
 the joint fingerprint of an animated mesh, the player collision layer table and
-the version. A terrain blob is keyed by the hash of the terrain geometry, one per
-exterior cell. Ragdolls are never cached on disk.
+the version. A terrain blob is keyed by the hash of the terrain geometry, so cells with
+identical terrain share one. Ragdolls are never cached on disk.
 
 The installer bakes the cache once per install by running the engine with
 `--bake-physics-cache` (`physics_prebake.rs`; the

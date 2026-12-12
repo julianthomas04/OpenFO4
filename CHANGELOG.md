@@ -1,7 +1,7 @@
 # Unreleased
 
 ## Features
-- The installer now builds the physics cache for every worldspace and interior, so locations no longer build their collision on first load
+- After an install the game no longer builds the collision cache on first load; blobs that are missing, for example after deleting the cache, are still built when needed
 
 # 07.11.2026 (0.2.0-alpha)
 
