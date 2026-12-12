@@ -144,6 +144,18 @@ namespace InstallerTests.Havok
         }
 
         [Fact]
+        public void Load_ClassNameLongerThanAnyFixedLimit_IsRead()
+        {
+            string className = "hk" + new string('C', 400);
+            var b = new HkxBuilder();
+            b.NewObject(className, 0x10);
+
+            var pack = HavokPackfile.Load(b.Build());
+
+            Assert.Equal(className, Assert.Single(pack.Objects).ClassName);
+        }
+
+        [Fact]
         public void ReadString_RunningToTheEndOfTheSectionWithoutATerminator_NamesTheMissingTerminator()
         {
             var b = new HkxBuilder();

@@ -326,6 +326,21 @@ namespace InstallerTests.Havok
         }
 
         [Fact]
+        public void Convert_OpaquePointerArrayWithALeadingNull_StillWarnsAboutTheObjectsBelowIt()
+        {
+            var conversion = HkbConvert.WithRoot(b =>
+            {
+                int opaque = b.Node("BSUnknownGenerator", 0xB0, "Mystery");
+                int children = b.Raw.Array(opaque + 0xA0, 8, 2);
+                b.Raw.Ptr(children + 8, b.Node("BSUnknownChild", 0x40, null));
+                return opaque;
+            });
+
+            Assert.Equal(
+                ["BSUnknownGenerator node 0 is opaque: the objects below it are not converted (BSUnknownChild)"], conversion.DataWarnings);
+        }
+
+        [Fact]
         public void Convert_OpaqueNodeWithOnlyANameAndBindings_RaisesNoSubtreeWarning()
         {
             var conversion = HkbConvert.WithRoot(b =>

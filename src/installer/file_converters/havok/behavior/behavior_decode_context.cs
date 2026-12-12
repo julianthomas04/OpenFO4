@@ -8,8 +8,9 @@ namespace AssetConverter.Havok.Behavior
     /// </summary>
     public sealed class BehaviorDecodeContext
     {
-                private const int MaxOpaqueNameLength = 256;
+        private const int MaxOpaqueNameLength = 256;
         private const int PointerSize = 8;
+        private const int MaxPointerArrayEntries = 4096;
 
         private readonly BehaviorDecoderRegistry _registry;
         private readonly Dictionary<int, int> _ids = new();
@@ -112,8 +113,8 @@ namespace AssetConverter.Havok.Behavior
         {
             Diagnostics.Unsupported(havokObject.ClassName);
             int extent = ObjectEnd(havokObject.Offset) - havokObject.Offset;
-            string? name = extent >= HkbBaseLayout.NodeName + 8 ? ReadOpaqueName(havokObject.Offset + HkbBaseLayout.NodeName) : null;
-            bool hasBindings = extent >= HkbBaseLayout.VariableBindingSet + 8 && PointsAtBindingSet(havokObject.Offset + HkbBaseLayout.VariableBindingSet);
+            string? name = extent >= HkbBaseLayout.NodeName + PointerSize ? ReadOpaqueName(havokObject.Offset + HkbBaseLayout.NodeName) : null;
+            bool hasBindings = extent >= HkbBaseLayout.VariableBindingSet + PointerSize && PointsAtBindingSet(havokObject.Offset + HkbBaseLayout.VariableBindingSet);
             var bindings = hasBindings ? BehaviorStructs.ReadBindings(reader, this, $"{havokObject.ClassName} node {id}") : Array.Empty<BehaviorBinding>();
             WarnAboutCutSubtree(havokObject, id, extent);
             return new BehaviorNode(id, havokObject.ClassName, name, null, bindings);
@@ -126,19 +127,32 @@ namespace AssetConverter.Havok.Behavior
             for (int field = opaque.Offset; field + PointerSize <= opaque.Offset + extent; field += PointerSize)
             {
                 if (field == opaque.Offset + HkbBaseLayout.VariableBindingSet || !Pack.HasPointer(field)) continue;
-                var child = ObjectBehind(Pack.ReadPointer(field));
-                if (child is not null) childClasses.Add(child.ClassName);
+                foreach (var child in ObjectsBehind(field))
+                    childClasses.Add(child.ClassName);
             }
             if (childClasses.Count > 0)
                 Diagnostics.Warn($"{opaque.ClassName} node {id} is opaque: the objects below it are not converted ({string.Join(", ", childClasses)})");
         }
 
-        /// <summary>The object a pointer targets, or the object the first entry of a pointer array it targets points at.</summary>
-        private HavokObject? ObjectBehind(int? target)
+        /// <summary>
+        /// The object the pointer at <paramref name="field"/> targets or, when it targets none, the objects the entries of an hkArray of
+        /// pointers point at (the element count follows the pointer). Null entries are skipped, so a leading null hides nothing.
+        /// </summary>
+        private IEnumerable<HavokObject> ObjectsBehind(int field)
         {
-            if (target is null) return null;
-            if (Pack.TryGetObjectAt(target.Value) is { } direct) return direct;
-            return Pack.HasPointer(target.Value) ? Pack.TryGetObjectAt(Pack.ReadPointer(target.Value)) : null;
+            int target = Pack.ReadPointer(field) ?? throw new HavokFormatException($"Fixup at {field} resolved to null");
+            if (Pack.TryGetObjectAt(target) is { } direct)
+            {
+                yield return direct;
+                yield break;
+            }
+            uint count = Pack.Bytes.U32(field + PointerSize);
+            for (int entry = 0; entry < Math.Min(count, MaxPointerArrayEntries); entry++)
+            {
+                int slot = target + entry * PointerSize;
+                if (Pack.HasPointer(slot) && Pack.TryGetObjectAt(Pack.ReadPointer(slot)) is { } child)
+                    yield return child;
+            }
         }
 
         private int ObjectEnd(int offset)
