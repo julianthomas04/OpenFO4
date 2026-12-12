@@ -252,9 +252,10 @@ namespace InstallerTests.Havok
             Raw.I16Array(info + 0x20, pairs);
         }
 
-        public int Project(string[] characters, string[] behaviors)
+        public int Project(string[] characters, string[] behaviors, sbyte defaultEventMode = 0)
         {
             int project = RootVariant("hkbProjectData", 0x30);
+            Raw.I8(project + 0x28, defaultEventMode);
             int strings = Raw.NewObject("hkbProjectStringData", 0x80);
             Raw.ObjectPtr(project + 0x20, strings);
             Raw.StringArray(strings + 0x20, behaviors);

@@ -15,13 +15,16 @@ namespace InstallerTests.Havok
     {
         private static readonly string[] Archives = ["Fallout4 - Animations.ba2", "Fallout4 - Meshes.ba2", "Fallout4 - MeshesExtra.ba2"];
 
-        private static readonly Lazy<List<(string Path, BehaviorFileDocument Document)>> Graphs = new(ConvertAllGraphs);
+        private static readonly Lazy<List<(string Path, BehaviorFileDocument Document)>> Graphs = new(() => ConvertAll<BehaviorFileDocument>(HavokBehaviorFileKind.Behavior));
 
-        private static List<(string Path, BehaviorFileDocument Document)> ConvertAllGraphs()
+        private static readonly Lazy<List<(string Path, ProjectFileDocument Document)>> Projects = new(() => ConvertAll<ProjectFileDocument>(HavokBehaviorFileKind.Project));
+
+        private static List<(string Path, TDocument Document)> ConvertAll<TDocument>(HavokBehaviorFileKind kind)
+            where TDocument : IBehaviorDocument
         {
             string? game = Environment.GetEnvironmentVariable("OPENFO4_FO4_PATH");
             Assert.SkipWhen(string.IsNullOrEmpty(game), "OPENFO4_FO4_PATH names no Fallout 4 install.");
-            var graphs = new List<(string, BehaviorFileDocument)>();
+            var graphs = new List<(string, TDocument)>();
             foreach (string archive in Archives)
             {
                 var ba2 = new BA2(Path.Combine(game!, "Data", archive));
@@ -31,9 +34,9 @@ namespace InstallerTests.Havok
                     {
                         using var stream = entry.GetDataStream();
                         var pack = HavokPackfile.Load(stream.ToArray());
-                        if (HavokBehaviorConverter.DetectKind(pack) != HavokBehaviorFileKind.Behavior) continue;
+                        if (HavokBehaviorConverter.DetectKind(pack) != kind) continue;
                         var conversion = HavokBehaviorConverter.Convert(pack, entry.FullPath, [], BehaviorDecoderRegistry.Default);
-                        graphs.Add((entry.FullPath, Assert.IsType<BehaviorFileDocument>(conversion.Document)));
+                        graphs.Add((entry.FullPath, Assert.IsType<TDocument>(conversion.Document)));
                     }
                 }
                 finally
@@ -166,6 +169,17 @@ namespace InstallerTests.Havok
             }
 
             Assert.Empty(unresolved);
+        }
+
+        [Fact(Explicit = true)]
+        public void EveryProject_DefaultsToIgnoringEventsFromTheFromGenerator()
+        {
+            Assert.NotEmpty(Projects.Value);
+
+            var distribution = Projects.Value.GroupBy(p => p.Document.DefaultEventMode).OrderBy(g => g.Key, StringComparer.Ordinal)
+                .ToDictionary(g => g.Key, g => g.Count());
+
+            Assert.Equal(["ignoreFromGenerator"], distribution.Keys);
         }
 
         [Fact(Explicit = true)]

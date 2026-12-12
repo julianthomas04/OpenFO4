@@ -8,6 +8,7 @@ namespace AssetConverter.Havok.Behavior
 
         // hkbProjectData
         private const int StringData = 0x20;
+        private const int DefaultEventMode = 0x28;
         // hkbProjectStringData
         private const int BehaviorFilenames = 0x20;
         private const int CharacterFilenames = 0x30;
@@ -16,11 +17,13 @@ namespace AssetConverter.Havok.Behavior
         {
             ArgumentNullException.ThrowIfNull(projectObject);
             ArgumentNullException.ThrowIfNull(context);
-            var strings = context.RequireInline(context.Reader(projectObject), StringData, StringDataClass, "project string data");
+            var project = context.Reader(projectObject);
+            var strings = context.RequireInline(project, StringData, StringDataClass, "project string data");
             return new ProjectFileDocument(
                 BehaviorJson.SchemaVersion, file,
                 strings.StringArray(CharacterFilenames, "project character file names"),
-                strings.StringArray(BehaviorFilenames, "project behavior file names"));
+                strings.StringArray(BehaviorFilenames, "project behavior file names"),
+                BehaviorEnums.Name(project.I8(DefaultEventMode), BehaviorEnums.TransitionEffectEventModes, "project default event mode"));
         }
     }
 }

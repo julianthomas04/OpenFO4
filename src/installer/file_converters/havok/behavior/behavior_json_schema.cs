@@ -52,7 +52,9 @@ namespace AssetConverter.Havok.Behavior
 
     /// <param name="Characters">Raw character file names.</param>
     /// <param name="Behaviors">Raw behavior file names the project lists (the root graph of a character is named by the character file).</param>
-    public sealed record ProjectFileDocument(int Schema, string File, IReadOnlyList<string> Characters, IReadOnlyList<string> Behaviors) : IBehaviorDocument;
+    /// <param name="DefaultEventMode">What a transition effect's <c>eventMode: default</c> resolves to: one of default, processAll, ignoreFromGenerator, ignoreToGenerator.</param>
+    public sealed record ProjectFileDocument(
+        int Schema, string File, IReadOnlyList<string> Characters, IReadOnlyList<string> Behaviors, string DefaultEventMode) : IBehaviorDocument;
 
     /// <param name="Type">One of bool, int8, int16, int32, real, pointer, vector3, vector4, quaternion.</param>
     /// <param name="Initial">bool, integer, number, [x, y, z, w] for vectors and quaternions, or a reference (node id / array id) or null for pointers.</param>

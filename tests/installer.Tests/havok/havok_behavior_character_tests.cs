@@ -116,6 +116,26 @@ namespace InstallerTests.Havok
         }
 
         [Fact]
+        public void Project_ReadsTheDefaultEventModeByName()
+        {
+            var b = new HkbBuilder();
+            b.Project([], [], defaultEventMode: 2);
+
+            var project = Assert.IsType<ProjectFileDocument>(HkbConvert.Run(b).Document);
+
+            Assert.Equal("ignoreFromGenerator", project.DefaultEventMode);
+        }
+
+        [Fact]
+        public void Project_DefaultEventModeOutsideTheEnum_FailsTheFile()
+        {
+            var b = new HkbBuilder();
+            b.Project([], [], defaultEventMode: 9);
+
+            Assert.Throws<HavokFormatException>(() => HkbConvert.Run(b));
+        }
+
+        [Fact]
         public void BoneNameMap_MinusOneMeansNoBoneAndAnIndexPastTheSkeletonIsDroppedWithAWarning()
         {
             var diagnostics = new BehaviorDiagnostics();
