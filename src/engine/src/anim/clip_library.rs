@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use thiserror::Error;
 
 use super::character_assets::{
-    AnimationFileError, CharacterAssets, CharacterAssetsError, SkeletonLoadError,
+    AnimationFileError, CharacterAssets, CharacterAssetsError, ClipPackEntry, SkeletonLoadError,
     load_animation_file,
 };
 use super::clip::Clip;
@@ -39,6 +39,11 @@ impl ClipLibrary {
     /// Full path of the skeleton the index names.
     pub fn skeleton_path(&self) -> &str {
         &self.assets.skeleton_path
+    }
+
+    /// The packs of the converter's index, with the clip names each holds.
+    pub fn packs(&self) -> &[ClipPackEntry] {
+        &self.assets.packs
     }
 
     pub fn load_skeleton(&self) -> Result<Skeleton, SkeletonLoadError> {

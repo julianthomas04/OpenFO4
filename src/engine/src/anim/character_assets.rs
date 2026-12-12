@@ -74,6 +74,10 @@ pub enum SkeletonLoadError {
 pub struct ClipPackEntry {
     pub file: String,
     pub clips: Vec<String>,
+    /// The clips of `clips` that store deltas to add onto another pose. An index written before
+    /// the converter listed them has none.
+    #[serde(default, rename = "additiveClips")]
+    pub additive_clips: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]

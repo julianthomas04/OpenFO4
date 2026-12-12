@@ -15,6 +15,7 @@ pub mod rig;
 pub mod sampler;
 pub mod scalar_track;
 pub mod skeleton;
+pub mod subgraphs;
 #[cfg(test)]
 pub(crate) mod test_glb;
 

@@ -33,6 +33,7 @@ pub mod perks;
 pub mod placed_objects;
 pub mod quest_world;
 pub mod quests;
+pub mod race_subgraphs;
 mod rows;
 pub mod schema;
 pub mod sound_catalog;
@@ -314,6 +315,29 @@ impl DbClient {
             0 | 1 => Ok(form_keys.pop()),
             count => anyhow::bail!("{count} keywords have the editor id '{editor_id}'"),
         }
+    }
+
+    /// The subgraph rows the race itself stores, in record order; empty for a race that takes
+    /// its subgraphs from a template. Errors when the installer has not extracted them.
+    #[instrument(skip(self))]
+    pub fn get_race_subgraph_rows(
+        &self,
+        race: &str,
+    ) -> anyhow::Result<Vec<race_subgraphs::RaceSubgraphRow>> {
+        race_subgraphs::RaceSubgraphRow::list_for_race(&self.conn, race)
+    }
+
+    /// The race the race takes its subgraphs from; errors when the race is unknown.
+    #[instrument(skip(self))]
+    pub fn get_race_template(&self, race: &str) -> anyhow::Result<Option<String>> {
+        race_subgraphs::template_race(&self.conn, race)
+    }
+
+    /// The form key of the race with this editor id; `None` when no race has it, an error when
+    /// several do.
+    #[instrument(skip(self))]
+    pub fn get_race_form_key(&self, editor_id: &str) -> anyhow::Result<Option<String>> {
+        race_subgraphs::race_form_key(&self.conn, editor_id)
     }
 
     #[instrument(skip(self))]
