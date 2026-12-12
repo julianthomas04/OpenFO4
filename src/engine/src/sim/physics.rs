@@ -285,29 +285,35 @@ pub(crate) struct PhysicsContext {
     carry: carried::Carry,
 }
 
+/// A rapier world with the engine's unit scale, clutter gravity and solver settings.
+pub(super) fn engine_world() -> PhysicsWorld {
+    let mut world = PhysicsWorld::new();
+    world.integration_parameters.dt = FIXED_DT;
+    // Tell rapier the world is 7× metre-scale so its tolerances (contact
+    // margin, sleep thresholds, CCD) are calibrated for this engine's units
+    // rather than the metre-scale default — otherwise clutter jitters and
+    // sleeps poorly.
+    world.integration_parameters.length_unit = ENGINE_UNITS_PER_METER;
+    // Dynamic clutter falls at the player's engine-unit gravity, not
+    // rapier's metric default (the kinematic player still integrates its
+    // own). Acts only on rigid bodies; static colliders are inert.
+    world.gravity = Vec3::new(0.0, -GRAVITY_DYN, 0.0);
+    // The default 4 solver iterations leave residual constraint error in
+    // clutter piles and across large mass ratios that the next step
+    // amplifies into jitter; rapier recommends 8-12 for stacks of objects.
+    // The extra stabilization pass resolves penetration by position
+    // correction rather than corrective-velocity ejection. The cost is paid
+    // only while bodies are awake (radius- and sleep-gated by `needs_step`).
+    world.integration_parameters.num_solver_iterations = 8;
+    world
+        .integration_parameters
+        .num_internal_stabilization_iterations = 2;
+    world
+}
+
 impl PhysicsContext {
     pub fn new() -> Self {
-        let mut world = PhysicsWorld::new();
-        world.integration_parameters.dt = FIXED_DT;
-        // Tell rapier the world is 7× metre-scale so its tolerances (contact
-        // margin, sleep thresholds, CCD) are calibrated for this engine's units
-        // rather than the metre-scale default — otherwise clutter jitters and
-        // sleeps poorly.
-        world.integration_parameters.length_unit = ENGINE_UNITS_PER_METER;
-        // Dynamic clutter falls at the player's engine-unit gravity, not
-        // rapier's metric default (the kinematic player still integrates its
-        // own). Acts only on rigid bodies; static colliders are inert.
-        world.gravity = Vec3::new(0.0, -GRAVITY_DYN, 0.0);
-        // The default 4 solver iterations leave residual constraint error in
-        // clutter piles and across large mass ratios that the next step
-        // amplifies into jitter; rapier recommends 8-12 for stacks of objects.
-        // The extra stabilization pass resolves penetration by position
-        // correction rather than corrective-velocity ejection. The cost is paid
-        // only while bodies are awake (radius- and sleep-gated by `needs_step`).
-        world.integration_parameters.num_solver_iterations = 8;
-        world
-            .integration_parameters
-            .num_internal_stabilization_iterations = 2;
+        let world = engine_world();
         let ragdolls = RagdollManager::new(&world.integration_parameters);
         let activation = ActivationMode::from_env();
         tracing::info!("physics: clutter activation mode {activation:?}");
