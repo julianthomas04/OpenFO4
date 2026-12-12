@@ -11,6 +11,8 @@ pub mod marker_timeline;
 pub mod player;
 pub mod pose;
 pub mod pose_ops;
+#[cfg(test)]
+mod real_install_self_animation;
 pub mod rig;
 pub mod sampler;
 pub mod scalar_track;
