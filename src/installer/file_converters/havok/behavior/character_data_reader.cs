@@ -4,7 +4,7 @@ namespace AssetConverter.Havok.Behavior
 {
     /// <summary>
     /// hkbCharacterData with its hkbCharacterStringData, hkbVariableValueSet and hkbMirroredSkeletonInfo. The IK and AI driver infos are
-    /// not converted; they are reported as unsupported.
+    /// not converted; they are reported as dropped.
     /// </summary>
     public static class CharacterDataReader
     {
@@ -79,7 +79,7 @@ namespace AssetConverter.Havok.Behavior
             {
                 int? target = character.PointerAt(field);
                 if (target is not null)
-                    context.Diagnostics.Unsupported(context.Pack.RequireObjectAt(target.Value, "character driver info").ClassName);
+                    context.Diagnostics.Dropped(context.Pack.RequireObjectAt(target.Value, "character driver info").ClassName);
             }
         }
 
@@ -122,7 +122,7 @@ namespace AssetConverter.Havok.Behavior
                         Indices.Add(new CharacterBoneIndexArray(index, BoneArrayLayout.ReadBones(reader, _context.Bones, "character bone indices")));
                         return index;
                     default:
-                        _context.Diagnostics.Unsupported(variant.ClassName);
+                        _context.Diagnostics.Dropped(variant.ClassName);
                         return null;
                 }
             }

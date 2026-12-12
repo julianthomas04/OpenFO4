@@ -5,7 +5,7 @@ namespace AssetConverter.Havok
     /// <param name="Converted">Files written.</param>
     /// <param name="Failed">Files that could not be converted or written; each has a line in <paramref name="Errors"/>.</param>
     /// <param name="NotBehaviorFiles">Havok files that hold no project, character or behavior graph.</param>
-    /// <param name="UnsupportedClasses">Objects kept opaque or skipped across all files, by Havok class name.</param>
+    /// <param name="UnsupportedClasses">Objects kept as opaque nodes across all files, by Havok class name.</param>
     public sealed record HavokBehaviorReport(
         int Converted, int Failed, int NotBehaviorFiles, IReadOnlyDictionary<string, int> UnsupportedClasses, IReadOnlyList<string> Errors,
         IReadOnlyList<string> Warnings, long BytesWritten)

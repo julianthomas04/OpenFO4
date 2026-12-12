@@ -62,7 +62,7 @@ namespace InstallerTests.Havok
         }
 
         [Fact]
-        public void Character_PointerPropertyOfAnUnsupportedClass_HasNoInitialValueAndIsReported()
+        public void Character_PointerPropertyOfAnUnsupportedClass_HasNoInitialValueAndIsReportedAsDropped()
         {
             var b = new HkbBuilder();
             int other = b.Node("hkbSomethingElse", 0x40, null);
@@ -72,7 +72,7 @@ namespace InstallerTests.Havok
 
             Assert.Null(Assert.Single(document.Variables).Initial);
             Assert.Empty(document.BoneWeightArrays);
-            Assert.Equal(["Unsupported class 'hkbSomethingElse': 1 object(s) kept opaque"], warnings);
+            Assert.Equal(["Dropped class 'hkbSomethingElse': 1 object(s) not converted"], warnings);
         }
 
         [Fact]
@@ -90,7 +90,7 @@ namespace InstallerTests.Havok
         }
 
         [Fact]
-        public void Character_HandIkDriverInfo_IsReportedAsUnsupported()
+        public void Character_HandIkDriverInfo_IsReportedAsDropped()
         {
             var b = new HkbBuilder();
             int character = b.Character("Test", "Behaviors\\Root.hkx", [], [], []);
@@ -98,7 +98,7 @@ namespace InstallerTests.Havok
 
             Character(b, out var warnings);
 
-            Assert.Equal(["Unsupported class 'hkbHandIkDriverInfo': 1 object(s) kept opaque"], warnings);
+            Assert.Equal(["Dropped class 'hkbHandIkDriverInfo': 1 object(s) not converted"], warnings);
         }
 
         [Fact]
@@ -144,6 +144,22 @@ namespace InstallerTests.Havok
             diagnostics.Warn("other");
 
             Assert.Equal(["same (x2)", "other"], diagnostics.Summary());
+        }
+
+        [Fact]
+        public void BehaviorDiagnostics_KeepsOpaqueClassesApartFromDroppedObjectsAndDataWarnings()
+        {
+            var diagnostics = new BehaviorDiagnostics();
+
+            diagnostics.Warn("a data warning");
+            diagnostics.Dropped("hkbDropped");
+            diagnostics.Unsupported("hkbOpaque");
+
+            Assert.Equal(
+                ["Unsupported class 'hkbOpaque': 1 object(s) kept opaque", "Dropped class 'hkbDropped': 1 object(s) not converted", "a data warning"],
+                diagnostics.Summary());
+            Assert.Equal(["Dropped class 'hkbDropped': 1 object(s) not converted", "a data warning"], diagnostics.DataWarnings());
+            Assert.Equal(1, diagnostics.UnsupportedClasses["hkbOpaque"]);
         }
     }
 }

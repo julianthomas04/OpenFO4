@@ -122,7 +122,7 @@ namespace AssetConverter.Havok.Behavior
             var payload = context.Pack.RequireObjectAt(target.Value, $"{what} payload");
             if (payload.ClassName != StringPayloadClass)
             {
-                context.Diagnostics.Unsupported(payload.ClassName);
+                context.Diagnostics.Dropped(payload.ClassName);
                 return null;
             }
             return context.Reader(payload).StringAt(StringPayloadData) ?? "";

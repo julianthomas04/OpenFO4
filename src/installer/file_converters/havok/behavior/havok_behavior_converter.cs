@@ -7,14 +7,13 @@ namespace AssetConverter.Havok.Behavior
         Behavior,
     }
 
-    /// <param name="Warnings">Non-fatal findings: unsupported classes kept opaque (one line per class) and data that was dropped.</param>
-    /// <param name="UnsupportedClasses">Objects kept opaque or skipped, by Havok class name.</param>
+    /// <param name="Warnings">All non-fatal findings: one line per class kept opaque, then <paramref name="DataWarnings"/>.</param>
+    /// <param name="UnsupportedClasses">Objects kept as opaque nodes, by Havok class name.</param>
+    /// <param name="DataWarnings">The findings about data that was dropped or not understood.</param>
     public sealed record HavokBehaviorConversion(
-        HavokBehaviorFileKind Kind, IBehaviorDocument Document, IReadOnlyList<string> Warnings, IReadOnlyDictionary<string, int> UnsupportedClasses)
+        HavokBehaviorFileKind Kind, IBehaviorDocument Document, IReadOnlyList<string> Warnings, IReadOnlyDictionary<string, int> UnsupportedClasses,
+        IReadOnlyList<string> DataWarnings)
     {
-        /// <summary>The warnings about data that was dropped: <see cref="Warnings"/> lists one line per unsupported class first, then these.</summary>
-        public IReadOnlyList<string> DataWarnings => Warnings.Skip(UnsupportedClasses.Count).ToList();
-
         public string ToJson() => BehaviorJson.Serialize(Document);
     }
 
@@ -55,7 +54,7 @@ namespace AssetConverter.Havok.Behavior
                 HavokBehaviorFileKind.Behavior => BehaviorGraphReader.Read(root, file, context),
                 _ => throw new InvalidOperationException($"Unhandled behavior file kind {kind}"),
             };
-            return new HavokBehaviorConversion(kind, document, diagnostics.Summary(), diagnostics.UnsupportedClasses);
+            return new HavokBehaviorConversion(kind, document, diagnostics.Summary(), diagnostics.UnsupportedClasses, diagnostics.DataWarnings());
         }
 
         /// <summary>The kind of a packfile whose root holds a project, character or behavior graph; null for any other packfile.</summary>

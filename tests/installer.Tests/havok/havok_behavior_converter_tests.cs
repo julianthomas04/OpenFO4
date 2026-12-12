@@ -244,6 +244,7 @@ namespace InstallerTests.Havok
             Assert.Null(opaque[1].Name);
             Assert.Empty(opaque[1].Bindings);
             Assert.Equal(["Unsupported class 'BSUnknownGenerator': 2 object(s) kept opaque"], conversion.Warnings);
+            Assert.Empty(conversion.DataWarnings);
         }
 
         [Fact]
@@ -273,7 +274,8 @@ namespace InstallerTests.Havok
 
             var fields = HkbConvert.Fields<EventOnDeactivateModifierFields>(conversion.Document, "BSEventOnDeactivateModifier");
             Assert.Equal(new BehaviorEvent(1, null), fields.Event);
-            Assert.Contains("Unsupported class 'hkbCustomPayload': 1 object(s) kept opaque", conversion.Warnings);
+            Assert.Equal(["Dropped class 'hkbCustomPayload': 1 object(s) not converted"], conversion.DataWarnings);
+            Assert.Empty(conversion.UnsupportedClasses);
         }
 
         [Fact]
