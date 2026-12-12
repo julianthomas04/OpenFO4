@@ -63,6 +63,23 @@ impl CharacterKind {
     pub fn casts_shadow(self) -> bool {
         !matches!(self, Self::FirstPerson)
     }
+
+    pub fn layer(self) -> RenderLayer {
+        match self {
+            Self::Creature | Self::Prop => RenderLayer::World,
+            Self::FirstPerson => RenderLayer::Viewmodel,
+        }
+    }
+}
+
+/// Which depth range a character is drawn in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RenderLayer {
+    /// The world pass, depth-tested against the world.
+    World,
+    /// After the world with a depth buffer of its own, so it never clips into
+    /// nearby geometry (a viewmodel).
+    Viewmodel,
 }
 
 pub struct CharacterInstance {
@@ -323,5 +340,12 @@ mod tests {
         assert!(CharacterKind::Creature.casts_shadow());
         assert!(CharacterKind::Prop.casts_shadow());
         assert!(!CharacterKind::FirstPerson.casts_shadow());
+    }
+
+    #[test]
+    fn only_the_first_person_body_is_a_viewmodel() {
+        assert_eq!(CharacterKind::Creature.layer(), RenderLayer::World);
+        assert_eq!(CharacterKind::Prop.layer(), RenderLayer::World);
+        assert_eq!(CharacterKind::FirstPerson.layer(), RenderLayer::Viewmodel);
     }
 }

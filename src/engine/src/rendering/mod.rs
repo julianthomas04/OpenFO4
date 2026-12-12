@@ -202,7 +202,7 @@ use crate::rendering::{
     skeleton_overlay::{OverlayView, SkeletonOverlay},
     skinning::{
         CharacterSystem, gpu_mesh::GpuSkinnedMesh, materials::CharacterGpuContext,
-        pipelines::SkinnedPipelines, scene::Visibility,
+        character::RenderLayer, pipelines::SkinnedPipelines, scene::Visibility,
     },
     texture::Texture,
     texture_streaming::{
@@ -651,6 +651,9 @@ pub struct State {
 
     // Depth
     depth_texture: Texture,
+    /// Depth of the viewmodel pass, cleared every frame so first-person meshes never clip
+    /// into the world depth in `depth_texture`.
+    viewmodel_depth: Texture,
     hiz_pipeline: HizPipeline,
     /// False until the pyramid holds a rendered frame (startup, resize); the
     /// cull shader skips the occlusion test while false.
@@ -1543,6 +1546,7 @@ impl State {
         timer.mark("gpu_context")?;
 
         let depth_texture = Texture::create_depth_texture(&device, &config, "depth_texture");
+        let viewmodel_depth = Texture::create_depth_texture(&device, &config, "viewmodel_depth");
 
         // Camera. Base FOV comes from the game INI cascade the installer
         // copies (step 2d), validated at startup.
@@ -2217,6 +2221,7 @@ impl State {
             bokeh_gate: settings.bokeh_gate,
             cached_vp: Mat4::IDENTITY,
             depth_texture,
+            viewmodel_depth,
             hiz_pipeline,
             hiz_valid: false,
             debug_skip: DebugSkip::from_env(),
@@ -2682,8 +2687,8 @@ impl State {
         // Characters swap the instance group for their own; the static draws
         // after them need theirs back.
         let show_fx = self.show_fx;
-        let draw_skinned = |pass: &mut wgpu::RenderPass, blended: bool| {
-            let drew = skinned.draw(pass, Visibility::Camera, |part| {
+        let draw_skinned = |pass: &mut wgpu::RenderPass, layer: RenderLayer, blended: bool| {
+            let drew = skinned.draw(pass, Visibility::Camera(layer), |part| {
                 let material = &part.material;
                 (material.kind.is_blended() == blended && (show_fx || !part.hidden_by_default))
                     .then(|| skinned_pipelines.pipeline(material.kind, material.two_sided))
@@ -2736,7 +2741,7 @@ impl State {
                 for bucket in 0..gpu_driven::FIRST_AFTER_TERRAIN_BUCKET {
                     draw_bucket(&mut render_pass, bucket);
                 }
-                draw_skinned(&mut render_pass, false);
+                draw_skinned(&mut render_pass, RenderLayer::World, false);
 
                 // Terrain
                 render_pass.set_pipeline(&self.terrain_pipeline.pipeline);
@@ -2906,7 +2911,7 @@ impl State {
                 for bucket in gpu_driven::TRANSLUCENT_BUCKETS {
                     draw_bucket(&mut render_pass, bucket);
                 }
-                draw_skinned(&mut render_pass, true);
+                draw_skinned(&mut render_pass, RenderLayer::World, true);
 
                 // Heat haze: distorts the opaque scene copy, before the effects.
                 if self
@@ -2957,6 +2962,41 @@ impl State {
                     &frame,
                 );
             }
+        }
+
+        // Viewmodels draw last into the already depth-of-field-blurred colour with a depth buffer
+        // of their own: nothing in the world can occlude them, they still occlude each other,
+        // and the world depth the HiZ pyramid and the overlays read stays untouched.
+        let viewmodel_layer = Visibility::Camera(RenderLayer::Viewmodel);
+        if !world_skipped && skinned.any_admitted(viewmodel_layer) {
+            let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("Viewmodel Pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: self.post.hdr_view(),
+                    resolve_target: None,
+                    depth_slice: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                occlusion_query_set: None,
+                timestamp_writes: self
+                    .gpu_profiler
+                    .render_writes(GpuPass::FirstPerson, SpanPart::Whole),
+                multiview_mask: None,
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &self.viewmodel_depth.view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(0.0),
+                        store: wgpu::StoreOp::Discard,
+                    }),
+                    stencil_ops: None,
+                }),
+            });
+            bind_world_groups(&mut render_pass);
+            draw_skinned(&mut render_pass, RenderLayer::Viewmodel, false);
+            draw_skinned(&mut render_pass, RenderLayer::Viewmodel, true);
         }
         drop(encode_world_span);
 
@@ -4831,6 +4871,8 @@ impl State {
 
             self.depth_texture =
                 Texture::create_depth_texture(&self.device, &self.config, "depth_texture");
+            self.viewmodel_depth =
+                Texture::create_depth_texture(&self.device, &self.config, "viewmodel_depth");
 
             self.post.resize(&self.device, width, height);
             self.pipboy.set_window_size(width, height);
