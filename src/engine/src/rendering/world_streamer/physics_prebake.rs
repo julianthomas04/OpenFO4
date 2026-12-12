@@ -193,12 +193,13 @@ fn work_units(db: &DbClient) -> anyhow::Result<Vec<WorkUnit>> {
     let interiors = db
         .get_interior_cells()
         .context("the interior cells could not be listed")?;
-    units.extend(
-        interiors
-            .into_iter()
-            .filter_map(|cell| cell.form_key)
-            .map(|cell_form_key| WorkUnit::Interior { cell_form_key }),
-    );
+    units.extend(interiors.into_iter().filter_map(|cell| {
+        let Some(cell_form_key) = cell.form_key else {
+            tracing::warn!("physics cache: an interior cell has no form key; skipped");
+            return None;
+        };
+        Some(WorkUnit::Interior { cell_form_key })
+    }));
     Ok(units)
 }
 

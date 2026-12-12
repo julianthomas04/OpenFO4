@@ -46,6 +46,7 @@ pub(super) fn walk_refs<'a, 's>(
     let is_item = move |key: &str| shared.base_object_lookup.contains_key(key);
     placements
         .filter(|obj| spawns(obj))
+        .filter(|obj| obj.base_object.is_some())
         .inspect(move |obj| on_spawned(obj))
         .filter(move |obj| stands_alone(obj, is_lod))
         .flat_map(move |obj| {

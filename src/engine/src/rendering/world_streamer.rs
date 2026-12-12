@@ -6979,6 +6979,7 @@ fn build_base_object_lookup(db: &DbClient, lights: &[Light]) -> BaseLookup {
         // Automatic doors are walk-in triggers (see `rendering::walk_in`), not geometry.
         let automatic = s.is_automatic().unwrap_or_else(|error| {
             tracing::warn!("{error}; the door is placed as an ordinary door");
+            fallbacks.note("the door automatic flag", &error);
             false
         });
         insert(
@@ -7126,6 +7127,7 @@ fn add_item_bases(
             "the database has no items.is_marker column: placed items other than weapons are \
              not drawn and nothing can be picked up; reconvert the database"
         );
+        fallbacks.note("get_items", &"the items.is_marker column is missing");
         return (weapon_mods, markers);
     }
     let rows = match db.get_items() {
@@ -7209,7 +7211,13 @@ fn add_weapon_bases(
 ) -> HashMap<String, ModRow> {
     let rows = match db.get_weapons() {
         Ok(Some(rows)) => rows,
-        Ok(None) => return HashMap::new(),
+        Ok(None) => {
+            fallbacks.note(
+                "get_weapons",
+                &"the database was converted before weapon assembly",
+            );
+            return HashMap::new();
+        }
         Err(e) => {
             warn!("get_weapons failed, placed weapons will not be drawn: {e:#}");
             fallbacks.note("get_weapons", &e);
@@ -7427,11 +7435,16 @@ mod tests {
             "{ITEM_BASES} ALTER TABLE items DROP COLUMN is_marker;"
         ));
 
-        let lookup = build_base_object_lookup(&db, &[]).bases;
+        let lookup = build_base_object_lookup(&db, &[]);
 
         assert_eq!(
-            registered(&lookup),
+            registered(&lookup.bases),
             vec![("GUN", false), ("MARKERGUN", false), ("NAMELESSGUN", false)]
+        );
+        let error = lookup.fallbacks.into_result().unwrap_err().to_string();
+        assert!(
+            error.contains("items.is_marker column is missing"),
+            "{error}"
         );
     }
 
