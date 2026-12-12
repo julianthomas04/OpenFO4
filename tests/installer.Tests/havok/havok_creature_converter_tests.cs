@@ -28,6 +28,8 @@ namespace InstallerTests.Havok
 
         public string CreatureSource => Path.Combine(Source, "Dog");
 
+        public string CreatureUnitOutput => Path.Combine(Output, "Dog");
+
         public string CreatureOutput => Path.Combine(Output, "Dog", "CharacterAssets");
 
         public CreatureFixture WithSkeleton(bool ragdollFirst = true)
@@ -46,11 +48,11 @@ namespace InstallerTests.Havok
             return this;
         }
 
-        public CreatureFixture WithClip(string relativePath, string skeletonName = "Root", short[]? trackToBone = null, int frames = 3)
+        public CreatureFixture WithClip(string relativePath, string skeletonName = "Root", short[]? trackToBone = null, int frames = 3, byte blendHint = 0)
         {
             var map = trackToBone ?? [0, 1, 2];
             var animation = new HkInterleavedSpec(Duration: frames - 1, Tracks: map.Length, Frames: frames);
-            WriteSource("Animations/" + relativePath, HkaFile.Build([], [new HkBindingSpec(skeletonName, map, 0, animation)]));
+            WriteSource("Animations/" + relativePath, HkaFile.Build([], [new HkBindingSpec(skeletonName, map, blendHint, animation)]));
             return this;
         }
 

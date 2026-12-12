@@ -19,10 +19,12 @@ namespace AssetConverter
         private const string ArchiveMeshesFolder = "Meshes";
         private const string ActorHkxPrefix = "Meshes\\Actors\\";
         private const string HkxExtension = ".hkx";
+        private const int OpaqueClassesListed = 12;
 
         public sealed record Summary(
             int Creatures, int CreaturesFailed, int Skeletons, int ClipsOk, int ClipsFailed, int NonAnimationFiles,
-            int TracksDropped, int Packs, long Bytes, TimeSpan Elapsed);
+            int TracksDropped, int Packs, long Bytes, TimeSpan Elapsed, int BehaviorsConverted, int BehaviorsFailed,
+            IReadOnlyDictionary<string, int> OpaqueClasses);
 
         /// <summary>The actor .hkx files of the animation archive, as the staging extraction takes them.</summary>
         internal static StagingSource ActorHkxSource { get; } = new(ArchiveName, $".{ArchiveName}.extracted-hkx", IsActorHkx)
@@ -86,12 +88,30 @@ namespace AssetConverter
                 Creatures: units.Count, CreaturesFailed: failedCreatures, Skeletons: reports.Count,
                 ClipsOk: reports.Sum(r => r.ClipsOk), ClipsFailed: reports.Sum(r => r.ClipsFailed) + orphanClips.Sum(o => o.Count),
                 NonAnimationFiles: reports.Sum(r => r.NonAnimationFiles), TracksDropped: reports.Sum(r => r.TracksDropped), Packs: reports.Sum(r => r.Packs),
-                Bytes: reports.Sum(r => r.BytesWritten), Elapsed: timer.Elapsed);
+                Bytes: reports.Sum(r => r.BytesWritten), Elapsed: timer.Elapsed,
+                BehaviorsConverted: reports.Sum(r => r.Behaviors.Converted), BehaviorsFailed: reports.Sum(r => r.Behaviors.Failed),
+                OpaqueClasses: SumOpaqueClasses(reports));
             Console.WriteLine(
                 $"Havok animations: {summary.Creatures} creatures ({summary.CreaturesFailed} failed), {summary.Skeletons} skeletons, " +
                 $"{summary.ClipsOk} clips ok / {summary.ClipsFailed} failed, {summary.NonAnimationFiles} non-animation files skipped, {summary.TracksDropped} out-of-skeleton tracks dropped, " +
                 $"{summary.Packs} packs, {ByteFormat.Format(summary.Bytes)}, {summary.Elapsed.TotalSeconds.ToString("F1", CultureInfo.InvariantCulture)}s");
+            Console.WriteLine(
+                $"Havok behaviors: {summary.BehaviorsConverted} files converted, {summary.BehaviorsFailed} failed, " +
+                $"{summary.OpaqueClasses.Values.Sum()} objects of {summary.OpaqueClasses.Count} classes kept opaque{OpaqueClassList(summary.OpaqueClasses)}");
             return summary;
+        }
+
+        private static IReadOnlyDictionary<string, int> SumOpaqueClasses(IEnumerable<HavokCreatureReport> reports) =>
+            reports.SelectMany(r => r.Behaviors.UnsupportedClasses).GroupBy(e => e.Key, StringComparer.Ordinal)
+                .ToDictionary(g => g.Key, g => g.Sum(e => e.Value), StringComparer.Ordinal);
+
+        /// <summary>": Name xN, ..." with the most frequent classes first; empty when none.</summary>
+        private static string OpaqueClassList(IReadOnlyDictionary<string, int> classes)
+        {
+            if (classes.Count == 0) return "";
+            var top = classes.OrderByDescending(e => e.Value).ThenBy(e => e.Key, StringComparer.Ordinal).Take(OpaqueClassesListed).ToList();
+            string more = classes.Count > top.Count ? $", and {classes.Count - top.Count} more" : "";
+            return ": " + string.Join(", ", top.Select(e => $"{e.Key} x{e.Value}")) + more;
         }
 
         private static void ReportNothingToConvert(string actorsSource, IReadOnlyCollection<HavokSkeletonUnit> units)

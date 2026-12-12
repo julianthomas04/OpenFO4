@@ -8,8 +8,13 @@ namespace AssetConverter.Havok.Behavior
     }
 
     /// <param name="Warnings">Non-fatal findings: unsupported classes kept opaque (one line per class) and data that was dropped.</param>
-    public sealed record HavokBehaviorConversion(HavokBehaviorFileKind Kind, IBehaviorDocument Document, IReadOnlyList<string> Warnings)
+    /// <param name="UnsupportedClasses">Objects kept opaque or skipped, by Havok class name.</param>
+    public sealed record HavokBehaviorConversion(
+        HavokBehaviorFileKind Kind, IBehaviorDocument Document, IReadOnlyList<string> Warnings, IReadOnlyDictionary<string, int> UnsupportedClasses)
     {
+        /// <summary>The warnings about data that was dropped: <see cref="Warnings"/> lists one line per unsupported class first, then these.</summary>
+        public IReadOnlyList<string> DataWarnings => Warnings.Skip(UnsupportedClasses.Count).ToList();
+
         public string ToJson() => BehaviorJson.Serialize(Document);
     }
 
@@ -30,10 +35,13 @@ namespace AssetConverter.Havok.Behavior
         public static HavokBehaviorConversion Convert(byte[] data, string file, IReadOnlyList<string> boneNames) =>
             Convert(data, file, boneNames, BehaviorDecoderRegistry.Default);
 
-        public static HavokBehaviorConversion Convert(byte[] data, string file, IReadOnlyList<string> boneNames, BehaviorDecoderRegistry registry)
+        public static HavokBehaviorConversion Convert(byte[] data, string file, IReadOnlyList<string> boneNames, BehaviorDecoderRegistry registry) =>
+            Convert(HavokPackfile.Load(data), file, boneNames, registry);
+
+        public static HavokBehaviorConversion Convert(HavokPackfile pack, string file, IReadOnlyList<string> boneNames, BehaviorDecoderRegistry registry)
         {
+            ArgumentNullException.ThrowIfNull(pack);
             ArgumentNullException.ThrowIfNull(file);
-            var pack = HavokPackfile.Load(data);
             var root = DocumentRoot(pack)
                 ?? throw new HavokUnsupportedClassException("behavior file root", string.Join(", ", HavokRootLevelContainer.Variants(pack).Select(v => v.ClassName)));
 
@@ -47,7 +55,7 @@ namespace AssetConverter.Havok.Behavior
                 HavokBehaviorFileKind.Behavior => BehaviorGraphReader.Read(root, file, context),
                 _ => throw new InvalidOperationException($"Unhandled behavior file kind {kind}"),
             };
-            return new HavokBehaviorConversion(kind, document, diagnostics.Summary());
+            return new HavokBehaviorConversion(kind, document, diagnostics.Summary(), diagnostics.UnsupportedClasses);
         }
 
         /// <summary>The kind of a packfile whose root holds a project, character or behavior graph; null for any other packfile.</summary>

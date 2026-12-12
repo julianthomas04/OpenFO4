@@ -11,6 +11,9 @@ namespace AssetConverter.Havok.Behavior
 
         public void Warn(string message) => _warnings[message] = _warnings.GetValueOrDefault(message) + 1;
 
+        /// <summary>Objects kept opaque or skipped, by Havok class name.</summary>
+        public IReadOnlyDictionary<string, int> UnsupportedClasses => _unsupported;
+
         /// <summary>Records one object of a class that is kept opaque or skipped.</summary>
         public void Unsupported(string className) => _unsupported[className] = _unsupported.GetValueOrDefault(className) + 1;
 
