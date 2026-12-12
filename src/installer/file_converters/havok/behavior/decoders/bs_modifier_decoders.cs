@@ -49,6 +49,47 @@ namespace AssetConverter.Havok.Behavior.Decoders
             HkbBaseLayout.ModifierEnabled(node), BehaviorStructs.ReadEvent(node.Struct(Event), context, "deactivate event"));
     }
 
+    /// <summary>
+    /// Three slots of (bEnableEventN, bVariableToTestN, EventToSendN) from 0x58, 0x18 bytes apart: the bools in the first two bytes
+    /// and the event at +8.
+    /// </summary>
+    public sealed class EventOnFalseToTrueModifierDecoder : HkbNodeDecoder<EventOnFalseToTrueModifierFields>
+    {
+        private const int FirstSlot = 0x58;
+        private const int SlotStride = 0x18;
+        private const int SlotEnableEvent = 0x00;
+        private const int SlotVariableToTest = 0x01;
+        private const int SlotEventToSend = 0x08;
+
+        public override string ClassName => "BSEventOnFalseToTrueModifier";
+
+        protected override EventOnFalseToTrueModifierFields Decode(HavokObjectReader node, BehaviorDecodeContext context) => new(
+            HkbBaseLayout.ModifierEnabled(node),
+            EnableEvent(node, 0), VariableToTest(node, 0), EventToSend(node, 0, context),
+            EnableEvent(node, 1), VariableToTest(node, 1), EventToSend(node, 1, context),
+            EnableEvent(node, 2), VariableToTest(node, 2), EventToSend(node, 2, context));
+
+        private static bool EnableEvent(HavokObjectReader node, int slot) => node.Bool(FirstSlot + slot * SlotStride + SlotEnableEvent);
+
+        private static bool VariableToTest(HavokObjectReader node, int slot) => node.Bool(FirstSlot + slot * SlotStride + SlotVariableToTest);
+
+        private static BehaviorEvent? EventToSend(HavokObjectReader node, int slot, BehaviorDecodeContext context) =>
+            BehaviorStructs.ReadEvent(node.Struct(FirstSlot + slot * SlotStride + SlotEventToSend), context, $"event to send {slot + 1}");
+    }
+
+    public sealed class InterpValueModifierDecoder : HkbNodeDecoder<InterpValueModifierFields>
+    {
+        private const int Source = 0x58;
+        private const int Target = 0x5C;
+        private const int Result = 0x60;
+        private const int Gain = 0x64;
+
+        public override string ClassName => "BSInterpValueModifier";
+
+        protected override InterpValueModifierFields Decode(HavokObjectReader node, BehaviorDecodeContext context) => new(
+            HkbBaseLayout.ModifierEnabled(node), node.Real(Source), node.Real(Target), node.Real(Result), node.Real(Gain));
+    }
+
     /// <summary>Two modifier pointers; the one at 0x70 is the one that undoes the first.</summary>
     public sealed class ModifyOnceModifierDecoder : HkbNodeDecoder<ModifyOnceModifierFields>
     {

@@ -1,3 +1,4 @@
+using AssetConverter.Havok;
 using AssetConverter.Havok.Behavior;
 using Xunit;
 
@@ -238,6 +239,141 @@ namespace InstallerTests.Havok
             var fields = HkbConvert.Fields<EventsFromRangeModifierFields>(conversion.Document, "hkbEventsFromRangeModifier");
             Assert.Equal((0.5f, -1f), (fields.InputValue, fields.LowerBound));
             Assert.Equal(new EventRange(2f, new BehaviorEvent(1, null), "sendWhenInRange"), Assert.Single(fields.EventRanges));
+        }
+
+        [Fact]
+        public void EvaluateExpressionModifier_ReadsEachExpressionWithItsAssignmentsAndEventMode()
+        {
+            var conversion = HkbConvert.WithRoot(b =>
+            {
+                int modifier = b.Modifier("hkbEvaluateExpressionModifier", 0x78, "Expr");
+                int array = b.Raw.NewObject("hkbExpressionDataArray", 0x20);
+                int data = b.Raw.Array(array + 0x10, 0x18, 2);
+                b.Raw.StringField(data, "fSum = ( A + 1 ) / 2");
+                b.Raw.I32(data + 0x08, 3);
+                b.Raw.I32(data + 0x0C, -1);
+                b.Raw.StringField(data + 0x18, "stop if ( Speed < 1 )");
+                b.Raw.I32(data + 0x18 + 0x08, -1);
+                b.Raw.I32(data + 0x18 + 0x0C, 2);
+                b.Raw.I8(data + 0x18 + 0x10, 2);
+                b.Raw.ObjectPtr(modifier + 0x58, array);
+                return modifier;
+            });
+
+            var fields = HkbConvert.Fields<EvaluateExpressionModifierFields>(conversion.Document, "hkbEvaluateExpressionModifier");
+            Assert.True(fields.Enable);
+            Assert.Equal(
+                [new ExpressionData("fSum = ( A + 1 ) / 2", 3, -1, "sendOnce"), new ExpressionData("stop if ( Speed < 1 )", -1, 2, "sendOnFalseToTrue")],
+                fields.Expressions);
+        }
+
+        [Fact]
+        public void EvaluateExpressionModifier_WithoutAnExpressionArray_HasNoExpressions()
+        {
+            var conversion = HkbConvert.WithRoot(b => b.Modifier("hkbEvaluateExpressionModifier", 0x78, "Expr"));
+
+            Assert.Empty(HkbConvert.Fields<EvaluateExpressionModifierFields>(conversion.Document, "hkbEvaluateExpressionModifier").Expressions);
+        }
+
+        [Fact]
+        public void EvaluateExpressionModifier_ExpressionWithoutText_FailsTheFile()
+        {
+            var builder = new HkbBuilder();
+            int graph = builder.Graph(["E0"], []);
+            int modifier = builder.Modifier("hkbEvaluateExpressionModifier", 0x78, "Expr");
+            int array = builder.Raw.NewObject("hkbExpressionDataArray", 0x20);
+            builder.Raw.Array(array + 0x10, 0x18, 1);
+            builder.Raw.ObjectPtr(modifier + 0x58, array);
+            builder.SetRoot(graph, modifier);
+
+            Assert.Throws<HavokFormatException>(() => HkbConvert.Run(builder));
+        }
+
+        [Fact]
+        public void EvaluateExpressionModifier_EventModeOutsideTheEnum_FailsTheFile()
+        {
+            var builder = new HkbBuilder();
+            int graph = builder.Graph(["E0"], []);
+            int modifier = builder.Modifier("hkbEvaluateExpressionModifier", 0x78, "Expr");
+            int array = builder.Raw.NewObject("hkbExpressionDataArray", 0x20);
+            int data = builder.Raw.Array(array + 0x10, 0x18, 1);
+            builder.Raw.StringField(data, "x = 1");
+            builder.Raw.I8(data + 0x10, 4);
+            builder.Raw.ObjectPtr(modifier + 0x58, array);
+            builder.SetRoot(graph, modifier);
+
+            Assert.Throws<HavokFormatException>(() => HkbConvert.Run(builder));
+        }
+
+        [Fact]
+        public void HkbTimerModifier_ReadsAlarmTimeAndEvent()
+        {
+            var conversion = HkbConvert.WithRoot(b =>
+            {
+                int modifier = b.Modifier("hkbTimerModifier", 0x78, "Timer");
+                b.Raw.F32(modifier + 0x58, 0.2f);
+                b.Event(modifier + 0x60, 1, "Alarm");
+                return modifier;
+            });
+
+            Assert.Equal(
+                new HkbTimerModifierFields(true, 0.2f, new BehaviorEvent(1, "Alarm")),
+                HkbConvert.Fields<HkbTimerModifierFields>(conversion.Document, "hkbTimerModifier"));
+        }
+
+        [Fact]
+        public void HkbTimerModifier_WithoutAnAlarmEvent_HasNullEvent()
+        {
+            var conversion = HkbConvert.WithRoot(b =>
+            {
+                int modifier = b.Modifier("hkbTimerModifier", 0x78, "Timer");
+                b.Raw.I32(modifier + 0x60, -1);
+                return modifier;
+            });
+
+            Assert.Null(HkbConvert.Fields<HkbTimerModifierFields>(conversion.Document, "hkbTimerModifier").AlarmEvent);
+        }
+
+        [Fact]
+        public void EventOnFalseToTrueModifier_ReadsTheThreeSlots()
+        {
+            var conversion = HkbConvert.WithRoot(b =>
+            {
+                int modifier = b.Modifier("BSEventOnFalseToTrueModifier", 0xA8, "FalseToTrue");
+                b.Raw.U8(modifier + 0x58, 1);
+                b.Event(modifier + 0x60, 0, "First");
+                b.Raw.U8(modifier + 0x70, 1);
+                b.Raw.U8(modifier + 0x71, 1);
+                b.Event(modifier + 0x78, 1);
+                b.Event(modifier + 0x90, -1);
+                b.Bindings(modifier, new HkBinding("bVariableToTest1", 0));
+                return modifier;
+            });
+
+            var node = HkbConvert.Node(conversion.Document, "BSEventOnFalseToTrueModifier");
+            Assert.Equal(
+                new EventOnFalseToTrueModifierFields(
+                    true, true, false, new BehaviorEvent(0, "First"), true, true, new BehaviorEvent(1, null), false, false, null),
+                node.Fields);
+            Assert.Equal("bVariableToTest1", Assert.Single(node.Bindings).MemberPath);
+        }
+
+        [Fact]
+        public void InterpValueModifier_ReadsSourceTargetResultAndGain()
+        {
+            var conversion = HkbConvert.WithRoot(b =>
+            {
+                int modifier = b.Modifier("BSInterpValueModifier", 0x70, "Interp");
+                b.Raw.F32(modifier + 0x58, 0.25f);
+                b.Raw.F32(modifier + 0x5C, 1f);
+                b.Raw.F32(modifier + 0x60, 0.5f);
+                b.Raw.F32(modifier + 0x64, 0.2f);
+                return modifier;
+            });
+
+            Assert.Equal(
+                new InterpValueModifierFields(true, 0.25f, 1f, 0.5f, 0.2f),
+                HkbConvert.Fields<InterpValueModifierFields>(conversion.Document, "BSInterpValueModifier"));
         }
 
         [Fact]

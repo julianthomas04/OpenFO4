@@ -29,6 +29,9 @@ namespace AssetConverter.Havok.Behavior
 
         public static readonly IReadOnlyList<string> EventRangeModes = new[] { "sendOnEnterRange", "sendWhenInRange" };
 
+        public static readonly IReadOnlyList<string> ExpressionEventModes =
+            new[] { "sendOnce", "sendOnTrue", "sendOnFalseToTrue", "sendEveryFrameOnceTrue" };
+
         public static readonly IReadOnlyList<string> HandleChangeModes = new[] { "abrupt", "constantVelocity" };
 
         public static readonly IReadOnlyList<string> JiggleCoordinates = new[] { "world", "model" };

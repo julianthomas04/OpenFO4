@@ -48,6 +48,17 @@ namespace AssetConverter.Havok.Behavior
 
     public sealed record EventRange(float UpperBound, BehaviorEvent? Event, string EventMode);
 
+    /// <param name="Expressions">Evaluated in order, every frame the modifier is active.</param>
+    public sealed record EvaluateExpressionModifierFields(bool Enable, IReadOnlyList<ExpressionData> Expressions);
+
+    /// <param name="Expression">The expression text, verbatim.</param>
+    /// <param name="AssignmentVariableIndex">Index into the graph's variables that receives the result; -1 for none.</param>
+    /// <param name="AssignmentEventIndex">Index into the graph's events that is sent according to the event mode; -1 for none.</param>
+    /// <param name="EventMode">sendOnce, sendOnTrue, sendOnFalseToTrue or sendEveryFrameOnceTrue.</param>
+    public sealed record ExpressionData(string Expression, int AssignmentVariableIndex, int AssignmentEventIndex, string EventMode);
+
+    public sealed record HkbTimerModifierFields(bool Enable, float AlarmTimeSeconds, BehaviorEvent? AlarmEvent);
+
     /// <param name="RagdollBoneIndex">Index into the ragdoll skeleton, which the installer does not map; -1 for none.</param>
     /// <param name="AnimationBone">Bone name; null for none.</param>
     public sealed record GetHandleOnBoneModifierFields(bool Enable, string? LocalFrameName, int RagdollBoneIndex, string? AnimationBone);
@@ -73,6 +84,17 @@ namespace AssetConverter.Havok.Behavior
     public sealed record TimerModifierFields(bool Enable, float AlarmTimeSeconds, BehaviorEvent? AlarmEvent, bool ResetAlarm);
 
     public sealed record EventOnDeactivateModifierFields(bool Enable, BehaviorEvent? Event);
+
+    /// <summary>
+    /// Slot n sends eventToSendN when bVariableToTestN goes from false to true while bEnableEventN is set. bVariableToTestN is an
+    /// input that is driven through its binding.
+    /// </summary>
+    public sealed record EventOnFalseToTrueModifierFields(
+        bool Enable, bool BEnableEvent1, bool BVariableToTest1, BehaviorEvent? EventToSend1, bool BEnableEvent2, bool BVariableToTest2,
+        BehaviorEvent? EventToSend2, bool BEnableEvent3, bool BVariableToTest3, BehaviorEvent? EventToSend3);
+
+    /// <summary>Moves result toward target by gain per step; source, target and result are normally driven through bindings.</summary>
+    public sealed record InterpValueModifierFields(bool Enable, float Source, float Target, float Result, float Gain);
 
     public sealed record ModifyOnceModifierFields(bool Enable, int? OnActivateModifier, int? OnDeactivateModifier);
 

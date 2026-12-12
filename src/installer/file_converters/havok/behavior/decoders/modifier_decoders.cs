@@ -61,6 +61,55 @@ namespace AssetConverter.Havok.Behavior.Decoders
         }
     }
 
+    /// <summary>The compiled expression set and the internal per-expression state are runtime members and are not converted.</summary>
+    public sealed class EvaluateExpressionModifierDecoder : HkbNodeDecoder<EvaluateExpressionModifierFields>
+    {
+        private const string ExpressionArrayClass = "hkbExpressionDataArray";
+
+        private const int Expressions = 0x58;
+
+        // hkbExpressionDataArray, hkbExpressionData
+        private const int ArrayExpressionsData = 0x10;
+        private const int ExpressionSize = 0x18;
+        private const int ExpressionText = 0x00;
+        private const int ExpressionAssignmentVariableIndex = 0x08;
+        private const int ExpressionAssignmentEventIndex = 0x0C;
+        private const int ExpressionEventMode = 0x10;
+
+        public override string ClassName => "hkbEvaluateExpressionModifier";
+
+        protected override EvaluateExpressionModifierFields Decode(HavokObjectReader node, BehaviorDecodeContext context) =>
+            new(HkbBaseLayout.ModifierEnabled(node), ReadExpressions(node, context));
+
+        private static List<ExpressionData> ReadExpressions(HavokObjectReader node, BehaviorDecodeContext context)
+        {
+            var array = context.Inline(node, Expressions, ExpressionArrayClass, "expressions");
+            if (array is null) return new List<ExpressionData>();
+
+            return array.Value.StructArray(ArrayExpressionsData, ExpressionSize, "expressions")
+                .Select(data => new ExpressionData(
+                    data.StringAt(ExpressionText) ?? throw new HavokFormatException("Expression data without an expression"),
+                    data.I32(ExpressionAssignmentVariableIndex),
+                    data.I32(ExpressionAssignmentEventIndex),
+                    BehaviorEnums.Name(data.I8(ExpressionEventMode), BehaviorEnums.ExpressionEventModes, "expression event mode")))
+                .ToList();
+        }
+    }
+
+    /// <summary>The elapsed-seconds member is runtime state and is not converted.</summary>
+    public sealed class HkbTimerModifierDecoder : HkbNodeDecoder<HkbTimerModifierFields>
+    {
+        private const int AlarmTimeSeconds = 0x58;
+        private const int AlarmEvent = 0x60;
+
+        public override string ClassName => "hkbTimerModifier";
+
+        protected override HkbTimerModifierFields Decode(HavokObjectReader node, BehaviorDecodeContext context) => new(
+            HkbBaseLayout.ModifierEnabled(node),
+            node.Real(AlarmTimeSeconds),
+            BehaviorStructs.ReadEvent(node.Struct(AlarmEvent), context, "timer alarm event"));
+    }
+
     /// <summary>The handleOut member is a runtime output and is not converted.</summary>
     public sealed class GetHandleOnBoneModifierDecoder : HkbNodeDecoder<GetHandleOnBoneModifierFields>
     {
