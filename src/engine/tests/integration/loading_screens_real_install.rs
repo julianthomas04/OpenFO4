@@ -2,12 +2,12 @@
 //! GLB, and the selection finds a screen for the worlds a player is loaded into.
 //!
 //! Ignored by default (needs an installation whose database was converted with the loading screen
-//! tables). Run with `cargo test --test loading_screens_real_install -- --ignored --nocapture`; the
+//! tables). Run with `cargo test --test integration loading_screens_real_install -- --ignored --nocapture`; the
 //! installation comes from `OPENFO4_INSTALL_DIR` and the database from `OPENFO4_DB` (see
-//! `tests/common`). A database that predates the loading screen export makes the tests skip with a
+//! `tests/integration/common`). A database that predates the loading screen export makes the tests skip with a
 //! message; re-run the installer's database step to produce the tables.
 
-mod common;
+use crate::common;
 
 use openfo4::assets::db::DbClient;
 use openfo4::assets::db::load_screens::LoadScreenCatalog;

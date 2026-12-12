@@ -3,9 +3,9 @@
 //!
 //! Ignored by default (needs an installation converted with the weather tables, the sound tables
 //! and the audio). Run with
-//! `cargo test --test weather_audio_real_install -- --ignored --nocapture`.
+//! `cargo test --test integration weather_audio_real_install -- --ignored --nocapture`.
 
-mod common;
+use crate::common;
 
 use std::path::PathBuf;
 use std::time::Duration;

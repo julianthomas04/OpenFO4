@@ -1,6 +1,6 @@
 //! Every spawn picker location resolves against the converted game data. Ignored by default
 //! (needs an installation). Run with
-//! `OPENFO4_DB=<install>/assets/data/data.db cargo test --test spawn_locations_real_install -- --ignored`.
+//! `OPENFO4_DB=<install>/assets/data/data.db cargo test --test integration spawn_locations_real_install -- --ignored`.
 
 use openfo4::assets::db::DbClient;
 use openfo4::game_flow::spawn_locations::{COMMONWEALTH, SpawnPlace, resolve_spawn_locations};

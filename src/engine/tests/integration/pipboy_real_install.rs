@@ -1,6 +1,6 @@
 //! The Pip-Boy data the installer produced: the catalog read from the real `data.db` and the art
 //! manifest. Ignored by default (needs a converted installation). Run with
-//! `OPENFO4_DB=<install>/assets/data/data.db cargo test --test pipboy_real_install -- --ignored`.
+//! `OPENFO4_DB=<install>/assets/data/data.db cargo test --test integration pipboy_real_install -- --ignored`.
 
 use std::path::{Path, PathBuf};
 

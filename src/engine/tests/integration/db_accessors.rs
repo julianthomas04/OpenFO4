@@ -14,7 +14,7 @@ use openfo4::assets::db::water_placement::CellWaterHeight;
 use rusqlite::Connection;
 use rusqlite::types::Value;
 
-const SCHEMA: &str = include_str!("../../installer/file_converters/esm_schema.sql");
+const SCHEMA: &str = include_str!("../../../installer/file_converters/esm_schema.sql");
 
 fn text(s: &str) -> Value {
     Value::Text(s.to_string())

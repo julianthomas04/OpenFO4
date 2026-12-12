@@ -1,9 +1,9 @@
 //! The footstep catalog of a converted installation: the default set resolves to the vanilla dirt step sound.
 //!
 //! Ignored by default (needs an installation whose database was converted with the footstep tables).
-//! Run with `cargo test --test footstep_catalog_real_install -- --ignored --nocapture`.
+//! Run with `cargo test --test integration footstep_catalog_real_install -- --ignored --nocapture`.
 
-mod common;
+use crate::common;
 
 use openfo4::assets::db::DbClient;
 use openfo4::assets::db::footsteps::{FootstepCatalog, FootstepSet};

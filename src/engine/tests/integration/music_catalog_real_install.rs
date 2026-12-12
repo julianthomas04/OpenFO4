@@ -1,7 +1,7 @@
 //! The ambient music catalog of a converted installation, checked against the vanilla record counts.
 //!
 //! Ignored by default (needs an installation whose database was converted with the music tables).
-//! Run with `cargo test --test music_catalog_real_install -- --ignored --nocapture`; the database is
+//! Run with `cargo test --test integration music_catalog_real_install -- --ignored --nocapture`; the database is
 //! `OPENFO4_DB` when set, else the `data/data.db` of the installation in `OPENFO4_INSTALL_DIR`.
 
 #![allow(
@@ -9,7 +9,7 @@
     reason = "values are stored and read back bit-exactly; no arithmetic is involved"
 )]
 
-mod common;
+use crate::common;
 
 use openfo4::assets::db::DbClient;
 use openfo4::assets::db::music::MusicTrackKind;

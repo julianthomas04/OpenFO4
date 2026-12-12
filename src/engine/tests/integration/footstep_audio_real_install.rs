@@ -2,9 +2,9 @@
 //! run, sprint and sneak.
 //!
 //! Ignored by default (needs an installation converted with the footstep tables and audio). Run
-//! with `cargo test --test footstep_audio_real_install -- --ignored --nocapture`.
+//! with `cargo test --test integration footstep_audio_real_install -- --ignored --nocapture`.
 
-mod common;
+use crate::common;
 
 use std::collections::HashSet;
 use std::path::PathBuf;

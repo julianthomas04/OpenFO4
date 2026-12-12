@@ -2,9 +2,9 @@
 //! one-shot and no placed item base is left without a sound on either side.
 //!
 //! Ignored by default (needs an installation converted with the item and sound tables and audio).
-//! Run with `cargo test --test item_sound_real_install -- --ignored --nocapture`.
+//! Run with `cargo test --test integration item_sound_real_install -- --ignored --nocapture`.
 
-mod common;
+use crate::common;
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;

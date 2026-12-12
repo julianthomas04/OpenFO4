@@ -53,7 +53,7 @@ cargo test --locked -- --ignored       # additionally the GPU and real-install t
 
 - Unit tests live in `#[cfg(test)] mod tests` at the bottom of the file under test; cross-module tests live in `src/engine/tests/`.
 - Tests marked `#[ignore = "needs a GPU adapter"]` need a real adapter and are skipped in CI. Run them locally with `--ignored` or `ci.ps1 -IncludeIgnored`.
-- `tests/db_accessors.rs` loads the real schema (`src/installer/file_converters/esm_schema.sql`) into an in-memory SQLite database, so schema and accessor changes are checked together.
+- `tests/integration/db_accessors.rs` loads the real schema (`src/installer/file_converters/esm_schema.sql`) into an in-memory SQLite database, so schema and accessor changes are checked together.
 - Real-game-data tests, if added, must be `#[ignore = "needs FO4 data"]` and skip cleanly when the data is absent.
 
 ### C#

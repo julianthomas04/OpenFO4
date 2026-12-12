@@ -2,12 +2,12 @@
 //! with collision layer extraction.
 //!
 //! Ignored by default (needs an installation). Run with
-//! `cargo test --test teleports_real_install -- --ignored --nocapture`; the installation comes
-//! from `OPENFO4_INSTALL_DIR` and the database from `OPENFO4_DB` (see `tests/common`).
+//! `cargo test --test integration teleports_real_install -- --ignored --nocapture`; the installation comes
+//! from `OPENFO4_INSTALL_DIR` and the database from `OPENFO4_DB` (see `tests/integration/common`).
 //! `OPENFO4_SIDECAR_SAMPLE` bounds how many `.col.json` files the histogram reads (default 4000,
 //! spread evenly over the sorted list; `0` reads all).
 
-mod common;
+use crate::common;
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};

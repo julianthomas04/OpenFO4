@@ -2,9 +2,9 @@
 //! driven by simulated time through kira's mock backend, with the trace the world music emits.
 //!
 //! Ignored by default (needs an installation converted with the music tables and audio). Run with
-//! `cargo test --test world_music_replay -- --ignored --nocapture`.
+//! `cargo test --test integration world_music_replay -- --ignored --nocapture`.
 
-mod common;
+use crate::common;
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;

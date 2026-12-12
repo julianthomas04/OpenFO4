@@ -3,10 +3,10 @@
 //!
 //! Ignored by default (needs an installation converted with
 //! `esm-only --tables weather,climates,shader_particle_geometries`). Run with
-//! `cargo test --test weather_library_real_install -- --ignored --nocapture`; the database is
+//! `cargo test --test integration weather_library_real_install -- --ignored --nocapture`; the database is
 //! `OPENFO4_DB` when set, else the `data/data.db` of the installation in `OPENFO4_INSTALL_DIR`.
 
-mod common;
+use crate::common;
 
 use openfo4::assets::db::DbClient;
 use openfo4::assets::types::effect_material::BlendFactor;
