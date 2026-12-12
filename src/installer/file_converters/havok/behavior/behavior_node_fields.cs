@@ -89,4 +89,38 @@ namespace AssetConverter.Havok.Behavior
         int IntValue4);
 
     public sealed record DynamicAnimationTaggingGeneratorFields(int? Generator);
+
+    /// <param name="BehaviorName">Raw behavior file name as authored, e.g. "Behaviors\GunBehavior.hkx"; the engine resolves and loads it.</param>
+    public sealed record BehaviorReferenceGeneratorFields(string? BehaviorName);
+
+    /// <summary>A generator that outputs the skeleton's reference pose; it has no members.</summary>
+    public sealed record ReferencePoseGeneratorFields;
+
+    /// <summary>
+    /// Fallout 4's graph swap generator carries no serialized members: the game swaps the graph under it at runtime, so the node only
+    /// marks the swap point.
+    /// </summary>
+    public sealed record BehaviorGraphSwapGeneratorFields;
+
+    public sealed record BoneSwitchGeneratorFields(int? DefaultGenerator, IReadOnlyList<int> Children);
+
+    /// <param name="BoneWeights">Node id of the bone weight array; the node's "spBoneWeight" binding can replace it with a character property.</param>
+    public sealed record BoneSwitchGeneratorBoneDataFields(int? Generator, int? BoneWeights);
+
+    public sealed record StateTaggingGeneratorFields(int? DefaultGenerator, int IStateToSetAs, int IPriorityToSetAs);
+
+    /// <param name="BlendModeFunction">0 none, 1 percent, 2 one minus percent.</param>
+    /// <param name="UsesTimePercent">Set exactly where the fTimePercent member is bound.</param>
+    public sealed record GamebryoSequenceGeneratorFields(string? SequenceName, int BlendModeFunction, float Percent, bool UsesTimePercent);
+
+    /// <summary>Only the controller inputs: the raw, damped and error members are runtime state and are not converted.</summary>
+    public sealed record DampingModifierFields(
+        bool Enable, float KP, float KI, float KD, bool EnableScalarDamping, bool EnableVectorDamping, float RawValue, IReadOnlyList<float> RawVector);
+
+    public sealed record JigglerModifierFields(bool Enable, IReadOnlyList<int> JigglerGroups, string JiggleCoordinates);
+
+    /// <param name="BoneIndices">Node id of the bone index array.</param>
+    public sealed record JigglerGroupFields(
+        int? BoneIndices, float Mass, float Stiffness, float Damping, float MaxElongation, float MaxCompression, bool PropagateToChildren,
+        bool AffectSiblings, bool RotateBonesForSkinning);
 }

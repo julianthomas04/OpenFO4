@@ -43,6 +43,16 @@ namespace AssetConverter.Havok.Behavior
             new EventEveryNEventsModifierDecoder(),
             new AssignVariablesModifierDecoder(),
             new DynamicAnimationTaggingGeneratorDecoder(),
+            new BehaviorReferenceGeneratorDecoder(),
+            new ReferencePoseGeneratorDecoder(),
+            new BehaviorGraphSwapGeneratorDecoder(),
+            new BoneSwitchGeneratorDecoder(),
+            new BoneSwitchGeneratorBoneDataDecoder(),
+            new StateTaggingGeneratorDecoder(),
+            new GamebryoSequenceGeneratorDecoder(),
+            new DampingModifierDecoder(),
+            new JigglerModifierDecoder(),
+            new JigglerGroupDecoder(),
         });
 
         public IReadOnlyCollection<string> ClassNames => _decoders.Keys;

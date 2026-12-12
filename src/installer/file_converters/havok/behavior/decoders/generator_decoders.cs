@@ -84,4 +84,22 @@ namespace AssetConverter.Havok.Behavior.Decoders
         protected override DynamicAnimationTaggingGeneratorFields Decode(HavokObjectReader node, BehaviorDecodeContext context) =>
             new(context.NodeRef(node, Generator, "tagging generator child"));
     }
+
+    public sealed class BehaviorReferenceGeneratorDecoder : HkbNodeDecoder<BehaviorReferenceGeneratorFields>
+    {
+        private const int BehaviorName = 0x88;
+
+        public override string ClassName => "hkbBehaviorReferenceGenerator";
+
+        protected override BehaviorReferenceGeneratorFields Decode(HavokObjectReader node, BehaviorDecodeContext context) =>
+            new(node.StringAt(BehaviorName));
+    }
+
+    /// <summary>The skeleton pointer is a runtime member; nothing else is serialized.</summary>
+    public sealed class ReferencePoseGeneratorDecoder : HkbNodeDecoder<ReferencePoseGeneratorFields>
+    {
+        public override string ClassName => "hkbReferencePoseGenerator";
+
+        protected override ReferencePoseGeneratorFields Decode(HavokObjectReader node, BehaviorDecodeContext context) => new();
+    }
 }
