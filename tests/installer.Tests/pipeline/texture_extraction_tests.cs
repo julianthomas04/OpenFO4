@@ -277,7 +277,7 @@ namespace InstallerTests.Pipeline
             using var set = Open("big.ba2", "mid.ba2");
             using var bothStarted = new Barrier(TextureExtraction.ConcurrentArchives);
             using var bothObserved = new Barrier(TextureExtraction.ConcurrentArchives);
-            var details = new ConcurrentBag<string>();
+            var details = new ConcurrentBag<string?>();
             var extraction = new TextureExtraction(set, MemoryBudget.Unlimited(), (_, _) =>
             {
                 Assert.True(bothStarted.SignalAndWait(Generous, Ct));
