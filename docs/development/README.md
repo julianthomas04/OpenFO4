@@ -10,7 +10,7 @@ Quick start: `pwsh ci.ps1` runs everything CI runs, in the same order, and never
 |---|---|---|
 | Rust | stable, with `rustfmt` and `clippy` | `src/engine/rust-toolchain.toml` |
 | .NET SDK | 8.0.400 or newer feature band | `global.json` |
-| ReportGenerator | 5.5.11 (dotnet local tool) | `.config/dotnet-tools.json`, restored by `dotnet tool restore` |
+| ReportGenerator | 5.6.3 (dotnet local tool) | `.config/dotnet-tools.json`, restored by `dotnet tool restore` |
 | cargo-llvm-cov | latest (needs `rustup component add llvm-tools-preview`) | `cargo install cargo-llvm-cov --locked` |
 | cargo-deny, cargo-machete | latest | `cargo install cargo-deny cargo-machete --locked` |
 | naga-cli | the `naga` version in `src/engine/Cargo.lock`, printed by `pwsh tools/naga_version.ps1` | `cargo install naga-cli --version <that version> --locked` |
@@ -83,13 +83,13 @@ Warnings are errors in CI. Fix locally before pushing.
 
 | Job | Runner | Checks |
 |---|---|---|
-| `repo-guard` | ubuntu | `python tools/repo_guard`: no game-derived material in the tree (see below) |
-| `rust-fmt` | ubuntu | `cargo fmt --check` |
+| `repo-guard` | windows | `python tools/repo_guard`: no game-derived material in the tree (see below) |
+| `rust-fmt` | windows | `cargo fmt --check` |
 | `rust-lint` | windows | `cargo clippy --all-targets --locked -D warnings` |
 | `rust-test` | windows | `cargo test --locked` |
 | `rust-coverage` | windows | pushes only: all tests under `cargo llvm-cov`; coverage summary and `lcov.info` artifact |
-| `rust-deps` | ubuntu | `cargo deny check` (advisories, licences, sources; `src/engine/deny.toml`) and `cargo machete` (unused dependencies) |
-| `python` | ubuntu | `unittest` of the installer collision worker (`tests/installer_python`) and of the repo guard (`tests/repo_guard`) |
+| `rust-deps` | windows | `cargo deny check` (advisories, licences, sources; `src/engine/deny.toml`) and `cargo machete` (unused dependencies) |
+| `python` | windows | `unittest` of the installer collision worker (`tests/installer_python`) and of the repo guard (`tests/repo_guard`) |
 | `dotnet` | windows | restore, `dotnet format --verify-no-changes`, Release build with `-warnaserror`, naga-cli install, tests with coverage; ReportGenerator summary and Cobertura artifact |
 
 The NuGet cache is only saved on `main` and the Rust caches on `main` and `development`; other branches and pull requests restore them without adding their own copies. The Rust test cache is saved even when tests fail. The naga-cli binary (about 5 MB, built by `cargo install --locked` at the `naga` version in `Cargo.lock`) is the exception: it is saved on every ref under a key of that version, right after the build and a `--version` smoke check, so a failing test step keeps it but a broken binary is never cached, because a miss costs a several-minute build. The Rust builds use `debug = "line-tables-only"` (via `CARGO_PROFILE_DEV_DEBUG`) to shorten Windows linking and shrink the cache; local builds keep full debug info.
