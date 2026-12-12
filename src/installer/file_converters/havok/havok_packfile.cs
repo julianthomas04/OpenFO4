@@ -19,7 +19,7 @@ namespace AssetConverter.Havok
         private const string ExpectedContentsVersionPrefix = "hk_2014.1.0-r1";
         private const int MaxSections = 16;
         private const uint FixupTerminator = 0xFFFFFFFF;
-        private const string DataSectionName = "__data__";
+        public const string DataSectionName = "__data__";
         private const string ClassNamesSectionName = "__classnames__";
 
         private static readonly byte[] Magic = { 0x57, 0xE0, 0xE0, 0x57, 0x10, 0xC0, 0xC0, 0x10 };

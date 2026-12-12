@@ -13,6 +13,13 @@ namespace AssetConverter.Havok.Behavior
         object DecodeFields(HavokObjectReader node, BehaviorDecodeContext context);
     }
 
+    /// <summary>Havok class names several readers and the decode context refer to.</summary>
+    public static class HkbClassNames
+    {
+        public const string BindingSet = "hkbVariableBindingSet";
+        public const string ValueSet = "hkbVariableValueSet";
+    }
+
     /// <summary>Member offsets of the base classes every behavior node shares (hk_2014.1.0-r1, 64-bit).</summary>
     public static class HkbBaseLayout
     {

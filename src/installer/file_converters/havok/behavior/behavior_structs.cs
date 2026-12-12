@@ -3,7 +3,6 @@ namespace AssetConverter.Havok.Behavior
     /// <summary>Inline Havok structs and helper objects several decoders share: bindings, events, transitions.</summary>
     public static class BehaviorStructs
     {
-        private const string BindingSetClass = "hkbVariableBindingSet";
         private const string StringPayloadClass = "hkbStringEventPayload";
         private const string TransitionArrayClass = "hkbStateMachineTransitionInfoArray";
         private const string EventPropertyArrayClass = "hkbStateMachineEventPropertyArray";
@@ -49,7 +48,7 @@ namespace AssetConverter.Havok.Behavior
         public static IReadOnlyList<BehaviorBinding> ReadBindings(HavokObjectReader bindable, BehaviorDecodeContext context, string what)
         {
             ArgumentNullException.ThrowIfNull(context);
-            var set = context.Inline(bindable, HkbBaseLayout.VariableBindingSet, BindingSetClass, $"{what} bindings");
+            var set = context.Inline(bindable, HkbBaseLayout.VariableBindingSet, HkbClassNames.BindingSet, $"{what} bindings");
             if (set is null) return Array.Empty<BehaviorBinding>();
 
             return set.Value.StructArray(BindingSetBindings, BindingSize, $"{what} bindings")

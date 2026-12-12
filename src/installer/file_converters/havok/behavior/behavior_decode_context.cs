@@ -8,9 +8,7 @@ namespace AssetConverter.Havok.Behavior
     /// </summary>
     public sealed class BehaviorDecodeContext
     {
-        private const string DataSectionName = "__data__";
-        private const string BindingSetClass = "hkbVariableBindingSet";
-        private const int MaxOpaqueNameLength = 256;
+                private const int MaxOpaqueNameLength = 256;
         private const int PointerSize = 8;
 
         private readonly BehaviorDecoderRegistry _registry;
@@ -26,8 +24,8 @@ namespace AssetConverter.Havok.Behavior
             Diagnostics = diagnostics ?? throw new ArgumentNullException(nameof(diagnostics));
             _registry = registry ?? throw new ArgumentNullException(nameof(registry));
             _objectOffsets = pack.Objects.Select(o => o.Offset).ToArray();
-            var data = pack.Sections.FirstOrDefault(s => s.Name == DataSectionName)
-                ?? throw new HavokFormatException($"Packfile has no '{DataSectionName}' section");
+            var data = pack.Sections.FirstOrDefault(s => s.Name == HavokPackfile.DataSectionName)
+                ?? throw new HavokFormatException($"Packfile has no '{HavokPackfile.DataSectionName}' section");
             _dataEnd = data.Start + data.DataLength;
         }
 
@@ -81,13 +79,16 @@ namespace AssetConverter.Havok.Behavior
         public HavokObjectReader RequireInline(HavokObjectReader owner, int field, string expectedClass, string what) =>
             Inline(owner, field, expectedClass, what) ?? throw new HavokFormatException($"{what}: unexpected null pointer");
 
-        /// <summary>Decodes every queued node, including the ones their decoding discovers, and returns all nodes ordered by id.</summary>
+        /// <summary>
+        /// Decodes every queued node, including the ones their decoding discovers, and returns all nodes ordered by id: ids are handed
+        /// out in queue order and the queue is first in, first out.
+        /// </summary>
         public IReadOnlyList<BehaviorNode> DecodeReachableNodes()
         {
             var nodes = new List<BehaviorNode>();
             while (_pending.TryDequeue(out var next))
                 nodes.Add(Decode(next.Object, next.Id));
-            return nodes.OrderBy(n => n.Id).ToList();
+            return nodes;
         }
 
         private BehaviorNode Decode(HavokObject havokObject, int id)
@@ -151,7 +152,7 @@ namespace AssetConverter.Havok.Behavior
             if (!Pack.HasPointer(field)) return false;
             int? target = Pack.ReadPointer(field);
             int index = target is null ? -1 : Array.BinarySearch(_objectOffsets, target.Value);
-            return index >= 0 && Pack.Objects[index].ClassName == BindingSetClass;
+            return index >= 0 && Pack.Objects[index].ClassName == HkbClassNames.BindingSet;
         }
 
         private string? ReadOpaqueName(int field)

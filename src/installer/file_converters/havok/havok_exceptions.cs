@@ -29,7 +29,7 @@ namespace AssetConverter.Havok
     public sealed class HavokDuplicateBoneNameException : HavokException
     {
         public HavokDuplicateBoneNameException(string boneName)
-            : base($"Skeleton contains more than one bone named '{boneName}'; glTF nodes would be ambiguous")
+            : base($"Skeleton contains more than one bone named '{boneName}'; bones are addressed by name, so the names must be unique")
         {
         }
     }

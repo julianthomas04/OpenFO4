@@ -13,9 +13,7 @@ namespace AssetConverter.Havok.Behavior
         {
             _names = boneNames ?? throw new ArgumentNullException(nameof(boneNames));
             _diagnostics = diagnostics ?? throw new ArgumentNullException(nameof(diagnostics));
-            var duplicate = boneNames.GroupBy(n => n, StringComparer.Ordinal).FirstOrDefault(g => g.Count() > 1);
-            if (duplicate is not null)
-                throw new HavokDuplicateBoneNameException(duplicate.Key);
+            HavokBoneNames.RequireUnique(boneNames);
         }
 
         public string? Name(int index, string what)

@@ -6,7 +6,6 @@ namespace AssetConverter.Havok.Behavior
         public const string GraphClass = "hkbBehaviorGraph";
         private const string DataClass = "hkbBehaviorGraphData";
         private const string StringDataClass = "hkbBehaviorGraphStringData";
-        private const string ValueSetClass = "hkbVariableValueSet";
 
         // hkbBehaviorGraph
         private const int RootGenerator = 0xC0;
@@ -34,7 +33,7 @@ namespace AssetConverter.Havok.Behavior
             var variables = BehaviorVariableReader.Read(
                 Names(strings, VariableNames, "variable names"),
                 BehaviorVariableReader.ReadTypes(data, VariableInfos, "variable infos"),
-                context.Inline(data, VariableInitialValues, ValueSetClass, "variable initial values"),
+                context.Inline(data, VariableInitialValues, HkbClassNames.ValueSet, "variable initial values"),
                 (_, target) => context.NodeRef(target, "pointer variable value"),
                 "variables");
 

@@ -61,7 +61,7 @@ namespace AssetConverter.Havok
 
         private static void BuildSkeletonModel(HavokSkeleton skeleton, out ModelRoot model, out Node[] nodes)
         {
-            RequireUniqueBoneNames(skeleton);
+            HavokBoneNames.RequireUnique(skeleton.BoneNames);
 
             model = ModelRoot.CreateModel();
             var scene = model.UseScene("skeleton");
@@ -76,14 +76,6 @@ namespace AssetConverter.Havok
                 var rest = ToGltf(skeleton.ReferencePose[i]);
                 nodes[i].LocalTransform = new AffineTransform(rest.Scale, Quaternion.Normalize(rest.Rotation), rest.Translation);
             }
-        }
-
-        private static void RequireUniqueBoneNames(HavokSkeleton skeleton)
-        {
-            var seen = new HashSet<string>(StringComparer.Ordinal);
-            foreach (string name in skeleton.BoneNames)
-                if (!seen.Add(name))
-                    throw new HavokDuplicateBoneNameException(name);
         }
 
         /// <summary>Throws when the clip cannot be written against the skeleton; lets callers reject a clip before it reaches a shared file.</summary>

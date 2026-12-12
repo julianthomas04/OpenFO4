@@ -10,7 +10,6 @@ namespace AssetConverter.Havok.Behavior
     {
         public const string CharacterClass = "hkbCharacterData";
         private const string StringDataClass = "hkbCharacterStringData";
-        private const string ValueSetClass = "hkbVariableValueSet";
         private const string MirroringClass = "hkbMirroredSkeletonInfo";
 
         // hkbCharacterData
@@ -40,7 +39,7 @@ namespace AssetConverter.Havok.Behavior
             ArgumentNullException.ThrowIfNull(context);
             var character = context.Reader(characterObject);
             var strings = context.RequireInline(character, StringData, StringDataClass, "character string data");
-            var values = context.Inline(character, CharacterPropertyValues, ValueSetClass, "character property values");
+            var values = context.Inline(character, CharacterPropertyValues, HkbClassNames.ValueSet, "character property values");
             ReportUnconverted(character, context, FootIkDriverInfo, HandIkDriverInfo, AiControlDriverInfo);
 
             var arrays = new VariantArrays(context);

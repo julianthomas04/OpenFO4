@@ -90,8 +90,9 @@ namespace AssetConverter.Havok.Behavior
         {
             var array = Array(field, sizeof(float), what);
             var values = new float[array.Count];
+            var elements = new HavokObjectReader(Pack, array.DataOffset);
             for (int i = 0; i < values.Length; i++)
-                values[i] = new HavokObjectReader(Pack, array.DataOffset).Real(i * sizeof(float));
+                values[i] = elements.Real(i * sizeof(float));
             return values;
         }
 
