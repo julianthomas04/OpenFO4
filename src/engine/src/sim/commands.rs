@@ -94,6 +94,9 @@ pub enum SimCommand {
     SetRagdollSettings(RagdollSettings),
     /// An action from the Pip-Boy screen; a rejection is recorded on the model, never dropped.
     PipBoy(PipBoyAction),
+    /// Takes the equipped weapon in hand (`true`) or puts it away; the player's animation plays
+    /// the draw or sheathe.
+    SetWeaponDrawn(bool),
     /// A change to the world clock; the sim rejects an invalid value with a warning and leaves
     /// the clock as it was.
     SetWorldClock(ClockEdit),

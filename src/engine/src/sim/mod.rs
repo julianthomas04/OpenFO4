@@ -24,6 +24,7 @@ mod mirror;
 mod physics;
 pub mod pipboy;
 mod player;
+pub mod player_anim;
 pub mod quests;
 mod ragdoll;
 mod ragdoll_pose;
@@ -276,6 +277,7 @@ pub struct SimWorld {
     ref_types: RefTypes,
     /// Empty until `install_world_facts`.
     world_facts: WorldFacts,
+    player_animation: Option<Box<player_anim::PlayerAnimation>>,
 }
 
 impl SimWorld {
@@ -305,6 +307,7 @@ impl SimWorld {
             globals: GlobalStore::default(),
             ref_types: RefTypes::default(),
             world_facts: WorldFacts::default(),
+            player_animation: None,
         }
     }
 
@@ -530,6 +533,7 @@ impl SimWorld {
             SimCommand::ReleaseAllKinematicPoses => self.physics.release_all_kinematic_poses(),
             SimCommand::SetRagdollSettings(settings) => self.physics.set_ragdoll_settings(settings),
             SimCommand::PipBoy(action) => self.apply_pipboy(action),
+            SimCommand::SetWeaponDrawn(drawn) => self.set_weapon_drawn(drawn),
             SimCommand::SetWorldClock(edit) => self.apply_clock_edit(edit),
             SimCommand::SetWeather(edit) => self.apply_weather_edit(edit),
             SimCommand::Quest(command) => self.apply_quest(&command),
@@ -714,6 +718,7 @@ impl SimWorld {
         if self.pipboy.open {
             self.accumulator = 0.0;
             self.steps_last_tick = 0;
+            self.animate_player_while_paused(frame_dt);
             return;
         }
         if self.fold_hold {
@@ -760,6 +765,7 @@ impl SimWorld {
                 player::step_player(&mut self.player, &self.input, &mut self.physics, FIXED_DT);
             }
             self.step_footsteps();
+            self.step_player_animation();
             steps += 1;
         }
         substeps_span.record("steps", steps);

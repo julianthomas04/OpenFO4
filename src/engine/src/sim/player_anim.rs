@@ -1,0 +1,458 @@
+//! The player's own animation in the fixed sim step: signals and commands derived from the player
+//! controller, the Pip-Boy and the inventory feed an [`ActorAnimator`]; the pose and the animation
+//! events go out to rendering and audio.
+
+use std::collections::HashMap;
+use std::f32::consts::{PI, TAU};
+
+use glam::Vec2;
+
+use super::pipboy::inventory::ItemDetails;
+use super::pipboy::{ItemId, PipBoyModel};
+use super::player::PlayerState;
+use super::{FIXED_DT, MAX_SUBSTEPS_PER_TICK, SimWorld};
+use crate::anim::actor::{ActorAnimator, ActorCommand, ActorEvent, LocomotionSignals};
+use crate::anim::skeleton::Trs;
+use crate::assets::db::items::ItemRow;
+use crate::utils::error_once;
+
+/// Record type of weapons in the items table.
+const WEAPON_ITEM_TYPE: &str = "WEAP";
+
+/// The keyword form keys of every weapon record that has keywords, by weapon form key.
+pub fn weapon_keywords(items: &[ItemRow]) -> HashMap<String, Vec<String>> {
+    items
+        .iter()
+        .filter(|item| item.item_type == WEAPON_ITEM_TYPE)
+        .filter_map(|item| Some((item.form_key.clone(), item.keywords.clone()?)))
+        .collect()
+}
+
+/// The equipped weapon as the animation tells weapons apart.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct EquippedWeapon<'a> {
+    id: ItemId,
+    form_key: Option<&'a str>,
+}
+
+/// What the animation reads of the player for one step.
+#[derive(Clone, Copy, Debug)]
+struct PlayerObservation<'a> {
+    /// Horizontal engine-space velocity (x, z).
+    velocity: Vec2,
+    yaw: f32,
+    pitch: f32,
+    grounded: bool,
+    sneaking: bool,
+    sprinting: bool,
+    launched: bool,
+    pipboy_open: bool,
+    equipped_weapon: Option<EquippedWeapon<'a>>,
+}
+
+/// What the previous step saw, to turn changes into commands and rates.
+#[derive(Clone, Debug, Default)]
+struct Seen {
+    equipped_weapon: Option<ItemId>,
+    pipboy_open: bool,
+    /// Yaw and pitch.
+    look: Option<Vec2>,
+}
+
+/// The player's animator and what it needs from the sim between steps.
+pub struct PlayerAnimation {
+    animator: Box<ActorAnimator>,
+    weapon_keywords: HashMap<String, Vec<String>>,
+    seen: Seen,
+    /// Commands for the next step.
+    commands: Vec<ActorCommand>,
+    events: Vec<ActorEvent>,
+    /// Time not yet stepped while the world is paused; zero while it runs.
+    paused_accumulator: f32,
+}
+
+impl PlayerAnimation {
+    pub fn new(
+        animator: Box<ActorAnimator>,
+        weapon_keywords: HashMap<String, Vec<String>>,
+    ) -> Self {
+        Self {
+            animator,
+            weapon_keywords,
+            seen: Seen::default(),
+            commands: Vec::new(),
+            events: Vec::new(),
+            paused_accumulator: 0.0,
+        }
+    }
+
+    /// Takes the equipped weapon in hand or puts it away (the holster toggle).
+    pub fn set_weapon_drawn(&mut self, drawn: bool) {
+        self.commands.push(if drawn {
+            ActorCommand::Draw
+        } else {
+            ActorCommand::Sheathe
+        });
+    }
+
+    fn step(&mut self, observation: &PlayerObservation<'_>, dt: f32) {
+        self.derive_commands(observation);
+        let signals = self.signals(observation, dt);
+        let commands = std::mem::take(&mut self.commands);
+        if let Err(error) = self
+            .animator
+            .tick(dt, &signals, &commands, &mut self.events)
+        {
+            error_once(&format!("player-animation:{error}"), || {
+                format!("player animation: the step failed: {error}")
+            });
+        }
+    }
+
+    /// Runs fixed steps for `frame_dt` of paused world time; the step count is capped like the
+    /// sim's own.
+    fn step_paused(&mut self, observation: &PlayerObservation<'_>, frame_dt: f32) {
+        let max_accumulated = MAX_SUBSTEPS_PER_TICK as f32 * FIXED_DT;
+        self.paused_accumulator =
+            (self.paused_accumulator + frame_dt.max(0.0)).min(max_accumulated);
+        while self.paused_accumulator >= FIXED_DT {
+            self.paused_accumulator -= FIXED_DT;
+            self.step(observation, FIXED_DT);
+        }
+    }
+
+    fn derive_commands(&mut self, observation: &PlayerObservation<'_>) {
+        let weapon = observation.equipped_weapon;
+        if weapon.map(|weapon| weapon.id) != self.seen.equipped_weapon {
+            self.seen.equipped_weapon = weapon.map(|weapon| weapon.id);
+            self.commands.push(match weapon {
+                Some(weapon) => ActorCommand::Equip {
+                    keywords: weapon
+                        .form_key
+                        .and_then(|key| self.weapon_keywords.get(key))
+                        .cloned()
+                        .unwrap_or_default(),
+                },
+                None => ActorCommand::Unequip,
+            });
+        }
+        if observation.pipboy_open != self.seen.pipboy_open {
+            self.seen.pipboy_open = observation.pipboy_open;
+            self.commands.push(if observation.pipboy_open {
+                ActorCommand::PipboyOpen
+            } else {
+                ActorCommand::PipboyClose
+            });
+        }
+        if observation.launched {
+            self.commands.push(ActorCommand::Jump);
+        }
+    }
+
+    fn signals(&mut self, observation: &PlayerObservation<'_>, dt: f32) -> LocomotionSignals {
+        let look = Vec2::new(observation.yaw, observation.pitch);
+        let rates = match self.seen.look.replace(look) {
+            Some(previous) if dt > 0.0 => {
+                Vec2::new(wrap_angle(look.x - previous.x), look.y - previous.y) / dt
+            }
+            _ => Vec2::ZERO,
+        };
+        LocomotionSignals {
+            speed: observation.velocity.length(),
+            direction: travel_direction(observation.velocity, observation.yaw),
+            grounded: observation.grounded,
+            sneaking: observation.sneaking,
+            sprinting: observation.sprinting,
+            turn_rate: rates.x,
+            pitch_rate: rates.y,
+        }
+    }
+}
+
+/// The direction of `velocity` relative to the facing `yaw` as a fraction of a turn clockwise
+/// (towards the right) from forward; 0 when not moving.
+fn travel_direction(velocity: Vec2, yaw: f32) -> f32 {
+    if velocity.length_squared() <= f32::EPSILON {
+        return 0.0;
+    }
+    let forward = Vec2::new(yaw.cos(), yaw.sin());
+    let right = Vec2::new(-forward.y, forward.x);
+    (velocity.dot(right).atan2(velocity.dot(forward)) / TAU).rem_euclid(1.0)
+}
+
+/// `angle` in `(-PI, PI]`.
+fn wrap_angle(angle: f32) -> f32 {
+    let wrapped = (angle + PI).rem_euclid(TAU) - PI;
+    if wrapped <= -PI {
+        wrapped + TAU
+    } else {
+        wrapped
+    }
+}
+
+fn observe<'a>(
+    player: &PlayerState,
+    yaw: f32,
+    pitch: f32,
+    sprinting: bool,
+    pipboy: &'a PipBoyModel,
+    frozen: bool,
+) -> PlayerObservation<'a> {
+    let displacement = player.pos - player.prev_pos;
+    let velocity = if frozen {
+        Vec2::ZERO
+    } else {
+        Vec2::new(displacement.x, displacement.z) / FIXED_DT
+    };
+    let equipped_weapon = pipboy
+        .inventory
+        .items
+        .iter()
+        .find(|item| item.equipped && matches!(item.details, ItemDetails::Weapon(_)))
+        .map(|item| EquippedWeapon {
+            id: item.id,
+            form_key: item.form_key.as_deref(),
+        });
+    PlayerObservation {
+        velocity,
+        yaw,
+        pitch,
+        grounded: player.grounded,
+        sneaking: player.crouching,
+        sprinting: sprinting && !frozen,
+        launched: player.launched && !frozen,
+        pipboy_open: pipboy.open,
+        equipped_weapon,
+    }
+}
+
+impl SimWorld {
+    /// Starts animating the player; until then the player has no pose.
+    pub fn install_player_animation(&mut self, animation: Box<PlayerAnimation>) {
+        self.player_animation = Some(animation);
+    }
+
+    /// The player's local pose between the last two animation steps, written to `out`; `None`
+    /// without an animation or while the player is not placed.
+    pub fn player_pose<'a>(&self, out: &'a mut Vec<Trs>) -> Option<&'a [Trs]> {
+        let animation = self.player_animation.as_ref()?;
+        if !self.player.spawned || self.player.pending_spawn.is_some() {
+            return None;
+        }
+        let alpha = if self.pipboy.open {
+            (animation.paused_accumulator / FIXED_DT).clamp(0.0, 1.0)
+        } else {
+            self.interp_alpha()
+        };
+        animation.animator.pose(alpha, out);
+        Some(out)
+    }
+
+    /// The player's animation events since the last drain, in order.
+    pub fn drain_player_anim_events(&mut self) -> Vec<ActorEvent> {
+        self.player_animation
+            .as_mut()
+            .map_or_else(Vec::new, |animation| std::mem::take(&mut animation.events))
+    }
+
+    pub(super) fn set_weapon_drawn(&mut self, drawn: bool) {
+        if let Some(animation) = &mut self.player_animation {
+            animation.set_weapon_drawn(drawn);
+        } else {
+            tracing::debug!("sim: weapon draw state {drawn} ignored: the player is not animated");
+        }
+    }
+
+    /// One fixed step of the player's animation, after the player's own step.
+    pub(super) fn step_player_animation(&mut self) {
+        let sprinting =
+            self.input.sprint && !self.player.crouching && !self.physics.carry_forces_walk();
+        self.animate_player(sprinting, false, |animation, observation| {
+            animation.paused_accumulator = 0.0;
+            animation.step(observation, FIXED_DT);
+        });
+    }
+
+    /// Keeps the player's animation running while the world is paused (the Pip-Boy is open), so
+    /// the Pip-Boy can be raised and lowered; the player stands still meanwhile.
+    pub(super) fn animate_player_while_paused(&mut self, frame_dt: f32) {
+        self.animate_player(false, true, |animation, observation| {
+            animation.step_paused(observation, frame_dt);
+        });
+    }
+
+    fn animate_player(
+        &mut self,
+        sprinting: bool,
+        frozen: bool,
+        step: impl FnOnce(&mut PlayerAnimation, &PlayerObservation<'_>),
+    ) {
+        let Some(animation) = self.player_animation.as_deref_mut() else {
+            return;
+        };
+        if !self.player.spawned || self.player.pending_spawn.is_some() {
+            return;
+        }
+        let observation = observe(
+            &self.player,
+            self.input.yaw,
+            self.input.pitch,
+            sprinting,
+            &self.pipboy,
+            frozen,
+        );
+        step(animation, &observation);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::anim::actor::tests::test_animator;
+    use crate::sim::pipboy::PipBoyAction;
+    use crate::sim::pipboy::inventory::{InventoryCategory, InventoryItem, WeaponStats};
+    use crate::sim::test_world::{SPAWN_AT, flat_world, position, spawned_at, tick};
+    use crate::sim::{FIXED_DT, SimCommand};
+
+    fn animated_player() -> SimWorld {
+        let mut sim = spawned_at(flat_world(), SPAWN_AT);
+        sim.install_player_animation(Box::new(PlayerAnimation::new(
+            Box::new(test_animator()),
+            HashMap::from([("gun".to_owned(), vec!["kw".to_owned()])]),
+        )));
+        tick(&mut sim, 2);
+        sim
+    }
+
+    fn gun() -> InventoryItem {
+        InventoryItem {
+            id: ItemId(0),
+            form_key: Some("gun".to_owned()),
+            name: "Gun".to_owned(),
+            category: InventoryCategory::Weapons,
+            count: 1,
+            weight: 1.0,
+            value: 1,
+            equipped: false,
+            favourite: None,
+            legendary: false,
+            details: ItemDetails::Weapon(WeaponStats {
+                damage: Vec::new(),
+                fire_rate: 1.0,
+                range: 1.0,
+                accuracy: 1.0,
+                ammo_name: None,
+            }),
+        }
+    }
+
+    /// Frames of `FIXED_DT` for `seconds`, returning the animation events.
+    fn frames(sim: &mut SimWorld, seconds: f32) -> Vec<ActorEvent> {
+        let mut events = Vec::new();
+        for _ in 0..(seconds / FIXED_DT).round() as usize {
+            sim.tick(FIXED_DT);
+            events.extend(sim.drain_player_anim_events());
+        }
+        events
+    }
+
+    #[test]
+    fn the_player_has_a_pose_only_once_animated_and_placed() {
+        let mut pose = Vec::new();
+        let mut sim = flat_world();
+        sim.install_player_animation(Box::new(PlayerAnimation::new(
+            Box::new(test_animator()),
+            HashMap::new(),
+        )));
+        assert!(sim.player_pose(&mut pose).is_none(), "not placed yet");
+        let sim = spawned_at(sim, SPAWN_AT);
+        assert!(sim.player_pose(&mut pose).is_some());
+        assert!(
+            flat_world().player_pose(&mut pose).is_none(),
+            "not animated"
+        );
+    }
+
+    #[test]
+    fn the_pipboy_is_raised_and_lowered_while_the_world_stays_paused() {
+        let mut sim = animated_player();
+        let before = position(&sim);
+        sim.apply(SimCommand::PipBoy(PipBoyAction::Open));
+        assert_eq!(frames(&mut sim, 1.0), [ActorEvent::PipboyRaised]);
+        assert_eq!(sim.stats().steps_last_tick, 0, "the world is paused");
+        assert_eq!(position(&sim), before);
+        sim.apply(SimCommand::PipBoy(PipBoyAction::Close));
+        assert_eq!(frames(&mut sim, 1.0), [ActorEvent::PipboyLowered]);
+    }
+
+    #[test]
+    fn a_weapon_equipped_in_the_pipboy_is_drawn_after_it_is_closed_and_holstered_on_request() {
+        let mut sim = animated_player();
+        let gun = sim.pipboy.inventory.insert(gun());
+        sim.apply(SimCommand::PipBoy(PipBoyAction::Open));
+        sim.apply(SimCommand::PipBoy(PipBoyAction::Equip(gun)));
+        assert_eq!(frames(&mut sim, 1.0), [ActorEvent::PipboyRaised]);
+        sim.apply(SimCommand::PipBoy(PipBoyAction::Close));
+        assert_eq!(
+            frames(&mut sim, 2.0),
+            [
+                ActorEvent::PipboyLowered,
+                ActorEvent::WeaponShown,
+                ActorEvent::EquipComplete
+            ]
+        );
+        sim.apply(SimCommand::SetWeaponDrawn(false));
+        assert_eq!(frames(&mut sim, 1.0), [ActorEvent::WeaponHidden]);
+    }
+
+    #[test]
+    fn travel_direction_is_a_clockwise_fraction_of_a_turn_from_the_facing() {
+        let yaw = 0.7_f32;
+        let forward = Vec2::new(yaw.cos(), yaw.sin());
+        let right = Vec2::new(-forward.y, forward.x);
+        for (velocity, expected) in [
+            (forward, 0.0),
+            (right, 0.25),
+            (-forward, 0.5),
+            (-right, 0.75),
+        ] {
+            let direction = travel_direction(velocity * 30.0, yaw);
+            assert!(
+                (direction - expected).abs() < 1e-4,
+                "{direction} vs {expected}"
+            );
+        }
+        assert_eq!(travel_direction(Vec2::ZERO, yaw), 0.0);
+    }
+
+    #[test]
+    fn a_turn_across_the_wrap_point_is_the_short_way_round() {
+        assert!((wrap_angle(0.1 - (TAU - 0.1)) - 0.2).abs() < 1e-5);
+        assert!((wrap_angle(-0.3) + 0.3).abs() < 1e-6);
+        assert!((wrap_angle(PI) - PI).abs() < 1e-6);
+    }
+
+    #[test]
+    fn weapon_keywords_keep_weapons_with_keyword_lists_only() {
+        let row = |form_key: &str, item_type: &str, keywords: Option<&[&str]>| ItemRow {
+            form_key: form_key.to_owned(),
+            item_type: item_type.to_owned(),
+            editor_id: None,
+            name: None,
+            value: 0,
+            weight: 0.0,
+            weapon: None,
+            armor: None,
+            model_path: None,
+            keywords: keywords.map(|keys| keys.iter().map(|key| (*key).to_owned()).collect()),
+            is_marker: None,
+        };
+        let keywords = weapon_keywords(&[
+            row("gun", "WEAP", Some(&["k1", "k2"])),
+            row("bare", "WEAP", None),
+            row("vest", "ARMO", Some(&["k3"])),
+        ]);
+        assert_eq!(keywords.len(), 1);
+        assert_eq!(keywords["gun"], ["k1", "k2"]);
+    }
+}
