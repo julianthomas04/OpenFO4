@@ -86,12 +86,13 @@ Warnings are errors in CI. Fix locally before pushing.
 | `repo-guard` | ubuntu | `python tools/repo_guard`: no game-derived material in the tree (see below) |
 | `rust-fmt` | ubuntu | `cargo fmt --check` |
 | `rust-lint` | windows | `cargo clippy --all-targets --locked -D warnings` |
-| `rust-test` | windows | all tests under `cargo llvm-cov`; coverage summary and `lcov.info` artifact |
+| `rust-test` | windows | `cargo test --locked` |
+| `rust-coverage` | windows | pushes only: all tests under `cargo llvm-cov`; coverage summary and `lcov.info` artifact |
 | `rust-deps` | ubuntu | `cargo deny check` (advisories, licences, sources; `src/engine/deny.toml`) and `cargo machete` (unused dependencies) |
 | `python` | ubuntu | `unittest` of the installer collision worker (`tests/installer_python`) and of the repo guard (`tests/repo_guard`) |
 | `dotnet` | windows | restore, `dotnet format --verify-no-changes`, Release build with `-warnaserror`, naga-cli install, tests with coverage; ReportGenerator summary and Cobertura artifact |
 
-The NuGet cache is only saved on `main` and the Rust caches on `main` and `development`; other branches and pull requests restore them without adding their own copies. The Rust test cache is saved even when tests fail. The naga-cli binary (about 5 MB, built by `cargo install --locked` at the `naga` version in `Cargo.lock`) is the exception: it is saved on every ref under a key of that version, right after the build and a `--version` smoke check, so a failing test step keeps it but a broken binary is never cached, because a miss costs a several-minute build. The coverage build uses `debug = "line-tables-only"` (via `CARGO_PROFILE_DEV_DEBUG`) to shorten Windows linking and shrink the cache; local builds keep full debug info.
+The NuGet cache is only saved on `main` and the Rust caches on `main` and `development`; other branches and pull requests restore them without adding their own copies. The Rust test cache is saved even when tests fail. The naga-cli binary (about 5 MB, built by `cargo install --locked` at the `naga` version in `Cargo.lock`) is the exception: it is saved on every ref under a key of that version, right after the build and a `--version` smoke check, so a failing test step keeps it but a broken binary is never cached, because a miss costs a several-minute build. The Rust builds use `debug = "line-tables-only"` (via `CARGO_PROFILE_DEV_DEBUG`) to shorten Windows linking and shrink the cache; local builds keep full debug info.
 
 ### ci.ps1
 
@@ -133,7 +134,7 @@ Licences must be on the allow list in `deny.toml` (permissive licences only). Ad
 Coverage is reported, never gated: there is no target and a PR is not judged on the number. It is a map of untested areas, not a goal.
 
 - Locally: `pwsh ci.ps1 -Coverage`. Rust output: `coverage/rust/lcov.info` and `summary.txt`; C# output: `coverage/dotnet/report/` (`SummaryGithub.md`, `Summary.txt`, `Cobertura.xml`). Open `lcov.info` in an editor extension such as Coverage Gutters.
-- In CI: each coverage job writes a summary to the GitHub job summary and uploads the reports as the `rust-coverage` and `dotnet-coverage` artifacts. No external service is used.
+- In CI (pushes to `main` and `development`): each coverage job writes a summary to the GitHub job summary and uploads the reports as the `rust-coverage` and `dotnet-coverage` artifacts. No external service is used.
 - Rust coverage excludes doctests.
 
 ## Testing philosophy and conventions
