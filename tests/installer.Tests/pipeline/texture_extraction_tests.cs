@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using AssetConverter;
 using AssetConverter.Pipeline;
 using AssetConverter.Progress;
@@ -275,18 +276,24 @@ namespace InstallerTests.Pipeline
             WriteArchive("mid.ba2", Texture(@"b\two.dds", 2000, 2));
             using var set = Open("big.ba2", "mid.ba2");
             using var bothStarted = new Barrier(TextureExtraction.ConcurrentArchives);
-            string? detail = null;
+            using var bothObserved = new Barrier(TextureExtraction.ConcurrentArchives);
+            var details = new ConcurrentBag<string>();
             var extraction = new TextureExtraction(set, MemoryBudget.Unlimited(), (_, _) =>
             {
-                bothStarted.SignalAndWait(Generous, Ct);
-                detail ??= Snapshot().Detail;
+                Assert.True(bothStarted.SignalAndWait(Generous, Ct));
+                details.Add(Snapshot().Detail);
+                Assert.True(bothObserved.SignalAndWait(Generous, Ct));
                 return Succeeded();
             });
 
             extraction.Run(Out, _phase, DefaultBudget, Ct);
 
-            Assert.Contains("big.ba2", detail);
-            Assert.Contains("mid.ba2", detail);
+            Assert.Equal(TextureExtraction.ConcurrentArchives, details.Count);
+            Assert.All(details, detail =>
+            {
+                Assert.Contains("big.ba2", detail);
+                Assert.Contains("mid.ba2", detail);
+            });
         }
 
         private static void InterlockedMax(ref int target, int value)
