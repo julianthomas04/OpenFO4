@@ -19,7 +19,7 @@ namespace AssetConverter.Havok.Behavior
     /// </summary>
     public static class HavokBehaviorConverter
     {
-        private static readonly IReadOnlyDictionary<string, HavokBehaviorFileKind> KindsByRootClass = new Dictionary<string, HavokBehaviorFileKind>(StringComparer.Ordinal)
+        private static readonly Dictionary<string, HavokBehaviorFileKind> KindsByRootClass = new Dictionary<string, HavokBehaviorFileKind>(StringComparer.Ordinal)
         {
             [ProjectDataReader.ProjectClass] = HavokBehaviorFileKind.Project,
             [CharacterDataReader.CharacterClass] = HavokBehaviorFileKind.Character,
