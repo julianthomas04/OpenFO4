@@ -59,6 +59,7 @@ namespace InstallerTests
             public void Dispose()
             {
                 NifConverter.PreloadTextureIndex([]);
+                MaterialCensus.Reset();
                 _directory.Dispose();
             }
         }

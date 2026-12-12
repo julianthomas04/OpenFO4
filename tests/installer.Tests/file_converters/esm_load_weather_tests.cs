@@ -349,10 +349,12 @@ namespace InstallerTests
         }
     }
 
-    [Collection("Console redirection")]
+    // Loading with a materials root builds the process-wide material census and NIF texture index, so the class shares the NIF-state collection.
+    [Collection(StaticStateCollections.NifConverterState)]
     public sealed class ShaderParticleMaterialTests : IDisposable
     {
         readonly TempDirectory _directory = new();
+        readonly bool _censusWasBuilt = MaterialCensus.IsBuilt;
         readonly IDisposable _redirectOut;
         readonly IDisposable _redirectError;
         readonly StringWriter _output = new();
@@ -370,6 +372,7 @@ namespace InstallerTests
             _redirectError.Dispose();
             SqliteConnection.ClearAllPools();
             _directory.Dispose();
+            if (!_censusWasBuilt) MaterialCensus.Reset();
         }
 
         // The draw state of the vanilla rain material: additive SrcAlpha/One, no depth write, effect lighting at full influence.
