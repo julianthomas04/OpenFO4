@@ -117,7 +117,7 @@ namespace InstallerTests.Havok
         }
 
         [Fact]
-        public void GamebryoSequenceGenerator_ReadsSequenceNameBlendModePercentAndTimePercentUse()
+        public void GamebryoSequenceGenerator_ReadsSequenceNameBlendModeAndTheBindableMembers()
         {
             var conversion = HkbConvert.WithRoot(b =>
             {
@@ -132,6 +132,19 @@ namespace InstallerTests.Havok
             Assert.Equal(
                 new GamebryoSequenceGeneratorFields("Open", 2, 0.75f, true),
                 HkbConvert.Fields<GamebryoSequenceGeneratorFields>(conversion.Document, "BGSGamebryoSequenceGenerator"));
+        }
+
+        [Fact]
+        public void GamebryoSequenceGenerator_SerializesTheBindableMembersUnderTheirHavokNames()
+        {
+            var conversion = HkbConvert.WithRoot(b => b.Node("BGSGamebryoSequenceGenerator", 0xC0, "Sequence"));
+
+            using var json = System.Text.Json.JsonDocument.Parse(BehaviorJson.Serialize(conversion.Document));
+            var node = json.RootElement.GetProperty("nodes").EnumerateArray()
+                .Single(candidate => candidate.GetProperty("class").GetString() == "BGSGamebryoSequenceGenerator");
+            var names = node.GetProperty("fields").EnumerateObject().Select(property => property.Name);
+
+            Assert.Equal(["sequenceName", "blendModeFunction", "fPercent", "fTimePercent"], names);
         }
 
         [Fact]

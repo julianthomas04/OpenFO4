@@ -134,8 +134,9 @@ namespace AssetConverter.Havok.Behavior
     public sealed record StateTaggingGeneratorFields(int? DefaultGenerator, int IStateToSetAs, int IPriorityToSetAs);
 
     /// <param name="BlendModeFunction">0 none, 1 percent, 2 one minus percent.</param>
-    /// <param name="UsesTimePercent">Set exactly where the fTimePercent member is bound.</param>
-    public sealed record GamebryoSequenceGeneratorFields(string? SequenceName, int BlendModeFunction, float Percent, bool UsesTimePercent);
+    /// <param name="FPercent">The Havok member fPercent.</param>
+    /// <param name="FTimePercent">The byte at 0x98: set exactly where the Havok member fTimePercent is bound, so it stands for that member.</param>
+    public sealed record GamebryoSequenceGeneratorFields(string? SequenceName, int BlendModeFunction, float FPercent, bool FTimePercent);
 
     /// <summary>
     /// Only the controller inputs: the raw, damped and error members are runtime state and are not converted. The gains carry explicit

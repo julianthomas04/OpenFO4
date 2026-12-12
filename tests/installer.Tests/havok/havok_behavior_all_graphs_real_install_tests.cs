@@ -130,6 +130,44 @@ namespace InstallerTests.Havok
             Assert.Contains(nodes.SelectMany(n => n.Node.Bindings), b => b.MemberPath == "result");
         }
 
+        /// <summary>Binding targets that name no JSON field: members that are only written (outputs) or that replace a decoded reference.</summary>
+        private static readonly Dictionary<string, string[]> OutputOnlyBindingTargets = new(StringComparer.Ordinal)
+        {
+            ["hkbStateMachine"] = ["currentStateId", "isActive"],
+            ["hkbDampingModifier"] = ["dampedValue"],
+            ["hkbGetHandleOnBoneModifier"] = ["handleOut"],
+            ["BSAssignVariablesModifier"] = ["floatVariable1", "floatVariable2", "floatVariable3", "floatVariable4", "intVariable1", "intVariable2", "intVariable3", "intVariable4"],
+            ["BSBoneSwitchGeneratorBoneData"] = ["spBoneWeight"],
+        };
+
+        [Fact(Explicit = true)]
+        public void EveryBinding_NamesAFieldOfItsNodeOrIsAnOutputOnlyTarget()
+        {
+            Assert.NotEmpty(Graphs.Value);
+            var unresolved = new SortedSet<string>(StringComparer.Ordinal);
+            foreach (var (_, document) in Graphs.Value)
+            {
+                using var json = System.Text.Json.JsonDocument.Parse(BehaviorJson.Serialize(document));
+                foreach (var node in json.RootElement.GetProperty("nodes").EnumerateArray())
+                {
+                    var bindings = node.GetProperty("bindings");
+                    if (node.GetProperty("fields").ValueKind != System.Text.Json.JsonValueKind.Object || bindings.GetArrayLength() == 0) continue;
+
+                    string className = node.GetProperty("class").GetString()!;
+                    var fieldNames = node.GetProperty("fields").EnumerateObject().Select(f => f.Name).ToHashSet(StringComparer.Ordinal);
+                    var outputs = OutputOnlyBindingTargets.GetValueOrDefault(className, []);
+                    foreach (var binding in bindings.EnumerateArray())
+                    {
+                        string member = binding.GetProperty("memberPath").GetString()!.Split(':', '/')[0];
+                        if (!fieldNames.Contains(member) && !outputs.Contains(member))
+                            unresolved.Add($"{className}.{member}");
+                    }
+                }
+            }
+
+            Assert.Empty(unresolved);
+        }
+
         [Fact(Explicit = true)]
         public void NoGraph_KeepsAnyOfTheDecodedModifierClassesOpaque()
         {

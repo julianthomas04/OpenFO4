@@ -70,12 +70,12 @@ namespace AssetConverter.Havok.Behavior.Decoders
     {
         private const int SequenceName = 0x88;
         private const int BlendModeFunction = 0x90;
-        private const int Percent = 0x94;
-        private const int UsesTimePercent = 0x98;
+        private const int FPercent = 0x94;
+        private const int FTimePercent = 0x98;
 
         public override string ClassName => "BGSGamebryoSequenceGenerator";
 
         protected override GamebryoSequenceGeneratorFields Decode(HavokObjectReader node, BehaviorDecodeContext context) => new(
-            node.StringAt(SequenceName), node.I32(BlendModeFunction), node.Real(Percent), node.Bool(UsesTimePercent));
+            node.StringAt(SequenceName), node.I32(BlendModeFunction), node.Real(FPercent), node.Bool(FTimePercent));
     }
 }
