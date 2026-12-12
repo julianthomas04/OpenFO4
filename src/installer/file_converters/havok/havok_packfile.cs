@@ -67,6 +67,9 @@ namespace AssetConverter.Havok
             return null;
         }
 
+        /// <summary>True when the fixup tables hold a pointer stored at <paramref name="fieldOffset"/>; never throws.</summary>
+        public bool HasPointer(int fieldOffset) => _pointers.ContainsKey(fieldOffset);
+
         public int RequirePointer(int fieldOffset, string what) =>
             ReadPointer(fieldOffset) ?? throw new HavokFormatException($"{what}: unexpected null pointer at offset {fieldOffset}");
 
