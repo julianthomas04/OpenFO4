@@ -4,8 +4,7 @@ using Xunit;
 namespace InstallerTests
 {
     // IMGS DNAM: float strength, distance, range, mode and (24-byte form) vignette radius and strength:
-    // A malformed DNAM is tallied in the shared
-    // ReadFailureTally, so these run in the collection that owns it.
+    // A malformed DNAM is tallied in the ReadFailureTally the scan is given.
     [Collection(FixtureEsm.Name)]
     public sealed class ImageSpaceDofScanTests : IDisposable
     {
@@ -14,20 +13,21 @@ namespace InstallerTests
         const string FailureSite = "IMGS DNAM depth of field";
 
         readonly TempDirectory _directory = new();
+        readonly ReadFailureTally _failures = new();
 
         public void Dispose() => _directory.Dispose();
 
         [Fact]
         public void Scan_UnreadablePlugin_ReturnsNothingInsteadOfFailingTheInstall()
         {
-            Assert.Empty(ImageSpaceDofScan.Scan(Path.Combine(_directory.Path, "missing.esm")));
+            Assert.Empty(ImageSpaceDofScan.Scan(Path.Combine(_directory.Path, "missing.esm"), _failures));
         }
 
         static byte[] Dnam(params float[] floats) =>
             RawEsmBuilder.Subrecord("DNAM", floats.SelectMany(BitConverter.GetBytes).ToArray());
 
         Dictionary<string, ImageSpaceDofBlock> Scan(RawEsmBuilder builder) =>
-            ImageSpaceDofScan.Scan(builder.WriteTo(_directory.Path, Self));
+            ImageSpaceDofScan.Scan(builder.WriteTo(_directory.Path, Self), _failures);
 
         static RawEsmBuilder Plugin() => RawEsmBuilder.Plugin("Fallout4.esm");
 
@@ -95,11 +95,10 @@ namespace InstallerTests
         [InlineData(20)]
         public void Scan_DnamOfAnUnexpectedSize_IsTalliedAndLeftOut(int bytes)
         {
-            int before = ReadFailureTally.Shared.CountFor(FailureSite);
             var plugin = Plugin().Group("IMGS", g => g.Record("IMGS", SelfIndex | 0x80, RawEsmBuilder.Subrecord("DNAM", new byte[bytes])));
 
             Assert.Empty(Scan(plugin));
-            Assert.Equal(before + 1, ReadFailureTally.Shared.CountFor(FailureSite));
+            Assert.Equal(1, _failures.CountFor(FailureSite));
         }
     }
 }

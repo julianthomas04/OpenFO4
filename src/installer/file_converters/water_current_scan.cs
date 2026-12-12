@@ -19,13 +19,13 @@ namespace AssetConverter
 
         static readonly HashSet<string> RecordTypes = new(StringComparer.Ordinal) { "CELL", "REFR" };
 
-        public static Dictionary<string, string> Scan(string esmPath)
+        public static Dictionary<string, string> Scan(string esmPath, ReadFailureTally tally)
         {
             var result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             try
             {
                 RawEsmScanner.Scan(esmPath, "water current raw scan", RecordTypes,
-                    (formKey, recordData) => Decode(recordData, formKey)?.ToJsonString(), result);
+                    (formKey, recordData) => Decode(recordData, formKey, tally)?.ToJsonString(), result);
             }
             catch (Exception ex) when (ex is IOException or InvalidDataException)
             {
@@ -35,7 +35,7 @@ namespace AssetConverter
         }
 
         /// <summary>Decodes the entries of one record's subrecords; null when the record has no current block.</summary>
-        internal static JsonArray? Decode(byte[] recordData, string subject)
+        internal static JsonArray? Decode(byte[] recordData, string subject, ReadFailureTally tally)
         {
             uint? count = null;
             byte[]? currents = null;
@@ -47,7 +47,7 @@ namespace AssetConverter
             if (count == null && currents == null) return null;
             if (count == null || currents == null || (long)count.Value * EntrySize != currents.Length)
             {
-                ReadFailureTally.Shared.Record(FailureSite,
+                tally.Record(FailureSite,
                     new InvalidDataException(string.Create(CultureInfo.InvariantCulture, $"XWCN count {count?.ToString(CultureInfo.InvariantCulture) ?? "missing"} does not match XWCU of {currents?.Length.ToString(CultureInfo.InvariantCulture) ?? "missing"} bytes")), subject);
                 return null;
             }

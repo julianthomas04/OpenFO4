@@ -109,7 +109,7 @@ namespace AssetConverter
             using var file = OpenPlugin(esmPath);
 
             Task<RawScans>? rawScansTask = plan.NeedsRawScans
-                ? Task.Run(() => ScanRawEsm(esmPath), _ct)
+                ? Task.Run(() => ScanRawEsm(esmPath, ReadFailures), _ct)
                 : null;
             var context = new ImportContext(file, rawScansTask);
 

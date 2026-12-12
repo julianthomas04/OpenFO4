@@ -36,12 +36,14 @@ namespace AssetConverter
         internal static ModcSynthesisSummary Run(string dbPath, string meshesOut, string materialsRoot, string? texturesOut, CancellationToken ct = default)
         {
             ModcSynthesisSummary? summary = null;
-            EsmTiming.RunReportedAsync(async () => summary = await SynthesizeAllAsync(dbPath, meshesOut, materialsRoot, texturesOut, ct))
+            var readFailures = new ReadFailureTally();
+            EsmTiming.RunReportedAsync(async () => summary = await SynthesizeAllAsync(dbPath, meshesOut, materialsRoot, texturesOut, readFailures, ct))
                 .GetAwaiter().GetResult();
+            readFailures.WriteSummaryAndReset(Console.Out);
             return summary!;
         }
 
-        private static async Task<ModcSynthesisSummary> SynthesizeAllAsync(string dbPath, string meshesOut, string materialsRoot, string? texturesOut, CancellationToken ct)
+        private static async Task<ModcSynthesisSummary> SynthesizeAllAsync(string dbPath, string meshesOut, string materialsRoot, string? texturesOut, ReadFailureTally readFailures, CancellationToken ct)
         {
             using var conn = new SqliteConnection(new SqliteConnectionStringBuilder
             {
@@ -51,13 +53,13 @@ namespace AssetConverter
             }.ToString());
             await conn.OpenAsync(ct);
             using var transaction = conn.BeginTransaction();
-            var summary = await RunAsync(conn, transaction, meshesOut, materialsRoot, texturesOut, ct);
+            var summary = await RunAsync(conn, transaction, meshesOut, materialsRoot, texturesOut, readFailures, ct);
             transaction.Commit();
             return summary;
         }
 
         internal static async Task<ModcSynthesisSummary> RunAsync(SqliteConnection conn, SqliteTransaction? transaction,
-            string meshesOut, string materialsRoot, string? texturesOut, CancellationToken ct = default)
+            string meshesOut, string materialsRoot, string? texturesOut, ReadFailureTally readFailures, CancellationToken ct = default)
         {
             var modcBases = await ReadModcBasesAsync(conn, transaction);
             if (modcBases.Count == 0) return new ModcSynthesisSummary(0, 0, 0, 0, 0, 0, 0, 0, 0);
@@ -71,8 +73,8 @@ namespace AssetConverter
             Dictionary<string, string> modelByBase, lodByBase;
             using (EsmTiming.Measure("modc.queries"))
             {
-                modelByBase = await ReadModelPathsAsync(conn, transaction);
-                lodByBase = await ReadLodModelPathsAsync(conn, transaction);
+                modelByBase = await ReadModelPathsAsync(conn, transaction, readFailures);
+                lodByBase = await ReadLodModelPathsAsync(conn, transaction, readFailures);
             }
 
             // meshesOut is already the deployed meshes/ root; model paths
@@ -200,7 +202,7 @@ namespace AssetConverter
         }
 
         // model_path lookup across every base table that has one.
-        private static async Task<Dictionary<string, string>> ReadModelPathsAsync(SqliteConnection conn, SqliteTransaction? transaction)
+        private static async Task<Dictionary<string, string>> ReadModelPathsAsync(SqliteConnection conn, SqliteTransaction? transaction, ReadFailureTally readFailures)
         {
             var modelByBase = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             foreach (var table in new[] { "statics", "movable_statics", "containers", "doors",
@@ -215,7 +217,7 @@ namespace AssetConverter
                 }
                 catch (SqliteException ex)
                 {
-                    ReadFailureTally.Shared.Record("MODC model_path lookup (table without model_path)", ex, table);
+                    readFailures.Record("MODC model_path lookup (table without model_path)", ex, table);
                 }
             }
             return modelByBase;
@@ -225,7 +227,7 @@ namespace AssetConverter
         // recolored object doesn't flip back to the default band at the
         // LOD ring. has_distant_lod-without-lod_model_path reuses the full
         // model GLB, which is already covered by the model lookup.
-        private static async Task<Dictionary<string, string>> ReadLodModelPathsAsync(SqliteConnection conn, SqliteTransaction? transaction)
+        private static async Task<Dictionary<string, string>> ReadLodModelPathsAsync(SqliteConnection conn, SqliteTransaction? transaction, ReadFailureTally readFailures)
         {
             var lodByBase = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             try
@@ -236,7 +238,7 @@ namespace AssetConverter
             }
             catch (SqliteException ex)
             {
-                ReadFailureTally.Shared.Record("MODC lod_model_path lookup (pre-LOD-backfill schema)", ex, "statics");
+                readFailures.Record("MODC lod_model_path lookup (pre-LOD-backfill schema)", ex, "statics");
             }
             return lodByBase;
         }

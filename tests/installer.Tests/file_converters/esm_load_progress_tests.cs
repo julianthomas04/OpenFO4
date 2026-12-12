@@ -74,7 +74,7 @@ namespace InstallerTests
             var (_, db) = await LoadWithProgress();
             using var file = Fallout4Mod.CreateFromBinaryOverlay(_fixture.EsmPath, Fallout4Release.Fallout4);
 
-            var counts = ESMLoader.CountCells(file, TestContext.Current.CancellationToken);
+            var counts = ESMLoader.CountCells(file, new ReadFailureTally(), TestContext.Current.CancellationToken);
 
             Assert.True(counts.Teleports > 0);
             Assert.Equal(Count(db, "cells"), counts.Cells);

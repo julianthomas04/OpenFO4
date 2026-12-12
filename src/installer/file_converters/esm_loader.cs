@@ -28,6 +28,9 @@ namespace AssetConverter
         private int _progressPhase = -1;
         private CancellationToken _ct;
 
+        /// <summary>Read failures of this loader's loads only; the summary printed at the end of a load covers them.</summary>
+        internal ReadFailureTally ReadFailures { get; } = new();
+
         /// <summary>The installed language's <c>Fallout4_&lt;lang&gt;.*STRINGS</c> tables; required when the plugin is localized.</summary>
         public StringTableSet? Strings { get; init; }
 
@@ -84,7 +87,7 @@ namespace AssetConverter
             // The two raw-ESM scans (XCRI precombined refs, material-swap
             // links) need only the file bytes — start them now so they run
             // under Wave 1 instead of serializing after it.
-            var rawScansTask = Task.Run(() => ScanRawEsm(path));
+            var rawScansTask = Task.Run(() => ScanRawEsm(path, ReadFailures));
 
             try
             {
@@ -155,7 +158,7 @@ namespace AssetConverter
             InstallProgress.SetDetail(_progressPhase, "Finalizing database");
             await dbManager.FinalizeBulkLoadAsync();
 
-            ReadFailureTally.Shared.WriteSummaryAndReset(Console.Out);
+            ReadFailures.WriteSummaryAndReset(Console.Out);
             Console.WriteLine("Import complete!");
         }
 
@@ -298,12 +301,12 @@ namespace AssetConverter
             HashSet<string> precombinedSet, Dictionary<string, string> refrSwaps, Dictionary<string, string> waterCurrents)
         {
             _ct.ThrowIfCancellationRequested();
-            var topCells = TopLevelCells(file);
+            var topCells = TopLevelCells(file, ReadFailures);
             if (topCells.Count == 0) return;
 
             InstallProgress.SetDetail(_progressPhase, "CELL (interiors)");
             Console.WriteLine($"Processing Top-Level Cells ({topCells.Count})...");
-            var cellProcessor = new CellProcessor(null, precombinedSet, refrSwaps, waterCurrents);
+            var cellProcessor = new CellProcessor(null, precombinedSet, refrSwaps, waterCurrents) { ReadFailures = ReadFailures };
             await cellProcessor.ProcessRecordsAsync(topCells, "CELL", conn, transaction, progressPhase: _progressPhase, ct: _ct);
         }
 
@@ -316,13 +319,13 @@ namespace AssetConverter
             foreach (var wrld in worldspaces)
             {
                 _ct.ThrowIfCancellationRequested();
-                var cells = WorldspaceCells(wrld);
+                var cells = WorldspaceCells(wrld, ReadFailures);
                 if (wrld.TopCell != null) topCellKeys.Add(wrld.TopCell.FormKey.ToString());
                 if (cells.Count == 0) continue;
 
                 InstallProgress.SetDetail(_progressPhase, $"CELL ({wrld.EditorID ?? wrld.FormKey.ToString()})");
                 Console.WriteLine($"  Processing {cells.Count} cells in worldspace {wrld.FormKey}...");
-                var cellProcessor = new CellProcessor(wrld.FormKey.ToString(), precombinedSet, refrSwaps, waterCurrents);
+                var cellProcessor = new CellProcessor(wrld.FormKey.ToString(), precombinedSet, refrSwaps, waterCurrents) { ReadFailures = ReadFailures };
                 await cellProcessor.ProcessRecordsAsync(cells, "CELL", conn, transaction, progressPhase: _progressPhase, ct: _ct);
             }
 
@@ -360,7 +363,7 @@ namespace AssetConverter
                 rows);
         }
 
-        private static void ExtractCellsRecursive(object node, List<ICellGetter> results, int depth = 0)
+        private static void ExtractCellsRecursive(object node, List<ICellGetter> results, ReadFailureTally readFailures, int depth = 0)
         {
             if (node == null || depth > 5) return; // Limit depth to prevent infinite loops/stack overflow
 
@@ -393,7 +396,7 @@ namespace AssetConverter
                 }
                 catch (Exception ex) when (ReadFailureTally.IsReadFailure(ex))
                 {
-                    ReadFailureTally.Shared.Record("ESM tree walk: collection property lookup", ex, node.GetType().Name);
+                    readFailures.Record("ESM tree walk: collection property lookup", ex, node.GetType().Name);
                 }
             }
 
@@ -402,7 +405,7 @@ namespace AssetConverter
             {
                 foreach (var item in collection)
                 {
-                    ExtractCellsRecursive(item, results, depth + 1);
+                    ExtractCellsRecursive(item, results, readFailures, depth + 1);
                 }
             }
         }
@@ -935,6 +938,9 @@ namespace AssetConverter
         protected string? SerializeObjectBounds(IObjectBoundsGetter? bounds) =>
             SafeSerialize(bounds == null ? null : ObjectBoundsJson.From(bounds), "ObjectBounds");
 
+        /// <summary>Where this processor's tolerated read failures are tallied; the loader that runs it passes its own.</summary>
+        internal ReadFailureTally ReadFailures { get; init; } = new();
+
         protected int TotalProcessed { get; set; }
 
         public virtual async Task ProcessRecordsAsync(IEnumerable<T> records, string recordType, SqliteConnection conn,
@@ -1091,7 +1097,7 @@ namespace AssetConverter
                 }
                 catch (Exception ex) when (ReadFailureTally.IsReadFailure(ex))
                 {
-                    ReadFailureTally.Shared.Record("MSWP ColorRemappingIndex", ex, record.EditorID);
+                    ReadFailures.Record("MSWP ColorRemappingIndex", ex, record.EditorID);
                 }
 
                 // MSWP paths are sloppy (bare filenames, missing materials/
@@ -1351,7 +1357,7 @@ namespace AssetConverter
                 VALUES (@FormKey, @EditorId, @Name, @Race, @Class, @VoiceType, @Health, @Magicka, @Stamina, @Level, @Disposition, @Aggression, @Confidence, @Flags, @Appearance, @AiData)";
 
             short level = 0;
-            level = ReadFailureTally.Shared.Read("NPC_ Level", record.EditorID, () => (short)((dynamic)record.Level).Level, (short)0);
+            level = ReadFailures.Read("NPC_ Level", record.EditorID, () => (short)((dynamic)record.Level).Level, (short)0);
             if (level > _maxLevel) _maxLevel = level;
 
             int health = (int)record.CalculatedHealth;
@@ -2244,7 +2250,7 @@ namespace AssetConverter
                         try { cellGridX[ci] = grid.Point.X; cellGridY[ci] = grid.Point.Y; _withGrid++; }
                         catch (Exception ex) when (ReadFailureTally.IsReadFailure(ex))
                         {
-                            ReadFailureTally.Shared.Record("CELL Grid.Point", ex, cell.EditorID);
+                            ReadFailures.Record("CELL Grid.Point", ex, cell.EditorID);
                         }
                     }
 
@@ -2377,7 +2383,7 @@ namespace AssetConverter
             }
         }
 
-        private static void ExtractPlaced(IEnumerable<IPlacedGetter> objects, string cellFk, string? cellOwner, bool isPersistent, Dictionary<string, string> refrSwaps, Dictionary<string, string> waterCurrents, List<PlacedObjectRow> results, List<TeleportRow> teleports)
+        private void ExtractPlaced(IEnumerable<IPlacedGetter> objects, string cellFk, string? cellOwner, bool isPersistent, Dictionary<string, string> refrSwaps, Dictionary<string, string> waterCurrents, List<PlacedObjectRow> results, List<TeleportRow> teleports)
         {
             foreach (var obj in objects)
             {
@@ -2437,7 +2443,7 @@ namespace AssetConverter
                 }
                 catch (Exception ex) when (ReadFailureTally.IsReadFailure(ex))
                 {
-                    ReadFailureTally.Shared.Record("REFR Primitive", ex, obj.FormKey.ToString());
+                    ReadFailures.Record("REFR Primitive", ex, obj.FormKey.ToString());
                 }
 
 
@@ -2489,7 +2495,7 @@ namespace AssetConverter
                 INSERT OR REPLACE INTO collision_layers (form_key, editor_id, layer_index, flags, collides_with)
                 VALUES (@FormKey, @EditorId, @LayerIndex, @Flags, @CollidesWith)";
 
-            var tally = ReadFailureTally.Shared;
+            var tally = ReadFailures;
             long? layerIndex = tally.Read("COLL Index", record.EditorID, () => (long?)record.Index, (long?)null);
             long? flags = tally.Read("COLL Flags", record.EditorID, () => (long?)(uint)record.Flags, (long?)null);
             string? collidesWith = tally.Read("COLL CollidesWith", record.EditorID, () => SafeSerialize(CollidesWithKeys(record), "CollidesWith"), (string?)null);
@@ -2614,7 +2620,7 @@ namespace AssetConverter
                 INSERT OR REPLACE INTO landscape_textures (form_key, editor_id, texture_set, material_type, friction, restitution, havok_data)
                 VALUES (@FormKey, @EditorId, @TextureSet, @MaterialType, @Friction, @Restitution, @HavokData)";
 
-            var tally = ReadFailureTally.Shared;
+            var tally = ReadFailures;
             string? textureSet = tally.Read("LTEX TextureSet", record.EditorID, () => record.TextureSet.IsNull ? null : record.TextureSet.FormKey.ToString(), (string?)null);
             string? materialType = tally.Read("LTEX MaterialType", record.EditorID, () => record.MaterialType.FormKey.ToString(), (string?)null);
             byte friction = tally.Read("LTEX HavokFriction", record.EditorID, () => record.HavokFriction, (byte)0);
@@ -3318,7 +3324,7 @@ namespace AssetConverter
     {
         protected override async Task ProcessSpecificRecordAsync(IGodRaysGetter record, string formKey, SqliteConnection conn, SqliteTransaction transaction)
         {
-            var data = ReadFailureTally.Shared.Read("GDRY DATA", record.EditorID, () => GodRaysJson.Data(record), null);
+            var data = ReadFailures.Read("GDRY DATA", record.EditorID, () => GodRaysJson.Data(record), null);
             await conn.ExecuteAsync("INSERT OR REPLACE INTO god_rayses (form_key, editor_id, data) VALUES (@FormKey, @EditorId, @Data)",
                 new { FormKey = formKey, EditorId = record.EditorID, Data = SafeSerialize(data) }, transaction);
         }
@@ -3470,7 +3476,7 @@ namespace AssetConverter
                 Values (@FormKey, @EditorId, @ModelPath, @Flags, @Density, @MinSlope, @MaxSlope,
                      @UnitsFromWater, @UnitsFromWaterType, @PositionRange, @HeightRange, @ColorRange, @WavePeriod)";
 
-            var tally = ReadFailureTally.Shared;
+            var tally = ReadFailures;
             string? id = record.EditorID;
             await conn.ExecuteAsync(sql, new
             {
@@ -3824,7 +3830,7 @@ namespace AssetConverter
                     EditorId = record.EditorID,
                     Name = record.Name?.ToString(),
                     Material = record.Material.IsNull ? (string?)null : record.Material.FormKey.ToString(),
-                    Data = WaterJson.Project(record).ToJsonString()
+                    Data = WaterJson.Project(record, ReadFailures).ToJsonString()
                 }, transaction);
         }
     }

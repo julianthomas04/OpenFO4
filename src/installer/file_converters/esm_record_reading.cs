@@ -16,18 +16,18 @@ namespace AssetConverter
             catch (Exception ex) when (IsUnknownRecordType(ex)) { return skipped; }
         }
 
-        private static List<ICellGetter> WorldspaceCells(IWorldspaceGetter worldspace)
+        private static List<ICellGetter> WorldspaceCells(IWorldspaceGetter worldspace, ReadFailureTally readFailures)
         {
             var cells = new List<ICellGetter>();
             if (worldspace.TopCell != null) cells.Add(worldspace.TopCell);
-            if (worldspace.SubCells != null) ExtractCellsRecursive(worldspace.SubCells, cells);
+            if (worldspace.SubCells != null) ExtractCellsRecursive(worldspace.SubCells, cells, readFailures);
             return cells;
         }
 
-        private static List<ICellGetter> TopLevelCells(IFallout4ModGetter file)
+        private static List<ICellGetter> TopLevelCells(IFallout4ModGetter file, ReadFailureTally readFailures)
         {
             var cells = new List<ICellGetter>();
-            if (file.Cells != null) ExtractCellsRecursive(file.Cells, cells);
+            if (file.Cells != null) ExtractCellsRecursive(file.Cells, cells, readFailures);
             return cells;
         }
     }

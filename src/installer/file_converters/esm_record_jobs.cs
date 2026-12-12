@@ -71,7 +71,7 @@ namespace AssetConverter
 
     public partial class ESMLoader
     {
-        private static RawScans ScanRawEsm(string path)
+        private static RawScans ScanRawEsm(string path, ReadFailureTally readFailures)
         {
             HashSet<string> precombined;
             using (EsmTiming.Measure("rawscan.xcri"))
@@ -82,10 +82,10 @@ namespace AssetConverter
                 (refrSwaps, baseSwaps) = CellProcessor.ScanMaterialSwapLinks(path);
             Dictionary<string, string> waterCurrents;
             using (EsmTiming.Measure("rawscan.water-currents"))
-                waterCurrents = WaterCurrentScan.Scan(path);
+                waterCurrents = WaterCurrentScan.Scan(path, readFailures);
             Dictionary<string, ImageSpaceDofBlock> depthOfField;
             using (EsmTiming.Measure("rawscan.image-space-dof"))
-                depthOfField = ImageSpaceDofScan.Scan(path);
+                depthOfField = ImageSpaceDofScan.Scan(path, readFailures);
             return new RawScans(precombined, refrSwaps, waterCurrents, baseSwaps, depthOfField);
         }
 
@@ -128,7 +128,7 @@ namespace AssetConverter
         Job<IGlobalGetter>("GLOB", ["globals"], f => f.Globals, _ => new GlobalsProcessor()),
         Job<IKeywordGetter>("KYWD", ["keywords"], f => f.Keywords, _ => new KeywordProcessor()),
         Job<IRaceGetter>("RACE", ["races"], f => f.Races, _ => new RaceProcessor()),
-        Job<INpcGetter>("NPC_", ["npcs", "npc_factions"], f => f.Npcs, _ => new NpcProcessor()),
+        Job<INpcGetter>("NPC_", ["npcs", "npc_factions"], f => f.Npcs, loader => new NpcProcessor { ReadFailures = loader.ReadFailures }),
         Job<IWeaponGetter>("WEAP", ["items", "weapons"], f => f.Weapons, _ => new WeaponProcessor()),
         Job<IArmorGetter>("ARMO", ["items", "armors"], f => f.Armors, _ => new ArmorProcessor()),
         Job<IAmmunitionGetter>("AMMO", ["items"], f => f.Ammunitions, _ => new AmmoProcessor()),
@@ -154,7 +154,7 @@ namespace AssetConverter
         Job<ISpellGetter>("SPEL", ["spells"], f => f.Spells, _ => new SpellProcessor()),
         PerkJob,
         Job<IWeatherGetter>("WTHR", ["weather"], f => f.EnumerateMajorRecords<IWeatherGetter>(), _ => new WeatherProcessor()),
-        Job<IGodRaysGetter>("GDRY", ["god_rayses"], f => f.EnumerateMajorRecords<IGodRaysGetter>(), _ => new GodRaysProcessor()),
+        Job<IGodRaysGetter>("GDRY", ["god_rayses"], f => f.EnumerateMajorRecords<IGodRaysGetter>(), loader => new GodRaysProcessor { ReadFailures = loader.ReadFailures }),
         Job<ISoundDescriptorGetter>("SNDR", ["sound_descriptors", "sound_descriptor_children", "sound_descriptor_conditions"], f => f.SoundDescriptors, _ => new SoundDescriptorProcessor()),
         Job<IMusicTrackGetter>("MUST", ["music_tracks", "music_track_layers", "music_track_conditions"], f => f.MusicTracks, _ => new MusicTrackProcessor()),
         Job<IMaterialObjectGetter>("MATO", ["material_objects"], f => f.EnumerateMajorRecords<IMaterialObjectGetter>(), _ => new MaterialObjectProcessor()),
@@ -164,7 +164,7 @@ namespace AssetConverter
         Job<IComponentGetter>("CMPO", ["components"], f => f.Components, _ => new ComponentProcessor()),
         Job<IFloraGetter>("FLOR", ["flora"], f => f.EnumerateMajorRecords<IFloraGetter>(), _ => new FloraProcessor()),
         Job<ITreeGetter>("TREE", ["trees"], f => f.Trees, _ => new TreeProcessor()),
-        Job<IGrassGetter>("GRAS", ["grasses"], f => f.Grasses, _ => new GrassProcessor()),
+        Job<IGrassGetter>("GRAS", ["grasses"], f => f.Grasses, loader => new GrassProcessor { ReadFailures = loader.ReadFailures }),
         Job<IClassGetter>("CLAS", ["classes"], f => f.Classes, _ => new ClassProcessor()),
         Job<ICombatStyleGetter>("CSTY", ["combat_styles"], f => f.CombatStyles, _ => new CombatStyleProcessor()),
         Job<IEquipTypeGetter>("EQUP", ["equip_types"], f => f.EquipTypes, _ => new EquipTypeProcessor()),
@@ -181,7 +181,7 @@ namespace AssetConverter
         Job<ILightingTemplateGetter>("LGTM", ["lighting_templates"], f => f.LightingTemplates, _ => new LightingTemplateProcessor()),
         JobWithScans<IImageSpaceGetter>("IMGS", ["image_spaces"], f => f.ImageSpaces, scans => new ImageSpaceProcessor(scans.ImageSpaceDepthOfField)),
         Job<IVisualEffectGetter>("RFCT", ["visual_effects"], f => f.VisualEffects, _ => new VisualEffectProcessor()),
-        Job<IWaterGetter>("WATR", ["waters"], f => f.Waters, _ => new WaterProcessor()),
+        Job<IWaterGetter>("WATR", ["waters"], f => f.Waters, loader => new WaterProcessor { ReadFailures = loader.ReadFailures }),
         Job<IClimateGetter>("CLMT", ["climates"], f => f.Climates, _ => new ClimateProcessor()),
         Job<IHeadPartGetter>("HDPT", ["head_parts"], f => f.HeadParts, _ => new HeadPartProcessor()),
         Job<IPackageGetter>("PACK", ["packages"], f => f.Packages, _ => new PackageProcessor()),
@@ -191,7 +191,7 @@ namespace AssetConverter
         Job<IMessageGetter>("MESG", ["messages"], f => f.Messages, _ => new MessageProcessor()),
         Job<ITerminalGetter>("TERM", ["terminals"], f => f.Terminals, _ => new TerminalProcessor()),
         Job<IMovementTypeGetter>("MOVT", ["movement_types"], f => f.MovementTypes, _ => new MovementTypeProcessor()),
-        Job<ILandscapeTextureGetter>("LTEX", ["landscape_textures", "ltex_grasses"], f => f.EnumerateMajorRecords<ILandscapeTextureGetter>(), _ => new LandscapeTextureProcessor()),
+        Job<ILandscapeTextureGetter>("LTEX", ["landscape_textures", "ltex_grasses"], f => f.EnumerateMajorRecords<ILandscapeTextureGetter>(), loader => new LandscapeTextureProcessor { ReadFailures = loader.ReadFailures }),
         Job<ITextureSetGetter>("TXST", ["texture_sets"], f => f.TextureSets, l => new TextureSetProcessor(l._materialsRoot)),
         Simple<IAcousticSpaceGetter>("ASPC", "acoustic_spaces", f => f.AcousticSpaces),
         Simple<IActionRecordGetter>("AACT", "action_records", f => f.EnumerateMajorRecords<IActionRecordGetter>()),
@@ -210,7 +210,7 @@ namespace AssetConverter
         Simple<IBodyPartDataGetter>("BPTD", "body_part_datas", f => f.EnumerateMajorRecords<IBodyPartDataGetter>()),
         Simple<ICameraPathGetter>("CPTH", "camera_paths", f => f.CameraPaths),
         Simple<ICameraShotGetter>("CAMS", "camera_shots", f => f.CameraShots),
-        Job<ICollisionLayerGetter>("COLL", ["collision_layers"], f => f.CollisionLayers, _ => new CollisionLayerProcessor()),
+        Job<ICollisionLayerGetter>("COLL", ["collision_layers"], f => f.CollisionLayers, loader => new CollisionLayerProcessor { ReadFailures = loader.ReadFailures }),
         Simple<IColorRecordGetter>("CLFM", "color_records", f => f.EnumerateMajorRecords<IColorRecordGetter>()),
         Simple<IDebrisGetter>("DEBR", "debrises", f => f.EnumerateMajorRecords<IDebrisGetter>()),
         Job<IDefaultObjectManagerGetter>("DOMD", ["default_object_managers", "default_object_slots"], f => f.DefaultObjectManagers, _ => new DefaultObjectManagerProcessor()),
@@ -233,7 +233,7 @@ namespace AssetConverter
         Simple<ILensFlareGetter>("LNSF", "lens_flares", f => f.LensFlares),
         Job<ILoadScreenGetter>("LSCR", ["load_screens", "load_screen_conditions"], f => f.LoadScreens, _ => new LoadScreenProcessor()),
         Simple<ILocationReferenceTypeGetter>("LCRT", "location_reference_types", f => f.LocationReferenceTypes),
-        Job<IMaterialSwapGetter>("MSWP", ["material_swaps", "material_swap_entries", "base_material_swaps"], f => f.MaterialSwaps, l => new MaterialSwapProcessor(l._materialsRoot, l._texturesOut), needsRawScans: true),
+        Job<IMaterialSwapGetter>("MSWP", ["material_swaps", "material_swap_entries", "base_material_swaps"], f => f.MaterialSwaps, l => new MaterialSwapProcessor(l._materialsRoot, l._texturesOut) { ReadFailures = l.ReadFailures }, needsRawScans: true),
         Job<IMaterialTypeGetter>("MATT", ["material_types"], f => f.MaterialTypes, _ => new MaterialTypeProcessor()),
         Job<IMusicTypeGetter>("MUSC", ["music_types", "music_type_tracks"], f => f.MusicTypes, _ => new MusicTypeProcessor()),
         Simple<INavigationMeshInfoMapGetter>("NAVI", "navigation_mesh_info_maps", f => f.NavigationMeshInfoMaps),
@@ -271,7 +271,7 @@ namespace AssetConverter
                     ?? throw new InvalidOperationException("Job requires raw ESM scans but the import plan did not schedule them."));
                 await loader.ProcessCellsAsync(context.File, conn, transaction, scans.Precombined, scans.RefrSwaps, scans.WaterCurrents);
             },
-            NeedsRawScans: true, CountWork: (_, file, ct) => CountCells(file, ct).Units);
+            NeedsRawScans: true, CountWork: (loader, file, ct) => CountCells(file, loader.ReadFailures, ct).Units);
 
         internal static readonly IReadOnlyList<RecordJob> AllJobs = [.. RecordJobs, WorldspaceJob, CellsJob];
     }

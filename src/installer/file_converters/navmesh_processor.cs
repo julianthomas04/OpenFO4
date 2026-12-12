@@ -71,7 +71,7 @@ namespace AssetConverter
             try
             {
                 return PreparedNavMeshes.CountValid(
-                    EnumerateCellScopes(file).Select(scope => { ct.ThrowIfCancellationRequested(); return scope; }),
+                    EnumerateCellScopes(file, ReadFailures).Select(scope => { ct.ThrowIfCancellationRequested(); return scope; }),
                     errors, NavMeshMaxSkippedFraction);
             }
             catch (NavMeshExtractionException)
@@ -83,20 +83,20 @@ namespace AssetConverter
 
         private async Task ProcessNavMeshesAsync(IFallout4ModGetter file, SqliteConnection conn, SqliteTransaction? transaction)
         {
-            var prepared = PreparedNavMeshes.From(EnumerateCellScopes(file), Console.Error, NavMeshMaxSkippedFraction);
+            var prepared = PreparedNavMeshes.From(EnumerateCellScopes(file, ReadFailures), Console.Error, NavMeshMaxSkippedFraction);
             if (prepared.Skipped > 0)
                 Console.WriteLine($"  {prepared.Skipped} navigation meshes skipped as invalid (see NAVM ERROR lines).");
             await ProcessGroupAsync(prepared.Entries.Select(entry => entry.Record).ToList(), "NAVM", conn, new NavMeshProcessor(prepared.Entries), transaction);
         }
 
         // The same cell walk as the cells table: worldspace cells carry their worldspace, top-level cells have none.
-        private static IEnumerable<NavMeshCellScope> EnumerateCellScopes(IFallout4ModGetter file)
+        private static IEnumerable<NavMeshCellScope> EnumerateCellScopes(IFallout4ModGetter file, ReadFailureTally readFailures)
         {
             foreach (var worldspace in file.Worldspaces)
-                foreach (var cell in WorldspaceCells(worldspace))
+                foreach (var cell in WorldspaceCells(worldspace, readFailures))
                     yield return new NavMeshCellScope(cell, worldspace.FormKey);
 
-            foreach (var cell in TopLevelCells(file))
+            foreach (var cell in TopLevelCells(file, readFailures))
                 yield return new NavMeshCellScope(cell, null);
         }
     }

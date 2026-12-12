@@ -4,7 +4,7 @@ using Xunit;
 namespace InstallerTests
 {
     // XWCN (u32 count) + XWCU (count x 16 bytes) of CELL and REFR.
-    // Malformed blocks are tallied in the shared ReadFailureTally, so these run in the collection that owns it.
+    // Malformed blocks are tallied in the ReadFailureTally the scan is given.
     [Collection(FixtureEsm.Name)]
     public sealed class WaterCurrentScanTests : IDisposable
     {
@@ -13,13 +13,14 @@ namespace InstallerTests
         const string FailureSite = "XWCU water currents";
 
         readonly TempDirectory _directory = new();
+        readonly ReadFailureTally _failures = new();
 
         public void Dispose() => _directory.Dispose();
 
         [Fact]
         public void Scan_UnreadablePlugin_ReturnsNothingInsteadOfFailingTheInstall()
         {
-            Assert.Empty(WaterCurrentScan.Scan(Path.Combine(_directory.Path, "missing.esm")));
+            Assert.Empty(WaterCurrentScan.Scan(Path.Combine(_directory.Path, "missing.esm"), _failures));
         }
 
         static byte[] Count(uint count) => RawEsmBuilder.Subrecord("XWCN", BitConverter.GetBytes(count));
@@ -27,7 +28,7 @@ namespace InstallerTests
         static byte[] Entries(params float[][] entries) =>
             RawEsmBuilder.Subrecord("XWCU", entries.SelectMany(e => e.SelectMany(BitConverter.GetBytes)).ToArray());
 
-        Dictionary<string, string> Scan(RawEsmBuilder builder) => WaterCurrentScan.Scan(builder.WriteTo(_directory.Path, Self));
+        Dictionary<string, string> Scan(RawEsmBuilder builder) => WaterCurrentScan.Scan(builder.WriteTo(_directory.Path, Self), _failures);
 
         static RawEsmBuilder Plugin() => RawEsmBuilder.Plugin("Fallout4.esm");
 
@@ -93,31 +94,28 @@ namespace InstallerTests
         [Fact]
         public void Scan_CountLargerThanTheEntryArray_IsTalliedAndLeftOut()
         {
-            int before = ReadFailureTally.Shared.CountFor(FailureSite);
             var plugin = Plugin().Group("CELL", g => g.Record("CELL", SelfIndex | 0x70, Count(3), Entries([1f, 2f, 3f, 4f])));
 
             Assert.Empty(Scan(plugin));
-            Assert.Equal(before + 1, ReadFailureTally.Shared.CountFor(FailureSite));
+            Assert.Equal(1, _failures.CountFor(FailureSite));
         }
 
         [Fact]
         public void Scan_EntryArrayWithoutCount_IsTalliedAndLeftOut()
         {
-            int before = ReadFailureTally.Shared.CountFor(FailureSite);
             var plugin = Plugin().Group("CELL", g => g.Record("CELL", SelfIndex | 0x80, Entries([1f, 2f, 3f, 4f])));
 
             Assert.Empty(Scan(plugin));
-            Assert.Equal(before + 1, ReadFailureTally.Shared.CountFor(FailureSite));
+            Assert.Equal(1, _failures.CountFor(FailureSite));
         }
 
         [Fact]
         public void Scan_EntryArrayWithAFractionalEntry_IsTalliedAndLeftOut()
         {
-            int before = ReadFailureTally.Shared.CountFor(FailureSite);
             var plugin = Plugin().Group("CELL", g => g.Record("CELL", SelfIndex | 0x90, Count(1), RawEsmBuilder.Subrecord("XWCU", new byte[18])));
 
             Assert.Empty(Scan(plugin));
-            Assert.Equal(before + 1, ReadFailureTally.Shared.CountFor(FailureSite));
+            Assert.Equal(1, _failures.CountFor(FailureSite));
         }
 
         static float[][] Decoded(string json) =>
