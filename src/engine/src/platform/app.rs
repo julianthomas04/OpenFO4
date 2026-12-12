@@ -39,7 +39,11 @@ fn debug_ui_takes(event: &WindowEvent, developer_window_visible: bool) -> bool {
     developer_window_visible || !is_pointer_or_keyboard
 }
 
-type AppPhase = BootState<BootContext, State>;
+type AppPhase = BootState<BootContext, Box<State>>;
+
+// The phase lives in main-thread frames inside winit's window procedure. Holding `State` inline
+// there put several copies of it on the 1 MiB main-thread stack in unoptimized builds and overflowed it.
+const _: () = assert!(std::mem::size_of::<AppPhase>() <= 4096);
 
 pub struct App {
     phase: Option<AppPhase>,
@@ -158,7 +162,7 @@ impl App {
         match &mut phase {
             BootState::Running(state) if was_booting => {
                 let size = state.window.inner_size();
-                finish_boot(state, size, &mut self.startup_toasts);
+                finish_boot(&mut **state, size, &mut self.startup_toasts);
                 event_loop.set_control_flow(ControlFlow::Wait);
                 state.window.request_redraw();
             }
@@ -248,7 +252,8 @@ impl ApplicationHandler for App {
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::Resized(size) => state.resize(size.width, size.height),
             WindowEvent::RedrawRequested => {
-                configure_pending_surface(state, state.window.inner_size());
+                let size = state.window.inner_size();
+                configure_pending_surface(&mut **state, size);
                 let update_start = std::time::Instant::now();
                 if let Err(fatal) = state.update(&mut self.asset_server) {
                     tracing::error!("{fatal}");

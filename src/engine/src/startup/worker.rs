@@ -12,7 +12,7 @@ const _: fn() = || {
 
 /// The startup worker's whole job: everything that does not have to run on the event-loop thread.
 /// A `DebugUi` is created here from the window; winit allows that off the main thread on Windows.
-pub fn run_startup(inputs: StartupInputs, parts: BootParts) -> Result<State, StartupError> {
+pub fn run_startup(inputs: StartupInputs, parts: BootParts) -> Result<Box<State>, StartupError> {
     let mut timer = StartupTimer::start(inputs.cancel.clone());
     let asset_server = &inputs.asset_server;
     let asset_root = Path::new(asset_server.asset_location());
