@@ -6,9 +6,10 @@ use glam::{Mat4, Vec3};
 
 use super::gpu_mesh::GpuSkinnedMesh;
 use super::materials::{CharacterGpuContext, MaterialOverride, PartPolicy};
+use super::skin_joints::{JointMergeError, merge_missing_skin_joints};
 use crate::anim::character_assets::{
     AnimationFileError, CharacterAssets, CharacterAssetsError, ClipPackEntry, SkeletonLoadError,
-    load_animation_file, rest_model_pose,
+    load_animation_file, load_skeleton, rest_model_pose,
 };
 use crate::anim::{Clip, PoseError, Skeleton};
 use crate::assets::types::skinned_mesh::{SkinnedMesh, SkinnedMeshError};
@@ -34,6 +35,8 @@ pub enum CreatureLoadError {
     Skeleton(#[from] SkeletonLoadError),
     #[error(transparent)]
     RestPose(#[from] PoseError),
+    #[error(transparent)]
+    JointMerge(#[from] JointMergeError),
     #[error("creature has no body meshes")]
     NoBodies,
     #[error("body '{path}' does not exist")]
@@ -101,7 +104,14 @@ impl CreatureRig {
         let skeleton = assets.load_skeleton()?;
 
         let rest_model_pose = rest_model_pose(&skeleton)?;
-        let meshes = upload_bodies(def, &assets.dir, &skeleton, gpu)?;
+        let body_paths: Vec<String> = def
+            .bodies
+            .iter()
+            .map(|body| format!("{}/{body}", assets.dir))
+            .collect();
+        require_bodies(&body_paths)?;
+        let bodies = parse_bodies(&body_paths, &skeleton)?;
+        let meshes = upload_bodies(&bodies, gpu)?;
         Ok(Self::assemble(
             def.name.clone(),
             skeleton,
@@ -109,6 +119,28 @@ impl CreatureRig {
             meshes,
             assets.dir,
             assets.packs,
+        ))
+    }
+
+    /// A rig of the skeleton at `skeleton_path` wearing meshes from anywhere, e.g. the
+    /// first-person skeleton with bodies of another folder. Paths are full file paths. Skin joints
+    /// of the bodies that the skeleton lacks are merged into it (see `merge_missing_skin_joints`),
+    /// so the rig's pose has one matrix per merged joint. It has no clip packs.
+    pub fn from_paths(
+        name: &str,
+        skeleton_path: &str,
+        body_paths: &[impl AsRef<str>],
+        gpu: &mut CharacterGpuContext,
+    ) -> Result<Self, CreatureLoadError> {
+        let assets = RigAssets::parse(skeleton_path, body_paths)?;
+        let meshes = upload_bodies(&assets.bodies, gpu)?;
+        Ok(Self::assemble(
+            name.to_owned(),
+            assets.skeleton,
+            assets.rest_model_pose,
+            meshes,
+            String::new(),
+            Vec::new(),
         ))
     }
 
@@ -272,41 +304,85 @@ fn release_mesh_textures(meshes: &[GpuSkinnedMesh], gpu: &mut CharacterGpuContex
     gpu.release_textures(&references);
 }
 
-/// A failing body releases the textures of the bodies uploaded before it.
-fn upload_bodies(
-    def: &CreatureDef,
-    pack_dir: &str,
-    skeleton: &Skeleton,
-    gpu: &mut CharacterGpuContext,
-) -> Result<Vec<GpuSkinnedMesh>, CreatureLoadError> {
-    if def.bodies.is_empty() {
+/// A body mesh read from disk, skinned to the skeleton it will be drawn with.
+struct ParsedBody {
+    path: String,
+    mesh: SkinnedMesh,
+}
+
+/// The CPU side of a rig built by `CreatureRig::from_paths`.
+struct RigAssets {
+    skeleton: Skeleton,
+    rest_model_pose: Vec<Mat4>,
+    bodies: Vec<ParsedBody>,
+}
+
+impl RigAssets {
+    fn parse(
+        skeleton_path: &str,
+        body_paths: &[impl AsRef<str>],
+    ) -> Result<Self, CreatureLoadError> {
+        require_bodies(body_paths)?;
+        let skeleton = load_skeleton(skeleton_path)?;
+        let skeleton = merge_missing_skin_joints(&skeleton, body_paths)?;
+        let bodies = parse_bodies(body_paths, &skeleton)?;
+        Ok(Self {
+            rest_model_pose: rest_model_pose(&skeleton)?,
+            skeleton,
+            bodies,
+        })
+    }
+}
+
+fn require_bodies(paths: &[impl AsRef<str>]) -> Result<(), CreatureLoadError> {
+    if paths.is_empty() {
         return Err(CreatureLoadError::NoBodies);
     }
-    let mut meshes = Vec::with_capacity(def.bodies.len());
-    for body in &def.bodies {
-        match upload_body(&format!("{pack_dir}/{body}"), skeleton, gpu) {
+    paths
+        .iter()
+        .try_for_each(|path| require_body_file(path.as_ref()))
+}
+
+fn parse_bodies(
+    paths: &[impl AsRef<str>],
+    skeleton: &Skeleton,
+) -> Result<Vec<ParsedBody>, CreatureLoadError> {
+    paths
+        .iter()
+        .map(|path| {
+            let path = path.as_ref();
+            let mesh =
+                SkinnedMesh::load(path, skeleton).map_err(|source| CreatureLoadError::Body {
+                    path: path.to_owned(),
+                    source,
+                })?;
+            Ok(ParsedBody {
+                path: path.to_owned(),
+                mesh,
+            })
+        })
+        .collect()
+}
+
+/// A failing body releases the textures of the bodies uploaded before it.
+fn upload_bodies(
+    bodies: &[ParsedBody],
+    gpu: &mut CharacterGpuContext,
+) -> Result<Vec<GpuSkinnedMesh>, CreatureLoadError> {
+    let mut meshes = Vec::with_capacity(bodies.len());
+    for body in bodies {
+        match GpuSkinnedMesh::upload(&body.mesh, PartPolicy::Creature, gpu) {
             Ok(mesh) => meshes.push(mesh),
-            Err(error) => {
+            Err(source) => {
                 release_mesh_textures(&meshes, gpu);
-                return Err(error);
+                return Err(CreatureLoadError::Body {
+                    path: body.path.clone(),
+                    source,
+                });
             }
         }
     }
     Ok(meshes)
-}
-
-fn upload_body(
-    path: &str,
-    skeleton: &Skeleton,
-    gpu: &mut CharacterGpuContext,
-) -> Result<GpuSkinnedMesh, CreatureLoadError> {
-    require_body_file(path)?;
-    let into_error = |source| CreatureLoadError::Body {
-        path: path.to_owned(),
-        source,
-    };
-    let skinned = SkinnedMesh::load(path, skeleton).map_err(into_error)?;
-    GpuSkinnedMesh::upload(&skinned, PartPolicy::Creature, gpu).map_err(into_error)
 }
 
 fn require_body_file(path: &str) -> Result<(), CreatureLoadError> {
@@ -346,5 +422,131 @@ impl PropModel {
             mesh,
             rest_model_pose,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rendering::skinning::test_fixtures::{skeleton_glb, skinned_glb, write};
+
+    const PLAYER_NODES: &str =
+        r#"{"name":"Root","children":[1]},{"name":"LArm_Hand","translation":[1,0,0]}"#;
+    const HANDS_NODES: &str = r#"{"name":"Root","children":[1]},
+        {"name":"LArm_Hand","children":[2]},
+        {"name":"LArm_Finger11","translation":[0,0.5,0]}"#;
+
+    /// Skeleton and bodies in separate folders, as the first-person assets are.
+    struct Folders {
+        _root: tempfile::TempDir,
+        skeleton: String,
+        body: String,
+        hands: String,
+    }
+
+    fn folders() -> Folders {
+        let root = tempfile::tempdir().unwrap();
+        for dir in ["player", "bodies"] {
+            std::fs::create_dir(root.path().join(dir)).unwrap();
+        }
+        let path = |name: &str| root.path().join(name).to_string_lossy().into_owned();
+        let write_file = |name: &str, bytes: Vec<u8>| {
+            std::fs::write(root.path().join(name), bytes).unwrap();
+            path(name)
+        };
+        Folders {
+            skeleton: write_file("player/skeleton.glb", skeleton_glb(PLAYER_NODES)),
+            body: write_file(
+                "bodies/body.glb",
+                skinned_glb(
+                    r#"{"name":"Root","children":[1]},{"name":"LArm_Hand"}"#,
+                    &[0, 1],
+                ),
+            ),
+            hands: write_file("bodies/hands.glb", skinned_glb(HANDS_NODES, &[1, 2])),
+            _root: root,
+        }
+    }
+
+    #[test]
+    fn bodies_of_another_folder_are_skinned_to_the_skeleton_with_the_missing_joints_merged() {
+        let folders = folders();
+
+        let assets = RigAssets::parse(&folders.skeleton, &[&folders.body, &folders.hands]).unwrap();
+
+        assert_eq!(
+            assets.skeleton.names(),
+            ["Root", "LArm_Hand", "LArm_Finger11"]
+        );
+        assert_eq!(assets.rest_model_pose.len(), assets.skeleton.len());
+        assert_eq!(assets.bodies.len(), 2);
+        assert_eq!(assets.bodies[1].path, folders.hands);
+        let hands = &assets.bodies[1].mesh;
+        assert_eq!(hands.inverse_binds[0].len(), assets.skeleton.len());
+        let finger = assets.skeleton.index_of("LArm_Finger11").unwrap();
+        assert!(
+            hands
+                .parts
+                .iter()
+                .flat_map(|part| &part.skin_vertices)
+                .any(|vertex| vertex.joints[0] == finger && vertex.weights[0] > 0.0),
+            "a hands vertex is skinned to the merged finger joint"
+        );
+    }
+
+    #[test]
+    fn hands_skinning_a_joint_the_skeleton_lacks_do_not_load_against_the_bare_skeleton() {
+        let folders = folders();
+        let bare = crate::anim::character_assets::load_skeleton(&folders.skeleton).unwrap();
+
+        let error = SkinnedMesh::load(&folders.hands, &bare).err().unwrap();
+
+        assert!(matches!(error, SkinnedMeshError::UnknownJoint { .. }));
+    }
+
+    #[test]
+    fn a_missing_body_file_is_reported_with_its_path() {
+        let folders = folders();
+        let missing = format!("{}.missing", folders.body);
+
+        let error = RigAssets::parse(&folders.skeleton, &[&folders.body, &missing])
+            .err()
+            .unwrap();
+
+        assert!(
+            matches!(&error, CreatureLoadError::BodyMissing { path } if *path == missing),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn a_rig_without_bodies_is_rejected() {
+        let folders = folders();
+
+        let error = RigAssets::parse(&folders.skeleton, &[] as &[&str])
+            .err()
+            .unwrap();
+
+        assert!(matches!(error, CreatureLoadError::NoBodies));
+    }
+
+    #[test]
+    fn an_unresolvable_finger_parent_fails_the_rig() {
+        let folders = folders();
+        let dir = tempfile::tempdir().unwrap();
+        let broken = write(
+            &dir,
+            "hands.glb",
+            &skinned_glb(
+                r#"{"name":"Root","children":[1]},{"name":"Knuckle","children":[2]},{"name":"Finger"}"#,
+                &[0, 2],
+            ),
+        );
+
+        let error = RigAssets::parse(&folders.skeleton, &[&broken])
+            .err()
+            .unwrap();
+
+        assert!(matches!(error, CreatureLoadError::JointMerge(_)), "{error}");
     }
 }

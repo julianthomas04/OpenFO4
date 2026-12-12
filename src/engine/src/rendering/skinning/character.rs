@@ -55,6 +55,14 @@ pub enum CharacterKind {
     Creature,
     /// A static prop's own skin, posed from outside (ragdoll) rather than by clips.
     Prop,
+    /// The player's own first-person body, posed from outside; it casts no shadow.
+    FirstPerson,
+}
+
+impl CharacterKind {
+    pub fn casts_shadow(self) -> bool {
+        !matches!(self, Self::FirstPerson)
+    }
 }
 
 pub struct CharacterInstance {
@@ -303,5 +311,17 @@ impl CharacterInstance {
 
     pub fn write_palette(&self, out: &mut Vec<Mat4>) {
         self.rig.write_palette(&self.model_pose, out);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_first_person_body_casts_no_shadow() {
+        assert!(CharacterKind::Creature.casts_shadow());
+        assert!(CharacterKind::Prop.casts_shadow());
+        assert!(!CharacterKind::FirstPerson.casts_shadow());
     }
 }

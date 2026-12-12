@@ -16,7 +16,7 @@ pub struct PartDraw {
 }
 
 /// Which characters a draw considers: those the camera sees, or those inside
-/// another view's frustum (a shadow cascade or lamp face).
+/// another view's frustum (a shadow cascade or lamp face) and cast shadows.
 #[derive(Clone, Copy)]
 pub enum Visibility<'a> {
     Camera,
@@ -40,7 +40,10 @@ impl SkinnedScene<'_> {
     fn admits(&self, character: usize, visibility: Visibility) -> bool {
         match visibility {
             Visibility::Camera => self.visible[character],
-            Visibility::Frustum(planes) => !self.world_bounds[character].is_outside(planes),
+            Visibility::Frustum(planes) => {
+                self.characters[character].kind().casts_shadow()
+                    && !self.world_bounds[character].is_outside(planes)
+            }
         }
     }
 

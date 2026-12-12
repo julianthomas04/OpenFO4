@@ -6,7 +6,10 @@ pub mod materials;
 pub mod pipelines;
 pub mod rig;
 pub mod scene;
+pub mod skin_joints;
 pub mod skin_vertex;
+#[cfg(test)]
+mod test_fixtures;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, mpsc};
@@ -204,6 +207,22 @@ impl CharacterSystem {
             .find(|character| character.id == id)
     }
 
+    /// Adds a character of an already loaded rig at once, e.g. the first-person body
+    /// (`CharacterKind::FirstPerson`). The rig is not cached: despawning the last
+    /// character that holds it releases its textures.
+    pub fn spawn_first_person(&mut self, rig: Arc<CreatureRig>, transform: Mat4) -> CharacterId {
+        let id = CharacterId(self.next_id);
+        self.next_id += 1;
+        self.characters.push(CharacterInstance::new(
+            id,
+            CharacterKind::FirstPerson,
+            rig,
+            transform,
+        ));
+        self.roster_changed = true;
+        id
+    }
+
     pub fn queue_despawn(&mut self, id: CharacterId) {
         self.pending_despawns.push(id);
     }
@@ -275,7 +294,11 @@ impl CharacterSystem {
         for region in self.retired_shadow_regions.drain(..) {
             invalidations.region(region);
         }
-        for character in &mut self.characters {
+        for character in self
+            .characters
+            .iter_mut()
+            .filter(|character| character.kind().casts_shadow())
+        {
             if let Some(region) = character.take_shadow_region() {
                 invalidations.region(region);
             }
@@ -302,11 +325,19 @@ impl CharacterSystem {
             };
             let character = self.characters.remove(position);
             self.roster_changed = true;
-            self.retired_shadow_regions
-                .push(character.shadow_footprint());
+            if character.kind().casts_shadow() {
+                self.retired_shadow_regions
+                    .push(character.shadow_footprint());
+            }
             let rig = Arc::clone(character.rig_handle());
             drop(character);
-            if Arc::strong_count(&rig) == 2 {
+            let cache_handles = self
+                .rigs
+                .values()
+                .chain(self.prop_rigs.values())
+                .filter(|cached| Arc::ptr_eq(cached, &rig))
+                .count();
+            if Arc::strong_count(&rig) == 1 + cache_handles {
                 self.rigs.retain(|_, cached| !Arc::ptr_eq(cached, &rig));
                 self.prop_rigs
                     .retain(|_, cached| !Arc::ptr_eq(cached, &rig));

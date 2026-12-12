@@ -24,6 +24,7 @@ mod drop_log;
 pub mod effects;
 pub mod egui_pass;
 pub mod fatal_runtime_error;
+pub mod first_person;
 mod flow_input;
 pub mod foot_surface;
 pub mod fps;

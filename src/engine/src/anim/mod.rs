@@ -15,7 +15,7 @@ pub mod sampler;
 pub mod scalar_track;
 pub mod skeleton;
 #[cfg(test)]
-mod test_glb;
+pub(crate) mod test_glb;
 
 pub use active_set::ActiveSet;
 pub use binding::{BindError, ClipBinding};
