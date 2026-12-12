@@ -16,9 +16,17 @@
 //! queued in the same pool, and with every pool thread doing so nothing
 //! would run the owner.
 //!
+//! The protection relies on every production cache sharing the one
+//! `loader_pool`: `new()` always uses it, and `with_loader_pool` is test-only.
+//! A cache on a dedicated pool would reopen the cross-pool self-block: a
+//! loader on pool P1 waits on a batch queued on P2 while P2's thread waits
+//! on a batch queued behind it on P1.
+//!
 //! Preconditions: loaders are idempotent and safe to run concurrently for one
-//! key; key dependencies across caches are acyclic; no caller holds a lock
-//! that a loader takes across `resolve`. Loaders must be infallible by
+//! key; key dependencies across caches are acyclic, a key never depending on
+//! itself either (on a pool thread a cycle now overflows the stack and
+//! aborts instead of hanging); no caller holds a lock that a loader takes
+//! across `resolve`. Loaders must be infallible by
 //! construction — failures are encoded in the value type (`None` / empty
 //! vec), exactly like the caches this replaces — so an owner always sets its
 //! cells.
@@ -144,7 +152,8 @@ where
     ) -> HashMap<K, V> {
         let mut out: HashMap<K, V> = HashMap::with_capacity(keys.len());
         // Misses this call claimed (it must load them and set their cells)
-        // vs. misses another thread is already loading (wait on its cell).
+        // vs. misses another thread is already loading (wait on its cell, or load
+        // locally on a loader-pool thread; see the end of this function).
         let mut owned: Vec<(K, Arc<OnceLock<V>>)> = Vec::new();
         let mut waiting: Vec<(K, Arc<OnceLock<V>>)> = Vec::new();
 
@@ -179,8 +188,8 @@ where
                 self.pool().install(|| {
                     owned.par_iter().for_each(|(key, cell)| {
                         // set() can't fail: inflight claiming makes this
-                        // thread the only writer (duplicate keys in one
-                        // call wait, see below).
+                        // thread the only writer (a duplicate key in one
+                        // call lands in `waiting`, not here).
                         let _ = cell.set(loader(key));
                     });
                 });
@@ -234,7 +243,13 @@ where
         // thread parks like this nothing ever runs the owner. Such a thread
         // loads the key itself instead and leaves publishing to the owner.
         // `get()` comes first: it covers a duplicate key within `keys`,
-        // whose cell this call already set above.
+        // whose cell this call already set above. A duplicate whose first
+        // occurrence is in flight elsewhere is not covered and can load
+        // twice on a pool thread; callers deduplicate their keys today.
+        //
+        // This holds only while every cache shares `loader_pool` (see the
+        // module docs). The first half of the check keeps plain threads from
+        // initialising the pool just to ask whether they belong to it.
         let on_pool =
             rayon::current_thread_index().is_some() && self.pool().current_thread_index().is_some();
         for (key, cell) in waiting {
@@ -254,6 +269,7 @@ where
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::mpsc::RecvTimeoutError;
 
     fn counting_loader(calls: &AtomicUsize) -> impl Fn(&&str) -> String + Sync + '_ {
         move |key| {
@@ -407,10 +423,17 @@ mod tests {
         f: impl FnOnce() -> T + Send + 'static,
     ) -> T {
         let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
+        let worker = std::thread::spawn(move || {
             let _ = tx.send(f());
         });
-        rx.recv_timeout(limit).expect("resolve deadlocked")
+        match rx.recv_timeout(limit) {
+            Ok(value) => value,
+            Err(RecvTimeoutError::Timeout) => panic!("resolve deadlocked"),
+            Err(RecvTimeoutError::Disconnected) => match worker.join() {
+                Err(payload) => std::panic::resume_unwind(payload),
+                Ok(()) => panic!("worker panicked"),
+            },
+        }
     }
 
     const DEADLOCK_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
@@ -439,7 +462,8 @@ mod tests {
                             started.wait();
                             claimed.wait();
                         }
-                        meshes.resolve(&[100], |k| k + 1, |_| 1)[&100] + key
+                        // Distinct from the owner's `k + 1`: tells whose value was cached.
+                        meshes.resolve(&[100], |k| k + 1000, |_| 1)[&100] + key
                     },
                     |_| 1,
                 )
@@ -466,8 +490,26 @@ mod tests {
 
         let bake_out = finishes_within(DEADLOCK_LIMIT, move || bake_thread.join().unwrap());
         let mesh_out = finishes_within(DEADLOCK_LIMIT, move || mesh_thread.join().unwrap());
-        assert!((0..8).all(|k| bake_out[&k] == 101 + k));
+        // The pool thread was busy, so every bake loaded key 100 locally.
+        assert!((0..8).all(|k| bake_out[&k] == 1100 + k));
         assert_eq!(mesh_out[&100], 101);
+
+        // The local loads must not have been published: the cache holds the
+        // owner's value, counted once.
+        let reload_calls = AtomicUsize::new(0);
+        let cached = meshes.resolve(
+            &[100],
+            |_| {
+                reload_calls.fetch_add(1, Ordering::SeqCst);
+                0
+            },
+            |_| 1,
+        );
+        assert_eq!(reload_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(cached[&100], 101);
+        let state = meshes.state.lock().unwrap();
+        assert_eq!(state.map.len(), 8);
+        assert_eq!(state.total_weight, 8);
     }
 
     #[test]
