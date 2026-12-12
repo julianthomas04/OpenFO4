@@ -290,7 +290,7 @@ mod tests {
     #[test]
     fn the_pip_boy_scrolls_by_a_replayed_wheel_as_by_a_real_notch() {
         let mut translator = InputTranslator::default();
-        let translated = translator.translate(&wheel_event(3.0), fit());
+        let translated = translator.translate(&wheel_event(3.0), &fit());
         assert!(translated.consumed);
         assert_eq!(
             translated.inputs,
@@ -301,7 +301,7 @@ mod tests {
     #[test]
     fn the_pip_boy_sees_a_replayed_pointer_at_its_window_pixels() {
         let mut translator = InputTranslator::default();
-        let translated = translator.translate(&pointer_event(300.0, 40.0), fit());
+        let translated = translator.translate(&pointer_event(300.0, 40.0), &fit());
         assert!(translated.consumed);
         assert_eq!(
             translated.inputs,

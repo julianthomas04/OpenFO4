@@ -14,6 +14,7 @@ pub mod pages;
 pub mod paint;
 pub mod perk_grid;
 pub mod scaleform_text;
+pub mod screen_mapping;
 pub mod scrolling_list;
 pub mod shapes;
 pub mod stage;
@@ -303,7 +304,7 @@ impl PipBoyScreen {
         event: &WindowEvent,
         snapshot: &PipBoySnapshot<'_>,
     ) -> bool {
-        let translated = self.input.translate(event, self.fit());
+        let translated = self.input.translate(event, &self.fit());
         for input in translated.inputs {
             self.dispatch(input, snapshot);
         }
@@ -459,7 +460,7 @@ impl PipBoyScreen {
         let screen = self.nav.screen();
         let fit = self.fit();
         if std::mem::take(&mut self.pointer_sync_pending)
-            && let Some(pointer) = self.input.pointer(fit)
+            && let Some(pointer) = self.input.pointer(&fit)
         {
             self.dispatch_nav(NavInput::PointerMoved(pointer), false, snapshot);
         }
