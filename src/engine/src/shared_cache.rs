@@ -5,12 +5,23 @@
 //! with tick-LRU eviction, safe to call from any number of worker threads.
 //! The loader runs OUTSIDE the lock (it's the expensive part — GLB parse,
 //! DDS read, trimesh bake), and an in-flight table dedups concurrent misses:
-//! when two workers want the same uncached key, one loads it and the other
-//! blocks on the same `OnceLock` instead of loading it twice.
+//! when two callers want the same uncached key, one loads it and the other
+//! waits on the same `OnceLock` instead of loading it twice.
 //!
-//! Loaders must be infallible by construction — failures are encoded in the
-//! value type (`None` / empty vec), exactly like the caches this replaces —
-//! so a claimed in-flight cell is always set and waiters never hang.
+//! Invariant: a thread of the pool that runs a cache's batches never blocks
+//! on that cache's in-flight cell. If the value is not set yet it loads the
+//! key itself and returns that value without publishing it (the owner still
+//! does). Threads outside that pool wait as usual. Without this a loader on
+//! a pool thread could nest a `resolve` for a key whose owning batch is
+//! queued in the same pool, and with every pool thread doing so nothing
+//! would run the owner.
+//!
+//! Preconditions: loaders are idempotent and safe to run concurrently for one
+//! key; key dependencies across caches are acyclic; no caller holds a lock
+//! that a loader takes across `resolve`. Loaders must be infallible by
+//! construction — failures are encoded in the value type (`None` / empty
+//! vec), exactly like the caches this replaces — so an owner always sets its
+//! cells.
 
 use std::collections::HashMap;
 use std::collections::hash_map::Entry as MapEntry;
@@ -28,8 +39,9 @@ struct CacheEntry<V> {
 struct State<K, V> {
     map: HashMap<K, CacheEntry<V>>,
     /// Keys some thread is currently loading. The owner (the thread that
-    /// inserted the cell) sets it and removes the key; waiters block on
-    /// `OnceLock::wait`.
+    /// inserted the cell) sets it, publishes the value and removes the key.
+    /// Waiters outside the loader pool block on `OnceLock::wait`; loader-pool
+    /// threads load the key themselves instead (see the module docs).
     inflight: HashMap<K, Arc<OnceLock<V>>>,
     total_weight: u64,
     tick: u64,
@@ -216,11 +228,22 @@ where
             }
         }
 
-        // A duplicate key within `keys` lands here too (second occurrence
-        // sees the first's in-flight cell) — set before this loop runs, so
-        // it never self-deadlocks.
+        // A thread of the pool that runs this cache's batches must never park
+        // on a cell: the owning batch may be queued behind it in that same
+        // pool, or paused beneath it on its own stack, and when every pool
+        // thread parks like this nothing ever runs the owner. Such a thread
+        // loads the key itself instead and leaves publishing to the owner.
+        // `get()` comes first: it covers a duplicate key within `keys`,
+        // whose cell this call already set above.
+        let on_pool =
+            rayon::current_thread_index().is_some() && self.pool().current_thread_index().is_some();
         for (key, cell) in waiting {
-            out.insert(key, cell.wait().clone());
+            let value = match cell.get() {
+                Some(value) => value.clone(),
+                None if on_pool => loader(&key),
+                None => cell.wait().clone(),
+            };
+            out.insert(key, value);
         }
 
         out
@@ -368,5 +391,131 @@ mod tests {
         );
         assert_eq!(calls.load(Ordering::SeqCst), 64);
         assert!(keys.iter().all(|k| out[k] == k * 2));
+    }
+
+    fn one_thread_pool() -> &'static rayon::ThreadPool {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(1)
+            .build()
+            .expect("test pool");
+        Box::leak(Box::new(pool))
+    }
+
+    /// Runs `f` on its own thread so a deadlock fails the test instead of hanging it.
+    fn finishes_within<T: Send + 'static>(
+        limit: std::time::Duration,
+        f: impl FnOnce() -> T + Send + 'static,
+    ) -> T {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(f());
+        });
+        rx.recv_timeout(limit).expect("resolve deadlocked")
+    }
+
+    const DEADLOCK_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
+
+    #[test]
+    fn a_pool_thread_needing_a_key_owned_by_a_queued_batch_does_not_hang() {
+        use std::sync::Barrier;
+        use std::sync::atomic::AtomicBool;
+
+        let pool = one_thread_pool();
+        let meshes = Arc::new(SharedCache::<u32, u32>::with_loader_pool(1000, pool));
+        let bakes = Arc::new(SharedCache::<u32, u32>::with_loader_pool(1000, pool));
+        let started = Arc::new(Barrier::new(2));
+        let claimed = Arc::new(Barrier::new(2));
+
+        let bake_thread = {
+            let (meshes, bakes) = (meshes.clone(), bakes.clone());
+            let (started, claimed) = (started.clone(), claimed.clone());
+            let first_call = AtomicBool::new(true);
+            std::thread::spawn(move || {
+                let keys: Vec<u32> = (0..8).collect();
+                bakes.resolve(
+                    &keys,
+                    |key| {
+                        if first_call.swap(false, Ordering::SeqCst) {
+                            started.wait();
+                            claimed.wait();
+                        }
+                        meshes.resolve(&[100], |k| k + 1, |_| 1)[&100] + key
+                    },
+                    |_| 1,
+                )
+            })
+        };
+        // The only pool thread is now busy inside the bake batch.
+        started.wait();
+        let mesh_thread = {
+            let meshes = meshes.clone();
+            std::thread::spawn(move || {
+                let keys: Vec<u32> = (100..108).collect();
+                meshes.resolve(&keys, |k| k + 1, |_| 1)
+            })
+        };
+        let deadline = std::time::Instant::now() + DEADLOCK_LIMIT;
+        while !meshes.state.lock().unwrap().inflight.contains_key(&100) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "mesh batch never claimed its keys"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        claimed.wait();
+
+        let bake_out = finishes_within(DEADLOCK_LIMIT, move || bake_thread.join().unwrap());
+        let mesh_out = finishes_within(DEADLOCK_LIMIT, move || mesh_thread.join().unwrap());
+        assert!((0..8).all(|k| bake_out[&k] == 101 + k));
+        assert_eq!(mesh_out[&100], 101);
+    }
+
+    #[test]
+    fn a_loader_needing_a_later_key_of_its_own_batch_does_not_hang() {
+        let cache = Arc::new(SharedCache::<u32, u32>::with_loader_pool(
+            1000,
+            one_thread_pool(),
+        ));
+        let out = finishes_within(DEADLOCK_LIMIT, {
+            let cache = cache.clone();
+            move || {
+                let keys: Vec<u32> = (0..8).collect();
+                cache.resolve(
+                    &keys,
+                    |key| {
+                        if *key != 0 {
+                            return key * 2;
+                        }
+                        assert!(
+                            cache.state.lock().unwrap().inflight.contains_key(&7),
+                            "key 7 must still be claimed, not yet loaded"
+                        );
+                        cache.resolve(&[7], |k| k * 2, |_| 1)[&7]
+                    },
+                    |_| 1,
+                )
+            }
+        });
+        assert_eq!(out[&0], 14);
+        assert!((1..8).all(|k| out[&k] == k * 2));
+    }
+
+    #[test]
+    fn duplicate_keys_on_a_pool_thread_load_once() {
+        let pool = one_thread_pool();
+        let cache = SharedCache::<u32, u32>::with_loader_pool(10, pool);
+        let calls = AtomicUsize::new(0);
+        let out = pool.install(|| {
+            cache.resolve(
+                &[1, 1, 1],
+                |key| {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    key * 2
+                },
+                |_| 1,
+            )
+        });
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(out[&1], 2);
     }
 }
