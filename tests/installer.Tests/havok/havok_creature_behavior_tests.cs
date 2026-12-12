@@ -72,7 +72,7 @@ namespace InstallerTests.Havok
         }
 
         [Fact]
-        public void Convert_ReportsTheOpaqueClassesAcrossAllFiles()
+        public void Convert_SumsTheOpaqueClassCountsOfAllFilesAndRaisesNoDataWarning()
         {
             using var fx = new CreatureFixture().WithSkeleton(ragdollFirst: false).WithRenderSkeleton()
                 .WithSourceFile("Behaviors/A.hkx", OpaqueBehaviorFile()).WithSourceFile("Behaviors/B.hkx", OpaqueBehaviorFile());

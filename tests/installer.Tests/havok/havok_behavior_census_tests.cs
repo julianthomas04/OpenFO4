@@ -36,14 +36,29 @@ namespace InstallerTests.Havok
 
             string text = BehaviorCensus.Render([("Behaviors/Gun.hkx", Assert.IsType<BehaviorFileDocument>(conversion.Document))]);
 
-            Assert.Contains("## Behaviors/Gun.hkx", text, StringComparison.Ordinal);
-            Assert.Contains("- hkbClipGenerator: 2", text, StringComparison.Ordinal);
-            Assert.Contains("0: E0", text, StringComparison.Ordinal);
-            Assert.Contains("#### Gun (node ", text, StringComparison.Ordinal);
-            Assert.Contains("- state 0 Idle\n  - E1 -> 1 Fire", text, StringComparison.Ordinal);
-            Assert.Contains("- wildcard E0 -> 0 Idle", text, StringComparison.Ordinal);
-            Assert.Contains("- IdleClip: Animations\\Pistol\\Idle.hkx [singlePlay] triggers: E1@0.5", text, StringComparison.Ordinal);
-            Assert.Contains("### Opaque classes\n\n- hkbMadeUpArray: 1", text, StringComparison.Ordinal);
+            var sections = Sections(text);
+            Assert.Equal(["Behaviors/Gun.hkx"], sections.Keys.Where(heading => heading.StartsWith("## ", StringComparison.Ordinal)).Select(h => h[3..]));
+            Assert.Contains("- hkbClipGenerator: 2", sections["### Classes"]);
+            Assert.Equal(["0: E0", "1: E1"], sections["### Events"]);
+            var machine = Assert.Single(sections, section => section.Key.StartsWith("#### Gun (node ", StringComparison.Ordinal)).Value;
+            Assert.Equal(["- state 0 Idle", "  - E1 -> 1 Fire", "- state 1 Fire", "- wildcard E0 -> 0 Idle"], machine);
+            Assert.Equal(
+                ["- IdleClip: Animations\\Pistol\\Idle.hkx [singlePlay] triggers: E1@0.5", "- FireClip: Animations\\Pistol\\Fire.hkx [singlePlay]"],
+                sections["### Clip generators"]);
+            Assert.Equal(["- hkbMadeUpArray: 1"], sections["### Opaque classes"]);
+        }
+
+        /// <summary>The non-blank lines under each markdown heading, keyed by the heading line.</summary>
+        private static Dictionary<string, List<string>> Sections(string markdown)
+        {
+            var sections = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+            List<string>? current = null;
+            foreach (string line in markdown.Split('\n'))
+            {
+                if (line.StartsWith('#')) sections[line] = current = [];
+                else if (line.Length > 0 && current is not null) current.Add(line);
+            }
+            return sections;
         }
 
         /// <summary>
@@ -64,6 +79,9 @@ namespace InstallerTests.Havok
                 .ToList();
 
             File.WriteAllText(output!, BehaviorCensus.Render(graphs));
+
+            Assert.NotEmpty(graphs);
+            Assert.True(new FileInfo(output!).Length > 0, $"{output} is empty");
         }
 
         /// <summary>
@@ -79,12 +97,17 @@ namespace InstallerTests.Havok
             Assert.SkipWhen(string.IsNullOrEmpty(dump), $"{DumpVariable} names no directory.");
             Assert.SkipWhen(string.IsNullOrEmpty(game), "OPENFO4_FO4_PATH names no Fallout 4 install.");
 
+            var written = new List<string>();
             foreach (var (name, _, conversion) in ConvertFirstPersonFiles(game!))
             {
                 string target = Path.Combine(dump!, Path.ChangeExtension(name, null) + SuffixOf(conversion.Kind));
                 Directory.CreateDirectory(Path.GetDirectoryName(target)!);
                 File.WriteAllText(target, conversion.ToJson());
+                written.Add(target);
             }
+
+            Assert.NotEmpty(written);
+            Assert.All(written, target => Assert.True(new FileInfo(target).Length > 0, $"{target} is empty"));
         }
 
         /// <summary>Converts the files the stage converts in each first-person unit, named by unit folder and source path.</summary>

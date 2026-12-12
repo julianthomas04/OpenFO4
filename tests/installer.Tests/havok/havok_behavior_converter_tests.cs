@@ -248,6 +248,66 @@ namespace InstallerTests.Havok
         }
 
         [Fact]
+        public void Convert_CyclicGraph_DecodesEachNodeOnceAndKeepsTheCycleInItsReferences()
+        {
+            var conversion = HkbConvert.WithRoot(b =>
+            {
+                int selector = b.Node("hkbManualSelectorGenerator", 0xC0, "Loop");
+                int generators = b.Raw.Array(selector + 0x88, 8, 1);
+                b.Raw.Ptr(generators, selector);
+                return selector;
+            });
+
+            var document = Assert.IsType<BehaviorFileDocument>(conversion.Document);
+            Assert.Equal(0, document.Root);
+            var selector = Assert.IsType<ManualSelectorGeneratorFields>(Assert.Single(document.Nodes).Fields);
+            Assert.Equal([0], selector.Generators);
+        }
+
+        [Fact]
+        public void Convert_NullEntryInANodePointerArray_FailsTheFile()
+        {
+            Assert.Throws<HavokFormatException>(() => HkbConvert.WithRoot(b =>
+            {
+                int selector = b.Node("hkbManualSelectorGenerator", 0xC0, "Selector");
+                int generators = b.Raw.Array(selector + 0x88, 8, 2);
+                b.Raw.Ptr(generators, b.Clip("Clip", "Animations\\A.hkx"));
+                return selector;
+            }));
+        }
+
+        [Fact]
+        public void Convert_VariableTypeOutsideTheEnum_FailsTheFile()
+        {
+            var b = new HkbBuilder();
+            b.SetRoot(b.Graph([], [new HkVariable("odd", 42, 0)]), b.Node("BSBehaviorGraphSwapGenerator", 0xA0, "Swap"));
+
+            Assert.Throws<HavokFormatException>(() => HkbConvert.Run(b));
+        }
+
+        [Fact]
+        public void Convert_QuadIndexOutsideTheValueSet_FailsTheFile()
+        {
+            var b = new HkbBuilder();
+            b.SetRoot(
+                b.Graph([], [new HkVariable("vTarget", HkbBuilder.TypeVector4, 1)], quads: [[1f, 2f, 3f, 4f]]),
+                b.Node("BSBehaviorGraphSwapGenerator", 0xA0, "Swap"));
+
+            Assert.Throws<HavokFormatException>(() => HkbConvert.Run(b));
+        }
+
+        [Fact]
+        public void Convert_VariantIndexOutsideTheValueSet_FailsTheFile()
+        {
+            var b = new HkbBuilder();
+            b.SetRoot(
+                b.Graph([], [new HkVariable("pTarget", HkbBuilder.TypePointer, 2)], variants: [null]),
+                b.Node("BSBehaviorGraphSwapGenerator", 0xA0, "Swap"));
+
+            Assert.Throws<HavokFormatException>(() => HkbConvert.Run(b));
+        }
+
+        [Fact]
         public void Convert_OpaqueNodeWithChildPointers_WarnsThatTheObjectsBelowItAreNotConverted()
         {
             var conversion = HkbConvert.WithRoot(b =>
