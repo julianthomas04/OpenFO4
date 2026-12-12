@@ -42,6 +42,11 @@ pub fn data_dir(asset_root: &str) -> String {
     format!("{asset_root}/{DATA_DIR}")
 }
 
+/// The installer's index of every mesh that has collision.
+pub fn collision_manifest_path(asset_root: &str) -> String {
+    format!("{asset_root}/{MESHES_DIR}/collision_manifest.json")
+}
+
 pub fn audio_dir(asset_root: &str) -> String {
     format!("{asset_root}/{AUDIO_DIR}")
 }

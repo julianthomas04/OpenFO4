@@ -5132,7 +5132,7 @@ mod freeze_camera_tests {
 }
 
 #[cfg(test)]
-mod test_support {
+pub(crate) mod test_support {
     use crate::assets::ini::GameIni;
 
     /// Every INI setting the engine reads, with values unlike any vanilla default so a test sees

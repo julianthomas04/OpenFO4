@@ -26,7 +26,9 @@ use glam::Vec3;
 use rapier3d::prelude::*;
 use serde::{Deserialize, Serialize};
 
-use super::cache_purge::{spawn_purge, versioned_dir_name};
+use super::cache_purge::{
+    purge_stale_versions, spawn_purge, sweep_stale_temps, versioned_dir_name,
+};
 use super::collision::{CellColliderBatch, ColShape, PartShape, TerrainColliderSpec};
 use super::ragdoll_spec::{RagdollSpec, load_ragdoll_spec};
 use super::rounded_hull::grown_hull;
@@ -181,6 +183,7 @@ pub struct ShapeBakeCache {
     trust_existing_blobs: bool,
     blobs_built: AtomicU64,
     blobs_reused: AtomicU64,
+    bytes_written: AtomicU64,
 }
 
 /// Disk-blob traffic of one `ShapeBakeCache`: blobs this cache wrote versus
@@ -189,6 +192,8 @@ pub struct ShapeBakeCache {
 pub struct BlobStats {
     pub built: u64,
     pub reused: u64,
+    /// Size of the blobs this cache wrote.
+    pub bytes_written: u64,
 }
 
 const BAKE_CACHE_CAP: u64 = 512;
@@ -278,6 +283,16 @@ pub(crate) fn build_terrain_shape(
     .map_err(TerrainShapeError::Trimesh)
 }
 
+/// Removes, on the calling thread, what older cache versions and crashed writers left in the
+/// physics cache of the install whose assets are at `asset_root`.
+pub fn purge_stale_files(asset_root: &str) {
+    let dir = physics_cache_dir(asset_root);
+    if let Some(layout) = CacheLayout::of_current_version_dir(&dir) {
+        purge_stale_versions(layout.physics_root, COLLIDER_CACHE_VERSION);
+    }
+    sweep_stale_temps(&dir);
+}
+
 /// Starts the background purge of older cache versions. Any directory that is
 /// not the current version of the standard layout (a test directory, a custom
 /// location) has no sibling versions to clean up and is left strictly alone.
@@ -308,6 +323,7 @@ impl ShapeBakeCache {
             trust_existing_blobs: false,
             blobs_built: AtomicU64::new(0),
             blobs_reused: AtomicU64::new(0),
+            bytes_written: AtomicU64::new(0),
             sidecar_hashes: SidecarHasher::new(
                 disk_dir.as_deref(),
                 disk_dir
@@ -336,6 +352,7 @@ impl ShapeBakeCache {
         BlobStats {
             built: self.blobs_built.load(Ordering::Relaxed),
             reused: self.blobs_reused.load(Ordering::Relaxed),
+            bytes_written: self.bytes_written.load(Ordering::Relaxed),
         }
     }
 
@@ -391,19 +408,17 @@ impl ShapeBakeCache {
     /// this build (same shapes → same bytes), so if another writer won the race
     /// the temp is dropped rather than replacing it; a genuine rename failure
     /// (permissions, disk full) is logged rather than silently swallowed.
-    /// Returns whether this call put a new blob on disk.
-    fn disk_store(&self, key: &str, shapes: &[CachedShape]) -> bool {
+    /// Returns the size of the blob this call put on disk; `None` when it put none there.
+    fn disk_store(&self, key: &str, shapes: &[CachedShape]) -> Option<u64> {
         if shapes.is_empty() {
-            return false;
+            return None;
         }
-        let Some(path) = self.blob_path(key) else {
-            return false;
-        };
+        let path = self.blob_path(key)?;
         let bytes = match bincode::serialize(&CachedBlobRef { key, shapes }) {
             Ok(b) => b,
             Err(e) => {
                 tracing::warn!("collision cache: serialize failed for {key}: {e}");
-                return false;
+                return None;
             }
         };
         let tmp = path.with_extension(format!(
@@ -416,17 +431,17 @@ impl ShapeBakeCache {
                 "collision cache: temp write failed for {}: {e}",
                 tmp.display()
             );
-            return false;
+            return None;
         }
         if path.exists() {
             let _ = std::fs::remove_file(&tmp); // another writer won — benign
-            false
+            None
         } else if let Err(e) = std::fs::rename(&tmp, &path) {
             tracing::warn!("collision cache: rename failed for {}: {e}", path.display());
             let _ = std::fs::remove_file(&tmp);
-            false
+            None
         } else {
-            true
+            Some(bytes.len() as u64)
         }
     }
 
@@ -443,8 +458,9 @@ impl ShapeBakeCache {
             return hit;
         }
         let built = build();
-        if self.disk_store(key, &built) {
+        if let Some(bytes) = self.disk_store(key, &built) {
             self.blobs_built.fetch_add(1, Ordering::Relaxed);
+            self.bytes_written.fetch_add(bytes, Ordering::Relaxed);
         }
         built
     }
@@ -1316,6 +1332,12 @@ mod tests {
         assert_eq!(loads(&counter), 2, "the rewritten blob is good again");
     }
 
+    /// Blobs built and blobs reused.
+    fn counts(cache: &ShapeBakeCache) -> (u64, u64) {
+        let stats = cache.stats();
+        (stats.built, stats.reused)
+    }
+
     fn ensure_crate(cache: &ShapeBakeCache, batch: &CellColliderBatch, loads: &AtomicUsize) {
         cache.ensure_cell_blobs(
             batch,
@@ -1334,22 +1356,10 @@ mod tests {
         let counter = AtomicUsize::new(0);
         let cold = ShapeBakeCache::new(dir.path().to_owned());
         bake_crate(&cold, &crate_batch(1.0), 0.5, None, &counter);
-        assert_eq!(
-            cold.stats(),
-            BlobStats {
-                built: 1,
-                reused: 0
-            }
-        );
+        assert_eq!(counts(&cold), (1, 0));
         let relaunched = ShapeBakeCache::new(dir.path().to_owned());
         bake_crate(&relaunched, &crate_batch(1.0), 0.5, None, &counter);
-        assert_eq!(
-            relaunched.stats(),
-            BlobStats {
-                built: 0,
-                reused: 1
-            }
-        );
+        assert_eq!(counts(&relaunched), (0, 1));
     }
 
     #[test]
@@ -1361,13 +1371,25 @@ mod tests {
         batch.objects = crate_batch(1.0).objects;
         ensure_crate(&cache, &batch, &counter);
         assert_eq!(colbin_files(dir.path()).len(), 2);
-        assert_eq!(
-            cache.stats(),
-            BlobStats {
-                built: 2,
-                reused: 0
-            }
-        );
+        assert_eq!(counts(&cache), (2, 0));
+    }
+
+    #[test]
+    fn the_bytes_written_are_the_size_of_the_blobs_built_not_of_those_reused() {
+        let dir = tempfile::tempdir().unwrap();
+        let counter = AtomicUsize::new(0);
+        let cold = ShapeBakeCache::new(dir.path().to_owned());
+        let mut batch = ground_batch();
+        batch.objects = crate_batch(1.0).objects;
+        ensure_crate(&cold, &batch, &counter);
+        let on_disk: u64 = colbin_files(dir.path())
+            .iter()
+            .map(|blob| std::fs::metadata(blob).unwrap().len())
+            .sum();
+        assert_eq!(cold.stats().bytes_written, on_disk);
+        let warm = ShapeBakeCache::new(dir.path().to_owned());
+        ensure_crate(&warm, &batch, &counter);
+        assert_eq!(warm.stats().bytes_written, 0);
     }
 
     #[test]
@@ -1385,13 +1407,7 @@ mod tests {
         ensure_crate(&trusting, &crate_batch(1.0), &counter);
         assert_eq!(loads(&counter), 1, "the trusted blob was not rebuilt");
         assert_eq!(std::fs::read(&blob).unwrap(), b"definitely not bincode");
-        assert_eq!(
-            trusting.stats(),
-            BlobStats {
-                built: 0,
-                reused: 1
-            }
-        );
+        assert_eq!(counts(&trusting), (0, 1));
     }
 
     #[test]
@@ -1402,13 +1418,7 @@ mod tests {
         ensure_crate(&trusting, &crate_batch(1.0), &counter);
         assert_eq!(loads(&counter), 1);
         assert_eq!(colbin_files(dir.path()).len(), 1);
-        assert_eq!(
-            trusting.stats(),
-            BlobStats {
-                built: 1,
-                reused: 0
-            }
-        );
+        assert_eq!(counts(&trusting), (1, 0));
     }
 
     #[test]
@@ -1425,13 +1435,7 @@ mod tests {
         let healing = ShapeBakeCache::new(dir.path().to_owned());
         ensure_crate(&healing, &crate_batch(1.0), &counter);
         assert_eq!(loads(&counter), 2);
-        assert_eq!(
-            healing.stats(),
-            BlobStats {
-                built: 1,
-                reused: 0
-            }
-        );
+        assert_eq!(counts(&healing), (1, 0));
         assert_ne!(std::fs::read(&blob).unwrap(), b"definitely not bincode");
     }
 

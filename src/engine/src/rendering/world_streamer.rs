@@ -17,7 +17,7 @@ use crate::assets::db::landscapes::Landscape;
 use crate::assets::db::lights::Light;
 use crate::assets::db::material_swaps::SwapEntry;
 use crate::assets::db::placed_objects::PlacedObject;
-use crate::assets::layout::{MESHES_DIR, TEXTURES_DIR, below_meshes, texture_key};
+use crate::assets::layout::{TEXTURES_DIR, below_meshes, collision_manifest_path, texture_key};
 use crate::assets::types::animated_mesh::{AnimatedModel, LoadedModel, ModelAsset, ModelLoadError};
 use crate::assets::types::effect_params::{EffectBlend, EffectParams, EnvParams};
 use crate::assets::types::glb_key::glb_key;
@@ -83,9 +83,8 @@ mod staging;
 use crate::assets::pipboy_catalog::item_kind_of;
 use crate::shared_cache::SharedCache;
 use crate::sim::collision::{
-    CellColliderBatch, CollisionMeta, ObjectColliderGroup, PartLocal, PartShape, Placement,
-    SidecarData, TerrainColliderSpec, TerrainCollision, load_manifest, load_sidecar_file,
-    manifest_key,
+    CellColliderBatch, CollisionMeta, PartLocal, PartShape, SidecarData, TerrainColliderSpec,
+    TerrainCollision, load_manifest, load_sidecar_file, manifest_key,
 };
 use crate::sim::collision_box::CollisionBox;
 use crate::sim::pipboy::ItemKind;
@@ -95,6 +94,8 @@ use crate::water_world::{LoadedCell, VolumeShapes};
 use one_shot::OneShot;
 use staging::{DeferredSpawn, Ring, StagedCell, Staging};
 
+mod cell_collision;
+use cell_collision::{CollisionGroups, CollisionPlacements};
 mod effect_shapes;
 pub(crate) use effect_shapes::{AddonAttachment, AttachmentKey};
 use effect_shapes::{
@@ -110,6 +111,10 @@ use fire_hooks::{
 pub(crate) use fire_hooks::{LightKey, ModelLight, ParticleHost};
 use item_boxes::ItemBoxes;
 mod load_pacing;
+mod physics_prebake;
+#[cfg(test)]
+pub(crate) use physics_prebake::test_install;
+pub(crate) use physics_prebake::{PrebakeProgress, prebake_install};
 mod placeholders;
 mod ref_model;
 mod row_poses;
@@ -127,9 +132,9 @@ pub(crate) use world_edits::{
     dropped_item_rotation,
 };
 use world_edits::{
-    CellEdits, GroupBody, ItemBaseRole, PendingHide, PendingHides, RuntimeRefKeys, checked_drop,
-    drop_admission, drop_owner, group_body, item_base_role, join_drop, placed_item,
-    register_command, rotation_z_from_yaw, take_item,
+    CellEdits, ItemBaseRole, PendingHide, PendingHides, RuntimeRefKeys, checked_drop,
+    drop_admission, drop_owner, item_base_role, join_drop, placed_item, register_command,
+    rotation_z_from_yaw, take_item,
 };
 
 /// The registration of a full cell's colliders with the cell's edits; `None` for a cell that
@@ -1556,9 +1561,7 @@ impl WorldStreamer {
             grass,
             grass_models: GrassModelCache::new(asset_root),
             asset_root: asset_root.to_string(),
-            collision_manifest: load_manifest(&format!(
-                "{asset_root}/{MESHES_DIR}/collision_manifest.json"
-            )),
+            collision_manifest: load_manifest(&collision_manifest_path(asset_root)),
             player_layers: player_layers.clone(),
             resident_textures,
             texture_policy,
@@ -5321,9 +5324,14 @@ fn bake_cell_colliders(
     shared.bake_cache.bake_cell(
         batch,
         |path| load_collision_shapes(shared, path),
-        |path| animation_rig_for(shared, path).and_then(|rig| rig.moving_joint_fingerprint()),
+        |path| joint_fingerprint(shared, path),
         |path| ragdoll_sidecar_path(&shared.asset_root, path),
     )
+}
+
+/// The joints an animated mesh's collider blobs are keyed by; `None` for a mesh nothing moves.
+fn joint_fingerprint(shared: &WorkerShared, path: &str) -> Option<u64> {
+    animation_rig_for(shared, path).and_then(|rig| rig.moving_joint_fingerprint())
 }
 
 /// The volume a water mesh's water fills, from its collision sidecar. `None`
@@ -6067,10 +6075,7 @@ fn assemble_cell_payload<'a>(
     // Collision placements per mesh path. Full cells only; marker REFRs
     // (and everything skipped before the transform is built) collide
     // exactly as much as they render: not at all.
-    let mut placements_by_path: HashMap<String, Vec<Placement>> = HashMap::new();
-    // Placements of pick-upable item references, apart from `placements_by_path`: a
-    // static-only item mesh becomes a pinned body, never the plain refs sharing its path.
-    let mut item_placements_by_path: HashMap<String, Vec<Placement>> = HashMap::new();
+    let mut collision = CollisionPlacements::default();
     // Item records of those references with their mesh path; kept once the path collides.
     let mut item_candidates: Vec<(String, PlacedItem)> = Vec::new();
     let mut expanded_weapon_refs: HashSet<String> = HashSet::new();
@@ -6145,7 +6150,7 @@ fn assemble_cell_payload<'a>(
                         info,
                         shared,
                         &mut WeaponSinks {
-                            placements_by_path: &mut placements_by_path,
+                            placements_by_path: &mut collision.plain,
                             groups_by_key: &mut groups_by_key,
                             expanded_refs: &mut expanded_weapon_refs,
                         },
@@ -6177,22 +6182,9 @@ fn assemble_cell_payload<'a>(
                 .or_else(|| shared.base_material_swaps.get(base_key).cloned())
                 .filter(|s| shared.swap_entries.contains_key(s));
 
-            let scale = obj.scale as f32;
             let transform = refr_world(obj);
 
             if !is_lod && !is_marker {
-                // Same matrix the renderer uses, decomposed: rapier poses
-                // carry no scale, so it travels separately and is baked
-                // into the shape data at collider build time.
-                let (_, rotation, translation) = transform.to_scale_rotation_translation();
-                let placement = Placement {
-                    translation,
-                    rotation,
-                    scale,
-                    ref_key: obj.form_key.clone(),
-                    ragdoll_pose: obj.ragdoll_pose.as_deref().map(Arc::from),
-                    part_local: None,
-                };
                 let item_ref = obj.form_key.as_deref().filter(|_| info.pickable);
                 if let Some(form_key) = item_ref {
                     item_candidates.push((
@@ -6200,15 +6192,7 @@ fn assemble_cell_payload<'a>(
                         placed_item_of(obj, form_key, base_key, item_count),
                     ));
                 }
-                let collision_paths = if item_ref.is_some() {
-                    &mut item_placements_by_path
-                } else {
-                    &mut placements_by_path
-                };
-                collision_paths
-                    .entry(mesh_path.clone())
-                    .or_default()
-                    .push(placement);
+                collision.add_ref(obj, &mesh_path, transform, item_ref.is_some());
             }
 
             if let (false, Some(form_key)) = (is_lod, obj.form_key.as_deref()) {
@@ -6252,86 +6236,20 @@ fn assemble_cell_payload<'a>(
                 .mesh_cache
                 .resolve(&paths, |path| parse_glb_submeshes(shared, path), |_| 1);
 
-        // Mesh paths whose sidecar marks them Havok-dynamic; their render
-        // instances become per-frame-updated rigid bodies. Built from the same
-        // sidecar resolve as the collision batch below (LOD cells stay empty).
-        let mut dynamic_paths: HashSet<String> = HashSet::new();
-        // Mesh paths whose sidecar describes a ragdoll: their placements track
-        // entities (row hiding, skinned replacement) like animated objects.
-        let mut ragdoll_paths: HashSet<String> = HashSet::new();
-        // Static-only item meshes: their item placements are pinned bodies, whose rows track
-        // entities like dynamic ones so a taken item can be hidden.
-        let mut pinned_paths: HashSet<String> = HashSet::new();
-        // Item meshes that collide: only their references hold a body and are items.
-        let mut item_collision_paths: HashSet<String> = HashSet::new();
-
-        // Assemble the cell's collision batch from .col.json sidecars
-        // only. No sidecar means the vanilla NIF has no Havok collision
-        // (wires, vines, decals, FX) and the mesh is walk-through — a
-        // render-AABB fallback box here turns ~28% of Commonwealth
-        // placements into invisible walls.
+        // The render half reads which paths collide as which body; LOD
+        // cells have no collision and keep these empty.
+        let mut groups = CollisionGroups::default();
         if !is_lod {
-            let mut objects = Vec::new();
-            if !placements_by_path.is_empty() || !item_placements_by_path.is_empty() {
-                // Decide which meshes collide and which are dynamic from the
-                // in-memory manifest — no filesystem access. A manifest entry
-                // exists iff the mesh has a `.col.json` (the installer indexes
-                // only meshes with collision); the shapes themselves load lazily
-                // at bake time, only on a cold `.colbin` miss.
-                let _load_span = info_span!(
-                    "load_collision",
-                    paths = placements_by_path.len() + item_placements_by_path.len()
-                )
-                .entered();
-                let groups = placements_by_path
-                    .drain()
-                    .map(|(path, placements)| (path, placements, false))
-                    .chain(
-                        item_placements_by_path
-                            .drain()
-                            .map(|(path, placements)| (path, placements, true)),
-                    );
-                for (path, placements, items) in groups {
-                    if let Some(meta) = shared.collision_manifest.get(&manifest_key(&path)) {
-                        let GroupBody { dynamic, pinned } =
-                            group_body(items, meta.dynamic, dropped);
-                        if dynamic {
-                            dynamic_paths.insert(path.clone());
-                        }
-                        if pinned {
-                            pinned_paths.insert(path.clone());
-                        }
-                        if items {
-                            item_collision_paths.insert(path.clone());
-                        }
-                        let ragdoll_sidecar = meta
-                            .ragdoll
-                            .then(|| ragdoll_sidecar_path(&shared.asset_root, &path))
-                            .flatten();
-                        if meta.ragdoll {
-                            ragdoll_paths.insert(path.clone());
-                        }
-                        objects.push(ObjectColliderGroup {
-                            path,
-                            placements,
-                            dynamic,
-                            mass: meta.mass,
-                            ragdoll_sidecar,
-                            water: meta.water.clone(),
-                            pinned,
-                        });
-                    }
-                }
-            }
+            groups = collision.into_groups(shared, dropped);
             result.items.extend(
                 item_candidates
                     .drain(..)
-                    .filter(|(path, _)| item_collision_paths.contains(path))
+                    .filter(|(path, _)| groups.item_paths.contains(path))
                     .map(|(_, item)| item),
             );
             let batch = Arc::new(CellColliderBatch {
                 terrain: terrain_collider,
-                objects,
+                objects: std::mem::take(&mut groups.objects),
             });
             {
                 // Trimesh BVH builds happen here, off the main thread — add_cell
@@ -6354,11 +6272,12 @@ fn assemble_cell_payload<'a>(
             },
         ) in groups_by_key
         {
-            let dynamic =
-                weapon_part || dynamic_paths.contains(&path) || pinned_paths.contains(&path);
+            let dynamic = weapon_part
+                || groups.dynamic_paths.contains(&path)
+                || groups.pinned_paths.contains(&path);
             if let Some(submeshes) = resolved.get(&path) {
                 if submeshes.has_content() {
-                    let ragdoll = ragdoll_paths.contains(&path);
+                    let ragdoll = groups.ragdoll_paths.contains(&path);
                     let tracks_entities =
                         dynamic || ragdoll || (!is_lod && is_animated_model(submeshes));
                     let overrides = swap
