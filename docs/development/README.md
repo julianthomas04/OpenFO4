@@ -79,7 +79,7 @@ Warnings are errors in CI. Fix locally before pushing.
 
 ## CI
 
-`.github/workflows/ci.yml` runs on every push and pull request; a newer push on the same ref cancels the older run. Permissions are read-only. The same steps run locally through `ci.ps1`.
+`.github/workflows/ci.yml` runs on every pull request and on every push to `main` and `development`; a newer push on the same ref cancels the older run. Permissions are read-only. The same steps run locally through `ci.ps1`.
 
 | Job | Runner | Checks |
 |---|---|---|
