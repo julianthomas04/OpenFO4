@@ -79,7 +79,7 @@ Warnings are errors in CI. Fix locally before pushing.
 
 ## CI
 
-`.github/workflows/ci.yml` runs on every pull request and on every push to `main` and `development`; a newer push on the same ref cancels the older run. Permissions are read-only. The same steps run locally through `ci.ps1`.
+`.github/workflows/ci.yml` runs on every pull request and on every push to `main` and `development`; a newer push on the same ref cancels the older run. A push to any other branch runs no CI until a pull request exists for it, so run `pwsh ci.ps1` locally before you open one. Permissions are read-only. The same steps run locally through `ci.ps1`.
 
 | Job | Runner | Checks |
 |---|---|---|
@@ -134,7 +134,7 @@ Licences must be on the allow list in `deny.toml` (permissive licences only). Ad
 Coverage is reported, never gated: there is no target and a PR is not judged on the number. It is a map of untested areas, not a goal.
 
 - Locally: `pwsh ci.ps1 -Coverage`. Rust output: `coverage/rust/lcov.info` and `summary.txt`; C# output: `coverage/dotnet/report/` (`SummaryGithub.md`, `Summary.txt`, `Cobertura.xml`). Open `lcov.info` in an editor extension such as Coverage Gutters.
-- In CI (pushes to `main` and `development`): each coverage job writes a summary to the GitHub job summary and uploads the reports as the `rust-coverage` and `dotnet-coverage` artifacts. No external service is used.
+- In CI, `rust-coverage` runs on pushes to `main` and `development` only and uploads the `rust-coverage` artifact; the `dotnet` job collects coverage on pull requests and pushes and uploads the `dotnet-coverage` artifact. Both write a summary to the GitHub job summary. No external service is used.
 - Rust coverage excludes doctests.
 
 ## Testing philosophy and conventions
