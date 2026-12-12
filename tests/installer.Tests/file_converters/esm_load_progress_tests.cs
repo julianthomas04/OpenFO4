@@ -1,6 +1,7 @@
 using AssetConverter;
 using AssetConverter.Pipeline;
 using AssetConverter.Progress;
+using InstallerTests.Support;
 using Microsoft.Data.Sqlite;
 using Mutagen.Bethesda.Fallout4;
 using Xunit;
@@ -112,16 +113,10 @@ namespace InstallerTests
         public async Task Load_ASystemicNavMeshFailure_IsRaisedByTheDiscoveryWithTheErrorsItFound()
         {
             var strict = new ESMLoader(Path.Combine(_directory.Path, "strict.db")) { Memory = MemoryBudget.Unlimited(), NavMeshMaxSkippedFraction = 0 };
-            var originalError = Console.Error;
             var captured = new StringWriter();
-            Console.SetError(captured);
-            try
+            using (FlowConsole.RedirectError(captured))
             {
                 await Assert.ThrowsAsync<NavMeshExtractionException>(() => strict.LoadESMAsync(_fixture.EsmPath, ct: TestContext.Current.CancellationToken));
-            }
-            finally
-            {
-                Console.SetError(originalError);
             }
 
             Assert.Contains("NAVM ERROR", captured.ToString(), StringComparison.Ordinal);

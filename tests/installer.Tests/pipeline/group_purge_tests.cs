@@ -1,5 +1,6 @@
 using AssetConverter;
 using AssetConverter.Pipeline;
+using InstallerTests.Support;
 using Xunit;
 
 namespace InstallerTests.Pipeline
@@ -7,14 +8,14 @@ namespace InstallerTests.Pipeline
     [Collection("Console redirection")]
     public sealed class GroupPurgeTests : IDisposable
     {
-        private readonly TextWriter _originalOut = Console.Out;
+        private readonly IDisposable _redirectOut;
         private readonly TempDirectory _root = new();
 
-        public GroupPurgeTests() => Console.SetOut(new StringWriter());
+        public GroupPurgeTests() => _redirectOut = FlowConsole.RedirectOut(new StringWriter());
 
         public void Dispose()
         {
-            Console.SetOut(_originalOut);
+            _redirectOut.Dispose();
             _root.Dispose();
         }
 

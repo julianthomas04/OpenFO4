@@ -1,5 +1,6 @@
 using AssetConverter.Pipeline;
 using AssetConverter.Progress;
+using InstallerTests.Support;
 using Xunit;
 
 namespace InstallerTests.Pipeline
@@ -10,14 +11,14 @@ namespace InstallerTests.Pipeline
     {
         private static readonly TimeSpan Patience = TimeSpan.FromSeconds(30);
 
-        private readonly TextWriter _originalError = Console.Error;
+        private readonly IDisposable _redirectError;
         private readonly List<string> _events = [];
 
-        public InstallPipelineCollisionLanesTests() => Console.SetError(new StringWriter());
+        public InstallPipelineCollisionLanesTests() => _redirectError = FlowConsole.RedirectError(new StringWriter());
 
         public void Dispose()
         {
-            Console.SetError(_originalError);
+            _redirectError.Dispose();
             InstallProgress.Stop();
         }
 

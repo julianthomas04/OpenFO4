@@ -1,5 +1,6 @@
 using AssetConverter.Pipeline;
 using AssetConverter.Progress;
+using InstallerTests.Support;
 using Xunit;
 
 namespace InstallerTests.Pipeline
@@ -8,20 +9,20 @@ namespace InstallerTests.Pipeline
     [Collection("Console redirection")]
     public sealed class InstallPipelineGroupLanesTests : IDisposable
     {
-        private readonly TextWriter _originalOut = Console.Out;
-        private readonly TextWriter _originalError = Console.Error;
+        private readonly IDisposable _redirectOut;
+        private readonly IDisposable _redirectError;
 
         public InstallPipelineGroupLanesTests()
         {
-            Console.SetOut(new StringWriter());
-            Console.SetError(new StringWriter());
+            _redirectOut = FlowConsole.RedirectOut(new StringWriter());
+            _redirectError = FlowConsole.RedirectError(new StringWriter());
             InstallProgress.Start([new StepDefinition(InstallSteps.ConvertAudio), new StepDefinition(InstallSteps.ExtractInterface)]);
         }
 
         public void Dispose()
         {
-            Console.SetOut(_originalOut);
-            Console.SetError(_originalError);
+            _redirectOut.Dispose();
+            _redirectError.Dispose();
             InstallProgress.Stop();
         }
 

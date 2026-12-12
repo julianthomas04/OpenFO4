@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using AssetConverter;
+using InstallerTests.Support;
 using Xunit;
 
 namespace InstallerTests
@@ -10,12 +11,10 @@ namespace InstallerTests
     {
         private static readonly TimeSpan Patience = TimeSpan.FromSeconds(30);
 
-        private readonly TextWriter _originalError = Console.Error;
         private readonly List<Process> _started = new();
 
         public void Dispose()
         {
-            Console.SetError(_originalError);
             foreach (var process in _started)
             {
                 if (!process.HasExited) process.Kill(entireProcessTree: true);
@@ -73,7 +72,7 @@ namespace InstallerTests
         public void KillingAWorkerThatAlreadyExitedIsNotAnError()
         {
             var errors = new StringWriter();
-            Console.SetError(errors);
+            using var redirect = FlowConsole.RedirectError(errors);
             var worker = StartCommand(seconds: 1);
             Assert.True(worker.WaitForExit(Patience));
 
@@ -86,7 +85,7 @@ namespace InstallerTests
         public void KillingAWorkerThatWasNeverStartedIsNotAnError()
         {
             var errors = new StringWriter();
-            Console.SetError(errors);
+            using var redirect = FlowConsole.RedirectError(errors);
             using var neverStarted = new Process { StartInfo = new ProcessStartInfo("ping") };
 
             CollisionWorkerProcess.KillWorker(neverStarted);
@@ -119,7 +118,7 @@ namespace InstallerTests
         public void LoweringThePriorityOfAWorkerThatAlreadyExitedWarnsInsteadOfFailing()
         {
             var errors = new StringWriter();
-            Console.SetError(errors);
+            using var redirect = FlowConsole.RedirectError(errors);
             var worker = StartCommand(seconds: 1);
             Assert.True(worker.WaitForExit(Patience));
 

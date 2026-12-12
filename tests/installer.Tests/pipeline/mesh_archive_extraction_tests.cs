@@ -3,6 +3,7 @@ using AssetConverter.Logging;
 using AssetConverter.Pipeline;
 using AssetConverter.Progress;
 using InstallerTests.Archives;
+using InstallerTests.Support;
 using Xunit;
 
 namespace InstallerTests.Pipeline
@@ -23,7 +24,7 @@ namespace InstallerTests.Pipeline
         private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
         private readonly TempDirectory _root = new();
-        private readonly ConsoleCapture _capture = ConsoleCapture.Start(new LogBuffer(1000));
+        private readonly ConsoleCapture _capture = ConsoleCapture.Start(new LogBuffer(1000), FlowConsole.Binding);
         private readonly InstallLocations _paths;
 
         public MeshArchiveExtractionTests()

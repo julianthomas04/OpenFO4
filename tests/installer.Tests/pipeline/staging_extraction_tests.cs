@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using AssetConverter.Logging;
 using AssetConverter.Pipeline;
 using InstallerTests.Archives;
+using InstallerTests.Support;
 using Xunit;
 
 namespace InstallerTests.Pipeline
@@ -217,7 +218,7 @@ namespace InstallerTests.Pipeline
             WriteArchive("b.ba2", Entry(@"meshes\two.nif", 50, 2));
             var order = new List<string>();
             var log = new LogBuffer(100);
-            using var capture = ConsoleCapture.Start(log);
+            using var capture = ConsoleCapture.Start(log, FlowConsole.Binding);
             using var extraction = Open(
                 Source("missing.ba2") with { MissingArchiveMessage = path => $"CUSTOM {Path.GetFileName(path)}", OnFinished = () => order.Add("missing done") },
                 Source("b.ba2") with { OnFinished = () => order.Add("b done") });

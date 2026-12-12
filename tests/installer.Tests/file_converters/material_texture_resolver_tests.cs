@@ -12,14 +12,14 @@ namespace InstallerTests
         private const string EffectMaterial = @"effects\rain.bgem";
 
         private readonly TempDirectory _root = new();
-        private readonly TextWriter _originalOut = Console.Out;
+        private readonly IDisposable _redirectOut;
         private readonly StringWriter _output = new();
 
-        public MaterialTextureResolverTests() => Console.SetOut(_output);
+        public MaterialTextureResolverTests() => _redirectOut = FlowConsole.RedirectOut(_output);
 
         public void Dispose()
         {
-            Console.SetOut(_originalOut);
+            _redirectOut.Dispose();
             _root.Dispose();
         }
 

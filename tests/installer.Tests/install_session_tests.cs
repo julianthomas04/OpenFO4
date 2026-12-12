@@ -2,11 +2,15 @@ using AssetConverter;
 using AssetConverter.InstallerUi;
 using AssetConverter.Pipeline;
 using AssetConverter.Progress;
+using InstallerTests.Support;
 using Xunit;
 
 namespace InstallerTests
 {
-    /// <summary>The headless run of a full install: console capture into install.log, the step lines and the process exit code.</summary>
+    /// <summary>
+    /// The headless run of a full install: console capture into install.log, the step lines and the process exit code. The tests that start a
+    /// session keep the process-wide console on purpose, since that is what the session captures; they only look for specific text.
+    /// </summary>
     [Collection("Console redirection")]
     public sealed class InstallSessionTests : IDisposable
     {
@@ -323,7 +327,7 @@ namespace InstallerTests
         public void AStartupFailureIsReportedAsOneClearMessageAndExitCodeOne()
         {
             var error = new StringWriter();
-            Console.SetError(error);
+            using var redirect = FlowConsole.RedirectError(error);
             var ex = new InstallStartupException("Cannot write the install log 'x'.", new IOException("sharing violation"));
 
             int exitCode = InstallSession.ReportStartupFailure(ex);
@@ -431,7 +435,7 @@ namespace InstallerTests
         [Fact]
         public void AStartupFailureIsAppendedToTheInstallLogWhenOneIsGiven()
         {
-            Console.SetError(new StringWriter());
+            using var redirect = FlowConsole.RedirectError(new StringWriter());
             File.WriteAllText(LogPath, "earlier run\n");
 
             InstallSession.ReportStartupFailure(new InstallStartupException("Close OpenFO4 before reinstalling."), LogPath);
@@ -445,7 +449,7 @@ namespace InstallerTests
         public void AStartupFailureThatCannotBeLoggedIsStillReportedWithTheReasonForTheLogFailure()
         {
             var error = new StringWriter();
-            Console.SetError(error);
+            using var redirect = FlowConsole.RedirectError(error);
             string unwritable = Path.Combine(_directory, "missing-folder", "install.log");
 
             int exitCode = InstallSession.ReportStartupFailure(new InstallStartupException("boom"), unwritable);

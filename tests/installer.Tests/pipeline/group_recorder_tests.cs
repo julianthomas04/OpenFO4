@@ -1,4 +1,5 @@
 using AssetConverter.Pipeline;
+using InstallerTests.Support;
 using Xunit;
 
 namespace InstallerTests.Pipeline
@@ -8,19 +9,19 @@ namespace InstallerTests.Pipeline
     {
         private static readonly GameInputs Inputs = new("en", new string('b', 64));
 
-        private readonly TextWriter _originalError = Console.Error;
+        private readonly IDisposable _redirectError;
         private readonly StringWriter _errors = new();
         private readonly TempDirectory _root = new();
 
         public GroupRecorderTests()
         {
-            Console.SetError(_errors);
+            _redirectError = FlowConsole.RedirectError(_errors);
             Locations.CreateOutputDirectories();
         }
 
         public void Dispose()
         {
-            Console.SetError(_originalError);
+            _redirectError.Dispose();
             _root.Dispose();
         }
 

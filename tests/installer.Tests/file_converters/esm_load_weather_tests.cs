@@ -276,14 +276,14 @@ namespace InstallerTests
     public sealed class WeatherSoundFailureTests : IDisposable
     {
         readonly TempDirectory _directory = new();
-        readonly TextWriter _originalOut = Console.Out;
+        readonly IDisposable _redirectOut;
         readonly StringWriter _output = new();
 
-        public WeatherSoundFailureTests() => Console.SetOut(_output);
+        public WeatherSoundFailureTests() => _redirectOut = FlowConsole.RedirectOut(_output);
 
         public void Dispose()
         {
-            Console.SetOut(_originalOut);
+            _redirectOut.Dispose();
             SqliteConnection.ClearAllPools();
             _directory.Dispose();
         }
@@ -313,14 +313,14 @@ namespace InstallerTests
     public sealed class GodRaysShortDataTests : IDisposable
     {
         readonly TempDirectory _directory = new();
-        readonly TextWriter _originalOut = Console.Out;
+        readonly IDisposable _redirectOut;
         readonly StringWriter _output = new();
 
-        public GodRaysShortDataTests() => Console.SetOut(_output);
+        public GodRaysShortDataTests() => _redirectOut = FlowConsole.RedirectOut(_output);
 
         public void Dispose()
         {
-            Console.SetOut(_originalOut);
+            _redirectOut.Dispose();
             SqliteConnection.ClearAllPools();
             _directory.Dispose();
         }
@@ -353,21 +353,21 @@ namespace InstallerTests
     public sealed class ShaderParticleMaterialTests : IDisposable
     {
         readonly TempDirectory _directory = new();
-        readonly TextWriter _originalOut = Console.Out;
-        readonly TextWriter _originalError = Console.Error;
+        readonly IDisposable _redirectOut;
+        readonly IDisposable _redirectError;
         readonly StringWriter _output = new();
         readonly StringWriter _errors = new();
 
         public ShaderParticleMaterialTests()
         {
-            Console.SetOut(_output);
-            Console.SetError(_errors);
+            _redirectOut = FlowConsole.RedirectOut(_output);
+            _redirectError = FlowConsole.RedirectError(_errors);
         }
 
         public void Dispose()
         {
-            Console.SetOut(_originalOut);
-            Console.SetError(_originalError);
+            _redirectOut.Dispose();
+            _redirectError.Dispose();
             SqliteConnection.ClearAllPools();
             _directory.Dispose();
         }

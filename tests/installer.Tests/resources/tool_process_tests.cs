@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using AssetConverter;
+using InstallerTests.Support;
 using Xunit;
 
 namespace InstallerTests
@@ -7,13 +8,10 @@ namespace InstallerTests
     [Collection("Console redirection")]
     public sealed class ToolProcessTests : IDisposable
     {
-        private readonly TextWriter _originalError = Console.Error;
-
         public ToolProcessTests() => ToolProcess.ResetPriorityWarning();
 
         public void Dispose()
         {
-            Console.SetError(_originalError);
             ToolProcess.ResetPriorityWarning();
         }
 
@@ -29,7 +27,7 @@ namespace InstallerTests
         public void FailingToLowerThePriorityWarnsOncePerProcessRunNotOncePerTool()
         {
             var errors = new StringWriter();
-            Console.SetError(errors);
+            using var redirect = FlowConsole.RedirectError(errors);
             using var first = ExitedProcess();
             using var second = ExitedProcess();
 

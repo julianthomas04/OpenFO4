@@ -5,6 +5,7 @@ using AssetConverter;
 using AssetConverter.Logging;
 using AssetConverter.Pipeline;
 using AssetConverter.Progress;
+using InstallerTests.Support;
 using Xunit;
 
 namespace InstallerTests
@@ -29,7 +30,7 @@ namespace InstallerTests
 
         public CollisionWorkerProcessTests()
         {
-            _capture = ConsoleCapture.Start(_log);
+            _capture = ConsoleCapture.Start(_log, FlowConsole.Binding);
             InstallProgress.Start([new StepDefinition(Step)]);
         }
 

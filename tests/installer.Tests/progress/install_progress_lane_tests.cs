@@ -1,5 +1,6 @@
 using AssetConverter.Logging;
 using AssetConverter.Progress;
+using InstallerTests.Support;
 using Xunit;
 
 namespace InstallerTests.Progress
@@ -8,13 +9,13 @@ namespace InstallerTests.Progress
     [Collection("Console redirection")]
     public sealed class InstallProgressLaneTests : IDisposable
     {
-        private readonly TextWriter _originalError = Console.Error;
+        private readonly TextWriter _originalError = FlowConsole.Binding.Get(StandardStream.Error);
         private readonly LogBuffer _errors = new(100);
         private readonly ConsoleCapture _capture;
 
         public InstallProgressLaneTests()
         {
-            _capture = ConsoleCapture.Start(_errors);
+            _capture = ConsoleCapture.Start(_errors, FlowConsole.Binding);
             InstallProgress.Start([new StepDefinition("Pump"), new StepDefinition("Meshes"), new StepDefinition("Database")]);
         }
 
@@ -22,7 +23,7 @@ namespace InstallerTests.Progress
         {
             InstallProgress.Stop();
             _capture.Dispose();
-            Assert.Same(_originalError, Console.Error);
+            Assert.Same(_originalError, FlowConsole.Binding.Get(StandardStream.Error));
         }
 
         private static StepStatus StatusOf(string name) => InstallProgress.Model!.GetSnapshot().Steps.Single(s => s.Name == name).Status;
