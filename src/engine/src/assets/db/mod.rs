@@ -1,5 +1,6 @@
 pub mod activators;
 pub mod addon_nodes;
+pub mod armor_addons;
 pub mod cells;
 pub mod collision_layers;
 pub mod conditions;
@@ -331,6 +332,23 @@ impl DbClient {
     #[instrument(skip(self))]
     pub fn get_race_template(&self, race: &str) -> anyhow::Result<Option<String>> {
         race_subgraphs::template_race(&self.conn, race)
+    }
+
+    /// The addons the armor is worn through, in record order; errors when a link names an addon
+    /// the database lacks.
+    #[instrument(skip(self))]
+    pub fn get_armor_addons(
+        &self,
+        armor: &str,
+    ) -> anyhow::Result<Vec<armor_addons::ArmorAddonRow>> {
+        armor_addons::ArmorAddonRow::list_for_armor(&self.conn, armor)
+    }
+
+    /// The naked-skin armor of the race, `None` when it names none; errors when the race is
+    /// unknown.
+    #[instrument(skip(self))]
+    pub fn get_race_skin(&self, race: &str) -> anyhow::Result<Option<String>> {
+        armor_addons::race_skin(&self.conn, race)
     }
 
     /// The form key of the race with this editor id; `None` when no race has it, an error when
