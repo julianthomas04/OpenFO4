@@ -14,13 +14,11 @@ use super::ref_model::{RefModel, Rolls, walk_refs};
 use super::weapons::WeaponSinks;
 use super::{
     WorkerShared, expand_weapon_refr, joint_fingerprint, load_collision_shapes,
-    ragdoll_sidecar_path, refr_world, resolve_cell_terrain, terrain_collider_spec,
-    try_worldspace_persistents,
+    ragdoll_sidecar_path, refr_world, try_worldspace_persistents,
 };
 use crate::assets::db::DbClient;
 use crate::assets::db::placed_objects::PlacedObject;
 use crate::assets::types::grass_placement::GrassSettings;
-use crate::assets::types::terrain;
 use crate::rendering::texture_streaming::policy::ResidencyPolicy;
 use crate::sim::bake::BlobStats;
 use crate::sim::collision::{CellColliderBatch, ObjectColliderGroup, TerrainCollision};
@@ -243,16 +241,6 @@ impl Baker<'_> {
         (gx, gy): (i32, i32),
         cell_form_key: &str,
     ) -> anyhow::Result<CellColliderBatch> {
-        let landscape = self
-            .connections
-            .query(|db| db.get_landscape_at(worldspace, gx, gy))
-            .context("its landscape could not be looked up")?;
-        // A LAND that does not build fails the game's terrain alike; it is logged there.
-        let terrain = resolve_cell_terrain(Ok(landscape), gx, gy, |landscape| {
-            let cpu = terrain::build_cell_cpu(landscape, &self.shared.ltex_to_diffuse)?;
-            Ok(((), TerrainCollision::Present(terrain_collider_spec(&cpu))))
-        })
-        .collision;
         let placed = self.placed_objects(cell_form_key)?;
         let persistents = self
             .connections
@@ -262,7 +250,7 @@ impl Baker<'_> {
         Ok(collision_batch(
             self.shared,
             placed.iter().chain(persistent),
-            terrain,
+            TerrainCollision::Absent,
             false,
         ))
     }
@@ -392,7 +380,7 @@ mod tests {
     const WRENCH: &str = "000201:T.esm";
     const GUN: &str = "000202:T.esm";
 
-    /// One exterior cell with terrain, a worldspace persistent rock folded into it and an
+    /// One exterior cell, a worldspace persistent rock folded into it and an
     /// interior. Rocks sit at four scales; the can is a placed item; the bottle is dynamic; a
     /// leveled reference at scale 2 rolls the wrench or the gun, neither placed anywhere else.
     const INSTALL: &str = r#"
@@ -432,12 +420,12 @@ mod tests {
         ("wrench.nif", false),
         ("gun.nif", false),
     ];
-    /// The terrain, the rock at four scales, the bottle, the can placed and dropped, and the
+    /// The rock at four scales, the bottle, the can placed and dropped, and the
     /// wrench and the gun each rolled at scale 2 and placed and dropped at scale 1.
-    const DISTINCT_BLOBS: u64 = 14;
-    /// What loading the exterior and the interior reads: the terrain, the four rocks, the bottle,
-    /// the can and the one roll.
-    const CELL_LOAD_BLOBS: u64 = 8;
+    const DISTINCT_BLOBS: u64 = 13;
+    /// What loading the exterior and the interior reads: the four rocks, the bottle, the can and
+    /// the one roll.
+    const CELL_LOAD_BLOBS: u64 = 7;
 
     fn install_with(statements: &str) -> TestInstall {
         let install = TestInstall::new(
@@ -605,16 +593,6 @@ mod tests {
         let error = format!("{:#}", prebaked(&install).unwrap_err());
         assert!(error.contains(CELL), "{error}");
         assert!(error.contains("persistent references"), "{error}");
-    }
-
-    #[test]
-    fn a_cell_whose_landscape_cannot_be_read_fails_the_bake_naming_the_cell() {
-        let install = install_with(
-            "UPDATE landscapes SET vertex_height_map = 'not a blob' WHERE form_key = '000013:T.esm';",
-        );
-        let error = format!("{:#}", prebaked(&install).unwrap_err());
-        assert!(error.contains(CELL), "{error}");
-        assert!(error.contains("landscape"), "{error}");
     }
 
     #[test]
