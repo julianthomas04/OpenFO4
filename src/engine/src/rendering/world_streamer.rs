@@ -122,7 +122,7 @@ mod weapons;
 mod world_edits;
 use load_pacing::{IntegrationProgress, LoadFrameMeter, integration_must_stop};
 use placeholders::{Placeholders, RollState, read_leveled_lists};
-use ref_model::{MeshRef, RefModel, resolve_ref_model, spawns, stands_alone};
+use ref_model::{MeshRef, RefModel, Rolls, walk_refs};
 use weapons::{
     BodyKind, WeaponAssemblies, WeaponBase, WeaponRecords, WeaponRefr, WeaponSinks,
     add_weapon_parts, trace_enabled,
@@ -1480,7 +1480,8 @@ impl WorldStreamer {
         let (tx_req, rx_req) = crossbeam_channel::unbounded::<CellRequest>();
         let (tx_res, rx_res) = mpsc::sync_channel::<WorkerResponse>(pool_size * 2);
 
-        let shared = Arc::new(WorkerShared::load(
+        // The game plays on with the fallbacks; each was logged where it was taken.
+        let (shared, _fallbacks) = WorkerShared::load(
             &db,
             asset_root,
             resident_textures,
@@ -1488,7 +1489,8 @@ impl WorldStreamer {
             grass_settings,
             active_workers.clone(),
             epoch_arc.clone(),
-        )?);
+        )?;
+        let shared = Arc::new(shared);
 
         for index in 0..pool_size {
             let rx = rx_req.clone();
@@ -4873,6 +4875,31 @@ struct WorkerShared {
     epoch: Arc<AtomicU64>,
 }
 
+/// The parts of an install the cell workers could not read and replaced with a fallback, each
+/// logged where it was replaced. The game plays on with the fallbacks; an offline bake must not.
+#[derive(Debug, Default)]
+pub(super) struct Fallbacks(Vec<String>);
+
+impl Fallbacks {
+    fn note(&mut self, part: &str, error: &dyn std::fmt::Display) {
+        self.0.push(format!("{part} ({error:#})"));
+    }
+
+    fn extend(&mut self, other: Fallbacks) {
+        self.0.extend(other.0);
+    }
+
+    /// An error naming every fallback, if there is any.
+    pub(super) fn into_result(self) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            self.0.is_empty(),
+            "parts of the install could not be read: {}",
+            self.0.join("; ")
+        );
+        Ok(())
+    }
+}
+
 impl WorkerShared {
     /// The lookups and caches of the cell workers for the install at `asset_root`, read from `db`.
     fn load(
@@ -4883,19 +4910,23 @@ impl WorkerShared {
         grass_settings: GrassSettings,
         active_workers: Arc<AtomicUsize>,
         epoch: Arc<AtomicU64>,
-    ) -> anyhow::Result<Self> {
-        let lights = load_lights(db);
+    ) -> anyhow::Result<(Self, Fallbacks)> {
+        let mut fallbacks = Fallbacks::default();
+        let lights = load_lights(db, &mut fallbacks);
         let BaseLookup {
             bases: base_object_lookup,
             weapon_mods,
             marker_bases,
+            fallbacks: base_fallbacks,
         } = build_base_object_lookup(db, &lights);
+        fallbacks.extend(base_fallbacks);
         let placeholders = Placeholders::new(marker_bases, read_leveled_lists(db)?);
         let light_lookup = build_light_lookup(&lights, db.schema().light_columns_present);
         let light_models = build_light_models(&lights);
         let addon_nodes = db.get_addon_nodes()?;
         let player_layers = db.get_player_collision_layers().unwrap_or_else(|error| {
             error!("collision layers unreadable ({error:#}); every collision shape stays solid");
+            fallbacks.note("the collision layers", &error);
             PlayerCollisionLayers::all_solid()
         });
 
@@ -4905,10 +4936,12 @@ impl WorkerShared {
         // after the swap work still runs against an older database.
         let base_material_swaps = db.get_base_material_swaps().unwrap_or_else(|e| {
             warn!("base material swaps unavailable (pre-swap DB?): {e}");
+            fallbacks.note("the base material swaps", &e);
             HashMap::new()
         });
         let swap_entries = db.get_material_swap_entries().unwrap_or_else(|e| {
             warn!("material swap entries unavailable (pre-swap DB?): {e}");
+            fallbacks.note("the material swap entries", &e);
             HashMap::new()
         });
         info!(
@@ -4950,7 +4983,13 @@ impl WorkerShared {
         }
         let ltex_to_diffuse = Arc::new(ltex_to_diffuse);
         let grass = GrassWorkerData::load(db, asset_root, grass_settings);
-        Ok(Self {
+        let collision_manifest = load_manifest(&collision_manifest_path(asset_root))
+            .unwrap_or_else(|error| {
+                error!("collision: {error:#}; ALL object collision disabled");
+                fallbacks.note("the collision manifest", &error);
+                HashMap::new()
+            });
+        let shared = Self {
             base_object_lookup,
             placeholders,
             rolls: RollState::new(seed_from_clock()),
@@ -4964,7 +5003,7 @@ impl WorkerShared {
             grass,
             grass_models: GrassModelCache::new(asset_root),
             asset_root: asset_root.to_string(),
-            collision_manifest: load_manifest(&collision_manifest_path(asset_root)),
+            collision_manifest,
             player_layers: player_layers.clone(),
             resident_textures,
             texture_policy,
@@ -4980,7 +5019,8 @@ impl WorkerShared {
             persistent_by_grid: Mutex::new(HashMap::new()),
             active_workers,
             epoch,
-        })
+        };
+        Ok((shared, fallbacks))
     }
 }
 
@@ -6116,49 +6156,36 @@ fn assemble_cell_payload<'a>(
     // Full-detail placements of doors/containers/activators/furniture; the ones
     // whose model turns out animated become activatable objects.
     let mut interactables: Vec<InteractablePlacement<'a>> = Vec::new();
-    let roll = (!is_lod && !dropped).then(|| shared.rolls.next_cell());
-    let is_item = |key: &str| shared.base_object_lookup.contains_key(key);
+    let rolls = if is_lod || dropped {
+        Rolls::Unrolled
+    } else {
+        Rolls::Load(shared.rolls.next_cell())
+    };
+    // Lights are never baked into precombined meshes, so they are
+    // placed before the precombined skip, in full-detail cells only.
+    let place_lights = |obj: &PlacedObject| {
+        if let (false, Some(base_key)) = (is_lod, obj.base_object.as_deref())
+            && let Some(light) = shared.light_lookup.get(base_key)
+        {
+            let light_index = result.lights.len() as u32;
+            if place_light(
+                light.place(obj),
+                base_key,
+                &mut result.lights,
+                &mut result.shadow_lamps,
+            ) && let Some(model) = shared.light_models.get(base_key)
+            {
+                result.light_models.push(LightModelRef {
+                    light_index,
+                    model: Arc::clone(model),
+                    frame: Mat3::from_mat4(placement_rotation(obj)) * obj.scale as f32,
+                });
+            }
+        }
+    };
     {
         let _span = info_span!("resolve_transforms", count = placement_count).entered();
-        for obj in placements {
-            if !spawns(obj) {
-                continue;
-            }
-
-            let Some(base_key) = &obj.base_object else {
-                continue;
-            };
-
-            // Lights are never baked into precombined meshes, so they are
-            // placed before the precombined skip, in full-detail cells only.
-            if !is_lod && let Some(light) = shared.light_lookup.get(base_key) {
-                let light_index = result.lights.len() as u32;
-                if place_light(
-                    light.place(obj),
-                    base_key,
-                    &mut result.lights,
-                    &mut result.shadow_lamps,
-                ) && let Some(model) = shared.light_models.get(base_key)
-                {
-                    result.light_models.push(LightModelRef {
-                        light_index,
-                        model: Arc::clone(model),
-                        frame: Mat3::from_mat4(placement_rotation(obj)) * obj.scale as f32,
-                    });
-                }
-            }
-
-            if !stands_alone(obj, is_lod) {
-                continue;
-            }
-
-            let effective = match &roll {
-                Some(roll) => shared.placeholders.effective(obj, roll, &is_item),
-                None => shared.placeholders.at_reduced_detail(obj),
-            };
-            let Some(model) = resolve_ref_model(obj, &effective, is_lod, shared) else {
-                continue;
-            };
+        for (obj, model) in walk_refs(placements, is_lod, rolls, shared, place_lights) {
             let MeshRef {
                 mesh_path,
                 info,
@@ -6732,9 +6759,10 @@ fn swapped_material(original: &PreparedSubMesh, entry: &SwapEntry) -> SubMeshMat
 
 /// Lights that fail to load leave placed lamps dark; like the material-swap
 /// tables, that degrades the scene instead of blocking boot.
-fn load_lights(db: &DbClient) -> Vec<Light> {
+fn load_lights(db: &DbClient, fallbacks: &mut Fallbacks) -> Vec<Light> {
     db.get_lights().unwrap_or_else(|e| {
         warn!("light bases unavailable, placed lights will not render: {e}");
+        fallbacks.note("the light bases", &e);
         Vec::new()
     })
 }
@@ -6875,9 +6903,10 @@ fn place_light(
 
 /// A failed table read leaves that category of base objects unplaceable; say so
 /// instead of silently rendering a world without it.
-fn rows_or_warn<T>(query: &str, rows: anyhow::Result<Vec<T>>) -> Vec<T> {
+fn rows_or_warn<T>(query: &str, rows: anyhow::Result<Vec<T>>, fallbacks: &mut Fallbacks) -> Vec<T> {
     rows.unwrap_or_else(|e| {
         warn!("{query} failed, its objects will not be placed: {e:#}");
+        fallbacks.note(query, &e);
         Vec::new()
     })
 }
@@ -6889,9 +6918,11 @@ struct BaseLookup {
     weapon_mods: HashMap<String, ModRow>,
     /// The marker item bases: without a leveled link their references spawn nothing.
     marker_bases: HashSet<String>,
+    fallbacks: Fallbacks,
 }
 
 fn build_base_object_lookup(db: &DbClient, lights: &[Light]) -> BaseLookup {
+    let mut fallbacks = Fallbacks::default();
     let mut map = HashMap::new();
     let mut water_activators: Vec<(String, Arc<str>)> = Vec::new();
     let mut door_names: Vec<(String, Option<Arc<str>>)> = Vec::new();
@@ -6922,7 +6953,7 @@ fn build_base_object_lookup(db: &DbClient, lights: &[Light]) -> BaseLookup {
             );
         }
     };
-    for s in rows_or_warn("get_statics", db.get_statics()) {
+    for s in rows_or_warn("get_statics", db.get_statics(), &mut fallbacks) {
         insert(
             &s.form_key,
             &s.model_path,
@@ -6933,7 +6964,7 @@ fn build_base_object_lookup(db: &DbClient, lights: &[Light]) -> BaseLookup {
             false,
         );
     }
-    for s in rows_or_warn("get_furniture", db.get_furniture()) {
+    for s in rows_or_warn("get_furniture", db.get_furniture(), &mut fallbacks) {
         insert(
             &s.form_key,
             &s.model_path,
@@ -6944,7 +6975,7 @@ fn build_base_object_lookup(db: &DbClient, lights: &[Light]) -> BaseLookup {
             true,
         );
     }
-    for s in rows_or_warn("get_doors", db.get_doors()) {
+    for s in rows_or_warn("get_doors", db.get_doors(), &mut fallbacks) {
         // Automatic doors are walk-in triggers (see `rendering::walk_in`), not geometry.
         let automatic = s.is_automatic().unwrap_or_else(|error| {
             tracing::warn!("{error}; the door is placed as an ordinary door");
@@ -6966,7 +6997,7 @@ fn build_base_object_lookup(db: &DbClient, lights: &[Light]) -> BaseLookup {
             ));
         }
     }
-    for s in rows_or_warn("get_containers", db.get_containers()) {
+    for s in rows_or_warn("get_containers", db.get_containers(), &mut fallbacks) {
         insert(
             &s.form_key,
             &s.model_path,
@@ -6977,7 +7008,11 @@ fn build_base_object_lookup(db: &DbClient, lights: &[Light]) -> BaseLookup {
             true,
         );
     }
-    for s in rows_or_warn("get_movable_statics", db.get_movable_statics()) {
+    for s in rows_or_warn(
+        "get_movable_statics",
+        db.get_movable_statics(),
+        &mut fallbacks,
+    ) {
         insert(
             &s.form_key,
             &s.model_path,
@@ -6988,7 +7023,7 @@ fn build_base_object_lookup(db: &DbClient, lights: &[Light]) -> BaseLookup {
             false,
         );
     }
-    for s in rows_or_warn("get_activators", db.get_activators()) {
+    for s in rows_or_warn("get_activators", db.get_activators(), &mut fallbacks) {
         insert(
             &s.form_key,
             &s.model_path,
@@ -7002,7 +7037,7 @@ fn build_base_object_lookup(db: &DbClient, lights: &[Light]) -> BaseLookup {
             water_activators.push((form_key.clone(), Arc::from(water_type.as_str())));
         }
     }
-    for s in rows_or_warn("get_flora", db.get_flora()) {
+    for s in rows_or_warn("get_flora", db.get_flora(), &mut fallbacks) {
         insert(
             &s.form_key,
             &s.model_path,
@@ -7013,7 +7048,7 @@ fn build_base_object_lookup(db: &DbClient, lights: &[Light]) -> BaseLookup {
             false,
         );
     }
-    for s in rows_or_warn("get_trees", db.get_trees()) {
+    for s in rows_or_warn("get_trees", db.get_trees(), &mut fallbacks) {
         insert(
             &s.form_key,
             &s.model_path,
@@ -7040,7 +7075,11 @@ fn build_base_object_lookup(db: &DbClient, lights: &[Light]) -> BaseLookup {
     // SCOL merged combo meshes (building facades, street assemblies, tree
     // clusters). No per-SCOL LOD model exists, so they only render inside the
     // full-detail ring.
-    for s in rows_or_warn("get_static_collections", db.get_static_collections()) {
+    for s in rows_or_warn(
+        "get_static_collections",
+        db.get_static_collections(),
+        &mut fallbacks,
+    ) {
         insert(
             &s.form_key,
             &s.model_path,
@@ -7061,11 +7100,12 @@ fn build_base_object_lookup(db: &DbClient, lights: &[Light]) -> BaseLookup {
             info.water_type = Some(water_type);
         }
     }
-    let (weapon_mods, marker_bases) = add_item_bases(db, &mut map);
+    let (weapon_mods, marker_bases) = add_item_bases(db, &mut map, &mut fallbacks);
     BaseLookup {
         bases: map,
         weapon_mods,
         marker_bases,
+        fallbacks,
     }
 }
 
@@ -7077,8 +7117,9 @@ fn build_base_object_lookup(db: &DbClient, lights: &[Light]) -> BaseLookup {
 fn add_item_bases(
     db: &DbClient,
     map: &mut HashMap<String, BaseObjectInfo>,
+    fallbacks: &mut Fallbacks,
 ) -> (HashMap<String, ModRow>, HashSet<String>) {
-    let weapon_mods = add_weapon_bases(db, map);
+    let weapon_mods = add_weapon_bases(db, map, fallbacks);
     let mut markers = HashSet::new();
     if !db.schema().item_marker_column_present {
         warn!(
@@ -7091,6 +7132,7 @@ fn add_item_bases(
         Ok(rows) => rows,
         Err(e) => {
             warn!("get_items failed, placed items other than weapons will not be drawn: {e:#}");
+            fallbacks.note("get_items", &e);
             return (weapon_mods, markers);
         }
     };
@@ -7163,12 +7205,14 @@ fn register_item_base(
 fn add_weapon_bases(
     db: &DbClient,
     map: &mut HashMap<String, BaseObjectInfo>,
+    fallbacks: &mut Fallbacks,
 ) -> HashMap<String, ModRow> {
     let rows = match db.get_weapons() {
         Ok(Some(rows)) => rows,
         Ok(None) => return HashMap::new(),
         Err(e) => {
             warn!("get_weapons failed, placed weapons will not be drawn: {e:#}");
+            fallbacks.note("get_weapons", &e);
             return HashMap::new();
         }
     };
@@ -7176,6 +7220,7 @@ fn add_weapon_bases(
         Ok(rows) => rows.unwrap_or_default(),
         Err(e) => {
             warn!("get_mod_models failed, weapon mods will not be drawn: {e:#}");
+            fallbacks.note("get_mod_models", &e);
             Vec::new()
         }
     });

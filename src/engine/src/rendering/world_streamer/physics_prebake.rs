@@ -10,8 +10,7 @@ use anyhow::Context;
 use rayon::prelude::*;
 
 use super::cell_collision::{CollisionPlacements, mesh_ref_collision};
-use super::placeholders::Effective;
-use super::ref_model::{RefModel, resolve_ref_model, spawns, stands_alone};
+use super::ref_model::{RefModel, Rolls, walk_refs};
 use super::weapons::WeaponSinks;
 use super::{
     WorkerShared, expand_weapon_refr, joint_fingerprint, load_collision_shapes,
@@ -49,13 +48,14 @@ pub(crate) fn prebake_install(
     prebake(&shared, &db, report)
 }
 
-/// The cell workers' lookups and caches, for work that never streams cells to a renderer.
+/// The cell workers' lookups and caches, for work that never streams cells to a renderer. Unlike
+/// the game, it does not run on with a part of the install it could not read.
 fn headless_workers(
     db: &DbClient,
     asset_root: &str,
     grass: GrassSettings,
 ) -> anyhow::Result<WorkerShared> {
-    WorkerShared::load(
+    let (shared, fallbacks) = WorkerShared::load(
         db,
         asset_root,
         Arc::default(),
@@ -67,7 +67,9 @@ fn headless_workers(
         Arc::default(),
         Arc::default(),
     )
-    .context("the cell lookups could not be loaded")
+    .context("the cell lookups could not be loaded")?;
+    fallbacks.into_result()?;
+    Ok(shared)
 }
 
 fn prebake(
@@ -325,10 +327,13 @@ fn collision_batch<'a>(
     dropped: bool,
 ) -> CellColliderBatch {
     let mut collision = CollisionPlacements::default();
-    for obj in placements.filter(|obj| spawns(obj) && stands_alone(obj, false)) {
-        for effective in shared.placeholders.every_roll(obj) {
-            add_ref_collision(shared, &mut collision, obj, &effective);
-        }
+    let rolls = if dropped {
+        Rolls::Unrolled
+    } else {
+        Rolls::Every
+    };
+    for (obj, model) in walk_refs(placements, false, rolls, shared, |_| {}) {
+        add_ref_collision(shared, &mut collision, obj, model);
     }
     CellColliderBatch {
         terrain,
@@ -340,10 +345,10 @@ fn add_ref_collision(
     shared: &WorkerShared,
     collision: &mut CollisionPlacements,
     obj: &PlacedObject,
-    effective: &Effective,
+    model: RefModel<'_>,
 ) {
-    match resolve_ref_model(obj, effective, false, shared) {
-        Some(RefModel::Weapon { weapon, info, .. }) => {
+    match model {
+        RefModel::Weapon { weapon, info, .. } => {
             // A fresh claim per roll: every weapon a linked reference can roll is expanded.
             expand_weapon_refr(
                 obj,
@@ -357,12 +362,11 @@ fn add_ref_collision(
                 },
             );
         }
-        Some(RefModel::Mesh(mesh)) => {
+        RefModel::Mesh(mesh) => {
             if let Some(role) = mesh_ref_collision(obj, mesh.is_marker, mesh.info) {
                 collision.add_ref(obj, &mesh.mesh_path, refr_world(obj), role);
             }
         }
-        None => {}
     }
 }
 
@@ -375,6 +379,7 @@ mod tests {
 
     use super::test_install::{PLAYER_LAYERS, TestInstall};
     use super::*;
+    use crate::assets::layout::collision_manifest_path;
     use crate::rendering::world_streamer::{
         CellRequest, DroppedItemSpec, RuntimeObjectRequest, process_request, runtime_object_payload,
     };
@@ -384,10 +389,11 @@ mod tests {
     const INTERIOR: &str = "000012:T.esm";
     const CAN: &str = "000200:T.esm";
     const WRENCH: &str = "000201:T.esm";
+    const GUN: &str = "000202:T.esm";
 
     /// One exterior cell with terrain, a worldspace persistent rock folded into it and an
     /// interior. Rocks sit at four scales; the can is a placed item; the bottle is dynamic; a
-    /// leveled reference at scale 2 rolls the wrench, which is placed nowhere else.
+    /// leveled reference at scale 2 rolls the wrench or the gun, neither placed anywhere else.
     const INSTALL: &str = r#"
         INSERT INTO worldspaces (form_key, editor_id) VALUES ('000001:T.esm', 'TestWorld');
         INSERT INTO cells (form_key, worldspace, grid_x, grid_y) VALUES
@@ -402,9 +408,11 @@ mod tests {
             ('000100:T.esm', 'rock.nif'), ('000101:T.esm', 'bottle.nif');
         INSERT INTO items (form_key, item_type, name, model_path, is_marker) VALUES
             ('000200:T.esm', 'MISC', 'Tin Can', 'can.nif', 0),
-            ('000201:T.esm', 'MISC', 'Wrench', 'wrench.nif', 0);
+            ('000201:T.esm', 'MISC', 'Wrench', 'wrench.nif', 0),
+            ('000202:T.esm', 'WEAP', 'Pistol', 'gun.nif', 0);
+        INSERT INTO weapons (form_key) VALUES ('000202:T.esm');
         INSERT INTO leveled_items (form_key, chance_none, flags, entries) VALUES
-            ('000300:T.esm', 0, '0', '[{"ref":"000201:T.esm","level":1,"count":1}]');
+            ('000300:T.esm', 0, '0', '[{"ref":"000201:T.esm","level":1,"count":1},{"ref":"000202:T.esm","level":1,"count":1}]');
         INSERT INTO placed_objects (form_key, cell_form_key, base_object, object_type,
                 position_x, position_y, position_z, rotation_x, rotation_y, rotation_z,
                 scale, is_persistent, leveled_item) VALUES
@@ -416,21 +424,31 @@ mod tests {
             ('000405:T.esm', '000011:T.esm', '000100:T.esm', 'PlacedObject', 600, 600, 0, 0, 0, 0, 4.0, 1, NULL),
             ('000406:T.esm', '000012:T.esm', '000100:T.esm', 'PlacedObject', 0, 0, 0, 0, 0, 0, 3.0, 0, NULL);
     "#;
-    const COLLISION_MODELS: [(&str, bool); 4] = [
+    const COLLISION_MODELS: [(&str, bool); 5] = [
         ("rock.nif", false),
         ("bottle.nif", true),
         ("can.nif", false),
         ("wrench.nif", false),
+        ("gun.nif", false),
     ];
-    /// The terrain, the rock at four scales, the bottle, the can placed and dropped, the wrench
-    /// rolled at scale 2 and placed and dropped at scale 1.
-    const DISTINCT_BLOBS: u64 = 11;
-    /// What loading the exterior and the interior reads: all but the drops and the scale 1
-    /// wrench.
+    /// The terrain, the rock at four scales, the bottle, the can placed and dropped, and the
+    /// wrench and the gun each rolled at scale 2 and placed and dropped at scale 1.
+    const DISTINCT_BLOBS: u64 = 14;
+    /// What loading the exterior and the interior reads: the terrain, the four rocks, the bottle,
+    /// the can and the one roll.
     const CELL_LOAD_BLOBS: u64 = 8;
 
+    fn install_with(statements: &str) -> TestInstall {
+        let install = TestInstall::new(
+            &format!("{INSTALL}{PLAYER_LAYERS}{statements}"),
+            &COLLISION_MODELS,
+        );
+        install.add_weapon_model("gun.nif");
+        install
+    }
+
     fn install() -> TestInstall {
-        TestInstall::new(&format!("{INSTALL}{PLAYER_LAYERS}"), &COLLISION_MODELS)
+        install_with("")
     }
 
     fn prebaked(install: &TestInstall) -> anyhow::Result<BlobStats> {
@@ -512,7 +530,7 @@ mod tests {
     fn after_a_prebake_dropping_an_item_builds_no_blob() {
         let install = install();
         prebaked(&install).unwrap();
-        for item in [CAN, WRENCH] {
+        for item in [CAN, WRENCH, GUN] {
             let shared = game_workers(&install);
             drop_item(&shared, item);
             let stats = shared.bake_cache.stats();
@@ -570,12 +588,8 @@ mod tests {
 
     #[test]
     fn a_cell_whose_objects_cannot_be_read_fails_the_bake_naming_the_cell() {
-        let install = TestInstall::new(
-            &format!(
-                "{INSTALL}{PLAYER_LAYERS}
-                UPDATE placed_objects SET position_x = 'not a number' WHERE form_key = '000400:T.esm';"
-            ),
-            &COLLISION_MODELS,
+        let install = install_with(
+            "UPDATE placed_objects SET position_x = 'not a number' WHERE form_key = '000400:T.esm';",
         );
         let error = format!("{:#}", prebaked(&install).unwrap_err());
         assert!(error.contains(CELL), "{error}");
@@ -584,16 +598,67 @@ mod tests {
 
     #[test]
     fn unreadable_persistent_references_fail_the_bake_naming_the_cell() {
-        let install = TestInstall::new(
-            &format!(
-                "{INSTALL}{PLAYER_LAYERS}
-                UPDATE placed_objects SET position_x = 'not a number' WHERE form_key = '000405:T.esm';"
-            ),
-            &COLLISION_MODELS,
+        let install = install_with(
+            "UPDATE placed_objects SET position_x = 'not a number' WHERE form_key = '000405:T.esm';",
         );
         let error = format!("{:#}", prebaked(&install).unwrap_err());
         assert!(error.contains(CELL), "{error}");
         assert!(error.contains("persistent references"), "{error}");
+    }
+
+    #[test]
+    fn a_cell_whose_landscape_cannot_be_read_fails_the_bake_naming_the_cell() {
+        let install = install_with(
+            "UPDATE landscapes SET vertex_height_map = 'not a blob' WHERE form_key = '000013:T.esm';",
+        );
+        let error = format!("{:#}", prebaked(&install).unwrap_err());
+        assert!(error.contains(CELL), "{error}");
+        assert!(error.contains("landscape"), "{error}");
+    }
+
+    #[test]
+    fn unlistable_worldspaces_fail_the_bake() {
+        let install = install_with("INSERT INTO worldspaces (form_key) VALUES (42);");
+        let error = format!("{:#}", prebaked(&install).unwrap_err());
+        assert!(error.contains("worldspaces could not be listed"), "{error}");
+    }
+
+    #[test]
+    fn a_physics_cache_that_cannot_be_created_fails_the_bake() {
+        let install = install();
+        std::fs::write(
+            install.install_root().join("cache"),
+            b"a file, not a folder",
+        )
+        .unwrap();
+        let error = format!("{:#}", prebaked(&install).unwrap_err());
+        assert!(error.contains("physics cache has no directory"), "{error}");
+    }
+
+    #[test]
+    fn an_unreadable_collision_layer_table_fails_the_bake() {
+        let install = install_with("UPDATE collision_layers SET collides_with = 'not json';");
+        let error = format!("{:#}", prebaked(&install).unwrap_err());
+        assert!(error.contains("the collision layers"), "{error}");
+    }
+
+    #[test]
+    fn an_unreadable_material_swap_table_fails_the_bake() {
+        let install = install_with("DROP TABLE base_material_swaps;");
+        let error = format!("{:#}", prebaked(&install).unwrap_err());
+        assert!(error.contains("the base material swaps"), "{error}");
+    }
+
+    #[test]
+    fn an_unreadable_collision_manifest_fails_the_bake() {
+        let install = install();
+        std::fs::write(
+            collision_manifest_path(install.asset_root()),
+            b"{ truncated",
+        )
+        .unwrap();
+        let error = format!("{:#}", prebaked(&install).unwrap_err());
+        assert!(error.contains("collision manifest"), "{error}");
     }
 
     #[test]

@@ -4,6 +4,7 @@
 
 use std::sync::Arc;
 
+use anyhow::Context;
 use glam::{Quat, Vec3};
 
 use super::water_materials::WaterBodyProps;
@@ -283,30 +284,17 @@ pub fn manifest_key(mesh_path: &str) -> String {
 /// (see [`manifest_key`]) to `[is_dynamic (0|1), mass (or null)]` or `[is_dynamic, mass, ragdoll (0|1)]`. The returned
 /// map answers, per mesh, "does this have collision" (key present) and "is it
 /// dynamic + mass", with no filesystem access — so cell assembly never opens a
-/// sidecar. A missing or unparseable manifest is a whole-world collision loss, so
-/// it is logged at `error!` (not `warn!`) and yields an empty map.
-pub fn load_manifest(path: &str) -> std::collections::HashMap<String, CollisionMeta> {
-    let bytes = match std::fs::read(path) {
-        Ok(b) => b,
-        Err(e) => {
-            tracing::error!(
-                "collision: manifest {path} unreadable: {e}; ALL object collision disabled"
-            );
-            return std::collections::HashMap::new();
-        }
-    };
-    let raw: std::collections::HashMap<String, ManifestRow> = match serde_json::from_slice(&bytes) {
-        Ok(m) => m,
-        Err(e) => {
-            tracing::error!(
-                "collision: manifest {path} unparseable: {e}; ALL object collision disabled"
-            );
-            return std::collections::HashMap::new();
-        }
-    };
-    raw.into_iter()
+/// sidecar. A missing or unparseable manifest is a whole-world collision loss.
+pub fn load_manifest(
+    path: &str,
+) -> anyhow::Result<std::collections::HashMap<String, CollisionMeta>> {
+    let bytes = std::fs::read(path).with_context(|| format!("manifest {path} unreadable"))?;
+    let raw: std::collections::HashMap<String, ManifestRow> =
+        serde_json::from_slice(&bytes).with_context(|| format!("manifest {path} unparseable"))?;
+    Ok(raw
+        .into_iter()
         .map(|(k, row)| (k, row.into_meta()))
-        .collect()
+        .collect())
 }
 
 /// One manifest row: `[dynamic, mass]`, `[dynamic, mass, ragdoll]` for meshes whose sidecar
@@ -942,7 +930,7 @@ mod tests {
         let (_dir, path) = manifest_file(
             r#"{"meshes\\wall.glb":[0,null],"meshes\\bottle.glb":[1,0.5],"meshes\\skeleton.glb":[1,10.0,1],"meshes\\chain.glb":[1,2.0,0]}"#,
         );
-        let manifest = load_manifest(&path);
+        let manifest = load_manifest(&path).unwrap();
         assert_eq!(manifest.len(), 4);
         let wall = &manifest["meshes\\wall.glb"];
         assert!(!wall.dynamic && wall.mass.is_none() && !wall.ragdoll && wall.water.is_none());
@@ -957,7 +945,7 @@ mod tests {
         let (_dir, path) = manifest_file(
             r#"{"meshes\\crate.glb":[1,3.5,0,{"layer":4,"part":0,"materials":[[2086,1],[7,2]]}],"meshes\\doll.glb":[1,2.0,1,{"layer":10,"part":0,"materials":[[7,1]]}]}"#,
         );
-        let manifest = load_manifest(&path);
+        let manifest = load_manifest(&path).unwrap();
         let crate_meta = &manifest["meshes\\crate.glb"];
         let water = crate_meta.water.as_ref().unwrap();
         assert_eq!((water.layer, water.part), (4, 0));
@@ -970,21 +958,21 @@ mod tests {
     #[test]
     fn a_water_object_that_is_not_a_body_description_fails_the_whole_manifest() {
         let (_dir, path) = manifest_file(r#"{"a":[1,2.0,0,{"layer":"x"}]}"#);
-        assert!(load_manifest(&path).is_empty());
+        assert!(load_manifest(&path).is_err());
     }
 
     #[test]
-    fn an_unparseable_or_missing_manifest_disables_all_collision() {
+    fn an_unparseable_or_missing_manifest_is_an_error() {
         let (dir, truncated) = manifest_file(r#"{"meshes\\wall.glb":[0,nu"#);
-        assert!(load_manifest(&truncated).is_empty());
+        assert!(load_manifest(&truncated).is_err());
         let missing = dir.path().join("absent.json");
-        assert!(load_manifest(missing.to_str().unwrap()).is_empty());
+        assert!(load_manifest(missing.to_str().unwrap()).is_err());
     }
 
     #[test]
     fn a_row_of_the_wrong_arity_fails_the_whole_manifest() {
         let (_dir, path) = manifest_file(r#"{"a":[1,2.0],"b":[1]}"#);
-        assert!(load_manifest(&path).is_empty());
+        assert!(load_manifest(&path).is_err());
     }
 
     proptest::proptest! {

@@ -25,7 +25,7 @@ pub(crate) const PLAYER_LAYERS: &str = "
 ";
 
 pub(crate) struct TestInstall {
-    _dir: tempfile::TempDir,
+    dir: tempfile::TempDir,
     asset_root: String,
 }
 
@@ -42,10 +42,7 @@ impl TestInstall {
         std::fs::create_dir_all(assets.join(MESHES_DIR)).unwrap();
         std::fs::write(data.join("Fallout4_Default.ini"), FULL_INI).unwrap();
         std::fs::write(data.join("Fallout4Prefs.ini"), "").unwrap();
-        let install = Self {
-            _dir: dir,
-            asset_root,
-        };
+        let install = Self { dir, asset_root };
         database_file_with(Path::new(&install.db_path()), statements);
         let mut manifest = serde_json::Map::new();
         for &(model, dynamic) in collision_models {
@@ -68,6 +65,26 @@ impl TestInstall {
 
     pub(crate) fn asset_root(&self) -> &str {
         &self.asset_root
+    }
+
+    /// The folder holding `assets` and the engine's `cache`.
+    pub(crate) fn install_root(&self) -> &Path {
+        self.dir.path()
+    }
+
+    /// The minimal glTF of a weapon model at `model_path` (a base record's model path): one root
+    /// node and no geometry.
+    pub(crate) fn add_weapon_model(&self, model_path: &str) {
+        let gltf = json!({
+            "asset": {"version": "2.0"},
+            "scenes": [{"nodes": [0]}],
+            "nodes": [{"name": "Root"}],
+        });
+        std::fs::write(
+            format!("{}/{}", self.asset_root, glb_key(model_path)),
+            gltf.to_string(),
+        )
+        .unwrap();
     }
 
     pub(crate) fn db_path(&self) -> String {
