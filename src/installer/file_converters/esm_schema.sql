@@ -219,6 +219,7 @@ CREATE TABLE IF NOT EXISTS races (
     template_race TEXT,                 -- subgraph template race (SRAC)
     additive_race TEXT,                 -- subgraph additive race (SADD)
     behavior_graph TEXT,                -- JSON {"male": path, "female": path}: behavior graph of each sex, absent key = none
+    armor_race TEXT,                    -- race whose armor this race wears (RNAM)
     skeleton_male TEXT,                 -- lower-case skeleton model path
     skeleton_female TEXT,
     movt_walk TEXT,                     -- default movement type (movement_types form key)

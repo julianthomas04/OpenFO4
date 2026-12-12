@@ -27,10 +27,12 @@ namespace InstallerTests
             plugin.AddTextureSet("FemaleSkin");
             plugin.AddRace("TemplateRace");
             plugin.AddRace("AdditiveRace");
+            plugin.AddRace("ArmorRace");
             plugin.AddRace("SubgraphRace", race =>
             {
                 race.SubgraphTemplateRace.FormKey = plugin.FormKeyOf("TemplateRace");
                 race.SubgraphAdditiveRace.FormKey = plugin.FormKeyOf("AdditiveRace");
+                race.ArmorRace.FormKey = plugin.FormKeyOf("ArmorRace");
                 race.BehaviorGraph = new GenderedItem<Model?>(new Model { File = BehaviorGraphPath }, new Model { File = FemaleBehaviorGraphPath });
                 race.SkeletalModel = new GenderedItem<SimpleModel?>(new SimpleModel { File = @"Actors\Character\CharacterAssets\Skeleton.NIF" }, new SimpleModel { File = @"Actors\Character\CharacterAssets\FemaleSkeleton.NIF" });
                 race.BaseMovementDefault.FormKey = plugin.FormKeyOf("WalkMovement");

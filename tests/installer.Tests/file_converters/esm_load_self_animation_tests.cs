@@ -23,6 +23,7 @@ namespace InstallerTests
             public string? TemplateRace { get; init; }
             public string? AdditiveRace { get; init; }
             public string? BehaviorGraph { get; init; }
+            public string? ArmorRace { get; init; }
             public string? SkeletonMale { get; init; }
             public string? SkeletonFemale { get; init; }
             public string? MovtWalk { get; init; }
@@ -77,6 +78,7 @@ namespace InstallerTests
 
             Assert.Equal(db.KeyOf("TemplateRace"), row.TemplateRace);
             Assert.Equal(db.KeyOf("AdditiveRace"), row.AdditiveRace);
+            Assert.Equal(db.KeyOf("ArmorRace"), row.ArmorRace);
         }
 
         [Fact]
@@ -109,6 +111,7 @@ namespace InstallerTests
 
             Assert.Null(row.TemplateRace);
             Assert.Null(row.AdditiveRace);
+            Assert.Null(row.ArmorRace);
             Assert.Null(row.BehaviorGraph);
             Assert.Null(row.SkeletonMale);
             Assert.Null(row.MovtWalk);

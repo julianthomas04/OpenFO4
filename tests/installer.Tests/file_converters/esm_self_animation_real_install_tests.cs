@@ -56,6 +56,14 @@ namespace InstallerTests
         }
 
         [Fact(Explicit = true)]
+        public void TheGhoulRaceWearsTheArmorOfTheHumanRace()
+        {
+            var ghoul = _file.Races.Single(candidate => candidate.EditorID == "GhoulRace");
+
+            Assert.Equal(PlayerRaceEditorId, ghoul.ArmorRace.TryResolve(_file.ToImmutableLinkCache())?.EditorID);
+        }
+
+        [Fact(Explicit = true)]
         public void SomeArmorLinksAnAddonWithFirstPersonModels()
         {
             var cache = _file.ToImmutableLinkCache();

@@ -124,7 +124,7 @@ namespace InstallerTests
 
             await manager.InitializeAsync(bulkLoad: false);
 
-            Assert.All(new[] { "template_race", "additive_race", "behavior_graph", "skeleton_male", "skeleton_female", "movt_walk", "movt_sneak", "height_male", "height_female" }, column => Assert.Contains(column, Columns(manager.Connection, "races")));
+            Assert.All(new[] { "template_race", "additive_race", "behavior_graph", "armor_race", "skeleton_male", "skeleton_female", "movt_walk", "movt_sneak", "height_male", "height_female" }, column => Assert.Contains(column, Columns(manager.Connection, "races")));
             Assert.All(new[] { "fp_model_path", "equip_sound", "unequip_sound", "equip_fast_sound", "equipment_type" }, column => Assert.Contains(column, Columns(manager.Connection, "weapons")));
             Assert.All(new[] { "race", "additional_races", "biped_slots", "male_model", "female_model", "male_fp_model", "female_fp_model", "priority_male", "priority_female", "skin_texture_male", "skin_texture_female" },
                 column => Assert.Contains(column, Columns(manager.Connection, "armor_addons")));

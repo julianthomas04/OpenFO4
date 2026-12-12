@@ -701,6 +701,7 @@ namespace AssetConverter
             ("races", "movt_sneak", "TEXT"),
             ("races", "height_male", "REAL"),
             ("races", "height_female", "REAL"),
+            ("races", "armor_race", "TEXT"),
             ("armor_addons", "priority_male", "INTEGER"),
             ("armor_addons", "priority_female", "INTEGER"),
             ("armor_addons", "skin_texture_male", "TEXT"),
@@ -1342,9 +1343,9 @@ namespace AssetConverter
         protected override async Task ProcessSpecificRecordAsync(IRaceGetter record, string formKey, SqliteConnection conn, SqliteTransaction transaction)
         {
             const string sql = @"
-                INSERT OR REPLACE INTO races (form_key, editor_id, name, description, skin, body_data, flags, starting_stats, size, spells, template_race, additive_race, behavior_graph,
+                INSERT OR REPLACE INTO races (form_key, editor_id, name, description, skin, body_data, flags, starting_stats, size, spells, template_race, additive_race, behavior_graph, armor_race,
                     skeleton_male, skeleton_female, movt_walk, movt_sneak, height_male, height_female)
-                VALUES (@FormKey, @EditorId, @Name, @Description, @Skin, @BodyData, @Flags, @StartingStats, @Size, @Spells, @TemplateRace, @AdditiveRace, @BehaviorGraph,
+                VALUES (@FormKey, @EditorId, @Name, @Description, @Skin, @BodyData, @Flags, @StartingStats, @Size, @Spells, @TemplateRace, @AdditiveRace, @BehaviorGraph, @ArmorRace,
                     @SkeletonMale, @SkeletonFemale, @MovtWalk, @MovtSneak, @HeightMale, @HeightFemale)";
 
             var spells = record.ActorEffect?.Select(s => s.FormKey.ToString()).ToList();
@@ -1364,6 +1365,7 @@ namespace AssetConverter
                 TemplateRace = LinkKey.Text(record.SubgraphTemplateRace),
                 AdditiveRace = LinkKey.Text(record.SubgraphAdditiveRace),
                 BehaviorGraph = BehaviorGraphJson(record),
+                ArmorRace = LinkKey.Text(record.ArmorRace),
                 SkeletonMale = ModelPaths.Lower(record.SkeletalModel?.Male?.File),
                 SkeletonFemale = ModelPaths.Lower(record.SkeletalModel?.Female?.File),
                 MovtWalk = LinkKey.Text(record.BaseMovementDefault),
