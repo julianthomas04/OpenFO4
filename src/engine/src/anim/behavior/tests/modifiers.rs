@@ -219,7 +219,10 @@ fn a_non_finite_write_is_rejected_and_changes_nothing() {
     for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
         let result = instance.tick(0.1, &[(speed, Value::Real(bad))], &[]);
         assert!(
-            matches!(result, Err(crate::anim::behavior::VariableError::NonFinite { .. })),
+            matches!(
+                result,
+                Err(crate::anim::behavior::VariableError::NonFinite { .. })
+            ),
             "{bad}: {result:?}"
         );
     }

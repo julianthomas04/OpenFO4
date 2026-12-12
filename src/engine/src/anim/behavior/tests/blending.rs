@@ -142,6 +142,12 @@ fn a_synced_blend_annotates_only_from_its_heaviest_child() {
     assert_eq!(walk_heavier.annotations, Vec::<Annotation>::new());
     let cycle = 0.75 * 1.0 + 0.25 * 2.0;
     let fired = annotations(&mut instance, 16, cycle / 16.0);
+    assert_eq!(
+        fired,
+        [("FootLeft".to_owned(), "Run".to_owned())],
+        "the child latched at the cycle start annotates until the next wrap"
+    );
+    let fired = annotations(&mut instance, 16, cycle / 16.0);
     assert_eq!(fired, [("FootLeft".to_owned(), "Walk".to_owned())]);
 }
 
@@ -178,4 +184,105 @@ fn synced_children_stay_in_phase() {
     let output = tick(&mut instance, 0.5);
     let blended = 0.5 * 0.25 + 0.5 * 0.75;
     assert_close(root_x(&output), blended);
+}
+
+#[test]
+fn a_synced_blend_keeps_the_annotating_child_for_the_whole_cycle() {
+    let mut graph = Graph::new("Behaviors/Test.hkx");
+    let run_weight = graph.variable("RunWeight", "real", json!(0.4));
+    let walk_clip = graph.clip("WalkClip", "Walk.hkx", "looping");
+    let run_clip = graph.clip("RunClip", "Run.hkx", "looping");
+    let walk = graph.blender_child(walk_clip, 0.6, None);
+    let run = graph.blender_child(run_clip, 0.4, None);
+    graph.bind(run, "weight", run_weight);
+    let blender = graph.blender("Move", &[walk, run], &["sync"]);
+    let mut clips = TestClips::default()
+        .with(
+            "Walk.hkx",
+            clip_on("Walk", 1.0, &[("Root", 1.0)], vec![marker(0.5, "FootLeft")]),
+        )
+        .with(
+            "Run.hkx",
+            clip_on("Run", 1.0, &[("Root", 2.0)], vec![marker(0.45, "FootLeft")]),
+        );
+    let mut instance = instance(&graph.file(blender), &mut clips);
+
+    let mut fired = annotations(&mut instance, 1, 0.47);
+    let run_heavier = tick_with(&mut instance, 0.1, "RunWeight", Value::Real(0.8));
+    fired.extend(
+        run_heavier
+            .annotations
+            .into_iter()
+            .map(|a| (a.text, a.clip)),
+    );
+    fired.extend(annotations(&mut instance, 4, 0.1));
+    assert_eq!(
+        fired,
+        [("FootLeft".to_owned(), "Walk".to_owned())],
+        "one step in the first cycle"
+    );
+
+    let next_cycle = annotations(&mut instance, 10, 0.1);
+    assert_eq!(
+        next_cycle,
+        [("FootLeft".to_owned(), "Run".to_owned())],
+        "the heavier child from the wrap on"
+    );
+}
+
+#[test]
+fn a_sync_master_alone_sets_the_cycle_length() {
+    let mut graph = Graph::new("Behaviors/Test.hkx");
+    let master = graph.variable("Master", "int32", json!(1));
+    let short = graph.clip("Short", "Short.hkx", "looping");
+    let long = graph.clip("Long", "Long.hkx", "looping");
+    let short_child = graph.blender_child(short, 0.5, None);
+    let long_child = graph.blender_child(long, 0.5, None);
+    let blender = graph.blender("Synced", &[short_child, long_child], &["sync"]);
+    graph.bind(blender, "indexOfSyncMasterChild", master);
+    let mut clips = TestClips::default()
+        .with("Short.hkx", ramp_clip("Short", 1.0))
+        .with("Long.hkx", ramp_clip("Long", 3.0));
+    let mut instance = instance(&graph.file(blender), &mut clips);
+    tick(&mut instance, 0.0);
+    // The 3 s master alone drives the phase: after 1.5 s both are halfway.
+    let output = tick(&mut instance, 1.5);
+    assert_close(root_x(&output), 0.5 * 0.5 + 0.5 * 1.5);
+}
+
+#[test]
+fn a_kept_active_child_without_weight_keeps_playing_but_does_not_annotate() {
+    let mut graph = Graph::new("Behaviors/Test.hkx");
+    let ramp_weight = graph.variable("RampWeight", "real", json!(0.0));
+    let base_clip = graph.clip("BaseClip", "Base.hkx", "looping");
+    let ramp_clip_node = graph.clip("RampClip", "Ramp.hkx", "looping");
+    let base = graph.blender_child(base_clip, 0.0, None);
+    let ramp = graph.blender_child(ramp_clip_node, 0.0, None);
+    graph.bind(ramp, "weight", ramp_weight);
+    let blender = graph.blender(
+        "Kept",
+        &[base, ramp],
+        &["dontDeactivateChildrenWithZeroWeights"],
+    );
+    graph.bind(base, "weight", ramp_weight);
+    let mut clips = TestClips::default()
+        .with("Base.hkx", constant_clip("Base", 1.0, 1.0))
+        .with(
+            "Ramp.hkx",
+            Clip::new(
+                "Ramp".to_owned(),
+                1.0,
+                Cycle::Loop,
+                ramp_clip("Ramp", 1.0).tracks().to_vec(),
+                vec![marker(0.05, "Tap")],
+            )
+            .unwrap(),
+        );
+    let mut instance = instance(&graph.file(blender), &mut clips);
+    tick(&mut instance, 0.0);
+    let silent = tick(&mut instance, 0.2);
+    assert_eq!(silent.annotations, Vec::<Annotation>::new());
+    // The ramp kept its clock while weightless: it is at 0.3 s, not restarted at 0.1 s.
+    let weighted = tick_with(&mut instance, 0.1, "RampWeight", Value::Real(1.0));
+    assert_close(root_x(&weighted), 0.5 * 1.0 + 0.5 * 0.3);
 }

@@ -2,8 +2,10 @@
 //! threshold, per-child bone weights, synchronized cycles, and additive children applied on top.
 
 use super::query::{View, output_is_additive, sync_duration as child_sync_duration};
+use std::ops::Range;
+
 use super::{
-    Ctx, NodeData, PoseBuf, ensure_active, generate, generate_absolute, handle_event,
+    Annotation, Ctx, NodeData, PoseBuf, ensure_active, generate, generate_absolute, handle_event,
     set_phase as set_child_phase, visit,
 };
 use crate::anim::behavior::graph::{
@@ -24,6 +26,22 @@ pub(in crate::anim::behavior) struct BlenderState {
     reference_weight: f32,
     /// Shared normalized cycle position of synchronized children.
     phase: f32,
+    /// The child whose annotations a synchronized blend keeps for the current cycle.
+    annotator: Option<usize>,
+    scratch: AdvanceScratch,
+}
+
+/// Per-child working buffers of one advance, kept to avoid allocating every tick.
+#[derive(Clone, Debug, Default)]
+struct AdvanceScratch {
+    generators: Vec<Option<NodeId>>,
+    additive: Vec<bool>,
+    raw: Vec<f32>,
+    effective: Vec<f32>,
+    durations: Vec<Option<f32>>,
+    order: Vec<usize>,
+    sync_entries: Vec<(f32, f32)>,
+    annotation_ranges: Vec<(usize, Range<usize>)>,
 }
 
 fn state<'s>(ctx: &'s mut Ctx<'_>, id: NodeId) -> &'s mut BlenderState {
@@ -47,80 +65,94 @@ pub(super) fn child_generator(behavior: &CompiledBehavior, child: NodeId) -> Opt
 pub(super) fn activate(ctx: &mut Ctx<'_>, id: NodeId) {
     let state = state(ctx, id);
     state.weights.clear();
+    state.additive_weights.clear();
     state.reference_weight = 0.0;
     state.phase = 0.0;
+    state.annotator = None;
 }
 
-/// Weights of children placed at `positions` for `parameter`: the two neighbours of the parameter
-/// share the weight linearly. `cyclic` gives the parameter range that wraps around.
+/// Replaces the child positions in `weights` with the children's weights for `parameter`: the two
+/// neighbours of the parameter share the weight linearly. `cyclic` gives the parameter range that
+/// wraps around. `order` is scratch space.
 pub(super) fn parametric_weights(
-    positions: &[f32],
+    weights: &mut [f32],
     parameter: f32,
     cyclic: Option<(f32, f32)>,
-) -> Vec<f32> {
-    let mut weights = vec![0.0; positions.len()];
-    let mut order: Vec<usize> = (0..positions.len()).collect();
-    order.sort_by(|&a, &b| positions[a].total_cmp(&positions[b]));
+    order: &mut Vec<usize>,
+) {
+    order.clear();
+    order.extend(0..weights.len());
+    order.sort_by(|&a, &b| weights[a].total_cmp(&weights[b]));
     let (Some(&first), Some(&last)) = (order.first(), order.last()) else {
-        return weights;
+        return;
     };
+    let (first_position, last_position) = (weights[first], weights[last]);
     let cyclic = cyclic.filter(|(min, max)| max > min);
     let parameter = match cyclic {
         Some((min, max)) => min + (parameter - min).rem_euclid(max - min),
         None => parameter,
     };
-    if parameter > positions[first] && parameter < positions[last] {
-        let upper = order.partition_point(|&child| positions[child] <= parameter);
+    if parameter > first_position && parameter < last_position {
+        let upper = order.partition_point(|&child| weights[child] <= parameter);
         let (low, high) = (order[upper - 1], order[upper]);
-        let fraction = (parameter - positions[low]) / (positions[high] - positions[low]);
+        let fraction = (parameter - weights[low]) / (weights[high] - weights[low]);
+        weights.fill(0.0);
         weights[low] = 1.0 - fraction;
         weights[high] = fraction;
-        return weights;
+        return;
     }
+    weights.fill(0.0);
     let Some((min, max)) = cyclic.filter(|_| first != last) else {
-        let nearest = if parameter <= positions[first] {
+        let nearest = if parameter <= first_position {
             first
         } else {
             last
         };
         weights[nearest] = 1.0;
-        return weights;
+        return;
     };
-    let gap = (max - positions[last]) + (positions[first] - min);
+    let gap = (max - last_position) + (first_position - min);
     if gap <= 0.0 {
         weights[last] = 1.0;
-        return weights;
+        return;
     }
-    let past_last = if parameter >= positions[last] {
-        parameter - positions[last]
+    let past_last = if parameter >= last_position {
+        parameter - last_position
     } else {
-        (max - positions[last]) + (parameter - min)
+        (max - last_position) + (parameter - min)
     };
     let fraction = (past_last / gap).clamp(0.0, 1.0);
     weights[last] = 1.0 - fraction;
     weights[first] += fraction;
-    weights
 }
 
-/// Normalizes `raw` so the weights sum to 1; below `threshold` the reference pose takes the rest.
-pub(super) fn normalize(raw: &[f32], threshold: f32) -> (Vec<f32>, f32) {
+/// Writes `raw` normalized to sum 1 into `weights` and returns the reference pose's weight: below
+/// `threshold` the reference pose takes the rest.
+pub(super) fn normalize(raw: &[f32], threshold: f32, weights: &mut Vec<f32>) -> f32 {
+    weights.clear();
     let total: f32 = raw.iter().sum();
     if total <= 0.0 {
-        return (vec![0.0; raw.len()], 1.0);
+        weights.resize(raw.len(), 0.0);
+        return 1.0;
     }
     let denominator = total.max(threshold);
-    let weights = raw.iter().map(|weight| weight / denominator).collect();
-    (weights, 1.0 - total / denominator)
+    weights.extend(raw.iter().map(|weight| weight / denominator));
+    1.0 - total / denominator
 }
 
-fn raw_weights(ctx: &Ctx<'_>, id: NodeId, node: &BlenderNode) -> Vec<f32> {
-    let positions: Vec<f32> = node
-        .children
-        .iter()
-        .map(|&child| ctx.param(child, blender_child_params::WEIGHT))
-        .collect();
+/// Each child's weight before normalization, into `raw`.
+fn raw_weights(ctx: &Ctx<'_>, id: NodeId, node: &BlenderNode, scratch: &mut AdvanceScratch) {
+    scratch.raw.clear();
+    scratch.raw.extend(
+        node.children
+            .iter()
+            .map(|&child| ctx.param(child, blender_child_params::WEIGHT)),
+    );
     if !node.parametric {
-        return positions.iter().map(|weight| weight.max(0.0)).collect();
+        for weight in &mut scratch.raw {
+            *weight = weight.max(0.0);
+        }
+        return;
     }
     let cyclic = node.cyclic.then(|| {
         (
@@ -129,145 +161,168 @@ fn raw_weights(ctx: &Ctx<'_>, id: NodeId, node: &BlenderNode) -> Vec<f32> {
         )
     });
     parametric_weights(
-        &positions,
+        &mut scratch.raw,
         ctx.param(id, blender_params::BLEND_PARAMETER),
         cyclic,
-    )
+        &mut scratch.order,
+    );
 }
 
-/// The child that drives the shared cycle: the sync master if it has weight, else every child.
-fn sync_entries(
-    ctx: &Ctx<'_>,
-    id: NodeId,
-    weights: &[f32],
-    durations: &[Option<f32>],
-) -> Vec<(f32, f32)> {
+/// What drives the shared cycle: the sync master if it has weight, else every weighted child.
+fn sync_entries(ctx: &Ctx<'_>, id: NodeId, weights: &[f32], scratch: &mut AdvanceScratch) {
+    scratch.sync_entries.clear();
     let master = ctx.param(id, blender_params::SYNC_MASTER) as i32;
     if let Ok(master) = usize::try_from(master)
-        && let Some(Some(duration)) = durations.get(master)
+        && let Some(Some(duration)) = scratch.durations.get(master)
         && weights.get(master).is_some_and(|&weight| weight > 0.0)
     {
-        return vec![(*duration, 1.0)];
+        scratch.sync_entries.push((*duration, 1.0));
+        return;
     }
-    durations
+    scratch.sync_entries.extend(
+        scratch
+            .durations
+            .iter()
+            .zip(weights)
+            .filter_map(|(duration, &weight)| duration.map(|duration| (duration, weight))),
+    );
+}
+
+fn heaviest(weights: &[f32]) -> Option<usize> {
+    weights
         .iter()
-        .zip(weights)
-        .filter_map(|(duration, &weight)| duration.map(|duration| (duration, weight)))
-        .collect()
+        .enumerate()
+        .filter(|(_, weight)| **weight > 0.0)
+        .max_by(|a, b| a.1.total_cmp(b.1))
+        .map(|(index, _)| index)
 }
 
 pub(super) fn advance(ctx: &mut Ctx<'_>, id: NodeId, node: &BlenderNode, dt: f32) {
+    // Children never reach this node's state, so it can be worked on outside the context.
+    let mut blender = std::mem::take(state(ctx, id));
     for &child in &node.children {
         visit(ctx, child, 0.0);
     }
-    let generators: Vec<Option<NodeId>> = node
-        .children
-        .iter()
-        .map(|&child| child_generator(ctx.behavior, child))
-        .collect();
-    let additive: Vec<bool> = generators
-        .iter()
-        .map(|generator| {
-            generator.is_some_and(|generator| output_is_additive(ctx.view(), generator))
-        })
-        .collect();
-    let raw = raw_weights(ctx, id, node);
-    let base_raw: Vec<f32> = raw
-        .iter()
-        .zip(&additive)
-        .map(|(&weight, &additive)| if additive { 0.0 } else { weight })
-        .collect();
-    let (weights, reference_weight) = normalize(
-        &base_raw,
-        ctx.param(id, blender_params::REFERENCE_THRESHOLD),
+    let scratch = &mut blender.scratch;
+    scratch.generators.clear();
+    scratch.generators.extend(
+        node.children
+            .iter()
+            .map(|&child| child_generator(ctx.behavior, child)),
     );
-    let additive_weights: Vec<f32> = raw
-        .iter()
-        .zip(&additive)
-        .map(|(&weight, &additive)| {
-            if additive {
-                weight.clamp(0.0, 1.0)
-            } else {
-                0.0
-            }
-        })
-        .collect();
-    let effective: Vec<f32> = weights
-        .iter()
-        .zip(&additive_weights)
-        .map(|(base, added)| base + added)
-        .collect();
-    let durations: Vec<Option<f32>> = generators
-        .iter()
-        .map(|generator| {
-            generator.and_then(|generator| {
-                node.sync
-                    .then(|| child_sync_duration(ctx.view(), generator))
-                    .flatten()
-            })
-        })
-        .collect();
-    let phase_advance = node
-        .sync
-        .then(|| sync_normalized_time_advance(dt, &sync_entries(ctx, id, &weights, &durations)))
-        .flatten();
-    let phase = state(ctx, id).phase;
+    scratch.additive.clear();
+    for generator in &scratch.generators {
+        let additive = generator.is_some_and(|generator| output_is_additive(ctx.view(), generator));
+        scratch.additive.push(additive);
+    }
+    raw_weights(ctx, id, node, scratch);
+    // Additive children take their own weight; the full-pose children share a normalized 1.
+    blender.additive_weights.clear();
+    for (weight, &additive) in scratch.raw.iter_mut().zip(&scratch.additive) {
+        blender.additive_weights.push(if additive {
+            weight.clamp(0.0, 1.0)
+        } else {
+            0.0
+        });
+        if additive {
+            *weight = 0.0;
+        }
+    }
+    blender.reference_weight = normalize(
+        &scratch.raw,
+        ctx.param(id, blender_params::REFERENCE_THRESHOLD),
+        &mut blender.weights,
+    );
+    scratch.effective.clear();
+    scratch.effective.extend(
+        blender
+            .weights
+            .iter()
+            .zip(&blender.additive_weights)
+            .map(|(base, added)| base + added),
+    );
+    scratch.durations.clear();
+    for generator in &scratch.generators {
+        let duration = generator
+            .filter(|_| node.sync)
+            .and_then(|generator| child_sync_duration(ctx.view(), generator));
+        scratch.durations.push(duration);
+    }
+    let phase_advance = if node.sync {
+        sync_entries(ctx, id, &blender.weights, scratch);
+        sync_normalized_time_advance(dt, &scratch.sync_entries)
+    } else {
+        None
+    };
+    let latched = blender
+        .annotator
+        .filter(|&child| scratch.effective[child] > 0.0);
+    blender.annotator = latched.or_else(|| heaviest(&scratch.effective));
 
     let annotations_start = ctx.scratch.annotations.len();
-    let mut annotation_ranges = Vec::new();
-    for (index, generator) in generators.iter().enumerate() {
+    scratch.annotation_ranges.clear();
+    for (index, generator) in scratch.generators.iter().enumerate() {
         let Some(generator) = *generator else {
             continue;
         };
-        if effective[index] <= 0.0 && !node.keep_zero_weight_children_active {
+        if scratch.effective[index] <= 0.0 && !node.keep_zero_weight_children_active {
             continue;
         }
         let start = ctx.scratch.annotations.len();
-        match (phase_advance, durations[index]) {
+        match (phase_advance, scratch.durations[index]) {
             (Some(advance), Some(duration)) => {
                 if !ctx.states[generator.index()].active {
                     ensure_active(ctx, generator);
-                    set_child_phase(ctx, generator, phase);
+                    set_child_phase(ctx, generator, blender.phase);
                 }
                 visit(ctx, generator, advance * duration);
             }
             _ => visit(ctx, generator, dt),
         }
-        annotation_ranges.push((index, start..ctx.scratch.annotations.len()));
+        scratch
+            .annotation_ranges
+            .push((index, start..ctx.scratch.annotations.len()));
     }
-    keep_annotations(ctx, node, &effective, annotations_start, &annotation_ranges);
+    let annotator = blender.annotator;
+    keep_annotations(
+        &mut ctx.scratch.annotations,
+        annotations_start,
+        &scratch.annotation_ranges,
+        |index| scratch.effective[index] > 0.0 && (!node.sync || Some(index) == annotator),
+    );
 
-    let state = state(ctx, id);
     if let Some(advance) = phase_advance {
-        state.phase = (phase + advance).fract();
+        let phase = blender.phase + advance;
+        if phase >= 1.0 {
+            blender.annotator = heaviest(&scratch.effective);
+        }
+        blender.phase = phase.fract();
     }
-    state.weights = weights;
-    state.additive_weights = additive_weights;
-    state.reference_weight = reference_weight;
+    *state(ctx, id) = blender;
 }
 
-/// Children without weight never annotate; in a synchronized blend only the heaviest child does,
-/// so cycles that share a phase do not repeat each other's footsteps.
+/// Keeps, in order, the annotations of the children `keep` accepts; `ranges` are the ascending
+/// ranges of `annotations` (from `start` on) each child produced. Children without weight never
+/// annotate. A synchronized blend keeps one child per cycle, latched when the cycle starts: its
+/// markers then fire exactly once per cycle, however the weights shift within it, while
+/// annotating from several in-phase children would repeat footsteps.
 fn keep_annotations(
-    ctx: &mut Ctx<'_>,
-    node: &BlenderNode,
-    weights: &[f32],
+    annotations: &mut Vec<Annotation>,
     start: usize,
-    ranges: &[(usize, std::ops::Range<usize>)],
+    ranges: &[(usize, Range<usize>)],
+    keep: impl Fn(usize) -> bool,
 ) {
-    let heaviest = ranges
-        .iter()
-        .map(|(index, _)| *index)
-        .max_by(|&a, &b| weights[a].total_cmp(&weights[b]));
-    let produced = ctx.scratch.annotations.split_off(start);
+    let mut write = start;
     for (index, range) in ranges {
-        let keep = weights[*index] > 0.0 && (!node.sync || Some(*index) == heaviest);
-        if keep {
-            ctx.scratch
-                .annotations
-                .extend_from_slice(&produced[range.start - start..range.end - start]);
+        if !keep(*index) {
+            continue;
+        }
+        for read in range.clone() {
+            annotations.swap(write, read);
+            write += 1;
         }
     }
+    annotations.truncate(write);
 }
 
 pub(super) fn deliver_event(ctx: &mut Ctx<'_>, node: &BlenderNode, event: EventId) {
@@ -281,15 +336,8 @@ pub(super) fn deliver_event(ctx: &mut Ctx<'_>, node: &BlenderNode, event: EventI
 pub(super) fn generate_blend(ctx: &mut Ctx<'_>, id: NodeId, node: &BlenderNode, out: &mut PoseBuf) {
     let behavior = ctx.behavior;
     let rest = &behavior.rest_pose;
-    let (weights, additive_weights, reference_weight) = {
-        let state = state(ctx, id);
-        (
-            state.weights.clone(),
-            state.additive_weights.clone(),
-            state.reference_weight,
-        )
-    };
-    for (&child, &weight) in node.children.iter().zip(&weights) {
+    let blender = std::mem::take(state(ctx, id));
+    for (&child, &weight) in node.children.iter().zip(&blender.weights) {
         let Some(info) = child_info(behavior, child).filter(|_| weight > 0.0) else {
             continue;
         };
@@ -306,17 +354,17 @@ pub(super) fn generate_blend(ctx: &mut Ctx<'_>, id: NodeId, node: &BlenderNode, 
         }
         ctx.scratch.pool.give(pose);
     }
-    if reference_weight > 0.0 {
+    if blender.reference_weight > 0.0 {
         let mut reference = ctx.scratch.pool.take(rest);
         reference.reference(rest);
-        if let Err(error) = out.accumulate(&reference, reference_weight, None) {
+        if let Err(error) = out.accumulate(&reference, blender.reference_weight, None) {
             warn_once("behavior-blender-reference", || {
                 format!("behavior: reference pose failed to blend: {error}")
             });
         }
         ctx.scratch.pool.give(reference);
     }
-    for (&child, &weight) in node.children.iter().zip(&additive_weights) {
+    for (&child, &weight) in node.children.iter().zip(&blender.additive_weights) {
         let Some(info) = child_info(behavior, child).filter(|_| weight > 0.0) else {
             continue;
         };
@@ -338,6 +386,7 @@ pub(super) fn generate_blend(ctx: &mut Ctx<'_>, id: NodeId, node: &BlenderNode, 
         }
         ctx.scratch.pool.give(delta);
     }
+    *state(ctx, id) = blender;
 }
 
 pub(super) fn sync_duration(
@@ -389,6 +438,18 @@ pub(super) fn dominant_child(
 mod tests {
     use super::*;
 
+    fn weights_for(positions: &[f32], parameter: f32, cyclic: Option<(f32, f32)>) -> Vec<f32> {
+        let mut weights = positions.to_vec();
+        parametric_weights(&mut weights, parameter, cyclic, &mut Vec::new());
+        weights
+    }
+
+    fn normalized(raw: &[f32], threshold: f32) -> (Vec<f32>, f32) {
+        let mut weights = Vec::new();
+        let reference = normalize(raw, threshold, &mut weights);
+        (weights, reference)
+    }
+
     fn assert_weights(actual: &[f32], expected: &[f32]) {
         assert_eq!(actual.len(), expected.len());
         for (a, e) in actual.iter().zip(expected) {
@@ -398,43 +459,63 @@ mod tests {
 
     #[test]
     fn parametric_weights_interpolate_between_neighbours_in_any_child_order() {
+        assert_weights(&weights_for(&[1.0, 0.0, 2.0], 1.5, None), &[0.5, 0.0, 0.5]);
         assert_weights(
-            &parametric_weights(&[1.0, 0.0, 2.0], 1.5, None),
-            &[0.5, 0.0, 0.5],
-        );
-        assert_weights(
-            &parametric_weights(&[1.0, 0.0, 2.0], 0.25, None),
+            &weights_for(&[1.0, 0.0, 2.0], 0.25, None),
             &[0.25, 0.75, 0.0],
         );
     }
 
     #[test]
     fn parametric_weights_clamp_outside_the_range() {
-        assert_weights(&parametric_weights(&[0.0, 1.0], -3.0, None), &[1.0, 0.0]);
-        assert_weights(&parametric_weights(&[0.0, 1.0], 7.0, None), &[0.0, 1.0]);
+        assert_weights(&weights_for(&[0.0, 1.0], -3.0, None), &[1.0, 0.0]);
+        assert_weights(&weights_for(&[0.0, 1.0], 7.0, None), &[0.0, 1.0]);
     }
 
     #[test]
     fn cyclic_parametric_weights_blend_across_the_wrap() {
         let positions = [-90.0, 0.0, 90.0, 180.0];
         assert_weights(
-            &parametric_weights(&positions, -135.0, Some((-180.0, 180.0))),
+            &weights_for(&positions, -135.0, Some((-180.0, 180.0))),
             &[0.5, 0.0, 0.0, 0.5],
         );
         assert_weights(
-            &parametric_weights(&positions, 225.0, Some((-180.0, 180.0))),
+            &weights_for(&positions, 225.0, Some((-180.0, 180.0))),
             &[0.5, 0.0, 0.0, 0.5],
         );
     }
 
     #[test]
     fn normalize_fills_with_the_reference_pose_below_the_threshold() {
-        let (weights, reference) = normalize(&[0.25, 0.25], 1.0);
+        let (weights, reference) = normalized(&[0.25, 0.25], 1.0);
         assert_weights(&weights, &[0.25, 0.25]);
         assert!((reference - 0.5).abs() < 1e-6);
-        let (weights, reference) = normalize(&[1.0, 3.0], 0.0);
+        let (weights, reference) = normalized(&[1.0, 3.0], 0.0);
         assert_weights(&weights, &[0.25, 0.75]);
         assert_eq!(reference, 0.0);
-        assert_eq!(normalize(&[0.0, 0.0], 0.0).1, 1.0);
+        assert_eq!(normalized(&[0.0, 0.0], 0.0).1, 1.0);
+    }
+
+    #[test]
+    fn keep_annotations_compacts_the_accepted_ranges_in_order() {
+        let note = |text: &str| Annotation {
+            text: text.to_owned(),
+            clip: String::new(),
+        };
+        let mut annotations = vec![
+            note("before"),
+            note("a1"),
+            note("b1"),
+            note("b2"),
+            note("c1"),
+        ];
+        keep_annotations(
+            &mut annotations,
+            1,
+            &[(0, 1..2), (1, 2..4), (2, 4..5)],
+            |child| child != 1,
+        );
+        let texts: Vec<_> = annotations.iter().map(|a| a.text.as_str()).collect();
+        assert_eq!(texts, ["before", "a1", "c1"]);
     }
 }
