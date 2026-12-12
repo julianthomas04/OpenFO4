@@ -104,7 +104,7 @@ jobs:
           New-Item -ItemType Directory -Force ../../coverage/rust | Out-Null
           cargo llvm-cov --no-rustc-wrapper --locked --lcov --output-path ../../coverage/rust/lcov.info
       - name: Coverage summary
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && hashFiles('coverage/rust/lcov.info') != '' }}
         working-directory: src/engine
         run: |
           cargo llvm-cov report --summary-only | Tee-Object -FilePath ../../coverage/rust/summary.txt | Out-Null
@@ -125,7 +125,7 @@ jobs:
             '</details>'
           ) | Add-Content -Path $env:GITHUB_STEP_SUMMARY
       - uses: actions/upload-artifact@v7
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && hashFiles('coverage/rust/lcov.info') != '' }}
         with:
           name: rust-coverage
           path: coverage/rust
