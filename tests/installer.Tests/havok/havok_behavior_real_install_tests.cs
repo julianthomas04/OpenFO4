@@ -81,6 +81,13 @@ namespace InstallerTests.Havok
         }
 
         [Fact(Explicit = true)]
+        public void EveryFirstPersonGraph_HasNoOpaqueNode()
+        {
+            foreach (var (path, conversion) in ConvertAll().Where(c => c.Conversion.Kind == HavokBehaviorFileKind.Behavior))
+                Assert.Empty(Assert.IsType<BehaviorFileDocument>(conversion.Document).Nodes.Where(node => node.Fields is null).Select(node => $"{path}: {node.ClassName}"));
+        }
+
+        [Fact(Explicit = true)]
         public void EveryGraph_HasDenseNodeIdsBindingsInRangeAndNamedClips()
         {
             foreach (var (path, conversion) in ConvertAll().Where(c => c.Conversion.Kind == HavokBehaviorFileKind.Behavior))
