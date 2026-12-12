@@ -1,3 +1,4 @@
+using System.Data;
 using AssetConverter;
 using Microsoft.Data.Sqlite;
 using Xunit;
@@ -41,17 +42,30 @@ namespace InstallerTests
             command.ExecuteNonQuery();
         }
 
-        public static TheoryData<string> ConnectionKinds => ["manager", "worker", "read-write"];
+        public static TheoryData<string> PooledKinds => ["manager", "read-write"];
 
         static string ConnectionStringOf(string kind, string path) => kind switch
         {
             "manager" => EsmDatabaseConnections.ManagerConnectionString(path),
-            "worker" => EsmDatabaseConnections.WorkerConnectionString(path),
             _ => EsmDatabaseConnections.ReadWriteConnectionString(path),
         };
 
+        [Fact]
+        public void WorkerConnection_AfterItWasClosed_LetsTheDatabaseFileBeDeletedWithoutAnyRelease()
+        {
+            string path = PathOf("a.db");
+            OpenAndClose(EsmDatabaseConnections.ManagerConnectionString(path));
+            EsmDatabaseConnections.ReleasePooled(path);
+            using (var worker = DatabaseManager.OpenWorkerConnection(path))
+                Assert.Equal(ConnectionState.Open, worker.State);
+
+            File.Delete(path);
+
+            Assert.False(File.Exists(path));
+        }
+
         [Theory]
-        [MemberData(nameof(ConnectionKinds))]
+        [MemberData(nameof(PooledKinds))]
         public void ReleasePooled_AfterTheConnectionWasClosed_LetsTheDatabaseFileBeDeleted(string kind)
         {
             string path = PathOf("a.db");
@@ -65,7 +79,7 @@ namespace InstallerTests
         }
 
         [Theory]
-        [MemberData(nameof(ConnectionKinds))]
+        [MemberData(nameof(PooledKinds))]
         public void ReleasePooled_OfAnotherDatabase_KeepsThePooledConnectionOfThisOne(string kind)
         {
             const long marker = -1234;
@@ -80,7 +94,7 @@ namespace InstallerTests
         }
 
         [Theory]
-        [MemberData(nameof(ConnectionKinds))]
+        [MemberData(nameof(PooledKinds))]
         public void ReleasePooled_OfThisDatabase_DropsItsPooledConnection(string kind)
         {
             const long marker = -1234;

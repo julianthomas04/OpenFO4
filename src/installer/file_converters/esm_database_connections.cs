@@ -16,12 +16,17 @@ namespace AssetConverter
             Cache = SqliteCacheMode.Shared
         }.ToString();
 
-        /// <summary>The private-cache connection of a parallel worker group, which avoids SQLITE_LOCKED under shared-cache and WAL.</summary>
+        /// <summary>
+        /// The private-cache connection of a parallel worker group, which avoids SQLITE_LOCKED under shared-cache and WAL.
+        /// It is not pooled: a group holds it for its whole load, so a pool saves nothing, and Microsoft.Data.Sqlite's pool can
+        /// hand one connection to two threads that open connections to the same database at once.
+        /// </summary>
         public static string WorkerConnectionString(string dbPath) => new SqliteConnectionStringBuilder
         {
             DataSource = dbPath,
             Mode = SqliteOpenMode.ReadWrite,
-            Cache = SqliteCacheMode.Default
+            Cache = SqliteCacheMode.Default,
+            Pooling = false
         }.ToString();
 
         /// <summary>The connection of the single-pass write steps that run after the load on an existing database.</summary>
@@ -32,13 +37,14 @@ namespace AssetConverter
         }.ToString();
 
         /// <summary>
-        /// Closes the pooled connections that keep <paramref name="dbPath"/> open, so the file can be deleted. Only this
-        /// database's pools are cleared: <see cref="SqliteConnection.ClearAllPools"/> also disposes connections another
-        /// database is just being handed out, which fails that database's owner with an <see cref="ObjectDisposedException"/>.
+        /// Closes the pooled connections that keep <paramref name="dbPath"/> open (the manager's and the read-write steps'), so
+        /// the file can be deleted. Only this database's pools are cleared: <see cref="SqliteConnection.ClearAllPools"/> also
+        /// disposes connections that another database is just being handed out, which fails that database's owner with an
+        /// <see cref="ObjectDisposedException"/>.
         /// </summary>
         public static void ReleasePooled(string dbPath)
         {
-            foreach (var connectionString in new[] { ManagerConnectionString(dbPath), WorkerConnectionString(dbPath), ReadWriteConnectionString(dbPath) })
+            foreach (var connectionString in new[] { ManagerConnectionString(dbPath), ReadWriteConnectionString(dbPath) })
             {
                 using var connection = new SqliteConnection(connectionString);
                 SqliteConnection.ClearPool(connection);
