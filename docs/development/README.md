@@ -51,10 +51,17 @@ cargo test --locked                    # unit tests, tests/ integration tests, d
 cargo test --locked -- --ignored       # additionally the GPU and real-install tests (GPU adapter, OPENFO4_INSTALL_DIR)
 ```
 
+The real-install tests read the install from `OPENFO4_INSTALL_DIR`; `OPENFO4_DB` optionally overrides only the database. To run every ignored test:
+
+```powershell
+$env:OPENFO4_INSTALL_DIR = '<install>'
+./ci.ps1 -IncludeIgnored               # or, from src/engine: cargo test --locked -- --ignored
+```
+
 - Unit tests live in `#[cfg(test)] mod tests` at the bottom of the file under test; cross-module tests live in `src/engine/tests/`.
 - Tests marked `#[ignore = "needs a GPU adapter"]` need a real adapter and are skipped in CI. Run them locally with `--ignored` or `ci.ps1 -IncludeIgnored`.
 - `tests/integration/db_accessors.rs` loads the real schema (`src/installer/file_converters/esm_schema.sql`) into an in-memory SQLite database, so schema and accessor changes are checked together.
-- Real-game-data tests, if added, must be `#[ignore = "needs FO4 data"]` and skip cleanly when the data is absent.
+- Real-game-data tests, if added, must be `#[ignore = "needs a converted installation (OPENFO4_INSTALL_DIR)"]` and resolve the install through `tests/integration/common` (`asset_root()`, `database_path()`); they panic with `set OPENFO4_INSTALL_DIR to a converted installation` when it is unset.
 
 ### C#
 

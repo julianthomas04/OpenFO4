@@ -1,6 +1,8 @@
 //! Every spawn picker location resolves against the converted game data. Ignored by default
 //! (needs an installation). Run with
-//! `OPENFO4_DB=<install>/assets/data/data.db cargo test --test integration spawn_locations_real_install -- --ignored`.
+//! `OPENFO4_INSTALL_DIR=<install> cargo test --test integration spawn_locations_real_install -- --ignored`.
+
+use crate::common;
 
 use openfo4::assets::db::DbClient;
 use openfo4::game_flow::spawn_locations::{COMMONWEALTH, SpawnPlace, resolve_spawn_locations};
@@ -16,10 +18,9 @@ const PICKER_NAMES: [&str; 7] = [
 ];
 
 #[test]
-#[ignore = "needs a converted installation (OPENFO4_DB)"]
+#[ignore = "needs a converted installation (OPENFO4_INSTALL_DIR)"]
 fn the_picker_resolves_every_place_against_the_installation() {
-    let db_path = std::env::var("OPENFO4_DB").expect("set OPENFO4_DB to data.db");
-    let db = DbClient::new(&db_path).unwrap();
+    let db = DbClient::new(common::database_path().to_str().unwrap()).unwrap();
 
     let locations = resolve_spawn_locations(&db).unwrap_or_else(|error| panic!("{error}"));
 

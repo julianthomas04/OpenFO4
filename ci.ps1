@@ -22,7 +22,7 @@
 .PARAMETER Coverage
     Run tests with coverage and write reports to coverage/ (reported only, there is no target).
 .PARAMETER IncludeIgnored
-    Also run the #[ignore]d Rust tests (GPU adapter required; the real-install tests need OPENFO4_INSTALL_DIR).
+    Also run the #[ignore]d Rust tests. Needs a GPU adapter and OPENFO4_INSTALL_DIR set to a converted installation (OPENFO4_DB optionally overrides only the database); the step fails up front when OPENFO4_INSTALL_DIR is unset.
 #>
 [CmdletBinding()]
 param(
@@ -112,7 +112,10 @@ if (-not $SkipRust) {
     }
 
     if ($IncludeIgnored) {
-        Invoke-Step 'rust-test: ignored tests (GPU adapter required)' { cargo test --locked -- --ignored } $engineDir
+        if (-not $env:OPENFO4_INSTALL_DIR) {
+            throw "-IncludeIgnored runs the real-install tests, which read the converted installation from OPENFO4_INSTALL_DIR. Set it first, e.g. `$env:OPENFO4_INSTALL_DIR = '<install>'."
+        }
+        Invoke-Step 'rust-test: ignored tests (GPU adapter and converted install required)' { cargo test --locked -- --ignored } $engineDir
     }
 
     if (-not $SkipDeps) {

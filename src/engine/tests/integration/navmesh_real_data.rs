@@ -2,16 +2,15 @@
 //! report the totals and run queries across real cell borders.
 //!
 //! Ignored by default (needs an installation). Run with
-//! `cargo test --test integration navmesh_real_data -- --ignored --nocapture`; the database is
-//! `OPENFO4_DB` when set, else the `data/data.db` of the installation in `OPENFO4_INSTALL_DIR`.
+//! `OPENFO4_INSTALL_DIR=<install> cargo test --test integration navmesh_real_data -- --ignored --nocapture`;
+//! `OPENFO4_DB` optionally overrides the database.
+
+use crate::common;
 
 use std::collections::{HashMap, VecDeque};
-use std::path::{Path, PathBuf};
 
 use glam::Vec3;
 use openfo4::assets::db::DbClient;
-use openfo4::assets::layout::data_dir;
-use openfo4::assets::{AssetRootEnv, resolve_asset_root};
 use openfo4::navmesh::query::NavPoint;
 use openfo4::navmesh::query::funnel::string_pull;
 use openfo4::navmesh::query::nearest::{NearestParams, find_nearest};
@@ -41,18 +40,6 @@ const NEAREST: NearestParams = NearestParams {
     step_tolerance: 0.3,
     fallback_radius: 0.0,
 };
-
-fn database_path() -> PathBuf {
-    if let Some(path) = std::env::var_os("OPENFO4_DB") {
-        return PathBuf::from(path);
-    }
-    let root = resolve_asset_root(
-        &AssetRootEnv::from_process(),
-        Path::new(env!("CARGO_MANIFEST_DIR")),
-    )
-    .expect("set OPENFO4_DB or OPENFO4_INSTALL_DIR");
-    PathBuf::from(format!("{}/data.db", data_dir(root.to_str().unwrap())))
-}
 
 fn centroid(mesh: &NavMesh, tri: u16) -> Vec3 {
     let [a, b, c] = mesh
@@ -138,9 +125,9 @@ fn has_surface_under(world: &NavWorld, point: NavPoint) -> bool {
 }
 
 #[test]
-#[ignore = "needs FO4 data"]
+#[ignore = "needs a converted installation (OPENFO4_INSTALL_DIR)"]
 fn real_navmeshes_decode_link_and_route() {
-    let path = database_path();
+    let path = common::database_path();
     let db = DbClient::new(path.to_str().unwrap()).unwrap();
     assert!(
         db.schema().navmesh_columns_present,
@@ -385,9 +372,9 @@ fn straight_segment_shortfall(world: &NavWorld, corridor: &[NavRef], from: Vec3,
 }
 
 #[test]
-#[ignore = "needs FO4 data"]
+#[ignore = "needs a converted installation (OPENFO4_INSTALL_DIR)"]
 fn long_cross_mesh_routes_complete_and_their_straight_segments_stay_on_the_surface() {
-    let path = database_path();
+    let path = common::database_path();
     let db = DbClient::new(path.to_str().unwrap()).unwrap();
     let (world, _) = load_into_world(build_meshes(&db.get_all_navmeshes().unwrap()).meshes);
     let links = resolved_links(&world);
