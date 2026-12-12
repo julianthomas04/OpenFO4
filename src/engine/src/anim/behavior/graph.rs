@@ -596,6 +596,11 @@ impl CompiledBehavior {
         self.rest_pose.len()
     }
 
+    /// The skeleton the behavior was compiled for; poses follow its joint order.
+    pub fn skeleton(&self) -> &Arc<Skeleton> {
+        &self.skeleton
+    }
+
     /// Source files of the root graph and of every referenced graph instance, root first.
     pub fn graph_files(&self) -> &[String] {
         &self.graph_files

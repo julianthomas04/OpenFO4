@@ -23,10 +23,10 @@ use crate::anim::binding::ClipBinding;
 use crate::anim::clip::{Clip, Cycle, Interpolation, Keys, Marker, NodeTrack};
 use crate::anim::skeleton::{Skeleton, Trs};
 
-pub(super) const REST_X: f32 = -5.0;
+pub(crate) const REST_X: f32 = -5.0;
 
 /// Two joints, `Root` and its child `Arm`, both resting at x = [`REST_X`].
-pub(super) fn skeleton() -> Skeleton {
+pub(crate) fn skeleton() -> Skeleton {
     let rest = Trs {
         translation: Vec3::new(REST_X, 0.0, 0.0),
         ..Trs::IDENTITY
@@ -56,12 +56,12 @@ fn x_track(joint: &str, times: Vec<f32>, xs: Vec<f32>) -> NodeTrack {
 }
 
 /// A clip that holds `Root` at x = `x` for `duration` seconds.
-pub(super) fn constant_clip(name: &str, duration: f32, x: f32) -> Clip {
+pub(crate) fn constant_clip(name: &str, duration: f32, x: f32) -> Clip {
     clip_on(name, duration, &[("Root", x)], vec![])
 }
 
 /// A clip holding each listed joint at its x, with markers.
-pub(super) fn clip_on(
+pub(crate) fn clip_on(
     name: &str,
     duration: f32,
     joints: &[(&str, f32)],
@@ -75,17 +75,17 @@ pub(super) fn clip_on(
 }
 
 /// A delta clip moving `Root` by `x`.
-pub(super) fn delta_clip(name: &str, x: f32) -> Clip {
+pub(crate) fn delta_clip(name: &str, x: f32) -> Clip {
     clip_on(name, 1.0, &[("Root", x)], vec![])
 }
 
 /// A clip whose `Root` x equals its clip time.
-pub(super) fn ramp_clip(name: &str, duration: f32) -> Clip {
+pub(crate) fn ramp_clip(name: &str, duration: f32) -> Clip {
     let tracks = vec![x_track("Root", vec![0.0, duration], vec![0.0, duration])];
     Clip::new(name.to_owned(), duration, Cycle::Loop, tracks, vec![]).unwrap()
 }
 
-pub(super) fn marker(time: f32, text: &str) -> Marker {
+pub(crate) fn marker(time: f32, text: &str) -> Marker {
     Marker {
         time,
         text: text.to_owned(),
@@ -93,7 +93,7 @@ pub(super) fn marker(time: f32, text: &str) -> Marker {
 }
 
 #[derive(Default)]
-pub(super) struct TestClips(HashMap<String, BoundClip>);
+pub(crate) struct TestClips(HashMap<String, BoundClip>);
 
 impl TestClips {
     pub fn with(self, animation: &str, clip: Clip) -> Self {
@@ -125,7 +125,7 @@ impl ClipSource for TestClips {
 }
 
 #[derive(Default)]
-pub(super) struct TestBehaviors(HashMap<String, Arc<BehaviorFile>>);
+pub(crate) struct TestBehaviors(HashMap<String, Arc<BehaviorFile>>);
 
 impl TestBehaviors {
     pub fn with(mut self, raw_name: &str, file: BehaviorFile) -> Self {
@@ -141,7 +141,7 @@ impl BehaviorResolver for TestBehaviors {
 }
 
 /// Builds one behavior file node by node; ids are assigned in order.
-pub(super) struct Graph {
+pub(crate) struct Graph {
     file: String,
     events: Vec<String>,
     variables: Vec<Json>,
@@ -311,11 +311,11 @@ impl Graph {
     }
 }
 
-pub(super) fn transition(event: i32, to_state_id: i32) -> Json {
+pub(crate) fn transition(event: i32, to_state_id: i32) -> Json {
     transition_with(event, to_state_id, None, None, &[])
 }
 
-pub(super) fn transition_with(
+pub(crate) fn transition_with(
     event: i32,
     to_state_id: i32,
     condition: Option<i32>,
@@ -329,50 +329,50 @@ pub(super) fn transition_with(
     })
 }
 
-pub(super) fn trigger(local_time: f32, event: i32, relative_to_end: bool) -> Json {
+pub(crate) fn trigger(local_time: f32, event: i32, relative_to_end: bool) -> Json {
     json!({
         "localTime": local_time, "event": { "id": event, "payload": null }, "relativeToEndOfClip": relative_to_end,
         "acyclic": false, "isAnnotation": false
     })
 }
 
-pub(super) fn compiled(
+pub(crate) fn compiled(
     file: &BehaviorFile,
     behaviors: &mut TestBehaviors,
 ) -> Arc<CompiledBehavior> {
     Arc::new(compile(file, None, &skeleton(), behaviors).unwrap())
 }
 
-pub(super) fn instance(file: &BehaviorFile, clips: &mut TestClips) -> BehaviorInstance {
+pub(crate) fn instance(file: &BehaviorFile, clips: &mut TestClips) -> BehaviorInstance {
     BehaviorInstance::new(compiled(file, &mut TestBehaviors::default()), clips)
 }
 
-pub(super) fn root_x(output: &AnimOutput) -> f32 {
+pub(crate) fn root_x(output: &AnimOutput) -> f32 {
     output.local_pose[0].translation.x
 }
 
-pub(super) fn arm_x(output: &AnimOutput) -> f32 {
+pub(crate) fn arm_x(output: &AnimOutput) -> f32 {
     output.local_pose[1].translation.x
 }
 
-pub(super) fn event(instance: &BehaviorInstance, name: &str) -> EventId {
+pub(crate) fn event(instance: &BehaviorInstance, name: &str) -> EventId {
     instance.names().event_id(name).unwrap()
 }
 
-pub(super) fn variable(instance: &BehaviorInstance, name: &str) -> VariableId {
+pub(crate) fn variable(instance: &BehaviorInstance, name: &str) -> VariableId {
     instance.names().variable_id(name).unwrap()
 }
 
-pub(super) fn tick(instance: &mut BehaviorInstance, dt: f32) -> AnimOutput {
+pub(crate) fn tick(instance: &mut BehaviorInstance, dt: f32) -> AnimOutput {
     instance.tick(dt, &[], &[]).unwrap()
 }
 
-pub(super) fn tick_event(instance: &mut BehaviorInstance, dt: f32, name: &str) -> AnimOutput {
+pub(crate) fn tick_event(instance: &mut BehaviorInstance, dt: f32, name: &str) -> AnimOutput {
     let event = event(instance, name);
     instance.tick(dt, &[], &[event]).unwrap()
 }
 
-pub(super) fn tick_with(
+pub(crate) fn tick_with(
     instance: &mut BehaviorInstance,
     dt: f32,
     name: &str,
@@ -382,11 +382,11 @@ pub(super) fn tick_with(
     instance.tick(dt, &[(variable, value)], &[]).unwrap()
 }
 
-pub(super) fn assert_close(actual: f32, expected: f32) {
+pub(crate) fn assert_close(actual: f32, expected: f32) {
     assert!((actual - expected).abs() < 1e-4, "{actual} vs {expected}");
 }
 
-pub(super) fn event_names(instance: &BehaviorInstance, output: &AnimOutput) -> Vec<String> {
+pub(crate) fn event_names(instance: &BehaviorInstance, output: &AnimOutput) -> Vec<String> {
     output
         .graph_events
         .iter()

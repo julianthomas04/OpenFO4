@@ -12,7 +12,7 @@ mod names;
 mod report;
 mod runtime;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 pub use clips::{BehaviorResolver, BoundClip, ClipSource};
 pub use compile::{CompileError, compile};

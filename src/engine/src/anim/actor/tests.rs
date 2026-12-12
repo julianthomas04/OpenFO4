@@ -1,0 +1,474 @@
+//! The animator against small graphs that speak the first-person interface: an unarmed graph, a
+//! weapon graph and a Pip-Boy graph swapped into a root graph's swap node.
+
+use glam::Vec3;
+use serde_json::json;
+
+use super::LocomotionSignals;
+use super::first_person::FIRST_PERSON_BINDINGS;
+use super::{ActorAnimator, ActorCommand, ActorEvent, AnimatorAssets, AnimatorError, FootMark};
+use crate::anim::behavior::tests::{
+    Graph, REST_X, TestBehaviors, TestClips, clip_on, compiled, marker, transition, trigger,
+};
+use crate::anim::behavior::{BoundClip, ClipSource};
+use crate::anim::clip::{Clip, Cycle, Interpolation, Keys, NodeTrack};
+use crate::anim::subgraphs::{PathClipSource, Perspective, Role, Subgraph, SubgraphSelector};
+
+const DT: f32 = 1.0 / 60.0;
+const UNARMED: &str = r"Behaviors\Unarmed.hkx";
+const GUN: &str = r"Behaviors\Gun.hkx";
+const PIPBOY: &str = r"Behaviors\Pipboy.hkx";
+
+/// `Arm` x of each state's clip, so the pose tells which state plays.
+const UNARMED_IDLE: f32 = 1.0;
+const UNARMED_RUN: f32 = 2.0;
+const GUN_EQUIP: f32 = 3.0;
+const GUN_READY: f32 = 4.0;
+const GUN_UNEQUIP: f32 = 5.0;
+const PIPBOY_IDLE: f32 = 6.0;
+const PIPBOY_UP: f32 = 7.0;
+const PIPBOY_DOWN: f32 = 8.0;
+
+struct Clips(TestClips);
+
+impl PathClipSource for Clips {
+    fn clip(&mut self, raw_animation_name: &str, _anim_paths: &[String]) -> Option<BoundClip> {
+        self.0.clip(raw_animation_name)
+    }
+}
+
+fn arm_clip(name: &str, duration: f32, x: f32, markers: &[(f32, &str)]) -> Clip {
+    let markers = markers
+        .iter()
+        .map(|&(time, text)| marker(time, text))
+        .collect();
+    clip_on(name, duration, &[("Arm", x)], markers)
+}
+
+fn held_track(joint: &str, translation: Vec3) -> NodeTrack {
+    NodeTrack {
+        node_name: joint.to_owned(),
+        translation: Some(
+            Keys::new(vec![0.0, 1.0], vec![translation; 2], Interpolation::Linear).unwrap(),
+        ),
+        rotation: None,
+        scale: None,
+    }
+}
+
+/// The unarmed idle: `Root` moved to (7, 3, 9), horizontally and up, and `Arm` at its idle x.
+fn unarmed_idle_clip() -> Clip {
+    let tracks = vec![
+        held_track("Root", Vec3::new(7.0, 3.0, 9.0)),
+        held_track("Arm", Vec3::new(UNARMED_IDLE, 0.0, 0.0)),
+    ];
+    Clip::new("UnarmedIdle".to_owned(), 1.0, Cycle::Loop, tracks, vec![]).unwrap()
+}
+
+fn clips() -> Clips {
+    Clips(
+        TestClips::default()
+            .with("UnarmedIdle.hkt", unarmed_idle_clip())
+            .with(
+                "UnarmedRun.hkt",
+                arm_clip(
+                    "UnarmedRun",
+                    1.0,
+                    UNARMED_RUN,
+                    &[
+                        (0.25, "FootLeft"),
+                        (0.5, "SoundPlay.Step"),
+                        (0.75, "FootRight"),
+                    ],
+                ),
+            )
+            .with("GunEquip.hkt", arm_clip("GunEquip", 0.5, GUN_EQUIP, &[]))
+            .with("GunReady.hkt", arm_clip("GunReady", 1.0, GUN_READY, &[]))
+            .with(
+                "GunUnequip.hkt",
+                arm_clip("GunUnequip", 0.5, GUN_UNEQUIP, &[]),
+            )
+            .with("PipIdle.hkt", arm_clip("PipIdle", 1.0, PIPBOY_IDLE, &[]))
+            .with("PipUp.hkt", arm_clip("PipUp", 0.3, PIPBOY_UP, &[]))
+            .with(
+                "PipDown.hkt",
+                arm_clip(
+                    "PipDown",
+                    0.3,
+                    PIPBOY_DOWN,
+                    &[(0.2, "ReevaluateGraphState")],
+                ),
+            ),
+    )
+}
+
+fn root_graph() -> crate::anim::behavior::format::BehaviorFile {
+    let mut graph = Graph::new("Behaviors/Root.hkx");
+    let swap = graph.node("BSBehaviorGraphSwapGenerator", Some("Swap"), json!({}));
+    graph.file(swap)
+}
+
+/// Idle and Run with foot marks; numeric variables of several types that the bindings write.
+fn unarmed_graph() -> crate::anim::behavior::format::BehaviorFile {
+    let mut graph = Graph::new("Behaviors/Unarmed.hkx");
+    let start = graph.event("moveStart");
+    let stop = graph.event("moveStop");
+    graph.event("g_archetypeBaseStateStart");
+    graph.variable("FirstPersonSpeedSmoothed", "real", json!(0.0));
+    graph.variable("IsSprinting", "bool", json!(false));
+    graph.variable("iSyncSprintState", "int8", json!(0));
+    graph.variable("iIsInSneak", "int32", json!(0));
+    let idle_clip = graph.clip("Idle", "UnarmedIdle.hkt", "looping");
+    let run_clip = graph.clip("Run", "UnarmedRun.hkt", "looping");
+    let idle = graph.state("Idle", 0, idle_clip, vec![transition(start, 1)]);
+    let run = graph.state("Run", 1, run_clip, vec![transition(stop, 0)]);
+    let machine = graph.machine("Unarmed", &[idle, run], 0, vec![]);
+    graph.file(machine)
+}
+
+/// Starts in the state `iSyncWeaponDrawState` names: 1 draws (`weaponDraw` twice, then ready),
+/// 2 is ready at once. `unEquip` sheathes: `weaponSheathe`, then `g_archetypeBaseStateStart`.
+fn gun_graph(raises_draw_events: bool) -> crate::anim::behavior::format::BehaviorFile {
+    let mut graph = Graph::new("Behaviors/Gun.hkx");
+    let draw = graph.event("weaponDraw");
+    graph.event("weapEquip");
+    let unequip = graph.event("unEquip");
+    let sheathe = graph.event("weaponSheathe");
+    let base = graph.event("g_archetypeBaseStateStart");
+    let ready_now = graph.event("toReady");
+    let sync = graph.variable("iSyncWeaponDrawState", "int32", json!(0));
+    let draw_triggers = if raises_draw_events {
+        vec![
+            trigger(0.1, draw, false),
+            trigger(0.3, draw, false),
+            trigger(0.4, ready_now, false),
+        ]
+    } else {
+        vec![]
+    };
+    let equip_clip = graph.clip_with_triggers("Equip", "GunEquip.hkt", "singlePlay", draw_triggers);
+    let ready_clip = graph.clip("Ready", "GunReady.hkt", "looping");
+    let unequip_clip = graph.clip_with_triggers(
+        "Unequip",
+        "GunUnequip.hkt",
+        "singlePlay",
+        vec![trigger(0.1, sheathe, false), trigger(0.4, base, false)],
+    );
+    let equip = graph.state("Equip", 1, equip_clip, vec![transition(ready_now, 2)]);
+    let ready = graph.state("Ready", 2, ready_clip, vec![transition(unequip, 3)]);
+    let unequipping = graph.state("Unequip", 3, unequip_clip, vec![]);
+    let machine = graph.machine("Gun", &[equip, ready, unequipping], 1, vec![]);
+    graph.bind(machine, "startStateId", sync);
+    graph.file(machine)
+}
+
+/// Idle until `g_pipboyOpen` raises it (`pipboyOpened` near the end of the raise);
+/// `pipboyClose` lowers it, annotating `ReevaluateGraphState` before the end.
+fn pipboy_graph() -> crate::anim::behavior::format::BehaviorFile {
+    let mut graph = Graph::new("Behaviors/Pipboy.hkx");
+    let open = graph.event("g_pipboyOpen");
+    let opened = graph.event("pipboyOpened");
+    let close = graph.event("pipboyClose");
+    let idle_clip = graph.clip("Idle", "PipIdle.hkt", "looping");
+    let up_clip = graph.clip_with_triggers(
+        "Up",
+        "PipUp.hkt",
+        "singlePlay",
+        vec![trigger(0.25, opened, false)],
+    );
+    let down_clip = graph.clip("Down", "PipDown.hkt", "singlePlay");
+    let idle = graph.state("Root", 0, idle_clip, vec![]);
+    let up = graph.state("Up", 1, up_clip, vec![]);
+    let down = graph.state("Down", 2, down_clip, vec![]);
+    let machine = graph.machine(
+        "Pipboy",
+        &[idle, up, down],
+        0,
+        vec![transition(open, 1), transition(close, 2)],
+    );
+    graph.file(machine)
+}
+
+fn subgraph(ordinal: u32, role: Role, graph: &str) -> Subgraph {
+    Subgraph {
+        ordinal,
+        role,
+        perspective: Perspective::First,
+        behavior_graph: graph.to_owned(),
+        actor_keywords: Vec::new(),
+        target_keywords: Vec::new(),
+        anim_paths: Vec::new(),
+    }
+}
+
+struct Actor {
+    animator: ActorAnimator,
+    events: Vec<ActorEvent>,
+}
+
+fn actor_with(roles: &[Role], gun_draws: bool) -> Result<Actor, AnimatorError> {
+    let subgraphs = roles
+        .iter()
+        .enumerate()
+        .map(|(ordinal, &role)| {
+            let graph = match role {
+                Role::Weapon => GUN,
+                Role::Pipboy => PIPBOY,
+                _ => UNARMED,
+            };
+            subgraph(ordinal as u32, role, graph)
+        })
+        .collect();
+    let behaviors = TestBehaviors::default()
+        .with(UNARMED, unarmed_graph())
+        .with(GUN, gun_graph(gun_draws))
+        .with(PIPBOY, pipboy_graph());
+    let animator = ActorAnimator::new(
+        compiled(&root_graph(), &mut TestBehaviors::default()),
+        AnimatorAssets {
+            selector: SubgraphSelector::new(subgraphs),
+            perspective: Perspective::First,
+            actor_keywords: Vec::new(),
+            behaviors: Box::new(behaviors),
+            clips: Box::new(clips()),
+        },
+        FIRST_PERSON_BINDINGS,
+    )?;
+    Ok(Actor {
+        animator,
+        events: Vec::new(),
+    })
+}
+
+fn actor() -> Actor {
+    actor_with(&[Role::Mt, Role::Weapon, Role::Pipboy], true).unwrap()
+}
+
+/// An animator of these test graphs (unarmed, weapon and Pip-Boy subgraphs), for tests of its
+/// callers.
+pub(crate) fn test_animator() -> ActorAnimator {
+    actor().animator
+}
+
+impl Actor {
+    /// Ticks for `seconds` with `commands` given on the first tick; returns the events.
+    fn run(
+        &mut self,
+        seconds: f32,
+        signals: LocomotionSignals,
+        commands: &[ActorCommand],
+    ) -> Vec<ActorEvent> {
+        let ticks = (seconds / DT).round() as usize;
+        let start = self.events.len();
+        for tick in 0..ticks {
+            let commands = if tick == 0 { commands } else { &[] };
+            self.animator
+                .tick(DT, &signals, commands, &mut self.events)
+                .unwrap();
+        }
+        self.events[start..].to_vec()
+    }
+
+    fn idle(&mut self, seconds: f32, commands: &[ActorCommand]) -> Vec<ActorEvent> {
+        self.run(seconds, standing(), commands)
+    }
+
+    fn arm_x(&self) -> f32 {
+        self.animator.current_pose()[1].translation.x
+    }
+}
+
+/// The pose shows the state whose clip holds `Arm` at `x`.
+fn assert_arm(actor: &Actor, x: f32) {
+    assert!(
+        (actor.arm_x() - x).abs() < 1e-5,
+        "arm at {} vs {x}",
+        actor.arm_x()
+    );
+}
+
+fn standing() -> LocomotionSignals {
+    LocomotionSignals {
+        grounded: true,
+        ..LocomotionSignals::default()
+    }
+}
+
+fn running() -> LocomotionSignals {
+    LocomotionSignals {
+        speed: 30.0,
+        ..standing()
+    }
+}
+
+fn equip() -> ActorCommand {
+    ActorCommand::Equip {
+        keywords: Vec::new(),
+    }
+}
+
+fn count(events: &[ActorEvent], wanted: &ActorEvent) -> usize {
+    events.iter().filter(|event| *event == wanted).count()
+}
+
+#[test]
+fn an_actor_starts_unarmed_and_running_plays_the_foot_marks_and_sounds_of_the_run() {
+    let mut actor = actor();
+    actor.idle(0.1, &[]);
+    assert_arm(&actor, UNARMED_IDLE);
+
+    let events = actor.run(2.0, running(), &[]);
+    assert_arm(&actor, UNARMED_RUN);
+    assert_eq!(count(&events, &ActorEvent::Foot(FootMark::Left)), 2);
+    assert_eq!(count(&events, &ActorEvent::Foot(FootMark::Right)), 2);
+    assert_eq!(count(&events, &ActorEvent::Sound("Step".to_owned())), 2);
+}
+
+#[test]
+fn writes_reach_variables_of_every_numeric_type_the_graph_declares() {
+    let mut actor = actor();
+    let sneaking_sprint = LocomotionSignals {
+        sprinting: true,
+        sneaking: true,
+        ..running()
+    };
+    actor.run(0.5, sneaking_sprint, &[]);
+    assert_arm(&actor, UNARMED_RUN);
+}
+
+#[test]
+fn horizontal_root_motion_is_discarded_and_vertical_kept() {
+    let mut actor = actor();
+    actor.idle(0.1, &[]);
+    let root = actor.animator.current_pose()[0].translation;
+    assert!(
+        root.abs_diff_eq(Vec3::new(REST_X, 3.0, 0.0), 1e-5),
+        "{root}"
+    );
+}
+
+#[test]
+fn the_pose_interpolates_between_the_last_two_ticks() {
+    let mut actor = actor();
+    actor.idle(0.1, &[]);
+    actor.run(DT, running(), &[]);
+    let mut pose = Vec::new();
+    actor.animator.pose(0.25, &mut pose);
+    let expected = UNARMED_IDLE + 0.25 * (UNARMED_RUN - UNARMED_IDLE);
+    assert!(
+        (pose[1].translation.x - expected).abs() < 1e-5,
+        "{}",
+        pose[1].translation.x
+    );
+}
+
+#[test]
+fn an_equipped_weapon_is_drawn_by_its_graph_and_sheathed_back_to_unarmed() {
+    let mut actor = actor();
+    actor.idle(0.1, &[]);
+
+    let drawing = actor.idle(0.05, &[equip()]);
+    assert!(drawing.is_empty(), "{drawing:?}");
+    assert_arm(&actor, GUN_EQUIP);
+    let drawn = actor.idle(1.0, &[]);
+    assert_eq!(drawn, [ActorEvent::WeaponShown, ActorEvent::EquipComplete]);
+    assert_arm(&actor, GUN_READY);
+
+    let sheathed = actor.idle(1.0, &[ActorCommand::Sheathe]);
+    assert_eq!(sheathed, [ActorEvent::WeaponHidden]);
+    assert_arm(&actor, UNARMED_IDLE);
+}
+
+#[test]
+fn equipping_another_weapon_sheathes_the_drawn_one_first() {
+    let mut actor = actor();
+    actor.idle(1.0, &[equip()]);
+    let events = actor.idle(2.0, &[equip()]);
+    assert_eq!(
+        events,
+        [
+            ActorEvent::WeaponHidden,
+            ActorEvent::WeaponShown,
+            ActorEvent::EquipComplete
+        ]
+    );
+    assert_arm(&actor, GUN_READY);
+}
+
+#[test]
+fn the_pipboy_replaces_a_drawn_weapon_and_gives_it_back_drawn() {
+    let mut actor = actor();
+    actor.idle(1.0, &[equip()]);
+
+    let raised = actor.idle(1.0, &[ActorCommand::PipboyOpen]);
+    assert_eq!(raised, [ActorEvent::WeaponHidden, ActorEvent::PipboyRaised]);
+
+    let lowered = actor.idle(0.1, &[ActorCommand::PipboyClose]);
+    assert!(
+        lowered.is_empty(),
+        "lowering takes until the annotation: {lowered:?}"
+    );
+    assert_arm(&actor, PIPBOY_DOWN);
+    let back = actor.idle(1.0, &[]);
+    assert_eq!(back, [ActorEvent::PipboyLowered, ActorEvent::WeaponShown]);
+    assert_arm(&actor, GUN_READY);
+}
+
+#[test]
+fn a_weapon_equipped_while_the_pipboy_is_up_is_drawn_once_it_is_lowered() {
+    let mut actor = actor();
+    actor.idle(1.0, &[ActorCommand::PipboyOpen]);
+    let while_up = actor.idle(0.5, &[equip()]);
+    assert!(while_up.is_empty(), "{while_up:?}");
+    assert_arm(&actor, PIPBOY_UP);
+
+    let events = actor.idle(2.0, &[ActorCommand::PipboyClose]);
+    assert_eq!(
+        events,
+        [
+            ActorEvent::PipboyLowered,
+            ActorEvent::WeaponShown,
+            ActorEvent::EquipComplete
+        ]
+    );
+    assert_arm(&actor, GUN_READY);
+}
+
+#[test]
+fn a_draw_the_graph_never_finishes_completes_after_the_timeout() {
+    let mut actor = actor_with(&[Role::Mt, Role::Weapon], false).unwrap();
+    let before_timeout = actor.idle(4.0, &[equip()]);
+    assert!(before_timeout.is_empty(), "{before_timeout:?}");
+    let events = actor.idle(2.0, &[]);
+    assert_eq!(events, [ActorEvent::WeaponShown, ActorEvent::EquipComplete]);
+}
+
+#[test]
+fn a_weapon_without_a_subgraph_leaves_the_actor_unarmed() {
+    let mut actor = actor_with(&[Role::Mt, Role::Pipboy], true).unwrap();
+    let events = actor.idle(1.0, &[equip()]);
+    assert!(events.is_empty(), "{events:?}");
+    assert_arm(&actor, UNARMED_IDLE);
+}
+
+#[test]
+fn without_a_pipboy_subgraph_the_pipboy_raises_and_lowers_at_once() {
+    let mut actor = actor_with(&[Role::Mt], true).unwrap();
+    assert_eq!(
+        actor.idle(DT, &[ActorCommand::PipboyOpen]),
+        [ActorEvent::PipboyRaised]
+    );
+    assert_eq!(
+        actor.idle(DT, &[ActorCommand::PipboyClose]),
+        [ActorEvent::PipboyLowered]
+    );
+    assert_arm(&actor, UNARMED_IDLE);
+}
+
+#[test]
+fn an_actor_without_an_unarmed_subgraph_cannot_start() {
+    assert!(matches!(
+        actor_with(&[Role::Weapon], true),
+        Err(AnimatorError::NoSubgraph { .. })
+    ));
+}

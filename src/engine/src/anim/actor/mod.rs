@@ -1,0 +1,21 @@
+//! An actor animated by its behavior graphs: locomotion signals and commands in, a pose and typed
+//! animation events out ([`ActorAnimator`]). Independent of who the actor is; the first-person
+//! player's graph family and assets are in [`first_person`].
+
+mod animator;
+mod bindings;
+pub mod first_person;
+mod inputs;
+mod loadout;
+mod locomotion;
+mod outputs;
+#[cfg(test)]
+pub(crate) mod tests;
+
+pub use animator::{ActorAnimator, AnimatorAssets, AnimatorError};
+pub use bindings::{
+    AnnotationBindings, GraphBindings, LocomotionBindings, LookBindings, PipboyBindings,
+    WeaponBindings,
+};
+pub use inputs::{ActorCommand, LocomotionSignals};
+pub use outputs::{ActorEvent, FootMark};
