@@ -423,7 +423,7 @@ fn every_clip_of_the_selected_subgraphs_resolves() {
             eprintln!("  unresolved: {clip}");
         }
         for failure in player.catalog.failures() {
-            eprintln!("  catalog failure: {} ({})", failure.clip, failure.reason);
+            eprintln!("  catalog failure: {} ({})", failure.clip, failure.error);
         }
         if !unresolved.is_empty() {
             failures.push(format!("{what}: {unresolved:?}"));

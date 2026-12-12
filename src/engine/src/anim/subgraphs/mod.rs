@@ -11,7 +11,7 @@ mod selector;
 mod subgraph;
 
 pub use behavior_files::{BehaviorFileError, BehaviorFiles};
-pub use clip_catalog::{ClipCatalog, ClipFailure};
+pub use clip_catalog::{ClipCatalog, ClipFailure, ClipUseError};
 pub use clip_names::ClipNames;
 pub use resolver::{AnimPathResolver, PathClipSource, SubgraphClips};
 pub use selector::{Situation, SubgraphError, SubgraphSelector};

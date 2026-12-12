@@ -151,7 +151,7 @@ mod tests {
         let mut catalog = catalog(&root);
         let found = AnimPathResolver::new(&mut catalog, &[]).clip(r"Animations\Nowhere\Fire.hkt");
         assert!(found.is_none());
-        assert_eq!(catalog.failures(), []);
+        assert_eq!(catalog.failures().len(), 0, "{:?}", catalog.failures());
     }
 
     #[test]

@@ -3,15 +3,23 @@ use std::sync::Arc;
 
 use super::clip_names::ClipNames;
 use crate::anim::behavior::BoundClip;
-use crate::anim::binding::ClipBinding;
-use crate::anim::clip_library::ClipLibrary;
+use crate::anim::binding::{BindError, ClipBinding};
+use crate::anim::clip_library::{ClipLibrary, ClipLibraryError};
 use crate::anim::skeleton::Skeleton;
 
+#[derive(Debug, thiserror::Error)]
+pub enum ClipUseError {
+    #[error(transparent)]
+    Load(#[from] ClipLibraryError),
+    #[error(transparent)]
+    Bind(#[from] BindError),
+}
+
 /// A clip the converter lists that could not be loaded or bound to the skeleton.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug)]
 pub struct ClipFailure {
     pub clip: String,
-    pub reason: String,
+    pub error: ClipUseError,
 }
 
 /// The converted clips of one character folder, bound to the skeleton the graphs drive. Each
@@ -62,23 +70,22 @@ impl ClipCatalog {
         let result = self
             .library
             .clip(name)
-            .map_err(|error| error.to_string())
+            .map_err(ClipUseError::from)
             .and_then(|clip| {
-                let binding = ClipBinding::resolve(clip, &self.skeleton)
-                    .map_err(|error| error.to_string())?;
-                Ok((clip.clone(), binding))
+                let binding = ClipBinding::resolve(clip, &self.skeleton)?;
+                Ok((Arc::clone(clip), binding))
             });
         match result {
             Ok((clip, binding)) => Some(BoundClip {
-                clip: Arc::new(clip),
+                clip,
                 binding: Arc::new(binding),
                 additive: self.names.is_additive(name),
             }),
-            Err(reason) => {
-                tracing::warn!("clip '{name}' is unusable: {reason}");
+            Err(error) => {
+                tracing::warn!("clip '{name}' is unusable: {error}");
                 self.failures.push(ClipFailure {
                     clip: name.to_owned(),
-                    reason,
+                    error,
                 });
                 None
             }

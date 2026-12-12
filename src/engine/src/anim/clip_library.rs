@@ -1,6 +1,7 @@
 //! Clips of a character folder read by name, each pack imported once.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use thiserror::Error;
 
@@ -24,7 +25,8 @@ pub enum ClipLibraryError {
 /// Reads clips by name through the converter's index, importing each pack once.
 pub struct ClipLibrary {
     assets: CharacterAssets,
-    loaded: HashMap<String, Vec<Clip>>,
+    /// Shared, so catalogs that bind a clip hold it without copying.
+    loaded: HashMap<String, Vec<Arc<Clip>>>,
 }
 
 impl ClipLibrary {
@@ -50,7 +52,7 @@ impl ClipLibrary {
         self.assets.load_skeleton()
     }
 
-    pub fn clip(&mut self, name: &str) -> Result<&Clip, ClipLibraryError> {
+    pub fn clip(&mut self, name: &str) -> Result<&Arc<Clip>, ClipLibraryError> {
         let file = self
             .assets
             .packs
@@ -63,7 +65,8 @@ impl ClipLibrary {
         let path = format!("{}/{file}", self.assets.dir);
         if !self.loaded.contains_key(&file) {
             let clips = load_animation_file(&path)?.clips;
-            self.loaded.insert(file.clone(), clips);
+            self.loaded
+                .insert(file.clone(), clips.into_iter().map(Arc::new).collect());
         }
         self.loaded[&file]
             .iter()
