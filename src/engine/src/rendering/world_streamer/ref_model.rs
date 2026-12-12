@@ -7,6 +7,21 @@ use super::{BaseObjectInfo, WorkerShared};
 use crate::assets::db::placed_objects::PlacedObject;
 use crate::assets::types::glb_key::glb_key;
 
+/// Whether a placed reference spawns at all, by its installer-resolved initial enable state
+/// (`InitiallyDisabled` flag + XESP chains). It replaces the old per-field checks, which were wrong
+/// in both directions: a non-opposite child of an enabled parent is visible, an opposite child of
+/// an enabled parent (the XESP->PlayerRef trick) is permanently hidden.
+pub(super) fn spawns(obj: &PlacedObject) -> bool {
+    !obj.initially_hidden
+}
+
+/// Whether a spawned reference draws and collides on its own in a cell of this detail. At full
+/// detail a reference baked into a precombined mesh does not; lights are never baked into one, so
+/// a light is placed before this check.
+pub(super) fn stands_alone(obj: &PlacedObject, is_lod: bool) -> bool {
+    is_lod || !obj.is_in_precombined
+}
+
 /// The model a placed reference stands for.
 pub(super) enum RefModel<'a> {
     /// A weapon base, drawn and collided as the assembly of its default mods. Full-detail

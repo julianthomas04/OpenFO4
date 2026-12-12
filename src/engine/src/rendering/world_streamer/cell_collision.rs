@@ -9,9 +9,34 @@ use glam::Mat4;
 use tracing::info_span;
 
 use super::world_edits::{GroupBody, group_body};
-use super::{WorkerShared, ragdoll_sidecar_path};
+use super::{BaseObjectInfo, WorkerShared, ragdoll_sidecar_path};
 use crate::assets::db::placed_objects::PlacedObject;
 use crate::sim::collision::{ObjectColliderGroup, Placement, manifest_key};
+
+/// How a reference drawn as a single mesh collides in a full-detail cell.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum RefCollision<'o> {
+    Plain,
+    /// A pick-upable item, by the reference's form key.
+    Item(&'o str),
+}
+
+/// `None` for a toggleable marker, which collides exactly as much as it renders: not at all.
+pub(super) fn mesh_ref_collision<'o>(
+    obj: &'o PlacedObject,
+    is_marker: bool,
+    info: &BaseObjectInfo,
+) -> Option<RefCollision<'o>> {
+    if is_marker {
+        return None;
+    }
+    Some(
+        obj.form_key
+            .as_deref()
+            .filter(|_| info.pickable)
+            .map_or(RefCollision::Plain, RefCollision::Item),
+    )
+}
 
 /// The collision placements of one cell's references, by mesh path.
 #[derive(Default)]
@@ -25,13 +50,13 @@ pub(super) struct CollisionPlacements {
 
 impl CollisionPlacements {
     /// Adds the placement of `obj` drawn as `mesh_path` at `transform`, the matrix the renderer
-    /// uses; `item` marks a pick-upable item reference.
+    /// uses.
     pub(super) fn add_ref(
         &mut self,
         obj: &PlacedObject,
         mesh_path: &str,
         transform: Mat4,
-        item: bool,
+        role: RefCollision<'_>,
     ) {
         // Rapier poses carry no scale, so it travels separately and is baked into the shape data
         // at collider build time.
@@ -44,10 +69,9 @@ impl CollisionPlacements {
             ragdoll_pose: obj.ragdoll_pose.as_deref().map(Arc::from),
             part_local: None,
         };
-        let paths = if item {
-            &mut self.items
-        } else {
-            &mut self.plain
+        let paths = match role {
+            RefCollision::Plain => &mut self.plain,
+            RefCollision::Item(_) => &mut self.items,
         };
         paths
             .entry(mesh_path.to_owned())

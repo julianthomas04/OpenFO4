@@ -156,6 +156,28 @@ impl Placeholders {
             .map_or(Effective::Vacant, Effective::Resolved)
     }
 
+    /// Everything a full-detail load can make of `obj`, whatever the roll and the player level: what
+    /// an unlinked reference stands for, else each item its leveled list can roll (counts are not
+    /// rolled).
+    pub(super) fn every_roll(&self, obj: &PlacedObject) -> Vec<Effective> {
+        let Some(list) = obj.leveled_item.as_deref() else {
+            return vec![self.unlinked(obj)];
+        };
+        let (Some(_), Some(lists)) = (obj.form_key.as_deref(), &self.lists) else {
+            return vec![Effective::Vacant];
+        };
+        lists
+            .possible_items(list)
+            .into_iter()
+            .map(|base| {
+                Effective::Resolved(ItemStack {
+                    base: base.to_owned(),
+                    count: 1,
+                })
+            })
+            .collect()
+    }
+
     fn unlinked(&self, obj: &PlacedObject) -> Effective {
         let on_marker = obj
             .base_object
@@ -351,6 +373,45 @@ mod tests {
         assert_eq!(
             line(Leveled::Kept(&stack)),
             "leveled: ref=00ABCD:Fixture.esm list=LL_FIXTURE -> ROLLED_CAN x 3 (kept)"
+        );
+    }
+
+    #[test]
+    fn every_roll_of_a_linked_reference_is_each_item_its_list_can_roll_even_a_chance_none_one() {
+        let rows = vec![list(LIST, 90, &[(ROLLED_ITEM, 1, 3), (PLAIN_ITEM, 40, 1)])];
+        let obj = reference(CRATE_MARKER, Some(LIST), None);
+
+        assert_eq!(
+            placeholders(rows).every_roll(&obj),
+            [PLAIN_ITEM, ROLLED_ITEM].map(|base| Effective::Resolved(ItemStack {
+                base: base.to_owned(),
+                count: 1,
+            }))
+        );
+    }
+
+    #[test]
+    fn every_roll_of_an_unlinked_reference_is_what_it_stands_for() {
+        let placeholders = placeholders(one_item_list());
+
+        assert_eq!(
+            placeholders.every_roll(&reference(PLAIN_ITEM, None, None)),
+            [Effective::Own]
+        );
+        assert_eq!(
+            placeholders.every_roll(&reference(CRATE_MARKER, None, None)),
+            [Effective::Vacant]
+        );
+    }
+
+    #[test]
+    fn every_roll_of_a_linked_reference_without_a_ref_key_is_nothing() {
+        let mut obj = reference(CRATE_MARKER, Some(LIST), None);
+        obj.form_key = None;
+
+        assert_eq!(
+            placeholders(one_item_list()).every_roll(&obj),
+            [Effective::Vacant]
         );
     }
 

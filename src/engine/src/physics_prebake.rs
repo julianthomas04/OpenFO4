@@ -12,8 +12,6 @@ use std::time::{Instant, UNIX_EPOCH};
 use anyhow::Context;
 use xxhash_rust::xxh3::xxh3_128;
 
-use crate::assets::db::DbClient;
-use crate::assets::db::collision_layers::PlayerCollisionLayers;
 use crate::assets::layout::{ASSETS_DIR, collision_manifest_path};
 use crate::assets::{AssetServer, install_dir_from_environment};
 use crate::platform::logging;
@@ -49,7 +47,10 @@ pub fn run() -> anyhow::Result<()> {
     let result = asset_root
         .to_str()
         .with_context(|| format!("the asset root {} is not UTF-8", asset_root.display()))
-        .and_then(|asset_root| bake_install(asset_root, &mut std::io::stdout()));
+        .and_then(|asset_root| {
+            let engine = std::env::current_exe().context("the engine executable is unknown")?;
+            bake_install(asset_root, &engine, &mut std::io::stdout())
+        });
     if let Err(error) = &result {
         tracing::error!("physics cache bake failed: {error:#}");
     }
@@ -58,13 +59,17 @@ pub fn run() -> anyhow::Result<()> {
 }
 
 /// Bakes the physics cache of the install whose assets are at `asset_root`, unless the stamp of
-/// an earlier bake shows it already matches this engine and these assets. Writes the protocol
-/// lines to `out`.
-fn bake_install(asset_root: &str, out: &mut (impl Write + Send)) -> anyhow::Result<()> {
+/// an earlier bake shows it already matches the `engine` executable and these assets. Writes the
+/// protocol lines to `out`.
+fn bake_install(
+    asset_root: &str,
+    engine: &Path,
+    out: &mut (impl Write + Send),
+) -> anyhow::Result<()> {
     purge_stale_files(asset_root);
     let db_path = AssetServer::new(asset_root.to_owned()).db_path();
     let stamp_path = physics_cache_dir(asset_root).join(STAMP_FILE);
-    let stamp = InstallStamp::of(asset_root, &db_path)?.to_string();
+    let stamp = InstallStamp::of(engine, asset_root, &db_path)?.to_string();
     if read_stamp(&stamp_path)?.as_deref() == Some(stamp.as_str()) {
         return write_line(out, UP_TO_DATE_LINE);
     }
@@ -73,7 +78,7 @@ fn bake_install(asset_root: &str, out: &mut (impl Write + Send)) -> anyhow::Resu
         GameSettings::load(Path::new(asset_root)).context("the game settings could not be read")?;
     let started = Instant::now();
     let out = Mutex::new(out);
-    let stats = prebake_install(&db_path, asset_root, &settings, |progress| {
+    let stats = prebake_install(&db_path, asset_root, settings.grass_placement, |progress| {
         let mut out = out.lock().unwrap_or_else(PoisonError::into_inner);
         write_line(&mut **out, &progress_line(progress))
     })?;
@@ -127,34 +132,28 @@ fn remove_stamp(path: &Path) -> anyhow::Result<()> {
     }
 }
 
-/// Everything the blob keys of a bake depend on: the engine that computed them, the database and
-/// collision manifest it read, and the player layer table the static shapes are filtered by.
+/// Everything the blob keys of a bake depend on: the engine that computed them (key format,
+/// hashing, shape bytes) and the installer output it read. The database also stands for the
+/// converted meshes, whose rigs key animated blobs: the installer rewrites it whenever it
+/// converts the meshes again. The sidecars key the blobs by their content.
 struct InstallStamp {
     engine: u128,
     database: FileVersion,
     collision_manifest: FileVersion,
-    player_layers: u64,
 }
 
 impl InstallStamp {
-    fn of(asset_root: &str, db_path: &str) -> anyhow::Result<Self> {
-        let engine_path = std::env::current_exe().context("the engine executable is unknown")?;
-        let engine = std::fs::read(&engine_path).with_context(|| {
+    fn of(engine: &Path, asset_root: &str, db_path: &str) -> anyhow::Result<Self> {
+        let engine_bytes = std::fs::read(engine).with_context(|| {
             format!(
                 "the engine executable {} could not be read",
-                engine_path.display()
+                engine.display()
             )
         })?;
-        let db = DbClient::new(db_path).context("the database could not be opened")?;
-        // The streamer falls back alike (and logs why), so this is the table the keys use.
-        let player_layers = db
-            .get_player_collision_layers()
-            .unwrap_or_else(|_| PlayerCollisionLayers::all_solid());
         Ok(Self {
-            engine: xxh3_128(&engine),
+            engine: xxh3_128(&engine_bytes),
             database: FileVersion::of(Path::new(db_path))?,
             collision_manifest: FileVersion::of(Path::new(&collision_manifest_path(asset_root)))?,
-            player_layers: player_layers.fingerprint(),
         })
     }
 }
@@ -163,8 +162,7 @@ impl fmt::Display for InstallStamp {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         writeln!(f, "engine {:032x}", self.engine)?;
         writeln!(f, "database {}", self.database)?;
-        writeln!(f, "collision_manifest {}", self.collision_manifest)?;
-        writeln!(f, "player_layers {:016x}", self.player_layers)
+        writeln!(f, "collision_manifest {}", self.collision_manifest)
     }
 }
 
@@ -210,6 +208,7 @@ mod tests {
 
     const INSTALLER_PROTOCOL: &str =
         include_str!("../../installer/pipeline/physics_cache_protocol.cs");
+    const INSTALLER_ASSET_GROUPS: &str = include_str!("../../installer/pipeline/asset_groups.cs");
 
     /// An interior holding one rock.
     fn install() -> TestInstall {
@@ -227,10 +226,29 @@ mod tests {
         )
     }
 
-    fn baked(install: &TestInstall) -> anyhow::Result<String> {
+    /// A stand-in for the engine executable, whose bytes the stamp hashes.
+    fn engine(bytes: &[u8]) -> tempfile::NamedTempFile {
+        let engine = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(engine.path(), bytes).unwrap();
+        engine
+    }
+
+    fn baked_by(install: &TestInstall, engine: &Path) -> anyhow::Result<String> {
         let mut out = Vec::new();
-        bake_install(install.asset_root(), &mut out)?;
+        bake_install(install.asset_root(), engine, &mut out)?;
         Ok(String::from_utf8(out).unwrap())
+    }
+
+    fn baked(install: &TestInstall) -> anyhow::Result<String> {
+        baked_by(install, engine(b"engine").path())
+    }
+
+    fn rebakes_reusing_the_blobs(output: &str) -> bool {
+        output.contains("physics-cache: done built=0 reused=1 bytes=0 ")
+    }
+
+    fn a_minute_from_now() -> SystemTime {
+        SystemTime::now() + Duration::from_secs(60)
     }
 
     fn stamp_path(install: &TestInstall) -> std::path::PathBuf {
@@ -308,25 +326,47 @@ mod tests {
     fn a_changed_database_bakes_again_reusing_the_blobs() {
         let install = install();
         baked(&install).unwrap();
+        touch(Path::new(&install.db_path()), a_minute_from_now());
+        let output = baked(&install).unwrap();
+        assert!(rebakes_reusing_the_blobs(&output), "{output}");
+    }
+
+    #[test]
+    fn a_changed_collision_manifest_bakes_again() {
+        let install = install();
+        baked(&install).unwrap();
         touch(
-            Path::new(&install.db_path()),
-            SystemTime::now() + Duration::from_secs(60),
+            Path::new(&collision_manifest_path(install.asset_root())),
+            a_minute_from_now(),
         );
         let output = baked(&install).unwrap();
-        assert!(
-            output.contains("physics-cache: done built=0 reused=1 bytes=0 "),
-            "{output}"
-        );
+        assert!(rebakes_reusing_the_blobs(&output), "{output}");
+    }
+
+    #[test]
+    fn another_engine_bakes_again() {
+        let install = install();
+        baked_by(&install, engine(b"one build").path()).unwrap();
+        let output = baked_by(&install, engine(b"another build").path()).unwrap();
+        assert!(rebakes_reusing_the_blobs(&output), "{output}");
+    }
+
+    /// The stamp leaves the meshes to the database: this holds only while converting the meshes
+    /// again rewrites it.
+    #[test]
+    fn the_installer_rewrites_the_database_whenever_it_converts_the_meshes_again() {
+        let meshes = INSTALLER_ASSET_GROUPS
+            .lines()
+            .find(|line| line.trim_start().starts_with("new(AssetGroup.Meshes,"))
+            .expect("the installer's asset group table has a meshes row");
+        assert!(meshes.contains("AssetGroup.TexturesDatabase"), "{meshes}");
     }
 
     #[test]
     fn a_failed_bake_leaves_no_stamp() {
         let install = install();
         baked(&install).unwrap();
-        touch(
-            Path::new(&install.db_path()),
-            SystemTime::now() + Duration::from_secs(60),
-        );
+        touch(Path::new(&install.db_path()), a_minute_from_now());
         std::fs::remove_file(Path::new(&data_dir(install.asset_root())).join("Fallout4Prefs.ini"))
             .unwrap();
         assert!(baked(&install).is_err());

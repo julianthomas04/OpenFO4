@@ -186,6 +186,27 @@ pub struct ShapeBakeCache {
     bytes_written: AtomicU64,
 }
 
+/// Why a collider blob could not be put on disk.
+#[derive(Debug, thiserror::Error)]
+pub enum BlobStoreError {
+    #[error("the physics cache has no directory: it could not be created")]
+    NoCacheDir,
+    #[error("the collision sidecar of {0} exists but could not be read")]
+    UnreadableSidecar(String),
+    #[error("the blob of {key} could not be serialized: {error}")]
+    Serialize { key: String, error: bincode::Error },
+    #[error("{} could not be written: {error}", path.display())]
+    Write {
+        path: PathBuf,
+        error: std::io::Error,
+    },
+    #[error("{} could not be renamed into place: {error}", path.display())]
+    Rename {
+        path: PathBuf,
+        error: std::io::Error,
+    },
+}
+
 /// Disk-blob traffic of one `ShapeBakeCache`: blobs this cache wrote versus
 /// blobs it found already on disk.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -401,48 +422,44 @@ impl ShapeBakeCache {
         }
     }
 
-    /// Write a baked shape list to disk (best-effort). Skips empty results (a
-    /// degenerate-mesh failure shouldn't be cached) and writes via a
-    /// process-unique temp + rename so a concurrent reader never sees a torn
-    /// file. A blob already at the destination was written for the same key by
-    /// this build (same shapes → same bytes), so if another writer won the race
-    /// the temp is dropped rather than replacing it; a genuine rename failure
-    /// (permissions, disk full) is logged rather than silently swallowed.
-    /// Returns the size of the blob this call put on disk; `None` when it put none there.
-    fn disk_store(&self, key: &str, shapes: &[CachedShape]) -> Option<u64> {
+    /// Writes a baked shape list to disk via a process-unique temp + rename,
+    /// so a concurrent reader never sees a torn file, and counts it as built.
+    /// Empty results are skipped: a degenerate-mesh failure shouldn't be cached.
+    /// A blob already at the destination was written for the same key by this
+    /// build (same shapes → same bytes), so if another writer won the race the
+    /// temp is dropped rather than replacing it.
+    fn disk_store(&self, key: &str, shapes: &[CachedShape]) -> Result<(), BlobStoreError> {
         if shapes.is_empty() {
-            return None;
+            return Ok(());
         }
-        let path = self.blob_path(key)?;
-        let bytes = match bincode::serialize(&CachedBlobRef { key, shapes }) {
-            Ok(b) => b,
-            Err(e) => {
-                tracing::warn!("collision cache: serialize failed for {key}: {e}");
-                return None;
+        let path = self.blob_path(key).ok_or(BlobStoreError::NoCacheDir)?;
+        let bytes = bincode::serialize(&CachedBlobRef { key, shapes }).map_err(|error| {
+            BlobStoreError::Serialize {
+                key: key.to_owned(),
+                error,
             }
-        };
+        })?;
         let tmp = path.with_extension(format!(
             "{}.{}.tmp",
             std::process::id(),
             TMP_SEQ.fetch_add(1, Ordering::Relaxed)
         ));
-        if let Err(e) = std::fs::write(&tmp, &bytes) {
-            tracing::warn!(
-                "collision cache: temp write failed for {}: {e}",
-                tmp.display()
-            );
-            return None;
-        }
+        std::fs::write(&tmp, &bytes).map_err(|error| BlobStoreError::Write {
+            path: tmp.clone(),
+            error,
+        })?;
         if path.exists() {
             let _ = std::fs::remove_file(&tmp); // another writer won — benign
-            None
-        } else if let Err(e) = std::fs::rename(&tmp, &path) {
-            tracing::warn!("collision cache: rename failed for {}: {e}", path.display());
-            let _ = std::fs::remove_file(&tmp);
-            None
-        } else {
-            Some(bytes.len() as u64)
+            return Ok(());
         }
+        if let Err(error) = std::fs::rename(&tmp, &path) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(BlobStoreError::Rename { path, error });
+        }
+        self.blobs_built.fetch_add(1, Ordering::Relaxed);
+        self.bytes_written
+            .fetch_add(bytes.len() as u64, Ordering::Relaxed);
+        Ok(())
     }
 
     /// Disk-cached build: load the blob if present, otherwise build, persist,
@@ -458,29 +475,32 @@ impl ShapeBakeCache {
             return hit;
         }
         let built = build();
-        if let Some(bytes) = self.disk_store(key, &built) {
-            self.blobs_built.fetch_add(1, Ordering::Relaxed);
-            self.bytes_written.fetch_add(bytes, Ordering::Relaxed);
+        match self.disk_store(key, &built) {
+            // A cache without a directory was reported when it was created.
+            Ok(()) | Err(BlobStoreError::NoCacheDir) => {}
+            Err(error) => tracing::warn!("collision cache: {error}"),
         }
         built
     }
 
     /// Makes sure the blob for `key` is on disk without handing back its
     /// shapes. With `trust_existing_blobs` an existing file is not decoded.
-    fn ensure_blob(&self, key: &str, build: impl FnOnce() -> Vec<CachedShape>) {
-        let exists = self.blob_path(key).is_some_and(|path| path.is_file());
-        if self.trust_existing_blobs && exists {
+    fn ensure_blob(
+        &self,
+        key: &str,
+        build: impl FnOnce() -> Vec<CachedShape>,
+    ) -> Result<(), BlobStoreError> {
+        let path = self.blob_path(key).ok_or(BlobStoreError::NoCacheDir)?;
+        if (self.trust_existing_blobs && path.is_file()) || self.disk_load(key).is_some() {
             self.blobs_reused.fetch_add(1, Ordering::Relaxed);
-        } else {
-            drop(self.cached_or_build(key, build));
+            return Ok(());
         }
+        self.disk_store(key, &build())
     }
 
     /// Offline bake: skip decoding blobs that already exist (see `ensure_blob`).
-    #[must_use]
-    pub fn trusting_existing_blobs(mut self) -> Self {
+    pub fn trust_existing_blobs(&mut self) {
         self.trust_existing_blobs = true;
-        self
     }
 
     /// Keys the object blobs by the layer table the sidecars are filtered with.
@@ -568,33 +588,35 @@ impl ShapeBakeCache {
     /// warm blob costs one stat instead of a read and decode. Ragdolls are never
     /// stored on disk and are skipped. Runs sequentially on the calling thread
     /// and has no in-memory tier, so the caller dedups repeated (path, scale)
-    /// pairs across batches.
+    /// pairs across batches. Stops at the first blob it cannot store; a bake
+    /// that yields no shapes stores nothing, as in the game.
     pub fn ensure_cell_blobs(
         &self,
         batch: &CellColliderBatch,
         load_shapes: impl Fn(&str) -> Arc<Vec<PartShape>>,
         joint_fingerprint: impl Fn(&str) -> Option<u64>,
         sidecar_path: impl Fn(&str) -> Option<String>,
-    ) {
+    ) -> Result<(), BlobStoreError> {
         if let Some(t) = batch.terrain.spec() {
-            self.ensure_blob(&terrain_disk_key(t), || terrain_blob_shapes(t));
+            self.ensure_blob(&terrain_disk_key(t), || terrain_blob_shapes(t))?;
         }
         let dynamic_paths = dynamic_paths(batch);
         let unfiltered_table = PlayerCollisionLayers::all_solid().fingerprint();
         for (key, scale) in object_sources(batch) {
-            let disk_key = self.object_blob_key(
-                &key,
-                dynamic_paths.contains(key.0.as_str()),
-                unfiltered_table,
-                joint_fingerprint(&key.0),
-                sidecar_path(&key.0),
-            );
-            if let Some(disk_key) = disk_key {
-                self.ensure_blob(&disk_key, || {
-                    build_shapes(&load_shapes(&key.0), scale, &key.0)
-                });
-            }
+            let disk_key = self
+                .object_blob_key(
+                    &key,
+                    dynamic_paths.contains(key.0.as_str()),
+                    unfiltered_table,
+                    joint_fingerprint(&key.0),
+                    sidecar_path(&key.0),
+                )
+                .ok_or_else(|| BlobStoreError::UnreadableSidecar(key.0.clone()))?;
+            self.ensure_blob(&disk_key, || {
+                build_shapes(&load_shapes(&key.0), scale, &key.0)
+            })?;
         }
+        Ok(())
     }
 
     /// Disk key of one object bake; dynamic meshes are never layer-filtered, so
@@ -1339,14 +1361,54 @@ mod tests {
     }
 
     fn ensure_crate(cache: &ShapeBakeCache, batch: &CellColliderBatch, loads: &AtomicUsize) {
-        cache.ensure_cell_blobs(
-            batch,
-            |_| {
-                loads.fetch_add(1, Ordering::SeqCst);
-                Arc::new(vec![box_shape(0.5)])
-            },
-            |_| None,
-            |_| None,
+        cache
+            .ensure_cell_blobs(
+                batch,
+                |_| {
+                    loads.fetch_add(1, Ordering::SeqCst);
+                    Arc::new(vec![box_shape(0.5)])
+                },
+                |_| None,
+                |_| None,
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn ensuring_a_blob_without_a_cache_directory_fails() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let cache = ShapeBakeCache::new(file.path().join("physics"));
+        let error = cache
+            .ensure_cell_blobs(
+                &crate_batch(1.0),
+                |_| Arc::new(vec![box_shape(0.5)]),
+                |_| None,
+                |_| None,
+            )
+            .unwrap_err();
+        assert!(matches!(error, BlobStoreError::NoCacheDir), "{error}");
+    }
+
+    #[test]
+    fn ensuring_a_blob_whose_sidecar_cannot_be_read_fails_naming_the_mesh() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = ShapeBakeCache::new(dir.path().join("cache"));
+        let unreadable = dir.path().to_str().unwrap().to_owned();
+        let error = cache
+            .ensure_cell_blobs(
+                &crate_batch(1.0),
+                |_| Arc::new(vec![box_shape(0.5)]),
+                |_| None,
+                |_| Some(unreadable.clone()),
+            )
+            .unwrap_err();
+        let BlobStoreError::UnreadableSidecar(mesh) = error else {
+            panic!("{error}");
+        };
+        assert_eq!(mesh, MESH);
+        assert_eq!(
+            colbin_files(&dir.path().join("cache")),
+            Vec::<PathBuf>::new()
         );
     }
 
@@ -1403,7 +1465,8 @@ mod tests {
         );
         let blob = colbin_files(dir.path()).remove(0);
         std::fs::write(&blob, b"definitely not bincode").unwrap();
-        let trusting = ShapeBakeCache::new(dir.path().to_owned()).trusting_existing_blobs();
+        let mut trusting = ShapeBakeCache::new(dir.path().to_owned());
+        trusting.trust_existing_blobs();
         ensure_crate(&trusting, &crate_batch(1.0), &counter);
         assert_eq!(loads(&counter), 1, "the trusted blob was not rebuilt");
         assert_eq!(std::fs::read(&blob).unwrap(), b"definitely not bincode");
@@ -1414,7 +1477,8 @@ mod tests {
     fn a_trusting_cache_still_builds_a_missing_blob() {
         let dir = tempfile::tempdir().unwrap();
         let counter = AtomicUsize::new(0);
-        let trusting = ShapeBakeCache::new(dir.path().to_owned()).trusting_existing_blobs();
+        let mut trusting = ShapeBakeCache::new(dir.path().to_owned());
+        trusting.trust_existing_blobs();
         ensure_crate(&trusting, &crate_batch(1.0), &counter);
         assert_eq!(loads(&counter), 1);
         assert_eq!(colbin_files(dir.path()).len(), 1);
@@ -1453,7 +1517,7 @@ mod tests {
             1.0,
             "t",
         );
-        cache.disk_store("obj|a", &shapes);
+        cache.disk_store("obj|a", &shapes).unwrap();
         // Simulate a hash collision: key B's file holds key A's blob.
         std::fs::copy(
             cache.blob_path("obj|a").unwrap(),
@@ -1472,7 +1536,7 @@ mod tests {
     fn empty_results_are_not_persisted() {
         let dir = tempfile::tempdir().unwrap();
         let cache = ShapeBakeCache::new(dir.path().to_owned());
-        cache.disk_store("obj|empty", &[]);
+        cache.disk_store("obj|empty", &[]).unwrap();
         assert_eq!(colbin_files(dir.path()), Vec::<std::path::PathBuf>::new());
         assert!(cache.disk_load("obj|empty").is_none());
     }
@@ -1491,8 +1555,8 @@ mod tests {
             1.0,
             "t",
         );
-        cache.disk_store("obj|a", &shapes);
-        cache.disk_store("obj|a", &shapes);
+        cache.disk_store("obj|a", &shapes).unwrap();
+        cache.disk_store("obj|a", &shapes).unwrap();
         let names: Vec<_> = std::fs::read_dir(dir.path()).unwrap().flatten().collect();
         assert_eq!(names.len(), 1);
     }
@@ -1915,7 +1979,7 @@ mod tests {
         let cache = ShapeBakeCache::new(dir.path().to_owned());
         let shapes =
             merge_shapes_of_material([unit_box_hull(0.07), flat_hull(0.1)].iter(), 0, 1.0, "t");
-        cache.disk_store("obj|round", &shapes);
+        cache.disk_store("obj|round", &shapes).unwrap();
         let loaded = cache.disk_load("obj|round").unwrap();
         let leaves = loaded[0].shape.as_compound().unwrap().shapes();
         assert_eq!(border_radius_of(&leaves[0].1), 0.07);

@@ -95,7 +95,7 @@ use one_shot::OneShot;
 use staging::{DeferredSpawn, Ring, StagedCell, Staging};
 
 mod cell_collision;
-use cell_collision::{CollisionGroups, CollisionPlacements};
+use cell_collision::{CollisionGroups, CollisionPlacements, RefCollision, mesh_ref_collision};
 mod effect_shapes;
 pub(crate) use effect_shapes::{AddonAttachment, AttachmentKey};
 use effect_shapes::{
@@ -122,7 +122,7 @@ mod weapons;
 mod world_edits;
 use load_pacing::{IntegrationProgress, LoadFrameMeter, integration_must_stop};
 use placeholders::{Placeholders, RollState, read_leveled_lists};
-use ref_model::{MeshRef, RefModel, resolve_ref_model};
+use ref_model::{MeshRef, RefModel, resolve_ref_model, spawns, stands_alone};
 use weapons::{
     BodyKind, WeaponAssemblies, WeaponBase, WeaponRecords, WeaponRefr, WeaponSinks,
     add_weapon_parts, trace_enabled,
@@ -1432,73 +1432,6 @@ impl WorldStreamer {
     ) -> anyhow::Result<Self> {
         let db = DbClient::new(db_path)?;
 
-        let lights = load_lights(&db);
-        let BaseLookup {
-            bases: base_object_lookup,
-            weapon_mods,
-            marker_bases,
-        } = build_base_object_lookup(&db, &lights);
-        let placeholders = Placeholders::new(marker_bases, read_leveled_lists(&db)?);
-        let light_lookup = build_light_lookup(&lights, db.schema().light_columns_present);
-        let light_models = build_light_models(&lights);
-        let addon_nodes = db.get_addon_nodes()?;
-        let player_layers = db.get_player_collision_layers().unwrap_or_else(|error| {
-            error!("collision layers unreadable ({error:#}); every collision shape stays solid");
-            PlayerCollisionLayers::all_solid()
-        });
-
-        // Material swaps (FO4 MSWP): base-record swaps (MODS) + the
-        // pre-resolved substitution entries. A ref-level swap (XMSP) comes per
-        // row from placed_objects. Tolerate their absence so an engine built
-        // after the swap work still runs against an older database.
-        let base_material_swaps = db.get_base_material_swaps().unwrap_or_else(|e| {
-            warn!("base material swaps unavailable (pre-swap DB?): {e}");
-            HashMap::new()
-        });
-        let swap_entries = db.get_material_swap_entries().unwrap_or_else(|e| {
-            warn!("material swap entries unavailable (pre-swap DB?): {e}");
-            HashMap::new()
-        });
-        info!(
-            "Material swaps: {} swap-bearing bases, {} swaps with {} entries",
-            base_material_swaps.len(),
-            swap_entries.len(),
-            swap_entries.values().map(|v| v.len()).sum::<usize>()
-        );
-
-        let ltex_records = db.get_landscape_textures()?;
-        let mut ltex_to_diffuse: HashMap<String, String> = HashMap::new();
-        let mut ltex_missing = 0usize;
-        for r in &ltex_records {
-            if let Some(diffuse) = &r.texture_set_diffuse {
-                ltex_to_diffuse.insert(r.form_key.clone(), diffuse.clone());
-            } else {
-                ltex_missing += 1;
-                warn!(
-                    "LTEX {} ({}) has no diffuse path; terrain layers using it render fallback",
-                    r.form_key,
-                    r.editor_id.as_deref().unwrap_or("?")
-                );
-            }
-        }
-        if ltex_missing > 0 {
-            warn!(
-                "{}/{} landscape textures missing a diffuse path",
-                ltex_missing,
-                ltex_records.len()
-            );
-        }
-        if let Some(diffuse) = db.get_texture_set_diffuse(terrain::DEFAULT_LAND_TEXTURE_SET)? {
-            ltex_to_diffuse.insert(terrain::DEFAULT_LAND_TEXTURE_SET.to_string(), diffuse);
-        } else {
-            warn!(
-                "default land texture set {} has no diffuse path; quadrants without a base layer render fallback",
-                terrain::DEFAULT_LAND_TEXTURE_SET
-            );
-        }
-        let ltex_to_diffuse = Arc::new(ltex_to_diffuse);
-        let grass = GrassWorkerData::load(&db, asset_root, grass_settings);
-
         let starting_cell = Self::resolve_start_cell(&db, worldspace);
 
         // Loading mode wants everything the machine has; the -1 reserves the
@@ -1547,37 +1480,15 @@ impl WorldStreamer {
         let (tx_req, rx_req) = crossbeam_channel::unbounded::<CellRequest>();
         let (tx_res, rx_res) = mpsc::sync_channel::<WorkerResponse>(pool_size * 2);
 
-        let shared = Arc::new(WorkerShared {
-            base_object_lookup,
-            placeholders,
-            rolls: RollState::new(seed_from_clock()),
-            weapons: WeaponAssemblies::new(asset_root, weapon_mods),
-            light_lookup,
-            light_models,
-            addon_nodes,
-            base_material_swaps,
-            swap_entries,
-            ltex_to_diffuse,
-            grass,
-            grass_models: GrassModelCache::new(asset_root),
-            asset_root: asset_root.to_string(),
-            collision_manifest: load_manifest(&collision_manifest_path(asset_root)),
-            player_layers: player_layers.clone(),
+        let shared = Arc::new(WorkerShared::load(
+            &db,
+            asset_root,
             resident_textures,
             texture_policy,
-            demand_view: Mutex::new(DemandView::default()),
-            mesh_cache: SharedCache::new(MESH_CACHE_CAP),
-            collider_cache: SharedCache::new(COLLIDER_CACHE_CAP),
-            item_boxes: ItemBoxes::default(),
-            layout_cache: SharedCache::new(LAYOUT_CACHE_CAP),
-            dds_cache: SharedCache::new(DDS_CACHE_MAX_BYTES),
-            bake_cache: new_bake_cache(asset_root, &player_layers),
-            ws_editor_ids: Mutex::new(HashMap::new()),
-            tile_exists: Mutex::new(HashMap::new()),
-            persistent_by_grid: Mutex::new(HashMap::new()),
-            active_workers: active_workers.clone(),
-            epoch: epoch_arc.clone(),
-        });
+            grass_settings,
+            active_workers.clone(),
+            epoch_arc.clone(),
+        )?);
 
         for index in 0..pool_size {
             let rx = rx_req.clone();
@@ -4962,6 +4873,117 @@ struct WorkerShared {
     epoch: Arc<AtomicU64>,
 }
 
+impl WorkerShared {
+    /// The lookups and caches of the cell workers for the install at `asset_root`, read from `db`.
+    fn load(
+        db: &DbClient,
+        asset_root: &str,
+        resident_textures: Arc<Mutex<HashSet<String>>>,
+        texture_policy: ResidencyPolicy,
+        grass_settings: GrassSettings,
+        active_workers: Arc<AtomicUsize>,
+        epoch: Arc<AtomicU64>,
+    ) -> anyhow::Result<Self> {
+        let lights = load_lights(db);
+        let BaseLookup {
+            bases: base_object_lookup,
+            weapon_mods,
+            marker_bases,
+        } = build_base_object_lookup(db, &lights);
+        let placeholders = Placeholders::new(marker_bases, read_leveled_lists(db)?);
+        let light_lookup = build_light_lookup(&lights, db.schema().light_columns_present);
+        let light_models = build_light_models(&lights);
+        let addon_nodes = db.get_addon_nodes()?;
+        let player_layers = db.get_player_collision_layers().unwrap_or_else(|error| {
+            error!("collision layers unreadable ({error:#}); every collision shape stays solid");
+            PlayerCollisionLayers::all_solid()
+        });
+
+        // Material swaps (FO4 MSWP): base-record swaps (MODS) + the
+        // pre-resolved substitution entries. A ref-level swap (XMSP) comes per
+        // row from placed_objects. Tolerate their absence so an engine built
+        // after the swap work still runs against an older database.
+        let base_material_swaps = db.get_base_material_swaps().unwrap_or_else(|e| {
+            warn!("base material swaps unavailable (pre-swap DB?): {e}");
+            HashMap::new()
+        });
+        let swap_entries = db.get_material_swap_entries().unwrap_or_else(|e| {
+            warn!("material swap entries unavailable (pre-swap DB?): {e}");
+            HashMap::new()
+        });
+        info!(
+            "Material swaps: {} swap-bearing bases, {} swaps with {} entries",
+            base_material_swaps.len(),
+            swap_entries.len(),
+            swap_entries.values().map(|v| v.len()).sum::<usize>()
+        );
+
+        let ltex_records = db.get_landscape_textures()?;
+        let mut ltex_to_diffuse: HashMap<String, String> = HashMap::new();
+        let mut ltex_missing = 0usize;
+        for r in &ltex_records {
+            if let Some(diffuse) = &r.texture_set_diffuse {
+                ltex_to_diffuse.insert(r.form_key.clone(), diffuse.clone());
+            } else {
+                ltex_missing += 1;
+                warn!(
+                    "LTEX {} ({}) has no diffuse path; terrain layers using it render fallback",
+                    r.form_key,
+                    r.editor_id.as_deref().unwrap_or("?")
+                );
+            }
+        }
+        if ltex_missing > 0 {
+            warn!(
+                "{}/{} landscape textures missing a diffuse path",
+                ltex_missing,
+                ltex_records.len()
+            );
+        }
+        if let Some(diffuse) = db.get_texture_set_diffuse(terrain::DEFAULT_LAND_TEXTURE_SET)? {
+            ltex_to_diffuse.insert(terrain::DEFAULT_LAND_TEXTURE_SET.to_string(), diffuse);
+        } else {
+            warn!(
+                "default land texture set {} has no diffuse path; quadrants without a base layer render fallback",
+                terrain::DEFAULT_LAND_TEXTURE_SET
+            );
+        }
+        let ltex_to_diffuse = Arc::new(ltex_to_diffuse);
+        let grass = GrassWorkerData::load(db, asset_root, grass_settings);
+        Ok(Self {
+            base_object_lookup,
+            placeholders,
+            rolls: RollState::new(seed_from_clock()),
+            weapons: WeaponAssemblies::new(asset_root, weapon_mods),
+            light_lookup,
+            light_models,
+            addon_nodes,
+            base_material_swaps,
+            swap_entries,
+            ltex_to_diffuse,
+            grass,
+            grass_models: GrassModelCache::new(asset_root),
+            asset_root: asset_root.to_string(),
+            collision_manifest: load_manifest(&collision_manifest_path(asset_root)),
+            player_layers: player_layers.clone(),
+            resident_textures,
+            texture_policy,
+            demand_view: Mutex::new(DemandView::default()),
+            mesh_cache: SharedCache::new(MESH_CACHE_CAP),
+            collider_cache: SharedCache::new(COLLIDER_CACHE_CAP),
+            item_boxes: ItemBoxes::default(),
+            layout_cache: SharedCache::new(LAYOUT_CACHE_CAP),
+            dds_cache: SharedCache::new(DDS_CACHE_MAX_BYTES),
+            bake_cache: new_bake_cache(asset_root, &player_layers),
+            ws_editor_ids: Mutex::new(HashMap::new()),
+            tile_exists: Mutex::new(HashMap::new()),
+            persistent_by_grid: Mutex::new(HashMap::new()),
+            active_workers,
+            epoch,
+        })
+    }
+}
+
 /// The full-detail square and the LOD square around it, as plain arithmetic.
 #[derive(Clone, Copy)]
 struct Rings {
@@ -5459,35 +5481,47 @@ fn worldspace_persistents(
     db: &DbClient,
     shared: &WorkerShared,
     worldspace: &str,
-) -> Arc<HashMap<(i32, i32), Vec<PlacedObject>>> {
-    shared
-        .persistent_by_grid
-        .lock()
-        .unwrap()
-        .entry(worldspace.to_string())
-        .or_insert_with(|| match db.get_worldspace_persistent_objects(worldspace) {
-            Ok(objs) => {
-                let mut buckets: HashMap<(i32, i32), Vec<PlacedObject>> = HashMap::new();
-                let total = objs.len();
-                for obj in objs {
-                    // Same frame as the grid coords: Bethesda cell = floor(pos / 4096).
-                    let pgx = (obj.position_x / f64::from(CELL_SIZE_BETH)).floor() as i32;
-                    let pgy = (obj.position_y / f64::from(CELL_SIZE_BETH)).floor() as i32;
-                    buckets.entry((pgx, pgy)).or_default().push(obj);
-                }
-                info!(
-                    "Loaded {} worldspace persistent refs across {} grid cells",
-                    total,
-                    buckets.len()
-                );
-                Arc::new(buckets)
-            }
-            Err(e) => {
-                warn!("Failed to load worldspace persistent refs: {}", e);
-                Arc::new(HashMap::new())
-            }
-        })
-        .clone()
+) -> Arc<PersistentBuckets> {
+    try_worldspace_persistents(db, shared, worldspace).unwrap_or_else(|e| {
+        warn!("Failed to load worldspace persistent refs: {e:#}");
+        // Kept, so the other cells of the worldspace do not query again.
+        shared
+            .persistent_by_grid
+            .lock()
+            .unwrap()
+            .entry(worldspace.to_string())
+            .or_default()
+            .clone()
+    })
+}
+
+/// `worldspace_persistents` that returns a failed load and keeps nothing of it.
+fn try_worldspace_persistents(
+    db: &DbClient,
+    shared: &WorkerShared,
+    worldspace: &str,
+) -> anyhow::Result<Arc<PersistentBuckets>> {
+    let mut by_worldspace = shared.persistent_by_grid.lock().unwrap();
+    if let Some(buckets) = by_worldspace.get(worldspace) {
+        return Ok(Arc::clone(buckets));
+    }
+    let objs = db.get_worldspace_persistent_objects(worldspace)?;
+    let mut buckets = PersistentBuckets::new();
+    let total = objs.len();
+    for obj in objs {
+        // Same frame as the grid coords: Bethesda cell = floor(pos / 4096).
+        let pgx = (obj.position_x / f64::from(CELL_SIZE_BETH)).floor() as i32;
+        let pgy = (obj.position_y / f64::from(CELL_SIZE_BETH)).floor() as i32;
+        buckets.entry((pgx, pgy)).or_default().push(obj);
+    }
+    info!(
+        "Loaded {} worldspace persistent refs across {} grid cells",
+        total,
+        buckets.len()
+    );
+    let buckets = Arc::new(buckets);
+    by_worldspace.insert(worldspace.to_string(), Arc::clone(&buckets));
+    Ok(buckets)
 }
 
 /// One worker-pool thread: pull cell requests while the mode gate admits
@@ -6087,12 +6121,7 @@ fn assemble_cell_payload<'a>(
     {
         let _span = info_span!("resolve_transforms", count = placement_count).entered();
         for obj in placements {
-            // Installer-resolved initial enable state (InitiallyDisabled flag
-            // + XESP chains). Replaces the old per-field checks, which were
-            // wrong in both directions: a non-opposite child of an enabled
-            // parent is visible, an opposite child of an enabled parent
-            // (the XESP->PlayerRef trick) is permanently hidden.
-            if obj.initially_hidden {
+            if !spawns(obj) {
                 continue;
             }
 
@@ -6119,7 +6148,7 @@ fn assemble_cell_payload<'a>(
                 }
             }
 
-            if !is_lod && obj.is_in_precombined {
+            if !stands_alone(obj, is_lod) {
                 continue;
             }
 
@@ -6184,15 +6213,14 @@ fn assemble_cell_payload<'a>(
 
             let transform = refr_world(obj);
 
-            if !is_lod && !is_marker {
-                let item_ref = obj.form_key.as_deref().filter(|_| info.pickable);
-                if let Some(form_key) = item_ref {
+            if !is_lod && let Some(role) = mesh_ref_collision(obj, is_marker, info) {
+                if let RefCollision::Item(form_key) = role {
                     item_candidates.push((
                         mesh_path.clone(),
                         placed_item_of(obj, form_key, base_key, item_count),
                     ));
                 }
-                collision.add_ref(obj, &mesh_path, transform, item_ref.is_some());
+                collision.add_ref(obj, &mesh_path, transform, role);
             }
 
             if let (false, Some(form_key)) = (is_lod, obj.form_key.as_deref()) {

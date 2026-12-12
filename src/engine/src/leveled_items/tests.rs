@@ -430,3 +430,34 @@ fn chance_none_hits_its_share_of_seeds() {
         .count();
     assert_near(empty, SEEDS as usize / 4, "empty rolls at 25%");
 }
+
+#[test]
+fn the_possible_items_are_every_leaf_of_every_level_through_nested_lists() {
+    let lists = lists(vec![
+        row("root", 50, 0, vec![entry("a", 1, 1), entry("inner", 30, 2)]),
+        row(
+            "inner",
+            0,
+            USE_ALL,
+            vec![entry("b", 1, 1), entry("c", 40, 1)],
+        ),
+    ]);
+    assert_eq!(
+        lists.possible_items("root"),
+        BTreeSet::from(["a", "b", "c"])
+    );
+}
+
+#[test]
+fn the_possible_items_of_a_cycle_are_its_leaves() {
+    let lists = lists(vec![
+        row("one", 0, 0, vec![entry("two", 1, 1), entry("a", 1, 1)]),
+        row("two", 0, 0, vec![entry("one", 1, 1), entry("b", 1, 1)]),
+    ]);
+    assert_eq!(lists.possible_items("one"), BTreeSet::from(["a", "b"]));
+}
+
+#[test]
+fn an_unknown_list_has_no_possible_items() {
+    assert!(level_ladder(0).possible_items("missing").is_empty());
+}

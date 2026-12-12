@@ -1,29 +1,29 @@
 //! The offline physics cache bake: puts on disk every collider blob the full-detail cell loads of
-//! an install build, so the game finds them warm. Cells are walked exactly as the streaming
-//! worker assembles them, so the blob keys match.
+//! an install build, so the game finds them warm. Cells are walked with the streaming worker's own
+//! reference filter and collision grouping, so the blob keys match.
 
 use std::collections::{HashMap, HashSet};
+use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use anyhow::Context;
 use rayon::prelude::*;
-use tracing::warn;
 
-use super::cell_collision::CollisionPlacements;
-use super::ref_model::{RefModel, resolve_ref_model};
+use super::cell_collision::{CollisionPlacements, mesh_ref_collision};
+use super::placeholders::Effective;
+use super::ref_model::{RefModel, resolve_ref_model, spawns, stands_alone};
 use super::weapons::WeaponSinks;
 use super::{
-    WorkerShared, WorldStreamer, expand_weapon_refr, joint_fingerprint, load_collision_shapes,
-    new_bake_cache, ragdoll_sidecar_path, refr_world, resolve_cell_terrain, terrain_collider_spec,
-    worldspace_persistents,
+    WorkerShared, expand_weapon_refr, joint_fingerprint, load_collision_shapes,
+    ragdoll_sidecar_path, refr_world, resolve_cell_terrain, terrain_collider_spec,
+    try_worldspace_persistents,
 };
 use crate::assets::db::DbClient;
 use crate::assets::db::placed_objects::PlacedObject;
+use crate::assets::types::grass_placement::GrassSettings;
 use crate::assets::types::terrain;
-use crate::game_flow::spawn_locations::COMMONWEALTH;
-use crate::rendering::game_settings::GameSettings;
 use crate::rendering::texture_streaming::policy::ResidencyPolicy;
-use crate::sim::bake::{BlobStats, ShapeBakeCache};
+use crate::sim::bake::BlobStats;
 use crate::sim::collision::{CellColliderBatch, ObjectColliderGroup, TerrainCollision};
 
 /// How far a bake has come, in work units: one per cell plus one for the item bases.
@@ -36,72 +36,96 @@ pub(crate) enum PrebakeProgress {
 /// Bakes the collider blobs of every exterior cell of every worldspace, every interior cell and
 /// every pick-upable item base of the install whose database is `db_path`. Blobs already on disk
 /// are trusted, not decoded. `report` hears the total first, then each completed unit in order;
-/// its error stops the bake.
+/// its error stops the bake, as does any query or blob that fails.
 pub(crate) fn prebake_install(
     db_path: &str,
     asset_root: &str,
-    settings: &GameSettings,
+    grass: GrassSettings,
     report: impl Fn(PrebakeProgress) -> anyhow::Result<()> + Sync,
 ) -> anyhow::Result<BlobStats> {
-    let streamer = headless_streamer(db_path, asset_root, settings)?;
-    prebake(&streamer.worker_shared, db_path, report)
+    let db = DbClient::new(db_path).context("the database could not be opened")?;
+    let mut shared = headless_workers(&db, asset_root, grass)?;
+    shared.bake_cache.trust_existing_blobs();
+    prebake(&shared, &db, report)
 }
 
-/// A streamer whose workers never get a request: only its shared lookups are used.
-fn headless_streamer(
-    db_path: &str,
+/// The cell workers' lookups and caches, for work that never streams cells to a renderer.
+fn headless_workers(
+    db: &DbClient,
     asset_root: &str,
-    settings: &GameSettings,
-) -> anyhow::Result<WorldStreamer> {
-    WorldStreamer::new(
-        db_path,
+    grass: GrassSettings,
+) -> anyhow::Result<WorkerShared> {
+    WorkerShared::load(
+        db,
         asset_root,
-        COMMONWEALTH,
-        Arc::new(Mutex::new(HashSet::new())),
+        Arc::default(),
         ResidencyPolicy {
             global_skip: 0,
             max_anisotropy: 1,
         },
-        settings.loaded_grid,
-        settings.grass_placement,
+        grass,
+        Arc::default(),
+        Arc::default(),
     )
     .context("the cell lookups could not be loaded")
 }
 
 fn prebake(
     shared: &WorkerShared,
-    db_path: &str,
+    db: &DbClient,
     report: impl Fn(PrebakeProgress) -> anyhow::Result<()> + Sync,
 ) -> anyhow::Result<BlobStats> {
-    let db = DbClient::new(db_path).context("the database could not be opened")?;
-    let units = work_units(&db)?;
+    let units = work_units(db)?;
     report(PrebakeProgress::Total(units.len() as u64))?;
+    let pool = rayon::ThreadPoolBuilder::new()
+        .thread_name(|index| format!("physics_prebake_{index}"))
+        .build()
+        .context("the bake threads could not be started")?;
     let baker = Baker {
         shared,
-        cache: new_bake_cache(&shared.asset_root, &shared.player_layers).trusting_existing_blobs(),
+        connections: Connections::open(db, pool.current_num_threads())?,
         claimed: Mutex::new(HashSet::new()),
         joint_fingerprints: Mutex::new(HashMap::new()),
     };
-    let template = Mutex::new(db);
     let completed = Mutex::new(0u64);
-    units.par_iter().try_for_each_init(
-        || locked(&template).try_clone(),
-        |db, unit| {
-            let db = db
-                .as_ref()
-                .map_err(|error| anyhow::anyhow!("a database connection failed: {error:#}"))?;
-            baker.bake(unit, db);
+    pool.install(|| {
+        units.par_iter().try_for_each(|unit| {
+            baker
+                .bake(unit)
+                .with_context(|| format!("the physics cache of {unit} could not be baked"))?;
             let mut done = locked(&completed);
             *done += 1;
             report(PrebakeProgress::Completed(*done))
-        },
-    )?;
-    baker.cache.flush_sidecar_index();
-    Ok(baker.cache.stats())
+        })
+    })?;
+    shared.bake_cache.flush_sidecar_index();
+    Ok(shared.bake_cache.stats())
 }
 
 fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// One read-only database connection per bake thread: `DbClient` is not `Sync`.
+struct Connections(Vec<Mutex<DbClient>>);
+
+impl Connections {
+    fn open(db: &DbClient, threads: usize) -> anyhow::Result<Self> {
+        (0..threads.max(1))
+            .map(|_| db.try_clone().map(Mutex::new))
+            .collect::<anyhow::Result<_>>()
+            .map(Self)
+            .context("a database connection could not be opened")
+    }
+
+    /// Runs `query` on the calling bake thread's connection. The connection is held only for the
+    /// query: a thread waiting on nested parallel work may take up another unit meanwhile.
+    fn query<R>(&self, query: impl FnOnce(&DbClient) -> R) -> R {
+        let connection = rayon::current_thread_index()
+            .and_then(|index| self.0.get(index))
+            .unwrap_or(&self.0[0]);
+        query(&locked(connection))
+    }
 }
 
 /// One progress unit of the bake.
@@ -117,6 +141,23 @@ enum WorkUnit {
     ItemBases,
 }
 
+impl fmt::Display for WorkUnit {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Exterior {
+                worldspace,
+                grid: (gx, gy),
+                cell_form_key,
+            } => write!(
+                f,
+                "cell {cell_form_key} at ({gx}, {gy}) of worldspace {worldspace}"
+            ),
+            Self::Interior { cell_form_key } => write!(f, "interior cell {cell_form_key}"),
+            Self::ItemBases => f.write_str("the item bases"),
+        }
+    }
+}
+
 /// The full-detail cells the streamer can load, plus the item bases. Grid cells come without the
 /// worldspace persistent cell, whose references are folded into their grid cells.
 fn work_units(db: &DbClient) -> anyhow::Result<Vec<WorkUnit>> {
@@ -126,7 +167,7 @@ fn work_units(db: &DbClient) -> anyhow::Result<Vec<WorkUnit>> {
         .context("the worldspaces could not be listed")?
     {
         let Some(worldspace) = worldspace.form_key else {
-            warn!("physics cache: a worldspace row has no form key; skipped");
+            tracing::warn!("physics cache: a worldspace row has no form key; skipped");
             continue;
         };
         let cells = db
@@ -139,7 +180,7 @@ fn work_units(db: &DbClient) -> anyhow::Result<Vec<WorkUnit>> {
                     grid: (i32::from(gx), i32::from(gy)),
                     cell_form_key,
                 }),
-                (form_key, ..) => warn!(
+                (form_key, ..) => tracing::warn!(
                     "physics cache: cell {} of worldspace {worldspace} has no form key or grid; \
                      the streamer never loads it",
                     form_key.as_deref().unwrap_or("?")
@@ -159,10 +200,10 @@ fn work_units(db: &DbClient) -> anyhow::Result<Vec<WorkUnit>> {
     Ok(units)
 }
 
-/// Builds each blob once across all workers.
+/// Builds each blob once across all bake threads.
 struct Baker<'a> {
     shared: &'a WorkerShared,
-    cache: ShapeBakeCache,
+    connections: Connections,
     /// The (mesh path, scale bits, dynamic) sources some batch already ensures.
     claimed: Mutex<HashSet<(String, u32, bool)>>,
     /// Per mesh path, memoized: the parsed model behind it may leave the mesh cache between two
@@ -171,94 +212,80 @@ struct Baker<'a> {
 }
 
 impl Baker<'_> {
-    fn bake(&self, unit: &WorkUnit, db: &DbClient) {
+    fn bake(&self, unit: &WorkUnit) -> anyhow::Result<()> {
         match unit {
             WorkUnit::Exterior {
                 worldspace,
                 grid,
                 cell_form_key,
-            } => self.ensure(self.exterior_batch(db, worldspace, *grid, cell_form_key)),
+            } => self.ensure(self.exterior_batch(worldspace, *grid, cell_form_key)?),
             WorkUnit::Interior { cell_form_key } => {
-                self.ensure(self.interior_batch(db, cell_form_key));
+                let placed = self.placed_objects(cell_form_key)?;
+                self.ensure(collision_batch(
+                    self.shared,
+                    placed.iter(),
+                    TerrainCollision::Absent,
+                    false,
+                ))
             }
-            WorkUnit::ItemBases => {
-                for batch in item_base_batches(self.shared) {
-                    self.ensure(batch);
-                }
-            }
+            WorkUnit::ItemBases => item_base_batches(self.shared)
+                .into_iter()
+                .try_for_each(|batch| self.ensure(batch)),
         }
     }
 
     fn exterior_batch(
         &self,
-        db: &DbClient,
         worldspace: &str,
         (gx, gy): (i32, i32),
         cell_form_key: &str,
-    ) -> CellColliderBatch {
-        let terrain = resolve_cell_terrain(
-            db.get_landscape_at(worldspace, gx, gy),
-            gx,
-            gy,
-            |landscape| {
-                let cpu = terrain::build_cell_cpu(landscape, &self.shared.ltex_to_diffuse)?;
-                Ok(((), TerrainCollision::Present(terrain_collider_spec(&cpu))))
-            },
-        )
+    ) -> anyhow::Result<CellColliderBatch> {
+        let landscape = self
+            .connections
+            .query(|db| db.get_landscape_at(worldspace, gx, gy))
+            .context("its landscape could not be looked up")?;
+        // A LAND that does not build fails the game's terrain alike; it is logged there.
+        let terrain = resolve_cell_terrain(Ok(landscape), gx, gy, |landscape| {
+            let cpu = terrain::build_cell_cpu(landscape, &self.shared.ltex_to_diffuse)?;
+            Ok(((), TerrainCollision::Present(terrain_collider_spec(&cpu))))
+        })
         .collision;
-        let placed = match db.get_placed_objects(cell_form_key) {
-            Ok(placed) => placed,
-            Err(error) => {
-                warn!(
-                    "physics cache: the objects of cell ({gx}, {gy}) could not be loaded: {error:#}"
-                );
-                return CellColliderBatch {
-                    terrain: terrain.without_objects(),
-                    objects: Vec::new(),
-                };
-            }
-        };
-        let persistents = worldspace_persistents(db, self.shared, worldspace);
+        let placed = self.placed_objects(cell_form_key)?;
+        let persistents = self
+            .connections
+            .query(|db| try_worldspace_persistents(db, self.shared, worldspace))
+            .context("the worldspace's persistent references could not be loaded")?;
         let persistent = persistents.get(&(gx, gy)).map_or(&[][..], Vec::as_slice);
-        collision_batch(self.shared, placed.iter().chain(persistent), terrain, false)
+        Ok(collision_batch(
+            self.shared,
+            placed.iter().chain(persistent),
+            terrain,
+            false,
+        ))
     }
 
-    fn interior_batch(&self, db: &DbClient, cell_form_key: &str) -> CellColliderBatch {
-        match db.get_placed_objects(cell_form_key) {
-            Ok(placed) => {
-                collision_batch(self.shared, placed.iter(), TerrainCollision::Absent, false)
-            }
-            Err(error) => {
-                warn!(
-                    "physics cache: the objects of interior {cell_form_key} could not be loaded: {error:#}"
-                );
-                CellColliderBatch::default()
-            }
-        }
+    fn placed_objects(&self, cell_form_key: &str) -> anyhow::Result<Vec<PlacedObject>> {
+        self.connections
+            .query(|db| db.get_placed_objects(cell_form_key))
+            .context("its placed objects could not be loaded")
     }
 
-    fn ensure(&self, mut batch: CellColliderBatch) {
+    fn ensure(&self, mut batch: CellColliderBatch) -> anyhow::Result<()> {
         self.claim_unbaked(&mut batch.objects);
-        self.cache.ensure_cell_blobs(
+        Ok(self.shared.bake_cache.ensure_cell_blobs(
             &batch,
             |path| load_collision_shapes(self.shared, path),
             |path| self.joint_fingerprint(path),
             |path| ragdoll_sidecar_path(&self.shared.asset_root, path),
-        );
+        )?)
     }
 
-    /// Keeps one placement per (path, scale, dynamic) source no earlier batch claimed. The bake
-    /// keys every group of a path as dynamic once any group of that path in the batch is, so the
-    /// groups are marked that way before the claim.
+    /// Keeps one placement per (path, scale, dynamic) source no earlier batch claimed. Every
+    /// group of one path in a batch has the same `dynamic` (the mesh's, or a drop's), which is
+    /// what the bake keys the path's blobs by.
     fn claim_unbaked(&self, objects: &mut Vec<ObjectColliderGroup>) {
-        let dynamic_paths: HashSet<String> = objects
-            .iter()
-            .filter(|group| group.dynamic)
-            .map(|group| group.path.clone())
-            .collect();
         let mut claimed = locked(&self.claimed);
         for group in objects.iter_mut() {
-            group.dynamic = dynamic_paths.contains(&group.path);
             group.placements.retain(|placement| {
                 claimed.insert((group.path.clone(), placement.scale.to_bits(), group.dynamic))
             });
@@ -276,8 +303,8 @@ impl Baker<'_> {
     }
 }
 
-/// Every pick-upable item base once at scale 1, placed and dropped: what a leveled roll places
-/// and what the player drops, neither of which a cell walk can foresee.
+/// Every pick-upable item base once at scale 1, placed and dropped: what the player drops, which
+/// no cell walk can foresee.
 fn item_base_batches(shared: &WorkerShared) -> [CellColliderBatch; 2] {
     let items: Vec<PlacedObject> = shared
         .base_object_lookup
@@ -289,8 +316,8 @@ fn item_base_batches(shared: &WorkerShared) -> [CellColliderBatch; 2] {
         .map(|dropped| collision_batch(shared, items.iter(), TerrainCollision::Absent, dropped))
 }
 
-/// The collision batch a full-detail load of `placements` assembles, except that a reference with
-/// a leveled link stands for nothing: its roll differs per load (see `item_base_batches`).
+/// The collision batch of every full-detail load of `placements`: a reference with a leveled link
+/// collides as each item its list can roll, at the reference's scale.
 fn collision_batch<'a>(
     shared: &WorkerShared,
     placements: impl Iterator<Item = &'a PlacedObject>,
@@ -298,37 +325,44 @@ fn collision_batch<'a>(
     dropped: bool,
 ) -> CellColliderBatch {
     let mut collision = CollisionPlacements::default();
-    let mut weapon_draws = HashMap::new();
-    let mut expanded_weapon_refs = HashSet::new();
-    for obj in placements {
-        if obj.initially_hidden || obj.is_in_precombined {
-            continue;
-        }
-        let effective = shared.placeholders.at_reduced_detail(obj);
-        match resolve_ref_model(obj, &effective, false, shared) {
-            Some(RefModel::Weapon { weapon, info, .. }) => {
-                expand_weapon_refr(
-                    obj,
-                    weapon,
-                    info,
-                    shared,
-                    &mut WeaponSinks {
-                        placements_by_path: &mut collision.plain,
-                        groups_by_key: &mut weapon_draws,
-                        expanded_refs: &mut expanded_weapon_refs,
-                    },
-                );
-            }
-            Some(RefModel::Mesh(mesh)) if !mesh.is_marker => {
-                let item = mesh.info.pickable && obj.form_key.is_some();
-                collision.add_ref(obj, &mesh.mesh_path, refr_world(obj), item);
-            }
-            Some(RefModel::Mesh(_)) | None => {}
+    for obj in placements.filter(|obj| spawns(obj) && stands_alone(obj, false)) {
+        for effective in shared.placeholders.every_roll(obj) {
+            add_ref_collision(shared, &mut collision, obj, &effective);
         }
     }
     CellColliderBatch {
         terrain,
         objects: collision.into_groups(shared, dropped).objects,
+    }
+}
+
+fn add_ref_collision(
+    shared: &WorkerShared,
+    collision: &mut CollisionPlacements,
+    obj: &PlacedObject,
+    effective: &Effective,
+) {
+    match resolve_ref_model(obj, effective, false, shared) {
+        Some(RefModel::Weapon { weapon, info, .. }) => {
+            // A fresh claim per roll: every weapon a linked reference can roll is expanded.
+            expand_weapon_refr(
+                obj,
+                weapon,
+                info,
+                shared,
+                &mut WeaponSinks {
+                    placements_by_path: &mut collision.plain,
+                    groups_by_key: &mut HashMap::new(),
+                    expanded_refs: &mut HashSet::new(),
+                },
+            );
+        }
+        Some(RefModel::Mesh(mesh)) => {
+            if let Some(role) = mesh_ref_collision(obj, mesh.is_marker, mesh.info) {
+                collision.add_ref(obj, &mesh.mesh_path, refr_world(obj), role);
+            }
+        }
+        None => {}
     }
 }
 
@@ -346,13 +380,14 @@ mod tests {
     };
 
     const WORLDSPACE: &str = "000001:T.esm";
+    const CELL: &str = "000010:T.esm";
+    const INTERIOR: &str = "000012:T.esm";
     const CAN: &str = "000200:T.esm";
     const WRENCH: &str = "000201:T.esm";
-    const INTERIOR: &str = "000012:T.esm";
 
     /// One exterior cell with terrain, a worldspace persistent rock folded into it and an
     /// interior. Rocks sit at four scales; the can is a placed item; the bottle is dynamic; a
-    /// leveled reference rolls the wrench, which is placed nowhere else.
+    /// leveled reference at scale 2 rolls the wrench, which is placed nowhere else.
     const INSTALL: &str = r#"
         INSERT INTO worldspaces (form_key, editor_id) VALUES ('000001:T.esm', 'TestWorld');
         INSERT INTO cells (form_key, worldspace, grid_x, grid_y) VALUES
@@ -377,7 +412,7 @@ mod tests {
             ('000401:T.esm', '000010:T.esm', '000100:T.esm', 'PlacedObject', 200, 200, 0, 0, 0, 0, 2.0, 0, NULL),
             ('000402:T.esm', '000010:T.esm', '000200:T.esm', 'PlacedObject', 300, 300, 0, 0, 0, 0, 1.0, 0, NULL),
             ('000403:T.esm', '000010:T.esm', '000101:T.esm', 'PlacedObject', 400, 400, 0, 0, 0, 0, 1.0, 0, NULL),
-            ('000404:T.esm', '000010:T.esm', '000200:T.esm', 'PlacedObject', 500, 500, 0, 0, 0, 0, 1.0, 0, '000300:T.esm'),
+            ('000404:T.esm', '000010:T.esm', '000200:T.esm', 'PlacedObject', 500, 500, 0, 0, 0, 0, 2.0, 0, '000300:T.esm'),
             ('000405:T.esm', '000011:T.esm', '000100:T.esm', 'PlacedObject', 600, 600, 0, 0, 0, 0, 4.0, 1, NULL),
             ('000406:T.esm', '000012:T.esm', '000100:T.esm', 'PlacedObject', 0, 0, 0, 0, 0, 0, 3.0, 0, NULL);
     "#;
@@ -387,27 +422,34 @@ mod tests {
         ("can.nif", false),
         ("wrench.nif", false),
     ];
-    /// The terrain; the rock at four scales; the bottle; the can and the wrench each static
-    /// (placed) and dynamic (dropped).
-    const DISTINCT_BLOBS: u64 = 10;
+    /// The terrain, the rock at four scales, the bottle, the can placed and dropped, the wrench
+    /// rolled at scale 2 and placed and dropped at scale 1.
+    const DISTINCT_BLOBS: u64 = 11;
+    /// What loading the exterior and the interior reads: all but the drops and the scale 1
+    /// wrench.
+    const CELL_LOAD_BLOBS: u64 = 8;
 
     fn install() -> TestInstall {
         TestInstall::new(&format!("{INSTALL}{PLAYER_LAYERS}"), &COLLISION_MODELS)
     }
 
-    fn streamer(install: &TestInstall) -> WorldStreamer {
-        headless_streamer(
+    fn prebaked(install: &TestInstall) -> anyhow::Result<BlobStats> {
+        prebake_install(
             &install.db_path(),
             install.asset_root(),
-            &install.settings(),
+            install.settings().grass_placement,
+            |_| Ok(()),
         )
-        .unwrap()
     }
 
-    fn prebaked(install: &TestInstall) -> BlobStats {
-        prebake(&streamer(install).worker_shared, &install.db_path(), |_| {
-            Ok(())
-        })
+    /// The game's cell workers, with an empty in-memory collider tier.
+    fn game_workers(install: &TestInstall) -> WorkerShared {
+        let db = DbClient::new(&install.db_path()).unwrap();
+        headless_workers(
+            &db,
+            install.asset_root(),
+            install.settings().grass_placement,
+        )
         .unwrap()
     }
 
@@ -450,7 +492,7 @@ mod tests {
     #[test]
     fn a_cold_prebake_builds_every_distinct_blob_once() {
         let install = install();
-        let stats = prebaked(&install);
+        let stats = prebaked(&install).unwrap();
         assert_eq!((stats.built, stats.reused), (DISTINCT_BLOBS, 0));
         assert_eq!(install.blob_count() as u64, DISTINCT_BLOBS);
         assert!(stats.bytes_written > 0);
@@ -459,21 +501,21 @@ mod tests {
     #[test]
     fn after_a_prebake_loading_every_cell_builds_no_blob() {
         let install = install();
-        prebaked(&install);
-        let streamer = streamer(&install);
-        load_cells(&install, &streamer.worker_shared);
-        let stats = streamer.worker_shared.bake_cache.stats();
-        assert_eq!((stats.built, stats.reused), (0, DISTINCT_BLOBS - 2));
+        prebaked(&install).unwrap();
+        let shared = game_workers(&install);
+        load_cells(&install, &shared);
+        let stats = shared.bake_cache.stats();
+        assert_eq!((stats.built, stats.reused), (0, CELL_LOAD_BLOBS));
     }
 
     #[test]
     fn after_a_prebake_dropping_an_item_builds_no_blob() {
         let install = install();
-        prebaked(&install);
+        prebaked(&install).unwrap();
         for item in [CAN, WRENCH] {
-            let streamer = streamer(&install);
-            drop_item(&streamer.worker_shared, item);
-            let stats = streamer.worker_shared.bake_cache.stats();
+            let shared = game_workers(&install);
+            drop_item(&shared, item);
+            let stats = shared.bake_cache.stats();
             assert_eq!((stats.built, stats.reused), (0, 1), "{item}");
         }
     }
@@ -481,8 +523,8 @@ mod tests {
     #[test]
     fn a_second_prebake_reuses_every_blob() {
         let install = install();
-        prebaked(&install);
-        let again = prebaked(&install);
+        prebaked(&install).unwrap();
+        let again = prebaked(&install).unwrap();
         assert_eq!((again.built, again.reused), (0, DISTINCT_BLOBS));
         assert_eq!(again.bytes_written, 0);
     }
@@ -491,9 +533,10 @@ mod tests {
     fn progress_counts_every_cell_and_the_item_bases_in_order() {
         let install = install();
         let heard = Mutex::new(Vec::new());
-        prebake(
-            &streamer(&install).worker_shared,
+        prebake_install(
             &install.db_path(),
+            install.asset_root(),
+            install.settings().grass_placement,
             |progress| {
                 heard.lock().unwrap().push(progress);
                 Ok(())
@@ -514,14 +557,43 @@ mod tests {
     #[test]
     fn a_failing_report_stops_the_bake_with_its_error() {
         let install = install();
-        let error = prebake(
-            &streamer(&install).worker_shared,
+        let error = prebake_install(
             &install.db_path(),
+            install.asset_root(),
+            install.settings().grass_placement,
             |_| Err(anyhow::anyhow!("the installer went away")),
         )
         .unwrap_err();
         assert_eq!(error.to_string(), "the installer went away");
         assert_eq!(install.blob_count(), 0);
+    }
+
+    #[test]
+    fn a_cell_whose_objects_cannot_be_read_fails_the_bake_naming_the_cell() {
+        let install = TestInstall::new(
+            &format!(
+                "{INSTALL}{PLAYER_LAYERS}
+                UPDATE placed_objects SET position_x = 'not a number' WHERE form_key = '000400:T.esm';"
+            ),
+            &COLLISION_MODELS,
+        );
+        let error = format!("{:#}", prebaked(&install).unwrap_err());
+        assert!(error.contains(CELL), "{error}");
+        assert!(error.contains("placed objects"), "{error}");
+    }
+
+    #[test]
+    fn unreadable_persistent_references_fail_the_bake_naming_the_cell() {
+        let install = TestInstall::new(
+            &format!(
+                "{INSTALL}{PLAYER_LAYERS}
+                UPDATE placed_objects SET position_x = 'not a number' WHERE form_key = '000405:T.esm';"
+            ),
+            &COLLISION_MODELS,
+        );
+        let error = format!("{:#}", prebaked(&install).unwrap_err());
+        assert!(error.contains(CELL), "{error}");
+        assert!(error.contains("persistent references"), "{error}");
     }
 
     #[test]
@@ -541,7 +613,7 @@ mod tests {
             ),
             &[("rock.nif", false), ("marker.nif", false)],
         );
-        let stats = prebaked(&install);
+        let stats = prebaked(&install).unwrap();
         assert_eq!((stats.built, stats.reused), (0, 0));
         assert_eq!(install.blob_count(), 0);
     }
@@ -553,7 +625,11 @@ mod tests {
         use crate::assets::db::test_support::installed_database_path;
         use crate::assets::{AssetRootEnv, resolve_asset_root};
         use crate::bethesda_space;
-        use crate::game_flow::spawn_locations::{SpawnPlace, resolve_spawn_locations};
+        use crate::game_flow::spawn_locations::{
+            COMMONWEALTH, SpawnPlace, resolve_spawn_locations,
+        };
+        use crate::rendering::game_settings::GameSettings;
+        use crate::rendering::world_streamer::WorldStreamer;
 
         /// The start ring's half side, as the streamer loads it.
         const RING_RADIUS: i32 = 8;
@@ -568,12 +644,13 @@ mod tests {
             .expect("set OPENFO4_INSTALL_DIR to a converted installation");
             let asset_root = asset_root.to_str().unwrap();
             let db_path = installed_database_path();
-            let settings = GameSettings::load(Path::new(asset_root)).unwrap();
-            let streamer = headless_streamer(&db_path, asset_root, &settings).unwrap();
-            let shared = &streamer.worker_shared;
-            prebake(shared, &db_path, |_| Ok(())).unwrap();
+            let grass = GameSettings::load(Path::new(asset_root))
+                .unwrap()
+                .grass_placement;
+            prebake_install(&db_path, asset_root, grass, |_| Ok(())).unwrap();
 
             let db = DbClient::new(&db_path).unwrap();
+            let shared = headless_workers(&db, asset_root, grass).unwrap();
             let locations = resolve_spawn_locations(&db).unwrap();
             let sanctuary = locations
                 .iter()
@@ -590,7 +667,7 @@ mod tests {
                         worldspace: COMMONWEALTH.to_owned(),
                         epoch: 0,
                     };
-                    drop(process_request(&request, &db, shared));
+                    drop(process_request(&request, &db, &shared));
                 }
             }
             let museum = locations.iter().find_map(|location| match &location.place {
@@ -610,7 +687,7 @@ mod tests {
                     grid: (0, 0),
                     epoch: 0,
                 };
-                drop(process_request(&request, &db, shared));
+                drop(process_request(&request, &db, &shared));
             }
             let stats = shared.bake_cache.stats();
             assert_eq!(stats.built, 0, "{} blobs reused", stats.reused);
