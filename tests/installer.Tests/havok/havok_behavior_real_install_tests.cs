@@ -54,7 +54,7 @@ namespace InstallerTests.Havok
             var bones = BoneNames();
             return FirstPersonFiles.Value
                 .Where(file => HavokBehaviorConverter.DetectKind(HavokPackfile.Load(file.Value)) is not null)
-                .Select(file => (file.Key, HavokBehaviorConverter.Convert(file.Value, file.Key[FirstPersonFolder.Length..].Replace('\\', '/'), bones)))
+                .Select(file => (file.Key, HkbConvert.Convert(file.Value, file.Key[FirstPersonFolder.Length..].Replace('\\', '/'), bones)))
                 .ToList();
         }
 
@@ -72,7 +72,7 @@ namespace InstallerTests.Havok
         [Fact(Explicit = true)]
         public void ThePipboyGraph_HasNoOpaqueNode()
         {
-            var conversion = HavokBehaviorConverter.Convert(FirstPersonFiles.Value[PipboyGraphPath], "Behaviors/Pipboy.hkx", BoneNames());
+            var conversion = HkbConvert.Convert(FirstPersonFiles.Value[PipboyGraphPath], "Behaviors/Pipboy.hkx", BoneNames());
 
             var document = Assert.IsType<BehaviorFileDocument>(conversion.Document);
             Assert.All(document.Nodes, node => Assert.NotNull(node.Fields));

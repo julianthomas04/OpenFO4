@@ -31,8 +31,6 @@ namespace AssetConverter.Havok.Behavior
 
         public int I32(int field) => Pack.Bytes.I32(Offset + field);
 
-        public uint U32(int field) => Pack.Bytes.U32(Offset + field);
-
         /// <summary>A finite float; JSON cannot carry NaN or infinities, and Havok data never holds them on purpose.</summary>
         public float Real(int field)
         {

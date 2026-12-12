@@ -122,8 +122,8 @@ namespace InstallerTests.Havok
             Assert.Equal((0, 0, 1), (report.Behaviors.Converted, report.Behaviors.Failed, report.Behaviors.NotBehaviorFiles));
 
             Assert.Empty(report.Errors);
-            Assert.Empty(Directory.EnumerateFiles(fx.CreatureUnitOutput, "*.json", SearchOption.AllDirectories)
-                .Where(path => !path.EndsWith("skeleton.anims.json", StringComparison.Ordinal)));
+            Assert.All(Directory.EnumerateFiles(fx.CreatureUnitOutput, "*.json", SearchOption.AllDirectories),
+                path => Assert.EndsWith("skeleton.anims.json", path, StringComparison.Ordinal));
         }
 
         [Fact]

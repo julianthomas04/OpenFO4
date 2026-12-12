@@ -342,7 +342,7 @@ namespace InstallerTests.Havok
             byte[] animation = HkaFile.Build([("Root", new[] { bone })], []);
 
             Assert.Null(HavokBehaviorConverter.DetectKind(HavokPackfile.Load(animation)));
-            Assert.Throws<HavokUnsupportedClassException>(() => HavokBehaviorConverter.Convert(animation, HkbConvert.File, HkbConvert.Bones));
+            Assert.Throws<HavokUnsupportedClassException>(() => HkbConvert.Convert(animation, HkbConvert.File, HkbConvert.Bones));
         }
 
         [Fact]
@@ -378,7 +378,7 @@ namespace InstallerTests.Havok
             var b = new HkbBuilder();
             b.SetRoot(b.Graph([], []), b.Clip("Clip", "Animations\\A.hkx"));
 
-            var conversion = HavokBehaviorConverter.Convert(b.Build(), HkbConvert.File, HkbConvert.Bones, new BehaviorDecoderRegistry([]));
+            var conversion = HkbConvert.Convert(b.Build(), HkbConvert.File, HkbConvert.Bones, new BehaviorDecoderRegistry([]));
 
             var node = Assert.Single(Assert.IsType<BehaviorFileDocument>(conversion.Document).Nodes);
             Assert.Equal("Clip", node.Name);

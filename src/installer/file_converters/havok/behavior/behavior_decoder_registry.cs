@@ -59,8 +59,6 @@ namespace AssetConverter.Havok.Behavior
             new JigglerGroupDecoder(),
         });
 
-        public IReadOnlyCollection<string> ClassNames => _decoders.Keys;
-
         public IBehaviorClassDecoder? Find(string className) => _decoders.GetValueOrDefault(className);
     }
 }

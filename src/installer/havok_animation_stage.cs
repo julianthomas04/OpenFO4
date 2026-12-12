@@ -24,7 +24,7 @@ namespace AssetConverter
         public sealed record Summary(
             int Creatures, int CreaturesFailed, int Skeletons, int ClipsOk, int ClipsFailed, int NonAnimationFiles,
             int TracksDropped, int Packs, long Bytes, TimeSpan Elapsed, int BehaviorsConverted, int BehaviorsFailed,
-            IReadOnlyDictionary<string, int> OpaqueClasses);
+            int NonBehaviorFiles, IReadOnlyDictionary<string, int> OpaqueClasses);
 
         /// <summary>The actor .hkx files of the animation archive, as the staging extraction takes them.</summary>
         internal static StagingSource ActorHkxSource { get; } = new(ArchiveName, $".{ArchiveName}.extracted-hkx", IsActorHkx)
@@ -90,13 +90,13 @@ namespace AssetConverter
                 NonAnimationFiles: reports.Sum(r => r.NonAnimationFiles), TracksDropped: reports.Sum(r => r.TracksDropped), Packs: reports.Sum(r => r.Packs),
                 Bytes: reports.Sum(r => r.BytesWritten), Elapsed: timer.Elapsed,
                 BehaviorsConverted: reports.Sum(r => r.Behaviors.Converted), BehaviorsFailed: reports.Sum(r => r.Behaviors.Failed),
-                OpaqueClasses: SumOpaqueClasses(reports));
+                NonBehaviorFiles: reports.Sum(r => r.Behaviors.NotBehaviorFiles), OpaqueClasses: SumOpaqueClasses(reports));
             Console.WriteLine(
                 $"Havok animations: {summary.Creatures} creatures ({summary.CreaturesFailed} failed), {summary.Skeletons} skeletons, " +
                 $"{summary.ClipsOk} clips ok / {summary.ClipsFailed} failed, {summary.NonAnimationFiles} non-animation files skipped, {summary.TracksDropped} out-of-skeleton tracks dropped, " +
                 $"{summary.Packs} packs, {ByteFormat.Format(summary.Bytes)}, {summary.Elapsed.TotalSeconds.ToString("F1", CultureInfo.InvariantCulture)}s");
             Console.WriteLine(
-                $"Havok behaviors: {summary.BehaviorsConverted} files converted, {summary.BehaviorsFailed} failed, " +
+                $"Havok behaviors: {summary.BehaviorsConverted} files converted, {summary.BehaviorsFailed} failed, {summary.NonBehaviorFiles} other .hkx files skipped, " +
                 $"{summary.OpaqueClasses.Values.Sum()} objects of {summary.OpaqueClasses.Count} classes kept opaque{OpaqueClassList(summary.OpaqueClasses)}");
             return summary;
         }

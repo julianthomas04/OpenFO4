@@ -22,8 +22,6 @@ namespace AssetConverter.Havok
         public const string IndexOutputName = "skeleton.anims.json";
         public const string PackSuffix = ".anims.glb";
 
-        /// <summary>Version of the converted animation output (index, packs, behavior files); pinned to the animations asset group revision.</summary>
-        public const long ConverterVersion = 2;
         public const string RootPackName = "root";
 
         private const int InFlightPerWorker = 2;

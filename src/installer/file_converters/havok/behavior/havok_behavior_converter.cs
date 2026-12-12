@@ -31,12 +31,6 @@ namespace AssetConverter.Havok.Behavior
         };
 
         /// <param name="file">Source path written to the document, '/' separated, relative to the unit folder.</param>
-        public static HavokBehaviorConversion Convert(byte[] data, string file, IReadOnlyList<string> boneNames) =>
-            Convert(data, file, boneNames, BehaviorDecoderRegistry.Default);
-
-        public static HavokBehaviorConversion Convert(byte[] data, string file, IReadOnlyList<string> boneNames, BehaviorDecoderRegistry registry) =>
-            Convert(HavokPackfile.Load(data), file, boneNames, registry);
-
         public static HavokBehaviorConversion Convert(HavokPackfile pack, string file, IReadOnlyList<string> boneNames, BehaviorDecoderRegistry registry)
         {
             ArgumentNullException.ThrowIfNull(pack);

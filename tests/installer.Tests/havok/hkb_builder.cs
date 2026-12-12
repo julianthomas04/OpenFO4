@@ -1,3 +1,4 @@
+using AssetConverter.Havok;
 using AssetConverter.Havok.Behavior;
 using Xunit;
 
@@ -271,7 +272,10 @@ namespace InstallerTests.Havok
 
         public static readonly string[] Bones = ["Root", "Spine", "Head"];
 
-        public static HavokBehaviorConversion Run(HkbBuilder builder) => HavokBehaviorConverter.Convert(builder.Build(), File, Bones);
+        public static HavokBehaviorConversion Run(HkbBuilder builder) => Convert(builder.Build(), File, Bones);
+
+        public static HavokBehaviorConversion Convert(byte[] data, string file, IReadOnlyList<string> bones, BehaviorDecoderRegistry? registry = null) =>
+            HavokBehaviorConverter.Convert(HavokPackfile.Load(data), file, bones, registry ?? BehaviorDecoderRegistry.Default);
 
         public static BehaviorFileDocument Behavior(HkbBuilder builder) => Assert.IsType<BehaviorFileDocument>(Run(builder).Document);
 
