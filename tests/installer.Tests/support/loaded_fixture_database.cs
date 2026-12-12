@@ -62,7 +62,7 @@ namespace InstallerTests
 
         public ValueTask DisposeAsync()
         {
-            SqliteConnection.ClearAllPools();
+            EsmDatabaseConnections.ReleasePooled(DatabasePath);
             _directory.Dispose();
             return ValueTask.CompletedTask;
         }

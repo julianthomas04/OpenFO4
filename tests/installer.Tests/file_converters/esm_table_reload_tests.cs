@@ -24,7 +24,7 @@ namespace InstallerTests
 
         public void Dispose()
         {
-            SqliteConnection.ClearAllPools();
+            EsmDatabaseConnections.ReleasePooled(_dbPath);
             _directory.Dispose();
         }
 

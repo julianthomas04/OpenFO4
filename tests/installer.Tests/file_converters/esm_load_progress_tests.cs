@@ -27,14 +27,22 @@ namespace InstallerTests
         public void Dispose()
         {
             InstallProgress.Stop();
-            SqliteConnection.ClearAllPools();
+            EsmDatabaseConnections.ReleasePooled(DatabasePath);
+            EsmDatabaseConnections.ReleasePooled(StrictDatabasePath);
+            EsmDatabaseConnections.ReleasePooled(CountDatabasePath);
             _directory.Dispose();
         }
+
+        string DatabasePath => Path.Combine(_directory.Path, "data.db");
+
+        string StrictDatabasePath => Path.Combine(_directory.Path, "strict.db");
+
+        string CountDatabasePath => Path.Combine(_directory.Path, "count.db");
 
         async Task<(StepSnapshot Progress, string DatabasePath)> LoadWithProgress()
         {
             int phase = InstallProgress.BeginPhase(Step, null);
-            string databasePath = Path.Combine(_directory.Path, "data.db");
+            string databasePath = DatabasePath;
             await NavMeshFixture.Loader(databasePath).LoadESMAsync(_fixture.EsmPath, phase, TestContext.Current.CancellationToken);
             return (InstallProgress.Model!.GetSnapshot().Steps.Single(s => s.Name == Step), databasePath);
         }
@@ -112,7 +120,7 @@ namespace InstallerTests
         [Fact]
         public async Task Load_ASystemicNavMeshFailure_IsRaisedByTheDiscoveryWithTheErrorsItFound()
         {
-            var strict = new ESMLoader(Path.Combine(_directory.Path, "strict.db")) { Memory = MemoryBudget.Unlimited(), NavMeshMaxSkippedFraction = 0 };
+            var strict = new ESMLoader(StrictDatabasePath) { Memory = MemoryBudget.Unlimited(), NavMeshMaxSkippedFraction = 0 };
             var captured = new StringWriter();
             using (FlowConsole.RedirectError(captured))
             {
@@ -126,7 +134,7 @@ namespace InstallerTests
         public async Task CountNavMeshes_LeavesOutDeletedMeshesAndMatchesTheRowsTheLoadWrote()
         {
             var (_, db) = await LoadWithProgress();
-            var loader = NavMeshFixture.Loader(Path.Combine(_directory.Path, "count.db"));
+            var loader = NavMeshFixture.Loader(CountDatabasePath);
             using (var file = Fallout4Mod.CreateFromBinaryOverlay(_fixture.EsmPath, Fallout4Release.Fallout4))
                 Assert.Equal(Count(db, "navigation_meshes"), loader.CountNavMeshes(file, TestContext.Current.CancellationToken));
 

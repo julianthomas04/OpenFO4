@@ -284,7 +284,7 @@ namespace InstallerTests
         public void Dispose()
         {
             _redirectOut.Dispose();
-            SqliteConnection.ClearAllPools();
+            EsmDatabaseConnections.ReleasePooled(Path.Combine(_directory.Path, "data.db"));
             _directory.Dispose();
         }
 
@@ -321,7 +321,7 @@ namespace InstallerTests
         public void Dispose()
         {
             _redirectOut.Dispose();
-            SqliteConnection.ClearAllPools();
+            EsmDatabaseConnections.ReleasePooled(Path.Combine(_directory.Path, "data.db"));
             _directory.Dispose();
         }
 
@@ -370,7 +370,7 @@ namespace InstallerTests
         {
             _redirectOut.Dispose();
             _redirectError.Dispose();
-            SqliteConnection.ClearAllPools();
+            EsmDatabaseConnections.ReleasePooled(Path.Combine(_directory.Path, "data.db"));
             _directory.Dispose();
             if (!_censusWasBuilt) MaterialCensus.Reset();
         }
@@ -486,7 +486,7 @@ namespace InstallerTests
 
         public void Dispose()
         {
-            SqliteConnection.ClearAllPools();
+            EsmDatabaseConnections.ReleasePooled(DatabasePath);
             _directory.Dispose();
         }
 
@@ -495,7 +495,7 @@ namespace InstallerTests
         [Fact]
         public async Task Initialize_DatabaseWithOldWeatherClimateParticleAndGodRaysTables_AddsTheNewColumnsAndKeepsRows()
         {
-            using (var old = new SqliteConnection($"Data Source={DatabasePath}"))
+            using (var old = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = DatabasePath, Pooling = false }.ToString()))
             {
                 old.Open();
                 old.Execute("CREATE TABLE weather (form_key TEXT PRIMARY KEY, editor_id TEXT, precipitation TEXT, fog TEXT, colors TEXT, image_spaces TEXT, sounds TEXT, god_rays TEXT, directional_ambient TEXT)");
@@ -505,7 +505,6 @@ namespace InstallerTests
                 old.Execute("INSERT INTO weather (form_key, editor_id) VALUES ('000001:A.esm', 'OldWeather')");
                 old.Execute("INSERT INTO climates (form_key, editor_id) VALUES ('000002:A.esm', 'OldClimate')");
             }
-            SqliteConnection.ClearAllPools();
             using var manager = new DatabaseManager(DatabasePath);
 
             await manager.InitializeAsync(bulkLoad: false);

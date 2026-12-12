@@ -104,7 +104,7 @@ namespace InstallerTests
 
         public void Dispose()
         {
-            SqliteConnection.ClearAllPools();
+            EsmDatabaseConnections.ReleasePooled(DatabasePath);
             _directory.Dispose();
         }
 
@@ -112,11 +112,10 @@ namespace InstallerTests
 
         void CreateLegacyGrasses(string columns, string insertSql)
         {
-            using var legacy = new SqliteConnection($"Data Source={DatabasePath}");
+            using var legacy = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = DatabasePath, Pooling = false }.ToString());
             legacy.Open();
             legacy.Execute($"CREATE TABLE grasses ({columns})");
             legacy.Execute(insertSql);
-            SqliteConnection.ClearAllPools();
         }
 
         [Fact]
@@ -166,7 +165,7 @@ namespace InstallerTests
                 first.Connection.Execute(
                     "INSERT INTO grasses (form_key, flags, density, wave_period) VALUES ('000001:A.esm', 5, 40, 3.5)");
             }
-            SqliteConnection.ClearAllPools();
+            EsmDatabaseConnections.ReleasePooled(DatabasePath);
             using var manager = new DatabaseManager(DatabasePath);
 
             await manager.InitializeAsync(bulkLoad: false);
@@ -195,7 +194,7 @@ namespace InstallerTests
 
         public void Dispose()
         {
-            SqliteConnection.ClearAllPools();
+            EsmDatabaseConnections.ReleasePooled(_dbPath);
             _directory.Dispose();
         }
 
@@ -203,17 +202,16 @@ namespace InstallerTests
         public async Task LoadingALandscapeTextureAgain_ReplacesItsGrassList_WithoutStaleEntries()
         {
             string ltex = _fixture.KeyOf("OneGrassTexture");
-            using (var connection = new SqliteConnection($"Data Source={_dbPath}"))
+            using (var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = _dbPath, Pooling = false }.ToString()))
             {
                 connection.Open();
                 connection.Execute("INSERT INTO ltex_grasses (ltex_form_key, grass_form_key, ord) VALUES (@ltex, 'stale', 1), (@ltex, 'stale2', 2)",
                     new { ltex });
             }
-            SqliteConnection.ClearAllPools();
 
             await NavMeshFixture.Loader(_dbPath).LoadESMAsync(_fixture.EsmPath, ct: TestContext.Current.CancellationToken);
 
-            using var check = new SqliteConnection($"Data Source={_dbPath}");
+            using var check = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = _dbPath, Pooling = false }.ToString());
             check.Open();
             Assert.Equal([_fixture.KeyOf(LoadedFixtureDatabase.FirstGrass)],
                 check.Query<string>("SELECT grass_form_key FROM ltex_grasses WHERE ltex_form_key = @ltex ORDER BY ord", new { ltex }));

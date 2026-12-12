@@ -417,14 +417,7 @@ namespace AssetConverter
 
         public DatabaseManager(string dbPath)
         {
-            var connectionString = new SqliteConnectionStringBuilder
-            {
-                DataSource = dbPath,
-                Mode = SqliteOpenMode.ReadWriteCreate,
-                Cache = SqliteCacheMode.Shared
-            }.ToString();
-
-            _connection = new SqliteConnection(connectionString);
+            _connection = new SqliteConnection(EsmDatabaseConnections.ManagerConnectionString(dbPath));
             _connection.Open();
         }
 
@@ -728,13 +721,7 @@ namespace AssetConverter
         // under shared-cache + WAL when multiple connections commit concurrently.
         public static SqliteConnection OpenWorkerConnection(string dbPath)
         {
-            var cs = new SqliteConnectionStringBuilder
-            {
-                DataSource = dbPath,
-                Mode = SqliteOpenMode.ReadWrite,
-                Cache = SqliteCacheMode.Default
-            }.ToString();
-            var conn = new SqliteConnection(cs);
+            var conn = new SqliteConnection(EsmDatabaseConnections.WorkerConnectionString(dbPath));
             conn.Open();
             // Execute each PRAGMA separately — multi-statement commands are unreliable
             // across SQLite driver versions (some only run the first statement).

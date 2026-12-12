@@ -15,7 +15,7 @@ namespace InstallerTests
 
         public void Dispose()
         {
-            SqliteConnection.ClearAllPools();
+            EsmDatabaseConnections.ReleasePooled(DatabasePath);
             _directory.Dispose();
         }
 
@@ -49,14 +49,13 @@ namespace InstallerTests
         [Fact]
         public async Task Initialize_DatabaseFromOlderInstaller_GainsTheOptionalColumnsWithoutLosingRows()
         {
-            using (var legacy = new SqliteConnection($"Data Source={DatabasePath}"))
+            using (var legacy = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = DatabasePath, Pooling = false }.ToString()))
             {
                 legacy.Open();
                 legacy.Execute("CREATE TABLE records (form_key TEXT PRIMARY KEY, record_type TEXT NOT NULL, editor_id TEXT, source_plugin TEXT NOT NULL)");
                 legacy.Execute("CREATE TABLE lights (form_key TEXT PRIMARY KEY, editor_id TEXT, model_path TEXT, radius REAL, color INTEGER, flags INTEGER, fade_value REAL, falloff_exponent REAL, is_marker INTEGER DEFAULT 0)");
                 legacy.Execute("INSERT INTO lights (form_key, editor_id, radius) VALUES ('000001:A.esm', 'OldLamp', 100)");
             }
-            SqliteConnection.ClearAllPools();
             using var manager = new DatabaseManager(DatabasePath);
 
             await manager.InitializeAsync(bulkLoad: false);
@@ -70,7 +69,7 @@ namespace InstallerTests
         [Fact]
         public async Task Initialize_DatabaseWithoutTheWeaponAssemblyColumns_GainsThemWithoutLosingRows()
         {
-            using (var legacy = new SqliteConnection($"Data Source={DatabasePath}"))
+            using (var legacy = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = DatabasePath, Pooling = false }.ToString()))
             {
                 legacy.Open();
                 legacy.Execute("CREATE TABLE weapons (form_key TEXT PRIMARY KEY, weapon_type TEXT)");
@@ -78,7 +77,6 @@ namespace InstallerTests
                 legacy.Execute("INSERT INTO weapons (form_key, weapon_type) VALUES ('000001:A.esm', 'Gun')");
                 legacy.Execute("INSERT INTO object_modifications (form_key, editor_id) VALUES ('000002:A.esm', 'OldMod')");
             }
-            SqliteConnection.ClearAllPools();
             using var manager = new DatabaseManager(DatabasePath);
 
             await manager.InitializeAsync(bulkLoad: false);
@@ -94,14 +92,13 @@ namespace InstallerTests
         [Fact]
         public async Task Initialize_DatabaseWithTheOldMusicStubs_GainsTheMusicColumnsAndKeepsRows()
         {
-            using (var legacy = new SqliteConnection($"Data Source={DatabasePath}"))
+            using (var legacy = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = DatabasePath, Pooling = false }.ToString()))
             {
                 legacy.Open();
                 legacy.Execute("CREATE TABLE music_types (form_key TEXT PRIMARY KEY, editor_id TEXT)");
                 legacy.Execute("CREATE TABLE music_tracks (form_key TEXT PRIMARY KEY, editor_id TEXT, track_type TEXT, duration REAL, fade_in REAL, fade_out REAL, file_path TEXT, conditions TEXT)");
                 legacy.Execute("INSERT INTO music_types (form_key, editor_id) VALUES ('000001:A.esm', 'OldType')");
             }
-            SqliteConnection.ClearAllPools();
             using var manager = new DatabaseManager(DatabasePath);
 
             await manager.InitializeAsync(bulkLoad: false);

@@ -49,7 +49,7 @@ namespace InstallerTests
         public void Dispose()
         {
             _file.Dispose();
-            SqliteConnection.ClearAllPools();
+            EsmDatabaseConnections.ReleasePooled(Path.Combine(_directory.Path, "data.db"));
             _directory.Dispose();
         }
 
