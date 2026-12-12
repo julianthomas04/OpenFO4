@@ -159,6 +159,20 @@ namespace InstallerTests.Havok
         }
 
         [Fact]
+        public void DampingModifier_SerializesTheGainsUnderTheirHavokMemberNames()
+        {
+            var conversion = HkbConvert.WithRoot(b => b.Modifier("hkbDampingModifier", 0xC0, "Damp"));
+
+            using var json = System.Text.Json.JsonDocument.Parse(BehaviorJson.Serialize(conversion.Document));
+            var node = json.RootElement.GetProperty("nodes").EnumerateArray()
+                .Single(candidate => candidate.GetProperty("class").GetString() == "hkbDampingModifier");
+            var names = node.GetProperty("fields").EnumerateObject().Select(property => property.Name);
+
+            Assert.Equal(
+                ["enable", "kP", "kI", "kD", "enableScalarDamping", "enableVectorDamping", "rawValue", "rawVector"], names);
+        }
+
+        [Fact]
         public void JigglerModifier_ReadsItsGroupsWithBoneIndicesMappedToNames()
         {
             var conversion = HkbConvert.WithRoot(b =>

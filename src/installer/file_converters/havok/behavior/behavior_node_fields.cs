@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace AssetConverter.Havok.Behavior
 {
     // The "fields" object of each decoded node class. Members carry the Havok member names; int? members that name generators,
@@ -135,9 +137,13 @@ namespace AssetConverter.Havok.Behavior
     /// <param name="UsesTimePercent">Set exactly where the fTimePercent member is bound.</param>
     public sealed record GamebryoSequenceGeneratorFields(string? SequenceName, int BlendModeFunction, float Percent, bool UsesTimePercent);
 
-    /// <summary>Only the controller inputs: the raw, damped and error members are runtime state and are not converted.</summary>
+    /// <summary>
+    /// Only the controller inputs: the raw, damped and error members are runtime state and are not converted. The gains carry explicit
+    /// names because the camelCase policy would write KP as "kp" instead of the Havok member name "kP".
+    /// </summary>
     public sealed record DampingModifierFields(
-        bool Enable, float KP, float KI, float KD, bool EnableScalarDamping, bool EnableVectorDamping, float RawValue, IReadOnlyList<float> RawVector);
+        bool Enable, [property: JsonPropertyName("kP")] float KP, [property: JsonPropertyName("kI")] float KI,
+        [property: JsonPropertyName("kD")] float KD, bool EnableScalarDamping, bool EnableVectorDamping, float RawValue, IReadOnlyList<float> RawVector);
 
     public sealed record JigglerModifierFields(bool Enable, IReadOnlyList<int> JigglerGroups, string JiggleCoordinates);
 
