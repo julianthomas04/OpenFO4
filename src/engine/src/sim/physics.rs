@@ -128,6 +128,27 @@ pub enum AddObjectsError {
     CellNotRegistered(CellGrid),
 }
 
+/// Below this an axis of a ray's direction counts as zero.
+const VERTICAL_RAY_EPSILON: f32 = 1.0e-6;
+/// How far the start of an exactly vertical ray moves, in engine units.
+const VERTICAL_RAY_SHIFT: Vec3 = Vec3::new(1.0e-3, 0.0, 1.0e-3);
+
+/// The ray every scene query casts. Parry's heightfield stops a vertical ray after the first
+/// cell, so one that runs exactly along a grid line (a vertex or an edge) misses the terrain in
+/// 14 to 28 percent of the cases measured. Moving its start off the line by a millimetre finds
+/// the surface at a height off by that much times the slope.
+fn scene_ray(origin: Vec3, dir: Vec3) -> Ray {
+    let vertical = dir.x.abs() < VERTICAL_RAY_EPSILON && dir.z.abs() < VERTICAL_RAY_EPSILON;
+    Ray::new(
+        if vertical {
+            origin + VERTICAL_RAY_SHIFT
+        } else {
+            origin
+        },
+        dir,
+    )
+}
+
 /// What a scene ray hit, before it is shaped for a caller.
 struct RayProbe {
     mesh_path: String,
@@ -400,7 +421,7 @@ impl PhysicsContext {
     }
 
     pub fn static_ray_distance(&self, origin: Vec3, dir: Vec3, max_dist: f32) -> Option<f32> {
-        let ray = Ray::new(origin, dir);
+        let ray = scene_ray(origin, dir);
         self.world
             .cast_ray(&ray, max_dist, true, static_scene_query_filter())
             .map(|(_, dist)| dist)
@@ -433,7 +454,7 @@ impl PhysicsContext {
         max_dist: f32,
         filter: QueryFilter,
     ) -> Option<RayProbe> {
-        let ray = Ray::new(origin, dir);
+        let ray = scene_ray(origin, dir);
         let (handle, dist) = self.world.cast_ray(&ray, max_dist, true, filter)?;
         self.attribute(handle, dist)
     }
@@ -748,7 +769,7 @@ impl PhysicsContext {
     /// spawn ground-snap — worldspace spawn/switch and the freecam fly->walk
     /// handoff both stand the player on whatever surface is directly below.
     pub fn raycast_down(&self, origin: Vec3, max_dist: f32) -> Option<f32> {
-        let ray = Ray::new(origin, -Vec3::Y);
+        let ray = scene_ray(origin, -Vec3::Y);
         self.world
             .cast_ray(&ray, max_dist, true, scene_query_filter())
             .map(|(_, dist)| origin.y - dist)

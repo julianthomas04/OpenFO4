@@ -1923,3 +1923,161 @@ mod object_adding {
         assert!(!context.dyn_bodies.contains_key(&dropped()));
     }
 }
+
+mod vertical_rays {
+    use std::collections::HashMap;
+
+    use super::*;
+    use crate::sim::collision::{
+        TERRAIN_QUAD_UNITS, TERRAIN_SAMPLES_PER_SIDE as SIDE, TerrainColliderSpec,
+    };
+    use crate::sim::terrain_field::build_groups;
+
+    /// Above every surface of the fixture.
+    const TOP: f32 = 1_000.0;
+    /// Far below the 1 mm shift's effect on a surface this flat.
+    const HEIGHT_TOLERANCE: f32 = 0.01;
+
+    /// Gentle hills, rising at most 0.1 per unit, so a ray moved by a millimetre hits a height
+    /// that differs by far less than the tolerance.
+    fn hills() -> Arc<[f32]> {
+        (0..SIDE * SIDE)
+            .map(|index| {
+                let (sx, sy) = ((index / SIDE) as f32, (index % SIDE) as f32);
+                3.0 * (sx * 0.3).sin() * (sy * 0.2).cos() + 0.5 * ((sx + sy) * 0.9).sin()
+            })
+            .collect()
+    }
+
+    /// Every vertex and every edge midpoint along an axis of the cell at `GROUND_CELL`, as world
+    /// `(x, z, expected height)`. The east and north border of the cell are left out: the shift
+    /// of a ray moves it east and north, off the field, so it misses there by design.
+    fn grid_line_points(heights: &[f32]) -> Vec<(f32, f32, f32)> {
+        let at = |sx: usize, sy: usize| heights[sx * SIDE + sy];
+        let (east, north) = (SIDE - 1, 0);
+        let mut points = Vec::new();
+        for sx in 0..SIDE {
+            for sy in 0..SIDE {
+                let (x, z) = (sx as f32 * TERRAIN_QUAD_UNITS, -(sy as f32) * TERRAIN_QUAD_UNITS);
+                if sx != east && sy != north {
+                    points.push((x, z, at(sx, sy)));
+                    let mid_x = x + 0.5 * TERRAIN_QUAD_UNITS;
+                    points.push((mid_x, z, f32::midpoint(at(sx, sy), at(sx + 1, sy))));
+                }
+                if sx != east && sy + 1 < SIDE {
+                    let mid_z = z - 0.5 * TERRAIN_QUAD_UNITS;
+                    points.push((x, mid_z, f32::midpoint(at(sx, sy), at(sx, sy + 1))));
+                }
+            }
+        }
+        points
+    }
+
+    fn field_shape(heights: &Arc<[f32]>) -> (SharedShape, Pose) {
+        let mut groups = build_groups(&HashMap::from([(GROUND_CELL, heights.clone())]));
+        let group = groups.remove(0);
+        (group.shape, group.pose)
+    }
+
+    fn hit_height(shape: &SharedShape, pose: &Pose, ray: &Ray) -> Option<f32> {
+        shape
+            .cast_ray(pose, ray, 2.0 * TOP, true)
+            .map(|toi| ray.origin.y + toi * ray.dir.y)
+    }
+
+    #[test]
+    fn only_a_vertical_ray_has_its_start_moved() {
+        let origin = Vec3::new(10.0, 50.0, -20.0);
+
+        let vertical = scene_ray(origin, Vec3::NEG_Y);
+        assert_eq!(vertical.dir, Vec3::NEG_Y);
+        assert_eq!(vertical.origin, origin + Vec3::new(1.0e-3, 0.0, 1.0e-3));
+
+        let nearly_vertical = scene_ray(origin, Vec3::new(1.0e-4, -1.0, 0.0));
+        assert_eq!(nearly_vertical.origin, origin);
+        let slanted = scene_ray(origin, Vec3::new(0.3, -1.0, 0.1).normalize());
+        assert_eq!(slanted.origin, origin);
+    }
+
+    #[test]
+    fn vertical_rays_on_every_vertex_and_edge_midpoint_hit_through_the_helper() {
+        let heights = hills();
+        let (shape, pose) = field_shape(&heights);
+        for (x, z, expected) in grid_line_points(&heights) {
+            let ray = scene_ray(Vec3::new(x, TOP, z), Vec3::NEG_Y);
+            let hit = hit_height(&shape, &pose, &ray);
+            assert!(
+                hit.is_some_and(|y| (y - expected).abs() < HEIGHT_TOLERANCE),
+                "({x}, {z}): {hit:?}, expected {expected}"
+            );
+        }
+    }
+
+    /// Documents why `scene_ray` exists; when parry fixes this, the helper can go.
+    #[test]
+    fn parry_misses_vertical_rays_on_grid_lines_without_the_helper() {
+        let heights = hills();
+        let (shape, pose) = field_shape(&heights);
+        let points = grid_line_points(&heights);
+        let misses = points
+            .iter()
+            .filter(|(x, z, _)| {
+                let ray = Ray::new(Vec3::new(*x, TOP, *z), Vec3::NEG_Y);
+                hit_height(&shape, &pose, &ray).is_none()
+            })
+            .count();
+        assert!(misses > 0, "none of {} rays missed", points.len());
+    }
+
+    fn context_with_hills(heights: &Arc<[f32]>) -> PhysicsContext {
+        let batch = CellColliderBatch {
+            terrain: TerrainCollision::Present(TerrainColliderSpec {
+                heights: heights.clone(),
+            }),
+            objects: Vec::new(),
+        };
+        let mut context = wake_context();
+        context.add_cell(GROUND_CELL, &batch, None);
+        context.fold();
+        context
+    }
+
+    #[test]
+    fn every_scene_query_finds_the_terrain_under_a_vertical_ray_on_a_grid_line() {
+        let heights = hills();
+        let context = context_with_hills(&heights);
+        for (x, z, expected) in grid_line_points(&heights) {
+            let origin = Vec3::new(x, TOP, z);
+            let context_line = format!("({x}, {z}), expected {expected}");
+            let within = |y: f32| (y - expected).abs() < HEIGHT_TOLERANCE;
+
+            let down = context.raycast_down(origin, 2.0 * TOP);
+            assert!(down.is_some_and(within), "raycast_down {down:?} at {context_line}");
+            let static_hit = context.static_ray_distance(origin, Vec3::NEG_Y, 2.0 * TOP);
+            assert!(
+                static_hit.is_some_and(|dist| within(TOP - dist)),
+                "static_ray_distance {static_hit:?} at {context_line}"
+            );
+            let attributed = context.ray_attribution(origin, Vec3::NEG_Y, 2.0 * TOP);
+            assert!(
+                attributed.is_some_and(|hit| hit.mesh_path == "terrain" && within(TOP - hit.dist)),
+                "ray_attribution at {context_line}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_ground_surface_point_is_under_the_unshifted_origin() {
+        let heights = hills();
+        let context = context_with_hills(&heights);
+        let (x, z) = (4.0 * TERRAIN_QUAD_UNITS, -4.0 * TERRAIN_QUAD_UNITS);
+
+        let surface = context.ground_surface(Vec3::new(x, TOP, z), 2.0 * TOP);
+
+        let SurfaceMaterial::Terrain { point } = surface else {
+            panic!("expected terrain, got {surface:?}");
+        };
+        assert_eq!((point[0], point[2]), (x, z));
+        assert!((point[1] - heights[4 * SIDE + 4]).abs() < HEIGHT_TOLERANCE);
+    }
+}
