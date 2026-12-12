@@ -7,8 +7,10 @@ use std::sync::Arc;
 use anyhow::Context;
 use glam::{Quat, Vec3};
 
+use super::CELL_SIZE_WORLD;
 use super::water_materials::WaterBodyProps;
 use crate::assets::db::collision_layers::{LayerSolidity, PlayerCollisionLayers};
+use crate::assets::types::terrain::{TERRAIN_QUADS, TERRAIN_VERTS};
 use crate::bethesda_space::ENGINE_UNITS_PER_METER;
 
 /// One collision shape in a GLB's local space. Sidecar writers already
@@ -147,11 +149,56 @@ pub struct CollisionMeta {
     pub water: Option<Arc<WaterBodyProps>>,
 }
 
-/// Terrain triangle mesh in engine space, copied from the same vertices the
-/// renderer uploads so collision exactly matches the visual.
+/// Terrain samples along one cell edge.
+pub const TERRAIN_SAMPLES_PER_SIDE: usize = TERRAIN_VERTS;
+/// Terrain quads along one cell edge.
+pub const TERRAIN_QUADS_PER_SIDE: usize = TERRAIN_QUADS;
+/// Terrain samples of one cell.
+pub const TERRAIN_SAMPLE_COUNT: usize = TERRAIN_SAMPLES_PER_SIDE * TERRAIN_SAMPLES_PER_SIDE;
+/// Engine units between two neighbouring terrain samples.
+pub const TERRAIN_QUAD_UNITS: f32 = CELL_SIZE_WORLD / TERRAIN_QUADS_PER_SIDE as f32;
+
+/// The heights of one exterior cell's terrain, in engine units, copied from the vertices the
+/// renderer uploads so collision matches the visual. Sample `(sx, sy)` is at index
+/// `sx * TERRAIN_SAMPLES_PER_SIDE + sy`; `sx` runs along +X and `sy` along -Z (grid +Y), from the
+/// cell's south-west corner. Where the cell sits comes from the command that installs it.
+#[derive(Clone, Debug)]
 pub struct TerrainColliderSpec {
-    pub vertices: Vec<Vec3>,
-    pub indices: Vec<[u32; 3]>,
+    pub heights: Arc<[f32]>,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum TerrainSpecError {
+    #[error("terrain has {len} heights, expected {}", TERRAIN_SAMPLE_COUNT)]
+    SampleCount { len: usize },
+    #[error("terrain height {index} is {value}")]
+    NonFiniteHeight { index: usize, value: f32 },
+}
+
+impl TerrainColliderSpec {
+    /// A cell whose terrain is level at `height`.
+    pub fn flat(height: f32) -> Self {
+        Self {
+            heights: vec![height; TERRAIN_SAMPLE_COUNT].into(),
+        }
+    }
+
+    /// Whether the heights can become a collider: parry indexes and builds from them unchecked,
+    /// which aborts the process (`panic = "abort"`) on a malformed or NaN input.
+    pub fn validate(&self) -> Result<(), TerrainSpecError> {
+        if self.heights.len() != TERRAIN_SAMPLE_COUNT {
+            return Err(TerrainSpecError::SampleCount {
+                len: self.heights.len(),
+            });
+        }
+        match self.heights.iter().position(|height| !height.is_finite()) {
+            Some(index) => Err(TerrainSpecError::NonFiniteHeight {
+                index,
+                value: self.heights[index],
+            }),
+            None => Ok(()),
+        }
+    }
 }
 
 /// How a cell's ground is represented in its collision batch. `Absent` is a cell with no LAND
@@ -542,12 +589,7 @@ mod tests {
 
     #[test]
     fn a_cell_that_lost_its_objects_keeps_terrain_but_a_landless_one_has_no_ground() {
-        let terrain = || {
-            TerrainCollision::Present(TerrainColliderSpec {
-                vertices: Vec::new(),
-                indices: Vec::new(),
-            })
-        };
+        let terrain = || TerrainCollision::Present(TerrainColliderSpec::flat(0.0));
         assert!(matches!(
             terrain().without_objects(),
             TerrainCollision::Present(_)
@@ -560,6 +602,45 @@ mod tests {
             TerrainCollision::Failed.without_objects(),
             TerrainCollision::Failed
         ));
+    }
+
+    #[test]
+    fn a_flat_terrain_spec_covers_a_whole_cell_and_is_valid() {
+        let spec = TerrainColliderSpec::flat(3.5);
+        assert_eq!(spec.heights.len(), TERRAIN_SAMPLE_COUNT);
+        assert!(spec.heights.iter().all(|&height| height == 3.5));
+        assert!(spec.validate().is_ok());
+    }
+
+    #[test]
+    fn a_terrain_spec_with_the_wrong_sample_count_is_rejected() {
+        for len in [0, TERRAIN_SAMPLE_COUNT - 1, TERRAIN_SAMPLE_COUNT + 1] {
+            let spec = TerrainColliderSpec {
+                heights: vec![0.0; len].into(),
+            };
+            assert!(
+                matches!(spec.validate(), Err(TerrainSpecError::SampleCount { len: found }) if found == len),
+                "len {len}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_terrain_spec_with_a_non_finite_height_is_rejected_with_its_index() {
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let mut heights = vec![0.0; TERRAIN_SAMPLE_COUNT];
+            heights[17] = bad;
+            let spec = TerrainColliderSpec {
+                heights: heights.into(),
+            };
+            assert!(
+                matches!(
+                    spec.validate(),
+                    Err(TerrainSpecError::NonFiniteHeight { index: 17, .. })
+                ),
+                "{bad}"
+            );
+        }
     }
 
     fn convert(shape: Value) -> Option<ColShape> {

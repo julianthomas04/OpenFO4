@@ -570,9 +570,9 @@ fn a_static_world_needs_no_steps_once_its_colliders_are_folded() {
 }
 
 #[test]
-fn a_cell_whose_terrain_indexes_past_its_vertices_gets_no_ground_and_does_not_panic() {
+fn a_cell_whose_terrain_lacks_samples_gets_no_ground_and_does_not_panic() {
     let mut batch = ground_batch();
-    terrain_mut(&mut batch).indices[1] = [0, 2, 17];
+    terrain_mut(&mut batch).heights = vec![0.0; 3].into();
     let mut context = wake_context();
     context.add_cell(GROUND_CELL, &batch, None);
     assert!(!context.spawn_ready(GROUND_CELL));
@@ -752,6 +752,9 @@ mod ragdoll {
             let dir = tempfile::tempdir().unwrap();
             let sidecar = write_chain_sidecar(dir.path(), water);
             let mut batch = CellColliderBatch::default();
+            if with_ground {
+                batch.terrain = ground_batch().terrain;
+            }
             let mut group = object_group(
                 SKELETON_PATH,
                 vec![placement(SKELETON_REF, SKELETON_AT)],
@@ -762,9 +765,6 @@ mod ragdoll {
             batch.objects.push(group);
             let baked = bake(&batch, &[(SKELETON_PATH, vec![box_shape(1.0)])]);
             let mut context = wake_context();
-            if with_ground {
-                context.add_cell(GROUND_CELL, &ground_batch(), None);
-            }
             context.add_cell(NEIGHBOUR_CELL, &batch, Some(&baked));
             context.set_physics_center(NEIGHBOUR_CELL, 1);
             Self {
@@ -1011,7 +1011,7 @@ mod ragdoll {
 
     #[test]
     fn a_ragdoll_whose_sidecar_did_not_bake_stays_static() {
-        let scene = Scene::new(true);
+        let scene = Scene::new(false);
         let mut without_ragdolls = scene.baked.clone();
         without_ragdolls.ragdolls.clear();
         let mut context = wake_context();

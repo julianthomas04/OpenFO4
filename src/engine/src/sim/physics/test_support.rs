@@ -13,33 +13,22 @@ use crate::sim::collision::{
     CellColliderBatch, ColShape, ObjectColliderGroup, PartLocal, PartShape, Placement,
     TerrainColliderSpec, TerrainCollision,
 };
-use crate::sim::{CELL_SIZE_WORLD, CellGrid, EntityId};
+use crate::sim::{CellGrid, EntityId};
 
 /// The cell holding the ground quad and, in most tests, the objects.
 pub const GROUND_CELL: CellGrid = (0, 0);
 /// Cell below `GROUND_CELL` on the grid's Y axis (engine -Z), for objects that must outlive the ground cell.
 pub const NEIGHBOUR_CELL: CellGrid = (0, 1);
-const GROUND_WIDTH: f32 = 400.0;
 
-/// A flat terrain quad at height 0 covering both `GROUND_CELL` and `NEIGHBOUR_CELL`, normals up.
+/// The terrain of one cell, flat at height 0: it fills whichever cell the batch is added to.
 pub fn ground_batch() -> CellColliderBatch {
-    let depth = CELL_SIZE_WORLD * 2.0 - 20.0;
-    let vertices = vec![
-        Vec3::new(0.0, 0.0, 0.0),
-        Vec3::new(GROUND_WIDTH, 0.0, 0.0),
-        Vec3::new(GROUND_WIDTH, 0.0, -depth),
-        Vec3::new(0.0, 0.0, -depth),
-    ];
     CellColliderBatch {
-        terrain: TerrainCollision::Present(TerrainColliderSpec {
-            vertices,
-            indices: vec![[0, 1, 2], [0, 2, 3]],
-        }),
+        terrain: TerrainCollision::Present(TerrainColliderSpec::flat(0.0)),
         objects: vec![],
     }
 }
 
-/// The terrain mesh of a batch built by [`ground_batch`], for tests that corrupt it.
+/// The terrain heights of a batch built by [`ground_batch`], for tests that corrupt them.
 pub fn terrain_mut(batch: &mut CellColliderBatch) -> &mut TerrainColliderSpec {
     match &mut batch.terrain {
         TerrainCollision::Present(spec) => spec,

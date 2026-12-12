@@ -29,7 +29,10 @@ use serde::{Deserialize, Serialize};
 use super::cache_purge::{
     purge_stale_versions, spawn_purge, sweep_stale_temps, versioned_dir_name,
 };
-use super::collision::{CellColliderBatch, ColShape, PartShape, TerrainColliderSpec};
+use super::collision::{
+    CellColliderBatch, ColShape, PartShape, TERRAIN_QUAD_UNITS, TERRAIN_QUADS_PER_SIDE,
+    TERRAIN_SAMPLES_PER_SIDE, TerrainColliderSpec, TerrainSpecError,
+};
 use super::ragdoll_spec::{RagdollSpec, load_ragdoll_spec};
 use super::rounded_hull::grown_hull;
 use super::sidecar_hash::{SidecarHasher, SidecarLookup};
@@ -58,15 +61,12 @@ pub(crate) const TRIMESH_FLAGS: TriMeshFlags = TriMeshFlags::FIX_INTERNAL_EDGES
     .union(TriMeshFlags::MERGE_DUPLICATE_VERTICES)
     .union(TriMeshFlags::DELETE_DEGENERATE_TRIANGLES);
 
-/// Terrain additionally gets `ORIENTED`: a plain parry trimesh is a
-/// zero-thickness, double-sided membrane with no inside/outside, so once a
-/// body's centre crosses the surface there is no restoring contact and it
-/// rests below the ground. `ORIENTED` computes outward pseudo-normals, giving
-/// the surface a signed inside/outside so penetration resolves back out along
-/// the normal. Safe for terrain because it is heightmap-derived with
-/// consistent winding. Object collision meshes are *not* given `ORIENTED` until
-/// their winding (FO4 compressed-mesh chunks) is verified — inconsistent
-/// winding would resolve penetration the wrong way.
+/// Terrain additionally gets `ORIENTED`, which computes outward pseudo-normals for a
+/// heightmap-derived mesh with consistent winding. It was meant to push a body whose centre
+/// crossed the surface back out, but measured on a standalone probe it has no such effect: a
+/// body below the surface falls through with or without the flag. It stays so the flag bits in
+/// the disk keys do not change. Object collision meshes are *not* given `ORIENTED` until their
+/// winding (FO4 compressed-mesh chunks) is verified.
 pub(crate) const TERRAIN_TRIMESH_FLAGS: TriMeshFlags = TRIMESH_FLAGS.union(TriMeshFlags::ORIENTED);
 
 /// One baked shape plus its pose in GLB-local space. A GLB's primitive
@@ -262,46 +262,50 @@ impl<'a> CacheLayout<'a> {
 
 #[derive(Debug, thiserror::Error)]
 pub enum TerrainShapeError {
-    #[error(
-        "triangle {triangle} references vertex {index} but the mesh has {vertex_count} vertices"
-    )]
-    IndexOutOfRange {
-        triangle: usize,
-        index: u32,
-        vertex_count: usize,
-    },
+    #[error("terrain heights are unusable: {0}")]
+    Spec(#[from] TerrainSpecError),
     #[error("trimesh construction failed: {0}")]
     Trimesh(TriMeshBuilderError),
 }
 
-/// Build the terrain trimesh. Indices are validated first because parry indexes
-/// the vertex array unchecked while building the BVH, which aborts the process
-/// (`panic = "abort"`) on a malformed mesh instead of returning an error.
+/// The vertices and triangles of a cell's terrain in cell-local space (origin at the south-west
+/// corner, height as given), laid out exactly as the renderer's terrain mesh: vertex
+/// `sx * 33 + sy`, and per quad the triangles `(i00, i10, i01)` and `(i10, i11, i01)`.
+fn terrain_mesh(heights: &[f32]) -> (Vec<Vec3>, Vec<[u32; 3]>) {
+    let side = TERRAIN_SAMPLES_PER_SIDE;
+    let vertices = heights
+        .iter()
+        .enumerate()
+        .map(|(index, &height)| {
+            let (sx, sy) = (index / side, index % side);
+            Vec3::new(
+                sx as f32 * TERRAIN_QUAD_UNITS,
+                height,
+                -(sy as f32 * TERRAIN_QUAD_UNITS),
+            )
+        })
+        .collect();
+    let mut indices = Vec::with_capacity(TERRAIN_QUADS_PER_SIDE * TERRAIN_QUADS_PER_SIDE * 2);
+    for sx in 0..TERRAIN_QUADS_PER_SIDE {
+        for sy in 0..TERRAIN_QUADS_PER_SIDE {
+            let at = |dx: usize, dy: usize| ((sx + dx) * side + sy + dy) as u32;
+            indices.push([at(0, 0), at(1, 0), at(0, 1)]);
+            indices.push([at(1, 0), at(1, 1), at(0, 1)]);
+        }
+    }
+    (vertices, indices)
+}
+
+/// Build the terrain trimesh of one cell, in cell-local space: its collider sits at
+/// [`grid_origin`](super::grid_origin). The heights are validated first because parry builds its
+/// BVH from them unchecked, which aborts the process (`panic = "abort"`) on a NaN.
 pub(crate) fn build_terrain_shape(
     terrain: &TerrainColliderSpec,
 ) -> Result<SharedShape, TerrainShapeError> {
-    let vertex_count = terrain.vertices.len();
-    let bad = terrain
-        .indices
-        .iter()
-        .enumerate()
-        .find_map(|(triangle, tri)| {
-            let index = *tri.iter().find(|&&v| v as usize >= vertex_count)?;
-            Some((triangle, index))
-        });
-    if let Some((triangle, index)) = bad {
-        return Err(TerrainShapeError::IndexOutOfRange {
-            triangle,
-            index,
-            vertex_count,
-        });
-    }
-    SharedShape::trimesh_with_flags(
-        terrain.vertices.clone(),
-        terrain.indices.clone(),
-        TERRAIN_TRIMESH_FLAGS,
-    )
-    .map_err(TerrainShapeError::Trimesh)
+    terrain.validate()?;
+    let (vertices, indices) = terrain_mesh(&terrain.heights);
+    SharedShape::trimesh_with_flags(vertices, indices, TERRAIN_TRIMESH_FLAGS)
+        .map_err(TerrainShapeError::Trimesh)
 }
 
 /// Removes, on the calling thread, what older cache versions and crashed writers left in the
@@ -694,12 +698,12 @@ fn dynamic_paths(batch: &CellColliderBatch) -> HashSet<&str> {
 }
 
 /// Terrain has no (path, scale) identity, so its blob is content-addressed by
-/// the geometry hash: unique per cell in memory, shared on disk across runs and
+/// the height hash: unique per cell in memory, shared on disk across runs and
 /// across any two cells with identical terrain.
 fn terrain_disk_key(terrain: &TerrainColliderSpec) -> String {
     format!(
         "terrain|{:016x}|{}|v{}",
-        content_hash(&terrain.vertices, &terrain.indices),
+        content_hash(&terrain.heights),
         TERRAIN_TRIMESH_FLAGS.bits(),
         COLLIDER_CACHE_VERSION,
     )
@@ -764,21 +768,13 @@ fn object_disk_key(
     ))
 }
 
-/// Stable hash of a trimesh's geometry, for content-addressing its disk blob.
+/// Stable hash of a terrain's heights, for content-addressing its disk blob.
 /// Hashes the raw f32 bit patterns so it's exact and reproducible across runs.
-fn content_hash(vertices: &[Vec3], indices: &[[u32; 3]]) -> u64 {
+fn content_hash(heights: &[f32]) -> u64 {
     let mut h = DefaultHasher::new();
-    vertices.len().hash(&mut h);
-    for v in vertices {
-        h.write_u32(v.x.to_bits());
-        h.write_u32(v.y.to_bits());
-        h.write_u32(v.z.to_bits());
-    }
-    indices.len().hash(&mut h);
-    for t in indices {
-        h.write_u32(t[0]);
-        h.write_u32(t[1]);
-        h.write_u32(t[2]);
+    heights.len().hash(&mut h);
+    for height in heights {
+        h.write_u32(height.to_bits());
     }
     h.finish()
 }
@@ -952,7 +948,7 @@ mod tests {
     use super::*;
     use crate::assets::db::collision_layers::fixtures::dropping_layer;
     use crate::sim::collision::{
-        CellColliderBatch, ObjectColliderGroup, Placement, TerrainCollision,
+        CellColliderBatch, ObjectColliderGroup, Placement, TERRAIN_SAMPLE_COUNT, TerrainCollision,
     };
     use crate::sim::physics::test_support::{
         SIDECAR, box_shape, ground_batch, object_group, placement, set_mtime, sidecar_file,
@@ -1605,44 +1601,48 @@ mod tests {
             "identical terrain shares one blob"
         );
         let mut shifted = ground_batch();
-        terrain_mut(&mut shifted).vertices[0].y = 1.0;
+        terrain_mut(&mut shifted).heights = raised_first_height();
         cache.bake_cell(&shifted, load, |_| None, |_| None);
         assert_eq!(colbin_files(dir.path()).len(), 2);
     }
 
+    fn raised_first_height() -> Arc<[f32]> {
+        let mut heights = ground_batch().terrain.spec().unwrap().heights.to_vec();
+        heights[0] = 1.0;
+        heights.into()
+    }
+
     #[test]
-    fn a_terrain_without_triangles_bakes_to_nothing_and_is_not_cached() {
+    fn a_terrain_without_heights_bakes_to_nothing_and_is_not_cached() {
         let dir = tempfile::tempdir().unwrap();
         let cache = ShapeBakeCache::new(dir.path().to_owned());
         let mut broken = ground_batch();
-        terrain_mut(&mut broken).indices = vec![];
+        terrain_mut(&mut broken).heights = Vec::<f32>::new().into();
         let baked = cache.bake_cell(&broken, |_| Arc::new(Vec::new()), |_| None, |_| None);
         assert!(baked.terrain.is_none());
         assert_eq!(colbin_files(dir.path()), Vec::<std::path::PathBuf>::new());
     }
 
     #[test]
-    fn a_terrain_triangle_indexing_past_the_vertices_is_rejected_with_its_position() {
+    fn a_terrain_with_a_missing_sample_is_rejected_with_its_length() {
         let mut batch = ground_batch();
         let broken = terrain_mut(&mut batch);
-        broken.indices[1] = [0, 2, 4];
+        broken.heights = vec![0.0; TERRAIN_SAMPLE_COUNT - 1].into();
         let error = build_terrain_shape(broken).unwrap_err();
         assert!(matches!(
             error,
-            TerrainShapeError::IndexOutOfRange {
-                triangle: 1,
-                index: 4,
-                vertex_count: 4
-            }
+            TerrainShapeError::Spec(TerrainSpecError::SampleCount { len }) if len == TERRAIN_SAMPLE_COUNT - 1
         ));
     }
 
     #[test]
-    fn a_terrain_with_an_out_of_range_index_bakes_to_nothing_instead_of_panicking() {
+    fn a_terrain_with_a_nan_height_bakes_to_nothing_instead_of_panicking() {
         let dir = tempfile::tempdir().unwrap();
         let cache = ShapeBakeCache::new(dir.path().to_owned());
         let mut broken = ground_batch();
-        terrain_mut(&mut broken).indices[0] = [0, 1, 99];
+        let mut heights = broken.terrain.spec().unwrap().heights.to_vec();
+        heights[5] = f32::NAN;
+        terrain_mut(&mut broken).heights = heights.into();
         let baked = cache.bake_cell(&broken, |_| Arc::new(Vec::new()), |_| None, |_| None);
         assert!(baked.terrain.is_none());
         assert_eq!(colbin_files(dir.path()), Vec::<std::path::PathBuf>::new());

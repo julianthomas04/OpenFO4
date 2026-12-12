@@ -135,6 +135,15 @@ pub const CELL_SIZE_WORLD: f32 = 409.6;
 
 pub type CellGrid = (i32, i32);
 
+/// Engine-space south-west corner of an exterior cell (Bethesda +Y is engine -Z), at height 0.
+pub fn grid_origin((gx, gy): CellGrid) -> Vec3 {
+    Vec3::new(
+        gx as f32 * CELL_SIZE_WORLD,
+        0.0,
+        -(gy as f32 * CELL_SIZE_WORLD),
+    )
+}
+
 /// Engine-space position -> exterior cell grid coordinate. Mirrors
 /// `WorldStreamer::camera_to_grid` (Bethesda +Y is engine -Z).
 pub fn world_to_grid(pos: Vec3) -> CellGrid {

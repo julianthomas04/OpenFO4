@@ -5917,16 +5917,11 @@ struct CellTerrain<C> {
     failure: Option<String>,
 }
 
-/// The collider of a cell's full-detail terrain mesh: the exact positions and triangles the
-/// renderer uploads.
+/// The collider of a cell's full-detail terrain: the exact heights of the vertices the renderer
+/// uploads.
 fn terrain_collider_spec(cpu: &terrain::TerrainCellCpu) -> TerrainColliderSpec {
     TerrainColliderSpec {
-        vertices: cpu
-            .vertices
-            .iter()
-            .map(|v| Vec3::from(v.position))
-            .collect(),
-        indices: cpu.indices.as_chunks::<3>().0.to_vec(),
+        heights: cpu.vertices.iter().map(|v| v.position[1]).collect(),
     }
 }
 
@@ -7755,11 +7750,29 @@ mod tests {
     fn present() -> ((), TerrainCollision) {
         (
             (),
-            TerrainCollision::Present(TerrainColliderSpec {
-                vertices: Vec::new(),
-                indices: Vec::new(),
-            }),
+            TerrainCollision::Present(TerrainColliderSpec::flat(0.0)),
         )
+    }
+
+    #[test]
+    fn the_terrain_collider_takes_the_heights_of_the_rendered_vertices() {
+        let mut blob = 2.0f32.to_le_bytes().to_vec();
+        blob.extend((0..terrain::TERRAIN_VERTS * terrain::TERRAIN_VERTS).map(|i| (i % 7) as u8));
+        let record = Landscape {
+            vertex_height_map: Some(blob),
+            ..landscape()
+        };
+        let cpu = terrain::build_cell_cpu(&record, &HashMap::new()).unwrap();
+
+        let spec = terrain_collider_spec(&cpu);
+
+        assert!(spec.validate().is_ok());
+        assert!(
+            spec.heights
+                .iter()
+                .zip(&cpu.vertices)
+                .all(|(height, vertex)| height.to_bits() == vertex.position[1].to_bits())
+        );
     }
 
     #[test]

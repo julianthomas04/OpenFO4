@@ -807,6 +807,11 @@ mod tests {
     };
     use crate::sim::{SimWorld, WorldClock};
 
+    /// A world whose cell (0, 0) is ready to spawn in but has nothing to stand on.
+    fn void_world() -> SimWorld {
+        world_in(CellColliderBatch::default(), &[])
+    }
+
     /// A world whose cell (0, 0) has no terrain: its floor is an object.
     fn landless_world() -> SimWorld {
         let floor = prop_box(
@@ -1939,7 +1944,7 @@ mod tests {
 
     #[test]
     fn holding_jump_does_not_launch_while_airborne_past_the_coyote_window() {
-        let mut sim = spawned_at(flat_world(), Vec3::new(405.0, 40.0, -100.0));
+        let mut sim = spawned_at(void_world(), Vec3::new(200.0, 40.0, -100.0));
         // Spawned over the void: the capsule is airborne from the start.
         hold(
             &mut sim,
@@ -1957,7 +1962,7 @@ mod tests {
 
     #[test]
     fn falling_is_capped_at_the_terminal_speed() {
-        let mut sim = spawned_at(flat_world(), Vec3::new(405.0, 40.0, -100.0));
+        let mut sim = spawned_at(void_world(), Vec3::new(200.0, 40.0, -100.0));
         assert!(!sim.player_debug().grounded);
         tick(&mut sim, 600);
         assert_eq!(sim.player_debug().vertical_vel, -MAX_FALL_SPEED);

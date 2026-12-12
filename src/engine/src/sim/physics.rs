@@ -28,7 +28,8 @@ use super::sound_pose::{pose_is_sound, vec_is_sound};
 use super::water_materials::{MaterialBuoyancy, WaterBodyProps};
 use super::water_physics::{WaterBodyState, WaterPhysics, WaterQuery, WaterTarget};
 use super::{
-    CellGrid, DynamicPose, EntityId, FIXED_DT, RUNTIME_REF_PLUGIN, RayHit, refr_entity_id,
+    CellGrid, DynamicPose, EntityId, FIXED_DT, RUNTIME_REF_PLUGIN, RayHit, grid_origin,
+    refr_entity_id,
 };
 use crate::bethesda_space::ENGINE_UNITS_PER_METER;
 use crate::footsteps::events::SurfaceMaterial;
@@ -770,7 +771,9 @@ impl PhysicsContext {
                 };
                 match shape {
                     Ok(shape) => {
-                        let collider = ColliderBuilder::new(shape).user_data(pack_grid(grid));
+                        let collider = ColliderBuilder::new(shape)
+                            .position(Pose::from_translation(grid_origin(grid)))
+                            .user_data(pack_grid(grid));
                         let handle = self.world.insert_collider(collider, None);
                         self.terrain_colliders.insert(handle);
                         handles.push(handle);
