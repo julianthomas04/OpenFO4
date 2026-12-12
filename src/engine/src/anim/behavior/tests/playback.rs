@@ -1,0 +1,159 @@
+use super::*;
+use crate::anim::behavior::Value;
+
+fn looping_ramp_with_markers(
+    markers: Vec<crate::anim::clip::Marker>,
+    mode: &str,
+) -> (BehaviorFile, TestClips) {
+    let mut graph = Graph::new("Behaviors/Test.hkx");
+    let speed = graph.variable("Speed", "real", json!(1.0));
+    let clip = graph.clip("Ramp", "Ramp.hkx", mode);
+    graph.bind(clip, "playbackSpeed", speed);
+    let ramp = ramp_clip("Ramp", 1.0);
+    let clip_with_markers = Clip::new(
+        "Ramp".to_owned(),
+        1.0,
+        Cycle::Loop,
+        ramp.tracks().to_vec(),
+        markers,
+    )
+    .unwrap();
+    (
+        graph.file(clip),
+        TestClips::default().with("Ramp.hkx", clip_with_markers),
+    )
+}
+
+fn texts(output: &AnimOutput) -> Vec<&str> {
+    output.annotations.iter().map(|a| a.text.as_str()).collect()
+}
+
+#[test]
+fn markers_at_the_start_and_end_of_a_loop_fire_once_per_cycle() {
+    let (file, mut clips) =
+        looping_ramp_with_markers(vec![marker(0.0, "Start"), marker(1.0, "End")], "looping");
+    let mut instance = instance(&file, &mut clips);
+    let mut fired = Vec::new();
+    for _ in 0..8 {
+        let output = tick(&mut instance, 0.25);
+        fired.extend(texts(&output).into_iter().map(str::to_owned));
+    }
+    assert_eq!(fired, ["Start", "End", "Start", "End", "Start"]);
+}
+
+#[test]
+fn a_huge_step_on_a_loop_fires_a_bounded_number_of_markers_and_keeps_the_phase() {
+    let (file, mut clips) = looping_ramp_with_markers(vec![marker(0.5, "Half")], "looping");
+    let mut instance = instance(&file, &mut clips);
+    let output = tick(&mut instance, 1000.25);
+    let count = texts(&output).len();
+    assert!((1..=9).contains(&count), "{count} markers");
+    assert_close(root_x(&output), 0.25);
+}
+
+#[test]
+fn a_huge_step_on_a_ping_pong_clip_keeps_position_and_direction() {
+    let (file, mut clips) = looping_ramp_with_markers(vec![marker(0.5, "Half")], "pingPong");
+    let mut instance = instance(&file, &mut clips);
+    let output = tick(&mut instance, 1000.25);
+    assert!((1..=9).contains(&texts(&output).len()));
+    assert_close(root_x(&output), 0.25);
+    assert_close(root_x(&tick(&mut instance, 0.25)), 0.5);
+}
+
+#[test]
+fn a_negative_speed_plays_a_loop_backwards() {
+    let (file, mut clips) = looping_ramp_with_markers(vec![marker(0.5, "Half")], "looping");
+    let mut instance = instance(&file, &mut clips);
+    let first = tick_with(&mut instance, 0.25, "Speed", Value::Real(-1.0));
+    assert_close(root_x(&first), 0.75);
+    assert_eq!(texts(&first), Vec::<&str>::new());
+    let second = tick(&mut instance, 0.3);
+    assert_close(root_x(&second), 0.45);
+    assert_eq!(texts(&second), ["Half"]);
+}
+
+#[test]
+fn a_selector_crossfades_to_a_newly_selected_generator() {
+    let mut graph = Graph::new("Behaviors/Test.hkx");
+    let pick = graph.variable("Pick", "int32", json!(0));
+    let first = graph.clip("First", "First.hkx", "looping");
+    let second = graph.clip("Second", "Second.hkx", "looping");
+    let effect = graph.blend_effect(1.0, "linear");
+    let selector = graph.node(
+        "hkbManualSelectorGenerator",
+        Some("Pick"),
+        json!({ "generators": [first, second], "selectedGeneratorIndex": 0, "indexSelector": null,
+                "selectedIndexCanChangeAfterActivate": true, "generatorChangedTransitionEffect": effect }),
+    );
+    graph.bind(selector, "selectedGeneratorIndex", pick);
+    let mut clips = TestClips::default()
+        .with("First.hkx", constant_clip("First", 1.0, 1.0))
+        .with("Second.hkx", constant_clip("Second", 1.0, 3.0));
+    let mut instance = instance(&graph.file(selector), &mut clips);
+    assert_close(root_x(&tick(&mut instance, 0.1)), 1.0);
+    assert_close(
+        root_x(&tick_with(&mut instance, 0.25, "Pick", Value::Int(1))),
+        1.5,
+    );
+    assert_close(root_x(&tick(&mut instance, 1.0)), 3.0);
+}
+
+#[test]
+fn a_crossfade_from_a_full_pose_into_a_delta_keeps_only_the_delta() {
+    let mut graph = Graph::new("Behaviors/Test.hkx");
+    let go = graph.event("Go");
+    let effect = graph.blend_effect(1.0, "linear");
+    let full_clip = graph.clip("FullClip", "Full.hkx", "looping");
+    let delta_clip_node = graph.clip("DeltaClip", "Delta.hkx", "looping");
+    let full = graph.state(
+        "Full",
+        0,
+        full_clip,
+        vec![transition_with(go, 1, None, Some(effect), &[])],
+    );
+    let delta = graph.state("Delta", 1, delta_clip_node, vec![]);
+    let machine = graph.machine("Machine", &[full, delta], 0, vec![]);
+    let mut clips = TestClips::default()
+        .with("Full.hkx", constant_clip("Full", 1.0, 1.0))
+        .with_additive("Delta.hkx", delta_clip("Delta", 2.0));
+    let mut instance = instance(&graph.file(machine), &mut clips);
+    assert_close(root_x(&tick(&mut instance, 0.1)), 1.0);
+    // The fading-out full pose cannot mix with a delta; the delta, a quarter in, applies to the
+    // reference pose.
+    assert_close(root_x(&tick_event(&mut instance, 0.25, "Go")), REST_X + 0.5);
+}
+
+#[test]
+fn a_bone_switch_overlays_each_child_on_its_bones() {
+    let mut graph = Graph::new("Behaviors/Test.hkx");
+    let body_clip = graph.clip("BodyClip", "Body.hkx", "looping");
+    let arm_clip = graph.clip("ArmClip", "Arm.hkx", "looping");
+    let arm_only = graph.node(
+        "hkbBoneWeightArray",
+        None,
+        json!({ "boneWeights": { "Arm": 1.0 } }),
+    );
+    let arm_data = graph.node(
+        "BSBoneSwitchGeneratorBoneData",
+        None,
+        json!({ "generator": arm_clip, "boneWeights": arm_only }),
+    );
+    let switch = graph.node(
+        "BSBoneSwitchGenerator",
+        Some("Switch"),
+        json!({ "defaultGenerator": body_clip, "children": [arm_data] }),
+    );
+    let mut clips = TestClips::default()
+        .with(
+            "Body.hkx",
+            clip_on("Body", 1.0, &[("Root", 1.0), ("Arm", 1.0)], vec![]),
+        )
+        .with(
+            "Arm.hkx",
+            clip_on("Arm", 1.0, &[("Root", 9.0), ("Arm", 9.0)], vec![]),
+        );
+    let output = tick(&mut instance(&graph.file(switch), &mut clips), 0.1);
+    assert_close(root_x(&output), 1.0);
+    assert_close(arm_x(&output), 9.0);
+}

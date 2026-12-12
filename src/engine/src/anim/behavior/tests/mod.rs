@@ -4,6 +4,7 @@ mod blending;
 mod layering;
 mod linking;
 mod modifiers;
+mod playback;
 mod reporting;
 mod state_machines;
 mod swapping;

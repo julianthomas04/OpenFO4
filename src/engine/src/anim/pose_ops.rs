@@ -82,20 +82,46 @@ pub fn blend_masked(
     Ok(())
 }
 
-/// Isolated so the Havok additive storage convention can change in one place.
-fn apply_additive_joint(base: &Trs, delta: &Trs, weight: f32) -> Trs {
+/// The order a delta's rotation composes with the pose it is added to; translations add and
+/// scales multiply in both.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum AdditiveMode {
+    /// Havok `ADDITIVE`: the delta turns the joint in its own frame, `base * delta`.
+    Local,
+    /// Havok `ADDITIVE_DEPRECATED`: the delta turns the joint in its parent's frame, `delta * base`.
+    /// Also used for clips whose blend hint is unknown.
+    #[default]
+    Parent,
+}
+
+fn apply_additive_joint(base: &Trs, delta: &Trs, weight: f32, mode: AdditiveMode) -> Trs {
+    let turn = Quat::IDENTITY.slerp(delta.rotation, weight);
+    let rotation = match mode {
+        AdditiveMode::Local => base.rotation * turn,
+        AdditiveMode::Parent => turn * base.rotation,
+    };
     Trs {
         translation: base.translation + delta.translation * weight,
-        rotation: (Quat::IDENTITY.slerp(delta.rotation, weight) * base.rotation).normalize(),
+        rotation: rotation.normalize(),
         scale: base.scale * Trs::IDENTITY.scale.lerp(delta.scale, weight),
     }
 }
 
-/// Applies `delta` on top of `dst`, scaled by `weight`.
+/// Applies `delta` on top of `dst`, scaled by `weight`, in [`AdditiveMode::Parent`] order.
 pub fn add_additive(dst: &mut [Trs], delta: &[Trs], weight: f32) -> Result<(), PoseOpError> {
+    add_additive_in(dst, delta, weight, AdditiveMode::Parent)
+}
+
+/// Applies `delta` on top of `dst`, scaled by `weight`, in `mode` order.
+pub fn add_additive_in(
+    dst: &mut [Trs],
+    delta: &[Trs],
+    weight: f32,
+    mode: AdditiveMode,
+) -> Result<(), PoseOpError> {
     require_same_len(dst.len(), delta.len())?;
     for (dst, delta) in dst.iter_mut().zip(delta) {
-        *dst = apply_additive_joint(dst, delta, weight);
+        *dst = apply_additive_joint(dst, delta, weight, mode);
     }
     Ok(())
 }
@@ -293,6 +319,67 @@ mod tests {
         let mut dst = [trs(1.0, 0.0, 1.0)];
         add_additive(&mut dst, &[trs(2.0, 0.5, 3.0)], 0.5).unwrap();
         assert_trs_close(&dst[0], &trs(2.0, 0.25, 2.0));
+    }
+
+    /// Rotations about different axes, so the composition order shows.
+    fn turned(axis: Vec3, angle: f32) -> Trs {
+        Trs {
+            rotation: Quat::from_axis_angle(axis, angle),
+            ..Trs::IDENTITY
+        }
+    }
+
+    #[test]
+    fn local_additive_turns_the_joint_in_its_own_frame() {
+        let base = turned(Vec3::X, std::f32::consts::FRAC_PI_2);
+        let delta = turned(Vec3::Z, std::f32::consts::FRAC_PI_2);
+        let mut dst = [base];
+        add_additive_in(&mut dst, &[delta], 1.0, AdditiveMode::Local).unwrap();
+        let expected = Trs {
+            rotation: base.rotation * delta.rotation,
+            ..Trs::IDENTITY
+        };
+        assert_trs_close(&dst[0], &expected);
+        assert!(dst[0].rotation.dot(delta.rotation * base.rotation).abs() < 1.0 - EPS);
+    }
+
+    #[test]
+    fn parent_additive_turns_the_joint_in_its_parents_frame() {
+        let base = turned(Vec3::X, std::f32::consts::FRAC_PI_2);
+        let delta = turned(Vec3::Z, std::f32::consts::FRAC_PI_2);
+        let mut dst = [base];
+        add_additive(&mut dst, &[delta], 1.0).unwrap();
+        let expected = Trs {
+            rotation: delta.rotation * base.rotation,
+            ..Trs::IDENTITY
+        };
+        assert_trs_close(&dst[0], &expected);
+        assert!(dst[0].rotation.dot(base.rotation * delta.rotation).abs() < 1.0 - EPS);
+    }
+
+    #[test]
+    fn half_weight_turns_half_way_in_either_mode() {
+        let base = turned(Vec3::X, std::f32::consts::FRAC_PI_2);
+        let delta = turned(Vec3::Z, std::f32::consts::FRAC_PI_2);
+        let half = Quat::from_axis_angle(Vec3::Z, std::f32::consts::FRAC_PI_4);
+        let mut local = [base];
+        add_additive_in(&mut local, &[delta], 0.5, AdditiveMode::Local).unwrap();
+        assert_trs_close(
+            &local[0],
+            &Trs {
+                rotation: base.rotation * half,
+                ..Trs::IDENTITY
+            },
+        );
+        let mut parent = [base];
+        add_additive_in(&mut parent, &[delta], 0.5, AdditiveMode::Parent).unwrap();
+        assert_trs_close(
+            &parent[0],
+            &Trs {
+                rotation: half * base.rotation,
+                ..Trs::IDENTITY
+            },
+        );
     }
 
     #[test]
