@@ -37,6 +37,13 @@ A bake that fails fails the install (exit code 1): the executable is missing,
 it cannot be started, it exits non-zero, or it exits 0 without a completion
 line. The last lines of its stderr go into the error message.
 
+The dev subcommand `physics-cache-only` runs just the game install and this
+step against an existing install, with the folders given as for the other dev
+subcommands (`--install-dir`, `--game-dir` or their variables). It replaces
+`openfo4.exe` with the built engine's, lets the engine write `cache/physics`,
+and leaves the ownership marker as it was. A missing built engine or a failed
+bake gives exit code 1.
+
 The engine reports on stdout, one flushed line each. The strings are defined in
 `pipeline/physics_cache_protocol.cs`, and the engine's tests read that file to
 stay in agreement.
