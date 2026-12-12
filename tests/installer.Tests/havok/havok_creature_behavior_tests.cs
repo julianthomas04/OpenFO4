@@ -58,6 +58,20 @@ namespace InstallerTests.Havok
         }
 
         [Fact]
+        public void Convert_WritesLfLineEndingsAndLeavesNoTemporaryFile()
+        {
+            using var fx = FixtureWithBehaviorFiles();
+
+            fx.Convert(ct: Ct);
+
+            string output = Path.Combine(fx.CreatureUnitOutput, "Behaviors", "Root.behavior.json");
+            string text = File.ReadAllText(output);
+            Assert.Contains('\n', text);
+            Assert.DoesNotContain('\r', text);
+            Assert.Empty(Directory.EnumerateFiles(fx.CreatureUnitOutput, "*.tmp", SearchOption.AllDirectories));
+        }
+
+        [Fact]
         public void Convert_ReportsTheOpaqueClassesAcrossAllFiles()
         {
             using var fx = new CreatureFixture().WithSkeleton(ragdollFirst: false).WithRenderSkeleton()

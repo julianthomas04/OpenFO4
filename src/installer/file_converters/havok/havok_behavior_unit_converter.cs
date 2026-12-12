@@ -115,8 +115,7 @@ namespace AssetConverter.Havok
         private static long Write(string outputDir, string relativeSource, HavokBehaviorConversion conversion)
         {
             string target = Path.Combine(outputDir, Path.ChangeExtension(relativeSource, null) + SuffixesByKind[conversion.Kind]);
-            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
-            File.WriteAllText(target, conversion.ToJson());
+            AtomicPublish.File(target, conversion.ToJson());
             return new FileInfo(target).Length;
         }
     }
