@@ -618,7 +618,7 @@ mod tests {
 
     #[test]
     fn unlistable_worldspaces_fail_the_bake() {
-        let install = install_with("INSERT INTO worldspaces (form_key) VALUES (42);");
+        let install = install_with("INSERT INTO worldspaces (form_key) VALUES (x'00ff');");
         let error = format!("{:#}", prebaked(&install).unwrap_err());
         assert!(error.contains("worldspaces could not be listed"), "{error}");
     }
