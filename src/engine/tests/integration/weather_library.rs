@@ -12,7 +12,7 @@ use rusqlite::Connection;
 use rusqlite::types::Value;
 use serde_json::{Value as Json, json};
 
-const SCHEMA: &str = include_str!("../../installer/file_converters/esm_schema.sql");
+const SCHEMA: &str = include_str!("../../../installer/file_converters/esm_schema.sql");
 const SLOTS: [&str; 8] = [
     "Sunrise",
     "Day",

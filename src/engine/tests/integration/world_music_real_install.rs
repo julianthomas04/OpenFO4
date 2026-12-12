@@ -1,9 +1,9 @@
 //! The world music of a converted installation: where the player is decides the music type.
 //!
 //! Ignored by default (needs an installation converted with the music tables and audio). Run with
-//! `cargo test --test world_music_real_install -- --ignored --nocapture`.
+//! `cargo test --test integration world_music_real_install -- --ignored --nocapture`.
 
-mod common;
+use crate::common;
 
 use openfo4::assets::db::DbClient;
 use openfo4::assets::db::music::MusicCatalog;

@@ -1,6 +1,6 @@
 //! The game INIs the installer copied into a real installation carry every setting the engine
 //! needs, so the engine starts. Ignored by default (needs an installation). Run with
-//! `OPENFO4_DB=<install>/assets/data/data.db cargo test --test ini_real_install -- --ignored`.
+//! `OPENFO4_DB=<install>/assets/data/data.db cargo test --test integration ini_real_install -- --ignored`.
 
 use std::path::Path;
 

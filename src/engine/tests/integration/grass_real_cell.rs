@@ -2,7 +2,7 @@
 //! through the path the streaming worker ships (`GrassWorkerData`).
 //!
 //! Ignored by default (needs an installation). Run with
-//! `OPENFO4_DB=<install>/assets/data/data.db cargo test --test grass_real_cell -- --ignored --nocapture`;
+//! `OPENFO4_DB=<install>/assets/data/data.db cargo test --test integration grass_real_cell -- --ignored --nocapture`;
 //! `OPENFO4_GRASS_CELL=x,y` picks another Commonwealth cell (the exact-count
 //! assertion only holds for the default Sanctuary cell -20,22).
 

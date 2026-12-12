@@ -16,6 +16,11 @@ panic = "abort"
 opt-level = 1
 panic = "abort"
 
+# Tests rebuild the engine on every change, so compile the engine itself unoptimised. Only this
+# package is overridden: dependencies keep the dev settings and share their artifacts with `cargo build`.
+[profile.test.package.openfo4]
+opt-level = 0
+
 [features]
 tracy = ["tracing-tracy"]
 # Fixtures the integration tests share with the unit tests; enabled for them by the self dev-dependency.

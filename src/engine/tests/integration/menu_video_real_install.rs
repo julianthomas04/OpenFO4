@@ -1,7 +1,7 @@
 //! The converted main menu video plays through Windows Media Foundation: it decodes at the right
 //! size and colour, paces itself in real time, loops without a gap and stops on request. Ignored by
 //! default (needs an installation). Run with `OPENFO4_INSTALL_DIR` set:
-//! `cargo test --test menu_video_real_install -- --ignored --nocapture --test-threads=1`
+//! `cargo test --test integration menu_video_real_install -- --ignored --nocapture --test-threads=1`
 
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver};

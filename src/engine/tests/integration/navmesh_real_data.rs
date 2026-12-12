@@ -2,7 +2,7 @@
 //! report the totals and run queries across real cell borders.
 //!
 //! Ignored by default (needs an installation). Run with
-//! `cargo test --test navmesh_real_data -- --ignored --nocapture`; the database is
+//! `cargo test --test integration navmesh_real_data -- --ignored --nocapture`; the database is
 //! `OPENFO4_DB` when set, else the `data/data.db` of the installation in `OPENFO4_INSTALL_DIR`.
 
 use std::collections::{HashMap, VecDeque};

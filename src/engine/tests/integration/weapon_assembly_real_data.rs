@@ -4,7 +4,7 @@
 //!
 //! Ignored by default (needs an installation converted by an installer that writes the weapon
 //! columns and connect point extras). Run with
-//! `cargo test --test weapon_assembly_real_data -- --ignored --nocapture`; the asset root follows
+//! `cargo test --test integration weapon_assembly_real_data -- --ignored --nocapture`; the asset root follows
 //! `OPENFO4_INSTALL_DIR` like the engine, the database is `OPENFO4_DB` when set, else
 //! `<asset root>/data/data.db`.
 

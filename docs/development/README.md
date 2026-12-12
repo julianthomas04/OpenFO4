@@ -53,7 +53,7 @@ cargo test --locked -- --ignored       # additionally the GPU and real-install t
 
 - Unit tests live in `#[cfg(test)] mod tests` at the bottom of the file under test; cross-module tests live in `src/engine/tests/`.
 - Tests marked `#[ignore = "needs a GPU adapter"]` need a real adapter and are skipped in CI. Run them locally with `--ignored` or `ci.ps1 -IncludeIgnored`.
-- `tests/db_accessors.rs` loads the real schema (`src/installer/file_converters/esm_schema.sql`) into an in-memory SQLite database, so schema and accessor changes are checked together.
+- `tests/integration/db_accessors.rs` loads the real schema (`src/installer/file_converters/esm_schema.sql`) into an in-memory SQLite database, so schema and accessor changes are checked together.
 - Real-game-data tests, if added, must be `#[ignore = "needs FO4 data"]` and skip cleanly when the data is absent.
 
 ### C#
@@ -79,19 +79,20 @@ Warnings are errors in CI. Fix locally before pushing.
 
 ## CI
 
-`.github/workflows/ci.yml` runs on every push and pull request; a newer push on the same ref cancels the older run. Permissions are read-only. The same steps run locally through `ci.ps1`.
+`.github/workflows/ci.yml` runs on every pull request and on every push to `main` and `development`; a newer push on the same ref cancels the older run. A push to any other branch runs no CI until a pull request exists for it, so run `pwsh ci.ps1` locally before you open one. Permissions are read-only. The same steps run locally through `ci.ps1`.
 
 | Job | Runner | Checks |
 |---|---|---|
 | `repo-guard` | ubuntu | `python tools/repo_guard`: no game-derived material in the tree (see below) |
 | `rust-fmt` | ubuntu | `cargo fmt --check` |
 | `rust-lint` | windows | `cargo clippy --all-targets --locked -D warnings` |
-| `rust-test` | windows | all tests under `cargo llvm-cov`; coverage summary and `lcov.info` artifact |
+| `rust-test` | windows | `cargo test --locked` |
+| `rust-coverage` | windows | pushes only: all tests under `cargo llvm-cov`; coverage summary and `lcov.info` artifact |
 | `rust-deps` | ubuntu | `cargo deny check` (advisories, licences, sources; `src/engine/deny.toml`) and `cargo machete` (unused dependencies) |
 | `python` | ubuntu | `unittest` of the installer collision worker (`tests/installer_python`) and of the repo guard (`tests/repo_guard`) |
 | `dotnet` | windows | restore, `dotnet format --verify-no-changes`, Release build with `-warnaserror`, naga-cli install, tests with coverage; ReportGenerator summary and Cobertura artifact |
 
-Build caches (Rust and NuGet) are only saved on `main`, so other branches and pull requests restore `main`'s cache without adding their own copies. The Rust test cache is saved even when tests fail. The naga-cli binary (about 5 MB, built by `cargo install --locked` at the `naga` version in `Cargo.lock`) is the exception: it is saved on every ref under a key of that version, right after the build and a `--version` smoke check, so a failing test step keeps it but a broken binary is never cached, because a miss costs a several-minute build. The coverage build uses `debug = "line-tables-only"` (via `CARGO_PROFILE_DEV_DEBUG`) to shorten Windows linking and shrink the cache; local builds keep full debug info.
+The NuGet cache is only saved on `main` and the Rust caches on `main` and `development`; other branches and pull requests restore them without adding their own copies. The Rust test cache is saved even when tests fail. The naga-cli binary (about 5 MB, built by `cargo install --locked` at the `naga` version in `Cargo.lock`) is the exception: it is saved on every ref under a key of that version, right after the build and a `--version` smoke check, so a failing test step keeps it but a broken binary is never cached, because a miss costs a several-minute build. The Rust builds use `debug = "line-tables-only"` (via `CARGO_PROFILE_DEV_DEBUG`) to shorten Windows linking and shrink the cache; local builds keep full debug info.
 
 ### ci.ps1
 
@@ -133,7 +134,7 @@ Licences must be on the allow list in `deny.toml` (permissive licences only). Ad
 Coverage is reported, never gated: there is no target and a PR is not judged on the number. It is a map of untested areas, not a goal.
 
 - Locally: `pwsh ci.ps1 -Coverage`. Rust output: `coverage/rust/lcov.info` and `summary.txt`; C# output: `coverage/dotnet/report/` (`SummaryGithub.md`, `Summary.txt`, `Cobertura.xml`). Open `lcov.info` in an editor extension such as Coverage Gutters.
-- In CI: each coverage job writes a summary to the GitHub job summary and uploads the reports as the `rust-coverage` and `dotnet-coverage` artifacts. No external service is used.
+- In CI, `rust-coverage` runs on pushes to `main` and `development` only and uploads the `rust-coverage` artifact; the `dotnet` job collects coverage on pull requests and pushes and uploads the `dotnet-coverage` artifact. Both write a summary to the GitHub job summary. No external service is used.
 - Rust coverage excludes doctests.
 
 ## Testing philosophy and conventions

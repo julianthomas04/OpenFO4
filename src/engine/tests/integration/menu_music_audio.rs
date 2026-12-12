@@ -1,6 +1,6 @@
 //! The converted main menu music reaches the audio output as audible frames when the game flow
 //! enters the menu. The real-install test is ignored by default (needs an installation). Run with
-//! `cargo test --test menu_music_audio -- --ignored` with `OPENFO4_INSTALL_DIR` set.
+//! `cargo test --test integration menu_music_audio -- --ignored` with `OPENFO4_INSTALL_DIR` set.
 
 use std::path::Path;
 use std::time::Duration;
