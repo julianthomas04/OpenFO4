@@ -162,7 +162,7 @@ namespace InstallerTests.Havok
         public void Convert_AdditiveClips_AreListedInTheIndexOfTheirPack()
         {
             using var fx = new CreatureFixture().WithSkeleton(ragdollFirst: false).WithRenderSkeleton()
-                .WithClip("Idle.hkx").WithClip("RecoilAdd.hkx", blendHint: 1).WithClip("FireAdd.hkx", blendHint: 2);
+                .WithClip("Idle.hkx").WithClip("RecoilAdd.hkx", blendHint: 2).WithClip("FireAdd.hkx", blendHint: 1);
 
             fx.Convert(ct: Ct);
 
@@ -170,6 +170,22 @@ namespace InstallerTests.Havok
             var pack = Assert.Single(index.RootElement.GetProperty("packs").EnumerateArray());
             Assert.Equal(["FireAdd", "Idle", "RecoilAdd"], pack.GetProperty("clips").EnumerateArray().Select(c => c.GetString()));
             Assert.Equal(["FireAdd", "RecoilAdd"], pack.GetProperty("additiveClips").EnumerateArray().Select(c => c.GetString()));
+        }
+
+        [Fact]
+        public void Convert_EveryClipGetsABlendHintInTheIndexParallelToTheClipList()
+        {
+            using var fx = new CreatureFixture().WithSkeleton(ragdollFirst: false).WithRenderSkeleton()
+                .WithClip("Idle.hkx").WithClip("Old.hkx", blendHint: 1).WithClip("New.hkx", blendHint: 2);
+
+            fx.Convert(ct: Ct);
+
+            using var index = JsonDocument.Parse(File.ReadAllText(Path.Combine(fx.CreatureOutput, "skeleton.anims.json")));
+            var pack = Assert.Single(index.RootElement.GetProperty("packs").EnumerateArray());
+            var hints = pack.GetProperty("clips").EnumerateArray().Select(c => c.GetString()!)
+                .Zip(pack.GetProperty("clipBlendHints").EnumerateArray().Select(h => h.GetString()!)).ToDictionary(pair => pair.First, pair => pair.Second);
+            Assert.Equal(
+                new Dictionary<string, string> { ["Idle"] = "normal", ["New"] = "additive", ["Old"] = "additiveDeprecated" }, hints);
         }
 
         [Fact]

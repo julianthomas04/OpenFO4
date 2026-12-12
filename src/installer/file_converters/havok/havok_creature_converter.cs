@@ -33,7 +33,8 @@ namespace AssetConverter.Havok
         private sealed record ClipOutcome(ClipSource Source, IReadOnlyList<HavokClip>? Clips, string? Error, bool NonAnimation, string? Warning = null, int DroppedTracks = 0);
 
         /// <param name="AdditiveClips">The clips whose animation binding blend hint is additive; every other clip is a normal pose clip.</param>
-        private sealed record PackIndexEntry(string File, IReadOnlyList<string> Clips, IReadOnlyList<string> AdditiveClips);
+        /// <param name="ClipBlendHints">The blend hint of each clip, parallel to <paramref name="Clips"/>: normal, additive or additiveDeprecated.</param>
+        private sealed record PackIndexEntry(string File, IReadOnlyList<string> Clips, IReadOnlyList<string> AdditiveClips, IReadOnlyList<string> ClipBlendHints);
 
         private sealed record AnimationIndex(string Skeleton, IReadOnlyList<PackIndexEntry> Packs);
 
@@ -138,6 +139,7 @@ namespace AssetConverter.Havok
             int tracksDropped = 0;
             var clipNames = new List<string>();
             var additiveClips = new List<string>();
+            var blendHints = new List<string>();
             var packWriter = new HavokGltfWriter.ClipPack(skeleton);
             int nonAnimation = 0;
             int decodeFailures = 0;
@@ -156,6 +158,7 @@ namespace AssetConverter.Havok
                 {
                     packWriter.Add(clip);
                     clipNames.Add(clip.Name);
+                    blendHints.Add(BlendHintName(clip.BlendHint));
                     if (clip.BlendHint != HavokBlendHint.Normal) additiveClips.Add(clip.Name);
                 }
             }
@@ -174,8 +177,16 @@ namespace AssetConverter.Havok
                 errors.Add($"{pack}: pack not written: {e.GetType().Name}: {e.Message}");
                 return new PackResult(null, 0, 0, decodeFailures + clipNames.Count, nonAnimation, errors, warnings, tracksDropped);
             }
-            return new PackResult(new PackIndexEntry(fileName, clipNames, additiveClips), new FileInfo(path).Length, clipNames.Count, decodeFailures, nonAnimation, errors, warnings, tracksDropped);
+            return new PackResult(new PackIndexEntry(fileName, clipNames, additiveClips, blendHints), new FileInfo(path).Length, clipNames.Count, decodeFailures, nonAnimation, errors, warnings, tracksDropped);
         }
+
+        private static string BlendHintName(HavokBlendHint hint) => hint switch
+        {
+            HavokBlendHint.Normal => "normal",
+            HavokBlendHint.Additive => "additive",
+            HavokBlendHint.AdditiveDeprecated => "additiveDeprecated",
+            _ => throw new ArgumentOutOfRangeException(nameof(hint), hint, null),
+        };
 
         /// <summary>A clip that vanished counts as empty here; reading it later reports the error on its outcome.</summary>
         private static long ClipLength(string path)
