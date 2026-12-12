@@ -10,6 +10,7 @@ __pycache__/
 .agents.local
 .claude
 AGENTS.local.md
+CLAUDE.local.md
 
 # Simple guard against committing game assets
 ## Original formats
