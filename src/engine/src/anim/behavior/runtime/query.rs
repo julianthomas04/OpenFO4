@@ -1,0 +1,158 @@
+//! Read-only questions about the running tree, answered across swapped-in graphs.
+
+use super::{NodeData, NodeState, blender, state_machine};
+use crate::anim::behavior::format::PlaybackMode;
+use crate::anim::behavior::graph::{CompiledBehavior, NodeId, NodeKind};
+
+/// The node states of one compiled behavior, read-only.
+#[derive(Clone, Copy)]
+pub(in crate::anim::behavior) struct View<'v> {
+    pub behavior: &'v CompiledBehavior,
+    pub states: &'v [NodeState],
+}
+
+impl<'v> View<'v> {
+    pub fn kind(&self, id: NodeId) -> &'v NodeKind {
+        &self.behavior.node(id).kind
+    }
+
+    pub fn state(&self, id: NodeId) -> &'v NodeState {
+        &self.states[id.index()]
+    }
+
+    /// The graph a swap node currently runs, with its root.
+    fn swapped(&self, id: NodeId) -> Option<(View<'v>, NodeId)> {
+        match &self.state(id).data {
+            NodeData::Swap(swap) => swap.current.as_ref().map(|sub| {
+                let view = View {
+                    behavior: &sub.behavior,
+                    states: &sub.states,
+                };
+                (view, sub.behavior.root)
+            }),
+            _ => None,
+        }
+    }
+
+    /// The generator a single-child generator passes through.
+    fn inner(&self, id: NodeId) -> Option<(View<'v>, NodeId)> {
+        let inner = match self.kind(id) {
+            NodeKind::GraphSwap => return self.swapped(id),
+            NodeKind::ModifierGenerator { generator, .. } | NodeKind::Wrapper { generator } => {
+                *generator
+            }
+            NodeKind::OffsetAnimation { default, .. } | NodeKind::BoneSwitch { default, .. } => {
+                *default
+            }
+            NodeKind::CyclicBlendTransition { blender, .. } => *blender,
+            _ => None,
+        };
+        inner.map(|inner| (*self, inner))
+    }
+
+    /// The child a state machine or selector is showing or fading to.
+    fn current_child(&self, id: NodeId) -> Option<NodeId> {
+        match (self.kind(id), &self.state(id).data) {
+            (NodeKind::StateMachine(machine), NodeData::StateMachine(data)) => {
+                state_machine::state_generator(self.behavior, machine, data.fades.current()?)
+            }
+            (NodeKind::Selector(selector), NodeData::Selector(data)) => {
+                Some(selector.generators[data.fades.current()?])
+            }
+            _ => None,
+        }
+    }
+}
+
+/// Seconds per cycle of a synchronizable generator.
+pub(super) fn sync_duration(view: View<'_>, id: NodeId) -> Option<f32> {
+    let state = view.state(id);
+    match (view.kind(id), &state.data) {
+        (NodeKind::Clip(node), NodeData::Clip(clip)) => clip.sync_duration(node, &state.params),
+        (NodeKind::StateMachine(_), _) => sync_duration(view, view.current_child(id)?),
+        (NodeKind::Blender(node), NodeData::Blender(data)) => {
+            blender::sync_duration(view, node, data)
+        }
+        _ => {
+            let (inner_view, inner) = view.inner(id)?;
+            sync_duration(inner_view, inner)
+        }
+    }
+}
+
+/// Whether a generator loops: a cyclic self transition continues instead of restarting.
+pub(super) fn is_cyclic(view: View<'_>, id: NodeId) -> bool {
+    match view.kind(id) {
+        NodeKind::Clip(clip) => matches!(clip.mode, PlaybackMode::Looping | PlaybackMode::PingPong),
+        NodeKind::StateMachine(_) | NodeKind::Selector(_) => view
+            .current_child(id)
+            .is_some_and(|child| is_cyclic(view, child)),
+        NodeKind::Blender(node) => node
+            .children
+            .iter()
+            .filter_map(|&child| blender::child_generator(view.behavior, child))
+            .any(|generator| is_cyclic(view, generator)),
+        _ => view
+            .inner(id)
+            .is_some_and(|(inner_view, inner)| is_cyclic(inner_view, inner)),
+    }
+}
+
+/// Whether a generator outputs deltas. Blenders always output a full pose.
+pub(super) fn output_is_additive(view: View<'_>, id: NodeId) -> bool {
+    match (view.kind(id), &view.state(id).data) {
+        (NodeKind::Clip(_), NodeData::Clip(clip)) => {
+            clip.bound.as_ref().is_some_and(|bound| bound.additive)
+        }
+        (NodeKind::StateMachine(_) | NodeKind::Selector(_), _) => view
+            .current_child(id)
+            .is_some_and(|child| output_is_additive(view, child)),
+        (
+            NodeKind::ModifierGenerator { .. } | NodeKind::Wrapper { .. } | NodeKind::GraphSwap,
+            _,
+        ) => view
+            .inner(id)
+            .is_some_and(|(inner_view, inner)| output_is_additive(inner_view, inner)),
+        _ => false,
+    }
+}
+
+/// Names of the dominant active states from the root down.
+pub(in crate::anim::behavior) fn active_state_path(
+    view: View<'_>,
+    id: NodeId,
+    path: &mut Vec<String>,
+) {
+    let state = view.state(id);
+    if !state.active {
+        return;
+    }
+    if let (NodeKind::StateMachine(machine), NodeData::StateMachine(data)) =
+        (view.kind(id), &state.data)
+        && let Some(current) = data.fades.current()
+    {
+        let state_node = machine.states[current];
+        let label = &view.behavior.node(state_node).label;
+        path.push(
+            label
+                .name
+                .clone()
+                .unwrap_or_else(|| match view.kind(state_node) {
+                    NodeKind::State(info) => format!("#{}", info.state_id),
+                    _ => format!("#{}", label.id),
+                }),
+        );
+    }
+    let next = match (view.kind(id), &state.data) {
+        (NodeKind::StateMachine(_) | NodeKind::Selector(_), _) => {
+            view.current_child(id).map(|child| (view, child))
+        }
+        (NodeKind::Blender(node), NodeData::Blender(data)) => {
+            blender::dominant_child(view, node, data).map(|child| (view, child))
+        }
+        _ => view.inner(id),
+    };
+    if let Some((next_view, next)) = next {
+        active_state_path(next_view, next, path);
+    }
+}

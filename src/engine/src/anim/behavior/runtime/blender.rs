@@ -1,12 +1,14 @@
 //! Blender generators: child weights (direct or parametric), the reference pose below the weight
-//! threshold, per-child bone weights, and synchronized cycles.
+//! threshold, per-child bone weights, synchronized cycles, and additive children applied on top.
 
+use super::query::{View, output_is_additive, sync_duration as child_sync_duration};
 use super::{
-    Ctx, NodeData, PoseBuf, ensure_active, generate, handle_event, set_phase as set_child_phase,
-    sync_duration as child_sync_duration, visit,
+    Ctx, NodeData, PoseBuf, ensure_active, generate, generate_absolute, handle_event,
+    set_phase as set_child_phase, visit,
 };
 use crate::anim::behavior::graph::{
-    BlenderChildNode, BlenderNode, NodeId, NodeKind, blender_child_params, blender_params,
+    BlenderChildNode, BlenderNode, CompiledBehavior, NodeId, NodeKind, blender_child_params,
+    blender_params,
 };
 use crate::anim::behavior::names::EventId;
 use crate::anim::pose_ops::sync_normalized_time_advance;
@@ -14,8 +16,10 @@ use crate::utils::warn_once;
 
 #[derive(Clone, Debug, Default)]
 pub(in crate::anim::behavior) struct BlenderState {
-    /// Normalized weight per child, from the last advance.
+    /// Normalized weight per full-pose child, from the last advance; 0 for additive children.
     weights: Vec<f32>,
+    /// Weight per additive child (its own weight, not normalized); 0 for full-pose children.
+    additive_weights: Vec<f32>,
     /// Weight of the reference pose when the children's total is below the threshold.
     reference_weight: f32,
     /// Shared normalized cycle position of synchronized children.
@@ -29,15 +33,15 @@ fn state<'s>(ctx: &'s mut Ctx<'_>, id: NodeId) -> &'s mut BlenderState {
     }
 }
 
-fn child_info<'a>(ctx: &Ctx<'a>, child: NodeId) -> Option<&'a BlenderChildNode> {
-    match ctx.kind(child) {
+fn child_info(behavior: &CompiledBehavior, child: NodeId) -> Option<&BlenderChildNode> {
+    match &behavior.node(child).kind {
         NodeKind::BlenderChild(child) => Some(child),
         _ => None,
     }
 }
 
-fn child_generator(ctx: &Ctx<'_>, child: NodeId) -> Option<NodeId> {
-    child_info(ctx, child)?.generator
+pub(super) fn child_generator(behavior: &CompiledBehavior, child: NodeId) -> Option<NodeId> {
+    child_info(behavior, child)?.generator
 }
 
 pub(super) fn activate(ctx: &mut Ctx<'_>, id: NodeId) {
@@ -156,20 +160,49 @@ pub(super) fn advance(ctx: &mut Ctx<'_>, id: NodeId, node: &BlenderNode, dt: f32
     for &child in &node.children {
         visit(ctx, child, 0.0);
     }
-    let raw = raw_weights(ctx, id, node);
-    let (weights, reference_weight) =
-        normalize(&raw, ctx.param(id, blender_params::REFERENCE_THRESHOLD));
     let generators: Vec<Option<NodeId>> = node
         .children
         .iter()
-        .map(|&child| child_generator(ctx, child))
+        .map(|&child| child_generator(ctx.behavior, child))
+        .collect();
+    let additive: Vec<bool> = generators
+        .iter()
+        .map(|generator| {
+            generator.is_some_and(|generator| output_is_additive(ctx.view(), generator))
+        })
+        .collect();
+    let raw = raw_weights(ctx, id, node);
+    let base_raw: Vec<f32> = raw
+        .iter()
+        .zip(&additive)
+        .map(|(&weight, &additive)| if additive { 0.0 } else { weight })
+        .collect();
+    let (weights, reference_weight) = normalize(
+        &base_raw,
+        ctx.param(id, blender_params::REFERENCE_THRESHOLD),
+    );
+    let additive_weights: Vec<f32> = raw
+        .iter()
+        .zip(&additive)
+        .map(|(&weight, &additive)| {
+            if additive {
+                weight.clamp(0.0, 1.0)
+            } else {
+                0.0
+            }
+        })
+        .collect();
+    let effective: Vec<f32> = weights
+        .iter()
+        .zip(&additive_weights)
+        .map(|(base, added)| base + added)
         .collect();
     let durations: Vec<Option<f32>> = generators
         .iter()
         .map(|generator| {
             generator.and_then(|generator| {
                 node.sync
-                    .then(|| child_sync_duration(ctx, generator))
+                    .then(|| child_sync_duration(ctx.view(), generator))
                     .flatten()
             })
         })
@@ -186,8 +219,7 @@ pub(super) fn advance(ctx: &mut Ctx<'_>, id: NodeId, node: &BlenderNode, dt: f32
         let Some(generator) = *generator else {
             continue;
         };
-        let weight = weights[index];
-        if weight <= 0.0 && !node.keep_zero_weight_children_active {
+        if effective[index] <= 0.0 && !node.keep_zero_weight_children_active {
             continue;
         }
         let start = ctx.scratch.annotations.len();
@@ -203,13 +235,14 @@ pub(super) fn advance(ctx: &mut Ctx<'_>, id: NodeId, node: &BlenderNode, dt: f32
         }
         annotation_ranges.push((index, start..ctx.scratch.annotations.len()));
     }
-    keep_annotations(ctx, node, &weights, annotations_start, &annotation_ranges);
+    keep_annotations(ctx, node, &effective, annotations_start, &annotation_ranges);
 
     let state = state(ctx, id);
     if let Some(advance) = phase_advance {
         state.phase = (phase + advance).fract();
     }
     state.weights = weights;
+    state.additive_weights = additive_weights;
     state.reference_weight = reference_weight;
 }
 
@@ -239,7 +272,7 @@ fn keep_annotations(
 
 pub(super) fn deliver_event(ctx: &mut Ctx<'_>, node: &BlenderNode, event: EventId) {
     for &child in &node.children {
-        if let Some(generator) = child_generator(ctx, child) {
+        if let Some(generator) = child_generator(ctx.behavior, child) {
             handle_event(ctx, generator, event);
         }
     }
@@ -248,19 +281,23 @@ pub(super) fn deliver_event(ctx: &mut Ctx<'_>, node: &BlenderNode, event: EventI
 pub(super) fn generate_blend(ctx: &mut Ctx<'_>, id: NodeId, node: &BlenderNode, out: &mut PoseBuf) {
     let behavior = ctx.behavior;
     let rest = &behavior.rest_pose;
-    let (weights, reference_weight) = {
+    let (weights, additive_weights, reference_weight) = {
         let state = state(ctx, id);
-        (state.weights.clone(), state.reference_weight)
+        (
+            state.weights.clone(),
+            state.additive_weights.clone(),
+            state.reference_weight,
+        )
     };
     for (&child, &weight) in node.children.iter().zip(&weights) {
-        let Some(info) = child_info(ctx, child).filter(|_| weight > 0.0) else {
+        let Some(info) = child_info(behavior, child).filter(|_| weight > 0.0) else {
             continue;
         };
         let Some(generator) = info.generator else {
             continue;
         };
         let mut pose = ctx.scratch.pool.take(rest);
-        generate(ctx, generator, &mut pose);
+        generate_absolute(ctx, generator, &mut pose);
         let mask = ctx.mask(info.mask, info.mask_binding);
         if let Err(error) = out.accumulate(&pose, weight, mask) {
             warn_once("behavior-blender-blend", || {
@@ -279,10 +316,32 @@ pub(super) fn generate_blend(ctx: &mut Ctx<'_>, id: NodeId, node: &BlenderNode, 
         }
         ctx.scratch.pool.give(reference);
     }
+    for (&child, &weight) in node.children.iter().zip(&additive_weights) {
+        let Some(info) = child_info(behavior, child).filter(|_| weight > 0.0) else {
+            continue;
+        };
+        let Some(generator) = info.generator else {
+            continue;
+        };
+        let mut delta = ctx.scratch.pool.take(rest);
+        generate(ctx, generator, &mut delta);
+        let mask = ctx.mask(info.mask, info.mask_binding);
+        let applied = if delta.additive {
+            out.apply_additive(&delta, weight, mask)
+        } else {
+            out.accumulate(&delta, weight, mask)
+        };
+        if let Err(error) = applied {
+            warn_once("behavior-blender-additive", || {
+                format!("behavior: additive blender child failed to apply: {error}")
+            });
+        }
+        ctx.scratch.pool.give(delta);
+    }
 }
 
 pub(super) fn sync_duration(
-    ctx: &Ctx<'_>,
+    view: View<'_>,
     node: &BlenderNode,
     state: &BlenderState,
 ) -> Option<f32> {
@@ -292,7 +351,7 @@ pub(super) fn sync_duration(
         .zip(&state.weights)
         .filter(|(_, weight)| **weight > 0.0)
         .filter_map(|(&child, &weight)| {
-            let duration = child_sync_duration(ctx, child_generator(ctx, child)?)?;
+            let duration = child_sync_duration(view, child_generator(view.behavior, child)?)?;
             Some((weight, weight * duration))
         })
         .fold((0.0, 0.0), |(weights, durations), (weight, duration)| {
@@ -304,7 +363,7 @@ pub(super) fn sync_duration(
 pub(super) fn set_phase(ctx: &mut Ctx<'_>, id: NodeId, node: &BlenderNode, phase: f32) {
     state(ctx, id).phase = phase;
     for &child in &node.children {
-        if let Some(generator) = child_generator(ctx, child)
+        if let Some(generator) = child_generator(ctx.behavior, child)
             && ctx.states[generator.index()].active
         {
             set_child_phase(ctx, generator, phase);
@@ -313,7 +372,7 @@ pub(super) fn set_phase(ctx: &mut Ctx<'_>, id: NodeId, node: &BlenderNode, phase
 }
 
 pub(super) fn dominant_child(
-    ctx: &Ctx<'_>,
+    view: View<'_>,
     node: &BlenderNode,
     state: &BlenderState,
 ) -> Option<NodeId> {
@@ -323,7 +382,7 @@ pub(super) fn dominant_child(
         .zip(&state.weights)
         .filter(|(_, weight)| **weight > 0.0)
         .max_by(|a, b| a.1.total_cmp(b.1))?;
-    child_generator(ctx, *child)
+    child_generator(view.behavior, *child)
 }
 
 #[cfg(test)]

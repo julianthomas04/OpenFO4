@@ -8,11 +8,12 @@ mod scope;
 mod variables;
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use super::clips::BehaviorResolver;
 use super::format::{BehaviorFile, CharacterFile, SCHEMA_VERSION};
 use super::graph::{CompiledBehavior, Node, NodeId, NodeKind, Role};
-use super::names::{MaskId, NameTableBuilder};
+use super::names::{MaskId, NameTable, NameTableBuilder, VariableStore};
 use super::report::{GraphReport, Issue, NodeLabel};
 use crate::anim::pose_ops::BoneWeights;
 use crate::anim::skeleton::Skeleton;
@@ -58,23 +59,30 @@ pub fn compile(
         }
         compiler.declare_character(character);
     }
-    let root_id = compiler
-        .compile_graph(root)
-        .map_err(|issue| CompileError::Unusable {
-            file: root.file.clone(),
-            issue,
-        })?;
-    let (names, initial_values) = compiler.names.finish();
-    Ok(CompiledBehavior {
-        nodes: compiler.nodes,
-        graph_files: compiler.graph_files,
-        root: root_id,
-        names,
-        initial_values,
-        masks: compiler.masks,
-        rest_pose: skeleton.rest_pose().to_vec(),
-        report: compiler.report,
-    })
+    compiler.finish(root, Arc::new(skeleton.clone()))
+}
+
+/// Compiles a graph to swap into a running instance of `base`. Its names extend `names` (keeping
+/// the ids already handed out), and new variables join `values` with their initial values.
+pub(super) fn compile_swapped(
+    file: &BehaviorFile,
+    base: &CompiledBehavior,
+    names: &NameTable,
+    values: &VariableStore,
+    resolver: &mut dyn BehaviorResolver,
+) -> Result<CompiledBehavior, CompileError> {
+    let compiler = Compiler {
+        skeleton: &base.skeleton,
+        resolver,
+        names: NameTableBuilder::resume(names.clone(), values),
+        nodes: Vec::new(),
+        graph_files: Vec::new(),
+        masks: base.masks.clone(),
+        report: GraphReport::default(),
+        stack: Vec::new(),
+        character_arrays: HashMap::new(),
+    };
+    compiler.finish(file, Arc::clone(&base.skeleton))
 }
 
 /// What a pointer character property may name.
@@ -110,6 +118,31 @@ fn label(node: &super::format::RawNode) -> NodeLabel {
 }
 
 impl Compiler<'_> {
+    fn finish(
+        mut self,
+        root: &BehaviorFile,
+        skeleton: Arc<Skeleton>,
+    ) -> Result<CompiledBehavior, CompileError> {
+        let root_id = self
+            .compile_graph(root)
+            .map_err(|issue| CompileError::Unusable {
+                file: root.file.clone(),
+                issue,
+            })?;
+        let (names, initial_values) = self.names.finish();
+        Ok(CompiledBehavior {
+            nodes: self.nodes,
+            graph_files: self.graph_files,
+            root: root_id,
+            names,
+            initial_values,
+            masks: self.masks,
+            rest_pose: skeleton.rest_pose().to_vec(),
+            skeleton,
+            report: self.report,
+        })
+    }
+
     fn declare_character(&mut self, character: &CharacterFile) {
         for array in &character.bone_weight_arrays {
             let mask = self.mask(&character.file, None, &array.bone_weights);

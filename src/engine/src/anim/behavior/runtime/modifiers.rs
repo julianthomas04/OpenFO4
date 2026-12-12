@@ -5,7 +5,7 @@ use crate::anim::behavior::expr::AssignTarget;
 use crate::anim::behavior::format::{EventRangeMode, ExpressionEventMode};
 use crate::anim::behavior::graph::{
     ENABLE, ExpressionNode, NodeId, NodeKind, damping_params, every_n_params, false_to_true_params,
-    is_active_params, range_params, timer_params,
+    interp_params, is_active_params, range_params, timer_params,
 };
 use crate::anim::behavior::names::EventId;
 
@@ -165,6 +165,14 @@ pub(super) fn advance(ctx: &mut Ctx<'_>, id: NodeId, kind: &NodeKind, dt: f32) {
         NodeKind::Timer { alarm, repeat } => advance_timer(ctx, id, *alarm, *repeat, dt),
         NodeKind::EvaluateExpression(list) => evaluate_expressions(ctx, id, list),
         NodeKind::Damping { scalar: true } => advance_damping(ctx, id, dt),
+        NodeKind::InterpValue => {
+            // Moves from source toward target at `gain` per second; with source and result bound
+            // to the same variable this is exponential smoothing.
+            let source = ctx.param(id, interp_params::SOURCE);
+            let target = ctx.param(id, interp_params::TARGET);
+            let step = (ctx.param(id, interp_params::GAIN) * dt).clamp(0.0, 1.0);
+            ctx.write_output(id, 0, source + (target - source) * step);
+        }
         NodeKind::IsActive => write_is_active(ctx, id, true),
         NodeKind::EventOnFalseToTrue(events) => {
             let ModifierState::Edges { previous } = state(ctx, id).clone() else {

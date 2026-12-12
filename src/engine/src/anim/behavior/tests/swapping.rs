@@ -1,0 +1,151 @@
+use std::cell::Cell;
+
+use super::*;
+use crate::anim::behavior::{SwapError, Value};
+
+const GUN: &str = "Behaviors\\GunBehavior.hkx";
+const MELEE: &str = "Behaviors\\MeleeBehavior.hkx";
+
+/// A root graph that is only a swap node.
+fn swap_root() -> BehaviorFile {
+    let mut graph = Graph::new("Behaviors/Root.hkx");
+    graph.event("Fire");
+    graph.variable("Speed", "real", json!(0.0));
+    let swap = graph.node("BSBehaviorGraphSwapGenerator", Some("Swap"), json!({}));
+    graph.file(swap)
+}
+
+/// A swappable graph: states `Ready` (clip `<file>.Ready`) and `Firing`; `Fire` switches to
+/// `Firing`. Its start state comes from `iSyncState`, a variable only this graph declares.
+fn weapon_graph(file: &str) -> BehaviorFile {
+    let mut graph = Graph::new(file);
+    graph.event("Unrelated");
+    let fire = graph.event("Fire");
+    let sync = graph.variable("iSyncState", "int32", json!(0));
+    let ready_clip = graph.clip("ReadyClip", &format!("{file}.Ready"), "looping");
+    let firing_clip = graph.clip("FiringClip", "Firing.hkx", "looping");
+    let ready = graph.state("Ready", 0, ready_clip, vec![transition(fire, 1)]);
+    let firing = graph.state("Firing", 1, firing_clip, vec![]);
+    let machine = graph.machine("Weapon", &[ready, firing], 0, vec![]);
+    graph.bind(machine, "startStateId", sync);
+    graph.file(machine)
+}
+
+fn clips() -> TestClips {
+    TestClips::default()
+        .with(
+            "Behaviors/Gun.hkx.Ready",
+            constant_clip("GunReady", 1.0, 2.0),
+        )
+        .with(
+            "Behaviors/Melee.hkx.Ready",
+            constant_clip("MeleeReady", 1.0, 3.0),
+        )
+        .with("Firing.hkx", constant_clip("Firing", 1.0, 9.0))
+}
+
+/// Counts how often each behavior is loaded.
+struct CountingBehaviors {
+    inner: TestBehaviors,
+    loads: Cell<usize>,
+}
+
+impl BehaviorResolver for CountingBehaviors {
+    fn behavior(&mut self, raw_behavior_name: &str) -> Option<Arc<BehaviorFile>> {
+        self.loads.set(self.loads.get() + 1);
+        self.inner.behavior(raw_behavior_name)
+    }
+}
+
+fn behaviors() -> CountingBehaviors {
+    CountingBehaviors {
+        inner: TestBehaviors::default()
+            .with(GUN, weapon_graph("Behaviors/Gun.hkx"))
+            .with(MELEE, weapon_graph("Behaviors/Melee.hkx")),
+        loads: Cell::new(0),
+    }
+}
+
+#[test]
+fn a_swapped_graph_runs_in_place_of_the_swap_node_from_the_next_tick() {
+    let mut instance = instance(&swap_root(), &mut clips());
+    assert_eq!(
+        root_x(&tick(&mut instance, 0.1)),
+        REST_X,
+        "empty until filled"
+    );
+
+    let report = instance
+        .swap_graph(GUN, &mut behaviors(), &mut clips())
+        .unwrap();
+    assert!(report.is_empty(), "{report:?}");
+    let output = tick(&mut instance, 0.1);
+    assert_close(root_x(&output), 2.0);
+    assert_eq!(output.active_state_path, ["Ready"]);
+}
+
+#[test]
+fn swapped_graphs_share_events_and_variables_by_name() {
+    let mut instance = instance(&swap_root(), &mut clips());
+    instance
+        .swap_graph(GUN, &mut behaviors(), &mut clips())
+        .unwrap();
+    let sync = variable(&instance, "iSyncState");
+    let output = instance.tick(0.1, &[(sync, Value::Int(1))], &[]).unwrap();
+    assert_eq!(
+        output.active_state_path,
+        ["Firing"],
+        "start state read on activation"
+    );
+
+    instance
+        .swap_graph(MELEE, &mut behaviors(), &mut clips())
+        .unwrap();
+    let output = instance.tick(0.1, &[(sync, Value::Int(0))], &[]).unwrap();
+    assert_close(root_x(&output), 3.0);
+    assert_eq!(
+        tick_event(&mut instance, 0.1, "Fire").active_state_path,
+        ["Firing"],
+        "the root's Fire reaches the swapped graph"
+    );
+}
+
+#[test]
+fn a_graph_is_compiled_once_and_reused_on_later_swaps() {
+    let mut instance = instance(&swap_root(), &mut clips());
+    let mut behaviors = behaviors();
+    for name in [GUN, MELEE, GUN, MELEE, GUN] {
+        instance
+            .swap_graph(name, &mut behaviors, &mut clips())
+            .unwrap();
+        tick(&mut instance, 0.1);
+    }
+    assert_eq!(behaviors.loads.get(), 2);
+    assert_close(root_x(&tick(&mut instance, 0.1)), 2.0);
+}
+
+#[test]
+fn swap_errors_name_their_cause() {
+    let mut graph = Graph::new("Behaviors/Plain.hkx");
+    let clip = graph.clip("Clip", "Firing.hkx", "looping");
+    let mut plain = instance(&graph.file(clip), &mut clips());
+    assert!(matches!(
+        plain.swap_graph(GUN, &mut behaviors(), &mut clips()),
+        Err(SwapError::NoSwapNode)
+    ));
+
+    let mut instance = instance(&swap_root(), &mut clips());
+    assert!(matches!(
+        instance.swap_graph("Behaviors\\Nope.hkx", &mut behaviors(), &mut clips()),
+        Err(SwapError::UnresolvedBehavior(name)) if name == "Behaviors\\Nope.hkx"
+    ));
+}
+
+#[test]
+fn a_swap_reports_the_clips_it_cannot_bind() {
+    let mut instance = instance(&swap_root(), &mut clips());
+    let report = instance
+        .swap_graph(GUN, &mut behaviors(), &mut TestClips::default())
+        .unwrap();
+    assert_eq!(report.entries().len(), 2);
+}

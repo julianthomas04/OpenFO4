@@ -527,3 +527,42 @@ pub struct EventOnFalseToTrueModifierFields {
     pub b_variable_to_test3: bool,
     pub event_to_send3: Option<RawEvent>,
 }
+
+/// `BSInterpValueModifier`; `source`, `target`, `result` and `gain` are normally bound.
+#[derive(Clone, Debug, Deserialize)]
+pub struct InterpValueModifierFields {
+    pub enable: bool,
+    pub source: f32,
+    pub target: f32,
+    pub result: f32,
+    pub gain: f32,
+}
+
+/// `BSOffsetAnimationGenerator`. Opaque in schema 1; these are the names the engine expects.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OffsetAnimationFields {
+    pub default_generator: Option<i32>,
+    pub offset_clip_generator: Option<i32>,
+    #[serde(rename = "fOffsetVariable")]
+    pub offset_variable: f32,
+    #[serde(rename = "fOffsetRangeStart")]
+    pub offset_range_start: f32,
+    #[serde(rename = "fOffsetRangeEnd")]
+    pub offset_range_end: f32,
+}
+
+/// `BSCyclicBlendTransitionGenerator`. Opaque in schema 1; these are the names the engine expects.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CyclicBlendTransitionFields {
+    pub blender_generator: Option<i32>,
+    pub event_to_freeze_blend_value: Option<RawEvent>,
+    pub event_to_cross_blend: Option<RawEvent>,
+    #[serde(rename = "fBlendParameter")]
+    pub blend_parameter: f32,
+    #[serde(rename = "fTransitionDuration")]
+    pub transition_duration: f32,
+    #[serde(rename = "eBlendCurve")]
+    pub blend_curve: BlendCurve,
+}

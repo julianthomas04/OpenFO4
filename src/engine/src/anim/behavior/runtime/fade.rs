@@ -27,7 +27,7 @@ impl Layer {
     }
 }
 
-fn shape(curve: BlendCurve, t: f32) -> f32 {
+pub(super) fn shape(curve: BlendCurve, t: f32) -> f32 {
     match curve {
         BlendCurve::Linear => t,
         // Other curves were reported at load and are blended as smooth.

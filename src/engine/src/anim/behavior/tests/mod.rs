@@ -1,10 +1,12 @@
 //! Behavior graphs built as JSON in the installer's schema, run against synthetic clips.
 
 mod blending;
+mod layering;
 mod linking;
 mod modifiers;
 mod reporting;
 mod state_machines;
+mod swapping;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -72,6 +74,11 @@ pub(super) fn clip_on(
     Clip::new(name.to_owned(), duration, Cycle::Loop, tracks, markers).unwrap()
 }
 
+/// A delta clip moving `Root` by `x`.
+pub(super) fn delta_clip(name: &str, x: f32) -> Clip {
+    clip_on(name, 1.0, &[("Root", x)], vec![])
+}
+
 /// A clip whose `Root` x equals its clip time.
 pub(super) fn ramp_clip(name: &str, duration: f32) -> Clip {
     let tracks = vec![x_track("Root", vec![0.0, duration], vec![0.0, duration])];
@@ -89,13 +96,22 @@ pub(super) fn marker(time: f32, text: &str) -> Marker {
 pub(super) struct TestClips(HashMap<String, BoundClip>);
 
 impl TestClips {
-    pub fn with(mut self, animation: &str, clip: Clip) -> Self {
+    pub fn with(self, animation: &str, clip: Clip) -> Self {
+        self.insert(animation, clip, false)
+    }
+
+    pub fn with_additive(self, animation: &str, clip: Clip) -> Self {
+        self.insert(animation, clip, true)
+    }
+
+    fn insert(mut self, animation: &str, clip: Clip, additive: bool) -> Self {
         let binding = ClipBinding::resolve(&clip, &skeleton()).unwrap();
         self.0.insert(
             animation.to_owned(),
             BoundClip {
                 clip: Arc::new(clip),
                 binding: Arc::new(binding),
+                additive,
             },
         );
         self
@@ -340,11 +356,11 @@ pub(super) fn arm_x(output: &AnimOutput) -> f32 {
 }
 
 pub(super) fn event(instance: &BehaviorInstance, name: &str) -> EventId {
-    instance.behavior().names().event_id(name).unwrap()
+    instance.names().event_id(name).unwrap()
 }
 
 pub(super) fn variable(instance: &BehaviorInstance, name: &str) -> VariableId {
-    instance.behavior().names().variable_id(name).unwrap()
+    instance.names().variable_id(name).unwrap()
 }
 
 pub(super) fn tick(instance: &mut BehaviorInstance, dt: f32) -> AnimOutput {
@@ -374,6 +390,6 @@ pub(super) fn event_names(instance: &BehaviorInstance, output: &AnimOutput) -> V
     output
         .graph_events
         .iter()
-        .map(|&event| instance.behavior().names().event_name(event).to_owned())
+        .map(|&event| instance.names().event_name(event).to_owned())
         .collect()
 }

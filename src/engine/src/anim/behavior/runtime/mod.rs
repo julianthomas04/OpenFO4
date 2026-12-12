@@ -4,9 +4,12 @@
 mod blender;
 mod clip;
 mod fade;
+mod layered;
 mod modifiers;
 mod pose_buf;
+mod query;
 mod state_machine;
+mod swap;
 
 use super::graph::{CompiledBehavior, NodeId, NodeKind, Role};
 use super::names::{EventId, MaskId, PointerTarget, Value, ValueSlot, VariableStore};
@@ -14,6 +17,8 @@ use crate::anim::pose_ops::BoneWeights;
 use crate::utils::{debug_once, warn_once};
 pub(super) use clip::ClipState;
 pub(super) use pose_buf::{PoseBuf, PosePool};
+pub(super) use query::{View, active_state_path};
+pub(super) use swap::{SubGraph, SwapState};
 
 /// A clip marker crossed this tick.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -31,12 +36,16 @@ pub(super) enum NodeData {
     Selector(state_machine::SelectorState),
     Blender(blender::BlenderState),
     Modifier(modifiers::ModifierState),
+    Swap(SwapState),
+    Cyclic(layered::CyclicState),
 }
 
 #[derive(Clone, Debug)]
 pub(super) struct NodeState {
     pub active: bool,
     last_pass: u32,
+    /// Bindings stop updating `params` while set (a frozen cyclic blend).
+    inputs_frozen: bool,
     /// Current values of the bindable members.
     pub params: Vec<f32>,
     pub data: NodeData,
@@ -51,6 +60,10 @@ impl NodeState {
             }
             NodeKind::Selector(_) => NodeData::Selector(state_machine::SelectorState::default()),
             NodeKind::Blender(_) => NodeData::Blender(blender::BlenderState::default()),
+            NodeKind::GraphSwap => NodeData::Swap(SwapState::default()),
+            NodeKind::CyclicBlendTransition { .. } => {
+                NodeData::Cyclic(layered::CyclicState::default())
+            }
             kind if kind.role() == Role::Modifier => {
                 NodeData::Modifier(modifiers::ModifierState::new(kind))
             }
@@ -59,6 +72,7 @@ impl NodeState {
         Self {
             active: false,
             last_pass: 0,
+            inputs_frozen: false,
             params: params.to_vec(),
             data,
         }
@@ -179,7 +193,17 @@ impl<'a> Ctx<'a> {
         });
     }
 
+    pub fn view(&self) -> View<'_> {
+        View {
+            behavior: self.behavior,
+            states: self.states,
+        }
+    }
+
     fn apply_inputs(&mut self, id: NodeId) {
+        if self.states[id.index()].inputs_frozen {
+            return;
+        }
         let behavior = self.behavior;
         for binding in &behavior.node(id).inputs {
             if let Some(value) = self.vars.get(binding.source).as_scalar() {
@@ -238,9 +262,14 @@ pub(super) fn deactivate(ctx: &mut Ctx<'_>, id: NodeId) {
     }
     ctx.state(id).active = false;
     let behavior = ctx.behavior;
-    let kind = &behavior.node(id).kind;
-    if kind.role() == Role::Modifier && !matches!(kind, NodeKind::PoseRefinement) {
-        modifiers::deactivate(ctx, id, kind);
+    match &behavior.node(id).kind {
+        NodeKind::GraphSwap => swap::deactivate_swapped(ctx, id),
+        NodeKind::CyclicBlendTransition { blender, .. } => {
+            layered::deactivate_cyclic(ctx, id, *blender);
+        }
+        NodeKind::PoseRefinement => {}
+        kind if kind.role() == Role::Modifier => modifiers::deactivate(ctx, id, kind),
+        _ => {}
     }
 }
 
@@ -317,6 +346,14 @@ fn advance(ctx: &mut Ctx<'_>, id: NodeId, dt: f32) {
         NodeKind::Wrapper {
             generator: Some(generator),
         } => visit(ctx, *generator, dt),
+        NodeKind::GraphSwap => swap::advance_swapped(ctx, id, dt),
+        NodeKind::OffsetAnimation {
+            default,
+            offset_clip,
+        } => layered::advance_offset(ctx, id, *default, *offset_clip, dt),
+        NodeKind::CyclicBlendTransition { blender, .. } => {
+            layered::advance_cyclic(ctx, id, *blender, dt);
+        }
         NodeKind::PoseRefinement => {}
         kind if kind.role() == Role::Modifier => modifiers::advance(ctx, id, kind, dt),
         _ => {}
@@ -358,29 +395,23 @@ pub(super) fn handle_event(ctx: &mut Ctx<'_>, id: NodeId, event: EventId) {
         }
         NodeKind::Wrapper {
             generator: Some(generator),
+        }
+        | NodeKind::OffsetAnimation {
+            default: Some(generator),
+            ..
         } => handle_event(ctx, *generator, event),
+        NodeKind::GraphSwap => {
+            swap::with_swapped(ctx, id, |sub, root| handle_event(sub, root, event));
+        }
+        NodeKind::CyclicBlendTransition {
+            blender,
+            freeze,
+            cross_blend,
+            ..
+        } => layered::cyclic_event(ctx, id, *blender, *freeze, *cross_blend, event),
         NodeKind::PoseRefinement => {}
         kind if kind.role() == Role::Modifier => modifiers::handle_event(ctx, id, kind, event),
         _ => {}
-    }
-}
-
-/// Seconds per cycle of a synchronizable generator.
-fn sync_duration(ctx: &Ctx<'_>, id: NodeId) -> Option<f32> {
-    let state = &ctx.states[id.index()];
-    match (&ctx.kind(id), &state.data) {
-        (NodeKind::Clip(node), NodeData::Clip(clip)) => clip.sync_duration(node, &state.params),
-        (NodeKind::StateMachine(machine), NodeData::StateMachine(data)) => {
-            let generator = state_machine::state_generator(ctx, machine, data.fades.current()?)?;
-            sync_duration(ctx, generator)
-        }
-        (NodeKind::Blender(node), NodeData::Blender(data)) => {
-            blender::sync_duration(ctx, node, data)
-        }
-        (NodeKind::ModifierGenerator { generator, .. } | NodeKind::Wrapper { generator }, _) => {
-            sync_duration(ctx, (*generator)?)
-        }
-        _ => None,
     }
 }
 
@@ -399,17 +430,30 @@ fn set_phase(ctx: &mut Ctx<'_>, id: NodeId, phase: f32) {
                 NodeData::StateMachine(data) => data.fades.current(),
                 _ => None,
             };
-            if let Some(generator) =
-                current.and_then(|state| state_machine::state_generator(ctx, machine, state))
+            if let Some(generator) = current
+                .and_then(|state| state_machine::state_generator(ctx.behavior, machine, state))
             {
                 set_phase(ctx, generator, phase);
             }
         }
         NodeKind::Blender(node) => blender::set_phase(ctx, id, node, phase),
-        NodeKind::ModifierGenerator { generator, .. } | NodeKind::Wrapper { generator } => {
-            if let Some(generator) = *generator {
-                set_phase(ctx, generator, phase);
-            }
+        NodeKind::ModifierGenerator {
+            generator: Some(generator),
+            ..
+        }
+        | NodeKind::Wrapper {
+            generator: Some(generator),
+        }
+        | NodeKind::OffsetAnimation {
+            default: Some(generator),
+            ..
+        }
+        | NodeKind::CyclicBlendTransition {
+            blender: Some(generator),
+            ..
+        } => set_phase(ctx, *generator, phase),
+        NodeKind::GraphSwap => {
+            swap::with_swapped(ctx, id, |sub, root| set_phase(sub, root, phase));
         }
         _ => {}
     }
@@ -436,7 +480,7 @@ pub(super) fn generate(ctx: &mut Ctx<'_>, id: NodeId, out: &mut PoseBuf) {
                     continue;
                 };
                 let mut child_pose = ctx.scratch.pool.take(rest);
-                generate(ctx, generator, &mut child_pose);
+                generate_absolute(ctx, generator, &mut child_pose);
                 if let Some(mask) = ctx.mask(data.mask, data.mask_binding) {
                     report_pose_error(ctx, id, out.overlay(&child_pose, mask));
                 }
@@ -451,8 +495,26 @@ pub(super) fn generate(ctx: &mut Ctx<'_>, id: NodeId, out: &mut PoseBuf) {
             generator: Some(generator),
         } => generate(ctx, *generator, out),
         NodeKind::ReferencePose => out.reference(rest),
+        NodeKind::GraphSwap => {
+            swap::with_swapped(ctx, id, |sub, root| generate(sub, root, out));
+        }
+        NodeKind::OffsetAnimation {
+            default,
+            offset_clip,
+        } => layered::generate_offset(ctx, id, *default, *offset_clip, out),
+        NodeKind::CyclicBlendTransition { blender, curve, .. } => {
+            layered::generate_cyclic(ctx, id, *blender, *curve, out);
+        }
         _ => {}
     }
+}
+
+/// Like [`generate`], with a delta output applied to the reference pose: for consumers that
+/// need a full pose.
+fn generate_absolute(ctx: &mut Ctx<'_>, id: NodeId, out: &mut PoseBuf) {
+    generate(ctx, id, out);
+    let result = out.resolve_additive(&ctx.behavior.rest_pose);
+    report_pose_error(ctx, id, result);
 }
 
 fn generate_clip(ctx: &mut Ctx<'_>, id: NodeId, out: &mut PoseBuf) {
@@ -463,6 +525,9 @@ fn generate_clip(ctx: &mut Ctx<'_>, id: NodeId, out: &mut PoseBuf) {
     let (Some(bound), Some(cursors)) = (&clip.bound, &mut clip.cursors) else {
         return;
     };
+    if bound.additive {
+        out.identity_delta();
+    }
     let mut animated = vec![false; out.local.len()];
     let sampled = crate::anim::sampler::sample_reporting_animated(
         &bound.clip,
@@ -500,46 +565,5 @@ fn report_pose_error(
         warn_once(&format!("behavior-blend:{file}:{}", label.id), || {
             format!("behavior: {file}: {label} cannot blend: {error}")
         });
-    }
-}
-
-/// Names of the dominant active states from the root down.
-pub(super) fn active_state_path(ctx: &Ctx<'_>, id: NodeId, path: &mut Vec<String>) {
-    let state = &ctx.states[id.index()];
-    if !state.active {
-        return;
-    }
-    let next = match (ctx.kind(id), &state.data) {
-        (NodeKind::StateMachine(machine), NodeData::StateMachine(data)) => {
-            data.fades.current().and_then(|current| {
-                let state_id = machine.states[current];
-                let label = &ctx.behavior.node(state_id).label;
-                path.push(
-                    label
-                        .name
-                        .clone()
-                        .unwrap_or_else(|| match ctx.kind(state_id) {
-                            NodeKind::State(info) => format!("#{}", info.state_id),
-                            _ => format!("#{}", label.id),
-                        }),
-                );
-                state_machine::state_generator(ctx, machine, current)
-            })
-        }
-        (NodeKind::Selector(selector), NodeData::Selector(data)) => data
-            .fades
-            .current()
-            .map(|current| selector.generators[current]),
-        (NodeKind::Blender(node), NodeData::Blender(data)) => {
-            blender::dominant_child(ctx, node, data)
-        }
-        (NodeKind::BoneSwitch { default, .. }, _) => *default,
-        (NodeKind::ModifierGenerator { generator, .. } | NodeKind::Wrapper { generator }, _) => {
-            *generator
-        }
-        _ => None,
-    };
-    if let Some(next) = next {
-        active_state_path(ctx, next, path);
     }
 }

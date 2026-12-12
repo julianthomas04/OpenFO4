@@ -9,7 +9,9 @@ use super::format::{
 use super::names::{EventId, MaskId, NameTable, ValueSlot, VariableStore};
 use super::report::{GraphReport, NodeLabel};
 use crate::anim::pose_ops::BoneWeights;
-use crate::anim::skeleton::Trs;
+use std::sync::Arc;
+
+use crate::anim::skeleton::{Skeleton, Trs};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct NodeId(pub u32);
@@ -156,6 +158,20 @@ pub(super) enum NodeKind {
         generator: Option<NodeId>,
     },
     ReferencePose,
+    /// Filled at runtime with a separately compiled behavior; see `BehaviorInstance::swap_graph`.
+    GraphSwap,
+    /// A default pose plus an additive clip whose time follows a variable (e.g. aim pitch).
+    OffsetAnimation {
+        default: Option<NodeId>,
+        offset_clip: Option<NodeId>,
+    },
+    /// A blender whose blend can be frozen, then cross-faded to its new value on an event.
+    CyclicBlendTransition {
+        blender: Option<NodeId>,
+        freeze: Option<EventId>,
+        cross_blend: Option<EventId>,
+        curve: BlendCurve,
+    },
     BlendingEffect(BlendingEffectNode),
     Condition(Expr),
     BoneWeights,
@@ -177,6 +193,7 @@ pub(super) enum NodeKind {
     Damping {
         scalar: bool,
     },
+    InterpValue,
     IsActive,
     EventOnFalseToTrue([Option<EventId>; 3]),
     EventOnDeactivate(Option<EventId>),
@@ -234,7 +251,10 @@ impl NodeKind {
             | Self::Selector(_)
             | Self::ModifierGenerator { .. }
             | Self::Wrapper { .. }
-            | Self::ReferencePose => Role::Generator,
+            | Self::ReferencePose
+            | Self::GraphSwap
+            | Self::OffsetAnimation { .. }
+            | Self::CyclicBlendTransition { .. } => Role::Generator,
             Self::State(_) => Role::State,
             Self::BlenderChild(_) | Self::BoneSwitchChild(_) => Role::BlenderChild,
             Self::BlendingEffect(_) => Role::Effect,
@@ -245,6 +265,7 @@ impl NodeKind {
             | Self::Timer { .. }
             | Self::EvaluateExpression(_)
             | Self::Damping { .. }
+            | Self::InterpValue
             | Self::IsActive
             | Self::EventOnFalseToTrue(_)
             | Self::EventOnDeactivate(_)
@@ -314,6 +335,16 @@ impl NodeKind {
                 add("generator", *generator, Role::Generator);
             }
             Self::Wrapper { generator } => add("generator", *generator, Role::Generator),
+            Self::OffsetAnimation {
+                default,
+                offset_clip,
+            } => {
+                add("defaultGenerator", *default, Role::Generator);
+                add("offsetClipGenerator", *offset_clip, Role::Generator);
+            }
+            Self::CyclicBlendTransition { blender, .. } => {
+                add("blenderGenerator", *blender, Role::Generator);
+            }
             Self::ModifierList { modifiers } => {
                 for &modifier in modifiers {
                     add("modifiers", Some(modifier), Role::Modifier);
@@ -349,6 +380,9 @@ pub(super) fn members(kind: &NodeKind) -> (&'static [&'static str], &'static [&'
         | NodeKind::ModifyOnce { .. } => (&["enable"], &[]),
         NodeKind::Timer { .. } => (timer_params::MEMBERS, &[]),
         NodeKind::Damping { .. } => (damping_params::MEMBERS, damping_params::OUTPUTS),
+        NodeKind::InterpValue => (interp_params::MEMBERS, interp_params::OUTPUTS),
+        NodeKind::OffsetAnimation { .. } => (offset_params::MEMBERS, &[]),
+        NodeKind::CyclicBlendTransition { .. } => (cyclic_params::MEMBERS, &[]),
         NodeKind::IsActive => (is_active_params::MEMBERS, is_active_params::OUTPUTS),
         NodeKind::EventOnFalseToTrue(_) => (false_to_true_params::MEMBERS, &[]),
         NodeKind::AssignVariables => (assign_params::MEMBERS, assign_params::OUTPUTS),
@@ -360,6 +394,7 @@ pub(super) fn members(kind: &NodeKind) -> (&'static [&'static str], &'static [&'
         | NodeKind::ModifierGenerator { .. }
         | NodeKind::Wrapper { .. }
         | NodeKind::ReferencePose
+        | NodeKind::GraphSwap
         | NodeKind::Condition(_)
         | NodeKind::BoneWeights
         | NodeKind::BoneIndices
@@ -440,6 +475,26 @@ pub(super) mod damping_params {
     pub const KI: usize = 2;
     pub const KD: usize = 3;
     pub const RAW: usize = 4;
+}
+
+pub(super) mod interp_params {
+    pub const MEMBERS: &[&str] = &["enable", "source", "target", "gain"];
+    pub const OUTPUTS: &[&str] = &["result"];
+    pub const SOURCE: usize = 1;
+    pub const TARGET: usize = 2;
+    pub const GAIN: usize = 3;
+}
+
+pub(super) mod offset_params {
+    pub const MEMBERS: &[&str] = &["fOffsetVariable", "fOffsetRangeStart", "fOffsetRangeEnd"];
+    pub const VARIABLE: usize = 0;
+    pub const RANGE_START: usize = 1;
+    pub const RANGE_END: usize = 2;
+}
+
+pub(super) mod cyclic_params {
+    pub const MEMBERS: &[&str] = &["fTransitionDuration"];
+    pub const DURATION: usize = 0;
 }
 
 pub(super) mod is_active_params {
@@ -523,6 +578,7 @@ pub struct CompiledBehavior {
     pub(super) initial_values: VariableStore,
     pub(super) masks: Vec<BoneWeights>,
     pub(super) rest_pose: Vec<Trs>,
+    pub(super) skeleton: Arc<Skeleton>,
     pub(super) report: GraphReport,
 }
 

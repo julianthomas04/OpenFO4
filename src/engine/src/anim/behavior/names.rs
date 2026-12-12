@@ -246,6 +246,15 @@ impl NameTableBuilder {
         &self.names
     }
 
+    /// Continues from names already handed out and the current values, so new declarations append.
+    pub fn resume(names: NameTable, values: &VariableStore) -> Self {
+        Self {
+            names,
+            variables: values.variables.clone(),
+            properties: values.properties.clone(),
+        }
+    }
+
     pub fn finish(self) -> (NameTable, VariableStore) {
         let store = VariableStore {
             variable_types: self.names.variables.types.clone(),

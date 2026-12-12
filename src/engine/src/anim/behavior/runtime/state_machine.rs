@@ -2,11 +2,12 @@
 //! which share the fade stack.
 
 use super::fade::{FadeSpec, FadeStack};
+use super::query::{is_cyclic, output_is_additive};
 use super::{Ctx, NodeData, PoseBuf, generate, handle_event, reset_subtree, visit};
-use crate::anim::behavior::format::{EffectSelfTransitionMode, PlaybackMode};
+use crate::anim::behavior::format::EffectSelfTransitionMode;
 use crate::anim::behavior::graph::{
-    NodeId, NodeKind, SelectorNode, StateMachineNode, StateNode, Transition, effect_params,
-    selector_params, state_machine_params,
+    CompiledBehavior, NodeId, NodeKind, SelectorNode, StateMachineNode, StateNode, Transition,
+    effect_params, selector_params, state_machine_params,
 };
 use crate::anim::behavior::names::EventId;
 use crate::utils::warn_once;
@@ -35,27 +36,27 @@ fn fades<'s>(ctx: &'s mut Ctx<'_>, id: NodeId) -> &'s mut FadeStack {
 }
 
 fn state_info<'a>(
-    ctx: &Ctx<'a>,
+    behavior: &'a CompiledBehavior,
     machine: &StateMachineNode,
     index: usize,
 ) -> Option<&'a StateNode> {
-    match ctx.kind(*machine.states.get(index)?) {
+    match &behavior.node(*machine.states.get(index)?).kind {
         NodeKind::State(state) => Some(state),
         _ => None,
     }
 }
 
 pub(super) fn state_generator(
-    ctx: &Ctx<'_>,
+    behavior: &CompiledBehavior,
     machine: &StateMachineNode,
     index: usize,
 ) -> Option<NodeId> {
-    state_info(ctx, machine, index)?.generator
+    state_info(behavior, machine, index)?.generator
 }
 
 fn index_of_state(ctx: &Ctx<'_>, machine: &StateMachineNode, state_id: i32) -> Option<usize> {
     (0..machine.states.len()).find(|&index| {
-        state_info(ctx, machine, index).is_some_and(|state| state.state_id == state_id)
+        state_info(ctx.behavior, machine, index).is_some_and(|state| state.state_id == state_id)
     })
 }
 
@@ -78,7 +79,7 @@ pub(super) fn activate_machine(ctx: &mut Ctx<'_>, id: NodeId, machine: &StateMac
     match start {
         Some(start) => {
             fades(ctx, id).reset(start);
-            if let Some(state) = state_info(ctx, machine, start) {
+            if let Some(state) = state_info(ctx.behavior, machine, start) {
                 ctx.raise_all(&state.enter_events);
             }
         }
@@ -109,8 +110,8 @@ fn find_transition<'a>(
     current: usize,
     event: Option<EventId>,
 ) -> Option<(usize, &'a Transition)> {
-    let own =
-        state_info(ctx, machine, current).map_or(&[][..], |state| state.transitions.as_slice());
+    let own = state_info(ctx.behavior, machine, current)
+        .map_or(&[][..], |state| state.transitions.as_slice());
     let candidates = own.iter().map(|transition| (transition, false)).chain(
         machine
             .wildcards
@@ -132,7 +133,7 @@ fn find_transition<'a>(
         let Some(to) = index_of_state(ctx, machine, transition.to_state_id) else {
             continue;
         };
-        if !state_info(ctx, machine, to).is_some_and(|state| state.enabled) {
+        if !state_info(ctx.behavior, machine, to).is_some_and(|state| state.enabled) {
             continue;
         }
         if wildcard && to == current && !transition.allow_self_from_wildcard {
@@ -167,29 +168,6 @@ fn effect_spec(
     }
 }
 
-/// Whether a generator loops: a cyclic self transition continues instead of restarting.
-fn is_cyclic(ctx: &Ctx<'_>, id: NodeId) -> bool {
-    match ctx.kind(id) {
-        NodeKind::Clip(clip) => matches!(clip.mode, PlaybackMode::Looping | PlaybackMode::PingPong),
-        NodeKind::StateMachine(machine) => match &ctx.states[id.index()].data {
-            NodeData::StateMachine(state) => state
-                .fades
-                .current()
-                .and_then(|current| state_generator(ctx, machine, current))
-                .is_some_and(|generator| is_cyclic(ctx, generator)),
-            _ => false,
-        },
-        NodeKind::Blender(blender) => blender.children.iter().any(|&child| match ctx.kind(child) {
-            NodeKind::BlenderChild(child) => child.generator.is_some_and(|g| is_cyclic(ctx, g)),
-            _ => false,
-        }),
-        NodeKind::ModifierGenerator { generator, .. } | NodeKind::Wrapper { generator } => {
-            generator.is_some_and(|generator| is_cyclic(ctx, generator))
-        }
-        _ => false,
-    }
-}
-
 fn start_transition(
     ctx: &mut Ctx<'_>,
     id: NodeId,
@@ -199,12 +177,12 @@ fn start_transition(
     effect: Option<NodeId>,
 ) {
     let (spec, self_mode) = effect_spec(ctx, effect);
-    let to_generator = state_generator(ctx, machine, to);
+    let to_generator = state_generator(ctx.behavior, machine, to);
     if from == to {
         let continues = match self_mode {
             EffectSelfTransitionMode::Continue => true,
             EffectSelfTransitionMode::ContinueIfCyclicBlendIfAcyclic => {
-                to_generator.is_some_and(|generator| is_cyclic(ctx, generator))
+                to_generator.is_some_and(|generator| is_cyclic(ctx.view(), generator))
             }
             // A blend with itself needs a second instance of the generator; it restarts instead.
             EffectSelfTransitionMode::Reset | EffectSelfTransitionMode::Blend => false,
@@ -213,10 +191,10 @@ fn start_transition(
             return;
         }
     }
-    if let Some(state) = state_info(ctx, machine, from) {
+    if let Some(state) = state_info(ctx.behavior, machine, from) {
         ctx.raise_all(&state.exit_events);
     }
-    if let Some(state) = state_info(ctx, machine, to) {
+    if let Some(state) = state_info(ctx.behavior, machine, to) {
         ctx.raise_all(&state.enter_events);
     }
     if let Some(event) = machine.change_event {
@@ -242,7 +220,7 @@ pub(super) fn advance_machine(ctx: &mut Ctx<'_>, id: NodeId, machine: &StateMach
     for (target, keep_output) in fades(ctx, id).targets_with_output() {
         let mark = ctx.output_mark();
         visit(ctx, machine.states[target], 0.0);
-        if let Some(generator) = state_generator(ctx, machine, target) {
+        if let Some(generator) = state_generator(ctx.behavior, machine, target) {
             visit(ctx, generator, dt);
         }
         if !keep_output {
@@ -264,17 +242,28 @@ pub(super) fn machine_event(
         start_transition(ctx, id, machine, current, to, transition.effect);
     }
     for receiver in receivers {
-        if let Some(generator) = state_generator(ctx, machine, receiver) {
+        if let Some(generator) = state_generator(ctx.behavior, machine, receiver) {
             handle_event(ctx, generator, event);
         }
     }
 }
 
-/// Blends the generators of the fade stack's layers into `out`.
-fn generate_layers(ctx: &mut Ctx<'_>, layers: Vec<(Option<NodeId>, f32)>, out: &mut PoseBuf) {
+/// Blends the generators of the fade stack's layers into `out`. The output is a delta when the
+/// layer being faded to is one; layers of the other kind are left out.
+fn generate_layers(
+    ctx: &mut Ctx<'_>,
+    id: NodeId,
+    layers: Vec<(Option<NodeId>, f32)>,
+    out: &mut PoseBuf,
+) {
     if let [(Some(generator), _)] = layers.as_slice() {
         generate(ctx, *generator, out);
         return;
+    }
+    let current = layers.last().and_then(|(generator, _)| *generator);
+    let additive = current.is_some_and(|current| output_is_additive(ctx.view(), current));
+    if additive {
+        out.identity_delta();
     }
     let behavior = ctx.behavior;
     let rest = &behavior.rest_pose;
@@ -282,11 +271,17 @@ fn generate_layers(ctx: &mut Ctx<'_>, layers: Vec<(Option<NodeId>, f32)>, out: &
         let Some(generator) = generator.filter(|_| weight > 0.0) else {
             continue;
         };
+        if output_is_additive(ctx.view(), generator) != additive {
+            warn(ctx, id, "fade-mixed-additive", || {
+                "cannot cross-fade between an additive and a full pose; the faded-out side is dropped".to_owned()
+            });
+            continue;
+        }
         let mut layer = ctx.scratch.pool.take(rest);
         generate(ctx, generator, &mut layer);
         if let Err(error) = out.accumulate(&layer, weight, None) {
-            warn_once("behavior-fade-blend", || {
-                format!("behavior: cross-fade failed: {error}")
+            warn(ctx, id, "fade-blend", || {
+                format!("cross-fade failed: {error}")
             });
         }
         ctx.scratch.pool.give(layer);
@@ -302,9 +297,9 @@ pub(super) fn generate_machine(
     let layers = fades(ctx, id)
         .weights()
         .into_iter()
-        .map(|(state, weight)| (state_generator(ctx, machine, state), weight))
+        .map(|(state, weight)| (state_generator(ctx.behavior, machine, state), weight))
         .collect();
-    generate_layers(ctx, layers, out);
+    generate_layers(ctx, id, layers, out);
 }
 
 fn selected_index(ctx: &Ctx<'_>, id: NodeId, selector: &SelectorNode) -> Option<usize> {
@@ -371,5 +366,5 @@ pub(super) fn generate_selector(
         .into_iter()
         .map(|(index, weight)| (Some(selector.generators[index]), weight))
         .collect();
-    generate_layers(ctx, layers, out);
+    generate_layers(ctx, id, layers, out);
 }

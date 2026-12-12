@@ -8,12 +8,14 @@ use super::super::format::{
     AssignVariablesModifierFields, BehaviorReferenceFields, BlendCurve, BlenderChildFields,
     BlenderGeneratorFields, BlendingEndMode, BlendingTransitionEffectFields,
     BoneSwitchBoneDataFields, BoneSwitchFields, BoneWeightArrayFields, ClipGeneratorFields,
-    DampingModifierFields, DefaultGeneratorFields, EvaluateExpressionModifierFields,
-    EventDrivenModifierFields, EventEveryNEventsModifierFields, EventOnDeactivateModifierFields,
-    EventOnFalseToTrueModifierFields, EventsFromRangeModifierFields, ExpressionConditionFields,
-    ExpressionData, IsActiveModifierFields, ManualSelectorFields, ModifierGeneratorFields,
-    ModifierListFields, ModifyOnceModifierFields, RawNode, RawTransition, StartStateMode,
-    StateInfoFields, StateMachineFields, TimerModifierFields, WrappedGeneratorFields,
+    CyclicBlendTransitionFields, DampingModifierFields, DefaultGeneratorFields,
+    EvaluateExpressionModifierFields, EventDrivenModifierFields, EventEveryNEventsModifierFields,
+    EventOnDeactivateModifierFields, EventOnFalseToTrueModifierFields,
+    EventsFromRangeModifierFields, ExpressionConditionFields, ExpressionData,
+    InterpValueModifierFields, IsActiveModifierFields, ManualSelectorFields,
+    ModifierGeneratorFields, ModifierListFields, ModifyOnceModifierFields, OffsetAnimationFields,
+    RawNode, RawTransition, StartStateMode, StateInfoFields, StateMachineFields,
+    TimerModifierFields, WrappedGeneratorFields,
 };
 use super::super::graph::{
     BlenderChildNode, BlenderNode, BlendingEffectNode, ClipNode, EventRangeNode, ExpressionNode,
@@ -271,6 +273,33 @@ impl Compiler<'_> {
                     mask_binding: None,
                 };
                 (NodeKind::BoneSwitchChild(child), Vec::new())
+            }
+            "BSBehaviorGraphSwapGenerator" => (NodeKind::GraphSwap, Vec::new()),
+            "BSOffsetAnimationGenerator" => {
+                let f: OffsetAnimationFields = parse(fields)?;
+                let kind = NodeKind::OffsetAnimation {
+                    default: scope.node(f.default_generator, issues),
+                    offset_clip: scope.node(f.offset_clip_generator, issues),
+                };
+                let params = vec![f.offset_variable, f.offset_range_start, f.offset_range_end];
+                (kind, params)
+            }
+            "BSCyclicBlendTransitionGenerator" => {
+                let f: CyclicBlendTransitionFields = parse(fields)?;
+                let kind = NodeKind::CyclicBlendTransition {
+                    blender: scope.node(f.blender_generator, issues),
+                    freeze: scope.raw_event(f.event_to_freeze_blend_value.as_ref(), issues),
+                    cross_blend: scope.raw_event(f.event_to_cross_blend.as_ref(), issues),
+                    curve: supported_curve(f.blend_curve, issues),
+                };
+                (kind, vec![f.transition_duration])
+            }
+            "BSInterpValueModifier" => {
+                let f: InterpValueModifierFields = parse(fields)?;
+                (
+                    NodeKind::InterpValue,
+                    vec![flag(f.enable), f.source, f.target, f.gain],
+                )
             }
             "hkbBehaviorReferenceGenerator" => {
                 let f: BehaviorReferenceFields = parse(fields)?;
@@ -627,6 +656,17 @@ const UNDERSTOOD_EFFECT_FLAGS: &[&str] = &[
     "ignoreToWorldFromModelRotation",
 ];
 
+/// Smooth and linear are exact; the other curves are reported and blended as smooth.
+fn supported_curve(curve: BlendCurve, issues: &mut Vec<Issue>) -> BlendCurve {
+    match curve {
+        BlendCurve::Smooth | BlendCurve::Linear => curve,
+        other => {
+            ignored(format!("blendCurve {other:?} (blended as smooth)"), issues);
+            BlendCurve::Smooth
+        }
+    }
+}
+
 fn blending_effect(f: &BlendingTransitionEffectFields, issues: &mut Vec<Issue>) -> Decoded {
     report_ignored_flags(
         &f.flags,
@@ -643,13 +683,7 @@ fn blending_effect(f: &BlendingTransitionEffectFields, issues: &mut Vec<Issue>) 
     if f.alignment_bone.is_some() {
         ignored("alignmentBone", issues);
     }
-    let curve = match f.blend_curve {
-        BlendCurve::Smooth | BlendCurve::Linear => f.blend_curve,
-        other => {
-            ignored(format!("blendCurve {other:?} (blended as smooth)"), issues);
-            BlendCurve::Smooth
-        }
-    };
+    let curve = supported_curve(f.blend_curve, issues);
     let kind = NodeKind::BlendingEffect(BlendingEffectNode {
         self_transition: f.self_transition_mode,
         event_mode: f.event_mode,
