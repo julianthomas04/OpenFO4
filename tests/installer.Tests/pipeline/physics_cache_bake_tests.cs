@@ -153,6 +153,37 @@ namespace InstallerTests.Pipeline
         }
 
         [Fact]
+        public void ABakeThatExitsZeroWithoutReportingCompletionFails()
+        {
+            RequireWindows();
+            var startInfo = FakeBake("echo physics-cache: total 4", "echo physics-cache: progress 4");
+
+            var thrown = Assert.Throws<InvalidOperationException>(() => PhysicsCacheBake.Run(startInfo, _phase, Ct));
+
+            Assert.Contains("exited 0 without reporting completion", thrown.Message, StringComparison.Ordinal);
+        }
+
+        [Fact]
+        public void ABakeThatExitsZeroAndPrintsNothingFails()
+        {
+            RequireWindows();
+            var startInfo = FakeBake("rem an exe that ignores the flag");
+
+            Assert.Throws<InvalidOperationException>(() => PhysicsCacheBake.Run(startInfo, _phase, Ct));
+        }
+
+        [Fact]
+        public void ACrashExitCodeIsAlsoReportedInHex()
+        {
+            RequireWindows();
+            var startInfo = FakeBake("exit /b -1073741819");
+
+            var thrown = Assert.Throws<InvalidOperationException>(() => PhysicsCacheBake.Run(startInfo, _phase, Ct));
+
+            Assert.Contains("code -1073741819 (0xC0000005)", thrown.Message, StringComparison.Ordinal);
+        }
+
+        [Fact]
         public void ABakeThatFailsWithoutAnyStderrSaysSo()
         {
             RequireWindows();
@@ -168,7 +199,7 @@ namespace InstallerTests.Pipeline
         public void TheStderrOfTheBakeEndsUpInTheInstallLog()
         {
             RequireWindows();
-            var startInfo = FakeBake(">&2 echo warning from the engine");
+            var startInfo = FakeBake(">&2 echo warning from the engine", "echo physics-cache: up to date");
 
             PhysicsCacheBake.Run(startInfo, _phase, Ct);
 
@@ -179,15 +210,18 @@ namespace InstallerTests.Pipeline
         public void CancellingKillsTheRunningBakeAndEndsTheRunWithACancellation()
         {
             RequireWindows();
-            var startInfo = FakeBake("echo physics-cache: total 10", "ping -n 120 127.0.0.1 >nul");
+            string probeName = "bakeprobe" + Guid.NewGuid().ToString("N");
+            File.Copy(Path.Combine(Environment.SystemDirectory, "ping.exe"), Path.Combine(_root.Path, probeName + ".exe"));
+            var startInfo = FakeBake("echo physics-cache: total 10", $"\"%~dp0{probeName}.exe\" -n 120 127.0.0.1 >nul");
             using var cancel = CancellationTokenSource.CreateLinkedTokenSource(Ct);
             var run = Task.Run(() => PhysicsCacheBake.Run(startInfo, _phase, cancel.Token), CancellationToken.None);
-            Assert.True(SpinWait.SpinUntil(() => Snapshot().Total == 10, Patience));
+            Assert.True(SpinWait.SpinUntil(() => Snapshot().Total == 10 && Process.GetProcessesByName(probeName).Length > 0, Patience));
 
             cancel.Cancel();
 
             Assert.ThrowsAny<OperationCanceledException>(() => run.WaitAsync(Patience, Ct).GetAwaiter().GetResult());
             Assert.DoesNotContain("did not exit within", _errors.ToString(), StringComparison.Ordinal);
+            Assert.True(SpinWait.SpinUntil(() => Process.GetProcessesByName(probeName).Length == 0, Patience), "the process the bake started is still running");
         }
 
         [Fact]

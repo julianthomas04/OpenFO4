@@ -254,6 +254,33 @@ namespace InstallerTests.Pipeline
             Assert.True(bakedAfterIt);
         }
 
+        [Theory]
+        [InlineData("meshes", nameof(IPipelineStages.ConvertMeshes))]
+        [InlineData("collision", nameof(IPipelineStages.ExtractCollision))]
+        [InlineData("textures-database", nameof(IPipelineStages.FinalizeDatabase))]
+        public async Task ThePhysicsCacheIsNeverBakedWhenALaneItReadsFails(string change, string failingStage)
+        {
+            var plan = InstalledExcept(change);
+            var stages = new RecordingStages(Locations);
+            stages.OnCall(failingStage, () => throw new InvalidOperationException("a lane failed"));
+
+            await Assert.ThrowsAsync<InvalidOperationException>(() => Finishes(Pipeline(plan, stages)));
+
+            Assert.DoesNotContain(nameof(IPipelineStages.BakePhysicsCache), stages.Calls);
+        }
+
+        [Fact]
+        public async Task TheLaneOfTheMeshesBeingCancelledMeansTheBakeNeverRuns()
+        {
+            var plan = InstalledExcept("meshes");
+            var stages = new RecordingStages(Locations);
+            stages.OnCall(nameof(IPipelineStages.ConvertMeshes), () => throw new OperationCanceledException());
+
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Finishes(Pipeline(plan, stages)));
+
+            Assert.DoesNotContain(nameof(IPipelineStages.BakePhysicsCache), stages.Calls);
+        }
+
         [Fact]
         public async Task AFailedBakeOfThePhysicsCacheFailsTheRunWithItsException()
         {

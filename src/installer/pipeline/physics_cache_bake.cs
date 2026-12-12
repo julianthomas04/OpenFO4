@@ -92,12 +92,12 @@ namespace AssetConverter.Pipeline
             WorkerProcesses.WaitForWorker(process, () => WorkerProcesses.Terminate(job, process), ct);
             elapsed.Stop();
             RequireSuccess(process.ExitCode, elapsed.Elapsed, stderrTail);
+            if (progress.Summary is not { } summary)
+                throw new InvalidOperationException(
+                    $"The physics cache bake failed: {GameFiles.ExecutableName} exited 0 without reporting completion (no 'done' or 'up to date' line); it may be a build that does not know {PhysicsCacheProtocol.Argument}.");
             progress.Complete();
-            if (progress.Summary is { } summary)
-            {
-                InstallProgress.SetDetail(phase, summary);
-                Console.WriteLine($"Physics cache {summary}.");
-            }
+            InstallProgress.SetDetail(phase, summary);
+            Console.WriteLine($"Physics cache {summary}.");
         }
 
         private static void RequireSuccess(int exitCode, TimeSpan elapsed, LineTail stderrTail)
@@ -105,7 +105,7 @@ namespace AssetConverter.Pipeline
             if (exitCode == 0) return;
             string tail = stderrTail.Text();
             throw new InvalidOperationException(
-                $"The physics cache bake failed: {GameFiles.ExecutableName} exited with code {exitCode} after {elapsed:mm\\:ss}."
+                $"The physics cache bake failed: {GameFiles.ExecutableName} exited with code {exitCode} (0x{(uint)exitCode:X8}) after {elapsed:mm\\:ss}."
                 + (tail.Length == 0 ? " It printed nothing to stderr." : $" Its last stderr lines:{Environment.NewLine}{tail}"));
         }
 

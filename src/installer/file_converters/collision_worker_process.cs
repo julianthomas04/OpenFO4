@@ -204,6 +204,8 @@ namespace AssetConverter
                     process.Start();
                     worker._job = WorkerProcesses.TryContainInJob(process);
                     WorkerProcesses.AttachToCoveringLease(process, worker._job);
+                    // The worker also lowers its own priority class (which its pool processes inherit), because the process started
+                    // here may be a launcher stub in front of the real interpreter.
                     WorkerProcesses.LowerPriority(process);
                     process.BeginOutputReadLine();
                     process.BeginErrorReadLine();
