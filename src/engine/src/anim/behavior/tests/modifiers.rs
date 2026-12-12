@@ -208,3 +208,52 @@ fn a_write_of_the_wrong_kind_fails_the_tick_without_applying_anything() {
     assert!(result.is_err());
     assert_eq!(instance.variables().variable(speed), Value::Real(1.0));
 }
+
+#[test]
+fn a_non_finite_write_is_rejected_and_changes_nothing() {
+    let mut graph = Graph::new("Behaviors/Test.hkx");
+    graph.variable("Speed", "real", json!(1.0));
+    let clip = graph.clip("Clip", "Idle.hkx", "looping");
+    let mut instance = instance(&graph.file(clip), &mut clips());
+    let speed = variable(&instance, "Speed");
+    for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        let result = instance.tick(0.1, &[(speed, Value::Real(bad))], &[]);
+        assert!(
+            matches!(result, Err(crate::anim::behavior::VariableError::NonFinite { .. })),
+            "{bad}: {result:?}"
+        );
+    }
+    assert_eq!(instance.variables().variable(speed), Value::Real(1.0));
+}
+
+#[test]
+fn a_modifier_runs_once_per_tick_however_many_event_rounds_the_tick_takes() {
+    let mut graph = Graph::new("Behaviors/Test.hkx");
+    graph.variable("Decay", "real", json!(1.0));
+    let pulse = graph.event("Pulse");
+    let step = graph.event("Step");
+    let evaluate = graph.node(
+        "hkbEvaluateExpressionModifier",
+        Some("Eval"),
+        json!({ "enable": true, "expressions": [
+            { "expression": "Decay = Decay * 0.5", "assignmentVariableIndex": -1, "assignmentEventIndex": -1, "eventMode": "sendOnTrue" },
+            { "expression": "true", "assignmentVariableIndex": -1, "assignmentEventIndex": pulse, "eventMode": "sendOnTrue" }
+        ] }),
+    );
+    let clip = graph.clip_with_triggers(
+        "Stepping",
+        "Idle.hkx",
+        "looping",
+        vec![trigger(0.05, step, false)],
+    );
+    let root = graph.modifier_generator(evaluate, clip);
+    let mut instance = instance(&graph.file(root), &mut clips());
+    let decay = variable(&instance, "Decay");
+
+    let output = tick(&mut instance, 0.1);
+    assert_eq!(event_names(&instance, &output), ["Step", "Pulse"]);
+    assert_eq!(instance.variables().variable(decay), Value::Real(0.5));
+    let output = tick(&mut instance, 0.1);
+    assert_eq!(event_names(&instance, &output), ["Pulse"]);
+    assert_eq!(instance.variables().variable(decay), Value::Real(0.25));
+}

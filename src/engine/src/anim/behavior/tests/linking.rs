@@ -56,12 +56,12 @@ fn referenced_graphs_share_events_and_variables_by_name() {
     );
     let mut instance = BehaviorInstance::new(behavior, &mut clips());
 
-    assert_eq!(tick(&mut instance, 0.1).active_state_path, ["Idle"]);
+    assert_eq!(tick(&mut instance, 0.1).path(), ["Idle"]);
     let walking = tick_event(&mut instance, 0.1, "Go");
-    assert_eq!(walking.active_state_path, ["Walk"]);
+    assert_eq!(walking.path(), ["Walk"]);
     assert_eq!(root_x(&walking), 2.0);
     let running = tick_with(&mut instance, 0.1, "Speed", Value::Real(2.0));
-    assert_eq!(running.active_state_path, ["Run"]);
+    assert_eq!(running.path(), ["Run"]);
 }
 
 #[test]

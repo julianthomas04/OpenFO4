@@ -41,6 +41,9 @@ pub struct ProjectFile {
     pub file: String,
     pub characters: Vec<String>,
     pub behaviors: Vec<String>,
+    /// What a transition effect's `eventMode: default` resolves to; absent in older conversions.
+    #[serde(default)]
+    pub default_event_mode: Option<EffectEventMode>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]

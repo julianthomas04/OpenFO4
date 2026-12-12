@@ -56,6 +56,16 @@ impl Value {
         }
     }
 
+    /// False for a NaN or infinite real, vector or quaternion component.
+    pub fn is_finite(&self) -> bool {
+        match *self {
+            Self::Real(value) => value.is_finite(),
+            Self::Vector(value) => value.is_finite(),
+            Self::Quaternion(value) => value.is_finite(),
+            Self::Bool(_) | Self::Int(_) | Self::Pointer(_) => true,
+        }
+    }
+
     /// Numeric view of a scalar value; `None` for vectors, quaternions and pointers.
     pub fn as_scalar(&self) -> Option<f32> {
         match *self {
@@ -101,6 +111,8 @@ pub enum VariableError {
         ty: VariableType,
         value: Value,
     },
+    #[error("variable {id:?} cannot hold the non-finite value {value:?}")]
+    NonFinite { id: VariableId, value: Value },
 }
 
 #[derive(Clone, Debug, Default)]
@@ -307,10 +319,12 @@ impl VariableStore {
     /// Whether `value` is of the variable's own kind, as [`Self::set_variable`] requires.
     pub fn check_variable(&self, id: VariableId, value: Value) -> Result<(), VariableError> {
         let ty = self.variable_types[id.0 as usize];
-        if value.kind_matches(ty) {
-            Ok(())
-        } else {
+        if !value.kind_matches(ty) {
             Err(VariableError::TypeMismatch { id, ty, value })
+        } else if !value.is_finite() {
+            Err(VariableError::NonFinite { id, value })
+        } else {
+            Ok(())
         }
     }
 
@@ -338,9 +352,13 @@ impl VariableStore {
         }
     }
 
-    /// Stores a numeric node output in a scalar slot, converting the way a C cast would; vector,
-    /// quaternion and pointer slots are left unchanged and reported as `false`.
+    /// Stores a numeric node output in a scalar slot, converting the way a C cast would. A
+    /// non-finite value, and any value for a vector, quaternion or pointer slot, is refused
+    /// (`false`) and leaves the slot unchanged.
     pub(super) fn set_scalar(&mut self, slot: ValueSlot, value: f32) -> bool {
+        if !value.is_finite() {
+            return false;
+        }
         let (ty, stored) = self.slot_mut(slot);
         *stored = match ty {
             VariableType::Bool => Value::Bool(value != 0.0),

@@ -82,9 +82,25 @@ fn flag(ctx: &Ctx<'_>, id: NodeId, param: usize) -> bool {
 /// Activates, runs and deactivates `modifier` in one go.
 fn run_once(ctx: &mut Ctx<'_>, modifier: Option<NodeId>) {
     if let Some(modifier) = modifier {
+        let run_modifiers = std::mem::replace(&mut ctx.run_modifiers, true);
         visit(ctx, modifier, 0.0);
         deactivate_node(ctx, modifier);
+        ctx.run_modifiers = run_modifiers;
     }
+}
+
+/// Whether modifier `id` may run its own logic now, and if so marks it as run this tick.
+fn claim_run(ctx: &mut Ctx<'_>, id: NodeId) -> bool {
+    if !ctx.run_modifiers {
+        return false;
+    }
+    let tick = ctx.tick;
+    let state = &mut ctx.states[id.index()];
+    if state.last_run_tick == tick {
+        return false;
+    }
+    state.last_run_tick = tick;
+    true
 }
 
 fn write_is_active(ctx: &mut Ctx<'_>, id: NodeId, active: bool) {
@@ -162,6 +178,8 @@ pub(super) fn advance(ctx: &mut Ctx<'_>, id: NodeId, kind: &NodeKind, dt: f32) {
                 visit(ctx, modifier, dt);
             }
         }
+        // Lists and event-driven wrappers only route; the modifiers that compute run once per tick.
+        _ if !claim_run(ctx, id) => {}
         NodeKind::Timer { alarm, repeat } => advance_timer(ctx, id, *alarm, *repeat, dt),
         NodeKind::EvaluateExpression(list) => evaluate_expressions(ctx, id, list),
         NodeKind::Damping { scalar: true } => advance_damping(ctx, id, dt),
@@ -275,7 +293,7 @@ fn evaluate_expressions(ctx: &mut Ctx<'_>, id: NodeId, list: &[ExpressionNode]) 
             .eval(ctx.vars, &|event| ctx.event_delivered(event));
         match expression.statement.target {
             Some(AssignTarget::Value(slot)) => {
-                ctx.vars.set_scalar(slot, value);
+                ctx.store(id, slot, value);
             }
             Some(AssignTarget::Event(event)) => {
                 let is_true = value != 0.0;

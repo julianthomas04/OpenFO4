@@ -146,7 +146,7 @@ pub fn load_first_person_animation(
                 file: character.file.clone(),
             })?;
     let root_file = files.load_behavior(&root_name)?;
-    let root = compile(&root_file, Some(&character), &skeleton, &mut files)
+    let root = compile(&root_file, Some(&character), None, &skeleton, &mut files)
         .map_err(|error| FirstPersonAnimationError::Compile(Box::new(error)))?;
     root.report().log("first-person root graph");
 

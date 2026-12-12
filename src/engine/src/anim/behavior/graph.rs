@@ -75,6 +75,8 @@ pub(super) struct Transition {
 
 #[derive(Clone, Debug)]
 pub(super) struct StateNode {
+    /// The state's name, or `#<stateId>`, as reported in the active state path.
+    pub path_name: Arc<str>,
     pub state_id: i32,
     pub generator: Option<NodeId>,
     pub transitions: Vec<Transition>,
@@ -579,6 +581,8 @@ pub struct CompiledBehavior {
     pub(super) masks: Vec<BoneWeights>,
     pub(super) rest_pose: Vec<Trs>,
     pub(super) skeleton: Arc<Skeleton>,
+    /// What `eventMode: default` was resolved to; swapped-in graphs use the same.
+    pub(super) default_event_mode: EffectEventMode,
     pub(super) report: GraphReport,
 }
 

@@ -1,5 +1,7 @@
 //! Read-only questions about the running tree, answered across swapped-in graphs.
 
+use std::sync::Arc;
+
 use super::{NodeData, NodeState, blender, state_machine};
 use crate::anim::behavior::format::PlaybackMode;
 use crate::anim::behavior::graph::{CompiledBehavior, NodeId, NodeKind};
@@ -121,7 +123,7 @@ pub(super) fn output_is_additive(view: View<'_>, id: NodeId) -> bool {
 pub(in crate::anim::behavior) fn active_state_path(
     view: View<'_>,
     id: NodeId,
-    path: &mut Vec<String>,
+    path: &mut Vec<Arc<str>>,
 ) {
     let state = view.state(id);
     if !state.active {
@@ -130,18 +132,9 @@ pub(in crate::anim::behavior) fn active_state_path(
     if let (NodeKind::StateMachine(machine), NodeData::StateMachine(data)) =
         (view.kind(id), &state.data)
         && let Some(current) = data.fades.current()
+        && let NodeKind::State(info) = view.kind(machine.states[current])
     {
-        let state_node = machine.states[current];
-        let label = &view.behavior.node(state_node).label;
-        path.push(
-            label
-                .name
-                .clone()
-                .unwrap_or_else(|| match view.kind(state_node) {
-                    NodeKind::State(info) => format!("#{}", info.state_id),
-                    _ => format!("#{}", label.id),
-                }),
-        );
+        path.push(Arc::clone(&info.path_name));
     }
     let next = match (view.kind(id), &state.data) {
         (NodeKind::StateMachine(_) | NodeKind::Selector(_), _) => {

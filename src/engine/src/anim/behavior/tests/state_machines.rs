@@ -55,22 +55,15 @@ fn an_event_switches_to_the_target_state() {
 
     let start = tick(&mut instance, 0.1);
     assert_eq!(root_x(&start), 1.0);
-    assert_eq!(start.active_state_path, ["Idle"]);
+    assert_eq!(start.path(), ["Idle"]);
 
     let walking = tick_event(&mut instance, 0.1, "Go");
     assert_eq!(root_x(&walking), 2.0);
-    assert_eq!(walking.active_state_path, ["Walk"]);
+    assert_eq!(walking.path(), ["Walk"]);
 
     let unchanged = tick_event(&mut instance, 0.1, "Go");
-    assert_eq!(
-        unchanged.active_state_path,
-        ["Walk"],
-        "Walk has no transition on Go"
-    );
-    assert_eq!(
-        tick_event(&mut instance, 0.1, "Back").active_state_path,
-        ["Idle"]
-    );
+    assert_eq!(unchanged.path(), ["Walk"], "Walk has no transition on Go");
+    assert_eq!(tick_event(&mut instance, 0.1, "Back").path(), ["Idle"]);
 }
 
 #[test]
@@ -85,18 +78,9 @@ fn a_wildcard_transition_applies_from_any_state_but_not_to_itself_by_default() {
     );
     let mut instance = instance(&file, &mut clips());
 
-    assert_eq!(
-        tick_event(&mut instance, 0.1, "ToWalk").active_state_path,
-        ["Walk"]
-    );
-    assert_eq!(
-        tick_event(&mut instance, 0.1, "ToIdle").active_state_path,
-        ["Idle"]
-    );
-    assert_eq!(
-        tick_event(&mut instance, 0.1, "ToIdle").active_state_path,
-        ["Idle"]
-    );
+    assert_eq!(tick_event(&mut instance, 0.1, "ToWalk").path(), ["Walk"]);
+    assert_eq!(tick_event(&mut instance, 0.1, "ToIdle").path(), ["Idle"]);
+    assert_eq!(tick_event(&mut instance, 0.1, "ToIdle").path(), ["Idle"]);
 }
 
 #[test]
@@ -109,10 +93,7 @@ fn a_disabled_transition_never_fires() {
         vec![],
     );
     let mut instance = instance(&file, &mut clips());
-    assert_eq!(
-        tick_event(&mut instance, 0.1, "Go").active_state_path,
-        ["Idle"]
-    );
+    assert_eq!(tick_event(&mut instance, 0.1, "Go").path(), ["Idle"]);
 }
 
 #[test]
@@ -128,16 +109,13 @@ fn a_condition_gates_an_event_transition() {
     );
     let mut instance = instance(&file, &mut clips());
 
-    assert_eq!(
-        tick_event(&mut instance, 0.1, "Go").active_state_path,
-        ["Idle"]
-    );
+    assert_eq!(tick_event(&mut instance, 0.1, "Go").path(), ["Idle"]);
     let speed = variable(&instance, "Speed");
     let go = event(&instance, "Go");
     let output = instance
         .tick(0.1, &[(speed, Value::Real(1.0))], &[go])
         .unwrap();
-    assert_eq!(output.active_state_path, ["Walk"]);
+    assert_eq!(output.path(), ["Walk"]);
 }
 
 #[test]
@@ -152,9 +130,9 @@ fn a_condition_without_an_event_fires_as_soon_as_it_holds() {
     );
     let mut instance = instance(&file, &mut clips());
 
-    assert_eq!(tick(&mut instance, 0.1).active_state_path, ["Idle"]);
+    assert_eq!(tick(&mut instance, 0.1).path(), ["Idle"]);
     assert_eq!(
-        tick_with(&mut instance, 0.1, "Speed", Value::Real(0.75)).active_state_path,
+        tick_with(&mut instance, 0.1, "Speed", Value::Real(0.75)).path(),
         ["Walk"]
     );
 }
@@ -176,7 +154,7 @@ fn a_blending_effect_crossfades_over_its_duration() {
     assert_close(root_x(&tick(&mut instance, 0.5)), 1.75);
     let done = tick(&mut instance, 0.5);
     assert_close(root_x(&done), 2.0);
-    assert_eq!(done.active_state_path, ["Walk"]);
+    assert_eq!(done.path(), ["Walk"]);
 }
 
 #[test]
@@ -220,12 +198,12 @@ fn a_clip_trigger_raises_an_event_that_drives_a_transition_in_the_same_tick() {
     let mut instance = instance(&file, &mut clips);
 
     let midway = tick(&mut instance, 0.5);
-    assert_eq!(midway.active_state_path, ["Attack"]);
+    assert_eq!(midway.path(), ["Attack"]);
     assert_eq!(midway.graph_events, Vec::<EventId>::new());
 
     let finished = tick(&mut instance, 0.6);
     assert_eq!(event_names(&instance, &finished), ["Done"]);
-    assert_eq!(finished.active_state_path, ["Idle"]);
+    assert_eq!(finished.path(), ["Idle"]);
     assert_eq!(root_x(&finished), 1.0);
 }
 
@@ -239,7 +217,7 @@ fn a_start_state_bound_to_a_variable_is_read_on_activation() {
     states.graph.bind(machine, "startStateId", start);
     let file = states.graph.file(machine);
     let mut instance = instance(&file, &mut clips());
-    assert_eq!(tick(&mut instance, 0.1).active_state_path, ["Walk"]);
+    assert_eq!(tick(&mut instance, 0.1).path(), ["Walk"]);
 }
 
 #[test]
@@ -316,13 +294,47 @@ fn annotating_clips(output: &AnimOutput) -> Vec<&str> {
 }
 
 #[test]
-fn both_sides_of_a_crossfade_annotate_by_default() {
-    let (file, mut clips) = footstep_crossfade("default");
+fn process_all_lets_both_sides_of_a_crossfade_annotate() {
+    let (file, mut clips) = footstep_crossfade("processAll");
     let mut instance = instance(&file, &mut clips);
     tick(&mut instance, 0.0);
     assert_eq!(
         annotating_clips(&tick_event(&mut instance, 0.1, "Go")),
         ["Walk", "Run"]
+    );
+}
+
+#[test]
+fn default_event_mode_follows_the_project() {
+    let (file, mut clips) = footstep_crossfade("default");
+    let project: crate::anim::behavior::format::ProjectFile = serde_json::from_value(json!({
+        "schema": 1, "file": "Test.hkx", "characters": [], "behaviors": [], "defaultEventMode": "processAll"
+    }))
+    .unwrap();
+    let behavior = compile(
+        &file,
+        None,
+        Some(&project),
+        &skeleton(),
+        &mut TestBehaviors::default(),
+    )
+    .unwrap();
+    let mut instance = BehaviorInstance::new(Arc::new(behavior), &mut clips);
+    tick(&mut instance, 0.0);
+    assert_eq!(
+        annotating_clips(&tick_event(&mut instance, 0.1, "Go")),
+        ["Walk", "Run"]
+    );
+}
+
+#[test]
+fn default_event_mode_without_a_project_ignores_the_state_being_left() {
+    let (file, mut clips) = footstep_crossfade("default");
+    let mut instance = instance(&file, &mut clips);
+    tick(&mut instance, 0.0);
+    assert_eq!(
+        annotating_clips(&tick_event(&mut instance, 0.1, "Go")),
+        ["Run"]
     );
 }
 

@@ -44,6 +44,8 @@ pub(super) fn with_swapped<R>(
         vars: ctx.vars,
         scratch: ctx.scratch,
         pass: ctx.pass,
+        tick: ctx.tick,
+        run_modifiers: ctx.run_modifiers,
     };
     Some(f(&mut sub_ctx, behavior.root))
 }

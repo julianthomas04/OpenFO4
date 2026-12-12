@@ -340,11 +340,22 @@ pub(crate) fn compiled(
     file: &BehaviorFile,
     behaviors: &mut TestBehaviors,
 ) -> Arc<CompiledBehavior> {
-    Arc::new(compile(file, None, &skeleton(), behaviors).unwrap())
+    Arc::new(compile(file, None, None, &skeleton(), behaviors).unwrap())
 }
 
 pub(crate) fn instance(file: &BehaviorFile, clips: &mut TestClips) -> BehaviorInstance {
     BehaviorInstance::new(compiled(file, &mut TestBehaviors::default()), clips)
+}
+
+/// The active state path as plain names.
+pub(crate) trait StatePath {
+    fn path(&self) -> Vec<&str>;
+}
+
+impl StatePath for AnimOutput {
+    fn path(&self) -> Vec<&str> {
+        self.active_state_path.iter().map(|name| &**name).collect()
+    }
 }
 
 pub(crate) fn root_x(output: &AnimOutput) -> f32 {

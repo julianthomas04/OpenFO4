@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use super::clips::BehaviorResolver;
-use super::format::{BehaviorFile, CharacterFile, SCHEMA_VERSION};
+use super::format::{BehaviorFile, CharacterFile, EffectEventMode, ProjectFile, SCHEMA_VERSION};
 use super::graph::{CompiledBehavior, Node, NodeId, NodeKind, Role};
 use super::names::{MaskId, NameTable, NameTableBuilder, VariableStore};
 use super::report::{GraphReport, Issue, NodeLabel};
@@ -28,15 +28,26 @@ pub enum CompileError {
     Unusable { file: String, issue: Issue },
 }
 
+/// Without a project, `eventMode: default` resolves like every installed FO4 project says:
+/// ignore the events of the generator being left.
+const FALLBACK_EVENT_MODE: EffectEventMode = EffectEventMode::IgnoreFromGenerator;
+
 /// Compiles `root` (and, through `resolver`, every behavior it references) for `skeleton`.
-/// `character` supplies the character properties and their bone weight arrays.
+/// `character` supplies the character properties and their bone weight arrays; `project` the
+/// mode a transition effect's `eventMode: default` stands for.
 pub fn compile(
     root: &BehaviorFile,
     character: Option<&CharacterFile>,
+    project: Option<&ProjectFile>,
     skeleton: &Skeleton,
     resolver: &mut dyn BehaviorResolver,
 ) -> Result<CompiledBehavior, CompileError> {
+    let default_event_mode = project
+        .and_then(|project| project.default_event_mode)
+        .filter(|mode| *mode != EffectEventMode::Default)
+        .unwrap_or(FALLBACK_EVENT_MODE);
     let mut compiler = Compiler {
+        default_event_mode,
         skeleton,
         resolver,
         names: NameTableBuilder::default(),
@@ -72,6 +83,7 @@ pub(super) fn compile_swapped(
     resolver: &mut dyn BehaviorResolver,
 ) -> Result<CompiledBehavior, CompileError> {
     let compiler = Compiler {
+        default_event_mode: base.default_event_mode,
         skeleton: &base.skeleton,
         resolver,
         names: NameTableBuilder::resume(names.clone(), values),
@@ -93,6 +105,8 @@ enum CharacterArray {
 }
 
 struct Compiler<'a> {
+    /// Replaces `eventMode: default` in transition effects.
+    default_event_mode: EffectEventMode,
     skeleton: &'a Skeleton,
     resolver: &'a mut dyn BehaviorResolver,
     names: NameTableBuilder,
@@ -139,6 +153,7 @@ impl Compiler<'_> {
             masks: self.masks,
             rest_pose: skeleton.rest_pose().to_vec(),
             skeleton,
+            default_event_mode: self.default_event_mode,
             report: self.report,
         })
     }

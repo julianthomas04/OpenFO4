@@ -53,7 +53,7 @@ impl FadeStack {
         self.layers.push(Layer {
             target,
             fade: None,
-            event_mode: EffectEventMode::Default,
+            event_mode: EffectEventMode::ProcessAll,
         });
     }
 
@@ -150,7 +150,7 @@ mod tests {
         FadeSpec {
             duration,
             curve: BlendCurve::Linear,
-            event_mode: EffectEventMode::Default,
+            event_mode: EffectEventMode::ProcessAll,
         }
     }
 
@@ -193,7 +193,7 @@ mod tests {
             Some(FadeSpec {
                 duration: 1.0,
                 curve: BlendCurve::Smooth,
-                event_mode: EffectEventMode::Default,
+                event_mode: EffectEventMode::ProcessAll,
             }),
             4,
         );

@@ -143,10 +143,7 @@ fn an_invalid_expression_is_reported_and_its_transition_never_fires() {
         [(None, Issue::Expression { expression, .. })] if expression == "Speed >> 2"
     ));
     let mut instance = BehaviorInstance::new(behavior, &mut TestClips::default());
-    assert_eq!(
-        tick_event(&mut instance, 0.1, "Go").active_state_path,
-        ["Idle"]
-    );
+    assert_eq!(tick_event(&mut instance, 0.1, "Go").path(), ["Idle"]);
 }
 
 #[test]
@@ -183,6 +180,13 @@ fn rebinding_clips_replaces_the_clip_report() {
 fn a_file_of_another_schema_is_rejected() {
     let mut file = Graph::new("Behaviors/Test.hkx").file(0);
     file.schema = 2;
-    let error = compile(&file, None, &skeleton(), &mut TestBehaviors::default()).unwrap_err();
+    let error = compile(
+        &file,
+        None,
+        None,
+        &skeleton(),
+        &mut TestBehaviors::default(),
+    )
+    .unwrap_err();
     assert!(error.to_string().contains("schema 2"), "{error}");
 }

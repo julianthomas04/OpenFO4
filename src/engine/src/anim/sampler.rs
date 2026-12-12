@@ -8,6 +8,8 @@ use super::skeleton::Trs;
 pub enum SampleError {
     #[error("pose has {pose} joints but the clip was bound to a skeleton of {bound}")]
     PoseSizeMismatch { pose: usize, bound: usize },
+    #[error("animated-joint flags cover {flags} joints but the pose has {pose}")]
+    AnimatedFlagsMismatch { flags: usize, pose: usize },
     #[error("binding has {binding} tracks but the clip has {clip}")]
     BindingMismatch { binding: usize, clip: usize },
     #[error("cursors cover {cursors} tracks but the clip has {clip}")]
@@ -68,7 +70,8 @@ fn sample_keys<T: Interpolate>(keys: &Keys<T>, t: f32, cursor: &mut SampleCursor
     let times = keys.times();
     let values = keys.values();
     let last = times.len() - 1;
-    if t <= times[0] {
+    // `!(t > first)` also catches NaN, which would otherwise index before the first key.
+    if !(t > times[0]) {
         return values[0];
     }
     if t >= times[last] {
@@ -106,9 +109,9 @@ pub fn sample_reporting_animated(
     animated_joints: &mut [bool],
 ) -> Result<(), SampleError> {
     if animated_joints.len() != pose.len() {
-        return Err(SampleError::PoseSizeMismatch {
-            pose: animated_joints.len(),
-            bound: pose.len(),
+        return Err(SampleError::AnimatedFlagsMismatch {
+            flags: animated_joints.len(),
+            pose: pose.len(),
         });
     }
     animated_joints.fill(false);
@@ -496,7 +499,7 @@ mod tests {
         .unwrap_err();
         assert!(matches!(
             err,
-            SampleError::PoseSizeMismatch { pose: 2, bound: 1 }
+            SampleError::AnimatedFlagsMismatch { flags: 2, pose: 1 }
         ));
     }
 

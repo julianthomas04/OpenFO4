@@ -8,8 +8,8 @@ use super::locomotion::LocomotionTracker;
 use super::outputs::{self, ActorEvent};
 use crate::anim::behavior::format::VariableType;
 use crate::anim::behavior::{
-    BehaviorInstance, BehaviorResolver, CompiledBehavior, EventId, NameTable, SwapError, Value,
-    VariableError, VariableId,
+    AnimOutput, BehaviorInstance, BehaviorResolver, CompiledBehavior, EventId, NameTable,
+    SwapError, Value, VariableError, VariableId,
 };
 use crate::anim::pose_ops;
 use crate::anim::skeleton::{Skeleton, Trs};
@@ -65,7 +65,9 @@ pub struct ActorAnimator {
     current_pose: Vec<Trs>,
     /// Rest translation of every joint without a parent.
     roots: Vec<(usize, glam::Vec3)>,
-    active_state_path: Vec<String>,
+    /// Reused by every tick of the behavior instance.
+    output: AnimOutput,
+    active_state_path: Vec<Arc<str>>,
 }
 
 impl ActorAnimator {
@@ -92,6 +94,7 @@ impl ActorAnimator {
             previous_pose: rest.clone(),
             current_pose: rest,
             roots: root_joints(&skeleton),
+            output: AnimOutput::default(),
             active_state_path: Vec::new(),
         };
         animator.swap_in(&SwapTarget::Unarmed)?;
@@ -145,7 +148,9 @@ impl ActorAnimator {
             }
         }
 
-        let output = self.instance.tick(dt, &typed, &event_ids)?;
+        self.instance
+            .tick_into(dt, &typed, &event_ids, &mut self.output)?;
+        let output = &self.output;
         let names = self.instance.names();
         let raised: Vec<&str> = output
             .graph_events
@@ -167,13 +172,13 @@ impl ActorAnimator {
         );
 
         std::mem::swap(&mut self.previous_pose, &mut self.current_pose);
-        self.current_pose = output.local_pose;
+        self.current_pose.clone_from(&output.local_pose);
         for &(joint, rest) in &self.roots {
             let translation = &mut self.current_pose[joint].translation;
             translation.x = rest.x;
             translation.z = rest.z;
         }
-        self.active_state_path = output.active_state_path;
+        self.active_state_path.clone_from(&output.active_state_path);
         Ok(())
     }
 
@@ -195,7 +200,7 @@ impl ActorAnimator {
     }
 
     /// Names of the dominant active states after the last tick, from the root down.
-    pub fn active_state_path(&self) -> &[String] {
+    pub fn active_state_path(&self) -> &[Arc<str>] {
         &self.active_state_path
     }
 

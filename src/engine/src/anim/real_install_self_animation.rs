@@ -160,8 +160,14 @@ fn compile_root(
 ) -> (Arc<CompiledBehavior>, GraphReport) {
     let root: BehaviorFile = install.read_json(ROOT_BEHAVIOR_FILE);
     let character: CharacterFile = install.read_json(CHARACTER_FILE);
-    let compiled = compile(&root, Some(&character), &install.skeleton(), behaviors)
-        .unwrap_or_else(|e| panic!("the first-person root does not compile: {e}"));
+    let compiled = compile(
+        &root,
+        Some(&character),
+        None,
+        &install.skeleton(),
+        behaviors,
+    )
+    .unwrap_or_else(|e| panic!("the first-person root does not compile: {e}"));
     let report = compiled.report().clone();
     (Arc::new(compiled), report)
 }

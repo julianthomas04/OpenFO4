@@ -81,7 +81,7 @@ fn a_swapped_graph_runs_in_place_of_the_swap_node_from_the_next_tick() {
     assert!(report.is_empty(), "{report:?}");
     let output = tick(&mut instance, 0.1);
     assert_close(root_x(&output), 2.0);
-    assert_eq!(output.active_state_path, ["Ready"]);
+    assert_eq!(output.path(), ["Ready"]);
 }
 
 #[test]
@@ -92,11 +92,7 @@ fn swapped_graphs_share_events_and_variables_by_name() {
         .unwrap();
     let sync = variable(&instance, "iSyncState");
     let output = instance.tick(0.1, &[(sync, Value::Int(1))], &[]).unwrap();
-    assert_eq!(
-        output.active_state_path,
-        ["Firing"],
-        "start state read on activation"
-    );
+    assert_eq!(output.path(), ["Firing"], "start state read on activation");
 
     instance
         .swap_graph(MELEE, &mut behaviors(), &mut clips())
@@ -104,7 +100,7 @@ fn swapped_graphs_share_events_and_variables_by_name() {
     let output = instance.tick(0.1, &[(sync, Value::Int(0))], &[]).unwrap();
     assert_close(root_x(&output), 3.0);
     assert_eq!(
-        tick_event(&mut instance, 0.1, "Fire").active_state_path,
+        tick_event(&mut instance, 0.1, "Fire").path(),
         ["Firing"],
         "the root's Fire reaches the swapped graph"
     );

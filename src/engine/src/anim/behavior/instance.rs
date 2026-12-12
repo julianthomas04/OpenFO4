@@ -20,14 +20,14 @@ use crate::utils::warn_once;
 /// round wait for the next tick.
 const MAX_EVENT_ROUNDS: usize = 8;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct AnimOutput {
     pub local_pose: Vec<Trs>,
     pub annotations: Vec<Annotation>,
     /// Events the graph raised this tick, in order.
     pub graph_events: Vec<EventId>,
     /// Names of the dominant active states from the root state machine down.
-    pub active_state_path: Vec<String>,
+    pub active_state_path: Vec<Arc<str>>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -49,9 +49,9 @@ pub struct BehaviorInstance {
     /// Graphs compiled for swapping, by normalized behavior name.
     swap_cache: HashMap<String, Arc<CompiledBehavior>>,
     clip_report: GraphReport,
-    /// Events raised too late in the previous tick to be delivered in it.
-    pending: Vec<EventId>,
     pass: u32,
+    /// Counts ticks, so modifiers can run once per tick.
+    tick: u64,
     scratch: TickScratch,
 }
 
@@ -67,7 +67,7 @@ impl BehaviorInstance {
             names,
             swap_cache: HashMap::new(),
             clip_report: GraphReport::default(),
-            pending: Vec::new(),
+            tick: 0,
             pass: 0,
             scratch: TickScratch::default(),
         };
@@ -166,13 +166,27 @@ impl BehaviorInstance {
     }
 
     /// Applies `variable_writes`, delivers `events_in`, advances by `dt` seconds and builds the
-    /// pose. A write of the wrong kind fails the tick before anything changes.
+    /// pose. A write of the wrong kind or a non-finite value fails the tick before anything
+    /// changes. Allocates a fresh output; per-frame callers should use [`Self::tick_into`].
     pub fn tick(
         &mut self,
         dt: f32,
         variable_writes: &[(VariableId, Value)],
         events_in: &[EventId],
     ) -> Result<AnimOutput, VariableError> {
+        let mut output = AnimOutput::default();
+        self.tick_into(dt, variable_writes, events_in, &mut output)?;
+        Ok(output)
+    }
+
+    /// [`Self::tick`] into a caller-owned output whose buffers are reused from tick to tick.
+    pub fn tick_into(
+        &mut self,
+        dt: f32,
+        variable_writes: &[(VariableId, Value)],
+        events_in: &[EventId],
+        out: &mut AnimOutput,
+    ) -> Result<(), VariableError> {
         for &(id, value) in variable_writes {
             self.variables.check_variable(id, value)?;
         }
@@ -182,12 +196,12 @@ impl BehaviorInstance {
         let dt = if dt.is_finite() { dt.max(0.0) } else { 0.0 };
         let behavior = Arc::clone(&self.behavior);
         let root = behavior.root;
-        self.scratch.raised.clear();
+        self.tick += 1;
+        // `raised` keeps what the last tick could not deliver; it goes first.
         self.scratch.all_raised.clear();
         self.scratch.delivered.clear();
         self.scratch.annotations.clear();
-        let mut queue = std::mem::take(&mut self.pending);
-        queue.extend_from_slice(events_in);
+        self.scratch.raised.extend_from_slice(events_in);
 
         let mut ctx = Ctx {
             behavior: &behavior,
@@ -195,23 +209,23 @@ impl BehaviorInstance {
             vars: &mut self.variables,
             scratch: &mut self.scratch,
             pass: self.pass,
+            tick: self.tick,
+            run_modifiers: false,
         };
         if !ctx.states[root.index()].active {
             run_pass(&mut ctx, root, 0.0);
-            queue.append(&mut ctx.scratch.raised);
         }
-        deliver(&mut ctx, root, queue);
+        ctx.run_modifiers = true;
+        deliver_raised(&mut ctx, root);
         run_pass(&mut ctx, root, dt);
         for _ in 0..MAX_EVENT_ROUNDS {
-            let raised = std::mem::take(&mut ctx.scratch.raised);
-            if raised.is_empty() {
+            if ctx.scratch.raised.is_empty() {
                 break;
             }
-            deliver(&mut ctx, root, raised);
+            deliver_raised(&mut ctx, root);
             run_pass(&mut ctx, root, 0.0);
         }
-        let leftover = std::mem::take(&mut ctx.scratch.raised);
-        if !leftover.is_empty() {
+        if !ctx.scratch.raised.is_empty() {
             warn_once(
                 &format!("behavior-event-rounds:{}", behavior.graph_files[0]),
                 || {
@@ -236,16 +250,17 @@ impl BehaviorInstance {
                 },
             );
         }
-        let mut path = Vec::new();
-        active_state_path(ctx.view(), root, &mut path);
+        out.local_pose.clear();
+        out.local_pose.extend_from_slice(&pose.local);
+        ctx.scratch.pool.give(pose);
+        out.active_state_path.clear();
+        active_state_path(ctx.view(), root, &mut out.active_state_path);
         self.pass = ctx.pass;
-        self.pending = leftover;
-        Ok(AnimOutput {
-            local_pose: pose.local,
-            annotations: std::mem::take(&mut self.scratch.annotations),
-            graph_events: std::mem::take(&mut self.scratch.all_raised),
-            active_state_path: path,
-        })
+        out.annotations.clear();
+        std::mem::swap(&mut out.annotations, &mut self.scratch.annotations);
+        out.graph_events.clear();
+        std::mem::swap(&mut out.graph_events, &mut self.scratch.all_raised);
+        Ok(())
     }
 }
 
@@ -274,34 +289,26 @@ fn bind_clip_states(
         };
         let file = behavior.file_of(NodeId(index as u32));
         let animation = clip.animation.as_deref().unwrap_or_default();
-        let bound = clip
-            .animation
-            .as_deref()
-            .and_then(|name| clips.clip(name))
-            .filter(|bound| {
-                let joints = bound.binding.joint_count();
-                if joints != joint_count {
-                    report.push(
-                        file,
-                        Some(node.label.clone()),
-                        Issue::ClipSkeletonMismatch {
-                            animation: animation.to_owned(),
-                            joints,
-                            expected: joint_count,
-                        },
-                    );
-                }
-                joints == joint_count
-            });
-        if bound.is_none() {
-            report.push(
-                file,
-                Some(node.label.clone()),
-                Issue::UnresolvedClip {
+        let resolved = clip.animation.as_deref().and_then(|name| clips.clip(name));
+        let issue = match &resolved {
+            None => Some(Issue::UnresolvedClip {
+                animation: animation.to_owned(),
+            }),
+            Some(bound) if bound.binding.joint_count() != joint_count => {
+                Some(Issue::ClipSkeletonMismatch {
                     animation: animation.to_owned(),
-                },
-            );
-        }
+                    joints: bound.binding.joint_count(),
+                    expected: joint_count,
+                })
+            }
+            Some(_) => None,
+        };
+        let bound = if let Some(issue) = issue {
+            report.push(file, Some(node.label.clone()), issue);
+            None
+        } else {
+            resolved
+        };
         let time = state.time;
         state.bind(bound);
         state.time = time;
@@ -315,9 +322,13 @@ fn run_pass(ctx: &mut Ctx<'_>, root: NodeId, dt: f32) {
     deactivate_unreached(ctx);
 }
 
-fn deliver(ctx: &mut Ctx<'_>, root: NodeId, events: Vec<EventId>) {
-    for event in events {
+/// Delivers everything raised so far; what the delivery raises waits for the next round.
+fn deliver_raised(ctx: &mut Ctx<'_>, root: NodeId) {
+    std::mem::swap(&mut ctx.scratch.raised, &mut ctx.scratch.delivering);
+    for index in 0..ctx.scratch.delivering.len() {
+        let event = ctx.scratch.delivering[index];
         ctx.scratch.delivered.push(event);
         handle_event(ctx, root, event);
     }
+    ctx.scratch.delivering.clear();
 }

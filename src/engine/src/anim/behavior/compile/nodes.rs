@@ -8,7 +8,7 @@ use super::super::format::{
     AssignVariablesModifierFields, BehaviorReferenceFields, BlendCurve, BlenderChildFields,
     BlenderGeneratorFields, BlendingEndMode, BlendingTransitionEffectFields,
     BoneSwitchBoneDataFields, BoneSwitchFields, BoneWeightArrayFields, ClipGeneratorFields,
-    CyclicBlendTransitionFields, DampingModifierFields, DefaultGeneratorFields,
+    CyclicBlendTransitionFields, DampingModifierFields, DefaultGeneratorFields, EffectEventMode,
     EvaluateExpressionModifierFields, EventDrivenModifierFields, EventEveryNEventsModifierFields,
     EventOnDeactivateModifierFields, EventOnFalseToTrueModifierFields,
     EventsFromRangeModifierFields, ExpressionConditionFields, ExpressionData,
@@ -235,7 +235,9 @@ impl Compiler<'_> {
         Ok(match raw.class.as_str() {
             "hkbClipGenerator" => clip(scope, &parse(fields)?, issues),
             "hkbStateMachine" => state_machine(scope, &parse(fields)?, issues),
-            "hkbStateMachineStateInfo" => state(scope, &parse(fields)?, issues),
+            "hkbStateMachineStateInfo" => {
+                state(scope, raw.name.as_deref(), &parse(fields)?, issues)
+            }
             "hkbBlenderGenerator" => blender(scope, &parse(fields)?, issues),
             "hkbBlenderGeneratorChild" => blender_child(scope, &parse(fields)?, issues),
             "hkbManualSelectorGenerator" => selector(scope, &parse(fields)?, issues),
@@ -306,7 +308,9 @@ impl Compiler<'_> {
                 let generator = self.compile_reference(scope, label, &f.behavior_name);
                 (NodeKind::Wrapper { generator }, Vec::new())
             }
-            "hkbBlendingTransitionEffect" => blending_effect(&parse(fields)?, issues),
+            "hkbBlendingTransitionEffect" => {
+                blending_effect(&parse(fields)?, self.default_event_mode, issues)
+            }
             "hkbExpressionCondition" => {
                 let f: ExpressionConditionFields = parse(fields)?;
                 match parse_condition(&f.expression, |name| scope.identifier(name)) {
@@ -553,7 +557,12 @@ fn state_machine(
     (kind, vec![f.start_state_id as f32])
 }
 
-fn state(scope: &GraphScope<'_>, f: &StateInfoFields, issues: &mut Vec<Issue>) -> Decoded {
+fn state(
+    scope: &GraphScope<'_>,
+    name: Option<&str>,
+    f: &StateInfoFields,
+    issues: &mut Vec<Issue>,
+) -> Decoded {
     if !f.listeners.is_empty() {
         ignored("state listeners", issues);
     }
@@ -562,7 +571,9 @@ fn state(scope: &GraphScope<'_>, f: &StateInfoFields, issues: &mut Vec<Issue>) -
             .filter_map(|event| scope.event(event.id, issues))
             .collect()
     };
+    let path_name = name.map_or_else(|| format!("#{}", f.state_id), str::to_owned);
     let kind = NodeKind::State(StateNode {
+        path_name: path_name.into(),
         state_id: f.state_id,
         generator: scope.node(f.generator, issues),
         transitions: transitions(scope, &f.transitions, issues),
@@ -667,7 +678,11 @@ fn supported_curve(curve: BlendCurve, issues: &mut Vec<Issue>) -> BlendCurve {
     }
 }
 
-fn blending_effect(f: &BlendingTransitionEffectFields, issues: &mut Vec<Issue>) -> Decoded {
+fn blending_effect(
+    f: &BlendingTransitionEffectFields,
+    default_event_mode: EffectEventMode,
+    issues: &mut Vec<Issue>,
+) -> Decoded {
     report_ignored_flags(
         &f.flags,
         UNDERSTOOD_EFFECT_FLAGS,
@@ -686,7 +701,10 @@ fn blending_effect(f: &BlendingTransitionEffectFields, issues: &mut Vec<Issue>) 
     let curve = supported_curve(f.blend_curve, issues);
     let kind = NodeKind::BlendingEffect(BlendingEffectNode {
         self_transition: f.self_transition_mode,
-        event_mode: f.event_mode,
+        event_mode: match f.event_mode {
+            EffectEventMode::Default => default_event_mode,
+            explicit => explicit,
+        },
         curve,
     });
     (kind, vec![f.duration])

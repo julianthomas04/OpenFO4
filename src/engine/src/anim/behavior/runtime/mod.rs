@@ -16,6 +16,7 @@ use super::names::{EventId, MaskId, PointerTarget, Value, ValueSlot, VariableSto
 use crate::anim::pose_ops::BoneWeights;
 use crate::utils::{debug_once, warn_once};
 pub(super) use clip::ClipState;
+use clip::Crossed;
 pub(super) use pose_buf::{PoseBuf, PosePool};
 pub(super) use query::{View, active_state_path};
 pub(super) use swap::{SubGraph, SwapState};
@@ -44,6 +45,9 @@ pub(super) enum NodeData {
 pub(super) struct NodeState {
     pub active: bool,
     last_pass: u32,
+    /// The tick a modifier last ran in: modifiers run at most once per tick, however many
+    /// event rounds the tick takes.
+    last_run_tick: u64,
     /// Bindings stop updating `params` while set (a frozen cyclic blend).
     inputs_frozen: bool,
     /// Current values of the bindable members.
@@ -72,6 +76,7 @@ impl NodeState {
         Self {
             active: false,
             last_pass: 0,
+            last_run_tick: 0,
             inputs_frozen: false,
             params: params.to_vec(),
             data,
@@ -84,12 +89,18 @@ impl NodeState {
 pub(super) struct TickScratch {
     /// Raised and not yet delivered.
     pub raised: Vec<EventId>,
+    /// The round of events being delivered.
+    pub delivering: Vec<EventId>,
     /// Everything raised this tick, in order.
     pub all_raised: Vec<EventId>,
     /// Everything delivered this tick; expressions can test for an event.
     pub delivered: Vec<EventId>,
     pub annotations: Vec<Annotation>,
     pub pool: PosePool,
+    /// Marker indices one clip crossed in its current advance.
+    crossed_markers: Vec<usize>,
+    /// Per-joint "animated" flags of the clip being sampled.
+    animated: Vec<bool>,
 }
 
 /// How much tick output existed at some point, so output produced after it can be discarded.
@@ -106,6 +117,10 @@ pub(super) struct Ctx<'a> {
     pub vars: &'a mut VariableStore,
     pub scratch: &'a mut TickScratch,
     pub pass: u32,
+    /// Identifies the tick; starts at 1.
+    pub tick: u64,
+    /// False in a tick's activation pass, which only starts nodes; modifiers run later.
+    pub run_modifiers: bool,
 }
 
 impl<'a> Ctx<'a> {
@@ -155,9 +170,22 @@ impl<'a> Ctx<'a> {
         let behavior = self.behavior;
         for binding in &behavior.node(id).outputs {
             if binding.output == output {
-                self.vars.set_scalar(binding.target, value);
+                self.store(id, binding.target, value);
             }
         }
+    }
+
+    /// Writes a value node `id` computed into a variable; a NaN or infinity is refused.
+    fn store(&mut self, id: NodeId, slot: ValueSlot, value: f32) {
+        if !value.is_finite() {
+            let label = &self.behavior.node(id).label;
+            let file = self.behavior.file_of(id);
+            warn_once(&format!("behavior-non-finite:{file}:{}", label.id), || {
+                format!("behavior: {file}: {label} computed {value}; the variable keeps its value")
+            });
+            return;
+        }
+        self.vars.set_scalar(slot, value);
     }
 
     /// The variable bound to output `output`, if any.
@@ -206,7 +234,12 @@ impl<'a> Ctx<'a> {
         }
         let behavior = self.behavior;
         for binding in &behavior.node(id).inputs {
-            if let Some(value) = self.vars.get(binding.source).as_scalar() {
+            if let Some(value) = self
+                .vars
+                .get(binding.source)
+                .as_scalar()
+                .filter(|value| value.is_finite())
+            {
                 self.states[id.index()].params[binding.param] = value;
             }
         }
@@ -305,16 +338,23 @@ fn advance(ctx: &mut Ctx<'_>, id: NodeId, dt: f32) {
             let NodeData::Clip(clip) = &mut state.data else {
                 return;
             };
-            let fired = clip.advance(node, &state.params, dt);
+            let scratch = &mut *ctx.scratch;
+            scratch.crossed_markers.clear();
+            clip.advance(node, &state.params, dt, &mut |crossed| match crossed {
+                Crossed::Event(event) => {
+                    scratch.raised.push(event);
+                    scratch.all_raised.push(event);
+                }
+                Crossed::Marker(marker) => scratch.crossed_markers.push(marker),
+            });
             if let Some(bound) = &clip.bound {
-                for marker in fired.markers {
-                    ctx.scratch.annotations.push(Annotation {
+                for &marker in &scratch.crossed_markers {
+                    scratch.annotations.push(Annotation {
                         text: bound.clip.markers()[marker].text.clone(),
                         clip: bound.clip.name().to_owned(),
                     });
                 }
             }
-            ctx.raise_all(&fired.events);
         }
         NodeKind::StateMachine(machine) => state_machine::advance_machine(ctx, id, machine, dt),
         NodeKind::Selector(selector) => state_machine::advance_selector(ctx, id, selector, dt),
@@ -373,16 +413,15 @@ pub(super) fn handle_event(ctx: &mut Ctx<'_>, id: NodeId, event: EventId) {
         NodeKind::Selector(selector) => state_machine::selector_event(ctx, id, selector, event),
         NodeKind::Blender(node) => blender::deliver_event(ctx, node, event),
         NodeKind::BoneSwitch { default, children } => {
-            let generators: Vec<NodeId> = default
-                .iter()
-                .copied()
-                .chain(children.iter().filter_map(|&child| match ctx.kind(child) {
-                    NodeKind::BoneSwitchChild(data) => data.generator,
-                    _ => None,
-                }))
-                .collect();
-            for generator in generators {
-                handle_event(ctx, generator, event);
+            if let Some(default) = *default {
+                handle_event(ctx, default, event);
+            }
+            for &child in children {
+                if let NodeKind::BoneSwitchChild(data) = ctx.kind(child)
+                    && let Some(generator) = data.generator
+                {
+                    handle_event(ctx, generator, event);
+                }
             }
         }
         NodeKind::ModifierGenerator {
@@ -470,7 +509,7 @@ pub(super) fn generate(ctx: &mut Ctx<'_>, id: NodeId, out: &mut PoseBuf) {
         NodeKind::Blender(node) => blender::generate_blend(ctx, id, node, out),
         NodeKind::BoneSwitch { default, children } => {
             if let Some(default) = *default {
-                generate(ctx, default, out);
+                generate_absolute(ctx, default, out);
             }
             for &child in children {
                 let NodeKind::BoneSwitchChild(data) = ctx.kind(child) else {
@@ -528,18 +567,19 @@ fn generate_clip(ctx: &mut Ctx<'_>, id: NodeId, out: &mut PoseBuf) {
     if bound.additive {
         out.identity_delta();
     }
-    let mut animated = vec![false; out.local.len()];
+    let animated = &mut ctx.scratch.animated;
+    animated.resize(out.local.len(), false);
     let sampled = crate::anim::sampler::sample_reporting_animated(
         &bound.clip,
         &bound.binding,
         cursors,
         clip.time,
         &mut out.local,
-        &mut animated,
+        animated,
     );
     match sampled {
         Ok(()) => {
-            for (coverage, animated) in out.coverage.iter_mut().zip(animated) {
+            for (coverage, &animated) in out.coverage.iter_mut().zip(animated.iter()) {
                 *coverage = if animated { 1.0 } else { 0.0 };
             }
         }

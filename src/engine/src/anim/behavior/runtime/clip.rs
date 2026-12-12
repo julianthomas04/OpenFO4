@@ -52,12 +52,62 @@ impl Segment {
     }
 }
 
-/// What crossing clip time produced.
-#[derive(Debug, Default)]
-pub(in crate::anim::behavior) struct Fired {
-    pub events: Vec<EventId>,
-    /// Indices into the clip's markers.
-    pub markers: Vec<usize>,
+/// Something the clip time crossed during an advance.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::anim::behavior) enum Crossed {
+    Event(EventId),
+    /// Index into the clip's markers.
+    Marker(usize),
+}
+
+/// Segments of one advance: at most one per wrap plus the final stretch.
+const MAX_SEGMENTS: usize = MAX_WRAPS_PER_ADVANCE as usize + 2;
+
+#[derive(Clone, Copy, Debug)]
+struct Segments {
+    items: [Segment; MAX_SEGMENTS],
+    len: usize,
+}
+
+impl Segments {
+    fn new() -> Self {
+        let empty = Segment {
+            from: 0.0,
+            to: 0.0,
+            include_from: false,
+            cycle: 0,
+        };
+        Self {
+            items: [empty; MAX_SEGMENTS],
+            len: 0,
+        }
+    }
+
+    fn push(&mut self, segment: Segment) {
+        debug_assert!(
+            self.len < MAX_SEGMENTS,
+            "the wrap bound limits the segments"
+        );
+        if self.len < MAX_SEGMENTS {
+            self.items[self.len] = segment;
+            self.len += 1;
+        }
+    }
+
+    fn as_slice(&self) -> &[Segment] {
+        &self.items[..self.len]
+    }
+}
+
+/// Cuts whole cycles off a long advance so it wraps at most [`MAX_WRAPS_PER_ADVANCE`] times while
+/// ending at the same place; the dropped cycles would only repeat events already fired.
+fn bounded_distance(distance: f32, period: f32, periods_kept: u32) -> f32 {
+    let limit = period * periods_kept as f32;
+    if distance > limit {
+        period * (periods_kept - 1) as f32 + distance.rem_euclid(period)
+    } else {
+        distance
+    }
 }
 
 /// The cropped window `[start, end]` of the clip, in clip time.
@@ -103,19 +153,29 @@ impl ClipState {
     }
 
     pub fn set_phase(&mut self, params: &[f32], phase: f32) {
-        if let Some(bound) = &self.bound {
+        if let Some(bound) = &self.bound
+            && phase.is_finite()
+        {
             let (start, end) = window(bound.clip.duration(), params);
             self.time = start + phase.clamp(0.0, 1.0) * (end - start);
         }
     }
 
-    pub fn advance(&mut self, node: &ClipNode, params: &[f32], dt: f32) -> Fired {
-        let Some(bound) = &self.bound else {
-            return Fired::default();
+    /// Advances clip time by `dt` and reports every trigger and marker crossed, in order.
+    pub fn advance(
+        &mut self,
+        node: &ClipNode,
+        params: &[f32],
+        dt: f32,
+        crossed: &mut impl FnMut(Crossed),
+    ) {
+        let Some(duration) = self.bound.as_ref().map(|bound| bound.clip.duration()) else {
+            return;
         };
-        let (start, end) = window(bound.clip.duration(), params);
+        let (start, end) = window(duration, params);
         let delta = dt * effective_speed(params, end - start);
-        let mut segments = Vec::new();
+        let delta = if delta.is_finite() { delta } else { 0.0 };
+        let mut segments = Segments::new();
         match node.mode {
             PlaybackMode::SinglePlay => {
                 let to = (self.time + delta).clamp(start, end);
@@ -129,7 +189,7 @@ impl ClipState {
             PlaybackMode::PingPong => self.advance_ping_pong(delta, start, end, &mut segments),
         }
         self.fresh = false;
-        self.fire(node, start, end, &segments)
+        self.fire(node, start, end, segments.as_slice(), crossed);
     }
 
     fn segment_to(&mut self, to: f32) -> Segment {
@@ -143,13 +203,13 @@ impl ClipState {
         segment
     }
 
-    fn advance_looping(&mut self, delta: f32, start: f32, end: f32, segments: &mut Vec<Segment>) {
+    fn advance_looping(&mut self, delta: f32, start: f32, end: f32, segments: &mut Segments) {
         if end <= start {
             segments.push(self.segment_to(start));
             return;
         }
         let forward = delta >= 0.0;
-        let mut remaining = delta.abs();
+        let mut remaining = bounded_distance(delta.abs(), end - start, MAX_WRAPS_PER_ADVANCE);
         let mut include_from = self.fresh;
         for wraps in 0..=MAX_WRAPS_PER_ADVANCE {
             let boundary = if forward { end } else { start };
@@ -178,12 +238,14 @@ impl ClipState {
         }
     }
 
-    fn advance_ping_pong(&mut self, delta: f32, start: f32, end: f32, segments: &mut Vec<Segment>) {
+    fn advance_ping_pong(&mut self, delta: f32, start: f32, end: f32, segments: &mut Segments) {
         if end <= start {
             segments.push(self.segment_to(start));
             return;
         }
-        let mut remaining = delta.abs();
+        // A ping-pong period (there and back) turns twice.
+        let mut remaining =
+            bounded_distance(delta.abs(), 2.0 * (end - start), MAX_WRAPS_PER_ADVANCE / 2);
         let mut include_from = self.fresh;
         let sign = delta.signum();
         for turns in 0..=MAX_WRAPS_PER_ADVANCE {
@@ -222,10 +284,16 @@ impl ClipState {
         }
     }
 
-    fn fire(&self, node: &ClipNode, start: f32, end: f32, segments: &[Segment]) -> Fired {
-        let mut fired = Fired::default();
+    fn fire(
+        &self,
+        node: &ClipNode,
+        start: f32,
+        end: f32,
+        segments: &[Segment],
+        crossed: &mut impl FnMut(Crossed),
+    ) {
         let Some(bound) = &self.bound else {
-            return fired;
+            return;
         };
         for segment in segments {
             for trigger in &node.triggers {
@@ -238,15 +306,14 @@ impl ClipState {
                     start + trigger.local_time
                 };
                 if segment.contains(time) {
-                    fired.events.push(trigger.event);
+                    crossed(Crossed::Event(trigger.event));
                 }
             }
-            for (marker_index, marker) in bound.clip.markers().iter().enumerate() {
+            for (index, marker) in bound.clip.markers().iter().enumerate() {
                 if segment.contains(marker.time) {
-                    fired.markers.push(marker_index);
+                    crossed(Crossed::Marker(index));
                 }
             }
         }
-        fired
     }
 }
