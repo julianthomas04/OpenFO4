@@ -215,7 +215,24 @@ CREATE TABLE IF NOT EXISTS races (
     body_data TEXT,                     -- JSON
     flags TEXT,                         -- JSON
     starting_stats TEXT,                -- JSON
-    size TEXT                           -- JSON: Height, weight
+    size TEXT,                          -- JSON: Height, weight
+    template_race TEXT,                 -- subgraph template race (SRAC)
+    additive_race TEXT,                 -- subgraph additive race (SADD)
+    behavior_graph TEXT                 -- JSON {"male": path, "female": path}: behavior graph of each sex, absent key = none
+);
+
+-- Animation subgraphs of a race, in record order. role: MT, Weapon, Furniture, Idle, Pipboy; perspective: First, Third.
+-- Paths are kept exactly as authored.
+CREATE TABLE IF NOT EXISTS race_subgraphs (
+    race TEXT NOT NULL,                 -- races.form_key
+    ordinal INTEGER NOT NULL,
+    role TEXT,
+    perspective TEXT,
+    behavior_graph TEXT,
+    actor_keywords TEXT,                -- JSON array of keyword form keys
+    target_keywords TEXT,               -- JSON array of keyword form keys
+    anim_paths TEXT,                    -- JSON array of animation directory paths
+    PRIMARY KEY (race, ordinal)
 );
 
 -- ============================================
@@ -267,7 +284,12 @@ CREATE TABLE IF NOT EXISTS weapons (
     enchantment TEXT,
     template TEXT,
     default_mods TEXT,                  -- JSON array of OMOD form keys (default object-template combination)
-    object_template TEXT                -- JSON array of every object-template combination
+    object_template TEXT,               -- JSON array of every object-template combination
+    fp_model_path TEXT,                 -- lower-case first-person model
+    equip_sound TEXT,
+    unequip_sound TEXT,
+    equip_fast_sound TEXT,
+    equipment_type TEXT
 );
 
 -- Armor (extends items)
@@ -279,6 +301,27 @@ CREATE TABLE IF NOT EXISTS armors (
     race TEXT,
     enchantment TEXT,
     template TEXT
+);
+
+-- Armor addons an armor is worn through (ARMO Armature list), in record order
+CREATE TABLE IF NOT EXISTS armor_addon_links (
+    armor TEXT NOT NULL,                -- armors.form_key
+    ordinal INTEGER NOT NULL,
+    addon TEXT NOT NULL,                -- armor_addons.form_key
+    PRIMARY KEY (armor, ordinal)
+);
+
+-- Armor addons (ARMA): the models an armor shows per race and sex, third and first person
+CREATE TABLE IF NOT EXISTS armor_addons (
+    form_key TEXT PRIMARY KEY,
+    editor_id TEXT,
+    race TEXT,
+    additional_races TEXT,              -- JSON array of race form keys
+    biped_slots INTEGER,                -- first-person biped object flag bits
+    male_model TEXT,                    -- lower-case model paths
+    female_model TEXT,
+    male_fp_model TEXT,
+    female_fp_model TEXT
 );
 
 -- Object modifications (weapon/armor mods)
@@ -1446,7 +1489,6 @@ CREATE TABLE IF NOT EXISTS actor_value_informations  (form_key TEXT PRIMARY KEY,
 CREATE TABLE IF NOT EXISTS aim_models                (form_key TEXT PRIMARY KEY, editor_id TEXT);
 CREATE TABLE IF NOT EXISTS animated_objects          (form_key TEXT PRIMARY KEY, editor_id TEXT);
 CREATE TABLE IF NOT EXISTS animation_sound_tag_sets  (form_key TEXT PRIMARY KEY, editor_id TEXT);
-CREATE TABLE IF NOT EXISTS armor_addons              (form_key TEXT PRIMARY KEY, editor_id TEXT);
 CREATE TABLE IF NOT EXISTS art_objects               (form_key TEXT PRIMARY KEY, editor_id TEXT);
 CREATE TABLE IF NOT EXISTS association_types         (form_key TEXT PRIMARY KEY, editor_id TEXT);
 CREATE TABLE IF NOT EXISTS attraction_rules          (form_key TEXT PRIMARY KEY, editor_id TEXT);

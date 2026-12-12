@@ -177,6 +177,7 @@ namespace InstallerTests
             DescribeInterior(plugin);
             NavMeshFixture.Describe(plugin);
             DescribePipboyRecords(plugin);
+            SelfAnimationFixture.Describe(plugin);
         }
 
         public const string FixtureMapImage = @"Interface\Pip-Boy\FixtureMap_d.dds";

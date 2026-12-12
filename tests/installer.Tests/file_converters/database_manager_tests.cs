@@ -109,6 +109,32 @@ namespace InstallerTests
         }
 
         [Fact]
+        public async Task Initialize_DatabaseWithTheOldSelfAnimationTables_GainsTheNewColumnsAndTablesAndKeepsRows()
+        {
+            using (var legacy = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = DatabasePath, Pooling = false }.ToString()))
+            {
+                legacy.Open();
+                legacy.Execute("CREATE TABLE races (form_key TEXT PRIMARY KEY, editor_id TEXT, name TEXT)");
+                legacy.Execute("CREATE TABLE weapons (form_key TEXT PRIMARY KEY, weapon_type TEXT)");
+                legacy.Execute("CREATE TABLE armor_addons (form_key TEXT PRIMARY KEY, editor_id TEXT)");
+                legacy.Execute("INSERT INTO races (form_key, editor_id) VALUES ('000001:A.esm', 'OldRace')");
+                legacy.Execute("INSERT INTO armor_addons (form_key, editor_id) VALUES ('000002:A.esm', 'OldAddon')");
+            }
+            using var manager = new DatabaseManager(DatabasePath);
+
+            await manager.InitializeAsync(bulkLoad: false);
+
+            Assert.All(new[] { "template_race", "additive_race", "behavior_graph" }, column => Assert.Contains(column, Columns(manager.Connection, "races")));
+            Assert.All(new[] { "fp_model_path", "equip_sound", "unequip_sound", "equip_fast_sound", "equipment_type" }, column => Assert.Contains(column, Columns(manager.Connection, "weapons")));
+            Assert.All(new[] { "race", "additional_races", "biped_slots", "male_model", "female_model", "male_fp_model", "female_fp_model" },
+                column => Assert.Contains(column, Columns(manager.Connection, "armor_addons")));
+            Assert.Equal(["race", "ordinal", "role", "perspective", "behavior_graph", "actor_keywords", "target_keywords", "anim_paths"], Columns(manager.Connection, "race_subgraphs"));
+            Assert.Equal(["armor", "ordinal", "addon"], Columns(manager.Connection, "armor_addon_links"));
+            Assert.Equal("OldRace", manager.Connection.QuerySingle<string>("SELECT editor_id FROM races"));
+            Assert.Equal("OldAddon", manager.Connection.QuerySingle<string>("SELECT editor_id FROM armor_addons"));
+        }
+
+        [Fact]
         public async Task Initialize_AfterMigration_IsIdempotent()
         {
             using var manager = new DatabaseManager(DatabasePath);

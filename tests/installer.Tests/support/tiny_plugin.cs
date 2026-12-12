@@ -144,6 +144,22 @@ namespace InstallerTests
             return record;
         }
 
+        public Race AddRace(string editorId, Action<Race>? configure = null)
+        {
+            var record = _mod.Races.AddNew(editorId);
+            configure?.Invoke(record);
+            Register(editorId, record.FormKey);
+            return record;
+        }
+
+        public ArmorAddon AddArmorAddon(string editorId, Action<ArmorAddon>? configure = null)
+        {
+            var record = _mod.ArmorAddons.AddNew(editorId);
+            configure?.Invoke(record);
+            Register(editorId, record.FormKey);
+            return record;
+        }
+
         public Component AddComponent(string editorId)
         {
             var record = _mod.Components.AddNew(editorId);

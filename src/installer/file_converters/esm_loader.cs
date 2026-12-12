@@ -680,6 +680,21 @@ namespace AssetConverter
             ("dialog_topics", "quest", "TEXT"),
             ("packages", "owner_quest", "TEXT"),
             ("quests", "quest_group", "TEXT"),
+            ("races", "template_race", "TEXT"),
+            ("races", "additive_race", "TEXT"),
+            ("races", "behavior_graph", "TEXT"),
+            ("weapons", "fp_model_path", "TEXT"),
+            ("weapons", "equip_sound", "TEXT"),
+            ("weapons", "unequip_sound", "TEXT"),
+            ("weapons", "equip_fast_sound", "TEXT"),
+            ("weapons", "equipment_type", "TEXT"),
+            ("armor_addons", "race", "TEXT"),
+            ("armor_addons", "additional_races", "TEXT"),
+            ("armor_addons", "biped_slots", "INTEGER"),
+            ("armor_addons", "male_model", "TEXT"),
+            ("armor_addons", "female_model", "TEXT"),
+            ("armor_addons", "male_fp_model", "TEXT"),
+            ("armor_addons", "female_fp_model", "TEXT"),
         };
 
         private async Task AddColumnIfMissingAsync(string table, string column, string type)
@@ -1316,8 +1331,8 @@ namespace AssetConverter
         protected override async Task ProcessSpecificRecordAsync(IRaceGetter record, string formKey, SqliteConnection conn, SqliteTransaction transaction)
         {
             const string sql = @"
-                INSERT OR REPLACE INTO races (form_key, editor_id, name, description, skin, body_data, flags, starting_stats, size, spells)
-                VALUES (@FormKey, @EditorId, @Name, @Description, @Skin, @BodyData, @Flags, @StartingStats, @Size, @Spells)";
+                INSERT OR REPLACE INTO races (form_key, editor_id, name, description, skin, body_data, flags, starting_stats, size, spells, template_race, additive_race, behavior_graph)
+                VALUES (@FormKey, @EditorId, @Name, @Description, @Skin, @BodyData, @Flags, @StartingStats, @Size, @Spells, @TemplateRace, @AdditiveRace, @BehaviorGraph)";
 
             var spells = record.ActorEffect?.Select(s => s.FormKey.ToString()).ToList();
 
@@ -1332,8 +1347,39 @@ namespace AssetConverter
                 Flags = SafeSerialize(record.Flags),
                 StartingStats = (string?)null,
                 Size = record.Size.ToString(),
-                Spells = SafeSerialize(spells)
+                Spells = SafeSerialize(spells),
+                TemplateRace = LinkKey.Text(record.SubgraphTemplateRace),
+                AdditiveRace = LinkKey.Text(record.SubgraphAdditiveRace),
+                BehaviorGraph = BehaviorGraphJson(record)
             }, transaction);
+
+            const string subgraphSql = @"
+                INSERT OR REPLACE INTO race_subgraphs (race, ordinal, role, perspective, behavior_graph, actor_keywords, target_keywords, anim_paths)
+                VALUES (@Race, @Ordinal, @Role, @Perspective, @BehaviorGraph, @ActorKeywords, @TargetKeywords, @AnimPaths)";
+
+            int ordinal = 0;
+            foreach (var subgraph in record.Subgraphs)
+            {
+                await conn.ExecuteAsync(subgraphSql, new
+                {
+                    Race = formKey,
+                    Ordinal = ordinal++,
+                    Role = subgraph.Role.ToString(),
+                    Perspective = subgraph.Perspective.ToString(),
+                    subgraph.BehaviorGraph,
+                    ActorKeywords = SafeSerialize(FormKeyStrings.Of(subgraph.ActorKeywords)),
+                    TargetKeywords = SafeSerialize(FormKeyStrings.Of(subgraph.TargetKeywords)),
+                    AnimPaths = SafeSerialize(subgraph.AnimationPaths)
+                }, transaction);
+            }
+        }
+
+        // {"male": path, "female": path}; a sex without a graph has no key, a race without any has no value.
+        private string? BehaviorGraphJson(IRaceGetter record)
+        {
+            string? male = NullWhenBlank(record.BehaviorGraph?.Male?.File);
+            string? female = NullWhenBlank(record.BehaviorGraph?.Female?.File);
+            return male is null && female is null ? null : SafeSerialize(new { male, female });
         }
     }
 
@@ -1421,8 +1467,8 @@ namespace AssetConverter
             }, transaction);
 
             const string weapSql = @"
-                INSERT OR REPLACE INTO weapons (form_key, weapon_type, damage, attack_speed, reach, crit_damage, crit_multiplier, ammo_type, magazine_size, fire_rate, range, accuracy, aim_model, enchantment, template, default_mods, object_template)
-                VALUES (@FormKey, @WeaponType, @Damage, @AttackSpeed, @Reach, @CritDamage, @CritMultiplier, @AmmoType, @MagazineSize, @FireRate, @Range, @Accuracy, @AimModel, @Enchantment, @Template, @DefaultMods, @ObjectTemplate)";
+                INSERT OR REPLACE INTO weapons (form_key, weapon_type, damage, attack_speed, reach, crit_damage, crit_multiplier, ammo_type, magazine_size, fire_rate, range, accuracy, aim_model, enchantment, template, default_mods, object_template, fp_model_path, equip_sound, unequip_sound, equip_fast_sound, equipment_type)
+                VALUES (@FormKey, @WeaponType, @Damage, @AttackSpeed, @Reach, @CritDamage, @CritMultiplier, @AmmoType, @MagazineSize, @FireRate, @Range, @Accuracy, @AimModel, @Enchantment, @Template, @DefaultMods, @ObjectTemplate, @FirstPersonModelPath, @EquipSound, @UnequipSound, @EquipFastSound, @EquipmentType)";
 
             int currentDamage = (int)record.BaseDamage;
             if (currentDamage > _maxBaseDamage) _maxBaseDamage = currentDamage;
@@ -1445,7 +1491,12 @@ namespace AssetConverter
                 Enchantment = record.ObjectEffect.IsNull ? (string?)null : record.ObjectEffect.FormKey.ToString(),
                 Template = record.Template.IsNull ? (string?)null : record.Template.FormKey.ToString(),
                 DefaultMods = WeaponModJson.DefaultMods(record),
-                ObjectTemplate = WeaponModJson.ObjectTemplates(record)
+                ObjectTemplate = WeaponModJson.ObjectTemplates(record),
+                FirstPersonModelPath = ModelPaths.Lower(record.FirstPersonModel?.File),
+                EquipSound = LinkKey.Text(record.EquipSound),
+                UnequipSound = LinkKey.Text(record.UnequipSound),
+                EquipFastSound = LinkKey.Text(record.FastEquipSound),
+                EquipmentType = LinkKey.Text(record.EquipmentType)
             }, transaction);
         }
 
@@ -1509,6 +1560,14 @@ namespace AssetConverter
                 Enchantment = enchantment,
                 Template = template
             }, transaction);
+
+            const string linkSql = "INSERT OR REPLACE INTO armor_addon_links (armor, ordinal, addon) VALUES (@Armor, @Ordinal, @Addon)";
+            int ordinal = 0;
+            foreach (var armature in record.Armatures)
+            {
+                if (armature.ArmorAddon.IsNull) continue;
+                await conn.ExecuteAsync(linkSql, new { Armor = formKey, Ordinal = ordinal++, Addon = armature.ArmorAddon.FormKey.ToString() }, transaction);
+            }
         }
     }
 
