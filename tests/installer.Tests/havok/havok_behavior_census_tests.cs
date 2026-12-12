@@ -10,6 +10,7 @@ namespace InstallerTests.Havok
     {
         private const string Archive = "Fallout4 - Animations.ba2";
         private const string OutputVariable = "OPENFO4_BEHAVIOR_CENSUS";
+        private const string DumpVariable = "OPENFO4_BEHAVIOR_DUMP";
         private static readonly string[] FirstPersonUnits =
         [
             @"Meshes\Actors\Character\_1stPerson\",
@@ -57,21 +58,70 @@ namespace InstallerTests.Havok
             Assert.SkipWhen(string.IsNullOrEmpty(output), $"{OutputVariable} names no census file.");
             Assert.SkipWhen(string.IsNullOrEmpty(game), "OPENFO4_FO4_PATH names no Fallout 4 install.");
 
-            var files = ReadFirstPersonFiles(Path.Combine(game!, "Data", Archive));
-            var graphs = new List<(string, BehaviorFileDocument)>();
-            foreach (string unit in FirstPersonUnits)
-            {
-                var bones = BoneNames(files, unit);
-                foreach (var (path, data) in files.Where(f => f.Key.StartsWith(unit + "Behaviors\\", StringComparison.OrdinalIgnoreCase)).OrderBy(f => f.Key, StringComparer.Ordinal))
-                {
-                    string relative = path[unit.Length..].Replace('\\', '/');
-                    var conversion = HavokBehaviorConverter.Convert(data, relative, bones);
-                    graphs.Add((unit.Replace(@"Meshes\Actors\", "").TrimEnd('\\') + "/" + relative, Assert.IsType<BehaviorFileDocument>(conversion.Document)));
-                }
-            }
+            var graphs = ConvertFirstPersonFiles(game!)
+                .Where(f => f.Relative.StartsWith("Behaviors/", StringComparison.Ordinal))
+                .Select(f => (f.Name, Assert.IsType<BehaviorFileDocument>(f.Conversion.Document)))
+                .ToList();
 
             File.WriteAllText(output!, BehaviorCensus.Render(graphs));
         }
+
+        /// <summary>
+        /// Converts every first-person graph, character and project file of the install named by OPENFO4_FO4_PATH (read from its
+        /// animations archive) and writes each document as the stage would, under the unit's folder in OPENFO4_BEHAVIOR_DUMP. Explicit:
+        /// run with <c>-- xUnit.Explicit=only</c>.
+        /// </summary>
+        [Fact(Explicit = true)]
+        public void FirstPersonGraphs_WriteTheConvertedJsonToTheConfiguredDirectory()
+        {
+            string? dump = Environment.GetEnvironmentVariable(DumpVariable);
+            string? game = Environment.GetEnvironmentVariable("OPENFO4_FO4_PATH");
+            Assert.SkipWhen(string.IsNullOrEmpty(dump), $"{DumpVariable} names no directory.");
+            Assert.SkipWhen(string.IsNullOrEmpty(game), "OPENFO4_FO4_PATH names no Fallout 4 install.");
+
+            foreach (var (name, _, conversion) in ConvertFirstPersonFiles(game!))
+            {
+                string target = Path.Combine(dump!, Path.ChangeExtension(name, null) + SuffixOf(conversion.Kind));
+                Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+                File.WriteAllText(target, conversion.ToJson());
+            }
+        }
+
+        /// <summary>Converts the files the stage converts in each first-person unit, named by unit folder and source path.</summary>
+        private static List<(string Name, string Relative, HavokBehaviorConversion Conversion)> ConvertFirstPersonFiles(string game)
+        {
+            var files = ReadFirstPersonFiles(Path.Combine(game, "Data", Archive));
+            var converted = new List<(string, string, HavokBehaviorConversion)>();
+            foreach (string unit in FirstPersonUnits)
+            {
+                var bones = BoneNames(files, unit);
+                string label = unit.Replace(@"Meshes\Actors\", "").TrimEnd('\\');
+                foreach (var (path, data) in files.Where(f => f.Key.StartsWith(unit, StringComparison.OrdinalIgnoreCase)).OrderBy(f => f.Key, StringComparer.Ordinal))
+                {
+                    string relative = path[unit.Length..].Replace('\\', '/');
+                    if (!IsStageSource(relative)) continue;
+
+                    var pack = HavokPackfile.Load(data);
+                    if (HavokBehaviorConverter.DetectKind(pack) is null) continue;
+                    converted.Add((label + "/" + relative, relative, HavokBehaviorConverter.Convert(pack, relative, bones, BehaviorDecoderRegistry.Default)));
+                }
+            }
+            return converted;
+        }
+
+        /// <summary>The unit's Behaviors and Characters folders and the files beside them, as <see cref="HavokBehaviorUnitConverter"/> enumerates them.</summary>
+        private static bool IsStageSource(string relative) =>
+            relative.StartsWith(HavokBehaviorUnitConverter.BehaviorsFolder + "/", StringComparison.Ordinal)
+            || relative.StartsWith(HavokBehaviorUnitConverter.CharactersFolder + "/", StringComparison.Ordinal)
+            || !relative.Contains('/');
+
+        private static string SuffixOf(HavokBehaviorFileKind kind) => kind switch
+        {
+            HavokBehaviorFileKind.Behavior => HavokBehaviorUnitConverter.BehaviorSuffix,
+            HavokBehaviorFileKind.Character => HavokBehaviorUnitConverter.CharacterSuffix,
+            HavokBehaviorFileKind.Project => HavokBehaviorUnitConverter.ProjectSuffix,
+            _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, null),
+        };
 
         private static IReadOnlyList<string> BoneNames(Dictionary<string, byte[]> files, string unit) =>
             HavokAnimationFileReader.Read(HavokPackfile.Load(files[unit + @"CharacterAssets\skeleton.hkx"])).Skeletons[0].BoneNames;
