@@ -1,3 +1,8 @@
+# Unreleased
+
+## Features
+- The installer now builds the physics cache for every worldspace and interior, so locations no longer build their collision on first load
+
 # 07.11.2026 (0.2.0-alpha)
 
 ## Features

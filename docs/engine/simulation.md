@@ -38,6 +38,36 @@ adds it to the simulation as a command. Additions are queued and inserted in
 order within a time budget, so a later one never overtakes an earlier one. Once
 added, the simulation owns the physics bodies until the cell is removed.
 
+### Collider cache
+
+Building a collider shape is expensive, so `sim/bake.rs` keeps each baked shape
+list as a blob, `cache/physics/v<version>/<hash>.colbin`, where the version is
+`COLLIDER_CACHE_VERSION`. A blob stores the key it was built for, and a blob
+whose key differs or that cannot be decoded is rebuilt. Blobs are written to a
+temporary file and renamed, so concurrent writers are safe. Directories of other
+versions are purged.
+
+An object blob is keyed by the mesh path, the reference scale, the trimesh
+flags, the content hash of the mesh's [collision sidecar](../installer/collision.md),
+the joint fingerprint of an animated mesh, the player collision layer table and
+the version. A terrain blob is keyed by the hash of the terrain geometry, one per
+exterior cell. Ragdolls are never cached on disk.
+
+The installer bakes the cache once per install by running the engine with
+`--bake-physics-cache` (`physics_prebake.rs`; the
+[installer side](../installer/README.md#physics-cache)). The bake loads every
+exterior cell of every worldspace and every interior cell the way the streamer
+does, plus every pick-upable item at scale 1, placed and dropped, and every item
+a leveled reference can roll. The engine writes `bake.stamp` into the cache
+directory only after a bake completes. It names the engine executable and the
+database and collision manifest versions, and a bake whose stamp matches reports
+"up to date" and does nothing. A bake that finds a blob on disk keeps it without
+decoding it.
+
+The cache is only an accelerator. A blob missing at load time, because `cache/`
+was deleted or an installer rewrote the inputs, is built by the streaming worker
+and written, and the game logs how many blobs it built after the initial load.
+
 ## Player
 
 The player is a kinematic capsule that slides along static geometry. A separate
