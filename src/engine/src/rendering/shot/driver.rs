@@ -11,6 +11,7 @@ use crate::game_flow::Phase;
 use crate::rendering::State;
 use crate::rendering::frame_capture::{FrameReadback, PendingFrame};
 use crate::rendering::load_transition::ScreenRequest;
+use crate::sim::HudSnapshot;
 
 /// A frame copy recorded for the shot.
 pub(in crate::rendering) enum ShotCapture {
@@ -122,7 +123,7 @@ impl State {
         ShotFrame {
             loading_screen_pending,
             world_shown: self.flow.phase() == Phase::InGame && self.flow.overlay_alpha() == 0.0,
-            hud_pending: self.shot_shows_hud() && !self.hud_visible(),
+            hud_pending: self.shot_shows_hud() && !self.hud_shown(&self.sim.hud_snapshot()),
             cells_streamed: self.streamer.fully_streamed(),
             textures_pending: self.texture_residency.stats.pending,
             materials_bound: !self.material_bg_dirty,
@@ -137,8 +138,8 @@ impl State {
     }
 
     /// The HUD feed the frame draws: the player has spawned and the flow shows the HUD.
-    pub(in crate::rendering) fn hud_visible(&self) -> bool {
-        self.sim.hud_snapshot().visible && self.flow.hud_visible()
+    pub(in crate::rendering) fn hud_shown(&self, snapshot: &HudSnapshot) -> bool {
+        snapshot.visible && self.flow.hud_visible()
     }
 
     /// Records the copy of the finished frame when the shot is due or the replay wants it.

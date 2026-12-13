@@ -4249,7 +4249,7 @@ impl State {
         };
         let aim_hud = aim_hud(self.aimed_interactible, ordinary, entrance.as_ref());
         let mut hud_snapshot = self.sim.hud_snapshot();
-        hud_snapshot.visible = self.hud_visible();
+        hud_snapshot.visible = self.hud_shown(&hud_snapshot);
         if pipboy_open {
             self.hud
                 .update_over_pipboy(&hud_snapshot, dt, self.config.width, self.config.height);
