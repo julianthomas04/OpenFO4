@@ -194,6 +194,12 @@ impl PlayerAnimation {
         });
     }
 
+    /// The menu swallows the key's release, so a key down when the Pip-Boy opens counts as let go.
+    fn release_ready_key(&mut self) {
+        self.ready_edges.clear();
+        self.ready_key = ReadyKey::default();
+    }
+
     fn follow_ready_key(&mut self, dt: f32) {
         let mut asked = Vec::new();
         for edge in std::mem::take(&mut self.ready_edges) {
@@ -287,6 +293,9 @@ impl PlayerAnimation {
         }
         if observation.pipboy_open != self.seen.pipboy_open {
             self.seen.pipboy_open = observation.pipboy_open;
+            if observation.pipboy_open {
+                self.release_ready_key();
+            }
             self.commands.push(if observation.pipboy_open {
                 ActorCommand::PipboyOpen
             } else {
@@ -871,6 +880,19 @@ mod tests {
         assert_eq!(held, [ActorEvent::WeaponHidden]);
         ready_key(&mut sim, false);
         assert_eq!(jittered_frames(&mut sim, 1.0), []);
+    }
+
+    #[test]
+    fn a_ready_key_still_down_when_the_pipboy_opens_does_not_holster_the_weapon() {
+        let mut sim = armed_player();
+        ready_key(&mut sim, true);
+        jittered_frames(&mut sim, HOLSTER_HOLD_SECONDS * 0.4);
+        sim.apply(SimCommand::PipBoy(PipBoyAction::Open));
+        frames(&mut sim, 1.0);
+        frames(&mut sim, HOLSTER_HOLD_SECONDS * 3.0);
+        sim.apply(SimCommand::PipBoy(PipBoyAction::Close));
+        frames(&mut sim, 2.0);
+        assert_eq!(sim.player_weapon_stance(), Some(WeaponStance::Drawn));
     }
 
     #[test]
