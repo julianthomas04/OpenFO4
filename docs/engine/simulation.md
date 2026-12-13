@@ -38,6 +38,10 @@ adds it to the simulation as a command. Additions are queued and inserted in
 order within a time budget, so a later one never overtakes an earlier one. Once
 added, the simulation owns the physics bodies until the cell is removed.
 
+Terrain collides through heightfields, not baked shapes. A cell carries the heights of its
+terrain, and `sim/terrain_field.rs` builds one heightfield for each group of neighbouring
+loaded cells at load, rebuilding it when a cell arrives or leaves.
+
 ### Collider cache
 
 Building a collider shape is expensive, so `sim/bake.rs` keeps each baked shape
@@ -51,8 +55,7 @@ versions are purged.
 An object blob is keyed by the mesh path, the reference scale, the trimesh
 flags, the content hash of the mesh's [collision sidecar](../installer/collision.md),
 the joint fingerprint of an animated mesh, the player collision layer table and
-the version. A terrain blob is keyed by the hash of the terrain geometry, so cells with
-identical terrain share one. Ragdolls are never cached on disk.
+the version. Ragdolls are never cached on disk.
 
 The installer bakes the cache once per install by running the engine with
 `--bake-physics-cache` (`physics_prebake.rs`; the
