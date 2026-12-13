@@ -62,16 +62,40 @@ struct Wardrobe {
     race: String,
     screen_material: u32,
     /// What the body is dressed for now.
-    dressed_for: (Sex, Vec<String>),
+    dressed_for: Dress,
+}
+
+/// What decides the body's meshes: the player's sex and equipped armors.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Dress {
+    sex: Sex,
+    worn: Vec<String>,
+}
+
+impl Dress {
+    /// Takes `wanted` as the current dress; whether it differs from the one so far.
+    fn change_to(&mut self, wanted: &Self) -> bool {
+        if self == wanted {
+            return false;
+        }
+        self.clone_from(wanted);
+        true
+    }
 }
 
 impl Wardrobe {
     fn load_body(
         &self,
         gpu: &mut CharacterGpuContext,
-        (sex, worn): &(Sex, Vec<String>),
+        dress: &Dress,
     ) -> Result<FirstPersonBody, BodyError> {
-        let paths = body_paths(&self.asset_root, &self.db, &self.race, *sex, worn)?;
+        let paths = body_paths(
+            &self.asset_root,
+            &self.db,
+            &self.race,
+            dress.sex,
+            &dress.worn,
+        )?;
         FirstPersonBody::load(
             gpu,
             &self.skeleton_path,
@@ -154,25 +178,27 @@ impl FirstPersonPlayer {
         gpu: &mut CharacterGpuContext,
     ) {
         let wanted = current_dress(sim);
-        if wanted == self.wardrobe.dressed_for {
+        // Taken before the attempt on purpose: a rebuild that fails (missing file, bad mesh) is
+        // not retried every frame, which would reload and log the same failure again and again;
+        // the next change of the worn set tries again.
+        if !self.wardrobe.dressed_for.change_to(&wanted) {
             return;
         }
-        self.wardrobe.dressed_for = wanted.clone();
-        let rebuilt = self.wardrobe.load_body(gpu, &wanted).and_then(|body| {
-            self.wardrobe
-                .load_pipboy(&body, gpu)
-                .map(|(pipboy, screen)| (body, pipboy, screen))
-        });
-        match rebuilt {
-            Ok((body, pipboy, screen)) => {
-                std::mem::replace(&mut self.body, body).retire(characters, gpu);
-                std::mem::replace(&mut self.pipboy, pipboy).retire(characters, gpu);
-                self.pipboy_screen = screen;
+        let mut body = match self.wardrobe.load_body(gpu, &wanted) {
+            Ok(body) => body,
+            Err(error) => return report_redress_failure(&wanted, &error),
+        };
+        let (pipboy, screen) = match self.wardrobe.load_pipboy(&body, gpu) {
+            Ok(loaded) => loaded,
+            Err(error) => {
+                body.retire(characters, gpu);
+                return report_redress_failure(&wanted, &error);
             }
-            Err(error) => error_once(&format!("first-person-outfit:{error}"), || {
-                format!("first-person outfit {:?}: {error}", wanted.1)
-            }),
-        }
+        };
+        body.continue_view_of(&self.body);
+        std::mem::replace(&mut self.body, body).retire(characters, gpu);
+        std::mem::replace(&mut self.pipboy, pipboy).retire(characters, gpu);
+        self.pipboy_screen = screen;
     }
 
     /// Poses the body for this frame from the sim's player pose, looking along `look` (yaw and
@@ -234,9 +260,18 @@ impl FirstPersonPlayer {
     }
 }
 
-fn current_dress(sim: &SimWorld) -> (Sex, Vec<String>) {
+fn current_dress(sim: &SimWorld) -> Dress {
     let model = sim.pipboy_snapshot().model;
-    (model.character.sex, worn_armors(model))
+    Dress {
+        sex: model.character.sex,
+        worn: worn_armors(model),
+    }
+}
+
+fn report_redress_failure(wanted: &Dress, error: &BodyError) {
+    error_once(&format!("first-person-outfit:{error}"), || {
+        format!("first-person outfit {:?}: {error}", wanted.worn)
+    });
 }
 
 /// The Pip-Boy's model read for the wrist of `carrier`, and its screen surface.
@@ -261,4 +296,40 @@ pub(super) fn full_path(asset_root: &str, relative: &str) -> String {
         .join(relative)
         .to_string_lossy()
         .into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dress(sex: Sex, worn: &[&str]) -> Dress {
+        Dress {
+            sex,
+            worn: worn.iter().map(|key| (*key).to_owned()).collect(),
+        }
+    }
+
+    #[test]
+    fn the_same_dress_needs_no_rebuild() {
+        let mut current = dress(Sex::Male, &["A"]);
+        assert!(!current.change_to(&dress(Sex::Male, &["A"])));
+    }
+
+    #[test]
+    fn another_sex_or_worn_set_needs_a_rebuild_and_becomes_the_current_dress() {
+        for wanted in [
+            dress(Sex::Female, &["A"]),
+            dress(Sex::Male, &["A", "B"]),
+            dress(Sex::Male, &[]),
+            dress(Sex::Male, &["B"]),
+        ] {
+            let mut current = dress(Sex::Male, &["A"]);
+            assert!(current.change_to(&wanted), "{wanted:?}");
+            assert_eq!(current, wanted);
+            assert!(
+                !current.change_to(&wanted),
+                "a failed rebuild is not retried"
+            );
+        }
+    }
 }

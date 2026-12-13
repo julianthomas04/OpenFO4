@@ -60,6 +60,27 @@ pub struct CameraPose {
     pub up: Vec3,
 }
 
+/// The model-space camera bone a body is anchored by while it leads the view: the animated bone
+/// of the frame the leading began, so the view does not jump when it starts.
+#[derive(Clone, Copy, Debug, Default)]
+struct ViewAnchor(Option<Mat4>);
+
+impl ViewAnchor {
+    fn continue_from(&mut self, previous: &Self) {
+        *self = *previous;
+    }
+
+    /// The bone the body is placed by this frame, given the `animated` one.
+    fn resolve(&mut self, animated: Mat4, leads_view: bool) -> Mat4 {
+        if leads_view {
+            *self.0.get_or_insert(animated)
+        } else {
+            self.0 = None;
+            animated
+        }
+    }
+}
+
 /// The body as shown this frame.
 #[derive(Clone, Copy, Debug)]
 pub struct ShownBody<'a> {
@@ -74,9 +95,7 @@ pub struct FirstPersonBody {
     rig: Arc<CreatureRig>,
     id: Option<CharacterId>,
     camera: JointIndex,
-    /// The model-space camera bone the body is anchored by while it leads the view: the animated
-    /// bone of the frame the leading began, so the view does not jump when it starts.
-    camera_reference: Option<Mat4>,
+    anchor: ViewAnchor,
     local: Vec<Trs>,
     model: Vec<Mat4>,
 }
@@ -109,7 +128,7 @@ impl FirstPersonBody {
             rig,
             id: None,
             camera,
-            camera_reference: None,
+            anchor: ViewAnchor::default(),
         })
     }
 
@@ -139,12 +158,7 @@ impl FirstPersonBody {
         self.local[..local_pose.len()].copy_from_slice(local_pose);
         local_to_model(&self.rig.skeleton, &self.local, &mut self.model)?;
         let animated = self.model[usize::from(self.camera)];
-        let anchor = if leads_view {
-            *self.camera_reference.get_or_insert(animated)
-        } else {
-            self.camera_reference = None;
-            animated
-        };
+        let anchor = self.anchor.resolve(animated, leads_view);
         let transform = view_transform(view, anchor);
         let id = match self.id {
             Some(id) => id,
@@ -164,6 +178,12 @@ impl FirstPersonBody {
         })
     }
 
+    /// Continues the view of `previous` as if it were still shown: a body that replaces one while
+    /// the view follows the arm must keep that arm's anchor, or the view jumps.
+    pub fn continue_view_of(&mut self, previous: &Self) {
+        self.anchor.continue_from(&previous.anchor);
+    }
+
     /// Takes the body out of the character system for good and gives its textures back.
     pub fn retire(mut self, system: &mut CharacterSystem, gpu: &mut CharacterGpuContext) {
         let was_shown = self.id.is_some();
@@ -175,7 +195,7 @@ impl FirstPersonBody {
 
     /// Takes the body out of the character system until it is shown again.
     pub fn hide(&mut self, system: &mut CharacterSystem) {
-        self.camera_reference = None;
+        self.anchor = ViewAnchor::default();
         if let Some(id) = self.id.take() {
             system.queue_despawn(id);
         }
@@ -228,6 +248,34 @@ mod tests {
                 look_direction(yaw, pitch)
             );
         }
+    }
+
+    #[test]
+    fn a_new_anchor_takes_the_bone_where_leading_begins_and_keeps_it() {
+        let first = Mat4::from_translation(Vec3::new(0.0, 12.0, 0.0));
+        let later = Mat4::from_translation(Vec3::new(0.0, 12.5, 0.0));
+        let mut anchor = ViewAnchor::default();
+        assert_eq!(anchor.resolve(first, true), first);
+        assert_eq!(anchor.resolve(later, true), first);
+        assert_eq!(anchor.resolve(later, false), later);
+        assert_eq!(
+            anchor.resolve(later, true),
+            later,
+            "leading again starts anew"
+        );
+    }
+
+    #[test]
+    fn an_anchor_taken_over_by_a_replacement_keeps_the_view_where_it_was() {
+        let first = Mat4::from_translation(Vec3::new(0.0, 12.0, 0.0));
+        let later = Mat4::from_translation(Vec3::new(0.0, 12.5, 0.0));
+        let mut old = ViewAnchor::default();
+        old.resolve(first, true);
+
+        let mut replacement = ViewAnchor::default();
+        replacement.continue_from(&old);
+
+        assert_eq!(replacement.resolve(later, true), first);
     }
 
     fn level_view() -> BodyView {

@@ -54,8 +54,52 @@ fn same_file(a: &str, b: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::*;
     use crate::assets::db::test_support::database_with;
+    use crate::sim::pipboy::inventory::{ApparelStats, InventoryCategory, InventoryItem, ItemId};
+
+    fn stack(key: Option<&str>, equipped: bool, details: ItemDetails) -> InventoryItem {
+        InventoryItem {
+            id: ItemId(0),
+            form_key: key.map(str::to_owned),
+            name: String::new(),
+            category: InventoryCategory::Apparel,
+            count: 1,
+            weight: 1.0,
+            value: 1,
+            equipped,
+            favourite: None,
+            legendary: false,
+            details,
+        }
+    }
+
+    fn apparel() -> ItemDetails {
+        ItemDetails::Apparel(ApparelStats {
+            resistances: Vec::new(),
+            covers: Vec::new(),
+            slot_mask: 8,
+        })
+    }
+
+    #[test]
+    fn only_equipped_apparel_with_a_record_is_worn_in_inventory_id_order() {
+        let mut model = PipBoyModel::new(Arc::default());
+        for item in [
+            stack(Some("First"), true, apparel()),
+            stack(Some("NotEquipped"), false, apparel()),
+            stack(Some("Weapon"), true, ItemDetails::Misc),
+            stack(None, true, apparel()),
+            stack(Some("Last"), true, apparel()),
+        ] {
+            model.inventory.insert(item);
+        }
+        model.inventory.items.reverse();
+
+        assert_eq!(worn_armors(&model), ["First", "Last"]);
+    }
 
     #[test]
     fn the_pipboys_model_is_not_a_body_part() {
