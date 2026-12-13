@@ -24,7 +24,7 @@ namespace AssetConverter.Pipeline
         /// <summary>One collision pool process: an average of about 100 MB, up to about 340 MB.</summary>
         public const long CollisionPoolProcessBytes = 350 * MiB;
 
-        /// <summary>The physics cache bake: the engine process loading the database and baking colliders on every core, for the whole run. A first estimate, to be set from a measured peak.</summary>
+        /// <summary>The physics cache bake: the engine process loading the database and baking colliders on every core, for the whole run. The figure is a starting value of about 3 GiB chosen when the bake was designed; it has not been measured against the bake's peak.</summary>
         public const long PhysicsCacheBakeBytes = 3072 * MiB;
 
         /// <summary>The largest share of the budget the collision pool may hold for the whole install, which keeps the extraction it waits on able to run beside it.</summary>
