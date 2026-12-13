@@ -4,7 +4,7 @@ use proptest::prelude::*;
 use super::support::{
     MeshBuilder, locate, nearest as find_nearest, path_length, single_world, stacked_floors,
 };
-use crate::navmesh::geometry::{point_in_triangle, xz};
+use crate::navmesh::geometry::{INSIDE_EPSILON, point_in_triangle, xz};
 use crate::navmesh::query::funnel::string_pull;
 use crate::navmesh::query::nearest::NearestParams;
 use crate::navmesh::query::raycast::{DEFAULT_MAX_STEPS, raycast};
@@ -51,11 +51,17 @@ impl GridCase {
         ))
     }
 
-    /// True when the plane point lies in (or within `slack` of) a kept cell.
+    /// True when the plane point lies in a kept cell grown by `slack` on every side.
+    ///
+    /// Offsets are subtracted in `f32` exactly as the navmesh's inside test does, so a point
+    /// exactly `slack` away from a cell edge is classified the same way by both.
     fn covers(&self, x: f32, b: f32, slack: f32) -> bool {
-        let (c0, c1) = ((x - slack).floor() as i64, (x + slack).floor() as i64);
-        let (r0, r1) = ((b - slack).floor() as i64, (b + slack).floor() as i64);
-        (r0..=r1).any(|r| (c0..=c1).any(|c| self.is_kept(c, r)))
+        let reaches =
+            |v: f32, cell: i64| v - cell as f32 >= -slack && v - (cell + 1) as f32 <= slack;
+        let (col, row) = (x.floor() as i64, b.floor() as i64);
+        (row - 1..=row + 1)
+            .filter(|&r| reaches(b, r))
+            .any(|r| (col - 1..=col + 1).any(|c| reaches(x, c) && self.is_kept(c, r)))
     }
 }
 
@@ -93,7 +99,7 @@ proptest! {
         let world = case.world();
         let params = NearestParams { below: 1.0, above: 1.0, step_tolerance: 0.1, fallback_radius: 0.0 };
         let found = find_nearest(&world, case.engine(x, b), params, &QueryFilter::default());
-        prop_assert_eq!(found.is_some(), case.is_kept(x.floor() as i64, b.floor() as i64));
+        prop_assert_eq!(found.is_some(), case.covers(x, b, INSIDE_EPSILON));
         if let Some(found) = found {
             prop_assert!(found.inside);
             prop_assert!(found.point.y.abs() < 1e-4);
