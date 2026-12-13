@@ -379,31 +379,31 @@ impl SimWorld {
         let Some(animation) = self.player_animation.as_deref_mut() else {
             return;
         };
-        let events = std::mem::take(&mut animation.events);
-        if events.is_empty() {
+        if animation.events.is_empty() {
             return;
         }
         let sneaking = self.player.crouching;
+        let (player, physics) = (&self.player, &self.physics);
         let mut surface: Option<SurfaceMaterial> = None;
-        let mut kept = Vec::new();
-        for event in events {
-            match event {
-                ActorEvent::Foot(mark) => {
-                    let tag = foot_tag(mark);
-                    let surface = *surface.get_or_insert_with(|| self.surface_under_feet());
-                    self.footsteps.push(FootstepEvent {
-                        tag,
-                        gait: gait_of(tag, sneaking, sprinting),
-                        surface,
-                    });
-                }
-                ActorEvent::Sound(name) => self.player_sounds.push(name),
-                other => kept.push(other),
+        // Retained in place so the buffer keeps its capacity from tick to tick.
+        animation.events.retain_mut(|event| match event {
+            ActorEvent::Foot(mark) => {
+                let tag = foot_tag(*mark);
+                let surface =
+                    *surface.get_or_insert_with(|| Self::surface_under_feet(player, physics));
+                self.footsteps.push(FootstepEvent {
+                    tag,
+                    gait: gait_of(tag, sneaking, sprinting),
+                    surface,
+                });
+                false
             }
-        }
-        if let Some(animation) = self.player_animation.as_deref_mut() {
-            animation.events = kept;
-        }
+            ActorEvent::Sound(name) => {
+                self.player_sounds.push(std::mem::take(name));
+                false
+            }
+            _ => true,
+        });
     }
 
     fn animate_player(
@@ -694,6 +694,143 @@ mod tests {
         sim.drain_footsteps();
         sim.drain_player_sounds();
         assert_eq!(footsteps_and_sounds(&mut sim, 120), (vec![], vec![]));
+    }
+
+    /// Makes the animation report `events` in the next step.
+    fn report(sim: &mut SimWorld, events: impl IntoIterator<Item = ActorEvent>) {
+        sim.player_animation.as_mut().unwrap().events.extend(events);
+    }
+
+    fn gaits(footsteps: &[FootstepEvent]) -> Vec<Gait> {
+        footsteps.iter().map(|event| event.gait).collect()
+    }
+
+    #[test]
+    fn sprinting_sounds_the_sprint_marks_as_sprint_steps_and_the_plain_marks_as_run_steps() {
+        let mut sim = animated_player();
+        hold(
+            &mut sim,
+            PlayerInput {
+                sprint: true,
+                ..PlayerInput::default()
+            },
+        );
+        report(
+            &mut sim,
+            [
+                ActorEvent::Foot(FootMark::SprintLeft),
+                ActorEvent::Foot(FootMark::SprintRight),
+                ActorEvent::Foot(FootMark::Left),
+            ],
+        );
+        let (footsteps, _) = footsteps_and_sounds(&mut sim, 1);
+        assert_eq!(
+            tags(&footsteps),
+            [
+                FootTag::FootSprintLeft,
+                FootTag::FootSprintRight,
+                FootTag::FootLeft
+            ]
+        );
+        assert_eq!(gaits(&footsteps), [Gait::Sprint, Gait::Sprint, Gait::Run]);
+    }
+
+    #[test]
+    fn jump_marks_take_the_stance_of_the_moment_and_the_terrain_under_the_soles() {
+        let mut sim = animated_player();
+        hold(
+            &mut sim,
+            PlayerInput {
+                sprint: true,
+                ..PlayerInput::default()
+            },
+        );
+        report(
+            &mut sim,
+            [
+                ActorEvent::Foot(FootMark::JumpUp),
+                ActorEvent::Foot(FootMark::JumpDown),
+            ],
+        );
+        let (footsteps, _) = footsteps_and_sounds(&mut sim, 1);
+        assert_eq!(tags(&footsteps), [FootTag::JumpUp, FootTag::JumpDown]);
+        assert_eq!(gaits(&footsteps), [Gait::Sprint, Gait::Sprint]);
+        assert!(
+            footsteps
+                .iter()
+                .all(|event| matches!(event.surface, SurfaceMaterial::Terrain { .. }))
+        );
+
+        hold(&mut sim, PlayerInput::default());
+        report(&mut sim, [ActorEvent::Foot(FootMark::JumpDown)]);
+        let (footsteps, _) = footsteps_and_sounds(&mut sim, 1);
+        assert_eq!(gaits(&footsteps), [Gait::Run]);
+    }
+
+    #[test]
+    fn a_step_after_crouching_mid_cycle_is_a_sneak_step_and_after_standing_up_a_run_step() {
+        let mut sim = animated_player();
+        let mut step_after = |input: PlayerInput| {
+            hold(&mut sim, input);
+            tick(&mut sim, 2);
+            sim.drain_footsteps();
+            report(&mut sim, [ActorEvent::Foot(FootMark::Left)]);
+            let (footsteps, _) = footsteps_and_sounds(&mut sim, 1);
+            footsteps[0].gait
+        };
+        assert_eq!(step_after(PlayerInput::default()), Gait::Run);
+        assert_eq!(
+            step_after(PlayerInput {
+                crouch: true,
+                ..PlayerInput::default()
+            }),
+            Gait::Sneak
+        );
+        assert_eq!(step_after(PlayerInput::default()), Gait::Run);
+    }
+
+    #[test]
+    fn marks_and_sounds_of_the_paused_world_are_routed_and_the_stance_is_not_the_held_sprint() {
+        let mut sim = animated_player();
+        sim.apply(SimCommand::PipBoy(PipBoyAction::Open));
+        frames(&mut sim, 1.0);
+        assert_eq!(sim.stats().steps_last_tick, 0, "the world is paused");
+        hold(
+            &mut sim,
+            PlayerInput {
+                sprint: true,
+                ..PlayerInput::default()
+            },
+        );
+        report(
+            &mut sim,
+            [
+                ActorEvent::Foot(FootMark::JumpUp),
+                ActorEvent::Sound("Clank".to_owned()),
+                ActorEvent::PipboyLowered,
+            ],
+        );
+        sim.tick(FIXED_DT);
+        assert_eq!(sim.stats().steps_last_tick, 0, "the world is paused");
+        let footsteps = sim.drain_footsteps();
+        assert_eq!(tags(&footsteps), [FootTag::JumpUp]);
+        assert_eq!(gaits(&footsteps), [Gait::Run]);
+        assert_eq!(sim.drain_player_sounds(), ["Clank"]);
+        assert_eq!(sim.drain_player_anim_events(), [ActorEvent::PipboyLowered]);
+    }
+
+    #[test]
+    fn the_event_buffer_keeps_its_capacity_after_routing() {
+        let mut sim = animated_player();
+        report(
+            &mut sim,
+            std::iter::repeat_n(ActorEvent::Foot(FootMark::Left), 8),
+        );
+        let capacity = sim.player_animation.as_ref().unwrap().events.capacity();
+        tick(&mut sim, 1);
+        let events = &sim.player_animation.as_ref().unwrap().events;
+        assert_eq!(events.as_slice(), []);
+        assert!(events.capacity() >= capacity);
     }
 
     #[test]

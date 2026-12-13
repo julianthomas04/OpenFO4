@@ -236,7 +236,7 @@ use crate::water_world::{Scope as WaterScope, SharedWaterWorld, WaterWorld, phys
 use activation::{Activation, TeleportRefusal, teleport_gate};
 use addon_nodes::AddonFx;
 use animated_objects::AnimatedObjects;
-use animation_audio::load_animation_sounds;
+use animation_audio::{load_animation_sounds, play_player_sounds};
 use auto_anim::AutoAnim;
 use auto_character::AutoCharacters;
 use boot::{BootParts, GpuContext, StartupInputs, StateInputs};
@@ -4047,16 +4047,11 @@ impl State {
 
     fn play_animation_sounds(&mut self) -> Result<(), AudioError> {
         let sounds = self.sim.drain_player_sounds();
-        if self.input_mode == InputMode::Fly {
-            return Ok(());
-        }
-        let Some(audio) = &mut self.audio else {
-            return Ok(());
-        };
-        for name in sounds {
-            audio.play_animation_sound(&name)?;
-        }
-        Ok(())
+        play_player_sounds(
+            &sounds,
+            self.input_mode != InputMode::Fly,
+            self.audio.as_mut(),
+        )
     }
 
     /// Starts or stops the menu video with the menu and uploads the newest frame. A video that

@@ -193,9 +193,8 @@ impl<B: AudioBackend> AudioSystem<B> {
         Ok(())
     }
 
-    /// Plays the sound the animation names by the editor id of its descriptor, at the listener;
-    /// dropped outside the gameplay phases (`in_world`) and while no animation sounds are set, like
-    /// `play_footstep`. A name that cannot be played is silent (see `AnimationSounds`); a file that
+    /// Plays the sound the animation names by the editor id of its descriptor; dropped outside the
+    /// gameplay phases (`in_world`) and while no animation sounds are set, like `play_footstep`. A name that cannot be played is silent (see `AnimationSounds`); a file that
     /// cannot be decoded or played is a fatal error.
     pub fn play_animation_sound(&mut self, name: &str) -> Result<(), AudioError> {
         if !in_world(self.phase) {
@@ -204,7 +203,7 @@ impl<B: AudioBackend> AudioSystem<B> {
         let Some(sounds) = &mut self.animation_sounds else {
             return Ok(());
         };
-        if let Some(layer) = sounds.sound(name) {
+        for layer in sounds.sound(name) {
             self.sfx.play_layer(&layer)?;
         }
         Ok(())

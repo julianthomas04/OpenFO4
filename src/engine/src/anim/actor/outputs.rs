@@ -57,12 +57,23 @@ pub(super) fn translate<'e>(
     );
 }
 
+/// The sound a play annotation names. The data spells the prefix both `SoundPlay.` and
+/// `Soundplay.` and leaves a trailing space on a name, so the prefix matches ignoring case and the
+/// name is trimmed; this assumes Bethesda annotation keywords are case-insensitive, which rests on
+/// those two spellings of the same keyword in the first-person clips.
 fn sound_of<'t>(bindings: &AnnotationBindings, text: &'t str) -> Option<&'t str> {
     bindings
         .sound_prefixes
         .iter()
-        .find_map(|prefix| text.strip_prefix(prefix))
+        .find_map(|prefix| strip_prefix_ignoring_case(text, prefix))
+        .map(str::trim)
         .filter(|sound| !sound.is_empty())
+}
+
+fn strip_prefix_ignoring_case<'t>(text: &'t str, prefix: &str) -> Option<&'t str> {
+    let head = text.get(..prefix.len())?;
+    head.eq_ignore_ascii_case(prefix)
+        .then(|| &text[prefix.len()..])
 }
 
 #[cfg(test)]
@@ -101,6 +112,31 @@ mod tests {
                 ActorEvent::Foot(FootMark::Left),
                 ActorEvent::Sound("Swish".to_owned()),
                 ActorEvent::Sound("Clank".to_owned()),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_sound_name_is_trimmed_and_its_prefix_may_be_in_any_case() {
+        let mut out = Vec::new();
+        translate(
+            &BINDINGS,
+            &[
+                annotation("Play.Dial ", "Walk"),
+                annotation("play.Door", "Walk"),
+                annotation("PLAY:Hum", "Walk"),
+                annotation("Pla", "Walk"),
+                annotation("Play.  ", "Walk"),
+            ],
+            std::iter::empty(),
+            &mut out,
+        );
+        assert_eq!(
+            out,
+            [
+                ActorEvent::Sound("Dial".to_owned()),
+                ActorEvent::Sound("Door".to_owned()),
+                ActorEvent::Sound("Hum".to_owned()),
             ]
         );
     }

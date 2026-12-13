@@ -11,7 +11,7 @@ use crate::assets::db::sound_catalog::SoundCatalog;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct AnimationSoundCatalog {
-    /// Editor id -> descriptor form key, for the descriptors that have an editor id.
+    /// Lowercase editor id -> descriptor form key, for the descriptors that have an editor id.
     pub by_editor_id: HashMap<String, String>,
     pub sounds: SoundCatalog,
 }
@@ -26,17 +26,23 @@ impl AnimationSoundCatalog {
             |row| row.get::<_, String>(0),
         )?;
         let sounds = SoundCatalog::load_reachable(conn, keys)?;
-        let by_editor_id = sounds
-            .descriptors
-            .values()
-            .filter_map(|descriptor| {
-                let editor_id = descriptor
-                    .editor_id
-                    .as_deref()
-                    .filter(|id| !id.is_empty())?;
-                Some((editor_id.to_owned(), descriptor.form_key.clone()))
-            })
-            .collect();
+        let mut by_editor_id = HashMap::new();
+        for descriptor in sounds.descriptors.values() {
+            let Some(editor_id) = descriptor.editor_id.as_deref().filter(|id| !id.is_empty())
+            else {
+                continue;
+            };
+            // Bethesda editor ids are treated as case-insensitive, as annotations name them in
+            // either case; two descriptors that differ only in case would make a name ambiguous.
+            if let Some(other) =
+                by_editor_id.insert(editor_id.to_ascii_lowercase(), descriptor.form_key.clone())
+            {
+                anyhow::bail!(
+                    "sound descriptors {other} and {} have editor ids that differ only in case ({editor_id})",
+                    descriptor.form_key
+                );
+            }
+        }
         Ok(Self {
             by_editor_id,
             sounds,
@@ -73,12 +79,22 @@ mod tests {
             ("000A02:Test.esm", Some("UIPipBoyHolotapeInsert")),
         ]);
         let catalog = AnimationSoundCatalog::from_connection(&conn).unwrap();
-        assert_eq!(catalog.by_editor_id["WPNIdleA"], "000A01:Test.esm");
+        assert_eq!(catalog.by_editor_id["wpnidlea"], "000A01:Test.esm");
         assert_eq!(
-            catalog.by_editor_id["UIPipBoyHolotapeInsert"],
+            catalog.by_editor_id["uipipboyholotapeinsert"],
             "000A02:Test.esm"
         );
         assert_eq!(catalog.sounds.descriptors.len(), 2);
+    }
+
+    #[test]
+    fn editor_ids_that_differ_only_in_case_are_an_error() {
+        let conn = connection(&[
+            ("000A01:Test.esm", Some("WPNIdleA")),
+            ("000A02:Test.esm", Some("wpnidlea")),
+        ]);
+        let error = AnimationSoundCatalog::from_connection(&conn).unwrap_err();
+        assert!(error.to_string().contains("differ only in case"), "{error}");
     }
 
     #[test]

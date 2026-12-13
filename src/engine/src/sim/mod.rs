@@ -770,9 +770,12 @@ impl SimWorld {
     }
 
     /// What the soles stand on, sampled once per call.
-    fn surface_under_feet(&self) -> SurfaceMaterial {
-        let (origin, reach) = self.player.sole_probe();
-        self.physics.ground_surface(origin, reach)
+    fn surface_under_feet(
+        player: &player::PlayerState,
+        physics: &physics::PhysicsContext,
+    ) -> SurfaceMaterial {
+        let (origin, reach) = player.sole_probe();
+        physics.ground_surface(origin, reach)
     }
 
     /// First-person eye position, interpolated between the last two fixed
