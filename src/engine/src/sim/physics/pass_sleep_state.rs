@@ -81,9 +81,7 @@ impl PassSleepState {
             let still_resting = world.bodies.get(body.handle).is_some_and(|rb| {
                 !rb.is_sleeping()
                     && is_at_rest(rb, length_unit)
-                    && self.touching[body.touching.clone()]
-                        .iter()
-                        .all(|&(collider1, collider2)| still_touch(world, collider1, collider2))
+                    && self.contacts_unchanged(world, body, rb)
             });
             if !still_resting {
                 continue;
@@ -94,6 +92,19 @@ impl PassSleepState {
             rb.set_angvel(body.angvel, false);
         }
     }
+
+    /// Whether `rb` still touches through every pair it touched before the pass; a collider
+    /// removed since, or replaced by one under a new handle, is not among its pairs. It walks
+    /// only the body's own pairs: a lookup by collider pair would scan the adjacency of the
+    /// pair's first collider, which is the shared support (terrain, a large mesh) when that was
+    /// created first.
+    fn contacts_unchanged(&self, world: &PhysicsWorld, body: &RestingBody, rb: &RigidBody) -> bool {
+        let before = &self.touching[body.touching.clone()];
+        let kept = touching_pairs(world, rb)
+            .filter(|pair| before.iter().any(|&touched| is_pair(pair, touched)))
+            .count();
+        kept == before.len()
+    }
 }
 
 fn is_ready_to_sleep(rb: &RigidBody, length_unit: f32) -> bool {
@@ -103,10 +114,7 @@ fn is_ready_to_sleep(rb: &RigidBody, length_unit: f32) -> bool {
         && is_at_rest(rb, length_unit)
 }
 
-/// Whether two colliders are still in contact. A collider removed since, or replaced by one
-/// under a new handle, is not found.
-fn still_touch(world: &PhysicsWorld, collider1: ColliderHandle, collider2: ColliderHandle) -> bool {
-    world
-        .contact_pair(collider1, collider2)
-        .is_some_and(ContactPair::has_any_active_contact)
+fn is_pair(pair: &ContactPair, (collider1, collider2): (ColliderHandle, ColliderHandle)) -> bool {
+    (pair.collider1, pair.collider2) == (collider1, collider2)
+        || (pair.collider1, pair.collider2) == (collider2, collider1)
 }
