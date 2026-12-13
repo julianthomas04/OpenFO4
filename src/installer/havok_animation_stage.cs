@@ -101,7 +101,7 @@ namespace AssetConverter
             return summary;
         }
 
-        private static IReadOnlyDictionary<string, int> SumOpaqueClasses(IEnumerable<HavokCreatureReport> reports) =>
+        private static Dictionary<string, int> SumOpaqueClasses(IEnumerable<HavokCreatureReport> reports) =>
             reports.SelectMany(r => r.Behaviors.UnsupportedClasses).GroupBy(e => e.Key, StringComparer.Ordinal)
                 .ToDictionary(g => g.Key, g => g.Sum(e => e.Value), StringComparer.Ordinal);
 
