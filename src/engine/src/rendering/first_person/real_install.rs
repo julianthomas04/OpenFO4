@@ -555,12 +555,13 @@ mod raised_pipboy {
     }
 }
 
-/// What the running engine build showed of the raised Pip-Boy on STAT > STATUS at 1920 x 1080:
-/// the visible glass was 260 x 208 pixels around (907, 529).
+/// What an earlier engine build drew of the raised Pip-Boy on STAT > STATUS at 1920 x 1080 with
+/// the world camera at `WORLD_CAMERA_VFOV_DEGREES`: the visible glass was 260 x 208 pixels around
+/// (907, 529). No current build draws the world at that angle.
 const OPENFO4_GLASS_SIZE: egui::Vec2 = egui::Vec2::new(260.0, 208.0);
 const OPENFO4_GLASS_CENTRE: egui::Pos2 = egui::Pos2::new(907.0, 529.0);
 /// The vertical field of view the world camera had in the build that drew the glass above
-/// (70 degrees horizontal); changing it needs the glass pixels re-measured with it.
+/// (70 degrees horizontal); it is a pin of that frame, not the angle the world is drawn with now.
 const WORLD_CAMERA_VFOV_DEGREES: f32 = 43.0;
 /// Pixels the check may differ from that measurement: the scan's step, the measurement's own
 /// reading of the glass edge and the idle sway at the instant of the picture.
@@ -569,7 +570,7 @@ const CENTRE_TOLERANCE_PX: f32 = 12.0;
 
 #[test]
 #[ignore = "needs a converted installation: set OPENFO4_INSTALL_DIR"]
-fn the_raised_pipboys_glass_matches_what_the_running_build_drew_at_the_world_camera() {
+fn the_raised_pipboys_glass_matches_the_earlier_build_frame_at_its_43_degree_world_camera() {
     let install = Install::open();
     let raised = raised_pipboy::Raised::pose(&install);
 
