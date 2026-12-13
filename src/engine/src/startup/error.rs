@@ -72,6 +72,8 @@ pub enum StartupError {
     WeaponKeywords(anyhow::Error),
     #[error("cannot read the weapon equip sounds: {0:#}; re-run the installer")]
     WeaponEquipSounds(anyhow::Error),
+    #[error("cannot read the weapons' editor ids: {0:#}; re-run the installer")]
+    WeaponEditorIds(anyhow::Error),
     #[error(transparent)]
     FirstPersonBody(#[from] BodyError),
     #[error("cannot create the HUD: {0:#}")]

@@ -163,9 +163,17 @@ impl FirstPersonPlayer {
         let equip_sounds = db
             .get_weapon_equip_sounds()
             .map_err(StartupError::WeaponEquipSounds)?;
+        let weapon_editor_ids = db
+            .get_weapons()
+            .map_err(StartupError::WeaponEditorIds)?
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|weapon| Some((weapon.form_key, weapon.editor_id?)))
+            .collect();
         sim.install_player_animation(Box::new(
             PlayerAnimation::new(animation.animator, weapon_keywords)
-                .with_equip_sounds(equip_sounds),
+                .with_equip_sounds(equip_sounds)
+                .with_weapon_editor_ids(weapon_editor_ids),
         ));
         let race = db
             .get_race_form_key(PLAYER_RACE)

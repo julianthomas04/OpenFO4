@@ -76,6 +76,8 @@ struct PlayerObservation<'a> {
 #[derive(Clone, Debug, Default)]
 struct Seen {
     equipped_weapon: Option<ItemId>,
+    /// The form key of `equipped_weapon`, to name it in the log once it is unequipped.
+    equipped_form_key: Option<String>,
     pipboy_open: bool,
 }
 
@@ -125,6 +127,10 @@ pub struct PlayerAnimation {
     equip_sounds: HashMap<String, WeaponEquipSounds>,
     /// The weapon (by form key) whose draw started and whose holster has not, for its holster sound.
     in_hand: Option<String>,
+    /// The weapon (by form key) whose holster started and whose model has not left the hand yet.
+    holstering: Option<String>,
+    /// Editor ids of weapons by form key, to name them in the log.
+    weapon_editor_ids: HashMap<String, String>,
     /// Presses and releases of the Ready/Reload key since the last step.
     ready_edges: Vec<ReadyEdge>,
 }
@@ -147,6 +153,8 @@ impl PlayerAnimation {
             ready_key: ReadyKey::default(),
             equip_sounds: HashMap::new(),
             in_hand: None,
+            holstering: None,
+            weapon_editor_ids: HashMap::new(),
             ready_edges: Vec::new(),
         }
     }
@@ -156,6 +164,42 @@ impl PlayerAnimation {
     pub fn with_equip_sounds(mut self, sounds: HashMap<String, WeaponEquipSounds>) -> Self {
         self.equip_sounds = sounds;
         self
+    }
+
+    /// The editor ids of weapons by form key, used to name weapons in the log.
+    #[must_use]
+    pub fn with_weapon_editor_ids(mut self, editor_ids: HashMap<String, String>) -> Self {
+        self.weapon_editor_ids = editor_ids;
+        self
+    }
+
+    /// A weapon as the log names it: form key and editor id.
+    fn weapon_label(&self, form_key: Option<&str>) -> String {
+        let Some(key) = form_key else {
+            return "a weapon without a record".to_owned();
+        };
+        match self.weapon_editor_ids.get(key) {
+            Some(editor_id) => format!("{key} ({editor_id})"),
+            None => format!("{key} (no editor id)"),
+        }
+    }
+
+    /// Logs the draw's and the holster's ends; their starts are logged where they are consumed.
+    fn log_weapon_event(&mut self, event: &ActorEvent) {
+        match event {
+            ActorEvent::EquipComplete => tracing::info!(
+                "player animation: draw ended: {}",
+                self.weapon_label(self.in_hand.as_deref())
+            ),
+            ActorEvent::WeaponHidden => {
+                let left = self.holstering.take();
+                tracing::info!(
+                    "player animation: holster ended: {}",
+                    self.weapon_label(left.as_deref())
+                );
+            }
+            _ => {}
+        }
     }
 
     /// Plays the draw sound of the weapon whose draw the step started and the holster sound of the
@@ -169,16 +213,28 @@ impl PlayerAnimation {
             match event {
                 ActorEvent::HolsterStarted => {
                     let left = self.in_hand.take();
+                    tracing::info!(
+                        "player animation: holster started: {}",
+                        self.weapon_label(left.as_deref())
+                    );
                     sounds.extend(self.equip_sounds_of(left.as_deref()).unequip);
+                    self.holstering = left;
                 }
                 ActorEvent::DrawStarted => {
                     self.in_hand = observation
                         .equipped_weapon
                         .and_then(|weapon| weapon.form_key)
                         .map(str::to_owned);
+                    tracing::info!(
+                        "player animation: draw started: {}",
+                        self.weapon_label(self.in_hand.as_deref())
+                    );
                     sounds.extend(self.equip_sounds_of(self.in_hand.as_deref()).equip);
                 }
-                other => self.events.push(other),
+                other => {
+                    self.log_weapon_event(&other);
+                    self.events.push(other);
+                }
             }
         }
         self.events
@@ -212,7 +268,11 @@ impl PlayerAnimation {
         for edge in std::mem::take(&mut self.ready_edges) {
             asked.extend(self.ready_key.edge(edge, self.animator.weapon_stance()));
         }
-        asked.extend(self.ready_key.advance(dt, self.animator.weapon_stance()));
+        let held_holster = self.ready_key.advance(dt, self.animator.weapon_stance());
+        if held_holster.is_some() {
+            tracing::info!("player animation: the Ready/Reload key was held: holstering");
+        }
+        asked.extend(held_holster);
         self.commands.extend(asked);
     }
 
@@ -286,7 +346,21 @@ impl PlayerAnimation {
     fn derive_commands(&mut self, observation: &PlayerObservation<'_>) {
         let weapon = observation.equipped_weapon;
         if weapon.map(|weapon| weapon.id) != self.seen.equipped_weapon {
+            if self.seen.equipped_weapon.is_some() {
+                tracing::info!(
+                    "player animation: unequipped {}",
+                    self.weapon_label(self.seen.equipped_form_key.as_deref())
+                );
+            }
+            let form_key = weapon.and_then(|weapon| weapon.form_key).map(str::to_owned);
+            if weapon.is_some() {
+                tracing::info!(
+                    "player animation: equipped {}",
+                    self.weapon_label(form_key.as_deref())
+                );
+            }
             self.seen.equipped_weapon = weapon.map(|weapon| weapon.id);
+            self.seen.equipped_form_key = form_key;
             self.commands.push(match weapon {
                 Some(weapon) => ActorCommand::Equip {
                     keywords: weapon
