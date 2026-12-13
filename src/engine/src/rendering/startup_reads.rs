@@ -193,20 +193,20 @@ impl StartupDbReads {
     }
 
     /// Player ground speeds come from the `Player_Default_MT` MOVT record and, for the sneak gaits,
-    /// the `NPC_Sneaking` record (Beth u/s in the DB -> engine u/s via SCALE). A missing row or
-    /// pre-movt-extraction DB falls back to the same vanilla values baked into Default.
+    /// the `NPC_Sneaking` record (Beth u/s in the DB -> engine u/s via SCALE). Each record is read
+    /// on its own: a missing row or pre-movt-extraction DB leaves the speeds it would have set at
+    /// the vanilla values baked into Default.
     fn load_player_movement(db_path: &str) -> PlayerMovement {
-        let movement = DbClient::new(db_path)
-            .and_then(|db| {
-                Ok(player_movement_from(
-                    &db.get_movement_type(PLAYER_MOVEMENT_TYPE)?,
-                    &db.get_movement_type(SNEAKING_MOVEMENT_TYPE)?,
-                ))
-            })
-            .unwrap_or_else(|e| {
+        let movement = match DbClient::new(db_path) {
+            Ok(db) => player_movement_from(
+                read_movement_record(&db, PLAYER_MOVEMENT_TYPE).as_ref(),
+                read_movement_record(&db, SNEAKING_MOVEMENT_TYPE).as_ref(),
+            ),
+            Err(e) => {
                 tracing::warn!("player movement records not loaded ({e}); using defaults");
                 PlayerMovement::default()
-            });
+            }
+        };
         tracing::info!(
             "player movement: walk {:.2} u/s, run {:.2} u/s, sprint {:.2} u/s, sneak walk {:.2} u/s, sneak run {:.2} u/s",
             movement.walk_speed,
@@ -222,15 +222,49 @@ impl StartupDbReads {
 const PLAYER_MOVEMENT_TYPE: &str = "Player_Default_MT";
 const SNEAKING_MOVEMENT_TYPE: &str = "NPC_Sneaking";
 
-/// The player's gaits: standing posture from `default`, sneaking posture from `sneaking`.
-fn player_movement_from(default: &MovementType, sneaking: &MovementType) -> PlayerMovement {
+fn read_movement_record(db: &DbClient, editor_id: &str) -> Option<MovementType> {
+    db.get_movement_type(editor_id)
+        .inspect_err(|e| tracing::warn!("movement record {editor_id} not loaded ({e})"))
+        .ok()
+}
+
+/// The player's gaits: standing posture from `default`, sneaking posture from `sneaking`. A
+/// record that is missing leaves its gaits at the baked-in defaults without touching the other's.
+fn player_movement_from(
+    default: Option<&MovementType>,
+    sneaking: Option<&MovementType>,
+) -> PlayerMovement {
     let engine_speed = |beth_speed: f32| beth_speed * world_streamer::SCALE;
+    let baked_in = PlayerMovement::default();
+    let standing = default.map_or(
+        (
+            baked_in.walk_speed,
+            baked_in.run_speed,
+            baked_in.sprint_speed,
+        ),
+        |record| {
+            (
+                engine_speed(record.forward_walk),
+                engine_speed(record.forward_run),
+                engine_speed(record.forward_sprint),
+            )
+        },
+    );
+    let sneak = sneaking.map_or(
+        (baked_in.sneak_walk_speed, baked_in.sneak_run_speed),
+        |record| {
+            (
+                engine_speed(record.forward_walk),
+                engine_speed(record.forward_run),
+            )
+        },
+    );
     PlayerMovement {
-        walk_speed: engine_speed(default.forward_walk),
-        run_speed: engine_speed(default.forward_run),
-        sprint_speed: engine_speed(default.forward_sprint),
-        sneak_walk_speed: engine_speed(sneaking.forward_walk),
-        sneak_run_speed: engine_speed(sneaking.forward_run),
+        walk_speed: standing.0,
+        run_speed: standing.1,
+        sprint_speed: standing.2,
+        sneak_walk_speed: sneak.0,
+        sneak_run_speed: sneak.1,
     }
 }
 
@@ -251,6 +285,58 @@ mod tests {
         }
     }
 
+    fn record(walk: f32, run: f32, sprint: f32) -> MovementType {
+        MovementType {
+            forward_walk: walk,
+            forward_run: run,
+            forward_sprint: sprint,
+        }
+    }
+
+    fn scaled(beth_speed: f32) -> f32 {
+        beth_speed * world_streamer::SCALE
+    }
+
+    #[test]
+    fn both_movement_records_set_the_standing_and_the_sneaking_gaits() {
+        let movement = player_movement_from(
+            Some(&record(100.0, 300.0, 500.0)),
+            Some(&record(70.0, 170.0, 0.0)),
+        );
+        assert_eq!(movement.walk_speed, scaled(100.0));
+        assert_eq!(movement.run_speed, scaled(300.0));
+        assert_eq!(movement.sprint_speed, scaled(500.0));
+        assert_eq!(movement.sneak_walk_speed, scaled(70.0));
+        assert_eq!(movement.sneak_run_speed, scaled(170.0));
+    }
+
+    #[test]
+    fn a_missing_sneaking_record_keeps_the_standing_speeds_of_the_other_record() {
+        let movement = player_movement_from(Some(&record(100.0, 300.0, 500.0)), None);
+        let baked_in = PlayerMovement::default();
+        assert_eq!(movement.run_speed, scaled(300.0));
+        assert_eq!(movement.sneak_walk_speed, baked_in.sneak_walk_speed);
+        assert_eq!(movement.sneak_run_speed, baked_in.sneak_run_speed);
+    }
+
+    #[test]
+    fn a_missing_standing_record_keeps_the_sneak_speeds_of_the_other_record() {
+        let movement = player_movement_from(None, Some(&record(70.0, 170.0, 0.0)));
+        let baked_in = PlayerMovement::default();
+        assert_eq!(movement.sneak_run_speed, scaled(170.0));
+        assert_eq!(movement.walk_speed, baked_in.walk_speed);
+        assert_eq!(movement.run_speed, baked_in.run_speed);
+        assert_eq!(movement.sprint_speed, baked_in.sprint_speed);
+    }
+
+    #[test]
+    fn without_either_record_the_baked_in_speeds_stay() {
+        let movement = player_movement_from(None, None);
+        let baked_in = PlayerMovement::default();
+        assert_eq!(movement.run_speed, baked_in.run_speed);
+        assert_eq!(movement.sneak_run_speed, baked_in.sneak_run_speed);
+    }
+
     #[test]
     #[ignore = "needs the converted database in the install"]
     fn the_default_gaits_are_the_movement_records_of_the_install_in_both_postures() {
@@ -258,8 +344,10 @@ mod tests {
         let path = format!("{install}/assets/data/data.db");
         let db = DbClient::new(&path).expect("the install database");
         let read = |id| db.get_movement_type(id).expect(id);
-        let from_records =
-            player_movement_from(&read(PLAYER_MOVEMENT_TYPE), &read(SNEAKING_MOVEMENT_TYPE));
+        let from_records = player_movement_from(
+            Some(&read(PLAYER_MOVEMENT_TYPE)),
+            Some(&read(SNEAKING_MOVEMENT_TYPE)),
+        );
         let defaults = PlayerMovement::default();
         for (name, record, default) in [
             ("walk", from_records.walk_speed, defaults.walk_speed),
