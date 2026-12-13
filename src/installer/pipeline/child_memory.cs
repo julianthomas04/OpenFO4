@@ -54,7 +54,10 @@ namespace AssetConverter.Pipeline
             return JobObjectNative.GetProcessMemoryInfo(process, ref counters, counters.Size) ? (ulong)counters.PrivateUsage : null;
         }
 
-        private static ulong? ReadPrivateWorkingSet(SafeProcessHandle process) => ReadWorkingSets(process)?.Private;
+        private static ulong? ReadPrivateWorkingSet(SafeProcessHandle process) => ReadWorkingSets(process) is { } sets ? CountedPrivateWorkingSet(sets) : null;
+
+        /// <summary>The part of a reading that the gauge counts for <see cref="ChildFootprint.PrivateWorkingSet"/>.</summary>
+        internal static ulong CountedPrivateWorkingSet(WorkingSets sets) => sets.Private;
 
         /// <summary>Both working sets from one reading, which the system may trim between two readings.</summary>
         internal static WorkingSets? ReadWorkingSets(SafeProcessHandle process)

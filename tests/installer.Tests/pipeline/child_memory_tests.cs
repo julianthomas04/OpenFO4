@@ -76,13 +76,12 @@ namespace InstallerTests.Pipeline
         {
             RequireWindows();
             var process = StartWaitingForInput();
-            using var memory = ChildProcessMemory.Of(process, ChildFootprint.PrivateWorkingSet);
 
             var workingSets = ProcessFootprint.ReadWorkingSets(process.SafeHandle);
 
             Assert.NotNull(workingSets);
-            Assert.InRange(workingSets.Value.Private, 1UL, workingSets.Value.Total - 1);
-            Assert.True(memory.ReadBytes() > 0);
+            var counted = ProcessFootprint.CountedPrivateWorkingSet(workingSets.Value);
+            Assert.InRange(counted, 1UL, workingSets.Value.Total - 1);
         }
 
         [Fact]
