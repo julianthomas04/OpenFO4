@@ -967,12 +967,7 @@ mod ragdoll {
         assert!(error <= ANCHOR_SLACK, "tick {tick}: pivots {error} u apart");
     }
 
-    #[test]
-    fn a_frozen_ragdoll_spawns_asleep_and_costs_no_steps() {
-        let scene = Scene::folded(true);
-        assert_eq!(scene.bones().len(), BONE_COUNT);
-        assert!(scene.is_asleep());
-        assert!(!scene.context.needs_step());
+    fn assert_in_the_authored_pose(scene: &Scene) {
         let expected = [3.0, 4.0, 5.0];
         for (position, height) in scene.positions().iter().zip(expected) {
             assert!(
@@ -980,6 +975,44 @@ mod ragdoll {
                 "{position}"
             );
         }
+    }
+
+    #[test]
+    fn a_frozen_ragdoll_spawns_asleep_and_costs_no_steps() {
+        let scene = Scene::folded(true);
+        assert_eq!(scene.bones().len(), BONE_COUNT);
+        assert!(scene.is_asleep());
+        assert!(!scene.context.needs_step());
+        assert_in_the_authored_pose(&scene);
+    }
+
+    /// The game's order: the frame that spawned the ragdoll folds before the next tick steps.
+    fn spawned_then_folded() -> Scene {
+        let mut scene = Scene::new(true);
+        scene.context.fold();
+        scene
+    }
+
+    #[test]
+    fn a_frozen_ragdoll_keeps_its_preset_sleep_timer_through_a_fold() {
+        let scene = spawned_then_folded();
+
+        assert!(
+            scene
+                .bones()
+                .iter()
+                .all(|bone| bone.activation().is_eligible_for_sleep())
+        );
+    }
+
+    #[test]
+    fn a_frozen_ragdoll_folded_before_its_first_step_sleeps_in_its_authored_pose() {
+        let mut scene = spawned_then_folded();
+
+        run_ticks(&mut scene.context, 10);
+
+        assert!(scene.is_asleep());
+        assert_in_the_authored_pose(&scene);
     }
 
     #[test]
@@ -2561,6 +2594,48 @@ mod activation_contact_pass {
         assert!(
             (between - after).abs() < 0.05 * after,
             "{between} u vs {after} u"
+        );
+    }
+
+    /// A settled crate woken without resetting its sleep timer, so it is awake and still
+    /// sleep-eligible when the next contact pass runs.
+    fn awake_crate_with_an_armed_timer() -> (PhysicsContext, RigidBodyHandle) {
+        let mut context = stack_on(Floor::Terrain, 1);
+        run_ticks(&mut context, 1);
+        let handle = stacked_crates(&context)[0];
+        context.world.bodies[handle].wake_up(false);
+        assert!(
+            context.world.bodies[handle]
+                .activation()
+                .is_eligible_for_sleep()
+        );
+        (context, handle)
+    }
+
+    #[test]
+    fn a_resting_body_keeps_its_sleep_timer_through_a_contact_pass() {
+        let (mut context, handle) = awake_crate_with_an_armed_timer();
+
+        context.run_contact_pass();
+
+        assert!(
+            context.world.bodies[handle]
+                .activation()
+                .is_eligible_for_sleep()
+        );
+    }
+
+    #[test]
+    fn a_body_pushed_after_it_became_sleep_eligible_loses_its_armed_timer_in_a_contact_pass() {
+        let (mut context, handle) = awake_crate_with_an_armed_timer();
+        context.world.bodies[handle].set_linvel(PUSH / CRATE_MASS, false);
+
+        context.run_contact_pass();
+
+        assert!(
+            !context.world.bodies[handle]
+                .activation()
+                .is_eligible_for_sleep()
         );
     }
 }
