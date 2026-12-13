@@ -136,14 +136,89 @@ fn non_blank(path: Option<String>) -> Option<String> {
     path.filter(|path| !path.trim().is_empty())
 }
 
-/// The naked-skin armor of the race (`RACE` Skin); `None` when the race names none. Errors when
-/// the race is not in the database.
-pub fn race_skin(conn: &Connection, race: &str) -> anyhow::Result<Option<String>> {
-    let row: Option<Option<String>> = conn
+/// The addon index the armor's default object-template combination selects: the last
+/// `AddonIndex` property set by one of its default mods (`object_modifications.properties`), in
+/// mod order. `None` when the armor is unknown, has no default combination or none of its mods sets
+/// an index. Errors when the installer predates the `armors.default_mods` column or a default mod
+/// is not in the database.
+pub fn default_addon_index(conn: &Connection, armor: &str) -> anyhow::Result<Option<u32>> {
+    let stored: Option<Option<String>> = conn
         .query_row(
-            "SELECT skin FROM races WHERE form_key = ?",
-            rusqlite::params![race],
+            "SELECT default_mods FROM armors WHERE form_key = ?",
+            rusqlite::params![armor],
             |row| row.get(0),
+        )
+        .optional()
+        .context("reading armors.default_mods; re-run the installer")?;
+    let Some(mods) = stored.flatten() else {
+        return Ok(None);
+    };
+    let mods: Vec<String> = serde_json::from_str(&mods).with_context(|| {
+        format!("armors '{armor}': default_mods is not a JSON array of strings")
+    })?;
+    let mut index = None;
+    for module in &mods {
+        let properties: Option<Option<String>> = conn
+            .query_row(
+                "SELECT properties FROM object_modifications WHERE form_key = ?",
+                rusqlite::params![module],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let properties = properties.ok_or_else(|| {
+            anyhow::anyhow!("armors '{armor}': default mod '{module}' is not in the database")
+        })?;
+        let properties: Vec<ModProperty> = properties
+            .map(|json| serde_json::from_str(&json))
+            .transpose()
+            .with_context(|| format!("object_modifications '{module}': properties are malformed"))?
+            .unwrap_or_default();
+        for property in properties {
+            if property.property == "AddonIndex" && property.function == "Set" {
+                let value = property.values.first().and_then(serde_json::Value::as_u64);
+                index = Some(
+                    value
+                        .and_then(|value| u32::try_from(value).ok())
+                        .ok_or_else(|| {
+                            anyhow::anyhow!(
+                                "object_modifications '{module}': AddonIndex is not a number"
+                            )
+                        })?,
+                );
+            }
+        }
+    }
+    Ok(index)
+}
+
+#[derive(serde::Deserialize)]
+struct ModProperty {
+    property: String,
+    function: String,
+    values: Vec<serde_json::Value>,
+}
+
+/// What a race wears: its naked-skin armor and the race whose armor it wears.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RaceOutfit {
+    /// The naked-skin armor (`RACE` Skin); `None` when the race names none.
+    pub skin: Option<String>,
+    /// The race whose armor this race wears (`RACE` RNAM); `None` when it wears its own.
+    pub armor_race: Option<String>,
+}
+
+/// The skin and armor race of `race`. Errors when the race is not in the database.
+pub fn race_outfit(conn: &Connection, race: &str) -> anyhow::Result<RaceOutfit> {
+    let row: Option<RaceOutfit> = conn
+        .query_row(
+            "SELECT skin, armor_race FROM races WHERE form_key = ?",
+            rusqlite::params![race],
+            |row| {
+                Ok(RaceOutfit {
+                    skin: row.get(0)?,
+                    armor_race: row.get(1)?,
+                })
+            },
         )
         .optional()?;
     row.ok_or_else(|| anyhow::anyhow!("race '{race}' is not in the database"))
@@ -152,6 +227,7 @@ pub fn race_skin(conn: &Connection, race: &str) -> anyhow::Result<Option<String>
 #[cfg(test)]
 mod tests {
     use super::super::test_support::database_with;
+    use super::RaceOutfit;
 
     #[test]
     fn links_come_back_in_record_order_with_their_columns_parsed() {
@@ -214,11 +290,49 @@ mod tests {
     }
 
     #[test]
-    fn the_skin_of_a_race_is_read_and_an_unknown_race_is_an_error() {
-        let db =
-            database_with("INSERT INTO races (form_key, skin) VALUES ('A', 'SkinA'), ('B', NULL);");
-        assert_eq!(db.get_race_skin("A").unwrap(), Some("SkinA".to_owned()));
-        assert_eq!(db.get_race_skin("B").unwrap(), None);
-        assert!(db.get_race_skin("Z").is_err());
+    fn the_skin_and_armor_race_of_a_race_are_read_and_an_unknown_race_is_an_error() {
+        let db = database_with(
+            "INSERT INTO races (form_key, skin, armor_race) VALUES ('A', 'SkinA', 'H'), ('B', NULL, NULL);",
+        );
+        assert_eq!(
+            db.get_race_outfit("A").unwrap(),
+            RaceOutfit {
+                skin: Some("SkinA".to_owned()),
+                armor_race: Some("H".to_owned())
+            }
+        );
+        assert_eq!(db.get_race_outfit("B").unwrap(), RaceOutfit::default());
+        assert!(db.get_race_outfit("Z").is_err());
+    }
+
+    #[test]
+    fn the_default_addon_index_is_the_last_one_set_by_a_default_mod() {
+        let db = database_with(
+            r#"INSERT INTO armors (form_key, default_mods) VALUES
+                 ('Sized', '["Other","Size"]'), ('Plain', '["Other"]'), ('NoCombination', NULL);
+               INSERT INTO object_modifications (form_key, properties) VALUES
+                 ('Other', '[{"value_type":"Int","property":"Rating","function":"Add","step":0,"values":[3,0]}]'),
+                 ('Size', '[{"value_type":"Int","property":"AddonIndex","function":"Set","step":0,"values":[2,0]}]');"#,
+        );
+        assert_eq!(db.get_default_addon_index("Sized").unwrap(), Some(2));
+        assert_eq!(db.get_default_addon_index("Plain").unwrap(), None);
+        assert_eq!(db.get_default_addon_index("NoCombination").unwrap(), None);
+        assert_eq!(db.get_default_addon_index("Unknown").unwrap(), None);
+    }
+
+    #[test]
+    fn a_default_mod_missing_from_the_database_is_an_error() {
+        let db = database_with(
+            "INSERT INTO armors (form_key, default_mods) VALUES ('A', '[\"Gone\"]');",
+        );
+        let error = format!("{:#}", db.get_default_addon_index("A").unwrap_err());
+        assert!(error.contains("'Gone'"), "{error}");
+    }
+
+    #[test]
+    fn a_database_without_the_default_mods_column_is_an_error_naming_the_installer() {
+        let db = database_with("ALTER TABLE armors DROP COLUMN default_mods;");
+        let error = format!("{:#}", db.get_default_addon_index("A").unwrap_err());
+        assert!(error.contains("re-run the installer"), "{error}");
     }
 }

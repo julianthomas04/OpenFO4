@@ -355,11 +355,16 @@ impl DbClient {
         armor_addons::ArmorAddonRow::list_for_armor(&self.conn, armor)
     }
 
-    /// The naked-skin armor of the race, `None` when it names none; errors when the race is
-    /// unknown.
+    /// The addon index the armor's default mods select, see [`armor_addons::default_addon_index`].
     #[instrument(skip(self))]
-    pub fn get_race_skin(&self, race: &str) -> anyhow::Result<Option<String>> {
-        armor_addons::race_skin(&self.conn, race)
+    pub fn get_default_addon_index(&self, armor: &str) -> anyhow::Result<Option<u32>> {
+        armor_addons::default_addon_index(&self.conn, armor)
+    }
+
+    /// The naked-skin armor and the armor race of the race; errors when the race is unknown.
+    #[instrument(skip(self))]
+    pub fn get_race_outfit(&self, race: &str) -> anyhow::Result<armor_addons::RaceOutfit> {
+        armor_addons::race_outfit(&self.conn, race)
     }
 
     /// The form key of the race with this editor id; `None` when no race has it, an error when

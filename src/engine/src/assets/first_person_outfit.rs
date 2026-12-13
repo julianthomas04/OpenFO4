@@ -2,10 +2,17 @@
 //! armor covers its biped slots, plus the first-person models of the equipped armors' addons.
 //!
 //! Rules, from the installer data (see the report of the change that introduced this module):
-//! - An addon applies to a race when it is the addon's primary race or one of its additional
-//!   races; every applying addon of an armor is worn (an armor spreads over several addons, one
-//!   per body part). Addons of one armor that share a biped slot are variants: the first in
-//!   record order wins.
+//! - An addon applies to a body when its primary race or one of its additional races is the
+//!   body's race or the race it wears the armor of (`RACE` RNAM, e.g. ghouls wear human armor).
+//!   Established from the data: the ghoul's own skin addons name the ghoul race, while its armor
+//!   addons name the human race and are the ones RNAM points to. Every applying addon of an armor
+//!   is worn (an armor spreads over several addons, one per body part).
+//! - Addons of one armor that share a biped slot are variants; their addon index tells them apart
+//!   (light, medium and heavy plating). The variant whose index is the one the armor's default
+//!   mods set wins (established from the data: the default of `Armor_Metal_ArmLeft` sets index 1,
+//!   though its first addon in record order has index 2). Without such a variant, or without a
+//!   default index, the first in record order wins (assumption: the data names no other rule; one
+//!   armor links index 0 while its default mod sets 1).
 //! - An addon without a first-person model for the sex draws nothing and covers nothing.
 //! - The race's skin armor is resolved like any other armor. An addon of it is dropped when an
 //!   equipped addon shares a biped slot bit with it.
@@ -73,19 +80,23 @@ impl<'a> OutfitResolver<'a> {
         sex: Sex,
         equipped: &[impl AsRef<str>],
     ) -> anyhow::Result<FirstPersonOutfit> {
+        let race_outfit = self.db.get_race_outfit(race)?;
+        let wearing: Vec<&str> = std::iter::once(race)
+            .chain(race_outfit.armor_race.as_deref())
+            .collect();
         let mut worn = Vec::new();
         let mut seen = HashSet::new();
         for armor in equipped.iter().map(AsRef::as_ref) {
             if seen.insert(armor) {
                 let source = OutfitSource::Armor(armor.to_owned());
-                worn.extend(self.candidates(armor, race, sex, &source)?);
+                worn.extend(self.candidates(armor, &wearing, sex, &source)?);
             }
         }
         let covered = worn
             .iter()
             .fold(0, |slots, candidate| slots | candidate.slots);
-        let skin = match self.db.get_race_skin(race)? {
-            Some(skin) => self.candidates(&skin, race, sex, &OutfitSource::RaceSkin)?,
+        let skin = match race_outfit.skin {
+            Some(skin) => self.candidates(&skin, &wearing, sex, &OutfitSource::RaceSkin)?,
             None => Vec::new(),
         };
         let mut drawn: Vec<Candidate> = skin
@@ -102,24 +113,43 @@ impl<'a> OutfitResolver<'a> {
     fn candidates(
         &self,
         armor: &str,
-        race: &str,
+        wearing: &[&str],
         sex: Sex,
         source: &OutfitSource,
     ) -> anyhow::Result<Vec<Candidate>> {
-        let mut taken = 0;
-        let mut candidates = Vec::new();
+        let default_index = self.db.get_default_addon_index(armor)?;
+        let mut applying: Vec<(Option<u32>, Candidate)> = Vec::new();
         for addon in self.db.get_armor_addons(armor)? {
-            if !addon.is_worn_by(race) {
+            if !wearing.iter().any(|race| addon.is_worn_by(race)) {
                 continue;
             }
-            let Some(candidate) = candidate_of(addon, sex, source) else {
-                continue;
-            };
-            if candidate.slots & taken == 0 {
-                taken |= candidate.slots;
-                candidates.push(candidate);
+            let index = addon.addon_index;
+            if let Some(candidate) = candidate_of(addon, sex, source) {
+                applying.push((index, candidate));
             }
         }
+        let mut order: Vec<usize> = (0..applying.len()).collect();
+        order.sort_by_key(|&at| {
+            let preferred = default_index.is_some() && applying[at].0 == default_index;
+            !preferred
+        });
+        let mut taken = 0;
+        let mut chosen = Vec::new();
+        for at in order {
+            if applying[at].1.slots & taken == 0 {
+                taken |= applying[at].1.slots;
+                chosen.push(at);
+            }
+        }
+        chosen.sort_unstable();
+        let mut slots: Vec<Option<Candidate>> = applying
+            .into_iter()
+            .map(|(_, candidate)| Some(candidate))
+            .collect();
+        let candidates = chosen
+            .into_iter()
+            .filter_map(|at| slots[at].take())
+            .collect();
         Ok(candidates)
     }
 }
@@ -179,6 +209,10 @@ mod tests {
 
     fn link(armor: &str, ordinal: u32, addon: &str) -> String {
         format!("INSERT INTO armor_addon_links VALUES ('{armor}', {ordinal}, '{addon}', NULL);")
+    }
+
+    fn indexed_link(armor: &str, ordinal: u32, addon: &str, index: u32) -> String {
+        format!("INSERT INTO armor_addon_links VALUES ('{armor}', {ordinal}, '{addon}', {index});")
     }
 
     fn models(db: &DbClient, sex: Sex, equipped: &[&str]) -> Vec<String> {
@@ -320,6 +354,37 @@ mod tests {
     }
 
     #[test]
+    fn the_variant_the_default_mods_select_wins_over_record_order() {
+        let db = world(&format!(
+            "{} {} {} {} {} {}",
+            indexed_link("Armor", 0, "Heavy", 3),
+            indexed_link("Armor", 1, "Light", 1),
+            addon("Heavy", "Human", "NULL", ARM_OVER, "'m\\heavy.nif'", 0),
+            addon("Light", "Human", "NULL", ARM_OVER, "'m\\light.nif'", 0),
+            "INSERT INTO armors (form_key, default_mods) VALUES ('Armor', '[\"Size\"]');",
+            "INSERT INTO object_modifications (form_key, properties) VALUES ('Size', '[{\"value_type\":\"Int\",\"property\":\"AddonIndex\",\"function\":\"Set\",\"step\":0,\"values\":[1,0]}]');"
+        ));
+        assert_eq!(
+            models(&db, Sex::Male, &["Armor"]),
+            [r"m\hands.nif", r"m\body.nif", r"m\light.nif"]
+        );
+    }
+
+    #[test]
+    fn a_default_index_no_variant_has_leaves_record_order_in_charge() {
+        let db = world(&format!(
+            "{} {} {} {} {}",
+            indexed_link("Armor", 0, "Heavy", 3),
+            indexed_link("Armor", 1, "Light", 1),
+            addon("Heavy", "Human", "NULL", ARM_OVER, "'m\\heavy.nif'", 0),
+            addon("Light", "Human", "NULL", ARM_OVER, "'m\\light.nif'", 0),
+            "INSERT INTO armors (form_key, default_mods) VALUES ('Armor', '[\"Size\"]');
+             INSERT INTO object_modifications (form_key, properties) VALUES ('Size', '[{\"value_type\":\"Int\",\"property\":\"AddonIndex\",\"function\":\"Set\",\"step\":0,\"values\":[2,0]}]');"
+        ));
+        assert!(models(&db, Sex::Male, &["Armor"]).contains(&r"m\heavy.nif".to_owned()));
+    }
+
+    #[test]
     fn a_variant_without_a_model_does_not_block_the_next_variant() {
         let db = world(&format!(
             "{} {} {}",
@@ -386,6 +451,22 @@ mod tests {
             .resolve("Bare", Sex::Male, &["Suit"])
             .unwrap();
         assert_eq!(outfit.model_paths(), [r"m\suit.nif"]);
+    }
+
+    #[test]
+    fn a_race_wears_the_addons_of_its_armor_race_and_its_own_skin() {
+        let db = world(&format!(
+            "INSERT INTO races (form_key, skin, armor_race) VALUES ('Ghoul', 'GhoulSkin', 'Human');
+             INSERT INTO armor_addon_links VALUES ('GhoulSkin', 0, 'GhoulBody', NULL);
+             INSERT INTO armor_addons (form_key, race, biped_slots, male_fp_model) VALUES ('GhoulBody', 'Ghoul', {BODY}, 'm\\ghoul.nif');
+             {} {}",
+            link("Suit", 0, "SuitBody"),
+            addon("SuitBody", "Human", "NULL", ARM_OVER, "'m\\suit.nif'", 0)
+        ));
+        let outfit = OutfitResolver::new(&db)
+            .resolve("Ghoul", Sex::Male, &["Suit"])
+            .unwrap();
+        assert_eq!(outfit.model_paths(), [r"m\ghoul.nif", r"m\suit.nif"]);
     }
 
     #[test]
