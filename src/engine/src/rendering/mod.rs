@@ -4437,6 +4437,8 @@ impl State {
         } else {
             self.fov_adjust + max_step * (target - self.fov_adjust).signum()
         };
+        // The one camera drives the world, the viewmodel and the Pip-Boy cursor mapping. Assumption
+        // pending the vanilla timing capture: the world's FOV holds while the Pip-Boy raises/lowers.
         self.camera.fovy = pipboy_frame::view_vertical_fov_degrees(
             beth_fov_to_vertical(self.world_fov_beth + self.fov_adjust),
             self.sim.pipboy_presence(),

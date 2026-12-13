@@ -25,7 +25,8 @@ pub(super) const PIPBOY_MENU_VERTICAL_FOV_DEGREES: f32 = 13.7;
 
 /// The vertical field of view of the view that world and first-person meshes are both drawn
 /// with: the menu camera's while the Pip-Boy is fully up, `world_vertical_fov_degrees` otherwise
-/// (the raise and lower transition in vanilla is not measured, so it keeps the world's).
+/// (assumption: the raise and lower transition in vanilla is not measured yet, so the world's field
+/// of view is kept until the Pip-Boy is fully up; pending the vanilla timing capture).
 pub(super) fn view_vertical_fov_degrees(
     world_vertical_fov_degrees: f32,
     presence: PipBoyPresence,
