@@ -133,18 +133,62 @@ pub enum AddObjectsError {
     CellNotRegistered(CellGrid),
 }
 
-/// How far the start of a scene ray moves along X and Z, in engine units. The components differ
-/// so that a ray along a quad diagonal does not stay on that diagonal.
-const SCENE_RAY_SHIFT: (f32, f32) = (1.0e-3, 0.6e-3);
-/// The signs the shift is tried with, in order: a shift that moves a ray off the field, or into
-/// a removed quad, is followed by the opposite one, and a corner of the field needs a mixed pair.
+/// How far the start of a scene ray moves along X, in engine units, at least; Z moves by
+/// [`SCENE_RAY_SHIFT_Z_RATIO`] of it. The components differ so that a ray along a quad diagonal
+/// does not stay on that diagonal.
+const SCENE_RAY_SHIFT: f32 = 1.0e-3;
+const SCENE_RAY_SHIFT_Z_RATIO: f32 = 0.6;
+/// Far from the origin one engine unit step of an `f32` coordinate is larger than the shift, so
+/// the shift is at least this many steps of the coordinate it moves.
+const SCENE_RAY_SHIFT_MIN_ULPS: f32 = 4.0;
+/// The signs the shift is tried with: a shift that moves a ray off the field, or into a removed
+/// quad, is covered by the opposite one, and a corner of the field needs a mixed pair.
 const SCENE_RAY_SHIFT_SIGNS: [(f32, f32); 4] = [(1.0, 1.0), (-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0)];
 
-/// The first hit of the ray every scene query casts. Parry's heightfield traversal misses a ray
-/// that runs exactly along a grid line, a vertex or a quad diagonal (up to a quarter of such
-/// rays measured, for vertical, axis-aligned and near-vertical ones alike). So the start is
-/// moved off the line by under two millimetres, which finds the surface at a height off by that
-/// much times the slope; and when that ray hits nothing, the next shift is tried.
+/// The size of the step from `coordinate` to the next `f32`.
+fn ulp(coordinate: f32) -> f32 {
+    let magnitude = coordinate.abs();
+    magnitude.next_up() - magnitude
+}
+
+/// The four offsets a ray starting at `origin` is cast with: [`SCENE_RAY_SHIFT`] along X and its
+/// ratio along Z with each sign pair, grown until both components move their coordinate by at
+/// least [`SCENE_RAY_SHIFT_MIN_ULPS`] steps (the cells the game loads reach 4e4 units, where a
+/// millimetre is below half a step and would leave the ray where it was), keeping the ratio.
+fn scene_ray_shifts(origin: Vec3) -> [Vec3; 4] {
+    let along_x = SCENE_RAY_SHIFT
+        .max(SCENE_RAY_SHIFT_MIN_ULPS * ulp(origin.x))
+        .max(SCENE_RAY_SHIFT_MIN_ULPS * ulp(origin.z) / SCENE_RAY_SHIFT_Z_RATIO);
+    let along_z = along_x * SCENE_RAY_SHIFT_Z_RATIO;
+    SCENE_RAY_SHIFT_SIGNS.map(|(sign_x, sign_z)| Vec3::new(sign_x * along_x, 0.0, sign_z * along_z))
+}
+
+/// The nearest hit of the rays every scene query casts, one from `origin` moved by each of
+/// [`scene_ray_shifts`]; `aim` gives the direction and the reach of the ray from a start.
+///
+/// Parry's heightfield traversal misses a ray that runs exactly along a grid line, a vertex or
+/// a quad diagonal (up to a quarter of such rays measured, for vertical, axis-aligned and
+/// near-vertical ones alike). A ray moved off the line finds the surface at a height off by the
+/// shift times the slope. The nearest of four moves is taken, not the first hit: a move off the
+/// edge of the field misses the terrain and may hit something far below it instead.
+fn cast_shifted(
+    world: &PhysicsWorld,
+    origin: Vec3,
+    filter: QueryFilter,
+    aim: impl Fn(Vec3) -> Option<(Vec3, f32)>,
+) -> Option<(ColliderHandle, f32)> {
+    scene_ray_shifts(origin)
+        .into_iter()
+        .filter_map(|shift| {
+            let start = origin + shift;
+            let (dir, reach) = aim(start)?;
+            world.cast_ray(&Ray::new(start, dir), reach, true, filter)
+        })
+        .min_by(|(_, near), (_, far)| near.total_cmp(far))
+}
+
+/// The nearest hit of the ray from `origin` along `dir` (unit length) within `max_dist`; the
+/// distance is along the ray from its moved start.
 fn cast_scene_ray(
     world: &PhysicsWorld,
     origin: Vec3,
@@ -152,13 +196,22 @@ fn cast_scene_ray(
     max_dist: f32,
     filter: QueryFilter,
 ) -> Option<(ColliderHandle, f32)> {
-    SCENE_RAY_SHIFT_SIGNS
-        .into_iter()
-        .find_map(|(sign_x, sign_z)| {
-            let start =
-                origin + Vec3::new(sign_x * SCENE_RAY_SHIFT.0, 0.0, sign_z * SCENE_RAY_SHIFT.1);
-            world.cast_ray(&Ray::new(start, dir), max_dist, true, filter)
-        })
+    cast_shifted(world, origin, filter, |_| Some((dir, max_dist)))
+}
+
+/// The nearest hit on the way from `from` to `to`. Every ray starts moved but ends exactly at
+/// `to`, so a target on sloped terrain is neither pushed into the ground nor lifted out of view
+/// by the move.
+fn cast_scene_segment(
+    world: &PhysicsWorld,
+    from: Vec3,
+    to: Vec3,
+    filter: QueryFilter,
+) -> Option<(ColliderHandle, f32)> {
+    cast_shifted(world, from, filter, |start| {
+        let reach = (to - start).length();
+        (reach > 0.0).then(|| ((to - start) / reach, reach))
+    })
 }
 
 /// What a scene ray hit, before it is shaped for a caller.

@@ -2102,12 +2102,14 @@ mod scene_rays {
             .collect()
     }
 
-    /// Asserts that every ray hits the surface at the distance it was aimed for.
+    /// Asserts that every ray hits the surface at the distance it was aimed for, give or take
+    /// the tolerance and the rounding of its start, which far from the origin is coarser than it.
     fn assert_all_hit_where_aimed(context: &PhysicsContext, rays: &[(String, Vec3, Vec3)]) {
         let mut wrong = Vec::new();
         for (label, origin, dir) in rays {
+            let tolerance = HEIGHT_TOLERANCE + 8.0 * ulp(origin.x.abs().max(origin.z.abs()));
             match context.static_ray_distance(*origin, *dir, 2.0 * TOP) {
-                Some(dist) if (dist - RUN_UP).abs() < HEIGHT_TOLERANCE => {}
+                Some(dist) if (dist - RUN_UP).abs() < tolerance => {}
                 found => wrong.push(format!("{label}: {found:?}")),
             }
         }
@@ -2149,6 +2151,65 @@ mod scene_rays {
             .collect();
 
         assert_all_hit_where_aimed(&context, &labelled(&points));
+    }
+
+    #[test]
+    fn rays_along_grid_lines_hit_the_terrain_of_cells_far_from_the_origin() {
+        for grid in [(-45, 40), (60, 60), (100, 100), (-60, -70)] {
+            let context = context_with_hills(&[grid]);
+
+            assert_all_hit_where_aimed(&context, &labelled(&grid_line_points(grid)));
+        }
+    }
+
+    #[test]
+    fn a_ray_inside_the_rim_hits_the_terrain_and_not_what_lies_below_it() {
+        let rim_x = crate::sim::CELL_SIZE_WORLD;
+        let mut batch = ground_batch();
+        batch.objects.push(object_group(
+            CRATE_PATH,
+            vec![placement(CRATE_REF, Vec3::new(rim_x, -20.0, -100.0))],
+            false,
+            None,
+        ));
+        let baked = bake(&batch, &[(CRATE_PATH, vec![box_shape(5.0)])]);
+        let mut context = wake_context();
+        context.add_cell(GROUND_CELL, &batch, Some(&baked));
+        context.fold();
+        let origin = Vec3::new(rim_x - 0.0006, TOP, -100.0);
+
+        let hit = context.ray_attribution(origin, Vec3::NEG_Y, 2.0 * TOP);
+
+        let hit = hit.expect("the ray hits the ground");
+        assert_eq!(hit.mesh_path, "terrain");
+        assert!((hit.dist - TOP).abs() < HEIGHT_TOLERANCE, "{}", hit.dist);
+        let distance = context.static_ray_distance(origin, Vec3::NEG_Y, 2.0 * TOP);
+        assert!(distance.is_some_and(|dist| (dist - TOP).abs() < HEIGHT_TOLERANCE));
+    }
+
+    #[test]
+    fn a_segment_to_a_point_just_above_steep_terrain_ends_at_the_point() {
+        // 45 degrees: a ray moved a millimetre sideways but ending where the unmoved one would
+        // has its end that far into the slope.
+        let heights: Arc<[f32]> = (0..SIDE * SIDE)
+            .map(|index| (index / SIDE) as f32 * TERRAIN_QUAD_UNITS)
+            .collect();
+        let batch = CellColliderBatch {
+            terrain: TerrainCollision::Present(TerrainColliderSpec { heights }),
+            objects: Vec::new(),
+        };
+        let mut context = wake_context();
+        context.add_cell(GROUND_CELL, &batch, None);
+        context.fold();
+        let x = 10.5 * TERRAIN_QUAD_UNITS;
+        let target = Vec3::new(x, x + 2.0e-4, -100.0);
+        let from = Vec3::new(x, 200.0, -100.0);
+
+        let hit = cast_scene_segment(&context.world, from, target, scene_query_filter());
+
+        assert!(hit.is_none(), "{hit:?}");
+        let below = Vec3::new(x, x - 0.01, -100.0);
+        assert!(cast_scene_segment(&context.world, from, below, scene_query_filter()).is_some());
     }
 
     #[test]
