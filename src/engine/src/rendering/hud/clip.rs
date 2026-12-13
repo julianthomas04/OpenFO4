@@ -377,7 +377,7 @@ mod tests {
         assert_eq!(frames[0], []);
     }
 
-    fn single_shape_clip(character: Value) -> crate::ui_layout::UiLayout {
+    fn single_shape_clip(character: &Value) -> crate::ui_layout::UiLayout {
         let parts = json!({
             "characters": {"1": sprite_character(1), "3": character},
             "instances": {
@@ -398,8 +398,11 @@ mod tests {
             [0.0, 8.0],
             [0.0, 0.0],
         ];
-        let layout =
-            single_shape_clip(outlined_character([0.0, 0.0, 10.0, 8.0], [0.0, 0.0], &hook));
+        let layout = single_shape_clip(&outlined_character(
+            [0.0, 0.0, 10.0, 8.0],
+            [0.0, 0.0],
+            &hook,
+        ));
         let frames = flatten_clip(&layout.movie("Fixture").unwrap(), "Clip", 1).unwrap();
         let boxes: Vec<[f32; 4]> = frames[0].iter().map(|r| [r.x, r.y, r.w, r.h]).collect();
         assert_eq!(boxes, [[0.0, 0.0, 2.0, 6.0], [0.0, 6.0, 10.0, 2.0]]);
