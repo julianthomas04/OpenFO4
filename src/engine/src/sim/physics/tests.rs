@@ -2519,12 +2519,10 @@ mod activation_contact_pass {
         assert_eq!(deepest_sink(&mut context, WATCH_TICKS), 0.0);
     }
 
-    /// How far `PUSH` slides a crate resting on terrain, applied before or after its contact pass.
-    fn distance_pushed(before_the_pass: bool) -> f32 {
+    /// How far `PUSH` slides a crate resting on terrain after `before_the_push` ran on its world.
+    fn distance_pushed(before_the_push: impl FnOnce(&mut PhysicsContext)) -> f32 {
         let mut context = stack_on(Floor::Terrain, 1);
-        if !before_the_pass {
-            run_ticks(&mut context, 1);
-        }
+        before_the_push(&mut context);
         let start = crate_x(&context);
         let handle = stacked_crates(&context)[0];
         context.shove_body(handle, PUSH, None);
@@ -2532,16 +2530,37 @@ mod activation_contact_pass {
         crate_x(&context) - start
     }
 
+    fn distance_pushed_after_the_first_step() -> f32 {
+        let distance = distance_pushed(|context| run_ticks(context, 1));
+        assert!(
+            distance > 0.1,
+            "the push slides a settled crate ({distance} u)"
+        );
+        distance
+    }
+
     #[test]
     fn a_crate_pushed_before_its_contact_pass_slides_like_one_pushed_after_it() {
-        let after = distance_pushed(false);
-        assert!(after > 0.1, "the push slides a settled crate ({after} u)");
+        let after = distance_pushed_after_the_first_step();
 
-        let before = distance_pushed(true);
+        let before = distance_pushed(|_| {});
 
         assert!(
             (before - after).abs() < 0.05 * after,
             "{before} u vs {after} u"
+        );
+    }
+
+    #[test]
+    fn a_crate_pushed_between_its_fold_contact_pass_and_its_first_step_slides_like_one_pushed_after_it()
+     {
+        let after = distance_pushed_after_the_first_step();
+
+        let between = distance_pushed(PhysicsContext::fold);
+
+        assert!(
+            (between - after).abs() < 0.05 * after,
+            "{between} u vs {after} u"
         );
     }
 }
