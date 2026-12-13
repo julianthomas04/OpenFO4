@@ -97,6 +97,9 @@ pub enum SimCommand {
     /// Takes the equipped weapon in hand (`true`) or puts it away; the player's animation plays
     /// the draw or sheathe.
     SetWeaponDrawn(bool),
+    /// The Ready/Reload key went down or up: a press draws a holstered weapon, a hold holsters a
+    /// drawn one.
+    ReadyWeapon { pressed: bool },
     /// A change to the world clock; the sim rejects an invalid value with a warning and leaves
     /// the clock as it was.
     SetWorldClock(ClockEdit),

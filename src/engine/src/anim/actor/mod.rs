@@ -18,4 +18,4 @@ pub use bindings::{
     WeaponBindings,
 };
 pub use inputs::{ActorCommand, LocomotionSignals};
-pub use outputs::{ActorEvent, FootMark};
+pub use outputs::{ActorEvent, FootMark, WeaponStance};

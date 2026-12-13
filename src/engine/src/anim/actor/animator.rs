@@ -5,7 +5,7 @@ use super::bindings::GraphBindings;
 use super::inputs::{ActorCommand, LocomotionSignals};
 use super::loadout::{Loadout, SlotAction, SwapRequest, SwapTarget};
 use super::locomotion::LocomotionTracker;
-use super::outputs::{self, ActorEvent};
+use super::outputs::{self, ActorEvent, WeaponStance};
 use crate::anim::behavior::format::VariableType;
 use crate::anim::behavior::{
     AnimOutput, BehaviorInstance, BehaviorResolver, CompiledBehavior, EventId, NameTable,
@@ -203,6 +203,11 @@ impl ActorAnimator {
 
     pub fn skeleton(&self) -> &Arc<Skeleton> {
         self.instance.behavior().skeleton()
+    }
+
+    /// Whether a weapon is equipped and drawn, as the commands so far ask.
+    pub fn weapon_stance(&self) -> WeaponStance {
+        self.loadout.stance()
     }
 
     /// The scalar value of the graph variable `name` after the last tick; `None` when no loaded

@@ -12,6 +12,15 @@ pub enum FootMark {
     JumpDown,
 }
 
+/// Whether the actor has a weapon and where it is: the state the draw and sheathe commands
+/// move between.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WeaponStance {
+    NoWeapon,
+    Holstered,
+    Drawn,
+}
+
 /// What the actor's animation did this tick that the rest of the game reacts to.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ActorEvent {

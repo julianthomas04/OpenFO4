@@ -1338,7 +1338,8 @@ impl State {
         self.apply_grab_action(action);
     }
 
-    /// R went down or up in walk mode: charges and throws the carried body.
+    /// R (Ready/Reload) went down or up in walk mode: with a body carried it charges and throws
+    /// it, otherwise it draws or holsters the weapon.
     fn handle_throw_key(&mut self, is_pressed: bool, is_repeat: bool, is_synthetic: bool) {
         if !carry_key_counts(self.carry_controls_live(), is_repeat, is_synthetic) {
             return;
@@ -1346,10 +1347,15 @@ impl State {
         let carrying = self.sim.carried().is_some();
         let now = Instant::now();
         if is_pressed {
-            self.grab_input.throw_pressed(carrying, now);
+            if carrying {
+                self.grab_input.throw_pressed(carrying, now);
+            } else {
+                self.sim.apply(SimCommand::ReadyWeapon { pressed: true });
+            }
         } else {
             let action = self.grab_input.throw_released(carrying, now);
             self.apply_grab_action(action);
+            self.sim.apply(SimCommand::ReadyWeapon { pressed: false });
         }
     }
 

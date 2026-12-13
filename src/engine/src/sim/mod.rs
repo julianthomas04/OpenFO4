@@ -30,6 +30,7 @@ mod ragdoll;
 mod ragdoll_pose;
 pub mod ragdoll_spec;
 mod ragdoll_tuning;
+mod ready_weapon;
 mod rounded_hull;
 mod sidecar_hash;
 mod solid_mass;
@@ -533,6 +534,7 @@ impl SimWorld {
             SimCommand::SetRagdollSettings(settings) => self.physics.set_ragdoll_settings(settings),
             SimCommand::PipBoy(action) => self.apply_pipboy(action),
             SimCommand::SetWeaponDrawn(drawn) => self.set_weapon_drawn(drawn),
+            SimCommand::ReadyWeapon { pressed } => self.ready_weapon_key(pressed),
             SimCommand::SetWorldClock(edit) => self.apply_clock_edit(edit),
             SimCommand::SetWeather(edit) => self.apply_weather_edit(edit),
             SimCommand::Quest(command) => self.apply_quest(&command),

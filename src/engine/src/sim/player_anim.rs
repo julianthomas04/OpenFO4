@@ -10,6 +10,7 @@ use glam::Vec2;
 use super::pipboy::inventory::ItemDetails;
 use super::pipboy::{ItemId, PipBoyModel, PipBoyPresence};
 use super::player::PlayerState;
+use super::ready_weapon::{ReadyEdge, ReadyKey};
 use super::{FIXED_DT, MAX_SUBSTEPS_PER_TICK, SimWorld};
 use crate::anim::actor::{ActorAnimator, ActorCommand, ActorEvent, FootMark, LocomotionSignals};
 use crate::anim::skeleton::Trs;
@@ -120,6 +121,9 @@ pub struct PlayerAnimation {
     presence: PipBoyPresence,
     /// Seconds the current raise has taken.
     raising_for: f32,
+    ready_key: ReadyKey,
+    /// Presses and releases of the Ready/Reload key since the last step.
+    ready_edges: Vec<ReadyEdge>,
 }
 
 impl PlayerAnimation {
@@ -137,7 +141,27 @@ impl PlayerAnimation {
             paused_accumulator: 0.0,
             presence: PipBoyPresence::Down,
             raising_for: 0.0,
+            ready_key: ReadyKey::default(),
+            ready_edges: Vec::new(),
         }
+    }
+
+    /// The Ready/Reload key went down or up; the next step acts on it.
+    pub fn ready_weapon_key(&mut self, pressed: bool) {
+        self.ready_edges.push(if pressed {
+            ReadyEdge::Pressed
+        } else {
+            ReadyEdge::Released
+        });
+    }
+
+    fn follow_ready_key(&mut self, dt: f32) {
+        let mut asked = Vec::new();
+        for edge in std::mem::take(&mut self.ready_edges) {
+            asked.extend(self.ready_key.edge(edge, self.animator.weapon_stance()));
+        }
+        asked.extend(self.ready_key.advance(dt, self.animator.weapon_stance()));
+        self.commands.extend(asked);
     }
 
     /// Takes the equipped weapon in hand or puts it away (the holster toggle).
@@ -157,6 +181,7 @@ impl PlayerAnimation {
 
     fn step(&mut self, observation: &PlayerObservation<'_>, dt: f32) {
         self.derive_commands(observation);
+        self.follow_ready_key(dt);
         let signals = self.signals(observation);
         let commands = std::mem::take(&mut self.commands);
         let first_new_event = self.events.len();
@@ -373,6 +398,13 @@ impl SimWorld {
             .and_then(|animation| animation.animator.variable(name))
     }
 
+    #[cfg(test)]
+    pub(crate) fn player_weapon_stance(&self) -> Option<crate::anim::actor::WeaponStance> {
+        self.player_animation
+            .as_deref()
+            .map(|animation| animation.animator.weapon_stance())
+    }
+
     /// The turn rate the player's animation steps with, radians per second.
     #[cfg(test)]
     pub(crate) fn player_turn_rate(&self) -> Option<f32> {
@@ -393,6 +425,12 @@ impl SimWorld {
             animation.set_weapon_drawn(drawn);
         } else {
             tracing::debug!("sim: weapon draw state {drawn} ignored: the player is not animated");
+        }
+    }
+
+    pub(super) fn ready_weapon_key(&mut self, pressed: bool) {
+        if let Some(animation) = &mut self.player_animation {
+            animation.ready_weapon_key(pressed);
         }
     }
 
@@ -476,9 +514,11 @@ impl SimWorld {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::anim::actor::WeaponStance;
     use crate::anim::actor::tests::test_animator;
     use crate::sim::pipboy::PipBoyAction;
     use crate::sim::pipboy::inventory::{InventoryCategory, InventoryItem, WeaponStats};
+    use crate::sim::ready_weapon::HOLSTER_HOLD_SECONDS;
     use crate::sim::test_world::{
         SPAWN_AT, flat_world, hold, position, prop_box, running, spawned_at, tick, world_with,
     };
@@ -673,6 +713,81 @@ mod tests {
         );
         sim.apply(SimCommand::SetWeaponDrawn(false));
         assert_eq!(frames(&mut sim, 1.0), [ActorEvent::WeaponHidden]);
+    }
+
+    /// A sim with the gun equipped through the Pip-Boy and drawn.
+    fn armed_player() -> SimWorld {
+        let mut sim = animated_player();
+        let gun = sim.pipboy.inventory.insert(gun());
+        sim.apply(SimCommand::PipBoy(PipBoyAction::Open));
+        sim.apply(SimCommand::PipBoy(PipBoyAction::Equip(gun)));
+        frames(&mut sim, 1.0);
+        sim.apply(SimCommand::PipBoy(PipBoyAction::Close));
+        frames(&mut sim, 2.0);
+        sim
+    }
+
+    /// Frames of 60 Hz with a deterministic jitter of up to 20 %, over `seconds` of frame time.
+    fn jittered_frames(sim: &mut SimWorld, seconds: f32) -> Vec<ActorEvent> {
+        const JITTER: [f32; 5] = [0.8, 1.2, 1.0, 0.9, 1.1];
+        let mut events = Vec::new();
+        let mut elapsed = 0.0;
+        for jitter in JITTER.iter().cycle() {
+            let dt = FIXED_DT * jitter;
+            if elapsed + dt > seconds {
+                break;
+            }
+            elapsed += dt;
+            sim.tick(dt);
+            events.extend(sim.drain_player_anim_events());
+        }
+        events
+    }
+
+    fn ready_key(sim: &mut SimWorld, pressed: bool) {
+        sim.apply(SimCommand::ReadyWeapon { pressed });
+    }
+
+    #[test]
+    fn holding_ready_on_a_drawn_weapon_holsters_it_once_the_hold_threshold_is_reached() {
+        let mut sim = armed_player();
+        ready_key(&mut sim, true);
+        let before = jittered_frames(&mut sim, HOLSTER_HOLD_SECONDS * 0.8);
+        assert_eq!(before, [], "held for less than the threshold");
+        let held = jittered_frames(&mut sim, HOLSTER_HOLD_SECONDS * 0.4 + 1.0);
+        assert_eq!(held, [ActorEvent::WeaponHidden]);
+        ready_key(&mut sim, false);
+        assert_eq!(jittered_frames(&mut sim, 1.0), []);
+    }
+
+    #[test]
+    fn a_tap_on_ready_does_nothing_to_a_drawn_weapon() {
+        let mut sim = armed_player();
+        ready_key(&mut sim, true);
+        jittered_frames(&mut sim, HOLSTER_HOLD_SECONDS * 0.5);
+        ready_key(&mut sim, false);
+        assert_eq!(jittered_frames(&mut sim, 2.0), []);
+        assert_eq!(sim.player_weapon_stance(), Some(WeaponStance::Drawn));
+    }
+
+    #[test]
+    fn pressing_ready_on_a_holstered_weapon_draws_it_and_a_long_hold_does_not_holster_it_again() {
+        let mut sim = armed_player();
+        sim.apply(SimCommand::SetWeaponDrawn(false));
+        assert_eq!(frames(&mut sim, 1.0), [ActorEvent::WeaponHidden]);
+        ready_key(&mut sim, true);
+        let drawn = jittered_frames(&mut sim, HOLSTER_HOLD_SECONDS * 3.0);
+        assert_eq!(drawn, [ActorEvent::WeaponShown]);
+        ready_key(&mut sim, false);
+        assert_eq!(sim.player_weapon_stance(), Some(WeaponStance::Drawn));
+    }
+
+    #[test]
+    fn pressing_ready_without_a_weapon_does_nothing() {
+        let mut sim = animated_player();
+        ready_key(&mut sim, true);
+        assert_eq!(jittered_frames(&mut sim, HOLSTER_HOLD_SECONDS * 3.0), []);
+        assert_eq!(sim.player_weapon_stance(), Some(WeaponStance::NoWeapon));
     }
 
     /// Footstep events and sounds of `ticks` fixed steps.

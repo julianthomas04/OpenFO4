@@ -4,7 +4,7 @@
 
 use super::bindings::GraphBindings;
 use super::inputs::ActorCommand;
-use super::outputs::ActorEvent;
+use super::outputs::{ActorEvent, WeaponStance};
 use crate::anim::behavior::Annotation;
 
 /// Longest a graph-driven transition may take; past it the transition completes without the
@@ -339,6 +339,15 @@ impl Loadout {
             Some(bindings.weapon.draw_sync_normal),
             Some(bindings.weapon.equip),
         )
+    }
+
+    /// What the commands so far ask for: the graphs follow within a few ticks.
+    pub fn stance(&self) -> WeaponStance {
+        match (&self.weapon, self.drawn) {
+            (None, _) => WeaponStance::NoWeapon,
+            (Some(_), false) => WeaponStance::Holstered,
+            (Some(_), true) => WeaponStance::Drawn,
+        }
     }
 
     fn weapon_target(&self) -> SwapTarget {
