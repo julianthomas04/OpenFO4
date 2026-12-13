@@ -491,6 +491,25 @@ fn the_pipboy_graph_never_shows_its_raised_idle_before_the_raise() {
     }
 }
 
+/// The Pip-Boy graph asks to leave (`ReevaluateGraphState`, 0.3 s before the end of the real
+/// `pipboyDown`) while its lowering clip still plays; vanilla's view follows that clip's camera
+/// bone to its end, overshoot included (capture `game-harness_selfanim-pipboy-timing-capture.md`,
+/// segments 01-03), so the arm counts as down only once the clip has played out.
+#[test]
+fn the_pipboy_counts_as_lowered_once_its_lowering_clip_has_played_out_after_the_graph_asks_to_leave()
+ {
+    let mut actor = actor();
+    actor.idle(1.5, &[ActorCommand::PipboyOpen]);
+
+    let asked_to_leave = actor.idle(0.25, &[ActorCommand::PipboyClose]);
+    assert!(asked_to_leave.is_empty(), "{asked_to_leave:?}");
+    assert_arm(&actor, PIPBOY_DOWN);
+
+    let played_out = actor.idle(0.1, &[]);
+    assert_eq!(played_out, [ActorEvent::PipboyLowered]);
+    assert_arm(&actor, UNARMED_IDLE);
+}
+
 #[test]
 fn an_open_given_while_the_pipboy_lowers_is_ignored_and_the_arm_goes_down() {
     let mut actor = actor();

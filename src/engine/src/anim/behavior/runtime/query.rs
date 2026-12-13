@@ -157,17 +157,29 @@ pub(in crate::anim::behavior) fn active_state_path(
     }
 }
 
-/// Names of the active clip generators of `view` and of every graph swapped into it, in node
-/// order; unnamed clips are left out.
-#[cfg(test)]
-pub(in crate::anim::behavior) fn active_clips(view: View<'_>, out: &mut Vec<String>) {
+/// An active clip generator.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ActiveClip {
+    pub name: Option<String>,
+    /// Local clip time in seconds.
+    pub time: f32,
+    /// Seconds a single-play clip still plays before it holds its end; `None` for other modes.
+    pub single_play_left: Option<f32>,
+}
+
+/// The active clip generators of `view` and of every graph swapped into it, in node order.
+pub(in crate::anim::behavior) fn active_clips(view: View<'_>, out: &mut Vec<ActiveClip>) {
     for (index, (node, state)) in view.behavior.nodes.iter().zip(view.states).enumerate() {
         if !state.active {
             continue;
         }
-        match &node.kind {
-            NodeKind::Clip(_) => out.extend(node.label.name.clone()),
-            NodeKind::GraphSwap => {
+        match (&node.kind, &state.data) {
+            (NodeKind::Clip(clip_node), NodeData::Clip(clip)) => out.push(ActiveClip {
+                name: node.label.name.clone(),
+                time: clip.time,
+                single_play_left: clip.single_play_left(clip_node, &state.params),
+            }),
+            (NodeKind::GraphSwap, _) => {
                 if let Some((swapped, _)) = view.swapped(NodeId(index as u32)) {
                     active_clips(swapped, out);
                 }

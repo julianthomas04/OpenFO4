@@ -21,9 +21,8 @@ use crate::utils::{debug_once, warn_once};
 pub(super) use clip::ClipState;
 use clip::Crossed;
 pub(super) use pose_buf::{PoseBuf, PosePool};
-#[cfg(test)]
-pub(super) use query::active_clips;
-pub(super) use query::{View, active_state_path};
+pub use query::ActiveClip;
+pub(super) use query::{View, active_clips, active_state_path};
 pub(super) use swap::{SubGraph, SwapState};
 
 /// A clip marker crossed this tick.

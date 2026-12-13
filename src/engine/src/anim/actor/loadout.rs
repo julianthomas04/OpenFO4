@@ -62,6 +62,9 @@ enum Phase {
     },
     Lowering {
         elapsed: f32,
+        /// Seconds the lowering clip still plays after the graph asked to leave; `None` until it
+        /// asked.
+        clip_left: Option<f32>,
     },
     /// The Pip-Boy is down; the graph it replaced goes back in next.
     Lowered,
@@ -164,7 +167,10 @@ impl Loadout {
                 Phase::Lowering { .. } => None,
                 Phase::Lowered => Some(self.leave_pipboy(bindings, out)),
                 _ => {
-                    self.phase = Phase::Lowering { elapsed: 0.0 };
+                    self.phase = Phase::Lowering {
+                        elapsed: 0.0,
+                        clip_left: None,
+                    };
                     Some(SlotAction::Send(bindings.pipboy.close))
                 }
             };
@@ -195,11 +201,15 @@ impl Loadout {
     }
 
     /// Reads what the graph raised and which annotations its clips crossed this tick.
+    /// `single_play_left` gives the seconds the graph's single-play clips still play: the Pip-Boy
+    /// graph asks to leave before its lowering clip ends, and the arm counts as down once that
+    /// clip has played out, as vanilla's view follows the clip to its end.
     pub fn observe<'e>(
         &mut self,
         bindings: &GraphBindings,
         graph_events: &(impl Iterator<Item = &'e str> + Clone),
         annotations: &[Annotation],
+        single_play_left: impl FnOnce() -> Option<f32>,
         dt: f32,
         out: &mut Vec<ActorEvent>,
     ) {
@@ -249,19 +259,25 @@ impl Loadout {
                         Phase::Raising { elapsed }
                     };
             }
-            Phase::Lowering { elapsed } => {
+            Phase::Lowering { elapsed, clip_left } => {
                 let elapsed = elapsed + dt;
                 let lowered = bindings.pipboy.lowered;
-                if raised(lowered)
+                let asked_to_leave = raised(lowered)
                     || annotations
                         .iter()
-                        .any(|annotation| annotation.text == lowered)
+                        .any(|annotation| annotation.text == lowered);
+                let clip_left = match clip_left {
+                    Some(left) => Some(left - dt),
+                    None if asked_to_leave => Some(single_play_left().unwrap_or(0.0)),
+                    None => None,
+                };
+                if clip_left.is_some_and(|left| left <= 0.0)
                     || timed_out("Pip-Boy lowering", elapsed)
                 {
                     out.push(ActorEvent::PipboyLowered);
                     self.phase = Phase::Lowered;
                 } else {
-                    self.phase = Phase::Lowering { elapsed };
+                    self.phase = Phase::Lowering { elapsed, clip_left };
                 }
             }
             Phase::Steady | Phase::Sheathed | Phase::Lowered => {}

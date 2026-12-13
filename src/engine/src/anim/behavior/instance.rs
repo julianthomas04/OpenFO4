@@ -10,7 +10,7 @@ use super::graph::{CompiledBehavior, NodeId, NodeKind};
 use super::names::{EventId, NameTable, Value, VariableError, VariableId, VariableStore};
 use super::report::{GraphReport, Issue};
 use super::runtime::{
-    Annotation, Ctx, NodeData, NodeState, SubGraph, TickScratch, active_state_path,
+    ActiveClip, Annotation, Ctx, NodeData, NodeState, SubGraph, TickScratch, active_state_path,
     deactivate_unreached, generate, handle_event, visit,
 };
 use crate::anim::skeleton::Trs;
@@ -168,9 +168,8 @@ impl BehaviorInstance {
         &self.behavior
     }
 
-    /// Names of the active clip generators, across swapped-in graphs.
-    #[cfg(test)]
-    pub fn active_clips(&self) -> Vec<String> {
+    /// The active clip generators, across swapped-in graphs.
+    pub fn active_clip_states(&self) -> Vec<ActiveClip> {
         let mut clips = Vec::new();
         super::runtime::active_clips(
             super::runtime::View {
@@ -180,6 +179,23 @@ impl BehaviorInstance {
             &mut clips,
         );
         clips
+    }
+
+    /// Names of the active clip generators, across swapped-in graphs; unnamed clips are left out.
+    #[cfg(test)]
+    pub fn active_clips(&self) -> Vec<String> {
+        self.active_clip_states()
+            .into_iter()
+            .filter_map(|clip| clip.name)
+            .collect()
+    }
+
+    /// The longest any active single-play clip still plays, in seconds; `None` without one.
+    pub fn single_play_left(&self) -> Option<f32> {
+        self.active_clip_states()
+            .into_iter()
+            .filter_map(|clip| clip.single_play_left)
+            .reduce(f32::max)
     }
 
     pub fn variables(&self) -> &VariableStore {

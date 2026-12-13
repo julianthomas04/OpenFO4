@@ -24,4 +24,4 @@ pub use names::{
     VariableId, VariableStore,
 };
 pub use report::{GraphReport, Issue, NodeLabel, ReportEntry};
-pub use runtime::Annotation;
+pub use runtime::{ActiveClip, Annotation};

@@ -162,8 +162,15 @@ impl ActorAnimator {
         let output = &buffers.output;
         let names = self.instance.names();
         let raised = output.graph_events.iter().map(|&id| names.event_name(id));
-        self.loadout
-            .observe(&self.bindings, &raised, &output.annotations, dt, events);
+        let instance = &self.instance;
+        self.loadout.observe(
+            &self.bindings,
+            &raised,
+            &output.annotations,
+            || instance.single_play_left(),
+            dt,
+            events,
+        );
         outputs::translate(
             &self.bindings.annotations,
             &output.annotations,

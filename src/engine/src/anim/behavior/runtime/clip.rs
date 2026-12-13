@@ -152,6 +152,18 @@ impl ClipState {
             .then(|| span / speed)
     }
 
+    /// Seconds a single-play clip still plays before it holds its end at the current speed;
+    /// `None` for any other playback mode, an unbound clip or one that does not move forwards.
+    pub fn single_play_left(&self, node: &ClipNode, params: &[f32]) -> Option<f32> {
+        if node.mode != PlaybackMode::SinglePlay {
+            return None;
+        }
+        let bound = self.bound.as_ref()?;
+        let (start, end) = window(bound.clip.duration(), params);
+        let speed = effective_speed(params, end - start);
+        (speed > 0.0).then(|| (end - self.time).max(0.0) / speed)
+    }
+
     pub fn set_phase(&mut self, params: &[f32], phase: f32) {
         if let Some(bound) = &self.bound
             && phase.is_finite()
