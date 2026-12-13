@@ -304,10 +304,7 @@ impl SimWorld {
     /// The player's local pose between the last two animation steps, written to `out`; `None`
     /// without an animation or while the player is not placed.
     pub fn player_pose<'a>(&self, out: &'a mut Vec<Trs>) -> Option<&'a [Trs]> {
-        let animation = self.player_animation.as_ref()?;
-        if !self.player.spawned || self.player.pending_spawn.is_some() {
-            return None;
-        }
+        let animation = self.stepping_animation()?;
         let alpha = if self.world_paused() {
             (animation.paused_accumulator / FIXED_DT).clamp(0.0, 1.0)
         } else {
@@ -317,10 +314,17 @@ impl SimWorld {
         Some(out)
     }
 
-    /// Where the Pip-Boy is. Without an animated player there is no arm to wait for: it is up
-    /// while open and down while closed.
+    /// The player's animation while it steps: installed, and the player placed.
+    fn stepping_animation(&self) -> Option<&PlayerAnimation> {
+        self.player_animation
+            .as_deref()
+            .filter(|_| self.player.spawned && self.player.pending_spawn.is_none())
+    }
+
+    /// Where the Pip-Boy is. Without an arm that animates (no animated player, or the player is
+    /// not placed) there is nothing to wait for: it is up while open and down while closed.
     pub fn pipboy_presence(&self) -> PipBoyPresence {
-        match &self.player_animation {
+        match self.stepping_animation() {
             Some(animation) => animation.presence,
             None if self.pipboy.open => PipBoyPresence::Up,
             None => PipBoyPresence::Down,
@@ -775,5 +779,38 @@ mod tests {
         ]);
         assert_eq!(keywords.len(), 1);
         assert_eq!(keywords["gun"], ["k1", "k2"]);
+    }
+
+    #[test]
+    fn while_the_player_is_not_placed_the_pipboy_is_up_while_open() {
+        let mut sim = flat_world();
+        sim.install_player_animation(Box::new(PlayerAnimation::new(
+            Box::new(test_animator()),
+            HashMap::new(),
+        )));
+        sim.apply(SimCommand::PipBoy(PipBoyAction::Open));
+        assert_eq!(sim.pipboy_presence(), PipBoyPresence::Up);
+        sim.tick(FIXED_DT);
+        assert_eq!(sim.stats().steps_last_tick, 0, "the world is paused");
+        sim.apply(SimCommand::PipBoy(PipBoyAction::Close));
+        assert_eq!(sim.pipboy_presence(), PipBoyPresence::Down);
+    }
+
+    #[test]
+    fn a_later_raise_gets_the_whole_fallback_time_again() {
+        let mut sim = pipboy_up();
+        sim.apply(SimCommand::PipBoy(PipBoyAction::Close));
+        assert_eq!(frames(&mut sim, 1.0), [ActorEvent::PipboyLowered]);
+        sim.apply(SimCommand::PipBoy(PipBoyAction::Open));
+        sim.tick(FIXED_DT);
+        assert_eq!(sim.pipboy_presence(), PipBoyPresence::Raising);
+        let animation = sim.player_animation.as_deref_mut().unwrap();
+        let events = animation.events.len();
+        animation.follow_presence(events, RAISE_TIMEOUT_SECONDS - 2.0 * FIXED_DT);
+        assert_eq!(
+            animation.presence,
+            PipBoyPresence::Raising,
+            "the first raise's time does not count towards the second"
+        );
     }
 }
