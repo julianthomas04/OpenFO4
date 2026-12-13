@@ -15,7 +15,8 @@ pub const SHOT_LOADING_SCREEN_ENV: &str = "OPENFO4_SHOT_LOADSCREEN";
 /// Photographs the first-person view: the player walks at the spawn, so the arms and an opened
 /// Pip-Boy (`OPENFO4_PIPBOY_OPEN`) are in the frame, instead of a parked free camera.
 const SHOT_FIRST_PERSON_ENV: &str = "OPENFO4_SHOT_FIRST_PERSON";
-/// With `1` the shot keeps the HUD (health, action points, crosshair) in the frame.
+/// With `1` the shot keeps the HUD (health, action points, crosshair, compass and the other
+/// widgets it draws) in the frame.
 pub const SHOT_HUD_ENV: &str = "OPENFO4_SHOT_HUD";
 const SETTLE_FRAMES_ENV: &str = "OPENFO4_SHOT_SETTLE_FRAMES";
 /// Names an input timeline to replay once the world is ready; `OPENFO4_SHOT` then names the
@@ -81,6 +82,10 @@ pub enum ShotConfigError {
     InvalidHud(String),
     #[error("{SHOT_HUD_ENV} needs {SHOT_ENV}, which names the .png to write")]
     HudWithoutShot,
+    #[error(
+        "{SHOT_HUD_ENV}=1 and {SHOT_LOADING_SCREEN_ENV} cannot be set together: a loading screen has no HUD"
+    )]
+    HudWithLoadingScreen,
 }
 
 /// A replay of an input timeline in place of the single frame.
@@ -221,6 +226,9 @@ impl ShotConfig {
             .map(|text| parse_flag(&text).ok_or_else(|| ShotConfigError::InvalidHud(text.clone())))
             .transpose()?
             .unwrap_or(false);
+        if hud && loading_screen.is_some() {
+            return Err(ShotConfigError::HudWithLoadingScreen);
+        }
         Ok(Some(Self {
             path,
             window_size: capture_size(env.size.as_deref())?,
@@ -433,6 +441,21 @@ mod tests {
             ..ShotEnv::default()
         };
         assert_eq!(ShotConfig::parse(env), Err(ShotConfigError::HudWithoutShot));
+    }
+
+    #[test]
+    fn the_hud_cannot_be_kept_in_a_loading_screen_shot() {
+        let env = |hud: &str| ShotEnv {
+            hud: Some(hud.to_owned()),
+            loading_screen: Some("LSDog".to_owned()),
+            ..shot("view.png")
+        };
+        assert_eq!(
+            ShotConfig::parse(env("1")),
+            Err(ShotConfigError::HudWithLoadingScreen)
+        );
+        let config = ShotConfig::parse(env("0")).unwrap().unwrap();
+        assert!(!config.hud);
     }
 
     #[test]
