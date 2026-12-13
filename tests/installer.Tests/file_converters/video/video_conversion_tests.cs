@@ -237,6 +237,39 @@ namespace InstallerTests.Video
         }
 
         [Fact]
+        public void ACancellationAnotherVideoIsStillPropagatingIsNotAFailureOfThisVideo()
+        {
+            _game.Write("a.bk2", TestBytes.Random(900, 1));
+            _game.Write("b.bk2", TestBytes.Random(800, 2));
+            _game.Write("c.bk2", TestBytes.Random(700, 3));
+            using var cancel = new CancellationTokenSource();
+            using var secondVideoHandled = new ManualResetEventSlim();
+            int encoderCalls = 0;
+            VideoEncoder encoder = (_, output, token) =>
+            {
+                switch (Interlocked.Increment(ref encoderCalls))
+                {
+                    case 1:
+                        // The caller's cancellation is mid-propagation: the caller's token is cancelled, the conversion's own linked token is not yet.
+                        cancel.Token.Register(() => secondVideoHandled.Wait(TimeSpan.FromSeconds(10)));
+                        cancel.Cancel();
+                        throw new OperationCanceledException(token);
+                    case 2:
+                        SpinWait.SpinUntil(() => cancel.IsCancellationRequested);
+                        Assert.False(token.IsCancellationRequested);
+                        throw new OperationCanceledException(token);
+                    default:
+                        secondVideoHandled.Set();
+                        File.WriteAllBytes(output, [1]);
+                        break;
+                }
+            };
+            var conversion = VideoConversion.Plan(_game.Path, VideoOut, encoder, ToolV1, MemoryBudget.Unlimited(), workers: 2);
+
+            Assert.ThrowsAny<OperationCanceledException>(() => conversion.Run(-1, cancel.Token));
+        }
+
+        [Fact]
         public void EachVideoHoldsItsEstimateFromTheBudgetWhileItConvertsAndReleasesItAfterwards()
         {
             WriteVideos();
