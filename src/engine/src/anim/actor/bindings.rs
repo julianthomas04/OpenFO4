@@ -68,9 +68,9 @@ pub struct LookBindings {
 pub struct WeaponBindings {
     /// Read by a weapon graph when it activates: how its draw starts.
     pub draw_state_sync: &'static str,
-    /// `draw_state_sync` for a normal draw and for a weapon that is already drawn.
+    /// `draw_state_sync` for a normal draw. A weapon that comes back from the Pip-Boy leaves the
+    /// variable at the graphs' initial value.
     pub draw_sync_normal: i32,
-    pub draw_sync_drawn: i32,
     pub equip: &'static str,
     pub unequip: &'static str,
     /// Raised by the graph when the weapon reaches the hand, and again when the draw ends.

@@ -28,6 +28,7 @@ const GUN_UNEQUIP: f32 = 5.0;
 const PIPBOY_IDLE: f32 = 6.0;
 const PIPBOY_UP: f32 = 7.0;
 const PIPBOY_DOWN: f32 = 8.0;
+const GUN_EQUIP_FAST: f32 = 9.0;
 
 struct Clips(TestClips);
 
@@ -83,6 +84,10 @@ fn clips() -> Clips {
                 ),
             )
             .with("GunEquip.hkt", arm_clip("GunEquip", 0.5, GUN_EQUIP, &[]))
+            .with(
+                "GunEquipFast.hkt",
+                arm_clip("GunEquipFast", 0.4, GUN_EQUIP_FAST, &[]),
+            )
             .with("GunReady.hkt", arm_clip("GunReady", 1.0, GUN_READY, &[]))
             .with(
                 "GunUnequip.hkt",
@@ -102,8 +107,11 @@ fn clips() -> Clips {
     )
 }
 
+/// Declares the draw handover variable first, as the real root graph does, so its initial value
+/// is the root's.
 fn root_graph() -> crate::anim::behavior::format::BehaviorFile {
     let mut graph = Graph::new("Behaviors/Root.hkx");
+    graph.variable("iSyncWeaponDrawState", "int32", json!(0));
     let swap = graph.node("BSBehaviorGraphSwapGenerator", Some("Swap"), json!({}));
     graph.file(swap)
 }
@@ -126,8 +134,10 @@ fn unarmed_graph() -> crate::anim::behavior::format::BehaviorFile {
     graph.file(machine)
 }
 
-/// Starts in the state `iSyncWeaponDrawState` names: 1 draws (`weaponDraw` twice, then ready),
-/// 2 is ready at once. `unEquip` sheathes: `weaponSheathe`, then `g_archetypeBaseStateStart`.
+/// Starts in the state `iSyncWeaponDrawState` names: 0 plays the fast draw, then is ready (the
+/// variable's initial value, which a graph swapped in without anyone writing it starts in), 1
+/// draws (`weaponDraw` twice, then ready), 2 is ready at once. `unEquip` sheathes:
+/// `weaponSheathe`, then `g_archetypeBaseStateStart`.
 fn gun_graph(raises_draw_events: bool) -> crate::anim::behavior::format::BehaviorFile {
     let mut graph = Graph::new("Behaviors/Gun.hkx");
     let draw = graph.event("weaponDraw");
@@ -146,6 +156,12 @@ fn gun_graph(raises_draw_events: bool) -> crate::anim::behavior::format::Behavio
     } else {
         vec![]
     };
+    let fast_clip = graph.clip_with_triggers(
+        "EquipFast",
+        "GunEquipFast.hkt",
+        "singlePlay",
+        vec![trigger(0.3, ready_now, false)],
+    );
     let equip_clip = graph.clip_with_triggers("Equip", "GunEquip.hkt", "singlePlay", draw_triggers);
     let ready_clip = graph.clip("Ready", "GunReady.hkt", "looping");
     let unequip_clip = graph.clip_with_triggers(
@@ -154,10 +170,11 @@ fn gun_graph(raises_draw_events: bool) -> crate::anim::behavior::format::Behavio
         "singlePlay",
         vec![trigger(0.1, sheathe, false), trigger(0.4, base, false)],
     );
+    let fast = graph.state("EquipFast", 0, fast_clip, vec![transition(ready_now, 2)]);
     let equip = graph.state("Equip", 1, equip_clip, vec![transition(ready_now, 2)]);
     let ready = graph.state("Ready", 2, ready_clip, vec![transition(unequip, 3)]);
     let unequipping = graph.state("Unequip", 3, unequip_clip, vec![]);
-    let machine = graph.machine("Gun", &[equip, ready, unequipping], 1, vec![]);
+    let machine = graph.machine("Gun", &[fast, equip, ready, unequipping], 1, vec![]);
     graph.bind(machine, "startStateId", sync);
     graph.file(machine)
 }
@@ -429,6 +446,19 @@ fn equipping_another_weapon_sheathes_the_drawn_one_first() {
     assert_arm(&actor, GUN_READY);
 }
 
+/// Raises the Pip-Boy over a drawn weapon, closes it and ticks until the lowering is reported;
+/// the next tick swaps the weapon's graph back in.
+fn drawn_weapon_with_pipboy_lowered() -> Actor {
+    let mut actor = actor();
+    actor.idle(1.0, &[equip()]);
+    actor.idle(1.0, &[ActorCommand::PipboyOpen]);
+    actor.idle(DT, &[ActorCommand::PipboyClose]);
+    while !actor.events.contains(&ActorEvent::PipboyLowered) {
+        actor.idle(DT, &[]);
+    }
+    actor
+}
+
 #[test]
 fn the_pipboy_replaces_a_drawn_weapon_and_gives_it_back_drawn() {
     let mut actor = actor();
@@ -446,6 +476,60 @@ fn the_pipboy_replaces_a_drawn_weapon_and_gives_it_back_drawn() {
     let back = actor.idle(1.0, &[]);
     assert_eq!(back, [ActorEvent::PipboyLowered, ActorEvent::WeaponShown]);
     assert_arm(&actor, GUN_READY);
+}
+
+/// Vanilla's gun graph starts in the state `iSyncWeaponDrawState` picks, and the Pip-Boy graph
+/// does not carry that variable, so after the Pip-Boy the weapon is redrawn by the graph's
+/// initial state, the fast draw (capture `self-animation_pipboy-comparison-4c29365.md`, S23: the
+/// drawn 10mm is gone in one frame and redrawn from below over 0.4 s).
+#[test]
+fn the_weapon_comes_back_from_the_pipboy_by_the_graphs_fast_draw_with_no_pose_at_ready_before() {
+    let mut actor = drawn_weapon_with_pipboy_lowered();
+
+    let mut arms = Vec::new();
+    for _ in 0..40 {
+        actor.idle(DT, &[]);
+        arms.push(actor.arm_x());
+    }
+    let ready_from = arms
+        .iter()
+        .position(|&x| (x - GUN_READY).abs() < 1e-5)
+        .expect("the weapon reaches its ready state");
+    assert!(
+        ready_from > 15,
+        "the fast draw plays {ready_from} ticks before the ready state"
+    );
+    assert!(
+        arms[..ready_from]
+            .iter()
+            .all(|&x| (x - GUN_EQUIP_FAST).abs() < 1e-5),
+        "poses before the ready state: {arms:?}"
+    );
+}
+
+#[test]
+fn the_fast_draw_after_the_pipboy_repeats_and_a_normal_draw_still_draws_normally() {
+    let mut actor = drawn_weapon_with_pipboy_lowered();
+    actor.idle(1.0, &[]);
+    actor.idle(1.0, &[ActorCommand::PipboyOpen]);
+    actor.idle(DT, &[ActorCommand::PipboyClose]);
+    while actor
+        .events
+        .iter()
+        .filter(|e| **e == ActorEvent::PipboyLowered)
+        .count()
+        < 2
+    {
+        actor.idle(DT, &[]);
+    }
+    actor.idle(DT, &[]);
+    assert_arm(&actor, GUN_EQUIP_FAST);
+    actor.idle(1.0, &[]);
+
+    actor.idle(1.0, &[ActorCommand::Sheathe]);
+    actor.idle(DT, &[ActorCommand::Draw]);
+    actor.idle(DT, &[]);
+    assert_arm(&actor, GUN_EQUIP);
 }
 
 /// Vanilla ignores a Pip-Boy press while the arm raises or lowers; it does not hold it back

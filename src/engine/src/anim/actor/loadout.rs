@@ -22,11 +22,24 @@ pub(super) enum SlotAction {
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct SwapRequest {
     pub target: SwapTarget,
-    /// Written to the draw state handover variable in the tick the swap takes effect.
-    pub draw_sync: Option<i32>,
+    /// What the draw state handover variable holds when the swap takes effect.
+    pub draw_sync: DrawSync,
     /// Sent in the tick the swap takes effect, once the swapped-in graph runs and before the
     /// tick's pose is built.
     pub then_send: Option<&'static str>,
+}
+
+/// What the draw state handover variable (`iSyncWeaponDrawState`) is made to hold for a swap.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum DrawSync {
+    /// Left as it is.
+    Keep,
+    /// Written, and kept written every tick afterwards.
+    Write(i32),
+    /// Put back to the initial value the graphs declare, and no longer written. The graph that
+    /// swaps back in then starts in the state its own start state binding picks for that value,
+    /// as when a graph without the variable (the Pip-Boy's) stood in between.
+    Initial,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -181,7 +194,7 @@ impl Loadout {
                 self.slot = Slot::Unarmed;
                 return Some(swap(
                     SwapTarget::Unarmed,
-                    None,
+                    DrawSync::Keep,
                     Some(bindings.weapon.base_state),
                 ));
             }
@@ -328,7 +341,11 @@ impl Loadout {
         self.before_pipboy = self.slot;
         self.slot = Slot::Pipboy;
         self.phase = Phase::Raising { elapsed: 0.0 };
-        Some(swap(SwapTarget::Pipboy, None, Some(bindings.pipboy.open)))
+        Some(swap(
+            SwapTarget::Pipboy,
+            DrawSync::Keep,
+            Some(bindings.pipboy.open),
+        ))
     }
 
     /// Puts back the weapon that was drawn before the Pip-Boy, already drawn, or starts what the
@@ -348,16 +365,12 @@ impl Loadout {
                 self.slot = Slot::Weapon(serial);
                 self.show_weapon(out);
                 self.complete_equip(out);
-                swap(
-                    self.weapon_target(),
-                    Some(bindings.weapon.draw_sync_drawn),
-                    None,
-                )
+                swap(self.weapon_target(), DrawSync::Initial, None)
             }
             (_, Some(serial)) => self.start_draw(serial, bindings, out),
             (_, None) => {
                 self.slot = Slot::Unarmed;
-                swap(SwapTarget::Unarmed, None, None)
+                swap(SwapTarget::Unarmed, DrawSync::Keep, None)
             }
         }
     }
@@ -376,7 +389,7 @@ impl Loadout {
         };
         swap(
             self.weapon_target(),
-            Some(bindings.weapon.draw_sync_normal),
+            DrawSync::Write(bindings.weapon.draw_sync_normal),
             Some(bindings.weapon.equip),
         )
     }
@@ -430,7 +443,7 @@ impl Loadout {
     }
 }
 
-fn swap(target: SwapTarget, draw_sync: Option<i32>, then_send: Option<&'static str>) -> SlotAction {
+fn swap(target: SwapTarget, draw_sync: DrawSync, then_send: Option<&'static str>) -> SlotAction {
     SlotAction::Swap(SwapRequest {
         target,
         draw_sync,

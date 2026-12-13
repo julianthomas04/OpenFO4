@@ -316,6 +316,11 @@ impl VariableStore {
         self.variables[id.0 as usize]
     }
 
+    /// The variable's value, `None` for an id this store has no slot for.
+    pub fn get_variable(&self, id: VariableId) -> Option<Value> {
+        self.variables.get(id.0 as usize).copied()
+    }
+
     /// Whether `value` is of the variable's own kind, as [`Self::set_variable`] requires.
     pub fn check_variable(&self, id: VariableId, value: Value) -> Result<(), VariableError> {
         let ty = self.variable_types[id.0 as usize];

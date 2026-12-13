@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use super::bindings::GraphBindings;
 use super::inputs::{ActorCommand, LocomotionSignals};
-use super::loadout::{Loadout, SlotAction, SwapRequest, SwapTarget};
+use super::loadout::{DrawSync, Loadout, SlotAction, SwapRequest, SwapTarget};
 use super::locomotion::LocomotionTracker;
 use super::outputs::{self, ActorEvent, WeaponStance};
 use crate::anim::behavior::format::VariableType;
@@ -237,9 +237,7 @@ impl ActorAnimator {
     fn swap(&mut self, request: &SwapRequest, events: &mut Vec<ActorEvent>) {
         match self.swap_in(&request.target) {
             Ok(()) => {
-                if let Some(sync) = request.draw_sync {
-                    self.draw_sync = Some(sync);
-                }
+                self.apply_draw_sync(request.draw_sync);
                 if let Some(event) = request.then_send {
                     match self.instance.names().event_id(event) {
                         Some(id) => self.instance.raise_after_advance(id),
@@ -252,6 +250,29 @@ impl ActorAnimator {
                     format!("animation: {error}; the current graph keeps playing")
                 });
                 self.loadout.swap_failed(&request.target, events);
+            }
+        }
+    }
+
+    fn apply_draw_sync(&mut self, sync: DrawSync) {
+        match sync {
+            DrawSync::Keep => {}
+            DrawSync::Write(value) => self.draw_sync = Some(value),
+            DrawSync::Initial => {
+                self.draw_sync = None;
+                let name = self.bindings.weapon.draw_state_sync;
+                let reset = self
+                    .instance
+                    .names()
+                    .variable_id(name)
+                    .map(|id| self.instance.reset_variable(id));
+                if !matches!(reset, Some(Ok(true))) {
+                    warn_once(&format!("actor-draw-sync-reset:{name}"), || {
+                        format!(
+                            "animation: variable '{name}' could not be put back to its initial value ({reset:?}); the weapon graph starts in the state the last value picks"
+                        )
+                    });
+                }
             }
         }
     }

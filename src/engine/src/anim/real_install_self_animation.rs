@@ -66,6 +66,9 @@ const TICK_SECONDS: f32 = 1.0 / 60.0;
 const WALK_SECONDS: f32 = 5.0;
 const PIPBOY_SECONDS: f32 = 3.0;
 const MIN_FOOTSTEPS: usize = 4;
+/// How far from its idle position the weapon joint must be in the first frame of the fast draw,
+/// which starts below the view (the 10mm is about 2.5 long).
+const MIN_DISTANCE_FROM_IDLE_AT_START: f32 = 1.0;
 
 pub(super) struct Install {
     assets: String,
@@ -950,4 +953,76 @@ fn an_open_at_any_moment_of_the_lowering_is_ignored_and_a_later_one_raises_the_a
             state_names(&sim)
         );
     }
+}
+
+/// The state of the gun graph that plays the fast draw (`EquipBehavior`'s `WPNEquipFast`).
+const FAST_DRAW_STATE: &str = "WPNEquipFast";
+/// The gun graph's draw handover variable, which the Pip-Boy graph does not declare.
+const DRAW_SYNC_VARIABLE: &str = "iSyncWeaponDrawState";
+
+/// Where the weapon joint is in model space, in the units of the first-person skeleton.
+fn weapon_position(sim: &SimWorld, skeleton: &Skeleton) -> glam::Vec3 {
+    let weapon = usize::from(skeleton.index_of(ATTACH_JOINT).expect("the WEAPON bone"));
+    let mut local = Vec::new();
+    let mut model = vec![glam::Mat4::IDENTITY; skeleton.len()];
+    let pose = sim.player_pose(&mut local).expect("a pose");
+    local_to_model(skeleton, pose, &mut model).expect("pose of the skeleton");
+    model[weapon].w_axis.truncate()
+}
+
+/// Vanilla's gun graph picks its first state from `iSyncWeaponDrawState`, whose initial value 0
+/// is `WPNEquipFast`; the Pip-Boy graph has no such variable, so the gun graph that replaces it
+/// starts in the fast draw and the 10mm is redrawn from below over 0.4 s (capture
+/// `self-animation_pipboy-comparison-4c29365.md`, S23). No frame shows the idle pose first.
+#[test]
+#[ignore = "needs the converted first-person behaviors, clips and database in the install"]
+fn the_drawn_pistol_comes_back_from_the_pipboy_by_the_fast_draw_with_no_frame_at_the_idle_pose() {
+    let install = Install::open();
+    let skeleton = install.skeleton();
+    let mut sim = player_with_dev_equip(&install, TEN_MM).sim;
+    let idle_at = weapon_position(&sim, &skeleton);
+    assert_eq!(
+        sim.player_graph_variable(DRAW_SYNC_VARIABLE),
+        Some(1.0),
+        "the dev draw wrote the normal draw state"
+    );
+
+    sim.apply(SimCommand::PipBoy(PipBoyAction::Open));
+    let mut sim = run(sim, PIPBOY_SECONDS, &mut Vec::new());
+    sim.apply(SimCommand::PipBoy(PipBoyAction::Close));
+    let mut events = Vec::new();
+    while !events.contains(&ActorEvent::PipboyLowered) {
+        sim.tick(FIXED_DT);
+        events.extend(sim.drain_player_anim_events());
+    }
+
+    let mut frames = Vec::new();
+    loop {
+        sim.tick(FIXED_DT);
+        events.extend(sim.drain_player_anim_events());
+        let states = state_names(&sim);
+        if states.iter().any(|state| state == READY_STATE) {
+            break;
+        }
+        assert!(frames.len() < 120, "the draw never ended: {states:?}");
+        frames.push((states, weapon_position(&sim, &skeleton).distance(idle_at)));
+    }
+
+    assert_eq!(
+        sim.player_graph_variable(DRAW_SYNC_VARIABLE),
+        Some(0.0),
+        "the gun graph started from the variable's initial value"
+    );
+    assert!(events.contains(&ActorEvent::WeaponShown));
+    for (frame, (states, _)) in frames.iter().enumerate() {
+        assert!(
+            states.iter().any(|state| state == FAST_DRAW_STATE),
+            "frame {frame} after the swap is not in the fast draw: {states:?}"
+        );
+    }
+    assert!(
+        frames[0].1 > MIN_DISTANCE_FROM_IDLE_AT_START,
+        "the first frame after the swap is at the idle pose: {:.2} away",
+        frames[0].1
+    );
 }

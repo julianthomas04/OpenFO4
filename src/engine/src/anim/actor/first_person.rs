@@ -79,7 +79,6 @@ pub const FIRST_PERSON_BINDINGS: GraphBindings = GraphBindings {
     weapon: WeaponBindings {
         draw_state_sync: "iSyncWeaponDrawState",
         draw_sync_normal: 1,
-        draw_sync_drawn: 2,
         equip: "weapEquip",
         unequip: "unEquip",
         shown: "weaponDraw",

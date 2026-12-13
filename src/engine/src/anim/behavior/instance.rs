@@ -202,6 +202,18 @@ impl BehaviorInstance {
         &self.variables
     }
 
+    /// Puts the variable back to the initial value the root graph declares for it, as a graph
+    /// that starts without anyone having written the variable would read it. Returns whether the
+    /// root graph declares the variable; a variable only a swapped-in graph declares is left as
+    /// it is.
+    pub fn reset_variable(&mut self, id: VariableId) -> Result<bool, VariableError> {
+        let Some(initial) = self.behavior.initial_values.get_variable(id) else {
+            return Ok(false);
+        };
+        self.variables.set_variable(id, initial)?;
+        Ok(true)
+    }
+
     /// Delivers `event` in the next tick after its first pass, in the event rounds that follow
     /// it: a graph just swapped in starts running in that pass, so the event reaches it before
     /// the tick's pose is built, as an event raised by the graph itself would.
