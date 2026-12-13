@@ -56,7 +56,10 @@ const COYOTE_TICKS: u32 = 6;
 const MAX_FALL_SPEED: f32 = 200.0;
 /// Ground speeds, fed from the `Player_Default_MT` MOVT record in the DB
 /// (`movement_types.data`, converted Beth u/s -> engine u/s at the load
-/// site). FO4's default gait is Run; Sprint is forward-only in the record
+/// site) and, for the sneak gaits, the `NPC_Sneaking` record: the player has no sneak record of
+/// its own (`Player_SneakMelee_MT` is the sneaking melee stance), and `NPC_Sneaking` and
+/// `PowerArmor_Sneaking` agree on the run gait (205) while the walk gait follows the body. FO4's
+/// default gait is Run; Sprint is forward-only in the record
 /// but applied to the whole input direction here, matching the old
 /// constants' behavior. Walk is only forced by carrying a heavy body
 /// (`carry::forces_walk`). These are *top* speeds — FO4 ramps up to them via
@@ -71,6 +74,10 @@ pub struct PlayerMovement {
     pub walk_speed: f32,
     pub run_speed: f32,
     pub sprint_speed: f32,
+    /// The walk gait while sneaking, forced as the walk gait is.
+    pub sneak_walk_speed: f32,
+    /// The run gait while sneaking, the gait of a sneaking player otherwise.
+    pub sneak_run_speed: f32,
 }
 
 impl Default for PlayerMovement {
@@ -79,20 +86,22 @@ impl Default for PlayerMovement {
             walk_speed: 9.255,
             run_speed: 37.298,
             sprint_speed: 50.0,
+            sneak_walk_speed: 9.0,
+            sneak_run_speed: 20.5,
         }
     }
 }
 
 impl PlayerMovement {
     /// Top ground speed: walking while forced to, else sprinting when asked and not crouched,
-    /// else running.
+    /// else running; a crouched player takes the sneak gait of each.
     fn ground_speed(&self, sprint: bool, crouching: bool, forced_walk: bool) -> f32 {
-        if forced_walk {
-            self.walk_speed
-        } else if sprint && !crouching {
-            self.sprint_speed
-        } else {
-            self.run_speed
+        match (forced_walk, sprint && !crouching, crouching) {
+            (true, _, false) => self.walk_speed,
+            (true, _, true) => self.sneak_walk_speed,
+            (false, true, _) => self.sprint_speed,
+            (false, false, false) => self.run_speed,
+            (false, false, true) => self.sneak_run_speed,
         }
     }
 }
@@ -1237,7 +1246,7 @@ mod tests {
     }
 
     #[test]
-    fn sprinting_uses_the_sprint_speed_but_not_while_crouched() {
+    fn sprinting_uses_the_sprint_speed_but_a_crouched_player_sneaks_instead() {
         let movement = PlayerMovement::default();
         let travelled = |crouch: bool| {
             let mut sim = spawned_at(flat_world(), SPAWN_AT);
@@ -1254,7 +1263,59 @@ mod tests {
             (position(&sim) - start).x
         };
         assert!((travelled(false) - movement.sprint_speed).abs() < 0.5);
-        assert!((travelled(true) - movement.run_speed).abs() < 0.5);
+        assert!((travelled(true) - movement.sneak_run_speed).abs() < 0.5);
+    }
+
+    fn distinct_gaits() -> PlayerMovement {
+        PlayerMovement {
+            walk_speed: 11.0,
+            run_speed: 31.0,
+            sprint_speed: 53.0,
+            sneak_walk_speed: 7.0,
+            sneak_run_speed: 17.0,
+        }
+    }
+
+    #[test]
+    fn a_sneaking_player_moves_at_the_sneak_run_speed_of_the_movement_record() {
+        let movement = distinct_gaits();
+        let mut sim = spawned_at(flat_world(), SPAWN_AT);
+        sim.player.movement = movement;
+        let start = position(&sim);
+        hold(
+            &mut sim,
+            PlayerInput {
+                crouch: true,
+                ..running(0.0)
+            },
+        );
+        tick(&mut sim, 60);
+        let moved = (position(&sim) - start).x;
+        assert!(
+            (moved - movement.sneak_run_speed).abs() < 0.5,
+            "moved {moved}"
+        );
+    }
+
+    #[test]
+    fn every_gait_takes_the_speed_of_its_movement_state_and_posture() {
+        let movement = distinct_gaits();
+        let cases = [
+            (false, false, false, movement.run_speed),
+            (true, false, false, movement.sprint_speed),
+            (false, false, true, movement.walk_speed),
+            (false, true, false, movement.sneak_run_speed),
+            (true, true, false, movement.sneak_run_speed),
+            (false, true, true, movement.sneak_walk_speed),
+            (true, true, true, movement.sneak_walk_speed),
+        ];
+        for (sprint, crouching, forced_walk, expected) in cases {
+            assert_eq!(
+                movement.ground_speed(sprint, crouching, forced_walk),
+                expected,
+                "sprint {sprint}, crouching {crouching}, forced walk {forced_walk}"
+            );
+        }
     }
 
     #[test]
@@ -1324,6 +1385,8 @@ mod tests {
                     walk_speed: walk,
                     run_speed: walk,
                     sprint_speed: walk,
+                    sneak_walk_speed: walk,
+                    sneak_run_speed: walk,
                 };
             }
             hold(sim, self.input);

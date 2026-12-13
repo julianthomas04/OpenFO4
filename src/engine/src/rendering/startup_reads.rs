@@ -16,6 +16,7 @@ use super::{
     world_streamer,
 };
 use crate::assets::db::DbClient;
+use crate::assets::db::movement_types::MovementType;
 use crate::assets::db::quests::QuestCatalog;
 use crate::assets::db::story_manager::StoryManagerTree;
 use crate::assets::db::teleports::TeleportRecord;
@@ -191,30 +192,45 @@ impl StartupDbReads {
         }
     }
 
-    /// Player ground speeds come from the `Player_Default_MT` MOVT record (Beth u/s in the DB ->
-    /// engine u/s via SCALE). A missing row or pre-movt-extraction DB falls back to the same
-    /// vanilla values baked into Default.
+    /// Player ground speeds come from the `Player_Default_MT` MOVT record and, for the sneak gaits,
+    /// the `NPC_Sneaking` record (Beth u/s in the DB -> engine u/s via SCALE). A missing row or
+    /// pre-movt-extraction DB falls back to the same vanilla values baked into Default.
     fn load_player_movement(db_path: &str) -> PlayerMovement {
         let movement = DbClient::new(db_path)
-            .and_then(|db| db.get_movement_type("Player_Default_MT"))
-            .map_or_else(
-                |e| {
-                    tracing::warn!("Player_Default_MT speeds not loaded ({e}); using defaults");
-                    PlayerMovement::default()
-                },
-                |mt| PlayerMovement {
-                    walk_speed: mt.forward_walk * world_streamer::SCALE,
-                    run_speed: mt.forward_run * world_streamer::SCALE,
-                    sprint_speed: mt.forward_sprint * world_streamer::SCALE,
-                },
-            );
+            .and_then(|db| {
+                Ok(player_movement_from(
+                    &db.get_movement_type(PLAYER_MOVEMENT_TYPE)?,
+                    &db.get_movement_type(SNEAKING_MOVEMENT_TYPE)?,
+                ))
+            })
+            .unwrap_or_else(|e| {
+                tracing::warn!("player movement records not loaded ({e}); using defaults");
+                PlayerMovement::default()
+            });
         tracing::info!(
-            "player movement: walk {:.2} u/s, run {:.2} u/s, sprint {:.2} u/s",
+            "player movement: walk {:.2} u/s, run {:.2} u/s, sprint {:.2} u/s, sneak walk {:.2} u/s, sneak run {:.2} u/s",
             movement.walk_speed,
             movement.run_speed,
-            movement.sprint_speed
+            movement.sprint_speed,
+            movement.sneak_walk_speed,
+            movement.sneak_run_speed
         );
         movement
+    }
+}
+
+const PLAYER_MOVEMENT_TYPE: &str = "Player_Default_MT";
+const SNEAKING_MOVEMENT_TYPE: &str = "NPC_Sneaking";
+
+/// The player's gaits: standing posture from `default`, sneaking posture from `sneaking`.
+fn player_movement_from(default: &MovementType, sneaking: &MovementType) -> PlayerMovement {
+    let engine_speed = |beth_speed: f32| beth_speed * world_streamer::SCALE;
+    PlayerMovement {
+        walk_speed: engine_speed(default.forward_walk),
+        run_speed: engine_speed(default.forward_run),
+        sprint_speed: engine_speed(default.forward_sprint),
+        sneak_walk_speed: engine_speed(sneaking.forward_walk),
+        sneak_run_speed: engine_speed(sneaking.forward_run),
     }
 }
 
@@ -233,5 +249,44 @@ mod tests {
                 "{mode:?}"
             );
         }
+    }
+
+    #[test]
+    #[ignore = "needs the converted database in the install"]
+    fn the_default_gaits_are_the_movement_records_of_the_install_in_both_postures() {
+        let install = std::env::var("OPENFO4_INSTALL_DIR").expect("OPENFO4_INSTALL_DIR");
+        let path = format!("{install}/assets/data/data.db");
+        let db = DbClient::new(&path).expect("the install database");
+        let read = |id| db.get_movement_type(id).expect(id);
+        let from_records =
+            player_movement_from(&read(PLAYER_MOVEMENT_TYPE), &read(SNEAKING_MOVEMENT_TYPE));
+        let defaults = PlayerMovement::default();
+        for (name, record, default) in [
+            ("walk", from_records.walk_speed, defaults.walk_speed),
+            ("run", from_records.run_speed, defaults.run_speed),
+            ("sprint", from_records.sprint_speed, defaults.sprint_speed),
+            (
+                "sneak walk",
+                from_records.sneak_walk_speed,
+                defaults.sneak_walk_speed,
+            ),
+            (
+                "sneak run",
+                from_records.sneak_run_speed,
+                defaults.sneak_run_speed,
+            ),
+        ] {
+            assert!(
+                (record - default).abs() < 0.01,
+                "{name}: {record} vs {default}"
+            );
+        }
+        assert!(from_records.sneak_walk_speed < from_records.sneak_run_speed);
+        assert!(from_records.sneak_run_speed < from_records.run_speed);
+        let power_armor = read("PowerArmor_Sneaking");
+        assert_eq!(
+            power_armor.forward_run,
+            read(SNEAKING_MOVEMENT_TYPE).forward_run
+        );
     }
 }
