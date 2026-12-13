@@ -228,25 +228,27 @@ fn the_for_each_in_count_flag_is_accepted_and_leaves_the_count_as_it_is() {
 }
 
 #[test]
-fn from_rows_reads_the_two_applied_bits_and_ignores_load_order() {
+fn from_rows_reads_each_of_the_three_bits_and_ignores_load_order() {
     let rows = vec![
-        row("both", 0, ALL_LEVELS | FOR_EACH_IN_COUNT | USE_ALL, vec![]),
-        row("neither", 0, FOR_EACH_IN_COUNT, vec![]),
+        row("all", 0, ALL_LEVELS | FOR_EACH_IN_COUNT | USE_ALL, vec![]),
+        row("for_each", 0, FOR_EACH_IN_COUNT, vec![]),
     ];
     let forward = lists(rows.clone());
     let backward = lists(rows.into_iter().rev().collect());
     assert_eq!(forward, backward);
     assert_eq!(
-        forward.get("both").unwrap().flags,
+        forward.get("all").unwrap().flags,
         LeveledFlags {
             all_levels_at_or_below_player: true,
+            for_each_in_count: true,
             use_all: true
         }
     );
     assert_eq!(
-        forward.get("neither").unwrap().flags,
+        forward.get("for_each").unwrap().flags,
         LeveledFlags {
             all_levels_at_or_below_player: false,
+            for_each_in_count: true,
             use_all: false
         }
     );

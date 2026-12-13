@@ -1,22 +1,28 @@
-//! Rolls a leveled item list into the one item stack a placeholder reference stands for.
+//! Rolls leveled item lists: into the one item stack a placeholder reference stands for
+//! ([`resolve`]), or into every stack one entry of a container record adds ([`resolve_stacks`]).
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use crate::assets::db::leveled_items::{LeveledEntryRow, LeveledItemRow};
 use crate::random::RandomSource;
 
+mod stacks;
 #[cfg(test)]
 mod tests;
 
+pub use stacks::resolve_stacks;
+
 const FLAG_ALL_LEVELS_AT_OR_BELOW_PLAYER: u8 = 1;
+const FLAG_FOR_EACH_IN_COUNT: u8 = 2;
 const FLAG_USE_ALL: u8 = 4;
 const PERCENT: usize = 100;
 
-/// Bit 1 and bit 4. Bit 2 (`CalculateForEachItemInCount`) is accepted by the row reader and not
-/// applied: a leaf's count is the stack count.
+/// The three flag bits of a list (their meanings: [`resolve_stacks`]). [`resolve`] applies bits 1
+/// and 4 and leaves bit 2 aside.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LeveledFlags {
     pub all_levels_at_or_below_player: bool,
+    pub for_each_in_count: bool,
     pub use_all: bool,
 }
 
@@ -43,6 +49,7 @@ impl LeveledLists {
                         all_levels_at_or_below_player: row.flags
                             & FLAG_ALL_LEVELS_AT_OR_BELOW_PLAYER
                             != 0,
+                        for_each_in_count: row.flags & FLAG_FOR_EACH_IN_COUNT != 0,
                         use_all: row.flags & FLAG_USE_ALL != 0,
                     },
                     entries: row.entries,
@@ -95,6 +102,8 @@ pub enum ResolveError {
     Cycle(String),
     #[error("a player level of {0} is not a level the game has")]
     InvalidLevel(u32),
+    #[error("zero units of leveled list {0} were asked for")]
+    ZeroCount(String),
 }
 
 /// Resolves the list `root` for a player of `player_level` (at least 1: 0 is `InvalidLevel`);

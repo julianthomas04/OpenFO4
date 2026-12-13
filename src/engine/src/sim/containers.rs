@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use crate::leveled_items::{LeveledLists, resolve};
+use crate::leveled_items::{ItemStack, LeveledLists, resolve_stacks};
 use crate::random::{SplitMix64, roll_seed};
 use crate::utils::warn_once;
 
@@ -172,10 +172,10 @@ impl ContainerStore {
     }
 }
 
-/// Rolls the contents of one placed container. Concrete entries become stacks; a leveled entry
-/// rolls its list once with the reference's seed and its count multiplies the roll's. The
-/// complete rules for several stacks per list are a later package. Unknown items and lists
-/// that do not resolve are skipped, each logged once.
+/// Rolls the contents of one placed container: a concrete entry becomes a stack, a leveled entry
+/// adds every stack [`resolve_stacks`] rolls for it with the reference's seed (its rules and
+/// assumptions are documented there). Stacks of the same item merge. An item the catalog lacks
+/// and a list that does not resolve are left out, each logged once; the rest stays.
 fn fill(
     ref_key: &str,
     definition: &ContainerDefinition,
@@ -186,13 +186,18 @@ fn fill(
 ) -> Inventory {
     let mut rng = SplitMix64::new(roll_seed(session_seed, refr_entity_id(ref_key).0));
     let mut inventory = Inventory::default();
+    let is_item = |key: &str| items.item(key).is_some();
     for entry in &definition.entries {
-        let (item, count) = if lists.get(&entry.item).is_some() {
-            // Every leaf passes as an item here: a leaf the catalog lacks is skipped below, so
-            // one unknown leaf does not void the whole list.
-            match resolve(lists, &|_| true, &entry.item, player_level, &mut rng) {
-                Ok(Some(stack)) => (stack.base, stack.count.saturating_mul(entry.count)),
-                Ok(None) => continue,
+        let stacks = if lists.get(&entry.item).is_some() {
+            match resolve_stacks(
+                lists,
+                &is_item,
+                &entry.item,
+                entry.count,
+                player_level,
+                &mut rng,
+            ) {
+                Ok(stacks) => stacks,
                 Err(error) => {
                     warn_once(&format!("container-list:{}", entry.item), || {
                         format!(
@@ -204,22 +209,38 @@ fn fill(
                 }
             }
         } else {
-            (entry.item.clone(), entry.count)
+            vec![ItemStack {
+                base: entry.item.clone(),
+                count: entry.count,
+            }]
         };
-        let Some(item_definition) = items.item(&item) else {
-            warn_once(&format!("container-item:{item}"), || {
-                format!(
-                    "container {}: item {item} has no catalog entry and is left out",
-                    definition.form_key
-                )
-            });
-            continue;
-        };
-        if let Err(error) = inventory.add_units(item_definition, count) {
-            tracing::warn!("container {ref_key}: {count} units of {item} are left out: {error}");
+        for stack in stacks {
+            add_stack(&mut inventory, ref_key, definition, items, stack);
         }
     }
     inventory
+}
+
+fn add_stack(
+    inventory: &mut Inventory,
+    ref_key: &str,
+    definition: &ContainerDefinition,
+    items: &PipBoyCatalog,
+    stack: ItemStack,
+) {
+    let ItemStack { base, count } = stack;
+    let Some(item_definition) = items.item(&base) else {
+        warn_once(&format!("container-item:{base}"), || {
+            format!(
+                "container {}: item {base} has no catalog entry and is left out",
+                definition.form_key
+            )
+        });
+        return;
+    };
+    if let Err(error) = inventory.add_units(item_definition, count) {
+        tracing::warn!("container {ref_key}: {count} units of {base} are left out: {error}");
+    }
 }
 
 fn filled_log_line(
@@ -246,6 +267,7 @@ fn filled_log_line(
 mod tests {
     use super::*;
     use crate::assets::db::leveled_items::{LeveledEntryRow, LeveledItemRow};
+    use crate::sim::pipboy::character::STARTING_LEVEL;
     use crate::sim::pipboy::test_support::definition;
 
     const CRATE: &str = "0C0001:Test.esm";
@@ -256,6 +278,7 @@ mod tests {
     const UNKNOWN: &str = "0AA0FF:Test.esm";
     const TOOL_LIST: &str = "0B0001:Test.esm";
     const LEVEL: u32 = 1;
+    const USE_ALL: u8 = 4;
 
     fn items() -> PipBoyCatalog {
         PipBoyCatalog {
@@ -381,6 +404,96 @@ mod tests {
         let second = contents_of(&mut store, CRATE_REF);
 
         assert_eq!(second, first[..1]);
+    }
+
+    #[test]
+    fn a_use_all_list_adds_every_entry_and_the_same_item_from_two_entries_merges() {
+        let lists = LeveledLists::from_rows(vec![LeveledItemRow {
+            form_key: TOOL_LIST.to_owned(),
+            editor_id: None,
+            chance_none: 0,
+            flags: USE_ALL,
+            entries: vec![
+                LeveledEntryRow {
+                    target: SPANNER.to_owned(),
+                    level: 1,
+                    count: 2,
+                },
+                LeveledEntryRow {
+                    target: HAMMER.to_owned(),
+                    level: 1,
+                    count: 1,
+                },
+                LeveledEntryRow {
+                    target: SPANNER.to_owned(),
+                    level: 1,
+                    count: 3,
+                },
+            ],
+        }]);
+        let mut store = ContainerStore::new(
+            Arc::new(ContainerCatalog::new([container(vec![entry(
+                TOOL_LIST, 2,
+            )])])),
+            Arc::new(lists),
+            1,
+        );
+
+        assert_eq!(
+            contents_of(&mut store, CRATE_REF),
+            [(SPANNER.to_owned(), 10), (HAMMER.to_owned(), 2)]
+        );
+    }
+
+    /// The installed records of the pre-war safe and the cigarette machine, filled at the starting
+    /// level under many session seeds. The safe's list `Container_Loot_Safe_Prewar` is "use all"
+    /// with six entries of level 1; at level 1 four of them can add something, and its pre-war
+    /// money list (also "use all", 5 + 3 + 4 + 5 + 6 + 7) adds 30 every time, plus 5 when the
+    /// valuables list picks money. The machine's list has three entries of the same item (2, 3
+    /// and 4); its other entry has a chance none of 100.
+    #[test]
+    #[ignore = "needs a converted installation (OPENFO4_INSTALL_DIR or OPENFO4_DB)"]
+    fn the_installed_safe_and_cigarette_machine_fill_by_the_use_all_rules() {
+        const SAFE: &str = "08CD00:Fallout4.esm";
+        const SAFE_LIST: &str = "06D4AF:Fallout4.esm";
+        const PREWAR_MONEY: &str = "059B02:Fallout4.esm";
+        const MACHINE: &str = "017C0D:Fallout4.esm";
+        const CIGARETTES: &str = "05821A:Fallout4.esm";
+        let db = crate::assets::db::test_support::installed_database();
+        let catalog = crate::assets::container_catalog::build_container_catalog(
+            &db.get_containers().unwrap(),
+        )
+        .unwrap();
+        let lists = LeveledLists::from_rows(db.get_leveled_items().unwrap());
+        let items = crate::assets::pipboy_catalog::load_pipboy_catalog(&db).unwrap();
+        let safe_list = lists.get(SAFE_LIST).unwrap();
+        assert!(safe_list.flags.use_all);
+        assert_eq!(safe_list.entries.len(), 6);
+        assert!(safe_list.entries.iter().all(|entry| entry.level == 1));
+        let mut store = ContainerStore::new(Arc::new(catalog), Arc::new(lists), 0);
+
+        for seed in 0..32_u64 {
+            store.session_seed = seed;
+            store.inventories.clear();
+            let machine = stacks(
+                store
+                    .contents(CRATE_REF, MACHINE, &items, STARTING_LEVEL)
+                    .unwrap(),
+            );
+            assert_eq!(machine, [(CIGARETTES.to_owned(), 9)], "seed {seed}");
+            store.inventories.clear();
+            let safe = stacks(
+                store
+                    .contents(CRATE_REF, SAFE, &items, STARTING_LEVEL)
+                    .unwrap(),
+            );
+            let money = safe
+                .iter()
+                .find(|(item, _)| item == PREWAR_MONEY)
+                .map(|(_, count)| *count);
+            assert!(matches!(money, Some(30 | 35)), "seed {seed}: {safe:?}");
+            assert!(safe.len() >= 3, "seed {seed}: {safe:?}");
+        }
     }
 
     #[test]
