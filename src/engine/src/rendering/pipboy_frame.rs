@@ -20,11 +20,13 @@ fn pipboy_shown(open: bool, presence: PipBoyPresence) -> bool {
 }
 
 /// Bethesda degrees one unit of the clips' `Camera Control` channel adds to the first-person
-/// field of view. Read from two cases: `pipboyIdle` keys -5.5909, and the vanilla menu camera fit
-/// against the converted Pip-Boy (focal length 4524 px at 1920x1080, jobs `20261213-0757-fov_base`
-/// and `20261213-1636-fov_aspect`: 13.6 degrees vertical, 23.9 Bethesda degrees) puts that at
-/// `fDefault1stPersonFOV=80` minus 56.1, 10.0 per unit. The sprint clips key +0.95 to +0.99, and
-/// the sprint widening tuned on its own against footage is 10 Bethesda degrees.
+/// field of view. Default, no game field gives it: derived from one case, `pipboyIdle`'s key of
+/// -5.5909 against the vanilla menu camera fit on the converted Pip-Boy (focal length 4524 px at
+/// 1920x1080, jobs `20261213-0757-fov_base` and `20261213-1636-fov_aspect`: 13.6 degrees
+/// vertical, 23.9 Bethesda degrees), which is `fDefault1stPersonFOV=80` minus 56.1, 10.0 per unit.
+/// Not yet checked against a second measured case: the sprint clips' +0.95 to +0.99 predict 9.5
+/// to 9.9 degrees of widening, and the only sprint figure at hand, `SPRINT_FOV_ADJUST`, is a
+/// feel-tuned value for the world's field of view, not a measurement of the first-person one.
 const FIRST_PERSON_FOV_PER_CAMERA_CONTROL: f32 = 10.0;
 /// The Bethesda field of view a channel value may move the first-person one to; keeps the
 /// projection usable whatever a clip keys.
