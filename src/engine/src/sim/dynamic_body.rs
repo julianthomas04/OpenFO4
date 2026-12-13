@@ -125,9 +125,11 @@ pub(super) fn state_is_bounded(rb: &RigidBody) -> bool {
         && rb.angvel().length() <= MAX_DYN_ANGVEL
 }
 
-/// Whether the body moves no faster than rapier's own sleep thresholds allow. The residue a
-/// zero-time step leaves on a resting body (about 1e-6 u/s) is rest; a push is not. A body that
-/// may not sleep (negative thresholds) is never at rest.
+/// Whether the body moves no faster than its own linear and angular sleep thresholds. This is
+/// stricter than rapier's sleep test, which compares angular speed against a fixed pi/2 and
+/// judges linear movement by pose drift. The residue a zero-time step leaves on a resting body
+/// (about 4e-7 u/s) is rest; a push is not. A body that may not sleep (negative thresholds) is
+/// never at rest.
 pub(super) fn is_at_rest(rb: &RigidBody, length_unit: f32) -> bool {
     let activation = rb.activation();
     rb.linvel().length() <= activation.normalized_linear_threshold * length_unit
