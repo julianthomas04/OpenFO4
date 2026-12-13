@@ -2229,12 +2229,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "open physics defect: rapier 0.35 recycles contacts by default, so the floor \
-                contact of a prop woken on its first contact keeps a stale manifold while the \
-                prop drifts less than 0.05 * length_unit; the crate free-falls into the one-sided \
-                terrain (y 0.5 down to 0.03) and the spawn raycast lands the player on the ground. \
-                The player is not involved. Setting integration_parameters.contact_recycling to \
-                false in PhysicsContext::new fixes it"]
     fn a_player_can_stand_on_a_crate_without_pushing_it_through_the_ground() {
         let heavy = crate_prop(Vec3::new(200.0, 0.5, -100.0), 15.0);
         let mut sim = spawned_at(world_with(&[heavy]), Vec3::new(200.0, 6.0, -100.0));
@@ -2247,6 +2241,76 @@ mod tests {
             debug.pos.y
         );
         assert!(crate_x(&sim) > 199.0 && crate_x(&sim) < 201.0);
+    }
+
+    const CRATE_AT: Vec3 = Vec3::new(200.0, 0.5, -100.0);
+    const CRATE_TOP: f32 = 1.0;
+    /// How far a woken crate may sink: what it sinks with contact recycling off (see
+    /// `SINK_BOUND` in the physics tests). Resting on the ground instead is a whole crate lower.
+    const CRATE_SINK_BOUND: f32 = 0.02;
+    const TICKS_AFTER_WAKING: u32 = 30;
+
+    /// A crate on the ground that went to sleep after its activation, then was woken.
+    fn woken_crate() -> SimWorld {
+        let mut sim = world_with(&[crate_prop(CRATE_AT, 15.0)]);
+        tick(&mut sim, 1);
+        assert!(crate_body(&sim).is_sleeping());
+        let handle = sim
+            .physics
+            .world
+            .bodies
+            .iter()
+            .find(|(_, body)| body.is_dynamic())
+            .map(|(handle, _)| handle)
+            .expect("the crate");
+        sim.physics.world.wake_up(handle, true);
+        sim
+    }
+
+    #[test]
+    fn a_ray_cast_down_hits_a_woken_crate_on_every_tick_after_waking() {
+        let mut sim = woken_crate();
+        let origin = Vec3::new(CRATE_AT.x, 5.0, CRATE_AT.z);
+        for index in 0..TICKS_AFTER_WAKING {
+            tick(&mut sim, 1);
+            let hit = sim
+                .debug_ray_hit(origin, Vec3::NEG_Y, 10.0)
+                .expect("the ray hits something");
+            assert_eq!(hit.mesh_path, "meshes\\crate.glb", "tick {index}");
+            assert!(
+                (origin.y - hit.dist - CRATE_TOP).abs() < CRATE_SINK_BOUND,
+                "tick {index}: hit at {}",
+                origin.y - hit.dist
+            );
+        }
+    }
+
+    #[test]
+    fn a_player_placed_on_a_woken_crate_lands_on_it_and_keeps_standing_on_it() {
+        let mut sim = woken_crate();
+        sim.apply(SimCommand::SpawnPlayer {
+            pos: Vec3::new(CRATE_AT.x, 6.0, CRATE_AT.z),
+        });
+        let mut grounded_ticks = 0;
+        for index in 0..TICKS_AFTER_WAKING {
+            tick(&mut sim, 1);
+            let debug = sim.player_debug();
+            if !debug.grounded {
+                continue;
+            }
+            grounded_ticks += 1;
+            let feet = debug.pos.y - CENTER_ABOVE_FEET;
+            assert!(
+                (feet - CRATE_TOP).abs() < 0.2,
+                "tick {index}: feet at {feet}"
+            );
+            assert!(
+                crate_body(&sim).translation().y > CRATE_AT.y - CRATE_SINK_BOUND,
+                "tick {index}: crate at {}",
+                crate_body(&sim).translation().y
+            );
+        }
+        assert!(grounded_ticks > 0, "the player never landed");
     }
 
     fn crate_body(sim: &SimWorld) -> &rapier3d::dynamics::RigidBody {
