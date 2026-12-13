@@ -1,6 +1,6 @@
 //! `ScriptObject`: states and timers of a script instance.
 
-use super::{NativeCall, NativeEntry, NativeError, NativeOutcome, done, returns};
+use super::{NativeCall, NativeEntry, NativeError, NativeOutcome, done};
 use crate::papyrus::name::Name;
 use crate::papyrus::value::Value;
 
@@ -47,7 +47,7 @@ fn get_state(call: &mut NativeCall<'_>) -> Result<NativeOutcome, NativeError> {
         .ok_or(NativeError::NoInstance)?
         .state
         .to_string();
-    returns(Value::string(&state))
+    Ok(NativeOutcome::Return(Value::string(&state)))
 }
 
 /// `StartTimer(float afInterval, int aiTimerID = 0)`; a running timer with the same id is
@@ -58,7 +58,7 @@ fn start_timer(call: &mut NativeCall<'_>) -> Result<NativeOutcome, NativeError> 
     if !call.world.start_timer(instance, id, seconds) {
         return Err(NativeError::NoInstance);
     }
-    done()
+    Ok(done())
 }
 
 /// `CancelTimer(int aiTimerID = 0)`
@@ -68,5 +68,5 @@ fn cancel_timer(call: &mut NativeCall<'_>) -> Result<NativeOutcome, NativeError>
     if !call.world.cancel_timer(instance, id) {
         return Err(NativeError::NoInstance);
     }
-    done()
+    Ok(done())
 }

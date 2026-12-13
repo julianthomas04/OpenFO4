@@ -355,19 +355,21 @@ impl Machine {
         };
         if divide_by_zero {
             self.report(stack, "Divide by zero");
+            return if op == Arith::FDiv {
+                Value::Float(0.0)
+            } else {
+                Value::Int(0)
+            };
         }
         match op {
             Arith::IAdd => Value::Int(ia.wrapping_add(ib)),
             Arith::ISub => Value::Int(ia.wrapping_sub(ib)),
             Arith::IMul => Value::Int(ia.wrapping_mul(ib)),
-            Arith::IDiv if divide_by_zero => Value::Int(0),
             Arith::IDiv => Value::Int(ia.wrapping_div(ib)),
-            Arith::IMod if divide_by_zero => Value::Int(0),
             Arith::IMod => Value::Int(ia.wrapping_rem(ib)),
             Arith::FAdd => Value::Float(fa + fb),
             Arith::FSub => Value::Float(fa - fb),
             Arith::FMul => Value::Float(fa * fb),
-            Arith::FDiv if divide_by_zero => Value::Float(0.0),
             Arith::FDiv => Value::Float(fa / fb),
         }
     }
@@ -530,7 +532,7 @@ impl Machine {
             return self.fail_call(stack, dest, &message);
         }
         if function.is_native {
-            return self.call_native(stack, callee, &args, dest, context);
+            return self.call_native(stack, &callee, &args, dest, context);
         }
         Self::await_result(stack, dest);
         stack.frames.push(Frame::script(
@@ -545,7 +547,7 @@ impl Machine {
     fn call_native(
         &mut self,
         stack: &mut Stack,
-        callee: Callee,
+        callee: &Callee,
         args: &[Value],
         dest: &Dest,
         context: &mut RunContext<'_>,
@@ -738,13 +740,11 @@ impl Machine {
 
     /// The array an operand holds; logs an error and yields `None` when it holds None.
     fn array(&mut self, stack: &Stack, operand: &Operand) -> Result<Option<ArrayRef>, Fatal> {
-        match self.read(stack, operand)? {
-            Value::Array(array) => Ok(Some(array)),
-            _ => {
-                self.report(stack, "Cannot access an element of a None array");
-                Ok(None)
-            }
-        }
+        let Value::Array(array) = self.read(stack, operand)? else {
+            self.report(stack, "Cannot access an element of a None array");
+            return Ok(None);
+        };
+        Ok(Some(array))
     }
 
     /// ASSUMED: a length outside `0..=128` logs an error and creates no array (None).
@@ -967,13 +967,11 @@ impl Machine {
             );
             return Value::None;
         };
-        match self.library.struct_type(name) {
-            Some(ty) => Value::Struct(StructRef::new(ty)),
-            None => {
-                self.report(stack, &format!("The struct type {name} does not exist"));
-                Value::None
-            }
-        }
+        let Some(ty) = self.library.struct_type(name) else {
+            self.report(stack, &format!("The struct type {name} does not exist"));
+            return Value::None;
+        };
+        Value::Struct(StructRef::new(ty))
     }
 
     fn struct_get(
@@ -1017,16 +1015,14 @@ impl Machine {
         operand: &Operand,
         member: &Name,
     ) -> Result<Option<StructRef>, Fatal> {
-        match self.read(stack, operand)? {
-            Value::Struct(structure) => Ok(Some(structure)),
-            _ => {
-                self.report(
-                    stack,
-                    &format!("Cannot access member {member} of a None struct"),
-                );
-                Ok(None)
-            }
-        }
+        let Value::Struct(structure) = self.read(stack, operand)? else {
+            self.report(
+                stack,
+                &format!("Cannot access member {member} of a None struct"),
+            );
+            return Ok(None);
+        };
+        Ok(Some(structure))
     }
 }
 
@@ -1503,6 +1499,9 @@ mod tests {
         (harness.variable(REF, "T", "result"), errors(&harness))
     }
 
+    /// An edit of a function under construction.
+    type Change = fn(FunctionBuilder) -> FunctionBuilder;
+
     /// `arr = new Int[n]` followed by `arr[i] = values[i]`.
     fn filled(f: FunctionBuilder, values: &[i32]) -> FunctionBuilder {
         let mut f = f.op(Opcode::ArrayCreate, [id("arr"), int(values.len() as i32)]);
@@ -1632,7 +1631,7 @@ mod tests {
 
     #[test]
     fn add_insert_remove_and_clear_change_the_elements() {
-        let cases: [(fn(FunctionBuilder) -> FunctionBuilder, &str); 6] = [
+        let cases: [(Change, &str); 6] = [
             (
                 |f| f.op(Opcode::ArrayAdd, [id("arr"), int(9), int(2)]),
                 "[1, 2, 9, 9]",
@@ -1673,7 +1672,7 @@ mod tests {
 
     #[test]
     fn invalid_array_changes_log_and_change_nothing() {
-        let cases: [(&str, fn(FunctionBuilder) -> FunctionBuilder); 5] = [
+        let cases: [(&str, Change); 5] = [
             ("add zero", |f| {
                 f.op(Opcode::ArrayAdd, [id("arr"), int(9), int(0)])
             }),

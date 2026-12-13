@@ -25,7 +25,7 @@ pub(super) const NATIVES: &[NativeEntry] = &[
 fn notification(call: &mut NativeCall<'_>) -> Result<NativeOutcome, NativeError> {
     let text = call.string(0)?;
     call.emit(ScriptEffect::Notify(text));
-    done()
+    Ok(done())
 }
 
 /// `Trace(string asTextToPrint, int aiSeverity = 0)`
@@ -33,12 +33,12 @@ fn trace(call: &mut NativeCall<'_>) -> Result<NativeOutcome, NativeError> {
     let text = call.string(0)?;
     let severity = call.int(1)?;
     call.emit(ScriptEffect::Trace { text, severity });
-    done()
+    Ok(done())
 }
 
 /// `MessageBox(string asMessageBoxText)`
 fn message_box(call: &mut NativeCall<'_>) -> Result<NativeOutcome, NativeError> {
     let text = call.string(0)?;
     call.emit(ScriptEffect::MessageBox(text));
-    done()
+    Ok(done())
 }

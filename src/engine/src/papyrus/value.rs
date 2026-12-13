@@ -187,7 +187,6 @@ impl fmt::Debug for ArrayRef {
 pub(crate) fn cast(value: &Value, target: &TypeRef, objects: &mut dyn ObjectModel) -> Value {
     match (value, target) {
         (_, TypeRef::Var) => value.clone(),
-        (_, TypeRef::None) => Value::None,
         (_, TypeRef::Bool) => Value::Bool(value.is_truthy()),
         (_, TypeRef::Int) => Value::Int(to_int(value)),
         (_, TypeRef::Float) => Value::Float(to_float(value)),
@@ -198,10 +197,12 @@ pub(crate) fn cast(value: &Value, target: &TypeRef, objects: &mut dyn ObjectMode
         (Value::Struct(structure), TypeRef::Struct(name)) if &structure.type_name() == name => {
             value.clone()
         }
-        (Value::Array(array), TypeRef::Array(element)) if &array.borrow().element == &**element => {
+        (Value::Array(array), TypeRef::Array(element)) if array.borrow().element == **element => {
             value.clone()
         }
-        (_, TypeRef::Object(_) | TypeRef::Struct(_) | TypeRef::Array(_)) => Value::None,
+        (_, TypeRef::None | TypeRef::Object(_) | TypeRef::Struct(_) | TypeRef::Array(_)) => {
+            Value::None
+        }
     }
 }
 
@@ -231,7 +232,7 @@ pub(crate) fn is_type(value: &Value, target: &TypeRef, objects: &mut dyn ObjectM
             objects.cast_object(*object, name).is_some()
         }
         (Value::Struct(structure), TypeRef::Struct(name)) => &structure.type_name() == name,
-        (Value::Array(array), TypeRef::Array(element)) => &array.borrow().element == &**element,
+        (Value::Array(array), TypeRef::Array(element)) => array.borrow().element == **element,
         _ => false,
     }
 }
@@ -302,6 +303,7 @@ fn display_nested(value: &Value, objects: &dyn DescribeObject, depth: usize) -> 
 
 /// The Papyrus `==`: strings ignore ASCII case, ints and floats compare numerically, objects by
 /// form, structs and arrays by identity. Values of unrelated kinds are unequal.
+#[allow(clippy::float_cmp, reason = "the Papyrus == compares numbers exactly")]
 pub(crate) fn equals(a: &Value, b: &Value) -> bool {
     match (a, b) {
         (Value::None, Value::None) => true,
@@ -317,17 +319,16 @@ pub(crate) fn equals(a: &Value, b: &Value) -> bool {
 /// The ordering of `<`, `<=`, `>`, `>=`: numbers numerically, strings ignoring ASCII case
 /// (ASSUMED: byte-wise after folding). Other kinds are unordered, so every ordering test fails.
 pub(crate) fn compare(a: &Value, b: &Value) -> Option<Ordering> {
-    match (a, b) {
-        (Value::Str(a), Value::Str(b)) => Some(
-            a.bytes()
+    if let (Value::Str(a), Value::Str(b)) = (a, b) {
+        let folded = |text: &str| {
+            text.bytes()
                 .map(|byte| byte.to_ascii_lowercase())
-                .cmp(b.bytes().map(|byte| byte.to_ascii_lowercase())),
-        ),
-        _ => {
-            let (a, b) = numeric_pair(a, b)?;
-            a.partial_cmp(&b)
-        }
+                .collect::<Vec<_>>()
+        };
+        return Some(folded(a).cmp(&folded(b)));
     }
+    let (a, b) = numeric_pair(a, b)?;
+    a.partial_cmp(&b)
 }
 
 fn numeric_pair(a: &Value, b: &Value) -> Option<(f64, f64)> {

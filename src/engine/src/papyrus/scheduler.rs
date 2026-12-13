@@ -728,6 +728,10 @@ mod tests {
         assert_eq!(traces(&harness.run()), ["b", "c"]);
     }
 
+    #[allow(
+        clippy::unnecessary_wraps,
+        reason = "every native has the signature of the native table"
+    )]
     fn fetch(call: &mut NativeCall<'_>) -> Result<NativeOutcome, NativeError> {
         Ok(NativeOutcome::Host(call.latent_token))
     }

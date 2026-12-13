@@ -171,12 +171,9 @@ impl NativeCall<'_> {
     }
 }
 
-fn done() -> Result<NativeOutcome, NativeError> {
-    Ok(NativeOutcome::Return(Value::None))
-}
-
-fn returns(value: Value) -> Result<NativeOutcome, NativeError> {
-    Ok(NativeOutcome::Return(value))
+/// The outcome of a native that returns nothing.
+fn done() -> NativeOutcome {
+    NativeOutcome::Return(Value::None)
 }
 
 #[cfg(test)]

@@ -1,6 +1,6 @@
 //! `ObjectReference`: placed objects in the world.
 
-use super::{NativeCall, NativeEntry, NativeError, NativeOutcome, done, returns};
+use super::{NativeCall, NativeEntry, NativeError, NativeOutcome, done};
 use crate::papyrus::effects::ScriptEffect;
 use crate::papyrus::value::Value;
 
@@ -61,7 +61,7 @@ fn activate(call: &mut NativeCall<'_>) -> Result<NativeOutcome, NativeError> {
     let target = call.self_identity()?;
     let activator = call.object(0)?.map(|object| call.identity(object));
     call.emit(ScriptEffect::Activate { target, activator });
-    returns(Value::Bool(true))
+    Ok(NativeOutcome::Return(Value::Bool(true)))
 }
 
 /// `bool PlayAnimation(string asAnimation)`
@@ -71,7 +71,7 @@ fn play_animation(call: &mut NativeCall<'_>) -> Result<NativeOutcome, NativeErro
     let target = call.self_identity()?;
     let name = call.string(0)?;
     call.emit(ScriptEffect::PlayAnimation { target, name });
-    returns(Value::Bool(true))
+    Ok(NativeOutcome::Return(Value::Bool(true)))
 }
 
 /// `Enable(bool abFadeIn = false)`
@@ -89,19 +89,23 @@ fn disable(call: &mut NativeCall<'_>) -> Result<NativeOutcome, NativeError> {
 fn set_enabled(call: &mut NativeCall<'_>, enabled: bool) -> Result<NativeOutcome, NativeError> {
     let target = call.self_identity()?;
     call.emit(ScriptEffect::SetEnabled { target, enabled });
-    done()
+    Ok(done())
 }
 
 /// `bool IsEnabled()`
 fn is_enabled(call: &mut NativeCall<'_>) -> Result<NativeOutcome, NativeError> {
     let form = call.self_identity()?;
-    returns(Value::Bool(call.host.is_enabled(&form)))
+    Ok(NativeOutcome::Return(Value::Bool(
+        call.host.is_enabled(&form),
+    )))
 }
 
 /// `bool IsDisabled()`
 fn is_disabled(call: &mut NativeCall<'_>) -> Result<NativeOutcome, NativeError> {
     let form = call.self_identity()?;
-    returns(Value::Bool(!call.host.is_enabled(&form)))
+    Ok(NativeOutcome::Return(Value::Bool(
+        !call.host.is_enabled(&form),
+    )))
 }
 
 /// `ObjectReference GetLinkedRef(Keyword apKeyword = None)`
@@ -109,7 +113,7 @@ fn get_linked_ref(call: &mut NativeCall<'_>) -> Result<NativeOutcome, NativeErro
     let form = call.self_identity()?;
     let keyword = call.object(0)?.map(|object| call.identity(object));
     let linked = call.host.linked_ref(&form, keyword.as_ref());
-    returns(call.host_object(linked))
+    Ok(NativeOutcome::Return(call.host_object(linked)))
 }
 
 /// `BlockActivation(bool abBlocked = true, bool abHideActivateText = false)`
@@ -122,11 +126,13 @@ fn block_activation(call: &mut NativeCall<'_>) -> Result<NativeOutcome, NativeEr
         blocked,
         hide_text,
     });
-    done()
+    Ok(done())
 }
 
 /// `bool Is3DLoaded()`
 fn is_3d_loaded(call: &mut NativeCall<'_>) -> Result<NativeOutcome, NativeError> {
     let form = call.self_identity()?;
-    returns(Value::Bool(call.host.is_3d_loaded(&form)))
+    Ok(NativeOutcome::Return(Value::Bool(
+        call.host.is_3d_loaded(&form),
+    )))
 }
