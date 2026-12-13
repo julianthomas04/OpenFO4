@@ -34,7 +34,21 @@ pub(super) struct TerrainField {
 struct InstalledGroup {
     /// Sorted, so a later group finds its predecessor by binary search.
     cells: Vec<CellGrid>,
+    /// The heights the shape was built from, parallel to `cells`.
+    heights: Vec<Arc<[f32]>>,
     handle: ColliderHandle,
+}
+
+impl InstalledGroup {
+    /// True when `members` are this group's cells and none of their heights changed.
+    fn is_built_from(&self, members: &[CellGrid], cells: &HashMap<CellGrid, Arc<[f32]>>) -> bool {
+        self.cells == members
+            && self
+                .heights
+                .iter()
+                .zip(members)
+                .all(|(built, grid)| Arc::ptr_eq(built, &cells[grid]) || **built == *cells[grid])
+    }
 }
 
 impl TerrainField {
@@ -58,9 +72,12 @@ impl TerrainField {
     }
 
     /// Brings the world's terrain colliders in line with the loaded cells; true when it changed
-    /// the world. A group that overlaps an installed one keeps its collider and only swaps the
-    /// shape (a body resting on it stays put, bench: 4e-5 units); anything else is inserted or
-    /// removed. `terrain_colliders` is kept equal to the handles installed.
+    /// the world. A group whose cells and heights are as installed is left completely alone: no
+    /// rebuild, no shape swap, so the bodies resting on it keep sleeping however many cells load
+    /// or leave elsewhere. A changed group that shares a cell with an installed one keeps that
+    /// collider and swaps the shape (a body resting on it stays put, bench: 4e-5 units), which
+    /// wakes the bodies in contact with it; anything else is inserted or removed.
+    /// `terrain_colliders` is kept equal to the handles installed.
     pub fn sync(
         &mut self,
         world: &mut PhysicsWorld,
@@ -70,16 +87,36 @@ impl TerrainField {
             return false;
         }
         self.dirty = false;
+        let mut changed = false;
         let mut previous = std::mem::take(&mut self.installed);
-        let groups = build_groups(&self.cells);
+        let groups = connected_groups(self.cells.keys().copied());
         tracing::debug!(
             "terrain: {} group(s) from {} cell(s)",
             groups.len(),
             self.cells.len()
         );
-        for group in groups {
-            let inherited = take_overlapping(&mut previous, &group.cells)
-                .filter(|&handle| replace_in_place(world, handle, &group));
+        for members in groups {
+            if let Some(index) = previous.iter().position(|installed| {
+                installed.is_built_from(&members, &self.cells)
+                    && world.colliders.contains(installed.handle)
+            }) {
+                self.installed.push(previous.remove(index));
+                continue;
+            }
+            changed = true;
+            let heights = members
+                .iter()
+                .map(|grid| self.cells[grid].clone())
+                .collect();
+            let group = build_group(&self.cells, members);
+            let inherited = take_overlapping(&mut previous, &group.cells).and_then(|handle| {
+                if replace_in_place(world, handle, &group) {
+                    Some(handle)
+                } else {
+                    terrain_colliders.remove(&handle);
+                    None
+                }
+            });
             let handle = inherited.unwrap_or_else(|| {
                 let handle = world.insert_collider(
                     ColliderBuilder::new(group.shape.clone()).position(group.pose),
@@ -90,14 +127,16 @@ impl TerrainField {
             });
             self.installed.push(InstalledGroup {
                 cells: group.cells,
+                heights,
                 handle,
             });
         }
         for stale in previous {
+            changed = true;
             terrain_colliders.remove(&stale.handle);
             world.remove_collider(stale.handle);
         }
-        true
+        changed
     }
 }
 
@@ -933,6 +972,41 @@ mod tests {
         field.set_cell((0, 0), TerrainColliderSpec::flat(0.0).heights);
         assert!(field.sync(&mut world, &mut terrain_colliders));
         assert!(!field.sync(&mut world, &mut terrain_colliders));
+    }
+
+    #[test]
+    fn a_group_whose_cells_and_heights_are_unchanged_is_not_reported_as_a_change() {
+        let mut world = engine_world();
+        let mut terrain_colliders = HashSet::new();
+        let mut field = TerrainField::default();
+        field.set_cell((0, 0), TerrainColliderSpec::flat(0.0).heights);
+        field.sync(&mut world, &mut terrain_colliders);
+
+        field.set_cell((0, 0), TerrainColliderSpec::flat(0.0).heights);
+        assert!(!field.sync(&mut world, &mut terrain_colliders));
+
+        field.set_cell((0, 0), TerrainColliderSpec::flat(2.0).heights);
+        assert!(field.sync(&mut world, &mut terrain_colliders));
+        world.step();
+        assert!((static_surface_y(&world, 100.0, -100.0) - 2.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn a_collider_the_audit_removed_is_inserted_again_for_an_unchanged_group() {
+        let mut world = engine_world();
+        let mut terrain_colliders = HashSet::new();
+        let mut field = TerrainField::default();
+        field.set_cell((0, 0), TerrainColliderSpec::flat(0.0).heights);
+        field.sync(&mut world, &mut terrain_colliders);
+        let gone = *terrain_colliders.iter().next().unwrap();
+        world.remove_collider(gone);
+
+        field.set_cell((5, 5), TerrainColliderSpec::flat(0.0).heights);
+        assert!(field.sync(&mut world, &mut terrain_colliders));
+
+        assert_eq!(world.colliders.len(), 2);
+        assert_eq!(terrain_colliders.len(), 2);
+        assert!(!terrain_colliders.contains(&gone));
     }
 
     #[test]

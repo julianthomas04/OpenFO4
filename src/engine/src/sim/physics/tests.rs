@@ -683,6 +683,46 @@ fn removing_the_cell_under_a_sleeping_body_wakes_it_so_it_falls_with_the_ground(
     assert!(the_crate(&context).translation().y < CRATE_HALF_EXTENT - 1.0);
 }
 
+const FAR_CELL: CellGrid = (5, 5);
+
+fn sleeping_crate_on_ground() -> PhysicsContext {
+    let mut context = context_with_crate(sleeping_context(), CRATE_HALF_EXTENT);
+    run_ticks(&mut context, 60);
+    assert!(the_crate(&context).is_sleeping());
+    context
+}
+
+#[test]
+fn a_body_asleep_on_terrain_stays_asleep_while_an_unrelated_far_cell_loads_and_unloads() {
+    let mut context = sleeping_crate_on_ground();
+
+    context.add_cell(FAR_CELL, &ground_batch(), None);
+    context.fold();
+    run_ticks(&mut context, 10);
+    assert!(the_crate(&context).is_sleeping(), "woken by the load");
+
+    context.remove_cell(FAR_CELL);
+    context.fold();
+    run_ticks(&mut context, 10);
+    assert!(the_crate(&context).is_sleeping(), "woken by the unload");
+}
+
+#[test]
+fn a_body_asleep_on_a_group_that_grows_is_woken_and_stays_supported() {
+    let mut context = sleeping_crate_on_ground();
+
+    context.add_cell((1, 0), &ground_batch(), None);
+    context.fold();
+    assert!(!the_crate(&context).is_sleeping(), "the new shape wakes it");
+    run_ticks(&mut context, 30);
+
+    let rest = the_crate(&context).translation().y;
+    assert!(
+        (rest - CRATE_HALF_EXTENT).abs() < REST_HEIGHT_TOLERANCE,
+        "rests at {rest} u"
+    );
+}
+
 #[test]
 fn spawn_readiness_follows_the_installed_ground_of_the_cell() {
     let mut context = wake_context();
