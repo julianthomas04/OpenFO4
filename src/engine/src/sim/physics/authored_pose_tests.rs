@@ -108,27 +108,28 @@ fn total_bones_moved(activation: Activation) -> usize {
     moved
 }
 
-/// Before the zero-time pass kept resting bodies' sleep state, the step benchmark's legacy
-/// activation measured 597 bones moved over these cells (2161 bones, an exterior block with 21
-/// unmoved bones included). Measured since: 254 of 2114 in each of five runs.
-const BENCHMARK_ORDER_BASELINE: usize = 597;
+/// Without the pass restoring resting bodies' sleep state, the step benchmark's activation moves
+/// about 1928 of 2114 bones over these cells; with it, 253 to 254 over repeated runs. The bound
+/// is 320, a quarter above that for small solver changes and far below the broken count. An
+/// earlier figure of 597 came from a different body set (2161 bones, an exterior block included).
+const BENCHMARK_ORDER_BOUND: usize = 320;
 
 #[test]
 #[ignore = "needs a converted installation (OPENFO4_INSTALL_DIR or OPENFO4_DB)"]
 fn installed_ragdolls_activated_in_the_benchmark_order_keep_their_authored_poses() {
     let moved = total_bones_moved(Activation::AllRoundsThenStep);
 
-    assert!(moved < BENCHMARK_ORDER_BASELINE, "{moved} bones moved");
+    assert!(moved < BENCHMARK_ORDER_BOUND, "{moved} bones moved");
 }
 
-/// Before the pass kept resting bodies' sleep state, the game's order moved about 1960 of 2100
-/// bones. Since, 582 to 584 of 2114 move in five runs: ragdolls spawned on a later tick can
-/// still join an island whose clutter is settling, which stays awake past their three-step
-/// fold. The count is not
-/// exact between runs because the clutter bodies are activated in hash-map order, which changes
-/// the solver's body order; ragdolls spawn in entity order, which pins the rest (spawning in the
-/// map's order spread it from 579 to 674). The bound leaves room for small solver changes.
-const GAME_ORDER_BOUND: usize = 850;
+/// Without the pass restoring resting bodies' sleep state, the game's order moves about 1923 of
+/// 2114 bones; with it, 582 to 584 over repeated runs. Ragdolls spawned on a later tick can
+/// still join an island whose clutter is settling, which stays awake past their three-step fold.
+/// The count is not exact between runs because the clutter bodies are activated in hash-map
+/// order, which changes the solver's body order; ragdolls spawn in entity order, which pins the
+/// rest (spawning in the map's order spread it from 579 to 674). The bound is 680: above that
+/// whole spread, and far below the broken count.
+const GAME_ORDER_BOUND: usize = 680;
 
 #[test]
 #[ignore = "needs a converted installation (OPENFO4_INSTALL_DIR or OPENFO4_DB)"]

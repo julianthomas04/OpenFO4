@@ -2628,6 +2628,7 @@ mod activation_contact_pass {
     #[test]
     fn a_body_pushed_after_it_became_sleep_eligible_loses_its_armed_timer_in_a_contact_pass() {
         let (mut context, handle) = awake_crate_with_an_armed_timer();
+        let start = crate_x(&context);
         context.world.bodies[handle].set_linvel(PUSH / CRATE_MASS, false);
 
         context.run_contact_pass();
@@ -2637,6 +2638,66 @@ mod activation_contact_pass {
                 .activation()
                 .is_eligible_for_sleep()
         );
+        run_ticks(&mut context, WATCH_TICKS);
+        assert!(
+            crate_x(&context) - start > 0.1,
+            "the pushed crate slid {} u",
+            crate_x(&context) - start
+        );
+    }
+
+    #[test]
+    fn a_body_moving_slower_than_its_sleep_thresholds_keeps_its_velocity_through_a_contact_pass() {
+        let (mut context, handle) = awake_crate_with_an_armed_timer();
+        let length_unit = context.world.integration_parameters.length_unit;
+        let activation = *context.world.bodies[handle].activation();
+        let linvel = Vec3::X * 0.5 * activation.normalized_linear_threshold * length_unit;
+        let angvel = Vec3::Y * 0.5 * activation.angular_threshold;
+        context.world.bodies[handle].set_linvel(linvel, false);
+        context.world.bodies[handle].set_angvel(angvel, false);
+
+        context.run_contact_pass();
+
+        let body = &context.world.bodies[handle];
+        assert_eq!(body.linvel(), linvel);
+        assert_eq!(body.angvel(), angvel);
+    }
+
+    /// A resting crate on terrain, and a fixed cuboid inserted later that overlaps the crate's
+    /// +x face by `overlap`.
+    fn crate_overlapped_by_a_new_collider(overlap: f32) -> PhysicsContext {
+        let (mut context, handle) = awake_crate_with_an_armed_timer();
+        let at = context.world.bodies[handle].translation();
+        context.world.insert_collider(
+            ColliderBuilder::cuboid(CRATE_HALF_EXTENT, CRATE_HALF_EXTENT, CRATE_HALF_EXTENT)
+                .translation(Vector::new(
+                    at.x + 2.0 * CRATE_HALF_EXTENT - overlap,
+                    at.y,
+                    at.z,
+                )),
+            None,
+        );
+        context.dirty = true;
+        context
+    }
+
+    #[test]
+    fn a_resting_body_overlapped_by_a_new_static_collider_is_pushed_out_before_it_sleeps() {
+        for overlap in [0.05, 0.3] {
+            let mut context = crate_overlapped_by_a_new_collider(overlap);
+            let start = crate_x(&context);
+
+            context.fold();
+            for _ in 0..WATCH_TICKS {
+                context.step();
+            }
+
+            let moved_away = start - crate_x(&context);
+            assert!(
+                moved_away > 0.8 * overlap,
+                "overlap {overlap} u: moved away {moved_away} u"
+            );
+        }
     }
 }
 
