@@ -11,7 +11,7 @@ use crate::anim::character_assets::{
     AnimationFileError, CharacterAssets, CharacterAssetsError, ClipPackEntry, SkeletonLoadError,
     load_animation_file, load_skeleton, rest_model_pose,
 };
-use crate::anim::{Clip, PoseError, Skeleton};
+use crate::anim::{Clip, JointIndex, PoseError, Skeleton};
 use crate::assets::types::skinned_mesh::{SkinnedMesh, SkinnedMeshError};
 use crate::rendering::frustum::Aabb;
 
@@ -93,6 +93,13 @@ pub struct RigidAttachmentDef<'a> {
     pub node_materials: &'a [NodeMaterial<'a>],
 }
 
+/// A rigid attachment's model as read from disk and the carrier joint it rides: pure CPU data,
+/// e.g. for reading the geometry of one of its nodes before the upload.
+pub struct ParsedAttachment {
+    pub joint: JointIndex,
+    pub mesh: SkinnedMesh,
+}
+
 /// Everything shared by all instances of one creature. Clip packs load on first use.
 pub struct CreatureRig {
     pub name: String,
@@ -160,14 +167,11 @@ impl CreatureRig {
         ))
     }
 
-    /// A rigid model riding a joint of `carrier`, as a rig of the carrier's skeleton: an instance
-    /// posed with the carrier's model pose and placed with its transform draws the model on the
-    /// joint. It has no clip packs; its name is the model path.
-    pub fn rigid_attachment(
+    /// Reads the model of `def` for a joint of `carrier` (see `SkinnedMesh::load_rigid_attached`).
+    pub fn parse_rigid_attachment(
         carrier: &CreatureRig,
         def: &RigidAttachmentDef<'_>,
-        gpu: &mut CharacterGpuContext,
-    ) -> Result<Self, CreatureLoadError> {
+    ) -> Result<ParsedAttachment, CreatureLoadError> {
         require_body_file(def.path)?;
         let joint = carrier.skeleton.index_of(def.joint).ok_or_else(|| {
             CreatureLoadError::NoAttachmentJoint {
@@ -182,8 +186,27 @@ impl CreatureRig {
         let mesh =
             SkinnedMesh::load_rigid_attached(def.path, &carrier.skeleton, joint, def.skipped_nodes)
                 .map_err(body_error)?;
-        let mesh = GpuSkinnedMesh::upload(&mesh, PartPolicy::Attachment(def.node_materials), gpu)
-            .map_err(body_error)?;
+        Ok(ParsedAttachment { joint, mesh })
+    }
+
+    /// A rigid model riding a joint of `carrier`, as a rig of the carrier's skeleton: an instance
+    /// posed with the carrier's model pose and placed with its transform draws the model on the
+    /// joint. It has no clip packs; its name is the model path.
+    pub fn rigid_attachment(
+        carrier: &CreatureRig,
+        def: &RigidAttachmentDef<'_>,
+        parsed: &ParsedAttachment,
+        gpu: &mut CharacterGpuContext,
+    ) -> Result<Self, CreatureLoadError> {
+        let mesh = GpuSkinnedMesh::upload(
+            &parsed.mesh,
+            PartPolicy::Attachment(def.node_materials),
+            gpu,
+        )
+        .map_err(|source| CreatureLoadError::Body {
+            path: def.path.to_owned(),
+            source,
+        })?;
         Ok(Self::assemble(
             def.path.to_owned(),
             carrier.skeleton.clone(),

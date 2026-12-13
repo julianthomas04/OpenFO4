@@ -1,5 +1,5 @@
 //! The egui draw sequence shared by the developer menu and the Pip-Boy screen: tessellate, apply the
-//! texture deltas, draw into a colour target with `LoadOp::Load`, free dropped textures.
+//! texture deltas, draw into a colour target (over its content or cleared), free dropped textures.
 
 use wgpu::{CommandEncoder, Device, Queue, TextureView};
 
@@ -34,6 +34,8 @@ pub struct EguiTarget<'a> {
     pub pixels_per_point: f32,
     /// The profiler span the pass is timed under.
     pub profiled_as: GpuPass,
+    /// Clear the target to black first instead of drawing over its content (an offscreen target).
+    pub clear: bool,
 }
 
 impl EguiPass {
@@ -83,7 +85,11 @@ impl EguiPass {
                     resolve_target: None,
                     depth_slice: None,
                     ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Load,
+                        load: if target.clear {
+                            wgpu::LoadOp::Clear(wgpu::Color::BLACK)
+                        } else {
+                            wgpu::LoadOp::Load
+                        },
                         store: wgpu::StoreOp::Store,
                     },
                 })],

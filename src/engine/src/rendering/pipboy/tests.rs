@@ -187,6 +187,9 @@ fn paint(
 ) -> super::PaintedFrame {
     let mut frame = screen.paint_frame(WINDOW, snapshot, seconds);
     frame.output.textures_delta.clear();
+    if let Some(hints) = &mut frame.hints {
+        hints.output.textures_delta.clear();
+    }
     frame
 }
 
@@ -761,7 +764,10 @@ fn a_frame_reaches_the_target_inside_the_stage_and_leaves_the_bars_untouched() {
     let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
     screen.show(Screen::Shell(TabId::Sub(SubTab::Weapons)), None);
     profiler.begin_frame();
-    let frame = screen.paint_frame(Vec2::new(size[0] as f32, size[1] as f32), &snapshot, 0.5);
+    let mut frame = screen.paint_frame(Vec2::new(size[0] as f32, size[1] as f32), &snapshot, 0.5);
+    if let Some(hints) = &mut frame.hints {
+        hints.output.textures_delta.clear();
+    }
     let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
     let target = EguiTarget {
         label: "pipboy test",
@@ -769,6 +775,7 @@ fn a_frame_reaches_the_target_inside_the_stage_and_leaves_the_bars_untouched() {
         size_in_pixels: size,
         pixels_per_point: frame.fit.scale,
         profiled_as: GpuPass::Hud,
+        clear: false,
     };
     pass.draw(
         &device,
@@ -882,4 +889,105 @@ fn an_unknown_marker_start_value_is_an_error_naming_the_switch() {
         message.contains("OPENFO4_MAP_MARKERS") && message.contains("'some'"),
         "{message}"
     );
+}
+
+const WRIST_TEXTURE: Vec2 = Vec2::new(1280.0, 1024.0);
+
+fn on_wrist(screen: &mut PipBoyScreen) {
+    screen.set_wrist_screen(Some(super::WristScreen {
+        texture_px: WRIST_TEXTURE,
+        projected: super::screen_mapping::ProjectedScreen::default(),
+    }));
+}
+
+#[test]
+fn on_the_wrist_the_shell_fills_the_screen_texture_and_the_perk_chart_stays_on_the_window() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut screen = screen(dir.path());
+    let model = populated_model();
+    let snapshot = PipBoySnapshot {
+        model: &model,
+        clock: crate::sim::WorldClock::fixture().date(),
+        vitals: vitals(),
+    };
+    on_wrist(&mut screen);
+
+    screen.show(Screen::Shell(TabId::Map), None);
+    let shell = paint(&mut screen, &snapshot, 0.5);
+    let (stage, _) = screen.stages.of(Screen::Shell(TabId::Map));
+    assert!(shell.on_wrist);
+    assert_eq!(shell.fit, StageFit::new(stage, WRIST_TEXTURE, 1.0));
+
+    screen.show(Screen::PerkChart, None);
+    let chart = paint(&mut screen, &snapshot, 0.5);
+    let (chart_stage, fraction) = screen.stages.of(Screen::PerkChart);
+    assert!(!chart.on_wrist);
+    assert_eq!(chart.fit, StageFit::new(chart_stage, WINDOW, fraction));
+}
+
+#[test]
+fn the_shells_hints_come_in_a_frame_of_their_own_at_the_scale_of_the_window() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut screen = screen(dir.path());
+    let model = populated_model();
+    let snapshot = PipBoySnapshot {
+        model: &model,
+        clock: crate::sim::WorldClock::fixture().date(),
+        vitals: vitals(),
+    };
+    on_wrist(&mut screen);
+    let shell = Screen::Shell(TabId::Sub(SubTab::Weapons));
+    screen.show(shell, Some(0));
+
+    let frame = paint(&mut screen, &snapshot, 0.5);
+
+    let hints = frame.hints.expect("the inventory shows hints");
+    assert_ne!(hints.output.shapes.len(), 0, "the hint bar paints");
+    let (stage, fraction) = screen.stages.of(shell);
+    assert_eq!(
+        hints.pixels_per_point,
+        StageFit::new(stage, WINDOW, fraction).scale
+    );
+}
+
+#[test]
+fn the_overlay_switch_reads_one_zero_true_and_false_only() {
+    assert!(super::parse_switch(" 1 ").unwrap());
+    assert!(super::parse_switch("true").unwrap());
+    assert!(!super::parse_switch("0").unwrap());
+    assert!(!super::parse_switch("false").unwrap());
+    assert!(super::parse_switch("yes").is_err());
+}
+
+#[test]
+fn texture_uploads_of_an_undrawn_frame_come_before_the_next_frames() {
+    let upload = |colour| {
+        egui::epaint::ImageDelta::full(
+            egui::ColorImage::filled([1, 1], colour),
+            egui::TextureOptions::default(),
+        )
+    };
+    let font = egui::TextureId::Managed(0);
+    let mut older = egui::FullOutput::default();
+    older.textures_delta.push(font, upload(egui::Color32::RED));
+    older.textures_delta.free(egui::TextureId::Managed(7));
+    let mut newer = egui::FullOutput::default();
+    newer
+        .textures_delta
+        .push(egui::TextureId::Managed(1), upload(egui::Color32::BLUE));
+
+    super::carry_textures(older, &mut newer);
+
+    assert_eq!(newer.textures_delta.set.len(), 2);
+    assert!(newer.textures_delta.set.contains_key(&font));
+    assert_eq!(
+        newer
+            .textures_delta
+            .free
+            .iter()
+            .copied()
+            .collect::<Vec<_>>(),
+        [egui::TextureId::Managed(7)]
+    );
+    newer.textures_delta.clear();
 }

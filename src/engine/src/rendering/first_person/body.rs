@@ -30,6 +30,8 @@ pub enum BodyError {
     Load(#[from] CreatureLoadError),
     #[error("first-person attachment: {0}; re-run the installer")]
     Attachment(CreatureLoadError),
+    #[error("the Pip-Boy model has no '{0}' node to show the interface on; re-run the installer")]
+    NoPipboyScreen(&'static str),
     #[error("first-person skeleton has no '{CAMERA_BONE}' bone to anchor the body at the eye")]
     NoCameraBone,
     #[error("the first-person body is not in the character system")]

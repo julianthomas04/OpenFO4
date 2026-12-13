@@ -2,14 +2,18 @@
 
 use std::path::Path;
 
+use egui::Vec2;
+use glam::Mat4;
+
 use crate::anim::actor::first_person::load_first_person_animation;
 use crate::anim::skeleton::Trs;
 use crate::assets::db::DbClient;
 use crate::rendering::first_person::attachment::RigidAttachment;
 use crate::rendering::first_person::body::{BodyError, BodyView, FirstPersonBody};
+use crate::rendering::pipboy::screen_mapping::{ProjectedScreen, ScreenSurface};
 use crate::rendering::skinning::CharacterSystem;
-use crate::rendering::skinning::materials::CharacterGpuContext;
-use crate::rendering::skinning::rig::RigidAttachmentDef;
+use crate::rendering::skinning::materials::{CharacterGpuContext, NodeMaterial};
+use crate::rendering::skinning::rig::{CreatureRig, RigidAttachmentDef};
 use crate::sim::SimWorld;
 use crate::sim::player_anim::{PlayerAnimation, weapon_keywords};
 use crate::startup::StartupError;
@@ -25,22 +29,28 @@ pub const PIPBOY_MODEL: &str = "meshes/Pipboy/CharacterAssets/Pipboy.glb";
 const PIPBOY_JOINT: &str = "PipboyBone";
 /// The Stealth Boy's screen overlay, shown in the original only while a Stealth Boy works.
 const PIPBOY_SKIPPED_NODES: [&str; 1] = ["ScreenStealthBoy"];
+/// The Pip-Boy's screen surface, which shows the interface.
+const PIPBOY_SCREEN_NODE: &str = "Screen:0";
 
 pub struct FirstPersonPlayer {
     body: FirstPersonBody,
     pipboy: RigidAttachment,
+    /// The Pip-Boy's screen in the model's space, for pointing at it.
+    pipboy_screen: ScreenSurface,
     pose: Vec<Trs>,
 }
 
 impl FirstPersonPlayer {
     /// Starts the player's animation in `sim` and loads the body it poses, wearing
-    /// `outfit` (paths relative to `asset_root`).
+    /// `outfit` (paths relative to `asset_root`), and the Pip-Boy on its wrist, whose screen draws
+    /// with the material `screen_material`.
     pub fn boot(
         asset_root: &str,
         db: &DbClient,
         outfit: &[&str],
         sim: &mut SimWorld,
         gpu: &mut CharacterGpuContext,
+        screen_material: u32,
     ) -> Result<Self, StartupError> {
         let animation = load_first_person_animation(asset_root, db)?;
         let items = db.get_items().map_err(StartupError::WeaponKeywords)?;
@@ -54,20 +64,30 @@ impl FirstPersonPlayer {
             .collect();
         let body = FirstPersonBody::load(gpu, &animation.skeleton_path, &body_paths)?;
         let pipboy_path = full_path(asset_root, PIPBOY_MODEL);
-        let pipboy = RigidAttachment::load(
-            body.rig(),
-            &RigidAttachmentDef {
-                path: &pipboy_path,
-                joint: PIPBOY_JOINT,
-                skipped_nodes: &PIPBOY_SKIPPED_NODES,
-                node_materials: &[],
-            },
-            gpu,
-        )
-        .map_err(BodyError::Attachment)?;
+        let def = RigidAttachmentDef {
+            path: &pipboy_path,
+            joint: PIPBOY_JOINT,
+            skipped_nodes: &PIPBOY_SKIPPED_NODES,
+            node_materials: &[NodeMaterial {
+                node: PIPBOY_SCREEN_NODE,
+                material_id: screen_material,
+            }],
+        };
+        let parsed =
+            CreatureRig::parse_rigid_attachment(body.rig(), &def).map_err(BodyError::Attachment)?;
+        let pipboy_screen = parsed
+            .mesh
+            .parts
+            .iter()
+            .find(|part| part.node == PIPBOY_SCREEN_NODE)
+            .map(ScreenSurface::from_part)
+            .ok_or(BodyError::NoPipboyScreen(PIPBOY_SCREEN_NODE))?;
+        let pipboy = RigidAttachment::from_parsed(body.rig(), &def, &parsed, gpu)
+            .map_err(BodyError::Attachment)?;
         Ok(Self {
             body,
             pipboy,
+            pipboy_screen,
             pose: Vec::new(),
         })
     }
@@ -106,6 +126,14 @@ impl FirstPersonPlayer {
         if shown.is_err() {
             self.hide(characters);
         }
+    }
+
+    /// The Pip-Boy's screen as seen through `view_proj` in a window `window_px` large; `None`
+    /// while the body is not shown.
+    pub fn pipboy_screen(&self, view_proj: Mat4, window_px: Vec2) -> Option<ProjectedScreen> {
+        self.pipboy
+            .joint_to_world()
+            .map(|to_world| self.pipboy_screen.project(to_world, view_proj, window_px))
     }
 
     fn hide(&mut self, characters: &mut CharacterSystem) {

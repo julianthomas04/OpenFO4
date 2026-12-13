@@ -68,6 +68,7 @@ pub mod perf_log;
 mod pick_settings;
 pub mod pipboy;
 pub mod pipboy_capture;
+mod pipboy_frame;
 pub mod placed_light;
 pub mod post;
 mod quest_feedback;
@@ -1866,6 +1867,9 @@ impl State {
             .map(|capture_config| PipBoyCapture::new(&capture_config))
             .transpose()
             .map_err(|error| StartupError::Pipboy(error.into()))?;
+        if capture.is_some() {
+            pipboy.force_overlay();
+        }
         let shot = shot::ShotConfig::from_env()?
             .map(shot::ShotSession::new)
             .transpose()?;
@@ -2150,19 +2154,24 @@ impl State {
         }
         let (mut texture_array, mut texture_residency, mut material_registry) =
             (texture_array, texture_residency, material_registry);
+        let mut character_gpu = CharacterGpuContext {
+            device: &device,
+            queue: &queue,
+            texture_array: &mut texture_array,
+            residency: &mut texture_residency,
+            material_registry: &mut material_registry,
+            cube_array: &mut cube_array,
+        };
+        let screen_material = pipboy
+            .register_screen_material(&mut character_gpu)
+            .map_err(|error| StartupError::Pipboy(error.into()))?;
         let first_person = FirstPersonPlayer::boot(
             asset_server.asset_location(),
             &crate::assets::db::DbClient::new(&db_path).map_err(StartupError::Database)?,
             &first_person::body::DEFAULT_OUTFIT,
             &mut sim,
-            &mut CharacterGpuContext {
-                device: &device,
-                queue: &queue,
-                texture_array: &mut texture_array,
-                residency: &mut texture_residency,
-                material_registry: &mut material_registry,
-                cube_array: &mut cube_array,
-            },
+            &mut character_gpu,
+            screen_material,
         )?;
         timer.mark("first_person")?;
 
@@ -2542,6 +2551,7 @@ impl State {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("Render Encoder"),
             });
+        self.paint_pipboy_screen(&mut encoder);
 
         let encode_cull_span = tracing::info_span!("encode_cull").entered();
         // Clear draw counts unconditionally: the cull dispatches below are skipped
@@ -3092,20 +3102,7 @@ impl State {
         // or developer UI.
         let shows_interface = !self.shot_active();
         let shows_hud = shows_interface || self.shot_shows_hud();
-        let pipboy_open = self.sim.pipboy_snapshot().model.open;
-        self.pipboy.sync_open(pipboy_open);
-        if pipboy_open && shows_interface && !skip.skips(DebugPass::PipBoy) {
-            let snapshot = self.sim.pipboy_snapshot();
-            self.pipboy.render(
-                &self.device,
-                &self.queue,
-                &mut encoder,
-                &view,
-                [self.config.width, self.config.height],
-                &self.gpu_profiler,
-                &snapshot,
-            );
-        }
+        self.render_pipboy_window(&mut encoder, &view, shows_interface);
         // Over the open Pip-Boy the HUD holds only its message list (`update_over_pipboy`).
         if shows_hud && !skip.skips(DebugPass::Hud) {
             self.hud.render(
@@ -4345,6 +4342,7 @@ impl State {
             .then(|| (self.camera_controller.yaw(), self.camera_controller.pitch()));
         self.first_person
             .sync(&mut self.characters, &mut self.sim, look);
+        self.follow_pipboy_wrist();
         self.follow_carry_outcome();
         // After the camera follows the player: placement needs this frame's eye and look direction.
         self.auto_characters.tick(
