@@ -255,8 +255,14 @@ fn advance_timer(ctx: &mut Ctx<'_>, id: NodeId, alarm: Option<EventId>, repeat: 
     *state(ctx, id) = ModifierState::Timer { elapsed, fired };
 }
 
-/// Discrete PID controller driving `dampedValue` towards `rawValue`.
+/// Discrete PID controller driving `dampedValue` towards `rawValue`. The gains apply once per graph
+/// update with no time factor, and a zero or negative step is no update: in vanilla captures at about
+/// 40 and 30 frames per second the look sway rises and decays in the same number of frames, not the
+/// same number of seconds.
 fn advance_damping(ctx: &mut Ctx<'_>, id: NodeId, dt: f32) {
+    if dt <= 0.0 {
+        return;
+    }
     let ModifierState::Damping {
         damped,
         error_sum,
@@ -266,16 +272,11 @@ fn advance_damping(ctx: &mut Ctx<'_>, id: NodeId, dt: f32) {
         return;
     };
     let error = ctx.param(id, damping_params::RAW) - damped;
-    let error_sum = error_sum + error * dt;
-    let derivative = if dt > 0.0 {
-        (error - previous_error) / dt
-    } else {
-        0.0
-    };
-    let correction = ctx.param(id, damping_params::KP) * error
+    let error_sum = error_sum + error;
+    let damped = damped
+        + ctx.param(id, damping_params::KP) * error
         + ctx.param(id, damping_params::KI) * error_sum
-        + ctx.param(id, damping_params::KD) * derivative;
-    let damped = damped + correction * dt;
+        + ctx.param(id, damping_params::KD) * (error - previous_error);
     *state(ctx, id) = ModifierState::Damping {
         damped,
         error_sum,

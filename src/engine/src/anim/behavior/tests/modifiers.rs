@@ -260,3 +260,56 @@ fn a_modifier_runs_once_per_tick_however_many_event_rounds_the_tick_takes() {
     assert_eq!(event_names(&instance, &output), ["Pulse"]);
     assert_eq!(instance.variables().variable(decay), Value::Real(0.25));
 }
+
+fn damped_after_each_update(steps: &[f32]) -> Vec<f32> {
+    let mut graph = Graph::new("Behaviors/Test.hkx");
+    let raw = graph.variable("Raw", "real", json!(10.0));
+    let damped = graph.variable("Damped", "real", json!(0.0));
+    let damping = graph.node(
+        "hkbDampingModifier",
+        Some("Damping"),
+        json!({ "enable": true, "kP": 0.1, "kI": 0.005, "kD": -0.01, "enableScalarDamping": true, "enableVectorDamping": false, "rawValue": 0.0, "rawVector": [0, 0, 0, 0] }),
+    );
+    graph.bind(damping, "rawValue", raw);
+    graph.bind(damping, "dampedValue", damped);
+    let mut instance = instance(&modified(&mut graph, damping), &mut clips());
+    let damped = variable(&instance, "Damped");
+    steps
+        .iter()
+        .map(|&dt| {
+            tick(&mut instance, dt);
+            match instance.variables().variable(damped) {
+                Value::Real(value) => value,
+                other => panic!("damped value {other:?}"),
+            }
+        })
+        .collect()
+}
+
+#[test]
+fn the_damping_modifier_gives_the_same_values_after_the_same_number_of_updates_at_any_step() {
+    let at_40_fps = damped_after_each_update(&[0.025; 6]);
+    let at_30_fps = damped_after_each_update(&[1.0 / 30.0; 6]);
+    let at_a_long_step = damped_after_each_update(&[0.5; 6]);
+
+    // Update 1: error 10, error sum 10, error change 10, so 0.1 * 10 + 0.005 * 10 - 0.01 * 10.
+    assert_close(at_40_fps[0], 0.95);
+    // Update 2: error 9.05, error sum 19.05, error change -0.95.
+    assert_close(at_40_fps[1], 0.95 + 0.905 + 0.09525 + 0.0095);
+    for (a, b) in at_40_fps.iter().zip(&at_30_fps) {
+        assert_close(*a, *b);
+    }
+    for (a, b) in at_40_fps.iter().zip(&at_a_long_step) {
+        assert_close(*a, *b);
+    }
+}
+
+#[test]
+fn the_damping_modifier_does_not_change_on_a_zero_step() {
+    let values = damped_after_each_update(&[0.025, 0.0, 0.0, 0.025]);
+    let steady = damped_after_each_update(&[0.025, 0.025]);
+
+    assert_eq!(values[1], values[0]);
+    assert_eq!(values[2], values[0]);
+    assert_close(values[3], steady[1]);
+}
