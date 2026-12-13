@@ -2958,4 +2958,33 @@ mod contact_pass_edges {
         let height = context.world.bodies[top].translation().y;
         assert!(height < CRATE_HALF_EXTENT + 0.1, "hangs at {height}");
     }
+
+    /// Rapier measures a fresh body's first step from the world origin, so only at the origin does
+    /// it see no drift: a timer armed for the new body there would let the island sleep take it
+    /// in the air. The crate is placed there for that reason.
+    #[test]
+    fn a_body_added_under_the_id_of_a_settled_one_before_its_step_is_not_armed_to_sleep_in_the_air()
+    {
+        let mut context = crate_over_removable_ground(sleeping_context());
+        context.fold();
+        assert_eq!(
+            context.settled_awaiting_step.len(),
+            1,
+            "the crate waits for its step"
+        );
+        let (batch, baked) = crate_batch(Vec3::ZERO);
+        assert!(context.remove_ref(supported()).is_some());
+        context.remove_cell(GROUND_CELL);
+        context
+            .add_objects(NEIGHBOUR_CELL, &batch, Some(&baked), &HashSet::new())
+            .unwrap();
+
+        run_ticks(&mut context, 60);
+
+        assert!(
+            height_of_the_crate(&context) < -1.0,
+            "hangs at {}",
+            height_of_the_crate(&context)
+        );
+    }
 }
