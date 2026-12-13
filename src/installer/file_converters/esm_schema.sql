@@ -1029,7 +1029,6 @@ CREATE TABLE IF NOT EXISTS activators (
     editor_id TEXT,
     name TEXT,
     model_path TEXT,
-    script TEXT,
     activation_sound TEXT,
     flags TEXT,                         -- JSON
     is_marker INTEGER DEFAULT 0,        -- ESM major record flag 0x800000
