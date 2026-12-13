@@ -140,6 +140,7 @@ namespace AssetConverter
 
             await dbManager.FinalizePartialReloadAsync();
             await ReportRowCountsAsync(conn, plan.Tables);
+            ReadFailures.WriteSummaryAndReset(Console.Out);
         }
 
         private static async Task EnsureTablesExistAsync(SqliteConnection conn, IReadOnlyList<string> tables)
