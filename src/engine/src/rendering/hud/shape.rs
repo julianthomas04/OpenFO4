@@ -55,7 +55,8 @@ pub struct StageBox {
 }
 
 /// The boxes the outline of the shape at `key` paints at its world placement, fills and strokes,
-/// each in its colour after the shape's colour transform; it must not be rotated or skewed.
+/// each in its colour after the shape's colour transform; it must not be rotated, skewed or scaled
+/// to nothing.
 pub fn outline_boxes(
     movie: &str,
     key: &str,
@@ -70,7 +71,14 @@ pub fn outline_boxes(
             "the shape is rotated or skewed",
         ));
     }
-    let stage_pixel = |scale: f32| if scale == 0.0 { 1.0 } else { 1.0 / scale.abs() };
+    if matrix.a == 0.0 || matrix.d == 0.0 {
+        return Err(UiLayoutError::unresolved(
+            movie,
+            key,
+            "the shape is scaled to nothing",
+        ));
+    }
+    let stage_pixel = |scale: f32| 1.0 / scale.abs();
     let parts = outline::parts(shape, [stage_pixel(matrix.a), stage_pixel(matrix.d)])
         .map_err(|error| UiLayoutError::unresolved(movie, key, error.to_string()))?;
     Ok(parts
