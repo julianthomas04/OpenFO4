@@ -35,6 +35,10 @@ pub use radio::{Radio, StationId};
 pub use stats::StatCategory;
 pub use workshops::Settlement;
 
+/// The bottle cap record (`Caps001`, a MISC record of `Fallout4.esm`): the game's currency, which
+/// the player holds as [`PipBoyModel::caps`] and not as an inventory stack.
+pub const CAPS_FORM_KEY: &str = "00000F:Fallout4.esm";
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct PipBoyModel {
     pub open: bool,

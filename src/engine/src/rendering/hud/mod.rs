@@ -49,10 +49,10 @@ use std::sync::Arc;
 use crate::rendering::game_settings::SafeZone;
 use crate::rendering::gpu_profiler::{GpuPass, GpuProfiler, SpanPart};
 use crate::rendering::post::tonemap::ui_gamma_format;
-use crate::rendering::quick_loot::QuickLootView;
 use crate::rendering::rollover_prompt::RolloverPrompt;
 use crate::rendering::ui_colour::UiTint;
 use crate::rendering::ui_fonts::UiFonts;
+use crate::sim::quick_loot::QuickLootSnapshot;
 use crate::sim::{CrosshairState, HudSnapshot};
 use crate::ui_layout::{ModuleKeys, UiLayout, UiLayoutError};
 use art::{ArtBuilder, ArtVertex, RasterSpec};
@@ -150,7 +150,7 @@ impl HudSpec {
 #[derive(Clone, Copy, Debug, Default)]
 pub(in crate::rendering) struct AimedHud<'a> {
     pub prompt: Option<&'a RolloverPrompt>,
-    pub quick_loot: Option<&'a QuickLootView>,
+    pub quick_loot: Option<QuickLootSnapshot<'a>>,
 }
 
 /// What the HUD shows: all of it, or only the message list over the open Pip-Boy.

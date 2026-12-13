@@ -11,8 +11,9 @@ use super::meters;
 use super::quad::{PxRect, QuadBuilder};
 use super::shape::{StageBox, outline_boxes};
 use super::text_face::TextFace;
-use crate::rendering::quick_loot::{QuickLootRow, QuickLootView};
 use crate::rendering::ui_colour::UiTint;
+use crate::sim::inventory::InventoryItem;
+use crate::sim::quick_loot::QuickLootSnapshot;
 use crate::ui_layout::set_text::SetTextRules;
 use crate::ui_layout::{
     LiteralKey, PlacementKey, ShapeKey, TextKey, UiLayout, UiLayoutError, key_check_fields,
@@ -261,18 +262,18 @@ impl QuickContainerSpec {
     /// The rows shown: the first stacks, one per row clip.
     fn shown_rows<'v>(
         &'v self,
-        view: &'v QuickLootView,
-    ) -> impl Iterator<Item = (usize, &'v RowSpec, &'v QuickLootRow)> {
+        stacks: &'v [InventoryItem],
+    ) -> impl Iterator<Item = (usize, &'v RowSpec, &'v InventoryItem)> {
         self.rows
             .iter()
-            .zip(&view.rows)
+            .zip(stacks)
             .enumerate()
-            .map(|(index, (spec, row))| (index, spec, row))
+            .map(|(index, (spec, stack))| (index, spec, stack))
     }
 
     fn items(
         &self,
-        view: &QuickLootView,
+        view: &QuickLootSnapshot<'_>,
         ui: &UiLayout,
         layout: &Layout,
         tint: &UiTint,
@@ -281,18 +282,18 @@ impl QuickContainerSpec {
         // The header's call passes no truncate argument.
         let header_text = self
             .set_text
-            .apply(ui, &view.name, self.header_upper_case, false);
+            .apply(ui, view.name, self.header_upper_case, false);
         let header = self
             .header
             .item(self.header.geometry, header_text, map, tint);
-        let rows = self.shown_rows(view).map(|(index, spec, row)| {
+        let rows = self.shown_rows(view.stacks).map(|(index, spec, stack)| {
             let face = TextFace {
                 colour: self.look(index == view.selected).text,
                 ..spec.name.clone()
             };
             let text = self.set_text.apply(
                 ui,
-                &self.row_label(&row.name, row.count),
+                &self.row_label(&stack.name, stack.count),
                 self.row_upper_case,
                 self.row_truncates,
             );
@@ -304,7 +305,8 @@ impl QuickContainerSpec {
         std::iter::once(header).chain(rows).collect()
     }
 
-    fn emit(&self, view: &QuickLootView, qb: &mut QuadBuilder, layout: &Layout) {
+    /// The brackets and, of the first `rows` row clips, the selection bar of row `selected`.
+    fn emit(&self, rows: usize, selected: usize, qb: &mut QuadBuilder, layout: &Layout) {
         let map = ScreenMap::centred_on(layout, self.centre);
         let mut draw = |stage_box: &StageBox, alpha: f32| {
             let [r, g, b, a] = stage_box.colour;
@@ -322,8 +324,8 @@ impl QuickContainerSpec {
         for bracket in &self.brackets {
             draw(bracket, 1.0);
         }
-        for (index, spec, _) in self.shown_rows(view) {
-            let alpha = self.look(index == view.selected).indicator_alpha;
+        for (index, spec) in self.rows.iter().take(rows).enumerate() {
+            let alpha = self.look(index == selected).indicator_alpha;
             if alpha > 0.0 {
                 for part in &spec.indicator {
                     draw(part, alpha);
@@ -375,13 +377,27 @@ fn shrinks(layout: &UiLayout) -> Result<bool, UiLayoutError> {
 }
 
 /// What the widget last built its items for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Shown {
-    view: QuickLootView,
+    revision: u64,
     fb: (u32, u32),
+    rows: usize,
+    selected: usize,
 }
 
-/// The quick-loot widget's text items, rebuilt only when the view or the framebuffer size
-/// changes, and its quads.
+impl Shown {
+    fn of(view: &QuickLootSnapshot<'_>, fb: (u32, u32)) -> Self {
+        Self {
+            revision: view.revision,
+            fb,
+            rows: view.stacks.len(),
+            selected: view.selected,
+        }
+    }
+}
+
+/// The quick-loot widget's text items, rebuilt only when the list's revision or the framebuffer
+/// size changes, and its quads.
 pub struct QuickContainerWidget {
     spec: QuickContainerSpec,
     ui: Arc<UiLayout>,
@@ -403,40 +419,30 @@ impl QuickContainerWidget {
         &self.items
     }
 
-    fn is_current(&self, view: Option<&QuickLootView>, fb: (u32, u32)) -> bool {
-        match (&self.shown, view) {
-            (None, None) => true,
-            (Some(shown), Some(view)) => shown.view == *view && shown.fb == fb,
-            _ => false,
-        }
-    }
-
     /// Shows `view` (or nothing) on a framebuffer of `fb` pixels laid out by `layout`; true when
     /// the items changed.
     pub fn update(
         &mut self,
-        view: Option<&QuickLootView>,
+        view: Option<QuickLootSnapshot<'_>>,
         fb: (u32, u32),
         layout: &Layout,
         tint: &UiTint,
     ) -> bool {
-        if self.is_current(view, fb) {
+        let shown = view.as_ref().map(|view| Shown::of(view, fb));
+        if shown == self.shown {
             return false;
         }
         self.items = view.map_or_else(Vec::new, |view| {
-            self.spec.items(view, &self.ui, layout, tint)
+            self.spec.items(&view, &self.ui, layout, tint)
         });
-        self.shown = view.map(|view| Shown {
-            view: view.clone(),
-            fb,
-        });
+        self.shown = shown;
         true
     }
 
     /// The brackets and the selection bar of what `update` last showed.
     pub fn emit(&self, qb: &mut QuadBuilder, layout: &Layout) {
         if let Some(shown) = &self.shown {
-            self.spec.emit(&shown.view, qb, layout);
+            self.spec.emit(shown.rows, shown.selected, qb, layout);
         }
     }
 }
@@ -445,6 +451,7 @@ impl QuickContainerWidget {
 pub(super) mod tests {
     use super::*;
     use crate::rendering::hud::quad::recorded_rects;
+    use crate::sim::inventory::{InventoryCategory, ItemDetails, ItemId};
     use crate::ui_layout::test_support::{
         FIXTURE_REGULAR_CLASS, assert_close, identity_color, instance, set_text_parts,
         synthesized_layout,
@@ -557,17 +564,32 @@ pub(super) mod tests {
         spec()
     }
 
-    fn view(stacks: &[(&str, u32)]) -> QuickLootView {
-        QuickLootView {
-            name: "Footlocker".to_owned(),
-            rows: stacks
-                .iter()
-                .map(|(name, count)| QuickLootRow {
-                    name: (*name).to_owned(),
-                    count: *count,
-                })
-                .collect(),
+    fn stacks(named: &[(&str, u32)]) -> Vec<InventoryItem> {
+        named
+            .iter()
+            .zip(0..)
+            .map(|((name, count), id)| InventoryItem {
+                id: ItemId(id),
+                form_key: None,
+                name: (*name).to_owned(),
+                category: InventoryCategory::Misc,
+                count: *count,
+                weight: 1.0,
+                value: 1,
+                equipped: false,
+                favourite: None,
+                legendary: false,
+                details: ItemDetails::Misc,
+            })
+            .collect()
+    }
+
+    fn view(stacks: &[InventoryItem]) -> QuickLootSnapshot<'_> {
+        QuickLootSnapshot {
+            name: "Test Bin",
+            stacks,
             selected: 0,
+            revision: 1,
         }
     }
 
@@ -575,8 +597,8 @@ pub(super) mod tests {
         Layout::for_stage(1280.0, 720.0, fb.0 as f32, fb.1 as f32)
     }
 
-    fn items_at(fb: (u32, u32), view: &QuickLootView) -> Vec<TextItem> {
-        spec().items(view, &fixture(), &hud_layout(fb), &TINT)
+    fn items_at(fb: (u32, u32), named: &[(&str, u32)]) -> Vec<TextItem> {
+        spec().items(&view(&stacks(named)), &fixture(), &hud_layout(fb), &TINT)
     }
 
     fn texts(items: &[TextItem]) -> Vec<&str> {
@@ -587,25 +609,25 @@ pub(super) mod tests {
     fn a_row_shows_its_count_only_above_the_movies_threshold() {
         let items = items_at(
             (1280, 720),
-            &view(&[("Bolt", 3), ("Nut", 2), ("Washer", 1)]),
+            &[("Flux Gizmo", 3), ("Quill Sprocket", 2), ("Zeta Coil", 1)],
         );
-        assert_eq!(texts(&items), ["FOOTLOCKER", "Bolt <3>", "Nut", "Washer"]);
+        assert_eq!(
+            texts(&items),
+            ["TEST BIN", "Flux Gizmo <3>", "Quill Sprocket", "Zeta Coil"]
+        );
     }
 
     #[test]
     fn the_header_is_upper_case_and_the_rows_keep_their_case() {
-        let items = items_at((1280, 720), &view(&[("Rusty Bolt", 1)]));
-        assert_eq!(texts(&items), ["FOOTLOCKER", "Rusty Bolt"]);
+        let items = items_at((1280, 720), &[("Flux gizmo", 1)]);
+        assert_eq!(texts(&items), ["TEST BIN", "Flux gizmo"]);
     }
 
     #[test]
     fn only_as_many_stacks_as_the_movie_has_rows_are_shown() {
-        let stacks: Vec<(String, u32)> = (0..7).map(|index| (format!("Part {index}"), 1)).collect();
-        let stacks: Vec<(&str, u32)> = stacks
-            .iter()
-            .map(|(name, count)| (name.as_str(), *count))
-            .collect();
-        let items = items_at((1280, 720), &view(&stacks));
+        let names: Vec<String> = (0..7).map(|index| format!("Part {index}")).collect();
+        let named: Vec<(&str, u32)> = names.iter().map(|name| (name.as_str(), 1)).collect();
+        let items = items_at((1280, 720), &named);
         assert_eq!(items.len(), 1 + 5);
         assert_eq!(items[5].text, "Part 4");
     }
@@ -614,7 +636,7 @@ pub(super) mod tests {
     fn the_selected_row_is_drawn_in_its_colour_and_the_others_in_theirs() {
         let items = items_at(
             (1280, 720),
-            &view(&[("Bolt", 1), ("Nut", 1), ("Washer", 1)]),
+            &[("Flux Gizmo", 1), ("Quill Sprocket", 1), ("Zeta Coil", 1)],
         );
         let [r, g, b] = TINT.apply_to(SELECTED_RGB);
         assert_eq!(items[1].colour, [r, g, b, 255]);
@@ -629,7 +651,7 @@ pub(super) mod tests {
     #[test]
     fn header_and_rows_sit_at_the_stage_centre_plus_their_offset_at_any_size() {
         for fb in [(1280_u32, 720_u32), (3440, 1440)] {
-            let items = items_at(fb, &view(&[("Bolt", 1), ("Nut", 1)]));
+            let items = items_at(fb, &[("Flux Gizmo", 1), ("Quill Sprocket", 1)]);
             let scale = hud_layout(fb).scale();
             let centre = (fb.0 as f32 / 2.0, fb.1 as f32 / 2.0);
             let origin = |item: &TextItem| {
@@ -645,10 +667,10 @@ pub(super) mod tests {
         }
     }
 
-    fn rects_of(view: &QuickLootView, fb: (u32, u32)) -> Vec<(PxRect, [f32; 4])> {
+    fn rects_of(rows: usize, selected: usize, fb: (u32, u32)) -> Vec<(PxRect, [f32; 4])> {
         let mut verts = Vec::new();
         let mut qb = QuadBuilder::new(&mut verts, fb.0 as f32, fb.1 as f32, 0.0, [0.0; 4]);
-        spec().emit(view, &mut qb, &hud_layout(fb));
+        spec().emit(rows, selected, &mut qb, &hud_layout(fb));
         qb.finish();
         recorded_rects(&verts, (fb.0 as f32, fb.1 as f32))
     }
@@ -667,10 +689,7 @@ pub(super) mod tests {
 
     #[test]
     fn both_brackets_and_only_the_selected_rows_bar_are_drawn() {
-        let rects = rects_of(
-            &view(&[("Bolt", 1), ("Nut", 1), ("Washer", 1)]),
-            (1280, 720),
-        );
+        let rects = rects_of(3, 0, (1280, 720));
         assert_eq!(rects.len(), 3);
         assert_rect(rects[0].0, [690.0, 130.0, 200.0, 4.0]);
         assert_rect(rects[1].0, [690.0, 300.0, 200.0, 4.0]);
@@ -682,9 +701,7 @@ pub(super) mod tests {
 
     #[test]
     fn the_bar_follows_the_selection_and_scales_with_the_framebuffer() {
-        let mut selected_second = view(&[("Bolt", 1), ("Nut", 1)]);
-        selected_second.selected = 1;
-        let rects = rects_of(&selected_second, (2560, 1440));
+        let rects = rects_of(2, 1, (2560, 1440));
         assert_eq!(rects.len(), 3);
         assert_rect(
             rects[2].0,
@@ -722,17 +739,21 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn items_are_rebuilt_only_when_the_view_or_the_framebuffer_changes() {
+    fn items_are_rebuilt_only_when_the_revision_or_the_framebuffer_changes() {
         let mut widget = widget();
         let layout = hud_layout((1280, 720));
-        let full = view(&[("Bolt", 3)]);
+        let full = stacks(&[("Flux Gizmo", 3)]);
         assert!(!widget.update(None, (1280, 720), &layout, &TINT));
-        assert!(widget.update(Some(&full), (1280, 720), &layout, &TINT));
-        assert!(!widget.update(Some(&full.clone()), (1280, 720), &layout, &TINT));
-        let taken = view(&[]);
-        assert!(widget.update(Some(&taken), (1280, 720), &layout, &TINT));
-        assert_eq!(texts(widget.items()), ["FOOTLOCKER"]);
-        assert!(widget.update(None, (1280, 720), &layout, &TINT));
+        assert!(widget.update(Some(view(&full)), (1280, 720), &layout, &TINT));
+        assert!(!widget.update(Some(view(&full)), (1280, 720), &layout, &TINT));
+        assert!(widget.update(Some(view(&full)), (2560, 1440), &layout, &TINT));
+        let taken = QuickLootSnapshot {
+            revision: 2,
+            ..view(&[])
+        };
+        assert!(widget.update(Some(taken), (2560, 1440), &layout, &TINT));
+        assert_eq!(texts(widget.items()), ["TEST BIN"]);
+        assert!(widget.update(None, (2560, 1440), &layout, &TINT));
         assert_eq!(widget.items(), []);
     }
 

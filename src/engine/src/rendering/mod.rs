@@ -77,7 +77,6 @@ pub mod placed_light;
 pub mod post;
 mod quest_feedback;
 mod quest_panel;
-mod quick_loot;
 pub mod ragdoll_debug_panel;
 pub mod ragdoll_objects;
 mod ragdoll_sim_link;
@@ -233,6 +232,7 @@ use crate::rendering::{
 use crate::sim::collision_box::CollisionBox;
 use crate::sim::commands::{ClockEdit, WeatherEdit};
 use crate::sim::pipboy::PipBoyAction;
+use crate::sim::quick_loot::{AimedContainer, QuickLootTakeError};
 use crate::sim::{
     ClockFrame, DynamicPose, EntityId, EyeHeights, InventoryEvent, MaterialBuoyancy, PickClass,
     PlayerInput, PlayerMovement, RayHit, SimCommand, SimWorld, refr_entity_id, water_physics,
@@ -277,7 +277,6 @@ use pick_settings::PickSettings;
 use pipboy_key::{PipboyKey, PipboyKeyHost, PipboyKeyInput, TabEvent};
 use quest_feedback::QuestFeedback;
 use quest_panel::{QuestPanelState, quest_panel};
-use quick_loot::QuickLootView;
 use ragdoll_objects::RagdollObjects;
 use refraction::{RefractionFrameInputs, RefractionStage};
 use refusal_texts::{RefusalMessages, apply_each};
@@ -964,6 +963,8 @@ pub struct State {
     vram_text: String,
     memory_section_open: bool,
     aimed_interactible: bool,
+    /// The placed container the crosshair rested on when the sim was last told.
+    aimed_container: Option<EntityId>,
     vram_last_refresh: Instant,
 
     // Stats
@@ -1538,49 +1539,44 @@ impl State {
         }
     }
 
-    /// The quick-loot list of the placed container: its record's name and its contents, filled
-    /// on this first look. `None` when it is no container or its record is unknown.
-    fn quick_loot_view(&mut self, entity: EntityId) -> Option<QuickLootView> {
-        let container = self.streamer.world_container(entity)?;
-        let (ref_key, base) = (container.ref_key.clone(), container.base.clone());
-        let name = self
-            .sim
-            .container_record(&base)
-            .and_then(|record| record.name.clone())
-            .unwrap_or_default();
-        let contents = self.sim.container_contents(&ref_key, &base)?;
-        Some(QuickLootView::of(&name, contents))
+    /// Tells the sim which placed container the crosshair rests on, when that changes.
+    fn sync_aimed_container(&mut self, aim: AimTarget) {
+        let entity = match aim {
+            AimTarget::Container(entity) => Some(entity),
+            _ => None,
+        };
+        if entity == self.aimed_container {
+            return;
+        }
+        self.aimed_container = entity;
+        let aimed = entity
+            .and_then(|entity| self.streamer.world_container(entity))
+            .map(|container| AimedContainer {
+                ref_key: container.ref_key.clone(),
+                base: container.base.clone(),
+            });
+        self.sim.set_aimed_container(aimed);
     }
 
     /// Takes the selected stack of the placed container into the inventory; the sim plays it out
     /// as a pickup (nothing changed on failure).
     fn take_from_container(&mut self, entity: EntityId) {
-        let Some(container) = self.streamer.world_container(entity).cloned() else {
+        let Some(container) = self.streamer.world_container(entity) else {
             tracing::warn!("take from {entity:?} refused: it is not a placed container");
             return;
         };
-        let Some(contents) = self
-            .sim
-            .container_contents(&container.ref_key, &container.base)
-        else {
-            return;
-        };
-        let Some(stack) = quick_loot::selected_stack(contents) else {
-            tracing::debug!(
-                "take from container {} ignored: it is empty",
-                container.ref_key
-            );
-            return;
-        };
-        let (item, count) = (stack.id, quick_loot::quick_take_units(stack));
-        if let Err(error) = self
-            .sim
-            .take_from_container(&container.ref_key, item, count)
-        {
-            tracing::error!(
-                "take from container {} failed, nothing changed: {error}",
-                container.ref_key
-            );
+        let ref_key = container.ref_key.clone();
+        match self.sim.take_selected(&ref_key) {
+            Ok(()) => {}
+            Err(QuickLootTakeError::Empty(_)) => {
+                tracing::debug!("take from container {ref_key} ignored: it is empty");
+            }
+            Err(error @ QuickLootTakeError::NotLookedInto { .. }) => {
+                tracing::debug!("take from container {ref_key} ignored: {error}");
+            }
+            Err(error @ QuickLootTakeError::Take(_)) => {
+                tracing::error!("take from container {ref_key} failed, nothing changed: {error}");
+            }
         }
     }
 
@@ -2632,6 +2628,7 @@ impl State {
             vram_text: String::new(),
             memory_section_open: false,
             aimed_interactible: false,
+            aimed_container: None,
             vram_last_refresh: Instant::now(),
             cull_stats,
             gpu_profiler,
@@ -4627,10 +4624,7 @@ impl State {
         }
         self.aimed_interactible = aim.is_interactible();
         let entrance = self.entrance_near_player(pipboy_open);
-        let quick_loot = match aim {
-            AimTarget::Container(entity) => self.quick_loot_view(entity),
-            _ => None,
-        };
+        self.sync_aimed_container(aim);
         let ordinary = if let AimTarget::Item { entity, .. } = aim {
             self.item_prompt_of(entity)
         } else {
@@ -4645,9 +4639,10 @@ impl State {
         };
         let aim_hud = aim_hud(self.aimed_interactible, ordinary, entrance.as_ref());
         // The quick-loot list stands in for every rollover prompt while it shows.
+        let quick_loot = self.sim.quick_loot();
         let aimed_hud = hud::AimedHud {
             prompt: aim_hud.prompt.as_ref().filter(|_| quick_loot.is_none()),
-            quick_loot: quick_loot.as_ref(),
+            quick_loot,
         };
         let mut hud_snapshot = self.sim.hud_snapshot();
         hud_snapshot.visible = self.hud_shown(&hud_snapshot);

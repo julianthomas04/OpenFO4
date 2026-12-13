@@ -1,0 +1,385 @@
+//! The quick-loot list at the crosshair: which placed container the player looks into, the
+//! selected stack and the take from it. Rendering names the aimed container once per aim change
+//! and draws from [`QuickLootSnapshot`]; the contents live in the container store.
+
+use super::containers::ContainerTakeError;
+use super::inventory::InventoryItem;
+use super::{InventoryEvent, SimWorld};
+use crate::utils::warn_once;
+
+/// A placed container under the crosshair: its reference and its base record.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AimedContainer {
+    pub ref_key: String,
+    pub base: String,
+}
+
+/// The container being looked into.
+#[derive(Debug)]
+struct LookedInto {
+    ref_key: String,
+    /// The record's name; empty when the record has none.
+    name: String,
+    /// The stack the list selects, by its row. Always a row of the contents while there is one.
+    selected: usize,
+}
+
+/// The quick-loot state the sim owns.
+#[derive(Debug, Default)]
+pub(super) struct QuickLoot {
+    looked_into: Option<LookedInto>,
+    /// Advances with every change the list shows: another container, a take, another selection.
+    revision: u64,
+}
+
+impl QuickLoot {
+    fn changed(&mut self) {
+        self.revision = self.revision.wrapping_add(1);
+    }
+}
+
+/// What the quick-loot list shows, borrowed from the sim.
+#[derive(Clone, Copy, Debug)]
+pub struct QuickLootSnapshot<'a> {
+    pub name: &'a str,
+    /// The container's stacks in store order.
+    pub stacks: &'a [InventoryItem],
+    /// The selected row; meaningful only while `stacks` is not empty.
+    pub selected: usize,
+    /// Equal revisions show the same list, so a reader rebuilds only when it changes.
+    pub revision: u64,
+}
+
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+pub enum QuickLootTakeError {
+    #[error("container {requested} is not the one looked into ({looked_into:?})")]
+    NotLookedInto {
+        requested: String,
+        looked_into: Option<String>,
+    },
+    #[error("container {0} is empty")]
+    Empty(String),
+    #[error(transparent)]
+    Take(#[from] ContainerTakeError),
+}
+
+impl SimWorld {
+    /// The placed container under the crosshair, or none; rendering calls it when the aim changes.
+    /// The first aim at a container rolls its contents, at the player's level then, and every aim
+    /// at another container selects its first stack (assumption, not yet measured in vanilla:
+    /// the selection is not kept across looking away). A container whose record is unknown is
+    /// logged once and shows no list.
+    pub fn set_aimed_container(&mut self, aimed: Option<AimedContainer>) {
+        let current = self
+            .quick_loot
+            .looked_into
+            .as_ref()
+            .map(|looked_into| looked_into.ref_key.as_str());
+        if current == aimed.as_ref().map(|aimed| aimed.ref_key.as_str()) {
+            return;
+        }
+        self.quick_loot.looked_into = aimed.and_then(|aimed| self.look_into(aimed));
+        self.quick_loot.changed();
+    }
+
+    fn look_into(&mut self, aimed: AimedContainer) -> Option<LookedInto> {
+        let level = self.pipboy.character.progression.level;
+        if let Err(error) =
+            self.containers
+                .contents(&aimed.ref_key, &aimed.base, &self.pipboy.catalog, level)
+        {
+            warn_once(&format!("container-contents:{}", aimed.ref_key), || {
+                format!("container {} shows no contents: {error}", aimed.ref_key)
+            });
+            return None;
+        }
+        let name = self
+            .containers
+            .record(&aimed.base)
+            .and_then(|record| record.name.clone())
+            .unwrap_or_default();
+        Some(LookedInto {
+            ref_key: aimed.ref_key,
+            name,
+            selected: 0,
+        })
+    }
+
+    /// The list of the container looked into, if any.
+    pub fn quick_loot(&self) -> Option<QuickLootSnapshot<'_>> {
+        let looked_into = self.quick_loot.looked_into.as_ref()?;
+        let contents = self.containers.filled(&looked_into.ref_key)?;
+        Some(QuickLootSnapshot {
+            name: &looked_into.name,
+            stacks: &contents.items,
+            selected: looked_into.selected,
+            revision: self.quick_loot.revision,
+        })
+    }
+
+    /// The player takes the selected stack of the container `ref_key`, which must be the one
+    /// looked into: the units join the inventory as a pickup does, with its event, and the
+    /// selection stays on its row, or on the last one when the bottom stack went. On `Err` nothing
+    /// changed.
+    ///
+    /// Assumption, not yet measured in vanilla (pending the capture job): a quick-loot take moves
+    /// the whole stack.
+    pub fn take_selected(&mut self, ref_key: &str) -> Result<(), QuickLootTakeError> {
+        let looked_into = self
+            .quick_loot
+            .looked_into
+            .as_ref()
+            .filter(|looked_into| looked_into.ref_key == ref_key)
+            .ok_or_else(|| QuickLootTakeError::NotLookedInto {
+                requested: ref_key.to_owned(),
+                looked_into: self
+                    .quick_loot
+                    .looked_into
+                    .as_ref()
+                    .map(|looked_into| looked_into.ref_key.clone()),
+            })?;
+        let selected = looked_into.selected;
+        let stack = self
+            .containers
+            .filled(ref_key)
+            .ok_or_else(|| ContainerTakeError::NotFilled(ref_key.to_owned()))?
+            .items
+            .get(selected)
+            .ok_or_else(|| QuickLootTakeError::Empty(ref_key.to_owned()))?;
+        let (item, count) = (stack.id, stack.count);
+        let (remaining, form_key) = self.containers.without_units(ref_key, item, count)?;
+        self.grant_units(&form_key, count)
+            .map_err(ContainerTakeError::from)?;
+        let rows = remaining.items.len();
+        self.containers.commit(ref_key, remaining);
+        self.inventory_events
+            .push(InventoryEvent::Added { form_key, count });
+        if let Some(looked_into) = self.quick_loot.looked_into.as_mut() {
+            looked_into.selected = selected.min(rows.saturating_sub(1));
+        }
+        self.quick_loot.changed();
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::sim::containers::{
+        ContainerCatalog, ContainerDefinition, ContainerEntry, ContainerStore,
+    };
+    use crate::sim::inventory_event::ItemGrantError;
+    use crate::sim::pipboy::PipBoyCatalog;
+    use crate::sim::pipboy::test_support::definition;
+    use crate::sim::test_world::world_with;
+
+    const BIN: &str = "0C1001:Test.esm";
+    const BIN_REF: &str = "0C1F01:Test.esm";
+    const OTHER_BIN_REF: &str = "0C1F02:Test.esm";
+    const UNKNOWN_BASE: &str = "0C10FF:Test.esm";
+    const GIZMO: &str = "0AB001:Test.esm";
+    const SPROCKET: &str = "0AB002:Test.esm";
+
+    fn aimed(ref_key: &str, base: &str) -> AimedContainer {
+        AimedContainer {
+            ref_key: ref_key.to_owned(),
+            base: base.to_owned(),
+        }
+    }
+
+    /// A world whose test bin holds 4 gizmos and 1 sprocket, not yet aimed at.
+    fn world_with_bin() -> SimWorld {
+        let mut sim = world_with(&[]);
+        sim.set_pipboy_catalog(Arc::new(PipBoyCatalog {
+            items: vec![
+                definition(GIZMO, "Flux Gizmo"),
+                definition(SPROCKET, "Quill Sprocket"),
+            ],
+            ..PipBoyCatalog::default()
+        }));
+        let entry = |item: &str, count| ContainerEntry {
+            item: item.to_owned(),
+            count,
+        };
+        let bin = ContainerDefinition {
+            form_key: BIN.to_owned(),
+            editor_id: None,
+            name: Some("Test Bin".to_owned()),
+            entries: vec![entry(GIZMO, 4), entry(SPROCKET, 1)],
+        };
+        sim.install_containers(ContainerStore::new(
+            Arc::new(ContainerCatalog::new([bin])),
+            Arc::default(),
+            1,
+        ));
+        sim
+    }
+
+    fn world_looking_into_bin() -> SimWorld {
+        let mut sim = world_with_bin();
+        sim.set_aimed_container(Some(aimed(BIN_REF, BIN)));
+        sim
+    }
+
+    fn listed(sim: &SimWorld) -> Vec<(String, u32)> {
+        sim.quick_loot()
+            .expect("a container is looked into")
+            .stacks
+            .iter()
+            .map(|stack| (stack.name.clone(), stack.count))
+            .collect()
+    }
+
+    fn held(sim: &SimWorld) -> Vec<(String, u32)> {
+        sim.pipboy_snapshot()
+            .model
+            .inventory
+            .items
+            .iter()
+            .map(|stack| (stack.name.clone(), stack.count))
+            .collect()
+    }
+
+    fn revision(sim: &SimWorld) -> Option<u64> {
+        sim.quick_loot().map(|list| list.revision)
+    }
+
+    #[test]
+    fn aiming_at_a_container_lists_its_name_and_contents_with_the_first_stack_selected() {
+        let sim = world_looking_into_bin();
+
+        let list = sim.quick_loot().unwrap();
+
+        assert_eq!(list.name, "Test Bin");
+        assert_eq!(list.selected, 0);
+        assert_eq!(
+            listed(&sim),
+            [
+                ("Flux Gizmo".to_owned(), 4),
+                ("Quill Sprocket".to_owned(), 1)
+            ]
+        );
+    }
+
+    #[test]
+    fn the_same_aim_again_changes_nothing_and_looking_away_ends_the_list() {
+        let mut sim = world_looking_into_bin();
+        let first = revision(&sim);
+
+        sim.set_aimed_container(Some(aimed(BIN_REF, BIN)));
+        assert_eq!(revision(&sim), first);
+
+        sim.set_aimed_container(None);
+        assert!(sim.quick_loot().is_none());
+
+        sim.set_aimed_container(Some(aimed(BIN_REF, BIN)));
+        assert_ne!(revision(&sim), first, "a new look is a new list");
+    }
+
+    #[test]
+    fn a_container_without_a_record_shows_no_list() {
+        let mut sim = world_with_bin();
+
+        sim.set_aimed_container(Some(aimed(BIN_REF, UNKNOWN_BASE)));
+
+        assert!(sim.quick_loot().is_none());
+    }
+
+    #[test]
+    fn taking_moves_the_whole_selected_stack_to_the_player_with_one_added_event() {
+        let mut sim = world_looking_into_bin();
+        let before = revision(&sim);
+
+        assert_eq!(sim.take_selected(BIN_REF), Ok(()));
+
+        assert_eq!(held(&sim), [("Flux Gizmo".to_owned(), 4)]);
+        assert_eq!(listed(&sim), [("Quill Sprocket".to_owned(), 1)]);
+        assert_eq!(sim.quick_loot().unwrap().selected, 0);
+        assert_ne!(revision(&sim), before);
+        assert_eq!(
+            sim.drain_inventory_events(),
+            [InventoryEvent::Added {
+                form_key: GIZMO.to_owned(),
+                count: 4
+            }]
+        );
+    }
+
+    #[test]
+    fn taking_the_last_stack_leaves_an_empty_list_that_refuses_the_next_take() {
+        let mut sim = world_looking_into_bin();
+        sim.take_selected(BIN_REF).unwrap();
+        sim.take_selected(BIN_REF).unwrap();
+        sim.drain_inventory_events();
+
+        assert_eq!(listed(&sim), []);
+        assert_eq!(
+            sim.take_selected(BIN_REF),
+            Err(QuickLootTakeError::Empty(BIN_REF.to_owned()))
+        );
+
+        assert_eq!(
+            held(&sim),
+            [
+                ("Flux Gizmo".to_owned(), 4),
+                ("Quill Sprocket".to_owned(), 1)
+            ]
+        );
+        assert_eq!(sim.drain_inventory_events(), []);
+    }
+
+    #[test]
+    fn a_take_for_a_container_no_longer_looked_into_changes_nothing() {
+        let mut sim = world_looking_into_bin();
+        sim.set_aimed_container(Some(aimed(OTHER_BIN_REF, BIN)));
+
+        assert_eq!(
+            sim.take_selected(BIN_REF),
+            Err(QuickLootTakeError::NotLookedInto {
+                requested: BIN_REF.to_owned(),
+                looked_into: Some(OTHER_BIN_REF.to_owned()),
+            })
+        );
+        sim.set_aimed_container(None);
+        assert!(matches!(
+            sim.take_selected(BIN_REF),
+            Err(QuickLootTakeError::NotLookedInto {
+                looked_into: None,
+                ..
+            })
+        ));
+
+        assert_eq!(held(&sim), []);
+        sim.set_aimed_container(Some(aimed(BIN_REF, BIN)));
+        assert_eq!(listed(&sim).len(), 2);
+    }
+
+    #[test]
+    fn a_stack_the_player_cannot_receive_stays_in_the_container() {
+        let mut sim = world_looking_into_bin();
+        sim.set_pipboy_catalog(Arc::new(PipBoyCatalog::default()));
+
+        assert!(matches!(
+            sim.take_selected(BIN_REF),
+            Err(QuickLootTakeError::Take(ContainerTakeError::Grant(
+                ItemGrantError::UnknownItem { .. }
+            )))
+        ));
+
+        assert_eq!(listed(&sim)[0], ("Flux Gizmo".to_owned(), 4));
+        assert_eq!(sim.drain_inventory_events(), []);
+    }
+
+    #[test]
+    fn what_was_taken_stays_taken_when_the_player_looks_back() {
+        let mut sim = world_looking_into_bin();
+        sim.take_selected(BIN_REF).unwrap();
+
+        sim.set_aimed_container(None);
+        sim.set_aimed_container(Some(aimed(BIN_REF, BIN)));
+
+        assert_eq!(listed(&sim), [("Quill Sprocket".to_owned(), 1)]);
+    }
+}

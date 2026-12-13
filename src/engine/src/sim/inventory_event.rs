@@ -15,4 +15,6 @@ pub enum ItemGrantError {
     UnknownItem { form_key: String },
     #[error(transparent)]
     Inventory(#[from] InventoryError),
+    #[error("{count} caps would overflow the {held} held")]
+    CapsOverflow { held: u32, count: u32 },
 }
