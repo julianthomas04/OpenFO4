@@ -1,10 +1,11 @@
 //! Every compiled Papyrus script the installer put into a real installation parses.
 //!
 //! Ignored by default (needs an installation whose `assets/scripts` folder holds the `.pex`
-//! files). Run with `OPENFO4_INSTALL_DIR=<install> cargo test --test papyrus_real_install --
-//! --ignored --nocapture`; the test prints the statistics of the scripts it read.
+//! files). Run with `OPENFO4_INSTALL_DIR=<install> cargo test --test integration
+//! papyrus_real_install -- --ignored --nocapture`; the test prints the statistics of the scripts it
+//! read.
 
-mod common;
+use crate::common;
 
 use std::collections::BTreeMap;
 use std::fs;

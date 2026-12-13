@@ -15,6 +15,7 @@ mod menu_music_audio;
 mod menu_video_real_install;
 mod music_catalog_real_install;
 mod navmesh_real_data;
+mod papyrus_real_install;
 mod pipboy_real_install;
 mod quest_catalog_real_install;
 mod spawn_locations_real_install;
