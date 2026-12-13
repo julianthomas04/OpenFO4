@@ -192,6 +192,13 @@ impl Graph {
             }));
     }
 
+    /// Makes state machine `machine` start in the state that `variable` names.
+    pub fn sync_start_state(&mut self, machine: i32, variable: i32) {
+        let fields = &mut self.nodes[machine as usize]["fields"];
+        fields["startStateMode"] = json!("sync");
+        fields["syncVariableIndex"] = json!(variable);
+    }
+
     pub fn clip(&mut self, name: &str, animation: &str, mode: &str) -> i32 {
         self.clip_with_triggers(name, animation, mode, vec![])
     }

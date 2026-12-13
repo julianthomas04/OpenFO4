@@ -262,6 +262,19 @@ fn a_start_state_bound_to_a_variable_is_read_on_activation() {
 }
 
 #[test]
+fn a_machine_in_sync_start_mode_starts_in_the_state_its_sync_variable_names() {
+    let mut states = TwoStates::new();
+    let sync = states.graph.variable("iIsInSneak", "int32", json!(1));
+    let idle = states.graph.state("Idle", 0, states.idle_clip, vec![]);
+    let walk = states.graph.state("Walk", 1, states.walk_clip, vec![]);
+    let machine = states.graph.machine("Stance", &[idle, walk], 0, vec![]);
+    states.graph.sync_start_state(machine, sync);
+    let file = states.graph.file(machine);
+    let mut instance = instance(&file, &mut clips());
+    assert_eq!(tick(&mut instance, 0.1).path(), ["Walk"]);
+}
+
+#[test]
 fn looping_clip_time_wraps_and_single_play_holds_the_end() {
     let mut graph = Graph::new("Behaviors/Test.hkx");
     let looping = graph.clip("Loop", "Ramp.hkx", "looping");

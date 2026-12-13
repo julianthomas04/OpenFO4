@@ -6,7 +6,7 @@ use super::format::{
     BlendCurve, EffectEventMode, EffectSelfTransitionMode, EventRangeMode, ExpressionEventMode,
     PlaybackMode,
 };
-use super::names::{EventId, MaskId, NameTable, ValueSlot, VariableStore};
+use super::names::{EventId, MaskId, NameTable, ValueSlot, VariableId, VariableStore};
 use super::report::{GraphReport, NodeLabel};
 use crate::anim::pose_ops::BoneWeights;
 use std::sync::Arc;
@@ -91,6 +91,8 @@ pub(super) struct StateMachineNode {
     pub wildcards: Vec<Transition>,
     pub change_event: Option<EventId>,
     pub max_fades: usize,
+    /// The variable the start state id is read from on activation, instead of `startStateId`.
+    pub start_state_variable: Option<VariableId>,
 }
 
 #[derive(Clone, Debug)]

@@ -21,7 +21,7 @@ use super::super::graph::{
     BlenderChildNode, BlenderNode, BlendingEffectNode, ClipNode, EventRangeNode, ExpressionNode,
     Node, NodeKind, SelectorNode, StateMachineNode, StateNode, Transition, Trigger,
 };
-use super::super::names::{MaskId, ValueSlot};
+use super::super::names::{MaskId, ValueSlot, VariableId};
 use super::super::report::{Issue, NodeLabel};
 use super::scope::GraphScope;
 use super::{Compiler, label};
@@ -508,9 +508,14 @@ fn state_machine(
     f: &StateMachineFields,
     issues: &mut Vec<Issue>,
 ) -> Decoded {
-    if f.start_state_mode != StartStateMode::Default {
-        ignored(format!("startStateMode {:?}", f.start_state_mode), issues);
-    }
+    let start_state_variable = match f.start_state_mode {
+        StartStateMode::Default => None,
+        StartStateMode::Sync => sync_start_state_variable(scope, f.sync_variable_index, issues),
+        other => {
+            ignored(format!("startStateMode {other:?}"), issues);
+            None
+        }
+    };
     if f.start_state_id_selector.is_some() {
         ignored("startStateIdSelector", issues);
     }
@@ -533,7 +538,7 @@ fn state_machine(
             ignored(member, issues);
         }
     }
-    if f.sync_variable_index != -1 {
+    if f.sync_variable_index != -1 && f.start_state_mode != StartStateMode::Sync {
         ignored("syncVariableIndex", issues);
     }
     if f.self_transition_mode != "noTransition" {
@@ -553,8 +558,36 @@ fn state_machine(
             issues,
         ),
         max_fades: max_transitions + 1,
+        start_state_variable,
     });
     (kind, vec![f.start_state_id as f32])
+}
+
+/// The variable a machine in sync start mode starts from: "Set the start state from the variable
+/// whose index is `m_syncVariableIndex`" (Haviour `hkclass.inl`,
+/// `hkbStateMachine::StartStateMode` `START_STATE_MODE_SYNC`).
+fn sync_start_state_variable(
+    scope: &GraphScope<'_>,
+    index: i32,
+    issues: &mut Vec<Issue>,
+) -> Option<VariableId> {
+    let Some((id, ty)) = scope.variable(index) else {
+        issues.push(Issue::UnknownBindingSource {
+            member: "syncVariableIndex".to_owned(),
+            kind: "variable",
+            index,
+            count: scope.variables.len(),
+        });
+        return None;
+    };
+    if !ty.is_scalar() {
+        issues.push(Issue::BindingType {
+            member: "syncVariableIndex".to_owned(),
+            ty,
+        });
+        return None;
+    }
+    Some(id)
 }
 
 fn state(

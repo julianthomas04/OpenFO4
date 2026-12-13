@@ -27,6 +27,7 @@ use crate::assets::types::skinned_mesh::SkinnedMesh;
 use crate::assets::types::weapon_assembly::ModRow;
 use crate::assets::{AssetRootEnv, resolve_asset_root};
 use crate::rendering::first_person::weapon::plan_parts;
+use crate::sim::commands::PlayerInput;
 use crate::sim::pipboy::PipBoyAction;
 use crate::sim::player_anim::PlayerAnimation;
 use crate::sim::test_world::{SPAWN_AT, flat_world, spawned_at};
@@ -663,7 +664,17 @@ pub(super) fn player_with_dev_equip(install: &Install, weapon: &str) -> Dressed 
 /// The Pip-Boy's path: the weapon is picked up and equipped on the inventory page while the
 /// player stands in the world, then the Pip-Boy is closed.
 fn player_with_pipboy_equip(install: &Install, weapon: &str) -> Dressed {
+    player_with_pipboy_equip_holding(install, weapon, PlayerInput::default())
+}
+
+/// [`player_with_pipboy_equip`] with the player holding `input` from before the Pip-Boy opens.
+pub(super) fn player_with_pipboy_equip_holding(
+    install: &Install,
+    weapon: &str,
+    input: PlayerInput,
+) -> Dressed {
     let mut sim = spawned_at(animated_player(install), SPAWN_AT);
+    sim.apply(SimCommand::SetPlayerInput(input));
     sim.restore_units(weapon, 1)
         .unwrap_or_else(|error| panic!("{error}"));
     let id = sim

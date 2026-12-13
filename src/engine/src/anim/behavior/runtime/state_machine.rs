@@ -87,7 +87,10 @@ fn index_of_state(ctx: &Ctx<'_>, machine: &StateMachineNode, state_id: i32) -> O
 }
 
 pub(super) fn activate_machine(ctx: &mut Ctx<'_>, id: NodeId, machine: &StateMachineNode) {
-    let start_id = ctx.param(id, state_machine_params::START_STATE_ID) as i32;
+    let start_id = match machine.start_state_variable {
+        Some(variable) => ctx.vars.variable(variable).as_scalar().unwrap_or(0.0),
+        None => ctx.param(id, state_machine_params::START_STATE_ID),
+    } as i32;
     let start = index_of_state(ctx, machine, start_id).or_else(|| {
         ctx.warn_node(id, "start-state", || {
             format!("start state id {start_id} does not exist; starting with the first state")

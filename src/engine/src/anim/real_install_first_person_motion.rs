@@ -10,7 +10,8 @@ use glam::{Mat4, Quat, Vec2, Vec3};
 
 use super::pose::local_to_model;
 use super::real_install_self_animation::{
-    Install, TEN_MM, assert_gun_ready, player_with_dev_equip, state_names,
+    Install, TEN_MM, assert_gun_ready, player_with_dev_equip, player_with_pipboy_equip_holding,
+    state_names,
 };
 use super::skeleton::Skeleton;
 use crate::sim::commands::PlayerInput;
@@ -447,4 +448,17 @@ fn turning_jiggles_the_weapon_of_the_side_turned_to() {
             "turning {side} jiggled the weapon with {other_jiggle}"
         );
     }
+}
+
+#[test]
+#[ignore = "needs the converted first-person behaviors, clips and database in the install"]
+fn a_weapon_equipped_while_sneaking_is_held_in_the_sneak_stance() {
+    let install = Install::open();
+    let dressed = player_with_pipboy_equip_holding(&install, TEN_MM, sneaking(still()));
+    assert_gun_ready("equip while sneaking", &dressed);
+    let states = state_names(&dressed.sim);
+    assert!(
+        states.iter().any(|state| state == SNEAK_STATE),
+        "the weapon equipped while sneaking is not held in {SNEAK_STATE}: {states:?}"
+    );
 }
