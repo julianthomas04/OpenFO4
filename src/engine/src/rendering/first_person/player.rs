@@ -186,10 +186,13 @@ impl FirstPersonPlayer {
         let weapon_keywords = db
             .get_weapon_keywords()
             .map_err(StartupError::WeaponKeywords)?;
-        sim.install_player_animation(Box::new(PlayerAnimation::new(
-            animation.animator,
-            weapon_keywords,
-        )));
+        let equip_sounds = db
+            .get_weapon_equip_sounds()
+            .map_err(StartupError::WeaponEquipSounds)?;
+        sim.install_player_animation(Box::new(
+            PlayerAnimation::new(animation.animator, weapon_keywords)
+                .with_equip_sounds(equip_sounds),
+        ));
         let race = db
             .get_race_form_key(PLAYER_RACE)
             .map_err(FirstPersonAnimationError::Database)?

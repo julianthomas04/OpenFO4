@@ -12,8 +12,11 @@ use super::pipboy::{ItemId, PipBoyModel, PipBoyPresence};
 use super::player::PlayerState;
 use super::ready_weapon::{ReadyEdge, ReadyKey};
 use super::{FIXED_DT, MAX_SUBSTEPS_PER_TICK, SimWorld};
-use crate::anim::actor::{ActorAnimator, ActorCommand, ActorEvent, FootMark, LocomotionSignals};
+use crate::anim::actor::{
+    ActorAnimator, ActorCommand, ActorEvent, FootMark, LocomotionSignals, WeaponStance,
+};
 use crate::anim::skeleton::Trs;
+use crate::assets::db::weapon_sounds::WeaponEquipSounds;
 use crate::footsteps::{FootTag, FootstepEvent, Gait, SurfaceMaterial};
 use crate::utils::error_once;
 
@@ -122,6 +125,9 @@ pub struct PlayerAnimation {
     /// Seconds the current raise has taken.
     raising_for: f32,
     ready_key: ReadyKey,
+    equip_sounds: HashMap<String, WeaponEquipSounds>,
+    /// The weapon in hand (by form key) after the last step, for the sound of a change.
+    in_hand: Option<String>,
     /// Presses and releases of the Ready/Reload key since the last step.
     ready_edges: Vec<ReadyEdge>,
 }
@@ -142,8 +148,42 @@ impl PlayerAnimation {
             presence: PipBoyPresence::Down,
             raising_for: 0.0,
             ready_key: ReadyKey::default(),
+            equip_sounds: HashMap::new(),
+            in_hand: None,
             ready_edges: Vec::new(),
         }
+    }
+
+    /// The sounds weapons play when drawn and holstered, by weapon form key.
+    #[must_use]
+    pub fn with_equip_sounds(mut self, sounds: HashMap<String, WeaponEquipSounds>) -> Self {
+        self.equip_sounds = sounds;
+        self
+    }
+
+    /// Plays the holster sound of the weapon that left the hand and the draw sound of the one
+    /// that came into it, when the step moved the weapon in or out of the hand. The record names
+    /// the sounds but no moment, so they play as the draw or holster starts.
+    fn follow_weapon_in_hand(&mut self, observation: &PlayerObservation<'_>) {
+        let drawn = self.animator.weapon_stance() == WeaponStance::Drawn;
+        let now = observation
+            .equipped_weapon
+            .and_then(|weapon| weapon.form_key)
+            .filter(|_| drawn);
+        if now == self.in_hand.as_deref() {
+            return;
+        }
+        let left = self.in_hand.take();
+        self.in_hand = now.map(str::to_owned);
+        let sounds = |key: &Option<String>| {
+            key.as_ref()
+                .and_then(|key| self.equip_sounds.get(key))
+                .cloned()
+                .unwrap_or_default()
+        };
+        let played = [sounds(&left).unequip, sounds(&self.in_hand).equip];
+        self.events
+            .extend(played.into_iter().flatten().map(ActorEvent::Sound));
     }
 
     /// The Ready/Reload key went down or up; the next step acts on it.
@@ -193,6 +233,7 @@ impl PlayerAnimation {
                 format!("player animation: the step failed: {error}")
             });
         }
+        self.follow_weapon_in_hand(observation);
         self.follow_presence(first_new_event, dt);
     }
 
@@ -399,7 +440,7 @@ impl SimWorld {
     }
 
     #[cfg(test)]
-    pub(crate) fn player_weapon_stance(&self) -> Option<crate::anim::actor::WeaponStance> {
+    pub(crate) fn player_weapon_stance(&self) -> Option<WeaponStance> {
         self.player_animation
             .as_deref()
             .map(|animation| animation.animator.weapon_stance())
@@ -514,7 +555,6 @@ impl SimWorld {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::anim::actor::WeaponStance;
     use crate::anim::actor::tests::test_animator;
     use crate::sim::pipboy::PipBoyAction;
     use crate::sim::pipboy::inventory::{InventoryCategory, InventoryItem, WeaponStats};
@@ -715,15 +755,32 @@ mod tests {
         assert_eq!(frames(&mut sim, 1.0), [ActorEvent::WeaponHidden]);
     }
 
-    /// A sim with the gun equipped through the Pip-Boy and drawn.
+    /// A sim with the gun equipped through the Pip-Boy and drawn; the gun's record names the
+    /// sounds `EquipUp` and `EquipDown`.
     fn armed_player() -> SimWorld {
-        let mut sim = animated_player();
+        let mut sim = spawned_at(flat_world(), SPAWN_AT);
+        let sounds = HashMap::from([(
+            "gun".to_owned(),
+            WeaponEquipSounds {
+                equip: Some("EquipUp".to_owned()),
+                unequip: Some("EquipDown".to_owned()),
+            },
+        )]);
+        sim.install_player_animation(Box::new(
+            PlayerAnimation::new(
+                Box::new(test_animator()),
+                HashMap::from([("gun".to_owned(), vec!["kw".to_owned()])]),
+            )
+            .with_equip_sounds(sounds),
+        ));
+        tick(&mut sim, 2);
         let gun = sim.pipboy.inventory.insert(gun());
         sim.apply(SimCommand::PipBoy(PipBoyAction::Open));
         sim.apply(SimCommand::PipBoy(PipBoyAction::Equip(gun)));
         frames(&mut sim, 1.0);
         sim.apply(SimCommand::PipBoy(PipBoyAction::Close));
         frames(&mut sim, 2.0);
+        sim.drain_player_sounds();
         sim
     }
 
@@ -780,6 +837,36 @@ mod tests {
         assert_eq!(drawn, [ActorEvent::WeaponShown]);
         ready_key(&mut sim, false);
         assert_eq!(sim.player_weapon_stance(), Some(WeaponStance::Drawn));
+    }
+
+    #[test]
+    fn the_weapons_equip_sound_plays_as_the_draw_starts_and_its_unequip_sound_as_the_holster_starts()
+     {
+        let mut sim = armed_player();
+        ready_key(&mut sim, true);
+        let before_threshold = (HOLSTER_HOLD_SECONDS / FIXED_DT) as u32 - 2;
+        tick(&mut sim, before_threshold);
+        assert_eq!(sim.drain_player_sounds(), Vec::<String>::new());
+        tick(&mut sim, 4);
+        assert_eq!(sim.drain_player_sounds(), ["EquipDown"]);
+        ready_key(&mut sim, false);
+
+        ready_key(&mut sim, true);
+        tick(&mut sim, 1);
+        assert_eq!(sim.drain_player_sounds(), ["EquipUp"]);
+        tick(&mut sim, 200);
+        assert_eq!(sim.drain_player_sounds(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_second_holster_request_plays_no_second_unequip_sound() {
+        let mut sim = armed_player();
+        sim.apply(SimCommand::SetWeaponDrawn(false));
+        tick(&mut sim, 2);
+        assert_eq!(sim.drain_player_sounds(), ["EquipDown"]);
+        sim.apply(SimCommand::SetWeaponDrawn(false));
+        tick(&mut sim, 2);
+        assert_eq!(sim.drain_player_sounds(), Vec::<String>::new());
     }
 
     #[test]

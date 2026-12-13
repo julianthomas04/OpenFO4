@@ -1,6 +1,7 @@
 pub mod activators;
 pub mod addon_nodes;
 pub mod animation_sounds;
+pub mod weapon_sounds;
 pub mod armor_addons;
 pub mod cells;
 pub mod collision_layers;
@@ -220,6 +221,14 @@ impl DbClient {
         &self,
     ) -> anyhow::Result<animation_sounds::AnimationSoundCatalog> {
         animation_sounds::AnimationSoundCatalog::from_connection(&self.conn)
+    }
+
+    /// The sounds each weapon plays when drawn and holstered, by weapon form key.
+    #[instrument(skip(self))]
+    pub fn get_weapon_equip_sounds(
+        &self,
+    ) -> anyhow::Result<HashMap<String, weapon_sounds::WeaponEquipSounds>> {
+        weapon_sounds::load(&self.conn)
     }
 
     /// The sound descriptors reachable from the weather sound descriptors `roots`, with the output

@@ -70,6 +70,8 @@ pub enum StartupError {
     DevEquip(#[from] DevEquipError),
     #[error("cannot read the weapon keywords: {0:#}; re-run the installer")]
     WeaponKeywords(anyhow::Error),
+    #[error("cannot read the weapon equip sounds: {0:#}; re-run the installer")]
+    WeaponEquipSounds(anyhow::Error),
     #[error(transparent)]
     FirstPersonBody(#[from] BodyError),
     #[error("cannot create the HUD: {0:#}")]
