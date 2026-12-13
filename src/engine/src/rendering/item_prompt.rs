@@ -166,10 +166,10 @@ mod tests {
 
     use glam::Vec3;
 
-    use crate::sim::inventory::InventoryCategory;
     use super::*;
     use crate::assets::db::test_support::database_with;
     use crate::rendering::rollover_prompt::VerbTone;
+    use crate::sim::inventory::InventoryCategory;
     use crate::sim::inventory::ItemDetails;
     use crate::sim::pipboy::ItemKind;
 

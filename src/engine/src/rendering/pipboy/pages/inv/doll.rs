@@ -397,8 +397,8 @@ impl DollLayout {
 
 #[cfg(test)]
 mod tests {
-    use crate::sim::inventory::{InventoryCategory, ItemId};
     use super::*;
+    use crate::sim::inventory::{InventoryCategory, ItemId};
 
     fn worn(
         id: u32,

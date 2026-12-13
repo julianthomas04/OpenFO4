@@ -56,17 +56,15 @@ pub fn owners<'a>(inventory: &'a Inventory, component: &str) -> Vec<(&'a Invento
 /// Whether `item` holds a component the player tagged for search.
 pub fn has_tagged_component(tagged: &[String], item: &InventoryItem) -> bool {
     match &item.details {
-        ItemDetails::Junk(list) => list
-            .iter()
-            .any(|c| tagged.contains(&c.component)),
+        ItemDetails::Junk(list) => list.iter().any(|c| tagged.contains(&c.component)),
         _ => false,
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use crate::sim::inventory::{ComponentAmount, ItemId};
     use super::*;
+    use crate::sim::inventory::{ComponentAmount, ItemId};
 
     fn junk_item(id: u32, name: &str, count: u32, parts: &[(&str, u32)]) -> InventoryItem {
         InventoryItem {

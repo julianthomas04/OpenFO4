@@ -2,12 +2,12 @@
 
 use egui::{Pos2, Rect, Vec2};
 
-use crate::sim::inventory::ItemId;
 use super::modal::{ArtPlacement, FrameKeys, ModalFrame, StrokedShape, frame_keys};
 use crate::assets::pipboy_art::FixedArt;
 use crate::rendering::pipboy::scaleform_text::{FieldSpec, TextAutoSize};
 use crate::rendering::pipboy::shapes::{OutlinedShape, edge_rect, rect_of};
 use crate::rendering::pipboy::tab::{HintKey, NavInput, TabContext};
+use crate::sim::inventory::ItemId;
 use crate::ui_layout::set_text::SetTextRules;
 use crate::ui_layout::{
     LiteralKey, PlacementKey, ShapeKey, TextKey, UiLayout, UiLayoutError, key_check_fields,

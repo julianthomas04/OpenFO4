@@ -899,9 +899,9 @@ impl Tab for StatusPage {
 #[cfg(test)]
 #[allow(clippy::float_cmp, reason = "exact literals")]
 mod tests {
-    use crate::sim::inventory::DamageType;
     use super::*;
     use crate::rendering::pipboy::fonts::Weight;
+    use crate::sim::inventory::DamageType;
     use crate::ui_layout::scaleform_text::FieldGeometry;
     use crate::ui_layout::test_support::{FIXTURE_METRICS, text_field};
 

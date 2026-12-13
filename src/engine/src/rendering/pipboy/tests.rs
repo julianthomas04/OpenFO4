@@ -6,10 +6,6 @@ use std::sync::Arc;
 use egui::emath::TSTransform;
 use egui::{Pos2, Rect, Vec2};
 
-use crate::sim::inventory::{
-    ApparelStats, ComponentAmount, DamageType, DamageValue, InventoryCategory, InventoryItem,
-    ItemDetails, ItemId, SortMode, WeaponStats,
-};
 use super::fonts::PipBoyFonts;
 use super::hint_bar::ScreenFit;
 use super::input::ShellInput;
@@ -20,6 +16,10 @@ use super::{PipBoyScreen, stage::StageFit};
 use crate::assets::layout::{INTERFACE_DIR, PIPBOY_ART_MANIFEST_FILE, PIPBOY_DIR};
 use crate::assets::pipboy_art::{ArtLibrary, FixedArt};
 use crate::rendering::ui_colour::{UiColourSet, UiColours, UiTint};
+use crate::sim::inventory::{
+    ApparelStats, ComponentAmount, DamageType, DamageValue, InventoryCategory, InventoryItem,
+    ItemDetails, ItemId, SortMode, WeaponStats,
+};
 use crate::sim::pipboy::perks::PerkRank;
 use crate::sim::pipboy::{
     PerkDefinition, PerkId, PipBoyAction, PipBoyCatalog, PipBoyModel, PipBoySnapshot, PlayerVitals,

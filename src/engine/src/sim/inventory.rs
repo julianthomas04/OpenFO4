@@ -649,7 +649,9 @@ mod tests {
     }
 
     fn stack_of(inventory: &mut Inventory, count: u32) -> ItemId {
-        inventory.add_units(&definition(WRENCH, "Pipe Wrench"), count).unwrap()
+        inventory
+            .add_units(&definition(WRENCH, "Pipe Wrench"), count)
+            .unwrap()
     }
 
     #[test]

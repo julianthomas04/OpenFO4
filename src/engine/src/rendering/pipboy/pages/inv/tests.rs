@@ -1,11 +1,11 @@
 use std::sync::Arc;
 
-use crate::sim::inventory::{
-    ApparelStats, ComponentAmount, DamageType, DamageValue, FavouriteSlot, ItemId, WeaponStats,
-};
 use super::*;
 use crate::rendering::pipboy::pages::test_harness::Harness;
 use crate::rendering::pipboy::test_layout::pipboy_layout;
+use crate::sim::inventory::{
+    ApparelStats, ComponentAmount, DamageType, DamageValue, FavouriteSlot, ItemId, WeaponStats,
+};
 use crate::sim::pipboy::{PipBoyCatalog, PipBoyModel};
 
 fn item(id: u32, category: InventoryCategory, count: u32, details: ItemDetails) -> InventoryItem {

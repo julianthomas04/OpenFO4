@@ -17,7 +17,6 @@ use std::sync::Arc;
 
 use egui::Pos2;
 
-use crate::sim::inventory::{Inventory, InventoryCategory, InventoryItem, ItemDetails, SortMode};
 use self::controls::Action;
 use self::doll::DollView;
 use self::entry_text::{EntryFlags, list_entry_text};
@@ -28,6 +27,7 @@ use crate::rendering::pipboy::scrolling_list::{ListEvent, ListState, ListView};
 use crate::rendering::pipboy::tab::{
     BottomBar, ButtonHint, HintKey, InputResult, NavInput, Tab, TabContext,
 };
+use crate::sim::inventory::{Inventory, InventoryCategory, InventoryItem, ItemDetails, SortMode};
 use crate::sim::pipboy::{PipBoyAction, PipBoyModel, PipBoySnapshot};
 
 #[cfg(test)]

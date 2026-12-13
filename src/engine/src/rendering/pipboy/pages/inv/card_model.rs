@@ -1,12 +1,12 @@
 //! What an item card shows for an item: the entries the game's native code builds for the menu,
 //! in the order it builds them.
 
+use super::native::{
+    self, ACCURACY, CHIP_PRECISION, FIRE_RATE, HEALTH, RANGE, StatSpec, VALUE, WEIGHT,
+};
 use crate::sim::inventory::{
     AidEffect, ApparelStats, DamageType, DamageValue, Inventory, InventoryCategory, InventoryItem,
     ItemDetails, WeaponStats,
-};
-use super::native::{
-    self, ACCURACY, CHIP_PRECISION, FIRE_RATE, HEALTH, RANGE, StatSpec, VALUE, WEIGHT,
 };
 
 /// A number with the decimals it keeps, and how it compares with the equipped counterpart.
@@ -247,8 +247,8 @@ pub fn entries(
 
 #[cfg(test)]
 mod tests {
-    use crate::sim::inventory::{ComponentAmount, ItemId};
     use super::*;
+    use crate::sim::inventory::{ComponentAmount, ItemId};
 
     fn item(details: ItemDetails) -> InventoryItem {
         InventoryItem {

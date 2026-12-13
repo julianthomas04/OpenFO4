@@ -46,8 +46,8 @@ pub(super) fn plan_pickup(
 mod tests {
     use glam::Vec3;
 
-    use crate::sim::inventory::InventoryCategory;
     use super::*;
+    use crate::sim::inventory::InventoryCategory;
     use crate::sim::inventory::ItemDetails;
     use crate::sim::pipboy::{ItemDefinition, ItemKind};
 

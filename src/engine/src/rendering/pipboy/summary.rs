@@ -134,8 +134,10 @@ pub fn floored(value: f32) -> String {
 
 #[cfg(test)]
 mod tests {
-    use crate::sim::inventory::{DamageValue, InventoryCategory, InventoryItem, ItemId, WeaponStats};
     use super::*;
+    use crate::sim::inventory::{
+        DamageValue, InventoryCategory, InventoryItem, ItemId, WeaponStats,
+    };
 
     fn item(id: u32, equipped: bool, details: ItemDetails) -> InventoryItem {
         InventoryItem {

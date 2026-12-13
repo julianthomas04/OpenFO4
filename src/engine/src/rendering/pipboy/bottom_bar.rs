@@ -3,7 +3,6 @@
 
 use egui::{Pos2, Vec2};
 
-use crate::sim::inventory::InventoryCategory;
 use super::SET_TEXT;
 use super::scaleform_text::{FieldSpec, TextAutoSize};
 use super::shapes::{Meter, MeterKeys, OutlinedShape, Shade};
@@ -13,6 +12,7 @@ use super::summary::{
 };
 use super::tab::{BottomBar, TabContext};
 use crate::assets::pipboy_art::Icon;
+use crate::sim::inventory::InventoryCategory;
 use crate::sim::world_clock::{GAME_YEAR_BASE, GameClock};
 use crate::ui_layout::set_text::SetTextRules;
 use crate::ui_layout::values::Matrix;
@@ -1018,8 +1018,8 @@ pub fn xp_fraction(into_level: u32, for_next_level: u32) -> f32 {
 #[cfg(test)]
 #[allow(clippy::float_cmp, reason = "exact literals")]
 mod tests {
-    use crate::sim::inventory::DamageType;
     use super::*;
+    use crate::sim::inventory::DamageType;
 
     fn clock_texts() -> ClockTexts {
         ClockTexts {
