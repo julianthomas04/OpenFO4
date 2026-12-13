@@ -175,7 +175,7 @@ if (args.Length > 0 && !args[0].StartsWith("--", StringComparison.Ordinal))
                 var tScripts = Stopwatch.StartNew();
                 int exitCode = ScriptsCommand.Run(devLocations, devMemory.Value, Console.Error);
                 Environment.ExitCode = exitCode;
-                if (exitCode == InstallSession.ExitSucceeded)
+                if (exitCode != InstallSession.ExitFailed)
                     Console.WriteLine($"Scripts installed in {ProgressFormatter.Invariant.Duration(tScripts.Elapsed)}");
                 return;
             }
