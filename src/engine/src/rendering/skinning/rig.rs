@@ -87,6 +87,8 @@ pub struct RigidAttachmentDef<'a> {
     pub path: &'a str,
     /// The carrier's joint the model's root rides on.
     pub joint: &'a str,
+    /// Where the model's root sits in that joint's space; identity for a model made for the joint.
+    pub root_transform: Mat4,
     /// Nodes left out with their subtrees, besides those the converter hides.
     pub skipped_nodes: &'a [&'a str],
     /// Mesh nodes that draw with a material made elsewhere instead of their own.
@@ -187,8 +189,14 @@ impl CreatureRig {
             path: def.path.to_owned(),
             source,
         };
-        let mesh = SkinnedMesh::load_rigid_attached(def.path, carrier, joint, def.skipped_nodes)
-            .map_err(body_error)?;
+        let mesh = SkinnedMesh::load_rigid_attached(
+            def.path,
+            carrier,
+            joint,
+            def.root_transform,
+            def.skipped_nodes,
+        )
+        .map_err(body_error)?;
         Ok(ParsedAttachment { joint, mesh })
     }
 

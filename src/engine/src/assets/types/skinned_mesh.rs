@@ -159,12 +159,15 @@ impl SkinnedMesh {
     }
 
     /// A rigid model whose root rides `joint` of `skeleton`: every mesh node keeps its pose within
-    /// the file and follows the joint fully, like a weapon in a hand. Nodes the converter hides and
-    /// the nodes named in `skipped_nodes` are left out with their subtrees.
+    /// the file and follows the joint fully, like a weapon in a hand. `root_transform` places the
+    /// file's root in the joint's space (identity for a model that is made for the joint; the
+    /// placement of a part within an assembled weapon). Nodes the converter hides and the nodes
+    /// named in `skipped_nodes` are left out with their subtrees.
     pub fn load_rigid_attached(
         path: &str,
         skeleton: &Skeleton,
         joint: JointIndex,
+        root_transform: Mat4,
         skipped_nodes: &[&str],
     ) -> Result<Self, SkinnedMeshError> {
         let (document, buffers) = open_glb(path)?;
@@ -183,7 +186,7 @@ impl SkinnedMesh {
                 &mesh,
                 RigidNode {
                     name: node_name,
-                    transform: worlds[node.index()],
+                    transform: root_transform * worlds[node.index()],
                     joint,
                     skin: 0,
                 },
@@ -528,7 +531,7 @@ mod tests {
 
     fn load(files: &Files, nodes: &str, skipped: &[&str]) -> Result<SkinnedMesh, SkinnedMeshError> {
         let path = write(&files.dir, "attachment.glb", &rigid_glb(nodes));
-        SkinnedMesh::load_rigid_attached(&path, &files.skeleton, HAND, skipped)
+        SkinnedMesh::load_rigid_attached(&path, &files.skeleton, HAND, Mat4::IDENTITY, skipped)
     }
 
     fn positions(part: &SkinnedPart) -> Vec<Vec3> {
@@ -571,6 +574,32 @@ mod tests {
             [vec![Mat4::IDENTITY; files.skeleton.len()]],
             "the joint carries the model's root as it is"
         );
+    }
+
+    #[test]
+    fn the_root_transform_places_the_whole_model_in_the_joints_space() {
+        let files = files();
+        let path = write(
+            &files.dir,
+            "attachment.glb",
+            &rigid_glb(
+                r#"{"name":"Root","children":[1],"translation":[0,0,1]},
+                   {"name":"Knob:0","mesh":0}"#,
+            ),
+        );
+        let placement = Mat4::from_translation(Vec3::new(10.0, 0.0, 0.0));
+
+        let placed =
+            SkinnedMesh::load_rigid_attached(&path, &files.skeleton, HAND, placement, &[]).unwrap();
+        let unplaced =
+            SkinnedMesh::load_rigid_attached(&path, &files.skeleton, HAND, Mat4::IDENTITY, &[])
+                .unwrap();
+
+        let moved: Vec<Vec3> = positions(&unplaced.parts[0])
+            .into_iter()
+            .map(|at| at + Vec3::new(10.0, 0.0, 0.0))
+            .collect();
+        assert_eq!(positions(&placed.parts[0]), moved);
     }
 
     #[test]
@@ -617,9 +646,10 @@ mod tests {
             &skinned_glb(r#"{"name":"Root"}"#, &[0]),
         );
 
-        let error = SkinnedMesh::load_rigid_attached(&path, &files.skeleton, HAND, &[])
-            .err()
-            .unwrap();
+        let error =
+            SkinnedMesh::load_rigid_attached(&path, &files.skeleton, HAND, Mat4::IDENTITY, &[])
+                .err()
+                .unwrap();
 
         assert!(
             matches!(&error, SkinnedMeshError::SkinnedNodeInRigidAttachment(node) if node == "BodyMesh"),

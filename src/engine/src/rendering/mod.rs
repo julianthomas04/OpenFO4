@@ -2154,6 +2154,9 @@ impl State {
         if let Some((x, y)) = player_marker {
             sim.set_start_player_marker(x, y);
         }
+        if let Some(form_keys) = crate::sim::dev_equip::dev_equip_from_env()? {
+            sim.dev_equip(&form_keys)?;
+        }
         let (mut texture_array, mut texture_residency, mut material_registry) =
             (texture_array, texture_residency, material_registry);
         let mut character_gpu = CharacterGpuContext {

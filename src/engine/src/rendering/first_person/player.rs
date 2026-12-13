@@ -5,6 +5,7 @@ use std::path::Path;
 use egui::{Pos2, Rect, Vec2};
 use glam::Mat4;
 
+use crate::anim::actor::ActorEvent;
 use crate::anim::actor::first_person::{
     FirstPersonAnimationError, PLAYER_RACE, load_first_person_animation,
 };
@@ -15,6 +16,7 @@ use crate::rendering::first_person::body::{
     BodyError, BodyView, CameraPose, FirstPersonBody, THIRD_PERSON_SKELETON,
 };
 use crate::rendering::first_person::outfit::{body_paths, worn_armors};
+use crate::rendering::first_person::weapon::{HeldWeapon, WeaponError, equipped_weapon};
 use crate::rendering::pipboy::screen_mapping::{ProjectedScreen, ScreenSurface};
 use crate::rendering::skinning::CharacterSystem;
 use crate::rendering::skinning::materials::{CharacterGpuContext, NodeMaterial};
@@ -25,7 +27,7 @@ use crate::sim::player_anim::PlayerAnimation;
 use crate::startup::StartupError;
 use crate::utils::error_once;
 
-/// Log target of the player's animation events until audio and the weapon consume them.
+/// Log target of the player's animation events that nothing consumes yet.
 const ANIMATION_EVENT_TARGET: &str = "openfo4::player_animation";
 
 /// The Pip-Boy's model, relative to the asset root. The equipped Pip-Boy's armor addon names the
@@ -50,8 +52,37 @@ pub struct FirstPersonPlayer {
     pipboy: RigidAttachment,
     /// The Pip-Boy's screen in the model's space, for pointing at it.
     pipboy_screen: ScreenSurface,
+    weapon: CarriedWeapon,
     pose: Vec<Trs>,
     wardrobe: Wardrobe,
+}
+
+/// The weapon in the hand: which one the player has equipped, its model on the current body and
+/// whether the animation has it drawn.
+#[derive(Default)]
+struct CarriedWeapon {
+    /// The equipped weapon's form key; kept when its model could not load, so a failure is not
+    /// retried every frame.
+    equipped: Option<String>,
+    held: Option<HeldWeapon>,
+    /// Set by the animation's `WeaponShown` and `WeaponHidden`.
+    drawn: bool,
+}
+
+impl CarriedWeapon {
+    fn set_drawn(&mut self, drawn: bool) {
+        self.drawn = drawn;
+        if let Some(held) = &mut self.held {
+            held.set_hidden(!drawn);
+        }
+    }
+
+    fn set_held(&mut self, mut held: Option<HeldWeapon>) -> Option<HeldWeapon> {
+        if let Some(held) = &mut held {
+            held.set_hidden(!self.drawn);
+        }
+        std::mem::replace(&mut self.held, held)
+    }
 }
 
 /// Everything needed to dress the body again when the player's equipment changes.
@@ -104,6 +135,17 @@ impl Wardrobe {
         )
     }
 
+    /// The weapon `form_key` for the hand of `body`. Its rigs copy the body's skeleton, so it is
+    /// made again with every body.
+    fn load_weapon(
+        &self,
+        body: &FirstPersonBody,
+        form_key: &str,
+        gpu: &mut CharacterGpuContext,
+    ) -> Result<HeldWeapon, WeaponError> {
+        HeldWeapon::load(&self.asset_root, &self.db, body.rig(), form_key, gpu)
+    }
+
     /// The Pip-Boy for the wrist of `body`. Its rig copies the body's skeleton, so it is made
     /// again with every body.
     fn load_pipboy(
@@ -115,6 +157,7 @@ impl Wardrobe {
         let def = RigidAttachmentDef {
             path: &path,
             joint: PIPBOY_JOINT,
+            root_transform: Mat4::IDENTITY,
             skipped_nodes: &PIPBOY_SKIPPED_NODES,
             node_materials: &[NodeMaterial {
                 node: PIPBOY_SCREEN_NODE,
@@ -166,6 +209,7 @@ impl FirstPersonPlayer {
             body,
             pipboy,
             pipboy_screen,
+            weapon: CarriedWeapon::default(),
             pose: Vec::new(),
             wardrobe,
         })
@@ -197,10 +241,44 @@ impl FirstPersonPlayer {
                 return report_redress_failure(&wanted, &error);
             }
         };
+        let held = self.weapon.equipped.as_deref().and_then(|form_key| {
+            self.wardrobe
+                .load_weapon(&body, form_key, gpu)
+                .map_err(|error| report_weapon_failure(form_key, &error))
+                .ok()
+        });
         body.continue_view_of(&self.body);
         std::mem::replace(&mut self.body, body).retire(characters, gpu);
         std::mem::replace(&mut self.pipboy, pipboy).retire(characters, gpu);
         self.pipboy_screen = screen;
+        if let Some(old) = self.weapon.set_held(held) {
+            old.retire(characters, gpu);
+        }
+    }
+
+    /// Takes the weapon the player has equipped in hand, replacing the one carried before. It
+    /// starts hidden until the animation draws it.
+    fn follow_equipped_weapon(
+        &mut self,
+        characters: &mut CharacterSystem,
+        sim: &SimWorld,
+        gpu: &mut CharacterGpuContext,
+    ) {
+        let wanted = equipped_weapon(sim.pipboy_snapshot().model);
+        if wanted == self.weapon.equipped {
+            return;
+        }
+        self.weapon.drawn = false;
+        let held = wanted.as_deref().and_then(|form_key| {
+            self.wardrobe
+                .load_weapon(&self.body, form_key, gpu)
+                .map_err(|error| report_weapon_failure(form_key, &error))
+                .ok()
+        });
+        self.weapon.equipped = wanted;
+        if let Some(old) = self.weapon.set_held(held) {
+            old.retire(characters, gpu);
+        }
     }
 
     /// Poses the body for this frame from the sim's player pose, looking along `look` (yaw and
@@ -214,8 +292,13 @@ impl FirstPersonPlayer {
         look: Option<(f32, f32)>,
     ) -> Option<CameraPose> {
         self.redress(characters, sim, gpu);
+        self.follow_equipped_weapon(characters, sim, gpu);
         for event in sim.drain_player_anim_events() {
-            tracing::trace!(target: ANIMATION_EVENT_TARGET, "{event:?}");
+            match event {
+                ActorEvent::WeaponShown => self.weapon.set_drawn(true),
+                ActorEvent::WeaponHidden => self.weapon.set_drawn(false),
+                other => tracing::trace!(target: ANIMATION_EVENT_TARGET, "{other:?}"),
+            }
         }
         let view = look
             .zip(sim.player_eye())
@@ -229,10 +312,14 @@ impl FirstPersonPlayer {
             Ok(shown) => self
                 .pipboy
                 .show(characters, &shown.carrier)
+                .and_then(|()| match &mut self.weapon.held {
+                    Some(held) => held.show(characters, &shown.carrier),
+                    None => Ok(()),
+                })
                 .map(|()| shown.camera)
                 .map_err(|error| {
-                    error_once(&format!("first-person-pipboy:{error}"), || {
-                        format!("first-person Pip-Boy: {error}")
+                    error_once(&format!("first-person-attachment:{error}"), || {
+                        format!("first-person Pip-Boy or weapon: {error}")
                     });
                 }),
             Err(error) => {
@@ -259,6 +346,9 @@ impl FirstPersonPlayer {
     fn hide(&mut self, characters: &mut CharacterSystem) {
         self.body.hide(characters);
         self.pipboy.withdraw(characters);
+        if let Some(held) = &mut self.weapon.held {
+            held.withdraw(characters);
+        }
     }
 }
 
@@ -268,6 +358,12 @@ fn current_dress(sim: &SimWorld) -> Dress {
         sex: model.character.sex,
         worn: worn_armors(model),
     }
+}
+
+fn report_weapon_failure(form_key: &str, error: &WeaponError) {
+    error_once(&format!("first-person-weapon:{form_key}:{error}"), || {
+        format!("first-person weapon {form_key}: {error}")
+    });
 }
 
 fn report_redress_failure(wanted: &Dress, error: &BodyError) {

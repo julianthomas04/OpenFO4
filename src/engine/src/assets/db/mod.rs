@@ -49,6 +49,7 @@ pub(crate) mod test_support;
 pub mod trees;
 pub mod water_placement;
 pub mod waters;
+pub mod weapon_models;
 pub mod weapons;
 pub mod weather;
 pub mod weather_library;
@@ -652,6 +653,21 @@ impl DbClient {
             return Ok(None);
         }
         ModModelRow::get_for_keys(form_keys, &self.conn).map(Some)
+    }
+
+    /// The models `form_key` is drawn from in the first-person view; `None` when it is not a
+    /// weapon. Fails for a database converted before the installer extracted the weapons' first-person
+    /// models and default mods.
+    #[instrument(skip(self))]
+    pub fn get_weapon_model(
+        &self,
+        form_key: &str,
+    ) -> anyhow::Result<Option<weapon_models::WeaponModelRow>> {
+        anyhow::ensure!(
+            self.schema.weapon_assembly_available(),
+            "the database predates weapon assembly"
+        );
+        weapon_models::WeaponModelRow::get(&self.conn, form_key)
     }
 
     /// The keywords of each weapon with its default mods on (see

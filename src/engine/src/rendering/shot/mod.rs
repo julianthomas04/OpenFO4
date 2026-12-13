@@ -14,6 +14,11 @@
 //! With `OPENFO4_SHOT_INPUT=<timeline>` the shot replays timed input from the first-person view
 //! once the world is ready, instead of writing one frame, and `OPENFO4_SHOT` names the folder it
 //! writes into (see [`replay`]).
+//!
+//! With the dev option `OPENFO4_DEV_EQUIP=<form key>[,<form key>...]` as well, those items are
+//! in the player's inventory and equipped from the start, so a carried weapon or worn armor is in
+//! the frame (see `sim::dev_equip`). A drawn weapon takes about two seconds to come up, so raise
+//! `OPENFO4_SHOT_SETTLE_FRAMES` for a weapon shot.
 
 mod config;
 mod driver;

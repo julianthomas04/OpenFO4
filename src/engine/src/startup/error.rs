@@ -16,6 +16,7 @@ use crate::rendering::shot::ShotConfigError;
 use crate::rendering::ui_fonts::UiFontError;
 use crate::rendering::version_overlay::VersionOverlayError;
 use crate::sim::EyeHeightsError;
+use crate::sim::dev_equip::DevEquipError;
 use crate::spawn_cell::SpawnCellError;
 use crate::ui_layout::UiLayoutError;
 
@@ -65,6 +66,8 @@ pub enum StartupError {
     EyeHeights(#[from] EyeHeightsError),
     #[error("first-person animation: {0}")]
     FirstPersonAnimation(#[from] FirstPersonAnimationError),
+    #[error("dev equip: {0}")]
+    DevEquip(#[from] DevEquipError),
     #[error("cannot read the weapon keywords: {0:#}; re-run the installer")]
     WeaponKeywords(anyhow::Error),
     #[error(transparent)]

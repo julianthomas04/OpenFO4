@@ -6,3 +6,4 @@ pub mod outfit;
 pub mod player;
 #[cfg(test)]
 mod real_install;
+pub mod weapon;

@@ -12,6 +12,7 @@ pub mod collision;
 pub mod collision_box;
 mod command_budget;
 pub mod commands;
+pub mod dev_equip;
 mod drop_body_log;
 mod dynamic_body;
 mod dynamic_contact;
