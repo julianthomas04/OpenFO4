@@ -58,6 +58,7 @@ use crate::rendering::egui_pass::{EguiPass, EguiTarget};
 use crate::rendering::game_settings::SafeZone;
 use crate::rendering::gpu_profiler::{GpuPass, GpuProfiler};
 use crate::rendering::skinning::materials::CharacterGpuContext;
+use crate::rendering::texture_streaming::residency::TextureResidency;
 use crate::rendering::ui_colour::{UiColourSet, UiColours};
 use crate::sim::pipboy::{MarkerDiscoveryStart, PipBoyAction, PipBoyActionError, PipBoySnapshot};
 use crate::ui_layout::set_text::SetTextKeys;
@@ -813,6 +814,11 @@ impl PipBoy {
         gpu: &mut CharacterGpuContext,
     ) -> Result<u32, ScreenTextureError> {
         self.screen_texture.register_material(gpu)
+    }
+
+    /// Keeps the screen material's own textures loading; call every frame.
+    pub fn note_texture_demand(&self, residency: &mut TextureResidency) {
+        self.screen_texture.note_texture_demand(residency);
     }
 
     /// Where the wrist model's screen is in the window this frame; `None` without a shown wrist

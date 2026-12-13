@@ -4654,6 +4654,7 @@ impl State {
         self.characters
             .note_texture_demand(&mut self.texture_residency);
         self.grass.note_texture_demand(&mut self.texture_residency);
+        self.pipboy.note_texture_demand(&mut self.texture_residency);
         drop(characters_span);
         let collision_wireframe_span = tracing::info_span!("collision_wireframe").entered();
         if self.collision_wireframe {

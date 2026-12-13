@@ -12,6 +12,7 @@ use crate::rendering::gpu_driven::TextureHandle;
 use crate::rendering::skinning::materials::{
     CharacterGpuContext, RuntimeGlow, resolve_material_with_glow,
 };
+use crate::rendering::texture_streaming::residency::TextureResidency;
 use crate::rendering::ui_colour::linear_to_srgb_u8;
 
 /// Pixel size of the screen texture: about the shell stage's 876 x 700 proportions at a height that
@@ -43,6 +44,10 @@ pub struct ScreenTexture {
     /// The render view stores sRGB-encoded values, so a clear colour is given encoded.
     render_view_is_srgb: bool,
     slot: Option<TextureHandle>,
+    /// The screen material's own textures (the glass). No rig holds the screen's material, so
+    /// the screen holds them, and reports their demand itself: a texture nobody demands stays the
+    /// white placeholder.
+    texture_refs: Vec<TextureHandle>,
     /// The linear colour where the interface paints nothing: the screen material's own emission
     /// divided by the interface's glow, so the glass emits what the material asks for there.
     background: Vec3,
@@ -83,6 +88,7 @@ impl ScreenTexture {
             render_view_is_srgb: render_format.is_srgb(),
             texture,
             slot: None,
+            texture_refs: Vec::new(),
             background: Vec3::ZERO,
         }
     }
@@ -139,7 +145,17 @@ impl ScreenTexture {
             slot: slot.slot,
             emission: SCREEN_EMIT_INTENSITY,
         };
-        Ok(resolve_material_with_glow(&source, glow, gpu).material_id)
+        let resolved = resolve_material_with_glow(&source, glow, gpu);
+        let previous = std::mem::replace(&mut self.texture_refs, resolved.texture_refs);
+        gpu.release_textures(&previous);
+        Ok(resolved.material_id)
+    }
+
+    /// Asks for the glass's textures at full detail, as the characters do; call every frame.
+    pub fn note_texture_demand(&self, residency: &mut TextureResidency) {
+        for handle in &self.texture_refs {
+            residency.note_demand(handle.slot, f32::INFINITY);
+        }
     }
 }
 
@@ -152,7 +168,11 @@ fn background(source: &MaterialName) -> Vec3 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::rendering::cube_array::CubeArray;
+    use crate::rendering::gpu_driven::{MaterialRegistry, TextureArray};
+    use crate::rendering::gpu_test::test_device;
     use crate::rendering::lighting::cell_lighting::srgb8_to_linear;
+    use crate::rendering::texture_streaming::ResidencyPolicy;
 
     #[test]
     fn where_nothing_is_painted_the_glass_emits_the_screen_materials_own_emission() {
@@ -198,5 +218,40 @@ mod tests {
             .map(|primitive| primitive.material().name())
             .collect();
         assert_eq!(names, [Some(SCREEN_SOURCE_MATERIAL)]);
+    }
+
+    #[test]
+    fn the_glass_textures_are_demanded_so_they_leave_the_white_placeholder() {
+        let Some((device, queue)) = test_device("the_glass_textures_are_demanded") else {
+            return;
+        };
+        let mut texture_array = TextureArray::new(&device, &queue);
+        let mut residency = TextureResidency::new(
+            ResidencyPolicy {
+                global_skip: 0,
+                max_anisotropy: 16,
+            },
+            "no-such-asset-root",
+        );
+        let mut material_registry = MaterialRegistry::new(&device);
+        let mut cube_array = CubeArray::new(&device, &queue, std::path::Path::new(""));
+        let mut gpu = CharacterGpuContext {
+            device: &device,
+            queue: &queue,
+            texture_array: &mut texture_array,
+            residency: &mut residency,
+            material_registry: &mut material_registry,
+            cube_array: &mut cube_array,
+        };
+        let mut screen = ScreenTexture::new(&device, wgpu::TextureFormat::Bgra8UnormSrgb);
+        screen.register_material(&mut gpu).unwrap();
+
+        screen.note_texture_demand(&mut residency);
+
+        let source = MaterialName::parse(SCREEN_SOURCE_MATERIAL).unwrap();
+        let glass = texture_array
+            .try_add_ref(source.diffuse_path.as_deref().unwrap())
+            .expect("the glass texture is in the array");
+        assert_eq!(residency.sweep_demand(glass.slot), f32::INFINITY);
     }
 }
