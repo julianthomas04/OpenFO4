@@ -629,7 +629,7 @@ pub(super) struct Dressed {
 
 /// A spawned player whose animation runs on the real graphs and keywords; `equip` runs on the
 /// sim, either before the player is placed (as the dev option does) or after it.
-fn animated_player(install: &Install) -> SimWorld {
+pub(super) fn animated_player(install: &Install) -> SimWorld {
     let mut sim = flat_world();
     sim.set_pipboy_catalog(Arc::new(
         load_pipboy_catalog(&install.db).expect("Pip-Boy catalog"),
