@@ -5384,7 +5384,7 @@ fn bake_cell_colliders(
     batch: &CellColliderBatch,
 ) -> crate::sim::bake::BakedCellColliders {
     shared.bake_cache.bake_cell(
-        batch,
+        &batch.objects,
         |path| load_collision_shapes(shared, path),
         |path| joint_fingerprint(shared, path),
         |path| ragdoll_sidecar_path(&shared.asset_root, path),
@@ -6117,8 +6117,8 @@ fn expand_weapon_refr(
 /// the caller has already set `result.grid` and `result.terrain`; this fills
 /// `meshes`, `colliders`, `baked_colliders`, and `textures`. `is_lod` selects
 /// LOD mesh variants and suppresses collision (distant shells never collide);
-/// `terrain_collider` is the caller's prebuilt terrain trimesh state, packed into the
-/// collision batch (always `Absent` for interiors and LOD).
+/// `terrain_collider` is the cell's terrain collision, packed into the collision batch
+/// (always `Absent` for interiors and LOD).
 fn assemble_cell_payload<'a>(
     result: &mut CellLoadResult,
     placements: impl Iterator<Item = &'a PlacedObject>,

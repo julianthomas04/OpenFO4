@@ -29,7 +29,7 @@ use serde::{Deserialize, Serialize};
 use super::cache_purge::{
     purge_stale_versions, spawn_purge, sweep_stale_temps, versioned_dir_name,
 };
-use super::collision::{CellColliderBatch, ColShape, PartShape};
+use super::collision::{ColShape, ObjectColliderGroup, PartShape};
 use super::ragdoll_spec::{RagdollSpec, load_ragdoll_spec};
 use super::rounded_hull::grown_hull;
 use super::sidecar_hash::{SidecarHasher, SidecarLookup};
@@ -461,7 +461,7 @@ impl ShapeBakeCache {
         self.layer_table
     }
 
-    /// Bake every shape `add_cell` will need for this batch, building
+    /// Bake every shape `add_cell` will need for these object groups, building
     /// uncached (path, scale) pairs in parallel. `load_shapes` fetches a mesh's
     /// raw collision shapes by path; `joint_fingerprint` names the animated
     /// joints those shapes bind to (it is part of the disk key, since the joint
@@ -476,7 +476,7 @@ impl ShapeBakeCache {
     /// pool, so it must be `Sync`.
     pub fn bake_cell(
         &self,
-        batch: &CellColliderBatch,
+        objects: &[ObjectColliderGroup],
         load_shapes: impl Fn(&str) -> Arc<Vec<PartShape>> + Sync,
         joint_fingerprint: impl Fn(&str) -> Option<u64> + Sync,
         sidecar_path: impl Fn(&str) -> Option<String> + Sync,
@@ -484,8 +484,8 @@ impl ShapeBakeCache {
         // Unique (path, scale) pairs this cell needs. The actual shapes are
         // pulled lazily via `load_shapes` inside the build closure, so a pair
         // already on disk as a `.colbin` never triggers a shape read.
-        let sources = object_sources(batch);
-        let dynamic_paths = dynamic_paths(batch);
+        let sources = object_sources(objects);
+        let dynamic_paths = dynamic_paths(objects);
         let unfiltered_table = PlayerCollisionLayers::all_solid().fingerprint();
         let keys: Vec<ShapeKey> = sources.keys().cloned().collect();
         let resolved = self.cache.resolve(
@@ -508,7 +508,7 @@ impl ShapeBakeCache {
             |_| 1,
         );
 
-        let objects = resolved
+        let baked_objects = resolved
             .into_iter()
             .map(|((path, scale_bits), shapes)| BakedObjectGroup {
                 path,
@@ -518,13 +518,13 @@ impl ShapeBakeCache {
             .collect();
 
         BakedCellColliders {
-            objects,
-            ragdolls: self.bake_ragdolls(batch),
+            objects: baked_objects,
+            ragdolls: self.bake_ragdolls(objects),
         }
     }
 
     /// Offline-bake twin of `bake_cell`: puts every object blob of
-    /// the batch on disk and returns nothing, so with `trust_existing_blobs` a
+    /// the object groups on disk and returns nothing, so with `trust_existing_blobs` a
     /// warm blob costs one stat instead of a read and decode. Ragdolls are never
     /// stored on disk and are skipped. Runs sequentially on the calling thread
     /// and has no in-memory tier, so the caller dedups repeated (path, scale)
@@ -532,14 +532,14 @@ impl ShapeBakeCache {
     /// that yields no shapes stores nothing, as in the game.
     pub fn ensure_cell_blobs(
         &self,
-        batch: &CellColliderBatch,
+        objects: &[ObjectColliderGroup],
         load_shapes: impl Fn(&str) -> Arc<Vec<PartShape>>,
         joint_fingerprint: impl Fn(&str) -> Option<u64>,
         sidecar_path: impl Fn(&str) -> Option<String>,
     ) -> Result<(), BlobStoreError> {
-        let dynamic_paths = dynamic_paths(batch);
+        let dynamic_paths = dynamic_paths(objects);
         let unfiltered_table = PlayerCollisionLayers::all_solid().fingerprint();
-        for (key, scale) in object_sources(batch) {
+        for (key, scale) in object_sources(objects) {
             let disk_key = self
                 .object_blob_key(
                     &key,
@@ -577,11 +577,11 @@ impl ShapeBakeCache {
         object_disk_key(path, *scale_bits, joint_fingerprint, sidecar, layer_table)
     }
 
-    /// Parses each ragdoll sidecar of the batch and builds its body shapes, so
+    /// Parses each ragdoll sidecar of the groups and builds its body shapes, so
     /// the sim thread only instantiates bodies. Runs on the streaming worker.
-    fn bake_ragdolls(&self, batch: &CellColliderBatch) -> Vec<BakedRagdollGroup> {
+    fn bake_ragdolls(&self, objects: &[ObjectColliderGroup]) -> Vec<BakedRagdollGroup> {
         let mut sources: HashMap<ShapeKey, (&str, f32)> = HashMap::new();
-        for group in &batch.objects {
+        for group in objects {
             let Some(sidecar) = group.ragdoll_sidecar.as_deref() else {
                 continue;
             };
@@ -608,10 +608,10 @@ impl ShapeBakeCache {
     }
 }
 
-/// Unique (path, scale) pairs a batch places, with the scale as an f32.
-fn object_sources(batch: &CellColliderBatch) -> HashMap<ShapeKey, f32> {
+/// Unique (path, scale) pairs the object groups place, with the scale as an f32.
+fn object_sources(objects: &[ObjectColliderGroup]) -> HashMap<ShapeKey, f32> {
     let mut sources = HashMap::new();
-    for group in &batch.objects {
+    for group in objects {
         for placement in &group.placements {
             sources
                 .entry((group.path.clone(), placement.scale.to_bits()))
@@ -621,9 +621,8 @@ fn object_sources(batch: &CellColliderBatch) -> HashMap<ShapeKey, f32> {
     sources
 }
 
-fn dynamic_paths(batch: &CellColliderBatch) -> HashSet<&str> {
-    batch
-        .objects
+fn dynamic_paths(objects: &[ObjectColliderGroup]) -> HashSet<&str> {
+    objects
         .iter()
         .filter(|group| group.dynamic)
         .map(|group| group.path.as_str())
@@ -840,9 +839,7 @@ mod tests {
 
     use super::*;
     use crate::assets::db::collision_layers::fixtures::dropping_layer;
-    use crate::sim::collision::{
-        CellColliderBatch, ObjectColliderGroup, Placement, TerrainCollision,
-    };
+    use crate::sim::collision::{ObjectColliderGroup, Placement};
     use crate::sim::physics::test_support::{
         SIDECAR, box_shape, object_group, placement, set_mtime, sidecar_file,
     };
@@ -861,25 +858,22 @@ mod tests {
         files
     }
 
-    fn crate_batch(scale: f32) -> CellColliderBatch {
+    fn crate_objects(scale: f32) -> Vec<ObjectColliderGroup> {
         let mut at_scale: Placement = placement("0A0001:Fallout4.esm", Vec3::ZERO);
         at_scale.scale = scale;
-        CellColliderBatch {
-            terrain: TerrainCollision::Absent,
-            objects: vec![object_group(MESH, vec![at_scale], false, None)],
-        }
+        vec![object_group(MESH, vec![at_scale], false, None)]
     }
 
     /// Bakes the crate mesh with a loader that counts its calls and answers with a box of `half_extent`.
     fn bake_crate(
         cache: &ShapeBakeCache,
-        batch: &CellColliderBatch,
+        objects: &[ObjectColliderGroup],
         half_extent: f32,
         sidecar: Option<&Path>,
         loads: &AtomicUsize,
     ) -> BakedCellColliders {
         cache.bake_cell(
-            batch,
+            objects,
             |_| {
                 loads.fetch_add(1, Ordering::SeqCst);
                 Arc::new(vec![box_shape(half_extent)])
@@ -907,7 +901,7 @@ mod tests {
         let counter = AtomicUsize::new(0);
         let (_sidecar_dir, sidecar) = sidecar_file(SIDECAR);
         let cache = ShapeBakeCache::new(dir.path().to_owned());
-        let baked = bake_crate(&cache, &crate_batch(1.0), 0.5, Some(&sidecar), &counter);
+        let baked = bake_crate(&cache, &crate_objects(1.0), 0.5, Some(&sidecar), &counter);
         assert_eq!(loads(&counter), 1);
         assert_eq!(colbin_files(dir.path()).len(), 1);
         assert!((baked_half_extent(&baked) - 0.5).abs() < 1e-5);
@@ -919,11 +913,11 @@ mod tests {
         let counter = AtomicUsize::new(0);
         let (_sidecar_dir, sidecar) = sidecar_file(SIDECAR);
         let first = ShapeBakeCache::new(dir.path().to_owned());
-        bake_crate(&first, &crate_batch(1.0), 0.5, Some(&sidecar), &counter);
+        bake_crate(&first, &crate_objects(1.0), 0.5, Some(&sidecar), &counter);
         let relaunched = ShapeBakeCache::new(dir.path().to_owned());
         let baked = bake_crate(
             &relaunched,
-            &crate_batch(1.0),
+            &crate_objects(1.0),
             0.5,
             Some(&sidecar),
             &counter,
@@ -942,8 +936,8 @@ mod tests {
         let counter = AtomicUsize::new(0);
         let (_sidecar_dir, sidecar) = sidecar_file(SIDECAR);
         let cache = ShapeBakeCache::new(dir.path().to_owned());
-        bake_crate(&cache, &crate_batch(1.0), 0.5, Some(&sidecar), &counter);
-        bake_crate(&cache, &crate_batch(1.0), 0.5, Some(&sidecar), &counter);
+        bake_crate(&cache, &crate_objects(1.0), 0.5, Some(&sidecar), &counter);
+        bake_crate(&cache, &crate_objects(1.0), 0.5, Some(&sidecar), &counter);
         assert_eq!(loads(&counter), 1);
     }
 
@@ -955,12 +949,12 @@ mod tests {
         let counter = AtomicUsize::new(0);
         let (_sidecar_dir, sidecar) = sidecar_file(SIDECAR);
         let before = ShapeBakeCache::new(dir.path().to_owned());
-        let old = bake_crate(&before, &crate_batch(1.0), 0.5, Some(&sidecar), &counter);
+        let old = bake_crate(&before, &crate_objects(1.0), 0.5, Some(&sidecar), &counter);
         std::fs::write(&sidecar, br#"{"shapes":[{"type":"sphere","radius":2.0}]}"#).unwrap();
         let relaunched = ShapeBakeCache::new(dir.path().to_owned());
         let new = bake_crate(
             &relaunched,
-            &crate_batch(1.0),
+            &crate_objects(1.0),
             2.0,
             Some(&sidecar),
             &counter,
@@ -988,11 +982,11 @@ mod tests {
         let counter = AtomicUsize::new(0);
         let (_sidecar_dir, sidecar) = sidecar_file(SIDECAR);
         let before = ShapeBakeCache::new(dir.path().to_owned());
-        bake_crate(&before, &crate_batch(1.0), 0.5, None, &counter);
+        bake_crate(&before, &crate_objects(1.0), 0.5, None, &counter);
         let relaunched = ShapeBakeCache::new(dir.path().to_owned());
         bake_crate(
             &relaunched,
-            &crate_batch(1.0),
+            &crate_objects(1.0),
             0.5,
             Some(&sidecar),
             &counter,
@@ -1009,14 +1003,14 @@ mod tests {
         let (_sidecar_dir, sidecar) = sidecar_file(SIDECAR);
         set_mtime(&sidecar, 1_000);
         let first = ShapeBakeCache::new(dir.path().to_owned());
-        bake_crate(&first, &crate_batch(1.0), 0.5, Some(&sidecar), &counter);
+        bake_crate(&first, &crate_objects(1.0), 0.5, Some(&sidecar), &counter);
         drop(first);
         std::fs::write(&sidecar, SIDECAR).unwrap();
         set_mtime(&sidecar, 2_000);
         let relaunched = ShapeBakeCache::new(dir.path().to_owned());
         bake_crate(
             &relaunched,
-            &crate_batch(1.0),
+            &crate_objects(1.0),
             0.5,
             Some(&sidecar),
             &counter,
@@ -1052,28 +1046,25 @@ mod tests {
         );
     }
 
-    fn batch_of(dynamic: bool) -> CellColliderBatch {
-        CellColliderBatch {
-            terrain: TerrainCollision::Absent,
-            objects: vec![object_group(
-                MESH,
-                vec![placement("0A0001:Fallout4.esm", Vec3::ZERO)],
-                dynamic,
-                None,
-            )],
-        }
+    fn objects_of(dynamic: bool) -> Vec<ObjectColliderGroup> {
+        vec![object_group(
+            MESH,
+            vec![placement("0A0001:Fallout4.esm", Vec3::ZERO)],
+            dynamic,
+            None,
+        )]
     }
 
-    /// Bakes `batch` into `dir` with a cache keyed by `layers`; returns how often the shapes were loaded.
+    /// Bakes `objects` into `dir` with a cache keyed by `layers`; returns how often the shapes were loaded.
     fn loads_when_baking(
         dir: &Path,
         layers: &PlayerCollisionLayers,
-        batch: &CellColliderBatch,
+        objects: &[ObjectColliderGroup],
     ) -> usize {
         let counter = AtomicUsize::new(0);
         bake_crate(
             &ShapeBakeCache::new(dir.to_owned()).with_player_layers(layers),
-            batch,
+            objects,
             0.5,
             None,
             &counter,
@@ -1084,16 +1075,16 @@ mod tests {
     #[test]
     fn a_changed_layer_table_rebakes_static_meshes_from_the_sidecar() {
         let dir = tempfile::tempdir().unwrap();
-        let batch = batch_of(false);
+        let objects = objects_of(false);
         let all_solid = PlayerCollisionLayers::all_solid();
-        assert_eq!(loads_when_baking(dir.path(), &all_solid, &batch), 1);
+        assert_eq!(loads_when_baking(dir.path(), &all_solid, &objects), 1);
         assert_eq!(
-            loads_when_baking(dir.path(), &all_solid, &batch),
+            loads_when_baking(dir.path(), &all_solid, &objects),
             0,
             "same table stays warm"
         );
         assert_eq!(
-            loads_when_baking(dir.path(), &dropping_layer(12), &batch),
+            loads_when_baking(dir.path(), &dropping_layer(12), &objects),
             1
         );
     }
@@ -1101,13 +1092,13 @@ mod tests {
     #[test]
     fn a_changed_layer_table_keeps_dynamic_meshes_warm_because_they_are_never_filtered() {
         let dir = tempfile::tempdir().unwrap();
-        let batch = batch_of(true);
+        let objects = objects_of(true);
         assert_eq!(
-            loads_when_baking(dir.path(), &PlayerCollisionLayers::all_solid(), &batch),
+            loads_when_baking(dir.path(), &PlayerCollisionLayers::all_solid(), &objects),
             1
         );
         assert_eq!(
-            loads_when_baking(dir.path(), &dropping_layer(12), &batch),
+            loads_when_baking(dir.path(), &dropping_layer(12), &objects),
             0
         );
     }
@@ -1128,7 +1119,7 @@ mod tests {
         let cache = ShapeBakeCache::new(dir.path().to_owned());
         let baked = bake_crate(
             &cache,
-            &crate_batch(1.0),
+            &crate_objects(1.0),
             0.5,
             Some(unreadable.path()),
             &counter,
@@ -1182,7 +1173,7 @@ mod tests {
         let counter = AtomicUsize::new(0);
         let bake_with_joints = |fingerprint: Option<u64>| {
             ShapeBakeCache::new(dir.path().to_owned()).bake_cell(
-                &crate_batch(1.0),
+                &crate_objects(1.0),
                 |_| {
                     counter.fetch_add(1, Ordering::SeqCst);
                     Arc::new(vec![box_shape(0.5)])
@@ -1202,8 +1193,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let counter = AtomicUsize::new(0);
         let cache = ShapeBakeCache::new(dir.path().to_owned());
-        let unit = bake_crate(&cache, &crate_batch(1.0), 0.5, None, &counter);
-        let doubled = bake_crate(&cache, &crate_batch(2.0), 0.5, None, &counter);
+        let unit = bake_crate(&cache, &crate_objects(1.0), 0.5, None, &counter);
+        let doubled = bake_crate(&cache, &crate_objects(2.0), 0.5, None, &counter);
         assert_eq!(loads(&counter), 2);
         assert!((baked_half_extent(&unit) - 0.5).abs() < 1e-5);
         assert!((baked_half_extent(&doubled) - 1.0).abs() < 1e-5);
@@ -1216,7 +1207,7 @@ mod tests {
         let counter = AtomicUsize::new(0);
         bake_crate(
             &ShapeBakeCache::new(dir.path().to_owned()),
-            &crate_batch(1.0),
+            &crate_objects(1.0),
             0.5,
             None,
             &counter,
@@ -1225,7 +1216,7 @@ mod tests {
         std::fs::write(&blob, b"definitely not bincode").unwrap();
         let rebuilt = bake_crate(
             &ShapeBakeCache::new(dir.path().to_owned()),
-            &crate_batch(1.0),
+            &crate_objects(1.0),
             0.5,
             None,
             &counter,
@@ -1234,7 +1225,7 @@ mod tests {
         assert!((baked_half_extent(&rebuilt) - 0.5).abs() < 1e-5);
         bake_crate(
             &ShapeBakeCache::new(dir.path().to_owned()),
-            &crate_batch(1.0),
+            &crate_objects(1.0),
             0.5,
             None,
             &counter,
@@ -1248,10 +1239,10 @@ mod tests {
         (stats.built, stats.reused)
     }
 
-    fn ensure_crate(cache: &ShapeBakeCache, batch: &CellColliderBatch, loads: &AtomicUsize) {
+    fn ensure_crate(cache: &ShapeBakeCache, objects: &[ObjectColliderGroup], loads: &AtomicUsize) {
         cache
             .ensure_cell_blobs(
-                batch,
+                objects,
                 |_| {
                     loads.fetch_add(1, Ordering::SeqCst);
                     Arc::new(vec![box_shape(0.5)])
@@ -1268,7 +1259,7 @@ mod tests {
         let cache = ShapeBakeCache::new(file.path().join("physics"));
         let error = cache
             .ensure_cell_blobs(
-                &crate_batch(1.0),
+                &crate_objects(1.0),
                 |_| Arc::new(vec![box_shape(0.5)]),
                 |_| None,
                 |_| None,
@@ -1284,7 +1275,7 @@ mod tests {
         let unreadable = dir.path().to_str().unwrap().to_owned();
         let error = cache
             .ensure_cell_blobs(
-                &crate_batch(1.0),
+                &crate_objects(1.0),
                 |_| Arc::new(vec![box_shape(0.5)]),
                 |_| None,
                 |_| Some(unreadable.clone()),
@@ -1305,10 +1296,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let counter = AtomicUsize::new(0);
         let cold = ShapeBakeCache::new(dir.path().to_owned());
-        bake_crate(&cold, &crate_batch(1.0), 0.5, None, &counter);
+        bake_crate(&cold, &crate_objects(1.0), 0.5, None, &counter);
         assert_eq!(counts(&cold), (1, 0));
         let relaunched = ShapeBakeCache::new(dir.path().to_owned());
-        bake_crate(&relaunched, &crate_batch(1.0), 0.5, None, &counter);
+        bake_crate(&relaunched, &crate_objects(1.0), 0.5, None, &counter);
         assert_eq!(counts(&relaunched), (0, 1));
     }
 
@@ -1317,7 +1308,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let counter = AtomicUsize::new(0);
         let cache = ShapeBakeCache::new(dir.path().to_owned());
-        ensure_crate(&cache, &crate_batch(1.0), &counter);
+        ensure_crate(&cache, &crate_objects(1.0), &counter);
         assert_eq!(colbin_files(dir.path()).len(), 1);
         assert_eq!(counts(&cache), (1, 0));
     }
@@ -1327,15 +1318,15 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let counter = AtomicUsize::new(0);
         let cold = ShapeBakeCache::new(dir.path().to_owned());
-        let batch = crate_batch(1.0);
-        ensure_crate(&cold, &batch, &counter);
+        let objects = crate_objects(1.0);
+        ensure_crate(&cold, &objects, &counter);
         let on_disk: u64 = colbin_files(dir.path())
             .iter()
             .map(|blob| std::fs::metadata(blob).unwrap().len())
             .sum();
         assert_eq!(cold.stats().bytes_written, on_disk);
         let warm = ShapeBakeCache::new(dir.path().to_owned());
-        ensure_crate(&warm, &batch, &counter);
+        ensure_crate(&warm, &objects, &counter);
         assert_eq!(warm.stats().bytes_written, 0);
     }
 
@@ -1345,14 +1336,14 @@ mod tests {
         let counter = AtomicUsize::new(0);
         ensure_crate(
             &ShapeBakeCache::new(dir.path().to_owned()),
-            &crate_batch(1.0),
+            &crate_objects(1.0),
             &counter,
         );
         let blob = colbin_files(dir.path()).remove(0);
         std::fs::write(&blob, b"definitely not bincode").unwrap();
         let mut trusting = ShapeBakeCache::new(dir.path().to_owned());
         trusting.trust_existing_blobs();
-        ensure_crate(&trusting, &crate_batch(1.0), &counter);
+        ensure_crate(&trusting, &crate_objects(1.0), &counter);
         assert_eq!(loads(&counter), 1, "the trusted blob was not rebuilt");
         assert_eq!(std::fs::read(&blob).unwrap(), b"definitely not bincode");
         assert_eq!(counts(&trusting), (0, 1));
@@ -1364,7 +1355,7 @@ mod tests {
         let counter = AtomicUsize::new(0);
         let mut trusting = ShapeBakeCache::new(dir.path().to_owned());
         trusting.trust_existing_blobs();
-        ensure_crate(&trusting, &crate_batch(1.0), &counter);
+        ensure_crate(&trusting, &crate_objects(1.0), &counter);
         assert_eq!(loads(&counter), 1);
         assert_eq!(colbin_files(dir.path()).len(), 1);
         assert_eq!(counts(&trusting), (1, 0));
@@ -1376,13 +1367,13 @@ mod tests {
         let counter = AtomicUsize::new(0);
         ensure_crate(
             &ShapeBakeCache::new(dir.path().to_owned()),
-            &crate_batch(1.0),
+            &crate_objects(1.0),
             &counter,
         );
         let blob = colbin_files(dir.path()).remove(0);
         std::fs::write(&blob, b"definitely not bincode").unwrap();
         let healing = ShapeBakeCache::new(dir.path().to_owned());
-        ensure_crate(&healing, &crate_batch(1.0), &counter);
+        ensure_crate(&healing, &crate_objects(1.0), &counter);
         assert_eq!(loads(&counter), 2);
         assert_eq!(counts(&healing), (1, 0));
         assert_ne!(std::fs::read(&blob).unwrap(), b"definitely not bincode");
@@ -1461,7 +1452,7 @@ mod tests {
         std::fs::write(&blocker, b"x").unwrap();
         let cache = ShapeBakeCache::new(blocker.join(PHYSICS_CACHE_DIR));
         let counter = AtomicUsize::new(0);
-        let baked = bake_crate(&cache, &crate_batch(1.0), 0.5, None, &counter);
+        let baked = bake_crate(&cache, &crate_objects(1.0), 0.5, None, &counter);
         assert!((baked_half_extent(&baked) - 0.5).abs() < 1e-5);
     }
 
@@ -1909,11 +1900,11 @@ mod tests {
     #[test]
     fn the_material_survives_the_disk_cache() {
         let dir = tempfile::tempdir().unwrap();
-        let batch = crate_batch(1.0);
+        let objects = crate_objects(1.0);
         let load = |_: &str| Arc::new(vec![material_sphere(42)]);
-        ShapeBakeCache::new(dir.path().to_owned()).bake_cell(&batch, load, |_| None, |_| None);
+        ShapeBakeCache::new(dir.path().to_owned()).bake_cell(&objects, load, |_| None, |_| None);
         let reloaded = ShapeBakeCache::new(dir.path().to_owned()).bake_cell(
-            &batch,
+            &objects,
             |_| panic!("served from disk"),
             |_| None,
             |_| None,
@@ -1930,7 +1921,7 @@ mod tests {
         assert_ne!(current.file_name().unwrap(), "v7");
     }
 
-    fn ragdoll_batch(sidecar: &Path) -> CellColliderBatch {
+    fn ragdoll_objects(sidecar: &Path) -> Vec<ObjectColliderGroup> {
         let mut group: ObjectColliderGroup = object_group(
             "meshes\\skeleton.glb",
             vec![placement("0B0001:Fallout4.esm", Vec3::ZERO)],
@@ -1938,10 +1929,7 @@ mod tests {
             Some(6.0),
         );
         group.ragdoll_sidecar = Some(sidecar.to_str().unwrap().to_owned());
-        CellColliderBatch {
-            terrain: TerrainCollision::Absent,
-            objects: vec![group],
-        }
+        vec![group]
     }
 
     fn one_bone_sidecar() -> Vec<u8> {
@@ -1963,13 +1951,13 @@ mod tests {
         let sidecar = sidecar_dir.path().join("skeleton.col.json");
         std::fs::write(&sidecar, one_bone_sidecar()).unwrap();
         let cache = ShapeBakeCache::new(cache_dir.path().to_owned());
-        let batch = ragdoll_batch(&sidecar);
-        let first = cache.bake_cell(&batch, |_| Arc::new(vec![]), |_| None, |_| None);
+        let objects = ragdoll_objects(&sidecar);
+        let first = cache.bake_cell(&objects, |_| Arc::new(vec![]), |_| None, |_| None);
         let baked = first.ragdolls[0].outcome.as_ref().unwrap();
         assert_eq!(baked.spec.bodies.len(), 1);
         assert_eq!(baked.body_shapes[0].len(), 1);
         std::fs::remove_file(&sidecar).unwrap();
-        let second = cache.bake_cell(&batch, |_| Arc::new(vec![]), |_| None, |_| None);
+        let second = cache.bake_cell(&objects, |_| Arc::new(vec![]), |_| None, |_| None);
         assert!(
             second.ragdolls[0].outcome.is_ok(),
             "served from memory, the file is not read again"
@@ -1983,12 +1971,12 @@ mod tests {
         let sidecar = sidecar_dir.path().join("skeleton.col.json");
         std::fs::write(&sidecar, b"{ broken").unwrap();
         let cache = ShapeBakeCache::new(cache_dir.path().to_owned());
-        let batch = ragdoll_batch(&sidecar);
-        let first = cache.bake_cell(&batch, |_| Arc::new(vec![]), |_| None, |_| None);
+        let objects = ragdoll_objects(&sidecar);
+        let first = cache.bake_cell(&objects, |_| Arc::new(vec![]), |_| None, |_| None);
         let reason = first.ragdolls[0].outcome.as_ref().err().unwrap();
         assert!(reason.contains("skeleton.col.json"), "{reason}");
         std::fs::write(&sidecar, one_bone_sidecar()).unwrap();
-        let second = cache.bake_cell(&batch, |_| Arc::new(vec![]), |_| None, |_| None);
+        let second = cache.bake_cell(&objects, |_| Arc::new(vec![]), |_| None, |_| None);
         assert!(
             second.ragdolls[0].outcome.is_err(),
             "failures are cached so the file is read and logged once"

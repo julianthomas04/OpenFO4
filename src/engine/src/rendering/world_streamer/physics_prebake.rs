@@ -21,7 +21,7 @@ use crate::assets::db::placed_objects::PlacedObject;
 use crate::assets::types::grass_placement::GrassSettings;
 use crate::rendering::texture_streaming::policy::ResidencyPolicy;
 use crate::sim::bake::BlobStats;
-use crate::sim::collision::{CellColliderBatch, ObjectColliderGroup, TerrainCollision};
+use crate::sim::collision::ObjectColliderGroup;
 
 /// How far a bake has come, in work units: one per cell plus one for the item bases.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -219,30 +219,30 @@ impl Baker<'_> {
                 worldspace,
                 grid,
                 cell_form_key,
-            } => self.ensure(self.exterior_batch(worldspace, *grid, cell_form_key)?),
+            } => self.ensure(self.exterior_groups(worldspace, *grid, cell_form_key)?),
             WorkUnit::Interior { cell_form_key } => {
                 let placed = self.placed_objects(cell_form_key)?;
-                self.ensure(collision_batch(self.shared, placed.iter(), false))
+                self.ensure(collision_groups(self.shared, placed.iter(), false))
             }
-            WorkUnit::ItemBases => item_base_batches(self.shared)
+            WorkUnit::ItemBases => item_base_groups(self.shared)
                 .into_iter()
-                .try_for_each(|batch| self.ensure(batch)),
+                .try_for_each(|groups| self.ensure(groups)),
         }
     }
 
-    fn exterior_batch(
+    fn exterior_groups(
         &self,
         worldspace: &str,
         (gx, gy): (i32, i32),
         cell_form_key: &str,
-    ) -> anyhow::Result<CellColliderBatch> {
+    ) -> anyhow::Result<Vec<ObjectColliderGroup>> {
         let placed = self.placed_objects(cell_form_key)?;
         let persistents = self
             .connections
             .query(|db| try_worldspace_persistents(db, self.shared, worldspace))
             .context("the worldspace's persistent references could not be loaded")?;
         let persistent = persistents.get(&(gx, gy)).map_or(&[][..], Vec::as_slice);
-        Ok(collision_batch(
+        Ok(collision_groups(
             self.shared,
             placed.iter().chain(persistent),
             false,
@@ -255,10 +255,10 @@ impl Baker<'_> {
             .context("its placed objects could not be loaded")
     }
 
-    fn ensure(&self, mut batch: CellColliderBatch) -> anyhow::Result<()> {
-        self.claim_unbaked(&mut batch.objects);
+    fn ensure(&self, mut objects: Vec<ObjectColliderGroup>) -> anyhow::Result<()> {
+        self.claim_unbaked(&mut objects);
         Ok(self.shared.bake_cache.ensure_cell_blobs(
-            &batch,
+            &objects,
             |path| load_collision_shapes(self.shared, path),
             |path| self.joint_fingerprint(path),
             |path| ragdoll_sidecar_path(&self.shared.asset_root, path),
@@ -290,24 +290,24 @@ impl Baker<'_> {
 
 /// Every pick-upable item base once at scale 1, placed and dropped: what the player drops, which
 /// no cell walk can foresee.
-fn item_base_batches(shared: &WorkerShared) -> [CellColliderBatch; 2] {
+fn item_base_groups(shared: &WorkerShared) -> [Vec<ObjectColliderGroup>; 2] {
     let items: Vec<PlacedObject> = shared
         .base_object_lookup
         .iter()
         .filter(|(_, info)| info.pickable)
         .map(|(base, _)| PlacedObject::runtime(base.clone(), base.clone(), [0.0; 3], 0.0, 1))
         .collect();
-    [false, true].map(|dropped| collision_batch(shared, items.iter(), dropped))
+    [false, true].map(|dropped| collision_groups(shared, items.iter(), dropped))
 }
 
-/// The collision batch of every full-detail load of `placements`, without terrain (the streamer
-/// attaches that where it has the cell's LAND): a reference with a leveled link
-/// collides as each item its list can roll, at the reference's scale.
-fn collision_batch<'a>(
+/// The object collider groups of every full-detail load of `placements`: a reference with a
+/// leveled link collides as each item its list can roll, at the reference's scale. Terrain is not
+/// baked into blobs (the heightfield is built at load), so only the object groups are returned.
+fn collision_groups<'a>(
     shared: &WorkerShared,
     placements: impl Iterator<Item = &'a PlacedObject>,
     dropped: bool,
-) -> CellColliderBatch {
+) -> Vec<ObjectColliderGroup> {
     let mut collision = CollisionPlacements::default();
     let rolls = if dropped {
         Rolls::Unrolled
@@ -317,10 +317,7 @@ fn collision_batch<'a>(
     for (obj, model) in walk_refs(placements, false, rolls, shared, |_| {}) {
         add_ref_collision(shared, &mut collision, obj, model);
     }
-    CellColliderBatch {
-        terrain: TerrainCollision::Absent,
-        objects: collision.into_groups(shared, dropped).objects,
-    }
+    collision.into_groups(shared, dropped).objects
 }
 
 fn add_ref_collision(

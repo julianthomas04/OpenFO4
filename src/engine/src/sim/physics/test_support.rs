@@ -113,7 +113,7 @@ pub fn pinned_group(path: &str, placements: Vec<Placement>) -> ObjectColliderGro
 pub fn bake(batch: &CellColliderBatch, shapes: &[(&str, Vec<PartShape>)]) -> BakedCellColliders {
     let cache_dir = tempfile::tempdir().unwrap();
     ShapeBakeCache::new(cache_dir.path().to_owned()).bake_cell(
-        batch,
+        &batch.objects,
         |path| {
             let found = shapes.iter().find(|(known, _)| *known == path);
             Arc::new(found.map_or_default(|(_, parts)| parts.clone()))
