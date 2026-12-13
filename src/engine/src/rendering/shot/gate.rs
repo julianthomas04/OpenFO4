@@ -20,6 +20,8 @@ pub struct ShotFrame {
     pub loading_screen_pending: bool,
     /// The loading screen and its fade are gone.
     pub world_shown: bool,
+    /// The HUD is to be photographed and is not visible yet.
+    pub hud_pending: bool,
     /// No cell of the detail or LOD ring is still loading or waiting to be integrated.
     pub cells_streamed: bool,
     /// Texture reads in flight or waiting for their upload.
@@ -41,6 +43,7 @@ pub struct ShotFrame {
 pub enum Blocker {
     LoadingScreen,
     Loading,
+    Hud,
     Cells,
     Textures(u32),
     Materials,
@@ -58,6 +61,7 @@ impl fmt::Display for Blocker {
                 "the loading screen's background, model and panel are not all shown yet"
             ),
             Self::Loading => write!(f, "the loading screen is still up"),
+            Self::Hud => write!(f, "the HUD is not visible yet"),
             Self::Cells => write!(f, "cells are still streaming"),
             Self::Textures(pending) => write!(f, "{pending} texture reads are still pending"),
             Self::Materials => write!(f, "the material bind group is not yet rebuilt"),
@@ -134,6 +138,8 @@ impl ShotGate {
             Some(Blocker::LoadingScreen)
         } else if !frame.world_shown {
             Some(Blocker::Loading)
+        } else if frame.hud_pending {
+            Some(Blocker::Hud)
         } else if !frame.cells_streamed {
             Some(Blocker::Cells)
         } else if frame.textures_pending > 0 {
@@ -174,6 +180,7 @@ mod tests {
         ShotFrame {
             loading_screen_pending: false,
             world_shown: true,
+            hud_pending: false,
             cells_streamed: true,
             textures_pending: 0,
             materials_bound: true,
@@ -226,6 +233,10 @@ mod tests {
             },
             ShotFrame {
                 world_shown: false,
+                ..ready()
+            },
+            ShotFrame {
+                hud_pending: true,
                 ..ready()
             },
             ShotFrame {

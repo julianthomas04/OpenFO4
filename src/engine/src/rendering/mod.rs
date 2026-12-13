@@ -2970,8 +2970,10 @@ impl State {
         // pyramid above already consumed the depth buffer, so the HUD must not
         // touch it. Drawn before egui so the developer menu paints over the HUD.
         // The Pip-Boy replaces the HUD while it is open.
-        // A shot shows the world alone: no HUD, Pip-Boy, version line or developer UI.
+        // A shot shows the world alone, plus the HUD when asked: never the Pip-Boy, version line
+        // or developer UI.
         let shows_interface = !self.shot_active();
+        let shows_hud = shows_interface || self.shot_shows_hud();
         let pipboy_open = self.sim.pipboy_snapshot().model.open;
         self.pipboy.sync_open(pipboy_open);
         if pipboy_open && shows_interface && !skip.skips(DebugPass::PipBoy) {
@@ -2987,7 +2989,7 @@ impl State {
             );
         }
         // Over the open Pip-Boy the HUD holds only its message list (`update_over_pipboy`).
-        if shows_interface && !skip.skips(DebugPass::Hud) {
+        if shows_hud && !skip.skips(DebugPass::Hud) {
             self.hud.render(
                 &self.device,
                 &self.queue,
@@ -4245,7 +4247,7 @@ impl State {
         };
         let aim_hud = aim_hud(self.aimed_interactible, ordinary, entrance.as_ref());
         let mut hud_snapshot = self.sim.hud_snapshot();
-        hud_snapshot.visible &= self.flow.hud_visible();
+        hud_snapshot.visible = self.hud_visible();
         if pipboy_open {
             self.hud
                 .update_over_pipboy(&hud_snapshot, dt, self.config.width, self.config.height);

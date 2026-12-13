@@ -29,6 +29,11 @@ impl State {
         self.shot.is_some() && !self.replay_owns_input()
     }
 
+    /// Whether the shot keeps the HUD in the frame.
+    pub(in crate::rendering) fn shot_shows_hud(&self) -> bool {
+        self.shot.as_ref().is_some_and(|shot| shot.config.hud)
+    }
+
     /// Feeds this frame's state of the world to the shot; an error ends the game.
     pub(in crate::rendering) fn drive_shot(&mut self) -> Result<(), ShotError> {
         let loading_screen_pending = self.shot_loading_screen_pending();
@@ -117,6 +122,7 @@ impl State {
         ShotFrame {
             loading_screen_pending,
             world_shown: self.flow.phase() == Phase::InGame && self.flow.overlay_alpha() == 0.0,
+            hud_pending: self.shot_shows_hud() && !self.hud_visible(),
             cells_streamed: self.streamer.fully_streamed(),
             textures_pending: self.texture_residency.stats.pending,
             materials_bound: !self.material_bg_dirty,
@@ -128,6 +134,11 @@ impl State {
             pipboy_ready: !first_person || self.pipboy_env.open.is_none(),
             exposure: self.lighting.exposure.readout.exposure,
         }
+    }
+
+    /// The HUD feed the frame draws: the player has spawned and the flow shows the HUD.
+    pub(in crate::rendering) fn hud_visible(&self) -> bool {
+        self.sim.hud_snapshot().visible && self.flow.hud_visible()
     }
 
     /// Records the copy of the finished frame when the shot is due or the replay wants it.
