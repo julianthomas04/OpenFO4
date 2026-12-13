@@ -418,7 +418,7 @@ mod raised_pipboy {
             let mut sim = spawned_at(sim, SPAWN_AT);
             let skeleton = ClipLibrary::open(&install.assets, FIRST_PERSON_ASSETS_DIR)
                 .expect("first-person clip index")
-                .load_skeleton()
+                .load_rig_skeleton()
                 .expect("first-person skeleton");
             let camera = skeleton.index_of("Camera").expect("Camera joint");
             let view = BodyView {
