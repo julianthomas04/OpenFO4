@@ -683,11 +683,28 @@ mod tests {
         assert_eq!(sim.pipboy_presence(), PipBoyPresence::Down);
     }
 
+    /// Vanilla ignores a Pip-Boy press while the arm raises or lowers (capture
+    /// `game-harness_selfanim-pipboy-timing-capture.md`: T2 segments 04-07 for the raise, T3
+    /// segments 08-11 for the lower).
     #[test]
-    fn reopening_while_the_arm_lowers_raises_it_again_and_pauses_once_up() {
+    fn an_open_while_the_arm_lowers_changes_nothing_and_the_arm_goes_down() {
         let mut sim = pipboy_up();
         sim.apply(SimCommand::PipBoy(PipBoyAction::Close));
         sim.tick(FIXED_DT);
+        sim.apply(SimCommand::PipBoy(PipBoyAction::Open));
+        sim.tick(FIXED_DT);
+        assert!(!sim.pipboy_snapshot().model.open, "the press was dropped");
+        assert_eq!(sim.pipboy_presence(), PipBoyPresence::Lowering);
+        assert_eq!(frames(&mut sim, 2.0), [ActorEvent::PipboyLowered]);
+        assert_eq!(sim.pipboy_presence(), PipBoyPresence::Down);
+        assert!(!sim.pipboy_snapshot().model.open);
+    }
+
+    #[test]
+    fn an_open_once_the_arm_is_down_raises_it_and_pauses_once_up() {
+        let mut sim = pipboy_up();
+        sim.apply(SimCommand::PipBoy(PipBoyAction::Close));
+        frames(&mut sim, 2.0);
         sim.apply(SimCommand::PipBoy(PipBoyAction::Open));
         sim.tick(FIXED_DT);
         assert_eq!(sim.pipboy_presence(), PipBoyPresence::Raising);
@@ -698,26 +715,47 @@ mod tests {
     }
 
     #[test]
-    fn closing_while_the_arm_still_rises_ends_with_the_pipboy_down_and_the_arm_lowered() {
+    fn a_close_at_any_moment_of_the_raise_changes_nothing_and_the_arm_stays_up() {
+        let mut raising_closes = 0;
         for steps_before_close in 1..=20 {
             let mut sim = animated_player();
             sim.apply(SimCommand::PipBoy(PipBoyAction::Open));
             for _ in 0..steps_before_close {
                 sim.tick(FIXED_DT);
             }
+            if sim.pipboy_presence() != PipBoyPresence::Raising {
+                continue;
+            }
+            raising_closes += 1;
             sim.apply(SimCommand::PipBoy(PipBoyAction::Close));
-            frames(&mut sim, 2.0);
+            assert!(
+                sim.pipboy_snapshot().model.open,
+                "closed {steps_before_close} steps into the raise: the press was not dropped"
+            );
             assert_eq!(
-                sim.pipboy_presence(),
-                PipBoyPresence::Down,
+                frames(&mut sim, 2.0),
+                [ActorEvent::PipboyRaised],
                 "closed {steps_before_close} steps into the raise"
             );
-            assert_eq!(
-                sim.player_active_states().unwrap().last().map(|s| &**s),
-                Some("Idle"),
-                "closed {steps_before_close} steps into the raise: the arm is still up"
-            );
+            assert_eq!(sim.pipboy_presence(), PipBoyPresence::Up);
+            assert!(sim.world_paused());
         }
+        assert!(
+            raising_closes > 5,
+            "only {raising_closes} closes met a raise"
+        );
+    }
+
+    #[test]
+    fn a_close_once_the_arm_is_up_lowers_it() {
+        let mut sim = animated_player();
+        sim.apply(SimCommand::PipBoy(PipBoyAction::Open));
+        sim.tick(FIXED_DT);
+        sim.apply(SimCommand::PipBoy(PipBoyAction::Close));
+        frames(&mut sim, 1.0);
+        sim.apply(SimCommand::PipBoy(PipBoyAction::Close));
+        assert_eq!(frames(&mut sim, 2.0), [ActorEvent::PipboyLowered]);
+        assert_eq!(sim.pipboy_presence(), PipBoyPresence::Down);
     }
 
     #[test]

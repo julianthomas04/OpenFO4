@@ -4994,6 +4994,9 @@ impl State {
     }
 
     fn open_pipboy(&mut self, key: OpenKey) {
+        if self.sim.ignores_pipboy_press(&PipBoyAction::Open) {
+            return;
+        }
         if let OpenKey::Page(page) = key {
             self.pipboy.screen_mut().show_page(page);
         }

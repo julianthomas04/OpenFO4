@@ -677,6 +677,10 @@ impl SimWorld {
     }
 
     fn apply_pipboy(&mut self, action: pipboy::PipBoyAction) {
+        if self.ignores_pipboy_press(&action) {
+            tracing::debug!("sim: {action:?} ignored while the Pip-Boy arm moves");
+            return;
+        }
         if matches!(action, pipboy::PipBoyAction::Drop { .. }) && !self.player.grounded {
             self.pipboy.reject(pipboy::PipBoyActionError::Airborne);
             return;
@@ -703,6 +707,15 @@ impl SimWorld {
             self.input = self.input.without_movement();
             self.physics.release(ReleaseReason::MenuOpened);
         }
+    }
+
+    /// Whether `action` is an open or close press made while the arm raises or lowers the
+    /// Pip-Boy; vanilla drops it without queueing it.
+    pub fn ignores_pipboy_press(&self, action: &pipboy::PipBoyAction) -> bool {
+        matches!(
+            action,
+            pipboy::PipBoyAction::Open | pipboy::PipBoyAction::Close
+        ) && self.pipboy_presence().is_moving()
     }
 
     /// Fixed-step accumulator loop. While the fold is held it does nothing and

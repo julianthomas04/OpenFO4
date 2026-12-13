@@ -849,11 +849,13 @@ fn visible_share(
     inside as f32 / total as f32
 }
 
-/// Longest the real arm takes from a close to the Pip-Boy being down, counted from the end of the
-/// raise it waits for; the transition timeout (5 s) would show as far longer.
-const CLOSE_WITHIN_SECONDS: f32 = 2.5;
+/// Longest the real arm takes to raise or lower the Pip-Boy; the transition timeout (5 s) would
+/// show as far longer.
+const ARM_MOVES_WITHIN_SECONDS: f32 = 2.5;
 /// The unarmed graph's idle state, the arm back at the player's side.
 const UNARMED_IDLE_STATE: &str = "MTIdle";
+/// A state of the Pip-Boy graph while the arm is up.
+const PIPBOY_UP_STATE: &str = "PipboyRoot";
 
 /// An animated player standing for half a second, then opening the Pip-Boy and stepping on.
 fn player_opening(install: &Install, steps_after_open: usize) -> SimWorld {
@@ -870,53 +872,82 @@ fn player_opening(install: &Install, steps_after_open: usize) -> SimWorld {
     sim
 }
 
+/// Vanilla ignores a Pip-Boy press while the arm raises (capture
+/// `game-harness_selfanim-pipboy-timing-capture.md`, T2 segments 04-07: a second Tab 0.25 s and
+/// 0.5 s into the raise leaves the arm up), so the real graph must end up raised whenever the
+/// close came.
 #[test]
 #[ignore = "needs the converted first-person behaviors, clips and database in the install"]
-fn closing_the_pipboy_at_any_moment_of_its_raise_lowers_the_arm_and_lets_the_world_run() {
+fn a_close_at_any_moment_of_the_raise_is_ignored_and_the_arm_ends_up() {
     let install = Install::open();
+    let mut raising_closes = 0;
     for steps_before_close in (1..=150).step_by(3) {
         let mut sim = player_opening(&install, steps_before_close);
+        if !sim.pipboy_presence().is_moving() {
+            break;
+        }
+        raising_closes += 1;
         sim.apply(SimCommand::PipBoy(PipBoyAction::Close));
         let mut events = Vec::new();
-        let sim = run(sim, CLOSE_WITHIN_SECONDS + 1.0, &mut events);
+        let sim = run(sim, ARM_MOVES_WITHIN_SECONDS + 1.0, &mut events);
         let states = state_names(&sim);
-        assert!(
-            sim.pipboy_presence().is_down(),
-            "closed {steps_before_close} steps into the raise: presence {:?}, states {states:?}",
-            sim.pipboy_presence()
-        );
         assert_eq!(
-            states.last().map(String::as_str),
-            Some(UNARMED_IDLE_STATE),
-            "closed {steps_before_close} steps into the raise: the arm is still up"
+            sim.pipboy_presence(),
+            crate::sim::pipboy::PipBoyPresence::Up,
+            "closed {steps_before_close} steps into the raise: states {states:?}"
+        );
+        assert!(
+            states.iter().any(|state| state == PIPBOY_UP_STATE),
+            "closed {steps_before_close} steps into the raise: the arm is not up, states {states:?}"
         );
     }
+    assert!(
+        raising_closes > 5,
+        "only {raising_closes} closes met a raise"
+    );
 }
 
+/// A close once the arm is up lowers it, and a press while it lowers is ignored (T3 segments
+/// 08-11: a Tab 0.15 s and 0.3 s into the lower is lost), so the arm ends down and a press after
+/// that raises it again.
 #[test]
 #[ignore = "needs the converted first-person behaviors, clips and database in the install"]
-fn reopening_the_pipboy_after_a_close_at_any_moment_of_its_raise_leaves_the_arm_up() {
+fn an_open_at_any_moment_of_the_lowering_is_ignored_and_a_later_one_raises_the_arm() {
     let install = Install::open();
-    for steps_before_close in (1..=60).step_by(7) {
-        for steps_before_reopen in (0..=60).step_by(7) {
-            let mut sim = player_opening(&install, steps_before_close);
-            sim.apply(SimCommand::PipBoy(PipBoyAction::Close));
-            for _ in 0..steps_before_reopen {
-                sim.tick(FIXED_DT);
-            }
-            sim.apply(SimCommand::PipBoy(PipBoyAction::Open));
-            let mut events = Vec::new();
-            let sim = run(sim, CLOSE_WITHIN_SECONDS + 1.0, &mut events);
-            assert_eq!(
-                sim.pipboy_presence(),
-                crate::sim::pipboy::PipBoyPresence::Up,
-                "closed after {steps_before_close} steps, reopened after {steps_before_reopen}: states {:?}",
-                state_names(&sim)
-            );
-            assert!(
-                state_names(&sim).iter().any(|state| state == "PipboyRoot"),
-                "closed after {steps_before_close} steps, reopened after {steps_before_reopen}: the arm is not up"
-            );
+    for steps_before_reopen in (0..=60).step_by(7) {
+        let mut events = Vec::new();
+        let mut sim = run(
+            player_opening(&install, 0),
+            ARM_MOVES_WITHIN_SECONDS,
+            &mut events,
+        );
+        sim.apply(SimCommand::PipBoy(PipBoyAction::Close));
+        for _ in 0..steps_before_reopen {
+            sim.tick(FIXED_DT);
         }
+        let lowering = sim.pipboy_presence().is_moving();
+        sim.apply(SimCommand::PipBoy(PipBoyAction::Open));
+        let mut sim = run(sim, ARM_MOVES_WITHIN_SECONDS + 1.0, &mut events);
+        let states = state_names(&sim);
+        if lowering {
+            assert!(
+                sim.pipboy_presence().is_down(),
+                "reopened {steps_before_reopen} steps into the lowering: presence {:?}, states {states:?}",
+                sim.pipboy_presence()
+            );
+            assert_eq!(
+                states.last().map(String::as_str),
+                Some(UNARMED_IDLE_STATE),
+                "reopened {steps_before_reopen} steps into the lowering: states {states:?}"
+            );
+            sim.apply(SimCommand::PipBoy(PipBoyAction::Open));
+        }
+        let sim = run(sim, ARM_MOVES_WITHIN_SECONDS + 1.0, &mut events);
+        assert_eq!(
+            sim.pipboy_presence(),
+            crate::sim::pipboy::PipBoyPresence::Up,
+            "reopened {steps_before_reopen} steps into the lowering: the press after it did not raise the arm, states {:?}",
+            state_names(&sim)
+        );
     }
 }

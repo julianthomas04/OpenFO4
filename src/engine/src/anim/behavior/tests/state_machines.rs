@@ -208,47 +208,6 @@ fn a_clip_trigger_raises_an_event_that_drives_a_transition_in_the_same_tick() {
 }
 
 #[test]
-fn entering_a_state_that_is_still_fading_out_restarts_its_clip() {
-    let mut graph = Graph::new("Behaviors/Test.hkx");
-    let enter = graph.event("Enter");
-    let leave = graph.event("Leave");
-    let done = graph.event("Done");
-    let raise_clip = graph.clip_with_triggers(
-        "RaiseClip",
-        "Raise.hkx",
-        "singlePlay",
-        vec![trigger(0.0, done, true)],
-    );
-    let rest_clip = graph.clip("RestClip", "Rest.hkx", "looping");
-    let fade = graph.blend_effect(1.0, "linear");
-    let rest = graph.state("Rest", 0, rest_clip, vec![transition(enter, 1)]);
-    let raised = graph.state(
-        "Raised",
-        1,
-        raise_clip,
-        vec![transition_with(leave, 0, None, Some(fade), &[])],
-    );
-    let machine = graph.machine("Arm", &[rest, raised], 0, vec![]);
-    let file = graph.file(machine);
-    let mut clips = TestClips::default()
-        .with("Raise.hkx", constant_clip("Raise", 1.0, 2.0))
-        .with("Rest.hkx", constant_clip("Rest", 1.0, 1.0));
-    let mut instance = instance(&file, &mut clips);
-
-    tick(&mut instance, 0.1);
-    tick_event(&mut instance, 0.5, "Enter");
-    tick_event(&mut instance, 0.2, "Leave");
-    let reentered = tick_event(&mut instance, 0.6, "Enter");
-    assert_eq!(
-        event_names(&instance, &reentered),
-        Vec::<String>::new(),
-        "the clip was not restarted: it went on from where it was when the state was left"
-    );
-    let finished = tick(&mut instance, 0.6);
-    assert_eq!(event_names(&instance, &finished), ["Done"]);
-}
-
-#[test]
 fn a_start_state_bound_to_a_variable_is_read_on_activation() {
     let mut states = TwoStates::new();
     let start = states.graph.variable("StartState", "int32", json!(1));

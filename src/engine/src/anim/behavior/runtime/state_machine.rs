@@ -227,17 +227,6 @@ fn start_transition(
         }
         fades(ctx, id).reset(to);
     } else {
-        // Source: Haviour `hkclass.inl`, `hkbTransitionEffect` `SelfTransitionMode` RESET ("Reset
-        // the to-generator to the beginning") for a transition into the state itself. Applying it
-        // to a state that is only still blending out from an earlier transition is OUR
-        // ASSUMPTION: the source does not say what happens then. Without a restart the generator
-        // keeps its time, so a single-play clip that ended never raises its end trigger again.
-        // To be settled by a vanilla capture of a quick close and reopen of the Pip-Boy.
-        if fades(ctx, id).contains(to)
-            && let Some(generator) = to_generator
-        {
-            reset_subtree(ctx, generator);
-        }
         fades(ctx, id).push(to, spec, machine.max_fades);
     }
 }

@@ -442,31 +442,58 @@ fn the_pipboy_replaces_a_drawn_weapon_and_gives_it_back_drawn() {
     assert_arm(&actor, GUN_READY);
 }
 
+/// Vanilla ignores a Pip-Boy press while the arm raises or lowers; it does not hold it back
+/// (capture `game-harness_selfanim-pipboy-timing-capture.md`: segments 04-07, a second Tab 0.25 s
+/// into the raise leaves the arm up; segments 08-11, a Tab 0.15 s and 0.3 s into the lower is lost).
 #[test]
-fn a_close_given_while_the_pipboy_still_rises_waits_for_the_raise_and_then_lowers_it() {
+fn a_close_given_while_the_pipboy_still_rises_is_ignored_and_the_arm_stays_up() {
     let mut actor = actor();
     actor.idle(0.5, &[]);
     actor.idle(0.1, &[ActorCommand::PipboyOpen]);
     let closing = actor.idle(0.05, &[ActorCommand::PipboyClose]);
     assert!(closing.is_empty(), "the arm is still rising: {closing:?}");
 
-    let events = actor.idle(1.5, &[]);
-    assert_eq!(
-        events,
-        [ActorEvent::PipboyRaised, ActorEvent::PipboyLowered],
-        "lowered well inside the transition timeout"
-    );
+    let events = actor.idle(6.0, &[]);
+    assert_eq!(events, [ActorEvent::PipboyRaised], "no lowering follows");
+    assert_arm(&actor, PIPBOY_UP);
+}
+
+#[test]
+fn a_close_given_once_the_pipboy_is_raised_lowers_it() {
+    let mut actor = actor();
+    actor.idle(0.1, &[ActorCommand::PipboyOpen]);
+    actor.idle(0.05, &[ActorCommand::PipboyClose]);
+    actor.idle(1.5, &[]);
+
+    let events = actor.idle(1.5, &[ActorCommand::PipboyClose]);
+    assert_eq!(events, [ActorEvent::PipboyLowered]);
     assert_arm(&actor, UNARMED_IDLE);
 }
 
 #[test]
-fn a_close_and_a_reopen_while_the_pipboy_still_rises_leave_it_up_without_a_lowering() {
+fn an_open_given_while_the_pipboy_lowers_is_ignored_and_the_arm_goes_down() {
     let mut actor = actor();
-    actor.idle(0.1, &[ActorCommand::PipboyOpen]);
-    actor.idle(0.05, &[ActorCommand::PipboyClose]);
-    actor.idle(0.05, &[ActorCommand::PipboyOpen]);
+    actor.idle(1.5, &[ActorCommand::PipboyOpen]);
+    let lowering = actor.idle(0.05, &[ActorCommand::PipboyClose]);
+    assert!(lowering.is_empty(), "{lowering:?}");
+    let reopening = actor.idle(0.05, &[ActorCommand::PipboyOpen]);
+    assert!(
+        reopening.is_empty(),
+        "the arm is still lowering: {reopening:?}"
+    );
 
-    let events = actor.idle(1.5, &[]);
+    let events = actor.idle(3.0, &[]);
+    assert_eq!(events, [ActorEvent::PipboyLowered]);
+    assert_arm(&actor, UNARMED_IDLE);
+}
+
+#[test]
+fn an_open_given_once_the_pipboy_is_lowered_raises_it_again() {
+    let mut actor = actor();
+    actor.idle(1.5, &[ActorCommand::PipboyOpen]);
+    actor.idle(3.0, &[ActorCommand::PipboyClose]);
+
+    let events = actor.idle(2.0, &[ActorCommand::PipboyOpen]);
     assert_eq!(events, [ActorEvent::PipboyRaised]);
     assert_arm(&actor, PIPBOY_UP);
 }

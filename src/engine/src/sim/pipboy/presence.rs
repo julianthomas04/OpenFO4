@@ -46,6 +46,13 @@ impl PipBoyPresence {
     pub fn is_down(self) -> bool {
         self == Self::Down
     }
+
+    /// Whether the arm is raising or lowering the Pip-Boy. Vanilla ignores an open or close press
+    /// meanwhile (capture `game-harness_selfanim-pipboy-timing-capture.md`: a second Tab 0.25 s
+    /// into the raise and a Tab 0.15 s and 0.3 s into the lower had no effect).
+    pub fn is_moving(self) -> bool {
+        matches!(self, Self::Raising | Self::Lowering)
+    }
 }
 
 #[cfg(test)]
@@ -62,6 +69,14 @@ mod tests {
         assert_eq!(Raising.commanded(false), Lowering);
         assert_eq!(Lowering.commanded(false), Lowering);
         assert_eq!(Down.commanded(false), Down);
+    }
+
+    #[test]
+    fn only_a_raise_or_lowering_in_progress_is_moving() {
+        assert!(Raising.is_moving());
+        assert!(Lowering.is_moving());
+        assert!(!Up.is_moving());
+        assert!(!Down.is_moving());
     }
 
     #[test]

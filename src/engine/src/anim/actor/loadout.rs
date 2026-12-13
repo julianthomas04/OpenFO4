@@ -55,9 +55,7 @@ enum Phase {
     },
     /// The sheathe ended; the unarmed graph goes in next.
     Sheathed,
-    /// The Pip-Boy was told to raise and has not reported it raised. The Pip-Boy's graph handles
-    /// its close event only once the raise is over and drops it before, so a close is held back
-    /// until the graph reports the raise.
+    /// The Pip-Boy was told to raise and has not reported it raised.
     Raising {
         elapsed: f32,
     },
@@ -124,6 +122,9 @@ impl Loadout {
                 self.drawn = true;
             }
             ActorCommand::Unequip => self.weapon = None,
+            ActorCommand::PipboyOpen | ActorCommand::PipboyClose if self.pipboy_arm_moving() => {
+                tracing::debug!("animation: {command:?} ignored while the Pip-Boy arm moves");
+            }
             ActorCommand::PipboyOpen => {
                 if !self.pipboy_wanted && !self.pipboy_available {
                     out.push(ActorEvent::PipboyRaised);
@@ -140,6 +141,14 @@ impl Loadout {
         }
     }
 
+    /// Vanilla ignores a Pip-Boy open or close given while the arm raises or lowers (capture
+    /// `game-harness_selfanim-pipboy-timing-capture.md`, trials T2 and T3), so no such press is
+    /// held back or queued.
+    fn pipboy_arm_moving(&self) -> bool {
+        self.slot == Slot::Pipboy
+            && matches!(self.phase, Phase::Raising { .. } | Phase::Lowering { .. })
+    }
+
     /// The next step towards what the commands asked for, if the slot can take one now.
     pub fn plan(
         &mut self,
@@ -151,7 +160,7 @@ impl Loadout {
         }
         if self.slot == Slot::Pipboy {
             return match self.phase {
-                Phase::Lowering { .. } | Phase::Raising { .. } => None,
+                Phase::Lowering { .. } => None,
                 Phase::Lowered => Some(self.leave_pipboy(bindings, out)),
                 _ => {
                     self.phase = Phase::Lowering { elapsed: 0.0 };
@@ -290,7 +299,7 @@ impl Loadout {
     ) -> Option<SlotAction> {
         if self.slot == Slot::Pipboy {
             return match self.phase {
-                Phase::Lowering { .. } | Phase::Lowered => {
+                Phase::Lowered => {
                     self.phase = Phase::Raising { elapsed: 0.0 };
                     Some(SlotAction::Send(bindings.pipboy.open))
                 }

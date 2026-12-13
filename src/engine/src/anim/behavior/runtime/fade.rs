@@ -57,11 +57,6 @@ impl FadeStack {
         });
     }
 
-    /// Whether `target` is shown, or still fading in or out.
-    pub fn contains(&self, target: usize) -> bool {
-        self.layers.iter().any(|layer| layer.target == target)
-    }
-
     /// The child being faded to, or shown alone.
     pub fn current(&self) -> Option<usize> {
         self.layers.last().map(|layer| layer.target)
