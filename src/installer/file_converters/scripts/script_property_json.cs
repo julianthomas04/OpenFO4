@@ -9,7 +9,7 @@ namespace AssetConverter.Scripts
     /// <summary>
     /// The JSON of a script's properties as <c>script_attachments.properties</c> stores it: an array of
     /// <c>{"name", "flags", "type", "value"}</c> objects in record order. The shape of each type's value is documented in
-    /// <c>esm_schema.sql</c> next to the table and in docs/installer/scripts.md.
+    /// <c>esm_schema.sql</c> next to the table.
     /// </summary>
     internal static class ScriptPropertyJson
     {
