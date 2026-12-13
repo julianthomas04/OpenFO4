@@ -474,4 +474,86 @@ mod tests {
             Err(SkeletonLoadError::File(AnimationFileError::Missing { .. }))
         ));
     }
+
+    /// A character folder with a skeleton of `skeleton_nodes` and, when `rig_nodes` is given, one
+    /// clip pack whose rig is `rig_nodes` (glTF node lists as JSON).
+    fn rig_folder(
+        skeleton_nodes: &str,
+        rig_nodes: Option<&str>,
+    ) -> (tempfile::TempDir, CharacterAssets) {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("meshes/Unit");
+        std::fs::create_dir_all(&dir).unwrap();
+        let glb = |nodes: &str| {
+            glb_container(
+                &format!(
+                    r#"{{"asset":{{"version":"2.0"}},"scene":0,"scenes":[{{"nodes":[0]}}],"nodes":[{nodes}]}}"#
+                ),
+                &[],
+            )
+        };
+        std::fs::write(dir.join("rig.glb"), glb(skeleton_nodes)).unwrap();
+        let packs = match rig_nodes {
+            Some(nodes) => {
+                std::fs::write(dir.join("Pack.glb"), glb(nodes)).unwrap();
+                r#"[{"file":"Pack.glb","clips":[]}]"#
+            }
+            None => "[]",
+        };
+        std::fs::write(
+            dir.join(ANIM_INDEX_FILE),
+            format!(r#"{{"skeleton":"rig.glb","packs":{packs}}}"#),
+        )
+        .unwrap();
+        let assets = CharacterAssets::open(root.path().to_str().unwrap(), "meshes/Unit").unwrap();
+        (root, assets)
+    }
+
+    const BODY_NODES: &str = r#"{"name":"Root","children":[1]},{"name":"Hand"}"#;
+
+    #[test]
+    fn the_rig_skeleton_adds_the_bones_of_the_first_packs_rig_below_their_parents() {
+        let (_root, assets) = rig_folder(
+            BODY_NODES,
+            Some(
+                r#"{"name":"Root","children":[1]},{"name":"Hand","children":[2]},{"name":"WEAPON"}"#,
+            ),
+        );
+        let skeleton = assets.load_rig_skeleton().unwrap();
+        assert_eq!(skeleton.len(), 3);
+        assert_eq!(skeleton.index_of("Hand"), Some(1), "existing indices stay");
+        assert_eq!(skeleton.index_of("WEAPON"), Some(2));
+        assert_eq!(skeleton.parents()[2], Some(1));
+    }
+
+    #[test]
+    fn without_clip_packs_the_rig_skeleton_is_the_skeleton() {
+        let (_root, assets) = rig_folder(BODY_NODES, None);
+        let skeleton = assets.load_rig_skeleton().unwrap();
+        assert_eq!(skeleton.len(), assets.load_skeleton().unwrap().len());
+        assert_eq!(skeleton.index_of("WEAPON"), None);
+    }
+
+    #[test]
+    fn a_rig_bone_whose_parent_is_unknown_is_reported_with_the_pack() {
+        let (_root, assets) = rig_folder(
+            BODY_NODES,
+            Some(r#"{"name":"Elsewhere","children":[1]},{"name":"WEAPON"}"#),
+        );
+        let Err(SkeletonLoadError::Rig { path, source }) = assets.load_rig_skeleton() else {
+            panic!("the rig does not fit the skeleton");
+        };
+        assert!(path.ends_with("Pack.glb"), "{path}");
+        assert!(matches!(source, SkeletonError::UnplacedBone { name } if name == "Elsewhere"));
+    }
+
+    #[test]
+    fn a_missing_first_pack_file_is_reported() {
+        let (root, assets) = rig_folder(BODY_NODES, Some(BODY_NODES));
+        std::fs::remove_file(root.path().join("meshes/Unit/Pack.glb")).unwrap();
+        assert!(matches!(
+            assets.load_rig_skeleton(),
+            Err(SkeletonLoadError::File(AnimationFileError::Missing { .. }))
+        ));
+    }
 }

@@ -264,4 +264,85 @@ mod tests {
         assert_eq!(s.index_of("Head"), Some(1));
         assert_eq!(s.index_of("head"), Some(0), "first joint wins the fallback");
     }
+
+    fn translated(x: f32) -> Trs {
+        Trs {
+            translation: glam::Vec3::new(x, 0.0, 0.0),
+            ..Trs::IDENTITY
+        }
+    }
+
+    #[test]
+    fn extending_appends_the_missing_bones_after_the_existing_joints_below_their_parents() {
+        let body = skeleton(&["Root", "Hand"], vec![None, Some(0)]).unwrap();
+        let rig = Skeleton::new(
+            names(&["Root", "Hand", "WEAPON", "Mag"]),
+            vec![None, Some(0), Some(1), Some(2)],
+            vec![
+                Trs::IDENTITY,
+                Trs::IDENTITY,
+                translated(2.0),
+                translated(3.0),
+            ],
+        )
+        .unwrap();
+        let extended = body.extended_with(&rig).unwrap();
+        assert_eq!(extended.len(), 4);
+        assert_eq!(extended.index_of("Hand"), Some(1), "existing indices stay");
+        assert_eq!(extended.index_of("WEAPON"), Some(2));
+        assert_eq!(extended.index_of("Mag"), Some(3));
+        assert_eq!(extended.parents()[2], Some(1));
+        assert_eq!(extended.parents()[3], Some(2), "a child of an added bone");
+        assert_eq!(
+            extended.rest_pose()[2].translation.x,
+            2.0,
+            "the rig's rest pose"
+        );
+    }
+
+    #[test]
+    fn a_rig_bone_that_differs_only_in_case_is_not_added_again() {
+        let body = skeleton(&["Root", "Hand"], vec![None, Some(0)]).unwrap();
+        let rig = Skeleton::new(
+            names(&["ROOT", "HAND", "WEAPON"]),
+            vec![None, Some(0), Some(1)],
+            vec![Trs::IDENTITY; 3],
+        )
+        .unwrap();
+        let extended = body.extended_with(&rig).unwrap();
+        assert_eq!(extended.len(), 3);
+        assert_eq!(
+            extended.parents()[2],
+            Some(1),
+            "found below its parent by name"
+        );
+    }
+
+    #[test]
+    fn a_rig_without_new_bones_leaves_the_skeleton_as_it_is() {
+        let body = skeleton(&["Root", "Hand"], vec![None, Some(0)]).unwrap();
+        let rig = skeleton(&["Root"], vec![None]).unwrap();
+        let extended = body.extended_with(&rig).unwrap();
+        assert_eq!(extended.len(), 2);
+    }
+
+    #[test]
+    fn a_new_rig_root_has_no_place_in_the_skeleton() {
+        let body = skeleton(&["Root"], vec![None]).unwrap();
+        let rig = skeleton(&["Other"], vec![None]).unwrap();
+        assert!(matches!(
+            body.extended_with(&rig),
+            Err(SkeletonError::UnplacedBone { name }) if name == "Other"
+        ));
+    }
+
+    #[test]
+    fn a_new_bone_below_a_parent_the_skeleton_lacks_has_no_place_either() {
+        let body = skeleton(&["Root"], vec![None]).unwrap();
+        let rig = skeleton(&["Root", "Hand", "WEAPON"], vec![None, None, Some(1)]).unwrap();
+        assert!(matches!(
+            body.extended_with(&rig),
+            Err(SkeletonError::UnplacedBone { name }) if name == "Hand"
+        ));
+    }
 }
