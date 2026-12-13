@@ -53,6 +53,8 @@ cargo test --locked                    # unit tests, tests/ integration tests, d
 cargo test --locked --no-fail-fast -- --ignored   # additionally the GPU and real-install tests (GPU adapter, OPENFO4_INSTALL_DIR)
 ```
 
+`cargo test` replaces `target/debug/openfo4`. For the integration tests Cargo builds the bin target under the test profile, as a separate unit from the one `cargo build` produces, and copies it to the same path. `cargo build` or `cargo run` restores the regular binary in under a second without recompiling.
+
 The real-install tests read the install from `OPENFO4_INSTALL_DIR`; `OPENFO4_DB` optionally overrides only the database. To run every ignored test:
 
 ```powershell
