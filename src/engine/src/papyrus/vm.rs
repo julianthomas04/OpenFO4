@@ -200,12 +200,12 @@ mod tests {
                 {"name": "count", "type": "int", "value": 3},
                 {"name": "Speed", "type": "int", "value": 2},
                 {"name": "Name", "type": "string", "value": "door"},
-                {"name": "Target", "type": "object", "value": {"form": "pipboy"}},
+                {"name": "Target", "type": "object", "value": {"form_key": "pipboy", "alias": -1}},
                 {"name": "Pair", "type": "struct", "value": [
                     {"name": "b", "type": "string", "value": "x"},
                     {"name": "missing", "type": "int", "value": 1}
                 ]},
-                {"name": "List", "type": "int[]", "value": [4, 5]},
+                {"name": "List", "type": "int_array", "value": [4, 5]},
                 {"name": "Unknown", "type": "int", "value": 1}
             ]"#,
         )
@@ -242,7 +242,7 @@ mod tests {
             .auto_property("Target", "ObjectReference", "::Target_var")
             .function(func("OnInit").trace(crate::papyrus::test_pex::id("::Target_var")));
         let properties = parse_properties(
-            r#"[{"name": "Target", "type": "object", "value": {"form": "unknown"}}]"#,
+            r#"[{"name": "Target", "type": "object", "value": {"form_key": "unknown", "alias": -1}}]"#,
         )
         .unwrap();
         let mut harness = Harness::new(Scripts::with_base_types().add(builder));

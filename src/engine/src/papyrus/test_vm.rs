@@ -97,6 +97,8 @@ fn base_types() -> Vec<ObjectBuilder> {
             )
             .function(native("Is3DLoaded").returns("Bool"))
             .function(native("SetDestroyed").param("abDestroyed", "Bool"))
+            .function(native("IsDestroyed").returns("Bool"))
+            .function(native("SetOpen").param("abOpen", "Bool"))
             .function(native("GetCurrentLocation").returns("Location")),
         script("Actor")
             .parent("ObjectReference")
@@ -178,6 +180,7 @@ pub struct FakeHost {
     pub disabled: HashSet<String>,
     pub loaded: HashSet<String>,
     pub in_combat: HashSet<String>,
+    pub destroyed: HashSet<String>,
     /// By (form key, keyword key).
     pub linked: HashMap<(String, Option<String>), HostForm>,
 }
@@ -202,6 +205,10 @@ impl HostView for FakeHost {
 
     fn is_in_combat(&self, form: &HostIdentity) -> bool {
         self.in_combat.contains(&form.key)
+    }
+
+    fn is_destroyed(&self, form: &HostIdentity) -> bool {
+        self.destroyed.contains(&form.key)
     }
 }
 

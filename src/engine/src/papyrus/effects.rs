@@ -23,6 +23,7 @@ pub trait HostView {
     fn linked_ref(&self, form: &HostIdentity, keyword: Option<&HostIdentity>) -> Option<HostForm>;
     fn is_3d_loaded(&self, form: &HostIdentity) -> bool;
     fn is_in_combat(&self, form: &HostIdentity) -> bool;
+    fn is_destroyed(&self, form: &HostIdentity) -> bool;
 }
 
 /// What a script asks the host to do. Effects come out of a run in the order they were made.
@@ -38,9 +39,12 @@ pub enum ScriptEffect {
         target: HostIdentity,
         name: String,
     },
+    /// `default_processing_only`: the target does its default activation without telling its
+    /// own scripts.
     Activate {
         target: HostIdentity,
         activator: Option<HostIdentity>,
+        default_processing_only: bool,
     },
     SetEnabled {
         target: HostIdentity,
@@ -50,5 +54,9 @@ pub enum ScriptEffect {
         target: HostIdentity,
         blocked: bool,
         hide_text: bool,
+    },
+    SetDestroyed {
+        target: HostIdentity,
+        destroyed: bool,
     },
 }

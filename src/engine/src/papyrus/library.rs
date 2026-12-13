@@ -66,7 +66,7 @@ impl Library {
         let result = self.load(name);
         self.loading.pop();
         if let Err(error) = &result {
-            tracing::warn!(script = %name, "cannot load the script: {error}");
+            tracing::warn!(target: super::LOG_TARGET, script = %name, "cannot load the script: {error}");
         }
         self.classes.insert(name.clone(), result.clone());
         result

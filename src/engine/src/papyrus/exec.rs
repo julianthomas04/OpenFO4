@@ -479,7 +479,9 @@ impl Machine {
     ///
     /// ASSUMED: an object value that is not seen through a script (a property filled from the
     /// attachment data, a form a native returned) still reaches the functions of the scripts
-    /// attached to the form.
+    /// attached to the form. A form the host never reported reaches the native functions of the
+    /// type a property declares for it (a `Scene` property answers `IsPlaying`); a scripted
+    /// function would run without its instance, so it is not reached that way.
     fn resolve_method(&mut self, object: ObjectValue, name: &Name) -> Option<Callee> {
         let world = &self.world;
         let in_instance = |id: InstanceId| {
@@ -502,9 +504,16 @@ impl Machine {
         {
             return Some(callee);
         }
-        let native_type = form.native_type.clone()?;
-        let class = self.library.class(&native_type).ok()?;
+        let (type_name, natives_only) = match (&form.native_type, &form.declared_type) {
+            (Some(native), _) => (native.clone(), false),
+            (None, Some(declared)) => (declared.clone(), true),
+            (None, None) => return None,
+        };
+        let class = self.library.class(&type_name).ok()?;
         let function = Rc::clone(class.default_functions.get(name)?);
+        if natives_only && !function.is_native {
+            return None;
+        }
         Some(Callee {
             function,
             instance: None,
@@ -1444,7 +1453,7 @@ mod tests {
         let mut harness = Harness::new(Scripts::with_base_types().add(other).add(user));
         harness.attach("other", "Other");
         let properties = crate::papyrus::properties::parse_properties(
-            r#"[{"name": "Target", "type": "object", "value": {"form": "other"}}]"#,
+            r#"[{"name": "Target", "type": "object", "value": {"form_key": "other", "alias": -1}}]"#,
         )
         .unwrap();
         harness.attach_with(REF, "T", &properties);

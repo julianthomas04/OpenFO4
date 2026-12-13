@@ -615,9 +615,10 @@ mod tests {
             .function(func("OnOther").trace(string("b")));
         let mut harness = harness([callee, caller]);
         harness.attach("y", "Y");
-        let other =
-            parse_properties(r#"[{"name": "Other", "type": "object", "value": {"form": "y"}}]"#)
-                .unwrap();
+        let other = parse_properties(
+            r#"[{"name": "Other", "type": "object", "value": {"form_key": "y", "alias": -1}}]"#,
+        )
+        .unwrap();
         harness.attach_with("x", "X", &other);
         harness
     }
@@ -652,7 +653,7 @@ mod tests {
         let mut harness = harness([a, b]);
         let to = |form: &str| {
             parse_properties(&format!(
-                r#"[{{"name": "Other", "type": "object", "value": {{"form": "{form}"}}}}]"#
+                r#"[{{"name": "Other", "type": "object", "value": {{"form_key": "{form}", "alias": -1}}}}]"#
             ))
             .unwrap()
         };

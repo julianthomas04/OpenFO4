@@ -147,7 +147,7 @@ impl Machine {
                 FrameBody::StateChange { .. } => None,
             });
         let Some((frame, function, pc)) = location else {
-            tracing::error!("papyrus: {message}");
+            tracing::error!(target: super::LOG_TARGET, "papyrus: {message}");
             return;
         };
         let state = frame
@@ -156,6 +156,7 @@ impl Machine {
             .map_or_else(|| function.state.to_string(), |i| i.state.to_string());
         let instruction = pc.saturating_sub(1);
         tracing::error!(
+            target: super::LOG_TARGET,
             script = %function.script,
             state = %state,
             function = %function.name,
@@ -174,7 +175,7 @@ impl Machine {
             .entry(key.clone())
             .or_insert(0);
         if *count == 0 {
-            tracing::warn!("papyrus: the native function {key} is not implemented");
+            tracing::warn!(target: super::LOG_TARGET, "papyrus: the native function {key} is not implemented");
         }
         *count += 1;
     }
@@ -193,11 +194,12 @@ impl Machine {
         for input in inputs {
             let name = Name::new(&input.name);
             let Some(property) = class.property(&name) else {
-                tracing::warn!(script = %class.name, "papyrus: the script has no property {name}");
+                tracing::warn!(target: super::LOG_TARGET, script = %class.name, "papyrus: the script has no property {name}");
                 continue;
             };
             let PropertyAccess::Auto { slot } = property.access else {
                 tracing::warn!(
+                    target: super::LOG_TARGET,
                     script = %class.name,
                     "papyrus: the property {name} has accessors, its attached value is ignored"
                 );

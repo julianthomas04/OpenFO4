@@ -52,6 +52,16 @@ pub(super) const NATIVES: &[NativeEntry] = &[
         function: "Is3DLoaded",
         call: is_3d_loaded,
     },
+    NativeEntry {
+        script: SCRIPT,
+        function: "SetDestroyed",
+        call: set_destroyed,
+    },
+    NativeEntry {
+        script: SCRIPT,
+        function: "IsDestroyed",
+        call: is_destroyed,
+    },
 ];
 
 /// `bool Activate(ObjectReference akActivator, bool abDefaultProcessingOnly = false)`
@@ -60,7 +70,12 @@ pub(super) const NATIVES: &[NativeEntry] = &[
 fn activate(call: &mut NativeCall<'_>) -> Result<NativeOutcome, NativeError> {
     let target = call.self_identity()?;
     let activator = call.object(0)?.map(|object| call.identity(object));
-    call.emit(ScriptEffect::Activate { target, activator });
+    let default_processing_only = call.bool(1)?;
+    call.emit(ScriptEffect::Activate {
+        target,
+        activator,
+        default_processing_only,
+    });
     Ok(NativeOutcome::Return(Value::Bool(true)))
 }
 
@@ -94,18 +109,25 @@ fn set_enabled(call: &mut NativeCall<'_>, enabled: bool) -> Result<NativeOutcome
 
 /// `bool IsEnabled()`
 fn is_enabled(call: &mut NativeCall<'_>) -> Result<NativeOutcome, NativeError> {
-    let form = call.self_identity()?;
-    Ok(NativeOutcome::Return(Value::Bool(
-        call.host.is_enabled(&form),
-    )))
+    let enabled = enabled_now(call)?;
+    Ok(NativeOutcome::Return(Value::Bool(enabled)))
 }
 
 /// `bool IsDisabled()`
 fn is_disabled(call: &mut NativeCall<'_>) -> Result<NativeOutcome, NativeError> {
+    let enabled = enabled_now(call)?;
+    Ok(NativeOutcome::Return(Value::Bool(!enabled)))
+}
+
+/// Whether the self form is enabled, counting an `Enable` or `Disable` made earlier in this run
+/// that the host has not applied yet.
+fn enabled_now(call: &NativeCall<'_>) -> Result<bool, NativeError> {
     let form = call.self_identity()?;
-    Ok(NativeOutcome::Return(Value::Bool(
-        !call.host.is_enabled(&form),
-    )))
+    let pending = call.effects.iter().rev().find_map(|effect| match effect {
+        ScriptEffect::SetEnabled { target, enabled } if *target == form => Some(*enabled),
+        _ => None,
+    });
+    Ok(pending.unwrap_or_else(|| call.host.is_enabled(&form)))
 }
 
 /// `ObjectReference GetLinkedRef(Keyword apKeyword = None)`
@@ -135,4 +157,23 @@ fn is_3d_loaded(call: &mut NativeCall<'_>) -> Result<NativeOutcome, NativeError>
     Ok(NativeOutcome::Return(Value::Bool(
         call.host.is_3d_loaded(&form),
     )))
+}
+
+/// `SetDestroyed(bool abDestroyed = true)`
+fn set_destroyed(call: &mut NativeCall<'_>) -> Result<NativeOutcome, NativeError> {
+    let target = call.self_identity()?;
+    let destroyed = call.bool(0)?;
+    call.emit(ScriptEffect::SetDestroyed { target, destroyed });
+    Ok(done())
+}
+
+/// `bool IsDestroyed()`, counting a `SetDestroyed` made earlier in this run.
+fn is_destroyed(call: &mut NativeCall<'_>) -> Result<NativeOutcome, NativeError> {
+    let form = call.self_identity()?;
+    let pending = call.effects.iter().rev().find_map(|effect| match effect {
+        ScriptEffect::SetDestroyed { target, destroyed } if *target == form => Some(*destroyed),
+        _ => None,
+    });
+    let destroyed = pending.unwrap_or_else(|| call.host.is_destroyed(&form));
+    Ok(NativeOutcome::Return(Value::Bool(destroyed)))
 }

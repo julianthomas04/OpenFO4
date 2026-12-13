@@ -24,6 +24,9 @@ pub(crate) struct FormEntry {
     pub identity: HostIdentity,
     /// Unknown for forms that only appear in property values.
     pub native_type: Option<Name>,
+    /// The type a property holding the form declares, for forms the host never reported; only
+    /// native functions are reached through it.
+    pub declared_type: Option<Name>,
     /// In attachment order.
     pub attached: Vec<InstanceId>,
 }
@@ -104,10 +107,19 @@ impl FormTable {
                 key: key.to_owned(),
             },
             native_type: None,
+            declared_type: None,
             attached: Vec::new(),
         });
         self.by_key.insert(key.to_owned(), handle);
         handle
+    }
+
+    /// Remembers the type a property declares for the form, unless a type is known already.
+    pub fn note_declared_type(&mut self, handle: FormHandle, ty: &Name) {
+        let entry = &mut self.entries[handle.0 as usize];
+        if entry.declared_type.is_none() {
+            entry.declared_type = Some(ty.clone());
+        }
     }
 
     pub fn find(&self, identity: &HostIdentity) -> Option<FormHandle> {

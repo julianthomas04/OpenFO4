@@ -336,6 +336,7 @@ mod tests {
                 ScriptEffect::Activate {
                     target: target.clone(),
                     activator: Some(identity("player")),
+                    default_processing_only: false,
                 },
                 ScriptEffect::PlayAnimation {
                     target: target.clone(),
@@ -393,6 +394,113 @@ mod tests {
     }
 
     #[test]
+    fn is_destroyed_asks_the_host() {
+        for (destroyed, expected) in [(false, false), (true, true)] {
+            let mut harness = harness_with(on_init(query("IsDestroyed")));
+            if destroyed {
+                harness.host.destroyed.insert(REF.into());
+            }
+            assert_eq!(run(&mut harness).1, Value::Bool(expected), "{destroyed}");
+        }
+    }
+
+    #[test]
+    fn set_destroyed_becomes_an_effect_that_later_queries_of_the_run_see() {
+        let body = func("OnInit")
+            .local("answer", "Bool")
+            .method("SetDestroyed", id("self"), "::nonevar", vec![boolean(true)])
+            .method("IsDestroyed", id("self"), "answer", vec![])
+            .op(
+                crate::papyrus::opcode::Opcode::Assign,
+                [id("result"), id("answer")],
+            );
+        let mut harness = harness_with(on_init(body));
+
+        let (effects, result) = run(&mut harness);
+
+        assert_eq!(
+            effects,
+            [ScriptEffect::SetDestroyed {
+                target: identity(REF),
+                destroyed: true
+            }]
+        );
+        assert_eq!(result, Value::Bool(true));
+    }
+
+    #[test]
+    fn a_disable_earlier_in_the_run_answers_is_disabled_before_the_host_applied_it() {
+        let body = func("OnInit")
+            .local("answer", "Bool")
+            .method("Disable", id("self"), "::nonevar", vec![boolean(false)])
+            .method("IsDisabled", id("self"), "answer", vec![])
+            .op(
+                crate::papyrus::opcode::Opcode::Assign,
+                [id("result"), id("answer")],
+            );
+        let mut harness = harness_with(on_init(body));
+
+        assert_eq!(run(&mut harness).1, Value::Bool(true));
+    }
+
+    #[test]
+    fn activate_with_default_processing_only_says_so_in_its_effect() {
+        let body = func("OnInit").method(
+            "Activate",
+            id("self"),
+            "::nonevar",
+            vec![none(), boolean(true)],
+        );
+        let mut harness = harness_with(on_init(body));
+
+        assert_eq!(
+            run(&mut harness).0,
+            [ScriptEffect::Activate {
+                target: identity(REF),
+                activator: None,
+                default_processing_only: true,
+            }]
+        );
+    }
+
+    #[test]
+    fn a_property_form_reaches_the_native_functions_of_its_declared_type() {
+        let scene = script("Scene")
+            .parent("Form")
+            .function(func("IsPlaying").native().returns("Bool"))
+            .function(func("Describe").returns("String").ret(string("scripted")));
+        let user = on_init(
+            func("OnInit")
+                .local("playing", "Bool")
+                .local("text", "String")
+                .method("IsPlaying", id("::Scene_var"), "playing", vec![])
+                .method("Describe", id("::Scene_var"), "text", vec![])
+                .op(
+                    crate::papyrus::opcode::Opcode::Assign,
+                    [id("result"), id("playing")],
+                ),
+        )
+        .variable("::Scene_var", "Scene", none())
+        .auto_property("TheScene", "Scene", "::Scene_var");
+        let mut harness = Harness::new(Scripts::with_base_types().add(scene).add(user));
+        let properties = parse_properties(
+            r#"[{"name": "TheScene", "type": "object", "value": {"form_key": "scene", "alias": -1}}]"#,
+        )
+        .unwrap();
+        harness.attach_with(REF, "T", &properties);
+
+        let (_, result) = run(&mut harness);
+
+        let stats = harness.vm.stats();
+        assert_eq!(result, Value::Bool(false));
+        assert_eq!(stats.unbound_natives.get("Scene.IsPlaying"), Some(&1));
+        assert_eq!(
+            stats.errors, 1,
+            "the scripted Describe has no instance to run in"
+        );
+    }
+
+    #[test]
     fn get_linked_ref_follows_the_unnamed_link_or_the_keyword() {
         let body = func("OnInit")
             .local("plain", "ObjectReference")
@@ -411,7 +519,7 @@ mod tests {
             .auto_property("LinkKeyword", "Keyword", "::Keyword_var");
         let mut harness = Harness::new(Scripts::with_base_types().add(builder));
         let keyword = parse_properties(
-            r#"[{"name": "LinkKeyword", "type": "object", "value": {"form": "kw"}}]"#,
+            r#"[{"name": "LinkKeyword", "type": "object", "value": {"form_key": "kw", "alias": -1}}]"#,
         )
         .unwrap();
         harness.attach_with(REF, "T", &keyword);
@@ -452,13 +560,8 @@ mod tests {
                     .method("NativeFloat", id("self"), "f", vec![])
                     .method("NativeString", id("self"), "s", vec![])
                     .method("GetCurrentLocation", id("self"), "o", vec![])
-                    .method("SetDestroyed", id("self"), "::nonevar", vec![boolean(true)])
-                    .method(
-                        "SetDestroyed",
-                        id("self"),
-                        "::nonevar",
-                        vec![boolean(false)],
-                    ),
+                    .method("SetOpen", id("self"), "::nonevar", vec![boolean(true)])
+                    .method("SetOpen", id("self"), "::nonevar", vec![boolean(false)]),
             );
         let mut harness = harness_with(natives);
         harness.run();
@@ -479,7 +582,7 @@ mod tests {
         );
         let expected: BTreeMap<String, u64> = [
             ("ObjectReference.GetCurrentLocation", 1),
-            ("ObjectReference.SetDestroyed", 2),
+            ("ObjectReference.SetOpen", 2),
             ("T.NativeBool", 1),
             ("T.NativeFloat", 1),
             ("T.NativeInt", 1),
@@ -531,6 +634,8 @@ mod tests {
             ("ObjectReference", "GetLinkedRef"),
             ("ObjectReference", "BlockActivation"),
             ("ObjectReference", "Is3DLoaded"),
+            ("ObjectReference", "SetDestroyed"),
+            ("ObjectReference", "IsDestroyed"),
             ("Actor", "IsInCombat"),
             ("ScriptObject", "GotoState"),
             ("ScriptObject", "GetState"),

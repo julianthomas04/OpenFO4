@@ -1,6 +1,10 @@
 //! Papyrus, the game's scripting language: loading of the compiled `.pex` scripts and the virtual
 //! machine that runs them.
 
+/// The log target of everything the virtual machine and its host glue report, so a capture can be
+/// checked from the log alone.
+pub const LOG_TARGET: &str = "openfo4::papyrus";
+
 mod class;
 mod code;
 pub mod effects;
