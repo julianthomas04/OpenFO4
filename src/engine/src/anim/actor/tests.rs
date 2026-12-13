@@ -162,29 +162,34 @@ fn gun_graph(raises_draw_events: bool) -> crate::anim::behavior::format::Behavio
     graph.file(machine)
 }
 
-/// Idle until `g_pipboyOpen` raises it (`pipboyOpened` near the end of the raise);
-/// `pipboyClose` lowers it, annotating `ReevaluateGraphState` before the end.
+/// Idle until `g_pipboyOpen` raises it from any state. Like the real graph, it handles
+/// `pipboyClose` only once the raise clip ended into the held state, and drops it before:
+/// `pipboyOpened` comes with the end of the raise, `pipboyClose` lowers it, annotating
+/// `ReevaluateGraphState` before the end.
 fn pipboy_graph() -> crate::anim::behavior::format::BehaviorFile {
     let mut graph = Graph::new("Behaviors/Pipboy.hkx");
     let open = graph.event("g_pipboyOpen");
     let opened = graph.event("pipboyOpened");
     let close = graph.event("pipboyClose");
+    let next = graph.event("_next");
     let idle_clip = graph.clip("Idle", "PipIdle.hkt", "looping");
     let up_clip = graph.clip_with_triggers(
         "Up",
         "PipUp.hkt",
         "singlePlay",
-        vec![trigger(0.25, opened, false)],
+        vec![trigger(0.0, opened, true), trigger(0.0, next, true)],
     );
+    let held_clip = graph.clip("Held", "PipUp.hkt", "looping");
     let down_clip = graph.clip("Down", "PipDown.hkt", "singlePlay");
     let idle = graph.state("Root", 0, idle_clip, vec![]);
-    let up = graph.state("Up", 1, up_clip, vec![]);
+    let up = graph.state("Up", 1, up_clip, vec![transition(next, 3)]);
     let down = graph.state("Down", 2, down_clip, vec![]);
+    let held = graph.state("Held", 3, held_clip, vec![transition(close, 2)]);
     let machine = graph.machine(
         "Pipboy",
-        &[idle, up, down],
+        &[idle, up, down, held],
         0,
-        vec![transition(open, 1), transition(close, 2)],
+        vec![transition(open, 1)],
     );
     graph.file(machine)
 }
@@ -435,6 +440,35 @@ fn the_pipboy_replaces_a_drawn_weapon_and_gives_it_back_drawn() {
     let back = actor.idle(1.0, &[]);
     assert_eq!(back, [ActorEvent::PipboyLowered, ActorEvent::WeaponShown]);
     assert_arm(&actor, GUN_READY);
+}
+
+#[test]
+fn a_close_given_while_the_pipboy_still_rises_waits_for_the_raise_and_then_lowers_it() {
+    let mut actor = actor();
+    actor.idle(0.5, &[]);
+    actor.idle(0.1, &[ActorCommand::PipboyOpen]);
+    let closing = actor.idle(0.05, &[ActorCommand::PipboyClose]);
+    assert!(closing.is_empty(), "the arm is still rising: {closing:?}");
+
+    let events = actor.idle(1.5, &[]);
+    assert_eq!(
+        events,
+        [ActorEvent::PipboyRaised, ActorEvent::PipboyLowered],
+        "lowered well inside the transition timeout"
+    );
+    assert_arm(&actor, UNARMED_IDLE);
+}
+
+#[test]
+fn a_close_and_a_reopen_while_the_pipboy_still_rises_leave_it_up_without_a_lowering() {
+    let mut actor = actor();
+    actor.idle(0.1, &[ActorCommand::PipboyOpen]);
+    actor.idle(0.05, &[ActorCommand::PipboyClose]);
+    actor.idle(0.05, &[ActorCommand::PipboyOpen]);
+
+    let events = actor.idle(1.5, &[]);
+    assert_eq!(events, [ActorEvent::PipboyRaised]);
+    assert_arm(&actor, PIPBOY_UP);
 }
 
 #[test]

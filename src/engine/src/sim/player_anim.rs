@@ -553,6 +553,29 @@ mod tests {
     }
 
     #[test]
+    fn closing_while_the_arm_still_rises_ends_with_the_pipboy_down_and_the_arm_lowered() {
+        for steps_before_close in 1..=20 {
+            let mut sim = animated_player();
+            sim.apply(SimCommand::PipBoy(PipBoyAction::Open));
+            for _ in 0..steps_before_close {
+                sim.tick(FIXED_DT);
+            }
+            sim.apply(SimCommand::PipBoy(PipBoyAction::Close));
+            frames(&mut sim, 2.0);
+            assert_eq!(
+                sim.pipboy_presence(),
+                PipBoyPresence::Down,
+                "closed {steps_before_close} steps into the raise"
+            );
+            assert_eq!(
+                sim.player_active_states().unwrap().last().map(|s| &**s),
+                Some("Idle"),
+                "closed {steps_before_close} steps into the raise: the arm is still up"
+            );
+        }
+    }
+
+    #[test]
     fn opening_and_closing_between_two_steps_leaves_the_pipboy_down() {
         let mut sim = animated_player();
         sim.apply(SimCommand::PipBoy(PipBoyAction::Open));

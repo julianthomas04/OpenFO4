@@ -55,6 +55,12 @@ enum Phase {
     },
     /// The sheathe ended; the unarmed graph goes in next.
     Sheathed,
+    /// The Pip-Boy was told to raise and has not reported it raised. The Pip-Boy's graph handles
+    /// its close event only once the raise is over and drops it before, so a close is held back
+    /// until the graph reports the raise.
+    Raising {
+        elapsed: f32,
+    },
     Lowering {
         elapsed: f32,
     },
@@ -145,7 +151,7 @@ impl Loadout {
         }
         if self.slot == Slot::Pipboy {
             return match self.phase {
-                Phase::Lowering { .. } => None,
+                Phase::Lowering { .. } | Phase::Raising { .. } => None,
                 Phase::Lowered => Some(self.leave_pipboy(bindings, out)),
                 _ => {
                     self.phase = Phase::Lowering { elapsed: 0.0 };
@@ -223,6 +229,15 @@ impl Loadout {
                     self.phase = Phase::Sheathing { elapsed };
                 }
             }
+            Phase::Raising { elapsed } => {
+                let elapsed = elapsed + dt;
+                self.phase =
+                    if raised(bindings.pipboy.raised) || timed_out("Pip-Boy raise", elapsed) {
+                        Phase::Steady
+                    } else {
+                        Phase::Raising { elapsed }
+                    };
+            }
             Phase::Lowering { elapsed } => {
                 let elapsed = elapsed + dt;
                 let lowered = bindings.pipboy.lowered;
@@ -276,7 +291,7 @@ impl Loadout {
         if self.slot == Slot::Pipboy {
             return match self.phase {
                 Phase::Lowering { .. } | Phase::Lowered => {
-                    self.phase = Phase::Steady;
+                    self.phase = Phase::Raising { elapsed: 0.0 };
                     Some(SlotAction::Send(bindings.pipboy.open))
                 }
                 _ => None,
@@ -285,7 +300,7 @@ impl Loadout {
         self.hide_weapon(out);
         self.before_pipboy = self.slot;
         self.slot = Slot::Pipboy;
-        self.phase = Phase::Steady;
+        self.phase = Phase::Raising { elapsed: 0.0 };
         Some(swap(SwapTarget::Pipboy, None, Some(bindings.pipboy.open)))
     }
 

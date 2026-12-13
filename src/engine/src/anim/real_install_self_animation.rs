@@ -806,3 +806,47 @@ fn visible_share(
     }
     inside as f32 / total as f32
 }
+
+/// Longest the real arm takes from a close to the Pip-Boy being down, counted from the end of the
+/// raise it waits for; the transition timeout (5 s) would show as far longer.
+const CLOSE_WITHIN_SECONDS: f32 = 2.5;
+/// The unarmed graph's idle state, the arm back at the player's side.
+const UNARMED_IDLE_STATE: &str = "MTIdle";
+
+/// An animated player standing for half a second, then opening the Pip-Boy and stepping on.
+fn player_opening(install: &Install, steps_after_open: usize) -> SimWorld {
+    let mut events = Vec::new();
+    let mut sim = run(
+        spawned_at(animated_player(install), SPAWN_AT),
+        0.5,
+        &mut events,
+    );
+    sim.apply(SimCommand::PipBoy(PipBoyAction::Open));
+    for _ in 0..steps_after_open {
+        sim.tick(FIXED_DT);
+    }
+    sim
+}
+
+#[test]
+#[ignore = "needs the converted first-person behaviors, clips and database in the install"]
+fn closing_the_pipboy_at_any_moment_of_its_raise_lowers_the_arm_and_lets_the_world_run() {
+    let install = Install::open();
+    for steps_before_close in (1..=150).step_by(3) {
+        let mut sim = player_opening(&install, steps_before_close);
+        sim.apply(SimCommand::PipBoy(PipBoyAction::Close));
+        let mut events = Vec::new();
+        let sim = run(sim, CLOSE_WITHIN_SECONDS + 1.0, &mut events);
+        let states = state_names(&sim);
+        assert!(
+            sim.pipboy_presence().is_down(),
+            "closed {steps_before_close} steps into the raise: presence {:?}, states {states:?}",
+            sim.pipboy_presence()
+        );
+        assert_eq!(
+            states.last().map(String::as_str),
+            Some(UNARMED_IDLE_STATE),
+            "closed {steps_before_close} steps into the raise: the arm is still up"
+        );
+    }
+}
