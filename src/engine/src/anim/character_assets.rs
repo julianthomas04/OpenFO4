@@ -11,7 +11,7 @@ use thiserror::Error;
 use super::gltf_import::{AnimationAsset, ImportError};
 use super::pose::{PoseError, local_to_model};
 use super::pose_ops::AdditiveMode;
-use super::skeleton::Skeleton;
+use super::skeleton::{Skeleton, SkeletonError};
 use crate::assets::layout::MESHES_DIR;
 
 pub const ANIM_INDEX_FILE: &str = "skeleton.anims.json";
@@ -72,6 +72,8 @@ pub enum SkeletonLoadError {
     File(#[from] AnimationFileError),
     #[error("skeleton '{0}' has no joints")]
     Empty(String),
+    #[error("rig of clip pack '{path}' does not fit the skeleton: {source}")]
+    Rig { path: String, source: SkeletonError },
 }
 
 /// One clip pack as listed by the converter's index: the clip names are known
@@ -182,6 +184,21 @@ impl CharacterAssets {
     pub fn load_skeleton(&self) -> Result<Skeleton, SkeletonLoadError> {
         load_skeleton(&self.skeleton_path)
     }
+
+    /// The skeleton plus the bones of the rig the clips are authored on that it lacks, e.g. the
+    /// weapon bones the converted render skeleton does not carry. The packs of a folder share
+    /// one rig, so the first pack gives it.
+    pub fn load_rig_skeleton(&self) -> Result<Skeleton, SkeletonLoadError> {
+        let skeleton = self.load_skeleton()?;
+        let Some(pack) = self.packs.first() else {
+            return Ok(skeleton);
+        };
+        let path = format!("{}/{}", self.dir, pack.file);
+        let rig = load_skeleton_only(&path)?;
+        skeleton
+            .extended_with(&rig)
+            .map_err(|source| SkeletonLoadError::Rig { path, source })
+    }
 }
 
 fn read_index(path: &str) -> Result<AnimIndex, AnimIndexError> {
@@ -256,6 +273,18 @@ pub fn load_animation_file(path: &str) -> Result<AnimationAsset, AnimationFileEr
         });
     }
     AnimationAsset::load(path).map_err(|source| AnimationFileError::Import {
+        path: path.to_owned(),
+        source,
+    })
+}
+
+fn load_skeleton_only(path: &str) -> Result<Skeleton, AnimationFileError> {
+    if !Path::new(path).is_file() {
+        return Err(AnimationFileError::Missing {
+            path: path.to_owned(),
+        });
+    }
+    AnimationAsset::load_skeleton_only(path).map_err(|source| AnimationFileError::Import {
         path: path.to_owned(),
         source,
     })

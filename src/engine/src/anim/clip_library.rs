@@ -52,6 +52,11 @@ impl ClipLibrary {
         self.assets.load_skeleton()
     }
 
+    /// See [`CharacterAssets::load_rig_skeleton`].
+    pub fn load_rig_skeleton(&self) -> Result<Skeleton, SkeletonLoadError> {
+        self.assets.load_rig_skeleton()
+    }
+
     pub fn clip(&mut self, name: &str) -> Result<&Arc<Clip>, ClipLibraryError> {
         let file = self
             .assets

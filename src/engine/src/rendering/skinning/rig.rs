@@ -147,19 +147,19 @@ impl CreatureRig {
         ))
     }
 
-    /// A rig of the skeleton at `skeleton_path` wearing meshes from anywhere, e.g. the
+    /// A rig of `skeleton` wearing meshes from anywhere, e.g. the
     /// first-person skeleton with bodies of another folder. Paths are full file paths. Skin joints
     /// of the bodies that the skeleton lacks are merged into it (see `merge_missing_skin_joints`),
     /// so the rig's pose has one matrix per merged joint. Helper joints that hang below no bone in
     /// a body are placed by the skeleton at `reference_skeleton_path`. It has no clip packs.
     pub fn from_paths(
         name: &str,
-        skeleton_path: &str,
+        skeleton: &Skeleton,
         reference_skeleton_path: &str,
         body_paths: &[impl AsRef<str>],
         gpu: &mut CharacterGpuContext,
     ) -> Result<Self, CreatureLoadError> {
-        let assets = RigAssets::parse(skeleton_path, reference_skeleton_path, body_paths)?;
+        let assets = RigAssets::parse(skeleton, reference_skeleton_path, body_paths)?;
         let meshes = upload_bodies(&assets.bodies, gpu)?;
         Ok(Self::assemble(
             name.to_owned(),
@@ -403,14 +403,13 @@ pub(crate) struct RigAssets {
 
 impl RigAssets {
     pub(crate) fn parse(
-        skeleton_path: &str,
+        skeleton: &Skeleton,
         reference_skeleton_path: &str,
         body_paths: &[impl AsRef<str>],
     ) -> Result<Self, CreatureLoadError> {
         require_bodies(body_paths)?;
-        let skeleton = load_skeleton(skeleton_path)?;
         let reference = load_skeleton(reference_skeleton_path)?;
-        let skeleton = merge_missing_skin_joints(&skeleton, &reference, body_paths)?;
+        let skeleton = merge_missing_skin_joints(skeleton, &reference, body_paths)?;
         let bodies = parse_bodies(body_paths, &skeleton)?;
         Ok(Self {
             rest_model_pose: rest_model_pose(&skeleton)?,
@@ -530,6 +529,12 @@ mod tests {
         hands: String,
     }
 
+    impl Folders {
+        fn bare(&self) -> Skeleton {
+            crate::anim::character_assets::load_skeleton(&self.skeleton).unwrap()
+        }
+    }
+
     fn folders() -> Folders {
         let root = tempfile::tempdir().unwrap();
         for dir in ["player", "bodies"] {
@@ -559,7 +564,7 @@ mod tests {
         let folders = folders();
 
         let assets = RigAssets::parse(
-            &folders.skeleton,
+            &folders.bare(),
             &folders.skeleton,
             &[&folders.body, &folders.hands],
         )
@@ -601,7 +606,7 @@ mod tests {
         let missing = format!("{}.missing", folders.body);
 
         let error = RigAssets::parse(
-            &folders.skeleton,
+            &folders.bare(),
             &folders.skeleton,
             &[&folders.body, &missing],
         )
@@ -618,7 +623,7 @@ mod tests {
     fn a_rig_without_bodies_is_rejected() {
         let folders = folders();
 
-        let error = RigAssets::parse(&folders.skeleton, &folders.skeleton, &[] as &[&str])
+        let error = RigAssets::parse(&folders.bare(), &folders.skeleton, &[] as &[&str])
             .err()
             .unwrap();
 
@@ -638,7 +643,7 @@ mod tests {
             ),
         );
 
-        let error = RigAssets::parse(&folders.skeleton, &folders.skeleton, &[&broken])
+        let error = RigAssets::parse(&folders.bare(), &folders.skeleton, &[&broken])
             .err()
             .unwrap();
 

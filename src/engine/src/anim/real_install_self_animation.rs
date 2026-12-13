@@ -88,7 +88,7 @@ impl Install {
     pub(super) fn skeleton(&self) -> Skeleton {
         ClipLibrary::open(&self.assets, FIRST_PERSON_ASSETS_DIR)
             .expect("first-person clip index")
-            .load_skeleton()
+            .load_rig_skeleton()
             .expect("first-person skeleton")
     }
 
@@ -394,6 +394,37 @@ fn the_player_race_has_first_person_subgraphs_for_unarmed_pipboy_and_the_pistol(
             subgraph.anim_paths.len()
         );
     }
+}
+
+fn unknown_bones(report: &GraphReport) -> Vec<String> {
+    report
+        .entries()
+        .iter()
+        .filter_map(|entry| match &entry.issue {
+            Issue::UnknownBone { bone } => Some(bone.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+#[ignore = "needs the converted first-person behaviors, clips and subgraph data in the install"]
+fn every_bone_the_graphs_reference_is_in_the_first_person_skeleton() {
+    let install = Install::open();
+    let selector = install.selector();
+    let keywords = install.weapon_keywords(TEN_MM);
+    let mut behaviors = install.behavior_files();
+    let (_, root_report) = compile_root(&install, &mut behaviors);
+    let mut unknown = vec![("root".to_owned(), unknown_bones(&root_report))];
+    for (what, subgraph) in selected_subgraphs(&selector, &keywords) {
+        let player = player_with(&install, subgraph);
+        unknown.push((what.to_owned(), unknown_bones(&player.swap_report)));
+    }
+    unknown.retain(|(_, bones)| !bones.is_empty());
+    assert!(
+        unknown.is_empty(),
+        "bones not in the skeleton: {unknown:#?}"
+    );
 }
 
 #[test]

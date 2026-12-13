@@ -49,6 +49,10 @@ pub enum SkeletonError {
         name: String,
         parent: JointIndex,
     },
+    #[error(
+        "bone {name:?} of the added rig has no parent in the skeleton or among the added bones"
+    )]
+    UnplacedBone { name: String },
 }
 
 #[derive(Clone, Debug)]
@@ -131,6 +135,35 @@ impl Skeleton {
 
     pub fn rest_pose(&self) -> &[Trs] {
         &self.rest
+    }
+
+    /// This skeleton plus every bone of `rig` it lacks (matched by name like [`Self::index_of`]),
+    /// appended in the rig's order after the existing joints, which keep their indices. An added
+    /// bone hangs below its rig parent as found by name and keeps the rig's rest transform for it.
+    /// The rig lists parents before children, so a missing parent is added before its child.
+    pub fn extended_with(&self, rig: &Self) -> Result<Self, SkeletonError> {
+        let mut extended = self.clone();
+        for (bone, name) in rig.names.iter().enumerate() {
+            if extended.index_of(name).is_some() {
+                continue;
+            }
+            let parent = rig.parents[bone]
+                .and_then(|parent| extended.index_of(&rig.names[parent as usize]))
+                .ok_or_else(|| SkeletonError::UnplacedBone { name: name.clone() })?;
+            let joint = extended.names.len() as JointIndex;
+            extended.names.push(name.clone());
+            extended.index_by_name.insert(name.clone(), joint);
+            extended
+                .index_by_lowercase_name
+                .entry(name.to_lowercase())
+                .or_insert(joint);
+            extended.parents.push(Some(parent));
+            extended.rest.push(rig.rest[bone]);
+        }
+        if extended.names.len() > JointIndex::MAX as usize + 1 {
+            return Err(SkeletonError::TooManyJoints(extended.names.len()));
+        }
+        Ok(extended)
     }
 
     /// An exact name match wins; otherwise the name is matched ignoring case.

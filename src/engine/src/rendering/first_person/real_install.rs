@@ -73,12 +73,12 @@ impl Install {
 
     /// Reads the bodies as the game does, against the first-person skeleton.
     fn parse_rig(&self, bodies: &[String]) -> RigAssets {
-        let skeleton_path = ClipLibrary::open(&self.assets, FIRST_PERSON_ASSETS_DIR)
+        let skeleton = ClipLibrary::open(&self.assets, FIRST_PERSON_ASSETS_DIR)
             .expect("first-person clip index")
-            .skeleton_path()
-            .to_owned();
+            .load_rig_skeleton()
+            .expect("first-person skeleton");
         RigAssets::parse(
-            &skeleton_path,
+            &skeleton,
             &full_path(&self.assets, THIRD_PERSON_SKELETON),
             bodies,
         )

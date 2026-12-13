@@ -8,7 +8,7 @@ use glam::{Mat4, Quat, Vec3};
 
 use crate::anim::first_person_eye::CAMERA_BONE;
 use crate::anim::pose::{PoseError, local_to_model};
-use crate::anim::skeleton::{JointIndex, Trs};
+use crate::anim::skeleton::{JointIndex, Skeleton, Trs};
 use crate::bethesda_space::rotation_to_engine;
 use crate::rendering::first_person::attachment::CarrierPose;
 use crate::rendering::skinning::CharacterSystem;
@@ -101,19 +101,19 @@ pub struct FirstPersonBody {
 }
 
 impl FirstPersonBody {
-    /// Loads the skeleton and body meshes (full file paths). Joints the skeleton lacks are merged
+    /// Loads the body meshes (full file paths) onto `skeleton`. Joints the skeleton lacks are merged
     /// in after its own joints, so a pose of the skeleton's joints poses the rig's first joints and
     /// the merged ones keep their rest pose; `reference_skeleton_path` places those that hang below
     /// no bone.
     pub fn load(
         gpu: &mut CharacterGpuContext,
-        skeleton_path: &str,
+        skeleton: &Skeleton,
         reference_skeleton_path: &str,
         body_paths: &[impl AsRef<str>],
     ) -> Result<Self, BodyError> {
         let rig = Arc::new(CreatureRig::from_paths(
             RIG_NAME,
-            skeleton_path,
+            skeleton,
             reference_skeleton_path,
             body_paths,
             gpu,

@@ -1,6 +1,7 @@
 //! The player's first-person body, posed every frame from the sim's player animation.
 
 use std::path::Path;
+use std::sync::Arc;
 
 use egui::{Pos2, Rect, Vec2};
 use glam::Mat4;
@@ -89,7 +90,7 @@ impl CarriedWeapon {
 struct Wardrobe {
     db: DbClient,
     asset_root: String,
-    skeleton_path: String,
+    skeleton: Arc<Skeleton>,
     race: String,
     screen_material: u32,
     /// What the body is dressed for now.
@@ -129,7 +130,7 @@ impl Wardrobe {
         )?;
         FirstPersonBody::load(
             gpu,
-            &self.skeleton_path,
+            &self.skeleton,
             &full_path(&self.asset_root, THIRD_PERSON_SKELETON),
             &paths,
         )
@@ -201,7 +202,7 @@ impl FirstPersonPlayer {
         let wardrobe = Wardrobe {
             db,
             asset_root: asset_root.to_owned(),
-            skeleton_path: animation.skeleton_path,
+            skeleton: animation.skeleton,
             race,
             screen_material,
             dressed_for,

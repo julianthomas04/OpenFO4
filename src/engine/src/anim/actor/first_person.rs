@@ -14,6 +14,7 @@ use crate::anim::character_assets::{
     CharacterAssetsError, FIRST_PERSON_ASSETS_DIR, SkeletonLoadError,
 };
 use crate::anim::clip_library::ClipLibrary;
+use crate::anim::skeleton::Skeleton;
 use crate::anim::subgraphs::{
     BehaviorFileError, BehaviorFiles, ClipCatalog, Perspective, SubgraphError, SubgraphSelector,
 };
@@ -129,11 +130,13 @@ pub enum FirstPersonAnimationError {
     Animator(#[from] AnimatorError),
 }
 
-/// The first-person player's animator, and the skeleton file its poses follow.
+/// The first-person player's animator, and the skeleton its poses follow.
 pub struct FirstPersonAnimation {
     pub animator: Box<ActorAnimator>,
-    /// Full path; bodies drawn with these poses must be skinned to this skeleton.
-    pub skeleton_path: String,
+    /// Bodies drawn with these poses must be skinned to this skeleton: the converted one plus the
+    /// bones of the clips' rig it lacks, so the graphs' bone references and the clips' weapon
+    /// tracks all resolve.
+    pub skeleton: Arc<Skeleton>,
 }
 
 /// Loads the first-person graphs, the player race's subgraphs and the first-person clips below
@@ -143,8 +146,7 @@ pub fn load_first_person_animation(
     db: &DbClient,
 ) -> Result<FirstPersonAnimation, FirstPersonAnimationError> {
     let library = ClipLibrary::open(asset_root, FIRST_PERSON_ASSETS_DIR)?;
-    let skeleton = Arc::new(library.load_skeleton()?);
-    let skeleton_path = library.skeleton_path().to_owned();
+    let skeleton = Arc::new(library.load_rig_skeleton()?);
 
     let mut files = BehaviorFiles::open(asset_root, UNIT)?;
     let character = files.character(CHARACTER_FILE)?;
@@ -179,12 +181,13 @@ pub fn load_first_person_animation(
             perspective: Perspective::First,
             actor_keywords: Vec::new(),
             behaviors: Box::new(files),
-            clips: Box::new(ClipCatalog::new(library, skeleton, ANIMATIONS_ROOT)),
+            clips: Box::new(ClipCatalog::new(
+                library,
+                Arc::clone(&skeleton),
+                ANIMATIONS_ROOT,
+            )),
         },
         FIRST_PERSON_BINDINGS,
     )?);
-    Ok(FirstPersonAnimation {
-        animator,
-        skeleton_path,
-    })
+    Ok(FirstPersonAnimation { animator, skeleton })
 }
