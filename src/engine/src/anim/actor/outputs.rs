@@ -31,6 +31,10 @@ pub enum ActorEvent {
     WeaponShown,
     /// The weapon left the hand.
     WeaponHidden,
+    /// The graph starts drawing the equipped weapon: the moment its draw sound belongs to.
+    DrawStarted,
+    /// The weapon in hand starts to be holstered, or is taken from the hand behind the Pip-Boy.
+    HolsterStarted,
     /// The draw of an equipped weapon is complete.
     EquipComplete,
     PipboyRaised,

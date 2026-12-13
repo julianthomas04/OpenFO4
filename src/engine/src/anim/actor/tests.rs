@@ -396,14 +396,17 @@ fn an_equipped_weapon_is_drawn_by_its_graph_and_sheathed_back_to_unarmed() {
     actor.idle(0.1, &[]);
 
     let drawing = actor.idle(0.05, &[equip()]);
-    assert!(drawing.is_empty(), "{drawing:?}");
+    assert_eq!(drawing, [ActorEvent::DrawStarted]);
     assert_arm(&actor, GUN_EQUIP);
     let drawn = actor.idle(1.0, &[]);
     assert_eq!(drawn, [ActorEvent::WeaponShown, ActorEvent::EquipComplete]);
     assert_arm(&actor, GUN_READY);
 
     let sheathed = actor.idle(1.0, &[ActorCommand::Sheathe]);
-    assert_eq!(sheathed, [ActorEvent::WeaponHidden]);
+    assert_eq!(
+        sheathed,
+        [ActorEvent::HolsterStarted, ActorEvent::WeaponHidden]
+    );
     assert_arm(&actor, UNARMED_IDLE);
 }
 
@@ -415,10 +418,13 @@ fn equipping_another_weapon_sheathes_the_drawn_one_first() {
     assert_eq!(
         events,
         [
+            ActorEvent::HolsterStarted,
             ActorEvent::WeaponHidden,
+            ActorEvent::DrawStarted,
             ActorEvent::WeaponShown,
             ActorEvent::EquipComplete
-        ]
+        ],
+        "the new weapon's draw starts only once the old one is holstered"
     );
     assert_arm(&actor, GUN_READY);
 }
@@ -482,7 +488,7 @@ fn an_open_given_while_the_pipboy_lowers_is_ignored_and_the_arm_goes_down() {
         "the arm is still lowering: {reopening:?}"
     );
 
-    let events = actor.idle(3.0, &[]);
+    let events = actor.idle(6.0, &[]);
     assert_eq!(events, [ActorEvent::PipboyLowered]);
     assert_arm(&actor, UNARMED_IDLE);
 }
@@ -511,8 +517,55 @@ fn a_weapon_equipped_while_the_pipboy_is_up_is_drawn_once_it_is_lowered() {
         events,
         [
             ActorEvent::PipboyLowered,
+            ActorEvent::DrawStarted,
             ActorEvent::WeaponShown,
             ActorEvent::EquipComplete
+        ]
+    );
+    assert_arm(&actor, GUN_READY);
+}
+
+#[test]
+fn a_weapon_swapped_behind_the_pipboy_is_holstered_and_the_new_one_drawn_as_it_lowers() {
+    let mut actor = actor();
+    actor.idle(1.0, &[equip()]);
+    actor.idle(1.0, &[ActorCommand::PipboyOpen]);
+    actor.idle(0.5, &[equip()]);
+
+    let events = actor.idle(2.0, &[ActorCommand::PipboyClose]);
+    assert_eq!(
+        events,
+        [
+            ActorEvent::PipboyLowered,
+            ActorEvent::HolsterStarted,
+            ActorEvent::DrawStarted,
+            ActorEvent::WeaponShown,
+            ActorEvent::EquipComplete
+        ]
+    );
+}
+
+#[test]
+fn a_weapon_swapped_during_the_draw_is_holstered_when_the_draw_ends_and_the_new_one_drawn() {
+    let mut actor = actor();
+    let started = actor.idle(0.05, &[equip()]);
+    assert_eq!(started, [ActorEvent::DrawStarted]);
+    let swapped = actor.idle(0.02, &[equip()]);
+    assert!(
+        swapped.is_empty(),
+        "the draw is not interrupted: {swapped:?}"
+    );
+
+    let events = actor.idle(6.0, &[]);
+    assert_eq!(
+        events,
+        [
+            ActorEvent::WeaponShown,
+            ActorEvent::EquipComplete,
+            ActorEvent::HolsterStarted,
+            ActorEvent::WeaponHidden,
+            ActorEvent::DrawStarted,
+            ActorEvent::WeaponShown
         ]
     );
     assert_arm(&actor, GUN_READY);
@@ -522,7 +575,7 @@ fn a_weapon_equipped_while_the_pipboy_is_up_is_drawn_once_it_is_lowered() {
 fn a_draw_the_graph_never_finishes_completes_after_the_timeout() {
     let mut actor = actor_with(&[Role::Mt, Role::Weapon], false).unwrap();
     let before_timeout = actor.idle(4.0, &[equip()]);
-    assert!(before_timeout.is_empty(), "{before_timeout:?}");
+    assert_eq!(before_timeout, [ActorEvent::DrawStarted]);
     let events = actor.idle(2.0, &[]);
     assert_eq!(events, [ActorEvent::WeaponShown, ActorEvent::EquipComplete]);
 }
@@ -531,7 +584,7 @@ fn a_draw_the_graph_never_finishes_completes_after_the_timeout() {
 fn a_weapon_without_a_subgraph_leaves_the_actor_unarmed() {
     let mut actor = actor_with(&[Role::Mt, Role::Pipboy], true).unwrap();
     let events = actor.idle(1.0, &[equip()]);
-    assert!(events.is_empty(), "{events:?}");
+    assert_eq!(events, [ActorEvent::DrawStarted]);
     assert_arm(&actor, UNARMED_IDLE);
 }
 

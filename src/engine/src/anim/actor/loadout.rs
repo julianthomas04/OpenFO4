@@ -183,8 +183,9 @@ impl Loadout {
         }
         let wanted = self.wanted_weapon().map(|weapon| weapon.serial);
         match self.slot {
-            Slot::Unarmed => wanted.map(|serial| self.start_draw(serial, bindings)),
+            Slot::Unarmed => wanted.map(|serial| self.start_draw(serial, bindings, out)),
             Slot::Weapon(serial) if wanted != Some(serial) => {
+                out.push(ActorEvent::HolsterStarted);
                 self.phase = Phase::Sheathing { elapsed: 0.0 };
                 Some(SlotAction::Send(bindings.weapon.unequip))
             }
@@ -318,6 +319,13 @@ impl Loadout {
     fn leave_pipboy(&mut self, bindings: &GraphBindings, out: &mut Vec<ActorEvent>) -> SlotAction {
         self.phase = Phase::Steady;
         let wanted = self.wanted_weapon().map(|weapon| weapon.serial);
+        let comes_back = matches!(
+            (self.before_pipboy, wanted),
+            (Slot::Weapon(before), Some(serial)) if before == serial
+        );
+        if matches!(self.before_pipboy, Slot::Weapon(_)) && !comes_back {
+            out.push(ActorEvent::HolsterStarted);
+        }
         match (self.before_pipboy, wanted) {
             (Slot::Weapon(before), Some(serial)) if before == serial => {
                 self.slot = Slot::Weapon(serial);
@@ -329,7 +337,7 @@ impl Loadout {
                     None,
                 )
             }
-            (_, Some(serial)) => self.start_draw(serial, bindings),
+            (_, Some(serial)) => self.start_draw(serial, bindings, out),
             (_, None) => {
                 self.slot = Slot::Unarmed;
                 swap(SwapTarget::Unarmed, None, None)
@@ -337,7 +345,13 @@ impl Loadout {
         }
     }
 
-    fn start_draw(&mut self, serial: u64, bindings: &GraphBindings) -> SlotAction {
+    fn start_draw(
+        &mut self,
+        serial: u64,
+        bindings: &GraphBindings,
+        out: &mut Vec<ActorEvent>,
+    ) -> SlotAction {
+        out.push(ActorEvent::DrawStarted);
         self.slot = Slot::Weapon(serial);
         self.phase = Phase::Drawing {
             shown_left: bindings.weapon.shown_events_per_draw,
