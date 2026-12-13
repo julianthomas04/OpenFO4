@@ -501,7 +501,10 @@ fn read_skin_vertices(
 }
 
 #[cfg(test)]
-#[allow(clippy::float_cmp, reason = "the loader writes the rigid weights as exact literals")]
+#[allow(
+    clippy::float_cmp,
+    reason = "the loader writes the rigid weights as exact literals"
+)]
 mod tests {
     use super::*;
     use crate::anim::character_assets::load_skeleton;

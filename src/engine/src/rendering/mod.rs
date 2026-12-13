@@ -202,8 +202,8 @@ use crate::rendering::{
     },
     skeleton_overlay::{OverlayView, SkeletonOverlay},
     skinning::{
-        CharacterSystem, gpu_mesh::GpuSkinnedMesh, materials::CharacterGpuContext,
-        character::RenderLayer, pipelines::SkinnedPipelines, scene::Visibility,
+        CharacterSystem, character::RenderLayer, gpu_mesh::GpuSkinnedMesh,
+        materials::CharacterGpuContext, pipelines::SkinnedPipelines, scene::Visibility,
     },
     texture::Texture,
     texture_streaming::{
