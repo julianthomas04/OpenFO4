@@ -1,0 +1,122 @@
+//! Every compiled Papyrus script the installer put into a real installation parses.
+//!
+//! Ignored by default (needs an installation whose `assets/scripts` folder holds the `.pex`
+//! files). Run with `OPENFO4_INSTALL_DIR=<install> cargo test --test papyrus_real_install --
+//! --ignored --nocapture`; the test prints the statistics of the scripts it read.
+
+mod common;
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use openfo4::papyrus::{Opcode, PexFile};
+
+/// The folder of the converted scripts below the asset root.
+const SCRIPTS_DIR: &str = "scripts";
+
+#[derive(Default)]
+struct Statistics {
+    files: usize,
+    failures: Vec<String>,
+    versions: BTreeMap<(u8, u8, u16), usize>,
+    objects: usize,
+    functions: usize,
+    native_functions: usize,
+    instructions: usize,
+    opcodes: BTreeMap<u8, usize>,
+}
+
+impl Statistics {
+    fn record(&mut self, file: &PexFile) {
+        let header = &file.header;
+        *self
+            .versions
+            .entry((header.major, header.minor, header.game_id))
+            .or_default() += 1;
+        self.objects += file.objects.len();
+        for function in file.functions() {
+            self.functions += 1;
+            self.native_functions += usize::from(function.is_native);
+            self.instructions += function.instructions.len();
+            for instruction in &function.instructions {
+                *self.opcodes.entry(instruction.opcode.byte()).or_default() += 1;
+            }
+        }
+    }
+
+    fn print(&self) {
+        println!("files: {}", self.files);
+        println!("parse failures: {}", self.failures.len());
+        for failure in &self.failures {
+            println!("  {failure}");
+        }
+        for ((major, minor, game_id), count) in &self.versions {
+            println!("version {major}.{minor} game id {game_id}: {count} files");
+        }
+        println!("objects: {}", self.objects);
+        println!("functions: {}", self.functions);
+        println!("native-flagged functions: {}", self.native_functions);
+        println!("instructions: {}", self.instructions);
+        println!("opcode histogram:");
+        for opcode in Opcode::all() {
+            let count = self.opcodes.get(&opcode.byte()).copied().unwrap_or(0);
+            println!("  {:>2} {:<20} {count}", opcode.byte(), opcode.mnemonic());
+        }
+        let unseen: Vec<_> = Opcode::all()
+            .filter(|opcode| !self.opcodes.contains_key(&opcode.byte()))
+            .map(Opcode::mnemonic)
+            .collect();
+        println!("opcodes never seen: {unseen:?}");
+    }
+}
+
+fn pex_files(folder: &Path, found: &mut Vec<PathBuf>) {
+    let entries = fs::read_dir(folder).unwrap_or_else(|e| panic!("read {}: {e}", folder.display()));
+    for entry in entries {
+        let path = entry.expect("directory entry").path();
+        if path.is_dir() {
+            pex_files(&path, found);
+        } else if path
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("pex"))
+        {
+            found.push(path);
+        }
+    }
+}
+
+#[test]
+#[ignore = "needs a converted installation with assets/scripts (OPENFO4_INSTALL_DIR)"]
+fn every_installed_script_parses() {
+    let folder = common::asset_root().join(SCRIPTS_DIR);
+    assert!(folder.is_dir(), "{} is missing", folder.display());
+    let mut paths = Vec::new();
+    pex_files(&folder, &mut paths);
+    paths.sort();
+
+    let mut statistics = Statistics::default();
+    for path in &paths {
+        statistics.files += 1;
+        let bytes = fs::read(path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
+        match PexFile::parse(&bytes) {
+            Ok(file) => statistics.record(&file),
+            Err(error) => statistics
+                .failures
+                .push(format!("{}: {error}", path.display())),
+        }
+    }
+    statistics.print();
+
+    assert!(
+        statistics.files > 0,
+        "{} holds no .pex file",
+        folder.display()
+    );
+    assert!(
+        statistics.failures.is_empty(),
+        "{} of {} scripts failed to parse",
+        statistics.failures.len(),
+        statistics.files
+    );
+}
