@@ -4,8 +4,6 @@
 use std::fmt;
 use std::time::Duration;
 
-use crate::sim::pipboy::PipBoyPresence;
-
 /// How long the shot waits for the world before it gives up.
 pub const SHOT_TIMEOUT: Duration = Duration::from_secs(300);
 /// How long the shot waits for a loading screen it opened: a model and a background load in
@@ -32,7 +30,7 @@ pub struct ShotFrame {
     pub weather_settled: bool,
     /// The player stands placed in the world, which a first-person shot needs for its body.
     pub player_placed: bool,
-    /// The Pip-Boy is where the shot wants it: raised if it was asked to open, else anywhere.
+    /// The Pip-Boy is where the shot wants it: opened if it was asked to open, else anywhere.
     pub pipboy_ready: bool,
     /// The latest exposure the GPU reported; 0 until it reported one.
     pub exposure: f32,
@@ -65,7 +63,7 @@ impl fmt::Display for Blocker {
             Self::Materials => write!(f, "the material bind group is not yet rebuilt"),
             Self::Weather => write!(f, "a weather transition is still running"),
             Self::Player => write!(f, "the player is not placed in the world yet"),
-            Self::PipBoy => write!(f, "the Pip-Boy is not raised yet"),
+            Self::PipBoy => write!(f, "the Pip-Boy is not opened yet"),
             Self::Exposure => write!(f, "the eye adaptation has not converged"),
         }
     }
@@ -154,12 +152,6 @@ impl ShotGate {
             None
         }
     }
-}
-
-/// Whether the Pip-Boy is where a first-person shot wants it: not waiting to be opened, and once
-/// open, raised and the world paused behind it.
-pub fn pipboy_ready(open_pending: bool, open: bool, presence: PipBoyPresence) -> bool {
-    !open_pending && (!open || presence == PipBoyPresence::Up)
 }
 
 /// Whether the exposure has arrived and moved by no more than the tolerance since the frame before.
@@ -319,23 +311,5 @@ mod tests {
         gate.step(&ready(), EARLY);
         gate.step(&ready(), EARLY);
         assert_eq!(gate.step(&ready(), SHOT_TIMEOUT), ShotStep::Capture);
-    }
-
-    #[test]
-    fn the_pipboy_is_ready_once_nothing_waits_to_open_and_an_open_one_is_up() {
-        use PipBoyPresence::{Down, Lowering, Raising, Up};
-        assert!(pipboy_ready(false, false, Down), "never asked to open");
-        assert!(pipboy_ready(false, true, Up));
-        assert!(
-            !pipboy_ready(true, false, Down),
-            "the open is still to be applied"
-        );
-        assert!(
-            !pipboy_ready(false, true, Down),
-            "opened, the arm not moving yet"
-        );
-        assert!(!pipboy_ready(false, true, Raising));
-        assert!(!pipboy_ready(true, true, Up));
-        assert!(pipboy_ready(false, false, Lowering), "closed again");
     }
 }

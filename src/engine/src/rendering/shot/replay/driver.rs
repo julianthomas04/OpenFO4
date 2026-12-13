@@ -1,0 +1,224 @@
+//! The engine side of the replay: feeds each frame's input through the paths real input takes and
+//! hands rendered frames to the recorder.
+
+use winit::keyboard::KeyCode;
+
+use super::key_names::key_name;
+use super::schedule::{Action, FrameInput};
+use super::timeline::{AngleAxis, RecordEdge};
+use super::{Replay, ReplayError, trace};
+use crate::bethesda_space::yaw_from_rotation_z;
+use crate::rendering::State;
+use crate::rendering::frame_capture::FrameReadback;
+use crate::rendering::shot::{Progress, ShotError};
+
+impl State {
+    fn replay_mut(&mut self) -> Option<&mut Replay> {
+        match &mut self.shot.as_mut()?.progress {
+            Progress::Replaying(replay) => Some(replay),
+            _ => None,
+        }
+    }
+
+    /// Whether a replay drives the player, so real keyboard, mouse and focus events are ignored.
+    pub fn replay_owns_input(&self) -> bool {
+        self.shot
+            .as_ref()
+            .is_some_and(|shot| matches!(shot.progress, Progress::Replaying(_)))
+    }
+
+    /// Advances the replay by this frame and applies the input the frame reaches; returns the
+    /// frame time the rest of the update uses: the fixed step when one is set, else `measured`.
+    pub(in crate::rendering) fn replay_frame(&mut self, measured_dt: f32) -> f32 {
+        let Some(replay) = self.replay_mut() else {
+            return measured_dt;
+        };
+        let dt = replay.fixed_dt.unwrap_or(f64::from(measured_dt));
+        replay.now_s += dt;
+        replay.frame_dt_s = dt;
+        let now_s = replay.now_s;
+        let input = replay.scheduler.advance_to(now_s);
+        let look_before = self.look_degrees();
+        if let Err(error) = self.apply_replay_input(now_s, input) {
+            self.fail_replay(error);
+        }
+        let look_after = self.look_degrees();
+        if let Some(replay) = self.replay_mut() {
+            replay.look_delta_deg = (look_after.0 - look_before.0, look_after.1 - look_before.1);
+        }
+        dt as f32
+    }
+
+    /// The view's yaw (increasing to the right) and pitch (increasing up), degrees.
+    fn look_degrees(&self) -> (f32, f32) {
+        (
+            self.camera_controller.yaw().to_degrees(),
+            self.camera_controller.pitch().to_degrees(),
+        )
+    }
+
+    fn apply_replay_input(&mut self, now_s: f64, input: FrameInput) -> Result<(), ReplayError> {
+        for action in input.actions {
+            match action {
+                Action::Key { code, pressed } => {
+                    self.inject_key(code, pressed);
+                    let event = if pressed { "key_down" } else { "key_up" };
+                    self.log_replay_event(now_s, event, &key_name(code))?;
+                }
+                Action::Angle { axis, degrees } => {
+                    self.set_replay_angle(axis, degrees);
+                    let axis_name = match axis {
+                        AngleAxis::X => "x",
+                        AngleAxis::Z => "z",
+                    };
+                    self.log_replay_event(now_s, "angle", &format!("{axis_name} {degrees}"))?;
+                }
+                Action::Record(RecordEdge::Start) => {
+                    let name = self.replay_recorder()?.start_segment()?;
+                    self.log_replay_event(now_s, "segment_start", &name)?;
+                }
+                Action::Record(RecordEdge::Stop) => {
+                    self.replay_recorder()?.stop_segment()?;
+                    self.log_replay_event(now_s, "segment_end", "")?;
+                }
+                Action::Screenshot(name) => {
+                    self.log_replay_event(now_s, "screenshot_begin", &name)?;
+                    if let Some(replay) = self.replay_mut() {
+                        replay.screenshots_due.push(name);
+                    }
+                }
+                Action::End => {
+                    self.log_replay_event(now_s, "end", "")?;
+                    if let Some(replay) = self.replay_mut() {
+                        replay.ended = true;
+                    }
+                }
+            }
+        }
+        if input.look_right_deg != 0.0 || input.look_up_deg != 0.0 {
+            let event = if self.inject_look(input.look_right_deg, input.look_up_deg) {
+                "look"
+            } else {
+                "look_ignored"
+            };
+            let detail = format!("{:.6} {:.6}", input.look_right_deg, input.look_up_deg);
+            self.log_replay_event(now_s, event, &detail)?;
+        }
+        Ok(())
+    }
+
+    fn replay_recorder(&mut self) -> Result<&mut super::recorder::Recorder, ReplayError> {
+        self.replay_mut().ok_or(ReplayError::Finished)?.recorder()
+    }
+
+    fn log_replay_event(
+        &mut self,
+        now_s: f64,
+        event: &str,
+        detail: &str,
+    ) -> Result<(), ReplayError> {
+        Ok(self.replay_recorder()?.log_event(now_s, event, detail)?)
+    }
+
+    /// A key as the window would deliver it: to the Pip-Boy while it is open, else to the game.
+    fn inject_key(&mut self, code: KeyCode, pressed: bool) {
+        if self.pipboy_open() {
+            self.pipboy
+                .handle_key(code, pressed, &self.sim.pipboy_snapshot());
+            self.flush_pipboy_actions();
+        } else {
+            self.handle_key(code, pressed, false, false);
+        }
+    }
+
+    /// Turns the view as raw mouse motion would, converted to mouse counts at the controller's
+    /// sensitivity. Mouse look is off where real motion would not turn the view either (Pip-Boy,
+    /// menus, loading screen preview); the OS cursor capture alone is skipped, since an unattended
+    /// shot leaves the cursor free. Returns whether the view turned.
+    fn inject_look(&mut self, right_deg: f64, up_deg: f64) -> bool {
+        let look_live = !self.pipboy_open()
+            && self.flow.gameplay_input_enabled()
+            && !self.loading_screen_preview_open();
+        if look_live {
+            let radians_per_count = f64::from(self.camera_controller.sensitivity());
+            self.camera_controller.handle_mouse(
+                right_deg.to_radians() / radians_per_count,
+                -up_deg.to_radians() / radians_per_count,
+            );
+        }
+        look_live
+    }
+
+    /// Sets one axis of the view as `player.setangle` does: x pitches down, z is the heading.
+    fn set_replay_angle(&mut self, axis: AngleAxis, degrees: f64) {
+        let radians = degrees.to_radians() as f32;
+        let (yaw, pitch) = match axis {
+            AngleAxis::X => (self.camera_controller.yaw(), -radians),
+            AngleAxis::Z => (yaw_from_rotation_z(radians), self.camera_controller.pitch()),
+        };
+        self.camera_controller.set_look(yaw, pitch);
+    }
+
+    /// Whether the frame being rendered is to be read back for the replay.
+    pub(in crate::rendering) fn replay_wants_frame(&self) -> bool {
+        match self.shot.as_ref().map(|shot| &shot.progress) {
+            Some(Progress::Replaying(replay)) => replay.wants_frame(),
+            _ => false,
+        }
+    }
+
+    /// Writes the frame read back for the replay, if any, and finishes the replay after the frame
+    /// of its `end`.
+    pub(in crate::rendering) fn finish_replay_frame(&mut self, readback: Option<FrameReadback>) {
+        if !self.replay_owns_input() {
+            return;
+        }
+        let written = readback.map_or(Ok(()), |readback| self.write_replay_frame(readback));
+        let finished = match written {
+            Ok(()) => self.finish_replay_if_ended(),
+            Err(error) => Err(error),
+        };
+        if let Err(error) = finished {
+            self.fail_replay(error);
+        }
+    }
+
+    fn write_replay_frame(&mut self, readback: FrameReadback) -> Result<(), ReplayError> {
+        let image = readback.finish(&self.device)?;
+        let trace = trace::read_row(self)?;
+        let sim_steps = self.sim.stats().steps_last_tick;
+        let replay = self.replay_mut().ok_or(ReplayError::Finished)?;
+        let stamp = replay.stamp(sim_steps);
+        let screenshots = std::mem::take(&mut replay.screenshots_due);
+        let recorder = replay.recorder()?;
+        for name in &screenshots {
+            recorder.save_screenshot(name, image.clone())?;
+            recorder.log_event(stamp.time_s, "screenshot_end", name)?;
+        }
+        if recorder.recording() {
+            recorder.record_frame(stamp, &trace, image)?;
+        }
+        Ok(())
+    }
+
+    fn finish_replay_if_ended(&mut self) -> Result<(), ReplayError> {
+        let Some(replay) = self.replay_mut().filter(|replay| replay.ended) else {
+            return Ok(());
+        };
+        let recorder = replay.recorder.take().ok_or(ReplayError::Finished)?;
+        recorder.finish()?;
+        tracing::info!("replay: finished");
+        if let Some(shot) = self.shot.as_mut() {
+            shot.progress = Progress::Written;
+        }
+        self.quit_requested = true;
+        Ok(())
+    }
+
+    /// Ends the replay; the next update ends the game with `error`.
+    fn fail_replay(&mut self, error: ReplayError) {
+        if let Some(shot) = self.shot.as_mut() {
+            shot.progress = Progress::Failed(ShotError::Replay(error));
+        }
+    }
+}

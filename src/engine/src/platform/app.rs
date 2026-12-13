@@ -29,14 +29,23 @@ const BOOT_FRAME_INTERVAL: Duration = Duration::from_millis(33);
 /// developer window is hidden (menus, loading); everything else the UI needs to stay in step with
 /// the window.
 fn debug_ui_takes(event: &WindowEvent, developer_window_visible: bool) -> bool {
-    let is_pointer_or_keyboard = matches!(
+    developer_window_visible || !is_pointer_or_keyboard(event)
+}
+
+fn is_pointer_or_keyboard(event: &WindowEvent) -> bool {
+    matches!(
         event,
         WindowEvent::CursorMoved { .. }
             | WindowEvent::MouseInput { .. }
             | WindowEvent::MouseWheel { .. }
             | WindowEvent::KeyboardInput { .. }
-    );
-    developer_window_visible || !is_pointer_or_keyboard
+    )
+}
+
+/// Whether a replay that drives the player drops `event`: the user's input and the focus loss
+/// that would release the keys the replay holds.
+fn replay_drops(event: &WindowEvent) -> bool {
+    is_pointer_or_keyboard(event) || matches!(event, WindowEvent::Focused(false))
 }
 
 type AppPhase = BootState<BootContext, Box<State>>;
@@ -222,6 +231,9 @@ impl ApplicationHandler for App {
         let Some(BootState::Running(state)) = self.phase.as_mut() else {
             return;
         };
+        if state.replay_owns_input() && replay_drops(&event) {
+            return;
+        }
         // Before anything can consume it: the gameplay buttons follow the physical button.
         if let WindowEvent::MouseInput {
             state: button_state,
@@ -325,6 +337,7 @@ impl ApplicationHandler for App {
         };
         if let winit::event::DeviceEvent::MouseMotion { delta: (dx, dy) } = event
             && !state.pipboy_open()
+            && !state.replay_owns_input()
         {
             state.handle_mouse_motion(dx, dy);
         }

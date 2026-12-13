@@ -845,6 +845,13 @@ impl SimWorld {
         }
     }
 
+    /// The player body's engine-space velocity: the horizontal velocity of the last fixed step
+    /// and the vertical one.
+    pub fn player_velocity(&self) -> Vec3 {
+        let horizontal = self.player.horizontal_vel;
+        Vec3::new(horizontal.x, self.player.vertical_vel, horizontal.y)
+    }
+
     /// Read-only HUD feed for the native overlay (HP/AP/crosshair). Mirrors
     /// [`player_debug`](Self::player_debug): gameplay values are derived here,
     /// the render layer reads only final numbers. The crosshair carries the

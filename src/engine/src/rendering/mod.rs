@@ -1807,7 +1807,9 @@ impl State {
             .map(|capture_config| PipBoyCapture::new(&capture_config))
             .transpose()
             .map_err(|error| StartupError::Pipboy(error.into()))?;
-        let shot = shot::ShotConfig::from_env()?.map(shot::ShotSession::new);
+        let shot = shot::ShotConfig::from_env()?
+            .map(shot::ShotSession::new)
+            .transpose()?;
         if capture.is_some() || shot.is_some() {
             config.usage |= wgpu::TextureUsages::COPY_SRC;
         }
@@ -3938,7 +3940,7 @@ impl State {
         self.device_loss.check()?;
         let frame_start = Instant::now();
         self.fps_utils.tick();
-        let dt = self.fps_utils.dt().unwrap_or(0.0);
+        let dt = self.replay_frame(self.fps_utils.dt().unwrap_or(0.0));
         self.flow.tick(dt);
         self.sync_menu_video();
         // Nothing is loaded and nothing simulates until the player picks a spawn.
@@ -4338,7 +4340,7 @@ impl State {
         let frame_uniform_write_span = tracing::info_span!("frame_uniform_write").entered();
         self.frame_binding.write(&self.queue, &frame_uniform);
         let exposure = self.lighting.exposure.gpu_params(dt);
-        let exposure = if self.shot_active() {
+        let exposure = if self.shot_adapts_at_once() {
             exposure.adapted_at_once()
         } else {
             exposure

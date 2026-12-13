@@ -1,0 +1,588 @@
+//! The input timeline a replay shot plays: a text file of timed input events, one per line.
+//!
+//! ```text
+//! openfo4-input-timeline 1
+//! # seconds  event
+//! 0.5    key KeyW down
+//! 4.5    key KeyW up
+//! 5.0    look 90 0 1.0       # right and up in degrees, spread evenly over 1.0 s
+//! 7.0    angle z 180         # absolute heading, as `player.setangle z`
+//! 7.0    angle x 0           # absolute pitch, positive looks down, as `player.setangle x`
+//! 8.0    record start        # every rendered frame until `record stop` is written
+//! 9.0    screenshot after_turn
+//! 10.0   record stop
+//! 11.0   end
+//! ```
+//!
+//! Times are seconds since the replay began and never go back. `#` starts a comment. The file
+//! must end with `end`, with every key released and no recording open.
+
+use std::collections::HashSet;
+use std::fmt;
+
+use winit::keyboard::KeyCode;
+
+use super::key_names::{key_from_name, key_name};
+
+pub const HEADER: &str = "openfo4-input-timeline 1";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AngleAxis {
+    /// Pitch, positive looks down.
+    X,
+    /// Heading, clockwise from north.
+    Z,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecordEdge {
+    Start,
+    Stop,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Event {
+    Key {
+        code: KeyCode,
+        pressed: bool,
+    },
+    /// A turn of the view by `right_deg` and `up_deg`, spread evenly over `over_s` seconds
+    /// (at once when 0).
+    Look {
+        right_deg: f64,
+        up_deg: f64,
+        over_s: f64,
+    },
+    Angle {
+        axis: AngleAxis,
+        degrees: f64,
+    },
+    Record(RecordEdge),
+    Screenshot(String),
+    End,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct TimedEvent {
+    pub at_s: f64,
+    pub event: Event,
+}
+
+/// A validated timeline: times in order, keys pressed before released, segments closed, one
+/// `end` last.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Timeline {
+    events: Vec<TimedEvent>,
+}
+
+impl Timeline {
+    pub fn events(&self) -> &[TimedEvent] {
+        &self.events
+    }
+
+    pub fn duration_s(&self) -> f64 {
+        self.events.last().map_or(0.0, |last| last.at_s)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
+pub enum TimelineError {
+    #[error("the first line that is not a comment must be {HEADER:?}")]
+    MissingHeader,
+    #[error("line {line}: {problem}")]
+    Line { line: usize, problem: LineProblem },
+    #[error("the timeline does not end with `end`")]
+    MissingEnd,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum LineProblem {
+    BadTime(String),
+    TimeGoesBack { at_s: f64, previous_s: f64 },
+    UnknownEvent(String),
+    Usage(&'static str),
+    BadNumber(String),
+    UnknownKey(String),
+    KeyAlreadyDown(String),
+    KeyNotDown(String),
+    AlreadyRecording,
+    NotRecording,
+    BadScreenshotName(String),
+    DuplicateScreenshot(String),
+    AfterEnd,
+    KeysDownAtEnd(Vec<String>),
+    RecordingAtEnd,
+}
+
+impl fmt::Display for LineProblem {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::BadTime(text) => write!(f, "{text:?} is not a time of at least 0 seconds"),
+            Self::TimeGoesBack { at_s, previous_s } => {
+                write!(
+                    f,
+                    "time {at_s} comes before the previous event's {previous_s}"
+                )
+            }
+            Self::UnknownEvent(name) => write!(
+                f,
+                "unknown event {name:?}; expected key, look, angle, record, screenshot or end"
+            ),
+            Self::Usage(usage) => write!(f, "usage: <seconds> {usage}"),
+            Self::BadNumber(text) => write!(f, "{text:?} is not a finite number"),
+            Self::UnknownKey(name) => write!(f, "unknown key {name:?}"),
+            Self::KeyAlreadyDown(name) => write!(f, "{name} is pressed while already down"),
+            Self::KeyNotDown(name) => write!(f, "{name} is released while not down"),
+            Self::AlreadyRecording => write!(f, "`record start` while a recording is open"),
+            Self::NotRecording => write!(f, "`record stop` without an open recording"),
+            Self::BadScreenshotName(name) => write!(
+                f,
+                "screenshot name {name:?} is not letters, digits, `_`, `.` and `-` starting with a letter or digit"
+            ),
+            Self::DuplicateScreenshot(name) => write!(f, "screenshot name {name:?} is taken"),
+            Self::AfterEnd => write!(f, "an event after `end`"),
+            Self::KeysDownAtEnd(names) => {
+                write!(f, "keys still down at `end`: {}", names.join(", "))
+            }
+            Self::RecordingAtEnd => write!(f, "a recording is still open at `end`"),
+        }
+    }
+}
+
+const KEY_USAGE: &str = "key <KeyCode name> down|up";
+const LOOK_USAGE: &str = "look <right degrees> <up degrees> <over seconds>";
+const ANGLE_USAGE: &str = "angle x|z <degrees>";
+const RECORD_USAGE: &str = "record start|stop";
+const SCREENSHOT_USAGE: &str = "screenshot <name>";
+const END_USAGE: &str = "end";
+
+/// What the lines read so far leave held, open and taken.
+#[derive(Default)]
+struct Validation {
+    previous_s: f64,
+    keys_down: Vec<KeyCode>,
+    recording: bool,
+    screenshots: HashSet<String>,
+    ended: bool,
+}
+
+impl Validation {
+    fn accept(&mut self, timed: &TimedEvent) -> Result<(), LineProblem> {
+        if self.ended {
+            return Err(LineProblem::AfterEnd);
+        }
+        if timed.at_s < self.previous_s {
+            return Err(LineProblem::TimeGoesBack {
+                at_s: timed.at_s,
+                previous_s: self.previous_s,
+            });
+        }
+        self.previous_s = timed.at_s;
+        match &timed.event {
+            Event::Key {
+                code,
+                pressed: true,
+            } => {
+                if self.keys_down.contains(code) {
+                    return Err(LineProblem::KeyAlreadyDown(key_name(*code)));
+                }
+                self.keys_down.push(*code);
+            }
+            Event::Key {
+                code,
+                pressed: false,
+            } => {
+                let Some(index) = self.keys_down.iter().position(|down| down == code) else {
+                    return Err(LineProblem::KeyNotDown(key_name(*code)));
+                };
+                self.keys_down.remove(index);
+            }
+            Event::Record(RecordEdge::Start) if self.recording => {
+                return Err(LineProblem::AlreadyRecording);
+            }
+            Event::Record(RecordEdge::Stop) if !self.recording => {
+                return Err(LineProblem::NotRecording);
+            }
+            Event::Record(edge) => self.recording = *edge == RecordEdge::Start,
+            Event::Screenshot(name) => {
+                if !self.screenshots.insert(name.clone()) {
+                    return Err(LineProblem::DuplicateScreenshot(name.clone()));
+                }
+            }
+            Event::End => {
+                if !self.keys_down.is_empty() {
+                    let names = self.keys_down.iter().map(|code| key_name(*code)).collect();
+                    return Err(LineProblem::KeysDownAtEnd(names));
+                }
+                if self.recording {
+                    return Err(LineProblem::RecordingAtEnd);
+                }
+                self.ended = true;
+            }
+            Event::Look { .. } | Event::Angle { .. } => {}
+        }
+        Ok(())
+    }
+}
+
+/// Reads a timeline from its text.
+pub fn parse_timeline(text: &str) -> Result<Timeline, TimelineError> {
+    let mut lines = text
+        .lines()
+        .enumerate()
+        .map(|(index, raw)| (index + 1, strip_comment(raw).trim()))
+        .filter(|(_, content)| !content.is_empty());
+    match lines.next() {
+        Some((_, header)) if header.split_whitespace().eq(HEADER.split_whitespace()) => {}
+        _ => return Err(TimelineError::MissingHeader),
+    }
+    let mut validation = Validation::default();
+    let mut events = Vec::new();
+    for (line, content) in lines {
+        let timed = parse_line(content)
+            .and_then(|timed| validation.accept(&timed).map(|()| timed))
+            .map_err(|problem| TimelineError::Line { line, problem })?;
+        events.push(timed);
+    }
+    if !validation.ended {
+        return Err(TimelineError::MissingEnd);
+    }
+    Ok(Timeline { events })
+}
+
+fn strip_comment(raw: &str) -> &str {
+    raw.split_once('#').map_or(raw, |(content, _)| content)
+}
+
+fn parse_line(content: &str) -> Result<TimedEvent, LineProblem> {
+    let mut tokens = content.split_whitespace();
+    let time = tokens.next().unwrap_or_default();
+    let at_s = time
+        .parse::<f64>()
+        .ok()
+        .filter(|seconds| seconds.is_finite() && *seconds >= 0.0)
+        .ok_or_else(|| LineProblem::BadTime(time.to_owned()))?;
+    let name = tokens.next().ok_or(LineProblem::Usage("<event> ..."))?;
+    let args: Vec<&str> = tokens.collect();
+    let event = match name {
+        "key" => parse_key(&args)?,
+        "look" => parse_look(&args)?,
+        "angle" => parse_angle(&args)?,
+        "record" => parse_record(&args)?,
+        "screenshot" => parse_screenshot(&args)?,
+        "end" if args.is_empty() => Event::End,
+        "end" => return Err(LineProblem::Usage(END_USAGE)),
+        other => return Err(LineProblem::UnknownEvent(other.to_owned())),
+    };
+    Ok(TimedEvent { at_s, event })
+}
+
+fn parse_key(args: &[&str]) -> Result<Event, LineProblem> {
+    let [name, edge] = args else {
+        return Err(LineProblem::Usage(KEY_USAGE));
+    };
+    let pressed = match *edge {
+        "down" => true,
+        "up" => false,
+        _ => return Err(LineProblem::Usage(KEY_USAGE)),
+    };
+    let code = key_from_name(name).ok_or_else(|| LineProblem::UnknownKey((*name).to_owned()))?;
+    Ok(Event::Key { code, pressed })
+}
+
+fn parse_look(args: &[&str]) -> Result<Event, LineProblem> {
+    let [right, up, over] = args else {
+        return Err(LineProblem::Usage(LOOK_USAGE));
+    };
+    let over_s = parse_number(over)?;
+    if over_s < 0.0 {
+        return Err(LineProblem::Usage(LOOK_USAGE));
+    }
+    Ok(Event::Look {
+        right_deg: parse_number(right)?,
+        up_deg: parse_number(up)?,
+        over_s,
+    })
+}
+
+fn parse_angle(args: &[&str]) -> Result<Event, LineProblem> {
+    let [axis, degrees] = args else {
+        return Err(LineProblem::Usage(ANGLE_USAGE));
+    };
+    let axis = match *axis {
+        "x" => AngleAxis::X,
+        "z" => AngleAxis::Z,
+        _ => return Err(LineProblem::Usage(ANGLE_USAGE)),
+    };
+    Ok(Event::Angle {
+        axis,
+        degrees: parse_number(degrees)?,
+    })
+}
+
+fn parse_record(args: &[&str]) -> Result<Event, LineProblem> {
+    match args {
+        ["start"] => Ok(Event::Record(RecordEdge::Start)),
+        ["stop"] => Ok(Event::Record(RecordEdge::Stop)),
+        _ => Err(LineProblem::Usage(RECORD_USAGE)),
+    }
+}
+
+fn parse_screenshot(args: &[&str]) -> Result<Event, LineProblem> {
+    let [name] = args else {
+        return Err(LineProblem::Usage(SCREENSHOT_USAGE));
+    };
+    if !is_file_name(name) {
+        return Err(LineProblem::BadScreenshotName((*name).to_owned()));
+    }
+    Ok(Event::Screenshot((*name).to_owned()))
+}
+
+/// Letters, digits, `_ . -`, starting with a letter or digit: safe as a file name everywhere.
+fn is_file_name(name: &str) -> bool {
+    name.chars()
+        .next()
+        .is_some_and(|first| first.is_ascii_alphanumeric())
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
+}
+
+fn parse_number(text: &str) -> Result<f64, LineProblem> {
+    text.parse::<f64>()
+        .ok()
+        .filter(|number| number.is_finite())
+        .ok_or_else(|| LineProblem::BadNumber(text.to_owned()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn timeline(body: &str) -> Result<Timeline, TimelineError> {
+        parse_timeline(&format!("{HEADER}\n{body}"))
+    }
+
+    fn problem_of(body: &str) -> (usize, LineProblem) {
+        match timeline(body) {
+            Err(TimelineError::Line { line, problem }) => (line, problem),
+            other => panic!("expected a line problem, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn every_event_kind_is_read_in_order_with_its_time() {
+        let parsed = timeline(
+            "# warm-up\n\
+             0 key KeyW down\n\
+             0.3 key ShiftLeft down   # sprint\n\
+             1 look 90 -5.5 1.5\n\
+             1 angle z 180\n\
+             1 angle x 15\n\
+             2 record start\n\
+             2.5 screenshot turn_1.b\n\
+             3 record stop\n\
+             4 key ShiftLeft up\n\
+             4 key KeyW up\n\
+             5 end\n",
+        )
+        .unwrap();
+        let expected = [
+            (
+                0.0,
+                Event::Key {
+                    code: KeyCode::KeyW,
+                    pressed: true,
+                },
+            ),
+            (
+                0.3,
+                Event::Key {
+                    code: KeyCode::ShiftLeft,
+                    pressed: true,
+                },
+            ),
+            (
+                1.0,
+                Event::Look {
+                    right_deg: 90.0,
+                    up_deg: -5.5,
+                    over_s: 1.5,
+                },
+            ),
+            (
+                1.0,
+                Event::Angle {
+                    axis: AngleAxis::Z,
+                    degrees: 180.0,
+                },
+            ),
+            (
+                1.0,
+                Event::Angle {
+                    axis: AngleAxis::X,
+                    degrees: 15.0,
+                },
+            ),
+            (2.0, Event::Record(RecordEdge::Start)),
+            (2.5, Event::Screenshot("turn_1.b".to_owned())),
+            (3.0, Event::Record(RecordEdge::Stop)),
+            (
+                4.0,
+                Event::Key {
+                    code: KeyCode::ShiftLeft,
+                    pressed: false,
+                },
+            ),
+            (
+                4.0,
+                Event::Key {
+                    code: KeyCode::KeyW,
+                    pressed: false,
+                },
+            ),
+            (5.0, Event::End),
+        ];
+        let actual: Vec<(f64, Event)> = parsed
+            .events()
+            .iter()
+            .map(|timed| (timed.at_s, timed.event.clone()))
+            .collect();
+        assert_eq!(actual, expected);
+        assert_eq!(parsed.duration_s(), 5.0);
+    }
+
+    #[test]
+    fn a_timeline_of_only_the_end_is_valid() {
+        let parsed = timeline("0 end").unwrap();
+        assert_eq!(parsed.events().len(), 1);
+    }
+
+    #[test]
+    fn the_header_must_come_first() {
+        assert_eq!(parse_timeline("0 end\n"), Err(TimelineError::MissingHeader));
+        assert_eq!(parse_timeline(""), Err(TimelineError::MissingHeader));
+        assert_eq!(
+            parse_timeline("openfo4-input-timeline 2\n0 end"),
+            Err(TimelineError::MissingHeader)
+        );
+        assert!(parse_timeline("# made by a tool\n\nopenfo4-input-timeline   1\n0 end").is_ok());
+    }
+
+    #[test]
+    fn the_end_is_required_and_final() {
+        assert_eq!(
+            timeline("0 key KeyW down\n1 key KeyW up"),
+            Err(TimelineError::MissingEnd)
+        );
+        assert_eq!(
+            problem_of("1 end\n2 key KeyW down"),
+            (3, LineProblem::AfterEnd)
+        );
+        assert_eq!(problem_of("1 end now"), (2, LineProblem::Usage(END_USAGE)));
+    }
+
+    #[test]
+    fn times_must_be_non_negative_numbers_that_never_go_back() {
+        assert_eq!(
+            problem_of("-1 end").1,
+            LineProblem::BadTime("-1".to_owned())
+        );
+        assert_eq!(
+            problem_of("soon end").1,
+            LineProblem::BadTime("soon".to_owned())
+        );
+        assert_eq!(
+            problem_of("inf end").1,
+            LineProblem::BadTime("inf".to_owned())
+        );
+        assert_eq!(
+            problem_of("2 key KeyW down\n1 key KeyW up\n3 end"),
+            (
+                3,
+                LineProblem::TimeGoesBack {
+                    at_s: 1.0,
+                    previous_s: 2.0
+                }
+            )
+        );
+    }
+
+    #[test]
+    fn keys_are_pressed_before_released_and_all_released_at_the_end() {
+        assert_eq!(
+            problem_of("0 key KeyW down\n1 key KeyW down").1,
+            LineProblem::KeyAlreadyDown("KeyW".to_owned())
+        );
+        assert_eq!(
+            problem_of("0 key KeyW up").1,
+            LineProblem::KeyNotDown("KeyW".to_owned())
+        );
+        assert_eq!(
+            problem_of("0 key KeyW down\n0 key Tab down\n0 key KeyW up\n1 end"),
+            (5, LineProblem::KeysDownAtEnd(vec!["Tab".to_owned()]))
+        );
+        assert_eq!(
+            problem_of("0 key W down").1,
+            LineProblem::UnknownKey("W".to_owned())
+        );
+        assert_eq!(
+            problem_of("0 key KeyW tap").1,
+            LineProblem::Usage(KEY_USAGE)
+        );
+    }
+
+    #[test]
+    fn recordings_open_and_close_in_turn_and_are_closed_at_the_end() {
+        assert_eq!(
+            problem_of("0 record start\n1 record start").1,
+            LineProblem::AlreadyRecording
+        );
+        assert_eq!(problem_of("0 record stop").1, LineProblem::NotRecording);
+        assert_eq!(
+            problem_of("0 record start\n1 end").1,
+            LineProblem::RecordingAtEnd
+        );
+        assert_eq!(
+            problem_of("0 record pause").1,
+            LineProblem::Usage(RECORD_USAGE)
+        );
+    }
+
+    #[test]
+    fn screenshot_names_are_safe_file_names_and_unique() {
+        for name in ["../up", "_lead", "a/b", "a:b"] {
+            assert_eq!(
+                problem_of(&format!("0 screenshot {name}")).1,
+                LineProblem::BadScreenshotName(name.to_owned()),
+                "{name}"
+            );
+        }
+        assert_eq!(
+            problem_of("0 screenshot a\n1 screenshot a").1,
+            LineProblem::DuplicateScreenshot("a".to_owned())
+        );
+    }
+
+    #[test]
+    fn looks_and_angles_take_finite_numbers_and_a_non_negative_duration() {
+        assert_eq!(
+            problem_of("0 look 1 x 1").1,
+            LineProblem::BadNumber("x".to_owned())
+        );
+        assert_eq!(
+            problem_of("0 look 1 2 -1").1,
+            LineProblem::Usage(LOOK_USAGE)
+        );
+        assert_eq!(problem_of("0 look 1 2").1, LineProblem::Usage(LOOK_USAGE));
+        assert_eq!(problem_of("0 angle y 3").1, LineProblem::Usage(ANGLE_USAGE));
+        assert_eq!(
+            problem_of("0 angle z nan").1,
+            LineProblem::BadNumber("nan".to_owned())
+        );
+        assert_eq!(
+            problem_of("0 jump").1,
+            LineProblem::UnknownEvent("jump".to_owned())
+        );
+    }
+}

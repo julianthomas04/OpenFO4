@@ -130,6 +130,11 @@ impl CameraController {
         );
     }
 
+    /// Radians the view turns per count of raw mouse motion, on both axes.
+    pub fn sensitivity(&self) -> f32 {
+        self.sensitivity
+    }
+
     pub fn yaw(&self) -> f32 {
         self.yaw
     }
