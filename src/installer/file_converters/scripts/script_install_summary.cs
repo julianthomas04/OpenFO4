@@ -43,6 +43,12 @@ namespace AssetConverter.Scripts
             output.WriteLine(string.Format(invariant, "  {0:N0} scripts are in more than one source; the later source won:", Extraction.Overrides.Count));
             foreach (var entry in Extraction.Overrides.Take(Listed))
                 output.WriteLine($"    {entry.Destination}: {entry.Winner} (over {string.Join(", ", entry.Overridden)})");
+            if (Extraction.Rejected.Count > 0)
+            {
+                output.WriteLine(string.Format(invariant, "  WARNING: {0:N0} archive entries were skipped because their path leaves the scripts folder:", Extraction.Rejected.Count));
+                foreach (var rejected in Extraction.Rejected.Take(Listed))
+                    output.WriteLine($"    {rejected.Source}: {rejected.EntryPath}");
+            }
             foreach (var (table, rows) in TableRows)
                 output.WriteLine(string.Format(invariant, "  {0}: {1:N0} rows", table, rows));
             foreach (var (kind, rows) in AttachmentsPerOwnerKind)

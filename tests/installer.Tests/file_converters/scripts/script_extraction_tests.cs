@@ -87,6 +87,26 @@ namespace InstallerTests.FileConverters.Scripts
             Assert.Equal(@"Data\Scripts (loose files)", Assert.Single(result.Overrides).Winner);
         }
 
+        [Theory]
+        [InlineData(@"Scripts\..\..\Escaped.pex")]
+        [InlineData(@"Scripts\Sub\..\..\Escaped.pex")]
+        [InlineData(@"Scripts\\Escaped.pex")]
+        [InlineData(@"Scripts\C:\Escaped.pex")]
+        [InlineData(@"Scripts\Escaped.pex:stream.pex")]
+        public void Extract_AnEntryWhosePathLeavesTheScriptsFolderIsSkippedAndReported(string entry)
+        {
+            var good = TestBytes.Random(40, 40);
+            Archive("Fallout4 - Misc.ba2", new Ba2File(entry, TestBytes.Random(40, 41), Compress: false), new Ba2File(@"Scripts\Fine.pex", good, Compress: false));
+
+            var result = Extract();
+
+            Assert.Equal(good, Written("fine.pex"));
+            Assert.Equal(1, result.Files);
+            var rejected = Assert.Single(result.Rejected);
+            Assert.Equal(("Fallout4 - Misc.ba2", entry), (rejected.Source, rejected.EntryPath));
+            Assert.Equal(["fine.pex"], Directory.EnumerateFiles(_dir.Path, "*.pex", SearchOption.AllDirectories).Select(Path.GetFileName));
+        }
+
         [Fact]
         public void Scan_ArchivesWithoutScriptsAreNoSource()
         {

@@ -12,12 +12,22 @@ namespace AssetConverter.Scripts
         public const string Folder = @"Scripts\";
         public const string Extension = ".pex";
 
+        // A drive ("c:") or a stream ("x.pex:s") needs the colon; the separator is what splits the segments.
+        private static readonly char[] UnsafeSegmentCharacters = [.. Path.GetInvalidFileNameChars().Where(character => character != '\\')];
+
         /// <summary>Whether the archive entry <paramref name="archivePath"/> is a compiled script.</summary>
         public static bool IsScript(string archivePath) => ArchivePath.Matches(archivePath, Folder, Extension);
 
         /// <summary>The destination below the scripts folder of the compiled script at <paramref name="archivePath"/> (below <c>Scripts\</c>).</summary>
         public static string Destination(string archivePath) =>
             ArchivePath.Normalize(archivePath)[Folder.Length..].ToLowerInvariant();
+
+        /// <summary>
+        /// Whether the script at <paramref name="archivePath"/> (see <see cref="IsScript"/>) lands inside the scripts folder. Entry names come from
+        /// archive content, so one that climbs out with <c>..</c>, starts at a root or a drive, or names a stream is not trusted.
+        /// </summary>
+        public static bool HasSafeDestination(string archivePath) =>
+            Destination(archivePath).Split('\\').All(segment => segment is not ("" or "." or "..") && segment.IndexOfAny(UnsafeSegmentCharacters) < 0);
 
         /// <summary>The destination below the scripts folder of the script a record names (<c>Fragments:Quests:QF_X</c>).</summary>
         public static string OfScriptName(string scriptName) => scriptName.Replace(':', '\\').ToLowerInvariant() + Extension;
@@ -26,13 +36,17 @@ namespace AssetConverter.Scripts
     /// <summary>One place compiled scripts come from: an archive, or the loose files below <c>Data\Scripts</c>.</summary>
     /// <param name="Location">The archive's path, or for the loose files the Data folder.</param>
     /// <param name="EntryPaths">The script paths the source holds, relative to the archive or the Data folder (starting with <c>Scripts\</c>).</param>
-    internal sealed record ScriptSource(string Name, string Location, bool IsLoose, IReadOnlyList<string> EntryPaths);
+    /// <param name="RejectedPaths">The script entries left out because their path does not stay inside the scripts folder (see <see cref="ScriptPaths.HasSafeDestination"/>).</param>
+    internal sealed record ScriptSource(string Name, string Location, bool IsLoose, IReadOnlyList<string> EntryPaths, IReadOnlyList<string> RejectedPaths);
+
+    /// <summary>A script entry of an archive that was left out because its path leads out of the scripts folder.</summary>
+    internal sealed record RejectedScript(string Source, string EntryPath);
 
     /// <summary>A destination more than one source holds: the source that wins and the ones it overrides, in override order.</summary>
     internal sealed record ScriptOverride(string Destination, string Winner, IReadOnlyList<string> Overridden);
 
     /// <summary>What the extraction wrote.</summary>
-    internal sealed record ScriptExtractionResult(int Files, long Bytes, IReadOnlyList<ScriptOverride> Overrides);
+    internal sealed record ScriptExtractionResult(int Files, long Bytes, IReadOnlyList<ScriptOverride> Overrides, IReadOnlyList<RejectedScript> Rejected);
 
     /// <summary>
     /// The compiled scripts of the game: every <c>Scripts\**\*.pex</c> of every archive in the Data folder, in <see cref="ScriptArchiveOrder"/>, then
@@ -62,6 +76,10 @@ namespace AssetConverter.Scripts
 
         public int FileCount => _holders.Count;
 
+        /// <summary>Every script entry left out for a path that leaves the scripts folder.</summary>
+        public IReadOnlyList<RejectedScript> Rejected =>
+            [.. _sources.SelectMany(source => source.RejectedPaths.Select(path => new RejectedScript(source.Name, path)))];
+
         /// <summary>Every destination several sources hold, ordered by destination.</summary>
         public IReadOnlyList<ScriptOverride> Overrides =>
         [
@@ -76,7 +94,7 @@ namespace AssetConverter.Scripts
         {
             var archives = ScriptArchiveOrder.Sort(
                 Directory.EnumerateFiles(gameDataDirectory, "*.ba2", SearchOption.TopDirectoryOnly).Select(Path.GetFileName).OfType<string>(), pluginOrder);
-            var sources = archives.Select(name => ArchiveSource(Path.Combine(gameDataDirectory, name))).Where(source => source.EntryPaths.Count > 0).ToList();
+            var sources = archives.Select(name => ArchiveSource(Path.Combine(gameDataDirectory, name))).Where(source => source.EntryPaths.Count + source.RejectedPaths.Count > 0).ToList();
             var loose = LooseSource(gameDataDirectory);
             if (loose.EntryPaths.Count > 0) sources.Add(loose);
             return new ScriptExtraction(sources);
@@ -97,7 +115,8 @@ namespace AssetConverter.Scripts
             }
             try
             {
-                return new ScriptSource(Path.GetFileName(archivePath), archivePath, IsLoose: false, [.. archive.Files.Select(file => file.FullPath).Where(ScriptPaths.IsScript)]);
+                var scripts = archive.Files.Select(file => file.FullPath).Where(ScriptPaths.IsScript).ToLookup(ScriptPaths.HasSafeDestination);
+                return new ScriptSource(Path.GetFileName(archivePath), archivePath, IsLoose: false, [.. scripts[true]], [.. scripts[false]]);
             }
             finally
             {
@@ -113,7 +132,7 @@ namespace AssetConverter.Scripts
                     .Select(file => ScriptPaths.Folder + Path.GetRelativePath(folder, file))
                     .ToList()
                 : [];
-            return new ScriptSource(@"Data\Scripts (loose files)", gameDataDirectory, IsLoose: true, files);
+            return new ScriptSource(@"Data\Scripts (loose files)", gameDataDirectory, IsLoose: true, files, RejectedPaths: []);
         }
 
         /// <summary>Writes every script below <paramref name="scriptsOut"/>, ticking <paramref name="progressPhase"/> once per file.</summary>
@@ -132,7 +151,7 @@ namespace AssetConverter.Scripts
                 files += written;
                 bytes += writtenBytes;
             }
-            return new ScriptExtractionResult(files, bytes, Overrides);
+            return new ScriptExtractionResult(files, bytes, Overrides, Rejected);
         }
 
         private bool Wins(int source, string archivePath) =>
