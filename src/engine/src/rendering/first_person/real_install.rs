@@ -374,6 +374,7 @@ mod raised_pipboy {
 
     use super::*;
     use crate::anim::actor::first_person::load_first_person_animation;
+    use crate::anim::first_person_eye::{CAMERA_BONE, CAMERA_CONTROL_BONE};
     use crate::anim::pose::local_to_model;
     use crate::rendering::first_person::body::{
         BodyView, ViewAnchor, followed_camera, view_transform,
@@ -395,16 +396,29 @@ mod raised_pipboy {
     /// Window pixels between the samples that find the glass's bounds.
     const SCAN_STEP: usize = 4;
 
-    pub struct Raised {
-        eye: Vec3,
-        forward: Vec3,
-        up: Vec3,
-        joint_to_world: Mat4,
-        surface: ScreenSurface,
+    /// The player standing on a flat world with the first-person animation, stepped one fixed
+    /// tick at a time.
+    pub struct Arm {
+        sim: crate::sim::SimWorld,
+        pub skeleton: crate::anim::skeleton::Skeleton,
+        camera: crate::anim::skeleton::JointIndex,
+        camera_control: crate::anim::skeleton::JointIndex,
+        local: Vec<crate::anim::skeleton::Trs>,
+        pub model: Vec<Mat4>,
     }
 
-    impl Raised {
-        pub fn pose(install: &Install) -> Self {
+    /// The arm after one tick.
+    #[derive(Clone, Copy, Debug)]
+    pub struct Step {
+        pub presence: crate::sim::pipboy::PipBoyPresence,
+        /// The model-space `Camera` joint.
+        pub camera: Mat4,
+        /// The `Camera Control` joint's local y translation.
+        pub camera_control: f32,
+    }
+
+    impl Arm {
+        pub fn new(install: &Install) -> Self {
             let mut sim = flat_world();
             sim.set_pipboy_catalog(Arc::new(
                 load_pipboy_catalog(&install.db).expect("Pip-Boy catalog"),
@@ -415,40 +429,81 @@ mod raised_pipboy {
                 animation.animator,
                 install.db.get_weapon_keywords().expect("weapon keywords"),
             )));
-            let mut sim = spawned_at(sim, SPAWN_AT);
+            let sim = spawned_at(sim, SPAWN_AT);
             let skeleton = ClipLibrary::open(&install.assets, FIRST_PERSON_ASSETS_DIR)
                 .expect("first-person clip index")
                 .load_rig_skeleton()
                 .expect("first-person skeleton");
-            let camera = skeleton.index_of("Camera").expect("Camera joint");
+            Self {
+                sim,
+                camera: skeleton.index_of(CAMERA_BONE).expect("Camera joint"),
+                camera_control: skeleton
+                    .index_of(CAMERA_CONTROL_BONE)
+                    .expect("Camera Control joint"),
+                local: Vec::new(),
+                model: vec![Mat4::IDENTITY; skeleton.len()],
+                skeleton,
+            }
+        }
+
+        pub fn eye(&self) -> Vec3 {
+            self.sim.player_eye().expect("a placed player")
+        }
+
+        /// Ticks once after `action`, if any.
+        pub fn step(&mut self, action: Option<PipBoyAction>) -> Step {
+            if let Some(action) = action {
+                self.sim.apply(SimCommand::PipBoy(action));
+            }
+            self.sim.tick(FIXED_DT);
+            let pose = self.sim.player_pose(&mut self.local).expect("a pose");
+            let camera_control = pose[usize::from(self.camera_control)].translation.y;
+            local_to_model(&self.skeleton, pose, &mut self.model).expect("pose of the skeleton");
+            Step {
+                presence: self.sim.pipboy_presence(),
+                camera: self.model[usize::from(self.camera)],
+                camera_control,
+            }
+        }
+    }
+
+    /// Fixed ticks in `seconds`.
+    pub fn steps(seconds: f32) -> usize {
+        (seconds / FIXED_DT).round() as usize
+    }
+
+    pub struct Raised {
+        eye: Vec3,
+        forward: Vec3,
+        up: Vec3,
+        joint_to_world: Mat4,
+        surface: ScreenSurface,
+        pub camera_control: f32,
+    }
+
+    impl Raised {
+        pub fn pose(install: &Install) -> Self {
+            let mut arm = Arm::new(install);
             let view = BodyView {
-                eye: sim.player_eye().expect("a placed player"),
+                eye: arm.eye(),
                 yaw: 0.0,
                 pitch: 0.0,
             };
-
-            let (mut local, mut model) = (Vec::new(), vec![Mat4::IDENTITY; skeleton.len()]);
             let mut anchor = ViewAnchor::default();
-            let steps = |seconds: f32| (seconds / FIXED_DT).round() as usize;
             let mut resolved = None;
             for step in 0..steps(IDLE_SECONDS + OPEN_SECONDS) {
-                if step == steps(IDLE_SECONDS) {
-                    sim.apply(SimCommand::PipBoy(PipBoyAction::Open));
-                }
-                sim.tick(FIXED_DT);
-                let pose = sim.player_pose(&mut local).expect("a pose");
-                local_to_model(&skeleton, pose, &mut model).expect("pose of the skeleton");
-                let animated = model[usize::from(camera)];
-                let leads_view = !sim.pipboy_presence().is_down();
-                resolved = Some((leads_view, anchor.resolve(animated, leads_view), animated));
+                let open = (step == steps(IDLE_SECONDS)).then_some(PipBoyAction::Open);
+                let step = arm.step(open);
+                let leads_view = !step.presence.is_down();
+                resolved = Some((leads_view, anchor.resolve(step.camera, leads_view), step));
             }
-            let (leads_view, anchor, animated) = resolved.expect("ticks");
+            let (leads_view, anchor, step) = resolved.expect("ticks");
             assert!(
                 leads_view,
                 "the Pip-Boy is not raised after {OPEN_SECONDS} s"
             );
             let transform = view_transform(&view, anchor);
-            let pose = followed_camera(transform, animated, anchor);
+            let pose = followed_camera(transform, step.camera, anchor);
             let path = full_path(&install.assets, PIPBOY_MODEL);
             let def = RigidAttachmentDef {
                 path: &path,
@@ -457,13 +512,14 @@ mod raised_pipboy {
                 skipped_nodes: &PIPBOY_SKIPPED_NODES,
                 node_materials: &[],
             };
-            let (parsed, surface) = parse_pipboy(&skeleton, &def).expect("the Pip-Boy model");
+            let (parsed, surface) = parse_pipboy(&arm.skeleton, &def).expect("the Pip-Boy model");
             Self {
                 eye: pose.eye,
                 forward: pose.forward,
                 up: pose.up,
-                joint_to_world: transform * model[usize::from(parsed.joint)],
+                joint_to_world: transform * arm.model[usize::from(parsed.joint)],
                 surface,
+                camera_control: step.camera_control,
             }
         }
 
@@ -531,27 +587,48 @@ fn the_raised_pipboys_glass_matches_what_the_running_build_drew_at_the_world_cam
 }
 
 /// The vanilla menu camera's focal length at 1920 x 1080, fitted against this mesh and the
-/// first-person clip (+-100 px); its vertical field of view is `PIPBOY_MENU_VERTICAL_FOV_DEGREES`.
+/// first-person clip (+-100 px).
 const VANILLA_MENU_FOCAL_PX: f32 = 4500.0;
 const VANILLA_MENU_FOCAL_TOLERANCE_PX: f32 = 100.0;
 
+/// The first-person field of view the install's INI and the raised clip's `Camera Control` key
+/// give, as the viewmodel is drawn with it.
+fn raised_viewmodel_vertical_fov(install: &Install, raised: &raised_pipboy::Raised) -> f32 {
+    use crate::rendering::first_person::body::{CameraPose, FollowedView};
+    let settings = crate::rendering::game_settings::GameSettings::load(Path::new(&install.assets))
+        .expect("the install's INI settings");
+    let followed = FollowedView {
+        pose: CameraPose {
+            eye: glam::Vec3::ZERO,
+            forward: glam::Vec3::NEG_Z,
+            up: glam::Vec3::Y,
+        },
+        camera_control: raised.camera_control,
+    };
+    crate::rendering::pipboy_frame::viewmodel_vertical_fov_degrees(
+        settings.first_person_fov_beth,
+        WORLD_CAMERA_VFOV_DEGREES,
+        Some(&followed),
+    )
+}
+
 #[test]
 #[ignore = "needs a converted installation: set OPENFO4_INSTALL_DIR"]
-fn the_raised_pipboys_glass_at_the_menu_camera_matches_the_vanilla_fit() {
+fn the_raised_pipboys_glass_at_the_viewmodel_camera_matches_the_vanilla_fit() {
     let install = Install::open();
     let raised = raised_pipboy::Raised::pose(&install);
     let focal_px =
         |fovy_degrees: f32| raised_pipboy::WINDOW.y / 2.0 / (fovy_degrees.to_radians() / 2.0).tan();
-    let fovy = crate::rendering::pipboy_frame::PIPBOY_MENU_VERTICAL_FOV_DEGREES;
+    let fovy = raised_viewmodel_vertical_fov(&install, &raised);
     assert!(
         (focal_px(fovy) - VANILLA_MENU_FOCAL_PX).abs() <= VANILLA_MENU_FOCAL_TOLERANCE_PX,
-        "{} px",
+        "{} px at {fovy} degrees",
         focal_px(fovy)
     );
 
     let (min, max) = raised.glass_bounds(fovy);
     let (size, centre) = (max - min, min + (max - min) / 2.0);
-    eprintln!("raised Pip-Boy glass at the menu camera: size {size:?} centre {centre:?}");
+    eprintln!("raised Pip-Boy glass at the viewmodel camera: size {size:?} centre {centre:?}");
 
     // The glass scales with the focal length about the window's centre, so the world camera's
     // measurement predicts it at any other field of view.
@@ -567,5 +644,71 @@ fn the_raised_pipboys_glass_at_the_menu_camera_matches_the_vanilla_fit() {
     assert!(
         (centre.to_vec2() - expected_centre).abs().max_elem() <= scale * CENTRE_TOLERANCE_PX,
         "{centre:?} vs {expected_centre:?}"
+    );
+}
+
+/// Degrees the `Camera` joint may still be pitched, and `Camera Control` units the channel may
+/// still hold, when the view stops following it: the clip's own last keys.
+const LOWERED_PITCH_TOLERANCE_DEGREES: f32 = 0.5;
+const LOWERED_CAMERA_CONTROL_TOLERANCE: f32 = 0.05;
+/// Most the followed `Camera` joint pitches in one 60 Hz tick: `pipboyUp` turns fastest, 2.8
+/// degrees in one 30 Hz key.
+const MOST_PITCH_PER_TICK_DEGREES: f32 = 2.0;
+
+/// The pitch of the model-space `camera` joint turned from `rest`, in degrees, positive up.
+fn camera_pitch_degrees(camera: Mat4, rest: Mat4) -> f32 {
+    let (_, rotation, _) = camera.to_scale_rotation_translation();
+    let (_, rest_rotation, _) = rest.to_scale_rotation_translation();
+    let forward = (rotation * rest_rotation.inverse()) * glam::Vec3::NEG_Z;
+    forward.y.asin().to_degrees()
+}
+
+/// Vanilla's view follows `pipboyDown`'s camera bone back to level, overshoot included (capture
+/// `game-harness_selfanim-pipboy-timing-capture.md`, segments 01-03): the view must come back to
+/// where the arm leaves it, and the channel to the plain first-person field of view, before the
+/// Pip-Boy counts as down and the view stops following, or the view jumps.
+#[test]
+#[ignore = "needs a converted installation: set OPENFO4_INSTALL_DIR"]
+fn the_view_follows_the_arm_up_and_back_down_without_a_jump() {
+    use crate::sim::pipboy::{PipBoyAction, PipBoyPresence};
+    let install = Install::open();
+    let mut arm = raised_pipboy::Arm::new(&install);
+    let rest = arm.step(None).camera;
+    let mut followed = Vec::new();
+    let mut last_following = None;
+    for step in 0..raised_pipboy::steps(6.0) {
+        let action = if step == raised_pipboy::steps(1.0) {
+            Some(PipBoyAction::Open)
+        } else if step == raised_pipboy::steps(4.0) {
+            Some(PipBoyAction::Close)
+        } else {
+            None
+        };
+        let step = arm.step(action);
+        if step.presence.is_down() {
+            continue;
+        }
+        let pitch = camera_pitch_degrees(step.camera, rest);
+        followed.push(pitch);
+        if step.presence == PipBoyPresence::Lowering {
+            last_following = Some((pitch, step.camera_control));
+        }
+    }
+    let (pitch, camera_control) = last_following.expect("the Pip-Boy was lowered");
+    eprintln!(
+        "last followed lowering step: pitch {pitch} degrees, Camera Control {camera_control}"
+    );
+    assert!(pitch.abs() <= LOWERED_PITCH_TOLERANCE_DEGREES, "{pitch}");
+    assert!(
+        camera_control.abs() <= LOWERED_CAMERA_CONTROL_TOLERANCE,
+        "{camera_control}"
+    );
+    let steepest = followed
+        .windows(2)
+        .map(|pair| (pair[1] - pair[0]).abs())
+        .fold(0.0, f32::max);
+    assert!(
+        steepest <= MOST_PITCH_PER_TICK_DEGREES,
+        "{steepest} degrees in one tick"
     );
 }

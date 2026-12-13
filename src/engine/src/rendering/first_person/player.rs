@@ -14,7 +14,7 @@ use crate::anim::skeleton::{Skeleton, Trs};
 use crate::assets::db::DbClient;
 use crate::rendering::first_person::attachment::RigidAttachment;
 use crate::rendering::first_person::body::{
-    BodyError, BodyView, CameraPose, FirstPersonBody, THIRD_PERSON_SKELETON,
+    BodyError, BodyView, FirstPersonBody, FollowedView, THIRD_PERSON_SKELETON,
 };
 use crate::rendering::first_person::carried::CarriedWeapon;
 use crate::rendering::first_person::outfit::{body_paths, worn_armors};
@@ -277,14 +277,15 @@ impl FirstPersonPlayer {
 
     /// Poses the body for this frame from the sim's player pose, looking along `look` (yaw and
     /// pitch); hides it without a look (free camera) or without a placed player. While the
-    /// Pip-Boy is anywhere but down, returns the view on the animated camera bone.
+    /// Pip-Boy is anywhere but down, returns the view on the animated camera bone and the
+    /// channel keying the first-person field of view.
     pub fn sync(
         &mut self,
         characters: &mut CharacterSystem,
         sim: &mut SimWorld,
         gpu: &mut CharacterGpuContext,
         look: Option<(f32, f32)>,
-    ) -> Option<CameraPose> {
+    ) -> Option<FollowedView> {
         self.redress(characters, sim, gpu);
         self.follow_equipped_weapon(characters, sim, gpu);
         for event in sim.drain_player_anim_events() {

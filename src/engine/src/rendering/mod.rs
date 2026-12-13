@@ -104,6 +104,7 @@ pub mod ui_colour;
 pub mod ui_fonts;
 pub mod version_overlay;
 pub mod vertex;
+mod viewmodel_view;
 mod walk_in;
 mod walk_in_hook;
 mod walk_in_trace;
@@ -812,6 +813,11 @@ pub struct State {
     /// draws the world with that key in first person and ignores `fDefaultWorldFOV` there; what
     /// its free camera uses is not captured.
     world_fov_beth: f32,
+    /// Base first-person FOV in the same convention (`fDefault1stPersonFOV`), before the clips'
+    /// `Camera Control` channel moves it.
+    first_person_fov_beth: f32,
+    /// The vertical field of view the viewmodel pass draws with this frame.
+    viewmodel_vertical_fov_degrees: f32,
     /// Additive FOV adjust in Beth degrees, ramped toward its target each
     /// frame, like the vanilla camera's FOV adjust. Sprint widens through this
     /// channel.
@@ -2362,6 +2368,8 @@ impl State {
             grab_input: GrabInput::new(pick.grab_hold()),
             pick,
             world_fov_beth,
+            first_person_fov_beth: settings.first_person_fov_beth,
+            viewmodel_vertical_fov_degrees: beth_fov_to_vertical(world_fov_beth),
             fov_adjust: 0.0,
             collision_wireframe: false,
             navmesh_overlay: NavmeshOverlay::new(crate::utils::env_flag(
@@ -3021,7 +3029,8 @@ impl State {
 
         // Viewmodels draw last into the already depth-of-field-blurred colour with a depth buffer
         // of their own: nothing in the world can occlude them, they still occlude each other,
-        // and the world depth the HiZ pyramid and the overlays read stays untouched.
+        // and the world depth the HiZ pyramid and the overlays read stays untouched. They are
+        // projected with the first-person field of view (`pipboy_frame::follow_wrist`).
         let viewmodel_layer = Visibility::Camera(RenderLayer::Viewmodel);
         if !world_skipped && skinned.any_admitted(viewmodel_layer) {
             let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -3050,6 +3059,7 @@ impl State {
                 }),
             });
             bind_world_groups(&mut render_pass);
+            self.frame_binding.bind_viewmodel(&mut render_pass);
             draw_skinned(&mut render_pass, RenderLayer::Viewmodel, false);
             draw_skinned(&mut render_pass, RenderLayer::Viewmodel, true);
         }
@@ -4570,6 +4580,14 @@ impl State {
         }
         let frame_uniform_write_span = tracing::info_span!("frame_uniform_write").entered();
         self.frame_binding.write(&self.queue, &frame_uniform);
+        self.frame_binding.write_viewmodel(
+            &self.queue,
+            &viewmodel_view::viewmodel_frame_uniform(
+                &frame_uniform,
+                &self.camera,
+                self.viewmodel_vertical_fov_degrees,
+            ),
+        );
         let exposure = self.lighting.exposure.gpu_params(dt);
         let exposure = if self.shot_adapts_at_once() {
             exposure.adapted_at_once()
@@ -5418,6 +5436,7 @@ fBlockMaximumDistance=120000.0
 [Interface]
 fDefault1stPersonFOV=85
 fDefaultWorldFOV=75
+fDefault1stPersonFOV=80
 fSafeZoneXWide=50.0
 bShowCompass=0
 iHUDColorR=51

@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use glam::{Mat4, Quat, Vec3};
 
-use crate::anim::first_person_eye::CAMERA_BONE;
+use crate::anim::first_person_eye::{CAMERA_BONE, CAMERA_CONTROL_BONE};
 use crate::anim::pose::{PoseError, local_to_model};
 use crate::anim::skeleton::{JointIndex, Skeleton, Trs};
 use crate::bethesda_space::rotation_to_engine;
@@ -34,6 +34,10 @@ pub enum BodyError {
     NoPipboyScreen(&'static str),
     #[error("first-person skeleton has no '{CAMERA_BONE}' bone to anchor the body at the eye")]
     NoCameraBone,
+    #[error(
+        "first-person skeleton has no '{CAMERA_CONTROL_BONE}' bone to key the first-person field of view"
+    )]
+    NoCameraControlBone,
     #[error("the first-person body is not in the character system")]
     NotSpawned,
     #[error("pose has {got} joints, more than the {joints} of the first-person rig")]
@@ -58,6 +62,15 @@ pub struct CameraPose {
     pub eye: Vec3,
     pub forward: Vec3,
     pub up: Vec3,
+}
+
+/// The view while it follows the arm.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FollowedView {
+    pub pose: CameraPose,
+    /// The local y translation of the `Camera Control` joint, the channel the clips key the
+    /// first-person field of view with (see `pipboy_frame::viewmodel_vertical_fov_degrees`).
+    pub camera_control: f32,
 }
 
 /// The model-space camera bone a body is anchored by while it leads the view: the animated bone
@@ -87,7 +100,7 @@ pub struct ShownBody<'a> {
     /// The pose and place attachments follow.
     pub carrier: CarrierPose<'a>,
     /// The view on the animated camera bone, while the body was asked to lead the view.
-    pub camera: Option<CameraPose>,
+    pub camera: Option<FollowedView>,
 }
 
 /// The first-person body, loaded once and added to a `CharacterSystem` while shown.
@@ -95,6 +108,7 @@ pub struct FirstPersonBody {
     rig: Arc<CreatureRig>,
     id: Option<CharacterId>,
     camera: JointIndex,
+    camera_control: JointIndex,
     anchor: ViewAnchor,
     local: Vec<Trs>,
     model: Vec<Mat4>,
@@ -122,12 +136,17 @@ impl FirstPersonBody {
             .skeleton
             .index_of(CAMERA_BONE)
             .ok_or(BodyError::NoCameraBone)?;
+        let camera_control = rig
+            .skeleton
+            .index_of(CAMERA_CONTROL_BONE)
+            .ok_or(BodyError::NoCameraControlBone)?;
         Ok(Self {
             local: rig.skeleton.rest_pose().to_vec(),
             model: rig.rest_model_pose().to_vec(),
             rig,
             id: None,
             camera,
+            camera_control,
             anchor: ViewAnchor::default(),
         })
     }
@@ -174,7 +193,10 @@ impl FirstPersonBody {
                 model_pose: &self.model,
                 transform,
             },
-            camera: leads_view.then(|| followed_camera(transform, animated, anchor)),
+            camera: leads_view.then(|| FollowedView {
+                pose: followed_camera(transform, animated, anchor),
+                camera_control: self.local[usize::from(self.camera_control)].translation.y,
+            }),
         })
     }
 

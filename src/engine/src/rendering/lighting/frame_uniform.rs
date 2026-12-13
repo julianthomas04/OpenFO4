@@ -69,6 +69,10 @@ pub struct FrameUniform {
     pub to_shadow: Vec4,
     /// x: the share of its dry albedo the landscape keeps in this frame's rain.
     pub landscape: Vec4,
+    /// x: 1 minus the ratio of the viewmodel camera's half-angle tangent to the world camera's,
+    /// how far a viewmodel pixel's offset from the viewport centre shrinks to reach the world
+    /// camera's pixel the light clusters are laid out by; 0 for passes through the world camera.
+    pub viewmodel: Vec4,
 }
 
 /// The time uniform restarts at zero after this many seconds. An f32 holds
@@ -82,7 +86,7 @@ pub fn wrapped_time(elapsed_seconds: f32) -> f32 {
     elapsed_seconds.rem_euclid(TIME_WRAP_SECONDS)
 }
 
-const _: () = assert!(std::mem::size_of::<FrameUniform>() == 1008);
+const _: () = assert!(std::mem::size_of::<FrameUniform>() == 1024);
 
 #[cfg(test)]
 #[allow(clippy::float_cmp, reason = "the wrap is exact in f32 by construction")]
