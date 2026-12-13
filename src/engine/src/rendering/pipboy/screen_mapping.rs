@@ -64,7 +64,7 @@ impl ScreenSurface {
                 let ndc = clip.xy() / clip.w;
                 ProjectedPoint {
                     window_px: ndc_to_window(ndc, window_px),
-                    distance: clip.w,
+                    inverse_w: clip.w.recip(),
                     uv: point.uv,
                 }
             })
@@ -90,8 +90,8 @@ fn ndc_to_window(ndc: glam::Vec2, window_px: Vec2) -> Pos2 {
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct ProjectedPoint {
     window_px: Pos2,
-    /// Clip-space `w`: the distance along the view, nearer is smaller.
-    distance: f32,
+    /// One over clip-space `w`, which is linear across the window: nearer is larger.
+    inverse_w: f32,
     uv: Vec2,
 }
 
@@ -102,17 +102,25 @@ pub struct ProjectedScreen {
 }
 
 impl ProjectedScreen {
-    /// The texture coordinate under `window_px` on the nearest triangle holding it.
+    /// The texture coordinate under `window_px` on the nearest triangle holding it, interpolated
+    /// perspective-correctly: `uv / w` and `1 / w` are linear across the window, `uv` is not.
     pub fn uv_at(&self, window_px: Pos2) -> Option<Vec2> {
         self.triangles
             .iter()
             .filter_map(|triangle| {
-                let [wa, wb, wc] = barycentric(triangle, window_px)?;
-                let [a, b, c] = triangle;
-                let distance = wa * a.distance + wb * b.distance + wc * c.distance;
-                Some((distance, a.uv * wa + b.uv * wb + c.uv * wc))
+                let weights = barycentric(triangle, window_px)?;
+                let (inverse_w, uv_over_w) = triangle.iter().zip(weights).fold(
+                    (0.0, Vec2::ZERO),
+                    |(inverse_w, uv_over_w), (corner, weight)| {
+                        (
+                            inverse_w + weight * corner.inverse_w,
+                            uv_over_w + corner.uv * (weight * corner.inverse_w),
+                        )
+                    },
+                );
+                Some((inverse_w, uv_over_w / inverse_w))
             })
-            .min_by(|(near, _), (far, _)| near.total_cmp(far))
+            .max_by(|(near, _), (far, _)| near.total_cmp(far))
             .map(|(_, uv)| uv)
     }
 }
@@ -264,5 +272,17 @@ mod tests {
             (stage - Pos2::new(200.0, 100.0)).length() < 0.5,
             "{stage:?}"
         );
+    }
+
+    #[test]
+    fn a_screen_seen_obliquely_maps_a_point_inside_a_triangle_perspective_correctly() {
+        let to_world = Mat4::from_rotation_y(1.2);
+        let view_proj = camera_at(Vec3::Z * 2.0);
+        let projected = square().project(to_world, view_proj, WINDOW);
+        let uv = Vec2::new(0.25, 0.35);
+        let on_square = Vec3::new(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, 0.0);
+        let clip = view_proj * to_world * on_square.extend(1.0);
+        let window = ndc_to_window(clip.xy() / clip.w, WINDOW);
+        assert_near(projected.uv_at(window), uv);
     }
 }

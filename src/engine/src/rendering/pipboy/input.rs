@@ -163,6 +163,10 @@ pub struct Translated {
 pub struct InputTranslator {
     /// Last cursor position in window pixels; survives the Pip-Boy closing and opening.
     cursor_px: Option<Pos2>,
+    /// The last pointer position on the stage, in stage pixels.
+    last_on_stage: Option<Pos2>,
+    /// The primary button went down on the stage and is still held.
+    pressed_on_stage: bool,
     dragging: Option<PointerButton>,
     wheel_remainder: f32,
 }
@@ -177,6 +181,7 @@ impl InputTranslator {
     /// Forgets the button and wheel state of the last session; the cursor position stays.
     pub fn begin_session(&mut self) {
         self.dragging = None;
+        self.pressed_on_stage = false;
         self.wheel_remainder = 0.0;
     }
 
@@ -191,6 +196,8 @@ impl InputTranslator {
     fn lose_pointer(&mut self) -> Option<ShellInput> {
         let had_cursor = self.cursor_px.take().is_some();
         let had_drag = self.dragging.take().is_some();
+        self.last_on_stage = None;
+        self.pressed_on_stage = false;
         (had_cursor || had_drag).then_some(ShellInput::Nav(NavInput::PointerLeft))
     }
 
@@ -203,6 +210,23 @@ impl InputTranslator {
             return Some(ShellInput::Nav(NavInput::DragEnded(button)));
         }
         None
+    }
+
+    /// A press on the stage clicks; its release releases, also off the stage, where it lands at
+    /// the last position on the stage so the press does not stay held.
+    fn primary_button(&mut self, pressed: bool, stage: &impl WindowToStage) -> Option<ShellInput> {
+        let at = self.pointer(stage);
+        if at.is_some() {
+            self.last_on_stage = at;
+        }
+        let was_pressed_on_stage =
+            std::mem::replace(&mut self.pressed_on_stage, pressed && at.is_some());
+        let input = if pressed {
+            NavInput::Clicked(at?)
+        } else {
+            NavInput::Released(at.or(self.last_on_stage.filter(|_| was_pressed_on_stage))?)
+        };
+        Some(ShellInput::Nav(input))
     }
 
     /// Adds `notches` to the sub-notch remainder and returns the whole notches now due.
@@ -235,15 +259,20 @@ impl InputTranslator {
                 out.consumed = true;
                 let previous = self.pointer(stage);
                 self.observe(event);
-                if let Some(now) = self.pointer(stage) {
-                    if let (Some(button), Some(previous)) = (self.dragging, previous) {
-                        out.inputs.push(ShellInput::Nav(NavInput::Dragged {
-                            delta: now - previous,
-                            button,
-                        }));
+                match (self.pointer(stage), previous) {
+                    (Some(now), previous) => {
+                        if let (Some(button), Some(previous)) = (self.dragging, previous) {
+                            out.inputs.push(ShellInput::Nav(NavInput::Dragged {
+                                delta: now - previous,
+                                button,
+                            }));
+                        }
+                        self.last_on_stage = Some(now);
+                        out.inputs
+                            .push(ShellInput::Nav(NavInput::PointerMoved(now)));
                     }
-                    out.inputs
-                        .push(ShellInput::Nav(NavInput::PointerMoved(now)));
+                    (None, Some(_)) => out.inputs.push(ShellInput::Nav(NavInput::PointerLeft)),
+                    (None, None) => {}
                 }
             }
             WindowEvent::MouseInput { state, button, .. } => {
@@ -253,13 +282,7 @@ impl InputTranslator {
                     MouseButton::Left => {
                         out.inputs
                             .extend(self.track_drag(PointerButton::Primary, pressed));
-                        if let Some(at) = self.pointer(stage) {
-                            out.inputs.push(ShellInput::Nav(if pressed {
-                                NavInput::Clicked(at)
-                            } else {
-                                NavInput::Released(at)
-                            }));
-                        }
+                        out.inputs.extend(self.primary_button(pressed, stage));
                     }
                     MouseButton::Right => out
                         .inputs
@@ -622,6 +645,40 @@ mod tests {
             [ShellInput::Nav(NavInput::PointerMoved(Pos2::new(
                 50.0, 40.0
             )))]
+        );
+    }
+
+    #[test]
+    fn leaving_the_stage_reports_the_pointer_gone_and_a_release_off_it_still_releases() {
+        let mut translator = InputTranslator::default();
+        translator.translate(&cursor_at(50.0, 40.0), &LeftHalf);
+        let press = translator.translate(&left_button(ElementState::Pressed), &LeftHalf);
+        assert_eq!(
+            press.inputs,
+            [ShellInput::Nav(NavInput::Clicked(Pos2::new(50.0, 40.0)))]
+        );
+        translator.translate(&cursor_at(60.0, 40.0), &LeftHalf);
+
+        let left = translator.translate(&cursor_at(150.0, 40.0), &LeftHalf);
+        assert_eq!(left.inputs, [ShellInput::Nav(NavInput::PointerLeft)]);
+        let still_off = translator.translate(&cursor_at(160.0, 40.0), &LeftHalf);
+        assert_eq!(still_off.inputs, [], "reported once");
+
+        let release = translator.translate(&left_button(ElementState::Released), &LeftHalf);
+        assert_eq!(
+            release.inputs,
+            [
+                ShellInput::Nav(NavInput::DragEnded(PointerButton::Primary)),
+                ShellInput::Nav(NavInput::Released(Pos2::new(60.0, 40.0)))
+            ]
+        );
+        let press_off = translator.translate(&left_button(ElementState::Pressed), &LeftHalf);
+        let release_off = translator.translate(&left_button(ElementState::Released), &LeftHalf);
+        assert_eq!(press_off.inputs, []);
+        assert_eq!(
+            release_off.inputs,
+            [ShellInput::Nav(NavInput::DragEnded(PointerButton::Primary))],
+            "a press that began off the stage releases nothing on it"
         );
     }
 }
