@@ -58,11 +58,7 @@ impl LocomotionTracker {
         );
         if jump && !self.airborne {
             self.airborne = true;
-            events.push(if moving {
-                locomotion.jump_start_moving
-            } else {
-                locomotion.jump_start
-            });
+            events.push(locomotion.jump_start);
         } else if !signals.grounded && !self.airborne {
             self.airborne = true;
             events.push(locomotion.jump_fall);
@@ -193,7 +189,7 @@ mod tests {
     }
 
     #[test]
-    fn a_jump_from_a_run_lands_without_a_fall_event() {
+    fn a_jump_from_a_run_starts_as_any_jump_and_lands_without_a_fall_event() {
         let events = events_of(&[
             (grounded(30.0), false),
             (airborne(30.0), true),
@@ -204,7 +200,7 @@ mod tests {
             events,
             [
                 vec!["moveStart"],
-                vec!["jumpStartFromRun"],
+                vec!["jumpStart"],
                 vec![],
                 vec!["jumpLand"]
             ]

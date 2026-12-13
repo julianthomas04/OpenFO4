@@ -55,8 +55,10 @@ pub const FIRST_PERSON_BINDINGS: GraphBindings = GraphBindings {
         jump_sync: "iSyncJumpState",
         jump_sync_grounded: 0,
         jump_sync_falling: 2,
+        // Also from a run: the weapon graphs (`GunBehavior`, `MeleeBehavior`) take off only on
+        // `jumpStart` and know no `jumpStartFromRun`, and the unarmed graph (`MTBehavior`) enters
+        // the same take-off state on either event.
         jump_start: "jumpStart",
-        jump_start_moving: "jumpStartFromRun",
         jump_fall: "jumpFall",
         jump_land: "jumpLand",
     },

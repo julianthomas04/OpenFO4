@@ -44,9 +44,8 @@ pub struct LocomotionBindings {
     /// Values of `jump_sync` on the ground and while falling.
     pub jump_sync_grounded: i32,
     pub jump_sync_falling: i32,
+    /// Sent when the actor jumps, standing or moving.
     pub jump_start: &'static str,
-    /// Sent instead of `jump_start` when the jump starts while moving.
-    pub jump_start_moving: &'static str,
     /// Sent when the actor leaves the ground without jumping.
     pub jump_fall: &'static str,
     pub jump_land: &'static str,
