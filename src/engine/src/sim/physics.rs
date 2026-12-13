@@ -359,12 +359,15 @@ pub(crate) struct PhysicsContext {
     dyn_radius: i32,
     activation: ActivationMode,
     /// Bodies activated awake in `ActivationMode::Sleep` that still wait for
-    /// the zero-time contact pass after which they are let sleep.
-    awaiting_contact_pass: Vec<EntityId>,
+    /// the zero-time contact pass after which they are let sleep. Kept by
+    /// handle, not by entity: a body removed and added back under the same
+    /// entity before its pass is a new body with a new handle, which must not
+    /// be settled as if it had been activated at the old one's pose.
+    awaiting_contact_pass: Vec<RigidBodyHandle>,
     /// Bodies whose contact pass found them resting on something. They are made
     /// sleep-eligible right before the next real step, not at the pass: every
     /// zero-time step (a fold) resets rapier's sleep timer.
-    settled_awaiting_step: Vec<EntityId>,
+    settled_awaiting_step: Vec<RigidBodyHandle>,
     /// Kinematic stand-in for the player capsule, created on first sync. Lets
     /// rapier's contact-start wake handle sleeping clutter the player touches.
     player_mirror: Option<KinematicMirror>,
@@ -756,15 +759,12 @@ impl PhysicsContext {
     /// neighbour shares its island. A body touching nothing is alone in its
     /// island and safe to sleep by hand.
     fn settle_activated_bodies(&mut self) {
-        for entity in std::mem::take(&mut self.awaiting_contact_pass) {
-            let Some(handle) = self.active_body(entity) else {
-                continue;
-            };
-            if !self.body_is_at_rest(handle) {
+        for handle in std::mem::take(&mut self.awaiting_contact_pass) {
+            if !self.body_is_dynamic_and_at_rest(handle) {
                 continue;
             }
             if self.body_touches_anything(handle) {
-                self.settled_awaiting_step.push(entity);
+                self.settled_awaiting_step.push(handle);
             } else if let Some(rb) = self.world.bodies.get_mut(handle) {
                 rb.sleep();
             }
@@ -776,13 +776,10 @@ impl PhysicsContext {
     /// reads only how far a body moved, so an eligible body would sleep with
     /// its push and never move.
     fn arm_settled_bodies_for_sleep(&mut self) {
-        for entity in std::mem::take(&mut self.settled_awaiting_step) {
-            let Some(handle) = self
-                .active_body(entity)
-                .filter(|handle| self.body_is_at_rest(*handle))
-            else {
+        for handle in std::mem::take(&mut self.settled_awaiting_step) {
+            if !self.body_is_dynamic_and_at_rest(handle) {
                 continue;
-            };
+            }
             if let Some(rb) = self.world.bodies.get_mut(handle) {
                 let activation = rb.activation_mut();
                 activation.time_since_can_sleep = activation.time_until_sleep;
@@ -790,19 +787,14 @@ impl PhysicsContext {
         }
     }
 
-    fn active_body(&self, entity: EntityId) -> Option<RigidBodyHandle> {
-        self.dyn_bodies
-            .get(&entity)
-            .filter(|db| db.active)
-            .map(|db| db.handle)
-    }
-
-    fn body_is_at_rest(&self, handle: RigidBodyHandle) -> bool {
+    /// A body removed since it was listed is gone (its handle's generation is not reused), and
+    /// one frozen since by the radius reconcile is no longer dynamic: neither may be slept.
+    fn body_is_dynamic_and_at_rest(&self, handle: RigidBodyHandle) -> bool {
         let length_unit = self.world.integration_parameters.length_unit;
         self.world
             .bodies
             .get(handle)
-            .is_some_and(|rb| is_at_rest(rb, length_unit))
+            .is_some_and(|rb| rb.is_dynamic() && is_at_rest(rb, length_unit))
     }
 
     fn body_touches_anything(&self, handle: RigidBodyHandle) -> bool {
@@ -1529,7 +1521,7 @@ impl PhysicsContext {
                 // cannot resume asleep mid-air.
                 rb.set_body_type(RigidBodyType::Dynamic, true);
                 if !wake && !db.ever_active {
-                    self.awaiting_contact_pass.push(*entity);
+                    self.awaiting_contact_pass.push(db.handle);
                 }
                 db.ever_active = true;
                 // Reset interpolation to the resting pose so the body doesn't

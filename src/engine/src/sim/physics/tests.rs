@@ -2807,3 +2807,66 @@ mod non_finite_body {
         assert!(!context.needs_step());
     }
 }
+
+/// Edges of the contact pass that streaming folds and the pass inside `step()` share.
+mod contact_pass_edges {
+    use std::collections::HashSet;
+
+    use super::*;
+    use crate::sim::EntityId;
+    use crate::sim::physics::test_support::body_probe;
+
+    const SUPPORTED_REF: &str = "0A2001:Fallout4.esm";
+    const DROPPED_AT: Vec3 = Vec3::new(100.0, 12.0, -400.0);
+
+    fn supported() -> EntityId {
+        refr_entity_id(SUPPORTED_REF)
+    }
+
+    fn crate_batch(at: Vec3) -> (CellColliderBatch, BakedCellColliders) {
+        let batch = CellColliderBatch {
+            objects: vec![object_group(
+                CRATE_PATH,
+                vec![placement(SUPPORTED_REF, at)],
+                true,
+                Some(CRATE_MASS),
+            )],
+            ..CellColliderBatch::default()
+        };
+        let baked = bake(&batch, &[(CRATE_PATH, vec![box_shape(CRATE_HALF_EXTENT)])]);
+        (batch, baked)
+    }
+
+    /// A crate resting on the terrain of `GROUND_CELL` while it belongs to `NEIGHBOUR_CELL`, so
+    /// that removing the ground leaves the crate in the world.
+    fn crate_over_removable_ground(mut context: PhysicsContext) -> PhysicsContext {
+        let (batch, baked) = crate_batch(Vec3::new(100.0, CRATE_HALF_EXTENT, -400.0));
+        context.add_cell(GROUND_CELL, &ground_batch(), None);
+        context.add_cell(NEIGHBOUR_CELL, &batch, Some(&baked));
+        context.set_physics_center(NEIGHBOUR_CELL, 1);
+        context
+    }
+
+    fn height_of_the_crate(context: &PhysicsContext) -> f32 {
+        body_probe(context, supported()).translation.y
+    }
+
+    #[test]
+    fn a_body_added_under_the_id_of_an_activated_one_before_its_pass_is_not_slept_in_the_air() {
+        let mut context = crate_over_removable_ground(sleeping_context());
+        let (batch, baked) = crate_batch(DROPPED_AT);
+        assert!(context.remove_ref(supported()).is_some());
+        context
+            .add_objects(NEIGHBOUR_CELL, &batch, Some(&baked), &HashSet::new())
+            .unwrap();
+
+        context.fold();
+        run_ticks(&mut context, 60);
+
+        assert!(
+            height_of_the_crate(&context) < DROPPED_AT.y - 1.0,
+            "hangs at {}",
+            height_of_the_crate(&context)
+        );
+    }
+}
