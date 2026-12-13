@@ -411,6 +411,17 @@ pub(super) fn engine_world() -> PhysicsWorld {
     world
 }
 
+/// The contact pairs through which `rb` touches something.
+fn touching_pairs<'a>(
+    world: &'a PhysicsWorld,
+    rb: &'a RigidBody,
+) -> impl Iterator<Item = &'a ContactPair> {
+    rb.colliders()
+        .iter()
+        .flat_map(|&collider| world.contact_pairs_with(collider))
+        .filter(|pair| pair.has_any_active_contact())
+}
+
 impl PhysicsContext {
     pub fn new() -> Self {
         let world = engine_world();
@@ -798,13 +809,10 @@ impl PhysicsContext {
     }
 
     fn body_touches_anything(&self, handle: RigidBodyHandle) -> bool {
-        self.world.bodies.get(handle).is_some_and(|rb| {
-            rb.colliders().iter().any(|&collider| {
-                self.world
-                    .contact_pairs_with(collider)
-                    .any(ContactPair::has_any_active_contact)
-            })
-        })
+        self.world
+            .bodies
+            .get(handle)
+            .is_some_and(|rb| touching_pairs(&self.world, rb).next().is_some())
     }
 
     /// Rebuilds the terrain colliders after cells arrived or left, so that the step or fold that

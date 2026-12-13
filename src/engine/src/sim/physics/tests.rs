@@ -873,11 +873,15 @@ mod ragdoll {
 
     impl Scene {
         fn new(with_ground: bool) -> Self {
-            Self::with_bone_water(with_ground, None)
+            Self::placed(with_ground, None, SKELETON_AT)
         }
 
         /// Every bone carries `water` as its sidecar `water` object (none when `None`).
         fn with_bone_water(with_ground: bool, water: Option<&serde_json::Value>) -> Self {
+            Self::placed(with_ground, water, SKELETON_AT)
+        }
+
+        fn placed(with_ground: bool, water: Option<&serde_json::Value>, at: Vec3) -> Self {
             let dir = tempfile::tempdir().unwrap();
             let sidecar = write_chain_sidecar(dir.path(), water);
             let mut batch = CellColliderBatch::default();
@@ -886,7 +890,7 @@ mod ragdoll {
             }
             let mut group = object_group(
                 SKELETON_PATH,
-                vec![placement(SKELETON_REF, SKELETON_AT)],
+                vec![placement(SKELETON_REF, at)],
                 true,
                 Some(6.0),
             );
@@ -1000,6 +1004,28 @@ mod ragdoll {
         assert!(
             scene
                 .bones()
+                .iter()
+                .all(|bone| bone.activation().is_eligible_for_sleep())
+        );
+    }
+
+    #[test]
+    fn a_frozen_ragdoll_lying_on_the_ground_keeps_its_preset_sleep_timer_through_a_fold() {
+        // The pelvis, authored 3 u above the placement, rests on the terrain: its first contact
+        // is found by the fold itself.
+        let lying_at = Vec3::new(SKELETON_AT.x, BONE_RADIUS - 3.0, SKELETON_AT.z);
+        let mut scene = Scene::placed(true, None, lying_at);
+        scene.context.fold();
+
+        let bones = scene.bones();
+        let world = &scene.context.world;
+        assert!(
+            bones
+                .iter()
+                .any(|bone| touching_pairs(world, bone).next().is_some())
+        );
+        assert!(
+            bones
                 .iter()
                 .all(|bone| bone.activation().is_eligible_for_sleep())
         );
@@ -2812,10 +2838,13 @@ mod non_finite_body {
 mod contact_pass_edges {
     use std::collections::HashSet;
 
+    use super::activation_contact_pass::{Floor, registered_stack_in, stacked_crates};
     use super::*;
     use crate::sim::EntityId;
     use crate::sim::physics::test_support::body_probe;
 
+    /// The reference of the bottom crate of [`registered_stack_in`].
+    const BOTTOM_OF_STACK_REF: &str = "0A1000:Fallout4.esm";
     const SUPPORTED_REF: &str = "0A2001:Fallout4.esm";
     const DROPPED_AT: Vec3 = Vec3::new(100.0, 12.0, -400.0);
 
@@ -2851,6 +2880,33 @@ mod contact_pass_edges {
         body_probe(context, supported()).translation.y
     }
 
+    fn assert_the_crate_fell_off_its_support(context: &PhysicsContext) {
+        assert!(
+            height_of_the_crate(context) < CRATE_HALF_EXTENT - 1.0,
+            "hangs at {}",
+            height_of_the_crate(context)
+        );
+    }
+
+    #[test]
+    fn an_awake_body_ready_to_sleep_falls_when_a_fold_removes_its_support() {
+        let mut context = crate_over_removable_ground(sleeping_context());
+        run_ticks(&mut context, 1);
+        let handle = context.dyn_bodies[&supported()].handle;
+        context.world.bodies[handle].wake_up(false);
+        assert!(
+            context.world.bodies[handle]
+                .activation()
+                .is_eligible_for_sleep()
+        );
+
+        context.remove_cell(GROUND_CELL);
+        context.fold();
+        run_ticks(&mut context, 60);
+
+        assert_the_crate_fell_off_its_support(&context);
+    }
+
     #[test]
     fn a_body_added_under_the_id_of_an_activated_one_before_its_pass_is_not_slept_in_the_air() {
         let mut context = crate_over_removable_ground(sleeping_context());
@@ -2868,5 +2924,38 @@ mod contact_pass_edges {
             "hangs at {}",
             height_of_the_crate(&context)
         );
+    }
+
+    #[test]
+    fn a_sleeping_body_falls_when_a_fold_unloads_the_cell_under_it() {
+        let mut context = crate_over_removable_ground(sleeping_context());
+        run_ticks(&mut context, 1);
+        assert!(body_probe(&context, supported()).sleeping);
+
+        context.remove_cell(GROUND_CELL);
+        context.fold();
+        run_ticks(&mut context, 60);
+
+        assert_the_crate_fell_off_its_support(&context);
+    }
+
+    #[test]
+    fn a_sleeping_body_falls_when_a_fold_removes_the_body_under_it() {
+        let mut context = registered_stack_in(sleeping_context(), Floor::Terrain, 2);
+        context.set_physics_center(GROUND_CELL, 2);
+        run_ticks(&mut context, 1);
+        let top = stacked_crates(&context)[1];
+        assert!(context.world.bodies[top].is_sleeping());
+
+        assert!(
+            context
+                .remove_ref(refr_entity_id(BOTTOM_OF_STACK_REF))
+                .is_some()
+        );
+        context.fold();
+        run_ticks(&mut context, 60);
+
+        let height = context.world.bodies[top].translation().y;
+        assert!(height < CRATE_HALF_EXTENT + 0.1, "hangs at {height}");
     }
 }
