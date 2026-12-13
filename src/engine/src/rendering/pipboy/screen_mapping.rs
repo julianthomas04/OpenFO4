@@ -1,7 +1,7 @@
 //! Where the cursor points on the wrist model's screen: the screen's triangles projected into the
 //! window, and the texture coordinate under a window pixel found on the triangle that holds it.
 
-use egui::{Pos2, Vec2};
+use egui::{Pos2, Rect, Vec2};
 use glam::{Mat4, Vec3, Vec4Swizzles};
 
 use super::stage::StageFit;
@@ -27,15 +27,21 @@ struct SurfacePoint {
     uv: Vec2,
 }
 
-/// The screen's surface in the model's own space, as triangles with texture coordinates.
-#[derive(Clone, Debug, Default, PartialEq)]
+/// The whole texture in texture coordinates.
+pub const FULL_UV: Rect = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+
+/// The screen's surface in the model's own space, as triangles with texture coordinates, and the
+/// texture coordinates the model leaves in sight (its frame covers the edges of the surface).
+#[derive(Clone, Debug, PartialEq)]
 pub struct ScreenSurface {
     triangles: Vec<[SurfacePoint; 3]>,
+    glass: Rect,
 }
 
 impl ScreenSurface {
-    /// The triangles of a mesh part, positions in the space its joint carries.
-    pub fn from_part(part: &SkinnedPart) -> Self {
+    /// The triangles of a mesh part, positions in the space its joint carries; `glass` is the part
+    /// of its texture coordinates in sight.
+    pub fn from_part(part: &SkinnedPart, glass: Rect) -> Self {
         let point = |index: u32| {
             let vertex = &part.vertices[index as usize];
             SurfacePoint {
@@ -51,6 +57,7 @@ impl ScreenSurface {
                 .iter()
                 .map(|corners| corners.map(point))
                 .collect(),
+            glass,
         }
     }
 
@@ -70,6 +77,7 @@ impl ScreenSurface {
             })
         };
         ProjectedScreen {
+            glass: self.glass,
             triangles: self
                 .triangles
                 .iter()
@@ -96,12 +104,28 @@ struct ProjectedPoint {
 }
 
 /// The screen's triangles in window pixels.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ProjectedScreen {
     triangles: Vec<[ProjectedPoint; 3]>,
+    glass: Rect,
+}
+
+impl Default for ProjectedScreen {
+    /// No triangles; the whole texture in sight.
+    fn default() -> Self {
+        Self {
+            triangles: Vec::new(),
+            glass: FULL_UV,
+        }
+    }
 }
 
 impl ProjectedScreen {
+    /// The texture coordinates in sight on the model, where the stage belongs.
+    pub fn glass(&self) -> Rect {
+        self.glass
+    }
+
     /// The texture coordinate under `window_px` on the nearest triangle holding it, interpolated
     /// perspective-correctly: `uv / w` and `1 / w` are linear across the window, `uv` is not.
     pub fn uv_at(&self, window_px: Pos2) -> Option<Vec2> {
@@ -184,6 +208,7 @@ mod tests {
         );
         ScreenSurface {
             triangles: vec![[tl, bl, br], [tl, br, tr]],
+            glass: FULL_UV,
         }
     }
 
@@ -252,6 +277,7 @@ mod tests {
                     })
                 })
                 .collect(),
+            glass: FULL_UV,
         };
         let mut both = square();
         both.triangles.extend(far.triangles);

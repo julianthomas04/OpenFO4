@@ -1000,3 +1000,54 @@ fn the_uploads_of_what_goes_over_the_window_are_taken_out_and_the_wrist_stage_ke
         .into_iter()
         .for_each(|mut hints| hints.clear());
 }
+
+#[test]
+fn on_the_wrist_the_shell_fills_the_glass_the_frame_leaves_in_sight_and_stays_inside_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut screen = screen(dir.path());
+    let model = populated_model();
+    let snapshot = PipBoySnapshot {
+        model: &model,
+        clock: crate::sim::WorldClock::fixture().date(),
+        vitals: vitals(),
+    };
+    let glass = egui::Rect::from_min_max(Pos2::new(0.1, 0.2), Pos2::new(0.9, 0.8));
+    let no_geometry = crate::assets::types::skinned_mesh::SkinnedPart {
+        vertices: Vec::new(),
+        skin_vertices: Vec::new(),
+        indices: Vec::new(),
+        material_name: None,
+        skin: 0,
+        node: String::new(),
+    };
+    let projected = super::screen_mapping::ScreenSurface::from_part(&no_geometry, glass).project(
+        glam::Mat4::IDENTITY,
+        glam::Mat4::IDENTITY,
+        WINDOW,
+    );
+    screen.set_wrist_screen(Some(super::WristScreen {
+        texture_px: WRIST_TEXTURE,
+        projected,
+    }));
+    let shell = Screen::Shell(TabId::Map);
+    screen.show(shell, None);
+
+    let frame = paint(&mut screen, &snapshot, 0.5);
+
+    let (stage, _) = screen.stages.of(shell);
+    let drawn = egui::Rect::from_min_size(frame.fit.origin_px, stage * frame.fit.scale);
+    let in_sight = egui::Rect::from_min_max(
+        Pos2::new(0.1 * WRIST_TEXTURE.x, 0.2 * WRIST_TEXTURE.y),
+        Pos2::new(0.9 * WRIST_TEXTURE.x, 0.8 * WRIST_TEXTURE.y),
+    );
+    assert!(
+        in_sight.expand(1e-2).contains_rect(drawn),
+        "{drawn:?} in {in_sight:?}"
+    );
+    assert!(
+        (drawn.height() - in_sight.height()).abs() < 1e-2
+            || (drawn.width() - in_sight.width()).abs() < 1e-2,
+        "fills the glass in one direction: {drawn:?}"
+    );
+    assert!((drawn.center() - in_sight.center()).length() < 1e-2);
+}

@@ -92,6 +92,15 @@ impl StageFit {
         }
     }
 
+    /// The stage scaled uniformly to fit `area` (pixels) and centred in it.
+    pub fn within(stage: Vec2, area: Rect) -> Self {
+        let fit = Self::new(stage, area.size(), 1.0);
+        Self {
+            scale: fit.scale,
+            origin_px: fit.origin_px + area.min.to_vec2(),
+        }
+    }
+
     /// The stage's top-left in egui points, where the painter's stage space starts.
     pub fn origin_points(&self) -> Vec2 {
         self.origin_px.to_vec2() / self.scale
@@ -149,6 +158,18 @@ mod tests {
         let fit = fit(Vec2::new(320.0, 180.0), 1920.0, 1080.0);
         assert!((fit.scale - 6.0).abs() < 1e-6);
         assert!(fit.origin_px.x.abs() < 1e-3 && fit.origin_px.y.abs() < 1e-3);
+    }
+
+    #[test]
+    fn a_stage_within_an_area_fits_and_centres_in_it() {
+        let area = Rect::from_min_max(Pos2::new(100.0, 50.0), Pos2::new(900.0, 650.0));
+        let fit = StageFit::within(STAGE, area);
+        assert!((fit.scale - 2.0).abs() < 1e-6);
+        assert!((fit.origin_px - Pos2::new(100.0, 50.0)).length() < 1e-4);
+        let tall = Rect::from_min_max(Pos2::new(10.0, 0.0), Pos2::new(410.0, 500.0));
+        let fit = StageFit::within(STAGE, tall);
+        assert!((fit.scale - 1.0).abs() < 1e-6);
+        assert!((fit.origin_px - Pos2::new(10.0, 100.0)).length() < 1e-4);
     }
 
     #[test]

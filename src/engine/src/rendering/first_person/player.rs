@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use egui::Vec2;
+use egui::{Pos2, Rect, Vec2};
 use glam::Mat4;
 
 use crate::anim::actor::first_person::load_first_person_animation;
@@ -33,6 +33,13 @@ pub(super) const PIPBOY_JOINT: &str = "PipboyBone";
 pub(super) const PIPBOY_SKIPPED_NODES: [&str; 1] = ["ScreenStealthBoy"];
 /// The Pip-Boy's screen surface, which shows the interface.
 const PIPBOY_SCREEN_NODE: &str = "Screen:0";
+/// The texture coordinates of the screen surface the Pip-Boy's frame leaves in sight, where the
+/// interface is fitted. The model and its materials map the whole render target onto the surface
+/// unscaled (no UV offset or scale in the shape or its material, and the original's target is the
+/// shell's 876 x 700 stage), but the frame covers the surface's edges. Measured on `Pipboy.glb`:
+/// along the screen's normal, texture coordinates 0.06 to 0.94 across and 0.06 to 0.93 down are
+/// uncovered including the rounded corners; this keeps a margin of 0.01 against the slanted view.
+const PIPBOY_GLASS_UV: Rect = Rect::from_min_max(Pos2::new(0.07, 0.07), Pos2::new(0.93, 0.92));
 
 pub struct FirstPersonPlayer {
     body: FirstPersonBody,
@@ -160,7 +167,7 @@ pub(super) fn parse_pipboy(
         .parts
         .iter()
         .find(|part| part.node == PIPBOY_SCREEN_NODE)
-        .map(ScreenSurface::from_part)
+        .map(|part| ScreenSurface::from_part(part, PIPBOY_GLASS_UV))
         .ok_or(BodyError::NoPipboyScreen(PIPBOY_SCREEN_NODE))?;
     Ok((parsed, screen))
 }

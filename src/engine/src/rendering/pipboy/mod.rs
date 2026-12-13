@@ -212,6 +212,15 @@ pub struct WristScreen {
 }
 
 impl WristScreen {
+    /// The part of the texture in sight on the model, in texture pixels.
+    fn glass_px(&self) -> Rect {
+        let glass = self.projected.glass();
+        Rect::from_min_max(
+            (glass.min.to_vec2() * self.texture_px).to_pos2(),
+            (glass.max.to_vec2() * self.texture_px).to_pos2(),
+        )
+    }
+
     fn mapping(&self, texture_fit: StageFit) -> ScreenMapping<'_> {
         ScreenMapping {
             projected: &self.projected,
@@ -313,7 +322,7 @@ impl PipBoyScreen {
     pub fn fit(&self) -> StageFit {
         let (stage, window_fraction) = self.stages.of(self.nav.screen());
         match self.wrist_of_screen() {
-            Some(wrist) => StageFit::new(stage, wrist.texture_px, 1.0),
+            Some(wrist) => StageFit::within(stage, wrist.glass_px()),
             None => StageFit::new(stage, self.window_px, window_fraction),
         }
     }
