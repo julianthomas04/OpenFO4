@@ -63,7 +63,6 @@ struct PlayerObservation<'a> {
     /// Horizontal engine-space velocity (x, z).
     velocity: Vec2,
     yaw: f32,
-    pitch: f32,
     grounded: bool,
     sneaking: bool,
     sprinting: bool,
@@ -77,8 +76,33 @@ struct PlayerObservation<'a> {
 struct Seen {
     equipped_weapon: Option<ItemId>,
     pipboy_open: bool,
-    /// Yaw and pitch.
-    look: Option<Vec2>,
+}
+
+/// How fast the view turns, measured once per drawn frame. The view only changes from one drawn
+/// frame to the next, while the animation steps at a fixed rate: a frame may run several steps or
+/// none, so a rate taken per step would alternate between the whole frame's turn and none even
+/// while the view turns steadily.
+#[derive(Clone, Copy, Debug, Default)]
+struct LookRate {
+    /// Yaw and pitch at the last measured frame.
+    previous: Option<Vec2>,
+    /// Yaw and pitch per second.
+    rate: Vec2,
+}
+
+impl LookRate {
+    /// Takes the view (`look`: yaw and pitch) at the end of a drawn frame that took `frame_dt`
+    /// seconds. A frame without time keeps the last rate and leaves its turn to the next frame.
+    fn observe(&mut self, look: Vec2, frame_dt: f32) {
+        let Some(previous) = self.previous else {
+            self.previous = Some(look);
+            return;
+        };
+        if frame_dt.is_finite() && frame_dt > 0.0 {
+            self.rate = Vec2::new(wrap_angle(look.x - previous.x), look.y - previous.y) / frame_dt;
+            self.previous = Some(look);
+        }
+    }
 }
 
 /// The player's animator and what it needs from the sim between steps.
@@ -86,6 +110,7 @@ pub struct PlayerAnimation {
     animator: Box<ActorAnimator>,
     weapon_keywords: HashMap<String, Vec<String>>,
     seen: Seen,
+    look_rate: LookRate,
     /// Commands for the next step.
     commands: Vec<ActorCommand>,
     events: Vec<ActorEvent>,
@@ -106,6 +131,7 @@ impl PlayerAnimation {
             animator,
             weapon_keywords,
             seen: Seen::default(),
+            look_rate: LookRate::default(),
             commands: Vec::new(),
             events: Vec::new(),
             paused_accumulator: 0.0,
@@ -123,9 +149,15 @@ impl PlayerAnimation {
         });
     }
 
+    /// Takes the view at the end of a drawn frame of `frame_dt` seconds; the steps of the frame
+    /// turn at the rate it measures.
+    pub(super) fn observe_look(&mut self, yaw: f32, pitch: f32, frame_dt: f32) {
+        self.look_rate.observe(Vec2::new(yaw, pitch), frame_dt);
+    }
+
     fn step(&mut self, observation: &PlayerObservation<'_>, dt: f32) {
         self.derive_commands(observation);
-        let signals = self.signals(observation, dt);
+        let signals = self.signals(observation);
         let commands = std::mem::take(&mut self.commands);
         let first_new_event = self.events.len();
         if let Err(error) = self
@@ -206,14 +238,8 @@ impl PlayerAnimation {
         }
     }
 
-    fn signals(&mut self, observation: &PlayerObservation<'_>, dt: f32) -> LocomotionSignals {
-        let look = Vec2::new(observation.yaw, observation.pitch);
-        let rates = match self.seen.look.replace(look) {
-            Some(previous) if dt > 0.0 => {
-                Vec2::new(wrap_angle(look.x - previous.x), look.y - previous.y) / dt
-            }
-            _ => Vec2::ZERO,
-        };
+    fn signals(&self, observation: &PlayerObservation<'_>) -> LocomotionSignals {
+        let rates = self.look_rate.rate;
         LocomotionSignals {
             speed: observation.velocity.length(),
             direction: travel_direction(observation.velocity, observation.yaw),
@@ -250,7 +276,6 @@ fn wrap_angle(angle: f32) -> f32 {
 fn observe<'a>(
     player: &PlayerState,
     yaw: f32,
-    pitch: f32,
     sprinting: bool,
     pipboy: &'a PipBoyModel,
     frozen: bool,
@@ -273,7 +298,6 @@ fn observe<'a>(
     PlayerObservation {
         velocity,
         yaw,
-        pitch,
         grounded: player.grounded,
         sneaking: player.crouching,
         sprinting: sprinting && !frozen,
@@ -331,6 +355,14 @@ impl SimWorld {
         self.player_animation
             .as_deref()
             .map(|animation| animation.animator.active_state_path())
+    }
+
+    /// The turn rate the player's animation steps with, radians per second.
+    #[cfg(test)]
+    pub(crate) fn player_turn_rate(&self) -> Option<f32> {
+        self.player_animation
+            .as_deref()
+            .map(|animation| animation.look_rate.rate.x)
     }
 
     /// The player's animation events since the last drain, in order.
@@ -417,7 +449,6 @@ impl SimWorld {
         let observation = observe(
             &self.player,
             self.input.yaw,
-            self.input.pitch,
             sprinting,
             &self.pipboy,
             frozen,
@@ -904,6 +935,93 @@ mod tests {
             );
         }
         assert_eq!(travel_direction(Vec2::ZERO, yaw), 0.0);
+    }
+
+    /// Drawn frames around 60 Hz that run 0, 1, 0, 2, 0, 1, 2, 0, 1 and 2 fixed steps.
+    const UNEVEN_FRAMES: [f32; 10] = [
+        0.013, 0.021, 0.011, 0.024, 0.009, 0.019, 0.026, 0.008, 0.017, 0.022,
+    ];
+
+    #[test]
+    fn a_steady_turn_reaches_every_step_at_its_rate_however_many_steps_a_frame_runs() {
+        let turn = 2.0;
+        let pitch_rate = -0.5;
+        let mut animation = PlayerAnimation::new(Box::new(test_animator()), HashMap::new());
+        let observation = PlayerObservation {
+            velocity: Vec2::ZERO,
+            yaw: 0.0,
+            grounded: true,
+            sneaking: false,
+            sprinting: false,
+            launched: false,
+            pipboy_open: false,
+            equipped_weapon: None,
+        };
+        let mut look = Vec2::ZERO;
+        animation.observe_look(look.x, look.y, FIXED_DT);
+        let (mut accumulator, mut steps) = (0.0, Vec::new());
+        for frame_dt in UNEVEN_FRAMES {
+            look += Vec2::new(turn, pitch_rate) * frame_dt;
+            animation.observe_look(look.x, look.y, frame_dt);
+            accumulator += frame_dt;
+            let mut steps_this_frame = 0;
+            while accumulator >= FIXED_DT {
+                accumulator -= FIXED_DT;
+                steps_this_frame += 1;
+                let signals = animation.signals(&observation);
+                steps.push((signals.turn_rate, signals.pitch_rate));
+            }
+            assert!(steps_this_frame <= 2, "{frame_dt}");
+        }
+        assert!(steps.len() >= 8, "{steps:?}");
+        for (turn_rate, step_pitch_rate) in steps {
+            assert!((turn_rate - turn).abs() < 1e-3, "{turn_rate} vs {turn}");
+            assert!(
+                (step_pitch_rate - pitch_rate).abs() < 1e-3,
+                "{step_pitch_rate} vs {pitch_rate}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_first_view_and_a_frame_without_time_measure_no_turn() {
+        let mut rate = LookRate::default();
+        rate.observe(Vec2::new(1.0, 0.2), FIXED_DT);
+        assert_eq!(
+            rate.rate,
+            Vec2::ZERO,
+            "nothing to compare the first view with"
+        );
+        rate.observe(Vec2::new(1.1, 0.2), 0.0);
+        assert_eq!(rate.rate, Vec2::ZERO, "no time, no rate");
+        rate.observe(Vec2::new(1.2, 0.2), 0.1);
+        assert!(
+            rate.rate.abs_diff_eq(Vec2::new(2.0, 0.0), 1e-4),
+            "the turn of the frame without time counts towards the next: {}",
+            rate.rate
+        );
+    }
+
+    #[test]
+    fn the_sim_measures_the_turn_over_each_drawn_frame() {
+        let mut sim = animated_player();
+        for (frame, frame_dt) in UNEVEN_FRAMES.into_iter().enumerate() {
+            hold(
+                &mut sim,
+                PlayerInput {
+                    yaw: 0.5 * (frame + 1) as f32,
+                    ..PlayerInput::default()
+                },
+            );
+            sim.tick(frame_dt);
+            let rate = sim.player_turn_rate().expect("animated player");
+            if frame > 0 {
+                assert!(
+                    (rate - 0.5 / frame_dt).abs() < 1e-2,
+                    "{rate} at frame {frame}"
+                );
+            }
+        }
     }
 
     #[test]

@@ -714,6 +714,9 @@ impl SimWorld {
     /// `RUST_LOG=openfo4=trace OPENFO4_LOG_SPANS=1`.
     pub fn tick(&mut self, frame_dt: f32) {
         self.place_pending_player_marker();
+        if let Some(animation) = self.player_animation.as_deref_mut() {
+            animation.observe_look(self.input.yaw, self.input.pitch, frame_dt);
+        }
         if self.world_paused() {
             self.accumulator = 0.0;
             self.steps_last_tick = 0;
