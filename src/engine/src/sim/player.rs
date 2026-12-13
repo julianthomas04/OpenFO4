@@ -830,9 +830,13 @@ mod tests {
 
     use super::*;
     use crate::sim::FIXED_DT;
-    use crate::sim::collision::{CellColliderBatch, ColShape, TerrainCollision};
+    use crate::sim::collision::{
+        CellColliderBatch, ColShape, TERRAIN_QUAD_UNITS, TERRAIN_SAMPLES_PER_SIDE, TerrainCollision,
+    };
     use crate::sim::commands::SimCommand;
-    use crate::sim::physics::test_support::{bake, ground_batch, object_group, placement};
+    use crate::sim::physics::test_support::{
+        bake, ground_batch, object_group, placement, terrain_mut,
+    };
     use crate::sim::test_world::{
         Prop, SPAWN_AT, crate_prop, flat_world, flat_world_with_eye_heights, hold, position,
         prop_box, prop_entity, running, spawned_at, tick, world_in, world_with,
@@ -1034,6 +1038,36 @@ mod tests {
         assert!(
             high - low < 0.005,
             "the eye bobs by {} over even ground: {heights:?}",
+            high - low
+        );
+    }
+
+    #[test]
+    fn the_eye_climbs_a_heightfield_slope_without_bobbing() {
+        let slope = 10.0_f32.to_radians();
+        let mut batch = ground_batch();
+        let heights: Vec<f32> = (0..TERRAIN_SAMPLES_PER_SIDE)
+            .flat_map(|sx| {
+                let height = sx as f32 * TERRAIN_QUAD_UNITS * slope.tan();
+                [height; TERRAIN_SAMPLES_PER_SIDE]
+            })
+            .collect();
+        terrain_mut(&mut batch).heights = heights.into();
+        let start = Vec3::new(200.0, 60.0, -100.0);
+        let mut sim = spawned_at(world_in(batch, &[]), start);
+        hold(&mut sim, running(0.0));
+        tick(&mut sim, 30);
+        let heights = eye_heights_over(&mut sim, 90);
+        let rises: Vec<f32> = heights.windows(2).map(|pair| pair[1] - pair[0]).collect();
+        let (low, high) = rises
+            .iter()
+            .fold((f32::MAX, f32::MIN), |(low, high), &rise| {
+                (low.min(rise), high.max(rise))
+            });
+        assert!(low > 0.0, "the eye stops climbing: {rises:?}");
+        assert!(
+            high - low < 0.01,
+            "the eye's rise per step varies by {} on a slope: {rises:?}",
             high - low
         );
     }
