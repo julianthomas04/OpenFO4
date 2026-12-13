@@ -122,8 +122,9 @@ fn installed_ragdolls_activated_in_the_benchmark_order_keep_their_authored_poses
 }
 
 /// Before the pass kept resting bodies' sleep state, the game's order moved about 1960 of 2100
-/// bones. Since, 582 to 584 of 2114 move in five runs: ragdolls spawned on a later tick can still join an island
-/// whose clutter is settling, which stays awake past their three-step fold. The count is not
+/// bones. Since, 582 to 584 of 2114 move in five runs: ragdolls spawned on a later tick can
+/// still join an island whose clutter is settling, which stays awake past their three-step
+/// fold. The count is not
 /// exact between runs because the clutter bodies are activated in hash-map order, which changes
 /// the solver's body order; ragdolls spawn in entity order, which pins the rest (spawning in the
 /// map's order spread it from 579 to 674). The bound leaves room for small solver changes.
