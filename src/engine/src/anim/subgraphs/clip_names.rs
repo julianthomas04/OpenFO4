@@ -31,11 +31,18 @@ impl ClipNames {
                     .entry(normalize(clip))
                     .or_insert_with(|| clip.clone());
             }
-            additive.extend(
-                pack.additive_modes()
-                    .into_iter()
-                    .map(|(clip, mode)| (clip.to_owned(), mode)),
-            );
+            match pack.additive_modes() {
+                Ok(modes) => {
+                    for (clip, mode) in modes {
+                        additive.entry(clip.to_owned()).or_insert(mode);
+                    }
+                }
+                Err(error) => {
+                    tracing::error!(
+                        "animation index: {error}; its clips are treated as full poses"
+                    );
+                }
+            }
         }
         Self {
             animations_root: normalize_folder(animations_root),

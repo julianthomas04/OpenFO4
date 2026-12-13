@@ -32,12 +32,10 @@ pub enum AnimIndexError {
         path: String,
         source: serde_json::Error,
     },
-    #[error("animation index '{path}': pack '{pack}' has {hints} blend hints for {clips} clips")]
-    BlendHintCount {
+    #[error("animation index '{path}': {source}")]
+    BlendHints {
         path: String,
-        pack: String,
-        hints: usize,
-        clips: usize,
+        source: BlendHintMismatch,
     },
 }
 
@@ -102,11 +100,33 @@ pub enum ClipBlendHint {
     AdditiveDeprecated,
 }
 
+/// A pack whose blend hints do not pair up with its clips.
+#[derive(Debug, Error, PartialEq, Eq)]
+#[error("pack '{pack}' has {hints} blend hints for {clips} clips")]
+pub struct BlendHintMismatch {
+    pub pack: String,
+    pub hints: usize,
+    pub clips: usize,
+}
+
 impl ClipPackEntry {
+    /// Blend hints, when present, must name every clip.
+    pub fn check_blend_hints(&self) -> Result<(), BlendHintMismatch> {
+        match &self.clip_blend_hints {
+            Some(hints) if hints.len() != self.clips.len() => Err(BlendHintMismatch {
+                pack: self.file.clone(),
+                hints: hints.len(),
+                clips: self.clips.len(),
+            }),
+            _ => Ok(()),
+        }
+    }
+
     /// Each additive clip of the pack with the order its deltas apply in. Without blend hints the
     /// clips of `additiveClips` count as deprecated-style additive, the convention used so far.
-    pub fn additive_modes(&self) -> Vec<(&str, AdditiveMode)> {
-        match &self.clip_blend_hints {
+    pub fn additive_modes(&self) -> Result<Vec<(&str, AdditiveMode)>, BlendHintMismatch> {
+        self.check_blend_hints()?;
+        Ok(match &self.clip_blend_hints {
             Some(hints) => self
                 .clips
                 .iter()
@@ -124,7 +144,7 @@ impl ClipPackEntry {
                 .iter()
                 .map(|clip| (clip.as_str(), AdditiveMode::Parent))
                 .collect(),
-        }
+        })
     }
 }
 
@@ -180,16 +200,11 @@ fn read_index(path: &str) -> Result<AnimIndex, AnimIndexError> {
             source,
         })?;
     for pack in &index.packs {
-        if let Some(hints) = &pack.clip_blend_hints
-            && hints.len() != pack.clips.len()
-        {
-            return Err(AnimIndexError::BlendHintCount {
+        pack.check_blend_hints()
+            .map_err(|source| AnimIndexError::BlendHints {
                 path: path.to_owned(),
-                pack: pack.file.clone(),
-                hints: hints.len(),
-                clips: pack.clips.len(),
-            });
-        }
+                source,
+            })?;
     }
     Ok(index)
 }
@@ -367,7 +382,7 @@ mod tests {
         );
         assert_eq!(
             assets.packs[0].additive_modes(),
-            [("B", AdditiveMode::Local)]
+            Ok(vec![("B", AdditiveMode::Local)])
         );
     }
 
@@ -387,13 +402,14 @@ mod tests {
         );
         assert!(matches!(
             result,
-            Err(CharacterAssetsError::Index(
-                AnimIndexError::BlendHintCount {
+            Err(CharacterAssetsError::Index(AnimIndexError::BlendHints {
+                source: BlendHintMismatch {
                     hints: 1,
                     clips: 2,
                     ..
-                }
-            ))
+                },
+                ..
+            }))
         ));
     }
 
