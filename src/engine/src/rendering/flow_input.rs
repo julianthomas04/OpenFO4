@@ -59,6 +59,12 @@ impl State {
         }
     }
 
+    /// Follows a walk key's physical state while the Pip-Boy takes the key: the player stands
+    /// still meanwhile, and what is held when the arm is down is what walks on.
+    pub fn track_walk_key(&mut self, code: KeyCode, pressed: bool) {
+        self.walk_keys.follow_direction_key(code, pressed);
+    }
+
     pub fn handle_pointer_pressed(&mut self) {
         let art_shown = self.art_shown();
         self.load_screens

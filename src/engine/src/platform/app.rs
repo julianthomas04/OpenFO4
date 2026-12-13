@@ -250,7 +250,23 @@ impl ApplicationHandler for App {
         }
 
         // The Pip-Boy, when open, takes every keyboard and mouse event the developer menu left;
-        // cursor moves and wheel notches it leaves go to the game here.
+        // cursor moves and wheel notches it leaves go to the game here. Its key events keep the
+        // held walk keys current, so the player walks on once the arm is down.
+        if state.pipboy_open()
+            && let WindowEvent::KeyboardInput {
+                event:
+                    KeyEvent {
+                        physical_key,
+                        ref logical_key,
+                        state: key_state,
+                        ..
+                    },
+                ..
+            } = event
+            && let Some(code) = resolve_key_code(physical_key, logical_key)
+        {
+            state.track_walk_key(code, key_state.is_pressed());
+        }
         if route_window_input(&mut **state, &event) {
             return;
         }

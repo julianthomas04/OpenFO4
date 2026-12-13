@@ -516,13 +516,7 @@ impl SimWorld {
                 self.physics.release(ReleaseReason::Teleported);
                 self.player.request_spawn(pos, player::SpawnSnap::Down);
             }
-            SimCommand::SetPlayerInput(input) => {
-                self.input = if self.pipboy.open {
-                    input.without_movement()
-                } else {
-                    input
-                };
-            }
+            SimCommand::SetPlayerInput(input) => self.input = input,
             SimCommand::SetInteriorMode(enabled) => self.physics.set_interior_mode(enabled),
             SimCommand::SetInteriorNorthRotation { degrees } => {
                 self.interior_north_rotation_degrees = degrees;
@@ -717,8 +711,20 @@ impl SimWorld {
             });
         }
         if self.pipboy.open {
-            self.input = self.input.without_movement();
             self.physics.release(ReleaseReason::MenuOpened);
+        }
+    }
+
+    /// The latest player input as the player acts on it: the keys the player holds stay in
+    /// `input` through the Pip-Boy, but the player stands still from the press that opens
+    /// the Pip-Boy until the arm has lowered it (vanilla resumes a held walk key only then,
+    /// capture `self-animation_pipboy-comparison-4c29365.md`, S24), and walks on if the key is
+    /// still held by then.
+    fn walking_input(&self) -> commands::PlayerInput {
+        if self.pipboy.open || !self.pipboy_presence().is_down() {
+            self.input.without_movement()
+        } else {
+            self.input
         }
     }
 
@@ -776,11 +782,12 @@ impl SimWorld {
             // entirely — with a static-only world there is nothing to
             // simulate, and stepping 200k+ static colliders per tick was a
             // frame killer (the broad phase re-optimizes its tree per step).
+            let input = self.walking_input();
             self.physics.update_water(self.player.pos);
             self.physics.drive_carried(
                 self.player.eye_after_next_step(FIXED_DT),
                 self.view(),
-                self.input.spin,
+                input.spin,
                 FIXED_DT,
             );
             let needs_step = {
@@ -792,7 +799,7 @@ impl SimWorld {
             }
             {
                 let _span = tracing::trace_span!("sim_player_step").entered();
-                player::step_player(&mut self.player, &self.input, &mut self.physics, FIXED_DT);
+                player::step_player(&mut self.player, &input, &mut self.physics, FIXED_DT);
             }
             self.step_player_animation();
             steps += 1;
@@ -1363,7 +1370,7 @@ mod tests {
     }
 
     #[test]
-    fn opening_the_pipboy_clears_the_latched_movement_input() {
+    fn the_player_acts_on_no_movement_once_the_pipboy_opened_but_keeps_the_heading() {
         let mut sim = SimWorld::new(
             PlayerMovement::default(),
             EyeHeights::default(),
@@ -1377,9 +1384,10 @@ mod tests {
             ..PlayerInput::default()
         }));
         pipboy(&mut sim, pipboy::PipBoyAction::Open);
-        assert_eq!(sim.input.move_dir, Vec2::ZERO);
-        assert!(!sim.input.jump && !sim.input.sprint);
-        assert_eq!(sim.input.yaw, 1.5, "the camera heading is kept");
+        let walking = sim.walking_input();
+        assert_eq!(walking.move_dir, Vec2::ZERO);
+        assert!(!walking.jump && !walking.sprint);
+        assert_eq!(walking.yaw, 1.5, "the camera heading is kept");
     }
 
     #[test]
@@ -1490,9 +1498,10 @@ mod tests {
             yaw: 2.0,
             ..PlayerInput::default()
         }));
-        assert_eq!(sim.input.move_dir, Vec2::ZERO);
-        assert!(!sim.input.jump && !sim.input.sprint);
-        assert_eq!(sim.input.yaw, 2.0);
+        let walking = sim.walking_input();
+        assert_eq!(walking.move_dir, Vec2::ZERO);
+        assert!(!walking.jump && !walking.sprint);
+        assert_eq!(walking.yaw, 2.0);
     }
 
     #[test]
@@ -1508,7 +1517,24 @@ mod tests {
             move_dir: Vec2::Y,
             ..PlayerInput::default()
         }));
-        assert_eq!(sim.input.move_dir, Vec2::Y);
+        assert_eq!(sim.walking_input().move_dir, Vec2::Y);
+    }
+
+    #[test]
+    fn movement_input_given_before_the_pipboy_opened_is_acted_on_again_once_it_closed() {
+        let mut sim = SimWorld::new(
+            PlayerMovement::default(),
+            EyeHeights::default(),
+            WorldClock::fixture(),
+        );
+        sim.apply(SimCommand::SetPlayerInput(PlayerInput {
+            move_dir: Vec2::Y,
+            ..PlayerInput::default()
+        }));
+        pipboy(&mut sim, pipboy::PipBoyAction::Open);
+        assert_eq!(sim.walking_input().move_dir, Vec2::ZERO);
+        pipboy(&mut sim, pipboy::PipBoyAction::Close);
+        assert_eq!(sim.walking_input().move_dir, Vec2::Y);
     }
 
     mod collider_queue {

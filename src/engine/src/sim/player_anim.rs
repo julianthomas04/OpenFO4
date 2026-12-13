@@ -581,8 +581,9 @@ impl SimWorld {
 
     /// One fixed step of the player's animation, after the player's own step.
     pub(super) fn step_player_animation(&mut self) {
-        let sprinting =
-            self.input.sprint && !self.player.crouching && !self.physics.carry_forces_walk();
+        let sprinting = self.walking_input().sprint
+            && !self.player.crouching
+            && !self.physics.carry_forces_walk();
         self.animate_player(sprinting, false, |animation, observation| {
             animation.paused_accumulator = 0.0;
             animation.step(observation, FIXED_DT);
@@ -789,6 +790,82 @@ mod tests {
         assert_eq!(sim.pipboy_presence(), PipBoyPresence::Lowering);
         assert_eq!(frames(&mut sim, 1.0), [ActorEvent::PipboyLowered]);
         assert_eq!(sim.pipboy_presence(), PipBoyPresence::Down);
+    }
+
+    /// How far the player moved while `sim` runs for `seconds`.
+    fn travelled(sim: &mut SimWorld, seconds: f32) -> f32 {
+        let from = position(sim);
+        frames(sim, seconds);
+        position(sim).distance(from)
+    }
+
+    /// The player's input is sent once and held through the Pip-Boy; the walking stops with the
+    /// press that opens it and resumes when the arm is down (capture
+    /// `self-animation_pipboy-comparison-4c29365.md`, S24: W held across the close, walking again
+    /// about 0.06 s after the lower clip ends, with no new key press).
+    #[test]
+    fn a_walk_key_held_across_the_pipboy_walks_on_once_the_arm_is_down() {
+        let mut sim = animated_player();
+        hold(&mut sim, running(0.0));
+        assert!(travelled(&mut sim, 0.3) > 1.0, "the player walks first");
+
+        sim.apply(SimCommand::PipBoy(PipBoyAction::Open));
+        frames(&mut sim, 1.0);
+        assert_eq!(sim.pipboy_presence(), PipBoyPresence::Up);
+        assert_eq!(
+            travelled(&mut sim, 0.5),
+            0.0,
+            "the Pip-Boy holds the player"
+        );
+
+        sim.apply(SimCommand::PipBoy(PipBoyAction::Close));
+        let events = frames(&mut sim, 0.1);
+        assert!(events.is_empty(), "the arm is still lowering: {events:?}");
+        assert_eq!(
+            travelled(&mut sim, 0.1),
+            0.0,
+            "the player stands while the arm lowers"
+        );
+
+        while sim.pipboy_presence() != PipBoyPresence::Down {
+            sim.tick(FIXED_DT);
+        }
+        assert!(
+            travelled(&mut sim, 0.3) > 1.0,
+            "the key is still held, the player walks again"
+        );
+    }
+
+    #[test]
+    fn a_walk_key_released_while_the_pipboy_is_up_does_not_walk_after_it() {
+        let mut sim = animated_player();
+        hold(&mut sim, running(0.0));
+        sim.apply(SimCommand::PipBoy(PipBoyAction::Open));
+        frames(&mut sim, 1.0);
+
+        hold(&mut sim, PlayerInput::default());
+        sim.apply(SimCommand::PipBoy(PipBoyAction::Close));
+        frames(&mut sim, 2.0);
+        assert_eq!(sim.pipboy_presence(), PipBoyPresence::Down);
+        assert_eq!(travelled(&mut sim, 0.5), 0.0);
+    }
+
+    #[test]
+    fn a_walk_key_pressed_while_the_pipboy_is_up_and_still_held_walks_after_it() {
+        let mut sim = animated_player();
+        sim.apply(SimCommand::PipBoy(PipBoyAction::Open));
+        frames(&mut sim, 1.0);
+
+        hold(&mut sim, running(0.0));
+        assert_eq!(
+            travelled(&mut sim, 0.2),
+            0.0,
+            "the Pip-Boy holds the player"
+        );
+        sim.apply(SimCommand::PipBoy(PipBoyAction::Close));
+        frames(&mut sim, 2.0);
+        assert_eq!(sim.pipboy_presence(), PipBoyPresence::Down);
+        assert!(travelled(&mut sim, 0.3) > 1.0);
     }
 
     /// Vanilla ignores a Pip-Boy press while the arm raises or lowers (capture

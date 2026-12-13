@@ -548,6 +548,47 @@ impl WalkKeys {
             ..Self::default()
         };
     }
+
+    /// Forgets that Shift and Ctrl are down. They only tell a key-down from a repeat, and the
+    /// release of a key the Pip-Boy takes never arrives here, so a stale flag would swallow the
+    /// next press. The movement keys stay as they are: the sim holds the player still meanwhile.
+    fn release_modifier_edges(&mut self) {
+        self.sprint_held = false;
+        self.crouch_held = false;
+    }
+
+    /// Follows the physical state of a movement key. Sprint lives and dies with W, and a strafe
+    /// or a step back ends it.
+    fn follow_direction_key(&mut self, code: KeyCode, pressed: bool) {
+        match code {
+            KeyCode::KeyW => {
+                self.forward = pressed;
+                if !pressed {
+                    self.sprint_active = false;
+                }
+            }
+            KeyCode::KeyS => {
+                self.backward = pressed;
+                if pressed {
+                    self.sprint_active = false;
+                }
+            }
+            KeyCode::KeyA => {
+                self.left = pressed;
+                if pressed {
+                    self.sprint_active = false;
+                }
+            }
+            KeyCode::KeyD => {
+                self.right = pressed;
+                if pressed {
+                    self.sprint_active = false;
+                }
+            }
+            KeyCode::Space => self.jump = pressed,
+            _ => {}
+        }
+    }
 }
 
 /// Which GPU buffers were reallocated this frame; every bind group that
@@ -5044,15 +5085,20 @@ impl State {
     /// modes, and with them the carried body. The spin buttons keep their physical state.
     fn release_held_movement(&mut self) {
         self.walk_keys.release_held();
+        self.release_carry_and_fly_keys();
+    }
+
+    fn release_carry_and_fly_keys(&mut self) {
         self.release_carry_input();
         for code in FLY_CAMERA_KEYS {
             self.camera_controller.handle_key(code, false);
         }
     }
 
-    /// Follows the model's open flag: opening frees the mouse, drops held movement keys and the
-    /// developer menu's keyboard focus,
-    /// closing restores the capture the player had.
+    /// Follows the model's open flag: opening frees the mouse, drops the carried body, the fly
+    /// camera's keys and the developer menu's keyboard focus, and closing restores the capture the
+    /// player had. The walking keys stay: the sim holds the player still until the arm is down, and
+    /// the Pip-Boy's key events keep them current meanwhile (`track_walk_key`).
     fn sync_pipboy_session(&mut self, open: bool) {
         if open == self.pipboy_was_open {
             return;
@@ -5062,7 +5108,8 @@ impl State {
             self.capture_before_pipboy = self.mouse_capture.is_locked();
             self.mouse_capture.set_locked(false);
             self.debug_ui.release_keyboard_focus();
-            self.release_held_movement();
+            self.walk_keys.release_modifier_edges();
+            self.release_carry_and_fly_keys();
         } else {
             self.mouse_capture.set_locked(self.capture_before_pipboy);
         }
@@ -5121,32 +5168,9 @@ impl State {
             // state across a toggle. Only the active mode's map drives.
             self.camera_controller.handle_key(code, is_pressed);
             match code {
-                KeyCode::KeyW => {
-                    self.walk_keys.forward = is_pressed;
-                    if !is_pressed {
-                        // Sprint lives and dies with W.
-                        self.walk_keys.sprint_active = false;
-                    }
+                KeyCode::KeyW | KeyCode::KeyS | KeyCode::KeyA | KeyCode::KeyD | KeyCode::Space => {
+                    self.walk_keys.follow_direction_key(code, is_pressed);
                 }
-                KeyCode::KeyS => {
-                    self.walk_keys.backward = is_pressed;
-                    if is_pressed {
-                        self.walk_keys.sprint_active = false;
-                    }
-                }
-                KeyCode::KeyA => {
-                    self.walk_keys.left = is_pressed;
-                    if is_pressed {
-                        self.walk_keys.sprint_active = false;
-                    }
-                }
-                KeyCode::KeyD => {
-                    self.walk_keys.right = is_pressed;
-                    if is_pressed {
-                        self.walk_keys.sprint_active = false;
-                    }
-                }
-                KeyCode::Space => self.walk_keys.jump = is_pressed,
                 KeyCode::ShiftLeft => {
                     if is_pressed && !self.walk_keys.sprint_held {
                         if self.walk_keys.sprint_active {
@@ -5259,6 +5283,7 @@ impl State {
 #[cfg(test)]
 mod walk_keys_tests {
     use super::WalkKeys;
+    use winit::keyboard::KeyCode;
 
     #[test]
     fn releasing_held_keys_keeps_the_sprint_and_crouch_toggles() {
@@ -5276,6 +5301,43 @@ mod walk_keys_tests {
 
         assert!(!keys.forward && !keys.jump && !keys.sprint_held && !keys.crouch_held);
         assert!(keys.sprint_active && keys.crouch_active);
+    }
+
+    #[test]
+    fn what_the_pipboy_session_forgets_is_only_the_shift_and_ctrl_edges() {
+        let mut keys = WalkKeys {
+            forward: true,
+            left: true,
+            jump: true,
+            sprint_held: true,
+            crouch_held: true,
+            sprint_active: true,
+            crouch_active: true,
+            ..WalkKeys::default()
+        };
+
+        keys.release_modifier_edges();
+
+        assert!(keys.forward && keys.left && keys.jump);
+        assert!(!keys.sprint_held && !keys.crouch_held);
+        assert!(keys.sprint_active && keys.crouch_active);
+    }
+
+    #[test]
+    fn a_walk_key_followed_from_the_pipboy_s_events_is_held_or_released_as_the_player_left_it() {
+        let mut keys = WalkKeys {
+            forward: true,
+            sprint_active: true,
+            ..WalkKeys::default()
+        };
+
+        keys.follow_direction_key(KeyCode::KeyD, true);
+        assert!(keys.forward && keys.right);
+        assert!(!keys.sprint_active, "a strafe ends the sprint");
+
+        keys.follow_direction_key(KeyCode::KeyW, false);
+        keys.follow_direction_key(KeyCode::KeyD, false);
+        assert!(!keys.forward && !keys.right);
     }
 }
 
