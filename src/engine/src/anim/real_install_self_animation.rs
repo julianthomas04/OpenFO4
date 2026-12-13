@@ -850,3 +850,31 @@ fn closing_the_pipboy_at_any_moment_of_its_raise_lowers_the_arm_and_lets_the_wor
         );
     }
 }
+
+#[test]
+#[ignore = "needs the converted first-person behaviors, clips and database in the install"]
+fn reopening_the_pipboy_after_a_close_at_any_moment_of_its_raise_leaves_the_arm_up() {
+    let install = Install::open();
+    for steps_before_close in (1..=60).step_by(7) {
+        for steps_before_reopen in (0..=60).step_by(7) {
+            let mut sim = player_opening(&install, steps_before_close);
+            sim.apply(SimCommand::PipBoy(PipBoyAction::Close));
+            for _ in 0..steps_before_reopen {
+                sim.tick(FIXED_DT);
+            }
+            sim.apply(SimCommand::PipBoy(PipBoyAction::Open));
+            let mut events = Vec::new();
+            let sim = run(sim, CLOSE_WITHIN_SECONDS + 1.0, &mut events);
+            assert_eq!(
+                sim.pipboy_presence(),
+                crate::sim::pipboy::PipBoyPresence::Up,
+                "closed after {steps_before_close} steps, reopened after {steps_before_reopen}: states {:?}",
+                state_names(&sim)
+            );
+            assert!(
+                state_names(&sim).iter().any(|state| state == "PipboyRoot"),
+                "closed after {steps_before_close} steps, reopened after {steps_before_reopen}: the arm is not up"
+            );
+        }
+    }
+}
