@@ -5,6 +5,11 @@
 //! threshold), so the timer resets. The solver also gives overlapping bodies push-out velocities
 //! although nothing integrates. A frozen ragdoll, whose timers are preset so its island sleeps in
 //! its first step, would then miss its gravity-free fold and collapse from its authored pose.
+//!
+//! The invariant: a body that was ready to sleep and is still at rest after the pass keeps its
+//! timer and velocities as it was. A body the pass set moving, such as one a newly inserted
+//! collider overlaps, keeps the pass's result: its push-out velocity must survive, and its timer
+//! stays reset, or the island would sleep it inside the collider at the start of the next step.
 
 use glam::Vec3;
 use rapier3d::prelude::{PhysicsWorld, RigidBody, RigidBodyHandle};
@@ -45,14 +50,15 @@ impl PassSleepState {
         Self { bodies }
     }
 
-    /// Gives the recorded bodies their timer and velocities back. A body that left the world or
-    /// fell asleep meanwhile is skipped.
+    /// Gives the recorded bodies their timer and velocities back. A body that left the world,
+    /// fell asleep or was set moving by the pass is skipped.
     pub fn restore(self, world: &mut PhysicsWorld) {
+        let length_unit = world.integration_parameters.length_unit;
         for body in self.bodies {
             let Some(rb) = world
                 .bodies
                 .get_mut(body.handle)
-                .filter(|rb| !rb.is_sleeping())
+                .filter(|rb| !rb.is_sleeping() && is_at_rest(rb, length_unit))
             else {
                 continue;
             };
