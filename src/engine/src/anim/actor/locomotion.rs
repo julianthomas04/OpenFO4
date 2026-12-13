@@ -25,7 +25,12 @@ impl LocomotionTracker {
         events: &mut Vec<&'static str>,
     ) {
         let locomotion = &bindings.locomotion;
-        let speed = signals.speed.max(0.0) * locomotion.speed_scale;
+        // The smoothed speed carries over between ticks: an infinite speed would poison it for good.
+        let speed = if signals.speed.is_finite() {
+            signals.speed.max(0.0) * locomotion.speed_scale
+        } else {
+            0.0
+        };
         self.smoothed_speed += (speed - self.smoothed_speed)
             * smoothing_factor(dt, locomotion.speed_smoothing_seconds);
 

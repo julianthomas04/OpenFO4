@@ -5,6 +5,7 @@
 use super::bindings::GraphBindings;
 use super::inputs::ActorCommand;
 use super::outputs::ActorEvent;
+use crate::anim::behavior::Annotation;
 
 /// Longest a graph-driven transition may take; past it the transition completes without the
 /// graph's event, so a graph that never raises it cannot hold the slot forever.
@@ -177,23 +178,23 @@ impl Loadout {
     }
 
     /// Reads what the graph raised and which annotations its clips crossed this tick.
-    pub fn observe(
+    pub fn observe<'e>(
         &mut self,
         bindings: &GraphBindings,
-        graph_events: &[&str],
-        annotations: &[&str],
+        graph_events: &(impl Iterator<Item = &'e str> + Clone),
+        annotations: &[Annotation],
         dt: f32,
         out: &mut Vec<ActorEvent>,
     ) {
-        let raised = |name: &str| graph_events.contains(&name);
+        let raised = |name: &str| graph_events.clone().any(|event| event == name);
         match self.phase {
             Phase::Drawing {
                 shown_left,
                 elapsed,
             } => {
                 let shown = graph_events
-                    .iter()
-                    .filter(|&&event| event == bindings.weapon.shown)
+                    .clone()
+                    .filter(|&event| event == bindings.weapon.shown)
                     .count() as u32;
                 if shown > 0 {
                     self.show_weapon(out);
@@ -226,7 +227,9 @@ impl Loadout {
                 let elapsed = elapsed + dt;
                 let lowered = bindings.pipboy.lowered;
                 if raised(lowered)
-                    || annotations.contains(&lowered)
+                    || annotations
+                        .iter()
+                        .any(|annotation| annotation.text == lowered)
                     || timed_out("Pip-Boy lowering", elapsed)
                 {
                     out.push(ActorEvent::PipboyLowered);

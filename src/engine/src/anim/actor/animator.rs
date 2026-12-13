@@ -65,9 +65,19 @@ pub struct ActorAnimator {
     current_pose: Vec<Trs>,
     /// Rest translation of every joint without a parent.
     roots: Vec<(usize, glam::Vec3)>,
-    /// Reused by every tick of the behavior instance.
-    output: AnimOutput,
     active_state_path: Vec<Arc<str>>,
+    buffers: TickBuffers,
+}
+
+/// What one tick builds, kept so ticks do not allocate.
+#[derive(Default)]
+struct TickBuffers {
+    output: AnimOutput,
+    slot_events: Vec<&'static str>,
+    writes: Vec<(&'static str, f32)>,
+    locomotion_events: Vec<&'static str>,
+    typed: Vec<(VariableId, Value)>,
+    event_ids: Vec<EventId>,
 }
 
 impl ActorAnimator {
@@ -94,8 +104,8 @@ impl ActorAnimator {
             previous_pose: rest.clone(),
             current_pose: rest,
             roots: root_joints(&skeleton),
-            output: AnimOutput::default(),
             active_state_path: Vec::new(),
+            buffers: TickBuffers::default(),
         };
         animator.swap_in(&SwapTarget::Unarmed)?;
         Ok(animator)
@@ -110,38 +120,43 @@ impl ActorAnimator {
         commands: &[ActorCommand],
         events: &mut Vec<ActorEvent>,
     ) -> Result<(), AnimatorError> {
+        let dt = if dt.is_finite() { dt.max(0.0) } else { 0.0 };
         let mut jump = false;
         for command in commands {
             jump |= *command == ActorCommand::Jump;
             self.loadout.command(command, events);
         }
-        let mut slot_events = std::mem::take(&mut self.deferred);
+        self.buffers.slot_events.clear();
+        std::mem::swap(&mut self.buffers.slot_events, &mut self.deferred);
         match self.loadout.plan(&self.bindings, events) {
-            Some(SlotAction::Send(event)) => slot_events.push(event),
+            Some(SlotAction::Send(event)) => self.buffers.slot_events.push(event),
             Some(SlotAction::Swap(request)) => self.swap(&request, events),
             None => {}
         }
 
-        let mut writes = Vec::new();
-        let mut locomotion_events = Vec::new();
+        let buffers = &mut self.buffers;
+        buffers.writes.clear();
+        buffers.locomotion_events.clear();
         self.locomotion.update(
             &self.bindings,
             signals,
             jump,
             dt,
-            &mut writes,
-            &mut locomotion_events,
+            &mut buffers.writes,
+            &mut buffers.locomotion_events,
         );
-        writes.extend_from_slice(self.bindings.constants);
+        buffers.writes.extend_from_slice(self.bindings.constants);
         if let Some(sync) = self.draw_sync {
-            writes.push((self.bindings.weapon.draw_state_sync, sync as f32));
+            buffers
+                .writes
+                .push((self.bindings.weapon.draw_state_sync, sync as f32));
         }
         let names = self.instance.names();
-        let typed = typed_writes(names, &writes);
-        let mut event_ids = known_events(names, &locomotion_events);
-        for &event in &slot_events {
+        typed_writes(names, &buffers.writes, &mut buffers.typed);
+        known_events(names, &buffers.locomotion_events, &mut buffers.event_ids);
+        for &event in &buffers.slot_events {
             match names.event_id(event) {
-                Some(id) => event_ids.push(id),
+                Some(id) => buffers.event_ids.push(id),
                 None => warn_once(&format!("actor-unknown-event:{event}"), || {
                     format!("animation: no loaded graph knows the event '{event}'; not sent")
                 }),
@@ -149,25 +164,16 @@ impl ActorAnimator {
         }
 
         self.instance
-            .tick_into(dt, &typed, &event_ids, &mut self.output)?;
-        let output = &self.output;
+            .tick_into(dt, &buffers.typed, &buffers.event_ids, &mut buffers.output)?;
+        let output = &buffers.output;
         let names = self.instance.names();
-        let raised: Vec<&str> = output
-            .graph_events
-            .iter()
-            .map(|&id| names.event_name(id))
-            .collect();
-        let annotations: Vec<&str> = output
-            .annotations
-            .iter()
-            .map(|annotation| annotation.text.as_str())
-            .collect();
+        let raised = output.graph_events.iter().map(|&id| names.event_name(id));
         self.loadout
-            .observe(&self.bindings, &raised, &annotations, dt, events);
+            .observe(&self.bindings, &raised, &output.annotations, dt, events);
         outputs::translate(
             &self.bindings.annotations,
             &output.annotations,
-            &raised,
+            raised,
             events,
         );
 
@@ -269,34 +275,43 @@ fn root_joints(skeleton: &Skeleton) -> Vec<(usize, glam::Vec3)> {
 
 /// The writes of variables some loaded graph declares, each as the type it declares. Bindings
 /// name variables of every graph of a family, so a name the loaded graphs lack is skipped.
-fn typed_writes(names: &NameTable, writes: &[(&'static str, f32)]) -> Vec<(VariableId, Value)> {
-    writes
-        .iter()
-        .filter_map(|&(name, value)| {
-            let id = names.variable_id(name)?;
-            let typed = match names.variable_type(id) {
-                VariableType::Bool => Value::Bool(value != 0.0),
-                VariableType::Int8 | VariableType::Int16 | VariableType::Int32 => {
-                    Value::Int(value.round() as i32)
-                }
-                VariableType::Real => Value::Real(value),
-                other => {
-                    warn_once(&format!("actor-variable-type:{name}"), || {
-                        format!(
-                            "animation: variable '{name}' is {other:?}, not a number; not written"
-                        )
-                    });
-                    return None;
-                }
-            };
-            Some((id, typed))
-        })
-        .collect()
+/// Converts `writes` to the graph's variable types into `out`. A name no graph declares is
+/// skipped; a non-finite value is dropped with a warning, so one bad signal cannot stop the tick
+/// after the commands and locomotion edges were already taken in.
+fn typed_writes(
+    names: &NameTable,
+    writes: &[(&'static str, f32)],
+    out: &mut Vec<(VariableId, Value)>,
+) {
+    out.clear();
+    for &(name, value) in writes {
+        let Some(id) = names.variable_id(name) else {
+            continue;
+        };
+        if !value.is_finite() {
+            warn_once(&format!("actor-non-finite:{name}"), || {
+                format!("animation: variable '{name}' would be set to {value}; not written")
+            });
+            continue;
+        }
+        let typed = match names.variable_type(id) {
+            VariableType::Bool => Value::Bool(value != 0.0),
+            VariableType::Int8 | VariableType::Int16 | VariableType::Int32 => {
+                Value::Int(value.round() as i32)
+            }
+            VariableType::Real => Value::Real(value),
+            other => {
+                warn_once(&format!("actor-variable-type:{name}"), || {
+                    format!("animation: variable '{name}' is {other:?}, not a number; not written")
+                });
+                continue;
+            }
+        };
+        out.push((id, typed));
+    }
 }
 
-fn known_events(names: &NameTable, events: &[&'static str]) -> Vec<EventId> {
-    events
-        .iter()
-        .filter_map(|&name| names.event_id(name))
-        .collect()
+fn known_events(names: &NameTable, events: &[&'static str], out: &mut Vec<EventId>) {
+    out.clear();
+    out.extend(events.iter().filter_map(|&name| names.event_id(name)));
 }

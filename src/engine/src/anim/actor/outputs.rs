@@ -30,21 +30,20 @@ pub enum ActorEvent {
 
 /// The foot marks and sounds of this tick's annotations and graph events. An annotation crossed by
 /// several blended clips at once (synchronized cycles mark the same moment) counts once.
-pub(super) fn translate(
+pub(super) fn translate<'e>(
     bindings: &AnnotationBindings,
     annotations: &[Annotation],
-    graph_events: &[&str],
+    graph_events: impl Iterator<Item = &'e str>,
     out: &mut Vec<ActorEvent>,
 ) {
-    let mut seen: Vec<&str> = Vec::new();
-    for text in annotations
-        .iter()
-        .map(|annotation| annotation.text.as_str())
-    {
-        if seen.contains(&text) {
+    for (index, annotation) in annotations.iter().enumerate() {
+        let text = annotation.text.as_str();
+        if annotations[..index]
+            .iter()
+            .any(|earlier| earlier.text == text)
+        {
             continue;
         }
-        seen.push(text);
         if let Some(&(_, mark)) = bindings.footsteps.iter().find(|(name, _)| *name == text) {
             out.push(ActorEvent::Foot(mark));
         } else if let Some(sound) = sound_of(bindings, text) {
@@ -53,7 +52,6 @@ pub(super) fn translate(
     }
     out.extend(
         graph_events
-            .iter()
             .filter_map(|event| sound_of(bindings, event))
             .map(|sound| ActorEvent::Sound(sound.to_owned())),
     );
@@ -94,7 +92,7 @@ mod tests {
                 annotation("Unrelated", "Walk"),
                 annotation("Play.", "Walk"),
             ],
-            &["Play:Clank", "unrelatedEvent"],
+            ["Play:Clank", "unrelatedEvent"].into_iter(),
             &mut out,
         );
         assert_eq!(
@@ -117,7 +115,7 @@ mod tests {
                 annotation("StepR", "Run"),
                 annotation("StepL", "Run"),
             ],
-            &[],
+            std::iter::empty(),
             &mut out,
         );
         assert_eq!(

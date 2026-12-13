@@ -337,6 +337,29 @@ fn writes_reach_variables_of_every_numeric_type_the_graph_declares() {
 }
 
 #[test]
+fn non_finite_signals_and_time_steps_are_dropped_without_stopping_the_actor() {
+    let mut actor = actor();
+    actor.idle(0.1, &[]);
+    let broken = LocomotionSignals {
+        speed: f32::INFINITY,
+        turn_rate: f32::NAN,
+        pitch_rate: f32::NEG_INFINITY,
+        ..standing()
+    };
+    for dt in [DT, 0.0, f32::NAN] {
+        actor
+            .animator
+            .tick(dt, &broken, &[], &mut actor.events)
+            .unwrap();
+    }
+    assert_arm(&actor, UNARMED_IDLE);
+
+    let events = actor.run(2.0, running(), &[]);
+    assert_arm(&actor, UNARMED_RUN);
+    assert_eq!(count(&events, &ActorEvent::Foot(FootMark::Left)), 2);
+}
+
+#[test]
 fn horizontal_root_motion_is_discarded_and_vertical_kept() {
     let mut actor = actor();
     actor.idle(0.1, &[]);
