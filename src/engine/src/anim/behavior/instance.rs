@@ -57,6 +57,8 @@ pub struct BehaviorInstance {
     /// Counts ticks, so modifiers can run once per tick.
     tick: u64,
     scratch: TickScratch,
+    /// Events the next tick delivers after its first pass, once a graph swapped in runs.
+    after_advance: Vec<EventId>,
 }
 
 impl BehaviorInstance {
@@ -74,6 +76,7 @@ impl BehaviorInstance {
             tick: 0,
             pass: 0,
             scratch: TickScratch::default(),
+            after_advance: Vec::new(),
         };
         instance.bind_clips(clips);
         instance
@@ -183,6 +186,13 @@ impl BehaviorInstance {
         &self.variables
     }
 
+    /// Delivers `event` in the next tick after its first pass, in the event rounds that follow
+    /// it: a graph just swapped in starts running in that pass, so the event reaches it before
+    /// the tick's pose is built, as an event raised by the graph itself would.
+    pub fn raise_after_advance(&mut self, event: EventId) {
+        self.after_advance.push(event);
+    }
+
     /// Applies `variable_writes`, delivers `events_in`, advances by `dt` seconds and builds the
     /// pose. A write of the wrong kind or a non-finite value fails the tick before anything
     /// changes. Allocates a fresh output; per-frame callers should use [`Self::tick_into`].
@@ -240,6 +250,7 @@ impl BehaviorInstance {
         ctx.run_modifiers = true;
         deliver_raised(&mut ctx, root);
         run_pass(&mut ctx, root, dt);
+        ctx.scratch.raised.append(&mut self.after_advance);
         for _ in 0..MAX_EVENT_ROUNDS {
             if ctx.scratch.raised.is_empty() {
                 break;

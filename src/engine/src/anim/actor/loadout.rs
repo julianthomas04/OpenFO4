@@ -24,7 +24,8 @@ pub(super) struct SwapRequest {
     pub target: SwapTarget,
     /// Written to the draw state handover variable in the tick the swap takes effect.
     pub draw_sync: Option<i32>,
-    /// Sent once the swapped-in graph runs, the tick after the swap.
+    /// Sent in the tick the swap takes effect, once the swapped-in graph runs and before the
+    /// tick's pose is built.
     pub then_send: Option<&'static str>,
 }
 

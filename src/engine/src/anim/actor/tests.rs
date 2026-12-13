@@ -476,6 +476,21 @@ fn a_close_given_once_the_pipboy_is_raised_lowers_it() {
     assert_arm(&actor, UNARMED_IDLE);
 }
 
+/// The Pip-Boy graph starts in its raised idle; `g_pipboyOpen` must reach it as it starts, as the
+/// real graph's instant wildcard into `pipboyUp` does in vanilla, where no frame shows the arm
+/// raised before the raise (capture `game-harness_selfanim-pipboy-timing-capture.md`, segments
+/// 01-03: nothing first-person in sight before +0.51 s).
+#[test]
+fn the_pipboy_graph_never_shows_its_raised_idle_before_the_raise() {
+    let mut actor = actor();
+    actor.idle(0.5, &[]);
+    actor.idle(DT, &[ActorCommand::PipboyOpen]);
+    for _ in 0..3 {
+        assert_arm(&actor, PIPBOY_UP);
+        actor.idle(DT, &[]);
+    }
+}
+
 #[test]
 fn an_open_given_while_the_pipboy_lowers_is_ignored_and_the_arm_goes_down() {
     let mut actor = actor();

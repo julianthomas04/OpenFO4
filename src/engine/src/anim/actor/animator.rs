@@ -57,8 +57,6 @@ pub struct ActorAnimator {
     locomotion: LocomotionTracker,
     /// The weapon draw handover value, written every tick once a weapon graph was swapped in.
     draw_sync: Option<i32>,
-    /// Events for the graph swapped in this tick; it only runs from the next one.
-    deferred: Vec<&'static str>,
     /// Graphs whose load report was logged.
     reported_graphs: HashSet<String>,
     previous_pose: Vec<Trs>,
@@ -99,7 +97,6 @@ impl ActorAnimator {
             loadout: Loadout::unarmed(),
             locomotion: LocomotionTracker::default(),
             draw_sync: None,
-            deferred: Vec::new(),
             reported_graphs: HashSet::new(),
             previous_pose: rest.clone(),
             current_pose: rest,
@@ -127,7 +124,6 @@ impl ActorAnimator {
             self.loadout.command(command, events);
         }
         self.buffers.slot_events.clear();
-        std::mem::swap(&mut self.buffers.slot_events, &mut self.deferred);
         match self.loadout.plan(&self.bindings, events) {
             Some(SlotAction::Send(event)) => self.buffers.slot_events.push(event),
             Some(SlotAction::Swap(request)) => self.swap(&request, events),
@@ -157,9 +153,7 @@ impl ActorAnimator {
         for &event in &buffers.slot_events {
             match names.event_id(event) {
                 Some(id) => buffers.event_ids.push(id),
-                None => warn_once(&format!("actor-unknown-event:{event}"), || {
-                    format!("animation: no loaded graph knows the event '{event}'; not sent")
-                }),
+                None => warn_unknown_event(event),
             }
         }
 
@@ -235,7 +229,12 @@ impl ActorAnimator {
                 if let Some(sync) = request.draw_sync {
                     self.draw_sync = Some(sync);
                 }
-                self.deferred.extend(request.then_send);
+                if let Some(event) = request.then_send {
+                    match self.instance.names().event_id(event) {
+                        Some(id) => self.instance.raise_after_advance(id),
+                        None => warn_unknown_event(event),
+                    }
+                }
             }
             Err(error) => {
                 warn_once(&format!("actor-swap:{error}"), || {
@@ -280,6 +279,12 @@ impl ActorAnimator {
         }
         Ok(())
     }
+}
+
+fn warn_unknown_event(event: &str) {
+    warn_once(&format!("actor-unknown-event:{event}"), || {
+        format!("animation: no loaded graph knows the event '{event}'; not sent")
+    });
 }
 
 fn root_joints(skeleton: &Skeleton) -> Vec<(usize, glam::Vec3)> {
