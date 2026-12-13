@@ -15,8 +15,9 @@ use crate::rendering::pipboy::summary::{
 use crate::rendering::pipboy::tab::{
     BottomBar, ButtonHint, HintKey, InputResult, NavInput, Tab, TabContext,
 };
+use crate::sim::limb::Limb;
 use crate::sim::pipboy::actions::{RADAWAY_FORM_KEY, STIMPAK_FORM_KEY};
-use crate::sim::pipboy::{Limb, PipBoyAction, PipBoySnapshot};
+use crate::sim::pipboy::{PipBoyAction, PipBoySnapshot};
 use crate::ui_layout::set_text::{SetTextKeys, SetTextRules};
 use crate::ui_layout::values::Matrix;
 use crate::ui_layout::{

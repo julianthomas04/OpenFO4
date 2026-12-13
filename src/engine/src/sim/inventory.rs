@@ -1,10 +1,35 @@
 //! Item stacks and the plain store that holds them, shared by the player and by containers.
 
-use super::pipboy::{ItemDefinition, Limb};
+use super::limb::Limb;
 
 /// Session-stable handle of one inventory stack, allocated by the model.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ItemId(pub u32);
+
+/// The record type an item definition comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ItemKind {
+    Weapon,
+    Armor,
+    Aid,
+    Ammo,
+    Misc,
+    Book,
+    Holotape,
+    Key,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ItemDefinition {
+    pub form_key: String,
+    pub kind: ItemKind,
+    pub editor_id: Option<String>,
+    pub name: String,
+    pub category: InventoryCategory,
+    pub weight: f32,
+    pub value: u32,
+    pub details: ItemDetails,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum InventoryCategory {

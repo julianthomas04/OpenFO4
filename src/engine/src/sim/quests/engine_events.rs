@@ -14,7 +14,7 @@ use super::rules;
 use super::script_vars::ScriptContext;
 use super::story::StoryError;
 use super::world_facts::{PlayerPlace, ReferenceLocation};
-use crate::sim::pipboy::ItemKind;
+use crate::sim::inventory::ItemKind;
 use crate::sim::{InventoryEvent, SimWorld};
 
 const CHANGE_LOCATION: StoryEventCode = StoryEventCode(*b"CLOC");
@@ -168,10 +168,8 @@ mod tests {
     use crate::assets::db::story_manager::{NodeQuest, StoryManagerTree, StoryNode, StoryNodeKind};
     use crate::conditions::GET_EVENT_DATA;
     use crate::conditions::test_support::{condition, record_param, with_params};
-    use crate::sim::pipboy::inventory::ItemDetails;
-    use crate::sim::pipboy::{
-        InventoryCategory, ItemDefinition, MarkerDiscoveryStart, PipBoyCatalog,
-    };
+    use crate::sim::inventory::{InventoryCategory, ItemDefinition, ItemDetails, ItemKind};
+    use crate::sim::pipboy::{MarkerDiscoveryStart, PipBoyCatalog};
     use crate::sim::quests::facts::RefTypes;
     use crate::sim::quests::test_support::{Q1, Q2, Q3, catalog, qk, quest};
     use crate::sim::quests::world_facts::WorldFacts;
@@ -286,7 +284,7 @@ mod tests {
     fn widget() -> ItemDefinition {
         ItemDefinition {
             form_key: ITEM.to_owned(),
-            kind: crate::sim::pipboy::ItemKind::Misc,
+            kind: ItemKind::Misc,
             editor_id: None,
             name: "Widget".to_owned(),
             category: InventoryCategory::Misc,

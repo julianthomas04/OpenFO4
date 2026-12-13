@@ -3,12 +3,12 @@
 use glam::Vec3;
 
 use super::PipBoyModel;
-use super::catalog::ItemKind;
 use super::character::ActiveEffect;
 use super::map::MapMarkerId;
 use super::perks::PerkId;
 use super::quests::QuestId;
 use super::radio::StationId;
+use crate::sim::inventory::ItemKind;
 use crate::sim::inventory::{
     FAVOURITE_SLOT_COUNT, FavouriteSlot, InventoryCategory, InventoryItem, ItemDetails, ItemId,
     RemoveError, SortMode,

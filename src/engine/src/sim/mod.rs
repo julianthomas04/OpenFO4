@@ -23,6 +23,7 @@ pub mod hud;
 pub mod inventory;
 mod inventory_event;
 mod kinematic;
+pub mod limb;
 mod mirror;
 pub mod mouse_look;
 mod physics;
@@ -2487,7 +2488,8 @@ mod static_ray_tests {
 #[cfg(test)]
 mod item_pickup_tests {
     use super::inventory::{InventoryCategory, InventoryError};
-    use super::pipboy::{ItemDefinition, ItemKind, PipBoyCatalog};
+    use super::inventory::{ItemDefinition, ItemKind};
+    use super::pipboy::PipBoyCatalog;
     use super::test_world::{
         SPAWN_AT, pinned_prop, prop_box, prop_entity, spawned_at, tick, world_with,
     };

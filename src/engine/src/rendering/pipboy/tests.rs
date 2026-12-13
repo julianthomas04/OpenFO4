@@ -137,10 +137,7 @@ fn populated_model() -> PipBoyModel {
         InventoryCategory::Apparel,
         ItemDetails::Apparel(ApparelStats {
             resistances: vec![damage(DamageType::Physical, 5.0)],
-            covers: vec![
-                crate::sim::pipboy::Limb::Torso,
-                crate::sim::pipboy::Limb::Head,
-            ],
+            covers: vec![crate::sim::limb::Limb::Torso, crate::sim::limb::Limb::Head],
             slot_mask: 1,
         }),
     ));

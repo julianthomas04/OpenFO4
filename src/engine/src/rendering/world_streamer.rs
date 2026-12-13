@@ -95,6 +95,7 @@ use crate::sim::collision::{
 use crate::sim::collision_box::CollisionBox;
 use crate::sim::collision_repose::repose_shapes;
 use crate::sim::pipboy::ItemKind;
+use crate::sim::inventory::ItemKind;
 use crate::sim::{EntityId, PlayerPlace, SimCommand, refr_entity_id};
 use crate::utils::{drop_off_thread, warn_once};
 use crate::water_world::{LoadedCell, VolumeShapes};

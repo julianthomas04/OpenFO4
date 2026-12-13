@@ -11,7 +11,8 @@ use super::rollover_prompt::{RolloverPrompt, Verb};
 use super::world_streamer::PlacedItem;
 use crate::assets::db::DbClient;
 use crate::sim::EntityId;
-use crate::sim::pipboy::{ItemDefinition, PipBoyCatalog};
+use crate::sim::inventory::ItemDefinition;
+use crate::sim::pipboy::PipBoyCatalog;
 use crate::startup::StartupError;
 use crate::utils::warn_once;
 
@@ -171,7 +172,7 @@ mod tests {
     use crate::rendering::rollover_prompt::VerbTone;
     use crate::sim::inventory::InventoryCategory;
     use crate::sim::inventory::ItemDetails;
-    use crate::sim::pipboy::ItemKind;
+    use crate::sim::inventory::ItemKind;
 
     const STUDIO_FACTION: &str = "0F0A01:Test.esm";
     const STRANGER: &str = "0F0B02:Test.esm";

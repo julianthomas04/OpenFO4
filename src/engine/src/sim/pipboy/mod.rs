@@ -25,8 +25,8 @@ use super::inventory::{Inventory, ItemId, SortMode};
 use super::world_clock::GameClock;
 
 pub use actions::{ActionEffects, DroppedStack, PipBoyAction, PipBoyActionError};
-pub use catalog::{ItemDefinition, ItemKind, PipBoyCatalog};
-pub use character::{Character, Limb, Sex, Special};
+pub use catalog::PipBoyCatalog;
+pub use character::{Character, Sex, Special};
 pub use map::{MapMarker, MapMarkerId, MarkerDiscoveryStart, WorldMap, WorldMapProjection};
 pub use perks::{OwnedPerks, PerkDefinition, PerkId};
 pub use presence::PipBoyPresence;
@@ -169,7 +169,7 @@ mod tests {
             assert_eq!(model.character.special.get(special).bonus, 0);
         }
         assert!(
-            Limb::ALL
+            crate::sim::limb::Limb::ALL
                 .iter()
                 .all(|&limb| (model.character.limbs.get(limb) - 1.0).abs() < f32::EPSILON)
         );

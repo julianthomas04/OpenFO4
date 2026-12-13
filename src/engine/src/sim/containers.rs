@@ -5,8 +5,8 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use crate::leveled_items::{LeveledLists, resolve, roll_seed};
-use crate::random::SplitMix64;
+use crate::leveled_items::{LeveledLists, resolve};
+use crate::random::{SplitMix64, roll_seed};
 use crate::utils::warn_once;
 
 use super::inventory::{Inventory, ItemId, RemoveError};
@@ -184,7 +184,7 @@ fn fill(
     player_level: u32,
     session_seed: u64,
 ) -> Inventory {
-    let mut rng = SplitMix64::new(roll_seed(session_seed, refr_entity_id(ref_key)));
+    let mut rng = SplitMix64::new(roll_seed(session_seed, refr_entity_id(ref_key).0));
     let mut inventory = Inventory::default();
     for entry in &definition.entries {
         let (item, count) = if lists.get(&entry.item).is_some() {

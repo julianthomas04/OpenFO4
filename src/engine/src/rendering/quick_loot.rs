@@ -55,7 +55,7 @@ pub(crate) fn quick_take_units(stack: &InventoryItem) -> u32 {
 mod tests {
     use super::*;
     use crate::sim::inventory::{InventoryCategory, ItemDetails};
-    use crate::sim::pipboy::{ItemDefinition, ItemKind};
+    use crate::sim::inventory::{ItemDefinition, ItemKind};
 
     fn definition(form_key: &str, name: &str) -> ItemDefinition {
         ItemDefinition {

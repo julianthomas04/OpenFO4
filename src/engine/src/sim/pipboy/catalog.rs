@@ -3,32 +3,7 @@
 use super::character::SpecialTexts;
 use super::map::WorldMap;
 use super::perks::PerkDefinition;
-use crate::sim::inventory::{InventoryCategory, ItemDetails};
-
-/// The record type an item definition comes from.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum ItemKind {
-    Weapon,
-    Armor,
-    Aid,
-    Ammo,
-    Misc,
-    Book,
-    Holotape,
-    Key,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct ItemDefinition {
-    pub form_key: String,
-    pub kind: ItemKind,
-    pub editor_id: Option<String>,
-    pub name: String,
-    pub category: InventoryCategory,
-    pub weight: f32,
-    pub value: u32,
-    pub details: ItemDetails,
-}
+use crate::sim::inventory::ItemDefinition;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PipBoyCatalog {

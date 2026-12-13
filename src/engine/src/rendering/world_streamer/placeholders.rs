@@ -10,8 +10,8 @@ use tracing::{debug, warn};
 use crate::assets::db::DbClient;
 use crate::assets::db::leveled_items::LeveledItemRow;
 use crate::assets::db::placed_objects::PlacedObject;
-use crate::leveled_items::{ItemStack, LeveledLists, cell_load_nonce, resolve, roll_seed};
-use crate::random::SplitMix64;
+use crate::leveled_items::{ItemStack, LeveledLists, resolve};
+use crate::random::{SplitMix64, cell_load_nonce, roll_seed};
 use crate::sim::pipboy::character::STARTING_LEVEL;
 use crate::sim::refr_entity_id;
 use crate::utils::warn_once;
@@ -124,7 +124,7 @@ impl Placeholders {
             debug!("{}", leveled_log_line(ref_key, list, Leveled::Kept(&stack)));
             return Effective::Resolved(stack);
         }
-        let mut rng = SplitMix64::new(roll_seed(roll.load_nonce, refr_entity_id(ref_key)));
+        let mut rng = SplitMix64::new(roll_seed(roll.load_nonce, refr_entity_id(ref_key).0));
         match resolve(lists, is_item, list, roll.player_level, &mut rng) {
             Ok(Some(stack)) => {
                 let stack = self.keep(ref_key, stack);

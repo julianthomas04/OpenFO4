@@ -2,7 +2,6 @@
 
 use std::sync::Arc;
 
-use super::catalog::{ItemDefinition, ItemKind};
 use super::character::SpecialTexts;
 use super::map::{MapMarker, MapMarkerId, WorldMap, WorldMapProjection};
 use super::perks::{PerkChartSlot, PerkDefinition, PerkId, PerkRank};
@@ -11,6 +10,7 @@ use crate::sim::inventory::{
     AidEffect, ApparelStats, DamageType, DamageValue, InventoryCategory, InventoryItem,
     ItemDetails, ItemId, WeaponStats,
 };
+use crate::sim::inventory::{ItemDefinition, ItemKind};
 
 pub fn item(name: &str, category: InventoryCategory, details: ItemDetails) -> InventoryItem {
     InventoryItem {

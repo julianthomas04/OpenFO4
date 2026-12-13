@@ -49,7 +49,7 @@ mod tests {
     use super::*;
     use crate::sim::inventory::InventoryCategory;
     use crate::sim::inventory::ItemDetails;
-    use crate::sim::pipboy::{ItemDefinition, ItemKind};
+    use crate::sim::inventory::{ItemDefinition, ItemKind};
 
     const WIDGET_KEY: &str = "0F3B01:Test.esm";
 

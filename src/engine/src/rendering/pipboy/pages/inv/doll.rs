@@ -12,7 +12,7 @@ use crate::rendering::pipboy::tab::TabContext;
 use crate::sim::inventory::{
     ApparelStats, DamageType, DamageValue, Inventory, InventoryItem, ItemDetails,
 };
-use crate::sim::pipboy::Limb;
+use crate::sim::limb::Limb;
 use crate::ui_layout::{
     LabelKey, LiteralKey, PlacementKey, TextKey, UiLayout, UiLayoutError, key_check_fields,
 };

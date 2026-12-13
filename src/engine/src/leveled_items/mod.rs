@@ -1,12 +1,9 @@
 //! Rolls a leveled item list into the one item stack a placeholder reference stands for.
 
-use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::hash::{Hash, Hasher};
 
 use crate::assets::db::leveled_items::{LeveledEntryRow, LeveledItemRow};
 use crate::random::RandomSource;
-use crate::sim::EntityId;
 
 #[cfg(test)]
 mod tests;
@@ -213,22 +210,4 @@ fn eligible_entries(list: &LeveledList, player_level: u32) -> Vec<&LeveledEntryR
         .into_iter()
         .filter(|entry| Some(entry.level) == highest)
         .collect()
-}
-
-/// The nonce of the `load`-th cell load of a session: distinct for every load in every session.
-pub fn cell_load_nonce(session_seed: u64, load: u64) -> u64 {
-    mixed(&(session_seed, load))
-}
-
-/// The seed of one reference's roll under `nonce`: a cell load's nonce for a placeholder, the
-/// session seed for container contents. Hashed, so neighbouring nonces and neighbouring entities
-/// share no structure.
-pub fn roll_seed(nonce: u64, entity: EntityId) -> u64 {
-    mixed(&(nonce, entity.0))
-}
-
-fn mixed(value: &impl Hash) -> u64 {
-    let mut hasher = DefaultHasher::new();
-    value.hash(&mut hasher);
-    hasher.finish()
 }
