@@ -51,6 +51,9 @@ namespace AssetConverter.Pipeline
         /// <summary>Needs <see cref="ConfigureConverters"/> and <see cref="ScanLodWater"/> to have run.</summary>
         void FinalizeDatabase(Task databaseLoaded);
 
+        /// <summary>Runs the installed game's physics cache bake; needs the converted meshes, the collision sidecars and the finished database, and fails the install when the bake does.</summary>
+        void BakePhysicsCache();
+
         StagingRemovalResult RemoveStaging();
     }
 }

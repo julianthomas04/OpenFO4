@@ -7,7 +7,7 @@ use std::time::Instant;
 use glam::Vec3;
 use rapier3d::prelude::*;
 
-use super::bake::{BakedCellColliders, CachedShape, RagdollBake, ShapeKey, build_terrain_shape};
+use super::bake::{BakedCellColliders, CachedShape, RagdollBake, ShapeKey};
 use super::carry::{ReleaseReason, THROW_MAX_SPEED};
 use super::collider_user_data::{
     ColliderTag, pack_grid, pack_path, pack_ref, unpack_path, unpack_ref,
@@ -25,6 +25,7 @@ use super::ragdoll_pose::authored_body_poses;
 use super::ragdoll_tuning::RagdollSettings;
 use super::solid_mass::solid_collider;
 use super::sound_pose::{pose_is_sound, vec_is_sound};
+use super::terrain_field::TerrainField;
 use super::water_materials::{MaterialBuoyancy, WaterBodyProps};
 use super::water_physics::{WaterBodyState, WaterPhysics, WaterQuery, WaterTarget};
 use super::{
@@ -127,6 +128,87 @@ pub enum AddObjectsError {
     CellNotRegistered(CellGrid),
 }
 
+/// How far the start of a scene ray moves along X, in engine units, at least; Z moves by
+/// [`SCENE_RAY_SHIFT_Z_RATIO`] of it. The components differ so that a ray along a quad diagonal
+/// does not stay on that diagonal.
+const SCENE_RAY_SHIFT: f32 = 1.0e-3;
+const SCENE_RAY_SHIFT_Z_RATIO: f32 = 0.6;
+/// Far from the origin one engine unit step of an `f32` coordinate is larger than the shift, so
+/// the shift is at least this many steps of the coordinate it moves.
+const SCENE_RAY_SHIFT_MIN_ULPS: f32 = 4.0;
+/// The signs the shift is tried with: a shift that moves a ray off the field, or into a removed
+/// quad, is covered by the opposite one, and a corner of the field needs a mixed pair.
+const SCENE_RAY_SHIFT_SIGNS: [(f32, f32); 4] = [(1.0, 1.0), (-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0)];
+
+/// The size of the step from `coordinate` to the next `f32`.
+fn ulp(coordinate: f32) -> f32 {
+    let magnitude = coordinate.abs();
+    magnitude.next_up() - magnitude
+}
+
+/// The four offsets a ray starting at `origin` is cast with: [`SCENE_RAY_SHIFT`] along X and its
+/// ratio along Z with each sign pair, grown until both components move their coordinate by at
+/// least [`SCENE_RAY_SHIFT_MIN_ULPS`] steps (the cells the game loads reach 4e4 units, where a
+/// millimetre is below half a step and would leave the ray where it was), keeping the ratio.
+fn scene_ray_shifts(origin: Vec3) -> [Vec3; 4] {
+    let along_x = SCENE_RAY_SHIFT
+        .max(SCENE_RAY_SHIFT_MIN_ULPS * ulp(origin.x))
+        .max(SCENE_RAY_SHIFT_MIN_ULPS * ulp(origin.z) / SCENE_RAY_SHIFT_Z_RATIO);
+    let along_z = along_x * SCENE_RAY_SHIFT_Z_RATIO;
+    SCENE_RAY_SHIFT_SIGNS.map(|(sign_x, sign_z)| Vec3::new(sign_x * along_x, 0.0, sign_z * along_z))
+}
+
+/// The nearest hit of the rays every scene query casts, one from `origin` moved by each of
+/// [`scene_ray_shifts`]; `aim` gives the direction and the reach of the ray from a start.
+///
+/// Parry's heightfield traversal misses a ray that runs exactly along a grid line, a vertex or
+/// a quad diagonal (up to a quarter of such rays measured, for vertical, axis-aligned and
+/// near-vertical ones alike). A ray moved off the line finds the surface at a height off by the
+/// shift times the slope. The nearest of four moves is taken, not the first hit: a move off the
+/// edge of the field misses the terrain and may hit something far below it instead.
+fn cast_shifted(
+    world: &PhysicsWorld,
+    origin: Vec3,
+    filter: QueryFilter,
+    aim: impl Fn(Vec3) -> Option<(Vec3, f32)>,
+) -> Option<(ColliderHandle, f32)> {
+    scene_ray_shifts(origin)
+        .into_iter()
+        .filter_map(|shift| {
+            let start = origin + shift;
+            let (dir, reach) = aim(start)?;
+            world.cast_ray(&Ray::new(start, dir), reach, true, filter)
+        })
+        .min_by(|(_, near), (_, far)| near.total_cmp(far))
+}
+
+/// The nearest hit of the ray from `origin` along `dir` (unit length) within `max_dist`; the
+/// distance is along the ray from its moved start.
+fn cast_scene_ray(
+    world: &PhysicsWorld,
+    origin: Vec3,
+    dir: Vec3,
+    max_dist: f32,
+    filter: QueryFilter,
+) -> Option<(ColliderHandle, f32)> {
+    cast_shifted(world, origin, filter, |_| Some((dir, max_dist)))
+}
+
+/// The nearest hit on the way from `from` to `to`. Every ray starts moved but ends exactly at
+/// `to`, so a target on sloped terrain is neither pushed into the ground nor lifted out of view
+/// by the move.
+fn cast_scene_segment(
+    world: &PhysicsWorld,
+    from: Vec3,
+    to: Vec3,
+    filter: QueryFilter,
+) -> Option<(ColliderHandle, f32)> {
+    cast_shifted(world, from, filter, |start| {
+        let reach = (to - start).length();
+        (reach > 0.0).then(|| ((to - start) / reach, reach))
+    })
+}
+
 /// What a scene ray hit, before it is shaped for a caller.
 struct RayProbe {
     mesh_path: String,
@@ -220,11 +302,15 @@ impl<'a> GroupSlots<'a> {
 pub(crate) struct PhysicsContext {
     pub world: PhysicsWorld,
     cell_colliders: HashMap<CellGrid, Vec<ColliderHandle>>,
-    /// Cells whose collision batch is installed with its ground usable: the terrain trimesh is
+    /// Cells whose collision batch is installed with its ground usable: the terrain heights are
     /// registered, or the cell has no terrain at all and stands on its objects. The player only
     /// moves inside ready cells, so it can never fall through unloaded world.
     ground_ready: HashSet<CellGrid>,
-    /// The terrain colliders; any other collider is attributed through the path registry.
+    /// The heights of the loaded cells' terrain; their colliders are rebuilt at the start of a
+    /// step or a fold, after the cells arrived or left.
+    terrain: TerrainField,
+    /// The terrain colliders (one per group of neighbouring cells, so not tied to a cell); any
+    /// other collider is attributed through the path registry.
     terrain_colliders: HashSet<ColliderHandle>,
     shape_cache: HashMap<ShapeKey, CacheEntry>,
     /// Cache keys each cell holds a refcount on (one entry per placement).
@@ -284,29 +370,35 @@ pub(crate) struct PhysicsContext {
     carry: carried::Carry,
 }
 
+/// A rapier world with the engine's unit scale, clutter gravity and solver settings.
+pub(super) fn engine_world() -> PhysicsWorld {
+    let mut world = PhysicsWorld::new();
+    world.integration_parameters.dt = FIXED_DT;
+    // Tell rapier the world is 7× metre-scale so its tolerances (contact
+    // margin, sleep thresholds, CCD) are calibrated for this engine's units
+    // rather than the metre-scale default — otherwise clutter jitters and
+    // sleeps poorly.
+    world.integration_parameters.length_unit = ENGINE_UNITS_PER_METER;
+    // Dynamic clutter falls at the player's engine-unit gravity, not
+    // rapier's metric default (the kinematic player still integrates its
+    // own). Acts only on rigid bodies; static colliders are inert.
+    world.gravity = Vec3::new(0.0, -GRAVITY_DYN, 0.0);
+    // The default 4 solver iterations leave residual constraint error in
+    // clutter piles and across large mass ratios that the next step
+    // amplifies into jitter; rapier recommends 8-12 for stacks of objects.
+    // The extra stabilization pass resolves penetration by position
+    // correction rather than corrective-velocity ejection. The cost is paid
+    // only while bodies are awake (radius- and sleep-gated by `needs_step`).
+    world.integration_parameters.num_solver_iterations = 8;
+    world
+        .integration_parameters
+        .num_internal_stabilization_iterations = 2;
+    world
+}
+
 impl PhysicsContext {
     pub fn new() -> Self {
-        let mut world = PhysicsWorld::new();
-        world.integration_parameters.dt = FIXED_DT;
-        // Tell rapier the world is 7× metre-scale so its tolerances (contact
-        // margin, sleep thresholds, CCD) are calibrated for this engine's units
-        // rather than the metre-scale default — otherwise clutter jitters and
-        // sleeps poorly.
-        world.integration_parameters.length_unit = ENGINE_UNITS_PER_METER;
-        // Dynamic clutter falls at the player's engine-unit gravity, not
-        // rapier's metric default (the kinematic player still integrates its
-        // own). Acts only on rigid bodies; static colliders are inert.
-        world.gravity = Vec3::new(0.0, -GRAVITY_DYN, 0.0);
-        // The default 4 solver iterations leave residual constraint error in
-        // clutter piles and across large mass ratios that the next step
-        // amplifies into jitter; rapier recommends 8-12 for stacks of objects.
-        // The extra stabilization pass resolves penetration by position
-        // correction rather than corrective-velocity ejection. The cost is paid
-        // only while bodies are awake (radius- and sleep-gated by `needs_step`).
-        world.integration_parameters.num_solver_iterations = 8;
-        world
-            .integration_parameters
-            .num_internal_stabilization_iterations = 2;
+        let world = engine_world();
         let ragdolls = RagdollManager::new(&world.integration_parameters);
         let activation = ActivationMode::from_env();
         tracing::info!("physics: clutter activation mode {activation:?}");
@@ -314,6 +406,7 @@ impl PhysicsContext {
             world,
             cell_colliders: HashMap::new(),
             ground_ready: HashSet::new(),
+            terrain: TerrainField::default(),
             terrain_colliders: HashSet::new(),
             shape_cache: HashMap::new(),
             cell_cache_keys: HashMap::new(),
@@ -388,10 +481,14 @@ impl PhysicsContext {
     }
 
     pub fn static_ray_distance(&self, origin: Vec3, dir: Vec3, max_dist: f32) -> Option<f32> {
-        let ray = Ray::new(origin, dir);
-        self.world
-            .cast_ray(&ray, max_dist, true, static_scene_query_filter())
-            .map(|(_, dist)| dist)
+        cast_scene_ray(
+            &self.world,
+            origin,
+            dir,
+            max_dist,
+            static_scene_query_filter(),
+        )
+        .map(|(_, dist)| dist)
     }
 
     /// Surface under `origin` along a straight-down ray. Dynamic bodies are
@@ -421,8 +518,7 @@ impl PhysicsContext {
         max_dist: f32,
         filter: QueryFilter,
     ) -> Option<RayProbe> {
-        let ray = Ray::new(origin, dir);
-        let (handle, dist) = self.world.cast_ray(&ray, max_dist, true, filter)?;
+        let (handle, dist) = cast_scene_ray(&self.world, origin, dir, max_dist, filter)?;
         self.attribute(handle, dist)
     }
 
@@ -555,6 +651,7 @@ impl PhysicsContext {
                 db.prev_pose = db.cur_pose;
             }
         }
+        self.sync_terrain();
         self.audit_before_step();
         {
             let _span = tracing::info_span!("sim_world_step").entered();
@@ -602,6 +699,7 @@ impl PhysicsContext {
             return;
         }
         let _span = tracing::info_span!("sim_fold_world_step").entered();
+        self.sync_terrain();
         self.audit_before_step();
         let dt = self.world.integration_parameters.dt;
         self.world.integration_parameters.dt = 0.0;
@@ -609,6 +707,17 @@ impl PhysicsContext {
         self.world.integration_parameters.dt = dt;
         self.change_counter += 1;
         self.dirty = false;
+    }
+
+    /// Rebuilds the terrain colliders after cells arrived or left, so that the step or fold that
+    /// follows (and every query after it) sees the ground of all loaded cells.
+    fn sync_terrain(&mut self) {
+        if self
+            .terrain
+            .sync(&mut self.world, &mut self.terrain_colliders)
+        {
+            self.dirty = true;
+        }
     }
 
     /// Generation of the queryable collider set (see `change_counter`).
@@ -723,10 +832,14 @@ impl PhysicsContext {
     /// spawn ground-snap — worldspace spawn/switch and the freecam fly->walk
     /// handoff both stand the player on whatever surface is directly below.
     pub fn raycast_down(&self, origin: Vec3, max_dist: f32) -> Option<f32> {
-        let ray = Ray::new(origin, -Vec3::Y);
-        self.world
-            .cast_ray(&ray, max_dist, true, scene_query_filter())
-            .map(|(_, dist)| origin.y - dist)
+        cast_scene_ray(
+            &self.world,
+            origin,
+            -Vec3::Y,
+            max_dist,
+            scene_query_filter(),
+        )
+        .map(|(_, dist)| origin.y - dist)
     }
 
     /// `baked` is the streaming worker's pre-built shape payload for this
@@ -763,24 +876,15 @@ impl PhysicsContext {
         let mut handles = Vec::new();
 
         match &batch.terrain {
-            TerrainCollision::Present(terrain) => {
-                let shape = match baked.and_then(|b| b.terrain.clone()) {
-                    Some(shape) => Ok(shape),
-                    None => build_terrain_shape(terrain),
-                };
-                match shape {
-                    Ok(shape) => {
-                        let collider = ColliderBuilder::new(shape).user_data(pack_grid(grid));
-                        let handle = self.world.insert_collider(collider, None);
-                        self.terrain_colliders.insert(handle);
-                        handles.push(handle);
-                        self.ground_ready.insert(grid);
-                    }
-                    Err(e) => {
-                        tracing::warn!("collision: terrain trimesh failed for cell {grid:?}: {e}");
-                    }
+            TerrainCollision::Present(terrain) => match self.terrain.set_cell(grid, terrain) {
+                Ok(()) => {
+                    self.ground_ready.insert(grid);
+                    self.dirty = true;
                 }
-            }
+                Err(e) => {
+                    tracing::warn!("collision: terrain of cell {grid:?} is unusable: {e}");
+                }
+            },
             TerrainCollision::Absent => {
                 self.ground_ready.insert(grid);
             }
@@ -1113,16 +1217,24 @@ impl PhysicsContext {
     }
 
     pub fn remove_cell(&mut self, grid: CellGrid) {
-        let mut removed_bounds: Option<Aabb> = None;
+        let terrain_bounds = self.terrain.remove_cell(grid);
+        if terrain_bounds.is_some() {
+            self.dirty = true;
+        }
+        let mut removed_bounds = terrain_bounds;
         if let Some(handles) = self.cell_colliders.remove(&grid) {
             if !handles.is_empty() {
                 self.dirty = true;
             }
             tracing::debug!("sim: remove_cell {grid:?} colliders={}", handles.len());
-            removed_bounds = handles
+            let object_bounds = handles
                 .iter()
                 .filter_map(|handle| self.world.colliders.get(*handle))
                 .map(rapier3d::geometry::Collider::compute_aabb)
+                .reduce(|merged, bounds| merged.merged(&bounds));
+            removed_bounds = removed_bounds
+                .into_iter()
+                .chain(object_bounds)
                 .reduce(|merged, bounds| merged.merged(&bounds));
             for h in handles {
                 self.terrain_colliders.remove(&h);

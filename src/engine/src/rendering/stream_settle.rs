@@ -109,21 +109,12 @@ mod tests {
         }
     }
 
-    /// A cell with one terrain quad, so installing it adds a collider.
+    /// A cell with flat terrain, so installing it adds a collider.
     fn ground_cell(grid: (i32, i32)) -> SimCommand {
-        let terrain = TerrainColliderSpec {
-            vertices: vec![
-                Vec3::ZERO,
-                Vec3::new(10.0, 0.0, 0.0),
-                Vec3::new(10.0, 0.0, 10.0),
-                Vec3::new(0.0, 0.0, 10.0),
-            ],
-            indices: vec![[0, 1, 2], [0, 2, 3]],
-        };
         SimCommand::AddCellColliders {
             grid,
             batch: Arc::new(CellColliderBatch {
-                terrain: TerrainCollision::Present(terrain),
+                terrain: TerrainCollision::Present(TerrainColliderSpec::flat(0.0)),
                 objects: Vec::new(),
             }),
             baked: None,
@@ -197,6 +188,9 @@ mod tests {
         assert_eq!(empty.progress.stream, counts);
 
         let settled = settle_colliders(&mut sim, vec![ground_cell((0, 0))], Duration::MAX);
+        // The terrain collider is built by the fold, which a held sim postpones.
+        sim.set_fold_hold(false);
+        sim.flush_colliders();
         let filled = readiness(settled, &sim, report(false));
 
         assert!(filled.progress.installed_colliders > empty.progress.installed_colliders);

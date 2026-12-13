@@ -27,6 +27,8 @@ cargo build            # dev profile, optimized with debuginfo
 
 The engine finds its install (the folder holding `assets` and `cache`) through `OPENFO4_INSTALL_DIR`, else next to the executable; see [../install-contract.md](../install-contract.md) for the install layout. A development build in `target` has no install beside it, so set `OPENFO4_INSTALL_DIR` to your converted install before `cargo run` and before the real-install tests (`-- --ignored`). Release builds use fat LTO and are slow; do not build them casually.
 
+The installer bakes the physics cache; to run the bake by hand against `OPENFO4_INSTALL_DIR`, run `cargo run -- --bake-physics-cache` from `src/engine`. It prints the progress protocol described in [../installer/README.md](../installer/README.md#physics-cache), writes `cache/physics/`, and does not open a window. A second run prints `physics-cache: up to date` until the engine, the database or the collision manifest changes. Delete `cache/` to bake from scratch.
+
 Installer (from the repo root):
 
 ```powershell

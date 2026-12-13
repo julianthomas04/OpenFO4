@@ -17,7 +17,7 @@ use crate::assets::db::landscapes::Landscape;
 use crate::assets::db::lights::Light;
 use crate::assets::db::material_swaps::SwapEntry;
 use crate::assets::db::placed_objects::PlacedObject;
-use crate::assets::layout::{MESHES_DIR, TEXTURES_DIR, below_meshes, texture_key};
+use crate::assets::layout::{TEXTURES_DIR, below_meshes, collision_manifest_path, texture_key};
 use crate::assets::types::animated_mesh::{AnimatedModel, LoadedModel, ModelAsset, ModelLoadError};
 use crate::assets::types::effect_params::{EffectBlend, EffectParams, EnvParams};
 use crate::assets::types::glb_key::glb_key;
@@ -83,9 +83,8 @@ mod staging;
 use crate::assets::pipboy_catalog::item_kind_of;
 use crate::shared_cache::SharedCache;
 use crate::sim::collision::{
-    CellColliderBatch, CollisionMeta, ObjectColliderGroup, PartLocal, PartShape, Placement,
-    SidecarData, TerrainColliderSpec, TerrainCollision, load_manifest, load_sidecar_file,
-    manifest_key,
+    CellColliderBatch, CollisionMeta, PartLocal, PartShape, SidecarData, TerrainColliderSpec,
+    TerrainCollision, load_manifest, load_sidecar_file, manifest_key,
 };
 use crate::sim::collision_box::CollisionBox;
 use crate::sim::pipboy::ItemKind;
@@ -95,6 +94,8 @@ use crate::water_world::{LoadedCell, VolumeShapes};
 use one_shot::OneShot;
 use staging::{DeferredSpawn, Ring, StagedCell, Staging};
 
+mod cell_collision;
+use cell_collision::{CollisionGroups, CollisionPlacements, RefCollision, mesh_ref_collision};
 mod effect_shapes;
 pub(crate) use effect_shapes::{AddonAttachment, AttachmentKey};
 use effect_shapes::{
@@ -110,12 +111,18 @@ use fire_hooks::{
 pub(crate) use fire_hooks::{LightKey, ModelLight, ParticleHost};
 use item_boxes::ItemBoxes;
 mod load_pacing;
+mod physics_prebake;
+#[cfg(test)]
+pub(crate) use physics_prebake::test_install;
+pub(crate) use physics_prebake::{PrebakeProgress, prebake_install};
 mod placeholders;
+mod ref_model;
 mod row_poses;
 mod weapons;
 mod world_edits;
 use load_pacing::{IntegrationProgress, LoadFrameMeter, integration_must_stop};
 use placeholders::{Placeholders, RollState, read_leveled_lists};
+use ref_model::{MeshRef, RefModel, Rolls, walk_refs};
 use weapons::{
     BodyKind, WeaponAssemblies, WeaponBase, WeaponRecords, WeaponRefr, WeaponSinks,
     add_weapon_parts, trace_enabled,
@@ -125,9 +132,9 @@ pub(crate) use world_edits::{
     dropped_item_rotation,
 };
 use world_edits::{
-    CellEdits, GroupBody, ItemBaseRole, PendingHide, PendingHides, RuntimeRefKeys, checked_drop,
-    drop_admission, drop_owner, group_body, item_base_role, join_drop, placed_item,
-    register_command, rotation_z_from_yaw, take_item,
+    CellEdits, ItemBaseRole, PendingHide, PendingHides, RuntimeRefKeys, checked_drop,
+    drop_admission, drop_owner, item_base_role, join_drop, placed_item, register_command,
+    rotation_z_from_yaw, take_item,
 };
 
 /// The registration of a full cell's colliders with the cell's edits; `None` for a cell that
@@ -1425,73 +1432,6 @@ impl WorldStreamer {
     ) -> anyhow::Result<Self> {
         let db = DbClient::new(db_path)?;
 
-        let lights = load_lights(&db);
-        let BaseLookup {
-            bases: base_object_lookup,
-            weapon_mods,
-            marker_bases,
-        } = build_base_object_lookup(&db, &lights);
-        let placeholders = Placeholders::new(marker_bases, read_leveled_lists(&db)?);
-        let light_lookup = build_light_lookup(&lights, db.schema().light_columns_present);
-        let light_models = build_light_models(&lights);
-        let addon_nodes = db.get_addon_nodes()?;
-        let player_layers = db.get_player_collision_layers().unwrap_or_else(|error| {
-            error!("collision layers unreadable ({error:#}); every collision shape stays solid");
-            PlayerCollisionLayers::all_solid()
-        });
-
-        // Material swaps (FO4 MSWP): base-record swaps (MODS) + the
-        // pre-resolved substitution entries. A ref-level swap (XMSP) comes per
-        // row from placed_objects. Tolerate their absence so an engine built
-        // after the swap work still runs against an older database.
-        let base_material_swaps = db.get_base_material_swaps().unwrap_or_else(|e| {
-            warn!("base material swaps unavailable (pre-swap DB?): {e}");
-            HashMap::new()
-        });
-        let swap_entries = db.get_material_swap_entries().unwrap_or_else(|e| {
-            warn!("material swap entries unavailable (pre-swap DB?): {e}");
-            HashMap::new()
-        });
-        info!(
-            "Material swaps: {} swap-bearing bases, {} swaps with {} entries",
-            base_material_swaps.len(),
-            swap_entries.len(),
-            swap_entries.values().map(|v| v.len()).sum::<usize>()
-        );
-
-        let ltex_records = db.get_landscape_textures()?;
-        let mut ltex_to_diffuse: HashMap<String, String> = HashMap::new();
-        let mut ltex_missing = 0usize;
-        for r in &ltex_records {
-            if let Some(diffuse) = &r.texture_set_diffuse {
-                ltex_to_diffuse.insert(r.form_key.clone(), diffuse.clone());
-            } else {
-                ltex_missing += 1;
-                warn!(
-                    "LTEX {} ({}) has no diffuse path; terrain layers using it render fallback",
-                    r.form_key,
-                    r.editor_id.as_deref().unwrap_or("?")
-                );
-            }
-        }
-        if ltex_missing > 0 {
-            warn!(
-                "{}/{} landscape textures missing a diffuse path",
-                ltex_missing,
-                ltex_records.len()
-            );
-        }
-        if let Some(diffuse) = db.get_texture_set_diffuse(terrain::DEFAULT_LAND_TEXTURE_SET)? {
-            ltex_to_diffuse.insert(terrain::DEFAULT_LAND_TEXTURE_SET.to_string(), diffuse);
-        } else {
-            warn!(
-                "default land texture set {} has no diffuse path; quadrants without a base layer render fallback",
-                terrain::DEFAULT_LAND_TEXTURE_SET
-            );
-        }
-        let ltex_to_diffuse = Arc::new(ltex_to_diffuse);
-        let grass = GrassWorkerData::load(&db, asset_root, grass_settings);
-
         let starting_cell = Self::resolve_start_cell(&db, worldspace);
 
         // Loading mode wants everything the machine has; the -1 reserves the
@@ -1540,39 +1480,17 @@ impl WorldStreamer {
         let (tx_req, rx_req) = crossbeam_channel::unbounded::<CellRequest>();
         let (tx_res, rx_res) = mpsc::sync_channel::<WorkerResponse>(pool_size * 2);
 
-        let shared = Arc::new(WorkerShared {
-            base_object_lookup,
-            placeholders,
-            rolls: RollState::new(seed_from_clock()),
-            weapons: WeaponAssemblies::new(asset_root, weapon_mods),
-            light_lookup,
-            light_models,
-            addon_nodes,
-            base_material_swaps,
-            swap_entries,
-            ltex_to_diffuse,
-            grass,
-            grass_models: GrassModelCache::new(asset_root),
-            asset_root: asset_root.to_string(),
-            collision_manifest: load_manifest(&format!(
-                "{asset_root}/{MESHES_DIR}/collision_manifest.json"
-            )),
-            player_layers: player_layers.clone(),
+        // The game plays on with the fallbacks; each was logged where it was taken.
+        let (shared, _fallbacks) = WorkerShared::load(
+            &db,
+            asset_root,
             resident_textures,
             texture_policy,
-            demand_view: Mutex::new(DemandView::default()),
-            mesh_cache: SharedCache::new(MESH_CACHE_CAP),
-            collider_cache: SharedCache::new(COLLIDER_CACHE_CAP),
-            item_boxes: ItemBoxes::default(),
-            layout_cache: SharedCache::new(LAYOUT_CACHE_CAP),
-            dds_cache: SharedCache::new(DDS_CACHE_MAX_BYTES),
-            bake_cache: new_bake_cache(asset_root, &player_layers),
-            ws_editor_ids: Mutex::new(HashMap::new()),
-            tile_exists: Mutex::new(HashMap::new()),
-            persistent_by_grid: Mutex::new(HashMap::new()),
-            active_workers: active_workers.clone(),
-            epoch: epoch_arc.clone(),
-        });
+            grass_settings,
+            active_workers.clone(),
+            epoch_arc.clone(),
+        )?;
+        let shared = Arc::new(shared);
 
         for index in 0..pool_size {
             let rx = rx_req.clone();
@@ -4957,6 +4875,155 @@ struct WorkerShared {
     epoch: Arc<AtomicU64>,
 }
 
+/// The parts of an install the cell workers could not read and replaced with a fallback, each
+/// logged where it was replaced. The game plays on with the fallbacks; an offline bake must not.
+#[derive(Debug, Default)]
+pub(super) struct Fallbacks(Vec<String>);
+
+impl Fallbacks {
+    fn note(&mut self, part: &str, error: &dyn std::fmt::Display) {
+        self.0.push(format!("{part} ({error:#})"));
+    }
+
+    fn extend(&mut self, other: Fallbacks) {
+        self.0.extend(other.0);
+    }
+
+    /// An error naming every fallback, if there is any.
+    pub(super) fn into_result(self) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            self.0.is_empty(),
+            "parts of the install could not be read: {}",
+            self.0.join("; ")
+        );
+        Ok(())
+    }
+}
+
+impl WorkerShared {
+    /// The lookups and caches of the cell workers for the install at `asset_root`, read from `db`.
+    fn load(
+        db: &DbClient,
+        asset_root: &str,
+        resident_textures: Arc<Mutex<HashSet<String>>>,
+        texture_policy: ResidencyPolicy,
+        grass_settings: GrassSettings,
+        active_workers: Arc<AtomicUsize>,
+        epoch: Arc<AtomicU64>,
+    ) -> anyhow::Result<(Self, Fallbacks)> {
+        let mut fallbacks = Fallbacks::default();
+        let lights = load_lights(db, &mut fallbacks);
+        let BaseLookup {
+            bases: base_object_lookup,
+            weapon_mods,
+            marker_bases,
+            fallbacks: base_fallbacks,
+        } = build_base_object_lookup(db, &lights);
+        fallbacks.extend(base_fallbacks);
+        let placeholders = Placeholders::new(marker_bases, read_leveled_lists(db)?);
+        let light_lookup = build_light_lookup(&lights, db.schema().light_columns_present);
+        let light_models = build_light_models(&lights);
+        let addon_nodes = db.get_addon_nodes()?;
+        let player_layers = db.get_player_collision_layers().unwrap_or_else(|error| {
+            error!("collision layers unreadable ({error:#}); every collision shape stays solid");
+            fallbacks.note("the collision layers", &error);
+            PlayerCollisionLayers::all_solid()
+        });
+
+        // Material swaps (FO4 MSWP): base-record swaps (MODS) + the
+        // pre-resolved substitution entries. A ref-level swap (XMSP) comes per
+        // row from placed_objects. Tolerate their absence so an engine built
+        // after the swap work still runs against an older database.
+        let base_material_swaps = db.get_base_material_swaps().unwrap_or_else(|e| {
+            warn!("base material swaps unavailable (pre-swap DB?): {e}");
+            fallbacks.note("the base material swaps", &e);
+            HashMap::new()
+        });
+        let swap_entries = db.get_material_swap_entries().unwrap_or_else(|e| {
+            warn!("material swap entries unavailable (pre-swap DB?): {e}");
+            fallbacks.note("the material swap entries", &e);
+            HashMap::new()
+        });
+        info!(
+            "Material swaps: {} swap-bearing bases, {} swaps with {} entries",
+            base_material_swaps.len(),
+            swap_entries.len(),
+            swap_entries.values().map(|v| v.len()).sum::<usize>()
+        );
+
+        let ltex_records = db.get_landscape_textures()?;
+        let mut ltex_to_diffuse: HashMap<String, String> = HashMap::new();
+        let mut ltex_missing = 0usize;
+        for r in &ltex_records {
+            if let Some(diffuse) = &r.texture_set_diffuse {
+                ltex_to_diffuse.insert(r.form_key.clone(), diffuse.clone());
+            } else {
+                ltex_missing += 1;
+                warn!(
+                    "LTEX {} ({}) has no diffuse path; terrain layers using it render fallback",
+                    r.form_key,
+                    r.editor_id.as_deref().unwrap_or("?")
+                );
+            }
+        }
+        if ltex_missing > 0 {
+            warn!(
+                "{}/{} landscape textures missing a diffuse path",
+                ltex_missing,
+                ltex_records.len()
+            );
+        }
+        if let Some(diffuse) = db.get_texture_set_diffuse(terrain::DEFAULT_LAND_TEXTURE_SET)? {
+            ltex_to_diffuse.insert(terrain::DEFAULT_LAND_TEXTURE_SET.to_string(), diffuse);
+        } else {
+            warn!(
+                "default land texture set {} has no diffuse path; quadrants without a base layer render fallback",
+                terrain::DEFAULT_LAND_TEXTURE_SET
+            );
+        }
+        let ltex_to_diffuse = Arc::new(ltex_to_diffuse);
+        let grass = GrassWorkerData::load(db, asset_root, grass_settings);
+        let collision_manifest = load_manifest(&collision_manifest_path(asset_root))
+            .unwrap_or_else(|error| {
+                error!("collision: {error:#}; ALL object collision disabled");
+                fallbacks.note("the collision manifest", &error);
+                HashMap::new()
+            });
+        let shared = Self {
+            base_object_lookup,
+            placeholders,
+            rolls: RollState::new(seed_from_clock()),
+            weapons: WeaponAssemblies::new(asset_root, weapon_mods),
+            light_lookup,
+            light_models,
+            addon_nodes,
+            base_material_swaps,
+            swap_entries,
+            ltex_to_diffuse,
+            grass,
+            grass_models: GrassModelCache::new(asset_root),
+            asset_root: asset_root.to_string(),
+            collision_manifest,
+            player_layers: player_layers.clone(),
+            resident_textures,
+            texture_policy,
+            demand_view: Mutex::new(DemandView::default()),
+            mesh_cache: SharedCache::new(MESH_CACHE_CAP),
+            collider_cache: SharedCache::new(COLLIDER_CACHE_CAP),
+            item_boxes: ItemBoxes::default(),
+            layout_cache: SharedCache::new(LAYOUT_CACHE_CAP),
+            dds_cache: SharedCache::new(DDS_CACHE_MAX_BYTES),
+            bake_cache: new_bake_cache(asset_root, &player_layers),
+            ws_editor_ids: Mutex::new(HashMap::new()),
+            tile_exists: Mutex::new(HashMap::new()),
+            persistent_by_grid: Mutex::new(HashMap::new()),
+            active_workers,
+            epoch,
+        };
+        Ok((shared, fallbacks))
+    }
+}
+
 /// The full-detail square and the LOD square around it, as plain arithmetic.
 #[derive(Clone, Copy)]
 struct Rings {
@@ -5317,11 +5384,16 @@ fn bake_cell_colliders(
     batch: &CellColliderBatch,
 ) -> crate::sim::bake::BakedCellColliders {
     shared.bake_cache.bake_cell(
-        batch,
+        &batch.objects,
         |path| load_collision_shapes(shared, path),
-        |path| animation_rig_for(shared, path).and_then(|rig| rig.moving_joint_fingerprint()),
+        |path| joint_fingerprint(shared, path),
         |path| ragdoll_sidecar_path(&shared.asset_root, path),
     )
+}
+
+/// The joints an animated mesh's collider blobs are keyed by; `None` for a mesh nothing moves.
+fn joint_fingerprint(shared: &WorkerShared, path: &str) -> Option<u64> {
+    animation_rig_for(shared, path).and_then(|rig| rig.moving_joint_fingerprint())
 }
 
 /// The volume a water mesh's water fills, from its collision sidecar. `None`
@@ -5449,35 +5521,47 @@ fn worldspace_persistents(
     db: &DbClient,
     shared: &WorkerShared,
     worldspace: &str,
-) -> Arc<HashMap<(i32, i32), Vec<PlacedObject>>> {
-    shared
-        .persistent_by_grid
-        .lock()
-        .unwrap()
-        .entry(worldspace.to_string())
-        .or_insert_with(|| match db.get_worldspace_persistent_objects(worldspace) {
-            Ok(objs) => {
-                let mut buckets: HashMap<(i32, i32), Vec<PlacedObject>> = HashMap::new();
-                let total = objs.len();
-                for obj in objs {
-                    // Same frame as the grid coords: Bethesda cell = floor(pos / 4096).
-                    let pgx = (obj.position_x / f64::from(CELL_SIZE_BETH)).floor() as i32;
-                    let pgy = (obj.position_y / f64::from(CELL_SIZE_BETH)).floor() as i32;
-                    buckets.entry((pgx, pgy)).or_default().push(obj);
-                }
-                info!(
-                    "Loaded {} worldspace persistent refs across {} grid cells",
-                    total,
-                    buckets.len()
-                );
-                Arc::new(buckets)
-            }
-            Err(e) => {
-                warn!("Failed to load worldspace persistent refs: {}", e);
-                Arc::new(HashMap::new())
-            }
-        })
-        .clone()
+) -> Arc<PersistentBuckets> {
+    try_worldspace_persistents(db, shared, worldspace).unwrap_or_else(|e| {
+        warn!("Failed to load worldspace persistent refs: {e:#}");
+        // Kept, so the other cells of the worldspace do not query again.
+        shared
+            .persistent_by_grid
+            .lock()
+            .unwrap()
+            .entry(worldspace.to_string())
+            .or_default()
+            .clone()
+    })
+}
+
+/// `worldspace_persistents` that returns a failed load and keeps nothing of it.
+fn try_worldspace_persistents(
+    db: &DbClient,
+    shared: &WorkerShared,
+    worldspace: &str,
+) -> anyhow::Result<Arc<PersistentBuckets>> {
+    let mut by_worldspace = shared.persistent_by_grid.lock().unwrap();
+    if let Some(buckets) = by_worldspace.get(worldspace) {
+        return Ok(Arc::clone(buckets));
+    }
+    let objs = db.get_worldspace_persistent_objects(worldspace)?;
+    let mut buckets = PersistentBuckets::new();
+    let total = objs.len();
+    for obj in objs {
+        // Same frame as the grid coords: Bethesda cell = floor(pos / 4096).
+        let pgx = (obj.position_x / f64::from(CELL_SIZE_BETH)).floor() as i32;
+        let pgy = (obj.position_y / f64::from(CELL_SIZE_BETH)).floor() as i32;
+        buckets.entry((pgx, pgy)).or_default().push(obj);
+    }
+    info!(
+        "Loaded {} worldspace persistent refs across {} grid cells",
+        total,
+        buckets.len()
+    );
+    let buckets = Arc::new(buckets);
+    by_worldspace.insert(worldspace.to_string(), Arc::clone(&buckets));
+    Ok(buckets)
 }
 
 /// One worker-pool thread: pull cell requests while the mode gate admits
@@ -5633,14 +5717,7 @@ fn process_request(request: &CellRequest, db: &DbClient, shared: &WorkerShared) 
                         let collision = if is_lod {
                             TerrainCollision::Absent
                         } else {
-                            TerrainCollision::Present(TerrainColliderSpec {
-                                vertices: cpu
-                                    .vertices
-                                    .iter()
-                                    .map(|v| Vec3::from(v.position))
-                                    .collect(),
-                                indices: cpu.indices.as_chunks::<3>().0.to_vec(),
-                            })
+                            TerrainCollision::Present(terrain_collider_spec(&cpu))
                         };
                         Ok((cpu, collision))
                     },
@@ -5840,6 +5917,14 @@ struct CellTerrain<C> {
     failure: Option<String>,
 }
 
+/// The collider of a cell's full-detail terrain: the exact heights of the vertices the renderer
+/// uploads.
+fn terrain_collider_spec(cpu: &terrain::TerrainCellCpu) -> TerrainColliderSpec {
+    TerrainColliderSpec {
+        heights: cpu.vertices.iter().map(|v| v.position[1]).collect(),
+    }
+}
+
 /// Looks up and builds a cell's terrain. `Absent` means legitimately landless; a failed lookup or
 /// build is `Failed`, so the cell never counts as ground-ready.
 fn resolve_cell_terrain<C>(
@@ -6032,8 +6117,8 @@ fn expand_weapon_refr(
 /// the caller has already set `result.grid` and `result.terrain`; this fills
 /// `meshes`, `colliders`, `baked_colliders`, and `textures`. `is_lod` selects
 /// LOD mesh variants and suppresses collision (distant shells never collide);
-/// `terrain_collider` is the caller's prebuilt terrain trimesh state, packed into the
-/// collision batch (always `Absent` for interiors and LOD).
+/// `terrain_collider` is the cell's terrain collision, packed into the collision batch
+/// (always `Absent` for interiors and LOD).
 fn assemble_cell_payload<'a>(
     result: &mut CellLoadResult,
     placements: impl Iterator<Item = &'a PlacedObject>,
@@ -6059,94 +6144,80 @@ fn assemble_cell_payload<'a>(
     // Collision placements per mesh path. Full cells only; marker REFRs
     // (and everything skipped before the transform is built) collide
     // exactly as much as they render: not at all.
-    let mut placements_by_path: HashMap<String, Vec<Placement>> = HashMap::new();
-    // Placements of pick-upable item references, apart from `placements_by_path`: a
-    // static-only item mesh becomes a pinned body, never the plain refs sharing its path.
-    let mut item_placements_by_path: HashMap<String, Vec<Placement>> = HashMap::new();
+    let mut collision = CollisionPlacements::default();
     // Item records of those references with their mesh path; kept once the path collides.
     let mut item_candidates: Vec<(String, PlacedItem)> = Vec::new();
     let mut expanded_weapon_refs: HashSet<String> = HashSet::new();
     // Full-detail placements of doors/containers/activators/furniture; the ones
     // whose model turns out animated become activatable objects.
     let mut interactables: Vec<InteractablePlacement<'a>> = Vec::new();
-    let roll = (!is_lod && !dropped).then(|| shared.rolls.next_cell());
-    let is_item = |key: &str| shared.base_object_lookup.contains_key(key);
+    let rolls = if is_lod || dropped {
+        Rolls::Unrolled
+    } else {
+        Rolls::Load(shared.rolls.next_cell())
+    };
+    // Lights are never baked into precombined meshes, so they are
+    // placed before the precombined skip, in full-detail cells only.
+    let place_lights = |obj: &PlacedObject| {
+        if let (false, Some(base_key)) = (is_lod, obj.base_object.as_deref())
+            && let Some(light) = shared.light_lookup.get(base_key)
+        {
+            let light_index = result.lights.len() as u32;
+            if place_light(
+                light.place(obj),
+                base_key,
+                &mut result.lights,
+                &mut result.shadow_lamps,
+            ) && let Some(model) = shared.light_models.get(base_key)
+            {
+                result.light_models.push(LightModelRef {
+                    light_index,
+                    model: Arc::clone(model),
+                    frame: Mat3::from_mat4(placement_rotation(obj)) * obj.scale as f32,
+                });
+            }
+        }
+    };
     {
         let _span = info_span!("resolve_transforms", count = placement_count).entered();
-        for obj in placements {
-            // Installer-resolved initial enable state (InitiallyDisabled flag
-            // + XESP chains). Replaces the old per-field checks, which were
-            // wrong in both directions: a non-opposite child of an enabled
-            // parent is visible, an opposite child of an enabled parent
-            // (the XESP->PlayerRef trick) is permanently hidden.
-            if obj.initially_hidden {
-                continue;
-            }
-
-            let Some(base_key) = &obj.base_object else {
-                continue;
-            };
-
-            // Lights are never baked into precombined meshes, so they are
-            // placed before the precombined skip, in full-detail cells only.
-            if !is_lod && let Some(light) = shared.light_lookup.get(base_key) {
-                let light_index = result.lights.len() as u32;
-                if place_light(
-                    light.place(obj),
+        for (obj, model) in walk_refs(placements, is_lod, rolls, shared, place_lights) {
+            let MeshRef {
+                mesh_path,
+                info,
+                base_key,
+                item_count,
+                is_marker,
+                is_fx,
+            } = match model {
+                RefModel::Weapon {
+                    weapon,
+                    info,
                     base_key,
-                    &mut result.lights,
-                    &mut result.shadow_lamps,
-                ) && let Some(model) = shared.light_models.get(base_key)
-                {
-                    result.light_models.push(LightModelRef {
-                        light_index,
-                        model: Arc::clone(model),
-                        frame: Mat3::from_mat4(placement_rotation(obj)) * obj.scale as f32,
-                    });
-                }
-            }
-
-            if !is_lod && obj.is_in_precombined {
-                continue;
-            }
-
-            let effective = match &roll {
-                Some(roll) => shared.placeholders.effective(obj, roll, &is_item),
-                None => shared.placeholders.at_reduced_detail(obj),
-            };
-            let Some((base_key, item_count)) = effective.item_entry(obj, base_key) else {
-                continue;
-            };
-
-            // A light base without a model has no entry here: its ref is only
-            // a light.
-            let Some(info) = shared.base_object_lookup.get(base_key) else {
-                continue;
-            };
-
-            if let Some(weapon) = &info.weapon {
-                if !is_lod
-                    && expand_weapon_refr(
+                    item_count,
+                } => {
+                    if expand_weapon_refr(
                         obj,
                         weapon,
                         info,
                         shared,
                         &mut WeaponSinks {
-                            placements_by_path: &mut placements_by_path,
+                            placements_by_path: &mut collision.plain,
                             groups_by_key: &mut groups_by_key,
                             expanded_refs: &mut expanded_weapon_refs,
                         },
                     )
                     .holds_item_body(dropped)
-                    && info.pickable
-                    && let Some(form_key) = obj.form_key.as_deref()
-                {
-                    result
-                        .items
-                        .push(placed_item_of(obj, form_key, base_key, item_count));
+                        && info.pickable
+                        && let Some(form_key) = obj.form_key.as_deref()
+                    {
+                        result
+                            .items
+                            .push(placed_item_of(obj, form_key, base_key, item_count));
+                    }
+                    continue;
                 }
-                continue;
-            }
+                RefModel::Mesh(mesh) => mesh,
+            };
 
             // Effective material swap: the ref's XMSP overrides the base
             // record's MODS. Applies to LOD passes too — vanilla authors
@@ -6162,75 +6233,16 @@ fn assemble_cell_payload<'a>(
                 .or_else(|| shared.base_material_swaps.get(base_key).cloned())
                 .filter(|s| shared.swap_entries.contains_key(s));
 
-            // Record flag 0x800000 "Is Marker" (set on ACTI/DOOR/FURN/STAT)
-            // is the runtime hide signal — except Bethesda also sets it on
-            // LOD-only statics (meshes under LOD\) to suppress their
-            // full-detail render: those belong to the distant-LOD pass
-            // only and are not toggleable markers. XPRM primitives and
-            // filename heuristics are deliberately NOT used: vanilla
-            // renders refs with primitives normally (occlusion volumes on
-            // real geometry), and marker NIFs hide via their geometry
-            // (EditorMarker shapes / untextured effect shaders), which is
-            // handled at submesh level in build_mesh_group.
-            let lp = info.model_path.to_ascii_lowercase();
-            let is_lod_shell =
-                info.is_marker && (lp.starts_with("lod\\") || lp.starts_with("lod/"));
-            let is_marker = info.is_marker && !is_lod_shell;
-            // Marker semantics win when both apply.
-            let is_fx = info.is_fx && !is_marker;
-            if is_lod {
-                if is_marker {
-                    // True markers have no LOD representation.
-                    continue;
-                }
-            } else if is_lod_shell {
-                continue;
-            }
-
-            let mesh_path = if is_lod {
-                if let Some(lod_path) = &info.lod_model_path {
-                    glb_key(lod_path)
-                } else if info.has_distant_lod {
-                    glb_key(&info.model_path)
-                } else {
-                    continue;
-                }
-            } else {
-                glb_key(&info.model_path)
-            };
-
-            let scale = obj.scale as f32;
             let transform = refr_world(obj);
 
-            if !is_lod && !is_marker {
-                // Same matrix the renderer uses, decomposed: rapier poses
-                // carry no scale, so it travels separately and is baked
-                // into the shape data at collider build time.
-                let (_, rotation, translation) = transform.to_scale_rotation_translation();
-                let placement = Placement {
-                    translation,
-                    rotation,
-                    scale,
-                    ref_key: obj.form_key.clone(),
-                    ragdoll_pose: obj.ragdoll_pose.as_deref().map(Arc::from),
-                    part_local: None,
-                };
-                let item_ref = obj.form_key.as_deref().filter(|_| info.pickable);
-                if let Some(form_key) = item_ref {
+            if !is_lod && let Some(role) = mesh_ref_collision(obj, is_marker, info) {
+                if let RefCollision::Item(form_key) = role {
                     item_candidates.push((
                         mesh_path.clone(),
                         placed_item_of(obj, form_key, base_key, item_count),
                     ));
                 }
-                let collision_paths = if item_ref.is_some() {
-                    &mut item_placements_by_path
-                } else {
-                    &mut placements_by_path
-                };
-                collision_paths
-                    .entry(mesh_path.clone())
-                    .or_default()
-                    .push(placement);
+                collision.add_ref(obj, &mesh_path, transform, role);
             }
 
             if let (false, Some(form_key)) = (is_lod, obj.form_key.as_deref()) {
@@ -6274,86 +6286,20 @@ fn assemble_cell_payload<'a>(
                 .mesh_cache
                 .resolve(&paths, |path| parse_glb_submeshes(shared, path), |_| 1);
 
-        // Mesh paths whose sidecar marks them Havok-dynamic; their render
-        // instances become per-frame-updated rigid bodies. Built from the same
-        // sidecar resolve as the collision batch below (LOD cells stay empty).
-        let mut dynamic_paths: HashSet<String> = HashSet::new();
-        // Mesh paths whose sidecar describes a ragdoll: their placements track
-        // entities (row hiding, skinned replacement) like animated objects.
-        let mut ragdoll_paths: HashSet<String> = HashSet::new();
-        // Static-only item meshes: their item placements are pinned bodies, whose rows track
-        // entities like dynamic ones so a taken item can be hidden.
-        let mut pinned_paths: HashSet<String> = HashSet::new();
-        // Item meshes that collide: only their references hold a body and are items.
-        let mut item_collision_paths: HashSet<String> = HashSet::new();
-
-        // Assemble the cell's collision batch from .col.json sidecars
-        // only. No sidecar means the vanilla NIF has no Havok collision
-        // (wires, vines, decals, FX) and the mesh is walk-through — a
-        // render-AABB fallback box here turns ~28% of Commonwealth
-        // placements into invisible walls.
+        // The render half reads which paths collide as which body; LOD
+        // cells have no collision and keep these empty.
+        let mut groups = CollisionGroups::default();
         if !is_lod {
-            let mut objects = Vec::new();
-            if !placements_by_path.is_empty() || !item_placements_by_path.is_empty() {
-                // Decide which meshes collide and which are dynamic from the
-                // in-memory manifest — no filesystem access. A manifest entry
-                // exists iff the mesh has a `.col.json` (the installer indexes
-                // only meshes with collision); the shapes themselves load lazily
-                // at bake time, only on a cold `.colbin` miss.
-                let _load_span = info_span!(
-                    "load_collision",
-                    paths = placements_by_path.len() + item_placements_by_path.len()
-                )
-                .entered();
-                let groups = placements_by_path
-                    .drain()
-                    .map(|(path, placements)| (path, placements, false))
-                    .chain(
-                        item_placements_by_path
-                            .drain()
-                            .map(|(path, placements)| (path, placements, true)),
-                    );
-                for (path, placements, items) in groups {
-                    if let Some(meta) = shared.collision_manifest.get(&manifest_key(&path)) {
-                        let GroupBody { dynamic, pinned } =
-                            group_body(items, meta.dynamic, dropped);
-                        if dynamic {
-                            dynamic_paths.insert(path.clone());
-                        }
-                        if pinned {
-                            pinned_paths.insert(path.clone());
-                        }
-                        if items {
-                            item_collision_paths.insert(path.clone());
-                        }
-                        let ragdoll_sidecar = meta
-                            .ragdoll
-                            .then(|| ragdoll_sidecar_path(&shared.asset_root, &path))
-                            .flatten();
-                        if meta.ragdoll {
-                            ragdoll_paths.insert(path.clone());
-                        }
-                        objects.push(ObjectColliderGroup {
-                            path,
-                            placements,
-                            dynamic,
-                            mass: meta.mass,
-                            ragdoll_sidecar,
-                            water: meta.water.clone(),
-                            pinned,
-                        });
-                    }
-                }
-            }
+            groups = collision.into_groups(shared, dropped);
             result.items.extend(
                 item_candidates
                     .drain(..)
-                    .filter(|(path, _)| item_collision_paths.contains(path))
+                    .filter(|(path, _)| groups.item_paths.contains(path))
                     .map(|(_, item)| item),
             );
             let batch = Arc::new(CellColliderBatch {
                 terrain: terrain_collider,
-                objects,
+                objects: std::mem::take(&mut groups.objects),
             });
             {
                 // Trimesh BVH builds happen here, off the main thread — add_cell
@@ -6376,11 +6322,12 @@ fn assemble_cell_payload<'a>(
             },
         ) in groups_by_key
         {
-            let dynamic =
-                weapon_part || dynamic_paths.contains(&path) || pinned_paths.contains(&path);
+            let dynamic = weapon_part
+                || groups.dynamic_paths.contains(&path)
+                || groups.pinned_paths.contains(&path);
             if let Some(submeshes) = resolved.get(&path) {
                 if submeshes.has_content() {
-                    let ragdoll = ragdoll_paths.contains(&path);
+                    let ragdoll = groups.ragdoll_paths.contains(&path);
                     let tracks_entities =
                         dynamic || ragdoll || (!is_lod && is_animated_model(submeshes));
                     let overrides = swap
@@ -6807,9 +6754,10 @@ fn swapped_material(original: &PreparedSubMesh, entry: &SwapEntry) -> SubMeshMat
 
 /// Lights that fail to load leave placed lamps dark; like the material-swap
 /// tables, that degrades the scene instead of blocking boot.
-fn load_lights(db: &DbClient) -> Vec<Light> {
+fn load_lights(db: &DbClient, fallbacks: &mut Fallbacks) -> Vec<Light> {
     db.get_lights().unwrap_or_else(|e| {
         warn!("light bases unavailable, placed lights will not render: {e}");
+        fallbacks.note("the light bases", &e);
         Vec::new()
     })
 }
@@ -6950,9 +6898,10 @@ fn place_light(
 
 /// A failed table read leaves that category of base objects unplaceable; say so
 /// instead of silently rendering a world without it.
-fn rows_or_warn<T>(query: &str, rows: anyhow::Result<Vec<T>>) -> Vec<T> {
+fn rows_or_warn<T>(query: &str, rows: anyhow::Result<Vec<T>>, fallbacks: &mut Fallbacks) -> Vec<T> {
     rows.unwrap_or_else(|e| {
         warn!("{query} failed, its objects will not be placed: {e:#}");
+        fallbacks.note(query, &e);
         Vec::new()
     })
 }
@@ -6964,9 +6913,11 @@ struct BaseLookup {
     weapon_mods: HashMap<String, ModRow>,
     /// The marker item bases: without a leveled link their references spawn nothing.
     marker_bases: HashSet<String>,
+    fallbacks: Fallbacks,
 }
 
 fn build_base_object_lookup(db: &DbClient, lights: &[Light]) -> BaseLookup {
+    let mut fallbacks = Fallbacks::default();
     let mut map = HashMap::new();
     let mut water_activators: Vec<(String, Arc<str>)> = Vec::new();
     let mut door_names: Vec<(String, Option<Arc<str>>)> = Vec::new();
@@ -6997,7 +6948,7 @@ fn build_base_object_lookup(db: &DbClient, lights: &[Light]) -> BaseLookup {
             );
         }
     };
-    for s in rows_or_warn("get_statics", db.get_statics()) {
+    for s in rows_or_warn("get_statics", db.get_statics(), &mut fallbacks) {
         insert(
             &s.form_key,
             &s.model_path,
@@ -7008,7 +6959,7 @@ fn build_base_object_lookup(db: &DbClient, lights: &[Light]) -> BaseLookup {
             false,
         );
     }
-    for s in rows_or_warn("get_furniture", db.get_furniture()) {
+    for s in rows_or_warn("get_furniture", db.get_furniture(), &mut fallbacks) {
         insert(
             &s.form_key,
             &s.model_path,
@@ -7019,10 +6970,11 @@ fn build_base_object_lookup(db: &DbClient, lights: &[Light]) -> BaseLookup {
             true,
         );
     }
-    for s in rows_or_warn("get_doors", db.get_doors()) {
+    for s in rows_or_warn("get_doors", db.get_doors(), &mut fallbacks) {
         // Automatic doors are walk-in triggers (see `rendering::walk_in`), not geometry.
         let automatic = s.is_automatic().unwrap_or_else(|error| {
             tracing::warn!("{error}; the door is placed as an ordinary door");
+            fallbacks.note("the door automatic flag", &error);
             false
         });
         insert(
@@ -7041,7 +6993,7 @@ fn build_base_object_lookup(db: &DbClient, lights: &[Light]) -> BaseLookup {
             ));
         }
     }
-    for s in rows_or_warn("get_containers", db.get_containers()) {
+    for s in rows_or_warn("get_containers", db.get_containers(), &mut fallbacks) {
         insert(
             &s.form_key,
             &s.model_path,
@@ -7052,7 +7004,11 @@ fn build_base_object_lookup(db: &DbClient, lights: &[Light]) -> BaseLookup {
             true,
         );
     }
-    for s in rows_or_warn("get_movable_statics", db.get_movable_statics()) {
+    for s in rows_or_warn(
+        "get_movable_statics",
+        db.get_movable_statics(),
+        &mut fallbacks,
+    ) {
         insert(
             &s.form_key,
             &s.model_path,
@@ -7063,7 +7019,7 @@ fn build_base_object_lookup(db: &DbClient, lights: &[Light]) -> BaseLookup {
             false,
         );
     }
-    for s in rows_or_warn("get_activators", db.get_activators()) {
+    for s in rows_or_warn("get_activators", db.get_activators(), &mut fallbacks) {
         insert(
             &s.form_key,
             &s.model_path,
@@ -7077,7 +7033,7 @@ fn build_base_object_lookup(db: &DbClient, lights: &[Light]) -> BaseLookup {
             water_activators.push((form_key.clone(), Arc::from(water_type.as_str())));
         }
     }
-    for s in rows_or_warn("get_flora", db.get_flora()) {
+    for s in rows_or_warn("get_flora", db.get_flora(), &mut fallbacks) {
         insert(
             &s.form_key,
             &s.model_path,
@@ -7088,7 +7044,7 @@ fn build_base_object_lookup(db: &DbClient, lights: &[Light]) -> BaseLookup {
             false,
         );
     }
-    for s in rows_or_warn("get_trees", db.get_trees()) {
+    for s in rows_or_warn("get_trees", db.get_trees(), &mut fallbacks) {
         insert(
             &s.form_key,
             &s.model_path,
@@ -7115,7 +7071,11 @@ fn build_base_object_lookup(db: &DbClient, lights: &[Light]) -> BaseLookup {
     // SCOL merged combo meshes (building facades, street assemblies, tree
     // clusters). No per-SCOL LOD model exists, so they only render inside the
     // full-detail ring.
-    for s in rows_or_warn("get_static_collections", db.get_static_collections()) {
+    for s in rows_or_warn(
+        "get_static_collections",
+        db.get_static_collections(),
+        &mut fallbacks,
+    ) {
         insert(
             &s.form_key,
             &s.model_path,
@@ -7136,11 +7096,12 @@ fn build_base_object_lookup(db: &DbClient, lights: &[Light]) -> BaseLookup {
             info.water_type = Some(water_type);
         }
     }
-    let (weapon_mods, marker_bases) = add_item_bases(db, &mut map);
+    let (weapon_mods, marker_bases) = add_item_bases(db, &mut map, &mut fallbacks);
     BaseLookup {
         bases: map,
         weapon_mods,
         marker_bases,
+        fallbacks,
     }
 }
 
@@ -7152,20 +7113,23 @@ fn build_base_object_lookup(db: &DbClient, lights: &[Light]) -> BaseLookup {
 fn add_item_bases(
     db: &DbClient,
     map: &mut HashMap<String, BaseObjectInfo>,
+    fallbacks: &mut Fallbacks,
 ) -> (HashMap<String, ModRow>, HashSet<String>) {
-    let weapon_mods = add_weapon_bases(db, map);
+    let weapon_mods = add_weapon_bases(db, map, fallbacks);
     let mut markers = HashSet::new();
     if !db.schema().item_marker_column_present {
         warn!(
             "the database has no items.is_marker column: placed items other than weapons are \
              not drawn and nothing can be picked up; reconvert the database"
         );
+        fallbacks.note("get_items", &"the items.is_marker column is missing");
         return (weapon_mods, markers);
     }
     let rows = match db.get_items() {
         Ok(rows) => rows,
         Err(e) => {
             warn!("get_items failed, placed items other than weapons will not be drawn: {e:#}");
+            fallbacks.note("get_items", &e);
             return (weapon_mods, markers);
         }
     };
@@ -7238,12 +7202,20 @@ fn register_item_base(
 fn add_weapon_bases(
     db: &DbClient,
     map: &mut HashMap<String, BaseObjectInfo>,
+    fallbacks: &mut Fallbacks,
 ) -> HashMap<String, ModRow> {
     let rows = match db.get_weapons() {
         Ok(Some(rows)) => rows,
-        Ok(None) => return HashMap::new(),
+        Ok(None) => {
+            fallbacks.note(
+                "get_weapons",
+                &"the database was converted before weapon assembly",
+            );
+            return HashMap::new();
+        }
         Err(e) => {
             warn!("get_weapons failed, placed weapons will not be drawn: {e:#}");
+            fallbacks.note("get_weapons", &e);
             return HashMap::new();
         }
     };
@@ -7251,6 +7223,7 @@ fn add_weapon_bases(
         Ok(rows) => rows.unwrap_or_default(),
         Err(e) => {
             warn!("get_mod_models failed, weapon mods will not be drawn: {e:#}");
+            fallbacks.note("get_mod_models", &e);
             Vec::new()
         }
     });
@@ -7457,11 +7430,16 @@ mod tests {
             "{ITEM_BASES} ALTER TABLE items DROP COLUMN is_marker;"
         ));
 
-        let lookup = build_base_object_lookup(&db, &[]).bases;
+        let lookup = build_base_object_lookup(&db, &[]);
 
         assert_eq!(
-            registered(&lookup),
+            registered(&lookup.bases),
             vec![("GUN", false), ("MARKERGUN", false), ("NAMELESSGUN", false)]
+        );
+        let error = lookup.fallbacks.into_result().unwrap_err().to_string();
+        assert!(
+            error.contains("items.is_marker column is missing"),
+            "{error}"
         );
     }
 
@@ -7772,11 +7750,29 @@ mod tests {
     fn present() -> ((), TerrainCollision) {
         (
             (),
-            TerrainCollision::Present(TerrainColliderSpec {
-                vertices: Vec::new(),
-                indices: Vec::new(),
-            }),
+            TerrainCollision::Present(TerrainColliderSpec::flat(0.0)),
         )
+    }
+
+    #[test]
+    fn the_terrain_collider_takes_the_heights_of_the_rendered_vertices() {
+        let mut blob = 2.0f32.to_le_bytes().to_vec();
+        blob.extend((0..terrain::TERRAIN_VERTS * terrain::TERRAIN_VERTS).map(|i| (i % 7) as u8));
+        let record = Landscape {
+            vertex_height_map: Some(blob),
+            ..landscape()
+        };
+        let cpu = terrain::build_cell_cpu(&record, &HashMap::new()).unwrap();
+
+        let spec = terrain_collider_spec(&cpu);
+
+        assert!(spec.validate().is_ok());
+        assert!(
+            spec.heights
+                .iter()
+                .zip(&cpu.vertices)
+                .all(|(height, vertex)| height.to_bits() == vertex.position[1].to_bits())
+        );
     }
 
     #[test]

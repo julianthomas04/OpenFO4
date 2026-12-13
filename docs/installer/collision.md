@@ -13,3 +13,6 @@ know which meshes have collision without opening every sidecar.
 
 A mesh that already has a sidecar is skipped, and sidecars from an older
 extractor version are rewritten.
+
+The engine keys its [collider cache](../engine/simulation.md#collider-cache) by
+each sidecar's content, so a rewritten sidecar gets new blobs at the next bake.

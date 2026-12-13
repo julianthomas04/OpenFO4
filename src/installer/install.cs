@@ -151,6 +151,24 @@ if (args.Length > 0 && !args[0].StartsWith("--", StringComparison.Ordinal))
                 Console.WriteLine($"Animations converted in {ProgressFormatter.Invariant.Duration(tAnimOnly.Elapsed)}");
                 return;
             }
+        case "physics-cache-only":
+            {
+                // Dev-only re-run of the last install steps against an existing install: copies the built openfo4.exe into it and bakes
+                // the physics cache with it. The ownership marker is not touched, and a missing built engine is an error.
+                // Usage: installer physics-cache-only [--install-dir <folder>] [--game-dir <folder>]
+                if (args.Length != 1)
+                {
+                    Console.Error.WriteLine(PhysicsCacheCommand.Usage);
+                    Environment.ExitCode = InstallSession.ExitFailed;
+                    return;
+                }
+                var tBake = Stopwatch.StartNew();
+                int exitCode = PhysicsCacheCommand.Run(new PipelineStages(devLocations, devMemory.Value, CancellationToken.None), InstallerPaths.Resources.Game, Console.Error);
+                Environment.ExitCode = exitCode;
+                if (exitCode == InstallSession.ExitSucceeded)
+                    Console.WriteLine($"Physics cache baked in {ProgressFormatter.Invariant.Duration(tBake.Elapsed)}");
+                return;
+            }
         case "collision-only":
             {
                 // Dev-only re-run of collision sidecar extraction (step 2c) against

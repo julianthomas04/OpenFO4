@@ -20,13 +20,48 @@ The first real failure cancels the other lanes. Cancelling is not a failure.
 The exit code is 0 when the install succeeded, 1 when it failed and 2 when it
 was cancelled.
 
+## Physics cache
+
+`BakePhysicsCache` is the last step before cleanup. It is not an asset group,
+so it runs on every install, even when every group is kept. Its lane waits for
+the meshes, collision and tail (`FinalizeDatabase`) lanes, and the game files are already
+installed by then. The step starts the installed `openfo4.exe` with
+`--bake-physics-cache` and `OPENFO4_INSTALL_DIR` set to the install root, and
+the engine writes `cache/` (see [simulation](../engine/simulation.md#collider-cache)).
+The child runs at below-normal priority inside a Job Object (best effort: if the job cannot be created, a warning is
+logged and the bake runs without it), holds
+`MemoryEstimates.PhysicsCacheBakeBytes` of the memory budget while it runs, and
+is killed when the install is cancelled.
+
+A bake that fails fails the install (exit code 1): the executable is missing,
+it cannot be started, it exits non-zero, or it exits 0 without a completion
+line. The last lines of its stderr go into the error message.
+
+The dev subcommand `physics-cache-only` runs just the game install and this
+step against an existing install, with the folders given as for the other dev
+subcommands (`--install-dir`, `--game-dir` or their variables). It replaces
+`openfo4.exe` with the built engine's, lets the engine write `cache/physics`,
+and leaves the ownership marker as it was. A missing built engine or a failed
+bake gives exit code 1.
+
+The engine reports on stdout, one flushed line each. The strings are defined in
+`pipeline/physics_cache_protocol.cs`, and the engine's tests read that file to
+stay in agreement.
+
+| Line | Meaning |
+|---|---|
+| `physics-cache: total <n>` | Units of work, the step's progress total |
+| `physics-cache: progress <k>` | Units completed so far |
+| `physics-cache: up to date` | The stamp matched; nothing was baked |
+| `physics-cache: done built=<n> reused=<n> bytes=<n> secs=<s>` | The bake finished |
+
 ## Memory
 
 The install holds one memory budget, 80% of the effective memory limit (the
 smaller of the physical memory and any Job Object or container limit), logged
 at the start. Every memory-heavy unit (the ESM import, a video, an ffdec
 process, an audio entry, a NIF, a Havok clip pack, a BA2 entry payload, the
-collision worker pool) reserves its estimate from it before it runs and
+collision worker pool, the physics cache bake) reserves its estimate from it before it runs and
 releases it when it ends. `pipeline/memory_estimates.cs` holds the estimates.
 A unit that fits while nobody waits is granted at once; otherwise it waits and
 waiters are granted first-fit in arrival order. A waiter that has waited 30

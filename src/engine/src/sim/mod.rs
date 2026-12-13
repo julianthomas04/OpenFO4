@@ -31,6 +31,7 @@ mod rounded_hull;
 mod sidecar_hash;
 mod solid_mass;
 mod sound_pose;
+mod terrain_field;
 mod water_materials;
 pub mod water_physics;
 pub mod weather;
@@ -134,6 +135,15 @@ const MAX_SUBSTEPS_PER_TICK: u32 = 4;
 pub const CELL_SIZE_WORLD: f32 = 409.6;
 
 pub type CellGrid = (i32, i32);
+
+/// Engine-space south-west corner of an exterior cell (Bethesda +Y is engine -Z), at height 0.
+pub(crate) fn grid_origin((gx, gy): CellGrid) -> Vec3 {
+    Vec3::new(
+        gx as f32 * CELL_SIZE_WORLD,
+        0.0,
+        -(gy as f32 * CELL_SIZE_WORLD),
+    )
+}
 
 /// Engine-space position -> exterior cell grid coordinate. Mirrors
 /// `WorldStreamer::camera_to_grid` (Bethesda +Y is engine -Z).

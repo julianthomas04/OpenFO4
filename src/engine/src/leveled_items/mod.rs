@@ -1,6 +1,6 @@
 //! Rolls a leveled item list into the one item stack a placeholder reference stands for.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use crate::assets::db::leveled_items::{LeveledEntryRow, LeveledItemRow};
 use crate::random::RandomSource;
@@ -55,6 +55,27 @@ impl LeveledLists {
 
     pub fn get(&self, key: &str) -> Option<&LeveledList> {
         self.lists.get(key)
+    }
+
+    /// Every target other than a list that some roll of `root` can reach, at any player level;
+    /// empty for an unknown list. Each nested list is entered once, so a cycle ends.
+    pub fn possible_items<'a>(&'a self, root: &'a str) -> BTreeSet<&'a str> {
+        let mut items = BTreeSet::new();
+        let mut entered = HashSet::new();
+        let mut pending = vec![root];
+        while let Some(key) = pending.pop() {
+            let Some(list) = self.get(key).filter(|_| entered.insert(key)) else {
+                continue;
+            };
+            for entry in &list.entries {
+                if self.get(&entry.target).is_some() {
+                    pending.push(&entry.target);
+                } else {
+                    items.insert(entry.target.as_str());
+                }
+            }
+        }
+        items
     }
 }
 

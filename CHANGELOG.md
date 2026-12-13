@@ -1,3 +1,8 @@
+# Unreleased
+
+## Features
+- After an install the game no longer builds the collision cache on first load; blobs that are missing, for example after deleting the cache, are still built when needed
+
 # 07.11.2026 (0.2.0-alpha)
 
 ## Features

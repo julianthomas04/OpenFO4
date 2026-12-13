@@ -20,6 +20,14 @@ pub(crate) fn database_with(statements: &str) -> DbClient {
     DbClient::from_connection(conn).unwrap()
 }
 
+/// [`database_with`] written to the file `path`, for code that opens the database by path.
+pub(crate) fn database_file_with(path: &Path, statements: &str) {
+    let conn = Connection::open(path).unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    conn.execute_batch("PRAGMA foreign_keys = OFF;").unwrap();
+    conn.execute_batch(statements).unwrap();
+}
+
 /// The converted installation's database: `OPENFO4_DB`, else the install `OPENFO4_INSTALL_DIR`
 /// names. For ignored real-install tests.
 pub(crate) fn installed_database() -> DbClient {

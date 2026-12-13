@@ -20,12 +20,15 @@ The OpenFO4 executable sits at the install root.
 | `staging/` | Installer | Intermediate files, removed after a successful install |
 | `install.log` | Installer | The installer's log |
 | `.openfo4-install` | Installer | Marks the folder as an OpenFO4 install |
-| `cache/` | Engine | Data the engine derives at runtime |
+| `cache/` | Engine | Data the engine derives from `assets/`, such as the physics colliders |
 | `logs/` | Engine | The engine's session logs |
 
-Neither program writes to the other's paths. `cache/` can be deleted at any
+Neither program writes to the other's paths. The installer fills `cache/` by
+running the installed engine in its [physics cache bake](installer/README.md#physics-cache)
+mode, so the engine is still the only writer. `cache/` can be deleted at any
 time because the engine regenerates whatever is missing, and a reinstall leaves
-it in place.
+it in place. The bake that ends every install then rebuilds only what no longer
+matches the converted output.
 
 ## Shared names
 

@@ -153,7 +153,11 @@ namespace AssetConverter.Pipeline
                 },
                 "MODC swaps + late palette bakes + LOD water + LOD backfill + normalize", after: [database, meshes, palettes, lodWater]);
 
-            return [pump, shaders, interfaceAssets, audio, video, meshes, collision, collisionBacklog, animations, database, palettes, lodWater, tail];
+            // Not an asset group, so it runs even when every group is kept: the engine reads the converted meshes, the collision sidecars and
+            // the finished database, and rebuilds only what its own stamp says is stale. The game was installed before any lane started.
+            var physicsCache = _lanes.Run(InstallSteps.PhysicsCacheLane, _stages.BakePhysicsCache, "bake physics cache", after: [meshes, collision, tail]);
+
+            return [pump, shaders, interfaceAssets, audio, video, meshes, collision, collisionBacklog, animations, database, palettes, lodWater, tail, physicsCache];
         }
 
         /// <summary>
