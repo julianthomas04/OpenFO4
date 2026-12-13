@@ -13,7 +13,7 @@ use super::collider_user_data::{
     ColliderTag, pack_grid, pack_path, pack_ref, unpack_path, unpack_ref,
 };
 use super::collision::{
-    CellColliderBatch, ObjectColliderGroup, Placement, TerrainCollision, TerrainColliderSpec,
+    CellColliderBatch, ObjectColliderGroup, Placement, TerrainColliderSpec, TerrainCollision,
 };
 use super::commands::KinematicPose;
 use super::dynamic_body::{

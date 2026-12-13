@@ -612,7 +612,10 @@ fn both_terrain_collider_modes_give_a_cell_ground_that_goes_with_the_cell() {
         assert!(context.spawn_ready(GROUND_CELL), "{mode:?}");
         assert_eq!(context.terrain_colliders.len(), 1, "{mode:?}");
         let ground = context.raycast_down(Vec3::new(100.0, 50.0, -100.0), 100.0);
-        assert!(ground.is_some_and(|y| y.abs() < 1e-3), "{mode:?}: {ground:?}");
+        assert!(
+            ground.is_some_and(|y| y.abs() < 1e-3),
+            "{mode:?}: {ground:?}"
+        );
         assert!(
             matches!(
                 context.ground_surface(Vec3::new(100.0, 50.0, -100.0), 100.0),
@@ -1997,7 +2000,10 @@ mod vertical_rays {
         let mut points = Vec::new();
         for sx in 0..SIDE {
             for sy in 0..SIDE {
-                let (x, z) = (sx as f32 * TERRAIN_QUAD_UNITS, -(sy as f32) * TERRAIN_QUAD_UNITS);
+                let (x, z) = (
+                    sx as f32 * TERRAIN_QUAD_UNITS,
+                    -(sy as f32) * TERRAIN_QUAD_UNITS,
+                );
                 if sx != east && sy != north {
                     points.push((x, z, at(sx, sy)));
                     let mid_x = x + 0.5 * TERRAIN_QUAD_UNITS;
@@ -2091,7 +2097,10 @@ mod vertical_rays {
             let within = |y: f32| (y - expected).abs() < HEIGHT_TOLERANCE;
 
             let down = context.raycast_down(origin, 2.0 * TOP);
-            assert!(down.is_some_and(within), "raycast_down {down:?} at {context_line}");
+            assert!(
+                down.is_some_and(within),
+                "raycast_down {down:?} at {context_line}"
+            );
             let static_hit = context.static_ray_distance(origin, Vec3::NEG_Y, 2.0 * TOP);
             assert!(
                 static_hit.is_some_and(|dist| within(TOP - dist)),
