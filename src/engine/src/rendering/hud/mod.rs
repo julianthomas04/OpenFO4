@@ -1,5 +1,5 @@
 //! The native HUD overlay: a custom screen-space wgpu pass that composites HP/AP
-//! meters and the crosshair on top of the 3D scene. It is the custom-wgpu half
+//! meters, the crosshair and the compass on top of the 3D scene. It is the custom-wgpu half
 //! of the HUD design: a single vertex-colored
 //! triangle pipeline whose output is multiplied by a global tint uniform (FO4's
 //! white-art * Pip-Boy-green model). The pass is color-only with no depth — it
@@ -12,6 +12,7 @@
 mod backdrop;
 mod bracket;
 mod clip;
+mod compass;
 mod crosshair;
 pub mod field_text;
 pub(crate) mod layout;
@@ -28,12 +29,14 @@ mod warning;
 
 use std::sync::Arc;
 
+use crate::rendering::game_settings::SafeZone;
 use crate::rendering::gpu_profiler::{GpuPass, GpuProfiler, SpanPart};
 use crate::rendering::rollover_prompt::RolloverPrompt;
 use crate::rendering::ui_colour::UiTint;
 use crate::rendering::ui_fonts::UiFonts;
 use crate::sim::{CrosshairState, HudSnapshot};
 use crate::ui_layout::{ModuleKeys, UiLayout, UiLayoutError};
+use compass::CompassSpec;
 use crosshair::{CrosshairSpec, CrosshairWidget};
 use field_text::{FieldText, TextExtent, TextItem};
 use layout::{Anchor, Layout};
@@ -56,6 +59,7 @@ pub static LAYOUT_KEYS: ModuleKeys = ModuleKeys {
         &AP_KEYS,
         &meters::SET_TEXT,
         &crosshair::KEYS,
+        &compass::KEYS,
         &rollover::KEYS,
         &messages::KEYS,
     ],
@@ -68,6 +72,7 @@ struct HudSpec {
     hp: MeterSpec,
     ap: MeterSpec,
     crosshair: CrosshairSpec,
+    compass: CompassSpec,
     rollover: RolloverSpec,
     messages: MessagesSpec,
 }
@@ -88,6 +93,7 @@ impl HudSpec {
             hp: MeterSpec::resolve(layout, &HP_KEYS, Anchor::Bl, stage)?,
             ap: MeterSpec::resolve(layout, &AP_KEYS, Anchor::Br, stage)?,
             crosshair: CrosshairSpec::resolve(layout)?,
+            compass: CompassSpec::resolve(layout)?,
             rollover: RolloverSpec::resolve(layout)?,
             messages: MessagesSpec::resolve(layout)?,
         })
@@ -105,6 +111,7 @@ enum HudScope {
 enum HudPart {
     Meters,
     Crosshair,
+    Compass,
     Rollover,
     Messages,
 }
@@ -127,6 +134,9 @@ struct HudScene {
     ap: MeterSpec,
     tint: UiTint,
     crosshair: CrosshairWidget,
+    compass: CompassSpec,
+    /// The margins the compass's group is locked inside.
+    safe_zone: SafeZone,
     rollover: RolloverWidget,
     messages: MessagesWidget,
     /// The labels for the framebuffer size they were built for.
@@ -143,7 +153,7 @@ struct HudScene {
 }
 
 impl HudScene {
-    fn new(spec: HudSpec, layout: &Arc<UiLayout>, tint: UiTint) -> Self {
+    fn new(spec: HudSpec, layout: &Arc<UiLayout>, tint: UiTint, safe_zone: SafeZone) -> Self {
         Self {
             verts: Vec::with_capacity(INITIAL_VBUF_VERTS as usize),
             stage: spec.stage,
@@ -151,6 +161,8 @@ impl HudScene {
             ap: spec.ap,
             tint,
             crosshair: CrosshairWidget::new(spec.crosshair),
+            compass: spec.compass,
+            safe_zone,
             rollover: RolloverWidget::new(spec.rollover, Arc::clone(layout)),
             messages: MessagesWidget::new(spec.messages, OBSERVED),
             labels: Vec::new(),
@@ -247,6 +259,9 @@ impl HudScene {
                 prompt.is_some_and(RolloverPrompt::is_warning),
             );
         }
+        if scope.shows(HudPart::Compass) {
+            self.compass.emit(&mut qb, &layout, self.safe_zone);
+        }
         if scope.shows(HudPart::Messages) {
             self.messages.emit(&mut qb, &layout);
         }
@@ -271,6 +286,7 @@ impl HudRenderer {
         fonts: &UiFonts,
         layout: &Arc<UiLayout>,
         tint: UiTint,
+        safe_zone: SafeZone,
     ) -> anyhow::Result<Self> {
         let spec = HudSpec::resolve(layout)?;
         for meter in [&spec.hp, &spec.ap] {
@@ -289,7 +305,7 @@ impl HudRenderer {
             tint_bind_group,
             vbuf,
             vbuf_verts: INITIAL_VBUF_VERTS,
-            scene: HudScene::new(spec, layout, tint),
+            scene: HudScene::new(spec, layout, tint, safe_zone),
             text,
         })
     }
@@ -463,9 +479,12 @@ mod scene_tests {
     const FB: (u32, u32) = (1280, 720);
     const LINE: &str = "Keys stay in the bag.";
     const SCENE_TINT: [f32; 3] = [0.0, 1.0, 0.0];
+    /// Keeps the synthetic compass's group where it is authored on the 640 x 360 stage.
+    const SCENE_SAFE_ZONE: SafeZone = SafeZone { x: 25.0, y: 20.0 };
 
-    /// A scene on synthetic movie values: the meter tests' meters, a one-rect crosshair, the rollover
-    /// tests' rollover, and the message list of the message tests' fixture.
+    /// A scene on synthetic movie values: the meter tests' meters, a one-rect crosshair, a one-rect
+    /// compass bar, the rollover tests' rollover, and the message list of the message tests'
+    /// fixture.
     fn scene() -> HudScene {
         let (rollover, layout) = rollover::tests::synthetic();
         let (hp, ap) = meters::tests::synthetic_meters();
@@ -474,6 +493,7 @@ mod scene_tests {
             hp,
             ap,
             crosshair: CrosshairSpec::synthetic(),
+            compass: CompassSpec::synthetic(),
             rollover,
             messages: messages::tests::synthetic_spec(),
         };
@@ -481,7 +501,7 @@ mod scene_tests {
             color: SCENE_TINT,
             opacity: 1.0,
         };
-        HudScene::new(spec, &layout, tint)
+        HudScene::new(spec, &layout, tint, SCENE_SAFE_ZONE)
     }
 
     fn snapshot() -> HudSnapshot {
@@ -490,7 +510,22 @@ mod scene_tests {
             hp: crate::sim::MeterFill { fraction: 0.8 },
             ap: crate::sim::MeterFill { fraction: 0.6 },
             crosshair: CrosshairState::Dot,
+            compass: crate::sim::CompassFeed { heading_deg: 0.0 },
         }
+    }
+
+    /// Whether the last frame drew the synthetic compass bar: 200 x 2 stage pixels at (220, 330),
+    /// twice that on the framebuffer.
+    fn draws_compass_bar(scene: &HudScene) -> bool {
+        let close = |a: f32, b: f32| (a - b).abs() < 1e-3;
+        quad::recorded_rects(&scene.verts, (FB.0 as f32, FB.1 as f32))
+            .iter()
+            .any(|(rect, _)| {
+                close(rect.x, 440.0)
+                    && close(rect.y, 660.0)
+                    && close(rect.w, 400.0)
+                    && close(rect.h, 4.0)
+            })
     }
 
     fn measure(_: &TextItem) -> TextExtent {
@@ -559,6 +594,29 @@ mod scene_tests {
         let warning = warning::warning_linear();
         assert!(!output_colours(Some(&normal)).contains(&warning));
         assert!(!output_colours(None).contains(&warning));
+    }
+
+    #[test]
+    fn the_compass_bar_is_drawn_with_the_hud_and_hidden_over_the_pip_boy() {
+        let mut scene = scene();
+        compose(&mut scene, HudScope::Full, 0.0, 0.0);
+        assert!(draws_compass_bar(&scene));
+        compose(&mut scene, HudScope::OverPipboy, 0.0, 0.0);
+        assert!(!draws_compass_bar(&scene));
+        compose(&mut scene, HudScope::Full, 0.0, 0.0);
+        assert!(draws_compass_bar(&scene));
+    }
+
+    #[test]
+    fn before_the_player_spawns_nothing_of_the_hud_is_drawn_not_even_the_compass() {
+        let mut scene = scene();
+        let hidden = HudSnapshot {
+            visible: false,
+            ..snapshot()
+        };
+        scene.compose(HudScope::Full, &hidden, false, None, 0.0, 0.0, FB, measure);
+        assert!(!scene.visible);
+        assert_eq!(scene.verts.len(), 0);
     }
 
     #[test]
@@ -653,7 +711,12 @@ mod scope_tests {
 
     #[test]
     fn over_the_pip_boy_only_the_message_list_is_shown() {
-        for part in [HudPart::Meters, HudPart::Crosshair, HudPart::Rollover] {
+        for part in [
+            HudPart::Meters,
+            HudPart::Crosshair,
+            HudPart::Compass,
+            HudPart::Rollover,
+        ] {
             assert!(HudScope::Full.shows(part), "{part:?}");
             assert!(!HudScope::OverPipboy.shows(part), "{part:?}");
         }
@@ -752,7 +815,7 @@ pub(crate) mod real_install {
             color: [0.0, 1.0, 0.0],
             opacity: 1.0,
         };
-        HudScene::new(spec, &layout, tint)
+        HudScene::new(spec, &layout, tint, SafeZone { x: 50.0, y: 36.0 })
     }
 
     fn snapshot() -> HudSnapshot {
@@ -761,6 +824,7 @@ pub(crate) mod real_install {
             hp: crate::sim::MeterFill { fraction: 0.8 },
             ap: crate::sim::MeterFill { fraction: 0.6 },
             crosshair: CrosshairState::Dot,
+            compass: crate::sim::CompassFeed { heading_deg: 0.0 },
         }
     }
 

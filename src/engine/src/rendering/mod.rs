@@ -1787,6 +1787,7 @@ impl State {
             &ui_fonts,
             &ui_layout,
             settings.ui_colours.tint_for(UiColourSet::HudOverlay),
+            settings.safe_zone,
         )
         .map_err(StartupError::Hud)?;
         let version_overlay = version_overlay::VersionOverlay::new(

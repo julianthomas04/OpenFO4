@@ -5,7 +5,7 @@
 //!
 //! This is the native-engine replacement for FO4's per-widget Scaleform value
 //! feed (the `HudSnapshot`). New channels
-//! (compass, stealth, markers, ...) are added here as the matching systems land.
+//! (stealth, markers, ...) are added here as the matching systems land.
 
 /// One meter bar's render state: a fill fraction pre-clamped to `0..=1`
 /// sim-side, so the render layer only scales a quad by it. (FO4's HUD bars are
@@ -47,6 +47,13 @@ pub enum CrosshairState {
     // `Command` (companion-command mode) reserved; not emitted yet.
 }
 
+/// The compass's feed: where the camera faces, in compass degrees (0 is north, increasing
+/// clockwise, in `[0, 360)`), the same heading the Pip-Boy map arrow shows.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CompassFeed {
+    pub heading_deg: f32,
+}
+
 /// Everything the native HUD needs for one frame.
 #[derive(Clone, Copy, Debug)]
 pub struct HudSnapshot {
@@ -56,6 +63,7 @@ pub struct HudSnapshot {
     pub hp: MeterFill,
     pub ap: MeterFill,
     pub crosshair: CrosshairState,
+    pub compass: CompassFeed,
 }
 
 #[cfg(test)]

@@ -57,7 +57,7 @@ pub use carry::{CarriedInfo, GrabRefusal, ReleaseReason};
 pub use commands::{AddedObjects, KinematicPose, PlayerInput, SimCommand, look_direction};
 pub use footstep_clock::{JumpWindupMismatch, jump_windup_mismatch};
 pub use globals::GlobalStore;
-pub use hud::{CrosshairState, HudSnapshot, MeterFill};
+pub use hud::{CompassFeed, CrosshairState, HudSnapshot, MeterFill};
 pub use inventory_event::{InventoryEvent, ItemGrantError};
 pub use physics::pick::{PickClass, PickRay};
 pub use player::{CENTER_ABOVE_FEET, EyeHeights, EyeHeightsError, PlayerMovement};
@@ -888,7 +888,7 @@ impl SimWorld {
         Vec3::new(horizontal.x, self.player.vertical_vel, horizontal.y)
     }
 
-    /// Read-only HUD feed for the native overlay (HP/AP/crosshair). Mirrors
+    /// Read-only HUD feed for the native overlay (HP/AP/crosshair/compass). Mirrors
     /// [`player_debug`](Self::player_debug): gameplay values are derived here,
     /// the render layer reads only final numbers. The crosshair carries the
     /// movement-bloom radius; the render layer may override the state to
@@ -909,6 +909,9 @@ impl SimWorld {
             hp: MeterFill::new(hp, hp_max),
             ap: MeterFill::new(ap, ap_max),
             crosshair,
+            compass: CompassFeed {
+                heading_deg: crate::bethesda_space::compass_heading_degrees(self.input.yaw),
+            },
         }
     }
 
@@ -1701,6 +1704,26 @@ mod tests {
         let hud = sim.hud_snapshot();
         assert!(!hud.visible);
         assert_eq!(hud.crosshair, CrosshairState::Hidden);
+    }
+
+    #[test]
+    fn the_compass_faces_where_the_camera_looks() {
+        let mut sim = SimWorld::new(
+            PlayerMovement::default(),
+            EyeHeights::default(),
+            WorldClock::fixture(),
+        );
+        for (yaw, heading) in [
+            (-std::f32::consts::FRAC_PI_2, 0.0),
+            (0.0, 90.0),
+            (std::f32::consts::PI, 270.0),
+        ] {
+            sim.apply(SimCommand::SetPlayerInput(PlayerInput {
+                yaw,
+                ..PlayerInput::default()
+            }));
+            assert_eq!(sim.hud_snapshot().compass.heading_deg, heading, "yaw {yaw}");
+        }
     }
 
     mod world_clock_commands {
