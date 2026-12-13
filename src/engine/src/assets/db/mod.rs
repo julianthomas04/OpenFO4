@@ -1,7 +1,6 @@
 pub mod activators;
 pub mod addon_nodes;
 pub mod animation_sounds;
-pub mod weapon_sounds;
 pub mod armor_addons;
 pub mod cells;
 pub mod collision_layers;
@@ -51,6 +50,7 @@ pub mod trees;
 pub mod water_placement;
 pub mod waters;
 pub mod weapon_models;
+pub mod weapon_sounds;
 pub mod weapons;
 pub mod weather;
 pub mod weather_library;
