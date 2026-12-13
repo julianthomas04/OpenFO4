@@ -1098,6 +1098,21 @@ impl State {
         self.walk_in_play_state(pipboy_open).walk_in_live()
     }
 
+    /// Sprint FOV widening: ramps the additive adjust toward its target. Gated on the sprint
+    /// toggle actually moving (W held), the proxy for FO4's sprint camera state.
+    fn advance_fov_adjust(&mut self, dt: f32) {
+        let sprinting = self.input_mode == InputMode::Walk
+            && self.walk_keys.sprint_active
+            && self.walk_keys.forward;
+        let target = if sprinting { SPRINT_FOV_ADJUST } else { 0.0 };
+        let max_step = FOV_ADJUST_PER_SEC * dt;
+        self.fov_adjust = if (target - self.fov_adjust).abs() <= max_step {
+            target
+        } else {
+            self.fov_adjust + max_step * (target - self.fov_adjust).signum()
+        };
+    }
+
     /// Queues the teleport of the walk-in door the player entered, if any.
     fn sample_walk_in(&mut self, pipboy_open: bool, dt: f32) {
         self.walk_in_fired = None;
@@ -4373,6 +4388,7 @@ impl State {
             },
             look,
         );
+        self.advance_fov_adjust(dt);
         self.follow_pipboy_wrist(followed);
         self.follow_carry_outcome();
         // After the camera follows the player: placement needs this frame's eye and look direction.
@@ -4430,25 +4446,6 @@ impl State {
 
         drop(hud_span);
         let lighting_frame_span = tracing::info_span!("lighting_frame").entered();
-        // Sprint FOV widening: ramp the additive adjust toward its target.
-        // Gated on the sprint toggle actually moving (W held), the proxy for
-        // FO4's sprint camera state.
-        let sprinting = self.input_mode == InputMode::Walk
-            && self.walk_keys.sprint_active
-            && self.walk_keys.forward;
-        let target = if sprinting { SPRINT_FOV_ADJUST } else { 0.0 };
-        let max_step = FOV_ADJUST_PER_SEC * dt;
-        self.fov_adjust = if (target - self.fov_adjust).abs() <= max_step {
-            target
-        } else {
-            self.fov_adjust + max_step * (target - self.fov_adjust).signum()
-        };
-        // The one camera drives the world, the viewmodel and the Pip-Boy cursor mapping. Assumption
-        // pending the vanilla timing capture: the world's FOV holds while the Pip-Boy raises/lowers.
-        self.camera.fovy = pipboy_frame::view_vertical_fov_degrees(
-            beth_fov_to_vertical(self.world_fov_beth + self.fov_adjust),
-            self.sim.pipboy_presence(),
-        );
         self.lighting.sync_environment(
             self.streamer.current_interior(),
             self.interior_lighting.as_ref(),

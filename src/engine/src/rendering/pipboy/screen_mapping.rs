@@ -61,6 +61,25 @@ impl ScreenSurface {
         }
     }
 
+    /// A square of side 2 at the origin facing +Z, u to the right and v downwards like a texture.
+    #[cfg(test)]
+    pub(crate) fn facing_square() -> Self {
+        let point = |x, y, u, v| SurfacePoint {
+            position: Vec3::new(x, y, 0.0),
+            uv: Vec2::new(u, v),
+        };
+        let (tl, tr, bl, br) = (
+            point(-1.0, 1.0, 0.0, 0.0),
+            point(1.0, 1.0, 1.0, 0.0),
+            point(-1.0, -1.0, 0.0, 1.0),
+            point(1.0, -1.0, 1.0, 1.0),
+        );
+        Self {
+            triangles: vec![[tl, bl, br], [tl, br, tr]],
+            glass: FULL_UV,
+        }
+    }
+
     /// The surface as seen through `view_proj` from a window `window_px` large, the model placed
     /// by `to_world`. Triangles reaching behind the eye are left out.
     pub fn project(&self, to_world: Mat4, view_proj: Mat4, window_px: Vec2) -> ProjectedScreen {
@@ -191,25 +210,8 @@ mod tests {
 
     const WINDOW: Vec2 = Vec2::new(800.0, 600.0);
 
-    fn point(x: f32, y: f32, u: f32, v: f32) -> SurfacePoint {
-        SurfacePoint {
-            position: Vec3::new(x, y, 0.0),
-            uv: Vec2::new(u, v),
-        }
-    }
-
-    /// A unit square at the origin facing +Z, u to the right and v downwards like a texture.
     fn square() -> ScreenSurface {
-        let (tl, tr, bl, br) = (
-            point(-1.0, 1.0, 0.0, 0.0),
-            point(1.0, 1.0, 1.0, 0.0),
-            point(-1.0, -1.0, 0.0, 1.0),
-            point(1.0, -1.0, 1.0, 1.0),
-        );
-        ScreenSurface {
-            triangles: vec![[tl, bl, br], [tl, br, tr]],
-            glass: FULL_UV,
-        }
+        ScreenSurface::facing_square()
     }
 
     fn camera_looking(eye: Vec3, target: Vec3) -> Mat4 {
@@ -310,75 +312,5 @@ mod tests {
         let clip = view_proj * to_world * on_square.extend(1.0);
         let window = ndc_to_window(clip.xy() / clip.w, WINDOW);
         assert_near(projected.uv_at(window), uv);
-    }
-
-    mod menu_camera {
-        use super::*;
-        use crate::rendering::pipboy_frame::view_vertical_fov_degrees;
-        use crate::sim::pipboy::PipBoyPresence;
-
-        const WORLD_VFOV_DEGREES: f32 = 43.0;
-        const TEXTURE: Vec2 = Vec2::new(800.0, 400.0);
-        const ROW_HEIGHT: f32 = 40.0;
-        /// The row the pointer is aimed at, and where in the texture its middle lies.
-        const AIMED_ROW: u32 = 7;
-        const AIMED_UV: Vec2 = Vec2::new(0.3, (AIMED_ROW as f32 + 0.5) * ROW_HEIGHT / TEXTURE.y);
-
-        fn view_proj(fovy_degrees: f32, window: Vec2) -> Mat4 {
-            Mat4::perspective_infinite_reverse_rh(
-                fovy_degrees.to_radians(),
-                window.x / window.y,
-                0.1,
-            ) * Mat4::look_at_rh(Vec3::new(1.0, 0.5, 12.0), Vec3::ZERO, Vec3::Y)
-        }
-
-        fn row_under(pointer: Pos2, fovy_degrees: f32, window: Vec2) -> Option<u32> {
-            let to_world = Mat4::from_rotation_y(0.3);
-            let projected = square().project(to_world, view_proj(fovy_degrees, window), window);
-            let mapping = ScreenMapping {
-                projected: &projected,
-                texture_fit: StageFit::new(TEXTURE, TEXTURE, 1.0),
-                texture_px: TEXTURE,
-            };
-            let stage = mapping.window_to_stage(pointer)?;
-            Some((stage.y / ROW_HEIGHT).floor() as u32)
-        }
-
-        /// Where the aimed texture point is drawn when the view uses `fovy_degrees`.
-        fn pointer_on_aimed_row(fovy_degrees: f32, window: Vec2) -> Pos2 {
-            let on_square = Vec3::new(AIMED_UV.x * 2.0 - 1.0, 1.0 - AIMED_UV.y * 2.0, 0.0);
-            let clip = view_proj(fovy_degrees, window)
-                * Mat4::from_rotation_y(0.3)
-                * on_square.extend(1.0);
-            ndc_to_window(clip.xy() / clip.w, window)
-        }
-
-        const WINDOWS: [Vec2; 2] = [Vec2::new(1920.0, 1080.0), Vec2::new(1440.0, 1080.0)];
-
-        #[test]
-        fn a_pointer_on_a_row_hits_that_row_through_the_menu_camera_at_16_9_and_4_3() {
-            let menu = view_vertical_fov_degrees(WORLD_VFOV_DEGREES, PipBoyPresence::Up);
-            for window in WINDOWS {
-                let pointer = pointer_on_aimed_row(menu, window);
-                assert_eq!(
-                    row_under(pointer, menu, window),
-                    Some(AIMED_ROW),
-                    "{window}"
-                );
-            }
-        }
-
-        #[test]
-        fn a_mapping_built_with_the_world_field_of_view_misses_the_row_the_menu_view_shows() {
-            let menu = view_vertical_fov_degrees(WORLD_VFOV_DEGREES, PipBoyPresence::Up);
-            for window in WINDOWS {
-                let pointer = pointer_on_aimed_row(menu, window);
-                assert_ne!(
-                    row_under(pointer, WORLD_VFOV_DEGREES, window),
-                    Some(AIMED_ROW),
-                    "{window}"
-                );
-            }
-        }
     }
 }

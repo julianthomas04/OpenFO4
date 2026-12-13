@@ -2,12 +2,14 @@
 //! window, the screen texture painted before the world and the window overlay after it.
 
 use egui::Vec2;
-use glam::Vec3;
+use glam::{Mat4, Vec3};
 
 use super::State;
+use super::beth_fov_to_vertical;
 use super::camera::Camera;
 use super::debug_skip::DebugPass;
 use super::first_person::body::CameraPose;
+use super::pipboy::screen_mapping::ProjectedScreen;
 use crate::sim::pipboy::PipBoyPresence;
 
 /// Whether the Pip-Boy is shown: open, or still on its way down after closing.
@@ -26,18 +28,49 @@ fn pipboy_shown(open: bool, presence: PipBoyPresence) -> bool {
 pub(super) const PIPBOY_MENU_VERTICAL_FOV_DEGREES: f32 = 13.7;
 
 /// The vertical field of view of the view that world and first-person meshes are both drawn
-/// with: the menu camera's while the Pip-Boy is fully up, `world_vertical_fov_degrees` otherwise
-/// (assumption: the raise and lower transition in vanilla is not measured yet, so the world's field
-/// of view is kept until the Pip-Boy is fully up; pending the vanilla timing capture).
+/// with: the menu camera's while the Pip-Boy is fully up and drawn on the wrist,
+/// `world_vertical_fov_degrees` otherwise. Without a wrist Pip-Boy (free camera, player not
+/// placed, no animation) the shell is over the window and the world keeps its own field of view.
+/// Assumption: the raise and lower transition in vanilla is not measured yet, so the world's field
+/// of view is kept until the Pip-Boy is fully up; pending the vanilla timing capture.
 pub(super) fn view_vertical_fov_degrees(
     world_vertical_fov_degrees: f32,
     presence: PipBoyPresence,
+    wrist_drawn: bool,
 ) -> f32 {
-    if presence == PipBoyPresence::Up {
+    if presence == PipBoyPresence::Up && wrist_drawn {
         PIPBOY_MENU_VERTICAL_FOV_DEGREES
     } else {
         world_vertical_fov_degrees
     }
+}
+
+/// What the Pip-Boy decides about this frame's view, read after the sim has ticked.
+#[derive(Clone, Copy)]
+pub(super) struct WristFrame {
+    pub open: bool,
+    pub presence: PipBoyPresence,
+    pub world_vertical_fov_degrees: f32,
+}
+
+/// Sets this frame's view (the followed camera bone and the field of view together, so nothing
+/// projects with last frame's) and returns the wrist screen as `project` places it in that view,
+/// `None` while the Pip-Boy is not shown.
+pub(super) fn follow_wrist(
+    camera: &mut Camera,
+    frame: WristFrame,
+    followed: Option<CameraPose>,
+    project: impl FnOnce(Mat4) -> Option<ProjectedScreen>,
+) -> Option<ProjectedScreen> {
+    aim_camera(camera, followed);
+    camera.fovy = view_vertical_fov_degrees(
+        frame.world_vertical_fov_degrees,
+        frame.presence,
+        followed.is_some(),
+    );
+    pipboy_shown(frame.open, frame.presence)
+        .then(|| project(camera.build_view_projection_matrix()))
+        .flatten()
 }
 
 impl State {
@@ -46,18 +79,20 @@ impl State {
         (open, pipboy_shown(open, self.sim.pipboy_presence()))
     }
 
-    /// After the first-person body is posed: the view takes the animated camera bone while the
-    /// Pip-Boy is anywhere but down, and the shown Pip-Boy learns where its wrist screen is.
+    /// After the first-person body is posed: the frame's view takes the animated camera bone while
+    /// the Pip-Boy is anywhere but down, and the shown Pip-Boy learns where its wrist screen is.
     pub(super) fn follow_pipboy_wrist(&mut self, followed: Option<CameraPose>) {
-        aim_camera(&mut self.camera, followed);
-        let (_, shown) = self.pipboy_open_and_shown();
-        let projected = shown
-            .then(|| {
-                let window_px = Vec2::new(self.config.width as f32, self.config.height as f32);
-                self.first_person
-                    .pipboy_screen(self.camera.build_view_projection_matrix(), window_px)
-            })
-            .flatten();
+        let (open, _) = self.pipboy_open_and_shown();
+        let frame = WristFrame {
+            open,
+            presence: self.sim.pipboy_presence(),
+            world_vertical_fov_degrees: beth_fov_to_vertical(self.world_fov_beth + self.fov_adjust),
+        };
+        let window_px = Vec2::new(self.config.width as f32, self.config.height as f32);
+        let first_person = &self.first_person;
+        let projected = follow_wrist(&mut self.camera, frame, followed, |view_projection| {
+            first_person.pipboy_screen(view_projection, window_px)
+        });
         self.pipboy.set_wrist_screen(projected);
     }
 
@@ -153,15 +188,161 @@ mod tests {
     }
 
     #[test]
-    fn the_view_takes_the_menu_field_of_view_exactly_while_the_pipboy_is_up() {
+    fn the_view_takes_the_menu_field_of_view_exactly_while_the_pipboy_is_up_and_drawn_on_the_wrist()
+    {
         let world = 43.0;
-        for (presence, expected) in [
-            (PipBoyPresence::Down, world),
-            (PipBoyPresence::Raising, world),
-            (PipBoyPresence::Up, PIPBOY_MENU_VERTICAL_FOV_DEGREES),
-            (PipBoyPresence::Lowering, world),
+        for (presence, wrist_drawn, expected) in [
+            (PipBoyPresence::Down, true, world),
+            (PipBoyPresence::Raising, true, world),
+            (PipBoyPresence::Up, true, PIPBOY_MENU_VERTICAL_FOV_DEGREES),
+            (PipBoyPresence::Up, false, world),
+            (PipBoyPresence::Lowering, true, world),
         ] {
-            assert_eq!(view_vertical_fov_degrees(world, presence), expected);
+            assert_eq!(
+                view_vertical_fov_degrees(world, presence, wrist_drawn),
+                expected,
+                "{presence:?}, wrist drawn: {wrist_drawn}"
+            );
+        }
+    }
+
+    mod frame_order {
+        use egui::Pos2;
+
+        use super::*;
+        use crate::rendering::pipboy::screen_mapping::{
+            ScreenMapping, ScreenSurface, WindowToStage,
+        };
+        use crate::rendering::pipboy::stage::StageFit;
+
+        const WORLD_VFOV_DEGREES: f32 = 43.0;
+        const WINDOWS: [Vec2; 2] = [Vec2::new(1920.0, 1080.0), Vec2::new(1440.0, 1080.0)];
+        const TEXTURE: Vec2 = Vec2::new(800.0, 400.0);
+        const ROW_HEIGHT: f32 = 40.0;
+        const AIMED_ROW: u32 = 7;
+        const AIMED_UV: Vec2 = Vec2::new(0.3, (AIMED_ROW as f32 + 0.5) * ROW_HEIGHT / TEXTURE.y);
+
+        fn to_world() -> Mat4 {
+            Mat4::from_rotation_y(0.3)
+        }
+
+        fn wrist_pose() -> CameraPose {
+            let eye = Vec3::new(1.0, 0.5, 12.0);
+            CameraPose {
+                eye,
+                forward: -eye.normalize(),
+                up: Vec3::Y,
+            }
+        }
+
+        /// The camera as the previous frame left it, with `fovy_degrees` it was drawn with.
+        fn camera_of_last_frame(fovy_degrees: f32, window: Vec2) -> Camera {
+            Camera {
+                aspect: window.x / window.y,
+                fovy: fovy_degrees,
+                ..camera()
+            }
+        }
+
+        fn frame(presence: PipBoyPresence) -> WristFrame {
+            WristFrame {
+                open: true,
+                presence,
+                world_vertical_fov_degrees: WORLD_VFOV_DEGREES,
+            }
+        }
+
+        /// The wrist screen as the frame loop places it, with the real surface projection.
+        fn wrist_screen(
+            camera: &mut Camera,
+            presence: PipBoyPresence,
+            followed: Option<CameraPose>,
+            window: Vec2,
+        ) -> Option<ProjectedScreen> {
+            let surface = ScreenSurface::facing_square();
+            follow_wrist(camera, frame(presence), followed, |view_projection| {
+                Some(surface.project(to_world(), view_projection, window))
+            })
+        }
+
+        /// The window pixel the aimed texture point is drawn at by the camera the frame draws with.
+        fn aimed_pixel_drawn_by(camera: &Camera, window: Vec2) -> Pos2 {
+            let on_square = Vec3::new(AIMED_UV.x * 2.0 - 1.0, 1.0 - AIMED_UV.y * 2.0, 0.0);
+            let clip = camera.build_view_projection_matrix() * to_world() * on_square.extend(1.0);
+            let ndc = clip.truncate().truncate() / clip.w;
+            Pos2::new(
+                f32::midpoint(ndc.x, 1.0) * window.x,
+                f32::midpoint(1.0, -ndc.y) * window.y,
+            )
+        }
+
+        fn row_under(pointer: Pos2, screen: &ProjectedScreen) -> Option<u32> {
+            let mapping = ScreenMapping {
+                projected: screen,
+                texture_fit: StageFit::new(TEXTURE, TEXTURE, 1.0),
+                texture_px: TEXTURE,
+            };
+            let stage = mapping.window_to_stage(pointer)?;
+            Some((stage.y / ROW_HEIGHT).floor() as u32)
+        }
+
+        #[test]
+        fn the_frame_that_raises_the_pipboy_up_maps_the_pointer_with_the_menu_field_of_view() {
+            for window in WINDOWS {
+                let mut camera = camera_of_last_frame(WORLD_VFOV_DEGREES, window);
+                let screen =
+                    wrist_screen(&mut camera, PipBoyPresence::Up, Some(wrist_pose()), window)
+                        .unwrap();
+                assert_eq!(camera.fovy, PIPBOY_MENU_VERTICAL_FOV_DEGREES);
+                assert_eq!(
+                    row_under(aimed_pixel_drawn_by(&camera, window), &screen),
+                    Some(AIMED_ROW),
+                    "{window}"
+                );
+            }
+        }
+
+        #[test]
+        fn the_frame_that_lowers_the_pipboy_maps_the_pointer_with_the_world_field_of_view() {
+            for window in WINDOWS {
+                let mut camera = camera_of_last_frame(PIPBOY_MENU_VERTICAL_FOV_DEGREES, window);
+                let screen = wrist_screen(
+                    &mut camera,
+                    PipBoyPresence::Lowering,
+                    Some(wrist_pose()),
+                    window,
+                )
+                .unwrap();
+                assert_eq!(camera.fovy, WORLD_VFOV_DEGREES);
+                assert_eq!(
+                    row_under(aimed_pixel_drawn_by(&camera, window), &screen),
+                    Some(AIMED_ROW),
+                    "{window}"
+                );
+            }
+        }
+
+        #[test]
+        fn an_open_pipboy_without_a_drawn_wrist_keeps_the_world_field_of_view() {
+            let window = WINDOWS[0];
+            let mut camera = camera_of_last_frame(PIPBOY_MENU_VERTICAL_FOV_DEGREES, window);
+            wrist_screen(&mut camera, PipBoyPresence::Up, None, window);
+            assert_eq!(camera.fovy, WORLD_VFOV_DEGREES);
+        }
+
+        #[test]
+        fn a_closed_pipboy_that_is_down_places_no_wrist_screen() {
+            let window = WINDOWS[0];
+            let mut camera = camera_of_last_frame(WORLD_VFOV_DEGREES, window);
+            let closed = WristFrame {
+                open: false,
+                ..frame(PipBoyPresence::Down)
+            };
+            let surface = ScreenSurface::facing_square();
+            let screen = follow_wrist(&mut camera, closed, Some(wrist_pose()), |view| {
+                Some(surface.project(to_world(), view, window))
+            });
+            assert_eq!(screen, None);
         }
     }
 
