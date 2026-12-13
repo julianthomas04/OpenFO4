@@ -11,6 +11,7 @@
 use serde_json::Value as Json;
 
 use super::library::Library;
+use super::name::Name;
 use super::object::FormTable;
 use super::types::TypeRef;
 use super::value::{self, ArrayRef, ObjectValue, StructRef, Value};
@@ -163,7 +164,7 @@ pub(crate) fn to_value(
             };
             let structure = StructRef::new(struct_type);
             for member in members {
-                let member_name = super::name::Name::new(&member.name);
+                let member_name = Name::new(&member.name);
                 let Some(index) = structure.borrow().ty.member_index(&member_name) else {
                     tracing::warn!("papyrus: the struct {name} has no member {member_name}");
                     continue;

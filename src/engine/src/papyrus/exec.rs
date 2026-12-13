@@ -7,12 +7,12 @@
 
 use std::rc::Rc;
 
-use super::class::{FunctionDef, PropertyAccess};
+use super::class::{FunctionDef, PropertyAccess, PropertyDef};
 use super::code::{Arith, Comparison, Dest, Instr, Operand, Place, Search};
 use super::machine::Machine;
 use super::name::Name;
 use super::natives::{NativeCall, NativeOutcome};
-use super::object::InstanceId;
+use super::object::{Instance, InstanceId};
 use super::scheduler::{
     Fatal, Frame, FrameBody, LatentToken, RunContext, Stack, StackState, StatePhase, Step,
 };
@@ -243,6 +243,7 @@ impl Machine {
                 element,
                 index,
             } => self.array_insert(stack, array, element, index)?,
+            // ASSUMED: removing the last element of an empty array does nothing and logs nothing.
             Instr::ArrayRemoveLast { array } => {
                 if let Some(array) = self.array(stack, array)? {
                     array.borrow_mut().items.pop();
@@ -325,7 +326,7 @@ impl Machine {
         }
     }
 
-    fn frame_instance(&self, frame: &Frame) -> Result<&super::object::Instance, Fatal> {
+    fn frame_instance(&self, frame: &Frame) -> Result<&Instance, Fatal> {
         frame
             .instance
             .and_then(|id| self.world.instances.get(id))
@@ -712,7 +713,7 @@ impl Machine {
         name: &Name,
         object: &Value,
         dest: &Dest,
-    ) -> Result<Option<(InstanceId, Rc<super::class::PropertyDef>)>, Fatal> {
+    ) -> Result<Option<(InstanceId, Rc<PropertyDef>)>, Fatal> {
         let Value::Object(object) = object else {
             self.fail_call(
                 stack,
@@ -943,10 +944,7 @@ impl Machine {
     fn report_index(&mut self, stack: &Stack, index: i32, length: usize) {
         self.report(
             stack,
-            &format!(
-                "Array index {index} is out of range (0-{})",
-                length as i64 - 1
-            ),
+            &format!("Array index {index} is out of range for {length} elements"),
         );
     }
 

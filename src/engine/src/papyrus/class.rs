@@ -8,7 +8,7 @@ use super::name::Name;
 use super::types::{StructName, TypeRef};
 use super::value::Value;
 
-pub struct ScriptClass {
+pub(crate) struct ScriptClass {
     pub(crate) name: Name,
     pub(crate) parent: Option<Rc<ScriptClass>>,
     /// The state a new instance starts in; empty for the default state.
@@ -46,7 +46,7 @@ pub(crate) enum PropertyAccess {
     },
 }
 
-pub struct StructType {
+pub(crate) struct StructType {
     pub(crate) name: StructName,
     pub(crate) members: Vec<StructMemberDef>,
 }

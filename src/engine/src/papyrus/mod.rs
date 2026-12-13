@@ -22,7 +22,7 @@ mod scheduler;
 pub(crate) mod test_pex;
 #[cfg(test)]
 mod test_vm;
-pub mod types;
+mod types;
 pub mod value;
 mod vm;
 
@@ -31,7 +31,6 @@ pub use error::{PexError, PexErrorKind};
 pub use library::{LoadError, ScriptSource};
 pub use link::{InstructionProblem, LinkError};
 pub use name::Name;
-pub use object::{FormHandle, InstanceId};
 pub use opcode::Opcode;
 pub use pex::PexFile;
 pub use properties::{PropertyError, PropertyInput, PropertyValue, parse_properties};

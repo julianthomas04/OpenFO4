@@ -14,6 +14,7 @@ use super::effects::{HostView, ScriptEffect};
 use super::machine::Machine;
 use super::name::Name;
 use super::object::InstanceId;
+use super::types::TypeRef;
 use super::value::Value;
 
 /// A script stack. Ids are never reused.
@@ -183,7 +184,7 @@ impl Frame {
         args.extend(
             function.local_types[args.len().min(function.local_types.len())..]
                 .iter()
-                .map(super::types::TypeRef::default_value),
+                .map(TypeRef::default_value),
         );
         Frame {
             instance,
@@ -332,8 +333,10 @@ impl Machine {
             match self.acquire(stack, needed) {
                 Acquire::Held => {}
                 Acquire::Queued => return Drive::Blocked,
-                Acquire::Gone if stack.entry.take().is_some() => continue,
                 Acquire::Gone => {
+                    if stack.entry.take().is_some() {
+                        continue;
+                    }
                     return Drive::Killed("the instance of the running function is gone".into());
                 }
             }

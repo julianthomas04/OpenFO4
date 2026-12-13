@@ -2,9 +2,11 @@
 //! instances, error reporting and the object model casts consult.
 
 use std::collections::{BTreeMap, VecDeque};
+use std::rc::Rc;
 
 use crate::random::RandomSource;
 
+use super::class::PropertyAccess;
 use super::library::{Library, LoadError};
 use super::name::Name;
 use super::natives::NativeTable;
@@ -178,7 +180,7 @@ impl Machine {
     }
 
     fn apply_properties(&mut self, instance: InstanceId, inputs: &[PropertyInput]) {
-        let class = std::rc::Rc::clone(
+        let class = Rc::clone(
             &self
                 .world
                 .instances
@@ -192,7 +194,7 @@ impl Machine {
                 tracing::warn!(script = %class.name, "papyrus: the script has no property {name}");
                 continue;
             };
-            let super::class::PropertyAccess::Auto { slot } = property.access else {
+            let PropertyAccess::Auto { slot } = property.access else {
                 tracing::warn!(
                     script = %class.name,
                     "papyrus: the property {name} has accessors, its attached value is ignored"

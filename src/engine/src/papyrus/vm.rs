@@ -146,6 +146,7 @@ impl ScriptVm {
 
 #[cfg(test)]
 mod tests {
+    use crate::papyrus::effects::ScriptEffect;
     use crate::papyrus::library::LoadError;
     use crate::papyrus::properties::parse_properties;
     use crate::papyrus::test_pex::{func, int, none, script, string};
@@ -275,5 +276,68 @@ mod tests {
         harness.run();
 
         assert_eq!(harness.vm.stats(), crate::papyrus::vm::VmStats::default());
+    }
+
+    /// The shape of `MQ102PipboyTakeFurnitureScript`: when the player activates the furniture
+    /// outside combat, the linked Pip-Boy model is disabled.
+    fn pipboy_take() -> Harness {
+        use crate::papyrus::opcode::Opcode;
+        use crate::papyrus::test_pex::{boolean, id};
+        let builder = script("PipboyTake").parent("ObjectReference").function(
+            func("OnActivate")
+                .param("akActionRef", "ObjectReference")
+                .local("::player", "Actor")
+                .local("::ok", "Bool")
+                .local("::fighting", "Bool")
+                .local("::linked", "ObjectReference")
+                .global_call("Game", "GetPlayer", "::player", vec![])
+                .op(
+                    Opcode::CmpEq,
+                    [id("::ok"), id("akActionRef"), id("::player")],
+                )
+                .op(Opcode::JmpF, [id("::ok"), int(5)])
+                .method("IsInCombat", id("::player"), "::fighting", vec![])
+                .op(Opcode::JmpT, [id("::fighting"), int(3)])
+                .method("GetLinkedRef", id("self"), "::linked", vec![none()])
+                .method("Disable", id("::linked"), "::nonevar", vec![boolean(false)]),
+        );
+        let mut harness = Harness::new(Scripts::with_base_types().add(builder));
+        harness.host.player = Some(host_form("player", "Actor"));
+        harness
+            .host
+            .linked
+            .insert((REF.into(), None), host_form("pipboy", "ObjectReference"));
+        harness.attach(REF, "PipboyTake");
+        harness.run();
+        harness
+    }
+
+    #[test]
+    fn the_pipboy_take_script_disables_the_linked_pipboy_when_the_player_takes_it() {
+        let mut harness = pipboy_take();
+        let player = harness.vm.form_value(&host_form("player", "Actor"));
+        harness.post("OnActivate", REF, &[player]);
+
+        assert_eq!(
+            harness.run(),
+            [ScriptEffect::SetEnabled {
+                target: identity("pipboy"),
+                enabled: false
+            }]
+        );
+    }
+
+    #[test]
+    fn the_pipboy_take_script_ignores_other_activators_and_a_player_in_combat() {
+        let mut harness = pipboy_take();
+        let npc = harness.vm.form_value(&host_form("npc", "Actor"));
+        harness.post("OnActivate", REF, &[npc]);
+        assert_eq!(harness.run(), []);
+
+        harness.host.in_combat.insert("player".into());
+        let player = harness.vm.form_value(&host_form("player", "Actor"));
+        harness.post("OnActivate", REF, &[player]);
+        assert_eq!(harness.run(), []);
+        assert_eq!(harness.vm.stats().errors, 0);
     }
 }
