@@ -137,6 +137,8 @@ struct HudScene {
     compass: CompassSpec,
     /// The margins the compass's group is locked inside.
     safe_zone: SafeZone,
+    /// The `bShowCompass` preference, fixed for the run.
+    show_compass: bool,
     rollover: RolloverWidget,
     messages: MessagesWidget,
     /// The labels for the framebuffer size they were built for.
@@ -153,7 +155,13 @@ struct HudScene {
 }
 
 impl HudScene {
-    fn new(spec: HudSpec, layout: &Arc<UiLayout>, tint: UiTint, safe_zone: SafeZone) -> Self {
+    fn new(
+        spec: HudSpec,
+        layout: &Arc<UiLayout>,
+        tint: UiTint,
+        safe_zone: SafeZone,
+        show_compass: bool,
+    ) -> Self {
         Self {
             verts: Vec::with_capacity(INITIAL_VBUF_VERTS as usize),
             stage: spec.stage,
@@ -163,6 +171,7 @@ impl HudScene {
             crosshair: CrosshairWidget::new(spec.crosshair),
             compass: spec.compass,
             safe_zone,
+            show_compass,
             rollover: RolloverWidget::new(spec.rollover, Arc::clone(layout)),
             messages: MessagesWidget::new(spec.messages, OBSERVED),
             labels: Vec::new(),
@@ -259,7 +268,7 @@ impl HudScene {
                 prompt.is_some_and(RolloverPrompt::is_warning),
             );
         }
-        if scope.shows(HudPart::Compass) {
+        if self.show_compass && scope.shows(HudPart::Compass) {
             self.compass.emit(&mut qb, &layout, self.safe_zone);
         }
         if scope.shows(HudPart::Messages) {
@@ -287,6 +296,7 @@ impl HudRenderer {
         layout: &Arc<UiLayout>,
         tint: UiTint,
         safe_zone: SafeZone,
+        show_compass: bool,
     ) -> anyhow::Result<Self> {
         let spec = HudSpec::resolve(layout)?;
         for meter in [&spec.hp, &spec.ap] {
@@ -305,7 +315,7 @@ impl HudRenderer {
             tint_bind_group,
             vbuf,
             vbuf_verts: INITIAL_VBUF_VERTS,
-            scene: HudScene::new(spec, layout, tint, safe_zone),
+            scene: HudScene::new(spec, layout, tint, safe_zone, show_compass),
             text,
         })
     }
@@ -486,6 +496,10 @@ mod scene_tests {
     /// compass bar, the rollover tests' rollover, and the message list of the message tests'
     /// fixture.
     fn scene() -> HudScene {
+        scene_with_compass(true)
+    }
+
+    fn scene_with_compass(show_compass: bool) -> HudScene {
         let (rollover, layout) = rollover::tests::synthetic();
         let (hp, ap) = meters::tests::synthetic_meters();
         let spec = HudSpec {
@@ -501,7 +515,7 @@ mod scene_tests {
             color: SCENE_TINT,
             opacity: 1.0,
         };
-        HudScene::new(spec, &layout, tint, SCENE_SAFE_ZONE)
+        HudScene::new(spec, &layout, tint, SCENE_SAFE_ZONE, show_compass)
     }
 
     fn snapshot() -> HudSnapshot {
@@ -517,15 +531,18 @@ mod scene_tests {
     /// Whether the last frame drew the synthetic compass bar: 200 x 2 stage pixels at (220, 330),
     /// twice that on the framebuffer.
     fn draws_compass_bar(scene: &HudScene) -> bool {
-        let close = |a: f32, b: f32| (a - b).abs() < 1e-3;
-        quad::recorded_rects(&scene.verts, (FB.0 as f32, FB.1 as f32))
+        drawn_rects(scene)
             .iter()
-            .any(|(rect, _)| {
-                close(rect.x, 440.0)
-                    && close(rect.y, 660.0)
-                    && close(rect.w, 400.0)
-                    && close(rect.h, 4.0)
-            })
+            .any(|(rect, _)| is_compass_bar(rect))
+    }
+
+    fn is_compass_bar(rect: &quad::PxRect) -> bool {
+        let close = |a: f32, b: f32| (a - b).abs() < 1e-3;
+        close(rect.x, 440.0) && close(rect.y, 660.0) && close(rect.w, 400.0) && close(rect.h, 4.0)
+    }
+
+    fn drawn_rects(scene: &HudScene) -> Vec<(quad::PxRect, [f32; 4])> {
+        quad::recorded_rects(&scene.verts, (FB.0 as f32, FB.1 as f32))
     }
 
     fn measure(_: &TextItem) -> TextExtent {
@@ -605,6 +622,20 @@ mod scene_tests {
         assert!(!draws_compass_bar(&scene));
         compose(&mut scene, HudScope::Full, 0.0, 0.0);
         assert!(draws_compass_bar(&scene));
+    }
+
+    #[test]
+    fn with_the_compass_switched_off_only_the_compass_is_missing_from_the_hud() {
+        let mut shown = scene();
+        let mut hidden = scene_with_compass(false);
+        compose(&mut shown, HudScope::Full, 0.0, 0.0);
+        compose(&mut hidden, HudScope::Full, 0.0, 0.0);
+        let (shown, hidden) = (drawn_rects(&shown), drawn_rects(&hidden));
+        let removed: Vec<_> = shown.iter().filter(|rect| !hidden.contains(rect)).collect();
+        assert!(hidden.len() > 1, "meters and crosshair remain");
+        assert_eq!(hidden.len() + removed.len(), shown.len());
+        assert!(removed.iter().any(|(rect, _)| is_compass_bar(rect)));
+        assert_eq!(removed.len(), 2, "the bar and its shadow: {removed:?}");
     }
 
     #[test]
@@ -815,7 +846,7 @@ pub(crate) mod real_install {
             color: [0.0, 1.0, 0.0],
             opacity: 1.0,
         };
-        HudScene::new(spec, &layout, tint, SafeZone { x: 50.0, y: 36.0 })
+        HudScene::new(spec, &layout, tint, SafeZone { x: 50.0, y: 36.0 }, true)
     }
 
     fn snapshot() -> HudSnapshot {

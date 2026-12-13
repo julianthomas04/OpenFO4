@@ -1788,6 +1788,7 @@ impl State {
             &ui_layout,
             settings.ui_colours.tint_for(UiColourSet::HudOverlay),
             settings.safe_zone,
+            settings.show_compass,
         )
         .map_err(StartupError::Hud)?;
         let version_overlay = version_overlay::VersionOverlay::new(
@@ -5247,6 +5248,7 @@ fBlockMaximumDistance=120000.0
 fDefault1stPersonFOV=85
 fDefaultWorldFOV=75
 fSafeZoneXWide=50.0
+bShowCompass=0
 iHUDColorR=51
 iHUDColorG=229
 iHUDColorB=77

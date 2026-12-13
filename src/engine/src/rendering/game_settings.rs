@@ -26,6 +26,7 @@ use crate::video::MenuVideoSettings;
 /// Measured for first person only; despite the name this is not a general world angle. A
 /// third-person camera needs its own source (`fDefaultWorldFOV` is the candidate, uncaptured).
 const WORLD_FOV: IniKey = IniKey::new("Interface", "fDefault1stPersonFOV");
+const SHOW_COMPASS: IniKey = IniKey::new("Interface", "bShowCompass");
 const SAFE_ZONE_X: IniKey = IniKey::new("Interface", "fSafeZoneXWide");
 /// The vertical safe-zone margin the game uses: its INI key is misspelled in every shipped INI
 /// ("fSafeZoneYWid"), so the game's built-in value applies.
@@ -55,6 +56,8 @@ pub struct GameSettings {
     pub first_person_fov_beth: f32,
     pub ui_colours: UiColours,
     pub safe_zone: SafeZone,
+    /// Whether the HUD draws the compass.
+    pub show_compass: bool,
     pub shadows: ShadowConfig,
     pub lamp_shadows: LampShadowConfig,
     pub light_fade: LightFade,
@@ -102,6 +105,7 @@ impl GameSettings {
             )?,
             ui_colours: UiColours::from_ini(ini)?,
             safe_zone: SafeZone::from_ini(ini)?,
+            show_compass: ini.require_flag(SHOW_COMPASS)?,
             lamp_shadows: LampShadowConfig::from_ini(ini, &shadows)?,
             shadows,
             light_fade: LightFade::from_ini(ini)?,
@@ -156,6 +160,7 @@ mod tests {
         assert!(settings.menu_music.enabled);
         assert!(settings.menu_video.enabled);
         assert_eq!(settings.safe_zone, SafeZone { x: 50.0, y: 36.0 });
+        assert!(!settings.show_compass);
         assert_eq!(
             settings.pick,
             crate::rendering::pick_settings::ORIGINAL_PICK_DEFAULTS
@@ -209,6 +214,16 @@ mod tests {
                 matches!(&error, IniError::MissingKey { key: missing, .. } if *missing == key),
                 "{key}: {error}"
             );
+        }
+    }
+
+    #[test]
+    fn the_compass_switch_must_be_0_or_1() {
+        let shown = GameSettings::from_ini(&ini_with("bShowCompass=1\n")).unwrap();
+        assert!(shown.show_compass);
+        for text in ["bShowCompass=2\n", "bShowCompass=yes\n"] {
+            let error = GameSettings::from_ini(&ini_with(text)).unwrap_err();
+            assert!(error.to_string().contains("bShowCompass"), "{text}");
         }
     }
 
