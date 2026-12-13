@@ -156,3 +156,23 @@ pub(in crate::anim::behavior) fn active_state_path(
         active_state_path(next_view, next, path);
     }
 }
+
+/// Names of the active clip generators of `view` and of every graph swapped into it, in node
+/// order; unnamed clips are left out.
+#[cfg(test)]
+pub(in crate::anim::behavior) fn active_clips(view: View<'_>, out: &mut Vec<String>) {
+    for (index, (node, state)) in view.behavior.nodes.iter().zip(view.states).enumerate() {
+        if !state.active {
+            continue;
+        }
+        match &node.kind {
+            NodeKind::Clip(_) => out.extend(node.label.name.clone()),
+            NodeKind::GraphSwap => {
+                if let Some((swapped, _)) = view.swapped(NodeId(index as u32)) {
+                    active_clips(swapped, out);
+                }
+            }
+            _ => {}
+        }
+    }
+}

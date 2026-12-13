@@ -165,6 +165,20 @@ impl BehaviorInstance {
         &self.behavior
     }
 
+    /// Names of the active clip generators, across swapped-in graphs.
+    #[cfg(test)]
+    pub fn active_clips(&self) -> Vec<String> {
+        let mut clips = Vec::new();
+        super::runtime::active_clips(
+            super::runtime::View {
+                behavior: &self.behavior,
+                states: &self.states,
+            },
+            &mut clips,
+        );
+        clips
+    }
+
     pub fn variables(&self) -> &VariableStore {
         &self.variables
     }

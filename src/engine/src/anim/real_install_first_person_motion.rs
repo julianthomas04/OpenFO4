@@ -1,0 +1,417 @@
+//! How the carried weapon moves in the first-person view while the player stands, moves, sneaks,
+//! jumps, turns and looks around, checked against a converted installation. The sim runs at drawn
+//! frame times that vary around 60 Hz, as a real frame loop does. Run with
+//! `OPENFO4_INSTALL_DIR=<install> cargo test --lib real_install_first_person_motion -- --ignored --nocapture`;
+//! `OPENFO4_MOTION_CSV=<file>` also writes every drawn frame of the whole script.
+
+use std::fmt::Write as _;
+
+use glam::{Mat4, Quat, Vec2, Vec3};
+
+use super::pose::local_to_model;
+use super::real_install_self_animation::{
+    Install, TEN_MM, assert_gun_ready, player_with_dev_equip, state_names,
+};
+use super::skeleton::Skeleton;
+use crate::sim::commands::PlayerInput;
+use crate::sim::test_world::add_flat_cells_around;
+use crate::sim::{SimCommand, SimWorld};
+
+const CAMERA_JOINT: &str = "Camera";
+const WEAPON_JOINT: &str = "WEAPON";
+/// Graph variables recorded with every frame for the CSV.
+const WATCHED: [&str; 4] = [
+    "fControllerXRaw",
+    "TurnDeltaSmoothedDamped",
+    "fControllerYRaw",
+    "PitchDeltaSmoothedDamped",
+];
+const NOMINAL_FRAME_SECONDS: f32 = 1.0 / 60.0;
+/// Drawn frames take up to this share longer or shorter than the nominal frame.
+const FRAME_JITTER: f32 = 0.2;
+/// A brisk mouse turn, radians per second.
+const TURN_RATE: f32 = 1.5;
+/// A brisk mouse look up or down, radians per second.
+const PITCH_RATE: f32 = 0.8;
+/// Cells of flat ground around the start, enough for every run of the script.
+const TRAVEL_CELLS: i32 = 2;
+const FORWARD: Vec2 = Vec2::new(0.0, 1.0);
+
+// States and clips of the 10mm's graph (`GunBehavior`) each situation runs through.
+const IDLE_STATE: &str = "Idles";
+const LOCOMOTION_STATE: &str = "LocomotionBlend";
+const SPRINT_STATE: &str = "Sprint";
+const SNEAK_STATE: &str = "Sneaking";
+const SNEAK_OFFSET_CLIP: &str = "SneakOffset";
+const JUMP_START_CLIP: &str = "WPNJumpStartAdd";
+const JUMP_FALL_CLIP: &str = "WPNJumpFallAdd";
+const JUMP_LAND_CLIP: &str = "WPNJumpLandAdd";
+const TURN_LEFT_CLIP: &str = "WPNTurnLeftReadyAdd01";
+const TURN_RIGHT_CLIP: &str = "WPNTurnRightReadyAdd01";
+const PITCH_UP_CLIP: &str = "WPNPitchUpReadyAdd01";
+const PITCH_DOWN_CLIP: &str = "WPNPitchDownReadyAdd01";
+
+/// One stretch of the script: what the player does, for how long, and the states and clips of the
+/// weapon's graph that must run at some frame of it.
+#[derive(Clone, Copy)]
+struct Phase {
+    name: &'static str,
+    seconds: f32,
+    input: PlayerInput,
+    /// Radians per second the view turns (yaw) and tilts (pitch) by.
+    look_rate: Vec2,
+    expected: &'static [&'static str],
+}
+
+fn phase(name: &'static str, seconds: f32, input: PlayerInput) -> Phase {
+    Phase {
+        name,
+        seconds,
+        input,
+        look_rate: Vec2::ZERO,
+        expected: &[],
+    }
+}
+
+impl Phase {
+    fn turning(self, look_rate: Vec2) -> Self {
+        Self { look_rate, ..self }
+    }
+
+    fn expecting(self, expected: &'static [&'static str]) -> Self {
+        Self { expected, ..self }
+    }
+}
+
+fn still() -> PlayerInput {
+    PlayerInput::default()
+}
+
+fn running() -> PlayerInput {
+    PlayerInput {
+        move_dir: FORWARD,
+        ..PlayerInput::default()
+    }
+}
+
+fn sprinting() -> PlayerInput {
+    PlayerInput {
+        sprint: true,
+        ..running()
+    }
+}
+
+fn sneaking(input: PlayerInput) -> PlayerInput {
+    PlayerInput {
+        crouch: true,
+        ..input
+    }
+}
+
+fn jumping(input: PlayerInput) -> PlayerInput {
+    PlayerInput {
+        jump: true,
+        ..input
+    }
+}
+
+/// Every situation in turn, each followed by a pause long enough to settle.
+fn whole_script() -> Vec<Phase> {
+    let jump = &[JUMP_START_CLIP, JUMP_FALL_CLIP, JUMP_LAND_CLIP];
+    vec![
+        phase("idle", 3.0, still()).expecting(&[IDLE_STATE]),
+        phase("run", 3.0, running()).expecting(&[LOCOMOTION_STATE]),
+        phase("run-stop", 1.5, still()),
+        phase("sprint", 3.0, sprinting()).expecting(&[SPRINT_STATE]),
+        phase("sprint-stop", 1.5, still()),
+        phase("sneak", 2.0, sneaking(still())).expecting(&[SNEAK_STATE, SNEAK_OFFSET_CLIP]),
+        phase("sneak-walk", 3.0, sneaking(running())).expecting(&[
+            SNEAK_STATE,
+            SNEAK_OFFSET_CLIP,
+            LOCOMOTION_STATE,
+        ]),
+        phase("sneak-stop", 1.0, sneaking(still())),
+        phase("unsneak", 1.5, still()),
+        phase("jump", 0.1, jumping(still())),
+        phase("jump-air", 2.0, still()).expecting(jump),
+        phase("run-jump-lead", 1.0, running()),
+        phase("run-jump", 0.1, jumping(running())),
+        phase("run-jump-air", 2.0, running()).expecting(jump),
+        phase("run-jump-stop", 1.5, still()),
+        phase("turn-left", 2.0, still())
+            .turning(Vec2::new(-TURN_RATE, 0.0))
+            .expecting(&[TURN_LEFT_CLIP]),
+        phase("turn-stop", 1.5, still()),
+        phase("turn-right", 2.0, still()).turning(Vec2::new(TURN_RATE, 0.0)),
+        phase("turn-right-stop", 1.5, still()),
+        phase("run-turn", 2.0, running())
+            .turning(Vec2::new(-TURN_RATE, 0.0))
+            .expecting(&[LOCOMOTION_STATE]),
+        phase("run-turn-stop", 1.5, still()),
+        phase("look-up", 1.0, still())
+            .turning(Vec2::new(0.0, PITCH_RATE))
+            .expecting(&[PITCH_UP_CLIP]),
+        phase("look-up-hold", 1.0, still()),
+        phase("look-down", 2.0, still())
+            .turning(Vec2::new(0.0, -PITCH_RATE))
+            .expecting(&[PITCH_DOWN_CLIP]),
+        phase("look-down-hold", 1.0, still()),
+    ]
+}
+
+/// Deterministic drawn frame times around [`NOMINAL_FRAME_SECONDS`].
+struct FrameClock(u32);
+
+impl FrameClock {
+    fn next(&mut self) -> f32 {
+        // Numerical Recipes' 32-bit linear congruential generator.
+        self.0 = self.0.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        let unit = (self.0 >> 8) as f32 / (1 << 24) as f32;
+        NOMINAL_FRAME_SECONDS * (1.0 + FRAME_JITTER * (2.0 * unit - 1.0))
+    }
+}
+
+/// One drawn frame as the player sees it.
+struct Frame {
+    phase: &'static str,
+    /// Seconds into the phase.
+    time: f32,
+    states: Vec<String>,
+    clips: Vec<String>,
+    /// The WEAPON joint relative to the Camera joint, in the camera's frame (model space: the view
+    /// turns and pitches the whole model about the Camera joint).
+    weapon: Vec3,
+    weapon_rotation: Quat,
+    /// The [`WATCHED`] variables, NaN where the graph has none.
+    variables: [f32; WATCHED.len()],
+}
+
+impl Frame {
+    fn runs(&self, name: &str) -> bool {
+        self.states
+            .iter()
+            .chain(&self.clips)
+            .any(|item| item == name)
+    }
+}
+
+struct Joints {
+    skeleton: Skeleton,
+    camera: usize,
+    weapon: usize,
+}
+
+impl Joints {
+    fn new(install: &Install) -> Self {
+        let skeleton = install.skeleton();
+        let index = |name: &str| {
+            usize::from(
+                skeleton
+                    .index_of(name)
+                    .unwrap_or_else(|| panic!("no joint {name}")),
+            )
+        };
+        let (camera, weapon) = (index(CAMERA_JOINT), index(WEAPON_JOINT));
+        Self {
+            skeleton,
+            camera,
+            weapon,
+        }
+    }
+
+    fn weapon_in_view(&self, sim: &SimWorld) -> (Vec3, Quat) {
+        let mut local = Vec::new();
+        let local = sim.player_pose(&mut local).expect("a pose");
+        let mut model = vec![Mat4::IDENTITY; self.skeleton.len()];
+        local_to_model(&self.skeleton, local, &mut model).expect("pose of the skeleton");
+        let (_, rotation, weapon) = model[self.weapon].to_scale_rotation_translation();
+        (weapon - model[self.camera].w_axis.truncate(), rotation)
+    }
+}
+
+/// Runs `script` on a player holding the 10mm ready and records every drawn frame.
+fn record(install: &Install, script: &[Phase]) -> Vec<Frame> {
+    let joints = Joints::new(install);
+    let dressed = player_with_dev_equip(install, TEN_MM);
+    assert_gun_ready("dev equip", &dressed);
+    let mut sim = dressed.sim;
+    add_flat_cells_around(&mut sim, TRAVEL_CELLS);
+    let mut clock = FrameClock(0x5EED);
+    let mut look = Vec2::ZERO;
+    let mut frames = Vec::new();
+    for phase in script {
+        let mut time = 0.0;
+        while time < phase.seconds {
+            let dt = clock.next();
+            time += dt;
+            look += phase.look_rate * dt;
+            sim.apply(SimCommand::SetPlayerInput(PlayerInput {
+                yaw: look.x,
+                pitch: look.y,
+                ..phase.input
+            }));
+            sim.tick(dt);
+            let (weapon, weapon_rotation) = joints.weapon_in_view(&sim);
+            frames.push(Frame {
+                phase: phase.name,
+                time,
+                states: state_names(&sim),
+                clips: sim.player_active_clips(),
+                weapon,
+                weapon_rotation,
+                variables: WATCHED.map(|name| sim.player_graph_variable(name).unwrap_or(f32::NAN)),
+            });
+        }
+    }
+    frames
+}
+
+fn frames_of<'a>(frames: &'a [Frame], phase: &str) -> impl Iterator<Item = &'a Frame> {
+    frames.iter().filter(move |frame| frame.phase == phase)
+}
+
+/// The phase's expected states and clips that never ran.
+fn missing(frames: &[Frame], phase: &Phase) -> Vec<&'static str> {
+    phase
+        .expected
+        .iter()
+        .copied()
+        .filter(|name| !frames_of(frames, phase.name).any(|frame| frame.runs(name)))
+        .collect()
+}
+
+/// How the weapon moved in the view during a phase.
+struct Motion {
+    /// Peak-to-peak range per camera axis (x right, y up, z back), engine units.
+    range: Vec3,
+    /// Largest angle the weapon turned away from its mean orientation, degrees.
+    turn_degrees: f32,
+    /// Oscillations per second of the vertical position about its mean.
+    vertical_hz: f32,
+}
+
+fn motion(frames: &[&Frame]) -> Motion {
+    let positions = frames.iter().map(|frame| frame.weapon);
+    let min = positions.clone().fold(Vec3::INFINITY, Vec3::min);
+    let max = positions.clone().fold(Vec3::NEG_INFINITY, Vec3::max);
+    let mean_y = positions.clone().map(|p| p.y).sum::<f32>() / frames.len() as f32;
+    let crossings = frames
+        .windows(2)
+        .filter(|pair| (pair[0].weapon.y - mean_y) * (pair[1].weapon.y - mean_y) < 0.0)
+        .count();
+    let seconds = frames.last().map_or(0.0, |last| last.time) - frames[0].time;
+    let mean_rotation = frames
+        .iter()
+        .fold(Quat::from_xyzw(0.0, 0.0, 0.0, 0.0), |sum, frame| {
+            let q = frame.weapon_rotation;
+            sum + if q.dot(frames[0].weapon_rotation) < 0.0 {
+                -q
+            } else {
+                q
+            }
+        })
+        .normalize();
+    let turn_degrees = frames
+        .iter()
+        .map(|frame| {
+            frame
+                .weapon_rotation
+                .angle_between(mean_rotation)
+                .to_degrees()
+        })
+        .fold(0.0, f32::max);
+    Motion {
+        range: max - min,
+        turn_degrees,
+        vertical_hz: if seconds > 0.0 {
+            crossings as f32 / 2.0 / seconds
+        } else {
+            0.0
+        },
+    }
+}
+
+fn print_motion_table(frames: &[Frame], script: &[Phase]) {
+    eprintln!("phase            frames  range x  range y  range z  turn deg  vertical Hz");
+    for phase in script {
+        let of_phase: Vec<&Frame> = frames_of(frames, phase.name).collect();
+        let m = motion(&of_phase);
+        eprintln!(
+            "{:<16} {:>6}  {:>7.3}  {:>7.3}  {:>7.3}  {:>8.2}  {:>11.2}",
+            phase.name,
+            of_phase.len(),
+            m.range.x,
+            m.range.y,
+            m.range.z,
+            m.turn_degrees,
+            m.vertical_hz
+        );
+    }
+}
+
+fn write_csv(frames: &[Frame]) {
+    let Ok(path) = std::env::var("OPENFO4_MOTION_CSV") else {
+        return;
+    };
+    let mut text = format!(
+        "phase,time,x,y,z,qx,qy,qz,qw,{},states,clips\n",
+        WATCHED.join(",")
+    );
+    for frame in frames {
+        let (w, q) = (frame.weapon, frame.weapon_rotation);
+        writeln!(
+            text,
+            "{},{:.4},{:.5},{:.5},{:.5},{:.5},{:.5},{:.5},{:.5},{},{},{}",
+            frame.phase,
+            frame.time,
+            w.x,
+            w.y,
+            w.z,
+            q.x,
+            q.y,
+            q.z,
+            q.w,
+            frame.variables.map(|value| format!("{value:.3}")).join(","),
+            frame.states.join("/"),
+            frame.clips.join("|")
+        )
+        .expect("writing to a String cannot fail");
+    }
+    std::fs::write(&path, text).unwrap_or_else(|error| panic!("{path}: {error}"));
+}
+
+#[test]
+#[ignore = "needs the converted first-person behaviors, clips and database in the install"]
+fn every_situation_runs_its_states_and_clips_of_the_carried_weapon() {
+    let install = Install::open();
+    let script = whole_script();
+    let frames = record(&install, &script);
+    write_csv(&frames);
+    print_motion_table(&frames, &script);
+    let failures: Vec<String> = script
+        .iter()
+        .filter_map(|phase| {
+            let missing = missing(&frames, phase);
+            (!missing.is_empty()).then(|| format!("{}: never ran {missing:?}", phase.name))
+        })
+        .collect();
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+#[test]
+#[ignore = "needs the converted first-person behaviors, clips and database in the install"]
+fn turning_offsets_the_weapon_towards_the_side_turned_to() {
+    let install = Install::open();
+    for (side, rate, offset) in [
+        ("left", -TURN_RATE, TURN_LEFT_CLIP),
+        ("right", TURN_RATE, TURN_RIGHT_CLIP),
+    ] {
+        let turn = phase("turn", 2.0, still()).turning(Vec2::new(rate, 0.0));
+        let frames = record(&install, &[turn]);
+        let late = &frames[frames.len() / 2..];
+        assert!(
+            late.iter().all(|frame| frame.runs(offset)),
+            "turning {side} does not keep the weapon offset with {offset}"
+        );
+    }
+}

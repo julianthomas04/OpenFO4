@@ -33,7 +33,7 @@ use crate::sim::test_world::{SPAWN_AT, flat_world, spawned_at};
 use crate::sim::{FIXED_DT, SimCommand, SimWorld};
 
 const PLAYER_RACE: &str = "HumanRace";
-const TEN_MM: &str = "004822:Fallout4.esm";
+pub(super) const TEN_MM: &str = "004822:Fallout4.esm";
 const BASEBALL_BAT: &str = "08E736:Fallout4.esm";
 const PIPE_GUN: &str = "024F55:Fallout4.esm";
 const ATTACH_JOINT: &str = "WEAPON";
@@ -66,13 +66,13 @@ const WALK_SECONDS: f32 = 5.0;
 const PIPBOY_SECONDS: f32 = 3.0;
 const MIN_FOOTSTEPS: usize = 4;
 
-struct Install {
+pub(super) struct Install {
     assets: String,
     db: DbClient,
 }
 
 impl Install {
-    fn open() -> Self {
+    pub(super) fn open() -> Self {
         let assets = resolve_asset_root(
             &AssetRootEnv::from_process(),
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")),
@@ -84,7 +84,7 @@ impl Install {
         }
     }
 
-    fn skeleton(&self) -> Skeleton {
+    pub(super) fn skeleton(&self) -> Skeleton {
         ClipLibrary::open(&self.assets, FIRST_PERSON_ASSETS_DIR)
             .expect("first-person clip index")
             .load_skeleton()
@@ -621,9 +621,9 @@ fn the_pipe_gun_needs_its_default_mods_keywords_to_get_the_pistol_grip_subgraph(
 const STARTUP_SECONDS: f32 = 6.0;
 
 /// What a player animation fed with the real graphs and the real keywords did.
-struct Dressed {
-    sim: SimWorld,
-    events: Vec<ActorEvent>,
+pub(super) struct Dressed {
+    pub(super) sim: SimWorld,
+    pub(super) events: Vec<ActorEvent>,
 }
 
 /// A spawned player whose animation runs on the real graphs and keywords; `equip` runs on the
@@ -651,7 +651,7 @@ fn run(mut sim: SimWorld, seconds: f32, events: &mut Vec<ActorEvent>) -> SimWorl
 }
 
 /// The dev option's path: the weapon is equipped before the player is placed.
-fn player_with_dev_equip(install: &Install, weapon: &str) -> Dressed {
+pub(super) fn player_with_dev_equip(install: &Install, weapon: &str) -> Dressed {
     let mut sim = animated_player(install);
     sim.dev_equip(&[weapon.to_owned()])
         .unwrap_or_else(|error| panic!("{error}"));
@@ -684,7 +684,7 @@ fn player_with_pipboy_equip(install: &Install, weapon: &str) -> Dressed {
     Dressed { sim, events }
 }
 
-fn state_names(sim: &SimWorld) -> Vec<String> {
+pub(super) fn state_names(sim: &SimWorld) -> Vec<String> {
     sim.player_active_states()
         .expect("animated player")
         .iter()
@@ -692,7 +692,7 @@ fn state_names(sim: &SimWorld) -> Vec<String> {
         .collect()
 }
 
-fn assert_gun_ready(what: &str, dressed: &Dressed) {
+pub(super) fn assert_gun_ready(what: &str, dressed: &Dressed) {
     let states = state_names(&dressed.sim);
     eprintln!("{what}: events {:?}, states {states:?}", dressed.events);
     assert!(

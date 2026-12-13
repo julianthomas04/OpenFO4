@@ -357,6 +357,22 @@ impl SimWorld {
             .map(|animation| animation.animator.active_state_path())
     }
 
+    /// Names of the active clip generators of the player's graph.
+    #[cfg(test)]
+    pub(crate) fn player_active_clips(&self) -> Vec<String> {
+        self.player_animation
+            .as_deref()
+            .map_or_else(Vec::new, |animation| animation.animator.active_clips())
+    }
+
+    /// The scalar value of the player's graph variable `name`.
+    #[cfg(test)]
+    pub(crate) fn player_graph_variable(&self, name: &str) -> Option<f32> {
+        self.player_animation
+            .as_deref()
+            .and_then(|animation| animation.animator.variable(name))
+    }
+
     /// The turn rate the player's animation steps with, radians per second.
     #[cfg(test)]
     pub(crate) fn player_turn_rate(&self) -> Option<f32> {

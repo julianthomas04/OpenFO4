@@ -205,6 +205,20 @@ impl ActorAnimator {
         self.instance.behavior().skeleton()
     }
 
+    /// The scalar value of the graph variable `name` after the last tick; `None` when no loaded
+    /// graph declares it or it holds no scalar.
+    #[cfg(test)]
+    pub fn variable(&self, name: &str) -> Option<f32> {
+        let id = self.instance.names().variable_id(name)?;
+        self.instance.variables().variable(id).as_scalar()
+    }
+
+    /// Names of the active clip generators after the last tick.
+    #[cfg(test)]
+    pub fn active_clips(&self) -> Vec<String> {
+        self.instance.active_clips()
+    }
+
     /// Names of the dominant active states after the last tick, from the root down.
     pub fn active_state_path(&self) -> &[Arc<str>] {
         &self.active_state_path
