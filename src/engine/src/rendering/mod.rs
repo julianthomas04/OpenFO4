@@ -4582,13 +4582,11 @@ impl State {
 
         drop(frame_uniform_write_span);
         let eye = self.camera.eye;
-        // Without the sprint widening: the narrowest field of view the camera
-        // takes is the one that shows textures largest.
-        self.streamer.set_screen(ScreenView {
-            vertical_fov: beth_fov_to_vertical(self.world_fov_beth).to_radians(),
-            width: self.config.width,
-            height: self.config.height,
-        });
+        self.streamer.set_screen(pipboy_frame::streaming_screen(
+            beth_fov_to_vertical(self.world_fov_beth),
+            self.camera.fovy,
+            (self.config.width, self.config.height),
+        ));
         self.streamer
             .set_player_level(self.sim.pipboy_snapshot().model.character.progression.level);
         let stream = self.with_stream_targets(asset_server, |streamer, targets| {

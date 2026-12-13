@@ -10,6 +10,7 @@ use super::camera::Camera;
 use super::debug_skip::DebugPass;
 use super::first_person::body::CameraPose;
 use super::pipboy::screen_mapping::ProjectedScreen;
+use super::texture_streaming::demand::ScreenView;
 use crate::sim::pipboy::PipBoyPresence;
 
 /// Whether the Pip-Boy is shown: open, or still on its way down after closing.
@@ -42,6 +43,23 @@ pub(super) fn view_vertical_fov_degrees(
         PIPBOY_MENU_VERTICAL_FOV_DEGREES
     } else {
         world_vertical_fov_degrees
+    }
+}
+
+/// The screen the texture streamer measures demand against: the narrowest field of view the frame
+/// takes shows textures largest. That is the menu camera's while the Pip-Boy is up, which
+/// magnifies the world behind it, and otherwise the world's without the sprint widening.
+pub(super) fn streaming_screen(
+    world_vertical_fov_degrees: f32,
+    frame_vertical_fov_degrees: f32,
+    window_px: (u32, u32),
+) -> ScreenView {
+    ScreenView {
+        vertical_fov: world_vertical_fov_degrees
+            .min(frame_vertical_fov_degrees)
+            .to_radians(),
+        width: window_px.0,
+        height: window_px.1,
     }
 }
 
@@ -343,6 +361,65 @@ mod tests {
                 Some(surface.project(to_world(), view, window))
             });
             assert_eq!(screen, None);
+        }
+    }
+
+    mod streaming_demand {
+        use glam::Vec3;
+
+        use super::*;
+        use crate::assets::types::texture::TextureLayout;
+        use crate::rendering::texture_streaming::ResidencyPolicy;
+        use crate::rendering::texture_streaming::demand::DemandView;
+
+        const WINDOW_PX: (u32, u32) = (1920, 1080);
+        const POLICY: ResidencyPolicy = ResidencyPolicy {
+            global_skip: 0,
+            max_anisotropy: 16,
+        };
+
+        fn layout_2048() -> TextureLayout {
+            TextureLayout {
+                format: wgpu::TextureFormat::Bc1RgbaUnorm,
+                block_bytes: 8,
+                block_dim: 4,
+                width: 2048,
+                height: 2048,
+                mip_count: 12,
+                data_offset: 0,
+            }
+        }
+
+        /// Mips the streamer skips for a 2048 texture tiled every 2 m (140 units) on a wall
+        /// `distance` units away, through `screen`.
+        fn skip_for(screen: ScreenView, distance: f32) -> u32 {
+            let view = DemandView::new(Some(Vec3::ZERO), screen, 0.0);
+            let wall = Vec3::new(0.0, 0.0, -distance);
+            let demand = view.pixels_per_uv(wall, wall, 140.0);
+            POLICY.initial_skip(demand, &layout_2048())
+        }
+
+        #[test]
+        fn the_world_behind_the_menu_camera_asks_for_finer_mips_than_the_world_field_of_view() {
+            let world = streaming_screen(43.0, 43.0, WINDOW_PX);
+            let menu = streaming_screen(43.0, PIPBOY_MENU_VERTICAL_FOV_DEGREES, WINDOW_PX);
+            // 5 m, 20 m and 50 m behind the Pip-Boy: 70 engine units to the metre.
+            let skips: Vec<(u32, u32)> = [350.0, 1400.0, 3500.0]
+                .map(|distance| (skip_for(world, distance), skip_for(menu, distance)))
+                .into();
+            assert_eq!(skips, [(1, 0), (3, 2), (5, 3)]);
+        }
+
+        #[test]
+        fn the_streamer_measures_against_the_narrowest_view_the_frame_takes() {
+            let wider_in_a_sprint = streaming_screen(43.0, 47.0, WINDOW_PX);
+            assert_eq!(wider_in_a_sprint.vertical_fov, 43f32.to_radians());
+            let menu_up = streaming_screen(43.0, PIPBOY_MENU_VERTICAL_FOV_DEGREES, WINDOW_PX);
+            assert_eq!(
+                menu_up.vertical_fov,
+                PIPBOY_MENU_VERTICAL_FOV_DEGREES.to_radians()
+            );
+            assert_eq!((menu_up.width, menu_up.height), WINDOW_PX);
         }
     }
 
