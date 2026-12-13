@@ -180,10 +180,6 @@ pub struct TerrainGroup {
 
 /// One collider per 8-connected group of `cells`, ordered by their smallest cell.
 #[cfg(test)]
-#[allow(
-    clippy::implicit_hasher,
-    reason = "the loaded cells are one default-hasher map; generalising it would change the API"
-)]
 pub(super) fn build_groups(cells: &HashMap<CellGrid, Arc<[f32]>>) -> Vec<TerrainGroup> {
     connected_groups(cells.keys().copied())
         .into_iter()

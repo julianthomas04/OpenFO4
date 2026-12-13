@@ -177,6 +177,7 @@ pub enum TerrainSpecError {
 
 impl TerrainColliderSpec {
     /// A cell whose terrain is level at `height`.
+    #[cfg(test)]
     pub fn flat(height: f32) -> Self {
         Self {
             heights: vec![height; TERRAIN_SAMPLE_COUNT].into(),
@@ -220,13 +221,6 @@ impl TerrainCollision {
         match self {
             Self::Absent => Self::Failed,
             terrain => terrain,
-        }
-    }
-
-    pub fn spec(&self) -> Option<&TerrainColliderSpec> {
-        match self {
-            Self::Present(spec) => Some(spec),
-            Self::Absent | Self::Failed => None,
         }
     }
 }
