@@ -1,9 +1,9 @@
 //! Static definitions the Pip-Boy model is built from, loaded once from the database at startup.
 
 use super::character::SpecialTexts;
-use super::inventory::{InventoryCategory, ItemDetails};
 use super::map::WorldMap;
 use super::perks::PerkDefinition;
+use crate::sim::inventory::{InventoryCategory, ItemDetails};
 
 /// The record type an item definition comes from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

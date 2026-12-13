@@ -2,7 +2,7 @@
 //! down: the page reads its input and its hint keys from here.
 
 use crate::rendering::pipboy::tab::HintKey;
-use crate::sim::pipboy::InventoryCategory;
+use crate::sim::inventory::InventoryCategory;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {

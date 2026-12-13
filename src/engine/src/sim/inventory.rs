@@ -1,7 +1,6 @@
-//! The player's inventory as the INV page shows it.
+//! Item stacks and the plain store that holds them, shared by the player and by containers.
 
-use super::catalog::ItemDefinition;
-use super::character::Limb;
+use super::pipboy::{ItemDefinition, Limb};
 
 /// Session-stable handle of one inventory stack, allocated by the model.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -141,12 +140,6 @@ pub enum SortMode {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Inventory {
     pub items: Vec<InventoryItem>,
-    pub caps: u32,
-    pub carry_capacity: f32,
-    /// Sort mode per category, indexed by `InventoryCategory as usize`.
-    pub sort: [SortMode; 7],
-    /// Components tagged for search (JUNK component view).
-    pub tagged_components: Vec<String>,
     /// The next id [`Inventory::insert`] hands out; ids are never reused after a stack goes away.
     pub(crate) next_item_id: u32,
 }
@@ -213,11 +206,22 @@ pub enum InventoryError {
     CountOverflow { form_key: String, max: u32 },
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum RemoveError {
+    #[error("no stack {0:?}")]
+    MissingStack(ItemId),
+    #[error("cannot remove {requested} units of {id:?}, it holds {available}")]
+    InsufficientUnits {
+        id: ItemId,
+        requested: u32,
+        available: u32,
+    },
+}
+
 impl Inventory {
-    /// The items of `category` in the order the list shows them (the category's sort mode).
+    /// The items of `category` in the order `mode` gives the list.
     /// Alphabetical ascending; every other mode descending by its metric, ties by name.
-    pub fn listed(&self, category: InventoryCategory) -> Vec<&InventoryItem> {
-        let mode = self.sort[category as usize];
+    pub fn listed(&self, category: InventoryCategory, mode: SortMode) -> Vec<&InventoryItem> {
         let mut listed: Vec<&InventoryItem> = self
             .items
             .iter()
@@ -298,6 +302,30 @@ impl Inventory {
         Ok(stack.id)
     }
 
+    /// Removes `count` units of a stack; an emptied stack goes away together with its equipped and
+    /// favourite state. The inventory is unchanged on `Err`.
+    pub fn remove_units(&mut self, id: ItemId, count: u32) -> Result<(), RemoveError> {
+        let index = self
+            .items
+            .iter()
+            .position(|item| item.id == id)
+            .ok_or(RemoveError::MissingStack(id))?;
+        let available = self.items[index].count;
+        let remaining = available
+            .checked_sub(count)
+            .ok_or(RemoveError::InsufficientUnits {
+                id,
+                requested: count,
+                available,
+            })?;
+        if remaining == 0 {
+            self.items.remove(index);
+        } else {
+            self.items[index].count = remaining;
+        }
+        Ok(())
+    }
+
     pub fn item(&self, id: ItemId) -> Option<&InventoryItem> {
         self.items.iter().find(|item| item.id == id)
     }
@@ -309,8 +337,8 @@ impl Inventory {
 
 #[cfg(test)]
 mod tests {
-    use super::super::test_support::{aid, definition, weapon};
     use super::*;
+    use crate::sim::pipboy::test_support::{aid, definition, weapon};
 
     fn inventory_of(items: Vec<InventoryItem>) -> Inventory {
         let mut inventory = Inventory::default();
@@ -367,22 +395,22 @@ mod tests {
     fn listing_is_alphabetical_ignoring_case_by_default_and_per_category() {
         let inventory = arsenal();
         assert_eq!(
-            names(&inventory.listed(InventoryCategory::Weapons)),
+            names(&inventory.listed(InventoryCategory::Weapons, SortMode::Alphabetical)),
             ["alpha smg", "Mid Rifle", "Zeta Cannon"]
         );
         assert_eq!(
-            names(&inventory.listed(InventoryCategory::Aid)),
+            names(&inventory.listed(InventoryCategory::Aid, SortMode::Alphabetical)),
             ["Stimpak"]
         );
         assert_eq!(
-            inventory.listed(InventoryCategory::Ammo),
+            inventory.listed(InventoryCategory::Ammo, SortMode::Alphabetical),
             [] as [&InventoryItem; 0]
         );
     }
 
     #[test]
     fn metric_modes_sort_descending() {
-        let mut inventory = arsenal();
+        let inventory = arsenal();
         let expectations = [
             (SortMode::Damage, ["Zeta Cannon", "Mid Rifle", "alpha smg"]),
             (
@@ -393,9 +421,8 @@ mod tests {
             (SortMode::Value, ["Zeta Cannon", "Mid Rifle", "alpha smg"]),
         ];
         for (mode, expected) in expectations {
-            inventory.sort[InventoryCategory::Weapons as usize] = mode;
             assert_eq!(
-                names(&inventory.listed(InventoryCategory::Weapons)),
+                names(&inventory.listed(InventoryCategory::Weapons, mode)),
                 expected,
                 "{mode:?}"
             );
@@ -414,25 +441,22 @@ mod tests {
             stats.range = 300.0;
             stats.accuracy = 20.0;
         }
-        let mut inventory = inventory_of(vec![short, long]);
-        inventory.sort[InventoryCategory::Weapons as usize] = SortMode::Range;
+        let inventory = inventory_of(vec![short, long]);
         assert_eq!(
-            names(&inventory.listed(InventoryCategory::Weapons)),
+            names(&inventory.listed(InventoryCategory::Weapons, SortMode::Range)),
             ["Long", "Short"]
         );
-        inventory.sort[InventoryCategory::Weapons as usize] = SortMode::Accuracy;
         assert_eq!(
-            names(&inventory.listed(InventoryCategory::Weapons)),
+            names(&inventory.listed(InventoryCategory::Weapons, SortMode::Accuracy)),
             ["Short", "Long"]
         );
     }
 
     #[test]
     fn equal_metrics_fall_back_to_alphabetical() {
-        let mut inventory = inventory_of(vec![weapon("B", 5.0, 1.0), weapon("A", 5.0, 1.0)]);
-        inventory.sort[InventoryCategory::Weapons as usize] = SortMode::Damage;
+        let inventory = inventory_of(vec![weapon("B", 5.0, 1.0), weapon("A", 5.0, 1.0)]);
         assert_eq!(
-            names(&inventory.listed(InventoryCategory::Weapons)),
+            names(&inventory.listed(InventoryCategory::Weapons, SortMode::Damage)),
             ["A", "B"]
         );
     }
@@ -622,5 +646,71 @@ mod tests {
         assert_eq!(inventory, before);
         inventory.add_units(&wrench, 1).unwrap();
         assert_eq!(stacks_of(&inventory, WRENCH), [(u32::MAX, false)]);
+    }
+
+    fn stack_of(inventory: &mut Inventory, count: u32) -> ItemId {
+        inventory.add_units(&definition(WRENCH, "Pipe Wrench"), count).unwrap()
+    }
+
+    #[test]
+    fn removing_some_units_shrinks_the_stack_and_keeps_equipped_and_favourite() {
+        let mut inventory = Inventory::default();
+        let id = stack_of(&mut inventory, 5);
+        let stack = inventory.item_mut(id).unwrap();
+        stack.equipped = true;
+        stack.favourite = Some(FavouriteSlot(3));
+
+        inventory.remove_units(id, 2).unwrap();
+
+        let stack = inventory.item(id).unwrap();
+        assert_eq!(stack.count, 3);
+        assert!(stack.equipped);
+        assert_eq!(stack.favourite, Some(FavouriteSlot(3)));
+    }
+
+    #[test]
+    fn removing_every_unit_removes_the_stack_and_leaves_others_alone() {
+        let mut inventory = Inventory::default();
+        let other = inventory
+            .add_units(&definition("0AA002:Test.esm", "Spanner"), 4)
+            .unwrap();
+        let id = stack_of(&mut inventory, 2);
+
+        inventory.remove_units(id, 2).unwrap();
+
+        assert!(inventory.item(id).is_none());
+        assert_eq!(inventory.item(other).unwrap().count, 4);
+        assert_eq!(inventory.items.len(), 1);
+    }
+
+    #[test]
+    fn removing_from_a_missing_stack_is_rejected_and_changes_nothing() {
+        let mut inventory = Inventory::default();
+        stack_of(&mut inventory, 2);
+        let before = inventory.clone();
+
+        let error = inventory.remove_units(ItemId(99), 1).unwrap_err();
+
+        assert_eq!(error, RemoveError::MissingStack(ItemId(99)));
+        assert_eq!(inventory, before);
+    }
+
+    #[test]
+    fn removing_more_units_than_held_is_rejected_and_changes_nothing() {
+        let mut inventory = Inventory::default();
+        let id = stack_of(&mut inventory, 2);
+        let before = inventory.clone();
+
+        let error = inventory.remove_units(id, 3).unwrap_err();
+
+        assert_eq!(
+            error,
+            RemoveError::InsufficientUnits {
+                id,
+                requested: 3,
+                available: 2
+            }
+        );
+        assert_eq!(inventory, before);
     }
 }

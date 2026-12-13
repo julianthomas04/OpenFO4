@@ -7,8 +7,9 @@ use crate::common;
 use openfo4::assets::db::DbClient;
 use openfo4::assets::pipboy_art::{ArtLibrary, FixedArt};
 use openfo4::assets::pipboy_catalog::load_pipboy_catalog;
+use openfo4::sim::inventory::InventoryCategory;
 use openfo4::sim::pipboy::actions::{RADAWAY_FORM_KEY, STIMPAK_FORM_KEY};
-use openfo4::sim::pipboy::{InventoryCategory, PerkDefinition, PipBoyCatalog, Sex, Special};
+use openfo4::sim::pipboy::{PerkDefinition, PipBoyCatalog, Sex, Special};
 
 const COMMONWEALTH_MARKERS: usize = 310;
 const CHART_PERKS: usize = 74;

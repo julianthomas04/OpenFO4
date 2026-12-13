@@ -1,13 +1,13 @@
 //! What an item card shows for an item: the entries the game's native code builds for the menu,
 //! in the order it builds them.
 
+use crate::sim::inventory::{
+    AidEffect, ApparelStats, DamageType, DamageValue, Inventory, InventoryCategory, InventoryItem,
+    ItemDetails, WeaponStats,
+};
 use super::native::{
     self, ACCURACY, CHIP_PRECISION, FIRE_RATE, HEALTH, RANGE, StatSpec, VALUE, WEIGHT,
 };
-use crate::sim::pipboy::inventory::{
-    AidEffect, ApparelStats, DamageValue, InventoryItem, ItemDetails, WeaponStats,
-};
-use crate::sim::pipboy::{DamageType, Inventory, InventoryCategory};
 
 /// A number with the decimals it keeps, and how it compares with the equipped counterpart.
 #[derive(Clone, Debug, PartialEq)]
@@ -210,6 +210,7 @@ pub fn entries(
     item: &InventoryItem,
     counterpart: Option<&InventoryItem>,
     inventory: &Inventory,
+    tagged_components: &[String],
 ) -> Vec<CardEntry> {
     let mut entries = match (&item.details, counterpart.map(|c| &c.details)) {
         (ItemDetails::Weapon(weapon), other) => {
@@ -233,7 +234,7 @@ pub fn entries(
                 .map(|component| ComponentLine {
                     name: component.component.clone(),
                     count: component.count,
-                    tagged: inventory.tagged_components.contains(&component.component),
+                    tagged: tagged_components.contains(&component.component),
                 })
                 .collect(),
         )],
@@ -246,8 +247,8 @@ pub fn entries(
 
 #[cfg(test)]
 mod tests {
+    use crate::sim::inventory::{ComponentAmount, ItemId};
     use super::*;
-    use crate::sim::pipboy::inventory::{ComponentAmount, ItemId};
 
     fn item(details: ItemDetails) -> InventoryItem {
         InventoryItem {
@@ -300,7 +301,7 @@ mod tests {
         let inventory = Inventory::default();
         let own = item(weapon(20.0, 4.0));
         let other = item(weapon(10.0, 4.0));
-        let entries = entries(&own, Some(&other), &inventory);
+        let entries = entries(&own, Some(&other), &inventory, &[]);
         let CardEntry::Multi { kind, chips } = &entries[0] else {
             panic!("the damage entry comes first");
         };
@@ -337,13 +338,12 @@ mod tests {
 
     #[test]
     fn junk_lists_its_components_with_their_tag() {
-        let mut inventory = Inventory::default();
-        inventory.tagged_components.push("a".into());
+        let inventory = Inventory::default();
         let junk = item(ItemDetails::Junk(vec![ComponentAmount {
             component: "a".into(),
             count: 2,
         }]));
-        let entries = entries(&junk, None, &inventory);
+        let entries = entries(&junk, None, &inventory, &["a".to_owned()]);
         assert!(
             matches!(&entries[0], CardEntry::Components(lines) if lines[0].tagged && lines[0].count == 2)
         );

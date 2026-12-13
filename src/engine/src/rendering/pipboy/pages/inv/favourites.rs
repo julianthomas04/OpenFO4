@@ -3,6 +3,9 @@
 
 use egui::{Pos2, Vec2};
 
+use crate::sim::inventory::{
+    FAVOURITE_SLOT_COUNT, FavouriteSlot, Inventory, InventoryItem, ItemDetails, ItemId,
+};
 use super::card_model::carried;
 use super::modal::{ArtPlacement, FrameKeys, ModalFrame, StrokedShape, frame_keys};
 use super::native::{EMPTY_FAVOURITE_ICON_TYPE, FAVOURITE_ICON_TYPE};
@@ -10,10 +13,6 @@ use crate::assets::pipboy_art::FixedArt;
 use crate::rendering::pipboy::scaleform_text::{FieldSpec, TextAutoSize};
 use crate::rendering::pipboy::shapes::OutlinedShape;
 use crate::rendering::pipboy::tab::{HintKey, NavInput, TabContext};
-use crate::sim::pipboy::inventory::{
-    FAVOURITE_SLOT_COUNT, FavouriteSlot, InventoryItem, ItemDetails,
-};
-use crate::sim::pipboy::{Inventory, ItemId};
 use crate::ui_layout::set_text::SetTextRules;
 use crate::ui_layout::{
     LiteralKey, PlacementKey, ShapeKey, TextKey, UiLayout, UiLayoutError, key_check_fields,

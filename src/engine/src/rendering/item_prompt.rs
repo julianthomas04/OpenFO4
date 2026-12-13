@@ -166,11 +166,12 @@ mod tests {
 
     use glam::Vec3;
 
+    use crate::sim::inventory::InventoryCategory;
     use super::*;
     use crate::assets::db::test_support::database_with;
     use crate::rendering::rollover_prompt::VerbTone;
-    use crate::sim::pipboy::inventory::ItemDetails;
-    use crate::sim::pipboy::{InventoryCategory, ItemKind};
+    use crate::sim::inventory::ItemDetails;
+    use crate::sim::pipboy::ItemKind;
 
     const STUDIO_FACTION: &str = "0F0A01:Test.esm";
     const STRANGER: &str = "0F0B02:Test.esm";

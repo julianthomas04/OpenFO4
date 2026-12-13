@@ -3490,7 +3490,8 @@ fn the_catalog_of_a_stale_database_is_empty_and_not_an_error() {
 
 #[test]
 fn the_catalog_is_assembled_from_every_pipboy_table() {
-    use openfo4::sim::pipboy::{InventoryCategory, MapMarkerId, PerkId, Special};
+    use openfo4::sim::inventory::InventoryCategory;
+    use openfo4::sim::pipboy::{MapMarkerId, PerkId, Special};
 
     let conn = schema_connection();
     insert(

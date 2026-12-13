@@ -9,8 +9,10 @@ use crate::rendering::pipboy::paint::faded;
 use crate::rendering::pipboy::scaleform_text::{FieldSpec, TextAutoSize};
 use crate::rendering::pipboy::summary::{damage_icon, numbered_type, whole};
 use crate::rendering::pipboy::tab::TabContext;
-use crate::sim::pipboy::inventory::{ApparelStats, DamageValue, InventoryItem, ItemDetails};
-use crate::sim::pipboy::{DamageType, Inventory, Limb};
+use crate::sim::inventory::{
+    ApparelStats, DamageType, DamageValue, Inventory, InventoryItem, ItemDetails,
+};
+use crate::sim::pipboy::Limb;
 use crate::ui_layout::{
     LabelKey, LiteralKey, PlacementKey, TextKey, UiLayout, UiLayoutError, key_check_fields,
 };
@@ -395,8 +397,8 @@ impl DollLayout {
 
 #[cfg(test)]
 mod tests {
+    use crate::sim::inventory::{InventoryCategory, ItemId};
     use super::*;
-    use crate::sim::pipboy::inventory::{InventoryCategory, ItemId};
 
     fn worn(
         id: u32,

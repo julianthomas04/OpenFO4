@@ -8,7 +8,7 @@ use super::native;
 use super::quantity::{QUANTITY_KEYS, QuantityLayout};
 use crate::rendering::pipboy::scrolling_list::{ListKeys, ListLayout, list_keys};
 use crate::rendering::pipboy::shapes::OutlinedShape;
-use crate::sim::pipboy::inventory::SortMode;
+use crate::sim::inventory::SortMode;
 use crate::ui_layout::{
     LiteralKey, ModuleKeys, NumberKey, ShapeKey, TextKey, UiLayout, UiLayoutError, key_check_fields,
 };

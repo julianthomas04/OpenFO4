@@ -3,6 +3,7 @@
 
 use egui::{Pos2, Vec2};
 
+use crate::sim::inventory::InventoryCategory;
 use super::SET_TEXT;
 use super::scaleform_text::{FieldSpec, TextAutoSize};
 use super::shapes::{Meter, MeterKeys, OutlinedShape, Shade};
@@ -12,7 +13,6 @@ use super::summary::{
 };
 use super::tab::{BottomBar, TabContext};
 use crate::assets::pipboy_art::Icon;
-use crate::sim::pipboy::InventoryCategory;
 use crate::sim::world_clock::{GAME_YEAR_BASE, GameClock};
 use crate::ui_layout::set_text::SetTextRules;
 use crate::ui_layout::values::Matrix;
@@ -936,11 +936,12 @@ impl BottomBarLayout {
             | InventoryCategory::Ammo => &self.misc,
         };
         paint_panels(cx, &frame.panels);
-        let inventory = &cx.snapshot.model.inventory;
+        let model = cx.snapshot.model;
+        let inventory = &model.inventory;
         let weight = self
             .texts
-            .weight(inventory.carried_weight(), inventory.carry_capacity);
-        let caps = self.texts.caps(inventory.caps);
+            .weight(inventory.carried_weight(), model.carry_capacity);
+        let caps = self.texts.caps(model.caps);
         match category {
             InventoryCategory::Weapons => {
                 let totals = equipped_damage(inventory);
@@ -1017,8 +1018,8 @@ pub fn xp_fraction(into_level: u32, for_next_level: u32) -> f32 {
 #[cfg(test)]
 #[allow(clippy::float_cmp, reason = "exact literals")]
 mod tests {
+    use crate::sim::inventory::DamageType;
     use super::*;
-    use crate::sim::pipboy::DamageType;
 
     fn clock_texts() -> ClockTexts {
         ClockTexts {

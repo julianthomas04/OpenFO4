@@ -6,6 +6,10 @@ use std::sync::Arc;
 use egui::emath::TSTransform;
 use egui::{Pos2, Rect, Vec2};
 
+use crate::sim::inventory::{
+    ApparelStats, ComponentAmount, DamageType, DamageValue, InventoryCategory, InventoryItem,
+    ItemDetails, ItemId, SortMode, WeaponStats,
+};
 use super::fonts::PipBoyFonts;
 use super::hint_bar::ScreenFit;
 use super::input::ShellInput;
@@ -16,14 +20,9 @@ use super::{PipBoyScreen, stage::StageFit};
 use crate::assets::layout::{INTERFACE_DIR, PIPBOY_ART_MANIFEST_FILE, PIPBOY_DIR};
 use crate::assets::pipboy_art::{ArtLibrary, FixedArt};
 use crate::rendering::ui_colour::{UiColourSet, UiColours, UiTint};
-use crate::sim::pipboy::inventory::{
-    ApparelStats, ComponentAmount, DamageValue, InventoryCategory, InventoryItem, ItemDetails,
-    ItemId, WeaponStats,
-};
 use crate::sim::pipboy::perks::PerkRank;
 use crate::sim::pipboy::{
-    DamageType, PerkDefinition, PerkId, PipBoyAction, PipBoyCatalog, PipBoyModel, PipBoySnapshot,
-    PlayerVitals,
+    PerkDefinition, PerkId, PipBoyAction, PipBoyCatalog, PipBoyModel, PipBoySnapshot, PlayerVitals,
 };
 
 const WINDOW: Vec2 = Vec2::new(1920.0, 1080.0);
@@ -532,7 +531,10 @@ fn inventory_keys_emit_the_matching_actions() {
         clock: crate::sim::WorldClock::fixture().date(),
         vitals: vitals(),
     };
-    let weapon = model.inventory.listed(InventoryCategory::Weapons)[0].id;
+    let weapon = model
+        .inventory
+        .listed(InventoryCategory::Weapons, SortMode::Alphabetical)[0]
+        .id;
 
     screen.show(Screen::Shell(TabId::Sub(SubTab::Weapons)), None);
     screen.dispatch(ShellInput::Nav(NavInput::Hint(HintKey::E)), &snapshot);

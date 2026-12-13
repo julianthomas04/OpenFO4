@@ -46,9 +46,10 @@ pub(super) fn plan_pickup(
 mod tests {
     use glam::Vec3;
 
+    use crate::sim::inventory::InventoryCategory;
     use super::*;
-    use crate::sim::pipboy::inventory::ItemDetails;
-    use crate::sim::pipboy::{InventoryCategory, ItemDefinition, ItemKind};
+    use crate::sim::inventory::ItemDetails;
+    use crate::sim::pipboy::{ItemDefinition, ItemKind};
 
     const WIDGET_KEY: &str = "0F3B01:Test.esm";
 

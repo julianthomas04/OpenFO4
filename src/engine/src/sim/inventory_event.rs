@@ -1,6 +1,6 @@
 //! What happened to the player's inventory through the world, for the sound and the HUD message.
 
-use super::pipboy::InventoryError;
+use super::inventory::InventoryError;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum InventoryEvent {

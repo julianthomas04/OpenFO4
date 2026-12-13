@@ -1,8 +1,7 @@
 //! The JUNK component view: every component the carried junk holds, and which items hold it.
 //! Both lists sort by their text, case-sensitively, as the game sorts them.
 
-use crate::sim::pipboy::inventory::{InventoryItem, ItemDetails};
-use crate::sim::pipboy::{Inventory, InventoryCategory};
+use crate::sim::inventory::{Inventory, InventoryCategory, InventoryItem, ItemDetails};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ComponentTotal {
@@ -55,19 +54,19 @@ pub fn owners<'a>(inventory: &'a Inventory, component: &str) -> Vec<(&'a Invento
 }
 
 /// Whether `item` holds a component the player tagged for search.
-pub fn has_tagged_component(inventory: &Inventory, item: &InventoryItem) -> bool {
+pub fn has_tagged_component(tagged: &[String], item: &InventoryItem) -> bool {
     match &item.details {
         ItemDetails::Junk(list) => list
             .iter()
-            .any(|c| inventory.tagged_components.contains(&c.component)),
+            .any(|c| tagged.contains(&c.component)),
         _ => false,
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use crate::sim::inventory::{ComponentAmount, ItemId};
     use super::*;
-    use crate::sim::pipboy::inventory::{ComponentAmount, ItemId};
 
     fn junk_item(id: u32, name: &str, count: u32, parts: &[(&str, u32)]) -> InventoryItem {
         InventoryItem {
@@ -99,7 +98,6 @@ mod tests {
                 junk_item(1, "item-b", 2, &[("part-b", 3)]),
                 junk_item(2, "item-a", 4, &[("part-a", 1), ("part-b", 1)]),
             ],
-            tagged_components: vec!["part-a".into()],
             ..Inventory::default()
         }
     }
@@ -134,7 +132,8 @@ mod tests {
     #[test]
     fn a_stack_is_tagged_when_any_component_is() {
         let inv = inventory();
-        assert!(has_tagged_component(&inv, &inv.items[1]));
-        assert!(!has_tagged_component(&inv, &inv.items[0]));
+        let tagged = ["part-a".to_owned()];
+        assert!(has_tagged_component(&tagged, &inv.items[1]));
+        assert!(!has_tagged_component(&tagged, &inv.items[0]));
     }
 }

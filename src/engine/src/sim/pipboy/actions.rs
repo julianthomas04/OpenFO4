@@ -5,14 +5,14 @@ use glam::Vec3;
 use super::PipBoyModel;
 use super::catalog::ItemKind;
 use super::character::ActiveEffect;
-use super::inventory::{
-    FAVOURITE_SLOT_COUNT, FavouriteSlot, InventoryCategory, InventoryItem, ItemDetails, ItemId,
-    SortMode,
-};
 use super::map::MapMarkerId;
 use super::perks::PerkId;
 use super::quests::QuestId;
 use super::radio::StationId;
+use crate::sim::inventory::{
+    FAVOURITE_SLOT_COUNT, FavouriteSlot, InventoryCategory, InventoryItem, ItemDetails, ItemId,
+    RemoveError, SortMode,
+};
 
 /// Form keys of the items the STATUS page quick-uses.
 pub const STIMPAK_FORM_KEY: &str = "023736:Fallout4.esm";
@@ -118,6 +118,22 @@ pub enum PipBoyActionError {
     UnknownMarker(MapMarkerId),
     #[error("cannot fast travel to {0:?}")]
     CannotFastTravel(MapMarkerId),
+}
+
+impl From<RemoveError> for PipBoyActionError {
+    fn from(error: RemoveError) -> Self {
+        match error {
+            RemoveError::MissingStack(id) => Self::UnknownItem(id),
+            RemoveError::InsufficientUnits {
+                requested,
+                available,
+                ..
+            } => Self::NotEnoughToDrop {
+                requested,
+                available,
+            },
+        }
+    }
 }
 
 impl PipBoyActionError {
@@ -327,24 +343,12 @@ impl PipBoyModel {
                 remaining_seconds: effect.duration_seconds,
             })
             .collect();
+        self.inventory.remove_units(id, 1)?;
         self.character.effects.extend(timed);
-        self.remove_units(id, 1);
         Ok(ActionEffects {
             heal_hp: healed,
             ..ActionEffects::default()
         })
-    }
-
-    /// Removes up to `count` units of a validated stack; an emptied stack goes away together
-    /// with its equipped and favourite state.
-    fn remove_units(&mut self, id: ItemId, count: u32) {
-        self.inventory.items.retain_mut(|item| {
-            if item.id != id {
-                return true;
-            }
-            item.count = item.count.saturating_sub(count);
-            item.count > 0
-        });
     }
 
     /// Takes `count` units out of a stack the world can take back: one with a record the catalog
@@ -374,7 +378,7 @@ impl PipBoyModel {
             Some(ItemKind::Key) => return Err(PipBoyActionError::KeyNotDroppable(id)),
             Some(_) => {}
         }
-        self.remove_units(id, count);
+        self.inventory.remove_units(id, count)?;
         Ok(DroppedStack { form_key, count })
     }
 
@@ -408,12 +412,12 @@ impl PipBoyModel {
         if !mode.is_valid_for(category) {
             return Err(PipBoyActionError::InvalidSortMode { category, mode });
         }
-        self.inventory.sort[category as usize] = mode;
+        self.sort[category as usize] = mode;
         Ok(())
     }
 
     fn toggle_component_tag(&mut self, component: String) {
-        let tags = &mut self.inventory.tagged_components;
+        let tags = &mut self.tagged_components;
         match tags.iter().position(|tag| *tag == component) {
             Some(index) => {
                 tags.remove(index);
@@ -1142,11 +1146,11 @@ mod tests {
             })
             .unwrap();
         assert_eq!(
-            model.inventory.sort[InventoryCategory::Weapons as usize],
+            model.sort[InventoryCategory::Weapons as usize],
             SortMode::Damage
         );
         assert_eq!(
-            model.inventory.sort[InventoryCategory::Aid as usize],
+            model.sort[InventoryCategory::Aid as usize],
             SortMode::Alphabetical
         );
         assert_rejected(
@@ -1167,9 +1171,9 @@ mod tests {
         let mut model = empty_model();
         let tag = || PipBoyAction::ToggleComponentSearchTag("Steel".to_owned());
         model.apply(tag()).unwrap();
-        assert_eq!(model.inventory.tagged_components, ["Steel"]);
+        assert_eq!(model.tagged_components, ["Steel"]);
         model.apply(tag()).unwrap();
-        assert_eq!(model.inventory.tagged_components, [] as [String; 0]);
+        assert_eq!(model.tagged_components, [] as [String; 0]);
     }
 
     #[test]

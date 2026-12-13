@@ -17,6 +17,7 @@ use std::sync::Arc;
 
 use egui::Pos2;
 
+use crate::sim::inventory::{Inventory, InventoryCategory, InventoryItem, ItemDetails, SortMode};
 use self::controls::Action;
 use self::doll::DollView;
 use self::entry_text::{EntryFlags, list_entry_text};
@@ -27,8 +28,7 @@ use crate::rendering::pipboy::scrolling_list::{ListEvent, ListState, ListView};
 use crate::rendering::pipboy::tab::{
     BottomBar, ButtonHint, HintKey, InputResult, NavInput, Tab, TabContext,
 };
-use crate::sim::pipboy::inventory::{InventoryItem, ItemDetails, SortMode};
-use crate::sim::pipboy::{Inventory, InventoryCategory, PipBoyAction, PipBoySnapshot};
+use crate::sim::pipboy::{PipBoyAction, PipBoyModel, PipBoySnapshot};
 
 #[cfg(test)]
 pub(crate) use layout::{COMPONENT_LIST, LIST, OWNER_LIST};
@@ -100,7 +100,7 @@ pub struct InventoryPage {
     /// Which of the doll's damage types the badges show.
     cycle: usize,
     pointer: Option<Pos2>,
-    shown_item: Option<crate::sim::pipboy::ItemId>,
+    shown_item: Option<crate::sim::inventory::ItemId>,
     selected_at: f64,
     pending_select: Option<usize>,
 }
@@ -123,8 +123,10 @@ impl InventoryPage {
         }
     }
 
-    fn selected<'a>(&self, inventory: &'a Inventory) -> Option<&'a InventoryItem> {
-        let listed = inventory.listed(self.category);
+    fn selected<'a>(&self, model: &'a PipBoyModel) -> Option<&'a InventoryItem> {
+        let listed = model
+            .inventory
+            .listed(self.category, model.sort[self.category as usize]);
         listed.get(self.list.selected()?).copied()
     }
 
@@ -228,7 +230,7 @@ impl InventoryPage {
     }
 
     fn act(&mut self, action: Action, item: Option<&InventoryItem>, cx: &mut TabContext<'_>) {
-        let inventory = &cx.snapshot.model.inventory;
+        let model = cx.snapshot.model;
         match (action, item) {
             (Action::Inspect, Some(item)) => {
                 cx.actions.push(PipBoyAction::RequestInspect(item.id));
@@ -246,7 +248,7 @@ impl InventoryPage {
             }
             (Action::Sort, _) => cx.actions.push(PipBoyAction::SetSortMode {
                 category: self.category,
-                mode: next_sort_mode(self.category, inventory.sort[self.category as usize]),
+                mode: next_sort_mode(self.category, model.sort[self.category as usize]),
             }),
             (Action::CycleDamage, _) => {
                 self.cycle = (self.cycle + 1) % self.layout.doll.cycle_len();
@@ -256,8 +258,10 @@ impl InventoryPage {
     }
 
     fn handle_items(&mut self, input: NavInput, cx: &mut TabContext<'_>) -> InputResult {
-        let inventory = &cx.snapshot.model.inventory;
-        let listed = inventory.listed(self.category);
+        let model = cx.snapshot.model;
+        let listed = model
+            .inventory
+            .listed(self.category, model.sort[self.category as usize]);
         let layout = Arc::clone(&self.layout);
         let view = ListView::new(&layout.items, listed.len());
         self.settle_selection(&view);
@@ -296,9 +300,10 @@ impl InventoryPage {
 
     fn draw_items(&mut self, cx: &mut TabContext<'_>) {
         let snapshot = *cx.snapshot;
-        let inventory = &snapshot.model.inventory;
+        let model = snapshot.model;
+        let inventory = &model.inventory;
         let layout = Arc::clone(&self.layout);
-        let listed = inventory.listed(self.category);
+        let listed = inventory.listed(self.category, model.sort[self.category as usize]);
         let view = ListView::new(&layout.items, listed.len());
         self.settle_selection(&view);
         let mut icons: Vec<(Icon, Pos2, egui::Color32)> = Vec::new();
@@ -315,7 +320,7 @@ impl InventoryPage {
             let flags = EntryFlags {
                 legendary: item.legendary,
                 favourite: item.favourite.is_some(),
-                search: components::has_tagged_component(inventory, item),
+                search: components::has_tagged_component(&model.tagged_components, item),
                 equipped: item.equipped,
             };
             icons.extend(
@@ -352,7 +357,12 @@ impl InventoryPage {
                 },
             );
         }
-        let entries = card_model::entries(item, counterpart(inventory, item), inventory);
+        let entries = card_model::entries(
+            item,
+            counterpart(inventory, item),
+            inventory,
+            &model.tagged_components,
+        );
         let rules = &layout.items.rules;
         let placed = card::plan(cx.painter, cx.layout, &layout.card, rules, &entries);
         card::draw(cx, &layout.card, rules, &entries, &placed);
@@ -360,7 +370,8 @@ impl InventoryPage {
 
     fn draw_components(&mut self, cx: &mut TabContext<'_>) {
         let snapshot = *cx.snapshot;
-        let inventory = &snapshot.model.inventory;
+        let model = snapshot.model;
+        let inventory = &model.inventory;
         let layout = Arc::clone(&self.layout);
         let totals = components::totals(inventory);
         let view = ListView::new(&layout.components, totals.len());
@@ -381,7 +392,7 @@ impl InventoryPage {
                     component.total,
                 );
                 let flags = EntryFlags {
-                    search: inventory.tagged_components.contains(&component.name),
+                    search: model.tagged_components.contains(&component.name),
                     ..EntryFlags::default()
                 };
                 icons.extend(layout.component_icons.paint_row(
@@ -425,9 +436,9 @@ impl InventoryPage {
         }
     }
 
-    fn hints_for_items(&self, inventory: &Inventory) -> Vec<ButtonHint> {
+    fn hints_for_items(&self, model: &PipBoyModel) -> Vec<ButtonHint> {
         let labels = &self.layout.hints;
-        let selected = self.selected(inventory);
+        let selected = self.selected(model);
         let category = self.category;
         let key = |action: Action| action.key(category);
         let mut hints = Vec::new();
@@ -453,7 +464,7 @@ impl InventoryPage {
         }
         push(
             Action::Sort,
-            labels.sort(inventory.sort[category as usize]),
+            labels.sort(model.sort[category as usize]),
             true,
         );
         hints
@@ -525,7 +536,7 @@ impl Tab for InventoryPage {
         if self.component_view {
             self.hints_for_components(inventory)
         } else {
-            self.hints_for_items(inventory)
+            self.hints_for_items(snapshot.model)
         }
     }
 

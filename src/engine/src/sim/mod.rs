@@ -19,6 +19,7 @@ mod dynamic_body;
 mod dynamic_contact;
 pub mod globals;
 pub mod hud;
+pub mod inventory;
 mod inventory_event;
 mod kinematic;
 mod mirror;
@@ -1506,18 +1507,18 @@ mod tests {
             WorldClock::fixture(),
         );
         let mut model = pipboy::PipBoyModel::new(Arc::default());
-        model.inventory.insert(pipboy::InventoryItem {
-            id: pipboy::ItemId(0),
+        model.inventory.insert(inventory::InventoryItem {
+            id: inventory::ItemId(0),
             form_key: Some(pipboy::actions::STIMPAK_FORM_KEY.to_owned()),
             name: "Stimpak".to_owned(),
-            category: pipboy::InventoryCategory::Aid,
+            category: inventory::InventoryCategory::Aid,
             count,
             weight: 0.5,
             value: 48,
             equipped: false,
             favourite: None,
             legendary: false,
-            details: pipboy::inventory::ItemDetails::Aid(vec![pipboy::inventory::AidEffect {
+            details: inventory::ItemDetails::Aid(vec![inventory::AidEffect {
                 description: format!("Restores {heal} hit points"),
                 restores_hp: heal,
                 duration_seconds: None,
@@ -2432,9 +2433,8 @@ mod static_ray_tests {
 
 #[cfg(test)]
 mod item_pickup_tests {
-    use super::pipboy::{
-        InventoryCategory, InventoryError, ItemDefinition, ItemKind, PipBoyCatalog,
-    };
+    use super::inventory::{InventoryCategory, InventoryError};
+    use super::pipboy::{ItemDefinition, ItemKind, PipBoyCatalog};
     use super::test_world::{
         SPAWN_AT, pinned_prop, prop_box, prop_entity, spawned_at, tick, world_with,
     };
@@ -2458,7 +2458,7 @@ mod item_pickup_tests {
             category: InventoryCategory::Misc,
             weight: 3.5,
             value: 41,
-            details: pipboy::inventory::ItemDetails::Misc,
+            details: inventory::ItemDetails::Misc,
         }
     }
 
@@ -2690,7 +2690,7 @@ mod item_pickup_tests {
     const DROPPED_UNITS: u32 = 2;
 
     /// A grounded player holding `STOCK` units of the widget.
-    fn sim_with_stock() -> (SimWorld, pipboy::ItemId) {
+    fn sim_with_stock() -> (SimWorld, inventory::ItemId) {
         let mut sim = world_with(&[]);
         sim.set_pipboy_catalog(
             Arc::new(PipBoyCatalog {
@@ -2713,7 +2713,7 @@ mod item_pickup_tests {
         (sim, stack)
     }
 
-    fn drop_action(stack: pipboy::ItemId, count: u32) -> SimCommand {
+    fn drop_action(stack: inventory::ItemId, count: u32) -> SimCommand {
         SimCommand::PipBoy(pipboy::PipBoyAction::Drop { item: stack, count })
     }
 

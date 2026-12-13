@@ -17,9 +17,9 @@ pub(crate) mod stat_status;
 mod test_harness;
 pub mod vault_boy;
 
+use crate::sim::inventory::InventoryCategory;
 use super::nav::{SubTab, TabId};
 use super::tab::Tab;
-use crate::sim::pipboy::InventoryCategory;
 use crate::ui_layout::{KeyGroup, UiLayout, UiLayoutError};
 
 /// Every layout key the pages read, resolved at boot.
