@@ -1781,7 +1781,7 @@ impl State {
             &layout::ui_layout_dir(asset_server.asset_location()),
         ))?);
         ui_layout.validate(&[&pipboy::LAYOUT_KEYS, &hud::LAYOUT_KEYS, &menu::LAYOUT_KEYS])?;
-        let hud = hud::HudRenderer::new(
+        let mut hud = hud::HudRenderer::new(
             &device,
             &queue,
             surface_format,
@@ -1804,6 +1804,7 @@ impl State {
             ArtLibrary::load(Path::new(asset_server.asset_location()))
                 .map_err(|error| StartupError::Pipboy(error.into()))?,
         );
+        let hud_art_library = Arc::clone(&art_library);
         let menu = MenuRenderer::new(
             &device,
             &queue,
@@ -2084,6 +2085,17 @@ impl State {
             pipboy.load_world_map(&device, &queue, &map.texture_key)?;
             pipboy.require_marker_art(map.markers.iter().map(|marker| marker.marker_type))?;
         }
+        let art_probe = hud::ArtProbe::from_env()?;
+        let hud_art = hud::HudArt::load(
+            &hud_art_library,
+            pipboy_catalog
+                .world_map
+                .iter()
+                .flat_map(|map| map.markers.iter().map(|marker| marker.marker_type)),
+            art_probe.as_ref().map_or(&[], hud::ArtProbe::clip_ids),
+        )?;
+        drop(hud_art_library);
+        hud.install_art(hud_art, art_probe.as_ref());
         pipboy.load_perk_grid(&device, &queue, surface_format)?;
         let pipboy_catalog = Arc::new(pipboy_catalog);
         sim.set_pipboy_catalog(Arc::clone(&pipboy_catalog));

@@ -248,6 +248,11 @@ pub const HUD: ShaderSource = ShaderSource {
     wgsl: include_str!("hud.wgsl"),
 };
 
+pub const HUD_ART: ShaderSource = ShaderSource {
+    label: "hud_art_shader",
+    wgsl: include_str!("hud_art.wgsl"),
+};
+
 pub const MENU_VIDEO: ShaderSource = ShaderSource {
     label: "menu_video_shader",
     wgsl: include_str!("menu_video.wgsl"),
@@ -382,6 +387,7 @@ const ALL: &[&ShaderSource] = &[
     &HIZ_REDUCE,
     &AUTO_EXPOSURE,
     &HUD,
+    &HUD_ART,
     &MENU_VIDEO,
     &MENU_ICON,
     &LOADING_STAGE,

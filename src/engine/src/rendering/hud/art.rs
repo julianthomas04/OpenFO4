@@ -1,0 +1,838 @@
+//! HUD art: the art-manifest clips the HUD draws (the compass's map marker symbols and the
+//! player's own marker, plus any the art probe names), parsed at start, rasterised into one
+//! [`Atlas`] at the framebuffer scale and drawn as textured quads multiplied by the HUD tint.
+//!
+//! Every clip must be white mask art: the atlas keeps only coverage, and the HUD tint gives the
+//! colour, the way the HUD's rectangles are white art multiplied by the tint.
+
+use std::collections::{BTreeSet, HashMap};
+use std::path::PathBuf;
+
+use resvg::usvg;
+
+use super::atlas::{Atlas, AtlasFrame};
+use super::layout::Layout;
+use super::quad::PxRect;
+use crate::assets::pipboy_art::{
+    ArtClip, ArtColour, ArtLibrary, ArtManifestError, HUD_PLAYER_SET_CLIP_ID, hud_marker_clip_id,
+};
+use crate::rendering::svg_raster::MAX_RASTER_EDGE;
+
+/// How far the art's frame may differ from the clip's bounds, in stage pixels: the exporter
+/// writes both rounded to the twentieth of a pixel the movie stores.
+const SIZE_TOLERANCE: f32 = 0.01;
+
+#[derive(Debug, thiserror::Error)]
+pub enum HudArtError {
+    #[error(transparent)]
+    Manifest(#[from] ArtManifestError),
+    #[error("the art manifest has no clip '{0}' for the HUD")]
+    MissingClip(String),
+    #[error("HUD art clip '{0}' is full-colour art, not the white mask art the HUD tints")]
+    NotMask(String),
+    #[error("HUD art frame '{path}' cannot be read: {source}")]
+    Read {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+    #[error("HUD art frame '{path}' is not valid SVG: {source}")]
+    Parse { path: PathBuf, source: usvg::Error },
+    #[error("HUD art frame '{path}' {reason}, so it is not white mask art")]
+    NotWhite { path: PathBuf, reason: &'static str },
+    #[error(
+        "HUD art frame '{path}' is {width} x {height} stage pixels, not the {bounds:?} of its clip"
+    )]
+    SizeMismatch {
+        path: PathBuf,
+        width: f32,
+        height: f32,
+        bounds: [f32; 4],
+    },
+}
+
+/// Which state a location marker shows; the installer exports the discovered frame first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Discovery {
+    Discovered,
+    Undiscovered,
+}
+
+/// One frame of a HUD clip, as [`HudArt`] resolved it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ArtFrame {
+    clip: usize,
+    frame: usize,
+}
+
+struct Clip {
+    bounds: [f32; 4],
+    frames: Vec<usvg::Tree>,
+    /// The atlas slot of the first frame; the frames follow it in order.
+    first_slot: usize,
+}
+
+/// The HUD's clips and the atlas they are drawn from.
+pub struct HudArt {
+    clips: Vec<Clip>,
+    by_id: HashMap<String, usize>,
+    atlas: Option<Atlas>,
+    /// The scale the last rasterisation failed at; the art stays hidden until the scale changes.
+    failed_scale: Option<f32>,
+    /// Counts the atlases built, so the GPU copy knows when to upload.
+    generation: u64,
+}
+
+impl HudArt {
+    /// Reads and parses the player's marker clip, the compass clip of every one of
+    /// `marker_types` and the clips named in `extra`; any of them missing or not white mask art
+    /// stops the start.
+    pub fn load(
+        library: &ArtLibrary,
+        marker_types: impl IntoIterator<Item = u16>,
+        extra: &[String],
+    ) -> Result<Self, HudArtError> {
+        let marker_types: BTreeSet<u16> = marker_types.into_iter().collect();
+        library.require_hud_marker_clips(marker_types.iter().copied())?;
+        let ids = std::iter::once(HUD_PLAYER_SET_CLIP_ID.to_owned())
+            .chain(marker_types.into_iter().map(hud_marker_clip_id))
+            .chain(extra.iter().cloned());
+        let mut art = Self {
+            clips: Vec::new(),
+            by_id: HashMap::new(),
+            atlas: None,
+            failed_scale: None,
+            generation: 0,
+        };
+        let mut slots = 0;
+        for id in ids {
+            if art.by_id.contains_key(&id) {
+                continue;
+            }
+            let clip = library
+                .clip(&id)
+                .ok_or_else(|| HudArtError::MissingClip(id.clone()))?;
+            let frames = load_frames(library, clip)?;
+            art.clips.push(Clip {
+                bounds: clip.bounds,
+                first_slot: slots,
+                frames,
+            });
+            slots += clip.frames.len();
+            art.by_id.insert(id, art.clips.len() - 1);
+        }
+        Ok(art)
+    }
+
+    /// Frame `frame` (0-based) of the clip `id`; `None` when the HUD did not load the clip or the
+    /// clip has fewer frames.
+    pub fn frame(&self, id: &str, frame: usize) -> Option<ArtFrame> {
+        let clip = *self.by_id.get(id)?;
+        (frame < self.clips[clip].frames.len()).then_some(ArtFrame { clip, frame })
+    }
+
+    /// The number of frames of the clip `id`, if the HUD loaded it.
+    pub fn frame_count(&self, id: &str) -> Option<usize> {
+        self.by_id
+            .get(id)
+            .map(|&clip| self.clips[clip].frames.len())
+    }
+
+    /// The compass frame of a map marker of `marker_type` in the state `discovery`; a marker with
+    /// one frame shows it in either state.
+    pub fn marker(&self, marker_type: u16, discovery: Discovery) -> Option<ArtFrame> {
+        let id = hud_marker_clip_id(marker_type);
+        let frame = match discovery {
+            Discovery::Discovered => 0,
+            Discovery::Undiscovered => usize::from(self.frame_count(&id)? > 1),
+        };
+        self.frame(&id, frame)
+    }
+
+    /// The symbol-local bounds of the clip of `frame`, in stage pixels.
+    pub fn bounds(&self, frame: ArtFrame) -> [f32; 4] {
+        self.clips[frame.clip].bounds
+    }
+
+    /// Rasterises every frame at `scale` framebuffer pixels per stage pixel unless the atlas is
+    /// already at that scale. A failure is logged and hides the art until the scale changes.
+    pub fn prepare(&mut self, scale: f32) {
+        let at_scale = |held: f32| held.to_bits() == scale.to_bits();
+        if self
+            .atlas
+            .as_ref()
+            .is_some_and(|atlas| at_scale(atlas.scale))
+            || self.failed_scale.is_some_and(at_scale)
+        {
+            return;
+        }
+        let frames: Vec<AtlasFrame<'_>> = self
+            .clips
+            .iter()
+            .flat_map(|clip| {
+                clip.frames.iter().map(|tree| AtlasFrame {
+                    tree,
+                    bounds: clip.bounds,
+                })
+            })
+            .collect();
+        match Atlas::rasterise(&frames, scale, MAX_RASTER_EDGE) {
+            Ok(atlas) => {
+                self.atlas = Some(atlas);
+                self.failed_scale = None;
+                self.generation += 1;
+            }
+            Err(error) => {
+                tracing::error!(
+                    "the HUD art cannot be drawn at {scale} pixels per stage pixel: {error}"
+                );
+                self.atlas = None;
+                self.failed_scale = Some(scale);
+            }
+        }
+    }
+
+    /// The atlas the frames are drawn from and how many atlases were built before it; `None`
+    /// before the first [`Self::prepare`] or after a failed one.
+    pub fn atlas(&self) -> Option<(&Atlas, u64)> {
+        self.atlas.as_ref().map(|atlas| (atlas, self.generation))
+    }
+}
+
+fn load_frames(library: &ArtLibrary, clip: &ArtClip) -> Result<Vec<usvg::Tree>, HudArtError> {
+    if clip.colour != ArtColour::Mask {
+        return Err(HudArtError::NotMask(clip.id.clone()));
+    }
+    let [x_min, y_min, x_max, y_max] = clip.bounds;
+    (0..clip.frames.len())
+        .map(|index| {
+            let path = library.frame_path(clip, index);
+            let svg = std::fs::read(&path).map_err(|source| HudArtError::Read {
+                path: path.clone(),
+                source,
+            })?;
+            let tree =
+                usvg::Tree::from_data(&svg, &usvg::Options::default()).map_err(|source| {
+                    HudArtError::Parse {
+                        path: path.clone(),
+                        source,
+                    }
+                })?;
+            let (width, height) = (tree.size().width(), tree.size().height());
+            if (width - (x_max - x_min)).abs() > SIZE_TOLERANCE
+                || (height - (y_max - y_min)).abs() > SIZE_TOLERANCE
+            {
+                return Err(HudArtError::SizeMismatch {
+                    path,
+                    width,
+                    height,
+                    bounds: clip.bounds,
+                });
+            }
+            paints_only_white(tree.root()).map_err(|reason| HudArtError::NotWhite {
+                path: path.clone(),
+                reason,
+            })?;
+            Ok(tree)
+        })
+        .collect()
+}
+
+/// Whether everything `group` draws is plain white, so its coverage is all the HUD needs.
+fn paints_only_white(group: &usvg::Group) -> Result<(), &'static str> {
+    if !group.filters().is_empty() {
+        return Err("is filtered");
+    }
+    let white = usvg::Paint::Color(usvg::Color::white());
+    for node in group.children() {
+        match node {
+            usvg::Node::Group(group) => paints_only_white(group)?,
+            usvg::Node::Path(path) => {
+                let fill = path.fill().map(usvg::Fill::paint);
+                let stroke = path.stroke().map(usvg::Stroke::paint);
+                if fill.into_iter().chain(stroke).any(|paint| *paint != white) {
+                    return Err("paints in something other than plain white");
+                }
+            }
+            usvg::Node::Image(_) => return Err("holds an image"),
+            usvg::Node::Text(_) => return Err("holds text"),
+        }
+    }
+    Ok(())
+}
+
+/// A corner of a textured HUD quad.
+#[repr(C)]
+#[derive(Copy, Clone, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct ArtVertex {
+    /// Clip-space position (x, y in [-1, 1], y up).
+    pub pos: [f32; 2],
+    /// Atlas coordinates, 0 to 1 across the texture.
+    pub uv: [f32; 2],
+    /// The opacity of the art, multiplied by its coverage and the HUD opacity.
+    pub alpha: f32,
+}
+
+impl ArtVertex {
+    pub fn desc() -> wgpu::VertexBufferLayout<'static> {
+        const ATTRS: [wgpu::VertexAttribute; 3] =
+            wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Float32];
+        wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<ArtVertex>() as wgpu::BufferAddress,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &ATTRS,
+        }
+    }
+}
+
+/// `quad` and its atlas coordinates `uv` (`[left, top, right, bottom]`) cut down to the part
+/// inside `clip`; `None` when nothing of it is inside.
+pub fn crop(quad: PxRect, uv: [f32; 4], clip: PxRect) -> Option<(PxRect, [f32; 4])> {
+    let left = quad.x.max(clip.x);
+    let top = quad.y.max(clip.y);
+    let right = (quad.x + quad.w).min(clip.x + clip.w);
+    let bottom = (quad.y + quad.h).min(clip.y + clip.h);
+    if right <= left || bottom <= top {
+        return None;
+    }
+    let u = |x: f32| uv[0] + (x - quad.x) / quad.w * (uv[2] - uv[0]);
+    let v = |y: f32| uv[1] + (y - quad.y) / quad.h * (uv[3] - uv[1]);
+    Some((
+        PxRect {
+            x: left,
+            y: top,
+            w: right - left,
+            h: bottom - top,
+        },
+        [u(left), v(top), u(right), v(bottom)],
+    ))
+}
+
+/// Accumulates textured HUD quads into a retained vertex vector (cleared on creation, capacity
+/// kept) from the atlas `art` holds at the layout's scale.
+pub struct ArtBuilder<'a> {
+    art: &'a HudArt,
+    verts: &'a mut Vec<ArtVertex>,
+    layout: &'a Layout,
+    target: (u32, u32),
+}
+
+impl<'a> ArtBuilder<'a> {
+    pub fn new(
+        art: &'a HudArt,
+        verts: &'a mut Vec<ArtVertex>,
+        layout: &'a Layout,
+        target: (u32, u32),
+    ) -> Self {
+        verts.clear();
+        Self {
+            art,
+            verts,
+            layout,
+            target,
+        }
+    }
+
+    /// Draws `frame` with its registration point at the stage point `at`, the size the stage
+    /// gives it, its top-left corner on a whole pixel so every texel lands on one pixel, and only
+    /// what lies inside the framebuffer rectangle `clip`. Nothing is drawn while the atlas is not
+    /// at the layout's scale.
+    pub fn frame(&mut self, frame: ArtFrame, at: (f32, f32), alpha: f32, clip: PxRect) {
+        let Some((atlas, _)) = self.art.atlas() else {
+            return;
+        };
+        if atlas.scale.to_bits() != self.layout.scale().to_bits() || alpha <= 0.0 {
+            return;
+        }
+        let entry = &self.art.clips[frame.clip];
+        let slot = atlas.packing.slots[entry.first_slot + frame.frame];
+        let [x_min, y_min, _, _] = entry.bounds;
+        let (x, y) = self.layout.stage_point(at.0 + x_min, at.1 + y_min);
+        let quad = PxRect {
+            x: x.round(),
+            y: y.round(),
+            w: slot.w as f32,
+            h: slot.h as f32,
+        };
+        let (width, height) = (atlas.packing.size.0 as f32, atlas.packing.size.1 as f32);
+        let uv = [
+            slot.x as f32 / width,
+            slot.y as f32 / height,
+            (slot.x + slot.w) as f32 / width,
+            (slot.y + slot.h) as f32 / height,
+        ];
+        let Some((quad, uv)) = crop(quad, uv, clip) else {
+            return;
+        };
+        let [left, top, right, bottom] = quad.clip_edges(self.target);
+        let vertex = |x, y, u, v| ArtVertex {
+            pos: [x, y],
+            uv: [u, v],
+            alpha,
+        };
+        let top_left = vertex(left, top, uv[0], uv[1]);
+        let bottom_right = vertex(right, bottom, uv[2], uv[3]);
+        self.verts.extend_from_slice(&[
+            top_left,
+            vertex(left, bottom, uv[0], uv[3]),
+            bottom_right,
+            top_left,
+            bottom_right,
+            vertex(right, top, uv[2], uv[1]),
+        ]);
+    }
+}
+
+/// The quads of `verts` (as [`ArtBuilder`] writes them) in framebuffer pixels with their atlas
+/// coordinates.
+#[cfg(test)]
+pub(crate) fn recorded_quads(verts: &[ArtVertex], fb: (u32, u32)) -> Vec<(PxRect, [f32; 4])> {
+    verts
+        .chunks(6)
+        .map(|quad| {
+            let to_px = |pos: [f32; 2]| {
+                (
+                    f32::midpoint(pos[0], 1.0) * fb.0 as f32,
+                    f32::midpoint(-pos[1], 1.0) * fb.1 as f32,
+                )
+            };
+            let (left, top) = to_px(quad[0].pos);
+            let (right, bottom) = to_px(quad[2].pos);
+            let rect = PxRect {
+                x: left,
+                y: top,
+                w: right - left,
+                h: bottom - top,
+            };
+            (
+                rect,
+                [quad[0].uv[0], quad[0].uv[1], quad[2].uv[0], quad[2].uv[1]],
+            )
+        })
+        .collect()
+}
+
+/// An art library on disk holding the HUD clips the tests draw, for this and sibling modules.
+#[cfg(test)]
+pub(crate) mod test_support {
+    use std::path::Path;
+
+    use serde_json::{Value, json};
+
+    use crate::assets::layout::{INTERFACE_DIR, PIPBOY_ART_MANIFEST_FILE, PIPBOY_DIR};
+    use crate::assets::pipboy_art::{
+        ArtLibrary, FixedArt, HUD_PLAYER_SET_CLIP_ID, MANIFEST_FORMAT, hud_marker_clip_id,
+    };
+
+    /// The bounds of every test clip: 20 x 10 stage pixels around the registration point.
+    pub const BOUNDS: [f32; 4] = [-10.0, -6.0, 10.0, 4.0];
+    /// A marker type with a discovered and an undiscovered frame.
+    pub const TWO_FRAME_TYPE: u16 = 3;
+    /// A marker type with one frame.
+    pub const ONE_FRAME_TYPE: u16 = 84;
+
+    /// White art filling the left `left_width` stage pixels of [`BOUNDS`].
+    pub fn svg(left_width: u32) -> String {
+        format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="10" viewBox="-10 -6 20 10"><rect x="-10" y="-6" width="{left_width}" height="10" fill="white"/></svg>"#
+        )
+    }
+
+    pub fn clip(id: &str, frames: &[&str]) -> Value {
+        json!({
+            "id": id, "source": "HUDMenu.swf", "colour": "mask", "fps": 30.0,
+            "script": [], "bounds": BOUNDS, "frames": frames,
+        })
+    }
+
+    /// The fixed clips, the player's marker, [`TWO_FRAME_TYPE`], [`ONE_FRAME_TYPE`] and `extra`,
+    /// with the files `svgs` (name and text) written below the art folder.
+    pub fn library(dir: &Path, extra: Vec<Value>, svgs: &[(&str, String)]) -> ArtLibrary {
+        let root = dir.join(INTERFACE_DIR).join(PIPBOY_DIR);
+        std::fs::create_dir_all(&root).unwrap();
+        let standard = [
+            ("full.svg", svg(20)),
+            ("discovered.svg", svg(20)),
+            ("undiscovered.svg", svg(10)),
+        ];
+        for (name, text) in standard.iter().cloned().chain(svgs.iter().cloned()) {
+            std::fs::write(root.join(name), text).unwrap();
+        }
+        let mut clips: Vec<Value> = FixedArt::all()
+            .map(|art| clip(&art.clip_id(), &["full.svg"]))
+            .collect();
+        clips.push(clip(HUD_PLAYER_SET_CLIP_ID, &["full.svg"]));
+        clips.push(clip(
+            &hud_marker_clip_id(TWO_FRAME_TYPE),
+            &["discovered.svg", "undiscovered.svg"],
+        ));
+        clips.push(clip(&hud_marker_clip_id(ONE_FRAME_TYPE), &["full.svg"]));
+        clips.extend(extra);
+        let manifest = json!({ "format": MANIFEST_FORMAT, "clips": clips });
+        std::fs::write(root.join(PIPBOY_ART_MANIFEST_FILE), manifest.to_string()).unwrap();
+        ArtLibrary::load(dir).unwrap()
+    }
+}
+
+#[cfg(test)]
+#[allow(
+    clippy::float_cmp,
+    reason = "the fixture geometry stays on exactly representable values"
+)]
+mod tests {
+    use serde_json::json;
+
+    use super::test_support::{ONE_FRAME_TYPE, TWO_FRAME_TYPE, clip, library, svg};
+    use super::*;
+
+    const WHOLE: PxRect = PxRect {
+        x: 0.0,
+        y: 0.0,
+        w: 4000.0,
+        h: 4000.0,
+    };
+
+    fn load(extra: Vec<serde_json::Value>, svgs: &[(&str, String)]) -> Result<HudArt, HudArtError> {
+        let dir = tempfile::tempdir().unwrap();
+        let library = library(dir.path(), extra, svgs);
+        HudArt::load(&library, [TWO_FRAME_TYPE, ONE_FRAME_TYPE], &[])
+    }
+
+    fn art() -> HudArt {
+        load(vec![], &[]).unwrap()
+    }
+
+    #[test]
+    fn a_location_marker_shows_its_first_frame_discovered_and_its_second_undiscovered() {
+        let art = art();
+        let id = hud_marker_clip_id(TWO_FRAME_TYPE);
+        assert_eq!(
+            art.marker(TWO_FRAME_TYPE, Discovery::Discovered),
+            art.frame(&id, 0)
+        );
+        assert_eq!(
+            art.marker(TWO_FRAME_TYPE, Discovery::Undiscovered),
+            art.frame(&id, 1)
+        );
+        assert_ne!(art.frame(&id, 0), art.frame(&id, 1));
+    }
+
+    #[test]
+    fn a_marker_with_one_frame_shows_it_in_either_state() {
+        let art = art();
+        let only = art.frame(&hud_marker_clip_id(ONE_FRAME_TYPE), 0);
+        assert!(only.is_some());
+        assert_eq!(art.marker(ONE_FRAME_TYPE, Discovery::Discovered), only);
+        assert_eq!(art.marker(ONE_FRAME_TYPE, Discovery::Undiscovered), only);
+    }
+
+    #[test]
+    fn frames_past_the_end_and_clips_the_hud_did_not_load_resolve_to_nothing() {
+        let art = art();
+        assert_eq!(art.frame(&hud_marker_clip_id(TWO_FRAME_TYPE), 2), None);
+        assert_eq!(art.frame("icon/caps", 0), None);
+        assert_eq!(art.marker(40, Discovery::Discovered), None);
+        assert!(art.frame(HUD_PLAYER_SET_CLIP_ID, 0).is_some());
+    }
+
+    #[test]
+    fn a_marker_type_without_its_hud_clip_stops_the_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let library = library(dir.path(), vec![], &[]);
+        let error = HudArt::load(&library, [TWO_FRAME_TYPE, 40, 7], &[])
+            .err()
+            .expect("types 7 and 40 have no clip");
+        assert!(
+            matches!(
+                &error,
+                HudArtError::Manifest(ArtManifestError::MissingHudMarkerClips(missing))
+                    if *missing == [7, 40]
+            ),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn a_named_clip_the_manifest_lacks_stops_the_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let library = library(dir.path(), vec![], &[]);
+        let error = HudArt::load(&library, [], &["hud/nothing".to_owned()])
+            .err()
+            .expect("the clip is missing");
+        assert!(
+            matches!(&error, HudArtError::MissingClip(id) if id == "hud/nothing"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn a_named_clip_from_elsewhere_in_the_manifest_is_loaded() {
+        let dir = tempfile::tempdir().unwrap();
+        let library = library(dir.path(), vec![], &[]);
+        let art = HudArt::load(&library, [], &["icon/caps".to_owned()]).unwrap();
+        assert_eq!(art.frame_count("icon/caps"), Some(1));
+    }
+
+    fn load_error(clip_json: serde_json::Value, svg_text: &str) -> HudArtError {
+        let dir = tempfile::tempdir().unwrap();
+        let library = library(
+            dir.path(),
+            vec![clip_json],
+            &[("odd.svg", svg_text.to_owned())],
+        );
+        HudArt::load(&library, [], &["hud/odd".to_owned()])
+            .err()
+            .expect("the clip is refused")
+    }
+
+    #[test]
+    fn full_colour_art_is_refused() {
+        let mut full = clip("hud/odd", &["odd.svg"]);
+        full["colour"] = json!("full");
+        let error = load_error(full, &svg(20));
+        assert!(
+            matches!(&error, HudArtError::NotMask(id) if id == "hud/odd"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn art_in_a_colour_other_than_white_is_refused() {
+        let green = svg(20).replace("fill=\"white\"", "fill=\"#00ff00\"");
+        let error = load_error(clip("hud/odd", &["odd.svg"]), &green);
+        assert!(matches!(error, HudArtError::NotWhite { .. }), "{error}");
+    }
+
+    #[test]
+    fn art_whose_frame_is_not_its_bounds_is_refused() {
+        let wide = svg(20).replace("width=\"20\" height=\"10\"", "width=\"30\" height=\"10\"");
+        let error = load_error(clip("hud/odd", &["odd.svg"]), &wide);
+        assert!(matches!(error, HudArtError::SizeMismatch { .. }), "{error}");
+    }
+
+    #[test]
+    fn a_frame_that_is_not_svg_is_refused_naming_its_file() {
+        let error = load_error(clip("hud/odd", &["odd.svg"]), "not svg");
+        assert!(matches!(error, HudArtError::Parse { .. }), "{error}");
+        assert!(error.to_string().contains("odd.svg"), "{error}");
+    }
+
+    fn quads(
+        art: &HudArt,
+        fb: (u32, u32),
+        frame: ArtFrame,
+        at: (f32, f32),
+        clip: PxRect,
+    ) -> Vec<(PxRect, [f32; 4])> {
+        let layout = Layout::hud_stage(fb);
+        let mut verts = Vec::new();
+        let mut builder = ArtBuilder::new(art, &mut verts, &layout, fb);
+        builder.frame(frame, at, 1.0, clip);
+        recorded_quads(&verts, fb)
+    }
+
+    fn assert_rect(actual: PxRect, expected: [f32; 4]) {
+        let actual = [actual.x, actual.y, actual.w, actual.h];
+        for (a, e) in actual.into_iter().zip(expected) {
+            assert!((a - e).abs() < 1e-3, "{actual:?} vs {expected:?}");
+        }
+    }
+
+    #[test]
+    fn at_1280_by_720_a_frame_covers_its_bounds_around_the_registration_point_texel_for_pixel() {
+        let mut art = art();
+        art.prepare(1.0);
+        let frame = art.frame(HUD_PLAYER_SET_CLIP_ID, 0).unwrap();
+        let drawn = quads(&art, (1280, 720), frame, (640.0, 360.0), WHOLE);
+        assert_eq!(drawn.len(), 1);
+        let (rect, uv) = drawn[0];
+        assert_rect(rect, [630.0, 354.0, 20.0, 10.0]);
+        let (atlas, _) = art.atlas().unwrap();
+        let size = atlas.packing.size;
+        assert_eq!((uv[2] - uv[0]) * size.0 as f32, 20.0);
+        assert_eq!((uv[3] - uv[1]) * size.1 as f32, 10.0);
+    }
+
+    #[test]
+    fn at_1920_by_1080_the_frame_is_one_and_a_half_times_larger_and_snapped_to_whole_pixels() {
+        let mut art = art();
+        art.prepare(1.5);
+        let frame = art.frame(HUD_PLAYER_SET_CLIP_ID, 0).unwrap();
+        let drawn = quads(&art, (1920, 1080), frame, (640.0, 360.0), WHOLE);
+        let (rect, uv) = drawn[0];
+        assert_rect(rect, [945.0, 531.0, 30.0, 15.0]);
+        let (atlas, _) = art.atlas().unwrap();
+        assert_eq!((uv[2] - uv[0]) * atlas.packing.size.0 as f32, 30.0);
+        let drawn = quads(&art, (1920, 1080), frame, (640.3, 360.0), WHOLE);
+        assert_rect(drawn[0].0, [945.0, 531.0, 30.0, 15.0]);
+    }
+
+    #[test]
+    fn nothing_is_drawn_from_an_atlas_of_another_scale() {
+        let mut art = art();
+        let frame = art.frame(HUD_PLAYER_SET_CLIP_ID, 0).unwrap();
+        assert_eq!(quads(&art, (1280, 720), frame, (640.0, 360.0), WHOLE), []);
+        art.prepare(1.5);
+        assert_eq!(quads(&art, (1280, 720), frame, (640.0, 360.0), WHOLE), []);
+    }
+
+    #[test]
+    fn a_new_scale_rasterises_the_atlas_again_and_the_same_scale_keeps_it() {
+        let mut art = art();
+        assert!(art.atlas().is_none());
+        art.prepare(1.0);
+        let (atlas, first) = art.atlas().unwrap();
+        assert_eq!(atlas.scale, 1.0);
+        let small = atlas.packing.slots[0];
+        art.prepare(1.0);
+        assert_eq!(art.atlas().unwrap().1, first);
+        art.prepare(2.0);
+        let (atlas, second) = art.atlas().unwrap();
+        assert!(second > first);
+        assert_eq!(atlas.scale, 2.0);
+        let large = atlas.packing.slots[0];
+        assert_eq!((large.w, large.h), (small.w * 2, small.h * 2));
+    }
+
+    #[test]
+    fn a_scale_the_art_cannot_be_rasterised_at_hides_it_until_the_scale_changes() {
+        let mut art = art();
+        art.prepare(1.0);
+        art.prepare(10_000.0);
+        assert!(art.atlas().is_none());
+        art.prepare(10_000.0);
+        assert!(art.atlas().is_none());
+        art.prepare(1.0);
+        assert_eq!(art.atlas().unwrap().0.scale, 1.0);
+    }
+
+    #[test]
+    fn every_frame_gets_its_own_slot_holding_its_own_coverage() {
+        let mut art = art();
+        art.prepare(1.0);
+        let (atlas, _) = art.atlas().unwrap();
+        let id = hud_marker_clip_id(TWO_FRAME_TYPE);
+        let covered = |frame: usize| {
+            let entry = &art.clips[art.frame(&id, frame).unwrap().clip];
+            let slot = atlas.packing.slots[entry.first_slot + frame];
+            let width = atlas.packing.size.0;
+            (slot.y..slot.y + slot.h)
+                .flat_map(|y| (slot.x..slot.x + slot.w).map(move |x| (y * width + x) as usize))
+                .filter(|&texel| atlas.coverage[texel] == 255)
+                .count()
+        };
+        assert_eq!(covered(0), 200);
+        assert_eq!(covered(1), 100);
+    }
+
+    const UV: [f32; 4] = [0.25, 0.5, 0.75, 1.0];
+    const QUAD: PxRect = PxRect {
+        x: 100.0,
+        y: 50.0,
+        w: 20.0,
+        h: 10.0,
+    };
+
+    #[test]
+    fn a_quad_inside_the_clip_rectangle_is_kept_whole() {
+        let (rect, uv) = crop(QUAD, UV, WHOLE).unwrap();
+        assert_eq!(rect, QUAD);
+        assert_eq!(uv, UV);
+    }
+
+    #[test]
+    fn a_quad_across_the_clip_rectangle_keeps_the_part_inside_with_its_atlas_coordinates() {
+        let clip = PxRect {
+            x: 110.0,
+            y: 0.0,
+            w: 100.0,
+            h: 55.0,
+        };
+        let (rect, uv) = crop(QUAD, UV, clip).unwrap();
+        assert_eq!(
+            rect,
+            PxRect {
+                x: 110.0,
+                y: 50.0,
+                w: 10.0,
+                h: 5.0
+            }
+        );
+        assert_eq!(uv, [0.5, 0.5, 0.75, 0.75]);
+    }
+
+    #[test]
+    fn a_quad_outside_the_clip_rectangle_or_only_touching_it_is_dropped() {
+        let beside = PxRect {
+            x: 120.0,
+            y: 50.0,
+            w: 30.0,
+            h: 10.0,
+        };
+        let far = PxRect {
+            x: 0.0,
+            y: 0.0,
+            w: 10.0,
+            h: 10.0,
+        };
+        assert_eq!(crop(QUAD, UV, beside), None);
+        assert_eq!(crop(QUAD, UV, far), None);
+    }
+
+    #[test]
+    fn the_builder_crops_a_frame_to_the_clip_rectangle() {
+        let mut art = art();
+        art.prepare(1.0);
+        let frame = art.frame(HUD_PLAYER_SET_CLIP_ID, 0).unwrap();
+        let left_half = PxRect {
+            x: 0.0,
+            y: 0.0,
+            w: 640.0,
+            h: 720.0,
+        };
+        let drawn = quads(&art, (1280, 720), frame, (640.0, 360.0), left_half);
+        assert_rect(drawn[0].0, [630.0, 354.0, 10.0, 10.0]);
+        let right_of = PxRect {
+            x: 651.0,
+            ..left_half
+        };
+        assert_eq!(
+            quads(&art, (1280, 720), frame, (640.0, 360.0), right_of),
+            []
+        );
+    }
+
+    #[test]
+    #[ignore = "needs OPENFO4_INSTALL_DIR with the installed database and art manifest"]
+    fn every_installed_map_marker_type_has_its_compass_clip_with_both_states() {
+        use crate::assets::db::DbClient;
+        use crate::assets::layout::{ASSETS_DIR, data_dir};
+        use crate::assets::pipboy_catalog::load_pipboy_catalog;
+        let install = std::env::var(crate::assets::INSTALL_DIR_VAR).expect("OPENFO4_INSTALL_DIR");
+        let root = format!("{install}/{ASSETS_DIR}");
+        let db = DbClient::new(&format!("{}/data.db", data_dir(&root))).unwrap();
+        let catalog = load_pipboy_catalog(&db).unwrap();
+        let map = catalog.world_map.expect("the Commonwealth map");
+        let types: BTreeSet<u16> = map
+            .markers
+            .iter()
+            .map(|marker| marker.marker_type)
+            .collect();
+        let library = ArtLibrary::load(std::path::Path::new(&root)).unwrap();
+        let mut art = HudArt::load(&library, types.iter().copied(), &[]).unwrap();
+        println!("{} marker types: {types:?}", types.len());
+        for &marker_type in &types {
+            let id = hud_marker_clip_id(marker_type);
+            assert_eq!(art.frame_count(&id), Some(2), "{id}");
+            let clip = library.clip(&id).unwrap();
+            let discovered = std::fs::read(library.frame_path(clip, 0)).unwrap();
+            let undiscovered = std::fs::read(library.frame_path(clip, 1)).unwrap();
+            assert_ne!(discovered, undiscovered, "{id}: both states look the same");
+        }
+        assert_eq!(art.frame_count(HUD_PLAYER_SET_CLIP_ID), Some(1));
+        for scale in [1.0, 1.25, 1.5, 2.0] {
+            art.prepare(scale);
+            let (atlas, _) = art.atlas().expect("the installed art fits an atlas");
+            println!("scale {scale}: atlas {:?}", atlas.packing.size);
+        }
+    }
+}

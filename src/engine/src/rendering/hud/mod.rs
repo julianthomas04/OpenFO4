@@ -2,13 +2,18 @@
 //! meters, the crosshair and the compass on top of the 3D scene. It is the custom-wgpu half
 //! of the HUD design: a single vertex-colored
 //! triangle pipeline whose output is multiplied by a global tint uniform (FO4's
-//! white-art * Pip-Boy-green model). The pass is color-only with no depth — it
+//! white-art * Pip-Boy-green model), plus textured quads of white mask art from the art manifest
+//! ([`art`]) under the same tint. The pass is color-only with no depth — it
 //! slots in after `HiZ` generation and before the egui debug pass in
 //! [`crate::rendering`].
 //!
 //! Every geometry, font and string value comes from the converted `HUDMenu` movie
 //! ([`LAYOUT_KEYS`]); the native engine supplies the meter fill fractions and the tint.
 
+mod art;
+mod art_pipeline;
+mod art_probe;
+mod atlas;
 mod backdrop;
 mod bracket;
 mod clip;
@@ -36,6 +41,11 @@ use crate::rendering::ui_colour::UiTint;
 use crate::rendering::ui_fonts::UiFonts;
 use crate::sim::{CrosshairState, HudSnapshot};
 use crate::ui_layout::{ModuleKeys, UiLayout, UiLayoutError};
+use art::{ArtBuilder, ArtVertex};
+pub use art::{HudArt, HudArtError};
+use art_pipeline::{AtlasTexture, HudArtPipeline};
+use art_probe::ProbeRow;
+pub use art_probe::{ArtProbe, ArtProbeError};
 use compass::CompassSpec;
 use crosshair::{CrosshairSpec, CrosshairWidget};
 use field_text::{FieldText, TextExtent, TextItem};
@@ -47,6 +57,8 @@ use quad::{HudVertex, QuadBuilder};
 use rollover::{RolloverSpec, RolloverWidget};
 
 const INITIAL_VBUF_VERTS: u64 = 1024;
+/// Room for the art quads of a full compass before the buffer has to grow.
+const INITIAL_ART_VBUF_VERTS: u64 = 256;
 
 /// Every layout key the HUD reads, and that the movie's pieces fit together as the HUD needs.
 fn validate(layout: &UiLayout) -> Result<(), UiLayoutError> {
@@ -114,6 +126,7 @@ enum HudPart {
     Compass,
     Rollover,
     Messages,
+    ArtProbe,
 }
 
 impl HudScope {
@@ -129,6 +142,12 @@ impl HudScope {
 struct HudScene {
     /// Retained, cleared+refilled each frame (capacity preserved).
     verts: Vec<HudVertex>,
+    /// The textured quads, drawn beneath `verts`; retained like them.
+    art_verts: Vec<ArtVertex>,
+    /// The art the widgets draw, once [`HudRenderer::install_art`] has loaded it.
+    art: Option<HudArt>,
+    /// What the art probe shows, when it is switched on.
+    probe: Option<ProbeRow>,
     stage: (f32, f32),
     hp: MeterSpec,
     ap: MeterSpec,
@@ -164,6 +183,9 @@ impl HudScene {
     ) -> Self {
         Self {
             verts: Vec::with_capacity(INITIAL_VBUF_VERTS as usize),
+            art_verts: Vec::with_capacity(INITIAL_ART_VBUF_VERTS as usize),
+            art: None,
+            probe: None,
             stage: spec.stage,
             hp: spec.hp,
             ap: spec.ap,
@@ -205,6 +227,7 @@ impl HudScene {
         self.visible = snapshot.visible;
         if !self.visible {
             self.verts.clear();
+            self.art_verts.clear();
             return;
         }
         if scope.shows(HudPart::Crosshair) {
@@ -275,16 +298,78 @@ impl HudScene {
             self.messages.emit(&mut qb, &layout);
         }
         qb.finish();
+        self.compose_art(scope, &layout, fb);
+    }
+
+    /// Lays out the textured quads. The atlas is rasterised at the layout's scale only while
+    /// something shown draws art, so a HUD without art costs no rasterising.
+    fn compose_art(&mut self, scope: HudScope, layout: &Layout, fb: (u32, u32)) {
+        let probe = self
+            .probe
+            .as_ref()
+            .filter(|_| scope.shows(HudPart::ArtProbe));
+        let (Some(art), Some(probe)) = (self.art.as_mut(), probe) else {
+            self.art_verts.clear();
+            return;
+        };
+        art.prepare(layout.scale());
+        let mut builder = ArtBuilder::new(art, &mut self.art_verts, layout, fb);
+        probe.emit(art, &mut builder, self.stage, fb);
+    }
+
+    fn install_art(&mut self, art: HudArt, probe: Option<&ArtProbe>) {
+        self.probe = probe.map(|probe| probe.row(&art));
+        self.art = Some(art);
     }
 }
 
 pub struct HudRenderer {
     pipeline: HudPipeline,
+    art_pipeline: HudArtPipeline,
     tint_bind_group: wgpu::BindGroup,
-    vbuf: wgpu::Buffer,
-    vbuf_verts: u64,
+    vbuf: VertexBuffer,
+    art_vbuf: VertexBuffer,
+    /// The GPU copy of the art atlas, once there is one.
+    atlas_texture: Option<AtlasTexture>,
     scene: HudScene,
     text: FieldText,
+}
+
+/// A vertex buffer that grows to a power of two of bytes when a frame needs more.
+struct VertexBuffer {
+    label: &'static str,
+    buffer: wgpu::Buffer,
+}
+
+impl VertexBuffer {
+    fn new(device: &wgpu::Device, label: &'static str, bytes: u64) -> Self {
+        Self {
+            label,
+            buffer: Self::create(device, label, bytes),
+        }
+    }
+
+    fn create(device: &wgpu::Device, label: &'static str, bytes: u64) -> wgpu::Buffer {
+        device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some(label),
+            size: bytes,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        })
+    }
+
+    /// Writes `bytes` from the start, growing the buffer first when they do not fit.
+    fn write(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, bytes: &[u8]) {
+        let needed = bytes.len() as u64;
+        if needed > self.buffer.size() {
+            self.buffer = Self::create(device, self.label, needed.next_power_of_two());
+        }
+        queue.write_buffer(&self.buffer, 0, bytes);
+    }
+
+    fn slice(&self) -> wgpu::BufferSlice<'_> {
+        self.buffer.slice(..)
+    }
 }
 
 impl HudRenderer {
@@ -307,14 +392,25 @@ impl HudRenderer {
         }
         fonts.require_family(spec.messages.family())?;
         let pipeline = HudPipeline::new(device, format);
+        let art_pipeline = HudArtPipeline::new(device, format, &pipeline.tint_layout);
         let text = FieldText::new(device, queue, format, fonts, glyphon::ColorMode::Accurate);
         let tint_bind_group = pipeline.create_tint_bind_group(device, &tint);
-        let vbuf = Self::create_vbuf(device, INITIAL_VBUF_VERTS);
+        let vertex_bytes = |verts: u64, stride: usize| verts * stride as u64;
         Ok(Self {
             pipeline,
+            art_pipeline,
             tint_bind_group,
-            vbuf,
-            vbuf_verts: INITIAL_VBUF_VERTS,
+            vbuf: VertexBuffer::new(
+                device,
+                "hud_vbuf",
+                vertex_bytes(INITIAL_VBUF_VERTS, std::mem::size_of::<HudVertex>()),
+            ),
+            art_vbuf: VertexBuffer::new(
+                device,
+                "hud_art_vbuf",
+                vertex_bytes(INITIAL_ART_VBUF_VERTS, std::mem::size_of::<ArtVertex>()),
+            ),
+            atlas_texture: None,
             scene: HudScene::new(spec, layout, tint, safe_zone, show_compass),
             text,
         })
@@ -329,13 +425,10 @@ impl HudRenderer {
         self.scene.messages.push(text);
     }
 
-    fn create_vbuf(device: &wgpu::Device, verts: u64) -> wgpu::Buffer {
-        device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("hud_vbuf"),
-            size: verts * std::mem::size_of::<HudVertex>() as u64,
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        })
+    /// Hands the HUD the art its widgets draw, and the probe's clips to show, if any; run once at
+    /// start, after the art is loaded.
+    pub(in crate::rendering) fn install_art(&mut self, art: HudArt, probe: Option<&ArtProbe>) {
+        self.scene.install_art(art, probe);
     }
 
     /// Advance animation and rebuild the retained vertex list from the
@@ -413,15 +506,25 @@ impl HudRenderer {
             .prepare(device, queue, self.scene.fb, &self.scene.text_items);
         let verts = &self.scene.verts;
         if !verts.is_empty() {
-            let needed = verts.len() as u64;
-            if needed > self.vbuf_verts {
-                self.vbuf_verts = needed.next_power_of_two();
-                self.vbuf = Self::create_vbuf(device, self.vbuf_verts);
-            }
-            queue.write_buffer(&self.vbuf, 0, bytemuck::cast_slice(verts));
+            self.vbuf.write(device, queue, bytemuck::cast_slice(verts));
+        }
+        let art_verts = &self.scene.art_verts;
+        if let Some((atlas, generation)) = self.scene.art.as_ref().and_then(HudArt::atlas) {
+            AtlasTexture::sync(
+                &mut self.atlas_texture,
+                device,
+                queue,
+                &self.art_pipeline,
+                atlas,
+                generation,
+            );
+        }
+        if !art_verts.is_empty() {
+            self.art_vbuf
+                .write(device, queue, bytemuck::cast_slice(art_verts));
         }
 
-        // A SINGLE color-only pass for the whole HUD (quads then text). One
+        // A SINGLE color-only pass for the whole HUD (art, quads, then text). One
         // pass, not two: each extra full-screen LoadOp::Load/Store pass costs
         // swapchain bandwidth, which is the dominant per-frame HUD cost.
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -440,10 +543,23 @@ impl HudRenderer {
             timestamp_writes: profiler.render_writes(GpuPass::Hud, SpanPart::Whole),
             multiview_mask: None,
         });
+        // The art first: everything it draws lies beneath the rectangles, as the compass's
+        // marker holders lie beneath its bar in the movie (depth 7 under depth 19).
+        if let Some(atlas) = &self.atlas_texture
+            && !art_verts.is_empty()
+        {
+            self.art_pipeline.draw(
+                &mut pass,
+                &self.tint_bind_group,
+                atlas,
+                self.art_vbuf.slice(),
+                art_verts.len() as u32,
+            );
+        }
         if !verts.is_empty() {
             pass.set_pipeline(&self.pipeline.pipeline);
             pass.set_bind_group(0, &self.tint_bind_group, &[]);
-            pass.set_vertex_buffer(0, self.vbuf.slice(..));
+            pass.set_vertex_buffer(0, self.vbuf.slice());
             pass.draw(0..verts.len() as u32, 0..1);
         }
         // Text (numbers/labels) composited over the bars, in the same pass.
@@ -638,6 +754,41 @@ mod scene_tests {
         assert_eq!(removed.len(), 2, "the bar and its shadow: {removed:?}");
     }
 
+    /// The scene with the test art installed, and the probe showing the player's marker when
+    /// `probe` is set.
+    fn scene_with_art(probe: bool) -> HudScene {
+        let dir = tempfile::tempdir().unwrap();
+        let library = art::test_support::library(dir.path(), vec![], &[]);
+        let probe = probe
+            .then(|| ArtProbe::parse(crate::assets::pipboy_art::HUD_PLAYER_SET_CLIP_ID).unwrap());
+        let art =
+            HudArt::load(&library, [], probe.as_ref().map_or(&[], ArtProbe::clip_ids)).unwrap();
+        let mut scene = scene();
+        scene.install_art(art, probe.as_ref());
+        scene
+    }
+
+    #[test]
+    fn the_art_probe_is_drawn_with_the_hud_at_the_stage_scale_and_hidden_over_the_pip_boy() {
+        let mut scene = scene_with_art(true);
+        compose(&mut scene, HudScope::Full, 0.0, 0.0);
+        let drawn = art::recorded_quads(&scene.art_verts, FB);
+        assert_eq!(drawn.len(), 1);
+        assert_eq!((drawn[0].0.w, drawn[0].0.h), (40.0, 20.0));
+        compose(&mut scene, HudScope::OverPipboy, 0.0, 0.0);
+        assert_eq!(scene.art_verts.len(), 0);
+        compose(&mut scene, HudScope::Full, 0.0, 0.0);
+        assert_eq!(scene.art_verts.len(), 6);
+    }
+
+    #[test]
+    fn without_anything_drawing_art_the_atlas_is_never_rasterised() {
+        let mut scene = scene_with_art(false);
+        compose(&mut scene, HudScope::Full, 0.0, 0.0);
+        assert_eq!(scene.art_verts.len(), 0);
+        assert!(scene.art.as_ref().and_then(HudArt::atlas).is_none());
+    }
+
     #[test]
     fn before_the_player_spawns_nothing_of_the_hud_is_drawn_not_even_the_compass() {
         let mut scene = scene();
@@ -648,6 +799,10 @@ mod scene_tests {
         scene.compose(HudScope::Full, &hidden, false, None, 0.0, 0.0, FB, measure);
         assert!(!scene.visible);
         assert_eq!(scene.verts.len(), 0);
+        let mut probed = scene_with_art(true);
+        compose(&mut probed, HudScope::Full, 0.0, 0.0);
+        probed.compose(HudScope::Full, &hidden, false, None, 0.0, 0.0, FB, measure);
+        assert_eq!(probed.art_verts.len(), 0);
     }
 
     #[test]
@@ -747,6 +902,7 @@ mod scope_tests {
             HudPart::Crosshair,
             HudPart::Compass,
             HudPart::Rollover,
+            HudPart::ArtProbe,
         ] {
             assert!(HudScope::Full.shows(part), "{part:?}");
             assert!(!HudScope::OverPipboy.shows(part), "{part:?}");
