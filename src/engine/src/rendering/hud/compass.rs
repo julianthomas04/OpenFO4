@@ -310,4 +310,38 @@ mod tests {
             assert!(bottom < fb.1 as f32, "{fb:?}");
         }
     }
+
+    #[test]
+    #[ignore = "needs OPENFO4_INSTALL_DIR with the installer's layout documents"]
+    fn the_installed_bar_covers_the_extent_its_shape_declares() {
+        use crate::rendering::hud::shape::stage_rect;
+        let layout = crate::rendering::hud::real_install::installed_layout();
+        let movie = layout.movie(MOVIE).unwrap();
+        let drawn = piece_rects(&layout, &movie, &BAR).unwrap();
+        let declared: Vec<_> = movie
+            .paths_under(BAR.timeline.path)
+            .into_iter()
+            .filter_map(|path| {
+                let shape = movie.shape(&path).ok()?;
+                Some(stage_rect(MOVIE, &path, &shape).unwrap())
+            })
+            .collect();
+        assert_ne!(declared.len(), 0);
+        let extent = |rects: &mut dyn Iterator<Item = [f32; 4]>| {
+            rects.fold([f32::MAX, f32::MAX, f32::MIN, f32::MIN], |e, r| {
+                [
+                    e[0].min(r[0]),
+                    e[1].min(r[1]),
+                    e[2].max(r[2]),
+                    e[3].max(r[3]),
+                ]
+            })
+        };
+        let drawn = extent(&mut drawn.iter().map(|r| [r.x, r.y, r.x + r.w, r.y + r.h]));
+        let declared = extent(&mut declared.iter().map(|r| [r.x, r.y, r.right(), r.bottom()]));
+        println!("drawn {drawn:?} declared {declared:?}");
+        for (drawn, declared) in drawn.into_iter().zip(declared) {
+            assert_close(drawn, declared);
+        }
+    }
 }
