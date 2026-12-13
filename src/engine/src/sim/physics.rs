@@ -12,9 +12,7 @@ use super::carry::{ReleaseReason, THROW_MAX_SPEED};
 use super::collider_user_data::{
     ColliderTag, pack_grid, pack_path, pack_ref, unpack_path, unpack_ref,
 };
-use super::collision::{
-    CellColliderBatch, ObjectColliderGroup, Placement, TerrainColliderSpec, TerrainCollision,
-};
+use super::collision::{CellColliderBatch, ObjectColliderGroup, Placement, TerrainCollision};
 use super::commands::KinematicPose;
 use super::dynamic_body::{
     DYN_ANGULAR_DAMPING, DYN_LINEAR_DAMPING, DYN_SOFT_CCD_PREDICTION, GRAVITY_DYN, body_builder,
@@ -27,14 +25,11 @@ use super::ragdoll_pose::authored_body_poses;
 use super::ragdoll_tuning::RagdollSettings;
 use super::solid_mass::solid_collider;
 use super::sound_pose::{pose_is_sound, vec_is_sound};
-use super::terrain_field::{
-    TerrainColliderMode, TerrainField, TerrainShapeError, build_terrain_shape,
-};
+use super::terrain_field::TerrainField;
 use super::water_materials::{MaterialBuoyancy, WaterBodyProps};
 use super::water_physics::{WaterBodyState, WaterPhysics, WaterQuery, WaterTarget};
 use super::{
-    CellGrid, DynamicPose, EntityId, FIXED_DT, RUNTIME_REF_PLUGIN, RayHit, grid_origin,
-    refr_entity_id,
+    CellGrid, DynamicPose, EntityId, FIXED_DT, RUNTIME_REF_PLUGIN, RayHit, refr_entity_id,
 };
 use crate::bethesda_space::ENGINE_UNITS_PER_METER;
 use crate::footsteps::events::SurfaceMaterial;
@@ -314,8 +309,6 @@ pub(crate) struct PhysicsContext {
     /// The heights of the loaded cells' terrain; their colliders are rebuilt at the start of a
     /// step or a fold, after the cells arrived or left.
     terrain: TerrainField,
-    /// TEMP(terrain-compare): how terrain becomes colliders.
-    terrain_mode: TerrainColliderMode,
     /// The terrain colliders (one per group of neighbouring cells, so not tied to a cell); any
     /// other collider is attributed through the path registry.
     terrain_colliders: HashSet<ColliderHandle>,
@@ -414,7 +407,6 @@ impl PhysicsContext {
             cell_colliders: HashMap::new(),
             ground_ready: HashSet::new(),
             terrain: TerrainField::default(),
-            terrain_mode: TerrainColliderMode::current(),
             terrain_colliders: HashSet::new(),
             shape_cache: HashMap::new(),
             cell_cache_keys: HashMap::new(),
@@ -884,27 +876,13 @@ impl PhysicsContext {
         let mut handles = Vec::new();
 
         match &batch.terrain {
-            TerrainCollision::Present(terrain) => match self.terrain_mode {
-                TerrainColliderMode::Heightfield => match self.terrain.set_cell(grid, terrain) {
-                    Ok(()) => {
-                        self.ground_ready.insert(grid);
-                        self.dirty = true;
-                    }
-                    Err(e) => {
-                        tracing::warn!("collision: terrain of cell {grid:?} is unusable: {e}");
-                    }
-                },
-                TerrainColliderMode::Trimesh => {
-                    // TEMP(terrain-compare)
-                    match self.insert_trimesh_terrain(grid, terrain) {
-                        Ok(handle) => {
-                            handles.push(handle);
-                            self.ground_ready.insert(grid);
-                        }
-                        Err(e) => {
-                            tracing::warn!("collision: terrain of cell {grid:?} is unusable: {e}");
-                        }
-                    }
+            TerrainCollision::Present(terrain) => match self.terrain.set_cell(grid, terrain) {
+                Ok(()) => {
+                    self.ground_ready.insert(grid);
+                    self.dirty = true;
+                }
+                Err(e) => {
+                    tracing::warn!("collision: terrain of cell {grid:?} is unusable: {e}");
                 }
             },
             TerrainCollision::Absent => {
@@ -929,21 +907,6 @@ impl PhysicsContext {
         );
         self.cell_colliders.insert(grid, handles);
         self.cell_cache_keys.insert(grid, keys);
-    }
-
-    /// TEMP(terrain-compare): the terrain of `grid` as its own triangle mesh, built here without
-    /// a disk cache.
-    fn insert_trimesh_terrain(
-        &mut self,
-        grid: CellGrid,
-        terrain: &TerrainColliderSpec,
-    ) -> Result<ColliderHandle, TerrainShapeError> {
-        let collider = ColliderBuilder::new(build_terrain_shape(terrain)?)
-            .position(Pose::from_translation(grid_origin(grid)))
-            .user_data(pack_grid(grid));
-        let handle = self.world.insert_collider(collider, None);
-        self.terrain_colliders.insert(handle);
-        Ok(handle)
     }
 
     /// The object half of a registration: the static colliders it made and the shape-cache keys

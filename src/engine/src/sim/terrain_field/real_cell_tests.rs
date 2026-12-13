@@ -2,7 +2,7 @@
 //! exterior cells around Sanctuary, CPU only.
 //!
 //! Ignored by default (needs an installation). Run with
-//! `OPENFO4_INSTALL_DIR=<install> cargo test --test integration terrain_collider_real_cell -- --ignored --nocapture`;
+//! `OPENFO4_INSTALL_DIR=<install> cargo test --lib terrain_field::real_cell_tests -- --ignored --nocapture`;
 //! `OPENFO4_DB` names another `data.db`.
 //!
 //! The heightfield differs from the meshes in one way only: where two cells share an edge sample
@@ -15,16 +15,17 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use glam::Vec3;
-use openfo4::assets::db::DbClient;
-use openfo4::assets::types::terrain::build_cell_cpu;
-use openfo4::sim::collision::{
-    TERRAIN_QUAD_UNITS, TERRAIN_QUADS_PER_SIDE, TERRAIN_SAMPLES_PER_SIDE, TerrainColliderSpec,
-};
-use openfo4::sim::terrain_field::{build_groups, build_terrain_shape};
-use openfo4::sim::{CELL_SIZE_WORLD, CellGrid, grid_origin};
 use rapier3d::prelude::*;
 
-use crate::common;
+use super::build_groups;
+use super::reference::build_terrain_shape;
+use crate::assets::db::DbClient;
+use crate::assets::db::test_support::installed_database;
+use crate::assets::types::terrain::build_cell_cpu;
+use crate::sim::collision::{
+    TERRAIN_QUAD_UNITS, TERRAIN_QUADS_PER_SIDE, TERRAIN_SAMPLES_PER_SIDE, TerrainColliderSpec,
+};
+use crate::sim::{CELL_SIZE_WORLD, CellGrid, grid_origin};
 
 const COMMONWEALTH: &str = "00003C:Fallout4.esm";
 const SANCTUARY: CellGrid = (-20, 22);
@@ -144,9 +145,9 @@ fn serialized_bytes(shape: &SharedShape) -> usize {
 }
 
 #[test]
-#[ignore = "needs a converted installation (OPENFO4_INSTALL_DIR)"]
+#[ignore = "needs a converted installation (OPENFO4_INSTALL_DIR or OPENFO4_DB)"]
 fn the_heightfield_of_real_cells_matches_their_triangle_meshes() {
-    let db = DbClient::new(common::database_path().to_str().unwrap()).unwrap();
+    let db = installed_database();
     let cells = load_block(&db);
     assert!(
         cells.len() >= 4,

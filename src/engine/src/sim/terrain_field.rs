@@ -8,14 +8,13 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::f32::consts::FRAC_PI_2;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 use glam::{Quat, Vec3};
 use rapier3d::parry::shape::{HeightField, HeightFieldCellStatus, HeightFieldFlags};
 use rapier3d::parry::utils::Array2;
 use rapier3d::prelude::*;
 
-use super::bake::TRIMESH_FLAGS;
 use super::collision::{
     TERRAIN_QUAD_UNITS, TERRAIN_QUADS_PER_SIDE, TERRAIN_SAMPLES_PER_SIDE, TerrainColliderSpec,
     TerrainSpecError,
@@ -180,11 +179,12 @@ pub struct TerrainGroup {
 }
 
 /// One collider per 8-connected group of `cells`, ordered by their smallest cell.
+#[cfg(test)]
 #[allow(
     clippy::implicit_hasher,
     reason = "the loaded cells are one default-hasher map; generalising it would change the API"
 )]
-pub fn build_groups(cells: &HashMap<CellGrid, Arc<[f32]>>) -> Vec<TerrainGroup> {
+pub(super) fn build_groups(cells: &HashMap<CellGrid, Arc<[f32]>>) -> Vec<TerrainGroup> {
     connected_groups(cells.keys().copied())
         .into_iter()
         .map(|members| build_group(cells, members))
@@ -295,112 +295,6 @@ fn build_group(cells: &HashMap<CellGrid, Arc<[f32]>>, members: Vec<CellGrid>) ->
     }
 }
 
-// TEMP(terrain-compare): the per-cell triangle mesh the heightfield replaces, kept for the
-// OPENFO4_TERRAIN_COLLIDER=trimesh comparison and as the test reference. When the switch is
-// removed, `TERRAIN_TRIMESH_FLAGS`, `terrain_mesh` and `build_terrain_shape` below move to
-// test-only code: the unit tests and tests/integration/terrain_collider_real_cell.rs use them
-// as the reference.
-
-/// TEMP(terrain-compare): which collider the terrain gets.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum TerrainColliderMode {
-    Heightfield,
-    /// One triangle mesh per cell, built at load without a disk cache.
-    Trimesh,
-}
-
-impl TerrainColliderMode {
-    const ENV_VAR: &'static str = "OPENFO4_TERRAIN_COLLIDER";
-
-    /// `trimesh` selects the triangle meshes; anything else, or nothing, the heightfield.
-    fn parse(value: Option<&str>) -> Self {
-        match value {
-            Some("trimesh") => Self::Trimesh,
-            _ => Self::Heightfield,
-        }
-    }
-
-    fn name(self) -> &'static str {
-        match self {
-            Self::Heightfield => "heightfield",
-            Self::Trimesh => "trimesh",
-        }
-    }
-
-    /// The mode of this run: the variable is read once, and the mode logged once.
-    pub fn current() -> Self {
-        static MODE: OnceLock<TerrainColliderMode> = OnceLock::new();
-        *MODE.get_or_init(|| {
-            let mode = Self::parse(std::env::var(Self::ENV_VAR).ok().as_deref());
-            tracing::info!("terrain collider mode: {}", mode.name());
-            mode
-        })
-    }
-}
-
-/// TEMP(terrain-compare): when the switch is removed this moves to test-only code: the unit
-/// tests and `tests/integration/terrain_collider_real_cell.rs` use it as the reference.
-///
-/// Terrain additionally gets `ORIENTED`, which computes outward pseudo-normals for a
-/// heightmap-derived mesh with consistent winding. It was meant to push a body whose centre
-/// crossed the surface back out, but measured on a standalone probe it has no such effect: a
-/// body below the surface falls through with or without the flag.
-const TERRAIN_TRIMESH_FLAGS: TriMeshFlags = TRIMESH_FLAGS.union(TriMeshFlags::ORIENTED);
-
-#[derive(Debug, thiserror::Error)]
-pub enum TerrainShapeError {
-    #[error("terrain heights are unusable: {0}")]
-    Spec(#[from] TerrainSpecError),
-    #[error("trimesh construction failed: {0}")]
-    Trimesh(TriMeshBuilderError),
-}
-
-/// TEMP(terrain-compare): when the switch is removed this moves to test-only code: the unit
-/// tests and `tests/integration/terrain_collider_real_cell.rs` use it as the reference.
-///
-/// The vertices and triangles of a cell's terrain in cell-local space (origin at the south-west
-/// corner, height as given), laid out exactly as the renderer's terrain mesh: vertex
-/// `sx * 33 + sy`, and per quad the triangles `(i00, i10, i01)` and `(i10, i11, i01)`.
-fn terrain_mesh(heights: &[f32]) -> (Vec<Vec3>, Vec<[u32; 3]>) {
-    let side = TERRAIN_SAMPLES_PER_SIDE;
-    let vertices = heights
-        .iter()
-        .enumerate()
-        .map(|(index, &height)| {
-            let (sx, sy) = (index / side, index % side);
-            Vec3::new(
-                sx as f32 * TERRAIN_QUAD_UNITS,
-                height,
-                -(sy as f32 * TERRAIN_QUAD_UNITS),
-            )
-        })
-        .collect();
-    let mut indices = Vec::with_capacity(TERRAIN_QUADS_PER_SIDE * TERRAIN_QUADS_PER_SIDE * 2);
-    for sx in 0..TERRAIN_QUADS_PER_SIDE {
-        for sy in 0..TERRAIN_QUADS_PER_SIDE {
-            let at = |dx: usize, dy: usize| ((sx + dx) * side + sy + dy) as u32;
-            indices.push([at(0, 0), at(1, 0), at(0, 1)]);
-            indices.push([at(1, 0), at(1, 1), at(0, 1)]);
-        }
-    }
-    (vertices, indices)
-}
-
-/// TEMP(terrain-compare): when the switch is removed this moves to test-only code: the unit
-/// tests and `tests/integration/terrain_collider_real_cell.rs` use it as the reference.
-///
-/// The terrain trimesh of one cell in cell-local space: its collider sits at
-/// [`grid_origin`]. The heights are validated first because parry builds its BVH from them
-/// unchecked, which aborts the process (`panic = "abort"`) on a NaN.
-pub fn build_terrain_shape(
-    terrain: &TerrainColliderSpec,
-) -> Result<SharedShape, TerrainShapeError> {
-    terrain.validate()?;
-    let (vertices, indices) = terrain_mesh(&terrain.heights);
-    SharedShape::trimesh_with_flags(vertices, indices, TERRAIN_TRIMESH_FLAGS)
-        .map_err(TerrainShapeError::Trimesh)
-}
-
 /// The world-space box around the terrain of `grid`.
 fn cell_bounds(grid: CellGrid, heights: &[f32]) -> Aabb {
     let (low, high) = heights.iter().fold(
@@ -415,7 +309,13 @@ fn cell_bounds(grid: CellGrid, heights: &[f32]) -> Aabb {
 }
 
 #[cfg(test)]
+mod real_cell_tests;
+#[cfg(test)]
+mod reference;
+
+#[cfg(test)]
 mod tests {
+    use super::reference::build_terrain_shape;
     use super::*;
     use crate::assets::db::landscapes::Landscape;
     use crate::assets::types::terrain::{TerrainCellCpu, build_cell_cpu};
@@ -560,15 +460,6 @@ mod tests {
         });
         key.sort_unstable();
         key
-    }
-
-    #[test]
-    fn only_the_word_trimesh_selects_the_triangle_meshes() {
-        let parse = TerrainColliderMode::parse;
-        assert_eq!(parse(Some("trimesh")), TerrainColliderMode::Trimesh);
-        assert_eq!(parse(None), TerrainColliderMode::Heightfield);
-        assert_eq!(parse(Some("heightfield")), TerrainColliderMode::Heightfield);
-        assert_eq!(parse(Some("Trimesh ")), TerrainColliderMode::Heightfield);
     }
 
     #[test]

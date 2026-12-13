@@ -595,46 +595,30 @@ fn a_cell_whose_terrain_has_a_non_finite_height_gets_no_ground_and_does_not_pani
     assert!(context.terrain_colliders.is_empty());
 }
 
-/// TEMP(terrain-compare)
 #[test]
-fn both_terrain_collider_modes_give_a_cell_ground_that_goes_with_the_cell() {
-    use crate::sim::terrain_field::TerrainColliderMode;
+fn a_cell_gets_ground_that_goes_with_the_cell() {
+    let mut context = wake_context();
+    context.add_cell(GROUND_CELL, &ground_batch(), None);
+    context.fold();
 
-    for mode in [
-        TerrainColliderMode::Heightfield,
-        TerrainColliderMode::Trimesh,
-    ] {
-        let mut context = wake_context();
-        context.terrain_mode = mode;
-        context.add_cell(GROUND_CELL, &ground_batch(), None);
-        context.fold();
+    assert!(context.spawn_ready(GROUND_CELL));
+    assert_eq!(context.terrain_colliders.len(), 1);
+    let ground = context.raycast_down(Vec3::new(100.0, 50.0, -100.0), 100.0);
+    assert!(ground.is_some_and(|y| y.abs() < 1e-3), "{ground:?}");
+    assert!(matches!(
+        context.ground_surface(Vec3::new(100.0, 50.0, -100.0), 100.0),
+        SurfaceMaterial::Terrain { .. }
+    ));
 
-        assert!(context.spawn_ready(GROUND_CELL), "{mode:?}");
-        assert_eq!(context.terrain_colliders.len(), 1, "{mode:?}");
-        let ground = context.raycast_down(Vec3::new(100.0, 50.0, -100.0), 100.0);
-        assert!(
-            ground.is_some_and(|y| y.abs() < 1e-3),
-            "{mode:?}: {ground:?}"
-        );
-        assert!(
-            matches!(
-                context.ground_surface(Vec3::new(100.0, 50.0, -100.0), 100.0),
-                SurfaceMaterial::Terrain { .. }
-            ),
-            "{mode:?}"
-        );
-
-        context.remove_cell(GROUND_CELL);
-        context.fold();
-        assert!(context.terrain_colliders.is_empty(), "{mode:?}");
-        assert_eq!(context.collider_count(), 0, "{mode:?}");
-        assert!(
-            context
-                .raycast_down(Vec3::new(100.0, 50.0, -100.0), 100.0)
-                .is_none(),
-            "{mode:?}"
-        );
-    }
+    context.remove_cell(GROUND_CELL);
+    context.fold();
+    assert!(context.terrain_colliders.is_empty());
+    assert_eq!(context.collider_count(), 0);
+    assert!(
+        context
+            .raycast_down(Vec3::new(100.0, 50.0, -100.0), 100.0)
+            .is_none()
+    );
 }
 
 #[test]
@@ -2013,6 +1997,7 @@ mod scene_rays {
     use crate::sim::collision::{
         TERRAIN_QUAD_UNITS, TERRAIN_SAMPLES_PER_SIDE as SIDE, TerrainColliderSpec,
     };
+    use crate::sim::grid_origin;
     use crate::sim::terrain_field::build_groups;
 
     /// Above every surface of the fixture.
