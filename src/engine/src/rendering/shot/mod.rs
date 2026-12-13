@@ -3,6 +3,11 @@
 //! interface and quits. With `OPENFO4_SHOT_LOADSCREEN=<editor id or form key>` as well, it then
 //! opens that loading screen over the world with its camera pinned, waits until its background,
 //! model and panel are shown, and photographs that instead.
+//!
+//! With `OPENFO4_SHOT_FIRST_PERSON=1` the player walks at the spawn instead of a parked free
+//! camera, so the first-person body is drawn; `OPENFO4_PIPBOY_OPEN` then raises the Pip-Boy and
+//! the shot waits until it is up. The wrist screen is part of the scene and is painted; the
+//! window interface (HUD, hint bar, developer UI) stays hidden.
 
 mod config;
 mod driver;
@@ -12,7 +17,10 @@ use std::time::{Duration, Instant};
 
 use winit::dpi::PhysicalSize;
 
-pub use config::{SHOT_ENV, SHOT_LOADING_SCREEN_ENV, ShotConfig, ShotConfigError, shot_requested};
+pub use config::{
+    SHOT_ENV, SHOT_LOADING_SCREEN_ENV, ShotConfig, ShotConfigError, shot_parks_camera,
+    shot_requested,
+};
 pub use gate::Blocker;
 
 use crate::rendering::frame_capture::FrameCaptureError;

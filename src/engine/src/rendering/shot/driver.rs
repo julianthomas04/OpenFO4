@@ -4,7 +4,7 @@ use std::time::Instant;
 
 use winit::dpi::PhysicalSize;
 
-use super::gate::{ShotFrame, ShotGate, ShotStep};
+use super::gate::{ShotFrame, ShotGate, ShotStep, pipboy_ready};
 use super::{LoadingScreenStage, Progress, ShotError};
 use crate::game_flow::Phase;
 use crate::rendering::State;
@@ -94,6 +94,10 @@ impl State {
     }
 
     fn shot_frame(&self, loading_screen_pending: bool) -> ShotFrame {
+        let first_person = self
+            .shot
+            .as_ref()
+            .is_some_and(|shot| shot.config.first_person);
         ShotFrame {
             loading_screen_pending,
             world_shown: self.flow.phase() == Phase::InGame && self.flow.overlay_alpha() == 0.0,
@@ -104,6 +108,13 @@ impl State {
                 .sim
                 .weather_snapshot()
                 .is_none_or(|weather| weather.previous.is_none()),
+            player_placed: !first_person || self.sim.player_eye().is_some(),
+            pipboy_ready: !first_person
+                || pipboy_ready(
+                    self.pipboy_env.open.is_some(),
+                    self.sim.pipboy_snapshot().model.open,
+                    self.sim.pipboy_presence(),
+                ),
             exposure: self.lighting.exposure.readout.exposure,
         }
     }

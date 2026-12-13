@@ -143,7 +143,7 @@ impl State {
             FlowAction::BeginPlay(location) => self.begin_play(&location),
             FlowAction::ReleaseFoldHold => self.sim.set_fold_hold(false),
             FlowAction::LockCursor => {
-                self.mouse_capture.set_locked(!self.freeze_camera);
+                self.mouse_capture.set_locked(!self.release_cursor);
                 self.mouse_capture.apply(&self.window);
             }
             FlowAction::UnlockCursor => {

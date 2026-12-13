@@ -776,6 +776,7 @@ pub struct State {
     sim: SimWorld,
     input_mode: InputMode,
     freeze_camera: bool,
+    release_cursor: bool,
     walk_keys: WalkKeys,
     grab_input: GrabInput,
     /// Reach and grab hold of the E key, from one source.
@@ -1461,6 +1462,7 @@ impl State {
             gpu,
             mouse_capture,
             freeze_camera,
+            release_cursor,
         } = parts;
         let GpuContext {
             surface,
@@ -2196,6 +2198,7 @@ impl State {
             sim,
             input_mode: InputMode::Walk,
             freeze_camera,
+            release_cursor,
             walk_keys: WalkKeys::default(),
             grab_input: GrabInput::new(pick.grab_hold()),
             pick,
