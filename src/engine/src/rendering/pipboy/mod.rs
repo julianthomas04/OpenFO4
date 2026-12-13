@@ -30,6 +30,7 @@ use std::time::Instant;
 use egui::emath::TSTransform;
 use egui::{Color32, Id, LayerId, Order, Pos2, RawInput, Rect, Vec2};
 use winit::event::WindowEvent;
+use winit::keyboard::KeyCode;
 
 use self::art::ArtCache;
 use self::bottom_bar::{BarInputs, BottomBarLayout};
@@ -267,6 +268,12 @@ impl PipBoyScreen {
             self.dispatch(input, snapshot);
         }
         translated.consumed
+    }
+
+    pub fn handle_key(&mut self, code: KeyCode, pressed: bool, snapshot: &PipBoySnapshot<'_>) {
+        if let Some(input) = input::translate_key(code, pressed, false) {
+            self.dispatch(input, snapshot);
+        }
     }
 
     fn active_tab_is_modal(&mut self) -> bool {
@@ -599,6 +606,12 @@ impl PipBoy {
         snapshot: &PipBoySnapshot<'_>,
     ) -> bool {
         self.screen.handle_window_event(event, snapshot)
+    }
+
+    /// A key the Pip-Boy takes as if its window event had arrived: the replay of recorded input
+    /// has the key code without the event.
+    pub fn handle_key(&mut self, code: KeyCode, pressed: bool, snapshot: &PipBoySnapshot<'_>) {
+        self.screen.handle_key(code, pressed, snapshot);
     }
 
     /// Lets the Pip-Boy track window events it does not own while closed (the cursor).

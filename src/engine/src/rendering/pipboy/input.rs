@@ -144,6 +144,13 @@ pub fn wheel_notches(delta: MouseScrollDelta) -> f32 {
     }
 }
 
+/// The shell input of a key press; releases and repeats of keys that do not repeat give none.
+pub fn translate_key(code: KeyCode, pressed: bool, repeat: bool) -> Option<ShellInput> {
+    let input = ShellInput::from(key_binding(code).filter(|_| pressed)?);
+    let allowed_repeat = matches!(input, ShellInput::Nav(nav) if REPEATING.contains(&nav));
+    (!repeat || allowed_repeat).then_some(input)
+}
+
 /// The result of one window event: whether the Pip-Boy swallowed it and the inputs it produced.
 #[derive(Debug, Default, PartialEq)]
 pub struct Translated {
@@ -215,16 +222,12 @@ impl InputTranslator {
         match event {
             WindowEvent::KeyboardInput { event, .. } => {
                 out.consumed = true;
-                if let (PhysicalKey::Code(code), ElementState::Pressed) =
-                    (event.physical_key, event.state)
-                    && let Some(binding) = key_binding(code)
-                {
-                    let input = ShellInput::from(binding);
-                    let allowed_repeat =
-                        matches!(input, ShellInput::Nav(nav) if REPEATING.contains(&nav));
-                    if !event.repeat || allowed_repeat {
-                        out.inputs.push(input);
-                    }
+                if let PhysicalKey::Code(code) = event.physical_key {
+                    out.inputs.extend(translate_key(
+                        code,
+                        event.state == ElementState::Pressed,
+                        event.repeat,
+                    ));
                 }
             }
             WindowEvent::CursorMoved { .. } => {
