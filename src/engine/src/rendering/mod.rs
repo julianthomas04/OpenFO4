@@ -4340,9 +4340,10 @@ impl State {
         drop(sim_tick_span);
         let look = (self.input_mode == InputMode::Walk)
             .then(|| (self.camera_controller.yaw(), self.camera_controller.pitch()));
-        self.first_person
+        let followed = self
+            .first_person
             .sync(&mut self.characters, &mut self.sim, look);
-        self.follow_pipboy_wrist();
+        self.follow_pipboy_wrist(followed);
         self.follow_carry_outcome();
         // After the camera follows the player: placement needs this frame's eye and look direction.
         self.auto_characters.tick(

@@ -9,7 +9,7 @@ use crate::anim::actor::first_person::load_first_person_animation;
 use crate::anim::skeleton::Trs;
 use crate::assets::db::DbClient;
 use crate::rendering::first_person::attachment::RigidAttachment;
-use crate::rendering::first_person::body::{BodyError, BodyView, FirstPersonBody};
+use crate::rendering::first_person::body::{BodyError, BodyView, CameraPose, FirstPersonBody};
 use crate::rendering::pipboy::screen_mapping::{ProjectedScreen, ScreenSurface};
 use crate::rendering::skinning::CharacterSystem;
 use crate::rendering::skinning::materials::{CharacterGpuContext, NodeMaterial};
@@ -93,29 +93,35 @@ impl FirstPersonPlayer {
     }
 
     /// Poses the body for this frame from the sim's player pose, looking along `look` (yaw and
-    /// pitch); hides it without a look (free camera) or without a placed player.
+    /// pitch); hides it without a look (free camera) or without a placed player. While the
+    /// Pip-Boy is anywhere but down, returns the view on the animated camera bone.
     pub fn sync(
         &mut self,
         characters: &mut CharacterSystem,
         sim: &mut SimWorld,
         look: Option<(f32, f32)>,
-    ) {
+    ) -> Option<CameraPose> {
         for event in sim.drain_player_anim_events() {
             tracing::trace!(target: ANIMATION_EVENT_TARGET, "{event:?}");
         }
         let view = look
             .zip(sim.player_eye())
             .map(|((yaw, pitch), eye)| BodyView { eye, yaw, pitch });
+        let leads_view = !sim.pipboy_presence().is_down();
         let (Some(view), Some(pose)) = (view, sim.player_pose(&mut self.pose)) else {
             self.hide(characters);
-            return;
+            return None;
         };
-        let shown = match self.body.show(characters, pose, &view) {
-            Ok(carrier) => self.pipboy.show(characters, &carrier).map_err(|error| {
-                error_once(&format!("first-person-pipboy:{error}"), || {
-                    format!("first-person Pip-Boy: {error}")
-                });
-            }),
+        let shown = match self.body.show(characters, pose, &view, leads_view) {
+            Ok(shown) => self
+                .pipboy
+                .show(characters, &shown.carrier)
+                .map(|()| shown.camera)
+                .map_err(|error| {
+                    error_once(&format!("first-person-pipboy:{error}"), || {
+                        format!("first-person Pip-Boy: {error}")
+                    });
+                }),
             Err(error) => {
                 error_once(&format!("first-person-body:{error}"), || {
                     format!("first-person body: {error}")
@@ -123,9 +129,10 @@ impl FirstPersonPlayer {
                 Err(())
             }
         };
-        if shown.is_err() {
+        shown.unwrap_or_else(|()| {
             self.hide(characters);
-        }
+            None
+        })
     }
 
     /// The Pip-Boy's screen as seen through `view_proj` in a window `window_px` large; `None`

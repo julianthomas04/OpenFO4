@@ -52,11 +52,31 @@ pub struct BodyView {
     pub pitch: f32,
 }
 
+/// Where the view is while it follows the animated `Camera` bone, in engine space.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CameraPose {
+    pub eye: Vec3,
+    pub forward: Vec3,
+    pub up: Vec3,
+}
+
+/// The body as shown this frame.
+#[derive(Clone, Copy, Debug)]
+pub struct ShownBody<'a> {
+    /// The pose and place attachments follow.
+    pub carrier: CarrierPose<'a>,
+    /// The view on the animated camera bone, while the body was asked to lead the view.
+    pub camera: Option<CameraPose>,
+}
+
 /// The first-person body, loaded once and added to a `CharacterSystem` while shown.
 pub struct FirstPersonBody {
     rig: Arc<CreatureRig>,
     id: Option<CharacterId>,
     camera: JointIndex,
+    /// The model-space camera bone the body is anchored by while it leads the view: the animated
+    /// bone of the frame the leading began, so the view does not jump when it starts.
+    camera_reference: Option<Mat4>,
     local: Vec<Trs>,
     model: Vec<Mat4>,
 }
@@ -86,6 +106,7 @@ impl FirstPersonBody {
             rig,
             id: None,
             camera,
+            camera_reference: None,
         })
     }
 
@@ -94,15 +115,17 @@ impl FirstPersonBody {
         &self.rig
     }
 
-    /// Shows the body in `local_pose` (the first joints of the rig, the rest at rest) with its
-    /// `Camera` bone at the eye, facing and pitched like the view; returns the pose and place the
-    /// attachments follow.
+    /// Shows the body in `local_pose` (the first joints of the rig, the rest at rest), facing and
+    /// pitched like the view. Its animated `Camera` bone sits at the eye; while it `leads_view`,
+    /// the bone as it was when the leading began sits there instead and the animated bone gives
+    /// the view, as the original's camera follows the arm raising the Pip-Boy.
     pub fn show(
         &mut self,
         system: &mut CharacterSystem,
         local_pose: &[Trs],
         view: &BodyView,
-    ) -> Result<CarrierPose<'_>, BodyError> {
+        leads_view: bool,
+    ) -> Result<ShownBody<'_>, BodyError> {
         let joints = self.local.len();
         if local_pose.len() > joints {
             return Err(BodyError::PoseLength {
@@ -112,7 +135,14 @@ impl FirstPersonBody {
         }
         self.local[..local_pose.len()].copy_from_slice(local_pose);
         local_to_model(&self.rig.skeleton, &self.local, &mut self.model)?;
-        let transform = view_transform(view, self.model[usize::from(self.camera)]);
+        let animated = self.model[usize::from(self.camera)];
+        let anchor = if leads_view {
+            *self.camera_reference.get_or_insert(animated)
+        } else {
+            self.camera_reference = None;
+            animated
+        };
+        let transform = view_transform(view, anchor);
         let id = match self.id {
             Some(id) => id,
             None => *self
@@ -122,14 +152,18 @@ impl FirstPersonBody {
         let character = system.character_mut(id).ok_or(BodyError::NotSpawned)?;
         character.set_model_pose(&self.model);
         character.set_transform(transform);
-        Ok(CarrierPose {
-            model_pose: &self.model,
-            transform,
+        Ok(ShownBody {
+            carrier: CarrierPose {
+                model_pose: &self.model,
+                transform,
+            },
+            camera: leads_view.then(|| followed_camera(transform, animated, anchor)),
         })
     }
 
     /// Takes the body out of the character system until it is shown again.
     pub fn hide(&mut self, system: &mut CharacterSystem) {
+        self.camera_reference = None;
         if let Some(id) = self.id.take() {
             system.queue_despawn(id);
         }
@@ -143,6 +177,19 @@ fn view_transform(view: &BodyView, camera: Mat4) -> Mat4 {
     Mat4::from_translation(view.eye)
         * Mat4::from_quat(facing * Quat::from_rotation_x(view.pitch))
         * Mat4::from_translation(-camera.w_axis.truncate())
+}
+
+/// The view on the model-space `animated` camera joint of a body placed by `transform`: at the
+/// joint, turned by as much as the joint turned from `reference`.
+fn followed_camera(transform: Mat4, animated: Mat4, reference: Mat4) -> CameraPose {
+    let (_, animated_rotation, animated_position) = animated.to_scale_rotation_translation();
+    let (_, reference_rotation, _) = reference.to_scale_rotation_translation();
+    let turn = animated_rotation * reference_rotation.inverse();
+    CameraPose {
+        eye: transform.transform_point3(animated_position),
+        forward: transform.transform_vector3(turn * Vec3::NEG_Z).normalize(),
+        up: transform.transform_vector3(turn * Vec3::Y).normalize(),
+    }
 }
 
 #[cfg(test)]
@@ -169,5 +216,58 @@ mod tests {
                 look_direction(yaw, pitch)
             );
         }
+    }
+
+    fn level_view() -> BodyView {
+        BodyView {
+            eye: Vec3::new(100.0, 5.0, -40.0),
+            yaw: 0.8,
+            pitch: 0.0,
+        }
+    }
+
+    #[test]
+    fn a_camera_bone_still_at_its_reference_leaves_the_view_where_it_was() {
+        let reference = Mat4::from_rotation_translation(
+            Quat::from_rotation_x(-FRAC_PI_2),
+            Vec3::new(0.3, 12.0, -0.5),
+        );
+        let view = BodyView {
+            pitch: 0.4,
+            ..level_view()
+        };
+        let camera = followed_camera(view_transform(&view, reference), reference, reference);
+        assert!(camera.eye.abs_diff_eq(view.eye, 1e-4), "{}", camera.eye);
+        assert!(
+            camera
+                .forward
+                .abs_diff_eq(look_direction(view.yaw, view.pitch), 1e-5),
+            "{}",
+            camera.forward
+        );
+    }
+
+    #[test]
+    fn the_view_rises_and_turns_with_the_camera_bone() {
+        let reference = Mat4::from_translation(Vec3::new(0.0, 12.0, 0.0));
+        let turn = 0.3;
+        let animated =
+            Mat4::from_rotation_translation(Quat::from_rotation_y(turn), Vec3::new(0.0, 12.5, 0.0));
+        let view = level_view();
+        let camera = followed_camera(view_transform(&view, reference), animated, reference);
+        assert!(
+            camera.eye.abs_diff_eq(view.eye + Vec3::Y * 0.5, 1e-4),
+            "{}",
+            camera.eye
+        );
+        assert!(
+            camera
+                .forward
+                .abs_diff_eq(look_direction(view.yaw - turn, 0.0), 1e-5),
+            "{} vs {}",
+            camera.forward,
+            look_direction(view.yaw - turn, 0.0)
+        );
+        assert!(camera.up.abs_diff_eq(Vec3::Y, 1e-5), "{}", camera.up);
     }
 }
