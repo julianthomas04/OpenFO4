@@ -28,7 +28,7 @@ struct LookedInto {
 #[derive(Debug, Default)]
 pub(super) struct QuickLoot {
     looked_into: Option<LookedInto>,
-    /// Advances with every change the list shows: another container, a take, another selection.
+    /// Advances with every change the list shows: another container or a take.
     revision: u64,
 }
 
