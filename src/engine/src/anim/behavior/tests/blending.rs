@@ -390,3 +390,62 @@ fn a_latched_annotator_that_already_stepped_does_not_hand_over_a_second_step() {
         ["Run"]
     );
 }
+
+/// A root blender of a full-pose clip at x = 4 (weight 1) and a nested blender over `nested`
+/// (clip file, x, weight variable name and value) with weight 1.
+fn full_pose_beside_a_nested_blender(
+    nested: &[(&str, f32, bool, f32)],
+) -> (BehaviorFile, TestClips) {
+    let mut graph = Graph::new("Behaviors/Test.hkx");
+    let base_clip = graph.clip("BaseClip", "Base.hkx", "looping");
+    let mut clips = TestClips::default().with("Base.hkx", constant_clip("Base", 1.0, 4.0));
+    let mut inner_children = Vec::new();
+    for (file, x, additive, weight) in nested {
+        let generator = graph.clip(file, file, "looping");
+        clips = if *additive {
+            clips.with_additive(file, delta_clip(file, *x))
+        } else {
+            clips.with(file, constant_clip(file, 1.0, *x))
+        };
+        inner_children.push(graph.blender_child(generator, *weight, None));
+    }
+    let inner = graph.blender("Inner", &inner_children, &[]);
+    let base = graph.blender_child(base_clip, 1.0, None);
+    let layers = graph.blender_child(inner, 1.0, None);
+    let root = graph.blender("Root", &[base, layers], &[]);
+    (graph.file(root), clips)
+}
+
+#[test]
+fn a_nested_blender_of_additive_children_layers_its_deltas_on_the_full_pose_beside_it() {
+    let (file, mut clips) = full_pose_beside_a_nested_blender(&[
+        ("TurnAdd.hkx", 0.5, true, 1.0),
+        ("JiggleAdd.hkx", 0.25, true, 1.0),
+    ]);
+    let mut instance = instance(&file, &mut clips);
+
+    assert_close(root_x(&tick(&mut instance, 0.1)), 4.75);
+}
+
+#[test]
+fn the_weights_of_a_nested_additive_blenders_children_scale_their_deltas() {
+    let (file, mut clips) = full_pose_beside_a_nested_blender(&[
+        ("TurnAdd.hkx", 0.5, true, 0.5),
+        ("JiggleAdd.hkx", 0.25, true, 1.0),
+    ]);
+    let mut instance = instance(&file, &mut clips);
+
+    assert_close(root_x(&tick(&mut instance, 0.1)), 4.5);
+}
+
+#[test]
+fn a_nested_blender_that_also_has_a_full_pose_child_stays_a_full_pose() {
+    let (file, mut clips) = full_pose_beside_a_nested_blender(&[
+        ("Pose.hkx", 2.0, false, 1.0),
+        ("TurnAdd.hkx", 0.5, true, 1.0),
+    ]);
+    let mut instance = instance(&file, &mut clips);
+
+    // Inner: the full pose 2 with the delta on top = 2.5; the root averages it with 4.
+    assert_close(root_x(&tick(&mut instance, 0.1)), 3.25);
+}

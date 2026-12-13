@@ -1,7 +1,9 @@
 //! Blender generators: child weights (direct or parametric), the reference pose below the weight
 //! threshold, per-child bone weights, synchronized cycles, and additive children applied on top.
 
-use super::query::{View, output_is_additive, sync_duration as child_sync_duration};
+use super::query::{
+    View, output_additive_mode, output_is_additive, sync_duration as child_sync_duration,
+};
 use std::ops::Range;
 
 use super::{
@@ -13,7 +15,7 @@ use crate::anim::behavior::graph::{
     blender_params,
 };
 use crate::anim::behavior::names::EventId;
-use crate::anim::pose_ops::sync_normalized_time_advance;
+use crate::anim::pose_ops::{AdditiveMode, sync_normalized_time_advance};
 use crate::utils::warn_once;
 
 #[derive(Clone, Debug, Default)]
@@ -24,6 +26,9 @@ pub(in crate::anim::behavior) struct BlenderState {
     additive_weights: Vec<f32>,
     /// Weight of the reference pose when the children's total is below the threshold.
     reference_weight: f32,
+    /// Set when every child outputs deltas of one order (see [`delta_mode`]): the blend then
+    /// layers the deltas and outputs deltas.
+    delta_mode: Option<AdditiveMode>,
     /// Shared normalized cycle position of synchronized children.
     phase: f32,
     /// The child whose annotations a synchronized blend keeps for the current cycle.
@@ -62,11 +67,32 @@ pub(super) fn child_generator(behavior: &CompiledBehavior, child: NodeId) -> Opt
     child_info(behavior, child)?.generator
 }
 
+/// The order the deltas of a blender apply in when every child it blends outputs deltas of that
+/// one order. Such a blender layers its children's deltas, each at its own weight, and outputs
+/// deltas itself, so a blender above it applies them on top of its full pose instead of
+/// averaging them in as a pose near the reference. `None` for a blender with a full-pose child,
+/// with deltas of different orders, or without children.
+///
+/// Assumed, not read from Havok: that a blend of additive animations is additive and layers (the
+/// weights are not normalized). The data supports it: the weapon graphs blend only additive jiggle
+/// and turn clips under such a blender, and without it the arms come out about half way to the
+/// reference pose.
+pub(super) fn delta_mode(view: View<'_>, node: &BlenderNode) -> Option<AdditiveMode> {
+    let mut modes = node
+        .children
+        .iter()
+        .filter_map(|&child| child_generator(view.behavior, child))
+        .map(|generator| output_additive_mode(view, generator));
+    let first = modes.next()??;
+    modes.all(|mode| mode == Some(first)).then_some(first)
+}
+
 pub(super) fn activate(ctx: &mut Ctx<'_>, id: NodeId) {
     let state = state(ctx, id);
     state.weights.clear();
     state.additive_weights.clear();
     state.reference_weight = 0.0;
+    state.delta_mode = None;
     state.phase = 0.0;
     state.annotator = None;
 }
@@ -206,6 +232,7 @@ pub(super) fn advance(ctx: &mut Ctx<'_>, id: NodeId, node: &BlenderNode, dt: f32
     for &child in &node.children {
         visit(ctx, child, 0.0);
     }
+    blender.delta_mode = delta_mode(ctx.view(), node);
     let scratch = &mut blender.scratch;
     scratch.generators.clear();
     scratch.generators.extend(
@@ -352,6 +379,12 @@ pub(super) fn generate_blend(ctx: &mut Ctx<'_>, id: NodeId, node: &BlenderNode, 
     let behavior = ctx.behavior;
     let rest = &behavior.rest_pose;
     let blender = std::mem::take(state(ctx, id));
+    if let Some(mode) = blender.delta_mode {
+        out.identity_delta(mode);
+        apply_additive_children(ctx, node, &blender.additive_weights, out, true);
+        *state(ctx, id) = blender;
+        return;
+    }
     for (&child, &weight) in node.children.iter().zip(&blender.weights) {
         let Some(info) = child_info(behavior, child).filter(|_| weight > 0.0) else {
             continue;
@@ -379,7 +412,22 @@ pub(super) fn generate_blend(ctx: &mut Ctx<'_>, id: NodeId, node: &BlenderNode, 
         }
         ctx.scratch.pool.give(reference);
     }
-    for (&child, &weight) in node.children.iter().zip(&blender.additive_weights) {
+    apply_additive_children(ctx, node, &blender.additive_weights, out, false);
+    *state(ctx, id) = blender;
+}
+
+/// Puts the additive children of `node`, each at its weight, on `out`: on top of the full pose
+/// in it, or, with `layering`, onto the deltas `out` holds.
+fn apply_additive_children(
+    ctx: &mut Ctx<'_>,
+    node: &BlenderNode,
+    weights: &[f32],
+    out: &mut PoseBuf,
+    layering: bool,
+) {
+    let behavior = ctx.behavior;
+    let rest = &behavior.rest_pose;
+    for (&child, &weight) in node.children.iter().zip(weights) {
         let Some(info) = child_info(behavior, child).filter(|_| weight > 0.0) else {
             continue;
         };
@@ -389,10 +437,10 @@ pub(super) fn generate_blend(ctx: &mut Ctx<'_>, id: NodeId, node: &BlenderNode, 
         let mut delta = ctx.scratch.pool.take(rest);
         generate(ctx, generator, &mut delta);
         let mask = ctx.mask(info.mask, info.mask_binding);
-        let applied = if delta.additive.is_some() {
-            out.apply_additive(&delta, weight, mask)
-        } else {
-            out.accumulate(&delta, weight, mask)
+        let applied = match (delta.additive.is_some(), layering) {
+            (true, true) => out.layer_additive(&delta, weight, mask),
+            (true, false) => out.apply_additive(&delta, weight, mask),
+            (false, _) => out.accumulate(&delta, weight, mask),
         };
         if let Err(error) = applied {
             warn_once("behavior-blender-additive", || {
@@ -401,7 +449,6 @@ pub(super) fn generate_blend(ctx: &mut Ctx<'_>, id: NodeId, node: &BlenderNode, 
         }
         ctx.scratch.pool.give(delta);
     }
-    *state(ctx, id) = blender;
 }
 
 pub(super) fn sync_duration(

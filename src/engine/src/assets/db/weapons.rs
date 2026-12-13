@@ -180,7 +180,7 @@ pub(super) fn weapon_keywords(
 
 #[cfg(test)]
 mod tests {
-    use super::super::test_support::database_with;
+    use super::super::test_support::{database_with, open_database_with};
     use super::*;
 
     fn edit(function: &str, key: &str) -> String {
@@ -296,6 +296,36 @@ mod tests {
     fn a_weapon_with_no_keywords_at_all_is_left_out() {
         let db = gun_database(&[("M4:T.esm", vec![])]);
         assert!(!db.get_weapon_keywords().unwrap().contains_key("W3:T.esm"));
+    }
+
+    #[test]
+    fn a_database_with_the_mods_model_columns_but_not_their_properties_is_refused() {
+        let error = open_database_with("ALTER TABLE object_modifications DROP COLUMN properties;")
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(error.contains("missing: properties"), "{error}");
+    }
+
+    #[test]
+    fn a_database_without_any_of_the_mods_assembly_columns_has_no_weapon_assembly() {
+        let db = database_with(
+            "ALTER TABLE object_modifications DROP COLUMN properties;
+             ALTER TABLE object_modifications DROP COLUMN model_path;
+             ALTER TABLE object_modifications DROP COLUMN attach_point_name;",
+        );
+        assert!(db.get_weapons().unwrap().is_none());
+    }
+
+    #[test]
+    fn a_mod_row_without_properties_edits_nothing() {
+        let db = database_with(&format!(
+            "{PIPE_GUN_SQL} INSERT INTO object_modifications (form_key, target_type, attach_point, properties) VALUES ('M1:T.esm', 'WEAP', 'ap', NULL);"
+        ));
+
+        let keywords = db.get_weapon_keywords().unwrap();
+
+        assert_eq!(keywords["W1:T.esm"], ["receiver:T.esm", "stock:T.esm"]);
     }
 
     #[test]

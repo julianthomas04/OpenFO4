@@ -101,7 +101,8 @@ pub(super) fn is_cyclic(view: View<'_>, id: NodeId) -> bool {
     }
 }
 
-/// Whether a generator outputs deltas. Blenders always output a full pose.
+/// Whether a generator outputs deltas. A blender does when all its children do (see
+/// [`blender::delta_mode`]).
 pub(super) fn output_is_additive(view: View<'_>, id: NodeId) -> bool {
     output_additive_mode(view, id).is_some()
 }
@@ -113,6 +114,7 @@ pub(super) fn output_additive_mode(view: View<'_>, id: NodeId) -> Option<Additiv
         (NodeKind::StateMachine(_) | NodeKind::Selector(_), _) => {
             output_additive_mode(view, view.current_child(id)?)
         }
+        (NodeKind::Blender(node), _) => blender::delta_mode(view, node),
         (
             NodeKind::ModifierGenerator { .. } | NodeKind::Wrapper { .. } | NodeKind::GraphSwap,
             _,

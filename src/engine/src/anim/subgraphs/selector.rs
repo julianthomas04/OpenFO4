@@ -21,7 +21,8 @@ pub enum SubgraphError {
 pub enum Situation<'a> {
     /// Nothing in hand.
     Unarmed,
-    /// A weapon with the keywords of its record (form keys).
+    /// A weapon with its effective keywords (form keys): the keywords of its record with the
+    /// keyword edits of its default mods applied.
     Weapon {
         keywords: &'a [String],
     },

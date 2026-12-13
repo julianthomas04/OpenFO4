@@ -119,7 +119,7 @@ const NPC_KEYWORD_COLUMNS: &[&str] = &["keywords"];
 /// `placed_linked_refs`: the linked references of placed references (XLKR).
 const PLACED_LINKED_REF_COLUMNS: &[&str] = &["ref", "ord", "keyword", "target"];
 const WEAPON_DEFAULT_MODS_COLUMNS: &[&str] = &["default_mods"];
-const OBJECT_MOD_MODEL_COLUMNS: &[&str] = &["model_path", "attach_point_name"];
+const OBJECT_MOD_MODEL_COLUMNS: &[&str] = &["model_path", "attach_point_name", "properties"];
 const LOAD_SCREEN_COLUMNS: &[&str] = &[
     "tip",
     "model",
@@ -1023,7 +1023,7 @@ impl DbSchema {
             }
             if !self.weapon_assembly_available() {
                 tracing::warn!(
-                    "weapons.default_mods / object_modifications model columns missing (database predates weapon assembly); placed weapons are not drawn, reinstall"
+                    "weapons.default_mods / object_modifications model and properties columns missing (database predates weapon assembly); placed weapons are not drawn and carried weapons keep their own keywords, reinstall"
                 );
             }
             if !self.navmesh_columns_present {

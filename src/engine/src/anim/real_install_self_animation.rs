@@ -2,16 +2,19 @@
 //! graphs, the race's subgraph data and the clip packs together. Run with
 //! `OPENFO4_INSTALL_DIR=<install> cargo test --lib real_install_self_animation -- --ignored --nocapture`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use super::actor::ActorEvent;
+use super::actor::first_person::load_first_person_animation;
 use super::behavior::format::BehaviorFile;
 use super::behavior::{
     AnimOutput, BehaviorInstance, CompiledBehavior, GraphReport, Issue, Value, compile,
 };
 use super::character_assets::FIRST_PERSON_ASSETS_DIR;
 use super::clip_library::ClipLibrary;
+use super::pose::local_to_model;
 use super::skeleton::Skeleton;
 use super::subgraphs::{
     AnimPathResolver, BehaviorFiles, ClipCatalog, Perspective, Situation, Subgraph,
@@ -19,7 +22,15 @@ use super::subgraphs::{
 };
 use crate::assets::db::DbClient;
 use crate::assets::db::test_support::installed_database;
+use crate::assets::pipboy_catalog::load_pipboy_catalog;
+use crate::assets::types::skinned_mesh::SkinnedMesh;
+use crate::assets::types::weapon_assembly::ModRow;
 use crate::assets::{AssetRootEnv, resolve_asset_root};
+use crate::rendering::first_person::weapon::plan_parts;
+use crate::sim::pipboy::PipBoyAction;
+use crate::sim::player_anim::PlayerAnimation;
+use crate::sim::test_world::{SPAWN_AT, flat_world, spawned_at};
+use crate::sim::{FIXED_DT, SimCommand, SimWorld};
 
 const PLAYER_RACE: &str = "HumanRace";
 const TEN_MM: &str = "004822:Fallout4.esm";
@@ -41,6 +52,14 @@ const PIPBOY_OPEN_EVENT: &str = "g_pipboyOpen";
 const PIPBOY_OPENED_EVENT: &str = "pipboyOpened";
 const FOOT_LEFT: &str = "FootLeft";
 const FOOT_RIGHT: &str = "FootRight";
+
+/// The state of the gun graph that holds the weapon ready (`EquipBehavior`'s `CombatState`).
+const READY_STATE: &str = "CombatState";
+/// The world camera's field of view as the install's `fDefaultWorldFOV` gives it: horizontal
+/// degrees, drawn at 16:9.
+const WORLD_HFOV_DEGREES: f32 = 70.0;
+/// The share of the weapon's vertices that must lie in the view for the weapon to count as shown.
+const MIN_VISIBLE_SHARE: f32 = 0.5;
 
 const TICK_SECONDS: f32 = 1.0 / 60.0;
 const WALK_SECONDS: f32 = 5.0;
@@ -597,4 +616,193 @@ fn the_pipe_gun_needs_its_default_mods_keywords_to_get_the_pistol_grip_subgraph(
         without_mods.ordinal, pipe_gun.subgraph,
         "the record's keywords alone must not reach the pistol-grip subgraph"
     );
+}
+
+const STARTUP_SECONDS: f32 = 6.0;
+
+/// What a player animation fed with the real graphs and the real keywords did.
+struct Dressed {
+    sim: SimWorld,
+    events: Vec<ActorEvent>,
+}
+
+/// A spawned player whose animation runs on the real graphs and keywords; `equip` runs on the
+/// sim, either before the player is placed (as the dev option does) or after it.
+fn animated_player(install: &Install) -> SimWorld {
+    let mut sim = flat_world();
+    sim.set_pipboy_catalog(Arc::new(
+        load_pipboy_catalog(&install.db).expect("Pip-Boy catalog"),
+    ));
+    let animation =
+        load_first_person_animation(&install.assets, &install.db).expect("first-person animation");
+    sim.install_player_animation(Box::new(PlayerAnimation::new(
+        animation.animator,
+        install.db.get_weapon_keywords().expect("weapon keywords"),
+    )));
+    sim
+}
+
+fn run(mut sim: SimWorld, seconds: f32, events: &mut Vec<ActorEvent>) -> SimWorld {
+    for _ in 0..(seconds / FIXED_DT).round() as usize {
+        sim.tick(FIXED_DT);
+        events.extend(sim.drain_player_anim_events());
+    }
+    sim
+}
+
+/// The dev option's path: the weapon is equipped before the player is placed.
+fn player_with_dev_equip(install: &Install, weapon: &str) -> Dressed {
+    let mut sim = animated_player(install);
+    sim.dev_equip(&[weapon.to_owned()])
+        .unwrap_or_else(|error| panic!("{error}"));
+    let mut events = Vec::new();
+    let sim = run(spawned_at(sim, SPAWN_AT), STARTUP_SECONDS, &mut events);
+    Dressed { sim, events }
+}
+
+/// The Pip-Boy's path: the weapon is picked up and equipped on the inventory page while the
+/// player stands in the world, then the Pip-Boy is closed.
+fn player_with_pipboy_equip(install: &Install, weapon: &str) -> Dressed {
+    let mut sim = spawned_at(animated_player(install), SPAWN_AT);
+    sim.restore_units(weapon, 1)
+        .unwrap_or_else(|error| panic!("{error}"));
+    let id = sim
+        .pipboy_snapshot()
+        .model
+        .inventory
+        .items
+        .iter()
+        .find(|item| item.form_key.as_deref() == Some(weapon))
+        .expect("the weapon is in the inventory")
+        .id;
+    let mut events = Vec::new();
+    sim.apply(SimCommand::PipBoy(PipBoyAction::Open));
+    let mut sim = run(sim, 1.5, &mut events);
+    sim.apply(SimCommand::PipBoy(PipBoyAction::Equip(id)));
+    sim.apply(SimCommand::PipBoy(PipBoyAction::Close));
+    let sim = run(sim, STARTUP_SECONDS, &mut events);
+    Dressed { sim, events }
+}
+
+fn state_names(sim: &SimWorld) -> Vec<String> {
+    sim.player_active_states()
+        .expect("animated player")
+        .iter()
+        .map(ToString::to_string)
+        .collect()
+}
+
+fn assert_gun_ready(what: &str, dressed: &Dressed) {
+    let states = state_names(&dressed.sim);
+    eprintln!("{what}: events {:?}, states {states:?}", dressed.events);
+    assert!(
+        dressed.events.contains(&ActorEvent::WeaponShown),
+        "{what}: the animation never drew the weapon: {:?}",
+        dressed.events
+    );
+    assert!(
+        states.iter().any(|state| state == READY_STATE),
+        "{what}: not in the weapon's ready state {READY_STATE}: {states:?}"
+    );
+}
+
+#[test]
+#[ignore = "needs the converted first-person behaviors, clips and database in the install"]
+fn equipping_in_the_pipboy_reaches_the_animator_and_ends_in_the_guns_ready_state() {
+    let install = Install::open();
+    assert_gun_ready("pip-boy equip", &player_with_pipboy_equip(&install, TEN_MM));
+}
+
+#[test]
+#[ignore = "needs the converted first-person behaviors, clips and database in the install"]
+fn the_startup_dev_equip_reaches_the_animator_and_ends_in_the_guns_ready_state() {
+    let install = Install::open();
+    assert_gun_ready("dev equip", &player_with_dev_equip(&install, TEN_MM));
+}
+
+#[test]
+#[ignore = "needs the converted first-person behaviors, clips and database in the install"]
+fn after_a_startup_dev_equip_the_player_holds_the_gun_ready_with_the_weapon_joint_in_view() {
+    let install = Install::open();
+    let skeleton = install.skeleton();
+    let dressed = player_with_dev_equip(&install, TEN_MM);
+    assert_gun_ready("dev equip", &dressed);
+
+    let mut local = Vec::new();
+    let local = dressed
+        .sim
+        .player_pose(&mut local)
+        .expect("a pose")
+        .to_vec();
+    let mut model = vec![glam::Mat4::IDENTITY; skeleton.len()];
+    local_to_model(&skeleton, &local, &mut model).expect("pose of the skeleton");
+    let joint = |name: &str| {
+        model[usize::from(
+            skeleton
+                .index_of(name)
+                .unwrap_or_else(|| panic!("no joint {name}")),
+        )]
+        .w_axis
+        .truncate()
+    };
+    let camera = joint("Camera");
+    let weapon_joint = skeleton.index_of("WEAPON").expect("the WEAPON joint");
+    let share = visible_share(&install, TEN_MM, &model[usize::from(weapon_joint)], camera);
+    eprintln!("share of the 10mm's vertices in the {WORLD_HFOV_DEGREES} degree view: {share}");
+    assert!(
+        share > MIN_VISIBLE_SHARE,
+        "only {share} of the 10mm is in the view of the player holding it ready"
+    );
+}
+
+/// The share of the vertices of weapon `form_key`, carried on `joint_model` (the WEAPON joint in
+/// model space), inside the view from `camera` looking along the model's -Z at 16:9.
+fn visible_share(
+    install: &Install,
+    form_key: &str,
+    joint_model: &glam::Mat4,
+    camera: glam::Vec3,
+) -> f32 {
+    let skeleton = install.skeleton();
+    let joint = skeleton.index_of("WEAPON").expect("the WEAPON joint");
+    let weapon = install
+        .db
+        .get_weapon_model(form_key)
+        .expect("weapon models")
+        .expect("a weapon");
+    let mods: HashMap<String, ModRow> = install
+        .db
+        .get_mod_models(&weapon.default_mods)
+        .expect("mod models")
+        .unwrap_or_default()
+        .into_iter()
+        .map(|row| (row.form_key, row.row))
+        .collect();
+    let parts =
+        plan_parts(std::path::Path::new(&install.assets), &weapon, &mods).expect("weapon parts");
+    let half_width = (WORLD_HFOV_DEGREES.to_radians() / 2.0).tan();
+    let half_height = half_width * 9.0 / 16.0;
+    let (mut total, mut inside) = (0_u32, 0_u32);
+    for part in &parts {
+        let path = format!(
+            "{}/{}",
+            install.assets,
+            crate::assets::types::glb_key::glb_key(&part.model_path)
+        );
+        let mesh =
+            SkinnedMesh::load_rigid_attached(&path, &skeleton, joint, part.part_to_weapon, &[])
+                .unwrap_or_else(|error| panic!("{path}: {error}"));
+        for vertex in mesh.parts.iter().flat_map(|part| &part.vertices) {
+            let offset = joint_model.transform_point3(glam::Vec3::from(vertex.position)) - camera;
+            total += 1;
+            let ahead = -offset.z;
+            if ahead > 0.0
+                && offset.x.abs() < half_width * ahead
+                && offset.y.abs() < half_height * ahead
+            {
+                inside += 1;
+            }
+        }
+    }
+    inside as f32 / total as f32
 }

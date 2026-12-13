@@ -64,6 +64,23 @@ impl PoseBuf {
         Ok(())
     }
 
+    /// Layers `delta` onto this delta like [`Self::apply_additive`] and marks the joints it moved
+    /// as covered, so the result applies in full where any layer reached.
+    pub fn layer_additive(
+        &mut self,
+        delta: &PoseBuf,
+        weight: f32,
+        mask: Option<&BoneWeights>,
+    ) -> Result<(), PoseOpError> {
+        self.apply_additive(delta, weight, mask)?;
+        for (joint, coverage) in self.coverage.iter_mut().enumerate() {
+            if weight * delta.coverage[joint] * mask_weight(mask, joint) > 0.0 {
+                *coverage = 1.0;
+            }
+        }
+        Ok(())
+    }
+
     /// Turns a delta into a pose by applying it to the reference pose; a pose stays as it is.
     pub fn resolve_additive(&mut self, rest: &[Trs]) -> Result<(), PoseOpError> {
         let Some(mode) = self.additive.take() else {
@@ -242,6 +259,20 @@ mod tests {
         base.apply_additive(&delta, 0.5, Some(&BoneWeights::new(vec![1.0, 0.0])))
             .unwrap();
         assert_eq!(xs(&base), [3.0, 1.0]);
+    }
+
+    #[test]
+    fn layering_deltas_marks_the_joints_they_reached_as_covered() {
+        let mut layers = pose(&[0.0, 0.0, 0.0], &[0.0, 0.0, 0.0]);
+        layers.additive = Some(AdditiveMode::Parent);
+        let delta = pose(&[2.0, 2.0, 2.0], &[1.0, 1.0, 0.0]);
+
+        layers
+            .layer_additive(&delta, 0.5, Some(&BoneWeights::new(vec![1.0, 0.0, 1.0])))
+            .unwrap();
+
+        assert_eq!(xs(&layers), [1.0, 0.0, 0.0]);
+        assert_eq!(layers.coverage, [1.0, 0.0, 0.0]);
     }
 
     #[test]

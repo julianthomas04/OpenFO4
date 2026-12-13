@@ -88,7 +88,6 @@ use crate::assets::db::{
     worldspaces::Worldspace,
 };
 use crate::navmesh::NavMeshRecord;
-use crate::utils::warn_once;
 
 pub struct DbClient {
     conn: Connection,
@@ -677,9 +676,6 @@ impl DbClient {
     pub fn get_weapon_keywords(&self) -> anyhow::Result<HashMap<String, Vec<String>>> {
         let items = self.get_items()?;
         let Some(weapons) = self.get_weapons()? else {
-            warn_once("weapon-keywords-without-mods", || {
-                "weapon default mods are missing from the database (it predates weapon assembly); weapons keep their own keywords only, reinstall".to_owned()
-            });
             return Ok(weapons::weapon_keywords(&items, &[], &[]));
         };
         let mods: Vec<String> = weapons

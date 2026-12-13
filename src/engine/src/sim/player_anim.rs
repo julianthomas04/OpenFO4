@@ -325,6 +325,14 @@ impl SimWorld {
         self.pipboy.open && self.pipboy_presence() == PipBoyPresence::Up
     }
 
+    /// Names of the dominant active states of the player's graph, from the root down.
+    #[cfg(test)]
+    pub(crate) fn player_active_states(&self) -> Option<&[std::sync::Arc<str>]> {
+        self.player_animation
+            .as_deref()
+            .map(|animation| animation.animator.active_state_path())
+    }
+
     /// The player's animation events since the last drain, in order.
     pub fn drain_player_anim_events(&mut self) -> Vec<ActorEvent> {
         self.player_animation
