@@ -24,6 +24,7 @@ namespace AssetConverter.Pipeline
             ],
             AssetGroup.Audio => [new(paths.AudioOut, EveryFile, "converted audio files")],
             AssetGroup.Video => [new(paths.VideoOut, EveryFile, "converted video files")],
+            AssetGroup.Scripts => [new(paths.ScriptsOut, EveryFile, "compiled scripts")],
             AssetGroup.Collision =>
             [
                 new(paths.MeshesOut, CollisionSidecars.StampFileName, "collision stamp", SearchOption.TopDirectoryOnly),

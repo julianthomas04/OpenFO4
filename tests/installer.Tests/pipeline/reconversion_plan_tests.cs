@@ -68,7 +68,7 @@ namespace InstallerTests.Pipeline
         {
             var plan = ReconversionPlan.Decide(Installed(Current), CurrentWith(AssetGroup.Meshes, Current[AssetGroup.Meshes] + 1));
 
-            Assert.Equal(new[] { AssetGroup.Meshes, AssetGroup.Animations, AssetGroup.TexturesDatabase }.Order(), plan.Reconverted.Order());
+            Assert.Equal(new[] { AssetGroup.Meshes, AssetGroup.Animations, AssetGroup.TexturesDatabase, AssetGroup.Scripts }.Order(), plan.Reconverted.Order());
             Assert.Equal(new[] { AssetGroup.Shaders, AssetGroup.Interface, AssetGroup.Audio, AssetGroup.Video, AssetGroup.Collision }.Order(), plan.Kept.Order());
         }
 
@@ -85,7 +85,15 @@ namespace InstallerTests.Pipeline
         {
             var plan = ReconversionPlan.Decide(Installed(Current.Where(r => r.Key != AssetGroup.Meshes)), Current);
 
-            Assert.Equal(new[] { AssetGroup.Meshes, AssetGroup.Animations, AssetGroup.TexturesDatabase }.Order(), plan.Reconverted.Order());
+            Assert.Equal(new[] { AssetGroup.Meshes, AssetGroup.Animations, AssetGroup.TexturesDatabase, AssetGroup.Scripts }.Order(), plan.Reconverted.Order());
+        }
+
+        [Fact]
+        public void AnInstallFromBeforeTheScriptsGroupConvertsOnlyTheScripts()
+        {
+            var plan = ReconversionPlan.Decide(Installed(Current.Where(r => r.Key != AssetGroup.Scripts)), Current);
+
+            Assert.Equal([AssetGroup.Scripts], plan.Reconverted);
         }
 
         [Fact]

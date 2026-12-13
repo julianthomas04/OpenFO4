@@ -161,6 +161,24 @@ if (args.Length > 0 && !args[0].StartsWith("--", StringComparison.Ordinal))
                 Console.WriteLine($"Collision sidecars regenerated in {ProgressFormatter.Invariant.Duration(tColOnly.Elapsed)}");
                 return;
             }
+        case ScriptsCommand.Name:
+            {
+                // Dev-only re-run of the scripts group against an existing install: every compiled script from the game's archives into
+                // assets\scripts and the script tables of the existing database, nothing else; the marker records the group once it is complete.
+                // Usage: installer scripts-only [--install-dir <folder>] [--game-dir <folder>]
+                if (args.Length != 1)
+                {
+                    Console.Error.WriteLine(ScriptsCommand.Usage);
+                    Environment.ExitCode = InstallSession.ExitFailed;
+                    return;
+                }
+                var tScripts = Stopwatch.StartNew();
+                int exitCode = ScriptsCommand.Run(devLocations, devMemory.Value, Console.Error);
+                Environment.ExitCode = exitCode;
+                if (exitCode == InstallSession.ExitSucceeded)
+                    Console.WriteLine($"Scripts installed in {ProgressFormatter.Invariant.Duration(tScripts.Elapsed)}");
+                return;
+            }
         case "addn-only":
             {
                 // Dev-only refill of addon_nodes (ADDN records) in the existing

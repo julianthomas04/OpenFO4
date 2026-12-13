@@ -72,6 +72,7 @@ namespace InstallerTests.Pipeline
                 "  collision: converted (not recorded, revision 1)",
                 "  animations: converted (revision 1, built from a group that is converted)",
                 "  textures-database: converted (revision 1, built from a group that is converted)",
+                "  scripts: converted (not recorded, revision 1)",
             ], lines);
         }
 

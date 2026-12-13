@@ -11,6 +11,7 @@ namespace AssetConverter.Pipeline
         Collision,
         Animations,
         TexturesDatabase,
+        Scripts,
     }
 
     /// <summary>
@@ -31,7 +32,8 @@ namespace AssetConverter.Pipeline
             new(AssetGroup.Meshes, "meshes", 1, [AssetGroup.Animations, AssetGroup.TexturesDatabase]),
             new(AssetGroup.Collision, "collision", 3, []),
             new(AssetGroup.Animations, "animations", 2, []),
-            new(AssetGroup.TexturesDatabase, "textures-database", 7, []),
+            new(AssetGroup.TexturesDatabase, "textures-database", 7, [AssetGroup.Scripts]),
+            new(AssetGroup.Scripts, "scripts", 1, []),
         ];
 
         private static readonly Dictionary<AssetGroup, Entry> ByGroup = Table.ToDictionary(entry => entry.Group);

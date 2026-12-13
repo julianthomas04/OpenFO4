@@ -30,6 +30,7 @@ namespace AssetConverter.Progress
         public const string BakePalettes = "Baking palette textures";
         public const string ScanLodWater = "Scanning terrain LOD water";
         public const string FinalizeDatabase = "Finalizing database";
+        public const string InstallScripts = "Installing scripts";
         public const string BakePhysicsCache = "Baking physics cache";
         public const string RemoveStaging = "Cleaning up";
 
@@ -55,6 +56,7 @@ namespace AssetConverter.Progress
             new(BakePalettes, "tasks", Weight: 9, Group: Finalizing, KnownTotal: BakePalettesTotal) { Groups = [AssetGroup.TexturesDatabase] },
             new(ScanLodWater, "tasks", Weight: 2, Group: Finalizing, KnownTotal: ScanLodWaterTotal) { Groups = [AssetGroup.TexturesDatabase] },
             new(FinalizeDatabase, "tasks", Weight: 13, Group: Finalizing, KnownTotal: FinalizeDatabaseTotal) { Groups = [AssetGroup.TexturesDatabase] },
+            new(InstallScripts, "files", Weight: 30) { Groups = [AssetGroup.Scripts] },
             new(BakePhysicsCache, "cells", Weight: 60),
             new(RemoveStaging, "items", Weight: 15),
         ];
@@ -107,6 +109,9 @@ namespace AssetConverter.Progress
 
         public static IReadOnlyList<string> TailLane { get; } = [FinalizeDatabase];
 
+        /// <summary>Writes the script tables into the finished database, so it runs after the tail.</summary>
+        public static IReadOnlyList<string> ScriptLane { get; } = [InstallScripts];
+
         /// <summary>Runs the installed game once the meshes, collision and database it reads are complete; not an asset group, so it runs on every install.</summary>
         public static IReadOnlyList<string> PhysicsCacheLane { get; } = [BakePhysicsCache];
 
@@ -115,6 +120,6 @@ namespace AssetConverter.Progress
 
         /// <summary>Every concurrent lane of the install; each declared unit of work belongs to exactly one.</summary>
         public static IReadOnlyList<IReadOnlyList<string>> Lanes { get; } =
-            [GameLane, PumpLane, InterfaceLane, ShaderLane, AudioLane, VideoLane, MeshLane, CollisionLane, AnimationLane, DatabaseLane, PaletteLane, LodWaterLane, TailLane, PhysicsCacheLane, CleanupLane];
+            [GameLane, PumpLane, InterfaceLane, ShaderLane, AudioLane, VideoLane, MeshLane, CollisionLane, AnimationLane, DatabaseLane, PaletteLane, LodWaterLane, TailLane, ScriptLane, PhysicsCacheLane, CleanupLane];
     }
 }
