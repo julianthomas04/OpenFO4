@@ -32,6 +32,8 @@ const SANCTUARY: CellGrid = (-20, 22);
 /// Cells around Sanctuary on each side.
 const BLOCK_RADIUS: i32 = 2;
 const RANDOM_POINTS_PER_CELL: usize = 4_000;
+/// Sample points closer than this to a quad line are moved away from it.
+const QUAD_LINE_MARGIN: f32 = 0.01;
 /// Above every surface.
 const RAY_START_HEIGHT: f32 = 10_000.0;
 /// What the colliders may differ by beyond the edge disagreement: `f32` rounding of rays cast from
@@ -65,6 +67,12 @@ fn load_block(db: &DbClient) -> CellHeights {
     cells
 }
 
+fn sorted_grids(cells: &CellHeights) -> Vec<CellGrid> {
+    let mut grids: Vec<CellGrid> = cells.keys().copied().collect();
+    grids.sort_unstable();
+    grids
+}
+
 /// The largest difference between the edge samples two neighbouring cells both carry.
 fn max_edge_disagreement(cells: &CellHeights) -> f32 {
     let side = TERRAIN_SAMPLES_PER_SIDE;
@@ -76,7 +84,8 @@ fn max_edge_disagreement(cells: &CellHeights) -> f32 {
         println!("  {what} of {grid:?}: max {max:.4}, mean {mean:.4} over {side} samples");
         worst = worst.max(max);
     };
-    for (&(gx, gy), heights) in cells {
+    for (gx, gy) in sorted_grids(cells) {
+        let heights = &cells[&(gx, gy)];
         if let Some(east) = cells.get(&(gx + 1, gy)) {
             let differences = (0..side)
                 .map(|sy| (heights[last * side + sy] - east[sy]).abs())
@@ -105,6 +114,21 @@ impl Rng {
     }
 }
 
+/// Moves a cell-local coordinate off the nearest quad line, towards the middle of its quad so it
+/// stays inside the cell. The triangle mesh can miss a vertical ray that lands exactly on a shared
+/// triangle edge, which the heightfield does not.
+fn off_quad_line(local: f32) -> f32 {
+    let from_lower_line = local.rem_euclid(TERRAIN_QUAD_UNITS);
+    let lower_line = local - from_lower_line;
+    if from_lower_line < QUAD_LINE_MARGIN {
+        lower_line + 2.0 * QUAD_LINE_MARGIN
+    } else if TERRAIN_QUAD_UNITS - from_lower_line < QUAD_LINE_MARGIN {
+        lower_line + TERRAIN_QUAD_UNITS - 2.0 * QUAD_LINE_MARGIN
+    } else {
+        local
+    }
+}
+
 /// Every quad centre of `grid` and `RANDOM_POINTS_PER_CELL` random points, in world x and z.
 fn sample_points(grid: CellGrid, rng: &mut Rng) -> Vec<(f32, f32)> {
     let origin = grid_origin(grid);
@@ -119,8 +143,8 @@ fn sample_points(grid: CellGrid, rng: &mut Rng) -> Vec<(f32, f32)> {
     let random: Vec<_> = (0..RANDOM_POINTS_PER_CELL)
         .map(|_| {
             (
-                origin.x + rng.unit() * CELL_SIZE_WORLD,
-                origin.z - rng.unit() * CELL_SIZE_WORLD,
+                origin.x + off_quad_line(rng.unit() * CELL_SIZE_WORLD),
+                origin.z - off_quad_line(rng.unit() * CELL_SIZE_WORLD),
             )
         })
         .collect();
@@ -162,7 +186,8 @@ fn the_heightfield_of_real_cells_matches_their_triangle_meshes() {
 
     println!("per cell: build time and bincode size, heightfield vs triangle mesh");
     let mut meshes = HashMap::new();
-    for (&grid, heights) in &cells {
+    for grid in sorted_grids(&cells) {
+        let heights = &cells[&grid];
         let (mut alone, field_time) =
             timed(|| build_groups(&HashMap::from([(grid, heights.clone())])));
         let field = alone.remove(0).shape;
@@ -192,7 +217,7 @@ fn the_heightfield_of_real_cells_matches_their_triangle_meshes() {
     let mut rng = Rng(0x00C0_FFEE);
     let mut worst = 0.0f32;
     let mut compared = 0usize;
-    for &grid in cells.keys() {
+    for grid in sorted_grids(&cells) {
         let mesh_pose = Pose::from_translation(grid_origin(grid));
         for (x, z) in sample_points(grid, &mut rng) {
             let field_height = surface_height(&group.shape, &group.pose, x, z);
