@@ -461,3 +461,29 @@ fn the_possible_items_of_a_cycle_are_its_leaves() {
 fn an_unknown_list_has_no_possible_items() {
     assert!(level_ladder(0).possible_items("missing").is_empty());
 }
+
+#[test]
+fn a_roll_seed_is_fixed_by_its_nonce_and_entity() {
+    assert_eq!(roll_seed(7, EntityId(40)), roll_seed(7, EntityId(40)));
+}
+
+#[test]
+fn neighbouring_nonces_and_entities_get_unrelated_seeds() {
+    let seeds = [
+        roll_seed(7, EntityId(40)),
+        roll_seed(8, EntityId(40)),
+        roll_seed(7, EntityId(41)),
+        roll_seed(8, EntityId(41)),
+        roll_seed(40, EntityId(7)),
+    ];
+
+    assert_eq!(
+        seeds.iter().collect::<std::collections::HashSet<_>>().len(),
+        seeds.len()
+    );
+    assert_ne!(
+        seeds[1].wrapping_sub(seeds[0]),
+        seeds[3].wrapping_sub(seeds[2]),
+        "a step in the nonce must not shift every entity's seed alike"
+    );
+}

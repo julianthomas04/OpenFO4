@@ -1,21 +1,19 @@
 //! Leveled-item placeholders: placed references with a leveled link, which stand for a roll of
 //! their list, and references on a marker item base.
 
-use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
-use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use tracing::{debug, warn};
 
 use crate::assets::db::DbClient;
 use crate::assets::db::leveled_items::LeveledItemRow;
 use crate::assets::db::placed_objects::PlacedObject;
-use crate::leveled_items::{ItemStack, LeveledLists, resolve};
+use crate::leveled_items::{ItemStack, LeveledLists, cell_load_nonce, resolve, roll_seed};
 use crate::random::SplitMix64;
 use crate::sim::pipboy::character::STARTING_LEVEL;
-use crate::sim::{EntityId, refr_entity_id};
+use crate::sim::refr_entity_id;
 use crate::utils::warn_once;
 
 /// The `leveled_items` table is missing or malformed: a database converted before leveled item
@@ -67,7 +65,8 @@ impl Effective {
 pub(super) struct Placeholders {
     marker_bases: HashSet<String>,
     /// `None` when the database holds no leveled lists: every linked reference spawns nothing.
-    lists: Option<LeveledLists>,
+    /// Shared with the container contents, which roll from the same lists.
+    lists: Option<Arc<LeveledLists>>,
     /// Ref key -> the item its roll produced. A roll that produced an item sticks to the
     /// reference for the session, across cell loads and worldspace switches; one that produced
     /// nothing is not kept, so the reference rolls again at its next cell load. Bounded by the
@@ -86,13 +85,18 @@ impl Placeholders {
             );
             None
         } else {
-            Some(LeveledLists::from_rows(rows))
+            Some(Arc::new(LeveledLists::from_rows(rows)))
         };
         Self {
             marker_bases,
             lists,
             kept: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// The leveled lists of the database; `None` when it holds none.
+    pub(super) fn lists(&self) -> Option<Arc<LeveledLists>> {
+        self.lists.clone()
     }
 
     /// Every reference with a leveled link stands for its list's roll, whatever its base (the
@@ -253,6 +257,11 @@ impl RollState {
         }
     }
 
+    /// The seed this session's rolls derive from.
+    pub(super) fn session_seed(&self) -> u64 {
+        self.session_seed
+    }
+
     /// Takes effect for cells loaded afterwards.
     pub(super) fn set_player_level(&self, level: u32) {
         self.player_level.store(level, Ordering::Relaxed);
@@ -263,21 +272,9 @@ impl RollState {
         let load = self.loads.fetch_add(1, Ordering::Relaxed);
         CellRoll {
             player_level: self.player_level.load(Ordering::Relaxed),
-            load_nonce: mixed(&(self.session_seed, load)),
+            load_nonce: cell_load_nonce(self.session_seed, load),
         }
     }
-}
-
-/// The seed of one reference's roll in one cell load. Hashed, so neighbouring loads and
-/// neighbouring entities share no structure.
-pub(super) fn roll_seed(load_nonce: u64, entity: EntityId) -> u64 {
-    mixed(&(load_nonce, entity.0))
-}
-
-fn mixed(value: &impl Hash) -> u64 {
-    let mut hasher = DefaultHasher::new();
-    value.hash(&mut hasher);
-    hasher.finish()
 }
 
 #[cfg(test)]
@@ -739,29 +736,6 @@ mod tests {
         let db = database_with("");
 
         assert_eq!(read_leveled_lists(&db).unwrap(), Vec::new());
-    }
-
-    #[test]
-    fn a_roll_seed_is_fixed_by_its_load_and_entity() {
-        assert_eq!(roll_seed(7, EntityId(40)), roll_seed(7, EntityId(40)));
-    }
-
-    #[test]
-    fn neighbouring_loads_and_entities_get_unrelated_seeds() {
-        let seeds = [
-            roll_seed(7, EntityId(40)),
-            roll_seed(8, EntityId(40)),
-            roll_seed(7, EntityId(41)),
-            roll_seed(8, EntityId(41)),
-            roll_seed(40, EntityId(7)),
-        ];
-
-        assert_eq!(seeds.iter().collect::<HashSet<_>>().len(), seeds.len());
-        assert_ne!(
-            seeds[1].wrapping_sub(seeds[0]),
-            seeds[3].wrapping_sub(seeds[2]),
-            "a step in the load must not shift every entity's seed alike"
-        );
     }
 
     #[test]

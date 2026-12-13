@@ -14,6 +14,7 @@ pub mod collision_repose;
 mod command_budget;
 pub mod commands;
 pub mod dev_equip;
+pub mod containers;
 mod drop_body_log;
 mod dynamic_body;
 mod dynamic_contact;
@@ -296,6 +297,7 @@ pub struct SimWorld {
     /// Empty until `install_world_facts`.
     world_facts: WorldFacts,
     player_animation: Option<Box<player_anim::PlayerAnimation>>,
+    containers: containers::ContainerStore,
 }
 
 impl SimWorld {
@@ -326,6 +328,7 @@ impl SimWorld {
             ref_types: RefTypes::default(),
             world_facts: WorldFacts::default(),
             player_animation: None,
+            containers: containers::ContainerStore::default(),
         }
     }
 
@@ -659,6 +662,51 @@ impl SimWorld {
     /// nothing changed.
     pub fn restore_units(&mut self, form_key: &str, count: u32) -> Result<(), ItemGrantError> {
         self.grant_units(form_key, count)
+    }
+
+    /// Installs the container records and the store their contents are kept in.
+    pub fn install_containers(&mut self, store: containers::ContainerStore) {
+        self.containers = store;
+    }
+
+    /// The contents of the placed container `ref_key` of the record `base`, rolled the first
+    /// time they are asked for (at the player's level then) and kept for the session. `None`,
+    /// logged once, when the record is unknown.
+    pub fn container_contents(
+        &mut self,
+        ref_key: &str,
+        base: &str,
+    ) -> Option<&inventory::Inventory> {
+        let level = self.pipboy.character.progression.level;
+        match self
+            .containers
+            .contents(ref_key, base, &self.pipboy.catalog, level)
+        {
+            Ok(contents) => Some(contents),
+            Err(error) => {
+                warn_once(&format!("container-contents:{ref_key}"), || {
+                    format!("container {ref_key} shows no contents: {error}")
+                });
+                None
+            }
+        }
+    }
+
+    /// The player takes `count` units of the stack `item` out of the container `ref_key`, which
+    /// must have been looked into: they join the inventory as a pickup does, with its event. On
+    /// `Err` nothing changed.
+    pub fn take_from_container(
+        &mut self,
+        ref_key: &str,
+        item: inventory::ItemId,
+        count: u32,
+    ) -> Result<(), containers::ContainerTakeError> {
+        let (remaining, form_key) = self.containers.without_units(ref_key, item, count)?;
+        self.grant_units(&form_key, count)?;
+        self.containers.commit(ref_key, remaining);
+        self.inventory_events
+            .push(InventoryEvent::Added { form_key, count });
+        Ok(())
     }
 
     fn grant_units(&mut self, form_key: &str, count: u32) -> Result<(), ItemGrantError> {
@@ -3156,5 +3204,154 @@ mod compass_marker_tests {
         let mut sim = world_with(&[]);
         sim.pipboy.custom_marker = Some(Vec3::ZERO);
         assert_eq!(sim.hud_snapshot().compass.markers, Vec::new());
+    }
+}
+
+#[cfg(test)]
+mod container_take_tests {
+    use super::containers::{
+        ContainerCatalog, ContainerDefinition, ContainerEntry, ContainerStore, ContainerTakeError,
+    };
+    use super::inventory::{ItemId, RemoveError};
+    use super::pipboy::PipBoyCatalog;
+    use super::pipboy::test_support::definition;
+    use super::test_world::world_with;
+    use super::*;
+
+    const LOCKER: &str = "0C1001:Test.esm";
+    const LOCKER_REF: &str = "0C1F01:Test.esm";
+    const BOLT: &str = "0AB001:Test.esm";
+    const NUT: &str = "0AB002:Test.esm";
+
+    /// A world whose locker holds 4 bolts and 1 nut, already looked into.
+    fn world_with_open_locker() -> SimWorld {
+        let mut sim = world_with(&[]);
+        sim.set_pipboy_catalog(Arc::new(PipBoyCatalog {
+            items: vec![definition(BOLT, "Bolt"), definition(NUT, "Nut")],
+            ..PipBoyCatalog::default()
+        }));
+        let entry = |item: &str, count| ContainerEntry {
+            item: item.to_owned(),
+            count,
+        };
+        let locker = ContainerDefinition {
+            form_key: LOCKER.to_owned(),
+            editor_id: None,
+            name: Some("Locker".to_owned()),
+            open_sound: None,
+            close_sound: None,
+            flags: 0,
+            entries: vec![entry(BOLT, 4), entry(NUT, 1)],
+        };
+        sim.install_containers(ContainerStore::new(
+            Arc::new(ContainerCatalog::new([locker])),
+            Arc::default(),
+            1,
+        ));
+        sim.container_contents(LOCKER_REF, LOCKER).unwrap();
+        sim
+    }
+
+    fn locker_stacks(sim: &mut SimWorld) -> Vec<(String, u32, ItemId)> {
+        sim.container_contents(LOCKER_REF, LOCKER)
+            .unwrap()
+            .items
+            .iter()
+            .map(|stack| (stack.name.clone(), stack.count, stack.id))
+            .collect()
+    }
+
+    fn player_stacks(sim: &SimWorld) -> Vec<(String, u32)> {
+        sim.pipboy_snapshot()
+            .model
+            .inventory
+            .items
+            .iter()
+            .map(|stack| (stack.name.clone(), stack.count))
+            .collect()
+    }
+
+    #[test]
+    fn taking_a_whole_stack_moves_it_to_the_player_and_emits_one_added_event() {
+        let mut sim = world_with_open_locker();
+        let bolts = locker_stacks(&mut sim)[0].2;
+
+        assert_eq!(sim.take_from_container(LOCKER_REF, bolts, 4), Ok(()));
+
+        assert_eq!(player_stacks(&sim), [("Bolt".to_owned(), 4)]);
+        let remaining: Vec<_> = locker_stacks(&mut sim)
+            .into_iter()
+            .map(|(name, count, _)| (name, count))
+            .collect();
+        assert_eq!(remaining, [("Nut".to_owned(), 1)]);
+        assert_eq!(
+            sim.drain_inventory_events(),
+            [InventoryEvent::Added {
+                form_key: BOLT.to_owned(),
+                count: 4
+            }]
+        );
+    }
+
+    #[test]
+    fn taking_part_of_a_stack_leaves_the_rest_in_the_container() {
+        let mut sim = world_with_open_locker();
+        let bolts = locker_stacks(&mut sim)[0].2;
+
+        sim.take_from_container(LOCKER_REF, bolts, 3).unwrap();
+
+        assert_eq!(locker_stacks(&mut sim)[0], ("Bolt".to_owned(), 1, bolts));
+        assert_eq!(player_stacks(&sim), [("Bolt".to_owned(), 3)]);
+    }
+
+    #[test]
+    fn taking_a_stack_that_is_gone_changes_nothing() {
+        let mut sim = world_with_open_locker();
+        let bolts = locker_stacks(&mut sim)[0].2;
+        sim.take_from_container(LOCKER_REF, bolts, 4).unwrap();
+        sim.drain_inventory_events();
+        let before = locker_stacks(&mut sim);
+
+        assert_eq!(
+            sim.take_from_container(LOCKER_REF, bolts, 4),
+            Err(ContainerTakeError::Remove(RemoveError::MissingStack(bolts)))
+        );
+
+        assert_eq!(locker_stacks(&mut sim), before);
+        assert_eq!(player_stacks(&sim), [("Bolt".to_owned(), 4)]);
+        assert_eq!(sim.drain_inventory_events(), []);
+    }
+
+    #[test]
+    fn taking_more_units_than_the_stack_holds_changes_nothing() {
+        let mut sim = world_with_open_locker();
+        let nut = locker_stacks(&mut sim)[1].2;
+
+        assert!(matches!(
+            sim.take_from_container(LOCKER_REF, nut, 2),
+            Err(ContainerTakeError::Remove(
+                RemoveError::InsufficientUnits { .. }
+            ))
+        ));
+
+        assert_eq!(locker_stacks(&mut sim).len(), 2);
+        assert_eq!(player_stacks(&sim), []);
+    }
+
+    #[test]
+    fn a_stack_the_player_cannot_receive_stays_in_the_container() {
+        let mut sim = world_with_open_locker();
+        let bolts = locker_stacks(&mut sim)[0].2;
+        sim.set_pipboy_catalog(Arc::new(PipBoyCatalog::default()));
+
+        assert!(matches!(
+            sim.take_from_container(LOCKER_REF, bolts, 4),
+            Err(ContainerTakeError::Grant(
+                ItemGrantError::UnknownItem { .. }
+            ))
+        ));
+
+        assert_eq!(locker_stacks(&mut sim)[0].1, 4);
+        assert_eq!(sim.drain_inventory_events(), []);
     }
 }

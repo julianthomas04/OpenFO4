@@ -2342,6 +2342,14 @@ impl State {
             graph_seed,
         )?;
         timer.mark("first_person")?;
+        let container_catalog = crate::assets::db::DbClient::new(&db_path)
+            .and_then(|db| crate::assets::container_catalog::load_container_catalog(&db))
+            .map_err(StartupError::Containers)?;
+        sim.install_containers(crate::sim::containers::ContainerStore::new(
+            Arc::new(container_catalog),
+            streamer.leveled_lists().unwrap_or_default(),
+            streamer.session_seed(),
+        ));
 
         let cull_stats = CullStatsReadback::new(&device);
         let gpu_profiler = GpuProfiler::new(&device, &queue);

@@ -82,6 +82,8 @@ pub enum StartupError {
     HudArt(#[from] HudArtError),
     #[error("cannot create the Pip-Boy: {0:#}")]
     Pipboy(anyhow::Error),
+    #[error("cannot load the containers: {0:#}")]
+    Containers(anyhow::Error),
     #[error("cannot start the world clock: {0:#}")]
     WorldClock(anyhow::Error),
     #[error("cannot load the sky's game settings: {0:#}")]

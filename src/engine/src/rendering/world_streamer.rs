@@ -39,6 +39,7 @@ use crate::assets::world_settings::LoadedGrid;
 use crate::audio::place::PlaceSnapshot;
 use crate::audio::world_music_loader::seed_from_clock;
 use crate::bethesda_space;
+use crate::leveled_items::LeveledLists;
 use crate::navmesh::{CellNavmeshes, NavMesh, NavResidency, NavWorld, build_meshes};
 use crate::rendering::animated_objects::{ActivatorKind, AnimatedObjectEvent, AnimatedRefr};
 use crate::rendering::broken_asset::{BrokenAsset, BrokenAssetSink, BrokenAssets};
@@ -2894,6 +2895,17 @@ impl WorldStreamer {
             at: item.position,
         });
         Ok(item)
+    }
+
+    /// The leveled item lists the linked references roll from; `None` when the database holds
+    /// none.
+    pub(crate) fn leveled_lists(&self) -> Option<Arc<LeveledLists>> {
+        self.worker_shared.placeholders.lists()
+    }
+
+    /// The seed every leveled roll of this session derives from.
+    pub(crate) fn session_seed(&self) -> u64 {
+        self.worker_shared.rolls.session_seed()
     }
 
     /// The player level linked references roll at; cells loaded afterwards use it.
