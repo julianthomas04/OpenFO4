@@ -1,7 +1,8 @@
 //! Joints a body mesh skins that its skeleton lacks, taken over from the mesh's own node hierarchy.
 //!
 //! The first-person skeleton ends at the wrist; the hands mesh skins finger joints that only
-//! exist in the mesh file's nodes.
+//! exist in the mesh file's nodes. The body mesh skins a few `*_skin` helper joints that hang
+//! below the file's root node instead of a bone; the third-person skeleton places those.
 
 use std::collections::{HashMap, HashSet};
 
@@ -31,12 +32,19 @@ pub enum JointMergeError {
 /// `skeleton` extended by every skin joint of the bodies it lacks, appended after the existing
 /// joints in hierarchy order. A new joint hangs below its parent in the body's hierarchy, found by
 /// name, and keeps the rest transform its node has there. Existing joints keep their indices.
-/// A missing joint whose parent cannot be found is an error.
+///
+/// A joint whose parent in the body is not a joint (a helper hanging below the file's root node) is
+/// placed by `reference` instead, if that skeleton defines it: below its nearest ancestor there that
+/// the merged skeleton has, with the transform composed along the way. Established from the
+/// installed data, not guessed: the body's inverse bind matrices put these joints exactly at that
+/// placement, so they follow the bone they were authored on.
+/// A missing joint that neither resolves is an error.
 pub fn merge_missing_skin_joints(
     skeleton: &Skeleton,
+    reference: &Skeleton,
     body_paths: &[impl AsRef<str>],
 ) -> Result<Skeleton, JointMergeError> {
-    let mut merged = Merged::new(skeleton);
+    let mut merged = Merged::new(skeleton, reference);
     for path in body_paths {
         let path = path.as_ref();
         let body = load_animation_file(path)?;
@@ -54,6 +62,7 @@ fn skin_joint_names(skins: &[crate::anim::SkinData]) -> HashSet<&str> {
 
 struct Merged<'a> {
     base: &'a Skeleton,
+    reference: &'a Skeleton,
     names: Vec<String>,
     parents: Vec<Option<JointIndex>>,
     rest: Vec<Trs>,
@@ -62,9 +71,10 @@ struct Merged<'a> {
 }
 
 impl<'a> Merged<'a> {
-    fn new(base: &'a Skeleton) -> Self {
+    fn new(base: &'a Skeleton, reference: &'a Skeleton) -> Self {
         Self {
             base,
+            reference,
             names: base.names().to_vec(),
             parents: base.parents().to_vec(),
             rest: base.rest_pose().to_vec(),
@@ -89,30 +99,70 @@ impl<'a> Merged<'a> {
             if !skin_joints.contains(name.as_str()) || self.find(name).is_some() {
                 continue;
             }
-            let parent_name =
-                body.parents()[index].map(|parent| body.names()[parent as usize].as_str());
-            let parent_name = parent_name.ok_or_else(|| JointMergeError::NoParent {
-                body: path.to_owned(),
-                joint: name.clone(),
-            })?;
-            let parent =
-                self.find(parent_name)
-                    .ok_or_else(|| JointMergeError::UnresolvedParent {
-                        body: path.to_owned(),
-                        joint: name.clone(),
-                        parent: parent_name.to_owned(),
-                    })?;
+            let (parent, rest) = self.place(path, body, index)?;
             let joint = self.names.len() as JointIndex;
             self.appended.insert(name.to_lowercase(), joint);
             self.names.push(name.clone());
             self.parents.push(Some(parent));
-            self.rest.push(body.rest_pose()[index]);
+            self.rest.push(rest);
         }
         Ok(())
     }
 
+    /// The parent and rest transform for the missing joint `index` of `body`: as the body's own
+    /// hierarchy has it, else as the reference skeleton has it. Errors as the body's hierarchy does.
+    fn place(
+        &self,
+        path: &str,
+        body: &Skeleton,
+        index: usize,
+    ) -> Result<(JointIndex, Trs), JointMergeError> {
+        let name = &body.names()[index];
+        let parent_name =
+            body.parents()[index].map(|parent| body.names()[parent as usize].as_str());
+        let in_body = parent_name.and_then(|parent_name| self.find(parent_name));
+        if let Some(parent) = in_body {
+            return Ok((parent, body.rest_pose()[index]));
+        }
+        if let Some(placed) = self.place_by_reference(name) {
+            return Ok(placed);
+        }
+        let name = name.clone();
+        let body = path.to_owned();
+        Err(match parent_name {
+            Some(parent_name) => JointMergeError::UnresolvedParent {
+                body,
+                joint: name,
+                parent: parent_name.to_owned(),
+            },
+            None => JointMergeError::NoParent { body, joint: name },
+        })
+    }
+
+    fn place_by_reference(&self, name: &str) -> Option<(JointIndex, Trs)> {
+        let mut joint = self.reference.index_of(name)?;
+        let mut rest = self.reference.rest_pose()[usize::from(joint)];
+        loop {
+            joint = self.reference.parents()[usize::from(joint)]?;
+            if let Some(parent) = self.find(&self.reference.names()[usize::from(joint)]) {
+                return Some((parent, rest));
+            }
+            rest = compose(self.reference.rest_pose()[usize::from(joint)], rest);
+        }
+    }
+
     fn finish(self) -> Result<Skeleton, JointMergeError> {
         Ok(Skeleton::new(self.names, self.parents, self.rest)?)
+    }
+}
+
+fn compose(parent: Trs, child: Trs) -> Trs {
+    let (scale, rotation, translation) =
+        (parent.to_matrix() * child.to_matrix()).to_scale_rotation_translation();
+    Trs {
+        translation,
+        rotation,
+        scale,
     }
 }
 
@@ -149,7 +199,7 @@ mod tests {
         let skeleton = player_skeleton(&dir);
         let body = hands(&dir, "hands.glb", HAND_CHAIN, &[0, 1, 2, 3]);
 
-        let merged = merge_missing_skin_joints(&skeleton, &[body]).unwrap();
+        let merged = merge_missing_skin_joints(&skeleton, &skeleton, &[body]).unwrap();
 
         assert_eq!(
             merged.names(),
@@ -176,7 +226,7 @@ mod tests {
             &[0, 1],
         );
 
-        let merged = merge_missing_skin_joints(&skeleton, &[body]).unwrap();
+        let merged = merge_missing_skin_joints(&skeleton, &skeleton, &[body]).unwrap();
 
         assert_eq!(merged.names(), skeleton.names());
         assert_eq!(merged.parents(), skeleton.parents());
@@ -189,7 +239,7 @@ mod tests {
         let first = hands(&dir, "a.glb", HAND_CHAIN, &[0, 1, 2]);
         let second = hands(&dir, "b.glb", HAND_CHAIN, &[0, 1, 2, 3]);
 
-        let merged = merge_missing_skin_joints(&skeleton, &[first, second]).unwrap();
+        let merged = merge_missing_skin_joints(&skeleton, &skeleton, &[first, second]).unwrap();
 
         assert_eq!(merged.len(), 4);
     }
@@ -208,13 +258,92 @@ mod tests {
             &[0, 1, 3],
         );
 
-        let error = merge_missing_skin_joints(&skeleton, &[body]).unwrap_err();
+        let error = merge_missing_skin_joints(&skeleton, &skeleton, &[body]).unwrap_err();
 
         assert!(
             matches!(
                 &error,
                 JointMergeError::UnresolvedParent { joint, parent, .. }
                     if joint == "LArm_Finger11" && parent == "Knuckle"
+            ),
+            "{error}"
+        );
+    }
+
+    const HELPER_BODY: &str = r#"{"name":"Body.nif","children":[1,2]},
+        {"name":"LArm_Hand"},
+        {"name":"Helper_skin","translation":[9,9,9]}"#;
+
+    fn reference(dir: &tempfile::TempDir, nodes: &str) -> Skeleton {
+        let path = write(dir, "reference.glb", &skeleton_glb(nodes));
+        crate::anim::character_assets::load_skeleton(&path).unwrap()
+    }
+
+    #[test]
+    fn a_helper_below_the_root_node_is_placed_below_its_parent_in_the_reference_skeleton() {
+        let dir = tempfile::tempdir().unwrap();
+        let skeleton = player_skeleton(&dir);
+        let reference = reference(
+            &dir,
+            r#"{"name":"Root","children":[1]},
+                {"name":"LArm_Hand","children":[2],"translation":[5,5,5]},
+                {"name":"Helper_skin","translation":[0,0,3]}"#,
+        );
+        let body = hands(&dir, "body.glb", HELPER_BODY, &[1, 2]);
+
+        let merged = merge_missing_skin_joints(&skeleton, &reference, &[body]).unwrap();
+
+        let helper = merged.index_of("Helper_skin").unwrap();
+        assert_eq!(merged.parents()[usize::from(helper)], Some(1));
+        assert_eq!(
+            merged.rest_pose()[usize::from(helper)].translation,
+            Vec3::new(0.0, 0.0, 3.0),
+            "the reference skeleton's transform, not the body node's"
+        );
+    }
+
+    #[test]
+    fn a_helper_whose_reference_parent_is_not_in_the_skeleton_follows_the_nearest_ancestor_that_is()
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let skeleton = player_skeleton(&dir);
+        let reference = reference(
+            &dir,
+            r#"{"name":"Root","children":[1]},
+                {"name":"Spine","children":[2],"translation":[0,1,0]},
+                {"name":"Helper_skin","translation":[0,0,2]}"#,
+        );
+        let body = hands(&dir, "body.glb", HELPER_BODY, &[1, 2]);
+
+        let merged = merge_missing_skin_joints(&skeleton, &reference, &[body]).unwrap();
+
+        let helper = merged.index_of("Helper_skin").unwrap();
+        assert_eq!(merged.parents()[usize::from(helper)], Some(0));
+        assert!(
+            merged.rest_pose()[usize::from(helper)]
+                .translation
+                .abs_diff_eq(Vec3::new(0.0, 1.0, 2.0), 1e-6)
+        );
+        assert_eq!(
+            merged.index_of("Spine"),
+            None,
+            "only skinned joints are added"
+        );
+    }
+
+    #[test]
+    fn a_helper_below_the_root_node_that_the_reference_skeleton_lacks_is_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let skeleton = player_skeleton(&dir);
+        let body = hands(&dir, "body.glb", HELPER_BODY, &[1, 2]);
+
+        let error = merge_missing_skin_joints(&skeleton, &skeleton, &[body]).unwrap_err();
+
+        assert!(
+            matches!(
+                &error,
+                JointMergeError::UnresolvedParent { joint, parent, .. }
+                    if joint == "Helper_skin" && parent == "Body.nif"
             ),
             "{error}"
         );
@@ -231,7 +360,7 @@ mod tests {
             &[0, 1],
         );
 
-        let error = merge_missing_skin_joints(&skeleton, &[body]).unwrap_err();
+        let error = merge_missing_skin_joints(&skeleton, &skeleton, &[body]).unwrap_err();
 
         assert!(
             matches!(&error, JointMergeError::NoParent { joint, .. } if joint == "Detached"),
@@ -245,7 +374,7 @@ mod tests {
         let skeleton = player_skeleton(&dir);
         let missing = dir.path().join("none.glb").to_string_lossy().into_owned();
 
-        let error = merge_missing_skin_joints(&skeleton, &[missing]).unwrap_err();
+        let error = merge_missing_skin_joints(&skeleton, &skeleton, &[missing]).unwrap_err();
 
         assert!(matches!(
             error,

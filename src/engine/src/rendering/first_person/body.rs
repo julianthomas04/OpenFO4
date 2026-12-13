@@ -24,6 +24,10 @@ pub const DEFAULT_OUTFIT: [&str; 2] = [
     "meshes/Actors/Character/CharacterAssets/1stPersonMaleHands.glb",
 ];
 
+/// The third-person skeleton, relative to the asset root. It places the body's helper joints that
+/// hang below no bone, which the first-person skeleton lacks.
+pub const THIRD_PERSON_SKELETON: &str = "meshes/Actors/Character/CharacterAssets/skeleton.glb";
+
 #[derive(Debug, thiserror::Error)]
 pub enum BodyError {
     #[error("first-person body: {0}; re-run the installer")]
@@ -82,17 +86,20 @@ pub struct FirstPersonBody {
 }
 
 impl FirstPersonBody {
-    /// Loads the skeleton and body meshes (full file paths). Finger joints the skeleton lacks are
-    /// merged in after its own joints, so a pose of the skeleton's joints poses the rig's first
-    /// joints and the merged ones keep their rest pose.
+    /// Loads the skeleton and body meshes (full file paths). Joints the skeleton lacks are merged
+    /// in after its own joints, so a pose of the skeleton's joints poses the rig's first joints and
+    /// the merged ones keep their rest pose; `reference_skeleton_path` places those that hang below
+    /// no bone.
     pub fn load(
         gpu: &mut CharacterGpuContext,
         skeleton_path: &str,
+        reference_skeleton_path: &str,
         body_paths: &[impl AsRef<str>],
     ) -> Result<Self, BodyError> {
         let rig = Arc::new(CreatureRig::from_paths(
             RIG_NAME,
             skeleton_path,
+            reference_skeleton_path,
             body_paths,
             gpu,
         )?);

@@ -52,7 +52,7 @@ impl RigidAttachment {
         def: &RigidAttachmentDef<'_>,
         gpu: &mut CharacterGpuContext,
     ) -> Result<Self, CreatureLoadError> {
-        let parsed = CreatureRig::parse_rigid_attachment(carrier, def)?;
+        let parsed = CreatureRig::parse_rigid_attachment(&carrier.skeleton, def)?;
         Self::from_parsed(carrier, def, &parsed, gpu)
     }
 

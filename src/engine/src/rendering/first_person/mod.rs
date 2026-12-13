@@ -3,3 +3,5 @@
 pub mod attachment;
 pub mod body;
 pub mod player;
+#[cfg(test)]
+mod real_install;

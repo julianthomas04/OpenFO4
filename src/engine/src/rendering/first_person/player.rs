@@ -6,14 +6,16 @@ use egui::Vec2;
 use glam::Mat4;
 
 use crate::anim::actor::first_person::load_first_person_animation;
-use crate::anim::skeleton::Trs;
+use crate::anim::skeleton::{Skeleton, Trs};
 use crate::assets::db::DbClient;
 use crate::rendering::first_person::attachment::RigidAttachment;
-use crate::rendering::first_person::body::{BodyError, BodyView, CameraPose, FirstPersonBody};
+use crate::rendering::first_person::body::{
+    BodyError, BodyView, CameraPose, FirstPersonBody, THIRD_PERSON_SKELETON,
+};
 use crate::rendering::pipboy::screen_mapping::{ProjectedScreen, ScreenSurface};
 use crate::rendering::skinning::CharacterSystem;
 use crate::rendering::skinning::materials::{CharacterGpuContext, NodeMaterial};
-use crate::rendering::skinning::rig::{CreatureRig, RigidAttachmentDef};
+use crate::rendering::skinning::rig::{CreatureRig, ParsedAttachment, RigidAttachmentDef};
 use crate::sim::SimWorld;
 use crate::sim::player_anim::{PlayerAnimation, weapon_keywords};
 use crate::startup::StartupError;
@@ -24,11 +26,11 @@ const ANIMATION_EVENT_TARGET: &str = "openfo4::player_animation";
 
 /// The Pip-Boy's model, relative to the asset root. The equipped Pip-Boy's armor addon names the
 /// same model as its first-person mesh; it rides the wrist rigidly rather than as a skinned body.
-pub const PIPBOY_MODEL: &str = "meshes/Pipboy/CharacterAssets/Pipboy.glb";
+pub(super) const PIPBOY_MODEL: &str = "meshes/Pipboy/CharacterAssets/Pipboy.glb";
 /// The first-person skeleton's joint the Pip-Boy's root rides.
-const PIPBOY_JOINT: &str = "PipboyBone";
+pub(super) const PIPBOY_JOINT: &str = "PipboyBone";
 /// The Stealth Boy's screen overlay, shown in the original only while a Stealth Boy works.
-const PIPBOY_SKIPPED_NODES: [&str; 1] = ["ScreenStealthBoy"];
+pub(super) const PIPBOY_SKIPPED_NODES: [&str; 1] = ["ScreenStealthBoy"];
 /// The Pip-Boy's screen surface, which shows the interface.
 const PIPBOY_SCREEN_NODE: &str = "Screen:0";
 
@@ -62,7 +64,12 @@ impl FirstPersonPlayer {
             .iter()
             .map(|path| full_path(asset_root, path))
             .collect();
-        let body = FirstPersonBody::load(gpu, &animation.skeleton_path, &body_paths)?;
+        let body = FirstPersonBody::load(
+            gpu,
+            &animation.skeleton_path,
+            &full_path(asset_root, THIRD_PERSON_SKELETON),
+            &body_paths,
+        )?;
         let pipboy_path = full_path(asset_root, PIPBOY_MODEL);
         let def = RigidAttachmentDef {
             path: &pipboy_path,
@@ -73,15 +80,7 @@ impl FirstPersonPlayer {
                 material_id: screen_material,
             }],
         };
-        let parsed =
-            CreatureRig::parse_rigid_attachment(body.rig(), &def).map_err(BodyError::Attachment)?;
-        let pipboy_screen = parsed
-            .mesh
-            .parts
-            .iter()
-            .find(|part| part.node == PIPBOY_SCREEN_NODE)
-            .map(ScreenSurface::from_part)
-            .ok_or(BodyError::NoPipboyScreen(PIPBOY_SCREEN_NODE))?;
+        let (parsed, pipboy_screen) = parse_pipboy(&body.rig().skeleton, &def)?;
         let pipboy = RigidAttachment::from_parsed(body.rig(), &def, &parsed, gpu)
             .map_err(BodyError::Attachment)?;
         Ok(Self {
@@ -149,7 +148,24 @@ impl FirstPersonPlayer {
     }
 }
 
-fn full_path(asset_root: &str, relative: &str) -> String {
+/// The Pip-Boy's model read for the wrist of `carrier`, and its screen surface.
+pub(super) fn parse_pipboy(
+    carrier: &Skeleton,
+    def: &RigidAttachmentDef<'_>,
+) -> Result<(ParsedAttachment, ScreenSurface), BodyError> {
+    let parsed =
+        CreatureRig::parse_rigid_attachment(carrier, def).map_err(BodyError::Attachment)?;
+    let screen = parsed
+        .mesh
+        .parts
+        .iter()
+        .find(|part| part.node == PIPBOY_SCREEN_NODE)
+        .map(ScreenSurface::from_part)
+        .ok_or(BodyError::NoPipboyScreen(PIPBOY_SCREEN_NODE))?;
+    Ok((parsed, screen))
+}
+
+pub(super) fn full_path(asset_root: &str, relative: &str) -> String {
     Path::new(asset_root)
         .join(relative)
         .to_string_lossy()

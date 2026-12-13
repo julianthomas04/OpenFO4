@@ -148,14 +148,16 @@ impl CreatureRig {
     /// A rig of the skeleton at `skeleton_path` wearing meshes from anywhere, e.g. the
     /// first-person skeleton with bodies of another folder. Paths are full file paths. Skin joints
     /// of the bodies that the skeleton lacks are merged into it (see `merge_missing_skin_joints`),
-    /// so the rig's pose has one matrix per merged joint. It has no clip packs.
+    /// so the rig's pose has one matrix per merged joint. Helper joints that hang below no bone in
+    /// a body are placed by the skeleton at `reference_skeleton_path`. It has no clip packs.
     pub fn from_paths(
         name: &str,
         skeleton_path: &str,
+        reference_skeleton_path: &str,
         body_paths: &[impl AsRef<str>],
         gpu: &mut CharacterGpuContext,
     ) -> Result<Self, CreatureLoadError> {
-        let assets = RigAssets::parse(skeleton_path, body_paths)?;
+        let assets = RigAssets::parse(skeleton_path, reference_skeleton_path, body_paths)?;
         let meshes = upload_bodies(&assets.bodies, gpu)?;
         Ok(Self::assemble(
             name.to_owned(),
@@ -167,25 +169,26 @@ impl CreatureRig {
         ))
     }
 
-    /// Reads the model of `def` for a joint of `carrier` (see `SkinnedMesh::load_rigid_attached`).
+    /// Reads the model of `def` for a joint of the `carrier` skeleton (see
+    /// `SkinnedMesh::load_rigid_attached`).
     pub fn parse_rigid_attachment(
-        carrier: &CreatureRig,
+        carrier: &Skeleton,
         def: &RigidAttachmentDef<'_>,
     ) -> Result<ParsedAttachment, CreatureLoadError> {
         require_body_file(def.path)?;
-        let joint = carrier.skeleton.index_of(def.joint).ok_or_else(|| {
-            CreatureLoadError::NoAttachmentJoint {
-                path: def.path.to_owned(),
-                joint: def.joint.to_owned(),
-            }
-        })?;
+        let joint =
+            carrier
+                .index_of(def.joint)
+                .ok_or_else(|| CreatureLoadError::NoAttachmentJoint {
+                    path: def.path.to_owned(),
+                    joint: def.joint.to_owned(),
+                })?;
         let body_error = |source| CreatureLoadError::Body {
             path: def.path.to_owned(),
             source,
         };
-        let mesh =
-            SkinnedMesh::load_rigid_attached(def.path, &carrier.skeleton, joint, def.skipped_nodes)
-                .map_err(body_error)?;
+        let mesh = SkinnedMesh::load_rigid_attached(def.path, carrier, joint, def.skipped_nodes)
+            .map_err(body_error)?;
         Ok(ParsedAttachment { joint, mesh })
     }
 
@@ -378,26 +381,28 @@ fn release_mesh_textures(meshes: &[GpuSkinnedMesh], gpu: &mut CharacterGpuContex
 }
 
 /// A body mesh read from disk, skinned to the skeleton it will be drawn with.
-struct ParsedBody {
+pub(crate) struct ParsedBody {
     path: String,
     mesh: SkinnedMesh,
 }
 
 /// The CPU side of a rig built by `CreatureRig::from_paths`.
-struct RigAssets {
-    skeleton: Skeleton,
+pub(crate) struct RigAssets {
+    pub(crate) skeleton: Skeleton,
     rest_model_pose: Vec<Mat4>,
     bodies: Vec<ParsedBody>,
 }
 
 impl RigAssets {
-    fn parse(
+    pub(crate) fn parse(
         skeleton_path: &str,
+        reference_skeleton_path: &str,
         body_paths: &[impl AsRef<str>],
     ) -> Result<Self, CreatureLoadError> {
         require_bodies(body_paths)?;
         let skeleton = load_skeleton(skeleton_path)?;
-        let skeleton = merge_missing_skin_joints(&skeleton, body_paths)?;
+        let reference = load_skeleton(reference_skeleton_path)?;
+        let skeleton = merge_missing_skin_joints(&skeleton, &reference, body_paths)?;
         let bodies = parse_bodies(body_paths, &skeleton)?;
         Ok(Self {
             rest_model_pose: rest_model_pose(&skeleton)?,
@@ -545,7 +550,12 @@ mod tests {
     fn bodies_of_another_folder_are_skinned_to_the_skeleton_with_the_missing_joints_merged() {
         let folders = folders();
 
-        let assets = RigAssets::parse(&folders.skeleton, &[&folders.body, &folders.hands]).unwrap();
+        let assets = RigAssets::parse(
+            &folders.skeleton,
+            &folders.skeleton,
+            &[&folders.body, &folders.hands],
+        )
+        .unwrap();
 
         assert_eq!(
             assets.skeleton.names(),
@@ -582,9 +592,13 @@ mod tests {
         let folders = folders();
         let missing = format!("{}.missing", folders.body);
 
-        let error = RigAssets::parse(&folders.skeleton, &[&folders.body, &missing])
-            .err()
-            .unwrap();
+        let error = RigAssets::parse(
+            &folders.skeleton,
+            &folders.skeleton,
+            &[&folders.body, &missing],
+        )
+        .err()
+        .unwrap();
 
         assert!(
             matches!(&error, CreatureLoadError::BodyMissing { path } if *path == missing),
@@ -596,7 +610,7 @@ mod tests {
     fn a_rig_without_bodies_is_rejected() {
         let folders = folders();
 
-        let error = RigAssets::parse(&folders.skeleton, &[] as &[&str])
+        let error = RigAssets::parse(&folders.skeleton, &folders.skeleton, &[] as &[&str])
             .err()
             .unwrap();
 
@@ -616,7 +630,7 @@ mod tests {
             ),
         );
 
-        let error = RigAssets::parse(&folders.skeleton, &[&broken])
+        let error = RigAssets::parse(&folders.skeleton, &folders.skeleton, &[&broken])
             .err()
             .unwrap();
 
