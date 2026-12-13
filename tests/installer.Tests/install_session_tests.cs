@@ -270,7 +270,7 @@ namespace InstallerTests
             var viewModel = new InstallerViewModel(new SetupViewModel());
             var window = new FakeWindow { FailTheFirstRunOnUiThread = true };
 
-            bool started = InstallSession.TryStartInOpenWindow(viewModel, window, LogPath, new InstallOptions(), out var session);
+            bool started = InstallSession.TryStartInOpenWindow(viewModel, window, LogPath, new InstallOptions(), out var session, FlowConsole.Process);
 
             Assert.False(started);
             Assert.Null(session);
@@ -290,7 +290,7 @@ namespace InstallerTests
             Directory.CreateDirectory(LogPath);
             string unwritableLog = LogPath;
 
-            bool started = InstallSession.TryStartInOpenWindow(viewModel, window, unwritableLog, new InstallOptions(), out _);
+            bool started = InstallSession.TryStartInOpenWindow(viewModel, window, unwritableLog, new InstallOptions(), out _, FlowConsole.Process);
 
             Assert.False(started);
             viewModel.Refresh();

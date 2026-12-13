@@ -57,11 +57,11 @@ namespace AssetConverter
         /// <paramref name="session"/> is null; the caller waits for the user to close the window.
         /// </summary>
         public static bool TryStartInOpenWindow(InstallerViewModel viewModel, IInstallerWindow window, string logFilePath, InstallOptions options,
-            [NotNullWhen(true)] out InstallSession? session)
+            [NotNullWhen(true)] out InstallSession? session, ConsoleBinding? console = null)
         {
             try
             {
-                session = StartInOpenWindow(viewModel, window, logFilePath, options);
+                session = StartInOpenWindow(viewModel, window, logFilePath, options, console);
                 return true;
             }
             catch (InstallStartupException ex)
