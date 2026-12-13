@@ -1,6 +1,7 @@
 using AssetConverter;
 using AssetConverter.Pipeline;
 using Dapper;
+using InstallerTests.Support;
 using Microsoft.Data.Sqlite;
 using Xunit;
 
@@ -24,7 +25,7 @@ namespace InstallerTests
 
         public void Dispose()
         {
-            SqliteConnection.ClearAllPools();
+            EsmDatabaseConnections.ReleasePooled(_dbPath);
             _directory.Dispose();
         }
 
@@ -69,6 +70,20 @@ namespace InstallerTests
             Assert.Equal(0, Scalar<long>("SELECT COUNT(*) FROM records WHERE form_key = '0FFFFF:Fixture.esm'"));
             Assert.Equal(LoadedFixtureDatabase.ModelOfWall,
                 Scalar<string>("SELECT model_path FROM statics WHERE form_key = @key", new { key = _fixture.KeyOf("WallStatic") }));
+        }
+
+        [Fact]
+        public async Task Reload_PrintsTheReadFailuresItTolerated_AndClearsTheTally()
+        {
+            var loader = new ESMLoader(_dbPath) { Memory = MemoryBudget.Unlimited() };
+            loader.ReadFailures.Record("TEST site", new InvalidCastException("not a number"), "0ABCDE:Fixture.esm");
+            var printed = new StringWriter();
+
+            using (FlowConsole.RedirectOut(printed))
+                await loader.ReloadTablesAsync(_fixture.EsmPath, TableReloadPlan.Create(["statics"]), TestContext.Current.CancellationToken);
+
+            Assert.Contains("WARNING: 1 unreadable reads at TEST site (first: 0ABCDE:Fixture.esm - InvalidCastException: not a number)", printed.ToString(), StringComparison.Ordinal);
+            Assert.Equal(0, loader.ReadFailures.Total);
         }
 
         [Fact]

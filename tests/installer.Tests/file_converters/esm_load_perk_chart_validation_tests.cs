@@ -18,13 +18,14 @@ namespace InstallerTests
             string esmPath = Path.Combine(directory.Path, fileName);
             mod.WriteToBinary(esmPath);
 
+            string databasePath = Path.Combine(directory.Path, "data.db");
             try
             {
-                await new ESMLoader(Path.Combine(directory.Path, "data.db")) { Memory = MemoryBudget.Unlimited() }.LoadESMAsync(esmPath, ct: TestContext.Current.CancellationToken);
+                await new ESMLoader(databasePath) { Memory = MemoryBudget.Unlimited() }.LoadESMAsync(esmPath, ct: TestContext.Current.CancellationToken);
             }
             finally
             {
-                Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+                EsmDatabaseConnections.ReleasePooled(databasePath);
             }
         }
 

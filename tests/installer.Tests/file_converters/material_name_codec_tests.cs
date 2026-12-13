@@ -9,6 +9,7 @@ namespace InstallerTests
     // Grammar: the MaterialNameCodec class summary. The only decoder is the engine's
     // (src/engine/src/assets/types/material_name.rs), so decode-side behaviour is
     // covered by cross-checking the producer's vocabulary against that source.
+    [Collection(StaticStateCollections.NifConverterState)]
     public class MaterialNameCodecTests
     {
         [Fact]
@@ -203,8 +204,7 @@ namespace InstallerTests
             Assert.Equal("", clean.GlowTexture);
         }
 
-        // CleanLighting reads NifConverter's static texture index. No test populates it (empty index = no path repair),
-        // so these tests stay deterministic under xUnit's cross-class parallelism; a test that builds the index needs a collection.
+        // CleanLighting reads NifConverter's static texture index, which the tests of the NIF-state collection populate, so this class joins it.
 
         // Contract with the engine parser: every key the producer can write must be a token it knows,
         // otherwise the engine rejects the whole material name (UnknownToken).

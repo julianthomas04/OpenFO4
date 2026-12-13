@@ -35,11 +35,7 @@ namespace AssetConverter.Logging
         public static bool Attach()
         {
             if (!OperatingSystem.IsWindows()) return false;
-            return Attach(new WindowsConsoleHost(), (stream, writer) =>
-            {
-                if (stream == StandardStream.Output) Console.SetOut(writer);
-                else Console.SetError(writer);
-            });
+            return Attach(new WindowsConsoleHost(), ConsoleBinding.Process.Set);
         }
 
         internal static bool Attach(IConsoleHost host, Action<StandardStream, TextWriter> bind)

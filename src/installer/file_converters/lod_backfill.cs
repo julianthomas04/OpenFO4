@@ -72,8 +72,7 @@ namespace AssetConverter
 
             Console.WriteLine($"[LodBackfill] scanned {scanned} GLBs, {fsMap.Count} path keys, {eidMap.Count} editor_id keys");
 
-            var connStr = new SqliteConnectionStringBuilder { DataSource = dbPath, Mode = SqliteOpenMode.ReadWrite }.ToString();
-            using var conn = new SqliteConnection(connStr);
+            using var conn = new SqliteConnection(EsmDatabaseConnections.ReadWriteConnectionString(dbPath));
             conn.Open();
 
             // Defensive: add the column if a stale schema is in play. Production

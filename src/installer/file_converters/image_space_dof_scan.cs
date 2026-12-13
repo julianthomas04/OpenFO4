@@ -26,12 +26,12 @@ namespace AssetConverter
 
         static readonly HashSet<string> RecordTypes = new(StringComparer.Ordinal) { "IMGS" };
 
-        public static Dictionary<string, ImageSpaceDofBlock> Scan(string esmPath)
+        public static Dictionary<string, ImageSpaceDofBlock> Scan(string esmPath, ReadFailureTally tally)
         {
             var result = new Dictionary<string, ImageSpaceDofBlock>(StringComparer.OrdinalIgnoreCase);
             try
             {
-                RawEsmScanner.Scan(esmPath, "image space raw scan", RecordTypes, Decode, result);
+                RawEsmScanner.Scan(esmPath, "image space raw scan", RecordTypes, (subject, recordData) => Decode(subject, recordData, tally), result);
             }
             catch (Exception ex) when (ex is IOException or InvalidDataException)
             {
@@ -41,7 +41,7 @@ namespace AssetConverter
         }
 
         /// <summary>Decodes one record's subrecords; null when it has no <c>DNAM</c> or an unusable one.</summary>
-        internal static ImageSpaceDofBlock? Decode(string subject, byte[] recordData)
+        internal static ImageSpaceDofBlock? Decode(string subject, byte[] recordData, ReadFailureTally tally)
         {
             byte[]? dnam = null;
             foreach (var (signature, body) in RawEsmScanner.Subrecords(recordData))
@@ -49,7 +49,7 @@ namespace AssetConverter
             if (dnam == null) return null;
             if (dnam.Length != WithoutVignetteSize && dnam.Length < WithVignetteSize)
             {
-                ReadFailureTally.Shared.Record(FailureSite,
+                tally.Record(FailureSite,
                     new InvalidDataException(string.Create(CultureInfo.InvariantCulture, $"DNAM has {dnam.Length} bytes, expected {WithoutVignetteSize} or at least {WithVignetteSize}")), subject);
                 return null;
             }

@@ -62,7 +62,7 @@ namespace InstallerTests
 
         public ValueTask DisposeAsync()
         {
-            SqliteConnection.ClearAllPools();
+            EsmDatabaseConnections.ReleasePooled(DatabasePath);
             _directory.Dispose();
             return ValueTask.CompletedTask;
         }
@@ -83,7 +83,8 @@ namespace InstallerTests
 
         /// <summary>
         /// Copies the database with SQLite's backup API, waiting out any checkpoint. A plain file copy can tear: the loaded
-        /// database still sits in the write-ahead log, and any test clearing the connection pools checkpoints it into the file.
+        /// database still sits in the write-ahead log, and a checkpoint (closing its last connection, for one) moves it into the file
+        /// while the copy reads.
         /// </summary>
         public void CopyDatabaseTo(string path)
         {

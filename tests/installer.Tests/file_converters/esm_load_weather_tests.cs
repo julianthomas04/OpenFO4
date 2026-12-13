@@ -276,15 +276,15 @@ namespace InstallerTests
     public sealed class WeatherSoundFailureTests : IDisposable
     {
         readonly TempDirectory _directory = new();
-        readonly TextWriter _originalOut = Console.Out;
+        readonly IDisposable _redirectOut;
         readonly StringWriter _output = new();
 
-        public WeatherSoundFailureTests() => Console.SetOut(_output);
+        public WeatherSoundFailureTests() => _redirectOut = FlowConsole.RedirectOut(_output);
 
         public void Dispose()
         {
-            Console.SetOut(_originalOut);
-            SqliteConnection.ClearAllPools();
+            _redirectOut.Dispose();
+            EsmDatabaseConnections.ReleasePooled(Path.Combine(_directory.Path, "data.db"));
             _directory.Dispose();
         }
 
@@ -313,15 +313,15 @@ namespace InstallerTests
     public sealed class GodRaysShortDataTests : IDisposable
     {
         readonly TempDirectory _directory = new();
-        readonly TextWriter _originalOut = Console.Out;
+        readonly IDisposable _redirectOut;
         readonly StringWriter _output = new();
 
-        public GodRaysShortDataTests() => Console.SetOut(_output);
+        public GodRaysShortDataTests() => _redirectOut = FlowConsole.RedirectOut(_output);
 
         public void Dispose()
         {
-            Console.SetOut(_originalOut);
-            SqliteConnection.ClearAllPools();
+            _redirectOut.Dispose();
+            EsmDatabaseConnections.ReleasePooled(Path.Combine(_directory.Path, "data.db"));
             _directory.Dispose();
         }
 
@@ -349,27 +349,30 @@ namespace InstallerTests
         }
     }
 
-    [Collection("Console redirection")]
+    // Loading with a materials root builds the process-wide material census and NIF texture index, so the class shares the NIF-state collection.
+    [Collection(StaticStateCollections.NifConverterState)]
     public sealed class ShaderParticleMaterialTests : IDisposable
     {
         readonly TempDirectory _directory = new();
-        readonly TextWriter _originalOut = Console.Out;
-        readonly TextWriter _originalError = Console.Error;
+        readonly bool _censusWasBuilt = MaterialCensus.IsBuilt;
+        readonly IDisposable _redirectOut;
+        readonly IDisposable _redirectError;
         readonly StringWriter _output = new();
         readonly StringWriter _errors = new();
 
         public ShaderParticleMaterialTests()
         {
-            Console.SetOut(_output);
-            Console.SetError(_errors);
+            _redirectOut = FlowConsole.RedirectOut(_output);
+            _redirectError = FlowConsole.RedirectError(_errors);
         }
 
         public void Dispose()
         {
-            Console.SetOut(_originalOut);
-            Console.SetError(_originalError);
-            SqliteConnection.ClearAllPools();
+            _redirectOut.Dispose();
+            _redirectError.Dispose();
+            EsmDatabaseConnections.ReleasePooled(Path.Combine(_directory.Path, "data.db"));
             _directory.Dispose();
+            if (!_censusWasBuilt) MaterialCensus.Reset();
         }
 
         // The draw state of the vanilla rain material: additive SrcAlpha/One, no depth write, effect lighting at full influence.
@@ -483,7 +486,7 @@ namespace InstallerTests
 
         public void Dispose()
         {
-            SqliteConnection.ClearAllPools();
+            EsmDatabaseConnections.ReleasePooled(DatabasePath);
             _directory.Dispose();
         }
 
@@ -492,7 +495,7 @@ namespace InstallerTests
         [Fact]
         public async Task Initialize_DatabaseWithOldWeatherClimateParticleAndGodRaysTables_AddsTheNewColumnsAndKeepsRows()
         {
-            using (var old = new SqliteConnection($"Data Source={DatabasePath}"))
+            using (var old = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = DatabasePath, Pooling = false }.ToString()))
             {
                 old.Open();
                 old.Execute("CREATE TABLE weather (form_key TEXT PRIMARY KEY, editor_id TEXT, precipitation TEXT, fog TEXT, colors TEXT, image_spaces TEXT, sounds TEXT, god_rays TEXT, directional_ambient TEXT)");
@@ -502,7 +505,6 @@ namespace InstallerTests
                 old.Execute("INSERT INTO weather (form_key, editor_id) VALUES ('000001:A.esm', 'OldWeather')");
                 old.Execute("INSERT INTO climates (form_key, editor_id) VALUES ('000002:A.esm', 'OldClimate')");
             }
-            SqliteConnection.ClearAllPools();
             using var manager = new DatabaseManager(DatabasePath);
 
             await manager.InitializeAsync(bulkLoad: false);

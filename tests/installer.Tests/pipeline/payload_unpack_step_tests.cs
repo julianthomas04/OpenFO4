@@ -1,6 +1,7 @@
 using AssetConverter;
 using AssetConverter.Pipeline;
 using AssetConverter.Progress;
+using InstallerTests.Support;
 using Xunit;
 
 namespace InstallerTests.Pipeline
@@ -8,14 +9,14 @@ namespace InstallerTests.Pipeline
     [Collection("Console redirection")]
     public sealed class PayloadUnpackStepTests : IDisposable
     {
-        private readonly TextWriter _originalError = Console.Error;
+        private readonly IDisposable _redirectError;
         private readonly TempDirectory _root = new();
 
-        public PayloadUnpackStepTests() => Console.SetError(new StringWriter());
+        public PayloadUnpackStepTests() => _redirectError = FlowConsole.RedirectError(new StringWriter());
 
         public void Dispose()
         {
-            Console.SetError(_originalError);
+            _redirectError.Dispose();
             InstallProgress.Stop();
             _root.Dispose();
         }

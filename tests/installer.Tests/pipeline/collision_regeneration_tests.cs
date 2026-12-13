@@ -1,5 +1,6 @@
 using AssetConverter;
 using AssetConverter.Pipeline;
+using InstallerTests.Support;
 using Xunit;
 
 namespace InstallerTests.Pipeline
@@ -9,18 +10,18 @@ namespace InstallerTests.Pipeline
     {
         private static readonly GameInputs Inputs = new("en", new string('b', 64));
 
-        private readonly TextWriter _originalOut = Console.Out;
+        private readonly IDisposable _redirectOut;
         private readonly TempDirectory _root = new();
 
         public CollisionRegenerationTests()
         {
-            Console.SetOut(new StringWriter());
+            _redirectOut = FlowConsole.RedirectOut(new StringWriter());
             Locations.CreateOutputDirectories();
         }
 
         public void Dispose()
         {
-            Console.SetOut(_originalOut);
+            _redirectOut.Dispose();
             _root.Dispose();
         }
 

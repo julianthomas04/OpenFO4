@@ -124,12 +124,12 @@ namespace AssetConverter.Video
             Parallel.ForEach(
                 Partitioner.Create(pending, EnumerablePartitionerOptions.NoBuffering),
                 new ParallelOptions { MaxDegreeOfParallelism = _workers },
-                video => ConvertOne(video, progressPhase, failure, stop.Token));
+                video => ConvertOne(video, progressPhase, failure, ct, stop.Token));
             failure.ThrowIfAny();
             ct.ThrowIfCancellationRequested();
         }
 
-        private void ConvertOne(VideoWork video, int progressPhase, FirstFailure<VideoConversionException> failure, CancellationToken stopToken)
+        private void ConvertOne(VideoWork video, int progressPhase, FirstFailure<VideoConversionException> failure, CancellationToken callerToken, CancellationToken stopToken)
         {
             if (stopToken.IsCancellationRequested) return;
             try
@@ -143,7 +143,8 @@ namespace AssetConverter.Video
                 video.Stamp.WriteSidecar(video.OutputPath);
                 InstallProgress.Tick(progressPhase);
             }
-            catch (OperationCanceledException) when (stopToken.IsCancellationRequested)
+            // The caller's token counts too: while its cancellation is still propagating to the linked stop token, a cancelled video must not be reported as a failure.
+            catch (OperationCanceledException) when (stopToken.IsCancellationRequested || callerToken.IsCancellationRequested)
             {
             }
             catch (VideoConversionException ex)

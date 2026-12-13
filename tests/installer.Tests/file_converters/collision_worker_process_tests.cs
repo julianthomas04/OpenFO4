@@ -5,6 +5,7 @@ using AssetConverter;
 using AssetConverter.Logging;
 using AssetConverter.Pipeline;
 using AssetConverter.Progress;
+using InstallerTests.Support;
 using Xunit;
 
 namespace InstallerTests
@@ -29,7 +30,7 @@ namespace InstallerTests
 
         public CollisionWorkerProcessTests()
         {
-            _capture = ConsoleCapture.Start(_log);
+            _capture = ConsoleCapture.Start(_log, FlowConsole.Binding);
             InstallProgress.Start([new StepDefinition(Step)]);
         }
 
@@ -165,7 +166,7 @@ namespace InstallerTests
         {
             RequireWindows();
             using var scratch = new TempDirectory();
-            var budget = new MemoryBudget(4L * MemoryEstimates.CollisionPoolProcessBytes);
+            var budget = QuietMemoryBudget.OfCapacity(4L * MemoryEstimates.CollisionPoolProcessBytes);
             using var cancel = CancellationTokenSource.CreateLinkedTokenSource(Ct);
             var queue = Queued(finished: false);
             int phase = BeginPhaseFor(queue);

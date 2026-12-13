@@ -35,10 +35,10 @@ namespace AssetConverter
         }
 
         // The cell batches of the load: one per worldspace plus the top-level interiors.
-        internal static CellWorkCounts CountCells(IFallout4ModGetter file, CancellationToken ct)
+        internal static CellWorkCounts CountCells(IFallout4ModGetter file, ReadFailureTally readFailures, CancellationToken ct)
         {
             var total = default(CellWorkCounts);
-            foreach (var batch in file.Worldspaces.Select(WorldspaceCells).Append(TopLevelCells(file)))
+            foreach (var batch in file.Worldspaces.Select(worldspace => WorldspaceCells(worldspace, readFailures)).Append(TopLevelCells(file, readFailures)))
             {
                 ct.ThrowIfCancellationRequested();
                 total += CountCellBatch(batch);

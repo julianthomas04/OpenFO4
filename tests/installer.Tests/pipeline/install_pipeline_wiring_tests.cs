@@ -1,6 +1,7 @@
 using AssetConverter;
 using AssetConverter.Pipeline;
 using AssetConverter.Progress;
+using InstallerTests.Support;
 using Xunit;
 
 namespace InstallerTests.Pipeline
@@ -18,21 +19,21 @@ namespace InstallerTests.Pipeline
         private static readonly GameInputs Inputs = new("en", new string('a', 64));
         private static readonly string[] Always = [nameof(IPipelineStages.InstallGame), nameof(IPipelineStages.ConfigureConverters), nameof(IPipelineStages.CopyGameInis)];
 
-        private readonly TextWriter _originalOut = Console.Out;
-        private readonly TextWriter _originalError = Console.Error;
+        private readonly IDisposable _redirectOut;
+        private readonly IDisposable _redirectError;
         private readonly StringWriter _errors = new();
         private readonly TempDirectory _root = new();
 
         public InstallPipelineWiringTests()
         {
-            Console.SetOut(new StringWriter());
-            Console.SetError(_errors);
+            _redirectOut = FlowConsole.RedirectOut(new StringWriter());
+            _redirectError = FlowConsole.RedirectError(_errors);
         }
 
         public void Dispose()
         {
-            Console.SetOut(_originalOut);
-            Console.SetError(_originalError);
+            _redirectOut.Dispose();
+            _redirectError.Dispose();
             InstallProgress.Stop();
             _root.Dispose();
         }

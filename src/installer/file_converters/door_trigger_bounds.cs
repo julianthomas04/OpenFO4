@@ -23,7 +23,7 @@ namespace AssetConverter
         /// <exception cref="DoorTriggerBoundsException">An automatic door has no trigger bounds; nothing is written.</exception>
         public static int Run(string dbPath, Func<string, byte[]?> readMesh)
         {
-            using var conn = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = dbPath, Mode = SqliteOpenMode.ReadWrite }.ToString());
+            using var conn = new SqliteConnection(EsmDatabaseConnections.ReadWriteConnectionString(dbPath));
             conn.Open();
             var automatic = conn.Query<DoorRow>("SELECT form_key AS FormKey, editor_id AS EditorId, model_path AS ModelPath, flags AS Flags FROM doors")
                 .Where(IsAutomatic).ToList();

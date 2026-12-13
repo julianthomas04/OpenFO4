@@ -390,7 +390,7 @@ namespace InstallerTests.Archives
             using var dir = new ArchiveTempDir();
             string archive = dir.Write("a.ba2", Ba2Builder.Gnrl([Mesh, Stored, Other]));
             string output = Path.Combine(dir.Path, "out");
-            var budget = new MemoryBudget(20_000);
+            var budget = QuietMemoryBudget.OfCapacity(20_000);
             var other = await budget.ReserveAsync(budget.Capacity, Ct);
 
             var run = Task.Run(() => BA2ParallelUnpacker.Unpack(archive, output, degreeOfParallelism: 2, quiet: true, memory: budget, ct: Ct), Ct);
@@ -408,7 +408,7 @@ namespace InstallerTests.Archives
         {
             using var dir = new ArchiveTempDir();
             string archive = dir.Write("a.ba2", Ba2Builder.Gnrl([Mesh, Stored, Other]));
-            var budget = new MemoryBudget(20_000);
+            var budget = QuietMemoryBudget.OfCapacity(20_000);
             using var other = await budget.ReserveAsync(budget.Capacity, Ct);
             using var cts = new CancellationTokenSource();
 

@@ -76,12 +76,32 @@ namespace InstallerTests.Pipeline
         {
             RequireWindows();
             var process = StartWaitingForInput();
-            using var memory = ChildProcessMemory.Of(process, ChildFootprint.PrivateWorkingSet);
 
-            long? privateWorkingSet = memory.ReadBytes();
-            process.Refresh();
+            var workingSets = ProcessFootprint.ReadWorkingSets(process.SafeHandle);
 
-            Assert.InRange(privateWorkingSet.GetValueOrDefault(), 1, process.WorkingSet64 - 1);
+            Assert.NotNull(workingSets);
+            var counted = ProcessFootprint.CountedPrivateWorkingSet(workingSets.Value);
+            Assert.InRange(counted, 1UL, workingSets.Value.Total - 1);
+        }
+
+        [Fact]
+        public void PrivateWorkingSetFootprintIsThePrivateShareOfTheSnapshotItReads()
+        {
+            RequireWindows();
+            using var self = Process.GetCurrentProcess();
+
+            long? read = ProcessFootprint.Read(self.SafeHandle, ChildFootprint.PrivateWorkingSet, _ => new ProcessFootprint.WorkingSets(Total: 1000, Private: 400));
+
+            Assert.Equal(400, read);
+        }
+
+        [Fact]
+        public void PrivateWorkingSetFootprintOfAProcessWhoseWorkingSetsCannotBeReadIsUnreadable()
+        {
+            RequireWindows();
+            using var self = Process.GetCurrentProcess();
+
+            Assert.Null(ProcessFootprint.Read(self.SafeHandle, ChildFootprint.PrivateWorkingSet, _ => null));
         }
 
         [Fact]

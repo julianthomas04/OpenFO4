@@ -1,23 +1,28 @@
 using AssetConverter;
 using AssetConverter.InstallerUi;
+using AssetConverter.Logging;
 using AssetConverter.Pipeline;
 using AssetConverter.Progress;
+using InstallerTests.Support;
 using Xunit;
 
 namespace InstallerTests
 {
-    /// <summary>The headless run of a full install: console capture into install.log, the step lines and the process exit code.</summary>
+    /// <summary>
+    /// The headless run of a full install: console capture into install.log, the step lines and the process exit code. The tests that start a
+    /// session capture the process-wide fallback of <see cref="FlowConsole"/>, so they never run next to each other, and only look for specific text.
+    /// </summary>
     [Collection("Console redirection")]
     public sealed class InstallSessionTests : IDisposable
     {
         private readonly string _directory = Directory.CreateTempSubdirectory("installer-tests-session-").FullName;
-        private readonly TextWriter _originalOut = Console.Out;
-        private readonly TextWriter _originalError = Console.Error;
+        private readonly TextWriter _originalOut = FlowConsole.Process.Get(StandardStream.Output);
+        private readonly TextWriter _originalError = FlowConsole.Process.Get(StandardStream.Error);
 
         public void Dispose()
         {
-            Console.SetOut(_originalOut);
-            Console.SetError(_originalError);
+            FlowConsole.Process.Set(StandardStream.Output, _originalOut);
+            FlowConsole.Process.Set(StandardStream.Error, _originalError);
             InstallProgress.Stop();
             Directory.Delete(_directory, recursive: true);
         }
@@ -34,7 +39,7 @@ namespace InstallerTests
         [Fact]
         public void ASuccessfulRunWritesTheConsoleOutputAndStepLinesToTheLogAndExitsZero()
         {
-            var session = InstallSession.Start(headless: true, LogPath);
+            var session = InstallSession.Start(headless: true, LogPath, console: FlowConsole.Process);
             Console.WriteLine("Unpacking archive");
             Console.Error.WriteLine("WARNING: something odd");
             InstallProgress.EndPhase(InstallProgress.BeginPhase(InstallSteps.ConvertMeshes, 5));
@@ -47,14 +52,14 @@ namespace InstallerTests
             Assert.Contains($"Started: {InstallSteps.ConvertMeshes}", log, StringComparison.Ordinal);
             Assert.Contains($"Finished: {InstallSteps.ConvertMeshes}", log, StringComparison.Ordinal);
             Assert.Contains("Installation finished.", log, StringComparison.Ordinal);
-            Assert.Same(_originalOut, Console.Out);
-            Assert.Same(_originalError, Console.Error);
+            Assert.Same(_originalOut, FlowConsole.Process.Get(StandardStream.Output));
+            Assert.Same(_originalError, FlowConsole.Process.Get(StandardStream.Error));
         }
 
         [Fact]
         public void AFailureIsLoggedWithItsExceptionAndExitsOne()
         {
-            var session = InstallSession.Start(headless: true, LogPath);
+            var session = InstallSession.Start(headless: true, LogPath, console: FlowConsole.Process);
 
             string log = FinishAndReadLog(session, new InvalidOperationException("converter exploded"), out int exitCode);
 
@@ -66,7 +71,7 @@ namespace InstallerTests
         [Fact]
         public void ACancelledRunExitsTwo()
         {
-            var session = InstallSession.Start(headless: true, LogPath);
+            var session = InstallSession.Start(headless: true, LogPath, console: FlowConsole.Process);
             InstallProgress.RequestCancel();
 
             string log = FinishAndReadLog(session, new OperationCanceledException(InstallProgress.CancelToken), out int exitCode);
@@ -80,7 +85,7 @@ namespace InstallerTests
         {
             File.WriteAllText(LogPath, "stale content from the previous run");
 
-            var session = InstallSession.Start(headless: true, LogPath);
+            var session = InstallSession.Start(headless: true, LogPath, console: FlowConsole.Process);
             string log = FinishAndReadLog(session, ended: null, out _);
 
             Assert.DoesNotContain("stale content", log, StringComparison.Ordinal);
@@ -137,7 +142,7 @@ namespace InstallerTests
             public void Close() => _closed.TrySetResult();
         }
 
-        private InstallSession StartWindowed(FakeWindow window) => InstallSession.Start(headless: false, LogPath, _ => window);
+        private InstallSession StartWindowed(FakeWindow window) => InstallSession.Start(headless: false, LogPath, _ => window, console: FlowConsole.Process);
 
         [Theory]
         [InlineData(null, InstallSession.ExitSucceeded)]
@@ -199,7 +204,7 @@ namespace InstallerTests
         {
             var windowError = new InstallerWindowException("The installer window could not be opened (no display).", new InvalidOperationException("no display"));
 
-            var ex = Assert.Throws<InstallStartupException>(() => InstallSession.Start(headless: false, LogPath, _ => throw windowError));
+            var ex = Assert.Throws<InstallStartupException>(() => InstallSession.Start(headless: false, LogPath, _ => throw windowError, console: FlowConsole.Process));
 
             Assert.Equal(windowError.Message, ex.Message);
             AssertNothingLeftBehind();
@@ -208,7 +213,7 @@ namespace InstallerTests
         [Fact]
         public void AnyOtherStartupErrorIsWrappedWithAnExplanation()
         {
-            var ex = Assert.Throws<InstallStartupException>(() => InstallSession.Start(headless: false, LogPath, _ => throw new InvalidOperationException("boom")));
+            var ex = Assert.Throws<InstallStartupException>(() => InstallSession.Start(headless: false, LogPath, _ => throw new InvalidOperationException("boom"), console: FlowConsole.Process));
 
             Assert.Equal("The installer could not start: boom", ex.Message);
             Assert.IsType<InvalidOperationException>(ex.InnerException);
@@ -218,13 +223,13 @@ namespace InstallerTests
         [Fact]
         public void TheRemovalOfTheTemporaryFilesIsAStepOfTheRunOnlyWhenTheyAreNotKept()
         {
-            using (InstallSession.Start(headless: true, LogPath, options: new InstallOptions(KeepStaging: true)))
+            using (InstallSession.Start(headless: true, LogPath, options: new InstallOptions(KeepStaging: true), console: FlowConsole.Process))
             {
                 Assert.Equal(InstallSteps.VisibleNames(InstallSteps.Planned(keepStaging: true)), InstallProgress.Model!.GetSnapshot().Steps.Select(s => s.Name));
                 Assert.DoesNotContain(InstallProgress.Model!.GetSnapshot().Steps, step => step.Name == InstallSteps.RemoveStaging);
             }
 
-            using (InstallSession.Start(headless: true, LogPath, options: new InstallOptions(KeepStaging: false)))
+            using (InstallSession.Start(headless: true, LogPath, options: new InstallOptions(KeepStaging: false), console: FlowConsole.Process))
                 Assert.Equal(InstallSteps.VisibleNames(InstallSteps.All), InstallProgress.Model!.GetSnapshot().Steps.Select(s => s.Name));
         }
 
@@ -234,7 +239,7 @@ namespace InstallerTests
             var viewModel = new InstallerViewModel(new SetupViewModel());
             var window = new FakeWindow();
 
-            using var session = InstallSession.StartInOpenWindow(viewModel, window, LogPath, new InstallOptions());
+            using var session = InstallSession.StartInOpenWindow(viewModel, window, LogPath, new InstallOptions(), console: FlowConsole.Process);
             viewModel.Refresh();
 
             Assert.False(viewModel.IsSettingUp);
@@ -252,7 +257,7 @@ namespace InstallerTests
             var changedOn = new List<int>();
             viewModel.PropertyChanged += (_, _) => changedOn.Add(Environment.CurrentManagedThreadId);
 
-            using var session = InstallSession.StartInOpenWindow(viewModel, window, LogPath, new InstallOptions());
+            using var session = InstallSession.StartInOpenWindow(viewModel, window, LogPath, new InstallOptions(), console: FlowConsole.Process);
 
             Assert.NotEmpty(changedOn);
             Assert.All(changedOn, id => Assert.Equal(window.UiThreadId, id));
@@ -265,7 +270,7 @@ namespace InstallerTests
             var viewModel = new InstallerViewModel(new SetupViewModel());
             var window = new FakeWindow { FailTheFirstRunOnUiThread = true };
 
-            bool started = InstallSession.TryStartInOpenWindow(viewModel, window, LogPath, new InstallOptions(), out var session);
+            bool started = InstallSession.TryStartInOpenWindow(viewModel, window, LogPath, new InstallOptions(), out var session, FlowConsole.Process);
 
             Assert.False(started);
             Assert.Null(session);
@@ -285,7 +290,7 @@ namespace InstallerTests
             Directory.CreateDirectory(LogPath);
             string unwritableLog = LogPath;
 
-            bool started = InstallSession.TryStartInOpenWindow(viewModel, window, unwritableLog, new InstallOptions(), out _);
+            bool started = InstallSession.TryStartInOpenWindow(viewModel, window, unwritableLog, new InstallOptions(), out _, FlowConsole.Process);
 
             Assert.False(started);
             viewModel.Refresh();
@@ -300,7 +305,7 @@ namespace InstallerTests
             var window = new FakeWindow();
             using var otherInstaller = new FileStream(LogPath, FileMode.Create, FileAccess.Write, FileShare.None);
 
-            Assert.Throws<InstallStartupException>(() => InstallSession.StartInOpenWindow(viewModel, window, LogPath, new InstallOptions()));
+            Assert.Throws<InstallStartupException>(() => InstallSession.StartInOpenWindow(viewModel, window, LogPath, new InstallOptions(), console: FlowConsole.Process));
 
             Assert.True(viewModel.IsSettingUp);
         }
@@ -310,12 +315,12 @@ namespace InstallerTests
         {
             using var otherInstaller = new FileStream(LogPath, FileMode.Create, FileAccess.Write, FileShare.None);
 
-            var ex = Assert.Throws<InstallStartupException>(() => InstallSession.Start(headless: true, LogPath));
+            var ex = Assert.Throws<InstallStartupException>(() => InstallSession.Start(headless: true, LogPath, console: FlowConsole.Process));
 
             Assert.Contains(LogPath, ex.Message, StringComparison.Ordinal);
             Assert.IsAssignableFrom<IOException>(ex.InnerException);
-            Assert.Same(_originalOut, Console.Out);
-            Assert.Same(_originalError, Console.Error);
+            Assert.Same(_originalOut, FlowConsole.Process.Get(StandardStream.Output));
+            Assert.Same(_originalError, FlowConsole.Process.Get(StandardStream.Error));
             Assert.Null(InstallProgress.Model);
         }
 
@@ -323,7 +328,7 @@ namespace InstallerTests
         public void AStartupFailureIsReportedAsOneClearMessageAndExitCodeOne()
         {
             var error = new StringWriter();
-            Console.SetError(error);
+            using var redirect = FlowConsole.RedirectError(error);
             var ex = new InstallStartupException("Cannot write the install log 'x'.", new IOException("sharing violation"));
 
             int exitCode = InstallSession.ReportStartupFailure(ex);
@@ -336,7 +341,7 @@ namespace InstallerTests
         [Fact]
         public void TheFirstInterruptCancelsTheInstallAndTheSecondOneLeavesTheDefaultTermination()
         {
-            var session = InstallSession.Start(headless: true, LogPath);
+            var session = InstallSession.Start(headless: true, LogPath, console: FlowConsole.Process);
             try
             {
                 bool first = session.HandleInterrupt();
@@ -356,7 +361,7 @@ namespace InstallerTests
         [Fact]
         public void AnInterruptedRunExitsAsCancelledEvenWhenWorkersFailWhileTheirProcessesAreKilled()
         {
-            var session = InstallSession.Start(headless: true, LogPath);
+            var session = InstallSession.Start(headless: true, LogPath, console: FlowConsole.Process);
             session.HandleInterrupt();
 
             string log = FinishAndReadLog(session, new IOException("pipe closed by killed worker"), out int exitCode);
@@ -369,7 +374,7 @@ namespace InstallerTests
         [Fact]
         public void ACancelRequestedFromTheUiThreadRunsItsCallbacksOnAnotherThread()
         {
-            var session = InstallSession.Start(headless: true, LogPath);
+            var session = InstallSession.Start(headless: true, LogPath, console: FlowConsole.Process);
             try
             {
                 int callbackThread = -1;
@@ -393,8 +398,8 @@ namespace InstallerTests
 
         private void AssertNothingLeftBehind()
         {
-            Assert.Same(_originalOut, Console.Out);
-            Assert.Same(_originalError, Console.Error);
+            Assert.Same(_originalOut, FlowConsole.Process.Get(StandardStream.Output));
+            Assert.Same(_originalError, FlowConsole.Process.Get(StandardStream.Error));
             Assert.Null(InstallProgress.Model);
             File.Delete(LogPath);
         }
@@ -402,7 +407,7 @@ namespace InstallerTests
         [Fact]
         public void TheRunUsesTheDeclaredStepsAndAFreshCancellationToken()
         {
-            var session = InstallSession.Start(headless: true, LogPath);
+            var session = InstallSession.Start(headless: true, LogPath, console: FlowConsole.Process);
             try
             {
                 var steps = InstallProgress.Model!.GetSnapshot().Steps;
@@ -419,7 +424,7 @@ namespace InstallerTests
         [Fact]
         public void APackagedInstallerShowsTheUnpackingAsItsFirstStep()
         {
-            using var session = InstallSession.Start(headless: true, LogPath, options: new InstallOptions(UnpacksPayload: true));
+            using var session = InstallSession.Start(headless: true, LogPath, options: new InstallOptions(UnpacksPayload: true), console: FlowConsole.Process);
 
             var steps = InstallProgress.Model!.GetSnapshot().Steps;
 
@@ -431,7 +436,7 @@ namespace InstallerTests
         [Fact]
         public void AStartupFailureIsAppendedToTheInstallLogWhenOneIsGiven()
         {
-            Console.SetError(new StringWriter());
+            using var redirect = FlowConsole.RedirectError(new StringWriter());
             File.WriteAllText(LogPath, "earlier run\n");
 
             InstallSession.ReportStartupFailure(new InstallStartupException("Close OpenFO4 before reinstalling."), LogPath);
@@ -445,7 +450,7 @@ namespace InstallerTests
         public void AStartupFailureThatCannotBeLoggedIsStillReportedWithTheReasonForTheLogFailure()
         {
             var error = new StringWriter();
-            Console.SetError(error);
+            using var redirect = FlowConsole.RedirectError(error);
             string unwritable = Path.Combine(_directory, "missing-folder", "install.log");
 
             int exitCode = InstallSession.ReportStartupFailure(new InstallStartupException("boom"), unwritable);

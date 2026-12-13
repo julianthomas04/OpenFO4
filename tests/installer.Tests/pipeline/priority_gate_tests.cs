@@ -2,6 +2,7 @@ using AssetConverter;
 using AssetConverter.Logging;
 using AssetConverter.Pipeline;
 using AssetConverter.Progress;
+using InstallerTests.Support;
 using Xunit;
 
 namespace InstallerTests.Pipeline
@@ -12,7 +13,7 @@ namespace InstallerTests.Pipeline
     {
         private static readonly string[] Files = [.. Enumerable.Range(0, 8).Select(i => Path.Combine(Path.GetTempPath(), "priority-gate", $"mesh{i}.nif"))];
 
-        private readonly ConsoleCapture _capture = ConsoleCapture.Start(new LogBuffer(100));
+        private readonly ConsoleCapture _capture = ConsoleCapture.Start(new LogBuffer(100), FlowConsole.Binding);
         private readonly LaneRunner _lanes;
         private readonly Gate _skeletonsReady = new("render skeleton GLBs converted");
 

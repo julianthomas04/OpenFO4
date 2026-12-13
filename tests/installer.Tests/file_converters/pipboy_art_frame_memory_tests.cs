@@ -78,7 +78,7 @@ namespace InstallerTests
         {
             using var dir = new TempDirectory();
             var frame = WriteFrame(dir.Path, "1.svg", Frame);
-            var budget = new MemoryBudget(MemoryEstimates.PipboySymbolClipBytes(new FileInfo(frame.Path).Length));
+            var budget = QuietMemoryBudget.OfCapacity(MemoryEstimates.PipboySymbolClipBytes(new FileInfo(frame.Path).Length));
             var writer = new PipboyArtWriter(Path.Combine(dir.Path, "art"));
             var held = budget.Reserve(1, Ct);
 
@@ -100,7 +100,7 @@ namespace InstallerTests
         {
             using var dir = new TempDirectory();
             var frame = WriteFrame(dir.Path, "1.svg", Frame);
-            var budget = new MemoryBudget(MemoryEstimates.PipboyMovieClipBytes(new FileInfo(frame.Path).Length));
+            var budget = QuietMemoryBudget.OfCapacity(MemoryEstimates.PipboyMovieClipBytes(new FileInfo(frame.Path).Length));
             var writer = new PipboyArtWriter(Path.Combine(dir.Path, "art"));
             var held = budget.Reserve(1, Ct);
 

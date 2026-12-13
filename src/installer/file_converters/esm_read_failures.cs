@@ -8,12 +8,11 @@ namespace AssetConverter
     /// Aggregates tolerated property-read failures (reflection / dynamic / lazy Mutagen
     /// overlay reads) per call site so a 100k-record ESM load prints one summary line per
     /// site instead of one line per record. Anything outside the known read-failure types
-    /// is not tolerated and propagates.
+    /// is not tolerated and propagates. Each load or run owns its tally, so concurrent loads never see each other's counts or
+    /// clear each other's entries.
     /// </summary>
     internal sealed class ReadFailureTally
     {
-        public static ReadFailureTally Shared { get; } = new();
-
         private sealed class Entry
         {
             public int Count;

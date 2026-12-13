@@ -121,7 +121,7 @@ namespace InstallerTests.Nif
         public async Task ConversionsWaitForTheBudgetAndOnceItIsFreeConvertEveryFileAndReleaseAllReservations()
         {
             string staging = WriteStaged("staging", Corpus(6));
-            var budget = new MemoryBudget(MemoryEstimates.NifConversionBytes(1L << 20));
+            var budget = QuietMemoryBudget.OfCapacity(MemoryEstimates.NifConversionBytes(1L << 20));
             var other = await budget.ReserveAsync(budget.Capacity, Ct);
             var run = Task.Run(() => NifConverter.ConvertToGltfBatched(
                 Path.Combine(staging, "Meshes"), Folder("out"), bgsmScanRoot: staging, ct: Ct, memory: budget), Ct);
@@ -140,7 +140,7 @@ namespace InstallerTests.Nif
         public async Task CancellingWhileWaitingForTheBudgetThrowsOperationCanceledInsteadOfCountingFailedFiles()
         {
             string staging = WriteStaged("staging", Corpus(3));
-            var budget = new MemoryBudget(MemoryEstimates.NifConversionBytes(1L << 20));
+            var budget = QuietMemoryBudget.OfCapacity(MemoryEstimates.NifConversionBytes(1L << 20));
             using var other = await budget.ReserveAsync(budget.Capacity, Ct);
             using var cts = new CancellationTokenSource();
             var run = Task.Run(() => NifConverter.ConvertToGltfBatched(
@@ -165,7 +165,7 @@ namespace InstallerTests.Nif
             queue.AddExisting(Directory.EnumerateFiles(staging, "*.nif", SearchOption.AllDirectories));
             queue.Complete();
             priority.Expect(queue.Expected);
-            var budget = new MemoryBudget(MemoryEstimates.NifConversionBytes(1L << 20));
+            var budget = QuietMemoryBudget.OfCapacity(MemoryEstimates.NifConversionBytes(1L << 20));
             using var other = await budget.ReserveAsync(budget.Capacity, Ct);
             using var cts = new CancellationTokenSource();
             var run = Task.Run(() => NifConverter.ConvertToGltfBatched(

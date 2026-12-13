@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using AssetConverter.Logging;
 using AssetConverter.Pipeline;
 using InstallerTests.Archives;
+using InstallerTests.Support;
 using Xunit;
 
 namespace InstallerTests.Pipeline
@@ -41,7 +42,7 @@ namespace InstallerTests.Pipeline
         public async Task TheExtractionWaitsForTheMemoryBudgetAndWritesEveryFileOnceItIsReleased()
         {
             WriteArchive("a.ba2", Entry(@"meshes\x.nif", 700, 1), Entry(@"meshes\y.nif", 100, 2));
-            var memory = new MemoryBudget(20_000);
+            var memory = QuietMemoryBudget.OfCapacity(20_000);
             var other = await memory.ReserveAsync(memory.Capacity, Ct);
             using var extraction = StagingExtraction.Open(_game.Path, _staging.Path, [Source("a.ba2")], memory);
 
@@ -217,7 +218,7 @@ namespace InstallerTests.Pipeline
             WriteArchive("b.ba2", Entry(@"meshes\two.nif", 50, 2));
             var order = new List<string>();
             var log = new LogBuffer(100);
-            using var capture = ConsoleCapture.Start(log);
+            using var capture = ConsoleCapture.Start(log, FlowConsole.Binding);
             using var extraction = Open(
                 Source("missing.ba2") with { MissingArchiveMessage = path => $"CUSTOM {Path.GetFileName(path)}", OnFinished = () => order.Add("missing done") },
                 Source("b.ba2") with { OnFinished = () => order.Add("b done") });

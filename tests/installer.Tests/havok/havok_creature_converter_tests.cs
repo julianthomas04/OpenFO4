@@ -101,7 +101,7 @@ namespace InstallerTests.Havok
         public async Task Convert_WaitsForTheBudgetBeforeDecodingAndReleasesThePackReservationAfterwards()
         {
             using var fx = new CreatureFixture().WithSkeleton().WithRenderSkeleton().WithClip("Idle.hkx").WithClip("Walk.hkx");
-            var budget = new MemoryBudget(MemoryEstimates.HavokClipPackBytes(1L << 20));
+            var budget = QuietMemoryBudget.OfCapacity(MemoryEstimates.HavokClipPackBytes(1L << 20));
             var other = await budget.ReserveAsync(budget.Capacity, Ct);
 
             var run = Task.Run(() => fx.Convert(memory: budget, ct: Ct), Ct);
@@ -121,7 +121,7 @@ namespace InstallerTests.Havok
             long packBytes = Directory.EnumerateFiles(fx.CreatureSource, "*.hkx", SearchOption.AllDirectories)
                 .Where(path => !path.EndsWith("skeleton.hkx", StringComparison.OrdinalIgnoreCase) && !path.Contains("Weapon"))
                 .Sum(path => new FileInfo(path).Length);
-            var budget = new MemoryBudget(MemoryEstimates.HavokClipPackBytes(packBytes));
+            var budget = QuietMemoryBudget.OfCapacity(MemoryEstimates.HavokClipPackBytes(packBytes));
 
             var report = await Task.Run(() => fx.Convert(memory: budget, ct: Ct), Ct).WaitAsync(TimeSpan.FromSeconds(30), Ct);
 
@@ -134,7 +134,7 @@ namespace InstallerTests.Havok
         public async Task Convert_CancelledWhileWaitingForTheBudgetEndsWithACancellation()
         {
             using var fx = new CreatureFixture().WithSkeleton().WithRenderSkeleton().WithClip("Idle.hkx");
-            var budget = new MemoryBudget(MemoryEstimates.HavokClipPackBytes(1L << 20));
+            var budget = QuietMemoryBudget.OfCapacity(MemoryEstimates.HavokClipPackBytes(1L << 20));
             using var other = await budget.ReserveAsync(budget.Capacity, Ct);
             using var cancel = CancellationTokenSource.CreateLinkedTokenSource(Ct);
 
