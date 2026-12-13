@@ -1,25 +1,26 @@
 using AssetConverter.Logging;
+using InstallerTests.Support;
 using Xunit;
 
 namespace InstallerTests.Logging
 {
-    /// <summary>Redirects the process-wide console, so these tests never run in parallel with each other.</summary>
+    /// <summary>Replaces the process-wide console fallback of <see cref="FlowConsole"/>, so these tests never run in parallel with each other.</summary>
     [Collection("Console redirection")]
     public class ConsoleCaptureTests
     {
         [Fact]
         public void ConsoleOutputAndErrorReachTheSinkAndTheOriginalWritersThenTheOriginalsAreRestored()
         {
-            var originalOut = Console.Out;
-            var originalError = Console.Error;
+            var originalOut = FlowConsole.Process.Get(StandardStream.Output);
+            var originalError = FlowConsole.Process.Get(StandardStream.Error);
             var fakeOut = new StringWriter();
             var fakeError = new StringWriter();
-            Console.SetOut(fakeOut);
-            Console.SetError(fakeError);
+            FlowConsole.Process.Set(StandardStream.Output, fakeOut);
+            FlowConsole.Process.Set(StandardStream.Error, fakeError);
             var buffer = new LogBuffer(100);
             try
             {
-                using (ConsoleCapture.Start(buffer))
+                using (ConsoleCapture.Start(buffer, FlowConsole.Process))
                 {
                     Console.WriteLine("hello from out");
                     Console.Error.WriteLine("hello from error");
@@ -39,29 +40,29 @@ namespace InstallerTests.Logging
             }
             finally
             {
-                Console.SetOut(originalOut);
-                Console.SetError(originalError);
+                FlowConsole.Process.Set(StandardStream.Output, originalOut);
+                FlowConsole.Process.Set(StandardStream.Error, originalError);
             }
         }
 
         [Fact]
         public void DisposingTwiceIsHarmless()
         {
-            var originalOut = Console.Out;
-            var originalError = Console.Error;
+            var originalOut = FlowConsole.Process.Get(StandardStream.Output);
+            var originalError = FlowConsole.Process.Get(StandardStream.Error);
             try
             {
-                var capture = ConsoleCapture.Start(new LogBuffer(10));
+                var capture = ConsoleCapture.Start(new LogBuffer(10), FlowConsole.Process);
                 capture.Dispose();
                 capture.Dispose();
 
-                Assert.Same(originalOut, Console.Out);
-                Assert.Same(originalError, Console.Error);
+                Assert.Same(originalOut, FlowConsole.Process.Get(StandardStream.Output));
+                Assert.Same(originalError, FlowConsole.Process.Get(StandardStream.Error));
             }
             finally
             {
-                Console.SetOut(originalOut);
-                Console.SetError(originalError);
+                FlowConsole.Process.Set(StandardStream.Output, originalOut);
+                FlowConsole.Process.Set(StandardStream.Error, originalError);
             }
         }
     }

@@ -184,6 +184,77 @@ namespace InstallerTests.Support
         }
     }
 
+    /// <summary>
+    /// The fallback is replaced process-wide, which every other test sees at once, so these tests share the collection of the other tests that do:
+    /// two of them replacing it at the same time would restore each other's writers.
+    /// </summary>
+    [Collection("Console redirection")]
+    public sealed class FlowConsoleProcessBindingTests : IDisposable
+    {
+        private readonly TextWriter _originalOut = FlowConsole.Process.Get(StandardStream.Output);
+        private readonly TextWriter _originalError = FlowConsole.Process.Get(StandardStream.Error);
+
+        public void Dispose()
+        {
+            FlowConsole.Process.Set(StandardStream.Output, _originalOut);
+            FlowConsole.Process.Set(StandardStream.Error, _originalError);
+        }
+
+        private static string Line(string text) => text + Environment.NewLine;
+
+        [Fact]
+        public void AWriteOutsideAnyRedirectGoesToTheWriterTheBindingReplaced()
+        {
+            var probe = new StringWriter();
+            FlowConsole.Process.Set(StandardStream.Output, probe);
+
+            Console.WriteLine("outside");
+
+            Assert.Equal(Line("outside"), probe.ToString());
+            Assert.Same(probe, FlowConsole.Process.Get(StandardStream.Output));
+        }
+
+        [Fact]
+        public void AProcessWideCaptureKeepsTheRouterInPlaceAndPassesTheLinesToThePreviousFallback()
+        {
+            var probe = new StringWriter();
+            FlowConsole.Process.Set(StandardStream.Output, probe);
+            var consoleOut = Console.Out;
+            var buffer = new LogBuffer(10);
+
+            using (ConsoleCapture.Start(buffer, FlowConsole.Process))
+            {
+                Console.WriteLine("captured");
+                Assert.Same(consoleOut, Console.Out);
+            }
+
+            Console.WriteLine("after capture");
+            Assert.Equal(["captured"], buffer.ReadAfter(0).Lines.Select(l => l.Text));
+            Assert.Equal(Line("captured") + Line("after capture"), probe.ToString());
+            Assert.Same(probe, FlowConsole.Process.Get(StandardStream.Output));
+        }
+
+        [Fact]
+        public void ARedirectMadeAroundAProcessWideCaptureNeverMakesTheRouterItsOwnFallback()
+        {
+            var probe = new StringWriter();
+            FlowConsole.Process.Set(StandardStream.Output, probe);
+            var consoleOut = Console.Out;
+
+            using (ConsoleCapture.Start(new LogBuffer(10), FlowConsole.Process))
+            {
+                using (FlowConsole.RedirectOut(new StringWriter())) Console.WriteLine("redirected");
+            }
+
+            using (FlowConsole.RedirectOut(new StringWriter())) Console.WriteLine("redirected again");
+            Console.WriteLine("outside");
+
+            Assert.Same(probe, FlowConsole.Process.Get(StandardStream.Output));
+            Assert.Same(consoleOut, Console.Out);
+            Assert.Equal(Line("outside"), probe.ToString());
+        }
+    }
+
     /// <summary>The conversion of every console test depends on this: a redirect made in the constructor must be the one in force in the test method and in Dispose.</summary>
     public sealed class FlowConsoleTestLifecycleTests : IDisposable
     {

@@ -123,32 +123,32 @@ namespace AssetConverter
         }
 
         /// <exception cref="InstallStartupException">The session could not be started; everything started so far has been shut down again.</exception>
-        internal static InstallSession Start(bool headless, string logFilePath, Func<InstallerViewModel, IInstallerWindow>? openWindow = null, InstallOptions? options = null) =>
-            Start(logFilePath, options ?? new InstallOptions(), (model, buffer) =>
+        internal static InstallSession Start(bool headless, string logFilePath, Func<InstallerViewModel, IInstallerWindow>? openWindow = null, InstallOptions? options = null, ConsoleBinding? console = null) =>
+            Start(logFilePath, options ?? new InstallOptions(), console ?? ConsoleBinding.Process, (model, buffer) =>
                 headless ? null : (openWindow ?? InstallerWindowHost.Start)(
                     new InstallerViewModel(model.GetSnapshot, buffer, RequestCancelInBackground, logFilePath)));
 
         /// <exception cref="InstallStartupException">The session could not be started; everything started so far has been shut down again.</exception>
-        internal static InstallSession StartInOpenWindow(InstallerViewModel viewModel, IInstallerWindow window, string logFilePath, InstallOptions options) =>
-            Start(logFilePath, options, (model, buffer) =>
+        internal static InstallSession StartInOpenWindow(InstallerViewModel viewModel, IInstallerWindow window, string logFilePath, InstallOptions options, ConsoleBinding? console = null) =>
+            Start(logFilePath, options, console ?? ConsoleBinding.Process, (model, buffer) =>
             {
                 window.RunOnUiThread(() => viewModel.BeginInstall(model.GetSnapshot, buffer, RequestCancelInBackground, logFilePath));
                 return window;
             });
 
-        private static InstallSession Start(string logFilePath, InstallOptions options, Func<ProgressModel, LogBuffer, IInstallerWindow?> attachWindow)
+        private static InstallSession Start(string logFilePath, InstallOptions options, ConsoleBinding console, Func<ProgressModel, LogBuffer, IInstallerWindow?> attachWindow)
         {
             var buffer = new LogBuffer(InstallerViewModel.LogCapacity);
             ConsoleCapture? capture = null;
-            var logFile = OpenLogFile(logFilePath, message => (capture?.OriginalError ?? Console.Error).WriteLine(message));
+            var logFile = OpenLogFile(logFilePath, message => (capture?.OriginalError ?? console.Get(StandardStream.Error)).WriteLine(message));
             StepReporter? reporter = null;
             IInstallerWindow? window = null;
             try
             {
-                capture = ConsoleCapture.Start(new CompositeLineSink(buffer, logFile));
+                capture = ConsoleCapture.Start(new CompositeLineSink(buffer, logFile), console);
                 var model = InstallProgress.Start(InstallSteps.Planned(options.KeepStaging, options.UnpacksPayload, options.EffectiveReconversion));
                 window = attachWindow(model, buffer);
-                reporter = new StepReporter(model, Console.Out);
+                reporter = new StepReporter(model, console.Get(StandardStream.Output));
                 reporter.Start();
                 return new InstallSession(capture, logFile, reporter, window);
             }
