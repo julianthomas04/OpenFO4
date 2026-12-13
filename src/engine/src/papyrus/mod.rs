@@ -5,6 +5,8 @@
 /// checked from the log alone.
 pub const LOG_TARGET: &str = "openfo4::papyrus";
 
+#[cfg(test)]
+mod attack_tests;
 mod class;
 mod code;
 pub mod effects;
@@ -21,6 +23,8 @@ pub mod opcode;
 pub mod pex;
 pub mod properties;
 mod reader;
+#[cfg(test)]
+mod real_install_tests;
 mod scheduler;
 #[cfg(test)]
 pub(crate) mod test_pex;
