@@ -1,8 +1,8 @@
 //! The Pip-Boy data the installer produced: the catalog read from the real `data.db` and the art
 //! manifest. Ignored by default (needs a converted installation). Run with
-//! `OPENFO4_DB=<install>/assets/data/data.db cargo test --test integration pipboy_real_install -- --ignored`.
+//! `OPENFO4_INSTALL_DIR=<install> cargo test --test integration pipboy_real_install -- --ignored` (`OPENFO4_DB` optionally overrides the database).
 
-use std::path::{Path, PathBuf};
+use crate::common;
 
 use openfo4::assets::db::DbClient;
 use openfo4::assets::pipboy_art::{ArtLibrary, FixedArt};
@@ -14,31 +14,19 @@ const COMMONWEALTH_MARKERS: usize = 310;
 const CHART_PERKS: usize = 74;
 const CHART_CELLS: usize = 70;
 
-fn db_path() -> String {
-    std::env::var("OPENFO4_DB").expect("set OPENFO4_DB to data.db")
-}
-
-fn asset_root(db_path: &str) -> PathBuf {
-    Path::new(db_path)
-        .parent()
-        .and_then(Path::parent)
-        .expect("data.db sits in <assets>/data")
-        .to_path_buf()
-}
-
 fn real_catalog() -> PipBoyCatalog {
-    let db = DbClient::new(&db_path()).expect("open data.db");
+    let db = DbClient::new(common::database_path().to_str().unwrap()).expect("open data.db");
     load_pipboy_catalog(&db).expect("load the Pip-Boy catalog")
 }
 
 #[test]
-#[ignore = "needs a converted installation (OPENFO4_DB)"]
+#[ignore = "needs a converted installation (OPENFO4_INSTALL_DIR)"]
 fn the_commonwealth_map_has_every_marker_and_its_texture_exists() {
     let catalog = real_catalog();
     let map = catalog.world_map.expect("the Commonwealth has a world map");
     assert_eq!(map.markers.len(), COMMONWEALTH_MARKERS);
 
-    let texture = asset_root(&db_path()).join(map.texture_key.replace('\\', "/"));
+    let texture = common::asset_root().join(map.texture_key.replace('\\', "/"));
     let found = std::fs::metadata(&texture).is_ok()
         || texture
             .parent()
@@ -55,12 +43,12 @@ fn the_commonwealth_map_has_every_marker_and_its_texture_exists() {
 }
 
 #[test]
-#[ignore = "needs a converted installation (OPENFO4_DB)"]
+#[ignore = "needs a converted installation (OPENFO4_INSTALL_DIR)"]
 fn the_perk_chart_has_seventy_cells_and_a_rank_chain_per_perk() {
     let catalog = real_catalog();
     let chart: Vec<_> = catalog.perks.iter().filter(|p| p.chart.is_some()).collect();
     assert_eq!(chart.len(), CHART_PERKS);
-    let chart_rows = DbClient::new(&db_path())
+    let chart_rows = DbClient::new(common::database_path().to_str().unwrap())
         .expect("open data.db")
         .get_perk_chart()
         .expect("read the perk chart");
@@ -81,7 +69,7 @@ fn the_perk_chart_has_seventy_cells_and_a_rank_chain_per_perk() {
 }
 
 #[test]
-#[ignore = "needs a converted installation (OPENFO4_DB)"]
+#[ignore = "needs a converted installation (OPENFO4_INSTALL_DIR)"]
 fn the_quick_use_form_keys_name_the_stimpak_and_radaway() {
     let catalog = real_catalog();
     let name_of = |key: &str| {
@@ -102,9 +90,9 @@ fn the_quick_use_form_keys_name_the_stimpak_and_radaway() {
 }
 
 #[test]
-#[ignore = "needs a converted installation (OPENFO4_DB)"]
+#[ignore = "needs a converted installation (OPENFO4_INSTALL_DIR)"]
 fn the_art_manifest_loads_with_every_fixed_clip() {
-    let library = ArtLibrary::load(&asset_root(&db_path())).expect("load the art manifest");
+    let library = ArtLibrary::load(&common::asset_root()).expect("load the art manifest");
     for art in FixedArt::all() {
         assert!(library.clip(&art.clip_id()).is_some(), "{art:?}");
     }
@@ -116,7 +104,7 @@ fn chart_cell(perk: &PerkDefinition) -> (Special, u8) {
 }
 
 #[test]
-#[ignore = "needs a converted installation (OPENFO4_DB)"]
+#[ignore = "needs a converted installation (OPENFO4_INSTALL_DIR)"]
 fn the_eight_sex_specific_perks_pair_up_on_shared_chart_cells() {
     let catalog = real_catalog();
     let sexed = |sex: Sex| -> Vec<&PerkDefinition> {
@@ -145,7 +133,7 @@ fn the_eight_sex_specific_perks_pair_up_on_shared_chart_cells() {
 }
 
 #[test]
-#[ignore = "needs a converted installation (OPENFO4_DB)"]
+#[ignore = "needs a converted installation (OPENFO4_INSTALL_DIR)"]
 fn well_known_perks_have_their_authored_rank_counts() {
     let catalog = real_catalog();
     for (name, ranks) in [
@@ -172,7 +160,7 @@ fn well_known_perks_have_their_authored_rank_counts() {
 }
 
 #[test]
-#[ignore = "needs a converted installation (OPENFO4_DB)"]
+#[ignore = "needs a converted installation (OPENFO4_INSTALL_DIR)"]
 fn every_special_attribute_has_a_name_and_a_description() {
     let catalog = real_catalog();
     for special in Special::ALL {

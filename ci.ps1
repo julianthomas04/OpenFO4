@@ -22,7 +22,7 @@
 .PARAMETER Coverage
     Run tests with coverage and write reports to coverage/ (reported only, there is no target).
 .PARAMETER IncludeIgnored
-    Also run the #[ignore]d Rust tests (GPU adapter required; the real-install tests need OPENFO4_INSTALL_DIR).
+    Also run the #[ignore]d Rust tests. Needs a GPU adapter and OPENFO4_INSTALL_DIR set to a converted installation (OPENFO4_DB optionally overrides only the database); the script fails up front when OPENFO4_INSTALL_DIR is unset. Runs with --no-fail-fast, so every test binary runs even when an earlier one fails.
 #>
 [CmdletBinding()]
 param(
@@ -42,6 +42,10 @@ $engineDir = Join-Path $repoRoot 'src/engine'
 $coverageDir = Join-Path $repoRoot 'coverage'
 $env:CARGO_INCREMENTAL = '0'
 $env:CARGO_TERM_COLOR = 'always'
+
+if ($IncludeIgnored -and -not $env:OPENFO4_INSTALL_DIR) {
+    throw "-IncludeIgnored runs the real-install tests, which read the converted installation from OPENFO4_INSTALL_DIR. Set it first, e.g. `$env:OPENFO4_INSTALL_DIR = '<install>'."
+}
 
 function Invoke-Step {
     param([string]$Title, [scriptblock]$Command, [string]$WorkingDirectory = $repoRoot)
@@ -112,7 +116,8 @@ if (-not $SkipRust) {
     }
 
     if ($IncludeIgnored) {
-        Invoke-Step 'rust-test: ignored tests (GPU adapter required)' { cargo test --locked -- --ignored } $engineDir
+        # --no-fail-fast: a failure in the library's ignored tests must not keep the integration binary from running.
+        Invoke-Step 'rust-test: ignored tests (GPU adapter and converted install required)' { cargo test --locked --no-fail-fast -- --ignored } $engineDir
     }
 
     if (-not $SkipDeps) {

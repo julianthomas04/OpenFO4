@@ -2,11 +2,12 @@
 //! through the path the streaming worker ships (`GrassWorkerData`).
 //!
 //! Ignored by default (needs an installation). Run with
-//! `OPENFO4_DB=<install>/assets/data/data.db cargo test --test integration grass_real_cell -- --ignored --nocapture`;
+//! `OPENFO4_INSTALL_DIR=<install> cargo test --test integration grass_real_cell -- --ignored --nocapture`;
 //! `OPENFO4_GRASS_CELL=x,y` picks another Commonwealth cell (the exact-count
 //! assertion only holds for the default Sanctuary cell -20,22).
 
-use std::path::Path;
+use crate::common;
+
 use std::time::Instant;
 
 use glam::Vec3;
@@ -29,15 +30,11 @@ fn requested_cell() -> (i32, i32) {
 }
 
 #[test]
-#[ignore = "needs a converted installation (OPENFO4_DB)"]
+#[ignore = "needs a converted installation (OPENFO4_INSTALL_DIR)"]
 fn places_grass_for_a_commonwealth_cell() {
-    let db_path = std::env::var("OPENFO4_DB").expect("set OPENFO4_DB to data.db");
-    let asset_root = Path::new(&db_path)
-        .parent()
-        .and_then(Path::parent)
-        .expect("data.db sits in <assets>/data");
-    let db = DbClient::new(&db_path).unwrap();
-    let settings = GameSettings::load(asset_root).expect("the install carries the game INIs");
+    let asset_root = common::asset_root();
+    let db = DbClient::new(common::database_path().to_str().unwrap()).unwrap();
+    let settings = GameSettings::load(&asset_root).expect("the install carries the game INIs");
     let worker = GrassWorkerData::load(&db, asset_root.to_str().unwrap(), settings.grass_placement);
 
     let (gx, gy) = requested_cell();

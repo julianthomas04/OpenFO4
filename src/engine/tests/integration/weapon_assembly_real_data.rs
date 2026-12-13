@@ -4,9 +4,10 @@
 //!
 //! Ignored by default (needs an installation converted by an installer that writes the weapon
 //! columns and connect point extras). Run with
-//! `cargo test --test integration weapon_assembly_real_data -- --ignored --nocapture`; the asset root follows
-//! `OPENFO4_INSTALL_DIR` like the engine, the database is `OPENFO4_DB` when set, else
-//! `<asset root>/data/data.db`.
+//! `OPENFO4_INSTALL_DIR=<install> cargo test --test integration weapon_assembly_real_data -- --ignored --nocapture`;
+//! `OPENFO4_DB` optionally overrides the database.
+
+use crate::common;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -15,12 +16,10 @@ use std::sync::Arc;
 use glam::{Mat4, Quat, Vec3};
 use openfo4::assets::db::DbClient;
 use openfo4::assets::db::weapons::WeaponRow;
-use openfo4::assets::layout::data_dir;
 use openfo4::assets::types::glb_key::glb_key;
 use openfo4::assets::types::mesh::CpuMesh;
 use openfo4::assets::types::weapon_assembly::{Assembly, ConnectInfo, ModRow, assemble};
 use openfo4::assets::types::weapon_model::read_connect_info;
-use openfo4::assets::{AssetRootEnv, resolve_asset_root};
 use rusqlite::{Connection, OpenFlags};
 
 /// Parts closer than this (engine units) count as touching.
@@ -36,21 +35,6 @@ fn touch_tolerance(form_key: &str) -> f32 {
     } else {
         TOUCH_TOLERANCE
     }
-}
-
-fn asset_root() -> PathBuf {
-    resolve_asset_root(
-        &AssetRootEnv::from_process(),
-        Path::new(env!("CARGO_MANIFEST_DIR")),
-    )
-    .expect("set OPENFO4_INSTALL_DIR to a converted installation")
-}
-
-fn database_path(root: &Path) -> PathBuf {
-    std::env::var_os("OPENFO4_DB").map_or_else(
-        || PathBuf::from(format!("{}/data.db", data_dir(root.to_str().unwrap()))),
-        PathBuf::from,
-    )
 }
 
 fn placed_weapon_bases(path: &Path) -> Vec<String> {
@@ -166,8 +150,8 @@ struct Installation {
 }
 
 fn load_installation() -> Installation {
-    let root = asset_root();
-    let database = database_path(&root);
+    let root = common::asset_root();
+    let database = common::database_path();
     let placed = placed_weapon_bases(&database);
     assert!(
         !placed.is_empty(),
