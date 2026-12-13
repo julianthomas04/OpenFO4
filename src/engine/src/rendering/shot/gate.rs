@@ -43,10 +43,10 @@ pub struct ShotFrame {
 pub enum Blocker {
     LoadingScreen,
     Loading,
-    Hud,
     Cells,
     Textures(u32),
     Materials,
+    Hud,
     Weather,
     Player,
     PipBoy,
@@ -61,10 +61,10 @@ impl fmt::Display for Blocker {
                 "the loading screen's background, model and panel are not all shown yet"
             ),
             Self::Loading => write!(f, "the loading screen is still up"),
-            Self::Hud => write!(f, "the HUD is not visible yet"),
             Self::Cells => write!(f, "cells are still streaming"),
             Self::Textures(pending) => write!(f, "{pending} texture reads are still pending"),
             Self::Materials => write!(f, "the material bind group is not yet rebuilt"),
+            Self::Hud => write!(f, "the HUD is not visible yet"),
             Self::Weather => write!(f, "a weather transition is still running"),
             Self::Player => write!(f, "the player is not placed in the world yet"),
             Self::PipBoy => write!(f, "the Pip-Boy is not opened yet"),
@@ -138,14 +138,14 @@ impl ShotGate {
             Some(Blocker::LoadingScreen)
         } else if !frame.world_shown {
             Some(Blocker::Loading)
-        } else if frame.hud_pending {
-            Some(Blocker::Hud)
         } else if !frame.cells_streamed {
             Some(Blocker::Cells)
         } else if frame.textures_pending > 0 {
             Some(Blocker::Textures(frame.textures_pending))
         } else if !frame.materials_bound {
             Some(Blocker::Materials)
+        } else if frame.hud_pending {
+            Some(Blocker::Hud)
         } else if !frame.weather_settled {
             Some(Blocker::Weather)
         } else if !frame.player_placed {
@@ -300,6 +300,46 @@ mod tests {
             gate.step(&textures, SHOT_TIMEOUT),
             ShotStep::TimedOut(Blocker::Textures(4))
         );
+    }
+
+    #[test]
+    fn a_pending_hud_does_not_hide_what_the_world_still_waits_for() {
+        let hud_pending = ShotFrame {
+            hud_pending: true,
+            ..ready()
+        };
+        let cases = [
+            (
+                ShotFrame {
+                    cells_streamed: false,
+                    ..hud_pending
+                },
+                Blocker::Cells,
+            ),
+            (
+                ShotFrame {
+                    textures_pending: 2,
+                    ..hud_pending
+                },
+                Blocker::Textures(2),
+            ),
+            (
+                ShotFrame {
+                    materials_bound: false,
+                    ..hud_pending
+                },
+                Blocker::Materials,
+            ),
+            (hud_pending, Blocker::Hud),
+        ];
+        for (frame, expected) in cases {
+            let mut gate = ShotGate::new(1);
+            assert_eq!(
+                gate.step(&frame, SHOT_TIMEOUT),
+                ShotStep::TimedOut(expected),
+                "{frame:?}"
+            );
+        }
     }
 
     #[test]
