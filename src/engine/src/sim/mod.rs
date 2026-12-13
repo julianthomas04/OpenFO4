@@ -31,7 +31,9 @@ mod rounded_hull;
 mod sidecar_hash;
 mod solid_mass;
 mod sound_pose;
-mod terrain_field;
+/// Public only for the real-cell collider comparison in the integration tests.
+#[doc(hidden)]
+pub mod terrain_field;
 mod water_materials;
 pub mod water_physics;
 pub mod weather;

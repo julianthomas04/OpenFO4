@@ -131,7 +131,7 @@ fn replace_in_place(
 }
 
 /// One connected group of loaded cells as a single collider.
-pub(super) struct TerrainGroup {
+pub struct TerrainGroup {
     /// The group's cells, ascending.
     pub cells: Vec<CellGrid>,
     pub shape: SharedShape,
@@ -139,7 +139,11 @@ pub(super) struct TerrainGroup {
 }
 
 /// One collider per 8-connected group of `cells`, ordered by their smallest cell.
-pub(super) fn build_groups(cells: &HashMap<CellGrid, Arc<[f32]>>) -> Vec<TerrainGroup> {
+#[allow(
+    clippy::implicit_hasher,
+    reason = "the loaded cells are one default-hasher map; generalising it would change the API"
+)]
+pub fn build_groups(cells: &HashMap<CellGrid, Arc<[f32]>>) -> Vec<TerrainGroup> {
     connected_groups(cells.keys().copied())
         .into_iter()
         .map(|members| build_group(cells, members))
@@ -297,7 +301,7 @@ impl TerrainColliderMode {
 const TERRAIN_TRIMESH_FLAGS: TriMeshFlags = TRIMESH_FLAGS.union(TriMeshFlags::ORIENTED);
 
 #[derive(Debug, thiserror::Error)]
-pub(super) enum TerrainShapeError {
+pub enum TerrainShapeError {
     #[error("terrain heights are unusable: {0}")]
     Spec(#[from] TerrainSpecError),
     #[error("trimesh construction failed: {0}")]
@@ -335,7 +339,7 @@ fn terrain_mesh(heights: &[f32]) -> (Vec<Vec3>, Vec<[u32; 3]>) {
 /// The terrain trimesh of one cell in cell-local space: its collider sits at
 /// [`grid_origin`]. The heights are validated first because parry builds its BVH from them
 /// unchecked, which aborts the process (`panic = "abort"`) on a NaN.
-pub(super) fn build_terrain_shape(
+pub fn build_terrain_shape(
     terrain: &TerrainColliderSpec,
 ) -> Result<SharedShape, TerrainShapeError> {
     terrain.validate()?;

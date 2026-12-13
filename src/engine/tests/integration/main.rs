@@ -18,6 +18,7 @@ mod navmesh_real_data;
 mod pipboy_real_install;
 mod spawn_locations_real_install;
 mod teleports_real_install;
+mod terrain_collider_real_cell;
 mod weapon_assembly_real_data;
 mod weather_audio_real_install;
 mod weather_library;
