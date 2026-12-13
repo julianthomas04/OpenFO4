@@ -63,7 +63,7 @@ pub struct CameraPose {
 /// The model-space camera bone a body is anchored by while it leads the view: the animated bone
 /// of the frame the leading began, so the view does not jump when it starts.
 #[derive(Clone, Copy, Debug, Default)]
-struct ViewAnchor(Option<Mat4>);
+pub(super) struct ViewAnchor(Option<Mat4>);
 
 impl ViewAnchor {
     fn continue_from(&mut self, previous: &Self) {
@@ -71,7 +71,7 @@ impl ViewAnchor {
     }
 
     /// The bone the body is placed by this frame, given the `animated` one.
-    fn resolve(&mut self, animated: Mat4, leads_view: bool) -> Mat4 {
+    pub(super) fn resolve(&mut self, animated: Mat4, leads_view: bool) -> Mat4 {
         if leads_view {
             *self.0.get_or_insert(animated)
         } else {
@@ -204,7 +204,7 @@ impl FirstPersonBody {
 
 /// World transform that puts the model-space `camera` joint at the eye: the model faces its -Z
 /// axis (the converted forward), turned to the view's yaw and pitched about its own right axis.
-fn view_transform(view: &BodyView, camera: Mat4) -> Mat4 {
+pub(super) fn view_transform(view: &BodyView, camera: Mat4) -> Mat4 {
     let facing = rotation_to_engine(0.0, 0.0, view.yaw + FRAC_PI_2);
     Mat4::from_translation(view.eye)
         * Mat4::from_quat(facing * Quat::from_rotation_x(view.pitch))
@@ -213,7 +213,7 @@ fn view_transform(view: &BodyView, camera: Mat4) -> Mat4 {
 
 /// The view on the model-space `animated` camera joint of a body placed by `transform`: at the
 /// joint, turned by as much as the joint turned from `reference`.
-fn followed_camera(transform: Mat4, animated: Mat4, reference: Mat4) -> CameraPose {
+pub(super) fn followed_camera(transform: Mat4, animated: Mat4, reference: Mat4) -> CameraPose {
     let (_, animated_rotation, animated_position) = animated.to_scale_rotation_translation();
     let (_, reference_rotation, _) = reference.to_scale_rotation_translation();
     let turn = animated_rotation * reference_rotation.inverse();

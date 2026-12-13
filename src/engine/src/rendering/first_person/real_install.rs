@@ -365,3 +365,167 @@ fn dev_equip_puts_the_10mm_in_the_hand_and_the_leather_arm_on_the_body_through_t
         Err(DevEquipError::UnknownItem { .. })
     ));
 }
+
+/// The raised Pip-Boy as the renderer places it, read through the real graphs: where the view is
+/// and the Pip-Boy's screen surface in world space. No GPU is involved.
+mod raised_pipboy {
+    use egui::{Pos2, Rect, Vec2};
+    use glam::{Mat4, Vec3};
+
+    use super::*;
+    use crate::anim::actor::first_person::load_first_person_animation;
+    use crate::anim::pose::local_to_model;
+    use crate::rendering::first_person::body::{
+        BodyView, ViewAnchor, followed_camera, view_transform,
+    };
+    use crate::rendering::pipboy::screen_mapping::{ProjectedScreen, ScreenSurface};
+    use crate::sim::pipboy::PipBoyAction;
+    use crate::sim::player_anim::PlayerAnimation;
+    use crate::sim::test_world::{SPAWN_AT, spawned_at};
+    use crate::sim::{FIXED_DT, SimCommand};
+
+    /// The window the vanilla screenshots were taken in.
+    pub const WINDOW: Vec2 = Vec2::new(1920.0, 1080.0);
+    /// Seconds the player stands before the Pip-Boy opens, and seconds it is open for; the arm is
+    /// up at 0.88 s.
+    const IDLE_SECONDS: f32 = 3.0;
+    const OPEN_SECONDS: f32 = 3.0;
+    /// The part of the screen's texture coordinates the model's frame leaves in sight.
+    const VISIBLE_UV: Rect = Rect::from_min_max(Pos2::new(0.06, 0.06), Pos2::new(0.94, 0.93));
+    /// Window pixels between the samples that find the glass's bounds.
+    const SCAN_STEP: usize = 4;
+
+    pub struct Raised {
+        eye: Vec3,
+        forward: Vec3,
+        up: Vec3,
+        joint_to_world: Mat4,
+        surface: ScreenSurface,
+    }
+
+    impl Raised {
+        pub fn pose(install: &Install) -> Self {
+            let mut sim = flat_world();
+            sim.set_pipboy_catalog(Arc::new(
+                load_pipboy_catalog(&install.db).expect("Pip-Boy catalog"),
+            ));
+            let animation = load_first_person_animation(&install.assets, &install.db)
+                .expect("first-person animation");
+            sim.install_player_animation(Box::new(PlayerAnimation::new(
+                animation.animator,
+                install.db.get_weapon_keywords().expect("weapon keywords"),
+            )));
+            let mut sim = spawned_at(sim, SPAWN_AT);
+            let skeleton = ClipLibrary::open(&install.assets, FIRST_PERSON_ASSETS_DIR)
+                .expect("first-person clip index")
+                .load_skeleton()
+                .expect("first-person skeleton");
+            let camera = skeleton.index_of("Camera").expect("Camera joint");
+            let view = BodyView {
+                eye: sim.player_eye().expect("a placed player"),
+                yaw: 0.0,
+                pitch: 0.0,
+            };
+
+            let (mut local, mut model) = (Vec::new(), vec![Mat4::IDENTITY; skeleton.len()]);
+            let mut anchor = ViewAnchor::default();
+            let steps = |seconds: f32| (seconds / FIXED_DT).round() as usize;
+            let mut resolved = None;
+            for step in 0..steps(IDLE_SECONDS + OPEN_SECONDS) {
+                if step == steps(IDLE_SECONDS) {
+                    sim.apply(SimCommand::PipBoy(PipBoyAction::Open));
+                }
+                sim.tick(FIXED_DT);
+                let pose = sim.player_pose(&mut local).expect("a pose");
+                local_to_model(&skeleton, pose, &mut model).expect("pose of the skeleton");
+                let animated = model[usize::from(camera)];
+                let leads_view = !sim.pipboy_presence().is_down();
+                resolved = Some((leads_view, anchor.resolve(animated, leads_view), animated));
+            }
+            let (leads_view, anchor, animated) = resolved.expect("ticks");
+            assert!(
+                leads_view,
+                "the Pip-Boy is not raised after {OPEN_SECONDS} s"
+            );
+            let transform = view_transform(&view, anchor);
+            let pose = followed_camera(transform, animated, anchor);
+            let path = full_path(&install.assets, PIPBOY_MODEL);
+            let def = RigidAttachmentDef {
+                path: &path,
+                joint: PIPBOY_JOINT,
+                root_transform: Mat4::IDENTITY,
+                skipped_nodes: &PIPBOY_SKIPPED_NODES,
+                node_materials: &[],
+            };
+            let (parsed, surface) = parse_pipboy(&skeleton, &def).expect("the Pip-Boy model");
+            Self {
+                eye: pose.eye,
+                forward: pose.forward,
+                up: pose.up,
+                joint_to_world: transform * model[usize::from(parsed.joint)],
+                surface,
+            }
+        }
+
+        /// The window pixels of the visible glass seen with a vertical field of view of
+        /// `fovy_degrees`, as (min, max).
+        pub fn glass_bounds(&self, fovy_degrees: f32) -> (Pos2, Pos2) {
+            let view_proj = Mat4::perspective_infinite_reverse_rh(
+                fovy_degrees.to_radians(),
+                WINDOW.x / WINDOW.y,
+                0.5,
+            ) * Mat4::look_at_rh(self.eye, self.eye + self.forward, self.up);
+            let projected = self.surface.project(self.joint_to_world, view_proj, WINDOW);
+            bounds_of_visible_glass(&projected)
+        }
+    }
+
+    fn bounds_of_visible_glass(projected: &ProjectedScreen) -> (Pos2, Pos2) {
+        let mut min = Pos2::new(f32::MAX, f32::MAX);
+        let mut max = Pos2::new(f32::MIN, f32::MIN);
+        for y in (0..WINDOW.y as usize).step_by(SCAN_STEP) {
+            for x in (0..WINDOW.x as usize).step_by(SCAN_STEP) {
+                let pixel = Pos2::new(x as f32, y as f32);
+                if projected
+                    .uv_at(pixel)
+                    .is_some_and(|uv| VISIBLE_UV.contains(uv.to_pos2()))
+                {
+                    min = min.min(pixel);
+                    max = max.max(pixel);
+                }
+            }
+        }
+        (min, max)
+    }
+}
+
+/// What the running engine build showed of the raised Pip-Boy on STAT > STATUS at 1920 x 1080:
+/// the visible glass was 260 x 208 pixels around (907, 529).
+const OPENFO4_GLASS_SIZE: egui::Vec2 = egui::Vec2::new(260.0, 208.0);
+const OPENFO4_GLASS_CENTRE: egui::Pos2 = egui::Pos2::new(907.0, 529.0);
+/// The vertical field of view of the world camera at `fDefaultWorldFOV=70`.
+const WORLD_CAMERA_VFOV_DEGREES: f32 = 43.0;
+/// Pixels the check may differ from that measurement: the scan's step, the measurement's own
+/// reading of the glass edge and the idle sway at the instant of the picture.
+const SIZE_TOLERANCE_PX: f32 = 10.0;
+const CENTRE_TOLERANCE_PX: f32 = 12.0;
+
+#[test]
+#[ignore = "needs a converted installation: set OPENFO4_INSTALL_DIR"]
+fn the_raised_pipboys_glass_matches_what_the_running_build_drew_at_the_world_camera() {
+    let install = Install::open();
+    let raised = raised_pipboy::Raised::pose(&install);
+
+    let (min, max) = raised.glass_bounds(WORLD_CAMERA_VFOV_DEGREES);
+
+    let (size, centre) = (max - min, min + (max - min) / 2.0);
+    eprintln!("raised Pip-Boy glass: size {size:?} centre {centre:?}");
+    assert!(
+        (size - OPENFO4_GLASS_SIZE).abs().max_elem() <= SIZE_TOLERANCE_PX,
+        "{size:?} vs {OPENFO4_GLASS_SIZE:?}"
+    );
+    assert!(
+        (centre - OPENFO4_GLASS_CENTRE).abs().max_elem() <= CENTRE_TOLERANCE_PX,
+        "{centre:?} vs {OPENFO4_GLASS_CENTRE:?}"
+    );
+}
