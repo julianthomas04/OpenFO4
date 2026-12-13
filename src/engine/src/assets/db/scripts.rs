@@ -1,0 +1,445 @@
+//! The script data of placed references: the scripts attached to them (their base form's merged
+//! with their own), their linked references and the enable-parent children of references.
+
+use std::collections::HashMap;
+
+use rusqlite::{Connection, params_from_iter};
+
+use crate::papyrus::{PropertyInput, parse_properties};
+
+/// Keys per `IN (...)` list, well below `SQLite`'s parameter limit.
+const KEYS_PER_QUERY: usize = 500;
+
+/// The attachment flag of a script entry the record marks removed.
+const REMOVED_FLAG: i64 = 2;
+
+/// One script attached to a reference, with the property values it starts with.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AttachedScript {
+    /// As the record writes it, namespaces separated by `:`.
+    pub name: String,
+    pub properties: Vec<PropertyInput>,
+}
+
+/// One linked reference (XLKR) of a placed reference.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LinkedRef {
+    /// `None` for the link without a keyword.
+    pub keyword: Option<String>,
+    pub target: String,
+    /// The `placed_objects.object_type` of the target; `None` when the target is no kept
+    /// placed reference.
+    pub target_object_type: Option<String>,
+}
+
+/// A reference whose enable state follows a parent (XESP).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EnableChild {
+    pub child: String,
+    /// The child is enabled while the parent is disabled, and the other way round.
+    pub opposite: bool,
+}
+
+/// Every enable-parent relation of the database, by parent.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct EnableChildren {
+    by_parent: HashMap<String, Vec<EnableChild>>,
+}
+
+impl EnableChildren {
+    /// The references whose enable parent is `parent`, in database order.
+    pub fn of(&self, parent: &str) -> &[EnableChild] {
+        self.by_parent.get(parent).map_or(&[], Vec::as_slice)
+    }
+
+    /// Whether `form` is the enable child of some reference.
+    pub fn has_parent(&self, form: &str) -> bool {
+        self.by_parent
+            .values()
+            .any(|children| children.iter().any(|child| child.child == form))
+    }
+
+    pub fn len(&self) -> usize {
+        self.by_parent.values().map(Vec::len).sum()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.by_parent.is_empty()
+    }
+}
+
+/// A placed reference and its base form, the owners of the scripts it carries.
+#[derive(Debug, Clone, Copy)]
+pub struct ScriptOwner<'a> {
+    pub reference: &'a str,
+    pub base: &'a str,
+}
+
+/// One `script_attachments` row of a `ref` or `base` owner.
+#[derive(Debug, Clone, PartialEq)]
+struct AttachmentRow {
+    script: String,
+    flags: i64,
+    properties: Vec<PropertyInput>,
+}
+
+impl AttachmentRow {
+    fn is_removed(&self) -> bool {
+        self.flags & REMOVED_FLAG != 0
+    }
+}
+
+/// The scripts of every owner that carries any, by reference key. A reference without scripts,
+/// own or inherited from its base, is absent.
+pub(super) fn ref_scripts(
+    conn: &Connection,
+    owners: &[ScriptOwner<'_>],
+) -> anyhow::Result<HashMap<String, Vec<AttachedScript>>> {
+    let mut keys: Vec<&str> = owners
+        .iter()
+        .flat_map(|owner| [owner.reference, owner.base])
+        .collect();
+    keys.sort_unstable();
+    keys.dedup();
+    let mut own: HashMap<String, Vec<AttachmentRow>> = HashMap::new();
+    let mut of_base: HashMap<String, Vec<AttachmentRow>> = HashMap::new();
+    for chunk in keys.chunks(KEYS_PER_QUERY) {
+        let sql = format!(
+            "SELECT owner_form_key, owner_kind, script_name, flags, properties
+             FROM script_attachments
+             WHERE owner_kind IN ('ref', 'base') AND owner_form_key IN ({})
+             ORDER BY owner_form_key, ord",
+            placeholders(chunk.len())
+        );
+        let mut statement = conn.prepare(&sql)?;
+        let mut rows = statement.query(params_from_iter(chunk.iter()))?;
+        while let Some(row) = rows.next()? {
+            let owner: String = row.get(0)?;
+            let kind: String = row.get(1)?;
+            let script: String = row.get(2)?;
+            let properties_json: String = row.get(4)?;
+            let properties = parse_properties(&properties_json).unwrap_or_else(|error| {
+                tracing::warn!(
+                    target: crate::papyrus::LOG_TARGET,
+                    "the properties of {script} on {owner} cannot be read, it starts without them: {error}"
+                );
+                Vec::new()
+            });
+            let attachment = AttachmentRow {
+                script,
+                flags: row.get(3)?,
+                properties,
+            };
+            let map = if kind == "ref" {
+                &mut own
+            } else {
+                &mut of_base
+            };
+            map.entry(owner).or_default().push(attachment);
+        }
+    }
+    let mut scripts = HashMap::new();
+    for owner in owners {
+        let merged = merge_attachments(
+            of_base.get(owner.base).map_or(&[], Vec::as_slice),
+            own.get(owner.reference).map_or(&[], Vec::as_slice),
+        );
+        if !merged.is_empty() {
+            scripts.insert(owner.reference.to_owned(), merged);
+        }
+    }
+    Ok(scripts)
+}
+
+/// The scripts of a reference from its base form's and its own attachment rows.
+///
+/// ASSUMED: the base form's scripts come first in their order, then the reference's own. A script
+/// both name (case-insensitive) is one instance, at the base's position, whose properties are the
+/// base's overridden per property name (case-insensitive) by the reference's. A reference entry
+/// flagged removed takes the script away, the base's too.
+fn merge_attachments(base: &[AttachmentRow], own: &[AttachmentRow]) -> Vec<AttachedScript> {
+    let mut merged: Vec<AttachedScript> = Vec::new();
+    let mut removed: Vec<&str> = Vec::new();
+    for row in base.iter().chain(own) {
+        if row.is_removed() {
+            removed.push(&row.script);
+            continue;
+        }
+        match merged
+            .iter_mut()
+            .find(|script| script.name.eq_ignore_ascii_case(&row.script))
+        {
+            Some(script) => override_properties(&mut script.properties, &row.properties),
+            None => merged.push(AttachedScript {
+                name: row.script.clone(),
+                properties: row.properties.clone(),
+            }),
+        }
+    }
+    merged.retain(|script| {
+        !removed
+            .iter()
+            .any(|name| name.eq_ignore_ascii_case(&script.name))
+    });
+    merged
+}
+
+fn override_properties(properties: &mut Vec<PropertyInput>, overrides: &[PropertyInput]) {
+    for value in overrides {
+        match properties
+            .iter_mut()
+            .find(|property| property.name.eq_ignore_ascii_case(&value.name))
+        {
+            Some(property) => property.value = value.value.clone(),
+            None => properties.push(value.clone()),
+        }
+    }
+}
+
+/// The linked references of `refs`, in link order, by reference; a reference without links is
+/// absent. The one reader of `placed_linked_refs`.
+pub(super) fn linked_refs(
+    conn: &Connection,
+    refs: &[&str],
+) -> anyhow::Result<HashMap<String, Vec<LinkedRef>>> {
+    let mut links: HashMap<String, Vec<LinkedRef>> = HashMap::new();
+    for chunk in refs.chunks(KEYS_PER_QUERY) {
+        let sql = format!(
+            "SELECT l.ref, l.keyword, l.target, t.object_type
+             FROM placed_linked_refs l
+             LEFT JOIN placed_objects t ON t.form_key = l.target
+             WHERE l.ref IN ({})
+             ORDER BY l.ref, l.ord",
+            placeholders(chunk.len())
+        );
+        let mut statement = conn.prepare(&sql)?;
+        let mut rows = statement.query(params_from_iter(chunk.iter()))?;
+        while let Some(row) = rows.next()? {
+            links.entry(row.get(0)?).or_default().push(LinkedRef {
+                keyword: row.get(1)?,
+                target: row.get(2)?,
+                target_object_type: row.get(3)?,
+            });
+        }
+    }
+    Ok(links)
+}
+
+/// Every reference with an enable parent, by parent.
+pub(super) fn enable_children(conn: &Connection) -> anyhow::Result<EnableChildren> {
+    let mut statement = conn.prepare(
+        "SELECT enable_parent, form_key, enable_parent_opposite
+         FROM placed_objects
+         WHERE enable_parent IS NOT NULL
+         ORDER BY rowid",
+    )?;
+    let mut rows = statement.query([])?;
+    let mut by_parent: HashMap<String, Vec<EnableChild>> = HashMap::new();
+    while let Some(row) = rows.next()? {
+        by_parent.entry(row.get(0)?).or_default().push(EnableChild {
+            child: row.get(1)?,
+            opposite: row.get(2)?,
+        });
+    }
+    Ok(EnableChildren { by_parent })
+}
+
+fn placeholders(count: usize) -> String {
+    vec!["?"; count].join(", ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::assets::db::test_support::database_with;
+    use crate::papyrus::PropertyValue;
+
+    fn int(name: &str, value: i32) -> PropertyInput {
+        PropertyInput {
+            name: name.to_owned(),
+            value: PropertyValue::Int(value),
+        }
+    }
+
+    fn script(name: &str, properties: Vec<PropertyInput>) -> AttachedScript {
+        AttachedScript {
+            name: name.to_owned(),
+            properties,
+        }
+    }
+
+    const ATTACHMENTS: &str = r#"
+        INSERT INTO script_attachments VALUES
+          ('BASE', 'base', NULL, 0, 'Shared', 0,
+           '[{"name": "A", "flags": 1, "type": "int", "value": 1}, {"name": "B", "flags": 1, "type": "int", "value": 2}]'),
+          ('BASE', 'base', NULL, 1, 'BaseOnly', 0, '[]'),
+          ('REF', 'ref', NULL, 0, 'Own', 0, '[]'),
+          ('REF', 'ref', NULL, 1, 'shared', 1,
+           '[{"name": "b", "flags": 1, "type": "int", "value": 20}, {"name": "C", "flags": 1, "type": "int", "value": 3}]'),
+          ('QUEST', 'quest', NULL, 0, 'QuestScript', 0, '[]');
+    "#;
+
+    fn scripts_of(
+        statements: &str,
+        owners: &[ScriptOwner<'_>],
+    ) -> HashMap<String, Vec<AttachedScript>> {
+        let db = database_with(statements);
+        db.get_ref_scripts(owners).unwrap()
+    }
+
+    #[test]
+    fn base_scripts_come_first_and_a_repeated_script_is_one_instance_with_overridden_properties() {
+        let scripts = scripts_of(
+            ATTACHMENTS,
+            &[ScriptOwner {
+                reference: "REF",
+                base: "BASE",
+            }],
+        );
+
+        assert_eq!(
+            scripts["REF"],
+            [
+                script("Shared", vec![int("A", 1), int("B", 20), int("C", 3)]),
+                script("BaseOnly", vec![]),
+                script("Own", vec![]),
+            ]
+        );
+    }
+
+    #[test]
+    fn references_without_scripts_are_absent_and_quest_scripts_never_attach() {
+        let scripts = scripts_of(
+            ATTACHMENTS,
+            &[
+                ScriptOwner {
+                    reference: "PLAIN",
+                    base: "NOBASE",
+                },
+                ScriptOwner {
+                    reference: "OTHER",
+                    base: "QUEST",
+                },
+            ],
+        );
+
+        assert!(scripts.is_empty(), "{scripts:?}");
+    }
+
+    #[test]
+    fn a_reference_entry_flagged_removed_takes_the_base_script_away() {
+        let scripts = scripts_of(
+            r#"INSERT INTO script_attachments VALUES
+                 ('BASE', 'base', NULL, 0, 'Gone', 0, '[]'),
+                 ('BASE', 'base', NULL, 1, 'Kept', 0, '[]'),
+                 ('REF', 'ref', NULL, 0, 'GONE', 3, '[]');"#,
+            &[ScriptOwner {
+                reference: "REF",
+                base: "BASE",
+            }],
+        );
+
+        assert_eq!(scripts["REF"], [script("Kept", vec![])]);
+    }
+
+    #[test]
+    fn unreadable_properties_leave_the_script_attached_without_them() {
+        let scripts = scripts_of(
+            "INSERT INTO script_attachments VALUES ('REF', 'ref', NULL, 0, 'S', 0, 'not json');",
+            &[ScriptOwner {
+                reference: "REF",
+                base: "BASE",
+            }],
+        );
+
+        assert_eq!(scripts["REF"], [script("S", vec![])]);
+    }
+
+    #[test]
+    fn linked_refs_come_in_link_order_with_the_target_type() {
+        let db = database_with(
+            "INSERT INTO placed_linked_refs VALUES
+               ('R', 5, 'KW', 'NPC'), ('R', 0, NULL, 'THING'), ('S', 0, NULL, 'GONE');
+             INSERT INTO placed_objects (form_key, base_object, object_type) VALUES
+               ('NPC', 'B', 'PlacedNpcBinaryOverlay'), ('THING', 'B', 'PlacedObjectBinaryOverlay');",
+        );
+
+        let links = db.get_linked_refs(&["R", "S", "NONE"]).unwrap();
+
+        assert_eq!(
+            links["R"],
+            [
+                LinkedRef {
+                    keyword: None,
+                    target: "THING".into(),
+                    target_object_type: Some("PlacedObjectBinaryOverlay".into()),
+                },
+                LinkedRef {
+                    keyword: Some("KW".into()),
+                    target: "NPC".into(),
+                    target_object_type: Some("PlacedNpcBinaryOverlay".into()),
+                },
+            ]
+        );
+        assert_eq!(links["S"][0].target_object_type, None);
+        assert!(!links.contains_key("NONE"));
+    }
+
+    #[test]
+    fn enable_children_are_grouped_by_parent_with_the_opposite_flag() {
+        let db = database_with(
+            "INSERT INTO placed_objects (form_key, base_object, object_type, enable_parent, enable_parent_opposite) VALUES
+               ('A', 'B', 'T', 'P', 0), ('C', 'B', 'T', 'P', 1), ('D', 'B', 'T', NULL, 0);",
+        );
+
+        let children = db.get_enable_children().unwrap();
+
+        assert_eq!(
+            children.of("P"),
+            [
+                EnableChild {
+                    child: "A".into(),
+                    opposite: false
+                },
+                EnableChild {
+                    child: "C".into(),
+                    opposite: true
+                },
+            ]
+        );
+        assert!(children.of("D").is_empty());
+        assert!(children.has_parent("C") && !children.has_parent("P"));
+    }
+
+    #[test]
+    fn many_references_are_read_across_several_queries() {
+        let refs: Vec<String> = (0..KEYS_PER_QUERY + 3).map(|i| format!("R{i}")).collect();
+        let inserts: Vec<String> = refs
+            .iter()
+            .map(|r| format!("('{r}', 0, NULL, 'T')"))
+            .collect();
+        let db = database_with(&format!(
+            "INSERT INTO placed_linked_refs VALUES {};",
+            inserts.join(", ")
+        ));
+        let keys: Vec<&str> = refs.iter().map(String::as_str).collect();
+
+        assert_eq!(db.get_linked_refs(&keys).unwrap().len(), refs.len());
+    }
+
+    #[test]
+    fn without_the_script_tables_no_reference_has_scripts_or_links() {
+        let db = database_with(
+            "DROP TABLE script_attachments; DROP TABLE script_fragments;
+             DROP TABLE placed_linked_refs; DROP TABLE form_keywords;",
+        );
+
+        assert!(!db.scripts_available());
+        let owners = [ScriptOwner {
+            reference: "R",
+            base: "B",
+        }];
+        assert!(db.get_ref_scripts(&owners).unwrap().is_empty());
+        assert!(db.get_linked_refs(&["R"]).unwrap().is_empty());
+    }
+}

@@ -38,6 +38,7 @@ pub mod quests;
 pub mod race_subgraphs;
 mod rows;
 pub mod schema;
+pub mod scripts;
 pub mod sound_catalog;
 pub mod special_attributes;
 pub mod static_collections;
@@ -546,6 +547,39 @@ impl DbClient {
     #[instrument(skip(self, cells))]
     pub fn get_placed_objects_batched(&self, cells: &[Cell]) -> anyhow::Result<Vec<PlacedObject>> {
         PlacedObject::get_for_cells(cells, &self.conn, self.schema)
+    }
+
+    /// Whether the script tables are present; without them no reference carries scripts.
+    pub fn scripts_available(&self) -> bool {
+        self.schema.script_tables_present
+    }
+
+    /// The scripts of each placed reference, its base form's merged with its own (see
+    /// `scripts::merge_attachments`), by reference key; empty without the script tables.
+    pub fn get_ref_scripts(
+        &self,
+        owners: &[scripts::ScriptOwner<'_>],
+    ) -> anyhow::Result<std::collections::HashMap<String, Vec<scripts::AttachedScript>>> {
+        if !self.scripts_available() {
+            return Ok(std::collections::HashMap::new());
+        }
+        scripts::ref_scripts(&self.conn, owners)
+    }
+
+    /// The linked references of `refs`, by reference; empty without the script tables.
+    pub fn get_linked_refs(
+        &self,
+        refs: &[&str],
+    ) -> anyhow::Result<std::collections::HashMap<String, Vec<scripts::LinkedRef>>> {
+        if !self.scripts_available() {
+            return Ok(std::collections::HashMap::new());
+        }
+        scripts::linked_refs(&self.conn, refs)
+    }
+
+    /// Every enable-parent relation, by parent.
+    pub fn get_enable_children(&self) -> anyhow::Result<scripts::EnableChildren> {
+        scripts::enable_children(&self.conn)
     }
 
     #[instrument(skip(self))]
