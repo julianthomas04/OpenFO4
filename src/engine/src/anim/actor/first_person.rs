@@ -63,7 +63,14 @@ pub const FIRST_PERSON_BINDINGS: GraphBindings = GraphBindings {
         jump_land: "jumpLand",
     },
     look: LookBindings {
-        turn_variables: &["fControllerXRaw", "TurnDelta"],
+        turn_variables: &["fControllerXRaw"],
+        // Assumed from the 10mm's graph (`GunBehavior`), which only agrees with itself if
+        // `TurnDelta` is positive turning left: its blends over `fControllerXRaw` put the right
+        // turn at +800 (`LookOffsetBlend`), those over `TurnDelta` put it at -300
+        // (`LookOffsetBlend03`) and -400 (`WPNTurnRightJiggleAdd Blend`), and the left turn
+        // jiggle, entered once the left turn clip of `LookOffsetBlend` ends, blends in towards
+        // `TurnDelta` +400.
+        turn_left_variables: &["TurnDelta"],
         pitch_variables: &["fControllerYRaw"],
         scale: LOOK_UNITS_PER_RADIAN_PER_SECOND,
     },

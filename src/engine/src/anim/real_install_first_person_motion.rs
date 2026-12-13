@@ -48,6 +48,8 @@ const JUMP_FALL_CLIP: &str = "WPNJumpFallAdd";
 const JUMP_LAND_CLIP: &str = "WPNJumpLandAdd";
 const TURN_LEFT_CLIP: &str = "WPNTurnLeftReadyAdd01";
 const TURN_RIGHT_CLIP: &str = "WPNTurnRightReadyAdd01";
+const TURN_LEFT_JIGGLE_CLIP: &str = "WPNTurnLeftJiggleAdd00";
+const TURN_RIGHT_JIGGLE_CLIP: &str = "WPNTurnRightJiggleAdd00";
 const PITCH_UP_CLIP: &str = "WPNPitchUpReadyAdd01";
 const PITCH_DOWN_CLIP: &str = "WPNPitchDownReadyAdd01";
 
@@ -412,6 +414,37 @@ fn turning_offsets_the_weapon_towards_the_side_turned_to() {
         assert!(
             late.iter().all(|frame| frame.runs(offset)),
             "turning {side} does not keep the weapon offset with {offset}"
+        );
+    }
+}
+
+#[test]
+#[ignore = "needs the converted first-person behaviors, clips and database in the install"]
+fn turning_jiggles_the_weapon_of_the_side_turned_to() {
+    let install = Install::open();
+    for (side, rate, jiggle, other_jiggle) in [
+        (
+            "left",
+            -TURN_RATE,
+            TURN_LEFT_JIGGLE_CLIP,
+            TURN_RIGHT_JIGGLE_CLIP,
+        ),
+        (
+            "right",
+            TURN_RATE,
+            TURN_RIGHT_JIGGLE_CLIP,
+            TURN_LEFT_JIGGLE_CLIP,
+        ),
+    ] {
+        let turn = phase("turn", 4.0, still()).turning(Vec2::new(rate, 0.0));
+        let frames = record(&install, &[turn]);
+        assert!(
+            frames.iter().any(|frame| frame.runs(jiggle)),
+            "turning {side} never jiggled the weapon with {jiggle}"
+        );
+        assert!(
+            !frames.iter().any(|frame| frame.runs(other_jiggle)),
+            "turning {side} jiggled the weapon with {other_jiggle}"
         );
     }
 }

@@ -86,6 +86,11 @@ impl LocomotionTracker {
                 .map(|&name| (name, signals.turn_rate * look.scale)),
         );
         writes.extend(
+            look.turn_left_variables
+                .iter()
+                .map(|&name| (name, -signals.turn_rate * look.scale)),
+        );
+        writes.extend(
             look.pitch_variables
                 .iter()
                 .map(|&name| (name, signals.pitch_rate * look.scale)),
@@ -226,6 +231,31 @@ mod tests {
                 vec!["jumpLand"]
             ]
         );
+    }
+
+    #[test]
+    fn a_right_turn_reaches_the_controller_variable_positive_and_turn_delta_negative() {
+        let mut writes = Vec::new();
+        LocomotionTracker::default().update(
+            &FIRST_PERSON_BINDINGS,
+            &LocomotionSignals {
+                turn_rate: 1.0,
+                ..grounded(0.0)
+            },
+            false,
+            DT,
+            &mut writes,
+            &mut Vec::new(),
+        );
+        let written = |variable: &str| {
+            writes
+                .iter()
+                .find(|(name, _)| *name == variable)
+                .unwrap_or_else(|| panic!("{variable} is not written"))
+                .1
+        };
+        assert!(written("fControllerXRaw") > 0.0, "{writes:?}");
+        assert_eq!(written("TurnDelta"), -written("fControllerXRaw"));
     }
 
     #[test]

@@ -55,6 +55,9 @@ pub struct LocomotionBindings {
 pub struct LookBindings {
     /// Variables that receive the turn rate in graph units (positive turns right).
     pub turn_variables: &'static [&'static str],
+    /// Variables that receive the turn rate in graph units with the opposite sign (positive turns
+    /// left).
+    pub turn_left_variables: &'static [&'static str],
     /// Variables that receive the pitch rate in graph units (positive looks up).
     pub pitch_variables: &'static [&'static str],
     /// Graph look units per radian per second.
