@@ -85,6 +85,25 @@ namespace InstallerTests.Pipeline
         }
 
         [Fact]
+        public void PrivateWorkingSetFootprintIsThePrivateShareOfTheSnapshotItReads()
+        {
+            RequireWindows();
+            using var self = Process.GetCurrentProcess();
+
+            long? read = ProcessFootprint.Read(self.SafeHandle, ChildFootprint.PrivateWorkingSet, _ => new ProcessFootprint.WorkingSets(Total: 1000, Private: 400));
+
+            Assert.Equal(400, read);
+        }
+
+        [Fact]
+        public void PrivateWorkingSetFootprintOfAProcessWhoseWorkingSetsCannotBeReadIsUnreadable()
+        {
+            RequireWindows();
+            using var self = Process.GetCurrentProcess();
+
+            Assert.Null(ProcessFootprint.Read(self.SafeHandle, ChildFootprint.PrivateWorkingSet, _ => null));
+        }
+        [Fact]
         public async Task ToolStartedWithinTheCoverScopeTakesItsFootprintOffTheMeasurement()
         {
             RequireWindows();

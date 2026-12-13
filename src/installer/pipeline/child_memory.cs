@@ -32,7 +32,10 @@ namespace AssetConverter.Pipeline
         /// The footprint, zero for a process that has exited, or <c>null</c> when it cannot be read. A system that does not report the
         /// private working set reads as zero, so nothing is taken off the gauge for it.
         /// </returns>
-        public static long? Read(SafeProcessHandle process, ChildFootprint footprint)
+        public static long? Read(SafeProcessHandle process, ChildFootprint footprint) => Read(process, footprint, ReadWorkingSets);
+
+        /// <param name="readWorkingSets">Where the working sets of a process come from, which lets a test give the reading a known snapshot.</param>
+        internal static long? Read(SafeProcessHandle process, ChildFootprint footprint, Func<SafeProcessHandle, WorkingSets?> readWorkingSets)
         {
             if (process.IsInvalid)
                 return null;
@@ -40,7 +43,7 @@ namespace AssetConverter.Pipeline
             ulong? bytes = footprint switch
             {
                 ChildFootprint.PrivateCommit => ReadPrivateCommit(process),
-                ChildFootprint.PrivateWorkingSet => ReadPrivateWorkingSet(process),
+                ChildFootprint.PrivateWorkingSet => readWorkingSets(process) is { } sets ? CountedPrivateWorkingSet(sets) : null,
                 _ => throw new ArgumentOutOfRangeException(nameof(footprint), footprint, "Only a counted footprint can be read."),
             };
             if (JobObjectNative.GetExitCodeProcess(process, out uint exitCode) && exitCode != JobObjectNative.StillActive)
@@ -53,8 +56,6 @@ namespace AssetConverter.Pipeline
             var counters = new JobObjectNative.ProcessMemoryCountersEx { Size = (uint)Marshal.SizeOf<JobObjectNative.ProcessMemoryCountersEx>() };
             return JobObjectNative.GetProcessMemoryInfo(process, ref counters, counters.Size) ? (ulong)counters.PrivateUsage : null;
         }
-
-        private static ulong? ReadPrivateWorkingSet(SafeProcessHandle process) => ReadWorkingSets(process) is { } sets ? CountedPrivateWorkingSet(sets) : null;
 
         /// <summary>The part of a reading that the gauge counts for <see cref="ChildFootprint.PrivateWorkingSet"/>.</summary>
         internal static ulong CountedPrivateWorkingSet(WorkingSets sets) => sets.Private;
