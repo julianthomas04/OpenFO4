@@ -6,6 +6,7 @@ use std::env::VarError;
 use super::error::WeatherLibraryError;
 use super::library::WeatherLibrary;
 use crate::assets::db::DbClient;
+use crate::random::pinned_seed;
 use crate::weather::{WeatherRollTable, WeatherTableError};
 
 /// Pins the seed the weather cycle rolls from, to roll the same weather again.
@@ -77,18 +78,7 @@ impl StartupWeather {
 /// The seed the weather cycle rolls from: the value of [`WEATHER_SEED_VAR`] (`pinned`) when it is
 /// a seed, else `fresh`, which differs between runs. A pin that is no seed is reported.
 pub fn cycle_seed(pinned: Result<String, VarError>, fresh: u64) -> u64 {
-    let ignored = |reason: String| {
-        tracing::warn!("{WEATHER_SEED_VAR} is ignored, {reason}; the weather rolls from {fresh}");
-        fresh
-    };
-    match pinned {
-        Ok(raw) => raw
-            .trim()
-            .parse()
-            .unwrap_or_else(|error| ignored(format!("{raw:?} is not a whole number: {error}"))),
-        Err(VarError::NotPresent) => fresh,
-        Err(error @ VarError::NotUnicode(_)) => ignored(error.to_string()),
-    }
+    pinned_seed(WEATHER_SEED_VAR, "the weather", pinned, fresh)
 }
 
 #[cfg(test)]

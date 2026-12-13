@@ -2,6 +2,7 @@
 //! their list, and references on a marker item base.
 
 use std::collections::{HashMap, HashSet};
+use std::env::VarError;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -11,7 +12,7 @@ use crate::assets::db::DbClient;
 use crate::assets::db::leveled_items::LeveledItemRow;
 use crate::assets::db::placed_objects::PlacedObject;
 use crate::leveled_items::{ItemStack, LeveledLists, resolve};
-use crate::random::{SplitMix64, cell_load_nonce, roll_seed};
+use crate::random::{SplitMix64, cell_load_nonce, pinned_seed, roll_seed};
 use crate::sim::pipboy::character::STARTING_LEVEL;
 use crate::sim::refr_entity_id;
 use crate::utils::warn_once;
@@ -237,6 +238,16 @@ pub(super) struct CellRoll {
     pub player_level: u32,
     /// Distinct for every load of every cell, in every session.
     pub load_nonce: u64,
+}
+
+/// Pins the seed every leveled roll of the session derives from, the placed leveled references
+/// and the container contents alike, so a run rolls the same items again (as for a capture).
+pub(crate) const ROLL_SEED_VAR: &str = "OPENFO4_ROLL_SEED";
+
+/// The seed of the session's leveled rolls: the value of [`ROLL_SEED_VAR`] (`pinned`) when it is a
+/// whole number, else `fresh`. A pin that is no seed is reported.
+pub(super) fn session_roll_seed(pinned: Result<String, VarError>, fresh: u64) -> u64 {
+    pinned_seed(ROLL_SEED_VAR, "every leveled roll", pinned, fresh)
 }
 
 /// The state the workers draw a cell's roll from: the player level the main thread publishes and
@@ -736,6 +747,27 @@ mod tests {
         let db = database_with("");
 
         assert_eq!(read_leveled_lists(&db).unwrap(), Vec::new());
+    }
+
+    #[test]
+    fn a_pinned_roll_seed_wins_and_without_one_the_session_rolls_from_the_fresh_seed() {
+        assert_eq!(session_roll_seed(Ok("1".to_owned()), 7), 1);
+        assert_eq!(session_roll_seed(Err(VarError::NotPresent), 7), 7);
+    }
+
+    #[test]
+    fn a_roll_seed_pin_that_is_no_seed_is_reported_naming_its_variable() {
+        let log = crate::audio::test_support::SharedBuffer::default();
+        let guard = log.capture("warn");
+        let seed = session_roll_seed(Ok("seed".to_owned()), 7);
+        drop(guard);
+
+        assert_eq!(seed, 7);
+        let logged = log.drain();
+        assert!(
+            logged.contains(ROLL_SEED_VAR) && logged.contains("rolls from 7"),
+            "{logged}"
+        );
     }
 
     #[test]

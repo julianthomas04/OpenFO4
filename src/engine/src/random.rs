@@ -2,6 +2,7 @@
 //! seeds of the session's rolls.
 
 use std::collections::hash_map::DefaultHasher;
+use std::env::VarError;
 use std::hash::{Hash, Hasher};
 
 /// Steps of `RandomSource::unit`; a power of two no larger than the `f32` mantissa, so every step is
@@ -84,6 +85,24 @@ pub fn cell_load_nonce(session_seed: u64, load: u64) -> u64 {
 /// and neighbouring keys share no structure.
 pub fn roll_seed(nonce: u64, key: u64) -> u64 {
     mixed(&(nonce, key))
+}
+
+/// The seed `subject` rolls from: the value of the environment variable `var` (`pinned`) when it
+/// is a whole number, else `fresh`, which differs between runs. A pin that is no seed is reported
+/// with a warning naming `var`.
+pub fn pinned_seed(var: &str, subject: &str, pinned: Result<String, VarError>, fresh: u64) -> u64 {
+    let ignored = |reason: String| {
+        tracing::warn!("{var} is ignored, {reason}; {subject} rolls from {fresh}");
+        fresh
+    };
+    match pinned {
+        Ok(raw) => raw
+            .trim()
+            .parse()
+            .unwrap_or_else(|error| ignored(format!("{raw:?} is not a whole number: {error}"))),
+        Err(VarError::NotPresent) => fresh,
+        Err(error @ VarError::NotUnicode(_)) => ignored(error.to_string()),
+    }
 }
 
 fn mixed(value: &impl Hash) -> u64 {

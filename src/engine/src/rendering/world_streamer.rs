@@ -137,7 +137,7 @@ mod script_visibility;
 mod weapons;
 mod world_edits;
 use load_pacing::{IntegrationProgress, LoadFrameMeter, integration_must_stop};
-use placeholders::{Placeholders, RollState, read_leveled_lists};
+use placeholders::{Placeholders, ROLL_SEED_VAR, RollState, read_leveled_lists, session_roll_seed};
 use ref_model::{MeshRef, RefModel, Rolls, spawns, walk_refs};
 use weapons::{
     BodyKind, WeaponAssemblies, WeaponBase, WeaponRecords, WeaponRefr, WeaponSinks,
@@ -5155,10 +5155,14 @@ impl WorkerShared {
                 fallbacks.note("the collision manifest", &error);
                 HashMap::new()
             });
+        let roll_seed = session_roll_seed(std::env::var(ROLL_SEED_VAR), seed_from_clock());
+        info!(
+            "leveled roll seed {roll_seed}; set {ROLL_SEED_VAR}={roll_seed} to roll the same items again"
+        );
         let shared = Self {
             base_object_lookup,
             placeholders,
-            rolls: RollState::new(seed_from_clock()),
+            rolls: RollState::new(roll_seed),
             weapons: WeaponAssemblies::new(asset_root, weapon_mods),
             light_lookup,
             light_models,
