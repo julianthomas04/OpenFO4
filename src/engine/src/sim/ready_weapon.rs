@@ -7,7 +7,7 @@ use crate::anim::actor::{ActorCommand, WeaponStance};
 /// How long the control must be held on a drawn weapon to holster it. Assumption: the game data
 /// holds no such setting and the original's value is not yet measured (vanilla capture trials
 /// H1-H5 are pending); replace with the measured threshold.
-pub(super) const HOLSTER_HOLD_SECONDS: f32 = 0.5;
+pub(crate) const HOLSTER_HOLD_SECONDS: f32 = 0.5;
 
 /// A press or release of the control, in the order they happened.
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]

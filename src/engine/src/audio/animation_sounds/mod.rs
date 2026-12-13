@@ -9,6 +9,8 @@
 //! then on; an animation's data must not stop the game.
 
 #[cfg(test)]
+mod real_install;
+#[cfg(test)]
 mod tests;
 
 use std::collections::HashSet;

@@ -12,6 +12,8 @@ pub mod player;
 pub mod pose;
 pub mod pose_ops;
 #[cfg(test)]
+mod ready_weapon_real_install;
+#[cfg(test)]
 mod real_install_first_person_motion;
 #[cfg(test)]
 mod real_install_self_animation;

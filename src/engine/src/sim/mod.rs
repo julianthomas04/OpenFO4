@@ -30,7 +30,7 @@ mod ragdoll;
 mod ragdoll_pose;
 pub mod ragdoll_spec;
 mod ragdoll_tuning;
-mod ready_weapon;
+pub(crate) mod ready_weapon;
 mod rounded_hull;
 mod sidecar_hash;
 mod solid_mass;
