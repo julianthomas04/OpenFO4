@@ -103,6 +103,7 @@ namespace InstallerTests.Pipeline
 
             Assert.Null(ProcessFootprint.Read(self.SafeHandle, ChildFootprint.PrivateWorkingSet, _ => null));
         }
+
         [Fact]
         public async Task ToolStartedWithinTheCoverScopeTakesItsFootprintOffTheMeasurement()
         {

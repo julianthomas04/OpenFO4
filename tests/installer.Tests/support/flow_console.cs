@@ -135,7 +135,8 @@ namespace InstallerTests.Support
             {
                 string console = stream == StandardStream.Output ? "Out" : "Error";
                 return $"Console.{console} was replaced by something other than the FlowConsole router. Parallel tests write to it, so no test may call Console.Set{console}, or " +
-                    $"use the default ConsoleBinding.Process, while tests run; pass FlowConsole.Process (or FlowConsole.Binding) instead. Seen at:{Environment.NewLine}{Environment.StackTrace}";
+                    $"use the default ConsoleBinding.Process, while tests run; pass FlowConsole.Process (or FlowConsole.Binding) instead. The test that throws this only detected the swap; " +
+                    $"the swapping code ran earlier, possibly in another test. Detected at:{Environment.NewLine}{Environment.StackTrace}";
             }
 
             public override void Write(char value) => Effective.Write(value);

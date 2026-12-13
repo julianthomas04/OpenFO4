@@ -72,7 +72,6 @@ namespace InstallerTests
                 Scalar<string>("SELECT model_path FROM statics WHERE form_key = @key", new { key = _fixture.KeyOf("WallStatic") }));
         }
 
-
         [Fact]
         public async Task Reload_PrintsTheReadFailuresItTolerated_AndClearsTheTally()
         {
@@ -86,6 +85,7 @@ namespace InstallerTests
             Assert.Contains("WARNING: 1 unreadable reads at TEST site (first: 0ABCDE:Fixture.esm - InvalidCastException: not a number)", printed.ToString(), StringComparison.Ordinal);
             Assert.Equal(0, loader.ReadFailures.Total);
         }
+
         [Fact]
         public async Task Reload_ObjectModifications_ResolvesAttachPointNamesFromTheKeywordsAlreadyInTheDatabase()
         {
