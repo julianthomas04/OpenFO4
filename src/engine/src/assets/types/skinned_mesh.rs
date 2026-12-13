@@ -1,7 +1,6 @@
 use glam::{Mat3, Mat4, Vec3};
 
 use crate::anim::gltf_import::read_inverse_binds;
-use crate::anim::pose::{PoseError, local_to_model};
 use crate::anim::{AnimationAsset, ImportError, JointIndex, Skeleton, SkinData};
 use crate::assets::types::mesh::{
     CpuMesh, cofactor_normal_matrix, handedness, node_world_matrices,
@@ -17,8 +16,6 @@ pub enum SkinnedMeshError {
     Gltf(#[from] gltf::Error),
     #[error("skin data: {0}")]
     SkinData(#[from] ImportError),
-    #[error("rest pose of the carrier skeleton: {0}")]
-    RestPose(#[from] PoseError),
     #[error("file has no skinned primitives")]
     NoSkinnedPrimitives,
     #[error(
@@ -164,7 +161,9 @@ impl SkinnedMesh {
     /// A rigid model whose root rides `joint` of `skeleton`: every mesh node keeps its pose within
     /// the file and follows the joint fully, like a weapon in a hand. A mesh node at or below a
     /// node named like a bone that hangs below `joint` (a weapon's bolt or magazine) rides that
-    /// bone instead, so it moves as the bone is animated. `root_transform` places the file's root
+    /// bone instead: the animated bone takes the named node's place, as the clips give such bones
+    /// the very local transforms the model's nodes have, so the mesh keeps its pose within that
+    /// node and the skeleton's rest pose for the bone plays no part. `root_transform` places the file's root
     /// in the joint's space (identity for a model that is made for the joint; the placement of a
     /// part within an assembled weapon). Nodes the converter hides and the nodes named in
     /// `skipped_nodes` are left out with their subtrees.
@@ -178,12 +177,17 @@ impl SkinnedMesh {
         let (document, buffers) = open_glb(path)?;
         let worlds = node_world_matrices(&document);
         let hidden = hidden_or_skipped_nodes(&document, skipped_nodes);
-        let carriers = RigidCarriers::new(&document, skeleton, joint)?;
+        let carriers = RigidCarriers::new(&document, skeleton, joint);
         let mut parts = Vec::new();
         for node in document.nodes().filter(|node| !hidden[node.index()]) {
             let Some(mesh) = node.mesh() else { continue };
             let node_name = node.name().unwrap_or("");
-            let (carrier, joint_to_carrier) = carriers.of_node(&node);
+            let (carrier, transform) = match carriers.of_node(&node) {
+                Some((bone, carrier_node)) => {
+                    (bone, worlds[carrier_node].inverse() * worlds[node.index()])
+                }
+                None => (joint, root_transform * worlds[node.index()]),
+            };
             if node.skin().is_some() {
                 return Err(SkinnedMeshError::SkinnedNodeInRigidAttachment(
                     node_name.to_owned(),
@@ -193,7 +197,7 @@ impl SkinnedMesh {
                 &mesh,
                 RigidNode {
                     name: node_name,
-                    transform: joint_to_carrier * root_transform * worlds[node.index()],
+                    transform,
                     joint: carrier,
                     skin: 0,
                 },
@@ -313,9 +317,6 @@ fn collect_node_parts(
 /// The joints a rigid model can ride: its attach joint and the bones below it that the model's
 /// nodes are named after.
 struct RigidCarriers {
-    attach: JointIndex,
-    /// Joint space to the model space of the rest pose, per joint.
-    rest_model: Vec<Mat4>,
     /// Node index to its parent node index.
     node_parent: Vec<Option<usize>>,
     /// Node index to its name's bone below the attach joint.
@@ -323,13 +324,7 @@ struct RigidCarriers {
 }
 
 impl RigidCarriers {
-    fn new(
-        document: &gltf::Document,
-        skeleton: &Skeleton,
-        attach: JointIndex,
-    ) -> Result<Self, SkinnedMeshError> {
-        let mut rest_model = vec![Mat4::IDENTITY; skeleton.len()];
-        local_to_model(skeleton, skeleton.rest_pose(), &mut rest_model)?;
+    fn new(document: &gltf::Document, skeleton: &Skeleton, attach: JointIndex) -> Self {
         let mut node_parent = vec![None; document.nodes().len()];
         for node in document.nodes() {
             for child in node.children() {
@@ -344,27 +339,23 @@ impl RigidCarriers {
                     .filter(|&bone| is_below(skeleton, bone, attach))
             })
             .collect();
-        Ok(Self {
-            attach,
-            rest_model,
+        Self {
             node_parent,
             node_bone,
-        })
+        }
     }
 
-    /// The joint that carries `node` and the transform from the attach joint's space to that
-    /// joint's own space, which is the identity for the attach joint itself.
-    fn of_node(&self, node: &gltf::Node) -> (JointIndex, Mat4) {
+    /// The bone that carries `node` and the node named after it (`node` itself or an ancestor);
+    /// `None` when the attach joint carries it.
+    fn of_node(&self, node: &gltf::Node) -> Option<(JointIndex, usize)> {
         let mut at = Some(node.index());
         while let Some(index) = at {
             if let Some(bone) = self.node_bone[index] {
-                let attach_to_bone = self.rest_model[usize::from(bone)].inverse()
-                    * self.rest_model[usize::from(self.attach)];
-                return (bone, attach_to_bone);
+                return Some((bone, index));
             }
             at = self.node_parent[index];
         }
-        (self.attach, Mat4::IDENTITY)
+        None
     }
 }
 
@@ -654,7 +645,7 @@ mod tests {
     }
 
     #[test]
-    fn a_node_named_like_a_bone_below_the_joint_rides_that_bone_where_it_stands_at_rest() {
+    fn a_node_named_like_a_bone_below_the_joint_rides_that_bone_in_the_nodes_own_space() {
         let dir = tempfile::tempdir().unwrap();
         let skeleton = load_skeleton(&write(
             &dir,
@@ -662,7 +653,7 @@ mod tests {
             &skeleton_glb(
                 r#"{"name":"Root","children":[1]},
                    {"name":"Hand","translation":[0,5,0],"children":[2]},
-                   {"name":"Bolt","translation":[1,0,0]}"#,
+                   {"name":"Bolt","translation":[7,0,0],"rotation":[0,0,1,0]}"#,
             ),
         ))
         .unwrap();
@@ -673,13 +664,14 @@ mod tests {
             &rigid_glb(
                 r#"{"name":"Root","children":[1,3]},
                    {"name":"Bolt","children":[2],"translation":[1,0,0]},
-                   {"name":"Slide:0","mesh":0},
+                   {"name":"Slide:0","mesh":0,"translation":[0,2,0]},
                    {"name":"Body:0","mesh":0}"#,
             ),
         );
+        let root_transform = Mat4::from_translation(Vec3::new(10.0, 0.0, 0.0));
 
         let mesh =
-            SkinnedMesh::load_rigid_attached(&path, &skeleton, HAND, Mat4::IDENTITY, &[]).unwrap();
+            SkinnedMesh::load_rigid_attached(&path, &skeleton, HAND, root_transform, &[]).unwrap();
 
         let ridden: Vec<(&str, JointIndex)> = mesh
             .parts
@@ -687,15 +679,18 @@ mod tests {
             .map(|part| (part.node.as_str(), part.skin_vertices[0].joints[0]))
             .collect();
         assert_eq!(ridden, [("Slide:0", bolt), ("Body:0", HAND)]);
+        let up = Vec3::new(0.0, 2.0, 0.0);
         assert_eq!(
             positions(&mesh.parts[0]),
-            [Vec3::ZERO, Vec3::X, Vec3::Y],
-            "in the bone's own space, the node sits on the bone"
+            [up, Vec3::X + up, Vec3::Y + up],
+            "the animated bone takes the named node's place, so the mesh keeps its offset below \
+             that node whatever rest pose the skeleton gives the bone"
         );
+        let placed = Vec3::new(10.0, 0.0, 0.0);
         assert_eq!(
             positions(&mesh.parts[1]),
-            [Vec3::ZERO, Vec3::X, Vec3::Y],
-            "the unnamed node stays where the file has it in the joint's space"
+            [placed, Vec3::X + placed, Vec3::Y + placed],
+            "the unnamed node stays where the file and the root transform put it in the joint's space"
         );
     }
 
