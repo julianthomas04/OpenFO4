@@ -52,7 +52,9 @@ use crate::shared_cache::SharedCache;
 /// (convex hulls grown by their radius) is not needed for correctness: an old sidecar still bakes
 /// the same bare hull and a reconverted one re-keys through its content hash. It only retires the
 /// blobs of the previous format.
-const COLLIDER_CACHE_VERSION: u32 = 7;
+/// The bump to 8 retires the terrain entries of v7, which the heightfield built at load no longer
+/// reads.
+const COLLIDER_CACHE_VERSION: u32 = 8;
 
 pub(crate) const TRIMESH_FLAGS: TriMeshFlags = TriMeshFlags::FIX_INTERNAL_EDGES
     .union(TriMeshFlags::MERGE_DUPLICATE_VERTICES)
@@ -1922,9 +1924,10 @@ mod tests {
     #[test]
     fn blobs_baked_before_layer_filtering_live_in_an_older_version_directory() {
         let current = physics_cache_dir("install/assets");
-        assert_eq!(current.file_name().unwrap(), "v7");
+        assert_eq!(current.file_name().unwrap(), "v8");
         assert_ne!(current.file_name().unwrap(), "v5");
         assert_ne!(current.file_name().unwrap(), "v6");
+        assert_ne!(current.file_name().unwrap(), "v7");
     }
 
     fn ragdoll_batch(sidecar: &Path) -> CellColliderBatch {
