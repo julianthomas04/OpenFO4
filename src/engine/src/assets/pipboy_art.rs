@@ -367,6 +367,16 @@ pub fn marker_clip_id(marker_type: u16) -> String {
     format!("marker/{marker_type}")
 }
 
+/// The HUD compass's clip of the player's own map marker.
+pub const HUD_PLAYER_SET_CLIP_ID: &str = "hud/player_set";
+
+const HUD_MARKER_CLIP_PREFIX: &str = "hud/marker/";
+
+/// `hud/marker/<type>` clip id of the HUD compass symbol of a map marker type.
+pub fn hud_marker_clip_id(marker_type: u16) -> String {
+    format!("{HUD_MARKER_CLIP_PREFIX}{marker_type}")
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum ArtManifestError {
     #[error("Pip-Boy art manifest '{path}' could not be read: {source}")]
@@ -403,6 +413,8 @@ pub enum ArtManifestError {
     MissingFixedClip(String),
     #[error("Pip-Boy art manifest has no clip for the map marker types {0:?}")]
     MissingMarkerClips(Vec<u16>),
+    #[error("Pip-Boy art manifest has no HUD compass clip for the map marker types {0:?}")]
+    MissingHudMarkerClips(Vec<u16>),
 }
 
 /// The loaded manifest, indexed for lookup by id, by source movie and by illustrated perk movie.
@@ -507,16 +519,35 @@ impl ArtLibrary {
         &self,
         marker_types: impl IntoIterator<Item = u16>,
     ) -> Result<(), ArtManifestError> {
+        self.require_clips_of(marker_types, marker_clip_id)
+            .map_err(ArtManifestError::MissingMarkerClips)
+    }
+
+    /// Fails when the manifest lacks the HUD compass clip of any of `marker_types`, so a map
+    /// marker the HUD art does not cover stops the start instead of vanishing from the compass.
+    pub fn require_hud_marker_clips(
+        &self,
+        marker_types: impl IntoIterator<Item = u16>,
+    ) -> Result<(), ArtManifestError> {
+        self.require_clips_of(marker_types, hud_marker_clip_id)
+            .map_err(ArtManifestError::MissingHudMarkerClips)
+    }
+
+    /// The marker types among `marker_types` whose `clip_id` the manifest lacks, once each in
+    /// ascending order.
+    fn require_clips_of(
+        &self,
+        marker_types: impl IntoIterator<Item = u16>,
+        clip_id: fn(u16) -> String,
+    ) -> Result<(), Vec<u16>> {
         let missing: BTreeSet<u16> = marker_types
             .into_iter()
-            .filter(|marker_type| !self.by_id.contains_key(&marker_clip_id(*marker_type)))
+            .filter(|marker_type| !self.by_id.contains_key(&clip_id(*marker_type)))
             .collect();
         if missing.is_empty() {
             Ok(())
         } else {
-            Err(ArtManifestError::MissingMarkerClips(
-                missing.into_iter().collect(),
-            ))
+            Err(missing.into_iter().collect())
         }
     }
 
@@ -660,6 +691,20 @@ mod tests {
         );
     }
 
+    #[test]
+    fn the_hud_clip_ids_are_the_ones_the_installer_exports() {
+        let catalog = include_str!("../../../installer/file_converters/pipboy_art_catalog.cs");
+        assert_eq!(
+            installer_source::constant(catalog, "HudPlayerSetClipId"),
+            HUD_PLAYER_SET_CLIP_ID
+        );
+        let installer_marker_id = format!("$\"{HUD_MARKER_CLIP_PREFIX}{{markerType}}\"");
+        assert!(
+            catalog.contains(&installer_marker_id),
+            "the installer no longer builds HUD marker ids as {installer_marker_id}"
+        );
+    }
+
     const SHARED_FRAME: &str = "shared.svg";
 
     fn clip(id: &str, frames: &[&str]) -> Value {
@@ -769,6 +814,24 @@ mod tests {
         assert!(matches!(
             library.require_marker_clips([30, 11, 12, 30]),
             Err(ArtManifestError::MissingMarkerClips(missing)) if missing == [12, 30]
+        ));
+    }
+
+    #[test]
+    fn hud_marker_types_without_a_clip_are_reported_apart_from_the_map_clips() {
+        let fixture = Fixture::new(
+            vec![
+                clip("marker/12", &[SHARED_FRAME]),
+                clip("hud/marker/11", &[SHARED_FRAME]),
+            ],
+            &[],
+        );
+        let library = fixture.load().unwrap();
+
+        assert!(library.require_hud_marker_clips([11, 11]).is_ok());
+        assert!(matches!(
+            library.require_hud_marker_clips([30, 11, 12, 30]),
+            Err(ArtManifestError::MissingHudMarkerClips(missing)) if missing == [12, 30]
         ));
     }
 
@@ -1061,5 +1124,7 @@ mod tests {
     fn marker_clip_ids_use_the_raw_type() {
         assert_eq!(marker_clip_id(0), "marker/0");
         assert_eq!(marker_clip_id(58), "marker/58");
+        assert_eq!(hud_marker_clip_id(0), "hud/marker/0");
+        assert_eq!(hud_marker_clip_id(87), "hud/marker/87");
     }
 }
