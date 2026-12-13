@@ -16,11 +16,13 @@ fn pipboy_shown(open: bool, presence: PipBoyPresence) -> bool {
 }
 
 /// The vertical field of view, in degrees, of the camera vanilla renders the open Pip-Boy menu
-/// through. Measured from vanilla captures (job `20261213-0757-fov_base`) by fitting the
-/// converted Pip-Boy mesh at the animated `Camera` bone: 24.1 degrees horizontal at 16:9, i.e.
-/// 13.7 vertical, +-0.5 degrees. It does not follow `fDefaultWorldFOV` or `fDefault1stPersonFOV`.
-/// Assumption pending a 4:3 capture: the vertical angle, not the horizontal one, stays fixed
-/// across aspect ratios.
+/// through. It stays fixed across aspect ratios (the horizontal angle widens with the window) and
+/// does not follow `fDefaultWorldFOV` or `fDefault1stPersonFOV`. Measured from vanilla captures by
+/// fitting the converted Pip-Boy mesh at the animated `Camera` bone: at 1920x1080 (job
+/// `20261213-0757-fov_base`) the focal length is 4524 px (4500 +-100), 13.7 degrees vertical; at
+/// 1440x1080 (job `20261213-1636-fov_aspect`) it is 4601 px, 13.4 degrees vertical. A fixed
+/// vertical angle predicts 4500 px at both sizes, a fixed horizontal one 3377 px at 1440x1080; the
+/// latter fit worse (edge score 0.315 against 0.451).
 pub(super) const PIPBOY_MENU_VERTICAL_FOV_DEGREES: f32 = 13.7;
 
 /// The vertical field of view of the view that world and first-person meshes are both drawn
