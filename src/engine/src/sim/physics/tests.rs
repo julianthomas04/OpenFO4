@@ -2546,3 +2546,38 @@ mod activation_contact_pass {
     }
 }
 
+/// Why `sanitize_body` no longer sleeps a recovered body by hand.
+mod sleeping_by_hand {
+    use super::activation_contact_pass::{
+        Floor, SINK_BOUND, WATCH_TICKS, deepest_sink, registered_stack_in, stacked_crates,
+    };
+    use super::*;
+
+    /// The top crate of an awake stack of two after `recover` dealt with it.
+    fn sink_after(recover: impl Fn(&mut RigidBody)) -> f32 {
+        let mut context = registered_stack_in(wake_context(), Floor::Terrain, 2);
+        context.set_physics_center(GROUND_CELL, 2);
+        run_ticks(&mut context, 1);
+        let top = stacked_crates(&context)[1];
+        recover(&mut context.world.bodies[top]);
+        deepest_sink(&mut context, WATCH_TICKS)
+    }
+
+    #[test]
+    fn a_body_slept_by_hand_in_an_awake_island_sinks_into_its_support() {
+        let sink = sink_after(RigidBody::sleep);
+
+        assert!(sink > 10.0 * SINK_BOUND, "sank {sink} u");
+    }
+
+    #[test]
+    fn a_body_recovered_from_a_non_finite_state_stays_on_its_support() {
+        let sink = sink_after(|body| {
+            let last_good = *body.position();
+            body.set_linvel(Vec3::new(f32::NAN, 0.0, 0.0), false);
+            sanitize_body(body, last_good);
+        });
+
+        assert!(sink < SINK_BOUND, "sank {sink} u");
+    }
+}
