@@ -82,28 +82,37 @@ pub fn blend_masked(
     Ok(())
 }
 
-/// The order a delta's rotation composes with the pose it is added to; translations add and
-/// scales multiply in both.
+/// How a delta composes with the pose it is added to; scales multiply component-wise in both.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum AdditiveMode {
-    /// Havok `ADDITIVE`: the delta turns the joint in its own frame, `base * delta`.
+    /// Havok `ADDITIVE`: the delta applies in the joint's own frame as the transform product
+    /// `base * delta`: it turns the joint by `base.rotation * delta.rotation`, and its translation
+    /// turns with the base rotation before it adds.
     Local,
-    /// Havok `ADDITIVE_DEPRECATED`: the delta turns the joint in its parent's frame, `delta * base`.
-    /// Also used for clips whose blend hint is unknown.
+    /// Havok `ADDITIVE_DEPRECATED`: the delta turns the joint in its parent's frame,
+    /// `delta.rotation * base.rotation`, and its translation adds as it is. Also used for clips
+    /// whose blend hint is unknown.
     #[default]
     Parent,
 }
 
-// Assumption, not confirmed against Havok: only the rotation order differs between the modes;
-// translations add and scales multiply component-wise in both.
 fn apply_additive_joint(base: &Trs, delta: &Trs, weight: f32, mode: AdditiveMode) -> Trs {
     let turn = Quat::IDENTITY.slerp(delta.rotation, weight);
-    let rotation = match mode {
-        AdditiveMode::Local => base.rotation * turn,
-        AdditiveMode::Parent => turn * base.rotation,
+    let shift = delta.translation * weight;
+    // `Local` turns the shift with the base: the first-person turn and pitch clips move the
+    // 10mm and the hunting rifle in vanilla's directions only then, while adding it unturned
+    // reproduces OpenFO4's own trace (`self-animation_turn-reading-2.md`, 3.2). Whether the base
+    // scale also scales the shift is not measured. `Parent` keeps the unturned sum, which no
+    // comparison has tested.
+    let (rotation, translation) = match mode {
+        AdditiveMode::Local => (
+            base.rotation * turn,
+            base.translation + base.rotation * shift,
+        ),
+        AdditiveMode::Parent => (turn * base.rotation, base.translation + shift),
     };
     Trs {
-        translation: base.translation + delta.translation * weight,
+        translation,
         rotation: rotation.normalize(),
         scale: base.scale * Trs::IDENTITY.scale.lerp(delta.scale, weight),
     }
@@ -182,7 +191,7 @@ pub fn sync_normalized_time_advance(dt: f32, clips: &[(f32, f32)]) -> Option<f32
 
 #[cfg(test)]
 mod tests {
-    use glam::Vec3;
+    use glam::{Mat4, Vec3};
 
     use super::*;
 
@@ -380,6 +389,78 @@ mod tests {
             &Trs {
                 rotation: half * base.rotation,
                 ..Trs::IDENTITY
+            },
+        );
+    }
+
+    /// A joint turned 90 degrees about z, away from the origin, so a delta's shift shows whether
+    /// it turns with the joint.
+    fn turned_base() -> Trs {
+        Trs {
+            translation: Vec3::new(2.0, 3.0, 0.0),
+            ..turned(Vec3::Z, std::f32::consts::FRAC_PI_2)
+        }
+    }
+
+    fn shifted_by_x(x: f32) -> Trs {
+        Trs {
+            translation: Vec3::new(x, 0.0, 0.0),
+            ..Trs::IDENTITY
+        }
+    }
+
+    #[test]
+    fn a_local_delta_shift_turns_with_the_joint() {
+        let base = turned_base();
+        let mut dst = [base];
+        add_additive_in(&mut dst, &[shifted_by_x(1.0)], 0.5, AdditiveMode::Local).unwrap();
+        assert_trs_close(
+            &dst[0],
+            &Trs {
+                translation: base.translation + Vec3::new(0.0, 0.5, 0.0),
+                ..base
+            },
+        );
+    }
+
+    #[test]
+    fn a_parent_delta_shift_adds_unturned() {
+        let base = turned_base();
+        let mut dst = [base];
+        add_additive_in(&mut dst, &[shifted_by_x(1.0)], 0.5, AdditiveMode::Parent).unwrap();
+        assert_trs_close(
+            &dst[0],
+            &Trs {
+                translation: base.translation + Vec3::new(0.5, 0.0, 0.0),
+                ..base
+            },
+        );
+    }
+
+    #[test]
+    fn a_local_delta_is_the_transform_product_of_base_and_delta() {
+        let base = turned_base();
+        let delta = Trs {
+            translation: Vec3::new(1.0, -2.0, 0.5),
+            rotation: Quat::from_axis_angle(Vec3::X, 0.4),
+            scale: Vec3::ONE,
+        };
+        let mut dst = [base];
+        add_additive_in(&mut dst, &[delta], 1.0, AdditiveMode::Local).unwrap();
+        let product =
+            Mat4::from_scale_rotation_translation(base.scale, base.rotation, base.translation)
+                * Mat4::from_scale_rotation_translation(
+                    delta.scale,
+                    delta.rotation,
+                    delta.translation,
+                );
+        let (scale, rotation, translation) = product.to_scale_rotation_translation();
+        assert_trs_close(
+            &dst[0],
+            &Trs {
+                translation,
+                rotation,
+                scale,
             },
         );
     }

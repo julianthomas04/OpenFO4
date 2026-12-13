@@ -275,6 +275,54 @@ mod tests {
         assert_eq!(layers.coverage, [1.0, 0.0, 0.0]);
     }
 
+    fn turned_and_shifted(axis: Vec3, angle: f32, translation: Vec3) -> Trs {
+        Trs {
+            translation,
+            rotation: glam::Quat::from_axis_angle(axis, angle),
+            ..Trs::IDENTITY
+        }
+    }
+
+    fn one_joint(trs: Trs, additive: Option<AdditiveMode>) -> PoseBuf {
+        PoseBuf {
+            local: vec![trs],
+            coverage: vec![1.0],
+            additive,
+        }
+    }
+
+    /// Two deltas layered into one and then resolved land where applying them one after the
+    /// other does, with a turned reference and turned, shifted deltas, so the layered shifts
+    /// turn exactly as the applied ones do in either order.
+    #[test]
+    fn layered_deltas_resolve_where_applying_them_in_turn_lands() {
+        let rest = turned_and_shifted(Vec3::Z, 1.2, Vec3::new(2.0, 3.0, -1.0));
+        let first = turned_and_shifted(Vec3::X, 0.7, Vec3::new(1.0, 0.0, 0.5));
+        let second = turned_and_shifted(Vec3::Y, -0.4, Vec3::new(0.0, -2.0, 1.0));
+        for mode in [AdditiveMode::Local, AdditiveMode::Parent] {
+            let (first, second) = (one_joint(first, Some(mode)), one_joint(second, Some(mode)));
+            let mut layers = one_joint(Trs::IDENTITY, None);
+            layers.identity_delta(mode);
+            layers.layer_additive(&first, 0.6, None).unwrap();
+            layers.layer_additive(&second, 0.3, None).unwrap();
+            layers.resolve_additive(&[rest]).unwrap();
+
+            let mut in_turn = one_joint(rest, None);
+            in_turn.apply_additive(&first, 0.6, None).unwrap();
+            in_turn.apply_additive(&second, 0.3, None).unwrap();
+
+            let (layered, applied) = (layers.local[0], in_turn.local[0]);
+            assert!(
+                layered.translation.abs_diff_eq(applied.translation, 1e-5),
+                "{mode:?}: {layered:?} vs {applied:?}"
+            );
+            assert!(
+                layered.rotation.dot(applied.rotation).abs() > 1.0 - 1e-5,
+                "{mode:?}: {layered:?} vs {applied:?}"
+            );
+        }
+    }
+
     #[test]
     fn blending_buffers_of_different_shapes_is_an_error_not_a_panic() {
         let mut acc = pose(&[0.0, 0.0], &[0.0, 0.0]);

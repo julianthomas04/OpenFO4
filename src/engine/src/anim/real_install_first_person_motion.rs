@@ -450,6 +450,108 @@ fn turning_jiggles_the_weapon_of_the_side_turned_to() {
     }
 }
 
+/// Focal length in pixels of the 1600x900 comparison captures at the 80 degree first-person
+/// field of view.
+fn capture_focal_px() -> f32 {
+    800.0 / 40.0_f32.to_radians().tan()
+}
+
+/// Where a point relative to the Camera joint lands on the capture, in pixels right and down from
+/// the centre.
+fn on_capture(in_view: Vec3) -> Vec2 {
+    let focal = capture_focal_px();
+    Vec2::new(in_view.x, -in_view.y) * focal / -in_view.z
+}
+
+/// The WEAPON joint relative to the Camera joint after `frames` drawn frames of 1/60 s in which
+/// the view turns at `look_rate` (radians per second, yaw and pitch) from a player holding the
+/// 10mm ready, with the [`WATCHED`] variables of the last frame.
+fn weapon_after_looking(
+    install: &Install,
+    look_rate: Vec2,
+    frames: usize,
+) -> (Vec3, [f32; WATCHED.len()]) {
+    let joints = Joints::new(install);
+    let dressed = player_with_dev_equip(install, TEN_MM);
+    assert_gun_ready("dev equip", &dressed);
+    let mut sim = dressed.sim;
+    let mut look = Vec2::ZERO;
+    for _ in 0..frames {
+        look += look_rate * NOMINAL_FRAME_SECONDS;
+        sim.apply(SimCommand::SetPlayerInput(PlayerInput {
+            yaw: look.x,
+            pitch: look.y,
+            ..still()
+        }));
+        sim.tick(NOMINAL_FRAME_SECONDS);
+    }
+    let variables = WATCHED.map(|name| sim.player_graph_variable(name).unwrap_or(f32::NAN));
+    (joints.weapon_in_view(&sim).0, variables)
+}
+
+/// The turn and pitch clips are `ADDITIVE` and move only COM, whose rest rotation is 90 degrees
+/// about z, so their shift lands where it does on screen only if it turns with the joint. The
+/// expected offsets are the forward kinematics of the clips' end poses on the first-person rig
+/// under that rule (`self-animation_turn-implementation-plan.md`, step 1); their directions match
+/// vanilla's turns and pitches. 40 graph units is a turn of 40 degrees per second, the scale the
+/// look bindings write today.
+#[test]
+#[ignore = "needs the converted first-person behaviors, clips and database in the install"]
+fn a_settled_look_offset_moves_the_10mm_where_its_turn_and_pitch_clips_put_it() {
+    const SETTLE_FRAMES: usize = 150;
+    const LOOK_UNITS: f32 = 40.0;
+    const TURN_DAMPED: usize = 1;
+    const PITCH_DAMPED: usize = 3;
+    let install = Install::open();
+    let rate = LOOK_UNITS.to_radians();
+    let (rest, _) = weapon_after_looking(&install, Vec2::ZERO, SETTLE_FRAMES);
+    let rest = on_capture(rest);
+    let mut failures = Vec::new();
+    for (name, look_rate, damped, expected) in [
+        (
+            "turn right",
+            Vec2::new(rate, 0.0),
+            (TURN_DAMPED, LOOK_UNITS),
+            Vec2::new(18.2, -6.5),
+        ),
+        (
+            "turn left",
+            Vec2::new(-rate, 0.0),
+            (TURN_DAMPED, -LOOK_UNITS),
+            Vec2::new(-8.0, -3.8),
+        ),
+        (
+            "pitch up",
+            Vec2::new(0.0, rate),
+            (PITCH_DAMPED, LOOK_UNITS),
+            Vec2::new(0.2, -7.6),
+        ),
+        (
+            "pitch down",
+            Vec2::new(0.0, -rate),
+            (PITCH_DAMPED, -LOOK_UNITS),
+            Vec2::new(-0.7, 1.3),
+        ),
+    ] {
+        let (weapon, variables) = weapon_after_looking(&install, look_rate, SETTLE_FRAMES);
+        let (index, settled) = damped;
+        assert!(
+            (variables[index] - settled).abs() < 0.01 * LOOK_UNITS,
+            "{name}: {} has not settled at {settled}: {variables:?}",
+            WATCHED[index]
+        );
+        let offset = on_capture(weapon) - rest;
+        let tolerance = (expected.abs() * 0.1).max(Vec2::splat(0.5));
+        eprintln!("{name}: offset {offset} px, expected {expected} px");
+        if (offset - expected).abs().cmpgt(tolerance).any() {
+            failures.push(format!(
+                "{name}: offset {offset} px, expected {expected} px within {tolerance}"
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
 #[test]
 #[ignore = "needs the converted first-person behaviors, clips and database in the install"]
 fn a_weapon_equipped_while_sneaking_is_held_in_the_sneak_stance() {
