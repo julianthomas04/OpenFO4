@@ -52,16 +52,18 @@ impl InstalledGroup {
 }
 
 impl TerrainField {
-    /// Adds or replaces the terrain of `grid`. `heights` must be a validated
-    /// [`TerrainColliderSpec`](super::collision::TerrainColliderSpec): parry builds from them
-    /// unchecked.
-    pub fn set_cell(&mut self, grid: CellGrid, heights: Arc<[f32]>) {
-        debug_assert_eq!(
-            heights.len(),
-            TERRAIN_SAMPLES_PER_SIDE * TERRAIN_SAMPLES_PER_SIDE
-        );
-        self.cells.insert(grid, heights);
+    /// Adds or replaces the terrain of `grid`. Parry builds from the heights unchecked, so a
+    /// spec that does not [`validate`](TerrainColliderSpec::validate) is rejected and the cell
+    /// keeps whatever terrain it had.
+    pub fn set_cell(
+        &mut self,
+        grid: CellGrid,
+        terrain: &TerrainColliderSpec,
+    ) -> Result<(), TerrainSpecError> {
+        terrain.validate()?;
+        self.cells.insert(grid, terrain.heights.clone());
         self.dirty = true;
+        Ok(())
     }
 
     /// Removes the terrain of `grid`; its world bounds, or `None` when it had none.
@@ -294,7 +296,10 @@ fn build_group(cells: &HashMap<CellGrid, Arc<[f32]>>, members: Vec<CellGrid>) ->
 }
 
 // TEMP(terrain-compare): the per-cell triangle mesh the heightfield replaces, kept for the
-// OPENFO4_TERRAIN_COLLIDER=trimesh comparison and as the test reference. Remove with the switch.
+// OPENFO4_TERRAIN_COLLIDER=trimesh comparison and as the test reference. When the switch is
+// removed, `TERRAIN_TRIMESH_FLAGS`, `terrain_mesh` and `build_terrain_shape` below move to
+// test-only code: the unit tests and tests/integration/terrain_collider_real_cell.rs use them
+// as the reference.
 
 /// TEMP(terrain-compare): which collider the terrain gets.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -333,6 +338,9 @@ impl TerrainColliderMode {
     }
 }
 
+/// TEMP(terrain-compare): when the switch is removed this moves to test-only code: the unit
+/// tests and `tests/integration/terrain_collider_real_cell.rs` use it as the reference.
+///
 /// Terrain additionally gets `ORIENTED`, which computes outward pseudo-normals for a
 /// heightmap-derived mesh with consistent winding. It was meant to push a body whose centre
 /// crossed the surface back out, but measured on a standalone probe it has no such effect: a
@@ -347,6 +355,9 @@ pub enum TerrainShapeError {
     Trimesh(TriMeshBuilderError),
 }
 
+/// TEMP(terrain-compare): when the switch is removed this moves to test-only code: the unit
+/// tests and `tests/integration/terrain_collider_real_cell.rs` use it as the reference.
+///
 /// The vertices and triangles of a cell's terrain in cell-local space (origin at the south-west
 /// corner, height as given), laid out exactly as the renderer's terrain mesh: vertex
 /// `sx * 33 + sy`, and per quad the triangles `(i00, i10, i01)` and `(i10, i11, i01)`.
@@ -375,6 +386,9 @@ fn terrain_mesh(heights: &[f32]) -> (Vec<Vec3>, Vec<[u32; 3]>) {
     (vertices, indices)
 }
 
+/// TEMP(terrain-compare): when the switch is removed this moves to test-only code: the unit
+/// tests and `tests/integration/terrain_collider_real_cell.rs` use it as the reference.
+///
 /// The terrain trimesh of one cell in cell-local space: its collider sits at
 /// [`grid_origin`]. The heights are validated first because parry builds its BVH from them
 /// unchecked, which aborts the process (`panic = "abort"`) on a NaN.
@@ -724,7 +738,14 @@ mod tests {
         let mut world = engine_world();
         let mut field = TerrainField::default();
         for (&grid, heights) in cells {
-            field.set_cell(grid, heights.clone());
+            field
+                .set_cell(
+                    grid,
+                    &TerrainColliderSpec {
+                        heights: heights.clone(),
+                    },
+                )
+                .unwrap();
         }
         field.sync(&mut world, &mut HashSet::new());
         world.step();
@@ -923,16 +944,22 @@ mod tests {
         let mut world = engine_world();
         let mut terrain_colliders = HashSet::new();
         let mut field = TerrainField::default();
-        field.set_cell((0, 0), TerrainColliderSpec::flat(0.0).heights);
+        field
+            .set_cell((0, 0), &TerrainColliderSpec::flat(0.0))
+            .unwrap();
         assert!(field.sync(&mut world, &mut terrain_colliders));
         let first = *terrain_colliders.iter().next().unwrap();
 
-        field.set_cell((-1, 0), TerrainColliderSpec::flat(0.0).heights);
+        field
+            .set_cell((-1, 0), &TerrainColliderSpec::flat(0.0))
+            .unwrap();
         field.sync(&mut world, &mut terrain_colliders);
         assert_eq!(terrain_colliders, HashSet::from([first]));
         assert_eq!(world.colliders.len(), 1);
 
-        field.set_cell((5, 5), TerrainColliderSpec::flat(0.0).heights);
+        field
+            .set_cell((5, 5), &TerrainColliderSpec::flat(0.0))
+            .unwrap();
         field.sync(&mut world, &mut terrain_colliders);
         assert!(terrain_colliders.contains(&first));
         assert_eq!(terrain_colliders.len(), 2);
@@ -945,12 +972,16 @@ mod tests {
         let mut terrain_colliders = HashSet::new();
         let mut field = TerrainField::default();
         for grid in [(0, 0), (2, 0)] {
-            field.set_cell(grid, TerrainColliderSpec::flat(0.0).heights);
+            field
+                .set_cell(grid, &TerrainColliderSpec::flat(0.0))
+                .unwrap();
         }
         field.sync(&mut world, &mut terrain_colliders);
         assert_eq!(world.colliders.len(), 2);
 
-        field.set_cell((1, 0), TerrainColliderSpec::flat(0.0).heights);
+        field
+            .set_cell((1, 0), &TerrainColliderSpec::flat(0.0))
+            .unwrap();
         field.sync(&mut world, &mut terrain_colliders);
         assert_eq!(world.colliders.len(), 1);
         assert_eq!(terrain_colliders.len(), 1);
@@ -969,7 +1000,9 @@ mod tests {
         let mut terrain_colliders = HashSet::new();
         let mut field = TerrainField::default();
         assert!(!field.sync(&mut world, &mut terrain_colliders));
-        field.set_cell((0, 0), TerrainColliderSpec::flat(0.0).heights);
+        field
+            .set_cell((0, 0), &TerrainColliderSpec::flat(0.0))
+            .unwrap();
         assert!(field.sync(&mut world, &mut terrain_colliders));
         assert!(!field.sync(&mut world, &mut terrain_colliders));
     }
@@ -979,13 +1012,19 @@ mod tests {
         let mut world = engine_world();
         let mut terrain_colliders = HashSet::new();
         let mut field = TerrainField::default();
-        field.set_cell((0, 0), TerrainColliderSpec::flat(0.0).heights);
+        field
+            .set_cell((0, 0), &TerrainColliderSpec::flat(0.0))
+            .unwrap();
         field.sync(&mut world, &mut terrain_colliders);
 
-        field.set_cell((0, 0), TerrainColliderSpec::flat(0.0).heights);
+        field
+            .set_cell((0, 0), &TerrainColliderSpec::flat(0.0))
+            .unwrap();
         assert!(!field.sync(&mut world, &mut terrain_colliders));
 
-        field.set_cell((0, 0), TerrainColliderSpec::flat(2.0).heights);
+        field
+            .set_cell((0, 0), &TerrainColliderSpec::flat(2.0))
+            .unwrap();
         assert!(field.sync(&mut world, &mut terrain_colliders));
         world.step();
         assert!((static_surface_y(&world, 100.0, -100.0) - 2.0).abs() < 1e-3);
@@ -996,12 +1035,16 @@ mod tests {
         let mut world = engine_world();
         let mut terrain_colliders = HashSet::new();
         let mut field = TerrainField::default();
-        field.set_cell((0, 0), TerrainColliderSpec::flat(0.0).heights);
+        field
+            .set_cell((0, 0), &TerrainColliderSpec::flat(0.0))
+            .unwrap();
         field.sync(&mut world, &mut terrain_colliders);
         let gone = *terrain_colliders.iter().next().unwrap();
         world.remove_collider(gone);
 
-        field.set_cell((5, 5), TerrainColliderSpec::flat(0.0).heights);
+        field
+            .set_cell((5, 5), &TerrainColliderSpec::flat(0.0))
+            .unwrap();
         assert!(field.sync(&mut world, &mut terrain_colliders));
 
         assert_eq!(world.colliders.len(), 2);
@@ -1010,12 +1053,50 @@ mod tests {
     }
 
     #[test]
+    fn terrain_with_unusable_heights_is_rejected_and_the_cell_keeps_its_terrain() {
+        let mut world = engine_world();
+        let mut terrain_colliders = HashSet::new();
+        let mut field = TerrainField::default();
+        field
+            .set_cell((0, 0), &TerrainColliderSpec::flat(0.0))
+            .unwrap();
+        field.sync(&mut world, &mut terrain_colliders);
+
+        let short = TerrainColliderSpec {
+            heights: vec![0.0; SIDE * SIDE - 1].into(),
+        };
+        assert!(matches!(
+            field.set_cell((0, 0), &short),
+            Err(TerrainSpecError::SampleCount { .. })
+        ));
+        let mut heights = vec![0.0; SIDE * SIDE];
+        heights[7] = f32::NAN;
+        let not_finite = TerrainColliderSpec {
+            heights: heights.into(),
+        };
+        assert!(matches!(
+            field.set_cell((1, 0), &not_finite),
+            Err(TerrainSpecError::NonFiniteHeight { index: 7, .. })
+        ));
+
+        assert!(!field.sync(&mut world, &mut terrain_colliders));
+        assert_eq!(world.colliders.len(), 1);
+    }
+
+    #[test]
     fn removing_a_cell_reports_its_world_bounds_and_an_unknown_cell_reports_none() {
         let mut field = TerrainField::default();
         let mut heights = vec![3.0; SIDE * SIDE];
         heights[10] = -2.0;
         heights[20] = 9.0;
-        field.set_cell((2, 1), heights.into());
+        field
+            .set_cell(
+                (2, 1),
+                &TerrainColliderSpec {
+                    heights: heights.into(),
+                },
+            )
+            .unwrap();
 
         assert!(field.remove_cell((7, 7)).is_none());
         let bounds = field.remove_cell((2, 1)).unwrap();

@@ -521,7 +521,7 @@ impl ShapeBakeCache {
         }
     }
 
-    /// Offline-bake twin of `bake_cell`: puts every terrain and object blob of
+    /// Offline-bake twin of `bake_cell`: puts every object blob of
     /// the batch on disk and returns nothing, so with `trust_existing_blobs` a
     /// warm blob costs one stat instead of a read and decode. Ragdolls are never
     /// stored on disk and are skipped. Runs sequentially on the calling thread

@@ -32,6 +32,8 @@ mod sidecar_hash;
 mod solid_mass;
 mod sound_pose;
 /// Public only for the real-cell collider comparison in the integration tests.
+/// TEMP(terrain-compare): when the switch is removed, `build_terrain_shape` moves to test-only
+/// code and this module goes back to private.
 #[doc(hidden)]
 pub mod terrain_field;
 mod water_materials;

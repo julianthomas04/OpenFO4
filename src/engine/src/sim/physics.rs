@@ -831,30 +831,27 @@ impl PhysicsContext {
         let mut handles = Vec::new();
 
         match &batch.terrain {
-            TerrainCollision::Present(terrain) => match terrain.validate() {
-                Ok(()) => match self.terrain_mode {
-                    TerrainColliderMode::Heightfield => {
-                        self.terrain.set_cell(grid, terrain.heights.clone());
+            TerrainCollision::Present(terrain) => match self.terrain_mode {
+                TerrainColliderMode::Heightfield => match self.terrain.set_cell(grid, terrain) {
+                    Ok(()) => {
                         self.ground_ready.insert(grid);
                         self.dirty = true;
                     }
-                    TerrainColliderMode::Trimesh => {
-                        // TEMP(terrain-compare)
-                        match self.insert_trimesh_terrain(grid, terrain) {
-                            Ok(handle) => {
-                                handles.push(handle);
-                                self.ground_ready.insert(grid);
-                            }
-                            Err(e) => {
-                                tracing::warn!(
-                                    "collision: terrain trimesh failed for cell {grid:?}: {e}"
-                                );
-                            }
-                        }
+                    Err(e) => {
+                        tracing::warn!("collision: terrain of cell {grid:?} is unusable: {e}");
                     }
                 },
-                Err(e) => {
-                    tracing::warn!("collision: terrain of cell {grid:?} is unusable: {e}");
+                TerrainColliderMode::Trimesh => {
+                    // TEMP(terrain-compare)
+                    match self.insert_trimesh_terrain(grid, terrain) {
+                        Ok(handle) => {
+                            handles.push(handle);
+                            self.ground_ready.insert(grid);
+                        }
+                        Err(e) => {
+                            tracing::warn!("collision: terrain of cell {grid:?} is unusable: {e}");
+                        }
+                    }
                 }
             },
             TerrainCollision::Absent => {

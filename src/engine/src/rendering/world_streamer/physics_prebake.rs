@@ -222,12 +222,7 @@ impl Baker<'_> {
             } => self.ensure(self.exterior_batch(worldspace, *grid, cell_form_key)?),
             WorkUnit::Interior { cell_form_key } => {
                 let placed = self.placed_objects(cell_form_key)?;
-                self.ensure(collision_batch(
-                    self.shared,
-                    placed.iter(),
-                    TerrainCollision::Absent,
-                    false,
-                ))
+                self.ensure(collision_batch(self.shared, placed.iter(), false))
             }
             WorkUnit::ItemBases => item_base_batches(self.shared)
                 .into_iter()
@@ -250,7 +245,6 @@ impl Baker<'_> {
         Ok(collision_batch(
             self.shared,
             placed.iter().chain(persistent),
-            TerrainCollision::Absent,
             false,
         ))
     }
@@ -303,16 +297,15 @@ fn item_base_batches(shared: &WorkerShared) -> [CellColliderBatch; 2] {
         .filter(|(_, info)| info.pickable)
         .map(|(base, _)| PlacedObject::runtime(base.clone(), base.clone(), [0.0; 3], 0.0, 1))
         .collect();
-    [false, true]
-        .map(|dropped| collision_batch(shared, items.iter(), TerrainCollision::Absent, dropped))
+    [false, true].map(|dropped| collision_batch(shared, items.iter(), dropped))
 }
 
-/// The collision batch of every full-detail load of `placements`: a reference with a leveled link
+/// The collision batch of every full-detail load of `placements`, without terrain (the streamer
+/// attaches that where it has the cell's LAND): a reference with a leveled link
 /// collides as each item its list can roll, at the reference's scale.
 fn collision_batch<'a>(
     shared: &WorkerShared,
     placements: impl Iterator<Item = &'a PlacedObject>,
-    terrain: TerrainCollision,
     dropped: bool,
 ) -> CellColliderBatch {
     let mut collision = CollisionPlacements::default();
@@ -325,7 +318,7 @@ fn collision_batch<'a>(
         add_ref_collision(shared, &mut collision, obj, model);
     }
     CellColliderBatch {
-        terrain,
+        terrain: TerrainCollision::Absent,
         objects: collision.into_groups(shared, dropped).objects,
     }
 }
