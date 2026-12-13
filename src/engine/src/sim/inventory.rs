@@ -2,7 +2,8 @@
 
 use super::limb::Limb;
 
-/// Session-stable handle of one inventory stack, allocated by the model.
+/// Handle of one stack, unique within its inventory for the session: [`Inventory::insert`] hands
+/// it out and never reuses it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ItemId(pub u32);
 

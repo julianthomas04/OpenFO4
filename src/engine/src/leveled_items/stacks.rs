@@ -86,16 +86,17 @@ impl Roller<'_> {
         self.roll_once(key, list)?;
         let rolled = self.stacks.split_off(first_new);
         for stack in rolled {
-            match stack.count.checked_mul(count) {
-                Some(total) => self.stacks.push(ItemStack {
+            if let Some(total) = stack.count.checked_mul(count) {
+                self.stacks.push(ItemStack {
                     count: total,
                     ..stack
-                }),
-                None => tracing::warn!(
+                });
+            } else {
+                tracing::warn!(
                     "leveled list {key}: {} units of {} times {count} overflow; the stack is left out",
                     stack.count,
                     stack.base
-                ),
+                );
             }
         }
         Ok(())

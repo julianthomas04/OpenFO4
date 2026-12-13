@@ -14,19 +14,30 @@ struct StoredEntry {
     count: i64,
 }
 
-/// Reads every container record; one malformed row fails the load with an error naming it.
+/// Reads every container record. Only a failed read of the table is an error; a row the catalog
+/// cannot use is left out with a warning (see [`build_container_catalog`]).
 pub fn load_container_catalog(db: &DbClient) -> anyhow::Result<ContainerCatalog> {
-    let catalog = build_container_catalog(&db.get_containers().context("reading containers")?)?;
-    tracing::info!("Container catalog: {} containers", catalog.len());
+    let rows = db.get_containers().context("reading containers")?;
+    let catalog = build_container_catalog(&rows);
+    tracing::info!(
+        "Container catalog: {} of {} containers",
+        catalog.len(),
+        rows.len()
+    );
     Ok(catalog)
 }
 
-pub fn build_container_catalog(rows: &[Container]) -> anyhow::Result<ContainerCatalog> {
-    let definitions = rows
-        .iter()
-        .map(definition_of)
-        .collect::<anyhow::Result<Vec<_>>>()?;
-    Ok(ContainerCatalog::new(definitions))
+/// The records of `rows`. A row without a form key or with an `items` value that is not the
+/// installer's JSON is left out with a warning; an entry whose count is not a positive stack size
+/// is left out of its record with a warning. Columns the catalog does not read cannot fail it.
+pub fn build_container_catalog(rows: &[Container]) -> ContainerCatalog {
+    ContainerCatalog::new(rows.iter().filter_map(|row| match definition_of(row) {
+        Ok(definition) => Some(definition),
+        Err(error) => {
+            tracing::warn!("container record left out: {error:#}");
+            None
+        }
+    }))
 }
 
 fn definition_of(row: &Container) -> anyhow::Result<ContainerDefinition> {
@@ -34,128 +45,116 @@ fn definition_of(row: &Container) -> anyhow::Result<ContainerDefinition> {
         .form_key
         .clone()
         .context("a container record has no form key")?;
-    let flags = row
-        .flags
-        .as_deref()
-        .with_context(|| format!("container {form_key} has no flags"))?
-        .parse::<u32>()
-        .with_context(|| format!("container {form_key} has flags that are not a number"))?;
     let entries = row
         .items
         .as_deref()
-        .map(|json| entries_of(json).with_context(|| format!("container {form_key} items")))
+        .map(|json| {
+            entries_of(&form_key, json).with_context(|| format!("container {form_key} items"))
+        })
         .transpose()?
         .unwrap_or_default();
     Ok(ContainerDefinition {
         form_key,
         editor_id: row.editor_id.clone(),
         name: row.name.clone(),
-        open_sound: row.open_sound.clone(),
-        close_sound: row.close_sound.clone(),
-        flags,
         entries,
     })
 }
 
-fn entries_of(json: &str) -> anyhow::Result<Vec<ContainerEntry>> {
-    serde_json::from_str::<Vec<StoredEntry>>(json)?
+fn entries_of(form_key: &str, json: &str) -> anyhow::Result<Vec<ContainerEntry>> {
+    Ok(serde_json::from_str::<Vec<StoredEntry>>(json)?
         .into_iter()
-        .map(|stored| {
-            let count = u32::try_from(stored.count)
-                .ok()
-                .filter(|count| *count > 0)
-                .with_context(|| {
-                    format!(
-                        "{} has the count {}, not a stack size",
-                        stored.item, stored.count
-                    )
-                })?;
-            Ok(ContainerEntry {
+        .filter_map(|stored| match u32::try_from(stored.count) {
+            Ok(count) if count > 0 => Some(ContainerEntry {
                 item: stored.item,
                 count,
-            })
+            }),
+            _ => {
+                tracing::warn!(
+                    "container {form_key}: the entry {} has the count {}, not a stack size, and is left out",
+                    stored.item,
+                    stored.count
+                );
+                None
+            }
         })
-        .collect()
+        .collect())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn row(form_key: &str, flags: Option<&str>, items: Option<&str>) -> Container {
+    const CHEST: &str = "0C0001:Test.esm";
+    const GIZMO: &str = "0AA001:Test.esm";
+    const GIZMO_LIST: &str = "0B0001:Test.esm";
+
+    fn row(form_key: Option<&str>, items: Option<&str>) -> Container {
         Container {
-            form_key: Some(form_key.to_owned()),
+            form_key: form_key.map(str::to_owned),
             editor_id: Some("TestChest".to_owned()),
-            name: Some("Chest".to_owned()),
+            name: Some("Test Chest".to_owned()),
             model_path: None,
-            open_sound: Some("0D0001:Test.esm".to_owned()),
-            close_sound: Some("0D0002:Test.esm".to_owned()),
-            flags: flags.map(str::to_owned),
+            open_sound: None,
+            close_sound: None,
+            flags: Some("not a number".to_owned()),
             items: items.map(str::to_owned),
             is_marker: false,
         }
     }
 
-    #[test]
-    fn a_record_is_read_with_its_entries_sounds_and_raw_flags() {
-        let catalog = build_container_catalog(&[row(
-            "0C0001:Test.esm",
-            Some("3"),
-            Some(r#"[{"item":"0AA001:Test.esm","count":5},{"item":"0B0001:Test.esm","count":1}]"#),
-        )])
-        .unwrap();
+    fn entry(item: &str, count: u32) -> ContainerEntry {
+        ContainerEntry {
+            item: item.to_owned(),
+            count,
+        }
+    }
 
-        let chest = catalog.get("0C0001:Test.esm").unwrap();
-        assert_eq!(chest.name.as_deref(), Some("Chest"));
+    #[test]
+    fn a_record_is_read_with_its_names_and_entries_whatever_the_unread_columns_hold() {
+        let catalog = build_container_catalog(&[row(
+            Some(CHEST),
+            Some(r#"[{"item":"0AA001:Test.esm","count":5},{"item":"0B0001:Test.esm","count":1}]"#),
+        )]);
+
+        let chest = catalog.get(CHEST).unwrap();
+        assert_eq!(chest.name.as_deref(), Some("Test Chest"));
         assert_eq!(chest.editor_id.as_deref(), Some("TestChest"));
-        assert_eq!(chest.open_sound.as_deref(), Some("0D0001:Test.esm"));
-        assert_eq!(chest.close_sound.as_deref(), Some("0D0002:Test.esm"));
-        assert_eq!(chest.flags, 3);
-        assert_eq!(
-            chest.entries,
-            [
-                ContainerEntry {
-                    item: "0AA001:Test.esm".to_owned(),
-                    count: 5
-                },
-                ContainerEntry {
-                    item: "0B0001:Test.esm".to_owned(),
-                    count: 1
-                },
-            ]
-        );
+        assert_eq!(chest.entries, [entry(GIZMO, 5), entry(GIZMO_LIST, 1)]);
     }
 
     #[test]
     fn a_record_without_items_is_empty() {
-        let catalog = build_container_catalog(&[row("0C0001:Test.esm", Some("0"), None)]).unwrap();
+        let catalog = build_container_catalog(&[row(Some(CHEST), None)]);
 
-        assert_eq!(catalog.get("0C0001:Test.esm").unwrap().entries, []);
+        assert_eq!(catalog.get(CHEST).unwrap().entries, []);
     }
 
     #[test]
-    fn malformed_rows_fail_the_load_naming_the_record() {
-        let cases = [
-            (Some("x"), None, "flags"),
-            (None, None, "no flags"),
-            (Some("0"), Some("{not json"), "items"),
-            (
-                Some("0"),
-                Some(r#"[{"item":"0AA001:Test.esm","count":0}]"#),
-                "count 0",
+    fn an_entry_without_a_positive_stack_size_is_left_out_and_the_rest_kept() {
+        let catalog = build_container_catalog(&[row(
+            Some(CHEST),
+            Some(
+                r#"[{"item":"0AA0F0:Test.esm","count":0},{"item":"0AA0F1:Test.esm","count":-2},
+                    {"item":"0AA0F2:Test.esm","count":4294967296},{"item":"0AA001:Test.esm","count":3}]"#,
             ),
-            (
-                Some("0"),
-                Some(r#"[{"item":"0AA001:Test.esm","count":-2}]"#),
-                "count -2",
-            ),
-        ];
-        for (flags, items, expected) in cases {
-            let error =
-                build_container_catalog(&[row("0C00EE:Test.esm", flags, items)]).unwrap_err();
-            let message = format!("{error:#}");
-            assert!(message.contains("0C00EE:Test.esm"), "{message}");
-            assert!(message.contains(expected), "{message}");
-        }
+        )]);
+
+        assert_eq!(catalog.get(CHEST).unwrap().entries, [entry(GIZMO, 3)]);
+    }
+
+    #[test]
+    fn a_row_without_a_form_key_or_with_unreadable_items_is_left_out_alone() {
+        let kept = "0C0002:Test.esm";
+        let broken = "0C00EE:Test.esm";
+        let catalog = build_container_catalog(&[
+            row(None, None),
+            row(Some(broken), Some("{not json")),
+            row(Some(kept), None),
+        ]);
+
+        assert_eq!(catalog.len(), 1);
+        assert!(catalog.get(kept).is_some());
+        assert!(catalog.get(broken).is_none());
     }
 }

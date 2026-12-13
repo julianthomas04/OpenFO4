@@ -3245,9 +3245,6 @@ mod container_take_tests {
             form_key: LOCKER.to_owned(),
             editor_id: None,
             name: Some("Locker".to_owned()),
-            open_sound: None,
-            close_sound: None,
-            flags: 0,
             entries: vec![entry(BOLT, 4), entry(NUT, 1)],
         };
         sim.install_containers(ContainerStore::new(

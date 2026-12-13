@@ -36,8 +36,6 @@ pub(crate) struct PlacedContainer {
     pub ref_key: String,
     /// Base container form key, the container catalog key.
     pub base: String,
-    /// Effective owner form key (NPC or faction), None = unowned.
-    pub owner: Option<String>,
 }
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]

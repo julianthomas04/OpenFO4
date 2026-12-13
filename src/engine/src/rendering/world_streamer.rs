@@ -6541,7 +6541,6 @@ fn assemble_cell_payload<'a>(
                     entity: refr_entity_id(form_key),
                     ref_key: form_key.to_owned(),
                     base: base_key.to_owned(),
-                    owner: obj.owner.clone(),
                 });
             }
 

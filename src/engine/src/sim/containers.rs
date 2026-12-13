@@ -28,10 +28,6 @@ pub struct ContainerDefinition {
     pub form_key: String,
     pub editor_id: Option<String>,
     pub name: Option<String>,
-    pub open_sound: Option<String>,
-    pub close_sound: Option<String>,
-    /// The record's flag bits as stored; their meanings are not established yet.
-    pub flags: u32,
     pub entries: Vec<ContainerEntry>,
 }
 
@@ -55,12 +51,8 @@ impl ContainerCatalog {
         self.containers.get(form_key)
     }
 
-    pub fn len(&self) -> usize {
+    pub(crate) fn len(&self) -> usize {
         self.containers.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.containers.is_empty()
     }
 }
 
@@ -303,9 +295,6 @@ mod tests {
             form_key: CRATE.to_owned(),
             editor_id: Some("TestCrate".to_owned()),
             name: Some("Crate".to_owned()),
-            open_sound: None,
-            close_sound: None,
-            flags: 0,
             entries,
         }
     }
@@ -462,8 +451,7 @@ mod tests {
         let db = crate::assets::db::test_support::installed_database();
         let catalog = crate::assets::container_catalog::build_container_catalog(
             &db.get_containers().unwrap(),
-        )
-        .unwrap();
+        );
         let lists = LeveledLists::from_rows(db.get_leveled_items().unwrap());
         let items = crate::assets::pipboy_catalog::load_pipboy_catalog(&db).unwrap();
         let safe_list = lists.get(SAFE_LIST).unwrap();

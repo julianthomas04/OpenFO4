@@ -107,10 +107,7 @@ impl State {
                     Err(error) => tracing::warn!("activation: {error}"),
                 }
             }
-            Some(DefaultAction::Container(entity)) => {
-                tracing::debug!("activation of container {entity:?} ignored: E takes from it");
-            }
-            None => {}
+            Some(DefaultAction::Container(_)) | None => {}
         }
     }
 

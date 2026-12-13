@@ -149,21 +149,6 @@ pub(super) enum GrabAction {
     TakeFromContainer(EntityId),
 }
 
-/// An edge of a key: when it goes down or when it comes up.
-#[derive(Copy, Clone, PartialEq, Eq, Debug)]
-enum KeyEdge {
-    #[expect(
-        dead_code,
-        reason = "the other edge, for when the vanilla capture settles the assumption below"
-    )]
-    Press,
-    Release,
-}
-
-/// The edge of E that takes from a container. Assumption, not yet measured in vanilla (pending
-/// the vanilla capture job): the edge an item pickup uses, the release.
-const CONTAINER_TAKE_EDGE: KeyEdge = KeyEdge::Release;
-
 /// A command for the carried body, sent to the sim as is.
 #[derive(Copy, Clone, PartialEq, Debug)]
 pub(super) enum CarryCommand {
@@ -266,7 +251,8 @@ enum HeldTarget {
     /// E was down.
     FixedItem,
     /// A placed container: no grab, no report; its release takes from it, however long E was
-    /// down.
+    /// down. Assumption, not yet measured in vanilla (pending the capture job): the take comes on
+    /// E's release, the edge an item pickup uses, and not on the press.
     Container,
 }
 
@@ -344,10 +330,7 @@ impl GrabInput {
         self.activate = ActivateKey::Spent;
         match aim {
             AimTarget::Activatable => Some(GrabAction::Activate),
-            AimTarget::Container(entity) => match CONTAINER_TAKE_EDGE {
-                KeyEdge::Press => Some(GrabAction::TakeFromContainer(entity)),
-                KeyEdge::Release => self.hold(entity, HeldTarget::Container),
-            },
+            AimTarget::Container(entity) => self.hold(entity, HeldTarget::Container),
             AimTarget::Grabbable(entity) => self.hold(entity, HeldTarget::Body),
             AimTarget::Item { entity, body } => {
                 let target = match body {
