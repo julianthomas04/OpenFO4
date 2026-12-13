@@ -16,7 +16,7 @@ use super::collision::{CellColliderBatch, ObjectColliderGroup, Placement, Terrai
 use super::commands::KinematicPose;
 use super::dynamic_body::{
     DYN_ANGULAR_DAMPING, DYN_LINEAR_DAMPING, DYN_SOFT_CCD_PREDICTION, GRAVITY_DYN, body_builder,
-    clamp_linvel, density_for_mass, sanitize_body, state_is_bounded, within_radius,
+    clamp_linvel, density_for_mass, is_at_rest, sanitize_body, state_is_bounded, within_radius,
 };
 use super::kinematic::KinematicBodies;
 use super::mirror::{KinematicMirror, scene_query_filter, static_scene_query_filter};
@@ -360,6 +360,10 @@ pub(crate) struct PhysicsContext {
     /// Bodies activated awake in `ActivationMode::Sleep` that still wait for
     /// the zero-time contact pass after which they are let sleep.
     awaiting_contact_pass: Vec<EntityId>,
+    /// Bodies whose contact pass found them resting on something. They are made
+    /// sleep-eligible right before the next real step, not at the pass: every
+    /// zero-time step (a fold) resets rapier's sleep timer.
+    settled_awaiting_step: Vec<EntityId>,
     /// Kinematic stand-in for the player capsule, created on first sync. Lets
     /// rapier's contact-start wake handle sleeping clutter the player touches.
     player_mirror: Option<KinematicMirror>,
@@ -430,6 +434,7 @@ impl PhysicsContext {
             dyn_radius: 2,
             activation,
             awaiting_contact_pass: Vec::new(),
+            settled_awaiting_step: Vec::new(),
             player_mirror: None,
             mirror_settle_steps: 0,
             kinematic: KinematicBodies::default(),
@@ -652,11 +657,6 @@ impl PhysicsContext {
     pub fn step(&mut self) {
         let _span = tracing::info_span!("sim_physics_step", dirty = self.dirty).entered();
         let t = Instant::now();
-        // Freshly activated bodies must have their contact pass before they
-        // integrate: the pass is what lets them sleep without moving.
-        if !self.awaiting_contact_pass.is_empty() {
-            self.fold();
-        }
         // Snapshot the previous pose of each active body before integrating, so
         // the render frame can interpolate prev->cur (render outruns the tick).
         for db in self.dyn_bodies.values_mut() {
@@ -666,6 +666,12 @@ impl PhysicsContext {
         }
         self.sync_terrain();
         self.audit_before_step();
+        // Freshly activated bodies must have their contact pass before they
+        // integrate: the pass is what lets them sleep without moving.
+        if !self.awaiting_contact_pass.is_empty() {
+            self.run_contact_pass();
+        }
+        self.arm_settled_bodies_for_sleep();
         {
             let _span = tracing::info_span!("sim_world_step").entered();
             self.world.step_with_events(self.ragdolls.hooks(), &());
@@ -716,14 +722,19 @@ impl PhysicsContext {
         let _span = tracing::info_span!("sim_fold_world_step").entered();
         self.sync_terrain();
         self.audit_before_step();
-        let dt = self.world.integration_parameters.dt;
-        self.world.integration_parameters.dt = 0.0;
-        self.world.step_with_events(self.ragdolls.hooks(), &());
-        self.world.integration_parameters.dt = dt;
+        self.run_contact_pass();
         if self.dirty {
             self.change_counter += 1;
         }
         self.dirty = false;
+    }
+
+    /// A zero-time pipeline step, then the settling of the bodies that waited for it.
+    fn run_contact_pass(&mut self) {
+        let dt = self.world.integration_parameters.dt;
+        self.world.integration_parameters.dt = 0.0;
+        self.world.step_with_events(self.ragdolls.hooks(), &());
+        self.world.integration_parameters.dt = dt;
         self.settle_activated_bodies();
     }
 
@@ -734,32 +745,60 @@ impl PhysicsContext {
     /// once it wakes, so it would fall into its support for up to
     /// `normalized_contact_recycle_distance * length_unit`.
     ///
-    /// A body resting on something is only made sleep-eligible: rapier's own
-    /// island sleep takes it in the next step before it integrates, and keeps it
-    /// awake if a moving neighbour shares its island. A body touching nothing
-    /// is alone in its island and safe to sleep by hand, unless something
-    /// already pushed it.
+    /// A body that something already pushed keeps simulating. A body resting on
+    /// something is made sleep-eligible before the next real step (see
+    /// [`Self::arm_settled_bodies_for_sleep`]): rapier's own island sleep then
+    /// takes it in that step before it integrates, and keeps it awake if a moving
+    /// neighbour shares its island. A body touching nothing is alone in its
+    /// island and safe to sleep by hand.
     fn settle_activated_bodies(&mut self) {
         for entity in std::mem::take(&mut self.awaiting_contact_pass) {
-            let Some(handle) = self
-                .dyn_bodies
-                .get(&entity)
-                .filter(|db| db.active)
-                .map(|db| db.handle)
-            else {
+            let Some(handle) = self.active_body(entity) else {
                 continue;
             };
-            let touching = self.body_touches_anything(handle);
-            let Some(rb) = self.world.bodies.get_mut(handle) else {
+            if !self.body_is_at_rest(handle) {
                 continue;
-            };
-            if touching {
-                let activation = rb.activation_mut();
-                activation.time_since_can_sleep = activation.time_until_sleep;
-            } else if rb.linvel() == Vec3::ZERO && rb.angvel() == Vec3::ZERO {
+            }
+            if self.body_touches_anything(handle) {
+                self.settled_awaiting_step.push(entity);
+            } else if let Some(rb) = self.world.bodies.get_mut(handle) {
                 rb.sleep();
             }
         }
+    }
+
+    /// Makes the settled bodies sleep-eligible for the step about to run, unless
+    /// something pushed them since their contact pass: rapier's sleep check
+    /// reads only how far a body moved, so an eligible body would sleep with
+    /// its push and never move.
+    fn arm_settled_bodies_for_sleep(&mut self) {
+        for entity in std::mem::take(&mut self.settled_awaiting_step) {
+            let Some(handle) = self
+                .active_body(entity)
+                .filter(|handle| self.body_is_at_rest(*handle))
+            else {
+                continue;
+            };
+            if let Some(rb) = self.world.bodies.get_mut(handle) {
+                let activation = rb.activation_mut();
+                activation.time_since_can_sleep = activation.time_until_sleep;
+            }
+        }
+    }
+
+    fn active_body(&self, entity: EntityId) -> Option<RigidBodyHandle> {
+        self.dyn_bodies
+            .get(&entity)
+            .filter(|db| db.active)
+            .map(|db| db.handle)
+    }
+
+    fn body_is_at_rest(&self, handle: RigidBodyHandle) -> bool {
+        let length_unit = self.world.integration_parameters.length_unit;
+        self.world
+            .bodies
+            .get(handle)
+            .is_some_and(|rb| is_at_rest(rb, length_unit))
     }
 
     fn body_touches_anything(&self, handle: RigidBodyHandle) -> bool {

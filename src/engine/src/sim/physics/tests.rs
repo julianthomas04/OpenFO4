@@ -2285,15 +2285,17 @@ mod activation_contact_pass {
     const FLOOR_PATH: &str = "meshes\\floor.glb";
     const FLOOR_REF: &str = "0A0F00:Fallout4.esm";
     const STACK_HEIGHT: usize = 3;
-    const WATCH_TICKS: u32 = 30;
+    pub(super) const WATCH_TICKS: u32 = 30;
     /// How deep a woken crate may sink below its resting height. With contact recycling off,
     /// which cannot keep a stale solver hint, a woken stack of three sinks 0.011 u as its
     /// contacts compress and a single crate 0.0005 u. 0.02 u (3 mm at 7 u/m) covers that with
     /// margin, while a stale hint lets a crate sink up to the recycle distance (0.35 u).
-    const SINK_BOUND: f32 = 0.02;
+    pub(super) const SINK_BOUND: f32 = 0.02;
+    /// A push well under the shove cap: 6 u/s along x, sliding a resting crate about 0.5 u.
+    const PUSH: Vec3 = Vec3::new(CRATE_MASS * 6.0, 0.0, 0.0);
 
     #[derive(Clone, Copy, Debug)]
-    enum Floor {
+    pub(super) enum Floor {
         Terrain,
         Trimesh,
     }
@@ -2340,6 +2342,15 @@ mod activation_contact_pass {
 
     /// As [`stack_on`], but the crates are still frozen: no physics center was set yet.
     fn registered_stack(floor: Floor, count: usize) -> PhysicsContext {
+        registered_stack_in(sleeping_context(), floor, count)
+    }
+
+    /// `count` crates stacked on `floor` and registered in `context`, still frozen.
+    pub(super) fn registered_stack_in(
+        mut context: PhysicsContext,
+        floor: Floor,
+        count: usize,
+    ) -> PhysicsContext {
         let mut batch = floor_batch(floor);
         let placements = (0..count)
             .map(|level| {
@@ -2359,7 +2370,6 @@ mod activation_contact_pass {
                 (CRATE_PATH, vec![box_shape(CRATE_HALF_EXTENT)]),
             ],
         );
-        let mut context = sleeping_context();
         context.add_cell(GROUND_CELL, &batch, Some(&baked));
         context
     }
@@ -2369,7 +2379,7 @@ mod activation_contact_pass {
     }
 
     /// The crates bottom-up.
-    fn stacked_crates(context: &PhysicsContext) -> Vec<RigidBodyHandle> {
+    pub(super) fn stacked_crates(context: &PhysicsContext) -> Vec<RigidBodyHandle> {
         let mut crates: Vec<(RigidBodyHandle, f32)> = context
             .world
             .bodies
@@ -2382,7 +2392,7 @@ mod activation_contact_pass {
     }
 
     /// The deepest any crate sank below its resting height over `ticks`.
-    fn deepest_sink(context: &mut PhysicsContext, ticks: u32) -> f32 {
+    pub(super) fn deepest_sink(context: &mut PhysicsContext, ticks: u32) -> f32 {
         deepest_sink_with(context, ticks, |context| run_ticks(context, 1))
     }
 
@@ -2432,14 +2442,31 @@ mod activation_contact_pass {
         }
     }
 
+    /// Wakes the bottom crate; its island should take the rest of the stack along.
+    fn wake_the_bottom_crate(context: &mut PhysicsContext) {
+        let bottom = stacked_crates(context)[0];
+        context.world.wake_up(bottom, true);
+    }
+
+    fn none_asleep(context: &PhysicsContext) -> bool {
+        stacked_crates(context)
+            .iter()
+            .all(|handle| !context.world.bodies[*handle].is_sleeping())
+    }
+
+    fn crate_x(context: &PhysicsContext) -> f32 {
+        context.world.bodies[stacked_crates(context)[0]]
+            .translation()
+            .x
+    }
+
     #[test]
     fn woken_crates_stay_on_their_support() {
         for (floor, count) in scenarios() {
             let mut context = stack_on(floor, count);
             run_ticks(&mut context, 1);
-            let bottom = stacked_crates(&context)[0];
-            context.world.wake_up(bottom, true);
-            assert!(!all_asleep(&context), "the stack wakes together");
+            wake_the_bottom_crate(&mut context);
+            assert!(none_asleep(&context), "the stack wakes together");
 
             let sink = deepest_sink(&mut context, WATCH_TICKS);
 
@@ -2467,14 +2494,55 @@ mod activation_contact_pass {
     }
 
     #[test]
-    fn a_fold_is_the_contact_pass_of_crates_activated_since_the_last_step() {
+    fn crates_whose_contact_pass_was_a_fold_sleep_and_stay_on_their_support_when_woken() {
         let mut context = stack_on(Floor::Trimesh, STACK_HEIGHT);
         context.fold();
-        assert!(!all_asleep(&context), "sleep-eligible, not yet asleep");
+        run_ticks(&mut context, 1);
+        assert!(all_asleep(&context));
+        wake_the_bottom_crate(&mut context);
+
+        let sink = deepest_sink(&mut context, WATCH_TICKS);
+
+        assert!(sink < SINK_BOUND, "sank {sink} u");
+    }
+
+    #[test]
+    fn crates_still_sleep_without_moving_when_another_fold_follows_their_contact_pass() {
+        let mut context = stack_on(Floor::Trimesh, STACK_HEIGHT);
+        context.fold();
+        context.add_cell(FAR_CELL, &ground_batch(), None);
+        context.fold();
 
         run_ticks(&mut context, 1);
 
         assert!(all_asleep(&context));
         assert_eq!(deepest_sink(&mut context, WATCH_TICKS), 0.0);
     }
+
+    /// How far `PUSH` slides a crate resting on terrain, applied before or after its contact pass.
+    fn distance_pushed(before_the_pass: bool) -> f32 {
+        let mut context = stack_on(Floor::Terrain, 1);
+        if !before_the_pass {
+            run_ticks(&mut context, 1);
+        }
+        let start = crate_x(&context);
+        let handle = stacked_crates(&context)[0];
+        context.shove_body(handle, PUSH, None);
+        run_ticks(&mut context, WATCH_TICKS);
+        crate_x(&context) - start
+    }
+
+    #[test]
+    fn a_crate_pushed_before_its_contact_pass_slides_like_one_pushed_after_it() {
+        let after = distance_pushed(false);
+        assert!(after > 0.1, "the push slides a settled crate ({after} u)");
+
+        let before = distance_pushed(true);
+
+        assert!(
+            (before - after).abs() < 0.05 * after,
+            "{before} u vs {after} u"
+        );
+    }
 }
+

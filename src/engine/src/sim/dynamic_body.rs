@@ -125,6 +125,15 @@ pub(super) fn state_is_bounded(rb: &RigidBody) -> bool {
         && rb.angvel().length() <= MAX_DYN_ANGVEL
 }
 
+/// Whether the body moves no faster than rapier's own sleep thresholds allow. The residue a
+/// zero-time step leaves on a resting body (about 1e-6 u/s) is rest; a push is not. A body that
+/// may not sleep (negative thresholds) is never at rest.
+pub(super) fn is_at_rest(rb: &RigidBody, length_unit: f32) -> bool {
+    let activation = rb.activation();
+    rb.linvel().length() <= activation.normalized_linear_threshold * length_unit
+        && rb.angvel().length() <= activation.angular_threshold
+}
+
 /// Rescale `v` to magnitude `max` if it exceeds it, else `None` — so a caller
 /// skips touching the body (and flagging it modified) when no clamp is needed.
 fn clamp_to_max(v: Vec3, max: f32) -> Option<Vec3> {
@@ -275,6 +284,29 @@ mod tests {
         let mut broken = dynamic_body();
         broken.set_linvel(Vec3::new(f32::NAN, 0.0, 0.0), false);
         assert!(!state_is_bounded(&broken));
+    }
+
+    #[test]
+    fn a_body_slower_than_the_sleep_thresholds_is_at_rest_and_a_pushed_one_is_not() {
+        let length_unit = 7.0;
+        let mut body = dynamic_body();
+        body.set_linvel(Vec3::splat(1.0e-6), false);
+        body.set_angvel(Vec3::splat(1.0e-6), false);
+        assert!(is_at_rest(&body, length_unit));
+
+        body.set_linvel(Vec3::new(1.0, 0.0, 0.0), false);
+        assert!(!is_at_rest(&body, length_unit));
+
+        body.set_linvel(Vec3::ZERO, false);
+        body.set_angvel(Vec3::new(0.0, 1.0, 0.0), false);
+        assert!(!is_at_rest(&body, length_unit));
+    }
+
+    #[test]
+    fn a_body_that_may_not_sleep_is_never_at_rest() {
+        let body = RigidBodyBuilder::dynamic().can_sleep(false).build();
+
+        assert!(!is_at_rest(&body, 7.0));
     }
 
     #[test]

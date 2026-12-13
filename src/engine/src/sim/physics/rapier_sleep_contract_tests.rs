@@ -106,6 +106,33 @@ fn a_sleep_eligible_box_sleeps_in_the_next_step_before_it_integrates() {
 }
 
 #[test]
+fn a_zero_time_step_resets_the_sleep_timer() {
+    let mut scene = Scene::box_on_floor(false);
+    scene.zero_time_step();
+    scene.make_sleep_eligible();
+
+    scene.zero_time_step();
+
+    let activation = scene.world.bodies[scene.body].activation();
+    assert_eq!(activation.time_since_can_sleep, 0.0);
+}
+
+#[test]
+fn the_sleep_check_ignores_velocity_the_body_has_not_moved_by_yet() {
+    let mut scene = Scene::box_on_floor(false);
+    scene.zero_time_step();
+    scene.make_sleep_eligible();
+    scene.world.bodies[scene.body].set_linvel(Vector::new(5.0, 0.0, 0.0), false);
+
+    scene.world.step();
+
+    let body = &scene.world.bodies[scene.body];
+    assert!(body.is_sleeping());
+    assert_eq!(body.linvel(), Vector::ZERO);
+    assert_eq!(body.translation().x, 0.0);
+}
+
+#[test]
 fn a_box_rapier_put_to_sleep_keeps_its_floor_contact_when_woken() {
     let mut scene = Scene::box_on_floor(false);
     scene.zero_time_step();
