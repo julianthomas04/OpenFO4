@@ -625,6 +625,8 @@ namespace AssetConverter
             ("navigation_meshes", "door_links", "BLOB"),
             ("weapons", "default_mods", "TEXT"),
             ("weapons", "object_template", "TEXT"),
+            ("armors", "default_mods", "TEXT"),
+            ("armors", "object_template", "TEXT"),
             ("object_modifications", "model_path", "TEXT"),
             ("object_modifications", "attach_point_name", "TEXT"),
             ("object_modifications", "attach_parent_slots", "TEXT"),
@@ -1556,8 +1558,8 @@ namespace AssetConverter
             }, transaction);
 
             const string armorSql = @"
-                INSERT OR REPLACE INTO armors (form_key, armor_rating, body_slot, armor_type, race, enchantment, template)
-                VALUES (@FormKey, @ArmorRating, @BodySlot, @ArmorType, @Race, @Enchantment, @Template)";
+                INSERT OR REPLACE INTO armors (form_key, armor_rating, body_slot, armor_type, race, enchantment, template, default_mods, object_template)
+                VALUES (@FormKey, @ArmorRating, @BodySlot, @ArmorType, @Race, @Enchantment, @Template, @DefaultMods, @ObjectTemplate)";
 
             int rating = record.ArmorRating;
 
@@ -1578,7 +1580,9 @@ namespace AssetConverter
                 ArmorType = "Unknown",
                 Race = record.Race.IsNull ? null : record.Race.FormKey.ToString(),
                 Enchantment = enchantment,
-                Template = template
+                Template = template,
+                DefaultMods = WeaponModJson.DefaultMods(record),
+                ObjectTemplate = WeaponModJson.ObjectTemplates(record)
             }, transaction);
 
             const string linkSql = "INSERT OR REPLACE INTO armor_addon_links (armor, ordinal, addon, addon_index) VALUES (@Armor, @Ordinal, @Addon, @AddonIndex)";

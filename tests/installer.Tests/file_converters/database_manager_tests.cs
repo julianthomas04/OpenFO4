@@ -67,6 +67,23 @@ namespace InstallerTests
         }
 
         [Fact]
+        public async Task Initialize_DatabaseWithoutTheArmorObjectTemplateColumns_GainsThemWithoutLosingRows()
+        {
+            using (var legacy = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = DatabasePath, Pooling = false }.ToString()))
+            {
+                legacy.Open();
+                legacy.Execute("CREATE TABLE armors (form_key TEXT PRIMARY KEY, armor_rating INTEGER)");
+                legacy.Execute("INSERT INTO armors (form_key, armor_rating) VALUES ('000001:A.esm', 7)");
+            }
+            using var manager = new DatabaseManager(DatabasePath);
+
+            await manager.InitializeAsync(bulkLoad: false);
+
+            Assert.All(new[] { "default_mods", "object_template" }, column => Assert.Contains(column, Columns(manager.Connection, "armors")));
+            Assert.Equal(7, manager.Connection.QuerySingle<int>("SELECT armor_rating FROM armors"));
+        }
+
+        [Fact]
         public async Task Initialize_DatabaseWithoutTheWeaponAssemblyColumns_GainsThemWithoutLosingRows()
         {
             using (var legacy = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = DatabasePath, Pooling = false }.ToString()))

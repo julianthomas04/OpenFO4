@@ -307,7 +307,9 @@ CREATE TABLE IF NOT EXISTS armors (
     armor_type TEXT,                    -- Light, Heavy, Clothing
     race TEXT,
     enchantment TEXT,
-    template TEXT
+    template TEXT,
+    default_mods TEXT,                  -- JSON array of OMOD form keys (default object-template combination)
+    object_template TEXT                -- JSON array of every object-template combination
 );
 
 -- Armor addons an armor is worn through (ARMO Armature list), in record order

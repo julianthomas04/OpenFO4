@@ -55,6 +55,30 @@ namespace InstallerTests
             Assert.Contains(pipboy, subgraph => subgraph.AnimationPaths.Count > 0);
         }
 
+        // The default combination of the armor includes the mod whose AddonIndex property picks the armature entry.
+        // Predicted before reading it: index 2 (Size_B, Medium Armor) for both. The data says index 1 (Size_A, Light Armor),
+        // which is neither the first armature in record order (2 and 3 here) nor the middle one.
+        [Theory(Explicit = true)]
+        [InlineData("Armor_Metal_ArmLeft", 1)]
+        [InlineData("Armor_Leather_ArmLeft", 1)]
+        public void TheDefaultModsOfAnArmorWithVariantsSelectTheirAddonIndex(string editorId, int expected)
+        {
+            var cache = _file.ToImmutableLinkCache();
+            var armor = _file.Armors.Single(candidate => candidate.EditorID == editorId);
+            var template = armor.ObjectTemplates!.First(candidate => candidate.Default);
+
+            var indices = template.Includes
+                .Select(include => include.Mod.TryResolve(cache))
+                .OfType<IArmorModificationGetter>()
+                .SelectMany(mod => mod.Properties.OfType<IObjectModIntPropertyGetter<Armor.Property>>())
+                .Where(property => property.Property == Armor.Property.AddonIndex)
+                .Select(property => property.Value)
+                .ToList();
+
+            Assert.Equal(new[] { (uint)expected }, indices);
+            Assert.Contains(armor.Armatures, armature => armature.AddonIndex == expected);
+        }
+
         [Fact(Explicit = true)]
         public void TheGhoulRaceWearsTheArmorOfTheHumanRace()
         {
