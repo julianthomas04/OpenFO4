@@ -262,22 +262,24 @@ mod tests {
     use crate::sim::pipboy::character::STARTING_LEVEL;
     use crate::sim::pipboy::test_support::definition;
 
-    const CRATE: &str = "0C0001:Test.esm";
-    const CRATE_REF: &str = "0C0F01:Test.esm";
-    const WRENCH: &str = "0AA001:Test.esm";
-    const SPANNER: &str = "0AA002:Test.esm";
-    const HAMMER: &str = "0AA003:Test.esm";
+    const BIN: &str = "0C0001:Test.esm";
+    const BIN_REF: &str = "0C0F01:Test.esm";
+    const GIZMO: &str = "0AA001:Test.esm";
+    const SPROCKET: &str = "0AA002:Test.esm";
+    const COIL: &str = "0AA003:Test.esm";
     const UNKNOWN: &str = "0AA0FF:Test.esm";
-    const TOOL_LIST: &str = "0B0001:Test.esm";
+    const PART_LIST: &str = "0B0001:Test.esm";
+    const NEVER_LIST: &str = "0B0002:Test.esm";
+    const CYCLE_LIST: &str = "0B0003:Test.esm";
     const LEVEL: u32 = 1;
     const USE_ALL: u8 = 4;
 
     fn items() -> PipBoyCatalog {
         PipBoyCatalog {
             items: vec![
-                definition(WRENCH, "Pipe Wrench"),
-                definition(SPANNER, "Spanner"),
-                definition(HAMMER, "Hammer"),
+                definition(GIZMO, "Flux Gizmo"),
+                definition(SPROCKET, "Quill Sprocket"),
+                definition(COIL, "Zeta Coil"),
             ],
             ..PipBoyCatalog::default()
         }
@@ -292,33 +294,39 @@ mod tests {
 
     fn container(entries: Vec<ContainerEntry>) -> ContainerDefinition {
         ContainerDefinition {
-            form_key: CRATE.to_owned(),
-            editor_id: Some("TestCrate".to_owned()),
-            name: Some("Crate".to_owned()),
+            form_key: BIN.to_owned(),
+            editor_id: Some("TestBin".to_owned()),
+            name: Some("Test Bin".to_owned()),
             entries,
         }
     }
 
-    /// A list that rolls one of two tools with even chances, two units per roll.
-    fn tool_list() -> LeveledLists {
-        let tool = |target: &str| LeveledEntryRow {
+    /// `PART_LIST` rolls one of two parts with even chances, two units per roll; `NEVER_LIST`
+    /// always rolls its chance none; `CYCLE_LIST` contains itself.
+    fn part_list() -> LeveledLists {
+        let part = |target: &str| LeveledEntryRow {
             target: target.to_owned(),
             level: 1,
             count: 2,
         };
-        LeveledLists::from_rows(vec![LeveledItemRow {
-            form_key: TOOL_LIST.to_owned(),
+        let list = |form_key: &str, chance_none, entries| LeveledItemRow {
+            form_key: form_key.to_owned(),
             editor_id: None,
-            chance_none: 0,
+            chance_none,
             flags: 0,
-            entries: vec![tool(SPANNER), tool(HAMMER)],
-        }])
+            entries,
+        };
+        LeveledLists::from_rows(vec![
+            list(PART_LIST, 0, vec![part(SPROCKET), part(COIL)]),
+            list(NEVER_LIST, 100, vec![part(SPROCKET)]),
+            list(CYCLE_LIST, 0, vec![part(CYCLE_LIST)]),
+        ])
     }
 
     fn store(entries: Vec<ContainerEntry>, session_seed: u64) -> ContainerStore {
         ContainerStore::new(
             Arc::new(ContainerCatalog::new([container(entries)])),
-            Arc::new(tool_list()),
+            Arc::new(part_list()),
             session_seed,
         )
     }
@@ -332,65 +340,79 @@ mod tests {
     }
 
     fn contents_of(store: &mut ContainerStore, ref_key: &str) -> Vec<(String, u32)> {
-        stacks(store.contents(ref_key, CRATE, &items(), LEVEL).unwrap())
+        stacks(store.contents(ref_key, BIN, &items(), LEVEL).unwrap())
     }
 
     #[test]
     fn concrete_entries_become_stacks_in_record_order() {
-        let mut store = store(vec![entry(WRENCH, 5), entry(SPANNER, 1)], 1);
+        let mut store = store(vec![entry(GIZMO, 5), entry(SPROCKET, 1)], 1);
 
         assert_eq!(
-            contents_of(&mut store, CRATE_REF),
-            [(WRENCH.to_owned(), 5), (SPANNER.to_owned(), 1)]
+            contents_of(&mut store, BIN_REF),
+            [(GIZMO.to_owned(), 5), (SPROCKET.to_owned(), 1)]
         );
     }
 
     #[test]
     fn a_leveled_entry_adds_one_roll_of_its_list_times_its_count() {
-        let mut store = store(vec![entry(TOOL_LIST, 3)], 1);
+        let mut store = store(vec![entry(PART_LIST, 3)], 1);
 
-        let contents = contents_of(&mut store, CRATE_REF);
+        let contents = contents_of(&mut store, BIN_REF);
 
         assert_eq!(contents.len(), 1);
         let (item, count) = &contents[0];
-        assert!(item == SPANNER || item == HAMMER, "{item}");
+        assert!(item == SPROCKET || item == COIL, "{item}");
         assert_eq!(*count, 6);
     }
 
     #[test]
-    fn the_roll_is_fixed_by_the_session_seed_and_the_reference() {
+    fn the_roll_is_fixed_by_the_session_seed_and_the_reference_and_follows_each() {
         let rolled = |seed: u64, ref_key: &str| {
-            contents_of(&mut store(vec![entry(TOOL_LIST, 1)], seed), ref_key)
+            contents_of(&mut store(vec![entry(PART_LIST, 1)], seed), ref_key)
         };
-        assert_eq!(rolled(7, CRATE_REF), rolled(7, CRATE_REF));
-        let outcomes: std::collections::HashSet<_> = (0..32)
-            .map(|seed| rolled(seed, CRATE_REF))
-            .chain((0..32).map(|index| rolled(7, &format!("0C{index:04X}:Test.esm"))))
+        assert_eq!(rolled(7, BIN_REF), rolled(7, BIN_REF));
+
+        let by_seed: std::collections::HashSet<_> =
+            (0..32).map(|seed| rolled(seed, BIN_REF)).collect();
+        let by_reference: std::collections::HashSet<_> = (0..32)
+            .map(|index| rolled(7, &format!("0C{index:04X}:Test.esm")))
             .collect();
-        assert_eq!(
-            outcomes.len(),
-            2,
-            "both tools roll for some seed or reference"
-        );
+
+        assert_eq!(by_seed.len(), 2, "the session seed changes the roll");
+        assert_eq!(by_reference.len(), 2, "the reference changes the roll");
+    }
+
+    #[test]
+    fn a_list_that_rolls_nothing_adds_nothing_and_the_other_entries_stay() {
+        let mut store = store(vec![entry(NEVER_LIST, 3), entry(GIZMO, 1)], 1);
+
+        assert_eq!(contents_of(&mut store, BIN_REF), [(GIZMO.to_owned(), 1)]);
+    }
+
+    #[test]
+    fn a_list_that_does_not_resolve_is_left_out_and_the_other_entries_stay() {
+        let mut store = store(vec![entry(CYCLE_LIST, 1), entry(GIZMO, 2)], 1);
+
+        assert_eq!(contents_of(&mut store, BIN_REF), [(GIZMO.to_owned(), 2)]);
     }
 
     #[test]
     fn an_item_the_catalog_lacks_is_left_out_and_the_rest_kept() {
-        let mut store = store(vec![entry(UNKNOWN, 2), entry(WRENCH, 1)], 1);
+        let mut store = store(vec![entry(UNKNOWN, 2), entry(GIZMO, 1)], 1);
 
-        assert_eq!(contents_of(&mut store, CRATE_REF), [(WRENCH.to_owned(), 1)]);
+        assert_eq!(contents_of(&mut store, BIN_REF), [(GIZMO.to_owned(), 1)]);
     }
 
     #[test]
     fn a_second_look_returns_the_contents_of_the_first() {
-        let mut store = store(vec![entry(TOOL_LIST, 1), entry(WRENCH, 2)], 9);
-        let first = contents_of(&mut store, CRATE_REF);
+        let mut store = store(vec![entry(PART_LIST, 1), entry(GIZMO, 2)], 9);
+        let first = contents_of(&mut store, BIN_REF);
         let (remaining, _) = store
-            .without_units(CRATE_REF, store.filled(CRATE_REF).unwrap().items[1].id, 2)
+            .without_units(BIN_REF, store.filled(BIN_REF).unwrap().items[1].id, 2)
             .unwrap();
-        store.commit(CRATE_REF, remaining);
+        store.commit(BIN_REF, remaining);
 
-        let second = contents_of(&mut store, CRATE_REF);
+        let second = contents_of(&mut store, BIN_REF);
 
         assert_eq!(second, first[..1]);
     }
@@ -398,23 +420,23 @@ mod tests {
     #[test]
     fn a_use_all_list_adds_every_entry_and_the_same_item_from_two_entries_merges() {
         let lists = LeveledLists::from_rows(vec![LeveledItemRow {
-            form_key: TOOL_LIST.to_owned(),
+            form_key: PART_LIST.to_owned(),
             editor_id: None,
             chance_none: 0,
             flags: USE_ALL,
             entries: vec![
                 LeveledEntryRow {
-                    target: SPANNER.to_owned(),
+                    target: SPROCKET.to_owned(),
                     level: 1,
                     count: 2,
                 },
                 LeveledEntryRow {
-                    target: HAMMER.to_owned(),
+                    target: COIL.to_owned(),
                     level: 1,
                     count: 1,
                 },
                 LeveledEntryRow {
-                    target: SPANNER.to_owned(),
+                    target: SPROCKET.to_owned(),
                     level: 1,
                     count: 3,
                 },
@@ -422,15 +444,15 @@ mod tests {
         }]);
         let mut store = ContainerStore::new(
             Arc::new(ContainerCatalog::new([container(vec![entry(
-                TOOL_LIST, 2,
+                PART_LIST, 2,
             )])])),
             Arc::new(lists),
             1,
         );
 
         assert_eq!(
-            contents_of(&mut store, CRATE_REF),
-            [(SPANNER.to_owned(), 10), (HAMMER.to_owned(), 2)]
+            contents_of(&mut store, BIN_REF),
+            [(SPROCKET.to_owned(), 10), (COIL.to_owned(), 2)]
         );
     }
 
@@ -465,14 +487,14 @@ mod tests {
             store.inventories.clear();
             let machine = stacks(
                 store
-                    .contents(CRATE_REF, MACHINE, &items, STARTING_LEVEL)
+                    .contents(BIN_REF, MACHINE, &items, STARTING_LEVEL)
                     .unwrap(),
             );
             assert_eq!(machine, [(CIGARETTES.to_owned(), 9)], "seed {seed}");
             store.inventories.clear();
             let safe = stacks(
                 store
-                    .contents(CRATE_REF, SAFE, &items, STARTING_LEVEL)
+                    .contents(BIN_REF, SAFE, &items, STARTING_LEVEL)
                     .unwrap(),
             );
             let money = safe
@@ -486,23 +508,23 @@ mod tests {
 
     #[test]
     fn a_base_without_a_record_fills_nothing() {
-        let mut store = store(vec![entry(WRENCH, 1)], 1);
+        let mut store = store(vec![entry(GIZMO, 1)], 1);
 
         let error = store
-            .contents(CRATE_REF, UNKNOWN, &items(), LEVEL)
+            .contents(BIN_REF, UNKNOWN, &items(), LEVEL)
             .unwrap_err();
 
         assert_eq!(error, ContainerFillError::UnknownBase(UNKNOWN.to_owned()));
-        assert!(store.filled(CRATE_REF).is_none());
+        assert!(store.filled(BIN_REF).is_none());
     }
 
     #[test]
     fn taking_units_from_a_container_not_looked_into_is_refused() {
-        let store = store(vec![entry(WRENCH, 1)], 1);
+        let store = store(vec![entry(GIZMO, 1)], 1);
 
         assert_eq!(
-            store.without_units(CRATE_REF, ItemId(0), 1).unwrap_err(),
-            ContainerTakeError::NotFilled(CRATE_REF.to_owned())
+            store.without_units(BIN_REF, ItemId(0), 1).unwrap_err(),
+            ContainerTakeError::NotFilled(BIN_REF.to_owned())
         );
     }
 }

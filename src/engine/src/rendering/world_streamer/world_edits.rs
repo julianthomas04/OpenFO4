@@ -38,6 +38,39 @@ pub(crate) struct PlacedContainer {
     pub base: String,
 }
 
+/// Placed container entity -> the full-detail cell, drawn or staged, that holds it, so the aim
+/// finds the container in O(1). Staging a cell registers its containers; retiring it, or dropping
+/// it staged, forgets them.
+#[derive(Debug, Default)]
+pub(super) struct ContainerCells {
+    cells: HashMap<EntityId, CellGrid>,
+}
+
+impl ContainerCells {
+    pub(super) fn register<'a>(
+        &mut self,
+        grid: CellGrid,
+        entities: impl IntoIterator<Item = &'a EntityId>,
+    ) {
+        self.cells
+            .extend(entities.into_iter().map(|entity| (*entity, grid)));
+    }
+
+    pub(super) fn forget<'a>(&mut self, entities: impl IntoIterator<Item = &'a EntityId>) {
+        for entity in entities {
+            self.cells.remove(entity);
+        }
+    }
+
+    pub(super) fn cell_of(&self, entity: EntityId) -> Option<CellGrid> {
+        self.cells.get(&entity).copied()
+    }
+
+    pub(super) fn clear(&mut self) {
+        self.cells.clear();
+    }
+}
+
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub(super) enum CountError {
     #[error("item count {0} is not positive")]
@@ -445,6 +478,30 @@ pub(crate) fn dropped_item_rotation(yaw: f32) -> Quat {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_staged_cells_containers_are_found_until_it_retires_and_another_cells_stay() {
+        let mut cells = ContainerCells::default();
+        cells.register((1, 2), &[EntityId(7), EntityId(8)]);
+        cells.register((3, 4), &[EntityId(9)]);
+        assert_eq!(cells.cell_of(EntityId(8)), Some((1, 2)));
+
+        cells.forget(&[EntityId(7), EntityId(8)]);
+
+        assert_eq!(cells.cell_of(EntityId(7)), None);
+        assert_eq!(cells.cell_of(EntityId(8)), None);
+        assert_eq!(cells.cell_of(EntityId(9)), Some((3, 4)));
+    }
+
+    #[test]
+    fn clearing_forgets_every_container() {
+        let mut cells = ContainerCells::default();
+        cells.register((1, 2), &[EntityId(7)]);
+
+        cells.clear();
+
+        assert_eq!(cells.cell_of(EntityId(7)), None);
+    }
 
     fn item(entity: u64) -> PlacedItem {
         PlacedItem {

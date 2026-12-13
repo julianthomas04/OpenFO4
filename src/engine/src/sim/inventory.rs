@@ -544,7 +544,7 @@ mod tests {
         assert!(!SortMode::Range.is_valid_for(InventoryCategory::Aid));
     }
 
-    const WRENCH: &str = "0AA001:Test.esm";
+    const GIZMO: &str = "0AA001:Test.esm";
 
     fn stacks_of(inventory: &Inventory, form_key: &str) -> Vec<(u32, bool)> {
         inventory
@@ -558,36 +558,36 @@ mod tests {
     #[test]
     fn adding_a_new_item_creates_a_fresh_unequipped_stack_from_the_definition() {
         let mut inventory = Inventory::default();
-        let mut wrench = definition(WRENCH, "Pipe Wrench");
-        wrench.category = InventoryCategory::Junk;
-        wrench.details = ItemDetails::Junk(vec![ComponentAmount {
+        let mut gizmo = definition(GIZMO, "Flux Gizmo");
+        gizmo.category = InventoryCategory::Junk;
+        gizmo.details = ItemDetails::Junk(vec![ComponentAmount {
             component: "Steel".to_owned(),
             count: 3,
         }]);
 
-        let id = inventory.add_units(&wrench, 4).unwrap();
+        let id = inventory.add_units(&gizmo, 4).unwrap();
 
         let stack = inventory.item(id).unwrap();
-        assert_eq!(stack.form_key.as_deref(), Some(WRENCH));
-        assert_eq!(stack.name, "Pipe Wrench");
+        assert_eq!(stack.form_key.as_deref(), Some(GIZMO));
+        assert_eq!(stack.name, "Flux Gizmo");
         assert_eq!(stack.category, InventoryCategory::Junk);
         assert_eq!(stack.count, 4);
         assert!((stack.weight - 2.0).abs() < f32::EPSILON && stack.value == 7);
         assert!(!stack.equipped && stack.favourite.is_none() && !stack.legendary);
-        assert_eq!(stack.details, wrench.details);
+        assert_eq!(stack.details, gizmo.details);
         assert_eq!(inventory.items.len(), 1);
     }
 
     #[test]
     fn adding_units_of_a_held_item_grows_its_stack_and_keeps_equipped_and_favourite() {
         let mut inventory = Inventory::default();
-        let wrench = definition(WRENCH, "Pipe Wrench");
-        let id = inventory.add_units(&wrench, 2).unwrap();
+        let gizmo = definition(GIZMO, "Flux Gizmo");
+        let id = inventory.add_units(&gizmo, 2).unwrap();
         let stack = inventory.item_mut(id).unwrap();
         stack.equipped = true;
         stack.favourite = Some(FavouriteSlot(5));
 
-        let merged = inventory.add_units(&wrench, 3).unwrap();
+        let merged = inventory.add_units(&gizmo, 3).unwrap();
 
         assert_eq!(merged, id);
         let stack = inventory.item(id).unwrap();
@@ -600,83 +600,83 @@ mod tests {
     #[test]
     fn a_legendary_stack_never_absorbs_units_but_a_plain_one_beside_it_does() {
         let mut inventory = Inventory::default();
-        let wrench = definition(WRENCH, "Pipe Wrench");
-        let legendary = inventory.add_units(&wrench, 1).unwrap();
+        let gizmo = definition(GIZMO, "Flux Gizmo");
+        let legendary = inventory.add_units(&gizmo, 1).unwrap();
         inventory.item_mut(legendary).unwrap().legendary = true;
 
-        let plain = inventory.add_units(&wrench, 2).unwrap();
+        let plain = inventory.add_units(&gizmo, 2).unwrap();
         assert_ne!(plain, legendary);
-        let again = inventory.add_units(&wrench, 5).unwrap();
+        let again = inventory.add_units(&gizmo, 5).unwrap();
 
         assert_eq!(again, plain);
-        assert_eq!(stacks_of(&inventory, WRENCH), [(1, true), (7, false)]);
+        assert_eq!(stacks_of(&inventory, GIZMO), [(1, true), (7, false)]);
     }
 
     #[test]
     fn merging_picks_the_first_plain_stack_of_the_same_record_only() {
         let mut inventory = Inventory::default();
         let other = inventory
-            .add_units(&definition("0AA002:Test.esm", "Spanner"), 9)
+            .add_units(&definition("0AA002:Test.esm", "Quill Sprocket"), 9)
             .unwrap();
         let first = inventory
-            .add_units(&definition(WRENCH, "Pipe Wrench"), 1)
+            .add_units(&definition(GIZMO, "Flux Gizmo"), 1)
             .unwrap();
-        let mut duplicate = weapon("Pipe Wrench", 1.0, 1.0);
-        duplicate.form_key = Some(WRENCH.to_owned());
+        let mut duplicate = weapon("Flux Gizmo", 1.0, 1.0);
+        duplicate.form_key = Some(GIZMO.to_owned());
         inventory.insert(duplicate);
 
         let merged = inventory
-            .add_units(&definition(WRENCH, "Pipe Wrench"), 1)
+            .add_units(&definition(GIZMO, "Flux Gizmo"), 1)
             .unwrap();
 
         assert_eq!(merged, first);
         assert_eq!(inventory.item(other).unwrap().count, 9);
-        assert_eq!(stacks_of(&inventory, WRENCH), [(2, false), (1, false)]);
+        assert_eq!(stacks_of(&inventory, GIZMO), [(2, false), (1, false)]);
     }
 
     #[test]
     fn adding_zero_units_is_rejected_and_changes_nothing() {
         let mut inventory = Inventory::default();
-        let wrench = definition(WRENCH, "Pipe Wrench");
-        inventory.add_units(&wrench, 2).unwrap();
+        let gizmo = definition(GIZMO, "Flux Gizmo");
+        inventory.add_units(&gizmo, 2).unwrap();
         let before = inventory.clone();
 
-        let error = inventory.add_units(&wrench, 0).unwrap_err();
+        let error = inventory.add_units(&gizmo, 0).unwrap_err();
 
         assert_eq!(
             error,
             InventoryError::ZeroUnits {
-                form_key: WRENCH.to_owned()
+                form_key: GIZMO.to_owned()
             }
         );
         assert_eq!(inventory, before);
-        assert_eq!(Inventory::default().add_units(&wrench, 0), Err(error));
+        assert_eq!(Inventory::default().add_units(&gizmo, 0), Err(error));
     }
 
     #[test]
     fn a_stack_that_would_overflow_is_rejected_and_unchanged() {
         let mut inventory = Inventory::default();
-        let wrench = definition(WRENCH, "Pipe Wrench");
-        inventory.add_units(&wrench, u32::MAX - 1).unwrap();
+        let gizmo = definition(GIZMO, "Flux Gizmo");
+        inventory.add_units(&gizmo, u32::MAX - 1).unwrap();
         let before = inventory.clone();
 
-        let error = inventory.add_units(&wrench, 2).unwrap_err();
+        let error = inventory.add_units(&gizmo, 2).unwrap_err();
 
         assert_eq!(
             error,
             InventoryError::CountOverflow {
-                form_key: WRENCH.to_owned(),
+                form_key: GIZMO.to_owned(),
                 max: u32::MAX
             }
         );
         assert_eq!(inventory, before);
-        inventory.add_units(&wrench, 1).unwrap();
-        assert_eq!(stacks_of(&inventory, WRENCH), [(u32::MAX, false)]);
+        inventory.add_units(&gizmo, 1).unwrap();
+        assert_eq!(stacks_of(&inventory, GIZMO), [(u32::MAX, false)]);
     }
 
     fn stack_of(inventory: &mut Inventory, count: u32) -> ItemId {
         inventory
-            .add_units(&definition(WRENCH, "Pipe Wrench"), count)
+            .add_units(&definition(GIZMO, "Flux Gizmo"), count)
             .unwrap()
     }
 
@@ -700,7 +700,7 @@ mod tests {
     fn removing_every_unit_removes_the_stack_and_leaves_others_alone() {
         let mut inventory = Inventory::default();
         let other = inventory
-            .add_units(&definition("0AA002:Test.esm", "Spanner"), 4)
+            .add_units(&definition("0AA002:Test.esm", "Quill Sprocket"), 4)
             .unwrap();
         let id = stack_of(&mut inventory, 2);
 

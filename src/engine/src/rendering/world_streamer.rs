@@ -138,7 +138,7 @@ mod weapons;
 mod world_edits;
 use load_pacing::{IntegrationProgress, LoadFrameMeter, integration_must_stop};
 use placeholders::{Placeholders, RollState, read_leveled_lists};
-use ref_model::{MeshRef, RefModel, Rolls, walk_refs};
+use ref_model::{MeshRef, RefModel, Rolls, spawns, walk_refs};
 use weapons::{
     BodyKind, WeaponAssemblies, WeaponBase, WeaponRecords, WeaponRefr, WeaponSinks,
     add_weapon_parts, trace_enabled,
@@ -148,9 +148,9 @@ pub(crate) use world_edits::{
     WorldItemError, dropped_item_rotation,
 };
 use world_edits::{
-    CellEdits, ItemBaseRole, PendingHide, PendingHides, RuntimeRefKeys, checked_drop,
-    drop_admission, drop_owner, item_base_role, join_drop, placed_item, register_command,
-    rotation_z_from_yaw, take_item,
+    CellEdits, ContainerCells, ItemBaseRole, PendingHide, PendingHides, RuntimeRefKeys,
+    checked_drop, drop_admission, drop_owner, item_base_role, join_drop, placed_item,
+    register_command, rotation_z_from_yaw, take_item,
 };
 
 /// The registration of a full cell's colliders with the cell's edits; `None` for a cell that
@@ -1335,9 +1335,7 @@ pub struct WorldStreamer {
     /// pose readback finds the cell's `dynamic_instances` in O(1). Staging adds, retiring or
     /// dropping a staged cell removes.
     entity_cell: HashMap<EntityId, (i32, i32)>,
-    /// Placed container entity id -> its owning full-detail cell, drawn or staged, so the aim
-    /// finds the container's record in O(1). Kept like `entity_cell`.
-    container_cell: HashMap<EntityId, (i32, i32)>,
+    container_cells: ContainerCells,
     /// Animated objects entering or leaving residency, drained each frame by
     /// the animation runtime.
     animated_events: Vec<AnimatedObjectEvent>,
@@ -1586,7 +1584,7 @@ impl WorldStreamer {
             collision_radius: loaded_grid.radius(),
             physics_radius: loaded_grid.radius(),
             entity_cell: HashMap::new(),
-            container_cell: HashMap::new(),
+            container_cells: ContainerCells::default(),
             animated_events: Vec::new(),
             script_events: Vec::new(),
             ragdoll_events: Vec::new(),
@@ -2570,9 +2568,7 @@ impl WorldStreamer {
         for entity in res.ref_rows.keys() {
             self.entity_cell.insert(*entity, grid);
         }
-        for entity in res.containers.keys() {
-            self.container_cell.insert(*entity, grid);
-        }
+        self.container_cells.register(grid, res.containers.keys());
         let spawn = DeferredSpawn {
             mesh_groups: result.meshes.len(),
             lights: std::mem::take(&mut result.lights),
@@ -2831,9 +2827,7 @@ impl WorldStreamer {
         for entity in res.ref_rows.keys() {
             self.entity_cell.remove(entity);
         }
-        for entity in res.containers.keys() {
-            self.container_cell.remove(entity);
-        }
+        self.container_cells.forget(res.containers.keys());
         if res.has_grass {
             with_grass_gpu(targets, |grass, gpu| grass.remove_cell(res.residency, gpu));
         }
@@ -2901,8 +2895,8 @@ impl WorldStreamer {
 
     /// The placed container behind `entity`, in the drawn or staged full-detail cell that holds it.
     pub(crate) fn world_container(&self, entity: EntityId) -> Option<&PlacedContainer> {
-        let grid = self.container_cell.get(&entity)?;
-        self.full_cell(*grid)?.containers.get(&entity)
+        let grid = self.container_cells.cell_of(entity)?;
+        self.full_cell(grid)?.containers.get(&entity)
     }
 
     /// Takes the item out of the world: out of its cell's items, into the cell's removed set
@@ -3249,9 +3243,7 @@ impl WorldStreamer {
         for entity in res.ref_rows.keys() {
             self.entity_cell.remove(entity);
         }
-        for entity in res.containers.keys() {
-            self.container_cell.remove(entity);
-        }
+        self.container_cells.forget(res.containers.keys());
         self.animated_events.extend(
             res.animated_entities
                 .iter()
@@ -4373,7 +4365,7 @@ impl WorldStreamer {
         // despawns the bodies via the RemoveCellColliders pushed above. Reset the
         // physics-center tracker so the new content's first ring sync re-pushes.
         self.entity_cell.clear();
-        self.container_cell.clear();
+        self.container_cells.clear();
         self.pending_hides.clear();
         self.slot_writes.clear();
         self.buffered_runtime.clear();
@@ -6142,6 +6134,39 @@ fn process_request(request: &CellRequest, db: &DbClient, shared: &WorkerShared) 
     wrap(result)
 }
 
+/// What decides whether a placed reference registers as a container.
+#[derive(Clone, Copy, Debug)]
+struct ContainerRefKind {
+    /// Its base is a container record.
+    container_base: bool,
+    /// It stands on an editor marker model.
+    is_marker: bool,
+    /// It is in a reduced-detail cell.
+    is_lod: bool,
+    /// It is a runtime object the player dropped.
+    dropped: bool,
+}
+
+/// The container a placed reference registers as: one that spawns (not initially hidden), on a
+/// container base, not a marker, in a full-detail cell and placed by the game data, with a form
+/// key to keep its contents under.
+fn placed_container_of(
+    obj: &PlacedObject,
+    base_key: &str,
+    kind: ContainerRefKind,
+) -> Option<PlacedContainer> {
+    let registers = spawns(obj) && kind.container_base && !kind.is_marker && !kind.is_lod;
+    let form_key = obj
+        .form_key
+        .as_deref()
+        .filter(|_| registers && !kind.dropped)?;
+    Some(PlacedContainer {
+        entity: refr_entity_id(form_key),
+        ref_key: form_key.to_owned(),
+        base: base_key.to_owned(),
+    })
+}
+
 /// Builds the one-object payload of a dropped item: the reference `PlacedObject::runtime`
 /// describes, assembled like a placed one but always as a moving body.
 /// The reference a dropped stack is built as.
@@ -6533,16 +6558,16 @@ fn assemble_cell_payload<'a>(
                 collision.add_ref(obj, &mesh_path, transform, role);
             }
 
-            if let (false, false, Some(form_key)) = (is_lod, dropped, obj.form_key.as_deref())
-                && info.container
-                && !is_marker
-            {
-                result.containers.push(PlacedContainer {
-                    entity: refr_entity_id(form_key),
-                    ref_key: form_key.to_owned(),
-                    base: base_key.to_owned(),
-                });
-            }
+            result.containers.extend(placed_container_of(
+                obj,
+                base_key,
+                ContainerRefKind {
+                    container_base: info.container,
+                    is_marker,
+                    is_lod,
+                    dropped,
+                },
+            ));
 
             if let (false, Some(form_key)) = (is_lod, obj.form_key.as_deref()) {
                 interactables.push(InteractablePlacement {
@@ -7711,6 +7736,83 @@ mod tests {
         assert_eq!(lookup["DOOR_BLANK"].kind, nameless);
         assert_eq!(lookup["DOOR_NULL"].kind, nameless);
         assert_eq!(lookup["CHEST"].kind, ActivatorKind::Other);
+    }
+
+    const CHEST_REF: &str = "0C0F01:Test.esm";
+    const CHEST_BASE: &str = "0C0001:Test.esm";
+    const PLACED_CHEST: ContainerRefKind = ContainerRefKind {
+        container_base: true,
+        is_marker: false,
+        is_lod: false,
+        dropped: false,
+    };
+
+    fn chest_ref() -> PlacedObject {
+        PlacedObject::runtime(
+            CHEST_REF.to_owned(),
+            CHEST_BASE.to_owned(),
+            [0.0; 3],
+            0.0,
+            1,
+        )
+    }
+
+    #[test]
+    fn a_placed_container_registers_under_its_ref_key_with_its_base() {
+        assert_eq!(
+            placed_container_of(&chest_ref(), CHEST_BASE, PLACED_CHEST),
+            Some(PlacedContainer {
+                entity: refr_entity_id(CHEST_REF),
+                ref_key: CHEST_REF.to_owned(),
+                base: CHEST_BASE.to_owned(),
+            })
+        );
+    }
+
+    #[test]
+    fn markers_reduced_detail_dropped_and_non_container_refs_do_not_register() {
+        let cases = [
+            ContainerRefKind {
+                container_base: false,
+                ..PLACED_CHEST
+            },
+            ContainerRefKind {
+                is_marker: true,
+                ..PLACED_CHEST
+            },
+            ContainerRefKind {
+                is_lod: true,
+                ..PLACED_CHEST
+            },
+            ContainerRefKind {
+                dropped: true,
+                ..PLACED_CHEST
+            },
+        ];
+        for kind in cases {
+            assert_eq!(
+                placed_container_of(&chest_ref(), CHEST_BASE, kind),
+                None,
+                "{kind:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_hidden_container_or_one_without_a_form_key_does_not_register() {
+        let hidden = PlacedObject {
+            initially_hidden: true,
+            ..chest_ref()
+        };
+        let unkeyed = PlacedObject {
+            form_key: None,
+            ..chest_ref()
+        };
+        assert_eq!(placed_container_of(&hidden, CHEST_BASE, PLACED_CHEST), None);
+        assert_eq!(
+            placed_container_of(&unkeyed, CHEST_BASE, PLACED_CHEST),
+            None
+        );
     }
 
     #[test]

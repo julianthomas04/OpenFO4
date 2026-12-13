@@ -32,13 +32,16 @@ mod tests {
     fn the_catalog_finds_an_item_by_form_key_and_misses_an_unknown_one() {
         let catalog = PipBoyCatalog {
             items: vec![
-                definition("0AA001:Test.esm", "Pipe Wrench"),
-                definition("0AA002:Test.esm", "Spanner"),
+                definition("0AA001:Test.esm", "Flux Gizmo"),
+                definition("0AA002:Test.esm", "Quill Sprocket"),
             ],
             ..PipBoyCatalog::default()
         };
 
-        assert_eq!(catalog.item("0AA002:Test.esm").unwrap().name, "Spanner");
+        assert_eq!(
+            catalog.item("0AA002:Test.esm").unwrap().name,
+            "Quill Sprocket"
+        );
         assert_eq!(catalog.item("0AA003:Test.esm"), None);
     }
 }
