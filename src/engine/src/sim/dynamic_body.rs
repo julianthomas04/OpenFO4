@@ -149,11 +149,14 @@ pub(super) fn clamp_angvel(rb: &mut RigidBody, max: f32, wake: bool) {
 /// Bound a dynamic body's post-step state so a single instability can't
 /// compound into an explosion or poison the render readback, and return the
 /// pose to record for interpolation. A non-finite pose/velocity is recovered
-/// to the last good pose and the body is put to sleep (and logged, so a
-/// persistent source surfaces instead of being silently masked every frame);
-/// an over-speed body is clamped. `wake_up = false` throughout: this must not
-/// keep a settling body awake. Called only on the rare body that fails
-/// [`state_is_bounded`], so the common path never reaches here.
+/// to the last good pose at rest (and logged, so a persistent source surfaces
+/// instead of being silently masked every frame); rapier puts it to sleep
+/// once its island settles. It is not slept by hand: a body slept inside an
+/// awake island has its contacts left out of the solver, and rapier's contact
+/// recycling keeps them out after it wakes. An over-speed body is clamped.
+/// `wake_up = false` throughout: this must not keep a settling body awake.
+/// Called only on the rare body that fails [`state_is_bounded`], so the common
+/// path never reaches here.
 pub(super) fn sanitize_body(rb: &mut RigidBody, last_good: Pose) -> Pose {
     let pos = *rb.position();
     if !body_finite(&pos, rb) {
@@ -161,7 +164,6 @@ pub(super) fn sanitize_body(rb: &mut RigidBody, last_good: Pose) -> Pose {
         rb.set_linvel(Vec3::ZERO, false);
         rb.set_angvel(Vec3::ZERO, false);
         rb.set_position(last_good, false);
-        rb.sleep();
         return last_good;
     }
     clamp_linvel(rb, MAX_DYN_LINVEL, false);
@@ -288,15 +290,17 @@ mod tests {
     }
 
     #[test]
-    fn sanitising_a_non_finite_body_restores_the_last_good_pose_and_puts_it_to_sleep() {
+    fn sanitising_a_non_finite_body_restores_the_last_good_pose_at_rest_and_leaves_it_awake() {
         let mut body = dynamic_body();
         body.set_position(Pose::from_translation(Vec3::new(f32::NAN, 0.0, 0.0)), false);
         body.set_linvel(Vec3::new(5.0, 0.0, 0.0), false);
+        body.set_angvel(Vec3::new(0.0, 3.0, 0.0), false);
         let good = Pose::from_translation(Vec3::new(7.0, 8.0, 9.0));
         let pose = sanitize_body(&mut body, good);
         assert_eq!(pose.translation, good.translation);
         assert_eq!(body.translation(), good.translation);
         assert_eq!(body.linvel(), Vec3::ZERO);
-        assert!(body.is_sleeping());
+        assert_eq!(body.angvel(), Vec3::ZERO);
+        assert!(!body.is_sleeping());
     }
 }
