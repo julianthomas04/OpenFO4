@@ -7,6 +7,7 @@ use std::time::Instant;
 use glam::Vec3;
 use rapier3d::prelude::*;
 
+use self::pass_sleep_state::PassSleepState;
 use super::bake::{BakedCellColliders, CachedShape, RagdollBake, ShapeKey};
 use super::carry::{ReleaseReason, THROW_MAX_SPEED};
 use super::collider_user_data::{
@@ -729,12 +730,15 @@ impl PhysicsContext {
         self.dirty = false;
     }
 
-    /// A zero-time pipeline step, then the settling of the bodies that waited for it.
+    /// A zero-time pipeline step, then the settling of the bodies that waited for it. Every
+    /// other body that was ready to sleep keeps the sleep state it had (see [`PassSleepState`]).
     fn run_contact_pass(&mut self) {
+        let resting = PassSleepState::of_resting_bodies(&self.world);
         let dt = self.world.integration_parameters.dt;
         self.world.integration_parameters.dt = 0.0;
         self.world.step_with_events(self.ragdolls.hooks(), &());
         self.world.integration_parameters.dt = dt;
+        resting.restore(&mut self.world);
         self.settle_activated_bodies();
     }
 
@@ -1750,6 +1754,7 @@ fn ragdoll_placement(
 
 mod audit;
 mod carried;
+mod pass_sleep_state;
 pub(super) mod pick;
 
 #[cfg(test)]
