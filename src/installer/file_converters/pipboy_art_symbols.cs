@@ -37,6 +37,26 @@ namespace AssetConverter
             return new ResolvedSymbol(character, frames);
         }
 
+        /// <summary>
+        /// The frames of a map marker symbol: its <see cref="PipboyArtCatalog.DiscoveredLabel"/> frame and the
+        /// <see cref="PipboyArtCatalog.UndiscoveredLabel"/> frame right after it, or only the first frame for a class of
+        /// <see cref="PipboyArtCatalog.MarkerClassesWithoutDiscovery"/>.
+        /// </summary>
+        public static ResolvedSymbol Marker(ClassClipSource marker, PipboySwfTree tree)
+        {
+            int character = tree.CharacterOfClass(marker.ClassName);
+            if (PipboyArtCatalog.MarkerClassesWithoutDiscovery.Contains(marker.ClassName, StringComparer.Ordinal))
+                return new ResolvedSymbol(character, [1]);
+            if (!tree.IsSprite(character))
+                throw new SwfFormatException($"Clip '{marker.ClipId}': marker symbol '{marker.ClassName}' has no timeline, so no discovered and undiscovered frames.");
+            int discovered = tree.FrameOfLabel(character, PipboyArtCatalog.DiscoveredLabel);
+            int undiscovered = tree.FrameOfLabel(character, PipboyArtCatalog.UndiscoveredLabel);
+            if (undiscovered != discovered + 1)
+                throw new SwfFormatException(
+                    $"Clip '{marker.ClipId}': marker symbol '{marker.ClassName}' labels frame {undiscovered} '{PipboyArtCatalog.UndiscoveredLabel}', not the frame after its '{PipboyArtCatalog.DiscoveredLabel}' frame {discovered}.");
+            return new ResolvedSymbol(character, [discovered, undiscovered]);
+        }
+
         static int LabelledFrame(NamedSymbolClipSource source, int character, string label, PipboySwfTree tree) =>
             tree.IsSprite(character)
                 ? tree.FrameOfLabel(character, label)

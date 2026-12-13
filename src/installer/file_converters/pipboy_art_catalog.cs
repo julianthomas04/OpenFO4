@@ -73,7 +73,7 @@ namespace AssetConverter
     public sealed record MovieClipSource(string ClipId, string Movie, bool TightBounds = false);
 
     /// <summary>
-    /// Which game movies and symbols become which Pip-Boy art clips. Symbols are named by class, instance path or frame label; the clip
+    /// Which game movies and symbols become which Pip-Boy and HUD art clips. Symbols are named by class, instance path or frame label; the clip
     /// ids are the contract with the engine's <c>pipboy_art.rs</c>. Counts and enumerations the movies state (the map marker classes, the
     /// condition figures) are read from them at conversion time.
     /// </summary>
@@ -86,6 +86,7 @@ namespace AssetConverter
         public const string Shell = "PipboyMenu.swf";
         public const string LevelUpMenu = "LevelUpMenu.swf";
         public const string LoadingScreen = "LoadingMenu.swf";
+        public const string HudMenu = "HUDMenu.swf";
 
         public const string PerkCardClassPrefix = "PerkClip";
         public const string PerkMovieFolder = @"Components\VaultBoys\Perks\";
@@ -261,6 +262,44 @@ namespace AssetConverter
         /// <summary>The marker clips of a class list: type <c>n</c> is drawn by the symbol of the list's <c>n</c>th class.</summary>
         public static IReadOnlyList<ClassClipSource> MarkerSources(IReadOnlyList<string> classNames) =>
             [.. classNames.Select((className, type) => new ClassClipSource(MarkerClipId(type), MapPage, className))];
+
+        /// <summary>The frame labels of a location marker symbol's two states; the clip shows the discovered state first.</summary>
+        public const string DiscoveredLabel = "Discovered";
+        public const string UndiscoveredLabel = "Undiscovered";
+
+        /// <summary>
+        /// The marker classes whose symbols draw one state instead of a <see cref="DiscoveredLabel"/> and an <see cref="UndiscoveredLabel"/>
+        /// frame: doors, quest targets, the player's own marker and position and the power armour. Their clips are the first frame only.
+        /// </summary>
+        public static readonly IReadOnlyList<string> MarkerClassesWithoutDiscovery =
+            ["DoorMarker", "QuestMarker", "QuestMarkerDoor", "PlayerSetMarker", "PlayerLocMarker", "PowerArmorLocMarker"];
+
+        /// <summary>
+        /// The marker classes of the map's list that the HUD defines no symbol for, so they get no HUD clip: the compass draws a quest door
+        /// with its own quest door symbol, and the player's position is the compass itself.
+        /// </summary>
+        public static readonly IReadOnlyList<string> MarkerClassesNotOnTheHud = ["QuestMarkerDoor", "PlayerLocMarker"];
+
+        public static string HudMarkerClipId(int markerType) => string.Create(CultureInfo.InvariantCulture, $"hud/marker/{markerType}");
+
+        /// <summary>
+        /// The HUD compass clips of the map's class list: type <c>n</c> is drawn by the HUD's symbol of the list's <c>n</c>th class, except
+        /// for the classes in <see cref="MarkerClassesNotOnTheHud"/>.
+        /// </summary>
+        public static IReadOnlyList<ClassClipSource> HudMarkerSources(IReadOnlyList<string> classNames) =>
+            [.. classNames.Select((className, type) => new ClassClipSource(HudMarkerClipId(type), HudMenu, className))
+                .Where(marker => !MarkerClassesNotOnTheHud.Contains(marker.ClassName, StringComparer.Ordinal))];
+
+        public const string HudPlayerSetClipId = "hud/player_set";
+
+        /// <summary>
+        /// HUD symbols besides the location markers: the compass marker of the player's own map marker, which the compass marker widget's
+        /// <c>PlayerSet</c> frame shows as the <c>PlayerSetMarker</c> symbol, untransformed.
+        /// </summary>
+        public static IReadOnlyList<NamedSymbolClipSource> HudSymbols { get; } =
+        [
+            Icon(HudPlayerSetClipId, HudMenu, Class("PlayerSetMarker")),
+        ];
 
         public static readonly IReadOnlyList<string> SpecialNames =
             ["Strength", "Perception", "Endurance", "Charisma", "Intelligence", "Agility", "Luck"];

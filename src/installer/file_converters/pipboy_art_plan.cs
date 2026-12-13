@@ -15,7 +15,8 @@ namespace AssetConverter
 
     /// <summary>
     /// Every clip the export makes: the symbol clips with the way each symbol is found, and the clips of whole movies. Built from the
-    /// catalog and from what the movies themselves state (the damage type count, the map marker classes, the perk card symbols, the
+    /// catalog and from what the movies themselves state (the damage type count, the map marker classes the Pip-Boy map and the HUD
+    /// compass clips follow, the perk card symbols, the
     /// condition figures and Vault Boy movies the archive holds).
     /// </summary>
     internal sealed partial record PipboyArtPlan(IReadOnlyList<SymbolWork> Symbols, IReadOnlyList<MovieClipSource> Movies)
@@ -35,9 +36,9 @@ namespace AssetConverter
             int damageTypeCount = DamageTypeCount(inventory);
             PipboyArtCatalog.RequireMatchingTypeCount(damageTypeCount);
             symbols.AddRange(PipboyArtCatalog.NamedSymbols.Concat(PipboyArtCatalog.PerkChartSymbols).Concat(PipboyArtCatalog.InterfaceSymbols)
-                .Concat(PipboyArtCatalog.DamageIcons(damageTypeCount)).Select(Named));
-            symbols.AddRange(PipboyArtCatalog.MarkerSources(MarkerClasses(Require(movies, PipboyArtCatalog.MapPage))).Select(marker =>
-                new SymbolWork(marker.ClipId, marker.Movie, null, ArtColour.Mask, tree => new ResolvedSymbol(tree.CharacterOfClass(marker.ClassName), [1]))));
+                .Concat(PipboyArtCatalog.HudSymbols).Concat(PipboyArtCatalog.DamageIcons(damageTypeCount)).Select(Named));
+            var markerClasses = MarkerClasses(Require(movies, PipboyArtCatalog.MapPage));
+            symbols.AddRange(PipboyArtCatalog.MarkerSources(markerClasses).Concat(PipboyArtCatalog.HudMarkerSources(markerClasses)).Select(Marker));
             symbols.AddRange(PerkCards(Require(movies, PipboyArtCatalog.LevelUpMenu)));
 
             var wholeMovies = new List<MovieClipSource>(PipboyArtCatalog.SpecialMovies);
@@ -53,6 +54,9 @@ namespace AssetConverter
 
         static SymbolWork Named(NamedSymbolClipSource source) =>
             new(source.ClipId, source.Movie, null, source.Colour, tree => PipboyArtSymbols.Sequence(source, tree));
+
+        static SymbolWork Marker(ClassClipSource marker) =>
+            new(marker.ClipId, marker.Movie, null, ArtColour.Mask, tree => PipboyArtSymbols.Marker(marker, tree));
 
         public static ArtMovie Require(IReadOnlyDictionary<string, ArtMovie> movies, string source) =>
             movies.TryGetValue(source, out ArtMovie? movie)
