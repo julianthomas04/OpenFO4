@@ -209,7 +209,7 @@ use crate::rendering::{
     texture::Texture,
     texture_streaming::{
         ResidencyPolicy, TextureFeedback, TextureResidency, demand::ScreenView,
-        readiness::TextureReadiness,
+        pinned::FramePinnedTextures, readiness::TextureReadiness,
     },
     water::{CameraWater, WaterSetting, WaterStage, water_panel},
     weather::{
@@ -4662,10 +4662,12 @@ impl State {
                 cube_array: &mut self.cube_array,
             },
         );
-        self.characters
-            .note_texture_demand(&mut self.texture_residency);
-        self.grass.note_texture_demand(&mut self.texture_residency);
-        self.pipboy.note_texture_demand(&mut self.texture_residency);
+        FramePinnedTextures {
+            characters: &self.characters,
+            grass: &self.grass,
+            pipboy: &self.pipboy,
+        }
+        .note_demand(&mut self.texture_residency);
         drop(characters_span);
         let collision_wireframe_span = tracing::info_span!("collision_wireframe").entered();
         if self.collision_wireframe {

@@ -1,6 +1,7 @@
 pub mod demand;
 pub mod feedback;
 pub mod material;
+pub mod pinned;
 pub mod policy;
 pub mod read_failure;
 pub mod readiness;
