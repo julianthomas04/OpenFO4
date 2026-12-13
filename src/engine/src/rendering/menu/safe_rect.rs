@@ -1,7 +1,8 @@
-//! The loading screen's script locks clips to the visible rectangle's safe zone with
+//! The interface scripts lock clips to the visible rectangle's safe zone with
 //! `GlobalFunc.LockToSafeRect`: it moves a clip's registration point to the anchor, and the clip's
-//! contents follow. The anchors the screen uses are the left edge, which moves a clip sideways
-//! only, and the bottom-right corner.
+//! contents follow. The loading screen uses the left edge, which moves a clip sideways only, and
+//! the bottom-right corner; the HUD uses the bottom centre, half way between the safe zone's left
+//! and right edges.
 
 use crate::rendering::game_settings::SafeZone;
 use crate::rendering::hud::layout::Layout;
@@ -11,6 +12,7 @@ use crate::ui_layout::{PlacementKey, UiLayout, UiLayoutError};
 pub enum Anchor {
     Left,
     BottomRight,
+    BottomCenter,
 }
 
 impl Anchor {
@@ -22,6 +24,10 @@ impl Anchor {
             Self::Left => (left + safe_zone.x - origin.0, 0.0),
             Self::BottomRight => (
                 right - safe_zone.x - origin.0,
+                bottom - safe_zone.y - origin.1,
+            ),
+            Self::BottomCenter => (
+                f32::midpoint(left, right) - origin.0,
                 bottom - safe_zone.y - origin.1,
             ),
         }
@@ -104,5 +110,22 @@ mod tests {
         let fit = Layout::for_stage(1280.0, 720.0, 1280.0, 720.0);
         let (x, y) = Anchor::BottomRight.shift(&fit, SAFE, ORIGIN);
         assert_eq!((ORIGIN.0 + x, ORIGIN.1 + y), (1280.0 - 50.0, 720.0 - 36.0));
+    }
+
+    #[test]
+    fn the_bottom_centre_anchor_centres_the_registration_point_above_the_safe_zones_bottom() {
+        for (fb, centre_x, bottom) in [
+            ((1280.0, 720.0), 640.0, 720.0),
+            ((1440.0, 1080.0), 640.0, 840.0),
+            ((2560.0, 1080.0), 640.0, 720.0),
+        ] {
+            let fit = Layout::for_stage(1280.0, 720.0, fb.0, fb.1);
+            let (x, y) = Anchor::BottomCenter.shift(&fit, SAFE, ORIGIN);
+            assert_eq!(
+                (ORIGIN.0 + x, ORIGIN.1 + y),
+                (centre_x, bottom - 36.0),
+                "{fb:?}"
+            );
+        }
     }
 }
