@@ -47,9 +47,10 @@ impl SafeZone {
 
 #[derive(Debug, Clone)]
 pub struct GameSettings {
-    /// The world's horizontal field of view in Bethesda degrees at 16:9, from
-    /// `fDefault1stPersonFOV` (the engine has only a first-person view).
-    pub world_fov_beth: f32,
+    /// The first-person field of view in Bethesda degrees, horizontal at 16:9 (`fDefault1stPersonFOV`).
+    /// Captures show vanilla draws the world with it in first person and ignores `fDefaultWorldFOV`
+    /// there.
+    pub first_person_fov_beth: f32,
     pub ui_colours: UiColours,
     pub safe_zone: SafeZone,
     pub shadows: ShadowConfig,
@@ -76,6 +77,12 @@ pub struct GameSettings {
 }
 
 impl GameSettings {
+    /// The base field of view of the walking player's world camera, in the convention of
+    /// [`Self::first_person_fov_beth`]: `override_beth` when a dev override is given.
+    pub fn world_fov_beth(&self, override_beth: Option<f32>) -> f32 {
+        override_beth.unwrap_or(self.first_person_fov_beth)
+    }
+
     /// Reads the INI cascade the installer copied into `<asset_root>/data`.
     pub fn load(asset_root: &Path) -> Result<Self, IniError> {
         Self::from_ini(&GameIni::load(&asset_root.join(layout::DATA_DIR))?)
@@ -85,7 +92,7 @@ impl GameSettings {
         let shadows = ShadowConfig::from_ini(ini)?;
         let loaded_grid = LoadedGrid::from_ini(ini, MAX_GRIDS_TO_LOAD)?;
         Ok(Self {
-            world_fov_beth: ini.require_valid::<f32>(
+            first_person_fov_beth: ini.require_valid::<f32>(
                 WORLD_FOV,
                 "a number above 0 and below 180",
                 |fov| *fov > 0.0 && *fov < 180.0,
@@ -135,7 +142,7 @@ mod tests {
     #[test]
     fn a_complete_ini_gives_the_settings() {
         let settings = GameSettings::from_ini(&ini_with("")).unwrap();
-        assert!((settings.world_fov_beth - 80.0).abs() < 1e-6);
+        assert!((settings.first_person_fov_beth - 85.0).abs() < 1e-6);
         assert_eq!(settings.loaded_grid.radius(), 3);
         assert_eq!(settings.grass_placement.min_grass_size, 30);
         assert_eq!(settings.texture_streaming.max_anisotropy, 8);
@@ -178,7 +185,7 @@ mod tests {
         let settings = GameSettings::load(root.path()).unwrap();
 
         assert_eq!(settings.texture_streaming.max_anisotropy, 4);
-        assert!((settings.world_fov_beth - 80.0).abs() < 1e-6);
+        assert!((settings.first_person_fov_beth - 85.0).abs() < 1e-6);
     }
 
     #[test]
@@ -214,13 +221,12 @@ mod tests {
             let settings =
                 GameSettings::from_ini(&ini_with(&format!("fDefault1stPersonFOV={fov}\n")))
                     .unwrap();
-            assert!((settings.world_fov_beth - fov).abs() < 1e-6);
+            assert!((settings.first_person_fov_beth - fov).abs() < 1e-6);
         }
     }
 
     #[test]
-    fn the_world_is_drawn_with_the_first_person_setting_at_16_by_9_and_4_by_3_whatever_the_world_setting_says()
-     {
+    fn the_world_is_drawn_with_the_first_person_setting_at_16_by_9_and_4_by_3() {
         let projected = |ini: &str, aspect: f32| {
             let settings = GameSettings::from_ini(&ini_with(ini)).unwrap();
             let camera = crate::rendering::camera::Camera {
@@ -228,7 +234,7 @@ mod tests {
                 target: glam::Vec3::NEG_Z,
                 up: glam::Vec3::Y,
                 aspect,
-                fovy: crate::rendering::beth_fov_to_vertical(settings.world_fov_beth),
+                fovy: crate::rendering::beth_fov_to_vertical(settings.first_person_fov_beth),
                 znear: 0.5,
                 zfar: 1000.0,
             };
@@ -247,12 +253,25 @@ mod tests {
             "the vertical angle is kept: {vertical}"
         );
         assert!((horizontal - 64.4).abs() < 0.1, "{horizontal}");
+    }
 
-        let (vertical, _) = projected("fDefaultWorldFOV=30\nfDefault1stPersonFOV=80\n", 16.0 / 9.0);
-        assert!(
-            (vertical - 50.54).abs() < 0.01,
-            "fDefaultWorldFOV must not matter: {vertical}"
-        );
+    #[test]
+    fn the_world_camera_takes_its_angle_from_the_first_person_key_and_not_from_the_world_key() {
+        let world_fov = |ini: &str, override_beth: Option<f32>| {
+            GameSettings::from_ini(&ini_with(ini))
+                .unwrap()
+                .world_fov_beth(override_beth)
+        };
+        let base = world_fov("", None);
+        assert!((base - 85.0).abs() < 1e-6, "{base}");
+
+        let other_world_key = world_fov("[Display]\nfDefaultWorldFOV=30\n", None);
+        assert_eq!(other_world_key, base);
+
+        let other_first_person_key = world_fov("fDefault1stPersonFOV=63\n", None);
+        assert!((other_first_person_key - 63.0).abs() < 1e-6);
+
+        assert_eq!(world_fov("", Some(55.0)), 55.0);
     }
 
     #[test]

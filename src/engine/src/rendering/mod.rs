@@ -457,8 +457,8 @@ enum InputMode {
     Fly,
 }
 
-/// Sprint widens the FOV. The magnitude and ramp rate are feel-tuned against
-/// footage, in Beth FOV degrees.
+/// Sprint widens the FOV. The magnitude and ramp rate are feel-tuned against footage, not
+/// measured, in Beth FOV degrees; the sprint widening of vanilla's world is not captured.
 const SPRINT_FOV_ADJUST: f32 = 10.0;
 const FOV_ADJUST_PER_SEC: f32 = 45.0;
 
@@ -759,9 +759,10 @@ pub struct State {
     grab_input: GrabInput,
     /// Reach and grab hold of the E key, from one source.
     pick: PickSettings,
-    /// Base world FOV in Bethesda convention (horizontal at a 16:9 base), from the INI cascade's
-    /// `fDefault1stPersonFOV`: vanilla draws the world with it in first person, the only view the
-    /// engine has, and ignores `fDefaultWorldFOV` there.
+    /// Base world FOV in Bethesda convention (horizontal at a 16:9 base) of the walk and fly
+    /// cameras: the INI cascade's `fDefault1stPersonFOV`, or the `OPENFO4_FOV` override. Vanilla
+    /// draws the world with that key in first person and ignores `fDefaultWorldFOV` there; what
+    /// its free camera uses is not captured.
     world_fov_beth: f32,
     /// Additive FOV adjust in Beth degrees, ramped toward its target each
     /// frame, like the vanilla camera's FOV adjust. Sprint widens through this
@@ -1476,7 +1477,7 @@ impl State {
         // Camera. Base FOV comes from the game INI cascade the installer
         // copies (step 2d), validated at startup.
         let overrides = SceneOverrides::from_env()?;
-        let world_fov_beth = overrides.world_fov.unwrap_or(settings.world_fov_beth);
+        let world_fov_beth = settings.world_fov_beth(overrides.world_fov);
         tracing::info!(
             "world FOV {world_fov_beth} ({:.1}° vertical)",
             beth_fov_to_vertical(world_fov_beth),
@@ -5160,7 +5161,7 @@ bUseWaterReflections=0
 [TerrainManager]
 fBlockMaximumDistance=120000.0
 [Interface]
-fDefault1stPersonFOV=80
+fDefault1stPersonFOV=85
 fSafeZoneXWide=50.0
 iHUDColorR=51
 iHUDColorG=229
