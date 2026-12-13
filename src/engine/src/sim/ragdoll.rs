@@ -683,9 +683,11 @@ impl RagdollManager {
                         && !self.live.contains_key(*entity)
                         && within_radius(slot.placement.grid, center, radius)
                 })
-                .map(|(entity, _)| *entity)
-                .take(MAX_SPAWNS_PER_RECONCILE + 1),
+                .map(|(entity, _)| *entity),
         );
+        // The slot map's order differs between runs: spawning in entity order makes which
+        // ragdolls a reconcile spawns, and so the simulation, reproducible.
+        entities.sort_unstable_by_key(|entity| entity.0);
         if entities.len() > MAX_SPAWNS_PER_RECONCILE {
             entities.truncate(MAX_SPAWNS_PER_RECONCILE);
             more_pending = true;
