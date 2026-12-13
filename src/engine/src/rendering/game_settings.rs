@@ -22,7 +22,8 @@ use crate::rendering::water::WaterConfig;
 use crate::rendering::world_streamer::MAX_GRIDS_TO_LOAD;
 use crate::video::MenuVideoSettings;
 
-const WORLD_FOV: IniKey = IniKey::new("Interface", "fDefaultWorldFOV");
+/// The key the world is drawn with in first person: vanilla ignores `fDefaultWorldFOV` there.
+const WORLD_FOV: IniKey = IniKey::new("Interface", "fDefault1stPersonFOV");
 const SAFE_ZONE_X: IniKey = IniKey::new("Interface", "fSafeZoneXWide");
 /// The vertical safe-zone margin the game uses: its INI key is misspelled in every shipped INI
 /// ("fSafeZoneYWid"), so the game's built-in value applies.
@@ -46,7 +47,8 @@ impl SafeZone {
 
 #[derive(Debug, Clone)]
 pub struct GameSettings {
-    /// Horizontal field of view in Bethesda degrees at 16:9.
+    /// The world's horizontal field of view in Bethesda degrees at 16:9, from
+    /// `fDefault1stPersonFOV` (the engine has only a first-person view).
     pub world_fov_beth: f32,
     pub ui_colours: UiColours,
     pub safe_zone: SafeZone,
@@ -133,7 +135,7 @@ mod tests {
     #[test]
     fn a_complete_ini_gives_the_settings() {
         let settings = GameSettings::from_ini(&ini_with("")).unwrap();
-        assert!((settings.world_fov_beth - 75.0).abs() < 1e-6);
+        assert!((settings.world_fov_beth - 80.0).abs() < 1e-6);
         assert_eq!(settings.loaded_grid.radius(), 3);
         assert_eq!(settings.grass_placement.min_grass_size, 30);
         assert_eq!(settings.texture_streaming.max_anisotropy, 8);
@@ -176,7 +178,7 @@ mod tests {
         let settings = GameSettings::load(root.path()).unwrap();
 
         assert_eq!(settings.texture_streaming.max_anisotropy, 4);
-        assert!((settings.world_fov_beth - 75.0).abs() < 1e-6);
+        assert!((settings.world_fov_beth - 80.0).abs() < 1e-6);
     }
 
     #[test]
@@ -198,25 +200,59 @@ mod tests {
     }
 
     #[test]
-    fn the_field_of_view_must_be_a_usable_angle() {
-        for text in [
-            "fDefaultWorldFOV=0\n",
-            "fDefaultWorldFOV=180\n",
-            "fDefaultWorldFOV=-70\n",
-            "fDefaultWorldFOV=NaN\n",
-            "fDefaultWorldFOV=wide\n",
-        ] {
-            let error = GameSettings::from_ini(&ini_with(text)).unwrap_err();
-            assert!(error.to_string().contains("fDefaultWorldFOV"), "{text}");
+    fn the_first_person_field_of_view_must_be_a_usable_angle() {
+        let key = "fDefault1stPersonFOV";
+        for value in ["0", "180", "-70", "NaN", "wide"] {
+            let error = GameSettings::from_ini(&ini_with(&format!("{key}={value}\n"))).unwrap_err();
+            assert!(error.to_string().contains(key), "{key}={value}: {error}");
         }
     }
 
     #[test]
-    fn the_field_of_view_accepts_the_open_interval() {
+    fn the_first_person_field_of_view_accepts_the_open_interval() {
         for fov in [0.5, 70.0, 179.5] {
-            let settings = GameSettings::from_ini(&ini_with(&format!("fDefaultWorldFOV={fov}\n")));
-            assert!((settings.unwrap().world_fov_beth - fov).abs() < 1e-6);
+            let settings =
+                GameSettings::from_ini(&ini_with(&format!("fDefault1stPersonFOV={fov}\n")))
+                    .unwrap();
+            assert!((settings.world_fov_beth - fov).abs() < 1e-6);
         }
+    }
+
+    #[test]
+    fn the_world_is_drawn_with_the_first_person_setting_at_16_by_9_and_4_by_3_whatever_the_world_setting_says()
+     {
+        let projected = |ini: &str, aspect: f32| {
+            let settings = GameSettings::from_ini(&ini_with(ini)).unwrap();
+            let camera = crate::rendering::camera::Camera {
+                eye: glam::Vec3::ZERO,
+                target: glam::Vec3::NEG_Z,
+                up: glam::Vec3::Y,
+                aspect,
+                fovy: crate::rendering::beth_fov_to_vertical(settings.world_fov_beth),
+                znear: 0.5,
+                zfar: 1000.0,
+            };
+            let projection = camera.projection_matrix();
+            let vertical = 2.0 * (1.0 / projection.y_axis.y).atan().to_degrees();
+            let horizontal = 2.0 * (1.0 / projection.x_axis.x).atan().to_degrees();
+            (vertical, horizontal)
+        };
+        let (vertical, horizontal) = projected("fDefault1stPersonFOV=80\n", 16.0 / 9.0);
+        assert!((vertical - 50.54).abs() < 0.01, "{vertical}");
+        assert!((horizontal - 80.0).abs() < 0.01, "{horizontal}");
+
+        let (vertical, horizontal) = projected("fDefault1stPersonFOV=80\n", 4.0 / 3.0);
+        assert!(
+            (vertical - 50.54).abs() < 0.01,
+            "the vertical angle is kept: {vertical}"
+        );
+        assert!((horizontal - 64.4).abs() < 0.1, "{horizontal}");
+
+        let (vertical, _) = projected("fDefaultWorldFOV=30\nfDefault1stPersonFOV=80\n", 16.0 / 9.0);
+        assert!(
+            (vertical - 50.54).abs() < 0.01,
+            "fDefaultWorldFOV must not matter: {vertical}"
+        );
     }
 
     #[test]

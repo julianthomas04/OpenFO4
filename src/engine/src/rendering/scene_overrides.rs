@@ -112,7 +112,7 @@ struct OverrideEnv {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct SceneOverrides {
     pub look: Option<SpawnLook>,
-    /// The world field of view in the convention of `fDefaultWorldFOV`, in place of the INI's.
+    /// The world field of view in the convention of `fDefault1stPersonFOV`, in place of the INI's.
     pub world_fov: Option<f32>,
     /// The hour of the day to start at with the world clock paused.
     pub hour: Option<f32>,

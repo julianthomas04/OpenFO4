@@ -471,7 +471,7 @@ fn player_location(streamer: &WorldStreamer) -> PlayerLocation<'_> {
 }
 
 /// Bethesda INI FOV (horizontal at a 16:9 base, Hor+ scaling) -> the vertical
-/// FOV the projection wants. fDefaultWorldFOV=70 comes out at 43.0° vertical.
+/// FOV the projection wants. fDefault1stPersonFOV=80 comes out at 50.5° vertical.
 fn beth_fov_to_vertical(fov_deg: f32) -> f32 {
     2.0 * ((fov_deg.to_radians() / 2.0).tan() * (9.0 / 16.0))
         .atan()
@@ -759,8 +759,9 @@ pub struct State {
     grab_input: GrabInput,
     /// Reach and grab hold of the E key, from one source.
     pick: PickSettings,
-    /// Base world FOV in Bethesda convention (horizontal at a 16:9 base),
-    /// from the INI cascade (`fDefaultWorldFOV`).
+    /// Base world FOV in Bethesda convention (horizontal at a 16:9 base), from the INI cascade's
+    /// `fDefault1stPersonFOV`: vanilla draws the world with it in first person, the only view the
+    /// engine has, and ignores `fDefaultWorldFOV` there.
     world_fov_beth: f32,
     /// Additive FOV adjust in Beth degrees, ramped toward its target each
     /// frame, like the vanilla camera's FOV adjust. Sprint widens through this
@@ -5159,7 +5160,7 @@ bUseWaterReflections=0
 [TerrainManager]
 fBlockMaximumDistance=120000.0
 [Interface]
-fDefaultWorldFOV=75
+fDefault1stPersonFOV=80
 fSafeZoneXWide=50.0
 iHUDColorR=51
 iHUDColorG=229
