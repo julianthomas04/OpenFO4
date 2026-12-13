@@ -9,7 +9,8 @@ namespace AssetConverter.Pipeline
     {
         public const string Name = "physics-cache-only";
 
-        public static string Usage => $"Usage: {Name}";
+        public static string Usage =>
+            $"Usage: {Name} [{LaunchArguments.InstallDirectoryFlag} <folder>] [{LaunchArguments.GameDirectoryFlag} <folder>]";
 
         /// <summary>A built engine is always required, whatever <see cref="GameFiles.Required"/> says: the install stage alone would only warn about a checkout without one, and this command has nothing else to do.</summary>
         /// <param name="game">The game files the checkout has built.</param>

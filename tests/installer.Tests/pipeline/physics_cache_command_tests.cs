@@ -105,6 +105,12 @@ namespace InstallerTests.Pipeline
         }
 
         [Fact]
+        public void TheUsageNamesTheFolderOptionsLikeTheOtherDevCommands()
+        {
+            Assert.Equal("Usage: physics-cache-only [--install-dir <folder>] [--game-dir <folder>]", PhysicsCacheCommand.Usage);
+        }
+
+        [Fact]
         public void AnInstallThatCannotTakeTheGameFailsTheCommandBeforeTheBake()
         {
             var stages = new RecordingStages(Locations);
