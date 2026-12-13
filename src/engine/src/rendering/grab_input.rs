@@ -1,7 +1,8 @@
 //! The carry controls, matched to measurements of vanilla Fallout 4: holding E on a loose body
 //! grabs it and the grab latches; a later E tap drops it when that tap is let go; R charges a
 //! throw while held and throws on release; the left and right mouse buttons spin the carried
-//! body while held. Pure: events, frame starts and R's times in, [`GrabAction`]s and the spin out.
+//! body while held. E on a placed container takes from it instead. Pure: events, frame starts
+//! and R's times in, [`GrabAction`]s and the spin out.
 
 use std::time::{Duration, Instant};
 
@@ -13,6 +14,8 @@ pub(super) enum AimTarget {
     Nothing,
     /// A load door or an animated object: activated as soon as E goes down.
     Activatable,
+    /// A placed container: E takes the selected stack out of it.
+    Container(EntityId),
     /// A loose body the player may try to grab.
     Grabbable(EntityId),
     /// A placed item and what the sim says of its body.
@@ -75,17 +78,24 @@ pub(super) fn ref_pick_class(
 }
 
 impl AimTarget {
-    /// What the crosshair rests on for a ref of `class`: a door or animated object, an item (and
-    /// what its body allows), a loose body, or nothing. Only the closures of the branches taken
-    /// run.
+    /// What the crosshair rests on for a ref of `class`: a container, a door or animated object,
+    /// an item (and what its body allows), a loose body, or nothing. Only the closures of the
+    /// branches taken run.
     pub(super) fn resolve(
         class: PickClass,
         entity: EntityId,
+        is_container: impl FnOnce(EntityId) -> bool,
         is_grabbable: impl FnOnce(EntityId) -> bool,
         can_carry: impl FnOnce(EntityId) -> bool,
     ) -> Self {
         match class {
-            PickClass::Activator => Self::Activatable,
+            PickClass::Activator => {
+                if is_container(entity) {
+                    Self::Container(entity)
+                } else {
+                    Self::Activatable
+                }
+            }
             PickClass::Item => {
                 let body = if can_carry(entity) {
                     ItemBody::Carriable
@@ -102,7 +112,7 @@ impl AimTarget {
     }
 
     /// While a body is carried the crosshair ray hits that body, so an item or loose body under
-    /// it is no target; a door still is.
+    /// it is no target; a door or a container still is.
     pub(super) fn while_carrying(self, carrying: bool) -> Self {
         match self {
             Self::Item { .. } | Self::Grabbable(_) if carrying => Self::Nothing,
@@ -110,10 +120,13 @@ impl AimTarget {
         }
     }
 
-    /// Whether E does something at once or on release here: a door or animated object, or an
-    /// item. A loose body only grabs on a hold.
+    /// Whether E does something at once or on release here: a door or animated object, a
+    /// container, or an item. A loose body only grabs on a hold.
     pub(super) fn is_interactible(self) -> bool {
-        matches!(self, Self::Activatable | Self::Item { .. })
+        matches!(
+            self,
+            Self::Activatable | Self::Container(_) | Self::Item { .. }
+        )
     }
 
     /// Whether this is the placed item `entity`.
@@ -132,7 +145,24 @@ pub(super) enum GrabAction {
     PickUp(EntityId),
     /// Tell the player the movable item E is held on is too heavy to carry.
     ReportTooHeavy,
+    /// Take the selected stack out of the placed container.
+    TakeFromContainer(EntityId),
 }
+
+/// An edge of a key: when it goes down or when it comes up.
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+enum KeyEdge {
+    #[expect(
+        dead_code,
+        reason = "the other edge, for when the vanilla capture settles the assumption below"
+    )]
+    Press,
+    Release,
+}
+
+/// The edge of E that takes from a container. Assumption, not yet measured in vanilla (pending
+/// the vanilla capture job): the edge an item pickup uses, the release.
+const CONTAINER_TAKE_EDGE: KeyEdge = KeyEdge::Release;
 
 /// A command for the carried body, sent to the sim as is.
 #[derive(Copy, Clone, PartialEq, Debug)]
@@ -235,6 +265,9 @@ enum HeldTarget {
     /// An item without a movable body: no grab, no report, its release picks it up, however long
     /// E was down.
     FixedItem,
+    /// A placed container: no grab, no report; its release takes from it, however long E was
+    /// down.
+    Container,
 }
 
 /// E's hold as the frames count it, measured on the original (2026-11-14): at 60 fps no carry
@@ -311,6 +344,10 @@ impl GrabInput {
         self.activate = ActivateKey::Spent;
         match aim {
             AimTarget::Activatable => Some(GrabAction::Activate),
+            AimTarget::Container(entity) => match CONTAINER_TAKE_EDGE {
+                KeyEdge::Press => Some(GrabAction::TakeFromContainer(entity)),
+                KeyEdge::Release => self.hold(entity, HeldTarget::Container),
+            },
             AimTarget::Grabbable(entity) => self.hold(entity, HeldTarget::Body),
             AimTarget::Item { entity, body } => {
                 let target = match body {
@@ -335,7 +372,8 @@ impl GrabInput {
 
     /// E was let go with `aimed` under the crosshair, before any frame found its hold at the grab
     /// hold, however long the frames took: a press on a loose body does nothing, a press on an
-    /// item picks it up, provided the crosshair still rests on that item.
+    /// item picks it up and one on a container takes from it, provided the crosshair still rests
+    /// on that item or container.
     fn activate_released(&mut self, carrying: bool, aimed: AimTarget) -> Option<GrabAction> {
         match std::mem::take(&mut self.activate) {
             ActivateKey::Holding { entity, target, .. } => taken_on_release(entity, target, aimed),
@@ -463,6 +501,9 @@ fn taken_on_release(entity: EntityId, target: HeldTarget, aimed: AimTarget) -> O
         | HeldTarget::HeavyItem
         | HeldTarget::ReportedHeavyItem
         | HeldTarget::FixedItem => aimed.is_item(entity).then_some(GrabAction::PickUp(entity)),
+        HeldTarget::Container => {
+            (aimed == AimTarget::Container(entity)).then_some(GrabAction::TakeFromContainer(entity))
+        }
     }
 }
 
@@ -636,19 +677,25 @@ mod tests {
     #[test]
     fn a_door_wins_over_an_item_and_an_item_over_a_grabbable_body() {
         assert_eq!(
-            AimTarget::resolve(PickClass::Activator, BODY, NEVER, NEVER),
+            AimTarget::resolve(PickClass::Activator, BODY, |_| false, NEVER, NEVER),
             AimTarget::Activatable
         );
         assert_eq!(
-            AimTarget::resolve(PickClass::Item, BODY, NEVER, |_| true),
+            AimTarget::resolve(PickClass::Item, BODY, NEVER, NEVER, |_| true),
             ITEM
         );
         assert_eq!(
-            AimTarget::resolve(PickClass::Solid, BODY, |entity| entity == BODY, NEVER),
+            AimTarget::resolve(
+                PickClass::Solid,
+                BODY,
+                NEVER,
+                |entity| entity == BODY,
+                NEVER
+            ),
             AimTarget::Grabbable(BODY)
         );
         assert_eq!(
-            AimTarget::resolve(PickClass::Solid, BODY, |_| false, NEVER),
+            AimTarget::resolve(PickClass::Solid, BODY, NEVER, |_| false, NEVER),
             AimTarget::Nothing
         );
     }
@@ -705,11 +752,11 @@ mod tests {
     #[test]
     fn an_item_is_too_heavy_only_with_a_movable_body_and_fixed_without_one() {
         assert_eq!(
-            AimTarget::resolve(PickClass::Item, BODY, |_| true, |_| false),
+            AimTarget::resolve(PickClass::Item, BODY, NEVER, |_| true, |_| false),
             HEAVY_ITEM
         );
         assert_eq!(
-            AimTarget::resolve(PickClass::Item, BODY, |_| false, |_| false),
+            AimTarget::resolve(PickClass::Item, BODY, NEVER, |_| false, |_| false),
             FIXED_ITEM
         );
     }
@@ -901,6 +948,88 @@ mod tests {
             assert_eq!(input.advance(clock.at(1000)), None);
             assert_eq!(input.activate_key(false, false, aim), None);
         }
+    }
+
+    const CONTAINER: AimTarget = AimTarget::Container(BODY);
+    const TAKE: Option<GrabAction> = Some(GrabAction::TakeFromContainer(BODY));
+
+    #[test]
+    fn an_activator_that_is_a_container_is_aimed_at_as_one_and_never_as_a_body() {
+        assert_eq!(
+            AimTarget::resolve(
+                PickClass::Activator,
+                BODY,
+                |entity| entity == BODY,
+                NEVER,
+                NEVER
+            ),
+            CONTAINER
+        );
+        assert_eq!(
+            AimTarget::resolve(PickClass::Solid, BODY, NEVER, |_| false, NEVER),
+            AimTarget::Nothing
+        );
+    }
+
+    #[test]
+    fn a_container_is_interactible_and_stays_aimed_at_while_carrying() {
+        assert!(CONTAINER.is_interactible());
+        assert_eq!(CONTAINER.while_carrying(true), CONTAINER);
+    }
+
+    #[test]
+    fn a_tap_on_a_container_takes_from_it_once_on_release_and_not_on_press() {
+        let mut input = test_input();
+        assert_eq!(input.activate_key(true, false, CONTAINER), None);
+        assert_eq!(input.activate_key(false, false, CONTAINER), TAKE);
+        assert_eq!(input.activate_key(false, false, CONTAINER), None);
+    }
+
+    #[test]
+    fn holding_e_on_a_container_never_grabs_or_reports_and_its_release_takes_from_it() {
+        let clock = Clock::new();
+        let mut input = pressed_on(CONTAINER, &clock);
+        assert_eq!(input.advance(clock.at(160)), None);
+        assert_eq!(input.advance(clock.at(5000)), None);
+        assert_eq!(input.activate_key(false, false, CONTAINER), TAKE);
+    }
+
+    #[test]
+    fn a_container_is_not_taken_from_when_the_aim_moved_off_it() {
+        let other_container = AimTarget::Container(OTHER_BODY);
+        for aimed in [
+            AimTarget::Nothing,
+            other_container,
+            ITEM,
+            AimTarget::Activatable,
+        ] {
+            let mut input = test_input();
+            input.activate_key(true, false, CONTAINER);
+            assert_eq!(input.activate_key(false, false, aimed), None, "{aimed:?}");
+        }
+    }
+
+    #[test]
+    fn an_item_press_released_on_a_container_of_the_same_entity_takes_nothing_from_it() {
+        let mut input = test_input();
+        input.activate_key(true, false, FIXED_ITEM);
+        assert_eq!(input.activate_key(false, false, CONTAINER), None);
+    }
+
+    #[test]
+    fn an_e_tap_on_a_container_while_carrying_drops_the_body_instead() {
+        let clock = Clock::new();
+        let mut input = carrying_input(&clock);
+        assert_eq!(input.activate_key(true, true, CONTAINER), None);
+        assert_eq!(input.activate_key(false, true, CONTAINER), DROP);
+    }
+
+    #[test]
+    fn a_menu_opening_while_e_is_held_on_a_container_leaves_the_release_without_effect() {
+        let clock = Clock::new();
+        let mut input = pressed_on(CONTAINER, &clock);
+        input.release_keys();
+        assert_eq!(input.activate_key(false, false, CONTAINER), None);
     }
 
     #[test]

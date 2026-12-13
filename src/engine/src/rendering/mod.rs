@@ -77,6 +77,7 @@ pub mod placed_light;
 pub mod post;
 mod quest_feedback;
 mod quest_panel;
+mod quick_loot;
 pub mod ragdoll_debug_panel;
 pub mod ragdoll_objects;
 mod ragdoll_sim_link;
@@ -241,7 +242,7 @@ use crate::startup::{StartupError, StartupTimer};
 use crate::utils;
 use crate::video::{MenuVideo, VideoCommand, VideoError};
 use crate::water_world::{Scope as WaterScope, SharedWaterWorld, WaterWorld, physics_query};
-use activation::{TeleportRefusal, teleport_gate};
+use activation::{Activation, TeleportRefusal, teleport_gate};
 use addon_nodes::AddonFx;
 use animated_objects::AnimatedObjects;
 use animation_audio::{load_animation_sounds, play_player_sounds};
@@ -1299,6 +1300,7 @@ impl State {
         AimTarget::resolve(
             self.pick_class_of(ref_id),
             refr_entity_id(ref_id),
+            |entity| self.streamer.world_container(entity).is_some(),
             |entity| self.sim.is_grabbable(entity),
             |entity| self.sim.can_carry(entity),
         )
@@ -1311,15 +1313,21 @@ impl State {
         grab_input::ref_pick_class(
             RefActivation {
                 inert: self.scripts.is_inert(ref_id),
-                engine_default: activation::resolve(
-                    ref_id,
-                    &self.teleports,
-                    &self.animated_objects,
-                )
-                .is_some(),
+                engine_default: self.activation_of(ref_id).is_some(),
                 scripted_target: self.scripts.is_scripted_target(ref_id),
             },
             || self.streamer.world_item(refr_entity_id(ref_id)).is_some(),
+        )
+    }
+
+    /// What activating the ref does: the one place that ranks load doors, containers and
+    /// animated objects.
+    fn activation_of(&self, ref_id: &str) -> Option<Activation> {
+        activation::resolve(
+            ref_id,
+            |ref_id| self.teleports.contains_key(ref_id),
+            |entity| self.streamer.world_container(entity).is_some(),
+            |entity| self.animated_objects.contains(entity),
         )
     }
 
@@ -1525,6 +1533,39 @@ impl State {
             Some(GrabAction::ReportTooHeavy) => {
                 self.hud.show_message(Arc::clone(&self.too_heavy_text));
             }
+            Some(GrabAction::TakeFromContainer(entity)) => self.take_from_container(entity),
+        }
+    }
+
+    /// Takes the selected stack of the placed container into the inventory; the sim plays it out
+    /// as a pickup (nothing changed on failure).
+    fn take_from_container(&mut self, entity: EntityId) {
+        let Some(container) = self.streamer.world_container(entity).cloned() else {
+            tracing::warn!("take from {entity:?} refused: it is not a placed container");
+            return;
+        };
+        let Some(contents) = self
+            .sim
+            .container_contents(&container.ref_key, &container.base)
+        else {
+            return;
+        };
+        let Some(stack) = quick_loot::selected_stack(contents) else {
+            tracing::debug!(
+                "take from container {} ignored: it is empty",
+                container.ref_key
+            );
+            return;
+        };
+        let (item, count) = (stack.id, quick_loot::quick_take_units(stack));
+        if let Err(error) = self
+            .sim
+            .take_from_container(&container.ref_key, item, count)
+        {
+            tracing::error!(
+                "take from container {} failed, nothing changed: {error}",
+                container.ref_key
+            );
         }
     }
 

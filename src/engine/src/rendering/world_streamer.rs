@@ -143,8 +143,8 @@ use weapons::{
     add_weapon_parts, trace_enabled,
 };
 pub(crate) use world_edits::{
-    AbandonedDrop, DroppedItemSpec, ItemBoxError, PlacedItem, SpawnItemError, WorldItemError,
-    dropped_item_rotation,
+    AbandonedDrop, DroppedItemSpec, ItemBoxError, PlacedContainer, PlacedItem, SpawnItemError,
+    WorldItemError, dropped_item_rotation,
 };
 use world_edits::{
     CellEdits, ItemBaseRole, PendingHide, PendingHides, RuntimeRefKeys, checked_drop,
@@ -263,6 +263,8 @@ struct BaseObjectInfo {
     weapon: Option<Arc<WeaponBase>>,
     /// An item base the player can take: its placed references become `PlacedItem`s.
     pickable: bool,
+    /// A container base: its placed references become `PlacedContainer`s.
+    container: bool,
 }
 
 /// The texture cache key of a terrain layer diffuse, which is also its path below the
@@ -741,6 +743,8 @@ struct CellLoadResult {
     items: Vec<PlacedItem>,
     /// The script data of the cell's references; `None` for LOD cells and without script tables.
     scripts: Option<Arc<CellScripts>>,
+    /// Placed containers the player can look into. Always empty for LOD cells.
+    containers: Vec<PlacedContainer>,
 }
 
 impl CellLoadResult {
@@ -765,6 +769,7 @@ impl CellLoadResult {
             load_failure: None,
             items: Vec::new(),
             scripts: None,
+            containers: Vec::new(),
         }
     }
 }
@@ -1045,6 +1050,8 @@ struct CellResources {
     nav_meshes: CellNavmeshes,
     /// The placed items still in the world. Empty for LOD cells.
     items: HashMap<EntityId, PlacedItem>,
+    /// The placed containers. Empty for LOD cells.
+    containers: HashMap<EntityId, PlacedContainer>,
     /// What the player changed in this cell; forgotten with the cell.
     edits: CellEdits,
     /// The script data of a full-detail cell, handed to the scripts when the cell is drawn and
@@ -1327,6 +1334,9 @@ pub struct WorldStreamer {
     /// pose readback finds the cell's `dynamic_instances` in O(1). Staging adds, retiring or
     /// dropping a staged cell removes.
     entity_cell: HashMap<EntityId, (i32, i32)>,
+    /// Placed container entity id -> its owning full-detail cell, drawn or staged, so the aim
+    /// finds the container's record in O(1). Kept like `entity_cell`.
+    container_cell: HashMap<EntityId, (i32, i32)>,
     /// Animated objects entering or leaving residency, drained each frame by
     /// the animation runtime.
     animated_events: Vec<AnimatedObjectEvent>,
@@ -1575,6 +1585,7 @@ impl WorldStreamer {
             collision_radius: loaded_grid.radius(),
             physics_radius: loaded_grid.radius(),
             entity_cell: HashMap::new(),
+            container_cell: HashMap::new(),
             animated_events: Vec::new(),
             script_events: Vec::new(),
             ragdoll_events: Vec::new(),
@@ -2535,6 +2546,11 @@ impl WorldStreamer {
                 .map(|item| (item.entity, item))
                 .collect(),
             scripts: result.scripts.take(),
+            containers: result
+                .containers
+                .drain(..)
+                .map(|container| (container.entity, container))
+                .collect(),
             ..CellResources::default()
         };
 
@@ -2552,6 +2568,9 @@ impl WorldStreamer {
         // readback keeps their rows where the bodies are by the time it is drawn.
         for entity in res.ref_rows.keys() {
             self.entity_cell.insert(*entity, grid);
+        }
+        for entity in res.containers.keys() {
+            self.container_cell.insert(*entity, grid);
         }
         let spawn = DeferredSpawn {
             mesh_groups: result.meshes.len(),
@@ -2811,6 +2830,9 @@ impl WorldStreamer {
         for entity in res.ref_rows.keys() {
             self.entity_cell.remove(entity);
         }
+        for entity in res.containers.keys() {
+            self.container_cell.remove(entity);
+        }
         if res.has_grass {
             with_grass_gpu(targets, |grass, gpu| grass.remove_cell(res.residency, gpu));
         }
@@ -2874,6 +2896,12 @@ impl WorldStreamer {
     pub(crate) fn world_item(&self, entity: EntityId) -> Option<&PlacedItem> {
         let grid = self.entity_cell.get(&entity)?;
         self.full_cell(*grid)?.items.get(&entity)
+    }
+
+    /// The placed container behind `entity`, in the drawn or staged full-detail cell that holds it.
+    pub(crate) fn world_container(&self, entity: EntityId) -> Option<&PlacedContainer> {
+        let grid = self.container_cell.get(&entity)?;
+        self.full_cell(*grid)?.containers.get(&entity)
     }
 
     /// Takes the item out of the world: out of its cell's items, into the cell's removed set
@@ -3219,6 +3247,9 @@ impl WorldStreamer {
         self.nav.retire(&res.nav_meshes);
         for entity in res.ref_rows.keys() {
             self.entity_cell.remove(entity);
+        }
+        for entity in res.containers.keys() {
+            self.container_cell.remove(entity);
         }
         self.animated_events.extend(
             res.animated_entities
@@ -4341,6 +4372,7 @@ impl WorldStreamer {
         // despawns the bodies via the RemoveCellColliders pushed above. Reset the
         // physics-center tracker so the new content's first ring sync re-pushes.
         self.entity_cell.clear();
+        self.container_cell.clear();
         self.pending_hides.clear();
         self.slot_writes.clear();
         self.buffered_runtime.clear();
@@ -6500,6 +6532,18 @@ fn assemble_cell_payload<'a>(
                 collision.add_ref(obj, &mesh_path, transform, role);
             }
 
+            if let (false, false, Some(form_key)) = (is_lod, dropped, obj.form_key.as_deref())
+                && info.container
+                && !is_marker
+            {
+                result.containers.push(PlacedContainer {
+                    entity: refr_entity_id(form_key),
+                    ref_key: form_key.to_owned(),
+                    base: base_key.to_owned(),
+                    owner: obj.owner.clone(),
+                });
+            }
+
             if let (false, Some(form_key)) = (is_lod, obj.form_key.as_deref()) {
                 interactables.push(InteractablePlacement {
                     mesh_path: mesh_path.clone(),
@@ -7170,6 +7214,7 @@ fn build_base_object_lookup(db: &DbClient, lights: &[Light]) -> BaseLookup {
     let mut map = HashMap::new();
     let mut water_activators: Vec<(String, Arc<str>)> = Vec::new();
     let mut door_names: Vec<(String, Option<Arc<str>>)> = Vec::new();
+    let mut container_bases: Vec<String> = Vec::new();
     // `fx_filename`: whether the fx-filename half of `is_fx_model` applies
     // (movable statics only).
     let mut insert = |fk: &Option<String>,
@@ -7193,6 +7238,7 @@ fn build_base_object_lookup(db: &DbClient, lights: &[Light]) -> BaseLookup {
                     water_type: None,
                     weapon: None,
                     pickable: false,
+                    container: false,
                 },
             );
         }
@@ -7252,6 +7298,7 @@ fn build_base_object_lookup(db: &DbClient, lights: &[Light]) -> BaseLookup {
             false,
             true,
         );
+        container_bases.extend(s.form_key);
     }
     for s in rows_or_warn(
         "get_movable_statics",
@@ -7338,6 +7385,11 @@ fn build_base_object_lookup(db: &DbClient, lights: &[Light]) -> BaseLookup {
     for (form_key, name) in door_names {
         if let Some(info) = map.get_mut(&form_key) {
             info.kind = ActivatorKind::Door { name };
+        }
+    }
+    for form_key in container_bases {
+        if let Some(info) = map.get_mut(&form_key) {
+            info.container = true;
         }
     }
     for (form_key, water_type) in water_activators {
@@ -7441,6 +7493,7 @@ fn register_item_base(
             water_type: None,
             weapon: None,
             pickable,
+            container: false,
         },
     );
 }
@@ -7490,6 +7543,7 @@ fn add_weapon_bases(
                 water_type: None,
                 weapon: Some(Arc::new(base)),
                 pickable: false,
+                container: false,
             },
         );
     }
@@ -7657,6 +7711,24 @@ mod tests {
         assert_eq!(lookup["DOOR_BLANK"].kind, nameless);
         assert_eq!(lookup["DOOR_NULL"].kind, nameless);
         assert_eq!(lookup["CHEST"].kind, ActivatorKind::Other);
+    }
+
+    #[test]
+    fn container_bases_and_only_they_place_containers() {
+        let db = crate::assets::db::test_support::database_with(
+            "INSERT INTO containers (form_key, name, model_path) VALUES
+                 ('CHEST', 'Chest', 'chest.nif');
+             INSERT INTO doors (form_key, name, model_path, flags) VALUES
+                 ('DOOR', 'Door', 'door.nif', '0');
+             INSERT INTO furniture (form_key, model_path) VALUES
+                 ('BENCH', 'bench.nif');",
+        );
+
+        let lookup = build_base_object_lookup(&db, &[]).bases;
+
+        assert!(lookup["CHEST"].container && lookup["CHEST"].interactable);
+        assert!(!lookup["DOOR"].container);
+        assert!(!lookup["BENCH"].container);
     }
 
     const ITEM_BASES: &str =

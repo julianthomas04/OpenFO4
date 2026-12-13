@@ -1,33 +1,36 @@
 //! What the object under the crosshair does when activated.
 
-use std::collections::HashMap;
-
 use thiserror::Error;
 
-use super::ResolvedTarget;
-use super::animated_objects::AnimatedObjects;
 use crate::sim::{EntityId, refr_entity_id};
 
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(super) enum Activation {
     /// A load door: enter its destination.
     Teleport,
+    /// A placed container: look into it.
+    Container(EntityId),
     /// An animated object: toggle its open/close (or on/off) clip.
     Animate(EntityId),
 }
 
-/// A load door wins over animation: it must teleport, not swing.
+/// What activating `ref_id` does. A load door wins over everything: it must teleport, not swing.
+/// A container wins over animation: its lid does not open on activation, the quick-loot list
+/// shows. Only the closures of the checks reached run.
 pub(super) fn resolve(
     ref_id: &str,
-    teleports: &HashMap<String, ResolvedTarget>,
-    animated: &AnimatedObjects,
+    is_load_door: impl FnOnce(&str) -> bool,
+    is_container: impl FnOnce(EntityId) -> bool,
+    is_animated: impl FnOnce(EntityId) -> bool,
 ) -> Option<Activation> {
-    if teleports.contains_key(ref_id) {
+    if is_load_door(ref_id) {
         return Some(Activation::Teleport);
     }
     let entity = refr_entity_id(ref_id);
-    animated
-        .contains(entity)
-        .then_some(Activation::Animate(entity))
+    if is_container(entity) {
+        return Some(Activation::Container(entity));
+    }
+    is_animated(entity).then_some(Activation::Animate(entity))
 }
 
 /// Why a teleport request was not queued.
@@ -66,6 +69,43 @@ pub(super) fn teleport_gate(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const REF: &str = "0A0001:Test.esm";
+    const NEVER: fn(EntityId) -> bool = |_| panic!("a check that is outranked ran");
+
+    #[test]
+    fn a_load_door_is_entered_whatever_else_the_ref_is() {
+        assert_eq!(
+            resolve(REF, |_| true, NEVER, NEVER),
+            Some(Activation::Teleport)
+        );
+    }
+
+    #[test]
+    fn a_container_is_looked_into_even_when_its_model_animates() {
+        assert_eq!(
+            resolve(REF, |_| false, |_| true, NEVER),
+            Some(Activation::Container(refr_entity_id(REF)))
+        );
+    }
+
+    #[test]
+    fn an_animated_object_that_is_no_container_toggles_and_anything_else_does_nothing() {
+        assert_eq!(
+            resolve(REF, |_| false, |_| false, |_| true),
+            Some(Activation::Animate(refr_entity_id(REF)))
+        );
+        assert_eq!(resolve(REF, |_| false, |_| false, |_| false), None);
+    }
+
+    #[test]
+    fn the_checks_see_the_entity_of_the_ref() {
+        let entity = refr_entity_id(REF);
+        assert_eq!(
+            resolve(REF, |_| false, |seen| seen == entity, NEVER),
+            Some(Activation::Container(entity))
+        );
+    }
 
     #[test]
     fn spawned_player_without_pending_teleport_may_teleport() {

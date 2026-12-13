@@ -28,6 +28,18 @@ pub(crate) struct PlacedItem {
     pub position: Vec3,
 }
 
+/// One placed container the player can look into, as the cell recorded it at assembly.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PlacedContainer {
+    pub entity: EntityId,
+    /// The reference's form key, which its contents are kept under.
+    pub ref_key: String,
+    /// Base container form key, the container catalog key.
+    pub base: String,
+    /// Effective owner form key (NPC or faction), None = unowned.
+    pub owner: Option<String>,
+}
+
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub(super) enum CountError {
     #[error("item count {0} is not positive")]
