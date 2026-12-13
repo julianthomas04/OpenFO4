@@ -4,6 +4,7 @@ use std::time::Duration;
 use kira::sound::PlaybackState;
 use kira::{AudioManager, AudioManagerSettings, DefaultBackend};
 
+use super::animation_sounds::AnimationSounds;
 use super::backend::AudioBackend;
 use super::backend_errors::BackendErrorReporter;
 use super::error::AudioError;
@@ -59,6 +60,7 @@ pub struct AudioSystem<B: AudioBackend = DefaultBackend> {
     weather_output: WeatherOutput,
     footsteps: Option<Footsteps>,
     item_sounds: Option<ItemSounds>,
+    animation_sounds: Option<AnimationSounds>,
     /// `None` while there are no weather sounds, and for good once their data failed.
     weather: Option<WeatherAudio>,
     /// The phase of the latest frame; footsteps, item sounds and weather play only in a gameplay phase.
@@ -115,6 +117,7 @@ impl<B: AudioBackend> AudioSystem<B> {
             weather_output,
             footsteps: None,
             item_sounds: None,
+            animation_sounds: None,
             weather: None,
             phase: Phase::MainMenu,
             menu: None,
@@ -141,6 +144,11 @@ impl<B: AudioBackend> AudioSystem<B> {
     /// Lets `play_item_sound` play the item pick-up and put-down sounds.
     pub fn set_item_sounds(&mut self, sounds: ItemSounds) {
         self.item_sounds = Some(sounds);
+    }
+
+    /// Lets `play_animation_sound` play the sounds animations name.
+    pub fn set_animation_sounds(&mut self, sounds: AnimationSounds) {
+        self.animation_sounds = Some(sounds);
     }
 
     /// Lets the frames' weather play as loops and thunder; replaces the weather sounds set before.
@@ -180,6 +188,23 @@ impl<B: AudioBackend> AudioSystem<B> {
             return Ok(());
         };
         if let Some(layer) = sounds.sound(item, kind)? {
+            self.sfx.play_layer(&layer)?;
+        }
+        Ok(())
+    }
+
+    /// Plays the sound the animation names by the editor id of its descriptor, at the listener;
+    /// dropped outside the gameplay phases (`in_world`) and while no animation sounds are set, like
+    /// `play_footstep`. A name that cannot be played is silent (see `AnimationSounds`); a file that
+    /// cannot be decoded or played is a fatal error.
+    pub fn play_animation_sound(&mut self, name: &str) -> Result<(), AudioError> {
+        if !in_world(self.phase) {
+            return Ok(());
+        }
+        let Some(sounds) = &mut self.animation_sounds else {
+            return Ok(());
+        };
+        if let Some(layer) = sounds.sound(name) {
             self.sfx.play_layer(&layer)?;
         }
         Ok(())

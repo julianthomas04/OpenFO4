@@ -15,7 +15,6 @@ pub mod commands;
 mod drop_body_log;
 mod dynamic_body;
 mod dynamic_contact;
-mod footstep_clock;
 pub mod globals;
 pub mod hud;
 mod inventory_event;
@@ -46,17 +45,15 @@ use std::time::{Duration, Instant};
 
 use glam::{Quat, Vec3};
 
-use crate::footsteps::{FootstepEvent, GaitTimings, SurfaceMaterial};
+use crate::footsteps::{FootstepEvent, SurfaceMaterial};
 use crate::utils::warn_once;
 use crate::weather::WeatherRollTable;
 
 use command_budget::{Deferred, DeferredQueue};
-use footstep_clock::{FootstepClock, TickObservation};
 use weather::{WeatherCycle, WeatherStep};
 
 pub use carry::{CarriedInfo, GrabRefusal, ReleaseReason};
 pub use commands::{AddedObjects, KinematicPose, PlayerInput, SimCommand, look_direction};
-pub use footstep_clock::{JumpWindupMismatch, jump_windup_mismatch};
 pub use globals::GlobalStore;
 pub use hud::{
     CompassFeed, CompassMarker, CompassMarkerKind, CrosshairState, HudSnapshot, MeterFill,
@@ -264,8 +261,8 @@ pub struct SimWorld {
     /// While set, `tick` does not advance and collider adds are queued.
     fold_hold: bool,
     pending_colliders: DeferredQueue<CellPayload>,
-    footstep_clock: FootstepClock,
     footsteps: Vec<FootstepEvent>,
+    player_sounds: Vec<String>,
     inventory_events: Vec<InventoryEvent>,
     /// Why the latest refused grab was refused, until taken.
     grab_refusal: Option<GrabRefusal>,
@@ -299,8 +296,8 @@ impl SimWorld {
             weather: None,
             fold_hold: false,
             pending_colliders: DeferredQueue::new(),
-            footstep_clock: FootstepClock::default(),
             footsteps: Vec::new(),
+            player_sounds: Vec::new(),
             inventory_events: Vec::new(),
             grab_refusal: None,
             quests: quests::QuestSystem::default(),
@@ -311,15 +308,15 @@ impl SimWorld {
         }
     }
 
-    /// Installs the cycle timings the footstep clock replays; until then the
-    /// player makes no footstep events.
-    pub fn install_gait_timings(&mut self, timings: GaitTimings) {
-        self.footstep_clock.install(timings);
-    }
-
     /// Footstep events since the last drain, in the order they happened.
     pub fn drain_footsteps(&mut self) -> Vec<FootstepEvent> {
         std::mem::take(&mut self.footsteps)
+    }
+
+    /// The sounds the player's animation played since the last drain, by the editor id of the
+    /// sound descriptor, in the order they happened.
+    pub fn drain_player_sounds(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.player_sounds)
     }
 
     /// Inventory events since the last drain, in the order they happened.
@@ -765,37 +762,11 @@ impl SimWorld {
                 let _span = tracing::trace_span!("sim_player_step").entered();
                 player::step_player(&mut self.player, &self.input, &mut self.physics, FIXED_DT);
             }
-            self.step_footsteps();
             self.step_player_animation();
             steps += 1;
         }
         substeps_span.record("steps", steps);
         self.steps_last_tick = steps;
-    }
-
-    fn step_footsteps(&mut self) {
-        let player = &self.player;
-        let displacement = (player.pos - player.prev_pos) * Vec3::new(1.0, 0.0, 1.0);
-        let observation = TickObservation {
-            completed: player.step_completed,
-            grounded: player.grounded,
-            crouching: player.crouching,
-            sprint: self.input.sprint && !self.physics.carry_forces_walk(),
-            horizontal_displacement: displacement.length(),
-            launched: player.launched,
-        };
-        let output = self.footstep_clock.update(&observation);
-        let Some(gait) = output.gait.filter(|_| !output.tags.is_empty()) else {
-            return;
-        };
-        let surface = self.surface_under_feet();
-        self.footsteps
-            .extend(
-                output
-                    .tags
-                    .into_iter()
-                    .map(|tag| FootstepEvent { tag, gait, surface }),
-            );
     }
 
     /// What the soles stand on, sampled once per call.

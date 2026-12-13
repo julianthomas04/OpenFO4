@@ -4,6 +4,7 @@ pub mod addon_nodes;
 mod aim_log;
 pub mod anim_debug_panel;
 pub mod animated_objects;
+mod animation_audio;
 #[cfg(test)]
 mod attack_p5_quest_texts;
 mod auto_anim;
@@ -123,7 +124,6 @@ use winit::{keyboard::KeyCode, window::Window};
 use crate::anim::character_assets::FIRST_PERSON_ASSETS_DIR;
 use crate::anim::clip_library::ClipLibrary;
 use crate::anim::first_person_eye::read_first_person_camera;
-use crate::anim::marker_timeline::load_gait_timings;
 use crate::assets::AssetServer;
 use crate::assets::layout;
 use crate::assets::pipboy_art::ArtLibrary;
@@ -236,6 +236,7 @@ use crate::water_world::{Scope as WaterScope, SharedWaterWorld, WaterWorld, phys
 use activation::{Activation, TeleportRefusal, teleport_gate};
 use addon_nodes::AddonFx;
 use animated_objects::AnimatedObjects;
+use animation_audio::load_animation_sounds;
 use auto_anim::AutoAnim;
 use auto_character::AutoCharacters;
 use boot::{BootParts, GpuContext, StartupInputs, StateInputs};
@@ -2074,12 +2075,6 @@ impl State {
         let footstep_catalog = crate::assets::db::DbClient::new(&db_path)
             .and_then(|db| db.get_footstep_catalog())
             .map_err(StartupError::Footsteps)?;
-        let gait_timings = load_gait_timings(&mut first_person_clips)
-            .map_err(|error| StartupError::Footsteps(error.into()))?;
-        if let Some(mismatch) = crate::sim::jump_windup_mismatch(&gait_timings) {
-            tracing::warn!("{mismatch}");
-        }
-        sim.install_gait_timings(gait_timings);
         let foot_surface = foot_surface::FootSurface::new(
             crate::assets::db::DbClient::new(&db_path).map_err(StartupError::Footsteps)?,
             footstep_catalog.landscape_materials.clone(),
@@ -2098,6 +2093,13 @@ impl State {
                 seed_from_clock(),
             ) {
                 audio.set_item_sounds(item_sounds);
+            }
+            if let Some(animation_sounds) = load_animation_sounds(
+                &db_path,
+                Path::new(&layout::audio_dir(asset_server.asset_location())),
+                seed_from_clock(),
+            ) {
+                audio.set_animation_sounds(animation_sounds);
             }
             if let Some(weather_sounds) =
                 weather_library.as_ref().map(sound_table).and_then(|table| {
@@ -4043,6 +4045,20 @@ impl State {
         Ok(())
     }
 
+    fn play_animation_sounds(&mut self) -> Result<(), AudioError> {
+        let sounds = self.sim.drain_player_sounds();
+        if self.input_mode == InputMode::Fly {
+            return Ok(());
+        }
+        let Some(audio) = &mut self.audio else {
+            return Ok(());
+        };
+        for name in sounds {
+            audio.play_animation_sound(&name)?;
+        }
+        Ok(())
+    }
+
     /// Starts or stops the menu video with the menu and uploads the newest frame. A video that
     /// fails is given up for the run and the menu stays black; the game goes on.
     fn sync_menu_video(&mut self) {
@@ -4065,6 +4081,7 @@ impl State {
 
     fn sync_audio(&mut self, dt: f32) -> Result<(), AudioError> {
         self.play_footsteps()?;
+        self.play_animation_sounds()?;
         if self.audio.is_none() {
             return Ok(());
         }

@@ -1,5 +1,6 @@
 pub mod activators;
 pub mod addon_nodes;
+pub mod animation_sounds;
 pub mod armor_addons;
 pub mod cells;
 pub mod collision_layers;
@@ -206,6 +207,16 @@ impl DbClient {
     #[instrument(skip(self))]
     pub fn get_item_sound_catalog(&self) -> anyhow::Result<item_sounds::ItemSoundCatalog> {
         item_sounds::ItemSoundCatalog::from_connection(&self.conn)
+    }
+
+    /// Every sound descriptor, found by editor id, for the sounds animations play; errors when the
+    /// installer has not extracted the sound tables or a record names a descriptor, output model or
+    /// category that does not exist.
+    #[instrument(skip(self))]
+    pub fn get_animation_sound_catalog(
+        &self,
+    ) -> anyhow::Result<animation_sounds::AnimationSoundCatalog> {
+        animation_sounds::AnimationSoundCatalog::from_connection(&self.conn)
     }
 
     /// The sound descriptors reachable from the weather sound descriptors `roots`, with the output

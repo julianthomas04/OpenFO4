@@ -11,9 +11,10 @@ use super::pipboy::inventory::ItemDetails;
 use super::pipboy::{ItemId, PipBoyModel, PipBoyPresence};
 use super::player::PlayerState;
 use super::{FIXED_DT, MAX_SUBSTEPS_PER_TICK, SimWorld};
-use crate::anim::actor::{ActorAnimator, ActorCommand, ActorEvent, LocomotionSignals};
+use crate::anim::actor::{ActorAnimator, ActorCommand, ActorEvent, FootMark, LocomotionSignals};
 use crate::anim::skeleton::Trs;
 use crate::assets::db::items::ItemRow;
+use crate::footsteps::{FootTag, FootstepEvent, Gait, SurfaceMaterial};
 use crate::utils::error_once;
 
 /// Record type of weapons in the items table.
@@ -29,6 +30,36 @@ pub fn weapon_keywords(items: &[ItemRow]) -> HashMap<String, Vec<String>> {
         .filter(|item| item.item_type == WEAPON_ITEM_TYPE)
         .filter_map(|item| Some((item.form_key.clone(), item.keywords.clone()?)))
         .collect()
+}
+
+fn foot_tag(mark: FootMark) -> FootTag {
+    match mark {
+        FootMark::Left => FootTag::FootLeft,
+        FootMark::Right => FootTag::FootRight,
+        FootMark::SprintLeft => FootTag::FootSprintLeft,
+        FootMark::SprintRight => FootTag::FootSprintRight,
+        FootMark::JumpUp => FootTag::JumpUp,
+        FootMark::JumpDown => FootTag::JumpDown,
+    }
+}
+
+/// The gait a footstep sounds like. The gaits' footsteps carry their own marks: sprint footsteps
+/// the sprint marks, run and sneak footsteps the plain foot marks, so a mark's gait does not
+/// depend on the stance at that moment (a blend out of the sprint still crosses sprint marks).
+/// Only the jump marks, which every gait carries, follow the stance.
+fn gait_of(tag: FootTag, sneaking: bool, sprinting: bool) -> Gait {
+    let stance = if sneaking {
+        Gait::Sneak
+    } else if sprinting {
+        Gait::Sprint
+    } else {
+        Gait::Run
+    };
+    match tag {
+        FootTag::FootSprintLeft | FootTag::FootSprintRight => Gait::Sprint,
+        FootTag::FootLeft | FootTag::FootRight if stance == Gait::Sprint => Gait::Run,
+        FootTag::FootLeft | FootTag::FootRight | FootTag::JumpUp | FootTag::JumpDown => stance,
+    }
 }
 
 /// The equipped weapon as the animation tells weapons apart.
@@ -325,6 +356,7 @@ impl SimWorld {
             animation.paused_accumulator = 0.0;
             animation.step(observation, FIXED_DT);
         });
+        self.route_player_animation_events(sprinting);
     }
 
     /// Keeps the player's animation running while the world is paused (the Pip-Boy is up), so the
@@ -333,6 +365,41 @@ impl SimWorld {
         self.animate_player(false, true, |animation, observation| {
             animation.step_paused(observation, frame_dt);
         });
+        self.route_player_animation_events(false);
+    }
+
+    /// Sends the foot marks of the animation to the footstep events, on the surface under the
+    /// soles now, and its sounds to the player's sounds; the other events stay for
+    /// `drain_player_anim_events`.
+    fn route_player_animation_events(&mut self, sprinting: bool) {
+        let Some(animation) = self.player_animation.as_deref_mut() else {
+            return;
+        };
+        let events = std::mem::take(&mut animation.events);
+        if events.is_empty() {
+            return;
+        }
+        let sneaking = self.player.crouching;
+        let mut surface: Option<SurfaceMaterial> = None;
+        let mut kept = Vec::new();
+        for event in events {
+            match event {
+                ActorEvent::Foot(mark) => {
+                    let tag = foot_tag(mark);
+                    let surface = *surface.get_or_insert_with(|| self.surface_under_feet());
+                    self.footsteps.push(FootstepEvent {
+                        tag,
+                        gait: gait_of(tag, sneaking, sprinting),
+                        surface,
+                    });
+                }
+                ActorEvent::Sound(name) => self.player_sounds.push(name),
+                other => kept.push(other),
+            }
+        }
+        if let Some(animation) = self.player_animation.as_deref_mut() {
+            animation.events = kept;
+        }
     }
 
     fn animate_player(
@@ -365,8 +432,10 @@ mod tests {
     use crate::anim::actor::tests::test_animator;
     use crate::sim::pipboy::PipBoyAction;
     use crate::sim::pipboy::inventory::{InventoryCategory, InventoryItem, WeaponStats};
-    use crate::sim::test_world::{SPAWN_AT, flat_world, position, spawned_at, tick};
-    use crate::sim::{FIXED_DT, SimCommand};
+    use crate::sim::test_world::{
+        SPAWN_AT, flat_world, hold, position, prop_box, running, spawned_at, tick, world_with,
+    };
+    use crate::sim::{FIXED_DT, PlayerInput, SimCommand};
 
     fn animated_player() -> SimWorld {
         let mut sim = spawned_at(flat_world(), SPAWN_AT);
@@ -534,6 +603,127 @@ mod tests {
         );
         sim.apply(SimCommand::SetWeaponDrawn(false));
         assert_eq!(frames(&mut sim, 1.0), [ActorEvent::WeaponHidden]);
+    }
+
+    /// Footstep events and sounds of `ticks` fixed steps.
+    fn footsteps_and_sounds(sim: &mut SimWorld, ticks: u32) -> (Vec<FootstepEvent>, Vec<String>) {
+        tick(sim, ticks);
+        (sim.drain_footsteps(), sim.drain_player_sounds())
+    }
+
+    fn tags(footsteps: &[FootstepEvent]) -> Vec<FootTag> {
+        footsteps.iter().map(|event| event.tag).collect()
+    }
+
+    #[test]
+    fn running_steps_left_and_right_in_turn_on_the_terrain_with_the_sound_of_the_animation() {
+        let mut sim = animated_player();
+        hold(&mut sim, running(0.0));
+        let (footsteps, sounds) = footsteps_and_sounds(&mut sim, 120);
+        assert!(footsteps.len() >= 3, "{footsteps:?}");
+        assert!(
+            tags(&footsteps).windows(2).all(|pair| pair[0] != pair[1]
+                && pair
+                    .iter()
+                    .all(|tag| { matches!(tag, FootTag::FootLeft | FootTag::FootRight) })),
+            "{footsteps:?}"
+        );
+        for event in &footsteps {
+            assert_eq!(event.gait, Gait::Run);
+            let SurfaceMaterial::Terrain { point } = event.surface else {
+                panic!(
+                    "expected the terrain under the feet, got {:?}",
+                    event.surface
+                );
+            };
+            assert!(
+                point[1].abs() < 0.2,
+                "the flat ground is at y = 0: {point:?}"
+            );
+        }
+        assert_eq!(sounds.first().map(String::as_str), Some("Step"));
+        assert!(sounds.iter().all(|sound| sound == "Step"), "{sounds:?}");
+    }
+
+    #[test]
+    fn routed_events_do_not_reach_the_animation_event_drain() {
+        let mut sim = animated_player();
+        hold(&mut sim, running(0.0));
+        tick(&mut sim, 120);
+        assert_eq!(sim.drain_player_anim_events(), []);
+    }
+
+    #[test]
+    fn crouching_steps_in_the_sneak_gait() {
+        let mut sim = animated_player();
+        hold(
+            &mut sim,
+            PlayerInput {
+                crouch: true,
+                sprint: true,
+                ..running(0.0)
+            },
+        );
+        let (footsteps, _) = footsteps_and_sounds(&mut sim, 120);
+        assert_ne!(footsteps, []);
+        assert!(footsteps.iter().all(|event| event.gait == Gait::Sneak));
+    }
+
+    #[test]
+    fn standing_still_and_pushing_against_a_wall_are_silent() {
+        let mut sim = animated_player();
+        assert_eq!(footsteps_and_sounds(&mut sim, 120), (vec![], vec![]));
+
+        let wall = prop_box(
+            "meshes\\wall.glb",
+            glam::Vec3::new(215.0, 10.0, -100.0),
+            glam::Vec3::new(5.0, 10.0, 50.0),
+        );
+        let mut sim = spawned_at(world_with(&[wall]), SPAWN_AT);
+        sim.install_player_animation(Box::new(PlayerAnimation::new(
+            Box::new(test_animator()),
+            HashMap::new(),
+        )));
+        hold(&mut sim, running(0.0));
+        tick(&mut sim, 40);
+        assert!(position(&sim).x > 205.0, "the player should be at the wall");
+        sim.drain_footsteps();
+        sim.drain_player_sounds();
+        assert_eq!(footsteps_and_sounds(&mut sim, 120), (vec![], vec![]));
+    }
+
+    #[test]
+    fn every_foot_mark_has_its_tag() {
+        let marks = [
+            (FootMark::Left, FootTag::FootLeft),
+            (FootMark::Right, FootTag::FootRight),
+            (FootMark::SprintLeft, FootTag::FootSprintLeft),
+            (FootMark::SprintRight, FootTag::FootSprintRight),
+            (FootMark::JumpUp, FootTag::JumpUp),
+            (FootMark::JumpDown, FootTag::JumpDown),
+        ];
+        for (mark, tag) in marks {
+            assert_eq!(foot_tag(mark), tag);
+        }
+    }
+
+    #[test]
+    fn the_gait_of_a_foot_mark_follows_its_mark_and_for_jumps_the_stance() {
+        use FootTag::{FootLeft, FootRight, FootSprintLeft, FootSprintRight, JumpDown, JumpUp};
+        let cases = [
+            (FootLeft, false, false, Gait::Run),
+            (FootRight, false, true, Gait::Run),
+            (FootLeft, true, false, Gait::Sneak),
+            (FootSprintLeft, false, true, Gait::Sprint),
+            (FootSprintRight, false, false, Gait::Sprint),
+            (JumpUp, false, false, Gait::Run),
+            (JumpUp, false, true, Gait::Sprint),
+            (JumpDown, true, false, Gait::Sneak),
+            (JumpDown, false, true, Gait::Sprint),
+        ];
+        for (tag, sneaking, sprinting, gait) in cases {
+            assert_eq!(gait_of(tag, sneaking, sprinting), gait, "{tag:?}");
+        }
     }
 
     #[test]

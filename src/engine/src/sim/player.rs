@@ -44,13 +44,13 @@ use crate::anim::first_person_eye::FirstPersonCamera;
 const GRAVITY: f32 = 68.59;
 const JUMP_VELOCITY: f32 = 35.14;
 const GRAVITY_FALL: f32 = 126.89;
-pub(super) const JUMP_WINDUP_TICKS: u32 = 2;
+const JUMP_WINDUP_TICKS: u32 = 2;
 /// Coyote time: jumping stays allowed this many ticks (100 ms) after ground
 /// contact is lost — the standard grace-window fix. FO4's noisy collision
 /// (mesh seams, stair-stepped slopes) makes `grounded` flicker a few mm off
 /// the surface while moving downhill, which otherwise eats jump inputs;
 /// vanilla absorbs the same noise inside Havok's support-query tolerance.
-pub(super) const COYOTE_TICKS: u32 = 6;
+const COYOTE_TICKS: u32 = 6;
 /// Terminal velocity: engine safety net, no vanilla equivalent found
 /// (~29 m/s, reached after ~1.6 s of free fall).
 const MAX_FALL_SPEED: f32 = 200.0;
@@ -194,10 +194,6 @@ const MIN_SLOPE_SLIDE: f32 = 75.0 * std::f32::consts::PI / 180.0;
 const SNAP_LEN: f32 = 1.5;
 /// Gap the controller preserves around the capsule (safe-margin analog).
 const OFFSET: f32 = 0.05;
-/// Horizontal travel per fixed step at or below this is contact jitter, not
-/// walking: the controller's own skin gap. Pushing into a wall slides by far
-/// less than this per step.
-pub(super) const MOVE_EPSILON: f32 = OFFSET;
 /// Height of the capsule centre above the soles: half the height plus the controller gap.
 pub const CENTER_ABOVE_FEET: f32 = HEIGHT / 2.0 + OFFSET;
 /// Height of the capsule top above the soles.
@@ -272,8 +268,6 @@ pub(crate) struct PlayerState {
     /// No autostep lifts the player onto a point more than `MAX_STEP_UP` above
     /// [`PlayerState::step_reference`], which never trusts it above the soles' reach.
     footing_height: f32,
-    /// The last `step_player` ran to its end (no spawn pending, collision resident).
-    pub step_completed: bool,
     pub spawned: bool,
     pub pending_spawn: Option<PendingSpawn>,
     /// Ticks left of jump wind-up (FO4's pre-liftoff animation anticipation);
@@ -304,7 +298,6 @@ impl PlayerState {
             crouching: false,
             launched: false,
             footing_height: 0.0,
-            step_completed: false,
             spawned: false,
             pending_spawn: None,
             jump_windup: None,
@@ -539,7 +532,6 @@ pub(crate) fn step_player(
     dt: f32,
 ) {
     state.launched = false;
-    state.step_completed = false;
     // 1. Pending spawn/teleport: wait for the destination cell's collision,
     // then place the capsule per the request's intent.
     if let Some(PendingSpawn { pos: p, snap }) = state.pending_spawn {
@@ -782,7 +774,6 @@ pub(crate) fn step_player(
     });
 
     physics.sync_player_mirror(state.pos, &capsule, false);
-    state.step_completed = true;
 }
 
 #[cfg(test)]
@@ -2325,194 +2316,5 @@ mod tests {
 
     fn crate_x(sim: &SimWorld) -> f32 {
         crate_body(sim).translation().x
-    }
-
-    mod footsteps {
-        use super::*;
-        use crate::footsteps::{
-            FootTag, FootstepEvent, Gait, GaitCycle, GaitTimings, SurfaceMaterial,
-        };
-
-        fn timings() -> GaitTimings {
-            let cycle = |what, period, marks| GaitCycle::new(what, period, marks).unwrap();
-            GaitTimings::new(
-                cycle(
-                    "run",
-                    0.5,
-                    vec![(0.09, FootTag::FootRight), (0.34, FootTag::FootLeft)],
-                ),
-                cycle(
-                    "sprint",
-                    0.4,
-                    vec![
-                        (0.05, FootTag::FootSprintRight),
-                        (0.25, FootTag::FootSprintLeft),
-                    ],
-                ),
-                cycle(
-                    "sneak",
-                    0.8,
-                    vec![(0.1, FootTag::FootRight), (0.5, FootTag::FootLeft)],
-                ),
-                0.033,
-                0.067,
-            )
-            .unwrap()
-        }
-
-        fn footstep_world() -> SimWorld {
-            let mut sim = spawned_at(flat_world(), SPAWN_AT);
-            sim.install_gait_timings(timings());
-            sim
-        }
-
-        /// Ticks `ticks` fixed steps; (1-based tick, event) for each event.
-        fn record(sim: &mut SimWorld, ticks: u32) -> Vec<(u32, FootstepEvent)> {
-            let mut events = Vec::new();
-            for tick in 1..=ticks {
-                sim.tick(FIXED_DT);
-                events.extend(sim.drain_footsteps().into_iter().map(|event| (tick, event)));
-            }
-            events
-        }
-
-        fn tags(events: &[(u32, FootstepEvent)]) -> Vec<FootTag> {
-            events.iter().map(|(_, event)| event.tag).collect()
-        }
-
-        #[test]
-        fn running_on_the_ground_steps_right_then_left_on_the_terrain() {
-            let mut sim = footstep_world();
-            hold(&mut sim, running(0.0));
-            let events = record(&mut sim, 60);
-            assert_eq!(
-                tags(&events),
-                [
-                    FootTag::FootRight,
-                    FootTag::FootLeft,
-                    FootTag::FootRight,
-                    FootTag::FootLeft
-                ]
-            );
-            assert!(events.iter().all(|(_, event)| event.gait == Gait::Run));
-            for (_, event) in &events {
-                let SurfaceMaterial::Terrain { point } = event.surface else {
-                    panic!(
-                        "expected the terrain under the feet, got {:?}",
-                        event.surface
-                    );
-                };
-                assert!(
-                    point[1].abs() < 0.2,
-                    "the flat ground is at y = 0: {point:?}"
-                );
-            }
-        }
-
-        #[test]
-        fn nothing_plays_when_no_timings_are_installed() {
-            let mut sim = spawned_at(flat_world(), SPAWN_AT);
-            hold(&mut sim, running(0.0));
-            assert_eq!(record(&mut sim, 60), []);
-        }
-
-        #[test]
-        fn sprinting_and_crouching_pick_their_gaits() {
-            let mut sim = footstep_world();
-            hold(
-                &mut sim,
-                PlayerInput {
-                    sprint: true,
-                    ..running(0.0)
-                },
-            );
-            let sprint = record(&mut sim, 30);
-            assert_ne!(sprint, []);
-            assert!(sprint.iter().all(|(_, event)| event.gait == Gait::Sprint));
-
-            let mut sim = footstep_world();
-            hold(
-                &mut sim,
-                PlayerInput {
-                    crouch: true,
-                    sprint: true,
-                    ..running(0.0)
-                },
-            );
-            let sneak = record(&mut sim, 60);
-            assert_ne!(sneak, []);
-            assert!(sneak.iter().all(|(_, event)| event.gait == Gait::Sneak));
-        }
-
-        #[test]
-        fn standing_still_and_released_input_are_silent() {
-            let mut sim = footstep_world();
-            assert_eq!(record(&mut sim, 60), []);
-            hold(&mut sim, running(0.0));
-            record(&mut sim, 30);
-            hold(&mut sim, PlayerInput::default());
-            let after_release = record(&mut sim, 60);
-            assert!(
-                after_release.iter().all(|(tick, _)| *tick <= 1),
-                "{after_release:?}"
-            );
-        }
-
-        #[test]
-        fn pushing_against_a_wall_is_silent() {
-            let wall = prop_box(
-                "meshes\\wall.glb",
-                Vec3::new(215.0, 10.0, -100.0),
-                Vec3::new(5.0, 10.0, 50.0),
-            );
-            let mut sim = spawned_at(world_with(&[wall]), SPAWN_AT);
-            sim.install_gait_timings(timings());
-            hold(&mut sim, running(0.0));
-            record(&mut sim, 40);
-            assert!(position(&sim).x > 205.0, "the player should be at the wall");
-            assert_eq!(record(&mut sim, 120), []);
-        }
-
-        #[test]
-        fn a_jump_fires_jump_up_after_the_windup_and_jump_down_after_touchdown() {
-            let mut sim = footstep_world();
-            hold(
-                &mut sim,
-                PlayerInput {
-                    jump: true,
-                    ..PlayerInput::default()
-                },
-            );
-            let mut events = Vec::new();
-            let mut left_ground = false;
-            let mut touchdown = None;
-            for tick in 1..=90u32 {
-                sim.tick(FIXED_DT);
-                if tick == 1 {
-                    hold(&mut sim, PlayerInput::default());
-                }
-                let grounded = sim.player_debug().grounded;
-                left_ground |= !grounded;
-                if left_ground && grounded && touchdown.is_none() {
-                    touchdown = Some(tick);
-                }
-                events.extend(sim.drain_footsteps().into_iter().map(|e| (tick, e)));
-            }
-            let touchdown = touchdown.expect("the player landed");
-            assert_eq!(tags(&events), [FootTag::JumpUp, FootTag::JumpDown]);
-            assert_eq!(events[0].0, 1 + JUMP_WINDUP_TICKS);
-            assert_eq!(events[1].0, touchdown + 4);
-            assert!(matches!(
-                events[0].1.surface,
-                SurfaceMaterial::Terrain { .. }
-            ));
-        }
-
-        #[test]
-        fn the_jump_windup_agrees_with_the_jump_up_mark() {
-            let jump_up = timings().jump_up_offset();
-            assert!((JUMP_WINDUP_TICKS as f32 * FIXED_DT - jump_up).abs() <= FIXED_DT);
-            assert!(crate::sim::jump_windup_mismatch(&timings()).is_none());
-        }
     }
 }
