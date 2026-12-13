@@ -40,7 +40,8 @@ namespace AssetConverter
         /// Closes the pooled connections that keep <paramref name="dbPath"/> open (the manager's and the read-write steps'), so
         /// the file can be deleted. Only this database's pools are cleared: <see cref="SqliteConnection.ClearAllPools"/> also
         /// disposes connections that another database is just being handed out, which fails that database's owner with an
-        /// <see cref="ObjectDisposedException"/>.
+        /// <see cref="ObjectDisposedException"/>. The same holds within one database: clearing its pools while anything else is
+        /// opening it disposes the handle that open is being given, so call this only when nothing else is opening that database.
         /// </summary>
         public static void ReleasePooled(string dbPath)
         {
