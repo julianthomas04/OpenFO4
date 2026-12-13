@@ -15,11 +15,16 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 
 use super::file_probe::{ProbeError, probe_sounds};
+use super::sound_mix::SourcePlacement;
 pub use super::sound_resolve::LayerPlay;
-use super::sound_resolve::{LayersError, reachable_sounds, resolve_layers};
+use super::sound_resolve::{LayersError, reachable_sounds, resolve_layers_placed};
 use crate::assets::db::animation_sounds::AnimationSoundCatalog;
 use crate::conditions::FreshWorldContext;
 use crate::random::SplitMix64;
+
+/// The animation is the player's own: its sounds have no direction and no distance, and a
+/// positional (HRTF) output model, which has no speaker matrix, mixes for such a source.
+const PLACEMENT: SourcePlacement = SourcePlacement::AtListener;
 
 /// The tracing target of everything the animation sounds decide.
 pub const LOG_TARGET: &str = "openfo4::audio::animation_sounds";
@@ -90,11 +95,12 @@ impl AnimationSounds {
                 .extend(probe_sounds("animation sound", &sounds, &self.audio_dir)?);
             self.probed.insert(key.clone());
         }
-        Ok(resolve_layers(
+        Ok(resolve_layers_placed(
             &self.catalog.sounds,
             &self.context,
             key,
             &self.missing_files,
+            PLACEMENT,
             &mut self.rng,
         )?)
     }

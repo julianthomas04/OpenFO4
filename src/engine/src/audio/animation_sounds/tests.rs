@@ -95,6 +95,17 @@ mod resolving {
     }
 
     #[test]
+    fn a_descriptor_with_a_positional_output_model_plays_for_the_players_own_animation() {
+        let mut tables = sound_tables().sounds;
+        let model = tables.output_models.get_mut("model").unwrap();
+        model.output_type = 0;
+        model.channels.clear();
+        let root = install();
+        let layers = sounds_of(root.path(), catalog_of(tables)).sound(STONE_NAME);
+        assert_eq!(files(&layers), [STONE_FILE]);
+    }
+
+    #[test]
     fn a_name_that_no_descriptor_has_is_an_error() {
         let root = install();
         let error = sounds(root.path()).try_sound("NoSuchSound").unwrap_err();
