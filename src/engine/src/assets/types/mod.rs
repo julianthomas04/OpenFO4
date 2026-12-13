@@ -13,4 +13,5 @@ pub mod terrain;
 pub mod texture;
 pub mod water_shader;
 pub mod weapon_assembly;
+pub mod weapon_keywords;
 pub mod weapon_model;

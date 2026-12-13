@@ -21,7 +21,7 @@ use crate::rendering::skinning::materials::{CharacterGpuContext, NodeMaterial};
 use crate::rendering::skinning::rig::{CreatureRig, ParsedAttachment, RigidAttachmentDef};
 use crate::sim::SimWorld;
 use crate::sim::pipboy::character::Sex;
-use crate::sim::player_anim::{PlayerAnimation, weapon_keywords};
+use crate::sim::player_anim::PlayerAnimation;
 use crate::startup::StartupError;
 use crate::utils::error_once;
 
@@ -140,10 +140,12 @@ impl FirstPersonPlayer {
         screen_material: u32,
     ) -> Result<Self, StartupError> {
         let animation = load_first_person_animation(asset_root, &db)?;
-        let items = db.get_items().map_err(StartupError::WeaponKeywords)?;
+        let weapon_keywords = db
+            .get_weapon_keywords()
+            .map_err(StartupError::WeaponKeywords)?;
         sim.install_player_animation(Box::new(PlayerAnimation::new(
             animation.animator,
-            weapon_keywords(&items),
+            weapon_keywords,
         )));
         let race = db
             .get_race_form_key(PLAYER_RACE)

@@ -13,24 +13,12 @@ use super::player::PlayerState;
 use super::{FIXED_DT, MAX_SUBSTEPS_PER_TICK, SimWorld};
 use crate::anim::actor::{ActorAnimator, ActorCommand, ActorEvent, FootMark, LocomotionSignals};
 use crate::anim::skeleton::Trs;
-use crate::assets::db::items::ItemRow;
 use crate::footsteps::{FootTag, FootstepEvent, Gait, SurfaceMaterial};
 use crate::utils::error_once;
 
-/// Record type of weapons in the items table.
-const WEAPON_ITEM_TYPE: &str = "WEAP";
 /// How long a raise may take before the Pip-Boy counts as up without the graph's word, so a graph
 /// that never reports the raise cannot keep the world from pausing.
 const RAISE_TIMEOUT_SECONDS: f32 = 5.0;
-
-/// The keyword form keys of every weapon record that has keywords, by weapon form key.
-pub fn weapon_keywords(items: &[ItemRow]) -> HashMap<String, Vec<String>> {
-    items
-        .iter()
-        .filter(|item| item.item_type == WEAPON_ITEM_TYPE)
-        .filter_map(|item| Some((item.form_key.clone(), item.keywords.clone()?)))
-        .collect()
-}
 
 fn foot_tag(mark: FootMark) -> FootTag {
     match mark {
@@ -892,30 +880,6 @@ mod tests {
         assert!((wrap_angle(0.1 - (TAU - 0.1)) - 0.2).abs() < 1e-5);
         assert!((wrap_angle(-0.3) + 0.3).abs() < 1e-6);
         assert!((wrap_angle(PI) - PI).abs() < 1e-6);
-    }
-
-    #[test]
-    fn weapon_keywords_keep_weapons_with_keyword_lists_only() {
-        let row = |form_key: &str, item_type: &str, keywords: Option<&[&str]>| ItemRow {
-            form_key: form_key.to_owned(),
-            item_type: item_type.to_owned(),
-            editor_id: None,
-            name: None,
-            value: 0,
-            weight: 0.0,
-            weapon: None,
-            armor: None,
-            model_path: None,
-            keywords: keywords.map(|keys| keys.iter().map(|key| (*key).to_owned()).collect()),
-            is_marker: None,
-        };
-        let keywords = weapon_keywords(&[
-            row("gun", "WEAP", Some(&["k1", "k2"])),
-            row("bare", "WEAP", None),
-            row("vest", "ARMO", Some(&["k3"])),
-        ]);
-        assert_eq!(keywords.len(), 1);
-        assert_eq!(keywords["gun"], ["k1", "k2"]);
     }
 
     #[test]

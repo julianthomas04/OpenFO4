@@ -55,6 +55,8 @@ pub mod weather_library;
 pub mod worldspace_lineage;
 pub mod worldspaces;
 
+use std::collections::HashMap;
+
 use rusqlite::{Connection, OpenFlags};
 use tracing::instrument;
 
@@ -80,11 +82,12 @@ use crate::assets::db::{
     trees::Tree,
     water_placement::{CellWater, LodWaterQuad, PlacedWaterRef, WorldspaceWater},
     waters::Water,
-    weapons::{ModModelRow, WeaponRow},
+    weapons::{ModKeywordRow, ModModelRow, WeaponRow},
     worldspace_lineage::{ParentLink, owner_index, parent_use, walk_parents},
     worldspaces::Worldspace,
 };
 use crate::navmesh::NavMeshRecord;
+use crate::utils::warn_once;
 
 pub struct DbClient {
     conn: Connection,
@@ -649,6 +652,28 @@ impl DbClient {
             return Ok(None);
         }
         ModModelRow::get_for_keys(form_keys, &self.conn).map(Some)
+    }
+
+    /// The keywords of each weapon with its default mods on (see
+    /// `assets::types::weapon_keywords`), by weapon form key. A database converted before the
+    /// installer extracted the default combination gives the records' own keywords.
+    #[instrument(skip(self))]
+    pub fn get_weapon_keywords(&self) -> anyhow::Result<HashMap<String, Vec<String>>> {
+        let items = self.get_items()?;
+        let Some(weapons) = self.get_weapons()? else {
+            warn_once("weapon-keywords-without-mods", || {
+                "weapon default mods are missing from the database (it predates weapon assembly); weapons keep their own keywords only, reinstall".to_owned()
+            });
+            return Ok(weapons::weapon_keywords(&items, &[], &[]));
+        };
+        let mods: Vec<String> = weapons
+            .iter()
+            .flat_map(|weapon| weapon.default_mods.iter().flatten().cloned())
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let edits = ModKeywordRow::get_for_keys(&mods, &self.conn)?;
+        Ok(weapons::weapon_keywords(&items, &weapons, &edits))
     }
 
     #[instrument(skip(self))]

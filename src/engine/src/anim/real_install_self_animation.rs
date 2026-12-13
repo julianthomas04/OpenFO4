@@ -22,7 +22,11 @@ use crate::assets::db::test_support::installed_database;
 use crate::assets::{AssetRootEnv, resolve_asset_root};
 
 const PLAYER_RACE: &str = "HumanRace";
-const WEAPON_EDITOR_ID: &str = "10mm";
+const TEN_MM: &str = "004822:Fallout4.esm";
+const BASEBALL_BAT: &str = "08E736:Fallout4.esm";
+const PIPE_GUN: &str = "024F55:Fallout4.esm";
+const ATTACH_JOINT: &str = "WEAPON";
+const ATTACH_JOINT_IN_CLIPS: &str = "Weapon";
 const UNIT_ANIMATIONS: &str = r"Actors\Character\_1stPerson\Animations";
 const UNIT: &str = r"Actors\Character\_1stPerson";
 const UNIT_DIR: &str = "meshes/Actors/Character/_1stPerson";
@@ -88,15 +92,24 @@ impl Install {
         SubgraphSelector::load(&self.db, &race).expect("subgraphs of the player race")
     }
 
-    fn weapon_keywords(&self) -> Vec<String> {
-        let items = self.db.get_items().expect("items");
-        let weapon = items
-            .iter()
-            .find(|item| {
-                item.editor_id.as_deref() == Some(WEAPON_EDITOR_ID) && item.weapon.is_some()
-            })
-            .unwrap_or_else(|| panic!("weapon {WEAPON_EDITOR_ID} is not in the database"));
-        weapon.keywords.clone().expect("the weapon stores keywords")
+    /// The keywords the game selects the weapon's subgraph on.
+    fn weapon_keywords(&self, weapon: &str) -> Vec<String> {
+        self.db
+            .get_weapon_keywords()
+            .expect("weapon keywords")
+            .remove(weapon)
+            .unwrap_or_else(|| panic!("weapon {weapon} has no keywords in the database"))
+    }
+
+    /// The keywords of the weapon's own record, without its default mods.
+    fn record_keywords(&self, weapon: &str) -> Vec<String> {
+        self.db
+            .get_items()
+            .expect("items")
+            .into_iter()
+            .find(|item| item.form_key == weapon)
+            .and_then(|item| item.keywords)
+            .unwrap_or_else(|| panic!("weapon {weapon} stores no keywords"))
     }
 }
 
@@ -351,8 +364,8 @@ fn the_first_person_behaviors_parse_and_the_root_compiles_with_everything_it_ref
 fn the_player_race_has_first_person_subgraphs_for_unarmed_pipboy_and_the_pistol() {
     let install = Install::open();
     let selector = install.selector();
-    let keywords = install.weapon_keywords();
-    eprintln!("{WEAPON_EDITOR_ID} has {} keywords", keywords.len());
+    let keywords = install.weapon_keywords(TEN_MM);
+    eprintln!("the 10mm has {} keywords", keywords.len());
     for (what, subgraph) in selected_subgraphs(&selector, &keywords) {
         eprintln!(
             "{what}: #{} {} ({} anim paths)",
@@ -368,7 +381,7 @@ fn the_player_race_has_first_person_subgraphs_for_unarmed_pipboy_and_the_pistol(
 fn every_clip_of_the_selected_subgraphs_resolves() {
     let install = Install::open();
     let selector = install.selector();
-    let keywords = install.weapon_keywords();
+    let keywords = install.weapon_keywords(TEN_MM);
     let mut failures = Vec::new();
     for (what, subgraph) in selected_subgraphs(&selector, &keywords) {
         let player = player_with(&install, subgraph);
@@ -449,5 +462,139 @@ fn opening_the_pipboy_raises_pipboy_opened() {
     assert!(
         raised_at.is_some(),
         "{PIPBOY_OPENED_EVENT} not raised within {PIPBOY_SECONDS} s after {PIPBOY_OPEN_EVENT}"
+    );
+}
+
+/// A weapon and what the data selects for it in the first-person player's hands.
+struct CarriedWeapon {
+    name: &'static str,
+    form_key: &'static str,
+    subgraph: u32,
+    behavior_file: &'static str,
+    /// The last folder of the subgraph's animation paths before `Common`.
+    anim_folder: &'static str,
+    /// The idle clip as the graph authors it, and the converted clip it resolves to.
+    authored_idle: &'static str,
+    idle: &'static str,
+}
+
+const CARRIED_WEAPONS: [CarriedWeapon; 3] = [
+    CarriedWeapon {
+        name: "10mm pistol",
+        form_key: TEN_MM,
+        subgraph: 2306,
+        behavior_file: "Pistol_GunWrappingBehavior.hkx",
+        anim_folder: "Pistol",
+        authored_idle: r"Animations\44Pistol\WPNIdleReady.hkt",
+        idle: "Pistol/WPNIdleReady",
+    },
+    CarriedWeapon {
+        name: "baseball bat",
+        form_key: BASEBALL_BAT,
+        subgraph: 2288,
+        behavior_file: "2HM_MeleeWrappingBehavior.hkx",
+        anim_folder: "2HM",
+        authored_idle: r"Animations\1HM\Idle.hkt",
+        idle: "2HM/Idle",
+    },
+    CarriedWeapon {
+        name: "pipe gun",
+        form_key: PIPE_GUN,
+        subgraph: 2312,
+        behavior_file: "Pistol_GunWrappingBehavior.hkx",
+        anim_folder: "PipeRiflePistolSA",
+        authored_idle: r"Animations\44Pistol\WPNIdleReady.hkt",
+        idle: "PipeRiflePistol/WPNIdleReady",
+    },
+];
+
+fn selected_for<'a>(
+    selector: &'a SubgraphSelector,
+    keywords: &'a [String],
+    what: &str,
+) -> &'a Subgraph {
+    first_person(selector, Situation::Weapon { keywords }, what)
+}
+
+#[test]
+#[ignore = "needs the converted subgraph data, skeleton and clips in the install"]
+fn the_game_selects_the_subgraph_the_attach_joint_and_the_idle_clip_of_each_carried_weapon() {
+    let install = Install::open();
+    let selector = install.selector();
+    let catalog = install.catalog();
+    let skeleton = install.skeleton();
+
+    let joint = skeleton
+        .index_of(ATTACH_JOINT)
+        .unwrap_or_else(|| panic!("the first-person skeleton has no joint {ATTACH_JOINT}"));
+    assert_eq!(
+        skeleton.index_of(ATTACH_JOINT_IN_CLIPS),
+        Some(joint),
+        "the clips' {ATTACH_JOINT_IN_CLIPS} node drives the {ATTACH_JOINT} joint"
+    );
+
+    for weapon in &CARRIED_WEAPONS {
+        let keywords = install.weapon_keywords(weapon.form_key);
+        let subgraph = selected_for(&selector, &keywords, weapon.name);
+        eprintln!(
+            "{}: #{} {} {:?}",
+            weapon.name, subgraph.ordinal, subgraph.behavior_graph, subgraph.anim_paths
+        );
+        assert_eq!(
+            subgraph.ordinal, weapon.subgraph,
+            "{}: subgraph",
+            weapon.name
+        );
+        assert!(
+            subgraph.behavior_graph.ends_with(weapon.behavior_file),
+            "{}: graph {}",
+            weapon.name,
+            subgraph.behavior_graph
+        );
+        assert!(
+            subgraph.anim_paths.iter().any(|path| path
+                .to_lowercase()
+                .ends_with(&weapon.anim_folder.to_lowercase())),
+            "{}: no animation path ends in {}: {:?}",
+            weapon.name,
+            weapon.anim_folder,
+            subgraph.anim_paths
+        );
+        assert_eq!(
+            catalog
+                .names()
+                .resolve(weapon.authored_idle, &subgraph.anim_paths),
+            Some(weapon.idle),
+            "{}: idle clip",
+            weapon.name
+        );
+
+        let player = player_with(&install, subgraph);
+        let idle_file = weapon.authored_idle.rsplit('\\').next().unwrap();
+        let unresolved = unresolved_clips(&player.swap_report);
+        assert!(
+            !unresolved.iter().any(|clip| clip.contains(idle_file)),
+            "{}: the swapped graph cannot bind {idle_file}: {unresolved:?}",
+            weapon.name
+        );
+    }
+}
+
+#[test]
+#[ignore = "needs the converted subgraph data in the install"]
+fn the_pipe_gun_needs_its_default_mods_keywords_to_get_the_pistol_grip_subgraph() {
+    let install = Install::open();
+    let selector = install.selector();
+    let pipe_gun = CARRIED_WEAPONS
+        .iter()
+        .find(|weapon| weapon.form_key == PIPE_GUN)
+        .unwrap();
+
+    let record_only = install.record_keywords(PIPE_GUN);
+    let without_mods = selected_for(&selector, &record_only, "the pipe gun's record keywords");
+
+    assert_ne!(
+        without_mods.ordinal, pipe_gun.subgraph,
+        "the record's keywords alone must not reach the pistol-grip subgraph"
     );
 }
