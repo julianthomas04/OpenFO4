@@ -53,13 +53,14 @@ namespace AssetConverter
         public static Result Unpack(string archivePath, string targetDir, MemoryBudget memory, int? degreeOfParallelism = null,
             bool quiet = false, string? stripFirstSegment = null,
             int progressPhase = -1, Func<string, bool>? entryFilter = null, long maxInFlightBytes = DefaultMaxInFlightBytes,
-            Action<string>? onEntryWritten = null, Func<string, IEntryContentObserver?>? observeContent = null, CancellationToken ct = default)
+            Action<string>? onEntryWritten = null, Func<string, IEntryContentObserver?>? observeContent = null,
+            Func<string, string>? destinationOf = null, CancellationToken ct = default)
         {
             var archive = new BA2(archivePath);
             try
             {
                 return Unpack(archive, targetDir, memory, degreeOfParallelism, quiet, stripFirstSegment, progressPhase, entryFilter, maxInFlightBytes,
-                    onEntryWritten, observeContent, ct);
+                    onEntryWritten, observeContent, destinationOf, ct);
             }
             finally
             {
@@ -78,16 +79,18 @@ namespace AssetConverter
         /// of each entry on the worker thread that wrote it, once the file is complete and closed; an entry that failed never reaches it.
         /// A callback that throws counts the entry as failed. <paramref name="observeContent"/> is asked, with the same destination path, for an
         /// observer of each general (non-texture) entry before it is written; see <see cref="IEntryContentObserver"/>.
-        /// <paramref name="memory"/> admits each entry's payload against the install's memory.
+        /// <paramref name="memory"/> admits each entry's payload against the install's memory. <paramref name="destinationOf"/>, when given,
+        /// maps each archive path to its destination below <paramref name="targetDir"/> in place of <paramref name="stripFirstSegment"/>.
         /// </summary>
         public static Result Unpack(BA2 archive, string targetDir, MemoryBudget memory, int? degreeOfParallelism = null,
             bool quiet = false, string? stripFirstSegment = null,
             int progressPhase = -1, Func<string, bool>? entryFilter = null, long maxInFlightBytes = DefaultMaxInFlightBytes,
-            Action<string>? onEntryWritten = null, Func<string, IEntryContentObserver?>? observeContent = null, CancellationToken ct = default)
+            Action<string>? onEntryWritten = null, Func<string, IEntryContentObserver?>? observeContent = null,
+            Func<string, string>? destinationOf = null, CancellationToken ct = default)
         {
             using var budget = new InFlightBudget(maxInFlightBytes);
             return UnpackSharingBudget(archive, targetDir, budget, memory, degreeOfParallelism, quiet, stripFirstSegment, progressPhase, entryFilter, onEntryWritten,
-                observeContent, ct);
+                observeContent, destinationOf, ct);
         }
 
         /// <summary>
@@ -97,7 +100,7 @@ namespace AssetConverter
         internal static Result UnpackSharingBudget(BA2 archive, string targetDir, InFlightBudget budget, MemoryBudget memory, int? degreeOfParallelism = null,
             bool quiet = false, string? stripFirstSegment = null,
             int progressPhase = -1, Func<string, bool>? entryFilter = null, Action<string>? onEntryWritten = null,
-            Func<string, IEntryContentObserver?>? observeContent = null, CancellationToken ct = default)
+            Func<string, IEntryContentObserver?>? observeContent = null, Func<string, string>? destinationOf = null, CancellationToken ct = default)
         {
             int dop = degreeOfParallelism ?? Math.Min(Environment.ProcessorCount, 12);
             var sw = Stopwatch.StartNew();
@@ -105,7 +108,7 @@ namespace AssetConverter
 
             {
                 // Offset order = the order payloads physically sit in the file.
-                string DestRelPath(ArchiveEntry e) => DestinationRelativePath(e.FullPath, stripFirstSegment);
+                string DestRelPath(ArchiveEntry e) => destinationOf?.Invoke(e.FullPath) ?? DestinationRelativePath(e.FullPath, stripFirstSegment);
 
                 var entries = LastEntryPerDestination(archive.Files.Where(f => entryFilter == null || entryFilter(f.FullPath)), DestRelPath)
                     .OrderBy(f => f.Offset).ToList();
