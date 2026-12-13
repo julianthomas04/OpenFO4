@@ -277,4 +277,29 @@ mod tests {
         );
         assert!(camera.up.abs_diff_eq(Vec3::Y, 1e-5), "{}", camera.up);
     }
+
+    #[test]
+    fn the_view_turns_by_the_bones_turn_from_a_rotated_reference_not_by_its_whole_rotation() {
+        let reference = Mat4::from_rotation_translation(
+            Quat::from_rotation_x(-FRAC_PI_2),
+            Vec3::new(0.0, 12.0, 0.0),
+        );
+        let turn = 0.3;
+        let animated = Mat4::from_rotation_translation(
+            Quat::from_rotation_y(turn) * Quat::from_rotation_x(-FRAC_PI_2),
+            Vec3::new(0.0, 12.0, 0.0),
+        );
+        let view = level_view();
+        let camera = followed_camera(view_transform(&view, reference), animated, reference);
+        assert!(camera.eye.abs_diff_eq(view.eye, 1e-4), "{}", camera.eye);
+        assert!(
+            camera
+                .forward
+                .abs_diff_eq(look_direction(view.yaw - turn, 0.0), 1e-5),
+            "{} vs {}",
+            camera.forward,
+            look_direction(view.yaw - turn, 0.0)
+        );
+        assert!(camera.up.abs_diff_eq(Vec3::Y, 1e-5), "{}", camera.up);
+    }
 }

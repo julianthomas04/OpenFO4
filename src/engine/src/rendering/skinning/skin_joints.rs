@@ -332,6 +332,40 @@ mod tests {
     }
 
     #[test]
+    fn a_helper_below_several_rotated_reference_ancestors_takes_their_composed_transform() {
+        let dir = tempfile::tempdir().unwrap();
+        let skeleton = player_skeleton(&dir);
+        let reference = reference(
+            &dir,
+            r#"{"name":"Root","children":[1]},
+                {"name":"Spine","children":[2],"translation":[1,0,0],
+                 "rotation":[0,0,0.70710677,0.70710677]},
+                {"name":"Spine2","children":[3],"translation":[0,2,0],
+                 "rotation":[0.70710677,0,0,0.70710677]},
+                {"name":"Helper_skin","translation":[0,0,3]}"#,
+        );
+        let body = hands(&dir, "body.glb", HELPER_BODY, &[1, 2]);
+
+        let merged = merge_missing_skin_joints(&skeleton, &reference, &[body]).unwrap();
+
+        let helper = merged.index_of("Helper_skin").unwrap();
+        assert_eq!(merged.parents()[usize::from(helper)], Some(0));
+        let rest = merged.rest_pose()[usize::from(helper)];
+        assert!(
+            rest.translation.abs_diff_eq(Vec3::new(2.0, 0.0, 0.0), 1e-5),
+            "the child's offset turned by both ancestors, outermost last: {}",
+            rest.translation
+        );
+        let expected = glam::Quat::from_rotation_z(std::f32::consts::FRAC_PI_2)
+            * glam::Quat::from_rotation_x(std::f32::consts::FRAC_PI_2);
+        assert!(
+            rest.rotation.abs_diff_eq(expected, 1e-5) || rest.rotation.abs_diff_eq(-expected, 1e-5),
+            "{} vs {expected}",
+            rest.rotation
+        );
+    }
+
+    #[test]
     fn a_helper_below_the_root_node_that_the_reference_skeleton_lacks_is_an_error() {
         let dir = tempfile::tempdir().unwrap();
         let skeleton = player_skeleton(&dir);
