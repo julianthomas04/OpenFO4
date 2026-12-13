@@ -34,6 +34,9 @@ namespace AssetConverter
         /// <summary>The WGSL translated from the game's shaders.</summary>
         public const string ShadersFolder = "shaders";
 
+        /// <summary>The game's compiled Papyrus scripts (.pex), copied unchanged; each sits at its lowercased path below the archives' <c>Scripts</c> folder.</summary>
+        public const string ScriptsFolder = "scripts";
+
         /// <summary>The file by which the installer claims a folder as an OpenFO4 install, below the install root; it records the version and the asset groups converted, see <see cref="Pipeline.AssetVersionMarker"/>.</summary>
         public const string OwnershipMarkerFileName = ".openfo4-install";
 
