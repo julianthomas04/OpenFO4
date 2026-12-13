@@ -960,34 +960,43 @@ fn the_overlay_switch_reads_one_zero_true_and_false_only() {
 }
 
 #[test]
-fn texture_uploads_of_an_undrawn_frame_come_before_the_next_frames() {
-    let upload = |colour| {
-        egui::epaint::ImageDelta::full(
-            egui::ColorImage::filled([1, 1], colour),
-            egui::TextureOptions::default(),
-        )
+fn the_uploads_of_what_goes_over_the_window_are_taken_out_and_the_wrist_stage_keeps_its_own() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut screen = screen(dir.path());
+    let model = populated_model();
+    let snapshot = PipBoySnapshot {
+        model: &model,
+        clock: crate::sim::WorldClock::fixture().date(),
+        vitals: vitals(),
     };
-    let font = egui::TextureId::Managed(0);
-    let mut older = egui::FullOutput::default();
-    older.textures_delta.push(font, upload(egui::Color32::RED));
-    older.textures_delta.free(egui::TextureId::Managed(7));
-    let mut newer = egui::FullOutput::default();
-    newer
-        .textures_delta
-        .push(egui::TextureId::Managed(1), upload(egui::Color32::BLUE));
+    screen.show(Screen::Shell(TabId::Sub(SubTab::Weapons)), Some(0));
 
-    super::carry_textures(older, &mut newer);
-
-    assert_eq!(newer.textures_delta.set.len(), 2);
-    assert!(newer.textures_delta.set.contains_key(&font));
-    assert_eq!(
-        newer
-            .textures_delta
-            .free
-            .iter()
-            .copied()
-            .collect::<Vec<_>>(),
-        [egui::TextureId::Managed(7)]
+    let mut window = screen.paint_frame(WINDOW, &snapshot, 0.5);
+    let mut uploads = super::take_window_uploads(&mut window);
+    assert!(window.output.textures_delta.is_empty());
+    assert!(
+        window
+            .hints
+            .as_ref()
+            .is_some_and(|hints| hints.output.textures_delta.is_empty())
     );
-    newer.textures_delta.clear();
+    let mut stage = uploads
+        .stage
+        .take()
+        .expect("the stage goes over the window");
+    let mut hints = uploads.hints.take().expect("the hint bar shows");
+    assert!(!stage.is_empty(), "the first frame uploads the font atlas");
+    assert!(!hints.is_empty(), "the hint bar's context uploads its own");
+    stage.clear();
+    hints.clear();
+
+    on_wrist(&mut screen);
+    let mut wrist = screen.paint_frame(WINDOW, &snapshot, 0.5);
+    let uploads = super::take_window_uploads(&mut wrist);
+    assert!(uploads.stage.is_none(), "drawn into the texture at once");
+    wrist.output.textures_delta.clear();
+    uploads
+        .hints
+        .into_iter()
+        .for_each(|mut hints| hints.clear());
 }

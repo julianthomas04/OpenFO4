@@ -111,6 +111,23 @@ impl EguiPass {
         }
     }
 
+    /// Uploads and frees the textures `delta` names at once and leaves it empty, for output that is
+    /// drawn later or not at all: its shapes no longer use the textures it frees.
+    pub fn apply_textures(
+        &mut self,
+        device: &Device,
+        queue: &Queue,
+        delta: &mut egui::TexturesDelta,
+    ) {
+        for (id, image_delta) in take_texture_updates(delta) {
+            self.renderer
+                .update_texture(device, queue, id, &image_delta);
+        }
+        for id in take_freed_textures(delta) {
+            self.renderer.free_texture(&id);
+        }
+    }
+
     /// Stores a resource that paint callbacks of this pass read while drawing.
     pub fn insert_callback_resource<T: Send + Sync + 'static>(&mut self, resource: T) {
         self.renderer.callback_resources.insert(resource);

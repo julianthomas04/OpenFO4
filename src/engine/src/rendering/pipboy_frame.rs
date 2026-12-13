@@ -8,25 +8,40 @@ use super::State;
 use super::camera::Camera;
 use super::debug_skip::DebugPass;
 use super::first_person::body::CameraPose;
+use crate::sim::pipboy::PipBoyPresence;
+
+/// Whether the Pip-Boy is shown: open, or still on its way down after closing.
+fn pipboy_shown(open: bool, presence: PipBoyPresence) -> bool {
+    open || !presence.is_down()
+}
 
 impl State {
+    fn pipboy_open_and_shown(&self) -> (bool, bool) {
+        let open = self.sim.pipboy_snapshot().model.open;
+        (open, pipboy_shown(open, self.sim.pipboy_presence()))
+    }
+
     /// After the first-person body is posed: the view takes the animated camera bone while the
-    /// Pip-Boy is anywhere but down, and the Pip-Boy learns where its wrist screen is.
+    /// Pip-Boy is anywhere but down, and the shown Pip-Boy learns where its wrist screen is.
     pub(super) fn follow_pipboy_wrist(&mut self, followed: Option<CameraPose>) {
         aim_camera(&mut self.camera, followed);
-        let window_px = Vec2::new(self.config.width as f32, self.config.height as f32);
-        let projected = self
-            .first_person
-            .pipboy_screen(self.camera.build_view_projection_matrix(), window_px);
+        let (_, shown) = self.pipboy_open_and_shown();
+        let projected = shown
+            .then(|| {
+                let window_px = Vec2::new(self.config.width as f32, self.config.height as f32);
+                self.first_person
+                    .pipboy_screen(self.camera.build_view_projection_matrix(), window_px)
+            })
+            .flatten();
         self.pipboy.set_wrist_screen(projected);
     }
 
     /// Paints the Pip-Boy while it is open or on its way, before the world is drawn so the wrist
     /// screen shows this frame; darkens the screen once it is down.
     pub(super) fn paint_pipboy_screen(&mut self, encoder: &mut wgpu::CommandEncoder) {
-        let open = self.sim.pipboy_snapshot().model.open;
-        self.pipboy.sync_open(open);
-        if !open && self.sim.pipboy_presence().is_down() {
+        let (open, shown) = self.pipboy_open_and_shown();
+        self.pipboy.sync_open(open, shown);
+        if !shown {
             self.pipboy.darken_screen(encoder);
             return;
         }
@@ -110,5 +125,16 @@ mod tests {
         aim_camera(&mut camera, None);
         assert_eq!(camera.up, Vec3::Y);
         assert_eq!(camera.eye, pose.eye, "the eye is the player's to set");
+    }
+
+    #[test]
+    fn the_pipboy_is_shown_while_open_and_on_its_way_down_but_not_once_down() {
+        assert!(pipboy_shown(true, PipBoyPresence::Raising));
+        assert!(
+            pipboy_shown(true, PipBoyPresence::Down),
+            "opened before the arm moved"
+        );
+        assert!(pipboy_shown(false, PipBoyPresence::Lowering));
+        assert!(!pipboy_shown(false, PipBoyPresence::Down));
     }
 }

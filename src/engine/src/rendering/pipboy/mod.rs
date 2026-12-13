@@ -681,27 +681,22 @@ impl PipBoyScreen {
     }
 }
 
-/// Moves the texture uploads of a window frame that was never drawn (no interface shown that frame)
-/// into the next frame of the same contexts, so their renderers still receive them.
-fn carry_undrawn(undrawn: WindowFrame, frame: &mut PaintedFrame) {
-    if let Some((output, _)) = undrawn.stage {
-        carry_textures(output, &mut frame.output);
-    }
-    if let Some(mut hints) = undrawn.hints {
-        if let Some(newer) = &mut frame.hints {
-            carry_textures(hints.output, &mut newer.output);
-        } else {
-            hints.output.shapes.clear();
-            frame.hints = Some(hints);
-        }
-    }
+/// The texture uploads of the parts of a frame drawn over the window, taken out to be applied at
+/// once: those parts may never be drawn (no interface shown that frame), and an upload must neither
+/// be lost nor dropped unapplied.
+struct WindowUploads {
+    stage: Option<egui::TexturesDelta>,
+    hints: Option<egui::TexturesDelta>,
 }
 
-/// Puts the texture uploads of `older` before those of `newer`.
-fn carry_textures(mut older: egui::FullOutput, newer: &mut egui::FullOutput) {
-    let mut textures = std::mem::take(&mut older.textures_delta);
-    textures.append(std::mem::take(&mut newer.textures_delta));
-    newer.textures_delta = textures;
+fn take_window_uploads(frame: &mut PaintedFrame) -> WindowUploads {
+    WindowUploads {
+        stage: (!frame.on_wrist).then(|| std::mem::take(&mut frame.output.textures_delta)),
+        hints: frame
+            .hints
+            .as_mut()
+            .map(|hints| std::mem::take(&mut hints.output.textures_delta)),
+    }
 }
 
 /// What is left to draw over the window of a painted frame.
@@ -711,8 +706,7 @@ struct WindowFrame {
 }
 
 impl WindowFrame {
-    /// Draws nothing over the window, as while the closed Pip-Boy lowers, but still delivers the
-    /// texture uploads.
+    /// Draws nothing over the window, as while the closed Pip-Boy lowers.
     fn hide_shapes(&mut self) {
         if let Some((output, _)) = &mut self.stage {
             output.shapes.clear();
@@ -734,6 +728,8 @@ pub struct PipBoy {
     overlay_only: bool,
     /// The texture holds a painted frame that should go dark once the Pip-Boy is down.
     screen_lit: bool,
+    /// The model's open flag as of the last `sync_open`.
+    open: bool,
     window_frame: Option<WindowFrame>,
     asset_root: String,
     opened_at: Option<Instant>,
@@ -757,6 +753,7 @@ impl PipBoy {
             screen_texture: ScreenTexture::new(device, surface_format),
             overlay_only: overlay_from_env()?,
             screen_lit: false,
+            open: false,
             window_frame: None,
             asset_root: asset_root.to_owned(),
             opened_at: None,
@@ -836,15 +833,17 @@ impl PipBoy {
         Ok(())
     }
 
-    /// Follows the model's open flag: starts the animation clock and clears stale input state on
-    /// opening.
-    pub fn sync_open(&mut self, open: bool) {
+    /// Follows the model's open flag and whether the Pip-Boy is still shown (open, or on its way
+    /// down): opening starts the clock and clears stale input state; the clock stops only once
+    /// the Pip-Boy is down, so the shell keeps its time while the arm lowers it.
+    pub fn sync_open(&mut self, open: bool, shown: bool) {
+        self.open = open;
         match (open, self.opened_at) {
             (true, None) => {
                 self.opened_at = Some(Instant::now());
                 self.screen.reset_session();
             }
-            (false, Some(_)) => self.opened_at = None,
+            (false, Some(_)) if !shown => self.opened_at = None,
             _ => {}
         }
     }
@@ -893,8 +892,12 @@ impl PipBoy {
             .map_or(0.0, |opened| opened.elapsed().as_secs_f64());
         let window_px = Vec2::new(size_in_pixels[0] as f32, size_in_pixels[1] as f32);
         let mut frame = self.screen.paint_frame(window_px, snapshot, seconds_open);
-        if let Some(undrawn) = self.window_frame.take() {
-            carry_undrawn(undrawn, &mut frame);
+        let uploads = take_window_uploads(&mut frame);
+        if let Some(mut stage) = uploads.stage {
+            self.pass.apply_textures(device, queue, &mut stage);
+        }
+        if let Some(mut hints) = uploads.hints {
+            self.hint_pass.apply_textures(device, queue, &mut hints);
         }
         let stage = if frame.on_wrist {
             let target = EguiTarget {
@@ -923,7 +926,7 @@ impl PipBoy {
             stage,
             hints: frame.hints,
         };
-        if self.opened_at.is_none() {
+        if !self.open {
             window_frame.hide_shapes();
         }
         self.window_frame = Some(window_frame);
