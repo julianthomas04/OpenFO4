@@ -145,6 +145,21 @@ impl ProjectedScreen {
         self.glass
     }
 
+    /// The window pixels the glass (the texture coordinates in sight) covers, as their bounding
+    /// rectangle; `None` when no part of it is in front of the eye.
+    pub fn glass_window_bounds(&self) -> Option<Rect> {
+        let mut bounds: Option<Rect> = None;
+        for triangle in &self.triangles {
+            for corner in clip_to_uv_rect(triangle.map(ClipVertex::from), self.glass) {
+                let pixel = corner.window_px();
+                bounds = Some(bounds.map_or(Rect::from_min_max(pixel, pixel), |rect| {
+                    rect.union(Rect::from_min_max(pixel, pixel))
+                }));
+            }
+        }
+        bounds
+    }
+
     /// The texture coordinate under `window_px` on the nearest triangle holding it, interpolated
     /// perspective-correctly: `uv / w` and `1 / w` are linear across the window, `uv` is not.
     pub fn uv_at(&self, window_px: Pos2) -> Option<Vec2> {
@@ -166,6 +181,80 @@ impl ProjectedScreen {
             .max_by(|(near, _), (far, _)| near.total_cmp(far))
             .map(|(_, uv)| uv)
     }
+}
+
+/// A corner in the attributes that vary linearly across the model's surface: texture coordinate,
+/// clip-space `w` and the window position times `w`.
+#[derive(Clone, Copy, Debug)]
+struct ClipVertex {
+    uv: Vec2,
+    w: f32,
+    window_times_w: Vec2,
+}
+
+impl From<ProjectedPoint> for ClipVertex {
+    fn from(point: ProjectedPoint) -> Self {
+        let w = point.inverse_w.recip();
+        Self {
+            uv: point.uv,
+            w,
+            window_times_w: point.window_px.to_vec2() * w,
+        }
+    }
+}
+
+impl ClipVertex {
+    fn lerp(self, other: Self, t: f32) -> Self {
+        Self {
+            uv: self.uv + (other.uv - self.uv) * t,
+            w: self.w + (other.w - self.w) * t,
+            window_times_w: self.window_times_w + (other.window_times_w - self.window_times_w) * t,
+        }
+    }
+
+    fn window_px(self) -> Pos2 {
+        (self.window_times_w / self.w).to_pos2()
+    }
+}
+
+/// One coordinate of a texture coordinate.
+type UvCoordinate = fn(Vec2) -> f32;
+
+/// The part of a triangle inside `rect` in texture space, as a polygon (Sutherland-Hodgman).
+fn clip_to_uv_rect(triangle: [ClipVertex; 3], rect: Rect) -> Vec<ClipVertex> {
+    let edges: [(UvCoordinate, f32, bool); 4] = [
+        (|uv| uv.x, rect.min.x, true),
+        (|uv| uv.x, rect.max.x, false),
+        (|uv| uv.y, rect.min.y, true),
+        (|uv| uv.y, rect.max.y, false),
+    ];
+    let mut polygon = triangle.to_vec();
+    for (coordinate, limit, keeps_above) in edges {
+        let inside = |vertex: &ClipVertex| {
+            let value = coordinate(vertex.uv);
+            if keeps_above {
+                value >= limit
+            } else {
+                value <= limit
+            }
+        };
+        let mut clipped = Vec::with_capacity(polygon.len() + 1);
+        for (index, &current) in polygon.iter().enumerate() {
+            let previous = polygon[(index + polygon.len() - 1) % polygon.len()];
+            if inside(&current) != inside(&previous) {
+                let (from, to) = (coordinate(previous.uv), coordinate(current.uv));
+                clipped.push(previous.lerp(current, (limit - from) / (to - from)));
+            }
+            if inside(&current) {
+                clipped.push(current);
+            }
+        }
+        polygon = clipped;
+        if polygon.is_empty() {
+            break;
+        }
+    }
+    polygon
 }
 
 /// The weights of `point` in the triangle's window-space corners; `None` outside it or for a
@@ -229,6 +318,46 @@ mod tests {
             (actual - expected).length() < 1e-3,
             "{actual} vs {expected}"
         );
+    }
+
+    #[test]
+    fn the_glass_bounds_are_the_window_pixels_of_the_texture_coordinates_in_sight() {
+        let surface = ScreenSurface {
+            glass: Rect::from_min_max(Pos2::new(0.25, 0.5), Pos2::new(1.0, 1.0)),
+            ..square()
+        };
+        let view_proj = camera_looking(Vec3::new(0.7, 0.4, 3.0), Vec3::ZERO);
+        let projected = surface.project(Mat4::IDENTITY, view_proj, WINDOW);
+        let pixel_of = |x: f32, y: f32| {
+            let clip = view_proj * Vec3::new(x, y, 0.0).extend(1.0);
+            ndc_to_window(clip.xy() / clip.w, WINDOW)
+        };
+        // Texture (0.25, 0.5) to (1, 1) is the square from (-0.5, 0) to (1, -1).
+        let corners = [
+            pixel_of(-0.5, 0.0),
+            pixel_of(1.0, 0.0),
+            pixel_of(-0.5, -1.0),
+            pixel_of(1.0, -1.0),
+        ];
+        let expected = corners.iter().fold(Rect::NOTHING, |rect, &corner| {
+            rect.union(Rect::from_min_max(corner, corner))
+        });
+        let bounds = projected.glass_window_bounds().expect("in sight");
+        assert!(
+            (bounds.min - expected.min).length() < 1e-2
+                && (bounds.max - expected.max).length() < 1e-2,
+            "{bounds:?} vs {expected:?}"
+        );
+    }
+
+    #[test]
+    fn a_screen_behind_the_eye_has_no_glass_bounds() {
+        let projected = square().project(
+            Mat4::IDENTITY,
+            camera_looking(Vec3::Z * 3.0, Vec3::Z * 6.0),
+            WINDOW,
+        );
+        assert_eq!(projected.glass_window_bounds(), None);
     }
 
     #[test]

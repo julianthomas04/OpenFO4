@@ -10,6 +10,7 @@ use super::camera::Camera;
 use super::debug_skip::DebugPass;
 use super::first_person::body::{CameraPose, FollowedView};
 use super::pipboy::screen_mapping::ProjectedScreen;
+use super::pipboy_camera_trace::WristCamera;
 use super::texture_streaming::demand::ScreenView;
 use crate::sim::pipboy::PipBoyPresence;
 
@@ -136,7 +137,16 @@ impl State {
             followed.as_ref(),
             |view_projection| first_person.pipboy_screen(view_projection, window_px),
         );
-        self.viewmodel_vertical_fov_degrees = view.viewmodel_vertical_fov_degrees;
+        self.record_wrist_camera(WristCamera {
+            presence: frame.presence,
+            followed,
+            world_vertical_fov_degrees: frame.world_vertical_fov_degrees,
+            viewmodel_vertical_fov_degrees: view.viewmodel_vertical_fov_degrees,
+            glass: view
+                .screen
+                .as_ref()
+                .and_then(ProjectedScreen::glass_window_bounds),
+        });
         self.pipboy.set_wrist_screen(view.screen);
     }
 

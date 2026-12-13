@@ -479,6 +479,15 @@ impl SimWorld {
         Some(out)
     }
 
+    /// The skeleton of the player's graph, which [`player_pose`](Self::player_pose) follows.
+    pub(crate) fn player_skeleton(
+        &self,
+    ) -> Option<&std::sync::Arc<crate::anim::skeleton::Skeleton>> {
+        self.player_animation
+            .as_deref()
+            .map(|animation| animation.animator.skeleton())
+    }
+
     /// The player's animation while it steps: installed, and the player placed.
     fn stepping_animation(&self) -> Option<&PlayerAnimation> {
         self.player_animation
@@ -496,6 +505,16 @@ impl SimWorld {
         }
     }
 
+    /// The active clip generators of the player's graph with their clip times; empty without an
+    /// animation.
+    pub fn player_active_clip_states(&self) -> Vec<crate::anim::behavior::ActiveClip> {
+        self.player_animation
+            .as_deref()
+            .map_or_else(Vec::new, |animation| {
+                animation.animator.active_clip_states()
+            })
+    }
+
     /// The world stands still while the Pip-Boy is up and still wanted; closing it lets the world
     /// run again at once, while the arm lowers it.
     pub(super) fn world_paused(&self) -> bool {
@@ -503,7 +522,6 @@ impl SimWorld {
     }
 
     /// Names of the dominant active states of the player's graph, from the root down.
-    #[cfg(test)]
     pub(crate) fn player_active_states(&self) -> Option<&[std::sync::Arc<str>]> {
         self.player_animation
             .as_deref()
@@ -519,7 +537,6 @@ impl SimWorld {
     }
 
     /// The scalar value of the player's graph variable `name`.
-    #[cfg(test)]
     pub(crate) fn player_graph_variable(&self, name: &str) -> Option<f32> {
         self.player_animation
             .as_deref()

@@ -2,11 +2,13 @@
 //! contribute columns: define a [`TraceColumns`] next to the state it reads and add it to
 //! [`CONTRIBUTIONS`].
 
-use glam::{Quat, Vec3};
+use glam::{Mat4, Quat, Vec3};
 
 use super::Replay;
+use crate::anim::pose::local_to_model;
 use crate::rendering::State;
 use crate::rendering::shot::Progress;
+use crate::sim::SimWorld;
 
 /// A group of columns and the reader that fills them for one frame, in the order of `names`.
 pub struct TraceColumns<S = State> {
@@ -15,7 +17,14 @@ pub struct TraceColumns<S = State> {
 }
 
 /// Every column group, in column order.
-pub const CONTRIBUTIONS: &[TraceColumns] = &[FRAME, CAMERA, PLAYER];
+pub const CONTRIBUTIONS: &[TraceColumns] = &[
+    FRAME,
+    CAMERA,
+    PLAYER,
+    GRAPH,
+    WEAPON,
+    crate::rendering::pipboy_camera_trace::PIPBOY_TRACE_COLUMNS,
+];
 
 /// The values of one frame, as CSV fields.
 #[derive(Debug, Default)]
@@ -143,11 +152,89 @@ fn horizontal_fov_deg(fov_y_deg: f32, aspect: f32) -> f32 {
     (2.0 * (half_y * aspect).atan()).to_degrees()
 }
 
-/// The player body's engine-space velocity.
+/// The player body's engine-space velocity and the dominant active states of its first-person
+/// graph from the root down, joined by `/`.
 const PLAYER: TraceColumns = TraceColumns {
-    names: &["velocity_x", "velocity_y", "velocity_z"],
-    read: |state, row| row.vec3(state.sim.player_velocity()),
+    names: &[
+        "velocity_x",
+        "velocity_y",
+        "velocity_z",
+        "first_person_states",
+    ],
+    read: |state, row| {
+        row.vec3(state.sim.player_velocity());
+        match state.sim.player_active_states() {
+            Some(states) => row.text(
+                states
+                    .iter()
+                    .map(|name| &**name)
+                    .collect::<Vec<_>>()
+                    .join("/"),
+            ),
+            None => row.missing(),
+        }
+    },
 };
+
+/// Graph variables of the player's first-person graph that drive the turn and pitch sway.
+const GRAPH_VARIABLES: [&str; 6] = [
+    "TurnDelta",
+    "fControllerXRaw",
+    "fControllerYRaw",
+    "TurnDeltaSmoothedDamped",
+    "PitchDeltaSmoothedDamped",
+    "TurnDeltaDamped",
+];
+
+/// The [`GRAPH_VARIABLES`] after the last animation step, empty where the graph has none.
+const GRAPH: TraceColumns = TraceColumns {
+    names: &GRAPH_VARIABLES,
+    read: |state, row| {
+        for name in GRAPH_VARIABLES {
+            row.optional_number(state.sim.player_graph_variable(name));
+        }
+    },
+};
+
+const CAMERA_JOINT: &str = "Camera";
+const WEAPON_JOINT: &str = "WEAPON";
+
+/// The WEAPON joint of the drawn first-person pose relative to the Camera joint, in model space
+/// (the view turns and pitches the whole model about the Camera joint): offset in engine units and
+/// rotation as a quaternion x, y, z, w. The same measure the first-person motion tests record.
+const WEAPON: TraceColumns = TraceColumns {
+    names: &[
+        "weapon_x",
+        "weapon_y",
+        "weapon_z",
+        "weapon_qx",
+        "weapon_qy",
+        "weapon_qz",
+        "weapon_qw",
+    ],
+    read: |state, row| match weapon_from_camera(&state.sim) {
+        Some((offset, rotation)) => {
+            row.vec3(offset);
+            row.quat(rotation);
+        }
+        None => (0..7).for_each(|_| row.missing()),
+    },
+};
+
+fn weapon_from_camera(sim: &SimWorld) -> Option<(Vec3, Quat)> {
+    let skeleton = sim.player_skeleton()?;
+    let camera = usize::from(skeleton.index_of(CAMERA_JOINT)?);
+    let weapon = usize::from(skeleton.index_of(WEAPON_JOINT)?);
+    let mut local = Vec::new();
+    let local = sim.player_pose(&mut local)?;
+    let mut model = vec![Mat4::IDENTITY; skeleton.len()];
+    if let Err(error) = local_to_model(skeleton, local, &mut model) {
+        tracing::warn!("replay trace: the player's pose does not fit its skeleton: {error}");
+        return None;
+    }
+    let (_, rotation, position) = model[weapon].to_scale_rotation_translation();
+    Some((position - model[camera].w_axis.truncate(), rotation))
+}
 
 #[cfg(test)]
 mod tests {

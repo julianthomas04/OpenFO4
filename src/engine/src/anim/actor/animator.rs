@@ -8,8 +8,8 @@ use super::locomotion::LocomotionTracker;
 use super::outputs::{self, ActorEvent, WeaponStance};
 use crate::anim::behavior::format::VariableType;
 use crate::anim::behavior::{
-    AnimOutput, BehaviorInstance, BehaviorResolver, CompiledBehavior, EventId, NameTable,
-    SwapError, Value, VariableError, VariableId,
+    ActiveClip, AnimOutput, BehaviorInstance, BehaviorResolver, CompiledBehavior, EventId,
+    NameTable, SwapError, Value, VariableError, VariableId,
 };
 use crate::anim::pose_ops;
 use crate::anim::skeleton::{Skeleton, Trs};
@@ -213,7 +213,6 @@ impl ActorAnimator {
 
     /// The scalar value of the graph variable `name` after the last tick; `None` when no loaded
     /// graph declares it or it holds no scalar.
-    #[cfg(test)]
     pub fn variable(&self, name: &str) -> Option<f32> {
         let id = self.instance.names().variable_id(name)?;
         self.instance.variables().variable(id).as_scalar()
@@ -223,6 +222,11 @@ impl ActorAnimator {
     #[cfg(test)]
     pub fn active_clips(&self) -> Vec<String> {
         self.instance.active_clips()
+    }
+
+    /// The active clip generators after the last tick, with their clip times.
+    pub fn active_clip_states(&self) -> Vec<ActiveClip> {
+        self.instance.active_clip_states()
     }
 
     /// Names of the dominant active states after the last tick, from the root down.

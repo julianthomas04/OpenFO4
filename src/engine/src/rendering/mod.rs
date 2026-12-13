@@ -68,6 +68,7 @@ pub mod particles;
 pub mod perf_log;
 mod pick_settings;
 pub mod pipboy;
+mod pipboy_camera_trace;
 pub mod pipboy_capture;
 mod pipboy_frame;
 pub mod placed_light;
@@ -816,8 +817,8 @@ pub struct State {
     /// Base first-person FOV in the same convention (`fDefault1stPersonFOV`), before the clips'
     /// `Camera Control` channel moves it.
     first_person_fov_beth: f32,
-    /// The vertical field of view the viewmodel pass draws with this frame.
-    viewmodel_vertical_fov_degrees: f32,
+    /// The view as the Pip-Boy left it this frame, the viewmodel's field of view with it.
+    wrist_camera: pipboy_camera_trace::WristCamera,
     /// Additive FOV adjust in Beth degrees, ramped toward its target each
     /// frame, like the vanilla camera's FOV adjust. Sprint widens through this
     /// channel.
@@ -2369,7 +2370,13 @@ impl State {
             pick,
             world_fov_beth,
             first_person_fov_beth: settings.first_person_fov_beth,
-            viewmodel_vertical_fov_degrees: beth_fov_to_vertical(world_fov_beth),
+            wrist_camera: pipboy_camera_trace::WristCamera {
+                presence: crate::sim::pipboy::PipBoyPresence::Down,
+                followed: None,
+                world_vertical_fov_degrees: beth_fov_to_vertical(world_fov_beth),
+                viewmodel_vertical_fov_degrees: beth_fov_to_vertical(world_fov_beth),
+                glass: None,
+            },
             fov_adjust: 0.0,
             collision_wireframe: false,
             navmesh_overlay: NavmeshOverlay::new(crate::utils::env_flag(
@@ -4585,7 +4592,7 @@ impl State {
             &viewmodel_view::viewmodel_frame_uniform(
                 &frame_uniform,
                 &self.camera,
-                self.viewmodel_vertical_fov_degrees,
+                self.wrist_camera.viewmodel_vertical_fov_degrees,
             ),
         );
         let exposure = self.lighting.exposure.gpu_params(dt);

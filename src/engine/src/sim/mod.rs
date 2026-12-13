@@ -677,9 +677,22 @@ impl SimWorld {
     }
 
     fn apply_pipboy(&mut self, action: pipboy::PipBoyAction) {
+        let open_or_close = matches!(
+            action,
+            pipboy::PipBoyAction::Open | pipboy::PipBoyAction::Close
+        );
         if self.ignores_pipboy_press(&action) {
-            tracing::debug!("sim: {action:?} ignored while the Pip-Boy arm moves");
+            tracing::info!(
+                "sim: Pip-Boy {action:?} ignored: the arm is {:?}",
+                self.pipboy_presence()
+            );
             return;
+        }
+        if open_or_close {
+            tracing::info!(
+                "sim: Pip-Boy {action:?} accepted, the arm is {:?}",
+                self.pipboy_presence()
+            );
         }
         if matches!(action, pipboy::PipBoyAction::Drop { .. }) && !self.player.grounded {
             self.pipboy.reject(pipboy::PipBoyActionError::Airborne);
