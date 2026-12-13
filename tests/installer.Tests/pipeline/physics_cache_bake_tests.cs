@@ -2,6 +2,7 @@ using System.Diagnostics;
 using AssetConverter;
 using AssetConverter.Pipeline;
 using AssetConverter.Progress;
+using InstallerTests.Support;
 using Xunit;
 
 namespace InstallerTests.Pipeline
@@ -17,25 +18,25 @@ namespace InstallerTests.Pipeline
 
         private static readonly TimeSpan Patience = TimeSpan.FromSeconds(30);
 
-        private readonly TextWriter _originalOut = Console.Out;
-        private readonly TextWriter _originalError = Console.Error;
         private readonly StringWriter _output = new();
         private readonly StringWriter _errors = new();
         private readonly TempDirectory _root = new();
+        private readonly IDisposable _redirectOut;
+        private readonly IDisposable _redirectError;
         private readonly int _phase;
 
         public PhysicsCacheBakeTests()
         {
-            Console.SetOut(_output);
-            Console.SetError(_errors);
+            _redirectOut = FlowConsole.RedirectOut(_output);
+            _redirectError = FlowConsole.RedirectError(_errors);
             InstallProgress.Start([new StepDefinition(Step, "cells")]);
             _phase = InstallProgress.BeginPhase(Step, null, "cells");
         }
 
         public void Dispose()
         {
-            Console.SetOut(_originalOut);
-            Console.SetError(_originalError);
+            _redirectError.Dispose();
+            _redirectOut.Dispose();
             InstallProgress.Stop();
             _root.Dispose();
         }
@@ -231,7 +232,7 @@ namespace InstallerTests.Pipeline
             var paths = new InstallLocations(Path.Combine(_root.Path, "game"), Path.Combine(_root.Path, "install"));
             Directory.CreateDirectory(paths.InstallRoot);
             File.Copy(Path.Combine(Environment.SystemDirectory, "ping.exe"), paths.GameExecutable);
-            var budget = new MemoryBudget(4 * MemoryEstimates.PhysicsCacheBakeBytes);
+            var budget = QuietMemoryBudget.OfCapacity(4 * MemoryEstimates.PhysicsCacheBakeBytes);
 
             Assert.Throws<InvalidOperationException>(() => PhysicsCacheBake.Run(paths, _phase, budget, Ct));
 

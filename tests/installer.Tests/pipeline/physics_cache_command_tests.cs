@@ -1,5 +1,6 @@
 using AssetConverter;
 using AssetConverter.Pipeline;
+using InstallerTests.Support;
 using Xunit;
 
 namespace InstallerTests.Pipeline
@@ -9,20 +10,19 @@ namespace InstallerTests.Pipeline
     {
         private const string MarkerContent = "1.0.0\naudio=1\n";
 
-        private readonly TextWriter _originalOut = Console.Out;
+        private readonly IDisposable _redirectOut = FlowConsole.RedirectOut(new StringWriter());
         private readonly StringWriter _errors = new();
         private readonly TempDirectory _root = new();
 
         public PhysicsCacheCommandTests()
         {
-            Console.SetOut(new StringWriter());
             Directory.CreateDirectory(Locations.InstallRoot);
             File.WriteAllText(Locations.OwnershipMarker, MarkerContent);
         }
 
         public void Dispose()
         {
-            Console.SetOut(_originalOut);
+            _redirectOut.Dispose();
             _root.Dispose();
         }
 
