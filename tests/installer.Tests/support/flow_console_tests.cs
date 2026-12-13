@@ -202,56 +202,149 @@ namespace InstallerTests.Support
 
         private static string Line(string text) => text + Environment.NewLine;
 
+        // Tests outside the collection write to the console without redirecting it, and that lands in whatever the fallback is, so
+        // every claim here is about unique lines being present or absent, never about the whole content.
+        private static string Unique(string name) => $"{name} {Guid.NewGuid():N}";
+
+        private static string[] Texts(LogBuffer buffer) => buffer.ReadAfter(0).Lines.Select(l => l.Text).ToArray();
+
         [Fact]
         public void AWriteOutsideAnyRedirectGoesToTheWriterTheBindingReplaced()
         {
-            var probe = new StringWriter();
+            var probe = new SharedStringWriter();
             FlowConsole.Process.Set(StandardStream.Output, probe);
+            string outside = Unique("outside");
 
-            Console.WriteLine("outside");
+            Console.WriteLine(outside);
 
-            Assert.Equal(Line("outside"), probe.ToString());
+            Assert.Contains(Line(outside), probe.Text);
             Assert.Same(probe, FlowConsole.Process.Get(StandardStream.Output));
         }
 
         [Fact]
         public void AProcessWideCaptureKeepsTheRouterInPlaceAndPassesTheLinesToThePreviousFallback()
         {
-            var probe = new StringWriter();
+            var probe = new SharedStringWriter();
             FlowConsole.Process.Set(StandardStream.Output, probe);
             var consoleOut = Console.Out;
-            var buffer = new LogBuffer(10);
+            var buffer = new LogBuffer(1000);
+            string captured = Unique("captured");
+            string afterCapture = Unique("after capture");
 
             using (ConsoleCapture.Start(buffer, FlowConsole.Process))
             {
-                Console.WriteLine("captured");
+                Console.WriteLine(captured);
                 Assert.Same(consoleOut, Console.Out);
             }
 
-            Console.WriteLine("after capture");
-            Assert.Equal(["captured"], buffer.ReadAfter(0).Lines.Select(l => l.Text));
-            Assert.Equal(Line("captured") + Line("after capture"), probe.ToString());
+            Console.WriteLine(afterCapture);
+            Assert.Contains(captured, Texts(buffer));
+            Assert.DoesNotContain(afterCapture, Texts(buffer));
+            string passedOn = probe.Text;
+            Assert.Contains(Line(captured), passedOn);
+            Assert.Contains(Line(afterCapture), passedOn);
+            Assert.True(passedOn.IndexOf(captured, StringComparison.Ordinal) < passedOn.IndexOf(afterCapture, StringComparison.Ordinal));
             Assert.Same(probe, FlowConsole.Process.Get(StandardStream.Output));
         }
 
         [Fact]
         public void ARedirectMadeAroundAProcessWideCaptureNeverMakesTheRouterItsOwnFallback()
         {
-            var probe = new StringWriter();
+            var probe = new SharedStringWriter();
             FlowConsole.Process.Set(StandardStream.Output, probe);
             var consoleOut = Console.Out;
+            string redirected = Unique("redirected");
+            string redirectedAgain = Unique("redirected again");
+            string outside = Unique("outside");
 
             using (ConsoleCapture.Start(new LogBuffer(10), FlowConsole.Process))
             {
-                using (FlowConsole.RedirectOut(new StringWriter())) Console.WriteLine("redirected");
+                using (FlowConsole.RedirectOut(new StringWriter())) Console.WriteLine(redirected);
             }
 
-            using (FlowConsole.RedirectOut(new StringWriter())) Console.WriteLine("redirected again");
-            Console.WriteLine("outside");
+            using (FlowConsole.RedirectOut(new StringWriter())) Console.WriteLine(redirectedAgain);
+            Console.WriteLine(outside);
 
             Assert.Same(probe, FlowConsole.Process.Get(StandardStream.Output));
             Assert.Same(consoleOut, Console.Out);
-            Assert.Equal(Line("outside"), probe.ToString());
+            string reached = probe.Text;
+            Assert.Contains(Line(outside), reached);
+            Assert.DoesNotContain(redirected, reached);
+            Assert.DoesNotContain(redirectedAgain, reached);
+        }
+    }
+
+    /// <summary>The routers of these tests sit in front of a stand-in for the console, so nothing here touches the real one that parallel tests write to.</summary>
+    public sealed class FlowConsoleRouterTests : IDisposable
+    {
+        private TextWriter _console = new StringWriter();
+
+        public void Dispose() => _console.Dispose();
+
+        private FlowConsole.Router InstalledRouter()
+        {
+            var router = new FlowConsole.Router(StandardStream.Output, () => _console, writer => _console = TextWriter.Synchronized(writer));
+            router.Install();
+            return router;
+        }
+
+        [Fact]
+        public void TheFallbackCannotBeTheRouterOrTheConsoleWrapperAroundIt()
+        {
+            var router = InstalledRouter();
+
+            Assert.Throws<ArgumentException>(() => router.Fallback = router);
+            Assert.Throws<ArgumentException>(() => router.Fallback = _console);
+            var other = new StringWriter();
+            router.Fallback = other;
+            Assert.Same(other, router.Fallback);
+        }
+
+        [Fact]
+        public void AReplacedConsoleFailsTheNextRedirectNamingTheProblemAndPutsTheRouterBack()
+        {
+            var router = InstalledRouter();
+            var wrapper = _console;
+            _console = new StringWriter();
+
+            var ex = Assert.Throws<InvalidOperationException>(() => router.Redirect(new StringWriter()));
+
+            Assert.Contains("Console.Out was replaced", ex.Message, StringComparison.Ordinal);
+            Assert.Contains("FlowConsole.Process", ex.Message, StringComparison.Ordinal);
+            Assert.NotSame(wrapper, _console);
+            router.Redirect(new StringWriter());
+        }
+
+        [Fact]
+        public void AReplacedConsoleFailsTheNextFallbackChange()
+        {
+            var router = InstalledRouter();
+            _console = new StringWriter();
+
+            Assert.Throws<InvalidOperationException>(() => router.Fallback = new StringWriter());
+        }
+
+        [Fact]
+        public void AReplacementThatWasUndoneAgainIsStillReportedWhenItWroteThroughTheRouter()
+        {
+            var router = InstalledRouter();
+            var wrapper = _console;
+            _console = new StringWriter();
+            router.WriteLine("written by the writer that replaced the console");
+            _console = wrapper;
+
+            Assert.Throws<InvalidOperationException>(() => router.Redirect(new StringWriter()));
+            router.Redirect(new StringWriter());
+        }
+
+        [Fact]
+        public void AnUndisturbedConsoleNeverFails()
+        {
+            var router = InstalledRouter();
+
+            router.WriteLine("a line");
+            router.Redirect(new StringWriter());
+            router.Fallback = new StringWriter();
         }
     }
 
