@@ -18,12 +18,6 @@ use crate::rendering::skinning::rig::{CreatureLoadError, CreatureRig};
 
 const RIG_NAME: &str = "first-person body";
 
-/// The meshes the body wears until the worn outfit is resolved, relative to the asset root.
-pub const DEFAULT_OUTFIT: [&str; 2] = [
-    "meshes/Actors/Character/CharacterAssets/1stPersonMaleBody.glb",
-    "meshes/Actors/Character/CharacterAssets/1stPersonMaleHands.glb",
-];
-
 /// The third-person skeleton, relative to the asset root. It places the body's helper joints that
 /// hang below no bone, which the first-person skeleton lacks.
 pub const THIRD_PERSON_SKELETON: &str = "meshes/Actors/Character/CharacterAssets/skeleton.glb";
@@ -32,6 +26,8 @@ pub const THIRD_PERSON_SKELETON: &str = "meshes/Actors/Character/CharacterAssets
 pub enum BodyError {
     #[error("first-person body: {0}; re-run the installer")]
     Load(#[from] CreatureLoadError),
+    #[error("first-person outfit: {0:#}; re-run the installer")]
+    Outfit(anyhow::Error),
     #[error("first-person attachment: {0}; re-run the installer")]
     Attachment(CreatureLoadError),
     #[error("the Pip-Boy model has no '{0}' node to show the interface on; re-run the installer")]
@@ -166,6 +162,15 @@ impl FirstPersonBody {
             },
             camera: leads_view.then(|| followed_camera(transform, animated, anchor)),
         })
+    }
+
+    /// Takes the body out of the character system for good and gives its textures back.
+    pub fn retire(mut self, system: &mut CharacterSystem, gpu: &mut CharacterGpuContext) {
+        let was_shown = self.id.is_some();
+        self.hide(system);
+        if !was_shown {
+            self.rig.release_textures(gpu);
+        }
     }
 
     /// Takes the body out of the character system until it is shown again.

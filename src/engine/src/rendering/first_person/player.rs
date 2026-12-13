@@ -5,18 +5,22 @@ use std::path::Path;
 use egui::{Pos2, Rect, Vec2};
 use glam::Mat4;
 
-use crate::anim::actor::first_person::load_first_person_animation;
+use crate::anim::actor::first_person::{
+    FirstPersonAnimationError, PLAYER_RACE, load_first_person_animation,
+};
 use crate::anim::skeleton::{Skeleton, Trs};
 use crate::assets::db::DbClient;
 use crate::rendering::first_person::attachment::RigidAttachment;
 use crate::rendering::first_person::body::{
     BodyError, BodyView, CameraPose, FirstPersonBody, THIRD_PERSON_SKELETON,
 };
+use crate::rendering::first_person::outfit::{body_paths, worn_armors};
 use crate::rendering::pipboy::screen_mapping::{ProjectedScreen, ScreenSurface};
 use crate::rendering::skinning::CharacterSystem;
 use crate::rendering::skinning::materials::{CharacterGpuContext, NodeMaterial};
 use crate::rendering::skinning::rig::{CreatureRig, ParsedAttachment, RigidAttachmentDef};
 use crate::sim::SimWorld;
+use crate::sim::pipboy::character::Sex;
 use crate::sim::player_anim::{PlayerAnimation, weapon_keywords};
 use crate::startup::StartupError;
 use crate::utils::error_once;
@@ -47,55 +51,128 @@ pub struct FirstPersonPlayer {
     /// The Pip-Boy's screen in the model's space, for pointing at it.
     pipboy_screen: ScreenSurface,
     pose: Vec<Trs>,
+    wardrobe: Wardrobe,
+}
+
+/// Everything needed to dress the body again when the player's equipment changes.
+struct Wardrobe {
+    db: DbClient,
+    asset_root: String,
+    skeleton_path: String,
+    race: String,
+    screen_material: u32,
+    /// What the body is dressed for now.
+    dressed_for: (Sex, Vec<String>),
+}
+
+impl Wardrobe {
+    fn load_body(
+        &self,
+        gpu: &mut CharacterGpuContext,
+        (sex, worn): &(Sex, Vec<String>),
+    ) -> Result<FirstPersonBody, BodyError> {
+        let paths = body_paths(&self.asset_root, &self.db, &self.race, *sex, worn)?;
+        FirstPersonBody::load(
+            gpu,
+            &self.skeleton_path,
+            &full_path(&self.asset_root, THIRD_PERSON_SKELETON),
+            &paths,
+        )
+    }
+
+    /// The Pip-Boy for the wrist of `body`. Its rig copies the body's skeleton, so it is made
+    /// again with every body.
+    fn load_pipboy(
+        &self,
+        body: &FirstPersonBody,
+        gpu: &mut CharacterGpuContext,
+    ) -> Result<(RigidAttachment, ScreenSurface), BodyError> {
+        let path = full_path(&self.asset_root, PIPBOY_MODEL);
+        let def = RigidAttachmentDef {
+            path: &path,
+            joint: PIPBOY_JOINT,
+            skipped_nodes: &PIPBOY_SKIPPED_NODES,
+            node_materials: &[NodeMaterial {
+                node: PIPBOY_SCREEN_NODE,
+                material_id: self.screen_material,
+            }],
+        };
+        let (parsed, screen) = parse_pipboy(&body.rig().skeleton, &def)?;
+        let pipboy = RigidAttachment::from_parsed(body.rig(), &def, &parsed, gpu)
+            .map_err(BodyError::Attachment)?;
+        Ok((pipboy, screen))
+    }
 }
 
 impl FirstPersonPlayer {
-    /// Starts the player's animation in `sim` and loads the body it poses, wearing
-    /// `outfit` (paths relative to `asset_root`), and the Pip-Boy on its wrist, whose screen draws
-    /// with the material `screen_material`.
+    /// Starts the player's animation in `sim` and loads the body it poses, dressed as the player's
+    /// race and equipment say, and the Pip-Boy on its wrist, whose screen draws with the material
+    /// `screen_material`.
     pub fn boot(
         asset_root: &str,
-        db: &DbClient,
-        outfit: &[&str],
+        db: DbClient,
         sim: &mut SimWorld,
         gpu: &mut CharacterGpuContext,
         screen_material: u32,
     ) -> Result<Self, StartupError> {
-        let animation = load_first_person_animation(asset_root, db)?;
+        let animation = load_first_person_animation(asset_root, &db)?;
         let items = db.get_items().map_err(StartupError::WeaponKeywords)?;
         sim.install_player_animation(Box::new(PlayerAnimation::new(
             animation.animator,
             weapon_keywords(&items),
         )));
-        let body_paths: Vec<String> = outfit
-            .iter()
-            .map(|path| full_path(asset_root, path))
-            .collect();
-        let body = FirstPersonBody::load(
-            gpu,
-            &animation.skeleton_path,
-            &full_path(asset_root, THIRD_PERSON_SKELETON),
-            &body_paths,
-        )?;
-        let pipboy_path = full_path(asset_root, PIPBOY_MODEL);
-        let def = RigidAttachmentDef {
-            path: &pipboy_path,
-            joint: PIPBOY_JOINT,
-            skipped_nodes: &PIPBOY_SKIPPED_NODES,
-            node_materials: &[NodeMaterial {
-                node: PIPBOY_SCREEN_NODE,
-                material_id: screen_material,
-            }],
+        let race = db
+            .get_race_form_key(PLAYER_RACE)
+            .map_err(FirstPersonAnimationError::Database)?
+            .ok_or(FirstPersonAnimationError::NoPlayerRace)?;
+        let dressed_for = current_dress(sim);
+        let wardrobe = Wardrobe {
+            db,
+            asset_root: asset_root.to_owned(),
+            skeleton_path: animation.skeleton_path,
+            race,
+            screen_material,
+            dressed_for,
         };
-        let (parsed, pipboy_screen) = parse_pipboy(&body.rig().skeleton, &def)?;
-        let pipboy = RigidAttachment::from_parsed(body.rig(), &def, &parsed, gpu)
-            .map_err(BodyError::Attachment)?;
+        let body = wardrobe.load_body(gpu, &wardrobe.dressed_for)?;
+        let (pipboy, pipboy_screen) = wardrobe.load_pipboy(&body, gpu)?;
         Ok(Self {
             body,
             pipboy,
             pipboy_screen,
             pose: Vec::new(),
+            wardrobe,
         })
+    }
+
+    /// Dresses the body again when the player's sex or equipped armor changed. The old body keeps
+    /// showing until the new one is ready; a failure is logged once and keeps the old body.
+    fn redress(
+        &mut self,
+        characters: &mut CharacterSystem,
+        sim: &SimWorld,
+        gpu: &mut CharacterGpuContext,
+    ) {
+        let wanted = current_dress(sim);
+        if wanted == self.wardrobe.dressed_for {
+            return;
+        }
+        self.wardrobe.dressed_for = wanted.clone();
+        let rebuilt = self.wardrobe.load_body(gpu, &wanted).and_then(|body| {
+            self.wardrobe
+                .load_pipboy(&body, gpu)
+                .map(|(pipboy, screen)| (body, pipboy, screen))
+        });
+        match rebuilt {
+            Ok((body, pipboy, screen)) => {
+                std::mem::replace(&mut self.body, body).retire(characters, gpu);
+                std::mem::replace(&mut self.pipboy, pipboy).retire(characters, gpu);
+                self.pipboy_screen = screen;
+            }
+            Err(error) => error_once(&format!("first-person-outfit:{error}"), || {
+                format!("first-person outfit {:?}: {error}", wanted.1)
+            }),
+        }
     }
 
     /// Poses the body for this frame from the sim's player pose, looking along `look` (yaw and
@@ -105,8 +182,10 @@ impl FirstPersonPlayer {
         &mut self,
         characters: &mut CharacterSystem,
         sim: &mut SimWorld,
+        gpu: &mut CharacterGpuContext,
         look: Option<(f32, f32)>,
     ) -> Option<CameraPose> {
+        self.redress(characters, sim, gpu);
         for event in sim.drain_player_anim_events() {
             tracing::trace!(target: ANIMATION_EVENT_TARGET, "{event:?}");
         }
@@ -153,6 +232,11 @@ impl FirstPersonPlayer {
         self.body.hide(characters);
         self.pipboy.withdraw(characters);
     }
+}
+
+fn current_dress(sim: &SimWorld) -> (Sex, Vec<String>) {
+    let model = sim.pipboy_snapshot().model;
+    (model.character.sex, worn_armors(model))
 }
 
 /// The Pip-Boy's model read for the wrist of `carrier`, and its screen surface.

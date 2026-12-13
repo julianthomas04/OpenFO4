@@ -121,6 +121,15 @@ impl RigidAttachment {
         Ok(())
     }
 
+    /// Takes the model out of the character system for good and gives its textures back.
+    pub fn retire(mut self, system: &mut CharacterSystem, gpu: &mut CharacterGpuContext) {
+        let was_shown = self.id.is_some();
+        self.withdraw(system);
+        if !was_shown {
+            self.rig.release_textures(gpu);
+        }
+    }
+
     /// Takes the model out of the character system until it is shown again.
     pub fn withdraw(&mut self, system: &mut CharacterSystem) {
         self.joint_to_world = None;

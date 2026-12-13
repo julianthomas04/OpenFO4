@@ -2,6 +2,7 @@
 
 pub mod attachment;
 pub mod body;
+pub mod outfit;
 pub mod player;
 #[cfg(test)]
 mod real_install;

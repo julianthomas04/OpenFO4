@@ -26,7 +26,8 @@ const UNIT: &str = r"Actors\Character\_1stPerson";
 const ANIMATIONS_ROOT: &str = r"Actors\Character\_1stPerson\Animations";
 const CHARACTER_FILE: &str = r"Characters\FirstPerson.hkx";
 /// Editor id of the player's race.
-const PLAYER_RACE: &str = "HumanRace";
+/// The editor id of the player's race.
+pub const PLAYER_RACE: &str = "HumanRace";
 
 /// Graph look units per radian per second: degrees per second. UNCALIBRATED: the graphs saturate
 /// their turn and pitch blends at a few hundred units, which degrees per second of a brisk mouse

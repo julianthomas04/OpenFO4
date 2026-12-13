@@ -2169,8 +2169,7 @@ impl State {
             .map_err(|error| StartupError::Pipboy(error.into()))?;
         let first_person = FirstPersonPlayer::boot(
             asset_server.asset_location(),
-            &crate::assets::db::DbClient::new(&db_path).map_err(StartupError::Database)?,
-            &first_person::body::DEFAULT_OUTFIT,
+            crate::assets::db::DbClient::new(&db_path).map_err(StartupError::Database)?,
             &mut sim,
             &mut character_gpu,
             screen_material,
@@ -4352,9 +4351,19 @@ impl State {
         drop(sim_tick_span);
         let look = (self.input_mode == InputMode::Walk)
             .then(|| (self.camera_controller.yaw(), self.camera_controller.pitch()));
-        let followed = self
-            .first_person
-            .sync(&mut self.characters, &mut self.sim, look);
+        let followed = self.first_person.sync(
+            &mut self.characters,
+            &mut self.sim,
+            &mut CharacterGpuContext {
+                device: &self.device,
+                queue: &self.queue,
+                texture_array: &mut self.texture_array,
+                residency: &mut self.texture_residency,
+                material_registry: &mut self.material_registry,
+                cube_array: &mut self.cube_array,
+            },
+            look,
+        );
         self.follow_pipboy_wrist(followed);
         self.follow_carry_outcome();
         // After the camera follows the player: placement needs this frame's eye and look direction.
