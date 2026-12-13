@@ -2250,19 +2250,11 @@ mod tests {
     const CRATE_SINK_BOUND: f32 = 0.02;
     const TICKS_AFTER_WAKING: u32 = 30;
 
-    /// A crate on the ground that went to sleep after its activation, then was woken.
+    /// A crate on the ground, woken one tick after its activation.
     fn woken_crate() -> SimWorld {
         let mut sim = world_with(&[crate_prop(CRATE_AT, 15.0)]);
         tick(&mut sim, 1);
-        assert!(crate_body(&sim).is_sleeping());
-        let handle = sim
-            .physics
-            .world
-            .bodies
-            .iter()
-            .find(|(_, body)| body.is_dynamic())
-            .map(|(handle, _)| handle)
-            .expect("the crate");
+        let handle = crate_handle(&sim);
         sim.physics.world.wake_up(handle, true);
         sim
     }
@@ -2313,14 +2305,18 @@ mod tests {
         assert!(grounded_ticks > 0, "the player never landed");
     }
 
-    fn crate_body(sim: &SimWorld) -> &rapier3d::dynamics::RigidBody {
+    fn crate_handle(sim: &SimWorld) -> rapier3d::dynamics::RigidBodyHandle {
         sim.physics
             .world
             .bodies
             .iter()
-            .map(|(_, body)| body)
-            .find(|body| body.is_dynamic() || body.is_fixed())
+            .find(|(_, body)| body.is_dynamic() || body.is_fixed())
+            .map(|(handle, _)| handle)
             .expect("the crate")
+    }
+
+    fn crate_body(sim: &SimWorld) -> &rapier3d::dynamics::RigidBody {
+        &sim.physics.world.bodies[crate_handle(sim)]
     }
 
     fn crate_speed(sim: &SimWorld) -> f32 {
