@@ -257,3 +257,106 @@ impl ObjectModel for ObjectContext<'_> {
             })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::papyrus::opcode::Opcode;
+    use crate::papyrus::test_pex::{ObjectBuilder, func, id, script, string};
+    use crate::papyrus::test_vm::{FunctionExt, Harness, REF, Scripts, host_form, traces};
+
+    /// `Parent` extends `ObjectReference`, `Child` extends `Parent`, `Other` extends
+    /// `ObjectReference`; each names itself through `Name()`.
+    fn hierarchy() -> Scripts {
+        let named = |builder: ObjectBuilder, name: &str| {
+            builder.function(func("Name").returns("String").ret(string(name)))
+        };
+        Scripts::with_base_types()
+            .add(named(script("Parent").parent("ObjectReference"), "parent"))
+            .add(named(script("Child").parent("Parent"), "child"))
+            .add(named(script("Other").parent("ObjectReference"), "other"))
+            .add(script("Unattached").parent("ObjectReference"))
+    }
+
+    /// Casts `self` (a `Child` on an `ObjectReference` form that also carries `Other`) to `ty`
+    /// and traces the result and the `Name()` it answers.
+    fn cast_self_to(ty: &str) -> Vec<String> {
+        let probe = script("Probe").parent("Child").function(
+            func("OnInit")
+                .local("seen", ty)
+                .local("name", "String")
+                .op(Opcode::Cast, [id("seen"), id("self")])
+                .trace(id("seen"))
+                .method("Name", id("seen"), "name", vec![])
+                .trace(id("name")),
+        );
+        let mut harness = Harness::new(hierarchy().add(probe));
+        harness.attach(REF, "Probe");
+        harness.attach(REF, "Other");
+        traces(&harness.run())
+    }
+
+    #[test]
+    fn an_upcast_within_the_script_chain_keeps_the_instance() {
+        assert_eq!(cast_self_to("Parent"), ["[Probe <ref>]", "child"]);
+    }
+
+    #[test]
+    fn a_cast_to_a_native_type_of_the_form_keeps_the_instance() {
+        assert_eq!(cast_self_to("Form"), ["[Probe <ref>]", "child"]);
+    }
+
+    #[test]
+    fn a_cast_to_another_attached_script_selects_its_instance() {
+        assert_eq!(cast_self_to("Other"), ["[Other <ref>]", "other"]);
+    }
+
+    #[test]
+    fn a_cast_to_an_unrelated_type_yields_none() {
+        for ty in ["Unattached", "Actor"] {
+            assert_eq!(cast_self_to(ty), ["None", ""], "{ty}");
+        }
+    }
+
+    #[test]
+    fn a_downcast_of_a_plain_form_value_finds_the_attached_script() {
+        let probe = script("Probe").parent("ObjectReference").function(
+            func("OnActivate")
+                .param("akActionRef", "ObjectReference")
+                .local("child", "Child")
+                .local("name", "String")
+                .op(Opcode::Cast, [id("child"), id("akActionRef")])
+                .method("Name", id("child"), "name", vec![])
+                .trace(id("name")),
+        );
+        let mut harness = Harness::new(hierarchy().add(probe));
+        harness.attach(REF, "Probe");
+        harness.attach("other", "Child");
+        let other = harness
+            .vm
+            .form_value(&host_form("other", "ObjectReference"));
+        harness.post("OnActivate", REF, &[other]);
+
+        assert_eq!(traces(&harness.run()), ["child"]);
+    }
+
+    #[test]
+    fn a_form_casts_along_its_native_type_chain() {
+        let probe = script("Probe").parent("ObjectReference").function(
+            func("OnActivate")
+                .param("akActionRef", "ObjectReference")
+                .local("actor", "Actor")
+                .op(Opcode::Cast, [id("actor"), id("akActionRef")])
+                .trace(id("actor")),
+        );
+        let mut harness = Harness::new(hierarchy().add(probe));
+        harness.attach(REF, "Probe");
+        let actor = harness.vm.form_value(&host_form("npc", "Actor"));
+        let chair = harness
+            .vm
+            .form_value(&host_form("chair", "ObjectReference"));
+        harness.post("OnActivate", REF, &[actor]);
+        harness.post("OnActivate", REF, &[chair]);
+
+        assert_eq!(traces(&harness.run()), ["[Actor <npc>]", "None"]);
+    }
+}

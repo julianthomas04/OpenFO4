@@ -178,3 +178,372 @@ fn done() -> Result<NativeOutcome, NativeError> {
 fn returns(value: Value) -> Result<NativeOutcome, NativeError> {
     Ok(NativeOutcome::Return(value))
 }
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use crate::papyrus::effects::ScriptEffect;
+    use crate::papyrus::properties::parse_properties;
+    use crate::papyrus::test_pex::{
+        FunctionBuilder, ObjectBuilder, boolean, float, func, id, int, none, script, string,
+    };
+    use crate::papyrus::test_vm::{FunctionExt, Harness, REF, Scripts, host_form, identity};
+    use crate::papyrus::value::Value;
+    use crate::random::test_support::ScriptedRandom;
+
+    /// A script on an `ObjectReference` whose `OnInit` is `body`, with a `Var` variable `result`.
+    fn on_init(body: FunctionBuilder) -> ObjectBuilder {
+        script("T")
+            .parent("ObjectReference")
+            .variable("result", "Var", none())
+            .function(body)
+    }
+
+    fn run(harness: &mut Harness) -> (Vec<ScriptEffect>, Value) {
+        let effects = harness.run();
+        (effects, harness.variable(REF, "T", "result"))
+    }
+
+    fn harness_with(builder: ObjectBuilder) -> Harness {
+        let mut harness = Harness::new(Scripts::with_base_types().add(builder));
+        harness.attach(REF, "T");
+        harness
+    }
+
+    #[test]
+    fn debug_functions_report_through_effects() {
+        let body = func("OnInit")
+            .global_call("Debug", "Notification", "::nonevar", vec![string("hi")])
+            .global_call("Debug", "MessageBox", "::nonevar", vec![string("box")])
+            .global_call("Debug", "Trace", "::nonevar", vec![string("t"), int(2)]);
+        let mut harness = harness_with(on_init(body));
+
+        let (effects, _) = run(&mut harness);
+
+        assert_eq!(
+            effects,
+            [
+                ScriptEffect::Notify("hi".into()),
+                ScriptEffect::MessageBox("box".into()),
+                ScriptEffect::Trace {
+                    text: "t".into(),
+                    severity: 2
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn random_int_includes_both_bounds_in_either_order() {
+        for (low, high) in [(10, 20), (20, 10)] {
+            let body = func("OnInit")
+                .local("n", "Int")
+                .global_call("Utility", "RandomInt", "n", vec![int(low), int(high)])
+                .op(
+                    crate::papyrus::opcode::Opcode::Assign,
+                    [id("result"), id("n")],
+                );
+            let random = ScriptedRandom::new(&[10], &[]);
+            let mut harness =
+                Harness::with_random(Scripts::with_base_types().add(on_init(body)), random);
+            harness.attach(REF, "T");
+
+            assert_eq!(run(&mut harness).1, Value::Int(20), "{low}..{high}");
+        }
+    }
+
+    #[test]
+    fn random_float_scales_the_unit_draw_into_the_range() {
+        let body = func("OnInit")
+            .local("x", "Float")
+            .global_call("Utility", "RandomFloat", "x", vec![float(2.0), float(4.0)])
+            .op(
+                crate::papyrus::opcode::Opcode::Assign,
+                [id("result"), id("x")],
+            );
+        let random = ScriptedRandom::new(&[], &[0.25]);
+        let mut harness =
+            Harness::with_random(Scripts::with_base_types().add(on_init(body)), random);
+        harness.attach(REF, "T");
+
+        assert_eq!(run(&mut harness).1, Value::Float(2.5));
+    }
+
+    fn player_in_combat_body() -> FunctionBuilder {
+        func("OnInit")
+            .local("player", "Actor")
+            .local("fighting", "Bool")
+            .global_call("Game", "GetPlayer", "player", vec![])
+            .method("IsInCombat", id("player"), "fighting", vec![])
+            .op(
+                crate::papyrus::opcode::Opcode::Assign,
+                [id("result"), id("fighting")],
+            )
+    }
+
+    #[test]
+    fn get_player_returns_the_host_player_whose_queries_ask_the_host() {
+        let mut harness = harness_with(on_init(player_in_combat_body()));
+        harness.host.player = Some(host_form("player", "Actor"));
+        harness.host.in_combat.insert("player".into());
+
+        assert_eq!(run(&mut harness).1, Value::Bool(true));
+        assert_eq!(harness.vm.stats().errors, 0);
+    }
+
+    #[test]
+    fn without_a_player_get_player_returns_none() {
+        let mut harness = harness_with(on_init(player_in_combat_body()));
+
+        let (_, result) = run(&mut harness);
+
+        assert_eq!(result, Value::Bool(false));
+        assert_eq!(harness.vm.stats().errors, 1);
+    }
+
+    #[test]
+    fn object_reference_commands_become_effects() {
+        let body = func("OnInit")
+            .local("player", "Actor")
+            .global_call("Game", "GetPlayer", "player", vec![])
+            .method(
+                "Activate",
+                id("self"),
+                "::nonevar",
+                vec![id("player"), boolean(false)],
+            )
+            .method(
+                "PlayAnimation",
+                id("self"),
+                "::nonevar",
+                vec![string("stage2")],
+            )
+            .method("Disable", id("self"), "::nonevar", vec![boolean(false)])
+            .method("Enable", id("self"), "::nonevar", vec![boolean(true)])
+            .method(
+                "BlockActivation",
+                id("self"),
+                "::nonevar",
+                vec![boolean(true), boolean(false)],
+            );
+        let mut harness = harness_with(on_init(body));
+        harness.host.player = Some(host_form("player", "Actor"));
+
+        let (effects, _) = run(&mut harness);
+
+        let target = identity(REF);
+        assert_eq!(
+            effects,
+            [
+                ScriptEffect::Activate {
+                    target: target.clone(),
+                    activator: Some(identity("player")),
+                },
+                ScriptEffect::PlayAnimation {
+                    target: target.clone(),
+                    name: "stage2".into(),
+                },
+                ScriptEffect::SetEnabled {
+                    target: target.clone(),
+                    enabled: false,
+                },
+                ScriptEffect::SetEnabled {
+                    target: target.clone(),
+                    enabled: true,
+                },
+                ScriptEffect::BlockActivation {
+                    target,
+                    blocked: true,
+                    hide_text: false,
+                },
+            ]
+        );
+    }
+
+    fn query(name: &str) -> FunctionBuilder {
+        func("OnInit")
+            .local("answer", "Bool")
+            .method(name, id("self"), "answer", vec![])
+            .op(
+                crate::papyrus::opcode::Opcode::Assign,
+                [id("result"), id("answer")],
+            )
+    }
+
+    #[test]
+    fn object_reference_queries_ask_the_host() {
+        let cases = [
+            ("IsEnabled", false, true),
+            ("IsEnabled", true, false),
+            ("IsDisabled", false, false),
+            ("IsDisabled", true, true),
+            ("Is3DLoaded", false, false),
+            ("Is3DLoaded", true, true),
+        ];
+        for (name, flagged, expected) in cases {
+            let mut harness = harness_with(on_init(query(name)));
+            if flagged {
+                harness.host.disabled.insert(REF.into());
+                harness.host.loaded.insert(REF.into());
+            }
+            assert_eq!(
+                run(&mut harness).1,
+                Value::Bool(expected),
+                "{name} {flagged}"
+            );
+        }
+    }
+
+    #[test]
+    fn get_linked_ref_follows_the_unnamed_link_or_the_keyword() {
+        let body = func("OnInit")
+            .local("plain", "ObjectReference")
+            .local("keyed", "ObjectReference")
+            .method("GetLinkedRef", id("self"), "plain", vec![none()])
+            .method(
+                "GetLinkedRef",
+                id("self"),
+                "keyed",
+                vec![id("::Keyword_var")],
+            )
+            .trace(id("plain"))
+            .trace(id("keyed"));
+        let builder = on_init(body)
+            .variable("::Keyword_var", "Keyword", none())
+            .auto_property("LinkKeyword", "Keyword", "::Keyword_var");
+        let mut harness = Harness::new(Scripts::with_base_types().add(builder));
+        let keyword = parse_properties(
+            r#"[{"name": "LinkKeyword", "type": "object", "value": {"form": "kw"}}]"#,
+        )
+        .unwrap();
+        harness.attach_with(REF, "T", &keyword);
+        harness
+            .host
+            .linked
+            .insert((REF.into(), None), host_form("pipboy", "ObjectReference"));
+        harness.host.linked.insert(
+            (REF.into(), Some("kw".into())),
+            host_form("door", "ObjectReference"),
+        );
+
+        let traces = crate::papyrus::test_vm::traces(&harness.run());
+
+        assert_eq!(
+            traces,
+            ["[ObjectReference <pipboy>]", "[ObjectReference <door>]"]
+        );
+    }
+
+    #[test]
+    fn unbound_natives_return_the_default_of_their_return_type_and_are_counted() {
+        let natives = script("T")
+            .parent("ObjectReference")
+            .variable("b", "Bool", boolean(true))
+            .variable("i", "Int", int(9))
+            .variable("f", "Float", float(9.0))
+            .variable("s", "String", string("x"))
+            .variable("o", "Location", none())
+            .function(func("NativeBool").native().returns("Bool"))
+            .function(func("NativeInt").native().returns("Int"))
+            .function(func("NativeFloat").native().returns("Float"))
+            .function(func("NativeString").native().returns("String"))
+            .function(
+                func("OnInit")
+                    .method("NativeBool", id("self"), "b", vec![])
+                    .method("NativeInt", id("self"), "i", vec![])
+                    .method("NativeFloat", id("self"), "f", vec![])
+                    .method("NativeString", id("self"), "s", vec![])
+                    .method("GetCurrentLocation", id("self"), "o", vec![])
+                    .method("SetDestroyed", id("self"), "::nonevar", vec![boolean(true)])
+                    .method(
+                        "SetDestroyed",
+                        id("self"),
+                        "::nonevar",
+                        vec![boolean(false)],
+                    ),
+            );
+        let mut harness = harness_with(natives);
+        harness.run();
+
+        let values: Vec<Value> = ["b", "i", "f", "s", "o"]
+            .iter()
+            .map(|name| harness.variable(REF, "T", name))
+            .collect();
+        assert_eq!(
+            values,
+            [
+                Value::Bool(false),
+                Value::Int(0),
+                Value::Float(0.0),
+                Value::string(""),
+                Value::None
+            ]
+        );
+        let expected: BTreeMap<String, u64> = [
+            ("ObjectReference.GetCurrentLocation", 1),
+            ("ObjectReference.SetDestroyed", 2),
+            ("T.NativeBool", 1),
+            ("T.NativeFloat", 1),
+            ("T.NativeInt", 1),
+            ("T.NativeString", 1),
+        ]
+        .into_iter()
+        .map(|(name, count)| (name.to_owned(), count))
+        .collect();
+        let stats = harness.vm.stats();
+        assert_eq!(stats.unbound_natives, expected);
+        assert_eq!(stats.errors, 0);
+    }
+
+    #[test]
+    fn a_native_that_needs_a_script_logs_and_returns_the_default_on_a_plain_form() {
+        let body = func("OnInit")
+            .local("player", "Actor")
+            .local("state", "String")
+            .global_call("Game", "GetPlayer", "player", vec![])
+            .method("GetState", id("player"), "state", vec![])
+            .op(
+                crate::papyrus::opcode::Opcode::Assign,
+                [id("result"), id("state")],
+            );
+        let mut harness = harness_with(on_init(body));
+        harness.host.player = Some(host_form("player", "Actor"));
+
+        assert_eq!(run(&mut harness).1, Value::string(""));
+        assert_eq!(harness.vm.stats().errors, 1);
+    }
+
+    #[test]
+    fn the_standard_table_holds_every_native_of_the_first_set() {
+        let table = super::NativeTable::standard();
+        let expected = [
+            ("Debug", "Notification"),
+            ("debug", "TRACE"),
+            ("Debug", "MessageBox"),
+            ("Utility", "Wait"),
+            ("Utility", "RandomInt"),
+            ("Utility", "RandomFloat"),
+            ("Game", "GetPlayer"),
+            ("ObjectReference", "Activate"),
+            ("ObjectReference", "PlayAnimation"),
+            ("ObjectReference", "Enable"),
+            ("ObjectReference", "Disable"),
+            ("ObjectReference", "IsEnabled"),
+            ("ObjectReference", "IsDisabled"),
+            ("ObjectReference", "GetLinkedRef"),
+            ("ObjectReference", "BlockActivation"),
+            ("ObjectReference", "Is3DLoaded"),
+            ("Actor", "IsInCombat"),
+            ("ScriptObject", "GotoState"),
+            ("ScriptObject", "GetState"),
+            ("ScriptObject", "StartTimer"),
+            ("ScriptObject", "CancelTimer"),
+        ];
+        for (script, function) in expected {
+            let found = table.get(&script.into(), &function.into());
+            assert!(found.is_some(), "{script}.{function}");
+        }
+        assert!(table.get(&"Actor".into(), &"Activate".into()).is_none());
+    }
+}

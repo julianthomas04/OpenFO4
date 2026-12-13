@@ -143,3 +143,137 @@ impl ScriptVm {
         &self.machine
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::papyrus::library::LoadError;
+    use crate::papyrus::properties::parse_properties;
+    use crate::papyrus::test_pex::{func, int, none, script, string};
+    use crate::papyrus::test_vm::{
+        FunctionExt, Harness, REF, Scripts, host_form, identity, traces,
+    };
+    use crate::papyrus::value::Value;
+
+    #[test]
+    fn a_script_without_a_compiled_file_is_refused_and_the_machine_keeps_running() {
+        let mut harness = Harness::new(
+            Scripts::with_base_types()
+                .add(script("T").function(func("OnInit").trace(string("ran")))),
+        );
+
+        let error = harness
+            .vm
+            .attach(&host_form("a", "ObjectReference"), "Ghost", &[])
+            .unwrap_err();
+        harness.attach("b", "T");
+
+        assert_eq!(error.cause, LoadError::Missing);
+        assert_eq!(traces(&harness.run()), ["ran"]);
+        assert_eq!(harness.vm.stats().instances, 1);
+    }
+
+    #[test]
+    fn attached_property_values_fill_the_auto_properties() {
+        let builder = script("T")
+            .struct_def("Pair", &[("a", "Int", int(0)), ("b", "String", none())])
+            .variable("::Count_var", "Int", none())
+            .variable("::Speed_var", "Float", none())
+            .variable("::Name_var", "String", none())
+            .variable("::Target_var", "ObjectReference", none())
+            .variable("::Pair_var", "T#Pair", none())
+            .variable("::List_var", "Int[]", none())
+            .auto_property("Count", "Int", "::Count_var")
+            .auto_property("Speed", "Float", "::Speed_var")
+            .auto_property("Name", "String", "::Name_var")
+            .auto_property("Target", "ObjectReference", "::Target_var")
+            .auto_property("Pair", "T#Pair", "::Pair_var")
+            .auto_property("List", "Int[]", "::List_var")
+            .function(
+                func("OnInit")
+                    .trace(crate::papyrus::test_pex::id("::Target_var"))
+                    .trace(crate::papyrus::test_pex::id("::Pair_var"))
+                    .trace(crate::papyrus::test_pex::id("::List_var")),
+            );
+        let properties = parse_properties(
+            r#"[
+                {"name": "count", "type": "int", "value": 3},
+                {"name": "Speed", "type": "int", "value": 2},
+                {"name": "Name", "type": "string", "value": "door"},
+                {"name": "Target", "type": "object", "value": {"form": "pipboy"}},
+                {"name": "Pair", "type": "struct", "value": [
+                    {"name": "b", "type": "string", "value": "x"},
+                    {"name": "missing", "type": "int", "value": 1}
+                ]},
+                {"name": "List", "type": "int[]", "value": [4, 5]},
+                {"name": "Unknown", "type": "int", "value": 1}
+            ]"#,
+        )
+        .unwrap();
+        let mut harness = Harness::new(Scripts::with_base_types().add(builder));
+        harness
+            .vm
+            .register_form(&host_form("pipboy", "ObjectReference"));
+        harness.attach_with(REF, "T", &properties);
+
+        let traces = traces(&harness.run());
+
+        assert_eq!(harness.variable(REF, "T", "::Count_var"), Value::Int(3));
+        assert_eq!(harness.variable(REF, "T", "::Speed_var"), Value::Float(2.0));
+        assert_eq!(
+            harness.variable(REF, "T", "::Name_var"),
+            Value::string("door")
+        );
+        assert_eq!(
+            traces,
+            [
+                "[ObjectReference <pipboy>]",
+                "[T#Pair <a=0, b=x>]",
+                "[4, 5]"
+            ]
+        );
+        assert_eq!(harness.vm.stats().errors, 0);
+    }
+
+    #[test]
+    fn a_property_naming_a_form_the_host_never_reported_still_gets_a_form() {
+        let builder = script("T")
+            .variable("::Target_var", "ObjectReference", none())
+            .auto_property("Target", "ObjectReference", "::Target_var")
+            .function(func("OnInit").trace(crate::papyrus::test_pex::id("::Target_var")));
+        let properties = parse_properties(
+            r#"[{"name": "Target", "type": "object", "value": {"form": "unknown"}}]"#,
+        )
+        .unwrap();
+        let mut harness = Harness::new(Scripts::with_base_types().add(builder));
+        harness.attach_with(REF, "T", &properties);
+
+        assert_eq!(traces(&harness.run()), ["[Form <unknown>]"]);
+    }
+
+    #[test]
+    fn stats_count_instances_stacks_and_instructions() {
+        let builder = script("T").function(func("OnActivate").trace(string("x")));
+        let mut harness = Harness::new(Scripts::with_base_types().add(builder));
+        harness.attach("a", "T");
+        harness.attach("b", "T");
+        harness.post("OnActivate", "a", &[]);
+        let before = harness.vm.stats();
+
+        harness.run();
+
+        let after = harness.vm.stats();
+        assert_eq!((before.instances, before.stacks_alive), (2, 2));
+        assert_eq!((after.instances, after.stacks_alive), (2, 0));
+        assert_eq!(after.instructions_executed, 3);
+    }
+
+    #[test]
+    fn events_and_detaches_for_unknown_forms_are_ignored() {
+        let mut harness = Harness::new(Scripts::with_base_types());
+        harness.post("OnActivate", "nobody", &[]);
+        harness.vm.detach(&identity("nobody"));
+        harness.run();
+
+        assert_eq!(harness.vm.stats(), crate::papyrus::vm::VmStats::default());
+    }
+}
