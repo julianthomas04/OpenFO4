@@ -1,5 +1,5 @@
 //! Builders for sim-level tests. Everything is the real thing: a real rapier
-//! world, the real shape bake and a real terrain mesh; only the content is
+//! world, the real shape bake and a real terrain heightfield; only the content is
 //! synthetic and tiny.
 
 use std::path::{Path, PathBuf};
@@ -32,7 +32,7 @@ pub fn ground_batch() -> CellColliderBatch {
 pub fn terrain_mut(batch: &mut CellColliderBatch) -> &mut TerrainColliderSpec {
     match &mut batch.terrain {
         TerrainCollision::Present(spec) => spec,
-        TerrainCollision::Absent | TerrainCollision::Failed => panic!("batch has no terrain mesh"),
+        TerrainCollision::Absent | TerrainCollision::Failed => panic!("batch has no terrain"),
     }
 }
 

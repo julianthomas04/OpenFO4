@@ -203,7 +203,7 @@ impl TerrainColliderSpec {
 
 /// How a cell's ground is represented in its collision batch. `Absent` is a cell with no LAND
 /// anywhere in its worldspace chain (or an interior): its ground, if any, is its objects.
-/// `Failed` is a cell whose LAND exists but could not be turned into a mesh.
+/// `Failed` is a cell whose LAND exists but could not be turned into collision.
 #[derive(Default)]
 pub enum TerrainCollision {
     Present(TerrainColliderSpec),
