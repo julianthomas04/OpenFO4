@@ -1,6 +1,7 @@
 using AssetConverter;
 using AssetConverter.Pipeline;
 using AssetConverter.Scripts;
+using InstallerTests.Support;
 using Dapper;
 using Mutagen.Bethesda;
 using Mutagen.Bethesda.Fallout4;
@@ -11,6 +12,7 @@ using Xunit;
 namespace InstallerTests.FileConverters.Scripts
 {
     // The script data jobs run as a table reload against a plugin built in memory with Mutagen and written as a real binary ESM.
+    [Collection("Console redirection")]
     public sealed class ScriptDataJobsTests : IAsyncLifetime
     {
         private const int DeletedFlag = 0x20;
@@ -53,7 +55,7 @@ namespace InstallerTests.FileConverters.Scripts
             return placed;
         }
 
-        private async Task<ScriptReadLog> RunAsync(Action<byte[]>? corrupt = null)
+        private async Task<ScriptReadLog> RunAsync(Action<byte[]>? corrupt = null, TextWriter? output = null)
         {
             string path = Path.Combine(_database.DirectoryPath, _mod.ModKey.FileName);
             _mod.WriteToBinary(path);
@@ -64,8 +66,9 @@ namespace InstallerTests.FileConverters.Scripts
                 File.WriteAllBytes(path, bytes);
             }
             var log = new ScriptReadLog();
-            await new ESMLoader(_database.DatabasePath) { Memory = MemoryBudget.Unlimited() }
-                .ReloadTablesAsync(path, TableReloadPlan.ForJobs(ScriptDataJobs.Create(log)), TestContext.Current.CancellationToken);
+            using (FlowConsole.RedirectOut(output ?? TextWriter.Null))
+                await new ESMLoader(_database.DatabasePath) { Memory = MemoryBudget.Unlimited() }
+                    .ReloadTablesAsync(path, TableReloadPlan.ForJobs(ScriptDataJobs.Create(log)), TestContext.Current.CancellationToken);
             return log;
         }
 
@@ -192,25 +195,52 @@ namespace InstallerTests.FileConverters.Scripts
                 _database.Query<string>("SELECT owner_form_key || '|' || owner_kind FROM script_attachments").Order(StringComparer.Ordinal));
         }
 
+        // Mutagen writes a record flagged deleted without its subrecords, so the flag is set in the written bytes of a record that carries its scripts,
+        // as a plugin that deletes a record without clearing it holds it.
         [Fact]
         public async Task DeletedRecordsAndReferencesWithoutABaseAreLeftOut()
         {
             var activator = _mod.Activators.AddNew("Gone");
-            activator.MajorRecordFlagsRaw = DeletedFlag;
             activator.VirtualMachineAdapter = new VirtualMachineAdapter { Scripts = { Script("OnDeleted") } };
             var kept = _mod.Activators.AddNew("Kept");
-            Place("DeletedRef", kept, placed =>
-            {
-                placed.MajorRecordFlagsRaw = DeletedFlag;
-                placed.VirtualMachineAdapter = new VirtualMachineAdapter { Scripts = { Script("OnDeletedRef") } };
-            });
+            kept.VirtualMachineAdapter = new VirtualMachineAdapter { Scripts = { Script("OnKept") } };
+            Place("DeletedRef", kept, placed => placed.VirtualMachineAdapter = new VirtualMachineAdapter { Scripts = { Script("OnDeletedRef") } });
             var baseless = new PlacedObject(_mod) { EditorID = "Baseless", VirtualMachineAdapter = new VirtualMachineAdapter { Scripts = { Script("OnBaseless") } } };
             _cell.Temporary.Add(baseless);
 
-            var log = await RunAsync();
+            var log = await RunAsync(bytes =>
+            {
+                MarkDeleted(bytes, "Gone");
+                MarkDeleted(bytes, "DeletedRef");
+            });
 
-            Assert.Empty(Attachments());
+            Assert.Equal([$"{kept.FormKey}|base|-|0|OnKept|0"], Attachments());
             Assert.Empty(log.Unreadable);
+        }
+
+        // The record header (24 bytes) precedes the EDID subrecord (6 bytes of header) the record starts with; its flags are the third field.
+        private static void MarkDeleted(byte[] bytes, string editorId)
+        {
+            const int RecordHeaderLength = 24;
+            const int SubrecordHeaderLength = 6;
+            const int FlagsOffset = 8;
+            int name = bytes.AsSpan().IndexOf(System.Text.Encoding.ASCII.GetBytes(editorId + "\0"));
+            BitConverter.GetBytes(DeletedFlag).CopyTo(bytes, name - SubrecordHeaderLength - RecordHeaderLength + FlagsOffset);
+        }
+
+        // Mutagen's writer turns a negative zero into a positive one, so the sign bit is set in the written bytes.
+        [Fact]
+        public async Task ANegativeZeroFloatReadFromTheBinaryKeepsItsSign()
+        {
+            var lever = _mod.Activators.AddNew("Lever");
+            lever.VirtualMachineAdapter = new VirtualMachineAdapter { Scripts = { Script("S", new ScriptFloatProperty { Name = "F", Data = 0f }) } };
+            // VMAD data: version, object format, script count, name "S", flags, property count, name "F", type, flags, then the float's last byte.
+            const int FloatSignByteOffset = 20;
+
+            await RunAsync(bytes => bytes[IndexOfFirstVmad(bytes) + 6 + FloatSignByteOffset] = 0x80);
+
+            Assert.Equal("""[{"name":"F","flags":1,"type":"float","value":-0}]""",
+                _database.QuerySingle<string>("SELECT properties FROM script_attachments"));
         }
 
         [Fact]
@@ -260,6 +290,26 @@ namespace InstallerTests.FileConverters.Scripts
         }
 
         [Fact]
+        public async Task ALinkedReferenceWithoutATargetIsSkippedAndTheOrderStaysContiguous()
+        {
+            var keyword = _mod.Keywords.AddNew("LinkPipboy");
+            var furniture = _mod.Furniture.AddNew("Chair");
+            var target = Place("Target", furniture);
+            var other = Place("Other", furniture);
+            Place("Source", furniture, placed =>
+            {
+                placed.LinkedReferences.Add(new LinkedReferences { Reference = target.ToLink<ILinkedReferenceGetter>() });
+                placed.LinkedReferences.Add(new LinkedReferences { KeywordOrReference = new FormLink<IKeywordLinkedReferenceGetter>(keyword.FormKey) });
+                placed.LinkedReferences.Add(new LinkedReferences { Reference = other.ToLink<ILinkedReferenceGetter>() });
+            });
+
+            await RunAsync();
+
+            Assert.Equal([$"0|{target.FormKey}", $"1|{other.FormKey}"],
+                _database.Query<string>("SELECT ord || '|' || target_form_key FROM linked_refs ORDER BY ord"));
+        }
+
+        [Fact]
         public async Task EveryKeywordCarryingRecordListsItsKeywords()
         {
             var first = _mod.Keywords.AddNew("First");
@@ -275,6 +325,18 @@ namespace InstallerTests.FileConverters.Scripts
             Assert.Equal(
                 new[] { $"{activator.FormKey}|{first.FormKey}", $"{activator.FormKey}|{second.FormKey}", $"{item.FormKey}|{second.FormKey}" }.Order(StringComparer.Ordinal),
                 _database.Query<string>("SELECT form_key || '|' || keyword_form_key FROM form_keywords").Order(StringComparer.Ordinal));
+        }
+
+        [Fact]
+        public async Task ReloadingTheScriptTablesClearsNoRecordsRows()
+        {
+            _database.Execute("INSERT INTO records (form_key, record_type, editor_id, source_plugin) VALUES ('000001:Stale.esm', 'STAT', 'Kept', 'Stale.esm')");
+            var printed = new StringWriter();
+
+            await RunAsync(output: printed);
+
+            Assert.Equal(1, _database.QuerySingle<long>("SELECT COUNT(*) FROM records WHERE form_key = '000001:Stale.esm'"));
+            Assert.DoesNotContain("records rows", printed.ToString(), StringComparison.Ordinal);
         }
 
         [Fact]
