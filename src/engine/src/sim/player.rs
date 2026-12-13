@@ -268,6 +268,11 @@ pub(crate) struct PlayerState {
     /// No autostep lifts the player onto a point more than `MAX_STEP_UP` above
     /// [`PlayerState::step_reference`], which never trusts it above the soles' reach.
     footing_height: f32,
+    /// How far the capsule floated above resting on the ground at the last step, and at the one
+    /// before: the controller keeps a gap below the capsule that varies from step to step by up
+    /// to its offset. Zero while airborne or on a dynamic support.
+    float_above_rest: f32,
+    prev_float_above_rest: f32,
     pub spawned: bool,
     pub pending_spawn: Option<PendingSpawn>,
     /// Ticks left of jump wind-up (FO4's pre-liftoff animation anticipation);
@@ -298,6 +303,8 @@ impl PlayerState {
             crouching: false,
             launched: false,
             footing_height: 0.0,
+            float_above_rest: 0.0,
+            prev_float_above_rest: 0.0,
             spawned: false,
             pending_spawn: None,
             jump_windup: None,
@@ -364,7 +371,23 @@ impl PlayerState {
 
     /// Eye position at the last fixed step.
     pub(super) fn eye(&self) -> Vec3 {
-        self.eye_above(self.pos)
+        self.eye_between_steps(1.0)
+    }
+
+    /// Eye position `alpha` of the way from the step before the last to the last. The eye rests
+    /// on the ground: the gap the controller leaves below the capsule varies from step to step,
+    /// and an eye riding it would bob the view while the player moves over even ground.
+    pub(super) fn eye_between_steps(&self, alpha: f32) -> Vec3 {
+        let float = self.prev_float_above_rest
+            + (self.float_above_rest - self.prev_float_above_rest) * alpha;
+        self.eye_above(self.prev_pos.lerp(self.pos, alpha)) - Vec3::Y * float
+    }
+
+    /// Starts a step, or a tick that holds the player in place: what was the last step becomes
+    /// the one before.
+    fn begin_step(&mut self) {
+        self.prev_pos = self.pos;
+        self.prev_float_above_rest = self.float_above_rest;
     }
 
     /// Where the eye will be after a fixed step of `dt` if the player keeps moving: the last
@@ -478,6 +501,8 @@ fn move_capsule(
 /// A static point the capsule rests on.
 struct StaticFooting {
     height: f32,
+    /// How far the capsule moves down before it touches the point.
+    gap: f32,
     /// Whether the point touches the rounded bottom no steeper than the controller climbs, so the
     /// capsule stands on it rather than grazing it at the side.
     walkable: bool,
@@ -512,8 +537,18 @@ fn static_footing(
     let height = center.y - hit.time_of_impact + hit.witness2.y;
     (below_the_rim > OFFSET && height >= soles - OFFSET).then_some(StaticFooting {
         height,
+        gap: hit.time_of_impact,
         walkable: below_the_rim >= capsule.radius * MAX_SLOPE_CLIMB.cos(),
     })
+}
+
+impl StaticFooting {
+    /// How far the capsule floats above resting on this point at the controller's offset. Held
+    /// within the offset either way, so it only ever takes out the controller's own variation and
+    /// never hides a step or a drop.
+    fn float_above_rest(&self) -> f32 {
+        (self.gap - OFFSET).clamp(-OFFSET, OFFSET)
+    }
 }
 
 /// Godot's `move_toward`: step `v` toward `target` by at most `delta`.
@@ -535,7 +570,7 @@ pub(crate) fn step_player(
     // 1. Pending spawn/teleport: wait for the destination cell's collision,
     // then place the capsule per the request's intent.
     if let Some(PendingSpawn { pos: p, snap }) = state.pending_spawn {
-        state.prev_pos = state.pos;
+        state.begin_step();
         if !physics.spawn_ready(world_to_grid(p)) {
             return;
         }
@@ -558,7 +593,8 @@ pub(crate) fn step_player(
             SpawnSnap::Settle => (Vec3::new(p.x, p.y + foot_lift, p.z), false),
         };
         state.pos = pos;
-        state.prev_pos = pos;
+        state.float_above_rest = 0.0;
+        state.begin_step();
         state.grounded = grounded;
         state.footing_height = soles_below(pos).y;
         state.spawned = true;
@@ -567,7 +603,7 @@ pub(crate) fn step_player(
         return;
     }
     if !state.spawned {
-        state.prev_pos = state.pos;
+        state.begin_step();
         return;
     }
 
@@ -575,7 +611,7 @@ pub(crate) fn step_player(
     // In interior mode spawn_ready is satisfied by the one resident interior
     // cell, so this never freezes movement as the player crosses grids inside it.
     if !physics.spawn_ready(world_to_grid(state.pos)) {
-        state.prev_pos = state.pos;
+        state.begin_step();
         state.horizontal_vel = Vec2::ZERO;
         state.vertical_vel = 0.0;
         return;
@@ -675,7 +711,7 @@ pub(crate) fn step_player(
         dynamic_contact::shove_and_slide(physics, &character, shove_start, horizontal, dt)
     };
 
-    state.prev_pos = state.pos;
+    state.begin_step();
     state.pos += movement.translation - horizontal + allowed;
     state.grounded = movement.grounded;
     let static_grounded = movement.grounded;
@@ -727,18 +763,23 @@ pub(crate) fn step_player(
         }
     }
 
+    state.float_above_rest = 0.0;
     if state.grounded {
         state.ticks_airborne = 0;
         if state.vertical_vel <= 0.0 {
             let soles = soles_below(state.pos).y;
+            let footing = support
+                .is_none()
+                .then(|| static_footing(physics, &capsule, state.pos, soles))
+                .flatten()
+                .filter(|footing| footing.walkable);
+            state.float_above_rest = footing
+                .as_ref()
+                .map_or(0.0, StaticFooting::float_above_rest);
             state.footing_height = support
                 .as_ref()
                 .map(dynamic_contact::Support::contact_height)
-                .or_else(|| {
-                    static_footing(physics, &capsule, state.pos, soles)
-                        .filter(|footing| footing.walkable)
-                        .map(|footing| footing.height)
-                })
+                .or_else(|| footing.map(|footing| footing.height))
                 .unwrap_or(state.footing_height.min(soles));
         }
     } else {
@@ -966,6 +1007,62 @@ mod tests {
         assert!(
             (eye.y - EyeHeights::default().standing()).abs() < 0.01,
             "{eye}"
+        );
+    }
+
+    /// Eye heights of `ticks` steps of `sim`, one per step.
+    fn eye_heights_over(sim: &mut SimWorld, ticks: u32) -> Vec<f32> {
+        (0..ticks)
+            .map(|_| {
+                tick(sim, 1);
+                sim.player_eye().unwrap().y
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_eye_holds_its_height_while_running_over_even_ground() {
+        let mut sim = spawned_at(flat_world(), SPAWN_AT);
+        hold(&mut sim, running(0.0));
+        tick(&mut sim, 30);
+        let heights = eye_heights_over(&mut sim, 150);
+        let (low, high) = heights
+            .iter()
+            .fold((f32::MAX, f32::MIN), |(low, high), &y| {
+                (low.min(y), high.max(y))
+            });
+        assert!(
+            high - low < 0.005,
+            "the eye bobs by {} over even ground: {heights:?}",
+            high - low
+        );
+    }
+
+    #[test]
+    fn the_eye_rises_onto_a_low_ledge_with_the_capsule() {
+        let ledge = prop_box(
+            "meshes\\ledge.glb",
+            Vec3::new(240.0, 0.75, -100.0),
+            Vec3::new(30.0, 0.75, 50.0),
+        );
+        let mut sim = spawned_at(world_with(&[ledge]), SPAWN_AT);
+        let start = sim.player_eye().unwrap().y;
+        hold(&mut sim, running(0.0));
+        for _ in 0..90 {
+            tick(&mut sim, 1);
+            let between = sim.player.prev_pos.lerp(sim.player.pos, sim.interp_alpha());
+            let capsule_eye = sim.player.eye_above(between).y;
+            let eye = sim.player_eye().unwrap().y;
+            assert!(
+                (eye - capsule_eye).abs() <= OFFSET + 1e-4,
+                "the eye {eye} strays from the capsule's {capsule_eye}"
+            );
+        }
+        let end = sim.player_eye().unwrap().y;
+        assert!(
+            (end - start - 1.5).abs() < 0.1,
+            "rose {} onto the ledge",
+            end - start
         );
     }
 

@@ -789,8 +789,8 @@ impl SimWorld {
     /// streamer) back to the old cell, unloading the very colliders the
     /// pending ground-snap is waiting on.
     pub fn player_eye(&self) -> Option<Vec3> {
-        self.interpolated_player_center()
-            .map(|center| self.player.eye_above(center))
+        self.player_placed()
+            .then(|| self.player.eye_between_steps(self.interp_alpha()))
     }
 
     /// The interpolated body of the player; `None` under the same conditions as
@@ -807,14 +807,16 @@ impl SimWorld {
     /// The capsule centre between the last two fixed steps; `None` under the same conditions as
     /// [`player_eye`](Self::player_eye).
     fn interpolated_player_center(&self) -> Option<Vec3> {
-        if !self.player.spawned || self.player.pending_spawn.is_some() {
-            return None;
-        }
-        Some(
+        self.player_placed().then(|| {
             self.player
                 .prev_pos
-                .lerp(self.player.pos, self.interp_alpha()),
-        )
+                .lerp(self.player.pos, self.interp_alpha())
+        })
+    }
+
+    /// Whether the player stands in the world: spawned, and no teleport waits for its ground.
+    fn player_placed(&self) -> bool {
+        self.player.spawned && self.player.pending_spawn.is_none()
     }
 
     /// Moves the bodies' water entries since the last call into `out`
