@@ -1,5 +1,7 @@
 //! Armor addon (ARMA) rows an armor is worn through, and the naked-skin armor of a race.
 
+use std::collections::HashMap;
+
 use anyhow::Context;
 use rusqlite::{Connection, OptionalExtension};
 
@@ -149,31 +151,38 @@ pub fn default_addon_index(conn: &Connection, armor: &str) -> anyhow::Result<Opt
             |row| row.get(0),
         )
         .optional()
-        .context("reading armors.default_mods; re-run the installer")?;
+        .map_err(|error| {
+            if is_missing_column(&error) {
+                anyhow::Error::new(error)
+                    .context("armors.default_mods is missing; re-run the installer")
+            } else {
+                error.into()
+            }
+        })?;
     let Some(mods) = stored.flatten() else {
         return Ok(None);
     };
-    let mods: Vec<String> = serde_json::from_str(&mods).with_context(|| {
-        format!("armors '{armor}': default_mods is not a JSON array of strings")
-    })?;
+    let row = format!("armors '{armor}': default_mods");
+    let mods = super::rows::form_key_list(&mods, &row)?;
+    let mut properties: HashMap<String, Option<String>> = super::rows::query_by_keys(
+        conn,
+        "SELECT form_key, properties FROM object_modifications WHERE form_key IN ({placeholders})",
+        &mods,
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?
+    .into_iter()
+    .collect();
     let mut index = None;
     for module in &mods {
-        let properties: Option<Option<String>> = conn
-            .query_row(
-                "SELECT properties FROM object_modifications WHERE form_key = ?",
-                rusqlite::params![module],
-                |row| row.get(0),
-            )
-            .optional()?;
-        let properties = properties.ok_or_else(|| {
-            anyhow::anyhow!("armors '{armor}': default mod '{module}' is not in the database")
-        })?;
-        let properties: Vec<ModProperty> = properties
+        let json = properties
+            .remove(module)
+            .ok_or_else(|| anyhow::anyhow!("{row}: mod '{module}' is not in the database"))?;
+        let parsed: Vec<ModProperty> = json
             .map(|json| serde_json::from_str(&json))
             .transpose()
             .with_context(|| format!("object_modifications '{module}': properties are malformed"))?
             .unwrap_or_default();
-        for property in properties {
+        for property in parsed {
             if property.property == "AddonIndex" && property.function == "Set" {
                 let value = property.values.first().and_then(serde_json::Value::as_u64);
                 index = Some(
@@ -189,6 +198,10 @@ pub fn default_addon_index(conn: &Connection, armor: &str) -> anyhow::Result<Opt
         }
     }
     Ok(index)
+}
+
+fn is_missing_column(error: &rusqlite::Error) -> bool {
+    error.to_string().contains("no such column")
 }
 
 #[derive(serde::Deserialize)]
@@ -321,6 +334,28 @@ mod tests {
     }
 
     #[test]
+    fn with_two_default_mods_setting_an_index_the_last_one_wins() {
+        let db = database_with(
+            r#"INSERT INTO armors (form_key, default_mods) VALUES ('A', '["First","Second"]'), ('B', '["Second","First"]');
+               INSERT INTO object_modifications (form_key, properties) VALUES
+                 ('First', '[{"value_type":"Int","property":"AddonIndex","function":"Set","step":0,"values":[1,0]}]'),
+                 ('Second', '[{"value_type":"Int","property":"AddonIndex","function":"Set","step":0,"values":[2,0]}]');"#,
+        );
+        assert_eq!(db.get_default_addon_index("A").unwrap(), Some(2));
+        assert_eq!(db.get_default_addon_index("B").unwrap(), Some(1));
+    }
+
+    #[test]
+    fn an_addon_index_that_is_added_rather_than_set_is_ignored() {
+        let db = database_with(
+            r#"INSERT INTO armors (form_key, default_mods) VALUES ('A', '["Mod"]');
+               INSERT INTO object_modifications (form_key, properties) VALUES
+                 ('Mod', '[{"value_type":"Int","property":"AddonIndex","function":"Add","step":0,"values":[3,0]}]');"#,
+        );
+        assert_eq!(db.get_default_addon_index("A").unwrap(), None);
+    }
+
+    #[test]
     fn a_default_mod_missing_from_the_database_is_an_error() {
         let db = database_with(
             "INSERT INTO armors (form_key, default_mods) VALUES ('A', '[\"Gone\"]');",
@@ -334,5 +369,12 @@ mod tests {
         let db = database_with("ALTER TABLE armors DROP COLUMN default_mods;");
         let error = format!("{:#}", db.get_default_addon_index("A").unwrap_err());
         assert!(error.contains("re-run the installer"), "{error}");
+    }
+
+    #[test]
+    fn another_database_failure_does_not_blame_the_installer() {
+        let db = database_with("DROP TABLE armors;");
+        let error = format!("{:#}", db.get_default_addon_index("A").unwrap_err());
+        assert!(!error.contains("re-run the installer"), "{error}");
     }
 }

@@ -1,12 +1,8 @@
 //! WEAP bases and the model data of their default object-template mods: what a
 //! placed weapon is assembled from (`assets::types::weapon_assembly`).
 
-use anyhow::Context;
-
+use super::rows::{form_key_list, query_by_keys};
 use crate::assets::types::weapon_assembly::ModRow;
-
-/// Form keys per `IN` list; far below `SQLite`'s bound-variable limit.
-const KEY_CHUNK: usize = 500;
 
 pub struct WeaponRow {
     pub form_key: String,
@@ -35,11 +31,8 @@ impl WeaponRow {
         rows.map(|row| {
             let (form_key, editor_id, model_path, default_mods) = row?;
             let default_mods = default_mods
-                .map(|json| serde_json::from_str(&json))
-                .transpose()
-                .with_context(|| {
-                    format!("weapon {form_key}: default_mods is not a JSON array of form keys")
-                })?;
+                .map(|json| form_key_list(&json, &format!("weapon {form_key}: default_mods")))
+                .transpose()?;
             Ok(Self {
                 form_key,
                 editor_id,
@@ -61,14 +54,12 @@ impl ModModelRow {
         form_keys: &[String],
         conn: &rusqlite::Connection,
     ) -> anyhow::Result<Vec<Self>> {
-        let mut found = Vec::new();
-        for chunk in form_keys.chunks(KEY_CHUNK) {
-            let placeholders = vec!["?"; chunk.len()].join(", ");
-            let mut stmt = conn.prepare(&format!(
-                "SELECT form_key, model_path, attach_point_name
-                 FROM object_modifications WHERE form_key IN ({placeholders})"
-            ))?;
-            let rows = stmt.query_map(rusqlite::params_from_iter(chunk), |row| {
+        query_by_keys(
+            conn,
+            "SELECT form_key, model_path, attach_point_name
+             FROM object_modifications WHERE form_key IN ({placeholders})",
+            form_keys,
+            |row| {
                 Ok(Self {
                     form_key: row.get(0)?,
                     row: ModRow {
@@ -76,11 +67,7 @@ impl ModModelRow {
                         attach_point_name: row.get(2)?,
                     },
                 })
-            })?;
-            for row in rows {
-                found.push(row?);
-            }
-        }
-        Ok(found)
+            },
+        )
     }
 }

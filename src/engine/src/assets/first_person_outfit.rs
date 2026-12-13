@@ -72,8 +72,8 @@ impl<'a> OutfitResolver<'a> {
     }
 
     /// The meshes for a body of `race` and `sex` wearing `equipped` (armor form keys, in the
-    /// order they were equipped). Errors when the race is not in the database or a row is
-    /// malformed.
+    /// order the caller lists them, which only breaks ties between meshes of equal priority).
+    /// Errors when the race is not in the database or a row is malformed.
     pub fn resolve(
         &self,
         race: &str,
@@ -467,6 +467,62 @@ mod tests {
             .resolve("Ghoul", Sex::Male, &["Suit"])
             .unwrap();
         assert_eq!(outfit.model_paths(), [r"m\ghoul.nif", r"m\suit.nif"]);
+    }
+
+    #[test]
+    fn a_skin_whose_addons_name_only_the_armor_race_still_applies() {
+        let db = world(&format!(
+            "INSERT INTO races (form_key, skin, armor_race) VALUES ('Ghoul', 'GhoulSkin', 'Human');
+             INSERT INTO armor_addon_links VALUES ('GhoulSkin', 0, 'HumanBody', NULL);
+             INSERT INTO armor_addons (form_key, race, biped_slots, male_fp_model) VALUES ('HumanBody', 'Human', {BODY}, 'm\\shared.nif');"
+        ));
+        let outfit = OutfitResolver::new(&db)
+            .resolve("Ghoul", Sex::Male, &[] as &[&str])
+            .unwrap();
+        assert_eq!(outfit.model_paths(), [r"m\shared.nif"]);
+    }
+
+    #[test]
+    fn without_a_default_index_variants_with_and_without_an_index_keep_record_order() {
+        let db = world(&format!(
+            "{} {} {} {}",
+            indexed_link("Armor", 0, "Indexed", 1),
+            link("Armor", 1, "Unindexed"),
+            addon("Indexed", "Human", "NULL", ARM_OVER, "'m\\indexed.nif'", 0),
+            addon(
+                "Unindexed",
+                "Human",
+                "NULL",
+                ARM_OVER,
+                "'m\\unindexed.nif'",
+                0
+            ),
+        ));
+        let drawn = models(&db, Sex::Male, &["Armor"]);
+        assert!(drawn.contains(&r"m\indexed.nif".to_owned()), "{drawn:?}");
+        assert!(!drawn.contains(&r"m\unindexed.nif".to_owned()), "{drawn:?}");
+    }
+
+    #[test]
+    fn the_variant_chosen_by_default_index_keeps_its_record_position_among_equal_priorities() {
+        let db = world(&format!(
+            "{} {} {} {} {} {}",
+            indexed_link("Armor", 0, "First", 0),
+            indexed_link("Armor", 1, "Second", 3),
+            addon("First", "Human", "NULL", 1 << 14, "'m\\first.nif'", 0),
+            addon("Second", "Human", "NULL", ARM_OVER, "'m\\second.nif'", 0),
+            "INSERT INTO armors (form_key, default_mods) VALUES ('Armor', '[\"Size\"]');",
+            "INSERT INTO object_modifications (form_key, properties) VALUES ('Size', '[{\"value_type\":\"Int\",\"property\":\"AddonIndex\",\"function\":\"Set\",\"step\":0,\"values\":[3,0]}]');"
+        ));
+        assert_eq!(
+            models(&db, Sex::Male, &["Armor"]),
+            [
+                r"m\hands.nif",
+                r"m\body.nif",
+                r"m\first.nif",
+                r"m\second.nif"
+            ]
+        );
     }
 
     #[test]
