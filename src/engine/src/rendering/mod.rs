@@ -83,6 +83,7 @@ pub mod render_pipelines;
 mod reveal_texture_check;
 mod rollover_prompt;
 pub(crate) mod row_pose;
+pub(crate) mod safe_rect;
 pub mod scene_copy;
 pub mod scene_overrides;
 pub mod shaders;

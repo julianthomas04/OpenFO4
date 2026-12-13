@@ -8,7 +8,6 @@ mod loading_panel;
 mod renderer;
 #[cfg(test)]
 mod renderer_tests;
-pub(crate) mod safe_rect;
 mod video_layer;
 #[cfg(test)]
 mod video_layer_tests;

@@ -7,7 +7,7 @@ use super::clip::{ClipRect, flatten_clip};
 use super::layout::Layout;
 use super::quad::{PxRect, QuadBuilder};
 use crate::rendering::game_settings::SafeZone;
-use crate::rendering::menu::safe_rect::{Anchor, plain_origin};
+use crate::rendering::safe_rect::{SafeRectAnchor, plain_origin};
 use crate::ui_layout::{KeyGroup, Movie, PlacementKey, TimelineKey, UiLayout, UiLayoutError};
 
 const MOVIE: &str = "HUDMenu";
@@ -70,7 +70,11 @@ impl CompassSpec {
 
     /// Draws the compass with `BottomCenterGroup_mc` locked to the bottom centre of the safe rect.
     pub fn emit(&self, qb: &mut QuadBuilder, layout: &Layout, safe_zone: SafeZone) {
-        let (dx, dy) = Anchor::BottomCenter.shift(layout, safe_zone, self.group_origin);
+        let (dx, dy) = SafeRectAnchor::BottomCenter.shift(
+            layout.visible_stage_rect(),
+            safe_zone,
+            self.group_origin,
+        );
         for r in &self.rects {
             let (x, y) = layout.stage_point(r.x + dx, r.y + dy);
             let rect = PxRect {
