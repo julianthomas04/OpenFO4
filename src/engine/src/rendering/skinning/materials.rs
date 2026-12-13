@@ -1,8 +1,10 @@
+use glam::Vec3;
+
 use crate::assets::types::effect_params::EffectBlend;
 use crate::assets::types::material_name::MaterialName;
 use crate::rendering::cube_array::CubeArray;
 use crate::rendering::gpu_driven::{
-    FALLBACK_MATERIAL_ID, MaterialRegistry, TextureArray, TextureHandle,
+    FALLBACK_MATERIAL_ID, MaterialRegistry, SurfaceParams, TextureArray, TextureHandle,
 };
 use crate::rendering::texture_streaming::material::{MaterialSource, build_gpu_material};
 use crate::rendering::texture_streaming::residency::TextureResidency;
@@ -197,6 +199,57 @@ pub fn resolve_material(name: Option<&str>, gpu: &mut CharacterGpuContext) -> Re
         two_sided: decoded.two_sided,
         alpha_cutoff: decoded.alpha_cutoff,
         alpha_mult: decoded.alpha_mult,
+        texture_refs,
+    }
+}
+
+/// A texture made at runtime (a render target, already in the bindless array under `key`) that a
+/// material glows with instead of its own glow map, at `emission` times its colour.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RuntimeGlow<'a> {
+    pub key: &'a str,
+    pub slot: u32,
+    pub emission: f32,
+}
+
+/// The material `name` decodes to, as [`resolve_material`] makes it, but glowing with `glow`
+/// in place of its own glow map and emissive colour. The texture references returned are those
+/// of the decoded textures only; the glow texture stays its owner's.
+pub fn resolve_material_with_glow(
+    name: &MaterialName,
+    glow: RuntimeGlow<'_>,
+    gpu: &mut CharacterGpuContext,
+) -> ResolvedMaterial {
+    let surface = SurfaceParams {
+        emissive: Vec3::splat(glow.emission),
+        ..name.surface
+    };
+    let source = MaterialSource {
+        glow: Some(glow.key),
+        surface: &surface,
+        ..MaterialSource::of(name)
+    };
+    let mut texture_refs = Vec::new();
+    let material_id = match source.key() {
+        Some(key) => {
+            let slots = source.resolve_slots(|role, path| {
+                if role == TextureRole::Glow {
+                    glow.slot
+                } else {
+                    acquire_texture(path, role, gpu, &mut texture_refs)
+                }
+            });
+            build_gpu_material(&source, &key, slots, gpu.cube_array, gpu.material_registry)
+        }
+        None => FALLBACK_MATERIAL_ID,
+    };
+    ResolvedMaterial {
+        material_id,
+        kind: surface_kind(name),
+        is_effect: name.effect.is_some(),
+        two_sided: name.two_sided,
+        alpha_cutoff: name.alpha_cutoff,
+        alpha_mult: name.alpha_mult,
         texture_refs,
     }
 }

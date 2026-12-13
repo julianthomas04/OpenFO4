@@ -34,8 +34,9 @@ pub struct EguiTarget<'a> {
     pub pixels_per_point: f32,
     /// The profiler span the pass is timed under.
     pub profiled_as: GpuPass,
-    /// Clear the target to black first instead of drawing over its content (an offscreen target).
-    pub clear: bool,
+    /// Clear the target to this colour first instead of drawing over its content (an offscreen
+    /// target).
+    pub clear: Option<wgpu::Color>,
 }
 
 impl EguiPass {
@@ -85,11 +86,7 @@ impl EguiPass {
                     resolve_target: None,
                     depth_slice: None,
                     ops: wgpu::Operations {
-                        load: if target.clear {
-                            wgpu::LoadOp::Clear(wgpu::Color::BLACK)
-                        } else {
-                            wgpu::LoadOp::Load
-                        },
+                        load: target.clear.map_or(wgpu::LoadOp::Load, wgpu::LoadOp::Clear),
                         store: wgpu::StoreOp::Store,
                     },
                 })],

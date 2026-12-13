@@ -775,7 +775,7 @@ fn a_frame_reaches_the_target_inside_the_stage_and_leaves_the_bars_untouched() {
         size_in_pixels: size,
         pixels_per_point: frame.fit.scale,
         profiled_as: GpuPass::Hud,
-        clear: false,
+        clear: None,
     };
     pass.draw(
         &device,
@@ -914,9 +914,11 @@ fn on_the_wrist_the_shell_fills_the_screen_texture_and_the_perk_chart_stays_on_t
 
     screen.show(Screen::Shell(TabId::Map), None);
     let shell = paint(&mut screen, &snapshot, 0.5);
-    let (stage, _) = screen.stages.of(Screen::Shell(TabId::Map));
     assert!(shell.on_wrist);
-    assert_eq!(shell.fit, StageFit::new(stage, WRIST_TEXTURE, 1.0));
+    let in_texture = egui::Rect::from_min_size(Pos2::ZERO, WRIST_TEXTURE);
+    let to_texture = |stage: Pos2| shell.fit.origin_px + stage.to_vec2() * shell.fit.scale;
+    assert!(in_texture.contains(to_texture(super::SHELL_CONTENT.min)));
+    assert!(in_texture.contains(to_texture(super::SHELL_CONTENT.max)));
 
     screen.show(Screen::PerkChart, None);
     let chart = paint(&mut screen, &snapshot, 0.5);
@@ -1002,7 +1004,7 @@ fn the_uploads_of_what_goes_over_the_window_are_taken_out_and_the_wrist_stage_ke
 }
 
 #[test]
-fn on_the_wrist_the_shell_fills_the_glass_the_frame_leaves_in_sight_and_stays_inside_it() {
+fn on_the_wrist_the_shell_sits_centred_in_the_glass_with_the_originals_margins() {
     let dir = tempfile::tempdir().unwrap();
     let mut screen = screen(dir.path());
     let model = populated_model();
@@ -1029,25 +1031,50 @@ fn on_the_wrist_the_shell_fills_the_glass_the_frame_leaves_in_sight_and_stays_in
         texture_px: WRIST_TEXTURE,
         projected,
     }));
-    let shell = Screen::Shell(TabId::Map);
-    screen.show(shell, None);
+    screen.show(Screen::Shell(TabId::Map), None);
 
-    let frame = paint(&mut screen, &snapshot, 0.5);
+    let fit = paint(&mut screen, &snapshot, 0.5).fit;
 
-    let (stage, _) = screen.stages.of(shell);
-    let drawn = egui::Rect::from_min_size(frame.fit.origin_px, stage * frame.fit.scale);
-    let in_sight = egui::Rect::from_min_max(
+    let to_texture = |stage: Pos2| fit.origin_px + stage.to_vec2() * fit.scale;
+    let drawn = egui::Rect::from_min_max(
+        to_texture(super::SHELL_CONTENT.min),
+        to_texture(super::SHELL_CONTENT.max),
+    );
+    let glass_px = egui::Rect::from_min_max(
         Pos2::new(0.1 * WRIST_TEXTURE.x, 0.2 * WRIST_TEXTURE.y),
         Pos2::new(0.9 * WRIST_TEXTURE.x, 0.8 * WRIST_TEXTURE.y),
     );
+    let margins = [
+        (drawn.min.x - glass_px.min.x) / glass_px.width(),
+        (glass_px.max.x - drawn.max.x) / glass_px.width(),
+        (drawn.min.y - glass_px.min.y) / glass_px.height(),
+        (glass_px.max.y - drawn.max.y) / glass_px.height(),
+    ];
+    let wanted = [
+        super::GLASS_MARGINS.left,
+        super::GLASS_MARGINS.right,
+        super::GLASS_MARGINS.top,
+        super::GLASS_MARGINS.bottom,
+    ];
     assert!(
-        in_sight.expand(1e-2).contains_rect(drawn),
-        "{drawn:?} in {in_sight:?}"
+        margins
+            .iter()
+            .zip(wanted)
+            .all(|(got, want)| *got >= want - 1e-4),
+        "inside the original's margins: {margins:?}"
     );
     assert!(
-        (drawn.height() - in_sight.height()).abs() < 1e-2
-            || (drawn.width() - in_sight.width()).abs() < 1e-2,
-        "fills the glass in one direction: {drawn:?}"
+        margins
+            .iter()
+            .zip(wanted)
+            .any(|(got, want)| (got - want).abs() < 1e-4),
+        "as large as they allow: {margins:?}"
     );
-    assert!((drawn.center() - in_sight.center()).length() < 1e-2);
+    let content_centre = glass_px.min
+        + glass_px.size()
+            * Vec2::new(
+                (1.0 + super::GLASS_MARGINS.left - super::GLASS_MARGINS.right) / 2.0,
+                (1.0 + super::GLASS_MARGINS.top - super::GLASS_MARGINS.bottom) / 2.0,
+            );
+    assert!((drawn.center() - content_centre).length() < 1e-2);
 }

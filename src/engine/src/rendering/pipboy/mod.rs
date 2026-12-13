@@ -204,6 +204,31 @@ pub struct HintFrame {
     pub pixels_per_point: f32,
 }
 
+/// The shell's drawn extent on its stage, from the `PipboyMenu` layout: across, the header's borders
+/// and the bottom bar's boxes (38.1 to 837.8); down, the capitals of the page titles (36 px bold
+/// at y 15) to the bottom of the bottom bar's boxes (675). The same on every shell page.
+const SHELL_CONTENT: Rect = Rect {
+    min: Pos2::new(38.1, 25.0),
+    max: Pos2::new(837.8, 675.0),
+};
+
+/// Fractions of the glass between its edges and the shell's drawn extent.
+struct Margins {
+    left: f32,
+    right: f32,
+    top: f32,
+    bottom: f32,
+}
+
+/// The original's margins, measured on its screenshots (1920 x 1080, STAT > STATUS, the Pip-Boy
+/// raised): the shell sits centred in the glass. Measured, not read from the game's data.
+const GLASS_MARGINS: Margins = Margins {
+    left: 0.056,
+    right: 0.056,
+    top: 0.048,
+    bottom: 0.044,
+};
+
 /// The wrist model's screen as this frame shows it.
 #[derive(Clone, Debug)]
 pub struct WristScreen {
@@ -212,12 +237,17 @@ pub struct WristScreen {
 }
 
 impl WristScreen {
-    /// The part of the texture in sight on the model, in texture pixels.
-    fn glass_px(&self) -> Rect {
+    /// Where the shell's drawn extent belongs, in texture pixels: the part of the texture in sight
+    /// on the model, less the original's margins.
+    fn content_px(&self) -> Rect {
         let glass = self.projected.glass();
+        let content = Rect::from_min_max(
+            glass.min + glass.size() * Vec2::new(GLASS_MARGINS.left, GLASS_MARGINS.top),
+            glass.max - glass.size() * Vec2::new(GLASS_MARGINS.right, GLASS_MARGINS.bottom),
+        );
         Rect::from_min_max(
-            (glass.min.to_vec2() * self.texture_px).to_pos2(),
-            (glass.max.to_vec2() * self.texture_px).to_pos2(),
+            (content.min.to_vec2() * self.texture_px).to_pos2(),
+            (content.max.to_vec2() * self.texture_px).to_pos2(),
         )
     }
 
@@ -322,7 +352,7 @@ impl PipBoyScreen {
     pub fn fit(&self) -> StageFit {
         let (stage, window_fraction) = self.stages.of(self.nav.screen());
         match self.wrist_of_screen() {
-            Some(wrist) => StageFit::within(stage, wrist.glass_px()),
+            Some(wrist) => StageFit::content_within(SHELL_CONTENT, wrist.content_px()),
             None => StageFit::new(stage, self.window_px, window_fraction),
         }
     }
@@ -735,7 +765,8 @@ pub struct PipBoy {
     screen_texture: ScreenTexture,
     /// The shell shows over the window even with a wrist model.
     overlay_only: bool,
-    /// The texture holds a painted frame that should go dark once the Pip-Boy is down.
+    /// The texture holds more than the bare glass (a painted frame, or nothing yet), to be cleared
+    /// once the Pip-Boy is down.
     screen_lit: bool,
     /// The model's open flag as of the last `sync_open`.
     open: bool,
@@ -761,7 +792,7 @@ impl PipBoy {
             hint_pass: EguiPass::new(device, surface_format),
             screen_texture: ScreenTexture::new(device, surface_format),
             overlay_only: overlay_from_env()?,
-            screen_lit: false,
+            screen_lit: true,
             open: false,
             window_frame: None,
             asset_root: asset_root.to_owned(),
@@ -915,7 +946,7 @@ impl PipBoy {
                 size_in_pixels: self.screen_texture.size(),
                 pixels_per_point: frame.fit.scale,
                 profiled_as: GpuPass::Hud,
-                clear: true,
+                clear: Some(self.screen_texture.clear_color()),
             };
             self.pass.draw(
                 device,
@@ -941,7 +972,8 @@ impl PipBoy {
         self.window_frame = Some(window_frame);
     }
 
-    /// Darkens the wrist screen once nothing paints it any more (the Pip-Boy is down).
+    /// Clears the interface off the wrist screen once nothing paints it any more (the Pip-Boy is
+    /// down), leaving the glass and its own emission.
     pub fn darken_screen(&mut self, encoder: &mut wgpu::CommandEncoder) {
         if !std::mem::take(&mut self.screen_lit) {
             return;
@@ -953,7 +985,7 @@ impl PipBoy {
                 resolve_target: None,
                 depth_slice: None,
                 ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                    load: wgpu::LoadOp::Clear(self.screen_texture.clear_color()),
                     store: wgpu::StoreOp::Store,
                 },
             })],
@@ -985,7 +1017,7 @@ impl PipBoy {
                 size_in_pixels,
                 pixels_per_point,
                 profiled_as: GpuPass::Hud,
-                clear: false,
+                clear: None,
             };
             self.pass.draw(
                 device,
@@ -1004,7 +1036,7 @@ impl PipBoy {
                 size_in_pixels,
                 pixels_per_point: hints.pixels_per_point,
                 profiled_as: GpuPass::Hud,
-                clear: false,
+                clear: None,
             };
             self.hint_pass.draw(
                 device,

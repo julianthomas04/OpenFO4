@@ -1,35 +1,37 @@
 //! The texture the Pip-Boy's screen shows: the shell is painted into it each frame, and the wrist
-//! model's screen samples it through the bindless texture array as a glowing surface.
+//! model's screen glows with it through the bindless texture array, over the screen's own lit
+//! glass.
 
 use std::sync::Arc;
 
 use egui::Vec2;
 use glam::Vec3;
 
-use crate::rendering::gpu_driven::{
-    BLACK_SLOT, FLAT_NORMAL_SLOT, GpuMaterial, MaterialKey, MaterialSlots, SurfaceParams,
-    TextureHandle, WHITE_SLOT,
+use crate::assets::types::material_name::{MaterialName, MaterialNameError};
+use crate::rendering::gpu_driven::TextureHandle;
+use crate::rendering::skinning::materials::{
+    CharacterGpuContext, RuntimeGlow, resolve_material_with_glow,
 };
-use crate::rendering::skinning::materials::CharacterGpuContext;
+use crate::rendering::ui_colour::linear_to_srgb_u8;
 
 /// Pixel size of the screen texture: about the shell stage's 876 x 700 proportions at a height that
 /// keeps the smallest text legible when the screen fills the view.
 pub const SCREEN_TEXTURE_SIZE: [u32; 2] = [1280, 1024];
 /// The texture array key of the screen texture; no file has this name.
 const SCREEN_TEXTURE_KEY: &str = "<pipboy screen>";
-/// Linear emission of a fully lit pixel of the screen, so the interface glows like the original's
-/// screen whatever the scene's light.
-const SCREEN_EMISSIVE: f32 = 1.0;
-/// Specular multiplier, smoothness and fresnel power of the original screen material
-/// (`pipboyscreen.bgsm`), so the glass still catches the light.
-const SCREEN_SPECULAR: f32 = 0.3;
-const SCREEN_SMOOTHNESS: f32 = 0.5;
-const SCREEN_FRESNEL_POWER: f32 = 5.0;
+/// The converted material of the Pip-Boy model's `Screen:0` (`PipBoyScreen.BGSM`): the dark glass
+/// (`PipBoyScreen_d.dds`, flat normal), its specular, and its constant emission `141E14` x 1.
+pub const SCREEN_SOURCE_MATERIAL: &str = "animobjects/pipboy/pipboyscreen_d.dds|shared/flatflat_n.dds|sc:FFFFFF|sm:0.3|sg:0.5|fp:5|em:141E14|emm:1|src:materials/animobjects/pipboy/pipboyscreen.bgsm";
+/// How strongly the interface glows on the screen. Assumption: 1.0 (the earlier value); the
+/// original's value has no clean source yet (not among the game settings the runtime dump reads).
+const SCREEN_EMIT_INTENSITY: f32 = 1.0;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ScreenTextureError {
     #[error("the texture array is full; the Pip-Boy screen has no slot")]
     TextureArrayFull,
+    #[error("the Pip-Boy screen material: {0}")]
+    Material(#[from] MaterialNameError),
 }
 
 /// The screen's render target: drawn through a view of the format the egui renderer was made for,
@@ -38,7 +40,12 @@ pub struct ScreenTexture {
     texture: wgpu::Texture,
     render_view: wgpu::TextureView,
     sample_view: Arc<wgpu::TextureView>,
+    /// The render view stores sRGB-encoded values, so a clear colour is given encoded.
+    render_view_is_srgb: bool,
     slot: Option<TextureHandle>,
+    /// The linear colour where the interface paints nothing: the screen material's own emission
+    /// divided by the interface's glow, so the glass emits what the material asks for there.
+    background: Vec3,
 }
 
 impl ScreenTexture {
@@ -73,8 +80,10 @@ impl ScreenTexture {
         Self {
             render_view: view(render_format),
             sample_view: Arc::new(view(sample_format)),
+            render_view_is_srgb: render_format.is_srgb(),
             texture,
             slot: None,
+            background: Vec3::ZERO,
         }
     }
 
@@ -91,12 +100,31 @@ impl ScreenTexture {
         Vec2::new(width as f32, height as f32)
     }
 
-    /// Puts the texture into the bindless array (once) and registers the screen material that
-    /// glows with it; returns the material id.
+    /// The colour to clear the texture to before the interface is painted, as the render view
+    /// takes it.
+    pub fn clear_color(&self) -> wgpu::Color {
+        let channel = |linear: f32| {
+            if self.render_view_is_srgb {
+                f64::from(linear)
+            } else {
+                f64::from(linear_to_srgb_u8(linear)) / 255.0
+            }
+        };
+        wgpu::Color {
+            r: channel(self.background.x),
+            g: channel(self.background.y),
+            b: channel(self.background.z),
+            a: 1.0,
+        }
+    }
+
+    /// Puts the texture into the bindless array (once) and registers the screen material: the
+    /// model's own screen material, glowing with this texture; returns the material id.
     pub fn register_material(
         &mut self,
         gpu: &mut CharacterGpuContext,
     ) -> Result<u32, ScreenTextureError> {
+        let source = MaterialName::parse(SCREEN_SOURCE_MATERIAL)?;
         let slot = match self.slot {
             Some(handle) => handle,
             None => *self.slot.insert(
@@ -105,54 +133,70 @@ impl ScreenTexture {
                     .ok_or(ScreenTextureError::TextureArrayFull)?,
             ),
         };
-        let surface = screen_surface();
-        let material = GpuMaterial::new(screen_slots(slot.slot), &surface, None, None);
-        let key = MaterialKey::new(
-            None,
-            None,
-            None,
-            Some(SCREEN_TEXTURE_KEY),
-            &surface,
-            None,
-            None,
-        );
-        Ok(gpu.material_registry.get_or_insert(&key, material))
+        self.background = background(&source);
+        let glow = RuntimeGlow {
+            key: SCREEN_TEXTURE_KEY,
+            slot: slot.slot,
+            emission: SCREEN_EMIT_INTENSITY,
+        };
+        Ok(resolve_material_with_glow(&source, glow, gpu).material_id)
     }
 }
 
-fn screen_surface() -> SurfaceParams {
-    SurfaceParams {
-        specular_enabled: true,
-        specular_color: [255, 255, 255],
-        specular_mult: SCREEN_SPECULAR,
-        smoothness: SCREEN_SMOOTHNESS,
-        fresnel_power: SCREEN_FRESNEL_POWER,
-        emissive: Vec3::splat(SCREEN_EMISSIVE),
-    }
-}
-
-/// A black base, so only the interface's own light and the glass's reflection show.
-fn screen_slots(screen_slot: u32) -> MaterialSlots {
-    MaterialSlots {
-        diffuse: BLACK_SLOT,
-        normal: FLAT_NORMAL_SLOT,
-        specular: WHITE_SLOT,
-        glow: screen_slot,
-        env_mask: WHITE_SLOT,
-        palette: WHITE_SLOT,
-    }
+/// The texture colour under no interface that makes the glass emit the screen material's own
+/// emission once multiplied by the interface's glow.
+fn background(source: &MaterialName) -> Vec3 {
+    source.surface.emissive / SCREEN_EMIT_INTENSITY
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::rendering::lighting::cell_lighting::srgb8_to_linear;
 
     #[test]
-    fn the_screen_glows_with_its_texture_over_a_black_base() {
-        let slots = screen_slots(42);
-        assert_eq!((slots.glow, slots.diffuse), (42, BLACK_SLOT));
-        let material = GpuMaterial::new(slots, &screen_surface(), None, None);
-        assert_eq!(material.glow_index, 42);
-        assert_eq!(material.emissive[..3], [SCREEN_EMISSIVE; 3]);
+    fn where_nothing_is_painted_the_glass_emits_the_screen_materials_own_emission() {
+        let source = MaterialName::parse(SCREEN_SOURCE_MATERIAL).unwrap();
+        let emitted = background(&source) * SCREEN_EMIT_INTENSITY;
+        assert!(
+            emitted.abs_diff_eq(srgb8_to_linear([0x14, 0x1E, 0x14]), 1e-6),
+            "{emitted}"
+        );
+    }
+
+    #[test]
+    fn the_source_material_is_the_lit_dark_glass_with_its_specular() {
+        let source = MaterialName::parse(SCREEN_SOURCE_MATERIAL).unwrap();
+        assert_eq!(
+            source.diffuse_path.as_deref(),
+            Some("textures\\animobjects/pipboy/pipboyscreen_d.dds")
+        );
+        assert_eq!(source.glow_path, None);
+        assert!(source.surface.specular_enabled);
+        assert!((source.surface.specular_mult - 0.3).abs() < 1e-6);
+        assert!((source.surface.smoothness - 0.5).abs() < 1e-6);
+    }
+
+    #[test]
+    #[ignore = "needs a converted installation: set OPENFO4_INSTALL_DIR"]
+    fn the_source_material_is_the_installed_pipboy_screens() {
+        let assets = crate::assets::resolve_asset_root(
+            &crate::assets::AssetRootEnv::from_process(),
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")),
+        )
+        .expect("set OPENFO4_INSTALL_DIR to a converted installation");
+        let model = assets.join("meshes/Pipboy/CharacterAssets/Pipboy.glb");
+        let gltf = gltf::Gltf::open(&model).expect("the Pip-Boy model");
+        let screen = gltf
+            .document
+            .nodes()
+            .find(|node| node.name() == Some("Screen:0"))
+            .and_then(|node| node.mesh())
+            .expect("the Pip-Boy model has its screen");
+        let names: Vec<Option<&str>> = screen
+            .primitives()
+            .map(|primitive| primitive.material().name())
+            .collect();
+        assert_eq!(names, [Some(SCREEN_SOURCE_MATERIAL)]);
     }
 }
