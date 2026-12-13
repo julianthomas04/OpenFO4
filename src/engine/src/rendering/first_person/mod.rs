@@ -2,6 +2,7 @@
 
 pub mod attachment;
 pub mod body;
+mod carried;
 pub mod outfit;
 pub mod player;
 #[cfg(test)]
