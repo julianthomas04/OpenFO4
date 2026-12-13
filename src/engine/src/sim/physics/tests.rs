@@ -2736,3 +2736,74 @@ mod sleeping_by_hand {
         assert!(sink < SINK_BOUND, "sank {sink} u");
     }
 }
+
+/// What a body that went non-finite does now that `sanitize_body` no longer sleeps it by hand.
+/// The audit before a step quarantines a non-finite body and rapier disables one that turns
+/// non-finite inside a step, so the recovery runs on the state a step left behind: the test
+/// corrupts the body and recovers it between two steps.
+mod non_finite_body {
+    use super::activation_contact_pass::{Floor, registered_stack_in, stacked_crates};
+    use super::*;
+
+    const SETTLE_TICKS: u32 = 600;
+    const CRATES: usize = 2;
+
+    fn awake_stack() -> PhysicsContext {
+        let mut context = registered_stack_in(wake_context(), Floor::Terrain, CRATES);
+        context.set_physics_center(GROUND_CELL, 2);
+        run_ticks(&mut context, 1);
+        context
+    }
+
+    fn assert_every_crate_is_present_finite_and_at_rest_height(context: &PhysicsContext) {
+        let crates = stacked_crates(context);
+        assert_eq!(crates.len(), CRATES, "a crate left the world");
+        for (level, handle) in crates.into_iter().enumerate() {
+            let body = &context.world.bodies[handle];
+            let rest_y = CRATE_HALF_EXTENT * (2 * level + 1) as f32;
+            assert!(
+                body.translation().is_finite() && (body.translation().y - rest_y).abs() < 0.1,
+                "level {level}: {:?}",
+                body.translation()
+            );
+        }
+    }
+
+    fn recover_the_top_crate(context: &mut PhysicsContext, corrupt: impl Fn(&mut RigidBody)) {
+        let top = stacked_crates(context)[1];
+        let top = &mut context.world.bodies[top];
+        let last_good = *top.position();
+        corrupt(top);
+        sanitize_body(top, last_good);
+    }
+
+    fn assert_recovers_and_settles(corrupt: impl Fn(&mut RigidBody)) {
+        let mut context = awake_stack();
+        recover_the_top_crate(&mut context, corrupt);
+
+        run_ticks(&mut context, SETTLE_TICKS);
+
+        assert_every_crate_is_present_finite_and_at_rest_height(&context);
+        assert!(!context.needs_step(), "the recovered stack never settles");
+    }
+
+    #[test]
+    fn a_stack_whose_top_crate_had_an_infinite_velocity_recovers_and_settles() {
+        assert_recovers_and_settles(|body| body.set_linvel(Vec3::INFINITY, false));
+        assert_recovers_and_settles(|body| body.set_angvel(Vec3::NEG_INFINITY, false));
+    }
+
+    #[test]
+    fn a_stack_recovered_every_tick_stays_finite_and_settles_once_the_source_stops() {
+        let mut context = awake_stack();
+        for _ in 0..30 {
+            recover_the_top_crate(&mut context, |body| body.set_linvel(Vec3::NAN, false));
+            run_ticks(&mut context, 1);
+            assert_every_crate_is_present_finite_and_at_rest_height(&context);
+        }
+
+        run_ticks(&mut context, SETTLE_TICKS);
+
+        assert!(!context.needs_step());
+    }
+}
