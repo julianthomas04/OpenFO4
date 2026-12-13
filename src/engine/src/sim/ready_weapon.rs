@@ -4,10 +4,11 @@
 
 use crate::anim::actor::{ActorCommand, WeaponStance};
 
-/// How long the control must be held on a drawn weapon to holster it. Assumption: the game data
-/// holds no such setting and the original's value is not yet measured (vanilla capture trials
-/// H1-H5 are pending); replace with the measured threshold.
-pub(crate) const HOLSTER_HOLD_SECONDS: f32 = 0.5;
+/// How long the control must be held on a drawn weapon to holster it. Measured on the original:
+/// holds of 0.40 s and less do nothing, holds of 0.45 s and more holster (capture
+/// `game-harness_selfanim-weapon-motion-capture.md`, trials H, a 0.05 s grid), so the threshold
+/// lies in (0.40, 0.45] and this is its first holding value.
+pub(crate) const HOLSTER_HOLD_SECONDS: f32 = 0.45;
 
 /// A press or release of the control, in the order they happened.
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
@@ -65,5 +66,26 @@ impl ReadyKey {
         }
         *self = Self::Holding { held };
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn held_drawn_for(seconds: f32) -> Option<ActorCommand> {
+        let mut key = ReadyKey::default();
+        key.edge(ReadyEdge::Pressed, WeaponStance::Drawn);
+        key.advance(seconds, WeaponStance::Drawn)
+    }
+
+    #[test]
+    fn a_hold_of_0_40_seconds_on_a_drawn_weapon_does_nothing() {
+        assert_eq!(held_drawn_for(0.40), None);
+    }
+
+    #[test]
+    fn a_hold_of_0_45_seconds_on_a_drawn_weapon_holsters_it() {
+        assert_eq!(held_drawn_for(0.45), Some(ActorCommand::Sheathe));
     }
 }
