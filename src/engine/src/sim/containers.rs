@@ -135,6 +135,10 @@ impl ContainerStore {
         Ok(&self.inventories[ref_key])
     }
 
+    pub fn record(&self, base: &str) -> Option<&ContainerDefinition> {
+        self.catalog.get(base)
+    }
+
     /// The contents of `ref_key` if it was looked into.
     pub fn filled(&self, ref_key: &str) -> Option<&Inventory> {
         self.inventories.get(ref_key)

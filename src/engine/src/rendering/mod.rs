@@ -277,6 +277,7 @@ use pick_settings::PickSettings;
 use pipboy_key::{PipboyKey, PipboyKeyHost, PipboyKeyInput, TabEvent};
 use quest_feedback::QuestFeedback;
 use quest_panel::{QuestPanelState, quest_panel};
+use quick_loot::QuickLootView;
 use ragdoll_objects::RagdollObjects;
 use refraction::{RefractionFrameInputs, RefractionStage};
 use refusal_texts::{RefusalMessages, apply_each};
@@ -1535,6 +1536,20 @@ impl State {
             }
             Some(GrabAction::TakeFromContainer(entity)) => self.take_from_container(entity),
         }
+    }
+
+    /// The quick-loot list of the placed container: its record's name and its contents, filled
+    /// on this first look. `None` when it is no container or its record is unknown.
+    fn quick_loot_view(&mut self, entity: EntityId) -> Option<QuickLootView> {
+        let container = self.streamer.world_container(entity)?;
+        let (ref_key, base) = (container.ref_key.clone(), container.base.clone());
+        let name = self
+            .sim
+            .container_record(&base)
+            .and_then(|record| record.name.clone())
+            .unwrap_or_default();
+        let contents = self.sim.container_contents(&ref_key, &base)?;
+        Some(QuickLootView::of(&name, contents))
     }
 
     /// Takes the selected stack of the placed container into the inventory; the sim plays it out
@@ -4612,6 +4627,10 @@ impl State {
         }
         self.aimed_interactible = aim.is_interactible();
         let entrance = self.entrance_near_player(pipboy_open);
+        let quick_loot = match aim {
+            AimTarget::Container(entity) => self.quick_loot_view(entity),
+            _ => None,
+        };
         let ordinary = if let AimTarget::Item { entity, .. } = aim {
             self.item_prompt_of(entity)
         } else {
@@ -4625,6 +4644,11 @@ impl State {
             )
         };
         let aim_hud = aim_hud(self.aimed_interactible, ordinary, entrance.as_ref());
+        // The quick-loot list stands in for every rollover prompt while it shows.
+        let aimed_hud = hud::AimedHud {
+            prompt: aim_hud.prompt.as_ref().filter(|_| quick_loot.is_none()),
+            quick_loot: quick_loot.as_ref(),
+        };
         let mut hud_snapshot = self.sim.hud_snapshot();
         hud_snapshot.visible = self.hud_shown(&hud_snapshot);
         if pipboy_open {
@@ -4638,7 +4662,7 @@ impl State {
             self.hud.update(
                 &hud_snapshot,
                 aim_hud.activate,
-                aim_hud.prompt.as_ref(),
+                aimed_hud,
                 world_dt,
                 dt,
                 self.config.width,

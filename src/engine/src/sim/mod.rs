@@ -669,6 +669,11 @@ impl SimWorld {
         self.containers = store;
     }
 
+    /// The container record `base`, if the catalog has it.
+    pub fn container_record(&self, base: &str) -> Option<&containers::ContainerDefinition> {
+        self.containers.record(base)
+    }
+
     /// The contents of the placed container `ref_key` of the record `base`, rolled the first
     /// time they are asked for (at the player's level then) and kept for the session. `None`,
     /// logged once, when the record is unknown.

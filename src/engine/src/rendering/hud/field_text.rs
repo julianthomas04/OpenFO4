@@ -12,6 +12,7 @@ use glyphon::{
     SwashCache, TextArea, TextAtlas, TextBounds, TextRenderer, Viewport,
 };
 
+use super::layout::Layout;
 use super::quad::PxRect;
 use super::shadow::{copy_alpha, sweep_steps};
 use crate::rendering::ui_fonts::UiFonts;
@@ -26,6 +27,16 @@ pub struct ScreenMap {
 }
 
 impl ScreenMap {
+    /// The map that puts the stage point `anchor` on the screen centre, where the crosshair is.
+    pub fn centred_on(layout: &Layout, anchor: (f32, f32)) -> Self {
+        let scale = layout.scale();
+        let (centre_x, centre_y) = layout.center();
+        Self {
+            origin: (centre_x - scale * anchor.0, centre_y - scale * anchor.1),
+            scale,
+        }
+    }
+
     pub fn point(&self, x: f32, y: f32) -> (f32, f32) {
         (
             self.origin.0 + x * self.scale,

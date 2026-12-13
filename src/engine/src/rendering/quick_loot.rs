@@ -7,6 +7,39 @@ use crate::sim::inventory::{Inventory, InventoryItem};
 /// The row the list selects: its first.
 const SELECTED_ROW: usize = 0;
 
+/// One row of the list: a stack's name and unit count.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct QuickLootRow {
+    pub name: String,
+    pub count: u32,
+}
+
+/// The container aimed at as the list shows it: its name and its stacks in store order, with
+/// the selected one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct QuickLootView {
+    pub name: String,
+    pub rows: Vec<QuickLootRow>,
+    pub selected: usize,
+}
+
+impl QuickLootView {
+    pub(crate) fn of(name: &str, contents: &Inventory) -> Self {
+        Self {
+            name: name.to_owned(),
+            rows: contents
+                .items
+                .iter()
+                .map(|stack| QuickLootRow {
+                    name: stack.name.clone(),
+                    count: stack.count,
+                })
+                .collect(),
+            selected: SELECTED_ROW,
+        }
+    }
+}
+
 /// The stack E takes from: the selected row's; `None` for an empty container.
 pub(crate) fn selected_stack(contents: &Inventory) -> Option<&InventoryItem> {
     contents.items.get(SELECTED_ROW)
@@ -46,6 +79,27 @@ mod tests {
             .add_units(&definition("0AA002:Test.esm", "Gauge"), 1)
             .unwrap();
         contents
+    }
+
+    #[test]
+    fn the_view_lists_every_stack_in_store_order_and_selects_the_first() {
+        let view = QuickLootView::of("Toolbox", &contents());
+
+        assert_eq!(view.name, "Toolbox");
+        assert_eq!(
+            view.rows,
+            [
+                QuickLootRow {
+                    name: "Spanner".to_owned(),
+                    count: 3
+                },
+                QuickLootRow {
+                    name: "Gauge".to_owned(),
+                    count: 1
+                },
+            ]
+        );
+        assert_eq!(view.selected, 0);
     }
 
     #[test]

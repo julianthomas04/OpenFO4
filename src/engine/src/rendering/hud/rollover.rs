@@ -175,14 +175,7 @@ impl RolloverSpec {
         mut measure: impl FnMut(&TextItem) -> TextExtent,
     ) -> Vec<TextItem> {
         let scale = layout.scale();
-        let (centre_x, centre_y) = layout.center();
-        let map = ScreenMap {
-            origin: (
-                centre_x - scale * self.centre.0,
-                centre_y - scale * self.centre.1,
-            ),
-            scale,
-        };
+        let map = ScreenMap::centred_on(layout, self.centre);
         let name_geometry = self.name.geometry;
         let name = TextItem {
             wrap_width: name_geometry

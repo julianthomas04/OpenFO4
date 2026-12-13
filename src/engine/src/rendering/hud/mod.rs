@@ -35,6 +35,7 @@ mod messages;
 mod meters;
 pub(crate) mod pipeline;
 pub(crate) mod quad;
+mod quick_container;
 mod rollover;
 pub(crate) mod shadow;
 pub(crate) mod shape;
@@ -48,6 +49,7 @@ use std::sync::Arc;
 use crate::rendering::game_settings::SafeZone;
 use crate::rendering::gpu_profiler::{GpuPass, GpuProfiler, SpanPart};
 use crate::rendering::post::tonemap::ui_gamma_format;
+use crate::rendering::quick_loot::QuickLootView;
 use crate::rendering::rollover_prompt::RolloverPrompt;
 use crate::rendering::ui_colour::UiTint;
 use crate::rendering::ui_fonts::UiFonts;
@@ -72,6 +74,7 @@ use messages::{MessagesSpec, MessagesWidget, OBSERVED};
 use meters::{AP_KEYS, HP_KEYS, MeterSpec};
 use pipeline::{HudColours, HudPipeline};
 use quad::{HudVertex, QuadBuilder};
+use quick_container::{QuickContainerSpec, QuickContainerWidget};
 use rollover::{RolloverSpec, RolloverWidget};
 
 /// How the HUD's text colours are handed to glyphon: the colours are display values already
@@ -100,6 +103,7 @@ pub static LAYOUT_KEYS: ModuleKeys = ModuleKeys {
         &compass_letters::KEYS,
         &compass_distance::KEYS,
         &rollover::KEYS,
+        &quick_container::KEYS,
         &messages::KEYS,
     ],
     resolve: validate,
@@ -113,6 +117,7 @@ struct HudSpec {
     crosshair: CrosshairSpec,
     compass: CompassSpec,
     rollover: RolloverSpec,
+    quick_container: QuickContainerSpec,
     messages: MessagesSpec,
 }
 
@@ -134,9 +139,18 @@ impl HudSpec {
             crosshair: CrosshairSpec::resolve(layout)?,
             compass: CompassSpec::resolve(layout)?,
             rollover: RolloverSpec::resolve(layout)?,
+            quick_container: QuickContainerSpec::resolve(layout)?,
             messages: MessagesSpec::resolve(layout)?,
         })
     }
+}
+
+/// What the HUD shows of the target under the crosshair: the rollover prompt, or the quick-loot
+/// list of a container in its place.
+#[derive(Clone, Copy, Debug, Default)]
+pub(in crate::rendering) struct AimedHud<'a> {
+    pub prompt: Option<&'a RolloverPrompt>,
+    pub quick_loot: Option<&'a QuickLootView>,
 }
 
 /// What the HUD shows: all of it, or only the message list over the open Pip-Boy.
@@ -152,6 +166,7 @@ enum HudPart {
     Crosshair,
     Compass,
     Rollover,
+    QuickContainer,
     Messages,
 }
 
@@ -190,6 +205,7 @@ struct HudScene {
     /// The compass icons of the frame; retained like `verts`.
     icon_places: Vec<IconPlace>,
     rollover: RolloverWidget,
+    quick_container: QuickContainerWidget,
     messages: MessagesWidget,
     /// The labels for the framebuffer size they were built for.
     labels: Vec<TextItem>,
@@ -232,6 +248,7 @@ impl HudScene {
             compass_items: Vec::new(),
             icon_places: Vec::new(),
             rollover: RolloverWidget::new(spec.rollover, Arc::clone(layout)),
+            quick_container: QuickContainerWidget::new(spec.quick_container, Arc::clone(layout)),
             messages: MessagesWidget::new(spec.messages, OBSERVED),
             labels: Vec::new(),
             labels_for: (0, 0),
@@ -255,12 +272,13 @@ impl HudScene {
         scope: HudScope,
         snapshot: &HudSnapshot,
         activate: bool,
-        prompt: Option<&RolloverPrompt>,
+        aimed: AimedHud<'_>,
         world_dt: f32,
         frame_dt: f32,
         fb: (u32, u32),
         mut measure: impl FnMut(&TextItem) -> TextExtent,
     ) -> Result<(), HudArtError> {
+        let AimedHud { prompt, quick_loot } = aimed;
         // The HUD is shown only once the player has spawned; before that the
         // meters and crosshair stay hidden together (no half-built overlay).
         self.visible = snapshot.visible;
@@ -292,6 +310,11 @@ impl HudScene {
             changed |= self
                 .rollover
                 .update(prompt, fb, &layout, &self.tint, &mut measure);
+        }
+        if scope.shows(HudPart::QuickContainer) {
+            changed |= self
+                .quick_container
+                .update(quick_loot, fb, &layout, &self.tint);
         }
         if scope.shows(HudPart::Messages) {
             changed |= self
@@ -351,6 +374,10 @@ impl HudScene {
             if scope.shows(HudPart::Rollover) {
                 self.text_items.extend_from_slice(self.rollover.items());
             }
+            if scope.shows(HudPart::QuickContainer) {
+                self.text_items
+                    .extend_from_slice(self.quick_container.items());
+            }
             if scope.shows(HudPart::Messages) {
                 self.text_items.extend_from_slice(self.messages.items());
             }
@@ -371,6 +398,9 @@ impl HudScene {
                 &layout,
                 prompt.is_some_and(RolloverPrompt::is_warning),
             );
+        }
+        if scope.shows(HudPart::QuickContainer) {
+            self.quick_container.emit(&mut qb, &layout);
         }
         if scope.shows(HudPart::Messages) {
             self.messages.emit(&mut qb, &layout, &self.tint);
@@ -516,6 +546,9 @@ impl HudRenderer {
         for family in spec.rollover.families() {
             fonts.require_family(family)?;
         }
+        for family in spec.quick_container.families() {
+            fonts.require_family(family)?;
+        }
         fonts.require_family(spec.messages.family())?;
         let pipeline = HudPipeline::new(device, format, HudColours::Linear);
         let art_pipeline = HudArtPipeline::new(device, format, &pipeline.tint_layout);
@@ -572,7 +605,7 @@ impl HudRenderer {
 
     /// Advance animation and rebuild the retained vertex list from the
     /// snapshot. `activate` overrides the crosshair to the Activate state
-    /// (door-aim, selected render-side); `prompt` is the rollover text to show, if any;
+    /// (door-aim, selected render-side); `aimed` is what to show of the aimed target, if any;
     /// `world_dt` is the world's frame delta (nothing while the world is held) and `frame_dt`
     /// the wall-clock one, which moves the message list. Fails when the art cannot be rasterised
     /// at the framebuffer's scale.
@@ -584,7 +617,7 @@ impl HudRenderer {
         &mut self,
         snapshot: &HudSnapshot,
         activate: bool,
-        prompt: Option<&RolloverPrompt>,
+        aimed: AimedHud<'_>,
         world_dt: f32,
         frame_dt: f32,
         fb_w: u32,
@@ -595,7 +628,7 @@ impl HudRenderer {
             HudScope::Full,
             snapshot,
             activate,
-            prompt,
+            aimed,
             world_dt,
             frame_dt,
             (fb_w, fb_h),
@@ -616,7 +649,7 @@ impl HudRenderer {
             HudScope::OverPipboy,
             snapshot,
             false,
-            None,
+            AimedHud::default(),
             0.0,
             frame_dt,
             (fb_w, fb_h),
@@ -795,6 +828,7 @@ mod scene_tests {
             crosshair: CrosshairSpec::synthetic(),
             compass: CompassSpec::synthetic(),
             rollover,
+            quick_container: quick_container::tests::synthetic(),
             messages: messages::tests::synthetic_spec(),
         };
         let tint = UiTint {
@@ -856,7 +890,7 @@ mod scene_tests {
                 scope,
                 &snapshot(),
                 false,
-                None,
+                AimedHud::default(),
                 world_dt,
                 frame_dt,
                 FB,
@@ -877,7 +911,10 @@ mod scene_tests {
                 HudScope::Full,
                 &snapshot(),
                 false,
-                prompt,
+                AimedHud {
+                    prompt,
+                    quick_loot: None,
+                },
                 0.5,
                 0.0,
                 FB,
@@ -1793,7 +1830,7 @@ pub(crate) mod real_install {
                 scope,
                 &snapshot(),
                 false,
-                None,
+                AimedHud::default(),
                 world_dt,
                 frame_dt,
                 FB,
