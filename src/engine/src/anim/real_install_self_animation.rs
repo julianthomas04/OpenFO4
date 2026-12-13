@@ -56,9 +56,9 @@ const FOOT_RIGHT: &str = "FootRight";
 
 /// The state of the gun graph that holds the weapon ready (`EquipBehavior`'s `CombatState`).
 const READY_STATE: &str = "CombatState";
-/// The world camera's field of view as the install's `fDefaultWorldFOV` gives it: horizontal
-/// degrees, drawn at 16:9.
-const WORLD_HFOV_DEGREES: f32 = 70.0;
+/// The world camera's field of view as the install's `fDefault1stPersonFOV` gives it (vanilla
+/// draws the world with that key in first person): horizontal degrees, drawn at 16:9.
+const WORLD_HFOV_DEGREES: f32 = 80.0;
 /// The share of the weapon's vertices that must lie in the view for the weapon to count as shown.
 const MIN_VISIBLE_SHARE: f32 = 0.5;
 

@@ -23,7 +23,9 @@ fn pipboy_shown(open: bool, presence: PipBoyPresence) -> bool {
 /// field of view. Default, no game field gives it: derived from one case, `pipboyIdle`'s key of
 /// -5.5909 against the vanilla menu camera fit on the converted Pip-Boy (focal length 4524 px at
 /// 1920x1080, jobs `20261213-0757-fov_base` and `20261213-1636-fov_aspect`: 13.6 degrees
-/// vertical, 23.9 Bethesda degrees), which is `fDefault1stPersonFOV=80` minus 56.1, 10.0 per unit.
+/// vertical, 23.9 Bethesda degrees), which is 80 minus 56.1, 10.0 per unit. The 80 equals the default
+/// `fDefault1stPersonFOV`, but a capture with that key at 30 left the raised Pip-Boy's size unchanged,
+/// so the key is not shown to be this base.
 /// Not yet checked against a second measured case: the sprint clips' +0.95 to +0.99 predict 9.5
 /// to 9.9 degrees of widening, and the only sprint figure at hand, `SPRINT_FOV_ADJUST`, is a
 /// feel-tuned value for the world's field of view, not a measurement of the first-person one.

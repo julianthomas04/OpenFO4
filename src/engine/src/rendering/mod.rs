@@ -5443,7 +5443,6 @@ fBlockMaximumDistance=120000.0
 [Interface]
 fDefault1stPersonFOV=85
 fDefaultWorldFOV=75
-fDefault1stPersonFOV=80
 fSafeZoneXWide=50.0
 bShowCompass=0
 iHUDColorR=51

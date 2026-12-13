@@ -559,7 +559,8 @@ mod raised_pipboy {
 /// the visible glass was 260 x 208 pixels around (907, 529).
 const OPENFO4_GLASS_SIZE: egui::Vec2 = egui::Vec2::new(260.0, 208.0);
 const OPENFO4_GLASS_CENTRE: egui::Pos2 = egui::Pos2::new(907.0, 529.0);
-/// The vertical field of view of the world camera at `fDefaultWorldFOV=70`.
+/// The vertical field of view the world camera had in the build that drew the glass above
+/// (70 degrees horizontal); changing it needs the glass pixels re-measured with it.
 const WORLD_CAMERA_VFOV_DEGREES: f32 = 43.0;
 /// Pixels the check may differ from that measurement: the scan's step, the measurement's own
 /// reading of the glass edge and the idle sway at the instant of the picture.
