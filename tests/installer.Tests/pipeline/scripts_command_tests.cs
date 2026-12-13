@@ -80,7 +80,7 @@ namespace InstallerTests.Pipeline
             using (var manager = new DatabaseManager(Locations.DatabasePath))
             {
                 manager.InitializeAsync(bulkLoad: false).GetAwaiter().GetResult();
-                manager.Connection.Execute("DROP TABLE script_attachments; DROP TABLE script_fragments; DROP TABLE linked_refs; DROP TABLE form_keywords");
+                manager.Connection.Execute("DROP TABLE script_attachments; DROP TABLE script_fragments; DROP TABLE placed_linked_refs; DROP TABLE form_keywords");
                 manager.Connection.Execute("INSERT INTO records (form_key, record_type, editor_id, source_plugin) VALUES ('000123:Fallout4.esm', 'STAT', 'Untouched', 'Fallout4.esm')");
                 manager.Connection.Execute("INSERT INTO statics (form_key, editor_id) VALUES ('000123:Fallout4.esm', 'Untouched')");
             }
@@ -202,7 +202,7 @@ namespace InstallerTests.Pipeline
 
             Assert.Equal(InstallSession.ExitFailed, exitCode);
             Assert.StartsWith("ERROR: ", _errors.ToString(), StringComparison.Ordinal);
-            Assert.Equal(0, Scalar<long>("SELECT COUNT(*) FROM sqlite_master WHERE name IN ('script_attachments', 'script_fragments', 'linked_refs', 'form_keywords')"));
+            Assert.Equal(0, Scalar<long>("SELECT COUNT(*) FROM sqlite_master WHERE name IN ('script_attachments', 'script_fragments', 'placed_linked_refs', 'form_keywords')"));
             Assert.Equal("Untouched", Scalar<string>("SELECT editor_id FROM statics WHERE form_key = '000123:Fallout4.esm'"));
         }
 

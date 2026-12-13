@@ -346,7 +346,7 @@ const SCRIPT_FRAGMENT_COLUMNS: &[&str] = &[
     "script_name",
     "function_name",
 ];
-const LINKED_REF_COLUMNS: &[&str] = &["ref_form_key", "ord", "keyword_form_key", "target_form_key"];
+const LINKED_REF_COLUMNS: &[&str] = &["ref", "ord", "keyword", "target"];
 const FORM_KEYWORD_COLUMNS: &[&str] = &["form_key", "keyword_form_key"];
 
 /// The installer command that fills the script tables of an existing install.
@@ -1329,7 +1329,7 @@ fn script_tables_present(conn: &Connection) -> anyhow::Result<bool> {
                 "script_fragments",
                 SCRIPT_FRAGMENT_COLUMNS,
             ),
-            (ColumnGroup::LinkedRef, "linked_refs", LINKED_REF_COLUMNS),
+            (ColumnGroup::LinkedRef, "placed_linked_refs", LINKED_REF_COLUMNS),
             (
                 ColumnGroup::FormKeyword,
                 "form_keywords",

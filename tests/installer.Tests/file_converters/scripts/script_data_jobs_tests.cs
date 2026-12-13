@@ -286,11 +286,11 @@ namespace InstallerTests.FileConverters.Scripts
             [
                 $"{source.FormKey}|0|{keyword.FormKey}|{target.FormKey}",
                 $"{source.FormKey}|1|-|{other.FormKey}",
-            ], _database.Query<string>("SELECT ref_form_key || '|' || ord || '|' || IFNULL(keyword_form_key, '-') || '|' || target_form_key FROM linked_refs ORDER BY ord"));
+            ], _database.Query<string>("SELECT ref || '|' || ord || '|' || IFNULL(keyword, '-') || '|' || target FROM placed_linked_refs ORDER BY ord"));
         }
 
         [Fact]
-        public async Task ALinkedReferenceWithoutATargetIsSkippedAndTheOrderStaysContiguous()
+        public async Task ALinkedReferenceWithoutATargetIsSkippedAndLeavesAGapInTheOrder()
         {
             var keyword = _mod.Keywords.AddNew("LinkPipboy");
             var furniture = _mod.Furniture.AddNew("Chair");
@@ -305,8 +305,8 @@ namespace InstallerTests.FileConverters.Scripts
 
             await RunAsync();
 
-            Assert.Equal([$"0|{target.FormKey}", $"1|{other.FormKey}"],
-                _database.Query<string>("SELECT ord || '|' || target_form_key FROM linked_refs ORDER BY ord"));
+            Assert.Equal([$"0|{target.FormKey}", $"2|{other.FormKey}"],
+                _database.Query<string>("SELECT ord || '|' || target FROM placed_linked_refs ORDER BY ord"));
         }
 
         [Fact]
@@ -345,13 +345,13 @@ namespace InstallerTests.FileConverters.Scripts
             var lever = _mod.Activators.AddNew("Lever");
             lever.VirtualMachineAdapter = new VirtualMachineAdapter { Scripts = { Script("Current") } };
             _database.Execute("INSERT INTO script_attachments VALUES ('000001:Stale.esm', 'base', NULL, 0, 'Stale', 0, '[]')");
-            _database.Execute("INSERT INTO linked_refs VALUES ('000001:Stale.esm', 0, NULL, '000002:Stale.esm')");
+            _database.Execute("INSERT INTO placed_linked_refs VALUES ('000001:Stale.esm', 0, NULL, '000002:Stale.esm')");
 
             await RunAsync();
             await RunAsync();
 
             Assert.Equal([$"{lever.FormKey}|base|-|0|Current|0"], Attachments());
-            Assert.Equal(0, _database.QuerySingle<long>("SELECT COUNT(*) FROM linked_refs"));
+            Assert.Equal(0, _database.QuerySingle<long>("SELECT COUNT(*) FROM placed_linked_refs"));
         }
     }
 }

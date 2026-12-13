@@ -1739,17 +1739,14 @@ CREATE TABLE IF NOT EXISTS script_fragments (
 
 CREATE INDEX IF NOT EXISTS idx_script_fragments_owner ON script_fragments(owner_form_key);
 
--- Linked references (XLKR) of the placed references placed_objects holds, in record order. keyword_form_key is
--- NULL for a link without a keyword. Links without a target are left out.
-CREATE TABLE IF NOT EXISTS linked_refs (
-    ref_form_key TEXT NOT NULL,
+-- XLKR of every kept reference (REFR and ACHR); keyword is NULL for a null-keyword link.
+CREATE TABLE IF NOT EXISTS placed_linked_refs (
+    ref TEXT NOT NULL,                  -- placed_objects.form_key
     ord INTEGER NOT NULL,
-    keyword_form_key TEXT,
-    target_form_key TEXT NOT NULL,
-    PRIMARY KEY (ref_form_key, ord)
+    keyword TEXT,
+    target TEXT NOT NULL,
+    PRIMARY KEY (ref, ord)
 );
-
-CREATE INDEX IF NOT EXISTS idx_linked_refs_target ON linked_refs(target_form_key);
 
 -- The keywords of every keyword-carrying record (items and locations included, whose keywords JSON columns stay).
 CREATE TABLE IF NOT EXISTS form_keywords (

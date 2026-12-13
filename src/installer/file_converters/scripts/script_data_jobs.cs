@@ -22,19 +22,19 @@ namespace AssetConverter.Scripts
 
     /// <summary>
     /// The record jobs that fill the script tables from the plugin: <c>script_attachments</c> and <c>script_fragments</c> from every record with a
-    /// virtual machine adapter, <c>linked_refs</c> from the placed references and <c>form_keywords</c> from every keyword-carrying record. They own
+    /// virtual machine adapter, <c>placed_linked_refs</c> from the placed references and <c>form_keywords</c> from every keyword-carrying record. They own
     /// no <c>records</c> rows, so they run as a table reload of their own, never as part of the import that builds the database.
     /// </summary>
     internal static class ScriptDataJobs
     {
         public const string AttachmentsTable = "script_attachments";
         public const string FragmentsTable = "script_fragments";
-        public const string LinkedRefsTable = "linked_refs";
+        public const string LinkedRefsTable = "placed_linked_refs";
         public const string FormKeywordsTable = "form_keywords";
 
         public static readonly string[] AttachmentColumns = ["owner_form_key", "owner_kind", "alias_id", "ord", "script_name", "flags", "properties"];
         public static readonly string[] FragmentColumns = ["owner_form_key", "kind", "ord", "stage", "stage_index", "fragment_index", "flags", "script_name", "function_name"];
-        public static readonly string[] LinkedRefColumns = ["ref_form_key", "ord", "keyword_form_key", "target_form_key"];
+        public static readonly string[] LinkedRefColumns = ["ref", "ord", "keyword", "target"];
         public static readonly string[] FormKeywordColumns = ["form_key", "keyword_form_key"];
 
         public static IReadOnlyList<string> Tables { get; } = [AttachmentsTable, FragmentsTable, LinkedRefsTable, FormKeywordsTable];
@@ -87,12 +87,12 @@ namespace AssetConverter.Scripts
                     _ => [],
                 };
                 string reference = placed.FormKey.ToString();
-                int order = 0;
-                foreach (var link in links)
+                // A link without a target is left out and keeps its position, so the order is the link's index in the record.
+                for (int order = 0; order < links.Count; order++)
                 {
-                    if (link.Reference.IsNull) continue;
-                    string? keyword = link.KeywordOrReference.IsNull ? null : link.KeywordOrReference.FormKey.ToString();
-                    rows.Add([reference, order++, keyword, link.Reference.FormKey.ToString()]);
+                    if (links[order].Reference.IsNull) continue;
+                    string? keyword = links[order].KeywordOrReference.IsNull ? null : links[order].KeywordOrReference.FormKey.ToString();
+                    rows.Add([reference, order, keyword, links[order].Reference.FormKey.ToString()]);
                 }
             }
             BatchInsert.Execute(conn, transaction, LinkedRefsTable, LinkedRefColumns, rows);
