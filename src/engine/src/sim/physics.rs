@@ -1758,6 +1758,8 @@ mod pass_sleep_state;
 pub(super) mod pick;
 
 #[cfg(test)]
+mod authored_pose_tests;
+#[cfg(test)]
 mod rapier_sleep_contract_tests;
 #[cfg(test)]
 pub(super) mod test_support;
