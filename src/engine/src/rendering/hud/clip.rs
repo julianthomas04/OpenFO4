@@ -7,7 +7,7 @@
 //! clip's origin.
 
 use crate::ui_layout::outline::{self, OutlineError};
-use crate::ui_layout::values::{LocalPlacement, Matrix, Placement};
+use crate::ui_layout::values::{ColorTransform, LocalPlacement, Matrix, Placement};
 use crate::ui_layout::{Movie, UiLayoutError};
 
 const OPAQUE: f32 = 255.0;
@@ -51,34 +51,30 @@ impl ClipError {
 #[derive(Clone, Copy)]
 struct Chain {
     matrix: Matrix,
-    colour: [f32; 3],
-    alpha: f32,
+    color: ColorTransform,
 }
 
 impl Chain {
-    const START: Self = Self {
-        matrix: Matrix {
-            a: 1.0,
-            b: 0.0,
-            c: 0.0,
-            d: 1.0,
-            tx: 0.0,
-            ty: 0.0,
-        },
-        colour: [1.0; 3],
-        alpha: 1.0,
-    };
+    /// The chain at the clip's own origin: no offset, and the colour transform the movie applies
+    /// to the clip and everything above it.
+    fn at_clip(color: ColorTransform) -> Self {
+        Self {
+            matrix: Matrix {
+                a: 1.0,
+                b: 0.0,
+                c: 0.0,
+                d: 1.0,
+                tx: 0.0,
+                ty: 0.0,
+            },
+            color,
+        }
+    }
 
     fn then(self, local: &LocalPlacement) -> Self {
-        let [mr, mg, mb, ma] = local.color.mult;
         Self {
             matrix: compose(self.matrix, local.matrix),
-            colour: [
-                self.colour[0] * mr,
-                self.colour[1] * mg,
-                self.colour[2] * mb,
-            ],
-            alpha: self.alpha * ma,
+            color: local.color.then(&self.color),
         }
     }
 }
@@ -155,6 +151,9 @@ pub fn flatten_clip(
     if !movie.instance_timeline(root)?.labels.is_empty() {
         return Err(ClipError::Labelled(root.to_owned()));
     }
+    let Some(at_clip) = clip_chain(movie, root)? else {
+        return Ok(vec![Vec::new(); frame_count as usize]);
+    };
     let mut shapes = Vec::new();
     for path in movie.paths_under(root) {
         let Some(parsed) = ClipPath::parse(root, &path) else {
@@ -170,7 +169,7 @@ pub fn flatten_clip(
     let mut frames = vec![Vec::new(); frame_count as usize];
     for (path, parsed, shape) in &shapes {
         for (rects, frame) in frames.iter_mut().zip(1..) {
-            let Some(chain) = chain_at(movie, root, parsed, frame)? else {
+            let Some(chain) = chain_at(movie, root, at_clip, parsed, frame)? else {
                 continue;
             };
             let parts =
@@ -181,17 +180,13 @@ pub fn flatten_clip(
                     }
                 })?;
             for part in parts {
-                let [red, green, blue, alpha] =
-                    part.colour.map(|channel| f32::from(channel) / OPAQUE);
-                let alpha = chain.alpha * alpha;
+                let [red, green, blue, alpha] = chain
+                    .color
+                    .apply(part.colour.map(|channel| f32::from(channel) / OPAQUE));
                 if alpha <= 0.0 {
                     continue;
                 }
-                let colour = [
-                    red * chain.colour[0],
-                    green * chain.colour[1],
-                    blue * chain.colour[2],
-                ];
+                let colour = [red, green, blue];
                 if let Some(rect) = rectangle(path, part.rect, chain.matrix, colour, alpha)? {
                     rects.push(rect);
                 }
@@ -201,14 +196,32 @@ pub fn flatten_clip(
     Ok(frames)
 }
 
-/// The composed transform of the shape's ancestors at `frame`, or `None` when one is not shown.
+/// The chain at the origin of the clip at `root`, or `None` when the clip or one of its ancestors
+/// up to the movie root is hidden. The colour transform is the one the movie composes for the clip.
+fn clip_chain(movie: &Movie, root: &str) -> Result<Option<Chain>, ClipError> {
+    let ancestors = root
+        .match_indices('/')
+        .map(|(slash, _)| &root[..slash])
+        .chain(std::iter::once(root));
+    for key in ancestors {
+        if !movie.placement(key)?.local.visible {
+            return Ok(None);
+        }
+    }
+    let color = movie.placement(root)?.world.color;
+    Ok(Some(Chain::at_clip(color)))
+}
+
+/// The composed transform of the shape's ancestors below the clip at `frame`, or `None` when one
+/// is not shown.
 fn chain_at(
     movie: &Movie,
     root: &str,
+    at_clip: Chain,
     path: &ClipPath,
     frame: u32,
 ) -> Result<Option<Chain>, ClipError> {
-    let mut chain = Chain::START;
+    let mut chain = at_clip;
     for depth in 1..=path.segments.len() {
         let key = path.ancestor(root, depth);
         let placement = movie.placement(&key)?;
@@ -428,6 +441,139 @@ mod tests {
         let hidden = movie(&layout_parts);
         let frames = flatten_clip(&hidden.movie("Fixture").unwrap(), "Clip", 1).unwrap();
         assert_eq!(frames[0], []);
+    }
+
+    fn colour_of(mult: [f64; 4], add: [f64; 4]) -> Value {
+        json!({"mult": mult, "add": add})
+    }
+
+    fn coloured_fill(mut character: Value, rgba: [u8; 4]) -> Value {
+        character["fills"][0]["color"] = json!(rgba);
+        character
+    }
+
+    #[test]
+    fn a_fill_takes_the_colour_transform_of_every_level_of_its_chain() {
+        let parts = json!({
+            "characters": {
+                "1": sprite_character(1),
+                "2": sprite_character(1),
+                "3": coloured_fill(shape_character([0.0, 0.0, 4.0, 2.0]), [200, 100, 50, 255]),
+            },
+            "instances": {
+                "Clip": instance(1, "sprite", 0.0, 0.0),
+                "Clip/@1": instance(2, "sprite", 0.0, 0.0),
+                "Clip/@1/@1": instance(3, "shape", 0.0, 0.0),
+            },
+        });
+        let mut parts = parts;
+        parts["instances"]["Clip/@1"]["local"]["color"] = colour_of([0.5, 1.0, 0.5, 0.5], [0.0; 4]);
+        parts["instances"]["Clip/@1/@1"]["local"]["color"] =
+            colour_of([1.0, 0.5, 1.0, 1.0], [0.0, 0.0, 51.0, 0.0]);
+        let layout = layout_with_movie("Fixture", &movie_json("Fixture", &parts));
+        let frames = flatten_clip(&layout.movie("Fixture").unwrap(), "Clip", 1).unwrap();
+        let rect = frames[0][0];
+        assert_close(rect.colour[0], 200.0 / OPAQUE * 0.5);
+        assert_close(rect.colour[1], 100.0 / OPAQUE * 0.5);
+        assert_close(rect.colour[2], (50.0 + 51.0) / OPAQUE * 0.5);
+        assert_close(rect.alpha, 0.5);
+    }
+
+    fn nested_clip() -> Value {
+        json!({
+            "characters": {
+                "1": sprite_character(1),
+                "2": sprite_character(1),
+                "3": coloured_fill(shape_character([0.0, 0.0, 4.0, 2.0]), [100, 100, 100, 255]),
+            },
+            "instances": {
+                "Group": instance(1, "sprite", 0.0, 0.0),
+                "Group/Clip": instance(2, "sprite", 0.0, 0.0),
+                "Group/Clip/@1": instance(3, "shape", 0.0, 0.0),
+            },
+        })
+    }
+
+    fn flatten_nested(parts: &Value) -> Vec<ClipRect> {
+        let layout = layout_with_movie("Fixture", &movie_json("Fixture", parts));
+        let mut frames = flatten_clip(&layout.movie("Fixture").unwrap(), "Group/Clip", 1).unwrap();
+        frames.swap_remove(0)
+    }
+
+    #[test]
+    fn the_colour_transform_the_movie_composes_for_the_clip_root_counts() {
+        let mut parts = nested_clip();
+        parts["instances"]["Group/Clip"]["world"]["color"] =
+            colour_of([0.5, 1.0, 1.0, 0.5], [0.0, 102.0, 0.0, 0.0]);
+        let rect = flatten_nested(&parts)[0];
+        assert_close(rect.colour[0], 100.0 / OPAQUE * 0.5);
+        assert_close(rect.colour[1], 100.0 / OPAQUE + 102.0 / OPAQUE);
+        assert_close(rect.alpha, 0.5);
+    }
+
+    #[test]
+    fn a_hidden_clip_root_or_ancestor_draws_nothing() {
+        for hidden in ["Group", "Group/Clip"] {
+            let mut parts = nested_clip();
+            parts["instances"][hidden]["local"]["visible"] = json!(false);
+            assert_eq!(flatten_nested(&parts), [], "{hidden}");
+        }
+        assert_eq!(flatten_nested(&nested_clip()).len(), 1);
+    }
+
+    #[test]
+    fn a_stroke_is_drawn_in_its_line_colour_under_the_colour_transform() {
+        let hairline = json!({
+            "kind": "shape", "bounds": [0.0, 0.0, 10.0, 0.0],
+            "fills": [], "lines": [{"width": 0, "color": [0, 255, 0, 255], "join": "miter", "miterLimit": 3, "startCap": "none", "endCap": "none"}],
+            "paths": [{"fillLeft": 0, "fillRight": 0, "line": 1, "start": [0, 0],
+                       "edges": [[10, 0]]}],
+        });
+        let mut parts = json!({
+            "characters": {"1": sprite_character(1), "3": hairline},
+            "instances": {
+                "Clip": instance(1, "sprite", 0.0, 0.0),
+                "Clip/@1": instance(3, "shape", 0.0, 0.0),
+            },
+        });
+        parts["instances"]["Clip/@1"]["local"]["color"] =
+            colour_of([1.0, 0.5, 1.0, 0.25], [0.0; 4]);
+        let layout = layout_with_movie("Fixture", &movie_json("Fixture", &parts));
+        let frames = flatten_clip(&layout.movie("Fixture").unwrap(), "Clip", 1).unwrap();
+        assert_eq!(frames[0].len(), 1);
+        let line = frames[0][0];
+        assert_close(line.w, 10.0);
+        assert_close(line.h, 1.0);
+        assert_close(line.colour[1], 0.5);
+        assert_close(line.alpha, 0.25);
+    }
+
+    #[test]
+    fn a_shape_shown_in_some_frames_and_hidden_in_others_follows_its_track() {
+        let key = |frame: u32, visible: bool, alpha: f64| {
+            json!({"frame": frame, "matrix": [1, 0, 0, 1, 0, 0],
+                   "color": colour_of([1.0, 1.0, 1.0, alpha], [0.0; 4]), "visible": visible})
+        };
+        let mut piece = at(
+            instance(3, "shape", 0.0, 0.0),
+            [1, 4],
+            [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+        );
+        piece["track"] = json!([key(1, true, 1.0), key(2, false, 1.0), key(3, true, 0.5)]);
+        let parts = json!({
+            "characters": {
+                "1": sprite_character(4),
+                "3": shape_character([0.0, 0.0, 4.0, 2.0]),
+            },
+            "instances": {"Clip": instance(1, "sprite", 0.0, 0.0), "Clip/@1": piece},
+        });
+        let layout = layout_with_movie("Fixture", &movie_json("Fixture", &parts));
+        let frames = flatten_clip(&layout.movie("Fixture").unwrap(), "Clip", 4).unwrap();
+        let alphas: Vec<Vec<f32>> = frames
+            .iter()
+            .map(|rects| rects.iter().map(|rect| rect.alpha).collect())
+            .collect();
+        assert_eq!(alphas, [vec![1.0], vec![], vec![0.5], vec![0.5]]);
     }
 
     #[test]
