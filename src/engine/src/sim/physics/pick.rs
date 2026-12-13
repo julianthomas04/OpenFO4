@@ -15,7 +15,7 @@ use glam::Vec3;
 use rapier3d::parry::query::details::ShapeCastOptions;
 use rapier3d::prelude::*;
 
-use super::{PhysicsContext, RayProbe, scene_ray};
+use super::{PhysicsContext, RayProbe, cast_scene_ray};
 use crate::sim::RayHit;
 use crate::sim::collider_user_data::unpack_ref;
 use crate::sim::mirror::scene_query_filter;
@@ -297,14 +297,7 @@ impl PhysicsContext {
         let filter = self.pick_filter().predicate(&is_obstacle);
         let to_point = point - origin;
         let distance = to_point.length();
-        self.world
-            .cast_ray(
-                &scene_ray(origin, to_point / distance),
-                distance,
-                true,
-                filter,
-            )
-            .is_none()
+        cast_scene_ray(&self.world, origin, to_point / distance, distance, filter).is_none()
     }
 }
 
