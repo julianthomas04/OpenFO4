@@ -12,7 +12,10 @@ mod state_machine;
 mod swap;
 
 use super::graph::{CompiledBehavior, NodeId, NodeKind, Role};
-use super::names::{EventId, MaskId, PointerTarget, Value, ValueSlot, VariableStore};
+use std::cell::RefCell;
+use std::collections::HashSet;
+
+use super::names::{EventId, MaskId, PointerTarget, StoreRefused, Value, ValueSlot, VariableStore};
 use crate::anim::pose_ops::BoneWeights;
 use crate::utils::{debug_once, warn_once};
 pub(super) use clip::ClipState;
@@ -97,6 +100,8 @@ pub(super) struct TickScratch {
     pub delivered: Vec<EventId>,
     pub annotations: Vec<Annotation>,
     pub pool: PosePool,
+    /// (behavior, node, topic) warnings already logged by this instance.
+    warned: RefCell<HashSet<(usize, NodeId, &'static str)>>,
     /// Marker indices one clip crossed in its current advance.
     crossed_markers: Vec<usize>,
     /// Per-joint "animated" flags of the clip being sampled.
@@ -177,15 +182,30 @@ impl<'a> Ctx<'a> {
 
     /// Writes a value node `id` computed into a variable; a NaN or infinity is refused.
     fn store(&mut self, id: NodeId, slot: ValueSlot, value: f32) {
-        if !value.is_finite() {
-            let label = &self.behavior.node(id).label;
-            let file = self.behavior.file_of(id);
-            warn_once(&format!("behavior-non-finite:{file}:{}", label.id), || {
-                format!("behavior: {file}: {label} computed {value}; the variable keeps its value")
+        if let Err(StoreRefused::NonFinite) = self.vars.set_scalar(slot, value) {
+            self.warn_node(id, "non-finite", || {
+                format!("computed {value}; the variable keeps its value")
             });
+        }
+    }
+
+    /// Logs a warning about node `id` once per topic. Repeats are filtered per instance without
+    /// building the message or its key, so a misconfigured node costs nothing per tick.
+    fn warn_node(&self, id: NodeId, topic: &'static str, message: impl FnOnce() -> String) {
+        let behavior = std::ptr::from_ref(self.behavior) as usize;
+        if !self
+            .scratch
+            .warned
+            .borrow_mut()
+            .insert((behavior, id, topic))
+        {
             return;
         }
-        self.vars.set_scalar(slot, value);
+        let label = &self.behavior.node(id).label;
+        let file = self.behavior.file_of(id);
+        warn_once(&format!("behavior-{topic}:{file}:{}", label.id), || {
+            format!("behavior: {file}: {label}: {}", message())
+        });
     }
 
     /// The variable bound to output `output`, if any.
@@ -214,10 +234,8 @@ impl<'a> Ctx<'a> {
     }
 
     fn warn_unsupported(&self, id: NodeId) {
-        let label = &self.behavior.node(id).label;
-        let file = self.behavior.file_of(id);
-        warn_once(&format!("behavior-unsupported:{file}:{}", label.id), || {
-            format!("behavior: {file}: {label} is not supported and yields no pose or effect")
+        self.warn_node(id, "unsupported", || {
+            "not supported; it yields no pose or effect".to_owned()
         });
     }
 
@@ -585,11 +603,7 @@ fn generate_clip(ctx: &mut Ctx<'_>, id: NodeId, out: &mut PoseBuf) {
         }
         Err(error) => {
             out.reset(&behavior.rest_pose);
-            let label = &behavior.node(id).label;
-            let file = behavior.file_of(id);
-            warn_once(&format!("behavior-sample:{file}:{}", label.id), || {
-                format!("behavior: {file}: {label} cannot sample its clip: {error}")
-            });
+            ctx.warn_node(id, "sample", || format!("cannot sample its clip: {error}"));
         }
     }
 }
@@ -600,10 +614,6 @@ fn report_pose_error(
     result: Result<(), crate::anim::pose_ops::PoseOpError>,
 ) {
     if let Err(error) = result {
-        let label = &ctx.behavior.node(id).label;
-        let file = ctx.behavior.file_of(id);
-        warn_once(&format!("behavior-blend:{file}:{}", label.id), || {
-            format!("behavior: {file}: {label} cannot blend: {error}")
-        });
+        ctx.warn_node(id, "blend", || format!("cannot blend: {error}"));
     }
 }

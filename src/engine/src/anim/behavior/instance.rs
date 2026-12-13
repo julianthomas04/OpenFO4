@@ -16,6 +16,10 @@ use super::runtime::{
 use crate::anim::skeleton::Trs;
 use crate::utils::warn_once;
 
+/// The longest step one tick takes. An engine guard, not game data: a longer frame is a stall or a
+/// caller bug, and stepping integrators (damping, timers) across it would overflow or jump.
+const MAX_TICK_SECONDS: f32 = 10.0;
+
 /// Rounds of re-delivering events the graph raised within one tick; events raised in the last
 /// round wait for the next tick.
 const MAX_EVENT_ROUNDS: usize = 8;
@@ -193,7 +197,11 @@ impl BehaviorInstance {
         for &(id, value) in variable_writes {
             self.variables.set_variable(id, value)?;
         }
-        let dt = if dt.is_finite() { dt.max(0.0) } else { 0.0 };
+        let dt = if dt.is_finite() {
+            dt.clamp(0.0, MAX_TICK_SECONDS)
+        } else {
+            0.0
+        };
         let behavior = Arc::clone(&self.behavior);
         let root = behavior.root;
         self.tick += 1;

@@ -10,7 +10,6 @@ use crate::anim::behavior::graph::{
     effect_params, selector_params, state_machine_params,
 };
 use crate::anim::behavior::names::EventId;
-use crate::utils::warn_once;
 
 /// A selector cross-fades from the previous child to the newly selected one.
 const SELECTOR_MAX_FADES: usize = 2;
@@ -87,18 +86,10 @@ fn index_of_state(ctx: &Ctx<'_>, machine: &StateMachineNode, state_id: i32) -> O
     })
 }
 
-fn warn(ctx: &Ctx<'_>, id: NodeId, topic: &str, message: impl FnOnce() -> String) {
-    let label = &ctx.behavior.node(id).label;
-    let file = ctx.behavior.file_of(id);
-    warn_once(&format!("behavior-{topic}:{file}:{}", label.id), || {
-        format!("behavior: {file}: {label}: {}", message())
-    });
-}
-
 pub(super) fn activate_machine(ctx: &mut Ctx<'_>, id: NodeId, machine: &StateMachineNode) {
     let start_id = ctx.param(id, state_machine_params::START_STATE_ID) as i32;
     let start = index_of_state(ctx, machine, start_id).or_else(|| {
-        warn(ctx, id, "start-state", || {
+        ctx.warn_node(id, "start-state", || {
             format!("start state id {start_id} does not exist; starting with the first state")
         });
         (!machine.states.is_empty()).then_some(0)
@@ -317,7 +308,7 @@ fn generate_layer_poses(
             continue;
         };
         if output_is_additive(ctx.view(), generator) != additive {
-            warn(ctx, id, "fade-mixed-additive", || {
+            ctx.warn_node(id, "fade-mixed-additive", || {
                 "cannot cross-fade between an additive and a full pose; the faded-out side is dropped".to_owned()
             });
             continue;
@@ -325,9 +316,7 @@ fn generate_layer_poses(
         let mut layer = ctx.scratch.pool.take(rest);
         generate(ctx, generator, &mut layer);
         if let Err(error) = out.accumulate(&layer, weight, None) {
-            warn(ctx, id, "fade-blend", || {
-                format!("cross-fade failed: {error}")
-            });
+            ctx.warn_node(id, "fade-blend", || format!("cross-fade failed: {error}"));
         }
         ctx.scratch.pool.give(layer);
     }
@@ -354,7 +343,7 @@ fn selected_index(ctx: &Ctx<'_>, id: NodeId, selector: &SelectorNode) -> Option<
         .ok()
         .filter(|&index| index < selector.generators.len());
     if valid.is_none() {
-        warn(ctx, id, "selector-index", || {
+        ctx.warn_node(id, "selector-index", || {
             format!(
                 "selected index {index} is outside its {} generators; it yields no pose",
                 selector.generators.len()

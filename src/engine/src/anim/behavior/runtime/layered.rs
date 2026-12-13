@@ -11,15 +11,6 @@ use crate::anim::behavior::graph::{NodeId, cyclic_params, offset_params};
 use crate::anim::behavior::names::EventId;
 use crate::anim::pose_ops::{Crossfade, blend};
 use crate::anim::skeleton::Trs;
-use crate::utils::warn_once;
-
-fn warn(ctx: &Ctx<'_>, id: NodeId, topic: &str, message: impl FnOnce() -> String) {
-    let label = &ctx.behavior.node(id).label;
-    let file = ctx.behavior.file_of(id);
-    warn_once(&format!("behavior-{topic}:{file}:{}", label.id), || {
-        format!("behavior: {file}: {label}: {}", message())
-    });
-}
 
 /// Where the offset variable sits in its range, 0..1.
 fn offset_fraction(ctx: &Ctx<'_>, id: NodeId) -> f32 {
@@ -69,12 +60,12 @@ pub(super) fn generate_offset(
     generate(ctx, offset_clip, &mut offset);
     if offset.additive.is_some() {
         if let Err(error) = out.apply_additive(&offset, 1.0, None) {
-            warn(ctx, id, "offset-apply", || {
+            ctx.warn_node(id, "offset-apply", || {
                 format!("offset failed to apply: {error}")
             });
         }
     } else {
-        warn(ctx, id, "offset-not-additive", || {
+        ctx.warn_node(id, "offset-not-additive", || {
             "the offset clip is not additive; the offset is skipped".to_owned()
         });
     }
@@ -185,7 +176,7 @@ pub(super) fn generate_cyclic(
     state.last.clone_from(&out.local);
     state.last_coverage.clone_from(&out.coverage);
     if let Some(error) = failure {
-        warn(ctx, id, "cyclic-blend", || {
+        ctx.warn_node(id, "cyclic-blend", || {
             format!("cross-blend failed: {error}")
         });
     }

@@ -86,6 +86,7 @@ impl PoseBuf {
         weight: f32,
         mask: Option<&BoneWeights>,
     ) -> Result<(), PoseOpError> {
+        self.require_same_shape(src)?;
         for joint in 0..self.local.len() {
             let added = weight * src.coverage[joint] * mask_weight(mask, joint);
             if added <= 0.0 {
@@ -103,6 +104,7 @@ impl PoseBuf {
 
     /// Replaces the joints `mask` selects with `src`, keeping the rest.
     pub fn overlay(&mut self, src: &PoseBuf, mask: &BoneWeights) -> Result<(), PoseOpError> {
+        self.require_same_shape(src)?;
         for joint in 0..self.local.len() {
             let fraction = (src.coverage[joint] * mask_weight(Some(mask), joint)).clamp(0.0, 1.0);
             if fraction <= 0.0 {
@@ -110,6 +112,22 @@ impl PoseBuf {
             }
             self.coverage[joint] += (1.0 - self.coverage[joint]) * fraction;
             blend_joint(&mut self.local[joint], &src.local[joint], fraction)?;
+        }
+        Ok(())
+    }
+}
+
+impl PoseBuf {
+    /// Both buffers hold the same number of joints, with a coverage entry for each.
+    fn require_same_shape(&self, src: &PoseBuf) -> Result<(), PoseOpError> {
+        for (left, right) in [
+            (self.local.len(), src.local.len()),
+            (self.local.len(), self.coverage.len()),
+            (self.local.len(), src.coverage.len()),
+        ] {
+            if left != right {
+                return Err(PoseOpError::LengthMismatch { left, right });
+            }
         }
         Ok(())
     }
@@ -224,6 +242,26 @@ mod tests {
         base.apply_additive(&delta, 0.5, Some(&BoneWeights::new(vec![1.0, 0.0])))
             .unwrap();
         assert_eq!(xs(&base), [3.0, 1.0]);
+    }
+
+    #[test]
+    fn blending_buffers_of_different_shapes_is_an_error_not_a_panic() {
+        let mut acc = pose(&[0.0, 0.0], &[0.0, 0.0]);
+        let short = pose(&[1.0], &[1.0]);
+        assert_eq!(
+            acc.accumulate(&short, 1.0, None),
+            Err(PoseOpError::LengthMismatch { left: 2, right: 1 })
+        );
+        let mut torn = pose(&[1.0, 1.0], &[1.0]);
+        assert!(
+            acc.overlay(&torn, &BoneWeights::new(vec![1.0, 1.0]))
+                .is_err()
+        );
+        torn.coverage.push(1.0);
+        assert_eq!(
+            acc.overlay(&torn, &BoneWeights::new(vec![1.0, 1.0])),
+            Ok(())
+        );
     }
 
     #[test]

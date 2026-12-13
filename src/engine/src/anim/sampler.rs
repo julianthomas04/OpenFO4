@@ -275,6 +275,23 @@ mod tests {
     }
 
     #[test]
+    fn a_nan_time_holds_the_first_value_for_linear_and_step_tracks() {
+        for mode in [Interpolation::Linear, Interpolation::Step] {
+            let mut f = Fixture::new(
+                &["a"],
+                vec![translation_track(
+                    "a",
+                    &[1.0, 2.0, 3.0],
+                    &[10.0, 20.0, 30.0],
+                    mode,
+                )],
+            );
+            f.sample_at(2.5);
+            assert_eq!(f.sample_at(f32::NAN)[0].translation.x, 10.0, "{mode:?}");
+        }
+    }
+
+    #[test]
     fn time_after_the_last_key_holds_the_last_value() {
         let mut f = linear_x(&[1.0, 2.0], &[10.0, 20.0]);
         assert_eq!(f.sample_at(2.0)[0].translation.x, 20.0);

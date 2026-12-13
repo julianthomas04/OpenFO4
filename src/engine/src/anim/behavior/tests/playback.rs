@@ -45,7 +45,7 @@ fn markers_at_the_start_and_end_of_a_loop_fire_once_per_cycle() {
 fn a_huge_step_on_a_loop_fires_a_bounded_number_of_markers_and_keeps_the_phase() {
     let (file, mut clips) = looping_ramp_with_markers(vec![marker(0.5, "Half")], "looping");
     let mut instance = instance(&file, &mut clips);
-    let output = tick(&mut instance, 1000.25);
+    let output = tick_with(&mut instance, 0.25, "Speed", Value::Real(4001.0));
     let count = texts(&output).len();
     assert!((1..=9).contains(&count), "{count} markers");
     assert_close(root_x(&output), 0.25);
@@ -55,10 +55,25 @@ fn a_huge_step_on_a_loop_fires_a_bounded_number_of_markers_and_keeps_the_phase()
 fn a_huge_step_on_a_ping_pong_clip_keeps_position_and_direction() {
     let (file, mut clips) = looping_ramp_with_markers(vec![marker(0.5, "Half")], "pingPong");
     let mut instance = instance(&file, &mut clips);
-    let output = tick(&mut instance, 1000.25);
+    let output = tick_with(&mut instance, 0.25, "Speed", Value::Real(4001.0));
     assert!((1..=9).contains(&texts(&output).len()));
     assert_close(root_x(&output), 0.25);
-    assert_close(root_x(&tick(&mut instance, 0.25)), 0.5);
+    assert_close(
+        root_x(&tick_with(&mut instance, 0.25, "Speed", Value::Real(1.0))),
+        0.5,
+    );
+}
+
+#[test]
+fn a_stalled_frame_advances_at_most_ten_seconds() {
+    let (file, mut clips) = looping_ramp_with_markers(vec![], "pingPong");
+    let mut stalled = instance(&file, &mut clips);
+    let mut capped = instance(&file, &mut clips);
+    assert_close(
+        root_x(&tick(&mut stalled, 1000.25)),
+        root_x(&tick(&mut capped, 10.0)),
+    );
+    assert_close(root_x(&tick(&mut stalled, 0.25)), 0.25);
 }
 
 #[test]

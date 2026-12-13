@@ -94,6 +94,8 @@ pub enum AdditiveMode {
     Parent,
 }
 
+// Assumption, not confirmed against Havok: only the rotation order differs between the modes;
+// translations add and scales multiply component-wise in both.
 fn apply_additive_joint(base: &Trs, delta: &Trs, weight: f32, mode: AdditiveMode) -> Trs {
     let turn = Quat::IDENTITY.slerp(delta.rotation, weight);
     let rotation = match mode {

@@ -352,12 +352,11 @@ impl VariableStore {
         }
     }
 
-    /// Stores a numeric node output in a scalar slot, converting the way a C cast would. A
-    /// non-finite value, and any value for a vector, quaternion or pointer slot, is refused
-    /// (`false`) and leaves the slot unchanged.
-    pub(super) fn set_scalar(&mut self, slot: ValueSlot, value: f32) -> bool {
+    /// Stores a numeric node output in a scalar slot, converting the way a C cast would. A refused
+    /// value leaves the slot unchanged.
+    pub(super) fn set_scalar(&mut self, slot: ValueSlot, value: f32) -> Result<(), StoreRefused> {
         if !value.is_finite() {
-            return false;
+            return Err(StoreRefused::NonFinite);
         }
         let (ty, stored) = self.slot_mut(slot);
         *stored = match ty {
@@ -369,10 +368,18 @@ impl VariableStore {
             VariableType::Pointer
             | VariableType::Vector3
             | VariableType::Vector4
-            | VariableType::Quaternion => return false,
+            | VariableType::Quaternion => return Err(StoreRefused::NotScalar),
         };
-        true
+        Ok(())
     }
+}
+
+/// Why a node output was not stored.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum StoreRefused {
+    NonFinite,
+    /// The slot holds a vector, quaternion or pointer; compiling reported such a binding.
+    NotScalar,
 }
 
 #[cfg(test)]
@@ -417,10 +424,17 @@ mod tests {
         let (dir, _) =
             builder.declare_variable("Dir", VariableType::Vector4, Value::Vector(Vec4::ZERO));
         let (_, mut store) = builder.finish();
-        assert!(store.set_scalar(ValueSlot::Variable(flag), 0.5));
-        assert!(store.set_scalar(ValueSlot::Variable(count), -2.7));
-        assert!(!store.set_scalar(ValueSlot::Variable(dir), 1.0));
-        assert_eq!(store.variable(flag), Value::Bool(true));
+        assert_eq!(store.set_scalar(ValueSlot::Variable(flag), 0.5), Ok(()));
+        assert_eq!(store.set_scalar(ValueSlot::Variable(count), -2.7), Ok(()));
+        assert_eq!(
+            store.set_scalar(ValueSlot::Variable(dir), 1.0),
+            Err(StoreRefused::NotScalar)
+        );
+        assert_eq!(
+            store.set_scalar(ValueSlot::Variable(count), f32::NAN),
+            Err(StoreRefused::NonFinite)
+        );
         assert_eq!(store.variable(count), Value::Int(-2));
+        assert_eq!(store.variable(flag), Value::Bool(true));
     }
 }

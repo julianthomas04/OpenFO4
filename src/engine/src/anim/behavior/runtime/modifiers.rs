@@ -89,7 +89,9 @@ fn run_once(ctx: &mut Ctx<'_>, modifier: Option<NodeId>) {
     }
 }
 
-/// Whether modifier `id` may run its own logic now, and if so marks it as run this tick.
+/// Whether modifier `id` may run its own logic now, and if so marks it as run this tick. The mark
+/// survives deactivation: a modifier deactivated and activated again within one tick (a state
+/// left and re-entered by events) is started again but does not run a second time that tick.
 fn claim_run(ctx: &mut Ctx<'_>, id: NodeId) -> bool {
     if !ctx.run_modifiers {
         return false;
