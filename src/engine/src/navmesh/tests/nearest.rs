@@ -3,6 +3,7 @@ use glam::Vec3;
 use super::support::{
     MeshBuilder, WIDE_WINDOW, nearest as find_nearest, single_world, stacked_floors,
 };
+use crate::navmesh::geometry::INSIDE_EPSILON;
 use crate::navmesh::query::nearest::NearestParams;
 use crate::navmesh::{QueryFilter, flags};
 
@@ -75,6 +76,36 @@ fn boundary_fallback_snaps_within_radius_only() {
     let far = Vec3::new(-5.0, 0.5, 1.0);
     assert!(find_nearest(&world, far, snap, &QueryFilter::default()).is_none());
     assert!(find_nearest(&world, outside, WIDE_WINDOW, &QueryFilter::default()).is_none());
+}
+
+#[test]
+fn a_point_within_the_inside_epsilon_of_an_edge_counts_as_on_the_surface() {
+    let world = single_world(MeshBuilder::new(F).grid(
+        (0.0, 0.0),
+        2,
+        1,
+        1.0,
+        |_, _| 0.0,
+        |col, _| col == 0,
+    ));
+    let on_surface = |x: f32| {
+        find_nearest(
+            &world,
+            Vec3::new(x, 0.0, 0.5),
+            WIDE_WINDOW,
+            &QueryFilter::default(),
+        )
+        .is_some()
+    };
+    assert!(on_surface(1.0 + INSIDE_EPSILON / 2.0), "just past the edge");
+    assert!(
+        !on_surface(1.0 + INSIDE_EPSILON * 2.0),
+        "clearly past the edge"
+    );
+    assert!(
+        on_surface(-INSIDE_EPSILON / 2.0),
+        "just before the opposite edge"
+    );
 }
 
 #[test]
