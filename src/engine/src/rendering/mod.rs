@@ -4437,7 +4437,10 @@ impl State {
         } else {
             self.fov_adjust + max_step * (target - self.fov_adjust).signum()
         };
-        self.camera.fovy = beth_fov_to_vertical(self.world_fov_beth + self.fov_adjust);
+        self.camera.fovy = pipboy_frame::view_vertical_fov_degrees(
+            beth_fov_to_vertical(self.world_fov_beth + self.fov_adjust),
+            self.sim.pipboy_presence(),
+        );
         self.lighting.sync_environment(
             self.streamer.current_interior(),
             self.interior_lighting.as_ref(),

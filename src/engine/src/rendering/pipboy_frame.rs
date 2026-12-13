@@ -15,6 +15,28 @@ fn pipboy_shown(open: bool, presence: PipBoyPresence) -> bool {
     open || !presence.is_down()
 }
 
+/// The vertical field of view, in degrees, of the camera vanilla renders the open Pip-Boy menu
+/// through. Measured from vanilla captures (job `20261213-0757-fov_base`) by fitting the
+/// converted Pip-Boy mesh at the animated `Camera` bone: 24.1 degrees horizontal at 16:9, i.e.
+/// 13.7 vertical, +-0.5 degrees. It does not follow `fDefaultWorldFOV` or `fDefault1stPersonFOV`.
+/// Assumption pending a 4:3 capture: the vertical angle, not the horizontal one, stays fixed
+/// across aspect ratios.
+pub(super) const PIPBOY_MENU_VERTICAL_FOV_DEGREES: f32 = 13.7;
+
+/// The vertical field of view of the view that world and first-person meshes are both drawn
+/// with: the menu camera's while the Pip-Boy is fully up, `world_vertical_fov_degrees` otherwise
+/// (the raise and lower transition in vanilla is not measured, so it keeps the world's).
+pub(super) fn view_vertical_fov_degrees(
+    world_vertical_fov_degrees: f32,
+    presence: PipBoyPresence,
+) -> f32 {
+    if presence == PipBoyPresence::Up {
+        PIPBOY_MENU_VERTICAL_FOV_DEGREES
+    } else {
+        world_vertical_fov_degrees
+    }
+}
+
 impl State {
     fn pipboy_open_and_shown(&self) -> (bool, bool) {
         let open = self.sim.pipboy_snapshot().model.open;
@@ -125,6 +147,19 @@ mod tests {
         aim_camera(&mut camera, None);
         assert_eq!(camera.up, Vec3::Y);
         assert_eq!(camera.eye, pose.eye, "the eye is the player's to set");
+    }
+
+    #[test]
+    fn the_view_takes_the_menu_field_of_view_exactly_while_the_pipboy_is_up() {
+        let world = 43.0;
+        for (presence, expected) in [
+            (PipBoyPresence::Down, world),
+            (PipBoyPresence::Raising, world),
+            (PipBoyPresence::Up, PIPBOY_MENU_VERTICAL_FOV_DEGREES),
+            (PipBoyPresence::Lowering, world),
+        ] {
+            assert_eq!(view_vertical_fov_degrees(world, presence), expected);
+        }
     }
 
     #[test]

@@ -529,3 +529,43 @@ fn the_raised_pipboys_glass_matches_what_the_running_build_drew_at_the_world_cam
         "{centre:?} vs {OPENFO4_GLASS_CENTRE:?}"
     );
 }
+
+/// The vanilla menu camera's focal length at 1920 x 1080, fitted against this mesh and the
+/// first-person clip (+-100 px); its vertical field of view is `PIPBOY_MENU_VERTICAL_FOV_DEGREES`.
+const VANILLA_MENU_FOCAL_PX: f32 = 4500.0;
+const VANILLA_MENU_FOCAL_TOLERANCE_PX: f32 = 100.0;
+
+#[test]
+#[ignore = "needs a converted installation: set OPENFO4_INSTALL_DIR"]
+fn the_raised_pipboys_glass_at_the_menu_camera_matches_the_vanilla_fit() {
+    let install = Install::open();
+    let raised = raised_pipboy::Raised::pose(&install);
+    let focal_px =
+        |fovy_degrees: f32| raised_pipboy::WINDOW.y / 2.0 / (fovy_degrees.to_radians() / 2.0).tan();
+    let fovy = crate::rendering::pipboy_frame::PIPBOY_MENU_VERTICAL_FOV_DEGREES;
+    assert!(
+        (focal_px(fovy) - VANILLA_MENU_FOCAL_PX).abs() <= VANILLA_MENU_FOCAL_TOLERANCE_PX,
+        "{} px",
+        focal_px(fovy)
+    );
+
+    let (min, max) = raised.glass_bounds(fovy);
+    let (size, centre) = (max - min, min + (max - min) / 2.0);
+    eprintln!("raised Pip-Boy glass at the menu camera: size {size:?} centre {centre:?}");
+
+    // The glass scales with the focal length about the window's centre, so the world camera's
+    // measurement predicts it at any other field of view.
+    let window_centre = raised_pipboy::WINDOW / 2.0;
+    let scale = focal_px(fovy) / focal_px(WORLD_CAMERA_VFOV_DEGREES);
+    let expected_size = OPENFO4_GLASS_SIZE * scale;
+    let expected_centre = window_centre + (OPENFO4_GLASS_CENTRE.to_vec2() - window_centre) * scale;
+    let slack = scale * SIZE_TOLERANCE_PX;
+    assert!(
+        (size - expected_size).abs().max_elem() <= slack,
+        "{size:?} vs {expected_size:?}"
+    );
+    assert!(
+        (centre.to_vec2() - expected_centre).abs().max_elem() <= scale * CENTRE_TOLERANCE_PX,
+        "{centre:?} vs {expected_centre:?}"
+    );
+}
