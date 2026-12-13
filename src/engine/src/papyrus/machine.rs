@@ -179,6 +179,8 @@ impl Machine {
         *count += 1;
     }
 
+    /// ASSUMED: attached values fill auto properties directly, without running setters; a value
+    /// for a property with accessors is ignored with a warning, as is one for an unknown property.
     fn apply_properties(&mut self, instance: InstanceId, inputs: &[PropertyInput]) {
         let class = Rc::clone(
             &self

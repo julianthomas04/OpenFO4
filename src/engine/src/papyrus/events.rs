@@ -106,6 +106,7 @@ impl Machine {
             return;
         };
         let self_value = frame.self_value.clone();
+        // Handlers without the state parameter (the shape of earlier games) are called without it.
         let args = match handler.params.len() {
             0 => Vec::new(),
             1 => vec![Value::Str(argument.shared_text())],

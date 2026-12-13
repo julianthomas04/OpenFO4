@@ -27,7 +27,7 @@ pub struct PropertyInput {
 #[derive(Debug, Clone, PartialEq)]
 pub enum PropertyValue {
     None,
-    /// A form by key; the alias id is kept for when aliases exist.
+    /// A form by key. The alias id is kept but not used: the machine has no quest aliases yet.
     Object {
         form: String,
         alias: Option<i32>,

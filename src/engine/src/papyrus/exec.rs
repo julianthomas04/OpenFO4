@@ -2,8 +2,10 @@
 //! the stack instead of recursing, so scripts cannot overflow the Rust stack.
 //!
 //! Errors follow the game: they are logged and the instruction yields the default of its
-//! destination, then the script continues. Only reading or writing something that cannot exist
-//! (an unresolved identifier, a member variable without an instance) ends the stack.
+//! destination, then the script continues.
+//!
+//! ASSUMED: only reading or writing something that cannot exist (an unresolved identifier, a
+//! member variable without an instance) ends the stack; the documentation names no error that does.
 
 use std::rc::Rc;
 

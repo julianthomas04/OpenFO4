@@ -1,9 +1,12 @@
 //! Script stacks, the per-instance locks and the budget-bounded run over the ready stacks.
 //!
 //! Locking follows "Threading Notes (Papyrus)": a stack holds the lock of the instance its top
-//! frame runs in, so it releases its instance whenever it calls into another object (or a global
-//! function) and re-acquires it on return. A latent native releases the lock for the wait.
-//! Waiting never holds a lock, so stacks cannot deadlock.
+//! frame runs in, so it releases its instance whenever it calls into another object and
+//! re-acquires it on return. A latent native releases the lock for the wait. Waiting never holds a
+//! lock, so stacks cannot deadlock.
+//!
+//! ASSUMED: a call of a global script function counts as a call out of the object (the function
+//! runs without an instance) and releases the lock too.
 
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -430,16 +433,20 @@ impl Machine {
         else {
             return;
         };
-        if function.is_native || entry.args.len() != function.params.len() {
-            self.report(
-                stack,
-                &format!(
-                    "event {} passes {} arguments, its handler takes {}",
-                    entry.event,
-                    entry.args.len(),
-                    function.params.len()
-                ),
-            );
+        let problem = if function.is_native {
+            Some(format!("the handler of event {} is native", entry.event))
+        } else if entry.args.len() != function.params.len() {
+            Some(format!(
+                "event {} passes {} arguments, its handler takes {}",
+                entry.event,
+                entry.args.len(),
+                function.params.len()
+            ))
+        } else {
+            None
+        };
+        if let Some(problem) = problem {
+            self.report(stack, &problem);
             return;
         }
         let self_value = self.instance_object(entry.instance);
