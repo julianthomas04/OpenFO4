@@ -109,6 +109,28 @@ fn a_point_within_the_inside_epsilon_of_an_edge_counts_as_on_the_surface() {
 }
 
 #[test]
+fn a_point_just_before_a_triangle_that_starts_on_a_broad_phase_boundary_is_found() {
+    let diagonal_cells = single_world(MeshBuilder::new(F).grid(
+        (0.0, 0.0),
+        2,
+        2,
+        1.0,
+        |_, _| 0.0,
+        |col, row| col == row,
+    ));
+    let just_left_of_the_second_cell = Vec3::new(1.0 - INSIDE_EPSILON / 2.0, 0.0, 1.5);
+    assert!(
+        find_nearest(
+            &diagonal_cells,
+            just_left_of_the_second_cell,
+            WIDE_WINDOW,
+            &QueryFilter::default()
+        )
+        .is_some()
+    );
+}
+
+#[test]
 fn excluded_and_deleted_triangles_are_skipped() {
     let world = single_world(
         MeshBuilder::new(F)
