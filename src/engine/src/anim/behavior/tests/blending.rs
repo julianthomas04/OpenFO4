@@ -286,3 +286,107 @@ fn a_kept_active_child_without_weight_keeps_playing_but_does_not_annotate() {
     let weighted = tick_with(&mut instance, 0.1, "RampWeight", Value::Real(1.0));
     assert_close(root_x(&weighted), 0.5 * 1.0 + 0.5 * 0.3);
 }
+
+/// A synced Walk/Run blend with weights bound to variables, and an extra child.
+fn synced_with_extra(
+    walk_marker: f32,
+    run_marker: f32,
+    walk_weight: f32,
+    run_weight: f32,
+    extra: Option<(&str, f32)>,
+) -> (BehaviorFile, TestClips) {
+    let mut graph = Graph::new("Behaviors/Test.hkx");
+    let walk_var = graph.variable("WalkWeight", "real", json!(walk_weight));
+    let run_var = graph.variable("RunWeight", "real", json!(run_weight));
+    let walk_clip = graph.clip("WalkClip", "Walk.hkx", "looping");
+    let run_clip = graph.clip("RunClip", "Run.hkx", "looping");
+    let walk = graph.blender_child(walk_clip, walk_weight, None);
+    let run = graph.blender_child(run_clip, run_weight, None);
+    graph.bind(walk, "weight", walk_var);
+    graph.bind(run, "weight", run_var);
+    let mut children = vec![walk, run];
+    let mut clips = TestClips::default()
+        .with(
+            "Walk.hkx",
+            clip_on(
+                "Walk",
+                1.0,
+                &[("Root", 1.0)],
+                vec![marker(walk_marker, "FootLeft")],
+            ),
+        )
+        .with(
+            "Run.hkx",
+            clip_on(
+                "Run",
+                1.0,
+                &[("Root", 2.0)],
+                vec![marker(run_marker, "FootLeft")],
+            ),
+        );
+    if let Some((kind, weight)) = extra {
+        let generator = match kind {
+            "additive" => {
+                clips = clips.with_additive("Lean.hkx", delta_clip("Lean", 0.5));
+                graph.clip("LeanClip", "Lean.hkx", "looping")
+            }
+            _ => graph.node("hkbReferencePoseGenerator", Some("Rest"), json!({})),
+        };
+        children.push(graph.blender_child(generator, weight, None));
+    }
+    let blender = graph.blender("Move", &children, &["sync"]);
+    (graph.file(blender), clips)
+}
+
+fn clips_of(fired: &[(String, String)]) -> Vec<&str> {
+    fired.iter().map(|(_, clip)| clip.as_str()).collect()
+}
+
+#[test]
+fn an_additive_child_never_becomes_the_annotator_of_a_synced_blend() {
+    let (file, mut clips) = synced_with_extra(0.5, 0.5, 0.6, 0.4, Some(("additive", 1.0)));
+    let mut instance = instance(&file, &mut clips);
+    let fired = annotations(&mut instance, 10, 0.1);
+    assert_eq!(clips_of(&fired), ["Walk"]);
+}
+
+#[test]
+fn a_child_without_a_cycle_never_becomes_the_annotator_of_a_synced_blend() {
+    let (file, mut clips) = synced_with_extra(0.5, 0.5, 0.3, 0.2, Some(("reference", 1.0)));
+    let mut instance = instance(&file, &mut clips);
+    let fired = annotations(&mut instance, 10, 0.1);
+    assert_eq!(clips_of(&fired), ["Walk"]);
+}
+
+/// Runs one cycle in which `fading` drops to weight 0 at phase 0.31.
+fn steps_when_the_annotator_fades_mid_cycle(walk_first: bool) -> Vec<(String, String)> {
+    let (walk_weight, run_weight) = if walk_first { (0.6, 0.4) } else { (0.4, 0.6) };
+    let (file, mut clips) = synced_with_extra(0.5, 0.2, walk_weight, run_weight, None);
+    let mut instance = instance(&file, &mut clips);
+    let mut fired = annotations(&mut instance, 1, 0.31);
+    let fading = if walk_first {
+        "WalkWeight"
+    } else {
+        "RunWeight"
+    };
+    let faded = tick_with(&mut instance, 0.05, fading, Value::Real(0.0));
+    fired.extend(faded.annotations.into_iter().map(|a| (a.text, a.clip)));
+    fired.extend(annotations(&mut instance, 6, 0.1));
+    fired
+}
+
+#[test]
+fn a_latched_annotator_that_loses_its_weight_still_steps_once_this_cycle() {
+    assert_eq!(
+        clips_of(&steps_when_the_annotator_fades_mid_cycle(true)),
+        ["Walk"]
+    );
+}
+
+#[test]
+fn a_latched_annotator_that_already_stepped_does_not_hand_over_a_second_step() {
+    assert_eq!(
+        clips_of(&steps_when_the_annotator_fades_mid_cycle(false)),
+        ["Run"]
+    );
+}

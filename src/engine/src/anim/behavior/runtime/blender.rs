@@ -188,12 +188,15 @@ fn sync_entries(ctx: &Ctx<'_>, id: NodeId, weights: &[f32], scratch: &mut Advanc
     );
 }
 
-fn heaviest(weights: &[f32]) -> Option<usize> {
+/// The heaviest full-pose child that follows the shared cycle: only such a child can annotate a
+/// synchronized blend. `weights` are the full-pose weights (0 for additive children).
+fn pick_annotator(weights: &[f32], durations: &[Option<f32>]) -> Option<usize> {
     weights
         .iter()
+        .zip(durations)
         .enumerate()
-        .filter(|(_, weight)| **weight > 0.0)
-        .max_by(|a, b| a.1.total_cmp(b.1))
+        .filter(|(_, (weight, duration))| **weight > 0.0 && duration.is_some())
+        .max_by(|a, b| a.1.0.total_cmp(b.1.0))
         .map(|(index, _)| index)
 }
 
@@ -254,10 +257,13 @@ pub(super) fn advance(ctx: &mut Ctx<'_>, id: NodeId, node: &BlenderNode, dt: f32
     } else {
         None
     };
-    let latched = blender
-        .annotator
-        .filter(|&child| scratch.effective[child] > 0.0);
-    blender.annotator = latched.or_else(|| heaviest(&scratch.effective));
+    // The latched child annotates until the cycle wraps, even if its weight drops to 0 meanwhile:
+    // it keeps following the cycle silently, so its markers fire exactly once in this cycle.
+    let latched = blender.annotator.filter(|&child| {
+        scratch.durations.get(child).is_some_and(Option::is_some) && !scratch.additive[child]
+    });
+    blender.annotator = latched.or_else(|| pick_annotator(&blender.weights, &scratch.durations));
+    let annotator = blender.annotator.filter(|_| node.sync);
 
     let annotations_start = ctx.scratch.annotations.len();
     scratch.annotation_ranges.clear();
@@ -265,7 +271,11 @@ pub(super) fn advance(ctx: &mut Ctx<'_>, id: NodeId, node: &BlenderNode, dt: f32
         let Some(generator) = *generator else {
             continue;
         };
-        if scratch.effective[index] <= 0.0 && !node.keep_zero_weight_children_active {
+        let silent_annotator = Some(index) == annotator;
+        if scratch.effective[index] <= 0.0
+            && !node.keep_zero_weight_children_active
+            && !silent_annotator
+        {
             continue;
         }
         let start = ctx.scratch.annotations.len();
@@ -283,18 +293,23 @@ pub(super) fn advance(ctx: &mut Ctx<'_>, id: NodeId, node: &BlenderNode, dt: f32
             .annotation_ranges
             .push((index, start..ctx.scratch.annotations.len()));
     }
-    let annotator = blender.annotator;
     keep_annotations(
         &mut ctx.scratch.annotations,
         annotations_start,
         &scratch.annotation_ranges,
-        |index| scratch.effective[index] > 0.0 && (!node.sync || Some(index) == annotator),
+        |index| {
+            if node.sync {
+                Some(index) == annotator
+            } else {
+                scratch.effective[index] > 0.0
+            }
+        },
     );
 
     if let Some(advance) = phase_advance {
         let phase = blender.phase + advance;
         if phase >= 1.0 {
-            blender.annotator = heaviest(&scratch.effective);
+            blender.annotator = pick_annotator(&blender.weights, &scratch.durations);
         }
         blender.phase = phase.fract();
     }
@@ -302,10 +317,10 @@ pub(super) fn advance(ctx: &mut Ctx<'_>, id: NodeId, node: &BlenderNode, dt: f32
 }
 
 /// Keeps, in order, the annotations of the children `keep` accepts; `ranges` are the ascending
-/// ranges of `annotations` (from `start` on) each child produced. Children without weight never
-/// annotate. A synchronized blend keeps one child per cycle, latched when the cycle starts: its
-/// markers then fire exactly once per cycle, however the weights shift within it, while
-/// annotating from several in-phase children would repeat footsteps.
+/// ranges of `annotations` (from `start` on) each child produced. In an unsynchronized blend the
+/// weighted children annotate. A synchronized blend keeps one full-pose child per cycle, latched
+/// when the cycle starts: its markers then fire exactly once per cycle, however the weights shift
+/// within it, while annotating from several in-phase children would repeat footsteps.
 fn keep_annotations(
     annotations: &mut Vec<Annotation>,
     start: usize,
