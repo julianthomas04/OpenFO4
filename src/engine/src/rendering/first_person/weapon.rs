@@ -18,7 +18,6 @@ use crate::rendering::skinning::CharacterSystem;
 use crate::rendering::skinning::materials::CharacterGpuContext;
 use crate::rendering::skinning::rig::{CreatureLoadError, CreatureRig, RigidAttachmentDef};
 use crate::sim::pipboy::PipBoyModel;
-use crate::sim::pipboy::inventory::ItemDetails;
 use crate::utils::{error_once, info_once, warn_once};
 
 /// The first-person skeleton's joint the weapon's root rides. Read from the data: the first-person
@@ -61,14 +60,10 @@ pub struct WeaponPart {
     pub part_to_weapon: Mat4,
 }
 
-/// The equipped weapon's form key; `None` when no weapon with a record is equipped.
+/// The form key of the weapon in hand, as the inventory names it; `None` when no weapon is
+/// equipped or the equipped one has no record.
 pub fn equipped_weapon(model: &PipBoyModel) -> Option<String> {
-    model
-        .inventory
-        .items
-        .iter()
-        .filter(|item| item.equipped && matches!(item.details, ItemDetails::Weapon(_)))
-        .find_map(|item| item.form_key.clone())
+    model.inventory.equipped_weapon()?.form_key.clone()
 }
 
 /// `model_path`'s first-person variant when its converted file exists, else `model_path` itself,
@@ -264,8 +259,8 @@ mod tests {
 
     use super::*;
     use crate::sim::pipboy::inventory::{
-        ApparelStats, DamageType, DamageValue, InventoryCategory, InventoryItem, ItemId,
-        WeaponStats,
+        ApparelStats, DamageType, DamageValue, InventoryCategory, InventoryItem, ItemDetails,
+        ItemId, WeaponStats,
     };
 
     fn item(key: Option<&str>, equipped: bool, details: ItemDetails) -> InventoryItem {
@@ -298,7 +293,7 @@ mod tests {
     }
 
     #[test]
-    fn the_equipped_weapon_with_a_record_is_the_one_carried() {
+    fn the_weapon_the_inventory_says_is_in_hand_is_the_one_carried() {
         let mut model = PipBoyModel::new(Arc::default());
         for stack in [
             item(Some("Spare"), false, weapon_details()),
@@ -311,12 +306,24 @@ mod tests {
                     slot_mask: 8,
                 }),
             ),
+            item(Some("Gun"), true, weapon_details()),
+            item(Some("Other"), true, weapon_details()),
+        ] {
+            model.inventory.insert(stack);
+        }
+        assert_eq!(equipped_weapon(&model).as_deref(), Some("Gun"));
+    }
+
+    #[test]
+    fn an_equipped_weapon_without_a_record_carries_nothing_rather_than_the_next_one() {
+        let mut model = PipBoyModel::new(Arc::default());
+        for stack in [
             item(None, true, weapon_details()),
             item(Some("Gun"), true, weapon_details()),
         ] {
             model.inventory.insert(stack);
         }
-        assert_eq!(equipped_weapon(&model).as_deref(), Some("Gun"));
+        assert_eq!(equipped_weapon(&model), None);
     }
 
     #[test]

@@ -7,7 +7,6 @@ use std::f32::consts::{PI, TAU};
 
 use glam::Vec2;
 
-use super::pipboy::inventory::ItemDetails;
 use super::pipboy::{ItemId, PipBoyModel, PipBoyPresence};
 use super::player::PlayerState;
 use super::ready_weapon::{ReadyEdge, ReadyKey};
@@ -354,9 +353,7 @@ fn observe<'a>(
     };
     let equipped_weapon = pipboy
         .inventory
-        .items
-        .iter()
-        .find(|item| item.equipped && matches!(item.details, ItemDetails::Weapon(_)))
+        .equipped_weapon()
         .map(|item| EquippedWeapon {
             id: item.id,
             form_key: item.form_key.as_deref(),
@@ -557,7 +554,9 @@ mod tests {
     use super::*;
     use crate::anim::actor::tests::test_animator;
     use crate::sim::pipboy::PipBoyAction;
-    use crate::sim::pipboy::inventory::{InventoryCategory, InventoryItem, WeaponStats};
+    use crate::sim::pipboy::inventory::{
+        InventoryCategory, InventoryItem, ItemDetails, WeaponStats,
+    };
     use crate::sim::ready_weapon::HOLSTER_HOLD_SECONDS;
     use crate::sim::test_world::{
         SPAWN_AT, flat_world, hold, position, prop_box, running, spawned_at, tick, world_with,
@@ -604,6 +603,25 @@ mod tests {
             events.extend(sim.drain_player_anim_events());
         }
         events
+    }
+
+    #[test]
+    fn the_animation_and_the_inventory_agree_on_which_weapon_is_in_hand() {
+        let sim = animated_player();
+        let mut model = PipBoyModel::new(std::sync::Arc::default());
+        for form_key in [None, Some("gun".to_owned())] {
+            model.inventory.insert(InventoryItem {
+                form_key,
+                equipped: true,
+                ..gun()
+            });
+        }
+        let in_hand = model.inventory.equipped_weapon().unwrap();
+        let observed = observe(&sim.player, 0.0, false, &model, false)
+            .equipped_weapon
+            .unwrap();
+        assert_eq!(observed.id, in_hand.id);
+        assert_eq!(observed.form_key, in_hand.form_key.as_deref());
     }
 
     #[test]
