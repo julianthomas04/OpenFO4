@@ -129,6 +129,22 @@ impl FunctionBuilder {
         self
     }
 
+    /// Declares the local unless the function already has a parameter or local of that name.
+    pub fn ensure_local(self, name: &str, type_name: &str) -> Self {
+        let declared = Name::new(name);
+        let known = self
+            .function
+            .params
+            .iter()
+            .chain(&self.function.locals)
+            .any(|slot| slot.name == declared);
+        if known {
+            self
+        } else {
+            self.local(name, type_name)
+        }
+    }
+
     /// Appends an instruction without varargs; panics when the operand count is wrong.
     pub fn op(mut self, opcode: Opcode, operands: impl IntoIterator<Item = Value>) -> Self {
         self.function

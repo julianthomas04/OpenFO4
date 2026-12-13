@@ -5,18 +5,26 @@ mod class;
 mod code;
 pub mod effects;
 pub mod error;
+mod events;
+mod exec;
 mod library;
 mod link;
+mod machine;
 pub mod name;
+mod natives;
 mod object;
 pub mod opcode;
 pub mod pex;
+pub mod properties;
 mod reader;
 mod scheduler;
 #[cfg(test)]
 pub(crate) mod test_pex;
+#[cfg(test)]
+mod test_vm;
 pub mod types;
 pub mod value;
+mod vm;
 
 pub use effects::{HostForm, HostIdentity, HostView, ScriptEffect};
 pub use error::{PexError, PexErrorKind};
@@ -26,4 +34,7 @@ pub use name::Name;
 pub use object::{FormHandle, InstanceId};
 pub use opcode::Opcode;
 pub use pex::PexFile;
+pub use properties::{PropertyError, PropertyInput, PropertyValue, parse_properties};
+pub use scheduler::{Budget, InstructionBudget, LatentToken, TimeBudget};
 pub use value::Value;
+pub use vm::{AttachError, ScriptVm, UnknownLatent, VmStats};

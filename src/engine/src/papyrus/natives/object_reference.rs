@@ -1,0 +1,132 @@
+//! `ObjectReference`: placed objects in the world.
+
+use super::{NativeCall, NativeEntry, NativeError, NativeOutcome, done, returns};
+use crate::papyrus::effects::ScriptEffect;
+use crate::papyrus::value::Value;
+
+const SCRIPT: &str = "ObjectReference";
+
+pub(super) const NATIVES: &[NativeEntry] = &[
+    NativeEntry {
+        script: SCRIPT,
+        function: "Activate",
+        call: activate,
+    },
+    NativeEntry {
+        script: SCRIPT,
+        function: "PlayAnimation",
+        call: play_animation,
+    },
+    NativeEntry {
+        script: SCRIPT,
+        function: "Enable",
+        call: enable,
+    },
+    NativeEntry {
+        script: SCRIPT,
+        function: "Disable",
+        call: disable,
+    },
+    NativeEntry {
+        script: SCRIPT,
+        function: "IsEnabled",
+        call: is_enabled,
+    },
+    NativeEntry {
+        script: SCRIPT,
+        function: "IsDisabled",
+        call: is_disabled,
+    },
+    NativeEntry {
+        script: SCRIPT,
+        function: "GetLinkedRef",
+        call: get_linked_ref,
+    },
+    NativeEntry {
+        script: SCRIPT,
+        function: "BlockActivation",
+        call: block_activation,
+    },
+    NativeEntry {
+        script: SCRIPT,
+        function: "Is3DLoaded",
+        call: is_3d_loaded,
+    },
+];
+
+/// `bool Activate(ObjectReference akActivator, bool abDefaultProcessingOnly = false)`
+///
+/// ASSUMED: returns true; whether the activation succeeds is the host's to decide.
+fn activate(call: &mut NativeCall<'_>) -> Result<NativeOutcome, NativeError> {
+    let target = call.self_identity()?;
+    let activator = call.object(0)?.map(|object| call.identity(object));
+    call.emit(ScriptEffect::Activate { target, activator });
+    returns(Value::Bool(true))
+}
+
+/// `bool PlayAnimation(string asAnimation)`
+///
+/// ASSUMED: returns true; the host reports no failure back.
+fn play_animation(call: &mut NativeCall<'_>) -> Result<NativeOutcome, NativeError> {
+    let target = call.self_identity()?;
+    let name = call.string(0)?;
+    call.emit(ScriptEffect::PlayAnimation { target, name });
+    returns(Value::Bool(true))
+}
+
+/// `Enable(bool abFadeIn = false)`
+///
+/// ASSUMED: not latent; the script continues before the host has applied the change.
+fn enable(call: &mut NativeCall<'_>) -> Result<NativeOutcome, NativeError> {
+    set_enabled(call, true)
+}
+
+/// `Disable(bool abFadeOut = false)`; see [`enable`].
+fn disable(call: &mut NativeCall<'_>) -> Result<NativeOutcome, NativeError> {
+    set_enabled(call, false)
+}
+
+fn set_enabled(call: &mut NativeCall<'_>, enabled: bool) -> Result<NativeOutcome, NativeError> {
+    let target = call.self_identity()?;
+    call.emit(ScriptEffect::SetEnabled { target, enabled });
+    done()
+}
+
+/// `bool IsEnabled()`
+fn is_enabled(call: &mut NativeCall<'_>) -> Result<NativeOutcome, NativeError> {
+    let form = call.self_identity()?;
+    returns(Value::Bool(call.host.is_enabled(&form)))
+}
+
+/// `bool IsDisabled()`
+fn is_disabled(call: &mut NativeCall<'_>) -> Result<NativeOutcome, NativeError> {
+    let form = call.self_identity()?;
+    returns(Value::Bool(!call.host.is_enabled(&form)))
+}
+
+/// `ObjectReference GetLinkedRef(Keyword apKeyword = None)`
+fn get_linked_ref(call: &mut NativeCall<'_>) -> Result<NativeOutcome, NativeError> {
+    let form = call.self_identity()?;
+    let keyword = call.object(0)?.map(|object| call.identity(object));
+    let linked = call.host.linked_ref(&form, keyword.as_ref());
+    returns(call.host_object(linked))
+}
+
+/// `BlockActivation(bool abBlocked = true, bool abHideActivateText = false)`
+fn block_activation(call: &mut NativeCall<'_>) -> Result<NativeOutcome, NativeError> {
+    let target = call.self_identity()?;
+    let blocked = call.bool(0)?;
+    let hide_text = call.bool(1)?;
+    call.emit(ScriptEffect::BlockActivation {
+        target,
+        blocked,
+        hide_text,
+    });
+    done()
+}
+
+/// `bool Is3DLoaded()`
+fn is_3d_loaded(call: &mut NativeCall<'_>) -> Result<NativeOutcome, NativeError> {
+    let form = call.self_identity()?;
+    returns(Value::Bool(call.host.is_3d_loaded(&form)))
+}

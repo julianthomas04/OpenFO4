@@ -135,13 +135,7 @@ fn constant(stored: &pex::Value, ty: &TypeRef) -> Value {
         pex::Value::Float(number) => Value::Float(*number),
         pex::Value::Bool(flag) => Value::Bool(*flag),
     };
-    match (ty, &literal) {
-        (TypeRef::Int, _) => Value::Int(value::to_int(&literal)),
-        (TypeRef::Float, _) => Value::Float(value::to_float(&literal)),
-        (TypeRef::Bool, _) => Value::Bool(literal.is_truthy()),
-        (TypeRef::String, Value::Str(_)) | (TypeRef::Var, _) => literal,
-        _ => ty.default_value(),
-    }
+    value::coerce_literal(literal, ty)
 }
 
 struct TypeParser {
@@ -210,9 +204,7 @@ impl ClassScope<'_> {
             }
         };
         Ok(PropertyDef {
-            name: property.name.clone(),
             ty: self.types.parse(&property.type_name),
-            readable: property.is_readable(),
             writable: property.is_writable(),
             access,
         })
@@ -254,7 +246,6 @@ impl ClassScope<'_> {
             script: self.types.script.clone(),
             state: state.clone(),
             is_native: function.is_native,
-            is_global: function.is_global,
             params: local_types[..function.params.len()].to_vec(),
             return_type: self.types.parse(&function.return_type),
             local_types,

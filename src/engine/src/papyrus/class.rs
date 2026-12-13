@@ -31,9 +31,7 @@ pub(crate) struct VariableDef {
 }
 
 pub(crate) struct PropertyDef {
-    pub name: Name,
     pub ty: TypeRef,
-    pub readable: bool,
     pub writable: bool,
     pub access: PropertyAccess,
 }
@@ -66,7 +64,6 @@ pub(crate) struct FunctionDef {
     /// Empty for the default state and for property accessors.
     pub state: Name,
     pub is_native: bool,
-    pub is_global: bool,
     pub params: Vec<TypeRef>,
     pub return_type: TypeRef,
     /// The types of the parameters followed by those of the locals.
@@ -78,10 +75,6 @@ pub(crate) struct FunctionDef {
 }
 
 impl ScriptClass {
-    pub fn name(&self) -> &Name {
-        &self.name
-    }
-
     /// The function `name` as seen in `state`: the state's own or inherited version first, then
     /// the default state's.
     ///

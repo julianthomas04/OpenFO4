@@ -205,6 +205,18 @@ pub(crate) fn cast(value: &Value, target: &TypeRef, objects: &mut dyn ObjectMode
     }
 }
 
+/// A literal (a stored default or an attached property value) as a value of its declared type:
+/// scalars are cast, a string stays only in string and var slots, anything else is the default.
+pub(crate) fn coerce_literal(literal: Value, ty: &TypeRef) -> Value {
+    match (ty, &literal) {
+        (TypeRef::Int, _) => Value::Int(to_int(&literal)),
+        (TypeRef::Float, _) => Value::Float(to_float(&literal)),
+        (TypeRef::Bool, _) => Value::Bool(literal.is_truthy()),
+        (TypeRef::String, Value::Str(_)) | (TypeRef::Var, _) => literal,
+        _ => ty.default_value(),
+    }
+}
+
 /// The `is` opcode. ASSUMED: true when the value is not None and its runtime kind is the target
 /// (no numeric widening); an object when it casts to the target; anything non-None is a `Var`.
 pub(crate) fn is_type(value: &Value, target: &TypeRef, objects: &mut dyn ObjectModel) -> bool {
@@ -252,6 +264,15 @@ pub(crate) fn to_float(value: &Value) -> f32 {
 /// ASSUMED: floats print with six decimals like C `%f` (`1.000000`); arrays print as
 /// `[a, b]`; structs as `[Script#Struct <member=value, ...>]`.
 pub(crate) fn display(value: &Value, objects: &dyn DescribeObject) -> String {
+    display_nested(value, objects, 0)
+}
+
+/// Var members can make a struct or array contain itself, so nesting is cut off instead of
+/// recursing forever.
+const MAX_DISPLAY_NESTING: usize = 8;
+
+fn display_nested(value: &Value, objects: &dyn DescribeObject, depth: usize) -> String {
+    let nested = |item: &Value| display_nested(item, objects, depth + 1);
     match value {
         Value::None => "None".to_owned(),
         Value::Int(value) => value.to_string(),
@@ -260,6 +281,7 @@ pub(crate) fn display(value: &Value, objects: &dyn DescribeObject) -> String {
         Value::Bool(false) => "False".to_owned(),
         Value::Str(text) => text.to_string(),
         Value::Object(object) => objects.describe_object(*object),
+        Value::Struct(_) | Value::Array(_) if depth >= MAX_DISPLAY_NESTING => "[...]".to_owned(),
         Value::Struct(structure) => {
             let structure = structure.borrow();
             let members: Vec<String> = structure
@@ -267,17 +289,12 @@ pub(crate) fn display(value: &Value, objects: &dyn DescribeObject) -> String {
                 .members
                 .iter()
                 .zip(&structure.members)
-                .map(|(member, value)| format!("{}={}", member.name, display(value, objects)))
+                .map(|(member, value)| format!("{}={}", member.name, nested(value)))
                 .collect();
             format!("[{} <{}>]", structure.ty.name, members.join(", "))
         }
         Value::Array(array) => {
-            let items: Vec<String> = array
-                .borrow()
-                .items
-                .iter()
-                .map(|item| display(item, objects))
-                .collect();
+            let items: Vec<String> = array.borrow().items.iter().map(nested).collect();
             format!("[{}]", items.join(", "))
         }
     }
@@ -712,6 +729,14 @@ mod tests {
                 "{value:?} is {ty}"
             );
         }
+    }
+
+    #[test]
+    fn a_struct_that_contains_itself_prints_without_recursing_forever() {
+        let structure = StructRef::new(point_type());
+        structure.borrow_mut().members[1] = Value::Struct(structure.clone());
+        let text = display(&Value::Struct(structure), &Objects);
+        assert!(text.ends_with("[...]>]>]>]>]>]>]>]>]"), "{text}");
     }
 
     #[test]
