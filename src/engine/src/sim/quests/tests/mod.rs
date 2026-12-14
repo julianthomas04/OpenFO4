@@ -5,6 +5,7 @@ mod atomicity;
 mod attack_aliases;
 mod attack_fill_edges;
 mod attack_order;
+mod attack_p5_view;
 mod attack_script_vars;
 mod attack_sim;
 mod attack_stages;

@@ -67,6 +67,8 @@ pub mod pipboy;
 pub mod pipboy_capture;
 pub mod placed_light;
 pub mod post;
+#[cfg(test)]
+mod attack_p5_quest_texts;
 mod quest_feedback;
 mod quest_panel;
 pub mod ragdoll_debug_panel;
