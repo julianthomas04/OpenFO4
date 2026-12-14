@@ -46,6 +46,7 @@ fn clips() -> TestClips {
             "Behaviors/Third.hkx.Ready",
             constant_clip("ThirdReady", 1.0, 5.0),
         )
+        .with("Other.hkx", constant_clip("Other", 1.0, 7.0))
         .with("Firing.hkx", constant_clip("Firing", 1.0, 9.0))
         .with(
             "Entered.hkx",
@@ -263,6 +264,131 @@ fn halfway_from_gun_to_melee() -> BehaviorInstance {
     instance
 }
 
+/// A root machine whose state `Slot` holds the swap node and whose state `Other` plays a clip
+/// (x = 7). `Leave` and `Return` switch between the two at once; `Again` enters `Slot` again from
+/// itself with a blend over 0.4 s.
+fn slotted_root() -> BehaviorFile {
+    let mut graph = Graph::new("Behaviors/Root.hkx");
+    let leave = graph.event("Leave");
+    let back = graph.event("Return");
+    let again = graph.event("Again");
+    graph.event("Fire");
+    graph.variable("Speed", "real", json!(0.0));
+    let swap = graph.node("BSBehaviorGraphSwapGenerator", Some("Swap"), json!({}));
+    let other_clip = graph.clip("OtherClip", "Other.hkx", "looping");
+    let effect = graph.self_transition_effect(0.4, "linear", "default", "blend");
+    let slot = graph.state(
+        "Slot",
+        0,
+        swap,
+        vec![
+            transition(leave, 1),
+            transition_with(again, 0, None, Some(effect), &[]),
+        ],
+    );
+    let other = graph.state("Other", 1, other_clip, vec![transition(back, 0)]);
+    let machine = graph.machine("Root", &[slot, other], 0, vec![]);
+    graph.file(machine)
+}
+
+/// Leaving the state that holds the swap node ends the graphs blending out with the rest: the
+/// swapped-in graph starts afresh on return, with nothing fading out under it.
+#[test]
+fn leaving_the_state_that_holds_the_swap_ends_the_graphs_blending_out() {
+    let mut instance = instance(&slotted_root(), &mut clips());
+    instance
+        .swap_graph(GUN, &mut behaviors(), &mut clips())
+        .unwrap();
+    tick(&mut instance, 0.1);
+    swap_blending(&mut instance, MELEE, 0.4);
+    tick(&mut instance, 0.1);
+
+    assert_close(root_x(&tick_event(&mut instance, 0.1, "Leave")), 7.0);
+    assert_close(root_x(&tick_event(&mut instance, 0.1, "Return")), 3.0);
+}
+
+/// A state holding the swap node cannot be set aside to fade out of: entering it again from
+/// itself with a blend restarts it, and the swapped-in graph starts afresh.
+#[test]
+fn a_state_holding_the_swap_restarts_when_it_is_entered_again_with_a_blend() {
+    let mut instance = instance(&slotted_root(), &mut clips());
+    instance
+        .swap_graph(GUN, &mut behaviors(), &mut clips())
+        .unwrap();
+    assert_close(root_x(&tick_event(&mut instance, 0.1, "Fire")), 9.0);
+
+    assert_close(root_x(&tick_event(&mut instance, 0.1, "Again")), 2.0);
+}
+
+/// A swap whose entry event is not the first event the new graph receives: an event the new graph
+/// raises as it starts comes before it, and does not decide how the old graph gives way.
+#[test]
+fn an_event_before_the_entry_event_does_not_decide_how_the_old_graph_gives_way() {
+    let mut behaviors = TestBehaviors::default()
+        .with(GUN, weapon_graph("Behaviors/Gun.hkx"))
+        .with(ENTERED, announcing_entered_graph("Behaviors/Entered.hkx"));
+    let mut instance = instance(&swap_root(), &mut clips());
+    instance
+        .swap_graph(GUN, &mut behaviors, &mut clips())
+        .unwrap();
+    tick(&mut instance, 0.1);
+    instance
+        .swap_graph_blending(
+            ENTERED,
+            &mut behaviors,
+            &mut clips(),
+            SwapBlend::EntryTransition("Equip"),
+        )
+        .unwrap();
+    let equip = event(&instance, "Equip");
+    instance.raise_after_advance(equip);
+
+    let blended: Vec<f32> = (0..2).map(|_| root_x(&tick(&mut instance, 0.1))).collect();
+    for (actual, expected) in blended.iter().zip([2.0, 2.15625]) {
+        assert_close(*actual, expected);
+    }
+}
+
+/// Two blends that end in the same tick end both graphs blending out in it.
+#[test]
+fn graphs_blending_out_under_blends_that_end_together_stop_together() {
+    let mut behaviors = TestBehaviors::default()
+        .with(GUN, weapon_graph("Behaviors/Gun.hkx"))
+        .with(PINGING, pinging_graph("Behaviors/Pinging.hkx"))
+        .with(MELEE, weapon_graph("Behaviors/Melee.hkx"));
+    let mut instance = instance(&swap_root(), &mut clips());
+    instance
+        .swap_graph(GUN, &mut behaviors, &mut clips())
+        .unwrap();
+    tick(&mut instance, 0.1);
+    let mut swap_to = |instance: &mut BehaviorInstance, target: &str, seconds: f32| {
+        instance
+            .swap_graph_blending(
+                target,
+                &mut behaviors,
+                &mut clips(),
+                SwapBlend::Linear(seconds),
+            )
+            .unwrap();
+    };
+    swap_to(&mut instance, PINGING, 0.4);
+    let mut pings = Vec::new();
+    for tick_index in 0..5 {
+        if tick_index == 2 {
+            swap_to(&mut instance, MELEE, 0.2);
+        }
+        let output = tick(&mut instance, 0.1);
+        pings.push(
+            output
+                .annotations
+                .iter()
+                .filter(|annotation| annotation.text == "Ping")
+                .count(),
+        );
+    }
+    assert_eq!(pings, [1, 1, 1, 0, 0]);
+}
+
 /// A swap asked for while a blend runs chains a blend over it: the graphs blending out keep
 /// fading on their own clocks under the new one, and a graph that has faded in fully ends the
 /// graphs under it. At 0.1 s into the second blend `GUN` is 0.75 faded out under `MELEE`, and
@@ -400,6 +526,32 @@ fn entered_graph(file: &str, event_mode: &str) -> BehaviorFile {
     let effect = graph.self_transition_effect(0.4, "smooth", event_mode, "blend");
     let clip = graph.clip("EnteredClip", "Entered.hkx", "looping");
     let entered = graph.state("Entered", 0, clip, vec![]);
+    let inner = graph.machine(
+        "Inner",
+        &[entered],
+        0,
+        vec![transition_with(
+            equip,
+            0,
+            None,
+            Some(effect),
+            &["allowSelfTransitionByTransitionFromAnyState"],
+        )],
+    );
+    let wrapped = graph.state("Wrapped", 0, inner, vec![]);
+    let outer = graph.machine("Outer", &[wrapped], 0, vec![]);
+    graph.file(outer)
+}
+
+/// [`entered_graph`] whose state raises `Entered` as it is entered, before any event reaches it.
+fn announcing_entered_graph(file: &str) -> BehaviorFile {
+    let mut graph = Graph::new(file);
+    let equip = graph.event("Equip");
+    let announce = graph.event("Entered");
+    let effect = graph.self_transition_effect(0.4, "smooth", "default", "blend");
+    let clip = graph.clip("EnteredClip", "Entered.hkx", "looping");
+    let entered = graph.state("Entered", 0, clip, vec![]);
+    graph.notify_on_enter(entered, announce);
     let inner = graph.machine(
         "Inner",
         &[entered],
