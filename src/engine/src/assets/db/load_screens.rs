@@ -118,7 +118,8 @@ impl ScreenRow {
 
 fn load_screens(conn: &Connection) -> anyhow::Result<Vec<LoadScreen>> {
     let transforms = load_transforms(conn)?;
-    let mut conditions = load_conditions(conn, "load_screen_conditions", "screen", "load screen")?;
+    let mut conditions =
+        load_conditions::<String>(conn, "load_screen_conditions", "screen", "load screen")?;
     let rows = collect_rows(
         conn,
         "SELECT l.form_key, l.editor_id, l.tip, l.model, l.flags, l.transform, l.rotation_min, \

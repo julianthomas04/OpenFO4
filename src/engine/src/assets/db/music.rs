@@ -231,7 +231,8 @@ struct TrackRow {
 
 fn load_tracks(conn: &Connection) -> anyhow::Result<Vec<MusicTrack>> {
     let mut layers = load_layers(conn)?;
-    let mut conditions = load_conditions(conn, "music_track_conditions", "track", "music track")?;
+    let mut conditions =
+        load_conditions::<String>(conn, "music_track_conditions", "track", "music track")?;
     let rows = collect_rows(
         conn,
         "SELECT form_key, editor_id, track_type, duration, fade_out, file_key \

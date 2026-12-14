@@ -2,8 +2,11 @@
 //! stores conditions. Values are raw Bethesda units; evaluation lives in `crate::conditions`.
 
 use std::collections::HashMap;
+use std::fmt::Display;
+use std::hash::Hash;
 
 use rusqlite::Connection;
+use rusqlite::types::FromSql;
 
 use crate::assets::db::rows::{collect_rows, flag, narrow, real32, required};
 
@@ -55,8 +58,8 @@ impl Condition {
     }
 }
 
-struct ConditionRow {
-    track: String,
+struct ConditionRow<K> {
+    owner: K,
     ord: i64,
     function: i64,
     compare_op: i64,
@@ -71,12 +74,14 @@ struct ConditionRow {
     param3: Option<i64>,
 }
 
-pub(crate) fn load_conditions(
+/// The conditions of `table` grouped by the value of `owner_column`: a form key for most tables,
+/// an integer row id for the tables whose owner has no form of its own.
+pub(crate) fn load_conditions<K: FromSql + Eq + Hash + Display>(
     conn: &Connection,
     table: &str,
     owner_column: &str,
     owner_label: &str,
-) -> anyhow::Result<HashMap<String, Vec<Condition>>> {
+) -> anyhow::Result<HashMap<K, Vec<Condition>>> {
     let rows = collect_rows(
         conn,
         &format!(
@@ -86,7 +91,7 @@ pub(crate) fn load_conditions(
         ),
         |row| {
             Ok(ConditionRow {
-                track: row.get(0)?,
+                owner: row.get(0)?,
                 ord: row.get(1)?,
                 function: row.get(2)?,
                 compare_op: row.get(3)?,
@@ -110,9 +115,9 @@ pub(crate) fn load_conditions(
             })
         },
     )?;
-    let mut grouped: HashMap<String, Vec<Condition>> = HashMap::new();
+    let mut grouped: HashMap<K, Vec<Condition>> = HashMap::new();
     for row in rows {
-        let name = format!("{owner_label} {} condition {}", row.track, row.ord);
+        let name = format!("{owner_label} {} condition {}", row.owner, row.ord);
         let comparand = match (row.compare_value, row.compare_global) {
             (Some(value), None) => Comparand::Value(real32(value)),
             (None, Some(global)) => Comparand::Global(global),
@@ -135,7 +140,7 @@ pub(crate) fn load_conditions(
             param2: row.param2,
             param3: row.param3,
         };
-        grouped.entry(row.track).or_default().push(condition);
+        grouped.entry(row.owner).or_default().push(condition);
     }
     Ok(grouped)
 }
@@ -201,7 +206,7 @@ mod tests {
     }
 
     fn load(conn: &Connection) -> Vec<Condition> {
-        load_conditions(
+        load_conditions::<String>(
             conn,
             "sound_descriptor_conditions",
             "descriptor",
@@ -229,7 +234,7 @@ mod tests {
     fn a_negative_stored_flags_value_is_rejected_by_naming_the_condition() {
         let conn = connection_with_conditions(&[(4, -1)]);
 
-        let error = load_conditions(
+        let error = load_conditions::<String>(
             &conn,
             "sound_descriptor_conditions",
             "descriptor",
@@ -241,6 +246,40 @@ mod tests {
         assert!(
             message.contains("condition 4") && message.contains("flags -1"),
             "{message}"
+        );
+    }
+
+    #[test]
+    fn conditions_are_grouped_by_an_integer_owner_and_errors_name_it() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        conn.execute_batch(
+            "INSERT INTO quest_log_entry_conditions \
+             (entry, ord, function, compare_op, or_flag, compare_value, run_on) VALUES \
+             (7, 1, 12, 0, 0, 1.0, 0), (7, 0, 11, 0, 0, 1.0, 0), (9, 0, 13, 0, 0, 1.0, 0);",
+        )
+        .unwrap();
+
+        let grouped =
+            load_conditions::<i64>(&conn, "quest_log_entry_conditions", "entry", "log entry")
+                .unwrap();
+
+        let functions = |owner: i64| {
+            grouped[&owner]
+                .iter()
+                .map(|c| c.function)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!((functions(7), functions(9)), (vec![11, 12], vec![13]));
+
+        conn.execute_batch("UPDATE quest_log_entry_conditions SET compare_op = 9 WHERE entry = 9;")
+            .unwrap();
+        let error =
+            load_conditions::<i64>(&conn, "quest_log_entry_conditions", "entry", "log entry")
+                .unwrap_err();
+        assert!(
+            format!("{error:#}").contains("log entry 9 condition 0"),
+            "{error:#}"
         );
     }
 }

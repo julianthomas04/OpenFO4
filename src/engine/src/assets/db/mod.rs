@@ -31,6 +31,7 @@ pub mod navigation_meshes;
 pub mod npc_factions;
 pub mod perks;
 pub mod placed_objects;
+pub mod quests;
 mod rows;
 pub mod schema;
 pub mod sound_catalog;
@@ -149,6 +150,16 @@ impl DbClient {
             return Ok(None);
         }
         load_screens::LoadScreenCatalog::from_connection(&self.conn, self.schema).map(Some)
+    }
+
+    /// The quests with their aliases and the location reference data, or `None` for a database
+    /// converted before the installer exported them; errors when a row is malformed.
+    #[instrument(skip(self))]
+    pub fn get_quest_catalog(&self) -> anyhow::Result<Option<quests::QuestCatalog>> {
+        if !self.schema.quest_tables_present {
+            return Ok(None);
+        }
+        quests::QuestCatalog::from_connection(&self.conn, self.schema).map(Some)
     }
 
     /// The ambient music tables; errors when the installer has not extracted them.

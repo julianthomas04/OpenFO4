@@ -172,7 +172,7 @@ fn load_descriptors(conn: &Connection) -> anyhow::Result<HashMap<String, SoundDe
     )? {
         children.entry(descriptor).or_default().push(child);
     }
-    let mut conditions = load_conditions(
+    let mut conditions = load_conditions::<String>(
         conn,
         "sound_descriptor_conditions",
         "descriptor",
