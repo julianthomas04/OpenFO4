@@ -182,6 +182,7 @@ impl ContainerMenuOverlay {
         if let Some(action) = self.bindings.action(code, pressed, repeat, quantity_open) {
             controller::apply(
                 action,
+                self.screen.first_shown(),
                 world,
                 &self.sound_records,
                 &self.notices,
@@ -210,6 +211,7 @@ impl ContainerMenuOverlay {
         for action in actions {
             controller::apply(
                 action,
+                self.screen.first_shown(),
                 world,
                 &self.sound_records,
                 &self.notices,

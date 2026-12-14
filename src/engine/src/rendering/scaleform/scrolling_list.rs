@@ -730,6 +730,11 @@ impl ListState {
         self.scroll
     }
 
+    /// Drops the selection and keeps the scroll position, as a list's `selectedIndex` of -1 does.
+    pub fn deselect(&mut self) {
+        self.selected = None;
+    }
+
     /// Re-establishes the list after its entries changed: the selection stays inside the list
     /// and the scroll position at most the highest one.
     pub fn invalidate(&mut self, view: &ListView<'_>) {

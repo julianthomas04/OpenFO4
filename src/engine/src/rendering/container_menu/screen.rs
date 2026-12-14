@@ -201,17 +201,26 @@ impl ContainerMenuScreen {
             .bar_painted_by_rows()
     }
 
-    /// Brings each list's shown selection and scroll position to the sim's selection.
+    /// Brings each list's shown selection and scroll position to the sim's selection; a pane
+    /// without one shows none and keeps its scroll position.
     fn follow_selection(&mut self, snapshot: &ContainerMenuSnapshot<'_>) {
         for pane in PANES {
             let mut state = self.lists[index(pane)];
             let view = self.view(pane, snapshot);
             state.invalidate(&view);
-            if !snapshot.stacks(pane).is_empty() {
-                state.select(&view, snapshot.selected(pane));
+            match snapshot.selected(pane) {
+                Some(row) => {
+                    state.select(&view, row);
+                }
+                None => state.deselect(),
             }
             self.lists[index(pane)] = state;
         }
+    }
+
+    /// The first row each list shows, by [`Pane::index`]: what a switch to it selects.
+    pub fn first_shown(&self) -> [usize; 2] {
+        self.lists.map(|state| state.scroll())
     }
 
     /// Turns a window event into the screen's actions: the pointer resting on a row points the

@@ -122,9 +122,11 @@ fn close(world: &mut ScreenWorld<'_>, feedback: &mut ScreenFeedback) {
 }
 
 /// Carries out what the screen asks for, with the interface sound the movie plays for it: a new
-/// selection plays the focus sound, a switch of panes the sound of its side.
+/// selection plays the focus sound, a switch of panes the sound of its side;
+/// `first_shown` is the first row each list shows (see [`SimWorld::switch_container_menu_pane`]).
 pub fn apply(
     action: ScreenAction,
+    first_shown: [usize; 2],
     world: &mut ScreenWorld<'_>,
     sounds: &SoundRecords,
     notices: &ScreenNotices,
@@ -142,7 +144,10 @@ pub fn apply(
             }
         }
         ScreenAction::SwitchTo(pane) => {
-            if world.sim.switch_container_menu_pane(pane) {
+            if world
+                .sim
+                .switch_container_menu_pane(pane, first_shown[pane.index()])
+            {
                 feedback.sound(match pane {
                     Pane::Player => sounds.to_player.as_deref(),
                     Pane::Container => sounds.to_container.as_deref(),
@@ -282,6 +287,7 @@ mod tests {
         let mut feedback = ScreenFeedback::default();
         apply(
             ScreenAction::TakeAll,
+            [0, 0],
             &mut world,
             &SoundRecords::default(),
             &notices,
