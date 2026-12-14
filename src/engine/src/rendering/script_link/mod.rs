@@ -313,15 +313,15 @@ impl ScriptLink {
         self.world.key_of(entity)
     }
 
-    /// `taker` took the item `key` into its inventory: its scripts get `OnContainerChanged` with
-    /// the taker as the new container and no old one.
+    /// `taker` took the item `key` into its inventory: its 3D leaves the world, and its scripts
+    /// get `OnContainerChanged` with the taker as the new container and no old one.
     ///
-    /// ASSUMED: a pick-up sends `OnActivate` (before the item moves) and then
-    /// `OnContainerChanged`, and no `OnUnload`.
+    /// ASSUMED: a pick-up sends `OnActivate` (before the item moves), then `OnUnload` (its 3D
+    /// leaves), then `OnContainerChanged`.
     pub(crate) fn taken(&mut self, key: &str, taker: &HostIdentity) {
+        self.set_drawn(key, false);
         if let Some(state) = self.world.state_mut(key) {
             state.placed = false;
-            state.drawn = false;
         }
         self.post(
             "OnContainerChanged",

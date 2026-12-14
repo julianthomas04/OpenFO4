@@ -1479,7 +1479,6 @@ fn a_reference_the_engine_cannot_draw_is_not_3d_loaded_after_enable() {
 /// leaves and comes back, the engine draws it again (a cell forgets what was taken from it), and
 /// the scripts hear a second `OnLoad` without an `OnUnload` in between.
 #[test]
-#[ignore = "open defect: a taken item hears OnLoad twice without OnUnload after its cell reloads"]
 fn a_taken_item_whose_cell_reloads_hears_onload_and_onunload_strictly_in_turn() {
     let mut link = link_with(base_types().add(lifecycle()));
     let cell = Arc::new(CellScripts {
