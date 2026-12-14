@@ -6,6 +6,8 @@
 pub const LOG_TARGET: &str = "openfo4::papyrus";
 
 #[cfg(test)]
+mod attack_events_tests;
+#[cfg(test)]
 mod attack_tests;
 mod class;
 mod code;
