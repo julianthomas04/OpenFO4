@@ -1,6 +1,8 @@
-//! The player's own animation, stepped once per drawn frame as vanilla steps its graphs: signals
-//! and commands derived from the player controller, the Pip-Boy and the inventory feed an
-//! [`ActorAnimator`]; the pose and the animation events go out to rendering and audio.
+//! The player's own animation, stepped once per drawn frame: signals and commands derived from the
+//! player controller, the Pip-Boy and the inventory feed an [`ActorAnimator`]; the pose and the
+//! animation events go out to rendering and audio. Only the original's look damper (its rise over
+//! the same number of frames at 30 and 40 fps) and the logged first-person graph variables were
+//! measured; that its other graphs step once per drawn frame as well is assumed.
 
 use std::collections::HashMap;
 use std::f32::consts::{PI, TAU};
@@ -1515,8 +1517,8 @@ mod tests {
         );
     }
 
-    /// Vanilla steps the graph and its dampers once per drawn frame: the look sway rises over the
-    /// same number of frames at any frame rate (hold-out capture, `self-animation_turn-reading-2.md`
+    /// The look sway rises over the same number of frames at any frame rate in the original
+    /// (hold-out capture, `self-animation_turn-reading-2.md`
     /// section 2: R22-30 / R22 = 1.30, against 1.33 for one update per frame and 1.00 for updates
     /// per second). The damper's own step response reaches 90 % at its 13th update and peaks at
     /// 1.21 times the input at its 30th.
