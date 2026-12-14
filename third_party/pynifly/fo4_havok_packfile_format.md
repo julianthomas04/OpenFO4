@@ -220,8 +220,11 @@ Rigid body definition — shape pointer, position, and orientation.
 - The body transform does not place the shape. Vertices are local to the
   NIF node that owns the body, and that node's world transform places them.
   The body's rotation and position match the node only for some bodies.
-- **Sphere shapes**: the shape object has no geometry, just a radius. The
-  body position is the sphere center in Havok space.
+- **Sphere shapes**: the decoder reads only the radius from the shape
+  object; whether it stores a centre is not decoded. The body position is
+  zero or the owning node's position for most sphere bodies and differs from
+  both for some, so it does not give the centre either. The converter
+  centres a body sphere on its owning node.
 
 ## ShapeEntry (0x10 bytes per body)
 
@@ -356,7 +359,7 @@ layout: an hkArray of instances at +0x60, with 0x80 bytes per instance.
 | Offset | Size | Field |
 |--------|------|-------|
 | 0x00 | 48 | rotation, three column vectors (x, y, z, w) float32 |
-| 0x30 | 16 | translation (x, y, z) float32; w is 0.5 plus a small integer |
+| 0x30 | 16 | translation (x, y, z) float32; w is a float in [0.5, 1) whose low mantissa bits hold a small integer |
 | 0x40 | 16 | scale (x, y, z) float32 |
 | 0x50 | 8 | child shape pointer (global fixup) |
 

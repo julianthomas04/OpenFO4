@@ -233,10 +233,10 @@ _PIVOT_TOLERANCE_FRACTION = 0.02
 _PIVOT_TOLERANCE_FLOOR = 0.01
 _MAX_REPORTED_DEFECTS = 5
 
-# FO4 shape vertices are node-local: the Havok BodyCInfo pose is redundant with the
-# owning NiNode's world transform (its rotation equals the node's world rotation; its
-# position is a centre-of-mass hint or zero). Re-applying it would double-rotate mirrored
-# statics (RedRExtAllMirror01, RedRExtFlr03), whose visual verts are pre-baked. So a
+# FO4 shape vertices are node-local: the Havok BodyCInfo pose does not place the shape. It
+# matches the owning NiNode's world transform only for some bodies; its position is often
+# zero, and applying it would double-rotate mirrored statics (RedRExtAllMirror01,
+# RedRExtFlr03), whose visual verts are pre-baked. So a
 # top-level body transform is replaced by this identity and the owning node's full world
 # transform is applied instead (see _node_world_nif). Compound child transforms, compressed
 # meshes included, are instance-local and stay intact (see _instance_placement).
