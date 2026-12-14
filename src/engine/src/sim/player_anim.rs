@@ -12,7 +12,7 @@ use glam::Vec2;
 use super::pipboy::{ItemId, PipBoyModel, PipBoyPresence};
 use super::player::PlayerState;
 use super::ready_weapon::{ReadyEdge, ReadyKey};
-use super::{FIXED_DT, SimWorld};
+use super::{FIXED_DT, MAX_FRAME_SECONDS, SimWorld};
 use crate::anim::actor::{ActorAnimator, ActorCommand, ActorEvent, FootMark, LocomotionSignals};
 use crate::anim::skeleton::Trs;
 use crate::assets::db::weapon_sounds::WeaponEquipSounds;
@@ -414,8 +414,9 @@ fn wrap_angle(angle: f32) -> f32 {
 }
 
 /// The seconds a drawn frame of `frame_dt` steps the animation by; `None` for a frame without time.
+/// The cap is the one the fixed steps run under, so that the feet keep pace with the movement.
 fn frame_step(frame_dt: f32) -> Option<f32> {
-    (frame_dt.is_finite() && frame_dt > 0.0).then_some(frame_dt)
+    (frame_dt.is_finite() && frame_dt > 0.0).then_some(frame_dt.min(MAX_FRAME_SECONDS))
 }
 
 /// What the animation sees of the player at the end of a frame; `launched` tells whether any
@@ -667,7 +668,7 @@ mod tests {
     use crate::sim::test_world::{
         SPAWN_AT, flat_world, hold, position, prop_box, running, spawned_at, tick, world_with,
     };
-    use crate::sim::{FIXED_DT, PlayerInput, SimCommand};
+    use crate::sim::{FIXED_DT, MAX_SUBSTEPS_PER_TICK, PlayerInput, SimCommand};
 
     fn animated_player() -> SimWorld {
         let mut sim = spawned_at(flat_world(), SPAWN_AT);
@@ -1518,9 +1519,8 @@ mod tests {
     }
 
     /// The look sway rises over the same number of frames at any frame rate in the original
-    /// (hold-out capture, `self-animation_turn-reading-2.md`
-    /// section 2: R22-30 / R22 = 1.30, against 1.33 for one update per frame and 1.00 for updates
-    /// per second). The damper's own step response reaches 90 % at its 13th update and peaks at
+    /// (hold-out capture, `self-animation_turn-reading-2.md` section 2: R22-30 / R22 = 1.30,
+    /// against 1.33 for one update per frame and 1.00 for updates per second). The damper's own step response reaches 90 % at its 13th update and peaks at
     /// 1.21 times the input at its 30th.
     #[test]
     fn the_look_damper_reaches_90_percent_after_13_drawn_frames_and_peaks_at_frame_30_at_any_frame_rate()
@@ -1619,6 +1619,63 @@ mod tests {
             PipBoyPresence::Raising,
             "the first raise's time does not count towards the second"
         );
+    }
+
+    /// The clip time of the test graph's idle clip.
+    fn idle_clip_time(sim: &SimWorld) -> f32 {
+        sim.player_active_clip_states()
+            .iter()
+            .find(|clip| clip.name.as_deref() == Some("Idle"))
+            .expect("the idle clip plays")
+            .time
+    }
+
+    /// Past the cap a frame moves the player by the time its fixed steps ran, so the animation
+    /// advances by that time as well, not by the longer frame.
+    #[test]
+    fn a_frame_longer_than_the_fixed_steps_may_run_advances_the_animation_by_the_time_they_ran() {
+        let mut sim = animated_player();
+        let before = idle_clip_time(&sim);
+        sim.tick(0.2);
+        assert_eq!(sim.stats().steps_last_tick, MAX_SUBSTEPS_PER_TICK);
+        let advanced = idle_clip_time(&sim) - before;
+        let simulated = MAX_SUBSTEPS_PER_TICK as f32 * FIXED_DT;
+        assert!(
+            (advanced - simulated).abs() < 1e-4,
+            "the animation advanced {advanced} s, the simulation {simulated} s"
+        );
+    }
+
+    /// Footsteps the walk makes over `distance` units at frames of `frame_dt` seconds.
+    fn footsteps_over_distance(frame_dt: f32, distance: f32) -> usize {
+        let mut sim = animated_player();
+        sim.drain_footsteps();
+        let start = position(&sim);
+        hold(&mut sim, running(0.0));
+        let mut footsteps = 0;
+        for _ in 0..10_000 {
+            sim.tick(frame_dt);
+            footsteps += sim.drain_footsteps().len();
+            if position(&sim).distance(start) >= distance {
+                return footsteps;
+            }
+        }
+        panic!("the player did not walk {distance} units at frames of {frame_dt} s");
+    }
+
+    /// Below 15 fps the movement slows down; the feet must slow down with it, or they slide.
+    #[test]
+    fn footsteps_per_distance_stay_the_same_below_15_fps() {
+        let distance = 120.0;
+        let at_60_fps = footsteps_over_distance(1.0 / 60.0, distance);
+        assert!(at_60_fps >= 4, "the walk makes {at_60_fps} footsteps");
+        for frame_dt in [0.1, 0.2] {
+            let slow = footsteps_over_distance(frame_dt, distance);
+            assert!(
+                slow.abs_diff(at_60_fps) <= 1,
+                "{slow} footsteps at frames of {frame_dt} s, {at_60_fps} at 60 fps"
+            );
+        }
     }
 
     /// The graph's jump state, entered by the `jumpStart` the animation sends for a launch.

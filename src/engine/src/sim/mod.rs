@@ -145,6 +145,10 @@ pub const FIXED_DT: f32 = 1.0 / 60.0;
 /// slows down). Normal frame rates never reach it, so stepping is unchanged.
 const MAX_SUBSTEPS_PER_TICK: u32 = 4;
 
+/// The most time one frame advances the world and the player's animation by: the time of
+/// [`MAX_SUBSTEPS_PER_TICK`] fixed steps. A longer frame slows both down together.
+const MAX_FRAME_SECONDS: f32 = MAX_SUBSTEPS_PER_TICK as f32 * FIXED_DT;
+
 /// World-space size of one exterior cell. The streamer asserts its own
 /// constant equals this one (single contract, two modules).
 pub const CELL_SIZE_WORLD: f32 = 409.6;
@@ -744,8 +748,8 @@ impl SimWorld {
     /// worth of time so a slow frame never spirals into ever more catch-up
     /// steps (each step makes the next frame slower); beyond the cap the sim
     /// runs in slow motion rather than stalling the frame. The player's
-    /// animation steps once per call, after the fixed steps, by the whole
-    /// `frame_dt`: vanilla steps the graph once per drawn frame. The per-substep and
+    /// animation steps once per call, after the fixed steps, by `frame_dt` capped like the
+    /// steps, so animation and movement slow down together below 15 fps. The per-substep and
     /// per-command spans are `trace` level: see them with
     /// `RUST_LOG=openfo4=trace OPENFO4_LOG_SPANS=1`.
     pub fn tick(&mut self, frame_dt: f32) {
@@ -763,9 +767,8 @@ impl SimWorld {
             self.steps_last_tick = 0;
             return;
         }
-        let max_accumulated = MAX_SUBSTEPS_PER_TICK as f32 * FIXED_DT;
         let wanted = self.accumulator + frame_dt.max(0.0);
-        let dropped = wanted - max_accumulated;
+        let dropped = wanted - MAX_FRAME_SECONDS;
         if dropped > f32::EPSILON && !self.warned_substep_clamp {
             self.warned_substep_clamp = true;
             tracing::warn!(
@@ -773,7 +776,7 @@ impl SimWorld {
                 frame_dt * 1000.0
             );
         }
-        self.accumulator = wanted.min(max_accumulated);
+        self.accumulator = wanted.min(MAX_FRAME_SECONDS);
         let substeps_span =
             tracing::info_span!("sim_substeps", steps = tracing::field::Empty).entered();
         let mut steps = 0u32;
