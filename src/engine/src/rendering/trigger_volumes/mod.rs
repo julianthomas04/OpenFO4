@@ -160,8 +160,9 @@ impl TriggerOccupancy {
 
     /// Tests the player against every volume (a box test, then the exact shapes) and returns the
     /// edges since the last test, in key order. A reference that is not `live` (disabled or
-    /// destroyed) has no volume: the player is never inside it, and leaving it that way sends
-    /// nothing (ASSUMED: its 3D, and with it the trigger, is gone).
+    /// destroyed) has no volume: the player is never inside it, and the player inside when it
+    /// stopped being live leaves it (ASSUMED: its 3D, and with it the trigger, is gone, as when
+    /// its cell unloads), so enabling it again enters it again after a leave.
     pub(crate) fn detect(
         &mut self,
         player: &PlayerCapsule,
@@ -169,8 +170,7 @@ impl TriggerOccupancy {
     ) -> Vec<Crossing> {
         let mut crossings = Vec::new();
         for (key, volumes) in &self.volumes {
-            let is_live = live(key);
-            let now = is_live && volumes.iter().any(|volume| volume.touches(player));
+            let now = live(key) && volumes.iter().any(|volume| volume.touches(player));
             let was = self.inside.contains(key);
             if now && !was {
                 self.inside.insert(key.clone());
@@ -180,12 +180,10 @@ impl TriggerOccupancy {
                 });
             } else if !now && was {
                 self.inside.remove(key);
-                if is_live {
-                    crossings.push(Crossing {
-                        key: key.clone(),
-                        entered: false,
-                    });
-                }
+                crossings.push(Crossing {
+                    key: key.clone(),
+                    entered: false,
+                });
             }
         }
         crossings.sort_unstable_by(|a, b| a.key.cmp(&b.key));

@@ -2112,10 +2112,9 @@ fn a_disabled_trigger_is_not_set_off() {
 }
 
 /// The cell unload says a trigger leaving the world with the player inside is left (ASSUMED: its
-/// 3D is gone); a trigger disabled with the player inside leaves the world the same way, but is
-/// forgotten silently, so enabling it again enters it a second time with no leave between.
+/// 3D is gone); a trigger disabled with the player inside leaves the world the same way, so
+/// enabling it again enters it after a leave, not a second time in a row.
 #[test]
-#[ignore = "open defect: a trigger disabled with the player inside sends no OnTriggerLeave, and enabling it again sends a second OnTriggerEnter"]
 fn a_trigger_disabled_with_the_player_inside_and_enabled_again_alternates_enter_and_leave() {
     let mut link = trigger_link();
     let mut events = Vec::new();
