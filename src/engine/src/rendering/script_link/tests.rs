@@ -1133,8 +1133,9 @@ fn a_taken_item_is_not_3d_loaded() {
 /// What entering a cell costs per frame: its scripted references attach over several frames,
 /// each frame within the script budget (which also pays for following the cell in) plus the one
 /// step under way when it ran out, and the scripts the cell worker did not read ahead are read on
-/// the frame thread ("reads on demand", each a possible stall).
-fn measure_entering(cell_form_key: &str) {
+/// the frame thread ("reads on demand", each a possible stall). `slowest_allowed` covers the
+/// budget plus the costliest single step: linking one large script.
+fn measure_entering(cell_form_key: &str, slowest_allowed: Duration) {
     use crate::assets::db::test_support::installed_database;
     use crate::assets::{AssetRootEnv, resolve_asset_root};
     use crate::rendering::world_streamer::ScriptData;
@@ -1177,19 +1178,22 @@ fn measure_entering(cell_form_key: &str) {
         data.prefetch.reads_on_demand()
     );
     assert_eq!(link.queued(), 0);
-    assert!(slowest < Duration::from_millis(5), "{slowest:?}");
+    assert_eq!(data.prefetch.reads_on_demand(), 0);
+    assert!(slowest < slowest_allowed, "{slowest:?}");
 }
 
 #[test]
 #[ignore = "wall-clock measurement, run by hand; needs a converted installation with assets/scripts (OPENFO4_INSTALL_DIR)"]
 fn real_install_entering_the_start_cell_stays_within_one_frame_budget() {
-    measure_entering(VAULT_111_CRYO);
+    measure_entering(VAULT_111_CRYO, Duration::from_millis(5));
 }
 
 #[test]
 #[ignore = "wall-clock measurement, run by hand; needs a converted installation with assets/scripts (OPENFO4_INSTALL_DIR)"]
 fn real_install_entering_back_street_apparel_stays_within_one_frame_budget() {
-    measure_entering("04E4D6:Fallout4.esm");
+    // Linking WorkshopParentScript alone takes 7 to 8 ms with the engine unoptimised (test
+    // profile).
+    measure_entering("04E4D6:Fallout4.esm", Duration::from_millis(12));
 }
 
 // Attack tests of the wiring fixes (review of 2a4ac4e..0863723). The ignored ones demonstrate
