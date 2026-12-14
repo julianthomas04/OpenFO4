@@ -1877,3 +1877,56 @@ proptest::proptest! {
         proptest::prop_assert!(alternates && lifecycle.len().is_multiple_of(2), "{:?} from {:?}", lifecycle, steps);
     }
 }
+
+/// The work queued ahead of the first attach: preloads by name, then `ATTACH`.
+fn queued_until_the_attach(link: &Linked) -> Vec<String> {
+    let mut queued = Vec::new();
+    for work in &link.link.queue {
+        match work {
+            super::Work::Preload(name) => queued.push(name.clone()),
+            super::Work::Attach { .. } => {
+                queued.push("ATTACH".to_owned());
+                break;
+            }
+            super::Work::Post { .. } => {}
+        }
+    }
+    queued
+}
+
+/// `Chained` names `Second` in its code, `Second` names `Third`, and so on; another cell read
+/// the chain ahead further than an attach of `Chained` reaches.
+#[test]
+fn an_attach_preloads_the_scripts_its_code_reaches_before_it_runs_and_no_further_than_its_reach() {
+    use crate::assets::script_files::{SCRIPT_REACH, ScriptPrefetch};
+    use crate::papyrus::test_pex::func;
+    let reaching = |name: &str, reached: &str| {
+        script(name)
+            .parent("ObjectReference")
+            .function(func("F").local("x", reached))
+    };
+    let prefetch = Arc::new(ScriptPrefetch::new(
+        base_types()
+            .add(reaching("Chained", "Second"))
+            .add(reaching("Second", "Third"))
+            .add(reaching("Third", "Fourth"))
+            .add(reaching("Fourth", "Fifth"))
+            .add(script("Fifth").parent("ObjectReference"))
+            .source(),
+    ));
+    let mut link = started(ScriptLink::new(
+        Arc::clone(&prefetch),
+        Box::new(ScriptedRandom::silent()),
+        enables(),
+        Duration::from_millis(1),
+    ));
+    prefetch.read_ahead(["Chained"], SCRIPT_REACH + 2);
+    load(&mut link, &cell(&["R"], &[("R", "Chained")]));
+
+    link.tick_with_budget(0.0, &mut InstructionBudget::new(0));
+
+    assert_eq!(
+        queued_until_the_attach(&link),
+        ["Third", "Second", "Chained", "ATTACH"]
+    );
+}

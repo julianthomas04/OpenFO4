@@ -21,7 +21,7 @@ use std::collections::{HashSet, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use crate::assets::script_files::REFERENCE_SCRIPTS;
+use crate::assets::script_files::{REFERENCE_SCRIPTS, SCRIPT_REACH};
 use crate::papyrus::{
     Budget, HostForm, HostIdentity, LOG_TARGET, ScriptEffect, ScriptSource, ScriptVm, TimeBudget,
     Value, VmStats,
@@ -470,7 +470,7 @@ impl ScriptLink {
         let mut order = Vec::new();
         let mut seen = HashSet::new();
         for script in cell.scripts.get(&key).into_iter().flatten() {
-            preload_order(vm, &script.name, &mut seen, &mut order);
+            preload_order(vm, &script.name, SCRIPT_REACH, &mut seen, &mut order);
         }
         self.queue.push_front(Work::Attach {
             cell,
@@ -554,18 +554,30 @@ impl ScriptLink {
 }
 
 /// Appends `name` and what it needs to `order`, needed ones first: every script the read-ahead
-/// holds that `name` reaches, through parents and the scripts their code names. The read-ahead
-/// decides how far that goes (`script_files::SCRIPT_REACH`); the machine's own scripts and the
-/// ones nobody read ahead end the walk.
-fn preload_order(vm: &ScriptVm, name: &str, seen: &mut HashSet<String>, order: &mut Vec<String>) {
+/// holds that `name` reaches through parents and, `reach` steps deep, the scripts their code
+/// names (the read-ahead's own bound, `script_files::SCRIPT_REACH`, so an attach never queues a
+/// chain of scripts other cells read ahead). The machine's own scripts and the ones nobody read
+/// ahead end the walk.
+fn preload_order(
+    vm: &ScriptVm,
+    name: &str,
+    reach: usize,
+    seen: &mut HashSet<String>,
+    order: &mut Vec<String>,
+) {
     if vm.is_known(name) || !seen.insert(name.to_ascii_lowercase()) {
         return;
     }
     let Some(outline) = vm.outline(name) else {
         return;
     };
-    for needed in outline.parent.iter().chain(&outline.references) {
-        preload_order(vm, needed, seen, order);
+    if let Some(parent) = &outline.parent {
+        preload_order(vm, parent, reach, seen, order);
+    }
+    if let Some(further) = reach.checked_sub(1) {
+        for reached in &outline.references {
+            preload_order(vm, reached, further, seen, order);
+        }
     }
     order.push(name.to_owned());
 }
