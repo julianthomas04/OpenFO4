@@ -22,7 +22,8 @@
 use std::ops::Range;
 
 use glam::Vec3;
-use rapier3d::prelude::{ColliderHandle, ContactPair, PhysicsWorld, RigidBody, RigidBodyHandle};
+use rapier3d::data::Index;
+use rapier3d::prelude::{ContactPair, PhysicsWorld, RigidBody, RigidBodyHandle};
 
 use super::touching_pairs;
 use crate::sim::dynamic_body::is_at_rest;
@@ -39,9 +40,10 @@ struct RestingBody {
 /// The awake bodies that were ready to sleep before a zero-time step, as they were.
 pub(super) struct PassSleepState {
     bodies: Vec<RestingBody>,
-    /// The collider pairs the recorded bodies were in contact through, one run per body, in one
-    /// buffer rather than one allocation per body that rests on something.
-    touching: Vec<(ColliderHandle, ColliderHandle)>,
+    /// The collider pairs the recorded bodies were in contact through, as [`pair_key`]s: one
+    /// sorted run per body, in one buffer rather than one allocation per body that rests on
+    /// something.
+    touching: Vec<PairKey>,
 }
 
 impl PassSleepState {
@@ -64,7 +66,8 @@ impl PassSleepState {
             let start = state.touching.len();
             state
                 .touching
-                .extend(touching_pairs(world, rb).map(|pair| (pair.collider1, pair.collider2)));
+                .extend(touching_pairs(world, rb).map(pair_key));
+            state.touching[start..].sort_unstable();
             state.bodies.push(RestingBody {
                 handle,
                 time_since_can_sleep: rb.activation().time_since_can_sleep,
@@ -84,7 +87,7 @@ impl PassSleepState {
             let still_resting = world.bodies.get(body.handle).is_some_and(|rb| {
                 !rb.is_sleeping()
                     && is_at_rest(rb, length_unit)
-                    && self.contacts_unchanged(world, body, rb)
+                    && self.kept_its_contacts(world, body, rb)
             });
             if !still_resting {
                 continue;
@@ -98,13 +101,14 @@ impl PassSleepState {
 
     /// Whether `rb` still touches through every pair it touched before the pass; a collider
     /// removed since, or replaced by one under a new handle, is not among its pairs. It walks
-    /// only the body's own pairs: a lookup by collider pair would scan the adjacency of the
-    /// pair's first collider, which is the shared support (terrain, a large mesh) when that was
-    /// created first.
-    fn contacts_unchanged(&self, world: &PhysicsWorld, body: &RestingBody, rb: &RigidBody) -> bool {
+    /// only the body's own pairs and searches the sorted run of each, so it costs the body's own
+    /// degree: a lookup by collider pair would scan the adjacency of the pair's first collider,
+    /// the shared support (terrain, a large mesh) when that was created first, and a scan of the
+    /// run per pair is quadratic for a body many others rest on.
+    fn kept_its_contacts(&self, world: &PhysicsWorld, body: &RestingBody, rb: &RigidBody) -> bool {
         let before = &self.touching[body.touching.clone()];
         let kept = touching_pairs(world, rb)
-            .filter(|pair| before.iter().any(|&touched| is_pair(pair, touched)))
+            .filter(|pair| before.binary_search(&pair_key(pair)).is_ok())
             .count();
         kept == before.len()
     }
@@ -117,7 +121,11 @@ fn is_ready_to_sleep(rb: &RigidBody, length_unit: f32) -> bool {
         && is_at_rest(rb, length_unit)
 }
 
-fn is_pair(pair: &ContactPair, (collider1, collider2): (ColliderHandle, ColliderHandle)) -> bool {
-    (pair.collider1, pair.collider2) == (collider1, collider2)
-        || (pair.collider1, pair.collider2) == (collider2, collider1)
+/// The two colliders of a pair, the lower handle first, so that a pair compares equal whichever
+/// way rapier oriented it.
+type PairKey = (Index, Index);
+
+fn pair_key(pair: &ContactPair) -> PairKey {
+    let (first, second) = (pair.collider1.0, pair.collider2.0);
+    (first.min(second), first.max(second))
 }

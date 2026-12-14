@@ -3142,6 +3142,35 @@ mod contact_pass_pairs {
     }
 
     #[test]
+    fn a_body_many_others_rest_on_keeps_its_timer_through_a_pass_that_changes_no_contact() {
+        let mut context = sleeping_context();
+        support(&mut context, 0.0, 10.0);
+        let hub = context
+            .world
+            .insert_body(RigidBodyBuilder::dynamic().translation(Vector::new(0.0, 0.5, 0.0)));
+        context.world.insert_collider(
+            ColliderBuilder::cuboid(4.0, 0.5, 4.0).density(1.0),
+            Some(hub),
+        );
+        for x in [-3.0, -1.0, 1.0, 3.0] {
+            for z in [-3.0, -1.0, 1.0, 3.0] {
+                let resting = context
+                    .world
+                    .insert_body(RigidBodyBuilder::dynamic().translation(Vector::new(x, 1.5, z)));
+                context.world.insert_collider(
+                    ColliderBuilder::cuboid(0.5, 0.5, 0.5).density(1.0),
+                    Some(resting),
+                );
+            }
+        }
+        arm_for_sleep(&mut context, hub);
+
+        context.fold();
+
+        assert!(is_armed(&context, hub));
+    }
+
+    #[test]
     fn a_support_replaced_by_another_collider_costs_the_body_its_timer() {
         let mut context = sleeping_context();
         let old = support(&mut context, 0.0, 10.0);
