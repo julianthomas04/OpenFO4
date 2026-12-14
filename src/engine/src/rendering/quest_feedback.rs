@@ -1,7 +1,7 @@
 //! The HUD lines for what happens to quests: started, an objective shown, completed or failed,
 //! and the quest completed or failed.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 use super::game_text::non_blank;
@@ -133,6 +133,8 @@ pub(super) struct QuestFeedback {
     announced: HashSet<QuestKey>,
     /// The flags of each objective at its last notice, to tell what changed.
     objectives: HashMap<(QuestKey, u16), ObjectiveFlags>,
+    /// Lines made while the world is hidden; the HUD would expire them before the player sees them.
+    held: VecDeque<Arc<str>>,
 }
 
 impl QuestFeedback {
@@ -140,6 +142,17 @@ impl QuestFeedback {
         Self {
             texts,
             ..Self::default()
+        }
+    }
+
+    /// The lines to show this frame: the held ones first, then the new ones, in order. Nothing is
+    /// released while the world is not shown.
+    pub(super) fn release(&mut self, produced: Vec<Arc<str>>, world_shown: bool) -> Vec<Arc<str>> {
+        self.held.extend(produced);
+        if world_shown {
+            self.held.drain(..).collect()
+        } else {
+            Vec::new()
         }
     }
 
@@ -511,5 +524,42 @@ mod tests {
         let lines = feedback.lines(vec![started(), objective(1, true, false, false)], &source);
 
         assert_eq!(as_text(&lines), ["Started: Hearth"]);
+    }
+
+    fn arc(text: &str) -> Arc<str> {
+        Arc::from(text)
+    }
+
+    #[test]
+    fn lines_made_while_the_world_is_hidden_come_out_once_in_order_when_it_is_shown() {
+        let mut feedback = QuestFeedback::new(texts());
+
+        assert_eq!(
+            feedback.release(vec![arc("first"), arc("second")], false),
+            Vec::<Arc<str>>::new()
+        );
+        assert_eq!(
+            feedback.release(vec![arc("third")], false),
+            Vec::<Arc<str>>::new()
+        );
+        assert_eq!(
+            as_text(&feedback.release(Vec::new(), true)),
+            ["first", "second", "third"]
+        );
+        assert_eq!(feedback.release(Vec::new(), true), Vec::<Arc<str>>::new());
+    }
+
+    #[test]
+    fn lines_made_while_the_world_is_shown_go_straight_through() {
+        let mut feedback = QuestFeedback::new(texts());
+
+        assert_eq!(
+            as_text(&feedback.release(vec![arc("first")], true)),
+            ["first"]
+        );
+        assert_eq!(
+            as_text(&feedback.release(vec![arc("second")], true)),
+            ["second"]
+        );
     }
 }

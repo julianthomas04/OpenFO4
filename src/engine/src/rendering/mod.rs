@@ -3980,7 +3980,9 @@ impl State {
         self.sync_menu_video();
         // Drained every frame, also in the menu, so the queue stays short.
         let quest_notices = self.sim.drain_quest_notices();
-        for line in self.quest_feedback.lines(quest_notices, &self.sim) {
+        let quest_lines = self.quest_feedback.lines(quest_notices, &self.sim);
+        let world_shown = self.world_is_shown();
+        for line in self.quest_feedback.release(quest_lines, world_shown) {
             self.hud.show_message(line);
         }
         // Nothing is loaded and nothing simulates until the player picks a spawn.
