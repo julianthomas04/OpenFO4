@@ -80,6 +80,7 @@ pub mod placed_light;
 pub mod post;
 mod quest_feedback;
 mod quest_panel;
+mod quick_loot_input;
 pub mod ragdoll_debug_panel;
 pub mod ragdoll_objects;
 mod ragdoll_sim_link;
@@ -969,6 +970,8 @@ pub struct State {
     aimed_interactible: bool,
     /// The placed container the crosshair rested on when the sim was last told.
     aimed_container: Option<EntityId>,
+    /// Wheel travel not yet a whole step of the quick-loot selection.
+    quick_loot_wheel: crate::game_flow::WheelAccumulator,
     vram_last_refresh: Instant,
 
     // Stats
@@ -1560,6 +1563,14 @@ impl State {
                 base: container.base.clone(),
             });
         self.sim.set_aimed_container(aimed);
+    }
+
+    /// Whether the quick-loot list shows and takes the inputs that move its selection.
+    fn quick_loot_takes_input(&self) -> bool {
+        self.input_mode == InputMode::Walk
+            && self.flow.gameplay_input_enabled()
+            && !self.pipboy_open()
+            && self.sim.quick_loot().is_some()
     }
 
     /// Takes the selected stack of the placed container into the inventory; the sim plays it out
@@ -2632,6 +2643,7 @@ impl State {
             memory_section_open: false,
             aimed_interactible: false,
             aimed_container: None,
+            quick_loot_wheel: crate::game_flow::WheelAccumulator::default(),
             vram_last_refresh: Instant::now(),
             cull_stats,
             gpu_profiler,
@@ -5377,6 +5389,12 @@ impl State {
             self.handle_activate_key(is_pressed, is_repeat, is_synthetic);
         } else if code == KeyCode::KeyR && self.input_mode == InputMode::Walk {
             self.handle_throw_key(is_pressed, is_repeat, is_synthetic);
+        } else if let Some(step) =
+            quick_loot_input::key_step(code).filter(|_| self.quick_loot_takes_input())
+        {
+            if is_pressed && !is_repeat {
+                self.sim.move_quick_loot_selection(step);
+            }
         } else {
             // Both key maps stay fresh regardless of mode (same physical
             // keys, different meanings), so neither holds stale pressed

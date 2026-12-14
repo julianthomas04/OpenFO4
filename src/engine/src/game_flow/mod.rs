@@ -16,7 +16,7 @@ use menu_list::MenuList;
 pub use menu_list::MenuView;
 pub use spawn_locations::{SpawnLocation, SpawnPlace};
 pub use start_mode::StartMode;
-use wheel::WheelAccumulator;
+pub use wheel::WheelAccumulator;
 
 /// The labels are translate keys: the menu shows their text by the game's text-setting rule.
 const PLAY_LABEL: &str = "$PLAY";

@@ -90,9 +90,18 @@ impl State {
         pipboy_key::follow(self, PipboyKeyInput::FocusLost);
     }
 
-    /// `lines` is the wheel's travel in lines, positive away from the user.
+    /// `lines` is the wheel's travel in lines, positive away from the user: it moves the
+    /// quick-loot selection while the list takes input, else it scrolls the menu list.
     pub fn handle_wheel(&mut self, lines: f32) {
-        self.flow.scroll(lines);
+        if !self.quick_loot_takes_input() {
+            self.quick_loot_wheel.reset();
+            self.flow.scroll(lines);
+            return;
+        }
+        if let Some(steps) = self.quick_loot_wheel.push(lines) {
+            self.sim
+                .move_quick_loot_selection(super::quick_loot_input::wheel_step(steps));
+        }
     }
 
     /// Whether the developer window is shown and so takes pointer and keyboard input.

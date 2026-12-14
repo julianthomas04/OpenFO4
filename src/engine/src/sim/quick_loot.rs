@@ -1,5 +1,5 @@
 //! The quick-loot list at the crosshair: which placed container the player looks into, the
-//! selected stack and the take from it. Rendering names the aimed container once per aim change
+//! selected stack, moving the selection and the take from it. Rendering names the aimed container once per aim change
 //! and draws from [`QuickLootSnapshot`]; the contents live in the container store.
 
 use super::containers::ContainerTakeError;
@@ -115,6 +115,32 @@ impl SimWorld {
             selected: looked_into.selected,
             revision: self.quick_loot.revision,
         })
+    }
+
+    /// Moves the selection of the list looked into `step` stacks down (negative: up), stopping at
+    /// the first and the last stack; true when it moved. Assumption, not yet measured in vanilla:
+    /// the selection does not wrap around.
+    pub fn move_quick_loot_selection(&mut self, step: i32) -> bool {
+        let Some(looked_into) = self.quick_loot.looked_into.as_mut() else {
+            return false;
+        };
+        let len = self
+            .containers
+            .filled(&looked_into.ref_key)
+            .map_or(0, |contents| contents.items.len());
+        let Some(last) = len.checked_sub(1) else {
+            return false;
+        };
+        let target = looked_into
+            .selected
+            .saturating_add_signed(step as isize)
+            .min(last);
+        if target == looked_into.selected {
+            return false;
+        }
+        looked_into.selected = target;
+        self.quick_loot.changed();
+        true
     }
 
     /// The player takes the selected stack of the container `ref_key`, which must be the one
@@ -370,6 +396,48 @@ mod tests {
 
         assert_eq!(listed(&sim)[0], ("Flux Gizmo".to_owned(), 4));
         assert_eq!(sim.drain_inventory_events(), []);
+    }
+
+    #[test]
+    fn the_selection_moves_down_and_up_and_stops_at_both_ends() {
+        let mut sim = world_looking_into_bin();
+        let selected = |sim: &SimWorld| sim.quick_loot().unwrap().selected;
+
+        assert!(sim.move_quick_loot_selection(1));
+        assert_eq!(selected(&sim), 1);
+        let at_bottom = revision(&sim);
+        assert!(!sim.move_quick_loot_selection(1), "no wrap to the top");
+        assert_eq!(selected(&sim), 1);
+        assert_eq!(revision(&sim), at_bottom, "no move, no new revision");
+
+        assert!(sim.move_quick_loot_selection(-5));
+        assert_eq!(selected(&sim), 0);
+        assert!(!sim.move_quick_loot_selection(-1), "no wrap to the bottom");
+        assert_eq!(selected(&sim), 0);
+    }
+
+    #[test]
+    fn a_take_after_moving_takes_the_newly_selected_stack() {
+        let mut sim = world_looking_into_bin();
+        sim.move_quick_loot_selection(1);
+
+        sim.take_selected(BIN_REF).unwrap();
+
+        assert_eq!(held(&sim), [("Quill Sprocket".to_owned(), 1)]);
+        assert_eq!(listed(&sim), [("Flux Gizmo".to_owned(), 4)]);
+        assert_eq!(sim.quick_loot().unwrap().selected, 0);
+    }
+
+    #[test]
+    fn nothing_moves_without_a_list_or_in_an_empty_one() {
+        let mut sim = world_with_bin();
+        assert!(!sim.move_quick_loot_selection(1));
+
+        let mut emptied = world_looking_into_bin();
+        emptied.take_selected(BIN_REF).unwrap();
+        emptied.take_selected(BIN_REF).unwrap();
+        assert!(!emptied.move_quick_loot_selection(1));
+        assert!(!emptied.move_quick_loot_selection(-1));
     }
 
     #[test]
