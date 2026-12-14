@@ -217,10 +217,9 @@ Rigid body definition — shape pointer, position, and orientation.
 
 ### Body Transform Semantics
 
-- **Non-identity rotation**: body transform = NIF node's world transform.
-  Apply to vertices to get world-space positions.
-- **Identity rotation**: position is centre-of-mass, not node position.
-  Vertices are in node-local space. Don't apply transform to verts.
+- The body transform does not place the shape. Vertices are local to the
+  NIF node that owns the body, and that node's world transform places them.
+  The body's rotation and position match the node only for some bodies.
 - **Sphere shapes**: the shape object has no geometry, just a radius. The
   body position is the sphere center in Havok space.
 
@@ -349,11 +348,22 @@ shape object itself.
 
 A capsule is either the shape of a body directly or an instance of a compound shape.
 
-### hknpDynamicCompoundShape
+### hknpStaticCompoundShape and hknpDynamicCompoundShape
 
-Container for multiple child shapes with per-instance transforms. Each
-instance references a child shape (typically `hknpConvexPolytopeShape`)
-and carries a position/rotation transform.
+Containers for child shapes that instances place. Both classes share the
+layout: an hkArray of instances at +0x60, with 0x80 bytes per instance.
+
+| Offset | Size | Field |
+|--------|------|-------|
+| 0x00 | 48 | rotation, three column vectors (x, y, z, w) float32 |
+| 0x30 | 16 | translation (x, y, z) float32; w is 0.5 plus a small integer |
+| 0x40 | 16 | scale (x, y, z) float32 |
+| 0x50 | 8 | child shape pointer (global fixup) |
+
+An instance places a child vertex v at rotation · (scale · v) + translation,
+in the frame of the NIF node that owns the compound's body without that
+node's scale. The instance scale equals the node's world scale. The
+collision layer of every child is the compound body's.
 
 ## Fixup Tables
 
