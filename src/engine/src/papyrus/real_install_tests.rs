@@ -756,57 +756,6 @@ struct ErrorRow {
     count: u64,
 }
 
-/// What went wrong, without the names, numbers and texts that vary from one place to another:
-/// numbers become `N`, a called name `_()`, quoted text `"_"`, and the name after `property`,
-/// `member` or `call` `_`.
-fn error_class(message: &str) -> String {
-    let shaped = shape(message);
-    let mut words: Vec<String> = Vec::new();
-    for word in shaped.split(' ') {
-        let named = words
-            .last()
-            .is_some_and(|before| ["property", "member", "call"].contains(&before.as_str()));
-        words.push(if named {
-            let end = word.trim_end_matches(|c: char| !c.is_alphanumeric() && c != '_');
-            format!("_{}", &word[end.len()..])
-        } else {
-            word.to_owned()
-        });
-    }
-    words.join(" ")
-}
-
-/// [`error_class`] without the named words: numbers, called names and quoted text.
-fn shape(message: &str) -> String {
-    let message = normalize(message);
-    let mut class = String::with_capacity(message.len());
-    let mut chars = message.chars().peekable();
-    let mut word = String::new();
-    while let Some(c) = chars.next() {
-        if c.is_alphanumeric() || c == '_' || c == ':' || c == '.' {
-            word.push(c);
-            continue;
-        }
-        if c == '(' && !word.is_empty() {
-            word = "_".to_owned();
-        }
-        class.push_str(&word);
-        word.clear();
-        if c == '"' || c == '\'' {
-            for inner in chars.by_ref() {
-                if inner == c {
-                    break;
-                }
-            }
-            class.push(c);
-            class.push('_');
-        }
-        class.push(c);
-    }
-    class.push_str(&word);
-    class
-}
-
 /// An argument for an event parameter of `ty`: the player for references, else the default.
 fn event_argument(vm: &mut ScriptVm, ty: &TypeRef) -> Value {
     match ty {
@@ -920,11 +869,11 @@ fn run_one(
         .max(vm.machine().diagnostics.deepest_stack);
     report.error_count += stats.errors;
     report.scripts_with_errors += u64::from(stats.errors > 0);
-    for ((script, function, message), count) in &vm.machine().diagnostics.occurrences {
+    for ((script, function, kind), count) in &vm.machine().diagnostics.occurrences {
         report.error_rows.push(ErrorRow {
             script: name.to_owned(),
             at: format!("{script}.{function}"),
-            class: error_class(message),
+            class: kind.label().to_owned(),
             count: *count,
         });
     }
@@ -1040,7 +989,7 @@ fn print_errors(report: &RunReport, title: &str) {
     println!("every error row written to {path}");
 }
 
-// The error classes both runs measured (see `error_class`).
+// The error classes both runs measured (`ErrorKind::label`).
 const NONE_CALL: &str = "Cannot call _() on a None object, aborting function call";
 const NONE_ARRAY: &str = "Cannot access an element of a None array";
 const NONE_PROPERTY: &str = "Cannot access property _ on a None object";

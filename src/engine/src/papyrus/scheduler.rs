@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use super::class::FunctionDef;
 use super::code::Dest;
 use super::effects::{HostView, ScriptEffect};
-use super::machine::Machine;
+use super::machine::{ErrorKind, Machine};
 use super::name::Name;
 use super::object::InstanceId;
 use super::types::TypeRef;
@@ -248,7 +248,11 @@ impl Machine {
                 }
                 Drive::Finished => self.retire(stack),
                 Drive::Killed(reason) => {
-                    self.report(&stack, &format!("the stack was ended: {reason}"));
+                    self.report(
+                        &stack,
+                        ErrorKind::StackEnded,
+                        &format!("the stack was ended: {reason}"),
+                    );
                     self.retire(stack);
                 }
             }
@@ -456,7 +460,7 @@ impl Machine {
             None
         };
         if let Some(problem) = problem {
-            self.report(stack, &problem);
+            self.report(stack, ErrorKind::EventHandler, &problem);
             return;
         }
         let self_value = self.instance_object(entry.instance);

@@ -11,7 +11,7 @@ use std::rc::Rc;
 
 use super::class::{FunctionDef, PropertyDef, ScriptClass};
 use super::code::{Arith, Comparison, Dest, Instr, Operand, Place, Search};
-use super::machine::Machine;
+use super::machine::{ErrorKind, Machine};
 use super::name::Name;
 use super::natives::{NativeCall, NativeOutcome};
 use super::object::{FormHandle, Instance, InstanceId};
@@ -341,7 +341,11 @@ impl Machine {
                 if let Some(instance) = id.and_then(|id| self.world.instances.get_mut(id)) {
                     instance.state = state;
                 } else {
-                    self.report(stack, "Cannot change the state of a form without a script");
+                    self.report(
+                        stack,
+                        ErrorKind::StateWithoutScript,
+                        "Cannot change the state of a form without a script",
+                    );
                 }
             }
             Place::Discard => {}
@@ -384,7 +388,7 @@ impl Machine {
             _ => false,
         };
         if divide_by_zero {
-            self.report(stack, "Divide by zero");
+            self.report(stack, ErrorKind::DivideByZero, "Divide by zero");
             return if op == Arith::FDiv {
                 Value::Float(0.0)
             } else {
@@ -419,6 +423,7 @@ impl Machine {
             return self.fail_call(
                 stack,
                 dest,
+                ErrorKind::CallOnNone,
                 &format!("Cannot call {name}() on a None object, aborting function call"),
             );
         };
@@ -426,6 +431,7 @@ impl Machine {
             return self.fail_call(
                 stack,
                 dest,
+                ErrorKind::NoSuchFunction,
                 &format!("Unable to call {name} - the object has no such function"),
             );
         };
@@ -454,6 +460,7 @@ impl Machine {
             return self.fail_call(
                 stack,
                 dest,
+                ErrorKind::NoSuchParentFunction,
                 &format!("Unable to call parent function {name} - it does not exist"),
             );
         };
@@ -484,6 +491,7 @@ impl Machine {
             return self.fail_call(
                 stack,
                 dest,
+                ErrorKind::NoSuchGlobalFunction,
                 &format!("Unable to call {script}.{name} - the function does not exist"),
             );
         };
@@ -561,7 +569,7 @@ impl Machine {
                 function.params.len(),
                 args.len()
             );
-            return self.fail_call(stack, dest, &message);
+            return self.fail_call(stack, dest, ErrorKind::WrongArgumentCount, &message);
         }
         if function.is_native {
             return self.call_native(stack, &callee, &args, dest, context);
@@ -623,7 +631,7 @@ impl Machine {
             Err(error) => {
                 let message = format!("{}.{}: {error}", function.script, function.name);
                 let default = function.return_type.default_value();
-                self.report(stack, &message);
+                self.report(stack, ErrorKind::NativeFailed, &message);
                 self.write(stack, dest, default)?;
                 Ok(Step::Continue)
             }
@@ -636,8 +644,14 @@ impl Machine {
     }
 
     /// Logs a failed call and gives its destination the default of its type.
-    fn fail_call(&mut self, stack: &mut Stack, dest: &Dest, message: &str) -> StepResult {
-        self.report(stack, message);
+    fn fail_call(
+        &mut self,
+        stack: &mut Stack,
+        dest: &Dest,
+        kind: ErrorKind,
+        message: &str,
+    ) -> StepResult {
+        self.report(stack, kind, message);
         self.write(stack, dest, dest.ty.default_value())?;
         Ok(Step::Continue)
     }
@@ -661,7 +675,12 @@ impl Machine {
             return Ok(Step::Continue);
         };
         let Some(getter) = target.property.getter.clone() else {
-            return self.fail_call(stack, dest, &format!("Property {name} cannot be read"));
+            return self.fail_call(
+                stack,
+                dest,
+                ErrorKind::PropertyNotReadable,
+                &format!("Property {name} cannot be read"),
+            );
         };
         self.call(stack, target.callee(getter), Vec::new(), dest, context)
     }
@@ -683,7 +702,11 @@ impl Machine {
             return Ok(Step::Continue);
         };
         let Some(setter) = target.property.setter.clone() else {
-            self.report(stack, &format!("Property {name} is read-only"));
+            self.report(
+                stack,
+                ErrorKind::PropertyReadOnly,
+                &format!("Property {name} is read-only"),
+            );
             return Ok(Step::Continue);
         };
         self.call(stack, target.callee(setter), vec![value], &discard, context)
@@ -702,6 +725,7 @@ impl Machine {
             self.fail_call(
                 stack,
                 dest,
+                ErrorKind::PropertyOnNone,
                 &format!("Cannot access property {name} on a None object"),
             )?;
             return Ok(None);
@@ -728,7 +752,12 @@ impl Machine {
             })
         });
         if found.is_none() {
-            self.fail_call(stack, dest, &format!("The object has no property {name}"))?;
+            self.fail_call(
+                stack,
+                dest,
+                ErrorKind::NoSuchProperty,
+                &format!("The object has no property {name}"),
+            )?;
         }
         Ok(found)
     }
@@ -738,7 +767,11 @@ impl Machine {
     /// The array an operand holds; logs an error and yields `None` when it holds None.
     fn array(&mut self, stack: &Stack, operand: &Operand) -> Result<Option<ArrayRef>, Fatal> {
         let Value::Array(array) = self.read(stack, operand)? else {
-            self.report(stack, "Cannot access an element of a None array");
+            self.report(
+                stack,
+                ErrorKind::ElementOfNoneArray,
+                "Cannot access an element of a None array",
+            );
             return Ok(None);
         };
         Ok(Some(array))
@@ -749,6 +782,7 @@ impl Machine {
         let TypeRef::Array(element) = ty else {
             self.report(
                 stack,
+                ErrorKind::NotAnArray,
                 "array_create writes to a variable that is not an array",
             );
             return Value::None;
@@ -759,6 +793,7 @@ impl Machine {
         else {
             self.report(
                 stack,
+                ErrorKind::ArrayLength,
                 &format!("Cannot create an array of {length} elements, the limit is {MAX_SCRIPT_ARRAY_LENGTH}"),
             );
             return Value::None;
@@ -866,7 +901,11 @@ impl Machine {
         };
         let length = array.len();
         let Some(count) = usize::try_from(count).ok().filter(|&c| c >= 1) else {
-            self.report(stack, &format!("Cannot add {count} elements to an array"));
+            self.report(
+                stack,
+                ErrorKind::ArrayLength,
+                &format!("Cannot add {count} elements to an array"),
+            );
             return Ok(());
         };
         if length + count > MAX_SCRIPT_ARRAY_LENGTH {
@@ -929,6 +968,7 @@ impl Machine {
         let Some(count) = usize::try_from(count).ok().filter(|&c| c >= 1) else {
             self.report(
                 stack,
+                ErrorKind::ArrayLength,
                 &format!("Cannot remove {count} elements from an array"),
             );
             return Ok(());
@@ -940,6 +980,7 @@ impl Machine {
     fn report_index(&mut self, stack: &Stack, index: i32, length: usize) {
         self.report(
             stack,
+            ErrorKind::IndexOutOfRange,
             &format!("Array index {index} is out of range for {length} elements"),
         );
     }
@@ -947,6 +988,7 @@ impl Machine {
     fn report_full(&mut self, stack: &Stack) {
         self.report(
             stack,
+            ErrorKind::ArrayLength,
             &format!("Cannot grow an array beyond {MAX_SCRIPT_ARRAY_LENGTH} elements"),
         );
     }
@@ -963,6 +1005,7 @@ impl Machine {
         if a.len() + b.len() > MAX_STRING_BYTES {
             self.report(
                 stack,
+                ErrorKind::StringTooLong,
                 &format!("Cannot build a string longer than {MAX_STRING_BYTES} bytes"),
             );
             return Value::string("");
@@ -976,12 +1019,17 @@ impl Machine {
         let TypeRef::Struct(name) = ty else {
             self.report(
                 stack,
+                ErrorKind::NotAStruct,
                 "struct_create writes to a variable that is not a struct",
             );
             return Value::None;
         };
         let Some(ty) = self.library.struct_type(name) else {
-            self.report(stack, &format!("The struct type {name} does not exist"));
+            self.report(
+                stack,
+                ErrorKind::NoSuchStructType,
+                &format!("The struct type {name} does not exist"),
+            );
             return Value::None;
         };
         Value::Struct(StructRef::new(ty))
@@ -998,7 +1046,11 @@ impl Machine {
         };
         let value = structure.member(member);
         if value.is_none() {
-            self.report(stack, &format!("The struct has no member {member}"));
+            self.report(
+                stack,
+                ErrorKind::NoSuchStructMember,
+                &format!("The struct has no member {member}"),
+            );
         }
         Ok(value)
     }
@@ -1017,7 +1069,11 @@ impl Machine {
         let index = structure.borrow().ty.member_index(member);
         match index {
             Some(index) => structure.borrow_mut().members[index] = value,
-            None => self.report(stack, &format!("The struct has no member {member}")),
+            None => self.report(
+                stack,
+                ErrorKind::NoSuchStructMember,
+                &format!("The struct has no member {member}"),
+            ),
         }
         Ok(())
     }
@@ -1031,6 +1087,7 @@ impl Machine {
         let Value::Struct(structure) = self.read(stack, operand)? else {
             self.report(
                 stack,
+                ErrorKind::MemberOfNoneStruct,
                 &format!("Cannot access member {member} of a None struct"),
             );
             return Ok(None);

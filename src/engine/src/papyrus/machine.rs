@@ -32,6 +32,72 @@ pub(crate) struct Machine {
 /// lengths), so the set needs a bound; errors first seen past it are counted, not logged.
 const MAX_LOGGED_ERRORS: usize = 4096;
 
+/// What went wrong in a script error; errors are counted by it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub(crate) enum ErrorKind {
+    CallOnNone,
+    NoSuchFunction,
+    NoSuchParentFunction,
+    NoSuchGlobalFunction,
+    WrongArgumentCount,
+    NativeFailed,
+    PropertyOnNone,
+    NoSuchProperty,
+    PropertyNotReadable,
+    PropertyReadOnly,
+    ElementOfNoneArray,
+    IndexOutOfRange,
+    NotAnArray,
+    ArrayLength,
+    StringTooLong,
+    NotAStruct,
+    NoSuchStructType,
+    NoSuchStructMember,
+    MemberOfNoneStruct,
+    DivideByZero,
+    StateWithoutScript,
+    StackEnded,
+    EventHandler,
+}
+
+impl ErrorKind {
+    /// The kind in words, as the game's log words such errors where it has one.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "read by the tests that break the game's script errors down"
+        )
+    )]
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::CallOnNone => "Cannot call _() on a None object, aborting function call",
+            Self::NoSuchFunction => "Unable to call _ - the object has no such function",
+            Self::NoSuchParentFunction => "Unable to call parent function _ - it does not exist",
+            Self::NoSuchGlobalFunction => "Unable to call _._ - the function does not exist",
+            Self::WrongArgumentCount => "Incorrect number of arguments passed",
+            Self::NativeFailed => "A native function failed",
+            Self::PropertyOnNone => "Cannot access property _ on a None object",
+            Self::NoSuchProperty => "The object has no property _",
+            Self::PropertyNotReadable => "Property _ cannot be read",
+            Self::PropertyReadOnly => "Property _ is read-only",
+            Self::ElementOfNoneArray => "Cannot access an element of a None array",
+            Self::IndexOutOfRange => "Array index N is out of range for N elements",
+            Self::NotAnArray => "array_create writes to a variable that is not an array",
+            Self::ArrayLength => "An array length is out of bounds",
+            Self::StringTooLong => "Cannot build a string longer than the limit",
+            Self::NotAStruct => "struct_create writes to a variable that is not a struct",
+            Self::NoSuchStructType => "The struct type _ does not exist",
+            Self::NoSuchStructMember => "The struct has no member _",
+            Self::MemberOfNoneStruct => "Cannot access member _ of a None struct",
+            Self::DivideByZero => "Divide by zero",
+            Self::StateWithoutScript => "Cannot change the state of a form without a script",
+            Self::StackEnded => "The stack was ended",
+            Self::EventHandler => "An event does not fit its handler",
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct Diagnostics {
     /// Every script error, logged or not.
@@ -46,22 +112,27 @@ pub(crate) struct Diagnostics {
     /// The script properties whose alias values were dropped, by script and property; each is
     /// logged once, at debug level (the host summarizes them per cell).
     dropped_aliases: HashSet<(Name, Name)>,
-    /// Every error by script, function and message, counted where it happens, for the tests that
-    /// break the errors of the game's scripts down (the log holds only the first of each).
-    #[cfg(test)]
-    pub occurrences: HashMap<(Name, Name, String), u64>,
+    /// Every error by script, function and kind, counted where it happens (the log holds only
+    /// the first of each); bounded by the places in the code that can fail.
+    pub occurrences: HashMap<(Name, Name, ErrorKind), u64>,
 }
 
 impl Diagnostics {
     /// Counts an error; `true` when it is the first of its script, function and message, which
     /// is the one to log.
-    fn count_error(&mut self, script: &Name, function: &Name, message: &str) -> bool {
+    fn count_error(
+        &mut self,
+        script: &Name,
+        function: &Name,
+        kind: ErrorKind,
+        message: &str,
+    ) -> bool {
         self.errors += 1;
+        *self
+            .occurrences
+            .entry((script.clone(), function.clone(), kind))
+            .or_insert(0) += 1;
         let key = (script.clone(), function.clone(), message.to_owned());
-        #[cfg(test)]
-        {
-            *self.occurrences.entry(key.clone()).or_insert(0) += 1;
-        }
         if self.logged_errors.contains(&key) {
             return false;
         }
@@ -191,10 +262,13 @@ impl Machine {
 
     /// Counts a script error and logs it with where the stack is, once per script, function and
     /// message: a script repeating an error in a loop or on every event would flood the log.
-    pub fn report(&mut self, stack: &Stack, message: &str) {
+    pub fn report(&mut self, stack: &Stack, kind: ErrorKind, message: &str) {
         let Some(frame) = stack.frames.last() else {
             let nowhere = Name::new("");
-            if self.diagnostics.count_error(&nowhere, &nowhere, message) {
+            if self
+                .diagnostics
+                .count_error(&nowhere, &nowhere, kind, message)
+            {
                 tracing::error!(target: super::LOG_TARGET, "papyrus: {message}");
             }
             return;
@@ -202,7 +276,7 @@ impl Machine {
         let function = &frame.function;
         if !self
             .diagnostics
-            .count_error(&function.script, &function.name, message)
+            .count_error(&function.script, &function.name, kind, message)
         {
             return;
         }
