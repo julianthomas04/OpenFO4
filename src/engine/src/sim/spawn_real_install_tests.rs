@@ -1,10 +1,15 @@
 //! The dev spawn (`OPENFO4_SPAWN`) on a converted installation's Commonwealth collision, against
 //! positions measured in the original game. Ignored by default (needs an installation).
+//!
+//! Precondition: the installation's collision sidecars come from the current collision extractor
+//! (`installer collision-only` after an extractor change). A physics bake is not needed: a cell's
+//! collider blobs are keyed by their sidecar's content, so a missing blob is built from the
+//! sidecar and stored in the installation's `cache/physics`.
 
 use glam::Vec3;
 
 use super::commands::SimCommand;
-use super::player::soles_below;
+use super::player::{MOVE_EPSILON, soles_below};
 use super::test_world::tick;
 use super::{EyeHeights, PlayerMovement, SimWorld, WorldClock, world_to_grid};
 use crate::bethesda_space;
@@ -14,16 +19,19 @@ use crate::rendering::world_streamer::real_install::commonwealth_collision;
 /// height the original game's `GetPos Z` reads there after the player landed.
 const SUITE_SPOT: [f32; 2] = [-82352.0, 87600.0];
 const SUITE_SPOT_FEET_Z: f32 = 7694.14;
-/// The suite's `OPENFO4_SPAWN` z: the downward spawn ray starts this far above the ground.
+/// The z of the suite's `OPENFO4_SPAWN`, 6 units above the original game's feet: the spawn's
+/// downward ray starts there.
 const SUITE_SPAWN_Z: f32 = 7700.14;
-/// Enough fixed steps for a placement to settle: the controller's depenetration moves a capsule
-/// at most a quarter of its height per step.
-const SETTLE_TICKS: u32 = 10;
-/// Bethesda units.
+/// Upper bound of fixed steps for a placement to settle: the controller's depenetration moves a
+/// capsule at most a quarter of its height per step.
+const MAX_SETTLE_TICKS: u32 = 10;
+/// Bethesda units: twice the half-unit gap the character controller keeps between the capsule and
+/// the ground (`player::OFFSET`), within which the soles come to rest.
 const TOLERANCE: f32 = 1.0;
 
 /// A sim holding the collision of the cell at `at` and its eight neighbours, the cells whose
-/// colliders a capsule at `at` can touch.
+/// colliders a capsule at `at` can touch. The cell at `at` must have collision; a neighbour may
+/// have none (no collider in it).
 fn commonwealth_around(at: Vec3) -> SimWorld {
     let (cx, cy) = world_to_grid(at);
     let grids: Vec<_> = (-1..=1)
@@ -35,12 +43,17 @@ fn commonwealth_around(at: Vec3) -> SimWorld {
         WorldClock::fixture(),
     );
     for (grid, collision) in grids.iter().zip(commonwealth_collision(&grids)) {
-        if let Some((batch, baked)) = collision {
-            sim.apply(SimCommand::AddCellColliders {
+        match collision {
+            Some((batch, baked)) => sim.apply(SimCommand::AddCellColliders {
                 grid: *grid,
                 batch,
                 baked: Some(baked),
-            });
+            }),
+            None => assert_ne!(
+                *grid,
+                (cx, cy),
+                "the cell {grid:?} under the spawn has no collision in the installation"
+            ),
         }
     }
     sim.apply(SimCommand::SetPhysicsCenter {
@@ -48,6 +61,21 @@ fn commonwealth_around(at: Vec3) -> SimWorld {
         radius: 1,
     });
     sim
+}
+
+/// Ticks until the player stands on the ground and moves no further than contact jitter
+/// (`MOVE_EPSILON`) between two steps; panics when that takes more than `MAX_SETTLE_TICKS`.
+fn settle(sim: &mut SimWorld) {
+    let mut previous = sim.player_debug().pos;
+    for _ in 0..MAX_SETTLE_TICKS {
+        tick(sim, 1);
+        let player = sim.player_debug();
+        if player.grounded && player.pos.distance(previous) <= MOVE_EPSILON {
+            return;
+        }
+        previous = player.pos;
+    }
+    panic!("the player did not come to rest on the ground within {MAX_SETTLE_TICKS} steps");
 }
 
 #[test]
@@ -58,7 +86,7 @@ fn the_suite_spawn_stands_the_feet_where_the_original_game_does() {
     let mut sim = commonwealth_around(requested);
 
     sim.apply(SimCommand::SpawnPlayer { pos: requested });
-    tick(&mut sim, SETTLE_TICKS);
+    settle(&mut sim);
 
     let feet = bethesda_space::position_from_engine(soles_below(sim.player_debug().pos));
     let expected = Vec3::new(x, y, SUITE_SPOT_FEET_Z);
