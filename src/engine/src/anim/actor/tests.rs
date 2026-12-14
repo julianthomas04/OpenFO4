@@ -116,7 +116,9 @@ fn root_graph() -> crate::anim::behavior::format::BehaviorFile {
     graph.file(swap)
 }
 
-/// Idle and Run with foot marks; numeric variables of several types that the bindings write.
+/// Idle and Run with foot marks; numeric variables of several types that the bindings write; the
+/// turn the bindings write into `fControllerXRaw` damped into `TurnDeltaSmoothedDamped` with the
+/// gains of the 10mm graph's look damper.
 fn unarmed_graph() -> crate::anim::behavior::format::BehaviorFile {
     let mut graph = Graph::new("Behaviors/Unarmed.hkx");
     let start = graph.event("moveStart");
@@ -126,12 +128,22 @@ fn unarmed_graph() -> crate::anim::behavior::format::BehaviorFile {
     graph.variable("IsSprinting", "bool", json!(false));
     graph.variable("iSyncSprintState", "int8", json!(0));
     graph.variable("iIsInSneak", "int32", json!(0));
+    let turn = graph.variable("fControllerXRaw", "real", json!(0.0));
+    let damped_turn = graph.variable("TurnDeltaSmoothedDamped", "real", json!(0.0));
+    let damping = graph.node(
+        "hkbDampingModifier",
+        Some("LookDamping"),
+        json!({ "enable": true, "kP": 0.1, "kI": 0.005, "kD": -0.01, "enableScalarDamping": true, "enableVectorDamping": false, "rawValue": 0.0, "rawVector": [0, 0, 0, 0] }),
+    );
+    graph.bind(damping, "rawValue", turn);
+    graph.bind(damping, "dampedValue", damped_turn);
     let idle_clip = graph.clip("Idle", "UnarmedIdle.hkt", "looping");
     let run_clip = graph.clip("Run", "UnarmedRun.hkt", "looping");
     let idle = graph.state("Idle", 0, idle_clip, vec![transition(start, 1)]);
     let run = graph.state("Run", 1, run_clip, vec![transition(stop, 0)]);
     let machine = graph.machine("Unarmed", &[idle, run], 0, vec![]);
-    graph.file(machine)
+    let root = graph.modifier_generator(damping, machine);
+    graph.file(root)
 }
 
 /// Starts in the state `iSyncWeaponDrawState` names: 0 plays the fast draw, then is ready (the
@@ -389,21 +401,6 @@ fn horizontal_root_motion_is_discarded_and_vertical_kept() {
     assert!(
         root.abs_diff_eq(Vec3::new(REST_X, 3.0, 0.0), 1e-5),
         "{root}"
-    );
-}
-
-#[test]
-fn the_pose_interpolates_between_the_last_two_ticks() {
-    let mut actor = actor();
-    actor.idle(0.1, &[]);
-    actor.run(DT, running(), &[]);
-    let mut pose = Vec::new();
-    actor.animator.pose(0.25, &mut pose);
-    let expected = UNARMED_IDLE + 0.25 * (UNARMED_RUN - UNARMED_IDLE);
-    assert!(
-        (pose[1].translation.x - expected).abs() < 1e-5,
-        "{}",
-        pose[1].translation.x
     );
 }
 

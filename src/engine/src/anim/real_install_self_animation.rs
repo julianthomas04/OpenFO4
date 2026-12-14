@@ -13,6 +13,7 @@ use super::behavior::{
     AnimOutput, BehaviorInstance, CompiledBehavior, GraphReport, Issue, Value, compile,
 };
 use super::character_assets::FIRST_PERSON_ASSETS_DIR;
+use super::clip::Clip;
 use super::clip_library::ClipLibrary;
 use super::pose::local_to_model;
 use super::skeleton::Skeleton;
@@ -99,6 +100,25 @@ impl Install {
         let library = ClipLibrary::open(&self.assets, FIRST_PERSON_ASSETS_DIR)
             .expect("first-person clip index");
         ClipCatalog::new(library, Arc::new(self.skeleton()), UNIT_ANIMATIONS)
+    }
+
+    /// The converted clip that the graph's `authored` animation resolves to in the subgraph the
+    /// game selects for `weapon`.
+    pub(super) fn weapon_clip(&self, weapon: &str, authored: &str) -> Arc<Clip> {
+        let selector = self.selector();
+        let keywords = self.weapon_keywords(weapon);
+        let subgraph = selected_for(&selector, &keywords, weapon);
+        let catalog = self.catalog();
+        let name = catalog
+            .names()
+            .resolve(authored, &subgraph.anim_paths)
+            .unwrap_or_else(|| panic!("{weapon}: {authored} resolves to no clip"));
+        Arc::clone(
+            ClipLibrary::open(&self.assets, FIRST_PERSON_ASSETS_DIR)
+                .expect("first-person clip index")
+                .clip(name)
+                .unwrap_or_else(|error| panic!("{weapon}: {name}: {error}")),
+        )
     }
 
     /// The unit's converted behavior, character and project files, as the game loads them.

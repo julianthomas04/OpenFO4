@@ -743,7 +743,9 @@ impl SimWorld {
     /// state. Capped at [`MAX_SUBSTEPS_PER_TICK`] steps
     /// worth of time so a slow frame never spirals into ever more catch-up
     /// steps (each step makes the next frame slower); beyond the cap the sim
-    /// runs in slow motion rather than stalling the frame. The per-substep and
+    /// runs in slow motion rather than stalling the frame. The player's
+    /// animation steps once per call, after the fixed steps, by the whole
+    /// `frame_dt`: vanilla steps the graph once per drawn frame. The per-substep and
     /// per-command spans are `trace` level: see them with
     /// `RUST_LOG=openfo4=trace OPENFO4_LOG_SPANS=1`.
     pub fn tick(&mut self, frame_dt: f32) {
@@ -775,6 +777,7 @@ impl SimWorld {
         let substeps_span =
             tracing::info_span!("sim_substeps", steps = tracing::field::Empty).entered();
         let mut steps = 0u32;
+        let mut launched = false;
         while self.accumulator >= FIXED_DT {
             self.accumulator -= FIXED_DT;
             // Fold collider changes into the broad-phase BVH before the
@@ -801,11 +804,13 @@ impl SimWorld {
                 let _span = tracing::trace_span!("sim_player_step").entered();
                 player::step_player(&mut self.player, &input, &mut self.physics, FIXED_DT);
             }
-            self.step_player_animation();
+            launched |= self.player.launched;
             steps += 1;
         }
         substeps_span.record("steps", steps);
         self.steps_last_tick = steps;
+        drop(substeps_span);
+        self.step_player_animation(frame_dt, launched);
     }
 
     /// What the soles stand on, sampled once per call.

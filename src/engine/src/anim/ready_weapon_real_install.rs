@@ -107,16 +107,51 @@ fn part_spread(
         .collect()
 }
 
-/// Spread of a part that did not move, and the least spread that counts as moving, in the units
-/// of the weapon's space (the 10mm is about 2.5 long).
+/// Spread of a part that did not move, in the units of the weapon's space (the 10mm is about 2.5
+/// long).
 const STILL: f32 = 0.001;
-const MOVES: f32 = 0.1;
+/// The share of a part's travel in the clip that the drawn frames may miss: they sample the clip
+/// between its keys.
+const TRAVEL_SAMPLING_SHARE: f32 = 0.05;
+const DRAW_CLIP: &str = r"Animations\44Pistol\WPNEquip.hkt";
 
+/// How far the draw clip moves each part, as the spread of its translation keys. The parts hang
+/// off the WEAPON joint, so that is also their spread in the weapon's space.
+fn travel_in_clip(clip: &super::clip::Clip) -> Vec<(&'static str, f32)> {
+    WEAPON_PARTS
+        .iter()
+        .map(|&name| {
+            let keys = clip
+                .tracks()
+                .iter()
+                .find(|track| track.node_name.eq_ignore_ascii_case(name))
+                .and_then(|track| track.translation.as_ref());
+            let travel = keys.map_or(0.0, |keys| {
+                let values = keys.values();
+                let min = values
+                    .iter()
+                    .copied()
+                    .fold(glam::Vec3::INFINITY, glam::Vec3::min);
+                let max = values
+                    .iter()
+                    .copied()
+                    .fold(glam::Vec3::NEG_INFINITY, glam::Vec3::max);
+                (max - min).max_element()
+            });
+            (name, travel)
+        })
+        .collect()
+}
+
+/// Each part moves against the weapon during the draw as far as the draw clip moves it, and a
+/// part the clip leaves in place stays there: the 10mm's draw slides the bolt and moves neither
+/// the magazine nor the trigger.
 #[test]
 #[ignore = "needs the converted first-person behaviors, clips and database in the install"]
-fn drawing_the_pistol_moves_its_bolt_magazine_and_trigger_against_the_weapon() {
+fn drawing_the_pistol_moves_each_part_as_far_as_its_draw_clip_moves_it() {
     let install = Install::open();
     let skeleton = install.skeleton();
+    let travel = travel_in_clip(&install.weapon_clip(TEN_MM, DRAW_CLIP));
     let mut sim = player_with_dev_equip(&install, TEN_MM).sim;
     let held = part_spread(&mut sim, &skeleton, 1.0);
     ready(&mut sim, true);
@@ -124,13 +159,24 @@ fn drawing_the_pistol_moves_its_bolt_magazine_and_trigger_against_the_weapon() {
     ready(&mut sim, false);
     ready(&mut sim, true);
     let drawing = part_spread(&mut sim, &skeleton, 2.0);
+    eprintln!("travel in the clip {travel:?}, while drawing {drawing:?}");
 
     assert!(
         held.iter().all(|(_, spread)| *spread < STILL),
         "held ready, the parts keep their place: {held:?}"
     );
     assert!(
-        drawing.iter().all(|(_, spread)| *spread > MOVES),
-        "drawing, the parts move: {drawing:?}"
+        travel.iter().any(|(_, travel)| *travel > STILL),
+        "the draw clip moves no part: {travel:?}"
     );
+    for ((name, spread), (_, travel)) in drawing.iter().zip(&travel) {
+        if *travel <= STILL {
+            assert!(*spread < STILL, "drawing, {name} moves by {spread}");
+        } else {
+            assert!(
+                (spread - travel).abs() <= travel * TRAVEL_SAMPLING_SHARE,
+                "drawing, {name} moves by {spread}, the clip by {travel}"
+            );
+        }
+    }
 }

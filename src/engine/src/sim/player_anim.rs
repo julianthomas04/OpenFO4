@@ -1,6 +1,6 @@
-//! The player's own animation in the fixed sim step: signals and commands derived from the player
-//! controller, the Pip-Boy and the inventory feed an [`ActorAnimator`]; the pose and the animation
-//! events go out to rendering and audio.
+//! The player's own animation, stepped once per drawn frame as vanilla steps its graphs: signals
+//! and commands derived from the player controller, the Pip-Boy and the inventory feed an
+//! [`ActorAnimator`]; the pose and the animation events go out to rendering and audio.
 
 use std::collections::HashMap;
 use std::f32::consts::{PI, TAU};
@@ -10,7 +10,7 @@ use glam::Vec2;
 use super::pipboy::{ItemId, PipBoyModel, PipBoyPresence};
 use super::player::PlayerState;
 use super::ready_weapon::{ReadyEdge, ReadyKey};
-use super::{FIXED_DT, MAX_SUBSTEPS_PER_TICK, SimWorld};
+use super::{FIXED_DT, SimWorld};
 use crate::anim::actor::{ActorAnimator, ActorCommand, ActorEvent, FootMark, LocomotionSignals};
 use crate::anim::skeleton::Trs;
 use crate::assets::db::weapon_sounds::WeaponEquipSounds;
@@ -81,10 +81,8 @@ struct Seen {
     pipboy_open: bool,
 }
 
-/// How fast the view turns, measured once per drawn frame. The view only changes from one drawn
-/// frame to the next, while the animation steps at a fixed rate: a frame may run several steps or
-/// none, so a rate taken per step would alternate between the whole frame's turn and none even
-/// while the view turns steadily.
+/// How fast the view turns, measured once per drawn frame, the cadence the view changes and the
+/// animation steps at.
 #[derive(Clone, Copy, Debug, Default)]
 struct LookRate {
     /// Yaw and pitch at the last measured frame.
@@ -117,8 +115,6 @@ pub struct PlayerAnimation {
     /// Commands for the next step.
     commands: Vec<ActorCommand>,
     events: Vec<ActorEvent>,
-    /// Time not yet stepped while the world is paused; zero while it runs.
-    paused_accumulator: f32,
     /// Follows the Pip-Boy commands this animation was given and the arm's reports.
     presence: PipBoyPresence,
     /// Seconds the current raise has taken.
@@ -147,7 +143,6 @@ impl PlayerAnimation {
             look_rate: LookRate::default(),
             commands: Vec::new(),
             events: Vec::new(),
-            paused_accumulator: 0.0,
             presence: PipBoyPresence::Down,
             raising_for: 0.0,
             ready_key: ReadyKey::default(),
@@ -285,8 +280,8 @@ impl PlayerAnimation {
         });
     }
 
-    /// Takes the view at the end of a drawn frame of `frame_dt` seconds; the steps of the frame
-    /// turn at the rate it measures.
+    /// Takes the view at the end of a drawn frame of `frame_dt` seconds; the frame's step turns
+    /// at the rate it measures.
     pub(super) fn observe_look(&mut self, yaw: f32, pitch: f32, frame_dt: f32) {
         self.look_rate.observe(Vec2::new(yaw, pitch), frame_dt);
     }
@@ -328,18 +323,6 @@ impl PlayerAnimation {
                 "player animation: the Pip-Boy raise did not end within {RAISE_TIMEOUT_SECONDS} s; it counts as up"
             );
             self.presence = self.presence.raised();
-        }
-    }
-
-    /// Runs fixed steps for `frame_dt` of paused world time; the step count is capped like the
-    /// sim's own.
-    fn step_paused(&mut self, observation: &PlayerObservation<'_>, frame_dt: f32) {
-        let max_accumulated = MAX_SUBSTEPS_PER_TICK as f32 * FIXED_DT;
-        self.paused_accumulator =
-            (self.paused_accumulator + frame_dt.max(0.0)).min(max_accumulated);
-        while self.paused_accumulator >= FIXED_DT {
-            self.paused_accumulator -= FIXED_DT;
-            self.step(observation, FIXED_DT);
         }
     }
 
@@ -428,10 +411,18 @@ fn wrap_angle(angle: f32) -> f32 {
     }
 }
 
+/// The seconds a drawn frame of `frame_dt` steps the animation by; `None` for a frame without time.
+fn frame_step(frame_dt: f32) -> Option<f32> {
+    (frame_dt.is_finite() && frame_dt > 0.0).then_some(frame_dt)
+}
+
+/// What the animation sees of the player at the end of a frame; `launched` tells whether any
+/// fixed step of the frame launched a jump.
 fn observe<'a>(
     player: &PlayerState,
     yaw: f32,
     sprinting: bool,
+    launched: bool,
     pipboy: &'a PipBoyModel,
     frozen: bool,
 ) -> PlayerObservation<'a> {
@@ -454,7 +445,7 @@ fn observe<'a>(
         grounded: player.grounded,
         sneaking: player.crouching,
         sprinting: sprinting && !frozen,
-        launched: player.launched && !frozen,
+        launched: launched && !frozen,
         pipboy_open: pipboy.open,
         equipped_weapon,
     }
@@ -466,16 +457,12 @@ impl SimWorld {
         self.player_animation = Some(animation);
     }
 
-    /// The player's local pose between the last two animation steps, written to `out`; `None`
-    /// without an animation or while the player is not placed.
+    /// The player's local pose of the last animation step, written to `out`; `None` without an
+    /// animation or while the player is not placed.
     pub fn player_pose<'a>(&self, out: &'a mut Vec<Trs>) -> Option<&'a [Trs]> {
         let animation = self.stepping_animation()?;
-        let alpha = if self.world_paused() {
-            (animation.paused_accumulator / FIXED_DT).clamp(0.0, 1.0)
-        } else {
-            self.interp_alpha()
-        };
-        animation.animator.pose(alpha, out);
+        out.clear();
+        out.extend_from_slice(animation.animator.current_pose());
         Some(out)
     }
 
@@ -579,14 +566,17 @@ impl SimWorld {
         }
     }
 
-    /// One fixed step of the player's animation, after the player's own step.
-    pub(super) fn step_player_animation(&mut self) {
+    /// The drawn frame's step of the player's animation, after the frame's fixed steps; `launched`
+    /// tells whether one of them launched a jump.
+    pub(super) fn step_player_animation(&mut self, frame_dt: f32, launched: bool) {
+        let Some(dt) = frame_step(frame_dt) else {
+            return;
+        };
         let sprinting = self.walking_input().sprint
             && !self.player.crouching
             && !self.physics.carry_forces_walk();
-        self.animate_player(sprinting, false, |animation, observation| {
-            animation.paused_accumulator = 0.0;
-            animation.step(observation, FIXED_DT);
+        self.animate_player(sprinting, launched, false, |animation, observation| {
+            animation.step(observation, dt);
         });
         self.route_player_animation_events(sprinting);
     }
@@ -594,8 +584,11 @@ impl SimWorld {
     /// Keeps the player's animation running while the world is paused (the Pip-Boy is up), so the
     /// Pip-Boy can be lowered again; the player stands still meanwhile.
     pub(super) fn animate_player_while_paused(&mut self, frame_dt: f32) {
-        self.animate_player(false, true, |animation, observation| {
-            animation.step_paused(observation, frame_dt);
+        let Some(dt) = frame_step(frame_dt) else {
+            return;
+        };
+        self.animate_player(false, false, true, |animation, observation| {
+            animation.step(observation, dt);
         });
         self.route_player_animation_events(false);
     }
@@ -637,6 +630,7 @@ impl SimWorld {
     fn animate_player(
         &mut self,
         sprinting: bool,
+        launched: bool,
         frozen: bool,
         step: impl FnOnce(&mut PlayerAnimation, &PlayerObservation<'_>),
     ) {
@@ -650,6 +644,7 @@ impl SimWorld {
             &self.player,
             self.input.yaw,
             sprinting,
+            launched,
             &self.pipboy,
             frozen,
         );
@@ -726,7 +721,7 @@ mod tests {
             });
         }
         let in_hand = model.inventory.equipped_weapon().unwrap();
-        let observed = observe(&sim.player, 0.0, false, &model, false)
+        let observed = observe(&sim.player, 0.0, false, false, &model, false)
             .equipped_weapon
             .unwrap();
         assert_eq!(observed.id, in_hand.id);
@@ -1476,44 +1471,70 @@ mod tests {
         0.013, 0.021, 0.011, 0.024, 0.009, 0.019, 0.026, 0.008, 0.017, 0.022,
     ];
 
+    /// The test graph's `fControllerXRaw` and `TurnDeltaSmoothedDamped` after each drawn frame of
+    /// `frame_times` while the view turns right at a steady rate.
+    fn steady_turn(frame_times: &[f32]) -> Vec<(f32, f32)> {
+        const TURN_RATE: f32 = 0.5;
+        let mut sim = animated_player();
+        let mut yaw = 0.0;
+        frame_times
+            .iter()
+            .map(|&frame_dt| {
+                yaw += TURN_RATE * frame_dt;
+                hold(
+                    &mut sim,
+                    PlayerInput {
+                        yaw,
+                        ..PlayerInput::default()
+                    },
+                );
+                sim.tick(frame_dt);
+                let variable = |name| sim.player_graph_variable(name).expect(name);
+                (
+                    variable("fControllerXRaw"),
+                    variable("TurnDeltaSmoothedDamped"),
+                )
+            })
+            .collect()
+    }
+
+    /// Every drawn frame steps the graph once at the frame's turn rate, also the frames that run
+    /// no fixed step and those that run two.
     #[test]
-    fn a_steady_turn_reaches_every_step_at_its_rate_however_many_steps_a_frame_runs() {
-        let turn = 2.0;
-        let pitch_rate = -0.5;
-        let mut animation = PlayerAnimation::new(Box::new(test_animator()), HashMap::new());
-        let observation = PlayerObservation {
-            velocity: Vec2::ZERO,
-            yaw: 0.0,
-            grounded: true,
-            sneaking: false,
-            sprinting: false,
-            launched: false,
-            pipboy_open: false,
-            equipped_weapon: None,
-        };
-        let mut look = Vec2::ZERO;
-        animation.observe_look(look.x, look.y, FIXED_DT);
-        let (mut accumulator, mut steps) = (0.0, Vec::new());
-        for frame_dt in UNEVEN_FRAMES {
-            look += Vec2::new(turn, pitch_rate) * frame_dt;
-            animation.observe_look(look.x, look.y, frame_dt);
-            accumulator += frame_dt;
-            let mut steps_this_frame = 0;
-            while accumulator >= FIXED_DT {
-                accumulator -= FIXED_DT;
-                steps_this_frame += 1;
-                let signals = animation.signals(&observation);
-                steps.push((signals.turn_rate, signals.pitch_rate));
-            }
-            assert!(steps_this_frame <= 2, "{frame_dt}");
+    fn a_steady_turn_writes_the_same_turn_in_every_drawn_frame() {
+        let written = steady_turn(&UNEVEN_FRAMES);
+        let first = written[0].0;
+        assert!(first > 0.0, "a right turn writes a positive turn: {first}");
+        for (frame, (turn, _)) in written.iter().enumerate() {
+            assert!((turn - first).abs() < 1e-3 * first, "frame {frame}: {turn}");
         }
-        assert!(steps.len() >= 8, "{steps:?}");
-        for (turn_rate, step_pitch_rate) in steps {
-            assert!((turn_rate - turn).abs() < 1e-3, "{turn_rate} vs {turn}");
-            assert!(
-                (step_pitch_rate - pitch_rate).abs() < 1e-3,
-                "{step_pitch_rate} vs {pitch_rate}"
-            );
+        let damped: Vec<f32> = written.iter().map(|(_, damped)| *damped).collect();
+        assert!(
+            damped.windows(2).all(|pair| pair[1] > pair[0]),
+            "the damped turn moves on in every frame: {damped:?}"
+        );
+    }
+
+    /// Vanilla steps the graph and its dampers once per drawn frame: the look sway rises over the
+    /// same number of frames at any frame rate (hold-out capture, `self-animation_turn-reading-2.md`
+    /// section 2: R22-30 / R22 = 1.30, against 1.33 for one update per frame and 1.00 for updates
+    /// per second). The damper's own step response reaches 90 % at its 13th update and peaks at
+    /// 1.21 times the input at its 30th.
+    #[test]
+    fn the_look_damper_reaches_90_percent_after_13_drawn_frames_and_peaks_at_frame_30_at_any_frame_rate()
+     {
+        for frame_dt in [0.024, 1.0 / 30.0] {
+            let written = steady_turn(&[frame_dt; 60]);
+            let share: Vec<f32> = written.iter().map(|(turn, damped)| damped / turn).collect();
+            assert!(share[11] < 0.9, "{frame_dt} s frames: {share:?}");
+            assert!(share[12] >= 0.9, "{frame_dt} s frames: {share:?}");
+            let (peak_frame, peak) = share
+                .iter()
+                .enumerate()
+                .max_by(|a, b| a.1.total_cmp(b.1))
+                .expect("frames");
+            assert_eq!(peak_frame + 1, 30, "{frame_dt} s frames: {share:?}");
+            assert!((peak - 1.21).abs() < 0.01, "{frame_dt} s frames: {peak}");
         }
     }
 

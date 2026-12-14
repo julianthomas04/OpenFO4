@@ -11,7 +11,6 @@ use crate::anim::behavior::{
     ActiveClip, AnimOutput, BehaviorInstance, BehaviorResolver, CompiledBehavior, EventId,
     NameTable, SwapError, Value, VariableError, VariableId,
 };
-use crate::anim::pose_ops;
 use crate::anim::skeleton::{Skeleton, Trs};
 use crate::anim::subgraphs::{
     PathClipSource, Perspective, Situation, SubgraphClips, SubgraphSelector,
@@ -45,7 +44,7 @@ pub enum AnimatorError {
 /// Animates one actor from its behavior graph: maps the actor's locomotion and commands onto the
 /// graph's variables and events through [`GraphBindings`], swaps the subgraph the situation calls
 /// for (unarmed, weapon, Pip-Boy) when the graphs allow it, and reports what the animation did as
-/// [`ActorEvent`]s. Keeps the last two poses so a renderer can interpolate between ticks.
+/// [`ActorEvent`]s. The pose is the last tick's.
 ///
 /// Root motion is not applied: the horizontal translation of every root joint stays at its rest
 /// value (the actor's collision body leads), the vertical part animates. Model space is Y-up.
@@ -59,7 +58,6 @@ pub struct ActorAnimator {
     draw_sync: Option<i32>,
     /// Graphs whose load report was logged.
     reported_graphs: HashSet<String>,
-    previous_pose: Vec<Trs>,
     current_pose: Vec<Trs>,
     /// Rest translation of every joint without a parent.
     roots: Vec<(usize, glam::Vec3)>,
@@ -98,7 +96,6 @@ impl ActorAnimator {
             locomotion: LocomotionTracker::default(),
             draw_sync: None,
             reported_graphs: HashSet::new(),
-            previous_pose: rest.clone(),
             current_pose: rest,
             roots: root_joints(&skeleton),
             active_state_path: Vec::new(),
@@ -178,7 +175,6 @@ impl ActorAnimator {
             events,
         );
 
-        std::mem::swap(&mut self.previous_pose, &mut self.current_pose);
         self.current_pose.clone_from(&output.local_pose);
         for &(joint, rest) in &self.roots {
             let translation = &mut self.current_pose[joint].translation;
@@ -187,14 +183,6 @@ impl ActorAnimator {
         }
         self.active_state_path.clone_from(&output.active_state_path);
         Ok(())
-    }
-
-    /// The local pose `alpha` of the way from the previous tick's pose to this tick's.
-    pub fn pose(&self, alpha: f32, out: &mut Vec<Trs>) {
-        out.clear();
-        out.extend_from_slice(&self.current_pose);
-        pose_ops::blend(out, &self.previous_pose, &self.current_pose, alpha)
-            .expect("both poses follow the behavior's skeleton");
     }
 
     /// The local pose of the last tick.
