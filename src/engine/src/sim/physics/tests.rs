@@ -882,6 +882,16 @@ mod ragdoll {
         }
 
         fn placed(with_ground: bool, water: Option<&serde_json::Value>, at: Vec3) -> Self {
+            Self::placed_in(wake_context(), with_ground, water, at)
+        }
+
+        /// As [`Self::placed`], in a `context` that may hold other bodies already.
+        fn placed_in(
+            mut context: PhysicsContext,
+            with_ground: bool,
+            water: Option<&serde_json::Value>,
+            at: Vec3,
+        ) -> Self {
             let dir = tempfile::tempdir().unwrap();
             let sidecar = write_chain_sidecar(dir.path(), water);
             let mut batch = CellColliderBatch::default();
@@ -897,7 +907,6 @@ mod ragdoll {
             group.ragdoll_sidecar = Some(sidecar);
             batch.objects.push(group);
             let baked = bake(&batch, &[(SKELETON_PATH, vec![box_shape(1.0)])]);
-            let mut context = wake_context();
             context.add_cell(NEIGHBOUR_CELL, &batch, Some(&baked));
             context.set_physics_center(NEIGHBOUR_CELL, 1);
             Self {
@@ -1009,14 +1018,16 @@ mod ragdoll {
         );
     }
 
-    #[test]
-    fn a_frozen_ragdoll_lying_on_the_ground_keeps_its_preset_sleep_timer_through_a_fold() {
-        // The pelvis, authored 3 u above the placement, rests on the terrain: its first contact
-        // is found by the fold itself.
-        let lying_at = Vec3::new(SKELETON_AT.x, BONE_RADIUS - 3.0, SKELETON_AT.z);
+    /// A frozen ragdoll whose pelvis, authored 3 u above the placement, reaches `depth` into the
+    /// terrain: its first contact is found by the fold itself.
+    fn frozen_ragdoll_in_its_floor_after_a_fold(depth: f32) -> Scene {
+        let lying_at = Vec3::new(SKELETON_AT.x, BONE_RADIUS - depth - 3.0, SKELETON_AT.z);
         let mut scene = Scene::placed(true, None, lying_at);
         scene.context.fold();
+        scene
+    }
 
+    fn assert_touches_the_floor_and_keeps_its_preset_timer(scene: &Scene) {
         let bones = scene.bones();
         let world = &scene.context.world;
         assert!(
@@ -1028,6 +1039,77 @@ mod ragdoll {
             bones
                 .iter()
                 .all(|bone| bone.activation().is_eligible_for_sleep())
+        );
+    }
+
+    #[test]
+    fn a_frozen_ragdoll_lying_on_the_ground_keeps_its_preset_sleep_timer_through_a_fold() {
+        let scene = frozen_ragdoll_in_its_floor_after_a_fold(0.0);
+
+        assert_touches_the_floor_and_keeps_its_preset_timer(&scene);
+    }
+
+    /// Authored poses may sit in their floor; the zero-time step pushes nothing out this shallow.
+    #[test]
+    fn a_frozen_ragdoll_authored_slightly_inside_its_floor_keeps_its_preset_sleep_timer_through_a_fold()
+     {
+        let scene = frozen_ragdoll_in_its_floor_after_a_fold(0.04);
+
+        assert_touches_the_floor_and_keeps_its_preset_timer(&scene);
+    }
+
+    /// A frozen ragdoll overlapping a body asleep in its own right is frozen until disturbed with
+    /// it: the island they share stays asleep only if the body keeps its armed timer too.
+    #[test]
+    fn a_resting_body_a_frozen_ragdoll_spawns_into_keeps_its_sleep_timer_through_a_fold() {
+        let mut context = context_with_crate(sleeping_context(), CRATE_HALF_EXTENT);
+        run_ticks(&mut context, 1);
+        let crate_body = crate_handle(&context);
+        context.world.bodies[crate_body].wake_up(false);
+        let crate_at = context.world.bodies[crate_body].translation();
+        let overlap = 0.02;
+        // The pelvis, authored 3 u above the placement, rests on the terrain against the crate.
+        let pelvis_at = crate_at + Vec3::new(CRATE_HALF_EXTENT + BONE_RADIUS - overlap, 0.0, 0.0);
+        let mut scene =
+            Scene::placed_in(context, false, None, pelvis_at - Vec3::new(0.0, 3.0, 0.0));
+        assert!(!scene.bones().is_empty(), "the ragdoll spawned");
+
+        scene.context.fold();
+
+        assert!(
+            scene.context.world.bodies[crate_body]
+                .activation()
+                .is_eligible_for_sleep()
+        );
+    }
+
+    /// A cell streaming in after the ragdoll's floor contact was found may bring a static mesh
+    /// that reaches into a bone; the ragdoll must still sleep in its authored pose.
+    #[test]
+    fn a_frozen_ragdoll_keeps_its_authored_pose_when_a_later_fold_streams_a_static_collider_into_it()
+     {
+        let mut scene = frozen_ragdoll_in_its_floor_after_a_fold(0.0);
+        let authored = sorted_by_height(scene.positions());
+        let low = authored[0];
+        scene.context.world.insert_collider(
+            ColliderBuilder::cuboid(0.5, 0.5, 0.5).translation(Vec3::new(
+                low.x + BONE_RADIUS + 0.5 - 0.04,
+                low.y,
+                low.z,
+            )),
+            None,
+        );
+        scene.context.dirty = true;
+
+        scene.context.fold();
+        run_ticks(&mut scene.context, 120);
+
+        let after = sorted_by_height(scene.positions());
+        assert!(
+            (after[2].y - authored[2].y).abs() < 0.2,
+            "top bone {} -> {}",
+            authored[2].y,
+            after[2].y
         );
     }
 
