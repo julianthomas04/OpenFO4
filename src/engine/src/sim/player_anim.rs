@@ -272,11 +272,11 @@ impl PlayerAnimation {
         for edge in std::mem::take(&mut self.ready_edges) {
             asked.extend(self.ready_key.edge(edge, self.animator.weapon_stance()));
         }
-        let held_holster = self.ready_key.advance(dt, self.animator.weapon_stance());
-        if held_holster.is_some() {
-            tracing::info!("player animation: the Ready/Reload key was held: holstering");
+        let held = self.ready_key.advance(dt, self.animator.weapon_stance());
+        if let Some(command) = &held {
+            tracing::info!("player animation: the Ready/Reload key was held: {command:?}");
         }
-        asked.extend(held_holster);
+        asked.extend(held);
         self.commands.extend(asked);
     }
 
@@ -1100,7 +1100,7 @@ mod tests {
     }
 
     #[test]
-    fn pressing_ready_on_a_holstered_weapon_draws_it_and_a_long_hold_does_not_holster_it_again() {
+    fn holding_ready_on_a_holstered_weapon_draws_it_and_a_long_hold_does_not_holster_it_again() {
         let mut sim = armed_player();
         sim.apply(SimCommand::SetWeaponDrawn(false));
         assert_eq!(frames(&mut sim, 1.0), [ActorEvent::WeaponHidden]);
@@ -1108,6 +1108,47 @@ mod tests {
         let drawn = jittered_frames(&mut sim, HOLSTER_HOLD_SECONDS * 3.0);
         assert_eq!(drawn, [ActorEvent::WeaponShown]);
         ready_key(&mut sim, false);
+        assert_eq!(sim.player_weapon_stance(), Some(WeaponStance::Drawn));
+    }
+
+    /// A sim whose gun is holstered and whose holster has ended; its sounds are drained.
+    fn holstered_player() -> SimWorld {
+        let mut sim = armed_player();
+        sim.apply(SimCommand::SetWeaponDrawn(false));
+        frames(&mut sim, 1.0);
+        sim.drain_player_sounds();
+        sim
+    }
+
+    #[test]
+    fn a_tap_on_ready_draws_a_holstered_weapon_when_the_key_is_released_and_not_when_it_is_pressed()
+    {
+        let mut sim = holstered_player();
+        ready_key(&mut sim, true);
+        tick(&mut sim, 12);
+        assert_eq!(sim.drain_player_sounds(), Vec::<String>::new());
+        assert_eq!(sim.player_weapon_stance(), Some(WeaponStance::Holstered));
+
+        ready_key(&mut sim, false);
+        tick(&mut sim, 1);
+        assert_eq!(sim.drain_player_sounds(), ["EquipUp"]);
+        assert_eq!(sim.player_weapon_stance(), Some(WeaponStance::Drawn));
+    }
+
+    #[test]
+    fn a_long_press_on_ready_draws_a_holstered_weapon_at_the_threshold_and_not_again_at_the_release()
+     {
+        let mut sim = holstered_player();
+        ready_key(&mut sim, true);
+        let before_threshold = (HOLSTER_HOLD_SECONDS / FIXED_DT) as u32 - 2;
+        tick(&mut sim, before_threshold);
+        assert_eq!(sim.drain_player_sounds(), Vec::<String>::new());
+        tick(&mut sim, 4);
+        assert_eq!(sim.drain_player_sounds(), ["EquipUp"]);
+
+        ready_key(&mut sim, false);
+        tick(&mut sim, 120);
+        assert_eq!(sim.drain_player_sounds(), Vec::<String>::new());
         assert_eq!(sim.player_weapon_stance(), Some(WeaponStance::Drawn));
     }
 
@@ -1179,13 +1220,13 @@ mod tests {
         frames(&mut sim, 2.0);
         sim.drain_player_sounds();
         ready_key(&mut sim, true);
+        ready_key(&mut sim, false);
         tick(&mut sim, 3);
         assert_eq!(sim.drain_player_sounds(), ["EquipUp"], "the draw started");
         let other = sim.pipboy.inventory.insert(gun());
         sim.apply(SimCommand::PipBoy(PipBoyAction::Open));
         sim.apply(SimCommand::PipBoy(PipBoyAction::Equip(other)));
         frames(&mut sim, 1.0);
-        ready_key(&mut sim, false);
         sim.apply(SimCommand::PipBoy(PipBoyAction::Close));
         frames(&mut sim, 2.0);
         assert_eq!(sim.drain_player_sounds(), ["EquipDown", "EquipUp"]);

@@ -28,7 +28,7 @@ fn ready(sim: &mut SimWorld, pressed: bool) {
 
 #[test]
 #[ignore = "needs the converted first-person behaviors, clips and database in the install"]
-fn a_hold_holsters_the_drawn_pistol_through_its_graph_and_a_press_draws_it_again() {
+fn a_hold_holsters_the_drawn_pistol_through_its_graph_and_a_tap_draws_it_again() {
     let install = Install::open();
     let mut sim = player_with_dev_equip(&install, TEN_MM).sim;
     let ready_states = state_names(&sim);
@@ -46,8 +46,9 @@ fn a_hold_holsters_the_drawn_pistol_through_its_graph_and_a_press_draws_it_again
     assert_ne!(state_names(&sim), ready_states, "the unarmed graph runs");
 
     ready(&mut sim, true);
-    let drawn = jittered(&mut sim, 2.0);
+    assert_eq!(jittered(&mut sim, HOLSTER_HOLD_SECONDS * 0.8), []);
     ready(&mut sim, false);
+    let drawn = jittered(&mut sim, 2.0);
     assert_eq!(drawn, [ActorEvent::WeaponShown]);
     assert_eq!(state_names(&sim), ready_states);
 }
@@ -158,6 +159,7 @@ fn drawing_the_pistol_moves_each_part_as_far_as_its_draw_clip_moves_it() {
     jittered(&mut sim, HOLSTER_HOLD_SECONDS * 1.2 + 2.0);
     ready(&mut sim, false);
     ready(&mut sim, true);
+    ready(&mut sim, false);
     let drawing = part_spread(&mut sim, &skeleton, 2.0);
     eprintln!("travel in the clip {travel:?}, while drawing {drawing:?}");
 
