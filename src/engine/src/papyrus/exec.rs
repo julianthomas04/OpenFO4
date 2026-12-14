@@ -553,6 +553,9 @@ impl Machine {
         context: &mut RunContext<'_>,
     ) -> StepResult {
         let function = &callee.function;
+        // The compiler writes the declared defaults of omitted trailing arguments into the call;
+        // a compiled function keeps no defaults, so a call with too few arguments cannot be
+        // completed here and is refused like one with too many.
         if args.len() != function.params.len() {
             let message = format!(
                 "Incorrect number of arguments passed to {}.{}. Expected {}, got {}",
@@ -1273,16 +1276,31 @@ mod tests {
         let builder = script("T")
             .variable("a", "Int", int(9))
             .variable("b", "Int", int(9))
-            .function(func("One").returns("Int").param("x", "Int").ret(int(1)))
+            .variable("c", "Int", int(9))
+            .variable("d", "Int", int(9))
+            .function(
+                func("Two")
+                    .returns("Int")
+                    .param("x", "Int")
+                    .param("y", "Int")
+                    .ret(int(1)),
+            )
             .function(
                 func("OnInit")
                     .method("Missing", id("self"), "a", vec![])
-                    .method("One", id("self"), "b", vec![int(1), int(2)]),
+                    .method("Two", id("self"), "b", vec![int(1), int(2), int(3)])
+                    .method("Two", id("self"), "c", vec![int(1)])
+                    .method("Two", id("self"), "d", vec![int(1), int(2)]),
             );
         let (harness, _) = run_script(builder, "T");
-        assert_eq!(harness.variable(REF, "T", "a"), Value::Int(0));
-        assert_eq!(harness.variable(REF, "T", "b"), Value::Int(0));
-        assert_eq!(errors(&harness), 2);
+        for (name, expected) in [("a", 0), ("b", 0), ("c", 0), ("d", 1)] {
+            assert_eq!(
+                harness.variable(REF, "T", name),
+                Value::Int(expected),
+                "{name}"
+            );
+        }
+        assert_eq!(errors(&harness), 3);
     }
 
     #[test]
@@ -1735,7 +1753,7 @@ mod tests {
 
     #[test]
     fn add_insert_remove_and_clear_change_the_elements() {
-        let cases: [(Change, &str); 6] = [
+        let cases: [(Change, &str); 7] = [
             (
                 |f| f.op(Opcode::ArrayAdd, [id("arr"), int(9), int(2)]),
                 "[1, 2, 9, 9]",
@@ -1755,6 +1773,13 @@ mod tests {
             (
                 |f| f.op(Opcode::ArrayRemove, [id("arr"), int(1), int(5)]),
                 "[1]",
+            ),
+            (
+                |f| {
+                    f.op(Opcode::ArrayAdd, [id("arr"), int(3), int(1)])
+                        .op(Opcode::ArrayRemove, [id("arr"), int(0), int(2)])
+                },
+                "[3]",
             ),
             (|f| f.op(Opcode::ArrayClear, [id("arr")]), "[]"),
         ];
