@@ -10,6 +10,10 @@
 //! Script state lives for the session. A reference's scripts are attached the first time its
 //! cell is drawn and stay attached when the cell leaves: leaving posts `OnUnload` and
 //! `OnCellDetach`, coming back posts `OnCellAttach` and `OnLoad` again without a second `OnInit`.
+//! A persistent reference's scripts are attached at session start instead, before its cell is
+//! ever drawn (as the original does, seen in its console); their attaches wait in a start-up
+//! queue that is served only while no other work waits, and anything that addresses such a
+//! reference first moves its attach ahead of that work.
 //!
 //! The player crossing a trigger volume of a drawn scripted reference posts `OnTriggerEnter` or
 //! `OnTriggerLeave` with the player as the action reference; only the player can set off a
@@ -32,7 +36,9 @@ use crate::papyrus::{
 };
 use crate::random::RandomSource;
 use crate::rendering::trigger_volumes::{PlayerCapsule, TriggerOccupancy};
-use crate::rendering::world_streamer::{CellScripts, EnableIndex, EnableOverlay, ScriptCellEvent};
+use crate::rendering::world_streamer::{
+    CellScripts, EnableIndex, EnableOverlay, PersistentScripts, ScriptCellEvent,
+};
 
 pub(crate) use budget::update_budget;
 use host::ScriptWorld;
@@ -94,6 +100,15 @@ enum EventArg {
     None,
 }
 
+/// Which queue a piece of work waits in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Lane {
+    /// What the engine asked for: cells, events, activations.
+    Foreground,
+    /// The persistent references' attaches at session start.
+    Startup,
+}
+
 /// Work for the machine, in the order the engine asked for it.
 enum Work {
     /// Attach the scripts the cell names for `key`; their `OnInit` runs next. Before it is
@@ -120,7 +135,18 @@ pub(crate) struct ScriptLink {
     world: ScriptWorld,
     /// The trigger volumes of the drawn cells and which of them the player is in.
     triggers: TriggerOccupancy,
+    /// Foreground work, always served first.
     queue: VecDeque<Work>,
+    /// The attaches of the persistent references at session start (and the preloads they
+    /// need), served only while `queue` is empty, so a drawn cell never waits behind them.
+    startup: VecDeque<Work>,
+    /// The persistent references whose attach still waits in `startup`, with their script
+    /// data: work that addresses one moves its attach into `queue` first (see `promote`).
+    pending_startup: HashMap<String, Arc<CellScripts>>,
+    /// The persistent references' script data until its background read is done and taken.
+    persistent: Option<PersistentScripts>,
+    /// Frames served since the start-up queue was filled, while it holds work.
+    startup_frames: Option<u32>,
     budget: Duration,
     /// The machine's statistics as of the last update, for the developer menu, refreshed only
     /// after someone read them.
@@ -144,6 +170,10 @@ impl ScriptLink {
             world: ScriptWorld::new(enables.0, enables.1),
             triggers: TriggerOccupancy::default(),
             queue: VecDeque::new(),
+            startup: VecDeque::new(),
+            pending_startup: HashMap::new(),
+            persistent: None,
+            startup_frames: None,
             budget,
             stats: None,
             stats_read: Cell::new(true),
@@ -158,10 +188,21 @@ impl ScriptLink {
             world: ScriptWorld::new(overlay, EnableIndex::default()),
             triggers: TriggerOccupancy::default(),
             queue: VecDeque::new(),
+            startup: VecDeque::new(),
+            pending_startup: HashMap::new(),
+            persistent: None,
+            startup_frames: None,
             budget: Duration::ZERO,
             stats: None,
             stats_read: Cell::new(false),
         }
+    }
+
+    /// Attaches the scripts of every persistent reference this data names at session start,
+    /// once its background read is done (see [`PersistentScripts`]).
+    pub(crate) fn with_persistent_scripts(mut self, persistent: PersistentScripts) -> Self {
+        self.persistent = Some(persistent);
+        self
     }
 
     /// What the machine is built from, once; `None` with scripts off.
@@ -185,10 +226,10 @@ impl ScriptLink {
         self.world.counts()
     }
 
-    /// Work waiting for the machine.
+    /// Work waiting for the machine, foreground and start-up.
     #[cfg(test)]
     pub(crate) fn queued(&self) -> usize {
-        self.queue.len()
+        self.queue.len() + self.startup.len()
     }
 
     /// Follows cells in and out of the world. Returns the references a script disabled whose
@@ -232,6 +273,7 @@ impl ScriptLink {
         let mut alias_values = 0;
         for key in &scripted {
             if self.world.state(key).is_some_and(|state| state.attached) {
+                self.promote(key);
                 continue;
             }
             alias_values += cell.scripts[*key]
@@ -410,11 +452,12 @@ impl ScriptLink {
         }
     }
 
-    /// Queues `event` for the scripts of an attached reference.
+    /// Queues `event` for the scripts of an attached reference, behind its attach.
     fn post(&mut self, event: &'static str, key: &str, args: Vec<EventArg>) {
         if !self.world.state(key).is_some_and(|state| state.attached) {
             return;
         }
+        self.promote(key);
         self.queue.push_back(Work::Post {
             event,
             key: key.to_owned(),
@@ -445,7 +488,9 @@ impl ScriptLink {
         let Some(vm) = vm.filter(|_| self.enabled) else {
             return Vec::new();
         };
+        self.take_persistent();
         self.feed(vm, budget);
+        self.count_startup_frame();
         let effects = vm.run_with_budget(dt, budget, &self.world);
         if self.stats_read.replace(false) {
             self.stats = Some(vm.stats());
@@ -470,67 +515,160 @@ impl ScriptLink {
         }
     }
 
-    /// Hands queued work to the machine in order, one budget step each, until the queue is empty
-    /// or the budget is spent. Attaching reads and links the scripts it needs for the first time,
-    /// the costliest step.
-    fn feed(&mut self, vm: &mut ScriptVm, budget: &mut dyn Budget) {
-        while let Some(front) = self.queue.front() {
-            if let Work::Attach {
-                cell,
+    /// Queues the attach of every persistent reference not attached yet in the start-up queue,
+    /// once their script data is read; until then, and after, nothing.
+    fn take_persistent(&mut self) {
+        let Some(persistent) = self
+            .persistent
+            .as_ref()
+            .and_then(|data| data.get())
+            .cloned()
+        else {
+            return;
+        };
+        self.persistent = None;
+        let unattached = self.world.know_persistent(&persistent);
+        let alias_values: usize = unattached
+            .iter()
+            .flat_map(|key| &persistent.scripts[key])
+            .flat_map(|script| &script.properties)
+            .filter(|property| property.value.names_alias())
+            .count();
+        tracing::info!(
+            target: LOG_TARGET,
+            "session start: {} persistent references with scripts queued ({alias_values} quest alias property values hold None; aliases are not supported yet)",
+            unattached.len()
+        );
+        for key in unattached {
+            self.pending_startup
+                .insert(key.clone(), Arc::clone(&persistent));
+            self.startup.push_back(Work::Attach {
+                cell: Arc::clone(&persistent),
                 key,
                 prepared: false,
-            } = front
-            {
-                let (cell, key) = (Arc::clone(cell), key.clone());
-                self.prepare_attach(vm, cell, key);
-                continue;
-            }
-            if !budget.take_step() {
-                break;
-            }
-            let Some(work) = self.queue.pop_front() else {
+            });
+        }
+        self.startup_frames = Some(0);
+    }
+
+    /// Counts the frames the start-up queue takes and says when it is done.
+    fn count_startup_frame(&mut self) {
+        let Some(frames) = self.startup_frames.as_mut() else {
+            return;
+        };
+        *frames += 1;
+        if self.startup.is_empty() {
+            tracing::info!(
+                target: LOG_TARGET,
+                "session start: the start-up queue emptied after {frames} frames (every persistent reference attached or moved ahead)"
+            );
+            self.startup_frames = None;
+        }
+    }
+
+    /// Moves the attach of `key`, while it waits in the start-up queue, to the back of the
+    /// foreground queue, so it runs before the work for `key` queued next.
+    fn promote(&mut self, key: &str) {
+        if let Some(cell) = self.pending_startup.remove(key) {
+            self.queue.push_back(Work::Attach {
+                cell,
+                key: key.to_owned(),
+                prepared: false,
+            });
+        }
+    }
+
+    /// The lane to serve next: the foreground while it holds work, else the start-up queue.
+    fn next_lane(&self) -> Option<Lane> {
+        if !self.queue.is_empty() {
+            Some(Lane::Foreground)
+        } else if !self.startup.is_empty() {
+            Some(Lane::Startup)
+        } else {
+            None
+        }
+    }
+
+    fn lane(&mut self, lane: Lane) -> &mut VecDeque<Work> {
+        match lane {
+            Lane::Foreground => &mut self.queue,
+            Lane::Startup => &mut self.startup,
+        }
+    }
+
+    /// Hands queued work to the machine in order, the foreground queue before the start-up
+    /// queue, one budget step each, until both are empty or the budget is spent. Attaching reads
+    /// and links the scripts it needs for the first time, the costliest step.
+    fn feed(&mut self, vm: &mut ScriptVm, budget: &mut dyn Budget) {
+        while let Some(lane) = self.next_lane() {
+            let Some(work) = self.lane(lane).pop_front() else {
                 break;
             };
             match work {
-                Work::Attach { cell, key, .. } => self.attach(vm, &cell, &key),
-                Work::Preload(name) => {
-                    if let Err(error) = vm.preload(&name) {
-                        tracing::debug!(target: LOG_TARGET, "the script {name} cannot be preloaded: {error}");
-                    }
+                Work::Attach { ref key, .. }
+                    if lane == Lane::Startup && !self.pending_startup.contains_key(key) =>
+                {
+                    // Promoted: the attach runs from the foreground queue.
                 }
-                Work::Post { event, key, args } => {
-                    let args: Vec<Value> = args
-                        .iter()
-                        .map(|arg| match arg {
-                            EventArg::Form(form) => vm.form_value(&self.world.host_form(form)),
-                            EventArg::None => Value::None,
-                        })
-                        .collect();
-                    tracing::debug!(target: LOG_TARGET, "event {event} -> {key}");
-                    vm.post_event(event, &identity(&key), &args);
+                Work::Attach {
+                    cell,
+                    key,
+                    prepared: false,
+                } => self.prepare_attach(vm, lane, cell, key),
+                work => {
+                    if !budget.take_step() {
+                        self.lane(lane).push_front(work);
+                        break;
+                    }
+                    self.serve(vm, work);
                 }
             }
         }
     }
 
-    /// Puts the attach of `key` back behind one preload step for every script it needs that is
-    /// not loaded yet and that the read-ahead holds: parents before children, and the scripts
-    /// their code reaches as far as the read-ahead followed them, so the attach itself and the
-    /// scripts' first calls link nothing inside one step.
-    fn prepare_attach(&mut self, vm: &ScriptVm, cell: Arc<CellScripts>, key: String) {
-        self.queue.pop_front();
+    fn serve(&mut self, vm: &mut ScriptVm, work: Work) {
+        match work {
+            Work::Attach { cell, key, .. } => {
+                self.pending_startup.remove(&key);
+                self.attach(vm, &cell, &key);
+            }
+            Work::Preload(name) => {
+                if let Err(error) = vm.preload(&name) {
+                    tracing::debug!(target: LOG_TARGET, "the script {name} cannot be preloaded: {error}");
+                }
+            }
+            Work::Post { event, key, args } => {
+                let args: Vec<Value> = args
+                    .iter()
+                    .map(|arg| match arg {
+                        EventArg::Form(form) => vm.form_value(&self.world.host_form(form)),
+                        EventArg::None => Value::None,
+                    })
+                    .collect();
+                tracing::debug!(target: LOG_TARGET, "event {event} -> {key}");
+                vm.post_event(event, &identity(&key), &args);
+            }
+        }
+    }
+
+    /// Puts the attach of `key` back at the front of its lane behind one preload step for every
+    /// script it needs that is not loaded yet and that the read-ahead holds: parents before
+    /// children, and the scripts their code reaches as far as the read-ahead followed them, so
+    /// the attach itself and the scripts' first calls link nothing inside one step.
+    fn prepare_attach(&mut self, vm: &ScriptVm, lane: Lane, cell: Arc<CellScripts>, key: String) {
         let mut order = Vec::new();
         let mut seen = HashMap::new();
         for script in cell.scripts.get(&key).into_iter().flatten() {
             preload_order(vm, &script.name, SCRIPT_REACH, &mut seen, &mut order);
         }
-        self.queue.push_front(Work::Attach {
+        let queue = self.lane(lane);
+        queue.push_front(Work::Attach {
             cell,
             key,
             prepared: true,
         });
         for name in order.into_iter().rev() {
-            self.queue.push_front(Work::Preload(name));
+            queue.push_front(Work::Preload(name));
         }
     }
 

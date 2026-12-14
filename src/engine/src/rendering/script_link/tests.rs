@@ -2159,16 +2159,21 @@ impl InstalledCells {
         self.cell(placed.iter())
     }
 
+    /// A link as the engine builds it: it attaches the persistent references once
+    /// `ScriptData::load_persistent` read them.
     fn link(&self) -> Linked {
-        started(ScriptLink::new(
-            Arc::clone(&self.data.prefetch),
-            Box::new(crate::random::SplitMix64::new(1)),
-            (
-                EnableOverlay::default(),
-                Arc::clone(&self.data.enable_index),
-            ),
-            Duration::from_micros(1200),
-        ))
+        started(
+            ScriptLink::new(
+                Arc::clone(&self.data.prefetch),
+                Box::new(crate::random::SplitMix64::new(1)),
+                (
+                    EnableOverlay::default(),
+                    Arc::clone(&self.data.enable_index),
+                ),
+                Duration::from_micros(1200),
+            )
+            .with_persistent_scripts(Arc::clone(&self.data.persistent)),
+        )
     }
 }
 
@@ -2363,4 +2368,481 @@ fn real_install_trigger_detection_cost_in_the_busiest_exterior_grid() {
         walked.longest_detection
     );
     assert!(link.trigger_volume_count() > 0);
+}
+
+// Persistent references: attached at session start, before their cell is ever drawn.
+
+/// The persistent references with scripts as their background read gives them: `scripts` names
+/// the scripts each one carries.
+fn persistent(scripts: &[(&str, &[&str])]) -> Arc<CellScripts> {
+    Arc::new(CellScripts {
+        placements: scripts
+            .iter()
+            .map(|(key, _)| placement(key, true))
+            .collect(),
+        scripts: scripts
+            .iter()
+            .map(|(key, names)| {
+                (
+                    (*key).to_owned(),
+                    names.iter().map(|name| attached(name)).collect(),
+                )
+            })
+            .collect(),
+        ..CellScripts::default()
+    })
+}
+
+/// A link whose persistent references were read before its first frame.
+fn persistent_link(scripts: Scripts, persistent: Arc<CellScripts>) -> Linked {
+    started(
+        ScriptLink::new(
+            scripts.source(),
+            Box::new(ScriptedRandom::silent()),
+            enables(),
+            Duration::from_millis(1),
+        )
+        .with_persistent_scripts(Arc::new(OnceLock::from(persistent))),
+    )
+}
+
+/// A frame without budget steps: the link takes the persistent references and queues their
+/// attaches, and none reaches the machine.
+fn queue_the_persistent_attaches(link: &mut Linked) {
+    link.tick_with_budget(0.0, &mut StepLimit { steps: 0 });
+}
+
+#[test]
+fn a_persistent_reference_runs_oninit_at_session_start_without_its_cell() {
+    let mut link = persistent_link(
+        base_types().add(lifecycle()),
+        persistent(&[("P", &["Lifecycle"])]),
+    );
+
+    assert_eq!(run(&mut link), [message("OnInit")]);
+    assert!(!link.is_resident("P"));
+    assert_eq!(link.stats().unwrap().instances, 1);
+}
+
+#[test]
+fn a_persistent_reference_whose_cell_loads_later_hears_oncellattach_and_onload_without_a_second_oninit()
+ {
+    let mut link = persistent_link(
+        base_types().add(lifecycle()),
+        persistent(&[("P", &["Lifecycle"])]),
+    );
+    run(&mut link);
+
+    load(&mut link, &cell(&["P"], &[("P", "Lifecycle")]));
+
+    assert_eq!(run(&mut link), [message("OnCellAttach"), message("OnLoad")]);
+    assert_eq!(link.stats().unwrap().instances, 1);
+}
+
+/// The script `Tagged<tag>`: reports `OnInit`, `OnCellAttach`, `OnLoad`, `OnActivate` and
+/// `OnTriggerEnter` as `<tag> <event>`, so the order across references shows. A reference's
+/// events wait for its `OnInit` to return, so `OnInit` of other references may come between.
+fn tagged(tag: &str) -> ObjectBuilder {
+    tagged_without_oninit(tag).function(notify(func("OnInit"), &format!("{tag} OnInit")))
+}
+
+/// [`tagged`] without `OnInit`: its events run as soon as they reach the machine.
+fn tagged_without_oninit(tag: &str) -> ObjectBuilder {
+    let mut builder = script(&format!("Tagged{tag}")).parent("ObjectReference");
+    for event in ["OnCellAttach", "OnLoad"] {
+        builder = builder.function(notify(func(event), &format!("{tag} {event}")));
+    }
+    for event in ["OnActivate", "OnTriggerEnter"] {
+        builder = builder.function(notify(
+            func(event).param("akActionRef", "ObjectReference"),
+            &format!("{tag} {event}"),
+        ));
+    }
+    builder
+}
+
+fn said(tag: &str, event: &str) -> EngineAction {
+    message(&format!("{tag} {event}"))
+}
+
+/// The events `tag` reported among `actions`, in order.
+fn heard_by<'a>(actions: &'a [EngineAction], tag: &str) -> Vec<&'a str> {
+    let prefix = format!("{tag} ");
+    actions
+        .iter()
+        .filter_map(|action| match action {
+            EngineAction::Message(text) => text.strip_prefix(&prefix),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Every tag's script, and the references named by the tags, each carrying its own.
+fn tagged_scripts(tags: &[&str]) -> (Scripts, Arc<CellScripts>) {
+    let scripts = tags
+        .iter()
+        .fold(base_types(), |scripts, tag| scripts.add(tagged(tag)));
+    let references = Arc::new(CellScripts {
+        placements: tags.iter().map(|tag| placement(tag, true)).collect(),
+        scripts: tags
+            .iter()
+            .map(|tag| ((*tag).to_owned(), vec![attached(&format!("Tagged{tag}"))]))
+            .collect(),
+        ..CellScripts::default()
+    });
+    (scripts, references)
+}
+
+/// Persistent references named by `tags` whose attaches wait, and a link that runs each script.
+fn waiting_persistent(scripts: &[&str], persistent: &[&str]) -> Linked {
+    let (scripts, _) = tagged_scripts(scripts);
+    let (_, references) = tagged_scripts(persistent);
+    let mut link = persistent_link(scripts, references);
+    queue_the_persistent_attaches(&mut link);
+    link
+}
+
+/// Frames that each hand the machine one piece of queued work and then run its scripts to the
+/// end (the machine's run takes budget steps too, so a one-step frame alone would run nothing),
+/// until no work waits; their actions in order.
+fn step_by_step(linked: &mut Linked) -> Vec<EngineAction> {
+    let mut actions = Vec::new();
+    for _ in 0..1_000 {
+        if linked.queued() == 0 {
+            break;
+        }
+        actions.extend(linked.tick_with_budget(0.0, &mut StepLimit { steps: 1 }));
+        let Linked { link, vm } = linked;
+        let effects = vm.as_mut().unwrap().run_with_budget(
+            0.0,
+            &mut InstructionBudget::new(100_000),
+            &link.world,
+        );
+        actions.extend(link.apply(effects));
+    }
+    actions
+}
+
+/// `P2`'s cell loads while both attaches still wait: `P2` attaches first and hears its `OnInit`
+/// before its `OnLoad`; `P1` follows.
+#[test]
+fn a_cell_loading_while_its_persistent_reference_waits_to_attach_runs_its_oninit_first() {
+    let mut link = waiting_persistent(&["P1", "P2"], &["P1", "P2"]);
+
+    load(&mut link, &tagged_scripts(&["P2"]).1);
+
+    let heard = step_by_step(&mut link);
+    assert_eq!(heard.first(), Some(&said("P2", "OnInit")));
+    assert_eq!(heard_by(&heard, "P2"), ["OnInit", "OnCellAttach", "OnLoad"]);
+    assert_eq!(heard_by(&heard, "P1"), ["OnInit"]);
+    assert_eq!(link.stats().unwrap().instances, 2);
+}
+
+/// The persistent attaches are queued before the arrival cell loads; `A` has no `OnInit`, so its
+/// events show the moment they reach the machine.
+#[test]
+fn a_drawn_cell_s_work_runs_before_the_persistent_attaches_waiting_at_session_start() {
+    let (scripts, persistent) = tagged_scripts(&["P1", "P2"]);
+    let mut link = persistent_link(scripts.add(tagged_without_oninit("A")), persistent);
+    queue_the_persistent_attaches(&mut link);
+
+    load(&mut link, &cell(&["A"], &[("A", "TaggedA")]));
+
+    assert_eq!(
+        step_by_step(&mut link),
+        [
+            said("A", "OnCellAttach"),
+            said("A", "OnLoad"),
+            said("P1", "OnInit"),
+            said("P2", "OnInit"),
+        ]
+    );
+}
+
+#[test]
+fn getlinkedref_of_a_persistent_reference_whose_cell_was_never_drawn_finds_its_link() {
+    use crate::papyrus::{ScriptVariable, VariableValue};
+    let linker = script("Linker")
+        .parent("ObjectReference")
+        .variable("::linked", "ObjectReference", none())
+        .function(func("OnInit").method("GetLinkedRef", id("self"), "::linked", vec![none()]));
+    let read = persistent(&[("P", &["Linker"])]);
+    let with_link = Arc::new(CellScripts {
+        placements: read.placements.clone(),
+        scripts: read.scripts.clone(),
+        linked: HashMap::from([("P".to_owned(), link("T"))]),
+        ..CellScripts::default()
+    });
+    let mut link = persistent_link(base_types().add(linker), with_link);
+
+    run(&mut link);
+
+    let linked = link.vm.as_mut().unwrap().script_variable(
+        &super::identity("P"),
+        Some(&[]),
+        "Linker",
+        "::linked",
+    );
+    assert_eq!(
+        linked,
+        ScriptVariable::Value(VariableValue::Form("T".to_owned()))
+    );
+    assert_eq!(link.stats().unwrap().errors, 0);
+}
+
+#[test]
+fn activating_a_persistent_reference_still_waiting_to_attach_runs_its_oninit_first() {
+    let mut link = waiting_persistent(&["P1", "P2"], &["P1", "P2"]);
+
+    let outcome = link.activate("P2", Some(&player_form().identity));
+
+    assert_eq!(outcome, Activation::Default);
+    let heard = step_by_step(&mut link);
+    assert_eq!(heard.first(), Some(&said("P2", "OnInit")));
+    assert_eq!(heard_by(&heard, "P2"), ["OnInit", "OnActivate"]);
+    assert_eq!(heard_by(&heard, "P1"), ["OnInit"]);
+}
+
+/// `T` is persistent; its trigger cell loads and the player stands in the volume before its
+/// attach reached the machine.
+#[test]
+fn a_trigger_crossing_of_a_persistent_reference_still_waiting_to_attach_comes_after_its_oninit() {
+    let mut link = waiting_persistent(&["T", "P"], &["T", "P"]);
+    let drawn = tagged_scripts(&["T"]).1;
+    load(
+        &mut link,
+        &Arc::new(CellScripts {
+            placements: drawn.placements.clone(),
+            scripts: drawn.scripts.clone(),
+            triggers: trigger_cell().triggers.clone(),
+            ..CellScripts::default()
+        }),
+    );
+
+    link.detect_triggers(&player_at(INSIDE));
+
+    let heard = step_by_step(&mut link);
+    assert_eq!(heard.first(), Some(&said("T", "OnInit")));
+    assert_eq!(
+        heard_by(&heard, "T"),
+        ["OnInit", "OnCellAttach", "OnLoad", "OnTriggerEnter"]
+    );
+    assert_eq!(heard_by(&heard, "P"), ["OnInit"]);
+}
+
+const MEMORY_LOUNGER: &str = "17F2DF:Fallout4.esm";
+const TOGGLE_BUTTON: &str = "0E6AFC:Fallout4.esm";
+const BREAKER_MASTER: &str = "1167BF:Fallout4.esm";
+
+/// What a session start cost and left behind.
+struct SessionStart {
+    link: Linked,
+    installed: InstalledCells,
+    persistent: Arc<CellScripts>,
+    /// Frames until both queues were empty.
+    frames: u32,
+    slowest: Duration,
+    /// Script time of every frame, the 120 after the queues emptied too.
+    total: Duration,
+    /// The background read of the persistent references.
+    read: Duration,
+    /// Working set grown over the frames, in KiB; `None` where it cannot be read.
+    grown_kib: Option<i64>,
+}
+
+/// How a session start hands the persistent attaches to the machine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Attaching {
+    /// As the engine does: frames of 1.2 ms, `OnInit`s run as their attach lands.
+    InFrames,
+    /// Every attach before any `OnInit` runs: one unbounded first frame.
+    AllBeforeAnyOnInit,
+}
+
+fn start_session(attaching: Attaching) -> SessionStart {
+    let installed = InstalledCells::open();
+    let read_started = std::time::Instant::now();
+    installed.data.load_persistent(&installed.db);
+    let read = read_started.elapsed();
+    let persistent = Arc::clone(installed.data.persistent.get().expect("the read is done"));
+    let mut link = installed.link();
+    let before = working_set_kib();
+    let (mut frames, mut slowest, mut total) = (0_u32, Duration::ZERO, Duration::ZERO);
+    if attaching == Attaching::AllBeforeAnyOnInit {
+        let frame = std::time::Instant::now();
+        link.tick_with_budget(0.016, &mut InstructionBudget::new(100_000_000));
+        (frames, slowest, total) = (1, frame.elapsed(), frame.elapsed());
+    }
+    while link.queued() > 0 || frames == 0 {
+        let frame = std::time::Instant::now();
+        link.tick_from(0.016, frame);
+        slowest = slowest.max(frame.elapsed());
+        total += frame.elapsed();
+        frames += 1;
+        assert!(frames < 200_000, "the queues never empty");
+    }
+    for _ in 0..120 {
+        let frame = std::time::Instant::now();
+        link.tick_from(0.016, frame);
+        slowest = slowest.max(frame.elapsed());
+        total += frame.elapsed();
+    }
+    let grown_kib = before
+        .zip(working_set_kib())
+        .map(|(before, after)| i64::try_from(after).unwrap() - i64::try_from(before).unwrap());
+    SessionStart {
+        link,
+        installed,
+        persistent,
+        frames,
+        slowest,
+        total,
+        read,
+        grown_kib,
+    }
+}
+
+/// This process's working set in KiB, from `tasklist` (Windows); `None` elsewhere or when it
+/// cannot be read.
+fn working_set_kib() -> Option<u64> {
+    let output = std::process::Command::new("tasklist")
+        .args([
+            "/FI",
+            &format!("PID eq {}", std::process::id()),
+            "/FO",
+            "CSV",
+            "/NH",
+        ])
+        .output()
+        .ok()?;
+    // One CSV line whose last field is the working set, `"12,345 K"` (separators by locale).
+    let text = String::from_utf8_lossy(&output.stdout);
+    let digits: String = text
+        .trim()
+        .rsplit("\",\"")
+        .next()?
+        .chars()
+        .filter(char::is_ascii_digit)
+        .collect();
+    digits.parse().ok()
+}
+
+/// Script errors by kind, and by script, function and kind.
+fn errors_by_kind(
+    link: &Linked,
+) -> (
+    std::collections::BTreeMap<String, u64>,
+    HashMap<String, u64>,
+) {
+    let mut by_kind = std::collections::BTreeMap::new();
+    let mut by_place = HashMap::new();
+    let vm = link.vm.as_ref().unwrap();
+    for ((script, function, kind), count) in &vm.machine().diagnostics.occurrences {
+        *by_kind.entry(format!("{kind:?}")).or_insert(0) += count;
+        *by_place
+            .entry(format!("{script}.{function} {kind:?}"))
+            .or_insert(0) += count;
+    }
+    (by_kind, by_place)
+}
+
+fn print_session_start(name: &str, start: &SessionStart) {
+    let stats = start.link.stats().unwrap();
+    let mut unbound: Vec<(&String, &u64)> = stats.unbound_natives.iter().collect();
+    unbound.sort_by(|a, b| b.1.cmp(a.1).then(a.0.cmp(b.0)));
+    println!(
+        "{name}: {} persistent references with scripts, read in {:?}; {} instances; queues empty after {} frames; slowest frame {:?}; script time {:?}; working set grown {:?} KiB; {} errors; {} reads on demand",
+        start.persistent.scripts.len(),
+        start.read,
+        stats.instances,
+        start.frames,
+        start.slowest,
+        start.total,
+        start.grown_kib,
+        stats.errors,
+        start.installed.data.prefetch.reads_on_demand()
+    );
+    println!("  top unbound natives:");
+    for (native, count) in unbound.iter().take(10) {
+        println!("    {native}: {count}");
+    }
+}
+
+/// Session start with no cell drawn, as the engine runs it: every persistent reference that
+/// carries scripts is attached and runs its `OnInit`. The original showed these values in its
+/// console right after a main-menu `coc` to a far cell. Then the same start with every attach
+/// done before any `OnInit` runs, to measure the errors of calls into references whose attach
+/// still waits. Prints the cost and both error breakdowns. Run with
+/// `OPENFO4_INSTALL_DIR=<install> cargo test --lib real_install_session_start -- --ignored
+/// --nocapture`.
+#[test]
+#[ignore = "wall-clock measurement, run by hand; needs a converted installation with assets/scripts (OPENFO4_INSTALL_DIR)"]
+fn real_install_session_start_attaches_every_persistent_reference() {
+    use crate::papyrus::{ScriptVariable, VariableValue};
+    let mut designed = start_session(Attaching::InFrames);
+    let all_first = start_session(Attaching::AllBeforeAnyOnInit);
+
+    print_session_start("in frames", &designed);
+    print_session_start("every attach before any OnInit", &all_first);
+    let (designed_kinds, designed_places) = errors_by_kind(&designed.link);
+    let (all_first_kinds, all_first_places) = errors_by_kind(&all_first.link);
+    println!("errors by kind (in frames / every attach first):");
+    let kinds: std::collections::BTreeSet<&String> = designed_kinds
+        .keys()
+        .chain(all_first_kinds.keys())
+        .collect();
+    for kind in kinds {
+        println!(
+            "  {kind}: {} / {}",
+            designed_kinds.get(kind).unwrap_or(&0),
+            all_first_kinds.get(kind).unwrap_or(&0)
+        );
+    }
+    let mut differing: Vec<(&String, i64)> = designed_places
+        .keys()
+        .chain(all_first_places.keys())
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .map(|place| {
+            let count = |places: &HashMap<String, u64>| {
+                i64::try_from(*places.get(place).unwrap_or(&0)).unwrap()
+            };
+            (place, count(&designed_places) - count(&all_first_places))
+        })
+        .filter(|(_, difference)| *difference != 0)
+        .collect();
+    differing.sort_by_key(|(place, difference)| (-difference.abs(), (*place).clone()));
+    println!("largest differences (in frames minus every attach first):");
+    for (place, difference) in differing.iter().take(10) {
+        println!("  {place}: {difference:+}");
+    }
+
+    let persistent = Arc::clone(&designed.persistent);
+    let vm = designed.link.vm.as_mut().unwrap();
+    let mut variable = |key: &str, script: &str, name: &str| {
+        let attached = AttachedScript::properties_of(&persistent.scripts[key], script);
+        vm.script_variable(&super::identity(key), attached, script, name)
+    };
+    let form = |key: &str| ScriptVariable::Value(VariableValue::Form(key.to_owned()));
+    let lounger = variable(MEMORY_LOUNGER, "MemoryLoungerActivationScript", "doOnce");
+    let toggle = variable(TOGGLE_BUTTON, "DN151_ToggleButtonScript", "myToggleButton");
+    let breaker: Vec<ScriptVariable> = ["Breaker", "Lid", "OffTrigger", "OnTrigger"]
+        .iter()
+        .map(|name| variable(BREAKER_MASTER, "CircuitBreakerMasterScript", name))
+        .collect();
+    assert_eq!(designed.link.world_counts().loaded, 0, "no cell is drawn");
+    assert_eq!(lounger, ScriptVariable::Value(VariableValue::Int(1)));
+    assert!(designed.link.world.blocked(MEMORY_LOUNGER).is_some());
+    assert_eq!(toggle, form(TOGGLE_BUTTON));
+    assert_eq!(
+        breaker,
+        [
+            form("1167BB:Fallout4.esm"),
+            form("1167BC:Fallout4.esm"),
+            form("1167BD:Fallout4.esm"),
+            form("1167BE:Fallout4.esm"),
+        ]
+    );
+    assert_eq!(designed.link.queued(), 0);
+    assert_eq!(designed.installed.data.prefetch.reads_on_demand(), 0);
 }

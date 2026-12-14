@@ -2377,6 +2377,7 @@ impl State {
                 (streamer.enable_overlay(), streamer.enable_index()),
                 settings.script_budget,
             )
+            .with_persistent_scripts(streamer.persistent_scripts())
         } else {
             script_link::ScriptLink::off(streamer.enable_overlay())
         };

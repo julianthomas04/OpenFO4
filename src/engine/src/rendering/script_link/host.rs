@@ -133,6 +133,43 @@ impl ScriptWorld {
         stale
     }
 
+    /// Learns the persistent references that carry scripts, none of them drawn, and their links,
+    /// so `GetLinkedRef` answers for them without their cell; a link a drawn cell gave stays.
+    /// Marks them attached and returns those not attached before, in placement order: the
+    /// references whose attach the caller queues.
+    pub(crate) fn know_persistent(&mut self, persistent: &Arc<CellScripts>) -> Vec<String> {
+        for key in persistent.linked.keys() {
+            self.linked
+                .entry(key.clone())
+                .or_insert_with(|| Arc::clone(persistent));
+        }
+        let mut unattached = Vec::new();
+        for placement in &persistent.placements {
+            if !persistent.scripts.contains_key(&placement.key) {
+                continue;
+            }
+            let state = self.refs.entry(placement.key.clone()).or_insert_with(|| {
+                self.keys
+                    .insert(refr_entity_id(&placement.key), placement.key.clone());
+                RefState {
+                    native_type: placement.native_type,
+                    initially_enabled: placement.initially_enabled,
+                    activated: placement.activated,
+                    loaded: false,
+                    placed: false,
+                    drawn: false,
+                    cell_attached: false,
+                    attached: false,
+                }
+            });
+            if !state.attached {
+                state.attached = true;
+                unattached.push(placement.key.clone());
+            }
+        }
+        unattached
+    }
+
     /// The enable state scripts set, as a cell load reads it.
     #[cfg(test)]
     pub(crate) fn enable_snapshot(&self) -> Arc<HashMap<String, bool>> {
