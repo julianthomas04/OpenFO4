@@ -5361,7 +5361,6 @@ impl State {
         }
     }
 
-    /// Offers a window event to the Pip-Boy; `true` when it consumed the event.
     /// Lets the Pip-Boy track the cursor while it is closed, so it opens knowing the pointer.
     pub fn observe_pipboy_event(&mut self, event: &winit::event::WindowEvent) {
         self.pipboy.observe_window_event(event);
