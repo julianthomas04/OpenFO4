@@ -725,12 +725,10 @@ impl SimWorld {
     }
 
     /// The latest player input as the player acts on it: the keys the player holds stay in
-    /// `input` through the Pip-Boy, but the player stands still from the press that opens
-    /// the Pip-Boy until the arm has lowered it (vanilla resumes a held walk key only then,
-    /// capture `self-animation_pipboy-comparison-4c29365.md`, S24), and walks on if the key is
-    /// still held by then.
+    /// `input` through the Pip-Boy, but the player stands still while the Pip-Boy holds them (see
+    /// [`Self::pipboy_holds_player`]) and walks on if the key is still held by then.
     fn walking_input(&self) -> commands::PlayerInput {
-        if self.pipboy.open || !self.pipboy_presence().is_down() {
+        if self.pipboy_holds_player() {
             self.input.without_movement()
         } else {
             self.input

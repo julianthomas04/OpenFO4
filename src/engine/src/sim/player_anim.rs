@@ -505,6 +505,17 @@ impl SimWorld {
         }
     }
 
+    /// Whether the Pip-Boy keeps the player from moving: while it is open, and after the close
+    /// until its graph asks to give the slot back (`ReevaluateGraphState`, 0.3 s before the end of
+    /// `pipboyDown`). Vanilla walks on there with a key held across the close, while the lowering
+    /// clip still plays (`self-animation_pipboy-research-4.md`, section 2).
+    pub(super) fn pipboy_holds_player(&self) -> bool {
+        self.pipboy.open
+            || self
+                .stepping_animation()
+                .is_some_and(|animation| animation.animator.pipboy_holds_slot())
+    }
+
     /// The active clip generators of the player's graph with their clip times; empty without an
     /// animation.
     pub fn player_active_clip_states(&self) -> Vec<crate::anim::behavior::ActiveClip> {
@@ -841,11 +852,15 @@ mod tests {
     }
 
     /// The player's input is sent once and held through the Pip-Boy; the walking stops with the
-    /// press that opens it and resumes when the arm is down (capture
-    /// `self-animation_pipboy-comparison-4c29365.md`, S24: W held across the close, walking again
-    /// about 0.06 s after the lower clip ends, with no new key press).
+    /// press that opens it and resumes, with no new key press, once the Pip-Boy graph asks to
+    /// leave the slot, while its lowering clip still plays out (`self-animation_pipboy-research-4.md`,
+    /// section 2: vanilla's held W moves again 0.37 s after the closing release, the moment of
+    /// `pipboyDown`'s `ReevaluateGraphState`, 0.3 s before that clip ends).
     #[test]
-    fn a_walk_key_held_across_the_pipboy_walks_on_once_the_arm_is_down() {
+    fn a_walk_key_held_across_the_pipboy_walks_on_once_its_graph_asks_to_leave_while_the_arm_still_lowers()
+     {
+        // When the test graph's lowering clip raises `ReevaluateGraphState`.
+        const ASKS_TO_LEAVE_AFTER: f32 = 0.2;
         let mut sim = animated_player();
         hold(&mut sim, running(0.0));
         assert!(travelled(&mut sim, 0.3) > 1.0, "the player walks first");
@@ -860,12 +875,24 @@ mod tests {
         );
 
         sim.apply(SimCommand::PipBoy(PipBoyAction::Close));
-        let events = frames(&mut sim, 0.1);
-        assert!(events.is_empty(), "the arm is still lowering: {events:?}");
+        let mut stood = 0.0;
+        let presence_when_walking = loop {
+            let from = position(&sim);
+            sim.tick(FIXED_DT);
+            if position(&sim).distance(from) > 0.0 {
+                break sim.pipboy_presence();
+            }
+            stood += FIXED_DT;
+            assert!(stood < 2.0, "the held key never walks again");
+        };
+        assert!(
+            stood >= ASKS_TO_LEAVE_AFTER - FIXED_DT,
+            "walked {stood} s after the close, before the graph asked to leave"
+        );
         assert_eq!(
-            travelled(&mut sim, 0.1),
-            0.0,
-            "the player stands while the arm lowers"
+            presence_when_walking,
+            PipBoyPresence::Lowering,
+            "the player walks while the lowering clip plays out"
         );
 
         while sim.pipboy_presence() != PipBoyPresence::Down {
@@ -873,7 +900,7 @@ mod tests {
         }
         assert!(
             travelled(&mut sim, 0.3) > 1.0,
-            "the key is still held, the player walks again"
+            "the key is still held, the player walks on"
         );
     }
 
