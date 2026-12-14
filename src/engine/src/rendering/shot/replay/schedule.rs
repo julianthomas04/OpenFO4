@@ -10,11 +10,17 @@ use super::timeline::{AngleAxis, Event, RecordEdge, TimedEvent, Timeline};
 pub enum Action {
     Key { code: KeyCode, pressed: bool },
     Angle { axis: AngleAxis, degrees: f64 },
-    Wheel { lines: f64 },
-    Pointer { x: f64, y: f64 },
+    Mouse(MouseAction),
     Record(RecordEdge),
     Screenshot(String),
     End,
+}
+
+/// Mouse input the window would deliver as one event.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum MouseAction {
+    Wheel { lines: f64 },
+    Pointer { x: f64, y: f64 },
 }
 
 /// The input of one frame: the instant events in timeline order, then the view turn the running
@@ -103,8 +109,8 @@ impl Scheduler {
                     axis: *axis,
                     degrees: *degrees,
                 },
-                Event::Wheel { lines } => Action::Wheel { lines: *lines },
-                Event::Pointer { x, y } => Action::Pointer { x: *x, y: *y },
+                Event::Wheel { lines } => Action::Mouse(MouseAction::Wheel { lines: *lines }),
+                Event::Pointer { x, y } => Action::Mouse(MouseAction::Pointer { x: *x, y: *y }),
                 Event::Record(edge) => Action::Record(*edge),
                 Event::Screenshot(name) => Action::Screenshot(name.clone()),
                 Event::End => {
@@ -235,13 +241,13 @@ mod tests {
         assert_eq!(
             schedule.advance_to(1.2).actions,
             [
-                Action::Pointer { x: 10.0, y: 20.0 },
-                Action::Wheel { lines: -2.5 }
+                Action::Mouse(MouseAction::Pointer { x: 10.0, y: 20.0 }),
+                Action::Mouse(MouseAction::Wheel { lines: -2.5 })
             ]
         );
         assert_eq!(
             schedule.advance_to(1.5).actions,
-            [Action::Wheel { lines: 1.0 }]
+            [Action::Mouse(MouseAction::Wheel { lines: 1.0 })]
         );
     }
 

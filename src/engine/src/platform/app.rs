@@ -1,5 +1,6 @@
 use super::boot_handoff::{StartupToasts, configure_pending_surface, finish_boot};
 use super::key_input::resolve_key_code;
+use super::window_routing::route_window_input;
 use crate::assets::AssetServer;
 use crate::game_flow::StartMode;
 use crate::rendering::State;
@@ -14,13 +15,10 @@ use std::time::{Duration, Instant};
 use winit::{
     application::ApplicationHandler,
     dpi::PhysicalSize,
-    event::{ElementState, KeyEvent, MouseButton, MouseScrollDelta, StartCause, WindowEvent},
+    event::{ElementState, KeyEvent, MouseButton, StartCause, WindowEvent},
     event_loop::{ActiveEventLoop, ControlFlow},
     window::{Fullscreen, Icon, Window, WindowId},
 };
-
-/// How many pixels of a touchpad scroll count as one wheel line.
-const PIXELS_PER_LINE: f32 = 40.0;
 
 /// Time between the black frames shown while the engine starts up.
 const BOOT_FRAME_INTERVAL: Duration = Duration::from_millis(33);
@@ -251,13 +249,10 @@ impl ApplicationHandler for App {
             }
         }
 
-        // The Pip-Boy, when open, takes every keyboard and mouse event the developer menu left.
-        if state.pipboy_open() {
-            if state.handle_pipboy_event(&event) {
-                return;
-            }
-        } else {
-            state.observe_pipboy_event(&event);
+        // The Pip-Boy, when open, takes every keyboard and mouse event the developer menu left;
+        // cursor moves and wheel notches it leaves go to the game here.
+        if route_window_input(&mut **state, &event) {
+            return;
         }
 
         match event {
@@ -281,9 +276,6 @@ impl ApplicationHandler for App {
                 #[cfg(feature = "tracy")]
                 tracing_tracy::client::frame_mark();
             }
-            WindowEvent::CursorMoved { position, .. } => {
-                state.handle_pointer_moved(position.x, position.y);
-            }
             WindowEvent::MouseInput {
                 state: ElementState::Pressed,
                 button: MouseButton::Left,
@@ -295,13 +287,6 @@ impl ApplicationHandler for App {
                 ..
             } => state.handle_pointer_released(),
             WindowEvent::Focused(false) => state.handle_focus_lost(),
-            WindowEvent::MouseWheel { delta, .. } => {
-                let lines = match delta {
-                    MouseScrollDelta::LineDelta(_, lines) => lines,
-                    MouseScrollDelta::PixelDelta(pixels) => pixels.y as f32 / PIXELS_PER_LINE,
-                };
-                state.handle_wheel(lines);
-            }
             WindowEvent::KeyboardInput {
                 event:
                     KeyEvent {
@@ -347,7 +332,7 @@ impl ApplicationHandler for App {
 #[cfg(test)]
 mod tests {
     use winit::dpi::{PhysicalPosition, PhysicalSize};
-    use winit::event::{DeviceId, Modifiers, TouchPhase};
+    use winit::event::{DeviceId, Modifiers, MouseScrollDelta, TouchPhase};
 
     use super::*;
 

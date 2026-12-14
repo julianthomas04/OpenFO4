@@ -343,8 +343,8 @@ fn parse_wheel(args: &[&str]) -> Result<Event, LineProblem> {
     let [lines] = args else {
         return Err(LineProblem::Usage(WHEEL_USAGE));
     };
-    let lines = parse_number(lines)?;
-    if lines == 0.0 {
+    let lines = parse_number_within_f32(lines)?;
+    if lines as f32 == 0.0 {
         return Err(LineProblem::Usage(WHEEL_USAGE));
     }
     Ok(Event::Wheel { lines })
@@ -355,8 +355,8 @@ fn parse_pointer(args: &[&str]) -> Result<Event, LineProblem> {
         return Err(LineProblem::Usage(POINTER_USAGE));
     };
     Ok(Event::Pointer {
-        x: parse_number(x)?,
-        y: parse_number(y)?,
+        x: parse_number_within_f32(x)?,
+        y: parse_number_within_f32(y)?,
     })
 }
 
@@ -386,6 +386,17 @@ fn is_file_name(name: &str) -> bool {
         && name
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
+}
+
+/// A number the game's `f32` handlers take: one too large for `f32` is no more usable than a
+/// non-number, and would poison their state.
+fn parse_number_within_f32(text: &str) -> Result<f64, LineProblem> {
+    let number = parse_number(text)?;
+    if (number as f32).is_finite() {
+        Ok(number)
+    } else {
+        Err(LineProblem::BadNumber(text.to_owned()))
+    }
 }
 
 fn parse_number(text: &str) -> Result<f64, LineProblem> {
@@ -654,6 +665,15 @@ mod tests {
             problem_of("0 wheel inf").1,
             LineProblem::BadNumber("inf".to_owned())
         );
+        assert_eq!(
+            problem_of("0 wheel 1e300").1,
+            LineProblem::BadNumber("1e300".to_owned())
+        );
+        assert_eq!(
+            problem_of("0 wheel 1e-300").1,
+            LineProblem::Usage(WHEEL_USAGE),
+            "a notch too small for the handler's type is no notch"
+        );
     }
 
     #[test]
@@ -687,6 +707,10 @@ mod tests {
         assert_eq!(
             problem_of("0 pointer 1 nan").1,
             LineProblem::BadNumber("nan".to_owned())
+        );
+        assert_eq!(
+            problem_of("0 pointer -1e300 2").1,
+            LineProblem::BadNumber("-1e300".to_owned())
         );
     }
 
