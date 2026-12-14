@@ -8,8 +8,8 @@
 //! centred on the marker, in the HUD colour with the HUD text shadow, at every spot from 1450 to
 //! 9950 units and not at 11950 and 20950. At the strip's ends the number is cut at the same
 //! columns as the marker's icon, not hidden as a whole. The number does not follow the marker's
-//! size: the two are never seen together (the marker shrinks only beyond the fade start, where the
-//! number is gone), so whether the original scales it is unknown, and here it does not.
+//! size: the two are never seen together (with the original's settings the marker shrinks only
+//! beyond the fade start, where the number is gone), so whether the original scales it is unknown, and here it does not.
 
 use super::compass_strip::Strip;
 use super::field_text::{ScreenMap, TextItem};

@@ -38,6 +38,7 @@ pub(super) struct StartupDbReads {
     pub walk_in: WalkInTriggers,
     pub compass_location_range_units: f32,
     pub compass_icon_fade_start_units: f32,
+    pub compass_marker_laws: hud::CompassMarkerLaws,
     pub player_movement: PlayerMovement,
     pub buoyancy_table: Option<MaterialBuoyancy>,
     /// `None` for a database without the quest tables or one that failed to load.
@@ -76,6 +77,8 @@ impl StartupDbReads {
             hud::load_location_range(&db).map_err(StartupError::CompassSettings)?;
         let compass_icon_fade_start_units =
             hud::load_icon_fade_start(&db).map_err(StartupError::CompassSettings)?;
+        let compass_marker_laws =
+            hud::load_marker_laws(&db).map_err(StartupError::CompassSettings)?;
         Ok(Self {
             spawn_locations,
             worldspaces: Self::load_worldspaces(db_path),
@@ -91,6 +94,7 @@ impl StartupDbReads {
             walk_in: State::build_walk_in(&db, entrance_distances),
             compass_location_range_units,
             compass_icon_fade_start_units,
+            compass_marker_laws,
             player_movement: Self::load_player_movement(db_path),
             buoyancy_table: material_buoyancy_table(db_path),
             quest_catalog,

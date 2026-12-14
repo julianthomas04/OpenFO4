@@ -9,8 +9,9 @@
 use super::art::HudArt;
 use super::clip::{ClipRect, flatten_clip};
 use super::compass_distance::DistanceText;
-use super::compass_icons::{IconPlace, LocationNearLaw, place_icons};
+use super::compass_icons::{IconPlace, place_icons};
 use super::compass_letters::LetterSpec;
+use super::compass_marker_laws::CompassMarkerLaws;
 use super::compass_panel::{self, PanelLook};
 use super::compass_range::MarkerDistances;
 use super::compass_strip::Strip;
@@ -188,8 +189,8 @@ impl CompassSpec {
 
     /// Replaces `out` with the marker icons of `feed`: the location icons with their art bottom
     /// `marker_y` stage pixels below the baseline, brightened and enlarged by their distance below
-    /// the fade start of `distances`, and the player-set marker standing on the bottom of the bar,
-    /// scaled by its distance.
+    /// the fade start of `distances` by the location law of `laws`, and the player-set marker
+    /// standing on the bottom of the bar, scaled by its distance by the player-set law.
     pub fn place_icons(
         &self,
         art: &HudArt,
@@ -198,20 +199,13 @@ impl CompassSpec {
         safe_zone: SafeZone,
         marker_y: f32,
         distances: Option<MarkerDistances>,
+        laws: Option<CompassMarkerLaws>,
         out: &mut Vec<IconPlace>,
     ) {
         let holder = self.holder(layout, safe_zone);
         let foot = self.foot(layout, safe_zone);
         place_icons(
-            art,
-            feed,
-            holder,
-            self.strip,
-            marker_y,
-            foot,
-            distances,
-            LocationNearLaw::measured(),
-            out,
+            art, feed, holder, self.strip, marker_y, foot, distances, laws, out,
         );
     }
 
@@ -548,6 +542,7 @@ mod tests {
                 SAFE,
                 0.0,
                 None,
+                None,
                 &mut icons,
             );
             assert_eq!(icons.len(), 1);
@@ -829,7 +824,16 @@ mod tests {
                     }],
                 };
                 let mut icons = Vec::new();
-                spec.place_icons(&art, &feed, &stage, SAFE, settings.y(), None, &mut icons);
+                spec.place_icons(
+                    &art,
+                    &feed,
+                    &stage,
+                    SAFE,
+                    settings.y(),
+                    None,
+                    None,
+                    &mut icons,
+                );
                 assert_eq!(icons.len(), 1);
                 assert_eq!(icons[0].frame, frame);
                 let drawn = art.bounds(frame);

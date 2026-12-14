@@ -409,7 +409,8 @@ mod tests {
         if crate::rendering::gpu_test::test_device("hud_art").is_none() {
             return;
         }
-        let far = covered_at(crate::rendering::hud::compass_icons::FAR_FACTOR);
+        let law = crate::rendering::hud::CompassMarkerLaws::without_records().location;
+        let far = covered_at(law.brightness(0.0));
         assert_eq!(far[1], 112, "{far:?}");
         assert!(within_one(far, [8, 112, 9]), "{far:?}");
     }
@@ -419,7 +420,7 @@ mod tests {
         if crate::rendering::gpu_test::test_device("hud_art").is_none() {
             return;
         }
-        let law = crate::rendering::hud::compass_icons::LocationNearLaw::measured();
+        let law = crate::rendering::hud::CompassMarkerLaws::without_records().location;
         let at_3000 = covered_at(law.brightness(law.nearness(3_000.0, 10_000.0)));
         assert!(within_one(at_3000, [19, 255, 22]), "{at_3000:?}");
         let at_the_marker = covered_at(law.brightness(law.nearness(0.0, 10_000.0)));

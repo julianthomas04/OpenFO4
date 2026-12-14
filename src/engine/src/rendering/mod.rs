@@ -1983,6 +1983,7 @@ impl State {
             walk_in,
             compass_location_range_units,
             compass_icon_fade_start_units,
+            compass_marker_laws,
             player_movement,
             buoyancy_table,
             quest_catalog,
@@ -2128,6 +2129,7 @@ impl State {
             fade_start: compass_icon_fade_start_units,
             location_range: compass_location_range_units,
         });
+        hud.set_compass_marker_laws(compass_marker_laws);
         pipboy.load_perk_grid(&device, &queue, surface_format)?;
         let pipboy_catalog = Arc::new(pipboy_catalog);
         sim.set_pipboy_catalog(Arc::clone(&pipboy_catalog), marker_discovery);

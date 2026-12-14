@@ -11,7 +11,7 @@ use crate::rendering::walk_in::positive_distance;
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MarkerDistances {
     /// `iMapMarkerFadeStartDistance`: from here on a location icon is dimmed, and the player-set
-    /// marker shrinks and loses its number.
+    /// marker loses its number.
     pub fade_start: f32,
     /// `fHUDCompassLocationMaxDist`: beyond it a location marker is not on the compass.
     pub location_range: f32,
