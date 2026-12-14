@@ -1,13 +1,16 @@
 //! The game's own compiled scripts against the virtual machine: every script is linked, then
 //! instantiated with its attached property values and run through `OnInit` and every event it
-//! handles. The tests print grouped findings and fail on panics only, so they measure how far
-//! the machine gets with real data.
+//! handles. The tests print grouped findings, so they measure how far the machine gets with real
+//! data; the runs fail on panics and on script errors beyond the measured counts, in total and per
+//! error class. `OPENFO4_PAPYRUS_ERRORS_FILE=<prefix>` writes every error row to
+//! `<prefix>.<run>.tsv`.
 //!
 //! Ignored by default (needs a converted installation with `assets/scripts` and
 //! `assets/data/data.db`). Run with `OPENFO4_INSTALL_DIR=<install> cargo test --lib
 //! papyrus::real_install_tests -- --ignored --nocapture --test-threads 1`.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::fmt::Write as _;
 use std::fs;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
@@ -738,7 +741,70 @@ struct RunReport {
     deepest_stack: usize,
     error_count: u64,
     scripts_with_errors: u64,
+    /// Every error, counted where the machine raised it.
+    error_rows: Vec<ErrorRow>,
     panics: Vec<String>,
+}
+
+/// Errors of one kind in one place of one run script.
+struct ErrorRow {
+    /// The script the run attached.
+    script: String,
+    /// `Script.Function` where the error happened (a parent's function, too).
+    at: String,
+    class: String,
+    count: u64,
+}
+
+/// What went wrong, without the names, numbers and texts that vary from one place to another:
+/// numbers become `N`, a called name `_()`, quoted text `"_"`, and the name after `property`,
+/// `member` or `call` `_`.
+fn error_class(message: &str) -> String {
+    let shaped = shape(message);
+    let mut words: Vec<String> = Vec::new();
+    for word in shaped.split(' ') {
+        let named = words
+            .last()
+            .is_some_and(|before| ["property", "member", "call"].contains(&before.as_str()));
+        words.push(if named {
+            let end = word.trim_end_matches(|c: char| !c.is_alphanumeric() && c != '_');
+            format!("_{}", &word[end.len()..])
+        } else {
+            word.to_owned()
+        });
+    }
+    words.join(" ")
+}
+
+/// [`error_class`] without the named words: numbers, called names and quoted text.
+fn shape(message: &str) -> String {
+    let message = normalize(message);
+    let mut class = String::with_capacity(message.len());
+    let mut chars = message.chars().peekable();
+    let mut word = String::new();
+    while let Some(c) = chars.next() {
+        if c.is_alphanumeric() || c == '_' || c == ':' || c == '.' {
+            word.push(c);
+            continue;
+        }
+        if c == '(' && !word.is_empty() {
+            word = "_".to_owned();
+        }
+        class.push_str(&word);
+        word.clear();
+        if c == '"' || c == '\'' {
+            for inner in chars.by_ref() {
+                if inner == c {
+                    break;
+                }
+            }
+            class.push(c);
+            class.push('_');
+        }
+        class.push(c);
+    }
+    class.push_str(&word);
+    class
 }
 
 /// An argument for an event parameter of `ty`: the player for references, else the default.
@@ -854,6 +920,14 @@ fn run_one(
         .max(vm.machine().diagnostics.deepest_stack);
     report.error_count += stats.errors;
     report.scripts_with_errors += u64::from(stats.errors > 0);
+    for ((script, function, message), count) in &vm.machine().diagnostics.occurrences {
+        report.error_rows.push(ErrorRow {
+            script: name.to_owned(),
+            at: format!("{script}.{function}"),
+            class: error_class(message),
+            count: *count,
+        });
+    }
     for (native, count) in &stats.unbound_natives {
         report.unbound.add_n(native.clone(), name, *count);
     }
@@ -923,12 +997,98 @@ fn print_run(report: &RunReport) {
     println!("panics: {} {:?}", report.panics.len(), report.panics);
 }
 
+/// Errors and distinct scripts by error class, the most errors first.
+fn error_classes(report: &RunReport) -> Vec<(String, u64, usize)> {
+    let mut classes: BTreeMap<&str, (u64, BTreeSet<&str>)> = BTreeMap::new();
+    for row in &report.error_rows {
+        let entry = classes.entry(&row.class).or_default();
+        entry.0 += row.count;
+        entry.1.insert(&row.script);
+    }
+    let mut table: Vec<(String, u64, usize)> = classes
+        .into_iter()
+        .map(|(class, (errors, scripts))| (class.to_owned(), errors, scripts.len()))
+        .collect();
+    table.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    table
+}
+
+/// Prints the class table and, when `OPENFO4_PAPYRUS_ERRORS_FILE` names a file, writes every
+/// error row there by class: run script, where, count.
+fn print_errors(report: &RunReport, title: &str) {
+    let table = error_classes(report);
+    println!("== error classes ({title}): {} classes", table.len());
+    for (class, errors, scripts) in &table {
+        println!("  {errors:>7} errors in {scripts:>5} scripts  {class}");
+    }
+    let Ok(path) = std::env::var("OPENFO4_PAPYRUS_ERRORS_FILE") else {
+        return;
+    };
+    let mut rows: Vec<&ErrorRow> = report.error_rows.iter().collect();
+    rows.sort_by(|a, b| (&a.class, &a.script, &a.at).cmp(&(&b.class, &b.script, &b.at)));
+    let mut text = format!("# {title}\n");
+    for row in rows {
+        writeln!(
+            text,
+            "{}\t{}\t{}\t{}",
+            row.class, row.script, row.at, row.count
+        )
+        .unwrap();
+    }
+    let path = format!("{path}.{}.tsv", title.replace(' ', "_"));
+    fs::write(&path, text).unwrap();
+    println!("every error row written to {path}");
+}
+
+// The error classes both runs measured (see `error_class`).
+const NONE_CALL: &str = "Cannot call _() on a None object, aborting function call";
+const NONE_ARRAY: &str = "Cannot access an element of a None array";
+const NONE_PROPERTY: &str = "Cannot access property _ on a None object";
+const NONE_STRUCT: &str = "Cannot access member _ of a None struct";
+const NO_PROPERTY: &str = "The object has no property _";
+const NO_FUNCTION: &str = "Unable to call _ - the object has no such function";
+
+/// Fails when the errors grew past what was measured: the totals, and each class (a class not
+/// listed is a new one and fails).
+fn assert_errors_within(report: &RunReport, errors: u64, scripts: u64, classes: &[(&str, u64)]) {
+    assert!(
+        report.error_count <= errors && report.scripts_with_errors <= scripts,
+        "{} errors in {} scripts, measured at most {errors} in {scripts}",
+        report.error_count,
+        report.scripts_with_errors
+    );
+    for (class, count, _) in error_classes(report) {
+        let pinned = classes
+            .iter()
+            .find(|(pinned, _)| *pinned == class)
+            .map(|(_, count)| *count);
+        assert!(
+            pinned.is_some_and(|pinned| count <= pinned),
+            "error class {class:?}: {count} errors, pinned {pinned:?}"
+        );
+    }
+}
+
 #[test]
 #[ignore = "needs a converted installation with assets/scripts and data.db (OPENFO4_INSTALL_DIR)"]
 fn every_installed_script_runs_on_init_without_panicking() {
     let report = run_every_script(false);
     print_run(&report);
+    print_errors(&report, "on init");
     assert!(report.panics.is_empty(), "panics in {:?}", report.panics);
+    assert_errors_within(
+        &report,
+        177,
+        59,
+        &[
+            (NONE_CALL, 56),
+            (NONE_ARRAY, 50),
+            (NONE_PROPERTY, 44),
+            (NONE_STRUCT, 14),
+            (NO_PROPERTY, 11),
+            (NO_FUNCTION, 2),
+        ],
+    );
 }
 
 #[test]
@@ -936,5 +1096,22 @@ fn every_installed_script_runs_on_init_without_panicking() {
 fn every_installed_script_runs_its_events_without_panicking() {
     let report = run_every_script(true);
     print_run(&report);
+    print_errors(&report, "events");
     assert!(report.panics.is_empty(), "panics in {:?}", report.panics);
+    assert_errors_within(
+        &report,
+        14_806,
+        1_184,
+        &[
+            (NONE_CALL, 11_823),
+            (NONE_ARRAY, 1_516),
+            (NONE_PROPERTY, 687),
+            (NO_FUNCTION, 239),
+            (NONE_STRUCT, 201),
+            (NO_PROPERTY, 195),
+            ("Array index N is out of range for N elements", 136),
+            ("Divide by zero", 8),
+            ("Cannot change the state of a form without a script", 1),
+        ],
+    );
 }

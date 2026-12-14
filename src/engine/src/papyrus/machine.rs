@@ -46,6 +46,10 @@ pub(crate) struct Diagnostics {
     /// The script properties whose alias values were dropped, by script and property; each is
     /// logged once, at debug level (the host summarizes them per cell).
     dropped_aliases: HashSet<(Name, Name)>,
+    /// Every error by script, function and message, counted where it happens, for the tests that
+    /// break the errors of the game's scripts down (the log holds only the first of each).
+    #[cfg(test)]
+    pub occurrences: HashMap<(Name, Name, String), u64>,
 }
 
 impl Diagnostics {
@@ -54,6 +58,10 @@ impl Diagnostics {
     fn count_error(&mut self, script: &Name, function: &Name, message: &str) -> bool {
         self.errors += 1;
         let key = (script.clone(), function.clone(), message.to_owned());
+        #[cfg(test)]
+        {
+            *self.occurrences.entry(key.clone()).or_insert(0) += 1;
+        }
         if self.logged_errors.contains(&key) {
             return false;
         }
