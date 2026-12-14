@@ -6,6 +6,7 @@
 //! Not built yet: the item card, filter cycling, take all, sort, equip, inspect and the quantity
 //! menu; the hints of these show as the movie creates them and their keys do nothing.
 
+mod controller;
 mod hints;
 pub mod input;
 mod layout;
@@ -21,7 +22,7 @@ use egui::Vec2;
 use winit::event::WindowEvent;
 use winit::keyboard::KeyCode;
 
-pub use input::ScreenAction;
+pub use controller::{ScreenFeedback, ScreenWorld};
 use input::{BindingError, KeyBindings};
 pub use layout::LAYOUT_KEYS;
 use screen::ContainerMenuScreen;
@@ -47,12 +48,15 @@ pub enum ContainerMenuError {
     Keys(#[from] BindingError),
 }
 
-/// The screen as the frame loop sees it: the CPU screen, its key table and its egui renderer.
+/// The screen as the frame loop sees it: the CPU screen, its key table, its egui renderer and the
+/// interface sounds it plays.
 pub struct ContainerMenuOverlay {
     screen: ContainerMenuScreen,
     bindings: KeyBindings,
     pass: EguiPass,
     opened_at: Option<Instant>,
+    /// The interface sounds by record; none while these sounds are off.
+    sound_records: Option<ScreenSounds>,
 }
 
 impl ContainerMenuOverlay {
@@ -72,6 +76,7 @@ impl ContainerMenuOverlay {
             screen,
             pass: EguiPass::new(device, surface_format),
             opened_at: None,
+            sound_records: None,
         })
     }
 
@@ -93,22 +98,52 @@ impl ContainerMenuOverlay {
         self.screen.sounds()
     }
 
-    /// What a key event asks of the screen.
-    pub fn key_action(&self, code: KeyCode, pressed: bool, repeat: bool) -> Option<ScreenAction> {
-        self.bindings.action(code, pressed, repeat)
+    /// Lets the screen play its interface sounds, found by their records.
+    pub fn set_sound_records(&mut self, records: ScreenSounds) {
+        self.sound_records = Some(records);
     }
 
-    /// Takes a pointer or wheel event; returns whether it was the screen's, with what it asks.
+    /// Opens the screen on the container the quick-loot list looks into.
+    pub fn open(&mut self, world: &mut ScreenWorld<'_>) -> ScreenFeedback {
+        let mut feedback = ScreenFeedback::default();
+        controller::open(world, &mut feedback);
+        feedback
+    }
+
+    /// Carries out what a key event asks of the open screen.
+    pub fn handle_key(
+        &mut self,
+        code: KeyCode,
+        pressed: bool,
+        repeat: bool,
+        world: &mut ScreenWorld<'_>,
+    ) -> ScreenFeedback {
+        let mut feedback = ScreenFeedback::default();
+        if let Some(action) = self.bindings.action(code, pressed, repeat) {
+            controller::apply(action, world, self.sound_records.as_ref(), &mut feedback);
+        }
+        feedback
+    }
+
+    /// Takes a pointer or wheel event and carries out what it asks; returns whether it was the
+    /// screen's.
     pub fn handle_window_event(
         &mut self,
         event: &WindowEvent,
-        snapshot: &ContainerMenuSnapshot<'_>,
-    ) -> (bool, Vec<ScreenAction>) {
+        world: &mut ScreenWorld<'_>,
+    ) -> (bool, ScreenFeedback) {
+        let mut feedback = ScreenFeedback::default();
+        let Some(snapshot) = world.sim.container_menu() else {
+            return (false, feedback);
+        };
         let mut actions = Vec::new();
         let consumed = self
             .screen
-            .handle_window_event(event, snapshot, &mut actions);
-        (consumed, actions)
+            .handle_window_event(event, &snapshot, &mut actions);
+        for action in actions {
+            controller::apply(action, world, self.sound_records.as_ref(), &mut feedback);
+        }
+        (consumed, feedback)
     }
 
     pub fn set_window_size(&mut self, width: u32, height: u32) {

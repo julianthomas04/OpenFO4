@@ -980,8 +980,6 @@ pub struct State {
     quick_loot_wheel: crate::game_flow::WheelAccumulator,
     /// The keys that open the transfer screen from the quick-loot list.
     transfer_keys: Vec<KeyCode>,
-    /// The container screen's interface sounds by record; none while these sounds are off.
-    screen_sounds: Option<container_menu::ScreenSounds>,
     /// Sound records to play once, queued by input and played by the next update.
     queued_sounds: Vec<String>,
     vram_last_refresh: Instant,
@@ -2478,17 +2476,19 @@ impl State {
             crate::sim::start_items::from_env(&container_db).map_err(StartupError::Containers)?;
         sim.give_items(&start_items);
         let container_catalog = Arc::new(container_catalog);
-        let screen_sounds = audio.as_mut().and_then(|audio| {
-            let (records, sounds) = container_menu::load_screen_sounds(
+        let mut container_menu = container_menu;
+        if let Some(audio) = audio.as_mut()
+            && let Some((records, sounds)) = container_menu::load_screen_sounds(
                 &db_path,
                 container_menu.sounds(),
                 container_catalog.sounds(),
                 Path::new(&layout::audio_dir(asset_server.asset_location())),
                 seed_from_clock(),
-            )?;
+            )
+        {
             audio.set_one_shot_sounds(sounds);
-            Some(records)
-        });
+            container_menu.set_sound_records(records);
+        }
         sim.install_containers(
             crate::sim::containers::ContainerStore::new(
                 container_catalog,
@@ -2727,7 +2727,6 @@ impl State {
             aimed_container: None,
             quick_loot_wheel: crate::game_flow::WheelAccumulator::default(),
             transfer_keys,
-            screen_sounds,
             queued_sounds: Vec::new(),
             vram_last_refresh: Instant::now(),
             cull_stats,
@@ -5346,108 +5345,26 @@ impl State {
     /// Offers a pointer or wheel event to the container screen; key events are left to
     /// [`Self::handle_key`], which takes them the same way from the window and from a replay.
     fn handle_container_menu_event(&mut self, event: &winit::event::WindowEvent) -> bool {
-        let Some(snapshot) = self.sim.container_menu() else {
-            return false;
+        let mut world = container_menu::ScreenWorld {
+            sim: &mut self.sim,
+            lids: &mut self.animated_objects,
         };
-        let (consumed, actions) = self.container_menu.handle_window_event(event, &snapshot);
-        for action in actions {
-            self.apply_container_menu_action(action);
-        }
+        let (consumed, feedback) = self.container_menu.handle_window_event(event, &mut world);
+        self.take_container_menu_feedback(feedback);
         consumed
     }
 
-    /// Opens the transfer screen on the container the quick-loot list looks into, with the
-    /// container's open sound.
     fn open_container_menu(&mut self) {
-        if let Err(error) = self.sim.open_container_menu() {
-            tracing::debug!("the transfer screen does not open: {error}");
-            return;
-        }
-        let open_sound = self
-            .sim
-            .container_menu()
-            .and_then(|menu| menu.open_sound.map(str::to_owned));
-        self.queue_sound(open_sound);
-        self.move_container_lid(true);
-    }
-
-    /// Opens or closes the lid of the container the transfer screen shows, where its model has
-    /// one. Assumption, unmeasured, pending vanilla capture: the lid opens with the screen and
-    /// closes with it, and the quick-loot list never moves it.
-    fn move_container_lid(&mut self, open: bool) {
-        let Some(ref_key) = self.sim.container_menu_ref() else {
-            return;
+        let mut world = container_menu::ScreenWorld {
+            sim: &mut self.sim,
+            lids: &mut self.animated_objects,
         };
-        let entity = refr_entity_id(ref_key);
-        if !self.animated_objects.contains(entity) {
-            return;
-        }
-        if let Err(error) = self.animated_objects.move_to(entity, open) {
-            tracing::warn!("container lid of {ref_key}: {error}");
-        }
+        let feedback = self.container_menu.open(&mut world);
+        self.take_container_menu_feedback(feedback);
     }
 
-    /// Closes the transfer screen with the container's close sound.
-    fn close_container_menu(&mut self) {
-        let close_sound = self
-            .sim
-            .container_menu()
-            .and_then(|menu| menu.close_sound.map(str::to_owned));
-        self.move_container_lid(false);
-        if self.sim.close_container_menu() {
-            self.queue_sound(close_sound);
-        }
-    }
-
-    /// Carries out what the container screen asks for, with the interface sound the movie plays
-    /// for it: a new selection plays the focus sound, a switch of panes the sound of its side.
-    fn apply_container_menu_action(&mut self, action: container_menu::ScreenAction) {
-        use container_menu::ScreenAction;
-        let sounds = self.screen_sounds.clone();
-        let sound = |pick: fn(&container_menu::ScreenSounds) -> &String| {
-            sounds.as_ref().map(|sounds| pick(sounds).clone())
-        };
-        match action {
-            ScreenAction::Move(step) => {
-                if self.sim.move_container_menu_selection(step) {
-                    self.queue_sound(sound(|sounds| &sounds.focus));
-                }
-            }
-            ScreenAction::PointAt(pane, row) => {
-                if self.sim.point_container_menu_at(pane, row) {
-                    self.queue_sound(sound(|sounds| &sounds.focus));
-                }
-            }
-            ScreenAction::SwitchTo(pane) => {
-                if self.sim.switch_container_menu_pane(pane) {
-                    self.queue_sound(match pane {
-                        crate::sim::container_menu::Pane::Player => {
-                            sound(|sounds| &sounds.to_player)
-                        }
-                        crate::sim::container_menu::Pane::Container => {
-                            sound(|sounds| &sounds.to_container)
-                        }
-                    });
-                }
-            }
-            ScreenAction::Transfer => match self.sim.transfer_container_menu_selection() {
-                Ok(_) => {}
-                Err(error @ crate::sim::container_menu::ContainerMenuError::EmptyPane(_)) => {
-                    tracing::debug!("container screen transfer ignored: {error}");
-                }
-                Err(error) => {
-                    tracing::error!("container screen transfer failed, nothing changed: {error}");
-                }
-            },
-            ScreenAction::Close => self.close_container_menu(),
-            ScreenAction::Inactive(role) => {
-                tracing::debug!("container screen: {role:?} is not built yet");
-            }
-        }
-    }
-
-    fn queue_sound(&mut self, descriptor: Option<String>) {
-        self.queued_sounds.extend(descriptor);
+    fn take_container_menu_feedback(&mut self, feedback: container_menu::ScreenFeedback) {
+        self.queued_sounds.extend(feedback.sounds);
     }
 
     /// Plays the queued sound records once each. An audio error is fatal, as for item sounds.
@@ -5589,9 +5506,14 @@ impl State {
             return;
         }
         if self.open_menu() == Some(Menu::Container) {
-            if let Some(action) = self.container_menu.key_action(code, is_pressed, is_repeat) {
-                self.apply_container_menu_action(action);
-            }
+            let mut world = container_menu::ScreenWorld {
+                sim: &mut self.sim,
+                lids: &mut self.animated_objects,
+            };
+            let feedback = self
+                .container_menu
+                .handle_key(code, is_pressed, is_repeat, &mut world);
+            self.take_container_menu_feedback(feedback);
             return;
         }
         if let Some(open) = pipboy::input::open_key_press(code, is_pressed, is_repeat)
