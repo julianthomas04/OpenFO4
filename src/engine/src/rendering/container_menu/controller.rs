@@ -128,24 +128,107 @@ pub fn apply(
                 });
             }
         }
-        ScreenAction::Transfer => match world.sim.transfer_container_menu_selection() {
-            Ok(_) => {}
-            Err(error @ ContainerMenuError::EmptyPane(_)) => {
-                tracing::debug!("container screen transfer ignored: {error}");
+        ScreenAction::Transfer => {
+            report(
+                world.sim.transfer_container_menu_selection(),
+                "transfer",
+                notices,
+                feedback,
+            );
+        }
+        ScreenAction::AcceptQuantity => {
+            report(
+                world.sim.accept_container_menu_quantity(),
+                "transfer",
+                notices,
+                feedback,
+            );
+        }
+        ScreenAction::CancelQuantity => {
+            world.sim.cancel_container_menu_quantity();
+        }
+        ScreenAction::Quantity(step) => {
+            if world.sim.adjust_container_menu_quantity(step) {
+                feedback.sound(sounds.quantity.as_deref());
             }
-            Err(error @ ContainerMenuError::KeyNotStorable(_)) => {
-                tracing::info!("container screen transfer refused: {error}");
-                feedback.messages.push(Arc::clone(&notices.cant_store));
+        }
+        ScreenAction::CycleFilter(step) => {
+            if world.sim.cycle_container_menu_filter(step) {
+                feedback.sound(if step > 0 {
+                    sounds.next_filter.as_deref()
+                } else {
+                    sounds.previous_filter.as_deref()
+                });
             }
-            Err(error) => {
-                tracing::error!("container screen transfer failed, nothing changed: {error}");
+        }
+        ScreenAction::Sort => {
+            world.sim.cycle_container_menu_sort();
+        }
+        ScreenAction::TakeAll => {
+            let take_all_sound = world
+                .sim
+                .container_menu()
+                .and_then(|menu| menu.take_all_sound.map(str::to_owned));
+            if report(
+                world.sim.take_all_from_container_menu(),
+                "take all",
+                notices,
+                feedback,
+            ) {
+                feedback.sound(take_all_sound.as_deref());
             }
-        },
+        }
+        ScreenAction::EquipOrStore => {
+            report(
+                world.sim.equip_or_store_in_container_menu(),
+                "equip or store",
+                notices,
+                feedback,
+            );
+        }
         ScreenAction::Close => close(world, feedback),
         ScreenAction::Inactive(role) => {
-            tracing::debug!("container screen: {role:?} is not built yet");
+            tracing::debug!("container screen: {role:?} is not built");
         }
     }
+}
+
+/// Logs what the sim refused, as a debug line where the screen offered nothing to act on and as
+/// an error where something failed; a key kept with the player shows its notice. True when the
+/// sim did what was asked.
+fn report<T>(
+    result: Result<T, ContainerMenuError>,
+    what: &str,
+    notices: &ScreenNotices,
+    feedback: &mut ScreenFeedback,
+) -> bool {
+    let Err(error) = result else {
+        return true;
+    };
+    match error {
+        ContainerMenuError::EmptyPane(_)
+        | ContainerMenuError::QuantityOpen
+        | ContainerMenuError::NoQuantity
+        | ContainerMenuError::NotEquippable
+        | ContainerMenuError::NoJunk => {
+            tracing::debug!("container screen {what} ignored: {error}");
+        }
+        ContainerMenuError::KeyNotStorable(_) => {
+            tracing::info!("container screen {what} refused: {error}");
+            feedback.messages.push(Arc::clone(&notices.cant_store));
+        }
+        ContainerMenuError::NothingLookedInto
+        | ContainerMenuError::MenuOpen(_)
+        | ContainerMenuError::NotOpen
+        | ContainerMenuError::NoRecord
+        | ContainerMenuError::UnknownItem(_)
+        | ContainerMenuError::Take(_)
+        | ContainerMenuError::Store(_)
+        | ContainerMenuError::Remove(_) => {
+            tracing::error!("container screen {what} failed, nothing changed: {error}");
+        }
+    }
+    false
 }
 
 #[cfg(test)]

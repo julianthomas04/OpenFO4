@@ -12,6 +12,12 @@ pub enum InventoryEvent {
         form_key: String,
         count: u32,
     },
+    /// Units a take all moved out of a container that has its own take-all sound, which stands
+    /// for their pick-up sounds.
+    TakenAll {
+        form_key: String,
+        count: u32,
+    },
     /// Units the player put into a container; they never enter the world.
     Stored {
         form_key: String,

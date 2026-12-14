@@ -9,8 +9,8 @@ use egui::emath::TSTransform;
 use egui::{Color32, Id, LayerId, Order, Painter, Pos2, RawInput, Rect, Vec2};
 use winit::event::{ElementState, MouseButton, WindowEvent};
 
-use super::hints::HintInputs;
-use super::input::{ScreenAction, wheel_step};
+use super::hints::{EquipHint, HintInputs};
+use super::input::{ScreenAction, wheel_quantity_step, wheel_step};
 use super::layout::{ContainerMenuLayout, PaneLayout};
 use super::texts::caps_text;
 use crate::assets::pipboy_art::{ArtLibrary, FixedArt};
@@ -26,13 +26,16 @@ use crate::rendering::scaleform::nav_input::NavInput;
 use crate::rendering::scaleform::paint::draw_sprite_affine;
 use crate::rendering::scaleform::scrolling_list::{ListState, ListView};
 use crate::rendering::ui_colour::{UiColourSet, UiColours};
-use crate::sim::container_menu::{ContainerMenuSnapshot, Pane};
+use crate::sim::container_menu::{ContainerMenuRules, ContainerMenuSnapshot, Pane};
+use crate::sim::pipboy::PipBoyAction;
 use crate::ui_layout::values::Matrix;
 use crate::ui_layout::{UiLayout, UiLayoutError};
 
 const LAYER_NAME: &str = "container-menu";
 const HINT_LAYER_NAME: &str = "container-menu-hints";
 const PANES: [Pane; 2] = [Pane::Player, Pane::Container];
+/// The share of the window the stage is fitted to; see [`ContainerMenuScreen::fit`].
+const STAGE_FRACTION: f32 = 1.0;
 
 fn layer() -> LayerId {
     LayerId::new(Order::Foreground, Id::new(LAYER_NAME))
@@ -92,6 +95,8 @@ pub struct ContainerMenuScreen {
     art_library: Arc<ArtLibrary>,
     /// Scroll position and shown selection of the player's and the container's list.
     lists: [ListState; 2],
+    /// The width of the text each pane's header showed last, which places its right arrow.
+    header_widths: [f32; 2],
     /// The cursor in window pixels, once it moved over the window.
     cursor_px: Option<Pos2>,
     wheel: WheelAccumulator,
@@ -128,6 +133,7 @@ impl ContainerMenuScreen {
             art_library,
             layout,
             lists: [ListState::default(); 2],
+            header_widths: [0.0; 2],
             cursor_px: None,
             wheel: WheelAccumulator::default(),
             seconds_open: 0.0,
@@ -136,6 +142,10 @@ impl ContainerMenuScreen {
 
     pub fn hints(&self) -> &super::hints::HintLayout {
         &self.screen.hints
+    }
+
+    pub fn rules(&self) -> ContainerMenuRules {
+        self.screen.filters.rules.clone()
     }
 
     pub fn sounds(&self) -> &super::sounds::ScreenSounds<String> {
@@ -157,8 +167,10 @@ impl ContainerMenuScreen {
         self.window_px = window_px;
     }
 
+    /// The stage fitted to the window. Assumption, unmeasured, pending vanilla capture: the
+    /// whole stage fills the window's height, as the Pip-Boy's stage does (a fraction of 1.0).
     fn fit(&self) -> StageFit {
-        StageFit::new(self.screen.stage, self.window_px, 1.0)
+        StageFit::new(self.screen.stage, self.window_px, STAGE_FRACTION)
     }
 
     /// The menu clip's space for a stage position: the stage less the intro's offset.
@@ -185,8 +197,10 @@ impl ContainerMenuScreen {
     }
 
     /// Turns a window event into the screen's actions: the pointer resting on a row points the
-    /// screen at it, a click on a row transfers it, a click on a scroll arrow scrolls, the wheel
-    /// moves the selection. Keys are not handled here. Returns whether the event was the screen's.
+    /// screen at it, a click on a row transfers it, a click on a header arrow of the focused pane
+    /// cycles its filter, a click on a scroll arrow scrolls, the wheel moves the selection or,
+    /// while the quantity menu is open, the count, which then takes no pointer input of the
+    /// lists. Keys are not handled here. Returns whether the event was the screen's.
     pub fn handle_window_event(
         &mut self,
         event: &WindowEvent,
@@ -196,7 +210,7 @@ impl ContainerMenuScreen {
         match event {
             WindowEvent::CursorMoved { position, .. } => {
                 self.cursor_px = Some(Pos2::new(position.x as f32, position.y as f32));
-                if let Some(at) = self.pointer() {
+                if let Some(at) = self.pointer().filter(|_| snapshot.quantity.is_none()) {
                     self.offer_to_lists(at, false, snapshot, actions);
                 }
                 true
@@ -206,7 +220,8 @@ impl ContainerMenuScreen {
                 button: MouseButton::Left,
                 ..
             } => {
-                if let Some(at) = self.pointer() {
+                if let Some(at) = self.pointer().filter(|_| snapshot.quantity.is_none()) {
+                    self.offer_to_headers(at, snapshot, actions);
                     self.offer_to_lists(at, true, snapshot, actions);
                 }
                 true
@@ -218,7 +233,11 @@ impl ContainerMenuScreen {
             }
             WindowEvent::MouseWheel { delta, .. } => {
                 if let Some(steps) = self.wheel.push(wheel_notches(*delta)) {
-                    actions.push(ScreenAction::Move(wheel_step(steps)));
+                    actions.push(if snapshot.quantity.is_some() {
+                        ScreenAction::Quantity(wheel_quantity_step(steps))
+                    } else {
+                        ScreenAction::Move(wheel_step(steps))
+                    });
                 }
                 true
             }
@@ -232,9 +251,28 @@ impl ContainerMenuScreen {
         Some(self.menu_point(stage))
     }
 
+    /// A click at `at` on an arrow of the focused pane's header moves its filter.
+    fn offer_to_headers(
+        &self,
+        at: Pos2,
+        snapshot: &ContainerMenuSnapshot<'_>,
+        actions: &mut Vec<ScreenAction>,
+    ) {
+        let header = &self.screen.pane(snapshot.focus).header;
+        let width = self.header_widths[index(snapshot.focus)];
+        actions.extend(
+            header
+                .arrow_hits(width)
+                .into_iter()
+                .filter(|(hit, _)| hit.contains(at))
+                .map(|(_, step)| ScreenAction::CycleFilter(step)),
+        );
+    }
+
     /// The pointer at `at` over the lists: resting on a row points the screen at it (whichever
     /// pane has the focus), a click on a row transfers it, and a click elsewhere reaches the
-    /// list's scroll arrows.
+    /// list's scroll arrows. Assumption, unmeasured, pending vanilla capture: a click on a row
+    /// transfers its stack as the accept key does, the movie's `itemPress` on a list entry.
     fn offer_to_lists(
         &mut self,
         at: Pos2,
@@ -304,10 +342,11 @@ impl ContainerMenuScreen {
         let info = &self.screen.info;
         info.weight_box.paint(painter, self.tint);
         info.caps_box.paint(painter, self.tint);
-        let weight = self
-            .screen
-            .weight
-            .text(snapshot.carried_weight, snapshot.carry_capacity);
+        let weight = self.screen.weight.text(
+            snapshot.carried_weight,
+            snapshot.carry_capacity,
+            weight_gain(snapshot),
+        );
         info.weight.paint(painter, &weight, self.tint);
         info.caps
             .paint(painter, &caps_text(snapshot.caps), self.tint);
@@ -324,11 +363,11 @@ impl ContainerMenuScreen {
             bar_clip,
         } = screen.pane(pane);
         bracket.paint(painter, tint);
-        let title = match pane {
-            Pane::Player => screen.headers.player.clone(),
-            Pane::Container => screen.headers.container(snapshot.name),
-        };
+        let title = screen
+            .filters
+            .header(pane, snapshot.filter(pane), snapshot.name);
         let painted = header.text.paint(painter, &title, tint);
+        self.header_widths[index(pane)] = painted.run.1 - painted.run.0;
         let mut canvas = Canvas {
             painter,
             art: &mut self.art,
@@ -376,8 +415,10 @@ impl ContainerMenuScreen {
     fn paint_hints(&self, ctx: &egui::Context, snapshot: &ContainerMenuSnapshot<'_>) {
         let hints = self.screen.hints.shown(HintInputs {
             focus: snapshot.focus,
-            player_has_stacks: !snapshot.player.is_empty(),
-            container_has_stacks: !snapshot.container.is_empty(),
+            player_has_stacks: !snapshot.stacks(Pane::Player).is_empty(),
+            container_has_stacks: !snapshot.stacks(Pane::Container).is_empty(),
+            equip: equip_hint(snapshot),
+            quantity_open: snapshot.quantity.is_some(),
         });
         let screen_points = self.window_px / ctx.pixels_per_point();
         let fit = self.hint_bar.fit(screen_points);
@@ -392,6 +433,44 @@ impl ContainerMenuScreen {
             &hints,
             self.seconds_open,
         );
+    }
+}
+
+/// The weight a take of the container's selected stack would add: the quantity menu's count of
+/// it while that is open on the container's pane, else the whole stack while the container's
+/// pane has the focus, else nothing.
+fn weight_gain(snapshot: &ContainerMenuSnapshot<'_>) -> f32 {
+    if let Some(prompt) = snapshot.quantity {
+        return match prompt.pane {
+            Pane::Container => snapshot
+                .stacks(Pane::Container)
+                .iter()
+                .find(|stack| stack.id == prompt.quantity.item)
+                .map_or(0.0, |stack| stack.weight * prompt.quantity.value() as f32),
+            Pane::Player => 0.0,
+        };
+    }
+    match snapshot.focus {
+        Pane::Container => snapshot
+            .selected_stack(Pane::Container)
+            .map_or(0.0, |stack| stack.weight * stack.count as f32),
+        Pane::Player => 0.0,
+    }
+}
+
+/// What the equip hint offers: equip or unequip for the player's selected stack, store all junk
+/// on the container's pane.
+fn equip_hint(snapshot: &ContainerMenuSnapshot<'_>) -> EquipHint {
+    match snapshot.focus {
+        Pane::Player => match snapshot.selected_stack(Pane::Player) {
+            Some(stack) if stack.equipped => EquipHint::Unequip,
+            stack => EquipHint::Equip {
+                enabled: stack.is_some_and(|stack| PipBoyAction::equip_toggle(stack).is_some()),
+            },
+        },
+        Pane::Container => EquipHint::StoreAllJunk {
+            enabled: snapshot.player_has_junk,
+        },
     }
 }
 

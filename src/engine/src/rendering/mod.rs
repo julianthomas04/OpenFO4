@@ -1676,7 +1676,8 @@ impl State {
         handle_all(self.sim.drain_inventory_events(), |event| {
             tracing::debug!("{}", inventory_log_line(&event));
             let world_took_it = match &event {
-                InventoryEvent::Added { form_key, .. } => {
+                InventoryEvent::Added { form_key, .. }
+                | InventoryEvent::TakenAll { form_key, .. } => {
                     self.streamer.prepare_item_collision_box(form_key);
                     true
                 }
@@ -1740,7 +1741,9 @@ impl State {
         let Some(audio) = &mut self.audio else {
             return Ok(());
         };
-        let sound = item_sound_of(event);
+        let Some(sound) = item_sound_of(event) else {
+            return Ok(());
+        };
         audio.play_item_sound(sound.item, sound.kind)
     }
 
@@ -2497,6 +2500,7 @@ impl State {
             audio.set_one_shot_sounds(sounds);
             container_menu.set_sound_records(records);
         }
+        sim.install_container_menu_rules(container_menu.rules());
         sim.install_containers(
             crate::sim::containers::ContainerStore::new(
                 container_catalog,

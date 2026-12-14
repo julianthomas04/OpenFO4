@@ -1,118 +1,20 @@
-//! The texts the container screen builds in its code: the two pane headers and the weight line.
+//! The texts the container screen builds in its code: the weight and caps line.
 
 use crate::ui_layout::{LiteralKey, UiLayout, UiLayoutError, key_check_fields};
 
-/// How many category filters the movie's filter table holds (`NUM_FILTERS`).
-const FILTER_COUNT: usize = 8;
-
-/// The literals the headers are built from: the filter table, the filter each pane starts on,
-/// the suffix that turns a filter into the player's own, and the filter on which the container's
-/// header shows the container's name.
-pub struct HeaderTextsKeys {
-    filters: LiteralKey,
-    player_filter: LiteralKey,
-    container_filter: LiteralKey,
-    mine: LiteralKey,
-    name_filter: LiteralKey,
-}
-
-key_check_fields!(HeaderTextsKeys {
-    filters,
-    player_filter,
-    container_filter,
-    mine,
-    name_filter,
-});
-
-impl HeaderTextsKeys {
-    pub const fn of(movie: &'static str) -> Self {
-        Self {
-            filters: LiteralKey::texts(
-                movie,
-                "ContainerMenu.<init>#FilterInfoA.push(0).text",
-                FILTER_COUNT,
-            ),
-            player_filter: LiteralKey::new(movie, "ContainerMenu.<init>#uiPlayerFilterIndex=", 1),
-            container_filter: LiteralKey::new(
-                movie,
-                "ContainerMenu.<init>#uiContainerFilterIndex=",
-                1,
-            ),
-            mine: LiteralKey::texts(
-                movie,
-                "ContainerMenu.UpdateHeaderText#FilterInfoA[uiPlayerFilterIndex].text+",
-                1,
-            ),
-            name_filter: LiteralKey::new(
-                movie,
-                "ContainerMenu.UpdateHeaderText#uiContainerFilterIndex==",
-                1,
-            ),
-        }
-    }
-
-    /// The headers on the filters both panes start on. Assumption, unmeasured, pending vanilla
-    /// capture: the direct reading of the movie's `UpdateHeaderText`, the player's header the
-    /// translation of its filter's text with the suffix appended, the container's its name while
-    /// it is on the name filter, else its filter's translated text. Filter cycling is not built
-    /// yet, so the panes stay on the filters they start on.
-    pub fn resolve(&self, layout: &UiLayout) -> Result<HeaderTexts, UiLayoutError> {
-        let filter_text = |index_key: &LiteralKey| -> Result<String, UiLayoutError> {
-            let index = layout.lit_whole(index_key, 0)? as usize;
-            layout.lit_string(&self.filters, index)
-        };
-        let player_key = player_header_key(
-            &filter_text(&self.player_filter)?,
-            &layout.lit_string(&self.mine, 0)?,
-        );
-        let container_index = layout.lit_whole(&self.container_filter, 0)?;
-        let container = if container_index == layout.lit_whole(&self.name_filter, 0)? {
-            ContainerHeader::Name
-        } else {
-            ContainerHeader::Filter(layout.translate_text(&filter_text(&self.container_filter)?)?)
-        };
-        Ok(HeaderTexts {
-            player: layout.translate_text(&player_key)?,
-            container,
-        })
-    }
-}
-
-/// The translation key of the player's header: the filter's text with the suffix appended.
-fn player_header_key(filter: &str, suffix: &str) -> String {
-    format!("{filter}{suffix}")
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum ContainerHeader {
-    /// The container's own name.
-    Name,
-    Filter(String),
-}
-
-/// The two headers.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HeaderTexts {
-    pub player: String,
-    container: ContainerHeader,
-}
-
-impl HeaderTexts {
-    /// The container pane's header for a container named `name`.
-    pub fn container(&self, name: &str) -> String {
-        match &self.container {
-            ContainerHeader::Name => name.to_owned(),
-            ContainerHeader::Filter(text) => text.clone(),
-        }
-    }
-}
-
-/// The separator of the weight line.
+/// The separator of the weight line and the strings of the change it appends: `$6` starts empty
+/// and becomes the opening, then the sign and the closing follow the change.
 pub struct WeightTextKeys {
     separator: LiteralKey,
+    change_start: LiteralKey,
+    change_parts: LiteralKey,
 }
 
-key_check_fields!(WeightTextKeys { separator });
+key_check_fields!(WeightTextKeys {
+    separator,
+    change_start,
+    change_parts
+});
 
 impl WeightTextKeys {
     pub const fn of(movie: &'static str) -> Self {
@@ -122,28 +24,46 @@ impl WeightTextKeys {
                 "ContainerMenu.UpdateEncumbranceAndCaps#$2.toString()+",
                 1,
             ),
+            change_start: LiteralKey::texts(movie, "ContainerMenu.UpdateEncumbranceAndCaps#$6=", 2),
+            change_parts: LiteralKey::texts(movie, "ContainerMenu.UpdateEncumbranceAndCaps#$6+", 2),
         }
     }
 
     pub fn resolve(&self, layout: &UiLayout) -> Result<WeightText, UiLayoutError> {
         Ok(WeightText {
             separator: layout.lit_string(&self.separator, 0)?,
+            open: layout.lit_string(&self.change_start, 1)?,
+            sign: layout.lit_string(&self.change_parts, 0)?,
+            close: layout.lit_string(&self.change_parts, 1)?,
         })
     }
 }
 
-/// The weight line: what the player carries, the separator, what the player can carry.
+/// The weight line: what the player carries, the separator, what the player can carry, and the
+/// gain a take of the selected stack would bring.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WeightText {
     separator: String,
+    open: String,
+    sign: String,
+    close: String,
 }
 
 impl WeightText {
-    /// The line for `carried` of `capacity`. The suffix the movie appends while a transfer would
-    /// change the weight is not built yet.
-    pub fn text(&self, carried: f32, capacity: f32) -> String {
+    /// The line for `carried` of `capacity` with the `gain` of the selected stack. Assumption,
+    /// unmeasured, pending vanilla capture: the direct reading of `UpdateEncumbranceAndCaps`,
+    /// which appends opening, sign, gain and closing only while the gain is above zero, here the
+    /// gain as shown; the gain
+    /// is the weight of the stack the container's pane selects, shown as the line's weights are.
+    pub fn text(&self, carried: f32, capacity: f32, gain: f32) -> String {
+        let shown_gain = shown_weight(gain);
+        let change = if shown_gain > 0 {
+            format!("{}{}{shown_gain}{}", self.open, self.sign, self.close)
+        } else {
+            String::new()
+        };
         format!(
-            "{}{}{}",
+            "{}{}{}{change}",
             shown_weight(carried),
             self.separator,
             shown_weight(capacity)
@@ -167,34 +87,30 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_players_header_key_is_the_filter_text_with_the_suffix() {
-        assert_eq!(player_header_key("$TestFilter", "Mine"), "$TestFilterMine");
-    }
-
-    #[test]
-    fn the_container_header_is_the_name_on_the_name_filter_else_the_filter_text() {
-        let on_name = HeaderTexts {
-            player: "MY THINGS".to_owned(),
-            container: ContainerHeader::Name,
-        };
-        let on_filter = HeaderTexts {
-            container: ContainerHeader::Filter("GADGETS".to_owned()),
-            ..on_name.clone()
-        };
-
-        assert_eq!(on_name.container("Test Bin"), "Test Bin");
-        assert_eq!(on_filter.container("Test Bin"), "GADGETS");
-    }
-
-    #[test]
     fn the_weight_line_shows_whole_units_rounded_down_around_the_separator() {
-        let line = WeightText {
-            separator: "/".to_owned(),
-        };
+        let line = line();
 
-        assert_eq!(line.text(112.9, 200.0), "112/200");
-        assert_eq!(line.text(0.0, 87.5), "0/87");
-        assert_eq!(line.text(-3.0, 10.0), "0/10");
+        assert_eq!(line.text(112.9, 200.0, 0.0), "112/200");
+        assert_eq!(line.text(0.0, 87.5, 0.0), "0/87");
+        assert_eq!(line.text(-3.0, 10.0, 0.0), "0/10");
+    }
+
+    fn line() -> WeightText {
+        WeightText {
+            separator: "/".to_owned(),
+            open: " <".to_owned(),
+            sign: "+".to_owned(),
+            close: ">".to_owned(),
+        }
+    }
+
+    #[test]
+    fn a_gain_shows_after_the_capacity_only_while_it_is_above_zero() {
+        let line = line();
+
+        assert_eq!(line.text(12.0, 200.0, 7.9), "12/200 <+7>");
+        assert_eq!(line.text(12.0, 200.0, 0.4), "12/200");
+        assert_eq!(line.text(12.0, 200.0, 0.0), "12/200");
     }
 
     #[test]

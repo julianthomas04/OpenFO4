@@ -54,12 +54,14 @@ impl SimWorld {
         });
     }
 
-    /// Queues the event for the sound and the HUD. An added item raises its story event at once;
-    /// a dropped stack waits until the world took it ([`Self::confirm_item_drop`]), because the
-    /// units return to the inventory when the world refuses the drop.
+    /// Queues the event for the sound and the HUD. An added item, alone or in a take all, raises
+    /// its story event at once; a dropped stack waits until the world took it
+    /// ([`Self::confirm_item_drop`]), because the units return to the inventory when the world
+    /// refuses the drop.
     pub(in crate::sim) fn record_inventory_event(&mut self, event: InventoryEvent) {
         match &event {
-            InventoryEvent::Added { form_key, count } => {
+            InventoryEvent::Added { form_key, count }
+            | InventoryEvent::TakenAll { form_key, count } => {
                 self.raise_engine_story_event(|sim| {
                     sim.item_story_event(
                         ADD_ITEM_TO_PLAYER,

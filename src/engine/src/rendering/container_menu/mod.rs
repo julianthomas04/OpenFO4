@@ -7,6 +7,7 @@
 //! menu; the hints of these show as the movie creates them and their keys do nothing.
 
 mod controller;
+mod filters;
 mod hints;
 pub mod input;
 mod layout;
@@ -35,7 +36,7 @@ use crate::rendering::game_settings::SafeZone;
 use crate::rendering::gpu_profiler::{GpuPass, GpuProfiler};
 use crate::rendering::scaleform::fonts::{FontError, PipBoyFonts};
 use crate::rendering::ui_colour::UiColours;
-use crate::sim::container_menu::ContainerMenuSnapshot;
+use crate::sim::container_menu::{ContainerMenuRules, ContainerMenuSnapshot};
 use crate::ui_layout::{UiLayout, UiLayoutError};
 
 #[derive(Debug, thiserror::Error)]
@@ -96,6 +97,11 @@ impl ContainerMenuOverlay {
         }
     }
 
+    /// What the movie decides about the screen's lists, for the sim.
+    pub fn rules(&self) -> ContainerMenuRules {
+        self.screen.rules()
+    }
+
     /// The interface sounds by the editor ids the movie names.
     pub fn sounds(&self) -> &ScreenSounds<String> {
         self.screen.sounds()
@@ -122,7 +128,11 @@ impl ContainerMenuOverlay {
         world: &mut ScreenWorld<'_>,
     ) -> ScreenFeedback {
         let mut feedback = ScreenFeedback::default();
-        if let Some(action) = self.bindings.action(code, pressed, repeat) {
+        let quantity_open = world
+            .sim
+            .container_menu()
+            .is_some_and(|menu| menu.quantity.is_some());
+        if let Some(action) = self.bindings.action(code, pressed, repeat, quantity_open) {
             controller::apply(
                 action,
                 world,

@@ -198,12 +198,24 @@ impl SimWorld {
         item: ItemId,
         count: u32,
     ) -> Result<(), ContainerTakeError> {
+        self.take_stack_as(ref_key, item, count, |form_key, count| {
+            InventoryEvent::Added { form_key, count }
+        })
+    }
+
+    /// [`Self::take_stack`] with the event `event` makes of the record and the count.
+    pub(super) fn take_stack_as(
+        &mut self,
+        ref_key: &str,
+        item: ItemId,
+        count: u32,
+        event: impl FnOnce(String, u32) -> InventoryEvent,
+    ) -> Result<(), ContainerTakeError> {
         let (remaining, stack) = self.containers.without_units(ref_key, item, count)?;
         self.grant_moved(&stack, count)?;
         let form_key = stack.form_key.unwrap_or_default();
         self.containers.commit(ref_key, remaining);
-        self.inventory_events
-            .push(InventoryEvent::Added { form_key, count });
+        self.inventory_events.push(event(form_key, count));
         self.container_contents_changed(ref_key);
         Ok(())
     }

@@ -123,6 +123,11 @@ pub const RUNTIME_REF_PLUGIN: &str = "*dropped";
 /// bodies) and the renderer (which keys instance rows) derive the *same* id
 /// independently, with no shared registry. Values `0`/`1` are reserved (the
 /// sentinel + [`PLAYER_ENTITY`]); a hash landing there is bumped to 2.
+/// The seconds of world time a frame of `dt` seconds carries: none while a menu pauses the world.
+fn world_seconds(paused_by_menu: bool, dt: f32) -> f32 {
+    if paused_by_menu { 0.0 } else { dt }
+}
+
 pub fn refr_entity_id(form_key: &str) -> EntityId {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     for b in form_key.as_bytes() {
@@ -307,6 +312,7 @@ pub struct SimWorld {
     containers: containers::ContainerStore,
     quick_loot: quick_loot::QuickLoot,
     container_menu: Option<container_menu::ContainerMenuSession>,
+    container_menu_rules: container_menu::ContainerMenuRules,
 }
 
 impl SimWorld {
@@ -340,6 +346,7 @@ impl SimWorld {
             containers: containers::ContainerStore::default(),
             quick_loot: quick_loot::QuickLoot::default(),
             container_menu: None,
+            container_menu_rules: container_menu::ContainerMenuRules::default(),
         }
     }
 
@@ -416,7 +423,7 @@ impl SimWorld {
     /// The seconds of world time a frame of `dt` seconds carries: none while a menu pauses the
     /// world.
     pub fn world_dt(&self, dt: f32) -> f32 {
-        if self.world_paused() { 0.0 } else { dt }
+        world_seconds(self.paused_by_menu(), dt)
     }
 
     /// Advances the world clock and the weather for one frame. The clock runs only in gameplay
@@ -1393,6 +1400,12 @@ mod tests {
     use glam::Vec2;
 
     use super::*;
+
+    #[test]
+    fn a_pausing_menu_takes_the_frames_world_time_and_without_one_it_passes() {
+        assert_eq!(world_seconds(true, 0.5), 0.0);
+        assert_eq!(world_seconds(false, 0.5), 0.5);
+    }
 
     #[test]
     fn entity_ids_are_the_fnv1a_64_hash_of_the_form_key() {
@@ -2794,6 +2807,7 @@ mod item_pickup_tests {
             .iter()
             .map(|event| match event {
                 InventoryEvent::Added { count, .. }
+                | InventoryEvent::TakenAll { count, .. }
                 | InventoryEvent::Dropped { count, .. }
                 | InventoryEvent::Stored { count, .. } => *count,
             })

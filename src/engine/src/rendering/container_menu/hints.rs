@@ -10,6 +10,10 @@ use crate::ui_layout::{LiteralKey, UiLayout, UiLayoutError, key_check_fields};
 const HINT_COUNT: usize = 10;
 /// How many labels the accept hint's getter chooses from.
 const ACCEPT_LABEL_COUNT: usize = 6;
+/// How many labels the take all hint's getter chooses from.
+const TAKE_ALL_LABEL_COUNT: usize = 2;
+/// How many labels `UpdateButtonHints` gives the equip hint.
+const EQUIP_LABEL_COUNT: usize = 3;
 
 /// What a hint does, named by the label the constructor creates it with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -61,17 +65,27 @@ impl HintRole {
 /// The accept hint's labels in the loot mode, among the ones its getter returns.
 const TAKE_LABEL: &str = "$TAKE";
 const STORE_LABEL: &str = "$STORE";
+/// The take all hint's label in the loot mode, among the ones its getter returns.
+const TAKE_ALL_LABEL: &str = "$TAKE ALL";
+/// The equip hint's labels, among the ones `UpdateButtonHints` gives it.
+const EQUIP_LABEL: &str = "$EQUIP";
+const UNEQUIP_LABEL: &str = "$UNEQUIP";
+const STORE_ALL_JUNK_LABEL: &str = "$StoreAllJunk";
 
 pub struct HintKeys {
     labels: LiteralKey,
     pc_keys: LiteralKey,
     accept_labels: LiteralKey,
+    take_all_labels: LiteralKey,
+    equip_labels: LiteralKey,
 }
 
 key_check_fields!(HintKeys {
     labels,
     pc_keys,
-    accept_labels
+    accept_labels,
+    take_all_labels,
+    equip_labels
 });
 
 impl HintKeys {
@@ -92,7 +106,41 @@ impl HintKeys {
                 "ContainerMenu.get:AcceptButtonText#return",
                 ACCEPT_LABEL_COUNT,
             ),
+            take_all_labels: LiteralKey::texts(
+                movie,
+                "ContainerMenu.get:TakeAllText#return",
+                TAKE_ALL_LABEL_COUNT,
+            ),
+            equip_labels: LiteralKey::texts(
+                movie,
+                "ContainerMenu.UpdateButtonHints#EquipOrStoreButton.ButtonText=",
+                EQUIP_LABEL_COUNT,
+            ),
         }
+    }
+
+    /// Checks that the literal list `key` of `count` labels holds each of `expected`, each with a
+    /// translation.
+    fn require_labels(
+        layout: &UiLayout,
+        key: &LiteralKey,
+        count: usize,
+        expected: &[&str],
+    ) -> Result<(), UiLayoutError> {
+        let labels: Vec<String> = (0..count)
+            .map(|index| layout.lit_string(key, index))
+            .collect::<Result<_, _>>()?;
+        for label in expected {
+            if !labels.iter().any(|known| known == label) {
+                return Err(UiLayoutError::unresolved(
+                    key.movie,
+                    key.path,
+                    format!("the hint has no label '{label}'"),
+                ));
+            }
+            layout.translate_text(label)?;
+        }
+        Ok(())
     }
 
     pub fn resolve(&self, layout: &UiLayout) -> Result<HintLayout, UiLayoutError> {
@@ -126,19 +174,24 @@ impl HintKeys {
                 pc_key,
             });
         }
-        let accept_labels: Vec<String> = (0..ACCEPT_LABEL_COUNT)
-            .map(|index| layout.lit_string(&self.accept_labels, index))
-            .collect::<Result<_, _>>()?;
-        for label in [TAKE_LABEL, STORE_LABEL] {
-            if !accept_labels.iter().any(|known| known == label) {
-                return Err(UiLayoutError::unresolved(
-                    self.accept_labels.movie,
-                    self.accept_labels.path,
-                    format!("the accept hint has no label '{label}'"),
-                ));
-            }
-            layout.translate_text(label)?;
-        }
+        Self::require_labels(
+            layout,
+            &self.accept_labels,
+            ACCEPT_LABEL_COUNT,
+            &[TAKE_LABEL, STORE_LABEL],
+        )?;
+        Self::require_labels(
+            layout,
+            &self.take_all_labels,
+            TAKE_ALL_LABEL_COUNT,
+            &[TAKE_ALL_LABEL],
+        )?;
+        Self::require_labels(
+            layout,
+            &self.equip_labels,
+            EQUIP_LABEL_COUNT,
+            &[EQUIP_LABEL, UNEQUIP_LABEL, STORE_ALL_JUNK_LABEL],
+        )?;
         Ok(HintLayout { hints })
     }
 }
@@ -173,12 +226,25 @@ pub struct HintState {
     pub enabled: bool,
 }
 
-/// What the screen's state is to its hints: the focused pane and whether each pane lists stacks.
+/// What the equip hint offers for the focused pane.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EquipHint {
+    /// The player's selected stack can be equipped; `enabled` while it is equippable.
+    Equip { enabled: bool },
+    /// The player's selected stack is equipped.
+    Unequip,
+    /// On the container's pane: store every junk stack, `enabled` while the player holds one.
+    StoreAllJunk { enabled: bool },
+}
+
+/// What the screen's state is to its hints.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HintInputs {
     pub focus: Pane,
     pub player_has_stacks: bool,
     pub container_has_stacks: bool,
+    pub equip: EquipHint,
+    pub quantity_open: bool,
 }
 
 impl HintInputs {
@@ -191,13 +257,18 @@ impl HintInputs {
 }
 
 /// Assumption, unmeasured, pending vanilla capture: the direct reading of the movie's hint
-/// handling in its loot mode. A switch hint shows while the other pane has the focus, enabled
-/// while its pane lists stacks (the movie switches only to a list that shows items); the accept
-/// hint always shows, enabled while the focused pane lists stacks; take all, equip, sort, inspect
-/// and exit show as created; the quantity menu's hints show only while it is open, and it never
-/// is in this version.
+/// handling in its loot mode. While the quantity menu is open only its accept and cancel hints
+/// show. Otherwise a switch hint shows while the other pane has the focus, enabled while its pane
+/// lists stacks (the movie switches only to a list that shows items); the accept and sort hints
+/// show, enabled while the focused pane lists stacks; take all shows, enabled while the
+/// container holds stacks; the equip hint shows as [`EquipHint`] says (`ButtonVisible` is only
+/// ever set true); inspect and exit show as created, and inspect does nothing.
 pub fn hint_state(role: HintRole, inputs: HintInputs) -> HintState {
     let shown = |shown: bool, enabled: bool| HintState { shown, enabled };
+    if inputs.quantity_open {
+        let quantity = matches!(role, HintRole::QuantityAccept | HintRole::QuantityCancel);
+        return shown(quantity, quantity);
+    }
     match role {
         HintRole::SwitchToPlayer => shown(
             inputs.focus == Pane::Container,
@@ -207,12 +278,16 @@ pub fn hint_state(role: HintRole, inputs: HintInputs) -> HintState {
             inputs.focus == Pane::Player,
             inputs.has_stacks(Pane::Container),
         ),
-        HintRole::Accept => shown(true, inputs.has_stacks(inputs.focus)),
-        HintRole::TakeAll
-        | HintRole::EquipOrStore
-        | HintRole::Sort
-        | HintRole::Inspect
-        | HintRole::Exit => shown(true, true),
+        HintRole::Accept | HintRole::Sort => shown(true, inputs.has_stacks(inputs.focus)),
+        HintRole::TakeAll => shown(true, inputs.has_stacks(Pane::Container)),
+        HintRole::EquipOrStore => shown(
+            true,
+            match inputs.equip {
+                EquipHint::Equip { enabled } | EquipHint::StoreAllJunk { enabled } => enabled,
+                EquipHint::Unequip => true,
+            },
+        ),
+        HintRole::Inspect | HintRole::Exit => shown(true, true),
         HintRole::QuantityAccept | HintRole::QuantityCancel => shown(false, false),
     }
 }
@@ -226,6 +301,14 @@ fn accept_label(focus: Pane) -> &'static str {
     }
 }
 
+fn equip_label(equip: EquipHint) -> &'static str {
+    match equip {
+        EquipHint::Equip { .. } => EQUIP_LABEL,
+        EquipHint::Unequip => UNEQUIP_LABEL,
+        EquipHint::StoreAllJunk { .. } => STORE_ALL_JUNK_LABEL,
+    }
+}
+
 impl HintLayout {
     /// The hints the bar shows for `inputs`, in creation order.
     pub fn shown(&self, inputs: HintInputs) -> Vec<ButtonHint> {
@@ -235,6 +318,8 @@ impl HintLayout {
                 let state = hint_state(hint.role, inputs);
                 let label = match hint.role {
                     HintRole::Accept => accept_label(inputs.focus),
+                    HintRole::TakeAll => TAKE_ALL_LABEL,
+                    HintRole::EquipOrStore => equip_label(inputs.equip),
                     _ => hint.label.as_str(),
                 };
                 state.shown.then(|| {
@@ -294,6 +379,8 @@ mod tests {
             focus,
             player_has_stacks: player,
             container_has_stacks: container,
+            equip: EquipHint::StoreAllJunk { enabled: false },
+            quantity_open: false,
         }
     }
 
@@ -364,5 +451,54 @@ mod tests {
         assert_eq!(hint_key_of("LT"), Some(HintKey::LeftTrigger));
         assert_eq!(hint_key_of("RT"), Some(HintKey::RightTrigger));
         assert_eq!(hint_key_of("Xenon_A"), None);
+    }
+
+    #[test]
+    fn while_the_quantity_menu_is_open_only_its_hints_show() {
+        let hints = test_layout().shown(HintInputs {
+            quantity_open: true,
+            ..inputs(Pane::Container, true, true)
+        });
+
+        assert_eq!(labels(&hints), [("$ACCEPT", true), ("$CANCEL", true)]);
+    }
+
+    #[test]
+    fn the_equip_hint_names_what_its_key_does_on_each_pane() {
+        let label_of = |equip| {
+            test_layout()
+                .shown(HintInputs {
+                    equip,
+                    ..inputs(Pane::Player, true, true)
+                })
+                .into_iter()
+                .find(|hint| hint.key == HintKey::T)
+                .map(|hint| (hint.label, hint.enabled))
+        };
+
+        assert_eq!(
+            label_of(EquipHint::Equip { enabled: false }),
+            Some((EQUIP_LABEL.to_owned(), false))
+        );
+        assert_eq!(
+            label_of(EquipHint::Unequip),
+            Some((UNEQUIP_LABEL.to_owned(), true))
+        );
+        assert_eq!(
+            label_of(EquipHint::StoreAllJunk { enabled: true }),
+            Some((STORE_ALL_JUNK_LABEL.to_owned(), true))
+        );
+    }
+
+    #[test]
+    fn take_all_and_sort_are_greyed_out_without_stacks_to_act_on() {
+        let state = |role, player, container| {
+            hint_state(role, inputs(Pane::Player, player, container)).enabled
+        };
+
+        assert!(!state(HintRole::TakeAll, true, false));
+        assert!(state(HintRole::TakeAll, false, true));
+        assert!(!state(HintRole::Sort, false, true));
+        assert!(state(HintRole::Sort, true, false));
     }
 }

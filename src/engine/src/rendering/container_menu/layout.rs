@@ -4,16 +4,17 @@
 //! `FilterHolder_mc/Menu_mc`), so its colours carry none of that clip's opening fade; the fade and
 //! the slide of the menu clip are played from its own track ([`MenuIntro`]).
 
-use egui::Vec2;
+use egui::{Rect, Vec2};
 
+use super::filters::{FilterKeys, Filters};
 use super::hints::{HintKeys, HintLayout};
 use super::sounds::{ScreenSounds, SoundKeys};
-use super::texts::{HeaderTexts, HeaderTextsKeys, WeightText, WeightTextKeys};
+use super::texts::{WeightText, WeightTextKeys};
 use crate::assets::pipboy_art::FixedArt;
 use crate::rendering::scaleform::entry_text::{CountSuffix, CountSuffixKeys};
 use crate::rendering::scaleform::scaleform_text::{FieldSpec, TextAutoSize};
 use crate::rendering::scaleform::scrolling_list::{ListKeys, ListLayout, list_keys};
-use crate::rendering::scaleform::shapes::{OutlinedShape, Shade, glyph_shade};
+use crate::rendering::scaleform::shapes::{OutlinedShape, Shade, glyph_shade, rect_of};
 use crate::sim::container_menu::Pane;
 use crate::ui_layout::values::Matrix;
 use crate::ui_layout::{
@@ -82,7 +83,7 @@ pub struct ContainerMenuKeys {
     pub player: PaneKeys,
     pub container: PaneKeys,
     pub info: PlayerInfoKeys,
-    pub headers: HeaderTextsKeys,
+    pub filters: FilterKeys,
     pub header_auto_size: LiteralKey,
     pub header_arrow_gap: LiteralKey,
     pub weight: WeightTextKeys,
@@ -99,7 +100,7 @@ key_check_fields!(ContainerMenuKeys {
     player,
     container,
     info,
-    headers,
+    filters,
     header_auto_size,
     header_arrow_gap,
     weight,
@@ -175,7 +176,7 @@ pub static KEYS: ContainerMenuKeys = ContainerMenuKeys {
         weight_box: ShapeKey::new(MOVIE, menu_path!("PlayerInventory_mc/@16/@1")),
         caps_box: ShapeKey::new(MOVIE, menu_path!("PlayerInventory_mc/@18/@1")),
     },
-    headers: HeaderTextsKeys::of(MOVIE),
+    filters: FilterKeys::of(MOVIE),
     header_auto_size: LiteralKey::texts(
         MOVIE,
         "ListHeader.<init>#TextFieldEx.setTextAutoSize(1)",
@@ -285,6 +286,8 @@ pub struct HeaderLayout {
     pub right_arrow: Matrix,
     pub arrow_shade: Shade,
     pub arrow_gap: f32,
+    /// The arrow glyph's bounds in its clip, where a click on the arrow lands.
+    arrow_bounds: [f32; 4],
 }
 
 impl HeaderLayout {
@@ -298,14 +301,16 @@ impl HeaderLayout {
             ));
         }
         let text = layout.get(&keys.text)?;
+        let arrow = layout.get(&keys.arrow)?;
         Ok(Self {
             text: FieldSpec::resolve(layout, &keys.text, TextAutoSize::Shrink)?,
             text_x: text.placement.local.matrix.tx,
             header_x: layout.get(&keys.clip)?.world.matrix.tx,
             left_arrow: layout.get(&keys.left_arrow)?.world.matrix,
             right_arrow: layout.get(&keys.right_arrow)?.world.matrix,
-            arrow_shade: glyph_shade(&keys.arrow, &layout.get(&keys.arrow)?)?,
+            arrow_shade: glyph_shade(&keys.arrow, &arrow)?,
             arrow_gap: layout.lit_number(&KEYS.header_arrow_gap, 0)? as f32,
+            arrow_bounds: arrow.bounds,
         })
     }
 
@@ -315,6 +320,18 @@ impl HeaderLayout {
             tx: self.header_x + self.text_x + text_width + self.arrow_gap,
             ..self.right_arrow
         }
+    }
+
+    /// Where a click moves the filter back and on, once the header shows a text `text_width`
+    /// wide: on the arrows' glyphs, as `HeaderArrow` dispatches its own mouse-up.
+    pub fn arrow_hits(&self, text_width: f32) -> [(Rect, i32); 2] {
+        [
+            (rect_of(self.left_arrow.bounds(self.arrow_bounds)), -1),
+            (
+                rect_of(self.right_arrow_after(text_width).bounds(self.arrow_bounds)),
+                1,
+            ),
+        ]
     }
 }
 
@@ -355,7 +372,7 @@ pub struct ContainerMenuLayout {
     player: PaneLayout,
     container: PaneLayout,
     pub info: PlayerInfoLayout,
-    pub headers: HeaderTexts,
+    pub filters: Filters,
     pub weight: WeightText,
     pub count_suffix: CountSuffix,
     pub hints: HintLayout,
@@ -384,7 +401,7 @@ impl ContainerMenuLayout {
                 weight_box: OutlinedShape::resolve(layout, &KEYS.info.weight_box)?,
                 caps_box: OutlinedShape::resolve(layout, &KEYS.info.caps_box)?,
             },
-            headers: KEYS.headers.resolve(layout)?,
+            filters: KEYS.filters.resolve(layout)?,
             weight: KEYS.weight.resolve(layout)?,
             count_suffix: KEYS.count_suffix.resolve(layout)?,
             hints: KEYS.hints.resolve(layout)?,
