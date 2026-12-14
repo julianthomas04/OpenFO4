@@ -2111,6 +2111,34 @@ fn a_disabled_trigger_is_not_set_off() {
     assert_eq!(run(&mut link), []);
 }
 
+/// The cell unload says a trigger leaving the world with the player inside is left (ASSUMED: its
+/// 3D is gone); a trigger disabled with the player inside leaves the world the same way, but is
+/// forgotten silently, so enabling it again enters it a second time with no leave between.
+#[test]
+#[ignore = "open defect: a trigger disabled with the player inside sends no OnTriggerLeave, and enabling it again sends a second OnTriggerEnter"]
+fn a_trigger_disabled_with_the_player_inside_and_enabled_again_alternates_enter_and_leave() {
+    let mut link = trigger_link();
+    let mut events = Vec::new();
+
+    link.detect_triggers(&player_at(INSIDE));
+    events.extend(run(&mut link));
+    link.world.set_enabled("T", false);
+    link.detect_triggers(&player_at(INSIDE));
+    events.extend(run(&mut link));
+    link.world.set_enabled("T", true);
+    link.detect_triggers(&player_at(INSIDE));
+    events.extend(run(&mut link));
+
+    assert_eq!(
+        events,
+        [
+            message("OnTriggerEnter"),
+            message("OnTriggerLeave"),
+            message("OnTriggerEnter")
+        ]
+    );
+}
+
 /// Every crossing is queued work: a frame without budget runs none and drops none.
 #[test]
 fn trigger_events_wait_in_the_queue_when_the_frame_has_no_budget() {
