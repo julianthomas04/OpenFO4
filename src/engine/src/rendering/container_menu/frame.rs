@@ -1,20 +1,22 @@
 //! A pane's frame as `RepositionUpperBracketBars` draws it into a `lines` clip of the pane: a top
 //! line broken for the header, a bottom line, and a short tick down from each end of the top line
-//! and up from each end of the bottom line; no side lines. The bracket background clip it
-//! measures holds only an invisible guide rectangle, which is not drawn.
+//! and up from each end of the bottom line; no side lines.
 //!
-//! Its constants are the function's literals: the line style, the top line's and the ticks' y in
-//! the pane, the tick of the bottom line and the left end. What the function computes without a
-//! literal is read as Flash's `x + width` and `y + height` of the bracket background, the same
-//! terms its literal `(BracketBackground_mc.y + BracketBackground_mc.height) - 4` names: the
-//! bottom line lies at the background's `y + height` and the top line's right end at its
-//! `x + width` (measured in the original, job 20261214-0953-cl_xfer_keys, at 1600x900: bottom
-//! line 651..652 px and right end 633 px, against 652 and 633 predicted). The gap of the top line
-//! runs from the header clip's `x` to `x + headerWidth`, the header's width up to its right
-//! arrow's far side; of the two values the function subtracts from the gap's end, 17 and 0, the
-//! original showed 0 for the unfocused player header and the focused container header (gap ends
-//! 482 and 1198 px against 482 and 1197 predicted). Not drawn: the gaps the function leaves for
-//! the pane-switch glyphs, which a keyboard does not show.
+//! Read from the document, the function's literals, each the same wherever it is used: the line's
+//! thickness 2, colour and alpha (`$1.graphics.lineStyle(0)`, `(1)`, `(2)`), the left end's x 0
+//! in the pane (`moveTo(0)`, `lineTo(0)`), the top line's y 27.5 and the top ticks' ends at 31.5
+//! (`moveTo(1)`, `lineTo(1)`), and the bottom ticks' length 4
+//! (`(BracketBackground_mc.y + BracketBackground_mc.height) - 4`).
+//!
+//! Measured in the original, job 20261214-0953-cl_xfer_keys, at 1600x900, where the function
+//! computes without a literal: the right end at the bracket background's `x + width` (633 px,
+//! 633 predicted) and the bottom line at its `y + height` (651..652 px, 652 predicted), Flash's
+//! bounds of that clip, which holds only an invisible guide rectangle and is not drawn itself
+//! (no side lines); the top line's gap from the header clip's `x` (247 and 985 px, 246 and 984
+//! predicted) to its `x + headerWidth`, the header's width up to its right arrow's far side, less
+//! the second of the two values the function subtracts there, 0 and not 17 (482 and 1198 px, 482
+//! and 1197 predicted, for the unfocused player header and the focused container header). Not
+//! drawn: the gaps the function leaves for the pane-switch glyphs, which a keyboard does not show.
 
 use egui::{Color32, Painter, Pos2, Stroke};
 
@@ -35,7 +37,9 @@ const LINE_TO_X: usize = 4;
 const LINE_TO_Y: usize = 12;
 /// How many values a pane's bottom tick and gap end each name: one per use.
 pub(super) const PER_PANE: usize = 2;
-/// The value of the gap-end literal the original showed: 0, not 17.
+/// Which of the two values the function subtracts from the gap's end the original showed: the
+/// second, 0, not 17 (see the module comment). The two are not meant to agree: the function
+/// subtracts each in its own branch, which the document does not tell apart.
 const GAP_END_TRIM_INDEX: usize = 1;
 
 /// The function's literals shared by both panes.
@@ -143,7 +147,7 @@ macro_rules! frame_keys {
                     $bracket,
                     ".height)-"
                 ),
-                super::frame::PER_PANE,
+                $crate::rendering::container_menu::frame::PER_PANE,
             ),
             gap_end_trim: LiteralKey::new(
                 MOVIE,
@@ -158,7 +162,7 @@ macro_rules! frame_keys {
                     $header,
                     ".headerWidth)-"
                 ),
-                super::frame::PER_PANE,
+                $crate::rendering::container_menu::frame::PER_PANE,
             ),
         }
     };
@@ -193,21 +197,24 @@ fn equal(a: f64, b: f64) -> bool {
     a.total_cmp(&b).is_eq()
 }
 
+/// The one number the `count` values of the literal list `key` all are.
+fn same(layout: &UiLayout, key: &LiteralKey, count: usize) -> Result<f64, UiLayoutError> {
+    let first = layout.lit_number(key, 0)?;
+    for index in 1..count {
+        if !equal(layout.lit_number(key, index)?, first) {
+            return Err(UiLayoutError::unresolved(
+                key.movie,
+                key.path,
+                "the frame's uses of this value differ",
+            ));
+        }
+    }
+    Ok(first)
+}
+
 impl FrameStyle {
     fn resolve(layout: &UiLayout, keys: &FrameStyleKeys) -> Result<Self, UiLayoutError> {
-        let same = |key: &LiteralKey, count: usize| -> Result<f64, UiLayoutError> {
-            let first = layout.lit_number(key, 0)?;
-            for index in 1..count {
-                if !equal(layout.lit_number(key, index)?, first) {
-                    return Err(UiLayoutError::unresolved(
-                        key.movie,
-                        key.path,
-                        "the panes' frames differ in this value",
-                    ));
-                }
-            }
-            Ok(first)
-        };
+        let same = |key: &LiteralKey, count: usize| same(layout, key, count);
         let ys = |key: &LiteralKey, count: usize| -> Result<Vec<f64>, UiLayoutError> {
             (0..count)
                 .map(|index| layout.lit_number(key, index))
@@ -276,7 +283,7 @@ impl PaneFrame {
             top: origin.y + style.top,
             top_tick_end: origin.y + style.tick_end,
             bottom,
-            bottom_tick_end: bottom - layout.lit_number(&keys.bottom_tick, 0)? as f32,
+            bottom_tick_end: bottom - same(layout, &keys.bottom_tick, PER_PANE)? as f32,
             gap_end_trim: layout.lit_number(&keys.gap_end_trim, GAP_END_TRIM_INDEX)? as f32,
             stroke_width: style.thickness,
             shade: Shade::of(style.rgba, &pane.color),
@@ -319,5 +326,120 @@ impl PaneFrame {
         for segment in self.segments(header, text_width) {
             painter.line_segment(segment, stroke);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{Value, json};
+
+    use super::*;
+    use crate::ui_layout::test_support::{instance, synthesized_layout};
+
+    static STYLE: FrameStyleKeys = FrameStyleKeys::of(MOVIE);
+    static PANE: FrameKeys = frame_keys!("TestPane_mc", "TestBracket_mc", "TestHeader");
+
+    fn values(values: &[f64]) -> Value {
+        json!({ "values": values })
+    }
+
+    /// The frame of a pane at (100, 50) whose bracket background, a square guide, is at (110, 80),
+    /// with invented literals of the function's shape after `change`: top line at 20, top ticks
+    /// down to 26, bottom ticks 5 long.
+    fn frame(change: impl FnOnce(&mut Value)) -> Result<PaneFrame, UiLayoutError> {
+        let mut literals = json!({
+            (STYLE.thickness.path): values(&[3.0, 3.0]),
+            (STYLE.colour.path): values(&[65_280.0, 65_280.0]),
+            (STYLE.alpha.path): values(&[0.5, 0.5]),
+            (STYLE.move_x.path): values(&[1.0; MOVE_TO_X]),
+            (STYLE.move_y.path): values(&[26.0, 20.0, 20.0, 26.0, 20.0, 20.0]),
+            (STYLE.line_x.path): values(&[1.0; LINE_TO_X]),
+            (STYLE.line_y.path): values(&[
+                20.0, 20.0, 20.0, 20.0, 20.0, 26.0, 20.0, 20.0, 20.0, 20.0, 20.0, 26.0,
+            ]),
+            (PANE.bottom_tick.path): values(&[5.0, 5.0]),
+            (PANE.gap_end_trim.path): values(&[9.0, 2.0]),
+        });
+        change(&mut literals);
+        let overlay = json!({
+            "literals": literals,
+            "instances": {
+                (PANE.pane.path): instance(1, "sprite", 100.0, 50.0),
+                (PANE.bracket.path): instance(1, "sprite", 110.0, 80.0),
+                (PANE.guide.path): instance(2, "shape", 110.0, 80.0),
+            },
+        });
+        let layout = synthesized_layout(&[&STYLE, &PANE], &[(MOVIE, overlay)]);
+        PaneFrame::resolve(&layout, &STYLE, &PANE)
+    }
+
+    #[test]
+    fn the_frame_takes_its_style_and_its_pane_ends_from_the_functions_literals() {
+        let frame = frame(|_| {}).unwrap();
+
+        assert_eq!(frame.stroke_width, 3.0);
+        assert_eq!(
+            frame.shade,
+            Shade::of(
+                [0, 255, 0, 128],
+                &crate::ui_layout::values::ColorTransform {
+                    mult: [1.0; 4],
+                    add: [0.0; 4],
+                }
+            )
+        );
+        assert_eq!(
+            (frame.left, frame.top, frame.top_tick_end),
+            (101.0, 70.0, 76.0)
+        );
+        assert_eq!(frame.bottom - frame.bottom_tick_end, 5.0);
+        assert_eq!(frame.gap_end_trim, 2.0, "the second of the gap-end values");
+        assert!(frame.right > 110.0 && frame.bottom > 80.0, "{frame:?}");
+        assert_eq!(
+            frame.right - 110.0,
+            frame.bottom - 80.0,
+            "the square guide's width and height past the bracket's position"
+        );
+    }
+
+    fn refused(change: impl FnOnce(&mut Value), naming: &str) {
+        let error = frame(change).unwrap_err().to_string();
+        assert!(error.contains(naming), "{naming} in {error}");
+    }
+
+    #[test]
+    fn a_value_that_differs_between_its_uses_is_refused() {
+        refused(
+            |literals| literals[STYLE.colour.path] = values(&[65_280.0, 255.0]),
+            "lineStyle(1)",
+        );
+        refused(
+            |literals| literals[PANE.bottom_tick.path] = values(&[5.0, 6.0]),
+            "height)-",
+        );
+    }
+
+    #[test]
+    fn a_point_off_the_top_line_and_the_ticks_is_refused() {
+        refused(
+            |literals| literals[STYLE.move_y.path]["values"][0] = json!(40.0),
+            "a y other than",
+        );
+        refused(
+            |literals| literals[STYLE.line_x.path] = values(&[4.0; LINE_TO_X]),
+            "two x",
+        );
+    }
+
+    #[test]
+    fn a_scaled_pane_is_refused() {
+        let mut scaled = instance(1, "sprite", 100.0, 50.0);
+        scaled["world"]["matrix"][0] = json!(2.0);
+        let overlay = json!({ "instances": { (PANE.pane.path): scaled } });
+        let layout = synthesized_layout(&[&STYLE, &PANE], &[(MOVIE, overlay)]);
+
+        let error = PaneFrame::resolve(&layout, &STYLE, &PANE).unwrap_err();
+
+        assert!(error.to_string().contains("scaled"), "{error}");
     }
 }
