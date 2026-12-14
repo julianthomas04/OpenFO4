@@ -1930,6 +1930,9 @@ impl State {
             walk_in,
             player_movement,
             buoyancy_table,
+            quest_catalog,
+            globals,
+            ref_types,
         } = match db_reads.join() {
             Ok(reads) => reads?,
             Err(panic) => std::panic::resume_unwind(panic),
@@ -1970,6 +1973,10 @@ impl State {
         }
         if let Some(table) = buoyancy_table {
             sim.set_material_buoyancy_table(std::sync::Arc::new(table));
+        }
+        sim.install_globals(globals);
+        if let Some(catalog) = quest_catalog {
+            sim.install_quests(std::sync::Arc::new(catalog), ref_types);
         }
         if !water_physics::test_plane_requested() {
             sim.set_water_query(Some(physics_query(water_world)));
@@ -3943,6 +3950,9 @@ impl State {
         let dt = self.replay_frame(self.fps_utils.dt().unwrap_or(0.0));
         self.flow.tick(dt);
         self.sync_menu_video();
+        // Drained every frame, also in the menu, so the queue stays short until the HUD shows
+        // the notices.
+        drop(self.sim.drain_quest_notices());
         // Nothing is loaded and nothing simulates until the player picks a spawn.
         if self.flow.phase().shows_menu() {
             self.drive_pipboy_capture(dt);
