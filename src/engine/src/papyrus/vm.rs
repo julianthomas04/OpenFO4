@@ -72,6 +72,14 @@ pub enum CallError {
 #[error("no script waits on the latent token {0:?}")]
 pub struct UnknownLatent(pub LatentToken);
 
+/// Whether the native type `reported` is `known` or one of its descendants; a type the library
+/// cannot load is no descendant.
+fn is_descendant(library: &mut Library, reported: &Name, known: &Name) -> bool {
+    library
+        .class(reported)
+        .is_ok_and(|class| class.extends(known))
+}
+
 impl ScriptVm {
     pub fn new(source: impl ScriptSource + 'static, random: Box<dyn RandomSource>) -> Self {
         Self::with_natives(source, random, NativeTable::standard())
@@ -112,12 +120,16 @@ impl ScriptVm {
     /// Makes a form known with its host id and native type, so casts and native calls on it work
     /// before any script is attached to it.
     pub fn register_form(&mut self, form: &HostForm) {
-        self.machine.world.forms.register(form);
+        self.machine.world.forms.register(form, |reported, known| {
+            is_descendant(&mut self.machine.library, reported, known)
+        });
     }
 
     /// The form as an object value, for event arguments.
     pub fn form_value(&mut self, form: &HostForm) -> Value {
-        self.machine.world.host_object(form)
+        self.machine.world.host_object(form, |reported, known| {
+            is_descendant(&mut self.machine.library, reported, known)
+        })
     }
 
     /// Attaches an instance of `script` to the form; its `OnInit` runs in the next run.
@@ -127,7 +139,9 @@ impl ScriptVm {
         script: &str,
         properties: &[PropertyInput],
     ) -> Result<(), AttachError> {
-        let handle = self.machine.world.forms.register(form);
+        let handle = self.machine.world.forms.register(form, |reported, known| {
+            is_descendant(&mut self.machine.library, reported, known)
+        });
         self.machine
             .attach(handle, &Name::new(script), properties)
             .map(|_| ())
@@ -418,6 +432,38 @@ mod tests {
 
     /// The shape of `MQ102PipboyTakeFurnitureScript`: when the player activates the furniture
     /// outside combat, the linked Pip-Boy model is disabled.
+    fn known_type(harness: &Harness, key: &str) -> String {
+        let machine = harness.vm.machine();
+        let handle = machine
+            .world
+            .forms
+            .find(&identity(key))
+            .expect("a known form");
+        machine
+            .world
+            .forms
+            .get(handle)
+            .known_type()
+            .expect("a known type")
+            .to_string()
+    }
+
+    #[test]
+    fn a_form_keeps_the_most_derived_native_type_it_is_registered_as() {
+        let mut harness = Harness::new(Scripts::with_base_types());
+        harness.vm.register_form(&host_form("npc", "Actor"));
+        harness
+            .vm
+            .register_form(&host_form("npc", "ObjectReference"));
+        harness
+            .vm
+            .register_form(&host_form("chair", "ObjectReference"));
+        harness.vm.register_form(&host_form("chair", "Actor"));
+
+        assert_eq!(known_type(&harness, "npc"), "Actor");
+        assert_eq!(known_type(&harness, "chair"), "Actor");
+    }
+
     fn pipboy_take() -> Harness {
         use crate::papyrus::opcode::Opcode;
         use crate::papyrus::test_pex::{boolean, id};

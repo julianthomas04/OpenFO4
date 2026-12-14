@@ -94,14 +94,27 @@ pub(crate) struct World {
 }
 
 impl FormTable {
-    /// The handle of a form the host reported, learning its host id and native type.
-    pub fn register(&mut self, form: &HostForm) -> FormHandle {
+    /// The handle of a form the host reported, learning its host id. The native type it is
+    /// reported as replaces the known one only when `extends(reported, known)` says it is that
+    /// type or a descendant of it; a type the host reports later as a base never downgrades it.
+    pub fn register(
+        &mut self,
+        form: &HostForm,
+        extends: impl FnOnce(&Name, &Name) -> bool,
+    ) -> FormHandle {
         let handle = self.by_key(&form.identity.key);
+        let reported = Name::new(&form.native_type);
         let entry = &mut self.entries[handle.0 as usize];
         if form.identity.host_id.is_some() {
             entry.identity.host_id = form.identity.host_id;
         }
-        entry.native_type = Some(Name::new(&form.native_type));
+        if entry
+            .native_type
+            .as_ref()
+            .is_none_or(|known| extends(&reported, known))
+        {
+            entry.native_type = Some(reported);
+        }
         handle
     }
 
@@ -229,10 +242,14 @@ impl World {
         &self.forms.get(form).identity
     }
 
-    /// An object value of a form the host reported.
-    pub fn host_object(&mut self, form: &HostForm) -> Value {
+    /// An object value of a form the host reported; `extends` is as in [`FormTable::register`].
+    pub fn host_object(
+        &mut self,
+        form: &HostForm,
+        extends: impl FnOnce(&Name, &Name) -> bool,
+    ) -> Value {
         Value::Object(ObjectValue {
-            form: self.forms.register(form),
+            form: self.forms.register(form, extends),
             instance: None,
         })
     }

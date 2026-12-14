@@ -68,7 +68,6 @@ fn the_most_derived_handler_wins_for_a_sender_with_two_scripts() {
 /// A sender of the native type `Actor` that carries a script extending `ObjectReference`:
 /// `Actor` is more derived than `ObjectReference`.
 #[test]
-#[ignore = "attack: most-derived-known-type"]
 fn the_native_type_of_the_sender_counts_as_more_derived_than_a_base_of_its_script() {
     let door = script("Door").parent("ObjectReference");
     let mut harness = harness([

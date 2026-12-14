@@ -190,8 +190,12 @@ impl NativeCall<'_> {
         self.world.identity(object.form).clone()
     }
 
+    /// Natives have no class library to tell a descendant type apart, so a form keeps the native
+    /// type it is known as.
     pub fn host_object(&mut self, form: Option<HostForm>) -> Value {
-        form.map_or(Value::None, |form| self.world.host_object(&form))
+        form.map_or(Value::None, |form| {
+            self.world.host_object(&form, |_, _| false)
+        })
     }
 
     pub fn emit(&mut self, effect: ScriptEffect) {
