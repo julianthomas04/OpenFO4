@@ -73,6 +73,8 @@ impl QuestSystem {
             Some(AliasContent::Ref(held)) if held.key == reference.key
         );
         if held_already && !rules::force_same_reference_events() {
+            self.state_mut(key.quest())
+                .set_alias_content(alias.alias_id, Some(AliasContent::Ref(reference.clone())));
             return Ok(());
         }
         self.clear_alias(key, &alias);
@@ -184,8 +186,14 @@ impl QuestSystem {
     ) -> Result<(), AliasError> {
         let alias = self.alias_to_add_to(key, AliasKind::Collection)?;
         let held = self.collection(key)?;
-        let duplicate = held.iter().any(|other| other.key == reference.key);
-        if duplicate && rules::collection_duplicates() == CollectionDuplicate::Ignore {
+        let duplicate = held.iter().position(|other| other.key == reference.key);
+        if let Some(at) = duplicate
+            && rules::collection_duplicates() == CollectionDuplicate::Ignore
+        {
+            let mut references = held.to_vec();
+            references[at] = reference.clone();
+            self.state_mut(key.quest())
+                .set_alias_content(alias.alias_id, Some(AliasContent::Collection(references)));
             return Ok(());
         }
         if alias.reserves() {
