@@ -1,23 +1,26 @@
-//! The compass: the baseline and end ticks of `CompassBar_mc`, the background of
-//! `CompassBGHolder_mc` as the movie shows it (authored hidden, so it draws nothing), and the
-//! letters and marker icons the native engine places around `OtherMarkerHolder_mc` along the
-//! strip ([`Strip`]). Bar and background are flattened from the converted `HUDMenu` movie
-//! ([`super::clip`]) at their places on the stage; everything moves with `BottomCenterGroup_mc`,
-//! which the HUD locks to the bottom centre of the safe rect.
+//! The compass: the baseline and end ticks of `CompassBar_mc`, the panel the native engine draws
+//! over the rectangle of `CompassBGHolder_mc` ([`super::compass_panel`]), and the letters and
+//! marker icons it places around `OtherMarkerHolder_mc` along the strip ([`Strip`]). The bar is
+//! flattened from the converted `HUDMenu` movie ([`super::clip`]) at its place on the stage;
+//! everything moves with `BottomCenterGroup_mc`, which the HUD locks to the bottom centre of the
+//! safe rect.
 
 use super::art::HudArt;
 use super::clip::{ClipRect, flatten_clip};
 use super::compass_icons::{IconPlace, place_icons};
 use super::compass_letters::LetterSpec;
+use super::compass_panel::{self, PanelLook};
 use super::compass_strip::Strip;
 use super::field_text::TextItem;
 use super::layout::Layout;
-use super::quad::{PxRect, QuadBuilder};
+use super::quad::{HudVertex, PxRect, QuadBuilder};
 use crate::rendering::game_settings::SafeZone;
 use crate::rendering::safe_rect::{SafeRectAnchor, plain_origin};
 use crate::rendering::ui_colour::UiTint;
 use crate::sim::CompassFeed;
-use crate::ui_layout::{KeyGroup, Movie, PlacementKey, TimelineKey, UiLayout, UiLayoutError};
+use crate::ui_layout::{
+    BoundsKey, KeyGroup, Movie, PlacementKey, TimelineKey, UiLayout, UiLayoutError,
+};
 
 const MOVIE: &str = "HUDMenu";
 const GROUP: PlacementKey = PlacementKey::new(MOVIE, "BottomCenterGroup_mc");
@@ -25,6 +28,11 @@ const GROUP: PlacementKey = PlacementKey::new(MOVIE, "BottomCenterGroup_mc");
 const MARKER_HOLDER: PlacementKey = PlacementKey::new(
     MOVIE,
     "BottomCenterGroup_mc/CompassWidget_mc/OtherMarkerHolder_mc",
+);
+/// The clip whose rectangle the native panel covers; its own hidden bitmap is not drawn.
+const PANEL: BoundsKey = BoundsKey::new(
+    MOVIE,
+    "BottomCenterGroup_mc/CompassWidget_mc/CompassBGHolder_mc",
 );
 
 /// A static clip of the compass, read as its timeline and its place on the stage.
@@ -42,14 +50,12 @@ impl Piece {
     }
 }
 
-const BACKGROUND: Piece = Piece::new("BottomCenterGroup_mc/CompassWidget_mc/CompassBGHolder_mc");
 const BAR: Piece = Piece::new("BottomCenterGroup_mc/CompassWidget_mc/CompassBar_mc");
 
 /// The compass keys, checked at boot.
 pub static KEYS: KeyGroup = KeyGroup(&[
     &GROUP,
-    &BACKGROUND.timeline,
-    &BACKGROUND.placement,
+    &PANEL,
     &BAR.timeline,
     &BAR.placement,
     &MARKER_HOLDER,
@@ -60,8 +66,10 @@ pub static KEYS: KeyGroup = KeyGroup(&[
 pub struct CompassSpec {
     /// Where the group the compass moves with is authored; the safe-rect anchor moves it from here.
     group_origin: (f32, f32),
-    /// The rectangles of the background and then of the bar, in drawing order.
+    /// The rectangles of the bar, in drawing order.
     rects: Vec<ClipRect>,
+    /// The rectangle the panel covers, `[left, top, right, bottom]`.
+    panel: [f32; 4],
     /// Where the marker holder's registration point is authored.
     holder_origin: (f32, f32),
     strip: Strip,
@@ -71,9 +79,8 @@ pub struct CompassSpec {
 impl CompassSpec {
     pub fn resolve(layout: &UiLayout) -> Result<Self, UiLayoutError> {
         let movie = layout.movie(MOVIE)?;
-        let mut rects = piece_rects(layout, &movie, &BACKGROUND)?;
-        let bar = piece_rects(layout, &movie, &BAR)?;
-        if bar.is_empty() {
+        let rects = piece_rects(layout, &movie, &BAR)?;
+        if rects.is_empty() {
             return Err(UiLayoutError::unresolved(
                 MOVIE,
                 BAR.timeline.path,
@@ -81,11 +88,11 @@ impl CompassSpec {
             ));
         }
         let holder_origin = plain_origin(layout, &MARKER_HOLDER)?;
-        let strip = Strip::resolve(MOVIE, BAR.timeline.path, holder_origin.0, &bar)?;
-        rects.extend(bar);
+        let strip = Strip::resolve(MOVIE, BAR.timeline.path, holder_origin.0, &rects)?;
         Ok(Self {
             group_origin: plain_origin(layout, &GROUP)?,
             rects,
+            panel: layout.get(&PANEL)?,
             holder_origin,
             strip,
             letters: LetterSpec::resolve(layout)?,
@@ -139,6 +146,28 @@ impl CompassSpec {
             .emit(qb, items, layout, holder, self.strip, heading, tint);
     }
 
+    /// Replaces `verts` with the panel in `look`, beneath everything else of the compass.
+    pub fn emit_panel(
+        &self,
+        verts: &mut Vec<HudVertex>,
+        layout: &Layout,
+        safe_zone: SafeZone,
+        look: PanelLook,
+        tint: &UiTint,
+        target: (u32, u32),
+    ) {
+        let (dx, dy) = self.shift(layout, safe_zone);
+        let [left, top, right, bottom] = self.panel;
+        let (x, y) = layout.stage_point(left + dx, top + dy);
+        let frame = PxRect {
+            x,
+            y,
+            w: layout.s(right - left),
+            h: layout.s(bottom - top),
+        };
+        compass_panel::emit(verts, frame, bottom - top, look, tint, target);
+    }
+
     /// Replaces `out` with the marker icons of `feed` inside the strip, their art bottom
     /// `marker_y` stage pixels below the baseline.
     pub fn place_icons(
@@ -183,8 +212,8 @@ fn piece_rects(
 
 #[cfg(test)]
 impl CompassSpec {
-    /// A one-rect bar authored at the bottom centre of a 640 x 360 stage, the marker holder at
-    /// the bar's bottom centre, 2 stage pixels per degree and the letters of the synthetic
+    /// A one-rect bar authored at the bottom centre of a 640 x 360 stage with a 200 x 22 panel
+    /// above it, the marker holder at the bar's bottom centre, 2 stage pixels per degree and the letters of the synthetic
     /// symbol, for the scene tests.
     pub(super) fn synthetic() -> Self {
         Self {
@@ -197,6 +226,7 @@ impl CompassSpec {
                 colour: [1.0; 3],
                 alpha: 1.0,
             }],
+            panel: [220.0, 310.0, 420.0, 332.0],
             holder_origin: (320.0, 332.0),
             strip: Strip::with_scale(2.0),
             letters: super::compass_letters::tests::synthetic(),
@@ -217,7 +247,8 @@ mod tests {
     const SAFE: SafeZone = SafeZone { x: 50.0, y: 36.0 };
 
     /// A U-shaped bar of baseline 300 x 2 with 2 x 8 end ticks, 24 above a group at the bottom
-    /// centre of the 1280 x 720 stage, and a background that is hidden as the game authors it.
+    /// centre of the 1280 x 720 stage, and a 300 x 22 background above the baseline that is hidden
+    /// and filled with a bitmap as the game authors it.
     fn parts() -> Value {
         let bar_outline = json!({
             "fillLeft": 1, "fillRight": 0, "line": 0, "start": [150, -8],
@@ -326,7 +357,7 @@ mod tests {
     }
 
     #[test]
-    fn the_bar_is_its_baseline_and_two_end_ticks_and_the_hidden_background_draws_nothing() {
+    fn the_bar_is_its_baseline_and_two_end_ticks() {
         let spec = resolve(&parts()).unwrap();
         assert_rects(
             &drawn(&spec, (1280, 720)),
@@ -401,12 +432,67 @@ mod tests {
         assert!(error.to_string().contains("Direction_tf"), "{error}");
     }
 
+    /// The panel's framebuffer rectangle as `[left, top, right, bottom]`.
+    fn panel_at(spec: &CompassSpec, fb: (u32, u32)) -> [f32; 4] {
+        let mut verts = Vec::new();
+        let tint = crate::rendering::hud::compass_panel::tests::hud_tint(1.0);
+        spec.emit_panel(
+            &mut verts,
+            &Layout::hud_stage(fb),
+            SAFE,
+            crate::rendering::hud::compass_panel::MEASURED,
+            &tint,
+            fb,
+        );
+        let rects = recorded_rects(&verts, (fb.0 as f32, fb.1 as f32));
+        assert_eq!(rects.len(), 1);
+        let (r, _) = rects[0];
+        [r.x, r.y, r.x + r.w, r.y + r.h]
+    }
+
     #[test]
-    fn a_shown_background_is_drawn_from_the_movie_so_its_bitmap_fill_is_refused() {
+    fn the_panel_covers_the_hidden_background_clip_and_moves_with_the_bar() {
+        let spec = resolve(&parts()).unwrap();
+        assert_rects(
+            &[panel_at(&spec, (1280, 720))],
+            &[[490.0, 638.0, 790.0, 660.0]],
+        );
+        assert_rects(
+            &[panel_at(&spec, (1920, 1080))],
+            &[[735.0, 957.0, 1185.0, 990.0]],
+        );
+        let scale = 1440.0 / 1280.0;
+        let bottom = 1080.0 - (36.0 + 24.0) * scale;
+        assert_rects(
+            &[panel_at(&spec, (1440, 1080))],
+            &[[
+                720.0 - 150.0 * scale,
+                bottom - 22.0 * scale,
+                720.0 + 150.0 * scale,
+                bottom,
+            ]],
+        );
+    }
+
+    #[test]
+    fn a_shown_background_still_draws_only_the_native_panel() {
         let mut shown = parts();
         shown["instances"]["BottomCenterGroup_mc/CompassWidget_mc/CompassBGHolder_mc/@1"]["local"]
             ["visible"] = json!(true);
-        let error = resolve(&shown).unwrap_err();
+        let spec = resolve(&shown).unwrap();
+        assert_eq!(drawn(&spec, (1280, 720)).len(), 3);
+        assert_rects(
+            &[panel_at(&spec, (1280, 720))],
+            &[[490.0, 638.0, 790.0, 660.0]],
+        );
+    }
+
+    #[test]
+    fn a_movie_without_the_background_clip_is_refused_naming_it() {
+        let mut missing = parts();
+        let instances = missing["instances"].as_object_mut().unwrap();
+        instances.retain(|path, _| !path.contains("CompassBGHolder_mc"));
+        let error = resolve(&missing).unwrap_err();
         assert!(error.to_string().contains("CompassBGHolder_mc"), "{error}");
     }
 
@@ -465,6 +551,22 @@ mod tests {
             let bottom = rects.iter().map(|r| r[3]).fold(f32::MIN, f32::max);
             assert_close(f32::midpoint(left, right), fb.0 as f32 / 2.0);
             assert!(bottom < fb.1 as f32, "{fb:?}");
+        }
+    }
+
+    #[test]
+    #[ignore = "needs OPENFO4_INSTALL_DIR with the installer's layout documents"]
+    fn the_installed_panel_is_centred_and_ends_at_the_bottom_of_the_bar() {
+        let layout = crate::rendering::hud::real_install::installed_layout();
+        let spec = CompassSpec::resolve(&layout).unwrap();
+        println!("panel stage rect {:?}", spec.panel);
+        for fb in [(1920_u32, 1080_u32), (1440, 1080)] {
+            let panel = panel_at(&spec, fb);
+            let bar = drawn(&spec, fb);
+            println!("fb {fb:?} panel {panel:?}");
+            let bar_bottom = bar.iter().map(|r| r[3]).fold(f32::MIN, f32::max);
+            assert_close(f32::midpoint(panel[0], panel[2]), fb.0 as f32 / 2.0);
+            assert_close(panel[3], bar_bottom);
         }
     }
 

@@ -5,7 +5,8 @@
 //! white-art * Pip-Boy-green model), plus textured quads of white mask art from the art manifest
 //! ([`art`]) under the same tint. The pass is color-only with no depth — it
 //! slots in after `HiZ` generation and before the egui debug pass in
-//! [`crate::rendering`].
+//! [`crate::rendering`]. The compass panel ([`compass_panel`]) goes in a small pass of its own just
+//! before it, on the view of the surface without sRGB encoding, since it blends in display bytes.
 //!
 //! Every geometry, font and string value comes from the converted `HUDMenu` movie
 //! ([`LAYOUT_KEYS`]); the native engine supplies the meter fill fractions and the tint.
@@ -21,6 +22,7 @@ mod compass;
 mod compass_icons;
 mod compass_letters;
 mod compass_marker_settings;
+mod compass_panel;
 mod compass_range;
 mod compass_strip;
 mod crosshair;
@@ -41,6 +43,7 @@ use std::sync::Arc;
 
 use crate::rendering::game_settings::SafeZone;
 use crate::rendering::gpu_profiler::{GpuPass, GpuProfiler, SpanPart};
+use crate::rendering::post::tonemap::ui_gamma_format;
 use crate::rendering::rollover_prompt::RolloverPrompt;
 use crate::rendering::ui_colour::UiTint;
 use crate::rendering::ui_fonts::UiFonts;
@@ -67,6 +70,8 @@ use rollover::{RolloverSpec, RolloverWidget};
 const INITIAL_VBUF_VERTS: u64 = 1024;
 /// Room for the art quads of a full compass before the buffer has to grow.
 const INITIAL_ART_VBUF_VERTS: u64 = 256;
+/// The compass panel is one quad.
+const PANEL_VERTS: u64 = 6;
 
 /// Every layout key the HUD reads, and that the movie's pieces fit together as the HUD needs.
 fn validate(layout: &UiLayout) -> Result<(), UiLayoutError> {
@@ -153,6 +158,8 @@ struct HudScene {
     verts: Vec<HudVertex>,
     /// The textured quads, drawn beneath `verts`; retained like them.
     art_verts: Vec<ArtVertex>,
+    /// The compass panel, drawn beneath everything else in display bytes; retained like `verts`.
+    panel_verts: Vec<HudVertex>,
     /// The art the widgets draw, once [`HudRenderer::install_art`] has loaded it.
     art: Option<HudArt>,
     /// What the art probe shows, when it is switched on.
@@ -199,6 +206,7 @@ impl HudScene {
         Self {
             verts: Vec::with_capacity(INITIAL_VBUF_VERTS as usize),
             art_verts: Vec::with_capacity(INITIAL_ART_VBUF_VERTS as usize),
+            panel_verts: Vec::new(),
             art: None,
             probe: None,
             stage: spec.stage,
@@ -247,6 +255,7 @@ impl HudScene {
         if !self.visible {
             self.verts.clear();
             self.art_verts.clear();
+            self.panel_verts.clear();
             return Ok(());
         }
         if scope.shows(HudPart::Crosshair) {
@@ -287,7 +296,16 @@ impl HudScene {
             shadow::QUAD_COLOUR,
         );
         let mut compass_items = Vec::new();
+        self.panel_verts.clear();
         if shows_compass {
+            self.compass.emit_panel(
+                &mut self.panel_verts,
+                &layout,
+                self.safe_zone,
+                compass_panel::MEASURED,
+                &self.tint,
+                fb,
+            );
             self.compass.emit(
                 &mut qb,
                 &mut compass_items,
@@ -398,9 +416,12 @@ impl HudScene {
 pub struct HudRenderer {
     pipeline: HudPipeline,
     art_pipeline: HudArtPipeline,
+    /// The HUD pipeline drawing into the view without sRGB encoding, for the compass panel.
+    panel_pipeline: wgpu::RenderPipeline,
     tint_bind_group: wgpu::BindGroup,
     vbuf: VertexBuffer,
     art_vbuf: VertexBuffer,
+    panel_vbuf: VertexBuffer,
     /// The GPU copy of the art atlas, once there is one.
     atlas_texture: Option<AtlasTexture>,
     scene: HudScene,
@@ -467,12 +488,15 @@ impl HudRenderer {
         fonts.require_family(spec.messages.family())?;
         let pipeline = HudPipeline::new(device, format);
         let art_pipeline = HudArtPipeline::new(device, format, &pipeline.tint_layout);
+        let panel_pipeline =
+            pipeline.for_format(device, ui_gamma_format(format), "HUD Panel Pipeline");
         let text = FieldText::new(device, queue, format, fonts, glyphon::ColorMode::Accurate);
         let tint_bind_group = pipeline.create_tint_bind_group(device, &tint);
         let vertex_bytes = |verts: u64, stride: usize| verts * stride as u64;
         Ok(Self {
             pipeline,
             art_pipeline,
+            panel_pipeline,
             tint_bind_group,
             vbuf: VertexBuffer::new(
                 device,
@@ -483,6 +507,11 @@ impl HudRenderer {
                 device,
                 "hud_art_vbuf",
                 vertex_bytes(INITIAL_ART_VBUF_VERTS, std::mem::size_of::<ArtVertex>()),
+            ),
+            panel_vbuf: VertexBuffer::new(
+                device,
+                "hud_panel_vbuf",
+                vertex_bytes(PANEL_VERTS, std::mem::size_of::<HudVertex>()),
             ),
             atlas_texture: None,
             scene: HudScene::new(spec, layout, tint, safe_zone, show_compass, compass_markers),
@@ -561,13 +590,15 @@ impl HudRenderer {
 
     /// Encode the HUD pass: upload the vertices and draw them color-only over
     /// the swapchain view (`LoadOp::Load`, no depth). Caller slots this between
-    /// `HiZ` generation and the egui pass.
+    /// `HiZ` generation and the egui pass. `display_view` is the same surface viewed without
+    /// sRGB encoding (`ui_gamma_format`), which the compass panel is drawn into first.
     pub fn render(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
         view: &wgpu::TextureView,
+        display_view: &wgpu::TextureView,
         profiler: &GpuProfiler,
     ) {
         // Hidden until the player spawns: no pass at all (saves the full-screen
@@ -575,6 +606,8 @@ impl HudRenderer {
         if !self.scene.visible {
             return;
         }
+        // The panel lies beneath everything else of the HUD.
+        self.render_panel(device, queue, encoder, display_view);
         // Upload text glyphs/positions (no encoder needed) and the quad
         // vertices before the pass.
         self.text
@@ -639,6 +672,43 @@ impl HudRenderer {
         }
         // Text (numbers/labels) composited over the bars, in the same pass.
         self.text.render_into(&mut pass);
+    }
+
+    /// Draws the compass panel into `display_view` when it is shown: a pass of its own, as only a
+    /// view without sRGB encoding blends in display bytes, and the HUD pass draws into the other.
+    fn render_panel(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        display_view: &wgpu::TextureView,
+    ) {
+        let verts = &self.scene.panel_verts;
+        if verts.is_empty() {
+            return;
+        }
+        self.panel_vbuf
+            .write(device, queue, bytemuck::cast_slice(verts));
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("HUD Panel Pass"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: display_view,
+                resolve_target: None,
+                depth_slice: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            occlusion_query_set: None,
+            timestamp_writes: None,
+            multiview_mask: None,
+        });
+        pass.set_pipeline(&self.panel_pipeline);
+        pass.set_bind_group(0, &self.tint_bind_group, &[]);
+        pass.set_vertex_buffer(0, self.panel_vbuf.slice());
+        pass.draw(0..verts.len() as u32, 0..1);
     }
 }
 
@@ -827,6 +897,45 @@ mod scene_tests {
         assert!(!draws_compass_bar(&scene));
         compose(&mut scene, HudScope::Full, 0.0, 0.0);
         assert!(draws_compass_bar(&scene));
+    }
+
+    /// The synthetic panel, 200 x 22 stage pixels at (220, 310), as `[left, top, right, bottom]`
+    /// on the framebuffer when it is drawn.
+    fn drawn_panel(scene: &HudScene) -> Option<[f32; 4]> {
+        let rects = quad::recorded_rects(&scene.panel_verts, (FB.0 as f32, FB.1 as f32));
+        match rects.as_slice() {
+            [] => None,
+            [(r, _)] => Some([r.x, r.y, r.x + r.w, r.y + r.h]),
+            more => panic!("one panel, not {more:?}"),
+        }
+    }
+
+    #[test]
+    fn the_compass_panel_is_drawn_with_the_hud_and_hidden_over_the_pip_boy() {
+        let mut scene = scene();
+        compose(&mut scene, HudScope::Full, 0.0, 0.0);
+        assert_eq!(drawn_panel(&scene), Some([440.0, 620.0, 840.0, 664.0]));
+        compose(&mut scene, HudScope::OverPipboy, 0.0, 0.0);
+        assert_eq!(drawn_panel(&scene), None);
+        compose(&mut scene, HudScope::Full, 0.0, 0.0);
+        assert!(drawn_panel(&scene).is_some());
+    }
+
+    #[test]
+    fn with_the_compass_switched_off_or_before_the_player_spawns_no_panel_is_drawn() {
+        let mut switched_off = scene_with_compass(false);
+        compose(&mut switched_off, HudScope::Full, 0.0, 0.0);
+        assert_eq!(drawn_panel(&switched_off), None);
+        let mut unspawned = scene();
+        compose(&mut unspawned, HudScope::Full, 0.0, 0.0);
+        let hidden = HudSnapshot {
+            visible: false,
+            ..snapshot()
+        };
+        unspawned
+            .compose(HudScope::Full, &hidden, false, None, 0.0, 0.0, FB, measure)
+            .unwrap();
+        assert_eq!(drawn_panel(&unspawned), None);
     }
 
     #[test]

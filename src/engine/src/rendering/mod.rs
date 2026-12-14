@@ -3016,6 +3016,7 @@ impl State {
                 &self.queue,
                 &mut encoder,
                 &view,
+                &overlay_view,
                 &self.gpu_profiler,
             );
         }

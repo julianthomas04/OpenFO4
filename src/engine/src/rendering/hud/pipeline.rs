@@ -16,8 +16,6 @@ pub struct HudPipeline {
 
 impl HudPipeline {
     pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
-        let shader = shaders::HUD.compile(device);
-
         let tint_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("hud_tint_bgl"),
             entries: &[wgpu::BindGroupLayoutEntry {
@@ -31,15 +29,37 @@ impl HudPipeline {
                 count: None,
             }],
         });
+        let pipeline = Self::build(device, &tint_layout, format, "HUD Pipeline");
+        Self {
+            pipeline,
+            tint_layout,
+        }
+    }
 
+    /// The same pipeline drawing into a view of `format`, reading this pipeline's tint bind group.
+    pub fn for_format(
+        &self,
+        device: &wgpu::Device,
+        format: wgpu::TextureFormat,
+        label: &str,
+    ) -> wgpu::RenderPipeline {
+        Self::build(device, &self.tint_layout, format, label)
+    }
+
+    fn build(
+        device: &wgpu::Device,
+        tint_layout: &wgpu::BindGroupLayout,
+        format: wgpu::TextureFormat,
+        label: &str,
+    ) -> wgpu::RenderPipeline {
+        let shader = shaders::HUD.compile(device);
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("HUD Pipeline Layout"),
-            bind_group_layouts: &[Some(&tint_layout)],
+            bind_group_layouts: &[Some(tint_layout)],
             immediate_size: 0,
         });
-
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("HUD Pipeline"),
+        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some(label),
             layout: Some(&layout),
             vertex: wgpu::VertexState {
                 module: &shader,
@@ -78,12 +98,7 @@ impl HudPipeline {
             },
             multiview_mask: None,
             cache: None,
-        });
-
-        Self {
-            pipeline,
-            tint_layout,
-        }
+        })
     }
 
     /// The bind group holding `tint`, the colour and opacity every HUD vertex is multiplied by.
