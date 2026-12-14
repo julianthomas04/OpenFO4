@@ -89,6 +89,10 @@ impl Install {
         }
     }
 
+    pub(super) fn db(&self) -> &DbClient {
+        &self.db
+    }
+
     /// The mouse look settings of the install's INI cascade.
     pub(super) fn mouse_look(&self) -> crate::sim::MouseLookSettings {
         crate::rendering::game_settings::GameSettings::load(std::path::Path::new(&self.assets))

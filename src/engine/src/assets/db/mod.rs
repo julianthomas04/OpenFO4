@@ -702,6 +702,12 @@ impl DbClient {
         MovementType::get(editor_id, &self.conn)
     }
 
+    /// Every movement type record, each read on its own.
+    #[instrument(skip(self))]
+    pub fn get_movement_types(&self) -> anyhow::Result<Vec<anyhow::Result<MovementType>>> {
+        MovementType::get_all(&self.conn)
+    }
+
     #[instrument(skip(self))]
     pub fn get_activators(&self) -> anyhow::Result<Vec<Activator>> {
         Activator::get_all(&self.conn, self.schema)

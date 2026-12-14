@@ -526,6 +526,17 @@ impl SimWorld {
             .map(|animation| animation.animator.active_state_path())
     }
 
+    /// The movement type the player's graph tagged at its last step.
+    #[cfg(test)]
+    pub(crate) fn player_movement_type(&self) -> Option<&str> {
+        self.player.movement_type.as_deref()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_player_movement(&mut self, movement: super::PlayerMovement) {
+        self.player.movement = movement;
+    }
+
     /// Names of the active clip generators of the player's graph.
     #[cfg(test)]
     pub(crate) fn player_active_clips(&self) -> Vec<String> {
@@ -668,6 +679,7 @@ impl SimWorld {
             frozen,
         );
         step(animation, &observation);
+        self.player.movement_type = animation.animator.movement_type().cloned();
     }
 }
 

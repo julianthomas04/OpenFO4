@@ -112,6 +112,7 @@ pub const FIRST_PERSON_BINDINGS: GraphBindings = GraphBindings {
         ],
         sound_prefixes: &["SoundPlay.", "SoundPlay:"],
     },
+    movement_type_prefix: "iState_",
 };
 
 const REINSTALL: &str = "re-run the installer";

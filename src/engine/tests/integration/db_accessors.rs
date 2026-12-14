@@ -2178,43 +2178,55 @@ fn static_maps_flags_and_json_columns() {
     assert!(is_no_rows(&db.get_static("missing").err().unwrap()));
 }
 
-#[test]
-fn movement_type_reads_the_speeds_from_the_json_payload() {
-    let conn = schema_connection();
+/// A movement type payload whose every speed field is distinct.
+const MOVEMENT_DATA: &str = "{\"ForwardWalk\":100.5,\"BackWalk\":90,\"LeftWalk\":95,\"RightWalk\":96,\
+    \"ForwardRun\":250,\"BackRun\":200,\"LeftRun\":240,\"RightRun\":241,\"ForwardSprint\":400.25}";
+
+fn insert_movement_type(
+    conn: &rusqlite::Connection,
+    editor_id: &str,
+    name: Option<&str>,
+    data: &str,
+) {
     insert(
-        &conn,
+        conn,
         "movement_types",
         &[
-            ("form_key", text("M")),
-            ("editor_id", text("NPCDefault")),
-            (
-                "data",
-                text("{\"ForwardWalk\":100.5,\"ForwardRun\":250,\"ForwardSprint\":400.25}"),
-            ),
+            ("form_key", text(editor_id)),
+            ("editor_id", text(editor_id)),
+            ("name", name.map_or(Value::Null, text)),
+            ("data", text(data)),
         ],
     );
-    let movement = client(conn).get_movement_type("NPCDefault").unwrap();
+}
+
+#[test]
+fn movement_type_reads_the_name_and_the_speeds_by_gait_and_direction_from_the_json_payload() {
+    let conn = schema_connection();
+    insert_movement_type(&conn, "NPC_Default_MT", Some("NPCDefault"), MOVEMENT_DATA);
+    let movement = client(conn).get_movement_type("NPC_Default_MT").unwrap();
+    assert_eq!(movement.name, "NPCDefault");
+    let walk = movement.walk;
+    let run = movement.run;
     assert_eq!(
-        (
-            movement.forward_walk,
-            movement.forward_run,
-            movement.forward_sprint
-        ),
-        (100.5, 250.0, 400.25)
+        (walk.forward, walk.back, walk.left, walk.right),
+        (100.5, 90.0, 95.0, 96.0)
     );
+    assert_eq!(
+        (run.forward, run.back, run.left, run.right),
+        (250.0, 200.0, 240.0, 241.0)
+    );
+    assert_eq!(movement.forward_sprint, 400.25);
 }
 
 #[test]
 fn movement_type_names_the_missing_field() {
     let conn = schema_connection();
-    insert(
+    insert_movement_type(
         &conn,
-        "movement_types",
-        &[
-            ("form_key", text("M")),
-            ("editor_id", text("Broken")),
-            ("data", text("{\"ForwardWalk\":1,\"ForwardRun\":2}")),
-        ],
+        "Broken",
+        Some("Broken"),
+        "{\"ForwardWalk\":1,\"BackWalk\":1,\"LeftWalk\":1,\"RightWalk\":1}",
     );
     let error = client(conn)
         .get_movement_type("Broken")
@@ -2222,9 +2234,27 @@ fn movement_type_names_the_missing_field() {
         .unwrap()
         .to_string();
     assert!(
-        error.contains("ForwardSprint") && error.contains("Broken"),
+        error.contains("ForwardRun") && error.contains("Broken"),
         "{error}"
     );
+}
+
+#[test]
+fn all_movement_types_read_each_record_on_its_own() {
+    let conn = schema_connection();
+    insert_movement_type(&conn, "A_MT", Some("A"), MOVEMENT_DATA);
+    insert_movement_type(&conn, "B_MT", None, MOVEMENT_DATA);
+    insert_movement_type(&conn, "C_MT", Some("C"), "{nope");
+    let all = client(conn).get_movement_types().unwrap();
+    assert_eq!(all.len(), 3);
+    assert_eq!(all[0].as_ref().unwrap().name, "A");
+    let unnamed = all[1].as_ref().unwrap_err().to_string();
+    assert!(
+        unnamed.contains("B_MT") && unnamed.contains("name"),
+        "{unnamed}"
+    );
+    let malformed = all[2].as_ref().unwrap_err().to_string();
+    assert!(malformed.contains("C_MT"), "{malformed}");
 }
 
 #[test]

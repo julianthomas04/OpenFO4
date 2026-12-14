@@ -9,6 +9,8 @@
 //! The controller only sees static geometry; `dynamic_contact` blocks the
 //! player against dynamic bodies, shoves them and lets it land on them.
 
+use std::sync::Arc;
+
 use glam::{Vec2, Vec3};
 use rapier3d::control::{
     CharacterAutostep, CharacterLength, EffectiveCharacterMovement, KinematicCharacterController,
@@ -20,6 +22,7 @@ use super::commands::PlayerInput;
 use super::dynamic_contact::{self, Character};
 use super::mirror::static_scene_query_filter;
 use super::physics::PhysicsContext;
+use super::player_movement::{PlayerMovement, Stride};
 use super::world_to_grid;
 use crate::anim::first_person_eye::FirstPersonCamera;
 
@@ -54,58 +57,6 @@ const COYOTE_TICKS: u32 = 6;
 /// Terminal velocity: engine safety net, no vanilla equivalent found
 /// (~29 m/s, reached after ~1.6 s of free fall).
 const MAX_FALL_SPEED: f32 = 200.0;
-/// Ground speeds, fed from the `Player_Default_MT` MOVT record in the DB
-/// (`movement_types.data`, converted Beth u/s -> engine u/s at the load
-/// site) and, for the sneak gaits, the `NPC_Sneaking` record: the player has no sneak record of
-/// its own (`Player_SneakMelee_MT` is the sneaking melee stance), and `NPC_Sneaking` and
-/// `PowerArmor_Sneaking` agree on the run gait (205) while the walk gait follows the body. FO4's
-/// default gait is Run; Sprint is forward-only in the record
-/// but applied to the whole input direction here, matching the old
-/// constants' behavior. Walk is only forced by carrying a heavy body
-/// (`carry::forces_walk`). These are *top* speeds — FO4 ramps up to them via
-/// the race acceleration rate, which we don't model, so a timed course runs
-/// slightly faster than vanilla footage (the old footage-calibrated course
-/// *average* was 34.43 for run, 48 for sprint).
-///
-/// `Default` mirrors the vanilla record so unit tests and a missing/old DB
-/// (pre-`installer movt-only` extraction) still get sane movement.
-#[derive(Copy, Clone, Debug)]
-pub struct PlayerMovement {
-    pub walk_speed: f32,
-    pub run_speed: f32,
-    pub sprint_speed: f32,
-    /// The walk gait while sneaking, forced as the walk gait is.
-    pub sneak_walk_speed: f32,
-    /// The run gait while sneaking, the gait of a sneaking player otherwise.
-    pub sneak_run_speed: f32,
-}
-
-impl Default for PlayerMovement {
-    fn default() -> Self {
-        Self {
-            walk_speed: 9.255,
-            run_speed: 37.298,
-            sprint_speed: 50.0,
-            sneak_walk_speed: 9.0,
-            sneak_run_speed: 20.5,
-        }
-    }
-}
-
-impl PlayerMovement {
-    /// Top ground speed: walking while forced to, else sprinting when asked and not crouched,
-    /// else running; a crouched player takes the sneak gait of each.
-    fn ground_speed(&self, sprint: bool, crouching: bool, forced_walk: bool) -> f32 {
-        match (forced_walk, sprint && !crouching, crouching) {
-            (true, _, false) => self.walk_speed,
-            (true, _, true) => self.sneak_walk_speed,
-            (false, true, _) => self.sprint_speed,
-            (false, false, false) => self.run_speed,
-            (false, false, true) => self.sneak_run_speed,
-        }
-    }
-}
-
 /// Heights of the first-person eye above the soles, standing and sneaking, in engine units. Read
 /// from the first-person skeleton's `Camera` bone and its sneak offset clip; independent of the
 /// collision capsule.
@@ -290,7 +241,10 @@ pub(crate) struct PlayerState {
     /// Ticks since ground contact was last seen; 0 while grounded, saturates.
     /// Drives the coyote window; set to MAX on jump launch to consume it.
     ticks_airborne: u32,
-    movement: PlayerMovement,
+    pub(super) movement: PlayerMovement,
+    /// The movement type the player's behavior graph tagged at its last step; `None` without a
+    /// tag or an animated player.
+    pub(super) movement_type: Option<Arc<str>>,
     eye_heights: EyeHeights,
     /// Actor values (current). Full and static in this version — no damage or
     /// stamina system exists yet; maxima are the placeholder bridge constants.
@@ -319,6 +273,7 @@ impl PlayerState {
             jump_windup: None,
             ticks_airborne: u32::MAX,
             movement,
+            movement_type: None,
             eye_heights,
             hp: PLACEHOLDER_MAX_HP,
             hp_max: PLACEHOLDER_MAX_HP,
@@ -669,16 +624,21 @@ pub(crate) fn step_player(
         }
     }
 
-    let speed =
-        state
-            .movement
-            .ground_speed(input.sprint, state.crouching, physics.carry_forces_walk());
+    let stride = Stride {
+        tagged: state.movement_type.as_deref(),
+        sprint: input.sprint,
+        crouching: state.crouching,
+        forced_walk: physics.carry_forces_walk(),
+    };
+    let speed = state.movement.forward_speed(&stride);
     let target = if input.move_dir.length_squared() > 0.0 {
+        let local = state
+            .movement
+            .ground_velocity(&stride, input.move_dir.normalize_or_zero());
         // XZ-plane basis from the camera yaw (see PlayerInput::yaw docs).
         let fwd = Vec2::new(input.yaw.cos(), input.yaw.sin());
         let right = Vec2::new(-fwd.y, fwd.x);
-        let dir = (fwd * input.move_dir.y + right * input.move_dir.x).normalize_or_zero();
-        Some(dir * speed)
+        Some(fwd * local.y + right * local.x)
     } else {
         None
     };
@@ -851,6 +811,7 @@ mod tests {
     use crate::sim::physics::test_support::{
         bake, ground_batch, object_group, placement, terrain_mut,
     };
+    use crate::sim::player_movement::{DirectionalSpeeds, MovementSpeeds};
     use crate::sim::test_world::{
         Prop, SPAWN_AT, crate_prop, flat_world, flat_world_with_eye_heights, hold, position,
         prop_box, prop_entity, running, spawned_at, tick, world_in, world_with,
@@ -1155,7 +1116,7 @@ mod tests {
         tick(&mut sim, 60);
         let moved = position(&sim) - start;
         assert!(
-            moved.x > PlayerMovement::default().run_speed * 0.5,
+            moved.x > PlayerMovement::default().standing.run.forward * 0.5,
             "moved {moved}"
         );
     }
@@ -1210,7 +1171,7 @@ mod tests {
         hold(&mut sim, running(0.0));
         tick(&mut sim, 60);
         let moved = position(&sim) - start;
-        let run_speed = PlayerMovement::default().run_speed;
+        let run_speed = PlayerMovement::default().standing.run.forward;
         assert!((moved.x - run_speed).abs() < 0.5, "moved {moved}");
         assert!(
             moved.z.abs() < 0.01 && moved.y.abs() < 0.05,
@@ -1267,58 +1228,83 @@ mod tests {
             tick(&mut sim, 60);
             (position(&sim) - start).x
         };
-        assert!((travelled(false) - movement.sprint_speed).abs() < 0.5);
-        assert!((travelled(true) - movement.sneak_run_speed).abs() < 0.5);
+        assert!((travelled(false) - movement.standing.sprint).abs() < 0.5);
+        assert!((travelled(true) - movement.sneaking.run.forward).abs() < 0.5);
     }
 
+    fn uniform(walk: f32, run: f32, sprint: f32) -> MovementSpeeds {
+        MovementSpeeds {
+            walk: DirectionalSpeeds::uniform(walk),
+            run: DirectionalSpeeds::uniform(run),
+            sprint,
+        }
+    }
+
+    /// Standing, sneaking and the tagged type `Pistol`, each with its own speeds; `Pistol` runs
+    /// back slower than in the other directions.
     fn distinct_gaits() -> PlayerMovement {
         PlayerMovement {
-            walk_speed: 11.0,
-            run_speed: 31.0,
-            sprint_speed: 53.0,
-            sneak_walk_speed: 7.0,
-            sneak_run_speed: 17.0,
+            standing: uniform(11.0, 31.0, 53.0),
+            sneaking: uniform(7.0, 17.0, 40.0),
+            by_name: std::collections::HashMap::from([(
+                Arc::from("Pistol"),
+                MovementSpeeds {
+                    walk: DirectionalSpeeds::uniform(10.0),
+                    run: DirectionalSpeeds {
+                        forward: 36.0,
+                        back: 27.0,
+                        left: 35.0,
+                        right: 34.0,
+                    },
+                    sprint: 50.0,
+                },
+            )]),
         }
+    }
+
+    /// How far a player with [`distinct_gaits`] and the tag `tagged` gets along x and z in one
+    /// second of `input` facing +x.
+    fn travelled_in_one_second(tagged: Option<&str>, input: PlayerInput) -> Vec2 {
+        let mut sim = spawned_at(flat_world(), SPAWN_AT);
+        sim.player.movement = distinct_gaits();
+        sim.player.movement_type = tagged.map(Arc::from);
+        let start = position(&sim);
+        hold(&mut sim, input);
+        tick(&mut sim, 60);
+        (position(&sim) - start).xz()
     }
 
     #[test]
     fn a_sneaking_player_moves_at_the_sneak_run_speed_of_the_movement_record() {
-        let movement = distinct_gaits();
-        let mut sim = spawned_at(flat_world(), SPAWN_AT);
-        sim.player.movement = movement;
-        let start = position(&sim);
-        hold(
-            &mut sim,
+        let moved = travelled_in_one_second(
+            None,
             PlayerInput {
                 crouch: true,
                 ..running(0.0)
             },
         );
-        tick(&mut sim, 60);
-        let moved = (position(&sim) - start).x;
-        assert!(
-            (moved - movement.sneak_run_speed).abs() < 0.5,
-            "moved {moved}"
-        );
+        assert!((moved.x - 17.0).abs() < 0.5, "moved {moved}");
     }
 
     #[test]
-    fn every_gait_takes_the_speed_of_its_movement_state_and_posture() {
-        let movement = distinct_gaits();
+    fn a_tagged_player_moves_at_the_tagged_types_speed_of_each_direction() {
         let cases = [
-            (false, false, false, movement.run_speed),
-            (true, false, false, movement.sprint_speed),
-            (false, false, true, movement.walk_speed),
-            (false, true, false, movement.sneak_run_speed),
-            (true, true, false, movement.sneak_run_speed),
-            (false, true, true, movement.sneak_walk_speed),
-            (true, true, true, movement.sneak_walk_speed),
+            (Vec2::new(0.0, 1.0), Vec2::new(36.0, 0.0)),
+            (Vec2::new(0.0, -1.0), Vec2::new(-27.0, 0.0)),
+            (Vec2::new(-1.0, 0.0), Vec2::new(0.0, -35.0)),
+            (Vec2::new(1.0, 0.0), Vec2::new(0.0, 34.0)),
         ];
-        for (sprint, crouching, forced_walk, expected) in cases {
-            assert_eq!(
-                movement.ground_speed(sprint, crouching, forced_walk),
-                expected,
-                "sprint {sprint}, crouching {crouching}, forced walk {forced_walk}"
+        for (move_dir, expected) in cases {
+            let moved = travelled_in_one_second(
+                Some("Pistol"),
+                PlayerInput {
+                    move_dir,
+                    ..running(0.0)
+                },
+            );
+            assert!(
+                (moved - expected).length() < 0.5,
+                "{move_dir}: moved {moved}"
             );
         }
     }
@@ -1374,24 +1360,24 @@ mod tests {
 
     impl Approach {
         fn speed(self) -> f32 {
-            PlayerMovement::default().ground_speed(
-                self.input.sprint,
-                self.input.crouch,
-                self.forced_walk,
-            )
+            PlayerMovement::default().forward_speed(&Stride {
+                tagged: None,
+                sprint: self.input.sprint,
+                crouching: self.input.crouch,
+                forced_walk: self.forced_walk,
+            })
         }
 
         /// Gives the player of `sim` this approach's gait. Forced walking is the movement record
         /// of a player whose every gait is the walk.
         fn apply(self, sim: &mut SimWorld) {
             if self.forced_walk {
-                let walk = PlayerMovement::default().walk_speed;
+                let walk = PlayerMovement::default().standing.walk.forward;
+                let every_gait_walks = uniform(walk, walk, walk);
                 sim.player.movement = PlayerMovement {
-                    walk_speed: walk,
-                    run_speed: walk,
-                    sprint_speed: walk,
-                    sneak_walk_speed: walk,
-                    sneak_run_speed: walk,
+                    standing: every_gait_walks,
+                    sneaking: every_gait_walks,
+                    ..PlayerMovement::default()
                 };
             }
             hold(sim, self.input);

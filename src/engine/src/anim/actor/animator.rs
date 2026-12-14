@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use super::bindings::GraphBindings;
@@ -64,6 +64,8 @@ pub struct ActorAnimator {
     /// Rest translation of every joint without a parent.
     roots: Vec<(usize, glam::Vec3)>,
     active_state_path: Vec<Arc<str>>,
+    /// Movement type names by the state the graphs' state tags select them with.
+    movement_types: HashMap<i32, Arc<str>>,
     buffers: TickBuffers,
 }
 
@@ -86,6 +88,7 @@ impl ActorAnimator {
         bindings: GraphBindings,
     ) -> Result<Self, AnimatorError> {
         let skeleton = Arc::clone(root.skeleton());
+        let movement_types = movement_types_by_state(&root, bindings.movement_type_prefix);
         let instance = BehaviorInstance::new(
             root,
             assets.seed,
@@ -104,6 +107,7 @@ impl ActorAnimator {
             current_pose: rest,
             roots: root_joints(&skeleton),
             active_state_path: Vec::new(),
+            movement_types,
             buffers: TickBuffers::default(),
         };
         animator.swap_in(&SwapTarget::Unarmed, 0.0)?;
@@ -234,6 +238,21 @@ impl ActorAnimator {
         self.instance.active_clip_states()
     }
 
+    /// The name of the movement type the graphs tagged in the last tick; `None` without a tag. A
+    /// tag no root variable names is reported once and counts as none.
+    pub fn movement_type(&self) -> Option<&Arc<str>> {
+        let state = self.buffers.output.tagged_state?;
+        let name = self.movement_types.get(&state);
+        if name.is_none() {
+            warn_once(&format!("actor-movement-state:{state}"), || {
+                format!(
+                    "animation: the graph tags state {state}, which no movement type variable names"
+                )
+            });
+        }
+        name
+    }
+
     /// Names of the dominant active states after the last tick, from the root down.
     pub fn active_state_path(&self) -> &[Arc<str>] {
         &self.active_state_path
@@ -319,6 +338,35 @@ impl ActorAnimator {
     }
 }
 
+/// The movement type names of `root`'s variables called `prefix` plus a name, by the state each
+/// holds initially. Of two names for one state the first declared is kept.
+fn movement_types_by_state(root: &CompiledBehavior, prefix: &str) -> HashMap<i32, Arc<str>> {
+    let mut by_state = HashMap::new();
+    for (id, variable) in root.names().variables() {
+        let Some(name) = variable.strip_prefix(prefix) else {
+            continue;
+        };
+        let Some(Value::Int(state)) = root.initial_value(id) else {
+            warn_once(&format!("actor-movement-variable:{variable}"), || {
+                format!(
+                    "animation: movement type variable '{variable}' holds no integer state; ignored"
+                )
+            });
+            continue;
+        };
+        if let Some(kept) = by_state.get(&state) {
+            warn_once(&format!("actor-movement-duplicate:{variable}"), || {
+                format!(
+                    "animation: movement type variable '{variable}' repeats state {state} of '{kept}'; ignored"
+                )
+            });
+            continue;
+        }
+        by_state.insert(state, Arc::from(name));
+    }
+    by_state
+}
+
 fn warn_unknown_event(event: &str) {
     warn_once(&format!("actor-unknown-event:{event}"), || {
         format!("animation: no loaded graph knows the event '{event}'; not sent")
@@ -376,4 +424,34 @@ fn typed_writes(
 fn known_events(names: &NameTable, events: &[&'static str], out: &mut Vec<EventId>) {
     out.clear();
     out.extend(events.iter().filter_map(|&name| names.event_id(name)));
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+    use crate::anim::behavior::tests::{Graph, TestBehaviors, compiled};
+
+    #[test]
+    fn movement_types_are_named_by_the_prefixed_integer_variables_first_declared_per_state() {
+        let mut graph = Graph::new("Behaviors/Root.hkx");
+        graph.variable("iState_PlayerDefault", "int32", json!(0));
+        graph.variable("iState_PlayerPistol", "int32", json!(9));
+        graph.variable("iState_Repeated", "int32", json!(9));
+        graph.variable("iState_Real", "real", json!(3.0));
+        graph.variable("iStateOther", "int32", json!(4));
+        let swap = graph.node("BSBehaviorGraphSwapGenerator", Some("Swap"), json!({}));
+        let root = compiled(&graph.file(swap), &mut TestBehaviors::default());
+
+        let by_state = movement_types_by_state(&root, "iState_");
+
+        assert_eq!(
+            by_state,
+            HashMap::from([
+                (0, Arc::from("PlayerDefault")),
+                (9, Arc::from("PlayerPistol"))
+            ])
+        );
+    }
 }

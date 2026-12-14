@@ -14,6 +14,9 @@ pub struct GraphBindings {
     pub weapon: WeaponBindings,
     pub pipboy: PipboyBindings,
     pub annotations: AnnotationBindings,
+    /// Root graph variables named this prefix plus a movement type's name hold the state that the
+    /// graphs' state tags select that movement type with.
+    pub movement_type_prefix: &'static str,
 }
 
 #[derive(Clone, Copy, Debug)]

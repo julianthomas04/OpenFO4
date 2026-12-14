@@ -26,6 +26,7 @@ mod physics;
 pub mod pipboy;
 mod player;
 pub mod player_anim;
+mod player_movement;
 pub mod quests;
 mod ragdoll;
 mod ragdoll_pose;
@@ -64,7 +65,8 @@ pub use hud::{
 pub use inventory_event::{InventoryEvent, ItemGrantError};
 pub use mouse_look::MouseLookSettings;
 pub use physics::pick::{PickClass, PickRay};
-pub use player::{CENTER_ABOVE_FEET, EyeHeights, EyeHeightsError, PlayerMovement};
+pub use player::{CENTER_ABOVE_FEET, EyeHeights, EyeHeightsError};
+pub use player_movement::{DirectionalSpeeds, MovementSpeeds, PlayerMovement};
 pub use quests::{
     AliasError, AliasFillCause, AliasKey, AliasKind, AliasTarget, CreatePlacement,
     CreatedReference, DebugCommandError, DebugQuestCommand, DeferredFill, FillFailure, FormRef,
