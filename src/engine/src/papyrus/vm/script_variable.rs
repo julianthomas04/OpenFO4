@@ -7,8 +7,9 @@ use super::ScriptVm;
 use crate::papyrus::class::ScriptClass;
 use crate::papyrus::effects::HostIdentity;
 use crate::papyrus::name::Name;
-use crate::papyrus::properties::{self, PropertyInput};
-use crate::papyrus::value::Value;
+use crate::papyrus::properties::{PropertyInput, PropertyValue};
+use crate::papyrus::types::TypeRef;
+use crate::papyrus::value::{Value, coerce_literal};
 
 /// The native type every script attached to a placed reference extends.
 const REFERENCE_TYPE: &str = "ObjectReference";
@@ -46,8 +47,12 @@ pub enum UnknownVariable {
     NotAttachedToReferences,
     /// The value the reference starts with names a quest alias, which this version does not have.
     AliasValue,
-    /// The variable holds a struct or an array, which has no host value.
+    /// The variable is a struct or an array (declared so, or a `Var` holding one), which has no
+    /// host value.
     Composite,
+    /// The value given to the variable does not fit its declared type (a form for an `Int`), and
+    /// what the game makes of that is not known.
+    TypeMismatch,
 }
 
 impl ScriptVm {
@@ -59,8 +64,9 @@ impl ScriptVm {
     /// the reference carries the script (`attached` holds the property values the reference gives
     /// it, empty for none), the value an instance would start with: the property value of an auto
     /// property backed by the variable, else the variable's declared initial value. `attached` is
-    /// `None` for a reference that does not carry the script. Nothing is attached or run; the
-    /// script is loaded and linked when it was not yet.
+    /// `None` for a reference that does not carry the script. Nothing is attached or run and no
+    /// form is registered; only `script` itself (with its parents) is loaded and linked when it
+    /// was not yet, since its variables are known only from its compiled file.
     pub fn script_variable(
         &mut self,
         form: &HostIdentity,
@@ -78,28 +84,19 @@ impl ScriptVm {
         let Some(&slot) = class.members.get(&variable) else {
             return ScriptVariable::NotFound;
         };
+        let declared = &class.variables[slot];
+        if matches!(declared.ty, TypeRef::Array(_) | TypeRef::Struct(_)) {
+            return ScriptVariable::Unknown(UnknownVariable::Composite);
+        }
         if let Some(value) = self.live_value(form, &class.name, slot) {
-            return self.host_value(&value);
+            return self.host_value(&value, &declared.ty);
         }
         let Some(attached) = attached else {
             return ScriptVariable::NotFound;
         };
         match property_value(&class, slot, attached) {
-            Some(input) if input.value.names_alias() => {
-                ScriptVariable::Unknown(UnknownVariable::AliasValue)
-            }
-            Some(input) => {
-                let ty = class.variables[slot].ty.clone();
-                let machine = &mut self.machine;
-                let value = properties::to_value(
-                    &input.value,
-                    &ty,
-                    &mut machine.library,
-                    &mut machine.world.forms,
-                );
-                self.host_value(&value)
-            }
-            None => self.host_value(&class.variables[slot].initial),
+            Some(input) => starting_value(&input.value, &declared.ty),
+            None => self.host_value(&declared.initial, &declared.ty),
         }
     }
 
@@ -117,27 +114,60 @@ impl ScriptVm {
             .map(|instance| instance.variables[slot].clone())
     }
 
-    fn host_value(&self, value: &Value) -> ScriptVariable {
-        ScriptVariable::Value(match value {
-            Value::None => VariableValue::None,
-            Value::Int(int) => VariableValue::Int(*int),
-            Value::Float(float) => VariableValue::Float(*float),
-            Value::Bool(boolean) => VariableValue::Bool(*boolean),
-            Value::Str(text) => VariableValue::String(text.to_string()),
-            Value::Object(object) => VariableValue::Form(
-                self.machine
-                    .world
-                    .forms
-                    .get(object.form)
-                    .identity
-                    .key
-                    .clone(),
-            ),
-            Value::Struct(_) | Value::Array(_) => {
-                return ScriptVariable::Unknown(UnknownVariable::Composite);
-            }
-        })
+    /// `value` as the host sees it, held by a variable declared `ty`.
+    fn host_value(&self, value: &Value, ty: &TypeRef) -> ScriptVariable {
+        let Value::Object(object) = value else {
+            return not_an_object(value);
+        };
+        if !matches!(ty, TypeRef::Object(_) | TypeRef::Var) {
+            return ScriptVariable::Unknown(UnknownVariable::TypeMismatch);
+        }
+        let form = self.machine.world.forms.get(object.form);
+        ScriptVariable::Value(VariableValue::Form(form.identity.key.clone()))
     }
+}
+
+/// The value a variable declared `ty` starts with when the reference gives it `input`, as an
+/// attach sets it (`properties::to_value`), worked out without registering the form or loading the
+/// declared type's script. A struct or array type was answered before.
+fn starting_value(input: &PropertyValue, ty: &TypeRef) -> ScriptVariable {
+    let literal = match input {
+        PropertyValue::Object { alias: Some(_), .. } => {
+            return ScriptVariable::Unknown(UnknownVariable::AliasValue);
+        }
+        PropertyValue::Object { form, alias: None } => {
+            return match ty {
+                TypeRef::Object(_) | TypeRef::Var => {
+                    ScriptVariable::Value(VariableValue::Form(form.clone()))
+                }
+                _ => ScriptVariable::Unknown(UnknownVariable::TypeMismatch),
+            };
+        }
+        PropertyValue::Struct(_) | PropertyValue::Array(_) => {
+            return ScriptVariable::Unknown(UnknownVariable::TypeMismatch);
+        }
+        PropertyValue::None => ty.default_value(),
+        PropertyValue::String(text) => coerce_literal(Value::string(text), ty),
+        PropertyValue::Int(number) => coerce_literal(Value::Int(*number), ty),
+        PropertyValue::Float(number) => coerce_literal(Value::Float(*number), ty),
+        PropertyValue::Bool(flag) => coerce_literal(Value::Bool(*flag), ty),
+    };
+    not_an_object(&literal)
+}
+
+/// A value that is no form as the host sees it.
+fn not_an_object(value: &Value) -> ScriptVariable {
+    ScriptVariable::Value(match value {
+        Value::None => VariableValue::None,
+        Value::Int(int) => VariableValue::Int(*int),
+        Value::Float(float) => VariableValue::Float(*float),
+        Value::Bool(boolean) => VariableValue::Bool(*boolean),
+        Value::Str(text) => VariableValue::String(text.to_string()),
+        Value::Object(_) => return ScriptVariable::Unknown(UnknownVariable::TypeMismatch),
+        Value::Struct(_) | Value::Array(_) => {
+            return ScriptVariable::Unknown(UnknownVariable::Composite);
+        }
+    })
 }
 
 /// The attached value of the auto property whose variable is in `slot`, if the reference gives

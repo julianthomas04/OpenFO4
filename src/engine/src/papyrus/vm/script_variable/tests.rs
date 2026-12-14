@@ -268,7 +268,6 @@ fn the_property_name_is_not_the_name_of_its_backing_variable() {
 
 /// An array variable has no host value, set or not: the stated contract answers `Unknown`.
 #[test]
-#[ignore = "open defect: an array variable not set yet is answered as the value None"]
 fn an_array_variable_is_unknown_even_before_it_is_set() {
     let scripts = Scripts::with_base_types().add(
         script("Lists")
@@ -286,7 +285,6 @@ fn an_array_variable_is_unknown_even_before_it_is_set() {
 /// A form given to an Int property is no Int: answering it as a form is a value of the wrong
 /// type for the variable asked about.
 #[test]
-#[ignore = "open defect: a form property value of an Int variable is answered as a form"]
 fn a_form_given_to_an_int_property_is_not_answered_as_a_form() {
     let mut harness = Harness::new(guard_scripts());
     let wrong = PropertyInput {
@@ -303,4 +301,27 @@ fn a_form_given_to_an_int_property_is_not_answered_as_a_form() {
         !matches!(answer, ScriptVariable::Value(VariableValue::Form(_))),
         "{answer:?}"
     );
+}
+
+#[test]
+fn asking_about_a_form_property_makes_the_form_known_to_no_one() {
+    let scripts = Scripts::with_base_types().add(
+        script("Linked")
+            .parent("ObjectReference")
+            .variable("::Target_var", "Actor", crate::papyrus::test_pex::none())
+            .auto_property("Target", "Actor", "::Target_var"),
+    );
+    let mut harness = Harness::new(scripts);
+    let target = PropertyInput {
+        name: "Target".to_owned(),
+        value: PropertyValue::Object {
+            form: "000ABC:Fallout4.esm".to_owned(),
+            alias: None,
+        },
+    };
+
+    ask(&mut harness, Some(&[target]), "Linked", "::Target_var");
+
+    let forms = &harness.vm.machine().world.forms;
+    assert_eq!(forms.find(&identity("000ABC:Fallout4.esm")), None);
 }
