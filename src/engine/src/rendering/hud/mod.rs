@@ -350,7 +350,7 @@ impl HudScene {
             );
         }
         if scope.shows(HudPart::Messages) {
-            self.messages.emit(&mut qb, &layout);
+            self.messages.emit(&mut qb, &layout, &self.tint);
         }
         qb.finish();
         self.compose_art(scope, &snapshot.compass, &layout, fb)
@@ -1293,7 +1293,7 @@ mod scene_tests {
             layout.s(shadow::QUAD_OFFSET_STAGE_PX),
             shadow::QUAD_COLOUR,
         );
-        scene.messages.emit(&mut qb, &layout);
+        scene.messages.emit(&mut qb, &layout, &scene.tint);
         qb.finish();
         assert!(!scene.verts.is_empty());
         assert_eq!(scene.verts.len(), only_messages.len());
@@ -1530,7 +1530,7 @@ pub(crate) mod real_install {
             layout.s(shadow::QUAD_OFFSET_STAGE_PX),
             shadow::QUAD_COLOUR,
         );
-        scene.messages.emit(&mut qb, &layout);
+        scene.messages.emit(&mut qb, &layout, &scene.tint);
         qb.finish();
         assert!(!scene.verts.is_empty());
         assert_eq!(scene.verts.len(), only_messages.len());
