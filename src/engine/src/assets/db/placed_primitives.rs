@@ -32,11 +32,12 @@ impl PrimitiveShape {
     }
 }
 
-/// How many times the half-extent the stored bounds are. The installer writes the bounds as its
-/// plugin reader returns them, so its code does not settle their meaning (its schema comment calls
-/// them half-extents). The NPC branch measured them on the vanilla data (portal centres on the
-/// faces of the room boxes they name, actors placed inside package boxes): the columns hold the
-/// full size, twice the raw XPRM bounds, and the raw bounds are the half-extent.
+/// How many times the half-extent the stored bounds are. The database stores twice the raw `XPRM`
+/// value on every axis (the doubling is in the plugin reader library), so the stored value is the
+/// full edge length of a box and, as all three axes hold the same value, the diameter of a sphere.
+/// Box: derived on room marker `19D676` (MassStateHouse01), checked on room markers `04B89F`,
+/// `0897D2` and `0A1490`. Sphere: derived on collision marker `2487CD` (LongneckLukowskis01),
+/// checked on the Nuka-World trigger `01043B88`.
 const STORED_BOUNDS_PER_HALF_EXTENT: f32 = 2.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]

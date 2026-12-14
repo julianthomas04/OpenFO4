@@ -194,6 +194,8 @@ fn primitive_volume(
         return None;
     }
     let size = UNITS_TO_ENGINE * placement.scale;
+    // The half-extents are the stored bounds halved (see `STORED_BOUNDS_PER_HALF_EXTENT`): half the edge of a
+    // box, the radius of a sphere (its three stored values are the diameter).
     let shape = match primitive.shape {
         PrimitiveShape::Box => {
             let half = Vec3::new(x, z, y) * size;
