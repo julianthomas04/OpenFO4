@@ -244,8 +244,10 @@ impl ContainerMenuScreen {
                 self.follow_selection(snapshot);
                 self.hover.resample(self.row_under_pointer(snapshot));
                 self.cursor_px = Some(Pos2::new(position.x as f32, position.y as f32));
-                if snapshot.quantity.is_none() {
-                    let under = self.row_under_pointer(snapshot);
+                let under = self.row_under_pointer(snapshot);
+                if snapshot.quantity.is_some() {
+                    self.hover.rest_on_unseen(under);
+                } else {
                     actions.extend(self.hover.rest_on(under).map(PointedRow::point_at));
                 }
                 true

@@ -325,30 +325,46 @@ impl PointedRow {
 /// when it moves into the row, so a move within the row keeps a selection the keys or the wheel
 /// set, also after they scrolled another row or stack under the resting pointer; the document's
 /// list classes react to the pointer coming over an entry (`ItemList::mouse_over`, the movie's
-/// `onListMouseOver`), not to every move over it.
+/// `onListMouseOver`), not to every move over it. While the quantity menu is open the lists take
+/// no pointer input; a row the pointer moved into meanwhile counts as entered at its first move
+/// once they take it again.
 #[derive(Debug, Default)]
 pub struct Hover {
     under: Option<PointedRow>,
+    /// The pointer moved into `under` while the lists took no pointer input.
+    entered_unseen: bool,
 }
 
 impl Hover {
     /// Forgets the row, as the screen opens or the pointer leaves the window.
     pub fn forget(&mut self) {
-        self.under = None;
+        *self = Self::default();
     }
 
     /// Notes what lies under the resting pointer after the lists moved under it (a scroll, a new
     /// selection, a transfer, the opening fade) or a click pointed at it: the pointer did not
     /// enter it.
     pub fn resample(&mut self, under: Option<PointedRow>) {
+        if under != self.under {
+            self.entered_unseen = false;
+        }
         self.under = under;
+    }
+
+    /// Notes that the pointer moved onto `under` while the lists take no pointer input.
+    pub fn rest_on_unseen(&mut self, under: Option<PointedRow>) {
+        if under != self.under {
+            self.entered_unseen = under.is_some();
+            self.under = under;
+        }
     }
 
     /// Notes that the pointer moved onto `under` (`None`: on no row); returns the row when the
     /// pointer just entered it.
     pub fn rest_on(&mut self, under: Option<PointedRow>) -> Option<PointedRow> {
-        let entered = under.filter(|row| self.under != Some(*row));
+        let entered = under.filter(|row| self.under != Some(*row) || self.entered_unseen);
         self.under = under;
+        self.entered_unseen = false;
         entered
     }
 }
@@ -678,6 +694,43 @@ mod tests {
             );
             hover.forget();
             assert_eq!(hover.rest_on(Some(row)), Some(row), "forgotten");
+        }
+
+        #[test]
+        fn a_row_entered_while_the_quantity_menu_held_the_pointer_is_entered_at_the_next_move() {
+            let mut hover = Hover::default();
+            let first = PointedRow {
+                pane: Pane::Container,
+                row: 0,
+                stack: ItemId(1),
+            };
+            let second = PointedRow {
+                row: 1,
+                stack: ItemId(2),
+                ..first
+            };
+            hover.rest_on(Some(first));
+
+            hover.rest_on_unseen(Some(second));
+            hover.rest_on_unseen(Some(first));
+
+            assert_eq!(hover.rest_on(Some(first)), Some(first));
+            assert_eq!(hover.rest_on(Some(first)), None, "entered once");
+        }
+
+        #[test]
+        fn a_nudge_while_the_quantity_menu_held_the_pointer_enters_nothing() {
+            let mut hover = Hover::default();
+            let row = PointedRow {
+                pane: Pane::Container,
+                row: 0,
+                stack: ItemId(1),
+            };
+            hover.rest_on(Some(row));
+
+            hover.rest_on_unseen(Some(row));
+
+            assert_eq!(hover.rest_on(Some(row)), None);
         }
 
         #[test]
