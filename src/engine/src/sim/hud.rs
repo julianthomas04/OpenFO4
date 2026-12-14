@@ -78,10 +78,10 @@ pub struct CompassMarker {
     /// Compass bearing from the player (0 is north, clockwise, `[0, 360)`, unrounded); subtract the heading
     /// with `relative_bearing_degrees` for the angle off the view.
     pub bearing_deg: f32,
-    /// Distance from the player position the Pip-Boy arrow uses, in game units. Measured in 3D;
-    /// whether the original game measures 3D or horizontal distance is not confirmed yet (a
-    /// vanilla capture of a marker at a height difference would settle it). The compass reads it
-    /// for the dimming of location icons and for the size and the number of the player-set marker.
+    /// Distance from the player position, in game units: the 3D distance for a location marker,
+    /// the horizontal (ground-plane) distance for the player-set marker. Measured in the original:
+    /// the player-set marker's number follows horizontal distance, so its size and number read
+    /// this horizontal distance.
     pub distance_units: f32,
     pub kind: CompassMarkerKind,
 }
@@ -97,6 +97,15 @@ pub enum CompassMarkerKind {
     PlayerSet,
 }
 
+fn compass_distance_units(origin: Vec3, position: Vec3, kind: CompassMarkerKind) -> f32 {
+    let offset = position - origin;
+    let engine_units = match kind {
+        CompassMarkerKind::Location { .. } => offset.length(),
+        CompassMarkerKind::PlayerSet => Vec3::new(offset.x, 0.0, offset.z).length(),
+    };
+    engine_units * UNITS_FROM_ENGINE
+}
+
 /// The compass candidates around `origin`, the player's exterior position in engine space.
 /// Location markers beyond `location_range_units` (game units; `None` before it is known, which
 /// admits none) are left out before any bearing is computed.
@@ -107,7 +116,7 @@ pub(super) fn compass_markers(
 ) -> Vec<CompassMarker> {
     let marker = |position: Vec3, kind| CompassMarker {
         bearing_deg: compass_bearing_degrees(origin, position),
-        distance_units: (position - origin).length() * UNITS_FROM_ENGINE,
+        distance_units: compass_distance_units(origin, position, kind),
         kind,
     };
     let max_distance_squared = location_range_units.map(|units| (units * UNITS_TO_ENGINE).powi(2));
@@ -231,6 +240,35 @@ mod tests {
         );
         let markers = compass_markers(Vec3::ZERO, Some(RANGE_UNITS), &model);
         assert!((markers[0].distance_units - 500.0).abs() < 1e-2);
+    }
+
+    #[test]
+    fn the_player_set_marker_counts_the_horizontal_distance_while_a_location_marker_counts_3d() {
+        let origin = position_to_engine(0.0, 0.0, 3500.0);
+        let ground = position_to_engine(9075.0, 0.0, 0.0);
+        let mut model = model_with(
+            vec![location("tower", 1, ground, true)],
+            MarkerDiscoveryStart::All,
+        );
+        model.custom_marker = Some(ground);
+        let markers = compass_markers(origin, Some(RANGE_UNITS * 10.0), &model);
+        let distance_3d = (9075.0_f32.powi(2) + 3500.0_f32.powi(2)).sqrt();
+        assert_eq!(
+            markers[0].kind,
+            CompassMarkerKind::Location {
+                marker_type: 1,
+                discovered: true
+            }
+        );
+        assert!(
+            (markers[0].distance_units - distance_3d).abs() < 0.05,
+            "{markers:?}"
+        );
+        assert_eq!(markers[1].kind, CompassMarkerKind::PlayerSet);
+        assert!(
+            (markers[1].distance_units - 9075.0).abs() < 0.05,
+            "{markers:?}"
+        );
     }
 
     #[test]

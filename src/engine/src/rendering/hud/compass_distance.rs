@@ -43,9 +43,10 @@ pub static KEYS: KeyGroup = KeyGroup(&[&TEXT]);
 /// 100 within +-1.2. The number is floored here; round and ceil are not excluded (they move the
 /// marker's inferred position by under 100 units).
 ///
-/// The distance fed is `CompassMarker::distance_units`, the 3D distance. Whether the original
-/// counts the 3D or the horizontal distance is not measured: the two spots of the series differ by
-/// under 1 % beyond 4000 units, and the marker's own height was not read back.
+/// The distance fed for the player-set marker is the horizontal distance: measured in the original,
+/// number follows horizontal distance. With the player 3060-3920 units above the marker the number
+/// showed floor(horizontal/100), 90 at 9075 horizontal and 50 at 5075, where 3D would give 94-98
+/// and 59-64.
 pub const UNITS_PER_COUNT: f32 = 100.0;
 
 /// The count the number shows for a marker `distance_units` away, or `None` while there is no
