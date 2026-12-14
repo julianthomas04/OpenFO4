@@ -7,6 +7,7 @@
 use egui::{Rect, Vec2};
 
 use super::filters::{FilterKeys, Filters};
+use super::frame::{FrameKeys, FrameStyleKeys, PaneFrame, frame_keys};
 use super::hints::{HintKeys, HintLayout};
 use super::quantity::{QuantityKeys, QuantityLayout};
 use super::sounds::{ScreenSounds, SoundKeys};
@@ -54,8 +55,8 @@ key_check_fields!(HeaderKeys {
 pub struct PaneKeys {
     pub list: ListKeys,
     pub header: HeaderKeys,
-    /// The outline the pane's code measures its brackets from.
-    pub bracket: ShapeKey,
+    /// The frame the pane's code draws around it.
+    pub frame: FrameKeys,
     /// The decorations of the pane's entry class.
     pub icons: EntryIconKeys,
 }
@@ -63,7 +64,7 @@ pub struct PaneKeys {
 key_check_fields!(PaneKeys {
     list,
     header,
-    bracket,
+    frame,
     icons
 });
 
@@ -118,6 +119,7 @@ pub struct ContainerMenuKeys {
     pub intro_stop: LiteralKey,
     pub player: PaneKeys,
     pub container: PaneKeys,
+    pub frame_style: FrameStyleKeys,
     pub info: PlayerInfoKeys,
     pub filters: FilterKeys,
     pub header_auto_size: LiteralKey,
@@ -141,6 +143,7 @@ key_check_fields!(ContainerMenuKeys {
     intro_stop,
     player,
     container,
+    frame_style,
     info,
     filters,
     header_auto_size,
@@ -194,9 +197,10 @@ pub static KEYS: ContainerMenuKeys = ContainerMenuKeys {
             arrow_art: FixedArt::ContainerScrollArrow,
         ),
         header: header_keys!("PlayerInventory_mc/PlayerListHeader"),
-        bracket: ShapeKey::new(
-            MOVIE,
-            menu_path!("PlayerInventory_mc/PlayerBracketBackground_mc/@1/@1"),
+        frame: frame_keys!(
+            "PlayerInventory_mc",
+            "PlayerBracketBackground_mc",
+            "PlayerListHeader"
         ),
         icons: entry_icon_keys!(
             "PlayerListEntry",
@@ -217,9 +221,10 @@ pub static KEYS: ContainerMenuKeys = ContainerMenuKeys {
             arrow_art: FixedArt::ContainerScrollArrow,
         ),
         header: header_keys!("ContainerInventory_mc/ContainerListHeader"),
-        bracket: ShapeKey::new(
-            MOVIE,
-            menu_path!("ContainerInventory_mc/ContainerBracketBackground_mc/@1/@1"),
+        frame: frame_keys!(
+            "ContainerInventory_mc",
+            "ContainerBracketBackground_mc",
+            "ContainerListHeader"
         ),
         icons: entry_icon_keys!(
             "ContainerListEntry",
@@ -228,6 +233,7 @@ pub static KEYS: ContainerMenuKeys = ContainerMenuKeys {
             "[ContainerListEntry]/TaggedForSearchIcon_mc"
         ),
     },
+    frame_style: FrameStyleKeys::of(MOVIE),
     info: PlayerInfoKeys {
         weight: TextKey::new(MOVIE, menu_path!("PlayerInventory_mc/PlayerWeight_tf")),
         caps: TextKey::new(MOVIE, menu_path!("PlayerInventory_mc/PlayerCaps_tf")),
@@ -399,6 +405,14 @@ impl HeaderLayout {
         }
     }
 
+    /// The header's width once it shows a text `text_width` wide: up to its right arrow's far
+    /// side, the arrow clip's `x + width` in the header.
+    pub fn width(&self, text_width: f32) -> f32 {
+        let arrow = self.right_arrow_after(text_width);
+        let arrow_width = (self.arrow_bounds[2] - self.arrow_bounds[0]) * arrow.a.abs();
+        arrow.tx - self.header_x + arrow_width
+    }
+
     /// Where a click moves the filter back and on, once the header shows a text `text_width`
     /// wide: on the arrows' glyphs, as `HeaderArrow` dispatches its own mouse-up.
     pub fn arrow_hits(&self, text_width: f32) -> [(Rect, i32); 2] {
@@ -420,7 +434,7 @@ impl HeaderLayout {
 pub struct PaneLayout {
     pub list: ListLayout,
     pub header: HeaderLayout,
-    pub bracket: OutlinedShape,
+    pub frame: PaneFrame,
     /// The entry's `border` clip in entry space: where a row's selection bar art goes.
     pub bar_clip: Matrix,
     /// The entry's text and decorations: the equipped square and the icons after the text.
@@ -443,7 +457,7 @@ impl PaneLayout {
         Ok(Self {
             list,
             header: HeaderLayout::resolve(layout, &keys.header)?,
-            bracket: OutlinedShape::resolve(layout, &keys.bracket)?,
+            frame: PaneFrame::resolve(layout, &KEYS.frame_style, &keys.frame)?,
             bar_clip: layout.get(&keys.list.entry_border_clip)?.local.matrix,
             icons: EntryIcons::resolve(layout, &keys.icons)?,
             icon_scales: [
@@ -583,5 +597,40 @@ mod tests {
         assert_eq!(screen.pane(Pane::Player).list.max_items(), 9);
         assert_eq!(screen.intro.at(60.0).1, 1.0);
         assert_eq!(screen.card_precision, 0);
+    }
+
+    /// The installed movie's frame: a top line broken for the header, a bottom line, ticks of
+    /// the function's length at the four corners and no side lines.
+    #[test]
+    #[ignore = "needs OPENFO4_INSTALL_DIR with the installer's layout documents"]
+    fn the_installed_frame_breaks_its_top_line_for_the_header_and_draws_no_side_lines() {
+        let layout = crate::ui_layout::test_support::installed_layout();
+        let screen = ContainerMenuLayout::resolve(&layout).unwrap();
+        for pane in [Pane::Player, Pane::Container] {
+            let PaneLayout { header, frame, .. } = screen.pane(pane);
+            let [
+                left_tick,
+                left_top,
+                right_top,
+                right_tick,
+                left_foot,
+                bottom,
+                right_foot,
+            ] = frame.segments(header, 100.0);
+
+            assert_eq!(left_top[1].x, header.header_x, "{pane:?}");
+            assert_eq!(
+                right_top[0].x,
+                header.header_x + header.width(100.0),
+                "{pane:?}"
+            );
+            assert!(right_top[0].x < right_top[1].x, "{pane:?}");
+            for tick in [left_tick, right_tick, left_foot, right_foot] {
+                assert_eq!(tick[0].x, tick[1].x, "{pane:?}");
+                assert_eq!((tick[0].y - tick[1].y).abs(), 4.0, "{pane:?}");
+            }
+            assert!(bottom[0].y - left_top[0].y > 300.0, "{pane:?}");
+            assert_eq!(bottom[0].y, bottom[1].y, "{pane:?}");
+        }
     }
 }

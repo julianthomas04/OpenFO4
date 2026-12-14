@@ -449,17 +449,18 @@ impl ContainerMenuScreen {
         let PaneLayout {
             list,
             header,
-            bracket,
+            frame,
             bar_clip,
             icons,
             icon_scales,
         } = screen.pane(pane);
-        bracket.paint(painter, tint);
         let title = screen
             .filters
             .header(pane, snapshot.filter(pane), snapshot.name);
         let painted = header.text.paint(painter, &title, tint);
-        self.header_widths[index(pane)] = painted.run.1 - painted.run.0;
+        let text_width = painted.run.1 - painted.run.0;
+        self.header_widths[index(pane)] = text_width;
+        frame.paint(painter, header, text_width, tint);
         let mut canvas = Canvas {
             painter,
             art: &mut self.art,
@@ -468,7 +469,6 @@ impl ContainerMenuScreen {
         };
         if snapshot.focus == pane {
             let colour = header.arrow_shade.colour(tint);
-            let width = painted.run.1 - painted.run.0;
             canvas.draw_fixed_affine(
                 FixedArt::ContainerHeaderArrow,
                 0,
@@ -478,7 +478,7 @@ impl ContainerMenuScreen {
             canvas.draw_fixed_affine(
                 FixedArt::ContainerHeaderArrow,
                 0,
-                &header.right_arrow_after(width),
+                &header.right_arrow_after(text_width),
                 colour,
             );
         }

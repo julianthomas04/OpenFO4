@@ -5,24 +5,27 @@
 //! the sim, the container's lid and the sounds.
 //!
 //! Drawn from `ContainerMenu`'s layout document: both lists with their entry decorations
-//! (`layout`), the headers and filters from `FilterInfoA` and `UpdateHeaderText` (`filters`),
-//! the weight and caps line from `UpdateEncumbranceAndCaps` (`texts`), the hint bar from the
-//! constructor's `BSButtonHintData` and the getters' labels (`hints`), the quantity menu from the
-//! `Shared.AS3.QuantityMenu` symbol (`quantity`), the item card from the `Components.ItemCard`
-//! symbols scaled by the constructor's `ItemCard_mc.scaleX` (`squash`), the opening fade from the
-//! menu clip's track, and the interface sounds the script plays by name (`sounds`).
+//! (`layout`), the panes' frames from `RepositionUpperBracketBars` (`frame`), the headers and
+//! filters from `FilterInfoA` and `UpdateHeaderText` (`filters`), the weight and caps line from
+//! `UpdateEncumbranceAndCaps` (`texts`), the hint bar from the constructor's `BSButtonHintData`
+//! and the getters' labels (`hints`), the quantity menu from the `Shared.AS3.QuantityMenu` symbol
+//! (`quantity`), the item card from the `Components.ItemCard` symbols scaled on both axes by the
+//! constructor's `ItemCard_mc.scaleX` (`screen`), the opening fade from the menu clip's track,
+//! and the interface sounds the script plays by name (`sounds`).
 //!
-//! What the document does not determine is read in one named place each, marked "Assumption,
-//! unmeasured, pending vanilla capture": the keys without a PC key in the document
-//! (`input::SELECTION_KEYS`, `TRIGGER_KEYS`, `FILTER_KEYS`, `QUANTITY_KEYS`, `hint_action`,
-//! `wheel_step`, the quantity menu's wheel direction in `quantity::wheel_step`), which hints
-//! show (`hints::hint_state`), the filter sounds' directions (`sounds::SoundKeys::resolve`), the
-//! headers (`filters::FilterKeys::resolve`,
-//! `filters::Filters::header`), the weight gain (`texts::WeightText::text`), the quantity menu's
-//! thumb and brackets (`quantity::QuantityLayout`), the card's contents
-//! (`screen::ContainerMenuScreen::paint_card`), a click on a row (`offer_to_lists`), the stage
-//! fit (`screen::STAGE_FRACTION`), the lid (`controller::move_lid`) and the sim's own
-//! (`sim::container_menu`).
+//! What the original was seen to do where the document is silent is a named default marked
+//! "measured in the original, job 20261214-0953-cl_xfer_keys": the selection, filter and
+//! whole-stack keys (`input`), the hints that show (`hints::hint_shown`), the card's scale on
+//! both axes and its decimals, the frame's computed ends (`frame`), the plain-text headers and
+//! rows (`layout::PaneLayout`) and the weight gain (`screen::weight_gain`). What is neither in
+//! the document nor measured is read in one named place each, marked "Assumption, unmeasured":
+//! the pane-switch key kept as a capture aid (`input::PANE_SWITCH_KEY`), the quantity keys
+//! (`input::QUANTITY_KEYS`, `hint_action`, `wheel_step`, `quantity::wheel_step`), the filter
+//! sounds' directions (`sounds::SoundKeys::resolve`), the headers (`filters::FilterKeys::resolve`,
+//! `filters::Filters::header`), the quantity menu's thumb and brackets
+//! (`quantity::QuantityLayout`), the card's contents (`screen::ContainerMenuScreen::paint_card`),
+//! a click on a row (`offer_to_lists`), the stage fit (`screen::STAGE_FRACTION`), the lid
+//! (`controller::move_lid`) and the sim's own (`sim::container_menu`).
 //!
 //! Not drawn: the inspect hint's 3D item view (the hint shows and its key does nothing), the
 //! tagged-for-search, best and barter row markers, the pickpocket line and the other modes of
@@ -30,6 +33,7 @@
 
 mod controller;
 mod filters;
+mod frame;
 mod hints;
 pub mod input;
 mod layout;
