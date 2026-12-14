@@ -1,7 +1,7 @@
 //! The state of the virtual machine and its lifecycle operations: attaching and detaching script
 //! instances, error reporting and the object model casts consult.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 
 use crate::random::RandomSource;
@@ -28,14 +28,56 @@ pub(crate) struct Machine {
     pub diagnostics: Diagnostics,
 }
 
+/// Distinct errors the machine remembers having logged. Messages carry numbers (indices,
+/// lengths), so the set needs a bound; errors first seen past it are counted, not logged.
+const MAX_LOGGED_ERRORS: usize = 4096;
+
 #[derive(Debug, Default)]
 pub(crate) struct Diagnostics {
+    /// Every script error, logged or not.
     pub errors: u64,
     pub instructions: u64,
     /// The most frames a stack has held, to check [`super::exec`]'s call depth limit against.
     pub deepest_stack: usize,
-    /// Calls of native functions without an implementation, by `Script.Function`.
-    pub unbound_natives: BTreeMap<String, u64>,
+    /// Calls of native functions without an implementation, by script and function.
+    pub unbound_natives: HashMap<(Name, Name), u64>,
+    /// The errors logged so far by script, function and message; each is logged once.
+    logged_errors: HashSet<(Name, Name, String)>,
+}
+
+impl Diagnostics {
+    /// Counts an error; `true` when it is the first of its script, function and message, which
+    /// is the one to log.
+    fn count_error(&mut self, script: &Name, function: &Name, message: &str) -> bool {
+        self.errors += 1;
+        let key = (script.clone(), function.clone(), message.to_owned());
+        if self.logged_errors.contains(&key) {
+            return false;
+        }
+        match self.logged_errors.len() {
+            remembered if remembered < MAX_LOGGED_ERRORS => {
+                self.logged_errors.insert(key);
+                true
+            }
+            MAX_LOGGED_ERRORS => {
+                self.logged_errors.insert(key);
+                tracing::warn!(
+                    target: super::LOG_TARGET,
+                    "papyrus: {MAX_LOGGED_ERRORS} distinct script errors logged, further ones are only counted"
+                );
+                false
+            }
+            _ => false,
+        }
+    }
+
+    /// The unbound native calls by `Script.Function`.
+    pub fn unbound_natives_by_name(&self) -> BTreeMap<String, u64> {
+        self.unbound_natives
+            .iter()
+            .map(|((script, function), count)| (format!("{script}.{function}"), *count))
+            .collect()
+    }
 }
 
 /// Casts and string conversion of objects: the forms and instances, plus the classes of types.
@@ -136,14 +178,23 @@ impl Machine {
         }
     }
 
-    /// Logs a script error with where the stack is and counts it.
+    /// Counts a script error and logs it with where the stack is, once per script, function and
+    /// message: a script repeating an error in a loop or on every event would flood the log.
     pub fn report(&mut self, stack: &Stack, message: &str) {
-        self.diagnostics.errors += 1;
         let Some(frame) = stack.frames.last() else {
-            tracing::error!(target: super::LOG_TARGET, "papyrus: {message}");
+            let nowhere = Name::new("");
+            if self.diagnostics.count_error(&nowhere, &nowhere, message) {
+                tracing::error!(target: super::LOG_TARGET, "papyrus: {message}");
+            }
             return;
         };
         let function = &frame.function;
+        if !self
+            .diagnostics
+            .count_error(&function.script, &function.name, message)
+        {
+            return;
+        }
         let state = frame
             .instance
             .and_then(|id| self.world.instances.get(id))
@@ -162,14 +213,13 @@ impl Machine {
 
     /// Counts a call of a native without an implementation and warns on the first one.
     pub fn record_unbound(&mut self, script: &Name, function: &Name) {
-        let key = format!("{script}.{function}");
         let count = self
             .diagnostics
             .unbound_natives
-            .entry(key.clone())
+            .entry((script.clone(), function.clone()))
             .or_insert(0);
         if *count == 0 {
-            tracing::warn!(target: super::LOG_TARGET, "papyrus: the native function {key} is not implemented");
+            tracing::warn!(target: super::LOG_TARGET, "papyrus: the native function {script}.{function} is not implemented");
         }
         *count += 1;
     }
@@ -262,7 +312,63 @@ impl ObjectModel for ObjectContext<'_> {
 mod tests {
     use crate::papyrus::opcode::Opcode;
     use crate::papyrus::test_pex::{ObjectBuilder, func, id, script, string};
-    use crate::papyrus::test_vm::{FunctionExt, Harness, REF, Scripts, host_form, traces};
+    use crate::papyrus::test_vm::{FunctionExt, Harness, REF, Scripts, harness, host_form, traces};
+    use std::sync::{Arc, Mutex};
+    use tracing_subscriber::Layer;
+    use tracing_subscriber::layer::{Context, SubscriberExt};
+
+    /// Counts the error events logged while it is the default subscriber.
+    #[derive(Clone, Default)]
+    struct ErrorCount(Arc<Mutex<usize>>);
+
+    impl<S: tracing::Subscriber> Layer<S> for ErrorCount {
+        fn on_event(&self, event: &tracing::Event<'_>, _: Context<'_, S>) {
+            if *event.metadata().level() == tracing::Level::ERROR {
+                *self.0.lock().unwrap() += 1;
+            }
+        }
+    }
+
+    /// `OnActivate` divides by zero twice; two events run it, a second script once.
+    #[test]
+    fn a_repeated_error_is_logged_once_per_script_function_and_message_and_counted_every_time() {
+        let divide = |name: &str| {
+            script(name).function(
+                func("OnActivate")
+                    .local("n", "Int")
+                    .op(
+                        Opcode::IDiv,
+                        [
+                            id("n"),
+                            crate::papyrus::test_pex::int(1),
+                            crate::papyrus::test_pex::int(0),
+                        ],
+                    )
+                    .op(
+                        Opcode::IDiv,
+                        [
+                            id("n"),
+                            crate::papyrus::test_pex::int(1),
+                            crate::papyrus::test_pex::int(0),
+                        ],
+                    ),
+            )
+        };
+        let mut harness = harness([divide("A"), divide("B")]);
+        harness.attach("a", "A");
+        harness.attach("b", "B");
+        harness.run();
+        harness.post("OnActivate", "a", &[]);
+        harness.post("OnActivate", "a", &[]);
+        harness.post("OnActivate", "b", &[]);
+        let logged = ErrorCount::default();
+        let subscriber = tracing_subscriber::registry().with(logged.clone());
+
+        tracing::subscriber::with_default(subscriber, || harness.run());
+
+        assert_eq!(*logged.0.lock().unwrap(), 2);
+        assert_eq!(harness.vm.stats().errors, 6);
+    }
 
     /// `Parent` extends `ObjectReference`, `Child` extends `Parent`, `Other` extends
     /// `ObjectReference`; each names itself through `Name()`.

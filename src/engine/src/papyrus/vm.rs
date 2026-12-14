@@ -134,7 +134,7 @@ impl ScriptVm {
             instances: self.machine.world.instances.len(),
             instructions_executed: diagnostics.instructions,
             errors: diagnostics.errors,
-            unbound_natives: diagnostics.unbound_natives.clone(),
+            unbound_natives: diagnostics.unbound_natives_by_name(),
         }
     }
 
