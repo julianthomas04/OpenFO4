@@ -37,7 +37,7 @@ fn an_unknown_generator_is_reported_and_yields_the_reference_pose() {
             class: "hkbPoseMatchingGenerator".to_owned()
         }
     );
-    let mut instance = BehaviorInstance::new(behavior, &mut TestClips::default());
+    let mut instance = BehaviorInstance::new(behavior, 1, &mut TestClips::default());
     let output = tick(&mut instance, 0.1);
     assert_eq!(root_x(&output), REST_X);
     assert_eq!(arm_x(&output), REST_X);
@@ -79,7 +79,7 @@ fn pose_refinement_modifiers_are_reported_as_skipped() {
         )]
     );
     let mut clips = TestClips::default().with("Idle.hkx", constant_clip("Idle", 1.0, 1.0));
-    let mut instance = BehaviorInstance::new(behavior, &mut clips);
+    let mut instance = BehaviorInstance::new(behavior, 1, &mut clips);
     assert_eq!(root_x(&tick(&mut instance, 0.1)), 1.0);
 }
 
@@ -142,7 +142,7 @@ fn an_invalid_expression_is_reported_and_its_transition_never_fires() {
         &issues(&behavior)[..],
         [(None, Issue::Expression { expression, .. })] if expression == "Speed >> 2"
     ));
-    let mut instance = BehaviorInstance::new(behavior, &mut TestClips::default());
+    let mut instance = BehaviorInstance::new(behavior, 1, &mut TestClips::default());
     assert_eq!(tick_event(&mut instance, 0.1, "Go").path(), ["Idle"]);
 }
 

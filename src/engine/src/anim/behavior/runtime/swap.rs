@@ -43,6 +43,7 @@ pub(super) fn with_swapped<R>(
         states: &mut sub.states,
         vars: ctx.vars,
         scratch: ctx.scratch,
+        rng: &mut *ctx.rng,
         pass: ctx.pass,
         tick: ctx.tick,
         run_modifiers: ctx.run_modifiers,

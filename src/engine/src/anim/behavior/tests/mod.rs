@@ -24,6 +24,7 @@ use crate::anim::binding::ClipBinding;
 use crate::anim::clip::{Clip, Cycle, Interpolation, Keys, Marker, NodeTrack};
 use crate::anim::pose_ops::AdditiveMode;
 use crate::anim::skeleton::{Skeleton, Trs};
+use crate::random::RandomSource;
 
 pub(crate) const REST_X: f32 = -5.0;
 
@@ -199,6 +200,20 @@ impl Graph {
         fields["syncVariableIndex"] = json!(variable);
     }
 
+    /// Makes state machine `machine` start in a state drawn by the states' probabilities.
+    pub fn random_start_state(&mut self, machine: i32) {
+        self.nodes[machine as usize]["fields"]["startStateMode"] = json!("random");
+    }
+
+    /// Sets a state's weight in a random start.
+    pub fn set_probability(&mut self, state: i32, probability: f32) {
+        self.nodes[state as usize]["fields"]["probability"] = json!(probability);
+    }
+
+    pub fn disable_state(&mut self, state: i32) {
+        self.nodes[state as usize]["fields"]["enable"] = json!(false);
+    }
+
     pub fn clip(&mut self, name: &str, animation: &str, mode: &str) -> i32 {
         self.clip_with_triggers(name, animation, mode, vec![])
     }
@@ -353,7 +368,26 @@ pub(crate) fn compiled(
 }
 
 pub(crate) fn instance(file: &BehaviorFile, clips: &mut TestClips) -> BehaviorInstance {
-    BehaviorInstance::new(compiled(file, &mut TestBehaviors::default()), clips)
+    instance_seeded(file, clips, 1)
+}
+
+pub(crate) fn instance_seeded(
+    file: &BehaviorFile,
+    clips: &mut TestClips,
+    seed: u64,
+) -> BehaviorInstance {
+    BehaviorInstance::new(compiled(file, &mut TestBehaviors::default()), seed, clips)
+}
+
+/// Like [`instance`], with a random source of the test's choosing.
+pub(crate) fn instance_drawing_from(
+    file: &BehaviorFile,
+    clips: &mut TestClips,
+    rng: impl RandomSource + Send + 'static,
+) -> BehaviorInstance {
+    let mut instance = instance(file, clips);
+    instance.replace_random_source(rng);
+    instance
 }
 
 /// The active state path as plain names.

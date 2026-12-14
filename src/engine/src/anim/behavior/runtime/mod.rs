@@ -17,6 +17,7 @@ use std::collections::HashSet;
 
 use super::names::{EventId, MaskId, PointerTarget, StoreRefused, Value, ValueSlot, VariableStore};
 use crate::anim::pose_ops::BoneWeights;
+use crate::random::RandomSource;
 use crate::utils::{debug_once, warn_once};
 pub(super) use clip::ClipState;
 use clip::Crossed;
@@ -122,6 +123,9 @@ pub(super) struct Ctx<'a> {
     pub states: &'a mut [NodeState],
     pub vars: &'a mut VariableStore,
     pub scratch: &'a mut TickScratch,
+    /// The instance's random source, shared by every graph swapped into it.
+    /// `'static`, so the context stays covariant in `'a`.
+    pub rng: &'a mut (dyn RandomSource + 'static),
     pub pass: u32,
     /// Identifies the tick; starts at 1.
     pub tick: u64,

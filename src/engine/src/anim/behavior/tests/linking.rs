@@ -54,7 +54,7 @@ fn referenced_graphs_share_events_and_variables_by_name() {
         behavior.graph_files(),
         ["Behaviors/Root.hkx", "Behaviors/Child.hkx"]
     );
-    let mut instance = BehaviorInstance::new(behavior, &mut clips());
+    let mut instance = BehaviorInstance::new(behavior, 1, &mut clips());
 
     assert_eq!(tick(&mut instance, 0.1).path(), ["Idle"]);
     let walking = tick_event(&mut instance, 0.1, "Go");
@@ -82,7 +82,7 @@ fn an_unresolved_reference_is_reported_and_yields_the_reference_pose() {
             name: "Behaviors\\Missing.hkx".to_owned()
         }]
     );
-    let mut instance = BehaviorInstance::new(behavior, &mut clips());
+    let mut instance = BehaviorInstance::new(behavior, 1, &mut clips());
     assert_eq!(root_x(&tick(&mut instance, 0.1)), REST_X);
 }
 

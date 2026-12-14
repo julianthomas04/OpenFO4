@@ -30,6 +30,11 @@ const CHARACTER_FILE: &str = r"Characters\FirstPerson.hkx";
 /// The editor id of the player's race.
 pub const PLAYER_RACE: &str = "HumanRace";
 
+/// Seeds the player's graph choices (random start states such as the idle fidgets). A constant,
+/// so equal input replays to equal animation; the game has one first-person player, so no other
+/// actor draws from this sequence.
+const PLAYER_GRAPH_SEED: u64 = 0x4650_5F49_444C_4531;
+
 /// What `fControllerXRaw` and `fControllerYRaw` hold at a full look input: the saturation value
 /// logged from the original's graph variables in the running game (`GetAnimationVariableFloat`
 /// during clipped turns read exactly ±100.000). No setting was found that holds it.
@@ -180,6 +185,7 @@ pub fn load_first_person_animation(
     let animator = Box::new(ActorAnimator::new(
         Arc::new(root),
         AnimatorAssets {
+            seed: PLAYER_GRAPH_SEED,
             selector,
             perspective: Perspective::First,
             actor_keywords: Vec::new(),

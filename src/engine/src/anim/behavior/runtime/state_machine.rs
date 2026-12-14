@@ -6,8 +6,8 @@ use super::query::{is_cyclic, output_additive_mode, output_is_additive};
 use super::{Ctx, NodeData, PoseBuf, generate, handle_event, reset_subtree, visit};
 use crate::anim::behavior::format::EffectSelfTransitionMode;
 use crate::anim::behavior::graph::{
-    CompiledBehavior, NodeId, NodeKind, SelectorNode, StateMachineNode, StateNode, Transition,
-    effect_params, selector_params, state_machine_params,
+    CompiledBehavior, NodeId, NodeKind, SelectorNode, StartPolicy, StateMachineNode, StateNode,
+    Transition, effect_params, selector_params, state_machine_params,
 };
 use crate::anim::behavior::names::EventId;
 
@@ -86,18 +86,68 @@ fn index_of_state(ctx: &Ctx<'_>, machine: &StateMachineNode, state_id: i32) -> O
     })
 }
 
-pub(super) fn activate_machine(ctx: &mut Ctx<'_>, id: NodeId, machine: &StateMachineNode) {
-    let start_id = match machine.start_state_variable {
-        Some(variable) => ctx.vars.variable(variable).as_scalar().unwrap_or(0.0),
-        None => ctx.param(id, state_machine_params::START_STATE_ID),
-    } as i32;
-    let start = index_of_state(ctx, machine, start_id).or_else(|| {
+/// The state named by `start_id`, or the first state when the machine has no such state.
+fn start_by_id(
+    ctx: &mut Ctx<'_>,
+    id: NodeId,
+    machine: &StateMachineNode,
+    start_id: i32,
+) -> Option<usize> {
+    index_of_state(ctx, machine, start_id).or_else(|| {
         ctx.warn_node(id, "start-state", || {
             format!("start state id {start_id} does not exist; starting with the first state")
         });
         (!machine.states.is_empty()).then_some(0)
-    });
-    match start {
+    })
+}
+
+/// A start state drawn with each enabled state's probability as its weight, as Havok's random
+/// start state mode picks it; a state with probability 0 is never drawn. `None` when no state
+/// has a positive weight.
+fn draw_weighted_start(ctx: &mut Ctx<'_>, machine: &StateMachineNode) -> Option<usize> {
+    let weights: Vec<(usize, f32)> = (0..machine.states.len())
+        .filter_map(|index| {
+            let state = state_info(ctx.behavior, machine, index)?;
+            (state.enabled && state.probability > 0.0).then_some((index, state.probability))
+        })
+        .collect();
+    if weights.is_empty() {
+        return None;
+    }
+    let total: f32 = weights.iter().map(|&(_, weight)| weight).sum();
+    let mut remaining = ctx.rng.unit() * total;
+    for &(index, weight) in &weights {
+        if remaining < weight {
+            return Some(index);
+        }
+        remaining -= weight;
+    }
+    // Rounding can leave `remaining` at the sum's edge; the last weighted state owns that edge.
+    weights.last().map(|&(index, _)| index)
+}
+
+fn start_index(ctx: &mut Ctx<'_>, id: NodeId, machine: &StateMachineNode) -> Option<usize> {
+    let configured_id = ctx.param(id, state_machine_params::START_STATE_ID) as i32;
+    let start_id = match machine.start {
+        StartPolicy::StateId => configured_id,
+        StartPolicy::Variable(variable) => {
+            ctx.vars.variable(variable).as_scalar().unwrap_or(0.0) as i32
+        }
+        StartPolicy::Random => {
+            if let Some(start) = draw_weighted_start(ctx, machine) {
+                return Some(start);
+            }
+            ctx.warn_node(id, "random-start", || {
+                "no enabled state has a positive probability; starting with startStateId".to_owned()
+            });
+            configured_id
+        }
+    };
+    start_by_id(ctx, id, machine, start_id)
+}
+
+pub(super) fn activate_machine(ctx: &mut Ctx<'_>, id: NodeId, machine: &StateMachineNode) {
+    match start_index(ctx, id, machine) {
         Some(start) => {
             fades(ctx, id).reset(start);
             if let Some(state) = state_info(ctx.behavior, machine, start) {

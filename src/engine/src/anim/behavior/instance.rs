@@ -14,6 +14,7 @@ use super::runtime::{
     deactivate_unreached, generate, handle_event, visit,
 };
 use crate::anim::skeleton::Trs;
+use crate::random::{RandomSource, SplitMix64};
 use crate::utils::warn_once;
 
 /// The longest step one tick takes. An engine guard, not game data: a longer frame is a stall or a
@@ -57,12 +58,17 @@ pub struct BehaviorInstance {
     /// Counts ticks, so modifiers can run once per tick.
     tick: u64,
     scratch: TickScratch,
+    /// Decides the graph's random choices (random start states); owned so that two instances
+    /// never draw from one sequence.
+    rng: Box<dyn RandomSource + Send>,
     /// Events the next tick delivers after its first pass, once a graph swapped in runs.
     after_advance: Vec<EventId>,
 }
 
 impl BehaviorInstance {
-    pub fn new(behavior: Arc<CompiledBehavior>, clips: &mut dyn ClipSource) -> Self {
+    /// `seed` fixes every random choice the graph makes: equal seeds replay the same choices, so
+    /// instances that should differ (actors) are given different seeds.
+    pub fn new(behavior: Arc<CompiledBehavior>, seed: u64, clips: &mut dyn ClipSource) -> Self {
         let states = new_states(&behavior);
         let variables = behavior.initial_values.clone();
         let names = behavior.names.clone();
@@ -76,10 +82,17 @@ impl BehaviorInstance {
             tick: 0,
             pass: 0,
             scratch: TickScratch::default(),
+            rng: Box::new(SplitMix64::new(seed)),
             after_advance: Vec::new(),
         };
         instance.bind_clips(clips);
         instance
+    }
+
+    /// Scripts the graph's random choices; the seed given to [`Self::new`] no longer matters.
+    #[cfg(test)]
+    pub fn replace_random_source(&mut self, rng: impl RandomSource + Send + 'static) {
+        self.rng = Box::new(rng);
     }
 
     /// Resolves the root graph's clip generators again, e.g. after the animation set changed.
@@ -268,6 +281,7 @@ impl BehaviorInstance {
             states: &mut self.states,
             vars: &mut self.variables,
             scratch: &mut self.scratch,
+            rng: &mut *self.rng,
             pass: self.pass,
             tick: self.tick,
             run_modifiers: false,

@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use super::actor::ActorEvent;
 use super::actor::first_person::load_first_person_animation;
-use super::behavior::format::BehaviorFile;
+use super::behavior::format::{BehaviorFile, StartStateMode, StateInfoFields, StateMachineFields};
 use super::behavior::{
     AnimOutput, BehaviorInstance, CompiledBehavior, GraphReport, Issue, Value, compile,
 };
@@ -252,7 +252,8 @@ fn player_with(install: &Install, subgraph: &Subgraph) -> Player {
     let mut behaviors = install.behavior_files();
     let (root, _) = compile_root(install, &mut behaviors);
     let mut catalog = install.catalog();
-    let mut instance = BehaviorInstance::new(root, &mut AnimPathResolver::new(&mut catalog, &[]));
+    let mut instance =
+        BehaviorInstance::new(root, 1, &mut AnimPathResolver::new(&mut catalog, &[]));
     let swap_report = instance
         .swap_graph(
             &subgraph.behavior_graph,
@@ -1096,4 +1097,112 @@ fn a_holster_asked_for_during_the_fast_draw_after_the_pipboy_plays_once_the_draw
             "{seconds_after_lowered} s after the lower the holster did not play within {HOLSTER_PLAYS_WITHIN_SECONDS} s: {events:?}"
         );
     }
+}
+
+/// The idle fidget machine of the gun graph: `startStateMode random`, one state per fidget clip.
+const FIDGET_MACHINE: &str = "Behavior30";
+/// The fidget states that move the weapon far enough to be seen on the 10mm (clips B and C), with
+/// the probabilities `Behavior30` gives its states.
+const VISIBLE_FIDGETS: [&str; 2] = ["WPNIdleReadyB", "WPNIdleReadyC"];
+const FIDGET_PROBABILITIES: [(&str, f32); 4] = [
+    ("WPNIdleReadyA", 1.0),
+    ("WPNIdleReadyB", 0.2),
+    ("WPNIdleReadyC", 0.2),
+    ("WPNIdleReadyD", 0.0),
+];
+const FIDGET_SECONDS: f32 = 30_000.0;
+const FIDGET_TICK_SECONDS: f32 = 0.1;
+
+#[test]
+#[ignore = "needs the converted first-person behaviors in the install"]
+fn the_gun_graphs_idle_fidget_machine_starts_at_random_by_the_probabilities_of_its_states() {
+    let install = Install::open();
+    let path = PathBuf::from(&install.assets)
+        .join(UNIT_DIR)
+        .join("Behaviors")
+        .join(format!("GunBehavior{BEHAVIOR_SUFFIX}"));
+    let file: BehaviorFile =
+        serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).expect("GunBehavior parses");
+    let fields = |id: i32| {
+        let node = file.nodes.iter().find(|node| node.id == id).unwrap();
+        node.fields.clone().expect("a decoded class")
+    };
+    let machine_node = file
+        .nodes
+        .iter()
+        .find(|node| node.name.as_deref() == Some(FIDGET_MACHINE))
+        .unwrap_or_else(|| panic!("no node {FIDGET_MACHINE}"));
+    let machine: StateMachineFields = serde_json::from_value(fields(machine_node.id)).unwrap();
+    assert_eq!(machine.start_state_mode, StartStateMode::Random);
+    let states: Vec<(String, f32)> = machine
+        .states
+        .iter()
+        .map(|&id| {
+            let name = file
+                .nodes
+                .iter()
+                .find(|node| node.id == id)
+                .unwrap()
+                .name
+                .clone();
+            let info: StateInfoFields = serde_json::from_value(fields(id)).unwrap();
+            (name.unwrap(), info.probability)
+        })
+        .collect();
+    let expected: Vec<(String, f32)> = FIDGET_PROBABILITIES
+        .iter()
+        .map(|&(name, probability)| (name.to_owned(), probability))
+        .collect();
+    assert_eq!(states, expected);
+}
+
+/// Visible fidgets (B or C) against all fidget starts of the 10mm's idle over a long simulated
+/// idle: `0.4 / 1.4` of the starts, as the probabilities weigh them.
+#[test]
+#[ignore = "needs the converted first-person behaviors and clips in the install"]
+fn the_ten_mm_idle_starts_a_visible_fidget_in_two_sevenths_of_its_cycles() {
+    let install = Install::open();
+    let selector = install.selector();
+    let keywords = install.weapon_keywords(TEN_MM);
+    let subgraph = selected_for(&selector, &keywords, "the 10mm pistol");
+    let mut player = player_with(&install, subgraph);
+
+    let mut counts: HashMap<String, usize> = HashMap::new();
+    let mut previous = String::new();
+    let ticks = (FIDGET_SECONDS / FIDGET_TICK_SECONDS) as usize;
+    for _ in 0..ticks {
+        let output = player
+            .instance
+            .tick(FIDGET_TICK_SECONDS, &[], &[])
+            .expect("a tick without writes");
+        let leaf = output
+            .active_state_path
+            .last()
+            .map_or_default(ToString::to_string);
+        if leaf != previous && FIDGET_PROBABILITIES.iter().any(|&(name, _)| name == leaf) {
+            *counts.entry(leaf.clone()).or_default() += 1;
+        }
+        previous = leaf;
+    }
+
+    let starts: usize = counts.values().sum();
+    let visible: usize = VISIBLE_FIDGETS
+        .iter()
+        .map(|name| counts.get(*name).copied().unwrap_or(0))
+        .sum();
+    let share = visible as f64 / starts as f64;
+    let expected = 0.4 / 1.4;
+    // Five standard deviations of a share of `starts` independent draws.
+    let bound = 5.0 * (expected * (1.0 - expected) / starts as f64).sqrt();
+    eprintln!(
+        "{starts} fidget starts in {FIDGET_SECONDS} s ({:.1} s each), {visible} visible: share {share:.4}, \
+         expected {expected:.4} +- {bound:.4}; {counts:?}",
+        FIDGET_SECONDS / starts as f32
+    );
+    assert!(starts >= 500, "too few fidget starts to judge: {counts:?}");
+    assert!(
+        (share - expected).abs() < bound,
+        "share {share} of {starts} starts, expected {expected} +- {bound}: {counts:?}"
+    );
+    assert_eq!(counts.get("WPNIdleReadyD"), None, "D has probability 0");
 }

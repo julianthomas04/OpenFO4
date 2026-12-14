@@ -19,6 +19,8 @@ use crate::utils::warn_once;
 
 /// Where an actor's subgraphs and clips come from.
 pub struct AnimatorAssets {
+    /// Seeds the actor's graph choices; actors that should animate differently need different seeds.
+    pub seed: u64,
     pub selector: SubgraphSelector,
     pub perspective: Perspective,
     /// Form keys of the actor's keywords, which pick subgraph variants.
@@ -84,8 +86,11 @@ impl ActorAnimator {
         bindings: GraphBindings,
     ) -> Result<Self, AnimatorError> {
         let skeleton = Arc::clone(root.skeleton());
-        let instance =
-            BehaviorInstance::new(root, &mut SubgraphClips::new(assets.clips.as_mut(), &[]));
+        let instance = BehaviorInstance::new(
+            root,
+            assets.seed,
+            &mut SubgraphClips::new(assets.clips.as_mut(), &[]),
+        );
         instance.clip_report().log("root graph");
         let rest = skeleton.rest_pose().to_vec();
         let mut animator = Self {

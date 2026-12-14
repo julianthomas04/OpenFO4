@@ -280,6 +280,7 @@ fn actor_with(roles: &[Role], gun_draws: bool) -> Result<Actor, AnimatorError> {
     let animator = ActorAnimator::new(
         compiled(&root_graph(), &mut TestBehaviors::default()),
         AnimatorAssets {
+            seed: 1,
             selector: SubgraphSelector::new(subgraphs),
             perspective: Perspective::First,
             actor_keywords: Vec::new(),

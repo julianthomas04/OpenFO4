@@ -1,5 +1,6 @@
 use super::*;
 use crate::anim::behavior::Value;
+use crate::random::test_support::ScriptedRandom;
 
 /// States `Idle` (id 0, clip x = 1) and `Walk` (id 1, clip x = 2) with the given transitions.
 struct TwoStates {
@@ -332,7 +333,7 @@ fn default_event_mode_follows_the_project() {
         &mut TestBehaviors::default(),
     )
     .unwrap();
-    let mut instance = BehaviorInstance::new(Arc::new(behavior), &mut clips);
+    let mut instance = BehaviorInstance::new(Arc::new(behavior), 1, &mut clips);
     tick(&mut instance, 0.0);
     assert_eq!(
         annotating_clips(&tick_event(&mut instance, 0.1, "Go")),
@@ -360,4 +361,147 @@ fn ignore_from_generator_silences_the_state_being_left() {
         annotating_clips(&tick_event(&mut instance, 0.1, "Go")),
         ["Run"]
     );
+}
+
+/// The idle fidget machine of the first-person gun graph in miniature: four states with the
+/// probabilities `A` 1, `B` 0.2, `C` 0.2 and `D` 0, starting at `startStateId` `D`. It sits in the
+/// `Active` state of a parent that `Leave` and `Return` switch out of and back into, so every
+/// `Return` activates the machine again.
+fn fidget_machine(random_start: bool, probabilities: [f32; 4]) -> BehaviorFile {
+    let mut graph = Graph::new("Behaviors/Test.hkx");
+    let leave = graph.event("Leave");
+    let back = graph.event("Return");
+    let clip = graph.clip("IdleClip", "Idle.hkx", "looping");
+    let states: Vec<i32> = ["A", "B", "C", "D"]
+        .iter()
+        .zip(probabilities)
+        .enumerate()
+        .map(|(id, (name, probability))| {
+            let state = graph.state(name, id as i32, clip, vec![]);
+            graph.set_probability(state, probability);
+            state
+        })
+        .collect();
+    let fidgets = graph.machine("Fidgets", &states, 3, vec![]);
+    if random_start {
+        graph.random_start_state(fidgets);
+    }
+    let away_clip = graph.clip("AwayClip", "Walk.hkx", "looping");
+    let active = graph.state("Active", 0, fidgets, vec![transition(leave, 1)]);
+    let away = graph.state("Away", 1, away_clip, vec![transition(back, 0)]);
+    let parent = graph.machine("Parent", &[active, away], 0, vec![]);
+    graph.file(parent)
+}
+
+const FIDGET_WEIGHTS: [f32; 4] = [1.0, 0.2, 0.2, 0.0];
+
+/// The state the fidget machine starts in on its next activation.
+fn next_fidget_start(instance: &mut BehaviorInstance) -> String {
+    tick_event(instance, 0.1, "Leave");
+    let output = tick_event(instance, 0.1, "Return");
+    assert_eq!(output.path().first(), Some(&"Active"));
+    output.path().last().unwrap().to_string()
+}
+
+#[test]
+fn a_random_start_draws_the_state_by_the_probabilities() {
+    // The weights add up to 1.4: A owns [0, 1), B [1, 1.2), C [1.2, 1.4); D owns nothing.
+    let draws = [
+        (0.0, "A"),
+        (0.7, "A"),
+        (0.7142, "A"),
+        (0.7143, "B"),
+        (0.85, "B"),
+        (0.8572, "C"),
+        (0.9999, "C"),
+    ];
+    for (unit, expected) in draws {
+        let file = fidget_machine(true, FIDGET_WEIGHTS);
+        let mut instance =
+            instance_drawing_from(&file, &mut clips(), ScriptedRandom::new(&[], &[unit]));
+        let started = tick(&mut instance, 0.0);
+        assert_eq!(started.path(), ["Active", expected], "draw {unit}");
+    }
+}
+
+#[test]
+fn a_random_start_never_draws_a_state_without_probability_or_a_disabled_one() {
+    let mut graph = Graph::new("Behaviors/Test.hkx");
+    let clip = graph.clip("IdleClip", "Idle.hkx", "looping");
+    let never = graph.state("Never", 0, clip, vec![]);
+    graph.set_probability(never, 0.0);
+    let disabled = graph.state("Disabled", 1, clip, vec![]);
+    graph.disable_state(disabled);
+    let only = graph.state("Only", 2, clip, vec![]);
+    let machine = graph.machine("Fidgets", &[never, disabled, only], 0, vec![]);
+    graph.random_start_state(machine);
+    let file = graph.file(machine);
+    for unit in [0.0, 0.5, 0.9999] {
+        let mut instance =
+            instance_drawing_from(&file, &mut clips(), ScriptedRandom::new(&[], &[unit]));
+        assert_eq!(tick(&mut instance, 0.0).path(), ["Only"], "draw {unit}");
+    }
+}
+
+#[test]
+fn every_activation_draws_again() {
+    let file = fidget_machine(true, FIDGET_WEIGHTS);
+    let script = ScriptedRandom::new(&[], &[0.0, 0.8, 0.9, 0.1]);
+    let mut instance = instance_drawing_from(&file, &mut clips(), script);
+    assert_eq!(tick(&mut instance, 0.0).path(), ["Active", "A"]);
+    assert_eq!(next_fidget_start(&mut instance), "B");
+    assert_eq!(next_fidget_start(&mut instance), "C");
+    assert_eq!(next_fidget_start(&mut instance), "A");
+}
+
+#[test]
+fn the_starts_follow_the_probabilities_over_many_activations() {
+    const ACTIVATIONS: usize = 10_000;
+    // Five standard deviations of the largest share (A at 5/7): 5 * sqrt(p * (1 - p) / n).
+    const BOUND: f64 = 0.0225;
+    let file = fidget_machine(true, FIDGET_WEIGHTS);
+    let mut instance = instance_seeded(&file, &mut clips(), 20_241_214);
+    let mut counts = std::collections::BTreeMap::new();
+    for _ in 0..ACTIVATIONS {
+        *counts
+            .entry(next_fidget_start(&mut instance))
+            .or_insert(0usize) += 1;
+    }
+    let share = |name: &str| counts.get(name).copied().unwrap_or(0) as f64 / ACTIVATIONS as f64;
+    for (name, expected) in [("A", 1.0 / 1.4), ("B", 0.2 / 1.4), ("C", 0.2 / 1.4)] {
+        assert!(
+            (share(name) - expected).abs() < BOUND,
+            "{name}: {} against {expected}",
+            share(name)
+        );
+    }
+    assert_eq!(share("D"), 0.0, "D has no probability");
+}
+
+#[test]
+fn equal_seeds_draw_equal_sequences_and_other_seeds_other_ones() {
+    let file = fidget_machine(true, FIDGET_WEIGHTS);
+    let sequence = |seed| {
+        let mut instance = instance_seeded(&file, &mut clips(), seed);
+        (0..200)
+            .map(|_| next_fidget_start(&mut instance))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(sequence(3), sequence(3));
+    assert_ne!(sequence(3), sequence(4));
+}
+
+#[test]
+fn a_machine_without_the_random_mode_starts_in_its_start_state_without_drawing() {
+    let file = fidget_machine(false, FIDGET_WEIGHTS);
+    let mut instance = instance_drawing_from(&file, &mut clips(), ScriptedRandom::silent());
+    assert_eq!(tick(&mut instance, 0.0).path(), ["Active", "D"]);
+    assert_eq!(next_fidget_start(&mut instance), "D");
+}
+
+#[test]
+fn a_random_machine_whose_states_all_lack_probability_starts_in_its_start_state() {
+    let file = fidget_machine(true, [0.0; 4]);
+    let mut instance = instance_drawing_from(&file, &mut clips(), ScriptedRandom::silent());
+    assert_eq!(tick(&mut instance, 0.0).path(), ["Active", "D"]);
 }

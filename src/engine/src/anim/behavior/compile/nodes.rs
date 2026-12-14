@@ -19,7 +19,7 @@ use super::super::format::{
 };
 use super::super::graph::{
     BlenderChildNode, BlenderNode, BlendingEffectNode, ClipNode, EventRangeNode, ExpressionNode,
-    Node, NodeKind, SelectorNode, StateMachineNode, StateNode, Transition, Trigger,
+    Node, NodeKind, SelectorNode, StartPolicy, StateMachineNode, StateNode, Transition, Trigger,
 };
 use super::super::names::{MaskId, ValueSlot, VariableId};
 use super::super::report::{Issue, NodeLabel};
@@ -508,12 +508,14 @@ fn state_machine(
     f: &StateMachineFields,
     issues: &mut Vec<Issue>,
 ) -> Decoded {
-    let start_state_variable = match f.start_state_mode {
-        StartStateMode::Default => None,
-        StartStateMode::Sync => sync_start_state_variable(scope, f.sync_variable_index, issues),
-        other => {
-            ignored(format!("startStateMode {other:?}"), issues);
-            None
+    let start = match f.start_state_mode {
+        StartStateMode::Default => StartPolicy::StateId,
+        StartStateMode::Random => StartPolicy::Random,
+        StartStateMode::Sync => sync_start_state_variable(scope, f.sync_variable_index, issues)
+            .map_or(StartPolicy::StateId, StartPolicy::Variable),
+        StartStateMode::Chooser => {
+            ignored("startStateMode Chooser", issues);
+            StartPolicy::StateId
         }
     };
     if f.start_state_id_selector.is_some() {
@@ -558,7 +560,7 @@ fn state_machine(
             issues,
         ),
         max_fades: max_transitions + 1,
-        start_state_variable,
+        start,
     });
     (kind, vec![f.start_state_id as f32])
 }
@@ -613,6 +615,7 @@ fn state(
         enter_events: events(&f.enter_notify_events, issues),
         exit_events: events(&f.exit_notify_events, issues),
         enabled: f.enable,
+        probability: f.probability,
     });
     (kind, Vec::new())
 }

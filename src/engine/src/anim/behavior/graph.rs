@@ -83,6 +83,19 @@ pub(super) struct StateNode {
     pub enter_events: Vec<EventId>,
     pub exit_events: Vec<EventId>,
     pub enabled: bool,
+    /// The state's weight in a random start (`hkbStateMachineStateInfo::m_probability`).
+    pub probability: f32,
+}
+
+/// Where a state machine starts when it activates.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum StartPolicy {
+    /// The machine's `startStateId`.
+    StateId,
+    /// The state whose id the variable holds.
+    Variable(VariableId),
+    /// A random enabled state, weighted by the states' probabilities.
+    Random,
 }
 
 #[derive(Clone, Debug)]
@@ -91,8 +104,7 @@ pub(super) struct StateMachineNode {
     pub wildcards: Vec<Transition>,
     pub change_event: Option<EventId>,
     pub max_fades: usize,
-    /// The variable the start state id is read from on activation, instead of `startStateId`.
-    pub start_state_variable: Option<VariableId>,
+    pub start: StartPolicy,
 }
 
 #[derive(Clone, Debug)]
