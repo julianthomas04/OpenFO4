@@ -2241,6 +2241,7 @@ impl State {
             &mut sim,
             &mut character_gpu,
             screen_material,
+            settings.mouse_look,
         )?;
         timer.mark("first_person")?;
 
@@ -5520,6 +5521,10 @@ iMinGrassSize=30
 fGrassStartFadeDistance=3000.0
 fGrassMinStartFadeDistance=500.0
 fGrassMaxStartFadeDistance=8000.0
+[Controls]
+fMouseHeadingXScale=.03
+fMouseHeadingYScale=.025
+fMouseHeadingSensitivity=0.05
 ";
 
     /// [`FULL_INI`] with the settings in `overrides` (INI text) replaced.

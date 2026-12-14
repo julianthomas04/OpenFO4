@@ -21,6 +21,7 @@ use crate::rendering::texture_streaming::TextureStreamingConfig;
 use crate::rendering::ui_colour::UiColours;
 use crate::rendering::water::WaterConfig;
 use crate::rendering::world_streamer::MAX_GRIDS_TO_LOAD;
+use crate::sim::MouseLookSettings;
 use crate::video::MenuVideoSettings;
 
 /// The key the world is drawn with in first person: vanilla ignores `fDefaultWorldFOV` there.
@@ -83,6 +84,8 @@ pub struct GameSettings {
     pub menu_video: MenuVideoSettings,
     /// What E reaches and how long a hold grabs.
     pub pick: PickSettings,
+    /// How the view's turns reach the player's graph as mouse input.
+    pub mouse_look: MouseLookSettings,
 }
 
 impl GameSettings {
@@ -127,6 +130,7 @@ impl GameSettings {
             menu_music: MenuMusicSettings::from_ini(ini)?,
             menu_video: MenuVideoSettings::from_ini(ini)?,
             pick: PickSettings::from_ini(ini)?,
+            mouse_look: MouseLookSettings::from_ini(ini)?,
         })
     }
 }
@@ -182,6 +186,18 @@ mod tests {
         assert!((settings.pick.reach() - 30.0).abs() < 1e-5);
         assert!((settings.pick.radius() - 4.0).abs() < 1e-5);
         assert_eq!(settings.pick.grab_hold(), std::time::Duration::from_secs(1));
+    }
+
+    #[test]
+    fn the_mouse_look_settings_of_the_ini_reach_the_game_settings() {
+        let settings = GameSettings::from_ini(&ini_with("")).unwrap();
+        let controls = GameIni::from_texts([
+            "[Controls]\nfMouseHeadingXScale=.03\nfMouseHeadingYScale=.025\nfMouseHeadingSensitivity=0.05\n",
+        ]);
+        assert_eq!(
+            settings.mouse_look,
+            MouseLookSettings::from_ini(&controls).unwrap()
+        );
     }
 
     #[test]

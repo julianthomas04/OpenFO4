@@ -81,19 +81,19 @@ impl LocomotionTracker {
         );
         let look = &bindings.look;
         writes.extend(
-            look.turn_variables
+            look.turn_input_variables
                 .iter()
-                .map(|&name| (name, signals.turn_rate * look.scale)),
+                .map(|&name| (name, signals.turn_input * look.input_scale)),
         );
         writes.extend(
-            look.turn_left_variables
+            look.pitch_input_variables
                 .iter()
-                .map(|&name| (name, -signals.turn_rate * look.scale)),
+                .map(|&name| (name, signals.pitch_input * look.input_scale)),
         );
         writes.extend(
-            look.pitch_variables
+            look.turn_left_rate_variables
                 .iter()
-                .map(|&name| (name, signals.pitch_rate * look.scale)),
+                .map(|&name| (name, -signals.turn_rate * look.rate_scale)),
         );
         let jump_sync = if self.airborne {
             locomotion.jump_sync_falling
@@ -233,29 +233,56 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_right_turn_reaches_the_controller_variable_positive_and_turn_delta_negative() {
+    /// The first-person look variables one tick of `signals` writes, by name.
+    fn look_writes(signals: LocomotionSignals) -> impl Fn(&str) -> f32 {
         let mut writes = Vec::new();
         LocomotionTracker::default().update(
             &FIRST_PERSON_BINDINGS,
-            &LocomotionSignals {
-                turn_rate: 1.0,
-                ..grounded(0.0)
-            },
+            &signals,
             false,
             DT,
             &mut writes,
             &mut Vec::new(),
         );
-        let written = |variable: &str| {
+        move |variable: &str| {
             writes
                 .iter()
                 .find(|(name, _)| *name == variable)
-                .unwrap_or_else(|| panic!("{variable} is not written"))
+                .unwrap_or_else(|| panic!("{variable} is not written: {writes:?}"))
                 .1
-        };
-        assert!(written("fControllerXRaw") > 0.0, "{writes:?}");
-        assert_eq!(written("TurnDelta"), -written("fControllerXRaw"));
+        }
+    }
+
+    /// Logged in the original's graph: `fControllerXRaw` and `fControllerYRaw` reach ±100 at a
+    /// full input, right and up positive.
+    #[test]
+    fn the_look_input_reaches_the_controller_variables_with_100_at_a_full_input() {
+        for (turn_input, pitch_input) in [(1.0, -1.0), (-0.35, 0.45), (0.0, 0.0)] {
+            let written = look_writes(LocomotionSignals {
+                turn_input,
+                pitch_input,
+                ..grounded(0.0)
+            });
+            assert_eq!(written("fControllerXRaw"), 100.0 * turn_input);
+            assert_eq!(written("fControllerYRaw"), 100.0 * pitch_input);
+        }
+    }
+
+    /// Logged in the original's graph: `TurnDelta` is minus the turn rate in degrees per second.
+    #[test]
+    fn turn_delta_is_minus_the_turn_rate_in_degrees_per_second() {
+        for turn_rate in [1.0_f32, -0.5] {
+            let written = look_writes(LocomotionSignals {
+                turn_rate,
+                ..grounded(0.0)
+            });
+            let expected = -turn_rate.to_degrees();
+            assert!(
+                (written("TurnDelta") - expected).abs() < 1e-4,
+                "{turn_rate} rad/s: {}",
+                written("TurnDelta")
+            );
+        }
     }
 
     #[test]

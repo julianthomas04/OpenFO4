@@ -11,8 +11,10 @@ pub struct LocomotionSignals {
     pub sprinting: bool,
     /// Radians per second; positive turns right.
     pub turn_rate: f32,
-    /// Radians per second; positive looks up.
-    pub pitch_rate: f32,
+    /// This tick's turn input, in `[-1, 1]`: 1 is a full turn right, the most one tick can ask.
+    pub turn_input: f32,
+    /// This tick's pitch input, in `[-1, 1]`: 1 is a full look up, the most one tick can ask.
+    pub pitch_input: f32,
 }
 
 /// Something the actor decides to do; the animator plays it as the graphs allow.

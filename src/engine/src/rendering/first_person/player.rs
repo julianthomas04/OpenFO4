@@ -23,9 +23,9 @@ use crate::rendering::pipboy::screen_mapping::{ProjectedScreen, ScreenSurface};
 use crate::rendering::skinning::CharacterSystem;
 use crate::rendering::skinning::materials::{CharacterGpuContext, NodeMaterial};
 use crate::rendering::skinning::rig::{CreatureRig, ParsedAttachment, RigidAttachmentDef};
-use crate::sim::SimWorld;
 use crate::sim::pipboy::character::Sex;
 use crate::sim::player_anim::PlayerAnimation;
+use crate::sim::{MouseLookSettings, SimWorld};
 use crate::startup::StartupError;
 use crate::utils::error_once;
 
@@ -148,13 +148,14 @@ impl Wardrobe {
 impl FirstPersonPlayer {
     /// Starts the player's animation in `sim` and loads the body it poses, dressed as the player's
     /// race and equipment say, and the Pip-Boy on its wrist, whose screen draws with the material
-    /// `screen_material`.
+    /// `screen_material`. `mouse_look` turns the view's turns into the animation's look input.
     pub fn boot(
         asset_root: &str,
         db: DbClient,
         sim: &mut SimWorld,
         gpu: &mut CharacterGpuContext,
         screen_material: u32,
+        mouse_look: MouseLookSettings,
     ) -> Result<Self, StartupError> {
         let animation = load_first_person_animation(asset_root, &db)?;
         let weapon_keywords = db
@@ -171,7 +172,7 @@ impl FirstPersonPlayer {
             .filter_map(|weapon| Some((weapon.form_key, weapon.editor_id?)))
             .collect();
         sim.install_player_animation(Box::new(
-            PlayerAnimation::new(animation.animator, weapon_keywords)
+            PlayerAnimation::new(animation.animator, weapon_keywords, mouse_look)
                 .with_equip_sounds(equip_sounds)
                 .with_weapon_editor_ids(weapon_editor_ids),
         ));

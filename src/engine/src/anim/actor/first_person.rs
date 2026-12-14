@@ -30,10 +30,14 @@ const CHARACTER_FILE: &str = r"Characters\FirstPerson.hkx";
 /// The editor id of the player's race.
 pub const PLAYER_RACE: &str = "HumanRace";
 
-/// Graph look units per radian per second: degrees per second. UNCALIBRATED: the graphs saturate
-/// their turn and pitch blends at a few hundred units, which degrees per second of a brisk mouse
-/// turn reach; the scale of the original input is unconfirmed.
-const LOOK_UNITS_PER_RADIAN_PER_SECOND: f32 = 180.0 / std::f32::consts::PI;
+/// What `fControllerXRaw` and `fControllerYRaw` hold at a full look input: the saturation value
+/// logged from the original's graph variables in the running game (`GetAnimationVariableFloat`
+/// during clipped turns read exactly ±100.000). No setting was found that holds it.
+const CONTROLLER_RAW_AT_CLIP: f32 = 100.0;
+
+/// `TurnDelta` is the turn rate in degrees per second, as logged from the original's graph
+/// variable in the running game.
+const TURN_DELTA_PER_RADIAN_PER_SECOND: f32 = 180.0 / std::f32::consts::PI;
 
 pub const FIRST_PERSON_BINDINGS: GraphBindings = GraphBindings {
     locomotion: LocomotionBindings {
@@ -63,17 +67,17 @@ pub const FIRST_PERSON_BINDINGS: GraphBindings = GraphBindings {
         jump_fall: "jumpFall",
         jump_land: "jumpLand",
     },
+    // The original leaves its other look variables at rest in first person (logged:
+    // `fControllerXSum` and `fControllerYSum` 0.5, `PitchDeltaSmoothed` 0). Of them only
+    // `TurnDeltaSmoothed` and `PitchDeltaSmoothed` are read, by the 10mm graph's
+    // `VatsSpinningState`, which only `vatsSpinningStart` enters.
     look: LookBindings {
-        turn_variables: &["fControllerXRaw"],
-        // Assumed from the 10mm's graph (`GunBehavior`), which only agrees with itself if
-        // `TurnDelta` is positive turning left: its blends over `fControllerXRaw` put the right
-        // turn at +800 (`LookOffsetBlend`), those over `TurnDelta` put it at -300
-        // (`LookOffsetBlend03`) and -400 (`WPNTurnRightJiggleAdd Blend`), and the left turn
-        // jiggle, entered once the left turn clip of `LookOffsetBlend` ends, blends in towards
-        // `TurnDelta` +400.
-        turn_left_variables: &["TurnDelta"],
-        pitch_variables: &["fControllerYRaw"],
-        scale: LOOK_UNITS_PER_RADIAN_PER_SECOND,
+        turn_input_variables: &["fControllerXRaw"],
+        pitch_input_variables: &["fControllerYRaw"],
+        input_scale: CONTROLLER_RAW_AT_CLIP,
+        // Logged in the original's graph: positive turning left.
+        turn_left_rate_variables: &["TurnDelta"],
+        rate_scale: TURN_DELTA_PER_RADIAN_PER_SECOND,
     },
     constants: &[("IsFirstPerson", 1.0), ("IsPlayer", 1.0), ("bEquipOk", 1.0)],
     weapon: WeaponBindings {

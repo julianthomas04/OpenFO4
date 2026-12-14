@@ -118,7 +118,8 @@ fn root_graph() -> crate::anim::behavior::format::BehaviorFile {
 
 /// Idle and Run with foot marks, and a Jump state that `jumpStart` enters; numeric variables of
 /// several types that the bindings write; the turn the bindings write into `fControllerXRaw` damped
-/// into `TurnDeltaSmoothedDamped` with the gains of the 10mm graph's look damper.
+/// into `TurnDeltaSmoothedDamped` with the gains of the 10mm graph's look damper; the pitch they
+/// write into `fControllerYRaw`.
 fn unarmed_graph() -> crate::anim::behavior::format::BehaviorFile {
     let mut graph = Graph::new("Behaviors/Unarmed.hkx");
     let start = graph.event("moveStart");
@@ -131,6 +132,7 @@ fn unarmed_graph() -> crate::anim::behavior::format::BehaviorFile {
     graph.variable("iIsInSneak", "int32", json!(0));
     let turn = graph.variable("fControllerXRaw", "real", json!(0.0));
     let damped_turn = graph.variable("TurnDeltaSmoothedDamped", "real", json!(0.0));
+    graph.variable("fControllerYRaw", "real", json!(0.0));
     let damping = graph.node(
         "hkbDampingModifier",
         Some("LookDamping"),
@@ -395,7 +397,8 @@ fn non_finite_signals_and_time_steps_are_dropped_without_stopping_the_actor() {
     let broken = LocomotionSignals {
         speed: f32::INFINITY,
         turn_rate: f32::NAN,
-        pitch_rate: f32::NEG_INFINITY,
+        turn_input: f32::INFINITY,
+        pitch_input: f32::NEG_INFINITY,
         ..standing()
     };
     for dt in [DT, 0.0, f32::NAN] {

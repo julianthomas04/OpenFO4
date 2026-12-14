@@ -463,29 +463,30 @@ fn on_capture(in_view: Vec3) -> Vec2 {
     Vec2::new(in_view.x, -in_view.y) * focal / -in_view.z
 }
 
-/// The WEAPON joint relative to the Camera joint after `frames` drawn frames of 1/60 s in which
-/// the view turns at `look_rate` (radians per second, yaw and pitch) from a player holding the
-/// 10mm ready, with the [`WATCHED`] variables of the last frame.
+/// The WEAPON joint relative to the Camera joint after `frames` drawn frames of 1/60 s in each of
+/// which the view turns by `frame_turn` (radians, yaw right and pitch up) from a player holding
+/// the 10mm ready, with the [`WATCHED`] variables of every frame.
 fn weapon_after_looking(
     install: &Install,
-    look_rate: Vec2,
+    frame_turn: Vec2,
     frames: usize,
-) -> (Vec3, [f32; WATCHED.len()]) {
+) -> (Vec3, Vec<[f32; WATCHED.len()]>) {
     let joints = Joints::new(install);
     let dressed = player_with_dev_equip(install, TEN_MM);
     assert_gun_ready("dev equip", &dressed);
     let mut sim = dressed.sim;
     let mut look = Vec2::ZERO;
+    let mut variables = Vec::with_capacity(frames);
     for _ in 0..frames {
-        look += look_rate * NOMINAL_FRAME_SECONDS;
+        look += frame_turn;
         sim.apply(SimCommand::SetPlayerInput(PlayerInput {
             yaw: look.x,
             pitch: look.y,
             ..still()
         }));
         sim.tick(NOMINAL_FRAME_SECONDS);
+        variables.push(WATCHED.map(|name| sim.player_graph_variable(name).unwrap_or(f32::NAN)));
     }
-    let variables = WATCHED.map(|name| sim.player_graph_variable(name).unwrap_or(f32::NAN));
     (joints.weapon_in_view(&sim).0, variables)
 }
 
@@ -493,51 +494,54 @@ fn weapon_after_looking(
 /// about z, so their shift lands where it does on screen only if it turns with the joint. The
 /// expected offsets are the forward kinematics of the clips' end poses on the first-person rig
 /// under that rule (`self-animation_turn-implementation-plan.md`, step 1); their directions match
-/// vanilla's turns and pitches. 40 graph units is a turn of 40 degrees per second, the scale the
-/// look bindings write today.
+/// vanilla's turns and pitches. 40 graph units are 8 mouse counts per drawn frame at
+/// `fMouseHeadingNormalizeMax` 20.
 #[test]
 #[ignore = "needs the converted first-person behaviors, clips and database in the install"]
 fn a_settled_look_offset_moves_the_10mm_where_its_turn_and_pitch_clips_put_it() {
     const SETTLE_FRAMES: usize = 150;
     const LOOK_UNITS: f32 = 40.0;
+    const LOOK_COUNTS: f32 = 8.0;
     const TURN_DAMPED: usize = 1;
     const PITCH_DAMPED: usize = 3;
     let install = Install::open();
-    let rate = LOOK_UNITS.to_radians();
+    let mouse_look = install.mouse_look();
+    let turn = |counts_right_up: Vec2| mouse_look.view_turn_of_counts(counts_right_up);
     let (rest, _) = weapon_after_looking(&install, Vec2::ZERO, SETTLE_FRAMES);
     let rest = on_capture(rest);
     let mut failures = Vec::new();
-    for (name, look_rate, damped, expected) in [
+    for (name, frame_turn, damped, expected) in [
         (
             "turn right",
-            Vec2::new(rate, 0.0),
+            turn(Vec2::new(LOOK_COUNTS, 0.0)),
             (TURN_DAMPED, LOOK_UNITS),
             Vec2::new(18.2, -6.5),
         ),
         (
             "turn left",
-            Vec2::new(-rate, 0.0),
+            turn(Vec2::new(-LOOK_COUNTS, 0.0)),
             (TURN_DAMPED, -LOOK_UNITS),
             Vec2::new(-8.0, -3.8),
         ),
         (
             "pitch up",
-            Vec2::new(0.0, rate),
+            turn(Vec2::new(0.0, LOOK_COUNTS)),
             (PITCH_DAMPED, LOOK_UNITS),
             Vec2::new(0.2, -7.6),
         ),
         (
             "pitch down",
-            Vec2::new(0.0, -rate),
+            turn(Vec2::new(0.0, -LOOK_COUNTS)),
             (PITCH_DAMPED, -LOOK_UNITS),
             Vec2::new(-0.7, 1.3),
         ),
     ] {
-        let (weapon, variables) = weapon_after_looking(&install, look_rate, SETTLE_FRAMES);
+        let (weapon, variables) = weapon_after_looking(&install, frame_turn, SETTLE_FRAMES);
+        let last = variables.last().expect("frames");
         let (index, settled) = damped;
         assert!(
-            (variables[index] - settled).abs() < 0.01 * LOOK_UNITS,
-            "{name}: {} has not settled at {settled}: {variables:?}",
+            (last[index] - settled).abs() < 0.01 * LOOK_UNITS,
+            "{name}: {} has not settled at {settled}: {last:?}",
             WATCHED[index]
         );
         let offset = on_capture(weapon) - rest;
@@ -550,6 +554,32 @@ fn a_settled_look_offset_moves_the_10mm_where_its_turn_and_pitch_clips_put_it() 
         }
     }
     assert!(failures.is_empty(), "{failures:#?}");
+}
+
+/// The 10mm graph's own look damper on a turn of 2.5 degrees per drawn frame, 22 mouse counts,
+/// clipped: vanilla's `TurnDeltaSmoothedDamped` overshot to 121.388 at the damper's 30th update
+/// and stood at 99.830 at its 79th, logged from its graph in the running game (graph probe,
+/// trial T270, `fControllerXRaw` 100 throughout).
+#[test]
+#[ignore = "needs the converted first-person behaviors, clips and database in the install"]
+fn a_clipped_turn_damps_as_vanillas_logged_look_variables() {
+    const RAW: usize = 0;
+    const DAMPED: usize = 1;
+    let install = Install::open();
+    let (_, variables) = weapon_after_looking(&install, Vec2::new(2.5_f32.to_radians(), 0.0), 80);
+    assert!(
+        variables
+            .iter()
+            .all(|frame| (frame[RAW] - 100.0).abs() < 1e-3),
+        "{variables:?}"
+    );
+    for (update, logged) in [(30, 121.388), (79, 99.830)] {
+        let damped = variables[update - 1][DAMPED];
+        assert!(
+            (damped - logged).abs() < 1e-3,
+            "update {update}: {damped}, logged {logged}"
+        );
+    }
 }
 
 #[test]

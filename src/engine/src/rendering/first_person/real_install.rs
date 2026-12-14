@@ -56,6 +56,13 @@ impl Install {
         }
     }
 
+    /// The mouse look settings of the install's INI cascade.
+    fn mouse_look(&self) -> crate::sim::MouseLookSettings {
+        crate::rendering::game_settings::GameSettings::load(Path::new(&self.assets))
+            .expect("the install's INI settings")
+            .mouse_look
+    }
+
     fn paths(&self, sex: Sex, worn: &[String]) -> Vec<String> {
         body_paths(&self.assets, &self.db, &self.race, sex, worn)
             .unwrap_or_else(|error| panic!("{error}"))
@@ -428,6 +435,7 @@ mod raised_pipboy {
             sim.install_player_animation(Box::new(PlayerAnimation::new(
                 animation.animator,
                 install.db.get_weapon_keywords().expect("weapon keywords"),
+                install.mouse_look(),
             )));
             let sim = spawned_at(sim, SPAWN_AT);
             let skeleton = ClipLibrary::open(&install.assets, FIRST_PERSON_ASSETS_DIR)

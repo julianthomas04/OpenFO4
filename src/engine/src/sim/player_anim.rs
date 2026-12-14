@@ -12,7 +12,7 @@ use glam::Vec2;
 use super::pipboy::{ItemId, PipBoyModel, PipBoyPresence};
 use super::player::PlayerState;
 use super::ready_weapon::{ReadyEdge, ReadyKey};
-use super::{FIXED_DT, MAX_FRAME_SECONDS, SimWorld};
+use super::{FIXED_DT, MAX_FRAME_SECONDS, MouseLookSettings, SimWorld};
 use crate::anim::actor::{ActorAnimator, ActorCommand, ActorEvent, FootMark, LocomotionSignals};
 use crate::anim::skeleton::Trs;
 use crate::assets::db::weapon_sounds::WeaponEquipSounds;
@@ -83,26 +83,29 @@ struct Seen {
     pipboy_open: bool,
 }
 
-/// How fast the view turns, measured once per drawn frame, the cadence the view changes and the
-/// animation steps at.
+/// How far and how fast the view turned, measured once per drawn frame, the cadence the view
+/// changes and the animation steps at.
 #[derive(Clone, Copy, Debug, Default)]
-struct LookRate {
+struct LookMotion {
     /// Yaw and pitch at the last measured frame.
     previous: Option<Vec2>,
-    /// Yaw and pitch per second.
+    /// Yaw and pitch change over the last measured frame, radians.
+    turn: Vec2,
+    /// `turn` per second of that frame.
     rate: Vec2,
 }
 
-impl LookRate {
+impl LookMotion {
     /// Takes the view (`look`: yaw and pitch) at the end of a drawn frame that took `frame_dt`
-    /// seconds. A frame without time keeps the last rate and leaves its turn to the next frame.
+    /// seconds. A frame without time keeps the last measure and leaves its turn to the next frame.
     fn observe(&mut self, look: Vec2, frame_dt: f32) {
         let Some(previous) = self.previous else {
             self.previous = Some(look);
             return;
         };
         if frame_dt.is_finite() && frame_dt > 0.0 {
-            self.rate = Vec2::new(wrap_angle(look.x - previous.x), look.y - previous.y) / frame_dt;
+            self.turn = Vec2::new(wrap_angle(look.x - previous.x), look.y - previous.y);
+            self.rate = self.turn / frame_dt;
             self.previous = Some(look);
         }
     }
@@ -113,7 +116,8 @@ pub struct PlayerAnimation {
     animator: Box<ActorAnimator>,
     weapon_keywords: HashMap<String, Vec<String>>,
     seen: Seen,
-    look_rate: LookRate,
+    look_motion: LookMotion,
+    mouse_look: MouseLookSettings,
     /// Commands for the next step.
     commands: Vec<ActorCommand>,
     events: Vec<ActorEvent>,
@@ -134,15 +138,18 @@ pub struct PlayerAnimation {
 }
 
 impl PlayerAnimation {
+    /// `mouse_look` turns the view's turn per drawn frame into the graph's look input.
     pub fn new(
         animator: Box<ActorAnimator>,
         weapon_keywords: HashMap<String, Vec<String>>,
+        mouse_look: MouseLookSettings,
     ) -> Self {
         Self {
             animator,
             weapon_keywords,
             seen: Seen::default(),
-            look_rate: LookRate::default(),
+            look_motion: LookMotion::default(),
+            mouse_look,
             commands: Vec::new(),
             events: Vec::new(),
             presence: PipBoyPresence::Down,
@@ -283,9 +290,9 @@ impl PlayerAnimation {
     }
 
     /// Takes the view at the end of a drawn frame of `frame_dt` seconds; the frame's step turns
-    /// at the rate it measures.
+    /// by the turn it measures.
     pub(super) fn observe_look(&mut self, yaw: f32, pitch: f32, frame_dt: f32) {
-        self.look_rate.observe(Vec2::new(yaw, pitch), frame_dt);
+        self.look_motion.observe(Vec2::new(yaw, pitch), frame_dt);
     }
 
     fn step(&mut self, observation: &PlayerObservation<'_>, dt: f32) {
@@ -379,15 +386,16 @@ impl PlayerAnimation {
     }
 
     fn signals(&self, observation: &PlayerObservation<'_>) -> LocomotionSignals {
-        let rates = self.look_rate.rate;
+        let look_input = self.mouse_look.frame_input(self.look_motion.turn);
         LocomotionSignals {
             speed: observation.velocity.length(),
             direction: travel_direction(observation.velocity, observation.yaw),
             grounded: observation.grounded,
             sneaking: observation.sneaking,
             sprinting: observation.sprinting,
-            turn_rate: rates.x,
-            pitch_rate: rates.y,
+            turn_rate: self.look_motion.rate.x,
+            turn_input: look_input.x,
+            pitch_input: look_input.y,
         }
     }
 }
@@ -545,7 +553,7 @@ impl SimWorld {
     pub(crate) fn player_turn_rate(&self) -> Option<f32> {
         self.player_animation
             .as_deref()
-            .map(|animation| animation.look_rate.rate.x)
+            .map(|animation| animation.look_motion.rate.x)
     }
 
     /// The player's animation events since the last drain, in order.
@@ -660,6 +668,7 @@ mod tests {
     use super::*;
     use crate::anim::actor::WeaponStance;
     use crate::anim::actor::tests::test_animator;
+    use crate::sim::mouse_look::tests::{original_settings, pitch_of_counts, yaw_of_counts};
     use crate::sim::pipboy::PipBoyAction;
     use crate::sim::pipboy::inventory::{
         InventoryCategory, InventoryItem, ItemDetails, WeaponStats,
@@ -670,12 +679,21 @@ mod tests {
     };
     use crate::sim::{FIXED_DT, MAX_SUBSTEPS_PER_TICK, PlayerInput, SimCommand};
 
+    /// The test animator with the original's mouse look settings.
+    fn test_animation(weapon_keywords: HashMap<String, Vec<String>>) -> PlayerAnimation {
+        PlayerAnimation::new(
+            Box::new(test_animator()),
+            weapon_keywords,
+            original_settings(),
+        )
+    }
+
     fn animated_player() -> SimWorld {
         let mut sim = spawned_at(flat_world(), SPAWN_AT);
-        sim.install_player_animation(Box::new(PlayerAnimation::new(
-            Box::new(test_animator()),
-            HashMap::from([("gun".to_owned(), vec!["kw".to_owned()])]),
-        )));
+        sim.install_player_animation(Box::new(test_animation(HashMap::from([(
+            "gun".to_owned(),
+            vec!["kw".to_owned()],
+        )]))));
         tick(&mut sim, 2);
         sim
     }
@@ -735,10 +753,7 @@ mod tests {
     fn the_player_has_a_pose_only_once_animated_and_placed() {
         let mut pose = Vec::new();
         let mut sim = flat_world();
-        sim.install_player_animation(Box::new(PlayerAnimation::new(
-            Box::new(test_animator()),
-            HashMap::new(),
-        )));
+        sim.install_player_animation(Box::new(test_animation(HashMap::new())));
         assert!(sim.player_pose(&mut pose).is_none(), "not placed yet");
         let sim = spawned_at(sim, SPAWN_AT);
         assert!(sim.player_pose(&mut pose).is_some());
@@ -952,7 +967,7 @@ mod tests {
 
     #[test]
     fn a_raise_the_graph_never_reports_counts_as_up_after_the_timeout() {
-        let mut animation = PlayerAnimation::new(Box::new(test_animator()), HashMap::new());
+        let mut animation = test_animation(HashMap::new());
         animation.presence = PipBoyPresence::Raising;
         animation.follow_presence(0, RAISE_TIMEOUT_SECONDS);
         assert_eq!(
@@ -1006,11 +1021,8 @@ mod tests {
             },
         )]);
         sim.install_player_animation(Box::new(
-            PlayerAnimation::new(
-                Box::new(test_animator()),
-                HashMap::from([("gun".to_owned(), vec!["kw".to_owned()])]),
-            )
-            .with_equip_sounds(sounds),
+            test_animation(HashMap::from([("gun".to_owned(), vec!["kw".to_owned()])]))
+                .with_equip_sounds(sounds),
         ));
         tick(&mut sim, 2);
         let gun = sim.pipboy.inventory.insert(gun());
@@ -1266,10 +1278,7 @@ mod tests {
             glam::Vec3::new(5.0, 10.0, 50.0),
         );
         let mut sim = spawned_at(world_with(&[wall]), SPAWN_AT);
-        sim.install_player_animation(Box::new(PlayerAnimation::new(
-            Box::new(test_animator()),
-            HashMap::new(),
-        )));
+        sim.install_player_animation(Box::new(test_animation(HashMap::new())));
         hold(&mut sim, running(0.0));
         tick(&mut sim, 40);
         assert!(position(&sim).x > 205.0, "the player should be at the wall");
@@ -1501,21 +1510,152 @@ mod tests {
             .collect()
     }
 
-    /// Every drawn frame steps the graph once at the frame's turn rate, also the frames that run
-    /// no fixed step and those that run two.
+    /// The test graph's look variables after a drawn frame.
+    #[derive(Clone, Copy, Debug)]
+    struct LookVariables {
+        turn: f32,
+        pitch: f32,
+        damped_turn: f32,
+    }
+
+    /// Runs drawn frames of (seconds, view turn: yaw right and pitch up in radians) and returns
+    /// the test graph's look variables after each.
+    fn look_frames(frames: impl IntoIterator<Item = (f32, Vec2)>) -> Vec<LookVariables> {
+        let mut sim = animated_player();
+        let mut look = Vec2::ZERO;
+        frames
+            .into_iter()
+            .map(|(frame_dt, turn)| {
+                look += turn;
+                hold(
+                    &mut sim,
+                    PlayerInput {
+                        yaw: look.x,
+                        pitch: look.y,
+                        ..PlayerInput::default()
+                    },
+                );
+                sim.tick(frame_dt);
+                let variable = |name| sim.player_graph_variable(name).expect(name);
+                LookVariables {
+                    turn: variable("fControllerXRaw"),
+                    pitch: variable("fControllerYRaw"),
+                    damped_turn: variable("TurnDeltaSmoothedDamped"),
+                }
+            })
+            .collect()
+    }
+
+    /// Logged in the original's graph: `fControllerXRaw` is 100 times a drawn frame's mouse counts
+    /// over 20, whatever the frame's time. Every drawn frame steps the graph once with its own
+    /// counts, also the frames that run no fixed step and those that run two.
     #[test]
-    fn a_steady_turn_writes_the_same_turn_in_every_drawn_frame() {
-        let written = steady_turn(&UNEVEN_FRAMES);
-        let first = written[0].0;
-        assert!(first > 0.0, "a right turn writes a positive turn: {first}");
-        for (frame, (turn, _)) in written.iter().enumerate() {
-            assert!((turn - first).abs() < 1e-3 * first, "frame {frame}: {turn}");
-        }
-        let damped: Vec<f32> = written.iter().map(|(_, damped)| *damped).collect();
-        assert!(
-            damped.windows(2).all(|pair| pair[1] > pair[0]),
-            "the damped turn moves on in every frame: {damped:?}"
+    fn the_same_counts_in_frames_of_any_time_write_the_same_turn_and_step_the_damper_once_each() {
+        let written = look_frames(
+            UNEVEN_FRAMES
+                .into_iter()
+                .map(|frame_dt| (frame_dt, Vec2::new(yaw_of_counts(6.0), 0.0))),
         );
+        for (frame, variables) in written.iter().enumerate() {
+            assert!(
+                (variables.turn - 30.0).abs() < 1e-3,
+                "frame {frame}: {variables:?}"
+            );
+        }
+        assert!(
+            written
+                .windows(2)
+                .all(|pair| pair[1].damped_turn > pair[0].damped_turn),
+            "the damped turn moves on in every frame: {written:?}"
+        );
+    }
+
+    /// A view turning at a steady rate turns further in a longer frame, so the frame writes more.
+    #[test]
+    fn a_steady_turn_rate_writes_a_turn_in_proportion_to_each_frame_time() {
+        const TURN_RATE: f32 = 0.5;
+        let written = look_frames(
+            UNEVEN_FRAMES
+                .into_iter()
+                .map(|frame_dt| (frame_dt, Vec2::new(TURN_RATE * frame_dt, 0.0))),
+        );
+        let per_second = TURN_RATE / yaw_of_counts(1.0) * 5.0;
+        for (frame_dt, variables) in UNEVEN_FRAMES.into_iter().zip(&written) {
+            let expected = per_second * frame_dt;
+            assert!(expected < 100.0, "the frame must not clip: {expected}");
+            assert!(
+                (variables.turn - expected).abs() < 1e-3 * expected,
+                "{frame_dt} s: {variables:?}, expected {expected}"
+            );
+        }
+    }
+
+    /// `fControllerXRaw` and `fControllerYRaw` as logged in the original's graph: 100 times the
+    /// frame's counts over 20, clamped at ±100; right and up positive; a degree of yaw is 8.82
+    /// counts, of pitch 15.75.
+    #[test]
+    fn the_controller_variables_are_five_per_count_up_to_100_right_and_up_positive() {
+        let degrees = f32::to_radians;
+        let cases = [
+            (Vec2::new(yaw_of_counts(1.0), 0.0), (5.0, 0.0)),
+            (Vec2::new(-yaw_of_counts(13.0), 0.0), (-65.0, 0.0)),
+            (Vec2::new(yaw_of_counts(20.0), 0.0), (100.0, 0.0)),
+            (Vec2::new(degrees(5.0), 0.0), (100.0, 0.0)),
+            (Vec2::new(degrees(-5.0), 0.0), (-100.0, 0.0)),
+            (Vec2::new(0.0, degrees(1.0)), (0.0, 78.74)),
+            (Vec2::new(0.0, -pitch_of_counts(4.0)), (0.0, -20.0)),
+            (Vec2::new(0.0, degrees(1.3)), (0.0, 100.0)),
+            (Vec2::new(0.0, degrees(-1.3)), (0.0, -100.0)),
+        ];
+        let written = look_frames(cases.iter().map(|&(turn, _)| (1.0 / 40.0, turn)));
+        for ((turn, (x, y)), variables) in cases.iter().zip(&written) {
+            assert!(
+                (variables.turn - x).abs() < 0.01 && (variables.pitch - y).abs() < 0.01,
+                "{turn}: {variables:?}, expected {x} and {y}"
+            );
+        }
+    }
+
+    /// The vanilla trial T270 of the graph probe (`self-animation_turn-reading-3.md`): mouse
+    /// counts of its input log in frames of the 25.7 ms the logged damper updates took. Every
+    /// frame holds 47 counts or more, so the logged `fControllerXRaw` reads 100 throughout and
+    /// `TurnDeltaSmoothedDamped` the logged values at the updates the log caught.
+    #[test]
+    fn the_counts_of_the_vanilla_trial_t270_write_its_logged_look_variables() {
+        const FRAME_SECONDS: f32 = 0.0257;
+        const COUNTS: [f32; 33] = [
+            71.0, 48.0, 71.0, 48.0, 48.0, 71.0, 48.0, 47.0, 72.0, 48.0, 71.0, 48.0, 48.0, 71.0,
+            48.0, 47.0, 72.0, 48.0, 71.0, 48.0, 48.0, 71.0, 48.0, 47.0, 72.0, 48.0, 47.0, 72.0,
+            47.0, 48.0, 72.0, 47.0, 72.0,
+        ];
+        /// (update, logged `TurnDeltaSmoothedDamped`).
+        const LOGGED: [(usize, f32); 10] = [
+            (2, 19.598),
+            (5, 46.297),
+            (8, 67.889),
+            (11, 84.888),
+            (14, 97.854),
+            (17, 107.361),
+            (24, 119.156),
+            (27, 120.945),
+            (30, 121.388),
+            (33, 120.834),
+        ];
+        let written = look_frames(
+            COUNTS
+                .into_iter()
+                .map(|counts| (FRAME_SECONDS, Vec2::new(yaw_of_counts(counts), 0.0))),
+        );
+        for (frame, variables) in written.iter().enumerate() {
+            assert_eq!(variables.turn, 100.0, "frame {frame}: {variables:?}");
+        }
+        for (update, logged) in LOGGED {
+            let damped = written[update - 1].damped_turn;
+            assert!(
+                (damped - logged).abs() < 1e-3,
+                "update {update}: {damped}, logged {logged}"
+            );
+        }
     }
 
     /// The look sway rises over the same number of frames at any frame rate in the original
@@ -1542,20 +1682,24 @@ mod tests {
 
     #[test]
     fn the_first_view_and_a_frame_without_time_measure_no_turn() {
-        let mut rate = LookRate::default();
-        rate.observe(Vec2::new(1.0, 0.2), FIXED_DT);
+        let mut motion = LookMotion::default();
+        motion.observe(Vec2::new(1.0, 0.2), FIXED_DT);
         assert_eq!(
-            rate.rate,
-            Vec2::ZERO,
+            (motion.turn, motion.rate),
+            (Vec2::ZERO, Vec2::ZERO),
             "nothing to compare the first view with"
         );
-        rate.observe(Vec2::new(1.1, 0.2), 0.0);
-        assert_eq!(rate.rate, Vec2::ZERO, "no time, no rate");
-        rate.observe(Vec2::new(1.2, 0.2), 0.1);
+        motion.observe(Vec2::new(1.1, 0.2), 0.0);
+        assert_eq!(
+            (motion.turn, motion.rate),
+            (Vec2::ZERO, Vec2::ZERO),
+            "no time, no turn"
+        );
+        motion.observe(Vec2::new(1.2, 0.1), 0.1);
         assert!(
-            rate.rate.abs_diff_eq(Vec2::new(2.0, 0.0), 1e-4),
-            "the turn of the frame without time counts towards the next: {}",
-            rate.rate
+            motion.turn.abs_diff_eq(Vec2::new(0.2, -0.1), 1e-5)
+                && motion.rate.abs_diff_eq(Vec2::new(2.0, -1.0), 1e-4),
+            "the turn of the frame without time counts towards the next: {motion:?}"
         );
     }
 
@@ -1591,10 +1735,7 @@ mod tests {
     #[test]
     fn while_the_player_is_not_placed_the_pipboy_is_up_while_open() {
         let mut sim = flat_world();
-        sim.install_player_animation(Box::new(PlayerAnimation::new(
-            Box::new(test_animator()),
-            HashMap::new(),
-        )));
+        sim.install_player_animation(Box::new(test_animation(HashMap::new())));
         sim.apply(SimCommand::PipBoy(PipBoyAction::Open));
         assert_eq!(sim.pipboy_presence(), PipBoyPresence::Up);
         sim.tick(FIXED_DT);

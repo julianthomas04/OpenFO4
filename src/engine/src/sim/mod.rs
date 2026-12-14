@@ -21,6 +21,7 @@ pub mod hud;
 mod inventory_event;
 mod kinematic;
 mod mirror;
+pub mod mouse_look;
 mod physics;
 pub mod pipboy;
 mod player;
@@ -61,6 +62,7 @@ pub use hud::{
     CompassFeed, CompassMarker, CompassMarkerKind, CrosshairState, HudSnapshot, MeterFill,
 };
 pub use inventory_event::{InventoryEvent, ItemGrantError};
+pub use mouse_look::MouseLookSettings;
 pub use physics::pick::{PickClass, PickRay};
 pub use player::{CENTER_ABOVE_FEET, EyeHeights, EyeHeightsError, PlayerMovement};
 pub use quests::{

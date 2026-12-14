@@ -89,6 +89,13 @@ impl Install {
         }
     }
 
+    /// The mouse look settings of the install's INI cascade.
+    pub(super) fn mouse_look(&self) -> crate::sim::MouseLookSettings {
+        crate::rendering::game_settings::GameSettings::load(std::path::Path::new(&self.assets))
+            .expect("the install's INI settings")
+            .mouse_look
+    }
+
     pub(super) fn skeleton(&self) -> Skeleton {
         ClipLibrary::open(&self.assets, FIRST_PERSON_ASSETS_DIR)
             .expect("first-person clip index")
@@ -693,6 +700,7 @@ pub(super) fn animated_player(install: &Install) -> SimWorld {
     sim.install_player_animation(Box::new(PlayerAnimation::new(
         animation.animator,
         install.db.get_weapon_keywords().expect("weapon keywords"),
+        install.mouse_look(),
     )));
     sim
 }
