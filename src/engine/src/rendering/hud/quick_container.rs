@@ -20,9 +20,9 @@
 //! - The placement for the list's size (`PositionForListSize`, see [`ListPlacement`]): the header,
 //!   the upper bracket, the rows and the top of the background move down by the row clips' pitch
 //!   for every clip the list leaves empty; the lower bracket and the hint row stay. A list of one
-//!   stack, and a container emptied while looked into, keep the placement before them
-//!   ([`ListPlacement::rows_for`] says which cases are measured), and a load forgets it
-//!   ([`QuickContainerWidget::forget_placement`]).
+//!   stack keeps the placement before it but takes at least two rows, a container emptied while
+//!   looked into keeps it ([`ListPlacement::rows_for`] says which cases are measured), and a load
+//!   forgets it ([`QuickContainerWidget::forget_placement`]).
 //! - The hint row `ButtonHintBar_mc`: the hints of the widget's `new BSButtonHintData` literals,
 //!   laid out and greyed out by the shared button hint component ([`HintRowSpec`]); boot refuses
 //!   a layout that turns the bar's own brackets or background on.
@@ -348,6 +348,18 @@ struct ListPlacement {
     least_rows: usize,
 }
 
+/// The fewest rows the frame is laid out for while the list holds one stack: a list of one stack
+/// keeps the rows laid out before it, but never takes the one-row place. Measured in the original,
+/// as the upper bracket line at 1280 x 720 stage units, in job `20261214-1215-cl_quick`
+/// (`cl_quick`) unless named otherwise: the cabinet's list rebuilt with one stack after a list of
+/// four stayed at the four-row place (252.0); a take that left one of two stayed at the two-row
+/// place (312.0); the desk, aimed at while empty (the one-row place, 342.4, as job 0c measured for
+/// the same desk and pose), showed the two-row place (312.0, frames `q1_desk_a` to `c`) once it
+/// held one stack while still aimed at; job `job2a_short_list` built a list of one stack at the
+/// two-row place (312.0); and a list emptied while looked into kept its place. No reading of the
+/// script's literals gives this; it is taken as the executable's.
+const ONE_STACK_LEAST_ROWS: usize = 2;
+
 /// The size the frame was last laid out for, and for which container.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Placed {
@@ -392,21 +404,11 @@ impl ListPlacement {
     /// The size the frame is laid out for when a list `len` long of `container` shows, after it
     /// was laid out as `previous`:
     /// - Two stacks or more: that many rows, at most the clips (the reading above).
-    /// - One stack of the container laid out before: the frame keeps its layout. Measured in the
-    ///   original (job `cl_quick`, the same cabinet each time): rebuilt with one stack after a
-    ///   list of four it stayed at the four-row place (upper bracket line 252.0), left with one
-    ///   of two by a take it stayed at the two-row place (312.0); the one-row place (342.4) never
-    ///   showed for one stack. No reading of the script's literals gives this; it is taken as the
-    ///   executable's.
-    /// - One stack of another container: the frame keeps its layout as well. Assumption,
-    ///   unmeasured: no frame shows one stack of a container aimed at after another; keeping the
-    ///   layout is the measured one-stack behaviour, while a size of its own would need a place
-    ///   for one stack that no frame shows.
-    /// - One stack with no layout before it: the authored layout, the full list's. Assumption,
-    ///   unmeasured: job `cl_quick` showed its first frames (`q1_desk_a` to `c`, one stack at the
-    ///   two-row place) after the same desk had been aimed at from the same pose before its
-    ///   inventory was reset (script lines 23 to 24), so they follow an earlier list of unknown
-    ///   size and do not show a first list.
+    /// - One stack: the rows laid out before, but at least [`ONE_STACK_LEAST_ROWS`], which says
+    ///   where this is measured. With no layout before (the first list after a load) that is
+    ///   [`ONE_STACK_LEAST_ROWS`] itself. Assumption, unmeasured: the rule's prediction for that
+    ///   case and for one stack of a container other than the one laid out before; no frame shows
+    ///   either.
     /// - No stack: the empty-list size for a container other than the one laid out before
     ///   (measured in the original, job `cl_search`: an empty desk aimed at after a two-row
     ///   cabinet at 342.4), and the layout kept when the same container empties (measured, job
@@ -416,8 +418,10 @@ impl ListPlacement {
         match (len, previous) {
             (0, Some(placed)) if placed.container == container => placed.rows,
             (0, _) => self.least_rows,
-            (1, Some(placed)) => placed.rows,
-            (1, None) => self.clips,
+            (1, previous) => previous
+                .map_or(ONE_STACK_LEAST_ROWS, |placed| placed.rows)
+                .max(ONE_STACK_LEAST_ROWS)
+                .min(self.clips),
             _ => len.min(self.clips),
         }
     }
@@ -1347,7 +1351,7 @@ pub(super) mod tests {
     fn expected_shift(rows: usize) -> f32 {
         let laid_out_for = match rows {
             0 => 1,
-            1 => CLIPS,
+            1 => ONE_STACK_LEAST_ROWS,
             more => more.min(CLIPS),
         };
         (ROW_PITCH as f32) * (CLIPS - laid_out_for) as f32
@@ -1803,37 +1807,6 @@ pub(super) mod tests {
         widget.items()[0].geometry.top - (HEADER_AT.1 as f32 - 2.0)
     }
 
-    #[test]
-    fn one_stack_and_a_container_emptied_while_looked_into_keep_the_frame_where_it_was() {
-        let mut widget = widget();
-        let pitch = ROW_PITCH as f32;
-        let (one, two, four) = (parts(1), parts(2), parts(4));
-        let mut revision = 0;
-        let mut show = |widget: &mut QuickContainerWidget, container, stacks: &[InventoryItem]| {
-            revision += 1;
-            update(
-                widget,
-                Some(QuickLootSnapshot {
-                    container,
-                    revision,
-                    ..view(stacks)
-                }),
-            );
-            header_shift(widget)
-        };
-
-        assert_close(show(&mut widget, CONTAINER, &one), 0.0);
-        assert_close(show(&mut widget, CONTAINER, &four), pitch);
-        update(&mut widget, None);
-        assert_close(show(&mut widget, CONTAINER, &one), pitch);
-        assert_close(show(&mut widget, CONTAINER, &two), 3.0 * pitch);
-        assert_close(show(&mut widget, CONTAINER, &one), 3.0 * pitch);
-        assert_close(show(&mut widget, CONTAINER, &[]), 3.0 * pitch);
-        update(&mut widget, None);
-        assert_close(show(&mut widget, OTHER_CONTAINER, &[]), 4.0 * pitch);
-        assert_close(show(&mut widget, OTHER_CONTAINER, &one), 4.0 * pitch);
-    }
-
     /// Shows `stacks` of `container` as list `revision` and returns the header's shift.
     fn shift_for(
         widget: &mut QuickContainerWidget,
@@ -1852,33 +1825,102 @@ pub(super) mod tests {
         header_shift(widget)
     }
 
+    /// The header's shift for the frame laid out for `rows`.
+    fn shift_of_rows(rows: usize) -> f32 {
+        ROW_PITCH as f32 * (CLIPS - rows) as f32
+    }
+
+    #[test]
+    fn one_stack_after_a_list_of_four_keeps_the_four_row_place() {
+        let mut widget = widget();
+        shift_for(&mut widget, CONTAINER, &parts(4), 1);
+        update(&mut widget, None);
+
+        assert_close(
+            shift_for(&mut widget, CONTAINER, &parts(1), 2),
+            shift_of_rows(4),
+        );
+    }
+
+    #[test]
+    fn one_stack_left_by_a_take_from_two_keeps_the_two_row_place() {
+        let mut widget = widget();
+        shift_for(&mut widget, CONTAINER, &parts(2), 1);
+
+        assert_close(
+            shift_for(&mut widget, CONTAINER, &parts(1), 2),
+            shift_of_rows(2),
+        );
+    }
+
+    #[test]
+    fn one_stack_in_a_container_shown_empty_takes_the_two_row_place() {
+        let mut widget = widget();
+        assert_close(shift_for(&mut widget, CONTAINER, &[], 1), shift_of_rows(1));
+
+        assert_close(
+            shift_for(&mut widget, CONTAINER, &parts(1), 2),
+            shift_of_rows(ONE_STACK_LEAST_ROWS),
+        );
+    }
+
+    #[test]
+    fn a_first_list_of_one_stack_takes_the_two_row_place() {
+        let mut widget = widget();
+
+        assert_close(
+            shift_for(&mut widget, CONTAINER, &parts(1), 1),
+            shift_of_rows(ONE_STACK_LEAST_ROWS),
+        );
+    }
+
+    #[test]
+    fn a_list_emptied_while_looked_into_keeps_its_place() {
+        let mut widget = widget();
+        shift_for(&mut widget, CONTAINER, &parts(3), 1);
+
+        assert_close(shift_for(&mut widget, CONTAINER, &[], 2), shift_of_rows(3));
+    }
+
+    #[test]
+    fn an_empty_container_aimed_at_anew_takes_the_one_row_place() {
+        let mut widget = widget();
+        shift_for(&mut widget, CONTAINER, &parts(3), 1);
+        update(&mut widget, None);
+
+        assert_close(
+            shift_for(&mut widget, OTHER_CONTAINER, &[], 2),
+            shift_of_rows(1),
+        );
+    }
+
     #[test]
     fn one_stack_of_another_container_keeps_the_frame_of_the_container_before() {
         let mut widget = widget();
-        let pitch = ROW_PITCH as f32;
-
-        assert_close(shift_for(&mut widget, CONTAINER, &parts(3), 1), 2.0 * pitch);
+        shift_for(&mut widget, CONTAINER, &parts(3), 1);
         update(&mut widget, None);
 
         assert_close(
             shift_for(&mut widget, OTHER_CONTAINER, &parts(1), 2),
-            2.0 * pitch,
+            shift_of_rows(3),
         );
     }
 
     #[test]
     fn after_a_load_one_stack_is_placed_as_a_first_list_and_an_empty_one_as_another_container() {
         let mut widget = widget();
-        let pitch = ROW_PITCH as f32;
-        assert_close(shift_for(&mut widget, CONTAINER, &parts(2), 1), 3.0 * pitch);
+        shift_for(&mut widget, CONTAINER, &parts(4), 1);
         update(&mut widget, None);
 
         widget.forget_placement();
 
-        assert_close(shift_for(&mut widget, CONTAINER, &parts(1), 2), 0.0);
+        assert_close(
+            shift_for(&mut widget, CONTAINER, &parts(1), 2),
+            shift_of_rows(ONE_STACK_LEAST_ROWS),
+        );
         update(&mut widget, None);
         widget.forget_placement();
-        assert_close(shift_for(&mut widget, CONTAINER, &[], 3), 4.0 * pitch);
+        assert_close(shift_for(&mut widget, CONTAINER, &[], 3), shift_of_rows(1));
     }
 
     /// The installed movie resolves, and the placement it gives matches the original at 1280 x 720
