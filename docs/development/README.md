@@ -62,6 +62,8 @@ $env:OPENFO4_INSTALL_DIR = '<install>'
 
 Without `--no-fail-fast`, cargo stops at the first failing test binary, so a failure in the library's ignored tests hides the integration tests. Some ignored tests document open defects and fail until those are fixed; their ignore reason says so (for example `sim::player::tests::a_player_can_stand_on_a_crate_without_pushing_it_through_the_ground`).
 
+`cargo test` replaces `target/debug/openfo4`. For the integration tests Cargo builds the bin target under the test profile, as a separate unit from the one `cargo build` produces, and copies it to the same path. `cargo build` or `cargo run` restores the regular binary without recompiling.
+
 - Unit tests live in `#[cfg(test)] mod tests` at the bottom of the file under test; cross-module tests live in `src/engine/tests/`.
 - Tests marked `#[ignore = "needs a GPU adapter"]` need a real adapter and are skipped in CI. Run them locally with `--ignored` or `ci.ps1 -IncludeIgnored`.
 - `tests/integration/db_accessors.rs` loads the real schema (`src/installer/file_converters/esm_schema.sql`) into an in-memory SQLite database, so schema and accessor changes are checked together.
