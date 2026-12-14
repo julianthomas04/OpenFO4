@@ -3,8 +3,8 @@
 
 use egui::{Pos2, Rect, Vec2};
 
-use super::entry_text::{CountSuffix, CountSuffixKeys, IconKeys, icon_keys};
 use crate::assets::pipboy_art::Icon;
+use crate::rendering::scaleform::entry_text::{CountSuffix, CountSuffixKeys, IconKeys, icon_keys};
 use crate::rendering::scaleform::scaleform_text::{FieldSpec, TextAutoSize};
 use crate::rendering::scaleform::shapes::{OutlinedShape, Shade};
 use crate::ui_layout::{

@@ -73,7 +73,7 @@ pub struct IconKeys {
 /// shape, which is the clip's own width.
 macro_rules! icon_keys {
     ($movie:expr, $path:literal $(,)?) => {
-        $crate::rendering::pipboy::pages::inv::entry_text::IconKeys {
+        $crate::rendering::scaleform::entry_text::IconKeys {
             bounds: $crate::ui_layout::BoundsKey::new($movie, concat!($path, "/@1")),
             clip: $crate::ui_layout::PlacementKey::new($movie, $path),
         }

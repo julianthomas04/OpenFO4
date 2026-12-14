@@ -10,7 +10,7 @@ use super::hints::{HintKeys, HintLayout};
 use super::sounds::{ScreenSounds, SoundKeys};
 use super::texts::{HeaderTexts, HeaderTextsKeys, WeightText, WeightTextKeys};
 use crate::assets::pipboy_art::FixedArt;
-use crate::rendering::pipboy::pages::inv::entry_text::{CountSuffix, CountSuffixKeys};
+use crate::rendering::scaleform::entry_text::{CountSuffix, CountSuffixKeys};
 use crate::rendering::scaleform::scaleform_text::{FieldSpec, TextAutoSize};
 use crate::rendering::scaleform::scrolling_list::{ListKeys, ListLayout, list_keys};
 use crate::rendering::scaleform::shapes::{OutlinedShape, Shade, glyph_shade};

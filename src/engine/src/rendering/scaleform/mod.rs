@@ -2,6 +2,7 @@
 //! shared by every menu painted as an egui overlay.
 
 pub mod art;
+pub mod entry_text;
 pub mod fonts;
 pub mod hint_bar;
 pub mod nav_input;

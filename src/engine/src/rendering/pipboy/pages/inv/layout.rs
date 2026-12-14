@@ -2,10 +2,12 @@
 
 use super::card_layout::{CARD_KEYS, CardLayout, MOVIE};
 use super::doll::{DOLL_KEYS, DollLayout};
-use super::entry_text::{CountSuffix, CountSuffixKeys, EntryIconKeys, EntryIcons, icon_keys};
 use super::favourites::{FAVOURITES_KEYS, FavouritesLayout};
 use super::native;
 use super::quantity::{QUANTITY_KEYS, QuantityLayout};
+use crate::rendering::scaleform::entry_text::{
+    CountSuffix, CountSuffixKeys, EntryIconKeys, EntryIcons, icon_keys,
+};
 use crate::rendering::scaleform::scrolling_list::{ListKeys, ListLayout, list_keys};
 use crate::rendering::scaleform::shapes::OutlinedShape;
 use crate::sim::inventory::SortMode;
