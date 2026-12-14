@@ -75,7 +75,8 @@ pub struct WeaponBindings {
     pub unequip: &'static str,
     /// Raised by the graph when the weapon reaches the hand, and again when the draw ends.
     pub shown: &'static str,
-    /// How many `shown` events a normal draw raises before it is complete.
+    /// How many `shown` events a draw raises before it is complete; the fast draw after the Pip-Boy
+    /// raises as many.
     pub shown_events_per_draw: u32,
     /// Raised by the graph when the weapon leaves the hand.
     pub hidden: &'static [&'static str],

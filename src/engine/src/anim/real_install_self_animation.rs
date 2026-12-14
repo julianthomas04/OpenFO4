@@ -1046,3 +1046,46 @@ fn the_drawn_pistol_comes_back_from_the_pipboy_by_the_fast_draw_with_no_frame_at
         frames[0].1
     );
 }
+
+/// The real `WPNEquipFast` has no `unEquip` transition: a holster asked for while the fast draw
+/// plays must wait for its end and then play, not be dropped and time out 5 s later.
+#[test]
+#[ignore = "needs the converted first-person behaviors, clips and database in the install"]
+fn a_holster_asked_for_during_the_fast_draw_after_the_pipboy_plays_once_the_draw_ends() {
+    const HOLSTER_PLAYS_WITHIN_SECONDS: f32 = 2.0;
+    let install = Install::open();
+    for seconds_after_lowered in [0.1, 0.4] {
+        let mut sim = player_with_dev_equip(&install, TEN_MM).sim;
+        sim.apply(SimCommand::PipBoy(PipBoyAction::Open));
+        let mut sim = run(sim, PIPBOY_SECONDS, &mut Vec::new());
+        sim.apply(SimCommand::PipBoy(PipBoyAction::Close));
+        let mut events = Vec::new();
+        while !events.contains(&ActorEvent::PipboyLowered) {
+            sim.tick(FIXED_DT);
+            events.extend(sim.drain_player_anim_events());
+        }
+        let mut sim = run(sim, seconds_after_lowered, &mut events);
+        assert!(
+            state_names(&sim)
+                .iter()
+                .any(|state| state == FAST_DRAW_STATE),
+            "{seconds_after_lowered} s after the lower the fast draw is over: {:?}",
+            state_names(&sim)
+        );
+
+        sim.apply(SimCommand::SetWeaponDrawn(false));
+        let mut events = Vec::new();
+        let mut holstered_after = None;
+        for step in 0..(HOLSTER_PLAYS_WITHIN_SECONDS / FIXED_DT) as usize {
+            sim.tick(FIXED_DT);
+            events.extend(sim.drain_player_anim_events());
+            if holstered_after.is_none() && events.contains(&ActorEvent::WeaponHidden) {
+                holstered_after = Some(step);
+            }
+        }
+        assert!(
+            holstered_after.is_some(),
+            "{seconds_after_lowered} s after the lower the holster did not play within {HOLSTER_PLAYS_WITHIN_SECONDS} s: {events:?}"
+        );
+    }
+}

@@ -146,9 +146,9 @@ fn unarmed_graph() -> crate::anim::behavior::format::BehaviorFile {
     graph.file(root)
 }
 
-/// Starts in the state `iSyncWeaponDrawState` names: 0 plays the fast draw, then is ready (the
-/// variable's initial value, which a graph swapped in without anyone writing it starts in), 1
-/// draws (`weaponDraw` twice, then ready), 2 is ready at once. `unEquip` sheathes:
+/// Starts in the state `iSyncWeaponDrawState` names: 0 plays the fast draw (`weaponDraw` twice,
+/// then ready; the variable's initial value, which a graph swapped in without anyone writing it
+/// starts in), 1 draws (`weaponDraw` twice, then ready), 2 is ready at once. `unEquip` sheathes:
 /// `weaponSheathe`, then `g_archetypeBaseStateStart`.
 fn gun_graph(raises_draw_events: bool) -> crate::anim::behavior::format::BehaviorFile {
     let mut graph = Graph::new("Behaviors/Gun.hkx");
@@ -168,12 +168,17 @@ fn gun_graph(raises_draw_events: bool) -> crate::anim::behavior::format::Behavio
     } else {
         vec![]
     };
-    let fast_clip = graph.clip_with_triggers(
-        "EquipFast",
-        "GunEquipFast.hkt",
-        "singlePlay",
-        vec![trigger(0.3, ready_now, false)],
-    );
+    let fast_triggers = if raises_draw_events {
+        vec![
+            trigger(0.1, draw, false),
+            trigger(0.3, draw, false),
+            trigger(0.3, ready_now, false),
+        ]
+    } else {
+        vec![trigger(0.3, ready_now, false)]
+    };
+    let fast_clip =
+        graph.clip_with_triggers("EquipFast", "GunEquipFast.hkt", "singlePlay", fast_triggers);
     let equip_clip = graph.clip_with_triggers("Equip", "GunEquip.hkt", "singlePlay", draw_triggers);
     let ready_clip = graph.clip("Ready", "GunReady.hkt", "looping");
     let unequip_clip = graph.clip_with_triggers(
@@ -502,6 +507,70 @@ fn the_weapon_comes_back_from_the_pipboy_by_the_graphs_fast_draw_with_no_pose_at
             .all(|&x| (x - GUN_EQUIP_FAST).abs() < 1e-5),
         "poses before the ready state: {arms:?}"
     );
+}
+
+/// The real gun graph's `WPNEquipFast` has no `unEquip` transition, so a holster asked for during
+/// the fast draw is dropped by the graph; it has to wait for the draw's end, as after a normal
+/// draw.
+#[test]
+fn a_holster_asked_for_during_the_fast_draw_after_the_pipboy_waits_and_then_plays() {
+    for seconds_after_lowered in [0.1, 0.25] {
+        let mut actor = drawn_weapon_with_pipboy_lowered();
+        actor.idle(seconds_after_lowered, &[]);
+        actor.idle(DT, &[ActorCommand::Sheathe]);
+        assert_arm(&actor, GUN_EQUIP_FAST);
+
+        let events = actor.idle(2.0, &[]);
+        assert_eq!(
+            events,
+            [ActorEvent::HolsterStarted, ActorEvent::WeaponHidden],
+            "holster {seconds_after_lowered} s after the lower"
+        );
+        assert_arm(&actor, UNARMED_IDLE);
+        assert_eq!(
+            count(&actor.events, &ActorEvent::HolsterStarted),
+            1,
+            "holster {seconds_after_lowered} s after the lower"
+        );
+    }
+}
+
+/// The holster plays as a normal one, not in the 5 s the loadout waits for a graph that never
+/// answers.
+#[test]
+fn the_holster_after_the_fast_draw_plays_the_unequip_clip_at_once() {
+    let mut actor = drawn_weapon_with_pipboy_lowered();
+    actor.idle(0.1, &[]);
+    actor.idle(DT, &[ActorCommand::Sheathe]);
+    actor.idle(0.5, &[]);
+    assert_arm(&actor, GUN_UNEQUIP);
+}
+
+/// A Pip-Boy opened during the fast draw hides the weapon again and ends the draw; the next
+/// lowering redraws it by the fast draw, and a holster asked for then waits again.
+#[test]
+fn a_pipboy_opened_during_the_fast_draw_hides_the_weapon_and_redraws_it_after_the_lower() {
+    let mut actor = drawn_weapon_with_pipboy_lowered();
+    actor.idle(0.1, &[]);
+    let raised = actor.idle(DT, &[ActorCommand::PipboyOpen]);
+    assert_eq!(raised, [ActorEvent::WeaponHidden]);
+    actor.idle(1.0, &[]);
+    assert_arm(&actor, PIPBOY_UP);
+
+    let before = actor.events.len();
+    actor.idle(DT, &[ActorCommand::PipboyClose]);
+    while !actor.events[before..].contains(&ActorEvent::PipboyLowered) {
+        actor.idle(DT, &[]);
+    }
+    actor.idle(0.1, &[]);
+    actor.idle(DT, &[ActorCommand::Sheathe]);
+    assert_arm(&actor, GUN_EQUIP_FAST);
+    let events = actor.idle(2.0, &[]);
+    assert_eq!(
+        events,
+        [ActorEvent::HolsterStarted, ActorEvent::WeaponHidden]
+    );
+    assert_arm(&actor, UNARMED_IDLE);
 }
 
 #[test]

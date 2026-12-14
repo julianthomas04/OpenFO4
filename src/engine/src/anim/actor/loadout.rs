@@ -348,8 +348,8 @@ impl Loadout {
         ))
     }
 
-    /// Puts back the weapon that was drawn before the Pip-Boy, already drawn, or starts what the
-    /// commands asked for meanwhile.
+    /// Puts back the weapon that was drawn before the Pip-Boy, redrawn by the graph's fast draw, or
+    /// starts what the commands asked for meanwhile.
     fn leave_pipboy(&mut self, bindings: &GraphBindings, out: &mut Vec<ActorEvent>) -> SlotAction {
         self.phase = Phase::Steady;
         let wanted = self.wanted_weapon().map(|weapon| weapon.serial);
@@ -365,6 +365,12 @@ impl Loadout {
                 self.slot = Slot::Weapon(serial);
                 self.show_weapon(out);
                 self.complete_equip(out);
+                // The fast draw ignores `unEquip` like the normal one, and raises the same
+                // `shown` events, so a holster asked for meanwhile waits for its end.
+                self.phase = Phase::Drawing {
+                    shown_left: bindings.weapon.shown_events_per_draw,
+                    elapsed: 0.0,
+                };
                 swap(self.weapon_target(), DrawSync::Initial, None)
             }
             (_, Some(serial)) => self.start_draw(serial, bindings, out),
