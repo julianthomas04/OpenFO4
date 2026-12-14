@@ -168,8 +168,8 @@ impl CompassSpec {
         compass_panel::emit(verts, frame, bottom - top, look, tint, target);
     }
 
-    /// Replaces `out` with the marker icons of `feed` inside the strip, their art bottom
-    /// `marker_y` stage pixels below the baseline.
+    /// Replaces `out` with the marker icons of `feed`, their art bottom `marker_y` stage pixels
+    /// below the baseline, dimmed from the distance `fade_start` on.
     pub fn place_icons(
         &self,
         art: &HudArt,
@@ -177,10 +177,26 @@ impl CompassSpec {
         layout: &Layout,
         safe_zone: SafeZone,
         marker_y: f32,
+        fade_start: Option<f32>,
         out: &mut Vec<IconPlace>,
     ) {
         let holder = self.holder(layout, safe_zone);
-        place_icons(art, feed, holder, self.strip, marker_y, out);
+        place_icons(art, feed, holder, self.strip, marker_y, fade_start, out);
+    }
+
+    /// The framebuffer rectangle the marker icons are cut to: the strip's clip edge on either
+    /// side of the marker holder, over the whole height of the `target` framebuffer.
+    pub fn icon_clip(&self, layout: &Layout, safe_zone: SafeZone, target: (u32, u32)) -> PxRect {
+        let holder = self.holder(layout, safe_zone);
+        let edge = self.strip.edge();
+        let (left, _) = layout.stage_point(holder.0 - edge, holder.1);
+        let (right, _) = layout.stage_point(holder.0 + edge, holder.1);
+        PxRect {
+            x: left,
+            y: 0.0,
+            w: right - left,
+            h: target.1 as f32,
+        }
     }
 }
 
@@ -228,7 +244,7 @@ impl CompassSpec {
             }],
             panel: [220.0, 310.0, 420.0, 332.0],
             holder_origin: (320.0, 332.0),
-            strip: Strip::with_scale(2.0),
+            strip: Strip::with_geometry(2.0, 100.0),
             letters: super::compass_letters::tests::synthetic(),
         }
     }
@@ -657,7 +673,7 @@ mod tests {
                     }],
                 };
                 let mut icons = Vec::new();
-                spec.place_icons(&art, &feed, &stage, SAFE, settings.y(), &mut icons);
+                spec.place_icons(&art, &feed, &stage, SAFE, settings.y(), None, &mut icons);
                 assert_eq!(icons.len(), 1);
                 assert_eq!(icons[0].frame, frame);
                 let drawn = art.bounds(frame);

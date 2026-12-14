@@ -345,10 +345,12 @@ pub fn crop(quad: PxRect, uv: [f32; 4], clip: PxRect) -> Option<(PxRect, [f32; 4
 }
 
 /// Accumulates textured HUD quads into a retained vertex vector (cleared on creation, capacity
-/// kept) from the atlas `art` holds at the layout's scale. [`Self::finish`] adds the drop shadows.
+/// kept) from the atlas `art` holds at the layout's scale, each with its drop shadow.
+/// [`Self::finish`] puts the shadows beneath the icons.
 pub struct ArtBuilder<'a> {
     art: &'a HudArt,
     verts: &'a mut Vec<ArtVertex>,
+    shadows: Vec<ArtVertex>,
     layout: &'a Layout,
     target: (u32, u32),
     /// The offset of a shadow down and to the right, in framebuffer pixels.
@@ -367,6 +369,7 @@ impl<'a> ArtBuilder<'a> {
         Self {
             art,
             verts,
+            shadows: Vec::new(),
             layout,
             target,
             shadow_offset,
@@ -379,7 +382,19 @@ impl<'a> ArtBuilder<'a> {
     /// so art sliding along the compass strip moves smoothly (the linear filter blends it between
     /// pixel columns) the way the original places its icons at fractional pixels. Nothing is
     /// drawn while the atlas is not at the layout's scale.
-    pub fn frame(&mut self, frame: ArtFrame, at: (f32, f32), alpha: f32, clip: PxRect) {
+    ///
+    /// `alpha` is the opacity of the element, icon and shadow alike; `icon_dim` scales the icon's
+    /// opacity alone, so a dimmed icon keeps its full shadow. The shadow is the icon's quad moved
+    /// by the shadow offset and cut at `clip` like the icon itself; an icon with nothing inside
+    /// `clip` has no shadow either.
+    pub fn frame(
+        &mut self,
+        frame: ArtFrame,
+        at: (f32, f32),
+        alpha: f32,
+        icon_dim: f32,
+        clip: PxRect,
+    ) {
         let Some((atlas, _)) = self.art.atlas() else {
             return;
         };
@@ -403,48 +418,69 @@ impl<'a> ArtBuilder<'a> {
             (slot.x + slot.w) as f32 / width,
             (slot.y + slot.h) as f32 / height,
         ];
-        let Some((quad, uv)) = crop(quad, uv, clip) else {
+        let Some((icon, icon_uv)) = crop(quad, uv, clip) else {
             return;
         };
-        let [left, top, right, bottom] = quad.clip_edges(self.target);
-        let vertex = |x, y, u, v| ArtVertex {
-            pos: [x, y],
-            uv: [u, v],
-            alpha,
-            colour_weight: ICON,
+        push_quad(
+            self.verts,
+            icon.clip_edges(self.target),
+            icon_uv,
+            alpha * icon_dim,
+            ICON,
+        );
+        if self.shadow_offset <= 0.0 {
+            return;
+        }
+        let moved = PxRect {
+            x: quad.x + self.shadow_offset,
+            y: quad.y + self.shadow_offset,
+            ..quad
         };
-        let top_left = vertex(left, top, uv[0], uv[1]);
-        let bottom_right = vertex(right, bottom, uv[2], uv[3]);
-        self.verts.extend_from_slice(&[
-            top_left,
-            vertex(left, bottom, uv[0], uv[3]),
-            bottom_right,
-            top_left,
-            bottom_right,
-            vertex(right, top, uv[2], uv[1]),
-        ]);
+        if let Some((shadow, shadow_uv)) = crop(moved, uv, clip) {
+            push_quad(
+                &mut self.shadows,
+                shadow.clip_edges(self.target),
+                shadow_uv,
+                alpha * shadow::ALPHA,
+                SHADOW,
+            );
+        }
     }
 
-    /// Puts a drop shadow (the same coverage, black, offset down and to the right, at the alpha
-    /// of its icon times [`shadow::ALPHA`]) beneath every icon, all of them before every icon so
-    /// that a shadow never covers a neighbouring icon.
+    /// Puts the drop shadows beneath the icons, all of them before every icon so that a shadow
+    /// never covers a neighbouring icon.
     pub fn finish(self) {
         let icons = self.verts.len();
-        if self.shadow_offset > 0.0 {
-            let dx = self.shadow_offset / self.target.0 as f32 * 2.0;
-            let dy = -self.shadow_offset / self.target.1 as f32 * 2.0;
-            for index in 0..icons {
-                let vertex = self.verts[index];
-                self.verts.push(ArtVertex {
-                    pos: [vertex.pos[0] + dx, vertex.pos[1] + dy],
-                    alpha: vertex.alpha * shadow::ALPHA,
-                    colour_weight: SHADOW,
-                    ..vertex
-                });
-            }
-        }
+        self.verts.extend_from_slice(&self.shadows);
         self.verts.rotate_left(icons);
     }
+}
+
+/// The two triangles of the quad with clip-space `[left, top, right, bottom]` and atlas
+/// coordinates `uv`.
+fn push_quad(
+    verts: &mut Vec<ArtVertex>,
+    [left, top, right, bottom]: [f32; 4],
+    uv: [f32; 4],
+    alpha: f32,
+    colour_weight: f32,
+) {
+    let vertex = |x, y, u, v| ArtVertex {
+        pos: [x, y],
+        uv: [u, v],
+        alpha,
+        colour_weight,
+    };
+    let top_left = vertex(left, top, uv[0], uv[1]);
+    let bottom_right = vertex(right, bottom, uv[2], uv[3]);
+    verts.extend_from_slice(&[
+        top_left,
+        vertex(left, bottom, uv[0], uv[3]),
+        bottom_right,
+        top_left,
+        bottom_right,
+        vertex(right, top, uv[2], uv[1]),
+    ]);
 }
 
 /// The quads of `verts` (as [`ArtBuilder`] writes them) in framebuffer pixels with their atlas
@@ -679,7 +715,7 @@ mod tests {
         let layout = Layout::hud_stage(fb);
         let mut verts = Vec::new();
         let mut builder = ArtBuilder::new(art, &mut verts, &layout, fb, 0.0);
-        builder.frame(frame, at, 1.0, clip);
+        builder.frame(frame, at, 1.0, 1.0, clip);
         recorded_quads(&verts, fb)
     }
 
@@ -1016,8 +1052,8 @@ mod tests {
         let layout = Layout::hud_stage((1280, 720));
         let mut verts = Vec::new();
         let mut builder = ArtBuilder::new(&art, &mut verts, &layout, (1280, 720), offset);
-        builder.frame(frame, (640.0, 360.0), alpha, WHOLE);
-        builder.frame(frame, (700.0, 360.0), alpha, WHOLE);
+        builder.frame(frame, (640.0, 360.0), alpha, 1.0, WHOLE);
+        builder.frame(frame, (700.0, 360.0), alpha, 1.0, WHOLE);
         builder.finish();
         verts
     }
@@ -1047,5 +1083,87 @@ mod tests {
     #[test]
     fn without_an_offset_there_is_no_shadow() {
         assert_eq!(drawn_with_shadow(0.0, 1.0).len(), 12);
+    }
+
+    /// What one frame at the stage centre draws against a clip with a [`SHADOW_OFFSET`] shadow:
+    /// the quads of the shadow and the icon with their atlas coordinates (`None` for a part not
+    /// drawn) and all vertices.
+    struct Drawn {
+        shadow: Option<(PxRect, [f32; 4])>,
+        icon: Option<(PxRect, [f32; 4])>,
+        verts: Vec<ArtVertex>,
+    }
+
+    const SHADOW_OFFSET: f32 = 2.0;
+
+    fn drawn_clipped(icon_dim: f32, clip: PxRect) -> Drawn {
+        let mut art = art();
+        art.prepare(1.0).unwrap();
+        let frame = art.frame(HUD_PLAYER_SET_CLIP_ID, 0).unwrap();
+        let layout = Layout::hud_stage((1280, 720));
+        let mut verts = Vec::new();
+        let mut builder = ArtBuilder::new(&art, &mut verts, &layout, (1280, 720), SHADOW_OFFSET);
+        builder.frame(frame, (640.0, 360.0), 1.0, icon_dim, clip);
+        builder.finish();
+        let quads = recorded_quads(&verts, (1280, 720));
+        let (shadow, icon) = match quads.as_slice() {
+            [] => (None, None),
+            [shadow, icon] => (Some(*shadow), Some(*icon)),
+            other => panic!("{} quads", other.len()),
+        };
+        Drawn {
+            shadow,
+            icon,
+            verts,
+        }
+    }
+
+    fn clip_right_of(x: f32) -> PxRect {
+        PxRect {
+            x: 0.0,
+            y: 0.0,
+            w: x,
+            h: 720.0,
+        }
+    }
+
+    #[test]
+    fn a_frame_across_the_clip_edge_ends_at_it_with_the_atlas_coordinates_of_what_is_left() {
+        let whole = drawn_clipped(1.0, WHOLE).icon.unwrap();
+        let edge = whole.0.x + whole.0.w / 4.0;
+        let (rect, uv) = drawn_clipped(1.0, clip_right_of(edge)).icon.unwrap();
+        assert_rect(rect, [whole.0.x, whole.0.y, edge - whole.0.x, whole.0.h]);
+        let kept_uv = whole.1[0] + (whole.1[2] - whole.1[0]) / 4.0;
+        assert!((uv[2] - kept_uv).abs() < 1e-6, "{uv:?}");
+        assert_eq!([uv[0], uv[1], uv[3]], [whole.1[0], whole.1[1], whole.1[3]]);
+    }
+
+    #[test]
+    fn a_frame_wholly_beyond_the_clip_edge_draws_neither_icon_nor_shadow() {
+        let whole = drawn_clipped(1.0, WHOLE).icon.unwrap().0;
+        let drawn = drawn_clipped(1.0, clip_right_of(whole.x - 1.0));
+        assert_eq!((drawn.icon, drawn.shadow), (None, None));
+        assert_eq!(drawn.verts, []);
+    }
+
+    #[test]
+    fn the_shadow_is_cut_at_the_clip_edge_like_the_icon() {
+        let whole = drawn_clipped(1.0, WHOLE);
+        let edge = whole.icon.unwrap().0.x + whole.icon.unwrap().0.w - 1.0;
+        let (shadow, shadow_uv) = drawn_clipped(1.0, clip_right_of(edge)).shadow.unwrap();
+        let (uncut, uncut_uv) = whole.shadow.unwrap();
+        assert_rect(shadow, [uncut.x, uncut.y, edge - uncut.x, uncut.h]);
+        let kept = (edge - uncut.x) / uncut.w;
+        let expected_uv = uncut_uv[0] + (uncut_uv[2] - uncut_uv[0]) * kept;
+        assert!((shadow_uv[2] - expected_uv).abs() < 1e-6, "{shadow_uv:?}");
+    }
+
+    #[test]
+    fn dimming_scales_the_icon_alone_and_leaves_its_shadow_at_the_full_opacity_of_the_element() {
+        const DIM: f32 = 0.4;
+        let verts = drawn_clipped(DIM, WHOLE).verts;
+        let (shadows, icons) = verts.split_at(6);
+        assert!(icons.iter().all(|vertex| vertex.alpha == DIM));
+        assert!(shadows.iter().all(|vertex| vertex.alpha == shadow::ALPHA));
     }
 }

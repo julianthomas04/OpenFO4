@@ -54,7 +54,7 @@ use art_pipeline::{AtlasTexture, HudArtPipeline};
 use compass::CompassSpec;
 use compass_icons::IconPlace;
 pub use compass_marker_settings::CompassMarkerSettings;
-pub(in crate::rendering) use compass_range::load_location_range;
+pub(in crate::rendering) use compass_range::{load_icon_fade_start, load_location_range};
 use crosshair::{CrosshairSpec, CrosshairWidget};
 use field_text::{FieldText, TextExtent, TextItem};
 use layout::{Anchor, Layout};
@@ -173,6 +173,9 @@ struct HudScene {
     compass_items: Vec<TextItem>,
     /// The compass icons of the frame; retained like `verts`.
     icon_places: Vec<IconPlace>,
+    /// The distance in game units from which the compass dims its location icons; `None` until
+    /// [`Self::set_icon_fade_start`] gives it.
+    icon_fade_start: Option<f32>,
     rollover: RolloverWidget,
     messages: MessagesWidget,
     /// The labels for the framebuffer size they were built for.
@@ -214,6 +217,7 @@ impl HudScene {
             show_compass,
             compass_markers,
             compass_items: Vec::new(),
+            icon_fade_start: None,
             icon_places: Vec::new(),
             rollover: RolloverWidget::new(spec.rollover, Arc::clone(layout)),
             messages: MessagesWidget::new(spec.messages, OBSERVED),
@@ -378,6 +382,7 @@ impl HudScene {
                 layout,
                 self.safe_zone,
                 self.compass_markers.y(),
+                self.icon_fade_start,
                 &mut self.icon_places,
             );
         }
@@ -393,14 +398,9 @@ impl HudScene {
             fb,
             layout.s(shadow::QUAD_OFFSET_STAGE_PX),
         );
-        let screen = quad::PxRect {
-            x: 0.0,
-            y: 0.0,
-            w: fb.0 as f32,
-            h: fb.1 as f32,
-        };
+        let clip = self.compass.icon_clip(layout, self.safe_zone, fb);
         for icon in &self.icon_places {
-            builder.frame(icon.frame, icon.at, 1.0, screen);
+            builder.frame(icon.frame, icon.at, 1.0, icon.dim, clip);
         }
         builder.finish();
         Ok(())
@@ -408,6 +408,10 @@ impl HudScene {
 
     fn install_art(&mut self, art: HudArt) {
         self.art = Some(art);
+    }
+
+    fn set_icon_fade_start(&mut self, units: f32) {
+        self.icon_fade_start = Some(units);
     }
 }
 
@@ -535,6 +539,12 @@ impl HudRenderer {
     /// Hands the HUD the art its widgets draw; run once at start, after the art is loaded.
     pub(in crate::rendering) fn install_art(&mut self, art: HudArt) {
         self.scene.install_art(art);
+    }
+
+    /// Gives the compass the distance in game units from which it dims its location icons; run
+    /// once at start.
+    pub(in crate::rendering) fn set_compass_icon_fade_start(&mut self, units: f32) {
+        self.scene.set_icon_fade_start(units);
     }
 
     /// Advance animation and rebuild the retained vertex list from the
@@ -762,6 +772,8 @@ mod scene_tests {
     use crate::rendering::rollover_prompt::Verb;
 
     const FB: (u32, u32) = (1280, 720);
+    /// The distance from which the scene's icons are dimmed.
+    const ICON_FADE_START: f32 = 10_000.0;
     const LINE: &str = "Keys stay in the bag.";
     const SCENE_TINT: [f32; 3] = [0.0, 1.0, 0.0];
     /// Keeps the synthetic compass's group where it is authored on the 640 x 360 stage.
@@ -1044,6 +1056,89 @@ mod scene_tests {
         compose_with_a_marker(&mut scene, HudScope::Full, true);
         assert!(shows_north(&scene));
         assert_eq!(scene.art_verts.len(), 12);
+    }
+
+    /// A frame facing north with one location marker `bearing_deg` off the view, `distance_units`
+    /// away.
+    fn snapshot_with_a_marker_at(bearing_deg: f32, distance_units: f32) -> HudSnapshot {
+        let mut snapshot = snapshot_with_a_marker();
+        snapshot.compass.markers[0].bearing_deg = bearing_deg;
+        snapshot.compass.markers[0].distance_units = distance_units;
+        snapshot
+    }
+
+    fn compose_snapshot(scene: &mut HudScene, snapshot: &HudSnapshot) {
+        scene
+            .compose(HudScope::Full, snapshot, false, None, 0.0, 0.0, FB, measure)
+            .unwrap();
+    }
+
+    /// The right end of the synthetic bar in framebuffer pixels, where the icons are cut.
+    fn bar_right(scene: &HudScene) -> f32 {
+        let (bar, _) = drawn_rects(scene)
+            .into_iter()
+            .find(|(rect, _)| is_compass_bar(rect))
+            .unwrap();
+        bar.x + bar.w
+    }
+
+    /// The bearing off the view of the synthetic strip's right edge, 2 stage pixels per degree.
+    const EDGE_BEARING: f32 = 50.0;
+
+    /// The icon and the shadow quads of the last frame, in framebuffer pixels with their atlas
+    /// coordinates.
+    fn drawn_art(scene: &HudScene) -> Vec<(quad::PxRect, [f32; 4])> {
+        art::recorded_quads(&scene.art_verts, FB)
+    }
+
+    #[test]
+    fn an_icon_across_the_strip_edge_is_cut_there_and_one_beyond_it_is_not_drawn() {
+        let mut scene = scene_with_art();
+        compose_snapshot(&mut scene, &snapshot_with_a_marker_at(0.0, 1000.0));
+        let edge = bar_right(&scene);
+        let [(_, _), (whole, whole_uv)] = drawn_art(&scene)[..] else {
+            panic!("a shadow and an icon");
+        };
+        assert!(whole.x + whole.w < edge, "inside the strip: {whole:?}");
+
+        compose_snapshot(&mut scene, &snapshot_with_a_marker_at(EDGE_BEARING, 1000.0));
+        let [(shadow, _), (cut, cut_uv)] = drawn_art(&scene)[..] else {
+            panic!("a shadow and an icon");
+        };
+        assert!((cut.x + cut.w - edge).abs() < 1e-3, "{cut:?}");
+        assert!((shadow.x + shadow.w - edge).abs() < 1e-3, "{shadow:?}");
+        let kept = cut.w / whole.w;
+        assert!(
+            (kept - 0.5).abs() < 0.25,
+            "about half of it is left: {kept}"
+        );
+        let expected_u = whole_uv[0] + (whole_uv[2] - whole_uv[0]) * kept;
+        assert!((cut_uv[2] - expected_u).abs() < 1e-5, "{cut_uv:?}");
+
+        compose_snapshot(
+            &mut scene,
+            &snapshot_with_a_marker_at(EDGE_BEARING + 10.0, 1000.0),
+        );
+        assert_eq!(scene.art_verts.len(), 0);
+    }
+
+    #[test]
+    fn a_far_icon_is_dimmed_and_its_shadow_is_not() {
+        let mut scene = scene_with_art();
+        scene.set_icon_fade_start(ICON_FADE_START);
+        compose_snapshot(
+            &mut scene,
+            &snapshot_with_a_marker_at(10.0, ICON_FADE_START),
+        );
+        let (shadow, icon) = scene.art_verts.split_at(6);
+        assert!(icon.iter().all(|v| v.alpha == compass_icons::FAR_ALPHA));
+        assert!(shadow.iter().all(|v| v.alpha == shadow::ALPHA));
+
+        compose_snapshot(
+            &mut scene,
+            &snapshot_with_a_marker_at(10.0, ICON_FADE_START - 1.0),
+        );
+        assert!(scene.art_verts.iter().all(|v| (v.alpha - 1.0).abs() < 1e-6));
     }
 
     #[test]

@@ -1,7 +1,8 @@
 //! Where a direction lands on the compass strip. The original engine places every mark (letter,
 //! location icon, quest marker) linearly in the angle off the view: `x = k * relative bearing`
-//! from the marker holder's registration point, the same `k` for all of them, and shows a mark
-//! only inside the strip's half angle.
+//! from the marker holder's registration point, the same `k` for all of them. A letter shows only
+//! inside the strip's half angle; a location icon slides under a clip at the outer edge of the
+//! bar's end ticks ([`Strip::edge`]) instead.
 //!
 //! Measured in the vanilla capture job `20261214-0057-hud_compass_strip` (four kinds of marks,
 //! rms residual 0.12 screen pixels at 1080p): `k = 3.020 +- 0.0015` stage pixels per degree, which
@@ -32,6 +33,7 @@ const EDGE_TOLERANCE: f32 = 1e-3;
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Strip {
     px_per_degree: f32,
+    edge: f32,
 }
 
 impl Strip {
@@ -72,7 +74,18 @@ impl Strip {
         }
         Ok(Self {
             px_per_degree: tick_centre / HALF_ANGLE_DEG,
+            edge: right - holder_x,
         })
+    }
+
+    /// How far the clip of the location icons lies from the marker holder on either side, in
+    /// stage pixels: the outer edge of the bar's end ticks (the bar's right end from the holder;
+    /// the left side is taken as its mirror image). Measured in the vanilla capture job
+    /// `20261214-0603-hud_compass_b1080` at 1920x1080: icon ink stops at stage -152.0 from the
+    /// compass centre (+-0.05); on the right no ink appears from 1190 on, which fits +152 (1188 and
+    /// 1189 are covered by the quest marker's shadow, so the right edge itself is not read).
+    pub fn edge(self) -> f32 {
+        self.edge
     }
 
     /// The stage x offset from the marker holder of a mark `relative_deg` degrees off the view
@@ -85,13 +98,28 @@ impl Strip {
     pub fn offset_of_bearing(self, bearing: f32, heading: f32) -> Option<f32> {
         self.offset(relative_bearing_degrees(bearing, heading))
     }
+
+    /// The offset of a mark at compass `bearing` degrees for a view facing `heading` by the linear
+    /// rule at any angle, for marks that a clip ([`Self::edge`]) bounds instead of the half angle.
+    pub fn offset_of_bearing_unbounded(self, bearing: f32, heading: f32) -> f32 {
+        relative_bearing_degrees(bearing, heading) * self.px_per_degree
+    }
 }
 
 #[cfg(test)]
 impl Strip {
-    /// A strip of `px_per_degree` stage pixels per degree.
+    /// A strip of `px_per_degree` stage pixels per degree, its clip one pixel beyond the end
+    /// tick's centre, as the game's 2 pixel ticks lie.
     pub(super) fn with_scale(px_per_degree: f32) -> Self {
-        Self { px_per_degree }
+        Self::with_geometry(px_per_degree, px_per_degree * HALF_ANGLE_DEG + 1.0)
+    }
+
+    /// A strip of `px_per_degree` stage pixels per degree clipping at `edge` from the holder.
+    pub(super) fn with_geometry(px_per_degree: f32, edge: f32) -> Self {
+        Self {
+            px_per_degree,
+            edge,
+        }
     }
 
     /// Stage pixels per degree off the view.
@@ -128,6 +156,26 @@ mod tests {
         let wider = vec![rect(470.0, 4.0), rect(806.0, 4.0), rect(470.0, 340.0)];
         let strip = Strip::resolve("M", "bar", 640.0, &wider).unwrap();
         assert!((strip.px_per_degree() - 168.0 / HALF_ANGLE_DEG).abs() < 1e-6);
+    }
+
+    #[test]
+    fn the_clip_edge_is_the_outer_edge_of_the_bar_from_the_holder() {
+        let strip = Strip::resolve("M", "bar", 640.0, &bar()).unwrap();
+        assert_eq!(strip.edge(), 152.0);
+        let wider = vec![rect(470.0, 4.0), rect(806.0, 4.0), rect(470.0, 340.0)];
+        assert_eq!(
+            Strip::resolve("M", "bar", 640.0, &wider).unwrap().edge(),
+            170.0
+        );
+    }
+
+    #[test]
+    fn the_unbounded_offset_follows_the_linear_rule_past_the_half_angle() {
+        let strip = Strip::with_scale(3.0);
+        let past = HALF_ANGLE_DEG + 3.0;
+        assert_eq!(strip.offset_of_bearing_unbounded(past, 0.0), past * 3.0);
+        assert_eq!(strip.offset_of_bearing_unbounded(350.0, 0.0), -30.0);
+        assert_eq!(strip.offset_of_bearing(past, 0.0), None);
     }
 
     #[test]
