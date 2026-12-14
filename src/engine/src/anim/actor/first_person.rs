@@ -30,10 +30,44 @@ const CHARACTER_FILE: &str = r"Characters\FirstPerson.hkx";
 /// The editor id of the player's race.
 pub const PLAYER_RACE: &str = "HumanRace";
 
-/// Seeds the player's graph choices (random start states such as the idle fidgets). A constant,
-/// so equal input replays to equal animation; the game has one first-person player, so no other
+/// Seeds the player's graph choices (random start states such as the idle fidgets) in a replay, so
+/// equal input replays to equal animation; the game has one first-person player, so no other
 /// actor draws from this sequence.
 const PLAYER_GRAPH_SEED: u64 = 0x4650_5F49_444C_4531;
+
+/// Where the player's graph choices come from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GraphSeed {
+    /// The same choices every run, for input replays and tests.
+    Fixed,
+    /// Choices of their own in every session, as each game session shows its own idle sequence.
+    PerSession,
+}
+
+impl GraphSeed {
+    /// Fixed while an input replay runs, per session otherwise.
+    pub fn for_run(replaying: bool) -> Self {
+        if replaying {
+            Self::Fixed
+        } else {
+            Self::PerSession
+        }
+    }
+
+    fn value(self) -> u64 {
+        match self {
+            Self::Fixed => PLAYER_GRAPH_SEED,
+            Self::PerSession => session_entropy(),
+        }
+    }
+}
+
+/// A value from the system's entropy source: the standard library seeds every `RandomState`
+/// from it, and each new one hashes differently.
+fn session_entropy() -> u64 {
+    use std::hash::BuildHasher;
+    std::collections::hash_map::RandomState::new().hash_one(PLAYER_GRAPH_SEED)
+}
 
 /// What `fControllerXRaw` and `fControllerYRaw` hold at a full look input: the saturation value
 /// logged from the original's graph variables in the running game (`GetAnimationVariableFloat`
@@ -148,10 +182,11 @@ pub struct FirstPersonAnimation {
 }
 
 /// Loads the first-person graphs, the player race's subgraphs and the first-person clips below
-/// `asset_root`, and starts the animator unarmed.
+/// `asset_root`, and starts the animator unarmed, its choices seeded as `seed` says.
 pub fn load_first_person_animation(
     asset_root: &str,
     db: &DbClient,
+    seed: GraphSeed,
 ) -> Result<FirstPersonAnimation, FirstPersonAnimationError> {
     let library = ClipLibrary::open(asset_root, FIRST_PERSON_ASSETS_DIR)?;
     let skeleton = Arc::new(library.load_rig_skeleton()?);
@@ -185,7 +220,7 @@ pub fn load_first_person_animation(
     let animator = Box::new(ActorAnimator::new(
         Arc::new(root),
         AnimatorAssets {
-            seed: PLAYER_GRAPH_SEED,
+            seed: seed.value(),
             selector,
             perspective: Perspective::First,
             actor_keywords: Vec::new(),
@@ -199,4 +234,23 @@ pub fn load_first_person_animation(
         FIRST_PERSON_BINDINGS,
     )?);
     Ok(FirstPersonAnimation { animator, skeleton })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_replay_seeds_the_graphs_choices_with_the_fixed_seed() {
+        assert_eq!(GraphSeed::for_run(true), GraphSeed::Fixed);
+        assert_eq!(GraphSeed::Fixed.value(), PLAYER_GRAPH_SEED);
+    }
+
+    #[test]
+    fn every_session_outside_a_replay_draws_a_seed_of_its_own() {
+        assert_eq!(GraphSeed::for_run(false), GraphSeed::PerSession);
+        let (first, second) = (GraphSeed::PerSession.value(), GraphSeed::PerSession.value());
+        assert_ne!(first, second);
+        assert_ne!(first, PLAYER_GRAPH_SEED);
+    }
 }

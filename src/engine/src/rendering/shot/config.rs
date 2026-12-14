@@ -128,6 +128,12 @@ struct ShotEnv {
     pipboy_capture_set: bool,
 }
 
+/// Whether an input replay was asked for (`OPENFO4_SHOT_INPUT` or `OPENFO4_SHOT_FIXED_DT` set,
+/// valid or not), as `variable` reads the environment.
+pub fn replay_requested(variable: impl Fn(&str) -> Option<String>) -> bool {
+    variable(SHOT_INPUT_ENV).is_some() || variable(FIXED_DT_ENV).is_some()
+}
+
 /// Whether `OPENFO4_SHOT` is set, valid or not.
 pub fn shot_requested() -> bool {
     std::env::var_os(SHOT_ENV).is_some()
@@ -282,6 +288,14 @@ fn parse_settle_frames(text: &str) -> Result<u32, ShotConfigError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_replay_is_requested_by_its_input_or_its_fixed_frame_step() {
+        let only = |set: &'static str| move |name: &str| (name == set).then(|| "x".to_owned());
+        assert!(replay_requested(only(SHOT_INPUT_ENV)));
+        assert!(replay_requested(only(FIXED_DT_ENV)));
+        assert!(!replay_requested(only(SHOT_ENV)));
+    }
 
     fn shot(path: &str) -> ShotEnv {
         ShotEnv {

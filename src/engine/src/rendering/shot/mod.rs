@@ -31,7 +31,7 @@ use winit::dpi::PhysicalSize;
 
 pub use config::{
     ReplayRequest, SHOT_ENV, SHOT_HUD_ENV, SHOT_INPUT_ENV, SHOT_LOADING_SCREEN_ENV, ShotConfig,
-    ShotConfigError, shot_parks_camera, shot_requested,
+    ShotConfigError, replay_requested, shot_parks_camera, shot_requested,
 };
 pub use gate::Blocker;
 

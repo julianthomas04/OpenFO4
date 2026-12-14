@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use super::actor::first_person::load_first_person_animation;
+use super::actor::first_person::{GraphSeed, load_first_person_animation};
 use super::actor::{
     ActorAnimator, ActorCommand, ActorEvent, LocomotionSignals, TRANSITION_TIMEOUT_SECONDS,
 };
@@ -702,8 +702,8 @@ pub(super) fn animated_player(install: &Install) -> SimWorld {
     sim.set_pipboy_catalog(Arc::new(
         load_pipboy_catalog(&install.db).expect("Pip-Boy catalog"),
     ));
-    let animation =
-        load_first_person_animation(&install.assets, &install.db).expect("first-person animation");
+    let animation = load_first_person_animation(&install.assets, &install.db, GraphSeed::Fixed)
+        .expect("first-person animation");
     sim.install_player_animation(Box::new(PlayerAnimation::new(
         animation.animator,
         install.db.get_weapon_keywords().expect("weapon keywords"),
@@ -1327,7 +1327,7 @@ fn every_weapon_graph_ends_its_draws_in_its_ready_state_before_the_transition_ti
     let mut failures = Vec::new();
     for subgraph in &subgraphs {
         let what = format!("{} {:?}", subgraph.behavior_graph, subgraph.anim_paths);
-        let mut animator = load_first_person_animation(&install.assets, &install.db)
+        let mut animator = load_first_person_animation(&install.assets, &install.db, GraphSeed::Fixed)
             .expect("first-person animation")
             .animator;
         let equip = ActorCommand::Equip {

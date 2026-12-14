@@ -380,7 +380,7 @@ mod raised_pipboy {
     use glam::{Mat4, Vec3};
 
     use super::*;
-    use crate::anim::actor::first_person::load_first_person_animation;
+    use crate::anim::actor::first_person::{GraphSeed, load_first_person_animation};
     use crate::anim::first_person_eye::{CAMERA_BONE, CAMERA_CONTROL_BONE};
     use crate::anim::pose::local_to_model;
     use crate::rendering::first_person::body::{BodyView, followed_view};
@@ -430,8 +430,9 @@ mod raised_pipboy {
             sim.set_pipboy_catalog(Arc::new(
                 load_pipboy_catalog(&install.db).expect("Pip-Boy catalog"),
             ));
-            let animation = load_first_person_animation(&install.assets, &install.db)
-                .expect("first-person animation");
+            let animation =
+                load_first_person_animation(&install.assets, &install.db, GraphSeed::Fixed)
+                    .expect("first-person animation");
             sim.install_player_animation(Box::new(PlayerAnimation::new(
                 animation.animator,
                 install.db.get_weapon_keywords().expect("weapon keywords"),

@@ -8,7 +8,7 @@ use glam::Mat4;
 
 use crate::anim::actor::ActorEvent;
 use crate::anim::actor::first_person::{
-    FirstPersonAnimationError, PLAYER_RACE, load_first_person_animation,
+    FirstPersonAnimationError, GraphSeed, PLAYER_RACE, load_first_person_animation,
 };
 use crate::anim::skeleton::{Skeleton, Trs};
 use crate::assets::db::DbClient;
@@ -157,7 +157,9 @@ impl FirstPersonPlayer {
         screen_material: u32,
         mouse_look: MouseLookSettings,
     ) -> Result<Self, StartupError> {
-        let animation = load_first_person_animation(asset_root, &db)?;
+        let replaying = crate::rendering::shot::replay_requested(crate::utils::optional_env_var);
+        let animation =
+            load_first_person_animation(asset_root, &db, GraphSeed::for_run(replaying))?;
         let weapon_keywords = db
             .get_weapon_keywords()
             .map_err(StartupError::WeaponKeywords)?;
