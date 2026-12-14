@@ -6,6 +6,7 @@ use super::fog::measured::{BlendedFogColors, INTERIOR_COLOUR_FACTORS};
 use super::fog::{
     Fog, FogColors, FogParams, HeightBands, HeightFogError, RawHeightFog, SunlightTerm,
 };
+use crate::rendering::srgb::{linear_to_srgb_unit, srgb_to_linear, srgb_unit_to_linear};
 use crate::rendering::world_streamer::SCALE;
 
 #[derive(Debug, thiserror::Error)]
@@ -129,27 +130,6 @@ pub(crate) const DISPLAY_GAMMA: f32 = 2.2;
 /// A colour stored as 0 to 1 per channel, decoded with gamma 2.2.
 pub(crate) fn gamma_decode(encoded: Vec3) -> Vec3 {
     encoded.powf(DISPLAY_GAMMA)
-}
-
-pub(crate) fn srgb_to_linear(channel: u8) -> f32 {
-    srgb_unit_to_linear(f32::from(channel) / 255.0)
-}
-
-/// One sRGB channel stored as 0 to 1, as linear light.
-pub(crate) fn srgb_unit_to_linear(encoded: f32) -> f32 {
-    if encoded <= 0.04045 {
-        encoded / 12.92
-    } else {
-        ((encoded + 0.055) / 1.055).powf(2.4)
-    }
-}
-
-fn linear_to_srgb_unit(linear: f32) -> f32 {
-    if linear <= 0.003_130_8 {
-        linear * 12.92
-    } else {
-        1.055 * linear.powf(2.4_f32.recip()) - 0.055
-    }
 }
 
 /// A colour stored as 0 to 255 per channel, as the linear light the lighting adds up.
@@ -687,20 +667,6 @@ mod tests {
         let mut value = record(json!({}));
         value.as_object_mut().unwrap().remove(field);
         RawLighting::parse(Some(&value.to_string())).unwrap()
-    }
-
-    #[test]
-    fn srgb_endpoints_map_to_zero_and_one() {
-        assert_eq!(srgb_to_linear(0), 0.0);
-        assert!((srgb_to_linear(255) - 1.0).abs() < 1e-6);
-    }
-
-    #[test]
-    fn srgb_uses_the_linear_segment_below_the_threshold_and_the_power_curve_above() {
-        // 10/255 = 0.0392 is below 0.04045: encoded / 12.92.
-        assert!((srgb_to_linear(10) - 0.003_035).abs() < 1e-5);
-        // Mid grey 128 is 0.2158605 in linear light (standard sRGB table value).
-        assert!((srgb_to_linear(128) - 0.215_860).abs() < 1e-4);
     }
 
     #[test]

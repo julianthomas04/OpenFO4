@@ -91,6 +91,7 @@ pub mod shadows;
 pub mod shot;
 pub mod skeleton_overlay;
 pub mod skinning;
+pub(crate) mod srgb;
 mod startup_reads;
 mod stream_settle;
 pub(crate) mod svg_raster;

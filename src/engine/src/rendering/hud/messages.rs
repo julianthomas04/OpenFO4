@@ -551,7 +551,7 @@ pub(super) mod tests {
     use super::*;
     use crate::rendering::hud::quad::recorded_rects;
     use crate::rendering::hud::shadow;
-    use crate::rendering::lighting::cell_lighting::srgb_to_linear;
+    use crate::rendering::srgb::srgb_to_linear;
     use crate::rendering::ui_colour::linear_to_srgb_u8;
     use crate::ui_layout::test_support::{
         FIXTURE_REGULAR_CLASS, instance, literal, synthesized_layout,

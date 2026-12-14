@@ -3,7 +3,7 @@
 //! screen-space hint bar use, and the Pip-Boy colour (`fPipboyEffectColor*`) the Pip-Boy pages use.
 
 use crate::assets::ini::{GameIni, IniError, IniKey};
-use crate::rendering::lighting::cell_lighting::srgb_to_linear;
+use crate::rendering::srgb::{linear_to_srgb_unit, srgb_to_linear};
 
 const HUD_R: IniKey = IniKey::new("Interface", "iHUDColorR");
 const HUD_G: IniKey = IniKey::new("Interface", "iHUDColorG");
@@ -102,13 +102,9 @@ pub struct UiTint {
 /// when the quad shader writes `color * tint` to the sRGB swapchain. Keeps text drawn
 /// with a CPU colour the same on-screen colour as the bars.
 pub fn linear_to_srgb_u8(c: f32) -> u8 {
-    let c = c.clamp(0.0, 1.0);
-    let s = if c <= 0.003_130_8 {
-        12.92 * c
-    } else {
-        1.055 * c.powf(1.0 / 2.4) - 0.055
-    };
-    (s * 255.0).round().clamp(0.0, 255.0) as u8
+    (linear_to_srgb_unit(c.clamp(0.0, 1.0)) * 255.0)
+        .round()
+        .clamp(0.0, 255.0) as u8
 }
 
 impl UiTint {

@@ -203,7 +203,7 @@ mod tests {
     use super::*;
     use crate::rendering::hud::atlas::{Packing, Slot};
     use crate::rendering::hud::pipeline::HudPipeline;
-    use crate::rendering::lighting::cell_lighting::srgb_to_linear;
+    use crate::rendering::srgb::srgb_to_linear;
     use crate::rendering::ui_colour::UiTint;
 
     const TARGET: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;

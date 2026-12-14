@@ -4,7 +4,7 @@
 //! to produce.
 
 use super::quad::{PxRect, QuadBuilder};
-use crate::rendering::lighting::cell_lighting::srgb_to_linear;
+use crate::rendering::srgb::srgb_to_linear;
 use crate::ui_layout::{LiteralKey, UiLayout, UiLayoutError, key_check_fields};
 
 const SHADER_METHOD: &str = "Shader";
