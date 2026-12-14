@@ -1,9 +1,10 @@
 //! The quick-loot list at the crosshair: which placed container the player looks into, the
-//! selected stack, moving the selection and the take from it. Rendering names the aimed container once per aim change
-//! and draws from [`QuickLootSnapshot`]; the contents live in the container store.
+//! order of its rows, the selected stack, moving the selection and the take from it. Rendering
+//! names the aimed container once per aim change and draws from [`QuickLootSnapshot`]; the
+//! contents live in the container store, whose order the transfer screen sorts on its own.
 
 use super::containers::ContainerTakeError;
-use super::inventory::{InventoryItem, ItemId};
+use super::inventory::{InventoryCategory, InventoryItem, ItemId};
 use super::{InventoryEvent, SimWorld};
 use crate::utils::warn_once;
 
@@ -40,12 +41,41 @@ impl QuickLoot {
     }
 }
 
+/// Where a stack of `category` stands in the list, lower ranks first. Every list of the original
+/// was ordered ammunition, aid, weapons, miscellaneous items (measured in the original, jobs
+/// `job2a_short_list` and `cl_quick`: no stack of a later type above one of an earlier type in any
+/// frame; its miscellaneous items all list components, so they are junk here).
+///
+/// Assumption, unmeasured: apparel stands between weapons and miscellaneous items; miscellaneous
+/// items without components, loose mods, and the keys, notes and holotapes the catalogue counts as
+/// miscellaneous share the junk's rank, all being miscellaneous records or counted as such.
+fn list_rank(category: InventoryCategory) -> u8 {
+    match category {
+        InventoryCategory::Ammo => 0,
+        InventoryCategory::Aid => 1,
+        InventoryCategory::Weapons => 2,
+        InventoryCategory::Apparel => 3,
+        InventoryCategory::Misc | InventoryCategory::Junk | InventoryCategory::Mods => 4,
+    }
+}
+
+/// The stacks of `contents` in the order the list shows them: by [`list_rank`], and inside a rank
+/// in store order. Assumption, unmeasured: the order inside a type; no rule found so far fits
+/// every list of the original, and the capture job `cl_quick_order` is to decide it.
+fn list_rows(contents: &[InventoryItem]) -> Vec<&InventoryItem> {
+    let mut rows: Vec<&InventoryItem> = contents.iter().collect();
+    rows.sort_by_key(|stack| list_rank(stack.category));
+    rows
+}
+
 /// What the quick-loot list shows, borrowed from the sim.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct QuickLootSnapshot<'a> {
+    /// The reference of the container looked into.
+    pub container: &'a str,
     pub name: &'a str,
-    /// The container's stacks in store order.
-    pub stacks: &'a [InventoryItem],
+    /// The container's stacks in the list's order.
+    pub stacks: Vec<&'a InventoryItem>,
     /// The selected row; meaningful only while `stacks` is not empty.
     pub selected: usize,
     /// Equal revisions show the same list, so a reader rebuilds only when it changes.
@@ -122,16 +152,18 @@ impl SimWorld {
         let looked_into = self.quick_loot.looked_into.as_ref()?;
         let contents = self.containers.filled(&looked_into.ref_key)?;
         Some(QuickLootSnapshot {
+            container: &looked_into.ref_key,
             name: &looked_into.name,
-            stacks: &contents.items,
+            stacks: list_rows(&contents.items),
             selected: looked_into.selected,
             revision: self.quick_loot.revision,
         })
     }
 
     /// Moves the selection of the list looked into `step` stacks down (negative: up), stopping at
-    /// the first and the last stack; true when it moved. Assumption, not yet measured in vanilla:
-    /// the selection does not wrap around.
+    /// the first and the last stack; true when it moved. Assumption, unmeasured: the stop at both
+    /// ends; the original was never scrolled past either end (job `cl_quick` saw no wrap inside a
+    /// list of 12).
     pub fn move_quick_loot_selection(&mut self, step: i32) -> bool {
         let Some(looked_into) = self.quick_loot.looked_into.as_mut() else {
             return false;
@@ -160,8 +192,8 @@ impl SimWorld {
     /// selection stays on its row, or on the last one when the bottom stack went. On `Err` nothing
     /// changed.
     ///
-    /// Assumption, not yet measured in vanilla (pending the capture job): a quick-loot take moves
-    /// the whole stack.
+    /// A take moves the whole stack (measured in the original, job `cl_quick`: a tap and a 1.2 s
+    /// hold of E each took a stack of 5 whole).
     pub fn take_selected(&mut self, ref_key: &str) -> Result<(), QuickLootTakeError> {
         let looked_into = self
             .quick_loot
@@ -177,11 +209,11 @@ impl SimWorld {
                     .map(|looked_into| looked_into.ref_key.clone()),
             })?;
         let selected = looked_into.selected;
-        let stack = self
+        let contents = self
             .containers
             .filled(ref_key)
-            .ok_or_else(|| ContainerTakeError::NotFilled(ref_key.to_owned()))?
-            .items
+            .ok_or_else(|| ContainerTakeError::NotFilled(ref_key.to_owned()))?;
+        let stack = *list_rows(&contents.items)
             .get(selected)
             .ok_or_else(|| QuickLootTakeError::Empty(ref_key.to_owned()))?;
         let (item, count) = (stack.id, stack.count);
@@ -248,6 +280,7 @@ mod tests {
     use crate::sim::containers::{
         ContainerCatalog, ContainerDefinition, ContainerEntry, ContainerStore,
     };
+    use crate::sim::inventory::ItemDefinition;
     use crate::sim::inventory_event::ItemGrantError;
     use crate::sim::pipboy::PipBoyCatalog;
     use crate::sim::pipboy::test_support::definition;
@@ -267,25 +300,40 @@ mod tests {
         }
     }
 
-    /// A world whose test bin holds 4 gizmos and 1 sprocket, not yet aimed at.
+    /// A world whose test bin holds 4 gizmos and 1 sprocket, both miscellaneous, not yet aimed
+    /// at.
     fn world_with_bin() -> SimWorld {
+        world_with_stocked_bin(&[
+            (GIZMO, "Flux Gizmo", InventoryCategory::Misc, 4),
+            (SPROCKET, "Quill Sprocket", InventoryCategory::Misc, 1),
+        ])
+    }
+
+    /// A world whose test bin holds `stock` (record, name, category, count), in this store order,
+    /// not yet aimed at.
+    fn world_with_stocked_bin(stock: &[(&str, &str, InventoryCategory, u32)]) -> SimWorld {
         let mut sim = world_with(&[]);
         sim.set_pipboy_catalog(Arc::new(PipBoyCatalog {
-            items: vec![
-                definition(GIZMO, "Flux Gizmo"),
-                definition(SPROCKET, "Quill Sprocket"),
-            ],
+            items: stock
+                .iter()
+                .map(|&(form_key, name, category, _)| ItemDefinition {
+                    category,
+                    ..definition(form_key, name)
+                })
+                .collect(),
             ..PipBoyCatalog::default()
         }));
-        let entry = |item: &str, count| ContainerEntry {
-            item: item.to_owned(),
-            count,
-        };
         let bin = ContainerDefinition {
             form_key: BIN.to_owned(),
             editor_id: None,
             name: Some("Test Bin".to_owned()),
-            entries: vec![entry(GIZMO, 4), entry(SPROCKET, 1)],
+            entries: stock
+                .iter()
+                .map(|&(item, _, _, count)| ContainerEntry {
+                    item: item.to_owned(),
+                    count,
+                })
+                .collect(),
             open_sound: None,
             close_sound: None,
             take_all_sound: None,
@@ -341,6 +389,54 @@ mod tests {
                 ("Flux Gizmo".to_owned(), 4),
                 ("Quill Sprocket".to_owned(), 1)
             ]
+        );
+    }
+
+    /// One stack of each type in a store order that puts every type after the ones it follows in
+    /// the list.
+    const MIXED_STOCK: [(&str, &str, InventoryCategory, u32); 7] = [
+        ("0AB011:Test.esm", "Spanner", InventoryCategory::Misc, 1),
+        ("0AB012:Test.esm", "Junk Spring", InventoryCategory::Junk, 1),
+        ("0AB013:Test.esm", "Coat", InventoryCategory::Apparel, 1),
+        ("0AB014:Test.esm", "Blaster", InventoryCategory::Weapons, 1),
+        ("0AB015:Test.esm", "Tonic", InventoryCategory::Aid, 1),
+        ("0AB016:Test.esm", "Pellet", InventoryCategory::Ammo, 3),
+        ("0AB017:Test.esm", "Mod Barrel", InventoryCategory::Mods, 1),
+    ];
+
+    #[test]
+    fn the_list_orders_ammunition_aid_weapons_apparel_then_miscellaneous_in_store_order() {
+        let mut sim = world_with_stocked_bin(&MIXED_STOCK);
+        sim.set_aimed_container(Some(aimed(BIN_REF, BIN)));
+
+        let names: Vec<String> = listed(&sim).into_iter().map(|(name, _)| name).collect();
+
+        assert_eq!(
+            names,
+            [
+                "Pellet",
+                "Tonic",
+                "Blaster",
+                "Coat",
+                "Spanner",
+                "Junk Spring",
+                "Mod Barrel"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_take_takes_the_stack_on_the_selected_row_of_the_list_order() {
+        let mut sim = world_with_stocked_bin(&MIXED_STOCK);
+        sim.set_aimed_container(Some(aimed(BIN_REF, BIN)));
+        sim.move_quick_loot_selection(1);
+
+        sim.take_selected(BIN_REF).unwrap();
+
+        assert_eq!(held(&sim), [("Tonic".to_owned(), 1)]);
+        assert_eq!(
+            listed(&sim)[..2],
+            [("Pellet".to_owned(), 3), ("Blaster".to_owned(), 1)]
         );
     }
 

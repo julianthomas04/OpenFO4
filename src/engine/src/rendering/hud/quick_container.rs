@@ -1052,8 +1052,9 @@ pub(super) mod tests {
 
     fn view(stacks: &[InventoryItem]) -> QuickLootSnapshot<'_> {
         QuickLootSnapshot {
+            container: "0C1F01:Test.esm",
             name: "Test Bin",
-            stacks,
+            stacks: stacks.iter().collect(),
             selected: 0,
             revision: 1,
         }

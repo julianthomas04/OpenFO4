@@ -148,7 +148,7 @@ impl HudSpec {
 
 /// What the HUD shows of the target under the crosshair: the rollover prompt, or the quick-loot
 /// list of a container in its place.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(in crate::rendering) struct AimedHud<'a> {
     pub prompt: Option<&'a RolloverPrompt>,
     pub quick_loot: Option<QuickLootSnapshot<'a>>,
