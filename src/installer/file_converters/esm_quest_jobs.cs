@@ -137,7 +137,7 @@ namespace AssetConverter
             _ => throw new UnsupportedEsmDataException($"{subject}: the alias carries {shapes.Count} fill shapes ({string.Join(", ", shapes.Select(shape => shape.Type))}), and the database stores one."),
         };
 
-        private static IReadOnlyList<AliasForm> Forms(IQuestReferenceAliasGetter alias, string subject)
+        private static List<AliasForm> Forms(IQuestReferenceAliasGetter alias, string subject)
         {
             var forms = new List<AliasForm>();
             forms.AddRange(Listed("package", alias.PackageData, subject));
@@ -171,7 +171,7 @@ namespace AssetConverter
                     ?? throw new UnsupportedEsmDataException($"{subject}: item {ord} is a null link."), entry.Item.Count);
             });
 
-        private static IReadOnlyList<LinkedAliasRow> LinkedAliases(IReadOnlyList<ILinkedAliasGetter>? links) =>
+        private static List<LinkedAliasRow> LinkedAliases(IReadOnlyList<ILinkedAliasGetter>? links) =>
             (links ?? []).Select((link, ord) => new LinkedAliasRow(ord, LinkKey.Text(link.Keyword), link.AliasID)).ToList();
 
         private static string? NullWhenEmpty(string? text) => string.IsNullOrEmpty(text) ? null : text;
@@ -234,7 +234,7 @@ namespace AssetConverter
             await ConditionTable.InsertAsync(conn, transaction, "quest_event_conditions", "quest", formKey, record.UnusedConditions, subject);
         }
 
-        private static Task InsertTextGlobalsAsync(IQuestGetter record, string formKey, string subject, SqliteConnection conn, SqliteTransaction transaction)
+        private static Task<int> InsertTextGlobalsAsync(IQuestGetter record, string formKey, string subject, SqliteConnection conn, SqliteTransaction transaction)
         {
             var rows = record.TextDisplayGlobals.Select((global, ord) => new
             {

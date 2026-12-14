@@ -56,7 +56,7 @@ namespace InstallerTests
                 configure?.Invoke(quest);
             });
 
-        static Condition StageDone(FormKey quest, int stage) => new ConditionFloat
+        static ConditionFloat StageDone(FormKey quest, int stage) => new ConditionFloat
         {
             Data = new FunctionConditionData
             {
@@ -583,7 +583,7 @@ namespace InstallerTests
 
         static FormLink<ILocationReferenceTypeGetter> Type(ILocationReferenceTypeGetter type) => new(type.FormKey);
 
-        TinyPlugin PluginWithRefTypes()
+        static TinyPlugin PluginWithRefTypes()
         {
             var plugin = new TinyPlugin();
             plugin.AddWorldspace("FixtureWorld");

@@ -77,7 +77,7 @@ namespace AssetConverter
                 .ToList();
         }
 
-        private static IReadOnlyList<IFormLinkGetter> LocationRefTypes(IPlacedGetter placed) => placed switch
+        private static List<IFormLinkGetter> LocationRefTypes(IPlacedGetter placed) => placed switch
         {
             IPlacedObjectGetter placedObject => placedObject.LocationRefTypes?.ToList<IFormLinkGetter>() ?? [],
             IPlacedNpcGetter placedNpc => placedNpc.LocationRefTypes?.ToList<IFormLinkGetter>() ?? [],
