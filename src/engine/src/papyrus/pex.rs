@@ -259,7 +259,68 @@ impl PexFile {
     }
 }
 
+/// Type names that name no script.
+const BUILTIN_TYPES: [&str; 6] = ["none", "int", "float", "bool", "string", "var"];
+
+/// The script a type name refers to: the element type of an array, the script of a struct type
+/// (`Script#Struct`); `None` for a built-in type.
+fn script_of_type(type_name: &str) -> Option<&str> {
+    let element = type_name.strip_suffix("[]").unwrap_or(type_name);
+    let script = element.split_once('#').map_or(element, |(script, _)| script);
+    (!script.is_empty()
+        && !BUILTIN_TYPES
+            .iter()
+            .any(|builtin| script.eq_ignore_ascii_case(builtin)))
+    .then_some(script)
+}
+
 impl Object {
+    /// The other scripts the object's code can reach: the types of its variables, properties,
+    /// struct members, parameters, locals and return values, and the scripts it calls global
+    /// functions of; each once (case-insensitive), in first-use order, its own name and its
+    /// parent left out.
+    pub fn referenced_scripts(&self) -> Vec<String> {
+        let functions = self.functions().collect::<Vec<_>>();
+        let types = self
+            .variables
+            .iter()
+            .map(|variable| &variable.type_name)
+            .chain(self.properties.iter().map(|property| &property.type_name))
+            .chain(
+                self.structs
+                    .iter()
+                    .flat_map(|def| def.members.iter().map(|member| &member.type_name)),
+            )
+            .chain(functions.iter().flat_map(|function| {
+                std::iter::once(&function.return_type).chain(
+                    function
+                        .params
+                        .iter()
+                        .chain(&function.locals)
+                        .map(|typed| &typed.type_name),
+                )
+            }))
+            .filter_map(|type_name| script_of_type(type_name.as_str()));
+        let called = functions
+            .iter()
+            .flat_map(|function| &function.instructions)
+            .filter(|instruction| instruction.opcode == super::opcode::Opcode::CallStatic)
+            .filter_map(|instruction| match instruction.operands.first() {
+                Some(Value::Identifier(script)) => Some(script.as_str()),
+                _ => None,
+            });
+        let mut scripts: Vec<String> = Vec::new();
+        for script in types.chain(called) {
+            let known = script.eq_ignore_ascii_case(self.name.as_str())
+                || script.eq_ignore_ascii_case(self.parent.as_str())
+                || scripts.iter().any(|seen| seen.eq_ignore_ascii_case(script));
+            if !known {
+                scripts.push(script.to_owned());
+            }
+        }
+        scripts
+    }
+
     pub fn state(&self, name: &Name) -> Option<&State> {
         self.states.iter().find(|state| &state.name == name)
     }
@@ -666,6 +727,30 @@ mod tests {
 
     fn parse_ok(bytes: &[u8]) -> PexFile {
         PexFile::parse(bytes).unwrap_or_else(|error| panic!("{error}"))
+    }
+
+    #[test]
+    fn the_scripts_an_object_reaches_are_its_types_and_global_call_targets_each_once() {
+        use crate::papyrus::test_vm::FunctionExt;
+        let builder = script("Child")
+            .parent("ObjectReference")
+            .variable("::q", "Quest", none())
+            .variable("::k", "keyword[]", none())
+            .auto_property("Kw", "Keyword[]", "::k")
+            .function(
+                func("OnInit")
+                    .local("p", "Actor")
+                    .local("pair", "Other#Pair")
+                    .local("count", "Int")
+                    .global_call("Game", "GetPlayer", "p", vec![])
+                    .global_call("child", "Helper", "::nonevar", vec![]),
+            );
+        let file = parse_ok(&write(&builder.build()).bytes);
+
+        assert_eq!(
+            file.objects[0].referenced_scripts(),
+            ["Quest", "keyword", "Actor", "Other", "Game"]
+        );
     }
 
     fn parse_err(bytes: &[u8]) -> PexError {
