@@ -102,6 +102,14 @@ class CompoundSidecarTests(unittest.TestCase):
         expected = [to_output(p) for p in ((1.0, 3.0, 3.0), (0.0, 2.0, 3.0), (1.0, 2.0, 4.0))]
         self.assertEqual((mesh["type"], rounded(mesh["vertices"]), problems), ("trimesh", rounded(expected), 0))
 
+    def test_a_scaled_instance_translation_is_divided_by_its_scale_before_the_node_scales_it(self):
+        packfile = build_compound_packfile(STATIC_COMPOUND, STAIRS_LAYER, [TRIANGLE],
+                                           [Instance(0, translation=(2.0, 0.0, 0.0), scale=1.25)])
+        shapes, problems, _ = self.process(packfile, node_scale=1.25)
+        # The node scales v + t / s by 1.25: the vertex (1, 0, 0) lands at 1.25 * (1 + 2 / 1.25) = 3.25, not 1.25 * 3.
+        expected = [to_output(p) for p in ((3.25, 0.0, 0.0), (2.0, 1.25, 0.0), (2.0, 0.0, 1.25))]
+        self.assertEqual((rounded(shapes[0]["vertices"]), problems), (rounded(expected), 0))
+
     def test_every_child_carries_the_layer_of_the_compound_body(self):
         for compound_class in (STATIC_COMPOUND, DYNAMIC_COMPOUND):
             with self.subTest(compound_class):
@@ -111,6 +119,20 @@ class CompoundSidecarTests(unittest.TestCase):
                 self.assertEqual(sorted((s["type"], s["layer"]) for s in shapes),
                                  [("convex", STAIRS_LAYER), ("trimesh", STAIRS_LAYER)])
                 self.assertEqual(problems, 0)
+
+    def test_an_instance_scale_other_than_the_node_scale_is_reported_once_and_the_child_kept(self):
+        packfile = build_compound_packfile(STATIC_COMPOUND, STAIRS_LAYER, [TRIANGLE],
+                                           [Instance(0, scale=1.25), Instance(0, scale=1.25)])
+        shapes, problems, stderr = self.process(packfile, node_scale=1.0)
+        self.assertEqual((len(shapes), problems), (2, 1))
+        self.assertIn("2 instance scale(s) are not uniform or not the owning node's world scale", stderr)
+
+    def test_an_undecoded_child_class_is_reported_once_and_the_other_children_kept(self):
+        packfile = build_compound_packfile(DYNAMIC_COMPOUND, STAIRS_LAYER, [TRIANGLE, UndecodedChild()],
+                                           [Instance(0), Instance(1), Instance(1)])
+        shapes, problems, stderr = self.process(packfile)
+        self.assertEqual(([s["type"] for s in shapes], problems), (["trimesh"], 1))
+        self.assertIn(f"a compound child of class {UNDECODED_CHILD} is not decoded", stderr)
 
 
 if __name__ == "__main__":

@@ -238,9 +238,12 @@ _MAX_REPORTED_DEFECTS = 5
 # position is a centre-of-mass hint or zero). Re-applying it would double-rotate mirrored
 # statics (RedRExtAllMirror01, RedRExtFlr03), whose visual verts are pre-baked. So a
 # top-level body transform is replaced by this identity and the owning node's full world
-# transform is applied instead (see _node_world_nif). Compound child transforms are
-# instance-local and stay intact.
+# transform is applied instead (see _node_world_nif). Compound child transforms, compressed
+# meshes included, are instance-local and stay intact (see _in_node_frame).
 _NODE_LOCAL_POSE = bhk.BodyTransform(position=(0.0, 0.0, 0.0), rotation=_IDENTITY_ROT)
+# Relative difference within which an instance scale counts as uniform and as the owning
+# node's world scale; every instance in the game's meshes is within 1e-3 of both.
+_INSTANCE_SCALE_TOLERANCE = 1e-3
 
 
 def _build_parent_map(blocks) -> dict:
@@ -493,6 +496,30 @@ def _compose(parent, child):
     return bhk.BodyTransform(position=rp, rotation=rr)
 
 
+def _in_node_frame(transform):
+    """A transform as it applies before the owning node's world transform, scale included.
+
+    Havok places a compound instance's child at R * (s * v) + t in the compound's frame, which is
+    the owning node's frame without its scale, and s is the node's world scale
+    (_scale_mismatches reports where it is not). The node applies s afterwards, so the instance
+    contributes R * v + t / s. A body pose carries no scale and passes unchanged."""
+    if transform is None:
+        return None
+    scale = transform.scale[0]
+    if scale == 1.0:
+        return transform
+    if not scale > 0.0:
+        raise ValueError(f"instance scale {scale} is not positive")
+    return bhk.BodyTransform(position=tuple(c / scale for c in transform.position), rotation=transform.rotation)
+
+
+def _scale_mismatches(compound, node_scale: float) -> int:
+    """Number of a compound's children whose instance scale is not uniform or not the node's world scale."""
+    def matches(scale):
+        return all(abs(axis - node_scale) <= _INSTANCE_SCALE_TOLERANCE * node_scale for axis in scale)
+    return sum(1 for child in compound.children if child.transform is not None and not matches(child.transform.scale))
+
+
 def _bake_verts(transform, verts):
     """Havok-space vertices -> output-space point lists: the BodyTransform (when there is one), then
     _havok_to_godot, written out per vertex because this is the hottest loop of the worker."""
@@ -588,7 +615,7 @@ def _shape_to_entries(shape, parent_transform, out, material: int = 0):
             _shape_to_entries(c, composed, out, material=material)
         return
 
-    tr = _compose(parent_transform, shape.transform)
+    tr = _compose(parent_transform, _in_node_frame(shape.transform))
 
     if shape.shape_type == "sphere":
         hv = tr.position if tr else (0.0, 0.0, 0.0)
@@ -839,6 +866,17 @@ class SidecarResult(NamedTuple):
 _PHYSICS_SYSTEM_BLOCK_TYPE = b"bhkPhysicsSystem"
 
 
+def _report_compound_defects(nif_path: Path, pid: int, compound, node_scale: float) -> None:
+    """Report a compound's children that were not decoded and instance scales outside the placement rule."""
+    for class_name in sorted(set(compound.dropped_child_classes)):
+        _report_message(f"{nif_path}: physics system {pid} body {compound.body_index}: a compound child of class "
+                        f"{class_name or 'unknown'} is not decoded and has no collision")
+    mismatches = _scale_mismatches(compound, node_scale)
+    if mismatches:
+        _report_message(f"{nif_path}: physics system {pid} body {compound.body_index}: {mismatches} instance scale(s) "
+                        f"are not uniform or not the owning node's world scale {node_scale:.4f}; placed as if they were")
+
+
 def _may_contain_collision(nif_bytes: bytes) -> bool:
     """False when the NIF provably yields no sidecar. A sidecar needs a (NiNode, bhkPhysicsSystem)
     pair, i.e. a block whose type name in the header's block-type table is exactly
@@ -929,8 +967,8 @@ def process_nif(nif_path: Path, out_path: Path) -> Optional[SidecarResult]:
                 nif_dynamic = True
                 if s.physics.mass > nif_mass:
                     nif_mass = s.physics.mass
-            # Drop body transform on top-level shape. Compound-child
-            # transforms are instance-local and stay untouched.
+            # Drop body transform on top-level shape. Compound-child transforms,
+            # compressed meshes included, are instance-local and stay untouched.
             if s.transform is not None:
                 s.transform = _NODE_LOCAL_POSE
             local_entries: list = []
@@ -949,6 +987,8 @@ def process_nif(nif_path: Path, out_path: Path) -> Optional[SidecarResult]:
             owner_id = body_owners.get(body_key, node_id)
             rot, scale, trans = _node_world_nif(blocks, parent_of, owner_id)
             owner_name = _owning_node_name(blocks, owner_id)
+            if s.shape_type == "compound":
+                _report_compound_defects(nif_path, pid, s, scale)
             layer = _shape_layer(physics_by_pid, pid, s.body_index)
             if layer is None and body_key not in layerless_reported:
                 layerless_reported.add(body_key)
