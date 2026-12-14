@@ -457,21 +457,44 @@ namespace InstallerTests
         }
 
         [Fact]
-        public async Task CollectionAliases_AreStoredWithTheirIdAndInitialFillCountAndNoFill()
+        public async Task CollectionMarkers_TurnTheReferenceAliasOfTheSameIdIntoOneCollectionRow()
         {
-            var aliases = await LoadAliasesAsync((_, quest) =>
+            var aliases = await LoadAliasesAsync((plugin, quest) =>
             {
+                var thing = plugin.AddKeyword("StandIn");
                 var collection = new QuestCollectionAlias();
                 collection.Collection.Add(new CollectionAlias { AliasID = 15, MaxInitialFillCount = 6 });
-                collection.Collection.Add(new CollectionAlias { AliasID = 16 });
-                quest.Aliases = [collection];
+                collection.Collection.Add(new CollectionAlias { AliasID = 17 });
+                quest.Aliases =
+                [
+                    new QuestReferenceAlias { ID = 15, Name = "Crowd", ForcedReference = { FormKey = thing.FormKey } },
+                    new QuestReferenceAlias { ID = 16 },
+                    new QuestReferenceAlias { ID = 17 },
+                    collection,
+                ];
             });
 
-            AssertFill(aliases[15], "none");
-            Assert.All(aliases.Values, alias => Assert.Equal("collection", alias["kind"]));
-            Assert.Equal(6L, aliases[15]["max_initial_fill"]);
-            Assert.Equal((null, null, null), (aliases[16]["max_initial_fill"], aliases[16]["flags"], aliases[16]["name"]));
-            Assert.Equal([0L, 1L], aliases.OrderBy(entry => entry.Key).Select(entry => (long)entry.Value["ord"]!));
+            Assert.Equal([15L, 16L, 17L], aliases.Keys.Order());
+            Assert.Equal(("collection", "forced", "Crowd", 6L), (aliases[15]["kind"], aliases[15]["fill_type"], aliases[15]["name"], aliases[15]["max_initial_fill"]));
+            Assert.Equal(("reference", null), (aliases[16]["kind"], aliases[16]["max_initial_fill"]));
+            Assert.Equal(("collection", null), (aliases[17]["kind"], aliases[17]["max_initial_fill"]));
+            Assert.Equal([0L, 1L, 2L], aliases.OrderBy(entry => entry.Key).Select(entry => (long)entry.Value["ord"]!));
+        }
+
+        [Fact]
+        public async Task ACollectionMarkerWithoutAReferenceAlias_IsAnErrorNamingTheRecord()
+        {
+            var plugin = new TinyPlugin();
+            AddQuest(plugin, "QuestOrphanMarker", record =>
+            {
+                var collection = new QuestCollectionAlias();
+                collection.Collection.Add(new CollectionAlias { AliasID = 9 });
+                record.Aliases = [new QuestReferenceAlias { ID = 1 }, collection];
+            });
+
+            var error = await Assert.ThrowsAnyAsync<Exception>(() => LoadAsync(plugin));
+
+            Assert.Contains("QuestOrphanMarker", Flatten(error), StringComparison.Ordinal);
         }
 
         [Fact]

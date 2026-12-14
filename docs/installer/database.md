@@ -45,8 +45,8 @@ schema file names the bits.
 
 Each alias row carries exactly one fill shape, named by `fill_type`, and fills only that shape's columns. Conditions
 that sit next to a shape belong to the alias; with no shape they are the fill itself (`conditions`), and with neither
-the alias is `none`. An alias with two shapes stops the install. A collection alias is stored with its alias id and
-`max_initial_fill`; the data gives it no more. `quest_alias_forms` holds what an alias hands to the reference it fills,
+the alias is `none`. An alias with two shapes stops the install. The data marks a reference alias as a collection with a separate id and
+fill count; such an alias is one row with kind `collection` and that count in `max_initial_fill`. `quest_alias_forms` holds what an alias hands to the reference it fills,
 by `kind`, and `quest_alias_linked_aliases` its keyword links.
 
 Every owner of conditions has its own table with the standard condition columns: `quest_dialogue_conditions`,

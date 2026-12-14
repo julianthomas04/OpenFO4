@@ -360,7 +360,8 @@ CREATE TABLE IF NOT EXISTS quest_objective_targets (
 --   near_alias (ALNT is its type), from_event, create (ALCA, ALCL), external, conditions (no shape, only fill conditions),
 --   none (no shape and no conditions).
 -- location_alias holds the alias id named by location_alias_ref and by alias_location; the columns of every other shape stay NULL.
--- kind is reference, location or collection. A collection alias carries only its id and max_initial_fill in the data, so its fill_type is none.
+-- kind is reference, location or collection. A collection alias is a reference alias that the data marks as a collection: it is one row,
+-- with the fill of its reference alias block, and max_initial_fill is the count of its marker.
 CREATE TABLE IF NOT EXISTS quest_aliases (
     id INTEGER PRIMARY KEY,
     quest TEXT NOT NULL REFERENCES quests(form_key),
@@ -368,7 +369,7 @@ CREATE TABLE IF NOT EXISTS quest_aliases (
     ord INTEGER NOT NULL,               -- 0-based position among the aliases of the quest, in record order
     kind TEXT NOT NULL,                 -- reference, location, collection
     name TEXT,                          -- NULL when the alias has none
-    flags INTEGER,                      -- raw FNAM flags, NULL for a collection alias; 1 reserves location or reference, 2 optional, 4 quest object, 8 allow reuse in quest, 0x10 allow dead, 0x20 matching ref in loaded area, 0x40 essential, 0x80 allow disabled, 0x100 stores text, 0x200 allow reserved, 0x400 protected, 0x800 forced by aliases, 0x1000 allow destroyed, 0x2000 matching ref closest, 0x4000 uses stored text, 0x8000 initially disabled, 0x10000 allow cleared, 0x20000 clear names when removed; higher bits are stored but unnamed
+    flags INTEGER,                      -- raw FNAM flags; 1 reserves location or reference, 2 optional, 4 quest object, 8 allow reuse in quest, 0x10 allow dead, 0x20 matching ref in loaded area, 0x40 essential, 0x80 allow disabled, 0x100 stores text, 0x200 allow reserved, 0x400 protected, 0x800 forced by aliases, 0x1000 allow destroyed, 0x2000 matching ref closest, 0x4000 uses stored text, 0x8000 initially disabled, 0x10000 allow cleared, 0x20000 clear names when removed; higher bits are stored but unnamed
     fill_type TEXT NOT NULL,
     forced_ref TEXT,                    -- ALFR
     unique_actor TEXT,                  -- ALUA
@@ -389,7 +390,7 @@ CREATE TABLE IF NOT EXISTS quest_aliases (
     closest_to_alias INTEGER,           -- the alias the match is closest to, independent of the fill shape
     force_into_alias INTEGER,           -- the alias the filled reference is forced into
     display_name TEXT,                  -- message form key
-    max_initial_fill INTEGER,           -- collection aliases only
+    max_initial_fill INTEGER,           -- the marker count of a collection alias, otherwise NULL
     UNIQUE (quest, alias_id)
 );
 

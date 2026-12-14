@@ -44,6 +44,7 @@ namespace AssetConverter
         public static IReadOnlyList<QuestAliasRow> Rows(IReadOnlyList<IAQuestAliasGetter>? aliases, string subject)
         {
             var rows = new List<QuestAliasRow>();
+            var collections = new List<ICollectionAliasGetter>();
             foreach (var alias in aliases ?? [])
             {
                 switch (alias)
@@ -55,13 +56,27 @@ namespace AssetConverter
                         rows.Add(Location(location, $"{subject} alias {location.ID}"));
                         break;
                     case IQuestCollectionAliasGetter collection:
-                        rows.AddRange(Collection(collection));
+                        collections.AddRange(collection.Collection);
                         break;
                     default:
                         throw new UnsupportedEsmDataException($"{subject}: an alias of type {alias.GetType().Name} is not a reference, location or collection alias.");
                 }
             }
+            foreach (var marker in collections)
+                MarkCollection(rows, marker, subject);
             return rows;
+        }
+
+        /// <summary>
+        /// The data lists a collection alias after the reference alias blocks, as an id and a fill count. The id is that of a reference
+        /// alias of the same quest, which is the collection: its block carries the fill, so the two become one row.
+        /// </summary>
+        private static void MarkCollection(List<QuestAliasRow> rows, ICollectionAliasGetter marker, string subject)
+        {
+            int index = rows.FindIndex(row => row.AliasId == marker.AliasID);
+            if (index < 0 || rows[index].Kind != ReferenceKind)
+                throw new UnsupportedEsmDataException($"{subject}: the collection marker for alias {marker.AliasID} names no reference alias of the quest that is not already a collection.");
+            rows[index] = rows[index] with { Kind = CollectionKind, MaxInitialFill = marker.MaxInitialFillCount };
         }
 
         private static QuestAliasRow Reference(IQuestReferenceAliasGetter alias, string subject)
@@ -116,12 +131,6 @@ namespace AssetConverter
                 alias.ClosestToAlias, alias.AliasIDToForceIntoWhenFilled, DisplayName: null, MaxInitialFill: null,
                 [], [], alias.Conditions);
         }
-
-        /// <summary>A collection alias carries only its id and its initial fill count in the data, so it has no fill shape.</summary>
-        private static IEnumerable<QuestAliasRow> Collection(IQuestCollectionAliasGetter alias) =>
-            alias.Collection.Select(entry => new QuestAliasRow(
-                entry.AliasID, CollectionKind, Name: null, Flags: null, new QuestAliasFill("none"), ClosestToAlias: null, ForceIntoAlias: null,
-                DisplayName: null, entry.MaxInitialFillCount, [], [], []));
 
         private static QuestAliasFill FromEvent(IFindMatchingRefFromEventGetter fromEvent) => new("from_event")
         {
