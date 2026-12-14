@@ -53,7 +53,7 @@ pub enum CrosshairState {
 }
 
 /// The compass's feed: where the player input faces, in compass degrees (0 is north, increasing
-/// clockwise, in `[0, 360)`). It comes from the same `PlayerInput::yaw` as the Pip-Boy map arrow
+/// clockwise, in `[0, 360)`, unrounded so the strip turns smoothly). It comes from the same `PlayerInput::yaw` as the Pip-Boy map arrow
 /// (`PlayerVitals::heading_yaw`): the camera's heading in every input mode, walking, flying or
 /// with the camera frozen.
 #[derive(Clone, Debug, PartialEq)]
@@ -67,7 +67,7 @@ pub struct CompassFeed {
 /// One compass marker candidate, relative to the player.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CompassMarker {
-    /// Compass bearing from the player (0 is north, clockwise, `[0, 360)`); subtract the heading
+    /// Compass bearing from the player (0 is north, clockwise, `[0, 360)`, unrounded); subtract the heading
     /// with `relative_bearing_degrees` for the angle off the view.
     pub bearing_deg: f32,
     /// Distance from the player position the Pip-Boy arrow uses, in game units. Measured in 3D;

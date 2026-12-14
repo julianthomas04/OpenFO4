@@ -49,15 +49,21 @@ pub fn rotation_to_engine(x: f32, y: f32, z: f32) -> Quat {
 
 /// Compass heading in degrees for an engine camera yaw (radians, `forward = (cos, _, sin)`):
 /// Bethesda north (+Y, engine -Z) is 0, increasing clockwise, rounded to 0.1 and in `[0, 360)`.
+/// For readouts; the compass strip takes [`exact_compass_heading_degrees`].
 pub fn compass_heading_degrees(yaw: f32) -> f32 {
+    let rounded = (exact_compass_heading_degrees(yaw) * 10.0).round() / 10.0;
+    if rounded >= 360.0 { 0.0 } else { rounded }
+}
+
+/// [`compass_heading_degrees`] without the rounding, so a slow turn moves the compass strip
+/// smoothly instead of in steps of 0.1 degree.
+pub fn exact_compass_heading_degrees(yaw: f32) -> f32 {
     compass_degrees((yaw + FRAC_PI_2).to_degrees())
 }
 
 /// Compass bearing in degrees from engine-space point `from` to point `to`, in the convention of
-/// [`compass_heading_degrees`] (north 0, clockwise, rounded to 0.1, in `[0, 360)`); height is
-/// ignored. Rounded here, like the heading, so that a point straight ahead has exactly the
-/// heading as its bearing and a relative bearing of 0. Coincident horizontal positions have no
-/// direction and read 0.
+/// [`exact_compass_heading_degrees`] (north 0, clockwise, unrounded, in `[0, 360)`); height is
+/// ignored. Coincident horizontal positions have no direction and read 0.
 pub fn compass_bearing_degrees(from: Vec3, to: Vec3) -> f32 {
     let east = to.x - from.x;
     let north = from.z - to.z;
@@ -71,9 +77,10 @@ pub fn relative_bearing_degrees(bearing: f32, heading: f32) -> f32 {
     if turn > 180.0 { turn - 360.0 } else { turn }
 }
 
+/// `degrees` wrapped into `[0, 360)`; `rem_euclid` alone returns 360 for a tiny negative angle.
 fn compass_degrees(degrees: f32) -> f32 {
-    let rounded = (degrees.rem_euclid(360.0) * 10.0).round() / 10.0;
-    if rounded >= 360.0 { 0.0 } else { rounded }
+    let wrapped = degrees.rem_euclid(360.0);
+    if wrapped >= 360.0 { 0.0 } else { wrapped }
 }
 
 /// Engine camera yaw (radians) that faces a Bethesda Z rotation (radians): rotation 0 faces
@@ -218,25 +225,36 @@ mod tests {
         );
     }
 
+    fn assert_degrees(actual: f32, expected: f32) {
+        assert!(
+            (actual - expected).abs() < 1e-3,
+            "expected {expected}, got {actual}"
+        );
+    }
+
     #[test]
     fn bearing_to_the_cardinal_points_reads_the_compass_directions() {
         let from = axes_to_engine(1000.0, -2000.0, 50.0);
         let bearing =
             |dx: f32, dy: f32| compass_bearing_degrees(from, from + axes_to_engine(dx, dy, 0.0));
-        assert_eq!(bearing(0.0, 5.0), 0.0);
-        assert_eq!(bearing(5.0, 0.0), 90.0);
-        assert_eq!(bearing(0.0, -5.0), 180.0);
-        assert_eq!(bearing(-5.0, 0.0), 270.0);
-        assert_eq!(bearing(5.0, 5.0), 45.0);
+        assert_degrees(bearing(0.0, 5.0), 0.0);
+        assert_degrees(bearing(5.0, 0.0), 90.0);
+        assert_degrees(bearing(0.0, -5.0), 180.0);
+        assert_degrees(bearing(-5.0, 0.0), 270.0);
+        assert_degrees(bearing(5.0, 5.0), 45.0);
     }
 
     #[test]
-    fn bearing_wraps_at_north_and_ignores_height() {
+    fn bearing_wraps_at_north_is_unrounded_and_ignores_height() {
         let from = Vec3::ZERO;
         let north_by = |east: f32| axes_to_engine(east, 100.0, 7000.0);
-        assert_eq!(compass_bearing_degrees(from, north_by(-0.1)), 359.9);
-        assert_eq!(compass_bearing_degrees(from, north_by(-0.01)), 0.0);
-        assert_eq!(compass_bearing_degrees(from, north_by(0.1)), 0.1);
+        let small = 0.01_f32.atan2(100.0).to_degrees();
+        assert_degrees(
+            compass_bearing_degrees(from, north_by(-0.01)),
+            360.0 - small,
+        );
+        assert_degrees(compass_bearing_degrees(from, north_by(0.01)), small);
+        assert!(compass_bearing_degrees(from, north_by(0.01)) > 0.0);
         assert_eq!(compass_bearing_degrees(from, from), 0.0);
     }
 
@@ -247,9 +265,9 @@ mod tests {
         let expected = (-89272.0f32 + 80768.0)
             .atan2(91369.0 - 88175.0)
             .to_degrees();
-        assert_eq!(
+        assert_degrees(
             compass_bearing_degrees(from, to),
-            (expected.rem_euclid(360.0) * 10.0).round() / 10.0
+            expected.rem_euclid(360.0),
         );
     }
 
@@ -258,8 +276,29 @@ mod tests {
         let from = position_to_engine(0.0, 0.0, 0.0);
         let to = position_to_engine(3000.0, -4000.0, 0.0);
         let toward = (to - from).normalize();
-        let heading = compass_heading_degrees(yaw_facing(toward));
-        assert_eq!(compass_bearing_degrees(from, to), heading);
+        let heading = exact_compass_heading_degrees(yaw_facing(toward));
+        assert_degrees(compass_bearing_degrees(from, to), heading);
+    }
+
+    #[test]
+    fn the_exact_heading_moves_by_less_than_the_rounding_step_and_rounds_to_the_readout() {
+        let yaw = -FRAC_PI_2 + 12.34_f32.to_radians();
+        let exact = exact_compass_heading_degrees(yaw);
+        assert_degrees(exact, 12.34);
+        assert_eq!(compass_heading_degrees(yaw), 12.3);
+        assert!(exact_compass_heading_degrees(yaw + 0.01_f32.to_radians()) > exact);
+    }
+
+    #[test]
+    fn the_exact_heading_wraps_into_zero_inclusive_to_360_exclusive() {
+        for yaw in [
+            -FRAC_PI_2 - 1e-9,
+            -FRAC_PI_2 - 1e-7,
+            -FRAC_PI_2 + 4.0 * std::f32::consts::TAU,
+        ] {
+            let heading = exact_compass_heading_degrees(yaw);
+            assert!((0.0..360.0).contains(&heading), "yaw {yaw}: {heading}");
+        }
     }
 
     #[test]
@@ -282,10 +321,10 @@ mod tests {
         ) {
             let from = Vec3::from(from);
             let ahead = from + Vec3::new(yaw.cos(), 0.0, yaw.sin()) * distance;
-            let heading = compass_heading_degrees(yaw);
+            let heading = exact_compass_heading_degrees(yaw);
             let relative = relative_bearing_degrees(compass_bearing_degrees(from, ahead), heading);
             // Position rounding at long range bends the direction by far less than a degree.
-            prop_assert!(relative.abs() <= 0.2, "relative {relative}");
+            prop_assert!(relative.abs() <= 0.1, "relative {relative}");
         }
 
         #[test]

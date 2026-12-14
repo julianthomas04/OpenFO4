@@ -915,7 +915,7 @@ impl SimWorld {
             ap: MeterFill::new(ap, ap_max),
             crosshair,
             compass: CompassFeed {
-                heading_deg: crate::bethesda_space::compass_heading_degrees(self.input.yaw),
+                heading_deg: crate::bethesda_space::exact_compass_heading_degrees(self.input.yaw),
                 markers: self.exterior_position().map_or_else(Vec::new, |origin| {
                     hud::compass_markers(origin, self.compass_location_range_units, &self.pipboy)
                 }),
@@ -1746,7 +1746,8 @@ mod tests {
                 yaw,
                 ..PlayerInput::default()
             }));
-            assert_eq!(sim.hud_snapshot().compass.heading_deg, heading, "yaw {yaw}");
+            let read = sim.hud_snapshot().compass.heading_deg;
+            assert!((read - heading).abs() < 1e-3, "yaw {yaw}: {read}");
         }
     }
 
@@ -1758,7 +1759,7 @@ mod tests {
             WorldClock::fixture(),
         );
         sim.apply(SimCommand::SetPlayerInput(PlayerInput::looking(0.0, 0.3)));
-        assert_eq!(sim.hud_snapshot().compass.heading_deg, 90.0);
+        assert!((sim.hud_snapshot().compass.heading_deg - 90.0).abs() < 1e-3);
         assert_eq!(sim.pipboy_snapshot().vitals.heading_yaw, 0.0);
         assert_eq!(sim.input.pitch, 0.3);
         assert_eq!(sim.input.move_dir, Vec2::ZERO);
@@ -2880,7 +2881,7 @@ mod compass_marker_tests {
         let sim = sim_with_a_marker_north_of_the_spawn();
         let markers = sim.hud_snapshot().compass.markers;
         assert_eq!(markers.len(), 1);
-        assert_eq!(markers[0].bearing_deg, 0.0);
+        assert!(markers[0].bearing_deg.abs() < 1e-3);
         assert!((markers[0].distance_units - 1000.0).abs() < 1e-2);
         assert_eq!(
             markers[0].kind,
