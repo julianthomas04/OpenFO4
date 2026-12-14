@@ -1032,3 +1032,42 @@ fn an_actor_without_an_unarmed_subgraph_cannot_start() {
         Err(AnimatorError::NoSubgraph { .. })
     ));
 }
+
+/// A draw asked for while the graph that replaced the Pip-Boy still blends in chains a new blend
+/// over the running one, as a state machine's transition interrupted by another fades the running
+/// cross-fade out (`maxSimultaneousTransitions` 32 at every first-person root): the Pip-Boy pose
+/// keeps fading on its own clock and the weapon graph comes in over both, so no frame jumps.
+#[test]
+fn a_draw_during_the_blend_after_the_pipboy_chains_a_blend_instead_of_dropping_the_pipboy_pose() {
+    let mut actor = actor_entered_by_transitions();
+    actor.idle(1.0, &[equip()]);
+    actor.idle(1.5, &[ActorCommand::Sheathe]);
+    assert_arm(&actor, UNARMED_IDLE);
+    actor.idle(1.5, &[ActorCommand::PipboyOpen]);
+    actor.idle(DT, &[ActorCommand::PipboyClose]);
+    while (actor.arm_x() - PIPBOY_DOWN).abs() < 1e-5 {
+        actor.idle(DT, &[]);
+    }
+    let mut arms = arm_series(&mut actor, 2.0 * DT, &[]);
+    let pipboy_step = arms[1] - arms[0];
+    assert!(
+        arms[1] > UNARMED_IDLE + 1.0,
+        "the draw comes inside the Pip-Boy blend: {arms:?}"
+    );
+    arms.extend(arm_series(&mut actor, 0.4, &[ActorCommand::Draw]));
+    assert!(actor.events.contains(&ActorEvent::DrawStarted));
+
+    assert!(
+        (arms[2] - arms[1] - pipboy_step).abs() < 1e-4,
+        "in the draw's tick the Pip-Boy blend goes on as before: {arms:?}"
+    );
+    let largest = arms
+        .windows(2)
+        .map(|pair| (pair[1] - pair[0]).abs())
+        .fold(0.0, f32::max);
+    assert!(
+        largest < 2.0 * pipboy_step.abs(),
+        "largest step {largest} against the Pip-Boy blend's {pipboy_step}: {arms:?}"
+    );
+    assert_close(*arms.last().unwrap(), GUN_EQUIP);
+}
