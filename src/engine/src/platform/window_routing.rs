@@ -2,13 +2,11 @@
 //! handlers. The window's event loop and the shot replay both route through
 //! [`route_window_input`], so replayed input reaches exactly what real input reaches.
 
-use winit::event::{MouseScrollDelta, WindowEvent};
+use winit::event::WindowEvent;
 
 use crate::rendering::State;
+use crate::rendering::wheel::wheel_lines;
 use crate::sim::menu::Menu;
-
-/// How many pixels of a touchpad scroll count as one wheel line.
-const PIXELS_PER_LINE: f32 = 40.0;
 
 /// What routing a window event needs from the renderer state.
 pub trait InputTarget {
@@ -68,13 +66,6 @@ pub fn route_window_input(target: &mut impl InputTarget, event: &WindowEvent) ->
     false
 }
 
-fn wheel_lines(delta: MouseScrollDelta) -> f32 {
-    match delta {
-        MouseScrollDelta::LineDelta(_, lines) => lines,
-        MouseScrollDelta::PixelDelta(pixels) => pixels.y as f32 / PIXELS_PER_LINE,
-    }
-}
-
 #[cfg(test)]
 pub mod fake {
     use super::*;
@@ -132,7 +123,7 @@ pub mod fake {
 #[cfg(test)]
 mod tests {
     use winit::dpi::{PhysicalPosition, PhysicalSize};
-    use winit::event::{DeviceId, TouchPhase};
+    use winit::event::{DeviceId, MouseScrollDelta, TouchPhase};
 
     use super::fake::{Call, RecordingTarget};
     use super::*;
@@ -203,11 +194,5 @@ mod tests {
         let event = WindowEvent::Resized(PhysicalSize::new(640, 480));
         assert!(!route_window_input(&mut target, &event));
         assert_eq!(target.calls, [Call::ObservedByPipboy]);
-    }
-
-    #[test]
-    fn a_touchpad_scroll_counts_forty_pixels_to_the_line() {
-        let delta = MouseScrollDelta::PixelDelta(PhysicalPosition::new(0.0, 80.0));
-        assert_eq!(wheel_lines(delta), 2.0);
     }
 }
