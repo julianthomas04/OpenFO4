@@ -47,7 +47,6 @@ fn activate(harness: &mut Harness) -> Vec<String> {
 /// A sender with two scripts: the handler of the script is more derived than the one of the
 /// native type both scripts extend.
 #[test]
-#[ignore = "attack: most-derived-two-scripts"]
 fn the_most_derived_handler_wins_for_a_sender_with_two_scripts() {
     let first = script("First").parent("ObjectReference");
     let second = script("Second").parent("ObjectReference");

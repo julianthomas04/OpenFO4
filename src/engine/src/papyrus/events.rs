@@ -1,6 +1,7 @@
 //! Events: fan-out to the instances of a form and to the scripts listening to it, the `OnInit`
 //! gate and timers.
 
+use std::cmp::Reverse;
 use std::rc::Rc;
 
 use super::machine::Machine;
@@ -103,8 +104,9 @@ impl Machine {
         }
     }
 
-    /// `::remote_<Type>_<event>` for every type the sender is: the chains of its attached scripts
-    /// in attachment order, then the chain of its known type, each type once.
+    /// `::remote_<Type>_<event>` for every type the sender is, each type once, the deepest in the
+    /// inheritance first; types of equal depth keep the order of the chains of its attached
+    /// scripts in attachment order, then of its known type.
     ///
     /// ASSUMED: when a listener has handlers for several of these types, the most derived type
     /// wins. In the installed scripts one script (`FollowersScript`) has two for one event, for
@@ -121,15 +123,16 @@ impl Machine {
         if let Some(class) = known_type.and_then(|known| self.library.class(&known).ok()) {
             classes.push(class);
         }
-        let mut types: Vec<&Name> = Vec::new();
+        let mut types: Vec<(usize, &Name)> = Vec::new();
         for class in classes.iter().flat_map(|class| class.chain()) {
-            if !types.contains(&&class.name) {
-                types.push(&class.name);
+            if !types.iter().any(|&(_, name)| name == &class.name) {
+                types.push((class.chain().count(), &class.name));
             }
         }
+        types.sort_by_key(|&(depth, _)| Reverse(depth));
         types
             .into_iter()
-            .map(|ty| Name::new(&format!("{LISTENER_PREFIX}{ty}_{event}")))
+            .map(|(_, ty)| Name::new(&format!("{LISTENER_PREFIX}{ty}_{event}")))
             .collect()
     }
 
