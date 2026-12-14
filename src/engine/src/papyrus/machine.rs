@@ -284,7 +284,14 @@ impl Machine {
     /// ASSUMED: every stack with a frame in a removed instance ends, and its queued events are
     /// dropped; the object is gone, so nothing can continue in it. Its registrations for other
     /// objects' events go with it.
+    ///
+    /// ASSUMED behaviour of the original: the custom-event registrations whose sender is the
+    /// form go too, so a script attached to the form later is another sender for them; remote
+    /// registrations of other objects' events are kept.
     pub fn detach(&mut self, form: FormHandle) {
+        self.world
+            .registrations
+            .forget_sender(Registry::Custom, form);
         let attached = std::mem::take(&mut self.world.forms.get_mut(form).attached);
         for instance in attached {
             self.world

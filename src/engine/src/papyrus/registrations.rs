@@ -101,6 +101,23 @@ impl Registrations {
         }
     }
 
+    /// Unregisters every listener of the events of `sender` in `registry`.
+    pub fn forget_sender(&mut self, registry: Registry, sender: FormHandle) {
+        let registrations: Vec<(Source, InstanceId)> = self
+            .listeners
+            .iter()
+            .filter(|((listened, (form, _)), _)| *listened == registry && *form == sender)
+            .flat_map(|((_, source), listeners)| {
+                listeners
+                    .iter()
+                    .map(move |&listener| (source.clone(), listener))
+            })
+            .collect();
+        for ((form, event), listener) in registrations {
+            self.forget(registry, form, &event, listener);
+        }
+    }
+
     /// The instances registered for `event` of `sender`, in registration order.
     pub fn listeners(&self, registry: Registry, sender: FormHandle, event: &Name) -> &[InstanceId] {
         self.listeners

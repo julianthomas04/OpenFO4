@@ -123,7 +123,6 @@ fn ping_listener() -> ObjectBuilder {
 /// The registration is of the sender object; a script attached to the form later is another
 /// object.
 #[test]
-#[ignore = "attack: stale-custom-registration"]
 fn a_custom_registration_does_not_outlive_the_sender_it_was_made_for() {
     let mut harness = harness([ping_sender(), ping_listener()]);
     harness.attach("sender", "Sender");
