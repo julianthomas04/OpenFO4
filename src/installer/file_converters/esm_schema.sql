@@ -565,7 +565,7 @@ CREATE TABLE IF NOT EXISTS story_manager_node_conditions (
     param1_record TEXT,
     param1_string TEXT,
     param2_num INTEGER,
-    param2_record TEXT,                 -- GetEventData: the third parameter of the function
+    param2_record TEXT,
     param2_string TEXT,
     param3 INTEGER,
     PRIMARY KEY (node, ord)

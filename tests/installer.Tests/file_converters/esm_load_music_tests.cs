@@ -218,8 +218,10 @@ namespace InstallerTests
         [Fact]
         public void ConditionMapper_RejectsShapesTheTableCannotHold()
         {
+            var eventData = new ConditionFloat { Data = new GetEventData(), ComparisonValue = 1f };
             var missingGlobal = new ConditionGlobal { Data = Function(Condition.Function.GetCurrentTime) };
 
+            Assert.Throws<UnsupportedEsmDataException>(() => ConditionMapper.Map(eventData, "subject"));
             Assert.Throws<UnsupportedEsmDataException>(() => ConditionMapper.Map(missingGlobal, "subject"));
         }
 

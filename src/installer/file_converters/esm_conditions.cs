@@ -18,27 +18,13 @@ namespace AssetConverter
         int Param2Number, string? Param2Record, string? Param2String,
         int Param3);
 
-    /// <summary>One record condition as database columns; shapes with no column (data that is neither a function nor event data, no comparison value) are an error, never dropped.</summary>
+    /// <summary>One record condition as database columns; shapes with no column (non-function data, no comparison value) are an error, never dropped.</summary>
     internal static class ConditionMapper
     {
-        private sealed record ParameterColumns(
-            int Function, int Param1Number, string? Param1Record, string? Param1String, int Param2Number, string? Param2Record, string? Param2String);
-
         public static ConditionRow Map(IConditionGetter condition, string subject)
         {
-            if (condition.Data is not { } data)
-                throw new UnsupportedEsmDataException($"{subject}: a condition has no data, so the database cannot store it.");
-
-            var parameters = data switch
-            {
-                IFunctionConditionDataGetter function => new ParameterColumns(
-                    (int)function.Function, function.ParameterOneNumber, LinkKey.Text(function.ParameterOneRecord), function.ParameterOneString,
-                    function.ParameterTwoNumber, LinkKey.Text(function.ParameterTwoRecord), function.ParameterTwoString),
-                IGetEventDataGetter eventData => new ParameterColumns(
-                    (int)Condition.Function.GetEventData, unchecked((int)(((uint)eventData.EventMember << 16) | eventData.EventFunction)), null, null,
-                    0, LinkKey.Text(eventData.Parameter3), null),
-                _ => throw new UnsupportedEsmDataException($"{subject}: a {data.GetType().Name} condition is neither a function nor an event data condition, which are the only shapes the database stores."),
-            };
+            if (condition.Data is not IFunctionConditionDataGetter data)
+                throw new UnsupportedEsmDataException($"{subject}: a {condition.Data?.GetType().Name ?? "missing"} condition is not a function condition, which is the only shape the database stores.");
 
             (double? value, string? global) = condition switch
             {
@@ -48,10 +34,10 @@ namespace AssetConverter
             };
 
             return new ConditionRow(
-                parameters.Function, (int)condition.CompareOperator, condition.Flags.HasFlag(Condition.Flag.OR), (int)(condition.Flags & ~Condition.Flag.OR), value, global,
+                (int)data.Function, (int)condition.CompareOperator, condition.Flags.HasFlag(Condition.Flag.OR), (int)(condition.Flags & ~Condition.Flag.OR), value, global,
                 (int)data.RunOnType, LinkKey.Text(data.Reference),
-                parameters.Param1Number, parameters.Param1Record, parameters.Param1String,
-                parameters.Param2Number, parameters.Param2Record, parameters.Param2String,
+                data.ParameterOneNumber, LinkKey.Text(data.ParameterOneRecord), data.ParameterOneString,
+                data.ParameterTwoNumber, LinkKey.Text(data.ParameterTwoRecord), data.ParameterTwoString,
                 data.Unknown3);
         }
     }

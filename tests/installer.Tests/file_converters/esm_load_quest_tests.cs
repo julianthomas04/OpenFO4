@@ -777,15 +777,19 @@ namespace InstallerTests
         }
 
         [Fact]
-        public async Task StoryNodeConditions_KeepFunctionAndEventDataConditionsInOrder()
+        public async Task StoryNodeConditions_KeepTheEventDataFunctionAndItsPackedParameterInOrder()
         {
             var plugin = new TinyPlugin();
-            var keyword = plugin.AddKeyword("EventKeyword");
             plugin.AddStoryBranchNode("StoryConditioned", node =>
             {
                 node.Conditions.Add(new ConditionFloat
                 {
-                    Data = new GetEventData { EventFunction = 2, EventMember = 0x314B, RunOnType = Condition.RunOnType.EventData, Parameter3 = { FormKey = keyword.FormKey } },
+                    Data = new FunctionConditionData
+                    {
+                        Function = Condition.Function.GetEventData,
+                        ParameterOneNumber = 0x314B0002,
+                        RunOnType = Condition.RunOnType.EventData,
+                    },
                     CompareOperator = CompareOperator.EqualTo,
                     ComparisonValue = 1f,
                 });
@@ -801,8 +805,8 @@ namespace InstallerTests
             var rows = connection.Query("SELECT * FROM story_manager_node_conditions WHERE node = @key ORDER BY ord", new { key = plugin["StoryConditioned"] }).ToList();
 
             Assert.Equal(2, rows.Count);
-            Assert.Equal(((long)Condition.Function.GetEventData, (long)Condition.RunOnType.EventData, (0x314B0000L | 2), plugin["EventKeyword"]),
-                ((long)rows[0].function, (long)rows[0].run_on, (long)rows[0].param1_num, (string)rows[0].param2_record));
+            Assert.Equal(((long)Condition.Function.GetEventData, (long)Condition.RunOnType.EventData, 0x314B0002L),
+                ((long)rows[0].function, (long)rows[0].run_on, (long)rows[0].param1_num));
             Assert.Equal(((long)Condition.Function.GetGraphVariableFloat, "Made_Up_Var"), ((long)rows[1].function, (string)rows[1].param1_string));
         }
 
