@@ -3,7 +3,7 @@
 //! names the aimed container once per aim change and draws from [`QuickLootSnapshot`]; the
 //! contents live in the container store, whose order the transfer screen sorts on its own.
 
-use std::cmp::Reverse;
+use std::cmp::{Ordering, Reverse};
 
 use super::containers::ContainerTakeError;
 use super::inventory::{InventoryCategory, InventoryItem, ItemId};
@@ -101,9 +101,10 @@ const NAME_ORDER_FROM_STACKS: usize = 15;
 ///
 /// Known open difference, not fitted: in both jobs the stack 00023736 leads the aid rows although
 /// 00023742 has the higher value; the cause is being researched, so this order does not
-/// reproduce that one stack's place. Equal values keep store order here only as the sort leaves
-/// them: refuted by job 20261214-2051-cl_quick_order2 (equal-value pairs); the tie key is open:
-/// weight descending and name ascending both fit, pending a separating probe.
+/// reproduce that one stack's place. Equal values are by item name ascending: measured in the
+/// original (class b): job `20261215-0007-cl_tie` (frame `tie_top`), and it fits all 18 tie pairs
+/// of jobs `20261214-2051-cl_quick_order2`, `20261214-2233-cl_within_type` and
+/// `20261214-2305-cl_aid_lead`; store order is refuted by job `20261214-2051-cl_quick_order2`.
 ///
 /// [`NAME_ORDER_FROM_STACKS`] stacks or more: by item name ascending, ignoring type. Assumption,
 /// unmeasured: the comparison is of the name's characters as bytes (the measured names order
@@ -112,11 +113,20 @@ const NAME_ORDER_FROM_STACKS: usize = 15;
 fn list_rows(contents: &[InventoryItem]) -> Vec<&InventoryItem> {
     let mut rows: Vec<&InventoryItem> = contents.iter().collect();
     if rows.len() >= NAME_ORDER_FROM_STACKS {
-        rows.sort_by(|a, b| a.name.cmp(&b.name));
+        rows.sort_by(|a, b| by_name(a, b));
     } else {
-        rows.sort_by_key(|stack| (list_rank(stack), Reverse(stack.value)));
+        rows.sort_by(|a, b| {
+            (list_rank(a), Reverse(a.value))
+                .cmp(&(list_rank(b), Reverse(b.value)))
+                .then_with(|| by_name(a, b))
+        });
     }
     rows
+}
+
+/// The list's item name order: ascending by the name's characters.
+fn by_name(a: &InventoryItem, b: &InventoryItem) -> Ordering {
+    a.name.cmp(&b.name)
 }
 
 /// What the quick-loot list shows, borrowed from the sim.
@@ -583,28 +593,34 @@ pub(crate) mod tests {
         );
     }
 
-    /// Pins the current tie order, store order, as the sort leaves it. Job
-    /// `20261214-2051-cl_quick_order2` refutes store order for its equal-value pairs, so this
-    /// guards the implementation's current behaviour, not a measured rule.
+    /// Job `20261215-0007-cl_tie` (frame `tie_top`) lists five stacks of value 1 of one type by
+    /// item name ascending. The names here are invented in that name order, stored in reverse.
     #[test]
-    fn stacks_of_equal_value_inside_a_type_keep_store_order() {
+    fn stacks_of_equal_value_inside_a_type_list_by_name_ascending() {
         let keys = listed_keys(world_with_valued_bin(&[
-            ("0AB031:Test.esm", "second", InventoryCategory::Aid, 1, 30),
-            ("0AB032:Test.esm", "dearest", InventoryCategory::Aid, 1, 50),
-            ("0AB030:Test.esm", "first", InventoryCategory::Aid, 1, 30),
+            ("000AEC63:Test.esm", "Elm", InventoryCategory::Aid, 1, 1),
+            ("00106D99:Test.esm", "Dogwood", InventoryCategory::Aid, 1, 1),
+            ("0001F92F:Test.esm", "Cedar", InventoryCategory::Aid, 1, 1),
+            ("0001F908:Test.esm", "Birch", InventoryCategory::Aid, 1, 1),
+            ("0004D1F5:Test.esm", "Ash", InventoryCategory::Aid, 1, 1),
         ]));
 
         assert_eq!(
             keys,
-            ["0AB032:Test.esm", "0AB031:Test.esm", "0AB030:Test.esm"]
+            [
+                "0004D1F5:Test.esm",
+                "0001F908:Test.esm",
+                "0001F92F:Test.esm",
+                "00106D99:Test.esm",
+                "000AEC63:Test.esm"
+            ]
         );
     }
 
     /// Job `20261214-2051-cl_quick_order2`'s 14-stack list, from the installed records, stored in
     /// reverse of the measured order, compared by (type, value) of each row. Left out: the
     /// stacks 00023736 and 00023742 (00023736 leads the aid rows against value order, an open
-    /// difference), and the order of equal values, which the job refutes as store order for the
-    /// pairs 0001F66A and 0001F276, and 0001F92F and 00059AF8; the tie key is open.
+    /// difference). Stacks alike in (type, value) compare equal, so their order is not checked here.
     #[test]
     #[ignore = "needs a converted installation (OPENFO4_INSTALL_DIR or OPENFO4_DB)"]
     fn the_installed_fourteen_stack_list_follows_the_measured_order_by_type_and_value() {
@@ -655,9 +671,9 @@ pub(crate) mod tests {
                 "Tonic",
                 "Blaster",
                 "Coat",
-                "Spanner",
                 "Junk Spring",
-                "Mod Barrel"
+                "Mod Barrel",
+                "Spanner"
             ]
         );
     }
