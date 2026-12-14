@@ -2685,6 +2685,54 @@ fn a_drawn_cell_s_events_run_in_their_frame_while_start_up_attaches_still_wait()
     assert_eq!(heard_by(&frame, "A"), ["OnCellAttach", "OnLoad"]);
 }
 
+/// More persistent references than one hand-over slice: the last tags are not handed to the
+/// start-up queue by the first frame.
+fn beyond_the_first_slice() -> (Vec<String>, String) {
+    let tags: Vec<String> = (0..super::HandOver::SLICE + 44)
+        .map(|index| format!("F{index}"))
+        .collect();
+    let last = tags.last().unwrap().clone();
+    (tags, last)
+}
+
+#[test]
+fn activating_a_persistent_reference_not_yet_handed_over_still_reaches_its_scripts() {
+    let (tags, last) = beyond_the_first_slice();
+    let tags: Vec<&str> = tags.iter().map(String::as_str).collect();
+    let mut link = waiting_persistent(&tags, &tags);
+
+    link.activate(&last, Some(&player_form().identity));
+
+    let heard = step_by_step(&mut link);
+    assert_eq!(heard_by(&heard, &last), ["OnInit", "OnActivate"]);
+}
+
+#[test]
+fn a_trigger_crossing_of_a_persistent_reference_not_yet_handed_over_still_reaches_its_scripts() {
+    let (tags, last) = beyond_the_first_slice();
+    let tags: Vec<&str> = tags.iter().map(String::as_str).collect();
+    let mut link = waiting_persistent(&tags, &tags);
+    let mut volumes = trigger_cell().triggers.clone();
+    volumes[0] = crate::rendering::trigger_volumes::TriggerVolume::new(
+        last.clone(),
+        crate::rendering::trigger_volumes::VolumeSource::Primitive,
+        rapier3d::prelude::Pose::IDENTITY,
+        rapier3d::prelude::SharedShape::cuboid(10.0, 10.0, 10.0),
+    );
+    load(
+        &mut link,
+        &Arc::new(CellScripts {
+            triggers: volumes,
+            ..CellScripts::default()
+        }),
+    );
+
+    link.detect_triggers(&player_at(INSIDE));
+
+    let heard = step_by_step(&mut link);
+    assert_eq!(heard_by(&heard, &last), ["OnInit", "OnTriggerEnter"]);
+}
+
 const MEMORY_LOUNGER: &str = "17F2DF:Fallout4.esm";
 const TOGGLE_BUTTON: &str = "0E6AFC:Fallout4.esm";
 const BREAKER_MASTER: &str = "1167BF:Fallout4.esm";
