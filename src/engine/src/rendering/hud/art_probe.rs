@@ -128,7 +128,7 @@ mod tests {
         ))
         .unwrap();
         let mut art = HudArt::load(&library, [], MARKER_HEIGHT, probe.clip_ids()).unwrap();
-        art.prepare(1.0);
+        art.prepare(1.0).unwrap();
         let row = probe.row(&art);
         let fb = (1280, 720);
         let layout = Layout::hud_stage(fb);

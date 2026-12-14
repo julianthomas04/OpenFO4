@@ -225,6 +225,7 @@ impl HudScene {
 
     /// Advances and lays out what `scope` shows. `world_dt` moves the crosshair and stands still
     /// while the world is held; `frame_dt` is the wall-clock delta and moves the message list.
+    /// Fails when the art cannot be rasterised at the framebuffer's scale.
     #[allow(
         clippy::too_many_arguments,
         reason = "one frame's inputs, named at the call"
@@ -239,14 +240,14 @@ impl HudScene {
         frame_dt: f32,
         fb: (u32, u32),
         mut measure: impl FnMut(&TextItem) -> TextExtent,
-    ) {
+    ) -> Result<(), HudArtError> {
         // The HUD is shown only once the player has spawned; before that the
         // meters and crosshair stay hidden together (no half-built overlay).
         self.visible = snapshot.visible;
         if !self.visible {
             self.verts.clear();
             self.art_verts.clear();
-            return;
+            return Ok(());
         }
         if scope.shows(HudPart::Crosshair) {
             self.crosshair
@@ -330,7 +331,7 @@ impl HudScene {
             self.messages.emit(&mut qb, &layout);
         }
         qb.finish();
-        self.compose_art(scope, &snapshot.compass, &layout, fb);
+        self.compose_art(scope, &snapshot.compass, &layout, fb)
     }
 
     fn shows_compass(&self, scope: HudScope) -> bool {
@@ -346,12 +347,12 @@ impl HudScene {
         compass: &crate::sim::CompassFeed,
         layout: &Layout,
         fb: (u32, u32),
-    ) {
+    ) -> Result<(), HudArtError> {
         self.icon_places.clear();
         let shows_compass = self.shows_compass(scope);
         let Some(art) = self.art.as_mut() else {
             self.art_verts.clear();
-            return;
+            return Ok(());
         };
         if shows_compass {
             self.compass.place_icons(
@@ -369,9 +370,9 @@ impl HudScene {
             .filter(|_| scope.shows(HudPart::ArtProbe));
         if probe.is_none() && self.icon_places.is_empty() {
             self.art_verts.clear();
-            return;
+            return Ok(());
         }
-        art.prepare(layout.scale());
+        art.prepare(layout.scale())?;
         let mut builder = ArtBuilder::new(art, &mut self.art_verts, layout, fb);
         let screen = quad::PxRect {
             x: 0.0,
@@ -385,6 +386,7 @@ impl HudScene {
         if let Some(probe) = probe {
             probe.emit(art, &mut builder, self.stage, fb);
         }
+        Ok(())
     }
 
     fn install_art(&mut self, art: HudArt, probe: Option<&ArtProbe>) {
@@ -507,7 +509,8 @@ impl HudRenderer {
     /// snapshot. `activate` overrides the crosshair to the Activate state
     /// (door-aim, selected render-side); `prompt` is the rollover text to show, if any;
     /// `world_dt` is the world's frame delta (nothing while the world is held) and `frame_dt`
-    /// the wall-clock one, which moves the message list.
+    /// the wall-clock one, which moves the message list. Fails when the art cannot be rasterised
+    /// at the framebuffer's scale.
     #[allow(
         clippy::too_many_arguments,
         reason = "one frame's inputs, named at the call"
@@ -521,7 +524,7 @@ impl HudRenderer {
         frame_dt: f32,
         fb_w: u32,
         fb_h: u32,
-    ) {
+    ) -> Result<(), HudArtError> {
         let text = &mut self.text;
         self.scene.compose(
             HudScope::Full,
@@ -532,7 +535,7 @@ impl HudRenderer {
             frame_dt,
             (fb_w, fb_h),
             |item| text.measure(item),
-        );
+        )
     }
 
     /// The update while the Pip-Boy is open: only the message list, on the wall-clock delta.
@@ -542,7 +545,7 @@ impl HudRenderer {
         frame_dt: f32,
         fb_w: u32,
         fb_h: u32,
-    ) {
+    ) -> Result<(), HudArtError> {
         let text = &mut self.text;
         self.scene.compose(
             HudScope::OverPipboy,
@@ -553,7 +556,7 @@ impl HudRenderer {
             frame_dt,
             (fb_w, fb_h),
             |item| text.measure(item),
-        );
+        )
     }
 
     /// Encode the HUD pass: upload the vertices and draw them color-only over
@@ -753,16 +756,18 @@ mod scene_tests {
     }
 
     fn compose(scene: &mut HudScene, scope: HudScope, world_dt: f32, frame_dt: f32) {
-        scene.compose(
-            scope,
-            &snapshot(),
-            false,
-            None,
-            world_dt,
-            frame_dt,
-            FB,
-            measure,
-        );
+        scene
+            .compose(
+                scope,
+                &snapshot(),
+                false,
+                None,
+                world_dt,
+                frame_dt,
+                FB,
+                measure,
+            )
+            .unwrap();
     }
 
     fn push(scene: &mut HudScene) {
@@ -772,16 +777,18 @@ mod scene_tests {
     /// What the shader outputs for every vertex of a frame with the crosshair shown.
     fn output_colours(prompt: Option<&RolloverPrompt>) -> Vec<[f32; 3]> {
         let mut scene = scene();
-        scene.compose(
-            HudScope::Full,
-            &snapshot(),
-            false,
-            prompt,
-            0.5,
-            0.0,
-            FB,
-            measure,
-        );
+        scene
+            .compose(
+                HudScope::Full,
+                &snapshot(),
+                false,
+                prompt,
+                0.5,
+                0.0,
+                FB,
+                measure,
+            )
+            .unwrap();
         scene
             .verts
             .iter()
@@ -886,7 +893,9 @@ mod scene_tests {
             visible,
             ..snapshot_with_a_marker()
         };
-        scene.compose(scope, &snapshot, false, None, 0.0, 0.0, FB, measure);
+        scene
+            .compose(scope, &snapshot, false, None, 0.0, 0.0, FB, measure)
+            .unwrap();
     }
 
     fn shows_north(scene: &HudScene) -> bool {
@@ -949,7 +958,9 @@ mod scene_tests {
             },
             ..snapshot()
         };
-        scene.compose(HudScope::Full, &turned, false, None, 0.0, 0.0, FB, measure);
+        scene
+            .compose(HudScope::Full, &turned, false, None, 0.0, 0.0, FB, measure)
+            .unwrap();
         let after = north(&scene).unwrap();
         assert!(
             (before - after - 10.0 * 2.0).abs() < 1e-3,
@@ -985,12 +996,16 @@ mod scene_tests {
             visible: false,
             ..snapshot()
         };
-        scene.compose(HudScope::Full, &hidden, false, None, 0.0, 0.0, FB, measure);
+        scene
+            .compose(HudScope::Full, &hidden, false, None, 0.0, 0.0, FB, measure)
+            .unwrap();
         assert!(!scene.visible);
         assert_eq!(scene.verts.len(), 0);
         let mut probed = scene_with_art(true);
         compose(&mut probed, HudScope::Full, 0.0, 0.0);
-        probed.compose(HudScope::Full, &hidden, false, None, 0.0, 0.0, FB, measure);
+        probed
+            .compose(HudScope::Full, &hidden, false, None, 0.0, 0.0, FB, measure)
+            .unwrap();
         assert_eq!(probed.art_verts.len(), 0);
     }
 
@@ -1226,16 +1241,18 @@ pub(crate) mod real_install {
     const FB: (u32, u32) = (1280, 720);
 
     fn compose(scene: &mut HudScene, scope: HudScope, world_dt: f32, frame_dt: f32) {
-        scene.compose(
-            scope,
-            &snapshot(),
-            false,
-            None,
-            world_dt,
-            frame_dt,
-            FB,
-            measure,
-        );
+        scene
+            .compose(
+                scope,
+                &snapshot(),
+                false,
+                None,
+                world_dt,
+                frame_dt,
+                FB,
+                measure,
+            )
+            .unwrap();
     }
 
     #[test]

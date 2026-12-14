@@ -2,6 +2,7 @@ use super::broken_asset::BrokenAssets;
 use super::world_streamer::InteriorRequestError;
 use crate::audio::AudioError;
 use crate::rendering::device_loss::DeviceLost;
+use crate::rendering::hud::HudArtError;
 use crate::rendering::shot::ShotError;
 
 /// An error after startup that ends the game: the event loop logs it and exits.
@@ -17,4 +18,6 @@ pub enum FatalRuntimeError {
     Shot(#[from] ShotError),
     #[error(transparent)]
     BrokenAssets(#[from] BrokenAssets),
+    #[error(transparent)]
+    HudArt(#[from] HudArtError),
 }

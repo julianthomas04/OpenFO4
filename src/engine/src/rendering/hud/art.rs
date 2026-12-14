@@ -15,7 +15,7 @@ use std::path::PathBuf;
 
 use resvg::usvg;
 
-use super::atlas::{Atlas, AtlasFrame};
+use super::atlas::{Atlas, AtlasError, AtlasFrame};
 use super::layout::Layout;
 use super::quad::PxRect;
 use crate::assets::pipboy_art::{
@@ -53,6 +53,8 @@ pub enum HudArtError {
         height: f32,
         bounds: [f32; 4],
     },
+    #[error("the HUD art cannot be drawn at {scale} pixels per stage pixel: {source}")]
+    Rasterise { scale: f32, source: AtlasError },
 }
 
 /// Which state a location marker shows; the installer exports the discovered frame first.
@@ -86,8 +88,6 @@ pub struct HudArt {
     clips: Vec<Clip>,
     by_id: HashMap<String, usize>,
     atlas: Option<Atlas>,
-    /// The scale the last rasterisation failed at; the art stays hidden until the scale changes.
-    failed_scale: Option<f32>,
     /// Counts the atlases built, so the GPU copy knows when to upload.
     generation: u64,
 }
@@ -113,7 +113,6 @@ impl HudArt {
             clips: Vec::new(),
             by_id: HashMap::new(),
             atlas: None,
-            failed_scale: None,
             generation: 0,
         };
         let mut slots = 0;
@@ -185,16 +184,15 @@ impl HudArt {
     }
 
     /// Rasterises every frame at `scale` framebuffer pixels per stage pixel unless the atlas is
-    /// already at that scale. A failure is logged and hides the art until the scale changes.
-    pub fn prepare(&mut self, scale: f32) {
-        let at_scale = |held: f32| held.to_bits() == scale.to_bits();
+    /// already at that scale. The art the HUD needs cannot be drawn at a scale it fails at, so
+    /// the failure is the caller's error to end the game with.
+    pub fn prepare(&mut self, scale: f32) -> Result<(), HudArtError> {
         if self
             .atlas
             .as_ref()
-            .is_some_and(|atlas| at_scale(atlas.scale))
-            || self.failed_scale.is_some_and(at_scale)
+            .is_some_and(|atlas| atlas.scale.to_bits() == scale.to_bits())
         {
-            return;
+            return Ok(());
         }
         let frames: Vec<AtlasFrame<'_>> = self
             .clips
@@ -206,24 +204,15 @@ impl HudArt {
                 })
             })
             .collect();
-        match Atlas::rasterise(&frames, scale, MAX_RASTER_EDGE) {
-            Ok(atlas) => {
-                self.atlas = Some(atlas);
-                self.failed_scale = None;
-                self.generation += 1;
-            }
-            Err(error) => {
-                tracing::error!(
-                    "the HUD art cannot be drawn at {scale} pixels per stage pixel: {error}"
-                );
-                self.atlas = None;
-                self.failed_scale = Some(scale);
-            }
-        }
+        let atlas = Atlas::rasterise(&frames, scale, MAX_RASTER_EDGE)
+            .map_err(|source| HudArtError::Rasterise { scale, source })?;
+        self.atlas = Some(atlas);
+        self.generation += 1;
+        Ok(())
     }
 
     /// The atlas the frames are drawn from and how many atlases were built before it; `None`
-    /// before the first [`Self::prepare`] or after a failed one.
+    /// before the first [`Self::prepare`].
     pub fn atlas(&self) -> Option<(&Atlas, u64)> {
         self.atlas.as_ref().map(|atlas| (atlas, self.generation))
     }
@@ -700,7 +689,7 @@ mod tests {
     #[test]
     fn at_1280_by_720_a_frame_covers_its_bounds_around_the_registration_point_texel_for_pixel() {
         let mut art = art();
-        art.prepare(1.0);
+        art.prepare(1.0).unwrap();
         let frame = art.frame(HUD_PLAYER_SET_CLIP_ID, 0).unwrap();
         let drawn = quads(&art, (1280, 720), frame, (640.0, 360.0), WHOLE);
         assert_eq!(drawn.len(), 1);
@@ -715,7 +704,7 @@ mod tests {
     #[test]
     fn at_1920_by_1080_the_frame_is_one_and_a_half_times_larger() {
         let mut art = art();
-        art.prepare(1.5);
+        art.prepare(1.5).unwrap();
         let frame = art.frame(HUD_PLAYER_SET_CLIP_ID, 0).unwrap();
         let drawn = quads(&art, (1920, 1080), frame, (640.0, 360.0), WHOLE);
         let (rect, uv) = drawn[0];
@@ -727,7 +716,7 @@ mod tests {
     #[test]
     fn a_frame_moves_sideways_by_fractions_of_a_pixel_but_keeps_its_top_on_a_pixel_row() {
         let mut art = art();
-        art.prepare(1.5);
+        art.prepare(1.5).unwrap();
         let frame = art.frame(HUD_PLAYER_SET_CLIP_ID, 0).unwrap();
         let drawn = quads(&art, (1920, 1080), frame, (640.3, 360.3), WHOLE);
         assert_rect(drawn[0].0, [945.45, 531.0, 30.0, 15.0]);
@@ -747,7 +736,7 @@ mod tests {
     #[test]
     fn compass_clips_are_rasterised_and_drawn_with_their_bounds_at_the_marker_height() {
         let mut art = load_with_height(20.0, &[], vec![], &["icon/caps".to_owned()]);
-        art.prepare(1.0);
+        art.prepare(1.0).unwrap();
         for frame in [
             art.frame(HUD_PLAYER_SET_CLIP_ID, 0).unwrap(),
             art.marker(TWO_FRAME_TYPE, Discovery::Undiscovered).unwrap(),
@@ -817,7 +806,7 @@ mod tests {
         let mut art = art();
         let frame = art.frame(HUD_PLAYER_SET_CLIP_ID, 0).unwrap();
         assert_eq!(quads(&art, (1280, 720), frame, (640.0, 360.0), WHOLE), []);
-        art.prepare(1.5);
+        art.prepare(1.5).unwrap();
         assert_eq!(quads(&art, (1280, 720), frame, (640.0, 360.0), WHOLE), []);
     }
 
@@ -825,13 +814,13 @@ mod tests {
     fn a_new_scale_rasterises_the_atlas_again_and_the_same_scale_keeps_it() {
         let mut art = art();
         assert!(art.atlas().is_none());
-        art.prepare(1.0);
+        art.prepare(1.0).unwrap();
         let (atlas, first) = art.atlas().unwrap();
         assert_eq!(atlas.scale, 1.0);
         let small = atlas.packing.slots[0];
-        art.prepare(1.0);
+        art.prepare(1.0).unwrap();
         assert_eq!(art.atlas().unwrap().1, first);
-        art.prepare(2.0);
+        art.prepare(2.0).unwrap();
         let (atlas, second) = art.atlas().unwrap();
         assert!(second > first);
         assert_eq!(atlas.scale, 2.0);
@@ -840,21 +829,21 @@ mod tests {
     }
 
     #[test]
-    fn a_scale_the_art_cannot_be_rasterised_at_hides_it_until_the_scale_changes() {
+    fn a_scale_the_art_cannot_be_rasterised_at_is_an_error_naming_it() {
         let mut art = art();
-        art.prepare(1.0);
-        art.prepare(10_000.0);
-        assert!(art.atlas().is_none());
-        art.prepare(10_000.0);
-        assert!(art.atlas().is_none());
-        art.prepare(1.0);
-        assert_eq!(art.atlas().unwrap().0.scale, 1.0);
+        art.prepare(1.0).unwrap();
+        let error = art.prepare(10_000.0).unwrap_err();
+        assert!(
+            matches!(error, HudArtError::Rasterise { scale, source: AtlasError::Full { .. } } if scale == 10_000.0),
+            "{error}"
+        );
+        assert!(error.to_string().contains("10000"), "{error}");
     }
 
     #[test]
     fn every_frame_gets_its_own_slot_holding_its_own_coverage() {
         let mut art = art();
-        art.prepare(1.0);
+        art.prepare(1.0).unwrap();
         let (atlas, _) = art.atlas().unwrap();
         let id = hud_marker_clip_id(TWO_FRAME_TYPE);
         let covered = |frame: usize| {
@@ -927,7 +916,7 @@ mod tests {
     #[test]
     fn the_builder_crops_a_frame_to_the_clip_rectangle() {
         let mut art = art();
-        art.prepare(1.0);
+        art.prepare(1.0).unwrap();
         let frame = art.frame(HUD_PLAYER_SET_CLIP_ID, 0).unwrap();
         let left_half = PxRect {
             x: 0.0,
@@ -977,7 +966,7 @@ mod tests {
         }
         assert_eq!(art.frame_count(HUD_PLAYER_SET_CLIP_ID), Some(1));
         for scale in [1.0, 1.25, 1.5, 2.0] {
-            art.prepare(scale);
+            art.prepare(scale).unwrap();
             let (atlas, _) = art.atlas().expect("the installed art fits an atlas");
             println!("scale {scale}: atlas {:?}", atlas.packing.size);
         }

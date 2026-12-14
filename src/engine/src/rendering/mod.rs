@@ -4274,8 +4274,12 @@ impl State {
         let mut hud_snapshot = self.sim.hud_snapshot();
         hud_snapshot.visible = self.hud_shown(&hud_snapshot);
         if pipboy_open {
-            self.hud
-                .update_over_pipboy(&hud_snapshot, dt, self.config.width, self.config.height);
+            self.hud.update_over_pipboy(
+                &hud_snapshot,
+                dt,
+                self.config.width,
+                self.config.height,
+            )?;
         } else {
             self.hud.update(
                 &hud_snapshot,
@@ -4285,7 +4289,7 @@ impl State {
                 dt,
                 self.config.width,
                 self.config.height,
-            );
+            )?;
         }
 
         drop(hud_span);
