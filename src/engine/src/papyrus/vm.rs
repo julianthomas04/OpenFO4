@@ -14,6 +14,10 @@ use super::properties::PropertyInput;
 use super::scheduler::{Budget, LatentToken, TimeBudget};
 use super::value::Value;
 
+mod script_variable;
+
+pub use script_variable::{ScriptVariable, UnknownVariable, VariableValue};
+
 /// Runs compiled Papyrus scripts attached to host forms. It never touches host state: the host
 /// posts events, runs the machine once per frame with a budget and applies the returned effects.
 /// Script errors are logged and counted, never returned.

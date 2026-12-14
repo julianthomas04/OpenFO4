@@ -44,4 +44,6 @@ pub use pex::PexFile;
 pub use properties::{PropertyError, PropertyInput, PropertyValue, parse_properties};
 pub use scheduler::{Budget, InstructionBudget, LatentToken, TimeBudget};
 pub use value::Value;
-pub use vm::{AttachError, ScriptVm, UnknownLatent, VmStats};
+pub use vm::{
+    AttachError, ScriptVariable, ScriptVm, UnknownLatent, UnknownVariable, VariableValue, VmStats,
+};

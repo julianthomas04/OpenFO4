@@ -23,6 +23,18 @@ pub struct AttachedScript {
     pub properties: Vec<PropertyInput>,
 }
 
+impl AttachedScript {
+    /// The property values the reference gives `script` (case-insensitive) among its
+    /// `attached` scripts; `None` when it does not carry the script. The input of
+    /// [`crate::papyrus::ScriptVm::script_variable`].
+    pub fn properties_of<'a>(attached: &'a [Self], script: &str) -> Option<&'a [PropertyInput]> {
+        attached
+            .iter()
+            .find(|attached| attached.name.eq_ignore_ascii_case(script))
+            .map(|attached| attached.properties.as_slice())
+    }
+}
+
 /// One linked reference (XLKR) of a placed reference.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LinkedRef {
@@ -307,6 +319,20 @@ mod tests {
             name: name.to_owned(),
             properties,
         }
+    }
+
+    #[test]
+    fn the_properties_of_a_carried_script_are_found_by_name_in_any_case() {
+        let attached = [
+            script("Other", vec![]),
+            script("WorkshopNPCScript", vec![int("bIsGuard", 1)]),
+        ];
+
+        assert_eq!(
+            AttachedScript::properties_of(&attached, "workshopnpcscript"),
+            Some([int("bIsGuard", 1)].as_slice())
+        );
+        assert_eq!(AttachedScript::properties_of(&attached, "Missing"), None);
     }
 
     const ATTACHMENTS: &str = r#"
