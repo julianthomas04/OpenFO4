@@ -10,11 +10,13 @@ use crate::sim::container_menu::{ContainerMenuError, Pane};
 use crate::sim::{EntityId, SimWorld, refr_entity_id};
 
 /// What the frame loop carries out after the screen acted: sound records to play once and lines
-/// for the HUD's message list, which shows over the screen as it shows over the Pip-Boy.
+/// for the HUD's message list, which shows over the screen as it shows over the Pip-Boy, and the
+/// lids the screen set moving.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct ScreenFeedback {
     pub sounds: Vec<String>,
     pub messages: Vec<Arc<str>>,
+    pub moved_lids: Vec<EntityId>,
 }
 
 impl ScreenFeedback {
@@ -46,13 +48,13 @@ pub fn open(world: &mut ScreenWorld<'_>, feedback: &mut ScreenFeedback) {
         return;
     }
     feedback.sound(world.sim.container_menu().and_then(|menu| menu.open_sound));
-    move_lid(world, true);
+    move_lid(world, true, feedback);
 }
 
 /// Opens or closes the lid of the container the transfer screen shows, where its model has one.
 /// Assumption, unmeasured, pending vanilla capture: the lid opens with the screen and closes with
 /// it, and the quick-loot list never moves it.
-fn move_lid(world: &mut ScreenWorld<'_>, open: bool) {
+fn move_lid(world: &mut ScreenWorld<'_>, open: bool, feedback: &mut ScreenFeedback) {
     let Some(ref_key) = world.sim.container_menu_ref() else {
         return;
     };
@@ -60,28 +62,47 @@ fn move_lid(world: &mut ScreenWorld<'_>, open: bool) {
     if !world.lids.contains(entity) {
         return;
     }
-    if let Err(error) = world.lids.move_to(entity, open) {
-        tracing::warn!("container lid of {ref_key}: {error}");
+    match world.lids.move_to(entity, open) {
+        Ok(true) => feedback.moved_lids.push(entity),
+        Ok(false) => {}
+        Err(error) => tracing::warn!("container lid of {ref_key}: {error}"),
     }
 }
 
-/// The container whose lid runs on the frame's own time: `shown`, the reference the open screen
-/// shows, while the screen pauses the world. Once the screen closes the world runs again and the
-/// closing lid follows it.
-pub fn lid_on_frame_time(shown: Option<&str>, paused: bool) -> Option<EntityId> {
-    shown.filter(|_| paused).map(refr_entity_id)
+/// The lids the screen set moving. Each runs on the frame's own time until its clip ends, so it
+/// moves in sight while a screen pauses the world, also a lid still closing when the next
+/// container's screen opens.
+#[derive(Debug, Default)]
+pub struct LidsOnFrameTime {
+    lids: Vec<EntityId>,
+}
+
+impl LidsOnFrameTime {
+    pub fn set_moving(&mut self, lids: impl IntoIterator<Item = EntityId>) {
+        for lid in lids {
+            if !self.lids.contains(&lid) {
+                self.lids.push(lid);
+            }
+        }
+    }
+
+    /// The lids still moving, by `playing`; a lid whose clip ended is forgotten.
+    pub fn moving(&mut self, playing: impl Fn(EntityId) -> bool) -> &[EntityId] {
+        self.lids.retain(|lid| playing(*lid));
+        &self.lids
+    }
 }
 
 /// The seconds the clip of `entity` advances in a frame of `frame_dt` that carries `world_dt` of
-/// world time: the frame's own time for `lid_on_frame_time`'s container, so its lid moves in sight
-/// while the world stands still, and the world's for every other clip.
+/// world time: the frame's own time for a lid of `on_frame_time`, the world's for every other
+/// clip.
 pub fn clip_seconds(
     entity: EntityId,
-    lid_on_frame_time: Option<EntityId>,
+    on_frame_time: &[EntityId],
     world_dt: f32,
     frame_dt: f32,
 ) -> f32 {
-    if lid_on_frame_time == Some(entity) {
+    if on_frame_time.contains(&entity) {
         frame_dt
     } else {
         world_dt
@@ -94,7 +115,7 @@ fn close(world: &mut ScreenWorld<'_>, feedback: &mut ScreenFeedback) {
         .sim
         .container_menu()
         .and_then(|menu| menu.close_sound.map(str::to_owned));
-    move_lid(world, false);
+    move_lid(world, false, feedback);
     if world.sim.close_container_menu() {
         feedback.sound(close_sound.as_deref());
     }
@@ -240,28 +261,28 @@ mod tests {
 
     const LID: EntityId = EntityId(7);
     const DOOR: EntityId = EntityId(8);
+    const OTHER_LID: EntityId = EntityId(9);
 
     #[test]
-    fn the_shown_containers_lid_runs_on_frame_time_and_every_other_clip_on_world_time() {
-        assert_eq!(clip_seconds(LID, Some(LID), 0.0, 0.016), 0.016);
-        assert_eq!(clip_seconds(DOOR, Some(LID), 0.0, 0.016), 0.0);
+    fn a_lid_the_screen_moved_runs_on_frame_time_and_every_other_clip_on_world_time() {
+        assert_eq!(clip_seconds(LID, &[LID], 0.0, 0.016), 0.016);
+        assert_eq!(clip_seconds(DOOR, &[LID], 0.0, 0.016), 0.0);
+        assert_eq!(clip_seconds(DOOR, &[LID], 0.5, 0.016), 0.5);
     }
 
     #[test]
-    fn without_a_pausing_menu_showing_a_container_every_clip_follows_the_world() {
-        assert_eq!(clip_seconds(LID, None, 0.5, 0.016), 0.5);
-        assert_eq!(clip_seconds(LID, None, 0.0, 0.016), 0.0);
-    }
+    fn a_closing_lid_keeps_frame_time_while_the_next_screen_opens_until_its_clip_ends() {
+        let mut lids = LidsOnFrameTime::default();
+        lids.set_moving([LID]);
+        lids.set_moving([OTHER_LID, LID]);
 
-    #[test]
-    fn the_shown_containers_lid_runs_on_frame_time_only_while_the_screen_pauses_the_world() {
-        const BIN_REF: &str = "0C2F01:Test.esm";
+        let moving = lids.moving(|_| true).to_vec();
+        assert_eq!(moving, [LID, OTHER_LID], "each lid once");
+        assert_eq!(clip_seconds(LID, &moving, 0.0, 0.016), 0.016);
 
-        assert_eq!(
-            lid_on_frame_time(Some(BIN_REF), true),
-            Some(refr_entity_id(BIN_REF))
-        );
-        assert_eq!(lid_on_frame_time(Some(BIN_REF), false), None);
-        assert_eq!(lid_on_frame_time(None, true), None);
+        let moving = lids.moving(|lid| lid == OTHER_LID).to_vec();
+        assert_eq!(moving, [OTHER_LID]);
+        assert_eq!(clip_seconds(LID, &moving, 0.0, 0.016), 0.0);
+        assert_eq!(lids.moving(|_| true), [OTHER_LID], "a finished lid is forgotten");
     }
 }

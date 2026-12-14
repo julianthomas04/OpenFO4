@@ -515,6 +515,11 @@ impl AnimatedObjects {
             .is_some_and(|state| state.activatable)
     }
 
+    /// Whether the entity's clip is playing.
+    pub fn is_playing(&self, entity: EntityId) -> bool {
+        self.active.contains(entity)
+    }
+
     /// The door the entity is, when it is an activatable one.
     pub fn door(&self, entity: EntityId) -> Option<AnimatedDoor<'_>> {
         let state = self.states.get(&entity).filter(|state| state.activatable)?;

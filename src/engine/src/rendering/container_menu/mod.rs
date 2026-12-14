@@ -46,7 +46,8 @@ use egui::Vec2;
 use winit::event::WindowEvent;
 use winit::keyboard::KeyCode;
 
-pub use controller::{ScreenFeedback, ScreenNotices, ScreenWorld, clip_seconds, lid_on_frame_time};
+pub use controller::{ScreenFeedback, ScreenNotices, ScreenWorld, clip_seconds};
+use controller::LidsOnFrameTime;
 use input::{BindingError, KeyBindings};
 pub use layout::LAYOUT_KEYS;
 use screen::ContainerMenuScreen;
@@ -59,6 +60,7 @@ use crate::rendering::game_settings::SafeZone;
 use crate::rendering::gpu_profiler::{GpuPass, GpuProfiler};
 use crate::rendering::scaleform::fonts::{FontError, PipBoyFonts};
 use crate::rendering::ui_colour::UiColours;
+use crate::sim::EntityId;
 use crate::sim::container_menu::{ContainerMenuRules, ContainerMenuSnapshot};
 use crate::ui_layout::{UiLayout, UiLayoutError};
 
@@ -82,6 +84,7 @@ pub struct ContainerMenuOverlay {
     /// The interface sounds by record; each `None` while it is off.
     sound_records: SoundRecords,
     notices: ScreenNotices,
+    lids: LidsOnFrameTime,
 }
 
 impl ContainerMenuOverlay {
@@ -104,6 +107,7 @@ impl ContainerMenuOverlay {
             opened_at: None,
             sound_records: SoundRecords::default(),
             notices,
+            lids: LidsOnFrameTime::default(),
         })
     }
 
@@ -139,7 +143,18 @@ impl ContainerMenuOverlay {
     pub fn open(&mut self, world: &mut ScreenWorld<'_>) -> ScreenFeedback {
         let mut feedback = ScreenFeedback::default();
         controller::open(world, &mut feedback);
+        self.follow_lids(&feedback);
         feedback
+    }
+
+    fn follow_lids(&mut self, feedback: &ScreenFeedback) {
+        self.lids.set_moving(feedback.moved_lids.iter().copied());
+    }
+
+    /// The lids that run on the frame's own time this frame (see [`clip_seconds`]), by whether
+    /// their clip still plays.
+    pub fn lids_on_frame_time(&mut self, playing: impl Fn(EntityId) -> bool) -> &[EntityId] {
+        self.lids.moving(playing)
     }
 
     /// Carries out what a key event asks of the open screen.
@@ -164,6 +179,7 @@ impl ContainerMenuOverlay {
                 &mut feedback,
             );
         }
+        self.follow_lids(&feedback);
         feedback
     }
 
@@ -191,6 +207,7 @@ impl ContainerMenuOverlay {
                 &mut feedback,
             );
         }
+        self.follow_lids(&feedback);
         (consumed, feedback)
     }
 
