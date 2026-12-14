@@ -29,7 +29,9 @@ impl TextFace {
     /// The field `key` showing text set the way `setting` says (see [`TextField::set_as`]). Use
     /// [`TextSetting::Plain`] for a field whose text native code sets as plain text, where no
     /// script call says how, and for one a script sets as plain text: its text then shows
-    /// without the letter spacing of the field's authored HTML run.
+    /// without the letter spacing of the field's authored HTML run (the one measured difference)
+    /// and with the record's paragraph attributes. Assumption, unmeasured: plain text keeps the
+    /// HTML run's font, size and colour.
     ///
     /// [`TextField::set_as`]: crate::ui_layout::values::TextField::set_as
     pub fn resolve_set_as(
@@ -84,17 +86,24 @@ mod tests {
     use crate::rendering::hud::field_text::extent_of;
     use crate::rendering::ui_fonts::test_support as fonts;
     use crate::ui_layout::test_support::{instance, layout_with_movie, movie_json, text_character};
+    use crate::ui_layout::values::Align;
 
     const MOVIE: &str = "Fixture";
     const FIELD: TextKey = TextKey::new(MOVIE, "Native_tf");
     const SPACING: f32 = 4.0;
     const TEXT: &str = "NATIVE";
+    const RUN_LEFT_MARGIN: f32 = 6.0;
 
-    /// A movie whose one field's initial HTML run carries a letter spacing of [`SPACING`].
+    /// A movie whose one field's initial HTML run carries a letter spacing of [`SPACING`] and
+    /// differs from the field's record (left aligned, no margin) in its alignment and left margin.
     fn layout() -> UiLayout {
         let mut field = text_character([-2.0, -2.0, 402.0, 40.0]);
         field["flags"]["html"] = json!(true);
-        field["htmlFormat"] = json!({"FONT.LETTERSPACING": SPACING});
+        field["htmlFormat"] = json!({
+            "FONT.LETTERSPACING": SPACING,
+            "P.ALIGN": "right",
+            "TEXTFORMAT.LEFTMARGIN": RUN_LEFT_MARGIN,
+        });
         let movie = movie_json(
             MOVIE,
             &json!({
@@ -140,6 +149,23 @@ mod tests {
         assert!(
             spaced - plain_advances >= SPACING * gaps - 0.5,
             "spaced {spaced} against plain {plain_advances}"
+        );
+    }
+
+    #[test]
+    fn plain_text_takes_the_records_paragraph_and_html_text_the_runs() {
+        let layout = layout();
+
+        let plain = TextFace::resolve_set_as(&layout, &FIELD, None, TextSetting::Plain).unwrap();
+        let html = TextFace::resolve(&layout, &FIELD, None).unwrap();
+
+        assert_eq!(plain.geometry.align, Align::Left);
+        assert_eq!(html.geometry.align, Align::Right);
+        assert!(
+            (html.geometry.left_inset - plain.geometry.left_inset - RUN_LEFT_MARGIN).abs() < 1e-3,
+            "html {:?} against plain {:?}",
+            html.geometry,
+            plain.geometry
         );
     }
 }
