@@ -1620,4 +1620,44 @@ mod tests {
             "the first raise's time does not count towards the second"
         );
     }
+
+    /// The graph's jump state, entered by the `jumpStart` the animation sends for a launch.
+    fn jumping(sim: &SimWorld) -> bool {
+        sim.player_active_states()
+            .is_some_and(|states| states.iter().any(|state| &**state == "Jump"))
+    }
+
+    /// A launch in the first of a frame's two fixed steps must reach the graph as the launch in
+    /// the second does; which of the two the jump falls on depends on when the key went down.
+    #[test]
+    fn a_jump_launched_in_any_fixed_step_of_a_frame_reaches_the_graph_in_that_frame() {
+        for steps_before_the_key in [0, 1] {
+            let mut sim = animated_player();
+            tick(&mut sim, steps_before_the_key);
+            hold(
+                &mut sim,
+                PlayerInput {
+                    jump: true,
+                    ..PlayerInput::default()
+                },
+            );
+            let mut launch_frame = None;
+            for frame in 0..10 {
+                sim.tick(2.0 * FIXED_DT);
+                if jumping(&sim) {
+                    launch_frame = Some(frame);
+                    break;
+                }
+            }
+            let launch_frame = launch_frame.unwrap_or_else(|| {
+                panic!(
+                    "{steps_before_the_key} steps before the key: the jump never reached the graph"
+                )
+            });
+            assert!(
+                launch_frame <= 2,
+                "{steps_before_the_key} steps before the key: the jump reached the graph in frame {launch_frame}"
+            );
+        }
+    }
 }

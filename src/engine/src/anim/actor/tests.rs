@@ -116,14 +116,15 @@ fn root_graph() -> crate::anim::behavior::format::BehaviorFile {
     graph.file(swap)
 }
 
-/// Idle and Run with foot marks; numeric variables of several types that the bindings write; the
-/// turn the bindings write into `fControllerXRaw` damped into `TurnDeltaSmoothedDamped` with the
-/// gains of the 10mm graph's look damper.
+/// Idle and Run with foot marks, and a Jump state that `jumpStart` enters; numeric variables of
+/// several types that the bindings write; the turn the bindings write into `fControllerXRaw` damped
+/// into `TurnDeltaSmoothedDamped` with the gains of the 10mm graph's look damper.
 fn unarmed_graph() -> crate::anim::behavior::format::BehaviorFile {
     let mut graph = Graph::new("Behaviors/Unarmed.hkx");
     let start = graph.event("moveStart");
     let stop = graph.event("moveStop");
     graph.event("g_archetypeBaseStateStart");
+    let jump = graph.event("jumpStart");
     graph.variable("FirstPersonSpeedSmoothed", "real", json!(0.0));
     graph.variable("IsSprinting", "bool", json!(false));
     graph.variable("iSyncSprintState", "int8", json!(0));
@@ -139,9 +140,21 @@ fn unarmed_graph() -> crate::anim::behavior::format::BehaviorFile {
     graph.bind(damping, "dampedValue", damped_turn);
     let idle_clip = graph.clip("Idle", "UnarmedIdle.hkt", "looping");
     let run_clip = graph.clip("Run", "UnarmedRun.hkt", "looping");
-    let idle = graph.state("Idle", 0, idle_clip, vec![transition(start, 1)]);
-    let run = graph.state("Run", 1, run_clip, vec![transition(stop, 0)]);
-    let machine = graph.machine("Unarmed", &[idle, run], 0, vec![]);
+    let jump_clip = graph.clip("Jump", "UnarmedIdle.hkt", "looping");
+    let idle = graph.state(
+        "Idle",
+        0,
+        idle_clip,
+        vec![transition(start, 1), transition(jump, 2)],
+    );
+    let run = graph.state(
+        "Run",
+        1,
+        run_clip,
+        vec![transition(stop, 0), transition(jump, 2)],
+    );
+    let jumping = graph.state("Jump", 2, jump_clip, vec![]);
+    let machine = graph.machine("Unarmed", &[idle, run, jumping], 0, vec![]);
     let root = graph.modifier_generator(damping, machine);
     graph.file(root)
 }
