@@ -59,11 +59,12 @@ pub struct PlacedObject {
     /// column.
     pub leveled_item: Option<String>,
     /// XLOC lock level as stored (a byte: 1, 25, 50, 75, 100 for the picking levels, 251..=255 for
-    /// the special levels); `None` when the ref has no lock or the database predates the column.
+    /// the special levels of the library's `LockLevel`); `None` when the ref has no lock or the database predates the column.
     pub lock_level: Option<i64>,
     /// XLOC key form key; `None` when the ref has no lock or names no key.
     pub lock_key: Option<String>,
-    /// XLOC flag byte (`LeveledLock` 0x1); `None` when the ref has no lock.
+    /// XLOC flag byte as the record library numbers it (`LeveledLock` is 0x1 there, raw leveled
+    /// locks hold 4, so the relation to the raw byte is unverified); `None` when the ref has no lock.
     pub lock_flags: Option<i64>,
     /// XRNK: the faction rank the owner requires (the ref's own, else its cell's when the ref has
     /// no owner of its own); `None` when absent or the database predates the column.

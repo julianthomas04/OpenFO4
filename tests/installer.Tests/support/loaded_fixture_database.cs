@@ -333,7 +333,7 @@ namespace InstallerTests
         public const int ComponentCount = 3;
         public const int SecondComponentCount = 12;
         public const int LeveledListChanceNone = 80;
-        public const int EntryChanceNone = 30;
+        public const int EntryChanceNone = 29;
         public const int ListMaxCount = 3;
         public const int RefOwnerRank = 3;
         public const int CellOwnerRank = 2;
@@ -400,9 +400,12 @@ namespace InstallerTests
             plugin.AddContainer("BareContainer");
         }
 
+        // The writer truncates the fraction to a byte, and 29 / 100.0 * 100 is 28.999999999999996, so the byte's centre is written instead.
+        static double ByteCenteredFraction(double percent) => (percent + 0.5) / 100.0;
+
         static LeveledItemEntry LeveledEntryOf(TinyPlugin plugin, string itemEditorId, short level, short count, double chanceNone)
         {
-            var data = new LeveledItemEntryData { Level = level, Count = count, ChanceNone = new Percent(chanceNone / 100.0) };
+            var data = new LeveledItemEntryData { Level = level, Count = count, ChanceNone = new Percent(ByteCenteredFraction(chanceNone)) };
             data.Reference.FormKey = plugin.FormKeyOf(itemEditorId);
             return new LeveledItemEntry { Data = data };
         }

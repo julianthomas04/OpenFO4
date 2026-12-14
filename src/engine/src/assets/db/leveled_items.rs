@@ -31,7 +31,7 @@ pub struct LeveledItemRow {
     /// The global that stands for the list's chance none; `None` when the list has none or the
     /// database predates the column.
     pub chance_none_global: Option<String>,
-    /// The largest count of a roll; `None` when the list has none or the database predates the
+    /// The largest count of a roll (0 on most vanilla lists, meaning of 0 unverified); `None` when the list has none or the database predates the
     /// column.
     pub max_count: Option<u32>,
 }

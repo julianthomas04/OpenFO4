@@ -130,7 +130,7 @@ CREATE TABLE IF NOT EXISTS placed_objects (
     leveled_item TEXT,                  -- XLIB: leveled item form_key the ref stands for, NULL when absent
     lock_level INTEGER,                 -- XLOC: raw lock level byte, NULL when the ref has no XLOC
     lock_key TEXT,                      -- XLOC: key form_key, NULL when the ref has no XLOC or names no key
-    lock_flags INTEGER,                 -- XLOC: raw flag byte (LeveledLock 0x1), NULL when the ref has no XLOC
+    lock_flags INTEGER,                 -- XLOC: flag byte as the record library numbers it (LeveledLock is 0x1 there, raw leveled locks hold 4), NULL when the ref has no XLOC
     owner_rank INTEGER,                 -- XRNK: faction rank the owner requires (the ref's own, else its cell's when the ref has no XOWN), NULL when absent
     extra_data TEXT                     -- JSON
 );
@@ -1192,7 +1192,7 @@ CREATE TABLE IF NOT EXISTS leveled_items (
     flags TEXT,                         -- JSON
     entries TEXT,                       -- JSON: [{ref, level, count, chance_none?}, ...]
     chance_none_global TEXT,            -- LVLG: global form_key standing for the list's chance none, NULL when absent
-    max_count INTEGER                   -- LVLM: maximum item count of a roll, NULL when absent
+    max_count INTEGER                   -- LVLM: maximum item count of a roll (0 on most vanilla lists, meaning of 0 unverified), NULL when absent
 );
 
 CREATE TABLE IF NOT EXISTS leveled_npcs (

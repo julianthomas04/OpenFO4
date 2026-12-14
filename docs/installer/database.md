@@ -100,10 +100,12 @@ stores the event function in the low 16 bits of `param1_num` and the two charact
 `messages.body` is the message's text.
 
 `placed_objects.lock_level`, `lock_key` and `lock_flags` are the reference's lock data (XLOC): the level byte, the key's
-form key and the flag byte (Leveled Lock 0x1). All three are NULL for a reference without a lock, and `lock_key` is NULL
+form key and the flag byte, stored as the record library's `LockData.Flag` numbers it (Leveled Lock is 0x1 there; the raw byte of
+leveled locks in the game's data is 4, so the stored value's relation to the raw byte is unverified). All three are NULL for a reference without a lock, and `lock_key` is NULL
 for a lock that names no key. The record pads each byte to four and the game's data leaves junk in the padding, so
-only the low byte is kept. The level is stored as the record has it (1, 25, 50, 75 and 100 are the picking levels, 253
-to 255 the special ones) and nothing is derived from it. `placed_objects.owner_rank` is the faction rank the reference's
+only the low byte is kept. The level is stored as the record has it (1, 25, 50, 75 and 100 are the picking levels, 251 to 255
+the special ones: Barred, Chained, Requires Terminal, Inaccessible and Requires Key, per
+`Mutagen.Bethesda.Fallout4.LockLevel`) and nothing is derived from it. `placed_objects.owner_rank` is the faction rank the reference's
 owner requires (XRNK): the reference's own, else its cell's when the reference has no owner of its own; NULL when absent.
 
 `containers.flags` is the number of the flag enum `Mutagen.Bethesda.Fallout4.Container.Flag` as text: Allow Sounds
@@ -117,7 +119,7 @@ that of the form list restricting what may be stored in the container; both are 
 Less Than Or Equal Player 0x1, Calculate For Each Item In Count 0x2, Use All 0x4. `leveled_items.entries` is a JSON array
 of `ref`, `level` and `count`, plus `chance_none` (a percent) for an entry whose chance none is not zero.
 `chance_none_global` is the form key of the global that stands for the list's chance none and `max_count` the largest
-count of a roll; both are NULL when the list has none.
+count of a roll (0 on most vanilla lists, meaning of 0 unverified); both are NULL when the list has none.
 
 The script tables (`script_attachments`, `script_fragments`,
 `placed_linked_refs` and `form_keywords`) are not part of the import that builds
