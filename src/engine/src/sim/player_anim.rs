@@ -530,7 +530,7 @@ impl SimWorld {
     /// Pip-Boy (vanilla stops it with the Tab release, not at the end of the raise), until the close
     /// is accepted; it runs again while the arm lowers the Pip-Boy.
     pub(super) fn world_paused(&self) -> bool {
-        self.open_menu().is_some_and(super::menu::Menu::pauses_world)
+        self.paused_by_menu()
     }
 
     /// Names of the dominant active states of the player's graph, from the root down.

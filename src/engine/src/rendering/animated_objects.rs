@@ -608,6 +608,12 @@ impl AnimatedObjects {
 
     /// Advances every playing clip by `dt`. Costs nothing when none plays.
     pub fn tick(&mut self, dt: f32) {
+        self.tick_each(|_| dt);
+    }
+
+    /// Advances every playing clip by the seconds `dt_of` gives its entity. Costs nothing when
+    /// none plays.
+    pub fn tick_each(&mut self, dt_of: impl Fn(EntityId) -> f32) {
         self.updated.clear();
         self.kinematic.clear();
         if self.active.is_empty() {
@@ -619,7 +625,7 @@ impl AnimatedObjects {
                 self.finished.push(entity);
                 continue;
             };
-            match state.advance(dt, &mut self.fired, &mut self.markers) {
+            match state.advance(dt_of(entity), &mut self.fired, &mut self.markers) {
                 Ok(finished) => {
                     self.updated.push(entity);
                     state.push_kinematic_poses(entity, &mut self.kinematic);

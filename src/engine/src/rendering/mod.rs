@@ -4336,8 +4336,10 @@ impl State {
 
     /// Register newly streamed animated objects, advance the playing clips and
     /// aim their kinematic bodies for this frame's physics step. Does nothing
-    /// (no allocation, no sim command) while no clip plays.
-    fn tick_animated_objects(&mut self, dt: f32) {
+    /// (no allocation, no sim command) while no clip plays. Clips follow the world's
+    /// time `dt`, except the lid of the container a pausing menu shows, which follows the
+    /// frame's own time `frame_dt` (see [`container_menu::clip_seconds`]).
+    fn tick_animated_objects(&mut self, dt: f32, frame_dt: f32) {
         self.animated_objects
             .apply_events(self.streamer.take_animated_events());
         for command in self.animated_objects.take_kinematic_releases() {
@@ -4348,7 +4350,12 @@ impl State {
             || self.sim.player_eye().is_some(),
             &mut self.animated_objects,
         );
-        self.animated_objects.tick(dt);
+        let lid = container_menu::lid_on_frame_time(
+            self.sim.container_menu_ref(),
+            self.sim.paused_by_menu(),
+        );
+        self.animated_objects
+            .tick_each(|entity| container_menu::clip_seconds(entity, lid, dt, frame_dt));
         let kinematic = self.animated_objects.kinematic_poses();
         if !kinematic.is_empty() {
             self.sim.set_kinematic_poses(kinematic);
@@ -4654,7 +4661,7 @@ impl State {
         self.begin_unstarted_initial_load();
         self.sync_load_screen(dt);
 
-        self.tick_animated_objects(world_dt);
+        self.tick_animated_objects(world_dt, dt);
         self.tick_scripts(scripts, world_dt);
 
         let sim_tick_span = tracing::info_span!("sim_tick").entered();

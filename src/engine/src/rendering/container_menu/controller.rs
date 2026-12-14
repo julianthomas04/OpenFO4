@@ -5,7 +5,7 @@ use super::input::ScreenAction;
 use super::sounds::ScreenSounds;
 use crate::rendering::animated_objects::AnimatedObjects;
 use crate::sim::container_menu::{ContainerMenuError, Pane};
-use crate::sim::{SimWorld, refr_entity_id};
+use crate::sim::{EntityId, SimWorld, refr_entity_id};
 
 /// What the frame loop carries out after the screen acted: sound records to play once.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -49,6 +49,29 @@ fn move_lid(world: &mut ScreenWorld<'_>, open: bool) {
     }
     if let Err(error) = world.lids.move_to(entity, open) {
         tracing::warn!("container lid of {ref_key}: {error}");
+    }
+}
+
+/// The container whose lid runs on the frame's own time: `shown`, the reference the open screen
+/// shows, while the screen pauses the world. Once the screen closes the world runs again and the
+/// closing lid follows it.
+pub fn lid_on_frame_time(shown: Option<&str>, paused: bool) -> Option<EntityId> {
+    shown.filter(|_| paused).map(refr_entity_id)
+}
+
+/// The seconds the clip of `entity` advances in a frame of `frame_dt` that carries `world_dt` of
+/// world time: the frame's own time for `lid_on_frame_time`'s container, so its lid moves in sight
+/// while the world stands still, and the world's for every other clip.
+pub fn clip_seconds(
+    entity: EntityId,
+    lid_on_frame_time: Option<EntityId>,
+    world_dt: f32,
+    frame_dt: f32,
+) -> f32 {
+    if lid_on_frame_time == Some(entity) {
+        frame_dt
+    } else {
+        world_dt
     }
 }
 
@@ -105,5 +128,37 @@ pub fn apply(
         ScreenAction::Inactive(role) => {
             tracing::debug!("container screen: {role:?} is not built yet");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const LID: EntityId = EntityId(7);
+    const DOOR: EntityId = EntityId(8);
+
+    #[test]
+    fn the_shown_containers_lid_runs_on_frame_time_and_every_other_clip_on_world_time() {
+        assert_eq!(clip_seconds(LID, Some(LID), 0.0, 0.016), 0.016);
+        assert_eq!(clip_seconds(DOOR, Some(LID), 0.0, 0.016), 0.0);
+    }
+
+    #[test]
+    fn without_a_pausing_menu_showing_a_container_every_clip_follows_the_world() {
+        assert_eq!(clip_seconds(LID, None, 0.5, 0.016), 0.5);
+        assert_eq!(clip_seconds(LID, None, 0.0, 0.016), 0.0);
+    }
+
+    #[test]
+    fn the_shown_containers_lid_runs_on_frame_time_only_while_the_screen_pauses_the_world() {
+        const BIN_REF: &str = "0C2F01:Test.esm";
+
+        assert_eq!(
+            lid_on_frame_time(Some(BIN_REF), true),
+            Some(refr_entity_id(BIN_REF))
+        );
+        assert_eq!(lid_on_frame_time(Some(BIN_REF), false), None);
+        assert_eq!(lid_on_frame_time(None, true), None);
     }
 }

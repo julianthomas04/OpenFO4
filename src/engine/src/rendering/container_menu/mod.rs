@@ -22,7 +22,7 @@ use egui::Vec2;
 use winit::event::WindowEvent;
 use winit::keyboard::KeyCode;
 
-pub use controller::{ScreenFeedback, ScreenWorld};
+pub use controller::{ScreenFeedback, ScreenWorld, clip_seconds, lid_on_frame_time};
 use input::{BindingError, KeyBindings};
 pub use layout::LAYOUT_KEYS;
 use screen::ContainerMenuScreen;

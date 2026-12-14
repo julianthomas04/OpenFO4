@@ -407,8 +407,13 @@ impl SimWorld {
         }
     }
 
-    /// The seconds of world time a frame of `dt` seconds carries: none while the Pip-Boy pauses
-    /// the world.
+    /// Whether the open menu stops the world.
+    pub fn paused_by_menu(&self) -> bool {
+        self.open_menu().is_some_and(menu::Menu::pauses_world)
+    }
+
+    /// The seconds of world time a frame of `dt` seconds carries: none while a menu pauses the
+    /// world.
     pub fn world_dt(&self, dt: f32) -> f32 {
         if self.world_paused() { 0.0 } else { dt }
     }
