@@ -4,6 +4,7 @@
 mod actor;
 mod debug;
 mod game;
+mod math;
 mod object_reference;
 mod script_object;
 mod utility;
@@ -74,10 +75,11 @@ pub(crate) struct NativeTable {
     entries: HashMap<(Name, Name), NativeFn>,
 }
 
-const STANDARD: [&[NativeEntry]; 6] = [
+const STANDARD: [&[NativeEntry]; 7] = [
     actor::NATIVES,
     debug::NATIVES,
     game::NATIVES,
+    math::NATIVES,
     object_reference::NATIVES,
     script_object::NATIVES,
     utility::NATIVES,
