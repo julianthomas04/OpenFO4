@@ -292,9 +292,10 @@ mod tests {
     fn the_installed_database_has_the_unlock_verb_and_every_level_name() {
         let db = crate::assets::db::test_support::installed_database();
         let prompts = LockPrompts::load(&db).unwrap();
+        assert!(!prompts.unlock.trim().is_empty(), "the unlock verb");
         for level in LockLevel::ALL {
-            let prompt = prompts.prompt("", level);
-            println!("{level:?}: {:?}", prompt.verb);
+            let name = &prompts.names[level.index()];
+            assert!(!name.trim().is_empty(), "the name of {level:?}");
         }
     }
 }
