@@ -65,7 +65,7 @@ pub(super) const LIVE_PLAY: PlayState = PlayState {
     teleport_pending: false,
 };
 
-fn positive_distance(setting: &str, distance: f32) -> anyhow::Result<f32> {
+pub(super) fn positive_distance(setting: &str, distance: f32) -> anyhow::Result<f32> {
     anyhow::ensure!(
         distance.is_finite() && distance > 0.0,
         "game setting {setting} is {distance}, not a positive distance"

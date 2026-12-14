@@ -18,6 +18,7 @@ mod backdrop;
 mod bracket;
 mod clip;
 mod compass;
+mod compass_range;
 mod crosshair;
 pub mod field_text;
 pub(crate) mod layout;
@@ -47,6 +48,7 @@ use art_pipeline::{AtlasTexture, HudArtPipeline};
 use art_probe::ProbeRow;
 pub use art_probe::{ArtProbe, ArtProbeError};
 use compass::CompassSpec;
+pub(in crate::rendering) use compass_range::load_location_range;
 use crosshair::{CrosshairSpec, CrosshairWidget};
 use field_text::{FieldText, TextExtent, TextItem};
 use layout::{Anchor, Layout};
@@ -640,7 +642,10 @@ mod scene_tests {
             hp: crate::sim::MeterFill { fraction: 0.8 },
             ap: crate::sim::MeterFill { fraction: 0.6 },
             crosshair: CrosshairState::Dot,
-            compass: crate::sim::CompassFeed { heading_deg: 0.0 },
+            compass: crate::sim::CompassFeed {
+                heading_deg: 0.0,
+                markers: Vec::new(),
+            },
         }
     }
 
@@ -1011,7 +1016,10 @@ pub(crate) mod real_install {
             hp: crate::sim::MeterFill { fraction: 0.8 },
             ap: crate::sim::MeterFill { fraction: 0.6 },
             crosshair: CrosshairState::Dot,
-            compass: crate::sim::CompassFeed { heading_deg: 0.0 },
+            compass: crate::sim::CompassFeed {
+                heading_deg: 0.0,
+                markers: Vec::new(),
+            },
         }
     }
 

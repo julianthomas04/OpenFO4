@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use super::door_prompt::DoorPrompts;
+use super::hud;
 use super::item_feedback::load_too_heavy_text;
 use super::item_prompt::{ItemPrompts, PlayerOwners};
 use super::quest_feedback::QuestTexts;
@@ -35,6 +36,7 @@ pub(super) struct StartupDbReads {
     pub too_heavy_text: Arc<str>,
     pub quest_texts: QuestTexts,
     pub walk_in: WalkInTriggers,
+    pub compass_location_range_units: f32,
     pub player_movement: PlayerMovement,
     pub buoyancy_table: Option<MaterialBuoyancy>,
     /// `None` for a database without the quest tables or one that failed to load.
@@ -69,6 +71,8 @@ impl StartupDbReads {
         let world_facts = Self::load_world_facts(&db, quest_catalog.as_ref());
         let entrance_distances =
             EntranceDistances::load(&db).map_err(StartupError::WalkInSettings)?;
+        let compass_location_range_units =
+            hud::load_location_range(&db).map_err(StartupError::CompassSettings)?;
         Ok(Self {
             spawn_locations,
             worldspaces: Self::load_worldspaces(db_path),
@@ -82,6 +86,7 @@ impl StartupDbReads {
             too_heavy_text,
             quest_texts: QuestTexts::load(&db),
             walk_in: State::build_walk_in(&db, entrance_distances),
+            compass_location_range_units,
             player_movement: Self::load_player_movement(db_path),
             buoyancy_table: material_buoyancy_table(db_path),
             quest_catalog,

@@ -7,6 +7,11 @@
 //! feed (the `HudSnapshot`). New channels
 //! (stealth, markers, ...) are added here as the matching systems land.
 
+use glam::Vec3;
+
+use super::pipboy::PipBoyModel;
+use crate::bethesda_space::{UNITS_FROM_ENGINE, UNITS_TO_ENGINE, compass_bearing_degrees};
+
 /// One meter bar's render state: a fill fraction pre-clamped to `0..=1`
 /// sim-side, so the render layer only scales a quad by it. (FO4's HUD bars are
 /// unlabeled by value — the numeric HP/AP belong to the Pip-Boy, not the HUD
@@ -51,13 +56,78 @@ pub enum CrosshairState {
 /// clockwise, in `[0, 360)`). It comes from the same `PlayerInput::yaw` as the Pip-Boy map arrow
 /// (`PlayerVitals::heading_yaw`): the camera's heading in every input mode, walking, flying or
 /// with the camera frozen.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct CompassFeed {
     pub heading_deg: f32,
+    /// The markers that may show on the compass, in no particular order: the render layer picks
+    /// the ones inside the strip. Empty in an interior and before the player has spawned.
+    pub markers: Vec<CompassMarker>,
+}
+
+/// One compass marker candidate, relative to the player.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CompassMarker {
+    /// Compass bearing from the player (0 is north, clockwise, `[0, 360)`); subtract the heading
+    /// with `relative_bearing_degrees` for the angle off the view.
+    pub bearing_deg: f32,
+    /// Distance from the player position the Pip-Boy arrow uses, in game units. Measured in 3D;
+    /// whether the original game measures 3D or horizontal distance is not confirmed yet (a
+    /// vanilla capture of a marker at a height difference would settle it).
+    pub distance_units: f32,
+    pub kind: CompassMarkerKind,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CompassMarkerKind {
+    /// A map marker of the world map within the compass range; `discovered` is the Pip-Boy
+    /// model's state.
+    Location { marker_type: u16, discovered: bool },
+    /// The marker the player set on the map. Assumption: it is a candidate at any distance while
+    /// set, as no range for it is known; a vanilla capture with the marker set beyond the
+    /// location range would confirm or refute that.
+    PlayerSet,
+}
+
+/// The compass candidates around `origin`, the player's exterior position in engine space.
+/// Location markers beyond `location_range_units` (game units; `None` before it is known, which
+/// admits none) are left out before any bearing is computed.
+pub(super) fn compass_markers(
+    origin: Vec3,
+    location_range_units: Option<f32>,
+    model: &PipBoyModel,
+) -> Vec<CompassMarker> {
+    let marker = |position: Vec3, kind| CompassMarker {
+        bearing_deg: compass_bearing_degrees(origin, position),
+        distance_units: (position - origin).length() * UNITS_FROM_ENGINE,
+        kind,
+    };
+    let max_distance_squared = location_range_units.map(|units| (units * UNITS_TO_ENGINE).powi(2));
+    let locations = model
+        .catalog
+        .world_map
+        .iter()
+        .flat_map(|map| &map.markers)
+        .filter(|candidate| {
+            max_distance_squared
+                .is_some_and(|max| (candidate.position - origin).length_squared() <= max)
+        })
+        .map(|candidate| {
+            marker(
+                candidate.position,
+                CompassMarkerKind::Location {
+                    marker_type: candidate.marker_type,
+                    discovered: model.is_marker_discovered(candidate),
+                },
+            )
+        });
+    let player_set = model
+        .custom_marker
+        .map(|position| marker(position, CompassMarkerKind::PlayerSet));
+    locations.chain(player_set).collect()
 }
 
 /// Everything the native HUD needs for one frame.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct HudSnapshot {
     /// Whether to show the HUD at all this frame (false until the player has
     /// spawned). Gates meters and crosshair together.
@@ -75,6 +145,127 @@ pub struct HudSnapshot {
 )]
 mod tests {
     use super::*;
+    use crate::bethesda_space::position_to_engine;
+    use crate::sim::pipboy::test_support::{catalog_with, marker};
+    use crate::sim::pipboy::{MapMarker, MarkerDiscoveryStart};
+
+    const RANGE_UNITS: f32 = 3000.0;
+
+    fn location(id: &str, marker_type: u16, position: Vec3, authored: bool) -> MapMarker {
+        MapMarker {
+            marker_type,
+            position,
+            ..marker(id, authored, false)
+        }
+    }
+
+    fn model_with(markers: Vec<MapMarker>, start: MarkerDiscoveryStart) -> PipBoyModel {
+        PipBoyModel::with_marker_discovery(catalog_with(Vec::new(), markers), start)
+    }
+
+    #[test]
+    fn a_location_marker_in_range_reads_its_bearing_distance_type_and_discovery() {
+        let origin = position_to_engine(1000.0, 2000.0, 100.0);
+        let east = location(
+            "east",
+            7,
+            origin + position_to_engine(1200.0, 0.0, 0.0),
+            true,
+        );
+        let model = model_with(vec![east], MarkerDiscoveryStart::All);
+        assert_eq!(
+            compass_markers(origin, Some(RANGE_UNITS), &model),
+            [CompassMarker {
+                bearing_deg: 90.0,
+                distance_units: 1200.0,
+                kind: CompassMarkerKind::Location {
+                    marker_type: 7,
+                    discovered: true
+                },
+            }]
+        );
+    }
+
+    #[test]
+    fn location_markers_beyond_the_range_or_with_no_range_are_left_out() {
+        let origin = Vec3::ZERO;
+        let at = |units: f32| position_to_engine(0.0, units, 0.0);
+        let model = model_with(
+            vec![
+                location("inside", 1, at(RANGE_UNITS - 1.0), true),
+                location("edge", 2, at(RANGE_UNITS), true),
+                location("outside", 3, at(RANGE_UNITS + 10.0), true),
+            ],
+            MarkerDiscoveryStart::All,
+        );
+        let types: Vec<_> = compass_markers(origin, Some(RANGE_UNITS), &model)
+            .into_iter()
+            .filter_map(|candidate| match candidate.kind {
+                CompassMarkerKind::Location { marker_type, .. } => Some(marker_type),
+                CompassMarkerKind::PlayerSet => None,
+            })
+            .collect();
+        assert_eq!(types, [1, 2]);
+        assert_eq!(compass_markers(origin, None, &model), Vec::new());
+    }
+
+    #[test]
+    fn the_distance_counts_the_height_difference() {
+        let model = model_with(
+            vec![location(
+                "tower",
+                1,
+                position_to_engine(300.0, 0.0, 400.0),
+                true,
+            )],
+            MarkerDiscoveryStart::All,
+        );
+        let markers = compass_markers(Vec3::ZERO, Some(RANGE_UNITS), &model);
+        assert!((markers[0].distance_units - 500.0).abs() < 1e-2);
+    }
+
+    #[test]
+    fn discovery_comes_from_the_model() {
+        let model = model_with(
+            vec![
+                location("seen", 1, Vec3::ZERO, true),
+                location("unseen", 2, Vec3::ZERO, false),
+            ],
+            MarkerDiscoveryStart::Authored,
+        );
+        let discovered: Vec<_> = compass_markers(Vec3::ZERO, Some(RANGE_UNITS), &model)
+            .into_iter()
+            .map(|candidate| candidate.kind)
+            .collect();
+        assert_eq!(
+            discovered,
+            [
+                CompassMarkerKind::Location {
+                    marker_type: 1,
+                    discovered: true
+                },
+                CompassMarkerKind::Location {
+                    marker_type: 2,
+                    discovered: false
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn the_player_set_marker_is_a_candidate_at_any_distance_while_set() {
+        let mut model = model_with(Vec::new(), MarkerDiscoveryStart::All);
+        assert_eq!(
+            compass_markers(Vec3::ZERO, Some(RANGE_UNITS), &model),
+            Vec::new()
+        );
+        model.custom_marker = Some(position_to_engine(-50_000.0, 0.0, 0.0));
+        let markers = compass_markers(Vec3::ZERO, None, &model);
+        assert_eq!(markers.len(), 1);
+        assert_eq!(markers[0].kind, CompassMarkerKind::PlayerSet);
+        assert_eq!(markers[0].bearing_deg, 270.0);
+        assert!((markers[0].distance_units - 50_000.0).abs() < 1.0);
+    }
 
     #[test]
     fn fraction_is_current_over_max() {

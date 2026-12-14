@@ -14,7 +14,7 @@ pub mod stats;
 pub mod workshops;
 
 #[cfg(test)]
-mod test_support;
+pub(super) mod test_support;
 
 use std::collections::HashSet;
 use std::sync::Arc;

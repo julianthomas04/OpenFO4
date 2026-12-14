@@ -1827,8 +1827,7 @@ impl State {
         )
         .map_err(StartupError::Pipboy)?;
         let pipboy_env = PipBoyEnv::from_env().map_err(StartupError::Pipboy)?;
-        let marker_discovery =
-            pipboy::marker_discovery_from_env().map_err(StartupError::Pipboy)?;
+        let marker_discovery = pipboy::marker_discovery_from_env().map_err(StartupError::Pipboy)?;
         let capture = CaptureConfig::from_env()
             .map_err(|error| StartupError::Pipboy(error.into()))?
             .map(|capture_config| PipBoyCapture::new(&capture_config))
@@ -1956,6 +1955,7 @@ impl State {
             too_heavy_text,
             quest_texts,
             walk_in,
+            compass_location_range_units,
             player_movement,
             buoyancy_table,
             quest_catalog,
@@ -2101,6 +2101,7 @@ impl State {
         pipboy.load_perk_grid(&device, &queue, surface_format)?;
         let pipboy_catalog = Arc::new(pipboy_catalog);
         sim.set_pipboy_catalog(Arc::clone(&pipboy_catalog), marker_discovery);
+        sim.set_compass_location_range(compass_location_range_units);
 
         let cull_stats = CullStatsReadback::new(&device);
         let gpu_profiler = GpuProfiler::new(&device, &queue);

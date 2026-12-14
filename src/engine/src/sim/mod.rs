@@ -57,7 +57,9 @@ pub use carry::{CarriedInfo, GrabRefusal, ReleaseReason};
 pub use commands::{AddedObjects, KinematicPose, PlayerInput, SimCommand, look_direction};
 pub use footstep_clock::{JumpWindupMismatch, jump_windup_mismatch};
 pub use globals::GlobalStore;
-pub use hud::{CompassFeed, CrosshairState, HudSnapshot, MeterFill};
+pub use hud::{
+    CompassFeed, CompassMarker, CompassMarkerKind, CrosshairState, HudSnapshot, MeterFill,
+};
 pub use inventory_event::{InventoryEvent, ItemGrantError};
 pub use physics::pick::{PickClass, PickRay};
 pub use player::{CENTER_ABOVE_FEET, EyeHeights, EyeHeightsError, PlayerMovement};
@@ -247,6 +249,8 @@ pub struct SimWorld {
     steps_last_tick: u32,
     warned_substep_clamp: bool,
     pipboy: pipboy::PipBoyModel,
+    /// How far a location marker may be to show on the compass, in game units.
+    compass_location_range_units: Option<f32>,
     world_clock: WorldClock,
     /// Until a climate is installed there is no weather.
     weather: Option<WeatherCycle>,
@@ -280,6 +284,7 @@ impl SimWorld {
             steps_last_tick: 0,
             warned_substep_clamp: false,
             pipboy: pipboy::PipBoyModel::new(Arc::default()),
+            compass_location_range_units: None,
             world_clock,
             weather: None,
             fold_hold: false,
@@ -911,6 +916,9 @@ impl SimWorld {
             crosshair,
             compass: CompassFeed {
                 heading_deg: crate::bethesda_space::compass_heading_degrees(self.input.yaw),
+                markers: self.exterior_position().map_or_else(Vec::new, |origin| {
+                    hud::compass_markers(origin, self.compass_location_range_units, &self.pipboy)
+                }),
             },
         }
     }
@@ -925,15 +933,26 @@ impl SimWorld {
         self.pipboy = pipboy::PipBoyModel::with_marker_discovery(catalog, discovery);
     }
 
+    /// Installs the distance, in game units, within which location markers show on the compass.
+    pub fn set_compass_location_range(&mut self, units: f32) {
+        self.compass_location_range_units = Some(units);
+    }
+
+    /// Where the player is for the Pip-Boy arrow and the compass markers: the feet, in an
+    /// exterior only.
+    fn exterior_position(&self) -> Option<Vec3> {
+        if self.physics.interior_mode() {
+            None
+        } else {
+            self.player_body().map(|body| body.feet)
+        }
+    }
+
     /// Read-only Pip-Boy feed for the render layer, valid for this frame.
     pub fn pipboy_snapshot(&self) -> pipboy::PipBoySnapshot<'_> {
         let (hp, hp_max) = self.player.health();
         let (ap, ap_max) = self.player.action_points();
-        let position = if self.physics.interior_mode() {
-            None
-        } else {
-            self.player_body().map(|body| body.feet)
-        };
+        let position = self.exterior_position();
         pipboy::PipBoySnapshot {
             model: &self.pipboy,
             clock: self.world_clock.date(),
@@ -2816,5 +2835,75 @@ mod item_pickup_tests {
                 .remove_ref(refr_entity_id(DROPPED_REF))
                 .is_some()
         );
+    }
+}
+
+#[cfg(test)]
+mod compass_marker_tests {
+    use super::pipboy::{MapMarker, MarkerDiscoveryStart, PipBoyCatalog, WorldMap};
+    use super::test_world::{SPAWN_AT, spawned_at, world_with};
+    use super::*;
+    use crate::bethesda_space::position_to_engine;
+
+    const RANGE_UNITS: f32 = 5000.0;
+
+    fn sim_with_a_marker_north_of_the_spawn() -> SimWorld {
+        let mut sim = spawned_at(world_with(&[]), SPAWN_AT);
+        let feet = sim.player_body().unwrap().feet;
+        let map = WorldMap {
+            worldspace: "ws".to_owned(),
+            texture_key: String::new(),
+            projection: pipboy::WorldMapProjection::COMMONWEALTH,
+            markers: vec![MapMarker {
+                id: pipboy::MapMarkerId("north".to_owned()),
+                name: "north".to_owned(),
+                marker_type: 4,
+                flags: 0,
+                position: feet + position_to_engine(0.0, 1000.0, 0.0),
+                discovered: false,
+                can_fast_travel: false,
+            }],
+        };
+        sim.set_pipboy_catalog(
+            Arc::new(PipBoyCatalog {
+                world_map: Some(map),
+                ..PipBoyCatalog::default()
+            }),
+            MarkerDiscoveryStart::Authored,
+        );
+        sim.set_compass_location_range(RANGE_UNITS);
+        sim
+    }
+
+    #[test]
+    fn an_exterior_feed_lists_the_marker_with_the_model_s_discovery_state() {
+        let sim = sim_with_a_marker_north_of_the_spawn();
+        let markers = sim.hud_snapshot().compass.markers;
+        assert_eq!(markers.len(), 1);
+        assert_eq!(markers[0].bearing_deg, 0.0);
+        assert!((markers[0].distance_units - 1000.0).abs() < 1e-2);
+        assert_eq!(
+            markers[0].kind,
+            CompassMarkerKind::Location {
+                marker_type: 4,
+                discovered: false
+            }
+        );
+    }
+
+    #[test]
+    fn an_interior_feed_has_no_markers_not_even_the_player_set_one() {
+        let mut sim = sim_with_a_marker_north_of_the_spawn();
+        sim.pipboy.custom_marker = Some(Vec3::ZERO);
+        assert_eq!(sim.hud_snapshot().compass.markers.len(), 2);
+        sim.apply(SimCommand::SetInteriorMode(true));
+        assert_eq!(sim.hud_snapshot().compass.markers, Vec::new());
+    }
+
+    #[test]
+    fn there_are_no_markers_before_the_player_has_spawned() {
+        let mut sim = world_with(&[]);
+        sim.pipboy.custom_marker = Some(Vec3::ZERO);
+        assert_eq!(sim.hud_snapshot().compass.markers, Vec::new());
     }
 }

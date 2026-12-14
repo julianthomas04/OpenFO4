@@ -85,6 +85,8 @@ pub enum StartupError {
     PlayerOwners(anyhow::Error),
     #[error("cannot load the walk-in entrance settings: {0:#}")]
     WalkInSettings(anyhow::Error),
+    #[error("cannot load the compass settings: {0:#}")]
+    CompassSettings(anyhow::Error),
     #[error("Pip-Boy world map: {0}")]
     PipboyWorldMap(#[from] WorldMapTextureError),
     #[error("Pip-Boy map marker art: {0}")]
