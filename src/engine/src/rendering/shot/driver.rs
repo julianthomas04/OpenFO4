@@ -2,11 +2,13 @@
 
 use std::time::Instant;
 
+use glam::Vec3;
 use winit::dpi::PhysicalSize;
 
 use super::gate::{ShotFrame, ShotGate, ShotStep};
 use super::replay::Replay;
 use super::{LoadingScreenStage, Progress, ShotError};
+use crate::bethesda_space;
 use crate::game_flow::Phase;
 use crate::rendering::State;
 use crate::rendering::frame_capture::{FrameReadback, PendingFrame};
@@ -66,6 +68,7 @@ impl State {
             ShotStep::Wait => Ok(()),
             ShotStep::Capture => {
                 tracing::info!("shot: the world is ready after {:.1}s", after.as_secs_f32());
+                self.log_shot_pose();
                 self.begin_loading_screen_or_capture()
             }
             ShotStep::TimedOut(blocker) => {
@@ -73,6 +76,25 @@ impl State {
                 Err(ShotError::TimedOut { blocker, after })
             }
         }
+    }
+
+    /// Where the shot's camera stands and looks, beside the player's soles: the camera stays parked
+    /// at the spawn point, so the frame and the aim come from there, not from the player's eye.
+    fn log_shot_pose(&self) {
+        let game_units = |position: Vec3| {
+            let position = bethesda_space::position_from_engine(position);
+            format!("({:.1}, {:.1}, {:.1})", position.x, position.y, position.z)
+        };
+        tracing::debug!(
+            "shot: camera parked at {} looking yaw {:.1} pitch {:.1}; player soles at {}",
+            game_units(self.camera.eye),
+            self.camera_controller.yaw().to_degrees(),
+            self.camera_controller.pitch().to_degrees(),
+            self.sim.player_body().map_or_else(
+                || "none (not spawned)".to_owned(),
+                |body| game_units(body.feet)
+            ),
+        );
     }
 
     /// Opens the loading screen the shot was asked for, to be photographed once it is all shown;
