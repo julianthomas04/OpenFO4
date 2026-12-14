@@ -75,8 +75,12 @@ pub enum ActivationError {
     NotResident(EntityId),
     #[error("{0}: the model has no clips to play")]
     NoClips(String),
-    #[error("{0}: the model has no clip named {1:?}")]
-    NoClipNamed(String, String),
+    #[error("{reference}: the model has no clip named {wanted:?}, only {available:?}")]
+    NoClipNamed {
+        reference: String,
+        wanted: String,
+        available: Vec<String>,
+    },
     #[error("{0}: could not reset the pose before playing: {1}")]
     Pose(String, #[source] TickError),
 }
@@ -141,13 +145,18 @@ impl AnimatedObjectState {
 
     /// Writes a pose clip's single state over the local pose and refreshes the model pose.
     fn apply_pose_clip(&mut self, clip: usize) -> Result<(), TickError> {
+        self.apply_clip_at(clip, 0.0)
+    }
+
+    /// Writes the state of `clip` at `time` over the local pose and refreshes the model pose.
+    fn apply_clip_at(&mut self, clip: usize, time: f32) -> Result<(), TickError> {
         let asset = &self.model.asset;
         let mut cursors = ClipCursors::new(&asset.clips[clip]);
         sample(
             &asset.clips[clip],
             self.model.binding(clip),
             &mut cursors,
-            0.0,
+            time,
             &mut self.local_pose,
         )?;
         local_to_model(&asset.skeleton, &self.local_pose, &mut self.model_pose)?;
@@ -235,6 +244,18 @@ impl AnimatedObjectState {
             (self.door_state, self.target) = (DoorState::Closing, DoorState::Closed);
         }
         Ok(())
+    }
+
+    /// Puts a freshly loaded object into the last pose of `clip`, played on it earlier; the tick
+    /// that follows writes the pose to its rows.
+    fn hold_end_of(&mut self, clip: usize) {
+        let end = self.model.asset.clips[clip].duration();
+        if let Err(error) = self.apply_clip_at(clip, end) {
+            error!(
+                "anim: {} keeps its rest pose, the end of its last played clip failed: {error}",
+                self.refr
+            );
+        }
     }
 
     fn is_in_motion(&self) -> bool {
@@ -332,9 +353,20 @@ pub struct AnimatedDoor<'a> {
     pub target: DoorState,
 }
 
+/// A clip a script played on an object, which then holds the clip's last pose.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlayedClip {
+    pub name: String,
+    /// Seconds.
+    pub length: f32,
+}
+
 #[derive(Default)]
 pub struct AnimatedObjects {
     states: HashMap<EntityId, AnimatedObjectState>,
+    /// The clip a script played last on each object, by entity, for the session: an object
+    /// streamed in again starts in that clip's last pose, as the original keeps it.
+    held: HashMap<EntityId, usize>,
     active: ActiveSet<EntityId>,
     fired: Vec<FiredMarker>,
     /// Entities whose pose changed this frame, for the row writer.
@@ -356,7 +388,10 @@ impl AnimatedObjects {
                     self.active.remove(entity);
                     self.released.push(entity);
                     let mut state = AnimatedObjectState::new(refr);
-                    let running = if state.activatable {
+                    let running = if let Some(&clip) = self.held.get(&entity) {
+                        state.hold_end_of(clip);
+                        true
+                    } else if state.activatable {
                         state.settle_closed_pose()
                     } else {
                         let started = state.start_auto_loop();
@@ -413,27 +448,40 @@ impl AnimatedObjects {
             .filter(|state| state.activatable)
             .ok_or(ActivationError::NotResident(entity))?;
         state.toggle()?;
+        self.held.remove(&entity);
         self.active.insert(entity);
         Ok(())
     }
 
     /// Plays the clip named `name` (case-insensitive) on the object once from its start, as a
-    /// script's `PlayAnimation` asks; the open/closed state it is heading for stays.
-    pub fn play_named(&mut self, entity: EntityId, name: &str) -> Result<(), ActivationError> {
+    /// script's `PlayAnimation` asks, and holds its last pose afterwards, also when the object
+    /// streams in again; the open/closed state it is heading for stays.
+    pub fn play_named(
+        &mut self,
+        entity: EntityId,
+        name: &str,
+    ) -> Result<PlayedClip, ActivationError> {
         let state = self
             .states
             .get_mut(&entity)
             .ok_or(ActivationError::NotResident(entity))?;
-        let clip = state
-            .model
-            .asset
-            .clips
+        let clips = &state.model.asset.clips;
+        let clip = clips
             .iter()
             .position(|clip| clip.name().eq_ignore_ascii_case(name))
-            .ok_or_else(|| ActivationError::NoClipNamed(state.refr.clone(), name.to_owned()))?;
+            .ok_or_else(|| ActivationError::NoClipNamed {
+                reference: state.refr.clone(),
+                wanted: name.to_owned(),
+                available: clips.iter().map(|clip| clip.name().to_owned()).collect(),
+            })?;
+        let played = PlayedClip {
+            name: clips[clip].name().to_owned(),
+            length: clips[clip].duration(),
+        };
         state.start(clip, false)?;
+        self.held.insert(entity, clip);
         self.active.insert(entity);
-        Ok(())
+        Ok(played)
     }
 
     /// Advances every playing clip by `dt`. Costs nothing when none plays.
@@ -652,12 +700,90 @@ mod tests {
 
         assert!(matches!(
             objects.play_named(refr_entity_id("f"), "stage2"),
-            Err(ActivationError::NoClipNamed(..))
+            Err(ActivationError::NoClipNamed { available, .. }) if available == ["AnimIdle01"]
         ));
         assert!(matches!(
             objects.play_named(refr_entity_id("gone"), "AnimIdle01"),
             Err(ActivationError::NotResident(_))
         ));
+    }
+
+    /// The shape of the tripwire model: a fallback open clip `Set` and a one-frame clip `Trip`
+    /// whose single key turns the node away from its rest pose.
+    fn tripwire_rig() -> Arc<AnimationRig> {
+        let skeleton = Skeleton::new(
+            vec!["node".to_owned()],
+            vec![None],
+            vec![Trs {
+                translation: Vec3::ZERO,
+                rotation: glam::Quat::IDENTITY,
+                scale: Vec3::ONE,
+            }],
+        )
+        .unwrap();
+        let held = |name: &str, x: f32| {
+            let track = NodeTrack {
+                node_name: "node".to_owned(),
+                translation: Some(
+                    Keys::new(vec![0.0], vec![Vec3::X * x], Interpolation::Linear).unwrap(),
+                ),
+                rotation: None,
+                scale: None,
+            };
+            Clip::new(
+                name.to_owned(),
+                0.033_333,
+                Cycle::Clamp,
+                vec![track],
+                vec![],
+            )
+            .unwrap()
+        };
+        let asset = AnimationAsset {
+            skeleton,
+            anim_joints: vec![],
+            clips: vec![held("Set", 1.0), held("Trip", 3.0)],
+            skins: vec![],
+            warnings: vec![],
+        };
+        Arc::new(AnimationRig::new(asset).unwrap())
+    }
+
+    #[test]
+    fn a_one_frame_clip_played_by_name_ends_in_its_pose_and_holds_it() {
+        let rig = tripwire_rig();
+        let mut objects = AnimatedObjects::default();
+        objects.apply_events(vec![placed("wire", &rig, true)]);
+        objects.toggle(refr_entity_id("wire")).unwrap();
+        tick_for(&mut objects, 2);
+
+        let played = objects.play_named(refr_entity_id("wire"), "trip").unwrap();
+        objects.tick(1.0 / 60.0);
+        let first_frame = x_of(&objects, "wire");
+        tick_for(&mut objects, 100);
+
+        assert_eq!(played.name, "Trip");
+        assert!((played.length - 0.033_333).abs() < 1e-6);
+        assert!((first_frame - 3.0).abs() < 1e-5, "{first_frame}");
+        assert!((x_of(&objects, "wire") - 3.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn an_object_that_streams_in_again_starts_in_the_last_pose_a_script_played() {
+        let rig = tripwire_rig();
+        let mut objects = AnimatedObjects::default();
+        objects.apply_events(vec![placed("wire", &rig, true)]);
+        objects.play_named(refr_entity_id("wire"), "Trip").unwrap();
+        tick_for(&mut objects, 2);
+
+        objects.apply_events(vec![
+            AnimatedObjectEvent::Removed(refr_entity_id("wire")),
+            placed("wire", &rig, true),
+        ]);
+        objects.tick(1.0 / 60.0);
+
+        assert!((x_of(&objects, "wire") - 3.0).abs() < 1e-5);
+        assert!(objects.has_updates(), "the held pose reaches the rows");
     }
 
     #[test]

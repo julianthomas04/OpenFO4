@@ -9,7 +9,6 @@ use crate::rendering::State;
 use crate::rendering::activation::{self, Activation as DefaultAction};
 use crate::rendering::world_streamer::HideRefError;
 use crate::sim::{EntityId, refr_entity_id};
-use crate::utils::warn_once;
 
 /// Whether a pick-up goes ahead as far as scripts are concerned.
 pub(in crate::rendering) enum PickupGate {
@@ -97,13 +96,20 @@ impl State {
         match action {
             EngineAction::Message(text) => self.hud.show_message(Arc::from(text)),
             EngineAction::PlayAnimation { reference, clip } => {
-                if let Err(error) = self
+                match self
                     .animated_objects
                     .play_named(refr_entity_id(&reference), &clip)
                 {
-                    warn_once(&format!("papyrus-play:{reference}:{clip}"), || {
-                        format!("PlayAnimation({clip:?}) on {reference} plays nothing: {error}")
-                    });
+                    Ok(played) => tracing::info!(
+                        target: LOG_TARGET,
+                        "PlayAnimation({clip:?}) on {reference}: started {:?} ({:.3} s), its last pose holds",
+                        played.name,
+                        played.length
+                    ),
+                    Err(error) => tracing::warn!(
+                        target: LOG_TARGET,
+                        "PlayAnimation({clip:?}) on {reference} plays nothing: {error}"
+                    ),
                 }
             }
             EngineAction::Hide(key) => self.hide_reference(&key),
