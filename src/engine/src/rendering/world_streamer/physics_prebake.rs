@@ -729,4 +729,49 @@ mod tests {
             assert!(stats.reused > 0);
         }
     }
+
+    /// A script disables a reference after the cell worker read the enable state and before it
+    /// draws the cell: the cell is drawn with what the scripts were told it builds.
+    #[test]
+    fn a_cell_draws_what_its_script_data_says_it_built_when_the_enable_state_changes_meanwhile() {
+        use crate::rendering::world_streamer::{CellLoadResult, assemble_cell_payload};
+        const ROCK: &str = "000406:T.esm";
+        let install = install();
+        let shared = game_workers(&install);
+        let db = DbClient::new(&install.db_path()).unwrap();
+        let placed = db.get_placed_objects(INTERIOR).unwrap();
+        let mut result = CellLoadResult::empty((0, 0), 0);
+        result.scripts = shared.scripts.cell(&db, placed.iter());
+        shared.scripts.overlay.set_all(&[(ROCK.to_owned(), false)]);
+
+        assemble_cell_payload(
+            &mut result,
+            placed.iter(),
+            placed.len(),
+            crate::sim::collision::TerrainCollision::Absent,
+            false,
+            false,
+            &shared,
+        );
+
+        let scripts = result
+            .scripts
+            .as_ref()
+            .expect("the test install has script tables");
+        let built: Vec<&str> = scripts
+            .placements
+            .iter()
+            .filter(|placement| scripts.built(placement))
+            .map(|placement| placement.key.as_str())
+            .collect();
+        let drawn: Vec<&str> = result
+            .colliders
+            .iter()
+            .flat_map(|batch| &batch.objects)
+            .flat_map(|group| &group.placements)
+            .filter_map(|placement| placement.ref_key.as_deref())
+            .collect();
+        assert_eq!(built, [ROCK]);
+        assert_eq!(drawn, built);
+    }
 }
