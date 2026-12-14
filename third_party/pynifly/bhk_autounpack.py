@@ -1073,7 +1073,8 @@ def walk_compound(
         inst_rel = inst_arr_ptr + i * INSTANCE_STRIDE
         inst_abs = data_start + inst_rel
         if inst_abs + INSTANCE_STRIDE > len(data):
-            dropped.append(DroppedChild(i, "", f"{inst_count - i} instance(s) lie beyond the end of the packfile"))
+            dropped.append(DroppedChild(
+                i, "", f"the instances from index {i} on lie beyond the end of the packfile ({inst_count} declared)"))
             break
         gf = gfixups.get(inst_rel + INSTANCE_SHAPE)
         if gf is None:
@@ -1135,22 +1136,23 @@ def _compressed_mesh_child(
         objects: List[Tuple[int, str]],
         shape_rel: int, name: str, transform: BodyTransform,
         decoded_meshes: Dict[int, Optional[Tuple[List[Vert3], List[Face], Optional[List[int]]]]],
-) -> Optional[CollisionShape]:
-    """The "compressed_mesh" child of one compound instance, or None for a mesh without triangles.
+) -> Tuple[Optional[CollisionShape], str]:
+    """The "compressed_mesh" child of one compound instance, or None and why there is none.
     Instances of the same mesh share its decoded geometry (`decoded_meshes`, by mesh data offset)."""
     data_gf = gfixups.get(shape_rel + COMPRESSED_MESH_DATA)
     if data_gf is None:
-        return None
+        return None, "the compressed mesh names no mesh data"
     mesh_rel = data_gf[1]
     if mesh_rel not in decoded_meshes:
         decoded_meshes[mesh_rel] = parse_compressed_mesh_data(data, data_start, fixups, gfixups, objects, mesh_rel)
     decoded = decoded_meshes[mesh_rel]
     if decoded is None:
-        return None
+        return None, "the mesh data holds no triangles"
     verts, faces, face_materials = decoded
-    return CollisionShape(shape_type="compressed_mesh", name=name, transform=transform,
-                          verts=verts, faces=faces, convex_radius=0.0, children=[],
-                          face_materials=face_materials)
+    child = CollisionShape(shape_type="compressed_mesh", name=name, transform=transform,
+                           verts=verts, faces=faces, convex_radius=0.0, children=[],
+                           face_materials=face_materials)
+    return child, ""
 
 
 def extract_compound_polytopes(
@@ -1202,15 +1204,16 @@ def extract_compound_polytopes(
             class_name = obj_map.get(instance.shape_rel, "")
             name = f"Leaf_{instance.index}"
             if "CompressedMeshShape" in class_name:
-                child = _compressed_mesh_child(data, data_start, fixups, gfixups, objects,
-                                               instance.shape_rel, name, instance.transform, decoded_meshes)
+                child, missing = _compressed_mesh_child(data, data_start, fixups, gfixups, objects,
+                                                        instance.shape_rel, name, instance.transform, decoded_meshes)
             elif any(marker in class_name for marker in LEAF_CLASS_MARKERS):
                 child = _parse_leaf_shape(data, data_start + instance.shape_rel, class_name, name, instance.transform)
+                missing = "the child holds no geometry"
             else:
-                compound_shape.dropped_children.append(
-                    DroppedChild(instance.index, class_name, "its class is not decoded"))
-                continue
-            if child is not None:
+                child, missing = None, "its class is not decoded"
+            if child is None:
+                compound_shape.dropped_children.append(DroppedChild(instance.index, class_name, missing))
+            else:
                 compound_shape.children.append(child)
 
         if compound_shape.children or compound_shape.dropped_children:

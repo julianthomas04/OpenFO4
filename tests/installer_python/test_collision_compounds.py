@@ -66,6 +66,15 @@ class CompoundDecodingTests(unittest.TestCase):
         self.assertEqual([c.transform.position for c in children], [(1.0, 0.0, 0.0), (0.0, 5.0, 0.0)])
         self.assertEqual(children[0].verts, children[1].verts)
 
+    def test_a_compressed_mesh_naming_no_mesh_data_is_named_on_the_compound(self):
+        unlinked = MeshChild(vertices=TRIANGLE.vertices, quads=TRIANGLE.quads, names_mesh_data=False)
+        packfile = build_compound_packfile(DYNAMIC_COMPOUND, STAIRS_LAYER, [TRIANGLE, unlinked],
+                                           [Instance(0), Instance(1)])
+        compound = next(s for s in bhk.parse_bytes(packfile) if s.shape_type == "compound")
+        self.assertEqual([(d.index, d.reason) for d in compound.dropped_children],
+                         [(1, "the compressed mesh names no mesh data")])
+        self.assertEqual(len(compound.children), 1)
+
     def test_a_child_of_an_undecoded_class_is_named_on_the_compound_and_the_others_stay(self):
         packfile = build_compound_packfile(DYNAMIC_COMPOUND, STAIRS_LAYER, [TRIANGLE, UndecodedChild()],
                                            [Instance(0), Instance(1)])
@@ -143,8 +152,8 @@ class CompoundSidecarTests(SidecarCase):
                                            [Instance(0, scale=1.25), Instance(0, scale=1.25)])
         shapes, problems, stderr = self.process(packfile, node_scale=1.0)
         self.assertEqual((len(shapes), problems), (2, 1))
-        self.assertIn("2 compound instance(s), compressed_mesh child: scale 1.2500 is not the owning node's world "
-                      "scale 1.0000; placed as if it were", stderr)
+        self.assertIn("compound compressed_mesh child: scale 1.2500 is not the owning node's world scale 1.0000; "
+                      "placed as if it were (2 instances)", stderr)
 
 
 class MalformedInstanceTests(SidecarCase):
@@ -163,25 +172,32 @@ class MalformedInstanceTests(SidecarCase):
         packfile = build_compound_packfile(DYNAMIC_COMPOUND, STAIRS_LAYER, [TRIANGLE, UndecodedChild()],
                                            [self.VALID, Instance(1), Instance(1)])
         self.assertOnlyTheValidInstanceRemains(
-            packfile, f"2 compound instance(s), child of class {UNDECODED_CHILD} dropped: its class is not decoded")
+            packfile, f"compound child of class {UNDECODED_CHILD} dropped: its class is not decoded (2 instances)")
 
     def test_an_instance_without_a_child_is_reported(self):
         packfile = build_compound_packfile(DYNAMIC_COMPOUND, STAIRS_LAYER, [TRIANGLE], [self.VALID, Instance(None)])
         self.assertOnlyTheValidInstanceRemains(
-            packfile, "1 compound instance(s), child of class unknown dropped: the instance names no child shape")
+            packfile, "compound instance dropped: the instance names no child shape")
 
     def test_a_count_past_the_instance_array_reports_the_extra_instances(self):
         packfile = build_compound_packfile(DYNAMIC_COMPOUND, STAIRS_LAYER, [TRIANGLE], [self.VALID], instance_count=3)
         self.assertOnlyTheValidInstanceRemains(
-            packfile, "2 compound instance(s), child of class unknown dropped: the instance names no child shape")
+            packfile, "compound instance dropped: the instance names no child shape (2 instances)")
 
     def test_a_count_past_the_end_of_the_packfile_ends_the_walk_with_a_report(self):
         packfile = build_compound_packfile(DYNAMIC_COMPOUND, STAIRS_LAYER, [TRIANGLE], [self.VALID],
                                            instance_count=100000)
         shapes, problems, stderr = self.process(packfile)
         self.assertEqual([rounded(s["vertices"]) for s in shapes], [self.VALID_TRIANGLE])
-        self.assertIn("lie beyond the end of the packfile", stderr)
+        self.assertRegex(stderr, r"compound instance dropped: the instances from index \d+ on lie beyond the end of "
+                                 r"the packfile \(100000 declared\)")
         self.assertEqual(problems, 2)  # the beyond-the-end report and the instances read before it, named no child
+
+    def test_a_compressed_mesh_without_triangles_is_reported(self):
+        empty = MeshChild(vertices=[(0, 0, 0)], quads=[])
+        packfile = build_compound_packfile(DYNAMIC_COMPOUND, STAIRS_LAYER, [TRIANGLE, empty], [self.VALID, Instance(1)])
+        self.assertOnlyTheValidInstanceRemains(
+            packfile, "compound child of class hknpCompressedMeshShape dropped: the mesh data holds no triangles")
 
     def test_a_non_finite_transform_is_reported(self):
         for scale in (float("nan"), float("inf")):
@@ -189,14 +205,15 @@ class MalformedInstanceTests(SidecarCase):
                 packfile = build_compound_packfile(DYNAMIC_COMPOUND, STAIRS_LAYER, [TRIANGLE],
                                                    [self.VALID, Instance(0, scale=scale)])
                 self.assertOnlyTheValidInstanceRemains(
-                    packfile, "child of class hknpCompressedMeshShape dropped: the instance transform is not finite")
+                    packfile, "compound child of class hknpCompressedMeshShape dropped: the instance transform is not finite")
 
     def test_a_scale_that_is_not_uniform_and_positive_is_reported_and_not_placed(self):
         for scale in ((0.0, 0.0, 0.0), (-1.0, 1.0, 1.0), (1.0, -1.0, 1.0), (1.0, 2.0, 1.0)):
             with self.subTest(scale=scale):
                 packfile = build_compound_packfile(DYNAMIC_COMPOUND, STAIRS_LAYER, [TRIANGLE],
                                                    [self.VALID, Instance(0, scale=scale)])
-                expected = f"scale ({scale[0]:g}, {scale[1]:g}, {scale[2]:g}) is not uniform and positive; not placed"
+                expected = (f"compound compressed_mesh child: scale ({scale[0]:g}, {scale[1]:g}, {scale[2]:g}) is not "
+                            "uniform and positive; not placed")
                 self.assertOnlyTheValidInstanceRemains(packfile, expected)
 
 

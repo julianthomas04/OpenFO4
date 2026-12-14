@@ -620,7 +620,7 @@ def _shape_to_entries(shape, parent_transform, out, material: int = 0, node_scal
         if problem is not None:
             if problems is None:
                 raise ValueError(f"{child.shape_type} child {child.name}: {problem}")
-            problems.append(f"{child.shape_type} child: {problem}")
+            problems.append(f"compound {child.shape_type} child: {problem}")
         if placement is not None:
             _leaf_entries(child, _compose(composed, placement), out, child.material_hash or material)
 
@@ -878,11 +878,11 @@ _PHYSICS_SYSTEM_BLOCK_TYPE = b"bhkPhysicsSystem"
 
 def _report_compound_defects(nif_path: Path, pid: int, compound, placement_problems: list) -> None:
     """Report, once per kind, a compound's instances that were not decoded or not placed by the rule."""
-    kinds = [f"child of class {dropped.class_name or 'unknown'} dropped: {dropped.reason}"
-             for dropped in compound.dropped_children] + placement_problems
-    for kind, count in sorted(collections.Counter(kinds).items()):
-        _report_message(f"{nif_path}: physics system {pid} body {compound.body_index}: {count} compound "
-                        f"instance(s), {kind}")
+    kinds = [(f"compound child of class {dropped.class_name} dropped: {dropped.reason}" if dropped.class_name
+              else f"compound instance dropped: {dropped.reason}") for dropped in compound.dropped_children]
+    for kind, count in sorted(collections.Counter(kinds + placement_problems).items()):
+        times = f" ({count} instances)" if count > 1 else ""
+        _report_message(f"{nif_path}: physics system {pid} body {compound.body_index}: {kind}{times}")
 
 
 def _may_contain_collision(nif_bytes: bytes) -> bool:

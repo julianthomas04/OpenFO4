@@ -67,9 +67,11 @@ class _DataSection:
 
 @dataclass
 class MeshChild:
-    """A compressed mesh in one section with no material table: `vertices` are quantized at 1 m per step."""
+    """A compressed mesh in one section with no material table: `vertices` are quantized at 1 m per step. Without
+    `names_mesh_data` the shape does not point at its mesh data."""
     vertices: Sequence[Tuple[int, int, int]]
     quads: Sequence[Tuple[int, int, int, int]]
+    names_mesh_data: bool = True
 
 
 @dataclass
@@ -98,7 +100,7 @@ Child = Union[MeshChild, PolytopeChild, UndecodedChild]
 
 def _put_compressed_mesh(data: _DataSection, material_hashes: Sequence[int], quads: Sequence[Tuple[int, int, int, int]],
                          runs: Sequence[int], vertices: Sequence[Tuple[int, int, int]], user_data: int,
-                         with_materials: bool) -> int:
+                         with_materials: bool, names_mesh_data: bool = True) -> int:
     """One shape and its mesh data, one section holding every quad; `runs` are the section's primitive runs."""
     shape = data.reserve(SHAPE_SIZE)
     properties = data.reserve(PROPERTIES_SIZE)
@@ -112,7 +114,8 @@ def _put_compressed_mesh(data: _DataSection, material_hashes: Sequence[int], qua
     vertex_array = data.reserve(4 * len(vertices))
 
     data.put(shape + 0x18, "I", user_data)
-    data.global_.append((shape + 0x60, mesh))
+    if names_mesh_data:
+        data.global_.append((shape + 0x60, mesh))
     if with_materials:
         data.global_.append((shape + 0x20, properties))
         data.array(properties, property_entries, 1)
@@ -225,7 +228,8 @@ def build_compound_packfile(compound_class: str, filter_info: int, children: Seq
 
 def _put_child(data: _DataSection, child: Child) -> int:
     if isinstance(child, MeshChild):
-        return _put_compressed_mesh(data, [], child.quads, [], child.vertices, NO_USER_DATA, with_materials=False)
+        return _put_compressed_mesh(data, [], child.quads, [], child.vertices, NO_USER_DATA, with_materials=False,
+                                    names_mesh_data=child.names_mesh_data)
     if isinstance(child, PolytopeChild):
         return _put_polytope(data, child.vertices, child.faces, 0.0, 0)
     shape = data.reserve(UNKNOWN_SHAPE_SIZE)
