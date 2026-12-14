@@ -633,7 +633,7 @@ mod tests {
         let library = ArtLibrary::load(std::path::Path::new(&root)).unwrap();
         let settings = CompassMarkerSettings::original();
         let types = [12_u16, 15];
-        let art = HudArt::load(&library, types, settings.height(), &[]).unwrap();
+        let art = HudArt::load(&library, types, settings.height()).unwrap();
         let fb = (1920_u32, 1080_u32);
         let stage = Layout::hud_stage(fb);
         let holder = spec.holder(&stage, SAFE);

@@ -2089,7 +2089,6 @@ impl State {
             pipboy.load_world_map(&device, &queue, &map.texture_key)?;
             pipboy.require_marker_art(map.markers.iter().map(|marker| marker.marker_type))?;
         }
-        let art_probe = hud::ArtProbe::from_env()?;
         let hud_art = hud::HudArt::load(
             &hud_art_library,
             pipboy_catalog
@@ -2097,10 +2096,9 @@ impl State {
                 .iter()
                 .flat_map(|map| map.markers.iter().map(|marker| marker.marker_type)),
             settings.compass_markers.height(),
-            art_probe.as_ref().map_or(&[], hud::ArtProbe::clip_ids),
         )?;
         drop(hud_art_library);
-        hud.install_art(hud_art, art_probe.as_ref());
+        hud.install_art(hud_art);
         pipboy.load_perk_grid(&device, &queue, surface_format)?;
         let pipboy_catalog = Arc::new(pipboy_catalog);
         sim.set_pipboy_catalog(Arc::clone(&pipboy_catalog), marker_discovery);

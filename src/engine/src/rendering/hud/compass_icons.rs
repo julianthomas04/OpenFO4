@@ -91,7 +91,6 @@ mod tests {
             &library(dir.path(), vec![], &[]),
             [TWO_FRAME_TYPE],
             marker_height,
-            &[],
         )
         .unwrap()
     }

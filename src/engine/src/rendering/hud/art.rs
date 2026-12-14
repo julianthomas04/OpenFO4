@@ -1,11 +1,9 @@
 //! HUD art: the art-manifest clips the HUD draws (the compass's map marker symbols and the
-//! player's own marker, plus any the art probe names), parsed at start, rasterised into one
-//! [`Atlas`] at the size they are drawn at on the framebuffer and drawn as textured quads
-//! multiplied by the HUD tint.
+//! player's own marker), parsed at start, rasterised into one [`Atlas`] at the size they are
+//! drawn at on the framebuffer and drawn as textured quads multiplied by the HUD tint.
 //!
-//! The compass clips are drawn with their bounds scaled to the compass marker height
-//! (`fCompMarkerHeight`); every other clip at its authored size. Each is rasterised at its final
-//! size, so no texture is stretched.
+//! The clips are drawn with their bounds scaled to the compass marker height
+//! (`fCompMarkerHeight`). Each is rasterised at its final size, so no texture is stretched.
 //!
 //! Every clip must be white mask art: the atlas keeps only coverage, and the HUD tint gives the
 //! colour, the way the HUD's rectangles are white art multiplied by the tint.
@@ -94,21 +92,17 @@ pub struct HudArt {
 
 impl HudArt {
     /// Reads and parses the player's marker clip and the compass clip of every one of
-    /// `marker_types`, all drawn with their bounds `marker_height` stage pixels tall, and the
-    /// clips named in `extra` at their authored size (a clip named in both is drawn as a compass
-    /// clip); any of them missing or not white mask art stops the start.
+    /// `marker_types`, all drawn with their bounds `marker_height` stage pixels tall; any of them
+    /// missing or not white mask art stops the start.
     pub fn load(
         library: &ArtLibrary,
         marker_types: impl IntoIterator<Item = u16>,
         marker_height: f32,
-        extra: &[String],
     ) -> Result<Self, HudArtError> {
         let marker_types: BTreeSet<u16> = marker_types.into_iter().collect();
         library.require_hud_marker_clips(marker_types.iter().copied())?;
         let ids = std::iter::once(HUD_PLAYER_SET_CLIP_ID.to_owned())
-            .chain(marker_types.into_iter().map(hud_marker_clip_id))
-            .map(|id| (id, Some(marker_height)))
-            .chain(extra.iter().map(|id| (id.clone(), None)));
+            .chain(marker_types.into_iter().map(hud_marker_clip_id));
         let mut art = Self {
             clips: Vec::new(),
             by_id: HashMap::new(),
@@ -116,18 +110,13 @@ impl HudArt {
             generation: 0,
         };
         let mut slots = 0;
-        for (id, height) in ids {
-            if art.by_id.contains_key(&id) {
-                continue;
-            }
+        for id in ids {
             let clip = library
                 .clip(&id)
                 .ok_or_else(|| HudArtError::MissingClip(id.clone()))?;
             // The manifest refuses clips whose bounds have no height.
-            let scale = height.map_or(1.0, |height| {
-                let [_, y_min, _, y_max] = clip.bounds;
-                height / (y_max - y_min)
-            });
+            let [_, y_min, _, y_max] = clip.bounds;
+            let scale = marker_height / (y_max - y_min);
             let frames = load_frames(library, clip)?;
             let art_bottoms = frames
                 .iter()
@@ -172,6 +161,7 @@ impl HudArt {
     }
 
     /// The symbol-local bounds of the clip of `frame` as drawn, in stage pixels.
+    #[cfg(test)]
     pub fn bounds(&self, frame: ArtFrame) -> [f32; 4] {
         self.clips[frame.clip].drawn_bounds()
     }
@@ -538,12 +528,7 @@ mod tests {
     fn load(extra: Vec<serde_json::Value>, svgs: &[(&str, String)]) -> Result<HudArt, HudArtError> {
         let dir = tempfile::tempdir().unwrap();
         let library = library(dir.path(), extra, svgs);
-        HudArt::load(
-            &library,
-            [TWO_FRAME_TYPE, ONE_FRAME_TYPE],
-            MARKER_HEIGHT,
-            &[],
-        )
+        HudArt::load(&library, [TWO_FRAME_TYPE, ONE_FRAME_TYPE], MARKER_HEIGHT)
     }
 
     fn art() -> HudArt {
@@ -587,7 +572,7 @@ mod tests {
     fn a_marker_type_without_its_hud_clip_stops_the_start() {
         let dir = tempfile::tempdir().unwrap();
         let library = library(dir.path(), vec![], &[]);
-        let error = HudArt::load(&library, [TWO_FRAME_TYPE, 40, 7], MARKER_HEIGHT, &[])
+        let error = HudArt::load(&library, [TWO_FRAME_TYPE, 40, 7], MARKER_HEIGHT)
             .err()
             .expect("types 7 and 40 have no clip");
         assert!(
@@ -600,25 +585,11 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_named_clip_the_manifest_lacks_stops_the_start() {
-        let dir = tempfile::tempdir().unwrap();
-        let library = library(dir.path(), vec![], &[]);
-        let error = HudArt::load(&library, [], MARKER_HEIGHT, &["hud/nothing".to_owned()])
-            .err()
-            .expect("the clip is missing");
-        assert!(
-            matches!(&error, HudArtError::MissingClip(id) if id == "hud/nothing"),
-            "{error}"
-        );
-    }
+    /// A marker type the manifest of the fixture has no clip for, until a test adds one.
+    const ODD_TYPE: u16 = 9;
 
-    #[test]
-    fn a_named_clip_from_elsewhere_in_the_manifest_is_loaded() {
-        let dir = tempfile::tempdir().unwrap();
-        let library = library(dir.path(), vec![], &[]);
-        let art = HudArt::load(&library, [], MARKER_HEIGHT, &["icon/caps".to_owned()]).unwrap();
-        assert_eq!(art.frame_count("icon/caps"), Some(1));
+    fn odd_id() -> String {
+        hud_marker_clip_id(ODD_TYPE)
     }
 
     fn load_error(clip_json: serde_json::Value, svg_text: &str) -> HudArtError {
@@ -628,18 +599,18 @@ mod tests {
             vec![clip_json],
             &[("odd.svg", svg_text.to_owned())],
         );
-        HudArt::load(&library, [], MARKER_HEIGHT, &["hud/odd".to_owned()])
+        HudArt::load(&library, [ODD_TYPE], MARKER_HEIGHT)
             .err()
             .expect("the clip is refused")
     }
 
     #[test]
     fn full_colour_art_is_refused() {
-        let mut full = clip("hud/odd", &["odd.svg"]);
+        let mut full = clip(&odd_id(), &["odd.svg"]);
         full["colour"] = json!("full");
         let error = load_error(full, &svg(20));
         assert!(
-            matches!(&error, HudArtError::NotMask(id) if id == "hud/odd"),
+            matches!(&error, HudArtError::NotMask(id) if *id == odd_id()),
             "{error}"
         );
     }
@@ -647,20 +618,20 @@ mod tests {
     #[test]
     fn art_in_a_colour_other_than_white_is_refused() {
         let green = svg(20).replace("fill=\"white\"", "fill=\"#00ff00\"");
-        let error = load_error(clip("hud/odd", &["odd.svg"]), &green);
+        let error = load_error(clip(&odd_id(), &["odd.svg"]), &green);
         assert!(matches!(error, HudArtError::NotWhite { .. }), "{error}");
     }
 
     #[test]
     fn art_whose_frame_is_not_its_bounds_is_refused() {
         let wide = svg(20).replace("width=\"20\" height=\"10\"", "width=\"30\" height=\"10\"");
-        let error = load_error(clip("hud/odd", &["odd.svg"]), &wide);
+        let error = load_error(clip(&odd_id(), &["odd.svg"]), &wide);
         assert!(matches!(error, HudArtError::SizeMismatch { .. }), "{error}");
     }
 
     #[test]
     fn a_frame_that_is_not_svg_is_refused_naming_its_file() {
-        let error = load_error(clip("hud/odd", &["odd.svg"]), "not svg");
+        let error = load_error(clip(&odd_id(), &["odd.svg"]), "not svg");
         assert!(matches!(error, HudArtError::Parse { .. }), "{error}");
         assert!(error.to_string().contains("odd.svg"), "{error}");
     }
@@ -722,20 +693,22 @@ mod tests {
         assert_rect(drawn[0].0, [945.45, 531.0, 30.0, 15.0]);
     }
 
+    /// The fixture's two-frame marker and the markers of `extra_types`, whose clips `extra` adds.
     fn load_with_height(
         marker_height: f32,
         svgs: &[(&str, String)],
         extra: Vec<serde_json::Value>,
-        named: &[String],
+        extra_types: &[u16],
     ) -> HudArt {
         let dir = tempfile::tempdir().unwrap();
         let library = library(dir.path(), extra, svgs);
-        HudArt::load(&library, [TWO_FRAME_TYPE], marker_height, named).unwrap()
+        let types = std::iter::once(TWO_FRAME_TYPE).chain(extra_types.iter().copied());
+        HudArt::load(&library, types, marker_height).unwrap()
     }
 
     #[test]
     fn compass_clips_are_rasterised_and_drawn_with_their_bounds_at_the_marker_height() {
-        let mut art = load_with_height(20.0, &[], vec![], &["icon/caps".to_owned()]);
+        let mut art = load_with_height(20.0, &[], vec![], &[]);
         art.prepare(1.0).unwrap();
         for frame in [
             art.frame(HUD_PLAYER_SET_CLIP_ID, 0).unwrap(),
@@ -748,15 +721,6 @@ mod tests {
             let texels = (drawn[0].1[2] - drawn[0].1[0]) * atlas.packing.size.0 as f32;
             assert_eq!(texels, 40.0);
         }
-        let caps = art.frame("icon/caps", 0).unwrap();
-        assert_eq!(art.bounds(caps), super::test_support::BOUNDS);
-    }
-
-    #[test]
-    fn a_clip_named_for_the_probe_and_the_compass_is_drawn_at_the_compass_size() {
-        let art = load_with_height(20.0, &[], vec![], &[HUD_PLAYER_SET_CLIP_ID.to_owned()]);
-        let frame = art.frame(HUD_PLAYER_SET_CLIP_ID, 0).unwrap();
-        assert_eq!(art.bounds(frame), [-20.0, -12.0, 20.0, 8.0]);
     }
 
     /// White art from the top of the test bounds down to `bottom`.
@@ -766,6 +730,8 @@ mod tests {
             bottom + 6.0
         )
     }
+
+    const SHORT_TYPE: u16 = 10;
 
     #[test]
     fn the_art_bottom_is_where_the_painted_art_ends_scaled_like_the_clip() {
@@ -777,19 +743,23 @@ mod tests {
         let art = load_with_height(
             20.0,
             &svgs,
-            vec![clip("hud/short", &["short.svg", "empty.svg"])],
-            &["hud/short".to_owned()],
+            vec![clip(
+                &hud_marker_clip_id(SHORT_TYPE),
+                &["short.svg", "empty.svg"],
+            )],
+            &[SHORT_TYPE],
         );
         let near = |actual: f32, expected: f32| (actual - expected).abs() < 1e-4;
-        let short = art.frame("hud/short", 0).unwrap();
+        let short_id = hud_marker_clip_id(SHORT_TYPE);
+        let short = art.frame(&short_id, 0).unwrap();
         assert!(
-            near(art.art_bottom(short), 1.5),
+            near(art.art_bottom(short), 3.0),
             "{}",
             art.art_bottom(short)
         );
-        let blank = art.frame("hud/short", 1).unwrap();
+        let blank = art.frame(&short_id, 1).unwrap();
         assert!(
-            near(art.art_bottom(blank), 4.0),
+            near(art.art_bottom(blank), 8.0),
             "{}",
             art.art_bottom(blank)
         );
@@ -954,7 +924,7 @@ mod tests {
             .collect();
         let library = ArtLibrary::load(std::path::Path::new(&root)).unwrap();
         let marker_height = crate::rendering::hud::CompassMarkerSettings::original().height();
-        let mut art = HudArt::load(&library, types.iter().copied(), marker_height, &[]).unwrap();
+        let mut art = HudArt::load(&library, types.iter().copied(), marker_height).unwrap();
         println!("{} marker types: {types:?}", types.len());
         for &marker_type in &types {
             let id = hud_marker_clip_id(marker_type);
@@ -982,7 +952,7 @@ mod tests {
             .filter(|&marker_type| library.clip(&hud_marker_clip_id(marker_type)).is_some())
             .collect();
         let marker_height = crate::rendering::hud::CompassMarkerSettings::original().height();
-        let mut art = HudArt::load(&library, types.iter().copied(), marker_height, &[]).unwrap();
+        let mut art = HudArt::load(&library, types.iter().copied(), marker_height).unwrap();
         let mut ids = vec![String::new(); art.clips.len()];
         for (id, &clip) in &art.by_id {
             ids[clip].clone_from(id);

@@ -13,7 +13,6 @@
 
 mod art;
 mod art_pipeline;
-mod art_probe;
 mod atlas;
 mod backdrop;
 mod bracket;
@@ -52,8 +51,6 @@ use crate::ui_layout::{ModuleKeys, UiLayout, UiLayoutError};
 use art::{ArtBuilder, ArtVertex};
 pub use art::{HudArt, HudArtError};
 use art_pipeline::{AtlasTexture, HudArtPipeline};
-use art_probe::ProbeRow;
-pub use art_probe::{ArtProbe, ArtProbeError};
 use compass::CompassSpec;
 use compass_icons::IconPlace;
 pub use compass_marker_settings::CompassMarkerSettings;
@@ -140,7 +137,6 @@ enum HudPart {
     Compass,
     Rollover,
     Messages,
-    ArtProbe,
 }
 
 impl HudScope {
@@ -162,8 +158,6 @@ struct HudScene {
     panel_verts: Vec<HudVertex>,
     /// The art the widgets draw, once [`HudRenderer::install_art`] has loaded it.
     art: Option<HudArt>,
-    /// What the art probe shows, when it is switched on.
-    probe: Option<ProbeRow>,
     stage: (f32, f32),
     hp: MeterSpec,
     ap: MeterSpec,
@@ -208,7 +202,6 @@ impl HudScene {
             art_verts: Vec::with_capacity(INITIAL_ART_VBUF_VERTS as usize),
             panel_verts: Vec::new(),
             art: None,
-            probe: None,
             stage: spec.stage,
             hp: spec.hp,
             ap: spec.ap,
@@ -356,9 +349,8 @@ impl HudScene {
         self.show_compass && scope.shows(HudPart::Compass)
     }
 
-    /// Lays out the textured quads: the compass icons and the probe. The atlas is rasterised at
-    /// the layout's scale only while something shown draws art, so a HUD without art costs no
-    /// rasterising.
+    /// Lays out the textured quads: the compass icons. The atlas is rasterised at the layout's
+    /// scale only while something shown draws art, so a HUD without art costs no rasterising.
     fn compose_art(
         &mut self,
         scope: HudScope,
@@ -382,11 +374,7 @@ impl HudScene {
                 &mut self.icon_places,
             );
         }
-        let probe = self
-            .probe
-            .as_ref()
-            .filter(|_| scope.shows(HudPart::ArtProbe));
-        if probe.is_none() && self.icon_places.is_empty() {
+        if self.icon_places.is_empty() {
             self.art_verts.clear();
             return Ok(());
         }
@@ -401,14 +389,10 @@ impl HudScene {
         for icon in &self.icon_places {
             builder.frame(icon.frame, icon.at, 1.0, screen);
         }
-        if let Some(probe) = probe {
-            probe.emit(art, &mut builder, self.stage, fb);
-        }
         Ok(())
     }
 
-    fn install_art(&mut self, art: HudArt, probe: Option<&ArtProbe>) {
-        self.probe = probe.map(|probe| probe.row(&art));
+    fn install_art(&mut self, art: HudArt) {
         self.art = Some(art);
     }
 }
@@ -534,10 +518,9 @@ impl HudRenderer {
         self.scene.messages.push(text);
     }
 
-    /// Hands the HUD the art its widgets draw, and the probe's clips to show, if any; run once at
-    /// start, after the art is loaded.
-    pub(in crate::rendering) fn install_art(&mut self, art: HudArt, probe: Option<&ArtProbe>) {
-        self.scene.install_art(art, probe);
+    /// Hands the HUD the art its widgets draw; run once at start, after the art is loaded.
+    pub(in crate::rendering) fn install_art(&mut self, art: HudArt) {
+        self.scene.install_art(art);
     }
 
     /// Advance animation and rebuild the retained vertex list from the
@@ -973,26 +956,22 @@ mod scene_tests {
         );
     }
 
-    /// The scene with the test art installed, and the probe showing the player's marker when
-    /// `probe` is set.
-    fn scene_with_art(probe: bool) -> HudScene {
-        scene_with_art_and_compass(probe, true)
+    /// The scene with the test art installed.
+    fn scene_with_art() -> HudScene {
+        scene_with_art_and_compass(true)
     }
 
-    fn scene_with_art_and_compass(probe: bool, show_compass: bool) -> HudScene {
+    fn scene_with_art_and_compass(show_compass: bool) -> HudScene {
         let dir = tempfile::tempdir().unwrap();
         let library = art::test_support::library(dir.path(), vec![], &[]);
-        let probe = probe
-            .then(|| ArtProbe::parse(crate::assets::pipboy_art::HUD_PLAYER_SET_CLIP_ID).unwrap());
         let art = HudArt::load(
             &library,
             [art::test_support::TWO_FRAME_TYPE],
             art::test_support::MARKER_HEIGHT,
-            probe.as_ref().map_or(&[], ArtProbe::clip_ids),
         )
         .unwrap();
         let mut scene = scene_with_compass(show_compass);
-        scene.install_art(art, probe.as_ref());
+        scene.install_art(art);
         scene
     }
 
@@ -1030,7 +1009,7 @@ mod scene_tests {
 
     #[test]
     fn the_compass_letters_and_icons_are_drawn_with_the_hud_and_hidden_over_the_pip_boy() {
-        let mut scene = scene_with_art(false);
+        let mut scene = scene_with_art();
         compose_with_a_marker(&mut scene, HudScope::Full, true);
         assert!(shows_north(&scene));
         let icons = art::recorded_quads(&scene.art_verts, FB);
@@ -1050,7 +1029,7 @@ mod scene_tests {
 
     #[test]
     fn with_the_compass_switched_off_no_letter_and_no_icon_is_drawn() {
-        let mut scene = scene_with_art_and_compass(false, false);
+        let mut scene = scene_with_art_and_compass(false);
         compose_with_a_marker(&mut scene, HudScope::Full, true);
         assert!(!shows_north(&scene));
         assert_eq!(scene.art_verts.len(), 0);
@@ -1059,7 +1038,7 @@ mod scene_tests {
 
     #[test]
     fn before_the_player_spawns_no_letter_and_no_icon_is_drawn() {
-        let mut scene = scene_with_art(false);
+        let mut scene = scene_with_art();
         compose_with_a_marker(&mut scene, HudScope::Full, false);
         assert!(!shows_north(&scene));
         assert_eq!(scene.art_verts.len(), 0);
@@ -1095,21 +1074,8 @@ mod scene_tests {
     }
 
     #[test]
-    fn the_art_probe_is_drawn_with_the_hud_at_the_stage_scale_and_hidden_over_the_pip_boy() {
-        let mut scene = scene_with_art(true);
-        compose(&mut scene, HudScope::Full, 0.0, 0.0);
-        let drawn = art::recorded_quads(&scene.art_verts, FB);
-        assert_eq!(drawn.len(), 1);
-        assert_eq!((drawn[0].0.w, drawn[0].0.h), (40.0, 20.0));
-        compose(&mut scene, HudScope::OverPipboy, 0.0, 0.0);
-        assert_eq!(scene.art_verts.len(), 0);
-        compose(&mut scene, HudScope::Full, 0.0, 0.0);
-        assert_eq!(scene.art_verts.len(), 6);
-    }
-
-    #[test]
     fn without_anything_drawing_art_the_atlas_is_never_rasterised() {
-        let mut scene = scene_with_art(false);
+        let mut scene = scene_with_art();
         compose(&mut scene, HudScope::Full, 0.0, 0.0);
         assert_eq!(scene.art_verts.len(), 0);
         assert!(scene.art.as_ref().and_then(HudArt::atlas).is_none());
@@ -1127,12 +1093,13 @@ mod scene_tests {
             .unwrap();
         assert!(!scene.visible);
         assert_eq!(scene.verts.len(), 0);
-        let mut probed = scene_with_art(true);
-        compose(&mut probed, HudScope::Full, 0.0, 0.0);
-        probed
+        let mut with_icons = scene_with_art();
+        compose_with_a_marker(&mut with_icons, HudScope::Full, true);
+        assert_eq!(with_icons.art_verts.len(), 6);
+        with_icons
             .compose(HudScope::Full, &hidden, false, None, 0.0, 0.0, FB, measure)
             .unwrap();
-        assert_eq!(probed.art_verts.len(), 0);
+        assert_eq!(with_icons.art_verts.len(), 0);
     }
 
     #[test]
@@ -1232,7 +1199,6 @@ mod scope_tests {
             HudPart::Crosshair,
             HudPart::Compass,
             HudPart::Rollover,
-            HudPart::ArtProbe,
         ] {
             assert!(HudScope::Full.shows(part), "{part:?}");
             assert!(!HudScope::OverPipboy.shows(part), "{part:?}");

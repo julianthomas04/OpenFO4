@@ -4,7 +4,7 @@ use crate::assets::ini::IniError;
 use crate::assets::pipboy_art::ArtManifestError;
 use crate::audio::AudioError;
 use crate::game_flow::spawn_locations::SpawnLocationError;
-use crate::rendering::hud::{ArtProbeError, HudArtError};
+use crate::rendering::hud::HudArtError;
 use crate::rendering::menu::MenuError;
 use crate::rendering::pipboy::perk_grid::PerkGridError;
 use crate::rendering::pipboy::world_map_texture::WorldMapTextureError;
@@ -65,8 +65,6 @@ pub enum StartupError {
     Hud(anyhow::Error),
     #[error("HUD art: {0}")]
     HudArt(#[from] HudArtError),
-    #[error("HUD art probe: {0}")]
-    HudArtProbe(#[from] ArtProbeError),
     #[error("cannot create the Pip-Boy: {0:#}")]
     Pipboy(anyhow::Error),
     #[error("cannot start the world clock: {0:#}")]
