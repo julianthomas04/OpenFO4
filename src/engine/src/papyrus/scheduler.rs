@@ -84,8 +84,13 @@ impl TimeBudget {
     const CHECK_INTERVAL: u32 = 64;
 
     pub fn new(duration: Duration) -> Self {
+        Self::until(Instant::now() + duration)
+    }
+
+    /// Wall time until `deadline`, for work that started before the budget was made.
+    pub fn until(deadline: Instant) -> Self {
         Self {
-            deadline: Instant::now() + duration,
+            deadline,
             until_check: 0,
             spent: false,
         }

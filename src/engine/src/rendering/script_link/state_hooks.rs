@@ -33,13 +33,14 @@ impl State {
     /// within the frame's budget and carries out what they asked for. Script errors are logged
     /// by the machine and never end the frame. `vm` is `None` with scripts off.
     pub(in crate::rendering) fn tick_scripts(&mut self, vm: Option<&mut ScriptVm>, world_dt: f32) {
+        let started = std::time::Instant::now();
         let stale = self
             .scripts
             .apply_cell_events(self.streamer.take_script_events());
         for key in stale {
             self.hide_reference(&key);
         }
-        let actions = self.scripts.tick(vm, world_dt);
+        let actions = self.scripts.tick(vm, world_dt, started);
         for action in actions {
             self.apply_engine_action(action);
         }

@@ -585,7 +585,12 @@ impl RagdollManager {
 
     /// Removes the ragdoll of one entity of the cell (a reference a script disabled), its live
     /// bodies and its legacy colliders. True when it had one.
-    pub fn remove_entity(&mut self, world: &mut PhysicsWorld, grid: CellGrid, entity: EntityId) -> bool {
+    pub fn remove_entity(
+        &mut self,
+        world: &mut PhysicsWorld,
+        grid: CellGrid,
+        entity: EntityId,
+    ) -> bool {
         if let Some(owned) = self.by_cell.get_mut(&grid) {
             owned.retain(|owned| *owned != entity);
         }

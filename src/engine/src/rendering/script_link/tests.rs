@@ -43,7 +43,8 @@ impl Linked {
     }
 
     fn tick(&mut self, dt: f32) -> Vec<EngineAction> {
-        self.link.tick(self.vm.as_mut(), dt)
+        self.link
+            .tick(self.vm.as_mut(), dt, std::time::Instant::now())
     }
 
     fn stats(&self) -> Option<VmStats> {

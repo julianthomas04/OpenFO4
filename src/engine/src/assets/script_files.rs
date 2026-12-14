@@ -130,7 +130,9 @@ impl<S: ScriptSource> ScriptPrefetch<S> {
                 let mut read = self.lock();
                 if read.waiting_bytes >= MAX_WAITING_BYTES {
                     crate::utils::debug_once("papyrus-read-ahead-full", || {
-                        format!("{MAX_WAITING_BYTES} bytes of scripts wait for the machine; reading ahead pauses")
+                        format!(
+                            "{MAX_WAITING_BYTES} bytes of scripts wait for the machine; reading ahead pauses"
+                        )
                     });
                     return;
                 }
@@ -196,7 +198,10 @@ impl<S: ScriptSource> ScriptSource for Arc<ScriptPrefetch<S>> {
     }
 
     fn outline(&self, name: &str) -> Option<ScriptOutline> {
-        self.lock().outlines.get(&name.to_ascii_lowercase()).cloned()
+        self.lock()
+            .outlines
+            .get(&name.to_ascii_lowercase())
+            .cloned()
     }
 }
 

@@ -3497,6 +3497,8 @@ mod script_visibility_attack {
         context.step();
         let after_show = context.collider_count();
         context.remove_cell(GROUND_CELL);
+        // The terrain leaves the world at the next sync of the terrain field.
+        context.step();
         let left_behind = context.collider_count();
 
         assert_eq!(

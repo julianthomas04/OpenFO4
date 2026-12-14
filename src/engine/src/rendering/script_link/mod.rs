@@ -17,9 +17,9 @@ mod panel;
 mod state_hooks;
 
 use std::cell::Cell;
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::papyrus::{
     Budget, HostForm, HostIdentity, LOG_TARGET, ScriptEffect, ScriptSource, ScriptVm, TimeBudget,
@@ -94,8 +94,15 @@ enum EventArg {
 
 /// Work for the machine, in the order the engine asked for it.
 enum Work {
-    /// Attach the scripts the cell names for `key`; their `OnInit` runs next.
-    Attach { cell: Arc<CellScripts>, key: String },
+    /// Attach the scripts the cell names for `key`; their `OnInit` runs next. Before it is
+    /// `prepared`, the scripts it needs that the read-ahead knows are linked in steps of their own.
+    Attach {
+        cell: Arc<CellScripts>,
+        key: String,
+        prepared: bool,
+    },
+    /// Load and link one script (its parents were linked in earlier steps).
+    Preload(String),
     Post {
         event: &'static str,
         key: String,
@@ -225,6 +232,7 @@ impl ScriptLink {
             self.queue.push_back(Work::Attach {
                 cell: Arc::clone(cell),
                 key: (*key).to_owned(),
+                prepared: false,
             });
         }
         if alias_values > 0 {
@@ -366,9 +374,16 @@ impl ScriptLink {
     }
 
     /// Feeds the queued work into the machine and runs the scripts for `dt` seconds of game time,
-    /// together within the frame's budget, and turns their effects into engine actions.
-    pub(crate) fn tick(&mut self, vm: Option<&mut ScriptVm>, dt: f32) -> Vec<EngineAction> {
-        let mut budget = TimeBudget::new(self.budget);
+    /// together within the frame's budget, and turns their effects into engine actions. The
+    /// budget counts from `started`, the moment the frame began its script work, so following
+    /// cells in and out (`apply_cell_events`) is charged too.
+    pub(crate) fn tick(
+        &mut self,
+        vm: Option<&mut ScriptVm>,
+        dt: f32,
+        started: Instant,
+    ) -> Vec<EngineAction> {
+        let mut budget = TimeBudget::until(started + self.budget);
         self.tick_with_budget(vm, dt, &mut budget)
     }
 
@@ -410,12 +425,30 @@ impl ScriptLink {
     /// or the budget is spent. Attaching reads and links the scripts it needs for the first time,
     /// the costliest step.
     fn feed(&mut self, vm: &mut ScriptVm, budget: &mut dyn Budget) {
-        while !self.queue.is_empty() && budget.take_step() {
+        while let Some(front) = self.queue.front() {
+            if let Work::Attach {
+                cell,
+                key,
+                prepared: false,
+            } = front
+            {
+                let (cell, key) = (Arc::clone(cell), key.clone());
+                self.prepare_attach(vm, cell, key);
+                continue;
+            }
+            if !budget.take_step() {
+                break;
+            }
             let Some(work) = self.queue.pop_front() else {
                 break;
             };
             match work {
-                Work::Attach { cell, key } => self.attach(vm, &cell, &key),
+                Work::Attach { cell, key, .. } => self.attach(vm, &cell, &key),
+                Work::Preload(name) => {
+                    if let Err(error) = vm.preload(&name) {
+                        tracing::debug!(target: LOG_TARGET, "the script {name} cannot be preloaded: {error}");
+                    }
+                }
                 Work::Post { event, key, args } => {
                     let args: Vec<Value> = args
                         .iter()
@@ -428,6 +461,27 @@ impl ScriptLink {
                     vm.post_event(event, &identity(&key), &args);
                 }
             }
+        }
+    }
+
+    /// Puts the attach of `key` back behind one preload step for every script it needs that is
+    /// not loaded yet and that the read-ahead knows: parents before children, and the scripts
+    /// their code reaches up to [`PRELOAD_DEPTH`] steps away, so the attach itself and the
+    /// scripts' first calls link nothing inside one step.
+    fn prepare_attach(&mut self, vm: &ScriptVm, cell: Arc<CellScripts>, key: String) {
+        self.queue.pop_front();
+        let mut order = Vec::new();
+        let mut seen = HashSet::new();
+        for script in cell.scripts.get(&key).into_iter().flatten() {
+            preload_order(vm, &script.name, 0, &mut seen, &mut order);
+        }
+        self.queue.push_front(Work::Attach {
+            cell,
+            key,
+            prepared: true,
+        });
+        for name in order.into_iter().rev() {
+            self.queue.push_front(Work::Preload(name));
         }
     }
 
@@ -500,6 +554,36 @@ impl ScriptLink {
             Activation::Default
         }
     }
+}
+
+/// How far the preload steps of an attach follow the scripts its scripts reach; matches the
+/// read-ahead (`assets::script_files`), which knows no deeper ones.
+const PRELOAD_DEPTH: usize = 2;
+
+/// Appends `name` and what it needs to `order`, needed ones first, skipping scripts the machine
+/// loaded already and scripts the read-ahead does not know.
+fn preload_order(
+    vm: &ScriptVm,
+    name: &str,
+    depth: usize,
+    seen: &mut HashSet<String>,
+    order: &mut Vec<String>,
+) {
+    if vm.is_known(name) || !seen.insert(name.to_ascii_lowercase()) {
+        return;
+    }
+    let Some(outline) = vm.outline(name) else {
+        return;
+    };
+    if let Some(parent) = &outline.parent {
+        preload_order(vm, parent, depth, seen, order);
+    }
+    if depth < PRELOAD_DEPTH {
+        for reached in &outline.references {
+            preload_order(vm, reached, depth + 1, seen, order);
+        }
+    }
+    order.push(name.to_owned());
 }
 
 /// `Debug.Trace` into the log, its severity (0 info, 1 warning, 2 error) as the level.

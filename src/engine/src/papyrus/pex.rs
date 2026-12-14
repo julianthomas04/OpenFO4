@@ -266,7 +266,9 @@ const BUILTIN_TYPES: [&str; 6] = ["none", "int", "float", "bool", "string", "var
 /// (`Script#Struct`); `None` for a built-in type.
 fn script_of_type(type_name: &str) -> Option<&str> {
     let element = type_name.strip_suffix("[]").unwrap_or(type_name);
-    let script = element.split_once('#').map_or(element, |(script, _)| script);
+    let script = element
+        .split_once('#')
+        .map_or(element, |(script, _)| script);
     (!script.is_empty()
         && !BUILTIN_TYPES
             .iter()
