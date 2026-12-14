@@ -26,6 +26,9 @@ pub(super) struct HiddenRef {
     /// Its rows under a moving body or an animation, which poses move again once it is shown.
     moving_rows: Option<Vec<DynRow>>,
     item: Option<PlacedItem>,
+    /// It was in the cell's removed set before the hide (a taken item): showing it leaves it
+    /// there, so no registration builds its body again.
+    removed_before: bool,
 }
 
 /// Rows whose mirror changed and whose slab copy is still to be written.
@@ -191,13 +194,14 @@ pub(super) fn hide_in_cell(res: &mut CellResources, entity: EntityId) -> Option<
         }
     }
     let moving_rows = res.dynamic_instances.remove(&entity);
-    Arc::make_mut(&mut res.edits.removed).insert(entity);
+    let removed_before = !Arc::make_mut(&mut res.edits.removed).insert(entity);
     res.hidden.insert(
         entity,
         HiddenRef {
             rows,
             moving_rows,
             item,
+            removed_before,
         },
     );
     Some(RowChange { slots, touched })
@@ -222,7 +226,9 @@ pub(super) fn show_in_cell(res: &mut CellResources, entity: EntityId) -> Option<
     if let Some(item) = hidden.item {
         res.items.insert(entity, item);
     }
-    Arc::make_mut(&mut res.edits.removed).remove(&entity);
+    if !hidden.removed_before {
+        Arc::make_mut(&mut res.edits.removed).remove(&entity);
+    }
     Some(RowChange { slots, touched })
 }
 
@@ -456,7 +462,6 @@ mod tests {
     /// A taken item is in the cell's removed set, so no registration builds its body again. A
     /// script hiding and showing it before its rows were hidden must leave it there.
     #[test]
-    #[ignore = "open defect (latent): showing a taken item takes it out of the removed set"]
     fn a_taken_item_hidden_and_shown_stays_in_the_removed_set() {
         let mut res = cell();
         super::super::world_edits::take_item(&mut res.items, &mut res.edits, refr_entity_id(ANY))
