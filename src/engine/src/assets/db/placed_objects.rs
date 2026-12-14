@@ -279,7 +279,8 @@ impl PlacedObject {
 
     /// The Z rotation, in radians, of the `NorthMarker` placed in each interior cell that has
     /// one, by cell form key. The marker has no model, so nothing else reads it. Cells without
-    /// one are absent.
+    /// one are absent. A cell with several takes the one whose reference form key sorts first
+    /// (text order), so the result does not depend on the order the rows were inserted in.
     pub fn interior_north_rotations(
         conn: &rusqlite::Connection,
     ) -> anyhow::Result<std::collections::HashMap<String, f64>> {
@@ -290,16 +291,15 @@ impl PlacedObject {
              WHERE po.base_object = ?
                AND c.is_interior = 1
                AND po.rotation_z IS NOT NULL
-             ORDER BY po.form_key DESC",
+             ORDER BY po.form_key ASC",
         )?;
         let rows = stmt.query_map([NORTH_MARKER_BASE_OBJECT], |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, f64>(1)?))
         })?;
-        // The first row of a cell by form key wins: the later inserts overwrite the earlier.
         let mut rotations = std::collections::HashMap::new();
         for row in rows {
             let (cell_form_key, rotation_z) = row?;
-            rotations.insert(cell_form_key, rotation_z);
+            rotations.entry(cell_form_key).or_insert(rotation_z);
         }
         Ok(rotations)
     }
@@ -356,7 +356,11 @@ impl PlacedActor {
 }
 
 /// The static `NorthMarker` (Fallout4.esm 0x000003), whose placement in an interior cell turns
-/// that cell's north.
+/// that cell's north. The installer writes a reference's base object as the Mutagen form key of
+/// the base record (`PlacedObject.Base.FormKey.ToString()`, `esm_placed_references.cs`), which
+/// names the plugin that owns the record, not the plugin that holds the reference: a cell of a
+/// DLC that places this marker carries the same string, so the match does not depend on the
+/// cell's plugin.
 const NORTH_MARKER_BASE_OBJECT: &str = "000003:Fallout4.esm";
 
 /// Base objects of the refs spawn locations name: the map marker (STAT `MapMarker`) and the
@@ -523,6 +527,25 @@ mod tests {
         let rotations = db.get_interior_north_rotations().unwrap();
 
         assert_eq!(rotations, [("C1:T.esm".to_owned(), 5.25)].into());
+    }
+
+    #[test]
+    fn a_cell_with_two_north_markers_takes_the_one_with_the_first_form_key_whatever_the_insert_order()
+     {
+        let db = database_with(
+            "INSERT INTO cells (form_key, is_interior) VALUES ('C1:T.esm', 1);
+             INSERT INTO placed_objects
+                 (form_key, cell_form_key, base_object, object_type, position_x, position_y,
+                  position_z, rotation_x, rotation_y, rotation_z)
+             VALUES
+                 ('0B:T.esm', 'C1:T.esm', '000003:Fallout4.esm', 'PlacedObject', 0, 0, 0, 0, 0, 2.0),
+                 ('0A:T.esm', 'C1:T.esm', '000003:Fallout4.esm', 'PlacedObject', 0, 0, 0, 0, 0, 1.0),
+                 ('0C:T.esm', 'C1:T.esm', '000003:Fallout4.esm', 'PlacedObject', 0, 0, 0, 0, 0, 3.0);",
+        );
+
+        let rotations = db.get_interior_north_rotations().unwrap();
+
+        assert_eq!(rotations, [("C1:T.esm".to_owned(), 1.0)].into());
     }
 
     /// Measured in the original: `CambridgePD01` reads 300 degrees and `ConcordMuseum01` is
