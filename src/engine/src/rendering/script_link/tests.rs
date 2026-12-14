@@ -1147,3 +1147,250 @@ fn real_install_entering_the_start_cell_stays_within_one_frame_budget() {
     assert_eq!(link.queued(), 0);
     assert!(slowest < Duration::from_millis(5), "{slowest:?}");
 }
+
+// Attack tests of the wiring fixes (review of 2a4ac4e..0863723). The ignored ones demonstrate
+// open defects and pass once those are fixed.
+
+fn only_lifecycle(heard: &[EngineAction]) -> Vec<EngineAction> {
+    heard
+        .iter()
+        .filter(|action| [message("OnLoad"), message("OnUnload")].contains(action))
+        .cloned()
+        .collect()
+}
+
+/// Disables, enables and disables itself again when activated, and reports its 3D coming and
+/// going.
+fn flipper() -> ObjectBuilder {
+    let mut builder = script("Flipper").parent("ObjectReference");
+    for event in ["OnLoad", "OnUnload", "OnCellDetach"] {
+        builder = builder.function(notify(func(event), event));
+    }
+    builder.function(
+        func("OnActivate")
+            .param("akActionRef", "ObjectReference")
+            .method("Disable", id("self"), "::nonevar", vec![boolean(false)])
+            .method("Enable", id("self"), "::nonevar", vec![boolean(false)])
+            .method("Enable", id("self"), "::nonevar", vec![boolean(false)])
+            .method("Disable", id("self"), "::nonevar", vec![boolean(false)]),
+    )
+}
+
+#[test]
+fn hide_show_hide_in_one_handler_pairs_every_onload_with_one_onunload() {
+    let mut link = link_with(base_types().add(flipper()));
+    let cell = cell(&["R"], &[("R", "Flipper")]);
+    load(&mut link, &cell);
+    let mut heard = run(&mut link);
+    link.activate("R", Some(&player_form().identity));
+    let flipped = run(&mut link);
+    heard.extend(flipped.iter().cloned());
+    heard.extend(run(&mut link));
+    link.apply_cell_events(vec![ScriptCellEvent::Unloaded(Arc::clone(&cell))]);
+    heard.extend(run(&mut link));
+
+    assert_eq!(
+        flipped,
+        [
+            EngineAction::Hide("R".to_owned()),
+            EngineAction::Show("R".to_owned()),
+            EngineAction::Hide("R".to_owned()),
+        ]
+    );
+    assert_eq!(
+        only_lifecycle(&heard),
+        [
+            message("OnLoad"),
+            message("OnUnload"),
+            message("OnLoad"),
+            message("OnUnload"),
+        ]
+    );
+    assert!(heard.contains(&message("OnCellDetach")));
+}
+
+/// A cell that leaves and comes back before any of its queued attaches reached the machine: the
+/// reference is attached once and hears its stays in order.
+#[test]
+fn a_cell_that_unloads_and_reloads_while_its_attaches_are_queued_attaches_once_in_order() {
+    let mut link = link_with(base_types().add(lifecycle()));
+    let cell = cell(&["R"], &[("R", "Lifecycle")]);
+    load(&mut link, &cell);
+    link.apply_cell_events(vec![ScriptCellEvent::Unloaded(Arc::clone(&cell))]);
+    load(&mut link, &cell);
+
+    assert_eq!(
+        run(&mut link),
+        [
+            message("OnInit"),
+            message("OnCellAttach"),
+            message("OnLoad"),
+            message("OnUnload"),
+            message("OnCellDetach"),
+            message("OnCellAttach"),
+            message("OnLoad"),
+        ]
+    );
+    assert_eq!(link.stats().unwrap().instances, 1);
+}
+
+/// Many queued attaches: each is one step, so a frame with three steps attaches three references
+/// and runs none of their handlers.
+#[test]
+fn queued_attaches_of_a_large_cell_take_one_budget_step_each() {
+    let keys: Vec<String> = (0..10).map(|index| format!("R{index}")).collect();
+    let refs: Vec<&str> = keys.iter().map(String::as_str).collect();
+    let scripted: Vec<(&str, &str)> = refs.iter().map(|key| (*key, "Lifecycle")).collect();
+    let mut link = link_with(base_types().add(lifecycle()));
+    load(&mut link, &cell(&refs, &scripted));
+    let queued = link.queued();
+
+    let actions = link.tick_with_budget(0.0, &mut StepLimit { steps: 3 });
+
+    assert_eq!(
+        queued, 30,
+        "an attach, OnCellAttach and OnLoad per reference"
+    );
+    assert_eq!(link.queued(), 27);
+    assert_eq!(actions, []);
+    assert_eq!(link.stats().unwrap().instances, 3);
+}
+
+#[test]
+fn a_spent_time_budget_feeds_nothing_to_the_machine() {
+    let mut link = started(ScriptLink::new(
+        base_types().add(lifecycle()).source(),
+        Box::new(ScriptedRandom::silent()),
+        enables(),
+        Duration::ZERO,
+    ));
+    load(&mut link, &cell(&["R"], &[("R", "Lifecycle")]));
+
+    let actions = link.tick(0.0);
+
+    assert_eq!(actions, []);
+    assert_eq!(link.queued(), 3);
+}
+
+/// Before the enable-parent index is read, a script disables the marker and then enables the
+/// roach, its child. Read in time, the index makes the roach end enabled (the later call wins);
+/// read late, the replayed marker change overrides the later explicit enable of the roach.
+#[test]
+#[ignore = "open defect: a late enable-parent index replays an old parent change over a newer child change"]
+fn a_child_enabled_after_its_parent_was_disabled_stays_enabled_when_the_index_arrives_late() {
+    let index = EnableIndex::default();
+    let mut link = started(ScriptLink::new(
+        base_types().source(),
+        Box::new(ScriptedRandom::silent()),
+        (EnableOverlay::default(), Arc::clone(&index)),
+        Duration::from_millis(1),
+    ));
+    load(&mut link, &pipboy_corner());
+    link.world.set_enabled(MARKER, false);
+    link.world.set_enabled(ROACH, true);
+
+    index.set(corner_index().get().cloned().unwrap()).unwrap();
+    run(&mut link);
+
+    assert!(!link.is_inert(ROACH), "the later Enable of the roach wins");
+}
+
+/// The same calls with the index read from the start: the reference outcome for the test above.
+#[test]
+fn a_child_enabled_after_its_parent_was_disabled_stays_enabled_with_the_index_read() {
+    let mut link = link_with(base_types());
+    load(&mut link, &pipboy_corner());
+    link.world.set_enabled(MARKER, false);
+    link.world.set_enabled(ROACH, true);
+
+    run(&mut link);
+
+    assert!(!link.is_inert(ROACH));
+    assert!(link.is_inert(MARKER));
+}
+
+/// Changes of one parent made and undone before the index is read: once it is, the parent itself
+/// shows no change, only its children follow its last state.
+#[test]
+fn a_parent_disabled_and_enabled_again_before_the_index_is_read_sends_no_spurious_actions() {
+    let index = EnableIndex::default();
+    let mut link = started(ScriptLink::new(
+        base_types().source(),
+        Box::new(ScriptedRandom::silent()),
+        (EnableOverlay::default(), Arc::clone(&index)),
+        Duration::from_millis(1),
+    ));
+    load(&mut link, &pipboy_corner());
+    link.world.set_enabled(MARKER, false);
+    link.world.set_enabled(MARKER, true);
+
+    index.set(corner_index().get().cloned().unwrap()).unwrap();
+    let after = run(&mut link);
+
+    assert!(
+        !after.contains(&EngineAction::Hide(MARKER.to_owned()))
+            && !after.contains(&EngineAction::Show(MARKER.to_owned())),
+        "{after:?}"
+    );
+    assert!(!link.is_inert(MARKER) && !link.is_inert(ROACH));
+}
+
+/// Disables and enables itself once it is taken; reports its 3D coming.
+fn taken_flipper() -> ObjectBuilder {
+    script("TakenFlipper")
+        .parent("ObjectReference")
+        .function(notify(func("OnLoad"), "OnLoad"))
+        .function(
+            func("OnContainerChanged")
+                .param("akNewContainer", "ObjectReference")
+                .param("akOldContainer", "ObjectReference")
+                .method("Disable", id("self"), "::nonevar", vec![boolean(false)])
+                .method("Enable", id("self"), "::nonevar", vec![boolean(false)]),
+        )
+}
+
+/// An item in the player's inventory has no 3D in the world, whatever its enable state does.
+#[test]
+#[ignore = "open defect: Enable of a taken item sends OnLoad and makes Is3DLoaded true"]
+fn a_taken_item_enabled_again_gets_no_onload() {
+    let mut link = link_with(base_types().add(taken_flipper()));
+    let cell = Arc::new(CellScripts {
+        placements: vec![taken_placement("ITEM")],
+        scripts: HashMap::from([("ITEM".to_owned(), vec![attached("TakenFlipper")])]),
+        ..CellScripts::default()
+    });
+    load(&mut link, &cell);
+    run(&mut link);
+
+    link.activate("ITEM", Some(&player_form().identity));
+    link.taken("ITEM", &player_form().identity);
+    let mut heard = run(&mut link);
+    heard.extend(run(&mut link));
+
+    assert!(!heard.contains(&message("OnLoad")), "{heard:?}");
+}
+
+/// The stated limit: a reference disabled when its cell loaded is never drawn while the cell
+/// stays. Its scripts must not be told its 3D loaded.
+#[test]
+#[ignore = "open defect: OnLoad and Is3DLoaded follow the enable state, not whether the engine drew the reference"]
+fn a_reference_the_engine_cannot_draw_is_not_3d_loaded_after_enable() {
+    use crate::papyrus::HostView;
+    let cell = Arc::new(CellScripts {
+        placements: vec![placement("SWITCH", true), placement("R", false)],
+        scripts: HashMap::from([
+            ("SWITCH".to_owned(), vec![attached("LinkedEnabler")]),
+            ("R".to_owned(), vec![attached("Lifecycle")]),
+        ]),
+        linked: HashMap::from([("SWITCH".to_owned(), link("R"))]),
+    });
+    let mut link = link_with(base_types().add(lifecycle()).add(linked_enabler()));
+    load(&mut link, &cell);
+    run(&mut link);
+
+    link.activate("SWITCH", Some(&player_form().identity));
+    run(&mut link);
+    run(&mut link);
+
+    assert!(!link.world.is_3d_loaded(&super::identity("R")));
+}

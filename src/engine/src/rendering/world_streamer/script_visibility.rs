@@ -452,4 +452,52 @@ mod tests {
         assert_eq!(own.objects[0].placements.len(), 1);
         assert!(colliders_of(&batch, "000001:Test.esm").is_none());
     }
+
+    /// A taken item is in the cell's removed set, so no registration builds its body again. A
+    /// script hiding and showing it before its rows were hidden must leave it there.
+    #[test]
+    #[ignore = "open defect (latent): showing a taken item takes it out of the removed set"]
+    fn a_taken_item_hidden_and_shown_stays_in_the_removed_set() {
+        let mut res = cell();
+        super::super::world_edits::take_item(&mut res.items, &mut res.edits, refr_entity_id(ANY))
+            .unwrap();
+
+        hide_in_cell(&mut res, refr_entity_id(ANY));
+        show_in_cell(&mut res, refr_entity_id(ANY));
+
+        assert!(res.edits.removed.contains(&refr_entity_id(ANY)));
+        assert!(!res.items.contains_key(&refr_entity_id(ANY)));
+    }
+
+    #[test]
+    fn hide_show_hide_collapses_again_and_shows_as_authored() {
+        let original = cell();
+        let mut res = cell();
+
+        hide_in_cell(&mut res, refr_entity_id(ANY)).unwrap();
+        show_in_cell(&mut res, refr_entity_id(ANY)).unwrap();
+        let hidden_again = hide_in_cell(&mut res, refr_entity_id(ANY)).unwrap();
+        show_in_cell(&mut res, refr_entity_id(ANY)).unwrap();
+
+        assert_eq!(hidden_again.slots, [(0, 0), (1, 0)]);
+        for slot in [(0, 0), (1, 0), (0, 1)] {
+            assert_eq!(
+                res.object_groups[slot.0].instances[slot.1].transform,
+                original.object_groups[slot.0].instances[slot.1].transform
+            );
+        }
+        assert!(res.hidden.is_empty());
+    }
+
+    #[test]
+    fn a_reference_without_rows_still_hides_its_item_and_body() {
+        let mut res = cell();
+        res.ref_rows.remove(&refr_entity_id(ANY));
+
+        let change = hide_in_cell(&mut res, refr_entity_id(ANY)).unwrap();
+
+        assert!(change.slots.is_empty());
+        assert!(!res.items.contains_key(&refr_entity_id(ANY)));
+        assert!(res.edits.removed.contains(&refr_entity_id(ANY)));
+    }
 }
