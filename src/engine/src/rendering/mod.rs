@@ -56,6 +56,7 @@ mod item_drop;
 mod item_feedback;
 mod item_pickup;
 mod item_prompt;
+mod key_routes;
 pub mod light_anim;
 pub mod lighting;
 mod line_buffer;
@@ -5527,22 +5528,39 @@ impl State {
             self.handle_menu_key(code, is_pressed, is_repeat);
             return;
         }
-        if self.open_menu() == Some(Menu::Container) {
-            let mut world = container_menu::ScreenWorld {
-                sim: &mut self.sim,
-                lids: &mut self.animated_objects,
-            };
-            let feedback = self
-                .container_menu
-                .handle_key(code, is_pressed, is_repeat, &mut world);
-            self.take_container_menu_feedback(feedback);
-            return;
+        let pipboy_key = pipboy::input::open_key_press(code, is_pressed, is_repeat);
+        match key_routes::menu_route(self.open_menu(), pipboy_key) {
+            Some(key_routes::MenuRoute::ContainerScreen) => {
+                let mut world = container_menu::ScreenWorld {
+                    sim: &mut self.sim,
+                    lids: &mut self.animated_objects,
+                };
+                let feedback = self
+                    .container_menu
+                    .handle_key(code, is_pressed, is_repeat, &mut world);
+                self.take_container_menu_feedback(feedback);
+                return;
+            }
+            Some(key_routes::MenuRoute::OpenPipBoy(open)) => {
+                self.open_pipboy(open);
+                return;
+            }
+            None => {}
         }
-        if let Some(open) = pipboy::input::open_key_press(code, is_pressed, is_repeat)
-            .filter(|_| !self.pipboy_open())
-        {
-            self.open_pipboy(open);
-        } else if code == KeyCode::Escape && is_pressed && !is_repeat {
+        let transfer_or_throw = key_routes::transfer_or_throw(
+            self.transfer_keys.contains(&code),
+            quick_loot_input::opens_transfer(
+                quick_loot_input::KeyEvent {
+                    pressed: is_pressed,
+                    repeat: is_repeat,
+                    synthetic: is_synthetic,
+                },
+                self.sim.carried().is_some(),
+                self.quick_loot_takes_input(),
+            ),
+            code == KeyCode::KeyR && self.input_mode == InputMode::Walk,
+        );
+        if code == KeyCode::Escape && is_pressed && !is_repeat {
             self.mouse_capture.toggle();
             self.mouse_capture.apply(&self.window);
         } else if code == KeyCode::KeyF && is_pressed {
@@ -5566,20 +5584,13 @@ impl State {
             // only; the teleport (streamer teardown + player move) needs `asset_server` and runs
             // in `update`, like the debug pickers.
             self.handle_activate_key(is_pressed, is_repeat, is_synthetic);
-        } else if self.transfer_keys.contains(&code)
-            && quick_loot_input::opens_transfer(
-                quick_loot_input::KeyEvent {
-                    pressed: is_pressed,
-                    repeat: is_repeat,
-                    synthetic: is_synthetic,
-                },
-                self.sim.carried().is_some(),
-                self.quick_loot_takes_input(),
-            )
-        {
-            self.open_container_menu();
-        } else if code == KeyCode::KeyR && self.input_mode == InputMode::Walk {
-            self.handle_throw_key(is_pressed, is_repeat, is_synthetic);
+        } else if let Some(route) = transfer_or_throw {
+            match route {
+                key_routes::TransferOrThrow::OpenTransfer => self.open_container_menu(),
+                key_routes::TransferOrThrow::Throw => {
+                    self.handle_throw_key(is_pressed, is_repeat, is_synthetic);
+                }
+            }
         } else if let Some(step) =
             quick_loot_input::key_step(code).filter(|_| self.quick_loot_takes_input())
         {
