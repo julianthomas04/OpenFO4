@@ -1,7 +1,7 @@
 //! The script data of placed references: the scripts attached to them (their base form's merged
 //! with their own), their linked references and the enable-parent children of references.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use rusqlite::{Connection, params_from_iter};
 
@@ -44,6 +44,7 @@ pub struct EnableChild {
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct EnableChildren {
     by_parent: HashMap<String, Vec<EnableChild>>,
+    children: HashSet<String>,
 }
 
 impl EnableChildren {
@@ -54,17 +55,31 @@ impl EnableChildren {
 
     /// Whether `form` is the enable child of some reference.
     pub fn has_parent(&self, form: &str) -> bool {
-        self.by_parent
-            .values()
-            .any(|children| children.iter().any(|child| child.child == form))
+        self.children.contains(form)
     }
 
     pub fn len(&self) -> usize {
-        self.by_parent.values().map(Vec::len).sum()
+        self.children.len()
     }
 
     pub fn is_empty(&self) -> bool {
         self.by_parent.is_empty()
+    }
+}
+
+/// From `(parent, child)` relations, kept in order per parent.
+impl FromIterator<(String, EnableChild)> for EnableChildren {
+    fn from_iter<I: IntoIterator<Item = (String, EnableChild)>>(relations: I) -> Self {
+        let mut by_parent: HashMap<String, Vec<EnableChild>> = HashMap::new();
+        let mut children = HashSet::new();
+        for (parent, child) in relations {
+            children.insert(child.child.clone());
+            by_parent.entry(parent).or_default().push(child);
+        }
+        Self {
+            by_parent,
+            children,
+        }
     }
 }
 
@@ -234,14 +249,17 @@ pub(super) fn enable_children(conn: &Connection) -> anyhow::Result<EnableChildre
          ORDER BY rowid",
     )?;
     let mut rows = statement.query([])?;
-    let mut by_parent: HashMap<String, Vec<EnableChild>> = HashMap::new();
+    let mut relations = Vec::new();
     while let Some(row) = rows.next()? {
-        by_parent.entry(row.get(0)?).or_default().push(EnableChild {
-            child: row.get(1)?,
-            opposite: row.get(2)?,
-        });
+        relations.push((
+            row.get(0)?,
+            EnableChild {
+                child: row.get(1)?,
+                opposite: row.get(2)?,
+            },
+        ));
     }
-    Ok(EnableChildren { by_parent })
+    Ok(relations.into_iter().collect())
 }
 
 fn placeholders(count: usize) -> String {
@@ -329,10 +347,10 @@ mod tests {
     #[test]
     fn a_reference_entry_flagged_removed_takes_the_base_script_away() {
         let scripts = scripts_of(
-            r#"INSERT INTO script_attachments VALUES
+            "INSERT INTO script_attachments VALUES
                  ('BASE', 'base', NULL, 0, 'Gone', 0, '[]'),
                  ('BASE', 'base', NULL, 1, 'Kept', 0, '[]'),
-                 ('REF', 'ref', NULL, 0, 'GONE', 3, '[]');"#,
+                 ('REF', 'ref', NULL, 0, 'GONE', 3, '[]');",
             &[ScriptOwner {
                 reference: "REF",
                 base: "BASE",
@@ -407,7 +425,7 @@ mod tests {
                 },
             ]
         );
-        assert!(children.of("D").is_empty());
+        assert_eq!(children.of("D"), []);
         assert!(children.has_parent("C") && !children.has_parent("P"));
     }
 

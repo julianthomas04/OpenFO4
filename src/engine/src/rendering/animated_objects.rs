@@ -75,6 +75,8 @@ pub enum ActivationError {
     NotResident(EntityId),
     #[error("{0}: the model has no clips to play")]
     NoClips(String),
+    #[error("{0}: the model has no clip named {1:?}")]
+    NoClipNamed(String, String),
     #[error("{0}: could not reset the pose before playing: {1}")]
     Pose(String, #[source] TickError),
 }
@@ -415,6 +417,25 @@ impl AnimatedObjects {
         Ok(())
     }
 
+    /// Plays the clip named `name` (case-insensitive) on the object once from its start, as a
+    /// script's `PlayAnimation` asks; the open/closed state it is heading for stays.
+    pub fn play_named(&mut self, entity: EntityId, name: &str) -> Result<(), ActivationError> {
+        let state = self
+            .states
+            .get_mut(&entity)
+            .ok_or(ActivationError::NotResident(entity))?;
+        let clip = state
+            .model
+            .asset
+            .clips
+            .iter()
+            .position(|clip| clip.name().eq_ignore_ascii_case(name))
+            .ok_or_else(|| ActivationError::NoClipNamed(state.refr.clone(), name.to_owned()))?;
+        state.start(clip, false)?;
+        self.active.insert(entity);
+        Ok(())
+    }
+
     /// Advances every playing clip by `dt`. Costs nothing when none plays.
     pub fn tick(&mut self, dt: f32) {
         self.updated.clear();
@@ -605,6 +626,38 @@ mod tests {
 
     fn x_of(objects: &AnimatedObjects, key: &str) -> f32 {
         objects.states[&refr_entity_id(key)].model_pose[0].w_axis.x
+    }
+
+    #[test]
+    fn play_named_starts_the_clip_of_that_name_whatever_its_case() {
+        let rig = rig(&[("AnimIdle01", Cycle::Clamp), ("AnimPlay01", Cycle::Clamp)]);
+        let mut objects = AnimatedObjects::default();
+        objects.apply_events(vec![placed("f", &rig, true)]);
+
+        objects
+            .play_named(refr_entity_id("f"), "animplay01")
+            .unwrap();
+        tick_for(&mut objects, 5);
+
+        let state = &objects.states[&refr_entity_id("f")];
+        assert_eq!(state.player.as_ref().map(AnimPlayer::clip), Some(1));
+        assert!((x_of(&objects, "f") - 0.5).abs() < 1e-3);
+    }
+
+    #[test]
+    fn play_named_refuses_a_clip_the_model_lacks_and_an_absent_object() {
+        let rig = rig(&[("AnimIdle01", Cycle::Clamp)]);
+        let mut objects = AnimatedObjects::default();
+        objects.apply_events(vec![placed("f", &rig, true)]);
+
+        assert!(matches!(
+            objects.play_named(refr_entity_id("f"), "stage2"),
+            Err(ActivationError::NoClipNamed(..))
+        ));
+        assert!(matches!(
+            objects.play_named(refr_entity_id("gone"), "AnimIdle01"),
+            Err(ActivationError::NotResident(_))
+        ));
     }
 
     #[test]

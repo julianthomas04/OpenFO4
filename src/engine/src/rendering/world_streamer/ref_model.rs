@@ -1,18 +1,22 @@
 //! What a placed reference draws and collides as, shared by cell assembly and anything that has
 //! to walk a cell's references the same way.
 
+use std::collections::HashMap;
+
+use super::cell_scripts::is_enabled;
 use super::placeholders::{CellRoll, Effective};
 use super::weapons::WeaponBase;
 use super::{BaseObjectInfo, WorkerShared};
 use crate::assets::db::placed_objects::PlacedObject;
 use crate::assets::types::glb_key::glb_key;
 
-/// Whether a placed reference spawns at all, by its installer-resolved initial enable state
-/// (`InitiallyDisabled` flag + XESP chains). It replaces the old per-field checks, which were wrong
-/// in both directions: a non-opposite child of an enabled parent is visible, an opposite child of
-/// an enabled parent (the XESP->PlayerRef trick) is permanently hidden.
-pub(super) fn spawns(obj: &PlacedObject) -> bool {
-    !obj.initially_hidden
+/// Whether a placed reference spawns at all: by the enable state scripts gave it this session
+/// (`overlay`), else by its installer-resolved initial enable state (`InitiallyDisabled` flag +
+/// XESP chains). The latter replaces the old per-field checks, which were wrong in both
+/// directions: a non-opposite child of an enabled parent is visible, an opposite child of an
+/// enabled parent (the XESP->PlayerRef trick) is permanently hidden.
+pub(super) fn spawns(obj: &PlacedObject, overlay: &HashMap<String, bool>) -> bool {
+    is_enabled(overlay, obj)
 }
 
 /// Whether a spawned reference draws and collides on its own in a cell of this detail. At full
@@ -44,8 +48,9 @@ pub(super) fn walk_refs<'a, 's>(
     mut on_spawned: impl FnMut(&'a PlacedObject),
 ) -> impl Iterator<Item = (&'a PlacedObject, RefModel<'s>)> {
     let is_item = move |key: &str| shared.base_object_lookup.contains_key(key);
+    let overlay = shared.scripts.overlay.snapshot();
     placements
-        .filter(|obj| spawns(obj))
+        .filter(move |obj| spawns(obj, &overlay))
         .filter(|obj| obj.base_object.is_some())
         .inspect(move |obj| on_spawned(obj))
         .filter(move |obj| stands_alone(obj, is_lod))

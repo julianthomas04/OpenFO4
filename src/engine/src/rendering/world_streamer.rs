@@ -99,7 +99,12 @@ use one_shot::OneShot;
 use staging::{DeferredSpawn, Ring, StagedCell, Staging};
 
 mod cell_collision;
+mod cell_scripts;
 use cell_collision::{CollisionGroups, CollisionPlacements, RefCollision, mesh_ref_collision};
+pub(crate) use cell_scripts::ScriptData;
+#[cfg(test)]
+pub(crate) use cell_scripts::ScriptPlacement;
+pub(crate) use cell_scripts::{CellScripts, EnableOverlay, ScriptCellEvent, native_type_of};
 mod effect_shapes;
 pub(crate) use effect_shapes::{AddonAttachment, AttachmentKey};
 use effect_shapes::{
@@ -669,6 +674,8 @@ struct PreparedMeshGroup {
     /// The mesh's sidecar describes a ragdoll: its rows are tracked per entity
     /// so the skinned replacement can hide and restore them.
     ragdoll: bool,
+    /// A placement scripts may disable: its rows are tracked per entity so they can be hidden.
+    hideable: bool,
     /// Per-transform REFR entity id (parallel to `transforms`), populated only
     /// when `dynamic` or the mesh is an animated model (empty otherwise). Keys
     /// the dynamic-instance row map so a pose maps back to its instance slots.
@@ -727,6 +734,8 @@ struct CellLoadResult {
     load_failure: Option<String>,
     /// Pick-upable placed references that got a body. Always empty for LOD cells.
     items: Vec<PlacedItem>,
+    /// The script data of the cell's references; `None` for LOD cells and without script tables.
+    scripts: Option<Arc<CellScripts>>,
 }
 
 impl CellLoadResult {
@@ -750,6 +759,7 @@ impl CellLoadResult {
             navmeshes: Vec::new(),
             load_failure: None,
             items: Vec::new(),
+            scripts: None,
         }
     }
 }
@@ -1032,6 +1042,15 @@ struct CellResources {
     items: HashMap<EntityId, PlacedItem>,
     /// What the player changed in this cell; forgotten with the cell.
     edits: CellEdits,
+    /// The script data of a full-detail cell, handed to the scripts when the cell is drawn and
+    /// taken back when it leaves.
+    scripts: Option<Arc<CellScripts>>,
+}
+
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+pub(crate) enum HideRefError {
+    #[error("{0:?} has no tracked rows in a drawn cell; it stays drawn until its cell loads again")]
+    NotTracked(EntityId),
 }
 
 /// Per-frame time budget for releasing cells that left the rings.
@@ -1307,6 +1326,8 @@ pub struct WorldStreamer {
     /// Animated objects entering or leaving residency, drained each frame by
     /// the animation runtime.
     animated_events: Vec<AnimatedObjectEvent>,
+    /// Script cell events since the last `take_script_events`.
+    script_events: Vec<ScriptCellEvent>,
     ragdoll_events: Vec<RagdollEvent>,
     /// `(center, radius)` of the last `SetPhysicsCenter` pushed. The command is
     /// re-pushed only when the center/radius changes or the collision ring gains
@@ -1546,6 +1567,7 @@ impl WorldStreamer {
             physics_radius: loaded_grid.radius(),
             entity_cell: HashMap::new(),
             animated_events: Vec::new(),
+            script_events: Vec::new(),
             ragdoll_events: Vec::new(),
             last_physics_center: ((i32::MIN, i32::MIN), i32::MIN),
             collision_sync_key: None,
@@ -2502,6 +2524,7 @@ impl WorldStreamer {
                 .drain(..)
                 .map(|item| (item.entity, item))
                 .collect(),
+            scripts: result.scripts.take(),
             ..CellResources::default()
         };
 
@@ -2733,6 +2756,10 @@ impl WorldStreamer {
         res.ragdoll_entities = spawn.ragdoll_refs.iter().map(|refr| refr.entity).collect();
         self.ragdoll_events
             .extend(spawn.ragdoll_refs.into_iter().map(RagdollEvent::Added));
+        if let Some(scripts) = &res.scripts {
+            self.script_events
+                .push(ScriptCellEvent::Loaded(Arc::clone(scripts)));
+        }
         self.loaded.insert(grid, res);
         self.mark_loaded_changed();
     }
@@ -2851,6 +2878,41 @@ impl WorldStreamer {
             at: item.position,
         });
         Ok(item)
+    }
+
+    /// Hides a placed reference a script disabled: its rows collapse like a taken item's (see
+    /// `apply_pending_hides`), a later registration of its cell builds no body for it, and an
+    /// item stops being one. Only references whose rows are tracked can be hidden while drawn:
+    /// moving, animated, ragdoll and hideable ones (`CellScripts::hideable_entities`); every
+    /// later load of the cell leaves a disabled reference out (`EnableOverlay`).
+    pub(crate) fn hide_placed_ref(&mut self, entity: EntityId) -> Result<(), HideRefError> {
+        let grid = *self
+            .entity_cell
+            .get(&entity)
+            .ok_or(HideRefError::NotTracked(entity))?;
+        let res = self
+            .full_cell_mut(grid)
+            .ok_or(HideRefError::NotTracked(entity))?;
+        let at = res
+            .dynamic_instances
+            .get(&entity)
+            .and_then(|rows| rows.first())
+            .map(|row| {
+                let transform =
+                    res.object_groups[row.group_idx].instances[row.instance_idx].transform;
+                Vec3::new(transform[3][0], transform[3][1], transform[3][2])
+            })
+            .ok_or(HideRefError::NotTracked(entity))?;
+        res.items.remove(&entity);
+        Arc::make_mut(&mut res.edits.removed).insert(entity);
+        let residency = res.residency;
+        self.pending_hides.push(PendingHide {
+            entity,
+            grid,
+            residency,
+            at,
+        });
+        Ok(())
     }
 
     /// The player level linked references roll at; cells loaded afterwards use it.
@@ -3175,6 +3237,10 @@ impl WorldStreamer {
                 .iter()
                 .map(|entity| RagdollEvent::Removed(*entity)),
         );
+        if let Some(scripts) = &res.scripts {
+            self.script_events
+                .push(ScriptCellEvent::Unloaded(Arc::clone(scripts)));
+        }
     }
 
     /// Ragdoll-capable objects that entered or left residency since the last call.
@@ -3185,6 +3251,21 @@ impl WorldStreamer {
     /// Animated objects that entered or left residency since the last call.
     pub(crate) fn take_animated_events(&mut self) -> Vec<AnimatedObjectEvent> {
         std::mem::take(&mut self.animated_events)
+    }
+
+    /// Full-detail cells with script data that were drawn or left since the last call.
+    pub(crate) fn take_script_events(&mut self) -> Vec<ScriptCellEvent> {
+        std::mem::take(&mut self.script_events)
+    }
+
+    /// Whether the database holds the script data; without it scripts stay off.
+    pub(crate) fn scripts_available(&self) -> bool {
+        self.worker_shared.scripts.available
+    }
+
+    /// The enable state scripts set this session, which every later cell load honours.
+    pub(crate) fn enable_overlay(&self) -> EnableOverlay {
+        self.worker_shared.scripts.overlay.clone()
     }
 
     /// Release queued cells oldest-first until `budget` is spent (at least one
@@ -3852,7 +3933,7 @@ impl WorldStreamer {
                 .as_ref()
                 .filter(|part| !group.dynamic && part.is_moving())
                 .map(|part| part.joint);
-            if group.dynamic || group.ragdoll || moving_joint.is_some() {
+            if group.dynamic || group.ragdoll || group.hideable || moving_joint.is_some() {
                 for (i, entity) in group.entities.iter().enumerate() {
                     if let Some(entity) = entity {
                         let scale = group.transforms[i].to_scale_rotation_translation().0.x;
@@ -4248,6 +4329,8 @@ impl WorldStreamer {
         self.animated_events.push(AnimatedObjectEvent::Cleared);
         self.ragdoll_events.clear();
         self.ragdoll_events.push(RagdollEvent::Cleared);
+        self.script_events.clear();
+        self.script_events.push(ScriptCellEvent::Cleared);
         self.last_physics_center = ((i32::MIN, i32::MIN), i32::MIN);
 
         // Supersede the in-flight pipeline: bump the generation, then purge the
@@ -4878,6 +4961,8 @@ struct WorkerShared {
     /// discards a pulled request whose epoch no longer matches, draining the
     /// superseded backlog at pull cost instead of fully processing it.
     epoch: Arc<AtomicU64>,
+    /// The script data full-detail cells read, and the enable state scripts set.
+    scripts: ScriptData,
 }
 
 /// The parts of an install the cell workers could not read and replaced with a fallback, each
@@ -5024,6 +5109,7 @@ impl WorkerShared {
             persistent_by_grid: Mutex::new(HashMap::new()),
             active_workers,
             epoch,
+            scripts: ScriptData::new(db),
         };
         Ok((shared, fallbacks))
     }
@@ -5912,6 +5998,11 @@ fn process_request(request: &CellRequest, db: &DbClient, shared: &WorkerShared) 
                 .get(&(gx, gy))
                 .map_or(&[], std::vec::Vec::as_slice);
 
+            if !is_lod {
+                result.scripts = shared
+                    .scripts
+                    .cell(db, placed_objects.iter().chain(persistent_objs.iter()));
+            }
             assemble_cell_payload(
                 &mut result,
                 placed_objects.iter().chain(persistent_objs.iter()),
@@ -5951,6 +6042,7 @@ fn process_request(request: &CellRequest, db: &DbClient, shared: &WorkerShared) 
                     return wrap(result);
                 }
             };
+            result.scripts = shared.scripts.cell(db, placed_objects.iter());
             assemble_cell_payload(
                 &mut result,
                 placed_objects.iter(),
@@ -6235,6 +6327,10 @@ fn assemble_cell_payload<'a>(
     shared: &WorkerShared,
 ) {
     let (gx, gy) = result.grid;
+    let hideable = result
+        .scripts
+        .as_deref()
+        .map_or_default(CellScripts::hideable_entities);
 
     // Resolve placements to mesh paths, grouped so each path parses once.
     // Keyed by (path, is_marker, is_fx, swap): a mesh placed under more
@@ -6434,8 +6530,15 @@ fn assemble_cell_payload<'a>(
             if let Some(submeshes) = resolved.get(&path) {
                 if submeshes.has_content() {
                     let ragdoll = groups.ragdoll_paths.contains(&path);
-                    let tracks_entities =
-                        dynamic || ragdoll || (!is_lod && is_animated_model(submeshes));
+                    let hideable_group = !is_lod
+                        && entities
+                            .iter()
+                            .flatten()
+                            .any(|entity| hideable.contains(entity));
+                    let tracks_entities = dynamic
+                        || ragdoll
+                        || hideable_group
+                        || (!is_lod && is_animated_model(submeshes));
                     let overrides = swap
                         .as_ref()
                         .and_then(|s| shared.swap_entries.get(s))
@@ -6494,6 +6597,7 @@ fn assemble_cell_payload<'a>(
                         overrides,
                         dynamic,
                         ragdoll,
+                        hideable: hideable_group,
                         entities: if tracks_entities {
                             entities
                         } else {
@@ -6518,6 +6622,7 @@ fn assemble_cell_payload<'a>(
                         overrides: Vec::new(),
                         dynamic: false,
                         ragdoll: false,
+                        hideable: false,
                         entities: Vec::new(),
                     });
                 }
