@@ -1204,6 +1204,15 @@ impl SimWorld {
         self.physics.static_ray_distance(origin, dir, max_dist)
     }
 
+    /// The centre of the world bounds of the colliders of the reference `ref_id`, `None` when it
+    /// has none.
+    #[cfg(test)]
+    pub(crate) fn ref_collider_centre(&self, ref_id: &str) -> Option<Vec3> {
+        self.physics
+            .ref_bounds(ref_id)
+            .map(|bounds| bounds.center())
+    }
+
     /// Where the tracked body of `entity` is, `None` without one.
     #[cfg(test)]
     pub(crate) fn body_translation(&self, entity: EntityId) -> Option<Vec3> {

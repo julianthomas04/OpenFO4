@@ -13,6 +13,8 @@ mod auto_character;
 pub mod boot;
 pub mod broken_asset;
 pub mod camera;
+#[cfg(test)]
+mod container_aim_real_install_tests;
 pub mod cube_array;
 pub mod cull_stats;
 pub mod debug_skip;

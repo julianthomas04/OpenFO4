@@ -7579,15 +7579,18 @@ fn add_weapon_bases(
     records.mods
 }
 
-/// The collision of a converted installation's cells, built by the streaming worker exactly as at
-/// runtime. For ignored real-install tests elsewhere in the crate.
+/// A converted installation's cells, built by the streaming worker exactly as at runtime. For
+/// ignored real-install tests elsewhere in the crate.
 #[cfg(test)]
 pub(crate) mod real_install {
     use std::collections::HashSet;
     use std::path::Path;
     use std::sync::{Arc, Mutex};
 
-    use super::{CellRequest, WorkerResponse, WorldStreamer, process_request};
+    use super::{
+        CellLoadResult, CellRequest, PlacedContainer, PlacedItem, WorkerResponse, WorldStreamer,
+        process_request,
+    };
     use crate::assets::db::DbClient;
     use crate::assets::db::test_support::installed_database_path;
     use crate::assets::ini::GameIni;
@@ -7604,8 +7607,22 @@ pub(crate) mod real_install {
 
     /// The collision of the interior cell `cell_form_key`.
     pub(crate) fn interior_collision(cell_form_key: &str) -> CellCollision {
+        let cell = interior_cell(cell_form_key);
+        (cell.colliders, cell.baked_colliders)
+    }
+
+    /// What the streaming worker hands the game for one interior cell.
+    pub(crate) struct InstalledInterior {
+        pub(crate) colliders: Arc<CellColliderBatch>,
+        pub(crate) baked_colliders: BakedCellColliders,
+        pub(crate) containers: Vec<PlacedContainer>,
+        pub(crate) items: Vec<PlacedItem>,
+    }
+
+    /// The interior cell `cell_form_key` as the streaming worker builds it.
+    pub(crate) fn interior_cell(cell_form_key: &str) -> InstalledInterior {
         let streamer = installed_streamer();
-        cell_collision(
+        let result = built_cell(
             &streamer,
             &installed_db(),
             &CellRequest::Interior {
@@ -7613,8 +7630,17 @@ pub(crate) mod real_install {
                 grid: (0, 0),
                 epoch: 0,
             },
-        )
-        .expect("the interior has a collision batch")
+        );
+        InstalledInterior {
+            colliders: result
+                .colliders
+                .expect("the interior has a collision batch"),
+            baked_colliders: result
+                .baked_colliders
+                .expect("the interior's collision is baked"),
+            containers: result.containers,
+            items: result.items,
+        }
     }
 
     /// The collision of each Commonwealth cell of `grids`, in order; `None` for a cell without
@@ -7667,15 +7693,24 @@ pub(crate) mod real_install {
         DbClient::new(&installed_database_path()).expect("the installed database opens")
     }
 
+    fn built_cell(
+        streamer: &WorldStreamer,
+        db: &DbClient,
+        request: &CellRequest,
+    ) -> CellLoadResult {
+        let WorkerResponse::Full(result) = process_request(request, db, &streamer.worker_shared)
+        else {
+            panic!("a full or interior request answers with a full cell");
+        };
+        result
+    }
+
     fn cell_collision(
         streamer: &WorldStreamer,
         db: &DbClient,
         request: &CellRequest,
     ) -> Option<CellCollision> {
-        let WorkerResponse::Full(result) = process_request(request, db, &streamer.worker_shared)
-        else {
-            panic!("a full or interior request answers with a full cell");
-        };
+        let result = built_cell(streamer, db, request);
         let batch = result.colliders?;
         let baked = result
             .baked_colliders
