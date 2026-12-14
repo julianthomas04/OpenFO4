@@ -347,7 +347,7 @@ impl LinkReport {
 
     fn check_class(&mut self, library: &mut Library, class: &ScriptClass) {
         let script = class.name.as_str();
-        for variable in class.variables.iter() {
+        for variable in &class.variables {
             self.check_type(library, script, &variable.ty, &class.name);
         }
         for property in class.properties.values() {

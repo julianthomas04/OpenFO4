@@ -372,16 +372,17 @@ fn hostile_scripts_are_refused_or_end_their_own_stack() {
         let attached = harness
             .vm
             .attach(&host_form(REF, "ObjectReference"), "H", &[]);
-        if attached.is_ok() {
-            harness.run();
-        } else {
-            assert!(
+        match attached {
+            Ok(()) => {
+                harness.run();
+            }
+            Err(error) => assert!(
                 matches!(
-                    attached.as_ref().unwrap_err().cause,
+                    error.cause,
                     LoadError::Link(_) | LoadError::Parent { .. } | LoadError::Cycle
                 ),
-                "{case}: {attached:?}"
-            );
+                "{case}: {error}"
+            ),
         }
         assert_eq!(harness.vm.stats().stacks_alive, 0, "{case}");
     }
