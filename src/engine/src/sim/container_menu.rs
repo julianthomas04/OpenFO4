@@ -220,6 +220,7 @@ pub(super) struct ContainerMenuSession {
     ref_key: String,
     /// The record's name; empty when the record has none.
     name: String,
+    stealing: bool,
     open_sound: Option<String>,
     close_sound: Option<String>,
     take_all_sound: Option<String>,
@@ -233,6 +234,8 @@ pub(super) struct ContainerMenuSession {
 #[derive(Clone, Debug)]
 pub struct ContainerMenuSnapshot<'a> {
     pub name: &'a str,
+    /// Taking from the container is stealing: its pane shows in the warning tone.
+    pub stealing: bool,
     /// The sound descriptors of the container's record for opening, closing and taking all.
     pub open_sound: Option<&'a str>,
     pub close_sound: Option<&'a str>,
@@ -298,6 +301,7 @@ impl<'a> ContainerMenuSnapshot<'a> {
         };
         Self {
             name,
+            stealing: false,
             open_sound: None,
             close_sound: None,
             take_all_sound: None,
@@ -400,6 +404,7 @@ impl SimWorld {
         self.container_menu = Some(ContainerMenuSession {
             ref_key: looked_into.ref_key.clone(),
             name: looked_into.name.clone(),
+            stealing: looked_into.stealing,
             open_sound: record.and_then(|record| record.open_sound.clone()),
             close_sound: record.and_then(|record| record.close_sound.clone()),
             take_all_sound: record.and_then(|record| record.take_all_sound.clone()),
@@ -423,6 +428,7 @@ impl SimWorld {
         let inventory = &self.pipboy.inventory;
         Some(ContainerMenuSnapshot {
             name: &session.name,
+            stealing: session.stealing,
             open_sound: session.open_sound.as_deref(),
             close_sound: session.close_sound.as_deref(),
             take_all_sound: session.take_all_sound.as_deref(),
@@ -946,6 +952,7 @@ pub(crate) mod tests {
         sim.set_aimed_container(Some(AimedContainer {
             ref_key: BIN_REF.to_owned(),
             base: BIN.to_owned(),
+            stealing: false,
         }));
         sim
     }
@@ -1017,6 +1024,22 @@ pub(crate) mod tests {
             (menu.filter(Pane::Player), menu.filter(Pane::Container)),
             (ALL, ALL)
         );
+    }
+
+    #[test]
+    fn the_screen_shows_whether_taking_from_its_container_is_stealing() {
+        for stealing in [false, true] {
+            let mut sim = world_looking_into(vec![entry(GIZMO, 4)]);
+            sim.set_aimed_container(None);
+            sim.set_aimed_container(Some(AimedContainer {
+                ref_key: BIN_REF.to_owned(),
+                base: BIN.to_owned(),
+                stealing,
+            }));
+            sim.open_container_menu().unwrap();
+
+            assert_eq!(sim.container_menu().unwrap().stealing, stealing);
+        }
     }
 
     #[test]

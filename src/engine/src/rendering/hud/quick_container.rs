@@ -37,6 +37,13 @@
 //!   fits the message list's measurement; the HUD pass blends in linear light, so over dark scenes
 //!   this engine's background is more opaque and greener than the original's.
 //!
+//! A container whose owner is not the player (see [`QuickLootSnapshot::stealing`]) shows its take
+//! hint as [`STEAL_LABEL`], its unselected rows in the warning colour and its selection bar in the
+//! same colour, which the HUD tint does not multiply ([`super::warning`]); the header, the
+//! brackets, the transfer hint and the selected row's text keep their look. Measured in the
+//! original, job `20261214-1931-cl_steal_lock`, frames `s1_aim_a` and `s1_aim_b`: peak RGB about
+//! (255, 95, 60) on the rows and the bar, which [`WARNING_RGB`] matches within one level.
+//!
 //! Not drawn: the fade and the initial visibility (`QuickContainerWidget.<init>#alpha=` 0,
 //! `visible=` false), and the row icons (legendary, favourite, tagged for search, better than
 //! equipped): their art is exported, but nothing marks a container's stack with these states yet.
@@ -53,6 +60,7 @@ use super::meters;
 use super::quad::{PxRect, QuadBuilder};
 use super::shape::{StageBox, StageRect, outline_boxes};
 use super::text_face::TextFace;
+use super::warning::{WARNING_RGB, warning_linear};
 use crate::rendering::ui_colour::UiTint;
 use crate::sim::quick_loot::QuickLootSnapshot;
 use crate::ui_layout::button_hint::ButtonHintKeys;
@@ -163,6 +171,16 @@ pub struct QuickContainerKeys {
 
 /// The hints the widget creates: take, transfer and a special action, in this order.
 const HINTS: usize = 3;
+
+/// The take hint's label for a container whose owner is not the player. Measured in the original,
+/// job `20261214-1931-cl_steal_lock`, frames `s1_aim_a` and `s1_aim_b`: the hint reads the steal
+/// text. The movie's constructor creates the hint with the take label only, so the key is the one
+/// the transfer screen's accept getter lists (`ContainerMenu.get:AcceptButtonText#return`).
+/// Assumption, unmeasured: that the quick-loot list uses that key and no other that translates to
+/// the same text.
+const STEAL_LABEL: &str = "$STEAL";
+/// The take hint's place among the hints the widget creates.
+const TAKE_HINT: usize = 0;
 
 pub static KEYS: QuickContainerKeys = QuickContainerKeys {
     centre: PlacementKey::new(MOVIE, "CenterGroup_mc"),
@@ -584,6 +602,7 @@ impl QuickContainerSpec {
             Ok::<_, UiLayoutError>(texts)
         };
         let set_text = meters::SET_TEXT.resolve(layout)?;
+        layout.translate_text(STEAL_LABEL)?;
         Ok(Self {
             centre: (centre.tx, centre.ty),
             header: TextFace::resolve(layout, &KEYS.header, None)?,
@@ -646,15 +665,26 @@ impl QuickContainerSpec {
         }
     }
 
-    /// The hints the row shows for a list with or without stacks, left to right.
-    fn shown_hints(&self, has_stacks: bool) -> Vec<HudHint<'_>> {
+    /// The hints the row shows for a list with or without stacks, left to right; the take hint
+    /// reads [`STEAL_LABEL`] while `stealing`.
+    fn shown_hints(&self, has_stacks: bool, stealing: bool) -> Vec<HudHint<'_>> {
+        let take_label = if stealing {
+            STEAL_LABEL
+        } else {
+            self.hint_labels[TAKE_HINT].as_str()
+        };
         hint_states(has_stacks)
             .into_iter()
             .zip(self.hint_keys.iter().zip(&self.hint_labels))
-            .filter(|(state, _)| *state != HintState::Hidden)
-            .map(|(state, (key, label))| HudHint {
+            .enumerate()
+            .filter(|(_, (state, _))| *state != HintState::Hidden)
+            .map(|(index, (state, (key, label)))| HudHint {
                 key,
-                label,
+                label: if index == TAKE_HINT {
+                    take_label
+                } else {
+                    label
+                },
                 detail: None,
                 enabled: state == HintState::Enabled,
             })
@@ -713,12 +743,17 @@ impl QuickContainerSpec {
                 let text = self
                     .set_text
                     .apply(ui, &label, self.row_upper_case, self.row_truncates);
-                TextItem {
+                let item = TextItem {
                     shrink: self.row_shrinks,
                     ..face.item(face.geometry.translated(0.0, shift), text, map, tint)
+                };
+                if view.stealing && !selected {
+                    warning_row(item)
+                } else {
+                    item
                 }
             });
-        let hints = self.shown_hints(!view.stacks.is_empty());
+        let hints = self.shown_hints(!view.stacks.is_empty(), view.stealing);
         let hint_items = self
             .hints
             .items(self.bar, &hints, ui, layout, map, tint, measure);
@@ -731,7 +766,8 @@ impl QuickContainerSpec {
     /// The bracket art, the selection bar in slot `selected_slot` of the first `slots` row clips,
     /// the holder's own brackets when the movie enables them and, for a list with stacks, its
     /// shaded background, which as a flat rectangle is pushed after every shadowed one and drawn
-    /// beneath them, all placed for a frame laid out for `placed_rows`.
+    /// beneath them, all placed for a frame laid out for `placed_rows`. The selection bar takes
+    /// the warning colour while `stealing`.
     #[allow(
         clippy::too_many_arguments,
         reason = "one list's inputs, named at the call"
@@ -742,6 +778,7 @@ impl QuickContainerSpec {
         has_stacks: bool,
         slots: usize,
         selected_slot: usize,
+        stealing: bool,
         qb: &mut QuadBuilder,
         layout: &Layout,
     ) {
@@ -754,30 +791,33 @@ impl QuickContainerSpec {
             w: self.holder.w * map.scale,
             h: (self.holder.h - shift) * map.scale,
         };
-        let mut draw = |stage_box: &StageBox, dy: f32, alpha: f32| {
+        let mut draw = |stage_box: &StageBox, dy: f32, alpha: f32, warning: bool| {
             let [r, g, b, a] = stage_box.colour;
             let (x, y) = map.point(stage_box.rect.x, stage_box.rect.y + dy);
-            qb.rect(
-                PxRect {
-                    x,
-                    y,
-                    w: stage_box.rect.w * map.scale,
-                    h: stage_box.rect.h * map.scale,
-                },
-                [r, g, b, a * alpha],
-            );
+            let rect = PxRect {
+                x,
+                y,
+                w: stage_box.rect.w * map.scale,
+                h: stage_box.rect.h * map.scale,
+            };
+            if warning {
+                let [r, g, b] = warning_linear();
+                qb.rect_untinted(rect, [r, g, b, a * alpha]);
+            } else {
+                qb.rect(rect, [r, g, b, a * alpha]);
+            }
         };
         for bracket in &self.upper_bracket {
-            draw(bracket, shift, 1.0);
+            draw(bracket, shift, 1.0, false);
         }
         for bracket in &self.lower_bracket {
-            draw(bracket, 0.0, 1.0);
+            draw(bracket, 0.0, 1.0, false);
         }
         for (slot, spec) in self.rows.iter().take(slots).enumerate() {
             let alpha = self.look(slot == selected_slot).indicator_alpha;
             if alpha > 0.0 {
                 for part in &spec.indicator {
-                    draw(part, shift, alpha);
+                    draw(part, shift, alpha, stealing);
                 }
             }
         }
@@ -787,6 +827,16 @@ impl QuickContainerSpec {
         if self.holder_backdrop.is_some() && has_stacks {
             BackdropSpec::emit(qb, holder, MESSAGE_LIST_LOOK.backdrop, 1.0);
         }
+    }
+}
+
+/// `item` in the warning colour in place of its tinted colour, which keeps its alpha.
+fn warning_row(item: TextItem) -> TextItem {
+    let [_, _, _, alpha] = item.colour;
+    let [r, g, b] = WARNING_RGB;
+    TextItem {
+        colour: [r, g, b, alpha],
+        ..item
     }
 }
 
@@ -856,6 +906,7 @@ struct Shown {
     selected: usize,
     window: Window,
     placed_rows: usize,
+    stealing: bool,
 }
 
 /// The quick-loot widget's text items, rebuilt only when the list's revision, its window or the
@@ -935,6 +986,7 @@ impl QuickContainerWidget {
                 self.spec.clips(),
             ),
             placed_rows,
+            stealing: view.stealing,
         };
         if self.shown == Some(shown) {
             return false;
@@ -960,6 +1012,7 @@ impl QuickContainerWidget {
                 shown.len > 0,
                 shown.window.stacks,
                 shown.selected.wrapping_sub(shown.window.first),
+                shown.stealing,
                 qb,
                 layout,
             );
@@ -1199,6 +1252,7 @@ pub(super) mod tests {
         QuickLootSnapshot {
             container: CONTAINER,
             name: "Test Bin",
+            stealing: false,
             stacks: stacks.iter().collect(),
             selected: 0,
             revision: 1,
@@ -1580,6 +1634,68 @@ pub(super) mod tests {
         }
     }
 
+    fn stealing_view(stacks: &[InventoryItem]) -> QuickLootSnapshot<'_> {
+        QuickLootSnapshot {
+            stealing: true,
+            ..view(stacks)
+        }
+    }
+
+    #[test]
+    fn a_stolen_from_list_reads_the_steal_hint_and_keeps_the_transfer_hint_and_the_header() {
+        let all = parts(2);
+        let items = items_of(&stealing_view(&all), 0, (1280, 720));
+
+        assert_eq!(list_texts(&items, 2)[0], "TEST BIN");
+        assert_eq!(
+            hint_items(&items),
+            [
+                ("K)", 255),
+                ("Fixture steal", 255),
+                ("L)", 255),
+                ("Fixture beta", 255)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_stolen_from_list_draws_its_unselected_rows_in_the_warning_colour_and_the_selected_one_as_ever()
+     {
+        let all = parts(3);
+        let items = items_of(&stealing_view(&all), 0, (1280, 720));
+
+        let [r, g, b] = TINT.apply_to(SELECTED_RGB);
+        assert_eq!(items[1].colour, [r, g, b, 255]);
+        let [wr, wg, wb] = WARNING_RGB;
+        for item in &items[2..4] {
+            assert_eq!(item.colour, [wr, wg, wb, 255], "{}", item.text);
+        }
+    }
+
+    #[test]
+    fn a_stolen_from_lists_marker_row_takes_the_warning_colour_and_the_header_stays_in_the_tint() {
+        let all = parts(6);
+        let items = items_of(&stealing_view(&all), 0, (1280, 720));
+        let ordinary = items_of(&view(&all), 0, (1280, 720));
+
+        assert_eq!(items[CLIPS].text, MORE_STACKS);
+        let [wr, wg, wb] = WARNING_RGB;
+        assert_eq!(items[CLIPS].colour, [wr, wg, wb, 255]);
+        assert_eq!(items[0].colour, ordinary[0].colour);
+    }
+
+    #[test]
+    fn a_stolen_from_lists_bar_is_the_untinted_warning_colour_and_the_brackets_stay() {
+        let spec = spec();
+        let ordinary = rects_with(&spec, 5, 5, 0, (1280, 720));
+        let stolen = rects_stealing(&spec, 5, 5, 0, true, (1280, 720));
+
+        assert_eq!(stolen.len(), ordinary.len());
+        let [r, g, b] = warning_linear();
+        assert_eq!(stolen[3].1, [r, g, b, 1.0]);
+        assert_eq!(stolen[..3], ordinary[..3]);
+    }
+
     fn rects_of(
         len: usize,
         slots: usize,
@@ -1597,10 +1713,29 @@ pub(super) mod tests {
         selected: usize,
         fb: (u32, u32),
     ) -> Vec<(PxRect, [f32; 4])> {
+        rects_stealing(spec, len, slots, selected, false, fb)
+    }
+
+    fn rects_stealing(
+        spec: &QuickContainerSpec,
+        len: usize,
+        slots: usize,
+        selected: usize,
+        stealing: bool,
+        fb: (u32, u32),
+    ) -> Vec<(PxRect, [f32; 4])> {
         let mut verts = Vec::new();
         let mut qb = QuadBuilder::new(&mut verts, fb.0 as f32, fb.1 as f32, 0.0, [0.0; 4]);
         let placed = spec.placement.rows_for(len, CONTAINER, None);
-        spec.emit(placed, len > 0, slots, selected, &mut qb, &hud_layout(fb));
+        spec.emit(
+            placed,
+            len > 0,
+            slots,
+            selected,
+            stealing,
+            &mut qb,
+            &hud_layout(fb),
+        );
         qb.finish();
         recorded_rects(&verts, (fb.0 as f32, fb.1 as f32))
     }
@@ -1967,7 +2102,7 @@ pub(super) mod tests {
             );
         }
         assert!((lower - 376.0).abs() <= MEASURING, "lower line {lower}");
-        let take = spec.shown_hints(true);
+        let take = spec.shown_hints(true, false);
         assert_eq!(take.len(), 2);
         let set_text = meters::SET_TEXT.resolve(&layout).unwrap();
         for hint in take {

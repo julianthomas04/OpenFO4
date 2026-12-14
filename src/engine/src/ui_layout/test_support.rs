@@ -38,7 +38,11 @@ pub const FIXTURE_BOLD_CLASS: &str = "$FIXTURE_Regular_Bold";
 pub fn translate_json() -> String {
     json!({
         "format": 1, "extractor": 1, "kind": "translate", "language": "en",
-        "entries": {"$FIXTURE_A": "Fixture alpha", "$FIXTURE_B": "Fixture beta"},
+        "entries": {
+            "$FIXTURE_A": "Fixture alpha",
+            "$FIXTURE_B": "Fixture beta",
+            "$STEAL": "Fixture steal"
+        },
         "unresolved": {"$DOUBLE": "stated with 2 different texts"},
     })
     .to_string()

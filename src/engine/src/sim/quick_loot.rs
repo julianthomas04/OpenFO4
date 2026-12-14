@@ -14,6 +14,9 @@ use crate::utils::warn_once;
 pub struct AimedContainer {
     pub ref_key: String,
     pub base: String,
+    /// Taking from it is stealing: its owner is not the player. Wording and colour only; no
+    /// owner reacts and no crime is recorded.
+    pub stealing: bool,
 }
 
 /// The container being looked into.
@@ -24,6 +27,7 @@ pub(super) struct LookedInto {
     pub(super) base: String,
     /// The record's name; empty when the record has none.
     pub(super) name: String,
+    pub(super) stealing: bool,
     /// The stack the list selects, by its row. Always a row of the contents while there is one.
     selected: usize,
 }
@@ -80,6 +84,8 @@ pub struct QuickLootSnapshot<'a> {
     /// The reference of the container looked into.
     pub container: &'a str,
     pub name: &'a str,
+    /// Taking from the container is stealing: the list shows it in the warning tone.
+    pub stealing: bool,
     /// The container's stacks in the list's order.
     pub stacks: Vec<&'a InventoryItem>,
     /// The selected row; meaningful only while `stacks` is not empty.
@@ -139,6 +145,7 @@ impl SimWorld {
             ref_key: aimed.ref_key,
             base: aimed.base,
             name,
+            stealing: aimed.stealing,
             selected: 0,
         })
     }
@@ -168,6 +175,7 @@ impl SimWorld {
         Some(QuickLootSnapshot {
             container: &looked_into.ref_key,
             name: &looked_into.name,
+            stealing: looked_into.stealing,
             stacks: list_rows(&contents.items),
             selected: looked_into.selected,
             revision: self.quick_loot.revision,
@@ -311,6 +319,7 @@ pub(crate) mod tests {
         AimedContainer {
             ref_key: ref_key.to_owned(),
             base: base.to_owned(),
+            stealing: false,
         }
     }
 
@@ -364,6 +373,19 @@ pub(crate) mod tests {
         let mut sim = world_with_bin();
         sim.set_aimed_container(Some(aimed(BIN_REF, BIN)));
         sim
+    }
+
+    #[test]
+    fn a_list_shows_whether_taking_from_its_container_is_stealing() {
+        for stealing in [false, true] {
+            let mut sim = world_with_bin();
+            sim.set_aimed_container(Some(AimedContainer {
+                stealing,
+                ..aimed(BIN_REF, BIN)
+            }));
+
+            assert_eq!(sim.quick_loot().unwrap().stealing, stealing);
+        }
     }
 
     fn listed(sim: &SimWorld) -> Vec<(String, u32)> {

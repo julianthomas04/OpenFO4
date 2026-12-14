@@ -6173,6 +6173,7 @@ fn placed_container_of(
             key: obj.lock_key.clone(),
             flags: obj.lock_flags,
         }),
+        owner: obj.owner.clone(),
     })
 }
 
@@ -7810,8 +7811,21 @@ mod tests {
                 ref_key: CHEST_REF.to_owned(),
                 base: CHEST_BASE.to_owned(),
                 lock: None,
+                owner: None,
             })
         );
+    }
+
+    #[test]
+    fn a_placed_container_carries_its_effective_owner() {
+        let owned = PlacedObject {
+            owner: Some("0D0001:Test.esm".to_owned()),
+            ..chest_ref()
+        };
+
+        let container = placed_container_of(&owned, CHEST_BASE, PLACED_CHEST).unwrap();
+
+        assert_eq!(container.owner.as_deref(), Some("0D0001:Test.esm"));
     }
 
     #[test]

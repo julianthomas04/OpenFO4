@@ -43,7 +43,7 @@ pub(crate) mod shape;
 #[cfg(test)]
 mod swept_reference;
 mod text_face;
-mod warning;
+pub(crate) mod warning;
 
 use std::sync::Arc;
 

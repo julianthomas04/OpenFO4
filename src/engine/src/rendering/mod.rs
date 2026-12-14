@@ -273,7 +273,7 @@ use grab_input::{
 use item_drop::{Dropper, dropped_spec, placement};
 use item_feedback::{inventory_log_line, item_sound_of, load_item_sounds};
 use item_pickup::plan_pickup;
-use item_prompt::{AimPromptCache, ItemPrompts, PlayerOwners, catalog_item_prompt};
+use item_prompt::{AimPromptCache, ItemPrompts, PlayerOwners, catalog_item_prompt, is_stealing};
 use light_anim::LightAnimator;
 use lighting::frame_uniform::FrameUniform;
 use load_transition::{
@@ -1587,6 +1587,7 @@ impl State {
             .map(|container| AimedContainer {
                 ref_key: container.ref_key.clone(),
                 base: container.base.clone(),
+                stealing: is_stealing(container.owner.as_deref(), &self.player_owners),
             });
         self.sim.set_aimed_container(aimed);
     }

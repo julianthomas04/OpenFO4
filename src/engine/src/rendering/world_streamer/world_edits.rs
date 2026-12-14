@@ -38,6 +38,8 @@ pub(crate) struct PlacedContainer {
     pub base: String,
     /// The reference's lock, `None` when it has none.
     pub lock: Option<LockData>,
+    /// Effective owner form key (NPC or faction), None = unowned.
+    pub owner: Option<String>,
 }
 
 /// The lock data (XLOC) of a placed reference as the database stores it; what a level means is

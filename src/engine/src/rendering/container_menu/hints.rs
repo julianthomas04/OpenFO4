@@ -104,6 +104,11 @@ impl HintRole {
 
 /// The accept hint's labels in the loot mode, among the ones its getter returns.
 const TAKE_LABEL: &str = "$TAKE";
+/// The accept hint's label in the loot mode while the container's owner is not the player: the
+/// getter's label for `CM_STEALING_FROM_CONTAINER`. Measured in the original, job
+/// `20261214-1931-cl_steal_lock`, frames `s1_xfer_a` and `s1_xfer_b`: the container's pane focused
+/// reads the steal text.
+const STEAL_LABEL: &str = "$STEAL";
 const STORE_LABEL: &str = "$STORE";
 /// The take all hint's label in the loot mode, among the ones its getter returns.
 const TAKE_ALL_LABEL: &str = "$TAKE ALL";
@@ -263,7 +268,7 @@ impl HintKeys {
             layout,
             &self.accept_labels,
             ACCEPT_LABEL_COUNT,
-            &[TAKE_LABEL, STORE_LABEL],
+            &[TAKE_LABEL, STEAL_LABEL, STORE_LABEL],
         )?;
         Self::require_labels(
             layout,
@@ -316,6 +321,8 @@ pub struct HintInputs {
     /// The focused pane's sort mode.
     pub sort: SortMode,
     pub quantity_open: bool,
+    /// The container's owner is not the player.
+    pub stealing: bool,
 }
 
 /// Whether a hint shows in the movie's loot mode.
@@ -350,12 +357,13 @@ pub fn hint_shown(role: HintRole, inputs: HintInputs) -> bool {
     }
 }
 
-/// The accept hint's label: take from the container, store from the player (the direct reading
-/// of the getter's labels in the loot mode).
-fn accept_label(focus: Pane) -> &'static str {
-    match focus {
-        Pane::Container => TAKE_LABEL,
-        Pane::Player => STORE_LABEL,
+/// The accept hint's label: take or, from a container not the player's, steal from the container,
+/// store from the player (the direct reading of the getter's labels in the loot mode).
+fn accept_label(focus: Pane, stealing: bool) -> &'static str {
+    match (focus, stealing) {
+        (Pane::Container, false) => TAKE_LABEL,
+        (Pane::Container, true) => STEAL_LABEL,
+        (Pane::Player, _) => STORE_LABEL,
     }
 }
 
@@ -373,7 +381,7 @@ impl HintLayout {
             .filter(|hint| hint_shown(hint.role, inputs))
             .map(|hint| {
                 let label = match hint.role {
-                    HintRole::Accept => accept_label(inputs.focus),
+                    HintRole::Accept => accept_label(inputs.focus, inputs.stealing),
                     HintRole::TakeAll => TAKE_ALL_LABEL,
                     HintRole::Sort => self.sort_labels[sort_text_index(inputs.sort)].as_str(),
                     _ => hint.label.as_str(),
@@ -434,6 +442,7 @@ mod tests {
             focus,
             sort: SortMode::Alphabetical,
             quantity_open: false,
+            stealing: false,
         }
     }
 
@@ -457,6 +466,36 @@ mod tests {
                 ("$EXIT", true),
                 ("$TestSortAlphabetical", true)
             ]
+        );
+    }
+
+    #[test]
+    fn a_container_not_the_players_makes_the_container_panes_accept_hint_steal_and_nothing_else() {
+        let stealing = |focus| HintInputs {
+            stealing: true,
+            ..inputs(focus)
+        };
+
+        let container = test_layout().shown(stealing(Pane::Container));
+        let player = test_layout().shown(stealing(Pane::Player));
+
+        assert_eq!(
+            labels(&container),
+            labels(&test_layout().shown(inputs(Pane::Container)))
+                .into_iter()
+                .map(|(label, enabled)| (
+                    if label == TAKE_LABEL {
+                        STEAL_LABEL
+                    } else {
+                        label
+                    },
+                    enabled
+                ))
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(
+            labels(&player),
+            labels(&test_layout().shown(inputs(Pane::Player)))
         );
     }
 
@@ -533,7 +572,7 @@ mod tests {
                 (KEYS.labels.path): texts(created.iter().map(|(label, _)| *label).collect()),
                 (KEYS.pc_keys.path): texts(created.iter().map(|(_, key)| *key).collect()),
                 (KEYS.accept_labels.path):
-                    texts(vec!["$TestA", "$TestB", "$TestC", TAKE_LABEL, "$TestD", STORE_LABEL]),
+                    texts(vec!["$TestA", "$TestB", STEAL_LABEL, TAKE_LABEL, "$TestD", STORE_LABEL]),
                 (KEYS.take_all_labels.path): texts(vec![TAKE_ALL_LABEL, "$TestE"]),
             },
             "referenceLists": { (KEYS.bar_order.path): bar_order },
@@ -543,7 +582,9 @@ mod tests {
         for (label, _) in created {
             documents.translate["entries"][label] = serde_json::json!(label);
         }
-        documents.translate["entries"][TAKE_LABEL] = serde_json::json!(TAKE_LABEL);
+        for label in [TAKE_LABEL, STEAL_LABEL] {
+            documents.translate["entries"][label] = serde_json::json!(label);
+        }
         for key in &KEYS.sort_labels {
             documents.translate["entries"][key.path] = serde_json::json!(key.path);
         }

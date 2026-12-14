@@ -16,6 +16,7 @@ use super::texts::caps_text;
 use crate::assets::pipboy_art::{ArtLibrary, FixedArt, Icon};
 use crate::game_flow::WheelAccumulator;
 use crate::rendering::game_settings::SafeZone;
+use crate::rendering::hud::warning::WARNING_RGB;
 use crate::rendering::pipboy::pages::inv::card::{self, CardArt, CardCanvas};
 use crate::rendering::pipboy::pages::inv::{card_model, counterpart};
 use crate::rendering::pipboy::stage::StageFit;
@@ -95,6 +96,13 @@ impl CardArt for Canvas<'_> {
     fn draw_icon(&mut self, icon: Icon, at: Pos2, colour: Color32) {
         self.draw_fixed_affine(FixedArt::Icon(icon), 0, &translation(at.to_vec2()), colour);
     }
+}
+
+/// The tint of a list drawn in the warning colour: full white in it, as the HUD tint is full white
+/// in the HUD colour.
+fn warning_tint() -> Color32 {
+    let [r, g, b] = WARNING_RGB;
+    Color32::from_rgb(r, g, b)
 }
 
 fn translation(offset: Vec2) -> Matrix {
@@ -535,8 +543,13 @@ impl ContainerMenuScreen {
         let view = ListView::new(list, stacks.len()).bar_painted_by_rows();
         let state = self.lists[index(pane)];
         let mut markers = Vec::new();
-        state.paint(painter, tint, &view, |painter, row| {
-            if let Some(colour) = list.bar_colour(row.selected, row.alpha, tint) {
+        let list_tint = if snapshot.stealing && pane == Pane::Container {
+            warning_tint()
+        } else {
+            tint
+        };
+        state.paint(painter, list_tint, &view, |painter, row| {
+            if let Some(colour) = list.bar_colour(row.selected, row.alpha, list_tint) {
                 let bar = translation(row.origin).then(bar_clip);
                 canvas.draw_fixed_affine(FixedArt::ContainerEntryBorder, 0, &bar, colour);
             }
@@ -583,6 +596,7 @@ impl ContainerMenuScreen {
             focus: snapshot.focus,
             sort: snapshot.sort(snapshot.focus),
             quantity_open: snapshot.quantity.is_some(),
+            stealing: snapshot.stealing,
         });
         let screen_points = self.window_px / ctx.pixels_per_point();
         let fit = self.hint_bar.fit(screen_points);
@@ -732,7 +746,7 @@ pub(super) mod tests {
         for expected in [
             translated("$QUANTITY"),
             "7".to_owned(),
-            "37/210 (+7)".to_owned(),
+            "37/210".to_owned(),
             hint("$ACCEPT"),
             hint("$CANCEL"),
         ] {
@@ -743,5 +757,53 @@ pub(super) mod tests {
             "{shown:?}"
         );
         assert!(!shown.contains(&weight), "the card hides: {shown:?}");
+    }
+
+    /// The fallback colour each text of `output` is painted with, by its text.
+    fn text_colours(output: &egui::FullOutput) -> Vec<(String, Color32)> {
+        output
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(text) => {
+                    Some((text.galley.text().to_owned(), text.fallback_color))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// A container not the player's has its accept hint read the steal text and its pane drawn in
+    /// the warning colour, the player's pane and the hints other than accept as ever.
+    #[test]
+    #[ignore = "needs OPENFO4_INSTALL_DIR with the installer's layout documents, art and fonts"]
+    fn the_installed_screen_draws_a_stolen_from_container_in_the_warning_colour_with_the_steal_hint()
+     {
+        let mut screen = installed_screen();
+        let layout = Arc::clone(&screen.layout);
+        let hint = |key: &str| layout.translate_text(key).unwrap().to_uppercase();
+        let player = stacks(&[("Flux Gizmo", 3)]);
+        let container = stacks(&[("Quill Sprocket", 1), ("Zeta Coil", 12)]);
+        let mut snapshot =
+            ContainerMenuSnapshot::fixture("Test Bin", Pane::Container, &player, &container.items);
+        snapshot.stealing = true;
+
+        let mut frame = screen.paint_frame(Vec2::new(1280.0, 720.0), &snapshot, 10.0);
+        frame.output.textures_delta.clear();
+
+        let shown = texts(&frame.output);
+        assert!(shown.contains(&hint("$STEAL")), "{shown:?}");
+        assert!(!shown.contains(&hint("$TAKE")), "{shown:?}");
+        assert!(shown.contains(&hint("$TAKE ALL")), "{shown:?}");
+        let colours = text_colours(&frame.output);
+        let colour_of = |text: &str| {
+            colours
+                .iter()
+                .find_map(|(shown, colour)| (shown == text).then_some(*colour))
+                .unwrap_or_else(|| panic!("{text} in {colours:?}"))
+        };
+        assert_eq!(colour_of("Zeta Coil (12)"), warning_tint());
+        assert_ne!(colour_of("Flux Gizmo (3)"), warning_tint());
+        assert_ne!(colour_of("Test Bin"), warning_tint());
     }
 }
