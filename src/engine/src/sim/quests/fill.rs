@@ -118,9 +118,11 @@ struct Fill<'a> {
 impl Fill<'_> {
     fn outcome(&self) -> FillOutcome {
         let deferred = FillOutcome::Deferred;
+        if self.alias.kind == AliasKind::Collection {
+            return self.collection_outcome();
+        }
         match (&self.alias.fill, self.alias.kind) {
             (AliasFill::None, _) => FillOutcome::Empty,
-            (_, AliasKind::Collection) => deferred(DeferredFill::CollectionMultiFill),
             (AliasFill::NearAlias { .. }, _) => deferred(DeferredFill::NearAlias),
             (AliasFill::FromEvent { event, data }, kind) => {
                 self.event_member_fill(event.as_deref(), data.as_deref(), kind)
@@ -371,26 +373,48 @@ impl Fill<'_> {
         keyword: bool,
         ref_type: &str,
     ) -> FillOutcome {
-        if keyword {
-            return FillOutcome::Deferred(DeferredFill::NotBuilt);
+        match self.location_alias_candidates(location_alias, keyword, ref_type) {
+            Ok(candidates) => self.first_reference(candidates),
+            Err(outcome) => outcome,
         }
-        let Some(AliasContent::Location(location)) = self.filled.get(&location_alias) else {
-            return FillOutcome::Failed(FillFailure::SourceEmpty {
-                alias: self.own_alias(location_alias),
-            });
-        };
-        let candidates = self
-            .request
-            .world
-            .references_of_type(location.as_str(), ref_type);
-        self.first_reference(candidates)
     }
 
-    /// Conditions only, on references. The loaded area and the player's position are not handed
-    /// to the quest system yet, so a fill that needs either stays unbuilt.
+    /// The references of `ref_type` in the location a location alias decided before holds, in the
+    /// location search order; the outcome when there is no such search.
+    fn location_alias_candidates(
+        &self,
+        location_alias: u32,
+        keyword: bool,
+        ref_type: &str,
+    ) -> Result<Vec<RefKey>, FillOutcome> {
+        if keyword {
+            return Err(FillOutcome::Deferred(DeferredFill::NotBuilt));
+        }
+        let Some(AliasContent::Location(location)) = self.filled.get(&location_alias) else {
+            return Err(FillOutcome::Failed(FillFailure::SourceEmpty {
+                alias: self.own_alias(location_alias),
+            }));
+        };
+        Ok(self
+            .request
+            .world
+            .references_of_type(location.as_str(), ref_type))
+    }
+
+    /// Conditions only, on references.
     fn search_references(&self) -> FillOutcome {
+        match self.reference_candidates() {
+            Ok(candidates) => self.first_reference(candidates),
+            Err(outcome) => outcome,
+        }
+    }
+
+    /// The references a conditions search tries, in the order it tries them. The loaded area and
+    /// the player's position are not handed to the quest system yet, so a fill that needs either
+    /// has no candidates and stays unbuilt.
+    fn reference_candidates(&self) -> Result<Vec<RefKey>, FillOutcome> {
         if self.alias.matching_ref_in_loaded_area() {
-            return FillOutcome::Deferred(DeferredFill::NotBuilt);
+            return Err(FillOutcome::Deferred(DeferredFill::NotBuilt));
         }
         let candidates: Vec<RefKey> = self
             .request
@@ -403,15 +427,15 @@ impl Fill<'_> {
             .cloned()
             .collect();
         if !self.alias.matching_ref_closest() {
-            return self.first_reference(candidates);
+            return Ok(candidates);
         }
         let Some(anchor_alias) = self.alias.closest_to_alias else {
-            return FillOutcome::Deferred(DeferredFill::NotBuilt);
+            return Err(FillOutcome::Deferred(DeferredFill::NotBuilt));
         };
         let Some(AliasContent::Ref(anchor)) = self.filled.get(&anchor_alias) else {
-            return FillOutcome::Failed(FillFailure::SourceEmpty {
+            return Err(FillOutcome::Failed(FillFailure::SourceEmpty {
                 alias: self.own_alias(anchor_alias),
-            });
+            }));
         };
         let world = self.request.world;
         let placement = |reference: &RefKey| {
@@ -419,7 +443,7 @@ impl Fill<'_> {
             Some((placed.space.as_ref()?, placed.position))
         };
         let Some(anchor) = placement(&anchor.key) else {
-            return FillOutcome::Deferred(DeferredFill::NotBuilt);
+            return Err(FillOutcome::Deferred(DeferredFill::NotBuilt));
         };
         let placed = candidates
             .into_iter()
@@ -428,7 +452,7 @@ impl Fill<'_> {
                 (reference, at)
             })
             .collect();
-        self.first_reference(rules::closest_first(anchor, placed))
+        Ok(rules::closest_first(anchor, placed))
     }
 
     /// Conditions only, on locations: every location in form key order.
@@ -481,26 +505,205 @@ impl Fill<'_> {
         key: impl Fn(&C) -> &RefKey,
         held: impl Fn(C) -> ScriptRef,
     ) -> FillOutcome {
-        let mut first_skip = None;
+        let take = Take {
+            limit: Some(1),
+            skip_reused: true,
+            check_state: true,
+        };
+        match self.scan(candidates, key, held, take) {
+            Err(failure) => FillOutcome::Failed(failure),
+            Ok(scanned) => match scanned.members.into_iter().next() {
+                Some(member) => FillOutcome::Filled(AliasContent::Ref(member)),
+                None => FillOutcome::Failed(scanned.first_skip.unwrap_or(FillFailure::NoMatch)),
+            },
+        }
+    }
+
+    /// The candidates, in the given order, that may fill the alias and pass its conditions, up to
+    /// the limit. A candidate whose conditions cannot be answered, and could pass with an answer,
+    /// ends the scan unanswered: it may be one vanilla takes.
+    fn scan<C>(
+        &self,
+        candidates: Vec<C>,
+        key: impl Fn(&C) -> &RefKey,
+        held: impl Fn(C) -> ScriptRef,
+        take: Take,
+    ) -> Result<Scanned, FillFailure> {
+        let mut scanned = Scanned {
+            members: Vec::new(),
+            first_skip: None,
+        };
         for candidate in candidates {
+            if take
+                .limit
+                .is_some_and(|limit| scanned.members.len() >= limit)
+            {
+                break;
+            }
             let reference = key(&candidate).clone();
-            if !self.alias.allow_reuse_in_quest() && self.used_in_quest(&reference) {
+            if take.skip_reused
+                && !self.alias.allow_reuse_in_quest()
+                && self.used_in_quest(&reference)
+            {
                 continue;
             }
-            if let Err(skip) = self.available(&reference) {
-                first_skip.get_or_insert(skip);
+            if take.check_state
+                && let Err(skip) = self.available(&reference)
+            {
+                scanned.first_skip.get_or_insert(skip);
                 continue;
             }
             match self.verdict(Subject::Reference(reference.as_str())) {
-                Verdict::Pass => return FillOutcome::Filled(AliasContent::Ref(held(candidate))),
+                Verdict::Pass => scanned.members.push(held(candidate)),
                 Verdict::Fail => {}
-                Verdict::Unanswered(function) => {
-                    return FillOutcome::Failed(FillFailure::NotPassed { function });
-                }
+                Verdict::Unanswered(function) => return Err(FillFailure::NotPassed { function }),
             }
         }
-        FillOutcome::Failed(first_skip.unwrap_or(FillFailure::NoMatch))
+        Ok(scanned)
     }
+
+    /// What a collection alias holds: every candidate its fill type yields, in the order the fill
+    /// yields them, up to the initial fill limit. A search that finds nothing is an empty
+    /// collection, a valid fill unless [`rules::empty_collection_blocks`] says otherwise.
+    fn collection_outcome(&self) -> FillOutcome {
+        let limit = rules::collection_initial_fill_limit(self.alias.max_initial_fill);
+        let search = Take {
+            limit,
+            skip_reused: true,
+            check_state: true,
+        };
+        let members = match &self.alias.fill {
+            AliasFill::None => return FillOutcome::Empty,
+            AliasFill::Conditions => self
+                .reference_candidates()
+                .and_then(|candidates| self.members_of(candidates, search)),
+            AliasFill::LocationAliasRef {
+                location_alias,
+                keyword,
+                ref_type,
+            } => self
+                .location_alias_candidates(*location_alias, keyword.is_some(), ref_type)
+                .and_then(|candidates| self.members_of(candidates, search)),
+            AliasFill::UniqueActor { actor } => {
+                let named = Take {
+                    skip_reused: false,
+                    ..search
+                };
+                self.members_of(self.unique_actor_placements(actor), named)
+            }
+            AliasFill::External { quest, alias } => self.external_members(quest, *alias, limit),
+            AliasFill::Forced { reference } => one_member(self.fixed_reference(
+                &RefKey::new(reference.as_str()),
+                rules::forced_fill_checks_state(),
+            )),
+            AliasFill::FromEvent { event, data } => one_member(self.event_member_fill(
+                event.as_deref(),
+                data.as_deref(),
+                AliasKind::Reference,
+            )),
+            AliasFill::NearAlias { .. } => Err(FillOutcome::Deferred(DeferredFill::NearAlias)),
+            AliasFill::Create { .. } => Err(FillOutcome::Deferred(DeferredFill::Create)),
+            // A collection holds references, and no location is one.
+            AliasFill::SpecificLocation { .. } | AliasFill::AliasLocation { .. } => {
+                Err(FillOutcome::Failed(FillFailure::NoMatch))
+            }
+        };
+        match members {
+            Ok(members) if members.is_empty() && rules::empty_collection_blocks() => {
+                FillOutcome::Failed(FillFailure::NoMatch)
+            }
+            Ok(members) => FillOutcome::Filled(AliasContent::Collection(members)),
+            Err(outcome) => outcome,
+        }
+    }
+
+    fn members_of(
+        &self,
+        candidates: Vec<RefKey>,
+        take: Take,
+    ) -> Result<Vec<ScriptRef>, FillOutcome> {
+        self.scan(
+            candidates,
+            |candidate| candidate,
+            |key| self.script_ref(key),
+            take,
+        )
+        .map(|scanned| scanned.members)
+        .map_err(FillOutcome::Failed)
+    }
+
+    /// What an alias of another quest holds now: a reference, or the references of a collection.
+    fn external_members(
+        &self,
+        quest: &str,
+        alias_id: u32,
+        limit: Option<usize>,
+    ) -> Result<Vec<ScriptRef>, FillOutcome> {
+        let source = AliasKey::new(QuestKey::new(quest), alias_id);
+        let held = self
+            .request
+            .states
+            .get(source.quest())
+            .and_then(|state| state.aliases.get(&alias_id));
+        let candidates = match held {
+            Some(content @ (AliasContent::Ref(_) | AliasContent::Collection(_))) => {
+                content.references().to_vec()
+            }
+            Some(AliasContent::Location(_)) => {
+                return Err(FillOutcome::Failed(FillFailure::NoMatch));
+            }
+            None => {
+                return Err(FillOutcome::Failed(FillFailure::SourceEmpty {
+                    alias: source,
+                }));
+            }
+        };
+        let take = Take {
+            limit,
+            skip_reused: false,
+            check_state: rules::external_fill_checks_state(),
+        };
+        self.scan(
+            candidates,
+            |candidate| &candidate.key,
+            |candidate| candidate,
+            take,
+        )
+        .map(|scanned| scanned.members)
+        .map_err(FillOutcome::Failed)
+    }
+}
+
+/// The one reference a single-reference fill gave a collection. A reference the alias may not
+/// hold, or that fails its conditions, is no member; any other failure stays one.
+fn one_member(outcome: FillOutcome) -> Result<Vec<ScriptRef>, FillOutcome> {
+    match outcome {
+        FillOutcome::Filled(AliasContent::Ref(member)) => Ok(vec![member]),
+        FillOutcome::Failed(
+            FillFailure::NoMatch
+            | FillFailure::InitiallyDisabled
+            | FillFailure::Dead
+            | FillFailure::Reserved,
+        ) => Ok(Vec::new()),
+        other => Err(other),
+    }
+}
+
+/// How a scan takes candidates.
+#[derive(Clone, Copy)]
+struct Take {
+    /// At most this many; `None`: every one that qualifies.
+    limit: Option<usize>,
+    /// Skip a reference an earlier alias of the quest holds, unless the alias allows reuse.
+    skip_reused: bool,
+    /// Skip a reference the alias may not hold by its state and reservation.
+    check_state: bool,
+}
+
+struct Scanned {
+    members: Vec<ScriptRef>,
+    /// Why the first candidate skipped for its state was skipped.
+    first_skip: Option<FillFailure>,
 }
 
 /// The P3 filler: only what the data names outright. Kept for the real-install comparison of
@@ -518,9 +721,7 @@ impl AliasFiller for DirectFiller {
             .map(|alias| {
                 let outcome = match (&alias.fill, alias.kind) {
                     (AliasFill::None, _) => FillOutcome::Empty,
-                    (_, AliasKind::Collection) => {
-                        FillOutcome::Deferred(DeferredFill::CollectionMultiFill)
-                    }
+                    (_, AliasKind::Collection) => FillOutcome::Deferred(DeferredFill::NotBuilt),
                     (AliasFill::Forced { reference }, _) => {
                         let key = RefKey::new(reference.as_str());
                         FillOutcome::Filled(AliasContent::Ref(ScriptRef {

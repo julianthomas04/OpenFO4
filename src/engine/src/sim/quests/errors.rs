@@ -149,7 +149,6 @@ pub enum DeferredFill {
     NotBuilt,
     NearAlias,
     Create,
-    CollectionMultiFill,
 }
 
 impl fmt::Display for DeferredFill {
@@ -160,7 +159,6 @@ impl fmt::Display for DeferredFill {
             }
             Self::NearAlias => "near-alias fills are not built yet",
             Self::Create => "create-reference fills are not built yet",
-            Self::CollectionMultiFill => "collection fills are not built yet",
         })
     }
 }

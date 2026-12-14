@@ -8,7 +8,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
-use crate::assets::db::quests::{AliasFill, QuestCatalog, QuestStage};
+use crate::assets::db::quests::{Alias, AliasFill, QuestCatalog, QuestStage};
 use crate::assets::db::test_support::installed_database;
 use crate::assets::world_clock_start::load_world_clock;
 use crate::conditions::{ConditionError, evaluate_on};
@@ -20,7 +20,8 @@ use crate::sim::quests::facts::RefTypes;
 use crate::sim::quests::fill::{
     AliasDecision, AliasFiller, DataFiller, DirectFiller, FillOutcome, FillRequest,
 };
-use crate::sim::quests::keys::QuestKey;
+use crate::sim::quests::keys::{AliasKind, QuestKey};
+use crate::sim::quests::state::AliasContent;
 use crate::sim::quests::world_facts::WorldFacts;
 use crate::sim::quests::{QuestSystem, ScriptContext, WorldInputs};
 
@@ -55,15 +56,26 @@ impl<F: AliasFiller> AliasFiller for RecordingFiller<F> {
         let mut log = self.decisions.lock().unwrap();
         for decision in &decisions {
             if let Some(alias) = request.quest.aliases.get(&decision.alias_id) {
-                log.push((fill_type(&alias.fill), decision_label(&decision.outcome)));
+                log.push((alias_label(alias), decision_label(&decision.outcome)));
             }
         }
         decisions
     }
 }
 
+/// The fill type of an alias; collections are told apart, whatever their own fill type.
+fn alias_label(alias: &Alias) -> &'static str {
+    match alias.kind {
+        AliasKind::Collection => "collection",
+        _ => fill_type(&alias.fill),
+    }
+}
+
 fn decision_label(outcome: &FillOutcome) -> String {
     match outcome {
+        FillOutcome::Filled(AliasContent::Collection(members)) if members.is_empty() => {
+            "filled, empty".to_owned()
+        }
         FillOutcome::Filled(_) => "filled".to_owned(),
         FillOutcome::Empty => "empty".to_owned(),
         FillOutcome::Failed(failure) => format!("failed: {failure}"),
@@ -77,7 +89,7 @@ fn outcome_label(catalog: &QuestCatalog, error: &StartError) -> String {
         StartError::AliasNotFilled { alias, cause } => {
             let fill = catalog
                 .alias(alias.quest().as_str(), alias.alias_id())
-                .map_or("missing alias", |record| fill_type(&record.fill));
+                .map_or("missing alias", alias_label);
             let kind = match cause {
                 AliasFillCause::Empty => "empty",
                 AliasFillCause::Failed(_) => "failed",
@@ -278,6 +290,22 @@ fn a_new_game_on_the_real_catalog_runs_blocks_or_defers_every_start_game_quest()
     print_counts(
         "after (data filler): alias decisions by fill type:",
         &decisions_by_fill_type(&decisions),
+    );
+
+    let members: Vec<usize> = system
+        .states
+        .values()
+        .flat_map(|state| state.aliases.values())
+        .filter_map(|content| match content {
+            AliasContent::Collection(members) => Some(members.len()),
+            _ => None,
+        })
+        .collect();
+    println!(
+        "after (data filler): {} collections hold {} references in all, the largest {}",
+        members.len(),
+        members.iter().sum::<usize>(),
+        members.iter().max().copied().unwrap_or(0)
     );
 
     let records = system.sink_mut().drain_script_events();

@@ -21,24 +21,24 @@ use crate::sim::quests::state::AliasContent;
 use crate::sim::quests::test_support::*;
 use crate::sim::quests::world_facts::WorldFacts;
 
-const NPC: &str = "000C01:Test.esm";
-const OTHER_NPC: &str = "000C02:Test.esm";
-const STATIC: &str = "000C03:Test.esm";
-const MARKER_TYPE: &str = "000C04:Test.esm";
+pub(super) const NPC: &str = "000C01:Test.esm";
+pub(super) const OTHER_NPC: &str = "000C02:Test.esm";
+pub(super) const STATIC: &str = "000C03:Test.esm";
+pub(super) const MARKER_TYPE: &str = "000C04:Test.esm";
 const CELL: &str = "000C05:Test.esm";
 const WORLDSPACE: &str = "000C06:Test.esm";
-const M1: &str = "000D01:Test.esm";
-const M2: &str = "000D02:Test.esm";
+pub(super) const M1: &str = "000D01:Test.esm";
+pub(super) const M2: &str = "000D02:Test.esm";
 
-const ALLOW_REUSE: u32 = 0x8;
-const ALLOW_DEAD: u32 = 0x10;
+pub(super) const ALLOW_REUSE: u32 = 0x8;
+pub(super) const ALLOW_DEAD: u32 = 0x10;
 const IN_LOADED_AREA: u32 = 0x20;
-const ALLOW_DISABLED: u32 = 0x80;
-const ALLOW_RESERVED: u32 = 0x200;
+pub(super) const ALLOW_DISABLED: u32 = 0x80;
+pub(super) const ALLOW_RESERVED: u32 = 0x200;
 const STARTS_DEAD: u32 = 0x200;
 
 /// A persistent reference in the test cell.
-fn placed(key: &str, base: &str) -> PlacedReferenceRow {
+pub(super) fn placed(key: &str, base: &str) -> PlacedReferenceRow {
     PlacedReferenceRow {
         form_key: key.into(),
         base: base.into(),
@@ -63,7 +63,7 @@ fn npc(key: &str) -> NpcRow {
 }
 
 /// `L1` with child `L2`; the test cell is in `L2`.
-fn rows(references: Vec<PlacedReferenceRow>) -> QuestWorldRows {
+pub(super) fn rows(references: Vec<PlacedReferenceRow>) -> QuestWorldRows {
     QuestWorldRows {
         references,
         cells: vec![CellRow {
@@ -92,7 +92,7 @@ fn rows(references: Vec<PlacedReferenceRow>) -> QuestWorldRows {
 }
 
 /// Markers `M1` and `M2` of the marker type, listed by the child location `L2`.
-fn markers_in_child_location() -> QuestCatalog {
+pub(super) fn markers_in_child_location() -> QuestCatalog {
     let marker = |ord, reference: &str| LocationRefEntry {
         list: LocationRefList::Static,
         ord,
@@ -109,16 +109,16 @@ fn markers_in_child_location() -> QuestCatalog {
     }
 }
 
-fn world(references: Vec<PlacedReferenceRow>) -> WorldFacts {
+pub(super) fn world(references: Vec<PlacedReferenceRow>) -> WorldFacts {
     WorldFacts::build(&rows(references), &QuestCatalog::default())
 }
 
-fn actors(keys: &[&str]) -> RefTypes {
+pub(super) fn actors(keys: &[&str]) -> RefTypes {
     RefTypes::new(keys.iter().map(|key| RefKey::new(*key)))
 }
 
 /// What the data filler decides for each alias of `quest` now, by alias id.
-fn decisions(harness: &mut Harness, quest: &str) -> BTreeMap<u32, FillOutcome> {
+pub(super) fn decisions(harness: &mut Harness, quest: &str) -> BTreeMap<u32, FillOutcome> {
     decisions_from(harness, quest, None)
 }
 
@@ -164,16 +164,16 @@ fn unique_actor(alias_id: u32, flags: u32, actor: &str) -> impl FnOnce(Quest) ->
     }
 }
 
-fn filled_actor(key: &str) -> FillOutcome {
+pub(super) fn filled_actor(key: &str) -> FillOutcome {
     FillOutcome::Filled(AliasContent::Ref(actor_ref(key)))
 }
 
-fn failed(failure: FillFailure) -> FillOutcome {
+pub(super) fn failed(failure: FillFailure) -> FillOutcome {
     FillOutcome::Failed(failure)
 }
 
 /// `GetIsID base == 1`, run on the candidate.
-fn is_id(base: &str) -> Condition {
+pub(super) fn is_id(base: &str) -> Condition {
     with_params(
         condition(GET_IS_ID, CompareOp::Equal, Comparand::Value(1.0)),
         record_param(base),
@@ -181,7 +181,11 @@ fn is_id(base: &str) -> Condition {
     )
 }
 
-fn with_conditions(mut quest: Quest, alias_id: u32, conditions: Vec<Condition>) -> Quest {
+pub(super) fn with_conditions(
+    mut quest: Quest,
+    alias_id: u32,
+    conditions: Vec<Condition>,
+) -> Quest {
     quest.aliases.get_mut(&alias_id).unwrap().conditions = conditions;
     quest
 }
@@ -492,13 +496,6 @@ fn the_fills_of_later_packages_stay_deferred_by_type() {
                 level: 0,
             },
         ),
-        (
-            4,
-            AliasKind::Collection,
-            AliasFill::Forced {
-                reference: R1.into(),
-            },
-        ),
     ];
     let record = fills
         .into_iter()
@@ -514,7 +511,6 @@ fn the_fills_of_later_packages_stay_deferred_by_type() {
         [
             FillOutcome::Deferred(DeferredFill::NearAlias),
             FillOutcome::Deferred(DeferredFill::Create),
-            FillOutcome::Deferred(DeferredFill::CollectionMultiFill),
         ]
     );
 }

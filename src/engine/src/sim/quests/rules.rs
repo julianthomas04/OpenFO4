@@ -258,6 +258,30 @@ pub(crate) fn any_event_member_candidates() -> [AliasEventMember; 2] {
     [AliasEventMember::Ref1, AliasEventMember::Ref2]
 }
 
+/// To measure in vanilla: how many references a collection alias takes when it fills at the
+/// start. First reading: `max_initial_fill` above 0 is a cap, and 0 (or no value) is no cap, so
+/// the alias takes every candidate. The data: all 554 collections carry a value, 278 of them 0.
+/// The 0s sit on the fill types that find many references: 218 of 386 location alias references,
+/// 14 of 23 conditions, 10 of 14 external, and all 11 near-alias; no create collection (80) has
+/// one. `Workshops` of `WorkshopParent` is a conditions collection with 0, and vanilla fills 20
+/// references into it when the game starts, which a "fill none initially" reading would not. Against
+/// it: those 20 may come from the quest's scripts, with the fill itself taking none.
+pub(crate) fn collection_initial_fill_limit(max_initial_fill: Option<u32>) -> Option<usize> {
+    max_initial_fill
+        .filter(|&count| count > 0)
+        .map(|count| count as usize)
+}
+
+/// To measure in vanilla: whether a collection alias that finds no reference fails its quest's
+/// start as a reference alias that finds none does, when the alias is required. First reading: no,
+/// an empty collection is a valid fill and scripts add to it later with `AddRef`. The data: 250
+/// of the 554 collections are required, 153 of them location alias references; a collection that
+/// blocked its quest whenever its location lists no reference of the type would block quests the
+/// game starts, and a collection is a set that has no one-reference answer to be missing.
+pub(crate) fn empty_collection_blocks() -> bool {
+    false
+}
+
 /// To measure: whether a unique-actor alias counts the placements of the actor that start
 /// disabled. First reading: yes, so an actor placed twice is ambiguous even when one placement
 /// starts disabled.
