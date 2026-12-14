@@ -324,6 +324,10 @@ mod tests {
         let moving = lids.moving(|lid| lid == OTHER_LID).to_vec();
         assert_eq!(moving, [OTHER_LID]);
         assert_eq!(clip_seconds(LID, &moving, 0.0, 0.016), 0.0);
-        assert_eq!(lids.moving(|_| true), [OTHER_LID], "a finished lid is forgotten");
+        assert_eq!(
+            lids.moving(|_| true),
+            [OTHER_LID],
+            "a finished lid is forgotten"
+        );
     }
 }

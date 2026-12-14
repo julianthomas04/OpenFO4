@@ -4367,7 +4367,8 @@ impl State {
         let lids = self
             .container_menu
             .lids_on_frame_time(|entity| animated_objects.is_playing(entity));
-        animated_objects.tick_each(|entity| container_menu::clip_seconds(entity, lids, dt, frame_dt));
+        animated_objects
+            .tick_each(|entity| container_menu::clip_seconds(entity, lids, dt, frame_dt));
         let kinematic = self.animated_objects.kinematic_poses();
         if !kinematic.is_empty() {
             self.sim.set_kinematic_poses(kinematic);

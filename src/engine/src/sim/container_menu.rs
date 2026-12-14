@@ -1275,10 +1275,18 @@ pub(crate) mod tests {
         assert_eq!(menu.selected_stack(Pane::Container), None);
 
         assert!(sim.switch_container_menu_pane(Pane::Container, 1));
-        assert_eq!(selected(&sim, Pane::Container), Some(1), "not the row it left");
+        assert_eq!(
+            selected(&sim, Pane::Container),
+            Some(1),
+            "not the row it left"
+        );
         assert_eq!(selected(&sim, Pane::Player), None);
         assert!(sim.switch_container_menu_pane(Pane::Player, 9));
-        assert_eq!(selected(&sim, Pane::Player), Some(1), "a row past the end is the last");
+        assert_eq!(
+            selected(&sim, Pane::Player),
+            Some(1),
+            "a row past the end is the last"
+        );
     }
 
     #[test]
@@ -1628,7 +1636,10 @@ pub(crate) mod tests {
     fn a_taken_stack_joins_the_players_equipped_stack_of_its_record_as_a_pick_up_does() {
         let mut sim = holding_an_equipped_pistol(vec![entry(PISTOL, 2)]);
 
-        assert_eq!(sim.transfer_container_menu_selection(), moved(Transfer::Took));
+        assert_eq!(
+            sim.transfer_container_menu_selection(),
+            moved(Transfer::Took)
+        );
 
         assert_eq!(pistols(&sim.pipboy.inventory), [(3, true)]);
     }

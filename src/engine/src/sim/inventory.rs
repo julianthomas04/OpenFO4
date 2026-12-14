@@ -391,7 +391,9 @@ impl Inventory {
             return None;
         }
         self.items.iter_mut().find(|item| {
-            item.form_key.as_deref() == Some(form_key) && !item.legendary && item.details == *details
+            item.form_key.as_deref() == Some(form_key)
+                && !item.legendary
+                && item.details == *details
         })
     }
 
