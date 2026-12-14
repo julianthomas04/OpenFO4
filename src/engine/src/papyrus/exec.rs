@@ -28,6 +28,12 @@ const MAX_SCRIPT_ARRAY_LENGTH: usize = 128;
 /// 64 times that while a runaway recursion stops before its frames cost noticeable memory.
 const MAX_CALL_DEPTH: usize = 512;
 
+/// The longest string a concatenation may produce, in bytes. A safety limit against a script
+/// doubling a string until memory runs out, not game behaviour: the longest string constant of the
+/// game's 10,342 compiled scripts holds 2,526 bytes, so joining a full array (128 elements) of
+/// such strings stays below 330,000 bytes, a third of the limit.
+const MAX_STRING_BYTES: usize = 1024 * 1024;
+
 type StepResult = Result<Step, Fatal>;
 
 /// A callee: the function and the instance whose lock and variables it uses.
@@ -156,8 +162,8 @@ impl Machine {
             }
             Instr::StrCat { dest, a, b } => {
                 let (a, b) = (self.read(stack, a)?, self.read(stack, b)?);
-                let text = value::display(&a, &self.world) + &value::display(&b, &self.world);
-                self.write(stack, dest, Value::Str(text.into()))?;
+                let text = self.concatenate(stack, &a, &b);
+                self.write(stack, dest, text)?;
             }
             Instr::PropGet {
                 property,
@@ -945,6 +951,25 @@ impl Machine {
         );
     }
 
+    // Strings
+
+    /// Both operands as text, joined; a result longer than [`MAX_STRING_BYTES`] logs an error and
+    /// yields the empty string.
+    fn concatenate(&mut self, stack: &Stack, a: &Value, b: &Value) -> Value {
+        let (a, b) = (
+            value::display(a, &self.world),
+            value::display(b, &self.world),
+        );
+        if a.len() + b.len() > MAX_STRING_BYTES {
+            self.report(
+                stack,
+                &format!("Cannot build a string longer than {MAX_STRING_BYTES} bytes"),
+            );
+            return Value::string("");
+        }
+        Value::Str((a + &b).into())
+    }
+
     // Structs
 
     fn create_struct(&mut self, stack: &Stack, ty: &TypeRef) -> Value {
@@ -1020,6 +1045,7 @@ fn unresolved(name: &Name) -> Fatal {
 
 #[cfg(test)]
 mod tests {
+    use super::MAX_STRING_BYTES;
     use crate::papyrus::opcode::Opcode;
     use crate::papyrus::pex::{self, Value as Pex};
     use crate::papyrus::test_pex::{
@@ -1215,6 +1241,34 @@ mod tests {
                 .op(Opcode::StrCat, [id("result"), id("result"), boolean(true)])
         });
         assert_eq!(result, Value::string("n=4True"));
+    }
+
+    /// Doubles `result`, starting from one byte, `times` times.
+    fn doubled(times: usize) -> (Value, u64) {
+        let builder = script("T")
+            .variable("result", "String", none())
+            .function((0..times).fold(
+                func("OnInit").op(Opcode::Assign, [id("result"), string("x")]),
+                |f, _| f.op(Opcode::StrCat, [id("result"), id("result"), id("result")]),
+            ));
+        let (harness, _) = run_script(builder, "T");
+        (harness.variable(REF, "T", "result"), errors(&harness))
+    }
+
+    #[test]
+    fn strcat_builds_a_string_of_exactly_the_limit() {
+        let (result, errors) = doubled(20);
+
+        let Value::Str(text) = result else {
+            panic!("a string: {result:?}");
+        };
+        assert_eq!(text.len(), MAX_STRING_BYTES);
+        assert_eq!(errors, 0);
+    }
+
+    #[test]
+    fn strcat_past_the_limit_logs_an_error_and_yields_the_empty_string() {
+        assert_eq!(doubled(21), (Value::string(""), 1));
     }
 
     #[test]
