@@ -3585,4 +3585,18 @@ mod script_visibility_attack {
 
         assert_eq!(context.collider_count(), bare.collider_count());
     }
+
+    #[test]
+    fn a_cell_whose_only_ragdoll_reference_was_removed_owns_no_ragdoll() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut context = cell_with_ragdoll(&ragdoll_sidecar(dir.path()));
+
+        context.remove_ref_colliders(GROUND_CELL, WIDGET_REF);
+
+        assert!(
+            !context
+                .ragdolls
+                .remove_cell(&mut context.world, GROUND_CELL)
+        );
+    }
 }

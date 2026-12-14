@@ -539,15 +539,15 @@ impl RagdollManager {
     }
 
     /// Registers a placement. It shows its legacy colliders, posed as authored,
-    /// unless the entity has a remembered pose: then it respawns at that pose.
+    /// unless the entity has a remembered pose: then it respawns at that pose. An entity is
+    /// registered once: by its cell's load, or by a show after the hide removed it.
     pub fn add_slot(&mut self, world: &mut PhysicsWorld, placement: RagdollPlacement) {
         let entity = placement.entity;
-        if self.remove_entity(world, placement.grid, entity) {
-            tracing::warn!(
-                "ragdoll: {} was registered twice; the earlier one is removed first",
-                placement.ref_key
-            );
-        }
+        debug_assert!(
+            !self.slots.contains_key(&entity),
+            "ragdoll: {} is registered twice",
+            placement.ref_key
+        );
         let poke = form_id_of(&placement.ref_key).is_some_and(|id| self.poke_ids.contains(&id));
         self.by_cell.entry(placement.grid).or_default().push(entity);
         self.slots.insert(
@@ -593,6 +593,9 @@ impl RagdollManager {
     ) -> bool {
         if let Some(owned) = self.by_cell.get_mut(&grid) {
             owned.retain(|owned| *owned != entity);
+            if owned.is_empty() {
+                self.by_cell.remove(&grid);
+            }
         }
         self.drop_slot(world, entity)
     }

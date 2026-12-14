@@ -1411,7 +1411,8 @@ impl PhysicsContext {
     /// Takes every body and collider of the reference `ref_key` out of the registered cell
     /// `grid` (a reference a script disabled): its moving or pinned body, the kinematic bodies of
     /// its animated parts and its static colliders, found by the reference bits of their
-    /// `user_data`. Bodies that rested on it wake. True when anything was removed.
+    /// `user_data`. Bodies that rested on it wake: removing a collider wakes the bodies touching
+    /// it. True when anything was removed.
     pub fn remove_ref_colliders(&mut self, grid: CellGrid, ref_key: &str) -> bool {
         let entity = refr_entity_id(ref_key);
         let mut removed = self.remove_ref(entity).is_some();
@@ -1436,7 +1437,6 @@ impl PhysicsContext {
         }
         if removed {
             self.dirty = true;
-            self.wake_bodies_near_cell(grid);
         }
         removed
     }
