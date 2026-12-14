@@ -1379,39 +1379,55 @@ impl State {
         Ok(())
     }
 
-    /// Carries out the `OPENFO4_AUTO_ACTIVATE` step due this frame: a load door teleports, any
-    /// other resident reference is activated as the player would with E. A step whose door
-    /// refuses for now (loading, teleport pending) or whose reference is not resident yet stays
-    /// due.
+    /// Carries out the `OPENFO4_AUTO_ACTIVATE` step due this frame through the path E takes
+    /// (`player_activates`). A step waits while its reference is in no drawn cell or, for a load
+    /// door, while a teleport would be refused (loading, a teleport pending); one that waits too
+    /// long is skipped with a warning (see `auto_activate`).
     fn drive_auto_activate(&mut self, dt: f32) {
         let spawned = self.sim.player_eye().is_some();
         let Some((index, step)) = self.auto_activate.due(dt, spawned) else {
             return;
         };
         let reference = step.reference.clone();
-        if self.teleports.contains_key(&reference) {
-            match self.queue_teleport(&reference) {
-                Ok(()) => {
-                    tracing::info!("OPENFO4_AUTO_ACTIVATE[{index}]: {reference}");
+        match self.auto_step_blocker(&reference) {
+            None => {
+                tracing::info!("OPENFO4_AUTO_ACTIVATE[{index}]: activate {reference}");
+                self.player_activates(&reference);
+                self.auto_activate.consume();
+            }
+            Some(blocker) => match self.auto_activate.wait() {
+                auto_activate::StepWait::Started => {
+                    tracing::info!("OPENFO4_AUTO_ACTIVATE[{index}]: {reference} waits: {blocker}");
+                }
+                auto_activate::StepWait::Continues => {}
+                auto_activate::StepWait::GaveUp => {
+                    tracing::warn!(
+                        "OPENFO4_AUTO_ACTIVATE[{index}]: {reference} skipped after {}s: {blocker}",
+                        auto_activate::STEP_WAIT_LIMIT_SECONDS
+                    );
                     self.auto_activate.consume();
                 }
-                Err(refusal) => {
-                    tracing::debug!("OPENFO4_AUTO_ACTIVATE: {reference} deferred: {refusal}");
-                }
-            }
-            return;
+            },
         }
-        let resident = self.scripts.is_resident(&reference)
-            || self.animated_objects.contains(refr_entity_id(&reference));
-        if resident {
-            tracing::info!("OPENFO4_AUTO_ACTIVATE[{index}]: activate {reference}");
-            self.player_activates(&reference);
-            self.auto_activate.consume();
-        } else if self.auto_activate.first_wait() {
-            tracing::info!(
-                "OPENFO4_AUTO_ACTIVATE[{index}]: {reference} is not resident; waiting for it"
-            );
+    }
+
+    /// Why the auto-activate step on `reference` cannot be carried out this frame, if it can't.
+    fn auto_step_blocker(&self, reference: &str) -> Option<String> {
+        let drawn = self.streamer.holds_reference(refr_entity_id(reference))
+            || self.scripts.is_resident(reference);
+        if !drawn {
+            return Some("it is in no drawn cell".to_owned());
         }
+        if self.teleports.contains_key(reference) {
+            return teleport_gate(
+                self.flow.transition_active(),
+                self.sim.player_eye().is_some(),
+                self.pending_teleport.is_some(),
+            )
+            .err()
+            .map(|refusal| refusal.to_string());
+        }
+        None
     }
 
     /// E-press: the aimed reference's scripts hear of it, and unless they blocked it the aimed

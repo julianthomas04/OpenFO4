@@ -1,14 +1,21 @@
 //! Dev hook `OPENFO4_AUTO_ACTIVATE="ref[@seconds],ref[@seconds],..."`: activates the listed
-//! references in order without keyboard input, for unattended captures. A load door teleports, as
-//! E on it would; any other reference is activated as the player activates it with E, scripts
-//! included. A step with `@seconds` is due once the player has been spawned that long (seconds of
-//! frame time, counted from the first frame with a spawned player); a step without one is due a
-//! cooldown after the previous step, as the door sequence always worked. A step whose reference
-//! is not resident yet waits until it is.
+//! references in order without keyboard input, for unattended captures, each as the player
+//! activates it with E (scripts first, then the engine's default: a load door teleports). A step
+//! with `@seconds` is due once the player has been spawned that long (seconds of frame time,
+//! counted from the first frame with a spawned player); a step without one is due a cooldown
+//! after the previous step, as the door sequence always worked. A step whose reference is not in
+//! a drawn cell yet, or whose door cannot teleport yet (loading, a teleport pending), waits for
+//! it, at most [`STEP_WAIT_LIMIT_SECONDS`]; then it is skipped with a warning and the next step
+//! takes its turn.
 
 use tracing::warn;
 
 const ENV_VAR: &str = "OPENFO4_AUTO_ACTIVATE";
+
+/// How long a due step waits for its reference, in seconds of frame time: far longer than a cell
+/// or an interior takes to load, so only a reference that never comes (a typo, a reference of
+/// another cell) is skipped.
+pub(super) const STEP_WAIT_LIMIT_SECONDS: f32 = 30.0;
 const TIME_SEPARATOR: char = '@';
 
 /// One reference to activate, and when.
@@ -75,8 +82,18 @@ pub(super) struct AutoActivate {
     cooldown_frames: u32,
     cooldown_left: u32,
     spawned_seconds: f32,
-    /// The due step's wait for its reference was reported.
-    wait_reported: bool,
+    /// When the due step started waiting for its reference, in spawned seconds.
+    waiting_since: Option<f32>,
+}
+
+/// Where the wait of a due step stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum StepWait {
+    /// The first frame it waits: worth a log line.
+    Started,
+    Continues,
+    /// It waited [`STEP_WAIT_LIMIT_SECONDS`]: skip it.
+    GaveUp,
 }
 
 impl AutoActivate {
@@ -96,7 +113,7 @@ impl AutoActivate {
             cooldown_frames,
             cooldown_left: 0,
             spawned_seconds: 0.0,
-            wait_reported: false,
+            waiting_since: None,
         }
     }
 
@@ -118,16 +135,24 @@ impl AutoActivate {
         }
     }
 
-    /// True the first time the due step has to wait for its reference, so the wait is logged
-    /// once.
-    pub fn first_wait(&mut self) -> bool {
-        !std::mem::replace(&mut self.wait_reported, true)
+    /// The due step cannot be carried out this frame: how its wait stands.
+    pub fn wait(&mut self) -> StepWait {
+        match self.waiting_since {
+            None => {
+                self.waiting_since = Some(self.spawned_seconds);
+                StepWait::Started
+            }
+            Some(since) if self.spawned_seconds - since >= STEP_WAIT_LIMIT_SECONDS => {
+                StepWait::GaveUp
+            }
+            Some(_) => StepWait::Continues,
+        }
     }
 
-    /// The due step was carried out (or refused for good): the next one waits its turn.
+    /// The due step was carried out or skipped: the next one waits its turn.
     pub fn consume(&mut self) {
         self.next += 1;
-        self.wait_reported = false;
+        self.waiting_since = None;
         self.cooldown_left = self.steps.get(self.next).map_or(0, |step| {
             if step.at.is_some() {
                 0
@@ -203,6 +228,24 @@ mod tests {
         let mut auto = AutoActivate::new(vec![step("A", None), step("B", None)], 2);
 
         assert_eq!(due_frames(&mut auto, 10, 1), [(1, 0), (4, 1)]);
+    }
+
+    #[test]
+    fn a_step_that_waits_the_limit_gives_up_and_its_wait_starts_afresh_for_the_next() {
+        let mut auto = AutoActivate::new(vec![step("GHOST", None), step("NEXT", None)], 0);
+        assert!(auto.due(1.0, true).is_some());
+        assert_eq!(auto.wait(), StepWait::Started);
+        let mut waits = Vec::new();
+        for _ in 0..30 {
+            auto.due(1.0, true);
+            waits.push(auto.wait());
+        }
+
+        assert!(waits[..29].iter().all(|wait| *wait == StepWait::Continues));
+        assert_eq!(waits[29], StepWait::GaveUp);
+        auto.consume();
+        assert_eq!(auto.due(1.0, true).map(|(index, _)| index), Some(1));
+        assert_eq!(auto.wait(), StepWait::Started);
     }
 
     #[test]

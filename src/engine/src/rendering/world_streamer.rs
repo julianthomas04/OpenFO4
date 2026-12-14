@@ -2858,6 +2858,13 @@ impl WorldStreamer {
         }
     }
 
+    /// Whether a drawn or staged full-detail cell holds the placed reference `entity`.
+    pub(crate) fn holds_reference(&self, entity: EntityId) -> bool {
+        self.entity_cell
+            .get(&entity)
+            .is_some_and(|&grid| self.full_cell(grid).is_some())
+    }
+
     /// The placed item behind `entity`, in the drawn or staged full-detail cell that holds it.
     pub(crate) fn world_item(&self, entity: EntityId) -> Option<&PlacedItem> {
         let grid = self.entity_cell.get(&entity)?;
