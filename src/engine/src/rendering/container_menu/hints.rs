@@ -131,6 +131,9 @@ key_check_fields!(HintKeys {
     equip_labels
 });
 
+/// The members `PopulateButtonBar` hands the bar, in the order it hands them over.
+pub(super) const HINT_ORDER: &str = "ContainerMenu.PopulateButtonBar#$1.push(0)";
+
 impl HintKeys {
     pub const fn of(movie: &'static str) -> Self {
         Self {
@@ -144,11 +147,7 @@ impl HintKeys {
                 "ContainerMenu.<init>#new BSButtonHintData(1)",
                 HINT_COUNT,
             ),
-            bar_order: ReferenceListKey::new(
-                movie,
-                "ContainerMenu.PopulateButtonBar#$1.push(0)",
-                HINT_COUNT,
-            ),
+            bar_order: ReferenceListKey::new(movie, HINT_ORDER, HINT_COUNT),
             accept_labels: LiteralKey::texts(
                 movie,
                 "ContainerMenu.get:AcceptButtonText#return",

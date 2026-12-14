@@ -620,6 +620,7 @@ impl ContainerMenuLayout {
 
 #[cfg(test)]
 mod tests {
+    use super::super::hints::HINT_ORDER;
     use super::*;
     use crate::ui_layout::KeyCheck;
     use crate::ui_layout::test_support::synthesized_documents;
@@ -628,7 +629,6 @@ mod tests {
     /// the hints over in is refused at boot with the advice to convert the interface anew.
     #[test]
     fn an_install_without_the_hint_order_is_refused_naming_the_installers_interface_step() {
-        const HINT_ORDER: &str = "ContainerMenu.PopulateButtonBar#$1.push(0)";
         let mut documents = synthesized_documents(&[&KEYS], &[]);
         let mut movie: serde_json::Value = serde_json::from_str(&documents.movies[MOVIE]).unwrap();
         movie["referenceLists"]
