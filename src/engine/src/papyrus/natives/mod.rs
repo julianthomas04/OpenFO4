@@ -378,6 +378,42 @@ mod tests {
         );
     }
 
+    #[test]
+    fn enable_and_disable_without_wait_have_the_effects_of_enable_and_disable() {
+        let body = func("OnInit")
+            .method(
+                "DisableNoWait",
+                id("self"),
+                "::nonevar",
+                vec![boolean(false)],
+            )
+            .method(
+                "EnableNoWait",
+                id("self"),
+                "::nonevar",
+                vec![boolean(false)],
+            );
+        let mut harness = harness_with(on_init(body));
+
+        let (effects, _) = run(&mut harness);
+
+        let target = identity(REF);
+        assert_eq!(
+            effects,
+            [
+                ScriptEffect::SetEnabled {
+                    target: target.clone(),
+                    enabled: false,
+                },
+                ScriptEffect::SetEnabled {
+                    target,
+                    enabled: true,
+                },
+            ]
+        );
+        assert_eq!(harness.vm.stats().unbound_natives.len(), 0);
+    }
+
     fn query(name: &str) -> FunctionBuilder {
         func("OnInit")
             .local("answer", "Bool")
@@ -717,6 +753,8 @@ mod tests {
             ("ObjectReference", "PlayAnimation"),
             ("ObjectReference", "Enable"),
             ("ObjectReference", "Disable"),
+            ("ObjectReference", "EnableNoWait"),
+            ("ObjectReference", "DisableNoWait"),
             ("ObjectReference", "IsDisabled"),
             ("ObjectReference", "GetLinkedRef"),
             ("ObjectReference", "BlockActivation"),

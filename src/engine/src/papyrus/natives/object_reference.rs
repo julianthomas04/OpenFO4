@@ -29,6 +29,16 @@ pub(super) const NATIVES: &[NativeEntry] = &[
     },
     NativeEntry {
         script: SCRIPT,
+        function: "EnableNoWait",
+        call: enable,
+    },
+    NativeEntry {
+        script: SCRIPT,
+        function: "DisableNoWait",
+        call: disable,
+    },
+    NativeEntry {
+        script: SCRIPT,
         function: "IsDisabled",
         call: is_disabled,
     },
@@ -84,14 +94,16 @@ fn play_animation(call: &mut NativeCall<'_>) -> Result<NativeOutcome, NativeErro
     Ok(NativeOutcome::Return(Value::Bool(true)))
 }
 
-/// `Enable(bool abFadeIn = false)`
+/// `Enable(bool abFadeIn = false)`, and `EnableNoWait(bool abFadeIn = false)`, which is documented
+/// as `Enable` without waiting for the 3D to load.
 ///
-/// ASSUMED: not latent; the script continues before the host has applied the change.
+/// ASSUMED: `Enable` is not latent either; the script continues before the host has applied the
+/// change.
 fn enable(call: &mut NativeCall<'_>) -> Result<NativeOutcome, NativeError> {
     set_enabled(call, true)
 }
 
-/// `Disable(bool abFadeOut = false)`; see [`enable`].
+/// `Disable(bool abFadeOut = false)` and `DisableNoWait(bool abFadeOut = false)`; see [`enable`].
 fn disable(call: &mut NativeCall<'_>) -> Result<NativeOutcome, NativeError> {
     set_enabled(call, false)
 }

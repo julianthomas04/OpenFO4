@@ -147,6 +147,8 @@ fn base_types() -> Vec<ObjectBuilder> {
             )
             .function(native("Enable").param("abFadeIn", "Bool"))
             .function(native("Disable").param("abFadeOut", "Bool"))
+            .function(native("EnableNoWait").param("abFadeIn", "Bool"))
+            .function(native("DisableNoWait").param("abFadeOut", "Bool"))
             .function(is_enabled())
             .function(native("IsDisabled").returns("Bool"))
             .function(
