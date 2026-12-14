@@ -325,8 +325,9 @@ impl ContainerMenuScreen {
 
     /// The pointer at `at` over the lists: entering a row points the screen at it (whichever pane
     /// has the focus, see [`Hover`]), a click on a row points at it and transfers it, and a click
-    /// elsewhere reaches the list's scroll arrows. Assumption, unmeasured, pending vanilla capture: a click on a row
-    /// transfers its stack as the accept key does, the movie's `itemPress` on a list entry.
+    /// elsewhere reaches the list's scroll arrows. Assumption, unmeasured, pending vanilla
+    /// capture: a click on a row transfers its stack as the accept key does, the movie's
+    /// `itemPress` on a list entry.
     fn offer_to_lists(
         &mut self,
         at: Pos2,

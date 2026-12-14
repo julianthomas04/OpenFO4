@@ -2,9 +2,9 @@
 //! cycling a filter either way and on a changed quantity. The movie's pane-switch sounds, which
 //! `SwitchToPlayerList` and `SwitchToContainerList` play, are not read: only the gamepad hints
 //! the engine does not offer call those functions, and the pointer's switch, the movie's
-//! `onListMouseOver`, names no sound. The names are sound descriptor editor ids; startup finds their records.
-//! Each sound, and each container sound, is found and readied on its own: one that cannot be
-//! used is reported and stays silent, the others play.
+//! `onListMouseOver`, names no sound. The names are sound descriptor editor ids; startup finds
+//! their records. Each sound, and each container sound, is found and readied on its own: one that
+//! cannot be used is reported and stays silent, the others play.
 
 use std::collections::BTreeSet;
 use std::path::Path;
