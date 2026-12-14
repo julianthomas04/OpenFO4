@@ -15,8 +15,8 @@
 //! - As many row clips as `QuickContainerWidget.cuiNumClips` (5) names, each
 //!   `ListItems_mc/ItemText<n>` with its `SelectionIndicator_mc` and `ItemName_tf`, and the
 //!   `QuickContainerItem` literals for the text colour, the bar's alpha, the count suffix and the
-//!   `SetText` arguments. A list longer than the clips shows a window of them that follows the
-//!   selection ([`window_start`]).
+//!   `SetText` arguments. A list longer than the clips shows a window of it that follows the
+//!   selection, with a marker for the stacks below it in the last clip ([`Window`]).
 //! - The placement for the list's size (`PositionForListSize`, see [`ListPlacement`]): the header,
 //!   the upper bracket, the rows and the top of the background move down by the row clips' pitch
 //!   for every clip the list leaves empty; the lower bracket and the hint row stay. A list of one
@@ -442,12 +442,55 @@ fn row_pitch(tops: &[f32]) -> Result<f32, UiLayoutError> {
     Ok(pitch)
 }
 
-/// The first of the `rows` stacks shown of a list `len` long, with stack `selected` selected and
-/// the window starting at `first` before: it moves only as far as the selection needs and never
-/// past the end of the list, so a list whose first stack is selected starts at it.
-pub(super) fn window_start(first: usize, selected: usize, len: usize, rows: usize) -> usize {
-    let showing_selection = first.max((selected + 1).saturating_sub(rows)).min(selected);
-    showing_selection.min(len.saturating_sub(rows))
+/// The text the last row clip reads in place of a stack while more stacks follow the window than
+/// the clips show. Measured in the original (jobs `job2a_short_list` and `cl_quick`): three dots in
+/// the fifth clip of every list of more than five stacks, centred as the names are; the widget's
+/// script holds no such literal.
+const MORE_STACKS: &str = "...";
+
+/// What the row clips show of a list: `stacks` stacks from stack `first` on in the first clips
+/// and, when `more` is set, [`MORE_STACKS`] in the clip after them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Window {
+    first: usize,
+    stacks: usize,
+    more: bool,
+}
+
+impl Window {
+    /// The window of a list `len` long in `clips` row clips with stack `selected` selected, after
+    /// the window started at stack `previous_first`.
+    ///
+    /// A list of at most `clips` stacks shows whole. A longer one shows a stack fewer than the
+    /// clips and [`MORE_STACKS`] in the last clip; the selection walks down to the last of those
+    /// stacks, then the window follows it a stack at a time, and going up the selection walks up
+    /// inside the window before the window follows it (measured in the original, job `cl_quick`: a
+    /// list of 12 scrolled down to its seventh stack and back up two).
+    ///
+    /// Assumption, unmeasured (the original was never scrolled to the end of a list): once the
+    /// window reaches the last stack, the last clip shows that stack in place of the marker, and
+    /// the selection moves onto it.
+    fn of(previous_first: usize, selected: usize, len: usize, clips: usize) -> Self {
+        if len <= clips {
+            return Self {
+                first: 0,
+                stacks: len,
+                more: false,
+            };
+        }
+        let last_first = len - clips;
+        let lowest_selected_clip = clips.saturating_sub(2);
+        let first = previous_first
+            .max(selected.saturating_sub(lowest_selected_clip))
+            .min(selected)
+            .min(last_first);
+        let reaches_the_end = first == last_first;
+        Self {
+            first,
+            stacks: if reaches_the_end { clips } else { clips - 1 },
+            more: !reaches_the_end,
+        }
+    }
 }
 
 /// The quick-loot widget's values from the layout, resolved once. Positions are stage pixels of
@@ -599,7 +642,7 @@ impl QuickContainerSpec {
             .collect()
     }
 
-    /// The header, the rows of the window starting at stack `first`, and the hint row.
+    /// The header, the rows of `window`, and the hint row.
     #[allow(
         clippy::too_many_arguments,
         reason = "one list's inputs, named at the call"
@@ -607,7 +650,7 @@ impl QuickContainerSpec {
     fn items(
         &self,
         view: &QuickLootSnapshot<'_>,
-        first: usize,
+        window: Window,
         placed_rows: usize,
         ui: &UiLayout,
         layout: &Layout,
@@ -626,23 +669,36 @@ impl QuickContainerSpec {
             map,
             tint,
         );
-        let window = view.stacks.iter().enumerate().skip(first);
-        let rows = self.rows.iter().zip(window).map(|(spec, (index, stack))| {
-            let face = TextFace {
-                colour: self.look(index == view.selected).text,
-                ..spec.name.clone()
-            };
-            let text = self.set_text.apply(
-                ui,
-                &self.row_label(&stack.name, stack.count),
-                self.row_upper_case,
-                self.row_truncates,
-            );
-            TextItem {
-                shrink: self.row_shrinks,
-                ..face.item(face.geometry.translated(0.0, shift), text, map, tint)
-            }
-        });
+        let shown = view
+            .stacks
+            .iter()
+            .enumerate()
+            .skip(window.first)
+            .take(window.stacks)
+            .map(|(index, stack)| {
+                (
+                    index == view.selected,
+                    self.row_label(&stack.name, stack.count),
+                )
+            });
+        let marker = window.more.then(|| (false, MORE_STACKS.to_owned()));
+        let rows = self
+            .rows
+            .iter()
+            .zip(shown.chain(marker))
+            .map(|(spec, (selected, label))| {
+                let face = TextFace {
+                    colour: self.look(selected).text,
+                    ..spec.name.clone()
+                };
+                let text = self
+                    .set_text
+                    .apply(ui, &label, self.row_upper_case, self.row_truncates);
+                TextItem {
+                    shrink: self.row_shrinks,
+                    ..face.item(face.geometry.translated(0.0, shift), text, map, tint)
+                }
+            });
         let hints = self.shown_hints(!view.stacks.is_empty());
         let hint_items = self
             .hints
@@ -771,23 +827,16 @@ fn shrinks(layout: &UiLayout) -> Result<bool, UiLayoutError> {
     }
 }
 
-/// What the widget last built its items for: the list's revision and length, its selection, the
-/// first stack of its window and the size its frame is laid out for.
+/// What the widget last built its items for: the list's revision and length, its selection, its
+/// window and the size its frame is laid out for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Shown {
     revision: u64,
     fb: (u32, u32),
     len: usize,
     selected: usize,
-    first: usize,
+    window: Window,
     placed_rows: usize,
-}
-
-impl Shown {
-    /// How many row clips the window fills.
-    fn slots(&self, clips: usize) -> usize {
-        self.len.saturating_sub(self.first).min(clips)
-    }
 }
 
 /// The quick-loot widget's text items, rebuilt only when the list's revision, its window or the
@@ -832,7 +881,7 @@ impl QuickContainerWidget {
             self.items.clear();
             return changed;
         };
-        let previous_first = self.shown.map_or(0, |shown| shown.first);
+        let previous_first = self.shown.map_or(0, |shown| shown.window.first);
         let placed_rows =
             self.spec
                 .placement
@@ -852,7 +901,7 @@ impl QuickContainerWidget {
             fb,
             len: view.stacks.len(),
             selected: view.selected,
-            first: window_start(
+            window: Window::of(
                 previous_first,
                 view.selected,
                 view.stacks.len(),
@@ -865,7 +914,7 @@ impl QuickContainerWidget {
         }
         self.items = self.spec.items(
             &view,
-            shown.first,
+            shown.window,
             placed_rows,
             &self.ui,
             layout,
@@ -882,8 +931,8 @@ impl QuickContainerWidget {
             self.spec.emit(
                 shown.placed_rows,
                 shown.len > 0,
-                shown.slots(self.spec.clips()),
-                shown.selected.wrapping_sub(shown.first),
+                shown.window.stacks,
+                shown.selected.wrapping_sub(shown.window.first),
                 qb,
                 layout,
             );
@@ -1148,10 +1197,17 @@ pub(super) mod tests {
         spec().placement.rows_for(len, CONTAINER, None)
     }
 
-    fn items_of(view: &QuickLootSnapshot<'_>, first: usize, fb: (u32, u32)) -> Vec<TextItem> {
+    /// The items of `view` as the first list shown, with its window after one that started at
+    /// stack `previous_first`.
+    fn items_of(
+        view: &QuickLootSnapshot<'_>,
+        previous_first: usize,
+        fb: (u32, u32),
+    ) -> Vec<TextItem> {
+        let window = Window::of(previous_first, view.selected, view.stacks.len(), CLIPS);
         spec().items(
             view,
-            first,
+            window,
             first_placed(view.stacks.len()),
             &fixture(),
             &hud_layout(fb),
@@ -1192,17 +1248,45 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn a_window_of_as_many_stacks_as_the_movie_has_rows_is_shown() {
+    fn a_longer_list_shows_a_stack_fewer_and_the_marker_until_its_last_stack_shows() {
         let all = parts(7);
         let first = items_of(&view(&all), 0, (1280, 720));
         assert_eq!(
             list_texts(&first, 2)[1..],
+            ["Part 0", "Part 1", "Part 2", "Part 3", MORE_STACKS]
+        );
+        let last_but_one = QuickLootSnapshot {
+            selected: 5,
+            ..view(&all)
+        };
+        let at_the_end = items_of(&last_but_one, 1, (1280, 720));
+        assert_eq!(
+            list_texts(&at_the_end, 2)[1..],
+            ["Part 2", "Part 3", "Part 4", "Part 5", "Part 6"]
+        );
+    }
+
+    #[test]
+    fn a_list_as_long_as_the_clips_shows_every_stack_and_no_marker() {
+        let all = parts(CLIPS);
+        let items = items_of(&view(&all), 0, (1280, 720));
+        assert_eq!(
+            list_texts(&items, 2)[1..],
             ["Part 0", "Part 1", "Part 2", "Part 3", "Part 4"]
         );
-        let later = items_of(&view(&all), 2, (1280, 720));
-        assert_eq!(
-            list_texts(&later, 2)[1..],
-            ["Part 2", "Part 3", "Part 4", "Part 5", "Part 6"]
+    }
+
+    #[test]
+    fn the_marker_is_drawn_as_an_unselected_row_in_the_last_clip() {
+        let all = parts(6);
+        let items = items_of(&view(&all), 0, (1280, 720));
+        let marker = &items[CLIPS];
+        assert_eq!(marker.text, MORE_STACKS);
+        let [r, g, b] = TINT.apply_to(OTHER_RGB);
+        assert_eq!(marker.colour, [r, g, b, 255]);
+        assert_close(
+            marker.geometry.top,
+            row_y(CLIPS - 1) as f32 - 2.0 + expected_shift(6),
         );
     }
 
@@ -1329,27 +1413,80 @@ pub(super) mod tests {
         assert!(error.to_string().contains("evenly spaced"), "{error}");
     }
 
+    /// The window of a list of 12 as the original was scrolled: down from the first stack to the
+    /// seventh, then up two.
     #[test]
-    fn the_window_follows_the_selection_without_moving_more_than_needed() {
-        let rows = CLIPS;
-        assert_eq!(window_start(0, 0, 12, rows), 0, "a new list shows its top");
-        assert_eq!(window_start(0, 4, 12, rows), 0);
-        assert_eq!(window_start(0, 5, 12, rows), 1);
-        assert_eq!(window_start(1, 11, 12, rows), 7);
-        assert_eq!(
-            window_start(7, 9, 12, rows),
-            7,
-            "inside the window it stays"
+    fn the_window_moves_only_once_the_selection_passes_the_fourth_clip_or_the_window_top() {
+        let more = |first| Window {
+            first,
+            stacks: CLIPS - 1,
+            more: true,
+        };
+        let mut first = 0;
+        for (selected, expected_first) in [
+            (0, 0),
+            (1, 0),
+            (2, 0),
+            (3, 0),
+            (4, 1),
+            (5, 2),
+            (6, 3),
+            (5, 3),
+            (4, 3),
+        ] {
+            let window = Window::of(first, selected, 12, CLIPS);
+            assert_eq!(window, more(expected_first), "stack {selected} selected");
+            first = window.first;
+        }
+    }
+
+    #[test]
+    fn at_the_end_of_a_long_list_the_last_clip_shows_the_last_stack_and_the_selection_reaches_it() {
+        let whole = |first| Window {
+            first,
+            stacks: CLIPS,
+            more: false,
+        };
+        assert!(
+            Window::of(5, 9, 12, CLIPS).more,
+            "one stack below the window"
         );
-        assert_eq!(window_start(7, 6, 12, rows), 6);
-        assert_eq!(window_start(7, 0, 12, rows), 0);
+        assert_eq!(Window::of(6, 10, 12, CLIPS), whole(7));
+        assert_eq!(Window::of(7, 11, 12, CLIPS), whole(7));
+        assert_eq!(
+            Window::of(7, 8, 12, CLIPS),
+            whole(7),
+            "up inside the window"
+        );
+        assert_eq!(
+            Window::of(7, 6, 12, CLIPS),
+            Window {
+                first: 6,
+                stacks: CLIPS - 1,
+                more: true
+            }
+        );
     }
 
     #[test]
     fn the_window_never_reaches_past_a_list_that_got_shorter() {
-        assert_eq!(window_start(7, 6, 8, CLIPS), 3);
-        assert_eq!(window_start(3, 2, 3, CLIPS), 0);
-        assert_eq!(window_start(4, 0, 0, CLIPS), 0);
+        assert_eq!(Window::of(7, 6, 8, CLIPS).first, 3);
+        assert_eq!(
+            Window::of(3, 2, 3, CLIPS),
+            Window {
+                first: 0,
+                stacks: 3,
+                more: false
+            }
+        );
+        assert_eq!(
+            Window::of(4, 0, 0, CLIPS),
+            Window {
+                first: 0,
+                stacks: 0,
+                more: false
+            }
+        );
     }
 
     #[test]
@@ -1594,7 +1731,8 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn the_widgets_window_follows_the_selection_down_and_back_up() {
+    fn the_widgets_window_follows_the_selection_down_and_back_up_with_its_bar_on_the_selected_row()
+    {
         let mut widget = widget();
         let all = parts(12);
         let at = |selected: usize, revision: u64| QuickLootSnapshot {
@@ -1608,17 +1746,38 @@ pub(super) mod tests {
                 .map(|text| (*text).to_owned())
                 .collect()
         };
+        let bar_top = |widget: &QuickContainerWidget| {
+            let mut verts = Vec::new();
+            let mut qb = QuadBuilder::new(&mut verts, 1280.0, 720.0, 0.0, [0.0; 4]);
+            widget.emit(&mut qb, &hud_layout((1280, 720)));
+            qb.finish();
+            let bars: Vec<f32> = recorded_rects(&verts, (1280.0, 720.0))
+                .iter()
+                .filter(|(rect, _)| (rect.h - 28.0).abs() < 1e-3)
+                .map(|(rect, _)| rect.y)
+                .collect();
+            assert_eq!(bars.len(), 1, "one selection bar: {bars:?}");
+            bars[0]
+        };
+        let slot_top = |slot: usize| row_y(slot) as f32 - 2.0 + expected_shift(12);
+
         update(&mut widget, Some(at(0, 1)));
-        assert_eq!(shown_rows(&widget)[0], "Part 0");
+        assert_eq!(
+            shown_rows(&widget),
+            ["Part 0", "Part 1", "Part 2", "Part 3", MORE_STACKS]
+        );
         update(&mut widget, Some(at(6, 2)));
         assert_eq!(
             shown_rows(&widget),
-            ["Part 2", "Part 3", "Part 4", "Part 5", "Part 6"]
+            ["Part 3", "Part 4", "Part 5", "Part 6", MORE_STACKS]
         );
-        update(&mut widget, Some(at(3, 3)));
-        assert_eq!(shown_rows(&widget)[0], "Part 2", "the window stays");
-        update(&mut widget, Some(at(1, 4)));
-        assert_eq!(shown_rows(&widget)[0], "Part 1");
+        assert_close(bar_top(&widget), slot_top(3));
+        update(&mut widget, Some(at(4, 3)));
+        assert_eq!(shown_rows(&widget)[0], "Part 3", "the window stays");
+        assert_close(bar_top(&widget), slot_top(1));
+        update(&mut widget, Some(at(2, 4)));
+        assert_eq!(shown_rows(&widget)[0], "Part 2");
+        assert_close(bar_top(&widget), slot_top(0));
     }
 
     /// How far below the authored header the widget's header sits.
