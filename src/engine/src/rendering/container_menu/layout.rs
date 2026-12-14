@@ -19,7 +19,7 @@ use crate::rendering::scaleform::entry_text::{
 };
 use crate::rendering::scaleform::scaleform_text::{FieldSpec, TextAutoSize};
 use crate::rendering::scaleform::scrolling_list::{ListKeys, ListLayout, list_keys};
-use crate::rendering::scaleform::shapes::{OutlinedShape, Shade, glyph_shade, rect_of};
+use crate::rendering::scaleform::shapes::{OutlinedShape, PlacedIcon, Shade, glyph_shade, rect_of};
 use crate::sim::container_menu::Pane;
 use crate::ui_layout::set_text::text_setting;
 use crate::ui_layout::values::Matrix;
@@ -31,6 +31,7 @@ use crate::ui_layout::{
 pub const MOVIE: &str = "ContainerMenu";
 /// The `TextFieldEx` auto-size mode that shrinks a field's text to fit.
 const SHRINK_MODE: &str = "shrink";
+
 /// The keys of one pane's header: its text field and the two arrows beside it.
 pub struct HeaderKeys {
     pub clip: PlacementKey,
@@ -495,54 +496,49 @@ pub struct PlayerInfoLayout {
     pub caps: FieldSpec,
     pub weight_box: OutlinedShape,
     pub caps_box: OutlinedShape,
-    pub weight_icon: PlacedIcon,
-    pub caps_icon: PlacedIcon,
+    /// The weight and caps icons, drawn from the install's art of the shapes the pane places.
+    pub icons: Vec<PlacedIcon>,
 }
 
-/// An icon shape the movie places, drawn from the install's art of the same shape.
-#[derive(Debug, Clone, PartialEq)]
-pub struct PlacedIcon {
-    pub icon: Icon,
-    /// The shape's placement in the menu clip.
-    pub matrix: Matrix,
-    pub shade: Shade,
-    /// The shape's bounds in its own space, which the art's must equal.
-    pub bounds: [f32; 4],
-    /// Where the shape is, for an error that names it.
-    pub path: &'static str,
+/// The icon shapes the player pane places beside its weight and caps line, and the icons whose
+/// art draws them.
+fn info_icons() -> [(&'static ShapeKey, Icon); 2] {
+    [
+        (&KEYS.info.weight_icon, Icon::Weight),
+        (&KEYS.info.caps_icon, Icon::Caps),
+    ]
 }
 
-impl PlacedIcon {
-    fn resolve(layout: &UiLayout, key: &ShapeKey, icon: Icon) -> Result<Self, UiLayoutError> {
-        let shape = layout.get(key)?;
-        Ok(Self {
-            icon,
-            matrix: shape.placement.world.matrix,
-            shade: glyph_shade(key, &shape)?,
-            bounds: shape.bounds,
-            path: key.path,
-        })
+/// Refuses an install whose art of the weight or caps icon is not the shape the pane places, by
+/// their bounds.
+pub fn check_info_icon_art(layout: &UiLayout, library: &ArtLibrary) -> Result<(), UiLayoutError> {
+    for (key, icon) in info_icons() {
+        let art = library.fixed(FixedArt::Icon(icon)).bounds;
+        same_bounds(key, icon, art, layout.get(key)?.bounds)?;
     }
+    Ok(())
+}
 
-    /// Checks that the install's art of the icon is the placed shape, by its bounds.
-    pub fn check_art(&self, library: &ArtLibrary) -> Result<(), UiLayoutError> {
-        let art = library.fixed(FixedArt::Icon(self.icon)).bounds;
-        let same = art
-            .iter()
-            .zip(&self.bounds)
-            .all(|(art, shape)| art.total_cmp(shape).is_eq());
-        if same {
-            Ok(())
-        } else {
-            Err(UiLayoutError::unresolved(
-                MOVIE,
-                self.path,
-                format!(
-                    "the install's art of the {:?} icon spans {art:?}, the placed shape {:?}",
-                    self.icon, self.bounds
-                ),
-            ))
-        }
+fn same_bounds(
+    key: &ShapeKey,
+    icon: Icon,
+    art: [f32; 4],
+    shape: [f32; 4],
+) -> Result<(), UiLayoutError> {
+    let same = art
+        .iter()
+        .zip(&shape)
+        .all(|(art, shape)| art.total_cmp(shape).is_eq());
+    if same {
+        Ok(())
+    } else {
+        Err(UiLayoutError::unresolved(
+            key.movie,
+            key.path,
+            format!(
+                "the install's art of the {icon:?} icon spans {art:?}, the placed shape {shape:?}"
+            ),
+        ))
     }
 }
 
@@ -598,8 +594,10 @@ impl ContainerMenuLayout {
                 caps: FieldSpec::resolve(layout, &KEYS.info.caps, TextAutoSize::None)?,
                 weight_box: OutlinedShape::resolve(layout, &KEYS.info.weight_box)?,
                 caps_box: OutlinedShape::resolve(layout, &KEYS.info.caps_box)?,
-                weight_icon: PlacedIcon::resolve(layout, &KEYS.info.weight_icon, Icon::Weight)?,
-                caps_icon: PlacedIcon::resolve(layout, &KEYS.info.caps_icon, Icon::Caps)?,
+                icons: info_icons()
+                    .map(|(key, icon)| PlacedIcon::of_shape(layout, key, icon))
+                    .into_iter()
+                    .collect::<Result<Vec<_>, _>>()?,
             },
             filters: KEYS.filters.resolve(layout)?,
             weight: KEYS.weight.resolve(layout)?,
@@ -622,27 +620,20 @@ impl ContainerMenuLayout {
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
-
     use super::*;
     use crate::ui_layout::KeyCheck;
-    use crate::ui_layout::test_support::synthesized_layout;
 
     #[test]
-    fn a_placed_icon_takes_its_shapes_placement_and_bounds() {
-        let mut placed = crate::ui_layout::test_support::instance(2, "shape", 25.0, 30.0);
-        placed["world"]["matrix"] = json!([0.5, 0, 0, 0.5, 25, 30]);
-        let overlay = json!({ "instances": { (KEYS.info.weight_icon.path): placed } });
-        let layout = synthesized_layout(&[&KEYS.info.weight_icon], &[(MOVIE, overlay)]);
+    fn an_icon_whose_art_spans_other_bounds_than_the_placed_shape_is_refused() {
+        let key = &KEYS.info.caps_icon;
+        let shape = [-1.0, -1.0, 11.0, 11.0];
 
-        let icon = PlacedIcon::resolve(&layout, &KEYS.info.weight_icon, Icon::Weight).unwrap();
+        assert!(same_bounds(key, Icon::Caps, shape, shape).is_ok());
+        let error = same_bounds(key, Icon::Caps, [-1.0, -1.0, 11.0, 12.0], shape).unwrap_err();
 
-        assert_eq!(icon.icon, Icon::Weight);
-        assert_eq!(
-            (icon.matrix.a, icon.matrix.d, icon.matrix.tx, icon.matrix.ty),
-            (0.5, 0.5, 25.0, 30.0)
-        );
-        assert_eq!(icon.bounds, [-1.0, -1.0, 11.0, 11.0]);
+        let message = error.to_string();
+        assert!(message.contains(key.path), "{message}");
+        assert!(message.contains("Caps icon"), "{message}");
     }
 
     #[test]

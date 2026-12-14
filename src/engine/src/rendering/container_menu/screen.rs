@@ -11,7 +11,7 @@ use winit::event::{ElementState, MouseButton, WindowEvent};
 
 use super::hints::{EquipHint, HintInputs};
 use super::input::{ScreenAction, wheel_step};
-use super::layout::{ContainerMenuLayout, PaneLayout};
+use super::layout::{ContainerMenuLayout, PaneLayout, check_info_icon_art};
 use super::texts::caps_text;
 use crate::assets::pipboy_art::{ArtLibrary, FixedArt, Icon};
 use crate::game_flow::WheelAccumulator;
@@ -145,9 +145,7 @@ impl ContainerMenuScreen {
         let ctx = egui::Context::default();
         ctx.set_fonts(fonts.definitions());
         let screen = ContainerMenuLayout::resolve(&layout)?;
-        for placed in [&screen.info.weight_icon, &screen.info.caps_icon] {
-            placed.check_art(&art_library)?;
-        }
+        check_info_icon_art(&layout, &art_library)?;
         Ok(Self {
             ctx,
             tint: colours.tint_for(UiColourSet::Hud).srgb_color32(),
@@ -394,7 +392,7 @@ impl ContainerMenuScreen {
             library: &self.art_library,
             tint: self.tint,
         };
-        for placed in [&info.weight_icon, &info.caps_icon] {
+        for placed in &info.icons {
             canvas.draw_fixed_affine(
                 FixedArt::Icon(placed.icon),
                 0,

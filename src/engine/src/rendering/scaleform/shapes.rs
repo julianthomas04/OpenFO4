@@ -4,6 +4,7 @@
 use egui::{Color32, Painter, Pos2, Rect, Vec2};
 
 use super::paint::{faded, fill, shade};
+use crate::assets::pipboy_art::Icon;
 use crate::ui_layout::outline::{self, PartKind};
 use crate::ui_layout::values::{ColorTransform, Matrix, Shape, TrackKey};
 use crate::ui_layout::{
@@ -115,6 +116,41 @@ pub fn glyph_shade(key: &ShapeKey, shape: &Shape) -> Result<Shade, UiLayoutError
         UiLayoutError::unresolved(key.movie, key.path, "the glyph has no line or visible fill")
     })?;
     Ok(Shade::of(colour, &shape.placement.world.color))
+}
+
+/// An icon of the install's art drawn where a movie places it: through the placement's world
+/// matrix, in the placement's shade.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PlacedIcon {
+    pub icon: Icon,
+    pub matrix: Matrix,
+    pub shade: Shade,
+}
+
+impl PlacedIcon {
+    /// The clip `key` that holds the icon's symbol: white through the clip's colour transform.
+    pub fn of_clip(
+        layout: &UiLayout,
+        key: &PlacementKey,
+        icon: Icon,
+    ) -> Result<Self, UiLayoutError> {
+        let placement = layout.get(key)?;
+        Ok(Self {
+            icon,
+            matrix: placement.world.matrix,
+            shade: Shade::of([255; 4], &placement.world.color),
+        })
+    }
+
+    /// The shape `key` that is the icon's art: in the shape's own colour (see [`glyph_shade`]).
+    pub fn of_shape(layout: &UiLayout, key: &ShapeKey, icon: Icon) -> Result<Self, UiLayoutError> {
+        let shape = layout.get(key)?;
+        Ok(Self {
+            icon,
+            matrix: shape.placement.world.matrix,
+            shade: glyph_shade(key, &shape)?,
+        })
+    }
 }
 
 /// The box of a shape's edges at its world placement, for shapes the code only measures (a hit

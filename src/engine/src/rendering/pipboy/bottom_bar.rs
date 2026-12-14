@@ -11,7 +11,7 @@ use super::summary::{
 use super::tab::{BottomBar, TabContext};
 use crate::assets::pipboy_art::Icon;
 use crate::rendering::scaleform::scaleform_text::{FieldSpec, TextAutoSize};
-use crate::rendering::scaleform::shapes::{Meter, MeterKeys, OutlinedShape, Shade};
+use crate::rendering::scaleform::shapes::{Meter, MeterKeys, OutlinedShape, PlacedIcon, Shade};
 use crate::sim::inventory::InventoryCategory;
 use crate::sim::world_clock::{GAME_YEAR_BASE, GameClock};
 use crate::ui_layout::set_text::SetTextRules;
@@ -373,30 +373,22 @@ fn shrinking_field(layout: &UiLayout, key: &TextKey) -> Result<FieldSpec, UiLayo
     FieldSpec::resolve(layout, key, TextAutoSize::Shrink)
 }
 
-/// A glyph drawn at a placement: its registration point, scale and colour multiplier.
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct PlacedIcon {
-    at: Pos2,
-    scale: f32,
-    shade: Shade,
+/// The clip `key` holding the symbol of `icon`, which the bar draws at its registration point and
+/// one scale.
+fn uniform_icon(
+    layout: &UiLayout,
+    key: &PlacementKey,
+    icon: Icon,
+) -> Result<PlacedIcon, UiLayoutError> {
+    let placed = PlacedIcon::of_clip(layout, key, icon)?;
+    uniform_scale(key, &placed.matrix)?;
+    Ok(placed)
 }
 
-impl PlacedIcon {
-    fn resolve(layout: &UiLayout, key: &PlacementKey) -> Result<Self, UiLayoutError> {
-        let placement = layout.get(key)?;
-        let matrix = placement.world.matrix;
-        uniform_scale(key, &matrix)?;
-        Ok(Self {
-            at: Pos2::new(matrix.tx, matrix.ty),
-            scale: matrix.a,
-            shade: Shade::of([255; 4], &placement.world.color),
-        })
-    }
-
-    fn draw(&self, cx: &mut TabContext<'_>, icon: Icon) {
-        let colour = self.shade.colour(cx.tint);
-        cx.draw_icon(icon, self.at, self.scale, colour);
-    }
+fn draw_placed(cx: &mut TabContext<'_>, placed: &PlacedIcon) {
+    let colour = placed.shade.colour(cx.tint);
+    let at = Pos2::new(placed.matrix.tx, placed.matrix.ty);
+    cx.draw_icon(placed.icon, at, placed.matrix.a, colour);
 }
 
 fn uniform_scale(key: &PlacementKey, matrix: &Matrix) -> Result<(), UiLayoutError> {
@@ -450,8 +442,8 @@ impl InventoryFrame {
     fn resolve(layout: &UiLayout, keys: &InventoryKeys) -> Result<Self, UiLayoutError> {
         Ok(Self {
             panels: panels_of(layout, &keys.panels)?,
-            weight_icon: PlacedIcon::resolve(layout, &keys.weight_icon)?,
-            caps_icon: PlacedIcon::resolve(layout, &keys.caps_icon)?,
+            weight_icon: uniform_icon(layout, &keys.weight_icon, Icon::Weight)?,
+            caps_icon: uniform_icon(layout, &keys.caps_icon, Icon::Caps)?,
             weight: shrinking_field(layout, &keys.weight)?,
             caps: shrinking_field(layout, &keys.caps)?,
         })
@@ -773,7 +765,6 @@ impl EntryLayout {
 struct Widget {
     origin: Vec2,
     glyph: PlacedIcon,
-    glyph_icon: Icon,
     dealt: bool,
 }
 
@@ -787,8 +778,7 @@ impl Widget {
         let widget = layout.get(&keys.widget)?;
         Ok(Self {
             origin: translation_of(&keys.widget, &widget.world.matrix)?,
-            glyph: PlacedIcon::resolve(layout, &keys.glyph)?,
-            glyph_icon,
+            glyph: uniform_icon(layout, &keys.glyph, glyph_icon)?,
             dealt,
         })
     }
@@ -819,10 +809,13 @@ impl Widget {
             cursor = next;
         }
         let glyph = PlacedIcon {
-            at: Pos2::new(self.origin.x + cursor - rules.glyph_gap, self.glyph.at.y),
+            matrix: Matrix {
+                tx: self.origin.x + cursor - rules.glyph_gap,
+                ..self.glyph.matrix
+            },
             ..self.glyph
         };
-        glyph.draw(cx, self.glyph_icon);
+        draw_placed(cx, &glyph);
     }
 }
 
@@ -957,8 +950,8 @@ impl BottomBarLayout {
             | InventoryCategory::Mods
             | InventoryCategory::Ammo => {}
         }
-        frame.weight_icon.draw(cx, Icon::Weight);
-        frame.caps_icon.draw(cx, Icon::Caps);
+        draw_placed(cx, &frame.weight_icon);
+        draw_placed(cx, &frame.caps_icon);
         frame.weight.paint(cx.painter, &weight, cx.tint);
         frame.caps.paint(cx.painter, &caps, cx.tint);
     }
