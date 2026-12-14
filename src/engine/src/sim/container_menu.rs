@@ -993,6 +993,18 @@ mod tests {
     }
 
     #[test]
+    fn the_open_screen_lets_no_world_time_pass_and_a_closed_one_all_of_it() {
+        let mut sim = world_looking_into(vec![entry(GIZMO, 1)]);
+        assert_eq!(sim.world_dt(0.5), 0.5);
+
+        sim.open_container_menu().unwrap();
+        assert_eq!(sim.world_dt(0.5), 0.0);
+
+        sim.close_container_menu();
+        assert_eq!(sim.world_dt(0.5), 0.5);
+    }
+
+    #[test]
     fn an_empty_container_opens_with_the_player_focused() {
         let sim = open_on(vec![]);
 

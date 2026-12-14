@@ -123,11 +123,6 @@ pub const RUNTIME_REF_PLUGIN: &str = "*dropped";
 /// bodies) and the renderer (which keys instance rows) derive the *same* id
 /// independently, with no shared registry. Values `0`/`1` are reserved (the
 /// sentinel + [`PLAYER_ENTITY`]); a hash landing there is bumped to 2.
-/// The seconds of world time a frame of `dt` seconds carries: none while a menu pauses the world.
-fn world_seconds(paused_by_menu: bool, dt: f32) -> f32 {
-    if paused_by_menu { 0.0 } else { dt }
-}
-
 pub fn refr_entity_id(form_key: &str) -> EntityId {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     for b in form_key.as_bytes() {
@@ -423,7 +418,7 @@ impl SimWorld {
     /// The seconds of world time a frame of `dt` seconds carries: none while a menu pauses the
     /// world.
     pub fn world_dt(&self, dt: f32) -> f32 {
-        world_seconds(self.paused_by_menu(), dt)
+        if self.paused_by_menu() { 0.0 } else { dt }
     }
 
     /// Advances the world clock and the weather for one frame. The clock runs only in gameplay
@@ -1400,12 +1395,6 @@ mod tests {
     use glam::Vec2;
 
     use super::*;
-
-    #[test]
-    fn a_pausing_menu_takes_the_frames_world_time_and_without_one_it_passes() {
-        assert_eq!(world_seconds(true, 0.5), 0.0);
-        assert_eq!(world_seconds(false, 0.5), 0.5);
-    }
 
     #[test]
     fn entity_ids_are_the_fnv1a_64_hash_of_the_form_key() {
