@@ -213,6 +213,7 @@ fn report<T>(
     };
     match error {
         ContainerMenuError::EmptyPane(_)
+        | ContainerMenuError::NoSelection(_)
         | ContainerMenuError::QuantityOpen
         | ContainerMenuError::NoQuantity => {
             tracing::debug!("container screen {what} ignored: {error}");

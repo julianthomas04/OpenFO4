@@ -81,6 +81,16 @@ fn settled_focus(focus: Pane, lens: [usize; 2]) -> Pane {
     }
 }
 
+/// The filter a pane steps to from `filter`, `step` filters on at a time (negative: back), wrapping
+/// past either end: the first whose count in `lens` (by filter) is above zero, `filter` itself
+/// last; `None` when no filter lists a stack.
+fn next_listing_filter(filter: usize, step: i32, lens: &[usize]) -> Option<usize> {
+    let count = lens.len() as i64;
+    (1..=count)
+        .map(|times| (filter as i64 + i64::from(step) * times).rem_euclid(count) as usize)
+        .find(|candidate| lens[*candidate] > 0)
+}
+
 /// A set of inventory categories: what one filter shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct CategorySet(u8);
@@ -152,10 +162,23 @@ impl Default for ContainerMenuRules {
 /// One pane's own state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct PaneState {
-    /// The selected row; a row of the pane while it lists any.
-    selected: usize,
+    /// The selected row, a row of the pane while it lists any; `None` while it selects none, the
+    /// movie's `selectedIndex` of -1.
+    selected: Option<usize>,
     filter: usize,
     sort: SortMode,
+}
+
+impl PaneState {
+    /// Puts the pane on `filter`; its sort mode stays where the filter offers it, else it goes back
+    /// to the filter's first.
+    fn show_filter(&mut self, filter: usize, filters: &[CategorySet]) {
+        self.filter = filter;
+        let modes = filters[filter].sort_modes();
+        if !modes.contains(&self.sort) {
+            self.sort = modes[0];
+        }
+    }
 }
 
 /// The quantity menu: how many units of which pane's stack a transfer moves.
@@ -209,10 +232,13 @@ impl<'a> ContainerMenuSnapshot<'a> {
     }
 
     /// The selected row of `pane`: only the focused pane has one, while it lists stacks, as the
-    /// movie's `SwitchLists` sets the `selectedIndex` of the list losing the focus to -1.
+    /// movie's `SwitchLists` sets the `selectedIndex` of the list losing the focus to -1, and while
+    /// it selects one.
     pub fn selected(&self, pane: Pane) -> Option<usize> {
-        (pane == self.focus && !self.stacks(pane).is_empty())
-            .then_some(self.panes[pane.index()].selected)
+        if pane != self.focus || self.stacks(pane).is_empty() {
+            return None;
+        }
+        self.panes[pane.index()].selected
     }
 
     /// The stack selected in `pane`, if it has a selection.
@@ -240,7 +266,7 @@ impl<'a> ContainerMenuSnapshot<'a> {
         container: &'a [InventoryItem],
     ) -> Self {
         let pane = PaneState {
-            selected: 0,
+            selected: Some(0),
             filter: 0,
             sort: SortMode::default(),
         };
@@ -294,6 +320,8 @@ pub enum ContainerMenuError {
     NotOpen,
     #[error("the {0:?} pane lists no stack")]
     EmptyPane(Pane),
+    #[error("the {0:?} pane selects no stack")]
+    NoSelection(Pane),
     #[error("the quantity menu is open")]
     QuantityOpen,
     #[error("the quantity menu is not open")]
@@ -345,7 +373,7 @@ impl SimWorld {
         let pane = |pane: Pane| {
             let filter = rules.start_filters[pane.index()];
             PaneState {
-                selected: 0,
+                selected: Some(0),
                 filter,
                 sort: rules.filters[filter].sort_modes()[0],
             }
@@ -400,6 +428,10 @@ impl SimWorld {
 
     /// Moves the selection of the focused pane `step` stacks down (negative: up), stopping at its
     /// first and last stack; true when it moved. Nothing moves while the quantity menu is open.
+    /// Assumption, unmeasured: from no selection a step down reaches the first row and a step up
+    /// moves nothing, the direct reading of a selected index of -1 under the list's
+    /// `moveSelectionUp`, which moves only above row 0
+    /// (`Shared.AS3.BSScrollingList.moveSelectionUp#selectedIndex>` 0).
     pub fn move_container_menu_selection(&mut self, step: i32) -> bool {
         let Some(session) = self.list_session() else {
             return false;
@@ -408,9 +440,12 @@ impl SimWorld {
         let Some(last) = self.pane_lens(session)[focus.index()].checked_sub(1) else {
             return false;
         };
-        let current = session.panes[focus.index()].selected;
-        let target = current.saturating_add_signed(step as isize).min(last);
-        self.select_in_pane(focus, target)
+        let target = match session.panes[focus.index()].selected {
+            Some(row) => row.saturating_add_signed(step as isize),
+            None if step > 0 => step as usize - 1,
+            None => return false,
+        };
+        self.select_in_pane(focus, target.min(last))
     }
 
     /// The pointer entered `row` of `pane`: that pane takes the focus and selects the row, the
@@ -429,28 +464,38 @@ impl SimWorld {
         self.select_in_pane(pane, row) || focus_changed
     }
 
-    /// Moves the focused pane `step` filters on (negative: back), wrapping past either end, onto
-    /// its first row; its sort mode stays where the new filter offers it, else it goes back to
-    /// the filter's first. True when the filter changed. Assumption, unmeasured, pending vanilla
-    /// capture: the direct reading of the movie's `changeItemFilter`, which wraps the index and
-    /// selects the first entry; a filter that lists nothing is shown empty.
+    /// Moves the focused pane `step` filters on (negative: back), wrapping past either end and
+    /// passing over every filter that lists nothing; its sort mode stays where the new filter
+    /// offers it, else it goes back to the filter's first. The selection keeps its row, or the last
+    /// row of a shorter list; a pane that selected none selects its first row, as the movie's
+    /// `changeItemFilter` sets a selected clip index of -1 to 0
+    /// (`ContainerMenu.changeItemFilter#$1.selectedClipIndex==` -1,
+    /// `#$1.selectedClipIndex=` 0). True when the filter changed; a pane that lists nothing on any
+    /// filter keeps its own. Measured in the original, job 20261214-1809-cl_xfer_click: from a
+    /// container holding only junk the next filter was the junk one, the four empty filters
+    /// between passed over (part `cl_xfer_filter`, frame `ef_next`), and the selection kept its
+    /// row across filter changes, clamped to a shorter list's last (part `cl_xfer_nav`, frames
+    /// `nav_c_f01` to `nav_c_f03`; part `cl_xfer_filter`, frame `ef_prev`).
     pub fn cycle_container_menu_filter(&mut self, step: i32) -> bool {
+        let Some(session) = self.list_session() else {
+            return false;
+        };
+        let focus = session.focus;
+        let lens = self.filter_lens(session, focus);
+        let current = session.panes[focus.index()].filter;
+        let Some(filter) =
+            next_listing_filter(current, step, &lens).filter(|filter| *filter != current)
+        else {
+            return false;
+        };
         let filters = self.container_menu_rules.filters.clone();
-        let count = filters.len();
         self.session_mut(|session| {
-            if session.quantity.is_some() || count < 2 {
-                return false;
-            }
-            let pane = &mut session.panes[session.focus.index()];
-            pane.filter = (pane.filter as i64 + i64::from(step)).rem_euclid(count as i64) as usize;
-            pane.selected = 0;
-            let modes = filters[pane.filter].sort_modes();
-            if !modes.contains(&pane.sort) {
-                pane.sort = modes[0];
-            }
-            true
-        })
-        .unwrap_or(false)
+            let pane = &mut session.panes[focus.index()];
+            pane.show_filter(filter, &filters);
+            let last = lens[filter] - 1;
+            pane.selected = Some(pane.selected.map_or(0, |row| row.min(last)));
+        });
+        true
     }
 
     /// Moves the focused pane on to the next sort mode its filter offers. False while the quantity
@@ -509,9 +554,12 @@ impl SimWorld {
             return Err(ContainerMenuError::QuantityOpen);
         }
         let focus = session.focus;
+        if self.pane_lens(session)[focus.index()] == 0 {
+            return Err(ContainerMenuError::EmptyPane(focus));
+        }
         let stack = self
             .selected_stack(session, focus)
-            .ok_or(ContainerMenuError::EmptyPane(focus))?;
+            .ok_or(ContainerMenuError::NoSelection(focus))?;
         Ok((focus, stack.id, stack.count))
     }
 
@@ -656,23 +704,35 @@ impl SimWorld {
     }
 
     /// Keeps each pane on a filter that lists stacks, its selection on one of its rows and the
-    /// focus off an empty pane. Assumption, unmeasured, pending vanilla capture: the direct
-    /// reading of the movie's `ValidateListHighlight`, which puts a list that shows nothing back
-    /// on the filter it starts on.
+    /// focus off an empty pane. A pane whose filter lists nothing any more moves on to the next
+    /// filter that lists stacks, as the movie's `ValidateListHighlight` steps it one filter on
+    /// (`ContainerMenu.ValidateListHighlight#changeItemFilter(1)` 1), and selects none; the focus
+    /// stays. Measured in the original, job 20261214-1809-cl_xfer_click, part `cl_xfer_filter`,
+    /// frames `tf_take_a`, `tf_take_b`: the container's only weapon taken under the weapons filter,
+    /// its list showed the aid filter's one stack with no selection bar, its header kept the
+    /// arrows. Assumption, unmeasured: the player's pane does the same, and a pane left without
+    /// any stack goes back to the filter it starts on, the movie's
+    /// `ContainerMenu.ValidateListHighlight#uiContainerFilterIndex=` 0.
     fn settle_container_menu(&mut self) {
         let Some(session) = self.container_menu.as_ref() else {
             return;
         };
         let start = self.container_menu_rules.start_filters;
         let lens = self.pane_lens(session);
+        let filter_lens =
+            [Pane::Player, Pane::Container].map(|pane| self.filter_lens(session, pane));
         let filters = self.container_menu_rules.filters.clone();
         self.session_mut(|session| {
             for (index, pane) in session.panes.iter_mut().enumerate() {
-                if lens[index] == 0 && pane.filter != start[index] {
-                    pane.filter = start[index];
-                    if !filters[pane.filter].sort_modes().contains(&pane.sort) {
-                        pane.sort = filters[pane.filter].sort_modes()[0];
+                if lens[index] > 0 {
+                    continue;
+                }
+                match next_listing_filter(pane.filter, 1, &filter_lens[index]) {
+                    Some(filter) => {
+                        pane.show_filter(filter, &filters);
+                        pane.selected = None;
                     }
+                    None => pane.show_filter(start[index], &filters),
                 }
             }
         });
@@ -691,7 +751,7 @@ impl SimWorld {
         let lens = self.pane_lens(session);
         self.session_mut(|session| {
             for (pane, len) in session.panes.iter_mut().zip(lens) {
-                pane.selected = pane.selected.min(len.saturating_sub(1));
+                pane.selected = pane.selected.map(|row| row.min(len.saturating_sub(1)));
             }
             session.focus = settled_focus(session.focus, lens);
         });
@@ -700,8 +760,8 @@ impl SimWorld {
     fn select_in_pane(&mut self, pane: Pane, row: usize) -> bool {
         self.session_mut(|session| {
             let selected = &mut session.panes[pane.index()].selected;
-            let moved = *selected != row;
-            *selected = row;
+            let moved = *selected != Some(row);
+            *selected = Some(row);
             moved
         })
         .unwrap_or(false)
@@ -724,21 +784,45 @@ impl SimWorld {
         self.container_menu.as_mut().map(change)
     }
 
+    /// What `pane` lists from; a container never filled holds nothing.
+    fn pane_inventory(&self, session: &ContainerMenuSession, pane: Pane) -> Option<&Inventory> {
+        match pane {
+            Pane::Player => Some(&self.pipboy.inventory),
+            Pane::Container => self.containers.filled(&session.ref_key),
+        }
+    }
+
     fn listed_panes(&self, session: &ContainerMenuSession) -> [Vec<&InventoryItem>; 2] {
         let rules = &self.container_menu_rules;
-        [
-            listed(&self.pipboy.inventory, rules, session.panes[0]),
-            self.containers
-                .filled(&session.ref_key)
-                .map_or_else(Vec::new, |contents| {
-                    listed(contents, rules, session.panes[1])
-                }),
-        ]
+        [Pane::Player, Pane::Container].map(|pane| {
+            self.pane_inventory(session, pane)
+                .map_or_else(Vec::new, |inventory| {
+                    listed(inventory, rules, session.panes[pane.index()])
+                })
+        })
+    }
+
+    /// How many stacks `pane` lists on each filter, by filter.
+    fn filter_lens(&self, session: &ContainerMenuSession, pane: Pane) -> Vec<usize> {
+        let inventory = self.pane_inventory(session, pane);
+        self.container_menu_rules
+            .filters
+            .iter()
+            .map(|shows| {
+                inventory.map_or(0, |inventory| {
+                    inventory
+                        .items
+                        .iter()
+                        .filter(|stack| shows.contains(stack.category))
+                        .count()
+                })
+            })
+            .collect()
     }
 
     fn selected_stack(&self, session: &ContainerMenuSession, pane: Pane) -> Option<&InventoryItem> {
         self.listed_panes(session)[pane.index()]
-            .get(session.panes[pane.index()].selected)
+            .get(session.panes[pane.index()].selected?)
             .copied()
     }
 
@@ -1292,7 +1376,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_filter_shows_only_its_categories_and_cycling_wraps_onto_the_first_row() {
+    fn a_filter_shows_only_its_categories_and_cycling_wraps_and_clamps_the_selection() {
         let mut sim = open_on(vec![entry(GIZMO, 1), entry(SPROCKET, 1), entry(PISTOL, 1)]);
         sim.move_container_menu_selection(2);
 
@@ -1315,15 +1399,108 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_filter_left_without_stacks_by_a_transfer_goes_back_to_the_one_it_started_on() {
-        let mut sim = open_on(vec![entry(GIZMO, 1), entry(PISTOL, 1)]);
+    fn the_next_listing_filter_passes_over_empty_ones_either_way_and_wraps() {
+        let lens = [3, 0, 2, 0];
+
+        assert_eq!(next_listing_filter(0, 1, &lens), Some(2));
+        assert_eq!(next_listing_filter(2, 1, &lens), Some(0));
+        assert_eq!(next_listing_filter(0, -1, &lens), Some(2));
+        assert_eq!(next_listing_filter(1, -1, &lens), Some(0));
+        assert_eq!(
+            next_listing_filter(0, 1, &[3, 0, 0]),
+            Some(0),
+            "itself last"
+        );
+        assert_eq!(next_listing_filter(1, 1, &[0, 0, 0]), None);
+    }
+
+    #[test]
+    fn cycling_passes_over_the_filters_that_list_nothing() {
+        let mut sim = open_on(vec![entry(SPROCKET, 1)]);
+        let filter = |sim: &SimWorld| sim.container_menu().unwrap().filter(Pane::Container);
+
+        assert!(sim.cycle_container_menu_filter(1));
+        assert_eq!(filter(&sim), JUNK, "the weapons list nothing");
+        assert!(sim.cycle_container_menu_filter(-1));
+        assert_eq!(filter(&sim), ALL);
+        assert!(sim.cycle_container_menu_filter(-1));
+        assert_eq!(filter(&sim), JUNK);
+    }
+
+    #[test]
+    fn a_pane_listing_nothing_keeps_its_filter() {
+        let mut sim = open_on(vec![]);
+        sim.pipboy.inventory.items.clear();
+
+        assert_eq!(focus(&sim), Pane::Player);
+        assert!(!sim.cycle_container_menu_filter(1));
+        assert_eq!(sim.container_menu().unwrap().filter(Pane::Player), ALL);
+    }
+
+    #[test]
+    fn a_filter_change_keeps_the_selected_row_or_the_last_of_a_shorter_list() {
+        let mut sim = open_on(vec![entry(GIZMO, 1), entry(PISTOL, 1), entry(SPROCKET, 1)]);
+        sim.containers.inventories_mut(BIN_REF).items[0].category = InventoryCategory::Weapons;
+        sim.move_container_menu_selection(1);
+
+        assert!(sim.cycle_container_menu_filter(1));
+        assert_eq!(
+            names(&sim, Pane::Container),
+            [stack("Flux Gizmo", 1), stack("Pistol", 1)]
+        );
+        assert_eq!(selected(&sim, Pane::Container), Some(1), "kept");
+
+        assert!(sim.cycle_container_menu_filter(1));
+        assert_eq!(names(&sim, Pane::Container), [stack("Quill Sprocket", 1)]);
+        assert_eq!(selected(&sim, Pane::Container), Some(0), "clamped");
+    }
+
+    /// The bin of a gizmo, a pistol and a sprocket on the weapons filter, its pistol taken.
+    fn bin_emptied_under_the_weapons_filter() -> SimWorld {
+        let mut sim = open_on(vec![entry(GIZMO, 1), entry(PISTOL, 1), entry(SPROCKET, 1)]);
+        sim.cycle_container_menu_filter(1);
+        sim.transfer_container_menu_selection().unwrap();
+        sim
+    }
+
+    #[test]
+    fn a_filter_emptied_by_a_transfer_moves_on_to_the_next_listing_one_selecting_none() {
+        let mut sim = bin_emptied_under_the_weapons_filter();
+
+        let menu = sim.container_menu().unwrap();
+        assert_eq!(menu.filter(Pane::Container), JUNK);
+        assert_eq!(menu.focus, Pane::Container);
+        assert_eq!(names(&sim, Pane::Container), [stack("Quill Sprocket", 1)]);
+        assert_eq!(selected(&sim, Pane::Container), None);
+        assert_eq!(
+            sim.transfer_container_menu_selection(),
+            Err(ContainerMenuError::NoSelection(Pane::Container))
+        );
+        assert!(!sim.move_container_menu_selection(-1), "up selects nothing");
+        assert!(sim.move_container_menu_selection(1));
+        assert_eq!(selected(&sim, Pane::Container), Some(0));
+    }
+
+    #[test]
+    fn a_filter_change_from_no_selection_selects_the_first_row() {
+        let mut sim = bin_emptied_under_the_weapons_filter();
+
+        assert!(sim.cycle_container_menu_filter(1));
+
+        assert_eq!(sim.container_menu().unwrap().filter(Pane::Container), ALL);
+        assert_eq!(selected(&sim, Pane::Container), Some(0));
+    }
+
+    #[test]
+    fn a_pane_left_without_any_stack_goes_back_to_its_start_filter_and_gives_up_the_focus() {
+        let mut sim = open_on(vec![entry(PISTOL, 1)]);
         sim.cycle_container_menu_filter(1);
 
         sim.transfer_container_menu_selection().unwrap();
 
         let menu = sim.container_menu().unwrap();
         assert_eq!(menu.filter(Pane::Container), ALL);
-        assert_eq!(names(&sim, Pane::Container), [stack("Flux Gizmo", 1)]);
+        assert_eq!(menu.focus, Pane::Player);
     }
 
     #[test]
