@@ -191,6 +191,9 @@ impl KinematicBodies {
         }
         if let Some(owned) = self.by_cell.get_mut(&grid) {
             owned.retain(|owned| *owned != entity);
+            if owned.is_empty() {
+                self.by_cell.remove(&grid);
+            }
         }
         true
     }
@@ -288,6 +291,22 @@ mod tests {
         assert_eq!(attach(&mut bodies, &mut world, &shapes, Vec3::ZERO), 2);
         assert_eq!(world.bodies.len(), 2);
         assert_eq!(world.colliders.len(), 3);
+    }
+
+    #[test]
+    fn removing_the_only_entity_of_a_cell_leaves_the_cell_owning_nothing() {
+        let mut world = PhysicsWorld::new();
+        let mut bodies = KinematicBodies::default();
+        attach(&mut bodies, &mut world, &[door_shape(Some(1))], Vec3::ZERO);
+
+        assert!(bodies.remove_entity(&mut world, CELL, DOOR));
+
+        assert_eq!(world.bodies.len(), 0);
+        assert!(!bodies.remove_entity(&mut world, CELL, DOOR));
+        assert!(
+            !bodies.remove_cell(&mut world, CELL),
+            "nothing is left for the cell to remove"
+        );
     }
 
     #[test]

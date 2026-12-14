@@ -3464,7 +3464,6 @@ mod script_visibility_attack {
     /// The stated limit leaves a ragdoll in the world when its reference is hidden; showing it
     /// must not build a second one whose first is then never removed with its cell.
     #[test]
-    #[ignore = "open defect: showing a ragdoll-capable reference replaces its ragdoll slot and leaks the old colliders"]
     fn a_ragdoll_reference_hidden_and_shown_leaves_nothing_behind_when_its_cell_unloads() {
         let dir = tempfile::tempdir().unwrap();
         let sidecar = ragdoll_sidecar(dir.path());
