@@ -64,6 +64,7 @@ mod material_rebuild;
 pub mod mega_buffer;
 pub mod menu;
 mod menu_frame;
+mod menu_session;
 pub mod mouse_capture;
 pub mod navmesh_overlay;
 mod new_game;
@@ -234,6 +235,7 @@ use crate::rendering::{
 };
 use crate::sim::collision_box::CollisionBox;
 use crate::sim::commands::{ClockEdit, WeatherEdit};
+use crate::sim::menu::Menu;
 use crate::sim::pipboy::PipBoyAction;
 use crate::sim::quick_loot::{AimedContainer, QuickLootTakeError};
 use crate::sim::{
@@ -275,6 +277,7 @@ use load_transition::{
 use loading_screen::{GradeSource, LoadingScene};
 use material_rebuild::MaterialDirt;
 use menu::{MenuRenderer, OverlayForeground, PanelContent};
+use menu_session::{MenuChange, MenuSession};
 use particles::CameraBasis;
 use pick_settings::PickSettings;
 use pipboy_key::{PipboyKey, PipboyKeyHost, PipboyKeyInput, TabEvent};
@@ -922,9 +925,7 @@ pub struct State {
     capture: Option<PipBoyCapture>,
     /// The single-screenshot session when `OPENFO4_SHOT` is set.
     shot: Option<shot::ShotSession>,
-    pipboy_was_open: bool,
-    /// Whether the mouse was captured when the Pip-Boy opened, to restore on close.
-    capture_before_pipboy: bool,
+    menu_session: MenuSession,
     // Game flow: boot, main menu, spawn picker, loading overlay, reveal.
     flow: GameFlow,
     // Silent (`None`) when the audio device cannot be opened.
@@ -2605,8 +2606,7 @@ impl State {
             pipboy_env,
             capture,
             shot,
-            pipboy_was_open: false,
-            capture_before_pipboy: false,
+            menu_session: MenuSession::default(),
             flow,
             audio,
             foot_surface,
@@ -4399,9 +4399,10 @@ impl State {
 
         self.apply_pipboy_env();
         self.drive_pipboy_capture(dt);
-        let pipboy_open = self.sim.pipboy_snapshot().model.open;
-        self.sync_pipboy_session(pipboy_open);
-        // The world stands still behind the Pip-Boy: render-side clocks get no time.
+        let open_menu = self.sim.open_menu();
+        let pipboy_open = open_menu == Some(Menu::PipBoy);
+        self.sync_menu_session();
+        // The world stands still behind a pausing menu: render-side clocks get no time.
         let world_dt = self.sim.world_dt(dt);
         self.world_seconds += world_dt;
         self.sim.advance_world_clock(ClockFrame {
@@ -4649,15 +4650,16 @@ impl State {
         };
         let mut hud_snapshot = self.sim.hud_snapshot();
         hud_snapshot.visible = self.hud_shown(&hud_snapshot);
-        if pipboy_open {
-            self.hud.update_over_pipboy(
-                &hud_snapshot,
-                dt,
-                self.config.width,
-                self.config.height,
-            )?;
-        } else {
-            self.hud.update(
+        match open_menu {
+            Some(Menu::PipBoy) => {
+                self.hud.update_over_pipboy(
+                    &hud_snapshot,
+                    dt,
+                    self.config.width,
+                    self.config.height,
+                )?;
+            }
+            None => self.hud.update(
                 &hud_snapshot,
                 aim_hud.activate,
                 aimed_hud,
@@ -4665,7 +4667,7 @@ impl State {
                 dt,
                 self.config.width,
                 self.config.height,
-            )?;
+            )?,
         }
 
         drop(hud_span);
@@ -5196,9 +5198,21 @@ impl State {
         }
     }
 
+    /// The menu that owns the keyboard and mouse, if any.
+    pub fn open_menu(&self) -> Option<Menu> {
+        self.sim.open_menu()
+    }
+
     /// Whether the Pip-Boy is up and owns the keyboard and mouse.
     pub fn pipboy_open(&self) -> bool {
-        self.sim.pipboy_snapshot().model.open
+        self.open_menu() == Some(Menu::PipBoy)
+    }
+
+    /// Offers a window event to `menu`, the open one; `true` when it consumed the event.
+    pub fn handle_menu_event(&mut self, menu: Menu, event: &winit::event::WindowEvent) -> bool {
+        match menu {
+            Menu::PipBoy => self.handle_pipboy_event(event),
+        }
     }
 
     /// Offers a window event to the Pip-Boy; `true` when it consumed the event.
@@ -5207,7 +5221,7 @@ impl State {
         self.pipboy.observe_window_event(event);
     }
 
-    pub fn handle_pipboy_event(&mut self, event: &winit::event::WindowEvent) -> bool {
+    fn handle_pipboy_event(&mut self, event: &winit::event::WindowEvent) -> bool {
         let consumed = self
             .pipboy
             .handle_window_event(event, &self.sim.pipboy_snapshot());
@@ -5291,24 +5305,28 @@ impl State {
         }
     }
 
-    /// Follows the model's open flag: opening frees the mouse, drops the carried body, the fly
-    /// camera's keys and the developer menu's keyboard focus, and closing restores the capture the
-    /// player had. The walking keys stay: the sim holds the player still until the arm is down, and
-    /// the Pip-Boy's key events keep them current meanwhile (`track_walk_key`).
-    fn sync_pipboy_session(&mut self, open: bool) {
-        if open == self.pipboy_was_open {
+    /// Follows the open menu: opening one frees the mouse, drops the carried body, the fly
+    /// camera's keys and the developer menu's keyboard focus, closing the last restores the capture
+    /// the player had. The walking keys stay: the sim holds the player still until the arm is
+    /// down, and the Pip-Boy's key events keep them current meanwhile (	rack_walk_key).
+    fn sync_menu_session(&mut self) {
+        let change = self
+            .menu_session
+            .sync(self.sim.open_menu(), self.mouse_capture.is_locked());
+        let Some(change) = change else {
             return;
-        }
-        self.pipboy_was_open = open;
+        };
         pipboy_key::follow(self, PipboyKeyInput::MenuChanged);
-        if open {
-            self.capture_before_pipboy = self.mouse_capture.is_locked();
-            self.mouse_capture.set_locked(false);
-            self.debug_ui.release_keyboard_focus();
-            self.walk_keys.release_modifier_edges();
-            self.release_carry_and_fly_keys();
-        } else {
-            self.mouse_capture.set_locked(self.capture_before_pipboy);
+        match change {
+            MenuChange::Opened => {
+                self.mouse_capture.set_locked(false);
+                self.debug_ui.release_keyboard_focus();
+                self.walk_keys.release_modifier_edges();
+                self.release_carry_and_fly_keys();
+            }
+            MenuChange::Closed { restore_capture } => {
+                self.mouse_capture.set_locked(restore_capture);
+            }
         }
         self.mouse_capture.apply(&self.window);
     }

@@ -377,7 +377,7 @@ impl ApplicationHandler for App {
             return;
         };
         if let winit::event::DeviceEvent::MouseMotion { delta: (dx, dy) } = event
-            && !state.pipboy_open()
+            && state.open_menu().is_none()
             && !state.replay_owns_input()
         {
             state.handle_mouse_motion(dx, dy);

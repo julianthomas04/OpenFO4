@@ -24,6 +24,7 @@ pub mod inventory;
 mod inventory_event;
 mod kinematic;
 pub mod limb;
+pub mod menu;
 mod mirror;
 pub mod mouse_look;
 mod physics;
@@ -385,6 +386,11 @@ impl SimWorld {
         self.weather.as_ref().map(WeatherCycle::snapshot)
     }
 
+    /// The menu open over the world, if any.
+    pub fn open_menu(&self) -> Option<menu::Menu> {
+        self.pipboy.open.then_some(menu::Menu::PipBoy)
+    }
+
     /// The seconds of world time a frame of `dt` seconds carries: none while the Pip-Boy pauses
     /// the world.
     pub fn world_dt(&self, dt: f32) -> f32 {
@@ -591,7 +597,7 @@ impl SimWorld {
 
     fn grab_body(&mut self, entity: EntityId) {
         let placed = self.player.spawned && self.player.pending_spawn.is_none();
-        let grabbed = if self.pipboy.open || self.fold_hold {
+        let grabbed = if self.paused_by_menu() || self.fold_hold {
             Err(GrabRefusal::SimulationPaused)
         } else if placed {
             self.physics.grab(entity, self.player.eye(), self.view())
@@ -762,7 +768,7 @@ impl SimWorld {
                 count: stack.count,
             });
         }
-        if self.pipboy.open {
+        if self.open_menu().is_some() {
             self.physics.release(ReleaseReason::MenuOpened);
         }
     }
@@ -813,6 +819,7 @@ impl SimWorld {
             animation.observe_look(self.input.yaw, self.input.pitch, frame_dt);
         }
         if self.world_paused() {
+            self.accumulator = 0.0;
             self.steps_last_tick = 0;
             self.animate_player_while_paused(frame_dt);
             return;
@@ -1456,7 +1463,6 @@ mod tests {
     /// Without an animated player there is no raise to wait for: the Pip-Boy pauses the world as
     /// soon as it opens. The animated player's timing is tested in `player_anim`.
     #[test]
-    fn without_an_animated_player_no_steps_run_while_the_pipboy_is_open() {
         let mut sim = SimWorld::new(
             PlayerMovement::default(),
             EyeHeights::default(),

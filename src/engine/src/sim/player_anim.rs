@@ -510,7 +510,7 @@ impl SimWorld {
     /// `pipboyDown`). Vanilla walks on there with a key held across the close, while the lowering
     /// clip still plays (`self-animation_pipboy-research-4.md`, section 2).
     pub(super) fn pipboy_holds_player(&self) -> bool {
-        self.pipboy.open
+        self.open_menu().is_some()
             || self
                 .stepping_animation()
                 .is_some_and(|animation| animation.animator.pipboy_holds_slot())
@@ -530,7 +530,7 @@ impl SimWorld {
     /// Pip-Boy (vanilla stops it with the Tab release, not at the end of the raise), until the close
     /// is accepted; it runs again while the arm lowers the Pip-Boy.
     pub(super) fn world_paused(&self) -> bool {
-        self.pipboy.open
+        self.open_menu().is_some_and(super::menu::Menu::pauses_world)
     }
 
     /// Names of the dominant active states of the player's graph, from the root down.
