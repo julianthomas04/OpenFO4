@@ -79,6 +79,19 @@ pub fn value_text(value: f32, precision: u8, percent: bool) -> String {
     text
 }
 
+/// Gives every stat line of `entries` `precision` decimals, for a menu whose card keeps the same
+/// decimals for every number; a difference that no longer shows at them is dropped.
+pub fn set_precision(entries: &mut [CardEntry], precision: u8) {
+    for entry in entries {
+        if let CardEntry::Standard(line) | CardEntry::Timed(line) = entry {
+            line.precision = precision;
+            line.comparison = line
+                .comparison
+                .filter(|comparison| difference_shows(comparison.difference, precision));
+        }
+    }
+}
+
 fn comparison(own: f32, other: Option<f32>, precision: u8) -> Option<Comparison> {
     let other = other?;
     let difference = own - other;
@@ -286,6 +299,38 @@ mod tests {
         assert_eq!(value_text(6.0, 2, false), "6");
         assert_eq!(value_text(0.5, 0, true), "0%");
         assert_eq!(value_text(12.0, 0, false), "12");
+    }
+
+    #[test]
+    fn a_card_at_no_decimals_cuts_every_number_and_drops_a_difference_below_one() {
+        let line = |value: f32, difference: f32| StatLine {
+            label: "$x".to_owned(),
+            value,
+            precision: 1,
+            percent: false,
+            comparison: Some(Comparison {
+                difference,
+                rating: 1,
+            }),
+        };
+        let mut entries = vec![
+            CardEntry::Standard(line(0.1, 0.5)),
+            CardEntry::Timed(line(2.5, 1.5)),
+        ];
+
+        set_precision(&mut entries, 0);
+
+        let shown: Vec<(String, bool)> = entries
+            .iter()
+            .map(|entry| match entry {
+                CardEntry::Standard(line) | CardEntry::Timed(line) => (
+                    value_text(line.value, line.precision, line.percent),
+                    line.comparison.is_some(),
+                ),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(shown, [("0".to_owned(), false), ("2".to_owned(), true)]);
     }
 
     #[test]

@@ -12,7 +12,6 @@ use winit::event::{ElementState, MouseButton, WindowEvent};
 use super::hints::{EquipHint, HintInputs};
 use super::input::{ScreenAction, wheel_step};
 use super::layout::{ContainerMenuLayout, PaneLayout};
-use super::squash::SquashX;
 use super::texts::caps_text;
 use crate::assets::pipboy_art::{ArtLibrary, FixedArt, Icon};
 use crate::game_flow::WheelAccumulator;
@@ -349,8 +348,11 @@ impl ContainerMenuScreen {
         self.art.set_scale(fit.scale);
         self.ctx.set_pixels_per_point(fit.scale);
         let menu_transform = TSTransform::from_translation(fit.origin_points() + offset);
+        let card_transform =
+            card_scaling(self.screen.card.anchor.to_pos2(), self.screen.card_scale);
         self.ctx.set_transform_layer(layer(), menu_transform);
-        self.ctx.set_transform_layer(card_layer(), menu_transform);
+        self.ctx
+            .set_transform_layer(card_layer(), menu_transform * card_transform);
         let raw_input = RawInput {
             screen_rect: Some(fit.screen_rect_points(window_px)),
             ..RawInput::default()
@@ -361,9 +363,10 @@ impl ContainerMenuScreen {
             let mut painter = ctx.layer_painter(layer()).with_clip_rect(clip);
             painter.multiply_opacity(alpha);
             self.draw(&painter, snapshot);
-            let mut card_painter = ctx.layer_painter(card_layer()).with_clip_rect(clip);
+            let card_clip = card_transform.inverse() * clip;
+            let mut card_painter = ctx.layer_painter(card_layer()).with_clip_rect(card_clip);
             card_painter.multiply_opacity(alpha);
-            self.paint_card(&ctx, &card_painter, snapshot);
+            self.paint_card(&card_painter, snapshot);
             self.paint_hints(&ctx, snapshot);
         });
         PaintedFrame { output, fit }
@@ -397,32 +400,26 @@ impl ContainerMenuScreen {
         }
     }
 
-    /// Paints the item card of the focused pane's selected stack into the card's own layer, then
-    /// scales that layer along x as the constructor's `ItemCard_mc.scaleX` scales the card. The
-    /// card hides while the quantity menu is open, as `OpenQuantityMenu` hides it. Assumption,
-    /// unmeasured, pending vanilla capture: the card shows the focused pane's selection, the
-    /// direct reading of `UpdateItemDisplay`, and compares it with what the player has equipped,
-    /// as the Pip-Boy's card does.
-    fn paint_card(
-        &mut self,
-        ctx: &egui::Context,
-        painter: &Painter,
-        snapshot: &ContainerMenuSnapshot<'_>,
-    ) {
+    /// Paints the item card of the focused pane's selected stack into the card's own layer,
+    /// which [`card_scaling`] scales. The card hides while the quantity menu is open, as
+    /// `OpenQuantityMenu` hides it. Assumption, unmeasured, pending vanilla capture: the card
+    /// shows the focused pane's selection, the direct reading of `UpdateItemDisplay`, and
+    /// compares it with what the player has equipped, as the Pip-Boy's card does.
+    fn paint_card(&mut self, painter: &Painter, snapshot: &ContainerMenuSnapshot<'_>) {
         if snapshot.quantity.is_some() {
             return;
         }
         let Some(stack) = snapshot.selected_stack(snapshot.focus) else {
             return;
         };
-        let from = ctx.graphics_mut(|graphics| graphics.entry(card_layer()).next_idx());
         let inventory = snapshot.player_inventory;
-        let entries = card_model::entries(
+        let mut entries = card_model::entries(
             stack,
             counterpart(inventory, stack),
             inventory,
             snapshot.tagged_components,
         );
+        card_model::set_precision(&mut entries, self.screen.card_precision);
         let card = &self.screen.card;
         let rules = &self.screen.pane(snapshot.focus).list.rules;
         let placed = card::plan(painter, &self.layout, card, rules, &entries);
@@ -443,11 +440,6 @@ impl ContainerMenuScreen {
             &entries,
             &placed,
         );
-        SquashX {
-            origin_x: card.anchor.x,
-            scale_x: self.screen.card_scale_x,
-        }
-        .apply(ctx, card_layer(), from);
     }
 
     fn draw_pane(&mut self, painter: &Painter, snapshot: &ContainerMenuSnapshot<'_>, pane: Pane) {
@@ -559,6 +551,15 @@ impl ContainerMenuScreen {
     }
 }
 
+/// The card layer's scaling about the card's anchor, by `scale` on both axes. The constructor sets
+/// the card's `scaleX` to the literal; the original card is that much smaller across and down,
+/// its rows' pitch and its text alike (measured in the original, job 20261214-0953-cl_xfer_keys:
+/// row pitch 29.5 to 30 px at 1600x900 against 42.5 unscaled, glyphs of the same proportions),
+/// so the literal is read as the card's scale on both axes.
+fn card_scaling(anchor: Pos2, scale: f32) -> TSTransform {
+    TSTransform::new(anchor.to_vec2() * (1.0 - scale), scale)
+}
+
 /// The container art of a row marker the entry decorations place. The tagged-for-search marker
 /// has no state behind it on this screen and is never asked for.
 fn marker_art(icon: Icon) -> Option<FixedArt> {
@@ -632,17 +633,14 @@ mod tests {
         inventory
     }
 
-    /// How many glyph meshes a frame holds: the item card's texts, which its squash turned into
-    /// the meshes they are drawn as.
-    fn glyph_meshes(output: &egui::FullOutput) -> usize {
-        output
-            .shapes
-            .iter()
-            .filter(|clipped| {
-                matches!(&clipped.shape, egui::Shape::Mesh(mesh)
-                    if mesh.texture_id == egui::TextureId::default() && !mesh.is_empty())
-            })
-            .count()
+    #[test]
+    fn the_card_scales_alike_across_and_down_about_its_anchor() {
+        let scaling = card_scaling(Pos2::new(700.0, 480.0), 0.7);
+
+        assert_eq!(scaling * Pos2::new(700.0, 480.0), Pos2::new(700.0, 480.0));
+        let corner = scaling * Pos2::new(600.0, 380.0);
+        assert!((corner.x - 630.0).abs() < 1e-3, "{corner:?}");
+        assert!((corner.y - 410.0).abs() < 1e-3, "{corner:?}");
     }
 
     fn texts(output: &egui::FullOutput) -> Vec<String> {
@@ -713,7 +711,11 @@ mod tests {
             assert!(shown.contains(&expected), "{expected} in {shown:?}");
         }
 
-        assert!(glyph_meshes(&frame.output) > 0, "the card shows its rows");
+        let weight = translated("$wt");
+        assert!(
+            shown.contains(&weight),
+            "the card shows its rows: {shown:?}"
+        );
 
         let mut asking = snapshot.clone();
         let mut quantity = crate::sim::quantity::Quantity::new(container.items[1].id, 12, 1);
@@ -739,6 +741,6 @@ mod tests {
             !shown.iter().any(|text| *text == hint("$TAKE ALL")),
             "{shown:?}"
         );
-        assert_eq!(glyph_meshes(&frame.output), 0, "the card hides");
+        assert!(!shown.contains(&weight), "the card hides: {shown:?}");
     }
 }

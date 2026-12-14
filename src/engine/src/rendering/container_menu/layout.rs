@@ -27,6 +27,8 @@ use crate::ui_layout::{
 };
 
 pub const MOVIE: &str = "ContainerMenu";
+/// How many constants `PopulateEntry` assigns its decimals.
+const CARD_PRECISION_ASSIGNMENTS: usize = 2;
 /// The `TextFieldEx` auto-size mode that shrinks a field's text to fit.
 const SHRINK_MODE: &str = "shrink";
 
@@ -128,6 +130,8 @@ pub struct ContainerMenuKeys {
     pub card: CardKeys,
     /// The horizontal scale the constructor gives the card instance in code.
     pub card_scale_x: LiteralKey,
+    /// The decimals the card's entries keep: the constants its `PopulateEntry` gives them.
+    pub card_precision: LiteralKey,
 }
 
 key_check_fields!(ContainerMenuKeys {
@@ -148,6 +152,7 @@ key_check_fields!(ContainerMenuKeys {
     quantity,
     card,
     card_scale_x,
+    card_precision,
 });
 
 macro_rules! menu_path {
@@ -250,6 +255,11 @@ pub static KEYS: ContainerMenuKeys = ContainerMenuKeys {
     quantity: QuantityKeys::of(MOVIE),
     card: CardKeys::of(MOVIE, menu_path!("ItemCard_mc")),
     card_scale_x: LiteralKey::new(MOVIE, "ContainerMenu.<init>#ItemCard_mc.scaleX=", 1),
+    card_precision: LiteralKey::new(
+        MOVIE,
+        "Components.ItemCard_Entry.PopulateEntry#$4=",
+        CARD_PRECISION_ASSIGNMENTS,
+    ),
 };
 
 fn validate(layout: &UiLayout) -> Result<(), UiLayoutError> {
@@ -448,6 +458,26 @@ pub struct PlayerInfoLayout {
     pub caps_box: OutlinedShape,
 }
 
+/// The decimals the card's numbers keep. `PopulateEntry` cuts a number's text after its decimal
+/// point plus that many digits, and the only values the script gives the count are its
+/// constants, all equal (measured in the original, job 20261214-0953-cl_xfer_keys: a Stimpak of
+/// weight 0.1 shows weight 0).
+fn card_precision(layout: &UiLayout) -> Result<u8, UiLayoutError> {
+    let key = &KEYS.card_precision;
+    let values = (0..CARD_PRECISION_ASSIGNMENTS)
+        .map(|index| layout.lit_whole(key, index))
+        .collect::<Result<Vec<_>, _>>()?;
+    let unresolved = |reason: String| UiLayoutError::unresolved(key.movie, key.path, reason);
+    match values.as_slice() {
+        [first, rest @ ..] if rest.iter().all(|value| value == first) => {
+            u8::try_from(*first).map_err(|_| unresolved(format!("{first} decimals")))
+        }
+        _ => Err(unresolved(format!(
+            "the card's decimals differ between assignments: {values:?}"
+        ))),
+    }
+}
+
 /// The whole screen resolved, in the menu clip's space.
 pub struct ContainerMenuLayout {
     pub stage: Vec2,
@@ -463,9 +493,11 @@ pub struct ContainerMenuLayout {
     pub sounds: ScreenSounds<String>,
     pub quantity: QuantityLayout,
     /// The item card, drawn at its authored size and then scaled about its anchor by
-    /// `card_scale_x` along x alone.
+    /// `card_scale` on both axes.
     pub card: CardLayout,
-    pub card_scale_x: f32,
+    pub card_scale: f32,
+    /// The decimals every number of the card keeps.
+    pub card_precision: u8,
 }
 
 impl ContainerMenuLayout {
@@ -498,7 +530,8 @@ impl ContainerMenuLayout {
             sounds: KEYS.sounds.resolve(layout)?,
             quantity,
             card: CardLayout::resolve(layout, &KEYS.card)?,
-            card_scale_x: layout.lit_number(&KEYS.card_scale_x, 0)? as f32,
+            card_scale: layout.lit_number(&KEYS.card_scale_x, 0)? as f32,
+            card_precision: card_precision(layout)?,
         })
     }
 
@@ -544,5 +577,6 @@ mod tests {
         assert_eq!(screen.pane(Pane::Container).list.max_items(), 10);
         assert_eq!(screen.pane(Pane::Player).list.max_items(), 9);
         assert_eq!(screen.intro.at(60.0).1, 1.0);
+        assert_eq!(screen.card_precision, 0);
     }
 }
