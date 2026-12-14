@@ -172,7 +172,7 @@ impl SimWorld {
     }
 
     /// The marks for the compass: one per reference an alias holds that a displayed, unfinished
-    /// objective of a running quest points at, where the world facts know its position. The
+    /// objective of a running quest that has not completed or failed points at, where the world facts know its position. The
     /// conditions of an objective target are not evaluated yet (to measure), a location alias
     /// and the player have no mark, and a mark in another cell than the player's is not told
     /// apart from one in the same cell.
@@ -183,7 +183,8 @@ impl SimWorld {
             let Some(view) = self.quests.state_view(&key) else {
                 continue;
             };
-            if !view.running || !visible_to_player(record, &view) {
+            let ended = view.completed || view.failed;
+            if !view.running || ended || !visible_to_player(record, &view) {
                 continue;
             }
             for (&objective, flags) in view.objectives {
