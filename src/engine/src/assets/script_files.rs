@@ -509,4 +509,155 @@ mod tests {
             read.waiting_bytes
         );
     }
+
+    // Attack tests of fix round 3 (review of 0d7f156..0aecc4d).
+
+    /// Four cell workers read ahead overlapping sets of large and small scripts, past the waiting
+    /// bytes many times, while the machine takes each script once. Nothing hangs, the machine gets
+    /// every script's own bytes, and the waiting bytes are exactly the bytes of the waiting
+    /// scripts, each once in the arrival order.
+    #[test]
+    fn workers_and_the_machine_at_once_never_hang_and_keep_the_byte_accounting_exact() {
+        use crate::random::{RandomSource, SplitMix64};
+        use std::collections::HashSet;
+        use std::sync::mpsc;
+        const BLOBS: usize = 24;
+        const BLOB_BYTES: usize = 3 * 1024 * 1024;
+        let blob_name = |index: usize| format!("Blob{index}");
+        let mut files: Vec<(&'static str, Vec<u8>)> = (0..BLOBS)
+            .map(|index| {
+                let name: &'static str = Box::leak(blob_name(index).into_boxed_str());
+                #[expect(clippy::cast_possible_truncation, reason = "BLOBS is below 256")]
+                (name, vec![index as u8; BLOB_BYTES])
+            })
+            .collect();
+        files.extend([
+            ("A", reaching("A", "B")),
+            ("B", reaching("B", "C")),
+            ("C", reaching("C", "Blob0")),
+        ]);
+        let expected: HashMap<String, Vec<u8>> = files
+            .iter()
+            .map(|(name, bytes)| (name.to_ascii_lowercase(), bytes.clone()))
+            .collect();
+        let (_, source) = counted_files(files);
+        let prefetch = Arc::new(ScriptPrefetch::new(source));
+        let names: Vec<String> = expected.keys().cloned().collect();
+
+        let (done, finished) = mpsc::channel();
+        let mut workers = Vec::new();
+        for seed in 0..4_u64 {
+            let (prefetch, names, done) = (Arc::clone(&prefetch), names.clone(), done.clone());
+            workers.push(std::thread::spawn(move || {
+                let mut random = SplitMix64::new(seed);
+                for _ in 0..40 {
+                    let cell: Vec<&str> = (0..4)
+                        .map(|_| names[random.below(names.len())].as_str())
+                        .collect();
+                    prefetch.read_ahead(cell, SCRIPT_REACH);
+                }
+                done.send(()).unwrap();
+            }));
+        }
+        let machine = {
+            let (prefetch, names, done) = (Arc::clone(&prefetch), names.clone(), done.clone());
+            std::thread::spawn(move || {
+                let mut random = SplitMix64::new(99);
+                let mut known = HashSet::new();
+                let mut got = Vec::new();
+                for _ in 0..200 {
+                    let name = &names[random.below(names.len())];
+                    if known.insert(name.clone()) {
+                        got.push((name.clone(), prefetch.load(name)));
+                    }
+                }
+                done.send(()).unwrap();
+                got
+            })
+        };
+        for _ in 0..5 {
+            finished
+                .recv_timeout(std::time::Duration::from_secs(120))
+                .expect("a worker or the machine hangs");
+        }
+        for worker in workers {
+            worker.join().unwrap();
+        }
+        let got = machine.join().unwrap();
+
+        for (name, bytes) in got {
+            assert_eq!(bytes.as_ref(), Some(&expected[&name]), "{name}");
+        }
+        let read = prefetch.lock();
+        let waiting: Vec<(&String, usize)> = read
+            .scripts
+            .iter()
+            .filter_map(|(name, entry)| match entry {
+                Entry::Waiting { bytes, .. } => Some((name, bytes.as_ref().map_or(0, Vec::len))),
+                Entry::Reading | Entry::Taken => None,
+            })
+            .collect();
+        assert_eq!(
+            read.waiting_bytes,
+            waiting.iter().map(|(_, bytes)| bytes).sum::<usize>()
+        );
+        assert!(read.waiting_bytes <= MAX_WAITING_BYTES);
+        for (name, _) in &waiting {
+            assert_eq!(
+                read.arrival.iter().filter(|queued| queued == name).count(),
+                1,
+                "{name}"
+            );
+        }
+        assert!(
+            !read
+                .scripts
+                .values()
+                .any(|entry| matches!(entry, Entry::Reading))
+        );
+    }
+
+    /// A worker reads `Mid` as a script one step away from its attached one (reach 1) while
+    /// another cell attaches `Mid` itself (reach 2). The second read ahead skips it as being
+    /// read, so `Mid` ends followed one step: `Deeper`, two steps from the attached `Mid`, is
+    /// never read ahead and the machine reads it on the frame thread.
+    #[test]
+    #[ignore = "open defect: a script being read when another cell reaches it with more reach is followed only as far as the first reader asked"]
+    fn a_script_reached_with_more_reach_while_it_is_being_read_is_followed_that_far() {
+        use std::sync::mpsc;
+        let (reading, started) = mpsc::channel::<()>();
+        let (release, gate) = mpsc::channel::<()>();
+        let gate = Mutex::new(gate);
+        let files = vec![
+            ("Mid", reaching("Mid", "Deep")),
+            ("Deep", reaching("Deep", "Deeper")),
+            ("Deeper", reaching("Deeper", "Deepest")),
+        ];
+        let reading = Mutex::new(reading);
+        let source = move |name: &str| {
+            if name.eq_ignore_ascii_case("Mid") {
+                reading.lock().unwrap().send(()).unwrap();
+                gate.lock().unwrap().recv().unwrap();
+            }
+            files
+                .iter()
+                .find(|(file, _)| file.eq_ignore_ascii_case(name))
+                .map(|(_, bytes)| bytes.clone())
+        };
+        let prefetch = Arc::new(ScriptPrefetch::new(source));
+        let first = {
+            let prefetch = Arc::clone(&prefetch);
+            std::thread::spawn(move || prefetch.read_ahead(["Mid"], 1))
+        };
+        started.recv().unwrap();
+
+        prefetch.read_ahead(["Mid"], SCRIPT_REACH);
+        release.send(()).unwrap();
+        first.join().unwrap();
+
+        assert!(
+            prefetch.outline("Deeper").is_some(),
+            "Deeper was not read ahead"
+        );
+    }
 }

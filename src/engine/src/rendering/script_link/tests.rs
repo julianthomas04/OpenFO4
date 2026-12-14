@@ -1771,3 +1771,109 @@ fn the_reference_base_types_read_ahead_at_start_up_leave_the_machine_start_nothi
 
     assert_eq!(prefetch.reads_on_demand(), 0);
 }
+
+// Attack tests of fix round 3 (review of 0d7f156..0aecc4d).
+
+/// A step of the split-load property test: a cell worker reads the enable state (`Read`) and the
+/// cell is drawn later with what it read (`Promote`), scripts and the player acting in between.
+#[derive(Debug, Clone, Copy)]
+enum SplitStep {
+    Read,
+    Promote,
+    Unload,
+    SetEnabled(bool),
+    Take,
+    Run,
+}
+
+fn split_step_strategy() -> impl proptest::strategy::Strategy<Value = SplitStep> {
+    use proptest::prelude::*;
+    prop_oneof![
+        Just(SplitStep::Read),
+        Just(SplitStep::Promote),
+        Just(SplitStep::Unload),
+        any::<bool>().prop_map(SplitStep::SetEnabled),
+        Just(SplitStep::Take),
+        Just(SplitStep::Run),
+    ]
+}
+
+proptest::proptest! {
+    /// The load split as the streamer runs it: the worker reads the enable state, then the cell
+    /// is drawn from that read, or dropped unseen when it unloads first. Whatever scripts enable
+    /// or disable around both, and whether the player takes the reference: `OnLoad` and
+    /// `OnUnload` alternate starting with `OnLoad`, and `Is3DLoaded` is true exactly while the
+    /// engine has the reference's 3D in the world.
+    #[test]
+    fn onload_and_onunload_pair_whatever_happens_between_the_worker_read_and_the_draw(
+        initially_enabled in proptest::bool::ANY,
+        steps in proptest::collection::vec(split_step_strategy(), 1..30),
+    ) {
+        use crate::papyrus::HostView;
+        let mut link = link_with(base_types().add(lifecycle()));
+        let placements = vec![placement("R", initially_enabled)];
+        let scripts = HashMap::from([("R".to_owned(), vec![attached("Lifecycle")])]);
+        let mut engine = EngineRef::default();
+        let mut read: Option<Arc<HashMap<String, bool>>> = None;
+        let mut drawn_cell: Option<Arc<CellScripts>> = None;
+        let mut heard = Vec::new();
+        for step in steps.iter().copied().chain([SplitStep::Unload, SplitStep::Run]) {
+            match step {
+                SplitStep::Read if drawn_cell.is_none() && read.is_none() => {
+                    read = Some(link.world.enable_snapshot());
+                }
+                SplitStep::Promote => {
+                    if let Some(enable_state) = read.take() {
+                        let cell = Arc::new(CellScripts {
+                            placements: placements.clone(),
+                            scripts: scripts.clone(),
+                            linked: HashMap::new(),
+                            enable_state,
+                        });
+                        engine = EngineRef {
+                            cell_drawn: true,
+                            built: cell.built(&cell.placements[0]),
+                            hidden: false,
+                        };
+                        let stale = link.apply_cell_events(vec![ScriptCellEvent::Loaded(Arc::clone(&cell))]);
+                        let hides = stale.into_iter().map(EngineAction::Hide).collect();
+                        engine_applies(&mut link, &mut engine, hides);
+                        drawn_cell = Some(cell);
+                    }
+                }
+                SplitStep::Unload => {
+                    read = None;
+                    if let Some(cell) = drawn_cell.take() {
+                        engine.cell_drawn = false;
+                        link.apply_cell_events(vec![ScriptCellEvent::Unloaded(cell)]);
+                    }
+                }
+                SplitStep::SetEnabled(enabled) => {
+                    let actions = link.apply(vec![crate::papyrus::ScriptEffect::SetEnabled {
+                        target: super::identity("R"),
+                        enabled,
+                    }]);
+                    engine_applies(&mut link, &mut engine, actions);
+                }
+                SplitStep::Take if engine.cell_drawn && engine.built && !engine.hidden => {
+                    engine.built = false;
+                    link.taken("R", &player_form().identity);
+                }
+                SplitStep::Run => heard.extend(run(&mut link)),
+                SplitStep::Read | SplitStep::Take => {}
+            }
+            let engine_has_3d = engine.cell_drawn && engine.built && !engine.hidden;
+            proptest::prop_assert_eq!(
+                link.world.is_3d_loaded(&super::identity("R")),
+                engine_has_3d,
+                "after {:?} in {:?}", step, steps
+            );
+        }
+        let lifecycle = only_lifecycle(&heard);
+        let alternates = lifecycle
+            .iter()
+            .enumerate()
+            .all(|(index, event)| *event == message(if index % 2 == 0 { "OnLoad" } else { "OnUnload" }));
+        proptest::prop_assert!(alternates && lifecycle.len().is_multiple_of(2), "{:?} from {:?}", lifecycle, steps);
+    }
+}

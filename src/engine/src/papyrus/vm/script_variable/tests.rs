@@ -325,3 +325,71 @@ fn asking_about_a_form_property_makes_the_form_known_to_no_one() {
     let forms = &harness.vm.machine().world.forms;
     assert_eq!(forms.find(&identity("000ABC:Fallout4.esm")), None);
 }
+
+// Attack tests of fix round 3 (review of 0d7f156..0aecc4d).
+
+/// Asking about a property declared as a script type loads only the asked script: not the
+/// declared type's script, which an attach would load to learn the form's native type.
+#[test]
+fn asking_about_a_property_of_a_script_type_loads_only_the_asked_script() {
+    let scripts = Scripts::with_base_types()
+        .add(script("Quest").parent("ScriptObject"))
+        .add(script("MainQuestScript").parent("Quest"))
+        .add(
+            script("Linked")
+                .parent("ObjectReference")
+                .variable(
+                    "::Owner_var",
+                    "MainQuestScript",
+                    crate::papyrus::test_pex::none(),
+                )
+                .auto_property("Owner", "MainQuestScript", "::Owner_var"),
+        );
+    let mut harness = Harness::new(scripts);
+    let owner = PropertyInput {
+        name: "Owner".to_owned(),
+        value: PropertyValue::Object {
+            form: "000ABC:Fallout4.esm".to_owned(),
+            alias: None,
+        },
+    };
+
+    let answer = ask(&mut harness, Some(&[owner]), "Linked", "::Owner_var");
+
+    assert_eq!(
+        answer,
+        ScriptVariable::Value(VariableValue::Form("000ABC:Fallout4.esm".to_owned()))
+    );
+    assert!(harness.vm.is_known("Linked"));
+    assert!(!harness.vm.is_known("MainQuestScript"));
+}
+
+/// An object variable whose property the reference leaves empty answers None, and a property
+/// of the parent script set on the child's attachment answers through the child.
+#[test]
+fn an_empty_object_property_is_none_and_a_parent_property_counts_on_the_child() {
+    let scripts = guard_scripts().add(
+        script("Linked")
+            .parent("Guard")
+            .variable(
+                "::Target_var",
+                "ObjectReference",
+                crate::papyrus::test_pex::none(),
+            )
+            .auto_property("Target", "ObjectReference", "::Target_var"),
+    );
+    let mut harness = Harness::new(scripts);
+    let attached = [
+        PropertyInput {
+            name: "Target".to_owned(),
+            value: PropertyValue::None,
+        },
+        int_property("work", 4),
+    ];
+
+    let target = ask(&mut harness, Some(&attached), "Linked", "::Target_var");
+    let work = ask(&mut harness, Some(&attached), "Linked", "::WORK_var");
+
+    assert_eq!(target, ScriptVariable::Value(VariableValue::None));
+    assert_eq!(work, ScriptVariable::Value(VariableValue::Int(4)));
+}

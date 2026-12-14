@@ -3599,4 +3599,91 @@ mod script_visibility_attack {
                 .remove_cell(&mut context.world, GROUND_CELL)
         );
     }
+
+    // Attack tests of fix round 3 (review of 0d7f156..0aecc4d).
+
+    const UPPER_RIDER_REF: &str = "0F7B03:Test.esm";
+
+    /// Two riders stacked on the widget built from `widget` and `shape`, all asleep after they
+    /// settled. Returns the riders' resting heights.
+    fn sleeping_stack_on(
+        widget: ObjectColliderGroup,
+        shape: PartShape,
+    ) -> (PhysicsContext, [f32; 2]) {
+        let mut batch = ground_batch();
+        batch.objects.push(widget);
+        batch.objects.push(object_group(
+            RIDER_PATH,
+            vec![
+                placement(RIDER_REF, WIDGET_AT + Vec3::new(0.0, 2.0, 0.0)),
+                placement(UPPER_RIDER_REF, WIDGET_AT + Vec3::new(0.0, 4.0, 0.0)),
+            ],
+            true,
+            Some(CRATE_MASS),
+        ));
+        let baked = bake(
+            &batch,
+            &[
+                (WIDGET_PATH, vec![shape]),
+                (RIDER_PATH, vec![box_shape(1.0)]),
+            ],
+        );
+        let mut context = sleeping_context();
+        context.add_cell(GROUND_CELL, &batch, Some(&baked));
+        context.set_physics_center(GROUND_CELL, 2);
+        run_ticks(&mut context, 200);
+        let heights = [RIDER_REF, UPPER_RIDER_REF].map(|rider| {
+            let probe = body_probe(&context, refr_entity_id(rider));
+            assert!(probe.sleeping, "{rider} settled asleep");
+            probe.translation.y
+        });
+        (context, heights)
+    }
+
+    /// A sleeping stack of two falls when a script disables what it rests on, whatever kind of
+    /// body or collider that is: static, moving, pinned or an animated (kinematic) part.
+    #[test]
+    fn a_sleeping_stack_falls_when_its_support_of_any_kind_is_removed() {
+        use crate::sim::physics::test_support::pinned_group;
+        let at = || vec![placement(WIDGET_REF, WIDGET_AT)];
+        let animated_part = PartShape {
+            joint: Some(1),
+            ..box_shape(1.0)
+        };
+        let supports = [
+            (
+                "static",
+                object_group(WIDGET_PATH, at(), false, None),
+                box_shape(1.0),
+            ),
+            (
+                "moving",
+                object_group(WIDGET_PATH, at(), true, Some(CRATE_MASS)),
+                box_shape(1.0),
+            ),
+            ("pinned", pinned_group(WIDGET_PATH, at()), box_shape(1.0)),
+            (
+                "kinematic",
+                object_group(WIDGET_PATH, at(), false, None),
+                animated_part,
+            ),
+        ];
+        for (kind, widget, shape) in supports {
+            let (mut context, resting) = sleeping_stack_on(widget, shape);
+
+            assert!(
+                context.remove_ref_colliders(GROUND_CELL, WIDGET_REF),
+                "{kind}"
+            );
+            run_ticks(&mut context, 60);
+
+            for (rider, rest) in [RIDER_REF, UPPER_RIDER_REF].into_iter().zip(resting) {
+                let height = body_probe(&context, refr_entity_id(rider)).translation.y;
+                assert!(
+                    height < rest - 1.0,
+                    "{kind}: {rider} stayed at {height} (rested at {rest})"
+                );
+            }
+        }
+    }
 }
