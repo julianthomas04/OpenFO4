@@ -615,6 +615,31 @@ fn the_fast_draw_after_the_pipboy_repeats_and_a_normal_draw_still_draws_normally
     assert_arm(&actor, GUN_EQUIP);
 }
 
+/// The Pip-Boy graph does not declare the look damper's output, so a turn's damped value is not
+/// carried through the Pip-Boy: the graph that returns starts it from its initial 0 instead of
+/// decaying the value frozen when the Pip-Boy went in (suite C, S20: the returned weapon drifted
+/// 24 px while `TurnDeltaSmoothedDamped` held 100.33).
+#[test]
+fn a_turn_damped_before_the_pipboy_is_not_carried_through_it() {
+    let mut actor = actor();
+    let turning = LocomotionSignals {
+        turn_input: 1.0,
+        ..standing()
+    };
+    actor.run(0.4, turning, &[]);
+    let damped = |actor: &Actor| actor.animator.variable("TurnDeltaSmoothedDamped").unwrap();
+    assert!(damped(&actor) > 50.0, "{}", damped(&actor));
+
+    actor.idle(1.5, &[ActorCommand::PipboyOpen]);
+    actor.idle(DT, &[ActorCommand::PipboyClose]);
+    while !actor.events.contains(&ActorEvent::PipboyLowered) {
+        actor.idle(DT, &[]);
+    }
+    actor.idle(DT, &[]);
+    assert_arm(&actor, UNARMED_IDLE);
+    assert_eq!(damped(&actor), 0.0);
+}
+
 /// Vanilla ignores a Pip-Boy press while the arm raises or lowers; it does not hold it back
 /// (capture `game-harness_selfanim-pipboy-timing-capture.md`: segments 04-07, a second Tab 0.25 s
 /// into the raise leaves the arm up; segments 08-11, a Tab 0.15 s and 0.3 s into the lower is lost).

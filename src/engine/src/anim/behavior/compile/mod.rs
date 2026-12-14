@@ -13,7 +13,7 @@ use std::sync::Arc;
 use super::clips::BehaviorResolver;
 use super::format::{BehaviorFile, CharacterFile, EffectEventMode, ProjectFile, SCHEMA_VERSION};
 use super::graph::{CompiledBehavior, Node, NodeId, NodeKind, Role};
-use super::names::{MaskId, NameTable, NameTableBuilder, VariableStore};
+use super::names::{MaskId, NameTable, NameTableBuilder, VariableId, VariableStore};
 use super::report::{GraphReport, Issue, NodeLabel};
 use crate::anim::pose_ops::BoneWeights;
 use crate::anim::skeleton::Skeleton;
@@ -57,6 +57,7 @@ pub fn compile(
         report: GraphReport::default(),
         stack: Vec::new(),
         character_arrays: HashMap::new(),
+        declared_variables: Vec::new(),
     };
     if let Some(character) = character {
         if character.schema != SCHEMA_VERSION {
@@ -93,6 +94,7 @@ pub(super) fn compile_swapped(
         report: GraphReport::default(),
         stack: Vec::new(),
         character_arrays: HashMap::new(),
+        declared_variables: Vec::new(),
     };
     compiler.finish(file, Arc::clone(&base.skeleton))
 }
@@ -117,6 +119,8 @@ struct Compiler<'a> {
     /// Normalized source paths of the graphs being compiled, outermost first.
     stack: Vec<String>,
     character_arrays: HashMap<i32, CharacterArray>,
+    /// Variables the compiled files declare, in declaration order, repeats included.
+    declared_variables: Vec<VariableId>,
 }
 
 fn normalized_path(path: &str) -> String {
@@ -144,12 +148,16 @@ impl Compiler<'_> {
                 issue,
             })?;
         let (names, initial_values) = self.names.finish();
+        let mut declared_variables = self.declared_variables;
+        declared_variables.sort_unstable();
+        declared_variables.dedup();
         Ok(CompiledBehavior {
             nodes: self.nodes,
             graph_files: self.graph_files,
             root: root_id,
             names,
             initial_values,
+            declared_variables,
             masks: self.masks,
             rest_pose: skeleton.rest_pose().to_vec(),
             skeleton,

@@ -10,7 +10,7 @@ use super::format::VariableType;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct EventId(pub u32);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct VariableId(pub u32);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -314,6 +314,10 @@ impl VariableStore {
 
     pub fn variable(&self, id: VariableId) -> Value {
         self.variables[id.0 as usize]
+    }
+
+    pub fn variable_count(&self) -> usize {
+        self.variables.len()
     }
 
     /// The variable's value, `None` for an id this store has no slot for.

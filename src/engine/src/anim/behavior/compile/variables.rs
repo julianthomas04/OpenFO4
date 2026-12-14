@@ -151,6 +151,7 @@ impl Compiler<'_> {
                     },
                 );
             }
+            self.declared_variables.push(id);
             scope
                 .variables
                 .push((id, conflict.map_or(variable.ty, |c| c.declared)));

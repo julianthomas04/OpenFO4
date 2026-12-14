@@ -592,6 +592,9 @@ pub struct CompiledBehavior {
     pub(super) root: NodeId,
     pub(super) names: NameTable,
     pub(super) initial_values: VariableStore,
+    /// The variables this behavior's own files declare, sorted. A swap puts every other variable
+    /// back to its initial value.
+    pub(super) declared_variables: Vec<VariableId>,
     pub(super) masks: Vec<BoneWeights>,
     pub(super) rest_pose: Vec<Trs>,
     pub(super) skeleton: Arc<Skeleton>,

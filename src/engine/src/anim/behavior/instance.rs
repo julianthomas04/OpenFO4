@@ -49,6 +49,8 @@ pub struct BehaviorInstance {
     behavior: Arc<CompiledBehavior>,
     states: Vec<NodeState>,
     variables: VariableStore,
+    /// Each variable's initial value, as the first graph that declares it gives it.
+    initial_values: Vec<Value>,
     /// The root's names extended by every swapped-in graph.
     names: NameTable,
     /// Graphs compiled for swapping, by normalized behavior name.
@@ -71,11 +73,13 @@ impl BehaviorInstance {
     pub fn new(behavior: Arc<CompiledBehavior>, seed: u64, clips: &mut dyn ClipSource) -> Self {
         let states = new_states(&behavior);
         let variables = behavior.initial_values.clone();
+        let initial_values = all_values(&variables);
         let names = behavior.names.clone();
         let mut instance = Self {
             behavior,
             states,
             variables,
+            initial_values,
             names,
             swap_cache: HashMap::new(),
             clip_report: GraphReport::default(),
@@ -105,6 +109,9 @@ impl BehaviorInstance {
     /// whose clips `clips` resolves. Compiled graphs are cached per name, so swapping back and
     /// forth only rebinds clips. The swap takes effect at the next tick as a hard switch: the old
     /// graph deactivates and the new one starts fresh, reading variables written in that tick.
+    /// Every variable the new graph does not declare goes back to its initial value now, as
+    /// vanilla's weapon graph finds `iSyncWeaponDrawState` at its initial value after the Pip-Boy
+    /// graph, which does not declare it, stood in between.
     /// Returns the swapped graph's load and clip issues.
     pub fn swap_graph(
         &mut self,
@@ -124,6 +131,7 @@ impl BehaviorInstance {
             return Err(SwapError::NoSwapNode);
         }
         let compiled = self.compiled_swap(raw_behavior_name, behaviors)?;
+        self.reset_undeclared(&compiled);
         let mut report = compiled.report.clone();
         let mut states = new_states(&compiled);
         report.extend(&bind_clip_states(&compiled, &mut states, clips));
@@ -162,8 +170,29 @@ impl BehaviorInstance {
         );
         self.names = compiled.names.clone();
         self.variables = compiled.initial_values.clone();
+        // Variables new to the instance hold their declared initial values in the fresh store.
+        let known = self.initial_values.len();
+        self.initial_values
+            .extend(all_values(&self.variables).into_iter().skip(known));
         self.swap_cache.insert(key, Arc::clone(&compiled));
         Ok(compiled)
+    }
+
+    fn reset_undeclared(&mut self, incoming: &CompiledBehavior) {
+        for (index, &initial) in self.initial_values.iter().enumerate() {
+            let id = VariableId(index as u32);
+            if incoming.declared_variables.binary_search(&id).is_ok() {
+                continue;
+            }
+            if let Err(error) = self.variables.set_variable(id, initial) {
+                warn_once(&format!("behavior-swap-reset:{index}"), || {
+                    format!(
+                        "behavior: variable '{}' cannot go back to its initial value on a swap: {error}",
+                        self.names.variable_name(id)
+                    )
+                });
+            }
+        }
     }
 
     /// Names of the root graph and of every graph swapped in so far; ids in [`AnimOutput`] and
@@ -340,6 +369,12 @@ impl BehaviorInstance {
         std::mem::swap(&mut out.graph_events, &mut self.scratch.all_raised);
         Ok(())
     }
+}
+
+fn all_values(store: &VariableStore) -> Vec<Value> {
+    (0..store.variable_count())
+        .map(|index| store.variable(VariableId(index as u32)))
+        .collect()
 }
 
 fn new_states(behavior: &CompiledBehavior) -> Vec<NodeState> {

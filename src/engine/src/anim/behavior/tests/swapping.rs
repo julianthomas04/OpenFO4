@@ -149,6 +149,80 @@ fn a_swapped_graph_takes_its_bound_variables_once_per_tick_even_when_it_raises_a
     }
 }
 
+/// A graph that declares `iLevel` (initial 3) and nothing else.
+fn level_graph(file: &str) -> BehaviorFile {
+    let mut graph = Graph::new(file);
+    graph.variable("iLevel", "int32", json!(3));
+    let clip = graph.clip("Clip", "Firing.hkx", "looping");
+    graph.file(clip)
+}
+
+/// A graph that declares no variable.
+fn bare_graph(file: &str) -> BehaviorFile {
+    let mut graph = Graph::new(file);
+    let clip = graph.clip("Clip", "Firing.hkx", "looping");
+    graph.file(clip)
+}
+
+/// The rule the Pip-Boy's graph shows in vanilla (`iSyncWeaponDrawState`, which it does not
+/// declare, is back at its initial value when the weapon graph returns): a swap puts every
+/// variable the incoming graph does not declare back to its initial value, the root's as well as
+/// one only an earlier swapped graph declares; variables it declares keep their values.
+#[test]
+fn a_swap_resets_the_variables_the_incoming_graph_does_not_declare() {
+    const LEVEL: &str = "Behaviors\\Level.hkx";
+    const BARE: &str = "Behaviors\\Bare.hkx";
+    let mut behaviors = TestBehaviors::default()
+        .with(LEVEL, level_graph("Behaviors/Level.hkx"))
+        .with(BARE, bare_graph("Behaviors/Bare.hkx"));
+    let mut instance = instance(&swap_root(), &mut clips());
+    instance
+        .swap_graph(LEVEL, &mut behaviors, &mut clips())
+        .unwrap();
+    let level = variable(&instance, "iLevel");
+    let speed = variable(&instance, "Speed");
+    instance
+        .tick(
+            0.1,
+            &[(level, Value::Int(7)), (speed, Value::Real(2.0))],
+            &[],
+        )
+        .unwrap();
+
+    instance
+        .swap_graph(LEVEL, &mut behaviors, &mut clips())
+        .unwrap();
+    tick(&mut instance, 0.1);
+    assert_eq!(instance.variables().variable(level), Value::Int(7));
+    assert_eq!(instance.variables().variable(speed), Value::Real(0.0));
+
+    instance
+        .tick(0.1, &[(speed, Value::Real(2.0))], &[])
+        .unwrap();
+    instance
+        .swap_graph(BARE, &mut behaviors, &mut clips())
+        .unwrap();
+    tick(&mut instance, 0.1);
+    assert_eq!(instance.variables().variable(level), Value::Int(3));
+    assert_eq!(instance.variables().variable(speed), Value::Real(0.0));
+}
+
+/// A variable both graphs declare carries over the swap: the start state it names is taken.
+#[test]
+fn a_variable_both_graphs_declare_keeps_its_value_over_a_swap() {
+    let mut instance = instance(&swap_root(), &mut clips());
+    instance
+        .swap_graph(GUN, &mut behaviors(), &mut clips())
+        .unwrap();
+    let sync = variable(&instance, "iSyncState");
+    instance.tick(0.1, &[(sync, Value::Int(1))], &[]).unwrap();
+
+    instance
+        .swap_graph(MELEE, &mut behaviors(), &mut clips())
+        .unwrap();
+    assert_eq!(tick(&mut instance, 0.1).path(), ["Firing"]);
+}
+
 #[test]
 fn swap_errors_name_their_cause() {
     let mut graph = Graph::new("Behaviors/Plain.hkx");
