@@ -605,16 +605,22 @@ impl Machine {
             self.write(stack, dest, function.return_type.default_value())?;
             return Ok(Step::Continue);
         };
+        let mut posts = Vec::new();
         let mut call = NativeCall {
             self_value: callee.self_value.clone(),
             args,
             world: &mut self.world,
             host: context.host,
             effects: context.effects,
+            posts: &mut posts,
             random: self.random.as_mut(),
             latent_token: LatentToken(self.next_latent),
         };
-        match native(&mut call) {
+        let outcome = native(&mut call);
+        for (instance, delivery) in posts {
+            self.post_to_instance(instance, delivery);
+        }
+        match outcome {
             Ok(NativeOutcome::Return(value)) => {
                 self.write(stack, dest, value)?;
                 Ok(Step::Continue)

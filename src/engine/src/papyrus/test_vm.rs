@@ -100,7 +100,23 @@ fn base_types() -> Vec<ObjectBuilder> {
                     .param("afInterval", "Float")
                     .param("aiTimerID", "Int"),
             )
-            .function(native("CancelTimer").param("aiTimerID", "Int")),
+            .function(native("CancelTimer").param("aiTimerID", "Int"))
+            .function(
+                native("SendCustomEvent")
+                    .param("asEvent", "String")
+                    .param("akArgs", "Var[]"),
+            )
+            .function(
+                native("RegisterForCustomEvent")
+                    .param("akSender", "ScriptObject")
+                    .param("asEventName", "String"),
+            )
+            .function(
+                native("UnregisterForCustomEvent")
+                    .param("akSender", "ScriptObject")
+                    .param("asEventName", "String"),
+            )
+            .function(native("UnregisterForAllCustomEvents")),
         script("Form").parent("ScriptObject"),
         script("Keyword").parent("Form"),
         script("ObjectReference")

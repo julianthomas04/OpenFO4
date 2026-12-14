@@ -14,6 +14,7 @@ use std::collections::HashMap;
 use crate::random::RandomSource;
 
 use super::effects::{HostForm, HostIdentity, HostView, ScriptEffect};
+use super::events::Delivery;
 use super::name::Name;
 use super::object::{InstanceId, World};
 use super::scheduler::LatentToken;
@@ -48,6 +49,8 @@ pub(crate) enum NativeError {
     MissingArgument { index: usize },
     #[error("argument {index} is not an object")]
     NotAnObject { index: usize },
+    #[error("argument {index} is None")]
+    NoneArgument { index: usize },
     #[error("it was called without an object")]
     NoSelf,
     #[error("it needs a script instance, but was called on a form without one")]
@@ -61,6 +64,8 @@ pub(crate) struct NativeCall<'a> {
     pub world: &'a mut World,
     pub host: &'a dyn HostView,
     pub effects: &'a mut Vec<ScriptEffect>,
+    /// Events for script instances, each on a stack of its own once the native has returned.
+    pub posts: &'a mut Vec<(InstanceId, Delivery)>,
     pub random: &'a mut dyn RandomSource,
     /// The token of this call should it wait on the host; a native hands it to the host in the
     /// effect that starts the work and returns [`NativeOutcome::Host`] with it.
@@ -148,6 +153,12 @@ impl NativeCall<'_> {
         }
     }
 
+    /// An object argument that must not be None.
+    pub fn some_object(&self, index: usize) -> Result<ObjectValue, NativeError> {
+        self.object(index)?
+            .ok_or(NativeError::NoneArgument { index })
+    }
+
     pub fn self_object(&self) -> Result<ObjectValue, NativeError> {
         self.self_value.as_object().ok_or(NativeError::NoSelf)
     }
@@ -170,6 +181,10 @@ impl NativeCall<'_> {
 
     pub fn emit(&mut self, effect: ScriptEffect) {
         self.effects.push(effect);
+    }
+
+    pub fn post(&mut self, instance: InstanceId, delivery: Delivery) {
+        self.posts.push((instance, delivery));
     }
 }
 

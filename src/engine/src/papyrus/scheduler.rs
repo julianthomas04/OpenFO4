@@ -14,11 +14,11 @@ use std::time::{Duration, Instant};
 use super::class::FunctionDef;
 use super::code::Dest;
 use super::effects::{HostView, ScriptEffect};
+use super::events::Delivery;
 use super::machine::{ErrorKind, Machine};
-use super::name::Name;
 use super::object::InstanceId;
 use super::types::TypeRef;
-use super::value::Value;
+use super::value::{self, Value};
 
 /// A script stack. Ids are never reused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -142,8 +142,7 @@ pub(crate) enum StackState {
 
 pub(crate) struct EventEntry {
     pub instance: InstanceId,
-    pub event: Name,
-    pub args: Vec<Value>,
+    pub delivery: Delivery,
 }
 
 pub(crate) struct Frame {
@@ -260,7 +259,7 @@ impl Machine {
         effects
     }
 
-    pub fn spawn_event(&mut self, instance: InstanceId, event: Name, args: Vec<Value>) -> StackId {
+    pub fn spawn_event(&mut self, instance: InstanceId, delivery: Delivery) -> StackId {
         let id = StackId(self.next_stack);
         self.next_stack += 1;
         self.stacks.insert(
@@ -268,11 +267,7 @@ impl Machine {
             Stack {
                 id,
                 frames: Vec::new(),
-                entry: Some(EventEntry {
-                    instance,
-                    event,
-                    args,
-                }),
+                entry: Some(EventEntry { instance, delivery }),
                 result: None,
                 held: None,
                 state: StackState::Ready,
@@ -440,35 +435,51 @@ impl Machine {
         let Some(instance) = self.world.instances.get(entry.instance) else {
             return;
         };
-        let Some(function) = instance
-            .class
-            .function(&instance.state, &entry.event)
+        let Delivery {
+            event,
+            handler,
+            mut args,
+        } = entry.delivery;
+        let Some(function) = handler
+            .names(&event)
+            .iter()
+            .find_map(|name| instance.class.function(&instance.state, name))
             .cloned()
         else {
             return;
         };
         let problem = if function.is_native {
-            Some(format!("the handler of event {} is native", entry.event))
-        } else if entry.args.len() != function.params.len() {
-            Some(format!(
-                "event {} passes {} arguments, its handler takes {}",
-                entry.event,
-                entry.args.len(),
-                function.params.len()
+            Some((
+                ErrorKind::EventHandler,
+                format!("the handler of event {event} is native"),
+            ))
+        } else if args.len() != function.params.len() {
+            Some((
+                ErrorKind::EventHandler,
+                format!(
+                    "event {event} passes {} arguments, its handler takes {}",
+                    args.len(),
+                    function.params.len()
+                ),
             ))
         } else {
             None
         };
-        if let Some(problem) = problem {
-            self.report(stack, ErrorKind::EventHandler, &problem);
+        if let Some((kind, problem)) = problem {
+            self.report(stack, kind, &problem);
             return;
+        }
+        if handler.is_listener()
+            && let (Some(sender), Some(declared)) = (args.first_mut(), function.params.first())
+        {
+            *sender = value::cast(sender, declared, &mut self.objects());
         }
         let self_value = self.instance_object(entry.instance);
         stack.frames.push(Frame::script(
             function,
             Some(entry.instance),
             self_value,
-            entry.args,
+            args,
         ));
     }
 

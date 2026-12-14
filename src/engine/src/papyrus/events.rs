@@ -1,31 +1,83 @@
-//! Events: fan-out to the instances of a form, the `OnInit` gate and timers.
+//! Events: fan-out to the instances of a form and to the scripts listening to it, the `OnInit`
+//! gate and timers.
 
 use super::machine::Machine;
 use super::name::Name;
-use super::object::{FormHandle, InstanceId, QueuedEvent};
+use super::object::{FormHandle, InstanceId};
 use super::value::Value;
 
 const ON_TIMER: &str = "OnTimer";
+
+/// The prefix the compiler gives the functions that handle another object's events.
+const LISTENER_PREFIX: &str = "::remote_";
+
+/// Which function of an instance takes an event.
+#[derive(Clone)]
+pub(crate) enum Handler {
+    /// The function named as the event: an event of the instance's own form.
+    Own,
+    /// `::remote_<event>`, for a custom event the instance registered for; the event name is
+    /// already `<sending script>_<Event>`.
+    Custom(Name),
+}
+
+/// An event on its way to one instance.
+pub(crate) struct Delivery {
+    pub event: Name,
+    pub handler: Handler,
+    /// For a listener's handler the sender comes first; it is cast to the handler's first
+    /// parameter when the handler is chosen.
+    pub args: Vec<Value>,
+}
+
+impl Delivery {
+    pub fn own(event: Name, args: Vec<Value>) -> Self {
+        Self {
+            event,
+            handler: Handler::Own,
+            args,
+        }
+    }
+}
+
+impl Handler {
+    /// The custom event handler of `event`, as the compiler names it.
+    pub fn custom(event: &Name) -> Self {
+        Self::Custom(Name::new(&format!("{LISTENER_PREFIX}{event}")))
+    }
+
+    /// The names the handler may have, the one to try first first.
+    pub fn names<'a>(&'a self, event: &'a Name) -> &'a [Name] {
+        match self {
+            Self::Own => std::slice::from_ref(event),
+            Self::Custom(name) => std::slice::from_ref(name),
+        }
+    }
+
+    pub fn is_listener(&self) -> bool {
+        !matches!(self, Self::Own)
+    }
+}
 
 impl Machine {
     /// Sends an event to every instance attached to the form, in attachment order.
     pub fn post_event(&mut self, form: FormHandle, event: &Name, args: &[Value]) {
         let attached = self.world.forms.get(form).attached.clone();
         for instance in attached {
-            self.post_to_instance(instance, event.clone(), args.to_vec());
+            self.post_to_instance(instance, Delivery::own(event.clone(), args.to_vec()));
         }
     }
 
     /// Sends an event to one instance; it waits while the instance's `OnInit` has not returned.
-    pub fn post_to_instance(&mut self, instance: InstanceId, event: Name, args: Vec<Value>) {
+    pub fn post_to_instance(&mut self, instance: InstanceId, delivery: Delivery) {
         let Some(target) = self.world.instances.get_mut(instance) else {
             return;
         };
         if target.init_stack.is_some() {
-            target.deferred.push(QueuedEvent { name: event, args });
+            target.deferred.push(delivery);
             return;
         }
-        self.spawn_event(instance, event, args);
+        self.spawn_event(instance, delivery);
     }
 
     /// Opens the `OnInit` gate and sends the events that waited behind it, in order.
@@ -34,8 +86,8 @@ impl Machine {
             return;
         };
         target.init_stack = None;
-        for event in std::mem::take(&mut target.deferred) {
-            self.spawn_event(instance, event.name, event.args);
+        for delivery in std::mem::take(&mut target.deferred) {
+            self.spawn_event(instance, delivery);
         }
     }
 
@@ -54,7 +106,10 @@ impl Machine {
         }
         expired.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
         for (_, _, instance, timer) in expired {
-            self.post_to_instance(instance, Name::new(ON_TIMER), vec![Value::Int(timer)]);
+            self.post_to_instance(
+                instance,
+                Delivery::own(Name::new(ON_TIMER), vec![Value::Int(timer)]),
+            );
         }
     }
 }

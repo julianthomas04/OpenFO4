@@ -6,11 +6,13 @@ use std::rc::Rc;
 
 use crate::random::RandomSource;
 
+use super::events::Delivery;
 use super::library::{Library, LoadError};
 use super::name::Name;
 use super::natives::NativeTable;
 use super::object::{FormHandle, Instance, InstanceId, World};
 use super::properties::{self, PropertyInput};
+use super::registrations::Registry;
 use super::scheduler::{Stack, StackId};
 use super::value::{DescribeObject, ObjectModel, ObjectValue, Value};
 
@@ -208,7 +210,7 @@ impl Machine {
         let id = self.world.instances.insert(instance);
         self.apply_properties(id, properties);
         self.world.forms.get_mut(form).attached.push(id);
-        let init = self.spawn_event(id, Name::new(ON_INIT), Vec::new());
+        let init = self.spawn_event(id, Delivery::own(Name::new(ON_INIT), Vec::new()));
         self.stacks.get_mut(&init).expect("just spawned").init_of = Some(id);
         self.world
             .instances
@@ -221,10 +223,14 @@ impl Machine {
     /// Removes every instance attached to `form`.
     ///
     /// ASSUMED: every stack with a frame in a removed instance ends, and its queued events are
-    /// dropped; the object is gone, so nothing can continue in it.
+    /// dropped; the object is gone, so nothing can continue in it. Its registrations for other
+    /// objects' events go with it.
     pub fn detach(&mut self, form: FormHandle) {
         let attached = std::mem::take(&mut self.world.forms.get_mut(form).attached);
         for instance in attached {
+            self.world
+                .registrations
+                .forget_all(&[Registry::Custom], instance);
             let victims: Vec<StackId> = self
                 .stacks
                 .values()

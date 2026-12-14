@@ -25,6 +25,7 @@ pub mod properties;
 mod reader;
 #[cfg(test)]
 mod real_install_tests;
+mod registrations;
 mod scheduler;
 #[cfg(test)]
 pub(crate) mod test_pex;

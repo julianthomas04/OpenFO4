@@ -5,7 +5,9 @@ use std::rc::Rc;
 
 use super::class::ScriptClass;
 use super::effects::{HostForm, HostIdentity};
+use super::events::Delivery;
 use super::name::Name;
+use super::registrations::Registrations;
 use super::scheduler::StackId;
 use super::value::{DescribeObject, ObjectValue, Value};
 
@@ -60,13 +62,8 @@ pub(crate) struct Instance {
     pub lock_waiters: VecDeque<StackId>,
     /// The stack running `OnInit`; events wait in `deferred` until it has returned.
     pub init_stack: Option<StackId>,
-    pub deferred: Vec<QueuedEvent>,
+    pub deferred: Vec<Delivery>,
     pub timers: Vec<Timer>,
-}
-
-pub(crate) struct QueuedEvent {
-    pub name: Name,
-    pub args: Vec<Value>,
 }
 
 pub(crate) struct Timer {
@@ -92,6 +89,7 @@ struct Slot {
 pub(crate) struct World {
     pub forms: FormTable,
     pub instances: Instances,
+    pub registrations: Registrations,
     next_timer_sequence: u64,
 }
 
@@ -282,7 +280,7 @@ impl DescribeObject for World {
 
 #[cfg(test)]
 impl FormHandle {
-    pub(crate) fn for_tests(index: u32) -> Self {
+    pub(crate) const fn for_tests(index: u32) -> Self {
         Self(index)
     }
 }
