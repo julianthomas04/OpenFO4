@@ -112,6 +112,11 @@ fn only_the_two_rainy_weathers_have_precipitation_a_resolved_texture_and_materia
             rain.box_size > 0 && rain.particle_density > 0.0,
             "{key}: {rain:?}"
         );
+        assert_eq!(
+            (rain.subtextures.x, rain.subtextures.y),
+            (8, 2),
+            "{key}: the rain atlas is 8x2 streak cells"
+        );
         for flag in [
             WeatherFlag::Rainy,
             WeatherFlag::RainOcclusion,

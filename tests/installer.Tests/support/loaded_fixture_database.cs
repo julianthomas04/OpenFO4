@@ -498,8 +498,8 @@ namespace InstallerTests
                 geometry.Type = ShaderParticleGeometry.ShaderParticleType.Snow;
                 geometry.GravityVelocity = 1.5f;
                 geometry.ParticleSizeX = 0.25f;
-                geometry.NumSubtexturesX = 4f;
-                geometry.NumSubtexturesY = 2f;
+                geometry.NumSubtexturesX = BitConverter.UInt32BitsToSingle(8); // the ESM stores a u32, Mutagen reads it as float bits
+                geometry.NumSubtexturesY = BitConverter.UInt32BitsToSingle(2);
                 geometry.BoxSize = 4096;
                 geometry.ParticleDensity = 0.5f;
                 geometry.ParticleTexture = WeatherFixture.ParticleMaterial;
