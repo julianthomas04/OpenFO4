@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
-use super::events::ObjectiveFlags;
+use super::events::{AliasEventMember, ObjectiveFlags};
 use super::keys::{RefKey, ScriptRef};
 use super::world_facts::Space;
 use crate::assets::db::quests::{LocationRefList, LogEntry, Quest, QuestCatalog};
@@ -224,6 +224,38 @@ pub(crate) fn forced_fill_checks_state() -> bool {
 /// without Allow Reserved of its own.
 pub(crate) fn external_fill_checks_state() -> bool {
     false
+}
+
+/// To measure in vanilla: whether a from-event alias is refused an event reference that is
+/// initially disabled, dead or reserved when it lacks the matching Allow flag. First reading:
+/// yes, as every other fill that names a reference. Against it: the event's own actors (the
+/// victim of a kill event, say) may be dead by the time the quest starts, and the engine knows
+/// no death but Starts Dead, so only a flagged placement is ever refused.
+pub(crate) fn from_event_fill_checks_state() -> bool {
+    true
+}
+
+/// To measure in vanilla: whether an alias reads a story event whose code is not the alias's own.
+/// First reading: no, the alias stays empty. The data cannot show it: all 991 from-event aliases
+/// carry the code of their quest's own event node, and the Story Manager only starts a quest
+/// under the node of its own code, so a mismatch is reachable only through the debug raise or a
+/// script start that passes another event.
+pub(crate) fn from_event_fills_across_event_codes() -> bool {
+    false
+}
+
+/// To measure in vanilla: which event references the data value `0x7FFFFFFF` of a from-event
+/// alias takes, in order. First reading: "any participant": the first of `R1`, `R2` that is
+/// present, may fill the alias and passes its conditions. The data shape supports it but does
+/// not prove it: the value sits on 439 aliases (ADIA 421, AHEL 18), all reference aliases, only
+/// under the two events that have two actors, and every one carries fill conditions (1 to 4,
+/// 324 of them one) that run on the candidate itself (run-on Subject) and tell actors apart:
+/// `GetIsVoiceType` (426) 260 rows, `GetIsID` (72) 233, function 71 90, 161 17, the rest 7.
+/// Against it: the value could be an event participant the engine does not model (the speaker
+/// of a scene), or the actor the player talks to. It is also the largest int, as an unset
+/// index would be.
+pub(crate) fn any_event_member_candidates() -> [AliasEventMember; 2] {
+    [AliasEventMember::Ref1, AliasEventMember::Ref2]
 }
 
 /// To measure: whether a unique-actor alias counts the placements of the actor that start

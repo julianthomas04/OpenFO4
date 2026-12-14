@@ -2,6 +2,7 @@
 
 use std::fmt;
 
+use super::events::AliasEventMember;
 use super::keys::{AliasKey, AliasKind, QuestKey};
 use crate::sim::world_clock::ClockError;
 
@@ -96,6 +97,19 @@ pub enum FillFailure {
     NotPassed {
         function: u16,
     },
+    /// A from-event alias, and the quest was started without a story event.
+    NoEvent,
+    /// A from-event alias reads one event code and another event started the quest.
+    EventCodeMismatch {
+        alias_event: String,
+        raised: String,
+    },
+    /// The event the quest started from does not carry the member the alias takes.
+    EventMemberMissing {
+        member: AliasEventMember,
+    },
+    /// The alias data names no member this kind of alias can take.
+    EventMemberNotFillable,
 }
 
 impl fmt::Display for FillFailure {
@@ -110,6 +124,20 @@ impl fmt::Display for FillFailure {
             Self::NotPassed { function } => {
                 write!(f, "condition function {function} could not be answered")
             }
+            Self::NoEvent => f.write_str("the quest was not started by a story event"),
+            Self::EventCodeMismatch {
+                alias_event,
+                raised,
+            } => write!(
+                f,
+                "the alias reads a {alias_event} event and a {raised} event started the quest"
+            ),
+            Self::EventMemberMissing { member } => {
+                write!(f, "the starting event carries no {member}")
+            }
+            Self::EventMemberNotFillable => {
+                f.write_str("the alias data names no event member this alias can take")
+            }
         }
     }
 }
@@ -120,7 +148,6 @@ pub enum DeferredFill {
     /// position or place, or a keyword narrowing no data uses.
     NotBuilt,
     NearAlias,
-    FromEvent,
     Create,
     CollectionMultiFill,
 }
@@ -132,7 +159,6 @@ impl fmt::Display for DeferredFill {
                 "the fill needs the loaded area, the player's place or a keyword narrowing, not built yet"
             }
             Self::NearAlias => "near-alias fills are not built yet",
-            Self::FromEvent => "story event fills are not built yet",
             Self::Create => "create-reference fills are not built yet",
             Self::CollectionMultiFill => "collection fills are not built yet",
         })

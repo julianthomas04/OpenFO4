@@ -12,10 +12,11 @@ use crate::assets::db::quests::{
 };
 use crate::conditions::test_support::{condition, record_param, with_params};
 use crate::conditions::{GET_IS_ID, PLAYER_BASE, PLAYER_REF};
-use crate::sim::quests::errors::{DeferredFill, FillFailure};
+use crate::sim::quests::errors::{AliasFillCause, DeferredFill, FillFailure, StartError};
+use crate::sim::quests::events::{AliasEventMember, StoryEvent, StoryEventCode};
 use crate::sim::quests::facts::RefTypes;
 use crate::sim::quests::fill::{AliasFiller, DataFiller, FillOutcome, FillRequest};
-use crate::sim::quests::keys::{AliasKind, LocationKey, RefKey};
+use crate::sim::quests::keys::{AliasKey, AliasKind, LocationKey, RefKey};
 use crate::sim::quests::state::AliasContent;
 use crate::sim::quests::test_support::*;
 use crate::sim::quests::world_facts::WorldFacts;
@@ -117,13 +118,22 @@ fn actors(keys: &[&str]) -> RefTypes {
 
 /// What the data filler decides for each alias of `quest` now, by alias id.
 fn decisions(harness: &mut Harness, quest: &str) -> BTreeMap<u32, FillOutcome> {
+    decisions_from(harness, quest, None)
+}
+
+/// As [`decisions`], for a quest that a story event starts.
+fn decisions_from(
+    harness: &mut Harness,
+    quest: &str,
+    story: Option<&StoryEvent>,
+) -> BTreeMap<u32, FillOutcome> {
     harness.run(|system, world, scripts| {
         let record = system.catalog().quest(quest).unwrap();
         let view = system.condition_view(world, scripts);
         DataFiller
             .fill(&FillRequest {
                 quest: record,
-                story: None,
+                story,
                 states: &system.states,
                 reservations: &system.reservations,
                 facts: world.facts,
@@ -472,14 +482,6 @@ fn the_fills_of_later_packages_stay_deferred_by_type() {
             },
         ),
         (
-            2,
-            AliasKind::Reference,
-            AliasFill::FromEvent {
-                event: None,
-                data: None,
-            },
-        ),
-        (
             3,
             AliasKind::Reference,
             AliasFill::Create {
@@ -510,9 +512,266 @@ fn the_fills_of_later_packages_stay_deferred_by_type() {
         outcomes,
         [
             FillOutcome::Deferred(DeferredFill::NearAlias),
-            FillOutcome::Deferred(DeferredFill::FromEvent),
             FillOutcome::Deferred(DeferredFill::Create),
             FillOutcome::Deferred(DeferredFill::CollectionMultiFill),
         ]
     );
+}
+
+const SCPT: [u8; 4] = *b"SCPT";
+const ADIA: [u8; 4] = *b"ADIA";
+
+fn event(code: [u8; 4]) -> StoryEvent {
+    StoryEvent {
+        code: StoryEventCode(code),
+        r1: None,
+        r2: None,
+        l1: None,
+        l2: None,
+        k1: None,
+        f1: None,
+        v1: None,
+        v2: None,
+    }
+}
+
+fn from_event(
+    alias_id: u32,
+    kind: AliasKind,
+    flags: u32,
+    code: &str,
+    data: &[u8],
+) -> impl FnOnce(Quest) -> Quest {
+    let fill = AliasFill::FromEvent {
+        event: Some(code.to_owned()),
+        data: Some(data.to_vec()),
+    };
+    move |quest| with_alias(quest, alias_id, kind, flags, fill)
+}
+
+fn any_data() -> Vec<u8> {
+    0x7FFF_FFFF_u32.to_le_bytes().to_vec()
+}
+
+fn filled_location(key: &str) -> FillOutcome {
+    FillOutcome::Filled(AliasContent::Location(LocationKey::new(key)))
+}
+
+fn missing(member: AliasEventMember) -> FillOutcome {
+    failed(FillFailure::EventMemberMissing { member })
+}
+
+#[test]
+fn a_from_event_alias_takes_the_member_its_data_names_with_the_type_the_event_gave() {
+    let record = from_event(1, AliasKind::Reference, 0, "SCPT", b"R1\0\0")(quest(Q1, 0));
+    let record = from_event(2, AliasKind::Reference, 0, "SCPT", b"R2\0\0")(record);
+    let record = from_event(3, AliasKind::Location, 0, "SCPT", b"L1\0\0")(record);
+    let record = from_event(4, AliasKind::Location, 0, "SCPT", b"L2\0\0")(record);
+    let mut harness = Harness::with_data(vec![record], world(Vec::new()), RefTypes::default());
+    let mut story = event(SCPT);
+    story.r1 = Some(actor_ref(R1));
+    story.r2 = Some(object_ref(R2));
+    story.l1 = Some(LocationKey::new(L1));
+    story.l2 = Some(LocationKey::new(L2));
+
+    let outcomes = decisions_from(&mut harness, Q1, Some(&story));
+
+    assert_eq!(outcomes[&1], filled_actor(R1));
+    assert_eq!(
+        outcomes[&2],
+        FillOutcome::Filled(AliasContent::Ref(object_ref(R2)))
+    );
+    assert_eq!(outcomes[&3], filled_location(L1));
+    assert_eq!(outcomes[&4], filled_location(L2));
+}
+
+#[test]
+fn a_from_event_alias_of_a_quest_started_without_an_event_stays_empty_for_that_reason() {
+    let record = from_event(1, AliasKind::Reference, 0, "SCPT", b"R1\0\0")(quest(Q1, 0));
+    let mut harness = Harness::with_data(vec![record], world(Vec::new()), RefTypes::default());
+
+    assert_eq!(decision(&mut harness, Q1, 1), failed(FillFailure::NoEvent));
+    assert_eq!(
+        harness.start(Q1),
+        Err(StartError::AliasNotFilled {
+            alias: AliasKey::new(qk(Q1), 1),
+            cause: AliasFillCause::Failed(FillFailure::NoEvent),
+        })
+    );
+}
+
+#[test]
+fn an_optional_from_event_alias_without_an_event_leaves_the_quest_startable() {
+    let record = from_event(1, AliasKind::Reference, OPTIONAL, "SCPT", b"R1\0\0")(quest(Q1, 0));
+    let mut harness = Harness::with_data(vec![record], world(Vec::new()), RefTypes::default());
+
+    harness.start(Q1).unwrap();
+
+    assert_eq!(
+        harness.state(Q1).unfilled_optional,
+        BTreeMap::from([(1, AliasFillCause::Failed(FillFailure::NoEvent))])
+    );
+}
+
+#[test]
+fn a_quest_started_by_an_event_fills_its_from_event_alias_into_its_state() {
+    let record = from_event(1, AliasKind::Reference, 0, "SCPT", b"R1\0\0")(quest(Q1, 0));
+    let mut harness = Harness::with_data(vec![record], world(Vec::new()), RefTypes::default());
+    let mut story = event(SCPT);
+    story.r1 = Some(actor_ref(R1));
+
+    harness
+        .run(|system, world, scripts| system.start(&qk(Q1), Some(story), world, scripts))
+        .unwrap();
+
+    assert_eq!(
+        harness.state(Q1).aliases.get(&1),
+        Some(&AliasContent::Ref(actor_ref(R1)))
+    );
+}
+
+#[test]
+fn a_member_the_event_does_not_carry_leaves_the_alias_empty_by_name() {
+    let record = from_event(1, AliasKind::Reference, 0, "SCPT", b"R2\0\0")(quest(Q1, 0));
+    let record = from_event(2, AliasKind::Location, 0, "SCPT", b"L1\0\0")(record);
+    let mut harness = Harness::with_data(vec![record], world(Vec::new()), RefTypes::default());
+    let mut story = event(SCPT);
+    story.r1 = Some(actor_ref(R1));
+    story.l2 = Some(LocationKey::new(L2));
+
+    let outcomes = decisions_from(&mut harness, Q1, Some(&story));
+
+    assert_eq!(outcomes[&1], missing(AliasEventMember::Ref2));
+    assert_eq!(outcomes[&2], missing(AliasEventMember::Loc1));
+}
+
+#[test]
+fn an_alias_of_another_event_code_takes_nothing() {
+    let record = from_event(1, AliasKind::Reference, 0, "ADIA", b"R1\0\0")(quest(Q1, 0));
+    let mut harness = Harness::with_data(vec![record], world(Vec::new()), RefTypes::default());
+    let mut story = event(SCPT);
+    story.r1 = Some(actor_ref(R1));
+
+    assert_eq!(
+        decisions_from(&mut harness, Q1, Some(&story))[&1],
+        failed(FillFailure::EventCodeMismatch {
+            alias_event: "ADIA".to_owned(),
+            raised: "SCPT".to_owned(),
+        })
+    );
+}
+
+#[test]
+fn data_no_alias_can_take_leaves_the_alias_empty() {
+    let record = from_event(1, AliasKind::Reference, 0, "SCPT", b"K1\0\0")(quest(Q1, 0));
+    let record = from_event(2, AliasKind::Reference, 0, "SCPT", b"L1\0\0")(record);
+    let record = from_event(3, AliasKind::Location, 0, "SCPT", b"R1\0\0")(record);
+    let record = from_event(4, AliasKind::Reference, 0, "SCPT", b"R1")(record);
+    let record = with_alias(
+        record,
+        5,
+        AliasKind::Reference,
+        0,
+        AliasFill::FromEvent {
+            event: Some("SCPT".to_owned()),
+            data: None,
+        },
+    );
+    let mut harness = Harness::with_data(vec![record], world(Vec::new()), RefTypes::default());
+    let mut story = event(SCPT);
+    story.r1 = Some(actor_ref(R1));
+    story.l1 = Some(LocationKey::new(L1));
+    story.k1 = Some("000C01:Test.esm".to_owned());
+
+    let outcomes = decisions_from(&mut harness, Q1, Some(&story));
+
+    for alias_id in 1..=5 {
+        assert_eq!(
+            outcomes[&alias_id],
+            failed(FillFailure::EventMemberNotFillable),
+            "alias {alias_id}"
+        );
+    }
+}
+
+#[test]
+fn the_alias_conditions_decide_whether_the_event_reference_fills() {
+    let record = from_event(1, AliasKind::Reference, 0, "SCPT", b"R1\0\0")(quest(Q1, 0));
+    let record = with_conditions(record, 1, vec![is_id(OTHER_NPC)]);
+    let record = from_event(2, AliasKind::Reference, 0, "SCPT", b"R1\0\0")(record);
+    let record = with_conditions(record, 2, vec![is_id(NPC)]);
+    let mut harness = Harness::with_data(vec![record], world(vec![placed(R1, NPC)]), actors(&[R1]));
+    let mut story = event(SCPT);
+    story.r1 = Some(actor_ref(R1));
+
+    let outcomes = decisions_from(&mut harness, Q1, Some(&story));
+
+    assert_eq!(outcomes[&1], failed(FillFailure::NoMatch));
+    assert_eq!(outcomes[&2], filled_actor(R1));
+}
+
+#[test]
+fn an_event_reference_that_starts_disabled_needs_allow_disabled() {
+    let record = from_event(1, AliasKind::Reference, 0, "SCPT", b"R1\0\0")(quest(Q1, 0));
+    let record = from_event(2, AliasKind::Reference, ALLOW_DISABLED, "SCPT", b"R1\0\0")(record);
+    let mut hidden = placed(R1, NPC);
+    hidden.initially_hidden = true;
+    let mut harness = Harness::with_data(vec![record], world(vec![hidden]), actors(&[R1]));
+    let mut story = event(SCPT);
+    story.r1 = Some(actor_ref(R1));
+
+    let outcomes = decisions_from(&mut harness, Q1, Some(&story));
+
+    assert_eq!(outcomes[&1], failed(FillFailure::InitiallyDisabled));
+    assert_eq!(outcomes[&2], filled_actor(R1));
+}
+
+#[test]
+fn an_any_member_alias_takes_the_first_event_reference_that_passes_its_conditions() {
+    let record = from_event(1, AliasKind::Reference, 0, "ADIA", &any_data())(quest(Q1, 0));
+    let record = with_conditions(record, 1, vec![is_id(OTHER_NPC)]);
+    let record = from_event(2, AliasKind::Reference, 0, "ADIA", &any_data())(record);
+    let record = with_conditions(record, 2, vec![is_id(NPC)]);
+    let mut harness = Harness::with_data(
+        vec![record],
+        world(vec![placed(R1, NPC), placed(R2, OTHER_NPC)]),
+        actors(&[R1, R2]),
+    );
+    let mut story = event(ADIA);
+    story.r1 = Some(actor_ref(R1));
+    story.r2 = Some(actor_ref(R2));
+
+    let outcomes = decisions_from(&mut harness, Q1, Some(&story));
+
+    assert_eq!(outcomes[&1], filled_actor(R2));
+    assert_eq!(outcomes[&2], filled_actor(R1));
+}
+
+#[test]
+fn an_any_member_alias_does_not_reuse_a_reference_an_earlier_alias_holds() {
+    let record = from_event(1, AliasKind::Reference, 0, "ADIA", &any_data())(quest(Q1, 0));
+    let record = from_event(2, AliasKind::Reference, 0, "ADIA", &any_data())(record);
+    let mut harness = Harness::with_data(vec![record], world(Vec::new()), RefTypes::default());
+    let mut story = event(ADIA);
+    story.r1 = Some(actor_ref(R1));
+    story.r2 = Some(actor_ref(R2));
+
+    let outcomes = decisions_from(&mut harness, Q1, Some(&story));
+
+    assert_eq!(outcomes[&1], filled_actor(R1));
+    assert_eq!(outcomes[&2], filled_actor(R2));
+}
+
+#[test]
+fn an_any_member_alias_of_an_event_with_no_reference_or_a_location_alias_takes_nothing() {
+    let record = from_event(1, AliasKind::Reference, 0, "ADIA", &any_data())(quest(Q1, 0));
+    let record = from_event(2, AliasKind::Location, 0, "ADIA", &any_data())(record);
+    let mut harness = Harness::with_data(vec![record], world(Vec::new()), RefTypes::default());
+    let mut story = event(ADIA);
+    story.l1 = Some(LocationKey::new(L1));
+
+    let outcomes = decisions_from(&mut harness, Q1, Some(&story));
+
+    assert_eq!(outcomes[&1], missing(AliasEventMember::AnyReference));
+    assert_eq!(outcomes[&2], failed(FillFailure::EventMemberNotFillable));
 }

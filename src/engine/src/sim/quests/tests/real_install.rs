@@ -44,9 +44,9 @@ fn fill_type(fill: &AliasFill) -> &'static str {
 }
 
 /// Passes every request to `inner` and keeps each decision with the fill type of its alias.
-struct RecordingFiller<F> {
-    inner: F,
-    decisions: Arc<Mutex<DecisionLog>>,
+pub(super) struct RecordingFiller<F> {
+    pub(super) inner: F,
+    pub(super) decisions: Arc<Mutex<DecisionLog>>,
 }
 
 impl<F: AliasFiller> AliasFiller for RecordingFiller<F> {
@@ -179,7 +179,7 @@ impl RealWorld {
 }
 
 /// Fill decisions: the fill type of each alias and its outcome's label.
-type DecisionLog = Vec<(&'static str, String)>;
+pub(super) type DecisionLog = Vec<(&'static str, String)>;
 
 /// One new game with `filler`: the system after it, its failures and every fill decision.
 fn new_game(
@@ -244,7 +244,9 @@ fn start_outcomes(
     outcomes
 }
 
-fn decisions_by_fill_type(decisions: &[(&'static str, String)]) -> BTreeMap<String, usize> {
+pub(super) fn decisions_by_fill_type(
+    decisions: &[(&'static str, String)],
+) -> BTreeMap<String, usize> {
     let mut counts: BTreeMap<String, usize> = BTreeMap::new();
     for (fill, outcome) in decisions {
         *counts.entry(format!("{fill}: {outcome}")).or_default() += 1;

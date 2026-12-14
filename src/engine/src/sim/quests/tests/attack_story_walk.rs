@@ -9,9 +9,9 @@ use crate::assets::db::quests::{AliasFill, Quest};
 use crate::assets::db::story_manager::{NodeQuest, StoryManagerTree, StoryNode, StoryNodeKind};
 use crate::conditions::GET_EVENT_DATA;
 use crate::conditions::test_support::{condition, record_param, with_params};
-use crate::sim::quests::errors::{AliasFillCause, DeferredFill, StartError};
-use crate::sim::quests::events::{StoryEvent, StoryEventCode};
-use crate::sim::quests::keys::{AliasKey, AliasKind, QuestKey};
+use crate::sim::quests::errors::{AliasFillCause, FillFailure, StartError};
+use crate::sim::quests::events::{AliasEventMember, StoryEvent, StoryEventCode};
+use crate::sim::quests::keys::{AliasKind, QuestKey};
 use crate::sim::quests::story::{Blocked, BlockedBy, StoryReport};
 use crate::sim::quests::test_support::*;
 use crate::sim::quests::{RefTypes, WorldFacts};
@@ -318,8 +318,8 @@ fn from_event_alias(quest: Quest, flags: u32) -> Quest {
         AliasKind::Reference,
         flags,
         AliasFill::FromEvent {
-            event: None,
-            data: None,
+            event: Some("SCPT".to_owned()),
+            data: Some(b"R1\0\0".to_vec()),
         },
     )
 }
@@ -333,7 +333,7 @@ fn data_harness(quests: Vec<Quest>, nodes: Vec<StoryNode>) -> Harness {
 }
 
 #[test]
-fn a_required_fill_from_the_event_is_reported_deferred_and_the_next_quest_is_tried() {
+fn a_required_fill_from_a_member_the_event_lacks_blocks_the_quest_and_the_next_quest_is_tried() {
     let mut nodes = vec![event_node()];
     nodes.extend(under(ROOT, vec![quest_node("N1", &[Q1, Q2])]));
     let quests = vec![from_event_alias(quest(Q1, 0), 0), quest(Q2, 0)];
@@ -353,7 +353,9 @@ fn a_required_fill_from_the_event_is_reported_deferred_and_the_next_quest_is_tri
         matches!(
             &blocked.by,
             BlockedBy::StartFailed(StartError::AliasNotFilled {
-                cause: AliasFillCause::Deferred(DeferredFill::FromEvent),
+                cause: AliasFillCause::Failed(FillFailure::EventMemberMissing {
+                    member: AliasEventMember::Ref1
+                }),
                 ..
             })
         ),
@@ -363,7 +365,8 @@ fn a_required_fill_from_the_event_is_reported_deferred_and_the_next_quest_is_tri
 }
 
 #[test]
-fn an_optional_fill_from_the_event_starts_the_quest_and_keeps_the_deferral_on_its_state() {
+fn an_optional_fill_from_a_member_the_event_lacks_starts_the_quest_and_keeps_the_reason_on_its_state()
+ {
     let mut nodes = vec![event_node()];
     nodes.extend(under(ROOT, vec![quest_node("N1", &[Q1])]));
     let quests = vec![from_event_alias(quest(Q1, 0), OPTIONAL)];
@@ -375,9 +378,13 @@ fn an_optional_fill_from_the_event_starts_the_quest_and_keeps_the_deferral_on_it
     assert!(report.blocked.is_empty(), "{:?}", report.blocked);
     assert_eq!(
         harness.state(Q1).unfilled_optional,
-        BTreeMap::from([(1, AliasFillCause::Deferred(DeferredFill::FromEvent))])
+        BTreeMap::from([(
+            1,
+            AliasFillCause::Failed(FillFailure::EventMemberMissing {
+                member: AliasEventMember::Ref1
+            })
+        )])
     );
-    assert_eq!(report.deferred_from_event, [AliasKey::new(qk(Q1), 1)]);
 }
 
 #[test]

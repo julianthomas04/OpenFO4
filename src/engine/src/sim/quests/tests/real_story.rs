@@ -5,11 +5,15 @@
 //! Run with `cargo test --lib sim::quests::tests::real_story -- --ignored --nocapture`.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex};
 
-use super::real_install::RealWorld;
+use super::real_install::{DecisionLog, RealWorld, RecordingFiller, decisions_by_fill_type};
+use crate::assets::db::quests::AliasFill;
 use crate::assets::db::story_manager::{StoryManagerTree, StoryNodeKind};
 use crate::assets::db::test_support::installed_database;
 use crate::sim::quests::events::{StoryEvent, StoryEventCode};
+use crate::sim::quests::fill::DataFiller;
+use crate::sim::quests::keys::LocationKey;
 use crate::sim::quests::story::BlockedBy;
 use crate::sim::quests::{QuestSystem, ScriptContext};
 
@@ -139,5 +143,63 @@ fn a_script_event_with_an_empty_payload_reports_what_starts_and_what_stops_the_r
     println!("what stopped nodes and quests:");
     for (label, count) in stops {
         println!("  {count:5}  {label}");
+    }
+}
+
+#[test]
+#[ignore = "needs a converted installation (OPENFO4_INSTALL_DIR)"]
+fn a_change_of_location_event_reports_its_from_event_fills_by_reason() {
+    let real = RealWorld::load();
+    let mut locations: BTreeSet<&str> = BTreeSet::new();
+    for alias in real
+        .catalog
+        .quests
+        .values()
+        .flat_map(|quest| quest.aliases.values())
+    {
+        if let AliasFill::SpecificLocation { location } = &alias.fill {
+            locations.insert(location);
+        }
+    }
+    let mut locations = locations.into_iter();
+    let (new, old) = (
+        locations.next().expect("a location the aliases name"),
+        locations.next().expect("a second location"),
+    );
+    let decisions = Arc::new(Mutex::new(DecisionLog::new()));
+    let mut system = QuestSystem::with_filler(Box::new(RecordingFiller {
+        inner: DataFiller,
+        decisions: Arc::clone(&decisions),
+    }));
+    system.install(real.catalog.clone());
+    system.install_story_manager(Arc::new(load_tree()));
+    let event = StoryEvent {
+        code: StoryEventCode(*b"CLOC"),
+        r1: None,
+        r2: None,
+        l1: Some(LocationKey::new(old)),
+        l2: Some(LocationKey::new(new)),
+        k1: None,
+        f1: None,
+        v1: None,
+        v2: None,
+    };
+
+    let report = system
+        .raise_story_event(&event, &real.inputs(), &ScriptContext::without_scripts())
+        .unwrap();
+
+    let decisions = decisions.lock().unwrap();
+    let from_event: DecisionLog = decisions
+        .iter()
+        .filter(|(fill, _)| *fill == "from event")
+        .cloned()
+        .collect();
+    println!(
+        "CLOC from {old} to {new} starts {} quests; from-event fill decisions by reason:",
+        report.started.len()
+    );
+    for (outcome, count) in decisions_by_fill_type(&from_event) {
+        println!("  {count:5}  {outcome}");
     }
 }

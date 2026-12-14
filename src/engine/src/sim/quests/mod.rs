@@ -22,11 +22,11 @@ mod seam;
 mod stages;
 mod state;
 mod story;
-mod text;
 #[cfg(test)]
 mod test_support;
 #[cfg(test)]
 mod tests;
+mod text;
 mod world_facts;
 
 use std::collections::{BTreeMap, HashMap};
@@ -42,8 +42,8 @@ pub use errors::{
     StageError, StartError, StartOutcome,
 };
 pub use events::{
-    AliasTarget, ObjectiveFlags, QuestEvent, QuestEventRecord, QuestNotice, StoryEvent,
-    StoryEventCode,
+    AliasEventMember, AliasTarget, ObjectiveFlags, QuestEvent, QuestEventRecord, QuestNotice,
+    StoryEvent, StoryEventCode,
 };
 pub use facts::{PLAYER_REF, RefTypes};
 pub use keys::{

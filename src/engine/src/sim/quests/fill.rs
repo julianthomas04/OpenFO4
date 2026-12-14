@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use super::errors::{DeferredFill, FillFailure};
-use super::events::StoryEvent;
+use super::events::{AliasEventMember, StoryEvent};
 use super::facts::RefTypes;
 use super::keys::{AliasKey, AliasKind, LocationKey, QuestKey, RefKey, ScriptRef};
 use super::rules;
@@ -21,12 +21,9 @@ pub(crate) trait AliasFiller: Send {
     fn fill(&self, request: &FillRequest<'_>) -> Vec<AliasDecision>;
 }
 
-#[allow(
-    dead_code,
-    reason = "the story event is read by the from-event fill, which is not built yet"
-)]
 pub(crate) struct FillRequest<'a> {
     pub quest: &'a Quest,
+    /// The event the quest starts from; `None` for any start without one.
     pub story: Option<&'a StoryEvent>,
     /// Every quest's state, for fills that read another quest's alias.
     pub states: &'a HashMap<QuestKey, QuestState>,
@@ -125,7 +122,9 @@ impl Fill<'_> {
             (AliasFill::None, _) => FillOutcome::Empty,
             (_, AliasKind::Collection) => deferred(DeferredFill::CollectionMultiFill),
             (AliasFill::NearAlias { .. }, _) => deferred(DeferredFill::NearAlias),
-            (AliasFill::FromEvent { .. }, _) => deferred(DeferredFill::FromEvent),
+            (AliasFill::FromEvent { event, data }, kind) => {
+                self.event_member_fill(event.as_deref(), data.as_deref(), kind)
+            }
             (AliasFill::Create { .. }, _) => deferred(DeferredFill::Create),
             (AliasFill::Forced { reference }, _) => self.fixed_reference(
                 &RefKey::new(reference.as_str()),
@@ -162,6 +161,70 @@ impl Fill<'_> {
             (AliasFill::Conditions, AliasKind::Location) => self.search_locations(),
             (AliasFill::Conditions, _) => self.search_references(),
         }
+    }
+
+    /// The member of the starting event the alias names. A start without an event leaves the
+    /// alias empty; so does a member the event does not carry.
+    fn event_member_fill(
+        &self,
+        event: Option<&str>,
+        data: Option<&[u8]>,
+        kind: AliasKind,
+    ) -> FillOutcome {
+        let Some(story) = self.request.story else {
+            return FillOutcome::Failed(FillFailure::NoEvent);
+        };
+        let not_fillable = FillOutcome::Failed(FillFailure::EventMemberNotFillable);
+        let (Some(alias_event), Some(member)) = (event, AliasEventMember::from_data(data)) else {
+            return not_fillable;
+        };
+        if alias_event.as_bytes() != story.code.0 && !rules::from_event_fills_across_event_codes() {
+            return FillOutcome::Failed(FillFailure::EventCodeMismatch {
+                alias_event: alias_event.to_owned(),
+                raised: String::from_utf8_lossy(&story.code.0).into_owned(),
+            });
+        }
+        let missing = FillOutcome::Failed(FillFailure::EventMemberMissing { member });
+        match (member, kind) {
+            (AliasEventMember::AnyReference, AliasKind::Reference) => {
+                self.any_event_reference(story)
+            }
+            (AliasEventMember::Ref1 | AliasEventMember::Ref2, AliasKind::Reference) => story
+                .reference(member)
+                .map_or(missing, |reference| self.event_reference(reference)),
+            (AliasEventMember::Loc1 | AliasEventMember::Loc2, AliasKind::Location) => story
+                .location(member)
+                .map_or(missing, |location| self.fixed_location(location)),
+            _ => not_fillable,
+        }
+    }
+
+    /// An event reference keeps the type the event gave it.
+    fn event_reference(&self, reference: &ScriptRef) -> FillOutcome {
+        if rules::from_event_fill_checks_state()
+            && let Err(failure) = self.available(&reference.key)
+        {
+            return FillOutcome::Failed(failure);
+        }
+        let content = AliasContent::Ref(reference.clone());
+        self.checked(Subject::Reference(reference.key.as_str()), content)
+    }
+
+    fn any_event_reference(&self, story: &StoryEvent) -> FillOutcome {
+        let candidates: Vec<ScriptRef> = rules::any_event_member_candidates()
+            .into_iter()
+            .filter_map(|member| story.reference(member).cloned())
+            .collect();
+        if candidates.is_empty() {
+            return FillOutcome::Failed(FillFailure::EventMemberMissing {
+                member: AliasEventMember::AnyReference,
+            });
+        }
+        self.first_passing(
+            candidates,
+            |candidate| &candidate.key,
+            |candidate| candidate,
+        )
     }
 
     fn unique_actor_placements(&self, actor: &str) -> Vec<RefKey> {
@@ -403,19 +466,33 @@ impl Fill<'_> {
     /// was skipped for its state, the first skip reason is the failure. Allow Reuse In Quest limits only searches: the data has
     /// forced and unique-actor aliases that repeat a reference of the same quest without it.
     fn first_reference(&self, candidates: Vec<RefKey>) -> FillOutcome {
+        self.first_passing(
+            candidates,
+            |candidate| candidate,
+            |key| self.script_ref(key),
+        )
+    }
+
+    /// `first_reference` over candidates that may carry their own type: `key` names the
+    /// reference a candidate is, `held` makes the content it fills the alias with.
+    fn first_passing<C>(
+        &self,
+        candidates: Vec<C>,
+        key: impl Fn(&C) -> &RefKey,
+        held: impl Fn(C) -> ScriptRef,
+    ) -> FillOutcome {
         let mut first_skip = None;
         for candidate in candidates {
-            if !self.alias.allow_reuse_in_quest() && self.used_in_quest(&candidate) {
+            let reference = key(&candidate).clone();
+            if !self.alias.allow_reuse_in_quest() && self.used_in_quest(&reference) {
                 continue;
             }
-            if let Err(skip) = self.available(&candidate) {
+            if let Err(skip) = self.available(&reference) {
                 first_skip.get_or_insert(skip);
                 continue;
             }
-            match self.verdict(Subject::Reference(candidate.as_str())) {
-                Verdict::Pass => {
-                    return FillOutcome::Filled(AliasContent::Ref(self.script_ref(candidate)));
-                }
+            match self.verdict(Subject::Reference(reference.as_str())) {
+                Verdict::Pass => return FillOutcome::Filled(AliasContent::Ref(held(candidate))),
                 Verdict::Fail => {}
                 Verdict::Unanswered(function) => {
                     return FillOutcome::Failed(FillFailure::NotPassed { function });
@@ -456,9 +533,6 @@ impl AliasFiller for DirectFiller {
                     ),
                     (AliasFill::NearAlias { .. }, _) => {
                         FillOutcome::Deferred(DeferredFill::NearAlias)
-                    }
-                    (AliasFill::FromEvent { .. }, _) => {
-                        FillOutcome::Deferred(DeferredFill::FromEvent)
                     }
                     (AliasFill::Create { .. }, _) => FillOutcome::Deferred(DeferredFill::Create),
                     _ => FillOutcome::Deferred(DeferredFill::NotBuilt),

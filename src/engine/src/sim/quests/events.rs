@@ -1,6 +1,8 @@
 //! What the quest system reports: script events for the script side, notices for the engine, and
 //! the one sink both queues fill through.
 
+use std::fmt;
+
 use super::keys::{AliasKey, FormRef, LocationKey, QuestKey, ScriptRef};
 use crate::utils::warn_once;
 
@@ -100,6 +102,76 @@ pub struct StoryEvent {
     /// Int values; a Bool handler parameter is 0 or 1 here.
     pub v1: Option<i32>,
     pub v2: Option<i32>,
+}
+
+impl StoryEvent {
+    /// The reference member a from-event alias names, if the event carries it.
+    pub(crate) fn reference(&self, member: AliasEventMember) -> Option<&ScriptRef> {
+        match member {
+            AliasEventMember::Ref1 => self.r1.as_ref(),
+            AliasEventMember::Ref2 => self.r2.as_ref(),
+            AliasEventMember::Loc1 | AliasEventMember::Loc2 | AliasEventMember::AnyReference => {
+                None
+            }
+        }
+    }
+
+    /// The location member a from-event alias names, if the event carries it.
+    pub(crate) fn location(&self, member: AliasEventMember) -> Option<&LocationKey> {
+        match member {
+            AliasEventMember::Loc1 => self.l1.as_ref(),
+            AliasEventMember::Loc2 => self.l2.as_ref(),
+            AliasEventMember::Ref1 | AliasEventMember::Ref2 | AliasEventMember::AnyReference => {
+                None
+            }
+        }
+    }
+}
+
+/// The member of the starting event a from-event alias takes, read from its data code (`ALFD`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AliasEventMember {
+    Ref1,
+    Ref2,
+    Loc1,
+    Loc2,
+    /// The data value `0x7FFFFFFF`, see `rules::any_event_member_candidates`.
+    AnyReference,
+}
+
+impl AliasEventMember {
+    /// The data value that names no member but "any" (439 aliases, all reference aliases under
+    /// dialogue and hello events).
+    const ANY_DATA: u32 = 0x7FFF_FFFF;
+
+    /// The member the stored data code names. `None` for data that is missing, not four bytes, or
+    /// a name no alias takes: the data holds only `R1`, `R2`, `L1`, `L2` and `0x7FFFFFFF`, and the
+    /// event's `K1`, `V1`, `V2` and `F1` are not references or locations.
+    pub(crate) fn from_data(data: Option<&[u8]>) -> Option<Self> {
+        let bytes: [u8; 4] = data?.try_into().ok()?;
+        if u32::from_le_bytes(bytes) == Self::ANY_DATA {
+            return Some(Self::AnyReference);
+        }
+        match bytes {
+            [b'R', b'1', 0, 0] => Some(Self::Ref1),
+            [b'R', b'2', 0, 0] => Some(Self::Ref2),
+            [b'L', b'1', 0, 0] => Some(Self::Loc1),
+            [b'L', b'2', 0, 0] => Some(Self::Loc2),
+            _ => None,
+        }
+    }
+}
+
+impl fmt::Display for AliasEventMember {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Ref1 => "R1",
+            Self::Ref2 => "R2",
+            Self::Loc1 => "L1",
+            Self::Loc2 => "L2",
+            Self::AnyReference => "any reference",
+        })
+    }
 }
 
 /// Both queues. Every operation queues through [`script`](Self::script) and
