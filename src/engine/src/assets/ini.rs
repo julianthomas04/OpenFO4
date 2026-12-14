@@ -348,6 +348,20 @@ impl GameIni {
         })
     }
 
+    /// Like [`Self::require_in_range`], and `None` when no INI sets the key; the same rule as
+    /// [`Self::optional_positive`] for a setting with a range.
+    pub fn optional_in_range<T>(
+        &self,
+        key: IniKey,
+        range: RangeInclusive<T>,
+    ) -> Result<Option<T>, IniError>
+    where
+        T: IniValue + PartialOrd + Display,
+    {
+        let requirement = format!("{} to {}", range.start(), range.end());
+        self.optional_valid(key, &requirement, |value| range.contains(value))
+    }
+
     /// Like [`Self::require_valid`], and `None` when no INI sets the key; the same rule as
     /// [`Self::optional_positive`] for a setting with any other validity.
     pub fn optional_valid<T: IniValue>(

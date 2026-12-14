@@ -2,10 +2,20 @@
 //! `fCompMarkerY` and `fCompMarkerHeight` (`[Interface]`). No game INI sets them; the original
 //! takes them from built-in defaults, carried here, and a game INI that sets one overrides it.
 
+use std::ops::RangeInclusive;
+
 use crate::assets::ini::{GameIni, IniError, IniKey};
 
 const MARKER_Y: IniKey = IniKey::new("Interface", "fCompMarkerY");
 const MARKER_HEIGHT: IniKey = IniKey::new("Interface", "fCompMarkerHeight");
+
+/// What `fCompMarkerHeight` may be set to, in stage pixels: a tenth of the 720-pixel stage at
+/// most, so that the compass clips stay far inside the largest atlas at any framebuffer the HUD
+/// scales to, and one stage pixel at least, the smallest icon that is still a drawing.
+const MARKER_HEIGHT_RANGE: RangeInclusive<f32> = 1.0..=72.0;
+/// What `fCompMarkerY` may be set to, in stage pixels: within the 720-pixel stage's height either
+/// way of the baseline, beyond which an icon is off the stage.
+const MARKER_Y_RANGE: RangeInclusive<f32> = -720.0..=720.0;
 
 /// The original's built-in `fCompMarkerY:Interface`, in stage pixels (y down): read back as
 /// -3.00 with `getinisetting` in the running game in the vanilla capture job
@@ -21,7 +31,16 @@ const DEFAULT_MARKER_Y: f32 = -3.0;
 /// and is not yet excluded.
 const DEFAULT_MARKER_HEIGHT: f32 = 18.0;
 
-/// Only [`Self::from_ini`] builds one: `y` is finite and `height` finite and above 0.
+const _: () = assert!(
+    DEFAULT_MARKER_Y >= *MARKER_Y_RANGE.start()
+        && DEFAULT_MARKER_Y <= *MARKER_Y_RANGE.end()
+        && DEFAULT_MARKER_HEIGHT >= *MARKER_HEIGHT_RANGE.start()
+        && DEFAULT_MARKER_HEIGHT <= *MARKER_HEIGHT_RANGE.end(),
+    "the built-in compass marker defaults must lie in the ranges an INI may set"
+);
+
+/// Only [`Self::from_ini`] builds one, from the built-in defaults or an INI value inside
+/// [`MARKER_Y_RANGE`] and [`MARKER_HEIGHT_RANGE`]; both are finite.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CompassMarkerSettings {
     y: f32,
@@ -30,13 +49,17 @@ pub struct CompassMarkerSettings {
 
 impl CompassMarkerSettings {
     /// A setting no INI sets takes its built-in default, with a note in the log; one that is set
-    /// must be a finite number, the height above 0.
+    /// must lie in its range, a number the original's settings do not bound but the renderer
+    /// does.
     pub fn from_ini(ini: &GameIni) -> Result<Self, IniError> {
-        let y = ini.optional_valid::<f32>(MARKER_Y, "a finite number", |y| y.is_finite())?;
         Ok(Self {
-            y: or_default(y, MARKER_Y, DEFAULT_MARKER_Y),
+            y: or_default(
+                ini.optional_in_range(MARKER_Y, MARKER_Y_RANGE)?,
+                MARKER_Y,
+                DEFAULT_MARKER_Y,
+            ),
             height: or_default(
-                ini.optional_positive(MARKER_HEIGHT)?,
+                ini.optional_in_range(MARKER_HEIGHT, MARKER_HEIGHT_RANGE)?,
                 MARKER_HEIGHT,
                 DEFAULT_MARKER_HEIGHT,
             ),
@@ -98,12 +121,25 @@ mod tests {
     }
 
     #[test]
+    fn the_ends_of_the_ranges_are_accepted() {
+        let settings = read("[Interface]\nfCompMarkerY=-720\nfCompMarkerHeight=72\n").unwrap();
+        assert_eq!((settings.y(), settings.height()), (-720.0, 72.0));
+        let settings = read("[Interface]\nfCompMarkerY=720\nfCompMarkerHeight=1\n").unwrap();
+        assert_eq!((settings.y(), settings.height()), (720.0, 1.0));
+    }
+
+    #[test]
     fn a_set_value_that_is_not_usable_is_an_error_naming_the_key() {
         for (text, key) in [
             ("[Interface]\nfCompMarkerY=up\n", "fCompMarkerY"),
             ("[Interface]\nfCompMarkerY=inf\n", "fCompMarkerY"),
             ("[Interface]\nfCompMarkerHeight=0\n", "fCompMarkerHeight"),
             ("[Interface]\nfCompMarkerHeight=-18\n", "fCompMarkerHeight"),
+            ("[Interface]\nfCompMarkerHeight=0.5\n", "fCompMarkerHeight"),
+            ("[Interface]\nfCompMarkerHeight=1e9\n", "fCompMarkerHeight"),
+            ("[Interface]\nfCompMarkerHeight=nan\n", "fCompMarkerHeight"),
+            ("[Interface]\nfCompMarkerY=1e30\n", "fCompMarkerY"),
+            ("[Interface]\nfCompMarkerY=-721\n", "fCompMarkerY"),
         ] {
             let error = read(text).unwrap_err();
             assert!(error.to_string().contains(key), "{text}: {error}");
