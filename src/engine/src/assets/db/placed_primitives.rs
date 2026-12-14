@@ -35,8 +35,8 @@ impl PrimitiveShape {
 /// How many times the half-extent the stored bounds are. The database stores twice the raw `XPRM`
 /// value on every axis (the doubling is in the plugin reader library), so the stored value is the
 /// full edge length of a box and, as all three axes hold the same value, the diameter of a sphere.
-/// Box: derived on room marker `19D676` (MassStateHouse01), checked on room markers `04B89F`,
-/// `0897D2` and `0A1490`. Sphere: derived on collision marker `2487CD` (LongneckLukowskis01),
+/// Box: derived on room marker `19D676` (`MassStateHouse01`), checked on room markers `04B89F`,
+/// `0897D2` and `0A1490`. Sphere: derived on collision marker `2487CD` (`LongneckLukowskis01`),
 /// checked on the Nuka-World trigger `01043B88`.
 const STORED_BOUNDS_PER_HALF_EXTENT: f32 = 2.0;
 

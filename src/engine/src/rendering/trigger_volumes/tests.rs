@@ -120,7 +120,7 @@ fn clearing_reports_every_volume_the_player_was_in() {
 }
 
 #[test]
-fn a_reference_that_is_not_live_is_never_entered_and_leaves_silently() {
+fn a_reference_that_is_not_live_is_never_entered_and_is_left_when_it_stops_being_live() {
     let mut occupancy = TriggerOccupancy::default();
     occupancy.add(&[cube("T", Vec3::ZERO, 10.0)]);
 
@@ -130,7 +130,7 @@ fn a_reference_that_is_not_live_is_never_entered_and_leaves_silently() {
 
     assert_eq!(while_disabled, []);
     assert_eq!(enabled, [entered("T")]);
-    assert_eq!(disabled_inside, []);
+    assert_eq!(disabled_inside, [left("T")]);
 }
 
 /// A rotated volume is tested as rotated, not by its box: a thin slab turned 90 degrees about
