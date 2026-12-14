@@ -201,7 +201,9 @@ impl ScriptData {
             tracing::error!(target: LOG_TARGET, "the linked references of a cell cannot be read ({error:#}); GetLinkedRef finds none");
             HashMap::new()
         });
-        let bases: Vec<&str> = owners.iter().map(|owner| owner.base).collect();
+        let mut bases: Vec<&str> = owners.iter().map(|owner| owner.base).collect();
+        bases.sort_unstable();
+        bases.dedup();
         let record_types = db.get_record_types(&bases).unwrap_or_else(|error| {
             tracing::error!(target: LOG_TARGET, "the base record types of a cell cannot be read ({error:#}); its scripted references are activated only where the engine has a default action");
             HashMap::new()
@@ -247,7 +249,7 @@ mod tests {
     #[test]
     fn activators_furniture_doors_containers_actors_terminals_and_flora_are_activated() {
         for kind in [
-            "ACTI", "TACT", "FURN", "DOOR", "CONT", "NPC_", "TERM", "FLOR",
+            "ACTI", "TACT", "FURN", "DOOR", "CONT", "NPC_", "LVLN", "TERM", "FLOR",
         ] {
             assert!(is_activated_kind(Some(kind), None), "{kind}");
         }

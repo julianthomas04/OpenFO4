@@ -12,10 +12,11 @@ use crate::sim::{EntityId, SimCommand, refr_entity_id};
 
 /// Whether a pick-up goes ahead as far as scripts are concerned.
 pub(in crate::rendering) enum PickupGate {
-    /// No script knows the item.
-    Unscripted,
-    /// Its scripts heard the activation and let it happen; the key of the item.
-    Scripted(String),
+    /// The item is in no cell the script link follows (scripts off, or a dropped item).
+    Unknown,
+    /// The pick-up goes ahead; the key of the item, whose scripts (if it has any) heard the
+    /// activation and hear the pick-up next.
+    Allowed(String),
     /// Its scripts blocked the activation, or it is destroyed or disabled.
     Refused,
 }
@@ -53,10 +54,10 @@ impl State {
     /// first, and a block or a destroyed or disabled item leaves it where it is.
     pub(in crate::rendering) fn scripts_before_pickup(&mut self, entity: EntityId) -> PickupGate {
         let Some(key) = self.scripts.key_of(entity).map(str::to_owned) else {
-            return PickupGate::Unscripted;
+            return PickupGate::Unknown;
         };
         match self.scripts.activate(&key, Some(&player_form().identity)) {
-            Activation::Default => PickupGate::Scripted(key),
+            Activation::Default => PickupGate::Allowed(key),
             Activation::Blocked | Activation::Inert => PickupGate::Refused,
         }
     }

@@ -1530,8 +1530,8 @@ impl State {
     fn pick_up_item(&mut self, entity: EntityId) {
         let scripted = match self.scripts_before_pickup(entity) {
             script_link::PickupGate::Refused => return,
-            script_link::PickupGate::Unscripted => None,
-            script_link::PickupGate::Scripted(key) => Some(key),
+            script_link::PickupGate::Unknown => None,
+            script_link::PickupGate::Allowed(key) => Some(key),
         };
         let Some(item) = self.streamer.world_item(entity) else {
             tracing::warn!("pickup of {entity:?} refused: it is not a placed item");
