@@ -34,6 +34,7 @@ pub mod pipboy;
 mod player;
 pub mod player_anim;
 mod player_movement;
+pub mod quantity;
 pub mod quests;
 pub mod quick_loot;
 mod ragdoll;

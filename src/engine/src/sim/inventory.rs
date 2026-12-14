@@ -170,6 +170,10 @@ pub struct Inventory {
     pub(crate) next_item_id: u32,
 }
 
+/// The sort modes every list but the weapons' offers, in cycling order.
+pub const COMMON_SORT_MODES: [SortMode; 3] =
+    [SortMode::Alphabetical, SortMode::Value, SortMode::Weight];
+
 impl InventoryCategory {
     /// The sort modes the category's list offers, in cycling order; the first is the default.
     pub fn sort_modes(self) -> &'static [SortMode] {
@@ -182,11 +186,9 @@ impl InventoryCategory {
             SortMode::Value,
             SortMode::Weight,
         ];
-        const COMMON_MODES: [SortMode; 3] =
-            [SortMode::Alphabetical, SortMode::Value, SortMode::Weight];
         match self {
             InventoryCategory::Weapons => &WEAPON_MODES,
-            _ => &COMMON_MODES,
+            _ => &COMMON_SORT_MODES,
         }
     }
 }
@@ -194,6 +196,16 @@ impl InventoryCategory {
 impl SortMode {
     pub fn is_valid_for(self, category: InventoryCategory) -> bool {
         category.sort_modes().contains(&self)
+    }
+
+    /// The mode after this one in the cycle `modes`; the first when this one is not in it.
+    #[must_use]
+    pub fn next_in(self, modes: &[SortMode]) -> SortMode {
+        let index = modes
+            .iter()
+            .position(|mode| *mode == self)
+            .map_or(0, |i| (i + 1) % modes.len());
+        modes[index]
     }
 }
 
@@ -248,10 +260,19 @@ impl Inventory {
     /// The items of `category` in the order `mode` gives the list.
     /// Alphabetical ascending; every other mode descending by its metric, ties by name.
     pub fn listed(&self, category: InventoryCategory, mode: SortMode) -> Vec<&InventoryItem> {
+        self.listed_where(|shown| shown == category, mode)
+    }
+
+    /// The items of every category `shows` takes, in the order [`Self::listed`] gives.
+    pub fn listed_where(
+        &self,
+        shows: impl Fn(InventoryCategory) -> bool,
+        mode: SortMode,
+    ) -> Vec<&InventoryItem> {
         let mut listed: Vec<&InventoryItem> = self
             .items
             .iter()
-            .filter(|item| item.category == category)
+            .filter(|item| shows(item.category))
             .collect();
         listed.sort_by_cached_key(|item| (item.name.to_lowercase(), item.id));
         if mode != SortMode::Alphabetical {

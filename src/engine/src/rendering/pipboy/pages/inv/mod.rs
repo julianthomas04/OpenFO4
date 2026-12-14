@@ -19,7 +19,7 @@ use egui::Pos2;
 use self::controls::Action;
 use self::doll::DollView;
 use self::favourites::{Favourites, FavouritesOutcome};
-use self::quantity::{Quantity, QuantityOutcome};
+use self::quantity::QuantityOutcome;
 use crate::assets::pipboy_art::Icon;
 use crate::rendering::pipboy::tab::{BottomBar, InputResult, Tab, TabContext};
 use crate::rendering::scaleform::entry_text::{EntryFlags, list_entry_text};
@@ -28,6 +28,7 @@ use crate::rendering::scaleform::nav_input::NavInput;
 use crate::rendering::scaleform::scrolling_list::{ListEvent, ListState, ListView};
 use crate::sim::inventory::{Inventory, InventoryCategory, InventoryItem, ItemDetails, SortMode};
 use crate::sim::pipboy::{PipBoyAction, PipBoyModel, PipBoySnapshot};
+use crate::sim::quantity::Quantity;
 
 #[cfg(test)]
 pub(crate) use layout::{COMPONENT_LIST, LIST, OWNER_LIST};
@@ -35,24 +36,14 @@ pub use layout::{InventoryLayout, LAYOUT_KEYS};
 
 /// The sort mode after `current` in the category's cycle.
 pub fn next_sort_mode(category: InventoryCategory, current: SortMode) -> SortMode {
-    let modes = category.sort_modes();
-    let index = modes
-        .iter()
-        .position(|mode| *mode == current)
-        .map_or(0, |i| (i + 1) % modes.len());
-    modes[index]
+    current.next_in(category.sort_modes())
 }
 
 /// What accepting `item` does: equip or unequip gear, use aid, nothing for the rest.
 pub fn accept_action(item: &InventoryItem) -> Option<PipBoyAction> {
     match item.details {
-        ItemDetails::Weapon(_) | ItemDetails::Apparel(_) => Some(if item.equipped {
-            PipBoyAction::Unequip(item.id)
-        } else {
-            PipBoyAction::Equip(item.id)
-        }),
         ItemDetails::Aid(_) => Some(PipBoyAction::Use(item.id)),
-        _ => None,
+        _ => PipBoyAction::equip_toggle(item),
     }
 }
 

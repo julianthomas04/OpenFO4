@@ -51,6 +51,21 @@ pub enum PipBoyAction {
     RequestInspect(ItemId),
 }
 
+impl PipBoyAction {
+    /// Equips `item` or, when it is equipped, takes it off; `None` for an item that is neither a
+    /// weapon nor apparel.
+    pub fn equip_toggle(item: &InventoryItem) -> Option<Self> {
+        match item.details {
+            ItemDetails::Weapon(_) | ItemDetails::Apparel(_) => Some(if item.equipped {
+                Self::Unequip(item.id)
+            } else {
+                Self::Equip(item.id)
+            }),
+            _ => None,
+        }
+    }
+}
+
 /// Units a drop took out of the inventory, to be put into the world.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DroppedStack {
