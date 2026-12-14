@@ -2089,6 +2089,7 @@ impl State {
             &hud::LAYOUT_KEYS,
             &menu::LAYOUT_KEYS,
             &container_menu::LAYOUT_KEYS,
+            &scaleform::cursor::LAYOUT_KEYS,
             &quick_loot_input::TRANSFER_KEYS,
         ])?;
         let transfer_keys = quick_loot_input::transfer_key_codes(&ui_layout)?;

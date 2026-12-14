@@ -21,6 +21,7 @@ use crate::rendering::pipboy::pages::inv::card::{self, CardArt, CardCanvas};
 use crate::rendering::pipboy::pages::inv::{card_model, counterpart};
 use crate::rendering::pipboy::stage::StageFit;
 use crate::rendering::scaleform::art::{ArtCache, ArtCanvas};
+use crate::rendering::scaleform::cursor::Cursor;
 use crate::rendering::scaleform::entry_text::{EntryFlags, list_entry_text};
 use crate::rendering::scaleform::fonts::PipBoyFonts;
 use crate::rendering::scaleform::hint_bar::HintBarLayout;
@@ -36,6 +37,7 @@ use crate::ui_layout::{UiLayout, UiLayoutError};
 const LAYER_NAME: &str = "container-menu";
 const HINT_LAYER_NAME: &str = "container-menu-hints";
 const CARD_LAYER_NAME: &str = "container-menu-card";
+const CURSOR_LAYER_NAME: &str = "container-menu-cursor";
 const PANES: [Pane; 2] = [Pane::Player, Pane::Container];
 /// The share of the window the stage is fitted to; see [`ContainerMenuScreen::fit`].
 const STAGE_FRACTION: f32 = 1.0;
@@ -56,6 +58,11 @@ fn hint_layer() -> LayerId {
 
 fn card_layer() -> LayerId {
     LayerId::new(Order::Foreground, Id::new(CARD_LAYER_NAME))
+}
+
+/// Above every other layer, which sit in the foreground order, so the cursor is drawn last.
+fn cursor_layer() -> LayerId {
+    LayerId::new(Order::Tooltip, Id::new(CURSOR_LAYER_NAME))
 }
 
 /// One painted frame: the egui output and the fit it was laid out for.
@@ -129,6 +136,10 @@ pub struct ContainerMenuScreen {
     header_widths: [f32; 2],
     /// The cursor in window pixels, once it moved over the window.
     cursor_px: Option<Pos2>,
+    cursor: Cursor,
+    /// Where the arrow's tip is drawn, in stage pixels: the cursor's rest position until the
+    /// pointer first moves in a session, then the pointer.
+    cursor_stage: Pos2,
     hover: Hover,
     wheel: WheelAccumulator,
     window_px: Vec2,
@@ -154,6 +165,7 @@ impl ContainerMenuScreen {
         ctx.set_fonts(fonts.definitions());
         let screen = ContainerMenuLayout::resolve(&layout)?;
         check_info_icon_art(&layout, &art_library)?;
+        let cursor = Cursor::resolve(&layout)?;
         Ok(Self {
             ctx,
             tint: colours.tint_for(UiColourSet::Hud).srgb_color32(),
@@ -167,6 +179,8 @@ impl ContainerMenuScreen {
             lists: [ListState::default(); 2],
             header_widths: [0.0; 2],
             cursor_px: None,
+            cursor_stage: cursor.rest(),
+            cursor,
             hover: Hover::default(),
             wheel: WheelAccumulator::default(),
             seconds_open: 0.0,
@@ -190,8 +204,9 @@ impl ContainerMenuScreen {
     }
 
     /// Called when the screen opens: the lists start at their top, the wheel without a remainder
-    /// and the pointer on no row.
+    /// and the pointer on no row, and the arrow at its rest position.
     pub fn begin_session(&mut self) {
+        self.cursor_stage = self.cursor.rest();
         self.lists = [ListState::default(); 2];
         self.hover.forget();
         self.wheel.reset();
@@ -250,7 +265,9 @@ impl ContainerMenuScreen {
             WindowEvent::CursorMoved { position, .. } => {
                 self.follow_selection(snapshot);
                 self.hover.resample(self.row_under_pointer(snapshot));
-                self.cursor_px = Some(Pos2::new(position.x as f32, position.y as f32));
+                let at = Pos2::new(position.x as f32, position.y as f32);
+                self.cursor_px = Some(at);
+                self.cursor_stage = self.fit().window_to_stage(at);
                 let under = self.row_under_pointer(snapshot);
                 if snapshot.quantity.is_some() {
                     self.hover.rest_on_unseen(under);
@@ -397,8 +414,12 @@ impl ContainerMenuScreen {
         self.ctx.set_transform_layer(layer(), menu_transform);
         self.ctx
             .set_transform_layer(card_layer(), menu_transform * card_transform);
+        let screen_rect = fit.screen_rect_points(window_px);
+        let cursor_transform = TSTransform::from_translation(fit.origin_points());
+        self.ctx
+            .set_transform_layer(cursor_layer(), cursor_transform);
         let raw_input = RawInput {
-            screen_rect: Some(fit.screen_rect_points(window_px)),
+            screen_rect: Some(screen_rect),
             ..RawInput::default()
         };
         let ctx = self.ctx.clone();
@@ -412,6 +433,11 @@ impl ContainerMenuScreen {
             card_painter.multiply_opacity(alpha);
             self.paint_card(&card_painter, snapshot);
             self.paint_hints(&ctx, snapshot);
+            let cursor_painter = ctx
+                .layer_painter(cursor_layer())
+                .with_clip_rect(cursor_transform.inverse() * screen_rect);
+            self.cursor
+                .paint(&cursor_painter, self.tint, self.cursor_stage);
         });
         PaintedFrame { output, fit }
     }
@@ -757,6 +783,96 @@ pub(super) mod tests {
             "{shown:?}"
         );
         assert!(!shown.contains(&weight), "the card hides: {shown:?}");
+    }
+
+    const WINDOW_PX: Vec2 = Vec2::new(1280.0, 720.0);
+
+    /// The stage position of the arrow's tip in `frame`: the arrow is the last shape painted, its
+    /// white fill the last path, whose bounds start at the tip (read from the movie's shape).
+    fn cursor_tip(frame: &PaintedFrame) -> Pos2 {
+        let last = frame.output.shapes.last().expect("the frame paints shapes");
+        let egui::Shape::Path(path) = &last.shape else {
+            panic!("the last shape is not the arrow's fill: {:?}", last.shape);
+        };
+        Rect::from_points(&path.points).min - frame.fit.origin_points()
+    }
+
+    fn moved_to(x: f64, y: f64) -> WindowEvent {
+        WindowEvent::CursorMoved {
+            device_id: winit::event::DeviceId::dummy(),
+            position: winit::dpi::PhysicalPosition::new(x, y),
+        }
+    }
+
+    fn assert_near(actual: Pos2, expected: Pos2) {
+        assert!(
+            (actual - expected).length() < 1e-2,
+            "{actual:?} is not {expected:?}"
+        );
+    }
+
+    /// The arrow is drawn on top at the movie's rest position when the screen opens, follows the
+    /// pointer once it moves, stays through the wheel and returns to rest when the screen opens
+    /// again.
+    #[test]
+    #[ignore = "needs OPENFO4_INSTALL_DIR with the installer's layout documents, art and fonts"]
+    fn the_installed_screen_draws_the_arrow_at_rest_then_at_the_pointer() {
+        let mut screen = installed_screen();
+        let rest = screen.cursor.rest();
+        let player = stacks(&[("Flux Gizmo", 3)]);
+        let container = stacks(&[("Quill Sprocket", 1)]);
+        let snapshot =
+            ContainerMenuSnapshot::fixture("Test Bin", Pane::Container, &player, &container.items);
+        let paint = |screen: &mut ContainerMenuScreen| {
+            let mut frame = screen.paint_frame(WINDOW_PX, &snapshot, 10.0);
+            frame.output.textures_delta.clear();
+            frame
+        };
+        screen.begin_session();
+        assert_near(cursor_tip(&paint(&mut screen)), rest);
+
+        let mut actions = Vec::new();
+        screen.handle_window_event(&moved_to(800.0, 450.0), &snapshot, &mut actions);
+        assert_near(cursor_tip(&paint(&mut screen)), Pos2::new(800.0, 450.0));
+
+        let wheel = WindowEvent::MouseWheel {
+            device_id: winit::event::DeviceId::dummy(),
+            delta: winit::event::MouseScrollDelta::LineDelta(0.0, 1.0),
+            phase: winit::event::TouchPhase::Moved,
+        };
+        screen.handle_window_event(&wheel, &snapshot, &mut actions);
+        assert_near(cursor_tip(&paint(&mut screen)), Pos2::new(800.0, 450.0));
+
+        screen.begin_session();
+        assert_near(cursor_tip(&paint(&mut screen)), rest);
+    }
+
+    /// The arrow's white fill is the menu's tint and its outline is black, as the movie's fills
+    /// are white and black.
+    #[test]
+    #[ignore = "needs OPENFO4_INSTALL_DIR with the installer's layout documents, art and fonts"]
+    fn the_installed_arrow_is_the_tint_with_a_black_outline() {
+        let mut screen = installed_screen();
+        let player = stacks(&[("Flux Gizmo", 3)]);
+        let container = stacks(&[("Quill Sprocket", 1)]);
+        let snapshot =
+            ContainerMenuSnapshot::fixture("Test Bin", Pane::Container, &player, &container.items);
+
+        let mut frame = screen.paint_frame(WINDOW_PX, &snapshot, 10.0);
+        frame.output.textures_delta.clear();
+
+        let fills: Vec<Color32> = frame
+            .output
+            .shapes
+            .iter()
+            .rev()
+            .take(2)
+            .map(|clipped| match &clipped.shape {
+                egui::Shape::Path(path) => path.fill,
+                other => panic!("not an arrow fill: {other:?}"),
+            })
+            .collect();
+        assert_eq!(fills, [screen.tint, Color32::BLACK]);
     }
 
     /// The fallback colour each text of `output` is painted with, by its text.
