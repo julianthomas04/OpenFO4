@@ -720,3 +720,179 @@ fn an_alias_property_does_not_change_what_its_quest_is_to_other_scripts() {
     assert_eq!(stats.unbound_natives.get("Quest.IsRunning"), Some(&1));
     assert_eq!(stats.errors, 0);
 }
+
+// Attack tests of the engine wiring (review of 64374b8..ef6868b). The ignored ones demonstrate
+// open defects and pass once those are fixed.
+
+fn reporter_cell() -> Arc<CellScripts> {
+    cell(&["R"], &[("R", "Reporter")])
+}
+
+#[test]
+fn a_frame_without_budget_runs_none_of_ten_thousand_queued_activations() {
+    let mut link = link_with(base_types().add(activation_reporter()));
+    load(&mut link, &reporter_cell());
+    run(&mut link);
+    for _ in 0..10_000 {
+        link.activate("R", Some(&player_form().identity));
+    }
+
+    let spent = link.tick_with_budget(0.0, &mut InstructionBudget::new(0));
+    let next = link.tick_with_budget(0.0, &mut InstructionBudget::new(1_000));
+
+    assert_eq!(spent, []);
+    assert!(
+        !next.is_empty() && next.len() < 10_000,
+        "a small budget runs some, not all: {}",
+        next.len()
+    );
+}
+
+/// Wall-clock measurement of one frame with 10,000 queued activations at the documented 1.2 ms.
+#[test]
+#[ignore = "attack: B2 a frame overruns the 1.2 ms budget about tenfold under an event flood (wall clock, run by hand)"]
+fn one_frame_with_ten_thousand_queued_activations_stays_near_the_time_budget() {
+    let mut link = ScriptLink::new(
+        base_types().add(activation_reporter()).source(),
+        Box::new(ScriptedRandom::silent()),
+        EnableOverlay::default(),
+        Duration::from_micros(1200),
+    );
+    load(&mut link, &reporter_cell());
+    link.tick(0.0);
+    let posting = std::time::Instant::now();
+    for _ in 0..10_000 {
+        link.activate("R", Some(&player_form().identity));
+    }
+    let posted_in = posting.elapsed();
+
+    let started = std::time::Instant::now();
+    let actions = link.tick(0.0);
+    let took = started.elapsed();
+
+    let mut handled = actions.len();
+    let mut frames = 1;
+    let mut slowest = took;
+    while handled < 10_000 && frames < 10_000 {
+        let frame = std::time::Instant::now();
+        handled += link.tick(0.0).len();
+        slowest = slowest.max(frame.elapsed());
+        frames += 1;
+    }
+    println!(
+        "posting 10,000 activations: {posted_in:?}; first frame: {took:?}, {} handlers ran; all {handled} handled after {frames} frames, slowest frame {slowest:?}",
+        actions.len()
+    );
+    assert!(slowest < Duration::from_millis(5), "{slowest:?}");
+}
+
+/// Reports its lifecycle and disables itself when activated.
+fn self_disabler() -> ObjectBuilder {
+    let mut builder = script("SelfDisabler").parent("ObjectReference");
+    for event in ["OnLoad", "OnUnload"] {
+        builder = builder.function(notify(func(event), event));
+    }
+    builder.function(
+        func("OnActivate")
+            .param("akActionRef", "ObjectReference")
+            .method("Disable", id("self"), "::nonevar", vec![boolean(false)]),
+    )
+}
+
+/// The original unloads the 3D of a reference a script disables, so every `OnLoad` it got is
+/// followed by an `OnUnload`. The link posts neither at the disable nor when the cell leaves.
+#[test]
+#[ignore = "attack: E2 OnLoad without OnUnload for a reference disabled while drawn"]
+fn a_drawn_reference_a_script_disables_gets_its_onunload() {
+    let mut link = link_with(base_types().add(self_disabler()));
+    let cell = cell(&["R"], &[("R", "SelfDisabler")]);
+    load(&mut link, &cell);
+    run(&mut link);
+    link.activate("R", Some(&player_form().identity));
+    let mut heard = run(&mut link);
+
+    link.apply_cell_events(vec![ScriptCellEvent::Unloaded(Arc::clone(&cell))]);
+    heard.extend(run(&mut link));
+
+    assert!(heard.contains(&message("OnUnload")), "{heard:?}");
+}
+
+/// `ObjectReference Property X Auto` then `X.Disable()` is the common shape (1,429 Disable calls
+/// in the game's scripts); 827 object properties of placed-reference scripts name placed
+/// references. Their rows are not tracked, so `hide_placed_ref` cannot hide them while drawn.
+#[test]
+#[ignore = "attack: E1 references named by object properties are not hideable"]
+fn a_reference_named_by_an_object_property_of_a_script_is_hideable() {
+    let cell = CellScripts {
+        placements: vec![placement("S", true), placement("X", true)],
+        scripts: HashMap::from([(
+            "S".to_owned(),
+            vec![AttachedScript {
+                name: "Disabler".to_owned(),
+                properties: vec![PropertyInput {
+                    name: "Target".to_owned(),
+                    value: crate::papyrus::PropertyValue::Object {
+                        form: "X".to_owned(),
+                        alias: None,
+                    },
+                }],
+            }],
+        )]),
+        ..CellScripts::default()
+    };
+
+    assert!(
+        cell.hideable_entities()
+            .contains(&crate::sim::refr_entity_id("X"))
+    );
+}
+
+/// Entering a cell attaches every scripted reference and reads every script it needs in the
+/// frame the cell is drawn, outside the frame's script budget.
+#[test]
+#[ignore = "attack: B1 measurement; needs a converted installation with assets/scripts (OPENFO4_INSTALL_DIR)"]
+fn real_install_entering_the_start_cell_stays_within_one_frame_budget() {
+    use crate::assets::db::test_support::installed_database;
+    use crate::assets::script_files::InstalledScripts;
+    use crate::assets::{AssetRootEnv, resolve_asset_root};
+    use crate::papyrus::ScriptSource;
+    use crate::rendering::world_streamer::ScriptData;
+
+    let root = resolve_asset_root(
+        &AssetRootEnv::from_process(),
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")),
+    )
+    .expect("set OPENFO4_INSTALL_DIR to a converted installation");
+    let db = installed_database();
+    let placed = db.get_placed_objects(VAULT_111_CRYO).unwrap();
+    let cell = ScriptData::new(&db)
+        .cell(&db, placed.iter())
+        .expect("the install has the script tables");
+    let reads = Arc::new(Mutex::new(0usize));
+    let counted = Arc::clone(&reads);
+    let installed = InstalledScripts::new(&root);
+    let mut link = ScriptLink::new(
+        move |name: &str| {
+            *counted.lock().unwrap() += 1;
+            installed.load(name)
+        },
+        Box::new(crate::random::SplitMix64::new(1)),
+        EnableOverlay::default(),
+        Duration::from_micros(1200),
+    );
+
+    let started = std::time::Instant::now();
+    load(&mut link, &cell);
+    let took = started.elapsed();
+    let first_tick = std::time::Instant::now();
+    link.tick(0.016);
+    let tick_took = first_tick.elapsed();
+
+    let instances = link.stats().unwrap().instances;
+    let reads = *reads.lock().unwrap();
+    println!(
+        "{} scripted references, {instances} instances, {reads} script reads: cell load {took:?}, first tick {tick_took:?}",
+        cell.scripts.len()
+    );
+    assert!(took <= Duration::from_micros(1200), "{took:?}");
+}
