@@ -2630,6 +2630,21 @@ fn a_trigger_crossing_of_a_persistent_reference_still_waiting_to_attach_comes_af
     assert_eq!(heard_by(&heard, "P"), ["OnInit"]);
 }
 
+/// The start-up queue shares the frame budget with the machine's run: a drawn cell's events
+/// reach the machine first, and must run in that frame, not once the start-up queue is empty. The
+/// frame has 8 steps; the cell's three and five attaches use them all, and the run gets none.
+#[test]
+fn a_drawn_cell_s_events_run_in_their_frame_while_start_up_attaches_still_wait() {
+    let (scripts, persistent) = tagged_scripts(&["P1", "P2", "P3", "P4", "P5", "P6"]);
+    let mut link = persistent_link(scripts.add(tagged_without_oninit("A")), persistent);
+    queue_the_persistent_attaches(&mut link);
+    load(&mut link, &cell(&["A"], &[("A", "TaggedA")]));
+
+    let frame = link.tick_with_budget(0.0, &mut StepLimit { steps: 8 });
+
+    assert_eq!(heard_by(&frame, "A"), ["OnCellAttach", "OnLoad"]);
+}
+
 const MEMORY_LOUNGER: &str = "17F2DF:Fallout4.esm";
 const TOGGLE_BUTTON: &str = "0E6AFC:Fallout4.esm";
 const BREAKER_MASTER: &str = "1167BF:Fallout4.esm";
