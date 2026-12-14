@@ -200,14 +200,6 @@ pub fn apply(
                 feedback.sound(take_all_sound.as_deref());
             }
         }
-        ScreenAction::EquipOrStore => {
-            report(
-                world.sim.equip_or_store_in_container_menu(),
-                "equip or store",
-                notices,
-                feedback,
-            );
-        }
         ScreenAction::Close => close(world, feedback),
         ScreenAction::Inactive(role) => {
             tracing::debug!("container screen: {role:?} is not built");
@@ -230,13 +222,8 @@ fn report<T>(
     match error {
         ContainerMenuError::EmptyPane(_)
         | ContainerMenuError::QuantityOpen
-        | ContainerMenuError::NoQuantity
-        | ContainerMenuError::NotEquippable
-        | ContainerMenuError::NoJunk => {
+        | ContainerMenuError::NoQuantity => {
             tracing::debug!("container screen {what} ignored: {error}");
-        }
-        ContainerMenuError::EquipRefused(_) => {
-            tracing::info!("container screen {what} refused: {error}");
         }
         ContainerMenuError::KeyNotStorable(_) => {
             tracing::info!("container screen {what} refused: {error}");

@@ -9,7 +9,7 @@ use egui::emath::TSTransform;
 use egui::{Color32, Id, LayerId, Order, Painter, Pos2, RawInput, Rect, Vec2};
 use winit::event::{ElementState, MouseButton, WindowEvent};
 
-use super::hints::{EquipHint, HintInputs};
+use super::hints::HintInputs;
 use super::input::{Hover, PointedRow, ScreenAction};
 use super::layout::{ContainerMenuLayout, PaneLayout, check_info_icon_art};
 use super::texts::caps_text;
@@ -29,7 +29,6 @@ use crate::rendering::scaleform::scrolling_list::{ListState, ListView};
 use crate::rendering::ui_colour::{UiColourSet, UiColours};
 use crate::rendering::wheel::{selection_step, wheel_lines};
 use crate::sim::container_menu::{ContainerMenuRules, ContainerMenuSnapshot, Pane};
-use crate::sim::pipboy::PipBoyAction;
 use crate::ui_layout::values::Matrix;
 use crate::ui_layout::{UiLayout, UiLayoutError};
 
@@ -583,7 +582,6 @@ impl ContainerMenuScreen {
     fn paint_hints(&self, ctx: &egui::Context, snapshot: &ContainerMenuSnapshot<'_>) {
         let hints = self.screen.hints.shown(HintInputs {
             focus: snapshot.focus,
-            equip: equip_hint(snapshot),
             quantity_open: snapshot.quantity.is_some(),
         });
         let screen_points = self.window_px / ctx.pixels_per_point();
@@ -630,22 +628,6 @@ fn weight_gain(snapshot: &ContainerMenuSnapshot<'_>) -> f32 {
             .find(|stack| stack.id == prompt.quantity.item)
             .map_or(0.0, |stack| stack.weight * prompt.quantity.value() as f32),
         _ => 0.0,
-    }
-}
-
-/// What the equip hint offers: equip or unequip for the player's selected stack, store all junk
-/// on the container's pane.
-fn equip_hint(snapshot: &ContainerMenuSnapshot<'_>) -> EquipHint {
-    match snapshot.focus {
-        Pane::Player => match snapshot.selected_stack(Pane::Player) {
-            Some(stack) if stack.equipped => EquipHint::Unequip,
-            stack => EquipHint::Equip {
-                applies: stack.is_some_and(|stack| PipBoyAction::equip_toggle(stack).is_some()),
-            },
-        },
-        Pane::Container => EquipHint::StoreAllJunk {
-            applies: snapshot.player_has_junk,
-        },
     }
 }
 

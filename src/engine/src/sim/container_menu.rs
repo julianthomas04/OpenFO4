@@ -11,7 +11,6 @@ use super::inventory::{
     SortMode,
 };
 use super::menu::Menu;
-use super::pipboy::{PipBoyAction, PipBoyActionError};
 use super::quantity::Quantity;
 use super::{InventoryEvent, SimWorld};
 
@@ -180,8 +179,6 @@ pub struct ContainerMenuSnapshot<'a> {
     listed: [Vec<&'a InventoryItem>; 2],
     panes: [PaneState; 2],
     pub quantity: Option<QuantityPrompt>,
-    /// Whether the player holds a junk stack.
-    pub player_has_junk: bool,
     /// What the player carries, which the item card compares and counts against.
     pub player_inventory: &'a Inventory,
     /// The components the player tagged for search.
@@ -241,7 +238,6 @@ impl<'a> ContainerMenuSnapshot<'a> {
             listed: [player.items.iter().collect(), container.iter().collect()],
             panes: [pane; 2],
             quantity: None,
-            player_has_junk: false,
             player_inventory: player,
             tagged_components: &[],
             caps: 120,
@@ -273,15 +269,6 @@ pub struct TakeAll {
     pub moved: usize,
 }
 
-/// What the equip hint's key did.
-#[derive(Clone, Debug, PartialEq)]
-pub enum EquipOrStore {
-    /// The player's selected stack was equipped or taken off through the Pip-Boy's action.
-    Toggled(PipBoyAction),
-    /// This many junk stacks moved into the container.
-    StoredJunk(usize),
-}
-
 #[derive(Debug, thiserror::Error, PartialEq)]
 pub enum ContainerMenuError {
     #[error("no container is looked into")]
@@ -302,12 +289,6 @@ pub enum ContainerMenuError {
     UnknownItem(String),
     #[error("item {0} is a key and stays with the player")]
     KeyNotStorable(String),
-    #[error("the selected stack can be neither equipped nor taken off")]
-    NotEquippable,
-    #[error("the player holds no junk")]
-    NoJunk,
-    #[error("the Pip-Boy refused to equip or take off the stack: {0}")]
-    EquipRefused(PipBoyActionError),
     #[error(transparent)]
     Take(#[from] ContainerTakeError),
     #[error(transparent)]
@@ -387,10 +368,6 @@ impl SimWorld {
             listed: self.listed_panes(session),
             panes: session.panes,
             quantity: session.quantity,
-            player_has_junk: inventory
-                .items
-                .iter()
-                .any(|stack| stack.category == InventoryCategory::Junk),
             player_inventory: inventory,
             tagged_components: &self.pipboy.tagged_components,
             caps: self.pipboy.caps,
@@ -604,60 +581,6 @@ impl SimWorld {
         Ok(TakeAll { moved })
     }
 
-    /// The equip hint's key. On the player's pane it equips the selected stack or takes it off,
-    /// through the Pip-Boy's own action, and a refusal of the Pip-Boy changes nothing and is the
-    /// `Err`; on the container's pane it stores every junk stack the player holds, each on its own
-    /// as [`Self::take_all_from_container_menu`] takes. Assumption, unmeasured, pending vanilla
-    /// capture: the reading of the movie's `UpdateButtonHints`, which labels the hint equip or
-    /// unequip for the player's list and store all junk otherwise, and each stored junk stack is
-    /// its own [`InventoryEvent::Stored`], so each plays its own put-down sound.
-    pub fn equip_or_store_in_container_menu(&mut self) -> Result<EquipOrStore, ContainerMenuError> {
-        let session = self.open_session()?;
-        if session.quantity.is_some() {
-            return Err(ContainerMenuError::QuantityOpen);
-        }
-        match session.focus {
-            Pane::Player => {
-                let action = self
-                    .selected_stack(session, Pane::Player)
-                    .ok_or(ContainerMenuError::EmptyPane(Pane::Player))
-                    .and_then(|stack| {
-                        PipBoyAction::equip_toggle(stack).ok_or(ContainerMenuError::NotEquippable)
-                    })?;
-                self.pipboy
-                    .try_submit(action.clone())
-                    .map_err(ContainerMenuError::EquipRefused)?;
-                self.settle_container_menu();
-                Ok(EquipOrStore::Toggled(action))
-            }
-            Pane::Container => self.store_all_junk().map(EquipOrStore::StoredJunk),
-        }
-    }
-
-    fn store_all_junk(&mut self) -> Result<usize, ContainerMenuError> {
-        let ref_key = self.open_session()?.ref_key.clone();
-        let junk: Vec<(ItemId, u32)> = self
-            .pipboy
-            .inventory
-            .items
-            .iter()
-            .filter(|stack| stack.category == InventoryCategory::Junk)
-            .map(|stack| (stack.id, stack.count))
-            .collect();
-        if junk.is_empty() {
-            return Err(ContainerMenuError::NoJunk);
-        }
-        let mut moved = 0;
-        for (item, count) in junk {
-            match self.store_stack(&ref_key, item, count) {
-                Ok(()) => moved += 1,
-                Err(error) => tracing::warn!("store all junk in {ref_key}: a stack stays: {error}"),
-            }
-        }
-        self.settle_container_menu();
-        Ok(moved)
-    }
-
     /// Moves `count` units of the stack `item` listed in `pane` to the other side, with the
     /// stack's own data (see [`Inventory::add_moved`]): stored units leave the player as dropped
     /// ones do, unequipped and without a favourite slot, and a key stays with the player
@@ -820,8 +743,8 @@ pub(crate) mod tests {
         ContainerCatalog, ContainerDefinition, ContainerEntry, ContainerStore,
     };
     use crate::sim::inventory::{FavouriteSlot, ItemDetails};
-    use crate::sim::pipboy::PipBoyCatalog;
     use crate::sim::pipboy::test_support::definition;
+    use crate::sim::pipboy::{PipBoyAction, PipBoyCatalog};
     use crate::sim::quick_loot::AimedContainer;
     use crate::sim::test_world::world_with;
 
@@ -1600,39 +1523,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_equip_key_toggles_the_players_selected_gear_through_the_pipboy() {
-        let mut sim = open_on(vec![entry(PISTOL, 1)]);
-        sim.transfer_container_menu_selection().unwrap();
-        sim.point_container_menu_at(Pane::Player, 0);
-        let pistol = |sim: &SimWorld| {
-            let stack = sim
-                .container_menu()
-                .unwrap()
-                .selected_stack(Pane::Player)
-                .unwrap();
-            (stack.id, stack.equipped)
-        };
-        let (id, _) = pistol(&sim);
-
-        assert_eq!(
-            sim.equip_or_store_in_container_menu(),
-            Ok(EquipOrStore::Toggled(PipBoyAction::Equip(id)))
-        );
-        assert_eq!(pistol(&sim), (id, true));
-        assert_eq!(
-            sim.equip_or_store_in_container_menu(),
-            Ok(EquipOrStore::Toggled(PipBoyAction::Unequip(id)))
-        );
-        assert_eq!(pistol(&sim), (id, false));
-        sim.move_container_menu_selection(1);
-        assert_eq!(
-            sim.equip_or_store_in_container_menu(),
-            Err(ContainerMenuError::NotEquippable),
-            "the coil is no gear"
-        );
-    }
-
-    #[test]
     fn take_all_under_a_filter_takes_the_stacks_the_filter_hides_too() {
         let mut sim = open_on(vec![entry(GIZMO, 1), entry(SPROCKET, 1), entry(PISTOL, 1)]);
         sim.cycle_container_menu_filter(1);
@@ -1728,46 +1618,5 @@ pub(crate) mod tests {
 
         assert_eq!(selected(&sim, Pane::Container), Some(2));
         assert_eq!(selected_name(&sim), "Pistol");
-    }
-
-    #[test]
-    fn an_equip_the_pipboy_refuses_is_the_refusal_and_equips_nothing() {
-        let mut sim = open_on_bin();
-        let rag = sim
-            .pipboy
-            .inventory
-            .insert(crate::sim::pipboy::test_support::apparel("Test Rag", 0));
-        sim.point_container_menu_at(Pane::Player, 0);
-
-        assert_eq!(
-            sim.equip_or_store_in_container_menu(),
-            Err(ContainerMenuError::EquipRefused(
-                PipBoyActionError::NotEquippable(rag)
-            ))
-        );
-        assert!(!sim.pipboy.inventory.item(rag).unwrap().equipped);
-    }
-
-    #[test]
-    fn on_the_container_pane_the_equip_key_stores_all_junk_and_only_junk() {
-        let mut sim = open_on(vec![entry(GIZMO, 1)]);
-        assert_eq!(
-            sim.equip_or_store_in_container_menu(),
-            Err(ContainerMenuError::NoJunk)
-        );
-        sim.restore_units(SPROCKET, 2).unwrap();
-        assert!(sim.container_menu().unwrap().player_has_junk);
-
-        assert_eq!(
-            sim.equip_or_store_in_container_menu(),
-            Ok(EquipOrStore::StoredJunk(1))
-        );
-
-        assert_eq!(names(&sim, Pane::Player), [stack("Zeta Coil", 3)]);
-        assert_eq!(
-            names(&sim, Pane::Container),
-            [stack("Flux Gizmo", 1), stack("Quill Sprocket", 2)]
-        );
-        assert!(!sim.container_menu().unwrap().player_has_junk);
     }
 }

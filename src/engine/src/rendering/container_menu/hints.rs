@@ -21,8 +21,6 @@ const PANE_SWITCH_LABELS: [&str; 2] = ["$TransferPlayerLabel", "$TransferContain
 const ACCEPT_LABEL_COUNT: usize = 6;
 /// How many labels the take all hint's getter chooses from.
 const TAKE_ALL_LABEL_COUNT: usize = 2;
-/// How many labels `UpdateButtonHints` gives the equip hint.
-const EQUIP_LABEL_COUNT: usize = 3;
 /// The member the constructor keeps each hint in, which `PopulateButtonBar` hands to the bar, by
 /// the label the constructor creates the hint with. The document names the members the bar
 /// receives but does not link a member to its `new BSButtonHintData` call; it links one, the equip
@@ -107,10 +105,6 @@ const TAKE_LABEL: &str = "$TAKE";
 const STORE_LABEL: &str = "$STORE";
 /// The take all hint's label in the loot mode, among the ones its getter returns.
 const TAKE_ALL_LABEL: &str = "$TAKE ALL";
-/// The equip hint's labels, among the ones `UpdateButtonHints` gives it.
-const EQUIP_LABEL: &str = "$EQUIP";
-const UNEQUIP_LABEL: &str = "$UNEQUIP";
-const STORE_ALL_JUNK_LABEL: &str = "$StoreAllJunk";
 
 pub struct HintKeys {
     labels: LiteralKey,
@@ -119,7 +113,6 @@ pub struct HintKeys {
     bar_order: ReferenceListKey,
     accept_labels: LiteralKey,
     take_all_labels: LiteralKey,
-    equip_labels: LiteralKey,
 }
 
 key_check_fields!(HintKeys {
@@ -127,8 +120,7 @@ key_check_fields!(HintKeys {
     pc_keys,
     bar_order,
     accept_labels,
-    take_all_labels,
-    equip_labels
+    take_all_labels
 });
 
 /// The members `PopulateButtonBar` hands the bar, in the order it hands them over.
@@ -157,11 +149,6 @@ impl HintKeys {
                 movie,
                 "ContainerMenu.get:TakeAllText#return",
                 TAKE_ALL_LABEL_COUNT,
-            ),
-            equip_labels: LiteralKey::texts(
-                movie,
-                "ContainerMenu.UpdateButtonHints#EquipOrStoreButton.ButtonText=",
-                EQUIP_LABEL_COUNT,
             ),
         }
     }
@@ -278,12 +265,6 @@ impl HintKeys {
             TAKE_ALL_LABEL_COUNT,
             &[TAKE_ALL_LABEL],
         )?;
-        Self::require_labels(
-            layout,
-            &self.equip_labels,
-            EQUIP_LABEL_COUNT,
-            &[EQUIP_LABEL, UNEQUIP_LABEL, STORE_ALL_JUNK_LABEL],
-        )?;
         Ok(HintLayout { hints })
     }
 }
@@ -311,31 +292,10 @@ pub struct HintLayout {
     hints: Vec<MenuHint>,
 }
 
-/// What the equip hint offers for the focused pane.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum EquipHint {
-    /// The player's selected stack can be equipped; `applies` while it is equippable.
-    Equip { applies: bool },
-    /// The player's selected stack is equipped.
-    Unequip,
-    /// On the container's pane: store every junk stack, `applies` while the player holds one.
-    StoreAllJunk { applies: bool },
-}
-
-impl EquipHint {
-    fn applies(self) -> bool {
-        match self {
-            EquipHint::Equip { applies } | EquipHint::StoreAllJunk { applies } => applies,
-            EquipHint::Unequip => true,
-        }
-    }
-}
-
 /// What the screen's state is to its hints.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HintInputs {
     pub focus: Pane,
-    pub equip: EquipHint,
     pub quantity_open: bool,
 }
 
@@ -347,15 +307,13 @@ pub struct HintInputs {
 /// hint's `ButtonDisabled`, which settles nothing: it records constants only, not values the
 /// script computes.
 ///
-/// The equip hint: read from the document, `UpdateButtonHints` sets its `ButtonVisible`
-/// (`ContainerMenu.UpdateButtonHints#EquipOrStoreButton.ButtonVisible=`) and its label from three
-/// (`#EquipOrStoreButton.ButtonText=`). Assumption, unmeasured: the engine shows the hint while
-/// its action applies. Supporting information, not a measurement of the condition: the
-/// document's list of the members `PopulateButtonBar` hands over
-/// (`ContainerMenu.PopulateButtonBar#$1.push(0)`) does not record which of them are handed over
-/// conditionally, and the original showed no T hint in either state of job
-/// 20261214-0953-cl_xfer_keys (ammo selected on the player's pane, mixed stacks on the
-/// container's).
+/// The equip hint never shows in the loot mode. Measured in the original, job
+/// 20261214-1809-cl_xfer_click: no T hint in part `cl_xfer_nav`, frame `nav_open` (container
+/// focused, the player carrying junk), nor in part `cl_xfer_player_keys`, frames `pk_weapons`,
+/// `pk_t_a` and `pk_t_b` (player focused on an unequipped weapon, before and after T). The
+/// document does not decide it: the only literal `UpdateButtonHints` assigns the hint's
+/// visibility is `true` (`ContainerMenu.UpdateButtonHints#EquipOrStoreButton.ButtonVisible=`);
+/// the value that hides it is computed in script the document does not record.
 ///
 /// Assumption, unmeasured: while the quantity menu is open only its accept and cancel hints
 /// show; every other hint shows as created.
@@ -364,8 +322,7 @@ pub fn hint_shown(role: HintRole, inputs: HintInputs) -> bool {
         return matches!(role, HintRole::QuantityAccept | HintRole::QuantityCancel);
     }
     match role {
-        HintRole::EquipOrStore => inputs.equip.applies(),
-        HintRole::QuantityAccept | HintRole::QuantityCancel => false,
+        HintRole::EquipOrStore | HintRole::QuantityAccept | HintRole::QuantityCancel => false,
         HintRole::Accept
         | HintRole::TakeAll
         | HintRole::Sort
@@ -383,14 +340,6 @@ fn accept_label(focus: Pane) -> &'static str {
     }
 }
 
-fn equip_label(equip: EquipHint) -> &'static str {
-    match equip {
-        EquipHint::Equip { .. } => EQUIP_LABEL,
-        EquipHint::Unequip => UNEQUIP_LABEL,
-        EquipHint::StoreAllJunk { .. } => STORE_ALL_JUNK_LABEL,
-    }
-}
-
 impl HintLayout {
     /// The hints the bar shows for `inputs`, in the order it receives them: those
     /// [`hint_shown`] shows.
@@ -402,7 +351,6 @@ impl HintLayout {
                 let label = match hint.role {
                     HintRole::Accept => accept_label(inputs.focus),
                     HintRole::TakeAll => TAKE_ALL_LABEL,
-                    HintRole::EquipOrStore => equip_label(inputs.equip),
                     _ => hint.label.as_str(),
                 };
                 ButtonHint::new(hint.key, label).spelled(hint.pc_key.clone())
@@ -452,15 +400,12 @@ pub(super) fn test_layout() -> HintLayout {
 mod tests {
     use super::*;
 
-    fn inputs(focus: Pane, equip: EquipHint) -> HintInputs {
+    fn inputs(focus: Pane) -> HintInputs {
         HintInputs {
             focus,
-            equip,
             quantity_open: false,
         }
     }
-
-    const NO_JUNK: EquipHint = EquipHint::StoreAllJunk { applies: false };
 
     fn labels(hints: &[ButtonHint]) -> Vec<(&str, bool)> {
         hints
@@ -471,7 +416,7 @@ mod tests {
 
     #[test]
     fn the_container_pane_shows_take_and_the_keyboard_hints_none_greyed_out() {
-        let hints = test_layout().shown(inputs(Pane::Container, NO_JUNK));
+        let hints = test_layout().shown(inputs(Pane::Container));
 
         assert_eq!(
             labels(&hints),
@@ -487,10 +432,14 @@ mod tests {
 
     #[test]
     fn the_player_pane_shows_store_where_the_container_pane_shows_take() {
-        let hints = test_layout().shown(inputs(Pane::Player, EquipHint::Equip { applies: false }));
+        let hints = test_layout().shown(inputs(Pane::Player));
 
         assert_eq!(labels(&hints)[0], (STORE_LABEL, true));
         assert_eq!(hints.len(), 5);
+        assert!(
+            hints.iter().all(|hint| hint.key != HintKey::T),
+            "no equip hint in either pane's focus"
+        );
     }
 
     const MOVIE: &str = "Fixture";
@@ -533,8 +482,6 @@ mod tests {
                 (KEYS.accept_labels.path):
                     texts(vec!["$TestA", "$TestB", "$TestC", TAKE_LABEL, "$TestD", STORE_LABEL]),
                 (KEYS.take_all_labels.path): texts(vec![TAKE_ALL_LABEL, "$TestE"]),
-                (KEYS.equip_labels.path):
-                    texts(vec![UNEQUIP_LABEL, EQUIP_LABEL, STORE_ALL_JUNK_LABEL]),
             },
             "referenceLists": { (KEYS.bar_order.path): bar_order },
         });
@@ -543,9 +490,7 @@ mod tests {
         for (label, _) in created {
             documents.translate["entries"][label] = serde_json::json!(label);
         }
-        for label in [TAKE_LABEL, UNEQUIP_LABEL, STORE_ALL_JUNK_LABEL] {
-            documents.translate["entries"][label] = serde_json::json!(label);
-        }
+        documents.translate["entries"][TAKE_LABEL] = serde_json::json!(TAKE_LABEL);
         documents.layout()
     }
 
@@ -633,7 +578,7 @@ mod tests {
 
     #[test]
     fn the_keys_keep_the_movies_spelling() {
-        let hints = test_layout().shown(inputs(Pane::Container, NO_JUNK));
+        let hints = test_layout().shown(inputs(Pane::Container));
 
         assert_eq!(hints[3].key, HintKey::Tab);
         assert_eq!(hints[3].key_text.as_deref(), Some("TAB"));
@@ -652,38 +597,9 @@ mod tests {
     fn while_the_quantity_menu_is_open_only_its_hints_show() {
         let hints = test_layout().shown(HintInputs {
             quantity_open: true,
-            ..inputs(Pane::Container, NO_JUNK)
+            ..inputs(Pane::Container)
         });
 
         assert_eq!(labels(&hints), [("$ACCEPT", true), ("$CANCEL", true)]);
-    }
-
-    #[test]
-    fn the_equip_hint_shows_only_while_its_action_applies_and_names_it() {
-        let label_of = |focus, equip| {
-            test_layout()
-                .shown(inputs(focus, equip))
-                .into_iter()
-                .find(|hint| hint.key == HintKey::T)
-                .map(|hint| hint.label)
-        };
-
-        assert_eq!(
-            label_of(Pane::Player, EquipHint::Equip { applies: false }),
-            None
-        );
-        assert_eq!(
-            label_of(Pane::Player, EquipHint::Equip { applies: true }),
-            Some(EQUIP_LABEL.to_owned())
-        );
-        assert_eq!(
-            label_of(Pane::Player, EquipHint::Unequip),
-            Some(UNEQUIP_LABEL.to_owned())
-        );
-        assert_eq!(label_of(Pane::Container, NO_JUNK), None);
-        assert_eq!(
-            label_of(Pane::Container, EquipHint::StoreAllJunk { applies: true }),
-            Some(STORE_ALL_JUNK_LABEL.to_owned())
-        );
     }
 }

@@ -26,8 +26,6 @@ pub enum ScreenAction {
     /// Move the focused pane this many filters on (negative: back).
     CycleFilter(i32),
     Sort,
-    /// Equip or take off the player's selected stack, or store all junk.
-    EquipOrStore,
     /// Change the quantity menu's count by this much.
     Quantity(i64),
     AcceptQuantity,
@@ -153,21 +151,24 @@ pub struct KeyEvent {
     pub synthetic: bool,
 }
 
-/// What pressing a hint's key does, and in which table. Assumption, unmeasured, pending vanilla
-/// capture: only the hint keys exit; the movie handles a `Cancel` user event as well, but which
-/// PC key raises it is not in the layout document. Inspect opens vanilla's 3D item view, which
-/// is not built: its key does nothing.
-fn hint_action(role: HintRole) -> (Table, ScreenAction) {
-    let lists = |action| (Table::Lists, action);
+/// What pressing a hint's key does, and in which table; `None` for a hint whose key does nothing.
+/// Assumption, unmeasured, pending vanilla capture: only the hint keys exit; the movie handles a
+/// `Cancel` user event as well, but which PC key raises it is not in the layout document. Inspect
+/// opens vanilla's 3D item view, which is not built: its key does nothing. The equip hint's key
+/// does nothing in the loot mode: measured in the original, job 20261214-1809-cl_xfer_click, part
+/// `cl_xfer_player_keys`, frames `pk_t_a` and `pk_t_b` equal to `pk_weapons` in the lists and the
+/// hint bar after T on an unequipped weapon.
+fn hint_action(role: HintRole) -> Option<(Table, ScreenAction)> {
+    let lists = |action| Some((Table::Lists, action));
     match role {
         HintRole::Accept => lists(ScreenAction::Transfer),
         HintRole::TakeAll => lists(ScreenAction::TakeAll),
-        HintRole::EquipOrStore => lists(ScreenAction::EquipOrStore),
+        HintRole::EquipOrStore => None,
         HintRole::Sort => lists(ScreenAction::Sort),
         HintRole::Exit => lists(ScreenAction::Close),
         HintRole::Inspect => lists(ScreenAction::Inactive(role)),
-        HintRole::QuantityAccept => (Table::Quantity, ScreenAction::AcceptQuantity),
-        HintRole::QuantityCancel => (Table::Quantity, ScreenAction::CancelQuantity),
+        HintRole::QuantityAccept => Some((Table::Quantity, ScreenAction::AcceptQuantity)),
+        HintRole::QuantityCancel => Some((Table::Quantity, ScreenAction::CancelQuantity)),
     }
 }
 
@@ -217,7 +218,9 @@ impl KeyBindings {
             bind(&mut quantity, code, ScreenAction::Quantity(step))?;
         }
         for hint in hints.hints() {
-            let (table, action) = hint_action(hint.role);
+            let Some((table, action)) = hint_action(hint.role) else {
+                continue;
+            };
             let codes = key_codes_of(&hint.pc_key)
                 .ok_or_else(|| BindingError::UnknownKey(hint.pc_key.clone()))?;
             let table = match table {
@@ -422,7 +425,6 @@ mod tests {
         assert_eq!(press(KeyCode::NumpadEnter), Some(ScreenAction::Transfer));
         assert_eq!(press(KeyCode::Tab), Some(ScreenAction::Close));
         assert_eq!(press(KeyCode::KeyR), Some(ScreenAction::TakeAll));
-        assert_eq!(press(KeyCode::KeyT), Some(ScreenAction::EquipOrStore));
         assert_eq!(press(KeyCode::KeyZ), Some(ScreenAction::Sort));
         assert_eq!(
             press(KeyCode::KeyX),
@@ -433,7 +435,7 @@ mod tests {
     }
 
     #[test]
-    fn the_keys_seen_in_the_original_move_filters_and_whole_stacks_and_q_and_paging_do_nothing() {
+    fn the_keys_seen_in_the_original_move_filters_and_whole_stacks_and_t_q_and_paging_do_nothing() {
         let release = |code| tap(code)[1];
 
         assert_eq!(
@@ -450,7 +452,12 @@ mod tests {
             tap(KeyCode::KeyE),
             [Some(ScreenAction::TransferWhole), None]
         );
-        for nothing in [KeyCode::KeyQ, KeyCode::PageUp, KeyCode::PageDown] {
+        for nothing in [
+            KeyCode::KeyT,
+            KeyCode::KeyQ,
+            KeyCode::PageUp,
+            KeyCode::PageDown,
+        ] {
             assert_eq!(tap(nothing), [None, None], "{nothing:?}");
         }
     }
