@@ -19,8 +19,8 @@ pub enum NavInput {
     Clicked(Pos2),
     /// The left button went up; positioned at the last known pointer, even outside the window.
     Released(Pos2),
-    /// The Scaleform wheel delta: [`crate::rendering::pipboy::input::WHEEL_DELTA_PER_NOTCH`] per
-    /// notch, positive away from the user.
+    /// The Scaleform wheel delta: [`crate::rendering::pipboy::input::WHEEL_DELTA_PER_LINE`] per
+    /// wheel line, positive away from the user.
     Scrolled(f32),
     /// The pointer moved by `delta` while `button` was held.
     Dragged {

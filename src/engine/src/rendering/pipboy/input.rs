@@ -135,8 +135,9 @@ pub fn key_binding(code: KeyCode) -> Option<Binding> {
         .find_map(|(key, binding)| (*key == code).then_some(*binding))
 }
 
-/// The Scaleform mouse-wheel delta one notch produces.
-pub const WHEEL_DELTA_PER_NOTCH: f32 = 1.0;
+/// The Scaleform mouse-wheel delta one wheel line produces. Assumption, unmeasured: the delta
+/// the original's Scaleform hands the Pip-Boy's movies was not measured.
+pub const WHEEL_DELTA_PER_LINE: f32 = 1.0;
 
 /// The shell input of a key press; releases and repeats of keys that do not repeat give none.
 pub fn translate_key(code: KeyCode, pressed: bool, repeat: bool) -> Option<ShellInput> {
@@ -289,7 +290,7 @@ impl InputTranslator {
                 let whole = self.accumulate_wheel(wheel_lines(*delta));
                 if whole != 0.0 {
                     out.inputs.push(ShellInput::Nav(NavInput::Scrolled(
-                        whole * WHEEL_DELTA_PER_NOTCH,
+                        whole * WHEEL_DELTA_PER_LINE,
                     )));
                 }
             }
