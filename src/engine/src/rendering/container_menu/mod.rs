@@ -7,7 +7,8 @@
 //! Drawn from `ContainerMenu`'s layout document: both lists with their entry decorations
 //! (`layout`), the panes' frames from `RepositionUpperBracketBars` (`frame`), the headers and
 //! filters from `FilterInfoA` and `UpdateHeaderText` (`filters`), the weight and caps line from
-//! `UpdateEncumbranceAndCaps` (`texts`), the hint bar from the constructor's `BSButtonHintData`
+//! `UpdateEncumbranceAndCaps` (`texts`) after the icons the pane places, drawn from the install's
+//! art of the same shapes (`layout::PlacedIcon`), the hint bar from the constructor's `BSButtonHintData`
 //! and the getters' labels in the order `PopulateButtonBar` hands the hints over (`hints`), the
 //! quantity menu from the `Shared.AS3.QuantityMenu` symbol
 //! (`quantity`), the item card from the `Components.ItemCard` symbols scaled across by the

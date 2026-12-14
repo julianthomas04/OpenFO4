@@ -12,7 +12,7 @@ use super::hints::{HintKeys, HintLayout};
 use super::quantity::{QuantityKeys, QuantityLayout};
 use super::sounds::{ScreenSounds, SoundKeys};
 use super::texts::{WeightText, WeightTextKeys};
-use crate::assets::pipboy_art::{FixedArt, Icon};
+use crate::assets::pipboy_art::{ArtLibrary, FixedArt, Icon};
 use crate::rendering::pipboy::pages::inv::card_layout::{CardKeys, CardLayout};
 use crate::rendering::scaleform::entry_text::{
     CountSuffix, CountSuffixKeys, EntryIconKeys, EntryIcons, IconKeys, icon_keys,
@@ -100,19 +100,24 @@ macro_rules! entry_icon_keys {
     };
 }
 
-/// The weight and caps line under the player's pane: two fields, each on a shaded box.
+/// The weight and caps line under the player's pane: two fields, each on a shaded box after its
+/// icon.
 pub struct PlayerInfoKeys {
     pub weight: TextKey,
     pub caps: TextKey,
     pub weight_box: ShapeKey,
     pub caps_box: ShapeKey,
+    pub weight_icon: ShapeKey,
+    pub caps_icon: ShapeKey,
 }
 
 key_check_fields!(PlayerInfoKeys {
     weight,
     caps,
     weight_box,
-    caps_box
+    caps_box,
+    weight_icon,
+    caps_icon
 });
 
 pub struct ContainerMenuKeys {
@@ -247,6 +252,8 @@ pub static KEYS: ContainerMenuKeys = ContainerMenuKeys {
         caps: TextKey::new(MOVIE, menu_path!("PlayerInventory_mc/PlayerCaps_tf")),
         weight_box: ShapeKey::new(MOVIE, menu_path!("PlayerInventory_mc/@16/@1")),
         caps_box: ShapeKey::new(MOVIE, menu_path!("PlayerInventory_mc/@18/@1")),
+        weight_icon: ShapeKey::new(MOVIE, menu_path!("PlayerInventory_mc/@20/@1")),
+        caps_icon: ShapeKey::new(MOVIE, menu_path!("PlayerInventory_mc/@22/@1")),
     },
     filters: FilterKeys::of(MOVIE),
     header_auto_size: LiteralKey::texts(
@@ -495,6 +502,55 @@ pub struct PlayerInfoLayout {
     pub caps: FieldSpec,
     pub weight_box: OutlinedShape,
     pub caps_box: OutlinedShape,
+    pub weight_icon: PlacedIcon,
+    pub caps_icon: PlacedIcon,
+}
+
+/// An icon shape the movie places, drawn from the install's art of the same shape.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlacedIcon {
+    pub icon: Icon,
+    /// The shape's placement in the menu clip.
+    pub matrix: Matrix,
+    pub shade: Shade,
+    /// The shape's bounds in its own space, which the art's must equal.
+    pub bounds: [f32; 4],
+    /// Where the shape is, for an error that names it.
+    pub path: &'static str,
+}
+
+impl PlacedIcon {
+    fn resolve(layout: &UiLayout, key: &ShapeKey, icon: Icon) -> Result<Self, UiLayoutError> {
+        let shape = layout.get(key)?;
+        Ok(Self {
+            icon,
+            matrix: shape.placement.world.matrix,
+            shade: glyph_shade(key, &shape)?,
+            bounds: shape.bounds,
+            path: key.path,
+        })
+    }
+
+    /// Checks that the install's art of the icon is the placed shape, by its bounds.
+    pub fn check_art(&self, library: &ArtLibrary) -> Result<(), UiLayoutError> {
+        let art = library.fixed(FixedArt::Icon(self.icon)).bounds;
+        let same = art
+            .iter()
+            .zip(&self.bounds)
+            .all(|(art, shape)| art.total_cmp(shape).is_eq());
+        if same {
+            Ok(())
+        } else {
+            Err(UiLayoutError::unresolved(
+                MOVIE,
+                self.path,
+                format!(
+                    "the install's art of the {:?} icon spans {art:?}, the placed shape {:?}",
+                    self.icon, self.bounds
+                ),
+            ))
+        }
+    }
 }
 
 /// The item card's scale: across, the `scaleX` the constructor gives it; down, [`CARD_SCALE_Y`].
@@ -558,6 +614,8 @@ impl ContainerMenuLayout {
                 caps: FieldSpec::resolve(layout, &KEYS.info.caps, TextAutoSize::None)?,
                 weight_box: OutlinedShape::resolve(layout, &KEYS.info.weight_box)?,
                 caps_box: OutlinedShape::resolve(layout, &KEYS.info.caps_box)?,
+                weight_icon: PlacedIcon::resolve(layout, &KEYS.info.weight_icon, Icon::Weight)?,
+                caps_icon: PlacedIcon::resolve(layout, &KEYS.info.caps_icon, Icon::Caps)?,
             },
             filters: KEYS.filters.resolve(layout)?,
             weight: KEYS.weight.resolve(layout)?,
@@ -600,6 +658,23 @@ mod tests {
         );
         let error = card_scale_of(0.5).unwrap_err();
         assert!(error.to_string().contains("scaleX 0.5"), "{error}");
+    }
+
+    #[test]
+    fn a_placed_icon_takes_its_shapes_placement_and_bounds() {
+        let mut placed = crate::ui_layout::test_support::instance(2, "shape", 25.0, 30.0);
+        placed["world"]["matrix"] = json!([0.5, 0, 0, 0.5, 25, 30]);
+        let overlay = json!({ "instances": { (KEYS.info.weight_icon.path): placed } });
+        let layout = synthesized_layout(&[&KEYS.info.weight_icon], &[(MOVIE, overlay)]);
+
+        let icon = PlacedIcon::resolve(&layout, &KEYS.info.weight_icon, Icon::Weight).unwrap();
+
+        assert_eq!(icon.icon, Icon::Weight);
+        assert_eq!(
+            (icon.matrix.a, icon.matrix.d, icon.matrix.tx, icon.matrix.ty),
+            (0.5, 0.5, 25.0, 30.0)
+        );
+        assert_eq!(icon.bounds, [-1.0, -1.0, 11.0, 11.0]);
     }
 
     #[test]

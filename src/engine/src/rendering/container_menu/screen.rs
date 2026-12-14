@@ -145,6 +145,9 @@ impl ContainerMenuScreen {
         let ctx = egui::Context::default();
         ctx.set_fonts(fonts.definitions());
         let screen = ContainerMenuLayout::resolve(&layout)?;
+        for placed in [&screen.info.weight_icon, &screen.info.caps_icon] {
+            placed.check_art(&art_library)?;
+        }
         Ok(Self {
             ctx,
             tint: colours.tint_for(UiColourSet::Hud).srgb_color32(),
@@ -385,6 +388,20 @@ impl ContainerMenuScreen {
         let info = &self.screen.info;
         info.weight_box.paint(painter, self.tint);
         info.caps_box.paint(painter, self.tint);
+        let mut canvas = Canvas {
+            painter,
+            art: &mut self.art,
+            library: &self.art_library,
+            tint: self.tint,
+        };
+        for placed in [&info.weight_icon, &info.caps_icon] {
+            canvas.draw_fixed_affine(
+                FixedArt::Icon(placed.icon),
+                0,
+                &placed.matrix,
+                placed.shade.colour(self.tint),
+            );
+        }
         let weight = self.screen.weight.text(
             snapshot.carried_weight,
             snapshot.carry_capacity,
