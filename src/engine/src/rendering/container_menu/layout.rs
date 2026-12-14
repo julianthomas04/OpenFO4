@@ -622,8 +622,9 @@ impl ContainerMenuLayout {
 mod tests {
     use super::super::hints::HINT_ORDER;
     use super::*;
+    use crate::assets::pipboy_art::test_support::Fixture;
     use crate::ui_layout::KeyCheck;
-    use crate::ui_layout::test_support::synthesized_documents;
+    use crate::ui_layout::test_support::{synthesized_documents, synthesized_layout};
 
     /// An install converted before the documents recorded the order `PopulateButtonBar` hands
     /// the hints over in is refused at boot with the advice to convert the interface anew.
@@ -653,17 +654,46 @@ mod tests {
         );
     }
 
+    /// The bounds every synthesized shape spans.
+    const SYNTHESIZED_SHAPE: [f32; 4] = [-1.0, -1.0, 11.0, 11.0];
+
+    fn icon_layout() -> UiLayout {
+        synthesized_layout(&[&KEYS.info.weight_icon, &KEYS.info.caps_icon], &[])
+    }
+
+    fn art_spanning(bounds: [f32; 4]) -> ArtLibrary {
+        Fixture::with_fixed_bounds(bounds).load().unwrap()
+    }
+
+    #[test]
+    fn icon_art_of_the_placed_shapes_bounds_is_accepted() {
+        assert!(check_info_icon_art(&icon_layout(), &art_spanning(SYNTHESIZED_SHAPE)).is_ok());
+    }
+
     #[test]
     fn an_icon_whose_art_spans_other_bounds_than_the_placed_shape_is_refused() {
-        let key = &KEYS.info.caps_icon;
-        let shape = [-1.0, -1.0, 11.0, 11.0];
-
-        assert!(same_bounds(key, Icon::Caps, shape, shape).is_ok());
-        let error = same_bounds(key, Icon::Caps, [-1.0, -1.0, 11.0, 12.0], shape).unwrap_err();
+        let error = check_info_icon_art(&icon_layout(), &art_spanning([-1.0, -1.0, 11.0, 12.0]))
+            .unwrap_err();
 
         let message = error.to_string();
-        assert!(message.contains(key.path), "{message}");
-        assert!(message.contains("Caps icon"), "{message}");
+        assert!(message.contains(KEYS.info.weight_icon.path), "{message}");
+        assert!(message.contains("Weight icon"), "{message}");
+    }
+
+    #[test]
+    fn a_placed_icon_takes_its_shapes_world_placement() {
+        let mut placed = crate::ui_layout::test_support::instance(2, "shape", 25.0, 30.0);
+        placed["world"]["matrix"] = serde_json::json!([0.5, 0, 0, 0.5, 25, 30]);
+        let overlay = serde_json::json!({ "instances": { (KEYS.info.weight_icon.path): placed } });
+        let layout = synthesized_layout(&[&KEYS.info.weight_icon], &[(MOVIE, overlay)]);
+
+        let icon = PlacedIcon::of_shape(&layout, &KEYS.info.weight_icon, Icon::Weight).unwrap();
+
+        assert_eq!(icon.icon, Icon::Weight);
+        assert_eq!(
+            (icon.matrix.a, icon.matrix.d, icon.matrix.tx, icon.matrix.ty),
+            (0.5, 0.5, 25.0, 30.0)
+        );
     }
 
     #[test]

@@ -696,9 +696,80 @@ pub fn normalize_swf_path(path: &str) -> String {
 }
 
 #[cfg(test)]
+pub(crate) mod test_support {
+    use serde_json::{Value, json};
+
+    use super::*;
+
+    pub const SHARED_FRAME: &str = "shared.svg";
+
+    pub fn clip(id: &str, frames: &[&str]) -> Value {
+        json!({
+            "id": id,
+            "source": "Components\\VaultBoys\\Perks\\StrongBack.swf",
+            "colour": "mask",
+            "fps": 30.0,
+            "script": [],
+            "bounds": [0.0, 0.0, 10.0, 10.0],
+            "frames": frames,
+        })
+    }
+
+    pub fn fixed_clips() -> Vec<Value> {
+        FixedArt::all()
+            .map(|art| clip(&art.clip_id(), &[SHARED_FRAME]))
+            .collect()
+    }
+
+    pub struct Fixture {
+        pub dir: tempfile::TempDir,
+    }
+
+    impl Fixture {
+        /// An asset root whose manifest holds the fixed clips plus `extra`, with `files`
+        /// (relative to the art folder) present on disk.
+        pub fn new(extra: Vec<Value>, files: &[&str]) -> Self {
+            let mut clips = fixed_clips();
+            clips.extend(extra);
+            Self::with_manifest(&json!({ "format": 3, "clips": clips }).to_string(), files)
+        }
+
+        pub fn with_manifest(manifest: &str, files: &[&str]) -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let art = dir.path().join(INTERFACE_DIR).join(PIPBOY_DIR);
+            for file in std::iter::once(&SHARED_FRAME).chain(files) {
+                let path = art.join(file);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(path, "<svg/>").unwrap();
+            }
+            std::fs::write(art.join(PIPBOY_ART_MANIFEST_FILE), manifest).unwrap();
+            Self { dir }
+        }
+
+        /// An asset root whose manifest holds the fixed clips alone, each spanning `bounds`.
+        pub fn with_fixed_bounds(bounds: [f32; 4]) -> Self {
+            let clips: Vec<Value> = fixed_clips()
+                .into_iter()
+                .map(|mut clip| {
+                    clip["bounds"] = json!(bounds);
+                    clip
+                })
+                .collect();
+            let manifest = json!({ "format": MANIFEST_FORMAT, "clips": clips });
+            Self::with_manifest(&manifest.to_string(), &[])
+        }
+
+        pub fn load(&self) -> Result<ArtLibrary, ArtManifestError> {
+            ArtLibrary::load(self.dir.path())
+        }
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use serde_json::{Value, json};
 
+    use super::test_support::{Fixture, SHARED_FRAME, clip, fixed_clips};
     use super::*;
     use crate::installer_source;
 
@@ -732,56 +803,6 @@ mod tests {
             catalog.contains(&installer_marker_id),
             "the installer no longer builds HUD marker ids as {installer_marker_id}"
         );
-    }
-
-    const SHARED_FRAME: &str = "shared.svg";
-
-    fn clip(id: &str, frames: &[&str]) -> Value {
-        json!({
-            "id": id,
-            "source": "Components\\VaultBoys\\Perks\\StrongBack.swf",
-            "colour": "mask",
-            "fps": 30.0,
-            "script": [],
-            "bounds": [0.0, 0.0, 10.0, 10.0],
-            "frames": frames,
-        })
-    }
-
-    fn fixed_clips() -> Vec<Value> {
-        FixedArt::all()
-            .map(|art| clip(&art.clip_id(), &[SHARED_FRAME]))
-            .collect()
-    }
-
-    struct Fixture {
-        dir: tempfile::TempDir,
-    }
-
-    impl Fixture {
-        /// An asset root whose manifest holds the fixed clips plus `extra`, with `files`
-        /// (relative to the art folder) present on disk.
-        fn new(extra: Vec<Value>, files: &[&str]) -> Self {
-            let mut clips = fixed_clips();
-            clips.extend(extra);
-            Self::with_manifest(&json!({ "format": 3, "clips": clips }).to_string(), files)
-        }
-
-        fn with_manifest(manifest: &str, files: &[&str]) -> Self {
-            let dir = tempfile::tempdir().unwrap();
-            let art = dir.path().join(INTERFACE_DIR).join(PIPBOY_DIR);
-            for file in std::iter::once(&SHARED_FRAME).chain(files) {
-                let path = art.join(file);
-                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-                std::fs::write(path, "<svg/>").unwrap();
-            }
-            std::fs::write(art.join(PIPBOY_ART_MANIFEST_FILE), manifest).unwrap();
-            Self { dir }
-        }
-
-        fn load(&self) -> Result<ArtLibrary, ArtManifestError> {
-            ArtLibrary::load(self.dir.path())
-        }
     }
 
     #[test]
