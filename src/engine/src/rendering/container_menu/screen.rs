@@ -639,6 +639,31 @@ mod tests {
         assert!((corner.y - 410.0).abs() < 1e-3, "{corner:?}");
     }
 
+    #[test]
+    fn the_weight_gain_is_the_quantity_menus_count_of_a_container_stack_and_nothing_else() {
+        use crate::sim::container_menu::QuantityPrompt;
+        use crate::sim::quantity::Quantity;
+        let player = stacks(&[("Flux Gizmo", 3)]);
+        let container = stacks(&[("Zeta Coil", 12)]);
+        let mut snapshot =
+            ContainerMenuSnapshot::fixture("Test Bin", Pane::Container, &player, &container.items);
+        assert_eq!(weight_gain(&snapshot), 0.0, "a selected stack adds nothing");
+
+        let mut taking = Quantity::new(container.items[0].id, 12, 1);
+        taking.set(7);
+        snapshot.quantity = Some(QuantityPrompt {
+            pane: Pane::Container,
+            quantity: taking,
+        });
+        assert_eq!(weight_gain(&snapshot), 7.0);
+
+        snapshot.quantity = Some(QuantityPrompt {
+            pane: Pane::Player,
+            quantity: Quantity::new(player.items[0].id, 3, 1),
+        });
+        assert_eq!(weight_gain(&snapshot), 0.0, "a store adds nothing");
+    }
+
     fn texts(output: &egui::FullOutput) -> Vec<String> {
         output
             .shapes

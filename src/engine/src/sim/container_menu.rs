@@ -1468,6 +1468,44 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_whole_stack_store_of_an_equipped_stack_leaves_the_player_nothing_equipped() {
+        let mut sim = holding_an_equipped_pistol(vec![entry(GIZMO, 1)]);
+        sim.switch_container_menu_pane(Pane::Player, 0);
+
+        assert_eq!(
+            sim.transfer_whole_container_menu_selection(),
+            Ok(Transfer::Stored)
+        );
+
+        assert_eq!(pistols(&sim.pipboy.inventory), []);
+        assert!(sim.pipboy.inventory.items.iter().all(|item| !item.equipped));
+        assert_eq!(
+            pistols(sim.containers.filled(BIN_REF).unwrap()),
+            [(1, false)]
+        );
+    }
+
+    #[test]
+    fn a_whole_stack_store_of_a_key_is_refused_and_the_key_stays_with_the_player() {
+        let mut sim = open_on_bin();
+        Arc::make_mut(&mut sim.pipboy.catalog)
+            .items
+            .iter_mut()
+            .find(|item| item.form_key == COIL)
+            .unwrap()
+            .kind = ItemKind::Key;
+        sim.switch_container_menu_pane(Pane::Player, 0);
+        sim.drain_inventory_events();
+
+        assert_eq!(
+            sim.transfer_whole_container_menu_selection(),
+            Err(ContainerMenuError::KeyNotStorable(COIL.to_owned()))
+        );
+        assert_eq!(names(&sim, Pane::Player), [stack("Zeta Coil", 3)]);
+        assert_eq!(sim.drain_inventory_events(), []);
+    }
+
+    #[test]
     fn a_whole_stack_transfer_waits_while_the_quantity_menu_is_open() {
         let mut sim = open_on(vec![entry(GIZMO, THRESHOLD + 1)]);
         sim.transfer_container_menu_selection().unwrap();
