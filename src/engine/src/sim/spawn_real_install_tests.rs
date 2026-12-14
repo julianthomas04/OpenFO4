@@ -9,7 +9,7 @@
 use glam::Vec3;
 
 use super::commands::SimCommand;
-use super::player::{MOVE_EPSILON, soles_below};
+use super::player::soles_below;
 use super::test_world::tick;
 use super::{EyeHeights, PlayerMovement, SimWorld, WorldClock, world_to_grid};
 use crate::bethesda_space;
@@ -28,6 +28,9 @@ const MAX_SETTLE_TICKS: u32 = 10;
 /// Bethesda units: twice the half-unit gap the character controller keeps between the capsule and
 /// the ground (`player::OFFSET`), within which the soles come to rest.
 const TOLERANCE: f32 = 1.0;
+/// Bethesda units: horizontal and vertical travel per step at or below this is contact jitter, the
+/// controller's own skin gap (`player::OFFSET`).
+const REST_JITTER: f32 = 0.05;
 
 /// A sim holding the collision of the cell at `at` and its eight neighbours, the cells whose
 /// colliders a capsule at `at` can touch. The cell at `at` must have collision; a neighbour may
@@ -64,13 +67,13 @@ fn commonwealth_around(at: Vec3) -> SimWorld {
 }
 
 /// Ticks until the player stands on the ground and moves no further than contact jitter
-/// (`MOVE_EPSILON`) between two steps; panics when that takes more than `MAX_SETTLE_TICKS`.
+/// (`REST_JITTER`) between two steps; panics when that takes more than `MAX_SETTLE_TICKS`.
 fn settle(sim: &mut SimWorld) {
     let mut previous = sim.player_debug().pos;
     for _ in 0..MAX_SETTLE_TICKS {
         tick(sim, 1);
         let player = sim.player_debug();
-        if player.grounded && player.pos.distance(previous) <= MOVE_EPSILON {
+        if player.grounded && player.pos.distance(previous) <= REST_JITTER {
             return;
         }
         previous = player.pos;
