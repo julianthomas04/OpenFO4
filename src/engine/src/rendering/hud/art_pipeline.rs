@@ -463,7 +463,7 @@ mod tests {
             h: ART_FB.1 as f32,
         };
         let mut builder = ArtBuilder::new(&mut art, &mut verts, &layout, ART_FB, shadow_offset);
-        builder.frame(frame, at, size, 1.0, 1.0, whole);
+        builder.frame(frame, at, size, 1.0, 1.0, whole).unwrap();
         builder.finish();
         let hud = HudPipeline::new(device, SURFACE, HudColours::Linear);
         let pipeline = HudArtPipeline::new(device, SURFACE, &hud.tint_layout);

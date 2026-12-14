@@ -418,7 +418,7 @@ impl HudScene {
         );
         let clip = self.compass.icon_clip(layout, self.safe_zone, fb);
         for icon in &self.icon_places {
-            builder.frame(icon.frame, icon.at, icon.scale, 1.0, icon.brightness, clip);
+            builder.frame(icon.frame, icon.at, icon.scale, 1.0, icon.brightness, clip)?;
         }
         builder.finish();
         Ok(())

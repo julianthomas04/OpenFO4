@@ -92,9 +92,6 @@ pub struct HudArt {
     clips: Vec<Clip>,
     by_id: HashMap<String, usize>,
     cache: Option<RasterCache>,
-    /// A raster a frame could not make, reported by the next [`Self::prepare`]: drawing cannot
-    /// return it.
-    failure: Option<HudArtError>,
 }
 
 impl HudArt {
@@ -114,7 +111,6 @@ impl HudArt {
             clips: Vec::new(),
             by_id: HashMap::new(),
             cache: None,
-            failure: None,
         };
         let mut frames_before = 0;
         for id in ids {
@@ -187,13 +183,9 @@ impl HudArt {
 
     /// Readies the rasters for `scale` framebuffer pixels per stage pixel: a new, empty cache
     /// unless the cache is already for that scale, refused when a frame at its unscaled size
-    /// could not be rasterised at the scale. A raster an earlier frame could not make is reported
-    /// here. The art the HUD needs cannot be drawn at a scale it fails at, so the failure is the
+    /// could not be rasterised at the scale. The art the HUD needs cannot be drawn at a scale it fails at, so the failure is the
     /// caller's error to end the game with.
     pub fn prepare(&mut self, scale: f32) -> Result<(), HudArtError> {
-        if let Some(failure) = self.failure.take() {
-            return Err(failure);
-        }
         if self
             .cache
             .as_ref()
@@ -407,8 +399,9 @@ impl<'a> ArtBuilder<'a> {
     /// and 1/16 px of the place), laid texel for pixel on whole pixels, so its edges are as sharp
     /// as the rasteriser's anti-aliasing and art sliding along the compass strip moves in eighths
     /// of a pixel. Nothing is drawn while the cache is not at the layout's scale, nor is anything
-    /// rasterised for a frame with nothing inside `clip`. A raster that cannot be made is not
-    /// drawn and is reported by the next [`HudArt::prepare`].
+    /// rasterised for a frame with nothing inside `clip`. A raster that cannot be made is the
+    /// caller's error to end the game with, as at [`HudArt::prepare`]; nothing of the frame is
+    /// drawn then.
     ///
     /// `alpha` is the opacity of the element, icon and shadow alike; `icon_brightness` is the
     /// factor on the display bytes of the icon's colour alone ([`ArtVertex::colour_weight`]), at
@@ -426,19 +419,14 @@ impl<'a> ArtBuilder<'a> {
         alpha: f32,
         icon_brightness: f32,
         clip: PxRect,
-    ) {
-        let HudArt {
-            clips,
-            cache,
-            failure,
-            ..
-        } = &mut *self.art;
+    ) -> Result<(), HudArtError> {
+        let HudArt { clips, cache, .. } = &mut *self.art;
         let Some(cache) = cache.as_mut() else {
-            return;
+            return Ok(());
         };
         let scale = self.layout.scale();
         if cache.scale.to_bits() != scale.to_bits() || alpha <= 0.0 {
-            return;
+            return Ok(());
         }
         let entry = &clips[frame.clip];
         let registration = self.layout.stage_point(at.0, at.1);
@@ -449,7 +437,7 @@ impl<'a> ArtBuilder<'a> {
             scale * entry.scale,
             size,
         ) else {
-            return;
+            return Ok(());
         };
         let quad = PxRect {
             x: plan.origin.0,
@@ -458,15 +446,11 @@ impl<'a> ArtBuilder<'a> {
             h: plan.size.1 as f32,
         };
         if crop(quad, [0.0; 4], clip).is_none() {
-            return;
+            return Ok(());
         }
-        let slot = match cache.slot(&plan, &entry.frames[frame.frame], entry.bounds) {
-            Ok(slot) => slot,
-            Err(source) => {
-                failure.get_or_insert(HudArtError::Rasterise { scale, source });
-                return;
-            }
-        };
+        let slot = cache
+            .slot(&plan, &entry.frames[frame.frame], entry.bounds)
+            .map_err(|source| HudArtError::Rasterise { scale, source })?;
         let texels = [
             slot.x as f32,
             slot.y as f32,
@@ -474,7 +458,7 @@ impl<'a> ArtBuilder<'a> {
             (slot.y + slot.h) as f32,
         ];
         let Some((icon, icon_texels)) = crop(quad, texels, clip) else {
-            return;
+            return Ok(());
         };
         let look = ArtVertex {
             pos: [0.0; 2],
@@ -487,7 +471,7 @@ impl<'a> ArtBuilder<'a> {
         };
         push_quad(self.verts, icon.clip_edges(self.target), icon_texels, look);
         if !(self.shadow_offset > 0.0) {
-            return;
+            return Ok(());
         }
         // Whole pixels, so the pixels the sweep's far edge covers in part are drawn.
         let grown = self.shadow_offset.ceil();
@@ -511,6 +495,7 @@ impl<'a> ArtBuilder<'a> {
                 shadow_look,
             );
         }
+        Ok(())
     }
 
     /// Puts the drop shadows beneath the icons, all of them before every icon so that a shadow
@@ -822,7 +807,9 @@ mod tests {
         let mut verts = Vec::new();
         let mut builder = ArtBuilder::new(art, &mut verts, &layout, fb, look.shadow_offset);
         for &(frame, at) in frames {
-            builder.frame(frame, at, look.size, look.alpha, look.brightness, look.clip);
+            builder
+                .frame(frame, at, look.size, look.alpha, look.brightness, look.clip)
+                .unwrap();
         }
         builder.finish();
         verts
@@ -1055,16 +1042,16 @@ mod tests {
     }
 
     #[test]
-    fn a_raster_that_cannot_be_made_is_not_drawn_and_ends_the_next_prepare() {
+    fn a_raster_that_cannot_be_made_is_an_error_of_the_frame_and_draws_nothing() {
         let mut art = prepared(1.0);
-        let huge = Look {
-            size: 1_000.0,
-            ..SHADOWED
-        };
         let frame = player_set(&art);
-        let drawn = draw(&mut art, (1280, 720), frame, (640.0, 360.0), huge);
-        assert_eq!(drawn.verts, []);
-        let error = art.prepare(1.0).unwrap_err();
+        let layout = Layout::hud_stage((1280, 720));
+        let mut verts = Vec::new();
+        let mut builder =
+            ArtBuilder::new(&mut art, &mut verts, &layout, (1280, 720), SHADOW_OFFSET);
+        let error = builder
+            .frame(frame, (640.0, 360.0), 1_000.0, 1.0, 1.0, WHOLE)
+            .unwrap_err();
         assert!(
             matches!(
                 error,
@@ -1075,7 +1062,8 @@ mod tests {
             ),
             "{error}"
         );
-        art.prepare(1.0).unwrap();
+        builder.finish();
+        assert_eq!(verts, []);
     }
 
     #[test]
