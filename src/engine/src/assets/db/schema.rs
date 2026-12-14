@@ -1329,7 +1329,11 @@ fn script_tables_present(conn: &Connection) -> anyhow::Result<bool> {
                 "script_fragments",
                 SCRIPT_FRAGMENT_COLUMNS,
             ),
-            (ColumnGroup::LinkedRef, "placed_linked_refs", LINKED_REF_COLUMNS),
+            (
+                ColumnGroup::LinkedRef,
+                "placed_linked_refs",
+                LINKED_REF_COLUMNS,
+            ),
             (
                 ColumnGroup::FormKeyword,
                 "form_keywords",

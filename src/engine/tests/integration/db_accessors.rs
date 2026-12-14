@@ -198,7 +198,8 @@ fn detect_reports_script_tables_absent_from_a_database_from_an_older_installer_a
 #[test]
 fn detect_rejects_script_data_present_in_only_some_of_its_tables_naming_the_fix() {
     let conn = schema_connection();
-    conn.execute_batch("DROP TABLE placed_linked_refs;").unwrap();
+    conn.execute_batch("DROP TABLE placed_linked_refs;")
+        .unwrap();
 
     let error = DbSchema::detect(&conn).unwrap_err().to_string();
 
