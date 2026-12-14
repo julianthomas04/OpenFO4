@@ -1071,6 +1071,8 @@ fn trace_dropped_bodies(physics: &physics::PhysicsContext, batch: &collision::Ce
 #[cfg(test)]
 mod carry_tests;
 #[cfg(test)]
+mod spawn_real_install_tests;
+#[cfg(test)]
 pub(crate) mod test_world;
 
 #[cfg(test)]
