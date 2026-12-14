@@ -19,12 +19,6 @@ fn pipboy_shown(open: bool, presence: PipBoyPresence) -> bool {
     open || !presence.is_down()
 }
 
-/// Whether the interface is painted on the wrist screen: only while the menu is open. The arm is
-/// shown on its way down, but vanilla's screen goes blank with the close, not once the arm is down.
-fn screen_painted(open: bool, presence: PipBoyPresence) -> bool {
-    open && pipboy_shown(open, presence)
-}
-
 /// Bethesda degrees one unit of the clips' `Camera Control` channel adds to the first-person
 /// field of view. Default, no game field gives it: derived from one case, `pipboyIdle`'s key of
 /// -5.5909 against the vanilla menu camera fit on the converted Pip-Boy (focal length 4524 px at
@@ -166,11 +160,12 @@ impl State {
     }
 
     /// Paints the Pip-Boy while its menu is open, before the world is drawn so the wrist screen
-    /// shows this frame; darkens the screen when the menu closes, while the arm is still lowering.
+    /// shows this frame; darkens the screen when the menu closes, while the arm is still lowering,
+    /// as vanilla's screen goes blank with the close, not once the arm is down.
     pub(super) fn paint_pipboy_screen(&mut self, encoder: &mut wgpu::CommandEncoder) {
         let (open, shown) = self.pipboy_open_and_shown();
         self.pipboy.sync_open(open, shown);
-        if !screen_painted(open, self.sim.pipboy_presence()) {
+        if !open {
             self.pipboy.darken_screen(encoder);
             return;
         }
@@ -447,21 +442,6 @@ mod tests {
                 WINDOW_PX
             );
         }
-    }
-
-    #[test]
-    fn the_screen_goes_dark_when_the_menu_closes_not_when_the_arm_is_down() {
-        assert!(screen_painted(true, PipBoyPresence::Raising));
-        assert!(screen_painted(true, PipBoyPresence::Up));
-        assert!(
-            screen_painted(true, PipBoyPresence::Down),
-            "opened before the arm moved"
-        );
-        assert!(
-            !screen_painted(false, PipBoyPresence::Lowering),
-            "the arm is still on its way down"
-        );
-        assert!(!screen_painted(false, PipBoyPresence::Down));
     }
 
     #[test]

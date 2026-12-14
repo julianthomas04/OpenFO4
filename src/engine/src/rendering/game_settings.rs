@@ -310,12 +310,14 @@ mod tests {
     }
 
     /// The world follows `fDefault1stPersonFOV`; the first-person meshes keep their own base,
-    /// with the Pip-Boy up or not.
+    /// with the Pip-Boy down or up, as the frame's view sets both from the setting's world angle.
     #[test]
     fn the_meshes_keep_their_angle_where_the_first_person_setting_moves_the_world() {
         use crate::rendering::beth_fov_to_vertical;
+        use crate::rendering::camera::Camera;
         use crate::rendering::first_person::body::{CameraPose, FollowedView};
-        use crate::rendering::pipboy_frame::viewmodel_vertical_fov_degrees;
+        use crate::rendering::pipboy_frame::{WristFrame, follow_wrist};
+        use crate::sim::pipboy::PipBoyPresence;
         let raised = FollowedView {
             pose: CameraPose {
                 eye: glam::Vec3::ZERO,
@@ -324,23 +326,38 @@ mod tests {
             },
             camera_control: -5.5909,
         };
-        let angles = |setting: f32| {
+        let angles = |setting: f32, presence: PipBoyPresence, followed: Option<&FollowedView>| {
             let settings =
                 GameSettings::from_ini(&ini_with(&format!("fDefault1stPersonFOV={setting}\n")))
                     .unwrap();
-            (
-                beth_fov_to_vertical(settings.world_fov_beth(None)),
-                viewmodel_vertical_fov_degrees(0.0, None),
-                viewmodel_vertical_fov_degrees(0.0, Some(&raised)),
-            )
+            let mut camera = Camera {
+                eye: glam::Vec3::ZERO,
+                target: glam::Vec3::NEG_Z,
+                up: glam::Vec3::Y,
+                aspect: 16.0 / 9.0,
+                fovy: 1.0,
+                znear: 0.1,
+                zfar: 1000.0,
+            };
+            let frame = WristFrame {
+                open: !presence.is_down(),
+                presence,
+                world_vertical_fov_degrees: beth_fov_to_vertical(settings.world_fov_beth(None)),
+                sprint_fov_adjust_beth: 0.0,
+            };
+            let view = follow_wrist(&mut camera, frame, followed, |_| None);
+            (camera.fovy, view.viewmodel_vertical_fov_degrees)
         };
-        let (default_world, default_mesh, default_raised_mesh) = angles(80.0);
-        assert_eq!(default_world, default_mesh, "at the default one angle");
-        for setting in [30.0, 85.0] {
-            let (world, mesh, raised_mesh) = angles(setting);
-            assert_eq!(world, beth_fov_to_vertical(setting));
-            assert_eq!(mesh, default_mesh, "setting {setting}");
-            assert_eq!(raised_mesh, default_raised_mesh, "setting {setting}");
+        for (presence, followed) in [
+            (PipBoyPresence::Down, None),
+            (PipBoyPresence::Up, Some(&raised)),
+        ] {
+            let (_, default_mesh) = angles(80.0, presence, followed);
+            for setting in [30.0, 85.0] {
+                let (world, mesh) = angles(setting, presence, followed);
+                assert_eq!(world, beth_fov_to_vertical(setting), "{presence:?}");
+                assert_eq!(mesh, default_mesh, "setting {setting}, {presence:?}");
+            }
         }
     }
 

@@ -479,6 +479,17 @@ enum InputMode {
 const SPRINT_FOV_ADJUST: f32 = 10.0;
 const FOV_ADJUST_PER_SEC: f32 = 45.0;
 
+/// The sprint widening the view ramps towards. Gated on the sprint toggle actually moving (W
+/// held), the proxy for FO4's sprint camera state, as the sim acts on the keys: the Pip-Boy
+/// session stills the player and with it the widening.
+fn sprint_fov_target(input_mode: InputMode, sim: &SimWorld) -> f32 {
+    if input_mode == InputMode::Walk && sim.player_sprints_forward() {
+        SPRINT_FOV_ADJUST
+    } else {
+        0.0
+    }
+}
+
 /// Where the streamer has the player, as walk-in entrances are filed.
 fn player_location(streamer: &WorldStreamer) -> PlayerLocation<'_> {
     match streamer.current_interior() {
@@ -1143,12 +1154,9 @@ impl State {
         self.walk_in_play_state(pipboy_open).walk_in_live()
     }
 
-    /// Sprint FOV widening: ramps the additive adjust toward its target. Gated on the sprint
-    /// toggle actually moving (W held), the proxy for FO4's sprint camera state, as the sim acts on
-    /// the keys: the Pip-Boy session stills the player and with it the widening.
+    /// Sprint FOV widening: ramps the additive adjust toward its target.
     fn advance_fov_adjust(&mut self, dt: f32) {
-        let sprinting = self.input_mode == InputMode::Walk && self.sim.player_sprints_forward();
-        let target = if sprinting { SPRINT_FOV_ADJUST } else { 0.0 };
+        let target = sprint_fov_target(self.input_mode, &self.sim);
         let max_step = FOV_ADJUST_PER_SEC * dt;
         self.fov_adjust = if (target - self.fov_adjust).abs() <= max_step {
             target
@@ -5353,6 +5361,35 @@ mod walk_keys_tests {
         keys.follow_direction_key(KeyCode::KeyW, false);
         keys.follow_direction_key(KeyCode::KeyD, false);
         assert!(!keys.forward && !keys.right);
+    }
+}
+
+#[cfg(test)]
+mod sprint_fov_tests {
+    use super::{InputMode, SPRINT_FOV_ADJUST, sprint_fov_target};
+    use crate::sim::commands::PlayerInput;
+    use crate::sim::pipboy::PipBoyAction;
+    use crate::sim::test_world::{SPAWN_AT, flat_world, hold, running, spawned_at};
+    use crate::sim::{FIXED_DT, SimCommand};
+
+    /// The sprint keys stay held through the Pip-Boy; the widening follows the player, who stops
+    /// with the open, not the keys.
+    #[test]
+    fn the_view_widens_for_a_walking_sprint_and_not_while_the_pipboy_stills_the_player() {
+        let mut sim = spawned_at(flat_world(), SPAWN_AT);
+        hold(
+            &mut sim,
+            PlayerInput {
+                sprint: true,
+                ..running(0.0)
+            },
+        );
+        sim.tick(FIXED_DT);
+        assert_eq!(sprint_fov_target(InputMode::Walk, &sim), SPRINT_FOV_ADJUST);
+        assert_eq!(sprint_fov_target(InputMode::Fly, &sim), 0.0);
+
+        sim.apply(SimCommand::PipBoy(PipBoyAction::Open));
+        assert_eq!(sprint_fov_target(InputMode::Walk, &sim), 0.0);
     }
 }
 
