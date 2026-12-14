@@ -61,6 +61,14 @@ pub fn exact_compass_heading_degrees(yaw: f32) -> f32 {
     compass_degrees((yaw + FRAC_PI_2).to_degrees())
 }
 
+/// [`exact_compass_heading_degrees`] in an interior, whose north is turned by the Z rotation of
+/// its `NorthMarker` (`north_rotation_degrees`, 0 without one): the angle minus that rotation.
+/// Measured in the original in `CambridgePD01` (rotation 300, residual 0.09 degrees); the
+/// prediction for `ConcordMuseum01` (137.29) is still to be captured.
+pub fn interior_compass_heading_degrees(yaw: f32, north_rotation_degrees: f32) -> f32 {
+    compass_degrees(exact_compass_heading_degrees(yaw) - north_rotation_degrees)
+}
+
 /// Compass bearing in degrees from engine-space point `from` to point `to`, in the convention of
 /// [`exact_compass_heading_degrees`] (north 0, clockwise, unrounded, in `[0, 360)`); height is
 /// ignored. Coincident horizontal positions have no direction and read 0.
@@ -299,6 +307,22 @@ mod tests {
             let heading = exact_compass_heading_degrees(yaw);
             assert!((0.0..360.0).contains(&heading), "yaw {yaw}: {heading}");
         }
+    }
+
+    #[test]
+    fn an_interior_heading_is_the_angle_minus_the_north_marker_rotation() {
+        let facing = |degrees: f32| -FRAC_PI_2 + degrees.to_radians();
+        for (angle, expected) in [(0.0, 60.0), (90.0, 150.0), (205.0, 265.0), (300.0, 0.0)] {
+            assert_degrees(
+                interior_compass_heading_degrees(facing(angle), 300.0),
+                expected,
+            );
+        }
+        let yaw = facing(33.3);
+        assert_eq!(
+            interior_compass_heading_degrees(yaw, 0.0),
+            exact_compass_heading_degrees(yaw)
+        );
     }
 
     #[test]

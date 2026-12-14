@@ -315,12 +315,14 @@ impl WorldspaceOption {
 /// loads, the "<editor id> (<`form_key`>)" (or bare `form_key`) menu text, the
 /// synthetic grid the interior is keyed at, and the player start position — the
 /// grid and start are derived from the cell's placed-object anchor, computed
-/// once at boot so a load runs no DB query.
+/// once at boot so a load runs no DB query. `north_rotation_degrees` is the Z
+/// rotation of the cell's `NorthMarker` (0 without one), which turns the compass.
 struct InteriorOption {
     form_key: String,
     label: String,
     grid: (i32, i32),
     start_pos: Vec3,
+    north_rotation_degrees: f32,
 }
 
 /// Frames the `OPENFO4_AUTO_ACTIVATE` dev hook waits between hops (~3s at 60fps)
@@ -895,6 +897,18 @@ impl State {
         self.toast_queue.push((message, toast_type));
     }
 
+    /// The compass rotation of the interior a teleport arrives in; 0 for an exterior arrival and
+    /// for an interior without a `NorthMarker`.
+    fn interior_north_rotation_degrees(&self, target: &ResolvedTarget) -> f32 {
+        if !target.is_interior {
+            return 0.0;
+        }
+        self.interiors
+            .iter()
+            .find(|interior| interior.form_key == target.cell_form_key)
+            .map_or(0.0, |interior| interior.north_rotation_degrees)
+    }
+
     /// Build the debug interior dropdown: every interior cell, each with a start
     /// position derived from its placed-object anchor (Bethesda -> engine
     /// space) and the grid it loads at. DB open/query failures are logged and
@@ -914,6 +928,11 @@ impl State {
                 return Vec::new();
             }
         };
+        // A failed read leaves every interior with north at 0, reported once.
+        let norths = db.get_interior_north_rotations().unwrap_or_else(|e| {
+            tracing::warn!("interior north markers not read ({e:#}); the compass keeps north at 0");
+            std::collections::HashMap::new()
+        });
         // Per-cell anchors (Bethesda units) -> engine-space start positions.
         // A query failure just drops every anchor; interiors then fall back
         // to the origin start below.
@@ -947,11 +966,15 @@ impl State {
                 // fall back to the origin — the player falls / can free-fly.
                 let start_pos = starts.get(&form_key).copied().unwrap_or(Vec3::ZERO);
                 let grid = WorldStreamer::camera_to_grid(start_pos);
+                let north_rotation_degrees = norths
+                    .get(&form_key)
+                    .map_or(0.0, |radians| radians.to_degrees() as f32);
                 Some(InteriorOption {
                     form_key,
                     label,
                     grid,
                     start_pos,
+                    north_rotation_degrees,
                 })
             })
             .collect()
@@ -4093,8 +4116,8 @@ impl State {
                 .interiors
                 .iter()
                 .find(|i| i.form_key == fk)
-                .map(|i| (i.grid, i.start_pos));
-            if let Some((grid, start_pos)) = target {
+                .map(|i| (i.grid, i.start_pos, i.north_rotation_degrees));
+            if let Some((grid, start_pos, north_rotation_degrees)) = target {
                 let plan = self.plan_transition(Destination::picked(
                     crate::loading_screen::Place::Interior,
                     &fk,
@@ -4105,6 +4128,9 @@ impl State {
                 })?;
                 self.begin_transition(&plan);
                 self.sim.apply(SimCommand::SetInteriorMode(true));
+                self.sim.apply(SimCommand::SetInteriorNorthRotation {
+                    degrees: north_rotation_degrees,
+                });
                 self.input_mode = InputMode::Walk;
                 self.apply_stream_teleport(start);
             } else {
@@ -4174,6 +4200,9 @@ impl State {
             })?;
             self.begin_transition(&plan);
             self.sim.apply(SimCommand::SetInteriorMode(t.is_interior));
+            self.sim.apply(SimCommand::SetInteriorNorthRotation {
+                degrees: self.interior_north_rotation_degrees(&t),
+            });
             self.input_mode = InputMode::Walk;
             if let Some(yaw) = t.yaw {
                 self.camera_controller.set_look(yaw, 0.0);

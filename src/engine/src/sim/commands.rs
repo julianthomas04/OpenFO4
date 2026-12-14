@@ -82,6 +82,10 @@ pub enum SimCommand {
     /// Set by the debug interior view around its teleport; cleared on any
     /// worldspace switch.
     SetInteriorMode(bool),
+    /// The Z rotation, in degrees, of the `NorthMarker` of the interior being entered (0 when it
+    /// has none). In an interior the compass heading is the facing angle minus it. Sent with
+    /// every interior entry; has no effect outside interior mode.
+    SetInteriorNorthRotation { degrees: f32 },
     /// The renderer dropped these animated objects: forget their remembered poses.
     ReleaseKinematicPoses(Vec<EntityId>),
     /// The renderer dropped every animated object.

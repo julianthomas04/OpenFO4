@@ -251,6 +251,9 @@ pub struct SimWorld {
     pipboy: pipboy::PipBoyModel,
     /// How far a location marker may be to show on the compass, in game units.
     compass_location_range_units: Option<f32>,
+    /// Z rotation in degrees of the `NorthMarker` of the interior the player is in; 0 without one.
+    /// Read only in interior mode.
+    interior_north_rotation_degrees: f32,
     world_clock: WorldClock,
     /// Until a climate is installed there is no weather.
     weather: Option<WeatherCycle>,
@@ -285,6 +288,7 @@ impl SimWorld {
             warned_substep_clamp: false,
             pipboy: pipboy::PipBoyModel::new(Arc::default()),
             compass_location_range_units: None,
+            interior_north_rotation_degrees: 0.0,
             world_clock,
             weather: None,
             fold_hold: false,
@@ -513,6 +517,9 @@ impl SimWorld {
                 };
             }
             SimCommand::SetInteriorMode(enabled) => self.physics.set_interior_mode(enabled),
+            SimCommand::SetInteriorNorthRotation { degrees } => {
+                self.interior_north_rotation_degrees = degrees;
+            }
             SimCommand::ReleaseKinematicPoses(entities) => {
                 self.physics.release_kinematic_poses(&entities);
             }
@@ -915,11 +922,25 @@ impl SimWorld {
             ap: MeterFill::new(ap, ap_max),
             crosshair,
             compass: CompassFeed {
-                heading_deg: crate::bethesda_space::exact_compass_heading_degrees(self.input.yaw),
+                heading_deg: self.compass_heading_degrees(),
                 markers: self.exterior_position().map_or_else(Vec::new, |origin| {
                     hud::compass_markers(origin, self.compass_location_range_units, &self.pipboy)
                 }),
             },
+        }
+    }
+
+    /// The compass heading, unrounded: the camera's, turned by the north of the interior in an
+    /// interior. The Pip-Boy map arrow keeps the raw yaw, as it points on the exterior world map.
+    fn compass_heading_degrees(&self) -> f32 {
+        let yaw = self.input.yaw;
+        if self.physics.interior_mode() {
+            crate::bethesda_space::interior_compass_heading_degrees(
+                yaw,
+                self.interior_north_rotation_degrees,
+            )
+        } else {
+            crate::bethesda_space::exact_compass_heading_degrees(yaw)
         }
     }
 
@@ -2905,6 +2926,46 @@ mod compass_marker_tests {
         assert_eq!(sim.hud_snapshot().compass.markers.len(), 2);
         sim.apply(SimCommand::SetInteriorMode(true));
         assert_eq!(sim.hud_snapshot().compass.markers, Vec::new());
+    }
+
+    fn heading_facing(sim: &mut SimWorld, angle_degrees: f32) -> f32 {
+        let yaw = crate::bethesda_space::yaw_from_rotation_z(angle_degrees.to_radians());
+        sim.apply(SimCommand::SetPlayerInput(PlayerInput::looking(yaw, 0.0)));
+        sim.hud_snapshot().compass.heading_deg
+    }
+
+    fn assert_heading(read: f32, expected: f32) {
+        assert!(
+            (read - expected).abs() < 1e-2,
+            "read {read}, expected {expected}"
+        );
+    }
+
+    #[test]
+    fn an_interior_heading_is_the_angle_minus_the_cell_s_north_marker_rotation() {
+        let mut sim = spawned_at(world_with(&[]), SPAWN_AT);
+        sim.apply(SimCommand::SetInteriorMode(true));
+        sim.apply(SimCommand::SetInteriorNorthRotation { degrees: 300.0 });
+        for (angle, expected) in [(0.0, 60.0), (90.0, 150.0), (205.0, 265.0)] {
+            assert_heading(heading_facing(&mut sim, angle), expected);
+        }
+    }
+
+    #[test]
+    fn an_interior_without_a_north_marker_reads_the_angle() {
+        let mut sim = spawned_at(world_with(&[]), SPAWN_AT);
+        sim.apply(SimCommand::SetInteriorMode(true));
+        sim.apply(SimCommand::SetInteriorNorthRotation { degrees: 0.0 });
+        assert_heading(heading_facing(&mut sim, 205.0), 205.0);
+    }
+
+    #[test]
+    fn an_exterior_heading_ignores_a_north_rotation_left_from_an_interior() {
+        let mut sim = spawned_at(world_with(&[]), SPAWN_AT);
+        sim.apply(SimCommand::SetInteriorMode(true));
+        sim.apply(SimCommand::SetInteriorNorthRotation { degrees: 300.0 });
+        sim.apply(SimCommand::SetInteriorMode(false));
+        assert_heading(heading_facing(&mut sim, 205.0), 205.0);
     }
 
     #[test]

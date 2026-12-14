@@ -55,7 +55,8 @@ pub enum CrosshairState {
 /// The compass's feed: where the player input faces, in compass degrees (0 is north, increasing
 /// clockwise, in `[0, 360)`, unrounded so the strip turns smoothly). It comes from the same `PlayerInput::yaw` as the Pip-Boy map arrow
 /// (`PlayerVitals::heading_yaw`): the camera's heading in every input mode, walking, flying or
-/// with the camera frozen.
+/// with the camera frozen. In an interior the heading is turned by the cell's `NorthMarker`
+/// rotation (the facing angle minus it).
 #[derive(Clone, Debug, PartialEq)]
 pub struct CompassFeed {
     pub heading_deg: f32,

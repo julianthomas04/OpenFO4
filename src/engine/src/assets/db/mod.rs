@@ -500,6 +500,14 @@ impl DbClient {
         PlacedObject::interior_anchors(&self.conn)
     }
 
+    /// The Z rotation, in radians, of the `NorthMarker` of each interior cell that has one.
+    #[instrument(skip(self))]
+    pub fn get_interior_north_rotations(
+        &self,
+    ) -> anyhow::Result<std::collections::HashMap<String, f64>> {
+        PlacedObject::interior_north_rotations(&self.conn)
+    }
+
     #[instrument(skip(self))]
     pub fn get_placed_teleports(&self) -> anyhow::Result<Vec<teleports::TeleportRecord>> {
         teleports::get_all(&self.conn, self.schema)
