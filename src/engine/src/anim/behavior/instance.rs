@@ -53,8 +53,8 @@ pub enum SwapError {
 pub enum SwapBlend<'e> {
     /// The new graph replaces the old at once.
     Immediate,
-    /// The old graph plays on, without events, while its pose fades linearly into the new
-    /// graph's over the given seconds; zero or less switches at once.
+    /// The old graph plays on, neither receiving nor raising events, while its pose fades
+    /// linearly into the new graph's over the given seconds; zero or less switches at once.
     Linear(f32),
     /// The old graph gives way as the transition the named event takes in the new graph says,
     /// once the caller has sent the event: it plays on while its pose fades into the new graph's

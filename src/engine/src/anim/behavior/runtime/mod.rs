@@ -184,9 +184,13 @@ impl<'a> Ctx<'a> {
     }
 
     fn discard_output_since(&mut self, mark: OutputMark) {
+        self.discard_events_since(mark);
+        self.scratch.annotations.truncate(mark.annotations);
+    }
+
+    fn discard_events_since(&mut self, mark: OutputMark) {
         self.scratch.raised.truncate(mark.raised);
         self.scratch.all_raised.truncate(mark.all_raised);
-        self.scratch.annotations.truncate(mark.annotations);
     }
 
     fn event_delivered(&self, event: EventId) -> bool {

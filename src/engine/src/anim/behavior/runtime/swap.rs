@@ -1,9 +1,10 @@
 //! `BSBehaviorGraphSwapGenerator`: runs a separately compiled behavior in place of the node. The
 //! swapped graph has its own node states but shares variables, events and the tick's output.
-//! A swap either switches at once or blends: the replaced graph then plays on, without receiving
-//! events, and its pose fades into the new graph's. The blend is linear over a given time, or
-//! that of the transition the event the new graph is entered by takes in it, which treats the
-//! replaced graph as the state it leaves.
+//! A swap either switches at once or blends: the replaced graph then plays on, and its pose fades
+//! into the new graph's. It neither receives events nor raises any, into the new graph or the
+//! tick's output; its annotations count as the blend's event mode allows. The blend is linear
+//! over a given time, or that of the transition the event the new graph is entered by takes in
+//! it, which treats the replaced graph as the state it leaves.
 
 use std::sync::Arc;
 
@@ -155,7 +156,9 @@ fn deactivate_all(sub: &mut Ctx<'_>) {
 /// Stops the graph blending out, if any, and puts back the variables it may have written that
 /// the swapped-in graph does not declare.
 fn drop_outgoing(ctx: &mut Ctx<'_>, id: NodeId) {
+    let mark = ctx.output_mark();
     with_outgoing(ctx, id, |sub, _| deactivate_all(sub));
+    ctx.discard_events_since(mark);
     let Some(outgoing) = swap_state(ctx, id).outgoing.take() else {
         return;
     };
@@ -238,7 +241,7 @@ fn advance_outgoing(ctx: &mut Ctx<'_>, id: NodeId, dt: f32) {
         }
     };
     let faded = outgoing.incoming_weight() >= 1.0;
-    let counts = outgoing.event_mode() != EffectEventMode::IgnoreFromGenerator;
+    let annotations_count = outgoing.event_mode() != EffectEventMode::IgnoreFromGenerator;
     if let Some(event) = ended {
         ctx.warn_node(id, "swap-entry", || {
             format!("the entry event {event:?} did not reach the swapped-in graph; it replaces the old one at once")
@@ -253,7 +256,9 @@ fn advance_outgoing(ctx: &mut Ctx<'_>, id: NodeId, dt: f32) {
         visit(sub, root, dt);
         deactivate_unreached(sub);
     });
-    if !counts {
+    if annotations_count {
+        ctx.discard_events_since(mark);
+    } else {
         ctx.discard_output_since(mark);
     }
 }

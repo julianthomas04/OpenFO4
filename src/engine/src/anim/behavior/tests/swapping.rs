@@ -46,7 +46,10 @@ fn clips() -> TestClips {
             "Entered.hkx",
             clip_on("Entered", 1.0, &[("Root", 3.0), ("Arm", 8.0)], vec![]),
         )
-        .with("Ping.hkx", constant_clip("Ping", 0.1, 2.0))
+        .with(
+            "Ping.hkx",
+            clip_on("Ping", 0.1, &[("Root", 2.0)], vec![marker(0.05, "Ping")]),
+        )
 }
 
 /// Counts how often each behavior is loaded.
@@ -258,15 +261,15 @@ fn entered_graph(file: &str, event_mode: &str) -> BehaviorFile {
     graph.file(outer)
 }
 
-/// A graph whose clip (x = 2) raises `Ping` every 0.1 s.
+/// A graph whose clip (x = 2) annotates `Ping` and raises `Fire` every 0.1 s.
 fn pinging_graph(file: &str) -> BehaviorFile {
     let mut graph = Graph::new(file);
-    let ping = graph.event("Ping");
+    let fire = graph.event("Fire");
     let clip = graph.clip_with_triggers(
         "Ping",
         "Ping.hkx",
         "looping",
-        vec![trigger(0.05, ping, false)],
+        vec![trigger(0.05, fire, false)],
     );
     graph.file(clip)
 }
@@ -323,27 +326,50 @@ fn a_swap_entered_by_an_event_the_new_graph_takes_no_transition_on_switches_at_o
     assert_close(root_x(&tick(&mut instance, 0.1)), 3.0);
 }
 
-/// How often the replaced graph pings in the ticks of the swap and its blend.
+/// How often the replaced graph annotates `Ping` in the ticks of the swap and its blend.
 fn pings_through_the_entry(event_mode: &str) -> usize {
     let mut instance = entering(PINGING, event_mode, "Equip");
     let outputs: Vec<AnimOutput> = (0..4).map(|_| tick(&mut instance, 0.1)).collect();
     outputs
         .iter()
-        .flat_map(|output| event_names(&instance, output))
-        .filter(|name| name == "Ping")
+        .flat_map(|output| &output.annotations)
+        .filter(|annotation| annotation.text == "Ping")
         .count()
 }
 
-/// The replaced graph is what the entry transition leaves: once the transition starts, its events
-/// count only as the effect's event mode allows.
+/// The replaced graph is what the entry transition leaves: once the transition starts, its
+/// annotations count only as the effect's event mode allows.
 #[test]
-fn the_replaced_graph_raises_events_through_the_entry_only_as_the_event_mode_allows() {
+fn the_replaced_graph_annotates_through_the_entry_only_as_the_event_mode_allows() {
     assert_eq!(
         pings_through_the_entry("ignoreFromGenerator"),
         1,
         "the swap tick's"
     );
     assert_eq!(pings_through_the_entry("processAll"), 4);
+}
+
+/// A graph blending out raises nothing into the graph that replaced it, nor into the tick's
+/// output: its clip's `Fire` does not switch the new graph's `Ready` to `Firing`.
+#[test]
+fn a_graph_blending_out_raises_no_event() {
+    let mut behaviors = TestBehaviors::default()
+        .with(PINGING, pinging_graph("Behaviors/Pinging.hkx"))
+        .with(MELEE, weapon_graph("Behaviors/Melee.hkx"));
+    let mut instance = instance(&swap_root(), &mut clips());
+    instance
+        .swap_graph(PINGING, &mut behaviors, &mut clips())
+        .unwrap();
+    tick(&mut instance, 0.1);
+    instance
+        .swap_graph_blending(MELEE, &mut behaviors, &mut clips(), SwapBlend::Linear(0.4))
+        .unwrap();
+
+    for _ in 0..3 {
+        let output = tick(&mut instance, 0.1);
+        assert_eq!(output.path(), ["Ready"]);
+        assert_eq!(event_names(&instance, &output), Vec::<String>::new());
+    }
 }
 
 /// A graph that declares `iLevel` (initial 3) and nothing else.
