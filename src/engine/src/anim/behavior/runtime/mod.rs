@@ -3,6 +3,7 @@
 
 mod blender;
 mod clip;
+mod earlier;
 mod fade;
 mod layered;
 mod modifiers;
@@ -86,6 +87,18 @@ impl NodeState {
             params: params.to_vec(),
             data,
         }
+    }
+
+    /// The state of a fresh, inactive instance of the same node, bound to the same clip. `None`
+    /// for a graph swap, whose swapped-in graph cannot be started afresh from here.
+    fn restarted(&self, kind: &NodeKind, params: &[f32]) -> Option<Self> {
+        let mut fresh = Self::new(kind, params);
+        match (&self.data, &mut fresh.data) {
+            (NodeData::Swap(_), _) => return None,
+            (NodeData::Clip(running), NodeData::Clip(clip)) => clip.bind(running.bound.clone()),
+            _ => {}
+        }
+        Some(fresh)
     }
 }
 
@@ -329,6 +342,7 @@ pub(super) fn deactivate(ctx: &mut Ctx<'_>, id: NodeId) {
     let behavior = ctx.behavior;
     match &behavior.node(id).kind {
         NodeKind::GraphSwap => swap::deactivate_swapped(ctx, id),
+        NodeKind::StateMachine(_) => state_machine::end_earlier_instances(ctx, id),
         NodeKind::CyclicBlendTransition { blender, .. } => {
             layered::deactivate_cyclic(ctx, id, *blender);
         }
@@ -340,16 +354,38 @@ pub(super) fn deactivate(ctx: &mut Ctx<'_>, id: NodeId) {
 
 /// Deactivates `id` and everything below it, so the next visit starts it afresh.
 fn reset_subtree(ctx: &mut Ctx<'_>, id: NodeId) {
-    deactivate(ctx, id);
-    let behavior = ctx.behavior;
-    for (_, child, role) in behavior.node(id).kind.references() {
-        if matches!(
-            role,
-            Role::Generator | Role::Modifier | Role::State | Role::BlenderChild
-        ) {
-            reset_subtree(ctx, child);
-        }
+    for node in subtree(ctx.behavior, id) {
+        deactivate(ctx, node);
     }
+}
+
+/// `id` and every node below it that a visit of it can reach, each once, parents first.
+fn subtree(behavior: &CompiledBehavior, id: NodeId) -> Vec<NodeId> {
+    let mut seen = vec![false; behavior.nodes.len()];
+    let mut nodes = Vec::new();
+    let mut pending = vec![id];
+    while let Some(node) = pending.pop() {
+        if std::mem::replace(&mut seen[node.index()], true) {
+            continue;
+        }
+        nodes.push(node);
+        let children = behavior
+            .node(node)
+            .kind
+            .references()
+            .into_iter()
+            .filter_map(|(_, child, role)| {
+                matches!(
+                    role,
+                    Role::Generator | Role::Modifier | Role::State | Role::BlenderChild
+                )
+                .then_some(child)
+            });
+        let first = pending.len();
+        pending.extend(children);
+        pending[first..].reverse();
+    }
+    nodes
 }
 
 /// Deactivates every active node the current pass did not reach.

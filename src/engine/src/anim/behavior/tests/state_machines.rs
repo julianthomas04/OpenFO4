@@ -363,6 +363,98 @@ fn ignore_from_generator_silences_the_state_being_left() {
     );
 }
 
+/// One state playing a 2 s ramp (x = clip time) in `clip_mode`, raising `Mark` at 0.45 s. `Again`
+/// enters the state again from itself, over 0.25 s on a linear curve, as `self_mode` says.
+/// Started and played to 0.3 s.
+fn ramp_entered_again(clip_mode: &str, self_mode: &str, event_mode: &str) -> BehaviorInstance {
+    let mut graph = Graph::new("Behaviors/Test.hkx");
+    let again = graph.event("Again");
+    let mark = graph.event("Mark");
+    let ramp = graph.clip_with_triggers(
+        "Ramp",
+        "Ramp.hkx",
+        clip_mode,
+        vec![trigger(0.45, mark, false)],
+    );
+    let effect = graph.self_transition_effect(0.25, "linear", event_mode, self_mode);
+    let state = graph.state("Playing", 0, ramp, vec![]);
+    let machine = graph.machine(
+        "Machine",
+        &[state],
+        0,
+        vec![transition_with(
+            again,
+            0,
+            None,
+            Some(effect),
+            &["allowSelfTransitionByTransitionFromAnyState"],
+        )],
+    );
+    let mut clips = TestClips::default().with("Ramp.hkx", ramp_clip("Ramp", 2.0));
+    let mut instance = instance(&graph.file(machine), &mut clips);
+    tick(&mut instance, 0.0);
+    for _ in 0..3 {
+        tick(&mut instance, 0.1);
+    }
+    instance
+}
+
+#[test]
+fn a_blending_self_transition_fades_from_the_running_instance_into_a_restarted_one() {
+    let mut instance = ramp_entered_again("looping", "blend", "default");
+
+    // The running ramp plays on (0.4, 0.5) under the restarted one (0.1, 0.2), whose weight
+    // rises 0.4, 0.8, 1.
+    assert_close(
+        root_x(&tick_event(&mut instance, 0.1, "Again")),
+        0.6 * 0.4 + 0.4 * 0.1,
+    );
+    assert_close(root_x(&tick(&mut instance, 0.1)), 0.2 * 0.5 + 0.8 * 0.2);
+    assert_close(root_x(&tick(&mut instance, 0.1)), 0.3);
+    assert_close(root_x(&tick(&mut instance, 0.1)), 0.4);
+}
+
+#[test]
+fn an_acyclic_state_blends_into_itself_under_continue_if_cyclic_blend_if_acyclic() {
+    let mut instance =
+        ramp_entered_again("singlePlay", "continueIfCyclicBlendIfAcyclic", "default");
+    assert_close(
+        root_x(&tick_event(&mut instance, 0.1, "Again")),
+        0.6 * 0.4 + 0.4 * 0.1,
+    );
+}
+
+#[test]
+fn a_cyclic_state_plays_on_under_continue_if_cyclic_blend_if_acyclic() {
+    let mut instance = ramp_entered_again("looping", "continueIfCyclicBlendIfAcyclic", "default");
+    assert_close(root_x(&tick_event(&mut instance, 0.1, "Again")), 0.4);
+}
+
+#[test]
+fn a_resetting_self_transition_restarts_the_state_at_once() {
+    let mut instance = ramp_entered_again("looping", "reset", "default");
+    assert_close(root_x(&tick_event(&mut instance, 0.1, "Again")), 0.1);
+}
+
+/// How often `Mark` is raised from `Again` until the restarted ramp has passed it.
+fn marks_after_entering_again(event_mode: &str) -> usize {
+    let mut instance = ramp_entered_again("looping", "blend", event_mode);
+    let mut outputs = vec![tick_event(&mut instance, 0.1, "Again")];
+    outputs.extend((0..5).map(|_| tick(&mut instance, 0.1)));
+    outputs
+        .iter()
+        .flat_map(|output| event_names(&instance, output))
+        .filter(|name| name == "Mark")
+        .count()
+}
+
+#[test]
+fn the_instance_a_self_transition_leaves_raises_events_only_as_the_event_mode_allows() {
+    // The running ramp passes 0.45 s while it fades out, the restarted one later.
+    assert_eq!(marks_after_entering_again("ignoreFromGenerator"), 1);
+    assert_eq!(marks_after_entering_again("processAll"), 2);
+}
+
 /// The idle fidget machine of the first-person gun graph in miniature: four states with the
 /// probabilities `A` 1, `B` 0.2, `C` 0.2 and `D` 0, starting at `startStateId` `D`. It sits in the
 /// `Active` state of a parent that `Leave` and `Return` switch out of and back into, so every

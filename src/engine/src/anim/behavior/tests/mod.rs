@@ -286,11 +286,27 @@ impl Graph {
     }
 
     pub fn blend_effect_with(&mut self, duration: f32, curve: &str, event_mode: &str) -> i32 {
+        self.self_transition_effect(
+            duration,
+            curve,
+            event_mode,
+            "continueIfCyclicBlendIfAcyclic",
+        )
+    }
+
+    /// A blending effect that treats a transition to the state it leaves as `self_mode` says.
+    pub fn self_transition_effect(
+        &mut self,
+        duration: f32,
+        curve: &str,
+        event_mode: &str,
+        self_mode: &str,
+    ) -> i32 {
         self.node(
             "hkbBlendingTransitionEffect",
             Some("Blend"),
             json!({
-                "selfTransitionMode": "continueIfCyclicBlendIfAcyclic", "eventMode": event_mode, "duration": duration,
+                "selfTransitionMode": self_mode, "eventMode": event_mode, "duration": duration,
                 "toGeneratorStartTimeFraction": 0.0, "flags": [], "endMode": "none", "blendCurve": curve,
                 "alignmentBone": null
             }),

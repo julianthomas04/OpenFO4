@@ -1,6 +1,7 @@
 //! State machines (event and condition transitions, wildcards, cross-fades) and manual selectors,
 //! which share the fade stack.
 
+use super::earlier::EarlierInstance;
 use super::fade::{FadeSpec, FadeStack};
 use super::query::{is_cyclic, output_additive_mode, output_is_additive};
 use super::{Ctx, NodeData, PoseBuf, generate, handle_event, reset_subtree, visit};
@@ -15,10 +16,10 @@ use crate::anim::behavior::names::EventId;
 const SELECTOR_MAX_FADES: usize = 2;
 
 /// A fade stack with the buffers its per-tick walks reuse. A state machine's targets are indices
-/// into its states, a selector's into its generators.
+/// into its states, a selector's into its generators. Only a state machine sets instances aside.
 #[derive(Clone, Debug, Default)]
 pub(in crate::anim::behavior) struct FadeState {
-    pub fades: FadeStack,
+    pub fades: FadeStack<EarlierInstance>,
     layers: Vec<(usize, f32)>,
     targets: Vec<(usize, bool)>,
 }
@@ -33,8 +34,37 @@ fn fade_state<'s>(ctx: &'s mut Ctx<'_>, id: NodeId) -> &'s mut FadeState {
     }
 }
 
-fn fades<'s>(ctx: &'s mut Ctx<'_>, id: NodeId) -> &'s mut FadeStack {
+fn fades<'s>(ctx: &'s mut Ctx<'_>, id: NodeId) -> &'s mut FadeStack<EarlierInstance> {
     &mut fade_state(ctx, id).fades
+}
+
+/// Ends the earlier instances whose layers the node's fade stack dropped.
+fn end_retired(ctx: &mut Ctx<'_>, id: NodeId) {
+    for instance in fades(ctx, id).take_retired() {
+        instance.end(ctx);
+    }
+}
+
+/// Ends every earlier instance of a machine that is left.
+pub(super) fn end_earlier_instances(ctx: &mut Ctx<'_>, id: NodeId) {
+    fades(ctx, id).release_instances();
+    end_retired(ctx, id);
+}
+
+/// Runs `f` with the instance fade layer `layer` shows in place: an earlier instance it holds
+/// aside, or else the graph's own.
+fn in_layer<R>(
+    ctx: &mut Ctx<'_>,
+    id: NodeId,
+    layer: usize,
+    f: impl FnOnce(&mut Ctx<'_>) -> R,
+) -> R {
+    let Some(mut instance) = fades(ctx, id).take_instance(layer) else {
+        return f(ctx);
+    };
+    let result = instance.run(ctx, f);
+    fades(ctx, id).put_instance(layer, instance);
+    result
 }
 
 /// The node's targets with whether their output counts, in a buffer to hand back with
@@ -156,6 +186,7 @@ pub(super) fn activate_machine(ctx: &mut Ctx<'_>, id: NodeId, machine: &StateMac
         }
         None => fades(ctx, id).clear(),
     }
+    end_retired(ctx, id);
 }
 
 fn condition_passes(ctx: &Ctx<'_>, transition: &Transition) -> bool {
@@ -249,18 +280,20 @@ fn start_transition(
 ) {
     let (spec, self_mode) = effect_spec(ctx, effect);
     let to_generator = state_generator(ctx.behavior, machine, to);
-    if from == to {
-        let continues = match self_mode {
-            EffectSelfTransitionMode::Continue => true,
-            EffectSelfTransitionMode::ContinueIfCyclicBlendIfAcyclic => {
-                to_generator.is_some_and(|generator| is_cyclic(ctx.view(), generator))
+    let reentry = (from == to).then(|| match self_mode {
+        EffectSelfTransitionMode::Continue => Reentry::PlayOn,
+        EffectSelfTransitionMode::ContinueIfCyclicBlendIfAcyclic => {
+            if to_generator.is_some_and(|generator| is_cyclic(ctx.view(), generator)) {
+                Reentry::PlayOn
+            } else {
+                Reentry::Blend
             }
-            // A blend with itself needs a second instance of the generator; it restarts instead.
-            EffectSelfTransitionMode::Reset | EffectSelfTransitionMode::Blend => false,
-        };
-        if continues {
-            return;
         }
+        EffectSelfTransitionMode::Blend => Reentry::Blend,
+        EffectSelfTransitionMode::Reset => Reentry::Restart,
+    });
+    if reentry == Some(Reentry::PlayOn) {
+        return;
     }
     if let Some(state) = state_info(ctx.behavior, machine, from) {
         ctx.raise_all(&state.exit_events);
@@ -271,14 +304,50 @@ fn start_transition(
     if let Some(event) = machine.change_event {
         ctx.raise(event);
     }
-    if from == to {
-        if let Some(generator) = to_generator {
-            reset_subtree(ctx, generator);
+    match reentry {
+        None => fades(ctx, id).push(to, spec, machine.max_fades),
+        Some(reentry) => {
+            let blend = spec.filter(|spec| reentry == Reentry::Blend && spec.duration > 0.0);
+            let blended = blend.zip(to_generator).is_some_and(|(spec, generator)| {
+                blend_into_itself(ctx, id, machine, generator, spec)
+            });
+            if !blended {
+                if let Some(generator) = to_generator {
+                    reset_subtree(ctx, generator);
+                }
+                fades(ctx, id).reset(to);
+            }
         }
-        fades(ctx, id).reset(to);
-    } else {
-        fades(ctx, id).push(to, spec, machine.max_fades);
     }
+    end_retired(ctx, id);
+}
+
+/// How a transition treats the state it leaves when it enters that state again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Reentry {
+    PlayOn,
+    Restart,
+    /// Fades from the running instance into a restarted one.
+    Blend,
+}
+
+/// Sets the running instance of the current state aside and fades a restarted one in over it.
+/// False when the instance cannot be set aside; nothing changed then.
+fn blend_into_itself(
+    ctx: &mut Ctx<'_>,
+    id: NodeId,
+    machine: &StateMachineNode,
+    generator: NodeId,
+    spec: FadeSpec,
+) -> bool {
+    let Some(running) = EarlierInstance::take_running(ctx, generator) else {
+        ctx.warn_node(id, "self-blend", || {
+            "a state holding a graph swap cannot blend into itself; it restarts instead".to_owned()
+        });
+        return false;
+    };
+    fades(ctx, id).push_restarted(running, spec, machine.max_fades);
+    true
 }
 
 pub(super) fn advance_machine(ctx: &mut Ctx<'_>, id: NodeId, machine: &StateMachineNode, dt: f32) {
@@ -288,13 +357,16 @@ pub(super) fn advance_machine(ctx: &mut Ctx<'_>, id: NodeId, machine: &StateMach
         start_transition(ctx, id, machine, current, to, transition.effect);
     }
     fades(ctx, id).advance(dt);
+    end_retired(ctx, id);
     let targets = borrow_targets(ctx, id);
-    for &(target, keep_output) in &targets {
+    for (layer, &(target, keep_output)) in targets.iter().enumerate() {
         let mark = ctx.output_mark();
-        visit(ctx, machine.states[target], 0.0);
-        if let Some(generator) = state_generator(ctx.behavior, machine, target) {
-            visit(ctx, generator, dt);
-        }
+        in_layer(ctx, id, layer, |ctx| {
+            visit(ctx, machine.states[target], 0.0);
+            if let Some(generator) = state_generator(ctx.behavior, machine, target) {
+                visit(ctx, generator, dt);
+            }
+        });
         if !keep_output {
             ctx.discard_output_since(mark);
         }
@@ -308,15 +380,17 @@ pub(super) fn machine_event(
     machine: &StateMachineNode,
     event: EventId,
 ) {
-    let receivers = borrow_targets(ctx, id);
     if let Some(current) = fades(ctx, id).current()
         && let Some((to, transition)) = find_transition(ctx, machine, current, Some(event))
     {
         start_transition(ctx, id, machine, current, to, transition.effect);
     }
-    for &(receiver, _) in &receivers {
+    // The layers after the transition: the instance a state blending into itself leaves receives
+    // the event, its restarted one starts on the next visit.
+    let receivers = borrow_targets(ctx, id);
+    for (layer, &(receiver, _)) in receivers.iter().enumerate() {
         if let Some(generator) = state_generator(ctx.behavior, machine, receiver) {
-            handle_event(ctx, generator, event);
+            in_layer(ctx, id, layer, |ctx| handle_event(ctx, generator, event));
         }
     }
     return_targets(ctx, id, receivers);
@@ -344,7 +418,7 @@ fn generate_layer_poses(
 ) {
     if let [(only, _)] = layers {
         if let Some(generator) = generator_of(*only) {
-            generate(ctx, generator, out);
+            in_layer(ctx, id, 0, |ctx| generate(ctx, generator, out));
         }
         return;
     }
@@ -356,19 +430,23 @@ fn generate_layer_poses(
     }
     let behavior = ctx.behavior;
     let rest = &behavior.rest_pose;
-    for &(target, weight) in layers {
+    for (index, &(target, weight)) in layers.iter().enumerate() {
         let Some(generator) = generator_of(target).filter(|_| weight > 0.0) else {
             continue;
         };
-        if output_is_additive(ctx.view(), generator) != additive {
+        let mut layer = ctx.scratch.pool.take(rest);
+        let same_kind = in_layer(ctx, id, index, |ctx| {
+            let same_kind = output_is_additive(ctx.view(), generator) == additive;
+            if same_kind {
+                generate(ctx, generator, &mut layer);
+            }
+            same_kind
+        });
+        if !same_kind {
             ctx.warn_node(id, "fade-mixed-additive", || {
                 "cannot cross-fade between an additive and a full pose; the faded-out side is dropped".to_owned()
             });
-            continue;
-        }
-        let mut layer = ctx.scratch.pool.take(rest);
-        generate(ctx, generator, &mut layer);
-        if let Err(error) = out.accumulate(&layer, weight, None) {
+        } else if let Err(error) = out.accumulate(&layer, weight, None) {
             ctx.warn_node(id, "fade-blend", || format!("cross-fade failed: {error}"));
         }
         ctx.scratch.pool.give(layer);
