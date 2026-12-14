@@ -74,6 +74,17 @@ pub struct TextItem {
     pub clip: Option<PxRect>,
 }
 
+impl TextItem {
+    /// The text and its shadow at `alpha` of the alpha they have.
+    pub fn fade(&mut self, alpha: f32) {
+        let scaled = |byte: u8| (f32::from(byte) * alpha).round().clamp(0.0, 255.0) as u8;
+        self.colour[3] = scaled(self.colour[3]);
+        if let Some(shadow) = &mut self.shadow {
+            shadow.colour[3] = scaled(shadow.colour[3]);
+        }
+    }
+}
+
 /// The framebuffer rectangle a text item's lines cover: the left edge of its longest line (so
 /// `left + width` is that line's right edge), the top of its first line, the width of its longest
 /// line and the height of all its lines.

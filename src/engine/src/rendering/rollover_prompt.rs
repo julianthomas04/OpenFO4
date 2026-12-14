@@ -1,5 +1,5 @@
 //! What the HUD's rollover widget shows for the aimed object: its name and, beside the key hint,
-//! a verb.
+//! a verb, with an optional detail line below the verb.
 
 use std::sync::Arc;
 
@@ -20,6 +20,8 @@ impl RolloverPrompt {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Verb {
     pub text: Arc<str>,
+    /// A second line of the hint's label, such as a lock's level.
+    pub detail: Option<Arc<str>>,
     pub tone: VerbTone,
 }
 
@@ -27,6 +29,7 @@ impl Verb {
     pub(super) fn normal(text: Arc<str>) -> Self {
         Self {
             text,
+            detail: None,
             tone: VerbTone::Normal,
         }
     }
@@ -34,7 +37,16 @@ impl Verb {
     pub(super) fn warning(text: Arc<str>) -> Self {
         Self {
             text,
+            detail: None,
             tone: VerbTone::Warning,
+        }
+    }
+
+    #[must_use]
+    pub(super) fn with_detail(self, detail: Arc<str>) -> Self {
+        Self {
+            detail: Some(detail),
+            ..self
         }
     }
 }

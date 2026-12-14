@@ -29,6 +29,7 @@ mod compass_strip;
 mod crosshair;
 pub mod field_text;
 mod fine_raster;
+mod hint_row;
 pub(crate) mod layout;
 mod message_list;
 mod messages;

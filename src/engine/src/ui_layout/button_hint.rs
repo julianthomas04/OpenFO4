@@ -1,12 +1,13 @@
 //! The button hint component (`BSButtonHint`) every menu movie that shows hints embeds: how a hint's
 //! key caption is spelled, the face and offset of its key field, where its label goes and how
-//! hints are spaced and centred. The literals live in each movie under the same names; only the
-//! movie differs, so a consumer asks for the keys of its own movie.
+//! hints are spaced and centred, and how far a disabled hint is greyed out. The literals live in each
+//! movie under the same names; only the movie differs, so a consumer asks for the keys of its own
+//! movie.
 
 use super::error::UiLayoutError;
 use super::layout::UiLayout;
 use super::set_text::SetTextRules;
-use super::{LiteralKey, PlacementKey, TextKey, key_check_fields};
+use super::{LiteralKey, NumberKey, PlacementKey, TextKey, key_check_fields};
 
 /// The keys of the hint component in one movie.
 pub struct ButtonHintKeys {
@@ -20,6 +21,7 @@ pub struct ButtonHintKeys {
     gap: LiteralKey,
     centre_divisor: LiteralKey,
     label_upper_case: LiteralKey,
+    disabled_alpha: NumberKey,
 }
 
 impl ButtonHintKeys {
@@ -62,6 +64,10 @@ impl ButtonHintKeys {
                 "Shared.AS3.BSButtonHint.redrawTextField#GlobalFunc.SetText(3)",
                 1,
             ),
+            disabled_alpha: NumberKey::new(
+                movie,
+                "Shared.AS3.BSButtonHint.DISABLED_GREY_OUT_ALPHA",
+            ),
         }
     }
 
@@ -78,6 +84,7 @@ impl ButtonHintKeys {
             gap: layout.lit_number(&self.gap, 0)? as f32,
             centre_divisor: layout.lit_number(&self.centre_divisor, 0)? as f32,
             label_upper_case: layout.lit_flag(&self.label_upper_case, 0)?,
+            disabled_alpha: layout.get(&self.disabled_alpha)? as f32,
         })
     }
 }
@@ -93,6 +100,7 @@ key_check_fields!(ButtonHintKeys {
     gap,
     centre_divisor,
     label_upper_case,
+    disabled_alpha,
 });
 
 /// The hint component's rules of one movie, resolved from the layout.
@@ -115,6 +123,8 @@ pub struct ButtonHintRules {
     /// A row of hints is centred by its width divided by this.
     pub centre_divisor: f32,
     pub label_upper_case: bool,
+    /// The opacity of a disabled hint's key and label; an enabled hint is opaque.
+    pub disabled_alpha: f32,
 }
 
 impl ButtonHintRules {
@@ -158,6 +168,42 @@ impl ButtonHintRules {
     pub fn centred_origin(&self, centre_x: f32, width: f32) -> f32 {
         centre_x - width / self.centre_divisor
     }
+
+    /// Where the hints of a row lie when it is centred on `centre_x`: each hint starts its
+    /// predecessor's width plus the gap further, and the row is centred by its width from the left
+    /// edge of the first hint to the right edge of the last. `None` for a row without hints.
+    pub fn place_row(&self, centre_x: f32, hints: &[HintBounds]) -> Option<HintRowPlacement> {
+        let (first, last) = (hints.first()?, hints.last()?);
+        let mut x = 0.0;
+        let offsets: Vec<f32> = hints
+            .iter()
+            .map(|hint| {
+                let at = x;
+                x += hint.width() + self.gap;
+                at
+            })
+            .collect();
+        let last_offset = offsets[offsets.len() - 1];
+        let origin = self.centred_origin(centre_x, last_offset + last.right - first.left);
+        Some(HintRowPlacement {
+            left: origin + first.left,
+            right: origin + last_offset + last.right,
+            origins: offsets.into_iter().map(|offset| origin + offset).collect(),
+        })
+    }
+
+    /// The opacity of a hint's texts.
+    pub fn alpha(&self, enabled: bool) -> f32 {
+        if enabled { 1.0 } else { self.disabled_alpha }
+    }
+}
+
+/// A row of hints placed: each hint's registration x, and the row's left and right edges.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HintRowPlacement {
+    pub origins: Vec<f32>,
+    pub left: f32,
+    pub right: f32,
 }
 
 /// The horizontal extent of a hint relative to its registration point.
@@ -215,6 +261,7 @@ mod tests {
             gap: 0.0,
             centre_divisor: 2.0,
             label_upper_case: false,
+            disabled_alpha: 0.25,
         }
     }
 
@@ -241,6 +288,45 @@ mod tests {
     #[test]
     fn a_row_is_centred_by_its_width_over_the_divisor() {
         assert_close(plain_rules().centred_origin(100.0, 40.0), 80.0);
+    }
+
+    fn bounds(left: f32, right: f32) -> HintBounds {
+        HintBounds { left, right }
+    }
+
+    #[test]
+    fn each_hint_starts_its_predecessors_width_plus_the_gap_further_and_the_row_is_centred() {
+        let rules = ButtonHintRules {
+            gap: 3.0,
+            ..plain_rules()
+        };
+        let row = rules
+            .place_row(
+                100.0,
+                &[bounds(-1.0, 9.0), bounds(0.0, 5.0), bounds(2.0, 4.0)],
+            )
+            .unwrap();
+        let width = 21.0 + 4.0 - -1.0;
+        let origin = 100.0 - width / 2.0;
+        assert_eq!(row.origins, [origin, origin + 13.0, origin + 21.0]);
+        assert_close(row.left, origin - 1.0);
+        assert_close(row.right, origin + 25.0);
+    }
+
+    #[test]
+    fn a_single_hint_is_centred_by_its_own_width_and_no_hints_place_nothing() {
+        let row = plain_rules().place_row(50.0, &[bounds(2.0, 22.0)]).unwrap();
+        assert_eq!(row.origins, [40.0]);
+        assert_eq!(plain_rules().place_row(50.0, &[]), None);
+    }
+
+    #[test]
+    fn a_disabled_hint_takes_the_components_grey_out_alpha() {
+        let rules = rules_with(json!({"constants": {
+            "Shared.AS3.BSButtonHint.DISABLED_GREY_OUT_ALPHA": 0.375,
+        }}));
+        assert_close(rules.alpha(false), 0.375);
+        assert_close(rules.alpha(true), 1.0);
     }
 
     #[test]

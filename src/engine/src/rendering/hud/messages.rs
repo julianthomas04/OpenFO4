@@ -508,7 +508,7 @@ impl MessagesWidget {
             let boxed = geometry.auto_height(measured.min(self.spec.max_text_height));
             item.geometry = boxed;
             let alpha = alpha_at_frame(&self.spec.track, &self.spec.base, message.frame as u32);
-            fade(&mut item, alpha);
+            item.fade(alpha);
             let leading = message.frame < fade_out;
             lines.push(Line {
                 item,
@@ -552,15 +552,6 @@ impl MessagesWidget {
             backdrop: strongest(|line| line.backdrop),
             brackets: strongest(|line| line.brackets),
         })
-    }
-}
-
-/// `item`'s text and shadow at `alpha` of the alpha they have.
-fn fade(item: &mut TextItem, alpha: f32) {
-    let scaled = |byte: u8| (f32::from(byte) * alpha).round().clamp(0.0, 255.0) as u8;
-    item.colour[3] = scaled(item.colour[3]);
-    if let Some(shadow) = &mut item.shadow {
-        shadow.colour[3] = scaled(shadow.colour[3]);
     }
 }
 

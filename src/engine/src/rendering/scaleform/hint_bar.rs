@@ -17,13 +17,15 @@ use super::paint::{faded, fill};
 use super::scaleform_text::{FieldSpec, FieldStyle, TextAutoSize, natural_width, paint_field};
 use super::shapes::{Bracket, Shade, alpha_at_frame, rect_of};
 use crate::rendering::game_settings::SafeZone;
-use crate::ui_layout::button_hint::{ButtonHintKeys, ButtonHintRules};
+use crate::ui_layout::button_hint::{
+    ButtonHintKeys, ButtonHintRules, HintBounds, HintRowPlacement,
+};
 use crate::ui_layout::scaleform_text::{AutoSize, FieldGeometry};
 use crate::ui_layout::set_text::{SetTextKeys, SetTextRules};
 use crate::ui_layout::values::{ColorTransform, TrackKey};
 use crate::ui_layout::{
-    LiteralKey, ModuleKeys, NumberKey, PlacementKey, ShapeKey, StageKey, SymbolTimelineKey,
-    UiLayout, UiLayoutError, key_check_fields,
+    LiteralKey, ModuleKeys, PlacementKey, ShapeKey, StageKey, SymbolTimelineKey, UiLayout,
+    UiLayoutError, key_check_fields,
 };
 
 const MOVIE: &str = "ButtonBarMenu";
@@ -37,7 +39,6 @@ struct HintBarKeys {
     flash: PlacementKey,
     holder_symbol: SymbolTimelineKey,
     flash_loop: LiteralKey,
-    disabled_alpha: NumberKey,
     set_text: SetTextKeys,
 }
 
@@ -66,7 +67,6 @@ static KEYS: HintBarKeys = HintBarKeys {
         "ButtonBarMenu_fla.BSButtonHint_IconHolder_8.frame60#gotoAndPlay(0)",
         1,
     ),
-    disabled_alpha: NumberKey::new(MOVIE, "Shared.AS3.BSButtonHint.DISABLED_GREY_OUT_ALPHA"),
     set_text: SetTextKeys::new(MOVIE),
 };
 
@@ -79,7 +79,6 @@ key_check_fields!(HintBarKeys {
     flash,
     holder_symbol,
     flash_loop,
-    disabled_alpha,
     set_text,
 });
 
@@ -230,7 +229,6 @@ pub struct HintBarLayout {
     /// The key's opacity on each frame of the flashing loop, from the loop's first frame.
     flash_alphas: Vec<f32>,
     fps: f32,
-    disabled_alpha: f32,
     rules: SetTextRules,
 }
 
@@ -321,7 +319,6 @@ impl HintBarLayout {
             label,
             flash_alphas: flash_alphas(layout)?,
             fps: stage.fps,
-            disabled_alpha: layout.get(&KEYS.disabled_alpha)? as f32,
             rules: KEYS.set_text.resolve(layout)?,
         })
     }
@@ -370,8 +367,7 @@ impl HintBarLayout {
             key,
             label,
             label_shift,
-            left: bounds.left,
-            right: bounds.right,
+            bounds,
         }
     }
 
@@ -444,15 +440,15 @@ impl HintBarLayout {
             .iter()
             .map(|hint| self.measure(painter, layout, hint))
             .collect();
-        let positions = row_positions(&rows, self.hint.gap);
-        let (Some(first), Some(last)) = (rows.first(), rows.last()) else {
+        let bounds: Vec<HintBounds> = rows.iter().map(|row| row.bounds).collect();
+        let Some(HintRowPlacement {
+            origins,
+            left,
+            right,
+        }) = self.hint.place_row(bar.x, &bounds)
+        else {
             return;
         };
-        let last_x = positions[positions.len() - 1];
-        let width = last_x + last.right - first.left;
-        let internal_x = self.hint.centred_origin(bar.x, width);
-        let left = internal_x + first.left;
-        let right = internal_x + last_x + last.right;
         let left_origin = Pos2::new(left - self.left_bracket.bounds().width(), bar.y);
         let right_origin = Pos2::new(right, bar.y);
         if let Some(backdrop) = backdrop {
@@ -471,15 +467,8 @@ impl HintBarLayout {
         }
         self.left_bracket.paint(painter, tint, left_origin);
         self.right_bracket.paint(painter, tint, right_origin);
-        for ((hint, row), x) in hints.iter().zip(&rows).zip(positions) {
-            self.paint_hint(
-                painter,
-                tint,
-                hint,
-                row,
-                Vec2::new(internal_x + x, bar.y),
-                seconds,
-            );
+        for ((hint, row), x) in hints.iter().zip(&rows).zip(origins) {
+            self.paint_hint(painter, tint, hint, row, Vec2::new(x, bar.y), seconds);
         }
     }
 
@@ -492,11 +481,7 @@ impl HintBarLayout {
         origin: Vec2,
         seconds: f64,
     ) {
-        let enabled_alpha = if hint.enabled {
-            1.0
-        } else {
-            self.disabled_alpha
-        };
+        let enabled_alpha = self.hint.alpha(hint.enabled);
         let key_alpha = if hint.flashing {
             enabled_alpha * self.flash_alpha(seconds)
         } else {
@@ -526,36 +511,13 @@ struct HintRow {
     key: String,
     label: String,
     label_shift: f32,
-    left: f32,
-    right: f32,
-}
-
-/// Each hint's x: the next starts its predecessor's width plus `gap` further.
-fn row_positions(rows: &[HintRow], gap: f32) -> Vec<f32> {
-    let mut x = 0.0;
-    rows.iter()
-        .map(|row| {
-            let at = x;
-            x += row.right - row.left + gap;
-            at
-        })
-        .collect()
+    bounds: HintBounds,
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::ui_layout::test_support::assert_close;
-
-    fn row(left: f32, right: f32) -> HintRow {
-        HintRow {
-            key: String::new(),
-            label: String::new(),
-            label_shift: 0.0,
-            left,
-            right,
-        }
-    }
 
     #[test]
     fn a_wider_screen_shows_more_of_the_stage_around_its_centre() {
@@ -617,12 +579,6 @@ mod tests {
                 );
             }
         }
-    }
-
-    #[test]
-    fn each_hint_starts_its_predecessors_width_plus_the_gap_further() {
-        let rows = [row(-1.0, 9.0), row(0.0, 5.0), row(2.0, 4.0)];
-        assert_eq!(row_positions(&rows, 3.0), [0.0, 13.0, 21.0]);
     }
 
     fn key_at(frame: u32, mult: f32, add: f32) -> TrackKey {
