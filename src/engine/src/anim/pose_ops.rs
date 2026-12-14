@@ -89,9 +89,10 @@ pub enum AdditiveMode {
     /// `base * delta`: it turns the joint by `base.rotation * delta.rotation`, and its translation
     /// turns with the base rotation before it adds.
     Local,
-    /// Havok `ADDITIVE_DEPRECATED`: the delta turns the joint in its parent's frame,
-    /// `delta.rotation * base.rotation`, and its translation adds as it is. Also used for clips
-    /// whose blend hint is unknown.
+    /// Havok `ADDITIVE_DEPRECATED`: the delta applies in the parent's frame as the transform
+    /// product `delta * base`: it turns the joint by `delta.rotation * base.rotation`, and it
+    /// turns the joint's offset from its parent too before its own translation adds. Also used
+    /// for clips whose blend hint is unknown.
     #[default]
     Parent,
 }
@@ -102,14 +103,16 @@ fn apply_additive_joint(base: &Trs, delta: &Trs, weight: f32, mode: AdditiveMode
     // `Local` turns the shift with the base: the first-person turn and pitch clips move the
     // 10mm and the hunting rifle in vanilla's directions only then, while adding it unturned
     // reproduces OpenFO4's own trace (`self-animation_turn-reading-2.md`, 3.2). Whether the base
-    // scale also scales the shift is not measured. `Parent` keeps the unturned sum, which no
-    // comparison has tested.
+    // scale also scales the shift is not measured. `Parent` turns the base's offset: in the
+    // install's deprecated clips the shift of every joint of fixed length that the clip turns
+    // equals `(1 - turn) * offset`, so the clips store `anim * reference⁻¹`, and adding the shift
+    // unturned would stretch those bones (the hunting rifle's jump moves its Camera joint by 1.05).
     let (rotation, translation) = match mode {
         AdditiveMode::Local => (
             base.rotation * turn,
             base.translation + base.rotation * shift,
         ),
-        AdditiveMode::Parent => (turn * base.rotation, base.translation + shift),
+        AdditiveMode::Parent => (turn * base.rotation, shift + turn * base.translation),
     };
     Trs {
         translation,
@@ -322,14 +325,26 @@ mod tests {
     fn additive_full_weight_composes_delta_onto_base() {
         let mut dst = [trs(1.0, 0.5, 2.0)];
         add_additive(&mut dst, &[trs(2.0, 0.25, 3.0)], 1.0).unwrap();
-        assert_trs_close(&dst[0], &trs(3.0, 0.75, 6.0));
+        assert_trs_close(
+            &dst[0],
+            &Trs {
+                translation: Vec3::new(2.0 + 0.25_f32.cos(), 0.25_f32.sin(), 0.0),
+                ..trs(0.0, 0.75, 6.0)
+            },
+        );
     }
 
     #[test]
     fn additive_half_weight_applies_half_the_delta() {
         let mut dst = [trs(1.0, 0.0, 1.0)];
         add_additive(&mut dst, &[trs(2.0, 0.5, 3.0)], 0.5).unwrap();
-        assert_trs_close(&dst[0], &trs(2.0, 0.25, 2.0));
+        assert_trs_close(
+            &dst[0],
+            &Trs {
+                translation: Vec3::new(1.0 + 0.25_f32.cos(), 0.25_f32.sin(), 0.0),
+                ..trs(0.0, 0.25, 2.0)
+            },
+        );
     }
 
     /// Rotations about different axes, so the composition order shows.
@@ -447,14 +462,8 @@ mod tests {
         };
         let mut dst = [base];
         add_additive_in(&mut dst, &[delta], 1.0, AdditiveMode::Local).unwrap();
-        let product =
-            Mat4::from_scale_rotation_translation(base.scale, base.rotation, base.translation)
-                * Mat4::from_scale_rotation_translation(
-                    delta.scale,
-                    delta.rotation,
-                    delta.translation,
-                );
-        let (scale, rotation, translation) = product.to_scale_rotation_translation();
+        let (scale, rotation, translation) =
+            (matrix(&base) * matrix(&delta)).to_scale_rotation_translation();
         assert_trs_close(
             &dst[0],
             &Trs {
@@ -463,6 +472,32 @@ mod tests {
                 scale,
             },
         );
+    }
+
+    fn matrix(trs: &Trs) -> Mat4 {
+        Mat4::from_scale_rotation_translation(trs.scale, trs.rotation, trs.translation)
+    }
+
+    /// An `ADDITIVE_DEPRECATED` clip stores `anim * reference⁻¹`; added onto the reference at full
+    /// weight it gives the animated joint back, its offset from the parent turned with it.
+    #[test]
+    fn a_parent_delta_added_onto_its_reference_restores_the_animated_joint() {
+        let reference = turned_base();
+        let animated = Trs {
+            translation: Vec3::new(1.5, 3.5, 0.25),
+            rotation: Quat::from_axis_angle(Vec3::X, 0.4) * reference.rotation,
+            scale: Vec3::ONE,
+        };
+        let (scale, rotation, translation) =
+            (matrix(&animated) * matrix(&reference).inverse()).to_scale_rotation_translation();
+        let delta = Trs {
+            translation,
+            rotation,
+            scale,
+        };
+        let mut dst = [reference];
+        add_additive_in(&mut dst, &[delta], 1.0, AdditiveMode::Parent).unwrap();
+        assert_trs_close(&dst[0], &animated);
     }
 
     #[test]

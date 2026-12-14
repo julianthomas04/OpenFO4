@@ -232,10 +232,10 @@ impl Joints {
     }
 }
 
-/// Runs `script` on a player holding the 10mm ready and records every drawn frame.
-fn record(install: &Install, script: &[Phase]) -> Vec<Frame> {
+/// Runs `script` on a player holding `weapon` ready and records every drawn frame.
+fn record(install: &Install, weapon: &str, script: &[Phase]) -> Vec<Frame> {
     let joints = Joints::new(install);
-    let dressed = player_with_dev_equip(install, TEN_MM);
+    let dressed = player_with_dev_equip(install, weapon);
     assert_gun_ready("dev equip", &dressed);
     let mut sim = dressed.sim;
     add_flat_cells_around(&mut sim, TRAVEL_CELLS);
@@ -388,7 +388,7 @@ fn write_csv(frames: &[Frame]) {
 fn every_situation_runs_its_states_and_clips_of_the_carried_weapon() {
     let install = Install::open();
     let script = whole_script();
-    let frames = record(&install, &script);
+    let frames = record(&install, TEN_MM, &script);
     write_csv(&frames);
     print_motion_table(&frames, &script);
     let failures: Vec<String> = script
@@ -410,7 +410,7 @@ fn turning_offsets_the_weapon_towards_the_side_turned_to() {
         ("right", TURN_RATE, TURN_RIGHT_CLIP),
     ] {
         let turn = phase("turn", 2.0, still()).turning(Vec2::new(rate, 0.0));
-        let frames = record(&install, &[turn]);
+        let frames = record(&install, TEN_MM, &[turn]);
         let late = &frames[frames.len() / 2..];
         assert!(
             late.iter().all(|frame| frame.runs(offset)),
@@ -438,7 +438,7 @@ fn turning_jiggles_the_weapon_of_the_side_turned_to() {
         ),
     ] {
         let turn = phase("turn", 4.0, still()).turning(Vec2::new(rate, 0.0));
-        let frames = record(&install, &[turn]);
+        let frames = record(&install, TEN_MM, &[turn]);
         assert!(
             frames.iter().any(|frame| frame.runs(jiggle)),
             "turning {side} never jiggled the weapon with {jiggle}"
@@ -693,4 +693,40 @@ fn a_weapon_equipped_while_sneaking_is_held_in_the_sneak_stance() {
         states.iter().any(|state| state == SNEAK_STATE),
         "the weapon equipped while sneaking is not held in {SNEAK_STATE}: {states:?}"
     );
+}
+
+/// The hunting rifle's jump clips are `ADDITIVE_DEPRECATED`. Vanilla's rifle stays in view through
+/// a jump (suite-a, jump job seg03: at most 51 px from rest); with the clips' shifts added
+/// unturned the rifle left the bottom of the capture before and after the landing. The point
+/// followed is the one vanilla's tracker box centred on, fixed to the WEAPON joint.
+#[test]
+#[ignore = "needs the converted first-person behaviors, clips and database in the install"]
+fn the_hunting_rifle_stays_in_view_through_a_jump_in_place() {
+    const HUNTING_RIFLE: &str = "04F46A:Fallout4.esm";
+    const CAPTURE_PX: Vec2 = Vec2::new(1600.0, 900.0);
+    const TRACKED_PX: Vec2 = Vec2::new(1145.0, 740.0);
+    let install = Install::open();
+    let script = [
+        phase("idle", 1.0, still()),
+        phase("jump", 0.1, jumping(still())),
+        phase("jump-air", 2.5, still()).expecting(&[JUMP_FALL_CLIP, JUMP_LAND_CLIP]),
+    ];
+    let frames = record(&install, HUNTING_RIFLE, &script);
+    let missing = missing(&frames, &script[2]);
+    assert!(missing.is_empty(), "the jump never ran {missing:?}");
+    let rest = frames_of(&frames, "idle").last().expect("idle frames");
+    let depth = -rest.weapon.z;
+    let lateral = (TRACKED_PX - CAPTURE_PX / 2.0) * depth / capture_focal_px();
+    let tracked = Vec3::new(lateral.x, -lateral.y, -depth);
+    let on_weapon = rest.weapon_rotation.inverse() * (tracked - rest.weapon);
+    let out_of_view: Vec<String> = frames
+        .iter()
+        .filter_map(|frame| {
+            let centred = on_capture(frame.weapon + frame.weapon_rotation * on_weapon);
+            let px = centred + CAPTURE_PX / 2.0;
+            let shown = px.cmpge(Vec2::ZERO).all() && px.cmple(CAPTURE_PX).all();
+            (!shown).then(|| format!("{} {:.3} s: {px}", frame.phase, frame.time))
+        })
+        .collect();
+    assert!(out_of_view.is_empty(), "{out_of_view:#?}");
 }
