@@ -14,7 +14,8 @@
 //! spawned ragdoll meets its surroundings for the first time in the pass.
 //!
 //! Known limit: the zero-time step pushes a body out of a newly loaded static collider only from
-//! about 0.05 u deep, so a resting body overlapped less than that sleeps inside it. That is
+//! about 0.05 u deep from the side and about 0.065 u from below (measured with a crate against a
+//! box), so a resting body overlapped less than that sleeps inside it. That is
 //! accepted: a body cannot tell a collider that streamed into it from one it was authored
 //! against, and blocking the restore on such overlaps collapses frozen ragdolls near a streaming
 //! border, while a prop a few millimetres inside a wall is not visible.
