@@ -121,6 +121,35 @@ fn a_graph_is_compiled_once_and_reused_on_later_swaps() {
 }
 
 #[test]
+fn a_swapped_graph_takes_its_bound_variables_once_per_tick_even_when_it_raises_an_event() {
+    const QUIET: &str = "Behaviors\\Quiet.hkx";
+    const PINGING: &str = "Behaviors\\Pinging.hkx";
+    let mut behaviors = TestBehaviors::default()
+        .with(QUIET, counting_level("Behaviors/Quiet.hkx", None))
+        .with(PINGING, counting_level("Behaviors/Pinging.hkx", Some(0.25)));
+    let mut quiet = instance(&swap_root(), &mut clips());
+    let mut pinging = instance(&swap_root(), &mut clips());
+    quiet
+        .swap_graph(QUIET, &mut behaviors, &mut level_clips())
+        .unwrap();
+    pinging
+        .swap_graph(PINGING, &mut behaviors, &mut level_clips())
+        .unwrap();
+
+    for update in 0..6 {
+        let quiet_x = root_x(&tick(&mut quiet, 0.1));
+        let output = tick(&mut pinging, 0.1);
+        assert_eq!(
+            event_names(&pinging, &output),
+            if update == 2 { vec!["Ping"] } else { vec![] },
+            "update {update}"
+        );
+        assert_close(quiet_x, update as f32);
+        assert_close(root_x(&output), quiet_x);
+    }
+}
+
+#[test]
 fn swap_errors_name_their_cause() {
     let mut graph = Graph::new("Behaviors/Plain.hkx");
     let clip = graph.clip("Clip", "Firing.hkx", "looping");

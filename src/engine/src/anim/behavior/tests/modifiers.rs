@@ -261,6 +261,87 @@ fn a_modifier_runs_once_per_tick_however_many_event_rounds_the_tick_takes() {
     assert_eq!(instance.variables().variable(decay), Value::Real(0.25));
 }
 
+#[test]
+fn a_bound_member_takes_its_variable_once_per_tick_even_when_the_graph_raises_an_event() {
+    let mut quiet = instance(
+        &counting_level("Behaviors/Test.hkx", None),
+        &mut level_clips(),
+    );
+    let mut pinging = instance(
+        &counting_level("Behaviors/Test.hkx", Some(0.25)),
+        &mut level_clips(),
+    );
+
+    for update in 0..6 {
+        let quiet_x = root_x(&tick(&mut quiet, 0.1));
+        let output = tick(&mut pinging, 0.1);
+        assert_eq!(
+            event_names(&pinging, &output),
+            if update == 2 { vec!["Ping"] } else { vec![] },
+            "update {update}"
+        );
+        assert_close(quiet_x, update as f32);
+        assert_close(root_x(&output), quiet_x);
+    }
+}
+
+#[test]
+fn a_state_entered_in_an_event_round_takes_its_bound_variables_as_it_starts() {
+    let mut graph = Graph::new("Behaviors/Test.hkx");
+    let count = graph.variable("Count", "real", json!(0.0));
+    let go = graph.event("Go");
+    let waiting_clip = graph.clip_with_triggers(
+        "Waiting",
+        "Wait.hkx",
+        "looping",
+        vec![trigger(0.25, go, false)],
+    );
+    let level = level_blend(&mut graph, count, vec![]);
+    let waiting = graph.state("Waiting", 0, waiting_clip, vec![transition(go, 1)]);
+    let leveled = graph.state("Leveled", 1, level, vec![]);
+    let machine = graph.machine("Machine", &[waiting, leveled], 0, vec![]);
+    let root = counting(&mut graph, machine);
+    let mut clips = level_clips().with("Wait.hkx", constant_clip("Wait", 1.0, -1.0));
+    let mut instance = instance(&graph.file(root), &mut clips);
+
+    let xs: Vec<f32> = (0..5).map(|_| root_x(&tick(&mut instance, 0.1))).collect();
+
+    // `Go` is raised in the third tick, after the counter set `Count` to 3 in its first pass.
+    for (x, expected) in xs.into_iter().zip([-1.0, -1.0, 3.0, 3.0, 4.0]) {
+        assert_close(x, expected);
+    }
+}
+
+#[test]
+fn a_variable_written_in_an_event_round_reaches_members_already_active_in_the_next_tick() {
+    let mut graph = Graph::new("Behaviors/Test.hkx");
+    let level = graph.variable("Level", "real", json!(0.0));
+    let go = graph.event("Go");
+    let entered = graph.event("Entered");
+    let blend = level_blend(&mut graph, level, vec![trigger(0.25, go, false)]);
+    let assign = graph.node(
+        "BSAssignVariablesModifier",
+        Some("Assign"),
+        json!({ "enable": true, "floatValue1": 50.0, "floatValue2": 0.0, "floatValue3": 0.0, "floatValue4": 0.0,
+                "intValue1": 0, "intValue2": 0, "intValue3": 0, "intValue4": 0 }),
+    );
+    graph.bind(assign, "floatVariable1", level);
+    let assigning = graph.modifier_generator(assign, blend);
+    let low = graph.state("Low", 0, blend, vec![transition(go, 1)]);
+    let raised = graph.state("Raised", 1, assigning, vec![]);
+    graph.notify_on_enter(raised, entered);
+    let machine = graph.machine("Machine", &[low, raised], 0, vec![]);
+    let mut instance = instance(&graph.file(machine), &mut level_clips());
+
+    tick(&mut instance, 0.1);
+    tick(&mut instance, 0.1);
+    let entering = tick(&mut instance, 0.1);
+    assert_eq!(event_names(&instance, &entering), ["Go", "Entered"]);
+    assert_eq!(entering.path(), ["Raised"]);
+    assert_close(root_x(&entering), 0.0);
+    assert_close(root_x(&tick(&mut instance, 0.1)), 50.0);
+}
+
 fn damped_after_each_update(steps: &[f32]) -> Vec<f32> {
     let mut graph = Graph::new("Behaviors/Test.hkx");
     let raw = graph.variable("Raw", "real", json!(10.0));

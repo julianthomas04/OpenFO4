@@ -253,6 +253,12 @@ impl Graph {
         )
     }
 
+    /// Makes state `state` raise `event` when it is entered.
+    pub fn notify_on_enter(&mut self, state: i32, event: i32) {
+        self.nodes[state as usize]["fields"]["enterNotifyEvents"] =
+            json!([{ "id": event, "payload": null }]);
+    }
+
     pub fn machine(
         &mut self,
         name: &str,
@@ -358,6 +364,53 @@ pub(crate) fn trigger(local_time: f32, event: i32, relative_to_end: bool) -> Jso
         "localTime": local_time, "event": { "id": event, "payload": null }, "relativeToEndOfClip": relative_to_end,
         "acyclic": false, "isAnnotation": false
     })
+}
+
+/// A parametric blend between `Low` (x = 0) at 0 and `High` (x = 100) at 100, bound to `variable`.
+/// `Low` raises each event of `low_triggers`.
+pub(crate) fn level_blend(graph: &mut Graph, variable: i32, low_triggers: Vec<Json>) -> i32 {
+    let low_clip = graph.clip_with_triggers("Low", "Low.hkx", "looping", low_triggers);
+    let high_clip = graph.clip("High", "High.hkx", "looping");
+    let low = graph.blender_child(low_clip, 0.0, None);
+    let high = graph.blender_child(high_clip, 100.0, None);
+    let blender = graph.blender("Level", &[low, high], &["parametricBlend"]);
+    graph.bind(blender, "blendParameter", variable);
+    blender
+}
+
+/// Clips for [`level_blend`] and [`counting_level`].
+pub(crate) fn level_clips() -> TestClips {
+    TestClips::default()
+        .with("Low.hkx", constant_clip("Low", 1.0, 0.0))
+        .with("High.hkx", constant_clip("High", 1.0, 100.0))
+}
+
+/// `generator` under a modifier that raises the variable `Count` by 1 each tick. The generator is
+/// visited before the modifier, so members bound to `Count` see the count the tick started with.
+pub(crate) fn counting(graph: &mut Graph, generator: i32) -> i32 {
+    let counter = graph.node(
+        "hkbEvaluateExpressionModifier",
+        Some("Counter"),
+        json!({ "enable": true, "expressions": [
+            { "expression": "Count = Count + 1", "eventMode": "sendOnTrue" }
+        ] }),
+    );
+    graph.modifier_generator(counter, generator)
+}
+
+/// A [`level_blend`] bound to `Count` under [`counting`]: each tick's root x is the count the tick
+/// started with. With `ping_at`, `Low` raises `Ping` at that clip time.
+pub(crate) fn counting_level(file: &str, ping_at: Option<f32>) -> BehaviorFile {
+    let mut graph = Graph::new(file);
+    let count = graph.variable("Count", "real", json!(0.0));
+    let ping = graph.event("Ping");
+    let triggers = ping_at
+        .iter()
+        .map(|&time| trigger(time, ping, false))
+        .collect();
+    let blend = level_blend(&mut graph, count, triggers);
+    let root = counting(&mut graph, blend);
+    graph.file(root)
 }
 
 pub(crate) fn compiled(

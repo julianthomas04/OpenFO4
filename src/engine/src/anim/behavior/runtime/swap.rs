@@ -47,6 +47,7 @@ pub(super) fn with_swapped<R>(
         pass: ctx.pass,
         tick: ctx.tick,
         run_modifiers: ctx.run_modifiers,
+        copy_inputs: ctx.copy_inputs,
     };
     Some(f(&mut sub_ctx, behavior.root))
 }

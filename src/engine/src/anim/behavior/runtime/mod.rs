@@ -131,6 +131,11 @@ pub(super) struct Ctx<'a> {
     pub tick: u64,
     /// False in a tick's activation pass, which only starts nodes; modifiers run later.
     pub run_modifiers: bool,
+    /// True only in a tick's time-advancing pass. Bound members take their variables once per
+    /// tick and when their node activates, not again in the event rounds after it: a member bound
+    /// to a variable a modifier writes later in the tick keeps last tick's value whether or not the
+    /// graph raised an event, as vanilla's look sway shows (no frozen frame at a graph event).
+    pub copy_inputs: bool,
 }
 
 impl<'a> Ctx<'a> {
@@ -269,18 +274,22 @@ impl<'a> Ctx<'a> {
     }
 }
 
-/// Marks `id` reached, applies its bindings, activates it if needed, then advances it by `dt`.
+/// Marks `id` reached and activates it if needed (see [`ensure_active`]), then advances it by `dt`.
 pub(super) fn visit(ctx: &mut Ctx<'_>, id: NodeId, dt: f32) {
     ensure_active(ctx, id);
     advance(ctx, id, dt);
 }
 
-/// Marks `id` reached and applies its bindings; activates it if it was inactive.
+/// Marks `id` reached; applies its bindings in the time-advancing pass, and activates it with
+/// fresh bindings if it was inactive.
 fn ensure_active(ctx: &mut Ctx<'_>, id: NodeId) {
     let pass = ctx.pass;
     ctx.state(id).last_pass = pass;
-    ctx.apply_inputs(id);
-    if !ctx.state(id).active {
+    let activating = !ctx.state(id).active;
+    if ctx.copy_inputs || activating {
+        ctx.apply_inputs(id);
+    }
+    if activating {
         ctx.state(id).active = true;
         activate(ctx, id);
     }

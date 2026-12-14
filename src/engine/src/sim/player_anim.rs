@@ -534,6 +534,14 @@ impl SimWorld {
             .map_or_else(Vec::new, |animation| animation.animator.active_clips())
     }
 
+    /// Names of the events the player's graph raised in its last tick, in order.
+    #[cfg(test)]
+    pub(crate) fn player_graph_events(&self) -> Vec<String> {
+        self.player_animation
+            .as_deref()
+            .map_or_else(Vec::new, |animation| animation.animator.graph_events())
+    }
+
     /// The scalar value of the player's graph variable `name`.
     pub(crate) fn player_graph_variable(&self, name: &str) -> Option<f32> {
         self.player_animation

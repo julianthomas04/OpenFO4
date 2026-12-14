@@ -285,13 +285,16 @@ impl BehaviorInstance {
             pass: self.pass,
             tick: self.tick,
             run_modifiers: false,
+            copy_inputs: false,
         };
         if !ctx.states[root.index()].active {
             run_pass(&mut ctx, root, 0.0);
         }
         ctx.run_modifiers = true;
         deliver_raised(&mut ctx, root);
+        ctx.copy_inputs = true;
         run_pass(&mut ctx, root, dt);
+        ctx.copy_inputs = false;
         ctx.scratch.raised.append(&mut self.after_advance);
         for _ in 0..MAX_EVENT_ROUNDS {
             if ctx.scratch.raised.is_empty() {

@@ -217,6 +217,18 @@ impl ActorAnimator {
         self.instance.active_clips()
     }
 
+    /// Names of the events the graph raised in the last tick, in order.
+    #[cfg(test)]
+    pub fn graph_events(&self) -> Vec<String> {
+        let names = self.instance.names();
+        self.buffers
+            .output
+            .graph_events
+            .iter()
+            .map(|&event| names.event_name(event).to_owned())
+            .collect()
+    }
+
     /// The active clip generators after the last tick, with their clip times.
     pub fn active_clip_states(&self) -> Vec<ActiveClip> {
         self.instance.active_clip_states()
