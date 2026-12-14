@@ -188,10 +188,18 @@ impl SimWorld {
             });
             return None;
         }
-        let name = self
-            .container_name(&aimed.base)
-            .unwrap_or_default()
-            .to_owned();
+        let name = self.container_name(&aimed.base).map_or_else(
+            || {
+                warn_once(&format!("container-name:{}", aimed.ref_key), || {
+                    format!(
+                        "container {} has no name in record {}; its list has an empty header",
+                        aimed.ref_key, aimed.base
+                    )
+                });
+                String::new()
+            },
+            str::to_owned,
+        );
         let selected_stack = self
             .containers
             .filled(&aimed.ref_key)
