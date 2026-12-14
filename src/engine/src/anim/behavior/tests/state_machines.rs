@@ -367,6 +367,16 @@ fn ignore_from_generator_silences_the_state_being_left() {
 /// enters the state again from itself, over 0.25 s on a linear curve, as `self_mode` says.
 /// Started and played to 0.3 s.
 fn ramp_entered_again(clip_mode: &str, self_mode: &str, event_mode: &str) -> BehaviorInstance {
+    ramp_entered_again_over(0.25, clip_mode, self_mode, event_mode)
+}
+
+/// [`ramp_entered_again`] with the self-transition's blend lasting `blend_seconds`.
+fn ramp_entered_again_over(
+    blend_seconds: f32,
+    clip_mode: &str,
+    self_mode: &str,
+    event_mode: &str,
+) -> BehaviorInstance {
     let mut graph = Graph::new("Behaviors/Test.hkx");
     let again = graph.event("Again");
     let mark = graph.event("Mark");
@@ -376,7 +386,7 @@ fn ramp_entered_again(clip_mode: &str, self_mode: &str, event_mode: &str) -> Beh
         clip_mode,
         vec![trigger(0.45, mark, false)],
     );
-    let effect = graph.self_transition_effect(0.25, "linear", event_mode, self_mode);
+    let effect = graph.self_transition_effect(blend_seconds, "linear", event_mode, self_mode);
     let state = graph.state("Playing", 0, ramp, vec![]);
     let machine = graph.machine(
         "Machine",
@@ -428,6 +438,14 @@ fn an_acyclic_state_blends_into_itself_under_continue_if_cyclic_blend_if_acyclic
 fn a_cyclic_state_plays_on_under_continue_if_cyclic_blend_if_acyclic() {
     let mut instance = ramp_entered_again("looping", "continueIfCyclicBlendIfAcyclic", "default");
     assert_close(root_x(&tick_event(&mut instance, 0.1, "Again")), 0.4);
+}
+
+/// A blend over no time has no running instance to fade out of.
+#[test]
+fn a_blending_self_transition_over_no_time_restarts_the_state_at_once() {
+    let mut instance = ramp_entered_again_over(0.0, "looping", "blend", "default");
+    assert_close(root_x(&tick_event(&mut instance, 0.1, "Again")), 0.1);
+    assert_close(root_x(&tick(&mut instance, 0.1)), 0.2);
 }
 
 #[test]
