@@ -64,6 +64,11 @@ use pipeline::{HudColours, HudPipeline};
 use quad::{HudVertex, QuadBuilder};
 use rollover::{RolloverSpec, RolloverWidget};
 
+/// How the HUD's text colours are handed to glyphon: the colours are display values already
+/// (`UiTint::text_rgba`) and the pass draws into a view without sRGB encoding, so the web mode
+/// writes them as they are.
+const TEXT_COLOUR_MODE: glyphon::ColorMode = glyphon::ColorMode::Web;
+
 const INITIAL_VBUF_VERTS: u64 = 1024;
 /// Room for the art quads of a full compass before the buffer has to grow.
 const INITIAL_ART_VBUF_VERTS: u64 = 256;
@@ -493,14 +498,12 @@ impl HudRenderer {
         fonts.require_family(spec.messages.family())?;
         let pipeline = HudPipeline::new(device, format, HudColours::Linear);
         let art_pipeline = HudArtPipeline::new(device, format, &pipeline.tint_layout);
-        // The text colours are display values already (`UiTint::text_rgba`): the web mode writes
-        // them as they are.
         let text = FieldText::new(
             device,
             queue,
             ui_gamma_format(format),
             fonts,
-            glyphon::ColorMode::Web,
+            TEXT_COLOUR_MODE,
         );
         let tint_bind_group = pipeline.create_tint_bind_group(device, &tint);
         let vertex_bytes = |verts: u64, stride: usize| verts * stride as u64;
@@ -991,8 +994,8 @@ mod scene_tests {
             .unwrap();
     }
 
-    /// The vertices of one icon and the copies that sweep its shadow by the 3 pixels of the
-    /// synthetic stage's shadow offset at [`FB`]: one per pair of the sweep's steps.
+    /// The vertices of one icon and the copies that sweep its shadow by the shadow offset of the
+    /// synthetic stage at [`FB`]: one per pair of the sweep's steps.
     fn icon_with_shadow_verts() -> usize {
         let steps = shadow::sweep_steps(2.0 * shadow::QUAD_OFFSET_STAGE_PX).count();
         (steps * steps + 1) * 6
@@ -1053,13 +1056,17 @@ mod scene_tests {
             .unwrap();
     }
 
-    /// The right end of the synthetic bar in framebuffer pixels, where the icons are cut.
-    fn bar_right(scene: &HudScene) -> f32 {
+    /// The two ends of the synthetic bar in framebuffer pixels, where the icons are cut.
+    fn bar_ends(scene: &HudScene) -> (f32, f32) {
         let (bar, _) = drawn_rects(scene)
             .into_iter()
             .find(|(rect, _)| is_compass_bar(rect))
             .unwrap();
-        bar.x + bar.w
+        (bar.x, bar.x + bar.w)
+    }
+
+    fn bar_right(scene: &HudScene) -> f32 {
+        bar_ends(scene).1
     }
 
     /// The bearing off the view of the synthetic strip's right edge, 2 stage pixels per degree.
@@ -1090,6 +1097,38 @@ mod scene_tests {
         compose_snapshot(
             &mut scene,
             &snapshot_with_a_marker_at(EDGE_BEARING + 10.0, 1000.0),
+        );
+        assert_eq!(scene.art_verts.len(), 0);
+    }
+
+    #[test]
+    fn an_icon_across_the_left_strip_edge_is_cut_there_and_one_beyond_it_is_not_drawn() {
+        let mut scene = scene_with_art();
+        compose_snapshot(&mut scene, &snapshot_with_a_marker_at(0.0, 1000.0));
+        let (edge, _) = bar_ends(&scene);
+        let ((whole, whole_uv), _) = icon_and_shadows(&scene);
+        assert!(whole.x > edge, "inside the strip: {whole:?}");
+
+        compose_snapshot(
+            &mut scene,
+            &snapshot_with_a_marker_at(-EDGE_BEARING, 1000.0),
+        );
+        let ((cut, cut_uv), shadows) = icon_and_shadows(&scene);
+        assert!((cut.x - edge).abs() < 1e-3, "{cut:?}");
+        for (shadow, _) in shadows {
+            assert!((shadow.x - edge).abs() < 1e-3, "{shadow:?}");
+        }
+        let kept = cut.w / whole.w;
+        assert!(
+            (kept - 0.5).abs() < 0.25,
+            "about half of it is left: {kept}"
+        );
+        let expected_u = whole_uv[2] - (whole_uv[2] - whole_uv[0]) * kept;
+        assert!((cut_uv[0] - expected_u).abs() < 1e-5, "{cut_uv:?}");
+
+        compose_snapshot(
+            &mut scene,
+            &snapshot_with_a_marker_at(-EDGE_BEARING - 10.0, 1000.0),
         );
         assert_eq!(scene.art_verts.len(), 0);
     }
@@ -1354,6 +1393,86 @@ mod scope_tests {
         }
         assert!(HudScope::Full.shows(HudPart::Messages));
         assert!(HudScope::OverPipboy.shows(HudPart::Messages));
+    }
+}
+
+#[cfg(test)]
+mod text_colour_tests {
+    use glam::UVec2;
+
+    use super::pipeline::test_support::{SURFACE, drawn_on_display_view};
+    use super::*;
+    use crate::rendering::gpu_test::test_device;
+    use crate::rendering::ui_fonts::test_support as fonts;
+    use crate::ui_layout::scaleform_text::{FieldGeometry, FontMetrics};
+    use crate::ui_layout::values::Align;
+
+    const SIZE: u32 = 128;
+    const WORLD: u8 = 100;
+    const TEXT: [u8; 4] = [200, 200, 200, 128];
+
+    /// The brightest red byte of a big stem of text in [`TEXT`] drawn over a [`WORLD`] grey
+    /// target the way the HUD draws its text.
+    fn brightest_stem_byte(device: &wgpu::Device, queue: &wgpu::Queue) -> u8 {
+        let metrics = FontMetrics {
+            ascent: 0.9,
+            descent: 0.2,
+        };
+        let item = TextItem {
+            text: "I".to_owned(),
+            family: fonts::family(),
+            geometry: FieldGeometry::content_box(
+                (0.0, 0.0),
+                SIZE as f32,
+                SIZE as f32,
+                100.0,
+                Align::Left,
+                metrics,
+            ),
+            map: field_text::ScreenMap {
+                origin: (0.0, 0.0),
+                scale: 1.0,
+            },
+            shrink: false,
+            colour: TEXT,
+            shadow: None,
+            wrap_width: None,
+            max_height: None,
+        };
+        let mut text = FieldText::new(
+            device,
+            queue,
+            ui_gamma_format(SURFACE),
+            &fonts::ui_fonts(),
+            TEXT_COLOUR_MODE,
+        );
+        text.prepare(device, queue, (SIZE, SIZE), &[item]);
+        let level = f64::from(WORLD) / 255.0;
+        let background = wgpu::Color {
+            r: level,
+            g: level,
+            b: level,
+            a: 1.0,
+        };
+        let bytes =
+            drawn_on_display_view(device, queue, UVec2::new(SIZE, SIZE), background, |pass| {
+                text.render_into(pass);
+            });
+        bytes.chunks(4).map(|texel| texel[0]).max().unwrap()
+    }
+
+    #[test]
+    fn translucent_text_blends_over_the_world_with_its_colour_as_display_values() {
+        let Some((device, queue)) = test_device("hud_text_colour") else {
+            return;
+        };
+        let alpha = f32::from(TEXT[3]) / 255.0;
+        let expected = (1.0 - alpha) * f32::from(WORLD) + alpha * f32::from(TEXT[0]);
+        let actual = f32::from(brightest_stem_byte(&device, &queue));
+        assert!(
+            (actual - expected).abs() <= 2.0,
+            "{actual} against the display blend {expected}"
+        );
     }
 }
 

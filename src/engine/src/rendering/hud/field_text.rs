@@ -12,7 +12,7 @@ use glyphon::{
     SwashCache, TextArea, TextAtlas, TextBounds, TextRenderer, Viewport,
 };
 
-use super::shadow::sweep_steps;
+use super::shadow::{copy_alpha, sweep_steps};
 use crate::rendering::ui_fonts::UiFonts;
 use crate::ui_layout::scaleform_text::{FieldGeometry, VerticalAlign, fit_size};
 use crate::ui_layout::values::Align;
@@ -175,7 +175,7 @@ impl FieldText {
             let buffer = Buffer::new(&mut self.font_system, Metrics::new(1.0, 1.0));
             self.buffers.push(buffer);
         }
-        let mut placed = Vec::with_capacity(items.len() * 2);
+        let mut placed = Vec::with_capacity(items.iter().map(|item| shadow_copies(item) + 1).sum());
         for (index, item) in items.iter().enumerate() {
             let origin = self.origin_of(index, item);
             placed.extend(placements(index, origin, item));
@@ -381,19 +381,33 @@ fn snapped_top(baseline_y: f32, line_y: f32) -> f32 {
     baseline_y.round() - line_y.round()
 }
 
+/// The number of copies that sweep the shadow of `item`, none without a shadow. The vertical reach
+/// and steps are rounded to whole pixels (see [`placements`]).
+fn shadow_copies(item: &TextItem) -> usize {
+    item.shadow.map_or(0, |shadow| {
+        sweep_steps(shadow.offset).count() * sweep_steps(shadow.offset.round()).count()
+    })
+}
+
 /// The areas `item` is drawn in when its buffer's top-left corner is at `(left, top)`: the copies
 /// that sweep its shadow from the text's own place to the shadow offset (see [`sweep_steps`]), then
 /// the text. glyphon truncates the top to a whole pixel (the left keeps quarter-pixel bins), so the
 /// shadow's vertical reach and steps are rounded to whole pixels or a small one would be lost.
+///
+/// The copies overlap, so each carries the alpha ([`copy_alpha`]) at which all of them together
+/// give the shadow's alpha; the alpha byte is rounded, so they give it to within about 0.01.
 fn placements(index: usize, (left, top): (f32, f32), item: &TextItem) -> Vec<Placed> {
+    let copies = shadow_copies(item);
     let shadow = item.shadow.into_iter().flat_map(|shadow| {
         let across = sweep_steps(shadow.offset);
+        let [r, g, b, alpha] = shadow.colour;
+        let per_copy = (copy_alpha(f32::from(alpha) / 255.0, copies) * 255.0).round() as u8;
         sweep_steps(shadow.offset.round()).flat_map(move |down| {
             across.clone().map(move |right| Placed {
                 index,
                 left: left + right,
                 top: top + down.round(),
-                colour: shadow.colour,
+                colour: [r, g, b, per_copy],
             })
         })
     });
@@ -713,6 +727,7 @@ mod tests {
             let (text, shadows) = placed.split_last().expect("the text is placed");
             assert_eq!(text.colour, item.colour);
             assert!(shadows.iter().all(|copy| copy.colour == [0, 0, 0, 255]));
+            assert_eq!(shadows.len(), shadow_copies(&item), "{offset}");
             assert!(placed.iter().all(|area| area.index == 7));
             let mut downs: Vec<f32> = shadows.iter().map(|copy| copy.top - text.top).collect();
             let mut rights: Vec<f32> = shadows.iter().map(|copy| copy.left - text.left).collect();
@@ -739,6 +754,31 @@ mod tests {
                         .windows(2)
                         .all(|pair| pair[1] - pair[0] <= MAX_SWEEP_STEP_PX + 1e-4),
                     "{steps:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_copies_of_a_translucent_text_shadow_stack_to_its_alpha() {
+        for offset in [0.84_f32, 2.0, 2.5, 3.2] {
+            for alpha in [128_u8, 40] {
+                let mut item = item(None);
+                item.shadow = Some(Shadow {
+                    offset,
+                    colour: [0, 0, 0, alpha],
+                });
+                let placed = placements(0, (0.0, 0.0), &item);
+                let shadows = &placed[..placed.len() - 1];
+                let transparent: f32 = shadows
+                    .iter()
+                    .map(|copy| 1.0 - f32::from(copy.colour[3]) / 255.0)
+                    .product();
+                let stacked = 1.0 - transparent;
+                assert!(
+                    (stacked - f32::from(alpha) / 255.0).abs() < 0.01,
+                    "offset {offset}, alpha {alpha}: {} copies give {stacked}",
+                    shadows.len()
                 );
             }
         }

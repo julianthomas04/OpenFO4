@@ -11,32 +11,41 @@
 //! shadow is therefore the rectangle grown right and down by `d`; text and art, whose shape is
 //! only known on the GPU, are swept by copies at [`sweep_steps`].
 //!
-//! The offset rules below are the earlier ones. The measured offset at 1920x1080 is 2.0 px; at
-//! 1600x900 and 1440x1080 it is 0.9 to 1.75 px depending on the element and the axis, and no rule
-//! has been found that fits every element there yet.
+//! The copies of a swept shadow overlap, so each carries only part of the shadow's alpha
+//! ([`copy_alpha`]).
 
 use super::field_text::Shadow;
 use crate::rendering::ui_colour::UiTint;
 
-/// Offset of a quad's shadow, in stage pixels.
-pub const QUAD_OFFSET_STAGE_PX: f32 = 1.5;
+/// Offset of the shadow of a quad and of art, in stage pixels (of the 1280x720 stage): 4/3, which
+/// is 2.0 px at 1920x1080, where the stage scale is 1.5. Measured in the original at 1920x1080:
+/// 2.0 +- 0.1 px for rectangles, text and icons (capture jobs `20261214-0057-hud_compass_strip` and
+/// `20261214-0603-hud_compass_b1080`). At 1600x900 and 1440x1080 the original showed 0.9 to
+/// 1.75 px depending on the element, and the rule across resolutions is not settled (more frames
+/// are requested); the 1.67 px this gives at 1600x900 is only inside the 1.6 +- 0.2 px measured
+/// there on the message brackets, not a rule fitted to those frames.
+pub const QUAD_OFFSET_STAGE_PX: f32 = 4.0 / 3.0;
 
 /// The largest step, in framebuffer pixels, between two copies of an element that sweep its
 /// shadow: a cost bound, not a measured value. A feature of the element narrower than the step
 /// leaves a gap of the step minus its width between neighbouring copies; one at least as wide
 /// leaves none. The strokes of text and art are assumed, not measured, to be at least 1 px wide at
 /// the sizes the HUD is drawn at, so 2 px keeps the swept shape within 1 px of the exact one, with
-/// 2 by 2 copies up to an offset of 2 px. A step of 1 px would be exact within 1 px for any
-/// feature but draws 3 by 3 copies at 2 px: about twice the text preparing time (measured with
-/// about 170 glyphs: 0.22 against 0.47 ms per prepare).
+/// 2 by 2 copies up to an offset of 2 px (the quad and art offset at 1920x1080). A step of 1 px
+/// would be exact within 1 px for any feature but draws 3 by 3 copies at 2 px: about twice the
+/// text preparing time (measured with about 170 glyphs: 0.22 against 0.47 ms per prepare).
 pub const MAX_SWEEP_STEP_PX: f32 = 2.0;
 
 /// The offsets from 0 to `reach` (framebuffer pixels), both ends included, in equal steps of at
 /// most [`MAX_SWEEP_STEP_PX`]: copies of an element at every pair of them, one for each axis,
 /// together sweep it from its place to the offset `(reach, reach)`. Only 0 for a `reach` of 0
-/// or less, or not a number.
+/// or less, or one that is not finite.
 pub fn sweep_steps(reach: f32) -> impl Iterator<Item = f32> + Clone {
-    let reach = reach.max(0.0);
+    let reach = if reach.is_finite() {
+        reach.max(0.0)
+    } else {
+        0.0
+    };
     let steps = (reach / MAX_SWEEP_STEP_PX).ceil() as u32;
     (0..=steps).map(move |step| reach * step as f32 / steps.max(1) as f32)
 }
@@ -52,9 +61,23 @@ pub fn sweep_steps(reach: f32) -> impl Iterator<Item = f32> + Clone {
 /// taken at `fHUDOpacity` 1 with fully opaque elements: that a shadow fades with its element and
 /// scales with the HUD opacity is unmeasured.
 pub const ALPHA: f32 = 1.0;
+/// The alpha each of `copies` overlapping copies of a shadow carries so that where all of them
+/// overlap the shadow has `alpha`: `1 - (1 - alpha)^(1 / copies)`, the alpha at which `copies`
+/// layers over one another add up to `alpha`; exactly 1 for an `alpha` of 1. Where only some of
+/// the copies overlap, as along the edge of a swept shadow, the shadow is lighter than `alpha`. A
+/// translucent shadow was not measured in the original, so this keeps the shadow of a fading
+/// element from growing darker than the element's own alpha, not a measured look.
+pub fn copy_alpha(alpha: f32, copies: usize) -> f32 {
+    1.0 - (1.0 - alpha.clamp(0.0, 1.0)).powf(1.0 / copies.max(1) as f32)
+}
+
 /// Colour of a quad's shadow: black at [`ALPHA`].
 pub const QUAD_COLOUR: [f32; 4] = [0.0, 0.0, 0.0, ALPHA];
-/// Offset of a text shadow as a fraction of the font height.
+/// Offset of a text shadow as a fraction of the font height. An earlier rule, not fitted to the
+/// measurement of 2.0 +- 0.1 px on the compass letters at 1920x1080: it gives that only for a font
+/// 19 stage pixels tall (the letters' size was not checked), so text follows this rule and quads
+/// and art the fixed [`QUAD_OFFSET_STAGE_PX`], and the two are not unified without evidence of
+/// how the original's text offset varies with the font height.
 pub const TEXT_OFFSET_EM: f32 = 0.07;
 
 /// The shadow of a text `size` stage pixels tall, drawn at `scale` framebuffer pixels per stage
@@ -82,6 +105,27 @@ mod tests {
     fn a_text_shadow_is_opaque_black_at_full_hud_opacity_and_fades_with_the_opacity() {
         assert_eq!(text(20.0, 1.5, &tint(1.0)).colour, [0, 0, 0, 255]);
         assert_eq!(text(20.0, 1.5, &tint(0.5)).colour, [0, 0, 0, 128]);
+    }
+
+    #[test]
+    fn the_quad_offset_is_two_pixels_at_1080p_swept_in_two_steps_per_axis() {
+        let layout = crate::rendering::hud::layout::Layout::hud_stage((1920, 1080));
+        let offset = layout.s(QUAD_OFFSET_STAGE_PX);
+        assert!((offset - 2.0).abs() < 1e-6, "{offset}");
+        assert_eq!(sweep_steps(offset).count(), 2);
+    }
+
+    #[test]
+    fn copies_that_all_overlap_add_up_to_the_alpha_of_the_shadow() {
+        let stacked = |copy: f32, copies: usize| 1.0 - (1.0 - copy).powi(copies as i32);
+        for copies in [1_usize, 2, 4, 9] {
+            assert_eq!(stacked(copy_alpha(1.0, copies), copies), 1.0, "{copies}");
+            assert!(
+                (stacked(copy_alpha(0.5, copies), copies) - 0.5).abs() < 1e-6,
+                "{copies}"
+            );
+            assert_eq!(copy_alpha(0.0, copies), 0.0, "{copies}");
+        }
     }
 
     #[test]
@@ -122,7 +166,7 @@ mod tests {
 
     #[test]
     fn a_reach_of_nothing_sweeps_nowhere() {
-        for reach in [0.0_f32, -1.0, f32::NAN] {
+        for reach in [0.0_f32, -1.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
             assert_eq!(sweep_steps(reach).collect::<Vec<_>>(), [0.0], "{reach}");
         }
     }

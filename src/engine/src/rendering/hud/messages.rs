@@ -947,7 +947,11 @@ pub(super) mod tests {
 
     #[test]
     fn the_engine_shadow_is_the_measured_bracket_shadow() {
-        assert!((shadow::QUAD_OFFSET_STAGE_PX - MEASURED.shadow_offset).abs() <= 0.2);
+        let at_1600x900 = Layout::hud_stage((1600, 900)).s(shadow::QUAD_OFFSET_STAGE_PX);
+        assert!(
+            (at_1600x900 - MEASURED.shadow_offset).abs() <= 0.2,
+            "{at_1600x900}"
+        );
     }
 
     #[test]

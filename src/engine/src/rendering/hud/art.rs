@@ -387,6 +387,9 @@ impl<'a> ArtBuilder<'a> {
     /// opacity alone, so a dimmed icon keeps its full shadow. The shadow is the icon swept to the
     /// shadow offset: copies of its quad moved by every pair of [`shadow::sweep_steps`], each cut
     /// at `clip` like the icon itself; an icon with nothing inside `clip` has no shadow either.
+    /// The copies overlap, so each has the alpha ([`shadow::copy_alpha`]) at which all of them
+    /// together give the shadow its alpha; along the edge of the swept shape, where fewer overlap,
+    /// the shadow is lighter.
     pub fn frame(
         &mut self,
         frame: ArtFrame,
@@ -432,6 +435,8 @@ impl<'a> ArtBuilder<'a> {
             return;
         }
         let across = shadow::sweep_steps(self.shadow_offset);
+        let copies = across.clone().count().pow(2);
+        let copy_alpha = shadow::copy_alpha(alpha * shadow::ALPHA, copies);
         for down in shadow::sweep_steps(self.shadow_offset) {
             for right in across.clone() {
                 let moved = PxRect {
@@ -444,7 +449,7 @@ impl<'a> ArtBuilder<'a> {
                         &mut self.shadows,
                         shadow.clip_edges(self.target),
                         shadow_uv,
-                        alpha * shadow::ALPHA,
+                        copy_alpha,
                         SHADOW,
                     );
                 }
@@ -1099,11 +1104,18 @@ mod tests {
     }
 
     #[test]
-    fn a_shadow_is_as_opaque_as_its_icon_and_no_more() {
-        for alpha in [1.0, 0.4] {
+    fn the_overlapping_shadow_copies_stack_to_the_alpha_of_the_icon_and_no_more() {
+        let copies = swept_offsets().len();
+        for alpha in [1.0_f32, 0.5, 0.4] {
             let verts = drawn_with_shadow(2.0, alpha);
             let (shadows, _) = verts.split_at(verts.len() - 12);
-            assert!(shadows.iter().all(|vertex| vertex.alpha == alpha));
+            for vertex in shadows {
+                let stacked = 1.0 - (1.0 - vertex.alpha).powi(copies as i32);
+                assert!(
+                    (stacked - alpha).abs() < 1e-6,
+                    "{alpha}: {copies} copies give {stacked}"
+                );
+            }
         }
     }
 
