@@ -76,3 +76,50 @@ fn a_tag_in_a_swapped_in_graph_is_the_graphs_tag() {
         .unwrap();
     assert_eq!(tick(&mut instance, 0.1).tagged_state, Some(9));
 }
+
+/// `MeleeBehavior`'s two priority-6 tags in miniature: sibling states `Attack` (tag 14) and
+/// `Ripper` (tag 3) at equal priority, `Go` fading from `Attack` to `Ripper` over 0.4 s. With
+/// `ripper_tag_first` the ripper's tag node comes first in node order.
+fn equal_priority_siblings(ripper_tag_first: bool) -> BehaviorFile {
+    let mut graph = Graph::new("Behaviors/Melee.hkx");
+    let go = graph.event("Go");
+    let effect = graph.blend_effect(0.4, "linear");
+    let attack_clip = graph.clip("AttackClip", "Stand.hkx", "looping");
+    let ripper_clip = graph.clip("RipperClip", "Sneak.hkx", "looping");
+    let (attack_tagged, ripper_tagged) = if ripper_tag_first {
+        let ripper = tagged(&mut graph, ripper_clip, 3, 6);
+        (tagged(&mut graph, attack_clip, 14, 6), ripper)
+    } else {
+        let attack = tagged(&mut graph, attack_clip, 14, 6);
+        (attack, tagged(&mut graph, ripper_clip, 3, 6))
+    };
+    let attack = graph.state(
+        "Attack",
+        0,
+        attack_tagged,
+        vec![transition_with(go, 1, None, Some(effect), &[])],
+    );
+    let ripper = graph.state("Ripper", 1, ripper_tagged, vec![]);
+    let machine = graph.machine("Melee_IdleLoc_SM", &[attack, ripper], 0, vec![]);
+    graph.file(machine)
+}
+
+/// The data cannot tell which of two equal-priority tags vanilla takes while a transition keeps
+/// both active; the first in node order wins, whichever state is being left.
+#[test]
+fn of_two_active_tags_of_equal_priority_the_first_in_node_order_wins() {
+    for (ripper_tag_first, during_the_fade) in [(false, 14), (true, 3)] {
+        let mut instance = instance(&equal_priority_siblings(ripper_tag_first), &mut clips());
+        assert_eq!(tick(&mut instance, 0.1).tagged_state, Some(14));
+        let fading = tick_event(&mut instance, 0.1, "Go");
+        assert_eq!(
+            fading.tagged_state,
+            Some(during_the_fade),
+            "ripper tag first: {ripper_tag_first}"
+        );
+        for _ in 0..4 {
+            tick(&mut instance, 0.1);
+        }
+        assert_eq!(tick(&mut instance, 0.1).tagged_state, Some(3));
+    }
+}

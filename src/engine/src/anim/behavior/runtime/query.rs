@@ -220,7 +220,10 @@ pub(in crate::anim::behavior) fn active_clips(view: View<'_>, out: &mut Vec<Acti
 }
 
 /// The tag of the highest priority among the active state tagging nodes of `view` and of every
-/// graph swapped into it; of equal priorities the first in node order.
+/// graph swapped into it; of equal priorities the first in node order. Which of two equal tags
+/// vanilla takes is undetermined: `MeleeBehavior` tags 14 and 3 at priority 6 in sibling states
+/// of `Melee_IdleLoc_SM`, both active while a transition between them runs, and nothing in the
+/// data orders them.
 pub(in crate::anim::behavior) fn active_state_tag(view: View<'_>) -> Option<StateTag> {
     let mut best: Option<StateTag> = None;
     for (index, (node, state)) in view.behavior.nodes.iter().zip(view.states).enumerate() {
