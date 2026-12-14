@@ -5,6 +5,7 @@
 
 use super::containers::ContainerTakeError;
 use super::inventory::{InventoryCategory, InventoryItem, ItemId};
+use super::pipboy::CAPS_FORM_KEY;
 use super::{InventoryEvent, SimWorld};
 use crate::utils::warn_once;
 
@@ -41,21 +42,26 @@ impl QuickLoot {
     }
 }
 
-/// Where a stack of `category` stands in the list, lower ranks first. Every list of the original
-/// was ordered ammunition, aid, weapons, miscellaneous items (measured in the original, jobs
-/// `job2a_short_list` and `cl_quick`: no stack of a later type above one of an earlier type in any
-/// frame; its miscellaneous items all list components, so they are junk here).
+/// Where `stack` stands in the list, lower ranks first. The lists of the original were ordered
+/// caps, ammunition, aid, weapons, miscellaneous items (measured in the original: jobs
+/// `job2a_short_list` and `cl_quick` showed no stack of a later type above one of an earlier type,
+/// counting the caps as their own type; the caps stack, a miscellaneous record, stood first, above
+/// ammunition, in the one list that held it, job `job2a_short_list`'s safe frame; the
+/// miscellaneous items of these lists all list components, so they are junk here).
 ///
 /// Assumption, unmeasured: apparel stands between weapons and miscellaneous items; miscellaneous
 /// items without components, loose mods, and the keys, notes and holotapes the catalogue counts as
 /// miscellaneous share the junk's rank, all being miscellaneous records or counted as such.
-fn list_rank(category: InventoryCategory) -> u8 {
-    match category {
-        InventoryCategory::Ammo => 0,
-        InventoryCategory::Aid => 1,
-        InventoryCategory::Weapons => 2,
-        InventoryCategory::Apparel => 3,
-        InventoryCategory::Misc | InventoryCategory::Junk | InventoryCategory::Mods => 4,
+fn list_rank(stack: &InventoryItem) -> u8 {
+    if stack.form_key.as_deref() == Some(CAPS_FORM_KEY) {
+        return 0;
+    }
+    match stack.category {
+        InventoryCategory::Ammo => 1,
+        InventoryCategory::Aid => 2,
+        InventoryCategory::Weapons => 3,
+        InventoryCategory::Apparel => 4,
+        InventoryCategory::Misc | InventoryCategory::Junk | InventoryCategory::Mods => 5,
     }
 }
 
@@ -64,7 +70,7 @@ fn list_rank(category: InventoryCategory) -> u8 {
 /// every list of the original, and the capture job `cl_quick_order` is to decide it.
 fn list_rows(contents: &[InventoryItem]) -> Vec<&InventoryItem> {
     let mut rows: Vec<&InventoryItem> = contents.iter().collect();
-    rows.sort_by_key(|stack| list_rank(stack.category));
+    rows.sort_by_key(|stack| list_rank(stack));
     rows
 }
 
@@ -423,6 +429,20 @@ mod tests {
                 "Mod Barrel"
             ]
         );
+    }
+
+    #[test]
+    fn the_caps_stack_lists_first_although_it_is_a_miscellaneous_record() {
+        let mut sim = world_with_stocked_bin(&[
+            ("0AB016:Test.esm", "Pellet", InventoryCategory::Ammo, 3),
+            ("0AB011:Test.esm", "Spanner", InventoryCategory::Misc, 1),
+            (CAPS_FORM_KEY, "Caps", InventoryCategory::Misc, 12),
+        ]);
+        sim.set_aimed_container(Some(aimed(BIN_REF, BIN)));
+
+        let names: Vec<String> = listed(&sim).into_iter().map(|(name, _)| name).collect();
+
+        assert_eq!(names, ["Caps", "Pellet", "Spanner"]);
     }
 
     #[test]
