@@ -100,8 +100,16 @@ const SCENE_QUEST_TABLES_FIX: &str = "esm-only --tables scenes";
 /// `dialog_topics.quest` (DIAL QNAM) and the `topic_infos` table (each INFO with its DIAL).
 const TOPIC_QUEST_COLUMNS: &[&str] = &["quest"];
 const TOPIC_INFO_COLUMNS: &[&str] = &["form_key", "topic"];
+/// The installer command that fills the topic quest column and the topic infos.
+const TOPIC_INFO_TABLES_FIX: &str = "esm-only --tables dialog_topics,topic_infos";
 /// `packages.owner_quest` (PACK QNAM).
 const PACKAGE_OWNER_QUEST_COLUMNS: &[&str] = &["owner_quest"];
+/// The installer command that fills the package owner quest column.
+const PACKAGE_OWNER_QUEST_TABLES_FIX: &str = "esm-only --tables packages";
+/// `globals.constant` (GLOB record flag 0x40).
+const GLOBAL_CONSTANT_COLUMNS: &[&str] = &["constant"];
+/// The installer command that fills the global constant column.
+const GLOBAL_CONSTANT_TABLES_FIX: &str = "esm-only --tables globals";
 const WEAPON_DEFAULT_MODS_COLUMNS: &[&str] = &["default_mods"];
 const OBJECT_MOD_MODEL_COLUMNS: &[&str] = &["model_path", "attach_point_name"];
 const LOAD_SCREEN_COLUMNS: &[&str] = &[
@@ -316,6 +324,7 @@ pub enum ColumnGroup {
     TopicQuest,
     TopicInfo,
     PackageOwnerQuest,
+    GlobalConstant,
     LoadScreen,
     LoadScreenCondition,
     Transform,
@@ -362,6 +371,7 @@ impl std::fmt::Display for ColumnGroup {
             Self::TopicQuest => "topic quest",
             Self::TopicInfo => "topic info",
             Self::PackageOwnerQuest => "package owner quest",
+            Self::GlobalConstant => "global constant",
             Self::LoadScreen => "load screen",
             Self::LoadScreenCondition => "load screen condition",
             Self::Transform => "transform",
@@ -611,6 +621,8 @@ pub struct DbSchema {
     pub topic_info_quest_columns_present: bool,
     /// `packages.owner_quest`.
     pub package_owner_quest_column_present: bool,
+    /// `globals.constant`.
+    pub global_constant_column_present: bool,
     pub teleport_flags_column_present: bool,
     pub worldspace_location_column_present: bool,
     pub cell_name_column_present: bool,
@@ -816,6 +828,12 @@ impl DbSchema {
                 "packages",
                 PACKAGE_OWNER_QUEST_COLUMNS,
             )?,
+            global_constant_column_present: column_group_present(
+                conn,
+                ColumnGroup::GlobalConstant,
+                "globals",
+                GLOBAL_CONSTANT_COLUMNS,
+            )?,
             teleport_flags_column_present: column_group_present(
                 conn,
                 ColumnGroup::TeleportFlags,
@@ -949,12 +967,17 @@ impl DbSchema {
             }
             if !self.topic_info_quest_columns_present {
                 tracing::warn!(
-                    "dialog_topics.quest / topic_infos missing (the installer does not export them yet); no topic info has a known owning quest"
+                    "dialog_topics.quest / topic_infos missing (database predates the topic info export); no topic info has a known owning quest. Fix: run the installer with `{TOPIC_INFO_TABLES_FIX}`"
                 );
             }
             if !self.package_owner_quest_column_present {
                 tracing::warn!(
-                    "packages.owner_quest column missing (the installer does not export it yet); no package has a known owning quest"
+                    "packages.owner_quest column missing (database predates the package owner export); no package has a known owning quest. Fix: run the installer with `{PACKAGE_OWNER_QUEST_TABLES_FIX}`"
+                );
+            }
+            if !self.global_constant_column_present {
+                tracing::warn!(
+                    "globals.constant column missing (database predates the global constant export); scripts may set every global. Fix: run the installer with `{GLOBAL_CONSTANT_TABLES_FIX}`"
                 );
             }
             if !self.worldspace_location_column_present {

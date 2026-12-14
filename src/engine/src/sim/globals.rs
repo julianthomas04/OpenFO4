@@ -1,7 +1,7 @@
 //! The live values of the game's global variables. Most are stored values that start from the
 //! data; the clock globals are answered from and written to the world clock.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::assets::db::globals::GlobalTable;
 use crate::conditions::GameTime;
@@ -55,6 +55,7 @@ pub struct GlobalStore {
     /// By form key; a clock global keeps its data value here, unread.
     values: HashMap<String, f32>,
     clock: HashMap<String, ClockGlobal>,
+    constants: HashSet<String>,
     /// Lowercase form key or editor id to form key, for conditions.
     lookup: HashMap<String, String>,
 }
@@ -76,6 +77,7 @@ impl GlobalStore {
         Self {
             values: table.values,
             clock,
+            constants: table.constants,
             lookup,
         }
     }
@@ -109,6 +111,9 @@ impl GlobalStore {
         let Some(stored) = self.values.get_mut(form_key) else {
             return Err(GlobalError::UnknownGlobal(form_key.to_owned()));
         };
+        if self.constants.contains(form_key) {
+            return Err(GlobalError::Constant(form_key.to_owned()));
+        }
         let Some(&global) = self.clock.get(form_key) else {
             *stored = rules::stored_global_value(value);
             return Ok(());
@@ -141,6 +146,7 @@ mod tests {
     const YEAR: &str = "000A05:Test.esm";
     const SCALE: &str = "000A06:Test.esm";
     const DAY: &str = "000A07:Test.esm";
+    const CONSTANT: &str = "000A08:Test.esm";
 
     fn store() -> GlobalStore {
         let globals = [
@@ -151,6 +157,7 @@ mod tests {
             (YEAR, "GameYear", 99.0),
             (SCALE, "timescale", 99.0),
             (DAY, "GameDay", 99.0),
+            (CONSTANT, "TestFixed", 5.0),
         ];
         GlobalStore::new(GlobalTable {
             values: globals
@@ -161,6 +168,7 @@ mod tests {
                 .iter()
                 .map(|&(key, editor_id, _)| (editor_id.to_owned(), key.to_owned()))
                 .collect(),
+            constants: HashSet::from([CONSTANT.to_owned()]),
         })
     }
 
@@ -199,6 +207,17 @@ mod tests {
         assert_eq!(store.value(MONTH, &clock), Ok(10.0));
         assert_eq!(store.value(YEAR, &clock), Ok(287.0));
         assert_eq!(store.value(SCALE, &clock), Ok(20.0));
+    }
+
+    #[test]
+    fn a_constant_global_refuses_a_write_and_keeps_its_value() {
+        let mut store = store();
+        let mut clock = WorldClock::fixture();
+
+        let result = store.set(CONSTANT, 1.0, &mut clock);
+
+        assert_eq!(result, Err(GlobalError::Constant(CONSTANT.into())));
+        assert_eq!(store.value(CONSTANT, &clock), Ok(5.0));
     }
 
     #[test]

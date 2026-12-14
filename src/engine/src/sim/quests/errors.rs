@@ -224,7 +224,7 @@ pub enum GlobalError {
     /// A clock-backed global that scripts may not write (`rules::clock_global_writable`, to measure).
     #[error("global {0} follows the world clock and cannot be set")]
     ClockOwned(String),
-    /// Reserved until the database carries the GLOB constant flag.
+    /// The data marks the global constant.
     #[error("global {0} is constant")]
     Constant(String),
 }

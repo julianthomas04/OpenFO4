@@ -278,6 +278,7 @@ impl Harness {
                     ("TestCounter".to_owned(), COUNTER.to_owned()),
                     ("GameHour".to_owned(), GAME_HOUR.to_owned()),
                 ]),
+                ..GlobalTable::default()
             }),
             clock: WorldClock::fixture(),
             facts: RefTypes::default(),

@@ -1,8 +1,10 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use rusqlite::{Connection, OptionalExtension};
 
 use crate::assets::db::conditions::load_globals;
+use crate::assets::db::rows::{collect_rows, flag};
+use crate::assets::db::schema::DbSchema;
 
 /// The value of the global named `editor_id`; `Ok(None)` when the database has no such global.
 /// A global whose value is NULL is an error.
@@ -22,11 +24,40 @@ pub struct GlobalTable {
     pub values: HashMap<String, f32>,
     /// Editor id to form key, for the globals that have one.
     pub form_keys: HashMap<String, String>,
+    /// Form keys of the globals the data marks constant; empty for a database without the flag.
+    pub constants: HashSet<String>,
 }
 
-pub(crate) fn load_global_table(conn: &Connection) -> anyhow::Result<GlobalTable> {
+pub(crate) fn load_global_table(
+    conn: &Connection,
+    schema: DbSchema,
+) -> anyhow::Result<GlobalTable> {
     let (values, form_keys) = load_globals(conn)?;
-    Ok(GlobalTable { values, form_keys })
+    let constants = if schema.global_constant_column_present {
+        load_constants(conn)?
+    } else {
+        HashSet::new()
+    };
+    Ok(GlobalTable {
+        values,
+        form_keys,
+        constants,
+    })
+}
+
+fn load_constants(conn: &Connection) -> anyhow::Result<HashSet<String>> {
+    let rows = collect_rows(
+        conn,
+        "SELECT form_key, constant FROM globals WHERE constant IS NOT NULL",
+        |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)),
+    )?;
+    let mut constants = HashSet::new();
+    for (form_key, constant) in rows {
+        if flag(constant, "constant", &format!("global {form_key}"))? {
+            constants.insert(form_key);
+        }
+    }
+    Ok(constants)
 }
 
 #[cfg(test)]
@@ -46,6 +77,29 @@ mod tests {
         assert_eq!(table.values.get("G2"), Some(&-1.0));
         assert_eq!(table.form_keys.len(), 1);
         assert_eq!(table.form_keys["TestGlobal"], "G1");
+    }
+
+    #[test]
+    fn the_globals_the_data_marks_constant_are_listed() {
+        let db = database_with(
+            "INSERT INTO globals (form_key, value_type, value, constant) VALUES
+                 ('G1', 's', 1.0, 1), ('G2', 's', 1.0, 0), ('G3', 's', 1.0, NULL);",
+        );
+
+        let table = db.get_globals().unwrap();
+
+        assert_eq!(table.constants, ["G1".to_owned()].into());
+    }
+
+    #[test]
+    fn a_database_without_the_constant_flag_has_no_constant_global() {
+        let db = database_with(
+            "INSERT INTO globals (form_key, value_type, value) VALUES ('G1', 's', 1.0);
+             ALTER TABLE globals DROP COLUMN constant;",
+        );
+
+        assert!(!db.schema().global_constant_column_present);
+        assert!(db.get_globals().unwrap().constants.is_empty());
     }
 
     #[test]

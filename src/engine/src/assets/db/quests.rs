@@ -1522,18 +1522,13 @@ mod tests {
         assert_eq!(catalog.scene_quests.get("S1"), None);
     }
 
-    const TOPIC_AND_PACKAGE_OWNER_COLUMNS: &str = "ALTER TABLE dialog_topics ADD COLUMN quest TEXT;
-         CREATE TABLE topic_infos (form_key TEXT PRIMARY KEY, topic TEXT NOT NULL);
-         ALTER TABLE packages ADD COLUMN owner_quest TEXT;";
-
     #[test]
     fn topic_infos_take_the_quest_of_their_topic_and_packages_their_owner_quest() {
-        let catalog = catalog(&format!(
-            "{TOPIC_AND_PACKAGE_OWNER_COLUMNS}
-             INSERT INTO dialog_topics (form_key, quest) VALUES ('T1', 'Q1'), ('T2', NULL);
+        let catalog = catalog(
+            "INSERT INTO dialog_topics (form_key, quest) VALUES ('T1', 'Q1'), ('T2', NULL);
              INSERT INTO topic_infos (form_key, topic) VALUES ('I1', 'T1'), ('I2', 'T2');
-             INSERT INTO packages (form_key, owner_quest) VALUES ('P1', 'Q1'), ('P2', NULL);"
-        ))
+             INSERT INTO packages (form_key, owner_quest) VALUES ('P1', 'Q1'), ('P2', NULL);",
+        )
         .unwrap();
 
         assert_eq!(catalog.topic_info_quests.get("I1"), Some(Some("Q1")));
@@ -1547,7 +1542,12 @@ mod tests {
     #[test]
     fn a_database_without_the_topic_and_package_owner_columns_knows_no_topic_info_or_package() {
         let db = database_with(
-            "INSERT INTO dialog_topics (form_key) VALUES ('T1'); INSERT INTO packages (form_key) VALUES ('P1');",
+            "INSERT INTO dialog_topics (form_key) VALUES ('T1');
+             INSERT INTO packages (form_key) VALUES ('P1');
+             INSERT INTO topic_infos (form_key, topic) VALUES ('I1', 'T1');
+             ALTER TABLE dialog_topics DROP COLUMN quest;
+             DROP TABLE topic_infos;
+             ALTER TABLE packages DROP COLUMN owner_quest;",
         );
 
         assert!(!db.schema().topic_info_quest_columns_present);

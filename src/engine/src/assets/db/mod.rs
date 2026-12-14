@@ -690,7 +690,7 @@ impl DbClient {
     /// Every global with its start value, independent of the catalogs that compare against them.
     #[instrument(skip(self))]
     pub fn get_globals(&self) -> anyhow::Result<globals::GlobalTable> {
-        globals::load_global_table(&self.conn)
+        globals::load_global_table(&self.conn, self.schema)
     }
 
     /// Every placed actor (ACHR) with its base.

@@ -58,6 +58,7 @@ fn sim() -> SimWorld {
     sim.install_globals(GlobalStore::new(GlobalTable {
         values: HashMap::from([(COUNTER.to_owned(), 1.0), (GAME_HOUR.to_owned(), 0.0)]),
         form_keys: HashMap::from([("GameHour".to_owned(), GAME_HOUR.to_owned())]),
+        ..GlobalTable::default()
     }));
     sim.install_quests(catalog(vec![record]), RefTypes::new([RefKey::new(R1)]));
     sim
