@@ -101,8 +101,9 @@ const NAME_ORDER_FROM_STACKS: usize = 15;
 ///
 /// Known open difference, not fitted: in both jobs the stack 00023736 leads the aid rows although
 /// 00023742 has the higher value; the cause is being researched, so this order does not
-/// reproduce that one stack's place. Assumption, unmeasured: stacks of equal value keep store
-/// order (no measured list holds two of one value inside a type).
+/// reproduce that one stack's place. Equal values keep store order here only as the sort leaves
+/// them: refuted by job 20261214-2051-cl_quick_order2 (equal-value pairs); the tie key is open:
+/// weight descending and name ascending both fit, pending a separating probe.
 ///
 /// [`NAME_ORDER_FROM_STACKS`] stacks or more: by item name ascending, ignoring type. Assumption,
 /// unmeasured: the comparison is of the name's characters as bytes (the measured names order
@@ -582,6 +583,9 @@ pub(crate) mod tests {
         );
     }
 
+    /// Pins the current tie order, store order, as the sort leaves it. Job
+    /// `20261214-2051-cl_quick_order2` refutes store order for its equal-value pairs, so this
+    /// guards the implementation's current behaviour, not a measured rule.
     #[test]
     fn stacks_of_equal_value_inside_a_type_keep_store_order() {
         let keys = listed_keys(world_with_valued_bin(&[
@@ -599,8 +603,8 @@ pub(crate) mod tests {
     /// Job `20261214-2051-cl_quick_order2`'s 14-stack list, from the installed records, stored in
     /// reverse of the measured order, compared by (type, value) of each row. Left out: the
     /// stacks 00023736 and 00023742 (00023736 leads the aid rows against value order, an open
-    /// difference), and the order of equal values, which is unmeasured (the measured order of the
-    /// pairs 0001F66A and 0001F276, and 0001F92F and 00059AF8, is not store order).
+    /// difference), and the order of equal values, which the job refutes as store order for the
+    /// pairs 0001F66A and 0001F276, and 0001F92F and 00059AF8; the tie key is open.
     #[test]
     #[ignore = "needs a converted installation (OPENFO4_INSTALL_DIR or OPENFO4_DB)"]
     fn the_installed_fourteen_stack_list_follows_the_measured_order_by_type_and_value() {
