@@ -113,6 +113,8 @@ impl fmt::Display for FillFailure {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DeferredFill {
+    /// The fill needs what the quest system is not handed yet: the loaded area, the player's
+    /// position or place, or a keyword narrowing no data uses.
     NotBuilt,
     NearAlias,
     FromEvent,
@@ -123,7 +125,9 @@ pub enum DeferredFill {
 impl fmt::Display for DeferredFill {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            Self::NotBuilt => "this fill type is not built yet",
+            Self::NotBuilt => {
+                "the fill needs the loaded area, the player's place or a keyword narrowing, not built yet"
+            }
             Self::NearAlias => "near-alias fills are not built yet",
             Self::FromEvent => "story event fills are not built yet",
             Self::Create => "create-reference fills are not built yet",

@@ -67,7 +67,7 @@ pub use quests::{
     ObjectiveFlags, OwnerLookupError, QuestCommand, QuestError, QuestEvent, QuestEventRecord,
     QuestKey, QuestNotice, QuestStateView, RefKey, RefScriptType, RefTypes, ResetError,
     ResetOutcome, ResolveError, ScriptContext, ScriptObject, ScriptObjectEntry, ScriptRef,
-    ScriptVariables, StageError, StartError, StartOutcome, StoryEvent, StoryEventCode,
+    ScriptVariables, StageError, StartError, StartOutcome, StoryEvent, StoryEventCode, WorldFacts,
 };
 pub use ragdoll::{BodyDelta, MAX_SKINNED_RAGDOLLS, RagdollEntry, RagdollPoses};
 pub use ragdoll_tuning::RagdollSettings;
@@ -262,6 +262,8 @@ pub struct SimWorld {
     globals: GlobalStore,
     /// Only the player is an actor until `install_quests`.
     ref_types: RefTypes,
+    /// Empty until `install_world_facts`.
+    world_facts: WorldFacts,
 }
 
 impl SimWorld {
@@ -287,6 +289,7 @@ impl SimWorld {
             quests: quests::QuestSystem::default(),
             globals: GlobalStore::default(),
             ref_types: RefTypes::default(),
+            world_facts: WorldFacts::default(),
         }
     }
 

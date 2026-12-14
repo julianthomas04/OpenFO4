@@ -33,6 +33,10 @@ const LOG_ENTRY_FAILS_QUEST: u32 = 0x2;
 const ALIAS_RESERVES: u32 = 0x1;
 /// Alias flag: the quest starts even when the alias stays empty.
 const ALIAS_OPTIONAL: u32 = 0x2;
+/// Alias flag: a reference another alias of the same quest holds may fill this one too.
+const ALIAS_ALLOW_REUSE_IN_QUEST: u32 = 0x8;
+/// Alias flag: a dead actor may fill the alias.
+const ALIAS_ALLOW_DEAD: u32 = 0x10;
 /// Alias flag: a matching reference must stand in the loaded area.
 const ALIAS_MATCHING_REF_IN_LOADED_AREA: u32 = 0x20;
 /// Alias flag: a reference disabled in the world may fill the alias.
@@ -41,6 +45,8 @@ const ALIAS_ALLOW_DISABLED: u32 = 0x80;
 const ALIAS_ALLOW_RESERVED: u32 = 0x200;
 /// Alias flag: of the matching references, the closest one fills the alias.
 const ALIAS_MATCHING_REF_CLOSEST: u32 = 0x2000;
+/// Alias flag: only actors match.
+const ALIAS_MATCHING_REF_ACTORS_ONLY: u32 = 0x40000;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Quest {
@@ -305,6 +311,18 @@ impl Alias {
 
     pub fn matching_ref_closest(&self) -> bool {
         self.has_flag(ALIAS_MATCHING_REF_CLOSEST)
+    }
+
+    pub fn allow_reuse_in_quest(&self) -> bool {
+        self.has_flag(ALIAS_ALLOW_REUSE_IN_QUEST)
+    }
+
+    pub fn allow_dead(&self) -> bool {
+        self.has_flag(ALIAS_ALLOW_DEAD)
+    }
+
+    pub fn matching_ref_actors_only(&self) -> bool {
+        self.has_flag(ALIAS_MATCHING_REF_ACTORS_ONLY)
     }
 }
 

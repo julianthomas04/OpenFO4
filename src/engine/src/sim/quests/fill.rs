@@ -1,15 +1,17 @@
-//! The alias fill step of a quest start: the trait the fill algorithms plug into, and the direct
-//! filler that serves until they exist.
+//! The alias fill step of a quest start: the trait the fill algorithms plug into, and the filler
+//! that fills every alias the data and the world facts decide.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
-use super::errors::DeferredFill;
+use super::errors::{DeferredFill, FillFailure};
 use super::events::StoryEvent;
 use super::facts::RefTypes;
-use super::keys::{AliasKind, LocationKey, QuestKey, RefKey, ScriptRef};
+use super::keys::{AliasKey, AliasKind, LocationKey, QuestKey, RefKey, ScriptRef};
+use super::rules;
 use super::state::{AliasContent, QuestState, Reservations};
+use super::world_facts::{ReferenceLocation, WorldFacts};
 use crate::assets::db::quests::{Alias, AliasFill, Quest};
-use crate::conditions::ConditionContext;
+use crate::conditions::{ConditionContext, RunOn, Subject, evaluate_on};
 
 /// Decides what each alias of a starting quest holds. Reads only: the start commits the
 /// decisions after every check passed.
@@ -21,8 +23,7 @@ pub(crate) trait AliasFiller: Send {
 
 #[allow(
     dead_code,
-    reason = "the fills that search the world read the story, the other quests, the reservations \
-              and the conditions; the direct filler needs only the quest and the facts"
+    reason = "the story event is read by the from-event fill, which is not built yet"
 )]
 pub(crate) struct FillRequest<'a> {
     pub quest: &'a Quest,
@@ -31,6 +32,7 @@ pub(crate) struct FillRequest<'a> {
     pub states: &'a HashMap<QuestKey, QuestState>,
     pub reservations: &'a Reservations,
     pub facts: &'a RefTypes,
+    pub world: &'a WorldFacts,
     /// The quest conditions with the caller's script context.
     pub conditions: &'a dyn ConditionContext,
 }
@@ -46,54 +48,404 @@ pub(crate) enum FillOutcome {
     Filled(AliasContent),
     /// The data gives the alias nothing to hold.
     Empty,
-    #[allow(dead_code, reason = "the fills that search the world report failures")]
-    Failed(super::errors::FillFailure),
+    Failed(FillFailure),
     Deferred(DeferredFill),
 }
 
-/// Fills only what the data names outright: a forced reference and a specific location. Every
-/// fill that searches the world or reads another alias is reported deferred, by its type.
+/// Fills in record order. An alias that reads another alias of the same quest reads the
+/// decision made before it; the data names only earlier aliases, except 12 closest-to anchors,
+/// which therefore read as empty.
+pub(crate) struct DataFiller;
+
+impl AliasFiller for DataFiller {
+    fn fill(&self, request: &FillRequest<'_>) -> Vec<AliasDecision> {
+        let quest = QuestKey::new(request.quest.form_key.as_str());
+        let mut filled: BTreeMap<u32, AliasContent> = BTreeMap::new();
+        request
+            .quest
+            .aliases_in_record_order()
+            .into_iter()
+            .map(|alias| {
+                let outcome = Fill {
+                    request,
+                    quest: &quest,
+                    alias,
+                    filled: &filled,
+                }
+                .outcome();
+                if let FillOutcome::Filled(content) = &outcome {
+                    filled.insert(alias.alias_id, content.clone());
+                }
+                AliasDecision {
+                    alias_id: alias.alias_id,
+                    outcome,
+                }
+            })
+            .collect()
+    }
+}
+
+/// The run-on bindings of a fill condition: the candidate, and the aliases decided so far.
+struct FillBindings<'a> {
+    subject: Subject<'a>,
+    filled: &'a BTreeMap<u32, AliasContent>,
+}
+
+impl RunOn for FillBindings<'_> {
+    fn subject(&self) -> Option<Subject<'_>> {
+        Some(self.subject)
+    }
+
+    fn alias(&self, alias_id: u32) -> Option<Subject<'_>> {
+        self.filled.get(&alias_id)?.subject()
+    }
+}
+
+/// What the fill conditions say about one candidate.
+enum Verdict {
+    Pass,
+    Fail,
+    /// A condition could not be answered and nothing else passed; the function that could not.
+    Unanswered(u16),
+}
+
+/// One alias being filled.
+struct Fill<'a> {
+    request: &'a FillRequest<'a>,
+    quest: &'a QuestKey,
+    alias: &'a Alias,
+    filled: &'a BTreeMap<u32, AliasContent>,
+}
+
+impl Fill<'_> {
+    fn outcome(&self) -> FillOutcome {
+        let deferred = FillOutcome::Deferred;
+        match (&self.alias.fill, self.alias.kind) {
+            (AliasFill::None, _) => FillOutcome::Empty,
+            (_, AliasKind::Collection) => deferred(DeferredFill::CollectionMultiFill),
+            (AliasFill::NearAlias { .. }, _) => deferred(DeferredFill::NearAlias),
+            (AliasFill::FromEvent { .. }, _) => deferred(DeferredFill::FromEvent),
+            (AliasFill::Create { .. }, _) => deferred(DeferredFill::Create),
+            (AliasFill::Forced { reference }, _) => self.fixed_reference(
+                &RefKey::new(reference.as_str()),
+                rules::forced_fill_checks_state(),
+            ),
+            (AliasFill::UniqueActor { actor }, _) => {
+                match self.request.world.actors_of(actor).as_slice() {
+                    [] => FillOutcome::Failed(FillFailure::NoMatch),
+                    [reference] => self.fixed_reference(reference, true),
+                    several => FillOutcome::Failed(FillFailure::Ambiguous {
+                        matches: several.len(),
+                    }),
+                }
+            }
+            (AliasFill::External { quest, alias }, _) => self.external(quest, *alias),
+            (AliasFill::SpecificLocation { location }, _) => {
+                self.fixed_location(&LocationKey::new(location.as_str()))
+            }
+            (
+                AliasFill::AliasLocation {
+                    reference_alias,
+                    keyword,
+                },
+                _,
+            ) => self.alias_location(*reference_alias, keyword.is_some()),
+            (
+                AliasFill::LocationAliasRef {
+                    location_alias,
+                    keyword,
+                    ref_type,
+                },
+                _,
+            ) => self.location_alias_ref(*location_alias, keyword.is_some(), ref_type),
+            (AliasFill::Conditions, AliasKind::Location) => self.search_locations(),
+            (AliasFill::Conditions, _) => self.search_references(),
+        }
+    }
+
+    fn own_alias(&self, alias_id: u32) -> AliasKey {
+        AliasKey::new(self.quest.clone(), alias_id)
+    }
+
+    fn verdict(&self, subject: Subject<'_>) -> Verdict {
+        let evaluation = evaluate_on(
+            &self.alias.conditions,
+            self.request.conditions,
+            &FillBindings {
+                subject,
+                filled: self.filled,
+            },
+        );
+        match (evaluation.passed, evaluation.unanswered.first()) {
+            (true, _) => Verdict::Pass,
+            (false, None) => Verdict::Fail,
+            (false, Some(unanswered)) => Verdict::Unanswered(unanswered.function),
+        }
+    }
+
+    fn checked(&self, subject: Subject<'_>, content: AliasContent) -> FillOutcome {
+        match self.verdict(subject) {
+            Verdict::Pass => FillOutcome::Filled(content),
+            Verdict::Fail => FillOutcome::Failed(FillFailure::NoMatch),
+            Verdict::Unanswered(function) => {
+                FillOutcome::Failed(FillFailure::NotPassed { function })
+            }
+        }
+    }
+
+    /// Whether the reference may fill the alias by its state and reservation. The engine knows
+    /// no death but Starts Dead, and no enable state but the initial one.
+    fn available(&self, reference: &RefKey) -> Result<(), FillFailure> {
+        if let Some(placed) = self.request.world.reference(reference.as_str()) {
+            if placed.initially_hidden && !self.alias.allow_disabled() {
+                return Err(FillFailure::InitiallyDisabled);
+            }
+            if placed.dead == Some(true) && !self.alias.allow_dead() {
+                return Err(FillFailure::NoMatch);
+            }
+        }
+        if self
+            .request
+            .reservations
+            .held_elsewhere(reference, self.quest)
+            && !self.alias.allow_reserved()
+        {
+            return Err(FillFailure::Reserved);
+        }
+        Ok(())
+    }
+
+    fn script_ref(&self, reference: RefKey) -> ScriptRef {
+        ScriptRef {
+            script_type: self.request.facts.of_placed(&reference),
+            key: reference,
+        }
+    }
+
+    /// A reference the data names outright.
+    fn fixed_reference(&self, reference: &RefKey, check_state: bool) -> FillOutcome {
+        if check_state && let Err(failure) = self.available(reference) {
+            return FillOutcome::Failed(failure);
+        }
+        let content = AliasContent::Ref(self.script_ref(reference.clone()));
+        self.checked(Subject::Reference(reference.as_str()), content)
+    }
+
+    fn fixed_location(&self, location: &LocationKey) -> FillOutcome {
+        let content = AliasContent::Location(location.clone());
+        self.checked(Subject::Location(location.as_str()), content)
+    }
+
+    /// What an alias of another quest holds now.
+    fn external(&self, quest: &str, alias_id: u32) -> FillOutcome {
+        let source = AliasKey::new(QuestKey::new(quest), alias_id);
+        let held = self
+            .request
+            .states
+            .get(source.quest())
+            .and_then(|state| state.aliases.get(&alias_id));
+        match (held, self.alias.kind) {
+            (Some(AliasContent::Ref(reference)), AliasKind::Reference) => {
+                if let Err(failure) = self.available(&reference.key) {
+                    return FillOutcome::Failed(failure);
+                }
+                let content = AliasContent::Ref(reference.clone());
+                self.checked(Subject::Reference(reference.key.as_str()), content)
+            }
+            (Some(AliasContent::Location(location)), AliasKind::Location) => {
+                self.fixed_location(location)
+            }
+            (Some(_), _) => FillOutcome::Failed(FillFailure::NoMatch),
+            (None, _) => FillOutcome::Failed(FillFailure::SourceEmpty { alias: source }),
+        }
+    }
+
+    /// The location of a reference alias decided before. No data names a keyword here, so a
+    /// keyword stays unbuilt rather than read one way.
+    fn alias_location(&self, reference_alias: u32, keyword: bool) -> FillOutcome {
+        if keyword {
+            return FillOutcome::Deferred(DeferredFill::NotBuilt);
+        }
+        let Some(AliasContent::Ref(reference)) = self.filled.get(&reference_alias) else {
+            return FillOutcome::Failed(FillFailure::SourceEmpty {
+                alias: self.own_alias(reference_alias),
+            });
+        };
+        match self
+            .request
+            .world
+            .reference_location(reference.key.as_str())
+        {
+            // The player's place is not handed to the quest system yet.
+            ReferenceLocation::Unknown => FillOutcome::Deferred(DeferredFill::NotBuilt),
+            ReferenceLocation::Nowhere => FillOutcome::Failed(FillFailure::NoMatch),
+            ReferenceLocation::At(location) => self.fixed_location(&LocationKey::new(location)),
+        }
+    }
+
+    /// A reference of `ref_type` in the location of a location alias decided before.
+    fn location_alias_ref(
+        &self,
+        location_alias: u32,
+        keyword: bool,
+        ref_type: &str,
+    ) -> FillOutcome {
+        if keyword {
+            return FillOutcome::Deferred(DeferredFill::NotBuilt);
+        }
+        let Some(AliasContent::Location(location)) = self.filled.get(&location_alias) else {
+            return FillOutcome::Failed(FillFailure::SourceEmpty {
+                alias: self.own_alias(location_alias),
+            });
+        };
+        let candidates = self
+            .request
+            .world
+            .references_of_type(location.as_str(), ref_type);
+        self.first_reference(candidates)
+    }
+
+    /// Conditions only, on references. The loaded area and the player's position are not handed
+    /// to the quest system yet, so a fill that needs either stays unbuilt.
+    fn search_references(&self) -> FillOutcome {
+        if self.alias.matching_ref_in_loaded_area() {
+            return FillOutcome::Deferred(DeferredFill::NotBuilt);
+        }
+        let candidates: Vec<RefKey> = self
+            .request
+            .world
+            .searchable_references()
+            .iter()
+            .filter(|reference| {
+                !self.alias.matching_ref_actors_only() || self.request.facts.is_actor(reference)
+            })
+            .cloned()
+            .collect();
+        if !self.alias.matching_ref_closest() {
+            return self.first_reference(candidates);
+        }
+        let Some(anchor_alias) = self.alias.closest_to_alias else {
+            return FillOutcome::Deferred(DeferredFill::NotBuilt);
+        };
+        let Some(AliasContent::Ref(anchor)) = self.filled.get(&anchor_alias) else {
+            return FillOutcome::Failed(FillFailure::SourceEmpty {
+                alias: self.own_alias(anchor_alias),
+            });
+        };
+        let world = self.request.world;
+        let placement = |reference: &RefKey| {
+            let placed = world.reference(reference.as_str())?;
+            Some((placed.space.as_ref()?, placed.position))
+        };
+        let Some(anchor) = placement(&anchor.key) else {
+            return FillOutcome::Deferred(DeferredFill::NotBuilt);
+        };
+        let placed = candidates
+            .into_iter()
+            .map(|reference| {
+                let at = placement(&reference);
+                (reference, at)
+            })
+            .collect();
+        self.first_reference(rules::closest_first(anchor, placed))
+    }
+
+    /// Conditions only, on locations: every location in form key order.
+    fn search_locations(&self) -> FillOutcome {
+        if self.alias.matching_ref_in_loaded_area() || self.alias.matching_ref_closest() {
+            return FillOutcome::Deferred(DeferredFill::NotBuilt);
+        }
+        for location in self.request.world.locations() {
+            match self.verdict(Subject::Location(location)) {
+                Verdict::Pass => {
+                    return FillOutcome::Filled(AliasContent::Location(LocationKey::new(location)));
+                }
+                Verdict::Fail => {}
+                Verdict::Unanswered(function) => {
+                    return FillOutcome::Failed(FillFailure::NotPassed { function });
+                }
+            }
+        }
+        FillOutcome::Failed(FillFailure::NoMatch)
+    }
+
+    /// Whether an alias of this quest decided before holds the reference.
+    fn used_in_quest(&self, reference: &RefKey) -> bool {
+        self.filled.values().any(|content| {
+            content
+                .references()
+                .iter()
+                .any(|held| &held.key == reference)
+        })
+    }
+
+    /// The first candidate, in the given order, that may fill the alias and passes its
+    /// conditions. A candidate whose conditions cannot be answered ends the search unanswered:
+    /// it may be the one vanilla picks. Allow Reuse In Quest limits only searches: the data has
+    /// forced and unique-actor aliases that repeat a reference of the same quest without it.
+    fn first_reference(&self, candidates: Vec<RefKey>) -> FillOutcome {
+        for candidate in candidates {
+            if (!self.alias.allow_reuse_in_quest() && self.used_in_quest(&candidate))
+                || self.available(&candidate).is_err()
+            {
+                continue;
+            }
+            match self.verdict(Subject::Reference(candidate.as_str())) {
+                Verdict::Pass => {
+                    return FillOutcome::Filled(AliasContent::Ref(self.script_ref(candidate)));
+                }
+                Verdict::Fail => {}
+                Verdict::Unanswered(function) => {
+                    return FillOutcome::Failed(FillFailure::NotPassed { function });
+                }
+            }
+        }
+        FillOutcome::Failed(FillFailure::NoMatch)
+    }
+}
+
+/// The P3 filler: only what the data names outright. Kept for the real-install comparison of
+/// fill outcomes before and after the data filler.
+#[cfg(test)]
 pub(crate) struct DirectFiller;
 
+#[cfg(test)]
 impl AliasFiller for DirectFiller {
     fn fill(&self, request: &FillRequest<'_>) -> Vec<AliasDecision> {
         request
             .quest
             .aliases_in_record_order()
             .into_iter()
-            .map(|alias| AliasDecision {
-                alias_id: alias.alias_id,
-                outcome: direct_outcome(alias, request.facts),
+            .map(|alias| {
+                let outcome = match (&alias.fill, alias.kind) {
+                    (AliasFill::None, _) => FillOutcome::Empty,
+                    (_, AliasKind::Collection) => {
+                        FillOutcome::Deferred(DeferredFill::CollectionMultiFill)
+                    }
+                    (AliasFill::Forced { reference }, _) => {
+                        let key = RefKey::new(reference.as_str());
+                        FillOutcome::Filled(AliasContent::Ref(ScriptRef {
+                            script_type: request.facts.of_placed(&key),
+                            key,
+                        }))
+                    }
+                    (AliasFill::SpecificLocation { location }, _) => FillOutcome::Filled(
+                        AliasContent::Location(LocationKey::new(location.as_str())),
+                    ),
+                    (AliasFill::NearAlias { .. }, _) => {
+                        FillOutcome::Deferred(DeferredFill::NearAlias)
+                    }
+                    (AliasFill::FromEvent { .. }, _) => {
+                        FillOutcome::Deferred(DeferredFill::FromEvent)
+                    }
+                    (AliasFill::Create { .. }, _) => FillOutcome::Deferred(DeferredFill::Create),
+                    _ => FillOutcome::Deferred(DeferredFill::NotBuilt),
+                };
+                AliasDecision {
+                    alias_id: alias.alias_id,
+                    outcome,
+                }
             })
             .collect()
-    }
-}
-
-fn direct_outcome(alias: &Alias, facts: &RefTypes) -> FillOutcome {
-    let deferred = FillOutcome::Deferred;
-    match (&alias.fill, alias.kind) {
-        (AliasFill::None, _) => FillOutcome::Empty,
-        (_, AliasKind::Collection) => deferred(DeferredFill::CollectionMultiFill),
-        (AliasFill::Forced { reference }, _) => {
-            let key = RefKey::new(reference.as_str());
-            FillOutcome::Filled(AliasContent::Ref(ScriptRef {
-                script_type: facts.of_placed(&key),
-                key,
-            }))
-        }
-        (AliasFill::SpecificLocation { location }, _) => {
-            FillOutcome::Filled(AliasContent::Location(LocationKey::new(location.as_str())))
-        }
-        (AliasFill::NearAlias { .. }, _) => deferred(DeferredFill::NearAlias),
-        (AliasFill::FromEvent { .. }, _) => deferred(DeferredFill::FromEvent),
-        (AliasFill::Create { .. }, _) => deferred(DeferredFill::Create),
-        (
-            AliasFill::Conditions
-            | AliasFill::UniqueActor { .. }
-            | AliasFill::LocationAliasRef { .. }
-            | AliasFill::AliasLocation { .. }
-            | AliasFill::External { .. },
-            _,
-        ) => deferred(DeferredFill::NotBuilt),
     }
 }

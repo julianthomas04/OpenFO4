@@ -110,6 +110,14 @@ const PACKAGE_OWNER_QUEST_TABLES_FIX: &str = "esm-only --tables packages";
 const GLOBAL_CONSTANT_COLUMNS: &[&str] = &["constant"];
 /// The installer command that fills the global constant column.
 const GLOBAL_CONSTANT_TABLES_FIX: &str = "esm-only --tables globals";
+/// `npcs.template` and `npcs.template_flags` (TPLT and the template use flags).
+const NPC_TEMPLATE_COLUMNS: &[&str] = &["template", "template_flags"];
+/// `npc_template_actors`: the template actor of each template use (TPTA).
+const NPC_TEMPLATE_ACTOR_COLUMNS: &[&str] = &["npc", "slot", "template"];
+/// `npcs.keywords` (KWDA).
+const NPC_KEYWORD_COLUMNS: &[&str] = &["keywords"];
+/// `placed_linked_refs`: the linked references of placed references (XLKR).
+const PLACED_LINKED_REF_COLUMNS: &[&str] = &["ref", "ord", "keyword", "target"];
 const WEAPON_DEFAULT_MODS_COLUMNS: &[&str] = &["default_mods"];
 const OBJECT_MOD_MODEL_COLUMNS: &[&str] = &["model_path", "attach_point_name"];
 const LOAD_SCREEN_COLUMNS: &[&str] = &[
@@ -332,6 +340,9 @@ pub enum ColumnGroup {
     WorldspaceLocation,
     CellName,
     RegionMap,
+    NpcTemplate,
+    NpcKeywords,
+    PlacedLinkedRefs,
 }
 
 impl std::fmt::Display for ColumnGroup {
@@ -379,6 +390,9 @@ impl std::fmt::Display for ColumnGroup {
             Self::WorldspaceLocation => "worldspace location",
             Self::CellName => "cell name",
             Self::RegionMap => "region map",
+            Self::NpcTemplate => "NPC template",
+            Self::NpcKeywords => "NPC keywords",
+            Self::PlacedLinkedRefs => "placed linked references",
         })
     }
 }
@@ -627,6 +641,13 @@ pub struct DbSchema {
     pub worldspace_location_column_present: bool,
     pub cell_name_column_present: bool,
     pub region_map_column_present: bool,
+    /// `npcs.template`, `npcs.template_flags` and `npc_template_actors`, which say which NPC
+    /// traits come from a template.
+    pub npc_template_columns_present: bool,
+    /// `npcs.keywords`.
+    pub npc_keyword_column_present: bool,
+    /// `placed_linked_refs`.
+    pub placed_linked_refs_table_present: bool,
 }
 
 impl DbSchema {
@@ -858,6 +879,29 @@ impl DbSchema {
                 "regions",
                 REGION_MAP_COLUMNS,
             )?,
+            npc_template_columns_present: column_group_present(
+                conn,
+                ColumnGroup::NpcTemplate,
+                "npcs",
+                NPC_TEMPLATE_COLUMNS,
+            )? & column_group_present(
+                conn,
+                ColumnGroup::NpcTemplate,
+                "npc_template_actors",
+                NPC_TEMPLATE_ACTOR_COLUMNS,
+            )?,
+            npc_keyword_column_present: column_group_present(
+                conn,
+                ColumnGroup::NpcKeywords,
+                "npcs",
+                NPC_KEYWORD_COLUMNS,
+            )?,
+            placed_linked_refs_table_present: column_group_present(
+                conn,
+                ColumnGroup::PlacedLinkedRefs,
+                "placed_linked_refs",
+                PLACED_LINKED_REF_COLUMNS,
+            )?,
         })
     }
 
@@ -998,6 +1042,21 @@ impl DbSchema {
             if !self.region_map_column_present {
                 tracing::warn!(
                     "regions.map_priority column missing (database predates the region map export); doors into the open world show the worldspace name instead of the map region. Fix: run the installer with `{CELL_AND_REGION_TABLES_FIX}`"
+                );
+            }
+            if !self.npc_template_columns_present {
+                tracing::warn!(
+                    "npcs.template/template_flags or npc_template_actors missing (database predates the NPC template export); the race, sex, voice type, factions and keywords of NPCs are unknown to quest conditions"
+                );
+            }
+            if !self.npc_keyword_column_present {
+                tracing::warn!(
+                    "npcs.keywords column missing (database predates the NPC keyword export); quest conditions cannot tell an actor's keywords"
+                );
+            }
+            if !self.placed_linked_refs_table_present {
+                tracing::warn!(
+                    "placed_linked_refs table missing (database predates the linked reference export); quest conditions cannot tell linked references"
                 );
             }
         });

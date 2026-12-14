@@ -1,0 +1,650 @@
+//! What the quest system knows about the world from the data: placed references, cells,
+//! locations and NPC bases, as alias fills and their conditions ask about them. Built once at
+//! install; nothing here changes while the game runs, because the engine has no enable, disable
+//! or death of its own yet.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+use super::keys::RefKey;
+use super::rules;
+use crate::assets::db::quest_world::{NpcRow, QuestWorldRows};
+use crate::assets::db::quests::{LocationRefList, QuestCatalog};
+use crate::conditions::{PLAYER_BASE, PLAYER_REF};
+
+/// Placed NPC major record flag `StartsDead` (Mutagen 0.50.1 `PlacedNpc.MajorFlag`).
+const ACTOR_STARTS_DEAD: u32 = 0x200;
+/// NPC flag `Female` (Mutagen 0.50.1 `Npc.Flag`).
+const NPC_FEMALE: u32 = 0x1;
+/// The template use groups (Mutagen 0.50.1 `Npc.TemplateActorType`) as bit positions.
+const TEMPLATE_TRAITS: u8 = 0;
+const TEMPLATE_FACTIONS: u8 = 2;
+const TEMPLATE_KEYWORDS: u8 = 12;
+/// Template chains longer than this are treated as unresolvable (the data could loop).
+const MAX_TEMPLATE_DEPTH: usize = 16;
+
+/// The space a reference stands in; distances are measured only within one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Space {
+    Worldspace(String),
+    Interior(String),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct PlacedReference {
+    pub(crate) base: String,
+    pub(crate) cell: Option<String>,
+    pub(crate) space: Option<Space>,
+    /// Bethesda units.
+    pub(crate) position: [f64; 3],
+    pub(crate) persistent: bool,
+    pub(crate) initially_hidden: bool,
+    /// Placed actors: whether they start dead; `None` for other references and for a database
+    /// without the record flags.
+    pub(crate) dead: Option<bool>,
+    pub(crate) actor: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+struct LocationFacts {
+    parent: Option<String>,
+    children: Vec<String>,
+    keywords: BTreeSet<String>,
+    /// The static reference list: marker reference and its type, in record order.
+    static_entries: Vec<(RefKey, String)>,
+}
+
+/// An NPC's traits after its templates; each `None` is unknown (a leveled template, a missing
+/// table, or a voice type the record leaves to the race).
+#[derive(Clone, Debug, Default, PartialEq)]
+struct ActorBase {
+    race: Option<String>,
+    voice_type: Option<String>,
+    female: Option<bool>,
+    factions: Option<BTreeSet<String>>,
+    keywords: Option<BTreeSet<String>>,
+}
+
+/// Reference to its links: keyword (`None` for the link without one) and target.
+type LinkedRefs = HashMap<RefKey, Vec<(Option<String>, String)>>;
+
+/// Where a reference is, as far as the facts know.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ReferenceLocation<'a> {
+    /// A reference the facts do not hold, the player among them.
+    Unknown,
+    Nowhere,
+    At(&'a str),
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct WorldFacts {
+    references: HashMap<RefKey, PlacedReference>,
+    /// The references a search outside the loaded area can find, and the player, in form key
+    /// order.
+    searchable: Vec<RefKey>,
+    actors_by_base: HashMap<String, Vec<RefKey>>,
+    cell_locations: HashMap<String, String>,
+    locations: BTreeMap<String, LocationFacts>,
+    ref_types: HashMap<RefKey, BTreeSet<String>>,
+    /// The location a persistent or unique list names a reference at.
+    listed_locations: HashMap<RefKey, String>,
+    actor_bases: HashMap<String, ActorBase>,
+    form_lists: HashMap<String, Vec<String>>,
+    /// `None` for a database without the linked reference table.
+    linked_refs: Option<LinkedRefs>,
+}
+
+impl WorldFacts {
+    pub fn build(rows: &QuestWorldRows, catalog: &QuestCatalog) -> Self {
+        let npcs: HashMap<&str, &NpcRow> = rows
+            .npcs
+            .iter()
+            .map(|npc| (npc.form_key.as_str(), npc))
+            .collect();
+        let spaces: HashMap<&str, Space> = rows
+            .cells
+            .iter()
+            .filter_map(|cell| {
+                let space = if cell.interior {
+                    Space::Interior(cell.form_key.clone())
+                } else {
+                    Space::Worldspace(cell.worldspace.clone()?)
+                };
+                Some((cell.form_key.as_str(), space))
+            })
+            .collect();
+        let mut facts = Self {
+            actor_bases: resolve_actor_bases(rows, &npcs),
+            cell_locations: rows
+                .cells
+                .iter()
+                .filter_map(|cell| Some((cell.form_key.clone(), cell.location.clone()?)))
+                .collect(),
+            form_lists: rows
+                .form_lists
+                .iter()
+                .map(|list| (list.form_key.clone(), list.entries.clone()))
+                .collect(),
+            linked_refs: rows.linked_refs.as_ref().map(|links| {
+                let mut by_reference = LinkedRefs::new();
+                for link in links {
+                    by_reference
+                        .entry(RefKey::new(link.reference.as_str()))
+                        .or_default()
+                        .push((link.keyword.clone(), link.target.clone()));
+                }
+                by_reference
+            }),
+            ..Self::default()
+        };
+        for row in &rows.references {
+            let key = RefKey::new(row.form_key.as_str());
+            let actor = npcs.contains_key(row.base.as_str());
+            let space = row
+                .cell
+                .as_deref()
+                .and_then(|cell| spaces.get(cell))
+                .cloned();
+            if actor {
+                facts
+                    .actors_by_base
+                    .entry(row.base.clone())
+                    .or_default()
+                    .push(key.clone());
+            }
+            if rules::searchable_outside_loaded_area(row.persistent) {
+                facts.searchable.push(key.clone());
+            }
+            facts.references.insert(
+                key,
+                PlacedReference {
+                    base: row.base.clone(),
+                    cell: row.cell.clone(),
+                    space,
+                    position: row.position,
+                    persistent: row.persistent,
+                    initially_hidden: row.initially_hidden,
+                    dead: actor
+                        .then(|| row.record_flags.map(|flags| flags & ACTOR_STARTS_DEAD != 0))
+                        .flatten(),
+                    actor,
+                },
+            );
+        }
+        facts.searchable.push(RefKey::new(PLAYER_REF));
+        facts.searchable.sort();
+        for location in &rows.locations {
+            facts.locations.insert(
+                location.form_key.clone(),
+                LocationFacts {
+                    parent: location.parent.clone(),
+                    keywords: location.keywords.iter().cloned().collect(),
+                    ..LocationFacts::default()
+                },
+            );
+        }
+        let links: Vec<(String, String)> = facts
+            .locations
+            .iter()
+            .filter_map(|(key, location)| Some((location.parent.clone()?, key.clone())))
+            .collect();
+        for (parent, child) in links {
+            if let Some(parent) = facts.locations.get_mut(&parent) {
+                parent.children.push(child);
+            }
+        }
+        facts.add_catalog_lists(catalog);
+        facts
+    }
+
+    /// The reference types and location lists the catalog holds.
+    fn add_catalog_lists(&mut self, catalog: &QuestCatalog) {
+        for (reference, types) in &catalog.placed_ref_types {
+            self.ref_types
+                .entry(RefKey::new(reference.as_str()))
+                .or_default()
+                .extend(types.iter().cloned());
+        }
+        let mut owners: Vec<&String> = catalog.location_entries.keys().collect();
+        owners.sort();
+        for owner in owners {
+            for entry in &catalog.location_entries[owner] {
+                let Some(reference) = entry.reference.as_deref().map(RefKey::new) else {
+                    continue;
+                };
+                match entry.list {
+                    LocationRefList::Static => {
+                        let Some(ref_type) = entry.ref_type.clone() else {
+                            continue;
+                        };
+                        self.ref_types
+                            .entry(reference.clone())
+                            .or_default()
+                            .insert(ref_type.clone());
+                        self.locations
+                            .entry(owner.clone())
+                            .or_default()
+                            .static_entries
+                            .push((reference, ref_type));
+                    }
+                    LocationRefList::Unique | LocationRefList::Persistent => {
+                        let at =
+                            rules::listed_location(entry.list, owner, entry.at_location.as_deref());
+                        self.listed_locations
+                            .entry(reference)
+                            .or_insert_with(|| at.to_owned());
+                    }
+                }
+            }
+        }
+    }
+
+    pub(crate) fn reference(&self, reference: &str) -> Option<&PlacedReference> {
+        self.references.get(reference)
+    }
+
+    /// The placed actors of an NPC base; the player for the player's base.
+    pub(crate) fn actors_of(&self, base: &str) -> Vec<RefKey> {
+        if base == PLAYER_BASE {
+            return vec![RefKey::new(PLAYER_REF)];
+        }
+        self.actors_by_base.get(base).cloned().unwrap_or_default()
+    }
+
+    /// The references a search outside the loaded area can find, and the player, in form key
+    /// order.
+    pub(crate) fn searchable_references(&self) -> &[RefKey] {
+        &self.searchable
+    }
+
+    /// Every location, in form key order.
+    pub(crate) fn locations(&self) -> impl Iterator<Item = &str> {
+        self.locations.keys().map(String::as_str)
+    }
+
+    pub(crate) fn has_location(&self, location: &str) -> bool {
+        self.locations.contains_key(location)
+    }
+
+    /// The static entries of `location` with this reference type, in search order.
+    pub(crate) fn references_of_type(&self, location: &str, ref_type: &str) -> Vec<RefKey> {
+        rules::location_search_order(location, |key| {
+            self.locations
+                .get(key)
+                .map_or_default(|facts| facts.children.clone())
+        })
+        .into_iter()
+        .filter_map(|key| self.locations.get(&key))
+        .flat_map(|facts| &facts.static_entries)
+        .filter(|(_, entry_type)| entry_type == ref_type)
+        .map(|(reference, _)| reference.clone())
+        .collect()
+    }
+
+    /// The current location of a reference.
+    pub(crate) fn reference_location(&self, reference: &str) -> ReferenceLocation<'_> {
+        let Some(placed) = self.references.get(reference) else {
+            return ReferenceLocation::Unknown;
+        };
+        let cell_location = placed
+            .cell
+            .as_deref()
+            .and_then(|cell| self.cell_locations.get(cell))
+            .map(String::as_str);
+        rules::reference_location(
+            self.listed_locations.get(reference).map(String::as_str),
+            cell_location,
+        )
+        .map_or(ReferenceLocation::Nowhere, ReferenceLocation::At)
+    }
+
+    /// Whether `location` is `ancestor` or lies below it.
+    pub(crate) fn location_within(&self, location: &str, ancestor: &str) -> bool {
+        let mut current = Some(location);
+        let mut steps = 0;
+        while let Some(key) = current {
+            if key == ancestor {
+                return true;
+            }
+            steps += 1;
+            if steps > self.locations.len() {
+                return false;
+            }
+            current = self
+                .locations
+                .get(key)
+                .and_then(|facts| facts.parent.as_deref());
+        }
+        false
+    }
+
+    pub(crate) fn location_has_keyword(&self, location: &str, keyword: &str) -> Option<bool> {
+        self.locations
+            .get(location)
+            .map(|facts| facts.keywords.contains(keyword))
+    }
+
+    pub(crate) fn location_has_ref_type(&self, location: &str, ref_type: &str) -> Option<bool> {
+        self.has_location(location)
+            .then(|| !self.references_of_type(location, ref_type).is_empty())
+    }
+
+    pub(crate) fn has_ref_type(&self, reference: &str, ref_type: &str) -> Option<bool> {
+        let listed = self
+            .ref_types
+            .get(reference)
+            .is_some_and(|types| types.contains(ref_type));
+        (listed || self.references.contains_key(reference)).then_some(listed)
+    }
+
+    pub(crate) fn linked_to(
+        &self,
+        reference: &str,
+        target: &str,
+        keyword: Option<&str>,
+    ) -> Option<bool> {
+        let links = self.linked_refs.as_ref()?;
+        Some(links.get(reference).is_some_and(|links| {
+            links.iter().any(|(link_keyword, link_target)| {
+                link_keyword.as_deref() == keyword && link_target == target
+            })
+        }))
+    }
+
+    /// Answers an actor question with `query`; a known reference that is no actor answers
+    /// `no_actor`, and a reference the facts do not hold (the player among them, whose traits come
+    /// from character creation) is unknown.
+    fn ask_actor(
+        &self,
+        reference: &str,
+        no_actor: Option<bool>,
+        query: impl FnOnce(&ActorBase) -> Option<bool>,
+    ) -> Option<bool> {
+        let placed = self.references.get(reference)?;
+        self.actor_bases.get(&placed.base).map_or(no_actor, query)
+    }
+
+    pub(crate) fn in_faction(&self, reference: &str, faction: &str) -> Option<bool> {
+        self.ask_actor(reference, Some(false), |base| {
+            base.factions
+                .as_ref()
+                .map(|factions| factions.contains(faction))
+        })
+    }
+
+    pub(crate) fn has_voice_type(&self, reference: &str, voice_type: &str) -> Option<bool> {
+        self.ask_actor(reference, Some(false), |base| {
+            base.voice_type.as_deref().map(|own| own == voice_type)
+        })
+    }
+
+    pub(crate) fn is_race(&self, reference: &str, race: &str) -> Option<bool> {
+        self.ask_actor(reference, Some(false), |base| {
+            base.race.as_deref().map(|own| own == race)
+        })
+    }
+
+    pub(crate) fn is_female(&self, reference: &str) -> Option<bool> {
+        self.ask_actor(reference, None, |base| base.female)
+    }
+
+    /// Only a keyword the NPC lists is certain: the keywords of the race and of the base forms
+    /// of other references are not in the data.
+    pub(crate) fn has_keyword(&self, reference: &str, keyword: &str) -> Option<bool> {
+        self.ask_actor(reference, None, |base| {
+            base.keywords
+                .as_ref()
+                .filter(|keywords| keywords.contains(keyword))
+                .map(|_| true)
+        })
+    }
+
+    pub(crate) fn form_list(&self, form: &str) -> Option<&[String]> {
+        self.form_lists.get(form).map(Vec::as_slice)
+    }
+}
+
+/// Every NPC's traits after its templates.
+fn resolve_actor_bases(
+    rows: &QuestWorldRows,
+    npcs: &HashMap<&str, &NpcRow>,
+) -> HashMap<String, ActorBase> {
+    let slots: HashMap<(&str, u8), &str> = rows
+        .npc_templates
+        .iter()
+        .flatten()
+        .map(|slot| ((slot.npc.as_str(), slot.slot), slot.template.as_str()))
+        .collect();
+    let factions: Option<HashMap<&str, BTreeSet<String>>> =
+        rows.npc_factions.as_ref().map(|memberships| {
+            let mut by_npc: HashMap<&str, BTreeSet<String>> = HashMap::new();
+            for membership in memberships {
+                let entry = by_npc.entry(membership.npc.as_str()).or_default();
+                if rules::faction_member(membership.rank) {
+                    entry.insert(membership.faction.clone());
+                }
+            }
+            by_npc
+        });
+    let source = |npc: &str, group: u8| template_source(npcs, &slots, npc, group);
+    npcs.keys()
+        .map(|npc| {
+            let traits = source(npc, TEMPLATE_TRAITS);
+            let base = ActorBase {
+                race: traits.and_then(|row| row.race.clone()),
+                voice_type: traits.and_then(|row| row.voice_type.clone()),
+                female: traits
+                    .and_then(|row| row.flags)
+                    .map(|flags| flags & NPC_FEMALE != 0),
+                factions: source(npc, TEMPLATE_FACTIONS).and_then(|row| {
+                    factions.as_ref().map(|by_npc| {
+                        by_npc
+                            .get(row.form_key.as_str())
+                            .cloned()
+                            .unwrap_or_default()
+                    })
+                }),
+                keywords: source(npc, TEMPLATE_KEYWORDS)
+                    .and_then(|row| row.keywords.as_ref())
+                    .map(|keywords| keywords.iter().cloned().collect()),
+            };
+            ((*npc).to_owned(), base)
+        })
+        .collect()
+}
+
+/// The NPC record a group of traits comes from after following the templates; `None` when the
+/// chain ends in a leveled list, an unknown form, a loop, or the template data is missing.
+fn template_source<'a>(
+    npcs: &HashMap<&str, &'a NpcRow>,
+    slots: &HashMap<(&str, u8), &str>,
+    npc: &str,
+    group: u8,
+) -> Option<&'a NpcRow> {
+    let mut seen: Vec<&str> = Vec::new();
+    let mut current = *npcs.get(npc)?;
+    loop {
+        let flags = current.template_flags?;
+        if flags & (1 << group) == 0 {
+            return Some(current);
+        }
+        let Some(template) = rules::template_actor(
+            slots.get(&(current.form_key.as_str(), group)).copied(),
+            current.template.as_deref(),
+        ) else {
+            return Some(current);
+        };
+        if seen.len() >= MAX_TEMPLATE_DEPTH || seen.contains(&template) {
+            return None;
+        }
+        seen.push(template);
+        current = npcs.get(template)?;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::assets::db::quest_world::{CellRow, NpcFactionMembership, PlacedReferenceRow};
+    use crate::assets::db::quests::LocationRefEntry;
+
+    const ACTOR: &str = "000901:Test.esm";
+    const OBJECT: &str = "000902:Test.esm";
+    const NPC: &str = "000C01:Test.esm";
+    const TEMPLATE: &str = "000C02:Test.esm";
+    const LEVELED: &str = "000C03:Test.esm";
+    const STATIC: &str = "000C04:Test.esm";
+    const RACE: &str = "000C05:Test.esm";
+    const VOICE: &str = "000C06:Test.esm";
+    const FACTION: &str = "000C07:Test.esm";
+    const KEYWORD: &str = "000C08:Test.esm";
+    const CELL: &str = "000C09:Test.esm";
+    const CELL_LOCATION: &str = "000A01:Test.esm";
+    const LISTED_LOCATION: &str = "000A02:Test.esm";
+
+    fn placed(key: &str, base: &str) -> PlacedReferenceRow {
+        PlacedReferenceRow {
+            form_key: key.into(),
+            base: base.into(),
+            cell: Some(CELL.into()),
+            persistent: true,
+            initially_hidden: false,
+            record_flags: Some(0),
+            position: [0.0; 3],
+        }
+    }
+
+    fn npc(key: &str, template: Option<&str>, template_flags: u32) -> NpcRow {
+        NpcRow {
+            form_key: key.into(),
+            race: None,
+            voice_type: None,
+            flags: Some(0),
+            template: template.map(Into::into),
+            template_flags: Some(template_flags),
+            keywords: Some(Vec::new()),
+        }
+    }
+
+    fn facts(npcs: Vec<NpcRow>) -> WorldFacts {
+        let rows = QuestWorldRows {
+            references: vec![placed(ACTOR, NPC), placed(OBJECT, STATIC)],
+            cells: vec![CellRow {
+                form_key: CELL.into(),
+                worldspace: None,
+                interior: true,
+                location: Some(CELL_LOCATION.into()),
+            }],
+            npcs,
+            npc_factions: Some(vec![NpcFactionMembership {
+                npc: TEMPLATE.into(),
+                faction: FACTION.into(),
+                rank: 0,
+            }]),
+            ..QuestWorldRows::default()
+        };
+        WorldFacts::build(&rows, &QuestCatalog::default())
+    }
+
+    #[test]
+    fn an_npc_that_uses_its_template_for_traits_and_factions_has_the_templates() {
+        let template = NpcRow {
+            race: Some(RACE.into()),
+            voice_type: Some(VOICE.into()),
+            flags: Some(NPC_FEMALE),
+            ..npc(TEMPLATE, None, 0)
+        };
+        let uses = 1 << TEMPLATE_TRAITS | 1 << TEMPLATE_FACTIONS;
+        let world = facts(vec![npc(NPC, Some(TEMPLATE), uses), template]);
+
+        assert_eq!(world.is_race(ACTOR, RACE), Some(true));
+        assert_eq!(world.has_voice_type(ACTOR, VOICE), Some(true));
+        assert_eq!(world.is_female(ACTOR), Some(true));
+        assert_eq!(world.in_faction(ACTOR, FACTION), Some(true));
+    }
+
+    #[test]
+    fn a_template_that_is_no_npc_leaves_the_traits_it_gives_unknown() {
+        let world = facts(vec![npc(NPC, Some(LEVELED), 1 << TEMPLATE_TRAITS)]);
+
+        assert_eq!(world.is_race(ACTOR, RACE), None);
+        assert_eq!(world.is_female(ACTOR), None);
+        assert_eq!(world.in_faction(ACTOR, FACTION), Some(false));
+    }
+
+    #[test]
+    fn without_template_data_every_trait_is_unknown() {
+        let world = facts(vec![NpcRow {
+            template_flags: None,
+            race: Some(RACE.into()),
+            ..npc(NPC, None, 0)
+        }]);
+
+        assert_eq!(world.is_race(ACTOR, RACE), None);
+    }
+
+    #[test]
+    fn a_reference_that_is_no_actor_is_in_no_faction_and_its_sex_is_unknown() {
+        let world = facts(vec![npc(NPC, None, 0)]);
+
+        assert_eq!(world.in_faction(OBJECT, FACTION), Some(false));
+        assert_eq!(world.is_female(OBJECT), None);
+        assert_eq!(world.reference(OBJECT).unwrap().dead, None);
+    }
+
+    #[test]
+    fn a_keyword_the_npc_lists_is_certain_and_one_it_does_not_is_unknown() {
+        let world = facts(vec![NpcRow {
+            keywords: Some(vec![KEYWORD.into()]),
+            template_flags: Some(0),
+            ..npc(NPC, None, 0)
+        }]);
+
+        assert_eq!(world.has_keyword(ACTOR, KEYWORD), Some(true));
+        assert_eq!(world.has_keyword(ACTOR, FACTION), None);
+    }
+
+    #[test]
+    fn a_location_list_places_its_reference_before_the_cell_does() {
+        let rows = QuestWorldRows {
+            references: vec![placed(ACTOR, NPC), placed(OBJECT, STATIC)],
+            cells: vec![CellRow {
+                form_key: CELL.into(),
+                worldspace: None,
+                interior: true,
+                location: Some(CELL_LOCATION.into()),
+            }],
+            ..QuestWorldRows::default()
+        };
+        let catalog = QuestCatalog {
+            location_entries: HashMap::from([(
+                LISTED_LOCATION.to_owned(),
+                vec![LocationRefEntry {
+                    list: LocationRefList::Persistent,
+                    ord: 0,
+                    is_actor: Some(false),
+                    reference: Some(ACTOR.into()),
+                    ref_type: None,
+                    at_location: Some(CELL.into()),
+                    grid: None,
+                    actor_base: None,
+                }],
+            )]),
+            ..QuestCatalog::default()
+        };
+        let world = WorldFacts::build(&rows, &catalog);
+
+        assert_eq!(
+            world.reference_location(ACTOR),
+            ReferenceLocation::At(LISTED_LOCATION)
+        );
+        assert_eq!(
+            world.reference_location(OBJECT),
+            ReferenceLocation::At(CELL_LOCATION)
+        );
+        assert_eq!(
+            world.reference_location(PLAYER_REF),
+            ReferenceLocation::Unknown
+        );
+    }
+}

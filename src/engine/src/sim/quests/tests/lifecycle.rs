@@ -1,14 +1,13 @@
 use crate::assets::db::quests::AliasFill;
+use crate::sim::quests::QuestSystem;
 use crate::sim::quests::errors::{
     AliasFillCause, DeferredFill, FillFailure, ResetOutcome, StartError, StartOutcome,
 };
 use crate::sim::quests::events::{AliasTarget, QuestEvent, QuestNotice};
-use crate::sim::quests::facts::PLAYER_REF;
-use crate::sim::quests::fill::{AliasFiller, DirectFiller, FillOutcome, FillRequest};
-use crate::sim::quests::keys::{AliasKind, LocationKey, RefKey};
+use crate::sim::quests::fill::FillOutcome;
+use crate::sim::quests::keys::{AliasKind, RefKey};
 use crate::sim::quests::state::{AliasContent, QuestState};
 use crate::sim::quests::test_support::*;
-use crate::sim::quests::{QuestSystem, RefTypes};
 
 fn reference_alias(
     quest: crate::assets::db::quests::Quest,
@@ -359,121 +358,4 @@ fn a_new_game_starts_the_start_game_quests_by_priority_then_key_and_returns_the_
     );
     assert_eq!(harness.events(), [started(Q3), started(Q1)]);
     assert!(!harness.state("000804:Test.esm").is_running());
-}
-
-#[test]
-fn the_direct_filler_fills_forced_references_and_specific_locations_and_defers_the_rest_by_type() {
-    let record = [
-        (
-            1,
-            AliasKind::Reference,
-            AliasFill::Forced {
-                reference: PLAYER_REF.into(),
-            },
-        ),
-        (
-            2,
-            AliasKind::Reference,
-            AliasFill::Forced {
-                reference: R1.into(),
-            },
-        ),
-        (
-            3,
-            AliasKind::Location,
-            AliasFill::SpecificLocation {
-                location: L1.into(),
-            },
-        ),
-        (4, AliasKind::Reference, AliasFill::None),
-        (
-            5,
-            AliasKind::Reference,
-            AliasFill::NearAlias {
-                alias: 1,
-                near_type: None,
-            },
-        ),
-        (
-            6,
-            AliasKind::Reference,
-            AliasFill::UniqueActor {
-                actor: "000C01:Test.esm".into(),
-            },
-        ),
-        (
-            7,
-            AliasKind::Collection,
-            AliasFill::Forced {
-                reference: R2.into(),
-            },
-        ),
-        (
-            8,
-            AliasKind::Reference,
-            AliasFill::FromEvent {
-                event: None,
-                data: None,
-            },
-        ),
-        (
-            9,
-            AliasKind::Reference,
-            AliasFill::Create {
-                object: "000C02:Test.esm".into(),
-                alias: 1,
-                mode: 0,
-                level: 0,
-            },
-        ),
-    ]
-    .into_iter()
-    .fold(quest(Q1, 0), |quest, (id, kind, fill)| {
-        with_alias(quest, id, kind, 0, fill)
-    });
-    let facts = RefTypes::default();
-    let system = QuestSystem::default();
-    let globals = crate::sim::globals::GlobalStore::default();
-    let clock = crate::sim::world_clock::WorldClock::fixture();
-    let world = crate::sim::quests::WorldInputs {
-        globals: &globals,
-        clock: &clock,
-        facts: &facts,
-    };
-    let scripts = crate::sim::quests::ScriptContext::without_scripts();
-    let view = system.condition_view(&world, &scripts);
-
-    let decisions = DirectFiller.fill(&FillRequest {
-        quest: &record,
-        story: None,
-        states: &system.states,
-        reservations: &system.reservations,
-        facts: &facts,
-        conditions: &view,
-    });
-
-    let outcomes: Vec<(u32, FillOutcome)> = decisions
-        .into_iter()
-        .map(|d| (d.alias_id, d.outcome))
-        .collect();
-    assert_eq!(
-        outcomes,
-        [
-            (
-                1,
-                FillOutcome::Filled(AliasContent::Ref(actor_ref(PLAYER_REF)))
-            ),
-            (2, filled_ref(R1)),
-            (
-                3,
-                FillOutcome::Filled(AliasContent::Location(LocationKey::new(L1)))
-            ),
-            (4, FillOutcome::Empty),
-            (5, FillOutcome::Deferred(DeferredFill::NearAlias)),
-            (6, FillOutcome::Deferred(DeferredFill::NotBuilt)),
-            (7, FillOutcome::Deferred(DeferredFill::CollectionMultiFill)),
-            (8, FillOutcome::Deferred(DeferredFill::FromEvent)),
-            (9, FillOutcome::Deferred(DeferredFill::Create)),
-        ]
-    );
 }

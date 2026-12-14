@@ -70,6 +70,13 @@ impl RefKey {
     }
 }
 
+/// Lets maps keyed by reference be read with a plain form key.
+impl std::borrow::Borrow<str> for RefKey {
+    fn borrow(&self) -> &str {
+        &self.0
+    }
+}
+
 impl fmt::Display for RefKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0)

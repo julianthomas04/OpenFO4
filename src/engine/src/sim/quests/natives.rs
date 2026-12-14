@@ -21,6 +21,7 @@ use super::rules;
 use super::script_vars::ScriptContext;
 use super::seam::QuestStateView;
 use super::state::QuestState;
+use super::world_facts::WorldFacts;
 use crate::assets::db::quests::QuestCatalog;
 use crate::sim::SimWorld;
 use crate::sim::globals::GlobalStore;
@@ -33,6 +34,7 @@ macro_rules! world {
             globals: &$sim.globals,
             clock: &$sim.world_clock,
             facts: &$sim.ref_types,
+            world: &$sim.world_facts,
         }
     };
 }
@@ -48,6 +50,12 @@ impl SimWorld {
     pub fn install_quests(&mut self, catalog: Arc<QuestCatalog>, ref_types: RefTypes) {
         self.quests.install(catalog);
         self.ref_types = ref_types;
+    }
+
+    /// Replaces what alias fills and quest conditions know about the world's references,
+    /// locations and NPCs; until then they know nothing and every search finds nothing.
+    pub fn install_world_facts(&mut self, facts: WorldFacts) {
+        self.world_facts = facts;
     }
 
     /// Starts every start-game quest: the first moment any quest condition is evaluated. Returns

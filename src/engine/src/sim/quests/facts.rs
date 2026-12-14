@@ -6,7 +6,7 @@ use super::keys::{RefKey, RefScriptType};
 use crate::assets::db::placed_objects::PlacedActor;
 
 /// The player's reference; it has no placed reference row.
-pub const PLAYER_REF: &str = "000014:Fallout4.esm";
+pub use crate::conditions::PLAYER_REF;
 
 /// The player and the placed actors. Types the references that fills find in data.
 #[derive(Clone, Debug, Default, PartialEq)]

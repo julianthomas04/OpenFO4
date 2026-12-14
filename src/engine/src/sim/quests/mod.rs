@@ -22,6 +22,7 @@ mod state;
 mod test_support;
 #[cfg(test)]
 mod tests;
+mod world_facts;
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
@@ -44,6 +45,7 @@ pub use keys::{
 pub use script_vars::{NoScriptVariables, ScriptContext, ScriptVariables};
 pub use seam::QuestStateView;
 pub use state::AliasContent;
+pub use world_facts::WorldFacts;
 
 use crate::assets::db::quests::{Quest, QuestCatalog};
 use crate::conditions::ConditionError;
@@ -51,7 +53,7 @@ use crate::sim::globals::GlobalStore;
 use crate::sim::world_clock::WorldClock;
 use conditions::QuestConditionView;
 use events::EventSink;
-use fill::{AliasFiller, DirectFiller};
+use fill::{AliasFiller, DataFiller};
 use state::{AliasEffects, QuestState, Reservations};
 
 /// The state beside the quests that conditions and fills read.
@@ -59,6 +61,7 @@ pub(crate) struct WorldInputs<'a> {
     pub(crate) globals: &'a GlobalStore,
     pub(crate) clock: &'a WorldClock,
     pub(crate) facts: &'a RefTypes,
+    pub(crate) world: &'a WorldFacts,
 }
 
 /// One log entry whose conditions could not be answered: quest, stage, entry index.
@@ -75,13 +78,14 @@ pub(crate) struct QuestSystem {
     filler: Box<dyn AliasFiller>,
     /// Lowercase editor id to quest.
     editor_ids: HashMap<String, QuestKey>,
-    /// Log entries left out because a condition could not be answered, with the latest reason.
+    /// Log entries with a condition that could not be answered, which counted as not passed,
+    /// with the latest reason.
     unanswered_entries: BTreeMap<LogEntryId, ConditionError>,
 }
 
 impl Default for QuestSystem {
     fn default() -> Self {
-        Self::with_filler(Box::new(DirectFiller))
+        Self::with_filler(Box::new(DataFiller))
     }
 }
 
@@ -158,6 +162,7 @@ impl QuestSystem {
             quests: self,
             globals: world.globals,
             clock: world.clock,
+            facts: world.world,
             scripts,
         }
     }

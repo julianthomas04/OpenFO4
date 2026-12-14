@@ -4,8 +4,9 @@
 use std::collections::BTreeMap;
 
 use super::events::ObjectiveFlags;
-use super::keys::ScriptRef;
-use crate::assets::db::quests::{LogEntry, Quest, QuestCatalog};
+use super::keys::{RefKey, ScriptRef};
+use super::world_facts::Space;
+use crate::assets::db::quests::{LocationRefList, LogEntry, Quest, QuestCatalog};
 use crate::sim::globals::ClockGlobal;
 
 /// What `Start()` on a running quest answers.
@@ -163,12 +164,13 @@ pub(crate) fn alias_change_needs_running() -> bool {
 }
 
 /// To measure: whether `ForceRefTo` with the reference already held raises events. First
-/// reading: no events and no change.
+/// reading: no events; only the script type given last is kept.
 pub(crate) fn force_same_reference_events() -> bool {
     false
 }
 
-/// To measure: `AddRef` of a reference the collection already holds. First reading: no change.
+/// To measure: `AddRef` of a reference the collection already holds. First reading: no event and
+/// no new element; only the script type given last is kept.
 pub(crate) fn collection_duplicates() -> CollectionDuplicate {
     CollectionDuplicate::Ignore
 }
@@ -193,4 +195,109 @@ pub(crate) fn stored_global_value(value: f32) -> f32 {
 /// started from, read back unchanged.
 pub(crate) fn game_month_value(clock_month: u8) -> f32 {
     f32::from(clock_month)
+}
+
+// Alias fills and the world facts they read.
+
+/// To measure: whether a forced reference is refused when it is initially disabled, dead or
+/// reserved and the alias lacks the matching Allow flag, as every other reference fill is.
+/// First reading: yes. Against it: four start-game quests force a reference that starts
+/// disabled without Allow Disabled; for it: most forced aliases on such references carry the
+/// flag.
+pub(crate) fn forced_fill_checks_state() -> bool {
+    true
+}
+
+/// To measure: the locations a search for a reference type in a location covers, in order.
+/// First reading: the location, then its descendants breadth first, children in form key order.
+/// A parent's static list does not repeat its children's entries, so a search of the location
+/// alone would never find a marker that stands in a child.
+pub(crate) fn location_search_order(
+    location: &str,
+    children: impl Fn(&str) -> Vec<String>,
+) -> Vec<String> {
+    let mut order = vec![location.to_owned()];
+    let mut next = 0;
+    while let Some(current) = order.get(next).cloned() {
+        let mut found = children(&current);
+        found.sort();
+        found.retain(|child| !order.contains(child));
+        order.extend(found);
+        next += 1;
+    }
+    order
+}
+
+/// To measure: the location a location list names a reference at. First reading: a unique list
+/// names it directly; a persistent list names a cell there, so the reference is at the list's
+/// own location.
+pub(crate) fn listed_location<'a>(
+    list: LocationRefList,
+    owner: &'a str,
+    at_location: Option<&'a str>,
+) -> &'a str {
+    match (list, at_location) {
+        (LocationRefList::Unique, Some(at)) => at,
+        _ => owner,
+    }
+}
+
+/// To measure: a reference's current location before it moves. First reading: the location a
+/// persistent or unique list names it at (its editor location), else the location of its cell.
+pub(crate) fn reference_location<'a>(
+    listed: Option<&'a str>,
+    cell_location: Option<&'a str>,
+) -> Option<&'a str> {
+    listed.or(cell_location)
+}
+
+/// To measure: which references a search that is not limited to the loaded area can find. First
+/// reading: the persistent references and the player, which the engine keeps loaded; the
+/// others exist only while their cell is loaded.
+pub(crate) fn searchable_outside_loaded_area(persistent: bool) -> bool {
+    persistent
+}
+
+/// Where a reference stands: its space and position in Bethesda units.
+pub(crate) type Placement<'a> = (&'a Space, [f64; 3]);
+
+/// To measure: the order of matches for an alias with Matching Ref Closest. First reading: the
+/// references in the anchor's space by straight-line distance, then the rest in their search
+/// order; ties keep the search order.
+pub(crate) fn closest_first(
+    anchor: Placement<'_>,
+    candidates: Vec<(RefKey, Option<Placement<'_>>)>,
+) -> Vec<RefKey> {
+    let (anchor_space, anchor_position) = anchor;
+    let distance = |position: [f64; 3]| {
+        position
+            .iter()
+            .zip(anchor_position)
+            .map(|(a, b)| (a - b) * (a - b))
+            .sum::<f64>()
+    };
+    let (mut near, far): (Vec<_>, Vec<_>) = candidates
+        .into_iter()
+        .partition(|(_, placement)| placement.is_some_and(|(space, _)| space == anchor_space));
+    near.sort_by(|(_, a), (_, b)| {
+        let at = |placement: &Option<Placement<'_>>| placement.map_or(0.0, |(_, p)| distance(p));
+        at(a).total_cmp(&at(b))
+    });
+    near.into_iter().chain(far).map(|(key, _)| key).collect()
+}
+
+/// To measure: which template an NPC takes a group of traits from when it uses a template for
+/// them. First reading: the template actor named for that group, else the default template; with
+/// neither, the NPC keeps its own traits.
+pub(crate) fn template_actor<'a>(
+    slot: Option<&'a str>,
+    default: Option<&'a str>,
+) -> Option<&'a str> {
+    slot.or(default)
+}
+
+/// To measure: whether a negative faction rank is a membership `GetInFaction` counts. First
+/// reading: no; 639 of the NPC faction rows have a negative rank.
+pub(crate) fn faction_member(rank: i64) -> bool {
+    rank >= 0
 }

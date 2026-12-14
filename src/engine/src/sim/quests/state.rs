@@ -4,7 +4,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use super::errors::AliasFillCause;
 use super::events::{ObjectiveFlags, StoryEvent};
-use super::keys::{AliasKey, LocationKey, RefKey, ScriptRef};
+use super::keys::{AliasKey, LocationKey, QuestKey, RefKey, ScriptRef};
+use crate::conditions::Subject;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct QuestState {
@@ -89,6 +90,16 @@ impl AliasContent {
         matches!(self, Self::Collection(references) if references.is_empty())
     }
 
+    /// What a condition naming the alias runs on: its reference or location; `None` for a
+    /// collection, which holds no single one.
+    pub(crate) fn subject(&self) -> Option<Subject<'_>> {
+        match self {
+            Self::Ref(reference) => Some(Subject::Reference(reference.key.as_str())),
+            Self::Location(location) => Some(Subject::Location(location.as_str())),
+            Self::Collection(_) => None,
+        }
+    }
+
     /// The references it holds, in index order.
     pub fn references(&self) -> &[ScriptRef] {
         match self {
@@ -113,6 +124,13 @@ impl Reservations {
         if self.0.get(reference) == Some(alias) {
             self.0.remove(reference);
         }
+    }
+
+    /// Whether an alias of a quest other than `quest` reserves the reference.
+    pub(crate) fn held_elsewhere(&self, reference: &RefKey, quest: &QuestKey) -> bool {
+        self.0
+            .get(reference)
+            .is_some_and(|holder| holder.quest() != quest)
     }
 
     #[cfg(test)]

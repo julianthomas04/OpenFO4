@@ -7,6 +7,7 @@ mod attack_order;
 mod attack_script_vars;
 mod attack_sim;
 mod attack_stages;
+mod fill;
 mod lifecycle;
 mod natives;
 mod objectives;

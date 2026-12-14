@@ -31,6 +31,7 @@ pub mod navigation_meshes;
 pub mod npc_factions;
 pub mod perks;
 pub mod placed_objects;
+pub mod quest_world;
 pub mod quests;
 mod rows;
 pub mod schema;
@@ -160,6 +161,16 @@ impl DbClient {
             return Ok(None);
         }
         quests::QuestCatalog::from_connection(&self.conn, self.schema).map(Some)
+    }
+
+    /// The references, cells, locations and NPC bases quest fills read, or `None` for a database
+    /// without the quest tables; errors when a row is malformed.
+    #[instrument(skip(self))]
+    pub fn get_quest_world(&self) -> anyhow::Result<Option<quest_world::QuestWorldRows>> {
+        if !self.schema.quest_tables_present {
+            return Ok(None);
+        }
+        quest_world::QuestWorldRows::from_connection(&self.conn, self.schema).map(Some)
     }
 
     /// The ambient music tables; errors when the installer has not extracted them.

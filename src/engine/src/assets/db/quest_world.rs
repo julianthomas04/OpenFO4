@@ -1,0 +1,484 @@
+//! The references, cells, locations and NPC bases that quest alias fills and their conditions
+//! read, as plain rows. Which references are read is decided here; what they mean is decided by
+//! the quest simulation.
+
+use rusqlite::Connection;
+
+use crate::assets::db::rows::{collect_rows, flag, narrow};
+use crate::assets::db::schema::DbSchema;
+
+/// A placed reference with what fills and conditions ask about it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlacedReferenceRow {
+    pub form_key: String,
+    pub base: String,
+    pub cell: Option<String>,
+    pub persistent: bool,
+    /// The installer-resolved initial enable state.
+    pub initially_hidden: bool,
+    /// Raw major record flags; `None` for a database without the column.
+    pub record_flags: Option<u32>,
+    /// Bethesda units.
+    pub position: [f64; 3],
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct CellRow {
+    pub form_key: String,
+    pub worldspace: Option<String>,
+    pub interior: bool,
+    /// XLCN, `None` when the cell names no location.
+    pub location: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct LocationRow {
+    pub form_key: String,
+    pub parent: Option<String>,
+    pub keywords: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct NpcRow {
+    pub form_key: String,
+    pub race: Option<String>,
+    pub voice_type: Option<String>,
+    /// Raw NPC flags (`npcs.flags`); `None` when the record has none stored.
+    pub flags: Option<u32>,
+    /// The default template (TPLT); `None` when absent or the database lacks the column.
+    pub template: Option<String>,
+    /// Raw template use flags; `None` when the database lacks the column.
+    pub template_flags: Option<u32>,
+    /// `None` when the database lacks the column.
+    pub keywords: Option<Vec<String>>,
+}
+
+/// The template actor an NPC takes one group of traits from (TPTA).
+#[derive(Debug, Clone, PartialEq)]
+pub struct NpcTemplateSlot {
+    pub npc: String,
+    pub slot: u8,
+    pub template: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct NpcFactionMembership {
+    pub npc: String,
+    pub faction: String,
+    pub rank: i64,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct FormListRow {
+    pub form_key: String,
+    pub entries: Vec<String>,
+}
+
+/// A linked reference (XLKR); `keyword` is `None` for the link without a keyword.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LinkedRefRow {
+    pub reference: String,
+    pub keyword: Option<String>,
+    pub target: String,
+}
+
+/// Every row set the quest world facts are built from. A `None` set is a table or column the
+/// database lacks, which leaves its answers unknown.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct QuestWorldRows {
+    pub references: Vec<PlacedReferenceRow>,
+    pub cells: Vec<CellRow>,
+    pub locations: Vec<LocationRow>,
+    pub npcs: Vec<NpcRow>,
+    pub npc_templates: Option<Vec<NpcTemplateSlot>>,
+    pub npc_factions: Option<Vec<NpcFactionMembership>>,
+    pub form_lists: Vec<FormListRow>,
+    pub linked_refs: Option<Vec<LinkedRefRow>>,
+}
+
+/// The references a fill can find or a quest names: persistent references, placed actors, and
+/// the references the location lists, the reference types and the forced aliases name. The rest
+/// of the world's references exist only in loaded cells.
+const REFERENCES_QUERY: &str = "SELECT form_key, base_object, cell_form_key, is_persistent, \
+     initially_hidden, {record_flags}, position_x, position_y, position_z FROM placed_objects \
+     WHERE is_persistent = 1 OR object_type LIKE 'PlacedNpc%' \
+     OR form_key IN (SELECT ref FROM location_ref_entries WHERE ref IS NOT NULL) \
+     OR form_key IN (SELECT ref FROM placed_location_ref_types) \
+     OR form_key IN (SELECT forced_ref FROM quest_aliases WHERE forced_ref IS NOT NULL) \
+     ORDER BY form_key";
+
+impl QuestWorldRows {
+    /// Callers check `DbSchema::quest_tables_present` first: the reference query reads the quest
+    /// tables.
+    pub(crate) fn from_connection(conn: &Connection, schema: DbSchema) -> anyhow::Result<Self> {
+        Ok(Self {
+            references: load_references(conn, schema)?,
+            cells: load_cells(conn)?,
+            locations: load_locations(conn)?,
+            npcs: load_npcs(conn, schema)?,
+            npc_templates: schema
+                .npc_template_columns_present
+                .then(|| load_npc_templates(conn))
+                .transpose()?,
+            npc_factions: schema
+                .npc_factions_table_present
+                .then(|| load_npc_factions(conn))
+                .transpose()?,
+            form_lists: load_form_lists(conn)?,
+            linked_refs: schema
+                .placed_linked_refs_table_present
+                .then(|| load_linked_refs(conn))
+                .transpose()?,
+        })
+    }
+}
+
+fn json_keys(json: Option<&str>, column: &str, row: &str) -> anyhow::Result<Vec<String>> {
+    json.map_or(Ok(Vec::new()), |json| {
+        serde_json::from_str(json)
+            .map_err(|error| anyhow::anyhow!("{row}: {column} is not a list of form keys: {error}"))
+    })
+}
+
+fn load_references(conn: &Connection, schema: DbSchema) -> anyhow::Result<Vec<PlacedReferenceRow>> {
+    let record_flags = if schema.placed_object_light_columns_present {
+        "record_flags"
+    } else {
+        "NULL"
+    };
+    let rows = collect_rows(
+        conn,
+        &REFERENCES_QUERY.replace("{record_flags}", record_flags),
+        |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, Option<String>>(2)?,
+                row.get::<_, Option<i64>>(3)?,
+                row.get::<_, Option<i64>>(4)?,
+                row.get::<_, Option<i64>>(5)?,
+                [
+                    row.get::<_, Option<f64>>(6)?,
+                    row.get::<_, Option<f64>>(7)?,
+                    row.get::<_, Option<f64>>(8)?,
+                ],
+            ))
+        },
+    )?;
+    rows.into_iter()
+        .map(
+            |(form_key, base, cell, persistent, hidden, record_flags, position)| {
+                let row = format!("placed reference {form_key}");
+                Ok(PlacedReferenceRow {
+                    persistent: flag(persistent.unwrap_or(0), "is_persistent", &row)?,
+                    initially_hidden: flag(hidden.unwrap_or(0), "initially_hidden", &row)?,
+                    record_flags: record_flags
+                        .map(|flags| narrow(flags, "record_flags", &row))
+                        .transpose()?,
+                    position: position.map(Option::unwrap_or_default),
+                    form_key,
+                    base,
+                    cell,
+                })
+            },
+        )
+        .collect()
+}
+
+fn load_cells(conn: &Connection) -> anyhow::Result<Vec<CellRow>> {
+    let rows = collect_rows(
+        conn,
+        "SELECT c.form_key, c.worldspace, c.is_interior, p.location FROM cells c \
+         LEFT JOIN cell_places p ON p.cell = c.form_key ORDER BY c.form_key",
+        |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, Option<String>>(1)?,
+                row.get::<_, Option<i64>>(2)?,
+                row.get::<_, Option<String>>(3)?,
+            ))
+        },
+    )?;
+    rows.into_iter()
+        .map(|(form_key, worldspace, interior, location)| {
+            let row = format!("cell {form_key}");
+            Ok(CellRow {
+                interior: flag(interior.unwrap_or(0), "is_interior", &row)?,
+                form_key,
+                worldspace,
+                location,
+            })
+        })
+        .collect()
+}
+
+fn load_locations(conn: &Connection) -> anyhow::Result<Vec<LocationRow>> {
+    let rows = collect_rows(
+        conn,
+        "SELECT form_key, parent_location, keywords FROM locations ORDER BY form_key",
+        |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, Option<String>>(1)?,
+                row.get::<_, Option<String>>(2)?,
+            ))
+        },
+    )?;
+    rows.into_iter()
+        .map(|(form_key, parent, keywords)| {
+            let row = format!("location {form_key}");
+            Ok(LocationRow {
+                keywords: json_keys(keywords.as_deref(), "keywords", &row)?,
+                form_key,
+                parent,
+            })
+        })
+        .collect()
+}
+
+fn load_npcs(conn: &Connection, schema: DbSchema) -> anyhow::Result<Vec<NpcRow>> {
+    let template = if schema.npc_template_columns_present {
+        "template, template_flags"
+    } else {
+        "NULL, NULL"
+    };
+    let keywords = if schema.npc_keyword_column_present {
+        "keywords"
+    } else {
+        "NULL"
+    };
+    let rows = collect_rows(
+        conn,
+        &format!(
+            "SELECT form_key, race, voice_type, flags, {template}, {keywords} FROM npcs \
+             ORDER BY form_key"
+        ),
+        |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, Option<String>>(1)?,
+                row.get::<_, Option<String>>(2)?,
+                row.get::<_, Option<String>>(3)?,
+                row.get::<_, Option<String>>(4)?,
+                row.get::<_, Option<i64>>(5)?,
+                row.get::<_, Option<String>>(6)?,
+            ))
+        },
+    )?;
+    rows.into_iter()
+        .map(
+            |(form_key, race, voice_type, flags, template, template_flags, keywords)| {
+                let row = format!("NPC {form_key}");
+                let flags = flags
+                    .map(|flags| {
+                        flags.trim().parse::<u32>().map_err(|_| {
+                            anyhow::anyhow!("{row}: flags `{flags}` is not a flag number")
+                        })
+                    })
+                    .transpose()?;
+                Ok(NpcRow {
+                    flags,
+                    template_flags: template_flags
+                        .map(|value| narrow(value, "template_flags", &row))
+                        .transpose()?,
+                    keywords: schema
+                        .npc_keyword_column_present
+                        .then(|| json_keys(keywords.as_deref(), "keywords", &row))
+                        .transpose()?,
+                    form_key,
+                    race,
+                    voice_type,
+                    template,
+                })
+            },
+        )
+        .collect()
+}
+
+fn load_npc_templates(conn: &Connection) -> anyhow::Result<Vec<NpcTemplateSlot>> {
+    let rows = collect_rows(
+        conn,
+        "SELECT npc, slot, template FROM npc_template_actors ORDER BY npc, slot",
+        |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        },
+    )?;
+    rows.into_iter()
+        .map(|(npc, slot, template)| {
+            Ok(NpcTemplateSlot {
+                slot: narrow(slot, "slot", &format!("NPC {npc} template"))?,
+                npc,
+                template,
+            })
+        })
+        .collect()
+}
+
+fn load_npc_factions(conn: &Connection) -> anyhow::Result<Vec<NpcFactionMembership>> {
+    collect_rows(
+        conn,
+        "SELECT npc, faction, rank FROM npc_factions ORDER BY npc, faction",
+        |row| {
+            Ok(NpcFactionMembership {
+                npc: row.get(0)?,
+                faction: row.get(1)?,
+                rank: row.get(2)?,
+            })
+        },
+    )
+}
+
+fn load_form_lists(conn: &Connection) -> anyhow::Result<Vec<FormListRow>> {
+    let rows = collect_rows(
+        conn,
+        "SELECT form_key, entries FROM form_lists ORDER BY form_key",
+        |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?)),
+    )?;
+    rows.into_iter()
+        .map(|(form_key, entries)| {
+            let row = format!("form list {form_key}");
+            Ok(FormListRow {
+                entries: json_keys(entries.as_deref(), "entries", &row)?,
+                form_key,
+            })
+        })
+        .collect()
+}
+
+fn load_linked_refs(conn: &Connection) -> anyhow::Result<Vec<LinkedRefRow>> {
+    collect_rows(
+        conn,
+        "SELECT ref, keyword, target FROM placed_linked_refs ORDER BY ref, ord",
+        |row| {
+            Ok(LinkedRefRow {
+                reference: row.get(0)?,
+                keyword: row.get(1)?,
+                target: row.get(2)?,
+            })
+        },
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::assets::db::test_support::database_with;
+
+    fn rows(statements: &str) -> QuestWorldRows {
+        database_with(statements)
+            .get_quest_world()
+            .unwrap()
+            .unwrap()
+    }
+
+    #[test]
+    fn the_searchable_references_are_the_persistent_the_actors_and_the_ones_the_quests_name() {
+        let world = rows(
+            "INSERT INTO placed_objects (form_key, cell_form_key, base_object, object_type, is_persistent,
+                    position_x, position_y, position_z, rotation_x, rotation_y, rotation_z, initially_hidden)
+             VALUES ('01:T.esm', 'C1:T.esm', 'B1:T.esm', 'PlacedObject', 1, 1, 2, 3, 0, 0, 0, 1),
+                    ('02:T.esm', 'C1:T.esm', 'B2:T.esm', 'PlacedNpc', 0, 0, 0, 0, 0, 0, 0, 0),
+                    ('03:T.esm', 'C1:T.esm', 'B1:T.esm', 'PlacedObject', 0, 0, 0, 0, 0, 0, 0, 0),
+                    ('04:T.esm', 'C1:T.esm', 'B1:T.esm', 'PlacedObject', 0, 0, 0, 0, 0, 0, 0, 0),
+                    ('05:T.esm', 'C1:T.esm', 'B1:T.esm', 'PlacedObject', 0, 0, 0, 0, 0, 0, 0, 0);
+             INSERT INTO placed_location_ref_types (ref, ord, ref_type) VALUES ('04:T.esm', 0, 'RT:T.esm');",
+        );
+
+        let keys: Vec<&str> = world
+            .references
+            .iter()
+            .map(|reference| reference.form_key.as_str())
+            .collect();
+        assert_eq!(keys, ["01:T.esm", "02:T.esm", "04:T.esm"]);
+        let persistent = &world.references[0];
+        assert!(persistent.persistent && persistent.initially_hidden);
+        assert_eq!(persistent.position, [1.0, 2.0, 3.0]);
+    }
+
+    #[test]
+    fn npc_flags_are_read_from_their_stored_number_and_a_word_is_rejected() {
+        let world = rows(
+            "INSERT INTO npcs (form_key, race, voice_type, flags) VALUES ('0A:T.esm', 'RA:T.esm', 'VT:T.esm', '33');",
+        );
+        assert_eq!(world.npcs[0].flags, Some(33));
+
+        let error =
+            database_with("INSERT INTO npcs (form_key, flags) VALUES ('0A:T.esm', '\"Female\"');")
+                .get_quest_world()
+                .unwrap_err();
+        assert!(format!("{error:#}").contains("NPC 0A:T.esm"), "{error:#}");
+    }
+
+    #[test]
+    fn the_tables_this_installer_does_not_write_read_as_unknown() {
+        let world = rows("");
+
+        assert_eq!(world.npc_templates, None);
+        assert_eq!(world.linked_refs, None);
+    }
+
+    #[test]
+    fn linked_references_are_read_when_the_table_exists() {
+        let world = rows(
+            "CREATE TABLE placed_linked_refs (ref TEXT NOT NULL, ord INTEGER NOT NULL, keyword TEXT,
+                 target TEXT NOT NULL, PRIMARY KEY (ref, ord));
+             INSERT INTO placed_linked_refs VALUES ('01:T.esm', 1, 'KW:T.esm', '03:T.esm'),
+                                                   ('01:T.esm', 0, NULL, '02:T.esm');",
+        );
+
+        assert_eq!(
+            world.linked_refs,
+            Some(vec![
+                LinkedRefRow {
+                    reference: "01:T.esm".into(),
+                    keyword: None,
+                    target: "02:T.esm".into(),
+                },
+                LinkedRefRow {
+                    reference: "01:T.esm".into(),
+                    keyword: Some("KW:T.esm".into()),
+                    target: "03:T.esm".into(),
+                },
+            ])
+        );
+    }
+
+    #[test]
+    fn locations_carry_their_parent_and_keywords_and_cells_their_location() {
+        let world = rows(
+            "INSERT INTO locations (form_key, parent_location, keywords) VALUES
+                 ('L1:T.esm', NULL, '[\"K1:T.esm\"]'), ('L2:T.esm', 'L1:T.esm', NULL);
+             INSERT INTO cells (form_key, worldspace, is_interior) VALUES ('C1:T.esm', NULL, 1);
+             INSERT INTO cell_places (cell, location) VALUES ('C1:T.esm', 'L2:T.esm');",
+        );
+
+        assert_eq!(
+            world.locations,
+            [
+                LocationRow {
+                    form_key: "L1:T.esm".into(),
+                    parent: None,
+                    keywords: vec!["K1:T.esm".into()],
+                },
+                LocationRow {
+                    form_key: "L2:T.esm".into(),
+                    parent: Some("L1:T.esm".into()),
+                    keywords: Vec::new(),
+                },
+            ]
+        );
+        assert_eq!(
+            world.cells,
+            [CellRow {
+                form_key: "C1:T.esm".into(),
+                worldspace: None,
+                interior: true,
+                location: Some("L2:T.esm".into()),
+            }]
+        );
+    }
+}

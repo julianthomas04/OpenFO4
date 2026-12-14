@@ -1933,6 +1933,7 @@ impl State {
             quest_catalog,
             globals,
             ref_types,
+            world_facts,
         } = match db_reads.join() {
             Ok(reads) => reads?,
             Err(panic) => std::panic::resume_unwind(panic),
@@ -1977,6 +1978,7 @@ impl State {
         sim.install_globals(globals);
         if let Some(catalog) = quest_catalog {
             sim.install_quests(std::sync::Arc::new(catalog), ref_types);
+            sim.install_world_facts(world_facts);
         }
         if !water_physics::test_plane_requested() {
             sim.set_water_query(Some(physics_query(water_world)));

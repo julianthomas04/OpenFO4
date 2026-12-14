@@ -17,7 +17,7 @@ use crate::assets::db::DbClient;
 use crate::assets::db::quests::QuestCatalog;
 use crate::assets::db::teleports::TeleportRecord;
 use crate::game_flow::{SpawnLocation, StartMode, spawn_locations::resolve_spawn_locations};
-use crate::sim::{GlobalStore, RefTypes};
+use crate::sim::{GlobalStore, RefTypes, WorldFacts};
 use crate::startup::StartupError;
 
 pub(super) struct StartupDbReads {
@@ -38,6 +38,7 @@ pub(super) struct StartupDbReads {
     pub quest_catalog: Option<QuestCatalog>,
     pub globals: GlobalStore,
     pub ref_types: RefTypes,
+    pub world_facts: WorldFacts,
 }
 
 impl StartupDbReads {
@@ -58,6 +59,8 @@ impl StartupDbReads {
         let player_owners = PlayerOwners::load(&db).map_err(StartupError::PlayerOwners)?;
         let refusal_texts = refusal_texts::load(&db)?;
         let too_heavy_text = load_too_heavy_text(&db)?;
+        let quest_catalog = Self::load_quest_catalog(&db);
+        let world_facts = Self::load_world_facts(&db, quest_catalog.as_ref());
         let entrance_distances =
             EntranceDistances::load(&db).map_err(StartupError::WalkInSettings)?;
         Ok(Self {
@@ -74,9 +77,10 @@ impl StartupDbReads {
             walk_in: State::build_walk_in(&db, entrance_distances),
             player_movement: Self::load_player_movement(db_path),
             buoyancy_table: material_buoyancy_table(db_path),
-            quest_catalog: Self::load_quest_catalog(&db),
+            quest_catalog,
             globals: Self::load_globals(&db),
             ref_types: Self::load_ref_types(&db),
+            world_facts,
         })
     }
 
@@ -96,6 +100,24 @@ impl StartupDbReads {
             },
             GlobalStore::new,
         )
+    }
+
+    /// The references, locations and NPCs quest fills and conditions read; empty without a quest
+    /// catalog.
+    fn load_world_facts(db: &DbClient, catalog: Option<&QuestCatalog>) -> WorldFacts {
+        let Some(catalog) = catalog else {
+            return WorldFacts::default();
+        };
+        match db.get_quest_world() {
+            Ok(Some(rows)) => WorldFacts::build(&rows, catalog),
+            Ok(None) => WorldFacts::default(),
+            Err(error) => {
+                tracing::warn!(
+                    "quest world facts not loaded ({error:#}); alias fills find no reference and conditions on references stay unanswered"
+                );
+                WorldFacts::default()
+            }
+        }
     }
 
     /// Placed actors, so references the quest fills find are typed as actors.

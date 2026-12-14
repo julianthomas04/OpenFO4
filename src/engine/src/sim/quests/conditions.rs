@@ -1,20 +1,39 @@
-//! The live quest state as the condition evaluator reads it.
+//! The live quest state and the world facts as the condition evaluator reads them.
+
+use std::collections::BTreeMap;
 
 use super::QuestSystem;
 use super::keys::{QuestKey, RefKey};
 use super::script_vars::ScriptContext;
-use super::state::QuestState;
-use crate::conditions::ConditionContext;
+use super::state::{AliasContent, QuestState};
+use super::world_facts::{ReferenceLocation, WorldFacts};
+use crate::conditions::{ConditionContext, PLAYER_BASE, PLAYER_REF, RunOn, Subject};
 use crate::sim::globals::GlobalStore;
 use crate::sim::world_clock::WorldClock;
 
-/// Quest state, globals and the clock, plus the caller's script variables. What it does not
-/// know (where the player is, actors as subjects) stays unsupported.
+/// Quest state, globals, the clock and the world facts, plus the caller's script variables. What
+/// it does not know (where the player is, the player's traits from character creation) stays
+/// unanswered.
 pub(crate) struct QuestConditionView<'a> {
     pub(crate) quests: &'a QuestSystem,
     pub(crate) globals: &'a GlobalStore,
     pub(crate) clock: &'a WorldClock,
+    pub(crate) facts: &'a WorldFacts,
     pub(crate) scripts: &'a ScriptContext<'a>,
+}
+
+/// The run-on bindings of a quest's own conditions (log entries): the player as subject, and
+/// the quest's aliases as they are now.
+pub(crate) struct QuestAliases<'a>(pub(crate) &'a BTreeMap<u32, AliasContent>);
+
+impl RunOn for QuestAliases<'_> {
+    fn subject(&self) -> Option<Subject<'_>> {
+        None
+    }
+
+    fn alias(&self, alias_id: u32) -> Option<Subject<'_>> {
+        self.0.get(&alias_id)?.subject()
+    }
 }
 
 impl QuestConditionView<'_> {
@@ -77,5 +96,79 @@ impl ConditionContext for QuestConditionView<'_> {
 
     fn quest_completed(&self, quest: &str) -> Option<bool> {
         Some(self.state(quest).is_some_and(|state| state.completed))
+    }
+
+    fn reference_base(&self, reference: &str) -> Option<&str> {
+        if reference == PLAYER_REF {
+            return Some(PLAYER_BASE);
+        }
+        Some(self.facts.reference(reference)?.base.as_str())
+    }
+
+    fn reference_has_ref_type(&self, reference: &str, ref_type: &str) -> Option<bool> {
+        self.facts.has_ref_type(reference, ref_type)
+    }
+
+    fn reference_linked_to(
+        &self,
+        reference: &str,
+        target: &str,
+        keyword: Option<&str>,
+    ) -> Option<bool> {
+        self.facts.linked_to(reference, target, keyword)
+    }
+
+    /// The engine has no death: the player lives, and a placed actor is dead only if it starts
+    /// dead.
+    fn reference_dead(&self, reference: &str) -> Option<bool> {
+        if reference == PLAYER_REF {
+            return Some(false);
+        }
+        self.facts.reference(reference)?.dead
+    }
+
+    fn reference_has_keyword(&self, reference: &str, keyword: &str) -> Option<bool> {
+        self.facts.has_keyword(reference, keyword)
+    }
+
+    fn reference_in_location(&self, reference: &str, location: &str) -> Option<bool> {
+        match self.facts.reference_location(reference) {
+            ReferenceLocation::Unknown => None,
+            ReferenceLocation::Nowhere => Some(false),
+            ReferenceLocation::At(current) => Some(self.facts.location_within(current, location)),
+        }
+    }
+
+    fn reference_in_cell(&self, reference: &str, cell: &str) -> Option<bool> {
+        let placed = self.facts.reference(reference)?;
+        Some(placed.cell.as_deref() == Some(cell))
+    }
+
+    fn actor_in_faction(&self, reference: &str, faction: &str) -> Option<bool> {
+        self.facts.in_faction(reference, faction)
+    }
+
+    fn actor_has_voice_type(&self, reference: &str, voice_type: &str) -> Option<bool> {
+        self.facts.has_voice_type(reference, voice_type)
+    }
+
+    fn actor_is_race(&self, reference: &str, race: &str) -> Option<bool> {
+        self.facts.is_race(reference, race)
+    }
+
+    fn actor_is_female(&self, reference: &str) -> Option<bool> {
+        self.facts.is_female(reference)
+    }
+
+    fn location_has_keyword(&self, location: &str, keyword: &str) -> Option<bool> {
+        self.facts.location_has_keyword(location, keyword)
+    }
+
+    fn location_has_ref_type(&self, location: &str, ref_type: &str) -> Option<bool> {
+        self.facts.location_has_ref_type(location, ref_type)
+    }
+
+    fn form_list(&self, form: &str) -> Option<&[String]> {
+        self.facts.form_list(form)
     }
 }

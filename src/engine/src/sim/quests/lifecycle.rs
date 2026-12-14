@@ -149,6 +149,7 @@ impl QuestSystem {
             states: &self.states,
             reservations: &self.reservations,
             facts: world.facts,
+            world: world.world,
             conditions: &view,
         });
         let mut outcomes: HashMap<u32, FillOutcome> = decisions

@@ -3,6 +3,7 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
+use super::conditions::QuestAliases;
 use super::errors::{QuestError, StageError};
 use super::events::{QuestEvent, QuestNotice};
 use super::keys::QuestKey;
@@ -12,7 +13,7 @@ use super::script_vars::ScriptContext;
 use super::state::QuestState;
 use super::{QuestSystem, WorldInputs};
 use crate::assets::db::quests::{LogEntry, Quest};
-use crate::conditions::{ConditionError, evaluate};
+use crate::conditions::evaluate_on;
 use crate::utils::warn_once;
 
 /// Why a stage is set, which decides how a stage done before is treated.
@@ -159,8 +160,8 @@ impl QuestSystem {
         }
     }
 
-    /// The entries whose conditions hold, in record order. An entry whose conditions cannot be
-    /// answered is left out and recorded.
+    /// The entries whose conditions hold, in record order. A condition that cannot be answered
+    /// counts as not passed; its entry is recorded either way.
     fn passing_entries<'q>(
         &mut self,
         quest: &Quest,
@@ -171,21 +172,24 @@ impl QuestSystem {
         scripts: &ScriptContext<'_>,
     ) -> Vec<&'q LogEntry> {
         let mut passed = Vec::new();
-        let mut unanswered: Vec<(u32, ConditionError)> = Vec::new();
+        let mut unanswered = Vec::new();
         {
             let view = self.condition_view(world, scripts);
+            let aliases = QuestAliases(&self.states[key].aliases);
             for entry in entries {
-                match evaluate(&entry.conditions, &view) {
-                    Ok(true) => passed.push(entry),
-                    Ok(false) => {}
-                    Err(error) => unanswered.push((entry.index, error)),
+                let evaluation = evaluate_on(&entry.conditions, &view, &aliases);
+                if evaluation.passed {
+                    passed.push(entry);
+                }
+                if let Some(first) = evaluation.unanswered.into_iter().next() {
+                    unanswered.push((entry.index, first.error));
                 }
             }
         }
         for (entry, error) in unanswered {
             warn_once(&format!("quests: log entry {key} {index} {entry}"), || {
                 format!(
-                    "quests: log entry {entry} of stage {index} of {} is left out: {error}",
+                    "quests: a condition of log entry {entry} of stage {index} of {} counts as not passed: {error}",
                     quest.label()
                 )
             });

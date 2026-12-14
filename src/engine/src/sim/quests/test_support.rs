@@ -10,6 +10,7 @@ use super::fill::{AliasDecision, AliasFiller, FillOutcome, FillRequest};
 use super::keys::{AliasKey, AliasKind, QuestKey, RefKey, RefScriptType, ScriptRef};
 use super::script_vars::{NoScriptVariables, ScriptContext, ScriptVariables};
 use super::state::AliasContent;
+use super::world_facts::WorldFacts;
 use super::{QuestSystem, WorldInputs};
 use crate::assets::db::conditions::{Comparand, CompareOp, Condition, ConditionParam};
 use crate::assets::db::globals::GlobalTable;
@@ -263,6 +264,7 @@ pub(super) struct Harness {
     pub(super) globals: GlobalStore,
     pub(super) clock: WorldClock,
     pub(super) facts: RefTypes,
+    pub(super) world: WorldFacts,
 }
 
 impl Harness {
@@ -282,7 +284,20 @@ impl Harness {
             }),
             clock: WorldClock::fixture(),
             facts: RefTypes::default(),
+            world: WorldFacts::default(),
         }
+    }
+
+    /// The production filler on these world facts.
+    pub(super) fn with_data(quests: Vec<Quest>, world: WorldFacts, facts: RefTypes) -> Self {
+        let mut harness = Self::plain(quests);
+        let catalog = Arc::clone(&harness.system.catalog);
+        harness.system = QuestSystem::default();
+        harness.system.install(catalog);
+        harness.system.sink_mut().set_recording(true);
+        harness.world = world;
+        harness.facts = facts;
+        harness
     }
 
     pub(super) fn plain(quests: Vec<Quest>) -> Self {
@@ -306,6 +321,7 @@ impl Harness {
             globals: &self.globals,
             clock: &self.clock,
             facts: &self.facts,
+            world: &self.world,
         };
         operation(&mut self.system, &world, &ScriptContext { variables })
     }

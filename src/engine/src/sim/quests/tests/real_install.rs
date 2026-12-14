@@ -1,21 +1,27 @@
-//! A new game on the converted installation's catalog, with the direct filler and no script
-//! variables. Structural outcomes only: the data is rebuilt as the installer changes, so no counts
-//! are asserted; the summary is printed.
+//! A new game on the converted installation's catalog with no script variables, once with the
+//! direct filler (only what the data names outright) and once with the data filler. Structural
+//! outcomes only: the data is rebuilt as the installer changes, so no counts are asserted; the
+//! summaries are printed before and after.
 //!
 //! Run with `cargo test --lib sim::quests::tests::real_install -- --ignored --nocapture`.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use crate::assets::db::quests::{AliasFill, QuestCatalog, QuestStage};
 use crate::assets::db::test_support::installed_database;
 use crate::assets::world_clock_start::load_world_clock;
-use crate::conditions::{ConditionError, evaluate};
+use crate::conditions::{ConditionError, evaluate_on};
 use crate::sim::globals::GlobalStore;
+use crate::sim::quests::conditions::QuestAliases;
 use crate::sim::quests::errors::{AliasFillCause, StartError};
 use crate::sim::quests::events::QuestEvent;
 use crate::sim::quests::facts::RefTypes;
+use crate::sim::quests::fill::{
+    AliasDecision, AliasFiller, DataFiller, DirectFiller, FillOutcome, FillRequest,
+};
 use crate::sim::quests::keys::QuestKey;
+use crate::sim::quests::world_facts::WorldFacts;
 use crate::sim::quests::{QuestSystem, ScriptContext, WorldInputs};
 
 /// DNAM bits the editor saves from a run: completed, starts enabled, failed, active.
@@ -34,6 +40,34 @@ fn fill_type(fill: &AliasFill) -> &'static str {
         AliasFill::FromEvent { .. } => "from event",
         AliasFill::Create { .. } => "create",
         AliasFill::External { .. } => "external",
+    }
+}
+
+/// Passes every request to `inner` and keeps each decision with the fill type of its alias.
+struct RecordingFiller<F> {
+    inner: F,
+    decisions: Arc<Mutex<DecisionLog>>,
+}
+
+impl<F: AliasFiller> AliasFiller for RecordingFiller<F> {
+    fn fill(&self, request: &FillRequest<'_>) -> Vec<AliasDecision> {
+        let decisions = self.inner.fill(request);
+        let mut log = self.decisions.lock().unwrap();
+        for decision in &decisions {
+            if let Some(alias) = request.quest.aliases.get(&decision.alias_id) {
+                log.push((fill_type(&alias.fill), decision_label(&decision.outcome)));
+            }
+        }
+        decisions
+    }
+}
+
+fn decision_label(outcome: &FillOutcome) -> String {
+    match outcome {
+        FillOutcome::Filled(_) => "filled".to_owned(),
+        FillOutcome::Empty => "empty".to_owned(),
+        FillOutcome::Failed(failure) => format!("failed: {failure}"),
+        FillOutcome::Deferred(deferred) => format!("deferred: {deferred}"),
     }
 }
 
@@ -102,40 +136,82 @@ fn assert_event_order(catalog: &QuestCatalog, events: &[QuestEvent]) {
     assert!(filling.is_none(), "fills without a start at the end");
 }
 
-#[test]
-#[ignore = "needs a converted installation (OPENFO4_INSTALL_DIR)"]
-fn a_new_game_on_the_real_catalog_runs_blocks_or_defers_every_start_game_quest() {
-    let db = installed_database();
-    let catalog = Arc::new(
-        db.get_quest_catalog()
-            .unwrap()
-            .expect("the database has the quest tables"),
-    );
-    let globals = GlobalStore::new(db.get_globals().unwrap());
-    let facts = RefTypes::from_placed_actors(&db.get_placed_actors().unwrap());
-    let clock = load_world_clock(&db).unwrap();
-    let mut system = QuestSystem::default();
-    system.install(Arc::clone(&catalog));
+/// The world as the installation holds it.
+struct RealWorld {
+    catalog: Arc<QuestCatalog>,
+    globals: GlobalStore,
+    facts: RefTypes,
+    world: WorldFacts,
+    clock: crate::sim::world_clock::WorldClock,
+}
+
+impl RealWorld {
+    fn load() -> Self {
+        let db = installed_database();
+        let catalog = Arc::new(
+            db.get_quest_catalog()
+                .unwrap()
+                .expect("the database has the quest tables"),
+        );
+        let world = WorldFacts::build(
+            &db.get_quest_world()
+                .unwrap()
+                .expect("the database has the quest tables"),
+            &catalog,
+        );
+        Self {
+            globals: GlobalStore::new(db.get_globals().unwrap()),
+            facts: RefTypes::from_placed_actors(&db.get_placed_actors().unwrap()),
+            clock: load_world_clock(&db).unwrap(),
+            catalog,
+            world,
+        }
+    }
+
+    fn inputs(&self) -> WorldInputs<'_> {
+        WorldInputs {
+            globals: &self.globals,
+            clock: &self.clock,
+            facts: &self.facts,
+            world: &self.world,
+        }
+    }
+}
+
+/// Fill decisions: the fill type of each alias and its outcome's label.
+type DecisionLog = Vec<(&'static str, String)>;
+
+/// One new game with `filler`: the system after it, its failures and every fill decision.
+fn new_game(
+    real: &RealWorld,
+    filler: impl AliasFiller + 'static,
+) -> (QuestSystem, Vec<(QuestKey, StartError)>, DecisionLog) {
+    let decisions = Arc::new(Mutex::new(Vec::new()));
+    let mut system = QuestSystem::with_filler(Box::new(RecordingFiller {
+        inner: filler,
+        decisions: Arc::clone(&decisions),
+    }));
+    system.install(Arc::clone(&real.catalog));
     system.sink_mut().set_recording(true);
-    let world = WorldInputs {
-        globals: &globals,
-        clock: &clock,
-        facts: &facts,
-    };
-    let scripts = ScriptContext::without_scripts();
+    let failures = system.begin_new_game(&real.inputs(), &ScriptContext::without_scripts());
+    let decisions = std::mem::take(&mut *decisions.lock().unwrap());
+    (system, failures, decisions)
+}
 
-    let failures = system.begin_new_game(&world, &scripts);
+fn print_counts(title: &str, counts: &BTreeMap<String, usize>) {
+    println!("{title}");
+    for (label, count) in counts {
+        println!("  {count:5}  {label}");
+    }
+}
 
-    let records = system.sink_mut().drain_script_events();
-    assert!(
-        records
-            .windows(2)
-            .all(|pair| pair[1].seq == pair[0].seq + 1),
-        "sequence numbers have gaps"
-    );
-    let events: Vec<QuestEvent> = records.into_iter().map(|record| record.event).collect();
-    assert_event_order(&catalog, &events);
-
+/// Start-game quests by outcome, checking that each either runs or failed for an alias or Run
+/// Once.
+fn start_outcomes(
+    catalog: &QuestCatalog,
+    system: &QuestSystem,
+    failures: &[(QuestKey, StartError)],
+) -> BTreeMap<String, usize> {
     let failed: BTreeMap<&QuestKey, &StartError> = failures
         .iter()
         .map(|(quest, error)| (quest, error))
@@ -158,45 +234,97 @@ fn a_new_game_on_the_real_catalog_runs_blocks_or_defers_every_start_game_quest()
                 "{}: {error}",
                 quest.label()
             );
-            outcome_label(&catalog, error)
+            outcome_label(catalog, error)
         } else {
             assert!(running, "{} neither runs nor failed", quest.label());
             "running".to_owned()
         };
         *outcomes.entry(label).or_default() += 1;
     }
-    println!("start-game quests by outcome:");
-    for (label, count) in &outcomes {
-        println!("  {count:5}  {label}");
-    }
+    outcomes
+}
 
+fn decisions_by_fill_type(decisions: &[(&'static str, String)]) -> BTreeMap<String, usize> {
+    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+    for (fill, outcome) in decisions {
+        *counts.entry(format!("{fill}: {outcome}")).or_default() += 1;
+    }
+    counts
+}
+
+#[test]
+#[ignore = "needs a converted installation (OPENFO4_INSTALL_DIR)"]
+fn a_new_game_on_the_real_catalog_runs_blocks_or_defers_every_start_game_quest() {
+    let real = RealWorld::load();
+    let catalog = Arc::clone(&real.catalog);
+
+    let (before, before_failures, before_decisions) = new_game(&real, DirectFiller);
+    let (mut system, failures, decisions) = new_game(&real, DataFiller);
+
+    print_counts(
+        "before (direct filler): start-game quests by outcome:",
+        &start_outcomes(&catalog, &before, &before_failures),
+    );
+    print_counts(
+        "before (direct filler): alias decisions by fill type:",
+        &decisions_by_fill_type(&before_decisions),
+    );
+    print_counts(
+        "after (data filler): start-game quests by outcome:",
+        &start_outcomes(&catalog, &system, &failures),
+    );
+    print_counts(
+        "after (data filler): alias decisions by fill type:",
+        &decisions_by_fill_type(&decisions),
+    );
+
+    let records = system.sink_mut().drain_script_events();
+    assert!(
+        records
+            .windows(2)
+            .all(|pair| pair[1].seq == pair[0].seq + 1),
+        "sequence numbers have gaps"
+    );
+    let events: Vec<QuestEvent> = records.into_iter().map(|record| record.event).collect();
+    assert_event_order(&catalog, &events);
+
+    let world = real.inputs();
+    let scripts = ScriptContext::without_scripts();
     let mut unanswered: BTreeMap<String, usize> = BTreeMap::new();
     {
         let view = system.condition_view(&world, &scripts);
         for quest in catalog.quests.values() {
+            let aliases =
+                QuestAliases(&system.states[&QuestKey::new(quest.form_key.as_str())].aliases);
             for stage in quest.stages.values() {
                 for entry in &stage.log_entries {
-                    let label = match evaluate(&entry.conditions, &view) {
-                        Ok(_) => continue,
-                        Err(ConditionError::ScriptVariableUnanswered { .. }) => {
+                    let Some(first) = evaluate_on(&entry.conditions, &view, &aliases)
+                        .unanswered
+                        .into_iter()
+                        .next()
+                    else {
+                        continue;
+                    };
+                    let label = match first.error {
+                        ConditionError::ScriptVariableUnanswered { .. } => {
                             "script variable".to_owned()
                         }
-                        Err(ConditionError::UnsupportedFunction(function)) => {
+                        ConditionError::UnsupportedFunction(function) => {
                             format!("unsupported function {function}")
                         }
-                        Err(other) => format!("{other}"),
+                        other => format!("function {}: {other}", first.function),
                     };
                     *unanswered.entry(label).or_default() += 1;
                 }
             }
         }
     }
-    println!("log entries left out after the new game, by reason:");
-    for (label, count) in &unanswered {
-        println!("  {count:5}  {label}");
-    }
+    print_counts(
+        "log entries with an unanswered condition after the new game, by reason:",
+        &unanswered,
+    );
     println!(
-        "log entries left out during the new game: {}",
+        "log entries with an unanswered condition during the new game: {}",
         system.unanswered_entries().len()
     );
     let runtime_bits = catalog
