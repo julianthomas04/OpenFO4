@@ -60,6 +60,12 @@ references, so reloading it leaves `cells` alone.
 
 `scenes.quest` is the scene's parent quest, NULL when the record names none.
 
+The story manager's `story_manager_nodes` holds one row per event, branch and quest node, told apart by `kind`; its
+`story_manager_node_quests` and `story_manager_node_conditions` hold a quest node's quests and every node's conditions.
+`parent` is NULL for an event node, which names a fixed id that is no record, and `previous_sibling` is the stored link,
+which can name a node of another parent. `event` is the four-character code of an event node. A `GetEventData` condition
+stores the event function in the low 16 bits of `param1_num` and the two characters naming the event member in the high 16 bits.
+
 `messages.body` is the message's text.
 
 ## Finalization

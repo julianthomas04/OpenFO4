@@ -257,7 +257,7 @@ namespace AssetConverter
         Job<ITransformGetter>("TRNS", ["transforms"], f => f.Transforms, _ => new TransformProcessor()),
         Simple<IZoomGetter>("ZOOM", "zooms", f => f.Zooms),
         Simple<IADamageTypeGetter>("DMGT", "damage_types", f => f.EnumerateMajorRecords<IADamageTypeGetter>()),
-        Simple<IAStoryManagerNodeGetter>("SMBN", "story_manager_nodes", f => f.EnumerateMajorRecords<IAStoryManagerNodeGetter>()),
+        StoryManagerJob(),
         NavMeshJob(),
         CellPlacesJob(),
         LocationMusicJob(),

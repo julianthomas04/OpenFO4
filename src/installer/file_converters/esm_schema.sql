@@ -523,6 +523,54 @@ CREATE TABLE IF NOT EXISTS quest_alias_conditions (
     PRIMARY KEY (alias_row, ord)
 );
 
+-- Story manager nodes, one row per SMEN, SMBN and SMQN record. kind is event, branch or quest.
+-- parent is NULL for an event node (its stored parent is a fixed id that is no record). previous_sibling is the stored link, which may
+-- name a node of another parent. flags and quest_flags are raw: flags 1 random, 2 warn if no child quest started; quest_flags 1 do all
+-- before repeating, 2 shares event, 4 num quests to run (quest nodes only). event is the four-character event code of an event node.
+CREATE TABLE IF NOT EXISTS story_manager_nodes (
+    form_key TEXT PRIMARY KEY REFERENCES records(form_key),
+    editor_id TEXT,
+    kind TEXT NOT NULL,
+    parent TEXT,
+    previous_sibling TEXT,
+    flags INTEGER NOT NULL,
+    quest_flags INTEGER,
+    max_concurrent_quests INTEGER,      -- NULL when the node has none
+    max_quests_to_run INTEGER,          -- quest nodes
+    hours_until_reset REAL,             -- quest nodes
+    event TEXT
+);
+
+CREATE TABLE IF NOT EXISTS story_manager_node_quests (
+    node TEXT NOT NULL REFERENCES story_manager_nodes(form_key),
+    ord INTEGER NOT NULL,
+    quest TEXT NOT NULL REFERENCES quests(form_key),
+    flags INTEGER,                      -- NULL when the entry has none
+    hours_until_reset REAL,             -- NULL when the entry has none
+    PRIMARY KEY (node, ord)
+);
+
+CREATE TABLE IF NOT EXISTS story_manager_node_conditions (
+    node TEXT NOT NULL REFERENCES story_manager_nodes(form_key),
+    ord INTEGER NOT NULL,
+    function INTEGER NOT NULL,          -- condition function index
+    compare_op INTEGER NOT NULL,        -- 0 ==, 1 !=, 2 >, 3 >=, 4 <, 5 <=
+    or_flag INTEGER NOT NULL,           -- 1 when this condition is OR-ed with the next
+    flags INTEGER NOT NULL DEFAULT 0,   -- other CTDA type bits: 2 parameters use aliases, 8 use pack data, 16 swap subject and target
+    compare_value REAL,                 -- set for a literal comparison
+    compare_global TEXT,                -- set instead when the comparison value is a global form key
+    run_on INTEGER NOT NULL,            -- 0 Subject, 1 Target, 2 Reference, ...
+    reference TEXT,
+    param1_num INTEGER,                 -- GetEventData: the event function in the low 16 bits, two ASCII characters naming the event member in the high 16 bits
+    param1_record TEXT,
+    param1_string TEXT,
+    param2_num INTEGER,
+    param2_record TEXT,                 -- GetEventData: the third parameter of the function
+    param2_string TEXT,
+    param3 INTEGER,
+    PRIMARY KEY (node, ord)
+);
+
 -- XLRT of a placed reference: the location reference types the reference stands for.
 CREATE TABLE IF NOT EXISTS placed_location_ref_types (
     ref TEXT NOT NULL,
@@ -1554,4 +1602,3 @@ CREATE TABLE IF NOT EXISTS transforms (
 );
 CREATE TABLE IF NOT EXISTS zooms                     (form_key TEXT PRIMARY KEY, editor_id TEXT);
 CREATE TABLE IF NOT EXISTS damage_types              (form_key TEXT PRIMARY KEY, editor_id TEXT);
-CREATE TABLE IF NOT EXISTS story_manager_nodes       (form_key TEXT PRIMARY KEY, editor_id TEXT);

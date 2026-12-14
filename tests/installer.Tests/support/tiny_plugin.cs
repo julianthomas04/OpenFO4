@@ -477,6 +477,30 @@ namespace InstallerTests
             return record;
         }
 
+        public StoryManagerEventNode AddStoryEventNode(string editorId, Action<StoryManagerEventNode> configure)
+        {
+            var record = _mod.StoryManagerEventNodes.AddNew(editorId);
+            configure(record);
+            Register(editorId, record.FormKey);
+            return record;
+        }
+
+        public StoryManagerBranchNode AddStoryBranchNode(string editorId, Action<StoryManagerBranchNode> configure)
+        {
+            var record = _mod.StoryManagerBranchNodes.AddNew(editorId);
+            configure(record);
+            Register(editorId, record.FormKey);
+            return record;
+        }
+
+        public StoryManagerQuestNode AddStoryQuestNode(string editorId, Action<StoryManagerQuestNode> configure)
+        {
+            var record = _mod.StoryManagerQuestNodes.AddNew(editorId);
+            configure(record);
+            Register(editorId, record.FormKey);
+            return record;
+        }
+
         public Message AddMessage(string editorId, Action<Message> configure)
         {
             var record = _mod.Messages.AddNew(editorId);

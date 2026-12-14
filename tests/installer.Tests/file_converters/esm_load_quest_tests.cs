@@ -726,5 +726,115 @@ namespace InstallerTests
             Assert.Equal(["location_ref_entries", "locations"], plan.Tables);
             Assert.Equal(["LCTN"], plan.RecordTypes);
         }
+
+        static readonly FormKey RootParent = FormKey.Factory("00005B:Fallout4.esm");
+
+        [Fact]
+        public async Task StoryNodes_StoreKindTreeLinksRawFlagsAndEventCodeUnderTheirRecordTypes()
+        {
+            var plugin = new TinyPlugin();
+            var questA = AddQuest(plugin, "StoryQuestA");
+            var questB = AddQuest(plugin, "StoryQuestB");
+            var events = plugin.AddStoryEventNode("StoryEvent", node =>
+            {
+                node.Parent.SetTo(RootParent);
+                node.Type = StoryManagerEventNode.Types.ChangeLocationEvent;
+            });
+            var branch = plugin.AddStoryBranchNode("StoryBranch", node =>
+            {
+                node.Parent.SetTo(events.FormKey);
+                node.Flags = AStoryManagerNode.Flag.Random | AStoryManagerNode.Flag.WarnIfNoChildQuestStarted;
+                node.MaxConcurrentQuests = 2;
+            });
+            plugin.AddStoryQuestNode("StoryQuestNode", node =>
+            {
+                node.Parent.SetTo(branch.FormKey);
+                node.PreviousSibling.SetTo(FormKey.Factory("0FFF00:Fixture.esm"));
+                node.Flags = AStoryManagerNode.Flag.Random;
+                node.QuestFlags = StoryManagerQuestNode.QuestFlag.DoAllBeforeRepeating | StoryManagerQuestNode.QuestFlag.SharesEvent;
+                node.MaxNumQuestsToRun = 4;
+                node.HoursUntilReset = 0.5f;
+                node.Quests.Add(new StoryManagerQuest { Quest = { FormKey = questB.FormKey }, HoursUntilReset = 576f });
+                node.Quests.Add(new StoryManagerQuest { Quest = { FormKey = questA.FormKey } });
+            });
+
+            using var connection = await LoadAsync(plugin);
+            IDictionary<string, object?> Node(string editorId) =>
+                (IDictionary<string, object?>)connection.QuerySingle("SELECT * FROM story_manager_nodes WHERE form_key = @key", new { key = plugin[editorId] });
+
+            var eventRow = Node("StoryEvent");
+            Assert.Equal(("event", null, 0L, null, "CLOC"), (eventRow["kind"], eventRow["parent"], eventRow["flags"], eventRow["quest_flags"], eventRow["event"]));
+            var branchRow = Node("StoryBranch");
+            Assert.Equal(("branch", plugin["StoryEvent"], 3L, 2L, null), (branchRow["kind"], branchRow["parent"], branchRow["flags"], branchRow["max_concurrent_quests"], branchRow["event"]));
+            var questRow = Node("StoryQuestNode");
+            Assert.Equal(("quest", plugin["StoryBranch"], "0FFF00:Fixture.esm", 1L, 3L), (questRow["kind"], questRow["parent"], questRow["previous_sibling"], questRow["flags"], questRow["quest_flags"]));
+            Assert.Equal((4L, 0.5, null), (questRow["max_quests_to_run"], questRow["hours_until_reset"], questRow["event"]));
+            Assert.Equal(["SMBN", "SMEN", "SMQN"], connection.Query<string>("SELECT record_type FROM records WHERE editor_id LIKE 'Story%' AND record_type LIKE 'SM%' ORDER BY record_type"));
+
+            var quests = connection.Query<(long Ord, string Quest, long? Flags, double? Hours)>(
+                "SELECT ord, quest, flags, hours_until_reset FROM story_manager_node_quests WHERE node = @key ORDER BY ord", new { key = plugin["StoryQuestNode"] }).ToList();
+            Assert.Equal([(0L, plugin["StoryQuestB"], (long?)null, (double?)576.0), (1L, plugin["StoryQuestA"], null, null)], quests);
+        }
+
+        [Fact]
+        public async Task StoryNodeConditions_KeepFunctionAndEventDataConditionsInOrder()
+        {
+            var plugin = new TinyPlugin();
+            var keyword = plugin.AddKeyword("EventKeyword");
+            plugin.AddStoryBranchNode("StoryConditioned", node =>
+            {
+                node.Conditions.Add(new ConditionFloat
+                {
+                    Data = new GetEventData { EventFunction = 2, EventMember = 0x314B, RunOnType = Condition.RunOnType.EventData, Parameter3 = { FormKey = keyword.FormKey } },
+                    CompareOperator = CompareOperator.EqualTo,
+                    ComparisonValue = 1f,
+                });
+                node.Conditions.Add(new ConditionFloat
+                {
+                    Data = new FunctionConditionData { Function = Condition.Function.GetGraphVariableFloat, ParameterOneString = "Made_Up_Var" },
+                    CompareOperator = CompareOperator.EqualTo,
+                    ComparisonValue = 0f,
+                });
+            });
+
+            using var connection = await LoadAsync(plugin);
+            var rows = connection.Query("SELECT * FROM story_manager_node_conditions WHERE node = @key ORDER BY ord", new { key = plugin["StoryConditioned"] }).ToList();
+
+            Assert.Equal(2, rows.Count);
+            Assert.Equal(((long)Condition.Function.GetEventData, (long)Condition.RunOnType.EventData, (0x314B0000L | 2), plugin["EventKeyword"]),
+                ((long)rows[0].function, (long)rows[0].run_on, (long)rows[0].param1_num, (string)rows[0].param2_record));
+            Assert.Equal(((long)Condition.Function.GetGraphVariableFloat, "Made_Up_Var"), ((long)rows[1].function, (string)rows[1].param1_string));
+        }
+
+        [Fact]
+        public async Task StoryQuestNode_WithAMasterByteBeyondItsMasters_ResolvesToAQuestOfTheFile()
+        {
+            var plugin = new TinyPlugin();
+            var quest = AddQuest(plugin, "StoryQuestPatched");
+            plugin.AddStoryQuestNode("StoryNodePatched", node => node.Quests.Add(new StoryManagerQuest { Quest = { FormKey = quest.FormKey } }));
+            string path = plugin.Write(_directory.Path);
+            byte[] bytes = File.ReadAllBytes(path);
+            int at = bytes.AsSpan().IndexOf("NNAM"u8);
+            Assert.True(at >= 0);
+            const int formIdTopByte = 4 + 2 + 3;
+            Assert.Equal(0, bytes[at + formIdTopByte]);
+            bytes[at + formIdTopByte] = 1;
+            File.WriteAllBytes(path, bytes);
+            await new ESMLoader(_dbPath) { Memory = MemoryBudget.Unlimited() }.LoadESMAsync(path, ct: TestContext.Current.CancellationToken);
+
+            using var connection = Open();
+
+            Assert.Equal(plugin["StoryQuestPatched"], connection.ExecuteScalar<string>("SELECT quest FROM story_manager_node_quests WHERE node = @key", new { key = plugin["StoryNodePatched"] }));
+        }
+
+        [Fact]
+        public void StoryManagerTables_ReloadTogetherUnderTheirThreeRecordTypes()
+        {
+            var plan = TableReloadPlan.Create(["story_manager_node_quests"]);
+
+            Assert.Equal(["story_manager_node_conditions", "story_manager_node_quests", "story_manager_nodes"], plan.Tables);
+            Assert.Equal(["SMEN", "SMBN", "SMQN"], plan.RecordTypes);
+            Assert.False(plan.NeedsRawScans);
+        }
     }
 }
