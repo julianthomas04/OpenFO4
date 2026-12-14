@@ -9,6 +9,7 @@ use winit::keyboard::KeyCode;
 
 use super::hints::{HintLayout, HintRole};
 use crate::sim::container_menu::Pane;
+use crate::sim::inventory::ItemId;
 
 /// What the screen asks of the sim, the sounds and the lid.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -305,6 +306,46 @@ impl ScreenKeys {
     }
 }
 
+/// A row of a pane with the stack it showed when the pointer came to rest on it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PointedRow {
+    pub pane: Pane,
+    pub row: usize,
+    pub stack: ItemId,
+}
+
+impl PointedRow {
+    pub fn point_at(self) -> ScreenAction {
+        ScreenAction::PointAt(self.pane, self.row)
+    }
+}
+
+/// The row under the pointer across cursor moves. Assumption, unmeasured, pending vanilla
+/// capture (the original's hover was not measured): the pointer points the screen at a row only
+/// when it enters the row, so a move within the row keeps a selection the keys or the wheel set,
+/// and a row whose stack changed under the pointer counts as entered; the document's list
+/// classes react to the pointer coming over an entry (`ItemList::mouse_over`, the movie's
+/// `onListMouseOver`), not to every move over it.
+#[derive(Debug, Default)]
+pub struct Hover {
+    under: Option<PointedRow>,
+}
+
+impl Hover {
+    /// Forgets the row, as the screen opens or the pointer leaves the window.
+    pub fn forget(&mut self) {
+        self.under = None;
+    }
+
+    /// Notes that the pointer rests on `under` (`None`: on no row); returns the row when the
+    /// pointer just entered it.
+    pub fn rest_on(&mut self, under: Option<PointedRow>) -> Option<PointedRow> {
+        let entered = under.filter(|row| self.under != Some(*row));
+        self.under = under;
+        entered
+    }
+}
+
 /// How many stacks `lines` whole wheel lines (positive away from the user) move the selection
 /// down. Assumption, unmeasured, pending vanilla capture: each line moves it one stack, away
 /// from the user towards the first, as in the quick-loot list.
@@ -555,6 +596,95 @@ mod tests {
             KeyBindings::resolve(&layout),
             Err(BindingError::Twice(KeyCode::KeyS))
         );
+    }
+
+    mod hover {
+        use super::*;
+        use crate::sim::SimWorld;
+        use crate::sim::container_menu::tests::{GIZMO, SPROCKET, entry, world_looking_into_with};
+
+        /// A transfer screen on a bin of a gizmo and a sprocket, focused on the bin's first row.
+        fn open_on_two_stacks() -> SimWorld {
+            let mut sim = world_looking_into_with(vec![entry(GIZMO, 1), entry(SPROCKET, 1)], None);
+            sim.open_container_menu().unwrap();
+            sim
+        }
+
+        fn row_of(sim: &SimWorld, pane: Pane, row: usize) -> PointedRow {
+            let stack = sim.container_menu().unwrap().stacks(pane)[row].id;
+            PointedRow { pane, row, stack }
+        }
+
+        /// Rests the pointer on `under` and points the screen at a row it entered.
+        fn rest_on(hover: &mut Hover, sim: &mut SimWorld, under: Option<PointedRow>) {
+            if let Some(row) = hover.rest_on(under) {
+                sim.point_container_menu_at(row.pane, row.row);
+            }
+        }
+
+        fn selected(sim: &SimWorld) -> (Pane, Option<usize>) {
+            let menu = sim.container_menu().unwrap();
+            (menu.focus, menu.selected(menu.focus))
+        }
+
+        #[test]
+        fn a_move_within_a_row_keeps_the_selection_the_keys_moved() {
+            let mut sim = open_on_two_stacks();
+            let mut hover = Hover::default();
+            let first = row_of(&sim, Pane::Container, 0);
+            rest_on(&mut hover, &mut sim, Some(first));
+            assert!(sim.move_container_menu_selection(1));
+
+            rest_on(&mut hover, &mut sim, Some(first));
+
+            assert_eq!(selected(&sim), (Pane::Container, Some(1)));
+        }
+
+        #[test]
+        fn entering_another_row_selects_it() {
+            let mut sim = open_on_two_stacks();
+            let mut hover = Hover::default();
+            let second = row_of(&sim, Pane::Container, 1);
+            let player_row = row_of(&sim, Pane::Player, 0);
+            rest_on(&mut hover, &mut sim, Some(second));
+            assert_eq!(selected(&sim), (Pane::Container, Some(1)));
+
+            rest_on(&mut hover, &mut sim, Some(player_row));
+
+            assert_eq!(selected(&sim), (Pane::Player, Some(0)));
+        }
+
+        #[test]
+        fn the_pointer_on_no_row_points_at_nothing() {
+            let mut hover = Hover::default();
+
+            assert_eq!(hover.rest_on(None), None);
+        }
+
+        #[test]
+        fn a_row_left_and_entered_again_or_whose_stack_changed_counts_as_entered() {
+            let mut hover = Hover::default();
+            let row = PointedRow {
+                pane: Pane::Container,
+                row: 0,
+                stack: ItemId(1),
+            };
+            hover.rest_on(Some(row));
+            hover.rest_on(None);
+            assert_eq!(
+                hover.rest_on(Some(row)),
+                Some(row),
+                "left and entered again"
+            );
+
+            let replaced = PointedRow {
+                stack: ItemId(2),
+                ..row
+            };
+            assert_eq!(hover.rest_on(Some(replaced)), Some(replaced), "a new stack");
+            hover.forget();
+            assert_eq!(hover.rest_on(Some(replaced)), Some(replaced), "forgotten");
+        }
     }
 
     #[test]

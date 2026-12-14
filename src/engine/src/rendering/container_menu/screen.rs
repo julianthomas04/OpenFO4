@@ -10,7 +10,7 @@ use egui::{Color32, Id, LayerId, Order, Painter, Pos2, RawInput, Rect, Vec2};
 use winit::event::{ElementState, MouseButton, WindowEvent};
 
 use super::hints::{EquipHint, HintInputs};
-use super::input::{ScreenAction, wheel_step};
+use super::input::{Hover, PointedRow, ScreenAction, wheel_step};
 use super::layout::{ContainerMenuLayout, PaneLayout, check_info_icon_art};
 use super::texts::caps_text;
 use crate::assets::pipboy_art::{ArtLibrary, FixedArt, Icon};
@@ -122,6 +122,7 @@ pub struct ContainerMenuScreen {
     header_widths: [f32; 2],
     /// The cursor in window pixels, once it moved over the window.
     cursor_px: Option<Pos2>,
+    hover: Hover,
     wheel: WheelAccumulator,
     window_px: Vec2,
     seconds_open: f64,
@@ -159,6 +160,7 @@ impl ContainerMenuScreen {
             lists: [ListState::default(); 2],
             header_widths: [0.0; 2],
             cursor_px: None,
+            hover: Hover::default(),
             wheel: WheelAccumulator::default(),
             seconds_open: 0.0,
         })
@@ -180,9 +182,11 @@ impl ContainerMenuScreen {
         &self.ctx
     }
 
-    /// Called when the screen opens: the lists start at their top, the wheel without a remainder.
+    /// Called when the screen opens: the lists start at their top, the wheel without a remainder
+    /// and the pointer on no row.
     pub fn begin_session(&mut self) {
         self.lists = [ListState::default(); 2];
+        self.hover.forget();
         self.wheel.reset();
         self.seconds_open = 0.0;
     }
@@ -224,7 +228,7 @@ impl ContainerMenuScreen {
         }
     }
 
-    /// Turns a window event into the screen's actions: the pointer resting on a row points the
+    /// Turns a window event into the screen's actions: the pointer entering a row points the
     /// screen at it, a click on a row transfers it, a click on a header arrow of the focused pane
     /// cycles its filter, a click on a scroll arrow scrolls, the wheel moves the selection or,
     /// while the quantity menu is open, the count, which then takes no pointer input of the
@@ -263,6 +267,7 @@ impl ContainerMenuScreen {
             WindowEvent::MouseInput { .. } | WindowEvent::CursorEntered { .. } => true,
             WindowEvent::CursorLeft { .. } => {
                 self.cursor_px = None;
+                self.hover.forget();
                 true
             }
             WindowEvent::MouseWheel { delta, .. } => {
@@ -318,9 +323,9 @@ impl ContainerMenuScreen {
         );
     }
 
-    /// The pointer at `at` over the lists: resting on a row points the screen at it (whichever
-    /// pane has the focus), a click on a row transfers it, and a click elsewhere reaches the
-    /// list's scroll arrows. Assumption, unmeasured, pending vanilla capture: a click on a row
+    /// The pointer at `at` over the lists: entering a row points the screen at it (whichever pane
+    /// has the focus, see [`Hover`]), a click on a row points at it and transfers it, and a click
+    /// elsewhere reaches the list's scroll arrows. Assumption, unmeasured, pending vanilla capture: a click on a row
     /// transfers its stack as the accept key does, the movie's `itemPress` on a list entry.
     fn offer_to_lists(
         &mut self,
@@ -330,15 +335,17 @@ impl ContainerMenuScreen {
         actions: &mut Vec<ScreenAction>,
     ) {
         self.follow_selection(snapshot);
+        let mut under = None;
         for pane in PANES {
             let mut state = self.lists[index(pane)];
             let view = self.view(pane, snapshot);
             match state.row_at(&view, at) {
                 Some(row) => {
-                    actions.push(ScreenAction::PointAt(pane, row));
-                    if clicked {
-                        actions.push(ScreenAction::Transfer);
-                    }
+                    under = snapshot.stacks(pane).get(row).map(|stack| PointedRow {
+                        pane,
+                        row,
+                        stack: stack.id,
+                    });
                 }
                 None if clicked => {
                     state.handle(NavInput::Clicked(at), &view);
@@ -346,6 +353,12 @@ impl ContainerMenuScreen {
                 None => {}
             }
             self.lists[index(pane)] = state;
+        }
+        let entered = self.hover.rest_on(under);
+        match (clicked, under) {
+            (true, Some(row)) => actions.extend([row.point_at(), ScreenAction::Transfer]),
+            (true, None) => {}
+            (false, _) => actions.extend(entered.map(PointedRow::point_at)),
         }
     }
 
