@@ -5539,16 +5539,11 @@ impl State {
                     repeat: is_repeat,
                     synthetic: is_synthetic,
                 };
-                let driver = if self.replay_owns_input() {
-                    container_menu::input::Driver::Replay
-                } else {
-                    container_menu::input::Driver::Player
-                };
                 let mut world = container_menu::ScreenWorld {
                     sim: &mut self.sim,
                     lids: &mut self.animated_objects,
                 };
-                let feedback = self.container_menu.handle_key(event, driver, &mut world);
+                let feedback = self.container_menu.handle_key(event, &mut world);
                 self.take_container_menu_feedback(feedback);
                 return;
             }

@@ -1,7 +1,9 @@
 //! What the container screen's keys and wheel do. The keys of its hints are the PC keys the
 //! movie's hint definitions name; the rest lives in the named tables below, each marked measured
-//! in the original or not. The quantity menu, while open, takes the keys of its own table.
-//! While an input replay drives the game, one more key switches panes (see [`PANE_SWITCH_KEY`]).
+//! in the original or not. The quantity menu, while open, takes the keys of its own table. No
+//! key switches panes: the panes take the focus from the pointer (`ItemList::mouse_over`) and
+//! when the focused list empties; no keyboard key tried switched panes in the original (measured,
+//! job 20261214-0953-cl_xfer_keys).
 
 use winit::keyboard::KeyCode;
 
@@ -13,8 +15,6 @@ use crate::sim::container_menu::Pane;
 pub enum ScreenAction {
     /// Move the focused pane's selection by this many stacks down (negative: up).
     Move(i32),
-    /// Give the focus to the pane that does not have it; a capture aid only.
-    SwitchPanes,
     /// The pointer rests on a row of a pane.
     PointAt(Pane, usize),
     /// Take or store the selected stack, or ask how many of it.
@@ -61,13 +61,6 @@ const FILTER_KEYS: [(KeyCode, i32); 4] = [
 /// Keys that move the whole selected stack without the quantity menu. Measured in the original,
 /// job 20261214-0953-cl_xfer_keys: E moved a stack of 6 at once, with no quantity menu.
 const WHOLE_STACK_KEYS: [KeyCode; 1] = [KeyCode::KeyE];
-
-/// A key that gives the focus to the other pane while an input replay drives the game, so that a
-/// replay, which sends no pointer input, can show both panes focused. A capture aid, not the
-/// original's: no keyboard key tried switched panes there (measured in the original, job
-/// 20261214-0953-cl_xfer_keys); its panes take the focus from the pointer
-/// (`ItemList::mouse_over`) and when the focused list empties. Assumption, unmeasured: the key.
-const PANE_SWITCH_KEY: KeyCode = KeyCode::KeyC;
 
 /// Keys that change the quantity menu's count while it is open. Assumption, unmeasured, pending
 /// vanilla capture: the menu's `onKeyDown` steps the count by one either way but its key codes are
@@ -149,13 +142,6 @@ impl Table {
     }
 }
 
-/// Who sends the key events: the player, or an input replay, which the capture aid serves.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Driver {
-    Player,
-    Replay,
-}
-
 /// A key event as the window reports it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct KeyEvent {
@@ -192,12 +178,11 @@ pub enum BindingError {
     Twice(KeyCode),
 }
 
-/// The screen's key tables: one while the lists take input, the same with the capture aid while
-/// a replay drives the game, and one while the quantity menu is open.
+/// The screen's key tables: one while the lists take input and one while the quantity menu is
+/// open.
 #[derive(Debug, Clone, PartialEq)]
 pub struct KeyBindings {
     lists: Vec<(KeyCode, ScreenAction)>,
-    replayed_lists: Vec<(KeyCode, ScreenAction)>,
     quantity: Vec<(KeyCode, ScreenAction)>,
 }
 
@@ -214,8 +199,7 @@ fn bind(
 }
 
 impl KeyBindings {
-    /// The selection, filter, whole-stack and quantity keys, the keys of every hint and the
-    /// capture aid.
+    /// The selection, filter, whole-stack and quantity keys and the keys of every hint.
     pub fn resolve(hints: &HintLayout) -> Result<Self, BindingError> {
         let mut lists = Vec::new();
         for (code, step) in SELECTION_KEYS {
@@ -243,24 +227,13 @@ impl KeyBindings {
                 bind(table, code, action)?;
             }
         }
-        let mut replayed_lists = lists.clone();
-        bind(
-            &mut replayed_lists,
-            PANE_SWITCH_KEY,
-            ScreenAction::SwitchPanes,
-        )?;
-        Ok(Self {
-            lists,
-            replayed_lists,
-            quantity,
-        })
+        Ok(Self { lists, quantity })
     }
 
-    fn bound(&self, code: KeyCode, table: Table, driver: Driver) -> Option<ScreenAction> {
-        let table = match (table, driver) {
-            (Table::Lists, Driver::Player) => &self.lists,
-            (Table::Lists, Driver::Replay) => &self.replayed_lists,
-            (Table::Quantity, _) => &self.quantity,
+    fn bound(&self, code: KeyCode, table: Table) -> Option<ScreenAction> {
+        let table = match table {
+            Table::Lists => &self.lists,
+            Table::Quantity => &self.quantity,
         };
         table
             .iter()
@@ -303,16 +276,11 @@ impl ScreenKeys {
         Some(self.held.remove(index).1)
     }
 
-    /// What a key event from `driver` does with the quantity menu open or not. A made-up event
+    /// What a key event does with the quantity menu open or not. A made-up event
     /// does nothing; a made-up release only forgets its press. A repeat only moves the selection
     /// or the count, and, as a release, only after a press the screen saw in the table that still
     /// takes the keys.
-    pub fn action(
-        &mut self,
-        event: KeyEvent,
-        quantity_open: bool,
-        driver: Driver,
-    ) -> Option<ScreenAction> {
+    pub fn action(&mut self, event: KeyEvent, quantity_open: bool) -> Option<ScreenAction> {
         let table = Table::taking_keys(quantity_open);
         if event.synthetic {
             if !event.pressed {
@@ -322,7 +290,7 @@ impl ScreenKeys {
         }
         if !event.pressed {
             let pressed_in = self.release(event.code)?;
-            let action = self.bindings.bound(event.code, table, driver)?;
+            let action = self.bindings.bound(event.code, table)?;
             return (pressed_in == table && acts_on_release(action)).then_some(action);
         }
         if !event.repeat {
@@ -331,7 +299,7 @@ impl ScreenKeys {
         } else if !self.held.contains(&(event.code, table)) {
             return None;
         }
-        let action = self.bindings.bound(event.code, table, driver)?;
+        let action = self.bindings.bound(event.code, table)?;
         let repeats = matches!(action, ScreenAction::Move(_) | ScreenAction::Quantity(_));
         (!acts_on_release(action) && (!event.repeat || repeats)).then_some(action)
     }
@@ -351,7 +319,6 @@ mod tests {
 
     const LISTS: bool = false;
     const QUANTITY: bool = true;
-    const PLAYER: Driver = Driver::Player;
 
     fn keys() -> ScreenKeys {
         ScreenKeys::new(KeyBindings::resolve(&test_layout()).unwrap())
@@ -385,8 +352,8 @@ mod tests {
     fn tap(code: KeyCode) -> [Option<ScreenAction>; 2] {
         let mut keys = keys();
         [
-            keys.action(event(code, true), LISTS, PLAYER),
-            keys.action(event(code, false), LISTS, PLAYER),
+            keys.action(event(code, true), LISTS),
+            keys.action(event(code, false), LISTS),
         ]
     }
 
@@ -435,16 +402,10 @@ mod tests {
     fn a_filter_key_acts_when_released_as_the_movies_on_key_up_does() {
         let mut keys = keys();
 
+        assert_eq!(keys.action(event(KeyCode::ArrowRight, true), LISTS), None);
+        assert_eq!(keys.action(repeat(KeyCode::ArrowRight), LISTS), None);
         assert_eq!(
-            keys.action(event(KeyCode::ArrowRight, true), LISTS, PLAYER),
-            None
-        );
-        assert_eq!(
-            keys.action(repeat(KeyCode::ArrowRight), LISTS, PLAYER),
-            None
-        );
-        assert_eq!(
-            keys.action(event(KeyCode::ArrowRight, false), LISTS, PLAYER),
+            keys.action(event(KeyCode::ArrowRight, false), LISTS),
             Some(ScreenAction::CycleFilter(1))
         );
     }
@@ -454,14 +415,14 @@ mod tests {
         let mut keys = keys();
 
         assert_eq!(
-            keys.action(event(KeyCode::KeyD, false), LISTS, PLAYER),
+            keys.action(event(KeyCode::KeyD, false), LISTS),
             None,
             "held while the screen opened"
         );
-        assert_eq!(keys.action(event(KeyCode::KeyD, true), LISTS, PLAYER), None);
+        assert_eq!(keys.action(event(KeyCode::KeyD, true), LISTS), None);
         keys.forget_presses();
         assert_eq!(
-            keys.action(event(KeyCode::KeyD, false), LISTS, PLAYER),
+            keys.action(event(KeyCode::KeyD, false), LISTS),
             None,
             "pressed in the screen's last session"
         );
@@ -472,19 +433,16 @@ mod tests {
         let mut keys = keys();
 
         assert_eq!(
-            keys.action(event(KeyCode::KeyD, true), QUANTITY, PLAYER),
+            keys.action(event(KeyCode::KeyD, true), QUANTITY),
             Some(ScreenAction::Quantity(1))
         );
         assert_eq!(
-            keys.action(event(KeyCode::KeyE, true), QUANTITY, PLAYER),
+            keys.action(event(KeyCode::KeyE, true), QUANTITY),
             Some(ScreenAction::AcceptQuantity)
         );
+        assert_eq!(keys.action(event(KeyCode::KeyD, false), LISTS), None);
         assert_eq!(
-            keys.action(event(KeyCode::KeyD, false), LISTS, PLAYER),
-            None
-        );
-        assert_eq!(
-            keys.action(event(KeyCode::KeyE, false), LISTS, PLAYER),
+            keys.action(event(KeyCode::KeyE, false), LISTS),
             None,
             "nor does the accept key, which acts when pressed"
         );
@@ -494,50 +452,24 @@ mod tests {
     fn made_up_events_do_nothing_and_a_made_up_release_forgets_its_press() {
         let mut keys = keys();
 
+        assert_eq!(keys.action(synthetic(KeyCode::Enter, true), LISTS), None);
+        assert_eq!(keys.action(event(KeyCode::KeyD, true), LISTS), None);
         assert_eq!(
-            keys.action(synthetic(KeyCode::Enter, true), LISTS, PLAYER),
-            None
-        );
-        assert_eq!(keys.action(event(KeyCode::KeyD, true), LISTS, PLAYER), None);
-        assert_eq!(
-            keys.action(synthetic(KeyCode::KeyD, false), LISTS, PLAYER),
+            keys.action(synthetic(KeyCode::KeyD, false), LISTS),
             None,
             "the focus left the window"
         );
         assert_eq!(
-            keys.action(event(KeyCode::KeyD, false), LISTS, PLAYER),
+            keys.action(event(KeyCode::KeyD, false), LISTS),
             None,
             "the press was forgotten with the made-up release"
         );
     }
 
     #[test]
-    fn the_pane_switch_key_exists_only_while_a_replay_drives_the_game() {
-        let mut keys = keys();
-        let press = event(PANE_SWITCH_KEY, true);
-
-        assert_eq!(keys.action(press, LISTS, PLAYER), None);
-        assert_eq!(
-            keys.action(press, LISTS, Driver::Replay),
-            Some(ScreenAction::SwitchPanes)
-        );
-        assert_eq!(keys.action(press, QUANTITY, Driver::Replay), None);
-    }
-
-    #[test]
-    fn the_capture_aid_may_not_take_a_key_the_movie_binds() {
-        let layout = crate::rendering::container_menu::hints::layout_of(&[(HintRole::Sort, "C")]);
-
-        assert_eq!(
-            KeyBindings::resolve(&layout),
-            Err(BindingError::Twice(PANE_SWITCH_KEY))
-        );
-    }
-
-    #[test]
     fn the_open_quantity_menu_takes_its_own_keys_and_leaves_the_lists_alone() {
         let mut keys = keys();
-        let mut press = |code| keys.action(event(code, true), QUANTITY, PLAYER);
+        let mut press = |code| keys.action(event(code, true), QUANTITY);
 
         assert_eq!(press(KeyCode::KeyE), Some(ScreenAction::AcceptQuantity));
         assert_eq!(press(KeyCode::Tab), Some(ScreenAction::CancelQuantity));
@@ -547,7 +479,7 @@ mod tests {
         assert_eq!(press(KeyCode::ArrowDown), None);
         assert_eq!(press(KeyCode::ArrowRight), Some(ScreenAction::Quantity(1)));
         assert_eq!(
-            keys.action(repeat(KeyCode::ArrowRight), QUANTITY, PLAYER),
+            keys.action(repeat(KeyCode::ArrowRight), QUANTITY),
             Some(ScreenAction::Quantity(1)),
             "a held key repeats"
         );
@@ -558,22 +490,22 @@ mod tests {
         let mut keys = keys();
 
         assert_eq!(
-            keys.action(event(KeyCode::ArrowUp, true), LISTS, PLAYER),
+            keys.action(event(KeyCode::ArrowUp, true), LISTS),
             Some(ScreenAction::Move(-1))
         );
         assert_eq!(
-            keys.action(repeat(KeyCode::ArrowUp), LISTS, PLAYER),
+            keys.action(repeat(KeyCode::ArrowUp), LISTS),
             Some(ScreenAction::Move(-1))
         );
         assert_eq!(
-            keys.action(event(KeyCode::KeyS, true), LISTS, PLAYER),
+            keys.action(event(KeyCode::KeyS, true), LISTS),
             Some(ScreenAction::Move(1))
         );
         assert_eq!(
-            keys.action(event(KeyCode::Enter, true), LISTS, PLAYER),
+            keys.action(event(KeyCode::Enter, true), LISTS),
             Some(ScreenAction::Transfer)
         );
-        assert_eq!(keys.action(repeat(KeyCode::Enter), LISTS, PLAYER), None);
+        assert_eq!(keys.action(repeat(KeyCode::Enter), LISTS), None);
         assert_eq!(tap(KeyCode::Enter)[1], None);
     }
 
@@ -582,24 +514,21 @@ mod tests {
         let mut keys = keys();
 
         assert_eq!(
-            keys.action(repeat(KeyCode::ArrowDown), LISTS, PLAYER),
+            keys.action(repeat(KeyCode::ArrowDown), LISTS),
             None,
             "held while the screen opened"
         );
         assert_eq!(
-            keys.action(event(KeyCode::KeyD, true), QUANTITY, PLAYER),
+            keys.action(event(KeyCode::KeyD, true), QUANTITY),
             Some(ScreenAction::Quantity(1))
         );
         assert_eq!(
-            keys.action(repeat(KeyCode::KeyD), QUANTITY, PLAYER),
+            keys.action(repeat(KeyCode::KeyD), QUANTITY),
             Some(ScreenAction::Quantity(1))
         );
+        assert_eq!(keys.action(event(KeyCode::ArrowDown, true), QUANTITY), None);
         assert_eq!(
-            keys.action(event(KeyCode::ArrowDown, true), QUANTITY, PLAYER),
-            None
-        );
-        assert_eq!(
-            keys.action(repeat(KeyCode::ArrowDown), LISTS, PLAYER),
+            keys.action(repeat(KeyCode::ArrowDown), LISTS),
             None,
             "pressed while the quantity menu was open"
         );

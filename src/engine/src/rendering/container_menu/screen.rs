@@ -224,11 +224,6 @@ impl ContainerMenuScreen {
         }
     }
 
-    /// The first row each list shows, by [`Pane::index`]: what a switch to it selects.
-    pub fn first_shown(&self) -> [usize; 2] {
-        self.lists.map(|state| state.scroll())
-    }
-
     /// Turns a window event into the screen's actions: the pointer resting on a row points the
     /// screen at it, a click on a row transfers it, a click on a header arrow of the focused pane
     /// cycles its filter, a click on a scroll arrow scrolls, the wheel moves the selection or,

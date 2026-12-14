@@ -6,7 +6,7 @@ use std::sync::Arc;
 use super::input::ScreenAction;
 use super::sounds::SoundRecords;
 use crate::rendering::animated_objects::AnimatedObjects;
-use crate::sim::container_menu::{ContainerMenuError, Pane};
+use crate::sim::container_menu::ContainerMenuError;
 use crate::sim::{EntityId, SimWorld, refr_entity_id};
 
 /// What the frame loop carries out after the screen acted: sound records to play once and lines
@@ -122,11 +122,9 @@ fn close(world: &mut ScreenWorld<'_>, feedback: &mut ScreenFeedback) {
 }
 
 /// Carries out what the screen asks for, with the interface sound the movie plays for it: a new
-/// selection plays the focus sound, a switch of panes the sound of its side;
-/// `first_shown` is the first row each list shows (see [`SimWorld::switch_container_menu_pane`]).
+/// selection plays the focus sound.
 pub fn apply(
     action: ScreenAction,
-    first_shown: [usize; 2],
     world: &mut ScreenWorld<'_>,
     sounds: &SoundRecords,
     notices: &ScreenNotices,
@@ -141,11 +139,6 @@ pub fn apply(
         ScreenAction::PointAt(pane, row) => {
             if world.sim.point_container_menu_at(pane, row) {
                 feedback.sound(sounds.focus.as_deref());
-            }
-        }
-        ScreenAction::SwitchPanes => {
-            if let Some(focus) = world.sim.container_menu().map(|menu| menu.focus) {
-                switch_to(focus.other(), first_shown, world, sounds, feedback);
             }
         }
         ScreenAction::Transfer => {
@@ -219,25 +212,6 @@ pub fn apply(
     }
 }
 
-/// Gives the focus to `pane` with the sound of its side.
-fn switch_to(
-    pane: Pane,
-    first_shown: [usize; 2],
-    world: &mut ScreenWorld<'_>,
-    sounds: &SoundRecords,
-    feedback: &mut ScreenFeedback,
-) {
-    if world
-        .sim
-        .switch_container_menu_pane(pane, first_shown[pane.index()])
-    {
-        feedback.sound(match pane {
-            Pane::Player => sounds.to_player.as_deref(),
-            Pane::Container => sounds.to_container.as_deref(),
-        });
-    }
-}
-
 /// Logs what the sim refused, as a debug line where the screen offered nothing to act on and as
 /// an error where something failed; a key kept with the player shows its notice. True when the
 /// sim did what was asked.
@@ -308,7 +282,6 @@ mod tests {
         let mut feedback = ScreenFeedback::default();
         apply(
             ScreenAction::TakeAll,
-            [0, 0],
             &mut world,
             &SoundRecords::default(),
             &notices,
@@ -330,44 +303,6 @@ mod tests {
 
         assert_eq!(take_all_sounds(&mut sim), [BIN_TAKES_ALL]);
         assert_eq!(take_all_sounds(&mut unmovable), [] as [&str; 0]);
-    }
-
-    #[test]
-    fn the_capture_aids_pane_switch_gives_the_focus_to_the_other_pane_with_its_sound() {
-        use crate::sim::container_menu::tests::{GIZMO, entry, world_looking_into_with};
-        let mut sim = world_looking_into_with(vec![entry(GIZMO, 2)], None);
-        sim.open_container_menu().unwrap();
-        let mut lids = AnimatedObjects::default();
-        let mut world = ScreenWorld {
-            sim: &mut sim,
-            lids: &mut lids,
-        };
-        let sounds = SoundRecords {
-            to_player: Some("TestToPlayer".to_owned()),
-            to_container: Some("TestToContainer".to_owned()),
-            ..SoundRecords::default()
-        };
-        let notices = ScreenNotices {
-            cant_store: Arc::from(""),
-        };
-        let mut switch = || {
-            let mut feedback = ScreenFeedback::default();
-            apply(
-                ScreenAction::SwitchPanes,
-                [0, 0],
-                &mut world,
-                &sounds,
-                &notices,
-                &mut feedback,
-            );
-            (world.sim.container_menu().unwrap().focus, feedback.sounds)
-        };
-
-        assert_eq!(switch(), (Pane::Player, vec!["TestToPlayer".to_owned()]));
-        assert_eq!(
-            switch(),
-            (Pane::Container, vec!["TestToContainer".to_owned()])
-        );
     }
 
     #[test]

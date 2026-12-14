@@ -20,9 +20,8 @@
 //! whole-stack keys (`input`), the hints that show (`hints::hint_shown`), the card's `scaleX`
 //! applied down as well (`layout::card_scale`), its weight's decimals
 //! (`screen::CARD_WEIGHT_PRECISION`), the frame's computed ends (`frame`) and the weight gain
-//! (`screen::weight_gain`). What is neither in
-//! the document nor measured is read in one named place each, marked "Assumption, unmeasured":
-//! the pane-switch key kept as a capture aid (`input::PANE_SWITCH_KEY`), the quantity keys
+//! (`screen::weight_gain`). What is neither in the document nor measured is read in one named
+//! place each, marked "Assumption, unmeasured": the quantity keys
 //! (`input::QUANTITY_KEYS`, `hint_action`, `wheel_step`, `quantity::wheel_step`), the filter
 //! sounds' directions (`sounds::SoundKeys::resolve`), the headers (`filters::FilterKeys::resolve`,
 //! `filters::Filters::header`), the quantity menu's thumb and brackets
@@ -53,7 +52,7 @@ use winit::event::WindowEvent;
 
 use controller::LidsOnFrameTime;
 pub use controller::{ScreenFeedback, ScreenNotices, ScreenWorld, clip_seconds};
-use input::{BindingError, Driver, KeyBindings, KeyEvent, ScreenKeys};
+use input::{BindingError, KeyBindings, KeyEvent, ScreenKeys};
 pub use layout::LAYOUT_KEYS;
 use screen::ContainerMenuScreen;
 pub use sounds::{ScreenSounds, SoundRecords, load_screen_sounds};
@@ -173,22 +172,16 @@ impl ContainerMenuOverlay {
         self.lids.moving(playing)
     }
 
-    /// Carries out what a key event from `driver` asks of the open screen.
-    pub fn handle_key(
-        &mut self,
-        event: KeyEvent,
-        driver: Driver,
-        world: &mut ScreenWorld<'_>,
-    ) -> ScreenFeedback {
+    /// Carries out what a key event asks of the open screen.
+    pub fn handle_key(&mut self, event: KeyEvent, world: &mut ScreenWorld<'_>) -> ScreenFeedback {
         let mut feedback = ScreenFeedback::default();
         let quantity_open = world
             .sim
             .container_menu()
             .is_some_and(|menu| menu.quantity.is_some());
-        if let Some(action) = self.keys.action(event, quantity_open, driver) {
+        if let Some(action) = self.keys.action(event, quantity_open) {
             controller::apply(
                 action,
-                self.screen.first_shown(),
                 world,
                 &self.sound_records,
                 &self.notices,
@@ -274,14 +267,7 @@ fn act_on_window_event(
     let mut actions = Vec::new();
     let consumed = screen.handle_window_event(event, &snapshot, &mut actions);
     for action in actions {
-        controller::apply(
-            action,
-            screen.first_shown(),
-            world,
-            sounds,
-            notices,
-            &mut feedback,
-        );
+        controller::apply(action, world, sounds, notices, &mut feedback);
     }
     (consumed, feedback)
 }
