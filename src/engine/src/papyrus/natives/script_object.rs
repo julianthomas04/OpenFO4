@@ -1,4 +1,5 @@
-//! `ScriptObject`: timers of a script instance and custom events. `GotoState` and `GetState` are
+//! `ScriptObject`: timers of a script instance, custom events and registrations for other
+//! objects' events. `GotoState` and `GetState` are
 //! not native: the game's `ScriptObject` implements them in script over the implicit `::State`
 //! variable.
 
@@ -7,6 +8,7 @@ use crate::papyrus::events::{Delivery, Handler};
 use crate::papyrus::name::Name;
 use crate::papyrus::object::{FormHandle, InstanceId};
 use crate::papyrus::registrations::Registry;
+use crate::papyrus::value::Value;
 
 const SCRIPT: &str = "ScriptObject";
 
@@ -40,6 +42,26 @@ pub(super) const NATIVES: &[NativeEntry] = &[
         script: SCRIPT,
         function: "UnregisterForAllCustomEvents",
         call: unregister_for_all_custom_events,
+    },
+    NativeEntry {
+        script: SCRIPT,
+        function: "RegisterForRemoteEvent",
+        call: register_for_remote_event,
+    },
+    NativeEntry {
+        script: SCRIPT,
+        function: "UnregisterForRemoteEvent",
+        call: unregister_for_remote_event,
+    },
+    NativeEntry {
+        script: SCRIPT,
+        function: "UnregisterForAllRemoteEvents",
+        call: unregister_for_all_remote_events,
+    },
+    NativeEntry {
+        script: SCRIPT,
+        function: "UnregisterForAllEvents",
+        call: unregister_for_all_events,
     },
 ];
 
@@ -114,10 +136,50 @@ fn unregister_for_custom_event(call: &mut NativeCall<'_>) -> Result<NativeOutcom
 fn unregister_for_all_custom_events(
     call: &mut NativeCall<'_>,
 ) -> Result<NativeOutcome, NativeError> {
-    let listener = call.self_instance()?;
+    forget_all(call, &[Registry::Custom])
+}
+
+/// `bool RegisterForRemoteEvent(ScriptObject akEventSource, string asEventName)`: this instance
+/// gets the source's event through its handler `::remote_<SourceType>_<Event>` while it stays
+/// registered. Events the engine has no source for yet are registered alike and never come.
+///
+/// ASSUMED: it succeeds for any event name, and returns true for a repeated registration too.
+fn register_for_remote_event(call: &mut NativeCall<'_>) -> Result<NativeOutcome, NativeError> {
+    let (listener, sender, event) = registration(call)?;
     call.world
         .registrations
-        .forget_all(&[Registry::Custom], listener);
+        .listen(Registry::Remote, sender, &event, listener);
+    Ok(NativeOutcome::Return(Value::Bool(true)))
+}
+
+/// `UnregisterForRemoteEvent(ScriptObject akEventSource, string asEventName)`
+fn unregister_for_remote_event(call: &mut NativeCall<'_>) -> Result<NativeOutcome, NativeError> {
+    let (listener, sender, event) = registration(call)?;
+    call.world
+        .registrations
+        .forget(Registry::Remote, sender, &event, listener);
+    Ok(done())
+}
+
+/// `UnregisterForAllRemoteEvents()`
+fn unregister_for_all_remote_events(
+    call: &mut NativeCall<'_>,
+) -> Result<NativeOutcome, NativeError> {
+    forget_all(call, &[Registry::Remote])
+}
+
+/// `UnregisterForAllEvents()`: custom and remote events; the other kinds of registration have no
+/// implementation that could hold one.
+fn unregister_for_all_events(call: &mut NativeCall<'_>) -> Result<NativeOutcome, NativeError> {
+    forget_all(call, &[Registry::Custom, Registry::Remote])
+}
+
+fn forget_all(
+    call: &mut NativeCall<'_>,
+    registries: &[Registry],
+) -> Result<NativeOutcome, NativeError> {
+    let listener = call.self_instance()?;
+    call.world.registrations.forget_all(registries, listener);
     Ok(done())
 }
 

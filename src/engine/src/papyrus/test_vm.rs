@@ -116,7 +116,20 @@ fn base_types() -> Vec<ObjectBuilder> {
                     .param("akSender", "ScriptObject")
                     .param("asEventName", "String"),
             )
-            .function(native("UnregisterForAllCustomEvents")),
+            .function(native("UnregisterForAllCustomEvents"))
+            .function(
+                native("RegisterForRemoteEvent")
+                    .returns("Bool")
+                    .param("akEventSource", "ScriptObject")
+                    .param("asEventName", "String"),
+            )
+            .function(
+                native("UnregisterForRemoteEvent")
+                    .param("akEventSource", "ScriptObject")
+                    .param("asEventName", "String"),
+            )
+            .function(native("UnregisterForAllRemoteEvents"))
+            .function(native("UnregisterForAllEvents")),
         script("Form").parent("ScriptObject"),
         script("Keyword").parent("Form"),
         script("ObjectReference")

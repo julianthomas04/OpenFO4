@@ -230,7 +230,7 @@ impl Machine {
         for instance in attached {
             self.world
                 .registrations
-                .forget_all(&[Registry::Custom], instance);
+                .forget_all(&[Registry::Custom, Registry::Remote], instance);
             let victims: Vec<StackId> = self
                 .stacks
                 .values()

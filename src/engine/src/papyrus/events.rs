@@ -1,10 +1,13 @@
 //! Events: fan-out to the instances of a form and to the scripts listening to it, the `OnInit`
 //! gate and timers.
 
+use std::rc::Rc;
+
 use super::machine::Machine;
 use super::name::Name;
 use super::object::{FormHandle, InstanceId};
-use super::value::Value;
+use super::registrations::Registry;
+use super::value::{ObjectValue, Value};
 
 const ON_TIMER: &str = "OnTimer";
 
@@ -19,6 +22,9 @@ pub(crate) enum Handler {
     /// `::remote_<event>`, for a custom event the instance registered for; the event name is
     /// already `<sending script>_<Event>`.
     Custom(Name),
+    /// The first of `::remote_<SenderType>_<Event>` the instance has in its state, for an event
+    /// of another form the instance registered for; the most derived sender type comes first.
+    Remote(Rc<[Name]>),
 }
 
 /// An event on its way to one instance.
@@ -51,6 +57,7 @@ impl Handler {
         match self {
             Self::Own => std::slice::from_ref(event),
             Self::Custom(name) => std::slice::from_ref(name),
+            Self::Remote(names) => names,
         }
     }
 
@@ -60,12 +67,70 @@ impl Handler {
 }
 
 impl Machine {
-    /// Sends an event to every instance attached to the form, in attachment order.
+    /// Sends an event to every instance attached to the form, in attachment order, then to every
+    /// instance registered for it as a remote event, with the form prepended to the arguments.
+    ///
+    /// ASSUMED: the form's own scripts get the event before the registrants, and registrants get
+    /// it in the order they registered.
     pub fn post_event(&mut self, form: FormHandle, event: &Name, args: &[Value]) {
         let attached = self.world.forms.get(form).attached.clone();
         for instance in attached {
             self.post_to_instance(instance, Delivery::own(event.clone(), args.to_vec()));
         }
+        let listeners = self
+            .world
+            .registrations
+            .listeners(Registry::Remote, form, event)
+            .to_vec();
+        if listeners.is_empty() {
+            return;
+        }
+        let handler = Handler::Remote(self.remote_handler_names(form, event));
+        let sender = Value::Object(ObjectValue {
+            form,
+            instance: None,
+        });
+        let with_sender: Vec<Value> = std::iter::once(sender)
+            .chain(args.iter().cloned())
+            .collect();
+        for listener in listeners {
+            let delivery = Delivery {
+                event: event.clone(),
+                handler: handler.clone(),
+                args: with_sender.clone(),
+            };
+            self.post_to_instance(listener, delivery);
+        }
+    }
+
+    /// `::remote_<Type>_<event>` for every type the sender is: the chains of its attached scripts
+    /// in attachment order, then the chain of its known type, each type once.
+    ///
+    /// ASSUMED: when a listener has handlers for several of these types, the most derived type
+    /// wins. In the installed scripts one script (`FollowersScript`) has two for one event, for
+    /// `Actor` and `ReferenceAlias`, which no sender is both of.
+    fn remote_handler_names(&mut self, sender: FormHandle, event: &Name) -> Rc<[Name]> {
+        let form = self.world.forms.get(sender);
+        let known_type = form.known_type().cloned();
+        let mut classes: Vec<_> = form
+            .attached
+            .iter()
+            .filter_map(|&id| self.world.instances.get(id))
+            .map(|instance| Rc::clone(&instance.class))
+            .collect();
+        if let Some(class) = known_type.and_then(|known| self.library.class(&known).ok()) {
+            classes.push(class);
+        }
+        let mut types: Vec<&Name> = Vec::new();
+        for class in classes.iter().flat_map(|class| class.chain()) {
+            if !types.contains(&&class.name) {
+                types.push(&class.name);
+            }
+        }
+        types
+            .into_iter()
+            .map(|ty| Name::new(&format!("{LISTENER_PREFIX}{ty}_{event}")))
+            .collect()
     }
 
     /// Sends an event to one instance; it waits while the instance's `OnInit` has not returned.
@@ -395,5 +460,221 @@ mod tests {
             self.state("A", [handler("OnEndState", "asNewState", "end:")])
                 .state("B", [handler("OnBeginState", "asOldState", "begin:")])
         }
+    }
+}
+
+#[cfg(test)]
+mod remote_tests {
+    use crate::papyrus::properties::{PropertyInput, parse_properties};
+    use crate::papyrus::test_pex::{
+        FunctionBuilder, ObjectBuilder, func, id, none, script, string,
+    };
+    use crate::papyrus::test_vm::{FunctionExt, Harness, harness, host_form, identity, traces};
+    use crate::papyrus::vm::ListenChange;
+
+    const DOOR: &str = "door";
+
+    /// `Watcher`, whose property `Target` holds the door; its `OnInit` registers for the door's
+    /// `OnActivate` and traces what the registration returned.
+    fn watcher(functions: impl IntoIterator<Item = FunctionBuilder>) -> ObjectBuilder {
+        let on_init = func("OnInit")
+            .local("ok", "Bool")
+            .method(
+                "RegisterForRemoteEvent",
+                id("self"),
+                "ok",
+                vec![id("::Target_var"), string("OnActivate")],
+            )
+            .trace(id("ok"));
+        let builder = script("Watcher")
+            .parent("ObjectReference")
+            .variable("::Target_var", "ObjectReference", none())
+            .auto_property("Target", "ObjectReference", "::Target_var")
+            .function(on_init);
+        functions.into_iter().fold(builder, ObjectBuilder::function)
+    }
+
+    /// The handler of the door's `OnActivate` for a sender seen as `ty`, tracing its arguments.
+    fn handler(ty: &str) -> FunctionBuilder {
+        func(&format!("::remote_{ty}_OnActivate"))
+            .param("akSender", ty)
+            .param("akActionRef", "ObjectReference")
+            .trace(string(ty))
+            .trace(id("akSender"))
+            .trace(id("akActionRef"))
+    }
+
+    fn target() -> Vec<PropertyInput> {
+        parse_properties(&format!(
+            r#"[{{"name": "Target", "type": "object", "value": {{"form_key": "{DOOR}", "alias": -1}}}}]"#
+        ))
+        .unwrap()
+    }
+
+    /// The door (an `ObjectReference` without scripts) and a `Watcher` on each of `watchers`,
+    /// after their `OnInit` ran and the listen changes so far were taken.
+    fn scene(scripts: impl IntoIterator<Item = ObjectBuilder>, watchers: &[&str]) -> Harness {
+        let mut harness = harness(scripts);
+        harness
+            .vm
+            .register_form(&host_form(DOOR, "ObjectReference"));
+        for key in watchers {
+            harness.attach_with(key, "Watcher", &target());
+        }
+        assert_eq!(traces(&harness.run()), vec!["True"; watchers.len()]);
+        harness.vm.take_listen_changes();
+        harness
+    }
+
+    fn activate_door(harness: &mut Harness) -> Vec<String> {
+        let player = harness.vm.form_value(&host_form("player", "Actor"));
+        harness.post("OnActivate", DOOR, &[player]);
+        traces(&harness.run())
+    }
+
+    fn door_change(listened: bool) -> ListenChange {
+        ListenChange {
+            form: identity(DOOR),
+            event: "OnActivate".into(),
+            listened,
+        }
+    }
+
+    #[test]
+    fn a_form_without_scripts_reaches_its_registrants_with_itself_prepended() {
+        let mut harness = harness([watcher([handler("ObjectReference")])]);
+        harness
+            .vm
+            .register_form(&host_form(DOOR, "ObjectReference"));
+        harness.attach_with("w", "Watcher", &target());
+        harness.run();
+
+        assert_eq!(harness.vm.take_listen_changes(), [door_change(true)]);
+        assert_eq!(
+            activate_door(&mut harness),
+            [
+                "ObjectReference",
+                "[ObjectReference <door>]",
+                "[Actor <player>]"
+            ]
+        );
+        assert_eq!(harness.vm.stats().errors, 0);
+    }
+
+    #[test]
+    fn the_forms_own_scripts_get_the_event_before_the_registrants_in_registration_order() {
+        let own = script("Door").parent("ObjectReference").function(
+            func("OnActivate")
+                .param("akActionRef", "ObjectReference")
+                .trace(string("own")),
+        );
+        let named = watcher([func("::remote_ObjectReference_OnActivate")
+            .param("akSender", "ObjectReference")
+            .param("akActionRef", "ObjectReference")
+            .trace(id("self"))]);
+        let mut harness = harness([own, named]);
+        harness.attach(DOOR, "Door");
+        for key in ["w2", "w1"] {
+            harness.attach_with(key, "Watcher", &target());
+        }
+        harness.run();
+
+        assert_eq!(
+            activate_door(&mut harness),
+            ["own", "[Watcher <w2>]", "[Watcher <w1>]"]
+        );
+    }
+
+    #[test]
+    fn the_handler_of_the_most_derived_sender_type_is_chosen() {
+        let mut harness = scene(
+            [watcher([handler("ObjectReference"), handler("Actor")])],
+            &["w"],
+        );
+        harness.vm.register_form(&host_form(DOOR, "Actor"));
+
+        assert_eq!(
+            activate_door(&mut harness),
+            ["Actor", "[Actor <door>]", "[Actor <player>]"]
+        );
+    }
+
+    #[test]
+    fn an_unregistered_instance_no_longer_gets_the_event() {
+        let unregisters = [
+            func("OnLoad").method(
+                "UnregisterForRemoteEvent",
+                id("self"),
+                "::nonevar",
+                vec![id("::Target_var"), string("OnActivate")],
+            ),
+            func("OnLoad").method(
+                "UnregisterForAllRemoteEvents",
+                id("self"),
+                "::nonevar",
+                vec![],
+            ),
+            func("OnLoad").method("UnregisterForAllEvents", id("self"), "::nonevar", vec![]),
+        ];
+        for unregister in unregisters {
+            let mut harness = scene([watcher([handler("ObjectReference"), unregister])], &["w"]);
+            harness.post("OnLoad", "w", &[]);
+            harness.run();
+
+            assert_eq!(harness.vm.take_listen_changes(), [door_change(false)]);
+            assert_eq!(activate_door(&mut harness), Vec::<String>::new());
+        }
+    }
+
+    #[test]
+    fn a_detached_instance_loses_its_registrations() {
+        let mut harness = scene([watcher([handler("ObjectReference")])], &["w"]);
+
+        harness.vm.detach(&identity("w"));
+
+        assert_eq!(harness.vm.take_listen_changes(), [door_change(false)]);
+        assert_eq!(activate_door(&mut harness), Vec::<String>::new());
+        assert_eq!(harness.vm.stats().errors, 0);
+    }
+
+    #[test]
+    fn a_handler_of_one_state_takes_the_event_only_in_that_state() {
+        let arm =
+            func("OnLoad").method("GotoState", id("self"), "::nonevar", vec![string("Armed")]);
+        let builder = watcher([arm]).state("Armed", [handler("ObjectReference")]);
+        let mut harness = scene([builder], &["w"]);
+
+        assert_eq!(activate_door(&mut harness), Vec::<String>::new());
+        harness.post("OnLoad", "w", &[]);
+        harness.run();
+        assert_eq!(
+            activate_door(&mut harness),
+            [
+                "ObjectReference",
+                "[ObjectReference <door>]",
+                "[Actor <player>]"
+            ]
+        );
+    }
+
+    #[test]
+    fn registering_for_a_none_sender_returns_false_logs_and_the_script_continues() {
+        let builder = script("Watcher").parent("ObjectReference").function(
+            func("OnInit")
+                .local("ok", "Bool")
+                .method(
+                    "RegisterForRemoteEvent",
+                    id("self"),
+                    "ok",
+                    vec![none(), string("OnActivate")],
+                )
+                .trace(id("ok")),
+        );
+        let mut harness = harness([builder]);
+        harness.attach("w", "Watcher");
+
+        assert_eq!(traces(&harness.run()), ["False"]);
+        assert_eq!(harness.vm.stats().errors, 1);
+        assert_eq!(harness.vm.take_listen_changes(), []);
     }
 }

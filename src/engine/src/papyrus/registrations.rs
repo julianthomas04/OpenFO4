@@ -1,5 +1,5 @@
 //! Which script instances listen to the events of other objects: custom events a script sends
-//! (`RegisterForCustomEvent`).
+//! (`RegisterForCustomEvent`) and the engine's events of another form (`RegisterForRemoteEvent`).
 
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
@@ -11,6 +11,7 @@ use super::object::{FormHandle, InstanceId};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum Registry {
     Custom,
+    Remote,
 }
 
 /// An event of one sender, by the sender's form and the event name.
@@ -25,6 +26,9 @@ pub(crate) struct Registrations {
     listeners: HashMap<(Registry, Source), Vec<InstanceId>>,
     /// The sources each instance listens to, so a detach forgets them without a scan.
     by_listener: HashMap<InstanceId, Vec<(Registry, Source)>>,
+    /// Whether each remote source has listeners, for the sources that changed since the last
+    /// [`Registrations::take_listen_changes`]; a source back where it was is dropped.
+    listen_changes: HashMap<Source, bool>,
 }
 
 impl Registrations {
@@ -46,10 +50,14 @@ impl Registrations {
             return;
         }
         listeners.push(listener);
+        let first = listeners.len() == 1;
         self.by_listener
             .entry(listener)
             .or_default()
-            .push((registry, source));
+            .push((registry, source.clone()));
+        if first && registry == Registry::Remote {
+            self.note_listen_change(source, true);
+        }
     }
 
     /// Unregisters `listener` from `event` of `sender`; nothing changes when it was not
@@ -100,13 +108,39 @@ impl Registrations {
             .map_or(&[], Vec::as_slice)
     }
 
+    /// The remote sources that gained their first listener (`true`) or lost their last one
+    /// (`false`) since the last call, each once with where it ended up.
+    pub fn take_listen_changes(&mut self) -> Vec<(FormHandle, Name, bool)> {
+        self.listen_changes
+            .drain()
+            .map(|((form, event), listened)| (form, event, listened))
+            .collect()
+    }
+
     fn remove_listener(&mut self, key: (Registry, Source), listener: InstanceId) {
         let Entry::Occupied(mut entry) = self.listeners.entry(key) else {
             return;
         };
         entry.get_mut().retain(|id| *id != listener);
-        if entry.get().is_empty() {
-            entry.remove();
+        if !entry.get().is_empty() {
+            return;
+        }
+        let ((registry, source), _) = entry.remove_entry();
+        if registry == Registry::Remote {
+            self.note_listen_change(source, false);
+        }
+    }
+
+    /// A change is always to the opposite of the source's state at the last take or of the change
+    /// before it, so a second change before the take undoes the first.
+    fn note_listen_change(&mut self, source: Source, listened: bool) {
+        match self.listen_changes.entry(source) {
+            Entry::Occupied(entry) => {
+                entry.remove();
+            }
+            Entry::Vacant(entry) => {
+                entry.insert(listened);
+            }
         }
     }
 }
@@ -138,6 +172,10 @@ mod tests {
             registrations.listeners(Registry::Custom, SENDER, &Name::new("SENDER_event")),
             [listener(2), listener(1)]
         );
+        assert_eq!(
+            registrations.listeners(Registry::Remote, SENDER, &event()),
+            []
+        );
     }
 
     #[test]
@@ -154,5 +192,52 @@ mod tests {
             registrations.listeners(Registry::Custom, SENDER, &event()),
             [listener(1)]
         );
+    }
+
+    #[test]
+    fn forget_all_leaves_the_other_registry_alone() {
+        let mut registrations = Registrations::default();
+        registrations.listen(Registry::Custom, SENDER, &event(), listener(1));
+        registrations.listen(Registry::Remote, SENDER, &event(), listener(1));
+
+        registrations.forget_all(&[Registry::Remote], listener(1));
+
+        assert_eq!(
+            registrations.listeners(Registry::Custom, SENDER, &event()),
+            [listener(1)]
+        );
+        assert_eq!(
+            registrations.listeners(Registry::Remote, SENDER, &event()),
+            []
+        );
+    }
+
+    #[test]
+    fn listen_changes_report_the_first_and_last_remote_listener_once_each() {
+        let mut registrations = Registrations::default();
+        registrations.listen(Registry::Remote, SENDER, &event(), listener(1));
+        registrations.listen(Registry::Remote, SENDER, &event(), listener(2));
+        registrations.listen(Registry::Custom, SENDER, &event(), listener(3));
+        assert_eq!(
+            registrations.take_listen_changes(),
+            [(SENDER, event(), true)]
+        );
+
+        registrations.forget(Registry::Remote, SENDER, &event(), listener(1));
+        assert_eq!(registrations.take_listen_changes(), []);
+        registrations.forget(Registry::Remote, SENDER, &event(), listener(2));
+        assert_eq!(
+            registrations.take_listen_changes(),
+            [(SENDER, event(), false)]
+        );
+    }
+
+    #[test]
+    fn a_source_listened_and_forgotten_between_two_takes_reports_nothing() {
+        let mut registrations = Registrations::default();
+        registrations.listen(Registry::Remote, SENDER, &event(), listener(1));
+        registrations.forget_all(&[Registry::Remote, Registry::Custom], listener(1));
+
+        assert_eq!(registrations.take_listen_changes(), []);
     }
 }

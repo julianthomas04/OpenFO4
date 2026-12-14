@@ -35,6 +35,16 @@ pub struct VmStats {
     pub unbound_natives: BTreeMap<String, u64>,
 }
 
+/// A form whose event `event` gained its first script registered for it as a remote event
+/// (`listened`), or lost its last one. The host posts a listened event of a form even when the
+/// form has no scripts of its own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListenChange {
+    pub form: HostIdentity,
+    pub event: String,
+    pub listened: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 #[error("cannot attach the script {script}: {cause}")]
 pub struct AttachError {
@@ -111,18 +121,38 @@ impl ScriptVm {
             })
     }
 
-    /// Removes every script instance of the form; stacks running in them end.
+    /// Removes every script instance of the form; stacks running in them end and their
+    /// registrations for other objects' events are forgotten.
     pub fn detach(&mut self, form: &HostIdentity) {
         if let Some(handle) = self.machine.world.forms.find(form) {
             self.machine.detach(handle);
         }
     }
 
-    /// Sends an event to every script attached to the form; a form without scripts ignores it.
+    /// Sends an event to every script attached to the form, then to every script registered for
+    /// it as a remote event (see [`ScriptVm::take_listen_changes`]); a form neither has ignores
+    /// it, as does a form the machine never saw.
     pub fn post_event(&mut self, event: &str, target: &HostIdentity, args: &[Value]) {
         if let Some(handle) = self.machine.world.forms.find(target) {
             self.machine.post_event(handle, &Name::new(event), args);
         }
+    }
+
+    /// The forms and events whose remote registrations changed between none and some since the
+    /// last call, each once with where it ended up, in no particular order. The host keeps the
+    /// listened pairs to know which events of forms without scripts to post.
+    pub fn take_listen_changes(&mut self) -> Vec<ListenChange> {
+        let world = &mut self.machine.world;
+        world
+            .registrations
+            .take_listen_changes()
+            .into_iter()
+            .map(|(form, event, listened)| ListenChange {
+                form: world.forms.get(form).identity.clone(),
+                event: event.to_string(),
+                listened,
+            })
+            .collect()
     }
 
     /// Resumes the stack waiting on a host-completed latent call with the call's result.
