@@ -164,6 +164,14 @@ pub(super) fn feed_wheel(
     }
 }
 
+/// Walk-mode play with the HUD shown, the surroundings in which the list takes input.
+#[cfg(test)]
+pub(super) const LIVE: Surroundings = Surroundings {
+    walk_mode: true,
+    gameplay_input: true,
+    hud_visible: true,
+};
+
 #[cfg(test)]
 mod tests {
     use winit::event::WindowEvent;
@@ -259,12 +267,6 @@ mod tests {
 
         assert_eq!(transfer_key_codes(&layout).unwrap(), [KeyCode::KeyR]);
     }
-
-    const LIVE: Surroundings = Surroundings {
-        walk_mode: true,
-        gameplay_input: true,
-        hud_visible: true,
-    };
 
     /// The game in walk-mode play with the HUD shown: the open menu and the list are the sim's;
     /// the menu list's scroll is recorded.
