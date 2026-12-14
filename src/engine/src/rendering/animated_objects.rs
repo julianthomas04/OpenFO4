@@ -584,6 +584,28 @@ impl AnimatedObjects {
         Ok(played)
     }
 
+    /// Opens (`open`) or closes the object, unless it is already on its way there or there:
+    /// reverses one moving the other way. True when it set out.
+    pub fn move_to(&mut self, entity: EntityId, open: bool) -> Result<bool, ActivationError> {
+        let target = if open {
+            DoorState::Open
+        } else {
+            DoorState::Closed
+        };
+        let already = self
+            .states
+            .get(&entity)
+            .filter(|state| state.activatable)
+            .ok_or(ActivationError::NotResident(entity))?
+            .target
+            == target;
+        if already {
+            return Ok(false);
+        }
+        self.toggle(entity, None)?;
+        Ok(true)
+    }
+
     /// Advances every playing clip by `dt`. Costs nothing when none plays.
     pub fn tick(&mut self, dt: f32) {
         self.updated.clear();
@@ -1018,6 +1040,25 @@ mod tests {
         objects.toggle(refr_entity_id("d"), None).unwrap();
         tick_for(&mut objects, 5);
         assert!((x_of(&objects, "d") - 0.5).abs() < 1e-4);
+    }
+
+    #[test]
+    fn moving_to_a_side_sets_out_only_when_the_object_is_not_bound_there() {
+        let rig = rig(&[("Open", Cycle::Clamp), ("Close", Cycle::Clamp)]);
+        let mut objects = AnimatedObjects::default();
+        objects.apply_events(vec![placed("c", &rig, true)]);
+        let lid = refr_entity_id("c");
+
+        assert!(!objects.move_to(lid, false).unwrap(), "already closed");
+        assert!(objects.move_to(lid, true).unwrap());
+        assert!(!objects.move_to(lid, true).unwrap(), "already opening");
+        tick_for(&mut objects, 20);
+        assert!(!objects.move_to(lid, true).unwrap(), "already open");
+        assert!(objects.move_to(lid, false).unwrap());
+        assert!(matches!(
+            objects.move_to(refr_entity_id("elsewhere"), true),
+            Err(ActivationError::NotResident(_))
+        ));
     }
 
     #[test]

@@ -5358,6 +5358,23 @@ impl State {
             .container_menu()
             .and_then(|menu| menu.open_sound.map(str::to_owned));
         self.queue_sound(open_sound);
+        self.move_container_lid(true);
+    }
+
+    /// Opens or closes the lid of the container the transfer screen shows, where its model has
+    /// one. Assumption, unmeasured, pending vanilla capture: the lid opens with the screen and
+    /// closes with it, and the quick-loot list never moves it.
+    fn move_container_lid(&mut self, open: bool) {
+        let Some(ref_key) = self.sim.container_menu_ref() else {
+            return;
+        };
+        let entity = refr_entity_id(ref_key);
+        if !self.animated_objects.contains(entity) {
+            return;
+        }
+        if let Err(error) = self.animated_objects.move_to(entity, open) {
+            tracing::warn!("container lid of {ref_key}: {error}");
+        }
     }
 
     /// Closes the transfer screen with the container's close sound.
@@ -5366,6 +5383,7 @@ impl State {
             .sim
             .container_menu()
             .and_then(|menu| menu.close_sound.map(str::to_owned));
+        self.move_container_lid(false);
         if self.sim.close_container_menu() {
             self.queue_sound(close_sound);
         }
