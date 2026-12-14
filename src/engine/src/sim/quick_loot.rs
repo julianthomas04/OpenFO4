@@ -3,6 +3,8 @@
 //! names the aimed container once per aim change and draws from [`QuickLootSnapshot`]; the
 //! contents live in the container store, whose order the transfer screen sorts on its own.
 
+use std::cmp::Reverse;
+
 use super::containers::ContainerTakeError;
 use super::inventory::{InventoryCategory, InventoryItem, ItemId};
 use super::pipboy::CAPS_FORM_KEY;
@@ -82,10 +84,16 @@ const NAME_ORDER_FROM_STACKS: usize = 15;
 
 /// The stacks of `contents` in the order the list shows them.
 ///
-/// Fewer than [`NAME_ORDER_FROM_STACKS`] stacks: by [`list_rank`], and inside a rank in store
-/// order. Assumption, unmeasured: the order inside a type. Job `20261214-2051-cl_quick_order2`
-/// (frames `o2_n14_*`) shows ammunition and miscellaneous items by value descending and aid by
-/// form id ascending, which the store order does not reproduce; no rule is fitted to it.
+/// Fewer than [`NAME_ORDER_FROM_STACKS`] stacks: by [`list_rank`], and inside a rank by item
+/// value descending, the value of one unit as the record stores it (`InventoryItem::value`, the
+/// base value; no modifier applies to it here). Measured in the original (class b): job
+/// `20261214-2051-cl_quick_order2` (14 stacks, frames `o2_n14_*`) and job
+/// `20261214-2233-cl_within_type` (5 aid stacks, frames `wt_top`, `wt_down_01..05`).
+///
+/// Known open difference, not fitted: in both jobs the stack 00023736 leads the aid rows although
+/// 00023742 has the higher value; the cause is being researched, so this order does not
+/// reproduce that one stack's place. Assumption, unmeasured: stacks of equal value keep store
+/// order (no measured list holds two of one value inside a type).
 ///
 /// [`NAME_ORDER_FROM_STACKS`] stacks or more: by item name ascending, ignoring type. Assumption,
 /// unmeasured: the comparison is of the name's characters as bytes (the measured names order
@@ -96,7 +104,7 @@ fn list_rows(contents: &[InventoryItem]) -> Vec<&InventoryItem> {
     if rows.len() >= NAME_ORDER_FROM_STACKS {
         rows.sort_by(|a, b| a.name.cmp(&b.name));
     } else {
-        rows.sort_by_key(|stack| list_rank(stack));
+        rows.sort_by_key(|stack| (list_rank(stack), Reverse(stack.value)));
     }
     rows
 }
@@ -358,24 +366,50 @@ pub(crate) mod tests {
     /// A world whose test bin holds `stock` (record, name, category, count), in this store order,
     /// not yet aimed at.
     fn world_with_stocked_bin(stock: &[(&str, &str, InventoryCategory, u32)]) -> SimWorld {
+        let valued: Vec<_> = stock
+            .iter()
+            .map(|&(form_key, name, category, count)| {
+                (
+                    form_key,
+                    name,
+                    category,
+                    count,
+                    definition(form_key, name).value,
+                )
+            })
+            .collect();
+        world_with_valued_bin(&valued)
+    }
+
+    /// [`world_with_stocked_bin`] with the value of one unit of each stack as a fifth field.
+    fn world_with_valued_bin(stock: &[(&str, &str, InventoryCategory, u32, u32)]) -> SimWorld {
         let mut sim = world_with(&[]);
         sim.set_pipboy_catalog(Arc::new(PipBoyCatalog {
             items: stock
                 .iter()
-                .map(|&(form_key, name, category, _)| ItemDefinition {
+                .map(|&(form_key, name, category, _, value)| ItemDefinition {
                     category,
+                    value,
                     ..definition(form_key, name)
                 })
                 .collect(),
             ..PipBoyCatalog::default()
         }));
+        install_bin(
+            &mut sim,
+            stock.iter().map(|&(item, _, _, count, _)| (item, count)),
+        );
+        sim
+    }
+
+    /// Installs the test bin holding `entries` (record, count) in this store order.
+    fn install_bin<'a>(sim: &mut SimWorld, entries: impl Iterator<Item = (&'a str, u32)>) {
         let bin = ContainerDefinition {
             form_key: BIN.to_owned(),
             editor_id: None,
             name: Some("Test Bin".to_owned()),
-            entries: stock
-                .iter()
-                .map(|&(item, _, _, count)| ContainerEntry {
+            entries: entries
+                .map(|(item, count)| ContainerEntry {
                     item: item.to_owned(),
                     count,
                 })
@@ -389,7 +423,17 @@ pub(crate) mod tests {
             Arc::default(),
             1,
         ));
-        sim
+    }
+
+    /// The form keys of the stacks the list shows, in its order, after aiming at the test bin.
+    fn listed_keys(mut sim: SimWorld) -> Vec<String> {
+        sim.set_aimed_container(Some(aimed(BIN_REF, BIN)));
+        sim.quick_loot()
+            .expect("a container is looked into")
+            .stacks
+            .iter()
+            .map(|stack| stack.form_key.clone().expect("a stack of a record"))
+            .collect()
     }
 
     pub(crate) fn world_looking_into_bin() -> SimWorld {
@@ -463,8 +507,118 @@ pub(crate) mod tests {
         ("0AB017:Test.esm", "Mod Barrel", InventoryCategory::Mods, 1),
     ];
 
+    const RAD_X: &str = "024057:Test.esm";
+    const BERRY_MENTATS: &str = "0518BB:Test.esm";
+    const NUKA_COLA: &str = "04835D:Test.esm";
+    const RAD_AWAY: &str = "023742:Test.esm";
+
+    /// The four aid stacks of job `20261214-2233-cl_within_type` whose measured order is by value
+    /// descending, with the values the records carry, in a store order that is not that order.
+    fn aid_stock() -> [(&'static str, &'static str, InventoryCategory, u32, u32); 4] {
+        [
+            (NUKA_COLA, "a", InventoryCategory::Aid, 1, 20),
+            (BERRY_MENTATS, "b", InventoryCategory::Aid, 1, 60),
+            (RAD_AWAY, "c", InventoryCategory::Aid, 1, 80),
+            (RAD_X, "d", InventoryCategory::Aid, 1, 40),
+        ]
+    }
+
     #[test]
-    fn the_list_orders_ammunition_aid_weapons_apparel_then_miscellaneous_in_store_order() {
+    fn aid_stacks_list_by_value_descending() {
+        let keys = listed_keys(world_with_valued_bin(&aid_stock()));
+
+        assert_eq!(keys, [RAD_AWAY, BERRY_MENTATS, RAD_X, NUKA_COLA]);
+    }
+
+    #[test]
+    fn value_orders_inside_a_type_only_and_the_type_still_comes_first() {
+        let keys = listed_keys(world_with_valued_bin(&[
+            (
+                "0AB021:Test.esm",
+                "cheap junk",
+                InventoryCategory::Junk,
+                1,
+                1,
+            ),
+            (
+                "0AB022:Test.esm",
+                "dear junk",
+                InventoryCategory::Junk,
+                1,
+                90,
+            ),
+            (
+                "0AB023:Test.esm",
+                "cheap ammo",
+                InventoryCategory::Ammo,
+                1,
+                1,
+            ),
+        ]));
+
+        assert_eq!(
+            keys,
+            ["0AB023:Test.esm", "0AB022:Test.esm", "0AB021:Test.esm"]
+        );
+    }
+
+    #[test]
+    fn stacks_of_equal_value_inside_a_type_keep_store_order() {
+        let keys = listed_keys(world_with_valued_bin(&[
+            ("0AB031:Test.esm", "second", InventoryCategory::Aid, 1, 30),
+            ("0AB032:Test.esm", "dearest", InventoryCategory::Aid, 1, 50),
+            ("0AB030:Test.esm", "first", InventoryCategory::Aid, 1, 30),
+        ]));
+
+        assert_eq!(
+            keys,
+            ["0AB032:Test.esm", "0AB031:Test.esm", "0AB030:Test.esm"]
+        );
+    }
+
+    /// Job `20261214-2051-cl_quick_order2`'s 14-stack list, from the installed records, stored in
+    /// reverse of the measured order, compared by (type, value) of each row. Left out: the
+    /// stacks 00023736 and 00023742 (00023736 leads the aid rows against value order, an open
+    /// difference), and the order of equal values, which is unmeasured (the measured order of the
+    /// pairs 0001F66A and 0001F276, and 0001F92F and 00059AF8, is not store order).
+    #[test]
+    #[ignore = "needs a converted installation (OPENFO4_INSTALL_DIR or OPENFO4_DB)"]
+    fn the_installed_fourteen_stack_list_follows_the_measured_order_by_type_and_value() {
+        const MEASURED: [&str; 14] = [
+            "01F673", "01F66A", "01F276", "04CE87", "023736", "023742", "024057", "04835D",
+            "05821E", "060E88", "059B02", "04835A", "01F92F", "059AF8",
+        ];
+        const OPEN_DIFFERENCE: [&str; 2] = ["023736", "023742"];
+        let key = |id: &str| format!("{id}:Fallout4.esm");
+        let db = crate::assets::db::test_support::installed_database();
+        let catalog = Arc::new(crate::assets::pipboy_catalog::load_pipboy_catalog(&db).unwrap());
+        let type_and_value = |form_key: &str| {
+            let item = catalog.item(form_key).expect("an installed item");
+            (item.category, item.value)
+        };
+        let mut sim = world_with(&[]);
+        sim.set_pipboy_catalog(Arc::clone(&catalog));
+        let stored: Vec<String> = MEASURED.iter().rev().map(|id| key(id)).collect();
+        install_bin(&mut sim, stored.iter().map(|item| (item.as_str(), 1)));
+
+        let keys = listed_keys(sim);
+
+        let compared = |form_keys: Vec<String>| -> Vec<_> {
+            form_keys
+                .iter()
+                .filter(|form_key| !OPEN_DIFFERENCE.iter().any(|id| **form_key == key(id)))
+                .map(|form_key| type_and_value(form_key))
+                .collect()
+        };
+        assert_eq!(keys.len(), MEASURED.len());
+        assert_eq!(
+            compared(keys),
+            compared(MEASURED.iter().map(|id| key(id)).collect())
+        );
+    }
+
+    #[test]
+    fn the_list_orders_ammunition_aid_weapons_apparel_then_miscellaneous_by_type() {
         let mut sim = world_with_stocked_bin(&MIXED_STOCK);
         sim.set_aimed_container(Some(aimed(BIN_REF, BIN)));
 
