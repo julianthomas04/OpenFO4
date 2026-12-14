@@ -1,7 +1,7 @@
 //! Every quest rule the data does not settle, one function each. Each body is the first reading;
 //! each is to measure against vanilla, and a measurement changes only the body.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use super::events::ObjectiveFlags;
 use super::keys::{RefKey, ScriptRef};
@@ -199,29 +199,75 @@ pub(crate) fn game_month_value(clock_month: u8) -> f32 {
 
 // Alias fills and the world facts they read.
 
-/// To measure: whether a forced reference is refused when it is initially disabled, dead or
-/// reserved and the alias lacks the matching Allow flag, as every other reference fill is.
-/// First reading: yes. Against it: four start-game quests force a reference that starts
-/// disabled without Allow Disabled; for it: most forced aliases on such references carry the
-/// flag.
+/// To measure in vanilla: whether a forced reference is refused when it is initially disabled,
+/// dead or reserved and the alias lacks the matching Allow flag, as every other reference fill
+/// is. First reading: yes. The data does not decide it: 170 forced aliases name a reference that
+/// starts hidden; 135 carry Allow Disabled, which argues the flag is needed for the check to
+/// pass, and 33 (7 of them in start-game quests) do not, which argues the check is not applied
+/// to forced aliases. 3 forced aliases name an actor that starts dead, 2 of them with Allow Dead.
+/// With the rule on, those 33 aliases block their quest. Measure first on one of the 7
+/// start-game quests.
 pub(crate) fn forced_fill_checks_state() -> bool {
     true
+}
+
+/// To measure in vanilla: whether an external alias is refused a reference that is initially
+/// disabled, dead or reserved when it lacks the matching Allow flag. First reading: no; the
+/// source alias already passed its own checks, and its own quest's reservation is not another
+/// quest's. Against it: 3 of the 376 external reference aliases name a source that reserves
+/// without Allow Reserved of its own.
+pub(crate) fn external_fill_checks_state() -> bool {
+    false
+}
+
+/// To measure: whether a unique-actor alias counts the placements of the actor that start
+/// disabled. First reading: yes, so an actor placed twice is ambiguous even when one placement
+/// starts disabled.
+pub(crate) fn unique_actor_counts_disabled() -> bool {
+    true
+}
+
+/// To measure: the locations whose keywords `LocationHasKeyword` reads. First reading: the
+/// location's own keywords only, none of its ancestors'.
+pub(crate) fn location_keyword_scope(location: &str) -> [&str; 1] {
+    [location]
+}
+
+/// To measure: whether `LocationHasRefType` is true. First reading: some reference of the type is
+/// found by the location search order, so the descendants' lists count.
+pub(crate) fn location_has_ref_type(found: &[RefKey]) -> bool {
+    !found.is_empty()
+}
+
+/// To measure: whether an `IsLinkedTo` that names no keyword matches any link to the target.
+/// First reading: no; it matches only a link that has no keyword either. The alias conditions
+/// always name a keyword (2272 of 2272), so only other tables can tell.
+pub(crate) fn link_keyword_matches(link: Option<&str>, asked: Option<&str>) -> bool {
+    link == asked
+}
+
+/// To measure: what `GetIsID` compares. First reading: the base form of the reference, not the
+/// reference itself.
+pub(crate) fn is_id_subject<'a>(base: &'a str, _reference: &str) -> &'a str {
+    base
 }
 
 /// To measure: the locations a search for a reference type in a location covers, in order.
 /// First reading: the location, then its descendants breadth first, children in form key order.
 /// A parent's static list does not repeat its children's entries, so a search of the location
-/// alone would never find a marker that stands in a child.
+/// alone would never find a marker that stands in a child. `LocationHasRefType` reads the same
+/// order, so a change here moves that answer too.
 pub(crate) fn location_search_order(
     location: &str,
     children: impl Fn(&str) -> Vec<String>,
 ) -> Vec<String> {
     let mut order = vec![location.to_owned()];
+    let mut seen: HashSet<String> = HashSet::from([location.to_owned()]);
     let mut next = 0;
     while let Some(current) = order.get(next).cloned() {
         let mut found = children(&current);
         found.sort();
-        found.retain(|child| !order.contains(child));
+        found.retain(|child| seen.insert(child.clone()));
         order.extend(found);
         next += 1;
     }

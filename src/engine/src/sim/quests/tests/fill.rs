@@ -231,7 +231,7 @@ fn an_actor_that_starts_dead_needs_allow_dead() {
 
     let outcomes = decisions(&mut harness, Q1);
 
-    assert_eq!(outcomes[&1], failed(FillFailure::NoMatch));
+    assert_eq!(outcomes[&1], failed(FillFailure::Dead));
     assert_eq!(outcomes[&2], filled_actor(R1));
 }
 

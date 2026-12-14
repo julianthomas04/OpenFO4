@@ -319,14 +319,17 @@ impl WorldFacts {
     }
 
     pub(crate) fn location_has_keyword(&self, location: &str, keyword: &str) -> Option<bool> {
-        self.locations
-            .get(location)
-            .map(|facts| facts.keywords.contains(keyword))
+        self.has_location(location).then(|| {
+            rules::location_keyword_scope(location)
+                .iter()
+                .filter_map(|scope| self.locations.get(*scope))
+                .any(|facts| facts.keywords.contains(keyword))
+        })
     }
 
     pub(crate) fn location_has_ref_type(&self, location: &str, ref_type: &str) -> Option<bool> {
         self.has_location(location)
-            .then(|| !self.references_of_type(location, ref_type).is_empty())
+            .then(|| rules::location_has_ref_type(&self.references_of_type(location, ref_type)))
     }
 
     pub(crate) fn has_ref_type(&self, reference: &str, ref_type: &str) -> Option<bool> {
@@ -346,7 +349,7 @@ impl WorldFacts {
         let links = self.linked_refs.as_ref()?;
         Some(links.get(reference).is_some_and(|links| {
             links.iter().any(|(link_keyword, link_target)| {
-                link_keyword.as_deref() == keyword && link_target == target
+                rules::link_keyword_matches(link_keyword.as_deref(), keyword) && link_target == target
             })
         }))
     }

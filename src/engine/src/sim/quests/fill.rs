@@ -53,8 +53,8 @@ pub(crate) enum FillOutcome {
 }
 
 /// Fills in record order. An alias that reads another alias of the same quest reads the
-/// decision made before it; the data names only earlier aliases, except 12 closest-to anchors,
-/// which therefore read as empty.
+/// decision made before it; a closest-to anchor that is not an earlier alias therefore reads as
+/// empty.
 pub(crate) struct DataFiller;
 
 impl AliasFiller for DataFiller {
@@ -105,7 +105,8 @@ impl RunOn for FillBindings<'_> {
 enum Verdict {
     Pass,
     Fail,
-    /// A condition could not be answered and nothing else passed; the function that could not.
+    /// A condition could not be answered and an answer could make the list pass; the function
+    /// that could not be answered.
     Unanswered(u16),
 }
 
@@ -131,7 +132,7 @@ impl Fill<'_> {
                 rules::forced_fill_checks_state(),
             ),
             (AliasFill::UniqueActor { actor }, _) => {
-                match self.request.world.actors_of(actor).as_slice() {
+                match self.unique_actor_placements(actor).as_slice() {
                     [] => FillOutcome::Failed(FillFailure::NoMatch),
                     [reference] => self.fixed_reference(reference, true),
                     several => FillOutcome::Failed(FillFailure::Ambiguous {
@@ -163,6 +164,19 @@ impl Fill<'_> {
         }
     }
 
+    fn unique_actor_placements(&self, actor: &str) -> Vec<RefKey> {
+        let world = self.request.world;
+        let mut placements = world.actors_of(actor);
+        if !rules::unique_actor_counts_disabled() {
+            placements.retain(|reference| {
+                world
+                    .reference(reference.as_str())
+                    .is_none_or(|placed| !placed.initially_hidden)
+            });
+        }
+        placements
+    }
+
     fn own_alias(&self, alias_id: u32) -> AliasKey {
         AliasKey::new(self.quest.clone(), alias_id)
     }
@@ -178,8 +192,10 @@ impl Fill<'_> {
         );
         match (evaluation.passed, evaluation.unanswered.first()) {
             (true, _) => Verdict::Pass,
-            (false, None) => Verdict::Fail,
-            (false, Some(unanswered)) => Verdict::Unanswered(unanswered.function),
+            (false, Some(unanswered)) if evaluation.could_pass => {
+                Verdict::Unanswered(unanswered.function)
+            }
+            (false, _) => Verdict::Fail,
         }
     }
 
@@ -201,7 +217,7 @@ impl Fill<'_> {
                 return Err(FillFailure::InitiallyDisabled);
             }
             if placed.dead == Some(true) && !self.alias.allow_dead() {
-                return Err(FillFailure::NoMatch);
+                return Err(FillFailure::Dead);
             }
         }
         if self
@@ -246,7 +262,9 @@ impl Fill<'_> {
             .and_then(|state| state.aliases.get(&alias_id));
         match (held, self.alias.kind) {
             (Some(AliasContent::Ref(reference)), AliasKind::Reference) => {
-                if let Err(failure) = self.available(&reference.key) {
+                if rules::external_fill_checks_state()
+                    && let Err(failure) = self.available(&reference.key)
+                {
                     return FillOutcome::Failed(failure);
                 }
                 let content = AliasContent::Ref(reference.clone());
@@ -380,14 +398,18 @@ impl Fill<'_> {
     }
 
     /// The first candidate, in the given order, that may fill the alias and passes its
-    /// conditions. A candidate whose conditions cannot be answered ends the search unanswered:
-    /// it may be the one vanilla picks. Allow Reuse In Quest limits only searches: the data has
+    /// conditions. A candidate whose conditions cannot be answered, and could pass with an
+    /// answer, ends the search unanswered: it may be the one vanilla picks. When every candidate
+    /// was skipped for its state, the first skip reason is the failure. Allow Reuse In Quest limits only searches: the data has
     /// forced and unique-actor aliases that repeat a reference of the same quest without it.
     fn first_reference(&self, candidates: Vec<RefKey>) -> FillOutcome {
+        let mut first_skip = None;
         for candidate in candidates {
-            if (!self.alias.allow_reuse_in_quest() && self.used_in_quest(&candidate))
-                || self.available(&candidate).is_err()
-            {
+            if !self.alias.allow_reuse_in_quest() && self.used_in_quest(&candidate) {
+                continue;
+            }
+            if let Err(skip) = self.available(&candidate) {
+                first_skip.get_or_insert(skip);
                 continue;
             }
             match self.verdict(Subject::Reference(candidate.as_str())) {
@@ -400,7 +422,7 @@ impl Fill<'_> {
                 }
             }
         }
-        FillOutcome::Failed(FillFailure::NoMatch)
+        FillOutcome::Failed(first_skip.unwrap_or(FillFailure::NoMatch))
     }
 }
 

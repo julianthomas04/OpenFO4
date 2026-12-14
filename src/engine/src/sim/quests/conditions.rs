@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 
 use super::QuestSystem;
 use super::keys::{QuestKey, RefKey};
+use super::rules;
 use super::script_vars::ScriptContext;
 use super::state::{AliasContent, QuestState};
 use super::world_facts::{ReferenceLocation, WorldFacts};
@@ -102,7 +103,8 @@ impl ConditionContext for QuestConditionView<'_> {
         if reference == PLAYER_REF {
             return Some(PLAYER_BASE);
         }
-        Some(self.facts.reference(reference)?.base.as_str())
+        let base = self.facts.reference(reference)?.base.as_str();
+        Some(rules::is_id_subject(base, reference))
     }
 
     fn reference_has_ref_type(&self, reference: &str, ref_type: &str) -> Option<bool> {

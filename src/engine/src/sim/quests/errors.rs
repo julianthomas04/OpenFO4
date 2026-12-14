@@ -86,6 +86,8 @@ pub enum FillFailure {
         matches: usize,
     },
     InitiallyDisabled,
+    /// The reference is an actor that starts dead.
+    Dead,
     Reserved,
     SourceEmpty {
         alias: AliasKey,
@@ -102,6 +104,7 @@ impl fmt::Display for FillFailure {
             Self::NoMatch => f.write_str("nothing matches"),
             Self::Ambiguous { matches } => write!(f, "{matches} candidates match"),
             Self::InitiallyDisabled => f.write_str("the reference is initially disabled"),
+            Self::Dead => f.write_str("the reference starts dead"),
             Self::Reserved => f.write_str("the reference is reserved by another quest"),
             Self::SourceEmpty { alias } => write!(f, "alias {alias} it reads from is empty"),
             Self::NotPassed { function } => {

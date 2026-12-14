@@ -82,6 +82,9 @@ pub struct Unanswered {
 #[derive(Debug, Default, PartialEq)]
 pub struct Evaluation {
     pub passed: bool,
+    /// Whether some answer to the unanswered conditions would pass the list: the grouping with
+    /// each unanswered condition counted as passed. False means no answer could pass it.
+    pub could_pass: bool,
     /// In list order.
     pub unanswered: Vec<Unanswered>,
 }
@@ -124,12 +127,15 @@ fn flag_value(answer: Option<bool>, function: u16) -> Result<f32, ConditionError
         .ok_or(ConditionError::UnsupportedFunction(function))
 }
 
-/// The reference other than the player a player-place function runs on; `None` reads the player,
-/// which is also how a run-on value this evaluator does not resolve has always been read.
-fn other_reference<'a>(condition: &'a Condition, run_on: &'a dyn RunOn) -> Option<&'a str> {
-    match run_on_target(condition, run_on) {
-        Ok(Subject::Reference(reference)) if reference != PLAYER_REF => Some(reference),
-        _ => None,
+/// The reference other than the player a player-place function runs on; `None` reads the player.
+/// A run-on that names something this evaluation cannot resolve is an error, not the player.
+fn other_reference<'a>(
+    condition: &'a Condition,
+    run_on: &'a dyn RunOn,
+) -> Result<Option<&'a str>, ConditionError> {
+    match run_on_target(condition, run_on)? {
+        Subject::Reference(reference) if reference != PLAYER_REF => Ok(Some(reference)),
+        _ => Ok(None),
     }
 }
 
@@ -142,7 +148,7 @@ fn function_value(
         return value;
     }
     let function = condition.function;
-    if let Some(reference) = other_reference(condition, run_on) {
+    if let Some(reference) = other_reference(condition, run_on)? {
         return match function {
             GET_IN_CELL => flag_value(
                 ctx.reference_in_cell(reference, quest_param(condition)?),
@@ -286,17 +292,31 @@ pub fn evaluate_on(
     ctx: &dyn ConditionContext,
     run_on: &dyn RunOn,
 ) -> Evaluation {
-    let mut unanswered = Vec::new();
-    let passed = grouped(conditions, |condition| {
-        evaluate_one(condition, ctx, run_on).unwrap_or_else(|error| {
-            unanswered.push(Unanswered {
+    let results: Vec<Result<bool, ConditionError>> = conditions
+        .iter()
+        .map(|condition| evaluate_one(condition, ctx, run_on))
+        .collect();
+    let mut answers = results.iter();
+    let passed = grouped(conditions, |_| matches!(answers.next(), Some(Ok(true))));
+    let mut answers = results.iter();
+    let could_pass = grouped(conditions, |_| {
+        matches!(answers.next(), Some(Ok(true) | Err(_)))
+    });
+    let unanswered = conditions
+        .iter()
+        .zip(results)
+        .filter_map(|(condition, result)| {
+            result.err().map(|error| Unanswered {
                 function: condition.function,
                 error,
-            });
-            false
+            })
         })
-    });
-    Evaluation { passed, unanswered }
+        .collect();
+    Evaluation {
+        passed,
+        could_pass,
+        unanswered,
+    }
 }
 
 #[cfg(test)]

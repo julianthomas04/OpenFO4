@@ -74,14 +74,15 @@ struct TokenSource<'a> {
 }
 
 impl TokenValues for TokenSource<'_> {
-    /// The value the quest snapshotted for its text, else the live one.
+    /// The value the quest snapshotted for its text, else the live one. The token names the
+    /// global by editor id, the stores by form key.
     fn global(&self, name: &str) -> Option<String> {
-        let snapshot = self.instance_globals.and_then(|snapshots| {
-            let form_key = self.world.globals.lookup_key(name)?;
-            snapshots.get(form_key).copied()
-        });
+        let form_key = self.world.globals.lookup_key(name)?;
+        let snapshot = self
+            .instance_globals
+            .and_then(|snapshots| snapshots.get(form_key).copied());
         snapshot
-            .or_else(|| self.world.global_value(name).ok())
+            .or_else(|| self.world.global_value(form_key).ok())
             .map(format_global)
     }
 

@@ -53,7 +53,8 @@ pub const LOCATION_HAS_REF_TYPE: u16 = 563;
 pub const IS_LINKED_TO: u16 = 650;
 pub const GET_VM_SCRIPT_VARIABLE: u16 = 660;
 
-/// Mutagen's `MaleFemaleGender.Female`, the `GetIsSex` parameter for female.
+/// Mutagen's `MaleFemaleGender` values, the `GetIsSex` parameter.
+const SEX_MALE: i64 = 0;
 const SEX_FEMALE: i64 = 1;
 
 /// Who the condition runs on.
@@ -203,8 +204,13 @@ fn target_answer(
                 .param1
                 .num
                 .ok_or_else(|| bad_parameter(condition, 1, "a sex"))?;
+            let wanted_female = match sex {
+                SEX_MALE => false,
+                SEX_FEMALE => true,
+                _ => return Err(bad_parameter(condition, 1, "a sex")),
+            };
             ctx.actor_is_female(reference(condition, target)?)
-                .map(|female| female == (sex == SEX_FEMALE))
+                .map(|female| female == wanted_female)
         }
         GET_IS_VOICE_TYPE => {
             voice_type_matches(ctx, reference(condition, target)?, record(condition, 1)?)
