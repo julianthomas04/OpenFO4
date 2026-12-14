@@ -69,12 +69,35 @@ fn list_rank(stack: &InventoryItem) -> u8 {
     }
 }
 
-/// The stacks of `contents` in the order the list shows them: by [`list_rank`], and inside a rank
-/// in store order. Assumption, unmeasured: the order inside a type; no rule found so far fits
-/// every list of the original, and the capture job `cl_quick_order` is to decide it.
+/// The fewest stacks at which the list is ordered by item name alone, ignoring type. Measured
+/// in the original (class b): job `20261214-2051-cl_quick_order2` showed 14 stacks in type order
+/// (frames `o2_n14_*`) and 15 stacks in name order (frames `o2_n15_*`); job
+/// `20261214-1944-cl_quick_order` showed 16 and 20 stacks in name order (frames `o16_top`, `o20_*`).
+/// The game's setting `uQCInventorySortThreshold:Interface` is where the original takes it from;
+/// its value cannot be read (the console prints UNKNOWN TYPE), so the comparison's sign and the
+/// setting's value are not separable from these frames: only the switch between 14 and 15 is
+/// measured. Assumption, unmeasured: that the switch counts stacks and not their content (14 to 15
+/// adds one stack, and the content changes with it).
+const NAME_ORDER_FROM_STACKS: usize = 15;
+
+/// The stacks of `contents` in the order the list shows them.
+///
+/// Fewer than [`NAME_ORDER_FROM_STACKS`] stacks: by [`list_rank`], and inside a rank in store
+/// order. Assumption, unmeasured: the order inside a type. Job `20261214-2051-cl_quick_order2`
+/// (frames `o2_n14_*`) shows ammunition and miscellaneous items by value descending and aid by
+/// form id ascending, which the store order does not reproduce; no rule is fitted to it.
+///
+/// [`NAME_ORDER_FROM_STACKS`] stacks or more: by item name ascending, ignoring type. Assumption,
+/// unmeasured: the comparison is of the name's characters as bytes (the measured names order
+/// alike case-insensitively), and stacks with the same name keep store order (no measured list
+/// holds two).
 fn list_rows(contents: &[InventoryItem]) -> Vec<&InventoryItem> {
     let mut rows: Vec<&InventoryItem> = contents.iter().collect();
-    rows.sort_by_key(|stack| list_rank(stack));
+    if rows.len() >= NAME_ORDER_FROM_STACKS {
+        rows.sort_by(|a, b| a.name.cmp(&b.name));
+    } else {
+        rows.sort_by_key(|stack| list_rank(stack));
+    }
     rows
 }
 
@@ -459,6 +482,77 @@ pub(crate) mod tests {
                 "Mod Barrel"
             ]
         );
+    }
+
+    /// A bin of `junk` miscellaneous stacks named "Junk 00", "Junk 01" and so on, in store order,
+    /// followed by one ammunition stack named "Zed Pellet", aimed at; its list's names.
+    fn names_listed_for(junk: usize) -> Vec<String> {
+        let mut stock: Vec<(String, String, InventoryCategory, u32)> = (0..junk)
+            .map(|index| {
+                (
+                    format!("0AB1{index:02}:Test.esm"),
+                    format!("Junk {index:02}"),
+                    InventoryCategory::Junk,
+                    1,
+                )
+            })
+            .collect();
+        stock.push((
+            "0AB1FF:Test.esm".to_owned(),
+            "Zed Pellet".to_owned(),
+            InventoryCategory::Ammo,
+            3,
+        ));
+        let borrowed: Vec<(&str, &str, InventoryCategory, u32)> = stock
+            .iter()
+            .map(|(key, name, category, count)| (key.as_str(), name.as_str(), *category, *count))
+            .collect();
+        let mut sim = world_with_stocked_bin(&borrowed);
+        sim.set_aimed_container(Some(aimed(BIN_REF, BIN)));
+        listed(&sim).into_iter().map(|(name, _)| name).collect()
+    }
+
+    #[test]
+    fn a_list_of_fourteen_stacks_is_in_type_order() {
+        let names = names_listed_for(NAME_ORDER_FROM_STACKS - 2);
+
+        assert_eq!(names.len(), NAME_ORDER_FROM_STACKS - 1);
+        assert_eq!(names[0], "Zed Pellet", "ammunition ahead of junk");
+        assert_eq!(names[1], "Junk 00");
+    }
+
+    #[test]
+    fn a_list_of_fifteen_stacks_is_in_name_order_ignoring_type() {
+        let names = names_listed_for(NAME_ORDER_FROM_STACKS - 1);
+
+        assert_eq!(names.len(), NAME_ORDER_FROM_STACKS);
+        assert_eq!(names.last().map(String::as_str), Some("Zed Pellet"));
+        let mut sorted = names.clone();
+        sorted.sort();
+        assert_eq!(names, sorted);
+    }
+
+    #[test]
+    fn a_take_in_a_name_ordered_list_takes_the_selected_row() {
+        let mut stock: Vec<(String, String)> = (0..NAME_ORDER_FROM_STACKS)
+            .map(|index| {
+                (
+                    format!("0AB1{index:02}:Test.esm"),
+                    format!("Junk {:02}", NAME_ORDER_FROM_STACKS - index),
+                )
+            })
+            .collect();
+        stock.sort();
+        let borrowed: Vec<(&str, &str, InventoryCategory, u32)> = stock
+            .iter()
+            .map(|(key, name)| (key.as_str(), name.as_str(), InventoryCategory::Junk, 1))
+            .collect();
+        let mut sim = world_with_stocked_bin(&borrowed);
+        sim.set_aimed_container(Some(aimed(BIN_REF, BIN)));
+
+        sim.take_selected(BIN_REF).unwrap();
+
+        assert_eq!(held(&sim), [("Junk 01".to_owned(), 1)]);
     }
 
     #[test]
