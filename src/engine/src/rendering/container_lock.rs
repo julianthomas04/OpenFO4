@@ -44,22 +44,26 @@ impl LockLevel {
         LockLevel::RequiresKey,
     ];
 
-    /// The level a record's lock level byte stands for, `None` for a byte the reading does not
-    /// name.
+    /// The level a record's lock level byte stands for, `None` for a byte outside 0..=255.
     ///
-    /// A reading of the data with one confirmed case: the picking levels 25, 50, 75 and 100 are
-    /// the settings `sLockLevelNameEasy`, `...Average`, `...Hard` and `...VeryHard` in that order;
-    /// the special levels 251 to 255 are Barred, Chained, Requires Terminal, Inaccessible and
-    /// Requires Key (`sLockLevelNameImpossible`), the order the record library names them in.
-    /// Confirmed in the original: a container of level 50 shows the text of
-    /// `sLockLevelNameAverage`. Predicted: one of level 75 shows the text of `sLockLevelNameHard`.
+    /// Evidence per value:
+    /// - (b) measured, job `20261214-1931-cl_steal_lock`: 0, 1 and 25 show `sLockLevelNameEasy`;
+    ///   50 `sLockLevelNameAverage`; 75 `sLockLevelNameHard`; 100 `sLockLevelNameVeryHard`; 101
+    ///   `sLockLevelNameBarred`. Level 0 is locked too: the records carry no separate unlocked flag
+    ///   (`lock_flags` is 0 or 4 for every level, 0 included), so a ref with a lock level is locked.
+    /// - Assumption, unmeasured: the band edges between those points, the simplest bands that fit
+    ///   them (`<= 25` Easy, `<= 50` Average, `<= 75` Hard, `<= 100` `VeryHard`), and Barred for
+    ///   every level above 100 up to 251.
+    /// - (c) The special levels 252 to 255 are Chained, Requires Terminal, Inaccessible and
+    ///   Requires Key (`sLockLevelNameImpossible`), the order the record library names them in.
+    ///   Assumption, unmeasured: that the original shows these names for them.
     pub(super) fn of(level: i64) -> Option<Self> {
         match level {
-            25 => Some(Self::Easy),
-            50 => Some(Self::Average),
-            75 => Some(Self::Hard),
-            100 => Some(Self::VeryHard),
-            251 => Some(Self::Barred),
+            0..=25 => Some(Self::Easy),
+            26..=50 => Some(Self::Average),
+            51..=75 => Some(Self::Hard),
+            76..=100 => Some(Self::VeryHard),
+            101..=251 => Some(Self::Barred),
             252 => Some(Self::Chained),
             253 => Some(Self::Terminal),
             254 => Some(Self::Inaccessible),
@@ -90,10 +94,9 @@ impl LockLevel {
     }
 }
 
-/// The lock a placed container shows: its level when the reading names it. A lock whose level the
-/// reading does not name, such as the level 0 that 285 container references of the installed
-/// data carry with their lock data, is logged once per reference and treated as no lock, so the
-/// container opens the list. Assumption: what the original does with such a lock is not known.
+/// The lock a placed container shows: its level when the reading names it. A lock level outside
+/// 0..=255 is logged once per reference and treated as no lock, so the container opens the list.
+/// Assumption, unmeasured: what the original does with such a lock.
 pub(super) fn shown_lock(ref_key: &str, lock: Option<&LockData>) -> Option<LockLevel> {
     let lock = lock?;
     let level = LockLevel::of(lock.level);
@@ -179,18 +182,59 @@ mod tests {
     }
 
     #[test]
-    fn the_picking_and_special_levels_read_as_their_classes() {
-        let read: Vec<Option<LockLevel>> = [25, 50, 75, 100, 251, 252, 253, 254, 255]
+    fn the_measured_levels_read_as_their_classes() {
+        let read: Vec<Option<LockLevel>> = [0, 1, 25, 50, 75, 100, 101]
             .into_iter()
             .map(LockLevel::of)
             .collect();
-        let expected: Vec<Option<LockLevel>> = LockLevel::ALL.into_iter().map(Some).collect();
+        let expected = [
+            LockLevel::Easy,
+            LockLevel::Easy,
+            LockLevel::Easy,
+            LockLevel::Average,
+            LockLevel::Hard,
+            LockLevel::VeryHard,
+            LockLevel::Barred,
+        ]
+        .map(Some);
         assert_eq!(read, expected);
     }
 
     #[test]
-    fn other_levels_are_no_level_the_engine_reads() {
-        for level in [0, 1, 24, 26, 99, 101, 250, 256, -1] {
+    fn a_band_ends_at_its_picking_level_and_the_next_one_starts_above_it() {
+        for (level, expected) in [
+            (24, LockLevel::Easy),
+            (26, LockLevel::Average),
+            (51, LockLevel::Hard),
+            (76, LockLevel::VeryHard),
+            (250, LockLevel::Barred),
+            (251, LockLevel::Barred),
+        ] {
+            assert_eq!(LockLevel::of(level), Some(expected), "{level}");
+        }
+    }
+
+    #[test]
+    fn the_special_levels_read_as_their_classes() {
+        let read: Vec<Option<LockLevel>> = [252, 253, 254, 255]
+            .into_iter()
+            .map(LockLevel::of)
+            .collect();
+        assert_eq!(
+            read,
+            [
+                LockLevel::Chained,
+                LockLevel::Terminal,
+                LockLevel::Inaccessible,
+                LockLevel::RequiresKey
+            ]
+            .map(Some)
+        );
+    }
+
+    #[test]
+    fn a_level_outside_a_byte_is_no_level_the_engine_reads() {
+        for level in [256, -1] {
             assert_eq!(LockLevel::of(level), None, "{level}");
         }
     }
@@ -213,14 +257,17 @@ mod tests {
     }
 
     #[test]
-    fn a_container_shows_a_lock_only_for_a_level_the_reading_names() {
+    fn a_container_shows_its_lock_unless_it_has_none_or_a_level_outside_a_byte() {
         assert_eq!(shown_lock("0C0F01:Test.esm", None), None);
         assert_eq!(
             shown_lock("0C0F01:Test.esm", Some(&lock(50))),
             Some(LockLevel::Average)
         );
-        assert_eq!(shown_lock("0C0F02:Test.esm", Some(&lock(0))), None);
-        assert_eq!(shown_lock("0C0F03:Test.esm", Some(&lock(1))), None);
+        assert_eq!(
+            shown_lock("0C0F02:Test.esm", Some(&lock(0))),
+            Some(LockLevel::Easy)
+        );
+        assert_eq!(shown_lock("0C0F03:Test.esm", Some(&lock(256))), None);
     }
 
     #[test]
