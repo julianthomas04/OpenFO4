@@ -789,9 +789,42 @@ fn a_frame_without_budget_runs_none_of_ten_thousand_queued_activations() {
     );
 }
 
+/// Every queued activation is one budget step: a frame whose budget has three steps left hands
+/// three of them to the machine.
+#[test]
+fn queued_work_reaches_the_machine_one_budget_step_each() {
+    let mut link = link_with(base_types().add(activation_reporter()));
+    load(&mut link, &reporter_cell());
+    run(&mut link);
+    for _ in 0..10 {
+        link.activate("R", Some(&player_form().identity));
+    }
+
+    link.tick_with_budget(0.0, &mut StepLimit { steps: 3 });
+
+    assert_eq!(link.queued(), 7);
+}
+
+/// Unlimited instructions, `steps` steps.
+struct StepLimit {
+    steps: usize,
+}
+
+impl Budget for StepLimit {
+    fn take(&mut self) -> bool {
+        true
+    }
+
+    fn take_step(&mut self) -> bool {
+        let left = self.steps > 0;
+        self.steps = self.steps.saturating_sub(1);
+        left
+    }
+}
+
 /// Wall-clock measurement of one frame with 10,000 queued activations at the documented 1.2 ms.
 #[test]
-#[ignore = "attack: B2 a frame overruns the 1.2 ms budget about tenfold under an event flood (wall clock, run by hand)"]
+#[ignore = "wall-clock measurement, run by hand: timing depends on the machine and its load"]
 fn one_frame_with_ten_thousand_queued_activations_stays_near_the_time_budget() {
     let mut link = started(ScriptLink::new(
         base_types().add(activation_reporter()).source(),
@@ -888,10 +921,11 @@ fn a_reference_named_by_an_object_property_of_a_script_is_hideable() {
     );
 }
 
-/// Entering a cell attaches every scripted reference and reads every script it needs in the
-/// frame the cell is drawn, outside the frame's script budget.
+/// Entering the start cell attaches its scripted references over several frames, each within the
+/// script budget plus the one attach under way when the budget ran out; the cell worker read the
+/// scripts ahead.
 #[test]
-#[ignore = "attack: B1 measurement; needs a converted installation with assets/scripts (OPENFO4_INSTALL_DIR)"]
+#[ignore = "wall-clock measurement, run by hand; needs a converted installation with assets/scripts (OPENFO4_INSTALL_DIR)"]
 fn real_install_entering_the_start_cell_stays_within_one_frame_budget() {
     use crate::assets::db::test_support::installed_database;
     use crate::assets::{AssetRootEnv, resolve_asset_root};
