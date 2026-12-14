@@ -11,10 +11,8 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use openfo4::papyrus::{Opcode, PexFile};
-
-/// The folder of the converted scripts below the asset root.
-const SCRIPTS_DIR: &str = "scripts";
+use openfo4::assets::layout::SCRIPTS_DIR;
+use openfo4::papyrus::{Opcode, PexFile, PropertyError, parse_properties};
 
 #[derive(Default)]
 struct Statistics {
@@ -120,4 +118,44 @@ fn every_installed_script_parses() {
         statistics.failures.len(),
         statistics.files
     );
+}
+
+/// The failure of one property list, with the indexes in its path left out, so rows that fail
+/// the same way count together.
+fn failure_reason(error: &PropertyError) -> String {
+    match error {
+        PropertyError::Json(_) => "not valid JSON".to_owned(),
+        PropertyError::Shape { problem, .. } => problem.clone(),
+    }
+}
+
+#[test]
+#[ignore = "needs a converted installation with the script tables (OPENFO4_INSTALL_DIR)"]
+fn every_installed_property_list_parses() {
+    let db = rusqlite::Connection::open_with_flags(
+        common::database_path(),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .expect("open the database");
+    let mut statement = db
+        .prepare("SELECT properties FROM script_attachments")
+        .expect("the database has the script tables");
+    let mut rows = statement.query([]).unwrap();
+    let mut total = 0usize;
+    let mut failures: BTreeMap<String, usize> = BTreeMap::new();
+    while let Some(row) = rows.next().unwrap() {
+        total += 1;
+        let json: String = row.get(0).unwrap();
+        if let Err(error) = parse_properties(&json) {
+            *failures.entry(failure_reason(&error)).or_default() += 1;
+        }
+    }
+    let failed: usize = failures.values().sum();
+    println!("property lists: {total}, failed: {failed}");
+    for (reason, count) in &failures {
+        println!("  {count:>6} {reason}");
+    }
+
+    assert!(total > 0, "script_attachments is empty");
+    assert_eq!(failed, 0, "{failed} of {total} property lists failed");
 }
