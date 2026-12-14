@@ -51,6 +51,13 @@ pub struct Cursor {
 impl Cursor {
     pub fn resolve(layout: &UiLayout) -> Result<Self, UiLayoutError> {
         let [xmin, ymin, xmax, ymax] = layout.get(&KEYS.stage)?.rect;
+        if xmax <= xmin || ymax <= ymin {
+            return Err(UiLayoutError::unresolved(
+                MOVIE,
+                KEYS.stage.path,
+                "the stage has no area to rest the arrow in",
+            ));
+        }
         let shape = layout.get(&KEYS.shape)?;
         if shape.placement.world.matrix != Matrix::IDENTITY {
             return Err(UiLayoutError::unresolved(
@@ -219,6 +226,17 @@ mod tests {
             Cursor::resolve(&layout_of(&arrow_paths(), &json!([0, 0, 1600, 900]))).unwrap();
 
         assert_eq!(cursor.rest(), Pos2::new(800.0, 450.0));
+    }
+
+    #[test]
+    fn a_stage_with_no_area_is_refused_with_its_reason() {
+        for stage in [
+            json!([0, 0, 0, 720]),
+            json!([0, 0, 1280, 0]),
+            json!([640, 0, 0, 720]),
+        ] {
+            assert!(reason(&layout_of(&arrow_paths(), &stage)).contains("no area"));
+        }
     }
 
     #[test]
