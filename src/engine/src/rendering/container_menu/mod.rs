@@ -9,15 +9,16 @@
 //! filters from `FilterInfoA` and `UpdateHeaderText` (`filters`), the weight and caps line from
 //! `UpdateEncumbranceAndCaps` (`texts`), the hint bar from the constructor's `BSButtonHintData`
 //! and the getters' labels (`hints`), the quantity menu from the `Shared.AS3.QuantityMenu` symbol
-//! (`quantity`), the item card from the `Components.ItemCard` symbols scaled on both axes by the
+//! (`quantity`), the item card from the `Components.ItemCard` symbols scaled across by the
 //! constructor's `ItemCard_mc.scaleX` (`screen`), the opening fade from the menu clip's track,
 //! and the interface sounds the script plays by name (`sounds`).
 //!
 //! What the original was seen to do where the document is silent is a named default marked
 //! "measured in the original, job 20261214-0953-cl_xfer_keys": the selection, filter and
-//! whole-stack keys (`input`), the hints that show (`hints::hint_shown`), the card's scale on
-//! both axes and its decimals, the frame's computed ends (`frame`), the plain-text headers and
-//! rows (`layout::PaneLayout`) and the weight gain (`screen::weight_gain`). What is neither in
+//! whole-stack keys (`input`), the hints that show (`hints::hint_shown`), the card's vertical
+//! scale (`layout::CARD_SCALE_Y`), its weight's decimals (`screen::CARD_WEIGHT_PRECISION`), the
+//! frame's computed ends (`frame`), the plain-text headers and rows (`layout::PaneLayout`) and
+//! the weight gain (`screen::weight_gain`). What is neither in
 //! the document nor measured is read in one named place each, marked "Assumption, unmeasured":
 //! the pane-switch key kept as a capture aid (`input::PANE_SWITCH_KEY`), the quantity keys
 //! (`input::QUANTITY_KEYS`, `hint_action`, `wheel_step`, `quantity::wheel_step`), the filter

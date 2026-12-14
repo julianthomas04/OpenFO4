@@ -39,6 +39,12 @@ const CARD_LAYER_NAME: &str = "container-menu-card";
 const PANES: [Pane; 2] = [Pane::Player, Pane::Container];
 /// The share of the window the stage is fitted to; see [`ContainerMenuScreen::fit`].
 const STAGE_FRACTION: f32 = 1.0;
+/// The decimals of the card's weight line, which the game's native code hands the card in place
+/// of the Pip-Boy's one decimal; the screen's stand-in for that code. Measured in the original,
+/// job 20261214-0953-cl_xfer_keys, at 1600x900: an aid stack of weight 0.1 showed weight 0 and a
+/// weapon of weight 3 showed 3. The value lines seen (2, 25, 3 and 48) are whole, as the
+/// Pip-Boy's stand-in keeps them, and are left to it.
+const CARD_WEIGHT_PRECISION: u8 = 0;
 
 fn layer() -> LayerId {
     LayerId::new(Order::Foreground, Id::new(LAYER_NAME))
@@ -419,7 +425,7 @@ impl ContainerMenuScreen {
             inventory,
             snapshot.tagged_components,
         );
-        card_model::set_precision(&mut entries, self.screen.card_precision);
+        card_model::set_weight_precision(&mut entries, CARD_WEIGHT_PRECISION);
         let card = &self.screen.card;
         let rules = &self.screen.pane(snapshot.focus).list.rules;
         let placed = card::plan(painter, &self.layout, card, rules, &entries);
@@ -551,11 +557,7 @@ impl ContainerMenuScreen {
     }
 }
 
-/// The card layer's scaling about the card's anchor, by `scale` on both axes. The constructor sets
-/// the card's `scaleX` to the literal; the original card is that much smaller across and down,
-/// its rows' pitch and its text alike (measured in the original, job 20261214-0953-cl_xfer_keys:
-/// row pitch 29.5 to 30 px at 1600x900 against 42.5 unscaled, glyphs of the same proportions),
-/// so the literal is read as the card's scale on both axes.
+/// The card layer's scaling about the card's anchor, by `scale` on both axes.
 fn card_scaling(anchor: Pos2, scale: f32) -> TSTransform {
     TSTransform::new(anchor.to_vec2() * (1.0 - scale), scale)
 }

@@ -28,10 +28,14 @@ use crate::ui_layout::{
 };
 
 pub const MOVIE: &str = "ContainerMenu";
-/// How many constants `PopulateEntry` assigns its decimals.
-const CARD_PRECISION_ASSIGNMENTS: usize = 2;
 /// The `TextFieldEx` auto-size mode that shrinks a field's text to fit.
 const SHRINK_MODE: &str = "shrink";
+/// The item card's vertical scale; the document sets only its `scaleX`. Measured in the original,
+/// job 20261214-0953-cl_xfer_keys, at 1600x900: the two-row card's box 693..902 x 543..600 px,
+/// its rows 29.5 px apart, 0.69 of their authored pitch, which is a row's height plus
+/// `Components.ItemCard.ENTRY_SPACING` (34.35 stage units, 42.9 px, read from the document): the
+/// constructor's `scaleX` within a pixel.
+const CARD_SCALE_Y: f32 = 0.7;
 
 /// The keys of one pane's header: its text field and the two arrows beside it.
 pub struct HeaderKeys {
@@ -132,8 +136,6 @@ pub struct ContainerMenuKeys {
     pub card: CardKeys,
     /// The horizontal scale the constructor gives the card instance in code.
     pub card_scale_x: LiteralKey,
-    /// The decimals the card's entries keep: the constants its `PopulateEntry` gives them.
-    pub card_precision: LiteralKey,
 }
 
 key_check_fields!(ContainerMenuKeys {
@@ -155,7 +157,6 @@ key_check_fields!(ContainerMenuKeys {
     quantity,
     card,
     card_scale_x,
-    card_precision,
 });
 
 macro_rules! menu_path {
@@ -261,11 +262,6 @@ pub static KEYS: ContainerMenuKeys = ContainerMenuKeys {
     quantity: QuantityKeys::of(MOVIE),
     card: CardKeys::of(MOVIE, menu_path!("ItemCard_mc")),
     card_scale_x: LiteralKey::new(MOVIE, "ContainerMenu.<init>#ItemCard_mc.scaleX=", 1),
-    card_precision: LiteralKey::new(
-        MOVIE,
-        "Components.ItemCard_Entry.PopulateEntry#$4=",
-        CARD_PRECISION_ASSIGNMENTS,
-    ),
 };
 
 fn validate(layout: &UiLayout) -> Result<(), UiLayoutError> {
@@ -477,23 +473,22 @@ pub struct PlayerInfoLayout {
     pub caps_box: OutlinedShape,
 }
 
-/// The decimals the card's numbers keep. `PopulateEntry` cuts a number's text after its decimal
-/// point plus that many digits, and the only values the script gives the count are its
-/// constants, all equal (measured in the original, job 20261214-0953-cl_xfer_keys: a Stimpak of
-/// weight 0.1 shows weight 0).
-fn card_precision(layout: &UiLayout) -> Result<u8, UiLayoutError> {
-    let key = &KEYS.card_precision;
-    let values = (0..CARD_PRECISION_ASSIGNMENTS)
-        .map(|index| layout.lit_whole(key, index))
-        .collect::<Result<Vec<_>, _>>()?;
-    let unresolved = |reason: String| UiLayoutError::unresolved(key.movie, key.path, reason);
-    match values.as_slice() {
-        [first, rest @ ..] if rest.iter().all(|value| value == first) => {
-            u8::try_from(*first).map_err(|_| unresolved(format!("{first} decimals")))
-        }
-        _ => Err(unresolved(format!(
-            "the card's decimals differ between assignments: {values:?}"
-        ))),
+/// The item card's scale: across, the `scaleX` the constructor gives it; down, [`CARD_SCALE_Y`].
+/// The card's layer scales alike on both axes, so the two must agree.
+fn card_scale(layout: &UiLayout) -> Result<f32, UiLayoutError> {
+    let key = &KEYS.card_scale_x;
+    let across = layout.lit_number(key, 0)? as f32;
+    if across == CARD_SCALE_Y {
+        Ok(across)
+    } else {
+        Err(UiLayoutError::unresolved(
+            key.movie,
+            key.path,
+            format!(
+                "the card's scaleX {across} is not its measured vertical scale {CARD_SCALE_Y}, \
+                 and its layer scales alike on both axes"
+            ),
+        ))
     }
 }
 
@@ -512,11 +507,9 @@ pub struct ContainerMenuLayout {
     pub sounds: ScreenSounds<String>,
     pub quantity: QuantityLayout,
     /// The item card, drawn at its authored size and then scaled about its anchor by
-    /// `card_scale` on both axes.
+    /// `card_scale` on both axes (see [`card_scale`]).
     pub card: CardLayout,
     pub card_scale: f32,
-    /// The decimals every number of the card keeps.
-    pub card_precision: u8,
 }
 
 impl ContainerMenuLayout {
@@ -549,8 +542,7 @@ impl ContainerMenuLayout {
             sounds: KEYS.sounds.resolve(layout)?,
             quantity,
             card: CardLayout::resolve(layout, &KEYS.card)?,
-            card_scale: layout.lit_number(&KEYS.card_scale_x, 0)? as f32,
-            card_precision: card_precision(layout)?,
+            card_scale: card_scale(layout)?,
         })
     }
 
@@ -564,8 +556,27 @@ impl ContainerMenuLayout {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
     use crate::ui_layout::KeyCheck;
+    use crate::ui_layout::test_support::{literal, synthesized_layout};
+
+    fn card_scale_of(scale_x: f64) -> Result<f32, UiLayoutError> {
+        let overlay = json!({ "literals": { (KEYS.card_scale_x.path): literal(&json!(scale_x)) }});
+        let layout = synthesized_layout(&[&KEYS.card_scale_x], &[(MOVIE, overlay)]);
+        card_scale(&layout)
+    }
+
+    #[test]
+    fn the_card_scales_by_its_scale_x_where_that_agrees_with_its_measured_vertical_scale() {
+        assert_eq!(
+            card_scale_of(f64::from(CARD_SCALE_Y)).unwrap(),
+            CARD_SCALE_Y
+        );
+        let error = card_scale_of(0.5).unwrap_err();
+        assert!(error.to_string().contains("scaleX 0.5"), "{error}");
+    }
 
     #[test]
     fn the_intro_plays_its_keys_at_the_stage_rate_and_holds_the_last() {
@@ -596,7 +607,6 @@ mod tests {
         assert_eq!(screen.pane(Pane::Container).list.max_items(), 10);
         assert_eq!(screen.pane(Pane::Player).list.max_items(), 9);
         assert_eq!(screen.intro.at(60.0).1, 1.0);
-        assert_eq!(screen.card_precision, 0);
     }
 
     /// The installed movie's frame: a top line broken for the header, a bottom line, ticks of

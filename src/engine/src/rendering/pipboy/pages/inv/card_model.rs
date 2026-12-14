@@ -79,11 +79,14 @@ pub fn value_text(value: f32, precision: u8, percent: bool) -> String {
     text
 }
 
-/// Gives every stat line of `entries` `precision` decimals, for a menu whose card keeps the same
-/// decimals for every number; a difference that no longer shows at them is dropped.
-pub fn set_precision(entries: &mut [CardEntry], precision: u8) {
+/// Gives the weight line of `entries` `precision` decimals, for a menu whose native code hands its
+/// card the weight with other decimals than the Pip-Boy's; a difference that no longer shows at
+/// them is dropped.
+pub fn set_weight_precision(entries: &mut [CardEntry], precision: u8) {
     for entry in entries {
-        if let CardEntry::Standard(line) | CardEntry::Timed(line) = entry {
+        if let CardEntry::Standard(line) = entry
+            && line.label == WEIGHT.label
+        {
             line.precision = precision;
             line.comparison = line
                 .comparison
@@ -302,35 +305,21 @@ mod tests {
     }
 
     #[test]
-    fn a_card_at_no_decimals_cuts_every_number_and_drops_a_difference_below_one() {
-        let line = |value: f32, difference: f32| StatLine {
-            label: "$x".to_owned(),
-            value,
-            precision: 1,
-            percent: false,
-            comparison: Some(Comparison {
-                difference,
-                rating: 1,
-            }),
-        };
-        let mut entries = vec![
-            CardEntry::Standard(line(0.1, 0.5)),
-            CardEntry::Timed(line(2.5, 1.5)),
-        ];
+    fn a_menus_weight_precision_cuts_the_weight_line_alone() {
+        let mut entries = entries(&item(ItemDetails::Misc), None, &Inventory::default(), &[]);
+        let before = entries.clone();
 
-        set_precision(&mut entries, 0);
+        set_weight_precision(&mut entries, 0);
 
-        let shown: Vec<(String, bool)> = entries
+        let shown: Vec<String> = entries
             .iter()
             .map(|entry| match entry {
-                CardEntry::Standard(line) | CardEntry::Timed(line) => (
-                    value_text(line.value, line.precision, line.percent),
-                    line.comparison.is_some(),
-                ),
+                CardEntry::Standard(line) => value_text(line.value, line.precision, line.percent),
                 other => panic!("{other:?}"),
             })
             .collect();
-        assert_eq!(shown, [("0".to_owned(), false), ("2".to_owned(), true)]);
+        assert_eq!(shown, ["2", "7"]);
+        assert_eq!(entries[1], before[1], "the value line is untouched");
     }
 
     #[test]
