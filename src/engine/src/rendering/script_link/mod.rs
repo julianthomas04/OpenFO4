@@ -236,26 +236,42 @@ impl ScriptLink {
         for key in scripted {
             if self.world.is_enabled(key) {
                 self.post("OnCellAttach", key, Vec::new());
-                self.post("OnLoad", key, Vec::new());
+                self.set_drawn(key, true);
+                if let Some(state) = self.world.state_mut(key) {
+                    state.cell_attached = true;
+                }
             }
         }
         stale
     }
 
-    /// ASSUMED: `OnUnload` comes before `OnCellDetach`.
+    /// ASSUMED: `OnUnload` comes before `OnCellDetach`, and `OnCellDetach` reaches the references
+    /// that got `OnCellAttach`, also one disabled since.
     fn unload(&mut self, keys: &[String]) {
         for key in keys {
-            let was_drawn = self
+            self.set_drawn(key, false);
+            if self
                 .world
                 .state(key)
-                .is_some_and(|state| state.attached && state.loaded)
-                && self.world.is_enabled(key);
-            if was_drawn {
-                self.post("OnUnload", key, Vec::new());
+                .is_some_and(|state| state.cell_attached)
+            {
                 self.post("OnCellDetach", key, Vec::new());
             }
         }
         self.world.unload(keys);
+    }
+
+    /// The 3D of `key` enters or leaves the world: `OnLoad` or `OnUnload` when that changes
+    /// whether it is there.
+    fn set_drawn(&mut self, key: &str, drawn: bool) {
+        let Some(state) = self.world.state_mut(key) else {
+            return;
+        };
+        if state.drawn == drawn || (drawn && !state.loaded) {
+            return;
+        }
+        state.drawn = drawn;
+        self.post(if drawn { "OnLoad" } else { "OnUnload" }, key, Vec::new());
     }
 
     /// Whether the reference's cell is drawn.
@@ -287,6 +303,9 @@ impl ScriptLink {
     /// ASSUMED: a pick-up sends `OnActivate` (before the item moves) and then
     /// `OnContainerChanged`, and no `OnUnload`.
     pub(crate) fn taken(&mut self, key: &str, taker: &HostIdentity) {
+        if let Some(state) = self.world.state_mut(key) {
+            state.drawn = false;
+        }
         self.post(
             "OnContainerChanged",
             key,
@@ -412,6 +431,7 @@ impl ScriptLink {
                 }
                 ScriptEffect::SetEnabled { target, enabled } => {
                     for (key, now_enabled) in self.world.set_enabled(&target.key, enabled) {
+                        self.set_drawn(&key, now_enabled);
                         actions.push(if now_enabled {
                             EngineAction::Show(key)
                         } else {

@@ -982,9 +982,8 @@ fn self_disabler() -> ObjectBuilder {
 }
 
 /// The original unloads the 3D of a reference a script disables, so every `OnLoad` it got is
-/// followed by an `OnUnload`. The link posts neither at the disable nor when the cell leaves.
+/// followed by one `OnUnload`, at the disable, and none more when the cell leaves.
 #[test]
-#[ignore = "attack: E2 OnLoad without OnUnload for a reference disabled while drawn"]
 fn a_drawn_reference_a_script_disables_gets_its_onunload() {
     let mut link = link_with(base_types().add(self_disabler()));
     let cell = cell(&["R"], &[("R", "SelfDisabler")]);
@@ -992,11 +991,58 @@ fn a_drawn_reference_a_script_disables_gets_its_onunload() {
     run(&mut link);
     link.activate("R", Some(&player_form().identity));
     let mut heard = run(&mut link);
+    heard.extend(run(&mut link));
 
     link.apply_cell_events(vec![ScriptCellEvent::Unloaded(Arc::clone(&cell))]);
     heard.extend(run(&mut link));
 
-    assert!(heard.contains(&message("OnUnload")), "{heard:?}");
+    assert_eq!(
+        heard
+            .iter()
+            .filter(|action| **action == message("OnUnload"))
+            .count(),
+        1,
+        "{heard:?}"
+    );
+}
+
+/// Enables its linked reference when activated.
+fn linked_enabler() -> ObjectBuilder {
+    script("LinkedEnabler").parent("ObjectReference").function(
+        func("OnActivate")
+            .param("akActionRef", "ObjectReference")
+            .local("::linked", "ObjectReference")
+            .method("GetLinkedRef", id("self"), "::linked", vec![none()])
+            .method("Enable", id("::linked"), "::nonevar", vec![boolean(false)]),
+    )
+}
+
+#[test]
+fn a_reference_enabled_while_its_cell_is_drawn_gets_onload_and_later_its_onunload() {
+    let cell = Arc::new(CellScripts {
+        placements: vec![placement("SWITCH", true), placement("R", false)],
+        scripts: HashMap::from([
+            ("SWITCH".to_owned(), vec![attached("LinkedEnabler")]),
+            ("R".to_owned(), vec![attached("Lifecycle")]),
+        ]),
+        linked: HashMap::from([("SWITCH".to_owned(), link("R"))]),
+        ..CellScripts::default()
+    });
+    let mut link = link_with(base_types().add(lifecycle()).add(linked_enabler()));
+    load(&mut link, &cell);
+    run(&mut link);
+
+    link.activate("SWITCH", Some(&player_form().identity));
+    let mut enabled = run(&mut link);
+    enabled.extend(run(&mut link));
+    link.apply_cell_events(vec![ScriptCellEvent::Unloaded(Arc::clone(&cell))]);
+    let unloaded = run(&mut link);
+
+    assert_eq!(
+        enabled,
+        [EngineAction::Show("R".to_owned()), message("OnLoad")]
+    );
+    assert_eq!(unloaded, [message("OnUnload")]);
 }
 
 /// `ObjectReference Property X Auto` then `X.Disable()` is the common shape (1,429 Disable calls

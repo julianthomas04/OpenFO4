@@ -19,6 +19,11 @@ pub(crate) struct RefState {
     pub activated: bool,
     /// Its cell is drawn.
     pub loaded: bool,
+    /// Its 3D is in the world: its cell is drawn, it is enabled and nobody took it. `OnLoad`
+    /// and `OnUnload` follow this, not the cell.
+    pub drawn: bool,
+    /// It got `OnCellAttach` for the current stay of its cell.
+    pub cell_attached: bool,
     /// Its scripts are attached (for the rest of the session).
     pub attached: bool,
 }
@@ -94,6 +99,8 @@ impl ScriptWorld {
                     initially_enabled: placement.initially_enabled,
                     activated: placement.activated,
                     loaded: false,
+                    drawn: false,
+                    cell_attached: false,
                     attached: false,
                 });
             state.loaded = true;
@@ -109,6 +116,10 @@ impl ScriptWorld {
     /// The key of a reference the scripts know, by its entity.
     pub(crate) fn key_of(&self, entity: EntityId) -> Option<&str> {
         self.keys.get(&entity).map(String::as_str)
+    }
+
+    pub(crate) fn state_mut(&mut self, key: &str) -> Option<&mut RefState> {
+        self.refs.get_mut(key)
     }
 
     pub(crate) fn mark_attached(&mut self, key: &str) {
@@ -132,6 +143,8 @@ impl ScriptWorld {
             let keep = match self.refs.get_mut(key) {
                 Some(state) if state.attached => {
                     state.loaded = false;
+                    state.drawn = false;
+                    state.cell_attached = false;
                     true
                 }
                 _ => false,
@@ -245,8 +258,7 @@ impl HostView for ScriptWorld {
     }
 
     fn is_3d_loaded(&self, form: &HostIdentity) -> bool {
-        self.refs.get(&form.key).is_some_and(|state| state.loaded)
-            && ScriptWorld::is_enabled(self, &form.key)
+        self.refs.get(&form.key).is_some_and(|state| state.drawn)
     }
 
     /// The engine has no combat yet: nobody is ever in combat.
