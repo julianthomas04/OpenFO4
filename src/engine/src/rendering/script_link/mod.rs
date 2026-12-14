@@ -17,7 +17,7 @@ mod panel;
 mod state_hooks;
 
 use std::cell::Cell;
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -468,7 +468,7 @@ impl ScriptLink {
     fn prepare_attach(&mut self, vm: &ScriptVm, cell: Arc<CellScripts>, key: String) {
         self.queue.pop_front();
         let mut order = Vec::new();
-        let mut seen = HashSet::new();
+        let mut seen = HashMap::new();
         for script in cell.scripts.get(&key).into_iter().flatten() {
             preload_order(vm, &script.name, SCRIPT_REACH, &mut seen, &mut order);
         }
@@ -557,17 +557,22 @@ impl ScriptLink {
 /// holds that `name` reaches through parents and, `reach` steps deep, the scripts their code
 /// names (the read-ahead's own bound, `script_files::SCRIPT_REACH`, so an attach never queues a
 /// chain of scripts other cells read ahead). The machine's own scripts and the ones nobody read
-/// ahead end the walk.
+/// ahead end the walk. `seen` holds the greatest reach each name was walked with: a name met
+/// again with more reach left is walked again, as a shorter path may reach further from it,
+/// but enters `order` once.
 fn preload_order(
     vm: &ScriptVm,
     name: &str,
     reach: usize,
-    seen: &mut HashSet<String>,
+    seen: &mut HashMap<String, usize>,
     order: &mut Vec<String>,
 ) {
-    if vm.is_known(name) || !seen.insert(name.to_ascii_lowercase()) {
+    let lower = name.to_ascii_lowercase();
+    let walked = seen.get(&lower).copied();
+    if vm.is_known(name) || walked.is_some_and(|walked| walked >= reach) {
         return;
     }
+    seen.insert(lower, reach);
     let Some(outline) = vm.outline(name) else {
         return;
     };
@@ -579,7 +584,9 @@ fn preload_order(
             preload_order(vm, reached, further, seen, order);
         }
     }
-    order.push(name.to_owned());
+    if walked.is_none() {
+        order.push(name.to_owned());
+    }
 }
 
 /// `Debug.Trace` into the log, its severity (0 info, 1 warning, 2 error) as the level.

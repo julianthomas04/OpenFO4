@@ -1934,7 +1934,6 @@ fn an_attach_preloads_the_scripts_its_code_reaches_before_it_runs_and_no_further
 /// `Chained` names `Alpha` and `Beta`; `Alpha` names `Beta`; `Beta` names `Leaf`. `Leaf` is two
 /// steps from `Chained` through `Beta`, within the reach, however `Beta` was met first.
 #[test]
-#[ignore = "open defect: preload_order marks a script seen at the first, possibly deeper, path and never follows its code again at a shorter one"]
 fn an_attach_preloads_a_script_within_reach_by_a_short_path_although_a_long_one_met_its_carrier_first()
  {
     use crate::assets::script_files::{SCRIPT_REACH, ScriptPrefetch};
