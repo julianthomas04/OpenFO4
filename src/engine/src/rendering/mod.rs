@@ -4203,11 +4203,15 @@ impl State {
                 } else {
                     self.camera_controller.update_camera(&mut self.camera, dt);
                 }
-                // Keep dynamic clutter simulating around the free camera. Neutral
-                // input so stale held keys don't drift the parked player (it is
-                // teleported back to the camera on the fly->walk handoff anyway).
+                // Keep dynamic clutter simulating around the free camera. No movement
+                // so stale held keys don't drift the parked player (it is
+                // teleported back to the camera on the fly->walk handoff anyway); the
+                // view still goes in, for the compass and the Pip-Boy arrow.
                 self.sim
-                    .apply(SimCommand::SetPlayerInput(PlayerInput::default()));
+                    .apply(SimCommand::SetPlayerInput(PlayerInput::looking(
+                        self.camera_controller.yaw(),
+                        self.camera_controller.pitch(),
+                    )));
                 self.sim.tick(dt);
             }
             InputMode::Walk => {

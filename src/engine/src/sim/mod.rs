@@ -1726,6 +1726,22 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_view_only_input_turns_the_compass_and_not_the_player() {
+        let mut sim = SimWorld::new(
+            PlayerMovement::default(),
+            EyeHeights::default(),
+            WorldClock::fixture(),
+        );
+        sim.apply(SimCommand::SetPlayerInput(PlayerInput::looking(0.0, 0.3)));
+        assert_eq!(sim.hud_snapshot().compass.heading_deg, 90.0);
+        assert_eq!(sim.pipboy_snapshot().vitals.heading_yaw, 0.0);
+        assert_eq!(sim.input.pitch, 0.3);
+        assert_eq!(sim.input.move_dir, Vec2::ZERO);
+        assert!(!sim.input.jump && !sim.input.sprint && !sim.input.crouch);
+        assert_eq!(sim.input.spin, 0);
+    }
+
     mod world_clock_commands {
         use super::*;
         use commands::ClockEdit;

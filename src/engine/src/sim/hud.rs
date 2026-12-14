@@ -49,8 +49,8 @@ pub enum CrosshairState {
 
 /// The compass's feed: where the player input faces, in compass degrees (0 is north, increasing
 /// clockwise, in `[0, 360)`). It comes from the same `PlayerInput::yaw` as the Pip-Boy map arrow
-/// (`PlayerVitals::heading_yaw`). While walking that is the camera's heading, as the debug UI
-/// shows it; in fly and frozen-camera mode the sim is fed a neutral input, so both read 90.
+/// (`PlayerVitals::heading_yaw`): the camera's heading in every input mode, walking, flying or
+/// with the camera frozen.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CompassFeed {
     pub heading_deg: f32,

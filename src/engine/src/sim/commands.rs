@@ -172,6 +172,18 @@ pub struct PlayerInput {
 }
 
 impl PlayerInput {
+    /// A view and nothing else: no movement, spin or stance. For the modes where the camera is
+    /// not the player's body (fly, frozen camera) but the view direction still feeds the compass
+    /// and the Pip-Boy arrow.
+    #[must_use]
+    pub fn looking(yaw: f32, pitch: f32) -> Self {
+        Self {
+            yaw,
+            pitch,
+            ..Self::default()
+        }
+    }
+
     /// The same camera view and stance, with every movement and spin intent released.
     #[must_use]
     pub fn without_movement(self) -> Self {
