@@ -252,7 +252,8 @@ use drop_flow::{DropRefusal, handle_all, refuse_drop, return_abandoned, settle_d
 use drop_log::drop_request_line;
 use effects::stage::{EffectFrameInputs, EffectStage};
 use grab_input::{
-    AimTarget, CarryContext, GrabAction, GrabInput, ReadyKeyEnd, carry_key_counts, spin_gate_open,
+    AimTarget, CarryContext, GrabAction, GrabInput, ReadyKeyEnd, RefActivation, carry_key_counts,
+    spin_gate_open,
 };
 use item_drop::{Dropper, dropped_spec, placement};
 use item_feedback::{inventory_log_line, item_sound_of, load_item_sounds};
@@ -1301,16 +1302,21 @@ impl State {
     }
 
     /// What the ref is to the pick: the one place that tells a door, an item and a solid apart,
-    /// for the ball and for `aim_target_of` alike.
-    /// A destroyed or disabled reference is never activated; a scripted one always may be, even
-    /// without a default action of the engine's.
+    /// for the ball and for `aim_target_of` alike (see `grab_input::ref_pick_class`).
     fn pick_class_of(&self, ref_id: &str) -> PickClass {
-        let activatable = !self.scripts.is_inert(ref_id)
-            && (activation::resolve(ref_id, &self.teleports, &self.animated_objects).is_some()
-                || self.scripts.is_scripted_target(ref_id));
-        grab_input::pick_class(activatable, || {
-            self.streamer.world_item(refr_entity_id(ref_id)).is_some()
-        })
+        grab_input::ref_pick_class(
+            RefActivation {
+                inert: self.scripts.is_inert(ref_id),
+                engine_default: activation::resolve(
+                    ref_id,
+                    &self.teleports,
+                    &self.animated_objects,
+                )
+                .is_some(),
+                scripted_target: self.scripts.is_scripted_target(ref_id),
+            },
+            || self.streamer.world_item(refr_entity_id(ref_id)).is_some(),
+        )
     }
 
     /// The rollover of the placed item aimed at, none when its base has no catalog entry.
@@ -1506,6 +1512,11 @@ impl State {
     /// grants the units (nothing changed on failure), then the streamer takes the item out of
     /// the world. A second request for the same entity ends at the lookup.
     fn pick_up_item(&mut self, entity: EntityId) {
+        let scripted = match self.scripts_before_pickup(entity) {
+            script_link::PickupGate::Refused => return,
+            script_link::PickupGate::Unscripted => None,
+            script_link::PickupGate::Scripted(key) => Some(key),
+        };
         let Some(item) = self.streamer.world_item(entity) else {
             tracing::warn!("pickup of {entity:?} refused: it is not a placed item");
             return;
@@ -1525,6 +1536,9 @@ impl State {
             tracing::error!(
                 "pickup of {entity:?} was granted but the item stays in the world: {error}"
             );
+        }
+        if let Some(key) = scripted {
+            self.scripts_after_pickup(&key);
         }
     }
 

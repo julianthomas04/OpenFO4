@@ -31,6 +31,7 @@ use crate::rendering::world_streamer::{CellScripts, EnableOverlay, ScriptCellEve
 pub(crate) use budget::update_budget;
 use host::ScriptWorld;
 pub(super) use panel::scripts_section;
+pub(super) use state_hooks::PickupGate;
 
 /// What the engine does for an activation the scripts were told about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -88,6 +89,7 @@ impl ScriptSetup {
 enum EventArg {
     /// The reference with this key, typed as the scripts know it.
     Form(String),
+    None,
 }
 
 /// Work for the machine, in the order the engine asked for it.
@@ -262,11 +264,34 @@ impl ScriptLink {
     }
 
     /// Whether the crosshair treats the reference as something to activate on behalf of its
-    /// scripts, whatever the engine's own default for it.
+    /// scripts, whatever the engine's own default for it: a scripted reference the original lets
+    /// the player activate. Scripts never change what a reference is: a scripted item is still
+    /// taken and a scripted movable static still grabbed.
     pub(crate) fn is_scripted_target(&self, key: &str) -> bool {
         self.enabled
-            && self.world.state(key).is_some_and(|state| state.attached)
+            && self
+                .world
+                .state(key)
+                .is_some_and(|state| state.attached && state.activated)
             && !self.is_inert(key)
+    }
+
+    /// The key of a reference of a drawn cell, by its entity.
+    pub(crate) fn key_of(&self, entity: crate::sim::EntityId) -> Option<&str> {
+        self.world.key_of(entity)
+    }
+
+    /// `taker` took the item `key` into its inventory: its scripts get `OnContainerChanged` with
+    /// the taker as the new container and no old one.
+    ///
+    /// ASSUMED: a pick-up sends `OnActivate` (before the item moves) and then
+    /// `OnContainerChanged`, and no `OnUnload`.
+    pub(crate) fn taken(&mut self, key: &str, taker: &HostIdentity) {
+        self.post(
+            "OnContainerChanged",
+            key,
+            vec![EventArg::Form(taker.key.clone()), EventArg::None],
+        );
     }
 
     /// Destroyed or disabled: never a target, activation does nothing.
@@ -345,7 +370,10 @@ impl ScriptLink {
                 Work::Post { event, key, args } => {
                     let args: Vec<Value> = args
                         .iter()
-                        .map(|EventArg::Form(form)| vm.form_value(&self.world.host_form(form)))
+                        .map(|arg| match arg {
+                            EventArg::Form(form) => vm.form_value(&self.world.host_form(form)),
+                            EventArg::None => Value::None,
+                        })
                         .collect();
                     tracing::debug!(target: LOG_TARGET, "event {event} -> {key}");
                     vm.post_event(event, &identity(&key), &args);

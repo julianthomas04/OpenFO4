@@ -577,6 +577,15 @@ impl DbClient {
         scripts::linked_refs(&self.conn, refs)
     }
 
+    /// The record type (`ACTI`, `MISC`, ...) of every form of `forms` the database knows, by form
+    /// key.
+    pub fn get_record_types(
+        &self,
+        forms: &[&str],
+    ) -> anyhow::Result<std::collections::HashMap<String, String>> {
+        scripts::record_types(&self.conn, forms)
+    }
+
     /// Every enable-parent relation, by parent.
     pub fn get_enable_children(&self) -> anyhow::Result<scripts::EnableChildren> {
         scripts::enable_children(&self.conn)

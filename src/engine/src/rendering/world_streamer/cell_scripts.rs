@@ -24,6 +24,20 @@ pub(crate) fn native_type_of(object_type: Option<&str>) -> &'static str {
     }
 }
 
+/// The base record types whose references the player activates in the original: activators
+/// (talking ones too), furniture, doors, containers, actors, terminals and flora. Items are taken
+/// and movable statics grabbed instead, whatever scripts they carry.
+const ACTIVATED_RECORD_TYPES: [&str; 9] = [
+    "ACTI", "TACT", "FURN", "DOOR", "CONT", "NPC_", "LVLN", "TERM", "FLOR",
+];
+
+/// Whether the player activates a reference of this base record type (see
+/// [`ACTIVATED_RECORD_TYPES`]); a placed actor always counts, whatever its base.
+pub(crate) fn is_activated_kind(record_type: Option<&str>, object_type: Option<&str>) -> bool {
+    native_type_of(object_type) == "Actor"
+        || record_type.is_some_and(|kind| ACTIVATED_RECORD_TYPES.contains(&kind))
+}
+
 /// One placed reference of a cell as scripts see it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ScriptPlacement {
@@ -31,6 +45,9 @@ pub(crate) struct ScriptPlacement {
     pub native_type: &'static str,
     /// The enable state the data gives it (`initially_hidden` resolved by the installer).
     pub initially_enabled: bool,
+    /// The player activates it in the original (by its base record type), so its scripts make
+    /// it a target even where the engine has no default action for it.
+    pub activated: bool,
 }
 
 /// What the scripts of a full-detail cell need, built on the worker.
@@ -187,13 +204,24 @@ impl ScriptData {
             tracing::error!(target: LOG_TARGET, "the linked references of a cell cannot be read ({error:#}); GetLinkedRef finds none");
             HashMap::new()
         });
+        let bases: Vec<&str> = owners.iter().map(|owner| owner.base).collect();
+        let record_types = db.get_record_types(&bases).unwrap_or_else(|error| {
+            tracing::error!(target: LOG_TARGET, "the base record types of a cell cannot be read ({error:#}); its scripted references are activated only where the engine has a default action");
+            HashMap::new()
+        });
         let placements = refs
             .iter()
             .filter_map(|obj| {
+                let record_type = obj
+                    .base_object
+                    .as_deref()
+                    .and_then(|base| record_types.get(base))
+                    .map(String::as_str);
                 Some(ScriptPlacement {
                     key: obj.form_key.clone()?,
                     native_type: native_type_of(obj.object_type.as_deref()),
                     initially_enabled: !obj.initially_hidden,
+                    activated: is_activated_kind(record_type, obj.object_type.as_deref()),
                 })
             })
             .collect();
@@ -218,6 +246,29 @@ mod tests {
             "ObjectReference"
         );
         assert_eq!(native_type_of(None), "ObjectReference");
+    }
+
+    #[test]
+    fn activators_furniture_doors_containers_actors_terminals_and_flora_are_activated() {
+        for kind in [
+            "ACTI", "TACT", "FURN", "DOOR", "CONT", "NPC_", "TERM", "FLOR",
+        ] {
+            assert!(is_activated_kind(Some(kind), None), "{kind}");
+        }
+        assert!(is_activated_kind(None, Some("PlacedNpcBinaryOverlay")));
+    }
+
+    #[test]
+    fn items_movable_statics_statics_and_lights_are_not_activated() {
+        for kind in [
+            "MISC", "WEAP", "ARMO", "AMMO", "BOOK", "ALCH", "KEYM", "HOLT", "MSTT", "STAT", "LIGH",
+        ] {
+            assert!(
+                !is_activated_kind(Some(kind), Some("PlacedObjectBinaryOverlay")),
+                "{kind}"
+            );
+        }
+        assert!(!is_activated_kind(None, None));
     }
 
     #[test]

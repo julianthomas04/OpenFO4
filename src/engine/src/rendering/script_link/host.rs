@@ -8,12 +8,15 @@ use super::{PLAYER_REF, identity, player_form};
 use crate::assets::db::scripts::{EnableChildren, LinkedRef};
 use crate::papyrus::{HostForm, HostIdentity, HostView};
 use crate::rendering::world_streamer::{CellScripts, EnableOverlay, native_type_of};
+use crate::sim::{EntityId, refr_entity_id};
 
 /// A placed reference the scripts know of.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct RefState {
     pub native_type: &'static str,
     pub initially_enabled: bool,
+    /// The player activates it in the original (see `ScriptPlacement::activated`).
+    pub activated: bool,
     /// Its cell is drawn.
     pub loaded: bool,
     /// Its scripts are attached (for the rest of the session).
@@ -33,6 +36,8 @@ pub(crate) struct WorldCounts {
 
 pub(crate) struct ScriptWorld {
     refs: HashMap<String, RefState>,
+    /// The key of every reference in `refs`, by entity.
+    keys: HashMap<EntityId, String>,
     linked: HashMap<String, Vec<LinkedRef>>,
     enable_children: Arc<EnableChildren>,
     /// The enable state scripts set, by reference; mirrored into `overlay` for the cell loads.
@@ -47,6 +52,7 @@ impl ScriptWorld {
     pub(crate) fn new(overlay: EnableOverlay) -> Self {
         Self {
             refs: HashMap::new(),
+            keys: HashMap::new(),
             linked: HashMap::new(),
             enable_children: Arc::default(),
             enabled: overlay.snapshot().as_ref().clone(),
@@ -86,15 +92,23 @@ impl ScriptWorld {
                 .or_insert_with(|| RefState {
                     native_type: placement.native_type,
                     initially_enabled: placement.initially_enabled,
+                    activated: placement.activated,
                     loaded: false,
                     attached: false,
                 });
             state.loaded = true;
+            self.keys
+                .insert(refr_entity_id(&placement.key), placement.key.clone());
             if placement.initially_enabled && self.enabled.get(&placement.key) == Some(&false) {
                 stale.push(placement.key.clone());
             }
         }
         stale
+    }
+
+    /// The key of a reference the scripts know, by its entity.
+    pub(crate) fn key_of(&self, entity: EntityId) -> Option<&str> {
+        self.keys.get(&entity).map(String::as_str)
     }
 
     pub(crate) fn mark_attached(&mut self, key: &str) {
@@ -124,6 +138,7 @@ impl ScriptWorld {
             };
             if !keep {
                 self.refs.remove(key);
+                self.keys.remove(&refr_entity_id(key));
                 self.linked.remove(key);
             }
         }

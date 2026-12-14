@@ -8,8 +8,18 @@ use crate::papyrus::{HostIdentity, ScriptVm};
 use crate::rendering::State;
 use crate::rendering::activation::{self, Activation as DefaultAction};
 use crate::rendering::world_streamer::HideRefError;
-use crate::sim::refr_entity_id;
+use crate::sim::{EntityId, refr_entity_id};
 use crate::utils::warn_once;
+
+/// Whether a pick-up goes ahead as far as scripts are concerned.
+pub(in crate::rendering) enum PickupGate {
+    /// No script knows the item.
+    Unscripted,
+    /// Its scripts heard the activation and let it happen; the key of the item.
+    Scripted(String),
+    /// Its scripts blocked the activation, or it is destroyed or disabled.
+    Refused,
+}
 
 impl State {
     /// Builds the script machine on the calling thread, once; `None` with scripts off or when it
@@ -38,6 +48,23 @@ impl State {
     /// The player activates `key` (E on the aimed reference, or the dev hook).
     pub(in crate::rendering) fn player_activates(&mut self, key: &str) {
         self.activate_reference(key, Some(&player_form().identity));
+    }
+
+    /// The player is about to take the placed item `entity`: its scripts hear `OnActivate`
+    /// first, and a block or a destroyed or disabled item leaves it where it is.
+    pub(in crate::rendering) fn scripts_before_pickup(&mut self, entity: EntityId) -> PickupGate {
+        let Some(key) = self.scripts.key_of(entity).map(str::to_owned) else {
+            return PickupGate::Unscripted;
+        };
+        match self.scripts.activate(&key, Some(&player_form().identity)) {
+            Activation::Default => PickupGate::Scripted(key),
+            Activation::Blocked | Activation::Inert => PickupGate::Refused,
+        }
+    }
+
+    /// The player took the item `key`: its scripts hear that it changed container.
+    pub(in crate::rendering) fn scripts_after_pickup(&mut self, key: &str) {
+        self.scripts.taken(key, &player_form().identity);
     }
 
     /// The scripts of `key` hear of the activation and, unless they blocked it or the reference

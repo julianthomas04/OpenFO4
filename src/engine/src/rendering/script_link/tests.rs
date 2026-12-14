@@ -96,6 +96,15 @@ fn placement(key: &str, initially_enabled: bool) -> ScriptPlacement {
         key: key.to_owned(),
         native_type: "ObjectReference",
         initially_enabled,
+        activated: true,
+    }
+}
+
+/// A reference the player takes or grabs rather than activates (an item, a movable static).
+fn taken_placement(key: &str) -> ScriptPlacement {
+    ScriptPlacement {
+        activated: false,
+        ..placement(key, true)
     }
 }
 
@@ -600,6 +609,105 @@ fn without_script_data_nothing_attaches_and_activation_keeps_the_engine_default(
         Activation::Default
     );
     assert_eq!(run(&mut link), []);
+}
+
+/// The shape of `MQ102PistolTakeScript` on a placed item: reports its activation, and the move
+/// into the player's inventory out of no container.
+fn take_reporter() -> ObjectBuilder {
+    script("TakeReporter")
+        .parent("ObjectReference")
+        .function(notify(
+            func("OnActivate").param("akActionRef", "ObjectReference"),
+            "activated",
+        ))
+        .function(
+            func("OnContainerChanged")
+                .param("akNewContainer", "ObjectReference")
+                .param("akOldContainer", "ObjectReference")
+                .local("::player", "Actor")
+                .local("::to_player", "Bool")
+                .local("::from_world", "Bool")
+                .global_call("Game", "GetPlayer", "::player", vec![])
+                .op(
+                    Opcode::CmpEq,
+                    [id("::to_player"), id("akNewContainer"), id("::player")],
+                )
+                .op(
+                    Opcode::CmpEq,
+                    [id("::from_world"), id("akOldContainer"), none()],
+                )
+                .op(Opcode::JmpF, [id("::to_player"), int(3)])
+                .op(Opcode::JmpF, [id("::from_world"), int(2)])
+                .global_call(
+                    "Debug",
+                    "Notification",
+                    "::nonevar",
+                    vec![string("taken by the player from the world")],
+                ),
+        )
+}
+
+fn item_link() -> Linked {
+    let mut link = link_with(base_types().add(take_reporter()).add(lever()));
+    let cell = Arc::new(CellScripts {
+        placements: vec![taken_placement("PISTOL"), taken_placement("LOCKED")],
+        scripts: HashMap::from([
+            ("PISTOL".to_owned(), vec![attached("TakeReporter")]),
+            ("LOCKED".to_owned(), vec![attached("Lever")]),
+        ]),
+        ..CellScripts::default()
+    });
+    load(&mut link, &cell);
+    run(&mut link);
+    link
+}
+
+#[test]
+fn a_scripted_item_is_no_activation_target_but_a_scripted_activator_is() {
+    let link = item_link();
+    let corner = corner_link();
+
+    assert!(!link.is_scripted_target("PISTOL"));
+    assert!(corner.is_scripted_target(SKELETON));
+}
+
+#[test]
+fn taking_a_scripted_item_sends_onactivate_then_oncontainerchanged_from_the_world_to_the_player() {
+    let mut link = item_link();
+
+    let outcome = link.activate("PISTOL", Some(&player_form().identity));
+    link.taken("PISTOL", &player_form().identity);
+
+    assert_eq!(outcome, Activation::Default);
+    assert_eq!(
+        run(&mut link),
+        [
+            message("activated"),
+            message("taken by the player from the world")
+        ]
+    );
+    assert_eq!(link.stats().unwrap().errors, 0);
+}
+
+#[test]
+fn an_item_whose_scripts_block_activation_is_not_taken() {
+    let mut link = item_link();
+
+    assert_eq!(
+        link.activate("LOCKED", Some(&player_form().identity)),
+        Activation::Blocked
+    );
+}
+
+#[test]
+fn a_scripted_item_is_found_by_its_entity() {
+    let link = item_link();
+
+    assert_eq!(
+        link.key_of(crate::sim::refr_entity_id("PISTOL")),
+        Some("PISTOL")
+    );
+    assert_eq!(link.key_of(crate::sim::refr_entity_id("ELSEWHERE")), None);
 }
 
 const VAULT_111_CRYO: &str = "0016D8:Fallout4.esm";

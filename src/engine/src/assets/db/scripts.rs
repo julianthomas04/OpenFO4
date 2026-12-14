@@ -240,6 +240,26 @@ pub(super) fn linked_refs(
     Ok(links)
 }
 
+/// The record type of every form of `forms` in `records`, by form key; unknown forms are absent.
+pub(super) fn record_types(
+    conn: &Connection,
+    forms: &[&str],
+) -> anyhow::Result<HashMap<String, String>> {
+    let mut types = HashMap::new();
+    for chunk in forms.chunks(KEYS_PER_QUERY) {
+        let sql = format!(
+            "SELECT form_key, record_type FROM records WHERE form_key IN ({})",
+            placeholders(chunk.len())
+        );
+        let mut statement = conn.prepare(&sql)?;
+        let mut rows = statement.query(params_from_iter(chunk.iter()))?;
+        while let Some(row) = rows.next()? {
+            types.insert(row.get(0)?, row.get(1)?);
+        }
+    }
+    Ok(types)
+}
+
 /// Every reference with an enable parent, by parent.
 pub(super) fn enable_children(conn: &Connection) -> anyhow::Result<EnableChildren> {
     let mut statement = conn.prepare(
@@ -427,6 +447,21 @@ mod tests {
         );
         assert_eq!(children.of("D"), []);
         assert!(children.has_parent("C") && !children.has_parent("P"));
+    }
+
+    #[test]
+    fn record_types_come_by_form_key_and_unknown_forms_are_absent() {
+        let db = database_with(
+            "INSERT INTO records (form_key, record_type, source_plugin) VALUES
+               ('A', 'ACTI', 'T.esm'), ('W', 'WEAP', 'T.esm');",
+        );
+
+        let types = db.get_record_types(&["A", "W", "NONE"]).unwrap();
+
+        assert_eq!(
+            types,
+            HashMap::from([("A".into(), "ACTI".into()), ("W".into(), "WEAP".into())])
+        );
     }
 
     #[test]
