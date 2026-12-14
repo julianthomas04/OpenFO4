@@ -28,10 +28,14 @@ pub(crate) struct StackId(pub u64);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct LatentToken(pub(crate) u64);
 
-/// How much work one run may do. Charged once per executed instruction.
+/// How much work one run may do: charged once per executed instruction, and once per step of
+/// scheduler work that executes none (popping a stack, which may find its instance locked).
 pub trait Budget {
     /// Takes one instruction from the budget; `false` when it is spent.
     fn take(&mut self) -> bool;
+
+    /// Takes one step from the budget; `false` when it is spent.
+    fn take_step(&mut self) -> bool;
 }
 
 /// A fixed number of instructions; deterministic, for tests and tools.
@@ -56,10 +60,19 @@ impl Budget for InstructionBudget {
         self.remaining -= 1;
         true
     }
+
+    /// Steps are free: a run stops at the instruction count alone, which keeps test runs
+    /// deterministic. A spent budget takes no step either.
+    fn take_step(&mut self) -> bool {
+        self.remaining > 0
+    }
 }
 
 /// Wall time from its creation. The clock is read every [`TimeBudget::CHECK_INTERVAL`]
-/// instructions because reading it per instruction would cost more than most instructions.
+/// instructions because reading it per instruction would cost more than most instructions, and
+/// before every step, which costs more than an instruction and is not bounded by them. A run
+/// therefore ends at most 63 instructions, or the one step or instruction under way, after the
+/// deadline.
 #[derive(Debug, Clone)]
 pub struct TimeBudget {
     deadline: Instant,
@@ -89,6 +102,13 @@ impl Budget for TimeBudget {
             self.spent = Instant::now() >= self.deadline;
         }
         self.until_check -= 1;
+        !self.spent
+    }
+
+    fn take_step(&mut self) -> bool {
+        if !self.spent {
+            self.spent = Instant::now() >= self.deadline;
+        }
         !self.spent
     }
 }
@@ -189,7 +209,9 @@ impl Frame {
 
 impl Machine {
     /// Wakes due sleepers, fires due timers, then executes ready stacks until none is left or the
-    /// budget is spent. A stack stopped by the budget resumes at the same instruction next run.
+    /// budget is spent. Every pop is charged as a step, so stacks that find their instance locked
+    /// cannot keep a run going past the budget. A stack stopped by the budget resumes at the same
+    /// instruction next run.
     pub fn run(
         &mut self,
         dt: f32,
@@ -203,7 +225,10 @@ impl Machine {
             host,
             effects: &mut effects,
         };
-        while let Some(id) = self.ready.pop_front() {
+        while !self.ready.is_empty() && budget.take_step() {
+            let Some(id) = self.ready.pop_front() else {
+                break;
+            };
             let Some(mut stack) = self.stacks.remove(&id) else {
                 continue;
             };
@@ -461,7 +486,7 @@ impl Machine {
 
 #[cfg(test)]
 mod tests {
-    use super::{LatentToken, TimeBudget};
+    use super::{Budget, LatentToken, StackState, TimeBudget};
     use crate::papyrus::natives::{NativeCall, NativeEntry, NativeError, NativeOutcome};
     use crate::papyrus::opcode::Opcode;
     use crate::papyrus::properties::parse_properties;
@@ -500,6 +525,53 @@ mod tests {
         harness.run();
         assert_eq!(harness.variable(REF, "T", "count"), Value::Int(10));
         assert_eq!(harness.vm.stats().instructions_executed, 4 * 10 + 3);
+    }
+
+    /// Unlimited instructions, `steps` steps: what a clock that runs out during a flood of
+    /// stacks waiting on a lock sees.
+    struct StepLimit {
+        steps: usize,
+    }
+
+    impl Budget for StepLimit {
+        fn take(&mut self) -> bool {
+            true
+        }
+
+        fn take_step(&mut self) -> bool {
+            let left = self.steps > 0;
+            self.steps = self.steps.saturating_sub(1);
+            left
+        }
+    }
+
+    #[test]
+    fn a_run_pops_no_more_stacks_than_its_budget_has_steps() {
+        let builder =
+            script("T").function(func("OnActivate").trace(string("one")).trace(string("two")));
+        let mut harness = harness([builder]);
+        harness.attach(REF, "T");
+        harness.run();
+        for _ in 0..1_000 {
+            harness.post("OnActivate", REF, &[]);
+        }
+        harness.run_for(0.0, 1);
+
+        harness
+            .vm
+            .run_with_budget(0.0, &mut StepLimit { steps: 10 }, &harness.host);
+
+        let waiting = harness
+            .vm
+            .machine()
+            .stacks
+            .values()
+            .filter(|stack| matches!(stack.state, StackState::WaitingForLock(_)))
+            .count();
+        assert_eq!(
+            waiting, 10,
+            "the stack holding the lock was pushed back last"
+        );
     }
 
     #[test]
