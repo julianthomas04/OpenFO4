@@ -413,6 +413,12 @@ impl HudScene {
     }
 }
 
+/// The swapchain texture viewed without sRGB encoding (`ui_gamma_format`), the view the compass
+/// panel blends in; a type of its own so it cannot be passed where the sRGB view of the HUD pass
+/// belongs.
+#[derive(Clone, Copy)]
+pub struct DisplayView<'a>(pub &'a wgpu::TextureView);
+
 pub struct HudRenderer {
     pipeline: HudPipeline,
     art_pipeline: HudArtPipeline,
@@ -588,17 +594,18 @@ impl HudRenderer {
         )
     }
 
-    /// Encode the HUD pass: upload the vertices and draw them color-only over
-    /// the swapchain view (`LoadOp::Load`, no depth). Caller slots this between
-    /// `HiZ` generation and the egui pass. `display_view` is the same surface viewed without
-    /// sRGB encoding (`ui_gamma_format`), which the compass panel is drawn into first.
+    /// Encode the HUD: the compass panel's pass when the compass is shown, then the pass of
+    /// everything else, both color-only over the swapchain (`LoadOp::Load`, no depth). Caller
+    /// slots this between `HiZ` generation and the egui pass. `view` is the swapchain view the
+    /// HUD pass draws into; the panel is drawn into `display_view`, the same surface viewed
+    /// without sRGB encoding (`ui_gamma_format`).
     pub fn render(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
         view: &wgpu::TextureView,
-        display_view: &wgpu::TextureView,
+        display_view: DisplayView<'_>,
         profiler: &GpuProfiler,
     ) {
         // Hidden until the player spawns: no pass at all (saves the full-screen
@@ -606,8 +613,15 @@ impl HudRenderer {
         if !self.scene.visible {
             return;
         }
-        // The panel lies beneath everything else of the HUD.
-        self.render_panel(device, queue, encoder, display_view);
+        // The panel lies beneath everything else of the HUD. Its pass and the HUD pass share the
+        // `GpuPass::Hud` span.
+        let panel_shown = !self.scene.panel_verts.is_empty();
+        let (panel_part, hud_part) = if panel_shown {
+            (SpanPart::First, SpanPart::Last)
+        } else {
+            (SpanPart::Whole, SpanPart::Whole)
+        };
+        self.render_panel(device, queue, encoder, display_view, profiler, panel_part);
         // Upload text glyphs/positions (no encoder needed) and the quad
         // vertices before the pass.
         self.text
@@ -632,9 +646,10 @@ impl HudRenderer {
                 .write(device, queue, bytemuck::cast_slice(art_verts));
         }
 
-        // A SINGLE color-only pass for the whole HUD (art, quads, then text). One
-        // pass, not two: each extra full-screen LoadOp::Load/Store pass costs
-        // swapchain bandwidth, which is the dominant per-frame HUD cost.
+        // One color-only pass for all of the HUD but the compass panel (art, quads, then text):
+        // each extra full-screen LoadOp::Load/Store pass costs swapchain bandwidth, which is the
+        // dominant per-frame HUD cost. The panel is the one exception, as it is blended in
+        // display bytes on the view without sRGB encoding, which this pass does not draw into.
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("HUD Pass"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -648,7 +663,7 @@ impl HudRenderer {
             })],
             depth_stencil_attachment: None,
             occlusion_query_set: None,
-            timestamp_writes: profiler.render_writes(GpuPass::Hud, SpanPart::Whole),
+            timestamp_writes: profiler.render_writes(GpuPass::Hud, hud_part),
             multiview_mask: None,
         });
         // The art first: everything it draws lies beneath the rectangles, as the compass's
@@ -681,7 +696,9 @@ impl HudRenderer {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
-        display_view: &wgpu::TextureView,
+        display_view: DisplayView<'_>,
+        profiler: &GpuProfiler,
+        span_part: SpanPart,
     ) {
         let verts = &self.scene.panel_verts;
         if verts.is_empty() {
@@ -692,7 +709,7 @@ impl HudRenderer {
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("HUD Panel Pass"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: display_view,
+                view: display_view.0,
                 resolve_target: None,
                 depth_slice: None,
                 ops: wgpu::Operations {
@@ -702,7 +719,7 @@ impl HudRenderer {
             })],
             depth_stencil_attachment: None,
             occlusion_query_set: None,
-            timestamp_writes: None,
+            timestamp_writes: profiler.render_writes(GpuPass::Hud, span_part),
             multiview_mask: None,
         });
         pass.set_pipeline(&self.panel_pipeline);
