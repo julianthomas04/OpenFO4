@@ -148,7 +148,8 @@ impl Wardrobe {
 impl FirstPersonPlayer {
     /// Starts the player's animation in `sim` and loads the body it poses, dressed as the player's
     /// race and equipment say, and the Pip-Boy on its wrist, whose screen draws with the material
-    /// `screen_material`. `mouse_look` turns the view's turns into the animation's look input.
+    /// `screen_material`. `mouse_look` turns the view's turns into the animation's look input. `seed` chooses the
+    /// animation graph's random choices.
     pub fn boot(
         asset_root: &str,
         db: DbClient,
@@ -156,10 +157,9 @@ impl FirstPersonPlayer {
         gpu: &mut CharacterGpuContext,
         screen_material: u32,
         mouse_look: MouseLookSettings,
+        seed: GraphSeed,
     ) -> Result<Self, StartupError> {
-        let replaying = crate::rendering::shot::replay_requested(crate::utils::optional_env_var);
-        let animation =
-            load_first_person_animation(asset_root, &db, GraphSeed::for_run(replaying))?;
+        let animation = load_first_person_animation(asset_root, &db, seed)?;
         let weapon_keywords = db
             .get_weapon_keywords()
             .map_err(StartupError::WeaponKeywords)?;

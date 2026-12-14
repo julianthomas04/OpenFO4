@@ -4,6 +4,7 @@ use std::path::PathBuf;
 
 use winit::dpi::PhysicalSize;
 
+use crate::anim::actor::first_person::GraphSeed;
 use crate::rendering::frame_capture::{InvalidCaptureSize, capture_size, size_from_env};
 use crate::rendering::pipboy_capture::CAPTURE_DIR_ENV;
 use crate::rendering::shot::replay::ReplaySetupError;
@@ -24,6 +25,9 @@ const SETTLE_FRAMES_ENV: &str = "OPENFO4_SHOT_SETTLE_FRAMES";
 pub const SHOT_INPUT_ENV: &str = "OPENFO4_SHOT_INPUT";
 /// Steps every replayed frame by this many seconds instead of the measured frame time.
 const FIXED_DT_ENV: &str = "OPENFO4_SHOT_FIXED_DT";
+/// Seeds the player's animation graph choices (the idle fidgets) in a replay, a whole number from 0
+/// to 2^64-1; without it a replay uses the fixed default seed.
+const GRAPH_SEED_ENV: &str = "OPENFO4_GRAPH_SEED";
 /// The longest fixed frame step: longer frames would hand the sim more steps than one frame takes.
 const MAX_FIXED_DT: f64 = 0.25;
 /// The shortest fixed frame step. An input-validation bound, not a game value: a minute of
@@ -76,6 +80,10 @@ pub enum ShotConfigError {
     InvalidFixedDt(String),
     #[error("{FIXED_DT_ENV} needs {SHOT_INPUT_ENV}, which names the input timeline to replay")]
     FixedDtWithoutInput,
+    #[error("{GRAPH_SEED_ENV}={0:?} is not a whole number from 0 to 18446744073709551615")]
+    InvalidGraphSeed(String),
+    #[error("{GRAPH_SEED_ENV} needs {SHOT_INPUT_ENV}, which names the input timeline to replay")]
+    GraphSeedWithoutInput,
     #[error(transparent)]
     Replay(#[from] ReplaySetupError),
     #[error("{SHOT_HUD_ENV}={0:?} is not 1/true/0/false")]
@@ -94,6 +102,8 @@ pub struct ReplayRequest {
     pub input: PathBuf,
     /// Seconds every frame steps; `None` steps by the measured frame time.
     pub fixed_dt: Option<f64>,
+    /// The seed of the player's graph choices; `None` keeps the fixed default.
+    pub graph_seed: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -123,15 +133,10 @@ struct ShotEnv {
     first_person: Option<String>,
     input: Option<String>,
     fixed_dt: Option<String>,
+    graph_seed: Option<String>,
     camera_parked: bool,
     hud: Option<String>,
     pipboy_capture_set: bool,
-}
-
-/// Whether an input replay was asked for (`OPENFO4_SHOT_INPUT` or `OPENFO4_SHOT_FIXED_DT` set,
-/// valid or not), as `variable` reads the environment.
-pub fn replay_requested(variable: impl Fn(&str) -> Option<String>) -> bool {
-    variable(SHOT_INPUT_ENV).is_some() || variable(FIXED_DT_ENV).is_some()
 }
 
 /// Whether `OPENFO4_SHOT` is set, valid or not.
@@ -168,10 +173,22 @@ impl ShotConfig {
             first_person: crate::utils::optional_env_var(SHOT_FIRST_PERSON_ENV),
             input: crate::utils::optional_env_var(SHOT_INPUT_ENV),
             fixed_dt: crate::utils::optional_env_var(FIXED_DT_ENV),
+            graph_seed: crate::utils::optional_env_var(GRAPH_SEED_ENV),
             camera_parked: crate::rendering::camera_frozen(crate::utils::env_flag),
             hud: crate::utils::optional_env_var(SHOT_HUD_ENV),
             pipboy_capture_set: std::env::var_os(CAPTURE_DIR_ENV).is_some(),
         })
+    }
+
+    /// Where the player's graph choices come from in a run under `shot`: the replay's seed, the
+    /// fixed default in a replay without one, per session otherwise.
+    pub fn graph_seed(shot: Option<&Self>) -> GraphSeed {
+        match shot.and_then(|shot| shot.replay.as_ref()) {
+            Some(replay) => replay
+                .graph_seed
+                .map_or(GraphSeed::Fixed, GraphSeed::Requested),
+            None => GraphSeed::PerSession,
+        }
     }
 
     fn parse(env: ShotEnv) -> Result<Option<Self>, ShotConfigError> {
@@ -186,6 +203,8 @@ impl ShotConfig {
                 Err(ShotConfigError::FixedDtWithoutInput)
             } else if env.hud.is_some() {
                 Err(ShotConfigError::HudWithoutShot)
+            } else if env.graph_seed.is_some() {
+                Err(ShotConfigError::GraphSeedWithoutInput)
             } else {
                 Ok(None)
             };
@@ -197,7 +216,7 @@ impl ShotConfig {
             return Err(ShotConfigError::EmptyPath);
         }
         let path = PathBuf::from(path);
-        let replay = parse_replay(env.input, env.fixed_dt)?;
+        let replay = parse_replay(env.input, env.fixed_dt, env.graph_seed)?;
         let is_png = path
             .extension()
             .is_some_and(|extension| extension.eq_ignore_ascii_case("png"));
@@ -252,11 +271,15 @@ impl ShotConfig {
 fn parse_replay(
     input: Option<String>,
     fixed_dt: Option<String>,
+    graph_seed: Option<String>,
 ) -> Result<Option<ReplayRequest>, ShotConfigError> {
     let Some(input) = input else {
-        return match fixed_dt {
-            Some(_) => Err(ShotConfigError::FixedDtWithoutInput),
-            None => Ok(None),
+        return if fixed_dt.is_some() {
+            Err(ShotConfigError::FixedDtWithoutInput)
+        } else if graph_seed.is_some() {
+            Err(ShotConfigError::GraphSeedWithoutInput)
+        } else {
+            Ok(None)
         };
     };
     if input.trim().is_empty() {
@@ -271,9 +294,17 @@ fn parse_replay(
                 .ok_or(ShotConfigError::InvalidFixedDt(text))
         })
         .transpose()?;
+    let graph_seed = graph_seed
+        .map(|text| {
+            text.trim()
+                .parse()
+                .map_err(|_| ShotConfigError::InvalidGraphSeed(text))
+        })
+        .transpose()?;
     Ok(Some(ReplayRequest {
         input: PathBuf::from(input),
         fixed_dt,
+        graph_seed,
     }))
 }
 
@@ -288,14 +319,6 @@ fn parse_settle_frames(text: &str) -> Result<u32, ShotConfigError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_replay_is_requested_by_its_input_or_its_fixed_frame_step() {
-        let only = |set: &'static str| move |name: &str| (name == set).then(|| "x".to_owned());
-        assert!(replay_requested(only(SHOT_INPUT_ENV)));
-        assert!(replay_requested(only(FIXED_DT_ENV)));
-        assert!(!replay_requested(only(SHOT_ENV)));
-    }
 
     fn shot(path: &str) -> ShotEnv {
         ShotEnv {
@@ -559,6 +582,7 @@ mod tests {
             Some(ReplayRequest {
                 input: PathBuf::from("walk.timeline"),
                 fixed_dt: None,
+                graph_seed: None,
             })
         );
         let plain = ShotConfig::parse(shot("view.png")).unwrap().unwrap();
@@ -596,6 +620,84 @@ mod tests {
         assert_eq!(
             message,
             "OPENFO4_SHOT_FIXED_DT=\"0.00001\" is not a number of seconds from 0.0001 to 0.25"
+        );
+    }
+
+    #[test]
+    fn a_graph_seed_is_a_whole_number_of_64_bits_and_chooses_the_replays_seed() {
+        let with_seed = |text: &str| ShotEnv {
+            graph_seed: Some(text.to_owned()),
+            ..replay("walk.timeline")
+        };
+        let seed_of = |env| {
+            let config = ShotConfig::parse(env).unwrap().unwrap();
+            (
+                config.replay.as_ref().and_then(|replay| replay.graph_seed),
+                ShotConfig::graph_seed(Some(&config)),
+            )
+        };
+        assert_eq!(
+            seed_of(with_seed(" 17 ")),
+            (Some(17), GraphSeed::Requested(17))
+        );
+        assert_eq!(seed_of(with_seed("0")), (Some(0), GraphSeed::Requested(0)));
+        assert_eq!(
+            seed_of(with_seed("18446744073709551615")),
+            (Some(u64::MAX), GraphSeed::Requested(u64::MAX))
+        );
+        assert_eq!(seed_of(replay("walk.timeline")), (None, GraphSeed::Fixed));
+    }
+
+    #[test]
+    fn a_graph_seed_that_is_no_number_is_rejected_not_replaced_by_the_default() {
+        for text in ["", " ", "abc", "-1", "1.5", "0x10", "18446744073709551616"] {
+            let env = ShotEnv {
+                graph_seed: Some(text.to_owned()),
+                ..replay("walk.timeline")
+            };
+            assert_eq!(
+                ShotConfig::parse(env),
+                Err(ShotConfigError::InvalidGraphSeed(text.to_owned())),
+                "{text:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_error_for_a_bad_graph_seed_names_the_variable_and_the_value() {
+        assert_eq!(
+            ShotConfigError::InvalidGraphSeed("abc".to_owned()).to_string(),
+            "OPENFO4_GRAPH_SEED=\"abc\" is not a whole number from 0 to 18446744073709551615"
+        );
+    }
+
+    #[test]
+    fn a_graph_seed_needs_a_replay() {
+        let without_input = ShotEnv {
+            graph_seed: Some("7".to_owned()),
+            ..shot("view.png")
+        };
+        assert_eq!(
+            ShotConfig::parse(without_input),
+            Err(ShotConfigError::GraphSeedWithoutInput)
+        );
+        let without_shot = ShotEnv {
+            graph_seed: Some("7".to_owned()),
+            ..ShotEnv::default()
+        };
+        assert_eq!(
+            ShotConfig::parse(without_shot),
+            Err(ShotConfigError::GraphSeedWithoutInput)
+        );
+    }
+
+    #[test]
+    fn outside_a_replay_the_graph_seed_is_per_session() {
+        assert_eq!(ShotConfig::graph_seed(None), GraphSeed::PerSession);
+        let single_frame = ShotConfig::parse(shot("view.png")).unwrap().unwrap();
+        assert_eq!(
+            ShotConfig::graph_seed(Some(&single_frame)),
+            GraphSeed::PerSession
         );
     }
 

@@ -1965,9 +1965,9 @@ impl State {
         if capture.is_some() {
             pipboy.force_overlay();
         }
-        let shot = shot::ShotConfig::from_env()?
-            .map(shot::ShotSession::new)
-            .transpose()?;
+        let shot_config = shot::ShotConfig::from_env()?;
+        let graph_seed = shot::ShotConfig::graph_seed(shot_config.as_ref());
+        let shot = shot_config.map(shot::ShotSession::new).transpose()?;
         if capture.is_some() || shot.is_some() {
             config.usage |= wgpu::TextureUsages::COPY_SRC;
         }
@@ -2271,6 +2271,7 @@ impl State {
             &mut character_gpu,
             screen_material,
             settings.mouse_look,
+            graph_seed,
         )?;
         timer.mark("first_person")?;
 

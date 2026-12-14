@@ -38,26 +38,20 @@ const PLAYER_GRAPH_SEED: u64 = 0x4650_5F49_444C_4531;
 /// Where the player's graph choices come from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GraphSeed {
-    /// The same choices every run, for input replays and tests.
+    /// The same choices every run, for input replays and tests that name no seed.
     Fixed,
     /// Choices of their own in every session, as each game session shows its own idle sequence.
     PerSession,
+    /// The value a developer asked for to reproduce or compare a replay.
+    Requested(u64),
 }
 
 impl GraphSeed {
-    /// Fixed while an input replay runs, per session otherwise.
-    pub fn for_run(replaying: bool) -> Self {
-        if replaying {
-            Self::Fixed
-        } else {
-            Self::PerSession
-        }
-    }
-
     fn value(self) -> u64 {
         match self {
             Self::Fixed => PLAYER_GRAPH_SEED,
             Self::PerSession => session_entropy(),
+            Self::Requested(seed) => seed,
         }
     }
 }
@@ -188,6 +182,8 @@ pub fn load_first_person_animation(
     db: &DbClient,
     seed: GraphSeed,
 ) -> Result<FirstPersonAnimation, FirstPersonAnimationError> {
+    let seed_value = seed.value();
+    tracing::info!("player graph seed {seed_value}");
     let library = ClipLibrary::open(asset_root, FIRST_PERSON_ASSETS_DIR)?;
     let skeleton = Arc::new(library.load_rig_skeleton()?);
 
@@ -220,7 +216,7 @@ pub fn load_first_person_animation(
     let animator = Box::new(ActorAnimator::new(
         Arc::new(root),
         AnimatorAssets {
-            seed: seed.value(),
+            seed: seed_value,
             selector,
             perspective: Perspective::First,
             actor_keywords: Vec::new(),
@@ -241,16 +237,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_replay_seeds_the_graphs_choices_with_the_fixed_seed() {
-        assert_eq!(GraphSeed::for_run(true), GraphSeed::Fixed);
+    fn the_fixed_seed_is_the_default_player_seed() {
         assert_eq!(GraphSeed::Fixed.value(), PLAYER_GRAPH_SEED);
     }
 
     #[test]
-    fn every_session_outside_a_replay_draws_a_seed_of_its_own() {
-        assert_eq!(GraphSeed::for_run(false), GraphSeed::PerSession);
+    fn every_per_session_seed_is_drawn_anew_a_seed_of_its_own() {
         let (first, second) = (GraphSeed::PerSession.value(), GraphSeed::PerSession.value());
         assert_ne!(first, second);
         assert_ne!(first, PLAYER_GRAPH_SEED);
+    }
+
+    #[test]
+    fn a_requested_seed_is_used_as_given() {
+        assert_eq!(GraphSeed::Requested(42).value(), 42);
+        assert_eq!(GraphSeed::Requested(0).value(), 0);
+        assert_eq!(GraphSeed::Requested(u64::MAX).value(), u64::MAX);
     }
 }
