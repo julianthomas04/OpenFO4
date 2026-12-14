@@ -69,11 +69,23 @@ pub struct TextExtent {
     pub height: f32,
 }
 
+/// How far, in stage pixels, the right edge of a field may differ from the left edge's move for
+/// the field to count as moved rather than resized: the edges are the same sum of a base and an
+/// offset up to the rounding of `f32`.
+const SIDEWAYS_TOLERANCE: f32 = 1e-3;
+
 struct Placed {
     index: usize,
     left: f32,
     top: f32,
     colour: [u8; 4],
+}
+
+/// An item as the last successful [`FieldText::prepare`] shaped it, and where its buffer's
+/// top-left corner then went.
+struct Prepared {
+    item: TextItem,
+    origin: (f32, f32),
 }
 
 pub struct FieldText {
@@ -82,8 +94,9 @@ pub struct FieldText {
     atlas: TextAtlas,
     viewport: Viewport,
     renderer: TextRenderer,
+    /// The buffer of item `i` holds `prepared[i]` shaped, while `stale` is false.
     buffers: Vec<Buffer>,
-    prepared: Vec<TextItem>,
+    prepared: Vec<Prepared>,
     prepared_for: (u32, u32),
     stale: bool,
     measured: Option<(TextItem, TextExtent)>,
@@ -130,8 +143,9 @@ impl FieldText {
     }
 
     /// Shapes `items` and uploads their glyphs for a framebuffer of `fb` pixels. Nothing is redone
-    /// when the items and the framebuffer are those of the last successful call. Call before the
-    /// render pass that [`Self::render_into`] draws in.
+    /// when the items and the framebuffer are those of the last successful call, and an item at
+    /// the same index that only moved sideways since then is placed again without being shaped
+    /// again. Call before the render pass that [`Self::render_into`] draws in.
     pub fn prepare(
         &mut self,
         device: &wgpu::Device,
@@ -139,9 +153,16 @@ impl FieldText {
         fb: (u32, u32),
         items: &[TextItem],
     ) {
-        if !self.stale && self.prepared_for == fb && self.prepared == items {
+        if !self.stale
+            && self.prepared_for == fb
+            && self.prepared.iter().map(|done| &done.item).eq(items)
+        {
             return;
         }
+        if self.stale || self.prepared_for != fb {
+            self.prepared.clear();
+        }
+        self.prepared.truncate(items.len());
         self.viewport.update(
             queue,
             Resolution {
@@ -155,7 +176,7 @@ impl FieldText {
         }
         let mut placed = Vec::with_capacity(items.len() * 2);
         for (index, item) in items.iter().enumerate() {
-            let origin = shape(&mut self.font_system, &mut self.buffers[index], item);
+            let origin = self.origin_of(index, item);
             placed.extend(placements(index, origin, item));
         }
 
@@ -189,8 +210,6 @@ impl FieldText {
             Ok(()) => {
                 self.stale = false;
                 self.prepared_for = fb;
-                self.prepared.clear();
-                self.prepared.extend_from_slice(items);
             }
             Err(error) => {
                 self.stale = true;
@@ -199,12 +218,75 @@ impl FieldText {
         }
     }
 
+    /// The top-left corner of the buffer of `item`, the item at `index`: from what the last call
+    /// shaped there when `item` is that item or only moved sideways, else by shaping it into the
+    /// buffer. Records `item` as the one shaped at `index`.
+    fn origin_of(&mut self, index: usize, item: &TextItem) -> (f32, f32) {
+        let Some(done) = self.prepared.get_mut(index) else {
+            let origin = shape(&mut self.font_system, &mut self.buffers[index], item);
+            self.prepared.push(Prepared {
+                item: item.clone(),
+                origin,
+            });
+            return origin;
+        };
+        if done.item == *item {
+            return done.origin;
+        }
+        if let Some(shift) = sideways_shift(&done.item, item) {
+            done.item.geometry = item.geometry;
+            done.origin.0 += shift * item.map.scale;
+            return done.origin;
+        }
+        let origin = shape(&mut self.font_system, &mut self.buffers[index], item);
+        *done = Prepared {
+            item: item.clone(),
+            origin,
+        };
+        origin
+    }
+
     /// Draws what [`Self::prepare`] uploaded.
     pub fn render_into(&self, pass: &mut wgpu::RenderPass<'_>) {
         if let Err(error) = self.renderer.render(&self.atlas, &self.viewport, pass) {
             tracing::warn!("UI text render failed: {error}");
         }
     }
+}
+
+/// How far right, in stage pixels, `item` lies from `previous` when the two are the same text in
+/// the same field that has moved horizontally and nothing else, so that shaping `item` would give
+/// the shape of `previous` at a place that far (times the scale) to the right; `None` otherwise.
+/// The field's two horizontal edges must have moved alike to within [`SIDEWAYS_TOLERANCE`].
+fn sideways_shift(previous: &TextItem, item: &TextItem) -> Option<f32> {
+    let TextItem {
+        text,
+        family,
+        geometry,
+        map,
+        shrink,
+        colour,
+        shadow,
+        wrap_width,
+        max_height,
+    } = previous;
+    let (before, now) = (geometry, &item.geometry);
+    let shift = now.left - before.left;
+    let unmoved = FieldGeometry {
+        left: before.left,
+        right: before.right,
+        ..*now
+    };
+    let same = *text == item.text
+        && *family == item.family
+        && unmoved == *before
+        && *map == item.map
+        && *shrink == item.shrink
+        && *colour == item.colour
+        && *shadow == item.shadow
+        && *wrap_width == item.wrap_width
+        && *max_height == item.max_height;
+    (same && ((now.right - before.right) - shift).abs() <= SIDEWAYS_TOLERANCE).then_some(shift)
 }
 
 /// The width of the first line in `buffer` after shaping `item.text` at `size` stage pixels,
@@ -395,6 +477,85 @@ mod tests {
             shadow: None,
             wrap_width,
             max_height: None,
+        }
+    }
+
+    fn aligned_item(align: Align, scale: f32) -> TextItem {
+        let metrics = FontMetrics {
+            ascent: 0.9,
+            descent: 0.2,
+        };
+        TextItem {
+            geometry: FieldGeometry::content_box((0.0, 0.0), COLUMN, 100.0, 16.0, align, metrics),
+            map: ScreenMap {
+                origin: (5.0, 7.0),
+                scale,
+            },
+            ..item(None)
+        }
+    }
+
+    fn shaped_origin(item: &TextItem) -> (f32, f32) {
+        let mut font_system = fonts::ui_fonts().font_system();
+        let mut buffer = Buffer::new(&mut font_system, Metrics::new(1.0, 1.0));
+        shape(&mut font_system, &mut buffer, item)
+    }
+
+    #[test]
+    fn an_item_moved_sideways_lands_where_shaping_it_again_puts_it() {
+        for align in [Align::Left, Align::Center, Align::Right] {
+            let before = aligned_item(align, 2.0);
+            let after = TextItem {
+                geometry: before.geometry.translated(37.3, 0.0),
+                ..before.clone()
+            };
+            let shift = sideways_shift(&before, &after).expect("only moved sideways");
+            let (left_before, top_before) = shaped_origin(&before);
+            let (left_after, top_after) = shaped_origin(&after);
+            assert!(
+                (left_before + shift * 2.0 - left_after).abs() < 1e-3,
+                "{align:?}: {left_before} + {shift} x 2 against {left_after}"
+            );
+            assert_eq!(top_before, top_after, "{align:?}");
+        }
+    }
+
+    #[test]
+    fn an_item_that_changed_in_any_other_way_is_not_a_sideways_move() {
+        let before = aligned_item(Align::Left, 2.0);
+        let moved = |geometry: FieldGeometry| TextItem {
+            geometry,
+            ..before.clone()
+        };
+        assert_eq!(sideways_shift(&before, &before), Some(0.0));
+        let others = [
+            TextItem {
+                text: "Other".to_owned(),
+                ..before.clone()
+            },
+            TextItem {
+                colour: [1; 4],
+                ..before.clone()
+            },
+            TextItem {
+                map: ScreenMap {
+                    scale: 3.0,
+                    ..before.map
+                },
+                ..before.clone()
+            },
+            moved(before.geometry.translated(5.0, 1.0)),
+            moved(FieldGeometry {
+                right: before.geometry.right + 5.0,
+                ..before.geometry
+            }),
+            moved(FieldGeometry {
+                size: before.geometry.size + 1.0,
+                ..before.geometry.translated(5.0, 0.0)
+            }),
+        ];
+        for other in &others {
+            assert_eq!(sideways_shift(&before, other), None, "{other:?}");
         }
     }
 

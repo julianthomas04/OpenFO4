@@ -178,8 +178,10 @@ struct HudScene {
     /// The labels for the framebuffer size they were built for.
     labels: Vec<TextItem>,
     labels_for: (u32, u32),
-    /// What the text pass draws, as composed for `text_scope`.
+    /// What the text pass draws, as composed for `text_scope`: the items of the other widgets,
+    /// then the compass's, which start at `compass_start`.
     text_items: Vec<TextItem>,
+    compass_start: usize,
     text_scope: HudScope,
     fb: (u32, u32),
     /// Whether the HUD is shown this frame (false until the player has spawned,
@@ -218,6 +220,7 @@ impl HudScene {
             labels: Vec::new(),
             labels_for: (0, 0),
             text_items: Vec::new(),
+            compass_start: 0,
             text_scope: HudScope::Full,
             fb: (0, 0),
             visible: false,
@@ -308,9 +311,9 @@ impl HudScene {
                 &self.tint,
             );
         }
-        if compass_items != self.compass_items {
+        let compass_changed = compass_items != self.compass_items;
+        if compass_changed {
             self.compass_items = compass_items;
-            changed = true;
         }
         if changed {
             self.text_scope = scope;
@@ -324,6 +327,10 @@ impl HudScene {
             if scope.shows(HudPart::Messages) {
                 self.text_items.extend_from_slice(self.messages.items());
             }
+            self.compass_start = self.text_items.len();
+            self.text_items.extend_from_slice(&self.compass_items);
+        } else if compass_changed {
+            self.text_items.truncate(self.compass_start);
             self.text_items.extend_from_slice(&self.compass_items);
         }
 
@@ -1071,6 +1078,13 @@ mod scene_tests {
             (before - after - 10.0 * 2.0).abs() < 1e-3,
             "{before} -> {after}"
         );
+        let expected: Vec<TextItem> = scene
+            .labels
+            .iter()
+            .chain(&scene.compass_items)
+            .cloned()
+            .collect();
+        assert_eq!(scene.text_items, expected);
     }
 
     #[test]
