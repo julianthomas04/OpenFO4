@@ -42,7 +42,9 @@ pub trait ConditionContext {
     fn quest_running(&self, quest: &str) -> bool;
     fn quest_stage(&self, quest: &str) -> i32;
     fn stage_done(&self, quest: &str, stage: i32) -> bool;
-    fn vm_quest_variable(&self, quest: &str, variable: &str) -> f32;
+    /// `GetVMQuestVariable`: `None` where the context cannot answer, which leaves the condition
+    /// not passed rather than guessed.
+    fn vm_quest_variable(&self, quest: &str, variable: &str) -> Option<f32>;
     fn is_first_person(&self) -> bool;
     fn has_silent_running_perk(&self) -> bool;
     /// Whether the player is in an interior cell; `None` where the context does not know, which
@@ -64,6 +66,10 @@ pub trait ConditionContext {
     /// Whether the player's current location is this location or one of its descendants; `None`
     /// where unknown.
     fn in_current_location(&self, _location: &str) -> Option<bool> {
+        None
+    }
+    /// `GetVMScriptVariable`: `variable` of the script `script` on `reference`; `None` where unknown.
+    fn vm_script_variable(&self, _reference: &str, _script: &str, _variable: &str) -> Option<f32> {
         None
     }
     /// Whether the quest is completed; `None` where the context has no quest state.
@@ -180,8 +186,8 @@ impl ConditionContext for FreshWorldContext {
         false
     }
 
-    fn vm_quest_variable(&self, _quest: &str, _variable: &str) -> f32 {
-        0.0
+    fn vm_quest_variable(&self, _quest: &str, _variable: &str) -> Option<f32> {
+        Some(0.0)
     }
 
     fn is_first_person(&self) -> bool {

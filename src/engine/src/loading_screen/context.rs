@@ -101,7 +101,7 @@ impl<R: RandomSource> ConditionContext for LoadScreenContext<R> {
         self.fresh_world.stage_done(quest, stage)
     }
 
-    fn vm_quest_variable(&self, quest: &str, variable: &str) -> f32 {
+    fn vm_quest_variable(&self, quest: &str, variable: &str) -> Option<f32> {
         self.fresh_world.vm_quest_variable(quest, variable)
     }
 

@@ -50,6 +50,8 @@ pub enum ConditionError {
     },
     #[error("condition compares against the unknown global {0}")]
     UnknownGlobal(String),
+    #[error("condition function {function} reads script variable {variable}, which has no answer")]
+    ScriptVariableUnanswered { function: u16, variable: String },
 }
 
 #[allow(
@@ -121,7 +123,12 @@ fn function_value(
                 .string
                 .as_deref()
                 .ok_or_else(|| bad_parameter(condition, 2, "a variable name"))?;
-            Ok(ctx.vm_quest_variable(quest, variable))
+            ctx.vm_quest_variable(quest, variable).ok_or_else(|| {
+                ConditionError::ScriptVariableUnanswered {
+                    function: GET_VM_QUEST_VARIABLE,
+                    variable: variable.to_owned(),
+                }
+            })
         }
         IS_FIRST_PERSON => Ok(f32::from(u8::from(ctx.is_first_person()))),
         HAS_SILENT_RUNNING_PERK => Ok(f32::from(u8::from(ctx.has_silent_running_perk()))),
