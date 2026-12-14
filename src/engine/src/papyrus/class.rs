@@ -33,20 +33,15 @@ pub(crate) struct VariableDef {
     pub initial: Value,
 }
 
+/// A property. Every access is a call of its getter or setter; an auto property has accessors
+/// generated over its variable, so reaching another object's property follows the locking rules
+/// of calls whatever kind of property it is.
 pub(crate) struct PropertyDef {
     pub ty: TypeRef,
-    pub writable: bool,
-    pub access: PropertyAccess,
-}
-
-pub(crate) enum PropertyAccess {
-    Auto {
-        slot: usize,
-    },
-    Accessors {
-        getter: Option<Rc<FunctionDef>>,
-        setter: Option<Rc<FunctionDef>>,
-    },
+    /// The variable of an auto property; attached values fill it directly.
+    pub backing: Option<usize>,
+    pub getter: Option<Rc<FunctionDef>>,
+    pub setter: Option<Rc<FunctionDef>>,
 }
 
 pub(crate) struct StructType {

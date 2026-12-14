@@ -6,7 +6,6 @@ use std::rc::Rc;
 
 use crate::random::RandomSource;
 
-use super::class::PropertyAccess;
 use super::library::{Library, LoadError};
 use super::name::Name;
 use super::natives::NativeTable;
@@ -190,7 +189,7 @@ impl Machine {
                 tracing::warn!(target: super::LOG_TARGET, script = %class.name, "papyrus: the script has no property {name}");
                 continue;
             };
-            let PropertyAccess::Auto { slot } = property.access else {
+            let Some(slot) = property.backing else {
                 tracing::warn!(
                     target: super::LOG_TARGET,
                     script = %class.name,

@@ -9,12 +9,12 @@
 
 use std::rc::Rc;
 
-use super::class::{FunctionDef, PropertyAccess, PropertyDef};
+use super::class::{FunctionDef, PropertyDef, ScriptClass};
 use super::code::{Arith, Comparison, Dest, Instr, Operand, Place, Search};
 use super::machine::Machine;
 use super::name::Name;
 use super::natives::{NativeCall, NativeOutcome};
-use super::object::{Instance, InstanceId};
+use super::object::{FormHandle, Instance, InstanceId};
 use super::scheduler::{Fatal, Frame, LatentToken, RunContext, Stack, StackState, Step};
 use super::types::TypeRef;
 use super::value::{self, ArrayRef, ObjectValue, StructRef, Value};
@@ -29,6 +29,23 @@ struct Callee {
     function: Rc<FunctionDef>,
     instance: Option<InstanceId>,
     self_value: Value,
+}
+
+/// A resolved property with the instance its accessors run in and their `self`.
+struct PropertyTarget {
+    property: Rc<PropertyDef>,
+    instance: Option<InstanceId>,
+    self_value: Value,
+}
+
+impl PropertyTarget {
+    fn callee(self, accessor: Rc<FunctionDef>) -> Callee {
+        Callee {
+            function: accessor,
+            instance: self.instance,
+            self_value: self.self_value,
+        }
+    }
 }
 
 impl Machine {
@@ -142,7 +159,7 @@ impl Machine {
                 dest,
             } => {
                 let object = self.read(stack, object)?;
-                return self.property_get(stack, property, &object, dest);
+                return self.property_get(stack, property, &object, dest, context);
             }
             Instr::PropSet {
                 property,
@@ -151,7 +168,7 @@ impl Machine {
             } => {
                 let object = self.read(stack, object)?;
                 let value = self.read(stack, value)?;
-                return self.property_set(stack, property, &object, value);
+                return self.property_set(stack, property, &object, value, context);
             }
             Instr::ArrayCreate { dest, length } => {
                 let length = self.read(stack, length)?;
@@ -510,11 +527,15 @@ impl Machine {
         Some(Callee {
             function,
             instance: None,
-            self_value: Value::Object(ObjectValue {
-                form: object.form,
-                instance: None,
-            }),
+            self_value: Value::Object(object.without_instance()),
         })
+    }
+
+    /// The class of the native type of a form, whose chain declares the functions and properties
+    /// every form of that type has, scripted or native.
+    fn native_class(&mut self, form: FormHandle) -> Option<Rc<ScriptClass>> {
+        let native_type = self.world.forms.get(form).native_type.clone()?;
+        self.library.class(&native_type).ok()
     }
 
     fn call(
@@ -610,93 +631,52 @@ impl Machine {
 
     // Properties
 
-    /// ASSUMED: auto properties of other objects are read and written directly, without taking
-    /// the other instance's lock; accessor properties are calls and follow the locking rules.
+    /// Reads a property by calling its getter, generated for auto properties.
+    ///
+    /// UNVERIFIED (recalled, not checked against the page): "Threading Notes (Papyrus)" treats
+    /// accessing a property of another script as a function call on it, so the caller waits for
+    /// that object's lock like for any call; auto properties are no exception.
     fn property_get(
         &mut self,
         stack: &mut Stack,
         name: &Name,
         object: &Value,
         dest: &Dest,
+        context: &mut RunContext<'_>,
     ) -> StepResult {
-        let Some((instance, property)) = self.resolve_property(stack, name, object, dest)? else {
+        let Some(target) = self.resolve_property(stack, name, object, dest)? else {
             return Ok(Step::Continue);
         };
-        match &property.access {
-            PropertyAccess::Auto { slot } => {
-                let value = self
-                    .world
-                    .instances
-                    .get(instance)
-                    .expect("resolved")
-                    .variables[*slot]
-                    .clone();
-                self.write(stack, dest, value)?;
-            }
-            PropertyAccess::Accessors {
-                getter: Some(getter),
-                ..
-            } => {
-                Self::await_result(stack, dest);
-                let self_value = self.instance_object(instance);
-                stack.frames.push(Frame::script(
-                    Rc::clone(getter),
-                    Some(instance),
-                    self_value,
-                    Vec::new(),
-                ));
-            }
-            PropertyAccess::Accessors { getter: None, .. } => {
-                return self.fail_call(stack, dest, &format!("Property {name} cannot be read"));
-            }
-        }
-        Ok(Step::Continue)
+        let Some(getter) = target.property.getter.clone() else {
+            return self.fail_call(stack, dest, &format!("Property {name} cannot be read"));
+        };
+        self.call(stack, target.callee(getter), Vec::new(), dest, context)
     }
 
+    /// Writes a property by calling its setter, generated for writable auto properties.
     fn property_set(
         &mut self,
         stack: &mut Stack,
         name: &Name,
         object: &Value,
         value: Value,
+        context: &mut RunContext<'_>,
     ) -> StepResult {
         let discard = Dest {
             place: Place::Discard,
             ty: TypeRef::None,
         };
-        let Some((instance, property)) = self.resolve_property(stack, name, object, &discard)?
-        else {
+        let Some(target) = self.resolve_property(stack, name, object, &discard)? else {
             return Ok(Step::Continue);
         };
-        match &property.access {
-            PropertyAccess::Auto { slot } if property.writable => {
-                self.world
-                    .instances
-                    .get_mut(instance)
-                    .expect("resolved")
-                    .variables[*slot] = value;
-            }
-            PropertyAccess::Accessors {
-                setter: Some(setter),
-                ..
-            } => {
-                Self::await_result(stack, &discard);
-                let self_value = self.instance_object(instance);
-                stack.frames.push(Frame::script(
-                    Rc::clone(setter),
-                    Some(instance),
-                    self_value,
-                    vec![value],
-                ));
-            }
-            PropertyAccess::Auto { .. } | PropertyAccess::Accessors { setter: None, .. } => {
-                self.report(stack, &format!("Property {name} is read-only"));
-            }
-        }
-        Ok(Step::Continue)
+        let Some(setter) = target.property.setter.clone() else {
+            self.report(stack, &format!("Property {name} is read-only"));
+            return Ok(Step::Continue);
+        };
+        self.call(stack, target.callee(setter), vec![value], &discard, context)
     }
 
-    /// The instance and definition of a property of an object, looked up like a method; on
+    /// A property of an object, looked up like a method: through the instances of the form, then its native type chain. On
     /// failure the error is logged and `dest` holds its default.
     fn resolve_property(
         &mut self,
@@ -704,7 +684,7 @@ impl Machine {
         name: &Name,
         object: &Value,
         dest: &Dest,
-    ) -> Result<Option<(InstanceId, Rc<PropertyDef>)>, Fatal> {
+    ) -> Result<Option<PropertyTarget>, Fatal> {
         let Value::Object(object) = object else {
             self.fail_call(
                 stack,
@@ -714,14 +694,26 @@ impl Machine {
             return Ok(None);
         };
         let form = self.world.forms.get(object.form);
-        let found = object
+        let in_instance = object
             .instance
             .into_iter()
             .chain(form.attached.iter().copied())
             .find_map(|id| {
                 let property = self.world.instances.get(id)?.class.property(name)?;
-                Some((id, Rc::clone(property)))
+                Some(PropertyTarget {
+                    property: Rc::clone(property),
+                    instance: Some(id),
+                    self_value: self.instance_object(id),
+                })
             });
+        let found = in_instance.or_else(|| {
+            let property = Rc::clone(self.native_class(object.form)?.property(name)?);
+            Some(PropertyTarget {
+                property,
+                instance: None,
+                self_value: Value::Object(object.without_instance()),
+            })
+        });
         if found.is_none() {
             self.fail_call(stack, dest, &format!("The object has no property {name}"))?;
         }
@@ -1026,7 +1018,7 @@ mod tests {
     use crate::papyrus::test_pex::{
         FunctionBuilder, boolean, float, func, id, int, none, script, string,
     };
-    use crate::papyrus::test_vm::{FunctionExt, Harness, REF, Scripts, run_script};
+    use crate::papyrus::test_vm::{FunctionExt, Harness, REF, Scripts, run_script, traces};
     use crate::papyrus::value::Value;
 
     /// Runs `body` as the `OnInit` of a script with a variable `result` of `result_type` and
@@ -1413,6 +1405,116 @@ mod tests {
         let (harness, _) = run_script(builder, "T");
         assert_eq!(harness.variable(REF, "T", "stored"), Value::Int(15));
         assert_eq!(harness.variable(REF, "T", "result"), Value::Int(30));
+    }
+
+    /// `B` holds its own lock mid-handler (preempted by the budget) when `A` reads `B.Label`.
+    #[test]
+    fn reading_an_auto_property_of_another_object_waits_for_its_lock() {
+        let b = script("B")
+            .parent("ObjectReference")
+            .variable("::Label_var", "String", string("early"))
+            .auto_property("Label", "String", "::Label_var")
+            .function(
+                func("OnActivate")
+                    .op(Opcode::Nop, [])
+                    .op(Opcode::Nop, [])
+                    .op(Opcode::Assign, [id("::Label_var"), string("late")]),
+            );
+        let a = script("A")
+            .parent("ObjectReference")
+            .variable("::Target_var", "B", none())
+            .auto_property("Target", "B", "::Target_var")
+            .function(
+                func("OnActivate")
+                    .local("label", "String")
+                    .op(
+                        Opcode::PropGet,
+                        [id("Label"), id("::Target_var"), id("label")],
+                    )
+                    .trace(id("label")),
+            );
+        let mut harness = Harness::new(Scripts::with_base_types().add(b).add(a));
+        harness.attach("b", "B");
+        let target = crate::papyrus::properties::parse_properties(
+            r#"[{"name": "Target", "type": "object", "value": {"form": "b"}}]"#,
+        )
+        .unwrap();
+        harness.attach_with("a", "A", &target);
+        harness.run();
+        harness.post("OnActivate", "b", &[]);
+        harness.post("OnActivate", "a", &[]);
+        harness.run_for(0.0, 2);
+
+        assert_eq!(traces(&harness.run()), ["late"]);
+    }
+
+    /// A native getter without an implementation follows the unbound-native policy.
+    #[test]
+    fn a_native_property_getter_without_an_implementation_yields_the_default_and_is_counted() {
+        let reference = script("ObjectReference").parent("Form").accessor_property(
+            "Height",
+            "Float",
+            Some(func("Height").native().returns("Float")),
+            None,
+        );
+        let user = script("T")
+            .parent("ObjectReference")
+            .variable("result", "Float", float(9.0))
+            .function(func("OnInit").op(Opcode::PropGet, [id("Height"), id("self"), id("result")]));
+        let mut harness = Harness::new(Scripts::with_base_types().add(reference).add(user));
+        harness.attach(REF, "T");
+        harness.run();
+        assert_eq!(harness.variable(REF, "T", "result"), Value::Float(0.0));
+        let stats = harness.vm.stats();
+        assert_eq!(
+            stats.unbound_natives.get("ObjectReference.Height"),
+            Some(&1)
+        );
+        assert_eq!(stats.errors, 0);
+    }
+
+    /// `Quest.GetStageDone` is implemented in script over a native; a form of that type without
+    /// an attached script still answers it.
+    #[test]
+    fn a_scripted_function_of_a_native_type_runs_on_a_form_without_scripts() {
+        let quest = script("Quest")
+            .parent("Form")
+            .function(
+                func("IsStageDone")
+                    .native()
+                    .returns("Bool")
+                    .param("aiStage", "Int"),
+            )
+            .function(
+                func("GetStageDone")
+                    .returns("Bool")
+                    .param("aiStage", "Int")
+                    .local("done", "Bool")
+                    .method("IsStageDone", id("self"), "done", vec![id("aiStage")])
+                    .op(Opcode::Not, [id("done"), id("done")])
+                    .ret(id("done")),
+            );
+        let user = script("T")
+            .parent("ObjectReference")
+            .variable("result", "Bool", none())
+            .function(func("OnActivate").param("akQuest", "Quest").method(
+                "GetStageDone",
+                id("akQuest"),
+                "result",
+                vec![int(10)],
+            ));
+        let mut harness = Harness::new(Scripts::with_base_types().add(quest).add(user));
+        harness.attach(REF, "T");
+        let quest = harness
+            .vm
+            .form_value(&crate::papyrus::test_vm::host_form("q", "Quest"));
+        harness.post("OnActivate", REF, &[quest]);
+        harness.run();
+
+        assert_eq!(harness.variable(REF, "T", "result"), Value::Bool(true));
+        let stats = harness.vm.stats();
+        assert_eq!(stats.unbound_natives.get("Quest.IsStageDone"), Some(&1));
+        assert_eq!(stats.errors, 0);
     }
 
     #[test]

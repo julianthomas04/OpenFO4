@@ -64,7 +64,6 @@ fn goto_state_of_the_real_script_object_switches_state_and_runs_the_state_events
 /// `ObjectReference.pex` declares the full properties `X`, `Y`, `Z`; `FollowersScript` reads
 /// `playerRef.X`. A form value without an attached script never reaches native-type properties.
 #[test]
-#[ignore = "attack: F7 properties of native types are unreachable on plain form values"]
 fn a_property_of_a_native_type_is_read_on_a_form_without_scripts() {
     let reference = script("ObjectReference").parent("Form").accessor_property(
         "X",

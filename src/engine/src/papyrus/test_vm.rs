@@ -77,6 +77,16 @@ fn goto_state() -> FunctionBuilder {
         )
 }
 
+/// `IsEnabled` as `ObjectReference` implements it in script: `return !IsDisabled()`.
+fn is_enabled() -> FunctionBuilder {
+    func("IsEnabled")
+        .returns("Bool")
+        .local("disabled", "Bool")
+        .method("IsDisabled", id("self"), "disabled", vec![])
+        .op(Opcode::Not, [id("disabled"), id("disabled")])
+        .ret(id("disabled"))
+}
+
 fn base_types() -> Vec<ObjectBuilder> {
     vec![
         script("ScriptObject")
@@ -108,7 +118,7 @@ fn base_types() -> Vec<ObjectBuilder> {
             )
             .function(native("Enable").param("abFadeIn", "Bool"))
             .function(native("Disable").param("abFadeOut", "Bool"))
-            .function(native("IsEnabled").returns("Bool"))
+            .function(is_enabled())
             .function(native("IsDisabled").returns("Bool"))
             .function(
                 native("GetLinkedRef")

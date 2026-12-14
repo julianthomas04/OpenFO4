@@ -31,6 +31,16 @@ pub struct ObjectValue {
     pub(crate) instance: Option<InstanceId>,
 }
 
+impl ObjectValue {
+    /// The form itself, not seen through any of its scripts.
+    pub(crate) fn without_instance(self) -> Self {
+        Self {
+            instance: None,
+            ..self
+        }
+    }
+}
+
 /// A struct with reference semantics: copies share the members.
 #[derive(Clone)]
 pub struct StructRef(Rc<RefCell<StructValue>>);

@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use super::class::{
-    FunctionDef, PropertyAccess, PropertyDef, ScriptClass, StructMemberDef, StructType, VariableDef,
+    FunctionDef, PropertyDef, ScriptClass, StructMemberDef, StructType, VariableDef,
 };
 use super::code::{Arith, Comparison, Dest, Instr, Operand, Place, Search};
 use super::name::Name;
@@ -188,15 +188,45 @@ struct ClassScope<'a> {
 
 impl ClassScope<'_> {
     fn property(&self, property: &pex::Property) -> Result<PropertyDef, LinkError> {
-        let access = match &property.kind {
-            pex::PropertyKind::Auto { variable } => PropertyAccess::Auto {
-                slot: *self.members.get(variable).ok_or_else(|| {
-                    LinkError::MissingAutoVariable {
-                        property: property.name.clone(),
-                        variable: variable.clone(),
-                    }
-                })?,
-            },
+        let ty = self.types.parse(&property.type_name);
+        match &property.kind {
+            pex::PropertyKind::Auto { variable } => {
+                let slot =
+                    *self
+                        .members
+                        .get(variable)
+                        .ok_or_else(|| LinkError::MissingAutoVariable {
+                            property: property.name.clone(),
+                            variable: variable.clone(),
+                        })?;
+                let place = Dest {
+                    place: Place::Member(slot),
+                    ty: ty.clone(),
+                };
+                let getter = self.accessor(
+                    &property.name,
+                    Vec::new(),
+                    ty.clone(),
+                    vec![Instr::Return {
+                        value: Operand::Member(slot),
+                    }],
+                );
+                let setter = self.accessor(
+                    &property.name,
+                    vec![ty.clone()],
+                    TypeRef::None,
+                    vec![Instr::Assign {
+                        dest: place,
+                        src: Operand::Local(0),
+                    }],
+                );
+                Ok(PropertyDef {
+                    ty,
+                    backing: Some(slot),
+                    getter: property.is_readable().then(|| Rc::new(getter)),
+                    setter: property.is_writable().then(|| Rc::new(setter)),
+                })
+            }
             pex::PropertyKind::Accessors { getter, setter } => {
                 let accessor = |function: &Option<Box<pex::Function>>| {
                     function
@@ -204,17 +234,36 @@ impl ClassScope<'_> {
                         .map(|function| self.function(function, &Name::new("")).map(Rc::new))
                         .transpose()
                 };
-                PropertyAccess::Accessors {
+                Ok(PropertyDef {
+                    ty,
+                    backing: None,
                     getter: accessor(getter)?,
                     setter: accessor(setter)?,
-                }
+                })
             }
-        };
-        Ok(PropertyDef {
-            ty: self.types.parse(&property.type_name),
-            writable: property.is_writable(),
-            access,
-        })
+        }
+    }
+
+    /// A generated accessor of an auto property.
+    fn accessor(
+        &self,
+        property: &Name,
+        params: Vec<TypeRef>,
+        return_type: TypeRef,
+        code: Vec<Instr>,
+    ) -> FunctionDef {
+        FunctionDef {
+            name: property.clone(),
+            script: self.types.script.clone(),
+            state: Name::new(""),
+            is_native: false,
+            local_types: params.clone(),
+            params,
+            return_type,
+            code,
+            lines: None,
+            parent: self.parent.clone(),
+        }
     }
 
     fn function(&self, function: &pex::Function, state: &Name) -> Result<FunctionDef, LinkError> {

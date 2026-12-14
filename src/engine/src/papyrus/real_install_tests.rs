@@ -19,7 +19,7 @@ use tracing::field::{Field, Visit};
 use tracing_subscriber::Layer;
 use tracing_subscriber::layer::{Context, SubscriberExt};
 
-use super::class::{FunctionDef, PropertyAccess, ScriptClass};
+use super::class::{FunctionDef, ScriptClass};
 use super::code::{Dest, Instr, Operand, Place};
 use super::library::{Library, LoadError};
 use super::name::Name;
@@ -173,8 +173,8 @@ fn own_functions(class: &ScriptClass) -> Vec<Rc<FunctionDef>> {
         .cloned()
         .collect();
     for property in class.properties.values() {
-        if let PropertyAccess::Accessors { getter, setter } = &property.access {
-            functions.extend(getter.iter().chain(setter.iter()).cloned());
+        if property.backing.is_none() {
+            functions.extend(property.getter.iter().chain(&property.setter).cloned());
         }
     }
     functions
