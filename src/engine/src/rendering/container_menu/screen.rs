@@ -206,7 +206,7 @@ impl ContainerMenuScreen {
     /// Called when the screen opens: the lists start at their top, the wheel without a remainder
     /// and the pointer on no row, and the arrow at its rest position.
     pub fn begin_session(&mut self) {
-        self.cursor_stage = self.cursor.rest();
+        self.cursor_px = None;
         self.lists = [ListState::default(); 2];
         self.hover.forget();
         self.wheel.reset();
@@ -809,6 +809,42 @@ pub(super) mod tests {
             (actual - expected).length() < 1e-2,
             "{actual:?} is not {expected:?}"
         );
+    }
+
+    fn pressed_left() -> WindowEvent {
+        WindowEvent::MouseInput {
+            device_id: winit::event::DeviceId::dummy(),
+            state: ElementState::Pressed,
+            button: MouseButton::Left,
+        }
+    }
+
+    /// A click without a move after the screen reopens hits nothing: the arrow is at rest and the
+    /// pointer is on no row, though the last pointer of the previous session stood on one.
+    #[test]
+    #[ignore = "needs OPENFO4_INSTALL_DIR with the installer's layout documents, art and fonts"]
+    fn the_installed_screen_hits_nothing_on_a_click_after_reopening_until_the_pointer_moves() {
+        let mut screen = installed_screen();
+        let player = stacks(&[("Flux Gizmo", 3)]);
+        let container = stacks(&[("Quill Sprocket", 1), ("Zeta Coil", 12)]);
+        let snapshot =
+            ContainerMenuSnapshot::fixture("Test Bin", Pane::Container, &player, &container.items);
+        screen.begin_session();
+        let on_row = screen
+            .row_window_px(Pane::Container, 0, &snapshot)
+            .expect("the first row is shown");
+        let mut actions = Vec::new();
+        screen.handle_window_event(
+            &moved_to(f64::from(on_row.x), f64::from(on_row.y)),
+            &snapshot,
+            &mut actions,
+        );
+
+        screen.begin_session();
+        actions.clear();
+        screen.handle_window_event(&pressed_left(), &snapshot, &mut actions);
+
+        assert_eq!(actions.len(), 0);
     }
 
     /// The arrow is drawn on top at the movie's rest position when the screen opens, follows the
