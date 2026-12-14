@@ -14,6 +14,20 @@ use super::types::StructName;
 /// when there is none. Names may carry `:` namespace separators.
 pub trait ScriptSource {
     fn load(&self, name: &str) -> Option<Vec<u8>>;
+
+    /// What the script `name` names besides itself, when the source read it ahead; `None` when
+    /// it knows nothing of it.
+    fn outline(&self, _name: &str) -> Option<ScriptOutline> {
+        None
+    }
+}
+
+/// The scripts a compiled script names: its parent and the scripts its code reaches
+/// (`pex::Object::referenced_scripts`).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ScriptOutline {
+    pub parent: Option<String>,
+    pub references: Vec<String>,
 }
 
 impl<F: Fn(&str) -> Option<Vec<u8>>> ScriptSource for F {
@@ -70,6 +84,15 @@ impl Library {
         }
         self.classes.insert(name.clone(), result.clone());
         result
+    }
+
+    /// Whether `name` was loaded already, linked or failed.
+    pub fn is_known(&self, name: &Name) -> bool {
+        self.classes.contains_key(name)
+    }
+
+    pub fn outline(&self, name: &str) -> Option<ScriptOutline> {
+        self.source.outline(name)
     }
 
     pub fn struct_type(&mut self, name: &StructName) -> Option<Rc<StructType>> {

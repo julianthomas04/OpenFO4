@@ -36,7 +36,7 @@ mod vm;
 
 pub use effects::{HostForm, HostIdentity, HostView, ScriptEffect};
 pub use error::{PexError, PexErrorKind};
-pub use library::{LoadError, ScriptSource};
+pub use library::{LoadError, ScriptOutline, ScriptSource};
 pub use link::{InstructionProblem, LinkError};
 pub use name::Name;
 pub use opcode::Opcode;

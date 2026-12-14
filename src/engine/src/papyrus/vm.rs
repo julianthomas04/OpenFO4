@@ -6,7 +6,7 @@ use std::time::Duration;
 use crate::random::RandomSource;
 
 use super::effects::{HostForm, HostIdentity, HostView, ScriptEffect};
-use super::library::{Library, LoadError, ScriptSource};
+use super::library::{Library, LoadError, ScriptOutline, ScriptSource};
 use super::machine::Machine;
 use super::name::Name;
 use super::natives::NativeTable;
@@ -67,6 +67,16 @@ impl ScriptVm {
     /// extending it does not pay for them.
     pub fn preload(&mut self, name: &str) -> Result<(), LoadError> {
         self.machine.library.class(&Name::new(name)).map(|_| ())
+    }
+
+    /// Whether the script `name` was loaded already, linked or failed.
+    pub fn is_known(&self, name: &str) -> bool {
+        self.machine.library.is_known(&Name::new(name))
+    }
+
+    /// What the script source knows of `name` without loading it (see [`ScriptOutline`]).
+    pub fn outline(&self, name: &str) -> Option<ScriptOutline> {
+        self.machine.library.outline(name)
     }
 
     /// Makes a form known with its host id and native type, so casts and native calls on it work
