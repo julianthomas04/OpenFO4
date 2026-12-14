@@ -37,6 +37,29 @@ map, and `regions.map_priority` is its map priority; both are NULL for a region 
 eight moon phases lasts) and `Moons`, which has a boolean for each of `Masser` and `Secunda`. `ModelPath` is the lowercased sky model
 (for example `sky\stars.nif`) and is absent when the climate has none.
 
+`quests` rows carry the record's priority, its type name, its raw `flags` word and its story `event` (a four-character
+type, NULL for none). The tables that hang off a quest are `quest_text_globals`, `quest_stages`, `quest_log_entries`,
+`quest_objectives`, `quest_objective_targets` and `quest_aliases`. Log entries and objective targets are numbered by
+their own `id`, and `entry_index` and `ord` are positions in record order. Flag columns hold the raw word as read; the
+schema file names the bits.
+
+Each alias row carries exactly one fill shape, named by `fill_type`, and fills only that shape's columns. Conditions
+that sit next to a shape belong to the alias; with no shape they are the fill itself (`conditions`), and with neither
+the alias is `none`. An alias with two shapes stops the install. A collection alias is stored with its alias id and
+`max_initial_fill`; the data gives it no more. `quest_alias_forms` holds what an alias hands to the reference it fills,
+by `kind`, and `quest_alias_linked_aliases` its keyword links.
+
+Every owner of conditions has its own table with the standard condition columns: `quest_dialogue_conditions`,
+`quest_event_conditions`, `quest_log_entry_conditions`, `quest_objective_target_conditions` and
+`quest_alias_conditions`. The last three are keyed by the row id of their owner.
+
+`location_ref_entries` holds the reference lists of a location (`static`, `unique` and `persistent`). `is_actor` is 1
+for the actor-cell lists, 0 for the location-cell lists and NULL for the reference-cell lists.
+`placed_location_ref_types` holds the location reference types of each placed reference. Its job reads only the placed
+references, so reloading it leaves `cells` alone.
+
+`messages.body` is the message's text.
+
 ## Finalization
 
 Material swaps are resolved at install time into final texture paths, so the
