@@ -746,7 +746,7 @@ namespace InstallerTests
             var globalValue = ConditionMapper.Map(WithParameters(Condition.Function.GetGlobalValue), "subject");
 
             Assert.Equal(("0ABCDE:Fixture.esm", null), (stageDone.Param1Record, stageDone.Param2Record));
-            Assert.Equal((null, null), (eventData.Param1Record, eventData.Param2Record));
+            Assert.Equal((null, "0ABCDE:Fixture.esm"), (eventData.Param1Record, eventData.Param2Record));
             Assert.Equal(("0ABCDE:Fixture.esm", null), (globalValue.Param1Record, globalValue.Param2Record));
         }
 
