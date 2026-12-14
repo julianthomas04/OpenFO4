@@ -40,7 +40,7 @@ impl WeightTextKeys {
 }
 
 /// The weight line: what the player carries, the separator, what the player can carry, and the
-/// gain a take of the selected stack would bring.
+/// gain a take would bring.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WeightText {
     separator: String,
@@ -50,11 +50,9 @@ pub struct WeightText {
 }
 
 impl WeightText {
-    /// The line for `carried` of `capacity` with the `gain` of the selected stack. Assumption,
-    /// unmeasured, pending vanilla capture: the direct reading of `UpdateEncumbranceAndCaps`,
-    /// which appends opening, sign, gain and closing only while the gain is above zero, here the
-    /// gain as shown; the gain
-    /// is the weight of the stack the container's pane selects, shown as the line's weights are.
+    /// The line for `carried` of `capacity` with a take's `gain`: the reading of
+    /// `UpdateEncumbranceAndCaps`, which appends opening, sign, gain and closing only while the
+    /// gain is above zero, here the gain as shown, as the line's weights are.
     pub fn text(&self, carried: f32, capacity: f32, gain: f32) -> String {
         let shown_gain = shown_weight(gain);
         let change = if shown_gain > 0 {

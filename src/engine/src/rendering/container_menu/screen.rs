@@ -570,25 +570,19 @@ fn marker_art(icon: Icon) -> Option<FixedArt> {
     }
 }
 
-/// The weight a take of the container's selected stack would add: the quantity menu's count of
-/// it while that is open on the container's pane, else the whole stack while the container's
-/// pane has the focus, else nothing.
+/// The weight a take would add, which `UpdateEncumbranceAndCaps` appends while it is above zero:
+/// the quantity menu's count of the container's stack while that is open on the container's
+/// pane, else nothing. Measured in the original, job 20261214-0953-cl_xfer_keys: a selected
+/// container stack of weight 3 adds no gain to the line. Assumption, unmeasured: the gain of the
+/// quantity menu's count.
 fn weight_gain(snapshot: &ContainerMenuSnapshot<'_>) -> f32 {
-    if let Some(prompt) = snapshot.quantity {
-        return match prompt.pane {
-            Pane::Container => snapshot
-                .stacks(Pane::Container)
-                .iter()
-                .find(|stack| stack.id == prompt.quantity.item)
-                .map_or(0.0, |stack| stack.weight * prompt.quantity.value() as f32),
-            Pane::Player => 0.0,
-        };
-    }
-    match snapshot.focus {
-        Pane::Container => snapshot
-            .selected_stack(Pane::Container)
-            .map_or(0.0, |stack| stack.weight * stack.count as f32),
-        Pane::Player => 0.0,
+    match snapshot.quantity {
+        Some(prompt) if prompt.pane == Pane::Container => snapshot
+            .stacks(Pane::Container)
+            .iter()
+            .find(|stack| stack.id == prompt.quantity.item)
+            .map_or(0.0, |stack| stack.weight * prompt.quantity.value() as f32),
+        _ => 0.0,
     }
 }
 
@@ -702,7 +696,7 @@ mod tests {
             "Flux Gizmo (3)".to_owned(),
             "Quill Sprocket".to_owned(),
             "Zeta Coil (12)".to_owned(),
-            "37/210 (+1)".to_owned(),
+            "37/210".to_owned(),
             "120".to_owned(),
             hint("$TAKE"),
             hint("$TAKE ALL"),
