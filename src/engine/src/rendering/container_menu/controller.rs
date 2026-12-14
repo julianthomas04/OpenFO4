@@ -152,14 +152,6 @@ pub fn apply(
                 feedback,
             );
         }
-        ScreenAction::TransferWhole => {
-            report(
-                world.sim.transfer_whole_container_menu_selection(),
-                "transfer",
-                notices,
-                feedback,
-            );
-        }
         ScreenAction::AcceptQuantity => {
             report(
                 world.sim.accept_container_menu_quantity(),

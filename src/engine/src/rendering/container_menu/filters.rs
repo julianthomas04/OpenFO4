@@ -71,7 +71,9 @@ impl KeyCheck for FilterTableKeys {
 
 /// The literals the filters and the headers are built from: the filter table, the filter each
 /// pane starts on, the suffix that turns a filter into the player's own, the filter on which the
-/// container's header shows the container's name, and the quantity menu's threshold.
+/// container's header shows the container's name, the quantity menu's threshold and the units
+/// the item press moves of a stack it does not ask about, the only literal count it hands the
+/// game's `transferItem`.
 pub struct FilterKeys {
     table: FilterTableKeys,
     player_filter: LiteralKey,
@@ -79,6 +81,7 @@ pub struct FilterKeys {
     mine: LiteralKey,
     name_filter: LiteralKey,
     quantity_threshold: NumberKey,
+    small_stack_units: LiteralKey,
 }
 
 key_check_fields!(FilterKeys {
@@ -88,6 +91,7 @@ key_check_fields!(FilterKeys {
     mine,
     name_filter,
     quantity_threshold,
+    small_stack_units,
 });
 
 impl FilterKeys {
@@ -114,6 +118,24 @@ impl FilterKeys {
                 movie,
                 "Shared.AS3.QuantityMenu.INV_MAX_NUM_BEFORE_QUANTITY_MENU",
             ),
+            small_stack_units: LiteralKey::new(
+                movie,
+                "ContainerMenu.onItemPress#BGSCodeObj.transferItem(1)",
+                1,
+            ),
+        }
+    }
+
+    /// The units a press moves of a stack it does not ask about; a count of none is refused.
+    fn small_stack_units(&self, layout: &UiLayout) -> Result<u32, UiLayoutError> {
+        let key = &self.small_stack_units;
+        match layout.lit_whole(key, 0)? {
+            0 => Err(UiLayoutError::unresolved(
+                key.movie,
+                key.path,
+                "the item press moves no unit",
+            )),
+            units => Ok(units),
         }
     }
 
@@ -166,6 +188,7 @@ impl FilterKeys {
                 filters: sets,
                 start_filters: [start(&self.player_filter)?, start(&self.container_filter)?],
                 quantity_threshold: layout.whole_constant(&self.quantity_threshold)?,
+                small_stack_units: self.small_stack_units(layout)?,
             },
         })
     }
@@ -326,5 +349,40 @@ mod tests {
         assert_eq!(filters.header(Pane::Container, 0, "Test Bin"), "Test Bin");
         assert_eq!(filters.header(Pane::Container, 1, "Test Bin"), "GADGETS");
         assert_eq!(player_header_key("$TestFilter", "Mine"), "$TestFilterMine");
+    }
+
+    #[test]
+    fn an_item_press_that_moves_no_unit_is_refused() {
+        let keys = FilterKeys::of("Fixture");
+        let layout_with = |units: u32| {
+            crate::ui_layout::test_support::synthesized_layout(
+                &[&keys.small_stack_units],
+                &[(
+                    "Fixture",
+                    serde_json::json!({
+                        "literals": { (keys.small_stack_units.path): { "values": [units] } }
+                    }),
+                )],
+            )
+        };
+
+        assert_eq!(keys.small_stack_units(&layout_with(1)).unwrap(), 1);
+        let error = keys.small_stack_units(&layout_with(0)).unwrap_err();
+        assert!(error.to_string().contains("no unit"), "{error}");
+    }
+
+    /// The installed movie asks how many above 5 units and moves 1 unit of a smaller stack, the
+    /// counts the original was measured to follow on the player's pane.
+    #[test]
+    #[ignore = "needs OPENFO4_INSTALL_DIR with the installer's layout documents"]
+    fn the_installed_movie_asks_above_five_units_and_moves_one_of_a_smaller_stack() {
+        let layout = crate::ui_layout::test_support::installed_layout();
+
+        let rules = FilterKeys::of(super::super::layout::MOVIE)
+            .resolve(&layout)
+            .unwrap()
+            .rules;
+
+        assert_eq!((rules.quantity_threshold, rules.small_stack_units), (5, 1));
     }
 }

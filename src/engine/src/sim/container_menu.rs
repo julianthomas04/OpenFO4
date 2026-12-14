@@ -58,6 +58,17 @@ impl Pane {
 /// the container list.
 const FIRST_FOCUS: Pane = Pane::Container;
 
+/// The pane whose rows never ask how many: a press moves the whole stack. The movie's item press
+/// skips the quantity menu for an entry flagged so
+/// (`ContainerMenu.onItemPress#($1.target as ItemList).selectedEntry.suppressQuantityMenu==`), a
+/// flag the game's code sets. Which list's entries carry it is measured in the original, job
+/// 20261214-1809-cl_xfer_click: Enter on the container's aid stack of 5 (part `cl_xfer_take5`,
+/// frames `q_a`, `q_b`) and on its ammunition stack of 40 (part `cl_xfer_qty40`, frame
+/// `qs_panel`) moved the whole stack with no quantity menu, while the player's stacks of 6 and 67
+/// opened it (parts `cl_xfer_store6`, frames `q_a`, `q_b`, and `cl_xfer_qty40`, frames
+/// `qs_accept_a`, `qs_accept_b`).
+const WHOLE_STACK_PANE: Pane = Pane::Container;
+
 /// The focus after the panes' contents changed, given how many stacks each pane lists (indexed
 /// by [`Pane::index`]). Assumption, unmeasured, pending vanilla capture: the direct reading of
 /// the movie's `ValidateListHighlight`, which moves the focus off a list that shows nothing onto
@@ -118,18 +129,22 @@ pub struct ContainerMenuRules {
     pub filters: Vec<CategorySet>,
     /// The filter each pane starts on, by [`Pane::index`].
     pub start_filters: [usize; 2],
-    /// A stack of more units than this opens the quantity menu; a smaller one moves whole.
+    /// On a pane that asks how many, a stack of more units than this opens the quantity menu.
     pub quantity_threshold: u32,
+    /// The units a press moves of a stack the quantity menu is not opened for, on a pane that
+    /// asks how many; at most the stack.
+    pub small_stack_units: u32,
 }
 
 impl Default for ContainerMenuRules {
-    /// One filter that shows everything and no quantity menu: what the screen does before the
-    /// movie's rules are installed.
+    /// One filter that shows everything, no quantity menu and whole stacks moved: what the screen
+    /// does before the movie's rules are installed.
     fn default() -> Self {
         Self {
             filters: vec![CategorySet::ALL],
             start_filters: [0, 0],
             quantity_threshold: u32::MAX,
+            small_stack_units: u32::MAX,
         }
     }
 }
@@ -456,16 +471,24 @@ impl SimWorld {
         .unwrap_or(false)
     }
 
-    /// Asks to move the selected stack of the focused pane to the other side: a stack of more
-    /// units than the movie's threshold opens the quantity menu, a smaller one moves whole (see
-    /// [`Self::move_container_menu_units`]). On `Err` nothing changed. Assumption, unmeasured,
-    /// pending vanilla capture: the quantity menu opens at the whole stack, as [`Quantity::new`]
-    /// opens it for the Pip-Boy.
+    /// Asks to move the selected stack of the focused pane to the other side (see
+    /// [`Self::move_container_menu_units`]): on [`WHOLE_STACK_PANE`] the whole stack moves; on the
+    /// other a stack of more units than the movie's threshold opens the quantity menu, at the whole
+    /// stack, and a smaller one moves [`ContainerMenuRules::small_stack_units`] of it. On `Err`
+    /// nothing changed. Measured in the original, job 20261214-1809-cl_xfer_click: the player's
+    /// ammunition stack of 5 lost one unit to Enter with no quantity menu (part `cl_xfer_store5`,
+    /// frames `q_a`, `q_b`), one of 6 opened the menu at 6 (part `cl_xfer_store6`, frames `q_a`,
+    /// `q_b`), so the threshold is the last count that does not ask.
     pub fn transfer_container_menu_selection(
         &mut self,
     ) -> Result<TransferOutcome, ContainerMenuError> {
         let (focus, item, count) = self.focused_selection()?;
-        if count > self.container_menu_rules.quantity_threshold {
+        let rules = &self.container_menu_rules;
+        let units = if focus == WHOLE_STACK_PANE {
+            count
+        } else if count <= rules.quantity_threshold {
+            count.min(rules.small_stack_units)
+        } else {
             let quantity = Quantity::new(item, count, SMALLEST_QUANTITY);
             self.session_mut(|session| {
                 session.quantity = Some(QuantityPrompt {
@@ -474,18 +497,9 @@ impl SimWorld {
                 });
             });
             return Ok(TransferOutcome::AskedQuantity);
-        }
-        let transfer = self.move_container_menu_units(focus, item, count)?;
+        };
+        let transfer = self.move_container_menu_units(focus, item, units)?;
         Ok(TransferOutcome::Moved(transfer))
-    }
-
-    /// Moves the whole selected stack of the focused pane to the other side, whatever its size,
-    /// without the quantity menu. On `Err` nothing changed.
-    pub fn transfer_whole_container_menu_selection(
-        &mut self,
-    ) -> Result<Transfer, ContainerMenuError> {
-        let (focus, item, count) = self.focused_selection()?;
-        self.move_container_menu_units(focus, item, count)
     }
 
     /// The focused pane, its selected stack and that stack's count, while the lists take input.
@@ -762,6 +776,7 @@ pub(crate) mod tests {
     const WEAPONS: usize = 1;
     const JUNK: usize = 2;
     const THRESHOLD: u32 = 5;
+    const SMALL_STACK_UNITS: u32 = 1;
 
     pub(crate) fn entry(item: &str, count: u32) -> ContainerEntry {
         ContainerEntry {
@@ -779,6 +794,7 @@ pub(crate) mod tests {
             ],
             start_filters: [ALL, ALL],
             quantity_threshold: THRESHOLD,
+            small_stack_units: SMALL_STACK_UNITS,
         }
     }
 
@@ -1000,7 +1016,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn storing_moves_the_whole_selected_stack_into_the_container_with_a_stored_event() {
+    fn storing_a_stack_up_to_the_threshold_moves_the_small_stack_units_with_a_stored_event() {
         let mut sim = open_on_bin();
         assert!(sim.point_container_menu_at(Pane::Player, 0));
         sim.drain_inventory_events();
@@ -1015,15 +1031,23 @@ pub(crate) mod tests {
             [
                 stack("Flux Gizmo", 4),
                 stack("Quill Sprocket", 1),
-                stack("Zeta Coil", 3)
+                stack("Zeta Coil", SMALL_STACK_UNITS)
             ]
         );
-        assert_eq!(names(&sim, Pane::Player), []);
+        assert_eq!(
+            names(&sim, Pane::Player),
+            [stack("Zeta Coil", 3 - SMALL_STACK_UNITS)]
+        );
+        assert_eq!(
+            selected(&sim, Pane::Player),
+            Some(0),
+            "the row stays selected"
+        );
         assert_eq!(
             sim.drain_inventory_events(),
             [InventoryEvent::Stored {
                 form_key: COIL.to_owned(),
-                count: 3
+                count: SMALL_STACK_UNITS
             }]
         );
     }
@@ -1040,13 +1064,14 @@ pub(crate) mod tests {
         sim.point_container_menu_at(Pane::Player, 0);
         sim.move_container_menu_selection(1);
         sim.transfer_container_menu_selection().unwrap();
-        assert_eq!(weight(&sim), 8.0, "three coils of 2 left");
+        assert_eq!(weight(&sim), 12.0, "one coil of 2 left");
     }
 
     #[test]
     fn a_stored_stack_keeps_its_own_data_but_arrives_unequipped_without_a_favourite_slot() {
         let mut sim = open_on_bin();
         let coil = &mut sim.pipboy.inventory.items[0];
+        coil.count = 1;
         coil.equipped = true;
         coil.favourite = Some(FavouriteSlot(4));
         coil.legendary = true;
@@ -1057,7 +1082,7 @@ pub(crate) mod tests {
 
         let menu = sim.container_menu().unwrap();
         let stored = menu.stacks(Pane::Container)[2];
-        assert_eq!((stored.name.as_str(), stored.count), ("Zeta Coil", 3));
+        assert_eq!((stored.name.as_str(), stored.count), ("Zeta Coil", 1));
         assert!(stored.legendary);
         assert_eq!(stored.details, ItemDetails::Mod);
         assert!(!stored.equipped);
@@ -1158,6 +1183,7 @@ pub(crate) mod tests {
     #[test]
     fn pointing_moves_the_focus_only_to_a_pane_with_stacks() {
         let mut sim = open_on(vec![entry(GIZMO, 1)]);
+        sim.pipboy.inventory.items[0].count = 1;
         assert!(
             !sim.point_container_menu_at(Pane::Container, 0),
             "focused already"
@@ -1327,35 +1353,46 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_stack_up_to_the_threshold_moves_whole_and_a_larger_one_asks_how_many() {
-        let mut sim = open_on(vec![
-            entry(GIZMO, THRESHOLD),
-            entry(SPROCKET, THRESHOLD + 1),
-        ]);
+    fn on_the_players_pane_a_stack_above_the_threshold_asks_how_many_from_the_whole_stack() {
+        let mut sim = open_on_bin();
+        sim.restore_units(GIZMO, THRESHOLD + 1).unwrap();
+        sim.point_container_menu_at(Pane::Player, 0);
 
-        assert_eq!(
-            sim.transfer_container_menu_selection(),
-            moved(Transfer::Took)
-        );
         assert_eq!(
             sim.transfer_container_menu_selection(),
             Ok(TransferOutcome::AskedQuantity)
         );
 
         let prompt = sim.container_menu().unwrap().quantity.unwrap();
-        assert_eq!(prompt.pane, Pane::Container);
+        assert_eq!(prompt.pane, Pane::Player);
         assert_eq!((prompt.quantity.value(), prompt.quantity.max()), (6, 6));
-        assert_eq!(names(&sim, Pane::Container), [stack("Quill Sprocket", 6)]);
+        assert_eq!(names(&sim, Pane::Player)[0], stack("Flux Gizmo", 6));
     }
 
     #[test]
-    fn a_whole_stack_transfer_moves_a_stack_above_the_threshold_without_asking() {
-        let mut sim = open_on(vec![entry(GIZMO, THRESHOLD + 1), entry(SPROCKET, 1)]);
+    fn on_the_players_pane_a_stack_of_the_threshold_moves_without_asking() {
+        let mut sim = open_on_bin();
+        sim.restore_units(GIZMO, THRESHOLD).unwrap();
+        sim.point_container_menu_at(Pane::Player, 0);
+
+        assert_eq!(
+            sim.transfer_container_menu_selection(),
+            moved(Transfer::Stored)
+        );
+        assert_eq!(
+            names(&sim, Pane::Player)[0],
+            stack("Flux Gizmo", THRESHOLD - SMALL_STACK_UNITS)
+        );
+    }
+
+    #[test]
+    fn taking_moves_the_whole_stack_whatever_its_size_without_asking() {
+        let mut sim = open_on(vec![entry(GIZMO, 40), entry(SPROCKET, 1)]);
         sim.drain_inventory_events();
 
         assert_eq!(
-            sim.transfer_whole_container_menu_selection(),
-            Ok(Transfer::Took)
+            sim.transfer_container_menu_selection(),
+            moved(Transfer::Took)
         );
 
         assert_eq!(sim.container_menu().unwrap().quantity, None);
@@ -1364,64 +1401,16 @@ pub(crate) mod tests {
             sim.drain_inventory_events(),
             [InventoryEvent::Added {
                 form_key: GIZMO.to_owned(),
-                count: THRESHOLD + 1
+                count: 40
             }]
         );
     }
 
     #[test]
-    fn a_whole_stack_store_of_an_equipped_stack_leaves_the_player_nothing_equipped() {
-        let mut sim = holding_an_equipped_pistol(vec![entry(GIZMO, 1)]);
-        sim.point_container_menu_at(Pane::Player, 0);
-
-        assert_eq!(
-            sim.transfer_whole_container_menu_selection(),
-            Ok(Transfer::Stored)
-        );
-
-        assert_eq!(pistols(&sim.pipboy.inventory), []);
-        assert!(sim.pipboy.inventory.items.iter().all(|item| !item.equipped));
-        assert_eq!(
-            pistols(sim.containers.filled(BIN_REF).unwrap()),
-            [(1, false)]
-        );
-    }
-
-    #[test]
-    fn a_whole_stack_store_of_a_key_is_refused_and_the_key_stays_with_the_player() {
-        let mut sim = open_on_bin();
-        Arc::make_mut(&mut sim.pipboy.catalog)
-            .items
-            .iter_mut()
-            .find(|item| item.form_key == COIL)
-            .unwrap()
-            .kind = ItemKind::Key;
-        sim.point_container_menu_at(Pane::Player, 0);
-        sim.drain_inventory_events();
-
-        assert_eq!(
-            sim.transfer_whole_container_menu_selection(),
-            Err(ContainerMenuError::KeyNotStorable(COIL.to_owned()))
-        );
-        assert_eq!(names(&sim, Pane::Player), [stack("Zeta Coil", 3)]);
-        assert_eq!(sim.drain_inventory_events(), []);
-    }
-
-    #[test]
-    fn a_whole_stack_transfer_waits_while_the_quantity_menu_is_open() {
-        let mut sim = open_on(vec![entry(GIZMO, THRESHOLD + 1)]);
-        sim.transfer_container_menu_selection().unwrap();
-
-        assert_eq!(
-            sim.transfer_whole_container_menu_selection(),
-            Err(ContainerMenuError::QuantityOpen)
-        );
-        assert_eq!(names(&sim, Pane::Container), [stack("Flux Gizmo", 6)]);
-    }
-
-    #[test]
     fn the_quantity_menu_moves_its_count_and_holds_the_lists_while_open() {
-        let mut sim = open_on(vec![entry(GIZMO, 9), entry(SPROCKET, 1)]);
+        let mut sim = open_on(vec![entry(SPROCKET, 1)]);
+        sim.restore_units(GIZMO, 9).unwrap();
+        sim.point_container_menu_at(Pane::Player, 0);
         sim.transfer_container_menu_selection().unwrap();
         sim.drain_inventory_events();
 
@@ -1432,23 +1421,27 @@ pub(crate) mod tests {
         assert!(sim.adjust_container_menu_quantity(-3));
         assert!(sim.adjust_container_menu_quantity(1));
         assert!(!sim.move_container_menu_selection(1));
-        assert!(!sim.point_container_menu_at(Pane::Player, 0));
+        assert!(!sim.point_container_menu_at(Pane::Container, 0));
         assert!(!sim.cycle_container_menu_filter(1));
         assert_eq!(
             sim.transfer_container_menu_selection(),
             Err(ContainerMenuError::QuantityOpen)
         );
 
-        assert_eq!(sim.accept_container_menu_quantity(), Ok(Transfer::Took));
+        assert_eq!(sim.accept_container_menu_quantity(), Ok(Transfer::Stored));
 
         assert_eq!(sim.container_menu().unwrap().quantity, None);
         assert_eq!(
+            names(&sim, Pane::Player),
+            [stack("Flux Gizmo", 2), stack("Zeta Coil", 3)]
+        );
+        assert_eq!(
             names(&sim, Pane::Container),
-            [stack("Flux Gizmo", 2), stack("Quill Sprocket", 1)]
+            [stack("Flux Gizmo", 7), stack("Quill Sprocket", 1)]
         );
         assert_eq!(
             sim.drain_inventory_events(),
-            [InventoryEvent::Added {
+            [InventoryEvent::Stored {
                 form_key: GIZMO.to_owned(),
                 count: 7
             }]
@@ -1457,7 +1450,8 @@ pub(crate) mod tests {
 
     #[test]
     fn cancelling_the_quantity_menu_moves_nothing() {
-        let mut sim = open_on(vec![entry(GIZMO, 9)]);
+        let mut sim = open_on(vec![]);
+        sim.restore_units(GIZMO, 9).unwrap();
         sim.transfer_container_menu_selection().unwrap();
         sim.drain_inventory_events();
 
@@ -1467,7 +1461,8 @@ pub(crate) mod tests {
             sim.accept_container_menu_quantity(),
             Err(ContainerMenuError::NoQuantity)
         );
-        assert_eq!(names(&sim, Pane::Container), [stack("Flux Gizmo", 9)]);
+        assert_eq!(names(&sim, Pane::Player)[0], stack("Flux Gizmo", 9));
+        assert_eq!(names(&sim, Pane::Container), []);
         assert_eq!(sim.drain_inventory_events(), []);
     }
 

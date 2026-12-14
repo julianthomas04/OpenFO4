@@ -20,8 +20,6 @@ pub enum ScreenAction {
     PointAt(Pane, usize),
     /// Take or store the selected stack, or ask how many of it.
     Transfer,
-    /// Take or store the whole selected stack without asking how many.
-    TransferWhole,
     TakeAll,
     /// Move the focused pane this many filters on (negative: back).
     CycleFilter(i32),
@@ -57,9 +55,12 @@ const FILTER_KEYS: [(KeyCode, i32); 4] = [
     (KeyCode::KeyD, 1),
 ];
 
-/// Keys that move the whole selected stack without the quantity menu. Measured in the original,
-/// job 20261214-0953-cl_xfer_keys: E moved a stack of 6 at once, with no quantity menu.
-const WHOLE_STACK_KEYS: [KeyCode; 1] = [KeyCode::KeyE];
+/// Keys that press the selected row as the accept hint's key does. Measured in the original: E
+/// moved a container stack of 6 at once (job 20261214-0953-cl_xfer_keys), as Enter moves every
+/// container stack, and opened the quantity menu on a player's stack of 67 as Enter does on a
+/// player stack above the threshold (job 20261214-1809-cl_xfer_click, part `cl_xfer_qty40`,
+/// frames `qs_accept_a`, `qs_accept_b`).
+const ITEM_PRESS_KEYS: [KeyCode; 1] = [KeyCode::KeyE];
 
 /// Keys that change the quantity menu's count while it is open. Assumption, unmeasured, pending
 /// vanilla capture: the menu's `onKeyDown` steps the count by one either way but its key codes are
@@ -151,24 +152,28 @@ pub struct KeyEvent {
     pub synthetic: bool,
 }
 
-/// What pressing a hint's key does, and in which table; `None` for a hint whose key does nothing.
-/// Assumption, unmeasured, pending vanilla capture: only the hint keys exit; the movie handles a
-/// `Cancel` user event as well, but which PC key raises it is not in the layout document. Inspect
-/// opens vanilla's 3D item view, which is not built: its key does nothing. The equip hint's key
-/// does nothing in the loot mode: measured in the original, job 20261214-1809-cl_xfer_click, part
-/// `cl_xfer_player_keys`, frames `pk_t_a` and `pk_t_b` equal to `pk_weapons` in the lists and the
-/// hint bar after T on an unequipped weapon.
-fn hint_action(role: HintRole) -> Option<(Table, ScreenAction)> {
-    let lists = |action| Some((Table::Lists, action));
+/// What pressing a hint's key does, and in which tables; none for a hint whose key does nothing.
+/// The accept hint's key also accepts the open quantity menu: measured in the original, job
+/// 20261214-1809-cl_xfer_click, part `cl_xfer_qty40`, frames `qs_enter_a`, `qs_enter_b` (Enter
+/// closed the menu open at 67 and moved the 67). Assumption, unmeasured, pending vanilla capture:
+/// only the hint keys exit; the movie handles a `Cancel` user event as well, but which PC key
+/// raises it is not in the layout document. Inspect opens vanilla's 3D item view, which is not
+/// built: its key does nothing. The equip hint's key does nothing in the loot mode: measured in
+/// the original, job 20261214-1809-cl_xfer_click, part `cl_xfer_player_keys`, frames `pk_t_a` and
+/// `pk_t_b` equal to `pk_weapons` in the lists and the hint bar after T on an unequipped weapon.
+fn hint_actions(role: HintRole) -> &'static [(Table, ScreenAction)] {
     match role {
-        HintRole::Accept => lists(ScreenAction::Transfer),
-        HintRole::TakeAll => lists(ScreenAction::TakeAll),
-        HintRole::EquipOrStore => None,
-        HintRole::Sort => lists(ScreenAction::Sort),
-        HintRole::Exit => lists(ScreenAction::Close),
-        HintRole::Inspect => lists(ScreenAction::Inactive(role)),
-        HintRole::QuantityAccept => Some((Table::Quantity, ScreenAction::AcceptQuantity)),
-        HintRole::QuantityCancel => Some((Table::Quantity, ScreenAction::CancelQuantity)),
+        HintRole::Accept => &[
+            (Table::Lists, ScreenAction::Transfer),
+            (Table::Quantity, ScreenAction::AcceptQuantity),
+        ],
+        HintRole::TakeAll => &[(Table::Lists, ScreenAction::TakeAll)],
+        HintRole::EquipOrStore => &[],
+        HintRole::Sort => &[(Table::Lists, ScreenAction::Sort)],
+        HintRole::Exit => &[(Table::Lists, ScreenAction::Close)],
+        HintRole::Inspect => &[(Table::Lists, ScreenAction::Inactive(HintRole::Inspect))],
+        HintRole::QuantityAccept => &[(Table::Quantity, ScreenAction::AcceptQuantity)],
+        HintRole::QuantityCancel => &[(Table::Quantity, ScreenAction::CancelQuantity)],
     }
 }
 
@@ -201,7 +206,7 @@ fn bind(
 }
 
 impl KeyBindings {
-    /// The selection, filter, whole-stack and quantity keys and the keys of every hint.
+    /// The selection, filter, item press and quantity keys and the keys of every hint.
     pub fn resolve(hints: &HintLayout) -> Result<Self, BindingError> {
         let mut lists = Vec::new();
         for (code, step) in SELECTION_KEYS {
@@ -210,25 +215,24 @@ impl KeyBindings {
         for (code, step) in FILTER_KEYS {
             bind(&mut lists, code, ScreenAction::CycleFilter(step))?;
         }
-        for code in WHOLE_STACK_KEYS {
-            bind(&mut lists, code, ScreenAction::TransferWhole)?;
+        for code in ITEM_PRESS_KEYS {
+            bind(&mut lists, code, ScreenAction::Transfer)?;
         }
         let mut quantity = Vec::new();
         for (code, step) in QUANTITY_KEYS {
             bind(&mut quantity, code, ScreenAction::Quantity(step))?;
         }
         for hint in hints.hints() {
-            let Some((table, action)) = hint_action(hint.role) else {
-                continue;
-            };
             let codes = key_codes_of(&hint.pc_key)
                 .ok_or_else(|| BindingError::UnknownKey(hint.pc_key.clone()))?;
-            let table = match table {
-                Table::Lists => &mut lists,
-                Table::Quantity => &mut quantity,
-            };
-            for code in codes {
-                bind(table, code, action)?;
+            for (table, action) in hint_actions(hint.role) {
+                let table = match table {
+                    Table::Lists => &mut lists,
+                    Table::Quantity => &mut quantity,
+                };
+                for code in &codes {
+                    bind(table, *code, *action)?;
+                }
             }
         }
         Ok(Self { lists, quantity })
@@ -448,10 +452,7 @@ mod tests {
             Some(ScreenAction::CycleFilter(1))
         );
         assert_eq!(release(KeyCode::KeyD), Some(ScreenAction::CycleFilter(1)));
-        assert_eq!(
-            tap(KeyCode::KeyE),
-            [Some(ScreenAction::TransferWhole), None]
-        );
+        assert_eq!(tap(KeyCode::KeyE), [Some(ScreenAction::Transfer), None]);
         for nothing in [
             KeyCode::KeyT,
             KeyCode::KeyQ,
@@ -539,7 +540,11 @@ mod tests {
         assert_eq!(press(KeyCode::Tab), Some(ScreenAction::CancelQuantity));
         assert_eq!(press(KeyCode::ArrowLeft), Some(ScreenAction::Quantity(-1)));
         assert_eq!(press(KeyCode::KeyD), Some(ScreenAction::Quantity(1)));
-        assert_eq!(press(KeyCode::Enter), None);
+        assert_eq!(press(KeyCode::Enter), Some(ScreenAction::AcceptQuantity));
+        assert_eq!(
+            press(KeyCode::NumpadEnter),
+            Some(ScreenAction::AcceptQuantity)
+        );
         assert_eq!(press(KeyCode::ArrowDown), None);
         assert_eq!(press(KeyCode::ArrowRight), Some(ScreenAction::Quantity(1)));
         assert_eq!(

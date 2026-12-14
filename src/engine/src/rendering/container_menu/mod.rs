@@ -17,13 +17,14 @@
 //!
 //! What the original was seen to do where the document is silent is a named default marked
 //! "measured in the original" with its job (20261214-0953-cl_xfer_keys or
-//! 20261214-1809-cl_xfer_click): the selection, filter and whole-stack keys and the equip hint's
-//! key doing nothing (`input`), the hints that show (`hints::hint_shown`), the card's `scaleX`
-//! applied down as well (`layout::card_scale`), its weight's decimals
+//! 20261214-1809-cl_xfer_click): the selection, filter and item press keys, the accept key in the
+//! quantity menu and the equip hint's key doing nothing (`input`), the panes' quantity rule
+//! (`sim::container_menu::WHOLE_STACK_PANE`), the hints that show (`hints::hint_shown`), the
+//! card's `scaleX` applied down as well (`layout::card_scale`), its weight's decimals
 //! (`screen::CARD_WEIGHT_PRECISION`), the frame's computed ends (`frame`) and the weight gain
 //! (`screen::weight_gain`). What is neither in the document nor measured is read in one named
 //! place each, marked "Assumption, unmeasured": the quantity keys
-//! (`input::QUANTITY_KEYS`, `hint_action`, `quantity::wheel_step`), the lists' wheel
+//! (`input::QUANTITY_KEYS`, `hint_actions`, `quantity::wheel_step`), the lists' wheel
 //! (`crate::rendering::wheel::selection_step`), the filter sounds' directions
 //! (`sounds::SoundKeys::resolve`), the headers (`filters::FilterKeys::resolve`,
 //! `filters::Filters::header`), the quantity menu's thumb and brackets
@@ -445,7 +446,7 @@ mod tests {
         point(&mut game, second);
         assert_eq!(selection(&game), (Pane::Container, Some(1)));
         assert!(game.sim.move_container_menu_selection(-1));
-        game.sim.transfer_whole_container_menu_selection().unwrap();
+        game.sim.transfer_container_menu_selection().unwrap();
 
         point(&mut game, second + egui::Vec2::new(1.0, 0.0));
 
