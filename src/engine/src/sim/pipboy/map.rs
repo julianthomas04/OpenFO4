@@ -59,7 +59,43 @@ pub struct WorldMap {
     pub markers: Vec<MapMarker>,
 }
 
+/// Which map markers the player knows at the start.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MarkerDiscoveryStart {
+    /// Every marker, as the map page and fast travel need until runtime discovery exists.
+    #[default]
+    All,
+    /// The markers the data authors as visible.
+    Authored,
+}
+
+impl MarkerDiscoveryStart {
+    pub fn parse(text: &str) -> Option<Self> {
+        match text.trim().to_ascii_lowercase().as_str() {
+            "all" => Some(Self::All),
+            "authored" => Some(Self::Authored),
+            _ => None,
+        }
+    }
+}
+
 impl PipBoyModel {
+    pub(super) fn discover_start_markers(&mut self, start: MarkerDiscoveryStart) {
+        match start {
+            MarkerDiscoveryStart::All => self.discover_all_markers(),
+            MarkerDiscoveryStart::Authored => {
+                let authored = self
+                    .catalog
+                    .world_map
+                    .iter()
+                    .flat_map(|map| &map.markers)
+                    .filter(|marker| marker.discovered)
+                    .map(|marker| marker.id.clone());
+                self.discovered_markers.extend(authored);
+            }
+        }
+    }
+
     pub fn is_marker_discovered(&self, marker: &MapMarker) -> bool {
         self.discovered_markers.contains(&marker.id)
     }
@@ -132,6 +168,35 @@ mod tests {
                 .iter()
                 .all(|marker| model.is_marker_discovered(marker))
         );
+    }
+
+    #[test]
+    fn the_authored_start_knows_only_the_markers_the_data_marks_visible() {
+        let catalog = super::super::test_support::catalog_with(
+            Vec::new(),
+            vec![
+                super::super::test_support::marker("seen", true, true),
+                super::super::test_support::marker("hidden", false, true),
+            ],
+        );
+        let model = PipBoyModel::with_marker_discovery(catalog, MarkerDiscoveryStart::Authored);
+        let known: Vec<_> = model.discovered_markers.iter().cloned().collect();
+        assert_eq!(known, [MapMarkerId("seen".to_owned())]);
+    }
+
+    #[test]
+    fn the_start_switch_reads_all_and_authored_and_nothing_else() {
+        assert_eq!(
+            MarkerDiscoveryStart::parse("all"),
+            Some(MarkerDiscoveryStart::All)
+        );
+        assert_eq!(
+            MarkerDiscoveryStart::parse(" Authored "),
+            Some(MarkerDiscoveryStart::Authored)
+        );
+        assert_eq!(MarkerDiscoveryStart::parse("some"), None);
+        assert_eq!(MarkerDiscoveryStart::parse(""), None);
+        assert_eq!(MarkerDiscoveryStart::default(), MarkerDiscoveryStart::All);
     }
 
     #[test]

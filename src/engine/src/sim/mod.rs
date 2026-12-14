@@ -915,9 +915,14 @@ impl SimWorld {
         }
     }
 
-    /// Installs the Pip-Boy definitions loaded at startup and builds the model over them.
-    pub fn set_pipboy_catalog(&mut self, catalog: Arc<pipboy::PipBoyCatalog>) {
-        self.pipboy = pipboy::PipBoyModel::new(catalog);
+    /// Installs the Pip-Boy definitions loaded at startup and builds the model over them, with
+    /// the map markers known as `discovery` says.
+    pub fn set_pipboy_catalog(
+        &mut self,
+        catalog: Arc<pipboy::PipBoyCatalog>,
+        discovery: pipboy::MarkerDiscoveryStart,
+    ) {
+        self.pipboy = pipboy::PipBoyModel::with_marker_discovery(catalog, discovery);
     }
 
     /// Read-only Pip-Boy feed for the render layer, valid for this frame.
@@ -2264,10 +2269,13 @@ mod item_pickup_tests {
 
     fn sim_with_item_on_the_ground() -> SimWorld {
         let mut sim = world_with(&[pinned_prop(SPAWN_AT + Vec3::new(5.0, -2.5, 0.0))]);
-        sim.set_pipboy_catalog(Arc::new(PipBoyCatalog {
-            items: vec![definition()],
-            ..PipBoyCatalog::default()
-        }));
+        sim.set_pipboy_catalog(
+            Arc::new(PipBoyCatalog {
+                items: vec![definition()],
+                ..PipBoyCatalog::default()
+            }),
+            pipboy::MarkerDiscoveryStart::All,
+        );
         sim
     }
 
@@ -2489,10 +2497,13 @@ mod item_pickup_tests {
     /// A grounded player holding `STOCK` units of the widget.
     fn sim_with_stock() -> (SimWorld, pipboy::ItemId) {
         let mut sim = world_with(&[]);
-        sim.set_pipboy_catalog(Arc::new(PipBoyCatalog {
-            items: vec![definition()],
-            ..PipBoyCatalog::default()
-        }));
+        sim.set_pipboy_catalog(
+            Arc::new(PipBoyCatalog {
+                items: vec![definition()],
+                ..PipBoyCatalog::default()
+            }),
+            pipboy::MarkerDiscoveryStart::All,
+        );
         let stack = sim
             .pipboy
             .inventory

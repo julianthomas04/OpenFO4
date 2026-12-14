@@ -852,3 +852,19 @@ fn a_layout_missing_the_hp_text_aborts_with_its_key() {
             .contains("Menu_mc/BottomBar_mc/Info_mc:StatsPage/HP_tf")
     );
 }
+
+#[test]
+fn an_unknown_marker_start_value_is_an_error_naming_the_switch() {
+    use crate::sim::pipboy::MarkerDiscoveryStart;
+    assert_eq!(
+        super::parse_marker_discovery("authored").unwrap(),
+        MarkerDiscoveryStart::Authored
+    );
+    let message = super::parse_marker_discovery("some")
+        .unwrap_err()
+        .to_string();
+    assert!(
+        message.contains("OPENFO4_MAP_MARKERS") && message.contains("'some'"),
+        "{message}"
+    );
+}

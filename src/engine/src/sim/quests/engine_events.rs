@@ -169,7 +169,9 @@ mod tests {
     use crate::conditions::GET_EVENT_DATA;
     use crate::conditions::test_support::{condition, record_param, with_params};
     use crate::sim::pipboy::inventory::ItemDetails;
-    use crate::sim::pipboy::{InventoryCategory, ItemDefinition, PipBoyCatalog};
+    use crate::sim::pipboy::{
+        InventoryCategory, ItemDefinition, MarkerDiscoveryStart, PipBoyCatalog,
+    };
     use crate::sim::quests::facts::RefTypes;
     use crate::sim::quests::test_support::{Q1, Q2, Q3, catalog, qk, quest};
     use crate::sim::quests::world_facts::WorldFacts;
@@ -315,10 +317,13 @@ mod tests {
             ..QuestWorldRows::default()
         };
         sim.install_world_facts(WorldFacts::build(&rows, &quests));
-        sim.set_pipboy_catalog(Arc::new(PipBoyCatalog {
-            items: vec![widget()],
-            ..PipBoyCatalog::default()
-        }));
+        sim.set_pipboy_catalog(
+            Arc::new(PipBoyCatalog {
+                items: vec![widget()],
+                ..PipBoyCatalog::default()
+            }),
+            MarkerDiscoveryStart::All,
+        );
         sim
     }
 

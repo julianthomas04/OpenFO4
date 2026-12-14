@@ -52,12 +52,13 @@ use crate::rendering::egui_pass::{EguiPass, EguiTarget};
 use crate::rendering::game_settings::SafeZone;
 use crate::rendering::gpu_profiler::{GpuPass, GpuProfiler};
 use crate::rendering::ui_colour::{UiColourSet, UiColours};
-use crate::sim::pipboy::{PipBoyAction, PipBoyActionError, PipBoySnapshot};
+use crate::sim::pipboy::{MarkerDiscoveryStart, PipBoyAction, PipBoyActionError, PipBoySnapshot};
 use crate::ui_layout::set_text::SetTextKeys;
 use crate::ui_layout::{KeyGroup, TranslateKey, UiLayout, UiLayoutError};
 
 const OPEN_ENV: &str = "OPENFO4_PIPBOY_OPEN";
 const SELECT_ENV: &str = "OPENFO4_PIPBOY_SELECT";
+const MARKER_DISCOVERY_ENV: &str = "OPENFO4_MAP_MARKERS";
 const LAYER_NAME: &str = "pipboy";
 const HINT_LAYER_NAME: &str = "pipboy-hints";
 
@@ -80,6 +81,21 @@ impl PipBoyEnv {
             .map_err(|error| anyhow::anyhow!("{SELECT_ENV}: not a row number ({error})"))?;
         Ok(Self { open, select_row })
     }
+}
+
+/// Which map markers are known at the start: `OPENFO4_MAP_MARKERS=all` (the default) or
+/// `authored`, the markers the data authors as visible.
+pub fn marker_discovery_from_env() -> anyhow::Result<MarkerDiscoveryStart> {
+    crate::utils::optional_env_var(MARKER_DISCOVERY_ENV)
+        .map_or(Ok(MarkerDiscoveryStart::default()), |text| {
+            parse_marker_discovery(&text)
+        })
+}
+
+fn parse_marker_discovery(text: &str) -> anyhow::Result<MarkerDiscoveryStart> {
+    MarkerDiscoveryStart::parse(text).ok_or_else(|| {
+        anyhow::anyhow!("{MARKER_DISCOVERY_ENV}: '{text}' is neither 'all' nor 'authored'")
+    })
 }
 
 pub(crate) static SET_TEXT: SetTextKeys = SetTextKeys::new("PipboyMenu");
