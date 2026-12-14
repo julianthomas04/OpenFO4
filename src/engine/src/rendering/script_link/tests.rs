@@ -1930,3 +1930,46 @@ fn an_attach_preloads_the_scripts_its_code_reaches_before_it_runs_and_no_further
         ["Third", "Second", "Chained", "ATTACH"]
     );
 }
+
+/// `Chained` names `Alpha` and `Beta`; `Alpha` names `Beta`; `Beta` names `Leaf`. `Leaf` is two
+/// steps from `Chained` through `Beta`, within the reach, however `Beta` was met first.
+#[test]
+#[ignore = "open defect: preload_order marks a script seen at the first, possibly deeper, path and never follows its code again at a shorter one"]
+fn an_attach_preloads_a_script_within_reach_by_a_short_path_although_a_long_one_met_its_carrier_first()
+ {
+    use crate::assets::script_files::{SCRIPT_REACH, ScriptPrefetch};
+    use crate::papyrus::test_pex::func;
+    let prefetch = Arc::new(ScriptPrefetch::new(
+        base_types()
+            .add(
+                script("Chained")
+                    .parent("ObjectReference")
+                    .function(func("F").local("x", "Alpha").local("y", "Beta")),
+            )
+            .add(
+                script("Alpha")
+                    .parent("ObjectReference")
+                    .function(func("F").local("x", "Beta")),
+            )
+            .add(
+                script("Beta")
+                    .parent("ObjectReference")
+                    .function(func("F").local("x", "Leaf")),
+            )
+            .add(script("Leaf").parent("ObjectReference"))
+            .source(),
+    ));
+    let mut link = started(ScriptLink::new(
+        Arc::clone(&prefetch),
+        Box::new(ScriptedRandom::silent()),
+        enables(),
+        Duration::from_millis(1),
+    ));
+    prefetch.read_ahead(["Chained"], SCRIPT_REACH);
+    load(&mut link, &cell(&["R"], &[("R", "Chained")]));
+
+    link.tick_with_budget(0.0, &mut InstructionBudget::new(0));
+
+    let queued = queued_until_the_attach(&link);
+    assert!(queued.contains(&"Leaf".to_owned()), "{queued:?}");
+}
