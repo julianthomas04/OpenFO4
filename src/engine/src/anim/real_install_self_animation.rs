@@ -1461,7 +1461,10 @@ const SEED_TABLE_WEAPONS: [(&str, Option<&str>); 3] = [
 /// [`SEED_TABLE_WEAPONS`], as `seed_table_for_replays_of_each_weapon` prints them.
 const QUIET_SEEDS: [u64; 8] = [0, 2, 3, 4, 5, 8, 9, 11];
 /// When the default seed first plays a visible fidget after the draw of the 10mm and of the
-/// hunting rifle, in seconds; the unarmed idle has none.
+/// hunting rifle, in seconds; the unarmed idle has none. These are graph times from the moment
+/// the weapon is asked for, not replay times: `OPENFO4_DEV_EQUIP` equips and draws the weapon at
+/// boot, so the graph has already run about 5.9 to 7.1 s (load dependent) when the replay
+/// timeline starts, and the same fidget comes about 15 to 16 s into the replay, varying by run.
 const DEFAULT_SEED_FIRST_FIDGET: [(Option<&str>, f32); 2] =
     [(Some(TEN_MM), 22.15), (Some(HUNTING_RIFLE), 21.47)];
 
