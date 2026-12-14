@@ -60,7 +60,7 @@ hknpConvexPolytopeShape layout (hk_2014.1.0):
 
 import struct
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Tuple
 import math
 from pathlib import Path
@@ -250,8 +250,10 @@ def parse_global_fixups(data: bytes, hdr: SectionHdr) -> Dict[int, Tuple[int, in
 
 @dataclass
 class BodyTransform:
+    """A body pose, or a compound instance placing its child: v -> rotation * (scale * v) + position."""
     position: Vert3
     rotation: Mat3  # from quaternion
+    scale: Vert3 = (1.0, 1.0, 1.0)  # per axis; only compound instances carry one
 
 
 @dataclass
@@ -284,9 +286,11 @@ class CollisionShape:
       "polytope"        — hknpConvexPolytopeShape (convex hull)
       "sphere"          — hknpSphereShape (radius-based sphere)
       "capsule"         — hknpCapsuleShape (verts = [a, b] segment endpoints)
-      "compound"        — hknpDynamicCompoundShape container; geometry in children
+      "compound"        — hknpStaticCompoundShape or hknpDynamicCompoundShape container;
+                          geometry in children, one per instance, compressed meshes included
 
-    transform holds the body/instance position+rotation from the packfile.
+    transform holds the body pose, or for a compound child its instance transform
+    (rotation, translation and scale) from the packfile.
     Vertices are in local (untransformed) space; the caller applies transform.
     convex_radius is the Minkowski expansion radius (0.0 for non-polytope shapes).
     sphere_radius is set for shape_type="sphere" and "capsule" (Havok-space radius).
@@ -304,6 +308,7 @@ class CollisionShape:
     body_index: Optional[int] = None        # index into PSD body array
     material_hash: int = 0                  # low dword of hknpShape::m_userData: the BGS material hash (0 = none)
     face_materials: Optional[List[int]] = None  # compressed_mesh: BGS material hash per face (0 = none)
+    dropped_child_classes: List[str] = field(default_factory=list)  # compound: classes of undecoded children
 
 
 def parse_body_transforms(
@@ -961,6 +966,206 @@ def _parse_leaf_shape(data: bytes, shape_abs: int, class_name: str, name: str,
     return None
 
 
+def parse_compressed_mesh_data(
+        data: bytes, data_start: int,
+        fixups: Dict[int, int],
+        gfixups: Dict[int, Tuple[int, int]],
+        objects: List[Tuple[int, str]],
+        obj_rel: int,
+) -> Optional[Tuple[List[Vert3], List[Face], Optional[List[int]]]]:
+    """(vertices, faces, BGS material hash per face or None without a material table) of one
+    hknpCompressedMeshShapeData, local space; None when it holds no triangles."""
+    obj_abs = data_start + obj_rel
+    sections_abs   = hkarray_abs(fixups, data_start, obj_rel, 0x50)
+    sections_count = hkarray_size(data, obj_abs, 0x50)
+    quads_abs      = hkarray_abs(fixups, data_start, obj_rel, 0x60)
+    total_quads    = hkarray_size(data, obj_abs, 0x60)
+    shidx_abs      = hkarray_abs(fixups, data_start, obj_rel, 0x70)
+    total_shidx    = hkarray_size(data, obj_abs, 0x70)
+    verts_abs      = hkarray_abs(fixups, data_start, obj_rel, 0x80)
+    total_verts    = hkarray_size(data, obj_abs, 0x80)
+    shared_abs     = hkarray_abs(fixups, data_start, obj_rel, 0x90)
+    total_shared   = hkarray_size(data, obj_abs, 0x90)
+
+    runs_abs       = hkarray_abs(fixups, data_start, obj_rel, MESH_DATA_PRIMITIVE_RUNS)
+    total_runs     = hkarray_size(data, obj_abs, MESH_DATA_PRIMITIVE_RUNS)
+    material_table = compressed_mesh_material_table(data, data_start, fixups, gfixups, objects, obj_rel)
+
+    obj_bb_min = vec3(data, obj_abs + 0x20)
+    obj_bb_max = vec3(data, obj_abs + 0x30)
+
+    if sections_abs is None or sections_count == 0:
+        return None
+    if verts_abs is None or quads_abs is None:
+        return None
+    if total_verts == 0 or total_quads == 0:
+        return None
+
+    idx_fmt = "u8"
+    quad_stride = 4
+
+    secs = read_sections(data, sections_abs, sections_count,
+                         total_verts, total_quads, total_shared, total_shidx)
+
+    global_large: Optional[List[Vert3]] = None
+    shape_verts: List[Vert3] = []
+    shape_faces: List[Face] = []
+    face_materials: List[int] = []
+
+    for sec in secs:
+        first_v   = sec["first_vertex"]
+        num_v     = sec["num_vertices"]
+        num_q     = sec["num_quads"]
+        first_q   = sec["first_quad"]
+        first_sh  = sec["first_shared"]
+        num_sh    = sec["num_shared"]
+
+        if num_q == 0:
+            continue
+        if num_v == 0 and num_sh == 0:
+            continue
+
+        v_buf = verts_abs + first_v * 4
+        local_verts = decode_vertices(data, v_buf, num_v,
+                                      sec["base"], sec["scale"])
+
+        shared_verts: List[Vert3] = []
+        if shared_abs is not None and num_sh > 0:
+            if global_large is None:
+                global_large = decode_large_vertices(data, shared_abs, total_shared, obj_bb_min, obj_bb_max)
+
+            if shidx_abs is not None and total_shidx > 0:
+                for k in range(num_sh):
+                    map_off = shidx_abs + (first_sh + k) * 2
+                    if map_off + 2 <= len(data):
+                        gi = u16(data, map_off)
+                        if gi < len(global_large):
+                            shared_verts.append(global_large[gi])
+                        else:
+                            shared_verts.append((0.0, 0.0, 0.0))
+                    else:
+                        shared_verts.append((0.0, 0.0, 0.0))
+            else:
+                for k in range(num_sh):
+                    if first_sh + k < len(global_large):
+                        shared_verts.append(global_large[first_sh + k])
+                    else:
+                        shared_verts.append((0.0, 0.0, 0.0))
+
+        idx_limit = len(local_verts) + len(shared_verts)
+        q_buf = quads_abs + first_q * quad_stride
+
+        if idx_fmt == "u16":
+            tris, quad_of_tri = decode_quads_u16(data, q_buf, num_q, idx_limit)
+        else:
+            tris, quad_of_tri = decode_quads_u8(data, q_buf, num_q, idx_limit)
+        quad_materials = section_quad_materials(data, runs_abs, total_runs, sec, material_table)
+        if quad_materials is not None:
+            face_materials.extend(quad_materials[q] for q in quad_of_tri)
+
+        # Face indices are relative to this shape's local vertex list
+        base_idx = len(shape_verts)
+        shape_verts.extend(local_verts + shared_verts)
+        shape_faces.extend((a + base_idx, b + base_idx, c + base_idx)
+                           for a, b, c in tris)
+
+    if not (shape_verts and shape_faces):
+        return None
+    return shape_verts, shape_faces, face_materials if material_table is not None else None
+
+
+COMPOUND_CLASSES = ("hknpStaticCompoundShape", "hknpDynamicCompoundShape")
+COMPOUND_INSTANCES = 0x60
+INSTANCE_STRIDE = 0x80
+INSTANCE_TRANSLATION = 0x30
+INSTANCE_SCALE = 0x40
+INSTANCE_SHAPE = 0x50
+COMPRESSED_MESH_DATA = 0x60
+LEAF_CLASS_MARKERS = ("ConvexPolytopeShape", "CapsuleShape", "SphereShape")
+
+
+def compound_instances(
+        data: bytes, data_start: int,
+        fixups: Dict[int, int],
+        gfixups: Dict[int, Tuple[int, int]],
+        comp_rel: int,
+) -> List[Tuple[BodyTransform, int]]:
+    """(instance transform, child shape offset) of each instance of a compound shape that has a child.
+
+    An instance is 0x80 bytes: three rotation columns at +0x00, the translation at +0x30 (its w is
+    not part of it), the per-axis scale at +0x40 and the child shape at +0x50, through a global fixup."""
+    inst_arr_ptr = fixups.get(comp_rel + COMPOUND_INSTANCES)
+    if inst_arr_ptr is None:
+        return []
+    inst_count = u32(data, data_start + comp_rel + COMPOUND_INSTANCES + 8) & 0x3FFFFFFF
+    result = []
+    for i in range(inst_count):
+        inst_rel = inst_arr_ptr + i * INSTANCE_STRIDE
+        gf = gfixups.get(inst_rel + INSTANCE_SHAPE)
+        if gf is None:
+            continue
+        inst_abs = data_start + inst_rel
+        r0 = vec4(data, inst_abs + 0x00)
+        r1 = vec4(data, inst_abs + 0x10)
+        r2 = vec4(data, inst_abs + 0x20)
+        # Havok stores the rotation as three column vectors (hkRotation column-major).
+        # Transpose to row-major so standard M*v multiplication works correctly.
+        rot: Mat3 = ((r0[0], r1[0], r2[0]),
+                     (r0[1], r1[1], r2[1]),
+                     (r0[2], r1[2], r2[2]))
+        trans = vec4(data, inst_abs + INSTANCE_TRANSLATION)[:3]
+        scale = vec4(data, inst_abs + INSTANCE_SCALE)[:3]
+        result.append((BodyTransform(position=trans, rotation=rot, scale=scale), gf[1]))
+    return result
+
+
+def compound_child_rels(
+        data: bytes, data_start: int,
+        fixups: Dict[int, int],
+        gfixups: Dict[int, Tuple[int, int]],
+        objects: List[Tuple[int, str]],
+) -> set:
+    """Offsets of the objects reached through a compound instance: every child shape and, for a
+    compressed mesh child, its mesh data. These are never top-level shapes."""
+    obj_map = dict(objects)
+    rels: set = set()
+    for comp_rel, cls in objects:
+        if cls not in COMPOUND_CLASSES:
+            continue
+        for _, shape_rel in compound_instances(data, data_start, fixups, gfixups, comp_rel):
+            rels.add(shape_rel)
+            if "CompressedMeshShape" in obj_map.get(shape_rel, ""):
+                data_gf = gfixups.get(shape_rel + COMPRESSED_MESH_DATA)
+                if data_gf is not None:
+                    rels.add(data_gf[1])
+    return rels
+
+
+def _compressed_mesh_child(
+        data: bytes, data_start: int,
+        fixups: Dict[int, int],
+        gfixups: Dict[int, Tuple[int, int]],
+        objects: List[Tuple[int, str]],
+        shape_rel: int, name: str, transform: BodyTransform,
+        decoded_meshes: Dict[int, Optional[Tuple[List[Vert3], List[Face], Optional[List[int]]]]],
+) -> Optional[CollisionShape]:
+    """The "compressed_mesh" child of one compound instance, or None for a mesh without triangles.
+    Instances of the same mesh share its decoded geometry (`decoded_meshes`, by mesh data offset)."""
+    data_gf = gfixups.get(shape_rel + COMPRESSED_MESH_DATA)
+    if data_gf is None:
+        return None
+    mesh_rel = data_gf[1]
+    if mesh_rel not in decoded_meshes:
+        decoded_meshes[mesh_rel] = parse_compressed_mesh_data(data, data_start, fixups, gfixups, objects, mesh_rel)
+    decoded = decoded_meshes[mesh_rel]
+    if decoded is None:
+        return None
+    verts, faces, face_materials = decoded
+    return CollisionShape(shape_type="compressed_mesh", name=name, transform=transform,
+                          verts=verts, faces=faces, convex_radius=0.0, children=[],
+                          face_materials=face_materials)
+
+
 def extract_compound_polytopes(
         data: bytes, data_start: int,
         fixups: Dict[int, int],
@@ -969,13 +1174,15 @@ def extract_compound_polytopes(
         body_transforms: Dict[int, BodyTransform],
         body_order: Optional[Dict[int, int]] = None,
 ) -> List[CollisionShape]:
-    """Extract convex polytope, capsule and sphere shapes.
+    """Extract compound shapes and the standalone convex polytope, capsule and sphere shapes.
 
-    Returns a list of CollisionShape objects.  Each hknpDynamicCompoundShape
-    becomes a "compound" CollisionShape (no geometry) whose children are
-    "polytope", "capsule" or "sphere" CollisionShapes carrying local-space geometry
-    and their instance transforms.  Standalone shapes of those classes (not part of
-    any compound) are returned as top-level shapes.
+    Returns a list of CollisionShape objects.  Each hknpStaticCompoundShape and
+    hknpDynamicCompoundShape becomes a "compound" CollisionShape (no geometry) with one
+    child per instance: a "compressed_mesh", "polytope", "capsule" or "sphere"
+    CollisionShape carrying local-space geometry and its instance transform. A child of
+    another class is not decoded; its class is listed in the compound's
+    dropped_child_classes. Standalone shapes of the leaf classes (not part of any
+    compound) are returned as top-level shapes.
 
     Transforms are NOT applied to vertices; they are stored on each shape so
     the caller (e.g. Blender) can set object location/rotation accordingly.
@@ -984,75 +1191,40 @@ def extract_compound_polytopes(
 
     obj_map = {rel: cls for rel, cls in objects}
 
-    compounds = [(rel, cls) for rel, cls in objects if "DynamicCompoundShape" in cls
-                 and "Data" not in cls]
+    compounds = [rel for rel, cls in objects if cls in COMPOUND_CLASSES]
+    decoded_meshes: Dict[int, Optional[Tuple[List[Vert3], List[Face], Optional[List[int]]]]] = {}
 
-    for comp_idx, (comp_rel, _) in enumerate(compounds):
-        comp_abs = data_start + comp_rel
-        body = body_transforms.get(comp_rel)
-
-        inst_arr_ptr = fixups.get(comp_rel + 0x60)
-        inst_count = u32(data, comp_abs + 0x60 + 8) & 0x3FFFFFFF
-        if inst_arr_ptr is None or inst_count == 0:
-            continue
-
-        inst_arr_abs = data_start + inst_arr_ptr
-        INST_STRIDE = 0x80
-
+    for comp_idx, comp_rel in enumerate(compounds):
         comp_name = "Compound" if len(compounds) == 1 else f"Compound_{comp_idx}"
         compound_shape = CollisionShape(
             shape_type="compound",
             name=comp_name,
-            transform=body,
+            transform=body_transforms.get(comp_rel),
             verts=[],
             faces=[],
             convex_radius=0.0,
             children=[],
             body_index=body_order.get(comp_rel) if body_order else None,
-            material_hash=shape_material_hash(data, comp_abs),
+            material_hash=shape_material_hash(data, data_start + comp_rel),
         )
 
-        for i in range(inst_count):
-            inst_abs = inst_arr_abs + i * INST_STRIDE
-            inst_rel = inst_abs - data_start
-
-            r0 = vec4(data, inst_abs + 0x00)
-            r1 = vec4(data, inst_abs + 0x10)
-            r2 = vec4(data, inst_abs + 0x20)
-            # Havok stores the rotation as three column vectors (hkRotation column-major).
-            # Transpose to row-major so standard M*v multiplication works correctly.
-            rot: Mat3 = ((r0[0], r1[0], r2[0]),
-                         (r0[1], r1[1], r2[1]),
-                         (r0[2], r1[2], r2[2]))
-            t = vec4(data, inst_abs + 0x30)
-            trans = (t[0], t[1], t[2])
-
-            gf = gfixups.get(inst_rel + 0x50)
-            if gf is None:
+        for i, (instance, shape_rel) in enumerate(compound_instances(data, data_start, fixups, gfixups, comp_rel)):
+            class_name = obj_map.get(shape_rel, "")
+            if "CompressedMeshShape" in class_name:
+                child = _compressed_mesh_child(data, data_start, fixups, gfixups, objects,
+                                               shape_rel, f"Leaf_{i}", instance, decoded_meshes)
+            elif any(marker in class_name for marker in LEAF_CLASS_MARKERS):
+                child = _parse_leaf_shape(data, data_start + shape_rel, class_name, f"Leaf_{i}", instance)
+            else:
+                compound_shape.dropped_child_classes.append(class_name)
                 continue
-            shape_rel = gf[1]
-            child = _parse_leaf_shape(data, data_start + shape_rel, obj_map.get(shape_rel, ""),
-                                      f"Leaf_{i}", BodyTransform(position=trans, rotation=rot))
             if child is not None:
                 compound_shape.children.append(child)
 
-        if compound_shape.children:
+        if compound_shape.children or compound_shape.dropped_child_classes:
             result.append(compound_shape)
 
-    # Collect all polytope rels that belong to a compound instance
-    compound_shape_rels: set = set()
-    for comp_rel, _ in compounds:
-        comp_abs = data_start + comp_rel
-        inst_arr_ptr = fixups.get(comp_rel + 0x60)
-        inst_count = u32(data, comp_abs + 0x60 + 8) & 0x3FFFFFFF
-        if inst_arr_ptr is not None:
-            inst_arr_abs = data_start + inst_arr_ptr
-            for i in range(inst_count):
-                inst_rel = (inst_arr_abs + i * 0x80) - data_start
-                gf = gfixups.get(inst_rel + 0x50)
-                if gf:
-                    compound_shape_rels.add(gf[1])
-
+    compound_shape_rels = compound_child_rels(data, data_start, fixups, gfixups, objects)
     standalone = [(rel, cls) for rel, cls in objects if rel not in compound_shape_rels]
     # Spheres follow every other standalone shape, matching the order sidecars always had.
     for sphere_pass in (False, True):
@@ -1105,7 +1277,6 @@ def extract_bhk_physics_system(
         if in_path is None:
             raise RuntimeError("in_path or raw_data must be provided")
         data = open(in_path, "rb").read()
-    use_shared = True
 
     # ── parse packfile ──
     data_start, fixups, gfixups, objects = _load_packfile(data)
@@ -1115,199 +1286,30 @@ def extract_bhk_physics_system(
     body_order = parse_body_order(data, data_start, fixups, gfixups, objects)
     physics_props = parse_physics_props(data, data_start, fixups, objects)
 
-    # ── propagate compound instance transforms to child mesh data objects ──
-    obj_map = {rel: cls for rel, cls in objects}
-    compounds = [(rel, cls) for rel, cls in objects
-                 if "DynamicCompoundShape" in cls and "Data" not in cls]
-
-    for comp_rel, comp_cls in compounds:
-        comp_abs = data_start + comp_rel
-        comp_body = body_transforms.get(comp_rel)
-
-        inst_arr_ptr = fixups.get(comp_rel + 0x60)
-        inst_count = u32(data, comp_abs + 0x60 + 8) & 0x3FFFFFFF
-        if inst_arr_ptr is None or inst_count == 0:
-            continue
-
-        inst_arr_abs = data_start + inst_arr_ptr
-        INST_STRIDE = 0x80
-
-        for i in range(inst_count):
-            inst_abs = inst_arr_abs + i * INST_STRIDE
-            inst_rel = inst_abs - data_start
-
-            r0 = vec4(data, inst_abs + 0x00)
-            r1 = vec4(data, inst_abs + 0x10)
-            r2 = vec4(data, inst_abs + 0x20)
-            # Havok stores columns; transpose to row-major.
-            inst_rot: Mat3 = ((r0[0], r1[0], r2[0]),
-                              (r0[1], r1[1], r2[1]),
-                              (r0[2], r1[2], r2[2]))
-
-            t = vec4(data, inst_abs + 0x30)
-            inst_trans = (t[0], t[1], t[2])
-
-            gf = gfixups.get(inst_rel + 0x50)
-            if gf is None:
-                continue
-            child_shape_rel = gf[1]
-            child_shape_cls = obj_map.get(child_shape_rel, "")
-
-            if "CompressedMeshShape" in child_shape_cls and "Data" not in child_shape_cls:
-                data_gf = gfixups.get(child_shape_rel + 0x60)
-                if data_gf is None:
-                    continue
-                child_data_rel = data_gf[1]
-
-                if comp_body is not None:
-                    comb_rot = mat3_mul(comp_body.rotation, inst_rot)
-                    tx = (comp_body.rotation[0][0] * inst_trans[0] +
-                          comp_body.rotation[0][1] * inst_trans[1] +
-                          comp_body.rotation[0][2] * inst_trans[2] + comp_body.position[0])
-                    ty = (comp_body.rotation[1][0] * inst_trans[0] +
-                          comp_body.rotation[1][1] * inst_trans[1] +
-                          comp_body.rotation[1][2] * inst_trans[2] + comp_body.position[1])
-                    tz = (comp_body.rotation[2][0] * inst_trans[0] +
-                          comp_body.rotation[2][1] * inst_trans[1] +
-                          comp_body.rotation[2][2] * inst_trans[2] + comp_body.position[2])
-                    comb_trans = (tx, ty, tz)
-                else:
-                    comb_rot = inst_rot
-                    comb_trans = inst_trans
-
-                is_identity_rot = all(
-                    abs(comb_rot[ii][jj] - (1.0 if ii == jj else 0.0)) < 1e-6
-                    for ii in range(3) for jj in range(3))
-                is_zero_trans = all(abs(c) < 1e-6 for c in comb_trans)
-
-                if not (is_identity_rot and is_zero_trans):
-                    body_transforms[child_data_rel] = BodyTransform(
-                        position=comb_trans,
-                        rotation=comb_rot,
-                    )
-
     all_shapes: List[CollisionShape] = []
 
-    # ── extract compressed mesh shapes ──
+    # ── extract compressed mesh shapes; those of compound instances are compound children ──
+    child_rels = compound_child_rels(data, data_start, fixups, gfixups, objects)
     mesh_shapes = [(rel, cls) for rel, cls in objects
-                   if "hknpCompressedMeshShapeData" in cls]
+                   if "hknpCompressedMeshShapeData" in cls and rel not in child_rels]
 
     for shape_idx, (obj_rel, _) in enumerate(mesh_shapes):
-        obj_abs = data_start + obj_rel
-        extract_bhk_physics_system._large_cache = {}
-
-        mesh_body = body_transforms.get(obj_rel)
-
-        sections_abs   = hkarray_abs(fixups, data_start, obj_rel, 0x50)
-        sections_count = hkarray_size(data, obj_abs, 0x50)
-        quads_abs      = hkarray_abs(fixups, data_start, obj_rel, 0x60)
-        total_quads    = hkarray_size(data, obj_abs, 0x60)
-        shidx_abs      = hkarray_abs(fixups, data_start, obj_rel, 0x70)
-        total_shidx    = hkarray_size(data, obj_abs, 0x70)
-        verts_abs      = hkarray_abs(fixups, data_start, obj_rel, 0x80)
-        total_verts    = hkarray_size(data, obj_abs, 0x80)
-        shared_abs     = hkarray_abs(fixups, data_start, obj_rel, 0x90)
-        total_shared   = hkarray_size(data, obj_abs, 0x90)
-
-        runs_abs       = hkarray_abs(fixups, data_start, obj_rel, MESH_DATA_PRIMITIVE_RUNS)
-        total_runs     = hkarray_size(data, obj_abs, MESH_DATA_PRIMITIVE_RUNS)
-        material_table = compressed_mesh_material_table(data, data_start, fixups, gfixups, objects, obj_rel)
-
-        obj_bb_min = vec3(data, obj_abs + 0x20)
-        obj_bb_max = vec3(data, obj_abs + 0x30)
-
-        if sections_abs is None or sections_count == 0:
+        decoded = parse_compressed_mesh_data(data, data_start, fixups, gfixups, objects, obj_rel)
+        if decoded is None:
             continue
-        if verts_abs is None or quads_abs is None:
-            continue
-        if total_verts == 0 or total_quads == 0:
-            continue
-
-        idx_fmt = "u8"
-        quad_stride = 4
-
-        secs = read_sections(data, sections_abs, sections_count,
-                             total_verts, total_quads, total_shared, total_shidx)
-
-        shape_verts: List[Vert3] = []
-        shape_faces: List[Face] = []
-        face_materials: List[int] = []
-
-        for sec in secs:
-            first_v   = sec["first_vertex"]
-            num_v     = sec["num_vertices"]
-            num_q     = sec["num_quads"]
-            first_q   = sec["first_quad"]
-            first_sh  = sec["first_shared"]
-            num_sh    = sec["num_shared"]
-
-            if num_q == 0:
-                continue
-            if num_v == 0 and num_sh == 0:
-                continue
-
-            v_buf = verts_abs + first_v * 4
-            local_verts = decode_vertices(data, v_buf, num_v,
-                                          sec["base"], sec["scale"])
-
-            shared_verts: List[Vert3] = []
-            if use_shared and shared_abs is not None and num_sh > 0:
-                if not hasattr(extract_bhk_physics_system, '_large_cache'):
-                    extract_bhk_physics_system._large_cache = {}
-                cache_key = (shared_abs, total_shared)
-                if cache_key not in extract_bhk_physics_system._large_cache:
-                    extract_bhk_physics_system._large_cache[cache_key] = decode_large_vertices(
-                        data, shared_abs, total_shared, obj_bb_min, obj_bb_max)
-                global_large = extract_bhk_physics_system._large_cache[cache_key]
-
-                if shidx_abs is not None and total_shidx > 0:
-                    for k in range(num_sh):
-                        map_off = shidx_abs + (first_sh + k) * 2
-                        if map_off + 2 <= len(data):
-                            gi = u16(data, map_off)
-                            if gi < len(global_large):
-                                shared_verts.append(global_large[gi])
-                            else:
-                                shared_verts.append((0.0, 0.0, 0.0))
-                        else:
-                            shared_verts.append((0.0, 0.0, 0.0))
-                else:
-                    for k in range(num_sh):
-                        if first_sh + k < len(global_large):
-                            shared_verts.append(global_large[first_sh + k])
-                        else:
-                            shared_verts.append((0.0, 0.0, 0.0))
-
-            idx_limit = len(local_verts) + len(shared_verts)
-            q_buf = quads_abs + first_q * quad_stride
-
-            if idx_fmt == "u16":
-                tris, quad_of_tri = decode_quads_u16(data, q_buf, num_q, idx_limit)
-            else:
-                tris, quad_of_tri = decode_quads_u8(data, q_buf, num_q, idx_limit)
-            quad_materials = section_quad_materials(data, runs_abs, total_runs, sec, material_table)
-            if quad_materials is not None:
-                face_materials.extend(quad_materials[q] for q in quad_of_tri)
-
-            # Face indices are relative to this shape's local vertex list
-            base_idx = len(shape_verts)
-            shape_verts.extend(local_verts + shared_verts)
-            shape_faces.extend((a + base_idx, b + base_idx, c + base_idx)
-                               for a, b, c in tris)
-
-        if shape_verts and shape_faces:
-            mesh_name = "CompressedMesh" if len(mesh_shapes) == 1 else f"CompressedMesh_{shape_idx}"
-            all_shapes.append(CollisionShape(
-                shape_type="compressed_mesh",
-                name=mesh_name,
-                transform=mesh_body,
-                verts=shape_verts,
-                faces=shape_faces,
-                convex_radius=0.0,
-                children=[],
-                body_index=body_order.get(obj_rel),
-                face_materials=face_materials if material_table is not None else None,
-            ))
+        shape_verts, shape_faces, face_materials = decoded
+        mesh_name = "CompressedMesh" if len(mesh_shapes) == 1 else f"CompressedMesh_{shape_idx}"
+        all_shapes.append(CollisionShape(
+            shape_type="compressed_mesh",
+            name=mesh_name,
+            transform=body_transforms.get(obj_rel),
+            verts=shape_verts,
+            faces=shape_faces,
+            convex_radius=0.0,
+            children=[],
+            body_index=body_order.get(obj_rel),
+            face_materials=face_materials,
+        ))
 
     # ── extract convex polytope shapes ──
     all_shapes.extend(extract_compound_polytopes(
