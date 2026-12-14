@@ -91,7 +91,6 @@ pub const FIRST_PERSON_BINDINGS: GraphBindings = GraphBindings {
         equip: "weapEquip",
         unequip: "unEquip",
         shown: "weaponDraw",
-        shown_events_per_draw: 2,
         hidden: &["weaponSheathe", "weapUnequip"],
         base_state: "g_archetypeBaseStateStart",
     },

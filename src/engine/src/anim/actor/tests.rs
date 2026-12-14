@@ -161,11 +161,23 @@ fn unarmed_graph() -> crate::anim::behavior::format::BehaviorFile {
     graph.file(root)
 }
 
-/// Starts in the state `iSyncWeaponDrawState` names: 0 plays the fast draw (`weaponDraw` twice,
-/// then ready; the variable's initial value, which a graph swapped in without anyone writing it
-/// starts in), 1 draws (`weaponDraw` twice, then ready), 2 is ready at once. `unEquip` sheathes:
+/// How the weapon graph's draws reach its ready state.
+#[derive(Clone, Copy)]
+enum WeaponDraws {
+    /// As the real gun graph: both draws raise `weaponDraw` as the weapon reaches the hand and
+    /// again as they enter the ready state.
+    Gun,
+    /// As the real melee graph: only the ready state raises `weaponDraw`, as it is entered.
+    Melee,
+    /// The normal draw never reaches the ready state and raises nothing.
+    NeverReady,
+}
+
+/// Starts in the state `iSyncWeaponDrawState` names: 0 plays the fast draw (then ready; the
+/// variable's initial value, which a graph swapped in without anyone writing it starts in), 1
+/// draws (then ready), 2 is ready at once. Only the ready state takes `unEquip`, which sheathes:
 /// `weaponSheathe`, then `g_archetypeBaseStateStart`.
-fn gun_graph(raises_draw_events: bool) -> crate::anim::behavior::format::BehaviorFile {
+fn gun_graph(draws: WeaponDraws) -> crate::anim::behavior::format::BehaviorFile {
     let mut graph = Graph::new("Behaviors/Gun.hkx");
     let draw = graph.event("weaponDraw");
     graph.event("weapEquip");
@@ -174,23 +186,24 @@ fn gun_graph(raises_draw_events: bool) -> crate::anim::behavior::format::Behavio
     let base = graph.event("g_archetypeBaseStateStart");
     let ready_now = graph.event("toReady");
     let sync = graph.variable("iSyncWeaponDrawState", "int32", json!(0));
-    let draw_triggers = if raises_draw_events {
-        vec![
-            trigger(0.1, draw, false),
-            trigger(0.3, draw, false),
-            trigger(0.4, ready_now, false),
-        ]
-    } else {
-        vec![]
-    };
-    let fast_triggers = if raises_draw_events {
-        vec![
-            trigger(0.1, draw, false),
-            trigger(0.3, draw, false),
-            trigger(0.3, ready_now, false),
-        ]
-    } else {
-        vec![trigger(0.3, ready_now, false)]
+    let (draw_triggers, fast_triggers) = match draws {
+        WeaponDraws::Gun => (
+            vec![
+                trigger(0.1, draw, false),
+                trigger(0.3, draw, false),
+                trigger(0.4, ready_now, false),
+            ],
+            vec![
+                trigger(0.1, draw, false),
+                trigger(0.3, draw, false),
+                trigger(0.3, ready_now, false),
+            ],
+        ),
+        WeaponDraws::Melee => (
+            vec![trigger(0.4, ready_now, false)],
+            vec![trigger(0.05, ready_now, false)],
+        ),
+        WeaponDraws::NeverReady => (vec![], vec![trigger(0.3, ready_now, false)]),
     };
     let fast_clip =
         graph.clip_with_triggers("EquipFast", "GunEquipFast.hkt", "singlePlay", fast_triggers);
@@ -205,6 +218,9 @@ fn gun_graph(raises_draw_events: bool) -> crate::anim::behavior::format::Behavio
     let fast = graph.state("EquipFast", 0, fast_clip, vec![transition(ready_now, 2)]);
     let equip = graph.state("Equip", 1, equip_clip, vec![transition(ready_now, 2)]);
     let ready = graph.state("Ready", 2, ready_clip, vec![transition(unequip, 3)]);
+    if matches!(draws, WeaponDraws::Melee) {
+        graph.notify_on_enter(ready, draw);
+    }
     let unequipping = graph.state("Unequip", 3, unequip_clip, vec![]);
     let machine = graph.machine("Gun", &[fast, equip, ready, unequipping], 1, vec![]);
     graph.bind(machine, "startStateId", sync);
@@ -260,7 +276,7 @@ struct Actor {
     events: Vec<ActorEvent>,
 }
 
-fn actor_with(roles: &[Role], gun_draws: bool) -> Result<Actor, AnimatorError> {
+fn actor_with(roles: &[Role], draws: WeaponDraws) -> Result<Actor, AnimatorError> {
     let subgraphs = roles
         .iter()
         .enumerate()
@@ -275,7 +291,7 @@ fn actor_with(roles: &[Role], gun_draws: bool) -> Result<Actor, AnimatorError> {
         .collect();
     let behaviors = TestBehaviors::default()
         .with(UNARMED, unarmed_graph())
-        .with(GUN, gun_graph(gun_draws))
+        .with(GUN, gun_graph(draws))
         .with(PIPBOY, pipboy_graph());
     let animator = ActorAnimator::new(
         compiled(&root_graph(), &mut TestBehaviors::default()),
@@ -296,7 +312,7 @@ fn actor_with(roles: &[Role], gun_draws: bool) -> Result<Actor, AnimatorError> {
 }
 
 fn actor() -> Actor {
-    actor_with(&[Role::Mt, Role::Weapon, Role::Pipboy], true).unwrap()
+    actor_with(&[Role::Mt, Role::Weapon, Role::Pipboy], WeaponDraws::Gun).unwrap()
 }
 
 /// An animator of these test graphs (unarmed, weapon and Pip-Boy subgraphs), for tests of its
@@ -468,7 +484,11 @@ fn equipping_another_weapon_sheathes_the_drawn_one_first() {
 /// Raises the Pip-Boy over a drawn weapon, closes it and ticks until the weapon's graph has
 /// replaced the Pip-Boy's; it blends in while the lowering clip plays out.
 fn drawn_weapon_with_pipboy_left() -> Actor {
-    let mut actor = actor();
+    drawn_weapon_with_pipboy_left_of(WeaponDraws::Gun)
+}
+
+fn drawn_weapon_with_pipboy_left_of(draws: WeaponDraws) -> Actor {
+    let mut actor = actor_with(&[Role::Mt, Role::Weapon, Role::Pipboy], draws).unwrap();
     actor.idle(1.0, &[equip()]);
     actor.idle(1.0, &[ActorCommand::PipboyOpen]);
     let before = actor.events.len();
@@ -553,6 +573,40 @@ fn a_holster_asked_for_during_the_fast_draw_after_the_pipboy_waits_and_then_play
             "holster {seconds_after_swap} s after the swap"
         );
     }
+}
+
+/// The real melee graph raises `weaponDraw` only as it enters its ready state, once per draw: the
+/// draw ends there, not after the 5 s the loadout waits for a graph that never answers.
+#[test]
+fn a_draw_ends_when_the_graph_reaches_the_state_it_holsters_from_whatever_events_it_raised() {
+    let mut actor =
+        actor_with(&[Role::Mt, Role::Weapon, Role::Pipboy], WeaponDraws::Melee).unwrap();
+    let events = actor.idle(1.0, &[equip()]);
+    assert_eq!(
+        events,
+        [
+            ActorEvent::DrawStarted,
+            ActorEvent::WeaponShown,
+            ActorEvent::EquipComplete
+        ]
+    );
+    assert_arm(&actor, GUN_READY);
+}
+
+/// The melee graph's fast draw reaches its ready state within a few ticks of the swap and raises
+/// a single `weaponDraw`; a holster asked for right after it plays at once.
+#[test]
+fn a_holster_asked_for_once_a_melee_graphs_fast_draw_is_ready_plays_without_the_timeout() {
+    let mut actor = drawn_weapon_with_pipboy_left_of(WeaponDraws::Melee);
+    actor.idle(0.1, &[]);
+    assert_arm(&actor, GUN_READY);
+
+    let events = actor.idle(1.0, &[ActorCommand::Sheathe]);
+    assert_eq!(
+        events,
+        [ActorEvent::HolsterStarted, ActorEvent::WeaponHidden]
+    );
+    assert_arm(&actor, UNARMED_IDLE);
 }
 
 /// The holster plays as a normal one, not in the 5 s the loadout waits for a graph that never
@@ -843,7 +897,7 @@ fn a_weapon_swapped_during_the_draw_is_holstered_when_the_draw_ends_and_the_new_
 
 #[test]
 fn a_draw_the_graph_never_finishes_completes_after_the_timeout() {
-    let mut actor = actor_with(&[Role::Mt, Role::Weapon], false).unwrap();
+    let mut actor = actor_with(&[Role::Mt, Role::Weapon], WeaponDraws::NeverReady).unwrap();
     let before_timeout = actor.idle(4.0, &[equip()]);
     assert_eq!(before_timeout, [ActorEvent::DrawStarted]);
     let events = actor.idle(2.0, &[]);
@@ -852,7 +906,7 @@ fn a_draw_the_graph_never_finishes_completes_after_the_timeout() {
 
 #[test]
 fn a_weapon_without_a_subgraph_leaves_the_actor_unarmed() {
-    let mut actor = actor_with(&[Role::Mt, Role::Pipboy], true).unwrap();
+    let mut actor = actor_with(&[Role::Mt, Role::Pipboy], WeaponDraws::Gun).unwrap();
     let events = actor.idle(1.0, &[equip()]);
     assert_eq!(events, [ActorEvent::DrawStarted]);
     assert_arm(&actor, UNARMED_IDLE);
@@ -860,7 +914,7 @@ fn a_weapon_without_a_subgraph_leaves_the_actor_unarmed() {
 
 #[test]
 fn without_a_pipboy_subgraph_the_pipboy_raises_and_lowers_at_once() {
-    let mut actor = actor_with(&[Role::Mt], true).unwrap();
+    let mut actor = actor_with(&[Role::Mt], WeaponDraws::Gun).unwrap();
     assert_eq!(
         actor.idle(DT, &[ActorCommand::PipboyOpen]),
         [ActorEvent::PipboyRaised]
@@ -875,7 +929,7 @@ fn without_a_pipboy_subgraph_the_pipboy_raises_and_lowers_at_once() {
 #[test]
 fn an_actor_without_an_unarmed_subgraph_cannot_start() {
     assert!(matches!(
-        actor_with(&[Role::Weapon], true),
+        actor_with(&[Role::Weapon], WeaponDraws::Gun),
         Err(AnimatorError::NoSubgraph { .. })
     ));
 }

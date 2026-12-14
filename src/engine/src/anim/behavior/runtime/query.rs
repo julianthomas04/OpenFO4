@@ -5,6 +5,7 @@ use std::sync::Arc;
 use super::{NodeData, NodeState, blender, state_machine};
 use crate::anim::behavior::format::PlaybackMode;
 use crate::anim::behavior::graph::{CompiledBehavior, NodeId, NodeKind, StateTag};
+use crate::anim::behavior::names::EventId;
 use crate::anim::pose_ops::AdditiveMode;
 
 /// The node states of one compiled behavior, read-only.
@@ -154,6 +155,36 @@ pub(in crate::anim::behavior) fn active_state_path(
     if let Some((next_view, next)) = next {
         active_state_path(next_view, next, path);
     }
+}
+
+/// Whether an active state machine of `view`, or of a graph swapped into it, is in a state with a
+/// transition on `event`. Wildcards and transition conditions are not considered.
+pub(in crate::anim::behavior) fn in_state_left_on(view: View<'_>, event: EventId) -> bool {
+    view.behavior
+        .nodes
+        .iter()
+        .zip(view.states)
+        .enumerate()
+        .any(|(index, (node, state))| {
+            if !state.active {
+                return false;
+            }
+            match (&node.kind, &state.data) {
+                (NodeKind::StateMachine(machine), NodeData::StateMachine(data)) => {
+                    data.fades.current().is_some_and(|current| {
+                        matches!(
+                            view.kind(machine.states[current]),
+                            NodeKind::State(info)
+                                if info.transitions.iter().any(|t| t.event == Some(event))
+                        )
+                    })
+                }
+                (NodeKind::GraphSwap, _) => view
+                    .swapped(NodeId(index as u32))
+                    .is_some_and(|(swapped, _)| in_state_left_on(swapped, event)),
+                _ => false,
+            }
+        })
 }
 
 /// An active clip generator.

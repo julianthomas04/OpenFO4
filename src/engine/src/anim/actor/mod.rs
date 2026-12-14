@@ -18,4 +18,6 @@ pub use bindings::{
     WeaponBindings,
 };
 pub use inputs::{ActorCommand, LocomotionSignals};
+#[cfg(test)]
+pub(crate) use loadout::TRANSITION_TIMEOUT_SECONDS;
 pub use outputs::{ActorEvent, FootMark, WeaponStance};

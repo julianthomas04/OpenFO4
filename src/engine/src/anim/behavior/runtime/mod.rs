@@ -23,7 +23,7 @@ pub(super) use clip::ClipState;
 use clip::Crossed;
 pub(super) use pose_buf::{PoseBuf, PosePool};
 pub use query::ActiveClip;
-pub(super) use query::{View, active_clips, active_state_path, active_state_tag};
+pub(super) use query::{View, active_clips, active_state_path, active_state_tag, in_state_left_on};
 pub(super) use swap::{PendingSwap, SubGraph, SwapState};
 
 /// A clip marker crossed this tick.

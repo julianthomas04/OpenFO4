@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use super::bindings::GraphBindings;
 use super::inputs::{ActorCommand, LocomotionSignals};
-use super::loadout::{DrawSync, Loadout, SlotAction, SwapRequest, SwapTarget};
+use super::loadout::{DrawSync, GraphState, Loadout, SlotAction, SwapRequest, SwapTarget};
 use super::locomotion::LocomotionTracker;
 use super::outputs::{self, ActorEvent, WeaponStance};
 use crate::anim::behavior::format::VariableType;
@@ -168,12 +168,11 @@ impl ActorAnimator {
         let output = &buffers.output;
         let names = self.instance.names();
         let raised = output.graph_events.iter().map(|&id| names.event_name(id));
-        let instance = &self.instance;
         self.loadout.observe(
             &self.bindings,
             &raised,
             &output.annotations,
-            || instance.single_play_left(),
+            &self.instance,
             dt,
             events,
         );
@@ -365,6 +364,18 @@ fn movement_types_by_state(root: &CompiledBehavior, prefix: &str) -> HashMap<i32
         by_state.insert(state, Arc::from(name));
     }
     by_state
+}
+
+impl GraphState for BehaviorInstance {
+    fn single_play_left(&self) -> Option<f32> {
+        BehaviorInstance::single_play_left(self)
+    }
+
+    fn in_state_left_on(&self, name: &str) -> bool {
+        self.names()
+            .event_id(name)
+            .is_some_and(|event| BehaviorInstance::in_state_left_on(self, event))
+    }
 }
 
 fn warn_unknown_event(event: &str) {

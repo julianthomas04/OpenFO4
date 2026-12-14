@@ -2,12 +2,14 @@
 //! graphs, the race's subgraph data and the clip packs together. Run with
 //! `OPENFO4_INSTALL_DIR=<install> cargo test --lib real_install_self_animation -- --ignored --nocapture`.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use super::actor::ActorEvent;
 use super::actor::first_person::load_first_person_animation;
+use super::actor::{
+    ActorAnimator, ActorCommand, ActorEvent, LocomotionSignals, TRANSITION_TIMEOUT_SECONDS,
+};
 use super::behavior::format::{BehaviorFile, StartStateMode, StateInfoFields, StateMachineFields};
 use super::behavior::{
     AnimOutput, BehaviorInstance, CompiledBehavior, GraphReport, Issue, Value, compile,
@@ -18,7 +20,7 @@ use super::clip_library::ClipLibrary;
 use super::pose::local_to_model;
 use super::skeleton::Skeleton;
 use super::subgraphs::{
-    AnimPathResolver, BehaviorFiles, ClipCatalog, Perspective, Situation, Subgraph,
+    AnimPathResolver, BehaviorFiles, ClipCatalog, Perspective, Role, Situation, Subgraph,
     SubgraphSelector,
 };
 use crate::assets::db::DbClient;
@@ -1212,4 +1214,163 @@ fn the_ten_mm_idle_starts_a_visible_fidget_in_two_sevenths_of_its_cycles() {
         "share {share} of {starts} starts, expected {expected} +- {bound}: {counts:?}"
     );
     assert_eq!(counts.get("WPNIdleReadyD"), None, "D has probability 0");
+}
+
+/// The melee graph has no fast draw that raises the gun graph's two `weaponDraw` events: its draw
+/// after the Pip-Boy reaches the ready state within a few ticks. A holster asked for right after
+/// the lower plays then, as after a normal draw, not after the 5 s transition timeout.
+#[test]
+#[ignore = "needs the converted first-person behaviors, clips and database in the install"]
+fn a_holster_asked_for_right_after_the_pipboy_with_a_melee_weapon_plays_without_the_timeout() {
+    const HOLSTER_HIDES_WITHIN_SECONDS: f32 = 2.0;
+    let install = Install::open();
+    let mut sim = player_with_dev_equip(&install, BASEBALL_BAT).sim;
+    sim.apply(SimCommand::PipBoy(PipBoyAction::Open));
+    let mut sim = run(sim, PIPBOY_SECONDS, &mut Vec::new());
+    sim.apply(SimCommand::PipBoy(PipBoyAction::Close));
+    let mut events = Vec::new();
+    while !events.contains(&ActorEvent::PipboyLowered) {
+        sim.tick(FIXED_DT);
+        events.extend(sim.drain_player_anim_events());
+    }
+    let mut sim = run(sim, 0.1, &mut events);
+
+    sim.apply(SimCommand::SetWeaponDrawn(false));
+    let mut events = Vec::new();
+    let hidden = (0..(HOLSTER_HIDES_WITHIN_SECONDS / FIXED_DT) as usize).any(|_| {
+        sim.tick(FIXED_DT);
+        events.extend(sim.drain_player_anim_events());
+        events.contains(&ActorEvent::WeaponHidden)
+    });
+    assert!(
+        hidden,
+        "the bat was not holstered within {HOLSTER_HIDES_WITHIN_SECONDS} s of the ask: {events:?}"
+    );
+}
+
+fn standing_still() -> LocomotionSignals {
+    LocomotionSignals {
+        grounded: true,
+        ..LocomotionSignals::default()
+    }
+}
+
+/// Seconds an animator runs until `wanted` is among its events, ticking with `commands` first;
+/// `None` if it is not within `limit` seconds, which it then has run.
+fn seconds_until(
+    animator: &mut ActorAnimator,
+    commands: &[ActorCommand],
+    wanted: &ActorEvent,
+    limit: f32,
+) -> Option<f32> {
+    let mut events = Vec::new();
+    for tick in 0..(limit / TICK_SECONDS).round() as usize {
+        let commands = if tick == 0 { commands } else { &[] };
+        animator
+            .tick(TICK_SECONDS, &standing_still(), commands, &mut events)
+            .expect("animator tick");
+        if events.contains(wanted) {
+            return Some((tick + 1) as f32 * TICK_SECONDS);
+        }
+    }
+    None
+}
+
+fn idle(animator: &mut ActorAnimator, seconds: f32) {
+    for _ in 0..(seconds / TICK_SECONDS).round() as usize {
+        animator
+            .tick(TICK_SECONDS, &standing_still(), &[], &mut Vec::new())
+            .expect("animator tick");
+    }
+}
+
+/// Every first-person weapon subgraph the player can be given, once per graph and clip folders:
+/// those the selector picks for their own target keywords and no actor keywords.
+fn player_weapon_subgraphs(selector: &SubgraphSelector) -> Vec<&Subgraph> {
+    let mut seen = HashSet::new();
+    selector
+        .subgraphs()
+        .iter()
+        .filter(|subgraph| {
+            subgraph.role == Role::Weapon
+                && subgraph.perspective == Perspective::First
+                && subgraph.actor_keywords.is_empty()
+                && selector.select(
+                    Perspective::First,
+                    Situation::Weapon {
+                        keywords: &subgraph.target_keywords,
+                    },
+                    &[],
+                ) == Some(*subgraph)
+        })
+        .filter(|subgraph| seen.insert((&subgraph.behavior_graph, &subgraph.anim_paths)))
+        .collect()
+}
+
+/// A draw ends once the weapon graph is in the state it leaves on `unEquip`. For every weapon
+/// subgraph the player can be given, the animator's normal draw must end so before the transition
+/// timeout, and its draw after the Pip-Boy so that a holster asked for 0.1 s after the lower hides
+/// the weapon within 3 s: a draw that only the 5 s timeout ends hid the baseball bat 5.05 s after
+/// the ask, and the slowest holster here, the Fat Man's, takes 1.9 s.
+#[test]
+#[ignore = "needs the converted first-person behaviors, clips and database in the install"]
+fn every_weapon_graph_ends_its_draws_in_its_ready_state_before_the_transition_timeout() {
+    const HOLSTER_HIDES_WITHIN_SECONDS: f32 = 3.0;
+    const SECONDS_AFTER_LOWER: f32 = 0.1;
+    let install = Install::open();
+    let selector = install.selector();
+    let subgraphs = player_weapon_subgraphs(&selector);
+    assert!(
+        !subgraphs.is_empty(),
+        "the player race has no weapon subgraphs"
+    );
+    let mut failures = Vec::new();
+    for subgraph in &subgraphs {
+        let what = format!("{} {:?}", subgraph.behavior_graph, subgraph.anim_paths);
+        let mut animator = load_first_person_animation(&install.assets, &install.db)
+            .expect("first-person animation")
+            .animator;
+        let equip = ActorCommand::Equip {
+            keywords: subgraph.target_keywords.clone(),
+        };
+        let drawn = seconds_until(
+            &mut animator,
+            &[equip],
+            &ActorEvent::EquipComplete,
+            TRANSITION_TIMEOUT_SECONDS + 1.0,
+        );
+        let raised = seconds_until(
+            &mut animator,
+            &[ActorCommand::PipboyOpen],
+            &ActorEvent::PipboyRaised,
+            TRANSITION_TIMEOUT_SECONDS,
+        );
+        let lowered = seconds_until(
+            &mut animator,
+            &[ActorCommand::PipboyClose],
+            &ActorEvent::PipboyLowered,
+            TRANSITION_TIMEOUT_SECONDS,
+        );
+        idle(&mut animator, SECONDS_AFTER_LOWER);
+        let holstered = seconds_until(
+            &mut animator,
+            &[ActorCommand::Sheathe],
+            &ActorEvent::WeaponHidden,
+            HOLSTER_HIDES_WITHIN_SECONDS,
+        );
+        eprintln!(
+            "{what}: drawn after {drawn:?} s, Pip-Boy raised {raised:?} s, lowered {lowered:?} s, holstered {holstered:?} s after the ask"
+        );
+        if drawn.is_none_or(|seconds| seconds >= TRANSITION_TIMEOUT_SECONDS)
+            || raised.is_none()
+            || lowered.is_none()
+            || holstered.is_none()
+        {
+            failures.push(what);
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "weapon graphs whose draws end only by the timeout: {failures:#?}"
+    );
 }

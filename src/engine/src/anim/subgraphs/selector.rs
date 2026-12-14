@@ -105,6 +105,12 @@ impl SubgraphSelector {
         }
     }
 
+    /// Every subgraph of the race, in record order.
+    #[cfg(test)]
+    pub fn subgraphs(&self) -> &[Subgraph] {
+        &self.subgraphs
+    }
+
     /// The subgraph for the situation, or `None` when none applies (a race without subgraphs for
     /// that perspective and role). A first-person request never falls back to a third-person
     /// subgraph; the caller decides whether to ask again.

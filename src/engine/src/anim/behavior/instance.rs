@@ -258,6 +258,19 @@ impl BehaviorInstance {
             .reduce(f32::max)
     }
 
+    /// Whether the running graphs are in a state they leave on `event`: the current state of an
+    /// active state machine, across swapped-in graphs, has a transition on it. Wildcards and
+    /// transition conditions are not considered.
+    pub fn in_state_left_on(&self, event: EventId) -> bool {
+        super::runtime::in_state_left_on(
+            super::runtime::View {
+                behavior: &self.behavior,
+                states: &self.states,
+            },
+            event,
+        )
+    }
+
     pub fn variables(&self) -> &VariableStore {
         &self.variables
     }

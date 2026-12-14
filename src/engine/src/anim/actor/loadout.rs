@@ -9,7 +9,7 @@ use crate::anim::behavior::Annotation;
 
 /// Longest a graph-driven transition may take; past it the transition completes without the
 /// graph's event, so a graph that never raises it cannot hold the slot forever.
-const TRANSITION_TIMEOUT_SECONDS: f32 = 5.0;
+pub(crate) const TRANSITION_TIMEOUT_SECONDS: f32 = 5.0;
 
 /// What the animator does to the graph slot this tick.
 #[derive(Clone, Debug, PartialEq)]
@@ -60,11 +60,18 @@ enum Slot {
     Pipboy,
 }
 
+/// What the loadout reads from the graphs after a tick.
+pub(super) trait GraphState {
+    /// The longest any active single-play clip still plays, in seconds; `None` without one.
+    fn single_play_left(&self) -> Option<f32>;
+    /// Whether the graphs are in a state they leave on the event `name`.
+    fn in_state_left_on(&self, name: &str) -> bool;
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Phase {
     Steady,
     Drawing {
-        shown_left: u32,
         elapsed: f32,
     },
     Sheathing {
@@ -220,17 +227,23 @@ impl Loadout {
         }
     }
 
-    /// Reads what the graph raised and which annotations its clips crossed this tick.
-    /// `single_play_left` gives the seconds the graph's single-play clips still play: the Pip-Boy
-    /// graph asks to leave before its lowering clip ends. Its graph is replaced then, with the
-    /// clip blending out over the time it has left, and the arm counts as down once that clip
-    /// has played out, as vanilla's view follows the clip to its end.
+    /// Reads what the graph raised and which annotations its clips crossed this tick, and the
+    /// state `graph` is in after it.
+    ///
+    /// A draw ends once the weapon graph is in the state it leaves on `unequip`, its ready state:
+    /// before it the graphs drop a holster. The events of the draws differ by graph: the gun
+    /// graph's fast draw raises `shown` twice before that state, the melee graph's only once, on
+    /// entering it.
+    ///
+    /// The Pip-Boy graph asks to leave before its lowering clip ends. Its graph is replaced then,
+    /// with the clip blending out over the time it has left, and the arm counts as down once that
+    /// clip has played out, as vanilla's view follows the clip to its end.
     pub fn observe<'e>(
         &mut self,
         bindings: &GraphBindings,
         graph_events: &(impl Iterator<Item = &'e str> + Clone),
         annotations: &[Annotation],
-        single_play_left: impl FnOnce() -> Option<f32>,
+        graph: &impl GraphState,
         dt: f32,
         out: &mut Vec<ActorEvent>,
     ) {
@@ -245,27 +258,18 @@ impl Loadout {
             };
         }
         match self.phase {
-            Phase::Drawing {
-                shown_left,
-                elapsed,
-            } => {
-                let shown = graph_events
-                    .clone()
-                    .filter(|&event| event == bindings.weapon.shown)
-                    .count() as u32;
-                if shown > 0 {
+            Phase::Drawing { elapsed } => {
+                if raised(bindings.weapon.shown) {
                     self.show_weapon(out);
                 }
-                let shown_left = shown_left.saturating_sub(shown);
                 let elapsed = elapsed + dt;
-                if shown_left == 0 || timed_out("weapon draw", elapsed) {
+                if graph.in_state_left_on(bindings.weapon.unequip)
+                    || timed_out("weapon draw", elapsed)
+                {
                     self.complete_equip(out);
                     self.phase = Phase::Steady;
                 } else {
-                    self.phase = Phase::Drawing {
-                        shown_left,
-                        elapsed,
-                    };
+                    self.phase = Phase::Drawing { elapsed };
                 }
             }
             Phase::Sheathing { elapsed } => {
@@ -297,7 +301,7 @@ impl Loadout {
                         .iter()
                         .any(|annotation| annotation.text == lowered);
                 self.phase = if asked_to_leave {
-                    let clip_left = single_play_left().unwrap_or(0.0).max(0.0);
+                    let clip_left = graph.single_play_left().unwrap_or(0.0).max(0.0);
                     if clip_left > 0.0 {
                         self.lowering_left = Some(clip_left);
                     } else {
@@ -402,12 +406,9 @@ impl Loadout {
                 self.slot = Slot::Weapon(serial);
                 self.show_weapon(out);
                 self.complete_equip(out);
-                // The fast draw ignores `unEquip` like the normal one, and raises the same
-                // `shown` events, so a holster asked for meanwhile waits for its end.
-                self.phase = Phase::Drawing {
-                    shown_left: bindings.weapon.shown_events_per_draw,
-                    elapsed: 0.0,
-                };
+                // The gun graph's fast draw ignores `unEquip` like the normal draw, so a holster
+                // asked for meanwhile waits for its end.
+                self.phase = Phase::Drawing { elapsed: 0.0 };
                 swap(self.weapon_target(), DrawSync::Initial, None)
             }
             (_, Some(serial)) => self.start_draw(serial, bindings, out),
@@ -426,10 +427,7 @@ impl Loadout {
     ) -> SlotAction {
         out.push(ActorEvent::DrawStarted);
         self.slot = Slot::Weapon(serial);
-        self.phase = Phase::Drawing {
-            shown_left: bindings.weapon.shown_events_per_draw,
-            elapsed: 0.0,
-        };
+        self.phase = Phase::Drawing { elapsed: 0.0 };
         swap(
             self.weapon_target(),
             DrawSync::Write(bindings.weapon.draw_sync_normal),

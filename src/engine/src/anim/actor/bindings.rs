@@ -77,12 +77,11 @@ pub struct WeaponBindings {
     /// variable at the graphs' initial value.
     pub draw_sync_normal: i32,
     pub equip: &'static str,
+    /// Holsters the weapon. Only a weapon graph's ready state takes it, so a draw is complete once
+    /// the graph is in a state it leaves on this event.
     pub unequip: &'static str,
-    /// Raised by the graph when the weapon reaches the hand, and again when the draw ends.
+    /// Raised by the graph when the weapon reaches the hand.
     pub shown: &'static str,
-    /// How many `shown` events a draw raises before it is complete; the fast draw after the Pip-Boy
-    /// raises as many.
-    pub shown_events_per_draw: u32,
     /// Raised by the graph when the weapon leaves the hand.
     pub hidden: &'static [&'static str],
     /// Raised by the graph when the sheathe ends; also sent to the unarmed graph swapped in then.
