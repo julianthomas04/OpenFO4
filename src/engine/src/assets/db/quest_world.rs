@@ -172,8 +172,13 @@ fn load_references(conn: &Connection, schema: DbSchema) -> anyhow::Result<Vec<Pl
                 Ok(PlacedReferenceRow {
                     persistent: flag(persistent.unwrap_or(0), "is_persistent", &row)?,
                     initially_hidden: flag(hidden.unwrap_or(0), "initially_hidden", &row)?,
+                    // The installer stores the 32 flag bits as a signed integer, so a set
+                    // top bit reads back negative.
                     record_flags: record_flags
-                        .map(|flags| narrow(flags, "record_flags", &row))
+                        .map(|flags| {
+                            narrow::<i32>(flags, "record_flags", &row)
+                                .map(|bits| u32::from_ne_bytes(bits.to_ne_bytes()))
+                        })
                         .transpose()?,
                     position: position.map(Option::unwrap_or_default),
                     form_key,
