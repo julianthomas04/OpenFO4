@@ -187,6 +187,27 @@ fn synced_children_stay_in_phase() {
 }
 
 #[test]
+fn a_child_a_synced_blend_starts_takes_the_shared_phase_and_moves_with_it_in_the_same_tick() {
+    let mut graph = Graph::new("Behaviors/Test.hkx");
+    let joining_weight = graph.variable("JoiningWeight", "real", json!(0.0));
+    let running = graph.clip("Running", "Running.hkx", "looping");
+    let joining = graph.clip("Joining", "Joining.hkx", "looping");
+    let running_child = graph.blender_child(running, 1.0, None);
+    let joining_child = graph.blender_child(joining, 0.0, None);
+    graph.bind(joining_child, "weight", joining_weight);
+    let blender = graph.blender("Synced", &[running_child, joining_child], &["sync"]);
+    let mut clips = TestClips::default()
+        .with("Running.hkx", ramp_clip("Running", 1.0))
+        .with("Joining.hkx", ramp_clip("Joining", 1.0));
+    let mut instance = instance(&graph.file(blender), &mut clips);
+    tick(&mut instance, 0.0);
+    tick(&mut instance, 0.25);
+    // The joining child starts at the shared quarter and both move on to half the 1 s cycle.
+    let joined = tick_with(&mut instance, 0.25, "JoiningWeight", Value::Real(1.0));
+    assert_close(root_x(&joined), 0.5);
+}
+
+#[test]
 fn a_synced_blend_keeps_the_annotating_child_for_the_whole_cycle() {
     let mut graph = Graph::new("Behaviors/Test.hkx");
     let run_weight = graph.variable("RunWeight", "real", json!(0.4));

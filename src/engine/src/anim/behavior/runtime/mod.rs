@@ -51,6 +51,10 @@ pub(super) enum NodeData {
 pub(super) struct NodeState {
     pub active: bool,
     last_pass: u32,
+    /// The pass that last advanced the node. A pass can reach a node without advancing it (a
+    /// synced blend starts a child at the shared phase first), so this is kept apart from
+    /// `last_pass`.
+    last_advanced_pass: u32,
     /// The tick a modifier last ran in: modifiers run at most once per tick, however many
     /// event rounds the tick takes.
     last_run_tick: u64,
@@ -84,6 +88,7 @@ impl NodeState {
         Self {
             active: false,
             last_pass: 0,
+            last_advanced_pass: 0,
             last_run_tick: 0,
             last_delivery: 0,
             inputs_frozen: false,
@@ -302,10 +307,12 @@ impl<'a> Ctx<'a> {
 /// unless this pass advanced it already: a node that several active parents reach advances once,
 /// as the run cycle under vanilla's running jump keeps its ground rate in the air.
 pub(super) fn visit(ctx: &mut Ctx<'_>, id: NodeId, dt: f32) {
+    let pass = ctx.pass;
     let state = &ctx.states[id.index()];
-    let advanced = state.active && state.last_pass == ctx.pass;
+    let advanced = state.active && state.last_advanced_pass == pass;
     ensure_active(ctx, id);
     if !advanced {
+        ctx.state(id).last_advanced_pass = pass;
         advance(ctx, id, dt);
     }
 }
