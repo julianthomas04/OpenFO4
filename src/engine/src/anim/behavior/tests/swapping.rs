@@ -327,6 +327,8 @@ fn a_swap_whose_entry_event_never_comes_switches_in_the_next_tick() {
     assert_close(root_x(&tick(&mut instance, 0.1)), 3.0);
 }
 
+const LEAVING: &str = "Behaviors\\Leaving.hkx";
+
 /// A graph whose clip raises `Fire` when it is deactivated.
 fn leaving_graph(file: &str) -> BehaviorFile {
     let mut graph = Graph::new(file);
@@ -341,14 +343,35 @@ fn leaving_graph(file: &str) -> BehaviorFile {
     graph.file(modified)
 }
 
+fn leaving_and_ready() -> TestBehaviors {
+    TestBehaviors::default()
+        .with(LEAVING, leaving_graph("Behaviors/Leaving.hkx"))
+        .with(MELEE, weapon_graph("Behaviors/Melee.hkx"))
+}
+
+/// A swap at once ends the replaced graph inside the swap's tick, and what it raises as it ends
+/// is raised then, unlike the end of a graph blending out.
+#[test]
+fn a_swap_at_once_raises_what_the_replaced_graph_raises_as_it_ends() {
+    let mut behaviors = leaving_and_ready();
+    let mut instance = instance(&swap_root(), &mut clips());
+    instance
+        .swap_graph(LEAVING, &mut behaviors, &mut clips())
+        .unwrap();
+    tick(&mut instance, 0.1);
+    instance
+        .swap_graph(MELEE, &mut behaviors, &mut clips())
+        .unwrap();
+
+    let output = tick(&mut instance, 0.1);
+    assert_eq!(event_names(&instance, &output), ["Fire"]);
+}
+
 /// The end of a graph blending out raises nothing either: its `Fire` on deactivation does not
 /// switch the new graph's `Ready` to `Firing`.
 #[test]
 fn a_graph_blending_out_raises_no_event_when_it_ends() {
-    const LEAVING: &str = "Behaviors\\Leaving.hkx";
-    let mut behaviors = TestBehaviors::default()
-        .with(LEAVING, leaving_graph("Behaviors/Leaving.hkx"))
-        .with(MELEE, weapon_graph("Behaviors/Melee.hkx"));
+    let mut behaviors = leaving_and_ready();
     let mut instance = instance(&swap_root(), &mut clips());
     instance
         .swap_graph(LEAVING, &mut behaviors, &mut clips())
@@ -480,6 +503,81 @@ fn the_replaced_graph_annotates_through_the_entry_only_as_the_event_mode_allows(
         "the swap tick's"
     );
     assert_eq!(pings_through_the_entry("processAll"), 4);
+}
+
+/// How often the graph the second swap replaces under the first annotates `Ping` while the
+/// second swap's entry blend, in `event_mode`, runs over the first blend.
+fn pings_through_a_chained_entry(event_mode: &str) -> usize {
+    let mut behaviors = TestBehaviors::default()
+        .with(PINGING, pinging_graph("Behaviors/Pinging.hkx"))
+        .with(MELEE, weapon_graph("Behaviors/Melee.hkx"))
+        .with(ENTERED, entered_graph("Behaviors/Entered.hkx", event_mode));
+    let mut instance = instance(&swap_root(), &mut clips());
+    instance
+        .swap_graph(PINGING, &mut behaviors, &mut clips())
+        .unwrap();
+    tick(&mut instance, 0.1);
+    instance
+        .swap_graph_blending(MELEE, &mut behaviors, &mut clips(), SwapBlend::Linear(0.4))
+        .unwrap();
+    tick(&mut instance, 0.1);
+    instance
+        .swap_graph_blending(
+            ENTERED,
+            &mut behaviors,
+            &mut clips(),
+            SwapBlend::EntryTransition("Equip"),
+        )
+        .unwrap();
+    let equip = event(&instance, "Equip");
+    instance.raise_after_advance(equip);
+
+    let outputs: Vec<AnimOutput> = (0..2).map(|_| tick(&mut instance, 0.1)).collect();
+    outputs
+        .iter()
+        .flat_map(|output| &output.annotations)
+        .filter(|annotation| annotation.text == "Ping")
+        .count()
+}
+
+/// A graph under the one a chained entry blend leaves is left by that blend as well: its
+/// annotations count only as the entry transition's event mode allows.
+#[test]
+fn a_graph_under_a_chained_entry_blend_annotates_only_as_the_event_mode_allows() {
+    assert_eq!(
+        pings_through_a_chained_entry("ignoreFromGenerator"),
+        1,
+        "the swap tick's"
+    );
+    assert_eq!(pings_through_a_chained_entry("processAll"), 2);
+}
+
+/// Once a graph has faded out it stops: it annotates no more.
+#[test]
+fn a_graph_that_has_faded_out_annotates_no_more() {
+    let mut behaviors = TestBehaviors::default()
+        .with(PINGING, pinging_graph("Behaviors/Pinging.hkx"))
+        .with(MELEE, weapon_graph("Behaviors/Melee.hkx"));
+    let mut instance = instance(&swap_root(), &mut clips());
+    instance
+        .swap_graph(PINGING, &mut behaviors, &mut clips())
+        .unwrap();
+    tick(&mut instance, 0.1);
+    instance
+        .swap_graph_blending(MELEE, &mut behaviors, &mut clips(), SwapBlend::Linear(0.2))
+        .unwrap();
+
+    let pings: Vec<usize> = (0..5)
+        .map(|_| {
+            let output = tick(&mut instance, 0.1);
+            output
+                .annotations
+                .iter()
+                .filter(|annotation| annotation.text == "Ping")
+                .count()
+        })
+        .collect();
+    assert_eq!(pings, [1, 0, 0, 0, 0]);
 }
 
 /// A graph blending out raises nothing into the graph that replaced it, nor into the tick's
