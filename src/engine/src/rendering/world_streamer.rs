@@ -89,7 +89,7 @@ use crate::assets::pipboy_catalog::item_kind_of;
 use crate::shared_cache::SharedCache;
 use crate::sim::collision::{
     CellColliderBatch, CollisionMeta, PartLocal, PartShape, SidecarData, TerrainColliderSpec,
-    TerrainCollision, load_manifest, load_sidecar_file, manifest_key,
+    TerrainCollision, load_manifest, load_sidecar_file, manifest_key, sidecar_path,
 };
 use crate::sim::collision_box::CollisionBox;
 use crate::sim::collision_repose::repose_shapes;

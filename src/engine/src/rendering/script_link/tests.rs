@@ -140,6 +140,7 @@ fn load(link: &mut Linked, cell: &Arc<CellScripts>) -> Vec<String> {
         scripts: cell.scripts.clone(),
         linked: cell.linked.clone(),
         enable_state: link.world.enable_snapshot(),
+        triggers: cell.triggers.clone(),
     });
     link.apply_cell_events(vec![ScriptCellEvent::Loaded(read)])
 }
@@ -474,7 +475,7 @@ fn pipboy_corner() -> Arc<CellScripts> {
             (SKELETON.to_owned(), link(FURNITURE)),
             (FURNITURE.to_owned(), link(MARKER)),
         ]),
-        enable_state: Arc::default(),
+        ..CellScripts::default()
     })
 }
 
@@ -1116,7 +1117,7 @@ fn a_reference_disabled_when_its_cell_loaded_is_shown_but_gets_no_onload_or_onun
             ("R".to_owned(), vec![attached("Lifecycle")]),
         ]),
         linked: HashMap::from([("SWITCH".to_owned(), link("R"))]),
-        enable_state: Arc::default(),
+        ..CellScripts::default()
     });
     let mut link = link_with(base_types().add(lifecycle()).add(linked_enabler()));
     load(&mut link, &cell);
@@ -1459,7 +1460,7 @@ fn a_reference_the_engine_cannot_draw_is_not_3d_loaded_after_enable() {
             ("R".to_owned(), vec![attached("Lifecycle")]),
         ]),
         linked: HashMap::from([("SWITCH".to_owned(), link("R"))]),
-        enable_state: Arc::default(),
+        ..CellScripts::default()
     });
     let mut link = link_with(base_types().add(lifecycle()).add(linked_enabler()));
     load(&mut link, &cell);
@@ -1829,6 +1830,7 @@ proptest::proptest! {
                             scripts: scripts.clone(),
                             linked: HashMap::new(),
                             enable_state,
+                            triggers: Vec::new(),
                         });
                         engine = EngineRef {
                             cell_drawn: true,
@@ -1971,4 +1973,394 @@ fn an_attach_preloads_a_script_within_reach_by_a_short_path_although_a_long_one_
 
     let queued = queued_until_the_attach(&link);
     assert!(queued.contains(&"Leaf".to_owned()), "{queued:?}");
+}
+
+/// Reports its trigger events and keeps the reference that set off the last enter.
+fn tripwire() -> ObjectBuilder {
+    script("Tripwire")
+        .parent("ObjectReference")
+        .variable("::who", "ObjectReference", none())
+        .function(notify(
+            func("OnTriggerEnter")
+                .param("akActionRef", "ObjectReference")
+                .op(Opcode::Assign, [id("::who"), id("akActionRef")]),
+            "OnTriggerEnter",
+        ))
+        .function(notify(
+            func("OnTriggerLeave").param("akActionRef", "ObjectReference"),
+            "OnTriggerLeave",
+        ))
+}
+
+/// Scripted reference `T` with a cube trigger of half-extent 10 at the origin, and `PLAIN`, a
+/// scripted reference without a volume.
+fn trigger_cell() -> Arc<CellScripts> {
+    use crate::rendering::trigger_volumes::{TriggerVolume, VolumeSource};
+    use rapier3d::prelude::{Pose, SharedShape};
+    let scripted = cell(&["T", "PLAIN"], &[("T", "Tripwire"), ("PLAIN", "Tripwire")]);
+    Arc::new(CellScripts {
+        placements: scripted.placements.clone(),
+        scripts: scripted.scripts.clone(),
+        triggers: vec![TriggerVolume::new(
+            "T".to_owned(),
+            VolumeSource::Primitive,
+            Pose::IDENTITY,
+            SharedShape::cuboid(10.0, 10.0, 10.0),
+        )],
+        ..CellScripts::default()
+    })
+}
+
+fn player_at(x: f32) -> crate::rendering::trigger_volumes::PlayerCapsule {
+    crate::rendering::trigger_volumes::PlayerCapsule::new(&crate::sim::PlayerCapsuleSpec {
+        center: glam::Vec3::new(x, 0.0, 0.0),
+        half_cylinder: 3.8,
+        radius: 2.5,
+    })
+}
+
+const INSIDE: f32 = 0.0;
+const OUTSIDE: f32 = 50.0;
+
+fn trigger_link() -> Linked {
+    let mut link = link_with(base_types().add(tripwire()));
+    load(&mut link, &trigger_cell());
+    run(&mut link);
+    link
+}
+
+#[test]
+fn the_player_walking_through_a_trigger_sends_one_enter_with_the_player_then_one_leave() {
+    use crate::papyrus::{ScriptVariable, VariableValue};
+    let mut link = trigger_link();
+
+    link.detect_triggers(&player_at(OUTSIDE));
+    let before = run(&mut link);
+    link.detect_triggers(&player_at(INSIDE));
+    let entering = run(&mut link);
+    link.detect_triggers(&player_at(1.0));
+    let standing = run(&mut link);
+    link.detect_triggers(&player_at(OUTSIDE));
+    let leaving = run(&mut link);
+
+    assert_eq!(before, []);
+    assert_eq!(entering, [message("OnTriggerEnter")]);
+    assert_eq!(standing, []);
+    assert_eq!(leaving, [message("OnTriggerLeave")]);
+    let who = link.vm.as_mut().unwrap().script_variable(
+        &super::identity("T"),
+        Some(&[]),
+        "Tripwire",
+        "::who",
+    );
+    assert_eq!(
+        who,
+        ScriptVariable::Value(VariableValue::Form(super::PLAYER_REF.to_owned()))
+    );
+}
+
+#[test]
+fn a_cell_unloading_with_the_player_inside_a_trigger_sends_its_leave() {
+    let mut link = link_with(base_types().add(tripwire()).add(lifecycle()));
+    let cell = trigger_cell();
+    load(&mut link, &cell);
+    run(&mut link);
+    link.detect_triggers(&player_at(INSIDE));
+    run(&mut link);
+
+    link.apply_cell_events(vec![ScriptCellEvent::Unloaded(Arc::clone(&cell))]);
+    let unloaded = run(&mut link);
+    link.detect_triggers(&player_at(INSIDE));
+    let after = run(&mut link);
+
+    assert_eq!(unloaded, [message("OnTriggerLeave")]);
+    assert_eq!(after, []);
+}
+
+#[test]
+fn a_teardown_of_every_cell_with_the_player_inside_a_trigger_sends_its_leave() {
+    let mut link = trigger_link();
+    link.detect_triggers(&player_at(INSIDE));
+    run(&mut link);
+
+    link.apply_cell_events(vec![ScriptCellEvent::Cleared]);
+
+    assert_eq!(run(&mut link), [message("OnTriggerLeave")]);
+}
+
+#[test]
+fn a_disabled_trigger_is_not_set_off() {
+    let mut link = trigger_link();
+    link.world.set_enabled("T", false);
+
+    link.detect_triggers(&player_at(INSIDE));
+
+    assert_eq!(run(&mut link), []);
+}
+
+/// Every crossing is queued work: a frame without budget runs none and drops none.
+#[test]
+fn trigger_events_wait_in_the_queue_when_the_frame_has_no_budget() {
+    let mut link = trigger_link();
+    link.detect_triggers(&player_at(INSIDE));
+
+    let starved = link.tick_with_budget(0.0, &mut InstructionBudget::new(0));
+    let next = run(&mut link);
+
+    assert_eq!(starved, []);
+    assert_eq!(next, [message("OnTriggerEnter")]);
+}
+
+#[test]
+fn with_scripts_off_no_trigger_is_followed() {
+    let mut link = ScriptLink::off(EnableOverlay::default());
+    link.apply_cell_events(vec![ScriptCellEvent::Loaded(trigger_cell())]);
+
+    link.detect_triggers(&player_at(INSIDE));
+
+    assert_eq!(link.trigger_volume_count(), 0);
+    assert_eq!(link.queued(), 0);
+}
+
+/// The real script data of the full-detail cells, read as the cell worker reads them, with the
+/// asset root.
+struct InstalledCells {
+    db: crate::assets::db::DbClient,
+    data: crate::rendering::world_streamer::ScriptData,
+}
+
+impl InstalledCells {
+    fn open() -> Self {
+        use crate::assets::db::test_support::installed_database;
+        use crate::assets::{AssetRootEnv, resolve_asset_root};
+        use crate::rendering::world_streamer::ScriptData;
+        let root = resolve_asset_root(
+            &AssetRootEnv::from_process(),
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")),
+        )
+        .expect("set OPENFO4_INSTALL_DIR to a converted installation");
+        let db = installed_database();
+        let data = ScriptData::new(&db, &root);
+        data.load_enable_index(&db);
+        Self { db, data }
+    }
+
+    fn cell<'a>(
+        &self,
+        placed: impl Iterator<Item = &'a crate::assets::db::placed_objects::PlacedObject>,
+    ) -> Arc<CellScripts> {
+        self.data
+            .cell(&self.db, placed)
+            .expect("the install has the script tables")
+    }
+
+    fn interior(&self, cell_form_key: &str) -> Arc<CellScripts> {
+        let placed = self.db.get_placed_objects(cell_form_key).unwrap();
+        self.cell(placed.iter())
+    }
+
+    fn link(&self) -> Linked {
+        started(ScriptLink::new(
+            Arc::clone(&self.data.prefetch),
+            Box::new(crate::random::SplitMix64::new(1)),
+            (
+                EnableOverlay::default(),
+                Arc::clone(&self.data.enable_index),
+            ),
+            Duration::from_micros(1200),
+        ))
+    }
+}
+
+/// How many scripted references of `cell` got a volume, from which source.
+fn print_volumes(name: &str, cell: &CellScripts) {
+    use crate::rendering::trigger_volumes::VolumeSource;
+    use std::collections::HashSet;
+    let refs_from = |source: VolumeSource| {
+        cell.triggers
+            .iter()
+            .filter(|volume| volume.source == source)
+            .map(|volume| volume.key.as_str())
+            .collect::<HashSet<_>>()
+    };
+    let primitive = refs_from(VolumeSource::Primitive);
+    let sidecar = refs_from(VolumeSource::Sidecar);
+    println!(
+        "{name}: {} scripted references, {} with a volume ({} from a primitive, {} from a model trigger shape), {} volumes",
+        cell.scripts.len(),
+        primitive.union(&sidecar).count(),
+        primitive.len(),
+        sidecar.len(),
+        cell.triggers.len()
+    );
+}
+
+/// Frames with the player capsule (soles at each point of `path`, engine space) tested against
+/// the drawn volumes, then the frame's script work within the 1.2 ms budget. Returns the slowest
+/// frame, the mean and longest detection, and the engine actions of every frame.
+fn walk(link: &mut Linked, path: &[glam::Vec3]) -> Walked {
+    use crate::rendering::trigger_volumes::PlayerCapsule;
+    let mut slowest = Duration::ZERO;
+    let mut detecting = Duration::ZERO;
+    let mut longest_detection = Duration::ZERO;
+    let mut actions = Vec::new();
+    for feet in path {
+        let player = PlayerCapsule::new(&crate::sim::PlayerCapsuleSpec {
+            center: *feet + glam::Vec3::Y * crate::sim::CENTER_ABOVE_FEET,
+            half_cylinder: 3.8,
+            radius: 2.5,
+        });
+        let frame = std::time::Instant::now();
+        link.detect_triggers(&player);
+        let detection = frame.elapsed();
+        actions.extend(link.tick_from(0.016, frame));
+        slowest = slowest.max(frame.elapsed());
+        detecting += detection;
+        longest_detection = longest_detection.max(detection);
+    }
+    let frames = u32::try_from(path.len().max(1)).unwrap();
+    Walked {
+        slowest,
+        mean_detection: detecting / frames,
+        longest_detection,
+        actions,
+    }
+}
+
+struct Walked {
+    slowest: Duration,
+    mean_detection: Duration,
+    longest_detection: Duration,
+    actions: Vec<EngineAction>,
+}
+
+/// Runs every queued attach and its events, outside any measured frame; returns their actions.
+fn run_until_idle(link: &mut Linked) -> Vec<EngineAction> {
+    let mut actions = Vec::new();
+    for _ in 0..2_000 {
+        if link.queued() == 0 {
+            break;
+        }
+        actions.extend(link.tick_with_budget(0.016, &mut InstructionBudget::new(1_000_000)));
+    }
+    actions.extend(link.tick_with_budget(0.016, &mut InstructionBudget::new(1_000_000)));
+    actions
+}
+
+const BACK_STREET_APPAREL: &str = "04E4D6:Fallout4.esm";
+const TRIPWIRE: &str = "21A157:Fallout4.esm";
+
+/// The tripwire `21A157` in `BackStreetApparel01`: the player walks across its wire (x 792 to
+/// 928 at y 639, z 2 to 8 game units) and its scripts hear `OnTriggerEnter`. What its `Active`
+/// state's handler does on the way out of that state shows in the engine: it plays the trip
+/// animation and destroys the trap. The state itself has no host reader; with
+/// `openfo4::papyrus=debug` the log shows `event OnTriggerEnter -> 21A157:Fallout4.esm`. Prints the
+/// volumes of that cell and of the start cell, and the cost. Run with
+/// `OPENFO4_INSTALL_DIR=<install> cargo test --lib real_install_the_player -- --ignored
+/// --nocapture`.
+#[test]
+#[ignore = "needs a converted installation with assets/scripts (OPENFO4_INSTALL_DIR)"]
+fn real_install_the_player_walking_across_the_tripwire_sets_it_off() {
+    use crate::bethesda_space::position_to_engine;
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter("openfo4::papyrus=info")
+        .with_test_writer()
+        .try_init();
+    let installed = InstalledCells::open();
+    print_volumes(VAULT_111_CRYO, &installed.interior(VAULT_111_CRYO));
+    let cell = installed.interior(BACK_STREET_APPAREL);
+    print_volumes(BACK_STREET_APPAREL, &cell);
+    assert!(
+        cell.triggers.iter().any(|volume| volume.key == TRIPWIRE),
+        "the tripwire has a volume"
+    );
+    let mut link = installed.link();
+    load(&mut link, &cell);
+    let mut actions = run_until_idle(&mut link);
+    let destroyed_before = link.world.is_destroyed(TRIPWIRE);
+
+    let path: Vec<glam::Vec3> = (0..=70)
+        .map(|step| position_to_engine(860.0, 500.0 + 4.0 * step as f32, 0.0))
+        .collect();
+    let walked = walk(&mut link, &path);
+    actions.extend(walked.actions.iter().cloned());
+    actions.extend(run_until_idle(&mut link));
+
+    println!(
+        "{} frames across the wire: slowest frame {:?}, detection {:?} per frame (longest {:?}) over {} volumes",
+        path.len(),
+        walked.slowest,
+        walked.mean_detection,
+        walked.longest_detection,
+        link.trigger_volume_count()
+    );
+    let tripped = EngineAction::PlayAnimation {
+        reference: TRIPWIRE.to_owned(),
+        clip: "Trip".to_owned(),
+    };
+    assert!(!destroyed_before);
+    assert!(actions.contains(&tripped), "{actions:?}");
+    assert!(link.world.is_destroyed(TRIPWIRE));
+}
+
+/// The 5 x 5 exterior cells with the most scripted trigger volumes of the install (centred on
+/// Commonwealth (5, -3), by a count over the database): the player walks from volume to volume,
+/// entering and leaving one each few frames. Prints the cost.
+#[test]
+#[ignore = "wall-clock measurement, run by hand; needs a converted installation with assets/scripts (OPENFO4_INSTALL_DIR)"]
+fn real_install_trigger_detection_cost_in_the_busiest_exterior_grid() {
+    const COMMONWEALTH: &str = "00003C:Fallout4.esm";
+    const CENTRE: (i32, i32) = (5, -3);
+    let installed = InstalledCells::open();
+    let persistent = installed
+        .db
+        .get_worldspace_persistent_objects(COMMONWEALTH)
+        .unwrap();
+    let mut link = installed.link();
+    let mut scripted = 0;
+    let mut feet_at_centres: Vec<glam::Vec3> = Vec::new();
+    for gx in CENTRE.0 - 2..=CENTRE.0 + 2 {
+        for gy in CENTRE.1 - 2..=CENTRE.1 + 2 {
+            let Some(cell_key) = installed
+                .db
+                .get_cell(gx, gy, COMMONWEALTH)
+                .unwrap()
+                .form_key
+            else {
+                continue;
+            };
+            let placed = installed.db.get_placed_objects(&cell_key).unwrap();
+            let here = persistent.iter().filter(|obj| {
+                crate::sim::world_to_grid(crate::bethesda_space::position_to_engine(
+                    obj.position_x as f32,
+                    obj.position_y as f32,
+                    obj.position_z as f32,
+                )) == (gx, gy)
+            });
+            let cell = installed.cell(placed.iter().chain(here));
+            scripted += cell.scripts.len();
+            feet_at_centres.extend(cell.triggers.iter().map(|volume| {
+                let (mins, maxs) = volume.bounds();
+                (mins + maxs) / 2.0 - glam::Vec3::Y * crate::sim::CENTER_ABOVE_FEET
+            }));
+            load(&mut link, &cell);
+        }
+    }
+    run_until_idle(&mut link);
+    let path: Vec<glam::Vec3> = feet_at_centres
+        .iter()
+        .flat_map(|feet| [*feet, *feet, *feet + glam::Vec3::Y * 1_000.0])
+        .collect();
+
+    let walked = walk(&mut link, &path);
+
+    println!(
+        "Commonwealth 5 x 5 around {CENTRE:?}: {scripted} scripted references, {} volumes; {} frames: slowest frame {:?}, detection {:?} per frame (longest {:?})",
+        link.trigger_volume_count(),
+        path.len(),
+        walked.slowest,
+        walked.mean_detection,
+        walked.longest_detection
+    );
+    assert!(link.trigger_volume_count() > 0);
 }

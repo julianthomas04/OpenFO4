@@ -7,6 +7,7 @@ use super::{Activation, EngineAction, LOG_TARGET, player_form};
 use crate::papyrus::{HostIdentity, ScriptVm};
 use crate::rendering::State;
 use crate::rendering::activation::{self, Activation as DefaultAction};
+use crate::rendering::trigger_volumes::PlayerCapsule;
 use crate::rendering::world_streamer::VisibilityError;
 use crate::sim::{EntityId, SimCommand, refr_entity_id};
 
@@ -29,7 +30,8 @@ impl State {
         self.scripts.take_setup().map(super::ScriptSetup::start)
     }
 
-    /// Follows scripted references in and out of the world, runs the scripts for `world_dt`
+    /// Follows scripted references in and out of the world, tells them the trigger volumes the
+    /// player crossed in the last simulation step, runs the scripts for `world_dt`
     /// within the frame's budget and carries out what they asked for. Script errors are logged
     /// by the machine and never end the frame. `vm` is `None` with scripts off.
     pub(in crate::rendering) fn tick_scripts(&mut self, vm: Option<&mut ScriptVm>, world_dt: f32) {
@@ -39,6 +41,9 @@ impl State {
             .apply_cell_events(self.streamer.take_script_events());
         for key in stale {
             self.hide_reference(&key);
+        }
+        if let Some(player) = self.sim.player_capsule() {
+            self.scripts.detect_triggers(&PlayerCapsule::new(&player));
         }
         let actions = self.scripts.tick(vm, world_dt, started);
         for action in actions {

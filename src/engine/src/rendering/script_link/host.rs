@@ -198,6 +198,11 @@ impl ScriptWorld {
         self.destroyed.contains(key)
     }
 
+    /// Destroyed or disabled: never a target, activation does nothing, no trigger volume.
+    pub(crate) fn is_inert(&self, key: &str) -> bool {
+        self.is_destroyed(key) || !self.is_enabled(key)
+    }
+
     /// `Some(hide_text)` when activation is blocked.
     pub(crate) fn blocked(&self, key: &str) -> Option<bool> {
         self.blocked.get(key).copied()

@@ -6,12 +6,14 @@ use std::path::Path;
 use std::sync::{Arc, OnceLock, RwLock};
 
 use crate::assets::db::DbClient;
+use crate::assets::db::collision_layers::PlayerCollisionLayers;
 use crate::assets::db::placed_objects::PlacedObject;
 use crate::assets::db::scripts::{AttachedScript, EnableChildren, LinkedRef, ScriptOwner};
 use crate::assets::script_files::{
     InstalledScripts, REFERENCE_SCRIPTS, SCRIPT_REACH, ScriptPrefetch,
 };
 use crate::papyrus::LOG_TARGET;
+use crate::rendering::trigger_volumes::{TriggerShapes, TriggerVolume};
 
 /// The `placed_objects.object_type` prefix of placed actors.
 const PLACED_NPC_PREFIX: &str = "PlacedNpc";
@@ -63,6 +65,8 @@ pub(crate) struct CellScripts {
     /// The enable state scripts set, as the cell load read it: the load built exactly the
     /// references it enables (see [`CellScripts::built`]).
     pub enable_state: Arc<HashMap<String, bool>>,
+    /// The trigger volumes of the references that carry scripts, in world space.
+    pub triggers: Vec<TriggerVolume>,
 }
 
 impl CellScripts {
@@ -145,21 +149,27 @@ pub(crate) fn is_enabled(overlay: &HashMap<String, bool>, obj: &PlacedObject) ->
 }
 
 /// The worker side of the script data: whether the database has it, the enable overlay, the
-/// enable-parent index and the compiled scripts read ahead for the machine.
+/// enable-parent index, the compiled scripts read ahead for the machine and the trigger volumes.
 pub(crate) struct ScriptData {
     pub available: bool,
     pub overlay: EnableOverlay,
     pub enable_index: EnableIndex,
     pub prefetch: Arc<ScriptPrefetch<InstalledScripts>>,
+    triggers: TriggerShapes,
 }
 
 impl ScriptData {
     pub(crate) fn new(db: &DbClient, asset_root: &Path) -> Self {
+        let layers = db.get_player_collision_layers().unwrap_or_else(|error| {
+            tracing::error!(target: LOG_TARGET, "the collision layers cannot be read ({error:#}); the player sets off no trigger");
+            PlayerCollisionLayers::all_solid()
+        });
         Self {
             available: db.scripts_available(),
             overlay: EnableOverlay::default(),
             enable_index: EnableIndex::default(),
             prefetch: Arc::new(ScriptPrefetch::new(InstalledScripts::new(asset_root))),
+            triggers: TriggerShapes::new(asset_root, layers),
         }
     }
 
@@ -247,11 +257,22 @@ impl ScriptData {
                 })
             })
             .collect();
+        let scripted: Vec<&PlacedObject> = refs
+            .iter()
+            .copied()
+            .filter(|obj| {
+                obj.form_key
+                    .as_deref()
+                    .is_some_and(|key| scripts.contains_key(key))
+            })
+            .collect();
+        let triggers = self.triggers.volumes(db, &scripted);
         Some(Arc::new(CellScripts {
             placements,
             scripts,
             linked,
             enable_state,
+            triggers,
         }))
     }
 }
@@ -323,6 +344,33 @@ mod tests {
             .collect();
         assert_eq!(activated, [("LEVER", true), ("PISTOL", false)]);
         assert_eq!(cell.scripts.len(), 2);
+    }
+
+    #[test]
+    fn only_a_reference_that_carries_scripts_gets_a_trigger_volume() {
+        let db = crate::assets::db::test_support::database_with(&format!(
+            "{CELL}
+            {}
+            INSERT INTO placed_primitives VALUES
+              ('LEVER', 1, 100, 100, 100, 0, 0, 0, 0), ('BOX', 1, 100, 100, 100, 0, 0, 0, 0);
+            INSERT INTO placed_objects (form_key, cell_form_key, base_object, object_type,
+                position_x, position_y, position_z, rotation_x, rotation_y, rotation_z, scale)
+             VALUES ('BOX', 'C', 'LEVER_BASE', 'PlacedObjectBinaryOverlay', 0, 0, 0, 0, 0, 0, 1);
+            INSERT INTO collision_layers (form_key, editor_id, layer_index, flags, collides_with)
+             VALUES ('A', 'L_CHARCONTROLLER', 30, 0, '[\"B\"]'),
+                    ('B', 'L_CHARBUMPER', 56, 0, '[\"A\"]'),
+                    ('T', 'L_TRIGGER', 12, 3, '[\"A\"]');",
+            crate::assets::db::test_support::PLACED_PRIMITIVES_TABLE
+        ));
+
+        let cell = cell_of(&db).unwrap();
+
+        let keys: Vec<&str> = cell
+            .triggers
+            .iter()
+            .map(|volume| volume.key.as_str())
+            .collect();
+        assert_eq!(keys, ["LEVER"]);
     }
 
     #[test]

@@ -5,10 +5,8 @@ use std::collections::HashMap;
 
 use rusqlite::{Connection, params_from_iter};
 
+use super::rows::{KEYS_PER_QUERY, placeholders};
 use crate::papyrus::{PropertyInput, parse_properties};
-
-/// Keys per `IN (...)` list, well below `SQLite`'s parameter limit.
-const KEYS_PER_QUERY: usize = 500;
 
 /// The attachment flag of a script entry the record marks inherited from its base form.
 const INHERITED_FLAG: i64 = 1;
@@ -295,10 +293,6 @@ pub(super) fn enable_children(conn: &Connection) -> anyhow::Result<EnableChildre
         ));
     }
     Ok(relations.into_iter().collect())
-}
-
-fn placeholders(count: usize) -> String {
-    vec!["?"; count].join(", ")
 }
 
 #[cfg(test)]

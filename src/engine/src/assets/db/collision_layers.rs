@@ -5,8 +5,11 @@
 //! when its collides-with list is known and names neither character layer.
 //! Anything undecidable stays solid, so a gap in the data can only cost
 //! performance, never let the player walk through geometry.
+//!
+//! The same table says which trigger layers the player sets off: a layer flagged as a trigger
+//! volume whose collides-with list names a character layer.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use anyhow::Context;
@@ -14,6 +17,9 @@ use rusqlite::Connection;
 
 pub const CHARACTER_CONTROLLER_EDITOR_ID: &str = "L_CHARCONTROLLER";
 pub const CHARACTER_BUMPER_EDITOR_ID: &str = "L_CHARBUMPER";
+/// The layer of a placed reference's primitive volume. ASSUMED: the database holds no layer for a
+/// primitive, and a trigger box placed in the Creation Kit is on `L_TRIGGER`.
+pub const PRIMITIVE_TRIGGER_EDITOR_ID: &str = "L_TRIGGER";
 
 /// COLL FNAM flag bits that mark a layer as not a physical collider.
 pub mod layer_flags {
@@ -104,12 +110,16 @@ impl LayerSolidity {
 pub struct PlayerCollisionLayers {
     /// `None` = nothing is known, every shape is solid.
     layers: Option<HashMap<u8, LayerSolidity>>,
+    /// The trigger layers the player sets off; empty when nothing is known.
+    player_triggers: HashSet<u8>,
+    /// The layer of primitive volumes (see [`PRIMITIVE_TRIGGER_EDITOR_ID`]), when the table has it.
+    primitive_layer: Option<u8>,
 }
 
 impl PlayerCollisionLayers {
-    /// Every shape stays solid (no filtering).
+    /// Every shape stays solid (no filtering), and the player sets off no trigger.
     pub fn all_solid() -> Self {
-        Self { layers: None }
+        Self::default()
     }
 
     /// Resolves each row's solidity. Fails when either character layer is
@@ -120,6 +130,8 @@ impl PlayerCollisionLayers {
             character_layer_key(rows, CHARACTER_BUMPER_EDITOR_ID)?,
         ];
         let mut layers: HashMap<u8, LayerSolidity> = HashMap::new();
+        let mut player_triggers = HashSet::new();
+        let mut primitive_layer = None;
         let mut owners: HashMap<u8, &str> = HashMap::new();
         for row in rows {
             let Some(index) = row.layer_index else {
@@ -138,10 +150,28 @@ impl PlayerCollisionLayers {
                 });
             }
             layers.insert(layer, classify(row, &character_keys));
+            if is_trigger(row) && lists_a_character(row, &character_keys) {
+                player_triggers.insert(layer);
+            }
+            if row.editor_id.as_deref() == Some(PRIMITIVE_TRIGGER_EDITOR_ID) {
+                primitive_layer = Some(layer);
+            }
         }
         Ok(Self {
             layers: Some(layers),
+            player_triggers,
+            primitive_layer,
         })
+    }
+
+    /// Whether the player sets off a trigger shape on `layer`; a shape without a layer is none.
+    pub fn is_player_trigger(&self, layer: Option<u8>) -> bool {
+        layer.is_some_and(|layer| self.player_triggers.contains(&layer))
+    }
+
+    /// Whether the player sets off the primitive volumes of placed references.
+    pub fn player_sets_off_primitives(&self) -> bool {
+        self.is_player_trigger(self.primitive_layer)
     }
 
     /// Equal exactly when both tables keep and drop the same layers; stable for one build of the
@@ -192,19 +222,22 @@ fn classify(row: &CollisionLayerRow, character_keys: &[&str; 2]) -> LayerSolidit
     }
     match &row.collides_with {
         None => LayerSolidity::SolidUnknown,
-        Some(list) => {
-            let touches_player = list.iter().any(|key| {
-                character_keys
-                    .iter()
-                    .any(|character| key.eq_ignore_ascii_case(character))
-            });
-            if touches_player {
-                LayerSolidity::Solid
-            } else {
-                LayerSolidity::NeverTouchesPlayer
-            }
-        }
+        Some(_) if lists_a_character(row, character_keys) => LayerSolidity::Solid,
+        Some(_) => LayerSolidity::NeverTouchesPlayer,
     }
+}
+
+fn is_trigger(row: &CollisionLayerRow) -> bool {
+    row.flags.unwrap_or(0) & layer_flags::TRIGGER_VOLUME != 0
+}
+
+/// Whether the row's known collides-with list names a character layer.
+fn lists_a_character(row: &CollisionLayerRow, character_keys: &[&str; 2]) -> bool {
+    row.collides_with.iter().flatten().any(|key| {
+        character_keys
+            .iter()
+            .any(|character| key.eq_ignore_ascii_case(character))
+    })
 }
 
 /// Layer tables for tests elsewhere in the crate.
@@ -350,6 +383,40 @@ mod tests {
                 "{flags}"
             );
         }
+    }
+
+    #[test]
+    fn the_player_sets_off_a_trigger_layer_only_when_its_list_names_a_character_layer() {
+        let layers = layers_with(vec![
+            layer("T", "L_TRIGGER", 12, 3, Some(&["08877f:fallout4.esm"])),
+            layer(
+                "F",
+                "L_TRIGGER_FALLINGTRAP",
+                48,
+                3,
+                Some(&["000001:Fallout4.esm"]),
+            ),
+            layer("S", "L_CLOUDTRAP", 16, 2, Some(&[CONTROLLER])),
+            layer("P", "L_STATIC", 1, 0, Some(&[CONTROLLER])),
+        ]);
+
+        let sets_off: Vec<u8> = [12, 48, 16, 1, 99]
+            .into_iter()
+            .filter(|index| layers.is_player_trigger(Some(*index)))
+            .collect();
+        assert_eq!(sets_off, [12]);
+        assert!(!layers.is_player_trigger(None));
+        assert!(layers.player_sets_off_primitives());
+    }
+
+    #[test]
+    fn primitives_set_off_nothing_when_their_layer_is_missing_or_ignores_the_player() {
+        let missing = layers_with(vec![]);
+        let deaf = layers_with(vec![layer("T", "L_TRIGGER", 12, 3, Some(&[]))]);
+
+        assert!(!missing.player_sets_off_primitives());
+        assert!(!deaf.player_sets_off_primitives());
+        assert!(!PlayerCollisionLayers::all_solid().player_sets_off_primitives());
     }
 
     #[test]

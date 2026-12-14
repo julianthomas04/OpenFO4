@@ -26,6 +26,14 @@ pub(crate) fn open_database_with(statements: &str) -> anyhow::Result<DbClient> {
     DbClient::from_connection(conn)
 }
 
+/// `placed_primitives` as the install writes it; the installer schema this engine tests with
+/// predates the table.
+pub(crate) const PLACED_PRIMITIVES_TABLE: &str =
+    "CREATE TABLE placed_primitives (ref TEXT PRIMARY KEY,
+    type INTEGER NOT NULL, bounds_x REAL NOT NULL, bounds_y REAL NOT NULL,
+    bounds_z REAL NOT NULL, color_r INTEGER NOT NULL, color_g INTEGER NOT NULL,
+    color_b INTEGER NOT NULL, unknown REAL NOT NULL);";
+
 /// [`database_with`] written to the file `path`, for code that opens the database by path.
 pub(crate) fn database_file_with(path: &Path, statements: &str) {
     let conn = Connection::open(path).unwrap();

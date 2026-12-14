@@ -10,6 +10,10 @@
 //! Script state lives for the session. A reference's scripts are attached the first time its
 //! cell is drawn and stay attached when the cell leaves: leaving posts `OnUnload` and
 //! `OnCellDetach`, coming back posts `OnCellAttach` and `OnLoad` again without a second `OnInit`.
+//!
+//! The player crossing a trigger volume of a drawn scripted reference posts `OnTriggerEnter` or
+//! `OnTriggerLeave` with the player as the action reference; only the player can set off a
+//! trigger today (see [`crate::rendering::trigger_volumes`]).
 
 mod budget;
 mod host;
@@ -27,6 +31,7 @@ use crate::papyrus::{
     Value, VmStats,
 };
 use crate::random::RandomSource;
+use crate::rendering::trigger_volumes::{PlayerCapsule, TriggerOccupancy};
 use crate::rendering::world_streamer::{CellScripts, EnableIndex, EnableOverlay, ScriptCellEvent};
 
 pub(crate) use budget::update_budget;
@@ -113,6 +118,8 @@ pub(crate) struct ScriptLink {
     /// Taken by the platform app, which builds the machine from it.
     setup: Option<ScriptSetup>,
     world: ScriptWorld,
+    /// The trigger volumes of the drawn cells and which of them the player is in.
+    triggers: TriggerOccupancy,
     queue: VecDeque<Work>,
     budget: Duration,
     /// The machine's statistics as of the last update, for the developer menu, refreshed only
@@ -135,6 +142,7 @@ impl ScriptLink {
                 random,
             }),
             world: ScriptWorld::new(enables.0, enables.1),
+            triggers: TriggerOccupancy::default(),
             queue: VecDeque::new(),
             budget,
             stats: None,
@@ -148,6 +156,7 @@ impl ScriptLink {
             enabled: false,
             setup: None,
             world: ScriptWorld::new(overlay, EnableIndex::default()),
+            triggers: TriggerOccupancy::default(),
             queue: VecDeque::new(),
             budget: Duration::ZERO,
             stats: None,
@@ -191,9 +200,13 @@ impl ScriptLink {
                 ScriptCellEvent::Loaded(cell) => stale.extend(self.cell_loaded(&cell)),
                 ScriptCellEvent::Unloaded(cell) => {
                     let keys: Vec<String> = cell.placements.iter().map(|p| p.key.clone()).collect();
+                    let left = self.triggers.remove(keys.iter().map(String::as_str));
+                    self.left_with_cell(&left);
                     self.unload(&keys);
                 }
                 ScriptCellEvent::Cleared => {
+                    let left = self.triggers.clear();
+                    self.left_with_cell(&left);
                     let keys = self.world.loaded_keys();
                     self.unload(&keys);
                 }
@@ -209,6 +222,7 @@ impl ScriptLink {
         if !self.enabled {
             return stale;
         }
+        self.triggers.add(&cell.triggers);
         let scripted: Vec<&str> = cell
             .placements
             .iter()
@@ -264,6 +278,44 @@ impl ScriptLink {
             }
         }
         self.world.unload(keys);
+    }
+
+    /// ASSUMED: a trigger whose cell leaves the world with the player inside it tells its scripts
+    /// `OnTriggerLeave`, before its `OnUnload`.
+    fn left_with_cell(&mut self, left: &[String]) {
+        for key in left {
+            self.post_trigger("OnTriggerLeave", key);
+        }
+    }
+
+    /// Tests the player, where the last simulation step left it, against the trigger volumes of
+    /// the drawn cells, and posts `OnTriggerEnter` or `OnTriggerLeave` for every volume the
+    /// player crossed into or out of since the last test. A disabled or destroyed reference has
+    /// no volume.
+    pub(crate) fn detect_triggers(&mut self, player: &PlayerCapsule) {
+        if !self.enabled {
+            return;
+        }
+        let world = &self.world;
+        let crossings = self.triggers.detect(player, |key| !world.is_inert(key));
+        for crossing in crossings {
+            let event = if crossing.entered {
+                "OnTriggerEnter"
+            } else {
+                "OnTriggerLeave"
+            };
+            self.post_trigger(event, &crossing.key);
+        }
+    }
+
+    /// How many trigger volumes the drawn cells hold.
+    #[cfg(test)]
+    pub(crate) fn trigger_volume_count(&self) -> usize {
+        self.triggers.volume_count()
+    }
+
+    fn post_trigger(&mut self, event: &'static str, key: &str) {
+        self.post(event, key, vec![EventArg::Form(PLAYER_REF.to_owned())]);
     }
 
     /// The 3D of `key` enters or leaves the world: `OnLoad` or `OnUnload` when that changes
@@ -332,7 +384,7 @@ impl ScriptLink {
 
     /// Destroyed or disabled: never a target, activation does nothing.
     pub(crate) fn is_inert(&self, key: &str) -> bool {
-        self.world.is_destroyed(key) || !self.world.is_enabled(key)
+        self.world.is_inert(key)
     }
 
     /// Whether the activation prompt of `key` shows: not when a script blocked activation and

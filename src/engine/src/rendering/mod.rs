@@ -104,6 +104,7 @@ mod stream_settle;
 pub(crate) mod svg_raster;
 pub mod texture;
 pub mod texture_streaming;
+pub(crate) mod trigger_volumes;
 pub mod ui_colour;
 pub mod ui_fonts;
 pub mod version_overlay;

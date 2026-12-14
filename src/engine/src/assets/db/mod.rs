@@ -33,6 +33,7 @@ pub mod navigation_meshes;
 pub mod npc_factions;
 pub mod perks;
 pub mod placed_objects;
+pub mod placed_primitives;
 pub mod quest_world;
 pub mod quests;
 pub mod race_subgraphs;
@@ -584,6 +585,23 @@ impl DbClient {
         forms: &[&str],
     ) -> anyhow::Result<std::collections::HashMap<String, String>> {
         scripts::record_types(&self.conn, forms)
+    }
+
+    /// The XPRM primitive volumes of `refs`, by reference; an error without the
+    /// `placed_primitives` table.
+    pub fn get_placed_primitives(
+        &self,
+        refs: &[&str],
+    ) -> anyhow::Result<std::collections::HashMap<String, placed_primitives::PlacedPrimitive>> {
+        placed_primitives::of_refs(&self.conn, refs)
+    }
+
+    /// The model path of every base form of `bases` that has one, by form key.
+    pub fn get_base_model_paths(
+        &self,
+        bases: &[&str],
+    ) -> anyhow::Result<std::collections::HashMap<String, String>> {
+        placed_primitives::base_model_paths(&self.conn, bases)
     }
 
     /// Every enable-parent relation, by parent.

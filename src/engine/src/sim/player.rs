@@ -144,6 +144,8 @@ const AIR_ACCEL: f32 = 60.0;
 const HEIGHT: f32 = 12.6;
 pub(super) const RADIUS: f32 = 2.5;
 const _: () = assert!(HEIGHT > 2.0 * RADIUS);
+/// Half the length of the capsule's cylinder, between its two caps.
+pub(super) const HALF_CYLINDER: f32 = HEIGHT / 2.0 - RADIUS;
 // Raw FO4 collision has noisy normals: a tighter climb angle glues the
 // capsule on small ledges (player.gd:18).
 const MAX_SLOPE_CLIMB: f32 = 60.0 * std::f32::consts::PI / 180.0;
@@ -403,7 +405,7 @@ pub(super) fn soles_below(center: Vec3) -> Vec3 {
 
 /// The player's collision capsule, the same in every posture.
 fn player_capsule() -> Capsule {
-    Capsule::new_y(HEIGHT / 2.0 - RADIUS, RADIUS)
+    Capsule::new_y(HALF_CYLINDER, RADIUS)
 }
 
 /// The player's collide-and-slide, with every autostep held to `MAX_STEP_UP` above the player's
