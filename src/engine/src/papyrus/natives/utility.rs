@@ -1,6 +1,7 @@
-//! `Utility`: waiting and random numbers.
+//! `Utility`: waiting, random numbers and global calls by name.
 
-use super::{NativeCall, NativeEntry, NativeError, NativeOutcome};
+use super::{CallRequest, CallTarget, NativeCall, NativeEntry, NativeError, NativeOutcome};
+use crate::papyrus::name::Name;
 use crate::papyrus::value::Value;
 
 pub(super) const NATIVES: &[NativeEntry] = &[
@@ -18,6 +19,16 @@ pub(super) const NATIVES: &[NativeEntry] = &[
         script: "Utility",
         function: "RandomFloat",
         call: random_float,
+    },
+    NativeEntry {
+        script: "Utility",
+        function: "CallGlobalFunction",
+        call: call_global_function,
+    },
+    NativeEntry {
+        script: "Utility",
+        function: "CallGlobalFunctionNoWait",
+        call: call_global_function_no_wait,
     },
 ];
 
@@ -53,4 +64,28 @@ fn random_float(call: &mut NativeCall<'_>) -> Result<NativeOutcome, NativeError>
     Ok(NativeOutcome::Return(Value::Float(
         low + unit * (high - low),
     )))
+}
+
+/// `Var CallGlobalFunction(string asScriptName, string asFuncName, Var[] aParams)`: the global
+/// function, run on the caller's stack; its result comes back as a `Var`.
+fn call_global_function(call: &mut NativeCall<'_>) -> Result<NativeOutcome, NativeError> {
+    call_global(call, true)
+}
+
+/// `CallGlobalFunctionNoWait(string asScriptName, string asFuncName, Var[] aParams)`: the global
+/// function, started on a stack of its own; the caller goes on at once.
+fn call_global_function_no_wait(call: &mut NativeCall<'_>) -> Result<NativeOutcome, NativeError> {
+    call_global(call, false)
+}
+
+fn call_global(call: &NativeCall<'_>, wait: bool) -> Result<NativeOutcome, NativeError> {
+    let target = CallTarget::Global {
+        script: Name::new(&call.string(0)?),
+        function: Name::new(&call.string(1)?),
+    };
+    Ok(NativeOutcome::Call(CallRequest {
+        target,
+        args: call.arg(2)?.clone(),
+        wait,
+    }))
 }

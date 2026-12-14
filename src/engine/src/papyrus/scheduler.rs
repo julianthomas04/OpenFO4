@@ -15,6 +15,9 @@ use super::class::FunctionDef;
 use super::code::Dest;
 use super::effects::{HostView, ScriptEffect};
 use super::events::Delivery;
+#[cfg(test)]
+use super::events::Handler;
+use super::exec::Callee;
 use super::machine::{ErrorKind, Machine};
 use super::object::InstanceId;
 use super::types::TypeRef;
@@ -121,8 +124,8 @@ impl Budget for TimeBudget {
 pub(crate) struct Stack {
     pub id: StackId,
     pub frames: Vec<Frame>,
-    /// An event waiting to be resolved in its instance once the stack holds that instance.
-    pub entry: Option<EventEntry>,
+    /// What the stack starts with once it holds the instance that needs.
+    pub entry: Option<Entry>,
     /// The value of a finished call, written to the caller's `result_dest` once the stack holds
     /// the caller's instance again.
     pub result: Option<Value>,
@@ -140,9 +143,24 @@ pub(crate) enum StackState {
     WaitingForHost(LatentToken),
 }
 
-pub(crate) struct EventEntry {
-    pub instance: InstanceId,
-    pub delivery: Delivery,
+pub(crate) enum Entry {
+    /// An event, resolved in its instance.
+    Event {
+        instance: InstanceId,
+        delivery: Delivery,
+    },
+    /// A function resolved already, called without a caller waiting.
+    Call { callee: Callee, args: Vec<Value> },
+}
+
+impl Entry {
+    /// The instance whose lock the entry needs.
+    pub fn instance(&self) -> Option<InstanceId> {
+        match self {
+            Self::Event { instance, .. } => Some(*instance),
+            Self::Call { callee, .. } => callee.instance,
+        }
+    }
 }
 
 pub(crate) struct Frame {
@@ -260,6 +278,15 @@ impl Machine {
     }
 
     pub fn spawn_event(&mut self, instance: InstanceId, delivery: Delivery) -> StackId {
+        self.spawn(Entry::Event { instance, delivery })
+    }
+
+    /// Starts `callee` with `args` (of the right number) on a stack of its own.
+    pub fn spawn_call(&mut self, callee: Callee, args: Vec<Value>) -> StackId {
+        self.spawn(Entry::Call { callee, args })
+    }
+
+    fn spawn(&mut self, entry: Entry) -> StackId {
         let id = StackId(self.next_stack);
         self.next_stack += 1;
         self.stacks.insert(
@@ -267,7 +294,7 @@ impl Machine {
             Stack {
                 id,
                 frames: Vec::new(),
-                entry: Some(EventEntry { instance, delivery }),
+                entry: Some(entry),
                 result: None,
                 held: None,
                 state: StackState::Ready,
@@ -343,7 +370,7 @@ impl Machine {
     ) -> Drive {
         loop {
             let needed = match (&stack.entry, stack.frames.last()) {
-                (Some(entry), _) => Some(entry.instance),
+                (Some(entry), _) => entry.instance(),
                 (None, Some(frame)) => frame.instance,
                 (None, None) => return Drive::Finished,
             };
@@ -357,9 +384,21 @@ impl Machine {
                     return Drive::Killed("the instance of the running function is gone".into());
                 }
             }
-            if let Some(entry) = stack.entry.take() {
-                self.enter_event(stack, entry);
-                continue;
+            match stack.entry.take() {
+                Some(Entry::Event { instance, delivery }) => {
+                    self.enter_event(stack, instance, delivery);
+                    continue;
+                }
+                Some(Entry::Call { callee, args }) => {
+                    stack.frames.push(Frame::script(
+                        callee.function,
+                        callee.instance,
+                        callee.self_value,
+                        args,
+                    ));
+                    continue;
+                }
+                None => {}
             }
             if let Some(value) = stack.result.take()
                 && let Err(Fatal(reason)) = self.deliver_result(stack, value)
@@ -431,15 +470,15 @@ impl Machine {
     ///
     /// ASSUMED: the handler is resolved when the stack acquires the instance, not when the event
     /// is posted, so a handler that switches to a "busy" state turns away events queued behind it.
-    fn enter_event(&mut self, stack: &mut Stack, entry: EventEntry) {
-        let Some(instance) = self.world.instances.get(entry.instance) else {
+    fn enter_event(&mut self, stack: &mut Stack, target: InstanceId, delivery: Delivery) {
+        let Some(instance) = self.world.instances.get(target) else {
             return;
         };
         let Delivery {
             event,
             handler,
             mut args,
-        } = entry.delivery;
+        } = delivery;
         let Some(function) = handler
             .names(&event)
             .iter()
@@ -450,12 +489,12 @@ impl Machine {
         };
         let problem = if function.is_native {
             Some((
-                ErrorKind::EventHandler,
+                ErrorKind::NativeEventHandler,
                 format!("the handler of event {event} is native"),
             ))
         } else if args.len() != function.params.len() {
             Some((
-                ErrorKind::EventHandler,
+                ErrorKind::EventArgumentCount,
                 format!(
                     "event {event} passes {} arguments, its handler takes {}",
                     args.len(),
@@ -469,18 +508,21 @@ impl Machine {
             self.report(stack, kind, &problem);
             return;
         }
+        #[cfg(test)]
+        match handler {
+            Handler::Own => {}
+            Handler::Custom(_) => self.diagnostics.listener_handlers.custom += 1,
+            Handler::Remote(_) => self.diagnostics.listener_handlers.remote += 1,
+        }
         if handler.is_listener()
             && let (Some(sender), Some(declared)) = (args.first_mut(), function.params.first())
         {
             *sender = value::cast(sender, declared, &mut self.objects());
         }
-        let self_value = self.instance_object(entry.instance);
-        stack.frames.push(Frame::script(
-            function,
-            Some(entry.instance),
-            self_value,
-            args,
-        ));
+        let self_value = self.instance_object(target);
+        stack
+            .frames
+            .push(Frame::script(function, Some(target), self_value, args));
     }
 
     fn deliver_result(&mut self, stack: &mut Stack, value: Value) -> Result<(), Fatal> {

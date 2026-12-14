@@ -50,7 +50,9 @@ pub(crate) enum ErrorKind {
     ElementOfNoneArray,
     IndexOutOfRange,
     NotAnArray,
-    ArrayLength,
+    ArrayCreateLength,
+    ArrayCountInvalid,
+    ArrayFull,
     StringTooLong,
     NotAStruct,
     NoSuchStructType,
@@ -59,18 +61,42 @@ pub(crate) enum ErrorKind {
     DivideByZero,
     StateWithoutScript,
     StackEnded,
-    EventHandler,
+    NativeEventHandler,
+    EventArgumentCount,
 }
 
 impl ErrorKind {
+    /// Every kind, in declaration order, so `kind as usize` indexes it.
+    pub(crate) const ALL: [Self; 26] = [
+        Self::CallOnNone,
+        Self::NoSuchFunction,
+        Self::NoSuchParentFunction,
+        Self::NoSuchGlobalFunction,
+        Self::WrongArgumentCount,
+        Self::NativeFailed,
+        Self::PropertyOnNone,
+        Self::NoSuchProperty,
+        Self::PropertyNotReadable,
+        Self::PropertyReadOnly,
+        Self::ElementOfNoneArray,
+        Self::IndexOutOfRange,
+        Self::NotAnArray,
+        Self::ArrayCreateLength,
+        Self::ArrayCountInvalid,
+        Self::ArrayFull,
+        Self::StringTooLong,
+        Self::NotAStruct,
+        Self::NoSuchStructType,
+        Self::NoSuchStructMember,
+        Self::MemberOfNoneStruct,
+        Self::DivideByZero,
+        Self::StateWithoutScript,
+        Self::StackEnded,
+        Self::NativeEventHandler,
+        Self::EventArgumentCount,
+    ];
+
     /// The kind in words, as the game's log words such errors where it has one.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "read by the tests that break the game's script errors down"
-        )
-    )]
     pub(crate) fn label(self) -> &'static str {
         match self {
             Self::CallOnNone => "Cannot call _() on a None object, aborting function call",
@@ -86,7 +112,9 @@ impl ErrorKind {
             Self::ElementOfNoneArray => "Cannot access an element of a None array",
             Self::IndexOutOfRange => "Array index N is out of range for N elements",
             Self::NotAnArray => "array_create writes to a variable that is not an array",
-            Self::ArrayLength => "An array length is out of bounds",
+            Self::ArrayCreateLength => "Cannot create an array of N elements, the limit is N",
+            Self::ArrayCountInvalid => "Cannot add or remove N elements of an array",
+            Self::ArrayFull => "Cannot grow an array beyond N elements",
             Self::StringTooLong => "Cannot build a string longer than the limit",
             Self::NotAStruct => "struct_create writes to a variable that is not a struct",
             Self::NoSuchStructType => "The struct type _ does not exist",
@@ -95,7 +123,8 @@ impl ErrorKind {
             Self::DivideByZero => "Divide by zero",
             Self::StateWithoutScript => "Cannot change the state of a form without a script",
             Self::StackEnded => "The stack was ended",
-            Self::EventHandler => "An event does not fit its handler",
+            Self::NativeEventHandler => "The handler of event _ is native",
+            Self::EventArgumentCount => "Event _ passes N arguments, its handler takes N",
         }
     }
 }
@@ -114,9 +143,25 @@ pub(crate) struct Diagnostics {
     /// The script properties whose alias values were dropped, by script and property; each is
     /// logged once, at debug level (the host summarizes them per cell).
     dropped_aliases: HashSet<(Name, Name)>,
+    /// Every error by kind, indexed by `kind as usize`.
+    pub by_kind: [u64; ErrorKind::ALL.len()],
     /// Every error by script, function and kind, counted where it happens (the log holds only
-    /// the first of each); bounded by the places in the code that can fail.
+    /// the first of each), for the tests that break the game's script errors down.
+    #[cfg(test)]
     pub occurrences: HashMap<(Name, Name, ErrorKind), u64>,
+    /// Calls of implemented natives that did not fail, by script and function.
+    #[cfg(test)]
+    pub bound_natives: HashMap<(Name, Name), u64>,
+    /// Handlers of custom and of remote events that started.
+    #[cfg(test)]
+    pub listener_handlers: ListenerHandlers,
+}
+
+#[cfg(test)]
+#[derive(Debug, Default)]
+pub(crate) struct ListenerHandlers {
+    pub custom: u64,
+    pub remote: u64,
 }
 
 impl Diagnostics {
@@ -130,10 +175,14 @@ impl Diagnostics {
         message: &str,
     ) -> bool {
         self.errors += 1;
-        *self
-            .occurrences
-            .entry((script.clone(), function.clone(), kind))
-            .or_insert(0) += 1;
+        self.by_kind[kind as usize] += 1;
+        #[cfg(test)]
+        {
+            *self
+                .occurrences
+                .entry((script.clone(), function.clone(), kind))
+                .or_insert(0) += 1;
+        }
         let key = (script.clone(), function.clone(), message.to_owned());
         if self.logged_errors.contains(&key) {
             return false;
@@ -153,6 +202,16 @@ impl Diagnostics {
             }
             _ => false,
         }
+    }
+
+    /// The errors of each kind that happened, by label, in declaration order.
+    pub fn errors_by_kind(&self) -> Vec<(&'static str, u64)> {
+        ErrorKind::ALL
+            .iter()
+            .zip(self.by_kind)
+            .filter(|(_, count)| *count > 0)
+            .map(|(kind, count)| (kind.label(), count))
+            .collect()
     }
 
     /// The unbound native calls by `Script.Function`.
@@ -236,7 +295,10 @@ impl Machine {
                 .values()
                 .filter(|stack| {
                     stack.frames.iter().any(|f| f.instance == Some(instance))
-                        || stack.entry.as_ref().is_some_and(|e| e.instance == instance)
+                        || stack
+                            .entry
+                            .as_ref()
+                            .is_some_and(|e| e.instance() == Some(instance))
                 })
                 .map(|stack| stack.id)
                 .collect();
@@ -453,6 +515,13 @@ mod tests {
         }
     }
 
+    #[test]
+    fn every_error_kind_sits_at_its_own_index() {
+        for (index, kind) in super::ErrorKind::ALL.iter().enumerate() {
+            assert_eq!(*kind as usize, index, "{kind:?}");
+        }
+    }
+
     /// `OnActivate` divides by zero twice; two events run it, a second script once.
     #[test]
     fn a_repeated_error_is_logged_once_per_script_function_and_message_and_counted_every_time() {
@@ -491,7 +560,9 @@ mod tests {
         tracing::subscriber::with_default(subscriber, || harness.run());
 
         assert_eq!(logged.get(), 2);
-        assert_eq!(harness.vm.stats().errors, 6);
+        let stats = harness.vm.stats();
+        assert_eq!(stats.errors, 6);
+        assert_eq!(stats.errors_by_kind, [("Divide by zero", 6)]);
     }
 
     /// `Parent` extends `ObjectReference`, `Child` extends `Parent`, `Other` extends

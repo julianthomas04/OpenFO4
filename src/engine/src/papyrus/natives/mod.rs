@@ -35,12 +35,27 @@ pub(crate) enum NativeOutcome {
     Wait {
         seconds: f32,
     },
+    /// A call of a script function by name, which the machine resolves (`CallFunction` and kin).
+    Call(CallRequest),
     /// A latent wait until the host completes the token.
     #[allow(
         dead_code,
         reason = "no native of the first set waits on the host; the variant is the contract for those that will"
     )]
     Host(LatentToken),
+}
+
+/// A function named at run time, its arguments a `Var[]` (or None for none), and whether the
+/// caller waits for its result.
+pub(crate) struct CallRequest {
+    pub target: CallTarget,
+    pub args: Value,
+    pub wait: bool,
+}
+
+pub(crate) enum CallTarget {
+    Method { object: ObjectValue, function: Name },
+    Global { script: Name, function: Name },
 }
 
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]

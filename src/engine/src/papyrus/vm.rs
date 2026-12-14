@@ -6,6 +6,7 @@ use std::time::Duration;
 use crate::random::RandomSource;
 
 use super::effects::{HostForm, HostIdentity, HostView, ScriptEffect};
+use super::exec::Callee;
 use super::library::{Library, LoadError, ScriptOutline, ScriptSource};
 use super::machine::Machine;
 use super::name::Name;
@@ -31,6 +32,8 @@ pub struct VmStats {
     pub instances: usize,
     pub instructions_executed: u64,
     pub errors: u64,
+    /// The errors of each kind that happened, by the kind's label.
+    pub errors_by_kind: Vec<(&'static str, u64)>,
     /// Calls of native functions without an implementation, by `Script.Function`.
     pub unbound_natives: BTreeMap<String, u64>,
 }
@@ -50,6 +53,19 @@ pub struct ListenChange {
 pub struct AttachError {
     pub script: String,
     pub cause: LoadError,
+}
+
+/// Why [`ScriptVm::call_function`] started nothing.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum CallError {
+    #[error("the form {form} carries no instance of the script {script}")]
+    NoInstance { form: String, script: String },
+    #[error("the script {script} has no function {function} in the state its instance is in")]
+    NoSuchFunction { script: String, function: String },
+    #[error("{0}")]
+    WrongArgumentCount(String),
+    #[error("{script}.{function} is native and cannot start a stack of its own")]
+    NativeFunction { script: String, function: String },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -155,6 +171,71 @@ impl ScriptVm {
             .collect()
     }
 
+    /// Starts `function` of the instance of `script` (or of a script extending it) attached to
+    /// `form` on a stack of its own, with `args` cast to its parameter types; it runs within the
+    /// budget of the coming runs and nobody waits for it. The function is the one of the state
+    /// the instance is in now.
+    ///
+    /// ASSUMED: like a call from another script, it does not wait for the instance's `OnInit`;
+    /// it only queues for the instance's lock.
+    pub fn call_function(
+        &mut self,
+        form: &HostIdentity,
+        script: &str,
+        function: &str,
+        args: &[Value],
+    ) -> Result<(), CallError> {
+        let (script, name) = (Name::new(script), Name::new(function));
+        let world = &self.machine.world;
+        let instance = world.forms.find(form).and_then(|handle| {
+            world
+                .forms
+                .get(handle)
+                .attached
+                .iter()
+                .copied()
+                .find(|&id| {
+                    world
+                        .instances
+                        .get(id)
+                        .is_some_and(|instance| instance.class.extends(&script))
+                })
+        });
+        let Some(instance) = instance else {
+            return Err(CallError::NoInstance {
+                form: form.key.clone(),
+                script: script.to_string(),
+            });
+        };
+        let found = world
+            .instances
+            .get(instance)
+            .and_then(|found| found.class.function(&found.state, &name).cloned());
+        let Some(found) = found else {
+            return Err(CallError::NoSuchFunction {
+                script: script.to_string(),
+                function: name.to_string(),
+            });
+        };
+        if found.is_native {
+            return Err(CallError::NativeFunction {
+                script: found.script.to_string(),
+                function: found.name.to_string(),
+            });
+        }
+        let args = self
+            .machine
+            .cast_arguments(&found, args)
+            .map_err(CallError::WrongArgumentCount)?;
+        let callee = Callee {
+            function: found,
+            instance: Some(instance),
+            self_value: self.machine.instance_object(instance),
+        };
+        self.machine.spawn_call(callee, args);
+        Ok(())
+    }
+
     /// Resumes the stack waiting on a host-completed latent call with the call's result.
     pub fn complete_latent(
         &mut self,
@@ -190,6 +271,7 @@ impl ScriptVm {
             instances: self.machine.world.instances.len(),
             instructions_executed: diagnostics.instructions,
             errors: diagnostics.errors,
+            errors_by_kind: diagnostics.errors_by_kind(),
             unbound_natives: diagnostics.unbound_natives_by_name(),
         }
     }
@@ -395,5 +477,53 @@ mod tests {
         harness.post("OnActivate", REF, &[player]);
         assert_eq!(harness.run(), []);
         assert_eq!(harness.vm.stats().errors, 0);
+    }
+
+    /// `T` on [`REF`] with `Fragment(Int n)`, which traces `n`, after its `OnInit` ran.
+    fn fragment_harness() -> Harness {
+        let builder = script("T").parent("ObjectReference").function(
+            func("Fragment")
+                .param("n", "Int")
+                .trace(crate::papyrus::test_pex::id("n")),
+        );
+        let mut harness = Harness::new(Scripts::with_base_types().add(builder));
+        harness.attach(REF, "T");
+        harness.run();
+        harness
+    }
+
+    #[test]
+    fn call_function_starts_the_function_on_a_stack_of_its_own_in_the_next_run() {
+        let mut harness = fragment_harness();
+
+        let started =
+            harness
+                .vm
+                .call_function(&identity(REF), "t", "fragment", &[Value::Float(7.9)]);
+
+        assert_eq!(started, Ok(()));
+        assert_eq!(harness.vm.stats().stacks_alive, 1);
+        assert_eq!(traces(&harness.run()), ["7"]);
+    }
+
+    #[test]
+    fn call_function_refuses_what_it_cannot_start_and_starts_nothing() {
+        let mut harness = fragment_harness();
+        let cases = [
+            ("other", "T", "Fragment", 1, "NoInstance"),
+            (REF, "Missing", "Fragment", 1, "NoInstance"),
+            (REF, "T", "Missing", 1, "NoSuchFunction"),
+            (REF, "T", "Fragment", 2, "WrongArgumentCount"),
+            (REF, "T", "Disable", 1, "NativeFunction"),
+        ];
+        for (form, script, function, count, expected) in cases {
+            let args = vec![Value::Int(1); count];
+            let refused = harness
+                .vm
+                .call_function(&identity(form), script, function, &args)
+                .unwrap_err();
+            assert!(format!("{refused:?}").starts_with(expected), "{refused:?}");
+        }
+        assert_eq!(harness.vm.stats().stacks_alive, 0);
     }
 }

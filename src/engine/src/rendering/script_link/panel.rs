@@ -18,7 +18,13 @@ pub(in crate::rendering) fn scripts_section(ui: &mut egui::Ui, link: &ScriptLink
             ui.label(format!("Instances: {}", stats.instances));
             ui.label(format!("Live stacks: {}", stats.stacks_alive));
             ui.label(format!("Instructions run: {}", stats.instructions_executed));
-            ui.label(format!("Errors: {}", stats.errors));
+            egui::CollapsingHeader::new(format!("Errors: {}", stats.errors))
+                .default_open(false)
+                .show(ui, |ui| {
+                    for (kind, count) in &stats.errors_by_kind {
+                        ui.label(format!("{count}  {kind}"));
+                    }
+                });
             ui.label(format!(
                 "References: {} known, {} in drawn cells, {} with scripts",
                 world.known, world.loaded, world.attached

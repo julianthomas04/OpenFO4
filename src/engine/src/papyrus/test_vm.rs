@@ -129,7 +129,18 @@ fn base_types() -> Vec<ObjectBuilder> {
                     .param("asEventName", "String"),
             )
             .function(native("UnregisterForAllRemoteEvents"))
-            .function(native("UnregisterForAllEvents")),
+            .function(native("UnregisterForAllEvents"))
+            .function(
+                native("CallFunction")
+                    .returns("Var")
+                    .param("asFuncName", "String")
+                    .param("aParams", "Var[]"),
+            )
+            .function(
+                native("CallFunctionNoWait")
+                    .param("asFuncName", "String")
+                    .param("aParams", "Var[]"),
+            ),
         script("Form").parent("ScriptObject"),
         script("Keyword").parent("Form"),
         script("ObjectReference")
@@ -194,7 +205,22 @@ fn base_types() -> Vec<ObjectBuilder> {
                     .param("afMin", "Float")
                     .param("afMax", "Float"),
             )
-            .function(native("GetCurrentRealTime").global().returns("Float")),
+            .function(native("GetCurrentRealTime").global().returns("Float"))
+            .function(
+                native("CallGlobalFunction")
+                    .global()
+                    .returns("Var")
+                    .param("asScriptName", "String")
+                    .param("asFuncName", "String")
+                    .param("aParams", "Var[]"),
+            )
+            .function(
+                native("CallGlobalFunctionNoWait")
+                    .global()
+                    .param("asScriptName", "String")
+                    .param("asFuncName", "String")
+                    .param("aParams", "Var[]"),
+            ),
         script("Game").function(native("GetPlayer").global().returns("Actor")),
     ]
 }

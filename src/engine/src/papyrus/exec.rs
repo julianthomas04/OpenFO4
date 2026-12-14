@@ -13,7 +13,7 @@ use super::class::{FunctionDef, PropertyDef, ScriptClass};
 use super::code::{Arith, Comparison, Dest, Instr, Operand, Place, Search};
 use super::machine::{ErrorKind, Machine};
 use super::name::Name;
-use super::natives::{NativeCall, NativeOutcome};
+use super::natives::{CallRequest, CallTarget, NativeCall, NativeOutcome};
 use super::object::{FormHandle, Instance, InstanceId};
 use super::scheduler::{Fatal, Frame, LatentToken, RunContext, Stack, StackState, Step};
 use super::types::TypeRef;
@@ -37,10 +37,10 @@ const MAX_STRING_BYTES: usize = 1024 * 1024;
 type StepResult = Result<Step, Fatal>;
 
 /// A callee: the function and the instance whose lock and variables it uses.
-struct Callee {
-    function: Rc<FunctionDef>,
-    instance: Option<InstanceId>,
-    self_value: Value,
+pub(crate) struct Callee {
+    pub function: Rc<FunctionDef>,
+    pub instance: Option<InstanceId>,
+    pub self_value: Value,
 }
 
 /// A resolved property with the instance its accessors run in and their `self`.
@@ -428,12 +428,7 @@ impl Machine {
             );
         };
         let Some(callee) = self.resolve_method(*object, name) else {
-            return self.fail_call(
-                stack,
-                dest,
-                ErrorKind::NoSuchFunction,
-                &format!("Unable to call {name} - the object has no such function"),
-            );
+            return self.fail_call(stack, dest, ErrorKind::NoSuchFunction, &no_function(name));
         };
         self.call(stack, callee, args, dest, context)
     }
@@ -482,25 +477,104 @@ impl Machine {
         dest: &Dest,
         context: &mut RunContext<'_>,
     ) -> StepResult {
-        let found = self
-            .library
-            .class(script)
-            .ok()
-            .and_then(|class| class.default_functions.get(name).cloned());
-        let Some(function) = found else {
+        let Some(callee) = self.global_callee(script, name) else {
             return self.fail_call(
                 stack,
                 dest,
                 ErrorKind::NoSuchGlobalFunction,
-                &format!("Unable to call {script}.{name} - the function does not exist"),
+                &no_global_function(script, name),
             );
         };
-        let callee = Callee {
+        self.call(stack, callee, args, dest, context)
+    }
+
+    fn global_callee(&mut self, script: &Name, name: &Name) -> Option<Callee> {
+        let function = self
+            .library
+            .class(script)
+            .ok()?
+            .default_functions
+            .get(name)
+            .cloned()?;
+        Some(Callee {
             function,
             instance: None,
             self_value: Value::None,
+        })
+    }
+
+    /// `CallFunction`, `CallGlobalFunction` and their `NoWait` forms: the function by name, its
+    /// arguments the elements of a `Var[]` (None for none). The waiting form calls it on this
+    /// stack and yields its result; the other starts it on a stack of its own and yields None.
+    ///
+    /// ASSUMED: the elements are cast to the parameter types; a function that does not exist or
+    /// takes another number of arguments logs an error and the call yields None, as does a native
+    /// function called without waiting, which this machine cannot start on a stack of its own.
+    fn call_by_name(
+        &mut self,
+        stack: &mut Stack,
+        request: &CallRequest,
+        dest: &Dest,
+        context: &mut RunContext<'_>,
+    ) -> StepResult {
+        let callee = match &request.target {
+            CallTarget::Method { object, function } => self
+                .resolve_method(*object, function)
+                .ok_or_else(|| (ErrorKind::NoSuchFunction, no_function(function))),
+            CallTarget::Global { script, function } => {
+                self.global_callee(script, function).ok_or_else(|| {
+                    (
+                        ErrorKind::NoSuchGlobalFunction,
+                        no_global_function(script, function),
+                    )
+                })
+            }
         };
-        self.call(stack, callee, args, dest, context)
+        let callee = match callee {
+            Ok(callee) => callee,
+            Err((kind, message)) => return self.fail_call(stack, dest, kind, &message),
+        };
+        let args = match &request.args {
+            Value::Array(array) => array.borrow().items.clone(),
+            _ => Vec::new(),
+        };
+        let args = match self.cast_arguments(&callee.function, &args) {
+            Ok(args) => args,
+            Err(message) => {
+                return self.fail_call(stack, dest, ErrorKind::WrongArgumentCount, &message);
+            }
+        };
+        if request.wait {
+            return self.call(stack, callee, args, dest, context);
+        }
+        if callee.function.is_native {
+            let message = format!(
+                "Cannot start the native function {}.{} without waiting",
+                callee.function.script, callee.function.name
+            );
+            return self.fail_call(stack, dest, ErrorKind::NativeFailed, &message);
+        }
+        self.spawn_call(callee, args);
+        self.write(stack, dest, Value::None)?;
+        Ok(Step::Continue)
+    }
+
+    /// `args` cast to the parameter types of `function`; the error message when their number
+    /// does not match.
+    pub(crate) fn cast_arguments(
+        &mut self,
+        function: &FunctionDef,
+        args: &[Value],
+    ) -> Result<Vec<Value>, String> {
+        if args.len() != function.params.len() {
+            return Err(wrong_argument_count(function, args.len()));
+        }
+        let mut objects = self.objects();
+        Ok(args
+            .iter()
+            .zip(&function.params)
+            .map(|(arg, ty)| value::cast(arg, ty, &mut objects))
+            .collect())
     }
 
     /// Resolves a method on an object: through the instance it is seen through, then through
@@ -562,13 +636,7 @@ impl Machine {
         // a compiled function keeps no defaults, so a call with too few arguments cannot be
         // completed here and is refused like one with too many.
         if args.len() != function.params.len() {
-            let message = format!(
-                "Incorrect number of arguments passed to {}.{}. Expected {}, got {}",
-                function.script,
-                function.name,
-                function.params.len(),
-                args.len()
-            );
+            let message = wrong_argument_count(function, args.len());
             return self.fail_call(stack, dest, ErrorKind::WrongArgumentCount, &message);
         }
         if function.is_native {
@@ -620,6 +688,14 @@ impl Machine {
         for (instance, delivery) in posts {
             self.post_to_instance(instance, delivery);
         }
+        #[cfg(test)]
+        if outcome.is_ok() {
+            *self
+                .diagnostics
+                .bound_natives
+                .entry((function.script.clone(), function.name.clone()))
+                .or_insert(0) += 1;
+        }
         match outcome {
             Ok(NativeOutcome::Return(value)) => {
                 self.write(stack, dest, value)?;
@@ -629,6 +705,7 @@ impl Machine {
                 Self::await_result(stack, dest);
                 Ok(Step::Suspend(StackState::Sleeping { remaining: seconds }))
             }
+            Ok(NativeOutcome::Call(request)) => self.call_by_name(stack, &request, dest, context),
             Ok(NativeOutcome::Host(token)) => {
                 self.next_latent += 1;
                 Self::await_result(stack, dest);
@@ -799,7 +876,7 @@ impl Machine {
         else {
             self.report(
                 stack,
-                ErrorKind::ArrayLength,
+                ErrorKind::ArrayCreateLength,
                 &format!("Cannot create an array of {length} elements, the limit is {MAX_SCRIPT_ARRAY_LENGTH}"),
             );
             return Value::None;
@@ -909,7 +986,7 @@ impl Machine {
         let Some(count) = usize::try_from(count).ok().filter(|&c| c >= 1) else {
             self.report(
                 stack,
-                ErrorKind::ArrayLength,
+                ErrorKind::ArrayCountInvalid,
                 &format!("Cannot add {count} elements to an array"),
             );
             return Ok(());
@@ -974,7 +1051,7 @@ impl Machine {
         let Some(count) = usize::try_from(count).ok().filter(|&c| c >= 1) else {
             self.report(
                 stack,
-                ErrorKind::ArrayLength,
+                ErrorKind::ArrayCountInvalid,
                 &format!("Cannot remove {count} elements from an array"),
             );
             return Ok(());
@@ -994,7 +1071,7 @@ impl Machine {
     fn report_full(&mut self, stack: &Stack) {
         self.report(
             stack,
-            ErrorKind::ArrayLength,
+            ErrorKind::ArrayFull,
             &format!("Cannot grow an array beyond {MAX_SCRIPT_ARRAY_LENGTH} elements"),
         );
     }
@@ -1100,6 +1177,24 @@ impl Machine {
         };
         Ok(Some(structure))
     }
+}
+
+fn no_function(name: &Name) -> String {
+    format!("Unable to call {name} - the object has no such function")
+}
+
+fn no_global_function(script: &Name, name: &Name) -> String {
+    format!("Unable to call {script}.{name} - the function does not exist")
+}
+
+fn wrong_argument_count(function: &FunctionDef, got: usize) -> String {
+    format!(
+        "Incorrect number of arguments passed to {}.{}. Expected {}, got {}",
+        function.script,
+        function.name,
+        function.params.len(),
+        got
+    )
 }
 
 fn unresolved(name: &Name) -> Fatal {
@@ -1930,6 +2025,27 @@ mod tests {
             let result = array_eval(|f| show_array(change(filled(f, &[1, 2]))));
             assert_eq!(result, (Value::string("[1, 2]"), 1), "{label}");
         }
+    }
+
+    #[test]
+    fn array_errors_are_counted_by_what_went_wrong() {
+        let on_init = func("OnInit")
+            .local("arr", "Int[]")
+            .op(Opcode::ArrayCreate, [id("arr"), int(129)])
+            .op(Opcode::ArrayCreate, [id("arr"), int(128)])
+            .op(Opcode::ArrayAdd, [id("arr"), int(9), int(0)])
+            .op(Opcode::ArrayRemove, [id("arr"), int(0), int(-1)])
+            .op(Opcode::ArrayAdd, [id("arr"), int(9), int(1)]);
+        let (harness, _) = run_script(script("T").function(on_init), "T");
+
+        assert_eq!(
+            harness.vm.stats().errors_by_kind,
+            [
+                ("Cannot create an array of N elements, the limit is N", 1),
+                ("Cannot add or remove N elements of an array", 2),
+                ("Cannot grow an array beyond N elements", 1),
+            ]
+        );
     }
 
     #[test]

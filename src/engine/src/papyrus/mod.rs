@@ -46,6 +46,6 @@ pub use properties::{PropertyError, PropertyInput, PropertyValue, parse_properti
 pub use scheduler::{Budget, InstructionBudget, LatentToken, TimeBudget};
 pub use value::Value;
 pub use vm::{
-    AttachError, ListenChange, ScriptVariable, ScriptVm, UnknownLatent, UnknownVariable,
+    AttachError, CallError, ListenChange, ScriptVariable, ScriptVm, UnknownLatent, UnknownVariable,
     VariableValue, VmStats,
 };

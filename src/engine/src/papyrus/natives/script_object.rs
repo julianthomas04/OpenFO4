@@ -1,9 +1,9 @@
-//! `ScriptObject`: timers of a script instance, custom events and registrations for other
-//! objects' events. `GotoState` and `GetState` are
+//! `ScriptObject`: timers of a script instance, custom events, registrations for other objects'
+//! events and calls by name. `GotoState` and `GetState` are
 //! not native: the game's `ScriptObject` implements them in script over the implicit `::State`
 //! variable.
 
-use super::{NativeCall, NativeEntry, NativeError, NativeOutcome, done};
+use super::{CallRequest, CallTarget, NativeCall, NativeEntry, NativeError, NativeOutcome, done};
 use crate::papyrus::events::{Delivery, Handler};
 use crate::papyrus::name::Name;
 use crate::papyrus::object::{FormHandle, InstanceId};
@@ -62,6 +62,16 @@ pub(super) const NATIVES: &[NativeEntry] = &[
         script: SCRIPT,
         function: "UnregisterForAllEvents",
         call: unregister_for_all_events,
+    },
+    NativeEntry {
+        script: SCRIPT,
+        function: "CallFunction",
+        call: call_function,
+    },
+    NativeEntry {
+        script: SCRIPT,
+        function: "CallFunctionNoWait",
+        call: call_function_no_wait,
     },
 ];
 
@@ -172,6 +182,30 @@ fn unregister_for_all_remote_events(
 /// implementation that could hold one.
 fn unregister_for_all_events(call: &mut NativeCall<'_>) -> Result<NativeOutcome, NativeError> {
     forget_all(call, &[Registry::Custom, Registry::Remote])
+}
+
+/// `Var CallFunction(string asFuncName, Var[] aParams)`: the function of this object, run on the
+/// caller's stack; its result comes back as a `Var`.
+fn call_function(call: &mut NativeCall<'_>) -> Result<NativeOutcome, NativeError> {
+    call_by_name(call, true)
+}
+
+/// `CallFunctionNoWait(string asFuncName, Var[] aParams)`: the function of this object, started
+/// on a stack of its own; the caller goes on at once.
+fn call_function_no_wait(call: &mut NativeCall<'_>) -> Result<NativeOutcome, NativeError> {
+    call_by_name(call, false)
+}
+
+fn call_by_name(call: &NativeCall<'_>, wait: bool) -> Result<NativeOutcome, NativeError> {
+    let target = CallTarget::Method {
+        object: call.self_object()?,
+        function: Name::new(&call.string(0)?),
+    };
+    Ok(NativeOutcome::Call(CallRequest {
+        target,
+        args: call.arg(1)?.clone(),
+        wait,
+    }))
 }
 
 fn forget_all(
@@ -374,5 +408,139 @@ mod tests {
         assert_eq!(traces(&harness.run()), ["sent"]);
         let stats = harness.vm.stats();
         assert_eq!((stats.errors, stats.stacks_alive), (0, 0));
+    }
+}
+
+#[cfg(test)]
+mod call_tests {
+    use crate::papyrus::opcode::Opcode;
+    use crate::papyrus::pex::Value as PexValue;
+    use crate::papyrus::test_pex::{FunctionBuilder, float, func, id, int, none, script, string};
+    use crate::papyrus::test_vm::{FunctionExt, REF, harness, traces, wait};
+
+    /// `T` on [`REF`] with `Add(a, b)`, `Slow()` (waits a second) and the global `Calc.Twice(n)`;
+    /// its `OnInit` builds `args = [2, 3.0]` and continues with `body`.
+    fn run_on_init(
+        body: impl FnOnce(FunctionBuilder) -> FunctionBuilder,
+    ) -> (Vec<String>, Vec<String>, u64) {
+        let on_init = func("OnInit")
+            .local("args", "Var[]")
+            .local("result", "Var")
+            .op(Opcode::ArrayCreate, [id("args"), int(2)])
+            .op(Opcode::ArraySetElement, [id("args"), int(0), int(2)])
+            .op(Opcode::ArraySetElement, [id("args"), int(1), float(3.5)]);
+        let callee = script("T")
+            .parent("ObjectReference")
+            .function(
+                func("Add")
+                    .param("a", "Int")
+                    .param("b", "Int")
+                    .returns("Int")
+                    .local("sum", "Int")
+                    .op(Opcode::IAdd, [id("sum"), id("a"), id("b")])
+                    .ret(id("sum")),
+            )
+            .function(wait(func("Slow"), 1.0).trace(string("slow")))
+            .function(body(on_init));
+        let calc = script("Calc").function(
+            func("Twice")
+                .global()
+                .param("n", "Int")
+                .returns("Int")
+                .local("double", "Int")
+                .op(Opcode::IAdd, [id("double"), id("n"), id("n")])
+                .ret(id("double")),
+        );
+        let mut harness = harness([callee, calc]);
+        harness.attach(REF, "T");
+        let first = traces(&harness.run());
+        let later = traces(&harness.run_for(1.0, 1000));
+        (first, later, harness.vm.stats().errors)
+    }
+
+    fn call_function(f: FunctionBuilder, name: &str, args: PexValue) -> FunctionBuilder {
+        f.method(
+            "CallFunction",
+            id("self"),
+            "result",
+            vec![string(name), args],
+        )
+        .trace(id("result"))
+    }
+
+    #[test]
+    fn call_function_runs_a_member_function_and_returns_its_result_as_a_var() {
+        let (first, _, errors) = run_on_init(|f| call_function(f, "Add", id("args")));
+
+        assert_eq!((first, errors), (vec!["5".to_owned()], 0));
+    }
+
+    #[test]
+    fn call_global_function_runs_a_global_function_and_returns_its_result() {
+        let (first, _, errors) = run_on_init(|f| {
+            f.op(Opcode::ArrayCreate, [id("args"), int(1)])
+                .op(Opcode::ArraySetElement, [id("args"), int(0), int(21)])
+                .global_call(
+                    "Utility",
+                    "CallGlobalFunction",
+                    "result",
+                    vec![string("Calc"), string("Twice"), id("args")],
+                )
+                .trace(id("result"))
+        });
+
+        assert_eq!((first, errors), (vec!["42".to_owned()], 0));
+    }
+
+    #[test]
+    fn the_waiting_form_resumes_the_caller_after_the_function_returns() {
+        let (first, later, _) =
+            run_on_init(|f| call_function(f, "Slow", none()).trace(string("after")));
+
+        assert_eq!(first, Vec::<String>::new());
+        assert_eq!(later, ["slow", "None", "after"]);
+    }
+
+    #[test]
+    fn the_no_wait_forms_start_the_function_on_its_own_stack_and_go_on_at_once() {
+        let (first, later, errors) = run_on_init(|f| {
+            f.method(
+                "CallFunctionNoWait",
+                id("self"),
+                "::nonevar",
+                vec![string("Slow"), none()],
+            )
+            .global_call(
+                "Utility",
+                "CallGlobalFunctionNoWait",
+                "::nonevar",
+                vec![string("Calc"), string("Twice"), none()],
+            )
+            .trace(string("after"))
+        });
+
+        assert_eq!(
+            (first, later),
+            (vec!["after".to_owned()], vec!["slow".to_owned()])
+        );
+        assert_eq!(errors, 1, "Twice takes one argument, none were given");
+    }
+
+    #[test]
+    fn a_wrong_name_or_argument_count_logs_and_yields_none() {
+        let (first, _, errors) = run_on_init(|f| {
+            let f = call_function(f, "Missing", id("args"));
+            let f = call_function(f, "Slow", id("args"));
+            f.global_call(
+                "Utility",
+                "CallGlobalFunction",
+                "result",
+                vec![string("Calc"), string("Missing"), id("args")],
+            )
+            .trace(id("result"))
+        });
+
+        assert_eq!(first, ["None", "None", "None"]);
+        assert_eq!(errors, 3);
     }
 }

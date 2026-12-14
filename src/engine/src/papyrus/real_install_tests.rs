@@ -736,6 +736,9 @@ struct RunReport {
     killed: Tally,
     warnings: Tally,
     unbound: Tally,
+    bound: Tally,
+    custom_handlers: u64,
+    remote_handlers: u64,
     still_alive: Tally,
     instructions: u64,
     deepest_stack: usize,
@@ -880,6 +883,14 @@ fn run_one(
     for (native, count) in &stats.unbound_natives {
         report.unbound.add_n(native.clone(), name, *count);
     }
+    let diagnostics = &vm.machine().diagnostics;
+    for ((script, function), count) in &diagnostics.bound_natives {
+        report
+            .bound
+            .add_n(format!("{script}.{function}"), name, *count);
+    }
+    report.custom_handlers += diagnostics.listener_handlers.custom;
+    report.remote_handlers += diagnostics.listener_handlers.remote;
     if stats.stacks_alive > 0 {
         report
             .still_alive
@@ -940,6 +951,13 @@ fn print_run(report: &RunReport) {
         .print("logged script errors (stack continued)", 30);
     report.warnings.print("warnings", TOP);
     report.unbound.print("unbound natives called (calls)", 40);
+    report
+        .bound
+        .print("bound natives called without failing (calls)", 60);
+    println!(
+        "listener handlers started: {} custom, {} remote",
+        report.custom_handlers, report.remote_handlers
+    );
     report
         .still_alive
         .print("scripts with stacks still alive after the rounds", 5);

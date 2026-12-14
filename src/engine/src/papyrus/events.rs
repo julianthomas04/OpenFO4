@@ -440,7 +440,24 @@ mod tests {
         harness.post("OnActivate", REF, &[]);
 
         assert_eq!(traces(&harness.run()), Vec::<String>::new());
-        assert_eq!(harness.vm.stats().errors, 1);
+        assert_eq!(
+            harness.vm.stats().errors_by_kind,
+            [("Event _ passes N arguments, its handler takes N", 1)]
+        );
+    }
+
+    #[test]
+    fn an_event_whose_handler_is_native_is_logged_and_dropped() {
+        let builder = script("T").function(func("OnActivate").native());
+        let mut harness = harness([builder]);
+        harness.attach(REF, "T");
+        harness.post("OnActivate", REF, &[]);
+        harness.run();
+
+        assert_eq!(
+            harness.vm.stats().errors_by_kind,
+            [("The handler of event _ is native", 1)]
+        );
     }
 
     trait StateHandlers {
