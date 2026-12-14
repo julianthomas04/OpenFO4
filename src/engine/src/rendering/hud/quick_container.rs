@@ -351,13 +351,16 @@ struct ListPlacement {
 /// The fewest rows the frame is laid out for while the list holds one stack: a list of one stack
 /// keeps the rows laid out before it, but never takes the one-row place. Measured in the original,
 /// as the upper bracket line at 1280 x 720 stage units, in job `20261214-1215-cl_quick`
-/// (`cl_quick`) unless named otherwise: the cabinet's list rebuilt with one stack after a list of
-/// four stayed at the four-row place (252.0); a take that left one of two stayed at the two-row
-/// place (312.0); the desk, aimed at while empty (the one-row place, 342.4, as job 0c measured for
-/// the same desk and pose), showed the two-row place (312.0, frames `q1_desk_a` to `c`) once it
-/// held one stack while still aimed at; job `job2a_short_list` built a list of one stack at the
-/// two-row place (312.0); and a list emptied while looked into kept its place. No reading of the
-/// script's literals gives this; it is taken as the executable's.
+/// (`cl_quick`): the cabinet's list rebuilt with one stack after a list of four stayed at the
+/// four-row place (252.0); a take that left one of two stayed at the two-row place (312.0); and
+/// a list emptied while looked into kept its place. The desk's case rests on two jobs: that the
+/// desk showed the one-row place (342.4) when first aimed at while empty is job 0c's frame of the
+/// same desk and pose, and that it showed the two-row place (312.0) once it held one stack while
+/// still aimed at is frames `q1_desk_a` to `q1_desk_c` of `cl_quick`. Consistent with the rule,
+/// not a case of it: job `job2a_short_list` built a list of one stack at the two-row place
+/// (312.0), but the save's cabinet held two stacks before, so keeping the two rows laid out
+/// before explains that frame as well. No reading of the script's literals gives this; it is
+/// taken as the executable's.
 const ONE_STACK_LEAST_ROWS: usize = 2;
 
 /// The size the frame was last laid out for, and for which container.
@@ -403,7 +406,9 @@ impl ListPlacement {
 
     /// The size the frame is laid out for when a list `len` long of `container` shows, after it
     /// was laid out as `previous`:
-    /// - Two stacks or more: that many rows, at most the clips (the reading above).
+    /// - Two stacks or more: that many rows, at most the clips (the reading above). Assumption,
+    ///   unmeasured: a take that leaves two of three stacks lays the frame out anew at the two-row
+    ///   place; no measured frame shows a list a take shrank from three stacks to two.
     /// - One stack: the rows laid out before, but at least [`ONE_STACK_LEAST_ROWS`], which says
     ///   where this is measured. With no layout before (the first list after a load) that is
     ///   [`ONE_STACK_LEAST_ROWS`] itself. Assumption, unmeasured: the rule's prediction for that
