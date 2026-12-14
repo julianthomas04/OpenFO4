@@ -180,6 +180,9 @@ fn unregister_for_all_remote_events(
 
 /// `UnregisterForAllEvents()`: custom and remote events; the other kinds of registration have no
 /// implementation that could hold one.
+///
+/// ASSUMED (not documented either way): the custom registrations this instance holds go too, as
+/// the remote ones do; the original may keep them.
 fn unregister_for_all_events(call: &mut NativeCall<'_>) -> Result<NativeOutcome, NativeError> {
     forget_all(call, &[Registry::Custom, Registry::Remote])
 }
