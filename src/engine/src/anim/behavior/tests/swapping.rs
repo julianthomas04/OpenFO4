@@ -856,6 +856,21 @@ fn a_swap_resets_the_variables_the_incoming_graph_does_not_declare() {
     assert_eq!(instance.variables().variable(speed), Value::Real(0.0));
 }
 
+/// What is written in the tick of a swap at once stays: only the variables the incoming graph does
+/// not declare go back to their initial values, at the swap's request, before the tick's writes.
+#[test]
+fn a_variable_written_in_the_tick_of_a_swap_at_once_keeps_its_value() {
+    let mut instance = instance(&swap_root(), &mut clips());
+    instance
+        .swap_graph(GUN, &mut behaviors(), &mut clips())
+        .unwrap();
+    let speed = variable(&instance, "Speed");
+    instance
+        .tick(0.1, &[(speed, Value::Real(2.0))], &[])
+        .unwrap();
+    assert_eq!(instance.variables().variable(speed), Value::Real(2.0));
+}
+
 /// A variable both graphs declare carries over the swap: the start state it names is taken.
 #[test]
 fn a_variable_both_graphs_declare_keeps_its_value_over_a_swap() {
