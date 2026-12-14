@@ -5,14 +5,11 @@ use super::*;
 
 const STEP: f32 = 0.1;
 
-/// `Ground` plays `Shared`, a 2 s ramp (x = clip time) raising `Tick` at 0.25, 0.75, 1.25 and
-/// 1.75 s, under a counter that raises `Send` on every second `Tick`. `Air` blends an additive
-/// `JumpAdd` of zero over the same `Shared` node. `Jump` and `Land` switch between them over
-/// `fade` seconds with `event_mode`.
-fn ground_and_air(fade: f32, event_mode: &str) -> (BehaviorFile, TestClips) {
+/// `Shared` is a 2 s ramp (x = clip time) raising `Tick` at 0.25, 0.75, 1.25 and 1.75 s, under a
+/// counter that raises `Send` on every second `Tick`. `AirBlend` blends an additive `JumpAdd` of
+/// zero over the same `Shared` node. Returns the graph with `Shared` and `AirBlend`.
+fn shared_and_air_blend() -> (Graph, i32, i32) {
     let mut graph = Graph::new("Behaviors/Test.hkx");
-    let jump = graph.event("Jump");
-    let land = graph.event("Land");
     let tick_event = graph.event("Tick");
     let send = graph.event("Send");
     let triggers = [0.25, 0.75, 1.25, 1.75]
@@ -37,6 +34,22 @@ fn ground_and_air(fade: f32, event_mode: &str) -> (BehaviorFile, TestClips) {
     let jump_child = graph.blender_child(jump_clip, 1.0, None);
     let shared_child = graph.blender_child(shared, 1.0, None);
     let air_blend = graph.blender("AirBlend", &[jump_child, shared_child], &[]);
+    (graph, shared, air_blend)
+}
+
+fn shared_and_air_clips() -> TestClips {
+    TestClips::default()
+        .with("Shared.hkx", ramp_clip("Shared", 2.0))
+        .with_additive("JumpAdd.hkx", delta_clip("JumpAdd", 0.0))
+}
+
+/// A state machine whose `Ground` state plays `Shared` and whose `Air` state plays `AirBlend`
+/// (see [`shared_and_air_blend`]). `Jump` and `Land` switch between them over `fade` seconds with
+/// `event_mode`.
+fn ground_and_air(fade: f32, event_mode: &str) -> (BehaviorFile, TestClips) {
+    let (mut graph, shared, air_blend) = shared_and_air_blend();
+    let jump = graph.event("Jump");
+    let land = graph.event("Land");
     let effect = graph.blend_effect_with(fade, "linear", event_mode);
     let states = [
         graph.state(
@@ -53,28 +66,54 @@ fn ground_and_air(fade: f32, event_mode: &str) -> (BehaviorFile, TestClips) {
         ),
     ];
     let machine = graph.machine("JumpMachine", &states, 0, vec![]);
-    let clips = TestClips::default()
-        .with("Shared.hkx", ramp_clip("Shared", 2.0))
-        .with_additive("JumpAdd.hkx", delta_clip("JumpAdd", 0.0));
-    (graph.file(machine), clips)
+    (graph.file(machine), shared_and_air_clips())
 }
 
-/// Starts the graph, sends `Jump` with the first step and plays `steps` steps of [`STEP`].
-/// Returns the elapsed time after each step with the events the graph raised in it.
-fn jump_and_play(fade: f32, event_mode: &str, steps: usize) -> Vec<(f32, Vec<String>)> {
-    let (file, mut clips) = ground_and_air(fade, event_mode);
+/// A manual selector that picks `Shared` (index 0) or `AirBlend` (index 1, see
+/// [`shared_and_air_blend`]) by the variable `Pick` and fades between them over `fade` seconds with
+/// `event_mode`.
+fn selected_ground_or_air(fade: f32, event_mode: &str) -> (BehaviorFile, TestClips) {
+    let (mut graph, shared, air_blend) = shared_and_air_blend();
+    let pick = graph.variable("Pick", "int32", json!(0));
+    let effect = graph.blend_effect_with(fade, "linear", event_mode);
+    let selector = graph.node(
+        "hkbManualSelectorGenerator",
+        Some("GroundOrAir"),
+        json!({ "generators": [shared, air_blend], "selectedGeneratorIndex": 0, "indexSelector": null,
+                "selectedIndexCanChangeAfterActivate": true, "generatorChangedTransitionEffect": effect }),
+    );
+    graph.bind(selector, "selectedGeneratorIndex", pick);
+    (graph.file(selector), shared_and_air_clips())
+}
+
+/// Starts the graph, switches it to the air with `to_air` in the first step and plays `steps`
+/// steps of [`STEP`]. Returns the elapsed time after each step with the events the graph raised
+/// in it.
+fn switch_and_play(
+    (file, mut clips): (BehaviorFile, TestClips),
+    to_air: impl Fn(&mut BehaviorInstance) -> AnimOutput,
+    steps: usize,
+) -> Vec<(f32, Vec<String>)> {
     let mut instance = instance(&file, &mut clips);
     tick(&mut instance, 0.0);
     (1..=steps)
         .map(|step| {
             let output = if step == 1 {
-                tick_event(&mut instance, STEP, "Jump")
+                to_air(&mut instance)
             } else {
                 tick(&mut instance, STEP)
             };
             (step as f32 * STEP, event_names(&instance, &output))
         })
         .collect()
+}
+
+fn jump_and_play(fade: f32, event_mode: &str, steps: usize) -> Vec<(f32, Vec<String>)> {
+    switch_and_play(
+        ground_and_air(fade, event_mode),
+        |instance| tick_event(instance, STEP, "Jump"),
+        steps,
+    )
 }
 
 fn elapsed_when_raised(played: &[(f32, Vec<String>)], name: &str) -> Vec<f32> {
@@ -113,4 +152,40 @@ fn a_counter_in_a_node_both_sides_of_a_fade_reach_counts_each_event_once() {
 fn a_shared_node_raises_its_events_although_the_layer_being_left_is_silenced() {
     let played = jump_and_play(3.0, "ignoreFromGenerator", 19);
     assert_eq!(elapsed_when_raised(&played, "Tick"), [0.3, 0.8, 1.3, 1.8]);
+}
+
+#[test]
+fn a_shared_node_raises_its_events_although_the_selector_child_being_left_is_silenced() {
+    let played = switch_and_play(
+        selected_ground_or_air(3.0, "ignoreFromGenerator"),
+        |instance| tick_with(instance, STEP, "Pick", Value::Int(1)),
+        19,
+    );
+    assert_eq!(elapsed_when_raised(&played, "Tick"), [0.3, 0.8, 1.3, 1.8]);
+}
+
+#[test]
+fn a_shared_node_a_later_parent_restarts_in_the_same_tick_starts_afresh_with_the_ticks_time() {
+    let mut graph = Graph::new("Behaviors/Test.hkx");
+    graph.variable("Restart", "real", json!(0.0));
+    let shared = graph.clip("Shared", "Shared.hkx", "looping");
+    let restart = graph.condition("Restart > 0.5");
+    let again = graph.state(
+        "Again",
+        0,
+        shared,
+        vec![transition_with(-1, 0, Some(restart), None, &[])],
+    );
+    let machine = graph.machine("Restarter", &[again], 0, vec![]);
+    let direct_child = graph.blender_child(shared, 1.0, None);
+    let machine_child = graph.blender_child(machine, 1.0, None);
+    let blender = graph.blender("Both", &[direct_child, machine_child], &[]);
+    let mut clips = TestClips::default().with("Shared.hkx", ramp_clip("Shared", 2.0));
+    let mut instance = instance(&graph.file(blender), &mut clips);
+    tick(&mut instance, 0.0);
+    assert_close(root_x(&tick(&mut instance, 0.5)), 0.5);
+    // The blend advances the ramp first; the machine then restarts it, and the restarted ramp
+    // plays the tick's 0.25 s.
+    let restarted = tick_with(&mut instance, 0.25, "Restart", Value::Real(1.0));
+    assert_close(root_x(&restarted), 0.25);
 }
