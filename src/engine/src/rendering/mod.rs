@@ -478,6 +478,27 @@ fn beth_fov_to_vertical(fov_deg: f32) -> f32 {
         .to_degrees()
 }
 
+/// The camera the world starts with, and its base field of view in Bethesda degrees (the value
+/// the sprint widening and texture streaming start from). Needs no GPU, so a test can pin which
+/// setting the world is drawn with.
+fn initial_world_camera(
+    settings: &game_settings::GameSettings,
+    override_beth: Option<f32>,
+    aspect: f32,
+) -> (Camera, f32) {
+    let world_fov_beth = settings.world_fov_beth(override_beth);
+    let camera = Camera {
+        eye: (0.0, 100.0, 0.0).into(),
+        target: (0.0, 100.0, -1.0).into(),
+        up: Vec3::Y,
+        aspect,
+        fovy: beth_fov_to_vertical(world_fov_beth),
+        znear: 0.5,
+        zfar: 100_000.0,
+    };
+    (camera, world_fov_beth)
+}
+
 /// Pressed-state of the walk-mode movement keys plus the FO4-style toggle
 /// states, snapshotted into a [`PlayerInput`] each frame.
 ///
@@ -1477,20 +1498,12 @@ impl State {
         // Camera. Base FOV comes from the game INI cascade the installer
         // copies (step 2d), validated at startup.
         let overrides = SceneOverrides::from_env()?;
-        let world_fov_beth = settings.world_fov_beth(overrides.world_fov);
-        tracing::info!(
-            "world FOV {world_fov_beth} ({:.1}° vertical)",
-            beth_fov_to_vertical(world_fov_beth),
+        let (mut camera, world_fov_beth) = initial_world_camera(
+            &settings,
+            overrides.world_fov,
+            Camera::aspect_of(config.width, config.height),
         );
-        let mut camera = Camera {
-            eye: (0.0, 100.0, 0.0).into(),
-            target: (0.0, 100.0, -1.0).into(),
-            up: Vec3::Y,
-            aspect: Camera::aspect_of(config.width, config.height),
-            fovy: beth_fov_to_vertical(world_fov_beth),
-            znear: 0.5,
-            zfar: 100_000.0,
-        };
+        tracing::info!("world FOV {world_fov_beth} ({:.1}° vertical)", camera.fovy,);
 
         let texture_streaming = settings.texture_streaming;
         let mut lighting = LightingState::new(
@@ -5162,6 +5175,7 @@ bUseWaterReflections=0
 fBlockMaximumDistance=120000.0
 [Interface]
 fDefault1stPersonFOV=85
+fDefaultWorldFOV=75
 fSafeZoneXWide=50.0
 iHUDColorR=51
 iHUDColorG=229

@@ -23,6 +23,8 @@ use crate::rendering::world_streamer::MAX_GRIDS_TO_LOAD;
 use crate::video::MenuVideoSettings;
 
 /// The key the world is drawn with in first person: vanilla ignores `fDefaultWorldFOV` there.
+/// Measured for first person only; despite the name this is not a general world angle. A
+/// third-person camera needs its own source (`fDefaultWorldFOV` is the candidate, uncaptured).
 const WORLD_FOV: IniKey = IniKey::new("Interface", "fDefault1stPersonFOV");
 const SAFE_ZONE_X: IniKey = IniKey::new("Interface", "fSafeZoneXWide");
 /// The vertical safe-zone margin the game uses: its INI key is misspelled in every shipped INI
@@ -77,8 +79,9 @@ pub struct GameSettings {
 }
 
 impl GameSettings {
-    /// The base field of view of the walking player's world camera, in the convention of
-    /// [`Self::first_person_fov_beth`]: `override_beth` when a dev override is given.
+    /// The base field of view of the first-person world camera (walk and fly), in the convention
+    /// of [`Self::first_person_fov_beth`]: `override_beth` when a dev override is given. Not for a
+    /// third-person camera, which has no measured source yet.
     pub fn world_fov_beth(&self, override_beth: Option<f32>) -> f32 {
         override_beth.unwrap_or(self.first_person_fov_beth)
     }
@@ -198,6 +201,9 @@ mod tests {
     #[test]
     fn dropping_any_one_setting_is_an_error_naming_exactly_that_setting() {
         for key in fixture_keys() {
+            if key == "fDefaultWorldFOV" {
+                continue; // present in every install, read by nothing
+            }
             let error = GameSettings::from_ini(&without(key)).unwrap_err();
             assert!(
                 matches!(&error, IniError::MissingKey { key: missing, .. } if *missing == key),
@@ -229,15 +235,7 @@ mod tests {
     fn the_world_is_drawn_with_the_first_person_setting_at_16_by_9_and_4_by_3() {
         let projected = |ini: &str, aspect: f32| {
             let settings = GameSettings::from_ini(&ini_with(ini)).unwrap();
-            let camera = crate::rendering::camera::Camera {
-                eye: glam::Vec3::ZERO,
-                target: glam::Vec3::NEG_Z,
-                up: glam::Vec3::Y,
-                aspect,
-                fovy: crate::rendering::beth_fov_to_vertical(settings.first_person_fov_beth),
-                znear: 0.5,
-                zfar: 1000.0,
-            };
+            let (camera, _) = crate::rendering::initial_world_camera(&settings, None, aspect);
             let projection = camera.projection_matrix();
             let vertical = 2.0 * (1.0 / projection.y_axis.y).atan().to_degrees();
             let horizontal = 2.0 * (1.0 / projection.x_axis.x).atan().to_degrees();
@@ -272,6 +270,39 @@ mod tests {
         assert!((other_first_person_key - 63.0).abs() < 1e-6);
 
         assert_eq!(world_fov("", Some(55.0)), 55.0);
+    }
+
+    #[test]
+    fn the_initial_world_camera_and_its_base_angle_follow_the_first_person_key() {
+        let build = |ini: &str, override_beth: Option<f32>| {
+            let settings = GameSettings::from_ini(&ini_with(ini)).unwrap();
+            crate::rendering::initial_world_camera(&settings, override_beth, 16.0 / 9.0)
+        };
+        let vertical = crate::rendering::beth_fov_to_vertical;
+
+        let (camera, base) = build("", None);
+        assert!((base - 85.0).abs() < 1e-6, "{base}");
+        assert!(
+            (camera.fovy - vertical(85.0)).abs() < 1e-4,
+            "{}",
+            camera.fovy
+        );
+
+        let (camera, base) = build("[Display]\nfDefaultWorldFOV=30\n", None);
+        assert!((base - 85.0).abs() < 1e-6, "{base}");
+        assert!(
+            (camera.fovy - vertical(85.0)).abs() < 1e-4,
+            "{}",
+            camera.fovy
+        );
+
+        let (camera, base) = build("", Some(55.0));
+        assert_eq!(base, 55.0);
+        assert!(
+            (camera.fovy - vertical(55.0)).abs() < 1e-4,
+            "{}",
+            camera.fovy
+        );
     }
 
     #[test]
