@@ -2,6 +2,11 @@
 
 mod aliases;
 mod atomicity;
+mod attack_aliases;
+mod attack_order;
+mod attack_script_vars;
+mod attack_sim;
+mod attack_stages;
 mod lifecycle;
 mod natives;
 mod objectives;
