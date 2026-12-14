@@ -47,10 +47,12 @@ const SELECTION_KEYS: [(KeyCode, i32); 4] = [
 /// the layout document, so the keys above the pane-switch keys A and D, Q and E, do.
 const FILTER_KEYS: [(KeyCode, i32); 2] = [(KeyCode::KeyQ, -1), (KeyCode::KeyE, 1)];
 
-/// Keys that change the quantity menu's count while it is open, and a held key repeats.
-/// Assumption, unmeasured, pending vanilla capture: the menu's `onKeyDown` steps the count by one
-/// either way but its key codes are not in the layout document, so the left and right keys of the
-/// screen, the arrows and A and D, do.
+/// Keys that change the quantity menu's count while it is open. Assumption, unmeasured, pending
+/// vanilla capture: the menu's `onKeyDown` steps the count by one either way but its key codes are
+/// not in the layout document, so the left and right keys of the screen, the arrows and A and D,
+/// do; and a held key repeats at the system's key repeat, since the speed-up of a held key the
+/// menu keeps in `SCROLL_STARTSPEED`, `SCROLL_TIMECOEF` and `SCROLL_MAX` is computed in code the
+/// document does not hold.
 const QUANTITY_KEYS: [(KeyCode, i64); 4] = [
     (KeyCode::ArrowLeft, -1),
     (KeyCode::KeyA, -1),
@@ -222,13 +224,6 @@ pub fn wheel_step(lines: i32) -> i32 {
     lines.saturating_neg()
 }
 
-/// How much `lines` whole wheel lines (positive away from the user) change the quantity menu's
-/// count. Assumption, unmeasured, pending vanilla capture: the menu's `onMouseWheel` steps the
-/// count by one per line, up for a wheel turned away from the user.
-pub fn wheel_quantity_step(lines: i32) -> i64 {
-    i64::from(lines)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -329,11 +324,5 @@ mod tests {
     fn the_wheel_away_from_the_user_moves_towards_the_first_stack() {
         assert_eq!(wheel_step(1), -1);
         assert_eq!(wheel_step(-2), 2);
-    }
-
-    #[test]
-    fn the_wheel_away_from_the_user_raises_the_quantity() {
-        assert_eq!(wheel_quantity_step(1), 1);
-        assert_eq!(wheel_quantity_step(-3), -3);
     }
 }

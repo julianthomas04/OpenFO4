@@ -15,8 +15,9 @@
 //! What the document does not determine is read in one named place each, marked "Assumption,
 //! unmeasured, pending vanilla capture": the keys without a PC key in the document
 //! (`input::SELECTION_KEYS`, `TRIGGER_KEYS`, `FILTER_KEYS`, `QUANTITY_KEYS`, `hint_action`,
-//! `wheel_step`, `wheel_quantity_step`), which hints show (`hints::hint_state`), the filter
-//! sounds' directions (`sounds::SoundKeys::resolve`), the headers (`filters::FilterKeys::resolve`,
+//! `wheel_step`, the quantity menu's wheel direction in `quantity::wheel_step`), which hints
+//! show (`hints::hint_state`), the filter sounds' directions (`sounds::SoundKeys::resolve`), the
+//! headers (`filters::FilterKeys::resolve`,
 //! `filters::Filters::header`), the weight gain (`texts::WeightText::text`), the quantity menu's
 //! thumb and brackets (`quantity::QuantityLayout`), the card's contents
 //! (`screen::ContainerMenuScreen::paint_card`), a click on a row (`offer_to_lists`), the stage

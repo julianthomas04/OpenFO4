@@ -10,7 +10,7 @@ use egui::{Color32, Id, LayerId, Order, Painter, Pos2, RawInput, Rect, Vec2};
 use winit::event::{ElementState, MouseButton, WindowEvent};
 
 use super::hints::{EquipHint, HintInputs};
-use super::input::{ScreenAction, wheel_quantity_step, wheel_step};
+use super::input::{ScreenAction, wheel_step};
 use super::layout::{ContainerMenuLayout, PaneLayout};
 use super::squash::SquashX;
 use super::texts::caps_text;
@@ -258,7 +258,7 @@ impl ContainerMenuScreen {
             WindowEvent::MouseWheel { delta, .. } => {
                 if let Some(steps) = self.wheel.push(wheel_notches(*delta)) {
                     actions.push(if snapshot.quantity.is_some() {
-                        ScreenAction::Quantity(wheel_quantity_step(steps))
+                        ScreenAction::Quantity(self.screen.quantity.wheel(steps))
                     } else {
                         ScreenAction::Move(wheel_step(steps))
                     });

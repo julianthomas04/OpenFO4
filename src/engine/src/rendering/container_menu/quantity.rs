@@ -40,6 +40,8 @@ pub struct QuantityKeys {
     instance: PlacementKey,
     /// The alpha `OpenMenu` gives the instance.
     open_alpha: LiteralKey,
+    /// The steps `onMouseWheel` gives the count, one for each way the wheel turns.
+    wheel_steps: LiteralKey,
     label: TextKey,
     value: TextKey,
     left_bracket: PlacementKey,
@@ -56,6 +58,7 @@ pub struct QuantityKeys {
 key_check_fields!(QuantityKeys {
     instance,
     open_alpha,
+    wheel_steps,
     label,
     value,
     left_bracket,
@@ -74,6 +77,11 @@ impl QuantityKeys {
         Self {
             instance: PlacementKey::new(movie, "[ContainerMenu]/QuantityMenu_mc"),
             open_alpha: LiteralKey::new(movie, "Shared.AS3.QuantityMenu.OpenMenu#alpha=", 1),
+            wheel_steps: LiteralKey::new(
+                movie,
+                "Shared.AS3.QuantityMenu.onMouseWheel#modifyQuantity(0)",
+                2,
+            ),
             label: TextKey::new(movie, symbol_path!("Label_tf")),
             value: TextKey::new(movie, symbol_path!("Value_tf")),
             left_bracket: PlacementKey::new(movie, bracket_path!("QuantityMenuLeftBracket_mc")),
@@ -102,6 +110,8 @@ struct Arrow {
 #[derive(Debug, Clone)]
 pub struct QuantityLayout {
     alpha: f32,
+    /// What one wheel line turned away from the user adds to the count.
+    wheel_step: i64,
     label: FieldSpec,
     label_text: String,
     value: FieldSpec,
@@ -146,6 +156,7 @@ impl QuantityLayout {
         };
         Ok(Self {
             alpha: layout.lit_number(&keys.open_alpha, 0)? as f32,
+            wheel_step: wheel_step(layout, &keys.wheel_steps)?,
             label: FieldSpec::resolve(layout, &keys.label, TextAutoSize::None)?.translated(offset),
             label_text: crate::rendering::pipboy::pages::inv::authored_text(
                 layout,
@@ -205,12 +216,36 @@ impl QuantityLayout {
         }
     }
 
+    /// How much `lines` whole wheel lines (positive away from the user) change the count: the
+    /// menu's `onMouseWheel` steps it once a wheel event, which a line is.
+    pub fn wheel(&self, lines: i32) -> i64 {
+        i64::from(lines) * self.wheel_step
+    }
+
     /// The step a click at `at` gives the count, on one of the scroll bar's arrows.
     pub fn click(&self, at: Pos2) -> Option<i64> {
         self.arrows
             .iter()
             .find(|arrow| arrow.hit.contains(at))
             .map(|arrow| arrow.step)
+    }
+}
+
+/// The step a wheel line turned away from the user gives the count, from `onMouseWheel`'s two
+/// calls of `modifyQuantity`, which must step by the same amount either way. Assumption,
+/// unmeasured, pending vanilla capture: the first call, which raises the count, is the one for a
+/// wheel turned away from the user; the document does not hold which test of the wheel's
+/// `delta` leads to which call.
+fn wheel_step(layout: &UiLayout, key: &LiteralKey) -> Result<i64, UiLayoutError> {
+    let (up, down) = (layout.lit_number(key, 0)?, layout.lit_number(key, 1)?);
+    if up > 0.0 && down.total_cmp(&-up).is_eq() && up.fract().abs() < f64::EPSILON {
+        Ok(up as i64)
+    } else {
+        Err(UiLayoutError::unresolved(
+            key.movie,
+            key.path,
+            format!("the wheel steps {up} and {down} are not one whole step either way"),
+        ))
     }
 }
 
@@ -239,5 +274,6 @@ mod tests {
         assert!((at(10) + menu.thumb.bounds().width() - track.max.x).abs() < 1e-3);
         assert!(at(1) > track.min.x && at(1) < at(10));
         assert_eq!(menu.click(menu.arrows[1].hit.center()), Some(1));
+        assert_eq!((menu.wheel(1), menu.wheel(-3)), (1, -3));
     }
 }
