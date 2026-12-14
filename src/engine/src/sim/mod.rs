@@ -947,7 +947,8 @@ impl SimWorld {
     }
 
     /// The player body's engine-space velocity: the horizontal velocity of the last fixed step
-    /// and the vertical one.
+    /// and the vertical one. The vertical velocity is the one at the end of that step; the capsule
+    /// moved by the mean of its start and end velocities.
     pub fn player_velocity(&self) -> Vec3 {
         let horizontal = self.player.horizontal_vel;
         Vec3::new(horizontal.x, self.player.vertical_vel, horizontal.y)

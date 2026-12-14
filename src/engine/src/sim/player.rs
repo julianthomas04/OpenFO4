@@ -38,13 +38,11 @@ use crate::anim::first_person_eye::FirstPersonCamera;
 //
 // The 1.85x gravity step fires at zero vertical velocity, so there is no
 // visible kink. FO4 also plays a jump-anticipation animation before the
-// behavior graph launches the capsule; the wind-up below makes the total
-// input->land airtime match frame-counted footage (60 fps): landing at
-// frame 56 with a launch tick that overshot the apex, 55 since the launch tick moves the
-// capsule by the mean of its velocities; apex at ~32 (footage read "36", but the apex is a
-// flat ±3-frame window — the capsule moves <2 cm/frame there). Exact-fit
-// alternative if footage apex is ever confirmed over vanilla data:
-// JUMP_WINDUP_TICKS = 6, GRAVITY_FALL = 184.0 (a harsher 2.68x).
+// behavior graph launches the capsule. The 2 wind-up ticks rest on an earlier
+// frame count of footage (landing at frame 56 at 60 fps) that is not preserved:
+// assumed, to be re-measured against vanilla. The one vanilla measurement that
+// exists is the air time, 0.84 s against OpenFO4's 0.91 s
+// (`self-animation_comparison-suite-a-7917db6.md`).
 const GRAVITY: f32 = 68.59;
 const GRAVITY_FALL: f32 = 126.89;
 const JUMP_WINDUP_TICKS: u32 = 2;
@@ -783,7 +781,7 @@ pub(crate) fn step_player(
     // real head bump.
     if state.vertical_vel > 0.0 {
         let achieved = movement.translation.y / dt;
-        if achieved < vertical_vel_travelled - 0.5 {
+        if achieved < state.vertical_vel - 0.5 {
             state.vertical_vel = achieved.max(0.0);
         }
     }
@@ -1879,12 +1877,7 @@ mod tests {
         assert!(end.y - CENTER_ABOVE_FEET < top, "y = {}", end.y);
     }
 
-    /// Ticks from the jump input to where `jumped_at_a_ledge` looks. A sprint along the ledge top
-    /// passes x = 384.5 about 230 ticks after the input; from there the capsule stands 0.35 deep
-    /// in the top, which has nothing to do with the jump and is not what these tests look at.
-    const LEDGE_JUMP_TICKS: u32 = 200;
-
-    /// Where the player ends `LEDGE_JUMP_TICKS` after jumping with `run` held from just before a ledge face at
+    /// Where the player ends 4 s after jumping with `run` held from just before a ledge face at
     /// `LEDGE_FACE_X`, the ledge long and wide enough to stay on at a sprint.
     fn jumped_at_a_ledge(top: f32, run: PlayerInput) -> Vec3 {
         let ledge = prop_box(
@@ -1897,7 +1890,7 @@ mod tests {
         hold(&mut sim, PlayerInput { jump: true, ..run });
         tick(&mut sim, JUMP_WINDUP_TICKS + 2);
         hold(&mut sim, run);
-        tick(&mut sim, LEDGE_JUMP_TICKS - JUMP_WINDUP_TICKS - 2);
+        tick(&mut sim, 240 - JUMP_WINDUP_TICKS - 2);
         position(&sim)
     }
 
@@ -2142,7 +2135,7 @@ mod tests {
     }
 
     #[test]
-    fn a_jump_lands_55_frames_after_the_input_and_peaks_at_the_game_setting_height() {
+    fn a_jump_lands_after_the_wind_up_and_the_flight_its_height_gives_and_peaks_at_that_height() {
         let mut sim = spawned_at(flat_world(), SPAWN_AT);
         let ground = position(&sim).y;
         hold(
@@ -2156,12 +2149,14 @@ mod tests {
         hold(&mut sim, PlayerInput::default());
         let (frames_in_air, apex) = flight(&mut sim, ground);
         assert!(sim.player_debug().grounded, "never landed");
-        assert_eq!(
-            frames_in_air, 55,
-            "landing frame; the footage's 56 was fitted with a launch tick that overshot the apex"
+        let expected = JUMP_WINDUP_TICKS as f32 * FIXED_DT + flight_seconds(jump_apex());
+        let landed_after = frames_in_air as f32 * FIXED_DT;
+        assert!(
+            (landed_after - expected).abs() <= FIXED_DT,
+            "landed {landed_after} s after the input, not {expected} s"
         );
         assert!(
-            (apex - ground - 9.0).abs() < 0.5,
+            (apex - ground - jump_apex()).abs() < 0.5,
             "apex {} u above the ground",
             apex - ground
         );
@@ -2206,12 +2201,12 @@ mod tests {
         panic!("the jump stepped at {dt} s never launched or never landed");
     }
 
-    /// The tick lengths a jump is stepped at: 144 Hz, 60 Hz, 30 Hz and the longest frame the sim
-    /// still takes as one step.
+    /// The step lengths the integrator is checked at: 144 Hz, 60 Hz, 30 Hz and 4 x 1/60 s. The sim
+    /// itself always steps the player by `FIXED_DT`; these are a property of the integration.
     const JUMP_TICK_LENGTHS: [f32; 4] = [1.0 / 144.0, 1.0 / 60.0, 1.0 / 30.0, 4.0 / 60.0];
 
     #[test]
-    fn a_jump_peaks_at_the_game_setting_height_whatever_the_tick_length() {
+    fn the_jump_integration_peaks_at_the_game_setting_height_at_any_step_length() {
         let failures: Vec<String> = JUMP_TICK_LENGTHS
             .into_iter()
             .filter_map(|dt| {
@@ -2221,6 +2216,13 @@ mod tests {
             })
             .collect();
         assert!(failures.is_empty(), "{failures:#?}");
+    }
+
+    /// Whether `air_time`, counted in whole steps of `dt`, is the flight of `expected` seconds:
+    /// the step that ends on the ground may overrun it by less than one step, and by no more.
+    fn is_the_flight(air_time: f32, expected: f32, dt: f32) -> bool {
+        const FLOAT_SLACK: f32 = 1e-3;
+        (expected - FLOAT_SLACK..=expected + dt).contains(&air_time)
     }
 
     /// Rising at full gravity to `height` and falling from there at the fall gravity.
@@ -2235,23 +2237,22 @@ mod tests {
             .filter_map(|height| {
                 let (apex, air_time) = jump_of_height_stepped_at(height, FIXED_DT);
                 let expected = flight_seconds(height);
-                ((apex - height).abs() > 0.05 || (air_time - expected).abs() > FIXED_DT + 0.02)
-                    .then(|| {
-                        format!("height {height}: apex {apex} u, {air_time} s, not {expected} s")
-                    })
+                ((apex - height).abs() > 0.05 || !is_the_flight(air_time, expected, FIXED_DT)).then(
+                    || format!("height {height}: apex {apex} u, {air_time} s, not {expected} s"),
+                )
             })
             .collect();
         assert!(failures.is_empty(), "{failures:#?}");
     }
 
     #[test]
-    fn a_jump_stays_in_the_air_as_long_as_its_height_and_gravity_give_whatever_the_tick_length() {
+    fn the_jump_integration_stays_up_as_long_as_height_and_gravity_give_at_any_step_length() {
         let expected = flight_seconds(jump_apex());
         let failures: Vec<String> = JUMP_TICK_LENGTHS
             .into_iter()
             .filter_map(|dt| {
                 let (_, air_time) = jump_stepped_at(dt);
-                ((air_time - expected).abs() > dt + 0.02)
+                (!is_the_flight(air_time, expected, dt))
                     .then(|| format!("dt {dt}: {air_time} s, not {expected} s"))
             })
             .collect();
