@@ -622,6 +622,36 @@ impl ContainerMenuLayout {
 mod tests {
     use super::*;
     use crate::ui_layout::KeyCheck;
+    use crate::ui_layout::test_support::synthesized_documents;
+
+    /// An install converted before the documents recorded the order `PopulateButtonBar` hands
+    /// the hints over in is refused at boot with the advice to convert the interface anew.
+    #[test]
+    fn an_install_without_the_hint_order_is_refused_naming_the_installers_interface_step() {
+        const HINT_ORDER: &str = "ContainerMenu.PopulateButtonBar#$1.push(0)";
+        let mut documents = synthesized_documents(&[&KEYS], &[]);
+        let mut movie: serde_json::Value = serde_json::from_str(&documents.movies[MOVIE]).unwrap();
+        movie["referenceLists"]
+            .as_object_mut()
+            .and_then(|lists| lists.remove(HINT_ORDER))
+            .expect("the synthesized movie holds the hint order");
+        documents.movies.insert(MOVIE.to_owned(), movie.to_string());
+
+        let error = documents
+            .layout()
+            .validate(&[&LAYOUT_KEYS])
+            .unwrap_err()
+            .to_string();
+
+        assert!(
+            error.contains("re-run the installer's interface step"),
+            "{error}"
+        );
+        assert!(
+            error.contains(&format!("no reference list '{HINT_ORDER}'")),
+            "{error}"
+        );
+    }
 
     #[test]
     fn an_icon_whose_art_spans_other_bounds_than_the_placed_shape_is_refused() {
