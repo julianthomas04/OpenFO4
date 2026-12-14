@@ -440,6 +440,48 @@ fn a_cyclic_state_plays_on_under_continue_if_cyclic_blend_if_acyclic() {
     assert_close(root_x(&tick_event(&mut instance, 0.1, "Again")), 0.4);
 }
 
+/// The instance a blending self-transition leaves ends when its fade does, and raises what it
+/// raises as it ends then.
+#[test]
+fn the_instance_a_blending_self_transition_leaves_ends_with_its_fade() {
+    let mut graph = Graph::new("Behaviors/Test.hkx");
+    let again = graph.event("Again");
+    let left = graph.event("Left");
+    let ramp = graph.clip("Ramp", "Ramp.hkx", "looping");
+    let on_leave = graph.node(
+        "BSEventOnDeactivateModifier",
+        Some("OnLeave"),
+        json!({ "enable": true, "event": { "id": left, "payload": null } }),
+    );
+    let leaving_ramp = graph.modifier_generator(on_leave, ramp);
+    let effect = graph.self_transition_effect(0.25, "linear", "default", "blend");
+    let state = graph.state("Playing", 0, leaving_ramp, vec![]);
+    let machine = graph.machine(
+        "Machine",
+        &[state],
+        0,
+        vec![transition_with(
+            again,
+            0,
+            None,
+            Some(effect),
+            &["allowSelfTransitionByTransitionFromAnyState"],
+        )],
+    );
+    let mut clips = TestClips::default().with("Ramp.hkx", ramp_clip("Ramp", 2.0));
+    let mut instance = instance(&graph.file(machine), &mut clips);
+    tick(&mut instance, 0.0);
+
+    let mut left_per_tick = Vec::new();
+    let output = tick_event(&mut instance, 0.1, "Again");
+    left_per_tick.push(event_names(&instance, &output));
+    for _ in 0..2 {
+        let output = tick(&mut instance, 0.1);
+        left_per_tick.push(event_names(&instance, &output));
+    }
+    assert_eq!(left_per_tick, [vec![], vec![], vec!["Left"]]);
+}
+
 /// A blend over no time has no running instance to fade out of.
 #[test]
 fn a_blending_self_transition_over_no_time_restarts_the_state_at_once() {
