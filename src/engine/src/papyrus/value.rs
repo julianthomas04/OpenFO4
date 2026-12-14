@@ -136,6 +136,11 @@ impl StructRef {
         self.borrow().ty.name.clone()
     }
 
+    /// Tells this struct from every other one alive.
+    pub(crate) fn identity(&self) -> *const () {
+        Rc::as_ptr(&self.0).cast()
+    }
+
     pub(crate) fn member(&self, name: &Name) -> Option<Value> {
         let value = self.borrow();
         let index = value.ty.member_index(name)?;
@@ -170,6 +175,11 @@ impl ArrayRef {
 
     pub(crate) fn len(&self) -> usize {
         self.borrow().items.len()
+    }
+
+    /// Tells this array from every other one alive.
+    pub(crate) fn identity(&self) -> *const () {
+        Rc::as_ptr(&self.0).cast()
     }
 }
 
@@ -273,17 +283,35 @@ pub(crate) fn to_float(value: &Value) -> f32 {
 /// The string conversion of every type.
 ///
 /// ASSUMED: floats print with six decimals like C `%f` (`1.000000`); arrays print as
-/// `[a, b]`; structs as `[Script#Struct <member=value, ...>]`.
+/// `[a, b]`; structs as `[Script#Struct <member=value, ...>]`; a container inside itself prints
+/// as `[...]`, and the text of a container is cut after [`MAX_CONTAINER_TEXT`] bytes with `...`.
 pub(crate) fn display(value: &Value, objects: &dyn DescribeObject) -> String {
-    display_nested(value, objects, 0)
+    match value {
+        Value::Struct(_) | Value::Array(_) => {
+            let mut printer = ContainerPrinter {
+                objects,
+                text: String::new(),
+                open: Vec::new(),
+                cut: false,
+            };
+            printer.value(value);
+            if printer.cut {
+                printer.text.push_str("...");
+            }
+            printer.text
+        }
+        scalar => scalar_text(scalar, objects),
+    }
 }
 
-/// Var members can make a struct or array contain itself, so nesting is cut off instead of
-/// recursing forever.
-const MAX_DISPLAY_NESTING: usize = 8;
+/// `Var` members let containers hold themselves, directly or through others, and share
+/// sub-containers, which multiplies the text with every level. These bounds keep one conversion
+/// small and fast: identity marks a container already being printed, the length cuts the text,
+/// and the nesting keeps the recursion off deep chains of distinct containers.
+const MAX_CONTAINER_TEXT: usize = 16 * 1024;
+const MAX_DISPLAY_NESTING: usize = 32;
 
-fn display_nested(value: &Value, objects: &dyn DescribeObject, depth: usize) -> String {
-    let nested = |item: &Value| display_nested(item, objects, depth + 1);
+fn scalar_text(value: &Value, objects: &dyn DescribeObject) -> String {
     match value {
         Value::None => "None".to_owned(),
         Value::Int(value) => value.to_string(),
@@ -292,22 +320,87 @@ fn display_nested(value: &Value, objects: &dyn DescribeObject, depth: usize) -> 
         Value::Bool(false) => "False".to_owned(),
         Value::Str(text) => text.to_string(),
         Value::Object(object) => objects.describe_object(*object),
-        Value::Struct(_) | Value::Array(_) if depth >= MAX_DISPLAY_NESTING => "[...]".to_owned(),
-        Value::Struct(structure) => {
-            let structure = structure.borrow();
-            let members: Vec<String> = structure
-                .ty
-                .members
-                .iter()
-                .zip(&structure.members)
-                .map(|(member, value)| format!("{}={}", member.name, nested(value)))
-                .collect();
-            format!("[{} <{}>]", structure.ty.name, members.join(", "))
+        Value::Struct(_) | Value::Array(_) => unreachable!("containers print through the printer"),
+    }
+}
+
+struct ContainerPrinter<'a> {
+    objects: &'a dyn DescribeObject,
+    text: String,
+    /// The containers being printed, outermost first.
+    open: Vec<*const ()>,
+    cut: bool,
+}
+
+impl ContainerPrinter<'_> {
+    fn push(&mut self, piece: &str) {
+        if self.cut {
+            return;
         }
-        Value::Array(array) => {
-            let items: Vec<String> = array.borrow().items.iter().map(nested).collect();
-            format!("[{}]", items.join(", "))
+        let room = MAX_CONTAINER_TEXT - self.text.len();
+        if piece.len() <= room {
+            self.text.push_str(piece);
+            return;
         }
+        let end = (0..=room)
+            .rev()
+            .find(|&end| piece.is_char_boundary(end))
+            .unwrap_or(0);
+        self.text.push_str(&piece[..end]);
+        self.cut = true;
+    }
+
+    fn value(&mut self, value: &Value) {
+        let identity = match value {
+            Value::Struct(structure) => structure.identity(),
+            Value::Array(array) => array.identity(),
+            scalar => return self.push(&scalar_text(scalar, self.objects)),
+        };
+        if self.open.contains(&identity) || self.open.len() >= MAX_DISPLAY_NESTING {
+            return self.push("[...]");
+        }
+        self.open.push(identity);
+        match value {
+            Value::Struct(structure) => self.structure(&structure.borrow()),
+            Value::Array(array) => self.items(&array.borrow().items),
+            _ => unreachable!("only containers are opened"),
+        }
+        self.open.pop();
+    }
+
+    fn structure(&mut self, structure: &StructValue) {
+        self.push(&format!("[{} <", structure.ty.name));
+        for (index, (member, value)) in structure
+            .ty
+            .members
+            .iter()
+            .zip(&structure.members)
+            .enumerate()
+        {
+            if self.cut {
+                return;
+            }
+            if index > 0 {
+                self.push(", ");
+            }
+            self.push(&format!("{}=", member.name));
+            self.value(value);
+        }
+        self.push(">]");
+    }
+
+    fn items(&mut self, items: &[Value]) {
+        self.push("[");
+        for (index, item) in items.iter().enumerate() {
+            if self.cut {
+                return;
+            }
+            if index > 0 {
+                self.push(", ");
+            }
+            self.value(item);
+        }
+        self.push("]");
     }
 }
 
@@ -743,11 +836,41 @@ mod tests {
     }
 
     #[test]
-    fn a_struct_that_contains_itself_prints_without_recursing_forever() {
+    fn a_struct_that_contains_itself_prints_itself_as_an_ellipsis() {
         let structure = StructRef::new(point_type());
         structure.borrow_mut().members[1] = Value::Struct(structure.clone());
         let text = display(&Value::Struct(structure), &Objects);
-        assert!(text.ends_with("[...]>]>]>]>]>]>]>]>]"), "{text}");
+        assert_eq!(text, "[Owner#Point <x=1, label=[...]>]");
+    }
+
+    #[test]
+    fn a_container_shared_twice_prints_twice_but_only_its_own_cycle_is_cut() {
+        let inner = ints(&[1]);
+        let outer = Value::Array(ArrayRef::new(TypeRef::Var, vec![inner.clone(), inner]));
+        let Value::Array(array) = &outer else {
+            unreachable!()
+        };
+        array.borrow_mut().items.push(outer.clone());
+        assert_eq!(display(&outer, &Objects), "[[1], [1], [...]]");
+    }
+
+    /// Distinct but shared arrays nest without a cycle: 100 levels of `[next, next]` would print
+    /// 2^100 leaves, so the text is cut.
+    #[test]
+    fn the_text_of_a_container_is_cut_at_its_bound() {
+        let mut level = ints(&[7]);
+        for _ in 0..100 {
+            level = Value::Array(ArrayRef::new(TypeRef::Var, vec![level.clone(), level]));
+        }
+        let text = display(&level, &Objects);
+        assert_eq!(text.len(), MAX_CONTAINER_TEXT + "...".len());
+        assert!(text.ends_with("..."), "{text}");
+    }
+
+    #[test]
+    fn a_long_string_outside_a_container_is_never_cut() {
+        let long = "x".repeat(MAX_CONTAINER_TEXT * 2);
+        assert_eq!(display(&Value::string(&long), &Objects), long);
     }
 
     #[test]

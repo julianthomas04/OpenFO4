@@ -175,7 +175,6 @@ fn unbounded_recursion_ends_the_stack_with_an_error() {
 /// width, so six self-references print 6^8 nested arrays inside one instruction, and 128 would
 /// hang the frame without the budget ever being consulted.
 #[test]
-#[ignore = "attack: F5 string conversion of a self-containing array grows exponentially"]
 fn printing_a_self_containing_array_stays_small() {
     let mut body = func("OnInit")
         .local("arr", "Var[]")
