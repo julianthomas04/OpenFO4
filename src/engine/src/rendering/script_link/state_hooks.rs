@@ -145,6 +145,7 @@ impl State {
             }
             Err(error @ VisibilityError::NotDrawn(_)) => {
                 tracing::info!(target: LOG_TARGET, "{change} {key}: {error}");
+                self.scripts.engine_cannot_draw(key);
             }
         }
     }

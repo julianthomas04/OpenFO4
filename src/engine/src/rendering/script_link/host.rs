@@ -18,8 +18,12 @@ pub(crate) struct RefState {
     pub activated: bool,
     /// Its cell is drawn.
     pub loaded: bool,
-    /// Its 3D is in the world: its cell is drawn, it is enabled and nobody took it. `OnLoad`
-    /// and `OnUnload` follow this, not the cell.
+    /// The engine built its 3D when its cell was drawn this time (it was enabled then, or a
+    /// script disabled it too late for the load) and nobody took it since: only such a reference
+    /// can be drawn again without the cell loading again.
+    pub placed: bool,
+    /// Its 3D is in the world: it is placed and enabled. `OnLoad` and `OnUnload` follow this,
+    /// not the cell or the enable state alone.
     pub drawn: bool,
     /// It got `OnCellAttach` for the current stay of its cell.
     pub cell_attached: bool,
@@ -99,6 +103,7 @@ impl ScriptWorld {
                     initially_enabled: placement.initially_enabled,
                     activated: placement.activated,
                     loaded: false,
+                    placed: false,
                     drawn: false,
                     cell_attached: false,
                     attached: false,
@@ -106,8 +111,17 @@ impl ScriptWorld {
             state.loaded = true;
             self.keys
                 .insert(refr_entity_id(&placement.key), placement.key.clone());
-            if placement.initially_enabled && self.overlay.get(&placement.key) == Some(false) {
+            let script_disabled = self.overlay.get(&placement.key) == Some(false);
+            let built = if script_disabled {
+                placement.initially_enabled
+            } else {
+                self.overlay.get(&placement.key) == Some(true) || placement.initially_enabled
+            };
+            if built && script_disabled {
                 stale.push(placement.key.clone());
+            }
+            if let Some(state) = self.refs.get_mut(&placement.key) {
+                state.placed = built;
             }
         }
         stale
@@ -143,6 +157,7 @@ impl ScriptWorld {
             let keep = match self.refs.get_mut(key) {
                 Some(state) if state.attached => {
                     state.loaded = false;
+                    state.placed = false;
                     state.drawn = false;
                     state.cell_attached = false;
                     true

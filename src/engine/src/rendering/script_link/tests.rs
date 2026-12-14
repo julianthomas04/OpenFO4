@@ -1072,7 +1072,7 @@ fn linked_enabler() -> ObjectBuilder {
 }
 
 #[test]
-fn a_reference_enabled_while_its_cell_is_drawn_gets_onload_and_later_its_onunload() {
+fn a_reference_disabled_when_its_cell_loaded_is_shown_but_gets_no_onload_or_onunload() {
     let cell = Arc::new(CellScripts {
         placements: vec![placement("SWITCH", true), placement("R", false)],
         scripts: HashMap::from([
@@ -1091,11 +1091,37 @@ fn a_reference_enabled_while_its_cell_is_drawn_gets_onload_and_later_its_onunloa
     link.apply_cell_events(vec![ScriptCellEvent::Unloaded(Arc::clone(&cell))]);
     let unloaded = run(&mut link);
 
-    assert_eq!(
-        enabled,
-        [EngineAction::Show("R".to_owned()), message("OnLoad")]
-    );
-    assert_eq!(unloaded, [message("OnUnload")]);
+    assert_eq!(enabled, [EngineAction::Show("R".to_owned())]);
+    assert_eq!(unloaded, []);
+}
+
+/// What the engine reports back decides: a reference it cannot draw after all hears its 3D
+/// leave and stays without it until its cell loads again.
+#[test]
+fn a_reference_the_engine_cannot_draw_hears_onunload_and_no_later_onload() {
+    let mut link = link_with(base_types().add(flipper()));
+    let cell = cell(&["R"], &[("R", "Flipper")]);
+    load(&mut link, &cell);
+    run(&mut link);
+
+    link.engine_cannot_draw("R");
+    let heard = run(&mut link);
+    link.activate("R", Some(&player_form().identity));
+    let mut flipped = run(&mut link);
+    flipped.extend(run(&mut link));
+
+    assert_eq!(only_lifecycle(&heard), [message("OnUnload")]);
+    assert_eq!(only_lifecycle(&flipped), []);
+}
+
+#[test]
+fn a_taken_item_is_not_3d_loaded() {
+    use crate::papyrus::HostView;
+    let mut link = item_link();
+
+    link.taken("PISTOL", &player_form().identity);
+
+    assert!(!link.world.is_3d_loaded(&super::identity("PISTOL")));
 }
 
 /// Entering the start cell attaches its scripted references over several frames, each within the
@@ -1351,7 +1377,6 @@ fn taken_flipper() -> ObjectBuilder {
 
 /// An item in the player's inventory has no 3D in the world, whatever its enable state does.
 #[test]
-#[ignore = "open defect: Enable of a taken item sends OnLoad and makes Is3DLoaded true"]
 fn a_taken_item_enabled_again_gets_no_onload() {
     let mut link = link_with(base_types().add(taken_flipper()));
     let cell = Arc::new(CellScripts {
@@ -1373,7 +1398,6 @@ fn a_taken_item_enabled_again_gets_no_onload() {
 /// The stated limit: a reference disabled when its cell loaded is never drawn while the cell
 /// stays. Its scripts must not be told its 3D loaded.
 #[test]
-#[ignore = "open defect: OnLoad and Is3DLoaded follow the enable state, not whether the engine drew the reference"]
 fn a_reference_the_engine_cannot_draw_is_not_3d_loaded_after_enable() {
     use crate::papyrus::HostView;
     let cell = Arc::new(CellScripts {

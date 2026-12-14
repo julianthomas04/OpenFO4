@@ -485,18 +485,20 @@ impl PhysicsContext {
     /// 24-bit hex id + interned plugin slot. 0 (= no attribution) for keys
     /// that don't fit the scheme.
     fn pack_ref_key(&mut self, ref_key: Option<&str>) -> u128 {
-        let Some((hex, plugin)) = ref_key.and_then(|k| k.split_once(':')) else {
+        let Some((form_id, plugin)) = ref_key.and_then(split_ref_key) else {
             return 0;
         };
-        let Ok(form_id) = u32::from_str_radix(hex, 16) else {
-            return 0;
-        };
-        if form_id > 0xFF_FFFF {
-            return 0;
-        }
         // Out of plugin slots: drop attribution.
         self.plugin_slot(plugin)
             .map_or(0, |slot| pack_ref(form_id, slot))
+    }
+
+    /// The packing `pack_ref_key` gave `ref_key`, without interning its plugin: `None` when no
+    /// collider can carry it (a plugin no placement registered, a key outside the scheme).
+    fn packed_ref_key(&self, ref_key: &str) -> Option<u128> {
+        let (form_id, plugin) = split_ref_key(ref_key)?;
+        let slot = self.plugin_index.get(plugin)?;
+        Some(pack_ref(form_id, *slot))
     }
 
     /// What the ray from `origin` along `dir` hits first: mesh path (or
@@ -1414,8 +1416,8 @@ impl PhysicsContext {
         let entity = refr_entity_id(ref_key);
         let mut removed = self.remove_ref(entity).is_some();
         removed |= self.kinematic.remove_entity(&mut self.world, grid, entity);
-        let ref_bits = self.pack_ref_key(Some(ref_key));
-        if ref_bits != 0
+        removed |= self.ragdolls.remove_entity(&mut self.world, grid, entity);
+        if let Some(ref_bits) = self.packed_ref_key(ref_key)
             && let Some(handles) = self.cell_colliders.get_mut(&grid)
         {
             let world = &mut self.world;
@@ -1802,3 +1804,11 @@ pub(super) mod test_support;
 mod tests;
 #[cfg(test)]
 mod water_tests;
+
+/// A form key ("001ED5:Fallout4.esm") as its 24-bit form id and its plugin; `None` outside that
+/// scheme.
+fn split_ref_key(ref_key: &str) -> Option<(u32, &str)> {
+    let (hex, plugin) = ref_key.split_once(':')?;
+    let form_id = u32::from_str_radix(hex, 16).ok()?;
+    (form_id <= 0xFF_FFFF).then_some((form_id, plugin))
+}

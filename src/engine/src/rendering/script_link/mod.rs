@@ -262,16 +262,27 @@ impl ScriptLink {
     }
 
     /// The 3D of `key` enters or leaves the world: `OnLoad` or `OnUnload` when that changes
-    /// whether it is there.
+    /// whether it is there. Only a placed reference (see `RefState::placed`) can be drawn: the
+    /// engine draws a reference enabled after its cell loaded without it only when the cell loads
+    /// again, and a taken one not at all.
     fn set_drawn(&mut self, key: &str, drawn: bool) {
         let Some(state) = self.world.state_mut(key) else {
             return;
         };
-        if state.drawn == drawn || (drawn && !state.loaded) {
+        if state.drawn == drawn || (drawn && !state.placed) {
             return;
         }
         state.drawn = drawn;
         self.post(if drawn { "OnLoad" } else { "OnUnload" }, key, Vec::new());
+    }
+
+    /// The engine has no 3D of `key` in its drawn cell (it was not built when the cell loaded):
+    /// it is not placed, and a script that was told its 3D loaded hears it unload.
+    pub(crate) fn engine_cannot_draw(&mut self, key: &str) {
+        self.set_drawn(key, false);
+        if let Some(state) = self.world.state_mut(key) {
+            state.placed = false;
+        }
     }
 
     /// Whether the reference's cell is drawn.
@@ -304,6 +315,7 @@ impl ScriptLink {
     /// `OnContainerChanged`, and no `OnUnload`.
     pub(crate) fn taken(&mut self, key: &str, taker: &HostIdentity) {
         if let Some(state) = self.world.state_mut(key) {
+            state.placed = false;
             state.drawn = false;
         }
         self.post(
