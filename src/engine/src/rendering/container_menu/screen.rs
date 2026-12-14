@@ -134,12 +134,9 @@ pub struct ContainerMenuScreen {
     lists: [ListState; 2],
     /// The width of the text each pane's header showed last, which places its right arrow.
     header_widths: [f32; 2],
-    /// The cursor in window pixels, once it moved over the window.
+    /// The pointer in window pixels while it is over the window and has moved in this session.
     cursor_px: Option<Pos2>,
     cursor: Cursor,
-    /// Where the arrow's tip is drawn, in stage pixels: the cursor's rest position until the
-    /// pointer first moves in a session, then the pointer.
-    cursor_stage: Pos2,
     hover: Hover,
     wheel: WheelAccumulator,
     window_px: Vec2,
@@ -179,7 +176,6 @@ impl ContainerMenuScreen {
             lists: [ListState::default(); 2],
             header_widths: [0.0; 2],
             cursor_px: None,
-            cursor_stage: cursor.rest(),
             cursor,
             hover: Hover::default(),
             wheel: WheelAccumulator::default(),
@@ -267,7 +263,6 @@ impl ContainerMenuScreen {
                 self.hover.resample(self.row_under_pointer(snapshot));
                 let at = Pos2::new(position.x as f32, position.y as f32);
                 self.cursor_px = Some(at);
-                self.cursor_stage = self.fit().window_to_stage(at);
                 let under = self.row_under_pointer(snapshot);
                 if snapshot.quantity.is_some() {
                     self.hover.rest_on_unseen(under);
@@ -332,6 +327,15 @@ impl ContainerMenuScreen {
     fn pointer(&self) -> Option<Pos2> {
         let stage = self.fit().window_to_stage(self.cursor_px?);
         Some(self.menu_point(stage))
+    }
+
+    /// Where the arrow's tip is drawn, in stage pixels: the pointer, mapped at the window's current
+    /// size, or the cursor's rest position while there is no pointer.
+    fn arrow_stage(&self) -> Pos2 {
+        match self.cursor_px {
+            Some(at) => self.fit().window_to_stage(at),
+            None => self.cursor.rest(),
+        }
     }
 
     /// A click at `at` on an arrow of the focused pane's header moves its filter.
@@ -422,6 +426,7 @@ impl ContainerMenuScreen {
             screen_rect: Some(screen_rect),
             ..RawInput::default()
         };
+        let arrow = self.arrow_stage();
         let ctx = self.ctx.clone();
         let output = ctx.run_ui(raw_input, |_ui| {
             let clip = Rect::from_min_size(Pos2::ZERO - offset, self.screen.stage);
@@ -436,8 +441,7 @@ impl ContainerMenuScreen {
             let cursor_painter = ctx
                 .layer_painter(cursor_layer())
                 .with_clip_rect(cursor_transform.inverse() * screen_rect);
-            self.cursor
-                .paint(&cursor_painter, self.tint, self.cursor_stage);
+            self.cursor.paint(&cursor_painter, self.tint, arrow);
         });
         PaintedFrame { output, fit }
     }
@@ -869,7 +873,10 @@ pub(super) mod tests {
 
         let mut actions = Vec::new();
         screen.handle_window_event(&moved_to(800.0, 450.0), &snapshot, &mut actions);
-        assert_near(cursor_tip(&paint(&mut screen)), Pos2::new(800.0, 450.0));
+        assert_near(
+            cursor_tip(&paint(&mut screen)),
+            screen.fit().window_to_stage(Pos2::new(800.0, 450.0)),
+        );
 
         let wheel = WindowEvent::MouseWheel {
             device_id: winit::event::DeviceId::dummy(),
@@ -877,10 +884,47 @@ pub(super) mod tests {
             phase: winit::event::TouchPhase::Moved,
         };
         screen.handle_window_event(&wheel, &snapshot, &mut actions);
-        assert_near(cursor_tip(&paint(&mut screen)), Pos2::new(800.0, 450.0));
+        assert_near(
+            cursor_tip(&paint(&mut screen)),
+            screen.fit().window_to_stage(Pos2::new(800.0, 450.0)),
+        );
 
         screen.begin_session();
         assert_near(cursor_tip(&paint(&mut screen)), rest);
+    }
+
+    /// The arrow stays on the pointer's place in the stage when the window is resized with the
+    /// pointer still, and returns to rest when the pointer leaves the window.
+    #[test]
+    #[ignore = "needs OPENFO4_INSTALL_DIR with the installer's layout documents, art and fonts"]
+    fn the_installed_arrow_follows_the_pointer_through_a_resized_window() {
+        let mut screen = installed_screen();
+        let player = stacks(&[("Flux Gizmo", 3)]);
+        let container = stacks(&[("Quill Sprocket", 1)]);
+        let snapshot =
+            ContainerMenuSnapshot::fixture("Test Bin", Pane::Container, &player, &container.items);
+        screen.begin_session();
+        let mut actions = Vec::new();
+        screen.handle_window_event(&moved_to(800.0, 450.0), &snapshot, &mut actions);
+
+        let resized = Vec2::new(1600.0, 900.0);
+        let mut frame = screen.paint_frame(resized, &snapshot, 10.0);
+        frame.output.textures_delta.clear();
+        assert_near(
+            cursor_tip(&frame),
+            frame.fit.window_to_stage(Pos2::new(800.0, 450.0)),
+        );
+
+        screen.handle_window_event(
+            &WindowEvent::CursorLeft {
+                device_id: winit::event::DeviceId::dummy(),
+            },
+            &snapshot,
+            &mut actions,
+        );
+        let mut frame = screen.paint_frame(resized, &snapshot, 10.0);
+        frame.output.textures_delta.clear();
+        assert_near(cursor_tip(&frame), screen.cursor.rest());
     }
 
     /// The arrow's white fill is the menu's tint and its outline is black, as the movie's fills
