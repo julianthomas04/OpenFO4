@@ -241,9 +241,12 @@ impl ContainerMenuScreen {
     ) -> bool {
         match event {
             WindowEvent::CursorMoved { position, .. } => {
+                self.follow_selection(snapshot);
+                self.hover.resample(self.row_under_pointer(snapshot));
                 self.cursor_px = Some(Pos2::new(position.x as f32, position.y as f32));
-                if let Some(at) = self.pointer().filter(|_| snapshot.quantity.is_none()) {
-                    self.offer_to_lists(at, false, snapshot, actions);
+                if snapshot.quantity.is_none() {
+                    let under = self.row_under_pointer(snapshot);
+                    actions.extend(self.hover.rest_on(under).map(PointedRow::point_at));
                 }
                 true
             }
@@ -258,7 +261,7 @@ impl ContainerMenuScreen {
                     }
                     (Some(at), None) => {
                         self.offer_to_headers(at, snapshot, actions);
-                        self.offer_to_lists(at, true, snapshot, actions);
+                        self.click_lists(at, snapshot, actions);
                     }
                     (None, _) => {}
                 }
@@ -323,43 +326,44 @@ impl ContainerMenuScreen {
         );
     }
 
-    /// The pointer at `at` over the lists: entering a row points the screen at it (whichever pane
-    /// has the focus, see [`Hover`]), a click on a row points at it and transfers it, and a click
-    /// elsewhere reaches the list's scroll arrows. Assumption, unmeasured, pending vanilla
-    /// capture: a click on a row transfers its stack as the accept key does, the movie's
-    /// `itemPress` on a list entry.
-    fn offer_to_lists(
+    /// The row under the cursor as the lists lie now, in either pane.
+    fn row_under_pointer(&self, snapshot: &ContainerMenuSnapshot<'_>) -> Option<PointedRow> {
+        self.row_under(self.pointer()?, snapshot)
+    }
+
+    fn row_under(&self, at: Pos2, snapshot: &ContainerMenuSnapshot<'_>) -> Option<PointedRow> {
+        PANES.into_iter().find_map(|pane| {
+            let row = self.lists[index(pane)].row_at(&self.view(pane, snapshot), at)?;
+            let stack = snapshot.stacks(pane).get(row)?;
+            Some(PointedRow {
+                pane,
+                row,
+                stack: stack.id,
+            })
+        })
+    }
+
+    /// A click at `at` over the lists: on a row it points the screen at the row (whichever pane
+    /// has the focus) and transfers it, elsewhere it reaches the lists' scroll arrows.
+    /// Assumption, unmeasured, pending vanilla capture: a click on a row transfers its stack as
+    /// the accept key does, the movie's `itemPress` on a list entry.
+    fn click_lists(
         &mut self,
         at: Pos2,
-        clicked: bool,
         snapshot: &ContainerMenuSnapshot<'_>,
         actions: &mut Vec<ScreenAction>,
     ) {
         self.follow_selection(snapshot);
-        let mut under = None;
+        let under = self.row_under(at, snapshot);
+        self.hover.resample(under);
+        if let Some(row) = under {
+            actions.extend([row.point_at(), ScreenAction::Transfer]);
+            return;
+        }
         for pane in PANES {
             let mut state = self.lists[index(pane)];
-            let view = self.view(pane, snapshot);
-            match state.row_at(&view, at) {
-                Some(row) => {
-                    under = snapshot.stacks(pane).get(row).map(|stack| PointedRow {
-                        pane,
-                        row,
-                        stack: stack.id,
-                    });
-                }
-                None if clicked => {
-                    state.handle(NavInput::Clicked(at), &view);
-                }
-                None => {}
-            }
+            state.handle(NavInput::Clicked(at), &self.view(pane, snapshot));
             self.lists[index(pane)] = state;
-        }
-        let entered = self.hover.rest_on(under);
-        match (clicked, under) {
-            (true, Some(row)) => actions.extend([row.point_at(), ScreenAction::Transfer]),
-            (true, None) => {}
-            (false, _) => actions.extend(entered.map(PointedRow::point_at)),
         }
     }
 

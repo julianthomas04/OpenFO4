@@ -830,7 +830,7 @@ pub(crate) mod tests {
     pub(crate) const GIZMO: &str = "0AC001:Test.esm";
     pub(crate) const SPROCKET: &str = "0AC002:Test.esm";
     const COIL: &str = "0AC003:Test.esm";
-    const PISTOL: &str = "0AC004:Test.esm";
+    pub(crate) const PISTOL: &str = "0AC004:Test.esm";
     const UNKNOWN: &str = "0AC0FF:Test.esm";
     const BIN_OPENS: &str = "0AD001:Test.esm";
     pub(crate) const BIN_TAKES_ALL: &str = "0AD002:Test.esm";

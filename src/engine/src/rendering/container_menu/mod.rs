@@ -27,9 +27,9 @@
 //! (`sounds::SoundKeys::resolve`), the headers (`filters::FilterKeys::resolve`,
 //! `filters::Filters::header`), the quantity menu's thumb and brackets
 //! (`quantity::QuantityLayout`), the card's contents (`screen::ContainerMenuScreen::paint_card`),
-//! a click on a row (`offer_to_lists`), the pointer's hover (`input::Hover`), the stage fit
-//! (`screen::STAGE_FRACTION`), the lid (`controller::move_lid`) and the sim's own
-//! (`sim::container_menu`).
+//! a click on a row (`screen::ContainerMenuScreen::click_lists`), the pointer's hover
+//! (`input::Hover`), the stage fit (`screen::STAGE_FRACTION`), the lid (`controller::move_lid`)
+//! and the sim's own (`sim::container_menu`).
 //!
 //! Not drawn: the inspect hint's 3D item view (the hint shows and its key does nothing), the
 //! tagged-for-search, best and barter row markers, the pickpocket line and the other modes of
@@ -285,7 +285,9 @@ mod tests {
     use crate::rendering::shot::replay::{MouseAction, inject_mouse};
     use crate::sim::SimWorld;
     use crate::sim::container_menu::Pane;
-    use crate::sim::container_menu::tests::{GIZMO, SPROCKET, entry, world_looking_into_with};
+    use crate::sim::container_menu::tests::{
+        GIZMO, PISTOL, SPROCKET, entry, world_looking_into_with,
+    };
     use crate::sim::menu::Menu;
 
     const WINDOW_PX: Vec2 = Vec2::new(1600.0, 900.0);
@@ -425,6 +427,33 @@ mod tests {
 
         point(&mut game, player_row);
         assert_eq!(selection(&game), (Pane::Player, Some(0)));
+    }
+
+    /// A pointer resting on the bin's second row while the keys select the first row and move its
+    /// stack out, which brings the third stack under the pointer, leaves the selection on the
+    /// first row when it moves within the row.
+    #[test]
+    #[ignore = "needs OPENFO4_INSTALL_DIR with the installer's layout documents, art and fonts"]
+    fn a_stack_the_keys_brought_under_the_resting_pointer_is_not_entered() {
+        let mut sim = world_looking_into_with(
+            vec![entry(GIZMO, 1), entry(SPROCKET, 1), entry(PISTOL, 1)],
+            None,
+        );
+        sim.open_container_menu().unwrap();
+        let mut screen = screen::tests::installed_screen();
+        let snapshot = sim.container_menu().unwrap();
+        let mut frame = screen.paint_frame(WINDOW_PX, &snapshot, 10.0);
+        frame.output.textures_delta.clear();
+        let second = screen.row_window_px(Pane::Container, 1, &snapshot).unwrap();
+        let mut game = OpenScreen::new(screen, sim);
+        point(&mut game, second);
+        assert_eq!(selection(&game), (Pane::Container, Some(1)));
+        assert!(game.sim.move_container_menu_selection(-1));
+        game.sim.transfer_whole_container_menu_selection().unwrap();
+
+        point(&mut game, second + egui::Vec2::new(1.0, 0.0));
+
+        assert_eq!(selection(&game), (Pane::Container, Some(0)));
     }
 
     /// With the transfer screen open on a bin of a gizmo and a sprocket, a replayed wheel notch

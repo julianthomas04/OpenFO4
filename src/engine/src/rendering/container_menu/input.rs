@@ -322,9 +322,9 @@ impl PointedRow {
 
 /// The row under the pointer across cursor moves. Assumption, unmeasured, pending vanilla
 /// capture (the original's hover was not measured): the pointer points the screen at a row only
-/// when it enters the row, so a move within the row keeps a selection the keys or the wheel set,
-/// and a row whose stack changed under the pointer counts as entered; the document's list
-/// classes react to the pointer coming over an entry (`ItemList::mouse_over`, the movie's
+/// when it moves into the row, so a move within the row keeps a selection the keys or the wheel
+/// set, also after they scrolled another row or stack under the resting pointer; the document's
+/// list classes react to the pointer coming over an entry (`ItemList::mouse_over`, the movie's
 /// `onListMouseOver`), not to every move over it.
 #[derive(Debug, Default)]
 pub struct Hover {
@@ -337,7 +337,14 @@ impl Hover {
         self.under = None;
     }
 
-    /// Notes that the pointer rests on `under` (`None`: on no row); returns the row when the
+    /// Notes what lies under the resting pointer after the lists moved under it (a scroll, a new
+    /// selection, a transfer, the opening fade) or a click pointed at it: the pointer did not
+    /// enter it.
+    pub fn resample(&mut self, under: Option<PointedRow>) {
+        self.under = under;
+    }
+
+    /// Notes that the pointer moved onto `under` (`None`: on no row); returns the row when the
     /// pointer just entered it.
     pub fn rest_on(&mut self, under: Option<PointedRow>) -> Option<PointedRow> {
         let entered = under.filter(|row| self.under != Some(*row));
@@ -655,7 +662,7 @@ mod tests {
         }
 
         #[test]
-        fn a_row_left_and_entered_again_or_whose_stack_changed_counts_as_entered() {
+        fn a_row_left_and_entered_again_counts_as_entered() {
             let mut hover = Hover::default();
             let row = PointedRow {
                 pane: Pane::Container,
@@ -669,14 +676,28 @@ mod tests {
                 Some(row),
                 "left and entered again"
             );
+            hover.forget();
+            assert_eq!(hover.rest_on(Some(row)), Some(row), "forgotten");
+        }
 
-            let replaced = PointedRow {
+        #[test]
+        fn a_row_the_lists_moved_under_the_resting_pointer_is_not_entered() {
+            let mut hover = Hover::default();
+            let row = PointedRow {
+                pane: Pane::Container,
+                row: 3,
+                stack: ItemId(1),
+            };
+            let scrolled_in = PointedRow {
+                row: 4,
                 stack: ItemId(2),
                 ..row
             };
-            assert_eq!(hover.rest_on(Some(replaced)), Some(replaced), "a new stack");
-            hover.forget();
-            assert_eq!(hover.rest_on(Some(replaced)), Some(replaced), "forgotten");
+            hover.rest_on(Some(row));
+
+            hover.resample(Some(scrolled_in));
+
+            assert_eq!(hover.rest_on(Some(scrolled_in)), None, "a nudge");
         }
     }
 }
