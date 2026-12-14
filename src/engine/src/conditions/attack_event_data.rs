@@ -119,7 +119,9 @@ fn member_of_kind(kind: &str) -> EventMember<'static> {
 fn is_answered(function: u32, kind: &str) -> bool {
     matches!(
         (function, kind),
-        (0, "keyword" | "location" | "form") | (2, "value") | (3, "location" | "reference" | "form")
+        (0, "keyword" | "location" | "form")
+            | (2, "value")
+            | (3, "location" | "reference" | "form")
     )
 }
 

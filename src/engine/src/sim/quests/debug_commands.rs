@@ -311,7 +311,10 @@ impl SimWorld {
             .map_err(DebugCommandError::Refused)
     }
 
-    fn raise_typed_story_event(&mut self, typed: &DebugStoryEvent) -> Result<(), DebugCommandError> {
+    fn raise_typed_story_event(
+        &mut self,
+        typed: &DebugStoryEvent,
+    ) -> Result<(), DebugCommandError> {
         let reference = |sim: &Self, key: &Option<String>| {
             key.as_ref().map(|key| {
                 let key = RefKey::new(key.as_str());
@@ -549,8 +552,10 @@ mod tests {
     #[test]
     fn a_story_event_parses_its_code_and_every_member() {
         assert_eq!(
-            ok("StoryEvent cloc L1=000A01:T.esm l2=000A02:T.esm R1=000014:T.esm K1=000B01:T.esm \
-                F1=weap/000C01:T.esm V1=-3 V2=4"),
+            ok(
+                "StoryEvent cloc L1=000A01:T.esm l2=000A02:T.esm R1=000014:T.esm K1=000B01:T.esm \
+                F1=weap/000C01:T.esm V1=-3 V2=4"
+            ),
             [DebugQuestCommand::StoryEvent(DebugStoryEvent {
                 code: *b"CLOC",
                 k1: Some("000B01:T.esm".into()),

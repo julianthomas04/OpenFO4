@@ -10,7 +10,9 @@ use crate::conditions::test_support::{condition, record_param, with_params};
 use crate::conditions::{GET_EVENT_DATA, GET_IN_CURRENT_LOCATION};
 use crate::sim::pipboy::inventory::ItemDetails;
 use crate::sim::pipboy::{InventoryCategory, ItemDefinition, ItemKind, PipBoyCatalog};
-use crate::sim::quests::debug_commands::{DebugCommandError, DebugQuestCommand, parse_debug_script};
+use crate::sim::quests::debug_commands::{
+    DebugCommandError, DebugQuestCommand, parse_debug_script,
+};
 use crate::sim::quests::script_vars::ScriptContext;
 use crate::sim::quests::test_support::{Q1, Q2, Q3, catalog, qk, quest};
 use crate::sim::quests::{RefTypes, WorldFacts};
@@ -219,7 +221,10 @@ fn the_same_place_reported_every_frame_raises_one_change_only() {
         sim.observe_player_place(&new_place());
     }
 
-    assert!(!running(&sim, Q1), "a repeat of the place started the quest again");
+    assert!(
+        !running(&sim, Q1),
+        "a repeat of the place started the quest again"
+    );
 }
 
 #[test]

@@ -4,6 +4,8 @@ pub mod addon_nodes;
 mod aim_log;
 pub mod anim_debug_panel;
 pub mod animated_objects;
+#[cfg(test)]
+mod attack_p5_quest_texts;
 mod auto_anim;
 mod auto_character;
 pub mod boot;
@@ -67,8 +69,6 @@ pub mod pipboy;
 pub mod pipboy_capture;
 pub mod placed_light;
 pub mod post;
-#[cfg(test)]
-mod attack_p5_quest_texts;
 mod quest_feedback;
 mod quest_panel;
 pub mod ragdoll_debug_panel;

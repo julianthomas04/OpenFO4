@@ -7,10 +7,10 @@ use std::collections::HashMap;
 
 use super::test_support::{condition, number_param, or, record_param, text_param, with_params};
 use super::{
-    ConditionContext, ConditionError, Evaluation, GET_DEAD, GET_IN_CURRENT_LOCATION, GET_IN_FACTION,
-    GET_IS_ID, GET_IS_RACE, GET_IS_SEX, GET_IS_VOICE_TYPE, GET_VM_SCRIPT_VARIABLE, HAS_KEYWORD,
-    HAS_REF_TYPE, IS_LINKED_TO, LOCATION_HAS_KEYWORD, LOCATION_HAS_REF_TYPE, PLAYER_REF, RunOn,
-    Subject, Unbound, evaluate_on,
+    ConditionContext, ConditionError, Evaluation, GET_DEAD, GET_IN_CURRENT_LOCATION,
+    GET_IN_FACTION, GET_IS_ID, GET_IS_RACE, GET_IS_SEX, GET_IS_VOICE_TYPE, GET_VM_SCRIPT_VARIABLE,
+    HAS_KEYWORD, HAS_REF_TYPE, IS_LINKED_TO, LOCATION_HAS_KEYWORD, LOCATION_HAS_REF_TYPE,
+    PLAYER_REF, RunOn, Subject, Unbound, evaluate_on,
 };
 use crate::assets::db::conditions::{Comparand, CompareOp, Condition, ConditionParam};
 
@@ -83,9 +83,9 @@ impl ConditionContext for Probe {
         self.ask(format!("in_current_location({location})"))
     }
     fn vm_script_variable(&self, reference: &str, script: &str, variable: &str) -> Option<f32> {
-        self.calls
-            .borrow_mut()
-            .push(format!("vm_script_variable({reference},{script},{variable})"));
+        self.calls.borrow_mut().push(format!(
+            "vm_script_variable({reference},{script},{variable})"
+        ));
         None
     }
     fn reference_base(&self, reference: &str) -> Option<&str> {
@@ -103,7 +103,9 @@ impl ConditionContext for Probe {
         target: &str,
         keyword: Option<&str>,
     ) -> Option<bool> {
-        self.ask(format!("reference_linked_to({reference},{target},{keyword:?})"))
+        self.ask(format!(
+            "reference_linked_to({reference},{target},{keyword:?})"
+        ))
     }
     fn reference_dead(&self, reference: &str) -> Option<bool> {
         self.ask(format!("reference_dead({reference})"))
@@ -371,9 +373,16 @@ fn a_reference_run_on_reads_the_reference_column_not_the_subject() {
         ..run_on(is_one(GET_DEAD), RUN_ON_REFERENCE)
     };
 
-    evaluate_on(&[on_column], &probe, &Bound::on(Subject::Reference(REFERENCE)));
+    evaluate_on(
+        &[on_column],
+        &probe,
+        &Bound::on(Subject::Reference(REFERENCE)),
+    );
 
-    assert_eq!(probe.calls(), [format!("reference_dead({OTHER_REFERENCE})")]);
+    assert_eq!(
+        probe.calls(),
+        [format!("reference_dead({OTHER_REFERENCE})")]
+    );
 }
 
 #[test]
@@ -406,7 +415,10 @@ fn a_run_on_the_bindings_cannot_resolve_is_unanswered_and_asks_nothing() {
         assert!(!evaluation.passed);
         assert!(matches!(
             unanswered_errors(&evaluation)[..],
-            [ConditionError::NoSubject { function: GET_DEAD, .. }]
+            [ConditionError::NoSubject {
+                function: GET_DEAD,
+                ..
+            }]
         ));
     }
     assert_eq!(probe.calls(), Vec::<String>::new());
@@ -443,7 +455,10 @@ fn a_function_about_a_reference_on_a_location_and_the_reverse_is_unanswered() {
         &Bound::on(Subject::Location(LOCATION)),
     );
     let keyword_on_reference = evaluate_on(
-        &[with_param1(is_one(LOCATION_HAS_KEYWORD), record_param(FORM))],
+        &[with_param1(
+            is_one(LOCATION_HAS_KEYWORD),
+            record_param(FORM),
+        )],
         &probe,
         &Bound::on(Subject::Reference(REFERENCE)),
     );
@@ -489,7 +504,9 @@ fn a_parameter_without_the_alias_flag_is_a_record_even_when_it_holds_a_number() 
 
     assert_eq!(
         probe.calls(),
-        [format!("reference_linked_to({REFERENCE},{OTHER_FORM},None)")]
+        [format!(
+            "reference_linked_to({REFERENCE},{OTHER_FORM},None)"
+        )]
     );
 }
 
@@ -524,7 +541,11 @@ fn a_player_place_function_run_on_an_alias_that_holds_nothing_is_not_read_on_the
         )
     };
 
-    let evaluation = evaluate_on(&[in_location], &probe, &Bound::on(Subject::Reference(REFERENCE)));
+    let evaluation = evaluate_on(
+        &[in_location],
+        &probe,
+        &Bound::on(Subject::Reference(REFERENCE)),
+    );
 
     assert!(!evaluation.passed);
     assert_eq!(probe.calls(), Vec::<String>::new());

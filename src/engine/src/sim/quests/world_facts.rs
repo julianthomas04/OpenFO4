@@ -807,8 +807,16 @@ mod tests {
             world.location_at(&place(None, (4, -2))),
             Some(LISTED_LOCATION)
         );
-        assert_eq!(world.location_at(&place(None, (4, -1))), None, "no location");
-        assert_eq!(world.location_at(&place(None, (9, 9))), None, "no such cell");
+        assert_eq!(
+            world.location_at(&place(None, (4, -1))),
+            None,
+            "no location"
+        );
+        assert_eq!(
+            world.location_at(&place(None, (9, 9))),
+            None,
+            "no such cell"
+        );
         assert_eq!(
             world.location_at(&PlayerPlace {
                 worldspace: "000A99:Test.esm".into(),

@@ -106,7 +106,11 @@ fn harness_on(quests: Vec<Quest>, rows: &QuestWorldRows, actors: &[&str]) -> Har
 }
 
 /// Two NPC bases, `L1` with child `L2`, the cell in `L2`.
-fn harness_for(quests: Vec<Quest>, references: Vec<PlacedReferenceRow>, actors: &[&str]) -> Harness {
+fn harness_for(
+    quests: Vec<Quest>,
+    references: Vec<PlacedReferenceRow>,
+    actors: &[&str],
+) -> Harness {
     let world = rows(
         references,
         vec![npc(NPC), npc(OTHER_NPC)],
@@ -171,7 +175,13 @@ fn with_closest_anchor(mut quest: Quest, alias_id: u32, anchor: u32) -> Quest {
 }
 
 fn search(quest: Quest, alias_id: u32, flags: u32, conditions: Vec<Condition>) -> Quest {
-    let quest = with_alias(quest, alias_id, AliasKind::Reference, flags, AliasFill::Conditions);
+    let quest = with_alias(
+        quest,
+        alias_id,
+        AliasKind::Reference,
+        flags,
+        AliasFill::Conditions,
+    );
     with_conditions(quest, alias_id, conditions)
 }
 
@@ -234,7 +244,11 @@ fn an_initially_disabled_candidate_is_skipped_unless_the_alias_allows_it() {
     };
     let pick = |flags| {
         let record = search(quest(Q1, 0), 1, flags, vec![is_id(NPC)]);
-        let mut harness = harness_for(vec![record], vec![hidden.clone(), placed(R2, NPC)], &[R1, R2]);
+        let mut harness = harness_for(
+            vec![record],
+            vec![hidden.clone(), placed(R2, NPC)],
+            &[R1, R2],
+        );
         decisions(&mut harness, Q1).remove(&1).unwrap()
     };
 
@@ -327,12 +341,7 @@ fn a_search_finds_persistent_references_only() {
 
 #[test]
 fn an_actors_only_search_skips_a_reference_the_facts_do_not_know_as_an_actor() {
-    let record = search(
-        quest(Q1, 0),
-        1,
-        MATCHING_REF_ACTORS_ONLY,
-        vec![is_id(NPC)],
-    );
+    let record = search(quest(Q1, 0), 1, MATCHING_REF_ACTORS_ONLY, vec![is_id(NPC)]);
     let mut harness = harness_for(vec![record], vec![placed(R1, NPC), placed(R2, NPC)], &[R2]);
 
     assert_eq!(decisions(&mut harness, Q1)[&1], filled_actor(R2));
@@ -417,12 +426,7 @@ fn a_closest_search_anchored_on_the_player_waits_for_the_player_s_position() {
 
 #[test]
 fn a_closest_search_without_an_anchor_alias_stays_unbuilt() {
-    let record = search(
-        quest(Q1, 0),
-        1,
-        MATCHING_REF_CLOSEST,
-        vec![is_id(STATIC)],
-    );
+    let record = search(quest(Q1, 0), 1, MATCHING_REF_CLOSEST, vec![is_id(STATIC)]);
     let mut harness = harness_for(vec![record], vec![placed(R2, STATIC)], &[]);
 
     assert_eq!(
@@ -565,7 +569,11 @@ fn looping_locations() -> QuestWorldRows {
 
 fn in_location(location: &str) -> Condition {
     with_params(
-        condition(GET_IN_CURRENT_LOCATION, CompareOp::Equal, Comparand::Value(1.0)),
+        condition(
+            GET_IN_CURRENT_LOCATION,
+            CompareOp::Equal,
+            Comparand::Value(1.0),
+        ),
         record_param(location),
         ConditionParam::default(),
     )

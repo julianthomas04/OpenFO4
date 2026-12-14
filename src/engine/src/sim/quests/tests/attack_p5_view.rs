@@ -336,7 +336,10 @@ fn a_debug_command_the_quest_system_refuses_is_reported_to_the_caller() {
         objective: 70_000,
     });
 
-    assert!(result.is_err(), "the panel cannot show a refusal it never gets");
+    assert!(
+        result.is_err(),
+        "the panel cannot show a refusal it never gets"
+    );
 }
 
 #[test]

@@ -261,12 +261,7 @@ mod tests {
     }
 
     /// `GetEventData function member record op value`, the way the installer stores it.
-    fn event_data(
-        function: u32,
-        member: [u8; 2],
-        record: Option<&str>,
-        value: f32,
-    ) -> Condition {
+    fn event_data(function: u32, member: [u8; 2], record: Option<&str>, value: f32) -> Condition {
         let packed = i64::from(function) | i64::from(member[0]) << 16 | i64::from(member[1]) << 24;
         with_params(
             condition(GET_EVENT_DATA, CompareOp::Equal, Comparand::Value(value)),
@@ -340,7 +335,8 @@ mod tests {
     }
 
     fn running(sim: &SimWorld, quest: &str) -> bool {
-        sim.quest_state(&qk(quest)).is_some_and(|state| state.running)
+        sim.quest_state(&qk(quest))
+            .is_some_and(|state| state.running)
     }
 
     #[test]
@@ -408,12 +404,7 @@ mod tests {
 
     #[test]
     fn leaving_for_a_place_without_a_location_raises_the_change_with_no_new_location() {
-        let [root, child] = quest_node(
-            "N1",
-            *b"CLOC",
-            Q1,
-            vec![is_form(*b"L1", NEW_LOCATION)],
-        );
+        let [root, child] = quest_node("N1", *b"CLOC", Q1, vec![is_form(*b"L1", NEW_LOCATION)]);
         let mut sim = begun(vec![root, child]);
         sim.observe_player_place(&new_place());
 
