@@ -10,12 +10,12 @@
 // range.
 //
 // A shadow quad (shadow alpha above 0) draws the black drop shadow beneath its art: the art swept
-// down and right by the reach. A fine texel's swept coverage is the most of its own geometric
-// coverage and the ramps of its three shadow distances against the reach in texels (each of the
-// row and column ones times the extent of the art it was measured from); less the art's coverage
-// it is the black the art leaves visible. The alpha is set so that once the art is blended over
-// it, the pixel shows the art over its own coverage, black over the rest of the swept coverage
-// and the world only beyond: under the art's left and top edges no shadow darkens the world.
+// down and right by the reach, which the CPU made as a raster of its own (`swept` in
+// `hud/fine_raster.rs`) that the quad's swept offset points at. The pixel's swept coverage is
+// filtered over its footprint like the art's; less the art's coverage it is the black the art
+// leaves visible. The alpha is set so that once the art is blended over it, the pixel shows the
+// art over its own coverage, black over the rest of the swept coverage and the world only
+// beyond: under the art's left and top edges no shadow darkens the world.
 
 struct HudTint {
     color: vec3<f32>,
@@ -23,19 +23,12 @@ struct HudTint {
 };
 
 @group(0) @binding(0) var<uniform> tint: HudTint;
-// Per texel: coverage, geometric coverage, the art height of the row distance, the art width of
-// the column distance.
+// Per texel: the coverage of the art, or of the art swept.
 @group(1) @binding(0) var coverage_texels: texture_2d<f32>;
-// Per texel: the diagonal, row and column shadow distances in fixed point.
-@group(1) @binding(1) var distance_texels: texture_2d<u32>;
 
 // The most fine texels a footprint spans on each axis: `MAX_TEXELS_PER_PX` in `hud/art.rs`, plus
 // the one a footprint between texels reaches into.
 const MAX_FOOTPRINT_TEXELS: i32 = 16;
-// The fixed point of the shadow distances: `DISTANCE_STEPS_PER_TEXEL` and `DISTANCE_BIAS` in
-// `hud/fine_raster.rs`.
-const DISTANCE_STEPS_PER_TEXEL: f32 = 64.0;
-const DISTANCE_BIAS: f32 = 1.0;
 
 struct VsOut {
     @builtin(position) clip: vec4<f32>,
@@ -45,7 +38,7 @@ struct VsOut {
     @location(3) @interpolate(flat) alpha: f32,
     @location(4) @interpolate(flat) colour_weight: f32,
     @location(5) @interpolate(flat) shadow: f32,
-    @location(6) @interpolate(flat) reach: f32,
+    @location(6) @interpolate(flat) swept_offset: vec2<f32>,
 };
 
 @vertex
@@ -57,7 +50,7 @@ fn vs_main(
     @location(4) alpha: f32,
     @location(5) colour_weight: f32,
     @location(6) shadow: f32,
-    @location(7) reach: f32,
+    @location(7) swept_offset: vec2<f32>,
 ) -> VsOut {
     var out: VsOut;
     out.clip = vec4<f32>(pos, 0.0, 1.0);
@@ -67,14 +60,8 @@ fn vs_main(
     out.alpha = alpha;
     out.colour_weight = colour_weight;
     out.shadow = shadow;
-    out.reach = reach;
+    out.swept_offset = swept_offset;
     return out;
-}
-
-// The share of a texel the art swept by `reach` texels covers, by a stored shadow distance.
-fn ramp(stored: u32, reach: f32) -> f32 {
-    let distance = f32(stored) / DISTANCE_STEPS_PER_TEXEL - DISTANCE_BIAS;
-    return clamp(0.5 + reach - distance, 0.0, 1.0);
 }
 
 struct Footprint {
@@ -85,9 +72,9 @@ struct Footprint {
 };
 
 // The coverages of the pixel whose footprint is centred on the fine texel position `centre`,
-// `size` texels wide and tall, in the raster `slot`; the swept one by `reach` texels when
-// `with_shadow`.
-fn footprint(centre: vec2<f32>, size: f32, slot: vec4<f32>, reach: f32, with_shadow: bool) -> Footprint {
+// `size` texels wide and tall, in the raster `slot`; the swept one from the raster `swept_offset`
+// texels away when `with_shadow`.
+fn footprint(centre: vec2<f32>, size: f32, slot: vec4<f32>, swept_offset: vec2<f32>, with_shadow: bool) -> Footprint {
     let low = centre - vec2<f32>(0.5 * size);
     let high = centre + vec2<f32>(0.5 * size);
     let first = vec2<i32>(floor(low));
@@ -105,13 +92,10 @@ fn footprint(centre: vec2<f32>, size: f32, slot: vec4<f32>, reach: f32, with_sha
                 continue;
             }
             let weight = row_weight * (min(high.x, f32(texel.x + 1)) - max(low.x, f32(texel.x)));
-            let cover = textureLoad(coverage_texels, texel, 0);
-            own += weight * cover.r;
+            own += weight * textureLoad(coverage_texels, texel, 0).r;
             if with_shadow {
-                let distances = textureLoad(distance_texels, texel, 0);
-                let by_row = cover.b * ramp(distances.y, reach);
-                let by_column = cover.a * ramp(distances.z, reach);
-                swept += weight * max(max(cover.g, ramp(distances.x, reach)), max(by_row, by_column));
+                let swept_texel = texel + vec2<i32>(swept_offset);
+                swept += weight * textureLoad(coverage_texels, swept_texel, 0).r;
             }
         }
     }
@@ -122,8 +106,7 @@ fn footprint(centre: vec2<f32>, size: f32, slot: vec4<f32>, reach: f32, with_sha
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let with_shadow = in.shadow > 0.0;
-    let reach = in.reach * in.texels_per_px;
-    let covered = footprint(in.texel, in.texels_per_px, in.slot, reach, with_shadow);
+    let covered = footprint(in.texel, in.texels_per_px, in.slot, in.swept_offset, with_shadow);
     let art_alpha = covered.own * in.alpha * tint.opacity;
     if !with_shadow {
         let colour = min(linear_to_srgb(tint.color) * in.colour_weight, vec3<f32>(1.0));

@@ -7,8 +7,7 @@ use super::atlas::{Atlas, Slot};
 use crate::rendering::post::tonemap::ui_gamma_format;
 use crate::rendering::shaders;
 
-const COVERAGE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
-const DISTANCE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Uint;
+const COVERAGE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
 
 pub struct HudArtPipeline {
     pipeline: wgpu::RenderPipeline,
@@ -24,22 +23,18 @@ impl HudArtPipeline {
         tint_layout: &wgpu::BindGroupLayout,
     ) -> Self {
         let shader = shaders::HUD_ART.compile(device);
-        let texture = |binding, sample_type| wgpu::BindGroupLayoutEntry {
-            binding,
-            visibility: wgpu::ShaderStages::FRAGMENT,
-            ty: wgpu::BindingType::Texture {
-                sample_type,
-                view_dimension: wgpu::TextureViewDimension::D2,
-                multisampled: false,
-            },
-            count: None,
-        };
         let atlas_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("hud_art_atlas_bgl"),
-            entries: &[
-                texture(0, wgpu::TextureSampleType::Float { filterable: false }),
-                texture(1, wgpu::TextureSampleType::Uint),
-            ],
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            }],
         });
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("HUD Art Pipeline Layout"),
@@ -98,11 +93,10 @@ impl HudArtPipeline {
     }
 }
 
-/// The GPU copy of an [`Atlas`]: its two textures, brought up to date with the rasters added
-/// since the last sync.
+/// The GPU copy of an [`Atlas`]: its texture, brought up to date with the rasters added since the
+/// last sync.
 pub struct AtlasTexture {
     coverage: wgpu::Texture,
-    distances: wgpu::Texture,
     bind_group: wgpu::BindGroup,
     /// The atlas the textures copy.
     atlas: u64,
@@ -136,60 +130,33 @@ impl AtlasTexture {
             texture.uploaded = 0;
         }
         for &slot in &atlas.slots()[texture.uploaded..] {
-            write_slot(
-                queue,
-                &texture.coverage,
-                bytemuck::cast_slice(atlas.coverage()),
-                4,
-                width,
-                slot,
-            );
-            write_slot(
-                queue,
-                &texture.distances,
-                bytemuck::cast_slice(atlas.distances()),
-                8,
-                width,
-                slot,
-            );
+            write_slot(queue, &texture.coverage, atlas.texels(), width, slot);
         }
         texture.uploaded = atlas.slots().len();
     }
 
     fn create(device: &wgpu::Device, pipeline: &HudArtPipeline, size: wgpu::Extent3d) -> Self {
-        let texture = |label, format| {
-            device.create_texture(&wgpu::TextureDescriptor {
-                label: Some(label),
-                size,
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-                view_formats: &[],
-            })
-        };
-        let coverage = texture("hud_art_coverage", COVERAGE_FORMAT);
-        let distances = texture("hud_art_distances", DISTANCE_FORMAT);
+        let coverage = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("hud_art_coverage"),
+            size,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: COVERAGE_FORMAT,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
         let coverage_view = coverage.create_view(&wgpu::TextureViewDescriptor::default());
-        let distance_view = distances.create_view(&wgpu::TextureViewDescriptor::default());
         let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("hud_art_atlas_bg"),
             layout: &pipeline.atlas_layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&coverage_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(&distance_view),
-                },
-            ],
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(&coverage_view),
+            }],
         });
         Self {
             coverage,
-            distances,
             bind_group,
             atlas: 0,
             uploaded: 0,
@@ -197,17 +164,9 @@ impl AtlasTexture {
     }
 }
 
-/// Copies the texels of `slot` from `texels`, an atlas `width` texels wide of `texel_bytes` a
-/// texel, into `texture`.
-fn write_slot(
-    queue: &wgpu::Queue,
-    texture: &wgpu::Texture,
-    texels: &[u8],
-    texel_bytes: u32,
-    width: u32,
-    slot: Slot,
-) {
-    let start = (slot.y as usize * width as usize + slot.x as usize) * texel_bytes as usize;
+/// Copies the texels of `slot` from `texels`, an atlas `width` texels wide, into `texture`.
+fn write_slot(queue: &wgpu::Queue, texture: &wgpu::Texture, texels: &[u8], width: u32, slot: Slot) {
+    let start = slot.y as usize * width as usize + slot.x as usize;
     queue.write_texture(
         wgpu::TexelCopyTextureInfo {
             origin: wgpu::Origin3d {
@@ -220,7 +179,7 @@ fn write_slot(
         &texels[start..],
         wgpu::TexelCopyBufferLayout {
             offset: 0,
-            bytes_per_row: Some(width * texel_bytes),
+            bytes_per_row: Some(width),
             rows_per_image: Some(slot.h),
         },
         wgpu::Extent3d {
@@ -234,18 +193,22 @@ fn write_slot(
 #[cfg(test)]
 mod tests {
     use glam::UVec2;
+    use resvg::usvg;
     use wgpu::util::DeviceExt;
 
     use super::*;
     use crate::rendering::gpu_test::test_device;
     use crate::rendering::hud::art::test_support as art_fixture;
-    use crate::rendering::hud::art::{ArtBuilder, Discovery, HudArt, LargestSizes, RasterSpec};
-    use crate::rendering::hud::fine_raster::{FineRaster, OVERSAMPLE};
+    use crate::rendering::hud::art::{
+        ArtBuilder, Discovery, HudArt, LargestSizes, MAX_SIZE_RATIO, RasterSpec,
+    };
+    use crate::rendering::hud::fine_raster::{self, FineRaster, Framing, OVERSAMPLE};
     use crate::rendering::hud::layout::Layout;
     use crate::rendering::hud::pipeline::test_support::{SURFACE, drawn_on_display_view};
     use crate::rendering::hud::pipeline::{HudColours, HudPipeline};
     use crate::rendering::hud::quad::PxRect;
     use crate::rendering::hud::shadow;
+    use crate::rendering::hud::swept_reference;
     use crate::rendering::srgb::srgb_to_linear;
     use crate::rendering::ui_colour::UiTint;
 
@@ -256,16 +219,12 @@ mod tests {
 
     /// A 4 x 1 atlas whose texels cover fully, half, not at all and fully, with no shadow.
     fn atlas() -> Atlas {
-        let coverage = [255, 128, 0, 255]
-            .map(|share| [share, share, 0, 0])
-            .to_vec();
         let mut atlas = Atlas::new(1, 4, 1, 4);
         atlas
             .insert(&FineRaster {
                 width: 4,
                 height: 1,
-                coverage,
-                distances: vec![[u16::MAX; 4]; 4],
+                coverage: vec![255, 128, 0, 255],
             })
             .unwrap();
         atlas
@@ -345,7 +304,7 @@ mod tests {
             alpha: draw.alpha,
             colour_weight: draw.colour_weight,
             shadow: 0.0,
-            reach: 0.0,
+            swept_offset: [0.0; 2],
         };
         let quad = [
             vertex(-1.0, 1.0, 0.0, 0.0),
@@ -866,6 +825,250 @@ mod tests {
             "the shadow inside the clip: world {world}"
         );
         assert_drawn(&bytes, probe, rect, 1.0);
+    }
+
+    #[test]
+    fn at_the_smallest_size_a_frame_is_prepared_for_its_edges_and_full_shadow_are_drawn() {
+        let Some((device, queue)) = test_device(GPU_TEST) else {
+            return;
+        };
+        let rect = [-6.0, -4.0, 5.0, 3.0];
+        // A footprint of 12 to 15 texels a pixel, at places its texels do not line up with.
+        for largest in [3.0, 3.7, MAX_SIZE_RATIO] {
+            for fb in FRAMEBUFFERS {
+                for (phase_x, phase_y) in [(0.3, 0.1), (0.7, 0.45)] {
+                    let corner = (fb.0 as f32 / 2.0 + phase_x, fb.1 as f32 / 2.0 + phase_y);
+                    let at = placing(fb, (rect[0], rect[1]), 1.0, corner);
+                    let probe = Probe {
+                        largest,
+                        ..Probe::at(fb, at)
+                    };
+                    let bytes = drawn_probe(&device, &queue, &rects_svg(&[(rect, 1.0)]), probe);
+                    assert_drawn(&bytes, probe, rect, 1.0);
+                }
+            }
+        }
+    }
+
+    /// The area of the convex hull of `points`.
+    fn hull_area(points: &[(f32, f32)]) -> f32 {
+        let mut sorted = points.to_vec();
+        sorted.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        let cross = |o: (f32, f32), a: (f32, f32), b: (f32, f32)| {
+            (a.0 - o.0) * (b.1 - o.1) - (a.1 - o.1) * (b.0 - o.0)
+        };
+        let half = |points: &mut dyn Iterator<Item = &(f32, f32)>| {
+            let mut chain: Vec<(f32, f32)> = Vec::new();
+            for &point in points {
+                while chain.len() >= 2
+                    && cross(chain[chain.len() - 2], chain[chain.len() - 1], point) <= 0.0
+                {
+                    chain.pop();
+                }
+                chain.push(point);
+            }
+            chain.pop();
+            chain
+        };
+        let mut hull = half(&mut sorted.iter());
+        hull.extend(half(&mut sorted.iter().rev()));
+        let doubled: f32 = (0..hull.len())
+            .map(|at| {
+                let (a, b) = (hull[at], hull[(at + 1) % hull.len()]);
+                a.0 * b.1 - b.0 * a.1
+            })
+            .sum();
+        doubled.abs() / 2.0
+    }
+
+    #[test]
+    fn a_thin_diagonal_stroke_at_the_smallest_size_covers_with_its_shadow_the_area_of_the_stroke_swept_by_the_reach()
+     {
+        let Some((device, queue)) = test_device(GPU_TEST) else {
+            return;
+        };
+        // A stroke of 0.5 symbol-local pixels at 45 degrees from (-5, -4) to (3, 4).
+        let (from, to, width) = ((-5.0_f32, -4.0_f32), (3.0_f32, 4.0_f32), 0.5_f32);
+        let svg = shapes_svg(&format!(
+            r#"<path d="M{} {} L{} {}" stroke="white" stroke-width="{width}" fill="none"/>"#,
+            from.0, from.1, to.0, to.1
+        ));
+        let side = width / 2.0 / 2.0_f32.sqrt();
+        for largest in [3.0, 3.7, MAX_SIZE_RATIO] {
+            for fb in [(1600, 900), (2560, 1440)] {
+                let probe = Probe {
+                    largest,
+                    ..Probe::at(fb, placing(fb, (0.0, 0.0), 1.0, (800.3, 450.6)))
+                };
+                let scale = probe.layout().scale();
+                // Whole fine texels, at `OVERSAMPLE` times the largest-to-drawn size ratio a pixel.
+                let per_px = OVERSAMPLE * largest;
+                let reach = (probe.reach() * per_px).round() / per_px;
+                let corners = [
+                    (from.0 - side, from.1 + side),
+                    (from.0 + side, from.1 - side),
+                    (to.0 - side, to.1 + side),
+                    (to.0 + side, to.1 - side),
+                ];
+                let swept: Vec<(f32, f32)> = corners
+                    .iter()
+                    .flat_map(|&(x, y)| {
+                        [(0.0, 0.0), (reach, 0.0), (0.0, reach), (reach, reach)]
+                            .map(|(dx, dy)| (x * scale + dx, y * scale + dy))
+                    })
+                    .collect();
+                let expected = hull_area(&swept);
+                let bytes = drawn_probe(&device, &queue, &svg, probe);
+                let covered: f32 = (0..fb.0 * fb.1)
+                    .map(|index| 1.0 - shares(&bytes, fb.0, (index % fb.0, index / fb.0)).1)
+                    .sum();
+                println!("{fb:?} {largest}: covered {covered} expected {expected}");
+                assert!(
+                    (covered - expected).abs() <= STROKE_AREA_ERROR * expected,
+                    "{fb:?} at ratio {largest}: covered {covered} px against {expected}"
+                );
+            }
+        }
+    }
+
+    /// Art of the test bounds that is not made of rectangles: the shapes the shadow's fields
+    /// are tested on, each of which has edges the shadow's sources lie along in texels that are
+    /// partly covered, with a full source farther along the row and the column.
+    const SWEPT_SHAPES: [(&str, &str); 4] = [
+        ("a disc", r#"<circle cx="0" cy="-1" r="3" fill="white"/>"#),
+        (
+            "a diagonal stroke",
+            r#"<path d="M-6 -4 L5 3" stroke="white" stroke-width="1.2" fill="none"/>"#,
+        ),
+        (
+            "two strokes with a gap narrower than the reach",
+            r#"<path d="M-3 -4 L-2 3 M-1.2 -4 L-0.2 3" stroke="white" stroke-width="1" fill="none"/>"#,
+        ),
+        (
+            "concave art",
+            r#"<path d="M4 -4 A4 4 0 1 0 4 2" stroke="white" stroke-width="1.2" fill="none"/>"#,
+        ),
+    ];
+
+    fn shapes_svg(shapes: &str) -> String {
+        format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="10" viewBox="-10 -6 20 10">{shapes}</svg>"#
+        )
+    }
+
+    /// How far the area the art and its shadow cover may differ from the area of the stroke
+    /// swept by the reach, as a share of it.
+    const STROKE_AREA_ERROR: f32 = 0.01;
+
+    /// The black share of each pixel of the `columns` x `rows` pixels from the pixel `first` of
+    /// the framebuffer, that the art `svg` drawn by `probe` leaves of its shadow, by the
+    /// reference: the union of the art's fine coverage shifted by every offset in `0..=sweep`
+    /// texels on both axes, less the art's coverage, averaged over the pixel. The art's bounds
+    /// start on a pixel border, so its fine texels (four a pixel, the first after one of lead)
+    /// line up with the pixels.
+    fn reference_black(
+        svg: &str,
+        probe: Probe,
+        sweep: f32,
+        first: (u32, u32),
+        (columns, rows): (usize, usize),
+    ) -> Vec<f32> {
+        let tree = usvg::Tree::from_str(svg, &usvg::Options::default()).unwrap();
+        let framing = Framing {
+            density: OVERSAMPLE * probe.layout().scale() * probe.size,
+            lead: 1,
+            trail: 60,
+        };
+        let raster = fine_raster::rasterise(&tree, BOUNDS, framing).unwrap();
+        let size = (raster.width as usize, raster.height as usize);
+        let own: Vec<f32> = raster
+            .coverage
+            .iter()
+            .map(|&byte| f32::from(byte) / 255.0)
+            .collect();
+        let swept = swept_reference::union_of_fine_coverage(&raster, sweep);
+        let per_px = OVERSAMPLE as usize;
+        let (_, _, own) = swept_reference::pixel_means(&own, size, 1, per_px);
+        let (width, _, swept) = swept_reference::pixel_means(&swept, size, 1, per_px);
+        let (left, top) = (first.0 as usize, first.1 as usize);
+        (top..top + rows)
+            .flat_map(|y| (left..left + columns).map(move |x| y * width + x))
+            .map(|at| (swept[at] - own[at]).max(0.0))
+            .collect()
+    }
+
+    /// The reach in fine texels of `probe`'s shadow, at the four texels a pixel it is drawn at.
+    fn reach_in_texels(probe: Probe) -> f32 {
+        probe.reach() * OVERSAMPLE
+    }
+
+    /// How far a pixel's black share may differ from the union of the art's fine coverage swept
+    /// by the reach rounded to whole texels, which the shadow is made from: the bytes the
+    /// coverage and the target are stored in.
+    const ROUNDED_REACH_ERROR: f32 = BYTE_ERROR;
+
+    /// How far it may differ from the union swept by the reach itself: the reach is rounded to
+    /// whole texels, a third of a texel at most at the reaches tested (6.667, 8 and 10.667
+    /// texels), 1/12 px at four texels a pixel, on both axes. That moves the far edge of the
+    /// shadow by 1/12 px on each axis, along its normal by at most 1/12 px times the sum of the
+    /// normal's components, and the pixel's share by that times the length of the edge in the
+    /// pixel, which is at most the reciprocal of the larger component: 2/12 of the pixel.
+    const SWEPT_ERROR: f32 = BYTE_ERROR + 2.0 / 12.0;
+
+    #[test]
+    fn the_shadow_of_curved_and_sloped_art_is_the_union_of_the_art_shifted_over_the_reach() {
+        let Some((device, queue)) = test_device(GPU_TEST) else {
+            return;
+        };
+        for fb in FRAMEBUFFERS {
+            for (name, shapes) in SWEPT_SHAPES {
+                let svg = shapes_svg(shapes);
+                let corner = (fb.0 / 2 - 20, fb.1 / 2 - 12);
+                let at = placing(
+                    fb,
+                    (BOUNDS[0], BOUNDS[1]),
+                    1.0,
+                    (corner.0 as f32, corner.1 as f32),
+                );
+                let probe = Probe::at(fb, at);
+                let bytes = drawn_probe(&device, &queue, &svg, probe);
+                let reach = reach_in_texels(probe);
+                let scale = probe.layout().scale();
+                let spare = probe.reach().ceil() as u32 + 3;
+                let grid = (
+                    (20.0 * scale).ceil() as u32 + spare,
+                    (10.0 * scale).ceil() as u32 + spare,
+                );
+                for (sweep, limit, what) in [
+                    (reach.round(), ROUNDED_REACH_ERROR, "rounded reach"),
+                    (reach, SWEPT_ERROR, "reach"),
+                ] {
+                    let reference = reference_black(
+                        &svg,
+                        probe,
+                        sweep,
+                        (0, 0),
+                        (grid.0 as usize, grid.1 as usize),
+                    );
+                    let mut worst = (0.0_f32, (0, 0));
+                    for (index, expected) in reference.into_iter().enumerate() {
+                        let pixel = (
+                            corner.0 + (index % grid.0 as usize) as u32,
+                            corner.1 + (index / grid.0 as usize) as u32,
+                        );
+                        let (art, world) = shares(&bytes, fb.0, pixel);
+                        let error = (1.0 - art - world - expected).abs();
+                        if error > worst.0 {
+                            worst = (error, pixel);
+                        }
+                    }
+                    assert!(
+                        worst.0 <= limit,
+                        "{fb:?} {name} against the union by the {what}: worst {worst:?}"
+                    );
+                }
+            }
+        }
     }
 
     /// The 90 % to 10 % width of the falling edge of `profile` (coverage, 0 to 1, one value a

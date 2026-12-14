@@ -1,7 +1,7 @@
 //! The HUD art atlas: the fine rasters ([`super::fine_raster`]) of the frames drawn so far,
-//! packed shelf by shelf into two textures of one size, one of coverage and one of shadow
-//! distances. Rasters are only added: a frame is rasterised the first time it is drawn and kept
-//! while the atlas lives, which is while the HUD is drawn at one scale.
+//! and the swept ones of their drop shadows ([`super::fine_raster::swept`]), packed shelf by shelf
+//! into one texture of coverage bytes. Rasters are only added: a frame is rasterised the first
+//! time it is drawn and kept while the atlas lives, which is while the HUD is drawn at one scale.
 
 use super::fine_raster::FineRaster;
 use crate::rendering::svg_raster::{BadRasterSize, MAX_RASTER_EDGE};
@@ -36,8 +36,7 @@ pub struct Atlas {
     id: u64,
     width: u32,
     height: u32,
-    coverage: Vec<[u8; 4]>,
-    distances: Vec<[u16; 4]>,
+    texels: Vec<u8>,
     /// The rasters in the order they were added.
     slots: Vec<Slot>,
     /// Where the next raster goes: the left of the free part of the open shelf, its top and its
@@ -66,8 +65,7 @@ impl Atlas {
             id,
             width,
             height,
-            coverage: vec![[0; 4]; texels],
-            distances: vec![[0; 4]; texels],
+            texels: vec![0; texels],
             slots: Vec::new(),
             shelf: (0, 0, 0),
         }
@@ -82,13 +80,23 @@ impl Atlas {
     }
 
     /// The coverage texels, row by row.
-    pub fn coverage(&self) -> &[[u8; 4]] {
-        &self.coverage
+    pub fn texels(&self) -> &[u8] {
+        &self.texels
     }
 
-    /// The shadow distance texels, row by row.
-    pub fn distances(&self) -> &[[u16; 4]] {
-        &self.distances
+    /// The raster in `slot`, copied out.
+    pub fn raster(&self, slot: Slot) -> FineRaster {
+        let coverage = (slot.y..slot.y + slot.h)
+            .flat_map(|y| {
+                let start = y as usize * self.width as usize + slot.x as usize;
+                self.texels[start..start + slot.w as usize].iter().copied()
+            })
+            .collect();
+        FineRaster {
+            width: slot.w,
+            height: slot.h,
+            coverage,
+        }
     }
 
     /// The rasters in the order they were added.
@@ -119,15 +127,13 @@ impl Atlas {
             }
             self.height = (self.height * 2).min(MAX_RASTER_EDGE);
             let texels = self.width as usize * self.height as usize;
-            self.coverage.resize(texels, [0; 4]);
-            self.distances.resize(texels, [0; 4]);
+            self.texels.resize(texels, 0);
         }
         let row = w as usize;
         for line in 0..h as usize {
             let from = line * row;
             let to = (y as usize + line) * self.width as usize + x as usize;
-            self.coverage[to..to + row].copy_from_slice(&raster.coverage[from..from + row]);
-            self.distances[to..to + row].copy_from_slice(&raster.distances[from..from + row]);
+            self.texels[to..to + row].copy_from_slice(&raster.coverage[from..from + row]);
         }
         let slot = Slot { x, y, w, h };
         self.shelf = (x + w, y, shelf_height.max(h));
@@ -142,12 +148,10 @@ mod tests {
 
     /// A raster of `w` x `h` texels, every texel `value`.
     fn raster(w: u32, h: u32, value: u8) -> FineRaster {
-        let texels = (w * h) as usize;
         FineRaster {
             width: w,
             height: h,
-            coverage: vec![[value; 4]; texels],
-            distances: vec![[u16::from(value); 4]; texels],
+            coverage: vec![value; (w * h) as usize],
         }
     }
 
@@ -155,9 +159,7 @@ mod tests {
         (slot.y..slot.y + slot.h)
             .flat_map(|y| (slot.x..slot.x + slot.w).map(move |x| (x, y)))
             .map(|(x, y)| (y * atlas.size().0 + x) as usize)
-            .all(|at| {
-                atlas.coverage()[at] == [value; 4] && atlas.distances()[at] == [u16::from(value); 4]
-            })
+            .all(|at| atlas.texels()[at] == value)
     }
 
     #[test]
@@ -184,6 +186,14 @@ mod tests {
             atlas.slots(),
             slots.iter().map(|(slot, _)| *slot).collect::<Vec<_>>()
         );
+    }
+
+    #[test]
+    fn a_slot_s_raster_is_copied_out_whole() {
+        let mut atlas = Atlas::new(1, 8, 8, 0);
+        atlas.insert(&raster(5, 3, 1)).unwrap();
+        let slot = atlas.insert(&raster(4, 2, 9)).unwrap();
+        assert_eq!(atlas.raster(slot), raster(4, 2, 9));
     }
 
     #[test]

@@ -38,6 +38,10 @@ const SIZE_TOLERANCE: f32 = 0.01;
 /// footprint loop reads up to one more (`MAX_FOOTPRINT_TEXELS` in `hud_art.wgsl`).
 const MAX_TEXELS_PER_PX: f32 = 15.0;
 
+/// How many rasters of a frame's size the atlas is made room for: the frame's own and the swept
+/// ones of the few reaches the sizes it is drawn at make.
+const RASTERS_PER_FRAME: u64 = 3;
+
 /// How many times smaller than the largest size it is prepared for a frame can be drawn: the
 /// size at which a pixel's footprint reaches [`MAX_TEXELS_PER_PX`].
 pub const MAX_SIZE_RATIO: f32 = MAX_TEXELS_PER_PX / OVERSAMPLE;
@@ -170,10 +174,11 @@ struct Prepared {
     atlas: Atlas,
     /// How each clip's frames lie in their rasters.
     framings: Vec<Framing>,
-    /// How far the shadow distances of a raster are stored, in fine texels.
-    reach: u32,
     /// Each frame's raster, by its index among the frames of all clips, once it was drawn.
     slots: Vec<Option<Slot>>,
+    /// The swept rasters of the frames' shadows, by the frame's index and the reach they sweep
+    /// by in fine texels, once they were drawn.
+    swept: HashMap<(usize, u32), Slot>,
 }
 
 /// The HUD's clips and the rasters they are drawn from.
@@ -322,7 +327,8 @@ impl HudArt {
                 }
             })?;
             (widest, tallest) = (widest.max(width), tallest.max(height));
-            area += u64::from(width) * u64::from(height) * clip.frames.len() as u64;
+            area +=
+                u64::from(width) * u64::from(height) * clip.frames.len() as u64 * RASTERS_PER_FRAME;
         }
         let frames = self.clips.iter().map(|clip| clip.frames.len()).sum();
         self.atlases_made += 1;
@@ -330,8 +336,8 @@ impl HudArt {
             spec,
             atlas: Atlas::new(self.atlases_made, widest, tallest, area),
             framings,
-            reach,
             slots: vec![None; frames],
+            swept: HashMap::new(),
         });
         Ok(())
     }
@@ -350,15 +356,23 @@ impl Prepared {
         if let Some(slot) = self.slots[index] {
             return Ok(slot);
         }
-        let raster = fine_raster::rasterise(
-            &clip.frames[frame],
-            clip.bounds,
-            self.framings[clip_index],
-            self.reach,
-        )?;
+        let raster =
+            fine_raster::rasterise(&clip.frames[frame], clip.bounds, self.framings[clip_index])?;
         let slot = self.atlas.insert(&raster)?;
         self.slots[index] = Some(slot);
         Ok(slot)
+    }
+
+    /// The raster of the art of the frame at `index` among all frames, held in `slot`, swept by
+    /// `reach` fine texels, made now if it was not drawn before.
+    fn swept_slot(&mut self, index: usize, slot: Slot, reach: u32) -> Result<Slot, AtlasError> {
+        if let Some(&swept) = self.swept.get(&(index, reach)) {
+            return Ok(swept);
+        }
+        let raster = fine_raster::swept(&self.atlas.raster(slot), reach);
+        let swept = self.atlas.insert(&raster)?;
+        self.swept.insert((index, reach), swept);
+        Ok(swept)
     }
 }
 
@@ -459,16 +473,16 @@ pub struct ArtVertex {
     /// On a shadow quad the alpha of the shadow where the art covers nothing; 0 on the art's own
     /// quad.
     pub shadow: f32,
-    /// On a shadow quad how far the art is swept down and right, in framebuffer pixels; 0 on the
-    /// art's own quad.
-    pub reach: f32,
+    /// On a shadow quad where the swept raster lies relative to the quad's raster, in atlas
+    /// texels; 0 on the art's own quad.
+    pub swept_offset: [f32; 2],
 }
 
 impl ArtVertex {
     pub fn desc() -> wgpu::VertexBufferLayout<'static> {
         const ATTRS: [wgpu::VertexAttribute; 8] = wgpu::vertex_attr_array![
             0 => Float32x2, 1 => Float32x2, 2 => Float32x4, 3 => Float32, 4 => Float32,
-            5 => Float32, 6 => Float32, 7 => Float32
+            5 => Float32, 6 => Float32, 7 => Float32x2
         ];
         wgpu::VertexBufferLayout {
             array_stride: std::mem::size_of::<ArtVertex>() as wgpu::BufferAddress,
@@ -601,9 +615,10 @@ impl<'a> ArtBuilder<'a> {
         if crop(swept, [0.0; 4], clip).is_none() {
             return Ok(());
         }
+        let rasterise = |source| HudArtError::Rasterise { scale, source };
         let slot = prepared
             .slot(entry, frame.clip, frame.frame)
-            .map_err(|source| HudArtError::Rasterise { scale, source })?;
+            .map_err(rasterise)?;
         let lead = framing.lead as f32;
         let fine =
             |px: f32, edge: f32, origin: u32| origin as f32 + lead + (px - edge) * texels_per_px;
@@ -623,7 +638,7 @@ impl<'a> ArtBuilder<'a> {
             alpha,
             colour_weight: icon_brightness,
             shadow: 0.0,
-            reach: 0.0,
+            swept_offset: [0.0; 2],
         };
         if let Some((icon, icon_texels)) = crop(quad, texels_of(quad), clip) {
             push_quad(self.verts, icon.clip_edges(self.target), icon_texels, look);
@@ -631,10 +646,17 @@ impl<'a> ArtBuilder<'a> {
         if shadow_offset > 0.0
             && let Some((shadow, shadow_texels)) = crop(swept, texels_of(swept), clip)
         {
+            // Whole texels, at most half a texel (1/8 px at the largest size) from the offset.
+            let reach = (shadow_offset * texels_per_px).round() as u32;
+            let index = entry.first_frame + frame.frame;
+            let swept = prepared.swept_slot(index, slot, reach).map_err(rasterise)?;
             let shadow_look = ArtVertex {
                 colour_weight: SHADOW,
                 shadow: alpha * shadow::ALPHA,
-                reach: shadow_offset,
+                swept_offset: [
+                    swept.x as f32 - slot.x as f32,
+                    swept.y as f32 - slot.y as f32,
+                ],
                 ..look
             };
             push_quad(
@@ -790,6 +812,7 @@ pub(crate) mod test_support {
 mod tests {
     use serde_json::json;
 
+    use super::super::swept_reference;
     use super::test_support::{
         BOUNDS, MARKER_HEIGHT, ONE_FRAME_TYPE, TWO_FRAME_TYPE, clip, library, svg,
     };
@@ -1027,9 +1050,7 @@ mod tests {
     /// The atlas texel the raster of the only frame drawn so far starts at, past its lead.
     fn raster_corner(art: &HudArt) -> (f32, f32) {
         let atlas = art.atlas().unwrap();
-        let [slot] = atlas.slots() else {
-            panic!("one raster, got {:?}", atlas.slots());
-        };
+        let slot = atlas.slots().first().expect("a raster");
         (slot.x as f32 + 1.0, slot.y as f32 + 1.0)
     }
 
@@ -1212,13 +1233,15 @@ mod tests {
             let at = (600.0 + index as f32 * 10.37, 360.0 - index as f32 * 0.29);
             draw(&mut art, (1280, 720), frame, at, Look { size, ..PLAIN });
         }
-        assert_eq!(art.atlas().unwrap().slots().len(), 1);
+        // The raster and the swept ones of the reaches of 8, 9 and 11 texels (the sizes 1, 0.9
+        // and 0.731 at four texels a pixel and a shadow of two).
+        assert_eq!(art.atlas().unwrap().slots().len(), 1 + 3);
         let id = hud_marker_clip_id(TWO_FRAME_TYPE);
         for index in 0..2 {
             let other = art.frame(&id, index).unwrap();
             draw(&mut art, (1280, 720), other, (640.0, 360.0), PLAIN);
         }
-        assert_eq!(art.atlas().unwrap().slots().len(), 3);
+        assert_eq!(art.atlas().unwrap().slots().len(), 4 + 2 * 2);
     }
 
     #[test]
@@ -1230,7 +1253,7 @@ mod tests {
         let drawn = art.atlas().unwrap().id();
         art.prepare(spec(1.0, SHADOW_OFFSET)).unwrap();
         assert_eq!(art.atlas().unwrap().id(), drawn);
-        assert_eq!(art.atlas().unwrap().slots().len(), 1);
+        assert_eq!(art.atlas().unwrap().slots().len(), 2);
         let larger = RasterSpec {
             largest: LargestSizes {
                 markers: 1.5,
@@ -1326,7 +1349,7 @@ mod tests {
             let width = atlas.size().0;
             let ink: f32 = (slot.y..slot.y + slot.h)
                 .flat_map(|y| (slot.x..slot.x + slot.w).map(move |x| (x, y)))
-                .map(|(x, y)| f32::from(atlas.coverage()[(y * width + x) as usize][0]) / 255.0)
+                .map(|(x, y)| f32::from(atlas.texels()[(y * width + x) as usize]) / 255.0)
                 .sum();
             inks.push(ink / (OVERSAMPLE * OVERSAMPLE));
         }
@@ -1420,9 +1443,8 @@ mod tests {
         assert_eq!(art.frame_count(HUD_PLAYER_SET_CLIP_ID), Some(1));
     }
 
-    #[test]
-    #[ignore = "needs OPENFO4_INSTALL_DIR with the installed art manifest"]
-    fn every_installed_frame_rasterises_at_every_scale_and_its_raster_s_memory_is_printed() {
+    /// Every compass and player-set clip the install's art manifest holds.
+    fn installed_art() -> HudArt {
         let install = std::env::var(crate::assets::INSTALL_DIR_VAR).expect("OPENFO4_INSTALL_DIR");
         let root = format!("{install}/{}", crate::assets::layout::ASSETS_DIR);
         let library = ArtLibrary::load(std::path::Path::new(&root)).unwrap();
@@ -1430,7 +1452,13 @@ mod tests {
             .filter(|&marker_type| library.clip(&hud_marker_clip_id(marker_type)).is_some())
             .collect();
         let marker_height = crate::rendering::hud::CompassMarkerSettings::original().height();
-        let mut art = HudArt::load(&library, types.iter().copied(), marker_height).unwrap();
+        HudArt::load(&library, types, marker_height).unwrap()
+    }
+
+    #[test]
+    #[ignore = "needs OPENFO4_INSTALL_DIR with the installed art manifest"]
+    fn every_installed_frame_rasterises_at_every_scale_and_its_raster_s_memory_is_printed() {
+        let mut art = installed_art();
         let largest = crate::rendering::hud::CompassMarkerLaws::without_records().largest_sizes();
         let frames: Vec<ArtFrame> = art
             .by_id
@@ -1461,18 +1489,105 @@ mod tests {
             }
             builder.finish();
             let atlas = art.atlas().unwrap();
-            assert_eq!(atlas.slots().len(), frames.len());
-            // A coverage texel of four bytes and a distance texel of eight.
+            // Each frame's raster and its swept one, all at one reach.
+            assert_eq!(atlas.slots().len(), 2 * frames.len());
             let texels: u32 = atlas.slots().iter().map(|slot| slot.w * slot.h).sum();
-            let bytes_per_frame = f64::from(texels) * 12.0 / frames.len() as f64;
+            let bytes_per_frame = f64::from(texels) / frames.len() as f64;
             println!(
                 "{fb:?}: {} frames, {:.0} KiB of rasters a frame, atlas {:?} ({:.1} MiB)",
                 frames.len(),
                 bytes_per_frame / 1024.0,
                 atlas.size(),
-                f64::from(atlas.size().0 * atlas.size().1) * 12.0 / (1024.0 * 1024.0),
+                f64::from(atlas.size().0 * atlas.size().1) / (1024.0 * 1024.0),
             );
         }
+    }
+
+    /// How far a screen pixel's swept coverage may differ from the union of the art's fine
+    /// coverage shifted over the reach, at the reach of 1920 x 1080, 8 texels, where it needs no
+    /// rounding: the coverage is kept in bytes, and the geometric coverage the art is swept from
+    /// is rounded to one.
+    const INSTALLED_SWEPT_ERROR: f32 = 0.01;
+
+    #[test]
+    #[ignore = "needs OPENFO4_INSTALL_DIR with the installed art manifest"]
+    fn every_installed_frame_s_swept_shadow_is_the_union_of_the_art_shifted_over_the_reach() {
+        let mut art = installed_art();
+        let fb = (1920, 1080);
+        art.prepare(RasterSpec {
+            scale: 1.5,
+            shadow_offset: Layout::hud_stage(fb).s(shadow::QUAD_OFFSET_STAGE_PX),
+            largest: crate::rendering::hud::CompassMarkerLaws::without_records().largest_sizes(),
+        })
+        .unwrap();
+        let prepared = art.prepared.as_ref().unwrap();
+        // The rasters are made for the largest size, at `OVERSAMPLE` texels a pixel.
+        let sweep = prepared.spec.shadow_offset * OVERSAMPLE;
+        let per_px = OVERSAMPLE as usize;
+        let (mut worst, mut art_worst) = (0.0_f32, 0.0_f32);
+        let (mut art_off, mut frames) = (0_usize, 0_usize);
+        for (clip, &framing) in art.clips.iter().zip(&prepared.framings) {
+            for tree in &clip.frames {
+                let raster = fine_raster::rasterise(tree, clip.bounds, framing).unwrap();
+                let size = (raster.width as usize, raster.height as usize);
+                let lead = framing.lead as usize;
+                let means =
+                    |texels: &[f32]| swept_reference::pixel_means(texels, size, lead, per_px).2;
+                let made: Vec<f32> = fine_raster::swept(&raster, sweep.round() as u32)
+                    .coverage
+                    .iter()
+                    .map(|&byte| f32::from(byte) / 255.0)
+                    .collect();
+                let of_coverage = swept_reference::union_of_fine_coverage(&raster, sweep);
+                let (error, _) =
+                    swept_reference::differences(&means(&made), &means(&of_coverage), 0.0);
+                worst = worst.max(error);
+                let of_art =
+                    swept_reference::union_of_art(tree, clip.bounds, framing, sweep).unwrap();
+                let (error, off) =
+                    swept_reference::differences(&means(&made), &means(&of_art), 0.2);
+                art_worst = art_worst.max(error);
+                art_off += off;
+                frames += 1;
+            }
+        }
+        println!(
+            "{frames} frames, per screen pixel: worst {worst} from the union of the fine coverage; \
+             {art_worst} from the union of the art drawn {} times as fine, {art_off} pixels off by more than 0.2",
+            swept_reference::ART_SUBTEXELS
+        );
+        assert!(worst <= INSTALLED_SWEPT_ERROR, "worst pixel error {worst}");
+    }
+
+    #[test]
+    fn a_shadow_reads_the_swept_raster_of_its_frame_made_once_for_each_reach_in_whole_texels() {
+        let mut art = prepared(1.0, 1.6);
+        let frame = player_set(&art);
+        let drawn = draw(&mut art, (1280, 720), frame, (640.0, 360.0), PLAIN);
+        // 6.4 texels at four a pixel.
+        let reach = 6;
+        let atlas = art.atlas().unwrap();
+        let [own, swept] = atlas.slots() else {
+            panic!("a raster and its swept one, got {:?}", atlas.slots());
+        };
+        assert_eq!(
+            atlas.raster(*swept),
+            fine_raster::swept(&atlas.raster(*own), reach)
+        );
+        let offset = [swept.x as f32 - own.x as f32, swept.y as f32 - own.y as f32];
+        assert!(drawn.verts[..6].iter().all(|v| v.swept_offset == offset));
+        assert!(drawn.verts[6..].iter().all(|v| v.swept_offset == [0.0; 2]));
+        // The same reach again, from another place, makes nothing; another one makes a raster.
+        draw(&mut art, (1280, 720), frame, (700.0, 360.0), PLAIN);
+        assert_eq!(art.atlas().unwrap().slots().len(), 2);
+        let layout = Layout::hud_stage((1280, 720));
+        let mut verts = Vec::new();
+        let mut builder = ArtBuilder::new(&mut art, &mut verts, &layout, (1280, 720));
+        builder
+            .frame(frame, (640.0, 360.0), 0.5, 1.0, 1.0, WHOLE)
+            .unwrap();
+        builder.finish();
+        assert_eq!(art.atlas().unwrap().slots().len(), 3);
     }
 
     #[test]
@@ -1503,11 +1618,11 @@ mod tests {
         assert!(shadow_verts.iter().all(|v| v.colour_weight == 0.0
             && v.alpha == 0.5
             && v.shadow == 0.5 * shadow::ALPHA
-            && v.reach == SHADOW_OFFSET));
+            && v.swept_offset != [0.0; 2]));
         assert!(icon_verts.iter().all(|v| v.colour_weight == 1.0
             && v.alpha == 0.5
             && v.shadow == 0.0
-            && v.reach == 0.0));
+            && v.swept_offset == [0.0; 2]));
         for (shadow, icon) in shadow_verts.chunks(6).zip(icon_verts.chunks(6)) {
             assert_eq!(
                 shadow[0].slot, icon[0].slot,
@@ -1523,7 +1638,6 @@ mod tests {
         let drawn = draw(&mut art, (1280, 720), frame, (640.0, 360.0), PLAIN);
         let (icon, shadow) = (drawn.icon.unwrap().0, drawn.shadow.unwrap().0);
         assert_rect(shadow, [icon.x, icon.y, icon.w + 2.0, icon.h + 2.0]);
-        assert!(drawn.verts[..6].iter().all(|v| v.reach == 1.6));
     }
 
     #[test]
