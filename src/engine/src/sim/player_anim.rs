@@ -1717,4 +1717,44 @@ mod tests {
             );
         }
     }
+
+    /// The sprint widens the view only while the player sprints: the Pip-Boy session ends it at the
+    /// open although the keys stay held, and it resumes once the arm is down and the keys are
+    /// still held.
+    #[test]
+    fn the_sprint_widening_follows_the_player_acting_on_the_held_keys_through_the_pipboy() {
+        let mut sim = animated_player();
+        hold(
+            &mut sim,
+            PlayerInput {
+                sprint: true,
+                ..running(0.0)
+            },
+        );
+        sim.tick(FIXED_DT);
+        assert!(sim.player_sprints_forward());
+
+        sim.apply(SimCommand::PipBoy(PipBoyAction::Open));
+        assert!(!sim.player_sprints_forward(), "the open stills the player");
+        frames(&mut sim, 1.0);
+        assert!(!sim.player_sprints_forward(), "the Pip-Boy is up");
+
+        sim.apply(SimCommand::PipBoy(PipBoyAction::Close));
+        assert!(!sim.player_sprints_forward(), "the arm is not down yet");
+        frames(&mut sim, 1.0);
+        assert!(sim.player_sprints_forward(), "the keys are still held");
+    }
+
+    #[test]
+    fn a_sprint_without_forward_movement_does_not_widen_the_view() {
+        let mut sim = animated_player();
+        hold(
+            &mut sim,
+            PlayerInput {
+                sprint: true,
+                ..PlayerInput::default()
+            },
+        );
+        assert!(!sim.player_sprints_forward());
+    }
 }

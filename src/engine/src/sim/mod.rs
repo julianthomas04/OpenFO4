@@ -732,6 +732,13 @@ impl SimWorld {
         }
     }
 
+    /// Whether the player runs forward with the sprint toggle on, as the player acts on the input:
+    /// not while the Pip-Boy is open or its arm is not down, however the keys are held.
+    pub fn player_sprints_forward(&self) -> bool {
+        let input = self.walking_input();
+        input.sprint && input.move_dir.y > 0.0
+    }
+
     /// Whether `action` is an open or close press made while the arm raises or lowers the
     /// Pip-Boy; vanilla drops it without queueing it.
     pub fn ignores_pipboy_press(&self, action: &pipboy::PipBoyAction) -> bool {

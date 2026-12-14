@@ -1147,11 +1147,10 @@ impl State {
     }
 
     /// Sprint FOV widening: ramps the additive adjust toward its target. Gated on the sprint
-    /// toggle actually moving (W held), the proxy for FO4's sprint camera state.
+    /// toggle actually moving (W held), the proxy for FO4's sprint camera state, as the sim acts on
+    /// the keys: the Pip-Boy session stills the player and with it the widening.
     fn advance_fov_adjust(&mut self, dt: f32) {
-        let sprinting = self.input_mode == InputMode::Walk
-            && self.walk_keys.sprint_active
-            && self.walk_keys.forward;
+        let sprinting = self.input_mode == InputMode::Walk && self.sim.player_sprints_forward();
         let target = if sprinting { SPRINT_FOV_ADJUST } else { 0.0 };
         let max_step = FOV_ADJUST_PER_SEC * dt;
         self.fov_adjust = if (target - self.fov_adjust).abs() <= max_step {
