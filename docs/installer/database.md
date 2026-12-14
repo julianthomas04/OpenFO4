@@ -38,7 +38,7 @@ eight moon phases lasts) and `Moons`, which has a boolean for each of `Masser` a
 (for example `sky\stars.nif`) and is absent when the climate has none.
 
 `quests` rows carry the record's priority, its type name, its raw `flags` word and its story `event` (a four-character
-type, NULL for none). The tables that hang off a quest are `quest_text_globals`, `quest_stages`, `quest_log_entries`,
+type, NULL for none) and `quest_group`, its GNAM keyword (NULL for none). The tables that hang off a quest are `quest_text_globals`, `quest_stages`, `quest_log_entries`,
 `quest_objectives`, `quest_objective_targets` and `quest_aliases`. Log entries and objective targets are numbered by
 their own `id`, and `entry_index` and `ord` are positions in record order. Flag columns hold the raw word as read; the
 schema file names the bits.
@@ -49,19 +49,40 @@ the alias is `none`. An alias with two shapes stops the install. The data marks 
 fill count; such an alias is one row with kind `collection` and that count in `max_initial_fill`. `quest_alias_forms` holds what an alias hands to the reference it fills,
 by `kind`, and `quest_alias_linked_aliases` its keyword links.
 
+These QUST subrecords are not read, so their data is not in the database; the names are the ones Mutagen gives them:
+
+- `XNAM`, `QuestCompletionXp`: a global.
+- `LNAM`, `Location`: a location.
+- `SNAM`, `SwfFile`: the path of an swf file.
+- `FLTR`, `Filter`: a filter string.
+
 Every owner of conditions has its own table with the standard condition columns: `quest_dialogue_conditions`,
 `quest_event_conditions`, `quest_log_entry_conditions`, `quest_objective_target_conditions` and
-`quest_alias_conditions`. The last three are keyed by the row id of their owner.
+`quest_alias_conditions`. The last three are keyed by the row id of their owner. In every condition table, `param1_record`
+and `param2_record` are set only when the function's parameter is a record, as Mutagen's parameter types say; for any other
+parameter (a stage number, a packed event member, a variable name) they are NULL and `param*_num` or `param*_string` hold the value.
 
 `location_ref_entries` holds the reference lists of a location (`static`, `unique` and `persistent`). `is_actor` is 1
 for the actor-cell lists, 0 for the location-cell lists and NULL for the reference-cell lists.
-`placed_location_ref_types` holds the location reference types of each placed reference. Its job reads only the placed
-references, so reloading it leaves `cells` alone.
+Entries of an interior cell, which has no grid, carry (32767, 32767) in `grid_x` and `grid_y`.
+`placed_location_ref_types` holds the location reference types of each placed reference, including hazards and the other
+trap-kind references, which have no `placed_objects` row. Its job reads only the placed references, so reloading it leaves
+`cells` alone.
 
-`scenes.quest` is the scene's parent quest, NULL when the record names none.
+These LCTN subrecords are not read, so their data is not in the database. Each has an actor-cell (`AC..`) and a location-cell
+(`LC..`) form, and the encounter cell also a reference-cell (`RC..`) form; the names are the ones Mutagen gives them:
+
+- `LCID`, `ACID`, `LocationCellMarkerReference`: marker references.
+- `LCEC`, `ACEC`, `RCEC`, `LocationCellEncounterCell`: a location with a list of cell coordinates.
+- `LCEP`, `ACEP`, `LocationCellEnablePoint`: an actor and a reference with a cell grid.
+
+`scenes.quest` is the scene's parent quest, NULL when the record names none. `dialog_topics.quest` is the topic's quest, and
+`topic_infos` pairs each `dialog_responseses` row with the topic it sits under. `packages.owner_quest` is the quest a package
+belongs to, NULL when it names none. `globals.constant` is 1 for a global with the constant record flag.
 
 The story manager's `story_manager_nodes` holds one row per event, branch and quest node, told apart by `kind`; its
 `story_manager_node_quests` and `story_manager_node_conditions` hold a quest node's quests and every node's conditions.
+Both `hours_until_reset` columns hold the float as the file stores it, whereas Mutagen hands out the per-quest value divided by 24.
 `parent` is NULL for an event node, which names a fixed id that is no record, and `previous_sibling` is the stored link,
 which can name a node of another parent. `event` is the four-character code of an event node. A `GetEventData` condition
 stores the event function in the low 16 bits of `param1_num` and the two characters naming the event member in the high 16 bits.
