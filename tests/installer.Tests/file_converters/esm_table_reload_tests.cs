@@ -211,6 +211,33 @@ namespace InstallerTests
         }
 
         [Fact]
+        public async Task Reload_Cells_AddsTheLockColumnsAnOlderDatabaseLacks()
+        {
+            var before = Dump("SELECT form_key, lock_level, lock_key, lock_flags FROM placed_objects ORDER BY form_key");
+            Execute("ALTER TABLE placed_objects DROP COLUMN lock_level");
+            Execute("ALTER TABLE placed_objects DROP COLUMN lock_key");
+            Execute("ALTER TABLE placed_objects DROP COLUMN lock_flags");
+
+            await Reload("cells");
+
+            Assert.Equal(before, Dump("SELECT form_key, lock_level, lock_key, lock_flags FROM placed_objects ORDER BY form_key"));
+            Assert.Equal((long)LoadedFixtureDatabase.FixtureLockLevel, Scalar<long>("SELECT lock_level FROM placed_objects WHERE form_key = @key", new { key = _fixture.KeyOf("KeyLockedRef") }));
+        }
+
+        [Fact]
+        public async Task Reload_LeveledItems_AddsTheChanceNoneGlobalAndMaxCountColumnsAnOlderDatabaseLacks()
+        {
+            var before = Dump("SELECT form_key, chance_none_global, max_count, entries FROM leveled_items ORDER BY form_key");
+            Execute("ALTER TABLE leveled_items DROP COLUMN chance_none_global");
+            Execute("ALTER TABLE leveled_items DROP COLUMN max_count");
+
+            await Reload("leveled_items");
+
+            Assert.Equal(before, Dump("SELECT form_key, chance_none_global, max_count, entries FROM leveled_items ORDER BY form_key"));
+            Assert.Equal((long)LoadedFixtureDatabase.ListMaxCount, Scalar<long>("SELECT max_count FROM leveled_items WHERE form_key = @key", new { key = _fixture.KeyOf("ExtendedLeveledList") }));
+        }
+
+        [Fact]
         public async Task Reload_FailureInsideJob_RollsBackToThePreviousContents()
         {
             Execute("INSERT INTO records (form_key, record_type, editor_id, source_plugin) VALUES ('0FFFFF:Fixture.esm', 'STAT', 'Stale', 'Fixture.esm')");

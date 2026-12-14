@@ -537,6 +537,11 @@ namespace AssetConverter
             ("placed_objects", "item_count", "INTEGER"),
             ("placed_objects", "owner", "TEXT"),
             ("placed_objects", "leveled_item", "TEXT"),
+            ("placed_objects", "lock_level", "INTEGER"),
+            ("placed_objects", "lock_key", "TEXT"),
+            ("placed_objects", "lock_flags", "INTEGER"),
+            ("leveled_items", "chance_none_global", "TEXT"),
+            ("leveled_items", "max_count", "INTEGER"),
             ("items", "is_marker", "INTEGER DEFAULT 0"),
             ("cells", "is_worldspace_persistent_cell", "INTEGER DEFAULT 0"),
             ("cells", "lighting_template", "TEXT"),
@@ -806,6 +811,7 @@ namespace AssetConverter
             "light_end_distance_cap", "light_shadow_depth_bias", "light_near_clip",
             "light_volumetric_intensity", "record_flags", "ragdoll_pose", "water_currents",
             "item_count", "owner", "leveled_item",
+            "lock_level", "lock_key", "lock_flags",
         };
         public static readonly string[] PlacedTeleports =
         {
@@ -2148,6 +2154,20 @@ namespace AssetConverter
             }
         }
 
+        // XLOC of a reference: the lock level byte, the key and the flag byte. All null for a ref without XLOC. The record pads each
+        // byte to four, and the game's data leaves junk in the padding, so only the low byte of Mutagen's values is the stored value.
+        private readonly record struct PlacedLockFields(int? Level, string? Key, int? Flags)
+        {
+            private const int ByteMask = 0xFF;
+
+            public static PlacedLockFields From(IPlacedGetter obj)
+            {
+                if (obj is not IPlacedObjectGetter { Lock: { } lockData }) return default;
+                return new PlacedLockFields(
+                    (int)lockData.Level & ByteMask, lockData.Key.IsNull ? null : lockData.Key.FormKey.ToString(), (int)lockData.Flags & ByteMask);
+            }
+        }
+
         // XRGD ragdoll pose: one 28-byte entry per skeleton bone (bone id byte, 3 unused
         // bytes, 3 f32 position, 3 f32 euler rotation), serialized back to the raw layout.
         private static class PlacedRagdollPose
@@ -2208,6 +2228,7 @@ namespace AssetConverter
             public readonly byte[]? RagdollPose;
             public readonly string? WaterCurrents;
             public readonly PlacedItemFields Item;
+            public readonly PlacedLockFields Lock;
 
             public PlacedObjectRow(IPlacedGetter src, string cellFk, string? cellOwner, bool isPersistent,
                 string baseObj, float px, float py, float pz,
@@ -2217,6 +2238,7 @@ namespace AssetConverter
             {
                 Light = PlacedLightFields.From(src);
                 Item = PlacedItemFields.From(src, cellOwner);
+                Lock = PlacedLockFields.From(src);
                 RecordFlags = src.MajorRecordFlagsRaw;
                 RagdollPose = PlacedRagdollPose.From(src);
                 WaterCurrents = waterCurrents;
@@ -2246,7 +2268,8 @@ namespace AssetConverter
                 Light.RadiusOverride, Light.FovPlusMinus, Light.FadePlusMinus,
                 Light.EndDistanceCap, Light.ShadowDepthBias, Light.NearClip,
                 Light.VolumetricIntensity, RecordFlags, RagdollPose, WaterCurrents,
-                Item.ItemCount, Item.Owner, Item.LeveledItem
+                Item.ItemCount, Item.Owner, Item.LeveledItem,
+                Lock.Level, Lock.Key, Lock.Flags
             };
 
             public object?[] ToRecordValues() => new object?[] { FormKey, "REFR", EditorId, SourcePlugin };
@@ -2866,7 +2889,7 @@ namespace AssetConverter
                 OpenSound = record.OpenSound.IsNull ? (string?)null : record.OpenSound.FormKey.ToString(),
                 CloseSound = record.CloseSound.IsNull ? (string?)null : record.CloseSound.FormKey.ToString(),
                 Flags = SafeSerialize(record.Flags),
-                Items = SafeSerialize(record.Items?.Select(i => new { item = i.Item.Item.FormKey.ToString(), count = i.Item.Count }).ToList()),
+                Items = SafeSerialize(record.Items?.Select(ContainerEntryJson.Of).ToList()),
                 IsMarker = (record.MajorRecordFlagsRaw & 0x800000) != 0 ? 1 : 0
             }, transaction);
         }
@@ -3435,21 +3458,17 @@ namespace AssetConverter
     {
         protected override async Task ProcessSpecificRecordAsync(ILeveledItemGetter record, string formKey, SqliteConnection conn, SqliteTransaction transaction)
         {
-            const string sql = @"INSERT OR REPLACE INTO leveled_items (form_key, editor_id, chance_none, flags, entries)
-                VALUES (@FormKey, @EditorId, @ChanceNone, @Flags, @Entries)";
-            var entries = record.Entries?.Select(e => new
-            {
-                @ref = e.Data?.Reference.FormKey.ToString(),
-                level = (int)(e.Data?.Level ?? 0),
-                count = (int)(e.Data?.Count ?? 1)
-            }).ToList();
+            const string sql = @"INSERT OR REPLACE INTO leveled_items (form_key, editor_id, chance_none, flags, entries, chance_none_global, max_count)
+                VALUES (@FormKey, @EditorId, @ChanceNone, @Flags, @Entries, @ChanceNoneGlobal, @MaxCount)";
             await conn.ExecuteAsync(sql, new
             {
                 FormKey = formKey,
                 EditorId = record.EditorID,
                 ChanceNone = (int)Math.Round(record.ChanceNone.Value * 100),
                 Flags = SafeSerialize(record.Flags),
-                Entries = SafeSerialize(entries)
+                Entries = SafeSerialize(record.Entries?.Select(LeveledEntryJson.Of).ToList()),
+                ChanceNoneGlobal = record.Global.IsNull ? (string?)null : record.Global.FormKey.ToString(),
+                MaxCount = record.MaxCount.HasValue ? (int?)record.MaxCount.Value : null
             }, transaction);
         }
     }

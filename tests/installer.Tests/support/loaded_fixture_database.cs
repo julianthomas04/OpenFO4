@@ -333,6 +333,10 @@ namespace InstallerTests
         public const int ComponentCount = 3;
         public const int SecondComponentCount = 12;
         public const int LeveledListChanceNone = 80;
+        public const int EntryChanceNone = 30;
+        public const int ListMaxCount = 3;
+        public const LockLevel FixtureLockLevel = LockLevel.Advanced;
+        const int JunkPadding = 0x263600;
 
         static void DescribeItems(TinyPlugin plugin)
         {
@@ -373,6 +377,32 @@ namespace InstallerTests
             plugin.AddArmor("SilentArmor");
             plugin.AddLeveledItem("FixtureLeveledList");
             plugin.AddLeveledItem("ChanceLeveledList", list => list.ChanceNone = new Percent(LeveledListChanceNone / 100.0));
+            plugin.AddGlobal("ChanceNoneGlobal", mod => new GlobalFloat(mod) { Data = 0.25f });
+            plugin.AddLeveledItem("ExtendedLeveledList", list =>
+            {
+                list.Global.FormKey = plugin.FormKeyOf("ChanceNoneGlobal");
+                list.MaxCount = ListMaxCount;
+                list.Entries =
+                [
+                    LeveledEntryOf(plugin, "PlainMisc", level: 1, count: 2, chanceNone: EntryChanceNone),
+                    LeveledEntryOf(plugin, "PlainMisc", level: 5, count: 1, chanceNone: 0),
+                ];
+            });
+            plugin.AddKey("FixtureKey");
+        }
+
+        static LeveledItemEntry LeveledEntryOf(TinyPlugin plugin, string itemEditorId, short level, short count, double chanceNone)
+        {
+            var data = new LeveledItemEntryData { Level = level, Count = count, ChanceNone = new Percent(chanceNone / 100.0) };
+            data.Reference.FormKey = plugin.FormKeyOf(itemEditorId);
+            return new LeveledItemEntry { Data = data };
+        }
+
+        static LockData LockOf(TinyPlugin plugin, string? keyEditorId)
+        {
+            var data = new LockData { Level = FixtureLockLevel, Flags = LockData.Flag.LeveledLock };
+            if (keyEditorId != null) data.Key.FormKey = plugin.FormKeyOf(keyEditorId);
+            return data;
         }
 
         static GenderedItem<ArmorModel?> WorldModelOf(string model) =>
@@ -583,6 +613,9 @@ namespace InstallerTests
             plugin.PlaceInExterior("NpcOwnedRef", "PlainMisc", r => r.Ownership = OwnershipOf(plugin, "OwnerNpc"));
             plugin.PlaceInExterior("FactionOwnedRef", "PlainMisc", r => r.Ownership = OwnershipOf(plugin, "OwnerFaction"));
             plugin.PlaceInExterior("LeveledRef", "PlainMisc", r => r.LeveledItemBaseObject.FormKey = plugin.FormKeyOf("FixtureLeveledList"));
+            plugin.PlaceInExterior("KeyLockedRef", "PlainMisc", r => r.Lock = LockOf(plugin, "FixtureKey"));
+            plugin.PlaceInExterior("KeylessLockedRef", "PlainMisc", r => r.Lock = LockOf(plugin, null));
+            plugin.PlaceInExterior("JunkPaddedLockRef", "PlainMisc", r => r.Lock = new LockData { Level = (LockLevel)(JunkPadding | (int)FixtureLockLevel), Flags = (LockData.Flag)JunkPadding });
         }
 
         static LayerHeader LayerOf(TinyPlugin plugin, Quadrant quadrant, ushort layerNumber)

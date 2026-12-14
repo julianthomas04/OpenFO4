@@ -41,6 +41,9 @@ namespace InstallerTests
         public long? ItemCount { get; init; }
         public string? Owner { get; init; }
         public string? LeveledItem { get; init; }
+        public long? LockLevel { get; init; }
+        public string? LockKey { get; init; }
+        public long? LockFlags { get; init; }
     }
 
     public sealed class CellRow

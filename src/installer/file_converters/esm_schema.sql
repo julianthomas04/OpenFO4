@@ -128,6 +128,9 @@ CREATE TABLE IF NOT EXISTS placed_objects (
     item_count INTEGER,                 -- XCNT: stack count of the reference, NULL when absent
     owner TEXT,                         -- effective owner form_key (NPC or faction): the ref's XOWN, else the cell's; NULL when unowned
     leveled_item TEXT,                  -- XLIB: leveled item form_key the ref stands for, NULL when absent
+    lock_level INTEGER,                 -- XLOC: raw lock level byte, NULL when the ref has no XLOC
+    lock_key TEXT,                      -- XLOC: key form_key, NULL when the ref has no XLOC or names no key
+    lock_flags INTEGER,                 -- XLOC: raw flag byte (LeveledLock 0x1), NULL when the ref has no XLOC
     extra_data TEXT                     -- JSON
 );
 
@@ -1080,7 +1083,7 @@ CREATE TABLE IF NOT EXISTS containers (
     open_sound TEXT,
     close_sound TEXT,
     flags TEXT,                         -- JSON
-    items TEXT,                         -- JSON: Default inventory
+    items TEXT,                         -- JSON: Default inventory [{item, count, owner?, owner_global?, owner_rank?, condition?}, ...]
     is_marker INTEGER DEFAULT 0         -- ESM major record flag 0x800000
 );
 
@@ -1184,7 +1187,9 @@ CREATE TABLE IF NOT EXISTS leveled_items (
     editor_id TEXT,
     chance_none INTEGER DEFAULT 0,
     flags TEXT,                         -- JSON
-    entries TEXT                        -- JSON: [{ref, level, count}, ...]
+    entries TEXT,                       -- JSON: [{ref, level, count, chance_none?}, ...]
+    chance_none_global TEXT,            -- LVLG: global form_key standing for the list's chance none, NULL when absent
+    max_count INTEGER                   -- LVLM: maximum item count of a roll, NULL when absent
 );
 
 CREATE TABLE IF NOT EXISTS leveled_npcs (

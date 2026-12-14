@@ -212,6 +212,44 @@ namespace InstallerTests
         public void PlacedObject_WithoutLeveledItemLink_LeavesColumnNull() =>
             Assert.Null(Placed("PlainRef").LeveledItem);
 
+        [Fact]
+        public void PlacedObject_WithLock_StoresTheRawLevelKeyAndFlags()
+        {
+            var row = Placed("KeyLockedRef");
+
+            Assert.Equal((long)LoadedFixtureDatabase.FixtureLockLevel, row.LockLevel);
+            Assert.Equal(db.KeyOf("FixtureKey"), row.LockKey);
+            Assert.Equal((long)LockData.Flag.LeveledLock, row.LockFlags);
+        }
+
+        [Fact]
+        public void PlacedObject_WithLockWithoutKey_LeavesTheKeyNull()
+        {
+            var row = Placed("KeylessLockedRef");
+
+            Assert.Equal((long)LoadedFixtureDatabase.FixtureLockLevel, row.LockLevel);
+            Assert.Null(row.LockKey);
+        }
+
+        [Fact]
+        public void PlacedObject_WithJunkInTheLockPadding_StoresOnlyTheLowBytes()
+        {
+            var row = Placed("JunkPaddedLockRef");
+
+            Assert.Equal((long)LoadedFixtureDatabase.FixtureLockLevel, row.LockLevel);
+            Assert.Equal(0L, row.LockFlags);
+        }
+
+        [Fact]
+        public void PlacedObject_WithoutLock_LeavesEveryLockColumnNull()
+        {
+            var row = Placed("PlainRef");
+
+            Assert.Null(row.LockLevel);
+            Assert.Null(row.LockKey);
+            Assert.Null(row.LockFlags);
+        }
+
         static float[] ReadFloats(ReadOnlySpan<byte> bytes) =>
             [BitConverter.ToSingle(bytes[..4]), BitConverter.ToSingle(bytes[4..8]), BitConverter.ToSingle(bytes[8..12])];
     }

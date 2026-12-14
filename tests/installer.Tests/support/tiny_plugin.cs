@@ -189,6 +189,13 @@ namespace InstallerTests
             return record;
         }
 
+        public Key AddKey(string editorId)
+        {
+            var record = _mod.Keys.AddNew(editorId);
+            Register(editorId, record.FormKey);
+            return record;
+        }
+
         public LeveledItem AddLeveledItem(string editorId, Action<LeveledItem>? configure = null)
         {
             var record = _mod.LeveledItems.AddNew(editorId);
