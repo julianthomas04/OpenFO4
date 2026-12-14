@@ -291,10 +291,16 @@ impl<'a> Ctx<'a> {
     }
 }
 
-/// Marks `id` reached and activates it if needed (see [`ensure_active`]), then advances it by `dt`.
+/// Marks `id` reached and activates it if needed (see [`ensure_active`]), then advances it by `dt`
+/// unless this pass advanced it already: a node that several active parents reach advances once,
+/// as the run cycle under vanilla's running jump keeps its ground rate in the air.
 pub(super) fn visit(ctx: &mut Ctx<'_>, id: NodeId, dt: f32) {
+    let state = &ctx.states[id.index()];
+    let advanced = state.active && state.last_pass == ctx.pass;
     ensure_active(ctx, id);
-    advance(ctx, id, dt);
+    if !advanced {
+        advance(ctx, id, dt);
+    }
 }
 
 /// Marks `id` reached; applies its bindings in the time-advancing pass, and activates it with

@@ -380,6 +380,20 @@ fn blend_into_itself(
     true
 }
 
+/// The layer indices of `targets` (from [`borrow_targets`]), those whose output counts first, each
+/// group in stack order. A node that several layers reach advances in the first one only, so its
+/// events and annotations must not be raised in a layer whose output is discarded.
+fn counted_layers_first(targets: &[(usize, bool)]) -> impl Iterator<Item = usize> + '_ {
+    let layers_where = move |counted: bool| {
+        targets
+            .iter()
+            .enumerate()
+            .filter(move |&(_, &(_, keep_output))| keep_output == counted)
+            .map(|(layer, _)| layer)
+    };
+    layers_where(true).chain(layers_where(false))
+}
+
 pub(super) fn advance_machine(ctx: &mut Ctx<'_>, id: NodeId, machine: &StateMachineNode, dt: f32) {
     if let Some(current) = fades(ctx, id).current()
         && let Some((to, transition)) = find_transition(ctx, machine, current, None)
@@ -389,7 +403,8 @@ pub(super) fn advance_machine(ctx: &mut Ctx<'_>, id: NodeId, machine: &StateMach
     fades(ctx, id).advance(dt);
     end_retired(ctx, id);
     let targets = borrow_targets(ctx, id);
-    for (layer, &(target, keep_output)) in targets.iter().enumerate() {
+    for layer in counted_layers_first(&targets) {
+        let (target, keep_output) = targets[layer];
         let mark = ctx.output_mark();
         in_layer(ctx, id, layer, |ctx| {
             visit(ctx, machine.states[target], 0.0);
@@ -538,7 +553,8 @@ pub(super) fn advance_selector(ctx: &mut Ctx<'_>, id: NodeId, selector: &Selecto
     }
     fades(ctx, id).advance(dt);
     let targets = borrow_targets(ctx, id);
-    for &(target, keep_output) in &targets {
+    for layer in counted_layers_first(&targets) {
+        let (target, keep_output) = targets[layer];
         let mark = ctx.output_mark();
         visit(ctx, selector.generators[target], dt);
         if !keep_output {
