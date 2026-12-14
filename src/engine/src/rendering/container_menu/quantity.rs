@@ -270,7 +270,7 @@ mod tests {
             menu.thumb_left(&quantity)
         };
 
-        assert_eq!(menu.label_text, "QUANTITY");
+        assert_eq!(menu.label_text, layout.translate_text("$QUANTITY").unwrap());
         assert!((at(10) + menu.thumb.bounds().width() - track.max.x).abs() < 1e-3);
         assert!(at(1) > track.min.x && at(1) < at(10));
         assert_eq!(menu.click(menu.arrows[1].hit.center()), Some(1));

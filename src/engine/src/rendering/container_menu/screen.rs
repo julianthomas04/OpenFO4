@@ -681,9 +681,16 @@ mod tests {
                 opacity: 1.0,
             },
         );
-        let mut screen =
-            ContainerMenuScreen::new(fonts, art, layout, &colours, SafeZone { x: 0.0, y: 0.0 })
-                .unwrap();
+        let translated = |key: &str| layout.translate_text(key).unwrap();
+        let hint = |key: &str| translated(key).to_uppercase();
+        let mut screen = ContainerMenuScreen::new(
+            fonts,
+            art,
+            Arc::clone(&layout),
+            &colours,
+            SafeZone { x: 0.0, y: 0.0 },
+        )
+        .unwrap();
         let player = stacks(&[("Flux Gizmo", 3)]);
         let container = stacks(&[("Quill Sprocket", 1), ("Zeta Coil", 12)]);
         let snapshot =
@@ -694,20 +701,20 @@ mod tests {
 
         let shown = texts(&frame.output);
         for expected in [
-            "MY INVENTORY",
-            "Test Bin",
-            "Flux Gizmo (3)",
-            "Quill Sprocket",
-            "Zeta Coil (12)",
-            "37/210 (+1)",
-            "120",
-            "TAKE",
-            "TAKE ALL",
-            "STORE ALL JUNK",
-            "EXIT",
+            translated("$INVENTORYMine"),
+            "Test Bin".to_owned(),
+            "Flux Gizmo (3)".to_owned(),
+            "Quill Sprocket".to_owned(),
+            "Zeta Coil (12)".to_owned(),
+            "37/210 (+1)".to_owned(),
+            "120".to_owned(),
+            hint("$TAKE"),
+            hint("$TAKE ALL"),
+            hint("$StoreAllJunk"),
+            hint("$EXIT"),
         ] {
             assert!(
-                shown.iter().any(|text| text == expected),
+                shown.iter().any(|text| *text == expected),
                 "{expected} in {shown:?}"
             );
         }
@@ -725,13 +732,22 @@ mod tests {
         frame.output.textures_delta.clear();
 
         let shown = texts(&frame.output);
-        for expected in ["QUANTITY", "7", "37/210 (+7)", "ACCEPT", "CANCEL"] {
+        for expected in [
+            translated("$QUANTITY"),
+            "7".to_owned(),
+            "37/210 (+7)".to_owned(),
+            hint("$ACCEPT"),
+            hint("$CANCEL"),
+        ] {
             assert!(
-                shown.iter().any(|text| text == expected),
+                shown.iter().any(|text| *text == expected),
                 "{expected} in {shown:?}"
             );
         }
-        assert!(!shown.iter().any(|text| text == "TAKE ALL"), "{shown:?}");
+        assert!(
+            !shown.iter().any(|text| *text == hint("$TAKE ALL")),
+            "{shown:?}"
+        );
         assert_eq!(glyph_meshes(&frame.output), 0, "the card hides");
     }
 }
