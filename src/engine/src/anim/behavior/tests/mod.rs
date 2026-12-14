@@ -6,6 +6,7 @@ mod linking;
 mod modifiers;
 mod playback;
 mod reporting;
+mod sharing;
 mod state_machines;
 mod swapping;
 mod tagging;
