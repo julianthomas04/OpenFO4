@@ -58,36 +58,43 @@ impl SimWorld {
     /// a dropped stack waits until the world took it ([`Self::confirm_item_drop`]), because the
     /// units return to the inventory when the world refuses the drop.
     pub(in crate::sim) fn record_inventory_event(&mut self, event: InventoryEvent) {
-        if matches!(event, InventoryEvent::Added { .. }) {
-            self.raise_engine_story_event(|sim| sim.item_story_event(&event));
+        match &event {
+            InventoryEvent::Added { form_key, count } => {
+                self.raise_engine_story_event(|sim| {
+                    sim.item_story_event(
+                        ADD_ITEM_TO_PLAYER,
+                        form_key,
+                        *count,
+                        rules::acquire_type_of_pickup(),
+                    )
+                });
+            }
+            // A drop raises its event in `confirm_item_drop`; the remove type of a store in a
+            // container is unmeasured, so a store raises none yet.
+            InventoryEvent::Dropped { .. } | InventoryEvent::Stored { .. } => {}
         }
         self.inventory_events.push(event);
     }
 
     /// Raises `REMP` for a stack the world took after the player dropped it.
     pub fn confirm_item_drop(&mut self, form_key: &str, count: u32) {
-        let dropped = InventoryEvent::Dropped {
-            form_key: form_key.to_owned(),
-            count,
-        };
-        self.raise_engine_story_event(|sim| sim.item_story_event(&dropped));
-    }
-
-    fn item_story_event(&self, event: &InventoryEvent) -> StoryEvent {
-        let (code, form_key, count, first_value) = match event {
-            InventoryEvent::Added { form_key, count } => (
-                ADD_ITEM_TO_PLAYER,
-                form_key,
-                *count,
-                rules::acquire_type_of_pickup(),
-            ),
-            InventoryEvent::Dropped { form_key, count } => (
+        self.raise_engine_story_event(|sim| {
+            sim.item_story_event(
                 REMOVE_ITEM_FROM_PLAYER,
                 form_key,
-                *count,
+                count,
                 rules::remove_type_of_drop(),
-            ),
-        };
+            )
+        });
+    }
+
+    fn item_story_event(
+        &self,
+        code: StoryEventCode,
+        form_key: &str,
+        count: u32,
+        first_value: i32,
+    ) -> StoryEvent {
         let record = self
             .pipboy
             .catalog
@@ -96,7 +103,7 @@ impl SimWorld {
         StoryEvent {
             r1: Some(player()),
             f1: Some(FormRef {
-                key: form_key.clone(),
+                key: form_key.to_owned(),
                 record,
             }),
             v1: Some(first_value),

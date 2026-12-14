@@ -3,7 +3,7 @@
 //! and draws from [`QuickLootSnapshot`]; the contents live in the container store.
 
 use super::containers::ContainerTakeError;
-use super::inventory::InventoryItem;
+use super::inventory::{InventoryItem, ItemId};
 use super::{InventoryEvent, SimWorld};
 use crate::utils::warn_once;
 
@@ -109,6 +109,14 @@ impl SimWorld {
         self.containers.record(base)?.name.as_deref()
     }
 
+    /// The reference key and name of the container looked into, if any.
+    pub(super) fn looked_into(&self) -> Option<(&str, &str)> {
+        self.quick_loot
+            .looked_into
+            .as_ref()
+            .map(|looked_into| (looked_into.ref_key.as_str(), looked_into.name.as_str()))
+    }
+
     /// The list of the container looked into, if any.
     pub fn quick_loot(&self) -> Option<QuickLootSnapshot<'_>> {
         let looked_into = self.quick_loot.looked_into.as_ref()?;
@@ -177,18 +185,45 @@ impl SimWorld {
             .get(selected)
             .ok_or_else(|| QuickLootTakeError::Empty(ref_key.to_owned()))?;
         let (item, count) = (stack.id, stack.count);
+        self.take_stack(ref_key, item, count)?;
+        Ok(())
+    }
+
+    /// Moves `count` units of the stack `item` out of the container `ref_key` into what the
+    /// player holds, as a pickup does, with its event; the list looked into follows (see
+    /// [`Self::container_contents_changed`]). On `Err` nothing changed.
+    pub(super) fn take_stack(
+        &mut self,
+        ref_key: &str,
+        item: ItemId,
+        count: u32,
+    ) -> Result<(), ContainerTakeError> {
         let (remaining, form_key) = self.containers.without_units(ref_key, item, count)?;
-        self.grant_units(&form_key, count)
-            .map_err(ContainerTakeError::from)?;
-        let rows = remaining.items.len();
+        self.grant_units(&form_key, count)?;
         self.containers.commit(ref_key, remaining);
         self.inventory_events
             .push(InventoryEvent::Added { form_key, count });
-        if let Some(looked_into) = self.quick_loot.looked_into.as_mut() {
-            looked_into.selected = selected.min(rows.saturating_sub(1));
-        }
-        self.quick_loot.changed();
+        self.container_contents_changed(ref_key);
         Ok(())
+    }
+
+    /// The contents of `ref_key` changed: when it is the container looked into, its selection stays
+    /// on its row, or on the last one when the bottom stack went, and the list shows anew.
+    pub(super) fn container_contents_changed(&mut self, ref_key: &str) {
+        let rows = self
+            .containers
+            .filled(ref_key)
+            .map_or(0, |contents| contents.items.len());
+        let Some(looked_into) = self
+            .quick_loot
+            .looked_into
+            .as_mut()
+            .filter(|looked_into| looked_into.ref_key == ref_key)
+        else {
+            return;
+        };
+        looked_into.selected = looked_into.selected.min(rows.saturating_sub(1));
+        self.quick_loot.changed();
     }
 }
 

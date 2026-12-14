@@ -14,6 +14,7 @@ pub mod collision_repose;
 mod command_budget;
 pub mod commands;
 pub mod dev_equip;
+pub mod container_menu;
 pub mod container_overrides;
 pub mod containers;
 mod drop_body_log;
@@ -303,6 +304,7 @@ pub struct SimWorld {
     player_animation: Option<Box<player_anim::PlayerAnimation>>,
     containers: containers::ContainerStore,
     quick_loot: quick_loot::QuickLoot,
+    container_menu: Option<container_menu::ContainerMenuSession>,
 }
 
 impl SimWorld {
@@ -335,6 +337,7 @@ impl SimWorld {
             player_animation: None,
             containers: containers::ContainerStore::default(),
             quick_loot: quick_loot::QuickLoot::default(),
+            container_menu: None,
         }
     }
 
@@ -389,7 +392,18 @@ impl SimWorld {
 
     /// The menu open over the world, if any.
     pub fn open_menu(&self) -> Option<menu::Menu> {
-        self.pipboy.open.then_some(menu::Menu::PipBoy)
+        if self.pipboy.open {
+            Some(menu::Menu::PipBoy)
+        } else {
+            self.container_menu.as_ref().map(|_| menu::Menu::Container)
+        }
+    }
+
+    /// The player lets go of a carried body while a menu is open; the player stands still through\n    /// pipboy_holds_player.
+    fn hold_for_open_menu(&mut self) {
+        if self.open_menu().is_some() {
+            self.physics.release(ReleaseReason::MenuOpened);
+        }
     }
 
     /// The seconds of world time a frame of `dt` seconds carries: none while the Pip-Boy pauses
@@ -730,6 +744,10 @@ impl SimWorld {
     }
 
     fn apply_pipboy(&mut self, action: pipboy::PipBoyAction) {
+        if action == pipboy::PipBoyAction::Open && self.container_menu.is_some() {
+            tracing::warn!("sim: the Pip-Boy does not open over the container screen");
+            return;
+        }
         let open_or_close = matches!(
             action,
             pipboy::PipBoyAction::Open | pipboy::PipBoyAction::Close
@@ -769,9 +787,7 @@ impl SimWorld {
                 count: stack.count,
             });
         }
-        if self.open_menu().is_some() {
-            self.physics.release(ReleaseReason::MenuOpened);
-        }
+        self.hold_for_open_menu();
     }
 
     /// The latest player input as the player acts on it: the keys the player holds stay in
@@ -2748,9 +2764,9 @@ mod item_pickup_tests {
             .drain_inventory_events()
             .iter()
             .map(|event| match event {
-                InventoryEvent::Added { count, .. } | InventoryEvent::Dropped { count, .. } => {
-                    *count
-                }
+                InventoryEvent::Added { count, .. }
+                | InventoryEvent::Dropped { count, .. }
+                | InventoryEvent::Stored { count, .. } => *count,
             })
             .collect();
         assert_eq!(counts, [1, 1, 2]);

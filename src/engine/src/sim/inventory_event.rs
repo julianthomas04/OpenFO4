@@ -4,8 +4,19 @@ use super::inventory::InventoryError;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum InventoryEvent {
-    Added { form_key: String, count: u32 },
-    Dropped { form_key: String, count: u32 },
+    Added {
+        form_key: String,
+        count: u32,
+    },
+    Dropped {
+        form_key: String,
+        count: u32,
+    },
+    /// Units the player put into a container; they never enter the world.
+    Stored {
+        form_key: String,
+        count: u32,
+    },
 }
 
 /// Why units could not join the inventory.

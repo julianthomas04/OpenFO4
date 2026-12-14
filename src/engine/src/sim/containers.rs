@@ -10,7 +10,7 @@ use crate::random::{SplitMix64, roll_seed};
 use crate::utils::warn_once;
 
 use super::container_overrides::ContainerOverrides;
-use super::inventory::{Inventory, ItemId, RemoveError};
+use super::inventory::{Inventory, InventoryError, ItemDefinition, ItemId, RemoveError};
 use super::inventory_event::ItemGrantError;
 use super::pipboy::PipBoyCatalog;
 use super::refr_entity_id;
@@ -73,6 +73,14 @@ pub enum ContainerTakeError {
     Remove(#[from] RemoveError),
     #[error(transparent)]
     Grant(#[from] ItemGrantError),
+}
+
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+pub enum ContainerStoreError {
+    #[error("container {0} has not been looked into")]
+    NotFilled(String),
+    #[error(transparent)]
+    Inventory(#[from] InventoryError),
 }
 
 /// The contents of every placed container looked into this session, by reference key.
@@ -181,6 +189,23 @@ impl ContainerStore {
         let mut remaining = inventory.clone();
         remaining.remove_units(item, count)?;
         Ok((remaining, form_key))
+    }
+
+    /// The contents of `ref_key` with `count` units of `definition` added as
+    /// [`Inventory::add_units`] adds them; the store is unchanged until [`commit`](Self::commit).
+    pub(super) fn with_units(
+        &self,
+        ref_key: &str,
+        definition: &ItemDefinition,
+        count: u32,
+    ) -> Result<Inventory, ContainerStoreError> {
+        let mut contents = self
+            .inventories
+            .get(ref_key)
+            .ok_or_else(|| ContainerStoreError::NotFilled(ref_key.to_owned()))?
+            .clone();
+        contents.add_units(definition, count)?;
+        Ok(contents)
     }
 
     pub(super) fn commit(&mut self, ref_key: &str, contents: Inventory) {

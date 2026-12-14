@@ -1657,8 +1657,8 @@ impl State {
     /// Gives back the units of every drop the world never took, then handles every inventory
     /// event of the sim, whatever an earlier one did: a taken item plays its pick-up sound, a
     /// dropped stack goes into the world, plays its put-down sound and raises its story event
-    /// once the world accepted it. An audio error is fatal, as for footsteps, and returned after
-    /// the last event.
+    /// once the world accepted it, and a stored one plays its put-down sound. An audio error is
+    /// fatal, as for footsteps, and returned after the last event.
     fn drain_inventory_events(&mut self) -> Result<(), AudioError> {
         return_abandoned(self.streamer.take_abandoned_drops(), |form_key, count| {
             self.sim.restore_units(form_key, count)
@@ -1677,6 +1677,7 @@ impl State {
                     }
                     took
                 }
+                InventoryEvent::Stored { .. } => true,
             };
             if world_took_it {
                 self.play_item_sound(&event)
@@ -4697,7 +4698,9 @@ impl State {
         let mut hud_snapshot = self.sim.hud_snapshot();
         hud_snapshot.visible = self.hud_shown(&hud_snapshot);
         match open_menu {
-            Some(Menu::PipBoy) => {
+            // Assumption, unmeasured, pending vanilla capture: over the container screen the HUD
+            // holds what it holds over the Pip-Boy.
+            Some(Menu::PipBoy | Menu::Container) => {
                 self.hud.update_over_pipboy(
                     &hud_snapshot,
                     dt,
@@ -5258,6 +5261,7 @@ impl State {
     pub fn handle_menu_event(&mut self, menu: Menu, event: &winit::event::WindowEvent) -> bool {
         match menu {
             Menu::PipBoy => self.handle_pipboy_event(event),
+            Menu::Container => false,
         }
     }
 
