@@ -23,10 +23,10 @@ use self::entry_text::{EntryFlags, list_entry_text};
 use self::favourites::{Favourites, FavouritesOutcome};
 use self::quantity::{Quantity, QuantityOutcome};
 use crate::assets::pipboy_art::Icon;
-use crate::rendering::pipboy::scrolling_list::{ListEvent, ListState, ListView};
 use crate::rendering::pipboy::tab::{
     BottomBar, ButtonHint, HintKey, InputResult, NavInput, Tab, TabContext,
 };
+use crate::rendering::scaleform::scrolling_list::{ListEvent, ListState, ListView};
 use crate::sim::inventory::{Inventory, InventoryCategory, InventoryItem, ItemDetails, SortMode};
 use crate::sim::pipboy::{PipBoyAction, PipBoyModel, PipBoySnapshot};
 

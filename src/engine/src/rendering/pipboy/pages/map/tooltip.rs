@@ -6,11 +6,11 @@ use egui::{Pos2, Rect, Vec2};
 
 use super::layout::MOVIE;
 use crate::assets::pipboy_art::{FixedArt, Icon};
-use crate::rendering::pipboy::scaleform_text::{
+use crate::rendering::pipboy::tab::TabContext;
+use crate::rendering::scaleform::scaleform_text::{
     FieldSpec, TextAutoSize, natural_width, text_height,
 };
-use crate::rendering::pipboy::shapes::OutlinedShape;
-use crate::rendering::pipboy::tab::TabContext;
+use crate::rendering::scaleform::shapes::OutlinedShape;
 use crate::sim::pipboy::{MapMarker, Settlement};
 use crate::ui_layout::scaleform_text::AutoSize;
 use crate::ui_layout::{

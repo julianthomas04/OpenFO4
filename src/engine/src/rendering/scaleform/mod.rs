@@ -1,0 +1,10 @@
+//! The game's Scaleform widgets drawn with egui, each laid out from a movie's layout document:
+//! shared by every menu painted as an egui overlay.
+
+pub mod art;
+pub mod fonts;
+pub mod hint_bar;
+pub mod paint;
+pub mod scaleform_text;
+pub mod scrolling_list;
+pub mod shapes;

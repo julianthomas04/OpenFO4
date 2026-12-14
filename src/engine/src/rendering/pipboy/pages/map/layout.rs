@@ -5,7 +5,7 @@ use egui::{Pos2, Rect, Vec2};
 
 use super::tooltip::{self, TooltipLayout};
 use super::view::{ClampInset, MarkerScales, ModeParams, PanGutters, Rules};
-use crate::rendering::pipboy::shapes::{OutlinedShape, rect_of};
+use crate::rendering::scaleform::shapes::{OutlinedShape, rect_of};
 use crate::ui_layout::{
     BoundsKey, LiteralKey, ModuleKeys, NumberKey, PlacementKey, ShapeKey, TranslateKey, UiLayout,
     UiLayoutError, key_check_fields,
@@ -264,7 +264,7 @@ mod tests {
         let layout = MapLayout::resolve(&installed).unwrap();
         for (params, keys) in [(&layout.world, &WORLD), (&layout.local, &LOCAL)] {
             let fill =
-                crate::rendering::pipboy::shapes::edge_rect(&installed, &keys.window).unwrap();
+                crate::rendering::scaleform::shapes::edge_rect(&installed, &keys.window).unwrap();
             crate::ui_layout::test_support::assert_all_close(
                 &[
                     params.window.min.x,

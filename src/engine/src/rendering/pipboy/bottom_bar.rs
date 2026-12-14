@@ -4,14 +4,14 @@
 use egui::{Pos2, Vec2};
 
 use super::SET_TEXT;
-use super::scaleform_text::{FieldSpec, TextAutoSize};
-use super::shapes::{Meter, MeterKeys, OutlinedShape, Shade};
 use super::summary::{
     CURRENT_HP_GAIN, TypeTotal, equipped_damage, floored, type_icon_frame, type_number,
     worn_resistance,
 };
 use super::tab::{BottomBar, TabContext};
 use crate::assets::pipboy_art::Icon;
+use crate::rendering::scaleform::scaleform_text::{FieldSpec, TextAutoSize};
+use crate::rendering::scaleform::shapes::{Meter, MeterKeys, OutlinedShape, Shade};
 use crate::sim::inventory::InventoryCategory;
 use crate::sim::world_clock::{GAME_YEAR_BASE, GameClock};
 use crate::ui_layout::set_text::SetTextRules;

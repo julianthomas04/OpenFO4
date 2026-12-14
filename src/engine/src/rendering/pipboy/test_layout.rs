@@ -9,7 +9,7 @@ use super::pages::{
     LEVEL_UP_TRANSLATIONS, data_quests, data_stats, data_workshops, inv, level_up_menu_movie,
     radio, stat_perks, stat_special,
 };
-use super::scrolling_list::ListKeys;
+use crate::rendering::scaleform::scrolling_list::ListKeys;
 use crate::ui_layout::UiLayout;
 use crate::ui_layout::test_support::{FIXTURE_REGULAR_CLASS, instance, synthesized_documents};
 

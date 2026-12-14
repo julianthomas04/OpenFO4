@@ -4,12 +4,12 @@ use egui::Pos2;
 
 use super::vault_boy;
 use crate::assets::pipboy_art::FixedArt;
-use crate::rendering::pipboy::scaleform_text::{FieldSpec, TextAutoSize};
-use crate::rendering::pipboy::scrolling_list::{
+use crate::rendering::pipboy::tab::{BottomBar, InputResult, NavInput, Tab, TabContext};
+use crate::rendering::scaleform::scaleform_text::{FieldSpec, TextAutoSize};
+use crate::rendering::scaleform::scrolling_list::{
     ListEvent, ListKeys, ListLayout, ListState, ListView, list_keys,
 };
-use crate::rendering::pipboy::shapes::{Shade, code_colour};
-use crate::rendering::pipboy::tab::{BottomBar, InputResult, NavInput, Tab, TabContext};
+use crate::rendering::scaleform::shapes::{Shade, code_colour};
 use crate::sim::pipboy::Special;
 use crate::sim::pipboy::character::SpecialValue;
 use crate::ui_layout::{

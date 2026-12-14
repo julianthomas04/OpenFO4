@@ -11,8 +11,8 @@ use egui::{Color32, Painter, Pos2, Rect, Vec2};
 use super::paint::{faded, fill};
 use super::scaleform_text::{FieldSpec, PaintedField, TextAutoSize};
 use super::shapes::{Shade, code_colour, rect_of};
-use super::tab::{NavInput, TabContext};
 use crate::assets::pipboy_art::FixedArt;
+use crate::rendering::pipboy::tab::{NavInput, TabContext};
 use crate::ui_layout::scaleform_text::AutoSize;
 use crate::ui_layout::set_text::{SetTextKeys, SetTextRules};
 use crate::ui_layout::values::{ColorTransform, Matrix, Placement};
@@ -140,7 +140,7 @@ macro_rules! list_keys {
         border: $border:literal,
         arrows: none $(,)?
     ) => {
-        $crate::rendering::pipboy::scrolling_list::list_keys!(
+        $crate::rendering::scaleform::scrolling_list::list_keys!(
             @build $movie, $list, $prop, [$($member)?], $entry, $border, None
         )
     };
@@ -153,9 +153,9 @@ macro_rules! list_keys {
         border: $border:literal,
         arrows: $arrow:literal $(,)?
     ) => {
-        $crate::rendering::pipboy::scrolling_list::list_keys!(
+        $crate::rendering::scaleform::scrolling_list::list_keys!(
             @build $movie, $list, $prop, [$($member)?], $entry, $border,
-            Some($crate::rendering::pipboy::scrolling_list::ArrowKeys {
+            Some($crate::rendering::scaleform::scrolling_list::ArrowKeys {
                 up: $crate::ui_layout::ShapeKey::new($movie, concat!($list, "/ScrollUp/", $arrow)),
                 down: $crate::ui_layout::ShapeKey::new($movie, concat!($list, "/ScrollDown/", $arrow)),
                 up_clip: $crate::ui_layout::PlacementKey::new($movie, concat!($list, "/ScrollUp")),
@@ -166,22 +166,22 @@ macro_rules! list_keys {
     (@member []) => { "List_mc" };
     (@member [$member:literal]) => { $member };
     (@build $movie:literal, $list:literal, $prop:literal, [$($member:literal)?], $entry:literal, $border:literal, $arrows:expr) => {
-        $crate::rendering::pipboy::scrolling_list::ListKeys {
+        $crate::rendering::scaleform::scrolling_list::ListKeys {
             movie: $movie,
             list: $crate::ui_layout::PlacementKey::new($movie, $list),
             border: $crate::ui_layout::PlacementKey::new($movie, concat!($list, "/border")),
             border_bounds: $crate::ui_layout::BoundsKey::new($movie, concat!($list, "/border")),
-            num_items: $crate::ui_layout::LiteralKey::new($movie, concat!($prop, "#", $crate::rendering::pipboy::scrolling_list::list_keys!(@member [$($member)?]), ".numListItems="), 1),
-            spacing: $crate::ui_layout::LiteralKey::new($movie, concat!($prop, "#", $crate::rendering::pipboy::scrolling_list::list_keys!(@member [$($member)?]), ".verticalSpacing="), 1),
-            text_option: $crate::ui_layout::LiteralKey::texts($movie, concat!($prop, "#", $crate::rendering::pipboy::scrolling_list::list_keys!(@member [$($member)?]), ".textOption="), 1),
-            entry_class: $crate::ui_layout::LiteralKey::texts($movie, concat!($prop, "#", $crate::rendering::pipboy::scrolling_list::list_keys!(@member [$($member)?]), ".listEntryClass="), 1),
+            num_items: $crate::ui_layout::LiteralKey::new($movie, concat!($prop, "#", $crate::rendering::scaleform::scrolling_list::list_keys!(@member [$($member)?]), ".numListItems="), 1),
+            spacing: $crate::ui_layout::LiteralKey::new($movie, concat!($prop, "#", $crate::rendering::scaleform::scrolling_list::list_keys!(@member [$($member)?]), ".verticalSpacing="), 1),
+            text_option: $crate::ui_layout::LiteralKey::texts($movie, concat!($prop, "#", $crate::rendering::scaleform::scrolling_list::list_keys!(@member [$($member)?]), ".textOption="), 1),
+            entry_class: $crate::ui_layout::LiteralKey::texts($movie, concat!($prop, "#", $crate::rendering::scaleform::scrolling_list::list_keys!(@member [$($member)?]), ".listEntryClass="), 1),
             entry_symbol: $entry,
             entry: $crate::ui_layout::BoundsKey::new($movie, concat!("[", $entry, "]")),
             entry_border: $crate::ui_layout::ShapeKey::new($movie, concat!("[", $entry, "]/border/", $border)),
             entry_border_clip: $crate::ui_layout::PlacementKey::new($movie, concat!("[", $entry, "]/border")),
             entry_text: $crate::ui_layout::TextKey::new($movie, concat!("[", $entry, "]/textField")),
             arrows: $arrows,
-            shared: $crate::rendering::pipboy::scrolling_list::SharedListKeys::new($movie),
+            shared: $crate::rendering::scaleform::scrolling_list::SharedListKeys::new($movie),
         }
     };
 }
@@ -957,7 +957,7 @@ pub fn brightness(colour: Color32, amount: f32) -> Color32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::rendering::pipboy::fonts::Weight;
+    use crate::rendering::scaleform::fonts::Weight;
     use crate::ui_layout::scaleform_text::FieldGeometry;
     use crate::ui_layout::test_support::{
         FIXTURE_METRICS, assert_close, layout_with_movie, placement, set_text_movie, text_field,

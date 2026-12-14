@@ -2,14 +2,14 @@
 
 use egui::{Pos2, Rect};
 
-use crate::rendering::pipboy::scaleform_text::{FieldSpec, TextAutoSize};
-use crate::rendering::pipboy::scrolling_list::{
-    ListKeys, ListLayout, ListState, ListView, list_keys,
-};
-use crate::rendering::pipboy::shapes::{OutlinedShape, rect_of};
 use crate::rendering::pipboy::tab::{
     BottomBar, ButtonHint, HintKey, InputResult, NavInput, Tab, TabContext,
 };
+use crate::rendering::scaleform::scaleform_text::{FieldSpec, TextAutoSize};
+use crate::rendering::scaleform::scrolling_list::{
+    ListKeys, ListLayout, ListState, ListView, list_keys,
+};
+use crate::rendering::scaleform::shapes::{OutlinedShape, rect_of};
 use crate::sim::pipboy::{PipBoySnapshot, StatCategory};
 use crate::ui_layout::{
     BoundsKey, ModuleKeys, ShapeKey, TextKey, UiLayout, UiLayoutError, key_check_fields,

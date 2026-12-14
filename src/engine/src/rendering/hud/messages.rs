@@ -17,7 +17,7 @@ use super::message_list::{ListSpec, MessageList};
 use super::meters;
 use super::quad::{PxRect, QuadBuilder};
 use super::text_face::TextFace;
-use crate::rendering::pipboy::shapes::alpha_at_frame;
+use crate::rendering::scaleform::shapes::alpha_at_frame;
 use crate::rendering::ui_colour::UiTint;
 use crate::ui_layout::values::{ColorTransform, TrackKey};
 use crate::ui_layout::{

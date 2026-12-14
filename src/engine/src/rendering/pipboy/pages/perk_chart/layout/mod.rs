@@ -58,9 +58,9 @@ pub use self::stars::{GridStars, OverlayLayout, SpecialStars, StarBlink, StarFra
 pub use self::text::Text;
 pub use self::xp::XpLayout;
 use super::filter;
-use crate::rendering::pipboy::art::ColourMatrix;
-use crate::rendering::pipboy::hint_bar::{HintBarLayout, MoviePlacement};
 use crate::rendering::pipboy::pages::perk_chart_layout::{Cell, GridConstants};
+use crate::rendering::scaleform::art::ColourMatrix;
+use crate::rendering::scaleform::hint_bar::{HintBarLayout, MoviePlacement};
 use crate::ui_layout::set_text::{SetTextKeys, SetTextRules};
 use crate::ui_layout::values::Shape;
 use crate::ui_layout::{

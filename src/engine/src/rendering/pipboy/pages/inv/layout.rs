@@ -6,8 +6,8 @@ use super::entry_text::{CountSuffix, CountSuffixKeys, EntryIconKeys, EntryIcons,
 use super::favourites::{FAVOURITES_KEYS, FavouritesLayout};
 use super::native;
 use super::quantity::{QUANTITY_KEYS, QuantityLayout};
-use crate::rendering::pipboy::scrolling_list::{ListKeys, ListLayout, list_keys};
-use crate::rendering::pipboy::shapes::OutlinedShape;
+use crate::rendering::scaleform::scrolling_list::{ListKeys, ListLayout, list_keys};
+use crate::rendering::scaleform::shapes::OutlinedShape;
 use crate::sim::inventory::SortMode;
 use crate::ui_layout::{
     LiteralKey, ModuleKeys, NumberKey, ShapeKey, TextKey, UiLayout, UiLayoutError, key_check_fields,

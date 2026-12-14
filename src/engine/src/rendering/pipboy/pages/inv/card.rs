@@ -6,9 +6,9 @@ use egui::{Color32, Painter, Pos2, Vec2};
 use super::card_layout::{CardLayout, Row};
 use super::card_model::{CardEntry, Chip, Comparison, MultiKind, StatLine, value_text};
 use crate::assets::pipboy_art::Icon;
-use crate::rendering::pipboy::scaleform_text::{PaintedField, text_height};
 use crate::rendering::pipboy::summary::{damage_dealt_icon, damage_icon};
 use crate::rendering::pipboy::tab::TabContext;
+use crate::rendering::scaleform::scaleform_text::{PaintedField, text_height};
 use crate::ui_layout::UiLayout;
 use crate::ui_layout::scaleform_text::AutoSize;
 use crate::ui_layout::set_text::SetTextRules;
@@ -274,7 +274,7 @@ pub fn draw(
             CardEntry::Multi { kind, chips } => {
                 let multi = &card.multi;
                 let (_, background_height) = multi.bounds(chips.len(), card.multi_spacing);
-                crate::rendering::pipboy::paint::fill(
+                crate::rendering::scaleform::paint::fill(
                     cx.painter,
                     multi.background.rect(background_height).translate(origin),
                     multi.background.shade.colour(cx.tint),
@@ -324,7 +324,7 @@ pub fn draw(
             CardEntry::Description(text) => {
                 let description = &card.description;
                 let (_, background_height) = context.description_height(cx.painter, text);
-                crate::rendering::pipboy::paint::fill(
+                crate::rendering::scaleform::paint::fill(
                     cx.painter,
                     description
                         .background

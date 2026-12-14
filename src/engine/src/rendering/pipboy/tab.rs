@@ -2,11 +2,11 @@
 
 use egui::{Color32, Painter, Pos2, Vec2};
 
-use super::art::ArtCache;
-use super::paint::{draw_sprite, draw_sprite_affine, shade};
 use super::perk_grid::PerkGridTextures;
 use super::world_map_texture::WorldMapImage;
 use crate::assets::pipboy_art::{ArtClip, ArtLibrary, FixedArt, Icon};
+use crate::rendering::scaleform::art::ArtCache;
+use crate::rendering::scaleform::paint::{draw_sprite, draw_sprite_affine, shade};
 use crate::sim::inventory::InventoryCategory;
 use crate::sim::pipboy::{PipBoyAction, PipBoySnapshot};
 use crate::ui_layout::UiLayout;

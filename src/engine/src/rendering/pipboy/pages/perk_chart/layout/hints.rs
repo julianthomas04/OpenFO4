@@ -1,9 +1,9 @@
 //! The button hint bar: its place and backdrop, what each hint says and which key it shows.
 
 use super::{Words, local_origin, translate_key_of, unresolved};
-use crate::rendering::pipboy::hint_bar::{HintBarLayout, MoviePlacement};
-use crate::rendering::pipboy::shapes::{Shade, code_colour};
 use crate::rendering::pipboy::tab::HintKey;
+use crate::rendering::scaleform::hint_bar::{HintBarLayout, MoviePlacement};
+use crate::rendering::scaleform::shapes::{Shade, code_colour};
 use crate::ui_layout::values::Scalar;
 use crate::ui_layout::{KeyGroup, LiteralKey, PlacementKey, UiLayout, UiLayoutError};
 
@@ -33,7 +33,7 @@ text_literal!(HINT_TEXTS, "LevelUpMenu.<init>#new BSButtonHintData(0)", 4);
 text_literal!(HINT_KEYS, "LevelUpMenu.<init>#new BSButtonHintData(1)", 4);
 
 pub(crate) static KEYS: KeyGroup = KeyGroup(&[
-    &crate::rendering::pipboy::hint_bar::LAYOUT_KEYS,
+    &crate::rendering::scaleform::hint_bar::LAYOUT_KEYS,
     &HINT_BAR,
     &BACKGROUND_COLOUR,
     &BACKGROUND_ALPHA,

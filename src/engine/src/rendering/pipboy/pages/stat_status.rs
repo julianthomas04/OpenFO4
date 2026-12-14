@@ -6,8 +6,6 @@
 use egui::{Pos2, Rect, Vec2};
 
 use crate::assets::pipboy_art::{CONDITION_BODY_VARIANTS, FixedArt, Icon};
-use crate::rendering::pipboy::scaleform_text::{FieldSpec, TextAutoSize};
-use crate::rendering::pipboy::shapes::{Meter, MeterKeys, OutlinedShape, Shade};
 use crate::rendering::pipboy::summary::{
     CURRENT_HP_GAIN, TypeTotal, equipped_damage, floored, numbered_type, type_icon_frame,
     type_number, worn_resistance,
@@ -15,6 +13,8 @@ use crate::rendering::pipboy::summary::{
 use crate::rendering::pipboy::tab::{
     BottomBar, ButtonHint, HintKey, InputResult, NavInput, Tab, TabContext,
 };
+use crate::rendering::scaleform::scaleform_text::{FieldSpec, TextAutoSize};
+use crate::rendering::scaleform::shapes::{Meter, MeterKeys, OutlinedShape, Shade};
 use crate::sim::limb::Limb;
 use crate::sim::pipboy::actions::{RADAWAY_FORM_KEY, STIMPAK_FORM_KEY};
 use crate::sim::pipboy::{PipBoyAction, PipBoySnapshot};
@@ -901,7 +901,7 @@ impl Tab for StatusPage {
 #[allow(clippy::float_cmp, reason = "exact literals")]
 mod tests {
     use super::*;
-    use crate::rendering::pipboy::fonts::Weight;
+    use crate::rendering::scaleform::fonts::Weight;
     use crate::sim::inventory::DamageType;
     use crate::ui_layout::scaleform_text::FieldGeometry;
     use crate::ui_layout::test_support::{FIXTURE_METRICS, text_field};

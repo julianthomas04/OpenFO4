@@ -4,9 +4,9 @@
 use egui::{Color32, Painter, Pos2, Vec2};
 
 use crate::assets::pipboy_art::Icon;
-use crate::rendering::pipboy::scaleform_text::PaintedField;
-use crate::rendering::pipboy::scrolling_list::{ListLayout, Row};
-use crate::rendering::pipboy::shapes::OutlinedShape;
+use crate::rendering::scaleform::scaleform_text::PaintedField;
+use crate::rendering::scaleform::scrolling_list::{ListLayout, Row};
+use crate::rendering::scaleform::shapes::OutlinedShape;
 use crate::ui_layout::set_text::SetTextRules;
 use crate::ui_layout::{
     BoundsKey, LiteralKey, PlacementKey, ShapeKey, TextKey, UiLayout, UiLayoutError,
@@ -216,7 +216,7 @@ impl EntryIcons {
                 .paint_coloured(painter, shown, row.text_colour);
         if flags.equipped {
             let square = self.equip.translated(row.origin).bounds();
-            crate::rendering::pipboy::paint::fill(painter, square, row.text_colour);
+            crate::rendering::scaleform::paint::fill(painter, square, row.text_colour);
         }
         let mut x = self.text_x + (painted.run.1 - painted.run.0) + self.lead;
         let mut icons = Vec::new();

@@ -3,17 +3,13 @@
 //! (`OPENFO4_PIPBOY_OVERLAY`, the screenshot mode). The hint bar always lies over the window.
 //! Reads `sim::pipboy::PipBoySnapshot`, emits `PipBoyAction`s.
 
-pub mod art;
 pub mod bottom_bar;
-pub mod fonts;
 pub mod grid_view;
 pub mod header;
-pub mod hint_bar;
 pub mod input;
 pub mod nav;
 pub mod notice;
 pub mod pages;
-pub mod paint;
 pub mod perk_grid;
 pub mod scaleform_text;
 pub mod screen_mapping;
@@ -36,9 +32,7 @@ use egui::{Color32, Id, LayerId, Order, Pos2, RawInput, Rect, Vec2};
 use winit::event::WindowEvent;
 use winit::keyboard::KeyCode;
 
-use self::art::ArtCache;
 use self::bottom_bar::{BarInputs, BottomBarLayout};
-use self::fonts::PipBoyFonts;
 use self::grid_view::GridViewHint;
 use self::header::{Chrome, ChromeHit, HeaderLayout};
 use self::hint_bar::{HintBarLayout, ScreenFit};
@@ -59,6 +53,9 @@ use crate::rendering::game_settings::SafeZone;
 use crate::rendering::gpu_profiler::{GpuPass, GpuProfiler};
 use crate::rendering::skinning::materials::CharacterGpuContext;
 use crate::rendering::texture_streaming::residency::TextureResidency;
+use crate::rendering::scaleform::art::ArtCache;
+use crate::rendering::scaleform::fonts::PipBoyFonts;
+use crate::rendering::scaleform::hint_bar::{self, HintBarLayout};
 use crate::rendering::ui_colour::{UiColourSet, UiColours};
 use crate::sim::pipboy::{MarkerDiscoveryStart, PipBoyAction, PipBoyActionError, PipBoySnapshot};
 use crate::ui_layout::set_text::SetTextKeys;

@@ -5,10 +5,10 @@
 use egui::{Pos2, Vec2};
 
 use crate::assets::pipboy_art::{ArtClip, DollPiece, FixedArt};
-use crate::rendering::pipboy::paint::faded;
-use crate::rendering::pipboy::scaleform_text::{FieldSpec, TextAutoSize};
 use crate::rendering::pipboy::summary::{damage_icon, numbered_type, whole};
 use crate::rendering::pipboy::tab::TabContext;
+use crate::rendering::scaleform::paint::faded;
+use crate::rendering::scaleform::scaleform_text::{FieldSpec, TextAutoSize};
 use crate::sim::inventory::{
     ApparelStats, DamageType, DamageValue, Inventory, InventoryItem, ItemDetails,
 };

@@ -3,15 +3,15 @@
 use egui::{Pos2, Vec2};
 
 use crate::assets::pipboy_art::Icon;
-use crate::rendering::pipboy::paint::BLACK;
-use crate::rendering::pipboy::scaleform_text::{FieldSpec, TextAutoSize};
-use crate::rendering::pipboy::scrolling_list::{
-    ListKeys, ListLayout, ListState, ListView, Row, list_keys,
-};
-use crate::rendering::pipboy::shapes::OutlinedShape;
 use crate::rendering::pipboy::tab::{
     BottomBar, ButtonHint, HintKey, InputResult, NavInput, ShellRequest, Tab, TabContext,
 };
+use crate::rendering::scaleform::paint::BLACK;
+use crate::rendering::scaleform::scaleform_text::{FieldSpec, TextAutoSize};
+use crate::rendering::scaleform::scrolling_list::{
+    ListKeys, ListLayout, ListState, ListView, Row, list_keys,
+};
+use crate::rendering::scaleform::shapes::OutlinedShape;
 use crate::sim::pipboy::PipBoySnapshot;
 use crate::sim::pipboy::workshops::{Settlement, SettlementStats};
 use crate::ui_layout::{

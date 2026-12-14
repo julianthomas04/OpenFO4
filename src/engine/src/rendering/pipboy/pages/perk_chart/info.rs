@@ -8,9 +8,9 @@ use super::frame::outline_rect;
 use super::layout::{ChartLayout, InfoLayout, InfoRules, Text, rgba};
 use super::stars::draw_rank_star;
 use crate::rendering::pipboy::pages::perk_chart_layout::{Cell, RankStar, info_star};
-use crate::rendering::pipboy::paint;
-use crate::rendering::pipboy::scaleform_text::{lay_out, paint_field};
 use crate::rendering::pipboy::tab::TabContext;
+use crate::rendering::scaleform::paint;
+use crate::rendering::scaleform::scaleform_text::{lay_out, paint_field};
 use crate::ui_layout::scaleform_text::FieldGeometry;
 
 /// The panel background's x and width as of the previous selection; the star holder centres on
