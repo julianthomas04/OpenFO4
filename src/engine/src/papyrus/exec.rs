@@ -1467,7 +1467,7 @@ mod tests {
         let mut harness = Harness::new(Scripts::with_base_types().add(b).add(a));
         harness.attach("b", "B");
         let target = crate::papyrus::properties::parse_properties(
-            r#"[{"name": "Target", "type": "object", "value": {"form": "b"}}]"#,
+            r#"[{"name": "Target", "type": "object", "value": {"form_key": "b", "alias": -1}}]"#,
         )
         .unwrap();
         harness.attach_with("a", "A", &target);

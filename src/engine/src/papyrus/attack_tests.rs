@@ -98,7 +98,6 @@ const INSTALLER_SHAPED_PROPERTIES: &str = r#"[
 ]"#;
 
 #[test]
-#[ignore = "attack: F2 the property parser does not read the installer's JSON shape"]
 fn the_property_parser_reads_the_shape_the_installer_writes() {
     let parsed =
         parse_properties(INSTALLER_SHAPED_PROPERTIES).unwrap_or_else(|error| panic!("{error}"));
@@ -356,8 +355,8 @@ proptest::proptest! {
 
     #[test]
     fn the_property_parser_never_panics_on_typed_entries(
-        ty in "(object|string|int|float|bool|var|struct)(\\[\\])?",
-        value in r#"(null|1|-1|1.5|true|"x"|\[\]|\[1\]|\{\}|\{"form":"k"\}|\{"type":"int","value":1\})"#,
+        ty in "(object|string|int|float|bool|variable|struct)(_array)?",
+        value in r#"(null|1|-1|1.5|true|"x"|\[\]|\[1\]|\{\}|\{"form_key":"k","alias":-1\}|\{"type":"int","value":1\})"#,
     ) {
         let json = format!(r#"[{{"name":"P","type":"{ty}","value":{value}}}]"#);
         let _ = parse_properties(&json);
