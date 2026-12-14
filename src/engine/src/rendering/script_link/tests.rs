@@ -569,7 +569,7 @@ const VAULT_111_CRYO: &str = "0016D8:Fallout4.esm";
 /// what the data predicts. Run with `OPENFO4_INSTALL_DIR=<install> cargo test --lib
 /// real_install_pipboy_corner -- --ignored --nocapture`.
 #[test]
-#[ignore = "needs a converted installation with assets/scripts (OPENFO4_INSTALL_DIR); fails until the machine runs the game's script GotoState over ::State (F0)"]
+#[ignore = "needs a converted installation with assets/scripts (OPENFO4_INSTALL_DIR)"]
 fn real_install_pipboy_corner_runs_the_vault_111_cryo_scripts() {
     use crate::assets::db::test_support::installed_database;
     use crate::assets::script_files::InstalledScripts;
@@ -642,11 +642,10 @@ fn real_install_pipboy_corner_runs_the_vault_111_cryo_scripts() {
 
     assert!(after_first.contains(&EngineAction::DefaultActivation(FURNITURE.to_owned())));
     assert!(after_first.contains(&EngineAction::Hide(MARKER.to_owned())));
-    let touches_corner = |action: &EngineAction| {
-        matches!(action,
-            EngineAction::DefaultActivation(key) | EngineAction::Hide(key) | EngineAction::Show(key)
-                if [SKELETON, FURNITURE, MARKER].contains(&key.as_str()))
-    };
     assert_eq!(second, Activation::Inert);
-    assert!(!after_second.iter().any(touches_corner), "{after_second:?}");
+    assert_eq!(after_second, []);
+    assert_eq!(
+        stats.errors, 0,
+        "V111BedScript reaches GetStageDone of its Quest property"
+    );
 }
