@@ -1001,6 +1001,19 @@ impl Budget for StepLimit {
     }
 }
 
+/// Unlimited steps, no instructions: a frame attaches everything queued and runs no script.
+struct AttachesOnly;
+
+impl Budget for AttachesOnly {
+    fn take(&mut self) -> bool {
+        false
+    }
+
+    fn take_step(&mut self) -> bool {
+        true
+    }
+}
+
 /// Wall-clock measurement of one frame with 10,000 queued activations at the documented 1.2 ms.
 #[test]
 #[ignore = "wall-clock measurement, run by hand: timing depends on the machine and its load"]
@@ -2657,6 +2670,8 @@ struct SessionStart {
     /// Frames until both queues were empty.
     frames: u32,
     slowest: Duration,
+    /// The first frame, which takes the read persistent references over.
+    first_frame: Duration,
     /// Script time of every frame, the 120 after the queues emptied too.
     total: Duration,
     /// The background read of the persistent references.
@@ -2670,7 +2685,7 @@ struct SessionStart {
 enum Attaching {
     /// As the engine does: frames of 1.2 ms, `OnInit`s run as their attach lands.
     InFrames,
-    /// Every attach before any `OnInit` runs: one unbounded first frame.
+    /// Every attach before any `OnInit` runs: frames that only attach, then the run.
     AllBeforeAnyOnInit,
 }
 
@@ -2683,14 +2698,22 @@ fn start_session(attaching: Attaching) -> SessionStart {
     let mut link = installed.link();
     let before = working_set_kib();
     let (mut frames, mut slowest, mut total) = (0_u32, Duration::ZERO, Duration::ZERO);
+    let mut first_frame = None;
     if attaching == Attaching::AllBeforeAnyOnInit {
-        let frame = std::time::Instant::now();
-        link.tick_with_budget(0.016, &mut InstructionBudget::new(100_000_000));
-        (frames, slowest, total) = (1, frame.elapsed(), frame.elapsed());
+        while link.queued() > 0 || frames == 0 {
+            let frame = std::time::Instant::now();
+            link.tick_with_budget(0.016, &mut AttachesOnly);
+            first_frame.get_or_insert(frame.elapsed());
+            slowest = slowest.max(frame.elapsed());
+            total += frame.elapsed();
+            frames += 1;
+            assert!(frames < 200_000, "the queues never empty");
+        }
     }
     while link.queued() > 0 || frames == 0 {
         let frame = std::time::Instant::now();
         link.tick_from(0.016, frame);
+        first_frame.get_or_insert(frame.elapsed());
         slowest = slowest.max(frame.elapsed());
         total += frame.elapsed();
         frames += 1;
@@ -2711,6 +2734,7 @@ fn start_session(attaching: Attaching) -> SessionStart {
         persistent,
         frames,
         slowest,
+        first_frame: first_frame.expect("the first frame ran"),
         total,
         read,
         grown_kib,
@@ -2766,12 +2790,13 @@ fn print_session_start(name: &str, start: &SessionStart) {
     let mut unbound: Vec<(&String, &u64)> = stats.unbound_natives.iter().collect();
     unbound.sort_by(|a, b| b.1.cmp(a.1).then(a.0.cmp(b.0)));
     println!(
-        "{name}: {} persistent references with scripts, read in {:?}; {} instances; queues empty after {} frames; slowest frame {:?}; script time {:?}; working set grown {:?} KiB; {} errors; {} reads on demand",
+        "{name}: {} persistent references with scripts, read in {:?}; {} instances; queues empty after {} frames; slowest frame {:?}; first frame (hand-over) {:?}; script time {:?}; working set grown {:?} KiB; {} errors; {} reads on demand",
         start.persistent.scripts.len(),
         start.read,
         stats.instances,
         start.frames,
         start.slowest,
+        start.first_frame,
         start.total,
         start.grown_kib,
         stats.errors,

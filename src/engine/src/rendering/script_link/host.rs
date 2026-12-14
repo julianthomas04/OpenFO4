@@ -6,7 +6,9 @@ use std::sync::Arc;
 
 use super::{LOG_TARGET, PLAYER_REF, identity, player_form};
 use crate::papyrus::{HostForm, HostIdentity, HostView};
-use crate::rendering::world_streamer::{CellScripts, EnableIndex, EnableOverlay, native_type_of};
+use crate::rendering::world_streamer::{
+    CellScripts, EnableIndex, EnableOverlay, ScriptPlacement, native_type_of,
+};
 use crate::sim::{EntityId, refr_entity_id};
 
 /// A placed reference the scripts know of.
@@ -133,18 +135,26 @@ impl ScriptWorld {
         stale
     }
 
-    /// Learns the persistent references that carry scripts, none of them drawn, and their links,
-    /// so `GetLinkedRef` answers for them without their cell; a link a drawn cell gave stays.
-    /// Marks them attached and returns those not attached before, in placement order: the
-    /// references whose attach the caller queues.
-    pub(crate) fn know_persistent(&mut self, persistent: &Arc<CellScripts>) -> Vec<String> {
+    /// Learns the links of the persistent references, so `GetLinkedRef` answers for them
+    /// without their cell; a link a drawn cell gave stays.
+    pub(crate) fn know_persistent_links(&mut self, persistent: &Arc<CellScripts>) {
         for key in persistent.linked.keys() {
             self.linked
                 .entry(key.clone())
                 .or_insert_with(|| Arc::clone(persistent));
         }
+    }
+
+    /// Learns the persistent references among `placements` that carry scripts, none of them
+    /// drawn. Marks them attached and returns those not attached before, in placement order: the
+    /// references whose attach the caller queues.
+    pub(crate) fn know_persistent_placements(
+        &mut self,
+        persistent: &CellScripts,
+        placements: &[ScriptPlacement],
+    ) -> Vec<String> {
         let mut unattached = Vec::new();
-        for placement in &persistent.placements {
+        for placement in placements {
             if !persistent.scripts.contains_key(&placement.key) {
                 continue;
             }

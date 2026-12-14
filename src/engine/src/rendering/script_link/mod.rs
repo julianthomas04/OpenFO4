@@ -100,6 +100,42 @@ enum EventArg {
     None,
 }
 
+/// The persistent references taken at session start, handed to the start-up queue a slice of
+/// placements at a time.
+struct HandOver {
+    cell: Arc<CellScripts>,
+    /// The placements handed over so far.
+    next: usize,
+    /// The attaches queued so far.
+    queued: usize,
+    alias_values: usize,
+}
+
+impl HandOver {
+    /// Placements handed over per frame: about 0.2 ms of bookkeeping.
+    const SLICE: usize = 256;
+
+    fn new(cell: Arc<CellScripts>) -> Self {
+        Self {
+            cell,
+            next: 0,
+            queued: 0,
+            alias_values: 0,
+        }
+    }
+
+    fn remaining(&self) -> usize {
+        self.cell.placements.len() - self.next
+    }
+
+    /// The range of the next slice; it counts as handed over.
+    fn next_slice(&mut self) -> std::ops::Range<usize> {
+        let start = self.next;
+        self.next = (start + Self::SLICE).min(self.cell.placements.len());
+        start..self.next
+    }
+}
+
 /// Which queue a piece of work waits in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Lane {
@@ -145,6 +181,9 @@ pub(crate) struct ScriptLink {
     pending_startup: HashMap<String, Arc<CellScripts>>,
     /// The persistent references' script data until its background read is done and taken.
     persistent: Option<PersistentScripts>,
+    /// The taken persistent references still to hand over to the start-up queue, a slice of
+    /// placements per frame.
+    handing_over: Option<HandOver>,
     /// Frames served since the start-up queue was filled, while it holds work.
     startup_frames: Option<u32>,
     budget: Duration,
@@ -173,6 +212,7 @@ impl ScriptLink {
             startup: VecDeque::new(),
             pending_startup: HashMap::new(),
             persistent: None,
+            handing_over: None,
             startup_frames: None,
             budget,
             stats: None,
@@ -191,6 +231,7 @@ impl ScriptLink {
             startup: VecDeque::new(),
             pending_startup: HashMap::new(),
             persistent: None,
+            handing_over: None,
             startup_frames: None,
             budget: Duration::ZERO,
             stats: None,
@@ -229,7 +270,8 @@ impl ScriptLink {
     /// Work waiting for the machine, foreground and start-up.
     #[cfg(test)]
     pub(crate) fn queued(&self) -> usize {
-        self.queue.len() + self.startup.len()
+        let unhanded = self.handing_over.as_ref().map_or(0, HandOver::remaining);
+        self.queue.len() + self.startup.len() + unhanded
     }
 
     /// Follows cells in and out of the world. Returns the references a script disabled whose
@@ -518,40 +560,56 @@ impl ScriptLink {
         }
     }
 
-    /// Queues the attach of every persistent reference not attached yet in the start-up queue,
-    /// once their script data is read; until then, and after, nothing.
+    /// Takes the persistent references once their script data is read, then queues the attach
+    /// of those not attached yet in the start-up queue, one slice of placements per frame: all
+    /// at once the bookkeeping of thousands of references (4,026 on the real install) took
+    /// several milliseconds of one frame. The start-up attaches take that many frames anyway;
+    /// a reference not handed over yet is treated like one whose attach still waits.
     fn take_persistent(&mut self) {
-        let Some(persistent) = self
+        if let Some(persistent) = self
             .persistent
             .as_ref()
             .and_then(|data| data.get())
             .cloned()
-        else {
+        {
+            self.persistent = None;
+            self.world.know_persistent_links(&persistent);
+            self.handing_over = Some(HandOver::new(persistent));
+            self.startup_frames = Some(0);
+        }
+        let Some(mut hand_over) = self.handing_over.take() else {
             return;
         };
-        self.persistent = None;
-        let unattached = self.world.know_persistent(&persistent);
-        let alias_values: usize = unattached
+        let slice = hand_over.next_slice();
+        let unattached = self
+            .world
+            .know_persistent_placements(&hand_over.cell, &hand_over.cell.placements[slice]);
+        hand_over.queued += unattached.len();
+        hand_over.alias_values += unattached
             .iter()
-            .flat_map(|key| &persistent.scripts[key])
+            .flat_map(|key| &hand_over.cell.scripts[key])
             .flat_map(|script| &script.properties)
             .filter(|property| property.value.names_alias())
             .count();
-        tracing::info!(
-            target: LOG_TARGET,
-            "session start: {} persistent references with scripts queued ({alias_values} quest alias property values hold None; aliases are not supported yet)",
-            unattached.len()
-        );
         for key in unattached {
             self.pending_startup
-                .insert(key.clone(), Arc::clone(&persistent));
+                .insert(key.clone(), Arc::clone(&hand_over.cell));
             self.startup.push_back(Work::Attach {
-                cell: Arc::clone(&persistent),
+                cell: Arc::clone(&hand_over.cell),
                 key,
                 prepared: false,
             });
         }
-        self.startup_frames = Some(0);
+        if hand_over.remaining() > 0 {
+            self.handing_over = Some(hand_over);
+            return;
+        }
+        tracing::info!(
+            target: LOG_TARGET,
+            "session start: {} persistent references with scripts queued ({} quest alias property values hold None; aliases are not supported yet)",
+            hand_over.queued,
+            hand_over.alias_values
+        );
     }
 
     /// Counts the frames the start-up queue takes and says when it is done.
@@ -560,7 +618,7 @@ impl ScriptLink {
             return;
         };
         *frames += 1;
-        if self.startup.is_empty() {
+        if self.startup.is_empty() && self.handing_over.is_none() {
             tracing::info!(
                 target: LOG_TARGET,
                 "session start: the start-up queue emptied after {frames} frames (every persistent reference attached or moved ahead)"
