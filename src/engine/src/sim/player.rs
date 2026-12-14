@@ -32,8 +32,8 @@ use crate::anim::first_person_eye::FirstPersonCamera;
 // 1 unit ≈ 14.3 cm (= 10 Bethesda units), so 9.8 m/s² = 68.59 u/s².
 //
 //   rise:    g      = 9.8 m/s²                          =  68.59 u/s²
-//   liftoff: v0     = sqrt(2*g*h), h = fJumpHeightMin
-//                     GMST = 90 Beth = 9.0 engine units =  35.14 u/s
+//   liftoff: v0     = sqrt(2*g*h), h = fJumpHeightMin (the game setting, read from the
+//                     database; 90 Beth = 9.0 engine units = 35.14 u/s when it holds 90)
 //   fall:    g_fall = g * 1.85 (vanilla INI default)    = 126.89 u/s²
 //
 // The 1.85x gravity step fires at zero vertical velocity, so there is no
@@ -46,7 +46,6 @@ use crate::anim::first_person_eye::FirstPersonCamera;
 // alternative if footage apex is ever confirmed over vanilla data:
 // JUMP_WINDUP_TICKS = 6, GRAVITY_FALL = 184.0 (a harsher 2.68x).
 const GRAVITY: f32 = 68.59;
-const JUMP_VELOCITY: f32 = 35.14;
 const GRAVITY_FALL: f32 = 126.89;
 const JUMP_WINDUP_TICKS: u32 = 2;
 /// Coyote time: jumping stays allowed this many ticks (100 ms) after ground
@@ -521,6 +520,11 @@ impl StaticFooting {
     }
 }
 
+/// The speed that carries a body `height` up against the rise gravity before it stops.
+fn launch_speed(height: f32) -> f32 {
+    (2.0 * GRAVITY * height).sqrt()
+}
+
 /// Godot's `move_toward`: step `v` toward `target` by at most `delta`.
 fn move_toward(v: f32, target: f32, delta: f32) -> f32 {
     if (target - v).abs() <= delta {
@@ -619,8 +623,9 @@ pub(crate) fn step_player(
             // Genuinely airborne (past the coyote window): no launch.
             state.jump_windup = None;
         } else if ticks == 0 {
-            vertical_vel_at_start = JUMP_VELOCITY;
-            state.vertical_vel = JUMP_VELOCITY - GRAVITY * dt;
+            let launch_vel = launch_speed(state.movement.jump_height);
+            vertical_vel_at_start = launch_vel;
+            state.vertical_vel = launch_vel - GRAVITY * dt;
             state.launched = true;
             state.jump_windup = None;
             state.ticks_airborne = u32::MAX; // consume the coyote window
@@ -664,7 +669,7 @@ pub(crate) fn step_player(
 
     // 5. Collide-and-slide through the character controller over static
     // geometry; dynamic bodies are shoved and walked on by `dynamic_contact`.
-    let vertical_vel_travelled = 0.5 * (vertical_vel_at_start + state.vertical_vel);
+    let vertical_vel_travelled = f32::midpoint(vertical_vel_at_start, state.vertical_vel);
     let desired = Vec3::new(
         state.horizontal_vel.x,
         vertical_vel_travelled,
@@ -1265,6 +1270,7 @@ mod tests {
                     sprint: 50.0,
                 },
             )]),
+            ..PlayerMovement::default()
         }
     }
 
@@ -1896,7 +1902,7 @@ mod tests {
     }
 
     fn jump_apex() -> f32 {
-        JUMP_VELOCITY.powi(2) / (2.0 * GRAVITY)
+        PlayerMovement::default().jump_height
     }
 
     #[test]
@@ -2164,7 +2170,13 @@ mod tests {
     /// One in-place jump on flat ground stepped at `dt`: how far the capsule rises above where it
     /// launched from, and the seconds from the launch step to the first grounded step after it.
     fn jump_stepped_at(dt: f32) -> (f32, f32) {
+        jump_of_height_stepped_at(jump_apex(), dt)
+    }
+
+    /// [`jump_stepped_at`] for a player whose movement gives the jump `height`.
+    fn jump_of_height_stepped_at(height: f32, dt: f32) -> (f32, f32) {
         let mut sim = spawned_at(flat_world(), SPAWN_AT);
+        sim.player.movement.jump_height = height;
         let jump = PlayerInput {
             jump: true,
             ..PlayerInput::default()
@@ -2204,17 +2216,37 @@ mod tests {
             .into_iter()
             .filter_map(|dt| {
                 let (apex, _) = jump_stepped_at(dt);
-                ((apex - 9.0).abs() > 0.05).then(|| format!("dt {dt}: apex {apex} u, not 9.0"))
+                ((apex - jump_apex()).abs() > 0.05)
+                    .then(|| format!("dt {dt}: apex {apex} u, not {}", jump_apex()))
             })
             .collect();
         assert!(failures.is_empty(), "{failures:#?}");
     }
 
-    /// Rising at full gravity and falling at the fall gravity, from rest at the apex.
+    /// Rising at full gravity to `height` and falling from there at the fall gravity.
+    fn flight_seconds(height: f32) -> f32 {
+        (2.0 * height / GRAVITY).sqrt() + (2.0 * height / GRAVITY_FALL).sqrt()
+    }
+
+    #[test]
+    fn a_jump_peaks_at_the_height_the_movement_gives_and_stays_up_as_long_as_it_takes() {
+        let failures: Vec<String> = [4.0, 6.0, 9.0, 12.0]
+            .into_iter()
+            .filter_map(|height| {
+                let (apex, air_time) = jump_of_height_stepped_at(height, FIXED_DT);
+                let expected = flight_seconds(height);
+                ((apex - height).abs() > 0.05 || (air_time - expected).abs() > FIXED_DT + 0.02)
+                    .then(|| {
+                        format!("height {height}: apex {apex} u, {air_time} s, not {expected} s")
+                    })
+            })
+            .collect();
+        assert!(failures.is_empty(), "{failures:#?}");
+    }
+
     #[test]
     fn a_jump_stays_in_the_air_as_long_as_its_height_and_gravity_give_whatever_the_tick_length() {
-        let (rise, fall) = (GRAVITY, GRAVITY_FALL);
-        let expected = (2.0 * 9.0 / rise).sqrt() + (2.0 * 9.0 / fall).sqrt();
+        let expected = flight_seconds(jump_apex());
         let failures: Vec<String> = JUMP_TICK_LENGTHS
             .into_iter()
             .filter_map(|dt| {

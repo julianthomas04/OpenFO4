@@ -22,7 +22,7 @@ fn install_movement(install: &Install) -> PlayerMovement {
         .into_iter()
         .map(|record| record.expect("a readable movement type"))
         .collect::<Vec<_>>();
-    PlayerMovement::from_records(&records)
+    PlayerMovement::from_records(&records).with_jump_height_from(install.db())
 }
 
 fn run_for(sim: &mut SimWorld, seconds: f32) {

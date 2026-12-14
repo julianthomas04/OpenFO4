@@ -193,23 +193,32 @@ impl StartupDbReads {
 
     /// Player ground speeds come from the MOVT records (Beth u/s in the DB -> engine u/s via
     /// SCALE): every record by its name, for the movement types the player's graph tags, and
-    /// `Player_Default_MT` and `NPC_Sneaking` for a player without a tag. Each record is read on
-    /// its own: a record that is missing or unreadable, or a pre-movt-extraction DB, leaves what
-    /// it would have set at the vanilla values baked into Default.
+    /// `Player_Default_MT` and `NPC_Sneaking` for a player without a tag, and the jump height of
+    /// `fJumpHeightMin`. Each record is read on its own: a record that is missing or unreadable,
+    /// or a pre-movt-extraction DB, leaves what it would have set at the vanilla values baked into
+    /// Default.
     fn load_player_movement(db_path: &str) -> PlayerMovement {
-        let records = DbClient::new(db_path).and_then(|db| db.get_movement_types());
-        let movement = match records {
+        let db = match DbClient::new(db_path) {
+            Ok(db) => db,
+            Err(e) => {
+                tracing::warn!("player movement not loaded ({e}); using defaults");
+                return PlayerMovement::default();
+            }
+        };
+        let movement = match db.get_movement_types() {
             Ok(records) => PlayerMovement::from_records(&readable_records(records)),
             Err(e) => {
                 tracing::warn!("player movement records not loaded ({e}); using defaults");
                 PlayerMovement::default()
             }
-        };
+        }
+        .with_jump_height_from(&db);
         tracing::info!(
-            "player movement: run {:.2} u/s standing, {:.2} u/s sneaking without a tag; {} movement types for tags",
+            "player movement: run {:.2} u/s standing, {:.2} u/s sneaking without a tag; {} movement types for tags; jump {:.2} u high",
             movement.standing.run.forward,
             movement.sneaking.run.forward,
-            movement.by_name.len()
+            movement.by_name.len(),
+            movement.jump_height
         );
         movement
     }
@@ -241,6 +250,19 @@ mod tests {
                 "{mode:?}"
             );
         }
+    }
+
+    #[test]
+    fn the_jump_height_of_the_database_reaches_the_player_movement() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("data.db");
+        crate::assets::db::test_support::database_file_with(
+            &path,
+            "INSERT INTO game_settings (form_key, editor_id, value_type, value_float)
+             VALUES ('1:T.esm', 'fJumpHeightMin', 'float', 60.0);",
+        );
+        let movement = StartupDbReads::load_player_movement(path.to_str().unwrap());
+        assert_eq!(movement.jump_height, 6.0);
     }
 
     #[test]

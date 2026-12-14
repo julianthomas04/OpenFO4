@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use glam::Vec2;
 
+use crate::assets::db::DbClient;
 use crate::assets::db::movement_types::{DirectionalSpeeds as RecordSpeeds, MovementType};
 use crate::bethesda_space::UNITS_TO_ENGINE;
 use crate::utils::warn_once;
@@ -17,6 +18,12 @@ use crate::utils::warn_once;
 const STANDING_MOVEMENT_TYPE: &str = "Player_Default_MT";
 /// The record of a sneaking player without a tag.
 const SNEAKING_MOVEMENT_TYPE: &str = "NPC_Sneaking";
+
+/// The game setting that holds how high the player's jump rises, in Bethesda units.
+const JUMP_HEIGHT_SETTING: &str = "fJumpHeightMin";
+/// `fJumpHeightMin` as the game ships it, in Bethesda units. Applies when the database lacks the
+/// setting.
+const DEFAULT_JUMP_HEIGHT_BETH: f32 = 90.0;
 
 /// One gait's top speeds by direction of travel, engine u/s.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -94,6 +101,8 @@ pub struct PlayerMovement {
     pub sneaking: MovementSpeeds,
     /// Movement types by record name (MOVT `MNAM`), the names the graph's tags select.
     pub by_name: HashMap<Arc<str>, MovementSpeeds>,
+    /// How high a jump from level ground carries the soles, engine units: `fJumpHeightMin`.
+    pub jump_height: f32,
 }
 
 impl Default for PlayerMovement {
@@ -110,6 +119,7 @@ impl Default for PlayerMovement {
                 sprint: 38.85,
             },
             by_name: HashMap::new(),
+            jump_height: DEFAULT_JUMP_HEIGHT_BETH * UNITS_TO_ENGINE,
         }
     }
 }
@@ -148,6 +158,38 @@ impl PlayerMovement {
                     )
                 })
                 .collect(),
+            jump_height: baked_in.jump_height,
+        }
+    }
+
+    /// The jump height `fJumpHeightMin` gives in the database. A database without the setting, or
+    /// one that gives no positive height, leaves the baked-in height, with a note in the log.
+    #[must_use]
+    pub fn with_jump_height_from(self, db: &DbClient) -> Self {
+        let jump_height_beth = match db.get_game_setting_number(JUMP_HEIGHT_SETTING) {
+            Ok(Some(height)) if height.is_finite() && height > 0.0 => height,
+            Ok(Some(height)) => {
+                tracing::warn!(
+                    "{JUMP_HEIGHT_SETTING} is {height}, not a positive height; the baked-in {DEFAULT_JUMP_HEIGHT_BETH} applies"
+                );
+                DEFAULT_JUMP_HEIGHT_BETH
+            }
+            Ok(None) => {
+                tracing::info!(
+                    "{JUMP_HEIGHT_SETTING} is not in the database; the baked-in {DEFAULT_JUMP_HEIGHT_BETH} applies"
+                );
+                DEFAULT_JUMP_HEIGHT_BETH
+            }
+            Err(error) => {
+                tracing::warn!(
+                    "{JUMP_HEIGHT_SETTING} not read ({error:#}); the baked-in {DEFAULT_JUMP_HEIGHT_BETH} applies"
+                );
+                DEFAULT_JUMP_HEIGHT_BETH
+            }
+        };
+        Self {
+            jump_height: jump_height_beth * UNITS_TO_ENGINE,
+            ..self
         }
     }
 
@@ -194,6 +236,7 @@ impl PlayerMovement {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::assets::db::test_support::{database_with, installed_database};
 
     fn speeds(forward: f32, back: f32, sides: f32) -> DirectionalSpeeds {
         DirectionalSpeeds {
@@ -225,6 +268,7 @@ mod tests {
                     sprint: 50.0,
                 },
             )]),
+            ..PlayerMovement::default()
         }
     }
 
@@ -342,6 +386,12 @@ mod tests {
         beth_speed * UNITS_TO_ENGINE
     }
 
+    fn jump_height_given_by(statements: &str) -> f32 {
+        PlayerMovement::default()
+            .with_jump_height_from(&database_with(statements))
+            .jump_height
+    }
+
     #[test]
     fn every_record_is_a_movement_type_by_its_name_with_every_speed_in_engine_units() {
         let movement = PlayerMovement::from_records(&[record("Pistol_MT", "Pistol", 300.0)]);
@@ -378,5 +428,48 @@ mod tests {
             PlayerMovement::from_records(&[record(SNEAKING_MOVEMENT_TYPE, "NPCSneaking", 170.0)]);
         assert_eq!(sneaking_only.standing, baked_in.standing);
         assert_eq!(sneaking_only.sneaking.run.forward, engine(170.0));
+    }
+
+    #[test]
+    fn the_jump_height_is_the_game_setting_in_engine_units() {
+        let height = jump_height_given_by(
+            "INSERT INTO game_settings (form_key, editor_id, value_type, value_float)
+             VALUES ('1:T.esm', 'fJumpHeightMin', 'float', 60.0);",
+        );
+        assert_eq!(height, engine(60.0));
+    }
+
+    #[test]
+    fn without_the_setting_the_jump_height_is_the_one_the_game_ships() {
+        assert_eq!(jump_height_given_by(""), engine(90.0));
+        assert_eq!(PlayerMovement::default().jump_height, engine(90.0));
+    }
+
+    #[test]
+    fn a_setting_that_is_no_positive_height_leaves_the_jump_height_the_game_ships() {
+        for (kind, column, value) in [
+            ("float", "value_float", "0.0"),
+            ("float", "value_float", "-90.0"),
+            ("string", "value_string", "'tall'"),
+        ] {
+            let height = jump_height_given_by(&format!(
+                "INSERT INTO game_settings (form_key, editor_id, value_type, {column})
+                 VALUES ('1:T.esm', 'fJumpHeightMin', '{kind}', {value});"
+            ));
+            assert_eq!(height, engine(90.0), "{value}");
+        }
+    }
+
+    #[test]
+    fn reading_the_records_keeps_the_jump_height_the_game_ships() {
+        let movement = PlayerMovement::from_records(&[record("Pistol_MT", "Pistol", 300.0)]);
+        assert_eq!(movement.jump_height, engine(90.0));
+    }
+
+    #[test]
+    #[ignore = "needs the converted database in the install"]
+    fn the_install_holds_the_jump_height_the_game_ships() {
+        let movement = PlayerMovement::default().with_jump_height_from(&installed_database());
+        assert_eq!(movement.jump_height, engine(90.0));
     }
 }
