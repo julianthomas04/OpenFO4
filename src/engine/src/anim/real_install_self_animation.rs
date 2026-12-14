@@ -1020,12 +1020,15 @@ fn the_drawn_pistol_comes_back_from_the_pipboy_by_the_fast_draw_with_no_frame_at
     let mut sim = run(sim, PIPBOY_SECONDS, &mut Vec::new());
     sim.apply(SimCommand::PipBoy(PipBoyAction::Close));
     let mut events = Vec::new();
-    while !events.contains(&ActorEvent::PipboyLowered) {
+    while !events.contains(&ActorEvent::WeaponShown) {
         sim.tick(FIXED_DT);
         events.extend(sim.drain_player_anim_events());
     }
 
-    let mut frames = Vec::new();
+    let mut frames = vec![(
+        state_names(&sim),
+        weapon_position(&sim, &skeleton).distance(idle_at),
+    )];
     loop {
         sim.tick(FIXED_DT);
         events.extend(sim.drain_player_anim_events());
@@ -1063,22 +1066,22 @@ fn the_drawn_pistol_comes_back_from_the_pipboy_by_the_fast_draw_with_no_frame_at
 fn a_holster_asked_for_during_the_fast_draw_after_the_pipboy_plays_once_the_draw_ends() {
     const HOLSTER_PLAYS_WITHIN_SECONDS: f32 = 2.0;
     let install = Install::open();
-    for seconds_after_lowered in [0.1, 0.4] {
+    for seconds_after_swap in [0.1, 0.4] {
         let mut sim = player_with_dev_equip(&install, TEN_MM).sim;
         sim.apply(SimCommand::PipBoy(PipBoyAction::Open));
         let mut sim = run(sim, PIPBOY_SECONDS, &mut Vec::new());
         sim.apply(SimCommand::PipBoy(PipBoyAction::Close));
         let mut events = Vec::new();
-        while !events.contains(&ActorEvent::PipboyLowered) {
+        while !events.contains(&ActorEvent::WeaponShown) {
             sim.tick(FIXED_DT);
             events.extend(sim.drain_player_anim_events());
         }
-        let mut sim = run(sim, seconds_after_lowered, &mut events);
+        let mut sim = run(sim, seconds_after_swap, &mut events);
         assert!(
             state_names(&sim)
                 .iter()
                 .any(|state| state == FAST_DRAW_STATE),
-            "{seconds_after_lowered} s after the lower the fast draw is over: {:?}",
+            "{seconds_after_swap} s after the swap the fast draw is over: {:?}",
             state_names(&sim)
         );
 
@@ -1094,7 +1097,7 @@ fn a_holster_asked_for_during_the_fast_draw_after_the_pipboy_plays_once_the_draw
         }
         assert!(
             holstered_after.is_some(),
-            "{seconds_after_lowered} s after the lower the holster did not play within {HOLSTER_PLAYS_WITHIN_SECONDS} s: {events:?}"
+            "{seconds_after_swap} s after the swap the holster did not play within {HOLSTER_PLAYS_WITHIN_SECONDS} s: {events:?}"
         );
     }
 }

@@ -24,7 +24,7 @@ use clip::Crossed;
 pub(super) use pose_buf::{PoseBuf, PosePool};
 pub use query::ActiveClip;
 pub(super) use query::{View, active_clips, active_state_path};
-pub(super) use swap::{SubGraph, SwapState};
+pub(super) use swap::{PendingSwap, SubGraph, SwapState};
 
 /// A clip marker crossed this tick.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -566,9 +566,7 @@ pub(super) fn generate(ctx: &mut Ctx<'_>, id: NodeId, out: &mut PoseBuf) {
             generator: Some(generator),
         } => generate(ctx, *generator, out),
         NodeKind::ReferencePose => out.reference(rest),
-        NodeKind::GraphSwap => {
-            swap::with_swapped(ctx, id, |sub, root| generate(sub, root, out));
-        }
+        NodeKind::GraphSwap => swap::generate_swapped(ctx, id, out),
         NodeKind::OffsetAnimation {
             default,
             offset_clip,

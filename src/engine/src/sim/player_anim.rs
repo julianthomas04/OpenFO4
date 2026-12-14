@@ -1008,8 +1008,8 @@ mod tests {
         assert_eq!(
             frames(&mut sim, 2.0),
             [
-                ActorEvent::PipboyLowered,
                 ActorEvent::WeaponShown,
+                ActorEvent::PipboyLowered,
                 ActorEvent::EquipComplete
             ]
         );

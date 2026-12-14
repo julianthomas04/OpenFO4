@@ -10,8 +10,8 @@ use super::graph::{CompiledBehavior, NodeId, NodeKind};
 use super::names::{EventId, NameTable, Value, VariableError, VariableId, VariableStore};
 use super::report::{GraphReport, Issue};
 use super::runtime::{
-    ActiveClip, Annotation, Ctx, NodeData, NodeState, SubGraph, TickScratch, active_state_path,
-    deactivate_unreached, generate, handle_event, visit,
+    ActiveClip, Annotation, Ctx, NodeData, NodeState, PendingSwap, SubGraph, TickScratch,
+    active_state_path, deactivate_unreached, generate, handle_event, visit,
 };
 use crate::anim::skeleton::Trs;
 use crate::random::{RandomSource, SplitMix64};
@@ -119,6 +119,18 @@ impl BehaviorInstance {
         behaviors: &mut dyn BehaviorResolver,
         clips: &mut dyn ClipSource,
     ) -> Result<GraphReport, SwapError> {
+        self.swap_graph_blending(raw_behavior_name, behaviors, clips, 0.0)
+    }
+
+    /// [`Self::swap_graph`], with the old graph playing on for `blend_seconds` while its pose
+    /// fades into the new graph's; it receives no events meanwhile. Zero or less switches at once.
+    pub fn swap_graph_blending(
+        &mut self,
+        raw_behavior_name: &str,
+        behaviors: &mut dyn BehaviorResolver,
+        clips: &mut dyn ClipSource,
+        blend_seconds: f32,
+    ) -> Result<GraphReport, SwapError> {
         let swap_nodes: Vec<usize> = self
             .behavior
             .nodes
@@ -137,9 +149,12 @@ impl BehaviorInstance {
         report.extend(&bind_clip_states(&compiled, &mut states, clips));
         for index in swap_nodes {
             if let NodeData::Swap(swap) = &mut self.states[index].data {
-                swap.next = Some(SubGraph {
-                    behavior: Arc::clone(&compiled),
-                    states: states.clone(),
+                swap.next = Some(PendingSwap {
+                    graph: SubGraph {
+                        behavior: Arc::clone(&compiled),
+                        states: states.clone(),
+                    },
+                    blend_seconds,
                 });
             }
         }

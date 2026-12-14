@@ -149,6 +149,66 @@ fn a_swapped_graph_takes_its_bound_variables_once_per_tick_even_when_it_raises_a
     }
 }
 
+/// A blended swap keeps the old graph playing and moves the pose from it to the new graph's,
+/// linearly over the blend time; afterwards only the new graph plays.
+#[test]
+fn a_blended_swap_moves_the_pose_from_the_old_graph_to_the_new_one_over_the_blend_time() {
+    let mut instance = instance(&swap_root(), &mut clips());
+    instance
+        .swap_graph(GUN, &mut behaviors(), &mut clips())
+        .unwrap();
+    tick(&mut instance, 0.1);
+
+    instance
+        .swap_graph_blending(MELEE, &mut behaviors(), &mut clips(), 0.4)
+        .unwrap();
+    let blended: Vec<f32> = (0..5).map(|_| root_x(&tick(&mut instance, 0.1))).collect();
+    for (actual, expected) in blended.iter().zip([2.25, 2.5, 2.75, 3.0, 3.0]) {
+        assert_close(*actual, expected);
+    }
+}
+
+/// The old graph plays on through the blend: its clips advance and its pose is its current one.
+#[test]
+fn the_old_graph_of_a_blended_swap_keeps_playing_its_own_state() {
+    let mut instance = instance(&swap_root(), &mut clips());
+    instance
+        .swap_graph(GUN, &mut behaviors(), &mut clips())
+        .unwrap();
+    tick_event(&mut instance, 0.1, "Fire");
+
+    instance
+        .swap_graph_blending(MELEE, &mut behaviors(), &mut clips(), 0.4)
+        .unwrap();
+    let output = tick(&mut instance, 0.2);
+    assert_close(root_x(&output), 9.0 + (3.0 - 9.0) * 0.5);
+    assert_eq!(
+        output.path(),
+        ["Ready"],
+        "the state path is the new graph's"
+    );
+}
+
+/// A swap asked for while a blend runs ends that blend: the graph that was blending out stops,
+/// and the new blend starts from the graph that was coming in.
+#[test]
+fn a_swap_during_a_blend_drops_the_graph_that_was_blending_out() {
+    let mut instance = instance(&swap_root(), &mut clips());
+    instance
+        .swap_graph(GUN, &mut behaviors(), &mut clips())
+        .unwrap();
+    tick_event(&mut instance, 0.1, "Fire");
+    instance
+        .swap_graph_blending(MELEE, &mut behaviors(), &mut clips(), 0.4)
+        .unwrap();
+    tick(&mut instance, 0.1);
+
+    instance
+        .swap_graph(GUN, &mut behaviors(), &mut clips())
+        .unwrap();
+    assert_close(root_x(&tick(&mut instance, 0.1)), 2.0);
+}
+
 /// A graph that declares `iLevel` (initial 3) and nothing else.
 fn level_graph(file: &str) -> BehaviorFile {
     let mut graph = Graph::new(file);

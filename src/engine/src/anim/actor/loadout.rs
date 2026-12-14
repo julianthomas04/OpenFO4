@@ -27,6 +27,9 @@ pub(super) struct SwapRequest {
     /// Sent in the tick the swap takes effect, once the swapped-in graph runs and before the
     /// tick's pose is built.
     pub then_send: Option<&'static str>,
+    /// Seconds over which the graph in the slot plays on and fades into the new one; zero
+    /// switches at once.
+    pub blend_seconds: f32,
 }
 
 /// What the draw state handover variable (`iSyncWeaponDrawState`) is made to hold for a swap.
@@ -75,12 +78,12 @@ enum Phase {
     },
     Lowering {
         elapsed: f32,
-        /// Seconds the lowering clip still plays after the graph asked to leave; `None` until it
-        /// asked.
-        clip_left: Option<f32>,
     },
-    /// The Pip-Boy is down; the graph it replaced goes back in next.
-    Lowered,
+    /// The Pip-Boy graph asked to leave; the graph it replaced goes back in next, blending in
+    /// over `blend_seconds`.
+    Lowered {
+        blend_seconds: f32,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -98,6 +101,9 @@ pub(super) struct Loadout {
     weapon: Option<Weapon>,
     drawn: bool,
     pipboy_wanted: bool,
+    /// Seconds the Pip-Boy's lowering clip still plays, blending out, after its graph left the
+    /// slot; the arm counts as down once it has played out.
+    lowering_left: Option<f32>,
     /// False once the Pip-Boy graph failed to swap in; the Pip-Boy then raises and lowers at once.
     pipboy_available: bool,
     slot: Slot,
@@ -115,6 +121,7 @@ impl Loadout {
             weapon: None,
             drawn: false,
             pipboy_wanted: false,
+            lowering_left: None,
             pipboy_available: true,
             slot: Slot::Unarmed,
             before_pipboy: Slot::Unarmed,
@@ -162,8 +169,9 @@ impl Loadout {
     /// `game-harness_selfanim-pipboy-timing-capture.md`, trials T2 and T3), so no such press is
     /// held back or queued.
     fn pipboy_arm_moving(&self) -> bool {
-        self.slot == Slot::Pipboy
-            && matches!(self.phase, Phase::Raising { .. } | Phase::Lowering { .. })
+        self.lowering_left.is_some()
+            || self.slot == Slot::Pipboy
+                && matches!(self.phase, Phase::Raising { .. } | Phase::Lowering { .. })
     }
 
     /// The next step towards what the commands asked for, if the slot can take one now.
@@ -178,12 +186,11 @@ impl Loadout {
         if self.slot == Slot::Pipboy {
             return match self.phase {
                 Phase::Lowering { .. } => None,
-                Phase::Lowered => Some(self.leave_pipboy(bindings, out)),
+                Phase::Lowered { blend_seconds } => {
+                    Some(self.leave_pipboy(bindings, blend_seconds, out))
+                }
                 _ => {
-                    self.phase = Phase::Lowering {
-                        elapsed: 0.0,
-                        clip_left: None,
-                    };
+                    self.phase = Phase::Lowering { elapsed: 0.0 };
                     Some(SlotAction::Send(bindings.pipboy.close))
                 }
             };
@@ -215,8 +222,9 @@ impl Loadout {
 
     /// Reads what the graph raised and which annotations its clips crossed this tick.
     /// `single_play_left` gives the seconds the graph's single-play clips still play: the Pip-Boy
-    /// graph asks to leave before its lowering clip ends, and the arm counts as down once that
-    /// clip has played out, as vanilla's view follows the clip to its end.
+    /// graph asks to leave before its lowering clip ends. Its graph is replaced then, with the
+    /// clip blending out over the time it has left, and the arm counts as down once that clip
+    /// has played out, as vanilla's view follows the clip to its end.
     pub fn observe<'e>(
         &mut self,
         bindings: &GraphBindings,
@@ -227,6 +235,15 @@ impl Loadout {
         out: &mut Vec<ActorEvent>,
     ) {
         let raised = |name: &str| graph_events.clone().any(|event| event == name);
+        if let Some(left) = self.lowering_left {
+            let left = left - dt;
+            self.lowering_left = if left <= 0.0 {
+                out.push(ActorEvent::PipboyLowered);
+                None
+            } else {
+                Some(left)
+            };
+        }
         match self.phase {
             Phase::Drawing {
                 shown_left,
@@ -272,28 +289,31 @@ impl Loadout {
                         Phase::Raising { elapsed }
                     };
             }
-            Phase::Lowering { elapsed, clip_left } => {
+            Phase::Lowering { elapsed } => {
                 let elapsed = elapsed + dt;
                 let lowered = bindings.pipboy.lowered;
                 let asked_to_leave = raised(lowered)
                     || annotations
                         .iter()
                         .any(|annotation| annotation.text == lowered);
-                let clip_left = match clip_left {
-                    Some(left) => Some(left - dt),
-                    None if asked_to_leave => Some(single_play_left().unwrap_or(0.0)),
-                    None => None,
-                };
-                if clip_left.is_some_and(|left| left <= 0.0)
-                    || timed_out("Pip-Boy lowering", elapsed)
-                {
+                self.phase = if asked_to_leave {
+                    let clip_left = single_play_left().unwrap_or(0.0).max(0.0);
+                    if clip_left > 0.0 {
+                        self.lowering_left = Some(clip_left);
+                    } else {
+                        out.push(ActorEvent::PipboyLowered);
+                    }
+                    Phase::Lowered {
+                        blend_seconds: clip_left,
+                    }
+                } else if timed_out("Pip-Boy lowering", elapsed) {
                     out.push(ActorEvent::PipboyLowered);
-                    self.phase = Phase::Lowered;
+                    Phase::Lowered { blend_seconds: 0.0 }
                 } else {
-                    self.phase = Phase::Lowering { elapsed, clip_left };
-                }
+                    Phase::Lowering { elapsed }
+                };
             }
-            Phase::Steady | Phase::Sheathed | Phase::Lowered => {}
+            Phase::Steady | Phase::Sheathed | Phase::Lowered { .. } => {}
         }
         if self.slot == Slot::Pipboy && raised(bindings.pipboy.raised) {
             out.push(ActorEvent::PipboyRaised);
@@ -330,7 +350,7 @@ impl Loadout {
     ) -> Option<SlotAction> {
         if self.slot == Slot::Pipboy {
             return match self.phase {
-                Phase::Lowered => {
+                Phase::Lowered { .. } => {
                     self.phase = Phase::Raising { elapsed: 0.0 };
                     Some(SlotAction::Send(bindings.pipboy.open))
                 }
@@ -349,8 +369,25 @@ impl Loadout {
     }
 
     /// Puts back the weapon that was drawn before the Pip-Boy, redrawn by the graph's fast draw, or
-    /// starts what the commands asked for meanwhile.
-    fn leave_pipboy(&mut self, bindings: &GraphBindings, out: &mut Vec<ActorEvent>) -> SlotAction {
+    /// starts what the commands asked for meanwhile; the new graph blends in over `blend_seconds`.
+    fn leave_pipboy(
+        &mut self,
+        bindings: &GraphBindings,
+        blend_seconds: f32,
+        out: &mut Vec<ActorEvent>,
+    ) -> SlotAction {
+        let mut action = self.replace_pipboy(bindings, out);
+        if let SlotAction::Swap(request) = &mut action {
+            request.blend_seconds = blend_seconds;
+        }
+        action
+    }
+
+    fn replace_pipboy(
+        &mut self,
+        bindings: &GraphBindings,
+        out: &mut Vec<ActorEvent>,
+    ) -> SlotAction {
         self.phase = Phase::Steady;
         let wanted = self.wanted_weapon().map(|weapon| weapon.serial);
         let comes_back = matches!(
@@ -454,6 +491,7 @@ fn swap(target: SwapTarget, draw_sync: DrawSync, then_send: Option<&'static str>
         target,
         draw_sync,
         then_send,
+        blend_seconds: 0.0,
     })
 }
 

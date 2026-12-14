@@ -106,7 +106,7 @@ impl ActorAnimator {
             active_state_path: Vec::new(),
             buffers: TickBuffers::default(),
         };
-        animator.swap_in(&SwapTarget::Unarmed)?;
+        animator.swap_in(&SwapTarget::Unarmed, 0.0)?;
         Ok(animator)
     }
 
@@ -240,7 +240,7 @@ impl ActorAnimator {
     }
 
     fn swap(&mut self, request: &SwapRequest, events: &mut Vec<ActorEvent>) {
-        match self.swap_in(&request.target) {
+        match self.swap_in(&request.target, request.blend_seconds) {
             Ok(()) => {
                 self.apply_draw_sync(request.draw_sync);
                 if let Some(event) = request.then_send {
@@ -282,7 +282,7 @@ impl ActorAnimator {
         }
     }
 
-    fn swap_in(&mut self, target: &SwapTarget) -> Result<(), AnimatorError> {
+    fn swap_in(&mut self, target: &SwapTarget, blend_seconds: f32) -> Result<(), AnimatorError> {
         let (situation, label) = match target {
             SwapTarget::Unarmed => (Situation::Unarmed, "unarmed"),
             SwapTarget::Weapon { keywords } => (Situation::Weapon { keywords }, "weapon"),
@@ -301,10 +301,11 @@ impl ActorAnimator {
         let anim_paths = subgraph.anim_paths.clone();
         let report = self
             .instance
-            .swap_graph(
+            .swap_graph_blending(
                 &graph,
                 self.assets.behaviors.as_mut(),
                 &mut SubgraphClips::new(self.assets.clips.as_mut(), &anim_paths),
+                blend_seconds,
             )
             .map_err(|source| AnimatorError::Swap {
                 situation: label,

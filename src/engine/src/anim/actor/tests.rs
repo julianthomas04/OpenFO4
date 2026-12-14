@@ -465,14 +465,15 @@ fn equipping_another_weapon_sheathes_the_drawn_one_first() {
     assert_arm(&actor, GUN_READY);
 }
 
-/// Raises the Pip-Boy over a drawn weapon, closes it and ticks until the lowering is reported;
-/// the next tick swaps the weapon's graph back in.
-fn drawn_weapon_with_pipboy_lowered() -> Actor {
+/// Raises the Pip-Boy over a drawn weapon, closes it and ticks until the weapon's graph has
+/// replaced the Pip-Boy's; it blends in while the lowering clip plays out.
+fn drawn_weapon_with_pipboy_left() -> Actor {
     let mut actor = actor();
     actor.idle(1.0, &[equip()]);
     actor.idle(1.0, &[ActorCommand::PipboyOpen]);
+    let before = actor.events.len();
     actor.idle(DT, &[ActorCommand::PipboyClose]);
-    while !actor.events.contains(&ActorEvent::PipboyLowered) {
+    while !actor.events[before..].contains(&ActorEvent::WeaponShown) {
         actor.idle(DT, &[]);
     }
     actor
@@ -493,7 +494,7 @@ fn the_pipboy_replaces_a_drawn_weapon_and_gives_it_back_drawn() {
     );
     assert_arm(&actor, PIPBOY_DOWN);
     let back = actor.idle(1.0, &[]);
-    assert_eq!(back, [ActorEvent::PipboyLowered, ActorEvent::WeaponShown]);
+    assert_eq!(back, [ActorEvent::WeaponShown, ActorEvent::PipboyLowered]);
     assert_arm(&actor, GUN_READY);
 }
 
@@ -503,7 +504,7 @@ fn the_pipboy_replaces_a_drawn_weapon_and_gives_it_back_drawn() {
 /// drawn 10mm is gone in one frame and redrawn from below over 0.4 s).
 #[test]
 fn the_weapon_comes_back_from_the_pipboy_by_the_graphs_fast_draw_with_no_pose_at_ready_before() {
-    let mut actor = drawn_weapon_with_pipboy_lowered();
+    let mut actor = drawn_weapon_with_pipboy_left();
 
     let mut arms = Vec::new();
     for _ in 0..40 {
@@ -521,9 +522,11 @@ fn the_weapon_comes_back_from_the_pipboy_by_the_graphs_fast_draw_with_no_pose_at
     assert!(
         arms[..ready_from]
             .iter()
-            .all(|&x| (x - GUN_EQUIP_FAST).abs() < 1e-5),
-        "poses before the ready state: {arms:?}"
+            .all(|&x| x >= GUN_EQUIP_FAST.min(PIPBOY_DOWN) - 1e-5
+                && x <= GUN_EQUIP_FAST.max(PIPBOY_DOWN) + 1e-5),
+        "poses before the ready state, the fast draw blending in: {arms:?}"
     );
+    assert_close(arms[ready_from - 1], GUN_EQUIP_FAST);
 }
 
 /// The real gun graph's `WPNEquipFast` has no `unEquip` transition, so a holster asked for during
@@ -531,9 +534,9 @@ fn the_weapon_comes_back_from_the_pipboy_by_the_graphs_fast_draw_with_no_pose_at
 /// draw.
 #[test]
 fn a_holster_asked_for_during_the_fast_draw_after_the_pipboy_waits_and_then_plays() {
-    for seconds_after_lowered in [0.1, 0.25] {
-        let mut actor = drawn_weapon_with_pipboy_lowered();
-        actor.idle(seconds_after_lowered, &[]);
+    for seconds_after_swap in [0.1, 0.25] {
+        let mut actor = drawn_weapon_with_pipboy_left();
+        actor.idle(seconds_after_swap, &[]);
         actor.idle(DT, &[ActorCommand::Sheathe]);
         assert_arm(&actor, GUN_EQUIP_FAST);
 
@@ -541,13 +544,13 @@ fn a_holster_asked_for_during_the_fast_draw_after_the_pipboy_waits_and_then_play
         assert_eq!(
             events,
             [ActorEvent::HolsterStarted, ActorEvent::WeaponHidden],
-            "holster {seconds_after_lowered} s after the lower"
+            "holster {seconds_after_swap} s after the swap"
         );
         assert_arm(&actor, UNARMED_IDLE);
         assert_eq!(
             count(&actor.events, &ActorEvent::HolsterStarted),
             1,
-            "holster {seconds_after_lowered} s after the lower"
+            "holster {seconds_after_swap} s after the swap"
         );
     }
 }
@@ -556,7 +559,7 @@ fn a_holster_asked_for_during_the_fast_draw_after_the_pipboy_waits_and_then_play
 /// answers.
 #[test]
 fn the_holster_after_the_fast_draw_plays_the_unequip_clip_at_once() {
-    let mut actor = drawn_weapon_with_pipboy_lowered();
+    let mut actor = drawn_weapon_with_pipboy_left();
     actor.idle(0.1, &[]);
     actor.idle(DT, &[ActorCommand::Sheathe]);
     actor.idle(0.5, &[]);
@@ -567,7 +570,7 @@ fn the_holster_after_the_fast_draw_plays_the_unequip_clip_at_once() {
 /// lowering redraws it by the fast draw, and a holster asked for then waits again.
 #[test]
 fn a_pipboy_opened_during_the_fast_draw_hides_the_weapon_and_redraws_it_after_the_lower() {
-    let mut actor = drawn_weapon_with_pipboy_lowered();
+    let mut actor = drawn_weapon_with_pipboy_left();
     actor.idle(0.1, &[]);
     let raised = actor.idle(DT, &[ActorCommand::PipboyOpen]);
     assert_eq!(raised, [ActorEvent::WeaponHidden]);
@@ -592,7 +595,7 @@ fn a_pipboy_opened_during_the_fast_draw_hides_the_weapon_and_redraws_it_after_th
 
 #[test]
 fn the_fast_draw_after_the_pipboy_repeats_and_a_normal_draw_still_draws_normally() {
-    let mut actor = drawn_weapon_with_pipboy_lowered();
+    let mut actor = drawn_weapon_with_pipboy_left();
     actor.idle(1.0, &[]);
     actor.idle(1.0, &[ActorCommand::PipboyOpen]);
     actor.idle(DT, &[ActorCommand::PipboyClose]);
@@ -695,11 +698,52 @@ fn the_pipboy_counts_as_lowered_once_its_lowering_clip_has_played_out_after_the_
 
     let asked_to_leave = actor.idle(0.25, &[ActorCommand::PipboyClose]);
     assert!(asked_to_leave.is_empty(), "{asked_to_leave:?}");
-    assert_arm(&actor, PIPBOY_DOWN);
+    assert!(
+        actor.arm_x() < PIPBOY_DOWN && actor.arm_x() > UNARMED_IDLE,
+        "the Pip-Boy pose still shows in the blend: arm at {}",
+        actor.arm_x()
+    );
 
     let played_out = actor.idle(0.1, &[]);
     assert_eq!(played_out, [ActorEvent::PipboyLowered]);
     assert_arm(&actor, UNARMED_IDLE);
+}
+
+/// The graph is re-picked on `ReevaluateGraphState`, which every clip that raises it places
+/// shortly before its end (`pipboyDown` 0.3 s, staggers 0.333 s and 0.5 s, `drinkEnd` 0.228 s):
+/// the replacing graph starts there and blends in over the time the lowering clip has left, while
+/// that clip plays on, so the pose (and the view on its Camera bone) never jumps. The linear
+/// weight is an assumption; the data gives no curve.
+#[test]
+fn the_graph_that_replaces_the_pipboy_blends_in_linearly_over_the_rest_of_the_lowering_clip() {
+    let mut actor = actor();
+    actor.idle(1.5, &[ActorCommand::PipboyOpen]);
+    actor.idle(DT, &[ActorCommand::PipboyClose]);
+    let mut arms = vec![actor.arm_x()];
+    while !actor.events.contains(&ActorEvent::PipboyLowered) {
+        actor.idle(DT, &[]);
+        arms.push(actor.arm_x());
+    }
+
+    let blend_from = arms
+        .iter()
+        .rposition(|&x| (x - PIPBOY_DOWN).abs() < 1e-5)
+        .expect("the lowering clip plays before the blend");
+    let blend = &arms[blend_from..];
+    assert_close(*blend.last().unwrap(), UNARMED_IDLE);
+    let steps: Vec<f32> = blend.windows(2).map(|pair| pair[1] - pair[0]).collect();
+    assert!(steps.len() >= 4, "the blend lasts {} ticks", steps.len());
+    let step = steps[0];
+    assert!(step < 0.0 && step > -2.0, "first step {step}: {arms:?}");
+    for later in &steps[1..steps.len() - 1] {
+        assert!((later - step).abs() < 1e-3, "steps {steps:?}");
+    }
+    let last = steps[steps.len() - 1];
+    assert!(last < 0.0 && last >= step - 1e-3, "steps {steps:?}");
+}
+
+fn assert_close(actual: f32, expected: f32) {
+    assert!((actual - expected).abs() < 1e-4, "{actual} vs {expected}");
 }
 
 #[test]
@@ -742,9 +786,9 @@ fn a_weapon_equipped_while_the_pipboy_is_up_is_drawn_once_it_is_lowered() {
     assert_eq!(
         events,
         [
-            ActorEvent::PipboyLowered,
             ActorEvent::DrawStarted,
             ActorEvent::WeaponShown,
+            ActorEvent::PipboyLowered,
             ActorEvent::EquipComplete
         ]
     );
@@ -762,10 +806,10 @@ fn a_weapon_swapped_behind_the_pipboy_is_holstered_and_the_new_one_drawn_as_it_l
     assert_eq!(
         events,
         [
-            ActorEvent::PipboyLowered,
             ActorEvent::HolsterStarted,
             ActorEvent::DrawStarted,
             ActorEvent::WeaponShown,
+            ActorEvent::PipboyLowered,
             ActorEvent::EquipComplete
         ]
     );
