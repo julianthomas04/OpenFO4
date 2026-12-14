@@ -2,7 +2,7 @@
 //! when scripted references stream, are activated and run.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use super::{Activation, EngineAction, ScriptLink, player_form};
@@ -16,7 +16,7 @@ use crate::papyrus::{Budget, ScriptVm, VmStats};
 use crate::papyrus::{InstructionBudget, PropertyInput};
 use crate::random::test_support::ScriptedRandom;
 use crate::rendering::world_streamer::{
-    CellScripts, EnableOverlay, ScriptCellEvent, ScriptPlacement,
+    CellScripts, EnableIndex, EnableOverlay, ScriptCellEvent, ScriptPlacement,
 };
 
 const SKELETON: &str = "0AB6AF:Fallout4.esm";
@@ -69,7 +69,7 @@ fn link_with(scripts: Scripts) -> Linked {
     started(ScriptLink::new(
         scripts.source(),
         Box::new(ScriptedRandom::silent()),
-        EnableOverlay::default(),
+        enables(),
         Duration::from_millis(1),
     ))
 }
@@ -216,7 +216,7 @@ fn a_script_is_read_only_when_a_reference_carrying_it_is_first_attached_and_only
             files(name)
         },
         Box::new(ScriptedRandom::silent()),
-        EnableOverlay::default(),
+        enables(),
         Duration::from_millis(1),
     ));
     let lifecycle_reads = || {
@@ -461,23 +461,34 @@ fn pipboy_corner() -> Arc<CellScripts> {
             (SKELETON.to_owned(), link(FURNITURE)),
             (FURNITURE.to_owned(), link(MARKER)),
         ]),
-        enable_children: Arc::new(EnableChildren::from_iter([
-            (
-                MARKER.to_owned(),
-                EnableChild {
-                    child: ROACH.to_owned(),
-                    opposite: false,
-                },
-            ),
-            (
-                MARKER.to_owned(),
-                EnableChild {
-                    child: OPPOSITE.to_owned(),
-                    opposite: true,
-                },
-            ),
-        ])),
     })
+}
+
+/// The enable-parent index of the Pip-Boy corner, read: the marker is the enable parent of a
+/// roach and of an opposite child.
+fn corner_index() -> EnableIndex {
+    let children = EnableChildren::from_iter([
+        (
+            MARKER.to_owned(),
+            EnableChild {
+                child: ROACH.to_owned(),
+                opposite: false,
+            },
+        ),
+        (
+            MARKER.to_owned(),
+            EnableChild {
+                child: OPPOSITE.to_owned(),
+                opposite: true,
+            },
+        ),
+    ]);
+    Arc::new(OnceLock::from(children))
+}
+
+/// A fresh enable overlay and the corner's enable-parent index.
+fn enables() -> (EnableOverlay, EnableIndex) {
+    (EnableOverlay::default(), corner_index())
 }
 
 fn corner_link() -> Linked {
@@ -509,6 +520,38 @@ fn activating_the_skeleton_activates_the_furniture_which_disables_the_marker_and
         ]
     );
     assert_eq!(link.stats().unwrap().errors, 0);
+}
+
+#[test]
+fn a_disable_made_before_the_enable_parent_index_is_read_reaches_the_children_once_it_is() {
+    let index = EnableIndex::default();
+    let mut link = started(ScriptLink::new(
+        base_types()
+            .add(skeleton())
+            .add(pipboy_furniture())
+            .source(),
+        Box::new(ScriptedRandom::silent()),
+        (EnableOverlay::default(), Arc::clone(&index)),
+        Duration::from_millis(1),
+    ));
+    load(&mut link, &pipboy_corner());
+    run(&mut link);
+    link.activate(SKELETON, Some(&player_form().identity));
+    run(&mut link);
+
+    let before = run(&mut link);
+    let filled = corner_index().get().cloned().unwrap();
+    index.set(filled).unwrap();
+    let after = run(&mut link);
+
+    assert_eq!(before, [EngineAction::Hide(MARKER.to_owned())]);
+    assert_eq!(
+        after,
+        [
+            EngineAction::Hide(ROACH.to_owned()),
+            EngineAction::Show(OPPOSITE.to_owned()),
+        ]
+    );
 }
 
 #[test]
@@ -559,7 +602,7 @@ fn a_disable_lasts_the_session_and_a_cell_loaded_before_it_comes_back_with_the_r
             .add(pipboy_furniture())
             .source(),
         Box::new(ScriptedRandom::silent()),
-        overlay.clone(),
+        (overlay.clone(), corner_index()),
         Duration::from_millis(1),
     ));
     let corner = pipboy_corner();
@@ -586,7 +629,6 @@ fn enabling_a_disabled_parent_enables_its_child_and_disables_its_opposite_child(
         .parent("ObjectReference")
         .function(func("OnInit").method("Enable", id("self"), "::nonevar", vec![boolean(false)]));
     let mut link = link_with(base_types().add(enabler));
-    let corner = pipboy_corner();
     let marker_cell = Arc::new(CellScripts {
         placements: vec![
             placement(MARKER, false),
@@ -594,7 +636,6 @@ fn enabling_a_disabled_parent_enables_its_child_and_disables_its_opposite_child(
             placement(OPPOSITE, true),
         ],
         scripts: HashMap::from([(MARKER.to_owned(), vec![attached("Enabler")])]),
-        enable_children: Arc::clone(&corner.enable_children),
         ..CellScripts::default()
     });
     load(&mut link, &marker_cell);
@@ -748,6 +789,7 @@ fn real_install_pipboy_corner_runs_the_vault_111_cryo_scripts() {
     let db = installed_database();
     let placed = db.get_placed_objects(VAULT_111_CRYO).unwrap();
     let data = ScriptData::new(&db, &root);
+    data.load_enable_index(&db);
     let cell = data
         .cell(&db, placed.iter())
         .expect("the install has the script tables");
@@ -760,7 +802,7 @@ fn real_install_pipboy_corner_runs_the_vault_111_cryo_scripts() {
     let mut link = started(ScriptLink::new(
         Arc::clone(&data.prefetch),
         Box::new(crate::random::SplitMix64::new(1)),
-        EnableOverlay::default(),
+        (EnableOverlay::default(), Arc::clone(&data.enable_index)),
         Duration::from_millis(1),
     ));
     let tick = |link: &mut Linked| {
@@ -949,7 +991,7 @@ fn one_frame_with_ten_thousand_queued_activations_stays_near_the_time_budget() {
     let mut link = started(ScriptLink::new(
         base_types().add(activation_reporter()).source(),
         Box::new(ScriptedRandom::silent()),
-        EnableOverlay::default(),
+        enables(),
         Duration::from_micros(1200),
     ));
     load(&mut link, &reporter_cell());
@@ -1038,7 +1080,6 @@ fn a_reference_enabled_while_its_cell_is_drawn_gets_onload_and_later_its_onunloa
             ("R".to_owned(), vec![attached("Lifecycle")]),
         ]),
         linked: HashMap::from([("SWITCH".to_owned(), link("R"))]),
-        ..CellScripts::default()
     });
     let mut link = link_with(base_types().add(lifecycle()).add(linked_enabler()));
     load(&mut link, &cell);
@@ -1075,13 +1116,14 @@ fn real_install_entering_the_start_cell_stays_within_one_frame_budget() {
     let db = installed_database();
     let placed = db.get_placed_objects(VAULT_111_CRYO).unwrap();
     let data = ScriptData::new(&db, &root);
+    data.load_enable_index(&db);
     let cell = data
         .cell(&db, placed.iter())
         .expect("the install has the script tables");
     let mut link = started(ScriptLink::new(
         Arc::clone(&data.prefetch),
         Box::new(crate::random::SplitMix64::new(1)),
-        EnableOverlay::default(),
+        (EnableOverlay::default(), Arc::clone(&data.enable_index)),
         Duration::from_micros(1200),
     ));
 

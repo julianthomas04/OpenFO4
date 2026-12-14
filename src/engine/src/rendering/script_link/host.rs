@@ -2,12 +2,11 @@
 //! state, blocked activation, destruction.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
 
-use super::{PLAYER_REF, identity, player_form};
-use crate::assets::db::scripts::{EnableChildren, LinkedRef};
+use super::{LOG_TARGET, PLAYER_REF, identity, player_form};
+use crate::assets::db::scripts::LinkedRef;
 use crate::papyrus::{HostForm, HostIdentity, HostView};
-use crate::rendering::world_streamer::{CellScripts, EnableOverlay, native_type_of};
+use crate::rendering::world_streamer::{CellScripts, EnableIndex, EnableOverlay, native_type_of};
 use crate::sim::{EntityId, refr_entity_id};
 
 /// A placed reference the scripts know of.
@@ -44,24 +43,26 @@ pub(crate) struct ScriptWorld {
     /// The key of every reference in `refs`, by entity.
     keys: HashMap<EntityId, String>,
     linked: HashMap<String, Vec<LinkedRef>>,
-    enable_children: Arc<EnableChildren>,
-    /// The enable state scripts set, by reference; mirrored into `overlay` for the cell loads.
-    enabled: HashMap<String, bool>,
+    enable_index: EnableIndex,
+    /// The enable state scripts set this session, by reference; the cell loads read it too.
     overlay: EnableOverlay,
+    /// Enable changes made before the enable-parent index was read, whose children follow once
+    /// it is.
+    unpropagated: Vec<(String, bool)>,
     /// Blocked references, with whether the activation text is hidden.
     blocked: HashMap<String, bool>,
     destroyed: HashSet<String>,
 }
 
 impl ScriptWorld {
-    pub(crate) fn new(overlay: EnableOverlay) -> Self {
+    pub(crate) fn new(overlay: EnableOverlay, enable_index: EnableIndex) -> Self {
         Self {
             refs: HashMap::new(),
             keys: HashMap::new(),
             linked: HashMap::new(),
-            enable_children: Arc::default(),
-            enabled: overlay.snapshot().as_ref().clone(),
+            enable_index,
             overlay,
+            unpropagated: Vec::new(),
             blocked: HashMap::new(),
             destroyed: HashSet::new(),
         }
@@ -78,14 +79,13 @@ impl ScriptWorld {
             attached: self.refs.values().filter(|state| state.attached).count(),
             blocked: self.blocked.len(),
             destroyed: self.destroyed.len(),
-            enable_changes: self.enabled.len(),
+            enable_changes: self.overlay.len(),
         }
     }
 
     /// Learns the references of a drawn cell. Returns those a script disabled that the cell was
     /// loaded with anyway.
     pub(crate) fn cell_loaded(&mut self, cell: &CellScripts) -> Vec<String> {
-        self.enable_children = Arc::clone(&cell.enable_children);
         for (key, links) in &cell.linked {
             self.linked.insert(key.clone(), links.clone());
         }
@@ -106,7 +106,7 @@ impl ScriptWorld {
             state.loaded = true;
             self.keys
                 .insert(refr_entity_id(&placement.key), placement.key.clone());
-            if placement.initially_enabled && self.enabled.get(&placement.key) == Some(&false) {
+            if placement.initially_enabled && self.overlay.get(&placement.key) == Some(false) {
                 stale.push(placement.key.clone());
             }
         }
@@ -160,7 +160,7 @@ impl ScriptWorld {
     /// As a script set it this session, else as the data gives it; a reference the scripts never
     /// saw counts as enabled.
     pub(crate) fn is_enabled(&self, key: &str) -> bool {
-        self.enabled.get(key).copied().unwrap_or_else(|| {
+        self.overlay.get(key).unwrap_or_else(|| {
             self.refs
                 .get(key)
                 .is_none_or(|state| state.initially_enabled)
@@ -194,25 +194,65 @@ impl ScriptWorld {
 
     /// Enables or disables `key` and, through the enable-parent links, its children (an opposite
     /// child the other way) and theirs; every state set is kept for the session, also one that
-    /// equals the data. Returns the references whose state changed, in order.
+    /// equals the data. Before the enable-parent index is read only `key` changes, and its
+    /// children follow in [`Self::propagate_waiting`]. Returns the references whose state
+    /// changed, in order.
     pub(crate) fn set_enabled(&mut self, key: &str, enabled: bool) -> Vec<(String, bool)> {
+        if self.enable_index.get().is_none() {
+            crate::utils::info_once("papyrus-enable-index-pending", || {
+                "the enable-parent index is still being read; enable children follow once it is"
+                    .to_owned()
+            });
+            self.unpropagated.push((key.to_owned(), enabled));
+        }
+        self.apply_enabled(key, enabled, true)
+    }
+
+    /// Carries the enable changes made before the enable-parent index was read on to the
+    /// children, once it is. Returns the references whose state changed, in order.
+    pub(crate) fn propagate_waiting(&mut self) -> Vec<(String, bool)> {
+        if self.unpropagated.is_empty() || self.enable_index.get().is_none() {
+            return Vec::new();
+        }
+        tracing::info!(
+            target: LOG_TARGET,
+            "the enable-parent index is read; {} earlier enable changes reach their children now",
+            self.unpropagated.len()
+        );
+        let mut changes = Vec::new();
+        for (key, enabled) in std::mem::take(&mut self.unpropagated) {
+            changes.extend(self.apply_enabled(&key, enabled, false));
+        }
+        changes
+    }
+
+    /// Sets the state from `key` down its children; `key` itself only with `including_root`.
+    fn apply_enabled(
+        &mut self,
+        key: &str,
+        enabled: bool,
+        including_root: bool,
+    ) -> Vec<(String, bool)> {
         let mut changes = Vec::new();
         let mut recorded = Vec::new();
         let mut visited = HashSet::new();
         let mut pending = vec![(key.to_owned(), enabled)];
-        while let Some((key, enabled)) = pending.pop() {
-            if !visited.insert(key.clone()) {
+        while let Some((current, enabled)) = pending.pop() {
+            if !visited.insert(current.clone()) {
                 continue;
             }
-            for child in self.enable_children.of(&key).iter().rev() {
-                pending.push((child.child.clone(), enabled != child.opposite));
+            if let Some(index) = self.enable_index.get() {
+                for child in index.of(&current).iter().rev() {
+                    pending.push((child.child.clone(), enabled != child.opposite));
+                }
             }
-            let changed = ScriptWorld::is_enabled(self, &key) != enabled;
-            self.enabled.insert(key.clone(), enabled);
-            recorded.push((key.clone(), enabled));
-            if changed {
-                changes.push((key, enabled));
+            if current == key && !including_root {
+                continue;
             }
+            if ScriptWorld::is_enabled(self, &current) != enabled {
+                changes.push((current.clone(), enabled));
+            }
+            recorded.push((current, enabled));
         }
         self.overlay.set_all(&recorded);
         changes

@@ -2373,7 +2373,7 @@ impl State {
             script_link::ScriptLink::new(
                 streamer.script_files(),
                 Box::new(crate::random::SplitMix64::new(seed_from_clock())),
-                streamer.enable_overlay(),
+                (streamer.enable_overlay(), streamer.enable_index()),
                 settings.script_budget,
             )
         } else {

@@ -106,7 +106,9 @@ use cell_collision::{CollisionGroups, CollisionPlacements, RefCollision, mesh_re
 pub(crate) use cell_scripts::ScriptData;
 #[cfg(test)]
 pub(crate) use cell_scripts::ScriptPlacement;
-pub(crate) use cell_scripts::{CellScripts, EnableOverlay, ScriptCellEvent, native_type_of};
+pub(crate) use cell_scripts::{
+    CellScripts, EnableIndex, EnableOverlay, ScriptCellEvent, native_type_of,
+};
 pub(crate) use script_visibility::VisibilityError;
 mod effect_shapes;
 pub(crate) use effect_shapes::{AddonAttachment, AttachmentKey};
@@ -1539,6 +1541,9 @@ impl WorldStreamer {
         // t=0 behind whichever worker runs the one-shot ~33k-row query (see
         // worldspace_persistents).
         Self::spawn_persistent_prefetch(db_path, &shared, worldspace);
+        if shared.scripts.available {
+            Self::spawn_enable_index_read(db_path, &shared);
+        }
 
         Ok(Self {
             db_worker_tx: tx_req,
@@ -3245,6 +3250,11 @@ impl WorldStreamer {
         Arc::clone(&self.worker_shared.scripts.prefetch)
     }
 
+    /// Every enable-parent relation, once its background read finished.
+    pub(crate) fn enable_index(&self) -> EnableIndex {
+        Arc::clone(&self.worker_shared.scripts.enable_index)
+    }
+
     /// The enable state scripts set this session, which every later cell load honours.
     pub(crate) fn enable_overlay(&self) -> EnableOverlay {
         self.worker_shared.scripts.overlay.clone()
@@ -4644,6 +4654,26 @@ impl WorldStreamer {
             });
         if let Err(e) = spawned {
             warn!("persistent prefetch: failed to spawn thread: {e}");
+        }
+    }
+
+    /// Reads the enable-parent index on a background thread (see `EnableIndex`). Opens its own
+    /// read-only connection from the path; a spawn or open failure leaves the index empty, and
+    /// Enable and Disable then reach no children.
+    fn spawn_enable_index_read(db_path: &str, shared: &Arc<WorkerShared>) {
+        let shared = shared.clone();
+        let db_path = db_path.to_string();
+        let spawned = thread::Builder::new()
+            .name("enable_index".into())
+            .spawn(move || {
+                crate::utils::lower_thread_priority();
+                match DbClient::new(&db_path) {
+                    Ok(db) => shared.scripts.load_enable_index(&db),
+                    Err(e) => error!("enable-parent index: failed to open DB: {e}"),
+                }
+            });
+        if let Err(e) = spawned {
+            error!("enable-parent index: failed to spawn thread: {e}");
         }
     }
 

@@ -58,9 +58,11 @@ pub(crate) struct CellScripts {
     pub scripts: HashMap<String, Vec<AttachedScript>>,
     /// The linked references of every reference of the cell that has any.
     pub linked: HashMap<String, Vec<LinkedRef>>,
-    /// Every enable-parent relation of the world; one shared copy.
-    pub enable_children: Arc<EnableChildren>,
 }
+
+/// Every enable-parent relation of the world, read once on a thread of its own at startup
+/// (a scan of every placed reference, 0.6 to 1.4 s) so no cell load waits for it; empty until then.
+pub(crate) type EnableIndex = Arc<OnceLock<EnableChildren>>;
 
 /// A scripted reference's cell came into the world or left it.
 pub(crate) enum ScriptCellEvent {
@@ -78,6 +80,23 @@ pub(crate) enum ScriptCellEvent {
 pub(crate) struct EnableOverlay(Arc<RwLock<Arc<HashMap<String, bool>>>>);
 
 impl EnableOverlay {
+    /// The enable state a script gave `key` this session.
+    pub(crate) fn get(&self, key: &str) -> Option<bool> {
+        self.0
+            .read()
+            .expect("the enable overlay lock is never poisoned")
+            .get(key)
+            .copied()
+    }
+
+    /// How many references scripts enabled or disabled this session.
+    pub(crate) fn len(&self) -> usize {
+        self.0
+            .read()
+            .expect("the enable overlay lock is never poisoned")
+            .len()
+    }
+
     pub(crate) fn snapshot(&self) -> Arc<HashMap<String, bool>> {
         Arc::clone(
             &self
@@ -111,12 +130,11 @@ pub(crate) fn is_enabled(overlay: &HashMap<String, bool>, obj: &PlacedObject) ->
 }
 
 /// The worker side of the script data: whether the database has it, the enable overlay, the
-/// enable-parent index, read once by the first cell that needs it, and the compiled scripts read
-/// ahead for the machine.
+/// enable-parent index and the compiled scripts read ahead for the machine.
 pub(crate) struct ScriptData {
     pub available: bool,
     pub overlay: EnableOverlay,
-    enable_children: OnceLock<Arc<EnableChildren>>,
+    pub enable_index: EnableIndex,
     pub prefetch: Arc<ScriptPrefetch<InstalledScripts>>,
 }
 
@@ -125,21 +143,24 @@ impl ScriptData {
         Self {
             available: db.scripts_available(),
             overlay: EnableOverlay::default(),
-            enable_children: OnceLock::new(),
+            enable_index: EnableIndex::default(),
             prefetch: Arc::new(ScriptPrefetch::new(InstalledScripts::new(asset_root))),
         }
     }
 
-    fn enable_children(&self, db: &DbClient) -> Arc<EnableChildren> {
-        Arc::clone(self.enable_children.get_or_init(|| {
-            Arc::new(db.get_enable_children().unwrap_or_else(|error| {
-                tracing::error!(
-                    target: LOG_TARGET,
-                    "the enable parents cannot be read ({error:#}); Enable and Disable reach no children"
-                );
-                EnableChildren::default()
-            }))
-        }))
+    /// Reads the enable-parent index into `enable_index`; a failed read leaves it empty and is
+    /// logged: Enable and Disable then reach no children.
+    pub(crate) fn load_enable_index(&self, db: &DbClient) {
+        let children = db.get_enable_children().unwrap_or_else(|error| {
+            tracing::error!(
+                target: LOG_TARGET,
+                "the enable parents cannot be read ({error:#}); Enable and Disable reach no children"
+            );
+            EnableChildren::default()
+        });
+        if self.enable_index.set(children).is_err() {
+            tracing::warn!(target: LOG_TARGET, "the enable-parent index was read twice; the first read stays");
+        }
     }
 
     /// The script data of a full-detail cell with these references; `None` without script
@@ -205,7 +226,6 @@ impl ScriptData {
             placements,
             scripts,
             linked,
-            enable_children: self.enable_children(db),
         }))
     }
 }
@@ -245,6 +265,51 @@ mod tests {
             );
         }
         assert!(!is_activated_kind(None, None));
+    }
+
+    const CELL: &str = "
+        INSERT INTO records (form_key, record_type, source_plugin) VALUES
+          ('LEVER_BASE', 'ACTI', 'T.esm'), ('PISTOL_BASE', 'WEAP', 'T.esm');
+        INSERT INTO placed_objects (form_key, cell_form_key, base_object, object_type,
+            position_x, position_y, position_z, rotation_x, rotation_y, rotation_z, scale) VALUES
+          ('LEVER', 'C', 'LEVER_BASE', 'PlacedObjectBinaryOverlay', 0, 0, 0, 0, 0, 0, 1),
+          ('PISTOL', 'C', 'PISTOL_BASE', 'PlacedObjectBinaryOverlay', 0, 0, 0, 0, 0, 0, 1);
+        INSERT INTO script_attachments VALUES
+          ('LEVER', 'ref', NULL, 0, 'Lever', 0, '[]'),
+          ('PISTOL', 'ref', NULL, 0, 'PistolTake', 0, '[]');";
+
+    fn cell_of(db: &DbClient) -> Option<Arc<CellScripts>> {
+        let placed = db.get_placed_objects("C").unwrap();
+        let root = tempfile::tempdir().unwrap();
+        ScriptData::new(db, root.path()).cell(db, placed.iter())
+    }
+
+    #[test]
+    fn a_cell_knows_which_scripted_references_the_player_activates_by_their_base_type() {
+        let db = crate::assets::db::test_support::database_with(CELL);
+
+        let cell = cell_of(&db).unwrap();
+
+        let activated: Vec<(&str, bool)> = cell
+            .placements
+            .iter()
+            .map(|placement| (placement.key.as_str(), placement.activated))
+            .collect();
+        assert_eq!(activated, [("LEVER", true), ("PISTOL", false)]);
+        assert_eq!(cell.scripts.len(), 2);
+    }
+
+    #[test]
+    fn without_the_script_tables_a_cell_has_no_script_data() {
+        let db = crate::assets::db::test_support::database_with(
+            "INSERT INTO placed_objects (form_key, cell_form_key, base_object, object_type,
+                position_x, position_y, position_z, rotation_x, rotation_y, rotation_z, scale)
+             VALUES ('R', 'C', 'B', 'PlacedObjectBinaryOverlay', 0, 0, 0, 0, 0, 0, 1);
+             DROP TABLE script_attachments; DROP TABLE script_fragments;
+             DROP TABLE placed_linked_refs; DROP TABLE form_keywords;",
+        );
+
+        assert!(cell_of(&db).is_none());
     }
 
     #[test]

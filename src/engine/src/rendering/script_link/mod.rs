@@ -26,7 +26,7 @@ use crate::papyrus::{
     Value, VmStats,
 };
 use crate::random::RandomSource;
-use crate::rendering::world_streamer::{CellScripts, EnableOverlay, ScriptCellEvent};
+use crate::rendering::world_streamer::{CellScripts, EnableIndex, EnableOverlay, ScriptCellEvent};
 
 pub(crate) use budget::update_budget;
 use host::ScriptWorld;
@@ -121,7 +121,7 @@ impl ScriptLink {
     pub(crate) fn new(
         source: impl ScriptSource + Send + 'static,
         random: Box<dyn RandomSource + Send>,
-        overlay: EnableOverlay,
+        enables: (EnableOverlay, EnableIndex),
         budget: Duration,
     ) -> Self {
         Self {
@@ -130,7 +130,7 @@ impl ScriptLink {
                 source: Box::new(source),
                 random,
             }),
-            world: ScriptWorld::new(overlay),
+            world: ScriptWorld::new(enables.0, enables.1),
             queue: VecDeque::new(),
             budget,
             stats: None,
@@ -143,7 +143,7 @@ impl ScriptLink {
         Self {
             enabled: false,
             setup: None,
-            world: ScriptWorld::new(overlay),
+            world: ScriptWorld::new(overlay, EnableIndex::default()),
             queue: VecDeque::new(),
             budget: Duration::ZERO,
             stats: None,
@@ -374,7 +374,24 @@ impl ScriptLink {
         if self.stats_read.replace(false) {
             self.stats = Some(vm.stats());
         }
-        self.apply(effects)
+        let mut actions = Vec::new();
+        let late_changes = self.world.propagate_waiting();
+        self.enable_changes(late_changes, &mut actions);
+        actions.extend(self.apply(effects));
+        actions
+    }
+
+    /// The engine side of enable changes: the reference is shown or hidden, and its scripts
+    /// hear that its 3D came or went.
+    fn enable_changes(&mut self, changes: Vec<(String, bool)>, actions: &mut Vec<EngineAction>) {
+        for (key, now_enabled) in changes {
+            self.set_drawn(&key, now_enabled);
+            actions.push(if now_enabled {
+                EngineAction::Show(key)
+            } else {
+                EngineAction::Hide(key)
+            });
+        }
     }
 
     /// Hands queued work to the machine in order, one budget step each, until the queue is empty
@@ -431,14 +448,8 @@ impl ScriptLink {
                     });
                 }
                 ScriptEffect::SetEnabled { target, enabled } => {
-                    for (key, now_enabled) in self.world.set_enabled(&target.key, enabled) {
-                        self.set_drawn(&key, now_enabled);
-                        actions.push(if now_enabled {
-                            EngineAction::Show(key)
-                        } else {
-                            EngineAction::Hide(key)
-                        });
-                    }
+                    let changes = self.world.set_enabled(&target.key, enabled);
+                    self.enable_changes(changes, &mut actions);
                 }
                 ScriptEffect::BlockActivation {
                     target,

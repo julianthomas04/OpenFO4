@@ -1,7 +1,7 @@
 //! The script data of placed references: the scripts attached to them (their base form's merged
 //! with their own), their linked references and the enable-parent children of references.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use rusqlite::{Connection, params_from_iter};
 
@@ -10,6 +10,8 @@ use crate::papyrus::{PropertyInput, parse_properties};
 /// Keys per `IN (...)` list, well below `SQLite`'s parameter limit.
 const KEYS_PER_QUERY: usize = 500;
 
+/// The attachment flag of a script entry the record marks inherited from its base form.
+const INHERITED_FLAG: i64 = 1;
 /// The attachment flag of a script entry the record marks removed.
 const REMOVED_FLAG: i64 = 2;
 
@@ -44,7 +46,6 @@ pub struct EnableChild {
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct EnableChildren {
     by_parent: HashMap<String, Vec<EnableChild>>,
-    children: HashSet<String>,
 }
 
 impl EnableChildren {
@@ -52,34 +53,16 @@ impl EnableChildren {
     pub fn of(&self, parent: &str) -> &[EnableChild] {
         self.by_parent.get(parent).map_or(&[], Vec::as_slice)
     }
-
-    /// Whether `form` is the enable child of some reference.
-    pub fn has_parent(&self, form: &str) -> bool {
-        self.children.contains(form)
-    }
-
-    pub fn len(&self) -> usize {
-        self.children.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.by_parent.is_empty()
-    }
 }
 
 /// From `(parent, child)` relations, kept in order per parent.
 impl FromIterator<(String, EnableChild)> for EnableChildren {
     fn from_iter<I: IntoIterator<Item = (String, EnableChild)>>(relations: I) -> Self {
         let mut by_parent: HashMap<String, Vec<EnableChild>> = HashMap::new();
-        let mut children = HashSet::new();
         for (parent, child) in relations {
-            children.insert(child.child.clone());
             by_parent.entry(parent).or_default().push(child);
         }
-        Self {
-            by_parent,
-            children,
-        }
+        Self { by_parent }
     }
 }
 
@@ -155,15 +138,35 @@ pub(super) fn ref_scripts(
     }
     let mut scripts = HashMap::new();
     for owner in owners {
-        let merged = merge_attachments(
-            of_base.get(owner.base).map_or(&[], Vec::as_slice),
-            own.get(owner.reference).map_or(&[], Vec::as_slice),
-        );
+        let base_rows: &[AttachmentRow] = of_base.get(owner.base).map_or(&[], Vec::as_slice);
+        let own_rows: &[AttachmentRow] = own.get(owner.reference).map_or(&[], Vec::as_slice);
+        report_orphan_inherited(owner.reference, base_rows, own_rows);
+        let merged = merge_attachments(base_rows, own_rows);
         if !merged.is_empty() {
             scripts.insert(owner.reference.to_owned(), merged);
         }
     }
     Ok(scripts)
+}
+
+/// A reference entry flagged inherited whose base form has no such script (41 rows of templated
+/// actors in the game's data, whose scripts come from their template): attached like an own
+/// script, noted once at debug level.
+fn report_orphan_inherited(reference: &str, base: &[AttachmentRow], own: &[AttachmentRow]) {
+    let orphan = own.iter().find(|row| {
+        row.flags & INHERITED_FLAG != 0
+            && !base
+                .iter()
+                .any(|base_row| base_row.script.eq_ignore_ascii_case(&row.script))
+    });
+    if let Some(row) = orphan {
+        crate::utils::debug_once("papyrus-orphan-inherited", || {
+            format!(
+                "{reference} flags {} inherited, but its base form has no such script (first of such rows; templated actors); it is attached as the reference's own",
+                row.script
+            )
+        });
+    }
 }
 
 /// The scripts of a reference from its base form's and its own attachment rows.
@@ -381,6 +384,19 @@ mod tests {
     }
 
     #[test]
+    fn an_entry_flagged_inherited_whose_base_lacks_the_script_still_attaches() {
+        let scripts = scripts_of(
+            "INSERT INTO script_attachments VALUES ('REF', 'ref', NULL, 0, 'FromTemplate', 1, '[]');",
+            &[ScriptOwner {
+                reference: "REF",
+                base: "BASE",
+            }],
+        );
+
+        assert_eq!(scripts["REF"], [script("FromTemplate", vec![])]);
+    }
+
+    #[test]
     fn unreadable_properties_leave_the_script_attached_without_them() {
         let scripts = scripts_of(
             "INSERT INTO script_attachments VALUES ('REF', 'ref', NULL, 0, 'S', 0, 'not json');",
@@ -446,7 +462,7 @@ mod tests {
             ]
         );
         assert_eq!(children.of("D"), []);
-        assert!(children.has_parent("C") && !children.has_parent("P"));
+        assert_eq!(children.of("A"), []);
     }
 
     #[test]
