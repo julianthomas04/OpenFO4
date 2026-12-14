@@ -1,6 +1,7 @@
 //! What the container screen's keys and wheel do. The keys of its hints are the PC keys the
-//! movie's hint definitions name; the rest lives in the named tables below, none of it measured
-//! in the original yet. The quantity menu, while open, takes the keys of its own table.
+//! movie's hint definitions name, except the controller triggers; the rest lives in the named
+//! tables below, each marked measured in the original or not. The quantity menu, while open,
+//! takes the keys of its own table.
 
 use winit::keyboard::KeyCode;
 
@@ -13,10 +14,14 @@ pub enum ScreenAction {
     /// Move the focused pane's selection by this many stacks down (negative: up).
     Move(i32),
     SwitchTo(Pane),
+    /// Give the focus to the pane that does not have it.
+    SwitchPanes,
     /// The pointer rests on a row of a pane.
     PointAt(Pane, usize),
     /// Take or store the selected stack, or ask how many of it.
     Transfer,
+    /// Take or store the whole selected stack without asking how many.
+    TransferWhole,
     TakeAll,
     /// Move the focused pane this many filters on (negative: back).
     CycleFilter(i32),
@@ -32,9 +37,10 @@ pub enum ScreenAction {
     Inactive(HintRole),
 }
 
-/// Keys the movie leaves to the list it focuses: up and down move the selection. Assumption,
-/// unmeasured, pending vanilla capture: the arrow keys and W and S, as the Pip-Boy's lists take
-/// them, and a held key repeats.
+/// Keys the movie leaves to the list it focuses: up and down move the selection. Measured in the
+/// original, job 20261214-0953-cl_xfer_keys: the up arrow and W move it one row up, the down
+/// arrow and S one row down, Page Up and Page Down do nothing. Assumption, unmeasured: a held key
+/// repeats.
 const SELECTION_KEYS: [(KeyCode, i32); 4] = [
     (KeyCode::ArrowUp, -1),
     (KeyCode::KeyW, -1),
@@ -42,10 +48,26 @@ const SELECTION_KEYS: [(KeyCode, i32); 4] = [
     (KeyCode::KeyS, 1),
 ];
 
-/// Keys that move the focused pane to its previous and next filter. Assumption, unmeasured,
-/// pending vanilla capture: the movie's `onKeyUp` cycles the filter but its key codes are not in
-/// the layout document, so the keys above the pane-switch keys A and D, Q and E, do.
-const FILTER_KEYS: [(KeyCode, i32); 2] = [(KeyCode::KeyQ, -1), (KeyCode::KeyE, 1)];
+/// Keys that move the focused pane to its previous and next filter; the movie's `onKeyUp` moves
+/// the filter, so they act when released. Measured in the original, job
+/// 20261214-0953-cl_xfer_keys: the left arrow and A move it back, the right arrow and D on, Q
+/// does nothing.
+const FILTER_KEYS: [(KeyCode, i32); 4] = [
+    (KeyCode::ArrowLeft, -1),
+    (KeyCode::KeyA, -1),
+    (KeyCode::ArrowRight, 1),
+    (KeyCode::KeyD, 1),
+];
+
+/// Keys that move the whole selected stack without the quantity menu. Measured in the original,
+/// job 20261214-0953-cl_xfer_keys: E moved a stack of 6 at once, with no quantity menu.
+const WHOLE_STACK_KEYS: [KeyCode; 1] = [KeyCode::KeyE];
+
+/// A key that gives the focus to the other pane, so that a replay, which sends no pointer input,
+/// can show both panes focused. Assumption, unmeasured: a capture aid only; the original
+/// switched panes by no keyboard key tried (job 20261214-0953-cl_xfer_keys), its panes take the
+/// focus from the pointer (`ItemList::mouse_over`) and when the focused list empties.
+const PANE_SWITCH_KEY: KeyCode = KeyCode::KeyC;
 
 /// Keys that change the quantity menu's count while it is open. Assumption, unmeasured, pending
 /// vanilla capture: the menu's `onKeyDown` steps the count by one either way but its key codes are
@@ -60,22 +82,20 @@ const QUANTITY_KEYS: [(KeyCode, i64); 4] = [
     (KeyCode::KeyD, 1),
 ];
 
-/// The PC keys of hints that name a controller trigger. Assumption, unmeasured, pending vanilla
-/// capture: the movie names only the triggers for switching panes, so the left trigger is the
-/// left arrow and A, the right trigger the right arrow and D.
-const TRIGGER_KEYS: [(&str, &[KeyCode]); 2] = [
-    ("LT", &[KeyCode::ArrowLeft, KeyCode::KeyA]),
-    ("RT", &[KeyCode::ArrowRight, KeyCode::KeyD]),
-];
+/// The PC keys the movie spells for controller triggers, which no keyboard key stands for.
+/// Measured in the original, job 20261214-0953-cl_xfer_keys: no keyboard key tried switched
+/// panes, which the hints with these keys do.
+const CONTROLLER_ONLY_KEYS: [&str; 2] = ["LT", "RT"];
+
+/// Whether a hint's PC key names a controller trigger and no keyboard key.
+pub fn is_controller_only(pc_key: &str) -> bool {
+    CONTROLLER_ONLY_KEYS
+        .iter()
+        .any(|name| name.eq_ignore_ascii_case(pc_key))
+}
 
 /// The keys a hint's PC key, as the movie spells it, stands for.
 pub fn key_codes_of(pc_key: &str) -> Option<Vec<KeyCode>> {
-    if let Some((_, codes)) = TRIGGER_KEYS
-        .iter()
-        .find(|(name, _)| name.eq_ignore_ascii_case(pc_key))
-    {
-        return Some(codes.to_vec());
-    }
     let upper = pc_key.to_ascii_uppercase();
     let code = match upper.as_str() {
         "ENTER" => return Some(vec![KeyCode::Enter, KeyCode::NumpadEnter]),
@@ -167,7 +187,8 @@ fn bind(
 }
 
 impl KeyBindings {
-    /// The selection, filter and quantity keys and the keys of every hint.
+    /// The selection, filter, whole-stack, pane-switch and quantity keys and the keyboard keys of
+    /// every hint.
     pub fn resolve(hints: &HintLayout) -> Result<Self, BindingError> {
         let mut lists = Vec::new();
         for (code, step) in SELECTION_KEYS {
@@ -176,11 +197,18 @@ impl KeyBindings {
         for (code, step) in FILTER_KEYS {
             bind(&mut lists, code, ScreenAction::CycleFilter(step))?;
         }
+        for code in WHOLE_STACK_KEYS {
+            bind(&mut lists, code, ScreenAction::TransferWhole)?;
+        }
+        bind(&mut lists, PANE_SWITCH_KEY, ScreenAction::SwitchPanes)?;
         let mut quantity = Vec::new();
         for (code, step) in QUANTITY_KEYS {
             bind(&mut quantity, code, ScreenAction::Quantity(step))?;
         }
         for hint in hints.hints() {
+            if is_controller_only(&hint.pc_key) {
+                continue;
+            }
             let (table, action) = hint_action(hint.role);
             let codes = key_codes_of(&hint.pc_key)
                 .ok_or_else(|| BindingError::UnknownKey(hint.pc_key.clone()))?;
@@ -195,8 +223,8 @@ impl KeyBindings {
         Ok(Self { lists, quantity })
     }
 
-    /// What a key event does with the quantity menu open or not: only presses act, and a repeat
-    /// only moves the selection or the count.
+    /// What a key event does with the quantity menu open or not: a filter key acts when released,
+    /// every other key when pressed, and a repeat only moves the selection or the count.
     pub fn action(
         &self,
         code: KeyCode,
@@ -212,6 +240,9 @@ impl KeyBindings {
         let action = table
             .iter()
             .find_map(|(bound, action)| (*bound == code).then_some(*action))?;
+        if matches!(action, ScreenAction::CycleFilter(_)) {
+            return (!pressed).then_some(action);
+        }
         let repeats = matches!(action, ScreenAction::Move(_) | ScreenAction::Quantity(_));
         (pressed && (!repeat || repeats)).then_some(action)
     }
@@ -234,21 +265,13 @@ mod tests {
     }
 
     #[test]
-    fn the_hint_keys_of_the_movie_switch_transfer_and_close() {
+    fn the_hint_keys_of_the_movie_transfer_take_all_sort_and_close() {
         let keys = bindings();
         let press = |code| keys.action(code, true, false, false);
 
         assert_eq!(press(KeyCode::Enter), Some(ScreenAction::Transfer));
         assert_eq!(press(KeyCode::NumpadEnter), Some(ScreenAction::Transfer));
         assert_eq!(press(KeyCode::Tab), Some(ScreenAction::Close));
-        assert_eq!(
-            press(KeyCode::ArrowLeft),
-            Some(ScreenAction::SwitchTo(Pane::Player))
-        );
-        assert_eq!(
-            press(KeyCode::KeyD),
-            Some(ScreenAction::SwitchTo(Pane::Container))
-        );
         assert_eq!(press(KeyCode::KeyR), Some(ScreenAction::TakeAll));
         assert_eq!(press(KeyCode::KeyT), Some(ScreenAction::EquipOrStore));
         assert_eq!(press(KeyCode::KeyZ), Some(ScreenAction::Sort));
@@ -256,10 +279,55 @@ mod tests {
             press(KeyCode::KeyX),
             Some(ScreenAction::Inactive(HintRole::Inspect))
         );
-        assert_eq!(press(KeyCode::KeyQ), Some(ScreenAction::CycleFilter(-1)));
-        assert_eq!(press(KeyCode::KeyE), Some(ScreenAction::CycleFilter(1)));
         assert_eq!(press(KeyCode::Escape), None);
         assert_eq!(press(KeyCode::KeyF), None);
+    }
+
+    #[test]
+    fn the_keys_seen_in_the_original_move_filters_and_whole_stacks_and_q_and_paging_do_nothing() {
+        let keys = bindings();
+        let release = |code| keys.action(code, false, false, false);
+        let press = |code| keys.action(code, true, false, false);
+
+        assert_eq!(
+            release(KeyCode::ArrowLeft),
+            Some(ScreenAction::CycleFilter(-1))
+        );
+        assert_eq!(release(KeyCode::KeyA), Some(ScreenAction::CycleFilter(-1)));
+        assert_eq!(
+            release(KeyCode::ArrowRight),
+            Some(ScreenAction::CycleFilter(1))
+        );
+        assert_eq!(release(KeyCode::KeyD), Some(ScreenAction::CycleFilter(1)));
+        assert_eq!(press(KeyCode::KeyE), Some(ScreenAction::TransferWhole));
+        assert_eq!(press(KeyCode::KeyQ), None);
+        assert_eq!(press(KeyCode::PageUp), None);
+        assert_eq!(press(KeyCode::PageDown), None);
+    }
+
+    #[test]
+    fn a_filter_key_acts_when_released_as_the_movies_on_key_up_does() {
+        let keys = bindings();
+
+        assert_eq!(keys.action(KeyCode::ArrowRight, true, false, false), None);
+        assert_eq!(keys.action(KeyCode::ArrowRight, true, true, false), None);
+        assert_eq!(
+            keys.action(KeyCode::ArrowRight, false, false, false),
+            Some(ScreenAction::CycleFilter(1))
+        );
+    }
+
+    #[test]
+    fn the_trigger_hints_bind_no_keyboard_key_and_the_capture_aid_switches_panes() {
+        let keys = bindings();
+        let bound: Vec<ScreenAction> = keys.lists.iter().map(|(_, action)| *action).collect();
+
+        assert!(!bound.contains(&ScreenAction::SwitchTo(Pane::Player)));
+        assert!(!bound.contains(&ScreenAction::SwitchTo(Pane::Container)));
+        assert_eq!(
+            keys.action(PANE_SWITCH_KEY, true, false, false),
+            Some(ScreenAction::SwitchPanes)
+        );
     }
 
     #[test]
@@ -300,10 +368,9 @@ mod tests {
     fn pc_keys_spelled_by_the_movie_name_keyboard_keys() {
         assert_eq!(key_codes_of("TAB"), Some(vec![KeyCode::Tab]));
         assert_eq!(key_codes_of("t"), Some(vec![KeyCode::KeyT]));
-        assert_eq!(
-            key_codes_of("LT"),
-            Some(vec![KeyCode::ArrowLeft, KeyCode::KeyA])
-        );
+        assert_eq!(key_codes_of("LT"), None);
+        assert!(is_controller_only("rt"));
+        assert!(!is_controller_only("R"));
         assert_eq!(key_codes_of("PSN_A"), None);
     }
 

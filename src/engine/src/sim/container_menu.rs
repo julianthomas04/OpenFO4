@@ -506,15 +506,7 @@ impl SimWorld {
     pub fn transfer_container_menu_selection(
         &mut self,
     ) -> Result<TransferOutcome, ContainerMenuError> {
-        let session = self.open_session()?;
-        if session.quantity.is_some() {
-            return Err(ContainerMenuError::QuantityOpen);
-        }
-        let focus = session.focus;
-        let stack = self
-            .selected_stack(session, focus)
-            .ok_or(ContainerMenuError::EmptyPane(focus))?;
-        let (item, count) = (stack.id, stack.count);
+        let (focus, item, count) = self.focused_selection()?;
         if count > self.container_menu_rules.quantity_threshold {
             let quantity = Quantity::new(item, count, SMALLEST_QUANTITY);
             self.session_mut(|session| {
@@ -527,6 +519,28 @@ impl SimWorld {
         }
         let transfer = self.move_container_menu_units(focus, item, count)?;
         Ok(TransferOutcome::Moved(transfer))
+    }
+
+    /// Moves the whole selected stack of the focused pane to the other side, whatever its size,
+    /// without the quantity menu. On `Err` nothing changed.
+    pub fn transfer_whole_container_menu_selection(
+        &mut self,
+    ) -> Result<Transfer, ContainerMenuError> {
+        let (focus, item, count) = self.focused_selection()?;
+        self.move_container_menu_units(focus, item, count)
+    }
+
+    /// The focused pane, its selected stack and that stack's count, while the lists take input.
+    fn focused_selection(&self) -> Result<(Pane, ItemId, u32), ContainerMenuError> {
+        let session = self.open_session()?;
+        if session.quantity.is_some() {
+            return Err(ContainerMenuError::QuantityOpen);
+        }
+        let focus = session.focus;
+        let stack = self
+            .selected_stack(session, focus)
+            .ok_or(ContainerMenuError::EmptyPane(focus))?;
+        Ok((focus, stack.id, stack.count))
     }
 
     /// Moves the quantity menu's count by `step`; true when it changed.
@@ -1430,6 +1444,39 @@ pub(crate) mod tests {
         assert_eq!(prompt.pane, Pane::Container);
         assert_eq!((prompt.quantity.value(), prompt.quantity.max()), (6, 6));
         assert_eq!(names(&sim, Pane::Container), [stack("Quill Sprocket", 6)]);
+    }
+
+    #[test]
+    fn a_whole_stack_transfer_moves_a_stack_above_the_threshold_without_asking() {
+        let mut sim = open_on(vec![entry(GIZMO, THRESHOLD + 1), entry(SPROCKET, 1)]);
+        sim.drain_inventory_events();
+
+        assert_eq!(
+            sim.transfer_whole_container_menu_selection(),
+            Ok(Transfer::Took)
+        );
+
+        assert_eq!(sim.container_menu().unwrap().quantity, None);
+        assert_eq!(names(&sim, Pane::Container), [stack("Quill Sprocket", 1)]);
+        assert_eq!(
+            sim.drain_inventory_events(),
+            [InventoryEvent::Added {
+                form_key: GIZMO.to_owned(),
+                count: THRESHOLD + 1
+            }]
+        );
+    }
+
+    #[test]
+    fn a_whole_stack_transfer_waits_while_the_quantity_menu_is_open() {
+        let mut sim = open_on(vec![entry(GIZMO, THRESHOLD + 1)]);
+        sim.transfer_container_menu_selection().unwrap();
+
+        assert_eq!(
+            sim.transfer_whole_container_menu_selection(),
+            Err(ContainerMenuError::QuantityOpen)
+        );
+        assert_eq!(names(&sim, Pane::Container), [stack("Flux Gizmo", 6)]);
     }
 
     #[test]

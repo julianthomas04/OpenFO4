@@ -143,20 +143,23 @@ pub fn apply(
                 feedback.sound(sounds.focus.as_deref());
             }
         }
-        ScreenAction::SwitchTo(pane) => {
-            if world
-                .sim
-                .switch_container_menu_pane(pane, first_shown[pane.index()])
-            {
-                feedback.sound(match pane {
-                    Pane::Player => sounds.to_player.as_deref(),
-                    Pane::Container => sounds.to_container.as_deref(),
-                });
+        ScreenAction::SwitchTo(pane) => switch_to(pane, first_shown, world, sounds, feedback),
+        ScreenAction::SwitchPanes => {
+            if let Some(focus) = world.sim.container_menu().map(|menu| menu.focus) {
+                switch_to(focus.other(), first_shown, world, sounds, feedback);
             }
         }
         ScreenAction::Transfer => {
             report(
                 world.sim.transfer_container_menu_selection(),
+                "transfer",
+                notices,
+                feedback,
+            );
+        }
+        ScreenAction::TransferWhole => {
+            report(
+                world.sim.transfer_whole_container_menu_selection(),
                 "transfer",
                 notices,
                 feedback,
@@ -214,6 +217,25 @@ pub fn apply(
         ScreenAction::Inactive(role) => {
             tracing::debug!("container screen: {role:?} is not built");
         }
+    }
+}
+
+/// Gives the focus to `pane` with the sound of its side.
+fn switch_to(
+    pane: Pane,
+    first_shown: [usize; 2],
+    world: &mut ScreenWorld<'_>,
+    sounds: &SoundRecords,
+    feedback: &mut ScreenFeedback,
+) {
+    if world
+        .sim
+        .switch_container_menu_pane(pane, first_shown[pane.index()])
+    {
+        feedback.sound(match pane {
+            Pane::Player => sounds.to_player.as_deref(),
+            Pane::Container => sounds.to_container.as_deref(),
+        });
     }
 }
 
