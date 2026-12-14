@@ -1088,6 +1088,62 @@ mod scene_tests {
     }
 
     #[test]
+    fn a_heading_that_is_not_a_number_draws_no_letter_and_no_icon_and_no_broken_vertex() {
+        for heading_deg in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let mut scene = scene_with_art();
+            let snapshot = HudSnapshot {
+                compass: crate::sim::CompassFeed {
+                    heading_deg,
+                    ..snapshot_with_a_marker().compass
+                },
+                ..snapshot()
+            };
+            scene
+                .compose(
+                    HudScope::Full,
+                    &snapshot,
+                    false,
+                    None,
+                    0.0,
+                    0.0,
+                    FB,
+                    measure,
+                )
+                .unwrap();
+            assert!(scene.compass_items.is_empty(), "{heading_deg}");
+            assert_eq!(scene.art_verts.len(), 0, "{heading_deg}");
+            assert!(draws_compass_bar(&scene), "{heading_deg}");
+            let finite = |vertex: &quad::HudVertex| vertex.pos.iter().all(|c| c.is_finite());
+            assert!(scene.verts.iter().all(finite), "{heading_deg}");
+            assert!(scene.panel_verts.iter().all(finite), "{heading_deg}");
+        }
+    }
+
+    #[test]
+    fn art_that_cannot_be_rasterised_at_the_scale_ends_the_frame_with_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let library = art::test_support::library(dir.path(), vec![], &[]);
+        let too_tall = f32::from(u16::MAX);
+        let art = HudArt::load(&library, [art::test_support::TWO_FRAME_TYPE], too_tall).unwrap();
+        let mut scene = scene();
+        scene.install_art(art);
+        let result = scene.compose(
+            HudScope::Full,
+            &snapshot_with_a_marker(),
+            false,
+            None,
+            0.0,
+            0.0,
+            FB,
+            measure,
+        );
+        assert!(
+            matches!(result, Err(HudArtError::Rasterise { .. })),
+            "{result:?}"
+        );
+    }
+
+    #[test]
     fn without_anything_drawing_art_the_atlas_is_never_rasterised() {
         let mut scene = scene_with_art();
         compose(&mut scene, HudScope::Full, 0.0, 0.0);

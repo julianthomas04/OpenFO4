@@ -316,14 +316,16 @@ mod tests {
         #[test]
         fn a_point_straight_ahead_has_a_relative_bearing_of_zero(
             yaw in -7.0f32..7.0,
-            distance in 1.0f32..50_000.0,
+            distance in 1_000.0f32..50_000.0,
             from in prop::array::uniform3(-100_000.0f32..100_000.0),
         ) {
             let from = Vec3::from(from);
             let ahead = from + Vec3::new(yaw.cos(), 0.0, yaw.sin()) * distance;
             let heading = exact_compass_heading_degrees(yaw);
             let relative = relative_bearing_degrees(compass_bearing_degrees(from, ahead), heading);
-            // Position rounding at long range bends the direction by far less than a degree.
+            // A coordinate up to 150 000 is rounded to 2^-6 at most, so each of the two ground
+            // coordinates of `ahead` is off by 2^-7 and the direction by about 0.02 / distance
+            // radians: at the shortest distance here 0.0012 degrees, far inside the tolerance.
             prop_assert!(relative.abs() <= 0.1, "relative {relative}");
         }
 
