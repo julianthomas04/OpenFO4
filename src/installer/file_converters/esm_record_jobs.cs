@@ -250,7 +250,7 @@ namespace AssetConverter
         Simple<IReferenceGroupGetter>("RFGP", "reference_groups", f => f.ReferenceGroups),
         Simple<IReverbParametersGetter>("REVB", "reverb_parameterses", f => f.EnumerateMajorRecords<IReverbParametersGetter>()),
         Simple<ISceneCollectionGetter>("STSC", "scene_collections", f => f.SceneCollections),
-        Simple<ISceneGetter>("SCEN", "scenes", f => f.EnumerateMajorRecords<ISceneGetter>()),
+        Job<ISceneGetter>("SCEN", ["scenes"], f => f.EnumerateMajorRecords<ISceneGetter>(), _ => new SceneProcessor()),
         Job<IShaderParticleGeometryGetter>("SPGD", ["shader_particle_geometries"], f => f.ShaderParticleGeometries, l => new ShaderParticleGeometryProcessor(l._materialsRoot)),
         Simple<ISoundKeywordMappingGetter>("SKMA", "sound_keyword_mappings", f => f.SoundKeywordMappings),
         Simple<ISoundMarkerGetter>("SOUN", "sound_markers", f => f.SoundMarkers),

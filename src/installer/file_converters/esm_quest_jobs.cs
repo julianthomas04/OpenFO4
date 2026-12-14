@@ -210,6 +210,14 @@ namespace AssetConverter
             await conn.ExecuteScalarAsync<long>($"SELECT COALESCE(MAX(id), 0) FROM {table}", transaction: transaction);
     }
 
+    internal sealed class SceneProcessor : BaseRecordProcessor<ISceneGetter>
+    {
+        protected override Task ProcessSpecificRecordAsync(ISceneGetter record, string formKey, SqliteConnection conn, SqliteTransaction transaction) =>
+            conn.ExecuteAsync(
+                "INSERT OR REPLACE INTO scenes (form_key, editor_id, quest) VALUES (@FormKey, @EditorId, @Quest)",
+                new { FormKey = formKey, EditorId = record.EditorID, Quest = LinkKey.Text(record.Quest) }, transaction);
+    }
+
     internal sealed class QuestProcessor : BaseRecordProcessor<IQuestGetter>
     {
         private QuestRowIds? _ids;

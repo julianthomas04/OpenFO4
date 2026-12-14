@@ -1522,7 +1522,11 @@ CREATE TABLE IF NOT EXISTS pack_ins                  (form_key TEXT PRIMARY KEY,
 CREATE TABLE IF NOT EXISTS reference_groups          (form_key TEXT PRIMARY KEY, editor_id TEXT);
 CREATE TABLE IF NOT EXISTS reverb_parameterses       (form_key TEXT PRIMARY KEY, editor_id TEXT);
 CREATE TABLE IF NOT EXISTS scene_collections         (form_key TEXT PRIMARY KEY, editor_id TEXT);
-CREATE TABLE IF NOT EXISTS scenes                    (form_key TEXT PRIMARY KEY, editor_id TEXT);
+CREATE TABLE IF NOT EXISTS scenes (
+    form_key TEXT PRIMARY KEY,
+    editor_id TEXT,
+    quest TEXT                          -- the scene's parent quest, NULL when the record names none
+);
 CREATE TABLE IF NOT EXISTS shader_particle_geometries (
     form_key TEXT PRIMARY KEY,
     editor_id TEXT,

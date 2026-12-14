@@ -58,6 +58,8 @@ for the actor-cell lists, 0 for the location-cell lists and NULL for the referen
 `placed_location_ref_types` holds the location reference types of each placed reference. Its job reads only the placed
 references, so reloading it leaves `cells` alone.
 
+`scenes.quest` is the scene's parent quest, NULL when the record names none.
+
 `messages.body` is the message's text.
 
 ## Finalization

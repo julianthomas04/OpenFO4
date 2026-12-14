@@ -468,6 +468,15 @@ namespace InstallerTests
             return record;
         }
 
+        public Scene AddScene(Quest owner, string editorId, Action<Scene>? configure = null)
+        {
+            var record = new Scene(_mod) { EditorID = editorId };
+            configure?.Invoke(record);
+            owner.Scenes.Add(record);
+            Register(editorId, record.FormKey);
+            return record;
+        }
+
         public Message AddMessage(string editorId, Action<Message> configure)
         {
             var record = _mod.Messages.AddNew(editorId);

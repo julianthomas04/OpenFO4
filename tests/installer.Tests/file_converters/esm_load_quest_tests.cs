@@ -513,6 +513,21 @@ namespace InstallerTests
         }
 
         [Fact]
+        public async Task Scenes_StoreTheirParentQuestAndNullWhenTheRecordNamesNone()
+        {
+            var plugin = new TinyPlugin();
+            var quest = AddQuest(plugin, "QuestWithScenes");
+            plugin.AddScene(quest, "SceneWithQuest", scene => scene.Quest.SetTo(quest.FormKey));
+            plugin.AddScene(quest, "SceneWithoutQuest");
+
+            using var connection = await LoadAsync(plugin);
+            var rows = connection.Query<(string FormKey, string? Quest)>("SELECT form_key, quest FROM scenes").ToDictionary(row => row.FormKey, row => row.Quest);
+
+            Assert.Equal(plugin["QuestWithScenes"], rows[plugin["SceneWithQuest"]]);
+            Assert.Null(rows[plugin["SceneWithoutQuest"]]);
+        }
+
+        [Fact]
         public async Task Messages_StoreTheirBodyTextAndNoBodyWhenBlank()
         {
             var plugin = new TinyPlugin();
