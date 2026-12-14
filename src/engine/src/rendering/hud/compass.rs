@@ -9,7 +9,7 @@
 use super::art::HudArt;
 use super::clip::{ClipRect, flatten_clip};
 use super::compass_distance::DistanceText;
-use super::compass_icons::{IconPlace, place_icons};
+use super::compass_icons::{IconPlace, LocationNearLaw, place_icons};
 use super::compass_letters::LetterSpec;
 use super::compass_panel::{self, PanelLook};
 use super::compass_range::MarkerDistances;
@@ -187,8 +187,9 @@ impl CompassSpec {
     }
 
     /// Replaces `out` with the marker icons of `feed`: the location icons with their art bottom
-    /// `marker_y` stage pixels below the baseline, dimmed from the fade start of `distances` on, and
-    /// the player-set marker standing on the bottom of the bar, scaled by its distance.
+    /// `marker_y` stage pixels below the baseline, brightened and enlarged by their distance below
+    /// the fade start of `distances`, and the player-set marker standing on the bottom of the bar,
+    /// scaled by its distance.
     pub fn place_icons(
         &self,
         art: &HudArt,
@@ -202,7 +203,15 @@ impl CompassSpec {
         let holder = self.holder(layout, safe_zone);
         let foot = self.foot(layout, safe_zone);
         place_icons(
-            art, feed, holder, self.strip, marker_y, foot, distances, out,
+            art,
+            feed,
+            holder,
+            self.strip,
+            marker_y,
+            foot,
+            distances,
+            LocationNearLaw::measured(),
+            out,
         );
     }
 

@@ -310,11 +310,11 @@ pub struct ArtVertex {
     pub uv: [f32; 2],
     /// The opacity of the art, multiplied by its coverage and the HUD opacity.
     pub alpha: f32,
-    /// 1 for the HUD colour, 0 for black (a shadow).
+    /// The factor on the display bytes of the HUD colour (not on its linear light), each channel
+    /// limited at the byte range: 1 for the HUD colour, 0 for black (a shadow).
     pub colour_weight: f32,
 }
 
-const ICON: f32 = 1.0;
 const SHADOW: f32 = 0.0;
 
 impl ArtVertex {
@@ -387,14 +387,17 @@ impl<'a> ArtBuilder<'a> {
 
     /// Draws `frame` with its registration point at the stage point `at`, at the size it was
     /// rasterised at times `size` (the art grows or shrinks about its registration point; 1 is one
-    /// texel per pixel), and only what lies inside the framebuffer rectangle `clip`. Its top edge lies on a whole pixel row; horizontally it keeps the exact position,
-    /// so art sliding along the compass strip moves smoothly (the linear filter blends it between
-    /// pixel columns) the way the original places its icons at fractional pixels. Nothing is
-    /// drawn while the atlas is not at the layout's scale.
+    /// texel per pixel; another size stretches the same texture quad, which the linear filter
+    /// samples), and only what lies inside the framebuffer rectangle `clip`. Its top edge lies on
+    /// a whole pixel row; horizontally it keeps the exact position, so art sliding along the
+    /// compass strip moves smoothly (the linear filter blends it between pixel columns) the way
+    /// the original places its icons at fractional pixels. Nothing is drawn while the atlas is not
+    /// at the layout's scale.
     ///
-    /// `alpha` is the opacity of the element, icon and shadow alike; `icon_dim` scales the icon's
-    /// opacity alone, so a dimmed icon keeps its full shadow. The shadow is the icon swept to the
-    /// shadow offset: copies of its quad moved by every pair of [`shadow::sweep_steps`], each cut
+    /// `alpha` is the opacity of the element, icon and shadow alike; `icon_brightness` is the
+    /// factor on the display bytes of the icon's colour alone ([`ArtVertex::colour_weight`]), at
+    /// the icon's full opacity, so a dimmed icon keeps its black shadow. The shadow is the icon
+    /// swept to the shadow offset: copies of its quad moved by every pair of [`shadow::sweep_steps`], each cut
     /// at `clip` like the icon itself; an icon with nothing inside `clip` has no shadow either.
     /// The copies overlap, so each has the alpha ([`shadow::copy_alpha`]) at which all of them
     /// together give the shadow its alpha; along the edge of the swept shape, where fewer overlap,
@@ -405,7 +408,7 @@ impl<'a> ArtBuilder<'a> {
         at: (f32, f32),
         size: f32,
         alpha: f32,
-        icon_dim: f32,
+        icon_brightness: f32,
         clip: PxRect,
     ) {
         let Some((atlas, _)) = self.art.atlas() else {
@@ -440,8 +443,8 @@ impl<'a> ArtBuilder<'a> {
             self.verts,
             icon.clip_edges(self.target),
             icon_uv,
-            alpha * icon_dim,
-            ICON,
+            alpha,
+            icon_brightness,
         );
         if self.shadow_offset <= 0.0 {
             return;
@@ -1182,14 +1185,14 @@ mod tests {
 
     const SHADOW_OFFSET: f32 = 2.0;
 
-    fn drawn_clipped(icon_dim: f32, clip: PxRect) -> Drawn {
+    fn drawn_clipped(icon_brightness: f32, clip: PxRect) -> Drawn {
         let mut art = art();
         art.prepare(1.0).unwrap();
         let frame = art.frame(HUD_PLAYER_SET_CLIP_ID, 0).unwrap();
         let layout = Layout::hud_stage((1280, 720));
         let mut verts = Vec::new();
         let mut builder = ArtBuilder::new(&art, &mut verts, &layout, (1280, 720), SHADOW_OFFSET);
-        builder.frame(frame, (640.0, 360.0), 1.0, 1.0, icon_dim, clip);
+        builder.frame(frame, (640.0, 360.0), 1.0, 1.0, icon_brightness, clip);
         builder.finish();
         let quads = recorded_quads(&verts, (1280, 720));
         let (shadows, icon) = match quads.split_last() {
@@ -1247,11 +1250,67 @@ mod tests {
     }
 
     #[test]
-    fn dimming_scales_the_icon_alone_and_leaves_its_shadow_at_the_full_opacity_of_the_element() {
-        const DIM: f32 = 0.4;
-        let verts = drawn_clipped(DIM, WHOLE).verts;
-        let (shadows, icons) = verts.split_at(verts.len() - 6);
-        assert!(icons.iter().all(|vertex| vertex.alpha == DIM));
-        assert!(shadows.iter().all(|vertex| vertex.alpha == shadow::ALPHA));
+    fn the_brightness_is_a_colour_factor_on_the_icon_alone_and_the_shadow_stays_black_at_the_alpha_of_the_element()
+     {
+        for brightness in [0.4, 1.0, 1.1] {
+            let verts = drawn_clipped(brightness, WHOLE).verts;
+            let (shadows, icons) = verts.split_at(verts.len() - 6);
+            assert!(
+                icons
+                    .iter()
+                    .all(|v| v.colour_weight == brightness && v.alpha == 1.0),
+                "{brightness}"
+            );
+            assert!(
+                shadows
+                    .iter()
+                    .all(|v| v.colour_weight == 0.0 && v.alpha == shadow::ALPHA),
+                "{brightness}"
+            );
+        }
+    }
+
+    fn drawn_at_size(size: f32, clip: PxRect) -> Drawn {
+        let mut art = art();
+        art.prepare(1.0).unwrap();
+        let frame = art.frame(HUD_PLAYER_SET_CLIP_ID, 0).unwrap();
+        let layout = Layout::hud_stage((1280, 720));
+        let mut verts = Vec::new();
+        let mut builder = ArtBuilder::new(&art, &mut verts, &layout, (1280, 720), SHADOW_OFFSET);
+        builder.frame(frame, (640.0, 360.0), size, 1.0, 1.0, clip);
+        builder.finish();
+        let quads = recorded_quads(&verts, (1280, 720));
+        let (icon, shadows) = quads.split_last().unwrap();
+        Drawn {
+            shadows: shadows.to_vec(),
+            icon: Some(*icon),
+            verts,
+        }
+    }
+
+    #[test]
+    fn the_shadow_of_a_scaled_icon_follows_the_scaled_shape_and_is_cut_at_the_clip_edge() {
+        let whole = drawn_at_size(1.0, WHOLE);
+        let big = drawn_at_size(1.4, WHOLE);
+        let (small_icon, big_icon) = (whole.icon.unwrap().0, big.icon.unwrap().0);
+        assert!((big_icon.w - small_icon.w * 1.4).abs() < 1e-3);
+        assert!((big_icon.h - small_icon.h * 1.4).abs() < 1e-3);
+        let offsets = swept_offsets();
+        assert_eq!(big.shadows.len(), offsets.len());
+        for ((shadow, _), (right, down)) in big.shadows.iter().zip(offsets) {
+            assert_rect(
+                *shadow,
+                [
+                    big_icon.x + right,
+                    big_icon.y + down,
+                    big_icon.w,
+                    big_icon.h,
+                ],
+            );
+        }
+        let edge = big_icon.x + big_icon.w - 1.0;
+        for (shadow, _) in drawn_at_size(1.4, clip_right_of(edge)).shadows {
+            assert!(shadow.x + shadow.w <= edge + 1e-3, "{shadow:?}");
+        }
     }
 }

@@ -10,11 +10,10 @@
 //! ends 3.0 stage pixels above the baseline. Here an icon is placed unbounded and the scene cuts
 //! it at the edge ([`ArtBuilder::frame`](super::art::ArtBuilder::frame)).
 //!
-//! Brightness by distance ([`FAR_ALPHA`]): beyond the fade start the icon is dimmed. Below the
-//! fade start vanilla brightens the icon to the full HUD colour by about 4780 units and enlarges
-//! it (height 34.55 px at 2159 units against 23.54 px from 10000 on, at 1920x1080); that near law
-//! is measured but not settled, so an icon below the fade start is drawn at full brightness and
-//! its normal size.
+//! Brightness and size by distance ([`LocationNearLaw`]): a location icon is drawn in the HUD
+//! colour times a factor that is the far factor from the fade start on and rises towards the
+//! marker, and at the far size times a factor that grows towards the marker, about the bottom
+//! centre of its art.
 //!
 //! The player-set marker follows the same strip rule and edge, but its art is the clip
 //! `hud/player_set` at its authored size, scaled by the distance ([`player_set_scale`]), with its
@@ -27,15 +26,90 @@ use super::compass_strip::Strip;
 use crate::assets::pipboy_art::HUD_PLAYER_SET_CLIP_ID;
 use crate::sim::{CompassFeed, CompassMarkerKind};
 
-/// The opacity of a location icon from the fade start distance on, up to the compass's range.
+/// The near law of a location icon: how its brightness and size follow its distance `d` from the
+/// marker, with D the fade start (`iMapMarkerFadeStartDistance`, read from the game settings).
+///
+/// Measured defaults, origin in game data not yet found (search under way): every constant below
+/// is read from the vanilla capture job `20261214-1431-hud_compass_d1080`, thirteen distances of
+/// Vault 111 at 1920x1080, apart from the far factor, which jobs A to D agree on. With
+/// u = 1 - (d / D)^exponent for d < D and u = 0 from D on, the icon is drawn in the HUD colour
+/// times `far_factor + near_gain * u` (a factor on the display bytes, each channel limited only by
+/// the byte range) at its far size times `1 + size_gain * u`. The placing code reads the law only
+/// through this type, so a constant read from game data replaces its measured default in
+/// [`Self::measured`] alone.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LocationNearLaw {
+    /// The brightness factor from D on, up to the compass's range.
+    pub far_factor: f32,
+    /// How far the brightness factor rises above the far factor at d = 0.
+    pub near_gain: f32,
+    /// How far the size factor rises above 1 at d = 0.
+    pub size_gain: f32,
+    /// The power of d / D that u falls with.
+    pub exponent: f32,
+}
+
+impl LocationNearLaw {
+    /// The measured defaults ([`FAR_FACTOR`], [`NEAR_GAIN`], [`SIZE_GAIN`], [`NEAR_EXPONENT`]).
+    pub const fn measured() -> Self {
+        Self {
+            far_factor: FAR_FACTOR,
+            near_gain: NEAR_GAIN,
+            size_gain: SIZE_GAIN,
+            exponent: NEAR_EXPONENT,
+        }
+    }
+
+    /// How near the marker is, from 0 at the fade start and beyond to 1 at the marker. 0 for a
+    /// distance that is not a number.
+    pub fn nearness(&self, distance_units: f32, fade_start: f32) -> f32 {
+        if !(distance_units < fade_start) {
+            return 0.0;
+        }
+        1.0 - (distance_units.max(0.0) / fade_start).powf(self.exponent)
+    }
+
+    /// The factor on the display bytes of the HUD colour at `nearness`.
+    pub fn brightness(&self, nearness: f32) -> f32 {
+        self.far_factor + self.near_gain * nearness
+    }
+
+    /// The factor on the far size at `nearness`.
+    pub fn size(&self, nearness: f32) -> f32 {
+        1.0 + self.size_gain * nearness
+    }
+}
+
+/// The brightness factor of a location icon from the fade start distance on, up to the compass's
+/// range.
 ///
 /// Measured in the vanilla capture job `20261214-0603-hud_compass_b1080`: the icon core of Vault
 /// 111, Sanctuary and the hollow icons reads (8, 112, 9) against the HUD colour (18, 255, 21), a
-/// factor of 0.439 (+-0.01) at 10000, 12960, 14996, 16904, 19489 and 19846 units, constant over
-/// the whole span. Whether the original dims the icon's alpha or its colour could not be told
-/// apart, as the icon lies wholly on its own opaque shadow; it is applied as alpha here, so the
-/// icon blends over the panel behind it. The shadow is not dimmed.
-pub const FAR_ALPHA: f32 = 0.439;
+/// factor of 0.439 (+-0.002) at 10000, 12960, 14996, 16904, 19489 and 19846 units, constant over
+/// the whole span. It is a factor on the colour, not an opacity: below the fade start it exceeds 1.
+pub const FAR_FACTOR: f32 = 0.439;
+
+/// How far the brightness factor of a location icon rises above [`FAR_FACTOR`] at distance 0:
+/// 0.660 (+-0.002).
+///
+/// Fitted in the vanilla capture job `20261214-1431-hud_compass_d1080` to one marker (Vault 111) at
+/// thirteen distances, residual 0.18 G rms. Refuted by the same data: linear laws (to a fitted near
+/// distance, to half the fade start, to the reveal distance, mirrored from the player-set marker),
+/// 1 / d laws and a cap of the size at 1.5. Nothing changes at `iMapMarkerRevealDistance`.
+pub const NEAR_GAIN: f32 = 0.660;
+
+/// How far the size factor of a location icon rises above 1 at distance 0: 0.446 (+-0.003).
+///
+/// Fitted in the same job to the same marker, residual 0.05 px rms; the brightness and the size
+/// are linear in the same u (their gains are in a fixed ratio).
+pub const SIZE_GAIN: f32 = 0.446;
+
+/// The power of d / D that a location icon's nearness falls with.
+///
+/// Free fits gave 2.00 (size) and 2.03 (brightness); with D, which free fits put at 9998 to 10010
+/// units, tied to `iMapMarkerFadeStartDistance`. The distance is the 3D one (the job's other
+/// markers fit it; this job cannot tell it from the horizontal one).
+pub const NEAR_EXPONENT: f32 = 2.0;
 
 /// The size of the player-set marker at and beyond the end of its shrinking ramp, as a share of
 /// its authored size.
@@ -60,22 +134,26 @@ pub const PLAYER_SET_FAR_SCALE: f32 = 2.0 / 3.0;
 pub const PLAYER_SET_RAMP_END_SHARE: f32 = 0.5;
 
 /// One icon to draw: its frame, the stage point of its registration point, its size as a share of
-/// the frame's drawn size (about the registration point) and the factor on the opacity of the icon
-/// itself (its shadow keeps full opacity).
+/// the frame's drawn size (about the registration point) and the factor on the display bytes of its
+/// colour (its shadow stays black).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct IconPlace {
     pub frame: ArtFrame,
     pub at: (f32, f32),
     pub scale: f32,
-    pub dim: f32,
+    pub brightness: f32,
 }
 
-/// The opacity factor of a location icon `distance_units` away when icons fade from `fade_start`
-/// on (`None` before it is known: no icon is dimmed).
-fn location_dim(distance_units: f32, fade_start: Option<f32>) -> f32 {
+/// The brightness factor and the size factor of a location icon `distance_units` away when the
+/// law changes it from `fade_start` on. Without a known fade start the icon keeps the full colour
+/// and its far size.
+fn location_look(law: LocationNearLaw, distance_units: f32, fade_start: Option<f32>) -> (f32, f32) {
     match fade_start {
-        Some(start) if distance_units >= start => FAR_ALPHA,
-        _ => 1.0,
+        Some(start) => {
+            let nearness = law.nearness(distance_units, start);
+            (law.brightness(nearness), law.size(nearness))
+        }
+        None => (1.0, 1.0),
     }
 }
 
@@ -103,8 +181,8 @@ pub fn player_set_scale(distance_units: f32, distances: Option<MarkerDistances>)
 }
 
 /// Replaces `out` with the icons of `feed`, around the marker holder at the stage point `holder`:
-/// a location icon with its art bottom `marker_y` stage pixels below the holder and dimmed by its
-/// distance from the fade start on; the player-set marker with its foot at the stage height
+/// a location icon with its art bottom `marker_y` stage pixels below the holder, with the
+/// brightness and size `law` gives at its distance; the player-set marker with its foot at the stage height
 /// `foot_y`, scaled by its distance. An icon beyond the strip's clip edge is placed all the same;
 /// cutting it is the drawing's part. A marker whose art `art` lacks is left out; the art loaded at
 /// start covers every marker type of the catalog the feed reads; so is one whose bearing or whose
@@ -117,6 +195,7 @@ pub fn place_icons(
     marker_y: f32,
     foot_y: f32,
     distances: Option<MarkerDistances>,
+    law: LocationNearLaw,
     out: &mut Vec<IconPlace>,
 ) {
     out.clear();
@@ -137,21 +216,26 @@ pub fn place_icons(
                     Discovery::Undiscovered
                 };
                 let frame = art.marker(marker_type, discovery)?;
+                let (brightness, size) = location_look(
+                    law,
+                    marker.distance_units,
+                    distances.map(|known| known.fade_start),
+                );
+                // The art grows about its registration point, so the registration point sits
+                // `size` times as far above the line as the unscaled art bottom does: the bottom
+                // stays on the line, and the registration x on the strip rule.
                 Some(IconPlace {
                     frame,
-                    at: (x, holder.1 + marker_y - art.art_bottom(frame)),
-                    scale: 1.0,
-                    dim: location_dim(
-                        marker.distance_units,
-                        distances.map(|known| known.fade_start),
-                    ),
+                    at: (x, holder.1 + marker_y - size * art.art_bottom(frame)),
+                    scale: size,
+                    brightness,
                 })
             }
             CompassMarkerKind::PlayerSet => Some(IconPlace {
                 frame: art.frame(HUD_PLAYER_SET_CLIP_ID, 0)?,
                 at: (x, foot_y),
                 scale: player_set_scale(marker.distance_units, distances),
-                dim: 1.0,
+                brightness: 1.0,
             }),
         }
     }));
@@ -227,7 +311,7 @@ mod tests {
             frame: art.frame(HUD_PLAYER_SET_CLIP_ID, 0).unwrap(),
             at: (0.0, 0.0),
             scale: 1.0,
-            dim: 1.0,
+            brightness: 1.0,
         }];
         place_icons(
             art,
@@ -237,6 +321,7 @@ mod tests {
             MARKER_Y,
             FOOT_Y,
             distances,
+            LocationNearLaw::measured(),
             &mut out,
         );
         out
@@ -292,42 +377,108 @@ mod tests {
         }
     }
 
-    fn dim_at(distance_units: f32) -> f32 {
+    fn at_distance(distance_units: f32) -> IconPlace {
         let art = art(MARKER_HEIGHT);
         let marker = CompassMarker {
             distance_units,
             ..location(0.0, true)
         };
-        placed(&art, 0.0, vec![marker])[0].dim
+        placed(&art, 0.0, vec![marker])[0]
+    }
+
+    const U_AT_HALF: f32 = 0.75;
+    /// The distance of the compass range's last unit, where the law has long been at the far end.
+    const JUST_INSIDE_RANGE: f32 = MAX_DISTANCE - 1.0;
+
+    #[test]
+    fn the_nearness_is_one_minus_the_squared_share_of_the_fade_start_and_zero_from_it_on() {
+        let law = LocationNearLaw::measured();
+        assert_near(law.nearness(0.0, FADE_START), 1.0);
+        assert_near(law.nearness(FADE_START / 2.0, FADE_START), U_AT_HALF);
+        for distance in [FADE_START, FADE_START + 1.0, JUST_INSIDE_RANGE, f32::NAN] {
+            assert_eq!(law.nearness(distance, FADE_START), 0.0, "{distance}");
+        }
     }
 
     #[test]
-    fn a_location_icon_is_dimmed_from_the_fade_start_on_up_to_the_range() {
-        for distance in [
-            FADE_START,
-            FADE_START + 1.0,
-            MAX_DISTANCE - 1.0,
-            MAX_DISTANCE,
+    fn the_brightness_and_size_factors_are_the_measured_ones_at_the_ends_and_halfway() {
+        let law = LocationNearLaw::measured();
+        for (distance, brightness, size) in [
+            (0.0, FAR_FACTOR + NEAR_GAIN, 1.0 + SIZE_GAIN),
+            (
+                FADE_START / 2.0,
+                FAR_FACTOR + NEAR_GAIN * U_AT_HALF,
+                1.0 + SIZE_GAIN * U_AT_HALF,
+            ),
+            (FADE_START, FAR_FACTOR, 1.0),
+            (JUST_INSIDE_RANGE, FAR_FACTOR, 1.0),
         ] {
-            assert_eq!(dim_at(distance), FAR_ALPHA, "{distance}");
+            let icon = at_distance(distance);
+            assert_near(icon.brightness, brightness);
+            assert_near(icon.scale, size);
+            let nearness = law.nearness(distance, FADE_START);
+            assert_near(law.brightness(nearness), brightness);
+            assert_near(law.size(nearness), size);
         }
     }
 
     #[test]
-    fn a_location_icon_below_the_fade_start_is_drawn_at_full_brightness() {
-        for distance in [0.0, 2_159.0, FADE_START - 1.0] {
-            assert_eq!(dim_at(distance), 1.0, "{distance}");
-        }
+    fn the_measured_constants_are_the_ones_fitted_to_the_vault_111_series() {
+        assert_eq!(
+            LocationNearLaw::measured(),
+            LocationNearLaw {
+                far_factor: 0.439,
+                near_gain: 0.660,
+                size_gain: 0.446,
+                exponent: 2.0,
+            }
+        );
     }
 
     #[test]
-    fn without_a_known_fade_start_no_icon_is_dimmed() {
+    fn the_law_follows_the_fade_start_setting_and_its_own_constants() {
+        let half_way =
+            |fade_start: f32| LocationNearLaw::measured().nearness(fade_start / 2.0, fade_start);
+        assert_near(half_way(FADE_START), U_AT_HALF);
+        assert_near(half_way(1_000.0), U_AT_HALF);
+        let linear = LocationNearLaw {
+            exponent: 1.0,
+            ..LocationNearLaw::measured()
+        };
+        assert_near(linear.nearness(FADE_START / 2.0, FADE_START), 0.5);
+    }
+
+    #[test]
+    fn the_icon_colour_reaches_a_factor_above_one_close_to_the_marker() {
+        assert!(at_distance(0.0).brightness > 1.0);
+        assert!(at_distance(3_000.0).brightness > 1.0);
+        assert!(at_distance(4_014.0).brightness < 1.0);
+    }
+
+    #[test]
+    fn without_a_known_fade_start_an_icon_keeps_its_colour_and_far_size() {
         let art = art(MARKER_HEIGHT);
-        let far = CompassMarker {
-            distance_units: MAX_DISTANCE,
+        let near = CompassMarker {
+            distance_units: 0.0,
             ..location(0.0, true)
         };
-        assert_eq!(placed_by(&art, 0.0, vec![far], None)[0].dim, 1.0);
+        let icon = placed_by(&art, 0.0, vec![near], None)[0];
+        assert_eq!((icon.brightness, icon.scale), (1.0, 1.0));
+    }
+
+    #[test]
+    fn the_art_bottom_and_the_centre_x_stay_put_as_the_icon_grows() {
+        let art = art(MARKER_HEIGHT);
+        for distance in [FADE_START, FADE_START / 2.0, 0.0] {
+            let marker = CompassMarker {
+                distance_units: distance,
+                ..location(10.0, true)
+            };
+            let icon = placed(&art, 0.0, vec![marker])[0];
+            let bottom = icon.at.1 + icon.scale * art.art_bottom(icon.frame);
+            assert_near(bottom, HOLDER.1 + MARKER_Y);
+            assert_near(icon.at.0, HOLDER.0 + 10.0 * SCALE);
+        }
     }
 
     fn player_set(bearing_deg: f32, distance_units: f32) -> CompassMarker {
@@ -348,7 +499,7 @@ mod tests {
         let art = art(ORIGINAL_HEIGHT);
         for distance in [0.0, FADE_START, MAX_DISTANCE, MAX_DISTANCE * 2.0] {
             let icons = placed(&art, 0.0, vec![player_set(0.0, distance)]);
-            assert_eq!(icons[0].dim, 1.0, "{distance}");
+            assert_eq!(icons[0].brightness, 1.0, "{distance}");
         }
     }
 
@@ -453,18 +604,6 @@ mod tests {
             art.frame(HUD_PLAYER_SET_CLIP_ID, 0).unwrap()
         );
         assert_near(icons[0].at.0, 640.0 - 30.0 * SCALE);
-    }
-
-    #[test]
-    fn a_location_icon_keeps_its_size_at_any_distance() {
-        let art = art(MARKER_HEIGHT);
-        for distance in [0.0, FADE_START, RAMP_END, MAX_DISTANCE] {
-            let marker = CompassMarker {
-                distance_units: distance,
-                ..location(0.0, true)
-            };
-            assert_eq!(placed(&art, 0.0, vec![marker])[0].scale, 1.0, "{distance}");
-        }
     }
 
     #[test]

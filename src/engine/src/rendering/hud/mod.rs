@@ -418,7 +418,7 @@ impl HudScene {
         );
         let clip = self.compass.icon_clip(layout, self.safe_zone, fb);
         for icon in &self.icon_places {
-            builder.frame(icon.frame, icon.at, icon.scale, 1.0, icon.dim, clip);
+            builder.frame(icon.frame, icon.at, icon.scale, 1.0, icon.brightness, clip);
         }
         builder.finish();
         Ok(())
@@ -1159,22 +1159,28 @@ mod scene_tests {
     }
 
     #[test]
-    fn a_far_icon_is_dimmed_and_its_shadow_is_not() {
+    fn a_far_icon_is_dimmed_in_colour_and_a_near_one_brightened_and_their_shadows_stay_black() {
         let mut scene = scene_with_art();
         scene.set_marker_distances(DISTANCES);
-        compose_snapshot(
-            &mut scene,
-            &snapshot_with_a_marker_at(10.0, ICON_FADE_START),
-        );
-        let (shadow, icon) = scene.art_verts.split_at(scene.art_verts.len() - 6);
-        assert!(icon.iter().all(|v| v.alpha == compass_icons::FAR_ALPHA));
-        assert!(shadow.iter().all(|v| v.alpha == shadow::ALPHA));
-
-        compose_snapshot(
-            &mut scene,
-            &snapshot_with_a_marker_at(10.0, ICON_FADE_START - 1.0),
-        );
-        assert!(scene.art_verts.iter().all(|v| (v.alpha - 1.0).abs() < 1e-6));
+        for (distance, weight) in [
+            (ICON_FADE_START, compass_icons::FAR_FACTOR),
+            (0.0, compass_icons::FAR_FACTOR + compass_icons::NEAR_GAIN),
+        ] {
+            compose_snapshot(&mut scene, &snapshot_with_a_marker_at(10.0, distance));
+            let (shadow, icon) = scene.art_verts.split_at(scene.art_verts.len() - 6);
+            assert!(
+                icon.iter().all(
+                    |v| (v.colour_weight - weight).abs() < 1e-6 && (v.alpha - 1.0).abs() < 1e-6
+                ),
+                "{distance}"
+            );
+            assert!(
+                shadow
+                    .iter()
+                    .all(|v| v.colour_weight == 0.0 && v.alpha == shadow::ALPHA),
+                "{distance}"
+            );
+        }
     }
 
     /// A frame facing north with the player-set marker `bearing_deg` off the view, `distance_units`

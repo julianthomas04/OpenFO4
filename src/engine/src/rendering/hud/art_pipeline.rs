@@ -360,6 +360,59 @@ mod tests {
         assert!(near(half_covered, expected), "{half_covered:?}");
     }
 
+    const GREY_GROUND: wgpu::Color = wgpu::Color {
+        r: 0.5,
+        g: 0.5,
+        b: 0.5,
+        a: 1.0,
+    };
+
+    /// The bytes of the fully covered texel when the art is drawn at `colour_weight` over a grey
+    /// ground.
+    fn covered_at(colour_weight: f32) -> [u8; 3] {
+        let Some((device, queue)) = crate::rendering::gpu_test::test_device("hud_art") else {
+            return HUD_BYTES;
+        };
+        let draw = Draw {
+            colour_weight,
+            background: GREY_GROUND,
+            ..OVER_BLACK
+        };
+        rgb(&drawn(&device, &queue, draw), 0)
+    }
+
+    fn within_one(actual: [u8; 3], expected: [u8; 3]) -> bool {
+        actual
+            .iter()
+            .zip(expected)
+            .all(|(&a, e)| a.abs_diff(e) <= 1)
+    }
+
+    #[test]
+    fn a_colour_weight_below_one_scales_the_display_bytes_whatever_lies_behind() {
+        if crate::rendering::gpu_test::test_device("hud_art").is_none() {
+            return;
+        }
+        let far = covered_at(crate::rendering::hud::compass_icons::FAR_FACTOR);
+        assert_eq!(far[1], 112, "{far:?}");
+        assert!(within_one(far, [8, 112, 9]), "{far:?}");
+    }
+
+    #[test]
+    fn a_colour_weight_above_one_raises_the_channels_and_clips_at_the_byte_range() {
+        if crate::rendering::gpu_test::test_device("hud_art").is_none() {
+            return;
+        }
+        let law = crate::rendering::hud::compass_icons::LocationNearLaw::measured();
+        let at_3000 = covered_at(law.brightness(law.nearness(3_000.0, 10_000.0)));
+        assert!(within_one(at_3000, [19, 255, 22]), "{at_3000:?}");
+        let at_the_marker = covered_at(law.brightness(law.nearness(0.0, 10_000.0)));
+        assert!(
+            within_one(at_the_marker, [20, 255, 23]),
+            "{at_the_marker:?}"
+        );
+    }
+
     #[test]
     fn a_shadow_is_black_over_a_bright_background_wherever_it_is_fully_covered() {
         let Some((device, queue)) = crate::rendering::gpu_test::test_device("hud_art") else {
