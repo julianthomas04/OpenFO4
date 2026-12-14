@@ -3,10 +3,9 @@
 //! (meter fill, bracket, crosshair) is a solid rectangle, matching FO4's HUD
 //! primitives (all built from one white square shape). No textures.
 //!
-//! The builder also adds a subtle **drop shadow** behind every rect: FO4's HUD
-//! shadow is a Scaleform/GFx render effect with no parameters stored with the
-//! HUD movie, so this is an engine-side
-//! approximation — a dark offset copy — not extracted FO4 data.
+//! The builder also adds a **drop shadow** behind every rect: FO4's HUD shadow is a native effect
+//! with no parameters stored with the HUD movie; the values are the measured ones of
+//! [`super::shadow`].
 
 const VERTS_PER_RECT: usize = 6;
 
@@ -142,8 +141,9 @@ impl<'a> QuadBuilder<'a> {
 
     /// Puts a drop shadow (a dark copy offset down-right) behind every shadowed rectangle, all of
     /// them before every shadowed rectangle, so a shadow never covers a neighbouring element; the
-    /// flat rectangles come before the shadows. A shadow's alpha scales with its element's own alpha so a semi-transparent piece (e.g. the crosshair
-    /// dot fading out) casts a proportionally fainter shadow instead of a full-strength ghost.
+    /// flat rectangles come before the shadows. A shadow's alpha scales with its element's own alpha so a
+    /// semi-transparent piece (e.g. the crosshair dot fading out) casts a proportionally fainter
+    /// shadow instead of a full-strength ghost.
     pub fn finish(self) {
         let shadowed = self.shadowed_end.unwrap_or(self.verts.len());
         if self.shadow_offset > 0.0 {

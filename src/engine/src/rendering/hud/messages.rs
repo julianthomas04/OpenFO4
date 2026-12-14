@@ -1086,7 +1086,7 @@ pub(super) mod tests {
 
     #[test]
     fn the_shadow_of_the_text_fades_with_the_text() {
-        let full = TINT.shadow_alpha(shadow::TEXT_ALPHA);
+        let full = TINT.shadow_alpha(shadow::ALPHA);
         let shadow_alpha = |widget: &MessagesWidget| widget.items()[0].shadow.unwrap().colour[3];
         let mut widget = widget();
         push(&mut widget, "a line");

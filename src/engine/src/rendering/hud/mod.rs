@@ -386,7 +386,13 @@ impl HudScene {
             return Ok(());
         }
         art.prepare(layout.scale())?;
-        let mut builder = ArtBuilder::new(art, &mut self.art_verts, layout, fb);
+        let mut builder = ArtBuilder::new(
+            art,
+            &mut self.art_verts,
+            layout,
+            fb,
+            layout.s(shadow::QUAD_OFFSET_STAGE_PX),
+        );
         let screen = quad::PxRect {
             x: 0.0,
             y: 0.0,
@@ -396,6 +402,7 @@ impl HudScene {
         for icon in &self.icon_places {
             builder.frame(icon.frame, icon.at, 1.0, screen);
         }
+        builder.finish();
         Ok(())
     }
 
@@ -1019,19 +1026,24 @@ mod scene_tests {
         let mut scene = scene_with_art();
         compose_with_a_marker(&mut scene, HudScope::Full, true);
         assert!(shows_north(&scene));
-        let icons = art::recorded_quads(&scene.art_verts, FB);
-        assert_eq!(icons.len(), 1);
-        let centre = icons[0].0.x + icons[0].0.w / 2.0;
+        let quads = art::recorded_quads(&scene.art_verts, FB);
+        let [(shadow, _), (icon, _)] = quads.as_slice() else {
+            panic!("a shadow and an icon, got {} quads", quads.len());
+        };
+        let centre = icon.x + icon.w / 2.0;
         assert!(
             (centre - (320.0 + 10.0 * 2.0) * 2.0).abs() < 1e-3,
             "{centre}"
         );
+        let offset = 2.0 * shadow::QUAD_OFFSET_STAGE_PX;
+        assert!((shadow.x - icon.x - offset).abs() < 1e-3, "{shadow:?}");
+        assert!((shadow.y - icon.y - offset).abs() < 1e-3, "{shadow:?}");
         compose_with_a_marker(&mut scene, HudScope::OverPipboy, true);
         assert!(!shows_north(&scene));
         assert_eq!(scene.art_verts.len(), 0);
         compose_with_a_marker(&mut scene, HudScope::Full, true);
         assert!(shows_north(&scene));
-        assert_eq!(scene.art_verts.len(), 6);
+        assert_eq!(scene.art_verts.len(), 12);
     }
 
     #[test]
@@ -1165,7 +1177,7 @@ mod scene_tests {
         assert_eq!(scene.verts.len(), 0);
         let mut with_icons = scene_with_art();
         compose_with_a_marker(&mut with_icons, HudScope::Full, true);
-        assert_eq!(with_icons.art_verts.len(), 6);
+        assert_eq!(with_icons.art_verts.len(), 12);
         with_icons
             .compose(HudScope::Full, &hidden, false, None, 0.0, 0.0, FB, measure)
             .unwrap();

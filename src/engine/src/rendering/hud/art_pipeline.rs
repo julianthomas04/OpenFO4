@@ -226,9 +226,32 @@ mod tests {
         }
     }
 
-    /// The target's bytes after the whole atlas is drawn texel for pixel over black with
-    /// `alpha`, tinted by the HUD colour [`HUD_BYTES`] at the HUD opacity `opacity`.
-    fn drawn(device: &wgpu::Device, queue: &wgpu::Queue, alpha: f32, opacity: f32) -> Vec<u8> {
+    /// What one draw of the whole atlas, texel for pixel, is made of.
+    #[derive(Clone, Copy)]
+    struct Draw {
+        alpha: f32,
+        /// The HUD opacity.
+        opacity: f32,
+        /// 1 for the HUD colour [`HUD_BYTES`], 0 for black.
+        colour_weight: f32,
+        background: wgpu::Color,
+    }
+
+    const OVER_BLACK: Draw = Draw {
+        alpha: 1.0,
+        opacity: 1.0,
+        colour_weight: 1.0,
+        background: wgpu::Color::BLACK,
+    };
+
+    /// The target's bytes after the atlas is drawn as `draw` says.
+    fn drawn(device: &wgpu::Device, queue: &wgpu::Queue, draw: Draw) -> Vec<u8> {
+        let Draw {
+            alpha,
+            opacity,
+            colour_weight,
+            background,
+        } = draw;
         let hud = HudPipeline::new(device, TARGET);
         let art = HudArtPipeline::new(device, TARGET, &hud.tint_layout);
         let tint = UiTint {
@@ -243,6 +266,7 @@ mod tests {
             pos: [x, y],
             uv: [u, 0.5],
             alpha,
+            colour_weight,
         };
         let quad = [
             vertex(-1.0, 1.0, 0.0),
@@ -277,7 +301,7 @@ mod tests {
                     resolve_target: None,
                     depth_slice: None,
                     ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        load: wgpu::LoadOp::Clear(background),
                         store: wgpu::StoreOp::Store,
                     },
                 })],
@@ -301,7 +325,7 @@ mod tests {
         let Some((device, queue)) = crate::rendering::gpu_test::test_device("hud_art") else {
             return;
         };
-        let bytes = drawn(&device, &queue, 1.0, 1.0);
+        let bytes = drawn(&device, &queue, OVER_BLACK);
         assert_eq!(rgb(&bytes, 0), HUD_BYTES);
         assert_eq!(rgb(&bytes, 3), HUD_BYTES);
         assert_eq!(rgb(&bytes, 2), [0, 0, 0]);
@@ -327,12 +351,22 @@ mod tests {
             return;
         };
         let expected = blended_over_black;
-        let half_covered = rgb(&drawn(&device, &queue, 1.0, 1.0), 1);
+        let half_covered = rgb(&drawn(&device, &queue, OVER_BLACK), 1);
         assert!(
             near(half_covered, expected(128.0 / 255.0)),
             "{half_covered:?}"
         );
-        let half_alpha = rgb(&drawn(&device, &queue, 0.5, 1.0), 0);
+        let half_alpha = rgb(
+            &drawn(
+                &device,
+                &queue,
+                Draw {
+                    alpha: 0.5,
+                    ..OVER_BLACK
+                },
+            ),
+            0,
+        );
         assert!(near(half_alpha, expected(0.5)), "{half_alpha:?}");
     }
 
@@ -341,11 +375,37 @@ mod tests {
         let Some((device, queue)) = crate::rendering::gpu_test::test_device("hud_art") else {
             return;
         };
-        let bytes = drawn(&device, &queue, 1.0, 0.25);
+        let bytes = drawn(
+            &device,
+            &queue,
+            Draw {
+                opacity: 0.25,
+                ..OVER_BLACK
+            },
+        );
         let covered = rgb(&bytes, 0);
         assert!(near(covered, blended_over_black(0.25)), "{covered:?}");
         let half_covered = rgb(&bytes, 1);
         let expected = blended_over_black(0.25 * 128.0 / 255.0);
         assert!(near(half_covered, expected), "{half_covered:?}");
+    }
+
+    #[test]
+    fn a_shadow_is_black_over_a_bright_background_wherever_it_is_fully_covered() {
+        let Some((device, queue)) = crate::rendering::gpu_test::test_device("hud_art") else {
+            return;
+        };
+        let bytes = drawn(
+            &device,
+            &queue,
+            Draw {
+                colour_weight: 0.0,
+                background: wgpu::Color::WHITE,
+                ..OVER_BLACK
+            },
+        );
+        assert_eq!(rgb(&bytes, 0), [0, 0, 0]);
+        assert_eq!(rgb(&bytes, 3), [0, 0, 0]);
+        assert_eq!(rgb(&bytes, 2), [255, 255, 255]);
     }
 }

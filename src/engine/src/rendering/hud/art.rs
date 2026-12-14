@@ -16,6 +16,7 @@ use resvg::usvg;
 use super::atlas::{Atlas, AtlasError, AtlasFrame};
 use super::layout::Layout;
 use super::quad::PxRect;
+use super::shadow;
 use crate::assets::pipboy_art::{
     ArtClip, ArtColour, ArtLibrary, ArtManifestError, HUD_PLAYER_SET_CLIP_ID, hud_marker_clip_id,
 };
@@ -300,12 +301,18 @@ pub struct ArtVertex {
     pub uv: [f32; 2],
     /// The opacity of the art, multiplied by its coverage and the HUD opacity.
     pub alpha: f32,
+    /// 1 for the HUD colour, 0 for black (a shadow).
+    pub colour_weight: f32,
 }
+
+const ICON: f32 = 1.0;
+const SHADOW: f32 = 0.0;
 
 impl ArtVertex {
     pub fn desc() -> wgpu::VertexBufferLayout<'static> {
-        const ATTRS: [wgpu::VertexAttribute; 3] =
-            wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Float32];
+        const ATTRS: [wgpu::VertexAttribute; 4] = wgpu::vertex_attr_array![
+            0 => Float32x2, 1 => Float32x2, 2 => Float32, 3 => Float32
+        ];
         wgpu::VertexBufferLayout {
             array_stride: std::mem::size_of::<ArtVertex>() as wgpu::BufferAddress,
             step_mode: wgpu::VertexStepMode::Vertex,
@@ -338,12 +345,14 @@ pub fn crop(quad: PxRect, uv: [f32; 4], clip: PxRect) -> Option<(PxRect, [f32; 4
 }
 
 /// Accumulates textured HUD quads into a retained vertex vector (cleared on creation, capacity
-/// kept) from the atlas `art` holds at the layout's scale.
+/// kept) from the atlas `art` holds at the layout's scale. [`Self::finish`] adds the drop shadows.
 pub struct ArtBuilder<'a> {
     art: &'a HudArt,
     verts: &'a mut Vec<ArtVertex>,
     layout: &'a Layout,
     target: (u32, u32),
+    /// The offset of a shadow down and to the right, in framebuffer pixels.
+    shadow_offset: f32,
 }
 
 impl<'a> ArtBuilder<'a> {
@@ -352,6 +361,7 @@ impl<'a> ArtBuilder<'a> {
         verts: &'a mut Vec<ArtVertex>,
         layout: &'a Layout,
         target: (u32, u32),
+        shadow_offset: f32,
     ) -> Self {
         verts.clear();
         Self {
@@ -359,6 +369,7 @@ impl<'a> ArtBuilder<'a> {
             verts,
             layout,
             target,
+            shadow_offset,
         }
     }
 
@@ -400,6 +411,7 @@ impl<'a> ArtBuilder<'a> {
             pos: [x, y],
             uv: [u, v],
             alpha,
+            colour_weight: ICON,
         };
         let top_left = vertex(left, top, uv[0], uv[1]);
         let bottom_right = vertex(right, bottom, uv[2], uv[3]);
@@ -411,6 +423,27 @@ impl<'a> ArtBuilder<'a> {
             bottom_right,
             vertex(right, top, uv[2], uv[1]),
         ]);
+    }
+
+    /// Puts a drop shadow (the same coverage, black, offset down and to the right, at the alpha
+    /// of its icon times [`shadow::ALPHA`]) beneath every icon, all of them before every icon so
+    /// that a shadow never covers a neighbouring icon.
+    pub fn finish(self) {
+        let icons = self.verts.len();
+        if self.shadow_offset > 0.0 {
+            let dx = self.shadow_offset / self.target.0 as f32 * 2.0;
+            let dy = -self.shadow_offset / self.target.1 as f32 * 2.0;
+            for index in 0..icons {
+                let vertex = self.verts[index];
+                self.verts.push(ArtVertex {
+                    pos: [vertex.pos[0] + dx, vertex.pos[1] + dy],
+                    alpha: vertex.alpha * shadow::ALPHA,
+                    colour_weight: SHADOW,
+                    ..vertex
+                });
+            }
+        }
+        self.verts.rotate_left(icons);
     }
 }
 
@@ -645,7 +678,7 @@ mod tests {
     ) -> Vec<(PxRect, [f32; 4])> {
         let layout = Layout::hud_stage(fb);
         let mut verts = Vec::new();
-        let mut builder = ArtBuilder::new(art, &mut verts, &layout, fb);
+        let mut builder = ArtBuilder::new(art, &mut verts, &layout, fb, 0.0);
         builder.frame(frame, at, 1.0, clip);
         recorded_quads(&verts, fb)
     }
@@ -974,5 +1007,45 @@ mod tests {
                 .collect();
             assert_eq!(off, [], "clips off {expected_rows} rows at scale {scale}");
         }
+    }
+
+    fn drawn_with_shadow(offset: f32, alpha: f32) -> Vec<ArtVertex> {
+        let mut art = art();
+        art.prepare(1.0).unwrap();
+        let frame = art.frame(HUD_PLAYER_SET_CLIP_ID, 0).unwrap();
+        let layout = Layout::hud_stage((1280, 720));
+        let mut verts = Vec::new();
+        let mut builder = ArtBuilder::new(&art, &mut verts, &layout, (1280, 720), offset);
+        builder.frame(frame, (640.0, 360.0), alpha, WHOLE);
+        builder.frame(frame, (700.0, 360.0), alpha, WHOLE);
+        builder.finish();
+        verts
+    }
+
+    #[test]
+    fn every_shadow_is_drawn_before_every_icon_and_is_the_icon_moved_down_and_right_in_black() {
+        let verts = drawn_with_shadow(2.0, 0.5);
+        assert_eq!(verts.len(), 24);
+        let (shadows, icons) = verts.split_at(12);
+        assert!(shadows.iter().all(|vertex| vertex.colour_weight == 0.0));
+        assert!(icons.iter().all(|vertex| vertex.colour_weight == 1.0));
+        for (shadow, icon) in shadows.iter().zip(icons) {
+            assert!((shadow.pos[0] - icon.pos[0] - 2.0 / 1280.0 * 2.0).abs() < 1e-6);
+            assert!((icon.pos[1] - shadow.pos[1] - 2.0 / 720.0 * 2.0).abs() < 1e-6);
+            assert_eq!(shadow.uv, icon.uv);
+        }
+    }
+
+    #[test]
+    fn a_shadow_is_as_opaque_as_its_icon_and_no_more() {
+        for alpha in [1.0, 0.4] {
+            let verts = drawn_with_shadow(2.0, alpha);
+            assert!(verts[..12].iter().all(|vertex| vertex.alpha == alpha));
+        }
+    }
+
+    #[test]
+    fn without_an_offset_there_is_no_shadow() {
+        assert_eq!(drawn_with_shadow(0.0, 1.0).len(), 12);
     }
 }
