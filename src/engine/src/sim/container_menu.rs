@@ -485,10 +485,9 @@ impl SimWorld {
 
     /// Moves the focused pane `step` filters on (negative: back), wrapping past either end and
     /// passing over every filter that lists nothing; the new filter lists in its own sort mode.
-    /// The selection keeps its row, or the last
-    /// row of a shorter list; a pane that selected none selects its first row, as the movie's
-    /// `changeItemFilter` sets a selected clip index of -1 to 0
-    /// (`ContainerMenu.changeItemFilter#$1.selectedClipIndex==` -1,
+    /// The selection keeps its row, or the last row of a shorter list; a pane that selected none
+    /// selects its first row, as the movie's `changeItemFilter` sets a selected clip index of -1
+    /// to 0 (`ContainerMenu.changeItemFilter#$1.selectedClipIndex==` -1,
     /// `#$1.selectedClipIndex=` 0). True when the filter changed; a pane that lists nothing on any
     /// filter keeps its own. Measured in the original, job 20261214-1809-cl_xfer_click: from a
     /// container holding only junk the next filter was the junk one, the four empty filters
