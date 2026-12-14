@@ -6,23 +6,21 @@ use egui::{Color32, Painter, Pos2, Stroke};
 
 use super::shapes::Shade;
 use crate::ui_layout::values::{Edge, Matrix, Shape};
-use crate::ui_layout::{
-    ModuleKeys, PlacementKey, ShapeKey, UiLayout, UiLayoutError, key_check_fields,
-};
+use crate::ui_layout::{ModuleKeys, ShapeKey, StageKey, UiLayout, UiLayoutError, key_check_fields};
 
 pub const MOVIE: &str = "CursorMenu";
 
-/// The keys of the cursor: its clip, whose placement is where the movie rests it, and the arrow
-/// shape in the movie's own space, whose origin is the pointer's tip.
+/// The keys of the cursor: the movie's stage, whose centre is where the movie rests the arrow, and
+/// the arrow shape in the movie's own space, whose origin is the pointer's tip.
 pub struct CursorKeys {
-    pub clip: PlacementKey,
+    pub stage: StageKey,
     pub shape: ShapeKey,
 }
 
-key_check_fields!(CursorKeys { clip, shape });
+key_check_fields!(CursorKeys { stage, shape });
 
 pub static KEYS: CursorKeys = CursorKeys {
-    clip: PlacementKey::new(MOVIE, "Cursor_mc"),
+    stage: StageKey::of(MOVIE),
     shape: ShapeKey::new(MOVIE, "[CursorMenu]/@2"),
 };
 
@@ -52,8 +50,7 @@ pub struct Cursor {
 
 impl Cursor {
     pub fn resolve(layout: &UiLayout) -> Result<Self, UiLayoutError> {
-        let clip = layout.get(&KEYS.clip)?.world.matrix;
-        require_translation_only(&KEYS.clip, &clip)?;
+        let [xmin, ymin, xmax, ymax] = layout.get(&KEYS.stage)?.rect;
         let shape = layout.get(&KEYS.shape)?;
         if shape.placement.world.matrix != Matrix::IDENTITY {
             return Err(UiLayoutError::unresolved(
@@ -62,8 +59,12 @@ impl Cursor {
                 "the arrow is not at its movie's origin",
             ));
         }
+        // (b) measured: vanilla rests the tip at the window centre, (800, 450) px of 1600x900 in jobs
+        // 20261214-2057-cl_xfer_click2 and 20261214-2011-cl_ptr_rehearsal, frame pr_before_2; the
+        // engine capture wp14/cursor showed (806, 439). The document's Cursor_mc position
+        // (645.1, 351.4) contradicts that, so it is not used for the rest.
         Ok(Self {
-            rest: Pos2::new(clip.tx, clip.ty),
+            rest: Pos2::new(f32::midpoint(xmin, xmax), f32::midpoint(ymin, ymax)),
             regions: regions(&KEYS.shape, &shape)?,
         })
     }
@@ -87,26 +88,6 @@ impl Cursor {
                 Stroke::NONE,
             ));
         }
-    }
-}
-
-fn require_translation_only<K>(
-    key: &crate::ui_layout::Key<K>,
-    matrix: &Matrix,
-) -> Result<(), UiLayoutError> {
-    let moved = Matrix {
-        tx: matrix.tx,
-        ty: matrix.ty,
-        ..Matrix::IDENTITY
-    };
-    if *matrix == moved {
-        Ok(())
-    } else {
-        Err(UiLayoutError::unresolved(
-            key.movie,
-            key.path,
-            "the clip is scaled or rotated",
-        ))
     }
 }
 
@@ -194,10 +175,11 @@ mod tests {
         ])
     }
 
-    fn layout_of(paths: &Value, rest: (f64, f64)) -> UiLayout {
+    fn layout_of(paths: &Value, stage: &Value) -> UiLayout {
         let movie = movie_json(
             MOVIE,
             &json!({
+                "stage": stage.clone(),
                 "characters": {"1": {
                     "kind": "shape", "bounds": [0, 0, 10, 10],
                     "fills": [{"type": "solid", "color": [0, 0, 0, 255]},
@@ -205,7 +187,6 @@ mod tests {
                     "lines": [], "paths": paths,
                 }},
                 "instances": {
-                    "Cursor_mc": instance(2, "sprite", rest.0, rest.1),
                     "[CursorMenu]/@2": instance(1, "shape", 0.0, 0.0),
                 },
             }),
@@ -218,10 +199,11 @@ mod tests {
     }
 
     #[test]
-    fn the_arrow_rests_where_its_clip_is_placed_and_paints_its_fills_in_style_order() {
-        let cursor = Cursor::resolve(&layout_of(&arrow_paths(), (30.0, 40.0))).unwrap();
+    fn the_arrow_rests_at_the_stage_centre_and_paints_its_fills_in_style_order() {
+        let cursor =
+            Cursor::resolve(&layout_of(&arrow_paths(), &json!([0, 0, 1280, 720]))).unwrap();
 
-        assert_eq!(cursor.rest(), Pos2::new(30.0, 40.0));
+        assert_eq!(cursor.rest(), Pos2::new(640.0, 360.0));
         let fills: Vec<Shade> = cursor.regions.iter().map(|region| region.shade).collect();
         let black = Shade::of(
             [0, 0, 0, 255],
@@ -232,8 +214,17 @@ mod tests {
     }
 
     #[test]
+    fn the_rest_follows_the_stage_size_it_is_read_from() {
+        let cursor =
+            Cursor::resolve(&layout_of(&arrow_paths(), &json!([0, 0, 1600, 900]))).unwrap();
+
+        assert_eq!(cursor.rest(), Pos2::new(800.0, 450.0));
+    }
+
+    #[test]
     fn the_arrow_paints_at_its_tip_with_the_white_fill_in_the_tint() {
-        let cursor = Cursor::resolve(&layout_of(&arrow_paths(), (0.0, 0.0))).unwrap();
+        let cursor =
+            Cursor::resolve(&layout_of(&arrow_paths(), &json!([0, 0, 1280, 720]))).unwrap();
         let tint = Color32::from_rgb(25, 255, 51);
         let ctx = egui::Context::default();
 
@@ -266,7 +257,7 @@ mod tests {
 
     #[test]
     fn an_arrow_the_painter_could_not_fill_is_refused_with_its_reason() {
-        let with = |paths: Value| reason(&layout_of(&paths, (0.0, 0.0)));
+        let with = |paths: Value| reason(&layout_of(&paths, &json!([0, 0, 1280, 720])));
         let edge = |edges: Value| json!([{"fillLeft": 1, "fillRight": 0, "line": 0, "start": [0, 0], "edges": edges}]);
 
         assert!(with(edge(json!([[0, 4, 4, 4], [0, 0]]))).contains("curved"));
