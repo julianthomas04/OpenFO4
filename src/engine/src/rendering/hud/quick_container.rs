@@ -19,7 +19,9 @@
 //!   selection ([`window_start`]).
 //! - The placement for the list's size (`PositionForListSize`, see [`ListPlacement`]): the header,
 //!   the upper bracket, the rows and the top of the background move down by the row clips' pitch
-//!   for every clip the list leaves empty; the lower bracket and the hint row stay.
+//!   for every clip the list leaves empty; the lower bracket and the hint row stay. A list of one
+//!   stack, and a container emptied while looked into, keep the placement before them, as
+//!   measured in the original ([`ListPlacement::rows_for`]).
 //! - The hint row `ButtonHintBar_mc`: the hints of the widget's `new BSButtonHintData` literals,
 //!   laid out and greyed out by the shared button hint component ([`HintRowSpec`]); boot refuses
 //!   a layout that turns the bar's own brackets or background on.
@@ -328,12 +330,14 @@ struct RowSpec {
 
 /// Where the list sits for its size, read from the widget's `PositionForListSize`: the script
 /// keeps one vertical position per list size, `cuiNumClips` plus `cuiNumClips+` (1) of them, so
-/// sizes 0 to `cuiNumClips`, and reads the position of size `PositionForListSize[]` (1) by a
-/// literal index, which places an empty list as a list of that size. The script computes the
-/// positions themselves; the reading here is that a list `rows` long has its top at the authored
-/// place of the full list moved down by the row clips' pitch for each clip it leaves empty, while
-/// the lower bracket and the hint row stay where they are authored. Confirmed in the original for
-/// 2 rows and for an empty list; predicted for the other sizes.
+/// sizes 0 to `cuiNumClips`, writes the entry of size 0 by a literal index and reads the entry of
+/// size `PositionForListSize[]` (1) by a literal index, which places an empty list as a list of
+/// that size. The script computes the positions themselves; the reading here is that a list `rows`
+/// long has its top at the authored place of the full list moved down by the row clips' pitch for
+/// each clip it leaves empty, while the lower bracket and the hint row stay where they are
+/// authored. Confirmed in the original for 2, 3, 4 and 5 or more stacks (jobs `job2a_short_list`
+/// and `cl_quick`) and for an empty container (job `cl_search`). Which size the frame is laid out
+/// for is [`Self::rows_for`]: a list of one stack does not take its own entry.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct ListPlacement {
     /// The vertical distance between two row clips, from their authored positions.
@@ -341,6 +345,13 @@ struct ListPlacement {
     clips: usize,
     /// The size an empty list is placed as.
     least_rows: usize,
+}
+
+/// The size the frame was last laid out for, and for which container.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Placed {
+    rows: usize,
+    container: String,
 }
 
 impl ListPlacement {
@@ -377,10 +388,33 @@ impl ListPlacement {
         })
     }
 
-    /// How far down from its authored place the list's top sits for a list `rows` long.
+    /// The size the frame is laid out for when a list `len` long of `container` shows, after it
+    /// was laid out as `previous`:
+    /// - Two stacks or more: that many rows, at most the clips (the reading above).
+    /// - One stack: the frame keeps its layout. Measured in the original (job `cl_quick`): one
+    ///   stack after a list of four stayed at the four-row place (upper bracket line 252.0), one
+    ///   left of two by a take stayed at the two-row place (312.0); the one-row place (342.4)
+    ///   never showed for one stack. No reading of the script's literals gives this; it is taken
+    ///   as the executable's. Assumption, unmeasured: the first list shown, with no layout before
+    ///   it, keeps the authored layout, the full list's.
+    /// - No stack: the empty-list size for a container other than the one laid out before
+    ///   (measured in the original, job `cl_search`: an empty desk aimed at after a two-row
+    ///   cabinet at 342.4), and the layout kept when the same container empties (measured, job
+    ///   `cl_quick`: the cabinet emptied by takes stayed at 312.0). Assumption, unmeasured: that
+    ///   the container, not the list being shown anew, decides between the two.
+    fn rows_for(&self, len: usize, container: &str, previous: Option<&Placed>) -> usize {
+        match (len, previous) {
+            (0, Some(placed)) if placed.container == container => placed.rows,
+            (0, _) => self.least_rows,
+            (1, Some(placed)) => placed.rows,
+            (1, None) => self.clips,
+            _ => len.min(self.clips),
+        }
+    }
+
+    /// How far down from its authored place the list's top sits for a frame laid out for `rows`.
     fn shift(&self, rows: usize) -> f32 {
-        let shown = rows.clamp(self.least_rows, self.clips);
-        self.pitch * (self.clips - shown) as f32
+        self.pitch * self.clips.saturating_sub(rows) as f32
     }
 }
 
@@ -574,13 +608,14 @@ impl QuickContainerSpec {
         &self,
         view: &QuickLootSnapshot<'_>,
         first: usize,
+        placed_rows: usize,
         ui: &UiLayout,
         layout: &Layout,
         tint: &UiTint,
         measure: impl FnMut(&TextItem) -> TextExtent,
     ) -> Vec<TextItem> {
         let map = ScreenMap::centred_on(layout, self.centre);
-        let shift = self.placement.shift(view.stacks.len());
+        let shift = self.placement.shift(placed_rows);
         // The header's call passes no truncate argument.
         let header_text = self
             .set_text
@@ -621,17 +656,22 @@ impl QuickContainerSpec {
     /// The bracket art, the selection bar in slot `selected_slot` of the first `slots` row clips,
     /// the holder's own brackets when the movie enables them and, for a list with stacks, its
     /// shaded background, which as a flat rectangle is pushed after every shadowed one and drawn
-    /// beneath them. `len`, the length of the whole list, places it.
+    /// beneath them, all placed for a frame laid out for `placed_rows`.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "one list's inputs, named at the call"
+    )]
     fn emit(
         &self,
-        len: usize,
+        placed_rows: usize,
+        has_stacks: bool,
         slots: usize,
         selected_slot: usize,
         qb: &mut QuadBuilder,
         layout: &Layout,
     ) {
         let map = ScreenMap::centred_on(layout, self.centre);
-        let shift = self.placement.shift(len);
+        let shift = self.placement.shift(placed_rows);
         let (x, y) = map.point(self.holder.x, self.holder.y + shift);
         let holder = PxRect {
             x,
@@ -669,7 +709,7 @@ impl QuickContainerSpec {
         if let Some(brackets) = &self.holder_brackets {
             brackets.emit(qb, layout, brackets.frame(holder, layout), 1.0);
         }
-        if self.holder_backdrop.is_some() && len > 0 {
+        if self.holder_backdrop.is_some() && has_stacks {
             BackdropSpec::emit(qb, holder, MESSAGE_LIST_LOOK.backdrop, 1.0);
         }
     }
@@ -731,8 +771,8 @@ fn shrinks(layout: &UiLayout) -> Result<bool, UiLayoutError> {
     }
 }
 
-/// What the widget last built its items for: the list's revision and length, its selection and
-/// the first stack of its window.
+/// What the widget last built its items for: the list's revision and length, its selection, the
+/// first stack of its window and the size its frame is laid out for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Shown {
     revision: u64,
@@ -740,6 +780,7 @@ struct Shown {
     len: usize,
     selected: usize,
     first: usize,
+    placed_rows: usize,
 }
 
 impl Shown {
@@ -750,11 +791,13 @@ impl Shown {
 }
 
 /// The quick-loot widget's text items, rebuilt only when the list's revision, its window or the
-/// framebuffer size changes, and its quads. It keeps where the window of shown stacks starts.
+/// framebuffer size changes, and its quads. It keeps where the window of shown stacks starts, and
+/// the layout of its frame also while no list shows.
 pub struct QuickContainerWidget {
     spec: QuickContainerSpec,
     ui: Arc<UiLayout>,
     shown: Option<Shown>,
+    placed: Option<Placed>,
     items: Vec<TextItem>,
 }
 
@@ -764,6 +807,7 @@ impl QuickContainerWidget {
             spec,
             ui,
             shown: None,
+            placed: None,
             items: Vec::new(),
         }
     }
@@ -789,6 +833,20 @@ impl QuickContainerWidget {
             return changed;
         };
         let previous_first = self.shown.map_or(0, |shown| shown.first);
+        let placed_rows =
+            self.spec
+                .placement
+                .rows_for(view.stacks.len(), view.container, self.placed.as_ref());
+        if self
+            .placed
+            .as_ref()
+            .is_none_or(|placed| placed.rows != placed_rows || placed.container != view.container)
+        {
+            self.placed = Some(Placed {
+                rows: placed_rows,
+                container: view.container.to_owned(),
+            });
+        }
         let shown = Shown {
             revision: view.revision,
             fb,
@@ -800,13 +858,20 @@ impl QuickContainerWidget {
                 view.stacks.len(),
                 self.spec.clips(),
             ),
+            placed_rows,
         };
         if self.shown == Some(shown) {
             return false;
         }
-        self.items = self
-            .spec
-            .items(&view, shown.first, &self.ui, layout, tint, measure);
+        self.items = self.spec.items(
+            &view,
+            shown.first,
+            placed_rows,
+            &self.ui,
+            layout,
+            tint,
+            measure,
+        );
         self.shown = Some(shown);
         true
     }
@@ -815,7 +880,8 @@ impl QuickContainerWidget {
     pub fn emit(&self, qb: &mut QuadBuilder, layout: &Layout) {
         if let Some(shown) = &self.shown {
             self.spec.emit(
-                shown.len,
+                shown.placed_rows,
+                shown.len > 0,
                 shown.slots(self.spec.clips()),
                 shown.selected.wrapping_sub(shown.first),
                 qb,
@@ -1050,9 +1116,12 @@ pub(super) mod tests {
         stacks(&named)
     }
 
+    const CONTAINER: &str = "0C1F01:Test.esm";
+    const OTHER_CONTAINER: &str = "0C1F02:Test.esm";
+
     fn view(stacks: &[InventoryItem]) -> QuickLootSnapshot<'_> {
         QuickLootSnapshot {
-            container: "0C1F01:Test.esm",
+            container: CONTAINER,
             name: "Test Bin",
             stacks: stacks.iter().collect(),
             selected: 0,
@@ -1074,10 +1143,16 @@ pub(super) mod tests {
         }
     }
 
+    /// The size the frame of a list `len` long is laid out for as the first list shown.
+    fn first_placed(len: usize) -> usize {
+        spec().placement.rows_for(len, CONTAINER, None)
+    }
+
     fn items_of(view: &QuickLootSnapshot<'_>, first: usize, fb: (u32, u32)) -> Vec<TextItem> {
         spec().items(
             view,
             first,
+            first_placed(view.stacks.len()),
             &fixture(),
             &hud_layout(fb),
             &TINT,
@@ -1164,11 +1239,16 @@ pub(super) mod tests {
         assert_eq!(coloured, ["Part 6"]);
     }
 
-    /// Where the list's top sits for a list `rows` long, by the placement rule: the authored full
-    /// list, moved down a pitch for each of the five clips left empty, an empty list counted as one
-    /// row.
+    /// Where the list's top sits for a first list `rows` long, by the placement rule: the authored
+    /// full list moved down a pitch for each of the five clips left empty, an empty list counted
+    /// as one row, and one stack, with no layout before it, at the authored full list.
     fn expected_shift(rows: usize) -> f32 {
-        (ROW_PITCH as f32) * (CLIPS - rows.clamp(1, CLIPS)) as f32
+        let laid_out_for = match rows {
+            0 => 1,
+            1 => CLIPS,
+            more => more.min(CLIPS),
+        };
+        (ROW_PITCH as f32) * (CLIPS - laid_out_for) as f32
     }
 
     #[test]
@@ -1345,6 +1425,7 @@ pub(super) mod tests {
         rects_with(&spec(), len, slots, selected, fb)
     }
 
+    /// The quads of a first list `len` long.
     fn rects_with(
         spec: &QuickContainerSpec,
         len: usize,
@@ -1354,7 +1435,8 @@ pub(super) mod tests {
     ) -> Vec<(PxRect, [f32; 4])> {
         let mut verts = Vec::new();
         let mut qb = QuadBuilder::new(&mut verts, fb.0 as f32, fb.1 as f32, 0.0, [0.0; 4]);
-        spec.emit(len, slots, selected, &mut qb, &hud_layout(fb));
+        let placed = spec.placement.rows_for(len, CONTAINER, None);
+        spec.emit(placed, len > 0, slots, selected, &mut qb, &hud_layout(fb));
         qb.finish();
         recorded_rects(&verts, (fb.0 as f32, fb.1 as f32))
     }
@@ -1539,10 +1621,47 @@ pub(super) mod tests {
         assert_eq!(shown_rows(&widget)[0], "Part 1");
     }
 
+    /// How far below the authored header the widget's header sits.
+    fn header_shift(widget: &QuickContainerWidget) -> f32 {
+        widget.items()[0].geometry.top - (HEADER_AT.1 as f32 - 2.0)
+    }
+
+    #[test]
+    fn one_stack_and_a_container_emptied_while_looked_into_keep_the_frame_where_it_was() {
+        let mut widget = widget();
+        let pitch = ROW_PITCH as f32;
+        let (one, two, four) = (parts(1), parts(2), parts(4));
+        let mut revision = 0;
+        let mut show = |widget: &mut QuickContainerWidget, container, stacks: &[InventoryItem]| {
+            revision += 1;
+            update(
+                widget,
+                Some(QuickLootSnapshot {
+                    container,
+                    revision,
+                    ..view(stacks)
+                }),
+            );
+            header_shift(widget)
+        };
+
+        assert_close(show(&mut widget, CONTAINER, &one), 0.0);
+        assert_close(show(&mut widget, CONTAINER, &four), pitch);
+        update(&mut widget, None);
+        assert_close(show(&mut widget, CONTAINER, &one), pitch);
+        assert_close(show(&mut widget, CONTAINER, &two), 3.0 * pitch);
+        assert_close(show(&mut widget, CONTAINER, &one), 3.0 * pitch);
+        assert_close(show(&mut widget, CONTAINER, &[]), 3.0 * pitch);
+        update(&mut widget, None);
+        assert_close(show(&mut widget, OTHER_CONTAINER, &[]), 4.0 * pitch);
+        assert_close(show(&mut widget, OTHER_CONTAINER, &one), 4.0 * pitch);
+    }
+
     /// The installed movie resolves, and the placement it gives matches the original at 1280 x 720
-    /// stage pixels: the upper bracket line at y 312.0 for 2 rows and 342.4 for an empty container
-    /// (measured), at 222.0 for a full list, the lower bracket line at 376.0 for every size; the
-    /// ink sits within a stage pixel of the shape's edge.
+    /// stage pixels (measured): the upper bracket line at y 342.4 for an empty container aimed at
+    /// anew, 312.0 for 2 stacks, 281.6 to 282.4 for 3, 252.0 for 4 and 221.6 to 222.4 for 5 and
+    /// more, the lower bracket line at 376.0 for every size; the ink sits within a stage pixel of
+    /// the shape's edge.
     #[test]
     #[ignore = "needs OPENFO4_INSTALL_DIR with the installer's layout documents"]
     fn the_installed_movie_resolves_the_quick_loot_widget_and_places_it_as_the_original() {
@@ -1568,11 +1687,12 @@ pub(super) mod tests {
             .filter(|part| part.rect.w > part.rect.h)
             .map(|part| part.rect.y)
             .fold(f32::INFINITY, f32::min);
-        for (rows, measured) in [(2, 312.0), (0, 342.4), (row_count, 222.0)] {
+        for (stacks, measured) in [(0, 342.4), (2, 312.0), (3, 282.0), (4, 252.0), (6, 222.0)] {
+            let rows = spec.placement.rows_for(stacks, "0ADF3B:Fallout4.esm", None);
             let line = upper + spec.placement.shift(rows);
             assert!(
                 (line - measured).abs() <= MEASURING,
-                "{rows} rows: upper line {line} against {measured}"
+                "{stacks} stacks: upper line {line} against {measured}"
             );
         }
         assert!((lower - 376.0).abs() <= MEASURING, "lower line {lower}");
