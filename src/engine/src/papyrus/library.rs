@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use super::class::{ScriptClass, StructType};
 use super::error::PexError;
@@ -9,6 +10,10 @@ use super::link::{LinkError, link};
 use super::name::Name;
 use super::pex::PexFile;
 use super::types::StructName;
+
+/// Parsing and linking one script (its parents not counted) longer than this is reported: on
+/// the frame thread it stalls the frame that needed the script.
+const SLOW_LINK: Duration = Duration::from_millis(4);
 
 /// Where compiled scripts come from: the bytes of the `.pex` file of a script name, or `None`
 /// when there is none. Names may carry `:` namespace separators.
@@ -105,7 +110,9 @@ impl Library {
 
     fn load(&mut self, name: &Name) -> Result<Rc<ScriptClass>, LoadError> {
         let bytes = self.source.load(name.as_str()).ok_or(LoadError::Missing)?;
+        let parsing = Instant::now();
         let file = PexFile::parse(&bytes).map_err(LoadError::Parse)?;
+        let parsed_in = parsing.elapsed();
         let object = file.object(name).ok_or(LoadError::NoObject)?;
         let parent = if object.parent.is_empty() {
             None
@@ -118,7 +125,15 @@ impl Library {
                 })?;
             Some(parent)
         };
-        link(object, parent).map(Rc::new).map_err(LoadError::Link)
+        let linking = Instant::now();
+        let class = link(object, parent).map(Rc::new).map_err(LoadError::Link);
+        let took = parsed_in + linking.elapsed();
+        if took > SLOW_LINK {
+            tracing::warn!(target: super::LOG_TARGET, "script link: {name} took {took:?} to parse and link");
+        } else {
+            tracing::debug!(target: super::LOG_TARGET, "script link: {name} in {took:?}");
+        }
+        class
     }
 }
 
