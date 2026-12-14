@@ -3507,4 +3507,82 @@ mod script_visibility_attack {
             "one ragdoll, not two, and nothing outlives its cell"
         );
     }
+
+    // Attack tests of fix round 2 (review of 93ab71f..d0c19e8).
+
+    /// A cell holding a ragdoll reference, stepped once so its ragdoll is in the world.
+    fn cell_with_ragdoll(sidecar: &str) -> PhysicsContext {
+        let mut group = object_group(
+            WIDGET_PATH,
+            vec![placement(WIDGET_REF, WIDGET_AT)],
+            true,
+            Some(CRATE_MASS),
+        );
+        group.ragdoll_sidecar = Some(sidecar.to_owned());
+        let mut batch = ground_batch();
+        batch.objects.push(group);
+        let baked = bake(&batch, &[(WIDGET_PATH, vec![box_shape(1.0)])]);
+        let mut context = sleeping_context();
+        context.add_cell(GROUND_CELL, &batch, Some(&baked));
+        context.set_physics_center(GROUND_CELL, 2);
+        context.step();
+        context
+    }
+
+    /// The ground cell alone, stepped once: what is left once the ragdoll reference is gone.
+    fn bare_cell() -> PhysicsContext {
+        let batch = ground_batch();
+        let baked = bake(&batch, &[]);
+        let mut context = sleeping_context();
+        context.add_cell(GROUND_CELL, &batch, Some(&baked));
+        context.set_physics_center(GROUND_CELL, 2);
+        context.step();
+        context
+    }
+
+    #[test]
+    fn a_hidden_ragdoll_reference_leaves_no_collider_in_the_world_while_hidden() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut context = cell_with_ragdoll(&ragdoll_sidecar(dir.path()));
+        let with_ragdoll = context.collider_count();
+
+        assert!(context.remove_ref_colliders(GROUND_CELL, WIDGET_REF));
+        context.step();
+
+        assert!(with_ragdoll > bare_cell().collider_count());
+        assert_eq!(context.collider_count(), bare_cell().collider_count());
+    }
+
+    /// The step the fix added after `remove_cell` in the test above only lets the terrain go: with
+    /// the same calls, a cell that never held the ragdoll keeps exactly as many colliders.
+    #[test]
+    fn right_after_its_cell_unloads_a_shown_ragdoll_reference_leaves_only_what_a_bare_cell_leaves()
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let sidecar = ragdoll_sidecar(dir.path());
+        let mut context = cell_with_ragdoll(&sidecar);
+        let mut group = object_group(
+            WIDGET_PATH,
+            vec![placement(WIDGET_REF, WIDGET_AT)],
+            true,
+            Some(CRATE_MASS),
+        );
+        group.ragdoll_sidecar = Some(sidecar);
+        let shown = CellColliderBatch {
+            terrain: TerrainCollision::Absent,
+            objects: vec![group],
+        };
+        let baked = bake(&shown, &[(WIDGET_PATH, vec![box_shape(1.0)])]);
+        let mut bare = bare_cell();
+
+        context.remove_ref_colliders(GROUND_CELL, WIDGET_REF);
+        context
+            .add_objects(GROUND_CELL, &shown, Some(&baked), &HashSet::new())
+            .unwrap();
+        context.step();
+        context.remove_cell(GROUND_CELL);
+        bare.remove_cell(GROUND_CELL);
+
+        assert_eq!(context.collider_count(), bare.collider_count());
+    }
 }

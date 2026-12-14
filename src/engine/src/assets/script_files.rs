@@ -334,4 +334,40 @@ mod tests {
         assert_eq!((missing, later), (None, None));
         assert_eq!(*reads.lock().unwrap(), ["missing", "a", "later"]);
     }
+
+    // Attack test of fix round 2 (review of 93ab71f..d0c19e8).
+
+    /// What the read-ahead holds for good after the machine started: it loaded `ObjectReference`
+    /// and `Actor` itself, so the first cell's read-ahead reads them again with what they reach,
+    /// and no preload step takes any of it (the machine knows them, so their outlines are not
+    /// followed).
+    #[test]
+    #[ignore = "measurement; needs a converted installation with assets/scripts (OPENFO4_INSTALL_DIR)"]
+    fn real_install_what_the_read_ahead_holds_behind_the_native_types_the_machine_loaded() {
+        use crate::assets::{AssetRootEnv, resolve_asset_root};
+        use crate::papyrus::ScriptVm;
+        let root = resolve_asset_root(
+            &AssetRootEnv::from_process(),
+            Path::new(env!("CARGO_MANIFEST_DIR")),
+        )
+        .expect("set OPENFO4_INSTALL_DIR to a converted installation");
+        let prefetch = Arc::new(ScriptPrefetch::new(InstalledScripts::new(&root)));
+        let mut vm = ScriptVm::with_boxed_source(
+            Box::new(Arc::clone(&prefetch)),
+            Box::new(crate::random::SplitMix64::new(1)),
+        );
+        for name in ["ObjectReference", "Actor"] {
+            vm.preload(name).unwrap();
+        }
+
+        prefetch.read_ahead(["ObjectReference"]);
+
+        let read = prefetch.lock();
+        let known = read.waiting.keys().filter(|name| vm.is_known(name)).count();
+        println!(
+            "{} scripts ({} bytes) wait after reading ahead the parent every attached script has; {known} of them the machine knows already",
+            read.waiting.len(),
+            read.waiting_bytes
+        );
+    }
 }

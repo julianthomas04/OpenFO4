@@ -1439,3 +1439,288 @@ fn a_reference_the_engine_cannot_draw_is_not_3d_loaded_after_enable() {
 
     assert!(!link.world.is_3d_loaded(&super::identity("R")));
 }
+
+// Attack tests of fix round 2 (review of 93ab71f..d0c19e8). The ignored ones demonstrate open
+// defects and pass once those are fixed.
+
+/// A picked-up item has no 3D in the world; its scripts were told it loaded once. When its cell
+/// leaves and comes back, the engine draws it again (a cell forgets what was taken from it), and
+/// the scripts hear a second `OnLoad` without an `OnUnload` in between.
+#[test]
+#[ignore = "open defect: a taken item hears OnLoad twice without OnUnload after its cell reloads"]
+fn a_taken_item_whose_cell_reloads_hears_onload_and_onunload_strictly_in_turn() {
+    let mut link = link_with(base_types().add(lifecycle()));
+    let cell = Arc::new(CellScripts {
+        placements: vec![taken_placement("ITEM")],
+        scripts: HashMap::from([("ITEM".to_owned(), vec![attached("Lifecycle")])]),
+        ..CellScripts::default()
+    });
+    load(&mut link, &cell);
+    let mut heard = run(&mut link);
+
+    link.taken("ITEM", &player_form().identity);
+    heard.extend(run(&mut link));
+    link.apply_cell_events(vec![ScriptCellEvent::Unloaded(Arc::clone(&cell))]);
+    heard.extend(run(&mut link));
+    load(&mut link, &cell);
+    heard.extend(run(&mut link));
+
+    let lifecycle = only_lifecycle(&heard);
+    assert!(
+        lifecycle.windows(2).all(|pair| pair[0] != pair[1]),
+        "{lifecycle:?}"
+    );
+}
+
+/// The enable-parent tree of the property tests: three levels, with opposite children.
+const TREE_KEYS: [&str; 7] = ["A", "B", "C", "D", "E", "F", "G"];
+
+fn tree_index() -> EnableChildren {
+    let child = |parent: &str, child: &str, opposite: bool| {
+        (
+            parent.to_owned(),
+            EnableChild {
+                child: child.to_owned(),
+                opposite,
+            },
+        )
+    };
+    EnableChildren::from_iter([
+        child("A", "B", false),
+        child("A", "C", true),
+        child("B", "D", false),
+        child("B", "E", true),
+        child("C", "F", false),
+        child("D", "G", true),
+    ])
+}
+
+fn tree_cell(initially_enabled: &[bool]) -> Arc<CellScripts> {
+    Arc::new(CellScripts {
+        placements: TREE_KEYS
+            .iter()
+            .zip(initially_enabled)
+            .map(|(key, enabled)| placement(key, *enabled))
+            .collect(),
+        ..CellScripts::default()
+    })
+}
+
+/// Replays the enable changes the world reports onto the states before them: every change must
+/// be a real change, and the replay must end where the world says it is.
+fn replayed(shown: &mut HashMap<String, bool>, changes: &[(String, bool)]) {
+    for (key, enabled) in changes {
+        let before = shown.insert(key.clone(), *enabled);
+        assert_ne!(
+            before,
+            Some(*enabled),
+            "a change of {key} that changes nothing"
+        );
+    }
+}
+
+fn enable_states(world: &super::host::ScriptWorld) -> Vec<bool> {
+    TREE_KEYS.iter().map(|key| world.is_enabled(key)).collect()
+}
+
+proptest::proptest! {
+    /// Enable changes made before the enable-parent index is read end, once it is, exactly where
+    /// the same calls end with the index read from the start, and the changes reported on the way
+    /// are each a real change that together lead there.
+    #[test]
+    fn a_late_enable_parent_index_ends_where_an_index_read_in_time_ends(
+        initially_enabled in proptest::collection::vec(proptest::bool::ANY, 7),
+        calls in proptest::collection::vec((0_usize..7, proptest::bool::ANY), 1..10),
+    ) {
+        let cell = tree_cell(&initially_enabled);
+        let read_index: EnableIndex = Arc::new(OnceLock::from(tree_index()));
+        let mut in_time = super::host::ScriptWorld::new(EnableOverlay::default(), read_index);
+        in_time.cell_loaded(&cell);
+        for (key, enabled) in &calls {
+            in_time.set_enabled(TREE_KEYS[*key], *enabled);
+        }
+
+        let late_index = EnableIndex::default();
+        let mut late = super::host::ScriptWorld::new(EnableOverlay::default(), Arc::clone(&late_index));
+        late.cell_loaded(&cell);
+        let mut shown: HashMap<String, bool> = TREE_KEYS
+            .iter()
+            .map(|key| ((*key).to_owned(), late.is_enabled(key)))
+            .collect();
+        for (key, enabled) in &calls {
+            let changes = late.set_enabled(TREE_KEYS[*key], *enabled);
+            replayed(&mut shown, &changes);
+        }
+        late_index.set(tree_index()).unwrap();
+        let changes = late.propagate_waiting();
+        replayed(&mut shown, &changes);
+
+        proptest::prop_assert_eq!(enable_states(&late), enable_states(&in_time), "calls {:?}", calls);
+        let shown_states: Vec<bool> = TREE_KEYS.iter().map(|key| shown[*key]).collect();
+        proptest::prop_assert_eq!(shown_states, enable_states(&late));
+    }
+}
+
+/// What the engine holds of one reference in the pairing property test.
+#[derive(Debug, Default)]
+struct EngineRef {
+    cell_drawn: bool,
+    built: bool,
+    hidden: bool,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Step {
+    Load,
+    Unload,
+    SetEnabled(bool),
+    Run,
+}
+
+fn step_strategy() -> impl proptest::strategy::Strategy<Value = Step> {
+    use proptest::prelude::*;
+    prop_oneof![
+        Just(Step::Load),
+        Just(Step::Unload),
+        any::<bool>().prop_map(Step::SetEnabled),
+        Just(Step::Run),
+    ]
+}
+
+/// Carries out a hide or show as the streamer does: a reference it did not build, or one whose
+/// cell is not drawn, is `NotDrawn`.
+fn engine_applies(link: &mut Linked, engine: &mut EngineRef, actions: Vec<EngineAction>) {
+    for action in actions {
+        let hide = match action {
+            EngineAction::Hide(_) => true,
+            EngineAction::Show(_) => false,
+            _ => continue,
+        };
+        if engine.cell_drawn && engine.built {
+            engine.hidden = hide;
+        } else {
+            link.engine_cannot_draw("R");
+        }
+    }
+}
+
+proptest::proptest! {
+    /// Whatever the order of loads, unloads, enables and disables: `OnLoad` and `OnUnload`
+    /// alternate starting with `OnLoad`, and `Is3DLoaded` is true exactly while the engine has the
+    /// reference's 3D in the world.
+    #[test]
+    fn onload_and_onunload_alternate_and_is_3d_loaded_follows_the_engine(
+        initially_enabled in proptest::bool::ANY,
+        steps in proptest::collection::vec(step_strategy(), 1..25),
+    ) {
+        use crate::papyrus::HostView;
+        let mut link = link_with(base_types().add(lifecycle()));
+        let cell = Arc::new(CellScripts {
+            placements: vec![placement("R", initially_enabled)],
+            scripts: HashMap::from([("R".to_owned(), vec![attached("Lifecycle")])]),
+            ..CellScripts::default()
+        });
+        let mut engine = EngineRef::default();
+        let mut set_by_script = None;
+        let mut heard = Vec::new();
+        for step in steps.iter().copied().chain([Step::Unload, Step::Run]) {
+            match step {
+                Step::Load if !engine.cell_drawn => {
+                    engine = EngineRef {
+                        cell_drawn: true,
+                        built: set_by_script.unwrap_or(initially_enabled),
+                        hidden: false,
+                    };
+                    let stale = load(&mut link, &cell);
+                    let hides = stale.into_iter().map(EngineAction::Hide).collect();
+                    engine_applies(&mut link, &mut engine, hides);
+                }
+                Step::Unload if engine.cell_drawn => {
+                    engine.cell_drawn = false;
+                    link.apply_cell_events(vec![ScriptCellEvent::Unloaded(Arc::clone(&cell))]);
+                }
+                Step::SetEnabled(enabled) => {
+                    set_by_script = Some(enabled);
+                    let actions = link.apply(vec![crate::papyrus::ScriptEffect::SetEnabled {
+                        target: super::identity("R"),
+                        enabled,
+                    }]);
+                    engine_applies(&mut link, &mut engine, actions);
+                }
+                Step::Run => heard.extend(run(&mut link)),
+                Step::Load | Step::Unload => {}
+            }
+            let engine_has_3d = engine.cell_drawn && engine.built && !engine.hidden;
+            proptest::prop_assert_eq!(
+                link.world.is_3d_loaded(&super::identity("R")),
+                engine_has_3d,
+                "after {:?} in {:?}", step, steps
+            );
+        }
+        let lifecycle = only_lifecycle(&heard);
+        let alternates = lifecycle
+            .iter()
+            .enumerate()
+            .all(|(index, event)| *event == message(if index % 2 == 0 { "OnLoad" } else { "OnUnload" }));
+        proptest::prop_assert!(alternates && lifecycle.len() % 2 == 0, "{:?} from {:?}", lifecycle, steps);
+    }
+}
+
+/// `Known` stands for a script the machine loaded before any read-ahead reached it
+/// (`ObjectReference` and `Actor` when it starts, or a script a running script reached deeper than
+/// the read-ahead goes). The read-ahead reads it again with what it reaches, and no preload step
+/// takes those, since the machine knows `Known`: they wait for the rest of the session. Once they
+/// fill the waiting bytes, no later cell's scripts are read ahead.
+#[test]
+#[ignore = "open defect: scripts read ahead that no preload takes fill the read-ahead for good"]
+fn scripts_read_ahead_behind_a_script_the_machine_knew_never_stop_later_read_ahead() {
+    use crate::assets::script_files::ScriptPrefetch;
+    use crate::papyrus::test_pex::func;
+    let files = base_types()
+        .add(
+            script("Known")
+                .parent("ObjectReference")
+                .function(func("F").local("x", "Big")),
+        )
+        .add(
+            script("Child")
+                .parent("ObjectReference")
+                .function(func("F").local("x", "Known")),
+        )
+        .add(lifecycle())
+        .source();
+    let big = vec![0_u8; 17 * 1024 * 1024];
+    let source = move |name: &str| {
+        if name.eq_ignore_ascii_case("Big") {
+            Some(big.clone())
+        } else {
+            files(name)
+        }
+    };
+    let prefetch = Arc::new(ScriptPrefetch::new(source));
+    let mut link = started(ScriptLink::new(
+        Arc::clone(&prefetch),
+        Box::new(ScriptedRandom::silent()),
+        enables(),
+        Duration::from_millis(1),
+    ));
+    link.vm.as_mut().unwrap().preload("Known").unwrap();
+    prefetch.read_ahead(["Child"]);
+    load(&mut link, &cell(&["C"], &[("C", "Child")]));
+    while link.queued() > 0 {
+        run(&mut link);
+    }
+    let before = prefetch.reads_on_demand();
+
+    prefetch.read_ahead(["Lifecycle"]);
+    load(&mut link, &cell(&["L"], &[("L", "Lifecycle")]));
+    while link.queued() > 0 {
+        run(&mut link);
+    }
+
+    assert_eq!(
+        prefetch.reads_on_demand(),
+        before,
+        "Lifecycle was read on the frame thread"
+    );
+}

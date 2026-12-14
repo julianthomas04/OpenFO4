@@ -189,3 +189,118 @@ fn a_form_value_is_answered_by_its_key() {
         ScriptVariable::Value(VariableValue::Form("000ABC:Fallout4.esm".to_owned()))
     );
 }
+
+// Attack tests of fix round 2 (review of 93ab71f..d0c19e8). The ignored ones demonstrate open
+// defects and pass once those are fixed.
+
+#[test]
+fn asking_attaches_nothing_and_runs_nothing_so_a_later_attach_still_runs_its_oninit() {
+    let mut harness = Harness::new(guard_scripts());
+
+    let answer = ask(
+        &mut harness,
+        Some(&[int_property("IsGuard", 7)]),
+        "Guard",
+        "::IsGuard_var",
+    );
+    let effects = harness.run();
+    let stats = harness.vm.stats();
+    harness.attach_with("NPC", "Guard", &[int_property("IsGuard", 7)]);
+    harness.run();
+
+    assert_eq!(answer, ScriptVariable::Value(VariableValue::Int(7)));
+    assert_eq!(effects, []);
+    assert_eq!((stats.instances, stats.stacks_alive), (0, 0));
+    assert_eq!(
+        harness.variable("NPC", "Guard", "::IsGuard_var"),
+        Value::Int(1)
+    );
+}
+
+#[test]
+fn a_variable_a_child_declares_again_answers_with_the_childs_own() {
+    let scripts = guard_scripts().add(script("Shadow").parent("Settler").variable(
+        "count",
+        "Int",
+        int(9),
+    ));
+    let mut harness = Harness::new(scripts);
+
+    let child = ask(&mut harness, Some(&[]), "Shadow", "count");
+    let parent = ask(&mut harness, Some(&[]), "Settler", "count");
+
+    assert_eq!(child, ScriptVariable::Value(VariableValue::Int(9)));
+    assert_eq!(parent, ScriptVariable::Value(VariableValue::Int(3)));
+}
+
+#[test]
+fn two_scripts_on_one_reference_with_the_same_variable_each_answer_their_own() {
+    let scripts = guard_scripts().add(script("Other").parent("ObjectReference").variable(
+        "::IsGuard_var",
+        "Int",
+        int(5),
+    ));
+    let mut harness = Harness::new(scripts);
+    harness.attach_with("NPC", "Guard", &[]);
+    harness.attach_with("NPC", "Other", &[]);
+    harness.run();
+
+    let guard = ask(&mut harness, Some(&[]), "GUARD", "::isguard_var");
+    let other = ask(&mut harness, Some(&[]), "other", "::IsGuard_VAR");
+
+    assert_eq!(guard, ScriptVariable::Value(VariableValue::Int(1)));
+    assert_eq!(other, ScriptVariable::Value(VariableValue::Int(5)));
+}
+
+#[test]
+fn the_property_name_is_not_the_name_of_its_backing_variable() {
+    let mut harness = Harness::new(guard_scripts());
+
+    let answer = ask(
+        &mut harness,
+        Some(&[int_property("IsGuard", 7)]),
+        "Guard",
+        "IsGuard",
+    );
+
+    assert_eq!(answer, ScriptVariable::NotFound);
+}
+
+/// An array variable has no host value, set or not: the stated contract answers `Unknown`.
+#[test]
+#[ignore = "open defect: an array variable not set yet is answered as the value None"]
+fn an_array_variable_is_unknown_even_before_it_is_set() {
+    let scripts = Scripts::with_base_types().add(
+        script("Lists")
+            .parent("ObjectReference")
+            .variable("::Ids_var", "Int[]", crate::papyrus::test_pex::none())
+            .auto_property("Ids", "Int[]", "::Ids_var"),
+    );
+    let mut harness = Harness::new(scripts);
+
+    let answer = ask(&mut harness, Some(&[]), "Lists", "::Ids_var");
+
+    assert_eq!(answer, ScriptVariable::Unknown(UnknownVariable::Composite));
+}
+
+/// A form given to an Int property is no Int: answering it as a form is a value of the wrong
+/// type for the variable asked about.
+#[test]
+#[ignore = "open defect: a form property value of an Int variable is answered as a form"]
+fn a_form_given_to_an_int_property_is_not_answered_as_a_form() {
+    let mut harness = Harness::new(guard_scripts());
+    let wrong = PropertyInput {
+        name: "IsGuard".to_owned(),
+        value: PropertyValue::Object {
+            form: "000ABC:Fallout4.esm".to_owned(),
+            alias: None,
+        },
+    };
+
+    let answer = ask(&mut harness, Some(&[wrong]), "Guard", "::IsGuard_var");
+
+    assert!(
+        !matches!(answer, ScriptVariable::Value(VariableValue::Form(_))),
+        "{answer:?}"
+    );
+}
