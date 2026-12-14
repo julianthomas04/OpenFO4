@@ -2897,9 +2897,14 @@ mod item_pickup_tests {
 #[cfg(test)]
 mod compass_marker_tests {
     use super::pipboy::{MapMarker, MarkerDiscoveryStart, PipBoyCatalog, WorldMap};
-    use super::test_world::{SPAWN_AT, spawned_at, tick, world_with};
+    use super::test_world::{SPAWN_AT, spawned_at, tick, world_in, world_with};
     use super::*;
     use crate::bethesda_space::position_to_engine;
+    use crate::sim::collision::{CellColliderBatch, TerrainColliderSpec, TerrainCollision};
+
+    /// The terrain height the start-up marker test stands the player at, so the marker's height is
+    /// not the zero a missing height would also give.
+    const PLATEAU_HEIGHT: f32 = 40.0;
 
     const RANGE_UNITS: f32 = 5000.0;
 
@@ -2949,14 +2954,24 @@ mod compass_marker_tests {
 
     #[test]
     fn a_start_up_player_marker_is_placed_once_the_player_stands_and_shows_on_the_compass() {
-        let mut sim = world_with(&[]);
+        let plateau = CellColliderBatch {
+            terrain: TerrainCollision::Present(TerrainColliderSpec::flat(PLATEAU_HEIGHT)),
+            objects: vec![],
+        };
+        let mut sim = world_in(plateau, &[]);
         sim.set_start_player_marker(0.0, 3000.0);
         sim.tick(0.0);
         assert_eq!(sim.hud_snapshot().compass.markers, Vec::new());
-        sim.apply(SimCommand::SpawnPlayer { pos: SPAWN_AT });
+        sim.apply(SimCommand::SpawnPlayer {
+            pos: SPAWN_AT + Vec3::Y * PLATEAU_HEIGHT,
+        });
         tick(&mut sim, 2);
         sim.tick(0.0);
         let feet = sim.player_body().unwrap().feet;
+        assert!(
+            feet.y > PLATEAU_HEIGHT / 2.0,
+            "the player stands on the plateau: {feet:?}"
+        );
         let target = position_to_engine(0.0, 3000.0, 0.0);
         assert_eq!(
             sim.pipboy.custom_marker,
