@@ -122,29 +122,16 @@ pub(crate) struct EventEntry {
 }
 
 pub(crate) struct Frame {
+    pub function: Rc<FunctionDef>,
+    /// The parameters followed by the locals.
+    pub locals: Vec<Value>,
+    pub pc: usize,
     /// The instance whose lock the frame needs; `None` for global functions and functions of
     /// native types called on forms without a script.
     pub instance: Option<InstanceId>,
     pub self_value: Value,
     /// Where the result of the call this frame is making goes.
     pub result_dest: Option<Dest>,
-    pub body: FrameBody,
-}
-
-pub(crate) enum FrameBody {
-    Script {
-        function: Rc<FunctionDef>,
-        locals: Vec<Value>,
-        pc: usize,
-    },
-    /// `GotoState` in progress: `OnEndState` in the old state, the switch, `OnBeginState`.
-    StateChange { new_state: Name, phase: StatePhase },
-}
-
-pub(crate) enum StatePhase {
-    Leave,
-    Enter { old_state: Name },
-    Done,
 }
 
 /// The host side of a run: what natives may ask and where their effects go.
@@ -190,14 +177,12 @@ impl Frame {
                 .map(TypeRef::default_value),
         );
         Frame {
+            function,
+            locals: args,
+            pc: 0,
             instance,
             self_value,
             result_dest: None,
-            body: FrameBody::Script {
-                function,
-                locals: args,
-                pc: 0,
-            },
         }
     }
 }
@@ -352,11 +337,6 @@ impl Machine {
             {
                 return Drive::Killed(reason);
             }
-            let frame = stack.frames.last().expect("a frame after the checks above");
-            if matches!(frame.body, FrameBody::StateChange { .. }) {
-                self.advance_state_change(stack);
-                continue;
-            }
             if !budget.take() {
                 return Drive::OutOfBudget;
             }
@@ -486,24 +466,14 @@ mod tests {
     use crate::papyrus::opcode::Opcode;
     use crate::papyrus::properties::parse_properties;
     use crate::papyrus::test_pex::{
-        FunctionBuilder, ObjectBuilder, float, func, id, int, none, script, string,
+        FunctionBuilder, ObjectBuilder, func, id, int, none, script, string,
     };
-    use crate::papyrus::test_vm::{FunctionExt, Harness, REF, Scripts, identity, traces};
+    use crate::papyrus::test_vm::{
+        FunctionExt, Harness, REF, Scripts, harness, identity, traces, wait,
+    };
     use crate::papyrus::value::Value;
     use crate::papyrus::vm::UnknownLatent;
     use std::time::Duration;
-
-    fn wait(f: FunctionBuilder, seconds: f32) -> FunctionBuilder {
-        f.global_call("Utility", "Wait", "::nonevar", vec![float(seconds)])
-    }
-
-    fn harness(builders: impl IntoIterator<Item = ObjectBuilder>) -> Harness {
-        let mut scripts = Scripts::with_base_types();
-        for builder in builders {
-            scripts = scripts.add(builder);
-        }
-        Harness::new(scripts)
-    }
 
     /// `count += 1` until it reaches `times`: four instructions a round, then the final test,
     /// the exit jump and the implicit return.

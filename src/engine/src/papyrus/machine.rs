@@ -12,7 +12,7 @@ use super::name::Name;
 use super::natives::NativeTable;
 use super::object::{FormHandle, Instance, InstanceId, World};
 use super::properties::{self, PropertyInput};
-use super::scheduler::{FrameBody, Stack, StackId};
+use super::scheduler::{Stack, StackId};
 use super::value::{DescribeObject, ObjectModel, ObjectValue, Value};
 
 const ON_INIT: &str = "OnInit";
@@ -138,23 +138,16 @@ impl Machine {
     /// Logs a script error with where the stack is and counts it.
     pub fn report(&mut self, stack: &Stack, message: &str) {
         self.diagnostics.errors += 1;
-        let location = stack
-            .frames
-            .iter()
-            .rev()
-            .find_map(|frame| match &frame.body {
-                FrameBody::Script { function, pc, .. } => Some((frame, function, *pc)),
-                FrameBody::StateChange { .. } => None,
-            });
-        let Some((frame, function, pc)) = location else {
+        let Some(frame) = stack.frames.last() else {
             tracing::error!(target: super::LOG_TARGET, "papyrus: {message}");
             return;
         };
+        let function = &frame.function;
         let state = frame
             .instance
             .and_then(|id| self.world.instances.get(id))
             .map_or_else(|| function.state.to_string(), |i| i.state.to_string());
-        let instruction = pc.saturating_sub(1);
+        let instruction = frame.pc.saturating_sub(1);
         tracing::error!(
             target: super::LOG_TARGET,
             script = %function.script,

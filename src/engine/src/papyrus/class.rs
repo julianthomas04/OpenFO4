@@ -15,6 +15,9 @@ pub(crate) struct ScriptClass {
     pub(crate) auto_state: Name,
     /// Every variable of the chain, the root's first; [`super::code::Operand::Member`] indexes it.
     pub(crate) variables: Vec<VariableDef>,
+    /// The slot in `variables` each variable name of the chain resolves to; a child's variable
+    /// hides a parent's of the same name.
+    pub(crate) members: HashMap<Name, usize>,
     /// Own and inherited properties; a child's property hides a parent's of the same name.
     pub(crate) properties: HashMap<Name, Rc<PropertyDef>>,
     pub(crate) structs: HashMap<Name, Rc<StructType>>,

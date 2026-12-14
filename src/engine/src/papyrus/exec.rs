@@ -15,9 +15,7 @@ use super::machine::Machine;
 use super::name::Name;
 use super::natives::{NativeCall, NativeOutcome};
 use super::object::{Instance, InstanceId};
-use super::scheduler::{
-    Fatal, Frame, FrameBody, LatentToken, RunContext, Stack, StackState, StatePhase, Step,
-};
+use super::scheduler::{Fatal, Frame, LatentToken, RunContext, Stack, StackState, Step};
 use super::types::TypeRef;
 use super::value::{self, ArrayRef, ObjectValue, StructRef, Value};
 
@@ -36,16 +34,13 @@ struct Callee {
 impl Machine {
     pub(crate) fn step(&mut self, stack: &mut Stack, context: &mut RunContext<'_>) -> StepResult {
         let frame = stack.frames.last_mut().expect("a frame to step");
-        let FrameBody::Script { function, pc, .. } = &mut frame.body else {
-            return Ok(Step::Continue);
-        };
-        let function = Rc::clone(function);
-        let here = *pc;
+        let function = Rc::clone(&frame.function);
+        let here = frame.pc;
         let Some(instruction) = function.code.get(here) else {
             Self::return_from_frame(stack, function.return_type.default_value());
             return Ok(Step::Continue);
         };
-        *pc = here + 1;
+        frame.pc = here + 1;
         self.execute(stack, instruction, context)
     }
 
@@ -270,7 +265,7 @@ impl Machine {
     fn read(&self, stack: &Stack, operand: &Operand) -> Result<Value, Fatal> {
         let frame = stack.frames.last().expect("a frame to read from");
         match operand {
-            Operand::Local(index) => Ok(Self::locals(frame)[*index].clone()),
+            Operand::Local(index) => Ok(frame.locals[*index].clone()),
             Operand::Member(slot) => {
                 let instance = self.frame_instance(frame)?;
                 instance
@@ -280,6 +275,7 @@ impl Machine {
                     .ok_or_else(|| Fatal(format!("the instance has no variable {slot}")))
             }
             Operand::SelfRef => Ok(frame.self_value.clone()),
+            Operand::State => Ok(Value::Str(self.frame_state(frame).shared_text())),
             Operand::Const(value) => Ok(value.clone()),
             Operand::Unresolved(name) => Err(unresolved(name)),
         }
@@ -297,12 +293,7 @@ impl Machine {
     ) -> Result<(), Fatal> {
         let frame = stack.frames.last_mut().expect("a frame to write to");
         match &dest.place {
-            Place::Local(index) => {
-                let FrameBody::Script { locals, .. } = &mut frame.body else {
-                    return Err(Fatal("a local written outside a script frame".into()));
-                };
-                locals[*index] = value;
-            }
+            Place::Local(index) => frame.locals[*index] = value,
             Place::Member(slot) => {
                 let id = frame
                     .instance
@@ -315,17 +306,28 @@ impl Machine {
                     .ok_or_else(|| Fatal(format!("the instance has no variable {slot}")))?;
                 *variable = value;
             }
+            Place::State => {
+                let state = Name::new(&value::display(&value, &self.world));
+                let id = frame.instance;
+                if let Some(instance) = id.and_then(|id| self.world.instances.get_mut(id)) {
+                    instance.state = state;
+                } else {
+                    self.report(stack, "Cannot change the state of a form without a script");
+                }
+            }
             Place::Discard => {}
             Place::Unresolved(name) => return Err(unresolved(name)),
         }
         Ok(())
     }
 
-    fn locals(frame: &Frame) -> &[Value] {
-        match &frame.body {
-            FrameBody::Script { locals, .. } => locals,
-            FrameBody::StateChange { .. } => &[],
-        }
+    /// The state of the running instance. ASSUMED: a function running without an instance (a
+    /// function of a native type called on a form without a script) sees the default state.
+    fn frame_state(&self, frame: &Frame) -> Name {
+        frame
+            .instance
+            .and_then(|id| self.world.instances.get(id))
+            .map_or_else(|| Name::new(""), |instance| instance.state.clone())
     }
 
     fn frame_instance(&self, frame: &Frame) -> Result<&Instance, Fatal> {
@@ -336,12 +338,8 @@ impl Machine {
     }
 
     fn jump(stack: &mut Stack, target: usize) {
-        if let Some(Frame {
-            body: FrameBody::Script { pc, .. },
-            ..
-        }) = stack.frames.last_mut()
-        {
-            *pc = target;
+        if let Some(frame) = stack.frames.last_mut() {
+            frame.pc = target;
         }
     }
 
@@ -416,14 +414,9 @@ impl Machine {
         context: &mut RunContext<'_>,
     ) -> StepResult {
         let frame = stack.frames.last().expect("a calling frame");
-        let FrameBody::Script { function, .. } = &frame.body else {
-            return Ok(Step::Continue);
-        };
-        let state = frame
-            .instance
-            .and_then(|id| self.world.instances.get(id))
-            .map_or_else(|| Name::new(""), |instance| instance.state.clone());
-        let found = function
+        let state = self.frame_state(frame);
+        let found = frame
+            .function
             .parent
             .as_deref()
             .and_then(|parent| parent.function(&state, name))
@@ -592,19 +585,6 @@ impl Machine {
                 self.next_latent += 1;
                 Self::await_result(stack, dest);
                 Ok(Step::Suspend(StackState::WaitingForHost(token)))
-            }
-            Ok(NativeOutcome::ChangeState { instance, state }) => {
-                Self::await_result(stack, dest);
-                stack.frames.push(Frame {
-                    instance: Some(instance),
-                    self_value: self.instance_object(instance),
-                    result_dest: None,
-                    body: FrameBody::StateChange {
-                        new_state: state,
-                        phase: StatePhase::Leave,
-                    },
-                });
-                Ok(Step::Continue)
             }
             Err(error) => {
                 let message = format!("{}.{}: {error}", function.script, function.name);

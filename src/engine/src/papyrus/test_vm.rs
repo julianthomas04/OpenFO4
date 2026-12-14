@@ -13,7 +13,7 @@ use super::opcode::Opcode;
 use super::pex::Value as PexValue;
 use super::properties::PropertyInput;
 use super::scheduler::InstructionBudget;
-use super::test_pex::{FunctionBuilder, ObjectBuilder, func, id, int, script};
+use super::test_pex::{FunctionBuilder, ObjectBuilder, float, func, id, int, script};
 use super::value::Value;
 use super::vm::ScriptVm;
 
@@ -55,11 +55,36 @@ fn native(name: &str) -> FunctionBuilder {
     func(name).native()
 }
 
+/// `GotoState` as `ScriptObject` implements it in script: `OnEndState` in the old state, the
+/// switch of the implicit `::State`, then `OnBeginState` in the new state.
+fn goto_state() -> FunctionBuilder {
+    func("GotoState")
+        .param("asNewState", "String")
+        .local("oldState", "String")
+        .op(Opcode::Assign, [id("oldState"), id("::State")])
+        .method(
+            "OnEndState",
+            id("self"),
+            "::nonevar",
+            vec![id("asNewState")],
+        )
+        .op(Opcode::Assign, [id("::State"), id("asNewState")])
+        .method(
+            "OnBeginState",
+            id("self"),
+            "::nonevar",
+            vec![id("oldState")],
+        )
+}
+
 fn base_types() -> Vec<ObjectBuilder> {
     vec![
         script("ScriptObject")
-            .function(native("GotoState").param("asNewState", "String"))
-            .function(native("GetState").returns("String"))
+            .function(goto_state())
+            .function(func("GetState").returns("String").ret(id("::State")))
+            .function(func("OnBeginState").param("asOldState", "String"))
+            .function(func("OnEndState").param("asNewState", "String"))
+            .function(func("OnInit"))
             .function(
                 native("StartTimer")
                     .param("afInterval", "Float")
@@ -157,6 +182,11 @@ impl FunctionExt for FunctionBuilder {
     fn global_call(self, script: &str, name: &str, dest: &str, args: Vec<PexValue>) -> Self {
         self.call(Opcode::CallStatic, [id(script), id(name), id(dest)], args)
     }
+}
+
+/// `f` followed by `Utility.Wait(seconds)`.
+pub fn wait(f: FunctionBuilder, seconds: f32) -> FunctionBuilder {
+    f.global_call("Utility", "Wait", "::nonevar", vec![float(seconds)])
 }
 
 pub fn identity(key: &str) -> HostIdentity {
@@ -308,6 +338,14 @@ pub fn traces(effects: &[ScriptEffect]) -> Vec<String> {
             _ => None,
         })
         .collect()
+}
+
+/// A harness over the base types and `builders`.
+pub fn harness(builders: impl IntoIterator<Item = ObjectBuilder>) -> Harness {
+    let scripts = builders
+        .into_iter()
+        .fold(Scripts::with_base_types(), Scripts::add);
+    Harness::new(scripts)
 }
 
 /// Attaches `builder` (named `name`) to the form [`REF`], runs until nothing is ready and returns

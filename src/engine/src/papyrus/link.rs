@@ -15,6 +15,8 @@ use super::value::{self, Value};
 
 const SELF: &str = "self";
 const NONE_VAR: &str = "::nonevar";
+/// The implicit variable `ScriptObject.GotoState` and `GetState` work on.
+const STATE: &str = "::State";
 
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum LinkError {
@@ -66,7 +68,11 @@ pub(crate) fn link(
             })
             .collect()
     });
-    let mut members = HashMap::new();
+    // The compiler reads and writes a parent's auto property variable (`::Name_var`) directly
+    // from child scripts, so names resolve through the whole chain.
+    let mut members = parent
+        .as_deref()
+        .map_or_else(HashMap::new, |p| p.members.clone());
     for variable in &object.variables {
         let ty = types.parse(&variable.type_name);
         members.insert(variable.name.clone(), variables.len());
@@ -119,6 +125,7 @@ pub(crate) fn link(
         parent,
         auto_state,
         variables,
+        members,
         properties,
         structs,
         default_functions,
@@ -269,6 +276,8 @@ impl FunctionScope<'_> {
             pex::Value::Identifier(name) => {
                 if name.as_str().eq_ignore_ascii_case(SELF) {
                     Operand::SelfRef
+                } else if name.as_str().eq_ignore_ascii_case(STATE) {
+                    Operand::State
                 } else if name.as_str().eq_ignore_ascii_case(NONE_VAR) {
                     Operand::Const(Value::None)
                 } else if let Some(&index) = self.locals.get(name) {
@@ -296,6 +305,8 @@ impl FunctionScope<'_> {
         };
         let (place, ty) = if name.as_str().eq_ignore_ascii_case(NONE_VAR) {
             (Place::Discard, TypeRef::None)
+        } else if name.as_str().eq_ignore_ascii_case(STATE) {
+            (Place::State, TypeRef::String)
         } else if let Some(&index) = self.locals.get(name) {
             (Place::Local(index), self.local_types[index].clone())
         } else if let Some(&slot) = self.class.members.get(name) {
@@ -589,6 +600,29 @@ mod tests {
     }
 
     #[test]
+    fn the_implicit_state_variable_links_as_the_instance_state() {
+        let class = linked(
+            script("S").function(
+                func("F")
+                    .local("old", "String")
+                    .op(Opcode::Assign, [id("old"), id("::state")])
+                    .op(Opcode::Assign, [id("::State"), id("old")]),
+            ),
+        );
+        let [Instr::Assign { src, .. }, Instr::Assign { dest, .. }] = &code(&class, "F")[..] else {
+            panic!("two assigns expected");
+        };
+        assert_eq!(src, &Operand::State);
+        assert_eq!(
+            dest,
+            &Dest {
+                place: Place::State,
+                ty: TypeRef::String
+            }
+        );
+    }
+
+    #[test]
     fn member_slots_continue_after_the_parent_variables() {
         let parent = Rc::new(linked(
             script("Parent")
@@ -612,6 +646,52 @@ mod tests {
         };
         assert_eq!(dest.place, Place::Member(2));
         assert_eq!(dest.ty, TypeRef::Float);
+    }
+
+    #[test]
+    fn a_child_resolves_inherited_variables_and_its_own_hide_the_parents() {
+        let parent = Rc::new(linked(
+            script("Parent")
+                .variable("::Count_var", "Int", int(1))
+                .variable("shared", "Int", int(2)),
+        ));
+        let child = link(
+            &script("Child")
+                .parent("Parent")
+                .variable("SHARED", "Float", int(3))
+                .function(
+                    func("F")
+                        .op(Opcode::Assign, [id("::count_var"), id("shared")])
+                        .op(Opcode::Assign, [id("shared"), id("::Count_var")]),
+                )
+                .build()
+                .objects[0],
+            Some(parent),
+        )
+        .unwrap();
+        let [
+            Instr::Assign {
+                dest: first,
+                src: read_child,
+            },
+            Instr::Assign {
+                dest: second,
+                src: read_parent,
+            },
+        ] = &code(&child, "F")[..]
+        else {
+            panic!("two assigns expected");
+        };
+        assert_eq!(
+            (first.place.clone(), read_child),
+            (Place::Member(0), &Operand::Member(2))
+        );
+        assert_eq!(first.ty, TypeRef::Int);
+        assert_eq!(
+            (second.place.clone(), read_parent),
+            (Place::Member(2), &Operand::Member(0))
+        );
+        assert_eq!(second.ty, TypeRef::Float);
     }
 
     #[test]

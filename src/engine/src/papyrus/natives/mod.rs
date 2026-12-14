@@ -39,11 +39,6 @@ pub(crate) enum NativeOutcome {
         reason = "no native of the first set waits on the host; the variant is the contract for those that will"
     )]
     Host(LatentToken),
-    /// `GotoState`: leave the current state of the instance and enter `state`.
-    ChangeState {
-        instance: InstanceId,
-        state: Name,
-    },
 }
 
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
@@ -597,20 +592,24 @@ mod tests {
     }
 
     #[test]
-    fn a_native_that_needs_a_script_logs_and_returns_the_default_on_a_plain_form() {
+    fn a_native_that_needs_a_script_logs_on_a_plain_form_and_the_caller_continues() {
         let body = func("OnInit")
             .local("player", "Actor")
-            .local("state", "String")
             .global_call("Game", "GetPlayer", "player", vec![])
-            .method("GetState", id("player"), "state", vec![])
+            .method(
+                "StartTimer",
+                id("player"),
+                "::nonevar",
+                vec![float(1.0), int(0)],
+            )
             .op(
                 crate::papyrus::opcode::Opcode::Assign,
-                [id("result"), id("state")],
+                [id("result"), boolean(true)],
             );
         let mut harness = harness_with(on_init(body));
         harness.host.player = Some(host_form("player", "Actor"));
 
-        assert_eq!(run(&mut harness).1, Value::string(""));
+        assert_eq!(run(&mut harness).1, Value::Bool(true));
         assert_eq!(harness.vm.stats().errors, 1);
     }
 
@@ -637,8 +636,6 @@ mod tests {
             ("ObjectReference", "SetDestroyed"),
             ("ObjectReference", "IsDestroyed"),
             ("Actor", "IsInCombat"),
-            ("ScriptObject", "GotoState"),
-            ("ScriptObject", "GetState"),
             ("ScriptObject", "StartTimer"),
             ("ScriptObject", "CancelTimer"),
         ];

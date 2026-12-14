@@ -13,6 +13,8 @@ pub(crate) enum Operand {
     /// A variable of the running instance, indexed over its whole inheritance chain.
     Member(usize),
     SelfRef,
+    /// `::State`, the name of the state the running instance is in.
+    State,
     Const(Value),
     /// An identifier that names nothing the function can see; executing it ends the stack.
     Unresolved(Name),
@@ -23,6 +25,8 @@ pub(crate) enum Operand {
 pub(crate) enum Place {
     Local(usize),
     Member(usize),
+    /// `::State`: writing it switches the running instance to the named state.
+    State,
     /// `::nonevar`, the compiler's sink for unused results.
     Discard,
     Unresolved(Name),

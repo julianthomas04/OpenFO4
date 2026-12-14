@@ -7,22 +7,13 @@ use crate::papyrus::opcode::Opcode;
 use crate::papyrus::properties::{PropertyValue, parse_properties};
 use crate::papyrus::test_pex::{ObjectBuilder, float, func, id, int, none, script, string};
 use crate::papyrus::test_vm::{
-    FunctionExt, Harness, REF, Scripts, host_form, identity, run_script, traces,
+    FunctionExt, Harness, REF, Scripts, harness, host_form, identity, run_script, traces,
 };
 use crate::papyrus::value::Value;
-
-fn harness(builders: impl IntoIterator<Item = ObjectBuilder>) -> Harness {
-    let mut scripts = Scripts::with_base_types();
-    for builder in builders {
-        scripts = scripts.add(builder);
-    }
-    Harness::new(scripts)
-}
 
 /// The FO4 compiler reads an inherited auto property through the parent's backing variable
 /// (`::Name_var`) instead of `propget`; 1,109 instructions of the game's scripts do so.
 #[test]
-#[ignore = "attack: F1 inherited auto property variables do not link"]
 fn a_child_reads_the_backing_variable_of_an_inherited_auto_property() {
     let parent = script("Parent")
         .parent("ObjectReference")
@@ -42,52 +33,10 @@ fn a_child_reads_the_backing_variable_of_an_inherited_auto_property() {
 }
 
 /// The game's `ScriptObject.pex` implements `GotoState` and `GetState` in script over the
-/// implicit `::State` variable (mnemonic of its code: `soldState = ::State`, `self.OnEndState(new)`,
-/// `::State = new`, `self.OnBeginState(soldState)`; `return ::State`). The machine links `::State`
-/// as an unresolved identifier, so every real `GotoState` ends its stack (413 stacks in the
-/// real-data event run).
-fn script_object_as_the_game_declares_it() -> ObjectBuilder {
-    script("ScriptObject")
-        .function(
-            func("GotoState")
-                .param("asNewState", "String")
-                .local("soldState", "String")
-                .op(Opcode::Assign, [id("soldState"), id("::State")])
-                .method(
-                    "OnEndState",
-                    id("self"),
-                    "::nonevar",
-                    vec![id("asNewState")],
-                )
-                .op(Opcode::Assign, [id("::State"), id("asNewState")])
-                .method(
-                    "OnBeginState",
-                    id("self"),
-                    "::nonevar",
-                    vec![id("soldState")],
-                ),
-        )
-        .function(func("GetState").returns("String").ret(id("::State")))
-        .function(func("OnBeginState").param("asOldState", "String"))
-        .function(func("OnEndState").param("asNewState", "String"))
-        .function(func("OnInit"))
-}
-
+/// implicit `::State` variable; the base types of the fixtures declare them the same way. Before
+/// `::State` linked, every real `GotoState` ended its stack (413 stacks in the real-data event run).
 #[test]
-#[ignore = "attack: F0 the implicit ::State variable of the real ScriptObject does not link"]
 fn goto_state_of_the_real_script_object_switches_state_and_runs_the_state_events() {
-    let mut scripts = Scripts::default().add(script_object_as_the_game_declares_it());
-    scripts = scripts.add(script("Form").parent("ScriptObject"));
-    scripts = scripts.add(script("ObjectReference").parent("Form"));
-    scripts = scripts.add(
-        script("Debug").function(
-            func("Trace")
-                .native()
-                .global()
-                .param("asTextToPrint", "String")
-                .param("aiSeverity", "Int"),
-        ),
-    );
     let builder = script("T")
         .parent("ObjectReference")
         .variable("result", "String", none())
@@ -102,7 +51,7 @@ fn goto_state_of_the_real_script_object_switches_state_and_runs_the_state_events
                 .param("asOldState", "String")
                 .trace(string("entered"))],
         );
-    let mut harness = Harness::new(scripts.add(builder));
+    let mut harness = harness([builder]);
     harness.attach(REF, "T");
 
     let traces = traces(&harness.run());

@@ -1,14 +1,11 @@
-//! Events: fan-out to the instances of a form, the `OnInit` gate, timers and state changes.
+//! Events: fan-out to the instances of a form, the `OnInit` gate and timers.
 
 use super::machine::Machine;
 use super::name::Name;
 use super::object::{FormHandle, InstanceId, QueuedEvent};
-use super::scheduler::{Frame, FrameBody, Stack, StatePhase};
 use super::value::Value;
 
 const ON_TIMER: &str = "OnTimer";
-const ON_END_STATE: &str = "OnEndState";
-const ON_BEGIN_STATE: &str = "OnBeginState";
 
 impl Machine {
     /// Sends an event to every instance attached to the form, in attachment order.
@@ -60,66 +57,6 @@ impl Machine {
             self.post_to_instance(instance, Name::new(ON_TIMER), vec![Value::Int(timer)]);
         }
     }
-
-    /// One phase of a state change, run by the stack that holds the instance: `OnEndState(new)`
-    /// in the old state, the switch, `OnBeginState(old)` in the new state.
-    ///
-    /// ASSUMED: the handlers run on the calling stack before `GotoState` returns (as the
-    /// compiler-generated `GotoState` of earlier games did), and a switch to the current state
-    /// still runs both.
-    pub fn advance_state_change(&mut self, stack: &mut Stack) {
-        let frame = stack.frames.last_mut().expect("a state change frame");
-        let FrameBody::StateChange { new_state, phase } = &mut frame.body else {
-            return;
-        };
-        let instance_id = frame.instance.expect("a state change runs in an instance");
-        let Some(instance) = self.world.instances.get_mut(instance_id) else {
-            Self::return_from_frame(stack, Value::None);
-            return;
-        };
-        let (handler, argument) = match phase {
-            StatePhase::Leave => {
-                let old_state = instance.state.clone();
-                let handler = instance
-                    .class
-                    .function(&old_state, &Name::new(ON_END_STATE));
-                let handler = handler.cloned();
-                *phase = StatePhase::Enter { old_state };
-                (handler, new_state.clone())
-            }
-            StatePhase::Enter { old_state } => {
-                let old_state = old_state.clone();
-                instance.state = new_state.clone();
-                let handler = instance
-                    .class
-                    .function(new_state, &Name::new(ON_BEGIN_STATE))
-                    .cloned();
-                *phase = StatePhase::Done;
-                (handler, old_state)
-            }
-            StatePhase::Done => {
-                Self::return_from_frame(stack, Value::None);
-                return;
-            }
-        };
-        let Some(handler) = handler else {
-            return;
-        };
-        let self_value = frame.self_value.clone();
-        // Handlers without the state parameter (the shape of earlier games) are called without it.
-        let args = match handler.params.len() {
-            0 => Vec::new(),
-            1 => vec![Value::Str(argument.shared_text())],
-            count => {
-                let message = format!("{} takes {count} arguments, expected 1", handler.name);
-                self.report(stack, &message);
-                return;
-            }
-        };
-        stack
-            .frames
-            .push(Frame::script(handler, Some(instance_id), self_value, args));
-    }
 }
 
 #[cfg(test)]
@@ -128,22 +65,10 @@ mod tests {
     use crate::papyrus::test_pex::{
         FunctionBuilder, ObjectBuilder, float, func, id, int, script, string,
     };
-    use crate::papyrus::test_vm::{FunctionExt, Harness, REF, Scripts, host_form, traces};
-
-    fn harness(builders: impl IntoIterator<Item = ObjectBuilder>) -> Harness {
-        let mut scripts = Scripts::with_base_types();
-        for builder in builders {
-            scripts = scripts.add(builder);
-        }
-        Harness::new(scripts)
-    }
+    use crate::papyrus::test_vm::{FunctionExt, REF, harness, host_form, traces, wait};
 
     fn goto_state(f: FunctionBuilder, state: &str) -> FunctionBuilder {
         f.method("GotoState", id("self"), "::nonevar", vec![string(state)])
-    }
-
-    fn wait(f: FunctionBuilder, seconds: f32) -> FunctionBuilder {
-        f.global_call("Utility", "Wait", "::nonevar", vec![float(seconds)])
     }
 
     fn start_timer(f: FunctionBuilder, seconds: f32, id: i32) -> FunctionBuilder {
@@ -249,6 +174,35 @@ mod tests {
 
         assert_eq!(traces(&harness.run()), ["ready"]);
         assert_eq!(harness.vm.stats().errors, 0);
+    }
+
+    #[test]
+    fn a_form_without_a_script_is_in_the_default_state_and_cannot_change_it() {
+        let builder = script("T").parent("ObjectReference").function(
+            func("OnActivate")
+                .param("akActionRef", "ObjectReference")
+                .local("state", "String")
+                .method("GetState", id("akActionRef"), "state", vec![])
+                .op(Opcode::StrCat, [id("state"), string("state:"), id("state")])
+                .trace(id("state"))
+                .method(
+                    "GotoState",
+                    id("akActionRef"),
+                    "::nonevar",
+                    vec![string("Busy")],
+                )
+                .method("GetState", id("akActionRef"), "state", vec![])
+                .op(Opcode::StrCat, [id("state"), string("state:"), id("state")])
+                .trace(id("state")),
+        );
+        let mut harness = harness([builder]);
+        harness.attach(REF, "T");
+        harness.run();
+        let npc = harness.vm.form_value(&host_form("npc", "Actor"));
+        harness.post("OnActivate", REF, &[npc]);
+
+        assert_eq!(traces(&harness.run()), ["state:", "state:"]);
+        assert_eq!(harness.vm.stats().errors, 1);
     }
 
     #[test]
