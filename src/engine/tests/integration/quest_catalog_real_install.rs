@@ -70,7 +70,11 @@ fn the_quest_catalog_is_structurally_sound() {
             );
         }
     }
-    for (scene, quest) in &catalog.scene_quests {
+    for (scene, quest) in catalog
+        .scene_quests
+        .iter()
+        .filter_map(|(scene, quest)| Some((scene, quest?)))
+    {
         assert!(
             catalog.quests.contains_key(quest),
             "scene {scene} names unknown quest {quest}"

@@ -687,6 +687,18 @@ impl DbClient {
         Ok(globals::get_global(editor_id, &self.conn)?)
     }
 
+    /// Every global with its start value, independent of the catalogs that compare against them.
+    #[instrument(skip(self))]
+    pub fn get_globals(&self) -> anyhow::Result<globals::GlobalTable> {
+        globals::load_global_table(&self.conn)
+    }
+
+    /// Every placed actor (ACHR) with its base.
+    #[instrument(skip(self))]
+    pub fn get_placed_actors(&self) -> anyhow::Result<Vec<placed_objects::PlacedActor>> {
+        placed_objects::PlacedActor::get_all(&self.conn)
+    }
+
     /// `Ok(None)` when the database has no game setting with this editor id.
     #[instrument(skip(self))]
     pub fn get_game_setting_number(&self, editor_id: &str) -> anyhow::Result<Option<f32>> {

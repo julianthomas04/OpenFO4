@@ -303,6 +303,31 @@ impl PlacedObject {
     }
 }
 
+/// A placed actor (ACHR): `placed_objects` rows whose `object_type` is a placed NPC.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlacedActor {
+    pub form_key: String,
+    /// The NPC_ record the actor places.
+    pub base: String,
+}
+
+impl PlacedActor {
+    pub fn get_all(conn: &rusqlite::Connection) -> anyhow::Result<Vec<Self>> {
+        let mut stmt = conn.prepare(
+            "SELECT form_key, base_object FROM placed_objects \
+             WHERE object_type LIKE 'PlacedNpc%' ORDER BY form_key",
+        )?;
+        Ok(stmt
+            .query_map([], |row| {
+                Ok(Self {
+                    form_key: row.get(0)?,
+                    base: row.get(1)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?)
+    }
+}
+
 /// Base objects of the refs spawn locations name: the map marker (STAT `MapMarker`) and the
 /// heading marker (STAT `XMarkerHeading`). Filtering on them lets the lookup use `idx_placed_base`.
 const SPAWN_MARKER_BASE_OBJECTS: [&str; 2] = ["000010:Fallout4.esm", "000034:Fallout4.esm"];
@@ -387,6 +412,32 @@ mod tests {
         refs.iter()
             .find(|r| r.form_key.as_deref() == Some(form_key))
             .unwrap()
+    }
+
+    #[test]
+    fn placed_actors_are_the_placed_npc_rows_with_their_base() {
+        let db = database_with(
+            "INSERT INTO placed_objects (form_key, cell_form_key, base_object, object_type) VALUES
+                 ('0A:T.esm', 'C1:T.esm', '0B:T.esm', 'PlacedObject'),
+                 ('0C:T.esm', 'C1:T.esm', '0D:T.esm', 'PlacedNpcBinaryOverlay'),
+                 ('0E:T.esm', 'C1:T.esm', '0F:T.esm', 'PlacedNpc');",
+        );
+
+        let actors = db.get_placed_actors().unwrap();
+
+        assert_eq!(
+            actors,
+            [
+                PlacedActor {
+                    form_key: "0C:T.esm".into(),
+                    base: "0D:T.esm".into()
+                },
+                PlacedActor {
+                    form_key: "0E:T.esm".into(),
+                    base: "0F:T.esm".into()
+                },
+            ]
+        );
     }
 
     #[test]

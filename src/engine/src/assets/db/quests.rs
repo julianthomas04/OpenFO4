@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, HashMap};
 use anyhow::Context;
 use rusqlite::Connection;
 
-use crate::assets::db::conditions::{Condition, load_conditions, load_globals};
+use crate::assets::db::conditions::{Condition, load_conditions};
 use crate::assets::db::rows::{collect_rows, flag, narrow, required};
 use crate::assets::db::schema::DbSchema;
 
@@ -154,7 +154,7 @@ pub struct ObjectiveTarget {
     pub conditions: Vec<Condition>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AliasKind {
     Reference,
     Location,
@@ -395,6 +395,31 @@ pub struct LocationRefEntry {
     pub actor_base: Option<String>,
 }
 
+/// Form key of a form (scene, topic info, package) to the quest its record names, `None` when it
+/// names none. A form absent from the map is not known as a form of that kind.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct OwnerQuests(HashMap<String, Option<String>>);
+
+impl OwnerQuests {
+    /// `None` for a form the map does not know; `Some(None)` for a known form that names no quest.
+    pub fn get(&self, form_key: &str) -> Option<Option<&str>> {
+        self.0.get(form_key).map(Option::as_deref)
+    }
+
+    /// Every known form with its quest, in no particular order.
+    pub fn iter(&self) -> impl Iterator<Item = (&str, Option<&str>)> {
+        self.0
+            .iter()
+            .map(|(form, quest)| (form.as_str(), quest.as_deref()))
+    }
+}
+
+impl FromIterator<(String, Option<String>)> for OwnerQuests {
+    fn from_iter<I: IntoIterator<Item = (String, Option<String>)>>(iter: I) -> Self {
+        Self(iter.into_iter().collect())
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct QuestCatalog {
     /// By quest form key.
@@ -403,13 +428,12 @@ pub struct QuestCatalog {
     pub placed_ref_types: HashMap<String, Vec<String>>,
     /// Location form key to its reference list entries, in record order within each list.
     pub location_entries: HashMap<String, Vec<LocationRefEntry>>,
-    /// Scene form key to its parent quest; scenes naming none are absent, and the map is empty for
-    /// a database without the scene quest column.
-    pub scene_quests: HashMap<String, String>,
-    /// Global values by form key, which condition comparands and quest text read.
-    pub globals: HashMap<String, f32>,
-    /// Global editor id to form key.
-    pub global_form_keys: HashMap<String, String>,
+    /// Every scene with its parent quest; empty for a database without the scene quest column.
+    pub scene_quests: OwnerQuests,
+    /// Every topic info with the quest of its topic; empty for a database without the topic links.
+    pub topic_info_quests: OwnerQuests,
+    /// Every package with its owner quest; empty for a database without the package owner column.
+    pub package_quests: OwnerQuests,
 }
 
 impl QuestCatalog {
@@ -424,24 +448,31 @@ impl QuestCatalog {
         load_objective_targets(conn, &mut quests)?;
         load_aliases(conn, &mut quests)?;
         attach_quest_conditions(conn, &mut quests)?;
-        let (globals, global_form_keys) = load_globals(conn)?;
         Ok(Self {
             quests,
             placed_ref_types: load_placed_ref_types(conn)?,
             location_entries: load_location_entries(conn)?,
-            scene_quests: load_scene_quests(conn, schema)?,
-            globals,
-            global_form_keys,
+            scene_quests: load_owner_quests(
+                conn,
+                schema.scene_quest_column_present,
+                "SELECT form_key, quest FROM scenes",
+            )?,
+            topic_info_quests: load_owner_quests(
+                conn,
+                schema.topic_info_quest_columns_present,
+                "SELECT info.form_key, topic.quest FROM topic_infos info \
+                 LEFT JOIN dialog_topics topic ON topic.form_key = info.topic",
+            )?,
+            package_quests: load_owner_quests(
+                conn,
+                schema.package_owner_quest_column_present,
+                "SELECT form_key, owner_quest FROM packages",
+            )?,
         })
     }
 
     pub fn quest(&self, form_key: &str) -> Option<&Quest> {
         self.quests.get(form_key)
-    }
-
-    /// The quest a scene belongs to.
-    pub fn scene_quest(&self, scene: &str) -> Option<&str> {
-        self.scene_quests.get(scene).map(String::as_str)
     }
 
     pub fn alias(&self, quest: &str, alias_id: u32) -> Option<&Alias> {
@@ -909,18 +940,14 @@ fn load_placed_ref_types(conn: &Connection) -> anyhow::Result<HashMap<String, Ve
     Ok(grouped)
 }
 
-fn load_scene_quests(
-    conn: &Connection,
-    schema: DbSchema,
-) -> anyhow::Result<HashMap<String, String>> {
-    if !schema.scene_quest_column_present {
-        return Ok(HashMap::new());
+/// The form to quest rows of `query`, or none when the schema lacks the columns it reads.
+fn load_owner_quests(conn: &Connection, present: bool, query: &str) -> anyhow::Result<OwnerQuests> {
+    if !present {
+        return Ok(OwnerQuests::default());
     }
-    Ok(collect_rows(
-        conn,
-        "SELECT form_key, quest FROM scenes WHERE quest IS NOT NULL",
-        |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
-    )?
+    Ok(collect_rows(conn, query, |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+    })?
     .into_iter()
     .collect())
 }
@@ -1474,29 +1501,60 @@ mod tests {
     }
 
     #[test]
-    fn scene_parent_quests_and_globals_are_read() {
-        let catalog = catalog(
-            "INSERT INTO scenes (form_key, quest) VALUES ('S1', 'Q1'), ('S2', NULL);
-             INSERT INTO globals (form_key, editor_id, value_type, value) VALUES ('G1', 'TestGlobal', 's', 3.5);",
-        )
-        .unwrap();
+    fn every_scene_is_known_with_its_parent_quest_or_none() {
+        let catalog =
+            catalog("INSERT INTO scenes (form_key, quest) VALUES ('S1', 'Q1'), ('S2', NULL);")
+                .unwrap();
 
-        assert_eq!(catalog.scene_quest("S1"), Some("Q1"));
-        assert_eq!(catalog.scene_quest("S2"), None);
-        assert_eq!(catalog.scene_quest("S3"), None);
-        assert_eq!(catalog.globals.get("G1").copied(), Some(3.5));
-        assert_eq!(catalog.global_form_keys["TestGlobal"], "G1");
+        assert_eq!(catalog.scene_quests.get("S1"), Some(Some("Q1")));
+        assert_eq!(catalog.scene_quests.get("S2"), Some(None));
+        assert_eq!(catalog.scene_quests.get("S3"), None);
     }
 
     #[test]
-    fn a_database_without_the_scene_quest_column_has_no_scene_answers() {
+    fn a_database_without_the_scene_quest_column_knows_no_scene() {
         let db = database_with(
             "INSERT INTO scenes (form_key, quest) VALUES ('S1', 'Q1'); ALTER TABLE scenes DROP COLUMN quest;",
         );
 
         assert!(!db.schema().scene_quest_column_present);
         let catalog = db.get_quest_catalog().unwrap().unwrap();
-        assert_eq!(catalog.scene_quest("S1"), None);
+        assert_eq!(catalog.scene_quests.get("S1"), None);
+    }
+
+    const TOPIC_AND_PACKAGE_OWNER_COLUMNS: &str = "ALTER TABLE dialog_topics ADD COLUMN quest TEXT;
+         CREATE TABLE topic_infos (form_key TEXT PRIMARY KEY, topic TEXT NOT NULL);
+         ALTER TABLE packages ADD COLUMN owner_quest TEXT;";
+
+    #[test]
+    fn topic_infos_take_the_quest_of_their_topic_and_packages_their_owner_quest() {
+        let catalog = catalog(&format!(
+            "{TOPIC_AND_PACKAGE_OWNER_COLUMNS}
+             INSERT INTO dialog_topics (form_key, quest) VALUES ('T1', 'Q1'), ('T2', NULL);
+             INSERT INTO topic_infos (form_key, topic) VALUES ('I1', 'T1'), ('I2', 'T2');
+             INSERT INTO packages (form_key, owner_quest) VALUES ('P1', 'Q1'), ('P2', NULL);"
+        ))
+        .unwrap();
+
+        assert_eq!(catalog.topic_info_quests.get("I1"), Some(Some("Q1")));
+        assert_eq!(catalog.topic_info_quests.get("I2"), Some(None));
+        assert_eq!(catalog.topic_info_quests.get("T1"), None);
+        assert_eq!(catalog.package_quests.get("P1"), Some(Some("Q1")));
+        assert_eq!(catalog.package_quests.get("P2"), Some(None));
+        assert_eq!(catalog.package_quests.get("P3"), None);
+    }
+
+    #[test]
+    fn a_database_without_the_topic_and_package_owner_columns_knows_no_topic_info_or_package() {
+        let db = database_with(
+            "INSERT INTO dialog_topics (form_key) VALUES ('T1'); INSERT INTO packages (form_key) VALUES ('P1');",
+        );
+
+        assert!(!db.schema().topic_info_quest_columns_present);
+        assert!(!db.schema().package_owner_quest_column_present);
+        let catalog = db.get_quest_catalog().unwrap().unwrap();
+        assert_eq!(catalog.package_quests.get("P1"), None);
+        assert_eq!(catalog.topic_info_quests, OwnerQuests::default());
     }
 
     #[test]

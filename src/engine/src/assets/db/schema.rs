@@ -97,6 +97,11 @@ const QUEST_TABLES_FIX: &str =
 const SCENE_QUEST_COLUMNS: &[&str] = &["quest"];
 /// The installer command that fills the scene quest column.
 const SCENE_QUEST_TABLES_FIX: &str = "esm-only --tables scenes";
+/// `dialog_topics.quest` (DIAL QNAM) and the `topic_infos` table (each INFO with its DIAL).
+const TOPIC_QUEST_COLUMNS: &[&str] = &["quest"];
+const TOPIC_INFO_COLUMNS: &[&str] = &["form_key", "topic"];
+/// `packages.owner_quest` (PACK QNAM).
+const PACKAGE_OWNER_QUEST_COLUMNS: &[&str] = &["owner_quest"];
 const WEAPON_DEFAULT_MODS_COLUMNS: &[&str] = &["default_mods"];
 const OBJECT_MOD_MODEL_COLUMNS: &[&str] = &["model_path", "attach_point_name"];
 const LOAD_SCREEN_COLUMNS: &[&str] = &[
@@ -308,6 +313,9 @@ pub enum ColumnGroup {
     CollisionLayer,
     Quest,
     SceneQuest,
+    TopicQuest,
+    TopicInfo,
+    PackageOwnerQuest,
     LoadScreen,
     LoadScreenCondition,
     Transform,
@@ -351,6 +359,9 @@ impl std::fmt::Display for ColumnGroup {
             Self::CollisionLayer => "collision layer",
             Self::Quest => "quest",
             Self::SceneQuest => "scene quest",
+            Self::TopicQuest => "topic quest",
+            Self::TopicInfo => "topic info",
+            Self::PackageOwnerQuest => "package owner quest",
             Self::LoadScreen => "load screen",
             Self::LoadScreenCondition => "load screen condition",
             Self::Transform => "transform",
@@ -596,6 +607,10 @@ pub struct DbSchema {
     pub quest_tables_present: bool,
     /// `scenes.quest`, the parent quest of a scene.
     pub scene_quest_column_present: bool,
+    /// `dialog_topics.quest` and `topic_infos`, which link a topic info to its quest.
+    pub topic_info_quest_columns_present: bool,
+    /// `packages.owner_quest`.
+    pub package_owner_quest_column_present: bool,
     pub teleport_flags_column_present: bool,
     pub worldspace_location_column_present: bool,
     pub cell_name_column_present: bool,
@@ -784,6 +799,23 @@ impl DbSchema {
                 "scenes",
                 SCENE_QUEST_COLUMNS,
             )?,
+            topic_info_quest_columns_present: column_group_present(
+                conn,
+                ColumnGroup::TopicQuest,
+                "dialog_topics",
+                TOPIC_QUEST_COLUMNS,
+            )? & column_group_present(
+                conn,
+                ColumnGroup::TopicInfo,
+                "topic_infos",
+                TOPIC_INFO_COLUMNS,
+            )?,
+            package_owner_quest_column_present: column_group_present(
+                conn,
+                ColumnGroup::PackageOwnerQuest,
+                "packages",
+                PACKAGE_OWNER_QUEST_COLUMNS,
+            )?,
             teleport_flags_column_present: column_group_present(
                 conn,
                 ColumnGroup::TeleportFlags,
@@ -913,6 +945,16 @@ impl DbSchema {
             if !self.scene_quest_column_present {
                 tracing::warn!(
                     "scenes.quest column missing (database predates the scene quest export); scenes have no known parent quest. Fix: run the installer with `{SCENE_QUEST_TABLES_FIX}`"
+                );
+            }
+            if !self.topic_info_quest_columns_present {
+                tracing::warn!(
+                    "dialog_topics.quest / topic_infos missing (the installer does not export them yet); no topic info has a known owning quest"
+                );
+            }
+            if !self.package_owner_quest_column_present {
+                tracing::warn!(
+                    "packages.owner_quest column missing (the installer does not export it yet); no package has a known owning quest"
                 );
             }
             if !self.worldspace_location_column_present {
