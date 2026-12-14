@@ -11,7 +11,7 @@ use crate::conditions::GET_EVENT_DATA;
 use crate::conditions::test_support::{condition, record_param, with_params};
 use crate::sim::quests::errors::{AliasFillCause, DeferredFill, StartError};
 use crate::sim::quests::events::{StoryEvent, StoryEventCode};
-use crate::sim::quests::keys::{AliasKind, QuestKey};
+use crate::sim::quests::keys::{AliasKey, AliasKind, QuestKey};
 use crate::sim::quests::story::{Blocked, BlockedBy, StoryReport};
 use crate::sim::quests::test_support::*;
 use crate::sim::quests::{RefTypes, WorldFacts};
@@ -235,6 +235,7 @@ fn a_branch_whose_conditions_fail_hides_its_children_even_when_theirs_pass() {
                 quest: None,
                 by: BlockedBy::ConditionsFailed,
             }],
+            ..StoryReport::default()
         }
     );
     assert!(!harness.state(Q1).is_running());
@@ -376,6 +377,7 @@ fn an_optional_fill_from_the_event_starts_the_quest_and_keeps_the_deferral_on_it
         harness.state(Q1).unfilled_optional,
         BTreeMap::from([(1, AliasFillCause::Deferred(DeferredFill::FromEvent))])
     );
+    assert_eq!(report.deferred_from_event, [AliasKey::new(qk(Q1), 1)]);
 }
 
 #[test]
@@ -400,6 +402,7 @@ fn a_quests_own_event_condition_the_engine_cannot_answer_is_reported_against_the
                     function: GET_EVENT_DATA
                 },
             }],
+            ..StoryReport::default()
         }
     );
 }

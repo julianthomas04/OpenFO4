@@ -25,6 +25,16 @@ pub trait RunOn {
     fn event_member(&self, _member: [u8; 2]) -> Option<EventMember<'_>> {
         None
     }
+    /// Whether `GetEventData` on a location member (function 0) holds for this wanted location:
+    /// the event's location itself, unless the implementor reads descendants in as well.
+    fn event_location_is(&self, member: &str, wanted: &str) -> bool {
+        member == wanted
+    }
+    /// Whether `GetEventData` reads a run-on of the event data that names a member (`R1`, `R2`)
+    /// as the plain condition on its own member. Otherwise it stays unanswered.
+    fn event_data_ignores_run_on_member(&self) -> bool {
+        false
+    }
 }
 
 /// Nothing bound: the subject is the player, as for load screens, music and quest log entries.

@@ -5,9 +5,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use super::errors::{StartError, StartOutcome};
+use super::errors::{AliasFillCause, DeferredFill, StartError, StartOutcome};
 use super::events::StoryEvent;
-use super::keys::QuestKey;
+use super::keys::{AliasKey, QuestKey};
 use super::rules;
 use super::script_vars::ScriptContext;
 use super::state::QuestState;
@@ -63,6 +63,12 @@ pub struct StoryReport {
     pub started: Vec<QuestKey>,
     /// In the order the walk met them.
     pub blocked: Vec<Blocked>,
+    /// Quests the walk met already running and counted as started, see
+    /// `rules::running_quest_counts_as_started`.
+    pub already_running: Vec<QuestKey>,
+    /// Optional aliases of the started quests that wait for the event's own member, which the
+    /// engine does not fill yet.
+    pub deferred_from_event: Vec<AliasKey>,
 }
 
 impl StoryReport {
@@ -233,7 +239,22 @@ impl<'a> Dispatch<'a> {
         if pool.new_round {
             self.system.story.round.remove(&node.form_key);
         }
-        let mut quests = pool.quests;
+        let mut started = self.start_quests(node, pool.quests);
+        if started == 0 && !pool.new_round && rules::restarts_round_when_remainder_cannot_start() {
+            let again = rules::round_restart_pool(node, &round);
+            if !again.is_empty() {
+                self.system.story.round.remove(&node.form_key);
+                started = self.start_quests(node, again);
+            }
+        }
+        Walked {
+            started: started > 0,
+            consumed: started > 0 && rules::start_consumes_event(node),
+        }
+    }
+
+    /// How many of the quests started, in the node's order for the event.
+    fn start_quests(&mut self, node: &'a StoryNode, mut quests: Vec<&'a NodeQuest>) -> usize {
         self.shuffle(node.random(), &mut quests);
         let wanted = rules::quests_to_run(node);
         let mut started = 0;
@@ -249,10 +270,7 @@ impl<'a> Dispatch<'a> {
                 started += 1;
             }
         }
-        Walked {
-            started: started > 0,
-            consumed: started > 0 && rules::start_consumes_event(node),
-        }
+        started
     }
 
     /// Whether the quest counts as started for this node.
@@ -289,15 +307,21 @@ impl<'a> Dispatch<'a> {
             .start(&key, Some(self.event.clone()), self.world, self.scripts)
         {
             Ok(StartOutcome::Started) => {
-                self.record_start(node, key, now);
+                self.record_deferred_fills(&key);
+                self.record_start(node, &key, now);
+                self.report.started.push(key);
                 true
             }
-            Ok(StartOutcome::AlreadyRunning) => true,
+            Ok(StartOutcome::AlreadyRunning) => {
+                self.record_start(node, &key, now);
+                self.report.already_running.push(key);
+                true
+            }
             Err(error) => self.block_quest(node, &key, BlockedBy::StartFailed(error)),
         }
     }
 
-    fn record_start(&mut self, node: &StoryNode, quest: QuestKey, now: f64) {
+    fn record_start(&mut self, node: &StoryNode, quest: &QuestKey, now: f64) {
         let story = &mut self.system.story;
         story
             .last_started
@@ -316,7 +340,18 @@ impl<'a> Dispatch<'a> {
                 .or_default()
                 .insert(quest.clone());
         }
-        self.report.started.push(quest);
+    }
+
+    fn record_deferred_fills(&mut self, quest: &QuestKey) {
+        let Some(state) = self.system.states.get(quest) else {
+            return;
+        };
+        let deferred = state.unfilled_optional.iter().filter(|(_, cause)| {
+            **cause == AliasFillCause::Deferred(DeferredFill::FromEvent)
+        });
+        self.report.deferred_from_event.extend(
+            deferred.map(|(alias_id, _)| AliasKey::new(quest.clone(), *alias_id)),
+        );
     }
 
     fn concurrent_limit_reached(&self, node: &StoryNode) -> bool {
@@ -409,6 +444,14 @@ impl RunOn for EventRunOn<'_> {
 
     fn alias(&self, _alias_id: u32) -> Option<Subject<'_>> {
         None
+    }
+
+    fn event_location_is(&self, member: &str, wanted: &str) -> bool {
+        rules::event_location_is(member, wanted)
+    }
+
+    fn event_data_ignores_run_on_member(&self) -> bool {
+        rules::event_data_ignores_run_on_member()
     }
 
     fn event_member(&self, member: [u8; 2]) -> Option<EventMember<'_>> {

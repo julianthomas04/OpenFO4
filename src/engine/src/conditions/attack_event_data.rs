@@ -53,6 +53,9 @@ impl ConditionContext for Keywords {
     fn reference_has_keyword(&self, _reference: &str, _keyword: &str) -> Option<bool> {
         self.0
     }
+    fn form_has_keyword(&self, _form: &str, _keyword: &str) -> Option<bool> {
+        self.0
+    }
 }
 
 /// An event that holds the given members.
@@ -116,7 +119,7 @@ fn member_of_kind(kind: &str) -> EventMember<'static> {
 fn is_answered(function: u32, kind: &str) -> bool {
     matches!(
         (function, kind),
-        (0, "keyword" | "location" | "form") | (2, "value") | (3, "location" | "reference")
+        (0, "keyword" | "location" | "form") | (2, "value") | (3, "location" | "reference" | "form")
     )
 }
 
@@ -182,6 +185,35 @@ fn a_condition_run_on_something_other_than_the_subject_is_unanswered() {
     let evaluation = evaluate(condition, &Keywords(Some(true)), &event);
 
     assert!(!evaluation.passed);
+    assert!(matches!(
+        only_error(&evaluation),
+        ConditionError::EventDataUnanswered { function: 3, .. }
+    ));
+}
+
+#[test]
+fn a_run_on_of_the_event_data_naming_no_member_asks_about_the_conditions_own_member() {
+    let event = Members::default().with(*b"F1", EventMember::Form(KEYWORD));
+    let condition = Condition {
+        run_on: 7,
+        param3: Some(-1),
+        ..get_event_data(packed(3, *b"F1"), Some(KEYWORD), 1.0)
+    };
+
+    assert!(evaluate(condition.clone(), &Keywords(Some(true)), &event).passed);
+    assert!(!evaluate(condition, &Keywords(Some(false)), &event).passed);
+}
+
+#[test]
+fn the_keywords_of_a_form_member_stay_unanswered_where_the_context_has_no_table() {
+    let event = Members::default().with(*b"F1", EventMember::Form(KEYWORD));
+
+    let evaluation = evaluate(
+        get_event_data(packed(3, *b"F1"), Some(KEYWORD), 1.0),
+        &Keywords(None),
+        &event,
+    );
+
     assert!(matches!(
         only_error(&evaluation),
         ConditionError::EventDataUnanswered { function: 3, .. }

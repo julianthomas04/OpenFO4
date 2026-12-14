@@ -13,7 +13,7 @@ use crate::sim::globals::GlobalStore;
 use crate::sim::world_clock::WorldClock;
 
 /// Quest state, globals, the clock and the world facts, plus the caller's script variables. What
-/// it does not know (where the player is, the player's traits from character creation) stays
+/// it does not know (the player's cell or worldspace, the player's traits from character creation) stays
 /// unanswered.
 pub(crate) struct QuestConditionView<'a> {
     pub(crate) quests: &'a QuestSystem,
@@ -93,6 +93,15 @@ impl ConditionContext for QuestConditionView<'_> {
 
     fn is_in_interior(&self) -> Option<bool> {
         None
+    }
+
+    /// Where the engine last reported the player; unknown until the first report.
+    fn in_current_location(&self, location: &str) -> Option<bool> {
+        match self.facts.player_location() {
+            ReferenceLocation::Unknown => None,
+            ReferenceLocation::Nowhere => Some(false),
+            ReferenceLocation::At(current) => Some(self.facts.location_within(current, location)),
+        }
     }
 
     fn quest_completed(&self, quest: &str) -> Option<bool> {

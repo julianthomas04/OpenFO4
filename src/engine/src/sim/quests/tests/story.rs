@@ -327,6 +327,22 @@ fn do_all_before_repeating_offers_every_quest_once_before_any_again() {
 }
 
 #[test]
+fn a_round_whose_remaining_quest_cannot_start_begins_again_with_the_started_ones() {
+    let mut node = quest_node("N1", &[Q1, Q2]).quest_flags(DO_ALL_BEFORE_REPEATING);
+    node.max_quests_to_run = 1;
+    let mut never_starts = quest(Q2, 0);
+    never_starts.event_conditions = vec![is_form(*b"L1", "000AAA:Test.esm")];
+    let mut harness = harness(vec![quest(Q1, 0), never_starts], vec![node]);
+
+    let first = raise(&mut harness, &event(SCPT));
+    harness.stop(Q1);
+    let second = raise(&mut harness, &event(SCPT));
+
+    assert_eq!(started_keys(&first), [Q1]);
+    assert_eq!(started_keys(&second), [Q1]);
+}
+
+#[test]
 fn reset_hours_hold_a_quest_back_until_enough_game_time_has_passed() {
     let mut node = quest_node("N1", &[Q1]);
     node.hours_until_reset = Some(3.0);

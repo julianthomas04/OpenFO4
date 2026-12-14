@@ -392,7 +392,8 @@ pub(crate) struct RepeatPool<'a> {
 
 /// To measure: what `DoAllBeforeRepeating` does. First reading: a quest the node has started is
 /// not offered again until every quest of the node has been started once, which begins a new
-/// round. Without the flag every quest is always offered.
+/// round. Without the flag every quest is always offered. A round that has quests left but none
+/// of them can start is restarted by [`restarts_round_when_remainder_cannot_start`].
 pub(crate) fn repeat_pool<'a>(
     node: &'a StoryNode,
     started_this_round: &BTreeSet<String>,
@@ -418,6 +419,25 @@ pub(crate) fn repeat_pool<'a>(
         quests: remaining,
         new_round: false,
     }
+}
+
+/// To measure: whether a `DoAllBeforeRepeating` node whose remaining quests all fail to start
+/// begins a new round, so that the quests it already started are offered again. First reading:
+/// yes; otherwise one quest that can never start (an alias the engine cannot fill, a failing
+/// quest condition) would keep every started quest of the node out of reach for good.
+pub(crate) fn restarts_round_when_remainder_cannot_start() -> bool {
+    true
+}
+
+/// The quests of a node the current round has started, offered again when the round restarts.
+pub(crate) fn round_restart_pool<'a>(
+    node: &'a StoryNode,
+    started_this_round: &BTreeSet<String>,
+) -> Vec<&'a NodeQuest> {
+    node.quests
+        .iter()
+        .filter(|entry| started_this_round.contains(&entry.quest))
+        .collect()
 }
 
 /// To measure: whether a node's limit on concurrent quests is reached. First reading: when the
@@ -496,4 +516,21 @@ pub(crate) fn remove_type_of_drop() -> i32 {
 /// node `CA_DropUsefulItem` (at least 50). First reading: the count of units.
 pub(crate) fn item_event_second_value(count: u32) -> i32 {
     i32::try_from(count).unwrap_or(i32::MAX)
+}
+
+/// To measure: whether `GetEventData` with the form function (0) on a location member (`L1`,
+/// `L2`) matches the location itself only, or also its descendants as `GetInCurrentLocation`
+/// does. The data tests 27 and 18 node rows and 4 quest rows this way. First reading: the
+/// location itself only.
+pub(crate) fn event_location_is(member: &str, wanted: &str) -> bool {
+    member == wanted
+}
+
+/// To measure: what a run-on of the event data (7) with a member named in the third parameter
+/// (`R1`, `R2`) does to `GetEventData`, which already names its own member in the first
+/// parameter. The data has 3 node rows with `R1` on a location member and 2 with `R2` on `F1`.
+/// First reading: the condition is unanswered rather than read as the plain condition; a run-on
+/// naming no member (-1) is the plain condition.
+pub(crate) fn event_data_ignores_run_on_member() -> bool {
+    false
 }
