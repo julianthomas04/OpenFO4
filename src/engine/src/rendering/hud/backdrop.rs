@@ -49,7 +49,8 @@ pub(super) use backdrop_keys;
 /// What the backdrop looks like: not in the movie, measured in the original.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct BackdropLook {
-    /// The colour the rectangle is blended in, 8-bit sRGB.
+    /// The colour the rectangle is blended in as it shows on screen, 8-bit sRGB: not multiplied by
+    /// the HUD tint.
     pub colour: [u8; 3],
     pub alpha: f32,
 }
@@ -81,8 +82,8 @@ impl BackdropSpec {
         Ok(Some(Self))
     }
 
-    /// One flat rectangle over `frame`: the look's colour as linear light (the HUD tint multiplies
-    /// it like any art) and its alpha times `alpha`.
+    /// One flat rectangle over `frame`: the look's colour as linear light, untinted, so it reaches
+    /// the screen as the look's bytes, and its alpha times `alpha`.
     pub(super) fn emit(qb: &mut QuadBuilder, frame: PxRect, look: BackdropLook, alpha: f32) {
         let [r, g, b] = look.colour.map(srgb_to_linear);
         qb.rect_flat(frame, [r, g, b, look.alpha * alpha]);
@@ -92,7 +93,7 @@ impl BackdropSpec {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::rendering::hud::quad::recorded_rects;
+    use crate::rendering::hud::quad::{UNTINTED, recorded_rects};
     use crate::ui_layout::test_support::{literal, synthesized_layout};
     use serde_json::json;
 
@@ -138,7 +139,7 @@ mod tests {
     }
 
     #[test]
-    fn the_rectangle_is_flat_linear_light_with_the_alpha_scaled() {
+    fn the_rectangle_is_flat_untinted_linear_light_with_the_alpha_scaled() {
         let frame = PxRect {
             x: 10.0,
             y: 20.0,
@@ -161,5 +162,6 @@ mod tests {
         for (actual, expected) in colour.into_iter().zip(expected) {
             assert!((actual - expected).abs() < 1e-5, "{colour:?}");
         }
+        assert!(verts.iter().all(|vertex| vertex.tint_weight == UNTINTED));
     }
 }

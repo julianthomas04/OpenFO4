@@ -1,7 +1,9 @@
 // Screen-space HUD art: textured quads in clip space from the HUD art atlas, which holds only
 // coverage. The art is white mask art, so its colour is the HUD tint itself, as for an opaque
 // white rectangle of hud.wgsl, or black for a shadow (colour weight 0); coverage, the quad's alpha
-// and the HUD opacity make the alpha.
+// and the HUD opacity make the alpha. The tint is linear light; the colour is encoded here once, as
+// the target is a view without sRGB encoding and the blend works on display values (see
+// `hud/pipeline.rs`).
 
 struct HudTint {
     color: vec3<f32>,
@@ -37,5 +39,6 @@ fn vs_main(
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let coverage = textureSample(atlas, atlas_sampler, in.uv).r;
-    return vec4<f32>(tint.color * in.colour_weight, coverage * in.alpha * tint.opacity);
+    let colour = linear_to_srgb(tint.color * in.colour_weight);
+    return vec4<f32>(colour, coverage * in.alpha * tint.opacity);
 }

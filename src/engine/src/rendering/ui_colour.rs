@@ -90,7 +90,8 @@ impl UiColours {
 }
 
 /// A colour-multiply and opacity; the uniform the HUD shader reads. The colour is linear light:
-/// the sRGB surface encodes it, so an 8-bit display colour has to be decoded to get here.
+/// the HUD shader encodes the tinted colour, so an 8-bit display colour has to be decoded to get
+/// here.
 #[repr(C)]
 #[derive(Debug, Copy, Clone, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct UiTint {
@@ -98,9 +99,8 @@ pub struct UiTint {
     pub opacity: f32,
 }
 
-/// Linear (0..1) -> 8-bit sRGB, matching the GPU's automatic linear->sRGB encode
-/// when the quad shader writes `color * tint` to the sRGB swapchain. Keeps text drawn
-/// with a CPU colour the same on-screen colour as the bars.
+/// Linear (0..1) -> 8-bit sRGB, matching the encode of the HUD shader when it writes
+/// `color * tint`. Keeps text drawn with a CPU colour the same on-screen colour as the bars.
 pub fn linear_to_srgb_u8(c: f32) -> u8 {
     (linear_to_srgb_unit(c.clamp(0.0, 1.0)) * 255.0)
         .round()
@@ -120,8 +120,8 @@ impl UiTint {
     }
 
     /// The tint as the colour of native text: 8-bit sRGB, with the HUD opacity as alpha. The
-    /// bars are coloured by the shader in linear light and encoded by the sRGB surface; text
-    /// goes through glyphon unencoded, so it is encoded here to look the same.
+    /// bars are coloured by the shader in linear light and encoded by it; text goes through
+    /// glyphon unencoded, so it is encoded here to look the same.
     pub fn text_rgba(&self) -> [u8; 4] {
         let [r, g, b] = self.srgb_bytes();
         [r, g, b, alpha_byte(self.opacity)]

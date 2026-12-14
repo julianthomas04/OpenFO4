@@ -5,8 +5,8 @@
 //! white-art * Pip-Boy-green model), plus textured quads of white mask art from the art manifest
 //! ([`art`]) under the same tint. The pass is color-only with no depth — it
 //! slots in after `HiZ` generation and before the egui debug pass in
-//! [`crate::rendering`]. The compass panel ([`compass_panel`]) goes in a small pass of its own just
-//! before it, on the view of the surface without sRGB encoding, since it blends in display bytes.
+//! [`crate::rendering`]. It draws into the view of the surface without sRGB encoding, as the HUD
+//! blends on display values ([`pipeline`]).
 //!
 //! Every geometry, font and string value comes from the converted `HUDMenu` movie
 //! ([`LAYOUT_KEYS`]); the native engine supplies the meter fill fractions and the tint.
@@ -60,7 +60,7 @@ use field_text::{FieldText, TextExtent, TextItem};
 use layout::{Anchor, Layout};
 use messages::{MessagesSpec, MessagesWidget, OBSERVED};
 use meters::{AP_KEYS, HP_KEYS, MeterSpec};
-use pipeline::HudPipeline;
+use pipeline::{HudColours, HudPipeline};
 use quad::{HudVertex, QuadBuilder};
 use rollover::{RolloverSpec, RolloverWidget};
 
@@ -154,7 +154,7 @@ struct HudScene {
     verts: Vec<HudVertex>,
     /// The textured quads, drawn beneath `verts`; retained like them.
     art_verts: Vec<ArtVertex>,
-    /// The compass panel, drawn beneath everything else in display bytes; retained like `verts`.
+    /// The compass panel, drawn beneath everything else; retained like `verts`.
     panel_verts: Vec<HudVertex>,
     /// The art the widgets draw, once [`HudRenderer::install_art`] has loaded it.
     art: Option<HudArt>,
@@ -415,17 +415,14 @@ impl HudScene {
     }
 }
 
-/// The swapchain texture viewed without sRGB encoding (`ui_gamma_format`), the view the compass
-/// panel blends in; a type of its own so it cannot be passed where the sRGB view of the HUD pass
-/// belongs.
+/// The swapchain texture viewed without sRGB encoding ([`ui_gamma_format`]), the view the HUD
+/// blends in; a type of its own so the sRGB view of the swapchain cannot be passed for it.
 #[derive(Clone, Copy)]
 pub struct DisplayView<'a>(pub &'a wgpu::TextureView);
 
 pub struct HudRenderer {
     pipeline: HudPipeline,
     art_pipeline: HudArtPipeline,
-    /// The HUD pipeline drawing into the view without sRGB encoding, for the compass panel.
-    panel_pipeline: wgpu::RenderPipeline,
     tint_bind_group: wgpu::BindGroup,
     vbuf: VertexBuffer,
     art_vbuf: VertexBuffer,
@@ -494,17 +491,22 @@ impl HudRenderer {
             fonts.require_family(family)?;
         }
         fonts.require_family(spec.messages.family())?;
-        let pipeline = HudPipeline::new(device, format);
+        let pipeline = HudPipeline::new(device, format, HudColours::Linear);
         let art_pipeline = HudArtPipeline::new(device, format, &pipeline.tint_layout);
-        let panel_pipeline =
-            pipeline.for_format(device, ui_gamma_format(format), "HUD Panel Pipeline");
-        let text = FieldText::new(device, queue, format, fonts, glyphon::ColorMode::Accurate);
+        // The text colours are display values already (`UiTint::text_rgba`): the web mode writes
+        // them as they are.
+        let text = FieldText::new(
+            device,
+            queue,
+            ui_gamma_format(format),
+            fonts,
+            glyphon::ColorMode::Web,
+        );
         let tint_bind_group = pipeline.create_tint_bind_group(device, &tint);
         let vertex_bytes = |verts: u64, stride: usize| verts * stride as u64;
         Ok(Self {
             pipeline,
             art_pipeline,
-            panel_pipeline,
             tint_bind_group,
             vbuf: VertexBuffer::new(
                 device,
@@ -601,18 +603,14 @@ impl HudRenderer {
         )
     }
 
-    /// Encode the HUD: the compass panel's pass when the compass is shown, then the pass of
-    /// everything else, both color-only over the swapchain (`LoadOp::Load`, no depth). Caller
-    /// slots this between `HiZ` generation and the egui pass. `view` is the swapchain view the
-    /// HUD pass draws into; the panel is drawn into `display_view`, the same surface viewed
-    /// without sRGB encoding (`ui_gamma_format`).
+    /// Encode the HUD: one color-only pass over `view`, the swapchain viewed without sRGB encoding
+    /// (`LoadOp::Load`, no depth). Caller slots this between `HiZ` generation and the egui pass.
     pub fn render(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
-        view: &wgpu::TextureView,
-        display_view: DisplayView<'_>,
+        view: DisplayView<'_>,
         profiler: &GpuProfiler,
     ) {
         // Hidden until the player spawns: no pass at all (saves the full-screen
@@ -620,19 +618,14 @@ impl HudRenderer {
         if !self.scene.visible {
             return;
         }
-        // The panel lies beneath everything else of the HUD. Its pass and the HUD pass share the
-        // `GpuPass::Hud` span.
-        let panel_shown = !self.scene.panel_verts.is_empty();
-        let (panel_part, hud_part) = if panel_shown {
-            (SpanPart::First, SpanPart::Last)
-        } else {
-            (SpanPart::Whole, SpanPart::Whole)
-        };
-        self.render_panel(device, queue, encoder, display_view, profiler, panel_part);
-        // Upload text glyphs/positions (no encoder needed) and the quad
-        // vertices before the pass.
+        // Upload text glyphs/positions (no encoder needed) and the vertices before the pass.
         self.text
             .prepare(device, queue, self.scene.fb, &self.scene.text_items);
+        let panel_verts = &self.scene.panel_verts;
+        if !panel_verts.is_empty() {
+            self.panel_vbuf
+                .write(device, queue, bytemuck::cast_slice(panel_verts));
+        }
         let verts = &self.scene.verts;
         if !verts.is_empty() {
             self.vbuf.write(device, queue, bytemuck::cast_slice(verts));
@@ -653,14 +646,13 @@ impl HudRenderer {
                 .write(device, queue, bytemuck::cast_slice(art_verts));
         }
 
-        // One color-only pass for all of the HUD but the compass panel (art, quads, then text):
-        // each extra full-screen LoadOp::Load/Store pass costs swapchain bandwidth, which is the
-        // dominant per-frame HUD cost. The panel is the one exception, as it is blended in
-        // display bytes on the view without sRGB encoding, which this pass does not draw into.
+        // One color-only pass for all of the HUD (panel, art, quads, then text): each extra
+        // full-screen LoadOp::Load/Store pass costs swapchain bandwidth, which is the dominant
+        // per-frame HUD cost.
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("HUD Pass"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view,
+                view: view.0,
                 resolve_target: None,
                 depth_slice: None,
                 ops: wgpu::Operations {
@@ -670,10 +662,14 @@ impl HudRenderer {
             })],
             depth_stencil_attachment: None,
             occlusion_query_set: None,
-            timestamp_writes: profiler.render_writes(GpuPass::Hud, hud_part),
+            timestamp_writes: profiler.render_writes(GpuPass::Hud, SpanPart::Whole),
             multiview_mask: None,
         });
-        // The art first: everything it draws lies beneath the rectangles, as the compass's
+        // The compass panel lies beneath everything else of the HUD.
+        if !panel_verts.is_empty() {
+            self.draw_quads(&mut pass, &self.panel_vbuf, panel_verts.len());
+        }
+        // The art next: everything it draws lies beneath the rectangles, as the compass's
         // marker holders lie beneath its bar in the movie (depth 7 under depth 19).
         if let Some(atlas) = &self.atlas_texture
             && !art_verts.is_empty()
@@ -687,52 +683,18 @@ impl HudRenderer {
             );
         }
         if !verts.is_empty() {
-            pass.set_pipeline(&self.pipeline.pipeline);
-            pass.set_bind_group(0, &self.tint_bind_group, &[]);
-            pass.set_vertex_buffer(0, self.vbuf.slice());
-            pass.draw(0..verts.len() as u32, 0..1);
+            self.draw_quads(&mut pass, &self.vbuf, verts.len());
         }
         // Text (numbers/labels) composited over the bars, in the same pass.
         self.text.render_into(&mut pass);
     }
 
-    /// Draws the compass panel into `display_view` when it is shown: a pass of its own, as only a
-    /// view without sRGB encoding blends in display bytes, and the HUD pass draws into the other.
-    fn render_panel(
-        &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        encoder: &mut wgpu::CommandEncoder,
-        display_view: DisplayView<'_>,
-        profiler: &GpuProfiler,
-        span_part: SpanPart,
-    ) {
-        let verts = &self.scene.panel_verts;
-        if verts.is_empty() {
-            return;
-        }
-        self.panel_vbuf
-            .write(device, queue, bytemuck::cast_slice(verts));
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("HUD Panel Pass"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: display_view.0,
-                resolve_target: None,
-                depth_slice: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Load,
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
-            depth_stencil_attachment: None,
-            occlusion_query_set: None,
-            timestamp_writes: profiler.render_writes(GpuPass::Hud, span_part),
-            multiview_mask: None,
-        });
-        pass.set_pipeline(&self.panel_pipeline);
+    /// Draws the first `count` rectangle vertices of `vertices` with the HUD pipeline.
+    fn draw_quads(&self, pass: &mut wgpu::RenderPass<'_>, vertices: &VertexBuffer, count: usize) {
+        pass.set_pipeline(&self.pipeline.pipeline);
         pass.set_bind_group(0, &self.tint_bind_group, &[]);
-        pass.set_vertex_buffer(0, self.panel_vbuf.slice());
-        pass.draw(0..verts.len() as u32, 0..1);
+        pass.set_vertex_buffer(0, vertices.slice());
+        pass.draw(0..count as u32, 0..1);
     }
 }
 

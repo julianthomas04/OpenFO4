@@ -168,10 +168,11 @@ impl<'a> QuadBuilder<'a> {
     }
 
     /// Push one filled rectangle that casts no shadow and is drawn beneath every shadow and every
-    /// shadowed rectangle (a translucent backdrop). Must come after the last [`Self::rect`].
+    /// shadowed rectangle (a translucent backdrop), in its own colour: the HUD tint does not
+    /// multiply it. Must come after the last [`Self::rect`].
     pub fn rect_flat(&mut self, r: PxRect, color: [f32; 4]) {
         self.shadowed_end.get_or_insert(self.verts.len());
-        self.raw_rect(r, color, TINTED);
+        self.raw_rect(r, color, UNTINTED);
     }
 
     /// Puts a drop shadow behind every shadowed rectangle, all of them before every shadowed
@@ -366,7 +367,7 @@ mod tests {
     }
 
     #[test]
-    fn a_flat_rectangle_is_multiplied_by_the_hud_tint_and_keeps_its_alpha() {
+    fn a_flat_rectangle_keeps_its_colour_under_the_hud_tint_and_its_alpha() {
         let backdrop = [0.8, 0.6, 0.4, 0.3];
         let mut verts = Vec::new();
         let mut quads = QuadBuilder::new(&mut verts, 100.0, 100.0, 2.0, SHADOW);
@@ -374,7 +375,7 @@ mod tests {
         quads.finish();
         assert_eq!(verts.len(), 6);
         for vertex in &verts {
-            assert_rgb_eq(shader_rgb(vertex, HUD_TINT), [0.4, 0.15, 0.4]);
+            assert_rgb_eq(shader_rgb(vertex, HUD_TINT), [0.8, 0.6, 0.4]);
             assert_eq!(vertex.color[3], backdrop[3]);
         }
     }

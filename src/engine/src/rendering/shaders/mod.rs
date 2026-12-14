@@ -137,6 +137,7 @@ pub const TONEMAP: ShaderSource = ShaderSource {
         include_str!("lamp_shadow_types.wgsl"),
         include_str!("frame.wgsl"),
         include_str!("fullscreen.wgsl"),
+        include_str!("srgb.wgsl"),
         include_str!("image_space.wgsl"),
         include_str!("tonemap.wgsl"),
     ),
@@ -245,12 +246,12 @@ pub const AUTO_EXPOSURE: ShaderSource = ShaderSource {
 
 pub const HUD: ShaderSource = ShaderSource {
     label: "hud_shader",
-    wgsl: include_str!("hud.wgsl"),
+    wgsl: concat!(include_str!("srgb.wgsl"), include_str!("hud.wgsl")),
 };
 
 pub const HUD_ART: ShaderSource = ShaderSource {
     label: "hud_art_shader",
-    wgsl: include_str!("hud_art.wgsl"),
+    wgsl: concat!(include_str!("srgb.wgsl"), include_str!("hud_art.wgsl")),
 };
 
 pub const MENU_VIDEO: ShaderSource = ShaderSource {
@@ -272,6 +273,7 @@ pub const LOADING_GRADE: ShaderSource = ShaderSource {
     label: "loading_grade_shader",
     wgsl: concat!(
         include_str!("fullscreen.wgsl"),
+        include_str!("srgb.wgsl"),
         include_str!("image_space.wgsl"),
         include_str!("loading_grade.wgsl"),
     ),

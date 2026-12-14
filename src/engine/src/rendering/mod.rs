@@ -3015,7 +3015,6 @@ impl State {
                 &self.device,
                 &self.queue,
                 &mut encoder,
-                &view,
                 hud::DisplayView(&overlay_view),
                 &self.gpu_profiler,
             );

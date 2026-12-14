@@ -13,7 +13,7 @@ use crate::game_flow::MenuView;
 use crate::rendering::game_settings::SafeZone;
 use crate::rendering::hud::field_text::{FieldText, TextItem};
 use crate::rendering::hud::{
-    pipeline::HudPipeline,
+    pipeline::{HudColours, HudPipeline},
     quad::{HudVertex, PxRect, QuadBuilder},
 };
 use crate::rendering::post::tonemap::ui_gamma_format;
@@ -165,7 +165,7 @@ impl MenuRenderer {
         let format = ui_gamma_format(surface_format);
         let layout = MenuLayout::resolve(&ui_layout)?;
         fonts.require_family(&layout.list.entry.font_family)?;
-        let pipeline = HudPipeline::new(device, format);
+        let pipeline = HudPipeline::new(device, format, HudColours::Display);
         let tint_bind_group = pipeline.create_tint_bind_group(device, &NEUTRAL_TINT);
         let loading_icon = LoadingIcon::new(device, format, art)?;
         Ok(Self {

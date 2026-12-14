@@ -1,9 +1,10 @@
 //! The HUD art pipeline: textured quads from the coverage atlas of [`super::art`], drawn in the
-//! HUD pass with the HUD's tint bind group and its blending, so art and rectangles meet the
-//! screen the same way.
+//! HUD pass with the HUD's tint bind group and its blending on display values (see
+//! [`super::pipeline`]), so art and rectangles meet the screen the same way.
 
 use super::art::ArtVertex;
 use super::atlas::Atlas;
+use crate::rendering::post::tonemap::ui_gamma_format;
 use crate::rendering::shaders;
 
 const ATLAS_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
@@ -15,10 +16,11 @@ pub struct HudArtPipeline {
 }
 
 impl HudArtPipeline {
-    /// `tint_layout` is the HUD pipeline's: the art reads the same tint bind group.
+    /// The pipeline drawing into [`ui_gamma_format`] of `surface_format`. `tint_layout` is the HUD
+    /// pipeline's: the art reads the same tint bind group.
     pub fn new(
         device: &wgpu::Device,
-        format: wgpu::TextureFormat,
+        surface_format: wgpu::TextureFormat,
         tint_layout: &wgpu::BindGroupLayout,
     ) -> Self {
         let shader = shaders::HUD_ART.compile(device);
@@ -61,7 +63,7 @@ impl HudArtPipeline {
                 module: &shader,
                 entry_point: Some("fs_main"),
                 targets: &[Some(wgpu::ColorTargetState {
-                    format,
+                    format: ui_gamma_format(surface_format),
                     blend: Some(wgpu::BlendState::ALPHA_BLENDING),
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
@@ -202,11 +204,11 @@ mod tests {
 
     use super::*;
     use crate::rendering::hud::atlas::{Packing, Slot};
-    use crate::rendering::hud::pipeline::HudPipeline;
+    use crate::rendering::hud::pipeline::test_support::{SURFACE, drawn_on_display_view};
+    use crate::rendering::hud::pipeline::{HudColours, HudPipeline};
     use crate::rendering::srgb::srgb_to_linear;
     use crate::rendering::ui_colour::UiTint;
 
-    const TARGET: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
     const HUD_BYTES: [u8; 3] = [18, 255, 21];
 
     /// A 4 x 1 atlas whose texels cover fully, half, not at all and fully.
@@ -244,7 +246,7 @@ mod tests {
         background: wgpu::Color::BLACK,
     };
 
-    /// The target's bytes after the atlas is drawn as `draw` says.
+    /// The target's bytes after the atlas is drawn as `draw` says, the way the HUD pass draws it.
     fn drawn(device: &wgpu::Device, queue: &wgpu::Queue, draw: Draw) -> Vec<u8> {
         let Draw {
             alpha,
@@ -252,8 +254,8 @@ mod tests {
             colour_weight,
             background,
         } = draw;
-        let hud = HudPipeline::new(device, TARGET);
-        let art = HudArtPipeline::new(device, TARGET, &hud.tint_layout);
+        let hud = HudPipeline::new(device, SURFACE, HudColours::Linear);
+        let art = HudArtPipeline::new(device, SURFACE, &hud.tint_layout);
         let tint = UiTint {
             color: HUD_BYTES.map(srgb_to_linear),
             opacity,
@@ -281,39 +283,9 @@ mod tests {
             contents: bytemuck::cast_slice(&quad),
             usage: wgpu::BufferUsages::VERTEX,
         });
-        let target = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("hud_art_test_target"),
-            size: crate::rendering::gpu_test::extent(UVec2::new(4, 1)),
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: TARGET,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-            view_formats: &[],
-        });
-        let view = target.create_view(&wgpu::TextureViewDescriptor::default());
-        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-        {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("hud_art_test_pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &view,
-                    resolve_target: None,
-                    depth_slice: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(background),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None,
-                occlusion_query_set: None,
-                timestamp_writes: None,
-                multiview_mask: None,
-            });
-            art.draw(&mut pass, &tint, &texture, vertices.slice(..), 6);
-        }
-        queue.submit(std::iter::once(encoder.finish()));
-        crate::rendering::gpu_test::read_mip(device, queue, &target, 0, UVec2::new(4, 1), 4)
+        drawn_on_display_view(device, queue, UVec2::new(4, 1), background, |pass| {
+            art.draw(pass, &tint, &texture, vertices.slice(..), 6);
+        })
     }
 
     fn rgb(bytes: &[u8], texel: usize) -> [u8; 3] {
@@ -331,22 +303,20 @@ mod tests {
         assert_eq!(rgb(&bytes, 2), [0, 0, 0]);
     }
 
-    /// The HUD colour blended over black with `weight` in linear light, as 8-bit sRGB.
-    fn blended_over_black(weight: f32) -> [u8; 3] {
-        HUD_BYTES.map(|byte| {
-            crate::rendering::gpu_test::linear_to_srgb_byte(srgb_to_linear(byte) * weight)
-        })
+    /// The HUD colour blended over black with `weight` on display values.
+    fn blended_over_black(weight: f32) -> [f32; 3] {
+        HUD_BYTES.map(|byte| f32::from(byte) * weight)
     }
 
-    fn near(actual: [u8; 3], expected: [u8; 3]) -> bool {
+    fn near(actual: [u8; 3], expected: [f32; 3]) -> bool {
         actual
             .iter()
             .zip(expected)
-            .all(|(&a, e)| a.abs_diff(e) <= 2)
+            .all(|(&a, e)| (f32::from(a) - e).abs() <= 1.0)
     }
 
     #[test]
-    fn partial_coverage_and_the_quads_alpha_blend_the_hud_colour_in_linear_light() {
+    fn partial_coverage_and_the_quads_alpha_blend_the_hud_colour_on_display_values() {
         let Some((device, queue)) = crate::rendering::gpu_test::test_device("hud_art") else {
             return;
         };

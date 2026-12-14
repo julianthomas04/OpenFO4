@@ -40,11 +40,17 @@ const MAX_STEP_SECONDS: f32 = 0.25;
 /// pixel), at the capture's HUD opacity (1: the brackets read opaque); n counts independent events
 /// (frames in brackets). Times are from the start of the line (its first ink), 50 ms sampling.
 /// - Backdrop: over the mid-grey floor the interior read (43-45, 72-73, 38-39) where the scene
-///   read (101-107, 96-101, 86-91); n = 2 scenes, spread +-1.5 levels. The fit used is a blend in
-///   linear light, which is what the engine's sRGB surface does: alpha 0.815, colour (0, 69, 0),
-///   mean error 2.3-4.0 levels. Alternatives that fit the same pairs: a blend in sRGB space
-///   (alpha 0.68, colour (12, 56, 11); alpha 0.535, colour (0, 53, 0)), which the engine cannot
-///   draw. The data is underdetermined; not measured: the backdrop over a dark scene.
+///   read (101-107, 96-101, 86-91); n = 2 scenes, spread +-1.5 levels. The fit used is a blend on
+///   display values, as the HUD blends ([`super::pipeline`]): alpha 0.68, colour (12, 56, 11) as
+///   shown on screen, at the capture's HUD colour (19-20, 255, 22-23). It is fitted to one
+///   interior over one kind of background, so alpha and colour are not determined separately:
+///   alpha 0.535 with colour (0, 53, 0) also fits the pairs, missing the red by up to 5 levels,
+///   and a blend in linear light fits them with alpha 0.815 and colour (0, 69, 0). Whether the
+///   colour follows the HUD colour is not measured; it is drawn untinted. Not measured: the
+///   backdrop over a dark scene. Another element, the dimmed backdrop of the container menu's
+///   list, was measured at 1600x900 to blend on display values too (alpha 0.61, colour
+///   (3, 52, 3) within 4 levels on 96 % of its pixels, against 18 % for the same pair in linear
+///   light); its numbers are not this backdrop's.
 /// - Box: x 64.0-407.2, y 77.6-109.6 for every text (n = 5 events, about 200 frames, spread
 ///   <= 1 px): fixed, not fitted to the text.
 /// - Fade-in (n = 3, +-25 ms): the frame appears before the text. At the first ink only the
@@ -86,8 +92,8 @@ pub(super) struct FrameLead {
 
 pub(super) const OBSERVED: MessageListLook = MessageListLook {
     backdrop: BackdropLook {
-        colour: [0, 69, 0],
-        alpha: 0.815,
+        colour: [12, 56, 11],
+        alpha: 0.68,
     },
     frame_lead: FrameLead {
         backdrop: 1.0,
@@ -117,8 +123,6 @@ pub(super) struct Measured {
     pub ink_top: f32,
     pub baseline: f32,
     pub inset_left: f32,
-    /// The HUD colour of the brackets, (19-20, 255, 22-23).
-    pub hud_colour: [u8; 3],
     /// Backdrop scenes, per channel the lowest and highest value.
     pub scene: [[f32; 2]; 3],
     pub interior: [[f32; 2]; 3],
@@ -143,7 +147,6 @@ pub(super) const MEASURED: Measured = Measured {
     ink_top: 85.6,
     baseline: 100.0,
     inset_left: 12.0,
-    hud_colour: [19, 255, 22],
     scene: [[101.0, 107.0], [96.0, 101.0], [86.0, 91.0]],
     interior: [[43.0, 45.0], [72.0, 73.0], [38.0, 39.0]],
     text_full_ms: 190,
@@ -551,8 +554,6 @@ pub(super) mod tests {
     use super::*;
     use crate::rendering::hud::quad::recorded_rects;
     use crate::rendering::hud::shadow;
-    use crate::rendering::srgb::srgb_to_linear;
-    use crate::rendering::ui_colour::linear_to_srgb_u8;
     use crate::ui_layout::test_support::{
         FIXTURE_REGULAR_CLASS, instance, literal, synthesized_layout,
     };
@@ -1312,26 +1313,20 @@ pub(super) mod tests {
         assert_eq!(emitted(&widget, HD).len(), 6);
     }
 
-    /// What the engine puts on screen over `scene` (8-bit sRGB): the quad's linear colour times
-    /// the HUD tint, blended in linear light with the scene, encoded by the sRGB surface.
-    fn on_screen(look: BackdropLook, tint: [f32; 3], scene: [f32; 3]) -> [f32; 3] {
-        let mut out = [0.0; 3];
-        for channel in 0..3 {
-            let quad = srgb_to_linear(look.colour[channel]) * tint[channel];
-            let behind = srgb_to_linear(scene[channel] as u8);
-            let blended = look.alpha * quad + (1.0 - look.alpha) * behind;
-            out[channel] = f32::from(linear_to_srgb_u8(blended));
-        }
-        out
+    /// What the engine puts on screen over `scene` (8-bit sRGB): the look's colour, untinted,
+    /// blended over the scene on display values.
+    fn on_screen(look: BackdropLook, scene: [f32; 3]) -> [f32; 3] {
+        std::array::from_fn(|channel| {
+            look.alpha * f32::from(look.colour[channel]) + (1.0 - look.alpha) * scene[channel]
+        })
     }
 
     #[test]
     fn the_measured_backdrop_lands_on_the_measured_interior_the_way_the_engine_blends() {
         const TOLERANCE_LEVELS: f32 = 4.0;
-        let tint = MEASURED.hud_colour.map(srgb_to_linear);
         for end in 0..2 {
             let scene = MEASURED.scene.map(|range| range[end]);
-            let shown = on_screen(OBSERVED.backdrop, tint, scene);
+            let shown = on_screen(OBSERVED.backdrop, scene);
             for channel in 0..3 {
                 let [low, high] = MEASURED.interior[channel];
                 assert!(
@@ -1346,14 +1341,13 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn the_rejected_srgb_space_fit_would_miss_the_measured_interior_in_the_engine() {
-        let tint = MEASURED.hud_colour.map(srgb_to_linear);
-        let rejected = BackdropLook {
-            colour: [12, 56, 11],
-            alpha: 0.68,
+    fn the_linear_light_fit_would_miss_the_measured_interior_on_display_values() {
+        let linear_light_fit = BackdropLook {
+            colour: [0, 69, 0],
+            alpha: 0.815,
         };
-        let shown = on_screen(rejected, tint, MEASURED.scene.map(|range| range[0]));
-        assert!(shown[0] > MEASURED.interior[0][1] + 10.0, "{shown:?}");
+        let shown = on_screen(linear_light_fit, MEASURED.scene.map(|range| range[0]));
+        assert!(shown[0] < MEASURED.interior[0][0] - 10.0, "{shown:?}");
     }
 
     /// The life of one line against the measured times, from the line's start: the frame is

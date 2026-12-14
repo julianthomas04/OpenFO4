@@ -20,13 +20,3 @@ fn apply_cinematic(picture: vec3<f32>, cinematic: vec4<f32>, tint: vec3<f32>) ->
 fn colour_lut_coordinate(display: vec3<f32>, size: f32) -> vec3<f32> {
     return (clamp(display, vec3<f32>(0.0), vec3<f32>(1.0)) * (size - 1.0) + 0.5) / size;
 }
-
-fn srgb_to_linear(srgb: vec3<f32>) -> vec3<f32> {
-    let c = clamp(srgb, vec3<f32>(0.0), vec3<f32>(1.0));
-    return select(pow((c + 0.055) / 1.055, vec3<f32>(2.4)), c / 12.92, c <= vec3<f32>(0.04045));
-}
-
-fn linear_to_srgb(linear: vec3<f32>) -> vec3<f32> {
-    let c = clamp(linear, vec3<f32>(0.0), vec3<f32>(1.0));
-    return select(1.055 * pow(c, vec3<f32>(1.0 / 2.4)) - 0.055, c * 12.92, c <= vec3<f32>(0.0031308));
-}

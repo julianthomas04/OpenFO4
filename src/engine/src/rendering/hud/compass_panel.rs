@@ -2,10 +2,11 @@
 //! `CompassBGHolder_mc`, which is authored hidden and holds a flat bitmap without gradient, filter,
 //! mask, colour transform or script. The original draws a panel over that rectangle natively: it
 //! darkens the world towards a dim HUD colour, more strongly the lower the row, blending in display
-//! bytes (the encoded values on screen) rather than in linear light. Its look enters as
-//! [`MEASURED`].
+//! bytes (the encoded values on screen) rather than in linear light, as the whole HUD does
+//! ([`super::pipeline`]). Its look enters as [`MEASURED`].
 
 use super::quad::{HudVertex, PxRect, UNTINTED};
+use crate::rendering::srgb::srgb_unit_to_linear;
 use crate::rendering::ui_colour::UiTint;
 
 /// How much the panel's alpha grows per stage pixel down: 0.0254, 95 % interval 0.0249..0.0257.
@@ -56,18 +57,18 @@ impl PanelLook {
         self.alpha_per_stage_row * (depth - self.ramp_start)
     }
 
-    /// The colour as display values from 0 to 1: the factor times the HUD colour's bytes.
+    /// The colour as linear light, as the HUD pipeline takes it: the factor times the HUD
+    /// colour's bytes, decoded, so the pipeline encodes it back to those display values.
     fn colour(self, tint: &UiTint) -> [f32; 3] {
         tint.srgb_bytes()
-            .map(|byte| f32::from(byte) / 255.0 * self.colour_factor)
+            .map(|byte| srgb_unit_to_linear(f32::from(byte) / 255.0 * self.colour_factor))
     }
 }
 
 /// Replaces `verts` with the panel over `frame`, the framebuffer rectangle of a clip
 /// `stage_height` stage pixels tall, on a target of `target` pixels. The colour reaches the shader
-/// untinted, as display values, so the panel must be drawn into a view without sRGB encoding to
-/// blend in display bytes; the alpha of the top and bottom edge is interpolated between them, which
-/// is the measured linear ramp, and the HUD opacity still applies.
+/// untinted; the alpha of the top and bottom edge is interpolated between them, which is the
+/// measured linear ramp, and the HUD opacity still applies.
 pub(super) fn emit(
     verts: &mut Vec<HudVertex>,
     frame: PxRect,
@@ -101,7 +102,7 @@ pub(super) fn emit(
 pub(super) mod tests {
     use super::*;
     use crate::rendering::hud::quad::recorded_rects;
-    use crate::rendering::srgb::srgb_to_linear;
+    use crate::rendering::srgb::{linear_to_srgb_unit, srgb_to_linear};
 
     const HUD_BYTES: [u8; 3] = [18, 255, 21];
     const FB: (u32, u32) = (1920, 1080);
@@ -174,8 +175,8 @@ pub(super) mod tests {
     fn the_colour_is_the_factor_times_the_hud_colour_in_display_values_untinted() {
         for vertex in panel(22.0) {
             let expected = HUD_BYTES.map(|byte| f32::from(byte) / 255.0 * COLOUR_FACTOR);
-            for (actual, expected) in vertex.color.into_iter().zip(expected) {
-                assert_near(actual, expected);
+            for (linear, expected) in vertex.color.into_iter().zip(expected) {
+                assert_near(linear_to_srgb_unit(linear), expected);
             }
             assert_eq!(vertex.tint_weight.to_bits(), UNTINTED.to_bits());
         }
@@ -189,10 +190,6 @@ pub(super) mod tests {
         }
     }
 
-    /// The surface format the GPU test draws into, and the view of it without sRGB encoding the
-    /// panel is drawn through.
-    const SURFACE: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
-    const DISPLAY: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
     /// A 4-pixel-wide strip of the panel at 1920 x 1080: 22 stage pixels are 33 rows.
     const STRIP: (u32, u32) = (4, 33);
     const STRIP_SCALE: f32 = 1.5;
@@ -200,9 +197,10 @@ pub(super) mod tests {
     /// The bytes of a [`STRIP`] that held `world` in every channel after the panel is drawn over
     /// it the way the HUD draws it.
     fn drawn_over(device: &wgpu::Device, queue: &wgpu::Queue, world: u8) -> Vec<u8> {
+        use crate::rendering::hud::pipeline::test_support::{SURFACE, drawn_on_display_view};
+        use crate::rendering::hud::pipeline::{HudColours, HudPipeline};
         use wgpu::util::DeviceExt;
-        let hud = crate::rendering::hud::pipeline::HudPipeline::new(device, SURFACE);
-        let pipeline = hud.for_format(device, DISPLAY, "hud_panel_test_pipeline");
+        let hud = HudPipeline::new(device, SURFACE, HudColours::Linear);
         let tint = hud.create_tint_bind_group(device, &hud_tint(1.0));
         let mut verts = Vec::new();
         let frame = PxRect {
@@ -224,52 +222,20 @@ pub(super) mod tests {
             contents: bytemuck::cast_slice(&verts),
             usage: wgpu::BufferUsages::VERTEX,
         });
-        let size = glam::UVec2::new(STRIP.0, STRIP.1);
-        let target = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("hud_panel_test_target"),
-            size: crate::rendering::gpu_test::extent(size),
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: SURFACE,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-            view_formats: &[DISPLAY],
-        });
-        let view = target.create_view(&wgpu::TextureViewDescriptor {
-            format: Some(DISPLAY),
-            ..Default::default()
-        });
         let level = f64::from(world) / 255.0;
-        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-        {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("hud_panel_test_pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &view,
-                    resolve_target: None,
-                    depth_slice: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color {
-                            r: level,
-                            g: level,
-                            b: level,
-                            a: 1.0,
-                        }),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None,
-                occlusion_query_set: None,
-                timestamp_writes: None,
-                multiview_mask: None,
-            });
-            pass.set_pipeline(&pipeline);
+        let background = wgpu::Color {
+            r: level,
+            g: level,
+            b: level,
+            a: 1.0,
+        };
+        let size = glam::UVec2::new(STRIP.0, STRIP.1);
+        drawn_on_display_view(device, queue, size, background, |pass| {
+            pass.set_pipeline(&hud.pipeline);
             pass.set_bind_group(0, &tint, &[]);
             pass.set_vertex_buffer(0, vertices.slice(..));
             pass.draw(0..verts.len() as u32, 0..1);
-        }
-        queue.submit(std::iter::once(encoder.finish()));
-        crate::rendering::gpu_test::read_mip(device, queue, &target, 0, size, 4)
+        })
     }
 
     /// out = (1 - a) * world + a * factor * HUD colour, all in display bytes, with the alpha of
