@@ -32,6 +32,15 @@ pub(super) struct LookedInto {
     pub(super) stealing: bool,
     /// The stack the list selects, by its row. Always a row of the contents while there is one.
     selected: usize,
+    /// The stack `selected` shows, which keeps the selection on it when the list reorders.
+    selected_stack: Option<ItemId>,
+}
+
+impl LookedInto {
+    fn select_row(&mut self, rows: &[&InventoryItem], row: usize) {
+        self.selected = row;
+        self.selected_stack = rows.get(row).map(|stack| stack.id);
+    }
 }
 
 /// The quick-loot state the sim owns.
@@ -172,12 +181,17 @@ impl SimWorld {
             .container_name(&aimed.base)
             .unwrap_or_default()
             .to_owned();
+        let selected_stack = self
+            .containers
+            .filled(&aimed.ref_key)
+            .and_then(|contents| list_rows(&contents.items).first().map(|stack| stack.id));
         Some(LookedInto {
             ref_key: aimed.ref_key,
             base: aimed.base,
             name,
             stealing: aimed.stealing,
             selected: 0,
+            selected_stack,
         })
     }
 
@@ -221,11 +235,11 @@ impl SimWorld {
         let Some(looked_into) = self.quick_loot.looked_into.as_mut() else {
             return false;
         };
-        let len = self
-            .containers
-            .filled(&looked_into.ref_key)
-            .map_or(0, |contents| contents.items.len());
-        let Some(last) = len.checked_sub(1) else {
+        let Some(contents) = self.containers.filled(&looked_into.ref_key) else {
+            return false;
+        };
+        let rows = list_rows(&contents.items);
+        let Some(last) = rows.len().checked_sub(1) else {
             return false;
         };
         let target = looked_into
@@ -235,14 +249,14 @@ impl SimWorld {
         if target == looked_into.selected {
             return false;
         }
-        looked_into.selected = target;
+        looked_into.select_row(&rows, target);
         self.quick_loot.changed();
         true
     }
 
     /// The player takes the selected stack of the container `ref_key`, which must be the one
     /// looked into: the units join the inventory as a pickup does, with its event, and the
-    /// selection stays on its row, or on the last one when the bottom stack went. On `Err` nothing
+    /// selection follows the list (see [`Self::container_contents_changed`]). On `Err` nothing
     /// changed.
     ///
     /// A take moves the whole stack (measured in the original, job `cl_quick`: a tap and a 1.2 s
@@ -306,12 +320,14 @@ impl SimWorld {
     }
 
     /// The contents of `ref_key` changed: when it is the container looked into, its selection stays
-    /// on its row, or on the last one when the bottom stack went, and the list shows anew.
+    /// on the stack it showed, wherever the list now puts that stack, and the list shows anew.
+    /// Assumption, unmeasured (vanilla not measured): when that stack is gone, the selection moves
+    /// to the row it held, or to the last row when the list is shorter.
     pub(super) fn container_contents_changed(&mut self, ref_key: &str) {
-        let rows = self
-            .containers
-            .filled(ref_key)
-            .map_or(0, |contents| contents.items.len());
+        let rows = match self.containers.filled(ref_key) {
+            Some(contents) => list_rows(&contents.items),
+            None => Vec::new(),
+        };
         let Some(looked_into) = self
             .quick_loot
             .looked_into
@@ -320,7 +336,11 @@ impl SimWorld {
         else {
             return;
         };
-        looked_into.selected = looked_into.selected.min(rows.saturating_sub(1));
+        let row = looked_into
+            .selected_stack
+            .and_then(|id| rows.iter().position(|stack| stack.id == id))
+            .unwrap_or_else(|| looked_into.selected.min(rows.len().saturating_sub(1)));
+        looked_into.select_row(&rows, row);
         self.quick_loot.changed();
     }
 }
@@ -707,6 +727,50 @@ pub(crate) mod tests {
         sim.take_selected(BIN_REF).unwrap();
 
         assert_eq!(held(&sim), [("Junk 01".to_owned(), 1)]);
+    }
+
+    /// A take of a stack other than the selected one takes the list from fifteen stacks to
+    /// fourteen, which orders it by type: the selection stays on the stack it showed.
+    #[test]
+    fn a_selection_stays_on_its_stack_when_a_take_elsewhere_reorders_the_list() {
+        let mut stock: Vec<(String, String, InventoryCategory, u32)> = (0..NAME_ORDER_FROM_STACKS
+            - 1)
+            .map(|index| {
+                (
+                    format!("0AB1{index:02}:Test.esm"),
+                    format!("Junk {index:02}"),
+                    InventoryCategory::Junk,
+                    1,
+                )
+            })
+            .collect();
+        stock.push((
+            "0AB1FF:Test.esm".to_owned(),
+            "Zed Pellet".to_owned(),
+            InventoryCategory::Ammo,
+            3,
+        ));
+        let borrowed: Vec<(&str, &str, InventoryCategory, u32)> = stock
+            .iter()
+            .map(|(key, name, category, count)| (key.as_str(), name.as_str(), *category, *count))
+            .collect();
+        let mut sim = world_with_stocked_bin(&borrowed);
+        sim.set_aimed_container(Some(aimed(BIN_REF, BIN)));
+        sim.move_quick_loot_selection(NAME_ORDER_FROM_STACKS as i32 - 1);
+        let junk_00 = sim
+            .quick_loot()
+            .unwrap()
+            .stacks
+            .iter()
+            .find(|stack| stack.name == "Junk 00")
+            .map(|stack| stack.id)
+            .unwrap();
+
+        sim.take_stack(BIN_REF, junk_00, 1).unwrap();
+
+        let list = sim.quick_loot().unwrap();
+        assert_eq!(list.stacks.len(), NAME_ORDER_FROM_STACKS - 1);
+        assert_eq!(list.stacks[list.selected].name, "Zed Pellet");
     }
 
     #[test]
