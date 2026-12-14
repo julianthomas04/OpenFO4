@@ -44,9 +44,10 @@ const FIRST_PERSON_FOV_RANGE: std::ops::RangeInclusive<f32> = 1.0..=179.0;
 /// The vertical field of view, in degrees, the first-person meshes (the viewmodel pass) are drawn
 /// with: [`FIRST_PERSON_MESH_FOV_BASE`], moved by the clips' `Camera Control` channel while the
 /// arm leads the field of view (`arm`: the Pip-Boy is anywhere but down; the channel ramps to
-/// -5.59 over its raise and back over the lower), and by the sprint widening otherwise. The world keeps its own field of view throughout, as
-/// vanilla's background does (capture `game-harness_selfanim-pipboy-timing-capture.md`: no change
-/// of scale while it is visible), and so does not move the meshes' when its setting differs.
+/// -5.59 over its raise and back over the lower), and by the sprint widening otherwise. The world
+/// keeps its own field of view throughout, as vanilla's background does (capture
+/// `game-harness_selfanim-pipboy-timing-capture.md`: no change of scale while it is visible), and
+/// so does not move the meshes' when its setting differs.
 pub(super) fn viewmodel_vertical_fov_degrees(
     sprint_fov_adjust_beth: f32,
     arm: Option<&FollowedView>,

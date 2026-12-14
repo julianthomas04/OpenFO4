@@ -1752,8 +1752,8 @@ mod tests {
 
     /// The look sway rises over the same number of frames at any frame rate in the original
     /// (hold-out capture, `self-animation_turn-reading-2.md` section 2: R22-30 / R22 = 1.30,
-    /// against 1.33 for one update per frame and 1.00 for updates per second). The damper's own step response reaches 90 % at its 13th update and peaks at
-    /// 1.21 times the input at its 30th.
+    /// against 1.33 for one update per frame and 1.00 for updates per second). The damper's own
+    /// step response reaches 90 % at its 13th update and peaks at 1.21 times the input at its 30th.
     #[test]
     fn the_look_damper_reaches_90_percent_after_13_drawn_frames_and_peaks_at_frame_30_at_any_frame_rate()
      {
