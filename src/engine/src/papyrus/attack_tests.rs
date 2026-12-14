@@ -119,7 +119,6 @@ fn the_property_parser_reads_the_shape_the_installer_writes() {
 /// `Door.Disable()` and `Door as ObjectReference` on a property naming a form the host has not
 /// registered before the attach.
 #[test]
-#[ignore = "attack: F3 property objects of unregistered forms have no native type"]
 fn a_property_object_answers_native_calls_and_casts_of_its_declared_type() {
     let builder = script("T")
         .parent("ObjectReference")
@@ -133,9 +132,10 @@ fn a_property_object_answers_native_calls_and_casts_of_its_declared_type() {
                 .op(Opcode::Cast, [id("cast"), id("::form")])
                 .method("Disable", id("::Door_var"), "::nonevar", vec![none()]),
         );
-    let properties =
-        parse_properties(r#"[{"name": "Door", "type": "object", "value": {"form": "door"}}]"#)
-            .unwrap();
+    let properties = parse_properties(
+        r#"[{"name": "Door", "type": "object", "value": {"form_key": "door", "alias": -1}}]"#,
+    )
+    .unwrap();
     let mut harness = harness([builder]);
     harness.attach_with(REF, "T", &properties);
 

@@ -271,8 +271,12 @@ impl DescribeObject for ObjectContext<'_> {
 }
 
 impl ObjectModel for ObjectContext<'_> {
-    /// The object as `target`: through the instance it is seen through, through the native type
-    /// chain of its form (kept as is), or through the first attached instance of that type.
+    /// The object as `target`: through the instance it is seen through, through the chain of the
+    /// known type of its form (kept as is), or through the first attached instance of that type.
+    ///
+    /// ASSUMED: a form known only by the type its properties declare fails a cast to a type that
+    /// derives from the declared one; that type is a lower bound, and the real type may or may
+    /// not derive from the target.
     fn cast_object(&mut self, object: ObjectValue, target: &Name) -> Option<ObjectValue> {
         let seen_through = object
             .instance
@@ -282,13 +286,13 @@ impl ObjectModel for ObjectContext<'_> {
             return Some(object);
         }
         let form = self.world.forms.get(object.form);
-        if let Some(native) = &form.native_type {
-            let native_extends = native == target
+        if let Some(known) = form.known_type() {
+            let known_extends = known == target
                 || self
                     .library
-                    .class(native)
+                    .class(known)
                     .is_ok_and(|class| class.extends(target));
-            if native_extends {
+            if known_extends {
                 return Some(object);
             }
         }
@@ -311,7 +315,8 @@ impl ObjectModel for ObjectContext<'_> {
 #[cfg(test)]
 mod tests {
     use crate::papyrus::opcode::Opcode;
-    use crate::papyrus::test_pex::{ObjectBuilder, func, id, script, string};
+    use crate::papyrus::properties::parse_properties;
+    use crate::papyrus::test_pex::{ObjectBuilder, func, id, none, script, string};
     use crate::papyrus::test_vm::{FunctionExt, Harness, REF, Scripts, harness, host_form, traces};
     use std::sync::{Arc, Mutex};
     use tracing_subscriber::Layer;
@@ -464,5 +469,59 @@ mod tests {
         harness.post("OnActivate", REF, &[chair]);
 
         assert_eq!(traces(&harness.run()), ["[Actor <npc>]", "None"]);
+    }
+
+    /// Casts the form `door`, known only from the properties `Thing` (declared `Form`) and
+    /// `Door` (declared `ObjectReference`), filled in the order `properties` names them, to `ty`.
+    fn cast_property_form_to(ty: &str, properties: [&str; 2]) -> Vec<String> {
+        let probe = script("Probe")
+            .parent("ObjectReference")
+            .variable("::Thing_var", "Form", none())
+            .variable("::Door_var", "ObjectReference", none())
+            .auto_property("Thing", "Form", "::Thing_var")
+            .auto_property("Door", "ObjectReference", "::Door_var")
+            .function(
+                func("OnInit")
+                    .local("seen", ty)
+                    .op(Opcode::Cast, [id("seen"), id("::Thing_var")])
+                    .trace(id("seen")),
+            );
+        let entries = properties.map(|name| {
+            format!(r#"{{"name": "{name}", "type": "object", "value": {{"form_key": "door", "alias": -1}}}}"#)
+        });
+        let properties = parse_properties(&format!("[{}]", entries.join(","))).unwrap();
+        let mut harness = Harness::new(hierarchy().add(probe));
+        harness.attach_with(REF, "Probe", &properties);
+        traces(&harness.run())
+    }
+
+    #[test]
+    fn a_property_form_takes_the_narrowest_declared_type_in_either_order() {
+        for order in [["Thing", "Door"], ["Door", "Thing"]] {
+            assert_eq!(
+                cast_property_form_to("ObjectReference", order),
+                ["[ObjectReference <door>]"],
+                "{order:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_property_form_casts_to_an_ancestor_of_its_declared_type() {
+        assert_eq!(
+            cast_property_form_to("Form", ["Thing", "Door"]),
+            ["[ObjectReference <door>]"]
+        );
+    }
+
+    #[test]
+    fn a_property_form_does_not_cast_below_its_declared_type() {
+        for ty in ["Actor", "Parent"] {
+            assert_eq!(
+                cast_property_form_to(ty, ["Thing", "Door"]),
+                ["None"],
+                "{ty}"
+            );
+        }
     }
 }

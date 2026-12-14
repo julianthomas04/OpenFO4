@@ -495,9 +495,9 @@ impl Machine {
     ///
     /// ASSUMED: an object value that is not seen through a script (a property filled from the
     /// attachment data, a form a native returned) still reaches the functions of the scripts
-    /// attached to the form. A form the host never reported reaches the native functions of the
-    /// type a property declares for it (a `Scene` property answers `IsPlaying`); a scripted
-    /// function would run without its instance, so it is not reached that way.
+    /// attached to the form. A form the host never reported reaches the functions of the type a
+    /// property declares for it, scripted ones included (a `Quest` property answers the scripted
+    /// `GetStageDone` of `Quest.pex`); they run without an instance like those of a native type.
     fn resolve_method(&mut self, object: ObjectValue, name: &Name) -> Option<Callee> {
         let world = &self.world;
         let in_instance = |id: InstanceId| {
@@ -520,16 +520,7 @@ impl Machine {
         {
             return Some(callee);
         }
-        let (type_name, natives_only) = match (&form.native_type, &form.declared_type) {
-            (Some(native), _) => (native.clone(), false),
-            (None, Some(declared)) => (declared.clone(), true),
-            (None, None) => return None,
-        };
-        let class = self.library.class(&type_name).ok()?;
-        let function = Rc::clone(class.default_functions.get(name)?);
-        if natives_only && !function.is_native {
-            return None;
-        }
+        let function = Rc::clone(self.known_class(object.form)?.default_functions.get(name)?);
         Some(Callee {
             function,
             instance: None,
@@ -537,11 +528,11 @@ impl Machine {
         })
     }
 
-    /// The class of the native type of a form, whose chain declares the functions and properties
+    /// The class of the known type of a form, whose chain declares the functions and properties
     /// every form of that type has, scripted or native.
-    fn native_class(&mut self, form: FormHandle) -> Option<Rc<ScriptClass>> {
-        let native_type = self.world.forms.get(form).native_type.clone()?;
-        self.library.class(&native_type).ok()
+    fn known_class(&mut self, form: FormHandle) -> Option<Rc<ScriptClass>> {
+        let known_type = self.world.forms.get(form).known_type()?.clone();
+        self.library.class(&known_type).ok()
     }
 
     fn call(
@@ -692,8 +683,8 @@ impl Machine {
         self.call(stack, target.callee(setter), vec![value], &discard, context)
     }
 
-    /// A property of an object, looked up like a method: through the instances of the form, then its native type chain. On
-    /// failure the error is logged and `dest` holds its default.
+    /// A property of an object, looked up like a method: through the instances of the form, then
+    /// the chain of its known type. On failure the error is logged and `dest` holds its default.
     fn resolve_property(
         &mut self,
         stack: &mut Stack,
@@ -723,7 +714,7 @@ impl Machine {
                 })
             });
         let found = in_instance.or_else(|| {
-            let property = Rc::clone(self.native_class(object.form)?.property(name)?);
+            let property = Rc::clone(self.known_class(object.form)?.property(name)?);
             Some(PropertyTarget {
                 property,
                 instance: None,

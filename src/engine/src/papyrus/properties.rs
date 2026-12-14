@@ -197,7 +197,9 @@ pub(crate) fn to_value(
         (PropertyValue::Object { form, .. }, _) => {
             let handle = forms.by_key(form);
             if let TypeRef::Object(declared) = ty {
-                forms.note_declared_type(handle, declared);
+                forms.note_declared_type(handle, declared, |ty, known| {
+                    library.class(ty).is_ok_and(|class| class.extends(known))
+                });
             }
             Value::Object(ObjectValue {
                 form: handle,

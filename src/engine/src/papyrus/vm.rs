@@ -248,7 +248,7 @@ mod tests {
         let mut harness = Harness::new(Scripts::with_base_types().add(builder));
         harness.attach_with(REF, "T", &properties);
 
-        assert_eq!(traces(&harness.run()), ["[Form <unknown>]"]);
+        assert_eq!(traces(&harness.run()), ["[ObjectReference <unknown>]"]);
     }
 
     #[test]

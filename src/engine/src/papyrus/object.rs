@@ -24,11 +24,19 @@ pub(crate) struct FormEntry {
     pub identity: HostIdentity,
     /// Unknown for forms that only appear in property values.
     pub native_type: Option<Name>,
-    /// The type a property holding the form declares, for forms the host never reported; only
-    /// native functions are reached through it.
+    /// The most derived type the properties holding the form declare. The real type of the form
+    /// is that type or derives from it.
     pub declared_type: Option<Name>,
     /// In attachment order.
     pub attached: Vec<InstanceId>,
+}
+
+impl FormEntry {
+    /// The type calls, property access and casts of the form go through: the native type the
+    /// host reported, else the type its properties declare.
+    pub fn known_type(&self) -> Option<&Name> {
+        self.native_type.as_ref().or(self.declared_type.as_ref())
+    }
 }
 
 #[derive(Default)]
@@ -114,10 +122,23 @@ impl FormTable {
         handle
     }
 
-    /// Remembers the type a property declares for the form, unless a type is known already.
-    pub fn note_declared_type(&mut self, handle: FormHandle, ty: &Name) {
+    /// Remembers the type a property declares for the form when it is the first one or narrower
+    /// than the one known; `narrows(ty, known)` tells whether `ty` derives from `known`.
+    ///
+    /// ASSUMED: of two declarations where neither derives from the other (a mistyped property)
+    /// the first one is kept.
+    pub fn note_declared_type(
+        &mut self,
+        handle: FormHandle,
+        ty: &Name,
+        narrows: impl FnOnce(&Name, &Name) -> bool,
+    ) {
         let entry = &mut self.entries[handle.0 as usize];
-        if entry.declared_type.is_none() {
+        let narrower = entry
+            .declared_type
+            .as_ref()
+            .is_none_or(|known| known != ty && narrows(ty, known));
+        if narrower {
             entry.declared_type = Some(ty.clone());
         }
     }
@@ -245,7 +266,7 @@ impl World {
 
 impl DescribeObject for World {
     /// ASSUMED: objects print as `[Type <form key>]`, the type being the script seen through or
-    /// the native type of the form.
+    /// the known type of the form.
     fn describe_object(&self, object: ObjectValue) -> String {
         let form = self.forms.get(object.form);
         let script = object
@@ -253,7 +274,7 @@ impl DescribeObject for World {
             .and_then(|id| self.instances.get(id))
             .map(|instance| instance.class.name.to_string());
         let type_name = script
-            .or_else(|| form.native_type.as_ref().map(ToString::to_string))
+            .or_else(|| form.known_type().map(ToString::to_string))
             .unwrap_or_else(|| "Form".to_owned());
         format!("[{type_name} <{}>]", form.identity.key)
     }

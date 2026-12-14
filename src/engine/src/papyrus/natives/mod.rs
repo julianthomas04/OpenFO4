@@ -180,7 +180,9 @@ mod tests {
     use crate::papyrus::test_pex::{
         FunctionBuilder, ObjectBuilder, boolean, float, func, id, int, none, script, string,
     };
-    use crate::papyrus::test_vm::{FunctionExt, Harness, REF, Scripts, host_form, identity};
+    use crate::papyrus::test_vm::{
+        FunctionExt, Harness, REF, Scripts, host_form, identity, traces,
+    };
     use crate::papyrus::value::Value;
     use crate::random::test_support::ScriptedRandom;
 
@@ -458,41 +460,55 @@ mod tests {
         );
     }
 
+    /// The shape of `V111BedScript` calling the scripted `GetStageDone` of `Quest.pex` on a
+    /// `Quest` property whose form the host never reported.
     #[test]
-    fn a_property_form_reaches_the_native_functions_of_its_declared_type() {
-        let scene = script("Scene")
+    fn a_property_form_reaches_the_functions_and_properties_of_its_declared_type() {
+        let quest = script("Quest")
             .parent("Form")
-            .function(func("IsPlaying").native().returns("Bool"))
-            .function(func("Describe").returns("String").ret(string("scripted")));
+            .function(func("IsRunning").native().returns("Bool"))
+            .function(
+                func("GetStageDone")
+                    .param("aiStage", "Int")
+                    .returns("Bool")
+                    .ret(boolean(true)),
+            )
+            .accessor_property(
+                "Priority",
+                "Int",
+                Some(func("Priority").returns("Int").ret(int(5))),
+                None,
+            );
         let user = on_init(
             func("OnInit")
-                .local("playing", "Bool")
-                .local("text", "String")
-                .method("IsPlaying", id("::Scene_var"), "playing", vec![])
-                .method("Describe", id("::Scene_var"), "text", vec![])
+                .local("running", "Bool")
+                .local("done", "Bool")
+                .local("priority", "Int")
+                .method("IsRunning", id("::Quest_var"), "running", vec![])
+                .method("GetStageDone", id("::Quest_var"), "done", vec![int(10)])
                 .op(
-                    crate::papyrus::opcode::Opcode::Assign,
-                    [id("result"), id("playing")],
-                ),
+                    crate::papyrus::opcode::Opcode::PropGet,
+                    [id("Priority"), id("::Quest_var"), id("priority")],
+                )
+                .trace(id("running"))
+                .trace(id("done"))
+                .trace(id("priority")),
         )
-        .variable("::Scene_var", "Scene", none())
-        .auto_property("TheScene", "Scene", "::Scene_var");
-        let mut harness = Harness::new(Scripts::with_base_types().add(scene).add(user));
+        .variable("::Quest_var", "Quest", none())
+        .auto_property("TheQuest", "Quest", "::Quest_var");
+        let mut harness = Harness::new(Scripts::with_base_types().add(quest).add(user));
         let properties = parse_properties(
-            r#"[{"name": "TheScene", "type": "object", "value": {"form_key": "scene", "alias": -1}}]"#,
+            r#"[{"name": "TheQuest", "type": "object", "value": {"form_key": "quest", "alias": -1}}]"#,
         )
         .unwrap();
         harness.attach_with(REF, "T", &properties);
 
-        let (_, result) = run(&mut harness);
+        let traced = traces(&harness.run());
 
         let stats = harness.vm.stats();
-        assert_eq!(result, Value::Bool(false));
-        assert_eq!(stats.unbound_natives.get("Scene.IsPlaying"), Some(&1));
-        assert_eq!(
-            stats.errors, 1,
-            "the scripted Describe has no instance to run in"
-        );
+        assert_eq!(traced, ["False", "True", "5"]);
+        assert_eq!(stats.unbound_natives.get("Quest.IsRunning"), Some(&1));
+        assert_eq!(stats.errors, 0);
     }
 
     #[test]
