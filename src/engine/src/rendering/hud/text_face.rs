@@ -5,6 +5,7 @@ use super::field_text::{ScreenMap, TextItem};
 use super::shadow;
 use crate::rendering::ui_colour::UiTint;
 use crate::ui_layout::scaleform_text::FieldGeometry;
+use crate::ui_layout::values::TextSetting;
 use crate::ui_layout::{TextKey, UiLayout, UiLayoutError};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -15,13 +16,29 @@ pub struct TextFace {
 }
 
 impl TextFace {
-    /// The field `key`, in the font class `font` when the movie's code sets one.
+    /// The field `key`, in the font class `font` when the movie's code sets one, showing text set
+    /// as HTML: in the format of its authored HTML run, letter spacing included.
     pub fn resolve(
         layout: &UiLayout,
         key: &TextKey,
         font: Option<&str>,
     ) -> Result<Self, UiLayoutError> {
-        let field = layout.get(key)?;
+        Self::resolve_set_as(layout, key, font, TextSetting::Html)
+    }
+
+    /// The field `key` showing text set the way `setting` says (see [`TextField::set_as`]). Use
+    /// [`TextSetting::Plain`] for a field whose text native code sets as plain text, where no
+    /// script call says how, and for one a script sets as plain text: its text then shows
+    /// without the letter spacing of the field's authored HTML run.
+    ///
+    /// [`TextField::set_as`]: crate::ui_layout::values::TextField::set_as
+    pub fn resolve_set_as(
+        layout: &UiLayout,
+        key: &TextKey,
+        font: Option<&str>,
+        setting: TextSetting,
+    ) -> Result<Self, UiLayoutError> {
+        let field = layout.get(key)?.set_as(setting);
         let font = font.unwrap_or(field.font.as_str());
         let colour = field.color.ok_or_else(|| {
             UiLayoutError::unresolved(key.movie, key.path, "the text field has no colour")
@@ -56,5 +73,73 @@ impl TextFace {
             max_height: None,
             clip: None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+    use crate::rendering::hud::field_text::extent_of;
+    use crate::rendering::ui_fonts::test_support as fonts;
+    use crate::ui_layout::test_support::{instance, layout_with_movie, movie_json, text_character};
+
+    const MOVIE: &str = "Fixture";
+    const FIELD: TextKey = TextKey::new(MOVIE, "Native_tf");
+    const SPACING: f32 = 4.0;
+    const TEXT: &str = "NATIVE";
+
+    /// A movie whose one field's initial HTML run carries a letter spacing of [`SPACING`].
+    fn layout() -> UiLayout {
+        let mut field = text_character([-2.0, -2.0, 402.0, 40.0]);
+        field["flags"]["html"] = json!(true);
+        field["htmlFormat"] = json!({"FONT.LETTERSPACING": SPACING});
+        let movie = movie_json(
+            MOVIE,
+            &json!({
+                "characters": {"10": field},
+                "instances": {"Native_tf": instance(10, "text", 0.0, 0.0)},
+            }),
+        );
+        layout_with_movie(MOVIE, &movie)
+    }
+
+    /// How wide [`TEXT`] shapes in `face`, or in `face` without letter spacing.
+    fn width(face: &TextFace, spacing: Option<f32>) -> f32 {
+        let geometry = FieldGeometry {
+            letter_spacing: spacing.unwrap_or(face.geometry.letter_spacing),
+            ..face.geometry
+        };
+        let map = ScreenMap {
+            origin: (0.0, 0.0),
+            scale: 1.0,
+        };
+        let tint = UiTint {
+            color: [1.0; 3],
+            opacity: 1.0,
+        };
+        let item = TextItem {
+            family: fonts::family(),
+            ..face.item(geometry, TEXT.to_owned(), map, &tint)
+        };
+        extent_of(&mut fonts::ui_fonts().font_system(), &item).width
+    }
+
+    #[test]
+    fn a_field_declared_as_set_as_plain_text_shapes_without_its_html_letter_spacing() {
+        let layout = layout();
+
+        let plain = TextFace::resolve_set_as(&layout, &FIELD, None, TextSetting::Plain).unwrap();
+        let undeclared = TextFace::resolve(&layout, &FIELD, None).unwrap();
+
+        let plain_advances = width(&undeclared, Some(0.0));
+        assert!((width(&plain, None) - plain_advances).abs() < 0.01);
+        let spaced = width(&undeclared, None);
+        let gaps = (TEXT.len() - 1) as f32;
+        assert!(
+            spaced - plain_advances >= SPACING * gaps - 0.5,
+            "spaced {spaced} against plain {plain_advances}"
+        );
     }
 }
