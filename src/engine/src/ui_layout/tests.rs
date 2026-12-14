@@ -2,7 +2,7 @@ use serde_json::json;
 
 use super::keys::{
     FlagKey, FontClassKey, KeyCheck, LiteralKey, MainTimelineKey, NumberKey, PlacementKey,
-    ShapeKey, StringKey, SymbolTimelineKey, TextKey, TimelineKey, TranslateKey,
+    ReferenceListKey, ShapeKey, StringKey, SymbolTimelineKey, TextKey, TimelineKey, TranslateKey,
 };
 use super::test_support::{
     FIXTURE_FONT_CLASS, assert_all_close, assert_close, font_config_json, instance,
@@ -54,6 +54,7 @@ fn fixture() -> UiLayout {
             },
             "constants": {"Shared.A.RATE": 0.65, "Shared.A.NAME": "x", "Shared.A.ON": true},
             "literals": {"Shared.A.run#go()": {"values": [1, 2]}},
+            "referenceLists": {"Shared.A.run#push(0)": ["firstMember", "secondMember"]},
             "unresolved": {"Shared.A.COMPUTED": "computed from an expression",
                            "Bar/Twice": "2 instances are named 'Twice' at frame 1"},
         }),
@@ -187,6 +188,31 @@ fn a_family_with_several_styles_has_no_unambiguous_metrics() {
     let layout = UiLayout::from_documents(&translate_json(), &fonts.to_string(), &[]).unwrap();
     let error = layout.family_metrics("Fixture Sans").unwrap_err();
     assert!(error.to_string().contains("several styles"), "{error}");
+}
+
+#[test]
+fn a_reference_list_gives_its_names_in_order_and_holds_its_count() {
+    let layout = fixture();
+    let names = ReferenceListKey::new(MOVIE, "Shared.A.run#push(0)", 2);
+
+    assert_eq!(
+        layout.reference_list(&names).unwrap(),
+        ["firstMember", "secondMember"]
+    );
+    assert!(matches!(
+        layout.reference_list(&ReferenceListKey::new(MOVIE, names.path, 3)),
+        Err(UiLayoutError::CountMismatch {
+            expected: 3,
+            actual: 2,
+            ..
+        })
+    ));
+    let missing = ReferenceListKey::new(MOVIE, "Shared.A.run#pop(0)", 1);
+    assert!(matches!(
+        layout.reference_list(&missing),
+        Err(UiLayoutError::MissingKey { .. })
+    ));
+    assert_eq!(missing.failures(&layout).len(), 1);
 }
 
 #[test]

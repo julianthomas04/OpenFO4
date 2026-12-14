@@ -368,6 +368,28 @@ impl Movie {
         Err(self.missing(key, "literal list", nearby))
     }
 
+    pub fn reference_list(&self, key: &str, expected: usize) -> Result<&[String], UiLayoutError> {
+        if let Some(names) = self.document.reference_lists.get(key) {
+            if names.len() != expected {
+                return Err(UiLayoutError::CountMismatch {
+                    movie: self.name.clone(),
+                    key: key.to_owned(),
+                    expected,
+                    actual: names.len(),
+                });
+            }
+            return Ok(names);
+        }
+        if let Some(reason) = self.document.unresolved.get(key) {
+            return Err(self.unresolved(key, reason));
+        }
+        let method = key.rfind('#').map_or(key, |hash| &key[..=hash]);
+        let nearby = nearest(self.document.reference_lists.keys(), |other| {
+            other.starts_with(method)
+        });
+        Err(self.missing(key, "reference list", nearby))
+    }
+
     pub fn wrong_scalar(
         &self,
         key: &str,

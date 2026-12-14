@@ -294,6 +294,34 @@ impl LiteralKey {
     }
 }
 
+/// The ordered names a call receives, `Class.method#signature`, whose length must equal `count`.
+#[derive(Clone, Copy)]
+pub struct ReferenceListKey {
+    pub movie: &'static str,
+    pub path: &'static str,
+    pub count: usize,
+}
+
+impl ReferenceListKey {
+    pub const fn new(movie: &'static str, path: &'static str, count: usize) -> Self {
+        Self { movie, path, count }
+    }
+}
+
+impl KeyCheck for ReferenceListKey {
+    fn failures(&self, layout: &UiLayout) -> Vec<UiLayoutError> {
+        layout.reference_list(self).err().into_iter().collect()
+    }
+
+    fn declare(&self, out: &mut Vec<Declaration>) {
+        out.push(Declaration {
+            movie: self.movie,
+            path: self.path,
+            kind: DeclaredKind::References { count: self.count },
+        });
+    }
+}
+
 /// What a declared key asks the layout for; lets tests build a layout that satisfies a group.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DeclaredKind {
@@ -312,6 +340,7 @@ pub enum DeclaredKind {
     FontClass,
     Bounds,
     Literal { count: usize, scalar: ScalarKind },
+    References { count: usize },
     Label { label: &'static str, symbol: bool },
 }
 

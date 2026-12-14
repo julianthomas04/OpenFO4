@@ -303,6 +303,9 @@ pub fn synthesized_documents(
                 };
                 movie["literals"][path] = json!({"values": vec![value; count]});
             }
+            DeclaredKind::References { count } => {
+                movie["referenceLists"][path] = json!(vec![path; count]);
+            }
             DeclaredKind::MainTimeline
             | DeclaredKind::Stage
             | DeclaredKind::Translate

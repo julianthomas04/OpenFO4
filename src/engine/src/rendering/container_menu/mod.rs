@@ -8,7 +8,8 @@
 //! (`layout`), the panes' frames from `RepositionUpperBracketBars` (`frame`), the headers and
 //! filters from `FilterInfoA` and `UpdateHeaderText` (`filters`), the weight and caps line from
 //! `UpdateEncumbranceAndCaps` (`texts`), the hint bar from the constructor's `BSButtonHintData`
-//! and the getters' labels (`hints`), the quantity menu from the `Shared.AS3.QuantityMenu` symbol
+//! and the getters' labels in the order `PopulateButtonBar` hands the hints over (`hints`), the
+//! quantity menu from the `Shared.AS3.QuantityMenu` symbol
 //! (`quantity`), the item card from the `Components.ItemCard` symbols scaled across by the
 //! constructor's `ItemCard_mc.scaleX` (`screen`), the opening fade from the menu clip's track,
 //! and the interface sounds the script plays by name (`sounds`).

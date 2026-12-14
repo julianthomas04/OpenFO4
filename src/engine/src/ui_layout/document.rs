@@ -61,6 +61,10 @@ pub struct MovieDocument {
     pub instances: HashMap<String, InstanceDocument>,
     pub constants: HashMap<String, Scalar>,
     pub literals: HashMap<String, LiteralDocument>,
+    /// The ordered names a call receives, `Class.method#signature`: the members or functions the
+    /// script passes where a literal list holds constants.
+    #[serde(default)]
+    pub reference_lists: HashMap<String, Vec<String>>,
     pub unresolved: HashMap<String, String>,
     #[serde(default)]
     pub super_classes: HashMap<String, String>,
