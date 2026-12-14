@@ -460,6 +460,29 @@ namespace InstallerTests
             return record;
         }
 
+        public Quest AddQuest(string editorId, Action<Quest> configure)
+        {
+            var record = _mod.Quests.AddNew(editorId);
+            configure(record);
+            Register(editorId, record.FormKey);
+            return record;
+        }
+
+        public Message AddMessage(string editorId, Action<Message> configure)
+        {
+            var record = _mod.Messages.AddNew(editorId);
+            configure(record);
+            Register(editorId, record.FormKey);
+            return record;
+        }
+
+        public LocationReferenceType AddLocationReferenceType(string editorId)
+        {
+            var record = _mod.LocationReferenceTypes.AddNew(editorId);
+            Register(editorId, record.FormKey);
+            return record;
+        }
+
         public Global AddGlobal(string editorId, Func<IFallout4Mod, Global> create)
         {
             var record = create(_mod);

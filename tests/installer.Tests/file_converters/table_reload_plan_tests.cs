@@ -177,14 +177,14 @@ namespace InstallerTests
         public void AllJobs_EachWritesAtLeastOneTable() =>
             Assert.All(ESMLoader.AllJobs, job => Assert.NotEmpty(job.Tables));
 
-        // Only the jobs that fill link tables from records other jobs own (cells, locations, worldspaces, regions) own no
+        // Only the jobs that fill link tables from records other jobs own (cells, locations, worldspaces, regions, placed references) own no
         // records rows: claiming those record types would let their reload delete the rows of CellsJob and the others.
         [Fact]
-        public void AllJobs_OnlyTheMusicLinkJobsOwnNoRecordType()
+        public void AllJobs_OnlyTheLinkJobsOwnNoRecordType()
         {
             var withoutRecords = ESMLoader.AllJobs.Where(job => job.RecordTypes.Length == 0).SelectMany(job => job.Tables).Order(StringComparer.Ordinal);
 
-            Assert.Equal(["cell_places", "location_music", "region_areas", "region_music", "worldspace_music"], withoutRecords);
+            Assert.Equal(["cell_places", "location_music", "placed_location_ref_types", "region_areas", "region_music", "worldspace_music"], withoutRecords);
         }
 
         [Fact]
