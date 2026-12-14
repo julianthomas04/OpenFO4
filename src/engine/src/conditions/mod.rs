@@ -8,13 +8,20 @@
 use crate::assets::db::conditions::{Comparand, CompareOp, Condition};
 
 mod context;
+mod subject;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
 
 pub use context::{
     ConditionContext, FreshWorldContext, GAME_DAYS_PASSED_EDITOR_ID, GAME_HOUR_EDITOR_ID, GameTime,
-    GlobalEntry, global_entries,
+    GlobalEntry, PLAYER_BASE, PLAYER_REF, global_entries,
 };
+pub use subject::{
+    GET_DEAD, GET_IN_FACTION, GET_IS_ID, GET_IS_RACE, GET_IS_SEX, GET_IS_VOICE_TYPE,
+    GET_VM_SCRIPT_VARIABLE, HAS_KEYWORD, HAS_REF_TYPE, IS_LINKED_TO, LOCATION_HAS_KEYWORD,
+    LOCATION_HAS_REF_TYPE, RunOn, Subject, Unbound,
+};
+use subject::{form_param, run_on_target, subject_function_value};
 
 pub const GET_CURRENT_TIME: u16 = 18;
 pub const GET_QUEST_RUNNING: u16 = 56;
@@ -52,6 +59,29 @@ pub enum ConditionError {
     UnknownGlobal(String),
     #[error("condition function {function} reads script variable {variable}, which has no answer")]
     ScriptVariableUnanswered { function: u16, variable: String },
+    /// The run-on value names nothing bound, or something of the wrong kind for the function.
+    #[error("condition function {function} has nothing of its kind to run on (run-on {run_on})")]
+    NoSubject { function: u16, run_on: u8 },
+    #[error(
+        "condition function {function} names alias {alias}, which holds no single reference or location"
+    )]
+    EmptyAlias { function: u16, alias: u32 },
+}
+
+/// A condition that could not be answered, which counts as not passed.
+#[derive(Debug, PartialEq)]
+pub struct Unanswered {
+    pub function: u16,
+    pub error: ConditionError,
+}
+
+/// The result of a condition list where each unanswered condition counts as not passed and the
+/// OR and AND grouping decides the rest.
+#[derive(Debug, Default, PartialEq)]
+pub struct Evaluation {
+    pub passed: bool,
+    /// In list order.
+    pub unanswered: Vec<Unanswered>,
 }
 
 #[allow(
@@ -92,9 +122,48 @@ fn flag_value(answer: Option<bool>, function: u16) -> Result<f32, ConditionError
         .ok_or(ConditionError::UnsupportedFunction(function))
 }
 
+/// The reference other than the player a player-place function runs on; `None` reads the player,
+/// which is also how a run-on value this evaluator does not resolve has always been read.
+fn other_reference<'a>(condition: &'a Condition, run_on: &'a dyn RunOn) -> Option<&'a str> {
+    match run_on_target(condition, run_on) {
+        Ok(Subject::Reference(reference)) if reference != PLAYER_REF => Some(reference),
+        _ => None,
+    }
+}
+
 fn function_value(
     condition: &Condition,
     ctx: &dyn ConditionContext,
+    run_on: &dyn RunOn,
+) -> Result<f32, ConditionError> {
+    if let Some(value) = subject_function_value(condition, ctx, run_on) {
+        return value;
+    }
+    let function = condition.function;
+    if let Some(reference) = other_reference(condition, run_on) {
+        return match function {
+            GET_IN_CELL => flag_value(
+                ctx.reference_in_cell(reference, quest_param(condition)?),
+                function,
+            ),
+            GET_IN_CURRENT_LOCATION => flag_value(
+                ctx.reference_in_location(reference, form_param(condition, run_on)?),
+                function,
+            ),
+            IS_IN_INTERIOR | GET_IN_WORLDSPACE => {
+                Err(ConditionError::UnsupportedFunction(function))
+            }
+            _ => player_function_value(condition, ctx, run_on),
+        };
+    }
+    player_function_value(condition, ctx, run_on)
+}
+
+/// The functions with no subject, and the player-place functions read on the player.
+fn player_function_value(
+    condition: &Condition,
+    ctx: &dyn ConditionContext,
+    run_on: &dyn RunOn,
 ) -> Result<f32, ConditionError> {
     match condition.function {
         GET_CURRENT_TIME => Ok(ctx.game_hour()),
@@ -142,7 +211,7 @@ fn function_value(
         ),
         GET_IN_CELL => flag_value(ctx.in_cell(quest_param(condition)?), GET_IN_CELL),
         GET_IN_CURRENT_LOCATION => flag_value(
-            ctx.in_current_location(quest_param(condition)?),
+            ctx.in_current_location(form_param(condition, run_on)?),
             GET_IN_CURRENT_LOCATION,
         ),
         GET_QUEST_COMPLETED => flag_value(
@@ -162,21 +231,22 @@ fn compare_value(condition: &Condition, ctx: &dyn ConditionContext) -> Result<f3
     }
 }
 
-fn evaluate_one(condition: &Condition, ctx: &dyn ConditionContext) -> Result<bool, ConditionError> {
-    let left = function_value(condition, ctx)?;
+fn evaluate_one(
+    condition: &Condition,
+    ctx: &dyn ConditionContext,
+    run_on: &dyn RunOn,
+) -> Result<bool, ConditionError> {
+    let left = function_value(condition, ctx, run_on)?;
     let right = compare_value(condition, ctx)?;
     Ok(holds(condition.op, left, right))
 }
 
-/// An empty list is true.
-pub fn evaluate(
-    conditions: &[Condition],
-    ctx: &dyn ConditionContext,
-) -> Result<bool, ConditionError> {
+/// Joins the per-condition results by the OR and AND grouping; an empty list is true.
+fn grouped(conditions: &[Condition], mut holds: impl FnMut(&Condition) -> bool) -> bool {
     let mut all_blocks = true;
     let mut block = false;
     for condition in conditions {
-        block |= evaluate_one(condition, ctx)?;
+        block |= holds(condition);
         if !condition.or_flag {
             all_blocks &= block;
             block = false;
@@ -185,7 +255,46 @@ pub fn evaluate(
     if conditions.last().is_some_and(|last| last.or_flag) {
         all_blocks &= block;
     }
-    Ok(all_blocks)
+    all_blocks
+}
+
+/// With nothing bound; the first condition that cannot be answered is the error. An empty list
+/// is true.
+pub fn evaluate(
+    conditions: &[Condition],
+    ctx: &dyn ConditionContext,
+) -> Result<bool, ConditionError> {
+    let mut first_error = None;
+    let passed = grouped(conditions, |condition| {
+        if first_error.is_some() {
+            return false;
+        }
+        evaluate_one(condition, ctx, &Unbound).unwrap_or_else(|error| {
+            first_error = Some(error);
+            false
+        })
+    });
+    first_error.map_or(Ok(passed), Err)
+}
+
+/// With the run-on bindings; a condition that cannot be answered counts as not passed for itself
+/// only, so an OR sibling can still pass its block. Every condition is evaluated.
+pub fn evaluate_on(
+    conditions: &[Condition],
+    ctx: &dyn ConditionContext,
+    run_on: &dyn RunOn,
+) -> Evaluation {
+    let mut unanswered = Vec::new();
+    let passed = grouped(conditions, |condition| {
+        evaluate_one(condition, ctx, run_on).unwrap_or_else(|error| {
+            unanswered.push(Unanswered {
+                function: condition.function,
+                error,
+            });
+            false
+        })
+    });
+    Evaluation { passed, unanswered }
 }
 
 #[cfg(test)]
@@ -465,5 +574,173 @@ mod tests {
                 expected: "a record"
             })
         );
+    }
+
+    /// A fresh world that knows one reference's base and one link, and answers script variables
+    /// on that reference.
+    struct KnownReference(FreshWorldContext);
+
+    const REFERENCE: &str = "000901:Test.esm";
+    const BASE: &str = "000C01:Test.esm";
+    const TARGET: &str = "000902:Test.esm";
+
+    impl ConditionContext for KnownReference {
+        fn game_hour(&self) -> f32 {
+            self.0.game_hour()
+        }
+        fn global(&self, key: &str) -> Option<f32> {
+            self.0.global(key)
+        }
+        fn quest_running(&self, quest: &str) -> bool {
+            self.0.quest_running(quest)
+        }
+        fn quest_stage(&self, quest: &str) -> i32 {
+            self.0.quest_stage(quest)
+        }
+        fn stage_done(&self, quest: &str, stage: i32) -> bool {
+            self.0.stage_done(quest, stage)
+        }
+        fn vm_quest_variable(&self, quest: &str, variable: &str) -> Option<f32> {
+            self.0.vm_quest_variable(quest, variable)
+        }
+        fn is_first_person(&self) -> bool {
+            self.0.is_first_person()
+        }
+        fn has_silent_running_perk(&self) -> bool {
+            self.0.has_silent_running_perk()
+        }
+        fn is_in_interior(&self) -> Option<bool> {
+            self.0.is_in_interior()
+        }
+        fn reference_base(&self, reference: &str) -> Option<&str> {
+            (reference == REFERENCE).then_some(BASE)
+        }
+        fn reference_linked_to(
+            &self,
+            reference: &str,
+            target: &str,
+            keyword: Option<&str>,
+        ) -> Option<bool> {
+            Some(reference == REFERENCE && target == TARGET && keyword.is_none())
+        }
+        fn vm_script_variable(&self, reference: &str, script: &str, variable: &str) -> Option<f32> {
+            (reference == REFERENCE && script == "s" && variable == "v").then_some(7.0)
+        }
+    }
+
+    /// Binds the subject and alias 3.
+    struct Bound {
+        subject: Option<&'static str>,
+        alias_three: Option<&'static str>,
+    }
+
+    impl RunOn for Bound {
+        fn subject(&self) -> Option<Subject<'_>> {
+            self.subject.map(Subject::Reference)
+        }
+        fn alias(&self, alias_id: u32) -> Option<Subject<'_>> {
+            (alias_id == 3)
+                .then_some(self.alias_three?)
+                .map(Subject::Reference)
+        }
+    }
+
+    fn is_id(base: &str) -> Condition {
+        with_params(
+            condition(GET_IS_ID, CompareOp::Equal, Comparand::Value(1.0)),
+            record_param(base),
+            ConditionParam::default(),
+        )
+    }
+
+    fn known() -> KnownReference {
+        KnownReference(clock(0.0))
+    }
+
+    #[test]
+    fn a_subject_function_reads_the_bound_subject_and_the_player_unbound() {
+        let bound = Bound {
+            subject: Some(REFERENCE),
+            alias_three: None,
+        };
+
+        assert!(evaluate_on(&[is_id(BASE)], &known(), &bound).passed);
+        assert_eq!(
+            evaluate(&[is_id(BASE)], &known()),
+            Err(ConditionError::UnsupportedFunction(GET_IS_ID))
+        );
+    }
+
+    #[test]
+    fn run_on_quest_alias_reads_the_alias_parameter_three_names() {
+        const RUN_ON_QUEST_ALIAS: u8 = 5;
+        let on_alias = Condition {
+            run_on: RUN_ON_QUEST_ALIAS,
+            param3: Some(3),
+            ..is_id(BASE)
+        };
+        let bound = Bound {
+            subject: None,
+            alias_three: Some(REFERENCE),
+        };
+
+        assert!(evaluate_on(&[on_alias], &known(), &bound).passed);
+    }
+
+    #[test]
+    fn a_reference_parameter_names_an_alias_when_the_condition_uses_aliases() {
+        const USES_ALIASES: u32 = 2;
+        let linked = Condition {
+            flags: USES_ALIASES,
+            ..with_params(
+                condition(IS_LINKED_TO, CompareOp::Equal, Comparand::Value(1.0)),
+                number_param(3),
+                ConditionParam::default(),
+            )
+        };
+        let bound = Bound {
+            subject: Some(REFERENCE),
+            alias_three: Some(TARGET),
+        };
+
+        assert!(evaluate_on(&[linked], &known(), &bound).passed);
+    }
+
+    #[test]
+    fn a_script_variable_is_read_on_the_reference_the_condition_names() {
+        const RUN_ON_REFERENCE: u8 = 2;
+        let variable = Condition {
+            run_on: RUN_ON_REFERENCE,
+            reference: Some(REFERENCE.into()),
+            ..with_params(
+                condition(
+                    GET_VM_SCRIPT_VARIABLE,
+                    CompareOp::Equal,
+                    Comparand::Value(7.0),
+                ),
+                text_param("s"),
+                text_param("v"),
+            )
+        };
+
+        assert!(evaluate(&[variable], &known()).unwrap());
+    }
+
+    #[test]
+    fn an_unanswered_condition_fails_only_itself_and_is_reported() {
+        let unanswered = condition(47, CompareOp::Equal, Comparand::Value(1.0));
+        let conditions = [or(unanswered), time(CompareOp::Equal, 1.0)];
+
+        let evaluation = evaluate_on(&conditions, &clock(1.0), &Unbound);
+
+        assert!(evaluation.passed);
+        assert_eq!(
+            evaluation.unanswered,
+            [Unanswered {
+                function: 47,
+                error: ConditionError::UnsupportedFunction(47)
+            }]
+        );
+        assert!(!evaluate_on(&conditions, &clock(2.0), &Unbound).passed);
     }
 }

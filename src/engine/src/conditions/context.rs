@@ -76,7 +76,71 @@ pub trait ConditionContext {
     fn quest_completed(&self, _quest: &str) -> Option<bool> {
         None
     }
+
+    // What a condition asks about the reference or location it runs on. Each answers `None`
+    // where the context does not know, which leaves the condition unanswered rather than guessed.
+
+    /// The base form the reference places.
+    fn reference_base(&self, _reference: &str) -> Option<&str> {
+        None
+    }
+    /// Whether the reference stands for this location reference type.
+    fn reference_has_ref_type(&self, _reference: &str, _ref_type: &str) -> Option<bool> {
+        None
+    }
+    /// Whether the reference links to `target`, through the link with `keyword` (`None` for the
+    /// link without a keyword).
+    fn reference_linked_to(
+        &self,
+        _reference: &str,
+        _target: &str,
+        _keyword: Option<&str>,
+    ) -> Option<bool> {
+        None
+    }
+    fn reference_dead(&self, _reference: &str) -> Option<bool> {
+        None
+    }
+    fn reference_has_keyword(&self, _reference: &str, _keyword: &str) -> Option<bool> {
+        None
+    }
+    /// Whether the reference's current location is this location or one of its descendants.
+    fn reference_in_location(&self, _reference: &str, _location: &str) -> Option<bool> {
+        None
+    }
+    fn reference_in_cell(&self, _reference: &str, _cell: &str) -> Option<bool> {
+        None
+    }
+    /// For a reference that is no actor: `Some(false)` where the context knows that.
+    fn actor_in_faction(&self, _reference: &str, _faction: &str) -> Option<bool> {
+        None
+    }
+    fn actor_has_voice_type(&self, _reference: &str, _voice_type: &str) -> Option<bool> {
+        None
+    }
+    fn actor_is_race(&self, _reference: &str, _race: &str) -> Option<bool> {
+        None
+    }
+    fn actor_is_female(&self, _reference: &str) -> Option<bool> {
+        None
+    }
+    fn location_has_keyword(&self, _location: &str, _keyword: &str) -> Option<bool> {
+        None
+    }
+    /// Whether a reference of this type stands in the location.
+    fn location_has_ref_type(&self, _location: &str, _ref_type: &str) -> Option<bool> {
+        None
+    }
+    /// The entries of a form list; `None` for a form that is no known form list.
+    fn form_list(&self, _form: &str) -> Option<&[String]> {
+        None
+    }
 }
+
+/// The player's reference.
+pub const PLAYER_REF: &str = "000014:Fallout4.esm";
+/// The player's base record.
+pub const PLAYER_BASE: &str = "000007:Fallout4.esm";
 
 #[derive(Debug, Clone)]
 pub struct GlobalEntry {
