@@ -3102,11 +3102,19 @@ mod contact_pass_pairs {
     }
 
     fn arm_for_sleep(context: &mut PhysicsContext, body: RigidBodyHandle) {
+        arm_all_for_sleep(context, &[body]);
+    }
+
+    /// Steps first and arms afterwards, so that a body armed early does not fall asleep while the
+    /// context steps for the next one.
+    fn arm_all_for_sleep(context: &mut PhysicsContext, bodies: &[RigidBodyHandle]) {
         for _ in 0..5 {
             context.world.step_with_events(&(), &());
         }
-        let activation = context.world.bodies[body].activation_mut();
-        activation.time_since_can_sleep = activation.time_until_sleep;
+        for &body in bodies {
+            let activation = context.world.bodies[body].activation_mut();
+            activation.time_since_can_sleep = activation.time_until_sleep;
+        }
         context.dirty = true;
     }
 
@@ -3197,5 +3205,42 @@ mod contact_pass_pairs {
         context.fold();
 
         assert!(!is_armed(&context, body));
+    }
+
+    #[test]
+    fn only_the_body_that_lost_its_support_loses_its_timer_among_armed_neighbours() {
+        let mut context = sleeping_context();
+        support(&mut context, -4.0, 1.0);
+        let middle_support = support(&mut context, 0.0, 1.0);
+        support(&mut context, 4.0, 1.0);
+        let bodies = [-4.0, 0.0, 4.0].map(|x| body_on_the_plane(&mut context, &[x]));
+        arm_all_for_sleep(&mut context, &bodies);
+
+        context.world.remove_collider(middle_support);
+        support(&mut context, 0.0, 1.0);
+        context.fold();
+
+        let armed = bodies.map(|body| is_armed(&context, body));
+        assert_eq!(armed, [true, false, true]);
+    }
+
+    #[test]
+    fn two_armed_bodies_resting_on_each_other_keep_their_timers_through_a_pass_that_changes_no_contact()
+     {
+        let mut context = sleeping_context();
+        support(&mut context, 0.0, 10.0);
+        let lower = body_on_the_plane(&mut context, &[0.0]);
+        let upper = context
+            .world
+            .insert_body(RigidBodyBuilder::dynamic().translation(Vector::new(0.0, 1.5, 0.0)));
+        context.world.insert_collider(
+            ColliderBuilder::cuboid(0.5, 0.5, 0.5).density(1.0),
+            Some(upper),
+        );
+        arm_all_for_sleep(&mut context, &[lower, upper]);
+
+        context.fold();
+
+        assert!(is_armed(&context, lower) && is_armed(&context, upper));
     }
 }
