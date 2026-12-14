@@ -1,6 +1,11 @@
 //! The seam between the engine and the Papyrus virtual machine: scripted references stream in
 //! and out, the player activates them, and the effects scripts make come back as engine actions.
-//! The machine is `Rc`-based, so this lives on the main thread only.
+//!
+//! The machine is `Rc`-based and never leaves the thread that runs the frame: `State` holds the
+//! [`ScriptLink`], which is `Send` and moves with `State` from the startup thread, and the platform
+//! app builds the [`ScriptVm`] on its own thread from the link's [`ScriptSetup`] and lends it to
+//! every update. Everything the engine tells the scripts between two updates waits in the link's
+//! queue; the update feeds the queue into the machine within the frame's script budget.
 //!
 //! Script state lives for the session. A reference's scripts are attached the first time its
 //! cell is drawn and stay attached when the cell leaves: leaving posts `OnUnload` and
@@ -11,6 +16,8 @@ mod host;
 mod panel;
 mod state_hooks;
 
+use std::cell::Cell;
+use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -53,20 +60,59 @@ pub(crate) enum EngineAction {
     DefaultActivation(String),
 }
 
-/// The machine, movable with `State` from the startup thread to the main thread.
-struct OwnedVm(ScriptVm);
+/// What the machine is built from: `Send`, so it can travel with `State` and be turned into a
+/// machine on the thread that runs the frame.
+pub(crate) struct ScriptSetup {
+    source: Box<dyn ScriptSource + Send>,
+    random: Box<dyn RandomSource + Send>,
+}
 
-// SAFETY: `ScriptVm` is not `Send` only because of the `Rc`s inside it. Every one of them stays
-// inside the machine: its API hands out owned strings and form values that come back into it,
-// and its script source and random source are `Send` (see `ScriptLink::new`). A machine moved to
-// another thread as a whole therefore leaves no `Rc` clone behind on the old one.
-unsafe impl Send for OwnedVm {}
+/// The native types every placed reference's scripts extend: linked when the machine starts, so
+/// the first cell's first attach does not link them inside a frame.
+const PRELOADED_SCRIPTS: [&str; 2] = ["ObjectReference", "Actor"];
+
+impl ScriptSetup {
+    pub(crate) fn start(self) -> ScriptVm {
+        let mut vm = ScriptVm::with_boxed_source(self.source, self.random);
+        for name in PRELOADED_SCRIPTS {
+            if let Err(error) = vm.preload(name) {
+                tracing::warn!(target: LOG_TARGET, "the script {name} cannot be preloaded: {error}");
+            }
+        }
+        vm
+    }
+}
+
+/// An event argument the machine turns into a value when the event reaches it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum EventArg {
+    /// The reference with this key, typed as the scripts know it.
+    Form(String),
+}
+
+/// Work for the machine, in the order the engine asked for it.
+enum Work {
+    /// Attach the scripts the cell names for `key`; their `OnInit` runs next.
+    Attach { cell: Arc<CellScripts>, key: String },
+    Post {
+        event: &'static str,
+        key: String,
+        args: Vec<EventArg>,
+    },
+}
 
 pub(crate) struct ScriptLink {
-    /// `None` when the install has no script data: scripts stay off.
-    vm: Option<OwnedVm>,
+    /// `false` when the install has no script data: scripts stay off.
+    enabled: bool,
+    /// Taken by the platform app, which builds the machine from it.
+    setup: Option<ScriptSetup>,
     world: ScriptWorld,
+    queue: VecDeque<Work>,
     budget: Duration,
+    /// The machine's statistics as of the last update, for the developer menu, refreshed only
+    /// after someone read them.
+    stats: Option<VmStats>,
+    stats_read: Cell<bool>,
 }
 
 impl ScriptLink {
@@ -77,23 +123,42 @@ impl ScriptLink {
         budget: Duration,
     ) -> Self {
         Self {
-            vm: Some(OwnedVm(ScriptVm::new(source, random))),
+            enabled: true,
+            setup: Some(ScriptSetup {
+                source: Box::new(source),
+                random,
+            }),
             world: ScriptWorld::new(overlay),
+            queue: VecDeque::new(),
             budget,
+            stats: None,
+            stats_read: Cell::new(true),
         }
     }
 
     /// Scripts off: references keep their default activation and nothing is attached.
     pub(crate) fn off(overlay: EnableOverlay) -> Self {
         Self {
-            vm: None,
+            enabled: false,
+            setup: None,
             world: ScriptWorld::new(overlay),
+            queue: VecDeque::new(),
             budget: Duration::ZERO,
+            stats: None,
+            stats_read: Cell::new(false),
         }
     }
 
-    pub(crate) fn stats(&self) -> Option<VmStats> {
-        self.vm.as_ref().map(|vm| vm.0.stats())
+    /// What the machine is built from, once; `None` with scripts off.
+    pub(crate) fn take_setup(&mut self) -> Option<ScriptSetup> {
+        self.setup.take()
+    }
+
+    /// The machine's statistics as of the last update; `None` with scripts off or before the
+    /// first update.
+    pub(crate) fn stats(&self) -> Option<&VmStats> {
+        self.stats_read.set(true);
+        self.stats.as_ref()
     }
 
     pub(crate) fn budget(&self) -> Duration {
@@ -103,6 +168,12 @@ impl ScriptLink {
     /// The overview the developer menu shows besides the machine's statistics.
     pub(crate) fn world_counts(&self) -> host::WorldCounts {
         self.world.counts()
+    }
+
+    /// Work waiting for the machine.
+    #[cfg(test)]
+    pub(crate) fn queued(&self) -> usize {
+        self.queue.len()
     }
 
     /// Follows cells in and out of the world. Returns the references a script disabled whose
@@ -129,33 +200,41 @@ impl ScriptLink {
     /// only for references that are enabled (their 3D is in the world).
     fn cell_loaded(&mut self, cell: &Arc<CellScripts>) -> Vec<String> {
         let stale = self.world.cell_loaded(cell);
-        let Some(OwnedVm(vm)) = self.vm.as_mut() else {
+        if !self.enabled {
             return stale;
-        };
+        }
         let scripted: Vec<&str> = cell
             .placements
             .iter()
             .map(|placement| placement.key.as_str())
             .filter(|key| cell.scripts.contains_key(*key))
             .collect();
+        let mut alias_values = 0;
         for key in &scripted {
             if self.world.state(key).is_some_and(|state| state.attached) {
                 continue;
             }
-            let form = self.world.host_form(key);
-            vm.register_form(&form);
-            for script in &cell.scripts[*key] {
-                match vm.attach(&form, &script.name, &script.properties) {
-                    Ok(()) => tracing::info!(target: LOG_TARGET, "attach {} to {key}", script.name),
-                    Err(error) => tracing::warn!(target: LOG_TARGET, "on {key}: {error}"),
-                }
-            }
+            alias_values += cell.scripts[*key]
+                .iter()
+                .flat_map(|script| &script.properties)
+                .filter(|property| property.value.names_alias())
+                .count();
             self.world.mark_attached(key);
+            self.queue.push_back(Work::Attach {
+                cell: Arc::clone(cell),
+                key: (*key).to_owned(),
+            });
+        }
+        if alias_values > 0 {
+            tracing::info!(
+                target: LOG_TARGET,
+                "a drawn cell attaches scripts with {alias_values} quest alias property values; aliases are not supported yet, those properties hold None"
+            );
         }
         for key in scripted {
             if self.world.is_enabled(key) {
-                self.post("OnCellAttach", key, &[]);
-                self.post("OnLoad", key, &[]);
+                self.post("OnCellAttach", key, Vec::new());
+                self.post("OnLoad", key, Vec::new());
             }
         }
         stale
@@ -170,8 +249,8 @@ impl ScriptLink {
                 .is_some_and(|state| state.attached && state.loaded)
                 && self.world.is_enabled(key);
             if was_drawn {
-                self.post("OnUnload", key, &[]);
-                self.post("OnCellDetach", key, &[]);
+                self.post("OnUnload", key, Vec::new());
+                self.post("OnCellDetach", key, Vec::new());
             }
         }
         self.world.unload(keys);
@@ -185,9 +264,8 @@ impl ScriptLink {
     /// Whether the crosshair treats the reference as something to activate on behalf of its
     /// scripts, whatever the engine's own default for it.
     pub(crate) fn is_scripted_target(&self, key: &str) -> bool {
-        self.world
-            .state(key)
-            .is_some_and(|state| state.attached && self.vm.is_some())
+        self.enabled
+            && self.world.state(key).is_some_and(|state| state.attached)
             && !self.is_inert(key)
     }
 
@@ -208,7 +286,8 @@ impl ScriptLink {
             tracing::info!(target: LOG_TARGET, "activate {key}: destroyed or disabled, nothing happens");
             return Activation::Inert;
         }
-        self.post_activate(key, activator);
+        let argument = activator.map(|activator| EventArg::Form(activator.key.clone()));
+        self.post("OnActivate", key, argument.into_iter().collect());
         if self.world.blocked(key).is_some() {
             tracing::info!(target: LOG_TARGET, "activate {key}: blocked by its scripts, no default action");
             Activation::Blocked
@@ -217,51 +296,79 @@ impl ScriptLink {
         }
     }
 
-    fn post_activate(&mut self, key: &str, activator: Option<&HostIdentity>) {
-        let Some(OwnedVm(vm)) = self.vm.as_mut() else {
-            return;
-        };
-        let argument = activator.map_or(Value::None, |activator| {
-            vm.form_value(&self.world.host_form(&activator.key))
-        });
-        self.post("OnActivate", key, &[argument]);
-    }
-
-    /// Posts `event` to the scripts of an attached reference, with one log line.
-    fn post(&mut self, event: &str, key: &str, args: &[Value]) {
-        let Some(OwnedVm(vm)) = self.vm.as_mut() else {
-            return;
-        };
+    /// Queues `event` for the scripts of an attached reference.
+    fn post(&mut self, event: &'static str, key: &str, args: Vec<EventArg>) {
         if !self.world.state(key).is_some_and(|state| state.attached) {
             return;
         }
-        tracing::debug!(target: LOG_TARGET, "event {event} -> {key}");
-        vm.post_event(event, &identity(key), args);
+        self.queue.push_back(Work::Post {
+            event,
+            key: key.to_owned(),
+            args,
+        });
     }
 
-    /// Runs the scripts for `dt` seconds of game time within the frame's budget and turns their
-    /// effects into engine actions.
-    pub(crate) fn tick(&mut self, dt: f32) -> Vec<EngineAction> {
+    /// Feeds the queued work into the machine and runs the scripts for `dt` seconds of game time,
+    /// together within the frame's budget, and turns their effects into engine actions.
+    pub(crate) fn tick(&mut self, vm: Option<&mut ScriptVm>, dt: f32) -> Vec<EngineAction> {
         let mut budget = TimeBudget::new(self.budget);
-        self.tick_with_budget(dt, &mut budget)
+        self.tick_with_budget(vm, dt, &mut budget)
     }
 
     pub(crate) fn tick_with_budget(
         &mut self,
+        vm: Option<&mut ScriptVm>,
         dt: f32,
         budget: &mut dyn Budget,
     ) -> Vec<EngineAction> {
-        let Some(OwnedVm(vm)) = self.vm.as_mut() else {
+        let Some(vm) = vm.filter(|_| self.enabled) else {
             return Vec::new();
         };
+        self.feed(vm, budget);
         let effects = vm.run_with_budget(dt, budget, &self.world);
+        if self.stats_read.replace(false) {
+            self.stats = Some(vm.stats());
+        }
         self.apply(effects)
+    }
+
+    /// Hands queued work to the machine in order, one budget step each, until the queue is empty
+    /// or the budget is spent. Attaching reads and links the scripts it needs for the first time,
+    /// the costliest step.
+    fn feed(&mut self, vm: &mut ScriptVm, budget: &mut dyn Budget) {
+        while !self.queue.is_empty() && budget.take_step() {
+            let Some(work) = self.queue.pop_front() else {
+                break;
+            };
+            match work {
+                Work::Attach { cell, key } => self.attach(vm, &cell, &key),
+                Work::Post { event, key, args } => {
+                    let args: Vec<Value> = args
+                        .iter()
+                        .map(|EventArg::Form(form)| vm.form_value(&self.world.host_form(form)))
+                        .collect();
+                    tracing::debug!(target: LOG_TARGET, "event {event} -> {key}");
+                    vm.post_event(event, &identity(&key), &args);
+                }
+            }
+        }
+    }
+
+    fn attach(&self, vm: &mut ScriptVm, cell: &CellScripts, key: &str) {
+        let form = self.world.host_form(key);
+        vm.register_form(&form);
+        for script in cell.scripts.get(key).into_iter().flatten() {
+            match vm.attach(&form, &script.name, &script.properties) {
+                Ok(()) => tracing::debug!(target: LOG_TARGET, "attach {} to {key}", script.name),
+                Err(error) => tracing::warn!(target: LOG_TARGET, "on {key}: {error}"),
+            }
+        }
     }
 
     fn apply(&mut self, effects: Vec<ScriptEffect>) -> Vec<EngineAction> {
         let mut actions = Vec::new();
         for effect in effects {
-            tracing::info!(target: LOG_TARGET, "effect {effect:?}");
+            tracing::debug!(target: LOG_TARGET, "effect {effect:?}");
             match effect {
                 ScriptEffect::Notify(text) => actions.push(EngineAction::Message(text)),
                 ScriptEffect::MessageBox(text) => {

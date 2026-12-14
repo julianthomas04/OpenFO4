@@ -2,11 +2,13 @@
 //! the enable state scripts gave references this session, which every later cell load honours.
 
 use std::collections::{HashMap, HashSet};
+use std::path::Path;
 use std::sync::{Arc, OnceLock, RwLock};
 
 use crate::assets::db::DbClient;
 use crate::assets::db::placed_objects::PlacedObject;
 use crate::assets::db::scripts::{AttachedScript, EnableChildren, LinkedRef, ScriptOwner};
+use crate::assets::script_files::{InstalledScripts, ScriptPrefetch};
 use crate::papyrus::LOG_TARGET;
 use crate::sim::{EntityId, refr_entity_id};
 
@@ -115,20 +117,23 @@ pub(crate) fn is_enabled(overlay: &HashMap<String, bool>, obj: &PlacedObject) ->
         .unwrap_or(!obj.initially_hidden)
 }
 
-/// The worker side of the script data: whether the database has it, the enable overlay and the
-/// enable-parent index, read once by the first cell that needs it.
-#[derive(Default)]
+/// The worker side of the script data: whether the database has it, the enable overlay, the
+/// enable-parent index, read once by the first cell that needs it, and the compiled scripts read
+/// ahead for the machine.
 pub(crate) struct ScriptData {
     pub available: bool,
     pub overlay: EnableOverlay,
     enable_children: OnceLock<Arc<EnableChildren>>,
+    pub prefetch: Arc<ScriptPrefetch<InstalledScripts>>,
 }
 
 impl ScriptData {
-    pub(crate) fn new(db: &DbClient) -> Self {
+    pub(crate) fn new(db: &DbClient, asset_root: &Path) -> Self {
         Self {
             available: db.scripts_available(),
-            ..Self::default()
+            overlay: EnableOverlay::default(),
+            enable_children: OnceLock::new(),
+            prefetch: Arc::new(ScriptPrefetch::new(InstalledScripts::new(asset_root))),
         }
     }
 
@@ -172,6 +177,12 @@ impl ScriptData {
             tracing::error!(target: LOG_TARGET, "the scripts of a cell cannot be read ({error:#}); its references run none");
             HashMap::new()
         });
+        self.prefetch.read_ahead(
+            scripts
+                .values()
+                .flatten()
+                .map(|script| script.name.as_str()),
+        );
         let linked = db.get_linked_refs(&keys).unwrap_or_else(|error| {
             tracing::error!(target: LOG_TARGET, "the linked references of a cell cannot be read ({error:#}); GetLinkedRef finds none");
             HashMap::new()

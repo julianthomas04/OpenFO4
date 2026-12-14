@@ -12,6 +12,7 @@ use crate::papyrus::test_pex::{
     FunctionBuilder, ObjectBuilder, boolean, func, id, int, none, script, string,
 };
 use crate::papyrus::test_vm::{FunctionExt, Scripts};
+use crate::papyrus::{Budget, ScriptVm, VmStats};
 use crate::papyrus::{InstructionBudget, PropertyInput};
 use crate::random::test_support::ScriptedRandom;
 use crate::rendering::world_streamer::{
@@ -25,16 +26,55 @@ const ROACH: &str = "09F3F1:Fallout4.esm";
 const OPPOSITE: &str = "000AAA:Test.esm";
 const LEVER: &str = "0A17A5:Fallout4.esm";
 
-fn link_with(scripts: Scripts) -> ScriptLink {
-    ScriptLink::new(
+/// A link with the machine the platform app would build from it.
+struct Linked {
+    link: ScriptLink,
+    vm: Option<ScriptVm>,
+}
+
+fn started(mut link: ScriptLink) -> Linked {
+    let vm = link.take_setup().map(super::ScriptSetup::start);
+    Linked { link, vm }
+}
+
+impl Linked {
+    fn tick_with_budget(&mut self, dt: f32, budget: &mut dyn Budget) -> Vec<EngineAction> {
+        self.link.tick_with_budget(self.vm.as_mut(), dt, budget)
+    }
+
+    fn tick(&mut self, dt: f32) -> Vec<EngineAction> {
+        self.link.tick(self.vm.as_mut(), dt)
+    }
+
+    fn stats(&self) -> Option<VmStats> {
+        self.vm.as_ref().map(ScriptVm::stats)
+    }
+}
+
+impl std::ops::Deref for Linked {
+    type Target = ScriptLink;
+
+    fn deref(&self) -> &ScriptLink {
+        &self.link
+    }
+}
+
+impl std::ops::DerefMut for Linked {
+    fn deref_mut(&mut self) -> &mut ScriptLink {
+        &mut self.link
+    }
+}
+
+fn link_with(scripts: Scripts) -> Linked {
+    started(ScriptLink::new(
         scripts.source(),
         Box::new(ScriptedRandom::silent()),
         EnableOverlay::default(),
         Duration::from_millis(1),
-    )
+    ))
 }
 
-fn run(link: &mut ScriptLink) -> Vec<EngineAction> {
+fn run(link: &mut Linked) -> Vec<EngineAction> {
     link.tick_with_budget(0.0, &mut InstructionBudget::new(100_000))
 }
 
@@ -78,7 +118,7 @@ fn cell(keys: &[&str], scripted: &[(&str, &str)]) -> Arc<CellScripts> {
     })
 }
 
-fn load(link: &mut ScriptLink, cell: &Arc<CellScripts>) -> Vec<String> {
+fn load(link: &mut Linked, cell: &Arc<CellScripts>) -> Vec<String> {
     link.apply_cell_events(vec![ScriptCellEvent::Loaded(Arc::clone(cell))])
 }
 
@@ -157,11 +197,11 @@ fn a_disabled_reference_gets_its_oninit_but_no_onload() {
 }
 
 #[test]
-fn a_script_is_read_only_when_a_reference_carrying_it_is_first_drawn_and_only_once() {
+fn a_script_is_read_only_when_a_reference_carrying_it_is_first_attached_and_only_once() {
     let requests = Arc::new(Mutex::new(Vec::<String>::new()));
     let seen = Arc::clone(&requests);
     let files = base_types().add(lifecycle()).source();
-    let mut link = ScriptLink::new(
+    let mut link = started(ScriptLink::new(
         move |name: &str| {
             seen.lock().unwrap().push(name.to_owned());
             files(name)
@@ -169,7 +209,7 @@ fn a_script_is_read_only_when_a_reference_carrying_it_is_first_drawn_and_only_on
         Box::new(ScriptedRandom::silent()),
         EnableOverlay::default(),
         Duration::from_millis(1),
-    );
+    ));
     let lifecycle_reads = || {
         requests
             .lock()
@@ -184,6 +224,7 @@ fn a_script_is_read_only_when_a_reference_carrying_it_is_first_drawn_and_only_on
         &mut link,
         &cell(&["A", "B"], &[("A", "Lifecycle"), ("B", "Lifecycle")]),
     );
+    run(&mut link);
     assert_eq!(lifecycle_reads(), 1);
 }
 
@@ -430,7 +471,7 @@ fn pipboy_corner() -> Arc<CellScripts> {
     })
 }
 
-fn corner_link() -> ScriptLink {
+fn corner_link() -> Linked {
     let mut link = link_with(base_types().add(skeleton()).add(pipboy_furniture()));
     load(&mut link, &pipboy_corner());
     run(&mut link);
@@ -491,7 +532,7 @@ fn someone_other_than_the_player_activating_the_skeleton_changes_nothing() {
 fn a_disable_lasts_the_session_and_a_cell_loaded_before_it_comes_back_with_the_references_to_hide()
 {
     let overlay = EnableOverlay::default();
-    let mut link = ScriptLink::new(
+    let mut link = started(ScriptLink::new(
         base_types()
             .add(skeleton())
             .add(pipboy_furniture())
@@ -499,7 +540,7 @@ fn a_disable_lasts_the_session_and_a_cell_loaded_before_it_comes_back_with_the_r
         Box::new(ScriptedRandom::silent()),
         overlay.clone(),
         Duration::from_millis(1),
-    );
+    ));
     let corner = pipboy_corner();
     load(&mut link, &corner);
     run(&mut link);
@@ -549,7 +590,7 @@ fn enabling_a_disabled_parent_enables_its_child_and_disables_its_opposite_child(
 
 #[test]
 fn without_script_data_nothing_attaches_and_activation_keeps_the_engine_default() {
-    let mut link = ScriptLink::off(EnableOverlay::default());
+    let mut link = started(ScriptLink::off(EnableOverlay::default()));
     load(&mut link, &cell(&["R"], &[("R", "Lifecycle")]));
 
     assert!(link.stats().is_none());
@@ -572,7 +613,6 @@ const VAULT_111_CRYO: &str = "0016D8:Fallout4.esm";
 #[ignore = "needs a converted installation with assets/scripts (OPENFO4_INSTALL_DIR)"]
 fn real_install_pipboy_corner_runs_the_vault_111_cryo_scripts() {
     use crate::assets::db::test_support::installed_database;
-    use crate::assets::script_files::InstalledScripts;
     use crate::assets::{AssetRootEnv, resolve_asset_root};
     use crate::rendering::world_streamer::ScriptData;
 
@@ -587,7 +627,8 @@ fn real_install_pipboy_corner_runs_the_vault_111_cryo_scripts() {
     .expect("set OPENFO4_INSTALL_DIR to a converted installation");
     let db = installed_database();
     let placed = db.get_placed_objects(VAULT_111_CRYO).unwrap();
-    let cell = ScriptData::new(&db)
+    let data = ScriptData::new(&db, &root);
+    let cell = data
         .cell(&db, placed.iter())
         .expect("the install has the script tables");
     let attachments: usize = cell.scripts.values().map(Vec::len).sum();
@@ -596,13 +637,13 @@ fn real_install_pipboy_corner_runs_the_vault_111_cryo_scripts() {
         cell.placements.len(),
         cell.scripts.len()
     );
-    let mut link = ScriptLink::new(
-        InstalledScripts::new(&root),
+    let mut link = started(ScriptLink::new(
+        Arc::clone(&data.prefetch),
         Box::new(crate::random::SplitMix64::new(1)),
         EnableOverlay::default(),
         Duration::from_millis(1),
-    );
-    let tick = |link: &mut ScriptLink| {
+    ));
+    let tick = |link: &mut Linked| {
         let mut actions = Vec::new();
         for _ in 0..4 {
             actions.extend(link.tick_with_budget(0.1, &mut InstructionBudget::new(1_000_000)));
@@ -752,12 +793,12 @@ fn a_frame_without_budget_runs_none_of_ten_thousand_queued_activations() {
 #[test]
 #[ignore = "attack: B2 a frame overruns the 1.2 ms budget about tenfold under an event flood (wall clock, run by hand)"]
 fn one_frame_with_ten_thousand_queued_activations_stays_near_the_time_budget() {
-    let mut link = ScriptLink::new(
+    let mut link = started(ScriptLink::new(
         base_types().add(activation_reporter()).source(),
         Box::new(ScriptedRandom::silent()),
         EnableOverlay::default(),
         Duration::from_micros(1200),
-    );
+    ));
     load(&mut link, &reporter_cell());
     link.tick(0.0);
     let posting = std::time::Instant::now();
@@ -853,9 +894,7 @@ fn a_reference_named_by_an_object_property_of_a_script_is_hideable() {
 #[ignore = "attack: B1 measurement; needs a converted installation with assets/scripts (OPENFO4_INSTALL_DIR)"]
 fn real_install_entering_the_start_cell_stays_within_one_frame_budget() {
     use crate::assets::db::test_support::installed_database;
-    use crate::assets::script_files::InstalledScripts;
     use crate::assets::{AssetRootEnv, resolve_asset_root};
-    use crate::papyrus::ScriptSource;
     use crate::rendering::world_streamer::ScriptData;
 
     let root = resolve_asset_root(
@@ -865,34 +904,34 @@ fn real_install_entering_the_start_cell_stays_within_one_frame_budget() {
     .expect("set OPENFO4_INSTALL_DIR to a converted installation");
     let db = installed_database();
     let placed = db.get_placed_objects(VAULT_111_CRYO).unwrap();
-    let cell = ScriptData::new(&db)
+    let data = ScriptData::new(&db, &root);
+    let cell = data
         .cell(&db, placed.iter())
         .expect("the install has the script tables");
-    let reads = Arc::new(Mutex::new(0usize));
-    let counted = Arc::clone(&reads);
-    let installed = InstalledScripts::new(&root);
-    let mut link = ScriptLink::new(
-        move |name: &str| {
-            *counted.lock().unwrap() += 1;
-            installed.load(name)
-        },
+    let mut link = started(ScriptLink::new(
+        Arc::clone(&data.prefetch),
         Box::new(crate::random::SplitMix64::new(1)),
         EnableOverlay::default(),
         Duration::from_micros(1200),
-    );
+    ));
 
-    let started = std::time::Instant::now();
+    let frame = std::time::Instant::now();
     load(&mut link, &cell);
-    let took = started.elapsed();
-    let first_tick = std::time::Instant::now();
     link.tick(0.016);
-    let tick_took = first_tick.elapsed();
+    let mut slowest = frame.elapsed();
+    let mut frames = 1;
+    while link.queued() > 0 && frames < 1_000 {
+        let frame = std::time::Instant::now();
+        link.tick(0.016);
+        slowest = slowest.max(frame.elapsed());
+        frames += 1;
+    }
 
     let instances = link.stats().unwrap().instances;
-    let reads = *reads.lock().unwrap();
     println!(
-        "{} scripted references, {instances} instances, {reads} script reads: cell load {took:?}, first tick {tick_took:?}",
+        "{} scripted references, {instances} instances, scripts read ahead: attached over {frames} frames, slowest frame {slowest:?}",
         cell.scripts.len()
     );
-    assert!(took <= Duration::from_micros(1200), "{took:?}");
+    assert_eq!(link.queued(), 0);
+    assert!(slowest < Duration::from_millis(5), "{slowest:?}");
 }

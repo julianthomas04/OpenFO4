@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use super::{Activation, EngineAction, LOG_TARGET, player_form};
-use crate::papyrus::HostIdentity;
+use crate::papyrus::{HostIdentity, ScriptVm};
 use crate::rendering::State;
 use crate::rendering::activation::{self, Activation as DefaultAction};
 use crate::rendering::world_streamer::HideRefError;
@@ -12,17 +12,24 @@ use crate::sim::refr_entity_id;
 use crate::utils::warn_once;
 
 impl State {
+    /// Builds the script machine on the calling thread, once; `None` with scripts off or when it
+    /// was built already. The machine is not `Send`, so the platform app builds it on the thread
+    /// that runs the frames and passes it to every `update`.
+    pub(crate) fn start_script_machine(&mut self) -> Option<ScriptVm> {
+        self.scripts.take_setup().map(super::ScriptSetup::start)
+    }
+
     /// Follows scripted references in and out of the world, runs the scripts for `world_dt`
     /// within the frame's budget and carries out what they asked for. Script errors are logged
-    /// by the machine and never end the frame.
-    pub(in crate::rendering) fn tick_scripts(&mut self, world_dt: f32) {
+    /// by the machine and never end the frame. `vm` is `None` with scripts off.
+    pub(in crate::rendering) fn tick_scripts(&mut self, vm: Option<&mut ScriptVm>, world_dt: f32) {
         let stale = self
             .scripts
             .apply_cell_events(self.streamer.take_script_events());
         for key in stale {
             self.hide_reference(&key);
         }
-        let actions = self.scripts.tick(world_dt);
+        let actions = self.scripts.tick(vm, world_dt);
         for action in actions {
             self.apply_engine_action(action);
         }

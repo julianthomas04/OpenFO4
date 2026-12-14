@@ -47,6 +47,12 @@ impl ScriptVm {
         Self::with_natives(source, random, NativeTable::standard())
     }
 
+    pub fn with_boxed_source(source: Box<dyn ScriptSource>, random: Box<dyn RandomSource>) -> Self {
+        Self {
+            machine: Machine::new(Library::new(source), NativeTable::standard(), random),
+        }
+    }
+
     pub(crate) fn with_natives(
         source: impl ScriptSource + 'static,
         random: Box<dyn RandomSource>,
@@ -55,6 +61,12 @@ impl ScriptVm {
         Self {
             machine: Machine::new(Library::new(Box::new(source)), natives, random),
         }
+    }
+
+    /// Loads and links the script `name` and its parents now, so the first attach of a script
+    /// extending it does not pay for them.
+    pub fn preload(&mut self, name: &str) -> Result<(), LoadError> {
+        self.machine.library.class(&Name::new(name)).map(|_| ())
     }
 
     /// Makes a form known with its host id and native type, so casts and native calls on it work

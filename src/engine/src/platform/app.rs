@@ -3,6 +3,7 @@ use super::key_input::resolve_key_code;
 use super::window_routing::route_window_input;
 use crate::assets::AssetServer;
 use crate::game_flow::StartMode;
+use crate::papyrus::ScriptVm;
 use crate::rendering::State;
 use crate::rendering::boot::{BootContext, StartupInputs};
 use crate::rendering::fatal_runtime_error::FatalRuntimeError;
@@ -81,6 +82,9 @@ pub struct App {
     startup_toasts: StartupToasts,
     cancel_startup: CancelToken,
     runtime_error: Option<FatalRuntimeError>,
+    /// The Papyrus machine of the running game, built on this thread when the game state takes
+    /// over (it is not `Send`) and lent to every update; `None` with scripts off.
+    script_vm: Option<ScriptVm>,
 }
 
 impl App {
@@ -94,6 +98,7 @@ impl App {
             startup_toasts,
             cancel_startup: CancelToken::default(),
             runtime_error: None,
+            script_vm: None,
         })
     }
 
@@ -190,6 +195,7 @@ impl App {
             BootState::Running(state) if was_booting => {
                 let size = state.window.inner_size();
                 finish_boot(&mut **state, size, &mut self.startup_toasts);
+                self.script_vm = state.start_script_machine();
                 event_loop.set_control_flow(ControlFlow::Wait);
                 state.window.request_redraw();
             }
@@ -312,7 +318,7 @@ impl ApplicationHandler for App {
                 let size = state.window.inner_size();
                 configure_pending_surface(&mut **state, size);
                 let update_start = std::time::Instant::now();
-                if let Err(fatal) = state.update(&mut self.asset_server) {
+                if let Err(fatal) = state.update(&mut self.asset_server, self.script_vm.as_mut()) {
                     tracing::error!("{fatal}");
                     self.runtime_error = Some(fatal);
                     event_loop.exit();

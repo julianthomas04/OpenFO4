@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::Path;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
@@ -18,6 +19,7 @@ use crate::assets::db::lights::Light;
 use crate::assets::db::material_swaps::SwapEntry;
 use crate::assets::db::placed_objects::PlacedObject;
 use crate::assets::layout::{TEXTURES_DIR, below_meshes, collision_manifest_path, texture_key};
+use crate::assets::script_files::{InstalledScripts, ScriptPrefetch};
 use crate::assets::types::animated_mesh::{AnimatedModel, LoadedModel, ModelAsset, ModelLoadError};
 use crate::assets::types::effect_params::{EffectBlend, EffectParams, EnvParams};
 use crate::assets::types::glb_key::glb_key;
@@ -3263,6 +3265,11 @@ impl WorldStreamer {
         self.worker_shared.scripts.available
     }
 
+    /// The compiled scripts the cell workers read ahead, the source of the script machine.
+    pub(crate) fn script_files(&self) -> Arc<ScriptPrefetch<InstalledScripts>> {
+        Arc::clone(&self.worker_shared.scripts.prefetch)
+    }
+
     /// The enable state scripts set this session, which every later cell load honours.
     pub(crate) fn enable_overlay(&self) -> EnableOverlay {
         self.worker_shared.scripts.overlay.clone()
@@ -5109,7 +5116,7 @@ impl WorkerShared {
             persistent_by_grid: Mutex::new(HashMap::new()),
             active_workers,
             epoch,
-            scripts: ScriptData::new(db),
+            scripts: ScriptData::new(db, Path::new(asset_root)),
         };
         Ok((shared, fallbacks))
     }

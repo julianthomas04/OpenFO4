@@ -2341,9 +2341,7 @@ impl State {
         let pick = settings.pick;
         let scripts = if streamer.scripts_available() {
             script_link::ScriptLink::new(
-                crate::assets::script_files::InstalledScripts::new(Path::new(
-                    asset_server.asset_location(),
-                )),
+                streamer.script_files(),
                 Box::new(crate::random::SplitMix64::new(seed_from_clock())),
                 streamer.enable_overlay(),
                 settings.script_budget,
@@ -4261,7 +4259,11 @@ impl State {
     }
 
     #[tracing::instrument(skip_all, name = "update")]
-    pub fn update(&mut self, asset_server: &mut AssetServer) -> Result<(), FatalRuntimeError> {
+    pub fn update(
+        &mut self,
+        asset_server: &mut AssetServer,
+        scripts: Option<&mut crate::papyrus::ScriptVm>,
+    ) -> Result<(), FatalRuntimeError> {
         self.device_loss.check()?;
         let frame_start = Instant::now();
         self.fps_utils.tick();
@@ -4426,7 +4428,7 @@ impl State {
         self.sync_load_screen(dt);
 
         self.tick_animated_objects(world_dt);
-        self.tick_scripts(world_dt);
+        self.tick_scripts(scripts, world_dt);
 
         let sim_tick_span = tracing::info_span!("sim_tick").entered();
         if self.freeze_camera {
