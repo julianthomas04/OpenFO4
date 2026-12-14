@@ -1,14 +1,15 @@
 //! The Pip-Boy key (Tab), matched to measurements of vanilla Fallout 4: the menu opens or closes
 //! when the key is released, not when it goes down; a hold that reaches the light delay while
-//! the key is down opens nothing, and its release does nothing to the menu. Pure: presses,
-//! releases and frame starts in, what the release does out. The sim applies the result like it
-//! does for any other Pip-Boy action.
+//! the key is down opens nothing, and its release does nothing to the menu. Pure: key events,
+//! frame times and the host's answers in, what the release does out. [`follow`] is the one entry
+//! point for everything that can start, end or cancel a press, so the window loop, the replay
+//! and the frame loop decide the same way and a test can drive them without a GPU.
 
 use std::time::Duration;
 
-use crate::assets::ini::{GameIni, IniError, IniKey};
+use winit::keyboard::KeyCode;
 
-use super::pick_settings::delay_or;
+use crate::assets::ini::{GameIni, IniError, IniKey};
 
 const LIGHT_DELAY: IniKey = IniKey::new("Controls", "fPipboyLightDelay");
 
@@ -30,7 +31,7 @@ impl PipboyKeySettings {
     /// log; one that is set must be a finite number of seconds above 0.
     pub fn from_ini(ini: &GameIni) -> Result<Self, IniError> {
         Ok(Self {
-            light_delay: delay_or(ini, LIGHT_DELAY, DEFAULT_LIGHT_DELAY)?,
+            light_delay: ini.duration_or_built_in(LIGHT_DELAY, DEFAULT_LIGHT_DELAY)?,
         })
     }
 
@@ -43,7 +44,7 @@ impl PipboyKeySettings {
 
 /// A key event of Tab as the window delivers it.
 #[derive(Copy, Clone, Debug)]
-pub(super) struct TabEvent {
+pub(crate) struct TabEvent {
     pub is_pressed: bool,
     pub is_repeat: bool,
     pub is_synthetic: bool,
@@ -79,14 +80,16 @@ pub(super) struct PipboyKey {
 impl PipboyKey {
     pub fn new(settings: PipboyKeySettings) -> Self {
         Self {
-            light_delay: settings.light_delay,
+            light_delay: settings.light_delay(),
             press: Press::Up,
         }
     }
 
-    /// A key event of Tab while the game takes the keyboard. A repeat is not a new press; a
-    /// synthetic event is the platform's guess at a key across a focus change and cancels the
-    /// press, as a focus change must not open or close the menu.
+    /// A key event of Tab while the game takes the keyboard. A repeat is not a new press and never
+    /// restarts a hold; a synthetic event is the platform's guess at a key across a focus change
+    /// and cancels the press, as a focus change must not open or close the menu. A second real
+    /// press without a release in between (a release that was never seen) starts a new hold; no
+    /// measurement covers it.
     pub fn key_event(&mut self, event: TabEvent, menu_open: bool) -> Option<PipboyKeyEnd> {
         match (event.is_synthetic, event.is_repeat, event.is_pressed) {
             (true, _, _) => self.cancel(),
@@ -97,7 +100,6 @@ impl PipboyKey {
         None
     }
 
-    /// The key went down (not a repeat) with the menu open or closed.
     fn pressed(&mut self, menu_open: bool) {
         self.press = if menu_open {
             Press::Closing
@@ -106,12 +108,18 @@ impl PipboyKey {
         };
     }
 
-    /// Counts a frame that took `frame` towards the hold, the way the carry hold counts: the
-    /// time before the first frame after the press does not count. The frame time is the
-    /// game's, so a replay with a fixed step counts as the live game does. Vanilla toggles the
-    /// Pip-Boy light when the hold reaches the delay; the light is not simulated. Which of
-    /// `fPipboyLightDelay` and `fKeyboardRepeatDelay`, both 0.30, governs it is not decided.
-    pub fn advance(&mut self, frame: Duration) {
+    /// Counts a frame that took `frame` towards the hold. The first frame after the press counts
+    /// as 0, whatever its length: the hold is then reached at the first frame that starts the
+    /// delay after the first frame did, never before the key has been down that long. A hold of
+    /// 300.1 ms with the delay at 0.30 s therefore opens, as in the original (3 of 3), and the
+    /// light came 0.31 to 0.34 s after the press. The sim's ready key counts the frame in which
+    /// the press arrived in full instead, because the 0.45 s holster hold was measured with that
+    /// rule; the two differ by up to one frame and are not unified (see `sim/ready_weapon.rs`).
+    /// The frame time is the game's, so a replay with a fixed step counts as the live game does.
+    /// Vanilla toggles the Pip-Boy light when the hold reaches the delay; the light is not
+    /// simulated. Which of `fPipboyLightDelay` and `fKeyboardRepeatDelay`, both 0.30, governs it
+    /// is not decided.
+    fn advance(&mut self, frame: Duration) {
         if let Press::Opening(counted) = self.press {
             let held = counted.map_or(Duration::ZERO, |held| held + frame);
             self.press = if held >= self.light_delay {
@@ -134,8 +142,98 @@ impl PipboyKey {
 
     /// Forgets the press without acting: its release can no longer be seen (the window lost the
     /// focus, a menu took the key) or the menu changed under it.
-    pub fn cancel(&mut self) {
+    fn cancel(&mut self) {
         self.press = Press::Up;
+    }
+}
+
+/// What the Pip-Boy key needs from the renderer state.
+pub(super) trait PipboyKeyHost {
+    fn pipboy_key_mut(&mut self) -> &mut PipboyKey;
+    fn menu_open(&self) -> bool;
+    /// Whether the keyboard drives the game: no menu, loading screen or preview takes it.
+    fn keyboard_live(&self) -> bool;
+    fn open_menu(&mut self);
+    fn close_menu(&mut self);
+    /// A key of the replay while the Pip-Boy is open.
+    fn give_to_open_pipboy(&mut self, code: KeyCode, pressed: bool);
+    /// A key of the replay while the Pip-Boy is closed.
+    fn give_to_game(&mut self, code: KeyCode, pressed: bool);
+}
+
+/// Everything that starts, ends or cancels a press of Tab.
+#[derive(Copy, Clone, Debug)]
+pub(crate) enum PipboyKeyInput {
+    Tab(TabEvent),
+    /// A drawn frame of this length begins.
+    Frame(Duration),
+    FocusLost,
+    /// The menu opened or closed, by this key or another.
+    MenuChanged,
+    /// The developer window took a Tab event, so the release may never be seen.
+    DeveloperWindowTookTab,
+}
+
+/// Follows `input`; returns whether the Pip-Boy key took a Tab event (only [`PipboyKeyInput::Tab`]
+/// can). While the game does not take the keyboard a press is forgotten at once and a Tab goes on
+/// to the menus.
+pub(super) fn follow(host: &mut impl PipboyKeyHost, input: PipboyKeyInput) -> bool {
+    let live = host.keyboard_live();
+    match input {
+        PipboyKeyInput::Tab(_) | PipboyKeyInput::Frame(_) if !live => {
+            host.pipboy_key_mut().cancel();
+            false
+        }
+        PipboyKeyInput::Tab(event) => {
+            let menu_open = host.menu_open();
+            match host.pipboy_key_mut().key_event(event, menu_open) {
+                Some(PipboyKeyEnd::Open) => host.open_menu(),
+                Some(PipboyKeyEnd::Close) => host.close_menu(),
+                None => {}
+            }
+            true
+        }
+        PipboyKeyInput::Frame(frame) => {
+            host.pipboy_key_mut().advance(frame);
+            false
+        }
+        PipboyKeyInput::FocusLost
+        | PipboyKeyInput::MenuChanged
+        | PipboyKeyInput::DeveloperWindowTookTab => {
+            host.pipboy_key_mut().cancel();
+            false
+        }
+    }
+}
+
+/// A key event of the window or the replay: Tab goes to the Pip-Boy key. Returns whether it took
+/// the event.
+pub(super) fn route_tab(host: &mut impl PipboyKeyHost, code: KeyCode, event: TabEvent) -> bool {
+    code == KeyCode::Tab && follow(host, PipboyKeyInput::Tab(event))
+}
+
+/// The developer window consumed a key event.
+pub(super) fn developer_window_took(host: &mut impl PipboyKeyHost, code: KeyCode) {
+    if code == KeyCode::Tab {
+        follow(host, PipboyKeyInput::DeveloperWindowTookTab);
+    }
+}
+
+/// A key as the window would deliver it, for the replay: Tab to the Pip-Boy key, other keys to
+/// the Pip-Boy while it is open, else to the game.
+pub(super) fn inject_key(host: &mut impl PipboyKeyHost, code: KeyCode, pressed: bool) {
+    let event = TabEvent {
+        is_pressed: pressed,
+        is_repeat: false,
+        is_synthetic: false,
+    };
+    if route_tab(host, code, event) {
+        return;
+    }
+    if host.menu_open() {
+        host.give_to_open_pipboy(code, pressed);
+    } else {
+        host.give_to_game(code, pressed);
     }
 }
 
@@ -144,148 +242,329 @@ mod tests {
     use super::*;
 
     const DELAY: Duration = Duration::from_millis(300);
-
-    fn tab(is_pressed: bool, is_repeat: bool, is_synthetic: bool) -> TabEvent {
-        TabEvent {
-            is_pressed,
-            is_repeat,
-            is_synthetic,
-        }
-    }
+    const FRAME: Duration = Duration::from_millis(16);
 
     fn ms(ms: u64) -> Duration {
         Duration::from_millis(ms)
     }
 
-    fn key() -> PipboyKey {
-        PipboyKey::new(PipboyKeySettings { light_delay: DELAY })
+    fn tab(is_pressed: bool) -> TabEvent {
+        TabEvent {
+            is_pressed,
+            is_repeat: false,
+            is_synthetic: false,
+        }
     }
 
-    /// A key pressed with the menu closed and past its first frame, which counts nothing.
-    fn opening() -> PipboyKey {
-        let mut key = key();
-        key.pressed(false);
-        key.advance(ms(16));
-        key
+    fn settings() -> PipboyKeySettings {
+        PipboyKeySettings { light_delay: DELAY }
+    }
+
+    /// A host that records what reached it and opens or closes its menu as asked.
+    struct Host {
+        key: PipboyKey,
+        open: bool,
+        live: bool,
+        log: Vec<&'static str>,
+    }
+
+    impl Host {
+        fn new() -> Self {
+            Self {
+                key: PipboyKey::new(settings()),
+                open: false,
+                live: true,
+                log: Vec::new(),
+            }
+        }
+
+        fn tab(&mut self, is_pressed: bool) -> bool {
+            route_tab(self, KeyCode::Tab, tab(is_pressed))
+        }
+
+        fn frame(&mut self, frame: Duration) {
+            follow(self, PipboyKeyInput::Frame(frame));
+        }
+
+        /// The player holds Tab for `held` after a first frame, in frames of 16 ms and a rest.
+        fn hold(&mut self, held: Duration) {
+            self.frame(FRAME);
+            let mut left = held;
+            while left > FRAME {
+                self.frame(FRAME);
+                left -= FRAME;
+            }
+            self.frame(left);
+        }
+
+        /// Another key opens or closes the menu, as the model's open flag follows.
+        fn menu_toggled_by_another_key(&mut self) {
+            self.open = !self.open;
+            follow(self, PipboyKeyInput::MenuChanged);
+        }
+    }
+
+    impl PipboyKeyHost for Host {
+        fn pipboy_key_mut(&mut self) -> &mut PipboyKey {
+            &mut self.key
+        }
+
+        fn menu_open(&self) -> bool {
+            self.open
+        }
+
+        fn keyboard_live(&self) -> bool {
+            self.live
+        }
+
+        fn open_menu(&mut self) {
+            self.open = true;
+            self.log.push("open");
+        }
+
+        fn close_menu(&mut self) {
+            self.open = false;
+            self.log.push("close");
+        }
+
+        fn give_to_open_pipboy(&mut self, _code: KeyCode, _pressed: bool) {
+            self.log.push("to pipboy");
+        }
+
+        fn give_to_game(&mut self, _code: KeyCode, _pressed: bool) {
+            self.log.push("to game");
+        }
+    }
+
+    #[test]
+    fn a_press_alone_neither_opens_nor_closes() {
+        let mut host = Host::new();
+        assert!(host.tab(true));
+        host.hold(ms(100));
+        assert_eq!(host.log, Vec::<&str>::new());
     }
 
     #[test]
     fn a_release_below_the_light_delay_opens_a_closed_menu() {
         for held_ms in [50, 100, 299] {
-            let mut key = opening();
-            key.advance(ms(held_ms));
-            assert_eq!(
-                key.released(false),
-                Some(PipboyKeyEnd::Open),
-                "{held_ms} ms"
-            );
+            let mut host = Host::new();
+            host.tab(true);
+            host.hold(ms(held_ms));
+            host.tab(false);
+            assert_eq!(host.log, ["open"], "{held_ms} ms");
         }
     }
 
     #[test]
-    fn a_hold_that_reaches_the_light_delay_in_a_frame_opens_nothing() {
-        let mut key = opening();
-        key.advance(ms(299));
-        key.advance(ms(1));
-        assert_eq!(key.released(false), None);
+    fn a_hold_that_reaches_the_light_delay_opens_nothing() {
+        let mut host = Host::new();
+        host.tab(true);
+        host.hold(ms(300));
+        host.tab(false);
+        assert_eq!(host.log, Vec::<&str>::new());
+        assert!(!host.open);
     }
 
     #[test]
     fn a_hold_counts_the_frames_not_the_wall_time_between_events() {
-        let mut key = opening();
-        for _ in 0..17 {
-            key.advance(ms(16));
+        let mut host = Host::new();
+        host.tab(true);
+        host.frame(FRAME);
+        for _ in 0..18 {
+            host.frame(FRAME);
         }
-        assert_eq!(key.released(false), Some(PipboyKeyEnd::Open));
-        let mut long = opening();
+        host.tab(false);
+        assert_eq!(host.log, ["open"], "18 frames of 16 ms after the first");
+        host.open = false;
+        host.log.clear();
+        host.tab(true);
+        host.frame(FRAME);
         for _ in 0..19 {
-            long.advance(ms(16));
+            host.frame(FRAME);
         }
-        assert_eq!(long.released(false), None);
+        host.tab(false);
+        assert_eq!(
+            host.log,
+            Vec::<&str>::new(),
+            "19 frames of 16 ms after the first"
+        );
+    }
+
+    #[test]
+    fn the_first_frame_after_the_press_counts_as_nothing_however_long_it_is() {
+        let mut host = Host::new();
+        host.tab(true);
+        host.frame(Duration::from_secs(1));
+        host.tab(false);
+        assert_eq!(host.log, ["open"]);
     }
 
     #[test]
     fn a_release_closes_an_open_menu_whatever_the_hold() {
         for held_ms in [50, 300, 600, 5000] {
-            let mut key = key();
-            key.pressed(true);
-            key.advance(ms(16));
-            key.advance(ms(held_ms));
-            assert_eq!(
-                key.released(true),
-                Some(PipboyKeyEnd::Close),
-                "{held_ms} ms"
-            );
+            let mut host = Host::new();
+            host.open = true;
+            host.tab(true);
+            host.hold(ms(held_ms));
+            host.tab(false);
+            assert_eq!(host.log, ["close"], "{held_ms} ms");
         }
     }
 
     #[test]
-    fn key_events_follow_a_tap_of_tab_and_ignore_repeats() {
-        let mut key = key();
-        assert_eq!(key.key_event(tab(true, false, false), false), None);
-        key.advance(ms(16));
-        assert_eq!(key.key_event(tab(true, true, false), false), None);
-        key.advance(ms(400));
-        assert_eq!(key.key_event(tab(true, true, false), false), None);
-        assert_eq!(key.key_event(tab(false, false, false), false), None);
-        assert_eq!(key.key_event(tab(true, false, false), false), None);
-        key.advance(ms(16));
-        key.advance(ms(100));
-        assert_eq!(
-            key.key_event(tab(false, false, false), false),
-            Some(PipboyKeyEnd::Open)
-        );
+    fn repeats_neither_press_nor_restart_the_hold() {
+        let mut host = Host::new();
+        host.tab(true);
+        host.frame(FRAME);
+        host.frame(ms(250));
+        let repeat = TabEvent {
+            is_repeat: true,
+            ..tab(true)
+        };
+        assert!(route_tab(&mut host, KeyCode::Tab, repeat));
+        host.frame(ms(60));
+        host.tab(false);
+        assert_eq!(host.log, Vec::<&str>::new(), "the hold went on past 0.30 s");
     }
 
     #[test]
     fn a_synthetic_event_cancels_the_press() {
-        let mut key = key();
-        key.key_event(tab(true, false, false), false);
-        key.key_event(tab(true, false, true), false);
-        assert_eq!(key.key_event(tab(false, false, false), false), None);
-    }
-
-    #[test]
-    fn a_release_acts_once() {
-        let mut key = opening();
-        assert_eq!(key.released(false), Some(PipboyKeyEnd::Open));
-        assert_eq!(key.released(false), None);
+        let mut host = Host::new();
+        host.tab(true);
+        let synthetic = TabEvent {
+            is_synthetic: true,
+            ..tab(true)
+        };
+        route_tab(&mut host, KeyCode::Tab, synthetic);
+        host.tab(false);
+        assert_eq!(host.log, Vec::<&str>::new());
     }
 
     #[test]
     fn a_release_without_a_press_does_nothing() {
-        assert_eq!(key().released(false), None);
-        assert_eq!(key().released(true), None);
+        let mut host = Host::new();
+        host.tab(false);
+        host.open = true;
+        host.tab(false);
+        assert_eq!(host.log, Vec::<&str>::new());
+    }
+
+    #[test]
+    fn a_release_acts_once() {
+        let mut host = Host::new();
+        host.tab(true);
+        host.frame(FRAME);
+        host.tab(false);
+        host.open = false;
+        host.tab(false);
+        assert_eq!(host.log, ["open"]);
     }
 
     #[test]
     fn a_menu_that_changed_under_the_press_swallows_the_release() {
-        let mut opened_under = opening();
-        assert_eq!(opened_under.released(true), None);
-        let mut closed_under = key();
-        closed_under.pressed(true);
-        assert_eq!(closed_under.released(false), None);
+        let mut opened_under = Host::new();
+        opened_under.tab(true);
+        opened_under.menu_toggled_by_another_key();
+        opened_under.tab(false);
+        assert_eq!(opened_under.log, Vec::<&str>::new());
+
+        let mut closed_under = Host::new();
+        closed_under.open = true;
+        closed_under.tab(true);
+        closed_under.menu_toggled_by_another_key();
+        closed_under.tab(false);
+        assert_eq!(closed_under.log, Vec::<&str>::new());
     }
 
     #[test]
-    fn a_cancelled_press_does_nothing_at_its_release() {
-        let mut opening = opening();
-        opening.cancel();
-        assert_eq!(opening.released(false), None);
-        let mut closing = key();
-        closing.pressed(true);
-        closing.cancel();
-        assert_eq!(closing.released(true), None);
+    fn a_menu_that_opened_and_closed_again_under_the_press_still_swallows_the_release() {
+        let mut host = Host::new();
+        host.tab(true);
+        host.menu_toggled_by_another_key();
+        host.menu_toggled_by_another_key();
+        host.tab(false);
+        assert_eq!(host.log, Vec::<&str>::new());
+
+        let mut closing = Host::new();
+        closing.open = true;
+        closing.tab(true);
+        closing.menu_toggled_by_another_key();
+        closing.menu_toggled_by_another_key();
+        closing.tab(false);
+        assert_eq!(closing.log, Vec::<&str>::new());
     }
 
     #[test]
-    fn a_new_press_starts_a_new_hold() {
-        let mut key = opening();
-        key.advance(ms(400));
-        key.pressed(false);
-        key.advance(ms(16));
-        key.advance(ms(100));
-        assert_eq!(key.released(false), Some(PipboyKeyEnd::Open));
+    fn a_game_that_stops_taking_the_keyboard_forgets_the_press_at_the_next_frame() {
+        let mut host = Host::new();
+        host.tab(true);
+        host.live = false;
+        host.frame(FRAME);
+        host.live = true;
+        host.tab(false);
+        assert_eq!(host.log, Vec::<&str>::new());
+    }
+
+    #[test]
+    fn a_tab_event_while_the_game_does_not_take_the_keyboard_goes_on_and_forgets_the_press() {
+        let mut host = Host::new();
+        host.tab(true);
+        host.live = false;
+        assert!(!host.tab(false), "the menus get the event");
+        host.live = true;
+        host.tab(false);
+        assert_eq!(host.log, Vec::<&str>::new());
+    }
+
+    #[test]
+    fn losing_the_focus_forgets_the_press() {
+        for open in [false, true] {
+            let mut host = Host::new();
+            host.open = open;
+            host.tab(true);
+            follow(&mut host, PipboyKeyInput::FocusLost);
+            host.tab(false);
+            assert_eq!(host.log, Vec::<&str>::new(), "menu open: {open}");
+        }
+    }
+
+    #[test]
+    fn a_tab_event_the_developer_window_took_forgets_the_press() {
+        let mut host = Host::new();
+        host.tab(true);
+        developer_window_took(&mut host, KeyCode::Tab);
+        host.tab(false);
+        assert_eq!(host.log, Vec::<&str>::new());
+    }
+
+    #[test]
+    fn another_key_the_developer_window_took_leaves_the_press() {
+        let mut host = Host::new();
+        host.tab(true);
+        developer_window_took(&mut host, KeyCode::KeyW);
+        host.tab(false);
+        assert_eq!(host.log, ["open"]);
+    }
+
+    #[test]
+    fn only_tab_is_the_pipboy_key() {
+        let mut host = Host::new();
+        host.tab(true);
+        assert!(!route_tab(&mut host, KeyCode::KeyW, tab(false)));
+        host.tab(false);
+        assert_eq!(host.log, ["open"], "a release of W is no release of Tab");
+    }
+
+    #[test]
+    fn the_replay_sends_tab_to_the_pipboy_key_and_other_keys_to_the_menu_that_is_up() {
+        let mut host = Host::new();
+        inject_key(&mut host, KeyCode::Tab, true);
+        host.frame(FRAME);
+        inject_key(&mut host, KeyCode::Tab, false);
+        inject_key(&mut host, KeyCode::KeyW, true);
+        host.open = false;
+        inject_key(&mut host, KeyCode::KeyW, false);
+        assert_eq!(host.log, ["open", "to pipboy", "to game"]);
     }
 
     fn ini(text: &str) -> GameIni {

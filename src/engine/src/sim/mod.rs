@@ -744,8 +744,10 @@ impl SimWorld {
         input.sprint && input.move_dir.y > 0.0
     }
 
-    /// Whether `action` is an open or close press made while the arm raises or lowers the
-    /// Pip-Boy; vanilla drops it without queueing it.
+    /// Whether `action`, an open or close made while the arm raises or lowers the Pip-Boy, is
+    /// dropped without queueing it, as vanilla does with a tap inside the motion. The question is
+    /// asked when the action is made, the release of Tab; see [`pipboy::PipBoyPresence::is_moving`]
+    /// for the unmeasured case of a press that began during the motion.
     pub fn ignores_pipboy_press(&self, action: &pipboy::PipBoyAction) -> bool {
         matches!(
             action,

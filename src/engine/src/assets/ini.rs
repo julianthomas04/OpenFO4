@@ -21,6 +21,7 @@ use std::collections::HashMap;
 use std::fmt::Display;
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 struct CascadeFile {
     name: &'static str,
@@ -374,6 +375,35 @@ impl GameIni {
             Err(IniError::MissingKey { .. }) => Ok(None),
             other => other.map(Some),
         }
+    }
+
+    /// The setting in seconds as a duration, or the original's built-in `default` with a note in
+    /// the log when no INI sets it, like [`Self::optional_positive`]; a value that is set must be
+    /// a finite number of seconds above 0 that a duration can hold.
+    pub fn duration_or_built_in(
+        &self,
+        key: IniKey,
+        default: Duration,
+    ) -> Result<Duration, IniError> {
+        let seconds = self.optional_valid::<f32>(
+            key,
+            "a finite number of seconds above 0 that a duration can hold",
+            |seconds| {
+                seconds.is_finite()
+                    && *seconds > 0.0
+                    && Duration::try_from_secs_f32(*seconds).is_ok()
+            },
+        )?;
+        Ok(seconds.map_or_else(
+            || {
+                tracing::info!(
+                    "{} is not set in any game INI; the original's built-in default {default:?} applies",
+                    key.name
+                );
+                default
+            },
+            Duration::from_secs_f32,
+        ))
     }
 
     fn entry(&self, key: IniKey) -> Result<&Entry, IniError> {

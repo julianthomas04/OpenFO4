@@ -13,6 +13,7 @@ use crate::bethesda_space::yaw_from_rotation_z;
 use crate::platform::window_routing::{InputTarget, route_window_input};
 use crate::rendering::State;
 use crate::rendering::frame_capture::FrameReadback;
+use crate::rendering::pipboy_key;
 use crate::rendering::shot::{Progress, ShotError};
 
 fn wheel_event(lines: f32) -> WindowEvent {
@@ -159,17 +160,7 @@ impl State {
 
     /// A key as the window would deliver it: to the Pip-Boy while it is open, else to the game.
     fn inject_key(&mut self, code: KeyCode, pressed: bool) {
-        if code == KeyCode::Tab && self.handle_pipboy_key(pressed, false, false) {
-            return;
-        }
-        if self.pipboy_open() {
-            self.track_walk_key(code, pressed);
-            self.pipboy
-                .handle_key(code, pressed, &self.sim.pipboy_snapshot());
-            self.flush_pipboy_actions();
-        } else {
-            self.handle_key(code, pressed, false, false);
-        }
+        pipboy_key::inject_key(self, code, pressed);
     }
 
     /// Turns the view as raw mouse motion would, converted to mouse counts at the controller's

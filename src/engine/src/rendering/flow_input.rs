@@ -6,6 +6,7 @@ use winit::keyboard::KeyCode;
 
 use super::grab_input::SpinButton;
 use super::load_transition::routed_art_key;
+use super::pipboy_key::{self, PipboyKeyInput};
 use super::stream_settle::{self, ColliderSettle, StreamReport};
 use super::{ResolvedTarget, State};
 use crate::game_flow::{FlowAction, FlowEvent, Phase, SpawnLocation, StreamCounts};
@@ -86,7 +87,7 @@ impl State {
         self.load_screens.focus_lost();
         let ready = self.grab_input.reset();
         self.end_ready_key(ready);
-        self.cancel_pipboy_key();
+        pipboy_key::follow(self, PipboyKeyInput::FocusLost);
     }
 
     /// `lines` is the wheel's travel in lines, positive away from the user.

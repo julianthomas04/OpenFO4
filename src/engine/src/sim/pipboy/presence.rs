@@ -47,9 +47,12 @@ impl PipBoyPresence {
         self == Self::Down
     }
 
-    /// Whether the arm is raising or lowering the Pip-Boy. Vanilla ignores an open or close press
+    /// Whether the arm is raising or lowering the Pip-Boy. Vanilla ignores an open or close tap
     /// meanwhile (capture `game-harness_selfanim-pipboy-timing-capture.md`: a second Tab 0.25 s
-    /// into the raise and a Tab 0.15 s and 0.3 s into the lower had no effect).
+    /// into the raise and a Tab 0.15 s and 0.3 s into the lower had no effect). Those taps lay
+    /// wholly inside the motion. The engine acts on the release of Tab and asks here at the
+    /// release, so a Tab pressed during the motion and released after it ends acts; what vanilla
+    /// does with such a press is unmeasured.
     pub fn is_moving(self) -> bool {
         matches!(self, Self::Raising | Self::Lowering)
     }

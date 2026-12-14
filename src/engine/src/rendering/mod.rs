@@ -266,7 +266,7 @@ use material_rebuild::MaterialDirt;
 use menu::{MenuRenderer, OverlayForeground, PanelContent};
 use particles::CameraBasis;
 use pick_settings::PickSettings;
-use pipboy_key::{PipboyKey, PipboyKeyEnd, TabEvent};
+use pipboy_key::{PipboyKey, PipboyKeyHost, PipboyKeyInput, TabEvent};
 use quest_feedback::QuestFeedback;
 use quest_panel::{QuestPanelState, quest_panel};
 use ragdoll_objects::RagdollObjects;
@@ -4420,7 +4420,10 @@ impl State {
         if self.freeze_camera {
             self.input_mode = InputMode::Fly;
         }
-        self.advance_pipboy_key(dt);
+        pipboy_key::follow(
+            self,
+            PipboyKeyInput::Frame(Duration::from_secs_f32(dt.max(0.0))),
+        );
         if !self.carry_controls_live() {
             self.release_carry_input();
         }
@@ -5088,59 +5091,26 @@ impl State {
         );
     }
 
-    /// Whether the keyboard drives the game: no menu, loading screen or preview takes it.
-    fn pipboy_key_live(&self) -> bool {
-        self.flow.gameplay_input_enabled() && !self.loading_screen_preview_open()
-    }
-
-    /// Tab went down or up. Returns whether the Pip-Boy key took the event; when the game does
-    /// not take the keyboard, the press is forgotten and the event goes on to the menus.
-    pub fn handle_pipboy_key(
+    /// A key event of the window: whether it was Tab and the Pip-Boy key took it.
+    pub fn route_tab_key(
         &mut self,
+        code: KeyCode,
         is_pressed: bool,
         is_repeat: bool,
         is_synthetic: bool,
     ) -> bool {
-        if !self.pipboy_key_live() {
-            self.pipboy_key.cancel();
-            return false;
-        }
         let event = TabEvent {
             is_pressed,
             is_repeat,
             is_synthetic,
         };
-        let end = self.pipboy_key.key_event(event, self.pipboy_open());
-        self.end_pipboy_key(end);
-        true
+        pipboy_key::route_tab(self, code, event)
     }
 
-    /// Forgets a press of Tab whose release no longer reaches the Pip-Boy key: the developer
-    /// window took it, or the window lost the focus.
-    pub fn cancel_pipboy_key(&mut self) {
-        self.pipboy_key.cancel();
-    }
-
-    /// Counts a frame of `dt` seconds towards Tab's hold; a game that does not take
-    /// the keyboard forgets the press.
-    fn advance_pipboy_key(&mut self, dt: f32) {
-        if self.pipboy_key_live() {
-            self.pipboy_key
-                .advance(Duration::from_secs_f32(dt.max(0.0)));
-        } else {
-            self.pipboy_key.cancel();
-        }
-    }
-
-    fn end_pipboy_key(&mut self, end: Option<PipboyKeyEnd>) {
-        match end {
-            None => {}
-            Some(PipboyKeyEnd::Open) => self.open_pipboy(OpenKey::Last),
-            Some(PipboyKeyEnd::Close) => {
-                self.pipboy.request_close(&self.sim.pipboy_snapshot());
-                self.flush_pipboy_actions();
-            }
-        }
+    /// The developer window consumed a key event: a Tab press whose release it may take too is
+    /// forgotten.
+    pub fn developer_window_took_key(&mut self, code: KeyCode) {
+        pipboy_key::developer_window_took(self, code);
     }
 
     fn open_pipboy(&mut self, key: OpenKey) {
@@ -5188,7 +5158,7 @@ impl State {
             return;
         }
         self.pipboy_was_open = open;
-        self.pipboy_key.cancel();
+        pipboy_key::follow(self, PipboyKeyInput::MenuChanged);
         if open {
             self.capture_before_pipboy = self.mouse_capture.is_locked();
             self.mouse_capture.set_locked(false);
@@ -5497,6 +5467,41 @@ mod destination_tests {
             }
         );
         assert_eq!(destination.cell, "");
+    }
+}
+
+impl PipboyKeyHost for State {
+    fn pipboy_key_mut(&mut self) -> &mut PipboyKey {
+        &mut self.pipboy_key
+    }
+
+    fn menu_open(&self) -> bool {
+        self.pipboy_open()
+    }
+
+    /// Whether the keyboard drives the game: no menu, loading screen or preview takes it.
+    fn keyboard_live(&self) -> bool {
+        self.flow.gameplay_input_enabled() && !self.loading_screen_preview_open()
+    }
+
+    fn open_menu(&mut self) {
+        self.open_pipboy(OpenKey::Last);
+    }
+
+    fn close_menu(&mut self) {
+        self.pipboy.request_close(&self.sim.pipboy_snapshot());
+        self.flush_pipboy_actions();
+    }
+
+    fn give_to_open_pipboy(&mut self, code: KeyCode, pressed: bool) {
+        self.track_walk_key(code, pressed);
+        self.pipboy
+            .handle_key(code, pressed, &self.sim.pipboy_snapshot());
+        self.flush_pipboy_actions();
+    }
+
+    fn give_to_game(&mut self, code: KeyCode, pressed: bool) {
+        self.handle_key(code, pressed, false, false);
     }
 }
 
