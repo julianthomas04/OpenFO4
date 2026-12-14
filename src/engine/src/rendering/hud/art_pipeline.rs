@@ -227,13 +227,13 @@ mod tests {
     }
 
     /// The target's bytes after the whole atlas is drawn texel for pixel over black with
-    /// `alpha`, tinted by the HUD colour [`HUD_BYTES`] at full opacity.
-    fn drawn(device: &wgpu::Device, queue: &wgpu::Queue, alpha: f32) -> Vec<u8> {
+    /// `alpha`, tinted by the HUD colour [`HUD_BYTES`] at the HUD opacity `opacity`.
+    fn drawn(device: &wgpu::Device, queue: &wgpu::Queue, alpha: f32, opacity: f32) -> Vec<u8> {
         let hud = HudPipeline::new(device, TARGET);
         let art = HudArtPipeline::new(device, TARGET, &hud.tint_layout);
         let tint = UiTint {
             color: HUD_BYTES.map(srgb_to_linear),
-            opacity: 1.0,
+            opacity,
         };
         let tint = hud.create_tint_bind_group(device, &tint);
         let mut texture = None;
@@ -301,10 +301,24 @@ mod tests {
         let Some((device, queue)) = crate::rendering::gpu_test::test_device("hud_art") else {
             return;
         };
-        let bytes = drawn(&device, &queue, 1.0);
+        let bytes = drawn(&device, &queue, 1.0, 1.0);
         assert_eq!(rgb(&bytes, 0), HUD_BYTES);
         assert_eq!(rgb(&bytes, 3), HUD_BYTES);
         assert_eq!(rgb(&bytes, 2), [0, 0, 0]);
+    }
+
+    /// The HUD colour blended over black with `weight` in linear light, as 8-bit sRGB.
+    fn blended_over_black(weight: f32) -> [u8; 3] {
+        HUD_BYTES.map(|byte| {
+            crate::rendering::gpu_test::linear_to_srgb_byte(srgb_to_linear(byte) * weight)
+        })
+    }
+
+    fn near(actual: [u8; 3], expected: [u8; 3]) -> bool {
+        actual
+            .iter()
+            .zip(expected)
+            .all(|(&a, e)| a.abs_diff(e) <= 2)
     }
 
     #[test]
@@ -312,23 +326,26 @@ mod tests {
         let Some((device, queue)) = crate::rendering::gpu_test::test_device("hud_art") else {
             return;
         };
-        let expected = |weight: f32| {
-            HUD_BYTES.map(|byte| {
-                crate::rendering::gpu_test::linear_to_srgb_byte(srgb_to_linear(byte) * weight)
-            })
-        };
-        let near = |actual: [u8; 3], expected: [u8; 3]| {
-            actual
-                .iter()
-                .zip(expected)
-                .all(|(&a, e)| a.abs_diff(e) <= 2)
-        };
-        let half_covered = rgb(&drawn(&device, &queue, 1.0), 1);
+        let expected = blended_over_black;
+        let half_covered = rgb(&drawn(&device, &queue, 1.0, 1.0), 1);
         assert!(
             near(half_covered, expected(128.0 / 255.0)),
             "{half_covered:?}"
         );
-        let half_alpha = rgb(&drawn(&device, &queue, 0.5), 0);
+        let half_alpha = rgb(&drawn(&device, &queue, 0.5, 1.0), 0);
         assert!(near(half_alpha, expected(0.5)), "{half_alpha:?}");
+    }
+
+    #[test]
+    fn the_hud_opacity_scales_the_alpha_of_fully_covered_art() {
+        let Some((device, queue)) = crate::rendering::gpu_test::test_device("hud_art") else {
+            return;
+        };
+        let bytes = drawn(&device, &queue, 1.0, 0.25);
+        let covered = rgb(&bytes, 0);
+        assert!(near(covered, blended_over_black(0.25)), "{covered:?}");
+        let half_covered = rgb(&bytes, 1);
+        let expected = blended_over_black(0.25 * 128.0 / 255.0);
+        assert!(near(half_covered, expected), "{half_covered:?}");
     }
 }
