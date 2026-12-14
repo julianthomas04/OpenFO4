@@ -632,6 +632,7 @@ mod tests {
         let root = format!("{install}/{}", crate::assets::layout::ASSETS_DIR);
         let library = ArtLibrary::load(std::path::Path::new(&root)).unwrap();
         let settings = CompassMarkerSettings::original();
+        // The two marker types measured in the original: Sanctuary and Vault 111.
         let types = [12_u16, 15];
         let art = HudArt::load(&library, types, settings.height()).unwrap();
         let fb = (1920_u32, 1080_u32);

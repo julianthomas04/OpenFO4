@@ -10,6 +10,7 @@
 //! default.
 
 use super::clip::ClipRect;
+use crate::bethesda_space::relative_bearing_degrees;
 use crate::ui_layout::UiLayoutError;
 
 /// The half angle of the strip in degrees: the original engine's own value, as no setting for it
@@ -22,8 +23,9 @@ use crate::ui_layout::UiLayoutError;
 /// (a run that changes the visible angle) is pending.
 pub const HALF_ANGLE_DEG: f32 = 50.0;
 
-/// How far a rectangle's right edge may be from the bar's right end and still reach it: the
-/// flattening rounds edges to the twentieth of a pixel the movie stores.
+/// How far a rectangle's right edge may be from the bar's right end and still reach it, in stage
+/// pixels: the flattening rounds edges to the twentieth of a pixel the movie stores, so edges that
+/// meet differ by float noise only, which a thousandth of a pixel covers by far.
 const EDGE_TOLERANCE: f32 = 1e-3;
 
 /// The compass's angle-to-position rule.
@@ -77,6 +79,11 @@ impl Strip {
     /// (positive to the right); `None` outside the half angle, where the mark is not drawn at all.
     pub fn offset(self, relative_deg: f32) -> Option<f32> {
         (relative_deg.abs() < HALF_ANGLE_DEG).then_some(relative_deg * self.px_per_degree)
+    }
+
+    /// [`Self::offset`] of a mark at compass `bearing` degrees for a view facing `heading`.
+    pub fn offset_of_bearing(self, bearing: f32, heading: f32) -> Option<f32> {
+        self.offset(relative_bearing_degrees(bearing, heading))
     }
 }
 

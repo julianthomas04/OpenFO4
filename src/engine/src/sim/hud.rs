@@ -72,7 +72,8 @@ pub struct CompassMarker {
     pub bearing_deg: f32,
     /// Distance from the player position the Pip-Boy arrow uses, in game units. Measured in 3D;
     /// whether the original game measures 3D or horizontal distance is not confirmed yet (a
-    /// vanilla capture of a marker at a height difference would settle it).
+    /// vanilla capture of a marker at a height difference would settle it). Nothing reads it yet;
+    /// the icon brightness law over distance, which is being measured in the original game, will.
     pub distance_units: f32,
     pub kind: CompassMarkerKind,
 }

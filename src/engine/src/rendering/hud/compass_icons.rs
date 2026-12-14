@@ -19,7 +19,6 @@
 use super::art::{ArtFrame, Discovery, HudArt};
 use super::compass_strip::Strip;
 use crate::assets::pipboy_art::HUD_PLAYER_SET_CLIP_ID;
-use crate::bethesda_space::relative_bearing_degrees;
 use crate::sim::{CompassFeed, CompassMarkerKind};
 
 /// One icon to draw: its frame and the stage point of its registration point.
@@ -43,10 +42,7 @@ pub fn place_icons(
 ) {
     out.clear();
     out.extend(feed.markers.iter().filter_map(|marker| {
-        let offset = strip.offset(relative_bearing_degrees(
-            marker.bearing_deg,
-            feed.heading_deg,
-        ))?;
+        let offset = strip.offset_of_bearing(marker.bearing_deg, feed.heading_deg)?;
         let frame = match marker.kind {
             CompassMarkerKind::Location {
                 marker_type,
@@ -75,13 +71,15 @@ pub fn place_icons(
 mod tests {
     use super::*;
     use crate::assets::pipboy_art::hud_marker_clip_id;
+    use crate::rendering::hud::CompassMarkerSettings;
     use crate::rendering::hud::art::test_support::{MARKER_HEIGHT, TWO_FRAME_TYPE, library};
     use crate::rendering::hud::compass_strip::HALF_ANGLE_DEG;
     use crate::sim::CompassMarker;
 
     const HOLDER: (f32, f32) = (640.0, 660.0);
     const SCALE: f32 = 3.0;
-    const MARKER_Y: f32 = -3.0;
+    const MARKER_Y: f32 = CompassMarkerSettings::original().y();
+    const ORIGINAL_HEIGHT: f32 = CompassMarkerSettings::original().height();
 
     /// The test art with its compass clips drawn `marker_height` tall (the test bounds are 10
     /// tall, from 6 above to 4 below the registration point).
@@ -142,7 +140,7 @@ mod tests {
 
     #[test]
     fn the_art_bottom_sits_the_marker_offset_from_the_baseline_at_any_marker_height() {
-        for height in [MARKER_HEIGHT, 18.0] {
+        for height in [MARKER_HEIGHT, ORIGINAL_HEIGHT] {
             let art = art(height);
             let icon = placed(&art, 0.0, vec![location(0.0, true)])[0];
             let bottom = icon.at.1 + art.art_bottom(icon.frame);
@@ -174,7 +172,7 @@ mod tests {
 
     #[test]
     fn the_player_set_marker_follows_the_same_placement() {
-        let art = art(18.0);
+        let art = art(ORIGINAL_HEIGHT);
         let marker = CompassMarker {
             bearing_deg: 330.0,
             distance_units: 50_000.0,

@@ -14,7 +14,6 @@ use super::layout::Layout;
 use super::quad::{PxRect, QuadBuilder};
 use super::shape::{StageRect, shown_fill, stage_rect};
 use super::text_face::TextFace;
-use crate::bethesda_space::relative_bearing_degrees;
 use crate::rendering::ui_colour::UiTint;
 use crate::ui_layout::{KeyGroup, ShapeKey, TextKey, TranslateKey, UiLayout, UiLayoutError};
 
@@ -87,7 +86,7 @@ impl LetterSpec {
             scale: layout.scale(),
         };
         for (text, bearing) in &self.letters {
-            let Some(offset) = strip.offset(relative_bearing_degrees(*bearing, heading)) else {
+            let Some(offset) = strip.offset_of_bearing(*bearing, heading) else {
                 continue;
             };
             let (x, y) = (holder.0 + offset, holder.1);

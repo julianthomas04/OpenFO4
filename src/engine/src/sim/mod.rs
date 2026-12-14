@@ -939,7 +939,10 @@ impl SimWorld {
     }
 
     /// Where the player is for the Pip-Boy arrow and the compass markers: the feet, in an
-    /// exterior only.
+    /// exterior only. In fly mode, a development mode without a counterpart in the original, the
+    /// markers are placed from the parked body while the heading follows the camera, so they do
+    /// not follow the camera's position. A screenshot freezes the camera at the body's position
+    /// and is not affected.
     fn exterior_position(&self) -> Option<Vec3> {
         if self.physics.interior_mode() {
             None

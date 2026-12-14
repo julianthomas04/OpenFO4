@@ -158,14 +158,17 @@ pub(super) mod tests {
             let is_top = vertex.pos[1] > verts[1].pos[1];
             assert_near(vertex.color[3], if is_top { top } else { bottom });
         }
-        assert_near(top, 0.0228 * 1.1);
-        assert_near(bottom, 0.0228 * 23.1);
+        assert_near(top, ALPHA_PER_STAGE_ROW * -RAMP_START_BELOW_CLIP_TOP);
+        assert_near(
+            bottom,
+            ALPHA_PER_STAGE_ROW * (22.0 - RAMP_START_BELOW_CLIP_TOP),
+        );
     }
 
     #[test]
     fn the_colour_is_the_factor_times_the_hud_colour_in_display_values_untinted() {
         for vertex in panel(22.0) {
-            let expected = HUD_BYTES.map(|byte| f32::from(byte) / 255.0 * 0.231);
+            let expected = HUD_BYTES.map(|byte| f32::from(byte) / 255.0 * COLOUR_FACTOR);
             for (actual, expected) in vertex.color.into_iter().zip(expected) {
                 assert_near(actual, expected);
             }
