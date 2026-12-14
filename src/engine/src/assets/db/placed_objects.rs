@@ -596,7 +596,8 @@ mod tests {
     #[test]
     fn scripted_persistent_references_are_read_from_every_cell_by_own_or_base_scripts() {
         let db = database_with(
-            "INSERT INTO placed_objects (form_key, cell_form_key, base_object, object_type,
+            "INSERT INTO cells (form_key, is_interior) VALUES ('INTERIOR', 1), ('EXTERIOR', 0);
+             INSERT INTO placed_objects (form_key, cell_form_key, base_object, object_type,
                  is_persistent, position_x, position_y, position_z, rotation_x, rotation_y, rotation_z)
              VALUES ('OWN', 'INTERIOR', 'PLAIN', 'PlacedObject', 1, 0, 0, 0, 0, 0, 0),
                     ('BASED', 'EXTERIOR', 'SCRIPTED', 'PlacedObject', 1, 0, 0, 0, 0, 0, 0),
