@@ -489,9 +489,12 @@ impl ScriptLink {
             return Vec::new();
         };
         self.take_persistent();
-        self.feed(vm, budget);
+        self.feed(vm, budget, Lane::Foreground);
+        let mut effects = vm.run_with_budget(dt, budget, &self.world);
+        if self.feed(vm, budget, Lane::Startup) {
+            effects.extend(vm.run_with_budget(0.0, budget, &self.world));
+        }
         self.count_startup_frame();
-        let effects = vm.run_with_budget(dt, budget, &self.world);
         if self.stats_read.replace(false) {
             self.stats = Some(vm.stats());
         }
@@ -578,17 +581,6 @@ impl ScriptLink {
         }
     }
 
-    /// The lane to serve next: the foreground while it holds work, else the start-up queue.
-    fn next_lane(&self) -> Option<Lane> {
-        if !self.queue.is_empty() {
-            Some(Lane::Foreground)
-        } else if !self.startup.is_empty() {
-            Some(Lane::Startup)
-        } else {
-            None
-        }
-    }
-
     fn lane(&mut self, lane: Lane) -> &mut VecDeque<Work> {
         match lane {
             Lane::Foreground => &mut self.queue,
@@ -596,14 +588,19 @@ impl ScriptLink {
         }
     }
 
-    /// Hands queued work to the machine in order, the foreground queue before the start-up
-    /// queue, one budget step each, until both are empty or the budget is spent. Attaching reads
-    /// and links the scripts it needs for the first time, the costliest step.
-    fn feed(&mut self, vm: &mut ScriptVm, budget: &mut dyn Budget) {
-        while let Some(lane) = self.next_lane() {
-            let Some(work) = self.lane(lane).pop_front() else {
-                break;
-            };
+    /// Hands the work queued in `lane` to the machine in order, one budget step each, until the
+    /// lane is empty or the budget is spent. Attaching reads and links the scripts it needs for
+    /// the first time, the costliest step.
+    ///
+    /// A frame feeds the foreground lane, runs the machine, feeds the start-up lane with what
+    /// the run left, and runs the machine again for the start-up attaches' `OnInit`. The start-up
+    /// attaches, which take many frames, therefore never starve the events already queued; what
+    /// the second run cannot finish waits in the machine for the next frame's first run.
+    ///
+    /// Returns whether it handed any work over.
+    fn feed(&mut self, vm: &mut ScriptVm, budget: &mut dyn Budget, lane: Lane) -> bool {
+        let mut fed = false;
+        while let Some(work) = self.lane(lane).pop_front() {
             match work {
                 Work::Attach { ref key, .. }
                     if lane == Lane::Startup && !self.pending_startup.contains_key(key) =>
@@ -621,9 +618,11 @@ impl ScriptLink {
                         break;
                     }
                     self.serve(vm, work);
+                    fed = true;
                 }
             }
         }
+        fed
     }
 
     fn serve(&mut self, vm: &mut ScriptVm, work: Work) {
