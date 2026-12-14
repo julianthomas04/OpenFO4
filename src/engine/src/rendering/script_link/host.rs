@@ -2,9 +2,9 @@
 //! state, blocked activation, destruction.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use super::{LOG_TARGET, PLAYER_REF, identity, player_form};
-use crate::assets::db::scripts::LinkedRef;
 use crate::papyrus::{HostForm, HostIdentity, HostView};
 use crate::rendering::world_streamer::{CellScripts, EnableIndex, EnableOverlay, native_type_of};
 use crate::sim::{EntityId, refr_entity_id};
@@ -46,7 +46,8 @@ pub(crate) struct ScriptWorld {
     refs: HashMap<String, RefState>,
     /// The key of every reference in `refs`, by entity.
     keys: HashMap<EntityId, String>,
-    linked: HashMap<String, Vec<LinkedRef>>,
+    /// The cell whose script data holds the linked references of each reference that has any.
+    linked: HashMap<String, Arc<CellScripts>>,
     enable_index: EnableIndex,
     /// The enable state scripts set this session, by reference; the cell loads read it too.
     overlay: EnableOverlay,
@@ -96,40 +97,43 @@ impl ScriptWorld {
 
     /// Learns the references of a drawn cell. Returns those a script disabled that the cell was
     /// loaded with anyway.
-    pub(crate) fn cell_loaded(&mut self, cell: &CellScripts) -> Vec<String> {
-        for (key, links) in &cell.linked {
-            self.linked.insert(key.clone(), links.clone());
+    pub(crate) fn cell_loaded(&mut self, cell: &Arc<CellScripts>) -> Vec<String> {
+        for key in cell.linked.keys() {
+            self.linked.insert(key.clone(), Arc::clone(cell));
         }
+        let overlay = self.overlay.snapshot();
         let mut stale = Vec::new();
         for placement in &cell.placements {
-            let state = self
-                .refs
-                .entry(placement.key.clone())
-                .or_insert_with(|| RefState {
-                    native_type: placement.native_type,
-                    initially_enabled: placement.initially_enabled,
-                    activated: placement.activated,
-                    loaded: false,
-                    placed: false,
-                    drawn: false,
-                    cell_attached: false,
-                    attached: false,
-                });
-            state.loaded = true;
-            self.keys
-                .insert(refr_entity_id(&placement.key), placement.key.clone());
-            let script_disabled = self.overlay.get(&placement.key) == Some(false);
-            let built = if script_disabled {
-                placement.initially_enabled
-            } else {
-                self.overlay.get(&placement.key) == Some(true) || placement.initially_enabled
+            let set_by_script = overlay.get(&placement.key).copied();
+            // A reference a script disabled that the data enables was drawn when the cell's
+            // load began before the change; it is hidden at once (`stale`).
+            let built = match set_by_script {
+                Some(true) => true,
+                Some(false) | None => placement.initially_enabled,
             };
-            if built && script_disabled {
+            if built && set_by_script == Some(false) {
                 stale.push(placement.key.clone());
             }
             if let Some(state) = self.refs.get_mut(&placement.key) {
+                state.loaded = true;
                 state.placed = built;
+                continue;
             }
+            self.keys
+                .insert(refr_entity_id(&placement.key), placement.key.clone());
+            self.refs.insert(
+                placement.key.clone(),
+                RefState {
+                    native_type: placement.native_type,
+                    initially_enabled: placement.initially_enabled,
+                    activated: placement.activated,
+                    loaded: true,
+                    placed: built,
+                    drawn: false,
+                    cell_attached: false,
+                    attached: false,
+                },
+            );
         }
         stale
     }
@@ -326,6 +330,8 @@ impl HostView for ScriptWorld {
     fn linked_ref(&self, form: &HostIdentity, keyword: Option<&HostIdentity>) -> Option<HostForm> {
         let wanted = keyword.map(|keyword| keyword.key.as_str());
         let link = self
+            .linked
+            .get(&form.key)?
             .linked
             .get(&form.key)?
             .iter()

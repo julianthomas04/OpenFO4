@@ -42,6 +42,11 @@ impl Linked {
         self.link.tick_with_budget(self.vm.as_mut(), dt, budget)
     }
 
+    /// A frame whose script work began at `started`.
+    fn tick_from(&mut self, dt: f32, started: std::time::Instant) -> Vec<EngineAction> {
+        self.link.tick(self.vm.as_mut(), dt, started)
+    }
+
     fn tick(&mut self, dt: f32) -> Vec<EngineAction> {
         self.link
             .tick(self.vm.as_mut(), dt, std::time::Instant::now())
@@ -1125,12 +1130,11 @@ fn a_taken_item_is_not_3d_loaded() {
     assert!(!link.world.is_3d_loaded(&super::identity("PISTOL")));
 }
 
-/// Entering the start cell attaches its scripted references over several frames, each within the
-/// script budget plus the one attach under way when the budget ran out; the cell worker read the
-/// scripts ahead.
-#[test]
-#[ignore = "wall-clock measurement, run by hand; needs a converted installation with assets/scripts (OPENFO4_INSTALL_DIR)"]
-fn real_install_entering_the_start_cell_stays_within_one_frame_budget() {
+/// What entering a cell costs per frame: its scripted references attach over several frames,
+/// each frame within the script budget (which also pays for following the cell in) plus the one
+/// step under way when it ran out, and the scripts the cell worker did not read ahead are read on
+/// the frame thread ("reads on demand", each a possible stall).
+fn measure_entering(cell_form_key: &str) {
     use crate::assets::db::test_support::installed_database;
     use crate::assets::{AssetRootEnv, resolve_asset_root};
     use crate::rendering::world_streamer::ScriptData;
@@ -1141,7 +1145,7 @@ fn real_install_entering_the_start_cell_stays_within_one_frame_budget() {
     )
     .expect("set OPENFO4_INSTALL_DIR to a converted installation");
     let db = installed_database();
-    let placed = db.get_placed_objects(VAULT_111_CRYO).unwrap();
+    let placed = db.get_placed_objects(cell_form_key).unwrap();
     let data = ScriptData::new(&db, &root);
     data.load_enable_index(&db);
     let cell = data
@@ -1156,23 +1160,36 @@ fn real_install_entering_the_start_cell_stays_within_one_frame_budget() {
 
     let frame = std::time::Instant::now();
     load(&mut link, &cell);
-    link.tick(0.016);
+    link.tick_from(0.016, frame);
     let mut slowest = frame.elapsed();
     let mut frames = 1;
-    while link.queued() > 0 && frames < 1_000 {
+    while (link.queued() > 0 || frames < 120) && frames < 2_000 {
         let frame = std::time::Instant::now();
-        link.tick(0.016);
+        link.tick_from(0.016, frame);
         slowest = slowest.max(frame.elapsed());
         frames += 1;
     }
 
     let instances = link.stats().unwrap().instances;
     println!(
-        "{} scripted references, {instances} instances, scripts read ahead: attached over {frames} frames, slowest frame {slowest:?}",
-        cell.scripts.len()
+        "cell {cell_form_key}: {} scripted references, {instances} instances, attached in {frames} frames (at least 120 run), slowest frame {slowest:?}, {} reads on demand",
+        cell.scripts.len(),
+        data.prefetch.reads_on_demand()
     );
     assert_eq!(link.queued(), 0);
     assert!(slowest < Duration::from_millis(5), "{slowest:?}");
+}
+
+#[test]
+#[ignore = "wall-clock measurement, run by hand; needs a converted installation with assets/scripts (OPENFO4_INSTALL_DIR)"]
+fn real_install_entering_the_start_cell_stays_within_one_frame_budget() {
+    measure_entering(VAULT_111_CRYO);
+}
+
+#[test]
+#[ignore = "wall-clock measurement, run by hand; needs a converted installation with assets/scripts (OPENFO4_INSTALL_DIR)"]
+fn real_install_entering_back_street_apparel_stays_within_one_frame_budget() {
+    measure_entering("04E4D6:Fallout4.esm");
 }
 
 // Attack tests of the wiring fixes (review of 2a4ac4e..0863723). The ignored ones demonstrate

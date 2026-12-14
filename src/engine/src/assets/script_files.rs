@@ -51,20 +51,12 @@ impl ScriptSource for InstalledScripts {
         let started = Instant::now();
         match std::fs::read(&path) {
             Ok(bytes) => {
-                let took = started.elapsed();
-                if took > SLOW_READ {
-                    tracing::warn!(
-                        target: LOG_TARGET,
-                        "script load: {name} ({} bytes) took {took:?}, the frame stalled",
-                        bytes.len()
-                    );
-                } else {
-                    tracing::info!(
-                        target: LOG_TARGET,
-                        "script load: {name} ({} bytes) in {took:?}",
-                        bytes.len()
-                    );
-                }
+                tracing::debug!(
+                    target: LOG_TARGET,
+                    "script load: {name} ({} bytes) in {:?}",
+                    bytes.len(),
+                    started.elapsed()
+                );
                 Some(bytes)
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -193,8 +185,15 @@ impl<S: ScriptSource> ScriptSource for Arc<ScriptPrefetch<S>> {
             }
         }
         self.reads_on_demand.fetch_add(1, Ordering::Relaxed);
-        tracing::debug!(target: LOG_TARGET, "script {name} was not read ahead; reading it now");
-        self.files.load(name)
+        let started = Instant::now();
+        let bytes = self.files.load(name);
+        let took = started.elapsed();
+        if took > SLOW_READ {
+            tracing::warn!(target: LOG_TARGET, "script load: {name} was not read ahead and took {took:?} on the frame thread, the frame stalled");
+        } else {
+            tracing::info!(target: LOG_TARGET, "script load: {name} was not read ahead; read on the frame thread in {took:?}");
+        }
+        bytes
     }
 
     fn outline(&self, name: &str) -> Option<ScriptOutline> {
