@@ -1,7 +1,7 @@
 //! The button hint bar: its place and backdrop, what each hint says and which key it shows.
 
 use super::{Words, local_origin, translate_key_of, unresolved};
-use crate::rendering::pipboy::tab::HintKey;
+use crate::rendering::scaleform::hint_bar::HintKey;
 use crate::rendering::scaleform::hint_bar::{HintBarLayout, MoviePlacement};
 use crate::rendering::scaleform::shapes::{Shade, code_colour};
 use crate::ui_layout::values::Scalar;

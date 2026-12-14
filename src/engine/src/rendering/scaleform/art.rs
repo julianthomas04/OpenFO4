@@ -1,14 +1,15 @@
-//! Rasterised Pip-Boy art: SVG frames from the art library turned into egui textures at the
+//! Rasterised interface art: SVG frames from the art library turned into egui textures at the
 //! current stage scale.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use egui::{ColorImage, Pos2, Rect, TextureHandle, TextureId, TextureOptions, Vec2};
+use egui::{Color32, ColorImage, Pos2, Rect, TextureHandle, TextureId, TextureOptions, Vec2};
 use resvg::usvg;
 
 use crate::assets::pipboy_art::{ArtClip, ArtLibrary, FixedArt};
 use crate::rendering::svg_raster::{self, BadRasterSize};
+use crate::ui_layout::values::Matrix;
 
 /// Texture memory the cache keeps before it drops the least recently used frames; large enough
 /// for several whole animated clips at the capped scale.
@@ -17,6 +18,16 @@ const DEFAULT_BUDGET_BYTES: usize = 128 * 1024 * 1024;
 const ANIMATED_SCALE_CAP: f32 = 1.5;
 /// The stage scale is rounded to a multiple of `1 / SCALE_STEPS` when picking a raster scale.
 const SCALE_STEPS: f32 = 16.0;
+
+/// A menu's drawing context as the shared widgets use it: the menu's tint and its art.
+pub trait ArtCanvas {
+    /// Full white after the menu's tint.
+    fn tint(&self) -> Color32;
+
+    /// Frame `frame` of a required clip drawn through `matrix` (stage space from the clip's
+    /// registration point) and multiplied by `colour`.
+    fn draw_fixed_affine(&mut self, art: FixedArt, frame: usize, matrix: &Matrix, colour: Color32);
+}
 
 /// One rasterised frame, ready to paint. `rect` is in stage pixels relative to the clip's
 /// registration point; add the placement point to draw it.

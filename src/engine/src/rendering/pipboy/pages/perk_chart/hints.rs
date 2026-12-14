@@ -3,7 +3,8 @@
 
 use super::layout::{ChartLayout, HintLabels};
 use super::state::ChartState;
-use crate::rendering::pipboy::tab::{ButtonHint, TabContext};
+use crate::rendering::pipboy::tab::TabContext;
+use crate::rendering::scaleform::hint_bar::ButtonHint;
 use crate::sim::pipboy::PipBoyModel;
 
 /// Stand-in: the character the translation table has the unspent points stand in for. The game
@@ -64,7 +65,8 @@ mod tests {
     use super::*;
     use crate::rendering::pipboy::pages::perk_chart::state::tests::{cells, constants, model};
     use crate::rendering::pipboy::pages::perk_chart_layout::Cell;
-    use crate::rendering::pipboy::tab::{HintKey, NavInput};
+    use crate::rendering::scaleform::hint_bar::HintKey;
+    use crate::rendering::scaleform::nav_input::NavInput;
     use crate::sim::pipboy::PipBoyAction;
 
     fn labels() -> HintLabels {

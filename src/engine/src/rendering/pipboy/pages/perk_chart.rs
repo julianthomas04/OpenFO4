@@ -27,9 +27,9 @@ pub use layout::{LAYOUT_KEYS, MOVIE};
 use self::info::{PanelContent, PanelHistory, PlanInput};
 use self::layout::ChartLayout;
 use self::state::{ChartState, InputEnv};
-use crate::rendering::pipboy::tab::{
-    BottomBar, ButtonHint, InputResult, NavInput, PointerButton, Tab, TabContext,
-};
+use crate::rendering::pipboy::tab::{BottomBar, InputResult, Tab, TabContext};
+use crate::rendering::scaleform::hint_bar::ButtonHint;
+use crate::rendering::scaleform::nav_input::{NavInput, PointerButton};
 use crate::sim::pipboy::{PipBoyModel, PipBoySnapshot};
 use crate::ui_layout::{UiLayout, UiLayoutError};
 
@@ -200,7 +200,8 @@ mod tests {
     use crate::rendering::pipboy::pages::perk_chart::state::tests::model;
     use crate::rendering::pipboy::pages::perk_chart_layout::{Cell, GridView};
     use crate::rendering::pipboy::pages::test_harness::Harness;
-    use crate::rendering::pipboy::tab::{HintKey, ShellRequest};
+    use crate::rendering::pipboy::tab::ShellRequest;
+    use crate::rendering::scaleform::hint_bar::HintKey;
     use crate::sim::pipboy::{PerkId, PipBoyAction};
 
     fn chart_layout() -> ChartLayout {

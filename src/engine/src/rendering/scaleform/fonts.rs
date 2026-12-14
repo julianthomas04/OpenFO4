@@ -1,5 +1,5 @@
-//! The two Pip-Boy typefaces, located among the installer-extracted fonts and registered as named
-//! egui families in the Pip-Boy context only.
+//! The two interface typefaces, located among the installer-extracted fonts and registered as
+//! named egui families in the egui context of the menu that loads them.
 
 use std::path::{Path, PathBuf};
 

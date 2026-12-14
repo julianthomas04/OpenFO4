@@ -44,7 +44,7 @@ use self::perk_grid::{PerkGridError, PerkGridTextures};
 use self::screen_mapping::{ProjectedScreen, ScreenMapping};
 use self::screen_texture::{ScreenTexture, ScreenTextureError};
 use self::stage::{StageFit, Stages};
-use self::tab::{HintKey, InputResult, NavInput, ShellRequest, Tab, TabContext};
+use self::tab::{InputResult, ShellRequest, Tab, TabContext};
 use self::world_map_texture::{WorldMapImage, WorldMapTextureError};
 use crate::assets::layout;
 use crate::assets::pipboy_art::{ArtLibrary, ArtManifestError};
@@ -55,7 +55,8 @@ use crate::rendering::skinning::materials::CharacterGpuContext;
 use crate::rendering::texture_streaming::residency::TextureResidency;
 use crate::rendering::scaleform::art::ArtCache;
 use crate::rendering::scaleform::fonts::PipBoyFonts;
-use crate::rendering::scaleform::hint_bar::{self, HintBarLayout};
+use crate::rendering::scaleform::hint_bar::{self, ButtonHint, HintBarLayout, HintKey};
+use crate::rendering::scaleform::nav_input::NavInput;
 use crate::rendering::ui_colour::{UiColourSet, UiColours};
 use crate::sim::pipboy::{MarkerDiscoveryStart, PipBoyAction, PipBoyActionError, PipBoySnapshot};
 use crate::ui_layout::set_text::SetTextKeys;
@@ -700,7 +701,7 @@ impl PipBoyScreen {
     }
 
     /// Paints `hints` in the screen-space hint bar, over everything else.
-    fn paint_hints(&self, ctx: &egui::Context, fit: &ScreenFit, hints: &[tab::ButtonHint]) {
+    fn paint_hints(&self, ctx: &egui::Context, fit: &ScreenFit, hints: &[ButtonHint]) {
         ctx.set_transform_layer(hint_layer(), fit.transform);
         let painter = ctx.layer_painter(hint_layer()).with_clip_rect(fit.visible);
         self.hint_bar.paint(

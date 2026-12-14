@@ -4,9 +4,9 @@
 use egui::{Pos2, Rect, Vec2};
 
 use crate::assets::pipboy_art::{ArtClip, FixedArt, Icon};
-use crate::rendering::pipboy::tab::{
-    BottomBar, ButtonHint, HintKey, InputResult, NavInput, ShellRequest, Tab, TabContext,
-};
+use crate::rendering::pipboy::tab::{BottomBar, InputResult, ShellRequest, Tab, TabContext};
+use crate::rendering::scaleform::hint_bar::{ButtonHint, HintKey};
+use crate::rendering::scaleform::nav_input::NavInput;
 use crate::rendering::scaleform::paint::fill;
 use crate::rendering::scaleform::scaleform_text::{FieldSpec, TextAutoSize, text_height};
 use crate::rendering::scaleform::scrolling_list::{

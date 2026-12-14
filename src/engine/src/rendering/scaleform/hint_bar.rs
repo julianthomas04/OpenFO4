@@ -17,7 +17,6 @@ use super::paint::{faded, fill};
 use super::scaleform_text::{FieldSpec, FieldStyle, TextAutoSize, natural_width, paint_field};
 use super::shapes::{Bracket, Shade, alpha_at_frame, rect_of};
 use crate::rendering::game_settings::SafeZone;
-use crate::rendering::pipboy::tab::ButtonHint;
 use crate::ui_layout::button_hint::{ButtonHintKeys, ButtonHintRules};
 use crate::ui_layout::scaleform_text::{AutoSize, FieldGeometry};
 use crate::ui_layout::set_text::{SetTextKeys, SetTextRules};
@@ -93,6 +92,93 @@ pub static LAYOUT_KEYS: ModuleKeys = ModuleKeys {
     keys: &[&KEYS],
     resolve: validate,
 };
+
+/// The keys the hint bar names (PC labels).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum HintKey {
+    Enter,
+    R,
+    T,
+    Q,
+    E,
+    C,
+    Z,
+    X,
+    Ctrl,
+    Alt,
+    Tab,
+    Mouse1,
+}
+
+impl HintKey {
+    pub const ALL: [HintKey; 12] = [
+        HintKey::Enter,
+        HintKey::R,
+        HintKey::T,
+        HintKey::Q,
+        HintKey::E,
+        HintKey::C,
+        HintKey::Z,
+        HintKey::X,
+        HintKey::Ctrl,
+        HintKey::Alt,
+        HintKey::Tab,
+        HintKey::Mouse1,
+    ];
+
+    /// The key a hint label names, as the movies spell it.
+    pub fn from_label(label: &str) -> Option<HintKey> {
+        Self::ALL.into_iter().find(|key| key.label() == label)
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            HintKey::Enter => "Enter",
+            HintKey::R => "R",
+            HintKey::T => "T",
+            HintKey::Q => "Q",
+            HintKey::E => "E",
+            HintKey::C => "C",
+            HintKey::Z => "Z",
+            HintKey::X => "X",
+            HintKey::Ctrl => "Ctrl",
+            HintKey::Alt => "Alt",
+            HintKey::Tab => "Tab",
+            HintKey::Mouse1 => "Mouse1",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ButtonHint {
+    pub key: HintKey,
+    pub label: String,
+    pub enabled: bool,
+    pub flashing: bool,
+}
+
+impl ButtonHint {
+    pub fn new(key: HintKey, label: impl Into<String>) -> Self {
+        Self {
+            key,
+            label: label.into(),
+            enabled: true,
+            flashing: false,
+        }
+    }
+
+    #[must_use]
+    pub fn enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
+    }
+
+    #[must_use]
+    pub fn flashing(mut self, flashing: bool) -> Self {
+        self.flashing = flashing;
+        self
+    }
+}
 
 /// How the hint bar's 1280 x 720 movie maps onto the screen: scaled uniformly to fit, centred,
 /// with the visible rectangle being the whole screen in movie units. The painter's points are

@@ -2,7 +2,8 @@
 
 use crate::rendering::pipboy::input::ShellInput;
 use crate::rendering::pipboy::nav::{Page, Screen, SubTab, TabId};
-use crate::rendering::pipboy::tab::{HintKey, NavInput};
+use crate::rendering::scaleform::hint_bar::HintKey;
+use crate::rendering::scaleform::nav_input::NavInput;
 
 /// The list row selected in the selection state of each list page.
 pub const SELECTED_ROW: usize = 1;

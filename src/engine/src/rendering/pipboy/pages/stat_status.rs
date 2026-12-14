@@ -10,9 +10,9 @@ use crate::rendering::pipboy::summary::{
     CURRENT_HP_GAIN, TypeTotal, equipped_damage, floored, numbered_type, type_icon_frame,
     type_number, worn_resistance,
 };
-use crate::rendering::pipboy::tab::{
-    BottomBar, ButtonHint, HintKey, InputResult, NavInput, Tab, TabContext,
-};
+use crate::rendering::pipboy::tab::{BottomBar, InputResult, Tab, TabContext};
+use crate::rendering::scaleform::hint_bar::{ButtonHint, HintKey};
+use crate::rendering::scaleform::nav_input::NavInput;
 use crate::rendering::scaleform::scaleform_text::{FieldSpec, TextAutoSize};
 use crate::rendering::scaleform::shapes::{Meter, MeterKeys, OutlinedShape, Shade};
 use crate::sim::limb::Limb;

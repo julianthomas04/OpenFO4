@@ -8,11 +8,12 @@
 
 use egui::{Color32, Painter, Pos2, Rect, Vec2};
 
+use super::art::ArtCanvas;
+use super::nav_input::NavInput;
 use super::paint::{faded, fill};
 use super::scaleform_text::{FieldSpec, PaintedField, TextAutoSize};
 use super::shapes::{Shade, code_colour, rect_of};
 use crate::assets::pipboy_art::FixedArt;
-use crate::rendering::pipboy::tab::{NavInput, TabContext};
 use crate::ui_layout::scaleform_text::AutoSize;
 use crate::ui_layout::set_text::{SetTextKeys, SetTextRules};
 use crate::ui_layout::values::{ColorTransform, Matrix, Placement};
@@ -290,13 +291,13 @@ impl Arrow {
         })
     }
 
-    fn paint(&self, cx: &mut TabContext<'_>, offset: Vec2) {
+    fn paint(&self, cx: &mut impl ArtCanvas, offset: Vec2) {
         let clip = Matrix {
             tx: self.clip.tx + offset.x,
             ty: self.clip.ty + offset.y,
             ..self.clip
         };
-        let colour = self.shade.colour(cx.tint);
+        let colour = self.shade.colour(cx.tint());
         cx.draw_fixed_affine(FixedArt::ListScrollArrow, 0, &clip, colour);
     }
 }
@@ -928,7 +929,7 @@ impl ListState {
 
     /// Paints the scroll arrows that apply: up while scrolled down, down while more entries
     /// follow.
-    pub fn paint_arrows(&self, cx: &mut TabContext<'_>, view: &ListView<'_>) {
+    pub fn paint_arrows(&self, cx: &mut impl ArtCanvas, view: &ListView<'_>) {
         let Some(arrows) = view.layout.arrows else {
             return;
         };

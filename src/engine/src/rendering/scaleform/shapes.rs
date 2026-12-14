@@ -1,4 +1,4 @@
-//! Authored shapes of the layout drawn in the Pip-Boy tint: filled rectangles (panels, bars,
+//! Authored shapes of the layout drawn in a menu's tint: filled rectangles (panels, bars,
 //! caps) and the game's meter (an outline over a fill and a ghost fill).
 
 use egui::{Color32, Painter, Pos2, Rect, Vec2};

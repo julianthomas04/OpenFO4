@@ -4,6 +4,7 @@
 pub mod art;
 pub mod fonts;
 pub mod hint_bar;
+pub mod nav_input;
 pub mod paint;
 pub mod scaleform_text;
 pub mod scrolling_list;

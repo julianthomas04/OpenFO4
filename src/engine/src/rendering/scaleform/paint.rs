@@ -1,4 +1,4 @@
-//! Painter helpers for the Pip-Boy look: tinted greys, filled boxes, sprites and one-line text
+//! Painter helpers for the menus' look: tinted greys, filled boxes, sprites and one-line text
 //! fields shrunk to fit. Everything is in stage pixels.
 
 use egui::epaint::{Mesh, Vertex};
@@ -12,7 +12,7 @@ use crate::rendering::ui_colour::multiply_encoded;
 use crate::ui_layout::scaleform_text::fit_size;
 use crate::ui_layout::values::Matrix;
 
-/// The Pip-Boy tint scaled to a greyscale fraction of full white. The only place the grey model
+/// The menu's tint scaled to a greyscale fraction of full white. The only place the grey model
 /// lives: a grey `g` of the original art is `tint * g / 255`.
 pub fn shade(tint: Color32, fraction: f32) -> Color32 {
     let scale = |channel: u8| (f32::from(channel) * fraction.clamp(0.0, 1.0)).round() as u8;

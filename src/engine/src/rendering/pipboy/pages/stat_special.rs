@@ -4,7 +4,8 @@ use egui::Pos2;
 
 use super::vault_boy;
 use crate::assets::pipboy_art::FixedArt;
-use crate::rendering::pipboy::tab::{BottomBar, InputResult, NavInput, Tab, TabContext};
+use crate::rendering::pipboy::tab::{BottomBar, InputResult, Tab, TabContext};
+use crate::rendering::scaleform::nav_input::NavInput;
 use crate::rendering::scaleform::scaleform_text::{FieldSpec, TextAutoSize};
 use crate::rendering::scaleform::scrolling_list::{
     ListEvent, ListKeys, ListLayout, ListState, ListView, list_keys,

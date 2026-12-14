@@ -9,7 +9,9 @@ use crate::rendering::pipboy::pages::perk_chart_layout::{
     Cell, GridConstants, GridView, can_view_next, can_view_previous, initial_offset, perk_in_cell,
     shown_rank,
 };
-use crate::rendering::pipboy::tab::{HintKey, InputResult, NavInput, PointerButton, ShellRequest};
+use crate::rendering::pipboy::tab::{InputResult, ShellRequest};
+use crate::rendering::scaleform::hint_bar::HintKey;
+use crate::rendering::scaleform::nav_input::{NavInput, PointerButton};
 use crate::sim::pipboy::perks::PerkDefinition;
 use crate::sim::pipboy::{PipBoyAction, PipBoyModel};
 

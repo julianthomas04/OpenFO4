@@ -133,7 +133,7 @@ impl FieldSpec {
         }
     }
 
-    /// Draws `text` in the field's own colour under the Pip-Boy `tint`.
+    /// Draws `text` in the field's own colour under the menu's `tint`.
     pub fn paint(&self, painter: &Painter, text: &str, tint: Color32) -> PaintedField {
         self.paint_coloured(painter, text, self.shade.colour(tint))
     }

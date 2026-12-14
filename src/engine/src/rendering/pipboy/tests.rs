@@ -14,11 +14,12 @@ use super::shapes::OutlinedShape;
 use super::tab::{ButtonHint, HintKey, NavInput};
 use super::input::ShellInput;
 use super::nav::{Page, Screen, SubTab, TabId};
-use super::tab::{HintKey, NavInput};
 use super::{PipBoyScreen, stage::StageFit};
 use crate::assets::layout::{INTERFACE_DIR, PIPBOY_ART_MANIFEST_FILE, PIPBOY_DIR};
 use crate::assets::pipboy_art::{ArtLibrary, FixedArt};
 use crate::rendering::scaleform::fonts::PipBoyFonts;
+use crate::rendering::scaleform::hint_bar::HintKey;
+use crate::rendering::scaleform::nav_input::NavInput;
 use crate::rendering::scaleform::shapes::OutlinedShape;
 use crate::rendering::ui_colour::{UiColourSet, UiColours, UiTint};
 use crate::sim::inventory::{

@@ -2,9 +2,9 @@
 
 use egui::{Pos2, Rect};
 
-use crate::rendering::pipboy::tab::{
-    BottomBar, ButtonHint, HintKey, InputResult, NavInput, Tab, TabContext,
-};
+use crate::rendering::pipboy::tab::{BottomBar, InputResult, Tab, TabContext};
+use crate::rendering::scaleform::hint_bar::{ButtonHint, HintKey};
+use crate::rendering::scaleform::nav_input::NavInput;
 use crate::rendering::scaleform::scaleform_text::{FieldSpec, TextAutoSize};
 use crate::rendering::scaleform::scrolling_list::{
     ListKeys, ListLayout, ListState, ListView, list_keys,
