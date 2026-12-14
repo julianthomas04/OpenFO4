@@ -578,6 +578,23 @@ impl DbClient {
         scripts::linked_refs(&self.conn, refs)
     }
 
+    /// The quest, alias and fragment script attachments not removed; empty without the script
+    /// tables.
+    pub fn get_quest_attachments(&self) -> anyhow::Result<Vec<scripts::QuestAttachment>> {
+        if !self.scripts_available() {
+            return Ok(Vec::new());
+        }
+        scripts::quest_attachments(&self.conn)
+    }
+
+    /// Every fragment function row; empty without the script tables.
+    pub fn get_script_fragments(&self) -> anyhow::Result<Vec<scripts::ScriptFragment>> {
+        if !self.scripts_available() {
+            return Ok(Vec::new());
+        }
+        scripts::script_fragments(&self.conn)
+    }
+
     /// The record type (`ACTI`, `MISC`, ...) of every form of `forms` the database knows, by form
     /// key.
     pub fn get_record_types(

@@ -3,10 +3,10 @@
 
 use std::collections::HashMap;
 
-use rusqlite::{Connection, params_from_iter};
+use rusqlite::{params_from_iter, Connection};
 
-use super::rows::{KEYS_PER_QUERY, placeholders};
-use crate::papyrus::{PropertyInput, parse_properties};
+use super::rows::{placeholders, KEYS_PER_QUERY};
+use crate::papyrus::{parse_properties, PropertyInput};
 
 /// The attachment flag of a script entry the record marks inherited from its base form.
 const INHERITED_FLAG: i64 = 1;
@@ -97,6 +97,93 @@ impl AttachmentRow {
     }
 }
 
+fn read_properties(owner: &str, script: &str, properties_json: &str) -> Vec<PropertyInput> {
+    parse_properties(properties_json).unwrap_or_else(|error| {
+        tracing::warn!(
+            target: crate::papyrus::LOG_TARGET,
+            "the properties of {script} on {owner} cannot be read, it starts without them: {error}"
+        );
+        Vec::new()
+    })
+}
+
+/// One `script_attachments` row of a quest, alias or fragment owner, not removed.
+#[derive(Debug, Clone, PartialEq)]
+pub struct QuestAttachment {
+    pub owner: String,
+    /// `quest`, `alias` or `fragment`.
+    pub kind: String,
+    /// The quest alias id of an `alias` row; `None` otherwise.
+    pub alias_id: Option<i64>,
+    /// As the record writes it, namespaces separated by `:`.
+    pub script: String,
+    pub properties: Vec<PropertyInput>,
+}
+
+/// One `script_fragments` row: a fragment function of a quest stage, perk, terminal, package,
+/// scene or info.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScriptFragment {
+    pub owner: String,
+    /// The fragment kind, such as `quest_stage` or `scene_phase`.
+    pub kind: String,
+    pub stage: Option<i64>,
+    pub stage_index: Option<i64>,
+    pub fragment_index: Option<i64>,
+    pub flags: Option<i64>,
+    pub script: String,
+    pub function: String,
+}
+
+/// Every quest, alias and fragment attachment not removed, by owner, kind, alias and record order.
+pub(super) fn quest_attachments(conn: &Connection) -> anyhow::Result<Vec<QuestAttachment>> {
+    let mut statement = conn.prepare(
+        "SELECT owner_form_key, owner_kind, alias_id, script_name, properties
+         FROM script_attachments
+         WHERE owner_kind IN ('quest', 'alias', 'fragment') AND (flags & ?1) = 0
+         ORDER BY owner_form_key, owner_kind, alias_id, ord",
+    )?;
+    let mut rows = statement.query([REMOVED_FLAG])?;
+    let mut attachments = Vec::new();
+    while let Some(row) = rows.next()? {
+        let owner: String = row.get(0)?;
+        let script: String = row.get(3)?;
+        let properties = read_properties(&owner, &script, &row.get::<_, String>(4)?);
+        attachments.push(QuestAttachment {
+            owner,
+            kind: row.get(1)?,
+            alias_id: row.get(2)?,
+            script,
+            properties,
+        });
+    }
+    Ok(attachments)
+}
+
+/// Every `script_fragments` row, by owner in record order.
+pub(super) fn script_fragments(conn: &Connection) -> anyhow::Result<Vec<ScriptFragment>> {
+    let mut statement = conn.prepare(
+        "SELECT owner_form_key, kind, stage, stage_index, fragment_index, flags, script_name, function_name
+         FROM script_fragments
+         ORDER BY owner_form_key, ord",
+    )?;
+    let mut rows = statement.query([])?;
+    let mut fragments = Vec::new();
+    while let Some(row) = rows.next()? {
+        fragments.push(ScriptFragment {
+            owner: row.get(0)?,
+            kind: row.get(1)?,
+            stage: row.get(2)?,
+            stage_index: row.get(3)?,
+            fragment_index: row.get(4)?,
+            flags: row.get(5)?,
+            script: row.get(6)?,
+            function: row.get(7)?,
+        });
+    }
+    Ok(fragments)
+}
+
 /// The scripts of every owner that carries any, by reference key. A reference without scripts,
 /// own or inherited from its base, is absent.
 pub(super) fn ref_scripts(
@@ -125,14 +212,7 @@ pub(super) fn ref_scripts(
             let owner: String = row.get(0)?;
             let kind: String = row.get(1)?;
             let script: String = row.get(2)?;
-            let properties_json: String = row.get(4)?;
-            let properties = parse_properties(&properties_json).unwrap_or_else(|error| {
-                tracing::warn!(
-                    target: crate::papyrus::LOG_TARGET,
-                    "the properties of {script} on {owner} cannot be read, it starts without them: {error}"
-                );
-                Vec::new()
-            });
+            let properties = read_properties(&owner, &script, &row.get::<_, String>(4)?);
             let attachment = AttachmentRow {
                 script,
                 flags: row.get(3)?,
@@ -298,7 +378,7 @@ pub(super) fn enable_children(conn: &Connection) -> anyhow::Result<EnableChildre
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::assets::db::test_support::database_with;
+    use crate::assets::db::test_support::{database_with, installed_database};
     use crate::papyrus::PropertyValue;
 
     fn int(name: &str, value: i32) -> PropertyInput {
@@ -500,6 +580,110 @@ mod tests {
         );
     }
 
+    const QUEST_ROWS: &str = r#"
+        INSERT INTO script_attachments VALUES
+          ('QUEST', 'quest', NULL, 0, 'QuestScript', 0,
+           '[{"name": "A", "flags": 1, "type": "int", "value": 4}]'),
+          ('QUEST', 'alias', 7, 0, 'AliasScript', 0, '[]'),
+          ('FRAG', 'fragment', NULL, 0, 'FragmentScript', 0, '[]'),
+          ('QUEST', 'quest', NULL, 1, 'RemovedScript', 2, '[]'),
+          ('REF', 'ref', NULL, 0, 'RefScript', 0, '[]'),
+          ('BASE', 'base', NULL, 0, 'BaseScript', 0, '[]');
+    "#;
+
+    #[test]
+    fn quest_alias_and_fragment_attachments_come_with_their_alias_id_and_removed_rows_are_left_out()
+    {
+        let db = database_with(QUEST_ROWS);
+
+        assert_eq!(
+            db.get_quest_attachments().unwrap(),
+            [
+                QuestAttachment {
+                    owner: "FRAG".into(),
+                    kind: "fragment".into(),
+                    alias_id: None,
+                    script: "FragmentScript".into(),
+                    properties: vec![],
+                },
+                QuestAttachment {
+                    owner: "QUEST".into(),
+                    kind: "alias".into(),
+                    alias_id: Some(7),
+                    script: "AliasScript".into(),
+                    properties: vec![],
+                },
+                QuestAttachment {
+                    owner: "QUEST".into(),
+                    kind: "quest".into(),
+                    alias_id: None,
+                    script: "QuestScript".into(),
+                    properties: vec![int("A", 4)],
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn script_fragments_of_two_kinds_come_with_their_indexes_and_functions() {
+        let db = database_with(
+            "INSERT INTO script_fragments VALUES
+               ('QUEST', 'quest_stage', 0, 10, 2, NULL, NULL, 'QF_Q_1', 'Fragment_0'),
+               ('QUEST', 'scene_phase', 1, NULL, NULL, 3, 1, 'SF_Q', 'Phase_3');",
+        );
+
+        assert_eq!(
+            db.get_script_fragments().unwrap(),
+            [
+                ScriptFragment {
+                    owner: "QUEST".into(),
+                    kind: "quest_stage".into(),
+                    stage: Some(10),
+                    stage_index: Some(2),
+                    fragment_index: None,
+                    flags: None,
+                    script: "QF_Q_1".into(),
+                    function: "Fragment_0".into(),
+                },
+                ScriptFragment {
+                    owner: "QUEST".into(),
+                    kind: "scene_phase".into(),
+                    stage: None,
+                    stage_index: None,
+                    fragment_index: Some(3),
+                    flags: Some(1),
+                    script: "SF_Q".into(),
+                    function: "Phase_3".into(),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    #[ignore = "needs a converted installation with assets/data/data.db (OPENFO4_INSTALL_DIR)"]
+    fn real_install_the_quest_alias_and_fragment_scripts_and_the_fragment_table_are_read() {
+        let db = installed_database();
+        let attachments = db.get_quest_attachments().unwrap();
+        let count_kind = |kind: &str| attachments.iter().filter(|a| a.kind == kind).count();
+        let fragments = db.get_script_fragments().unwrap();
+        let quest_stage = fragments.iter().filter(|f| f.kind == "quest_stage").count();
+
+        assert_eq!(
+            (
+                count_kind("quest"),
+                count_kind("alias"),
+                count_kind("fragment")
+            ),
+            (917, 2894, 3533),
+            "quest, alias and fragment attachment counts"
+        );
+        assert_eq!(
+            (fragments.len(), quest_stage),
+            (10565, 7150),
+            "script_fragments count and quest_stage count"
+        );
+    }
+
     #[test]
     fn many_references_are_read_across_several_queries() {
         let refs: Vec<String> = (0..KEYS_PER_QUERY + 3).map(|i| format!("R{i}")).collect();
@@ -530,6 +714,8 @@ mod tests {
         }];
         assert!(db.get_ref_scripts(&owners).unwrap().is_empty());
         assert!(db.get_linked_refs(&["R"]).unwrap().is_empty());
+        assert_eq!(db.get_quest_attachments().unwrap(), []);
+        assert_eq!(db.get_script_fragments().unwrap(), []);
     }
 
     #[test]
