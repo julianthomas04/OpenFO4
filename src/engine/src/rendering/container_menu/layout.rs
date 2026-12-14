@@ -380,7 +380,7 @@ impl HeaderLayout {
         let text = layout.get(&keys.text)?;
         let arrow = layout.get(&keys.arrow)?;
         Ok(Self {
-            text: FieldSpec::resolve(layout, &keys.text, TextAutoSize::Shrink)?,
+            text: FieldSpec::resolve(layout, &keys.text, TextAutoSize::Shrink)?.plain_text(),
             text_x: text.placement.local.matrix.tx,
             header_x: layout.get(&keys.clip)?.world.matrix.tx,
             left_arrow: layout.get(&keys.left_arrow)?.world.matrix,
@@ -412,7 +412,10 @@ impl HeaderLayout {
     }
 }
 
-/// One pane resolved.
+/// One pane resolved. The header and the rows show their texts as `GlobalFunc.SetText` sets
+/// them, as plain text, so without the letter spacing of the fields' authored HTML run (measured
+/// in the original, job 20261214-0953-cl_xfer_keys, at 1600x900: `MY INVENTORY` 7 px and `10mm`
+/// 2 px narrower than drawn with it, the run's 0.5 per letter gap).
 #[derive(Debug, Clone)]
 pub struct PaneLayout {
     pub list: ListLayout,
@@ -435,8 +438,10 @@ impl PaneLayout {
             let matrix = layout.get(&clip.clip)?.local.matrix;
             Ok((icon, Vec2::new(matrix.a, matrix.d)))
         };
+        let mut list = ListLayout::resolve(layout, &keys.list)?;
+        list.text = list.text.plain_text();
         Ok(Self {
-            list: ListLayout::resolve(layout, &keys.list)?,
+            list,
             header: HeaderLayout::resolve(layout, &keys.header)?,
             bracket: OutlinedShape::resolve(layout, &keys.bracket)?,
             bar_clip: layout.get(&keys.list.entry_border_clip)?.local.matrix,

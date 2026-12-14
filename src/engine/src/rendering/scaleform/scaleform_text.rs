@@ -124,6 +124,15 @@ impl FieldSpec {
         }
     }
 
+    /// The field as it shows text its code sets as plain text: without the letter spacing of the
+    /// authored text's HTML run, which the run carries and the field's own format does not.
+    #[must_use]
+    pub fn plain_text(&self) -> Self {
+        let mut field = *self;
+        field.geometry.letter_spacing = 0.0;
+        field
+    }
+
     /// The same field moved by `offset` (a list row, a clip the menu repositions).
     #[must_use]
     pub fn translated(&self, offset: Vec2) -> Self {
