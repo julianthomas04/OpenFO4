@@ -261,8 +261,10 @@ impl PlayerAnimation {
         });
     }
 
-    /// The menu swallows the key's release, so a key down when the Pip-Boy opens counts as let go.
-    fn release_ready_key(&mut self) {
+    /// Forgets the key without acting on it: its release can no longer be seen (the menu
+    /// swallows it when the Pip-Boy opens, or the window lost the focus), or it now belongs to a
+    /// carried body.
+    pub fn cancel_ready_weapon_key(&mut self) {
         self.ready_edges.clear();
         self.ready_key = ReadyKey::default();
     }
@@ -367,7 +369,7 @@ impl PlayerAnimation {
         if observation.pipboy_open != self.seen.pipboy_open {
             self.seen.pipboy_open = observation.pipboy_open;
             if observation.pipboy_open {
-                self.release_ready_key();
+                self.cancel_ready_weapon_key();
             }
             self.commands.push(if observation.pipboy_open {
                 ActorCommand::PipboyOpen
@@ -593,6 +595,12 @@ impl SimWorld {
     pub(super) fn ready_weapon_key(&mut self, pressed: bool) {
         if let Some(animation) = &mut self.player_animation {
             animation.ready_weapon_key(pressed);
+        }
+    }
+
+    pub(super) fn cancel_ready_weapon_key(&mut self) {
+        if let Some(animation) = &mut self.player_animation {
+            animation.cancel_ready_weapon_key();
         }
     }
 
@@ -1099,6 +1107,29 @@ mod tests {
         sim.apply(SimCommand::PipBoy(PipBoyAction::Close));
         frames(&mut sim, 2.0);
         assert_eq!(sim.player_weapon_stance(), Some(WeaponStance::Drawn));
+    }
+
+    /// A carry started while R is down as the Ready/Reload key cancels the press: neither its
+    /// release nor its hold acts on the weapon of a player who carries.
+    #[test]
+    fn a_cancelled_press_on_ready_neither_draws_at_the_release_nor_at_the_threshold() {
+        let mut sim = holstered_player();
+        ready_key(&mut sim, true);
+        tick(&mut sim, 6);
+        sim.apply(SimCommand::CancelReadyWeapon);
+        ready_key(&mut sim, false);
+        tick(&mut sim, 1);
+
+        let mut held = holstered_player();
+        ready_key(&mut held, true);
+        tick(&mut held, 6);
+        held.apply(SimCommand::CancelReadyWeapon);
+        frames(&mut held, HOLSTER_HOLD_SECONDS * 2.0);
+
+        for sim in [&mut sim, &mut held] {
+            assert_eq!(sim.drain_player_sounds(), Vec::<String>::new());
+            assert_eq!(sim.player_weapon_stance(), Some(WeaponStance::Holstered));
+        }
     }
 
     #[test]

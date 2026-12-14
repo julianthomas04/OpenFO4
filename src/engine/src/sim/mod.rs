@@ -537,6 +537,7 @@ impl SimWorld {
             SimCommand::PipBoy(action) => self.apply_pipboy(action),
             SimCommand::SetWeaponDrawn(drawn) => self.set_weapon_drawn(drawn),
             SimCommand::ReadyWeapon { pressed } => self.ready_weapon_key(pressed),
+            SimCommand::CancelReadyWeapon => self.cancel_ready_weapon_key(),
             SimCommand::SetWorldClock(edit) => self.apply_clock_edit(edit),
             SimCommand::SetWeather(edit) => self.apply_weather_edit(edit),
             SimCommand::Quest(command) => self.apply_quest(&command),

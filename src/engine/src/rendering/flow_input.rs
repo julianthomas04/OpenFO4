@@ -84,7 +84,8 @@ impl State {
     /// release.
     pub fn handle_focus_lost(&mut self) {
         self.load_screens.focus_lost();
-        self.grab_input.reset();
+        let ready = self.grab_input.reset();
+        self.end_ready_key(ready);
     }
 
     /// `lines` is the wheel's travel in lines, positive away from the user.

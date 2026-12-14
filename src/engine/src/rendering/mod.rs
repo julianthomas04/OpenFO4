@@ -248,7 +248,7 @@ use drop_flow::{DropRefusal, handle_all, refuse_drop, return_abandoned, settle_d
 use drop_log::drop_request_line;
 use effects::stage::{EffectFrameInputs, EffectStage};
 use grab_input::{
-    AimTarget, CarryContext, GrabAction, GrabInput, carry_key_counts, spin_gate_open,
+    AimTarget, CarryContext, GrabAction, GrabInput, ReadyKeyEnd, carry_key_counts, spin_gate_open,
 };
 use item_drop::{Dropper, dropped_spec, placement};
 use item_feedback::{inventory_log_line, item_sound_of, load_item_sounds};
@@ -1409,12 +1409,25 @@ impl State {
             if carrying {
                 self.grab_input.throw_pressed(carrying, now);
             } else {
+                self.grab_input.ready_pressed();
                 self.sim.apply(SimCommand::ReadyWeapon { pressed: true });
             }
         } else {
             let action = self.grab_input.throw_released(carrying, now);
             self.apply_grab_action(action);
-            self.sim.apply(SimCommand::ReadyWeapon { pressed: false });
+            let ready = self.grab_input.ready_released(carrying);
+            self.end_ready_key(ready);
+        }
+    }
+
+    /// Tells the sim how a press of R as the Ready/Reload key ended.
+    fn end_ready_key(&mut self, end: Option<ReadyKeyEnd>) {
+        match end {
+            None => {}
+            Some(ReadyKeyEnd::Released) => {
+                self.sim.apply(SimCommand::ReadyWeapon { pressed: false });
+            }
+            Some(ReadyKeyEnd::Cancelled) => self.sim.apply(SimCommand::CancelReadyWeapon),
         }
     }
 
@@ -1433,6 +1446,10 @@ impl State {
             Some(GrabAction::Carry(command)) => {
                 self.sim.apply(command.into_sim_command());
                 self.follow_carry_outcome();
+                if self.sim.carried().is_some() {
+                    let ready = self.grab_input.carry_started();
+                    self.end_ready_key(ready);
+                }
             }
             Some(GrabAction::PickUp(entity)) => self.pick_up_item(entity),
             Some(GrabAction::ReportTooHeavy) => {
