@@ -105,11 +105,11 @@ impl CardArt for Canvas<'_> {
     }
 }
 
-/// The tint of a list drawn in the warning colour: full white in it, as the HUD tint is full white
-/// in the HUD colour.
-fn warning_tint() -> Color32 {
+/// The tint of a list drawn in the warning colour: the warning colour at the screen tint's alpha,
+/// so the screen's fade still shows on it.
+fn warning_tint(tint: Color32) -> Color32 {
     let [r, g, b] = WARNING_RGB;
-    Color32::from_rgb(r, g, b)
+    Color32::from_rgba_unmultiplied(r, g, b, tint.a())
 }
 
 fn translation(offset: Vec2) -> Matrix {
@@ -574,7 +574,7 @@ impl ContainerMenuScreen {
         let state = self.lists[index(pane)];
         let mut markers = Vec::new();
         let list_tint = if snapshot.stealing && pane == Pane::Container {
-            warning_tint()
+            warning_tint(tint)
         } else {
             tint
         };
@@ -998,8 +998,19 @@ pub(super) mod tests {
                 .find_map(|(shown, colour)| (shown == text).then_some(*colour))
                 .unwrap_or_else(|| panic!("{text} in {colours:?}"))
         };
-        assert_eq!(colour_of("Zeta Coil (12)"), warning_tint());
-        assert_ne!(colour_of("Flux Gizmo (3)"), warning_tint());
-        assert_ne!(colour_of("Test Bin"), warning_tint());
+        assert_eq!(colour_of("Zeta Coil (12)"), warning_tint(screen.tint));
+        assert_ne!(colour_of("Flux Gizmo (3)"), warning_tint(screen.tint));
+        assert_ne!(colour_of("Test Bin"), warning_tint(screen.tint));
+    }
+
+    #[test]
+    fn the_warning_tint_is_the_warning_colour_at_the_screen_tints_alpha() {
+        let [r, g, b] = WARNING_RGB;
+
+        assert_eq!(
+            warning_tint(Color32::from_rgba_unmultiplied(10, 20, 30, 128)),
+            Color32::from_rgba_unmultiplied(r, g, b, 128)
+        );
+        assert_eq!(warning_tint(Color32::WHITE), Color32::from_rgb(r, g, b));
     }
 }
