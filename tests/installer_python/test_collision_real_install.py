@@ -118,9 +118,6 @@ class RealShapeLayerTests(unittest.TestCase):
             self.assertNotEqual(wall["layer"], NAVCUT_LAYER)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 
 @unittest.skipUnless(os.environ.get("OPENFO4_FO4_PATH"), "OPENFO4_FO4_PATH names no Fallout 4 install.")
 class RealConvexRadiusTests(unittest.TestCase):
@@ -166,3 +163,81 @@ class RealConvexRadiusTests(unittest.TestCase):
         for radius in self.radii[self.NUKA_BOTTLE]:
             self.assertAlmostEqual(radius, self.ONE_CENTIMETRE, places=3)
 
+
+GAME_UNITS_PER_OUTPUT_UNIT = 10.0  # the engine scale is 0.1: one sidecar unit is ten game units
+STAIRS = "meshes/landscape/roads/sanctuary/sancstairs01.nif"
+COFFEE_TABLE = "meshes/setdressing/moderndomestic/moderndomesticcoffeetable01.nif"
+SCALED_SCOL = "meshes/scol/fallout4.esm/cm00231330.nif"
+L_STATIC = 1
+
+
+def nif_local_bounds(shapes) -> list:
+    """[(min, max)] per NIF axis, game units, of every vertex of `shapes` (output axes are (x, z, -y))."""
+    points = [(x * GAME_UNITS_PER_OUTPUT_UNIT, -z * GAME_UNITS_PER_OUTPUT_UNIT, y * GAME_UNITS_PER_OUTPUT_UNIT)
+              for shape in shapes for x, y, z in shape["vertices"]]
+    return [(min(p[axis] for p in points), max(p[axis] for p in points)) for axis in range(3)]
+
+
+@unittest.skipUnless(os.environ.get("OPENFO4_FO4_PATH"), "OPENFO4_FO4_PATH names no Fallout 4 install.")
+class RealCompoundPlacementTests(unittest.TestCase):
+    """Compound children where Havok places them: the owning node's world transform applied to R * v + t / s. The
+    expected bounds are that rule's, checked against each NIF's visual mesh (BSTriShapes) before they were pinned;
+    the coffee table's were predicted from the Havok data before its visual mesh was read."""
+
+    @classmethod
+    def setUpClass(cls):
+        data_dir = Path(os.environ["OPENFO4_FO4_PATH"]) / "Data"
+        wanted = {STAIRS, COFFEE_TABLE, SCALED_SCOL}
+        nifs: Dict[str, bytes] = {}
+        for archive in MESH_ARCHIVES:
+            nifs.update(read_general_ba2_entries(data_dir / archive, wanted - set(nifs)))
+        cls.shapes: Dict[str, list] = {}
+        for name in wanted:
+            with tempfile.TemporaryDirectory() as folder:
+                nif = Path(folder) / "mesh.nif"
+                sidecar = Path(folder) / "mesh.col.json"
+                nif.write_bytes(nifs[name])
+                worker.process_nif(nif, sidecar)
+                cls.shapes[name] = json.loads(sidecar.read_text())["shapes"]
+
+    def assertBoundsNear(self, actual, expected, tolerance):
+        for axis, ((low, high), (want_low, want_high)) in enumerate(zip(actual, expected)):
+            with self.subTest(axis="xyz"[axis]):
+                self.assertAlmostEqual(low, want_low, delta=tolerance)
+                self.assertAlmostEqual(high, want_high, delta=tolerance)
+
+    def test_the_stairs_steps_lie_under_the_visual_steps_and_carry_the_compound_layer(self):
+        # Visual stairs: x -258..8, y -96..96, z -16..50; the steps mesh is the compound's translated instance.
+        steps = [s for s in self.shapes[STAIRS] if s["type"] == "trimesh" and s["node"] == "SancStairs01"]
+        self.assertTrue(steps)
+        self.assertBoundsNear(nif_local_bounds(steps), [(-256.0, 0.0), (-88.0, 88.0), (-16.0, 48.0)], 2.0)
+        self.assertEqual({s["layer"] for s in steps}, {L_STATIC})
+
+    def test_the_coffee_table_has_one_leg_at_each_corner_on_the_floor(self):
+        predicted_legs = {(False, True): [(-46.7, -23.4), (11.1, 20.8), (0.0, 21.1)],
+                          (False, False): [(-46.7, -23.4), (-21.7, -12.1), (0.0, 21.1)],
+                          (True, True): [(23.8, 47.1), (11.1, 20.8), (-0.2, 19.9)],
+                          (True, False): [(23.9, 47.3), (-21.8, -12.1), (-0.3, 19.8)]}
+        legs = [nif_local_bounds([s]) for s in self.shapes[COFFEE_TABLE] if s["type"] == "trimesh"]
+        corners = {(leg[0][0] > 0.0, leg[1][0] > 0.0): leg for leg in legs}
+        self.assertEqual((len(legs), sorted(corners)), (4, sorted(predicted_legs)))
+        for corner, predicted in predicted_legs.items():
+            with self.subTest(corner=corner):
+                self.assertBoundsNear(corners[corner], predicted, 3.0)
+        lowest = min(nif_local_bounds([s])[2][0] for s in self.shapes[COFFEE_TABLE] if "vertices" in s)
+        self.assertAlmostEqual(lowest, -0.3, delta=1.0)
+        self.assertEqual({s["layer"] for s in self.shapes[COFFEE_TABLE]}, {L_STATIC})
+
+    def test_a_scaled_instance_s_translation_is_applied_once(self):
+        # The pistol's instances have scale 1.25 and a translation; visual pistol y -18.0..3.2. The node scaling the
+        # raw translation again would put it at y -21.9..0.7.
+        pistol = [s for s in self.shapes[SCALED_SCOL] if s["node"] == "LoadScreenLaserPistol01"]
+        self.assertTrue(pistol)
+        (low, high) = nif_local_bounds(pistol)[1]
+        self.assertAlmostEqual(low, -18.1, delta=1.0)
+        self.assertAlmostEqual(high, 2.3, delta=1.0)
+        self.assertTrue(all("layer" in s for s in self.shapes[SCALED_SCOL]))
+
+
+if __name__ == "__main__":
+    unittest.main()
