@@ -39,8 +39,9 @@ const DRAW_PEAKS_PX: PeaksPx = PeaksPx {
 const HOLSTER_DIP_PX: f32 = 19.2;
 const YAW: f32 = 0.8;
 const PITCH: f32 = 0.4;
-/// Clip times the draw's view is compared with the clip at.
-const DRAW_CLIP_TIMES: [f32; 5] = [0.1, 0.3, 0.5, 0.7, 0.9];
+/// Clip times the draw's view is compared with the clip at, once the 0.2 s blend of the weapon
+/// graph's entry transition (`weapEquip` in `GunBehavior`) has ended.
+const DRAW_CLIP_TIMES: [f32; 5] = [0.25, 0.3, 0.5, 0.7, 0.9];
 /// Clip times the holster's view is compared with the clip at, once its 0.25 s blend has ended.
 const HOLSTER_CLIP_TIMES: [f32; 4] = [0.3, 0.45, 0.6, 0.75];
 

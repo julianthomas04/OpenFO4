@@ -8,7 +8,8 @@ use super::LocomotionSignals;
 use super::first_person::FIRST_PERSON_BINDINGS;
 use super::{ActorAnimator, ActorCommand, ActorEvent, AnimatorAssets, AnimatorError, FootMark};
 use crate::anim::behavior::tests::{
-    Graph, REST_X, TestBehaviors, TestClips, clip_on, compiled, marker, transition, trigger,
+    Graph, REST_X, TestBehaviors, TestClips, clip_on, compiled, marker, transition,
+    transition_with, trigger,
 };
 use crate::anim::behavior::{BoundClip, ClipSource};
 use crate::anim::clip::{Clip, Cycle, Interpolation, Keys, NodeTrack};
@@ -116,15 +117,42 @@ fn root_graph() -> crate::anim::behavior::format::BehaviorFile {
     graph.file(swap)
 }
 
+/// Seconds of the root transitions the entry events take in [`entered_root`], as in the
+/// first-person graphs: `weapEquip` in `GunBehavior`, `g_archetypeBaseStateStart` in `MTBehavior`.
+const WEAPON_ENTRY_SECONDS: f32 = 0.2;
+const UNARMED_ENTRY_SECONDS: f32 = 0.5;
+
+/// With `entry_seconds`, puts `generator` in the one state of a root machine that `event` enters
+/// again from itself with a smooth blend over that time, as the first-person graphs' roots do.
+fn entered_root(graph: &mut Graph, generator: i32, event: i32, entry_seconds: Option<f32>) -> i32 {
+    let Some(seconds) = entry_seconds else {
+        return generator;
+    };
+    let effect = graph.self_transition_effect(seconds, "smooth", "default", "blend");
+    let state = graph.state("Entered", 0, generator, vec![]);
+    graph.machine(
+        "EntryRoot",
+        &[state],
+        0,
+        vec![transition_with(
+            event,
+            0,
+            None,
+            Some(effect),
+            &["allowSelfTransitionByTransitionFromAnyState"],
+        )],
+    )
+}
+
 /// Idle and Run with foot marks, and a Jump state that `jumpStart` enters; numeric variables of
 /// several types that the bindings write; the turn the bindings write into `fControllerXRaw` damped
 /// into `TurnDeltaSmoothedDamped` with the gains of the 10mm graph's look damper; the pitch they
-/// write into `fControllerYRaw`.
-fn unarmed_graph() -> crate::anim::behavior::format::BehaviorFile {
+/// write into `fControllerYRaw`. See [`entered_root`] for `entry_seconds`.
+fn unarmed_graph(entry_seconds: Option<f32>) -> crate::anim::behavior::format::BehaviorFile {
     let mut graph = Graph::new("Behaviors/Unarmed.hkx");
     let start = graph.event("moveStart");
     let stop = graph.event("moveStop");
-    graph.event("g_archetypeBaseStateStart");
+    let base = graph.event("g_archetypeBaseStateStart");
     let jump = graph.event("jumpStart");
     graph.variable("FirstPersonSpeedSmoothed", "real", json!(0.0));
     graph.variable("IsSprinting", "bool", json!(false));
@@ -157,7 +185,8 @@ fn unarmed_graph() -> crate::anim::behavior::format::BehaviorFile {
     );
     let jumping = graph.state("Jump", 2, jump_clip, vec![]);
     let machine = graph.machine("Unarmed", &[idle, run, jumping], 0, vec![]);
-    let root = graph.modifier_generator(damping, machine);
+    let modified = graph.modifier_generator(damping, machine);
+    let root = entered_root(&mut graph, modified, base, entry_seconds);
     graph.file(root)
 }
 
@@ -176,11 +205,14 @@ enum WeaponDraws {
 /// Starts in the state `iSyncWeaponDrawState` names: 0 plays the fast draw (then ready; the
 /// variable's initial value, which a graph swapped in without anyone writing it starts in), 1
 /// draws (then ready), 2 is ready at once. Only the ready state takes `unEquip`, which sheathes:
-/// `weaponSheathe`, then `g_archetypeBaseStateStart`.
-fn gun_graph(draws: WeaponDraws) -> crate::anim::behavior::format::BehaviorFile {
+/// `weaponSheathe`, then `g_archetypeBaseStateStart`. See [`entered_root`] for `entry_seconds`.
+fn gun_graph(
+    draws: WeaponDraws,
+    entry_seconds: Option<f32>,
+) -> crate::anim::behavior::format::BehaviorFile {
     let mut graph = Graph::new("Behaviors/Gun.hkx");
     let draw = graph.event("weaponDraw");
-    graph.event("weapEquip");
+    let equip_event = graph.event("weapEquip");
     let unequip = graph.event("unEquip");
     let sheathe = graph.event("weaponSheathe");
     let base = graph.event("g_archetypeBaseStateStart");
@@ -224,7 +256,8 @@ fn gun_graph(draws: WeaponDraws) -> crate::anim::behavior::format::BehaviorFile 
     let unequipping = graph.state("Unequip", 3, unequip_clip, vec![]);
     let machine = graph.machine("Gun", &[fast, equip, ready, unequipping], 1, vec![]);
     graph.bind(machine, "startStateId", sync);
-    graph.file(machine)
+    let root = entered_root(&mut graph, machine, equip_event, entry_seconds);
+    graph.file(root)
 }
 
 /// Idle until `g_pipboyOpen` raises it from any state. Like the real graph, it handles
@@ -277,6 +310,23 @@ struct Actor {
 }
 
 fn actor_with(roles: &[Role], draws: WeaponDraws) -> Result<Actor, AnimatorError> {
+    let behaviors = TestBehaviors::default()
+        .with(UNARMED, unarmed_graph(None))
+        .with(GUN, gun_graph(draws, None))
+        .with(PIPBOY, pipboy_graph());
+    actor_of(roles, behaviors)
+}
+
+/// An actor whose unarmed and weapon graphs are entered by their entry events' root transitions.
+fn actor_entered_by_transitions() -> Actor {
+    let behaviors = TestBehaviors::default()
+        .with(UNARMED, unarmed_graph(Some(UNARMED_ENTRY_SECONDS)))
+        .with(GUN, gun_graph(WeaponDraws::Gun, Some(WEAPON_ENTRY_SECONDS)))
+        .with(PIPBOY, pipboy_graph());
+    actor_of(&[Role::Mt, Role::Weapon, Role::Pipboy], behaviors).unwrap()
+}
+
+fn actor_of(roles: &[Role], behaviors: TestBehaviors) -> Result<Actor, AnimatorError> {
     let subgraphs = roles
         .iter()
         .enumerate()
@@ -289,10 +339,6 @@ fn actor_with(roles: &[Role], draws: WeaponDraws) -> Result<Actor, AnimatorError
             subgraph(ordinal as u32, role, graph)
         })
         .collect();
-    let behaviors = TestBehaviors::default()
-        .with(UNARMED, unarmed_graph())
-        .with(GUN, gun_graph(draws))
-        .with(PIPBOY, pipboy_graph());
     let animator = ActorAnimator::new(
         compiled(&root_graph(), &mut TestBehaviors::default()),
         AnimatorAssets {
@@ -798,6 +844,59 @@ fn the_graph_that_replaces_the_pipboy_blends_in_linearly_over_the_rest_of_the_lo
 
 fn assert_close(actual: f32, expected: f32) {
     assert!((actual - expected).abs() < 1e-4, "{actual} vs {expected}");
+}
+
+fn smooth(t: f32) -> f32 {
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// The arm x of each tick for `seconds`, `commands` given on the first.
+fn arm_series(actor: &mut Actor, seconds: f32, commands: &[ActorCommand]) -> Vec<f32> {
+    let ticks = (seconds / DT).round() as usize;
+    (0..ticks)
+        .map(|tick| {
+            actor.idle(DT, if tick == 0 { commands } else { &[] });
+            actor.arm_x()
+        })
+        .collect()
+}
+
+/// The weapon graph comes in as the transition `weapEquip` takes at its root says: the unarmed
+/// pose stays in the swap's tick, then fades into the draw on the effect's smooth curve over its
+/// duration, as vanilla's view eases into the draw over about 0.2 s.
+#[test]
+fn a_draw_fades_from_the_unarmed_pose_into_the_weapon_graph_as_its_entry_transition_says() {
+    let mut actor = actor_entered_by_transitions();
+    actor.idle(0.1, &[]);
+
+    let arms = arm_series(&mut actor, 0.3, &[equip()]);
+    let blend_ticks = (WEAPON_ENTRY_SECONDS / DT).round() as usize;
+    assert_close(arms[0], UNARMED_IDLE);
+    for (tick, &arm) in arms.iter().enumerate().take(blend_ticks + 1).skip(1) {
+        let weight = smooth(tick as f32 / blend_ticks as f32);
+        assert_close(arm, UNARMED_IDLE + (GUN_EQUIP - UNARMED_IDLE) * weight);
+    }
+    assert_close(*arms.last().unwrap(), GUN_EQUIP);
+}
+
+/// At the end of a holster the unarmed graph comes in as the transition
+/// `g_archetypeBaseStateStart` takes at its root says, while the unequip clip plays on.
+#[test]
+fn a_holster_ends_by_fading_into_the_unarmed_graph_as_its_entry_transition_says() {
+    let mut actor = actor_entered_by_transitions();
+    actor.idle(1.0, &[equip()]);
+
+    let arms = arm_series(&mut actor, 1.5, &[ActorCommand::Sheathe]);
+    let swapped = arms
+        .iter()
+        .rposition(|&x| (x - GUN_UNEQUIP).abs() < 1e-5)
+        .expect("the unequip clip plays before the swap");
+    let blend_ticks = (UNARMED_ENTRY_SECONDS / DT).round() as usize;
+    for (tick, &arm) in arms[swapped..].iter().enumerate().take(blend_ticks + 1) {
+        let weight = smooth(tick as f32 / blend_ticks as f32);
+        assert_close(arm, GUN_UNEQUIP + (UNARMED_IDLE - GUN_UNEQUIP) * weight);
+    }
+    assert_close(*arms.last().unwrap(), UNARMED_IDLE);
 }
 
 #[test]

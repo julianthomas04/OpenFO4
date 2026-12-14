@@ -27,9 +27,17 @@ pub(super) struct SwapRequest {
     /// Sent in the tick the swap takes effect, once the swapped-in graph runs and before the
     /// tick's pose is built.
     pub then_send: Option<&'static str>,
-    /// Seconds over which the graph in the slot plays on and fades into the new one; zero
-    /// switches at once.
-    pub blend_seconds: f32,
+    pub fade: SwapFade,
+}
+
+/// How the graph in the slot gives way to the new one.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum SwapFade {
+    /// As the transition `then_send` takes in the new graph says; at once without an event.
+    EntryTransition,
+    /// Plays on and fades linearly into the new graph over the given seconds; zero switches at
+    /// once.
+    Linear(f32),
 }
 
 /// What the draw state handover variable (`iSyncWeaponDrawState`) is made to hold for a swap.
@@ -382,7 +390,7 @@ impl Loadout {
     ) -> SlotAction {
         let mut action = self.replace_pipboy(bindings, out);
         if let SlotAction::Swap(request) = &mut action {
-            request.blend_seconds = blend_seconds;
+            request.fade = SwapFade::Linear(blend_seconds);
         }
         action
     }
@@ -489,7 +497,7 @@ fn swap(target: SwapTarget, draw_sync: DrawSync, then_send: Option<&'static str>
         target,
         draw_sync,
         then_send,
-        blend_seconds: 0.0,
+        fade: SwapFade::EntryTransition,
     })
 }
 

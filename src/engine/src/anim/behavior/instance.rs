@@ -10,7 +10,7 @@ use super::graph::{CompiledBehavior, NodeId, NodeKind};
 use super::names::{EventId, NameTable, Value, VariableError, VariableId, VariableStore};
 use super::report::{GraphReport, Issue};
 use super::runtime::{
-    ActiveClip, Annotation, Ctx, NodeData, NodeState, PendingSwap, SubGraph, TickScratch,
+    ActiveClip, Annotation, Ctx, Handover, NodeData, NodeState, PendingSwap, SubGraph, TickScratch,
     active_state_path, active_state_tag, deactivate_unreached, generate, handle_event, visit,
 };
 use crate::anim::skeleton::Trs;
@@ -46,6 +46,21 @@ pub enum SwapError {
     UnresolvedBehavior(String),
     #[error(transparent)]
     Unusable(CompileError),
+}
+
+/// How the graph a swap replaces gives way to the new one.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum SwapBlend<'e> {
+    /// The new graph replaces the old at once.
+    Immediate,
+    /// The old graph plays on, without events, while its pose fades linearly into the new
+    /// graph's over the given seconds; zero or less switches at once.
+    Linear(f32),
+    /// The old graph gives way as the transition the named event takes in the new graph says,
+    /// once the caller has sent the event: it plays on while its pose fades into the new graph's
+    /// over that transition's blend, as the state the transition leaves would. Without such a
+    /// transition, or with an event no graph knows, the new graph replaces the old at once.
+    EntryTransition(&'e str),
 }
 
 pub struct BehaviorInstance {
@@ -112,9 +127,10 @@ impl BehaviorInstance {
     /// whose clips `clips` resolves. Compiled graphs are cached per name, so swapping back and
     /// forth only rebinds clips. The swap takes effect at the next tick as a hard switch: the old
     /// graph deactivates and the new one starts fresh, reading variables written in that tick.
-    /// Every variable the new graph does not declare goes back to its initial value now, as
-    /// vanilla's weapon graph finds `iSyncWeaponDrawState` at its initial value after the Pip-Boy
-    /// graph, which does not declare it, stood in between.
+    /// Every variable the new graph does not declare goes back to its initial value now, and again
+    /// once a replaced graph that plays on through a blend stops, as vanilla's weapon graph finds
+    /// `iSyncWeaponDrawState` at its initial value after the Pip-Boy graph, which does not declare
+    /// it, stood in between.
     /// Returns the swapped graph's load and clip issues.
     pub fn swap_graph(
         &mut self,
@@ -122,17 +138,16 @@ impl BehaviorInstance {
         behaviors: &mut dyn BehaviorResolver,
         clips: &mut dyn ClipSource,
     ) -> Result<GraphReport, SwapError> {
-        self.swap_graph_blending(raw_behavior_name, behaviors, clips, 0.0)
+        self.swap_graph_blending(raw_behavior_name, behaviors, clips, SwapBlend::Immediate)
     }
 
-    /// [`Self::swap_graph`], with the old graph playing on for `blend_seconds` while its pose
-    /// fades into the new graph's; it receives no events meanwhile. Zero or less switches at once.
+    /// [`Self::swap_graph`], with the old graph giving way as `blend` says.
     pub fn swap_graph_blending(
         &mut self,
         raw_behavior_name: &str,
         behaviors: &mut dyn BehaviorResolver,
         clips: &mut dyn ClipSource,
-        blend_seconds: f32,
+        blend: SwapBlend<'_>,
     ) -> Result<GraphReport, SwapError> {
         let swap_nodes: Vec<usize> = self
             .behavior
@@ -146,7 +161,9 @@ impl BehaviorInstance {
             return Err(SwapError::NoSwapNode);
         }
         let compiled = self.compiled_swap(raw_behavior_name, behaviors)?;
-        self.reset_undeclared(&compiled);
+        let handover = self.handover(blend);
+        let resets = self.undeclared_initials(&compiled);
+        self.reset(&resets);
         let mut report = compiled.report.clone();
         let mut states = new_states(&compiled);
         report.extend(&bind_clip_states(&compiled, &mut states, clips));
@@ -157,11 +174,30 @@ impl BehaviorInstance {
                         behavior: Arc::clone(&compiled),
                         states: states.clone(),
                     },
-                    blend_seconds,
+                    handover,
+                    resets: Arc::clone(&resets),
                 });
             }
         }
         Ok(report)
+    }
+
+    fn handover(&self, blend: SwapBlend<'_>) -> Handover {
+        match blend {
+            SwapBlend::Immediate => Handover::Immediate,
+            SwapBlend::Linear(seconds) => Handover::Linear(seconds),
+            SwapBlend::EntryTransition(name) => {
+                if let Some(event) = self.names.event_id(name) {
+                    return Handover::EntryTransition(event);
+                }
+                warn_once(&format!("behavior-swap-entry:{name}"), || {
+                    format!(
+                        "behavior: no loaded graph knows the entry event '{name}'; the swap switches at once"
+                    )
+                });
+                Handover::Immediate
+            }
+        }
     }
 
     fn compiled_swap(
@@ -196,14 +232,20 @@ impl BehaviorInstance {
         Ok(compiled)
     }
 
-    fn reset_undeclared(&mut self, incoming: &CompiledBehavior) {
-        for (index, &initial) in self.initial_values.iter().enumerate() {
-            let id = VariableId(index as u32);
-            if incoming.declared_variables.binary_search(&id).is_ok() {
-                continue;
-            }
+    /// The initial value of every variable `incoming` does not declare.
+    fn undeclared_initials(&self, incoming: &CompiledBehavior) -> Arc<[(VariableId, Value)]> {
+        self.initial_values
+            .iter()
+            .enumerate()
+            .map(|(index, &initial)| (VariableId(index as u32), initial))
+            .filter(|(id, _)| incoming.declared_variables.binary_search(id).is_err())
+            .collect()
+    }
+
+    fn reset(&mut self, resets: &[(VariableId, Value)]) {
+        for &(id, initial) in resets {
             if let Err(error) = self.variables.set_variable(id, initial) {
-                warn_once(&format!("behavior-swap-reset:{index}"), || {
+                warn_once(&format!("behavior-swap-reset:{}", id.0), || {
                     format!(
                         "behavior: variable '{}' cannot go back to its initial value on a swap: {error}",
                         self.names.variable_name(id)

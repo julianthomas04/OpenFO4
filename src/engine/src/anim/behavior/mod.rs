@@ -18,7 +18,7 @@ pub use clips::{BehaviorResolver, BoundClip, ClipSource};
 pub use compile::{CompileError, compile};
 pub use expr::{ExprError, ExprErrorKind};
 pub use graph::{CompiledBehavior, NodeId};
-pub use instance::{AnimOutput, BehaviorInstance, SwapError};
+pub use instance::{AnimOutput, BehaviorInstance, SwapBlend, SwapError};
 pub use names::{
     EventId, MaskId, NameTable, PointerTarget, PropertyId, Value, ValueSlot, VariableError,
     VariableId, VariableStore,

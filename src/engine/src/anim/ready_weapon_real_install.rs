@@ -115,6 +115,9 @@ const STILL: f32 = 0.001;
 /// between its keys.
 const TRAVEL_SAMPLING_SHARE: f32 = 0.05;
 const DRAW_CLIP: &str = r"Animations\44Pistol\WPNEquip.hkt";
+/// The blend of the weapon graph's entry transition (`weapEquip` in `GunBehavior`): the parts
+/// move from the unarmed pose's placement into the draw clip's over it.
+const DRAW_ENTRY_BLEND_SECONDS: f32 = 0.2;
 
 /// How far the draw clip moves each part, as the spread of its translation keys. The parts hang
 /// off the WEAPON joint, so that is also their spread in the weapon's space.
@@ -144,8 +147,8 @@ fn travel_in_clip(clip: &super::clip::Clip) -> Vec<(&'static str, f32)> {
         .collect()
 }
 
-/// Each part moves against the weapon during the draw as far as the draw clip moves it, and a
-/// part the clip leaves in place stays there: the 10mm's draw slides the bolt and moves neither
+/// Once the entry blend has ended, each part moves against the weapon during the draw as far as
+/// the draw clip moves it, and a part the clip leaves in place stays there: the 10mm's draw slides the bolt and moves neither
 /// the magazine nor the trigger.
 #[test]
 #[ignore = "needs the converted first-person behaviors, clips and database in the install"]
@@ -160,6 +163,7 @@ fn drawing_the_pistol_moves_each_part_as_far_as_its_draw_clip_moves_it() {
     ready(&mut sim, false);
     ready(&mut sim, true);
     ready(&mut sim, false);
+    jittered(&mut sim, DRAW_ENTRY_BLEND_SECONDS + FIXED_DT);
     let drawing = part_spread(&mut sim, &skeleton, 2.0);
     eprintln!("travel in the clip {travel:?}, while drawing {drawing:?}");
 

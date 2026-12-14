@@ -1,7 +1,7 @@
 use std::cell::Cell;
 
 use super::*;
-use crate::anim::behavior::{SwapError, Value};
+use crate::anim::behavior::{SwapBlend, SwapError, Value};
 
 const GUN: &str = "Behaviors\\GunBehavior.hkx";
 const MELEE: &str = "Behaviors\\MeleeBehavior.hkx";
@@ -42,6 +42,8 @@ fn clips() -> TestClips {
             constant_clip("MeleeReady", 1.0, 3.0),
         )
         .with("Firing.hkx", constant_clip("Firing", 1.0, 9.0))
+        .with("Entered.hkx", constant_clip("Entered", 1.0, 3.0))
+        .with("Ping.hkx", constant_clip("Ping", 0.1, 2.0))
 }
 
 /// Counts how often each behavior is loaded.
@@ -160,7 +162,12 @@ fn a_blended_swap_moves_the_pose_from_the_old_graph_to_the_new_one_over_the_blen
     tick(&mut instance, 0.1);
 
     instance
-        .swap_graph_blending(MELEE, &mut behaviors(), &mut clips(), 0.4)
+        .swap_graph_blending(
+            MELEE,
+            &mut behaviors(),
+            &mut clips(),
+            SwapBlend::Linear(0.4),
+        )
         .unwrap();
     let blended: Vec<f32> = (0..5).map(|_| root_x(&tick(&mut instance, 0.1))).collect();
     for (actual, expected) in blended.iter().zip([2.25, 2.5, 2.75, 3.0, 3.0]) {
@@ -178,7 +185,12 @@ fn the_old_graph_of_a_blended_swap_keeps_playing_its_own_state() {
     tick_event(&mut instance, 0.1, "Fire");
 
     instance
-        .swap_graph_blending(MELEE, &mut behaviors(), &mut clips(), 0.4)
+        .swap_graph_blending(
+            MELEE,
+            &mut behaviors(),
+            &mut clips(),
+            SwapBlend::Linear(0.4),
+        )
         .unwrap();
     let output = tick(&mut instance, 0.2);
     assert_close(root_x(&output), 9.0 + (3.0 - 9.0) * 0.5);
@@ -199,7 +211,12 @@ fn a_swap_during_a_blend_drops_the_graph_that_was_blending_out() {
         .unwrap();
     tick_event(&mut instance, 0.1, "Fire");
     instance
-        .swap_graph_blending(MELEE, &mut behaviors(), &mut clips(), 0.4)
+        .swap_graph_blending(
+            MELEE,
+            &mut behaviors(),
+            &mut clips(),
+            SwapBlend::Linear(0.4),
+        )
         .unwrap();
     tick(&mut instance, 0.1);
 
@@ -207,6 +224,112 @@ fn a_swap_during_a_blend_drops_the_graph_that_was_blending_out() {
         .swap_graph(GUN, &mut behaviors(), &mut clips())
         .unwrap();
     assert_close(root_x(&tick(&mut instance, 0.1)), 2.0);
+}
+
+const ENTERED: &str = "Behaviors\\Entered.hkx";
+const PINGING: &str = "Behaviors\\Pinging.hkx";
+
+/// A graph whose machine `Inner` (one state, clip x = 3) is the one state of `Outer`. `Equip`
+/// enters `Inner`'s state again from itself with a blend over 0.4 s on a smooth curve, in
+/// `event_mode`; `Outer` has no transition on it.
+fn entered_graph(file: &str, event_mode: &str) -> BehaviorFile {
+    let mut graph = Graph::new(file);
+    let equip = graph.event("Equip");
+    let effect = graph.self_transition_effect(0.4, "smooth", event_mode, "blend");
+    let clip = graph.clip("EnteredClip", "Entered.hkx", "looping");
+    let entered = graph.state("Entered", 0, clip, vec![]);
+    let inner = graph.machine(
+        "Inner",
+        &[entered],
+        0,
+        vec![transition_with(
+            equip,
+            0,
+            None,
+            Some(effect),
+            &["allowSelfTransitionByTransitionFromAnyState"],
+        )],
+    );
+    let wrapped = graph.state("Wrapped", 0, inner, vec![]);
+    let outer = graph.machine("Outer", &[wrapped], 0, vec![]);
+    graph.file(outer)
+}
+
+/// A graph whose clip (x = 2) raises `Ping` every 0.1 s.
+fn pinging_graph(file: &str) -> BehaviorFile {
+    let mut graph = Graph::new(file);
+    let ping = graph.event("Ping");
+    let clip = graph.clip_with_triggers(
+        "Ping",
+        "Ping.hkx",
+        "looping",
+        vec![trigger(0.05, ping, false)],
+    );
+    graph.file(clip)
+}
+
+/// An instance running `first`, swapped to `ENTERED` (built with `event_mode`) entered by `Equip`.
+fn entering(first: &str, event_mode: &str, entry_event: &str) -> BehaviorInstance {
+    let mut behaviors = TestBehaviors::default()
+        .with(GUN, weapon_graph("Behaviors/Gun.hkx"))
+        .with(PINGING, pinging_graph("Behaviors/Pinging.hkx"))
+        .with(ENTERED, entered_graph("Behaviors/Entered.hkx", event_mode));
+    let mut instance = instance(&swap_root(), &mut clips());
+    instance
+        .swap_graph(first, &mut behaviors, &mut clips())
+        .unwrap();
+    tick(&mut instance, 0.1);
+    instance
+        .swap_graph_blending(
+            ENTERED,
+            &mut behaviors,
+            &mut clips(),
+            SwapBlend::EntryTransition(entry_event),
+        )
+        .unwrap();
+    let event = event(&instance, entry_event);
+    instance.raise_after_advance(event);
+    instance
+}
+
+/// The transition the entry event takes nearest the new graph's root governs the swap: the old
+/// graph's pose fades out over its duration on its curve, starting in the tick after the swap.
+#[test]
+fn a_swap_entered_by_an_event_fades_as_the_transition_the_event_takes_in_the_new_graph() {
+    let mut instance = entering(GUN, "default", "Equip");
+    let blended: Vec<f32> = (0..5).map(|_| root_x(&tick(&mut instance, 0.1))).collect();
+    for (actual, expected) in blended.iter().zip([2.0, 2.15625, 2.5, 2.84375, 3.0]) {
+        assert_close(*actual, expected);
+    }
+}
+
+#[test]
+fn a_swap_entered_by_an_event_the_new_graph_takes_no_transition_on_switches_at_once() {
+    let mut instance = entering(GUN, "default", "Unrelated");
+    assert_close(root_x(&tick(&mut instance, 0.1)), 3.0);
+}
+
+/// How often the replaced graph pings in the ticks of the swap and its blend.
+fn pings_through_the_entry(event_mode: &str) -> usize {
+    let mut instance = entering(PINGING, event_mode, "Equip");
+    let outputs: Vec<AnimOutput> = (0..4).map(|_| tick(&mut instance, 0.1)).collect();
+    outputs
+        .iter()
+        .flat_map(|output| event_names(&instance, output))
+        .filter(|name| name == "Ping")
+        .count()
+}
+
+/// The replaced graph is what the entry transition leaves: once the transition starts, its events
+/// count only as the effect's event mode allows.
+#[test]
+fn the_replaced_graph_raises_events_through_the_entry_only_as_the_event_mode_allows() {
+    assert_eq!(
+        pings_through_the_entry("ignoreFromGenerator"),
+        1,
+        "the swap tick's"
+    );
+    assert_eq!(pings_through_the_entry("processAll"), 4);
 }
 
 /// A graph that declares `iLevel` (initial 3) and nothing else.

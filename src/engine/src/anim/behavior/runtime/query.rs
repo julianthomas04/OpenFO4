@@ -39,7 +39,7 @@ impl<'v> View<'v> {
     }
 
     /// The generator a single-child generator passes through.
-    fn inner(&self, id: NodeId) -> Option<(View<'v>, NodeId)> {
+    pub(super) fn inner(&self, id: NodeId) -> Option<(View<'v>, NodeId)> {
         let inner =
             match self.kind(id) {
                 NodeKind::GraphSwap => return self.swapped(id),

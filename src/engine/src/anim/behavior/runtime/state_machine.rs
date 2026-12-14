@@ -270,6 +270,35 @@ fn effect_spec(
     }
 }
 
+/// The blend of the transition `event` takes nearest `root`: at the first state machine down the
+/// running path from `root` (state machines' current states and single-child generators) that
+/// has a transition on it from its current state. `None` without such a transition, or when the
+/// transition has no blending effect.
+pub(super) fn entry_transition_fade(
+    ctx: &mut Ctx<'_>,
+    root: NodeId,
+    event: EventId,
+) -> Option<FadeSpec> {
+    let behavior = ctx.behavior;
+    let mut node = root;
+    loop {
+        if !ctx.states[node.index()].active {
+            return None;
+        }
+        node = match &behavior.node(node).kind {
+            NodeKind::StateMachine(machine) => {
+                let current = fades(ctx, node).current()?;
+                if let Some((_, transition)) = find_transition(ctx, machine, current, Some(event)) {
+                    return effect_spec(ctx, transition.effect).0;
+                }
+                state_generator(behavior, machine, current)?
+            }
+            NodeKind::GraphSwap => return None,
+            _ => ctx.view().inner(node)?.1,
+        };
+    }
+}
+
 fn start_transition(
     ctx: &mut Ctx<'_>,
     id: NodeId,

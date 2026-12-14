@@ -25,7 +25,7 @@ use clip::Crossed;
 pub(super) use pose_buf::{PoseBuf, PosePool};
 pub use query::ActiveClip;
 pub(super) use query::{View, active_clips, active_state_path, active_state_tag, in_state_left_on};
-pub(super) use swap::{PendingSwap, SubGraph, SwapState};
+pub(super) use swap::{Handover, PendingSwap, SubGraph, SwapState};
 
 /// A clip marker crossed this tick.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -509,9 +509,7 @@ pub(super) fn handle_event(ctx: &mut Ctx<'_>, id: NodeId, event: EventId) {
             default: Some(generator),
             ..
         } => handle_event(ctx, *generator, event),
-        NodeKind::GraphSwap => {
-            swap::with_swapped(ctx, id, |sub, root| handle_event(sub, root, event));
-        }
+        NodeKind::GraphSwap => swap::deliver_event(ctx, id, event),
         NodeKind::CyclicBlendTransition {
             blender,
             freeze,

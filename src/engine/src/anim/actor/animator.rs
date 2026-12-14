@@ -3,13 +3,15 @@ use std::sync::Arc;
 
 use super::bindings::GraphBindings;
 use super::inputs::{ActorCommand, LocomotionSignals};
-use super::loadout::{DrawSync, GraphState, Loadout, SlotAction, SwapRequest, SwapTarget};
+use super::loadout::{
+    DrawSync, GraphState, Loadout, SlotAction, SwapFade, SwapRequest, SwapTarget,
+};
 use super::locomotion::LocomotionTracker;
 use super::outputs::{self, ActorEvent, WeaponStance};
 use crate::anim::behavior::format::VariableType;
 use crate::anim::behavior::{
     ActiveClip, AnimOutput, BehaviorInstance, BehaviorResolver, CompiledBehavior, EventId,
-    NameTable, SwapError, Value, VariableError, VariableId,
+    NameTable, SwapBlend, SwapError, Value, VariableError, VariableId,
 };
 use crate::anim::skeleton::{Skeleton, Trs};
 use crate::anim::subgraphs::{
@@ -110,7 +112,7 @@ impl ActorAnimator {
             movement_types,
             buffers: TickBuffers::default(),
         };
-        animator.swap_in(&SwapTarget::Unarmed, 0.0)?;
+        animator.swap_in(&SwapTarget::Unarmed, SwapBlend::Immediate)?;
         Ok(animator)
     }
 
@@ -258,7 +260,12 @@ impl ActorAnimator {
     }
 
     fn swap(&mut self, request: &SwapRequest, events: &mut Vec<ActorEvent>) {
-        match self.swap_in(&request.target, request.blend_seconds) {
+        let blend = match (request.fade, request.then_send) {
+            (SwapFade::EntryTransition, Some(event)) => SwapBlend::EntryTransition(event),
+            (SwapFade::EntryTransition, None) => SwapBlend::Immediate,
+            (SwapFade::Linear(seconds), _) => SwapBlend::Linear(seconds),
+        };
+        match self.swap_in(&request.target, blend) {
             Ok(()) => {
                 self.apply_draw_sync(request.draw_sync);
                 if let Some(event) = request.then_send {
@@ -300,7 +307,7 @@ impl ActorAnimator {
         }
     }
 
-    fn swap_in(&mut self, target: &SwapTarget, blend_seconds: f32) -> Result<(), AnimatorError> {
+    fn swap_in(&mut self, target: &SwapTarget, blend: SwapBlend<'_>) -> Result<(), AnimatorError> {
         let (situation, label) = match target {
             SwapTarget::Unarmed => (Situation::Unarmed, "unarmed"),
             SwapTarget::Weapon { keywords } => (Situation::Weapon { keywords }, "weapon"),
@@ -323,7 +330,7 @@ impl ActorAnimator {
                 &graph,
                 self.assets.behaviors.as_mut(),
                 &mut SubgraphClips::new(self.assets.clips.as_mut(), &anim_paths),
-                blend_seconds,
+                blend,
             )
             .map_err(|source| AnimatorError::Swap {
                 situation: label,
