@@ -51,8 +51,13 @@ pub(crate) struct ScriptWorld {
     /// The enable state scripts set this session, by reference; the cell loads read it too.
     overlay: EnableOverlay,
     /// Enable changes made before the enable-parent index was read, whose children follow once
-    /// it is.
-    unpropagated: Vec<(String, bool)>,
+    /// it is: the last change of each reference, with its place in the order of all changes.
+    unpropagated: Vec<(String, bool, u64)>,
+    /// The place of the last change scripts made to each reference before the index was read,
+    /// so a replayed parent change never overrides a later change of a child.
+    changed_at: HashMap<String, u64>,
+    /// Counts the enable changes made before the index was read.
+    changes_made: u64,
     /// Blocked references, with whether the activation text is hidden.
     blocked: HashMap<String, bool>,
     destroyed: HashSet<String>,
@@ -67,6 +72,8 @@ impl ScriptWorld {
             enable_index,
             overlay,
             unpropagated: Vec::new(),
+            changed_at: HashMap::new(),
+            changes_made: 0,
             blocked: HashMap::new(),
             destroyed: HashSet::new(),
         }
@@ -210,17 +217,21 @@ impl ScriptWorld {
     /// Enables or disables `key` and, through the enable-parent links, its children (an opposite
     /// child the other way) and theirs; every state set is kept for the session, also one that
     /// equals the data. Before the enable-parent index is read only `key` changes, and its
-    /// children follow in [`Self::propagate_waiting`]. Returns the references whose state
-    /// changed, in order.
+    /// children follow in [`Self::propagate_waiting`] with the outcome they would have had with
+    /// the index read. Returns the references whose state changed, in order.
     pub(crate) fn set_enabled(&mut self, key: &str, enabled: bool) -> Vec<(String, bool)> {
         if self.enable_index.get().is_none() {
             crate::utils::info_once("papyrus-enable-index-pending", || {
                 "the enable-parent index is still being read; enable children follow once it is"
                     .to_owned()
             });
-            self.unpropagated.push((key.to_owned(), enabled));
+            self.changes_made += 1;
+            self.changed_at.insert(key.to_owned(), self.changes_made);
+            self.unpropagated.retain(|(waiting, ..)| waiting != key);
+            self.unpropagated
+                .push((key.to_owned(), enabled, self.changes_made));
         }
-        self.apply_enabled(key, enabled, true)
+        self.apply_enabled(key, enabled, None)
     }
 
     /// Carries the enable changes made before the enable-parent index was read on to the
@@ -235,18 +246,21 @@ impl ScriptWorld {
             self.unpropagated.len()
         );
         let mut changes = Vec::new();
-        for (key, enabled) in std::mem::take(&mut self.unpropagated) {
-            changes.extend(self.apply_enabled(&key, enabled, false));
+        for (key, enabled, made_at) in std::mem::take(&mut self.unpropagated) {
+            changes.extend(self.apply_enabled(&key, enabled, Some(made_at)));
         }
+        self.changed_at.clear();
         changes
     }
 
-    /// Sets the state from `key` down its children; `key` itself only with `including_root`.
+    /// Sets the state from `key` down its children. `replayed_from` is the place of a change
+    /// made before the index was read, carried on now: `key` itself keeps the state it has, and a
+    /// child a script changed later keeps its own, with its children.
     fn apply_enabled(
         &mut self,
         key: &str,
         enabled: bool,
-        including_root: bool,
+        replayed_from: Option<u64>,
     ) -> Vec<(String, bool)> {
         let mut changes = Vec::new();
         let mut recorded = Vec::new();
@@ -256,12 +270,22 @@ impl ScriptWorld {
             if !visited.insert(current.clone()) {
                 continue;
             }
+            let changed_later = replayed_from.is_some_and(|made_at| {
+                current != key
+                    && self
+                        .changed_at
+                        .get(&current)
+                        .is_some_and(|child_at| *child_at > made_at)
+            });
+            if changed_later {
+                continue;
+            }
             if let Some(index) = self.enable_index.get() {
                 for child in index.of(&current).iter().rev() {
                     pending.push((child.child.clone(), enabled != child.opposite));
                 }
             }
-            if current == key && !including_root {
+            if current == key && replayed_from.is_some() {
                 continue;
             }
             if ScriptWorld::is_enabled(self, &current) != enabled {

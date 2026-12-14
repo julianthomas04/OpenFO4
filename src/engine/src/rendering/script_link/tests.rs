@@ -1302,7 +1302,6 @@ fn a_spent_time_budget_feeds_nothing_to_the_machine() {
 /// roach, its child. Read in time, the index makes the roach end enabled (the later call wins);
 /// read late, the replayed marker change overrides the later explicit enable of the roach.
 #[test]
-#[ignore = "open defect: a late enable-parent index replays an old parent change over a newer child change"]
 fn a_child_enabled_after_its_parent_was_disabled_stays_enabled_when_the_index_arrives_late() {
     let index = EnableIndex::default();
     let mut link = started(ScriptLink::new(
