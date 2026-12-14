@@ -251,8 +251,8 @@ enum HeldTarget {
     /// E was down.
     FixedItem,
     /// A placed container: no grab, no report; its release takes from it, however long E was
-    /// down. Assumption, not yet measured in vanilla (pending the capture job): the take comes on
-    /// E's release, the edge an item pickup uses, and not on the press.
+    /// down. Measured in the original (job `cl_quick`): the stack stayed through a 1.2 s hold and
+    /// was gone about 80 ms after the release; a tap took it too.
     Container,
 }
 

@@ -5601,12 +5601,6 @@ impl State {
                     self.handle_throw_key(is_pressed, is_repeat, is_synthetic);
                 }
             }
-        } else if let Some(step) =
-            quick_loot_input::key_step(code).filter(|_| self.quick_loot_takes_input())
-        {
-            if is_pressed && !is_repeat {
-                self.sim.move_quick_loot_selection(step);
-            }
         } else {
             // Both key maps stay fresh regardless of mode (same physical
             // keys, different meanings), so neither holds stale pressed

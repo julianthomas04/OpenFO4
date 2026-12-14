@@ -1,10 +1,10 @@
-//! The inputs of the quick-loot list. Which keys and wheel directions move its selection, by how
-//! much, and that it stops at the first and the last stack instead of wrapping (the stop is the
-//! sim's, see `SimWorld::move_quick_loot_selection`) are in this one place because none of them is
-//! measured in the original yet. Assumption until a capture says otherwise: the arrow keys move it
-//! one stack per press (the operating system's key repeat does not), and each whole wheel line
-//! moves it one stack, away from the user towards the first stack. The key that opens the
-//! transfer screen is the PC key the HUD movie's transfer hint names.
+//! The inputs of the quick-loot list. The widget's script holds no input literal, so what moves
+//! the selection is the executable's and comes from measurements of the original (job
+//! `cl_quick`): the mouse wheel is the only input seen to move it, one stack per notch, a notch
+//! towards the user moving down; the arrow keys, W, S, Page Down and Home did not move it (W and S
+//! walk the player). The stop at the first and the last stack is the sim's (see
+//! `SimWorld::move_quick_loot_selection`). The take is E's release (see the grab input). The key
+//! that opens the transfer screen is the PC key the HUD movie's transfer hint names.
 
 use winit::keyboard::KeyCode;
 
@@ -101,15 +101,6 @@ pub(super) fn opens_transfer(event: KeyEvent, carrying: bool, list_takes_input: 
     event.pressed && !event.repeat && !event.synthetic && !carrying && list_takes_input
 }
 
-/// How many stacks a key press moves the selection down (negative: up), if the key moves it.
-pub(super) fn key_step(code: KeyCode) -> Option<i32> {
-    match code {
-        KeyCode::ArrowUp => Some(-1),
-        KeyCode::ArrowDown => Some(1),
-        _ => None,
-    }
-}
-
 /// How many stacks `lines` whole wheel lines (positive away from the user) move the selection
 /// down.
 pub(super) fn wheel_step(lines: i32) -> i32 {
@@ -119,20 +110,6 @@ pub(super) fn wheel_step(lines: i32) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_arrow_keys_move_one_stack_up_or_down_and_other_keys_do_not() {
-        assert_eq!(key_step(KeyCode::ArrowUp), Some(-1));
-        assert_eq!(key_step(KeyCode::ArrowDown), Some(1));
-        for other in [
-            KeyCode::KeyE,
-            KeyCode::KeyR,
-            KeyCode::KeyW,
-            KeyCode::ArrowLeft,
-        ] {
-            assert_eq!(key_step(other), None, "{other:?}");
-        }
-    }
 
     #[test]
     fn the_list_takes_input_only_in_gameplay_without_a_menu_or_a_hidden_hud() {
