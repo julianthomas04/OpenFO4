@@ -6,7 +6,9 @@ use serde_json::{Value, json};
 use super::faces::{BOLD_FACE, REGULAR_FACE};
 use super::layout::UiLayout;
 use super::scaleform_text::FontMetrics;
-use super::values::{Align, ColorTransform, LocalPlacement, Matrix, Placement, TextField, World};
+use super::values::{
+    Align, ColorTransform, LocalPlacement, Matrix, Placement, RecordFormat, TextField, World,
+};
 
 pub fn assert_all_close(actual: &[f32], expected: &[f32]) {
     assert_eq!(actual.len(), expected.len());
@@ -207,6 +209,13 @@ pub fn text_field(bounds: [f32; 4], size: f32) -> TextField {
         html: false,
         initial_text: None,
         placement: placement(0.0, 0.0),
+        record: RecordFormat {
+            align: Align::Left,
+            left_margin: 0.0,
+            right_margin: 0.0,
+            indent: 0.0,
+            leading: 0.0,
+        },
     }
 }
 

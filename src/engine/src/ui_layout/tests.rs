@@ -4,11 +4,12 @@ use super::keys::{
     FlagKey, FontClassKey, KeyCheck, LiteralKey, MainTimelineKey, NumberKey, PlacementKey,
     ReferenceListKey, ShapeKey, StringKey, SymbolTimelineKey, TextKey, TimelineKey, TranslateKey,
 };
+use super::set_text::text_setting;
 use super::test_support::{
     FIXTURE_FONT_CLASS, assert_all_close, assert_close, font_config_json, instance,
     layout_with_movie, movie_json, text_character, translate_json,
 };
-use super::values::{Align, Edge};
+use super::values::{Align, Edge, TextSetting};
 use super::{UiLayout, UiLayoutError};
 
 const MOVIE: &str = "Fixture";
@@ -92,6 +93,42 @@ fn html_text_formats_override_the_record_layout() {
     assert_close(field.leading, 4.0);
     assert_close(field.letter_spacing, -0.5);
     assert_eq!(field.align, Align::Right);
+}
+
+#[test]
+fn text_set_as_plain_text_takes_the_record_format_without_letter_spacing() {
+    let layout = fixture();
+    let field = layout.get(&TextKey::new(MOVIE, "Bar/Html")).unwrap();
+
+    let plain = field.set_as(TextSetting::Plain);
+
+    assert_close(plain.leading, 2.0);
+    assert_close(plain.letter_spacing, 0.0);
+    assert_eq!(plain.align, Align::Left);
+    assert_eq!(plain.size, field.size);
+    assert_eq!(field.set_as(TextSetting::Html), field);
+}
+
+#[test]
+fn the_html_arguments_of_set_text_calls_say_how_they_set_the_text() {
+    let flags = |values: serde_json::Value| {
+        let movie = movie_json(
+            MOVIE,
+            &json!({ "literals": { "Shared.A.show#GlobalFunc.SetText(2)": { "values": values } } }),
+        );
+        let layout = layout_with_movie(MOVIE, &movie);
+        let key = LiteralKey::flags(MOVIE, "Shared.A.show#GlobalFunc.SetText(2)", 2);
+        text_setting(&layout, &key)
+    };
+
+    assert_eq!(flags(json!([false, false])).unwrap(), TextSetting::Plain);
+    assert_eq!(flags(json!([true, true])).unwrap(), TextSetting::Html);
+    assert!(
+        flags(json!([true, false]))
+            .unwrap_err()
+            .to_string()
+            .contains("both as HTML and as plain text")
+    );
 }
 
 #[test]

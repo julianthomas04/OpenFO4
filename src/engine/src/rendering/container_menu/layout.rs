@@ -21,6 +21,7 @@ use crate::rendering::scaleform::scaleform_text::{FieldSpec, TextAutoSize};
 use crate::rendering::scaleform::scrolling_list::{ListKeys, ListLayout, list_keys};
 use crate::rendering::scaleform::shapes::{OutlinedShape, Shade, glyph_shade, rect_of};
 use crate::sim::container_menu::Pane;
+use crate::ui_layout::set_text::text_setting;
 use crate::ui_layout::values::Matrix;
 use crate::ui_layout::{
     LiteralKey, ModuleKeys, PlacementKey, ShapeKey, StageKey, TextKey, UiLayout, UiLayoutError,
@@ -128,6 +129,10 @@ pub struct ContainerMenuKeys {
     pub filters: FilterKeys,
     pub header_auto_size: LiteralKey,
     pub header_arrow_gap: LiteralKey,
+    /// How the header's and the rows' code sets their text: the html arguments of their
+    /// `GlobalFunc.SetText` calls.
+    pub header_text_html: LiteralKey,
+    pub row_text_html: LiteralKey,
     pub weight: WeightTextKeys,
     pub count_suffix: CountSuffixKeys,
     pub hints: HintKeys,
@@ -150,6 +155,8 @@ key_check_fields!(ContainerMenuKeys {
     filters,
     header_auto_size,
     header_arrow_gap,
+    header_text_html,
+    row_text_html,
     weight,
     count_suffix,
     hints,
@@ -247,6 +254,12 @@ pub static KEYS: ContainerMenuKeys = ContainerMenuKeys {
         "ListHeader.<init>#TextFieldEx.setTextAutoSize(1)",
         1,
     ),
+    header_text_html: LiteralKey::flags(
+        MOVIE,
+        "ListHeader.set:headerText#GlobalFunc.SetText(2)",
+        1,
+    ),
+    row_text_html: LiteralKey::flags(MOVIE, "ItemListEntry.SetEntryText#GlobalFunc.SetText(2)", 2),
     header_arrow_gap: LiteralKey::new(
         MOVIE,
         "ListHeader.set:headerText#(textField.x+$2.width)+",
@@ -382,7 +395,12 @@ impl HeaderLayout {
         let text = layout.get(&keys.text)?;
         let arrow = layout.get(&keys.arrow)?;
         Ok(Self {
-            text: FieldSpec::resolve(layout, &keys.text, TextAutoSize::Shrink)?.plain_text(),
+            text: FieldSpec::resolve_set_as(
+                layout,
+                &keys.text,
+                TextAutoSize::Shrink,
+                text_setting(layout, &KEYS.header_text_html)?,
+            )?,
             text_x: text.placement.local.matrix.tx,
             header_x: layout.get(&keys.clip)?.world.matrix.tx,
             left_arrow: layout.get(&keys.left_arrow)?.world.matrix,
@@ -422,10 +440,11 @@ impl HeaderLayout {
     }
 }
 
-/// One pane resolved. The header and the rows show their texts as `GlobalFunc.SetText` sets
-/// them, as plain text, so without the letter spacing of the fields' authored HTML run (measured
-/// in the original, job 20261214-0953-cl_xfer_keys, at 1600x900: `MY INVENTORY` 7 px and `10mm`
-/// 2 px narrower than drawn with it, the run's 0.5 per letter gap).
+/// One pane resolved. The header and the rows show their texts as their code's
+/// `GlobalFunc.SetText` calls set them, as plain text (see
+/// [`crate::ui_layout::values::TextField::set_as`]); the original agrees (measured in the
+/// original, job 20261214-0953-cl_xfer_keys, at 1600x900: the player's header 7 px and a row 2 px
+/// narrower than drawn with their HTML run's letter spacing).
 #[derive(Debug, Clone)]
 pub struct PaneLayout {
     pub list: ListLayout,
@@ -449,7 +468,12 @@ impl PaneLayout {
             Ok((icon, Vec2::new(matrix.a, matrix.d)))
         };
         let mut list = ListLayout::resolve(layout, &keys.list)?;
-        list.text = list.text.plain_text();
+        list.text = FieldSpec::resolve_set_as(
+            layout,
+            &keys.list.entry_text,
+            list.text.auto_size,
+            text_setting(layout, &KEYS.row_text_html)?,
+        )?;
         Ok(Self {
             list,
             header: HeaderLayout::resolve(layout, &keys.header)?,

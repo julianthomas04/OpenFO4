@@ -182,7 +182,26 @@ pub enum Align {
     Justify,
 }
 
-/// A text field as authored: character data plus placement.
+/// How a field's text is set: as HTML, which keeps the format of the field's authored HTML run,
+/// or as plain text, which takes the field's own record format (see [`TextField::set_as`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TextSetting {
+    Html,
+    Plain,
+}
+
+/// The paragraph format of a text field's own record.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RecordFormat {
+    pub align: Align,
+    pub left_margin: f32,
+    pub right_margin: f32,
+    pub indent: f32,
+    pub leading: f32,
+}
+
+/// A text field as authored: character data plus placement. Its format is the authored HTML
+/// run's where the field has one, else its record's.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TextField {
     /// Authored bounds `[xmin, ymin, xmax, ymax]` in the field's own space.
@@ -203,6 +222,29 @@ pub struct TextField {
     pub html: bool,
     pub initial_text: Option<String>,
     pub placement: Placement,
+    /// The record's own format, which text set as plain text takes.
+    pub record: RecordFormat,
+}
+
+impl TextField {
+    /// The field as it shows text set the way `setting` says. Text set as plain text takes the
+    /// field's record format, which has no letter spacing: the authored HTML run's format, letter
+    /// spacing included, applies only to text set as HTML.
+    #[must_use]
+    pub fn set_as(&self, setting: TextSetting) -> Self {
+        match setting {
+            TextSetting::Html => self.clone(),
+            TextSetting::Plain => Self {
+                align: self.record.align,
+                left_margin: self.record.left_margin,
+                right_margin: self.record.right_margin,
+                indent: self.record.indent,
+                leading: self.record.leading,
+                letter_spacing: 0.0,
+                ..self.clone()
+            },
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
