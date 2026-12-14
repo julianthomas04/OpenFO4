@@ -31,13 +31,6 @@ use crate::ui_layout::{
 pub const MOVIE: &str = "ContainerMenu";
 /// The `TextFieldEx` auto-size mode that shrinks a field's text to fit.
 const SHRINK_MODE: &str = "shrink";
-/// The item card's vertical scale; the document sets only its `scaleX`. Measured in the original,
-/// job 20261214-0953-cl_xfer_keys, at 1600x900: the two-row card's box 693..902 x 543..600 px,
-/// its rows 29.5 px apart, 0.69 of their authored pitch, which is a row's height plus
-/// `Components.ItemCard.ENTRY_SPACING` (34.35 stage units, 42.9 px, read from the document): the
-/// constructor's `scaleX` within a pixel.
-const CARD_SCALE_Y: f32 = 0.7;
-
 /// The keys of one pane's header: its text field and the two arrows beside it.
 pub struct HeaderKeys {
     pub clip: PlacementKey,
@@ -553,23 +546,14 @@ impl PlacedIcon {
     }
 }
 
-/// The item card's scale: across, the `scaleX` the constructor gives it; down, [`CARD_SCALE_Y`].
-/// The card's layer scales alike on both axes, so the two must agree.
+/// The item card's scale on both axes: the `scaleX` the constructor gives it, read from the
+/// document, which sets no `scaleY`. That it applies down as well is measured in the original
+/// (job 20261214-0953-cl_xfer_keys, 1600x900): the two-row card's rows stood 29.5 px apart against
+/// their unscaled pitch of 42.9 px (34.35 stage units: a row's height plus
+/// `Components.ItemCard.ENTRY_SPACING`, both read from the document), a ratio of about 0.69,
+/// taken as the `scaleX` of 0.7, a uniform scale.
 fn card_scale(layout: &UiLayout) -> Result<f32, UiLayoutError> {
-    let key = &KEYS.card_scale_x;
-    let across = layout.lit_number(key, 0)? as f32;
-    if across == CARD_SCALE_Y {
-        Ok(across)
-    } else {
-        Err(UiLayoutError::unresolved(
-            key.movie,
-            key.path,
-            format!(
-                "the card's scaleX {across} is not its measured vertical scale {CARD_SCALE_Y}, \
-                 and its layer scales alike on both axes"
-            ),
-        ))
-    }
+    Ok(layout.lit_number(&KEYS.card_scale_x, 0)? as f32)
 }
 
 /// The whole screen resolved, in the menu clip's space.
@@ -642,23 +626,7 @@ mod tests {
 
     use super::*;
     use crate::ui_layout::KeyCheck;
-    use crate::ui_layout::test_support::{literal, synthesized_layout};
-
-    fn card_scale_of(scale_x: f64) -> Result<f32, UiLayoutError> {
-        let overlay = json!({ "literals": { (KEYS.card_scale_x.path): literal(&json!(scale_x)) }});
-        let layout = synthesized_layout(&[&KEYS.card_scale_x], &[(MOVIE, overlay)]);
-        card_scale(&layout)
-    }
-
-    #[test]
-    fn the_card_scales_by_its_scale_x_where_that_agrees_with_its_measured_vertical_scale() {
-        assert_eq!(
-            card_scale_of(f64::from(CARD_SCALE_Y)).unwrap(),
-            CARD_SCALE_Y
-        );
-        let error = card_scale_of(0.5).unwrap_err();
-        assert!(error.to_string().contains("scaleX 0.5"), "{error}");
-    }
+    use crate::ui_layout::test_support::synthesized_layout;
 
     #[test]
     fn a_placed_icon_takes_its_shapes_placement_and_bounds() {
