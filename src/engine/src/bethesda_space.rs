@@ -50,7 +50,28 @@ pub fn rotation_to_engine(x: f32, y: f32, z: f32) -> Quat {
 /// Compass heading in degrees for an engine camera yaw (radians, `forward = (cos, _, sin)`):
 /// Bethesda north (+Y, engine -Z) is 0, increasing clockwise, rounded to 0.1 and in `[0, 360)`.
 pub fn compass_heading_degrees(yaw: f32) -> f32 {
-    let degrees = (yaw + FRAC_PI_2).to_degrees();
+    compass_degrees((yaw + FRAC_PI_2).to_degrees())
+}
+
+/// Compass bearing in degrees from engine-space point `from` to point `to`, in the convention of
+/// [`compass_heading_degrees`] (north 0, clockwise, rounded to 0.1, in `[0, 360)`); height is
+/// ignored. Rounded here, like the heading, so that a point straight ahead has exactly the
+/// heading as its bearing and a relative bearing of 0. Coincident horizontal positions have no
+/// direction and read 0.
+pub fn compass_bearing_degrees(from: Vec3, to: Vec3) -> f32 {
+    let east = to.x - from.x;
+    let north = from.z - to.z;
+    compass_degrees(east.atan2(north).to_degrees())
+}
+
+/// Signed angle in degrees from a compass `heading` to a `bearing`, in `(-180, 180]`: positive
+/// when the bearing lies clockwise (to the right) of the heading, 180 straight behind.
+pub fn relative_bearing_degrees(bearing: f32, heading: f32) -> f32 {
+    let turn = (bearing - heading).rem_euclid(360.0);
+    if turn > 180.0 { turn - 360.0 } else { turn }
+}
+
+fn compass_degrees(degrees: f32) -> f32 {
     let rounded = (degrees.rem_euclid(360.0) * 10.0).round() / 10.0;
     if rounded >= 360.0 { 0.0 } else { rounded }
 }
@@ -195,6 +216,95 @@ mod tests {
             compass_heading_degrees(-FRAC_PI_2 - std::f32::consts::TAU),
             0.0
         );
+    }
+
+    #[test]
+    fn bearing_to_the_cardinal_points_reads_the_compass_directions() {
+        let from = axes_to_engine(1000.0, -2000.0, 50.0);
+        let bearing =
+            |dx: f32, dy: f32| compass_bearing_degrees(from, from + axes_to_engine(dx, dy, 0.0));
+        assert_eq!(bearing(0.0, 5.0), 0.0);
+        assert_eq!(bearing(5.0, 0.0), 90.0);
+        assert_eq!(bearing(0.0, -5.0), 180.0);
+        assert_eq!(bearing(-5.0, 0.0), 270.0);
+        assert_eq!(bearing(5.0, 5.0), 45.0);
+    }
+
+    #[test]
+    fn bearing_wraps_at_north_and_ignores_height() {
+        let from = Vec3::ZERO;
+        let north_by = |east: f32| axes_to_engine(east, 100.0, 7000.0);
+        assert_eq!(compass_bearing_degrees(from, north_by(-0.1)), 359.9);
+        assert_eq!(compass_bearing_degrees(from, north_by(-0.01)), 0.0);
+        assert_eq!(compass_bearing_degrees(from, north_by(0.1)), 0.1);
+        assert_eq!(compass_bearing_degrees(from, from), 0.0);
+    }
+
+    #[test]
+    fn bearing_between_game_positions_is_the_bethesda_atan_of_east_over_north() {
+        let from = position_to_engine(-80768.0, 88175.0, 9000.0);
+        let to = position_to_engine(-89272.0, 91369.0, 8924.0);
+        let expected = (-89272.0f32 + 80768.0)
+            .atan2(91369.0 - 88175.0)
+            .to_degrees();
+        assert_eq!(
+            compass_bearing_degrees(from, to),
+            (expected.rem_euclid(360.0) * 10.0).round() / 10.0
+        );
+    }
+
+    #[test]
+    fn a_heading_toward_a_point_reads_as_the_bearing_of_that_point() {
+        let from = position_to_engine(0.0, 0.0, 0.0);
+        let to = position_to_engine(3000.0, -4000.0, 0.0);
+        let toward = (to - from).normalize();
+        let heading = compass_heading_degrees(yaw_facing(toward));
+        assert_eq!(compass_bearing_degrees(from, to), heading);
+    }
+
+    #[test]
+    fn relative_bearing_is_signed_and_wraps_at_north_and_south() {
+        assert_eq!(relative_bearing_degrees(90.0, 0.0), 90.0);
+        assert_eq!(relative_bearing_degrees(270.0, 0.0), -90.0);
+        assert_eq!(relative_bearing_degrees(10.0, 350.0), 20.0);
+        assert_eq!(relative_bearing_degrees(350.0, 10.0), -20.0);
+        assert_eq!(relative_bearing_degrees(180.0, 0.0), 180.0);
+        assert_eq!(relative_bearing_degrees(0.0, 180.0), 180.0);
+        assert_eq!(relative_bearing_degrees(0.0, 0.0), 0.0);
+    }
+
+    proptest! {
+        #[test]
+        fn a_point_straight_ahead_has_a_relative_bearing_of_zero(
+            yaw in -7.0f32..7.0,
+            distance in 1.0f32..50_000.0,
+            from in prop::array::uniform3(-100_000.0f32..100_000.0),
+        ) {
+            let from = Vec3::from(from);
+            let ahead = from + Vec3::new(yaw.cos(), 0.0, yaw.sin()) * distance;
+            let heading = compass_heading_degrees(yaw);
+            let relative = relative_bearing_degrees(compass_bearing_degrees(from, ahead), heading);
+            // Position rounding at long range bends the direction by far less than a degree.
+            prop_assert!(relative.abs() <= 0.2, "relative {relative}");
+        }
+
+        #[test]
+        fn a_relative_bearing_stays_in_the_half_open_half_circle(
+            bearing in 0.0f32..360.0,
+            heading in 0.0f32..360.0,
+        ) {
+            let relative = relative_bearing_degrees(bearing, heading);
+            prop_assert!(relative > -180.0 && relative <= 180.0, "relative {relative}");
+        }
+
+        #[test]
+        fn a_bearing_is_a_compass_degree_in_range(
+            from in prop::array::uniform3(-100_000.0f32..100_000.0),
+            to in prop::array::uniform3(-100_000.0f32..100_000.0),
+        ) {
+            let bearing = compass_bearing_degrees(Vec3::from(from), Vec3::from(to));
+            prop_assert!((0.0..360.0).contains(&bearing), "bearing {bearing}");
+        }
     }
 
     proptest! {
