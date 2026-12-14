@@ -101,7 +101,7 @@ namespace AssetConverter
         internal static Dictionary<string, ArtMovie> ReadMovies(string fo4Location)
         {
             string[] pages = [PipboyArtCatalog.InventoryPage, PipboyArtCatalog.StatsPage, PipboyArtCatalog.DataPage,
-                PipboyArtCatalog.MapPage, PipboyArtCatalog.Shell, PipboyArtCatalog.LevelUpMenu, PipboyArtCatalog.LoadingScreen, PipboyArtCatalog.HudMenu];
+                PipboyArtCatalog.MapPage, PipboyArtCatalog.Shell, PipboyArtCatalog.LevelUpMenu, PipboyArtCatalog.LoadingScreen, PipboyArtCatalog.HudMenu, PipboyArtCatalog.ContainerScreen];
             bool Wanted(string archivePath)
             {
                 if (!archivePath.StartsWith(InterfaceRoot, StringComparison.OrdinalIgnoreCase)) return false;

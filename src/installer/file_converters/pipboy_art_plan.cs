@@ -36,7 +36,7 @@ namespace AssetConverter
             int damageTypeCount = DamageTypeCount(inventory);
             PipboyArtCatalog.RequireMatchingTypeCount(damageTypeCount);
             symbols.AddRange(PipboyArtCatalog.NamedSymbols.Concat(PipboyArtCatalog.PerkChartSymbols).Concat(PipboyArtCatalog.InterfaceSymbols)
-                .Concat(PipboyArtCatalog.HudSymbols).Concat(PipboyArtCatalog.DamageIcons(damageTypeCount)).Select(Named));
+                .Concat(PipboyArtCatalog.HudSymbols).Concat(PipboyArtCatalog.ContainerSymbols).Concat(PipboyArtCatalog.DamageIcons(damageTypeCount)).Select(Named));
             var markerClasses = MarkerClasses(Require(movies, PipboyArtCatalog.MapPage));
             symbols.AddRange(PipboyArtCatalog.MarkerSources(markerClasses).Concat(PipboyArtCatalog.HudMarkerSources(markerClasses)).Select(Marker));
             symbols.AddRange(PerkCards(Require(movies, PipboyArtCatalog.LevelUpMenu)));

@@ -18,3 +18,6 @@ Pip-Boy and HUD art is exported as image frames plus one manifest, with each
 piece found by the names the movies use for it. A map marker type is the
 position of its class in the Pip-Boy map's marker list; the Pip-Boy map and the
 HUD compass each draw a type with their own movie's symbol of that class.
+quick-loot widget (`HUDMenu.swf`) and the container screen (`ContainerMenu.swf`)
+that axis-aligned shapes cannot draw, under the clip ids `quickloot/` and
+`container/`.
