@@ -1,22 +1,33 @@
 //! What the screen's actions do to the world: the sim's session, the lid of the container it
 //! shows, and the sounds the frame loop plays for them.
 
+use std::sync::Arc;
+
 use super::input::ScreenAction;
 use super::sounds::ScreenSounds;
 use crate::rendering::animated_objects::AnimatedObjects;
 use crate::sim::container_menu::{ContainerMenuError, Pane};
 use crate::sim::{EntityId, SimWorld, refr_entity_id};
 
-/// What the frame loop carries out after the screen acted: sound records to play once.
+/// What the frame loop carries out after the screen acted: sound records to play once and lines
+/// for the HUD's message list, which shows over the screen as it shows over the Pip-Boy.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct ScreenFeedback {
     pub sounds: Vec<String>,
+    pub messages: Vec<Arc<str>>,
 }
 
 impl ScreenFeedback {
     fn sound(&mut self, descriptor: Option<&str>) {
         self.sounds.extend(descriptor.map(str::to_owned));
     }
+}
+
+/// The texts the screen shows the player through the HUD's message list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScreenNotices {
+    /// The text of [`crate::sim::container_menu::CANT_STORE_SETTING`].
+    pub cant_store: Arc<str>,
 }
 
 /// The parts of the world the screen changes.
@@ -93,6 +104,7 @@ pub fn apply(
     action: ScreenAction,
     world: &mut ScreenWorld<'_>,
     sounds: Option<&ScreenSounds>,
+    notices: &ScreenNotices,
     feedback: &mut ScreenFeedback,
 ) {
     let sound = |pick: fn(&ScreenSounds) -> &String| sounds.map(|sounds| pick(sounds).as_str());
@@ -119,6 +131,10 @@ pub fn apply(
             Ok(_) => {}
             Err(error @ ContainerMenuError::EmptyPane(_)) => {
                 tracing::debug!("container screen transfer ignored: {error}");
+            }
+            Err(error @ ContainerMenuError::KeyNotStorable(_)) => {
+                tracing::info!("container screen transfer refused: {error}");
+                feedback.messages.push(Arc::clone(&notices.cant_store));
             }
             Err(error) => {
                 tracing::error!("container screen transfer failed, nothing changed: {error}");

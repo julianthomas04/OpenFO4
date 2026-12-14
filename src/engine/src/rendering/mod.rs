@@ -2128,6 +2128,14 @@ impl State {
             Arc::clone(&ui_layout),
             &settings.ui_colours,
             settings.safe_zone,
+            container_menu::ScreenNotices {
+                cant_store: game_text::required_nonblank_text(
+                    &crate::assets::db::DbClient::new(&db_path)
+                        .map_err(StartupError::Containers)?,
+                    crate::sim::container_menu::CANT_STORE_SETTING,
+                )
+                .map_err(StartupError::Containers)?,
+            },
         )?;
         let mut pipboy = PipBoy::new(
             &device,
@@ -5372,6 +5380,9 @@ impl State {
 
     fn take_container_menu_feedback(&mut self, feedback: container_menu::ScreenFeedback) {
         self.queued_sounds.extend(feedback.sounds);
+        for message in feedback.messages {
+            self.hud.show_message(message);
+        }
     }
 
     /// Plays the queued sound records once each. An audio error is fatal, as for item sounds.

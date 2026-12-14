@@ -6,13 +6,21 @@
 //! Gap until the quantity menu (the next package): a transfer always moves the whole stack.
 
 use super::containers::{ContainerStoreError, ContainerTakeError};
-use super::inventory::{InventoryItem, RemoveError};
+use super::inventory::{InventoryItem, ItemKind, RemoveError};
 use super::menu::Menu;
 use super::{InventoryEvent, SimWorld};
 
 /// Whether the world stands still behind the transfer screen. Assumption, unmeasured, pending
 /// vanilla capture: it does, as behind the Pip-Boy.
 pub const PAUSES_WORLD: bool = true;
+
+/// Whether a key stays with the player instead of going into a container. Assumption, unmeasured,
+/// pending vanilla capture: the screen refuses to store a key as the Pip-Boy refuses to drop one,
+/// with the game setting `sCantPlaceItemInContainer` as its notice.
+pub const KEYS_STAY_WITH_THE_PLAYER: bool = true;
+
+/// The game setting whose text tells the player a stack cannot be stored.
+pub const CANT_STORE_SETTING: &str = "sCantPlaceItemInContainer";
 
 /// One of the screen's two lists.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -144,6 +152,8 @@ pub enum ContainerMenuError {
     NoRecord,
     #[error("item {0} has no catalog entry")]
     UnknownItem(String),
+    #[error("item {0} is a key and stays with the player")]
+    KeyNotStorable(String),
     #[error(transparent)]
     Take(#[from] ContainerTakeError),
     #[error(transparent)]
@@ -261,11 +271,11 @@ impl SimWorld {
         self.select_in_pane(pane, row) || focus_changed
     }
 
-    /// Moves the selected stack of the focused pane to the other side, whole: from the container
-    /// it joins the player's inventory as a pickup does, from the player it joins the container.
-    /// A stored stack goes with its equipped and favourite state, as a dropped one does. The
-    /// selection stays on its row, or the last one when the bottom stack went, and the focus moves
-    /// off a pane left empty. On `Err` nothing changed.
+    /// Moves the selected stack of the focused pane to the other side, whole, with its own data
+    /// (see [`Inventory::add_moved`]): a stored stack leaves the player as a dropped one does,
+    /// unequipped and without its favourite slot, and a key stays with the player
+    /// ([`KEYS_STAY_WITH_THE_PLAYER`]). The selection stays on its row, or the last one when the
+    /// bottom stack went, and the focus moves off a pane left empty. On `Err` nothing changed.
     pub fn transfer_container_menu_selection(&mut self) -> Result<Transfer, ContainerMenuError> {
         let session = self
             .container_menu
@@ -293,7 +303,9 @@ impl SimWorld {
         Ok(transfer)
     }
 
-    /// Moves the player's stack on `row` into the container `ref_key`, with its event.
+    /// Moves the player's stack on `row` into the container `ref_key`, with its event. The units
+    /// leave the inventory as a drop takes them, so an emptied stack takes its equipped state and
+    /// favourite slot along.
     fn store_stack(&mut self, ref_key: &str, row: usize) -> Result<(), ContainerMenuError> {
         let stack = self
             .pipboy
@@ -303,12 +315,16 @@ impl SimWorld {
             .ok_or(ContainerMenuError::EmptyPane(Pane::Player))?;
         let (item, count) = (stack.id, stack.count);
         let form_key = stack.form_key.clone().ok_or(ContainerMenuError::NoRecord)?;
-        let definition = self
+        let kind = self
             .pipboy
             .catalog
             .item(&form_key)
-            .ok_or_else(|| ContainerMenuError::UnknownItem(form_key.clone()))?;
-        let contents = self.containers.with_units(ref_key, definition, count)?;
+            .ok_or_else(|| ContainerMenuError::UnknownItem(form_key.clone()))?
+            .kind;
+        if KEYS_STAY_WITH_THE_PLAYER && kind == ItemKind::Key {
+            return Err(ContainerMenuError::KeyNotStorable(form_key));
+        }
+        let contents = self.containers.with_units(ref_key, stack, count)?;
         self.pipboy.inventory.remove_units(item, count)?;
         self.containers.commit(ref_key, contents);
         self.inventory_events
@@ -359,6 +375,7 @@ mod tests {
     use crate::sim::containers::{
         ContainerCatalog, ContainerDefinition, ContainerEntry, ContainerStore,
     };
+    use crate::sim::inventory::{FavouriteSlot, ItemDetails};
     use crate::sim::pipboy::PipBoyCatalog;
     use crate::sim::pipboy::test_support::definition;
     use crate::sim::quick_loot::AimedContainer;
@@ -564,15 +581,63 @@ mod tests {
     }
 
     #[test]
-    fn a_stored_equipped_stack_arrives_unequipped() {
+    fn a_stored_stack_keeps_its_own_data_but_arrives_unequipped_without_a_favourite_slot() {
         let mut sim = open_on_bin();
-        sim.pipboy.inventory.items[0].equipped = true;
+        let coil = &mut sim.pipboy.inventory.items[0];
+        coil.equipped = true;
+        coil.favourite = Some(FavouriteSlot(4));
+        coil.legendary = true;
+        coil.details = ItemDetails::Junk(vec![]);
         sim.switch_container_menu_pane(Pane::Player);
 
         sim.transfer_container_menu_selection().unwrap();
 
         let menu = sim.container_menu().unwrap();
-        assert!(menu.container.iter().all(|stack| !stack.equipped));
+        let stored = &menu.container[2];
+        assert_eq!((stored.name.as_str(), stored.count), ("Zeta Coil", 3));
+        assert!(stored.legendary);
+        assert_eq!(stored.details, ItemDetails::Junk(vec![]));
+        assert!(!stored.equipped);
+        assert_eq!(stored.favourite, None);
+        assert!(menu.player.is_empty(), "the slot left with the stack");
+    }
+
+    #[test]
+    fn a_legendary_stack_taken_back_stays_its_own_legendary_stack() {
+        let mut sim = open_on(vec![entry(COIL, 2)]);
+        sim.containers.inventories_mut(BIN_REF).items[0].legendary = true;
+
+        sim.transfer_container_menu_selection().unwrap();
+
+        let coils: Vec<(u32, bool)> = sim
+            .pipboy
+            .inventory
+            .items
+            .iter()
+            .map(|stack| (stack.count, stack.legendary))
+            .collect();
+        assert_eq!(coils, [(3, false), (2, true)]);
+    }
+
+    #[test]
+    fn a_key_is_refused_and_stays_with_the_player() {
+        let mut sim = open_on_bin();
+        Arc::make_mut(&mut sim.pipboy.catalog)
+            .items
+            .iter_mut()
+            .find(|item| item.form_key == COIL)
+            .unwrap()
+            .kind = ItemKind::Key;
+        sim.switch_container_menu_pane(Pane::Player);
+        sim.drain_inventory_events();
+
+        assert_eq!(
+            sim.transfer_container_menu_selection(),
+            Err(ContainerMenuError::KeyNotStorable(COIL.to_owned()))
+        );
+        assert_eq!(names(&sim, Pane::Player), [stack("Zeta Coil", 3)]);
+        assert_eq!(names(&sim, Pane::Container).len(), 2);
+        assert_eq!(sim.drain_inventory_events(), []);
     }
 
     #[test]

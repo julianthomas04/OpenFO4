@@ -198,8 +198,9 @@ impl SimWorld {
         item: ItemId,
         count: u32,
     ) -> Result<(), ContainerTakeError> {
-        let (remaining, form_key) = self.containers.without_units(ref_key, item, count)?;
-        self.grant_units(&form_key, count)?;
+        let (remaining, stack) = self.containers.without_units(ref_key, item, count)?;
+        self.grant_moved(&stack, count)?;
+        let form_key = stack.form_key.unwrap_or_default();
         self.containers.commit(ref_key, remaining);
         self.inventory_events
             .push(InventoryEvent::Added { form_key, count });

@@ -725,6 +725,28 @@ impl SimWorld {
         Ok(())
     }
 
+    /// Adds `count` units moved out of another inventory's `stack` to what the player holds:
+    /// bottle caps to the caps the Pip-Boy counts, anything else of a record the catalog knows
+    /// with the stack's own data (see [`inventory::Inventory::add_moved`]). On `Err` nothing
+    /// changed.
+    fn grant_moved(
+        &mut self,
+        stack: &inventory::InventoryItem,
+        count: u32,
+    ) -> Result<(), ItemGrantError> {
+        let form_key = stack.form_key.as_deref().unwrap_or_default();
+        if form_key == pipboy::CAPS_FORM_KEY {
+            return self.grant_units(form_key, count);
+        }
+        if self.pipboy.catalog.item(form_key).is_none() {
+            return Err(ItemGrantError::UnknownItem {
+                form_key: form_key.to_owned(),
+            });
+        }
+        self.pipboy.inventory.add_moved(stack, count)?;
+        Ok(())
+    }
+
     fn apply_clock_edit(&mut self, edit: commands::ClockEdit) {
         let result = match edit {
             commands::ClockEdit::SetHour(hour) => self.world_clock.set_hour(hour),

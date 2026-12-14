@@ -328,6 +328,46 @@ impl Inventory {
         Ok(stack.id)
     }
 
+    /// Adds `count` units moved out of `stack`, another inventory's stack, keeping its own data: a
+    /// plain stack joins the first plain stack of its record as [`Self::add_units`] adds units,
+    /// a legendary one stays a stack of its own, and a new stack carries the moved stack's name,
+    /// category, weight, value, details and legendary flag. Being equipped and holding a favourite
+    /// slot belong to the inventory a stack is in, so the units arrive unequipped and without a
+    /// slot. Returns the stack's id; the inventory is unchanged on `Err`.
+    pub fn add_moved(
+        &mut self,
+        stack: &InventoryItem,
+        count: u32,
+    ) -> Result<ItemId, InventoryError> {
+        let form_key = stack.form_key.clone().unwrap_or_else(|| stack.name.clone());
+        if count == 0 {
+            return Err(InventoryError::ZeroUnits { form_key });
+        }
+        let joined = self.items.iter_mut().find(|item| {
+            !stack.legendary
+                && !item.legendary
+                && stack.form_key.is_some()
+                && item.form_key == stack.form_key
+        });
+        if let Some(joined) = joined {
+            joined.count =
+                joined
+                    .count
+                    .checked_add(count)
+                    .ok_or(InventoryError::CountOverflow {
+                        form_key,
+                        max: u32::MAX,
+                    })?;
+            return Ok(joined.id);
+        }
+        Ok(self.insert(InventoryItem {
+            count,
+            equipped: false,
+            favourite: None,
+            ..stack.clone()
+        }))
+    }
+
     /// Removes `count` units of a stack; an emptied stack goes away together with its equipped and
     /// favourite state. The inventory is unchanged on `Err`.
     pub fn remove_units(&mut self, id: ItemId, count: u32) -> Result<(), RemoveError> {
@@ -672,6 +712,54 @@ mod tests {
         assert_eq!(inventory, before);
         inventory.add_units(&gizmo, 1).unwrap();
         assert_eq!(stacks_of(&inventory, GIZMO), [(u32::MAX, false)]);
+    }
+
+    #[test]
+    fn moved_units_of_a_plain_stack_join_the_plain_stack_of_their_record() {
+        let mut source = Inventory::default();
+        let moved = stack_of(&mut source, 4);
+        let mut inventory = Inventory::default();
+        let held = stack_of(&mut inventory, 1);
+
+        let joined = inventory.add_moved(source.item(moved).unwrap(), 3).unwrap();
+
+        assert_eq!(joined, held);
+        assert_eq!(stacks_of(&inventory, GIZMO), [(4, false)]);
+    }
+
+    #[test]
+    fn a_moved_legendary_stack_arrives_as_its_own_stack_with_its_data_and_no_player_state() {
+        let mut source = Inventory::default();
+        let id = stack_of(&mut source, 2);
+        let stack = source.item_mut(id).unwrap();
+        stack.legendary = true;
+        stack.equipped = true;
+        stack.favourite = Some(FavouriteSlot(2));
+        stack.details = ItemDetails::Mod;
+        let mut inventory = Inventory::default();
+        stack_of(&mut inventory, 1);
+
+        let arrived = inventory.add_moved(source.item(id).unwrap(), 2).unwrap();
+
+        let arrived = inventory.item(arrived).unwrap();
+        assert_eq!(stacks_of(&inventory, GIZMO), [(1, false), (2, true)]);
+        assert_eq!(arrived.details, ItemDetails::Mod);
+        assert!(!arrived.equipped && arrived.favourite.is_none());
+    }
+
+    #[test]
+    fn moving_zero_units_is_rejected_and_changes_nothing() {
+        let mut source = Inventory::default();
+        let id = stack_of(&mut source, 2);
+        let mut inventory = Inventory::default();
+
+        assert_eq!(
+            inventory.add_moved(source.item(id).unwrap(), 0),
+            Err(InventoryError::ZeroUnits {
+                form_key: GIZMO.to_owned()
+            })
+        );
+        assert_eq!(inventory, Inventory::default());
     }
 
     fn stack_of(inventory: &mut Inventory, count: u32) -> ItemId {

@@ -22,7 +22,7 @@ use egui::Vec2;
 use winit::event::WindowEvent;
 use winit::keyboard::KeyCode;
 
-pub use controller::{ScreenFeedback, ScreenWorld, clip_seconds, lid_on_frame_time};
+pub use controller::{ScreenFeedback, ScreenNotices, ScreenWorld, clip_seconds, lid_on_frame_time};
 use input::{BindingError, KeyBindings};
 pub use layout::LAYOUT_KEYS;
 use screen::ContainerMenuScreen;
@@ -57,6 +57,7 @@ pub struct ContainerMenuOverlay {
     opened_at: Option<Instant>,
     /// The interface sounds by record; none while these sounds are off.
     sound_records: Option<ScreenSounds>,
+    notices: ScreenNotices,
 }
 
 impl ContainerMenuOverlay {
@@ -68,6 +69,7 @@ impl ContainerMenuOverlay {
         layout: Arc<UiLayout>,
         colours: &UiColours,
         safe_zone: SafeZone,
+        notices: ScreenNotices,
     ) -> Result<Self, ContainerMenuError> {
         let fonts = PipBoyFonts::load(Path::new(&asset_layout::fonts_dir(asset_root)))?;
         let screen = ContainerMenuScreen::new(fonts, art_library, layout, colours, safe_zone)?;
@@ -77,6 +79,7 @@ impl ContainerMenuOverlay {
             pass: EguiPass::new(device, surface_format),
             opened_at: None,
             sound_records: None,
+            notices,
         })
     }
 
@@ -120,7 +123,13 @@ impl ContainerMenuOverlay {
     ) -> ScreenFeedback {
         let mut feedback = ScreenFeedback::default();
         if let Some(action) = self.bindings.action(code, pressed, repeat) {
-            controller::apply(action, world, self.sound_records.as_ref(), &mut feedback);
+            controller::apply(
+                action,
+                world,
+                self.sound_records.as_ref(),
+                &self.notices,
+                &mut feedback,
+            );
         }
         feedback
     }
@@ -141,7 +150,13 @@ impl ContainerMenuOverlay {
             .screen
             .handle_window_event(event, &snapshot, &mut actions);
         for action in actions {
-            controller::apply(action, world, self.sound_records.as_ref(), &mut feedback);
+            controller::apply(
+                action,
+                world,
+                self.sound_records.as_ref(),
+                &self.notices,
+                &mut feedback,
+            );
         }
         (consumed, feedback)
     }

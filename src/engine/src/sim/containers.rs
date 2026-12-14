@@ -10,7 +10,7 @@ use crate::random::{SplitMix64, roll_seed};
 use crate::utils::warn_once;
 
 use super::container_overrides::ContainerOverrides;
-use super::inventory::{Inventory, InventoryError, ItemDefinition, ItemId, RemoveError};
+use super::inventory::{Inventory, InventoryError, InventoryItem, ItemId, RemoveError};
 use super::inventory_event::ItemGrantError;
 use super::pipboy::PipBoyCatalog;
 use super::refr_entity_id;
@@ -180,35 +180,36 @@ impl ContainerStore {
         self.inventories.get(ref_key)
     }
 
-    /// The contents of `ref_key` without `count` units of the stack `item`, and that stack's item
-    /// record; the store is unchanged until [`commit`](Self::commit).
+    /// The contents of `ref_key` without `count` units of the stack `item`, and that stack as it
+    /// was, which must have an item record; the store is unchanged until [`commit`](Self::commit).
     pub(super) fn without_units(
         &self,
         ref_key: &str,
         item: ItemId,
         count: u32,
-    ) -> Result<(Inventory, String), ContainerTakeError> {
+    ) -> Result<(Inventory, InventoryItem), ContainerTakeError> {
         let inventory = self
             .inventories
             .get(ref_key)
             .ok_or_else(|| ContainerTakeError::NotFilled(ref_key.to_owned()))?;
-        let form_key = inventory
+        let stack = inventory
             .item(item)
             .ok_or(RemoveError::MissingStack(item))?
-            .form_key
-            .clone()
-            .ok_or(ContainerTakeError::NoRecord)?;
+            .clone();
+        if stack.form_key.is_none() {
+            return Err(ContainerTakeError::NoRecord);
+        }
         let mut remaining = inventory.clone();
         remaining.remove_units(item, count)?;
-        Ok((remaining, form_key))
+        Ok((remaining, stack))
     }
 
-    /// The contents of `ref_key` with `count` units of `definition` added as
-    /// [`Inventory::add_units`] adds them; the store is unchanged until [`commit`](Self::commit).
+    /// The contents of `ref_key` with `count` units moved out of `stack` added as
+    /// [`Inventory::add_moved`] adds them; the store is unchanged until [`commit`](Self::commit).
     pub(super) fn with_units(
         &self,
         ref_key: &str,
-        definition: &ItemDefinition,
+        stack: &InventoryItem,
         count: u32,
     ) -> Result<Inventory, ContainerStoreError> {
         let mut contents = self
@@ -216,8 +217,15 @@ impl ContainerStore {
             .get(ref_key)
             .ok_or_else(|| ContainerStoreError::NotFilled(ref_key.to_owned()))?
             .clone();
-        contents.add_units(definition, count)?;
+        contents.add_moved(stack, count)?;
         Ok(contents)
+    }
+
+    #[cfg(test)]
+    pub(super) fn inventories_mut(&mut self, ref_key: &str) -> &mut Inventory {
+        self.inventories
+            .get_mut(ref_key)
+            .expect("the container was looked into")
     }
 
     pub(super) fn commit(&mut self, ref_key: &str, contents: Inventory) {
