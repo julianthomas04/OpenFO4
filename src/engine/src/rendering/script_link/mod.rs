@@ -25,7 +25,7 @@ mod panel;
 mod state_hooks;
 
 use std::cell::Cell;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -106,6 +106,8 @@ struct HandOver {
     cell: Arc<CellScripts>,
     /// The placements handed over so far.
     next: usize,
+    /// The keys of the scripted placements not handed over yet.
+    unhanded: HashSet<String>,
     /// The attaches queued so far.
     queued: usize,
     alias_values: usize,
@@ -116,9 +118,16 @@ impl HandOver {
     const SLICE: usize = 256;
 
     fn new(cell: Arc<CellScripts>) -> Self {
+        let unhanded = cell
+            .placements
+            .iter()
+            .filter(|placement| cell.scripts.contains_key(&placement.key))
+            .map(|placement| placement.key.clone())
+            .collect();
         Self {
             cell,
             next: 0,
+            unhanded,
             queued: 0,
             alias_values: 0,
         }
@@ -132,7 +141,20 @@ impl HandOver {
     fn next_slice(&mut self) -> std::ops::Range<usize> {
         let start = self.next;
         self.next = (start + Self::SLICE).min(self.cell.placements.len());
+        for placement in &self.cell.placements[start..self.next] {
+            self.unhanded.remove(&placement.key);
+        }
         start..self.next
+    }
+
+    fn tally(&mut self, unattached: &[String]) {
+        self.queued += unattached.len();
+        self.alias_values += unattached
+            .iter()
+            .flat_map(|key| &self.cell.scripts[key])
+            .flat_map(|script| &script.properties)
+            .filter(|property| property.value.names_alias())
+            .count();
     }
 }
 
@@ -324,6 +346,7 @@ impl ScriptLink {
                 .filter(|property| property.value.names_alias())
                 .count();
             self.world.mark_attached(key);
+            self.forget_unhanded(key);
             self.queue.push_back(Work::Attach {
                 cell: Arc::clone(cell),
                 key: (*key).to_owned(),
@@ -496,6 +519,7 @@ impl ScriptLink {
 
     /// Queues `event` for the scripts of an attached reference, behind its attach.
     fn post(&mut self, event: &'static str, key: &str, args: Vec<EventArg>) {
+        self.hand_over_now(key);
         if !self.world.state(key).is_some_and(|state| state.attached) {
             return;
         }
@@ -584,13 +608,7 @@ impl ScriptLink {
         let unattached = self
             .world
             .know_persistent_placements(&hand_over.cell, &hand_over.cell.placements[slice]);
-        hand_over.queued += unattached.len();
-        hand_over.alias_values += unattached
-            .iter()
-            .flat_map(|key| &hand_over.cell.scripts[key])
-            .flat_map(|script| &script.properties)
-            .filter(|property| property.value.names_alias())
-            .count();
+        hand_over.tally(&unattached);
         for key in unattached {
             self.pending_startup
                 .insert(key.clone(), Arc::clone(&hand_over.cell));
@@ -610,6 +628,43 @@ impl ScriptLink {
             hand_over.queued,
             hand_over.alias_values
         );
+    }
+
+    /// A persistent reference whose slice is not handed over yet attaches now, in the foreground
+    /// queue, so the event that addresses it reaches its scripts. Its slice later skips it: it
+    /// counts as attached.
+    fn hand_over_now(&mut self, key: &str) {
+        let Some(hand_over) = self.handing_over.as_mut() else {
+            return;
+        };
+        if !hand_over.unhanded.remove(key) {
+            return;
+        }
+        let Some(placement) = hand_over
+            .cell
+            .placements
+            .iter()
+            .find(|placement| placement.key == key)
+        else {
+            return;
+        };
+        let unattached = self
+            .world
+            .know_persistent_placements(&hand_over.cell, std::slice::from_ref(placement));
+        hand_over.tally(&unattached);
+        let cell = &hand_over.cell;
+        self.queue
+            .extend(unattached.into_iter().map(|key| Work::Attach {
+                cell: Arc::clone(cell),
+                key,
+                prepared: false,
+            }));
+    }
+
+    fn forget_unhanded(&mut self, key: &str) {
+        if let Some(hand_over) = self.handing_over.as_mut() {
+            hand_over.unhanded.remove(key);
+        }
     }
 
     /// Counts the frames the start-up queue takes and says when it is done.
