@@ -33,7 +33,11 @@ pub(in crate::anim::behavior) enum ModifierState {
     Edges {
         previous: [bool; 3],
     },
-    Counter(i32),
+    /// Events counted since the counter started or last sent, and how many it sends on.
+    Counter {
+        count: i32,
+        threshold: i32,
+    },
     Range(Option<usize>),
     Expressions(Vec<ExpressionMemory>),
 }
@@ -54,7 +58,11 @@ impl ModifierState {
             NodeKind::EventOnFalseToTrue(_) => Self::Edges {
                 previous: [false; 3],
             },
-            NodeKind::EventEveryN { .. } => Self::Counter(0),
+            // Activation draws the real threshold; see `events_before_send`.
+            NodeKind::EventEveryN { .. } => Self::Counter {
+                count: 0,
+                threshold: 1,
+            },
             NodeKind::EventsFromRange(_) => Self::Range(None),
             NodeKind::EvaluateExpression(list) => {
                 Self::Expressions(vec![ExpressionMemory::default(); list.len()])
@@ -105,6 +113,29 @@ fn claim_run(ctx: &mut Ctx<'_>, id: NodeId) -> bool {
     true
 }
 
+/// How many checked events the next send of an every-N-events modifier waits for: its
+/// `numberOfEventsBeforeSend`, or with `randomizeNumberOfEvents` a uniform draw from
+/// `minimumNumberOfEventsBeforeSend` to that number, both included, from the instance's random
+/// source. Counts below 1 are taken as 1, since an event is needed to send at all.
+fn events_before_send(ctx: &mut Ctx<'_>, id: NodeId) -> i32 {
+    let most = (ctx.param(id, every_n_params::COUNT) as i32).max(1);
+    if !flag(ctx, id, every_n_params::RANDOMIZE) {
+        return most;
+    }
+    let least = (ctx.param(id, every_n_params::MINIMUM) as i32).max(1);
+    if least > most {
+        ctx.warn_node(id, "every-n-minimum", || {
+            format!(
+                "minimumNumberOfEventsBeforeSend {least} exceeds numberOfEventsBeforeSend {most}; \
+                 sending after {most} events"
+            )
+        });
+        return most;
+    }
+    let span = (most - least + 1) as usize;
+    least + ctx.rng.below(span) as i32
+}
+
 fn write_is_active(ctx: &mut Ctx<'_>, id: NodeId, active: bool) {
     for slot in 0..is_active_params::OUTPUTS.len() {
         let inverted = flag(ctx, id, is_active_params::FIRST_INVERT + slot);
@@ -144,6 +175,13 @@ pub(super) fn activate(ctx: &mut Ctx<'_>, id: NodeId, kind: &NodeKind) {
         NodeKind::EventOnFalseToTrue(_) => {
             let previous = [0, 1, 2].map(|slot| flag(ctx, id, false_to_true_params::slot(slot).1));
             *state(ctx, id) = ModifierState::Edges { previous };
+        }
+        NodeKind::EventEveryN { .. } => {
+            let threshold = events_before_send(ctx, id);
+            *state(ctx, id) = ModifierState::Counter {
+                count: 0,
+                threshold,
+            };
         }
         NodeKind::IsActive => write_is_active(ctx, id, true),
         NodeKind::AssignVariables if enabled(ctx, id) => assign_variables(ctx, id),
@@ -351,19 +389,22 @@ pub(super) fn handle_event(ctx: &mut Ctx<'_>, id: NodeId, kind: &NodeKind, event
             }
         }
         NodeKind::EventEveryN { check, send } if Some(event) == *check => {
-            let ModifierState::Counter(count) = state(ctx, id).clone() else {
+            let ModifierState::Counter { count, threshold } = *state(ctx, id) else {
                 return;
             };
             let count = count + 1;
-            let needed = ctx.param(id, every_n_params::COUNT).max(1.0) as i32;
-            if count >= needed {
+            let next = if count >= threshold {
                 if let Some(send) = *send {
                     ctx.raise(send);
                 }
-                *state(ctx, id) = ModifierState::Counter(0);
+                ModifierState::Counter {
+                    count: 0,
+                    threshold: events_before_send(ctx, id),
+                }
             } else {
-                *state(ctx, id) = ModifierState::Counter(count);
-            }
+                ModifierState::Counter { count, threshold }
+            };
+            *state(ctx, id) = next;
         }
         _ => {}
     }

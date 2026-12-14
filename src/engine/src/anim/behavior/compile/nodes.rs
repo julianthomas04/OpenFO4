@@ -452,16 +452,18 @@ impl Compiler<'_> {
             }
             "BSEventEveryNEventsModifier" => {
                 let f: EventEveryNEventsModifierFields = parse(fields)?;
-                if f.randomize_number_of_events {
-                    ignored("randomizeNumberOfEvents", issues);
-                }
                 let kind = NodeKind::EventEveryN {
                     check: scope.raw_event(f.event_to_check_for.as_ref(), issues),
                     send: scope.raw_event(f.event_to_send.as_ref(), issues),
                 };
                 (
                     kind,
-                    vec![flag(f.enable), f.number_of_events_before_send as f32],
+                    vec![
+                        flag(f.enable),
+                        f.number_of_events_before_send as f32,
+                        f.minimum_number_of_events_before_send as f32,
+                        flag(f.randomize_number_of_events),
+                    ],
                 )
             }
             "hkbEventsFromRangeModifier" => {

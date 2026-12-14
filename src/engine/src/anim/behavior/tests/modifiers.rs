@@ -1,5 +1,6 @@
 use super::*;
 use crate::anim::behavior::Value;
+use crate::random::test_support::ScriptedRandom;
 
 fn clips() -> TestClips {
     TestClips::default().with("Idle.hkx", constant_clip("Idle", 1.0, 1.0))
@@ -393,4 +394,112 @@ fn the_damping_modifier_does_not_change_on_a_zero_step() {
     assert_eq!(values[1], values[0]);
     assert_eq!(values[2], values[0]);
     assert_close(values[3], steady[1]);
+}
+
+/// A clip under a `BSEventEveryNEventsModifier` that raises `Send` on `Check` events, in state
+/// `Counting` of a machine that `Leave` switches to `Away` and `Back` returns from.
+fn every_n_events(number: i32, minimum: i32, randomize: bool) -> BehaviorFile {
+    let mut graph = Graph::new("Behaviors/Test.hkx");
+    let check = graph.event("Check");
+    let send = graph.event("Send");
+    let leave = graph.event("Leave");
+    let back = graph.event("Back");
+    let counter = graph.node(
+        "BSEventEveryNEventsModifier",
+        Some("EveryN"),
+        json!({
+            "enable": true,
+            "eventToCheckFor": { "id": check, "payload": null },
+            "eventToSend": { "id": send, "payload": null },
+            "numberOfEventsBeforeSend": number,
+            "minimumNumberOfEventsBeforeSend": minimum,
+            "randomizeNumberOfEvents": randomize
+        }),
+    );
+    let counted_clip = graph.clip("Counted", "Idle.hkx", "looping");
+    let counted = graph.modifier_generator(counter, counted_clip);
+    let away_clip = graph.clip("AwayClip", "Idle.hkx", "looping");
+    let states = [
+        graph.state("Counting", 0, counted, vec![transition(leave, 1)]),
+        graph.state("Away", 1, away_clip, vec![transition(back, 0)]),
+    ];
+    let machine = graph.machine("Machine", &states, 0, vec![]);
+    graph.file(machine)
+}
+
+/// How many `Check` events, from the next one on, it takes until the counter raises `Send`;
+/// `None` if it has not after `limit`.
+fn checks_until_send(instance: &mut BehaviorInstance, limit: usize) -> Option<usize> {
+    (1..=limit).find(|_| {
+        let output = tick_event(instance, 0.1, "Check");
+        event_names(instance, &output).contains(&"Send".to_owned())
+    })
+}
+
+#[test]
+fn an_unrandomized_counter_sends_on_every_nth_event_without_drawing() {
+    let file = every_n_events(3, 1, false);
+    let mut instance = instance_drawing_from(&file, &mut clips(), ScriptedRandom::silent());
+    tick(&mut instance, 0.1);
+    assert_eq!(checks_until_send(&mut instance, 10), Some(3));
+    assert_eq!(checks_until_send(&mut instance, 10), Some(3));
+}
+
+#[test]
+fn a_randomized_counter_draws_its_threshold_on_activation_and_again_after_each_send() {
+    // `below(4)` answers 0 to 3 stand for the thresholds 2 to 5.
+    let script = ScriptedRandom::new(&[0, 3, 1], &[]);
+    let mut instance = instance_drawing_from(&every_n_events(5, 2, true), &mut clips(), script);
+    tick(&mut instance, 0.1);
+    assert_eq!(checks_until_send(&mut instance, 10), Some(2));
+    assert_eq!(checks_until_send(&mut instance, 10), Some(5));
+}
+
+#[test]
+fn a_counter_whose_state_is_entered_again_counts_from_zero_to_a_new_draw() {
+    let script = ScriptedRandom::new(&[2, 0, 0], &[]);
+    let mut instance = instance_drawing_from(&every_n_events(5, 1, true), &mut clips(), script);
+    tick(&mut instance, 0.1);
+    assert_eq!(checks_until_send(&mut instance, 2), None, "threshold 3");
+    tick_event(&mut instance, 0.1, "Leave");
+    tick_event(&mut instance, 0.1, "Back");
+    assert_eq!(checks_until_send(&mut instance, 1), Some(1), "threshold 1");
+}
+
+/// The thresholds a seeded instance's counter draws over `sends` sends.
+fn seeded_thresholds(file: &BehaviorFile, seed: u64, sends: usize) -> Vec<Option<usize>> {
+    let mut instance = instance_seeded(file, &mut clips(), seed);
+    tick(&mut instance, 0.1);
+    (0..sends)
+        .map(|_| checks_until_send(&mut instance, 10))
+        .collect()
+}
+
+#[test]
+fn a_randomized_counter_draws_the_same_thresholds_from_the_same_seed() {
+    let file = every_n_events(5, 1, true);
+    let first = seeded_thresholds(&file, 7, 30);
+    assert_eq!(seeded_thresholds(&file, 7, 30), first);
+    assert_ne!(seeded_thresholds(&file, 8, 30), first, "the seed decides");
+}
+
+#[test]
+fn a_randomized_counter_draws_every_threshold_from_its_minimum_to_its_number_and_no_other() {
+    let file = every_n_events(4, 2, true);
+    let drawn: std::collections::BTreeSet<Option<usize>> = (0..5)
+        .flat_map(|seed| seeded_thresholds(&file, seed, 30))
+        .collect();
+    assert_eq!(
+        drawn.into_iter().collect::<Vec<_>>(),
+        [Some(2), Some(3), Some(4)]
+    );
+}
+
+#[test]
+fn a_randomized_counter_whose_minimum_exceeds_its_number_sends_on_every_nth_event() {
+    let file = every_n_events(2, 4, true);
+    let mut instance = instance_drawing_from(&file, &mut clips(), ScriptedRandom::silent());
+    tick(&mut instance, 0.1);
+    assert_eq!(checks_until_send(&mut instance, 10), Some(2));
+    assert_eq!(checks_until_send(&mut instance, 10), Some(2));
 }

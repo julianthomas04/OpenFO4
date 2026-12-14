@@ -584,8 +584,15 @@ pub(super) mod assign_params {
 }
 
 pub(super) mod every_n_params {
-    pub const MEMBERS: &[&str] = &["enable", "numberOfEventsBeforeSend"];
+    pub const MEMBERS: &[&str] = &[
+        "enable",
+        "numberOfEventsBeforeSend",
+        "minimumNumberOfEventsBeforeSend",
+        "randomizeNumberOfEvents",
+    ];
     pub const COUNT: usize = 1;
+    pub const MINIMUM: usize = 2;
+    pub const RANDOMIZE: usize = 3;
 }
 
 pub(super) mod range_params {

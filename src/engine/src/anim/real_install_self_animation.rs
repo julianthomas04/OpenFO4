@@ -1216,6 +1216,76 @@ fn the_ten_mm_idle_starts_a_visible_fidget_in_two_sevenths_of_its_cycles() {
     assert_eq!(counts.get("WPNIdleReadyD"), None, "D has probability 0");
 }
 
+/// The fast fidget that every idle cycle plays before the counter in `WPNIdleReady06` starts.
+const FAST_FIDGET: &str = "WPNIdleReadyAFast00";
+/// The time from a fast fidget's start to the next `Behavior30` start on the 10mm, one per
+/// threshold of `BSEventEveryNEventsModifier02` (2, 3 or 4 ticks): the fast fidget's 0.949 s
+/// plus 2, 3 or 4 idle loops of 5.833 s less 0.5 s, as measured in vanilla.
+const FAST_FIDGET_TO_NEXT_FIDGET_SECONDS: [f32; 3] = [12.12, 17.95, 23.78];
+const SPACING_SECONDS: f32 = 3_000.0;
+/// A fidget starts on the first tick after its trigger, so each of the two triggers between the
+/// starts adds up to one tick to the spacing.
+const SPACING_TOLERANCE_SECONDS: f32 = 2.0 * FIXED_DT;
+
+/// The gun graph's idle counters draw their thresholds anew each cycle, so the time from a fast
+/// fidget to the next fidget takes every value the thresholds allow and no other.
+#[test]
+#[ignore = "needs the converted first-person behaviors and clips in the install"]
+fn the_ten_mm_idle_spaces_its_fidgets_by_every_threshold_the_counter_draws() {
+    let install = Install::open();
+    let selector = install.selector();
+    let keywords = install.weapon_keywords(TEN_MM);
+    let subgraph = selected_for(&selector, &keywords, "the 10mm pistol");
+    let mut player = player_with(&install, subgraph);
+
+    let mut fast_started = None;
+    let mut spacings: Vec<f64> = Vec::new();
+    let mut previous = String::new();
+    let ticks = (SPACING_SECONDS / FIXED_DT) as usize;
+    for step in 0..ticks {
+        let output = player
+            .instance
+            .tick(FIXED_DT, &[], &[])
+            .expect("a tick without writes");
+        let leaf = output
+            .active_state_path
+            .last()
+            .map_or_default(ToString::to_string);
+        let now = step as f64 * f64::from(FIXED_DT);
+        if leaf != previous {
+            if leaf == FAST_FIDGET {
+                fast_started = Some(now);
+            } else if FIDGET_PROBABILITIES.iter().any(|&(name, _)| name == leaf)
+                && let Some(started) = fast_started.take()
+            {
+                spacings.push(now - started);
+            }
+        }
+        previous = leaf;
+    }
+
+    let mut hits = [0_usize; 3];
+    let mut ranges = [(f64::MAX, f64::MIN); 3];
+    for &spacing in &spacings {
+        let index = FAST_FIDGET_TO_NEXT_FIDGET_SECONDS
+            .iter()
+            .position(|&allowed| {
+                (spacing - f64::from(allowed)).abs() <= f64::from(SPACING_TOLERANCE_SECONDS)
+            })
+            .unwrap_or_else(|| panic!("spacing {spacing} s is none of the allowed ones"));
+        hits[index] += 1;
+        ranges[index] = (ranges[index].0.min(spacing), ranges[index].1.max(spacing));
+    }
+    eprintln!(
+        "fast fidget to next fidget, {} spacings: {hits:?}, ranges {ranges:?}",
+        spacings.len()
+    );
+    assert!(
+        hits.iter().all(|&count| count > 0),
+        "every threshold is drawn: {hits:?}"
+    );
+}
+
 /// The melee graph has no fast draw that raises the gun graph's two `weaponDraw` events: its draw
 /// after the Pip-Boy reaches the ready state within a few ticks. A holster asked for right after
 /// the lower plays then, as after a normal draw, not after the 5 s transition timeout.
