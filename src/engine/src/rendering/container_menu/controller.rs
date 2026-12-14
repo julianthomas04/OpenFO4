@@ -127,12 +127,12 @@ fn close(world: &mut ScreenWorld<'_>, feedback: &mut ScreenFeedback) {
 /// and sort label itself, names no sound where `SwitchToPlayerList` and `SwitchToContainerList`
 /// name theirs.
 ///
-/// A take all closes the screen once it ran, as closing does. Measured in the original, job
+/// A take all that moved a stack closes the screen, as closing does. Measured in the original, job
 /// 20261214-1809-cl_xfer_click, part `cl_xfer_takeall`: the screen was gone in the frame taken
 /// with no wait after R (`all_a`), and the quick-loot list of the emptied container showed after
-/// it (`all_b` to `all_d`). Assumption, unmeasured: a take all refused, as on an empty container,
-/// leaves the screen open, and the close plays the container's close sound after its take-all
-/// sound.
+/// it (`all_b` to `all_d`). Assumption, unmeasured: a take all that moves nothing, refused on an
+/// empty container or with only unmovable stacks, leaves the screen open and plays no sound, and
+/// the close after a moved stack plays the container's close sound after its take-all sound.
 pub fn apply(
     action: ScreenAction,
     world: &mut ScreenWorld<'_>,
@@ -194,10 +194,8 @@ pub fn apply(
                 .and_then(|menu| menu.take_all_sound.map(str::to_owned));
             let result = world.sim.take_all_from_container_menu();
             let moved = result.as_ref().is_ok_and(|took| took.moved > 0);
-            if report(result, "take all", notices, feedback) {
-                if moved {
-                    feedback.sound(take_all_sound.as_deref());
-                }
+            if report(result, "take all", notices, feedback) && moved {
+                feedback.sound(take_all_sound.as_deref());
                 close(world, feedback);
             }
         }
@@ -283,18 +281,25 @@ mod tests {
     }
 
     #[test]
-    fn take_all_closes_the_screen_once_it_ran_and_leaves_it_open_when_refused() {
-        use crate::sim::container_menu::tests::{GIZMO, entry, world_looking_into_with};
+    fn take_all_closes_the_screen_only_once_a_stack_moved() {
+        use crate::sim::container_menu::tests::{
+            GIZMO, entry, make_unmovable, world_looking_into_with,
+        };
         let mut sim = world_looking_into_with(vec![entry(GIZMO, 2)], None);
         sim.open_container_menu().unwrap();
         let mut empty = world_looking_into_with(vec![], None);
         empty.open_container_menu().unwrap();
+        let mut unmovable = world_looking_into_with(vec![entry(GIZMO, 2)], None);
+        unmovable.open_container_menu().unwrap();
+        make_unmovable(&mut unmovable, 0);
 
         take_all_sounds(&mut sim);
         take_all_sounds(&mut empty);
+        take_all_sounds(&mut unmovable);
 
         assert!(sim.container_menu().is_none());
         assert!(empty.container_menu().is_some());
+        assert!(unmovable.container_menu().is_some());
     }
 
     #[test]
