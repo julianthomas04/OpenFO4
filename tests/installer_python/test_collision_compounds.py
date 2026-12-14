@@ -1,6 +1,7 @@
 """Compound shapes from synthetic packfiles: each instance places its child, compressed meshes included, and every
 child takes the layer of the compound's body. Placement rule: a child vertex v lands at the owning node's world
-transform applied to R * v + t / s (Havok metres), where R, t and s are the instance's rotation, translation and scale."""
+transform applied to R * v + t / s (Havok metres), where R, t and s are the instance's rotation, translation and scale.
+A malformed instance is reported and skipped on its own; its valid siblings stay."""
 
 import contextlib
 import io
@@ -22,7 +23,9 @@ bhk = worker.bhk
 TRIANGLE = MeshChild(vertices=[(1, 0, 0), (0, 1, 0), (0, 0, 1)], quads=[(0, 1, 2, 2)])
 TETRAHEDRON = PolytopeChild(vertices=[(0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0)],
                             faces=[(0, 1, 2), (0, 1, 3), (0, 2, 3), (1, 2, 3)])
-QUARTER_TURN_ABOUT_Z = ((0.0, -1.0, 0.0), (1.0, 0.0, 0.0), (0.0, 0.0, 1.0))
+# A quarter turn about z as Havok stores it, column by column: x goes to y, y goes to -x.
+QUARTER_TURN_COLUMNS = ((0.0, 1.0, 0.0), (-1.0, 0.0, 0.0), (0.0, 0.0, 1.0))
+QUARTER_TURN_ROWS = ((0.0, -1.0, 0.0), (1.0, 0.0, 0.0), (0.0, 0.0, 1.0))
 STAIRS_LAYER = 31
 
 
@@ -36,15 +39,19 @@ def rounded(points):
     return sorted(tuple(round(c, 4) for c in p) for p in points)
 
 
+def triangle_at(*havok_points):
+    return rounded(to_output(p) for p in havok_points)
+
+
 class CompoundDecodingTests(unittest.TestCase):
     def test_a_dynamic_compound_keeps_its_compressed_mesh_as_a_child_with_the_instance_transform(self):
         packfile = build_compound_packfile(DYNAMIC_COMPOUND, STAIRS_LAYER, [TRIANGLE],
-                                           [Instance(0, QUARTER_TURN_ABOUT_Z, (1.0, 2.0, 3.0))])
+                                           [Instance(0, QUARTER_TURN_COLUMNS, (1.0, 2.0, 3.0))])
         shapes = bhk.parse_bytes(packfile)
         self.assertEqual([s.shape_type for s in shapes], ["compound"])
         (child,) = shapes[0].children
         self.assertEqual(child.shape_type, "compressed_mesh")
-        self.assertEqual((child.transform.rotation, child.transform.position), (QUARTER_TURN_ABOUT_Z, (1.0, 2.0, 3.0)))
+        self.assertEqual((child.transform.rotation, child.transform.position), (QUARTER_TURN_ROWS, (1.0, 2.0, 3.0)))
 
     def test_a_static_compound_is_walked_and_its_children_carry_the_instance_scale(self):
         packfile = build_compound_packfile(STATIC_COMPOUND, STAIRS_LAYER, [TRIANGLE], [Instance(0, scale=1.25)])
@@ -63,11 +70,11 @@ class CompoundDecodingTests(unittest.TestCase):
         packfile = build_compound_packfile(DYNAMIC_COMPOUND, STAIRS_LAYER, [TRIANGLE, UndecodedChild()],
                                            [Instance(0), Instance(1)])
         (compound,) = bhk.parse_bytes(packfile)
-        self.assertEqual(compound.dropped_child_classes, [UNDECODED_CHILD])
+        self.assertEqual([(d.index, d.class_name) for d in compound.dropped_children], [(1, UNDECODED_CHILD)])
         self.assertEqual([c.shape_type for c in compound.children], ["compressed_mesh"])
 
 
-class CompoundSidecarTests(unittest.TestCase):
+class SidecarCase(unittest.TestCase):
     """process_nif on a synthetic packfile; only the NIF block layer is stubbed: a root node, the physics system and
     the owning node (scaled by `node_scale`) that holds the collision."""
 
@@ -93,22 +100,33 @@ class CompoundSidecarTests(unittest.TestCase):
             shapes = json.loads(out.read_text())["shapes"]
         return shapes, worker._take_problem_count(), stderr.getvalue()
 
+
+class CompoundSidecarTests(SidecarCase):
     def test_a_rotated_and_translated_mesh_child_lands_at_its_instance_placement(self):
+        # The columns are stated here independently of the decoder: Havok's hkRotation stores the axis images.
         packfile = build_compound_packfile(DYNAMIC_COMPOUND, STAIRS_LAYER, [TRIANGLE],
-                                           [Instance(0, QUARTER_TURN_ABOUT_Z, (1.0, 2.0, 3.0))])
+                                           [Instance(0, QUARTER_TURN_COLUMNS, (1.0, 2.0, 3.0))])
         shapes, problems, _ = self.process(packfile)
         (mesh,) = shapes
         # The quarter turn maps (x, y, z) to (-y, x, z); then the translation (1, 2, 3).
-        expected = [to_output(p) for p in ((1.0, 3.0, 3.0), (0.0, 2.0, 3.0), (1.0, 2.0, 4.0))]
-        self.assertEqual((mesh["type"], rounded(mesh["vertices"]), problems), ("trimesh", rounded(expected), 0))
+        self.assertEqual((mesh["type"], rounded(mesh["vertices"]), problems),
+                         ("trimesh", triangle_at((1.0, 3.0, 3.0), (0.0, 2.0, 3.0), (1.0, 2.0, 4.0)), 0))
 
     def test_a_scaled_instance_translation_is_divided_by_its_scale_before_the_node_scales_it(self):
         packfile = build_compound_packfile(STATIC_COMPOUND, STAIRS_LAYER, [TRIANGLE],
                                            [Instance(0, translation=(2.0, 0.0, 0.0), scale=1.25)])
         shapes, problems, _ = self.process(packfile, node_scale=1.25)
         # The node scales v + t / s by 1.25: the vertex (1, 0, 0) lands at 1.25 * (1 + 2 / 1.25) = 3.25, not 1.25 * 3.
-        expected = [to_output(p) for p in ((3.25, 0.0, 0.0), (2.0, 1.25, 0.0), (2.0, 0.0, 1.25))]
-        self.assertEqual((rounded(shapes[0]["vertices"]), problems), (rounded(expected), 0))
+        self.assertEqual((rounded(shapes[0]["vertices"]), problems),
+                         (triangle_at((3.25, 0.0, 0.0), (2.0, 1.25, 0.0), (2.0, 0.0, 1.25)), 0))
+
+    def test_a_rotated_and_scaled_instance_rotates_the_vertex_then_adds_the_translation_over_the_scale(self):
+        packfile = build_compound_packfile(STATIC_COMPOUND, STAIRS_LAYER, [TRIANGLE],
+                                           [Instance(0, QUARTER_TURN_COLUMNS, (2.0, 0.0, 0.0), scale=1.25)])
+        shapes, problems, _ = self.process(packfile, node_scale=1.25)
+        # 1.25 * (R * v + (1.6, 0, 0)): (1, 0, 0) -> 1.25 * (1.6, 1, 0); rotating after the shift would give (0, 3.25, 0).
+        self.assertEqual((rounded(shapes[0]["vertices"]), problems),
+                         (triangle_at((2.0, 1.25, 0.0), (0.75, 0.0, 0.0), (2.0, 0.0, 1.25)), 0))
 
     def test_every_child_carries_the_layer_of_the_compound_body(self):
         for compound_class in (STATIC_COMPOUND, DYNAMIC_COMPOUND):
@@ -120,19 +138,66 @@ class CompoundSidecarTests(unittest.TestCase):
                                  [("convex", STAIRS_LAYER), ("trimesh", STAIRS_LAYER)])
                 self.assertEqual(problems, 0)
 
-    def test_an_instance_scale_other_than_the_node_scale_is_reported_once_and_the_child_kept(self):
+    def test_an_instance_scale_other_than_the_node_scale_is_reported_once_and_the_children_placed(self):
         packfile = build_compound_packfile(STATIC_COMPOUND, STAIRS_LAYER, [TRIANGLE],
                                            [Instance(0, scale=1.25), Instance(0, scale=1.25)])
         shapes, problems, stderr = self.process(packfile, node_scale=1.0)
         self.assertEqual((len(shapes), problems), (2, 1))
-        self.assertIn("2 instance scale(s) are not uniform or not the owning node's world scale", stderr)
+        self.assertIn("2 compound instance(s), compressed_mesh child: scale 1.2500 is not the owning node's world "
+                      "scale 1.0000; placed as if it were", stderr)
+
+
+class MalformedInstanceTests(SidecarCase):
+    """Each malformed instance sits beside a valid one at x = 5: the valid one stays, the malformed one is
+    reported once by its kind and writes nothing."""
+
+    VALID = Instance(0, translation=(5.0, 0.0, 0.0))
+    VALID_TRIANGLE = triangle_at((6.0, 0.0, 0.0), (5.0, 1.0, 0.0), (5.0, 0.0, 1.0))
+
+    def assertOnlyTheValidInstanceRemains(self, packfile, message):
+        shapes, problems, stderr = self.process(packfile)
+        self.assertEqual(([rounded(s["vertices"]) for s in shapes], problems), ([self.VALID_TRIANGLE], 1))
+        self.assertIn(message, stderr)
 
     def test_an_undecoded_child_class_is_reported_once_and_the_other_children_kept(self):
         packfile = build_compound_packfile(DYNAMIC_COMPOUND, STAIRS_LAYER, [TRIANGLE, UndecodedChild()],
-                                           [Instance(0), Instance(1), Instance(1)])
+                                           [self.VALID, Instance(1), Instance(1)])
+        self.assertOnlyTheValidInstanceRemains(
+            packfile, f"2 compound instance(s), child of class {UNDECODED_CHILD} dropped: its class is not decoded")
+
+    def test_an_instance_without_a_child_is_reported(self):
+        packfile = build_compound_packfile(DYNAMIC_COMPOUND, STAIRS_LAYER, [TRIANGLE], [self.VALID, Instance(None)])
+        self.assertOnlyTheValidInstanceRemains(
+            packfile, "1 compound instance(s), child of class unknown dropped: the instance names no child shape")
+
+    def test_a_count_past_the_instance_array_reports_the_extra_instances(self):
+        packfile = build_compound_packfile(DYNAMIC_COMPOUND, STAIRS_LAYER, [TRIANGLE], [self.VALID], instance_count=3)
+        self.assertOnlyTheValidInstanceRemains(
+            packfile, "2 compound instance(s), child of class unknown dropped: the instance names no child shape")
+
+    def test_a_count_past_the_end_of_the_packfile_ends_the_walk_with_a_report(self):
+        packfile = build_compound_packfile(DYNAMIC_COMPOUND, STAIRS_LAYER, [TRIANGLE], [self.VALID],
+                                           instance_count=100000)
         shapes, problems, stderr = self.process(packfile)
-        self.assertEqual(([s["type"] for s in shapes], problems), (["trimesh"], 1))
-        self.assertIn(f"a compound child of class {UNDECODED_CHILD} is not decoded", stderr)
+        self.assertEqual([rounded(s["vertices"]) for s in shapes], [self.VALID_TRIANGLE])
+        self.assertIn("lie beyond the end of the packfile", stderr)
+        self.assertEqual(problems, 2)  # the beyond-the-end report and the instances read before it, named no child
+
+    def test_a_non_finite_transform_is_reported(self):
+        for scale in (float("nan"), float("inf")):
+            with self.subTest(scale=scale):
+                packfile = build_compound_packfile(DYNAMIC_COMPOUND, STAIRS_LAYER, [TRIANGLE],
+                                                   [self.VALID, Instance(0, scale=scale)])
+                self.assertOnlyTheValidInstanceRemains(
+                    packfile, "child of class hknpCompressedMeshShape dropped: the instance transform is not finite")
+
+    def test_a_scale_that_is_not_uniform_and_positive_is_reported_and_not_placed(self):
+        for scale in ((0.0, 0.0, 0.0), (-1.0, 1.0, 1.0), (1.0, -1.0, 1.0), (1.0, 2.0, 1.0)):
+            with self.subTest(scale=scale):
+                packfile = build_compound_packfile(DYNAMIC_COMPOUND, STAIRS_LAYER, [TRIANGLE],
+                                                   [self.VALID, Instance(0, scale=scale)])
+                expected = f"scale ({scale[0]:g}, {scale[1]:g}, {scale[2]:g}) is not uniform and positive; not placed"
+                self.assertOnlyTheValidInstanceRemains(packfile, expected)
 
 
 if __name__ == "__main__":

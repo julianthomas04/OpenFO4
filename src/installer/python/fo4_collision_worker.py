@@ -239,10 +239,10 @@ _MAX_REPORTED_DEFECTS = 5
 # statics (RedRExtAllMirror01, RedRExtFlr03), whose visual verts are pre-baked. So a
 # top-level body transform is replaced by this identity and the owning node's full world
 # transform is applied instead (see _node_world_nif). Compound child transforms, compressed
-# meshes included, are instance-local and stay intact (see _in_node_frame).
+# meshes included, are instance-local and stay intact (see _instance_placement).
 _NODE_LOCAL_POSE = bhk.BodyTransform(position=(0.0, 0.0, 0.0), rotation=_IDENTITY_ROT)
 # Relative difference within which an instance scale counts as uniform and as the owning
-# node's world scale; every instance in the game's meshes is within 1e-3 of both.
+# node's world scale (see _instance_placement); every instance in the game's meshes is within 1e-3 of both.
 _INSTANCE_SCALE_TOLERANCE = 1e-3
 
 
@@ -496,28 +496,26 @@ def _compose(parent, child):
     return bhk.BodyTransform(position=rp, rotation=rr)
 
 
-def _in_node_frame(transform):
-    """A transform as it applies before the owning node's world transform, scale included.
+def _instance_placement(transform, node_scale: float):
+    """(transform, problem) of a compound instance, as the transform applies before the owning node's
+    world transform, scale included.
 
-    Havok places a compound instance's child at R * (s * v) + t in the compound's frame, which is
-    the owning node's frame without its scale, and s is the node's world scale
-    (_scale_mismatches reports where it is not). The node applies s afterwards, so the instance
-    contributes R * v + t / s. A body pose carries no scale and passes unchanged."""
+    Havok places an instance's child at R * (s * v) + t in the compound's frame, which is the owning
+    node's frame without its scale, and s is the node's world scale. The node applies s afterwards,
+    so the instance contributes R * v + t / s. The transform is None when the rule cannot place the
+    instance (a scale that is not uniform and positive); the problem says why, or why the instance
+    is placed although its scale is not the node's world scale, and is None otherwise."""
     if transform is None:
-        return None
-    scale = transform.scale[0]
-    if scale == 1.0:
-        return transform
-    if not scale > 0.0:
-        raise ValueError(f"instance scale {scale} is not positive")
-    return bhk.BodyTransform(position=tuple(c / scale for c in transform.position), rotation=transform.rotation)
-
-
-def _scale_mismatches(compound, node_scale: float) -> int:
-    """Number of a compound's children whose instance scale is not uniform or not the node's world scale."""
-    def matches(scale):
-        return all(abs(axis - node_scale) <= _INSTANCE_SCALE_TOLERANCE * node_scale for axis in scale)
-    return sum(1 for child in compound.children if child.transform is not None and not matches(child.transform.scale))
+        transform = _NODE_LOCAL_POSE
+    scale = transform.scale
+    uniform = scale[0] > 0.0 and all(abs(axis - scale[0]) <= _INSTANCE_SCALE_TOLERANCE * scale[0] for axis in scale)
+    if not uniform:
+        return None, f"scale ({scale[0]:g}, {scale[1]:g}, {scale[2]:g}) is not uniform and positive; not placed"
+    problem = None
+    if abs(scale[0] - node_scale) > _INSTANCE_SCALE_TOLERANCE * node_scale:
+        problem = f"scale {scale[0]:.4f} is not the owning node's world scale {node_scale:.4f}; placed as if it were"
+    placed = bhk.BodyTransform(position=tuple(c / scale[0] for c in transform.position), rotation=transform.rotation)
+    return placed, problem
 
 
 def _bake_verts(transform, verts):
@@ -603,20 +601,32 @@ def _trimesh_entries(shape, transform, inherited_material: int) -> list:
     return entries
 
 
-def _shape_to_entries(shape, parent_transform, out, material: int = 0):
+def _shape_to_entries(shape, parent_transform, out, material: int = 0, node_scale: float = 1.0,
+                      problems: Optional[list] = None):
     """Flatten a CollisionShape tree into ColShapeEntry dicts.
 
     `material` is the BGS material hash inherited from the enclosing shape; a shape with its own
-    hash (the shape's user data) overrides it. It is stamped onto every emitted non-compound entry."""
+    hash (the shape's user data) overrides it. It is stamped onto every emitted non-compound entry.
+    A compound's children are placed by _instance_placement under the owning node's world scale
+    `node_scale`; each placement problem is appended to `problems`, and raises ValueError when there
+    is no list to take it."""
     material = shape.material_hash or material
-    if shape.shape_type == "compound":
-        composed = _compose(parent_transform, shape.transform)
-        for c in shape.children:
-            _shape_to_entries(c, composed, out, material=material)
+    if shape.shape_type != "compound":
+        _leaf_entries(shape, _compose(parent_transform, shape.transform), out, material)
         return
+    composed = _compose(parent_transform, shape.transform)
+    for child in shape.children:
+        placement, problem = _instance_placement(child.transform, node_scale)
+        if problem is not None:
+            if problems is None:
+                raise ValueError(f"{child.shape_type} child {child.name}: {problem}")
+            problems.append(f"{child.shape_type} child: {problem}")
+        if placement is not None:
+            _leaf_entries(child, _compose(composed, placement), out, child.material_hash or material)
 
-    tr = _compose(parent_transform, _in_node_frame(shape.transform))
 
+def _leaf_entries(shape, tr, out, material: int) -> None:
+    """The entries of one leaf shape placed by the transform `tr`, stamped with `material`."""
     if shape.shape_type == "sphere":
         hv = tr.position if tr else (0.0, 0.0, 0.0)
         gv = _havok_to_godot(hv)
@@ -866,15 +876,13 @@ class SidecarResult(NamedTuple):
 _PHYSICS_SYSTEM_BLOCK_TYPE = b"bhkPhysicsSystem"
 
 
-def _report_compound_defects(nif_path: Path, pid: int, compound, node_scale: float) -> None:
-    """Report a compound's children that were not decoded and instance scales outside the placement rule."""
-    for class_name in sorted(set(compound.dropped_child_classes)):
-        _report_message(f"{nif_path}: physics system {pid} body {compound.body_index}: a compound child of class "
-                        f"{class_name or 'unknown'} is not decoded and has no collision")
-    mismatches = _scale_mismatches(compound, node_scale)
-    if mismatches:
-        _report_message(f"{nif_path}: physics system {pid} body {compound.body_index}: {mismatches} instance scale(s) "
-                        f"are not uniform or not the owning node's world scale {node_scale:.4f}; placed as if they were")
+def _report_compound_defects(nif_path: Path, pid: int, compound, placement_problems: list) -> None:
+    """Report, once per kind, a compound's instances that were not decoded or not placed by the rule."""
+    kinds = [f"child of class {dropped.class_name or 'unknown'} dropped: {dropped.reason}"
+             for dropped in compound.dropped_children] + placement_problems
+    for kind, count in sorted(collections.Counter(kinds).items()):
+        _report_message(f"{nif_path}: physics system {pid} body {compound.body_index}: {count} compound "
+                        f"instance(s), {kind}")
 
 
 def _may_contain_collision(nif_bytes: bytes) -> bool:
@@ -971,24 +979,25 @@ def process_nif(nif_path: Path, out_path: Path) -> Optional[SidecarResult]:
             # compressed meshes included, are instance-local and stay untouched.
             if s.transform is not None:
                 s.transform = _NODE_LOCAL_POSE
-            local_entries: list = []
-            try:
-                _shape_to_entries(s, None, local_entries)
-            except DECODE_ERRORS as e:
-                _report_problem(f"{nif_path}: shape of physics system {pid} undecodable", e)
-                continue
-
             # The name and the placement offset come from the same node: the one that
             # owns this body, so the entry lands where the GLB writer put that node.
             body_key = (pid, s.body_index)
-            if s.body_index is not None:
-                body_shapes.setdefault(body_key, []).extend(local_entries)
-
             owner_id = body_owners.get(body_key, node_id)
             rot, scale, trans = _node_world_nif(blocks, parent_of, owner_id)
             owner_name = _owning_node_name(blocks, owner_id)
+
+            local_entries: list = []
+            placement_problems: list = []
+            try:
+                _shape_to_entries(s, None, local_entries, node_scale=scale, problems=placement_problems)
+            except DECODE_ERRORS as e:
+                _report_problem(f"{nif_path}: shape of physics system {pid} undecodable", e)
+                continue
             if s.shape_type == "compound":
-                _report_compound_defects(nif_path, pid, s, scale)
+                _report_compound_defects(nif_path, pid, s, placement_problems)
+            if s.body_index is not None:
+                body_shapes.setdefault(body_key, []).extend(local_entries)
+
             layer = _shape_layer(physics_by_pid, pid, s.body_index)
             if layer is None and body_key not in layerless_reported:
                 layerless_reported.add(body_key)

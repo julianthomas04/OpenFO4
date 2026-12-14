@@ -308,7 +308,7 @@ class CollisionShape:
     body_index: Optional[int] = None        # index into PSD body array
     material_hash: int = 0                  # low dword of hknpShape::m_userData: the BGS material hash (0 = none)
     face_materials: Optional[List[int]] = None  # compressed_mesh: BGS material hash per face (0 = none)
-    dropped_child_classes: List[str] = field(default_factory=list)  # compound: classes of undecoded children
+    dropped_children: List['DroppedChild'] = field(default_factory=list)  # compound: instances not decoded
 
 
 def parse_body_transforms(
@@ -569,7 +569,6 @@ def decode_quads_u8(data: bytes, buf_abs: int, count: int,
             tris.append((a, c, d))
             quad_of_tri.append(i)
     return tris, quad_of_tri
-
 
 
 # ── section struct parsing ───────────────────────────────────────────────────
@@ -1034,27 +1033,52 @@ COMPRESSED_MESH_DATA = 0x60
 LEAF_CLASS_MARKERS = ("ConvexPolytopeShape", "CapsuleShape", "SphereShape")
 
 
-def compound_instances(
+@dataclass
+class CompoundInstance:
+    """One instance of a compound shape: its index in the instance array, its transform and its child shape."""
+    index: int
+    transform: BodyTransform
+    shape_rel: int
+
+
+@dataclass
+class DroppedChild:
+    """A compound instance whose child is not decoded: the instance index, the child's class ("" when the
+    instance names no child) and why."""
+    index: int
+    class_name: str
+    reason: str
+
+
+def walk_compound(
         data: bytes, data_start: int,
         fixups: Dict[int, int],
         gfixups: Dict[int, Tuple[int, int]],
+        obj_map: Dict[int, str],
         comp_rel: int,
-) -> List[Tuple[BodyTransform, int]]:
-    """(instance transform, child shape offset) of each instance of a compound shape that has a child.
+) -> Tuple[List[CompoundInstance], List[DroppedChild]]:
+    """The instances of a compound shape, and those that are malformed: an instance beyond the end of the
+    packfile ends the walk, one without a child shape or with a non-finite transform is skipped alone.
 
     An instance is 0x80 bytes: three rotation columns at +0x00, the translation at +0x30 (its w is
     not part of it), the per-axis scale at +0x40 and the child shape at +0x50, through a global fixup."""
+    instances: List[CompoundInstance] = []
+    dropped: List[DroppedChild] = []
     inst_arr_ptr = fixups.get(comp_rel + COMPOUND_INSTANCES)
     if inst_arr_ptr is None:
-        return []
+        return instances, dropped
     inst_count = u32(data, data_start + comp_rel + COMPOUND_INSTANCES + 8) & 0x3FFFFFFF
-    result = []
     for i in range(inst_count):
         inst_rel = inst_arr_ptr + i * INSTANCE_STRIDE
+        inst_abs = data_start + inst_rel
+        if inst_abs + INSTANCE_STRIDE > len(data):
+            dropped.append(DroppedChild(i, "", f"{inst_count - i} instance(s) lie beyond the end of the packfile"))
+            break
         gf = gfixups.get(inst_rel + INSTANCE_SHAPE)
         if gf is None:
+            dropped.append(DroppedChild(i, "", "the instance names no child shape"))
             continue
-        inst_abs = data_start + inst_rel
+        class_name = obj_map.get(gf[1], "")
         r0 = vec4(data, inst_abs + 0x00)
         r1 = vec4(data, inst_abs + 0x10)
         r2 = vec4(data, inst_abs + 0x20)
@@ -1065,27 +1089,39 @@ def compound_instances(
                      (r0[2], r1[2], r2[2]))
         trans = vec4(data, inst_abs + INSTANCE_TRANSLATION)[:3]
         scale = vec4(data, inst_abs + INSTANCE_SCALE)[:3]
-        result.append((BodyTransform(position=trans, rotation=rot, scale=scale), gf[1]))
-    return result
+        if not all(math.isfinite(c) for c in r0[:3] + r1[:3] + r2[:3] + trans + scale):
+            dropped.append(DroppedChild(i, class_name, "the instance transform is not finite"))
+            continue
+        instances.append(CompoundInstance(i, BodyTransform(position=trans, rotation=rot, scale=scale), gf[1]))
+    return instances, dropped
 
 
-def compound_child_rels(
+CompoundWalks = Dict[int, Tuple[List[CompoundInstance], List[DroppedChild]]]
+
+
+def walk_compounds(
         data: bytes, data_start: int,
         fixups: Dict[int, int],
         gfixups: Dict[int, Tuple[int, int]],
         objects: List[Tuple[int, str]],
-) -> set:
+) -> CompoundWalks:
+    """walk_compound of every compound shape, by compound offset in object order."""
+    obj_map = dict(objects)
+    return {rel: walk_compound(data, data_start, fixups, gfixups, obj_map, rel)
+            for rel, cls in objects if cls in COMPOUND_CLASSES}
+
+
+def compound_child_rels(gfixups: Dict[int, Tuple[int, int]], objects: List[Tuple[int, str]],
+                        walks: CompoundWalks) -> set:
     """Offsets of the objects reached through a compound instance: every child shape and, for a
     compressed mesh child, its mesh data. These are never top-level shapes."""
     obj_map = dict(objects)
     rels: set = set()
-    for comp_rel, cls in objects:
-        if cls not in COMPOUND_CLASSES:
-            continue
-        for _, shape_rel in compound_instances(data, data_start, fixups, gfixups, comp_rel):
-            rels.add(shape_rel)
-            if "CompressedMeshShape" in obj_map.get(shape_rel, ""):
-                data_gf = gfixups.get(shape_rel + COMPRESSED_MESH_DATA)
+    for instances, _ in walks.values():
+        for instance in instances:
+            rels.add(instance.shape_rel)
+            if "CompressedMeshShape" in obj_map.get(instance.shape_rel, ""):
+                data_gf = gfixups.get(instance.shape_rel + COMPRESSED_MESH_DATA)
                 if data_gf is not None:
                     rels.add(data_gf[1])
     return rels
@@ -1122,6 +1158,8 @@ def extract_compound_polytopes(
         gfixups: Dict[int, Tuple[int, int]],
         objects: List[Tuple[int, str]],
         body_transforms: Dict[int, BodyTransform],
+        walks: CompoundWalks,
+        child_rels: set,
         body_order: Optional[Dict[int, int]] = None,
 ) -> List[CollisionShape]:
     """Extract compound shapes and the standalone convex polytope, capsule and sphere shapes.
@@ -1129,10 +1167,11 @@ def extract_compound_polytopes(
     Returns a list of CollisionShape objects.  Each hknpStaticCompoundShape and
     hknpDynamicCompoundShape becomes a "compound" CollisionShape (no geometry) with one
     child per instance: a "compressed_mesh", "polytope", "capsule" or "sphere"
-    CollisionShape carrying local-space geometry and its instance transform. A child of
-    another class is not decoded; its class is listed in the compound's
-    dropped_child_classes. Standalone shapes of the leaf classes (not part of any
-    compound) are returned as top-level shapes.
+    CollisionShape carrying local-space geometry and its instance transform. `walks` are
+    the compounds' instances (walk_compounds); a malformed instance, or a child of another
+    class, is not decoded and is listed in the compound's dropped_children. Standalone
+    shapes of the leaf classes (outside `child_rels`, compound_child_rels) are returned
+    as top-level shapes.
 
     Transforms are NOT applied to vertices; they are stored on each shape so
     the caller (e.g. Blender) can set object location/rotation accordingly.
@@ -1141,11 +1180,10 @@ def extract_compound_polytopes(
 
     obj_map = {rel: cls for rel, cls in objects}
 
-    compounds = [rel for rel, cls in objects if cls in COMPOUND_CLASSES]
     decoded_meshes: Dict[int, Optional[Tuple[List[Vert3], List[Face], Optional[List[int]]]]] = {}
 
-    for comp_idx, comp_rel in enumerate(compounds):
-        comp_name = "Compound" if len(compounds) == 1 else f"Compound_{comp_idx}"
+    for comp_idx, (comp_rel, (instances, dropped)) in enumerate(walks.items()):
+        comp_name = "Compound" if len(walks) == 1 else f"Compound_{comp_idx}"
         compound_shape = CollisionShape(
             shape_type="compound",
             name=comp_name,
@@ -1156,26 +1194,28 @@ def extract_compound_polytopes(
             children=[],
             body_index=body_order.get(comp_rel) if body_order else None,
             material_hash=shape_material_hash(data, data_start + comp_rel),
+            dropped_children=list(dropped),
         )
 
-        for i, (instance, shape_rel) in enumerate(compound_instances(data, data_start, fixups, gfixups, comp_rel)):
-            class_name = obj_map.get(shape_rel, "")
+        for instance in instances:
+            class_name = obj_map.get(instance.shape_rel, "")
+            name = f"Leaf_{instance.index}"
             if "CompressedMeshShape" in class_name:
                 child = _compressed_mesh_child(data, data_start, fixups, gfixups, objects,
-                                               shape_rel, f"Leaf_{i}", instance, decoded_meshes)
+                                               instance.shape_rel, name, instance.transform, decoded_meshes)
             elif any(marker in class_name for marker in LEAF_CLASS_MARKERS):
-                child = _parse_leaf_shape(data, data_start + shape_rel, class_name, f"Leaf_{i}", instance)
+                child = _parse_leaf_shape(data, data_start + instance.shape_rel, class_name, name, instance.transform)
             else:
-                compound_shape.dropped_child_classes.append(class_name)
+                compound_shape.dropped_children.append(
+                    DroppedChild(instance.index, class_name, "its class is not decoded"))
                 continue
             if child is not None:
                 compound_shape.children.append(child)
 
-        if compound_shape.children or compound_shape.dropped_child_classes:
+        if compound_shape.children or compound_shape.dropped_children:
             result.append(compound_shape)
 
-    compound_shape_rels = compound_child_rels(data, data_start, fixups, gfixups, objects)
-    standalone = [(rel, cls) for rel, cls in objects if rel not in compound_shape_rels]
+    standalone = [(rel, cls) for rel, cls in objects if rel not in child_rels]
     # Spheres follow every other standalone shape, matching the order sidecars always had.
     for sphere_pass in (False, True):
         for shape_rel, class_name in standalone:
@@ -1239,7 +1279,8 @@ def extract_bhk_physics_system(
     all_shapes: List[CollisionShape] = []
 
     # ── extract compressed mesh shapes; those of compound instances are compound children ──
-    child_rels = compound_child_rels(data, data_start, fixups, gfixups, objects)
+    walks = walk_compounds(data, data_start, fixups, gfixups, objects)
+    child_rels = compound_child_rels(gfixups, objects, walks)
     mesh_shapes = [(rel, cls) for rel, cls in objects
                    if "hknpCompressedMeshShapeData" in cls and rel not in child_rels]
 
@@ -1263,7 +1304,7 @@ def extract_bhk_physics_system(
 
     # ── extract convex polytope shapes ──
     all_shapes.extend(extract_compound_polytopes(
-        data, data_start, fixups, gfixups, objects, body_transforms, body_order))
+        data, data_start, fixups, gfixups, objects, body_transforms, walks, child_rels, body_order))
 
     if not all_shapes:
         shape_classes = sorted({cls for _, cls in objects

@@ -6,7 +6,7 @@ Only the fields the collision decoder reads are written; every byte is synthetic
 
 import struct
 from dataclasses import dataclass
-from typing import List, Sequence, Tuple, Union
+from typing import List, Optional, Sequence, Tuple, Union
 
 DATA_ALIGN = 16
 SHAPE_SIZE = 0xC0
@@ -85,11 +85,12 @@ class UndecodedChild:
 
 @dataclass
 class Instance:
-    """Places `children[child]` at rotation * (scale * v) + translation in the compound's frame."""
-    child: int
-    rotation: Mat3 = IDENTITY
+    """Places `children[child]` (no child when None) at R * (scale * v) + translation in the compound's frame.
+    `columns` is R as Havok stores it: the images of the x, y and z axes, in that order. A float scale is uniform."""
+    child: Optional[int]
+    columns: Mat3 = IDENTITY
     translation: Vec3 = (0.0, 0.0, 0.0)
-    scale: float = 1.0
+    scale: Union[float, Vec3] = 1.0
 
 
 Child = Union[MeshChild, PolytopeChild, UndecodedChild]
@@ -190,9 +191,10 @@ def build_polytope_packfile(vertices: Sequence[Vec3],
 
 
 def build_compound_packfile(compound_class: str, filter_info: int, children: Sequence[Child],
-                            instances: Sequence[Instance]) -> bytes:
+                            instances: Sequence[Instance], instance_count: Optional[int] = None) -> bytes:
     """A physics system with one anchored body, whose collision filter is `filter_info`, of identity pose; its shape
-    is a compound of `compound_class` holding `instances` of `children` (instances may share a child)."""
+    is a compound of `compound_class` holding `instances` of `children` (instances may share a child). The compound
+    declares `instance_count` instances, by default as many as it holds."""
     data = _DataSection()
     system = data.reserve(PHYSICS_SYSTEM_SIZE)
     body = data.reserve(BODY_SIZE)
@@ -206,14 +208,16 @@ def build_compound_packfile(compound_class: str, filter_info: int, children: Seq
     data.put(body + 0x14, "I", filter_info)
     data.put(body + 0x40, "ffff", 0.0, 0.0, 0.0, 1.0)
 
-    data.array(compound + 0x60, instance_array, len(instances))
+    data.array(compound + 0x60, instance_array, len(instances) if instance_count is None else instance_count)
     for i, instance in enumerate(instances):
         entry = instance_array + INSTANCE_SIZE * i
-        for column in range(3):
-            data.put(entry + 0x10 * column, "ffff", *(instance.rotation[row][column] for row in range(3)), 0.0)
+        for column, image in enumerate(instance.columns):
+            data.put(entry + 0x10 * column, "ffff", *image, 0.0)
         data.put(entry + 0x30, "ffff", *instance.translation, 0.5)
-        data.put(entry + 0x40, "ffff", instance.scale, instance.scale, instance.scale, 0.0)
-        data.global_.append((entry + 0x50, child_shapes[instance.child]))
+        scale = (instance.scale,) * 3 if isinstance(instance.scale, float) else instance.scale
+        data.put(entry + 0x40, "ffff", *scale, 0.0)
+        if instance.child is not None:
+            data.global_.append((entry + 0x50, child_shapes[instance.child]))
 
     data.objects += [(system, CLASSNAMES[5]), (compound, compound_class)]
     return _assemble(data)
