@@ -69,11 +69,13 @@ namespace InstallerTests.UiLayout
             using var container = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(outDir, "ContainerMenu.json")));
             JsonElement literals = container.RootElement.GetProperty("literals");
             foreach (string parameter in new[] { "$4", "$5" })
-                Assert.Equal(1, literals.GetProperty($"Shared.GlobalFunc.SetText#<default {parameter}>").GetProperty("values").GetArrayLength());
+                Assert.Equal([false], literals.GetProperty($"Shared.GlobalFunc.SetText#<default {parameter}>").GetProperty("values").EnumerateArray().Select(v => v.GetBoolean()));
             Assert.False(literals.TryGetProperty("Shared.GlobalFunc.SetText#<default $3>", out _));
             JsonElement hints = container.RootElement.GetProperty("referenceLists").GetProperty("ContainerMenu.PopulateButtonBar#$1.push(0)");
-            Assert.True(hints.GetArrayLength() > 1);
-            Assert.All(hints.EnumerateArray(), name => Assert.False(string.IsNullOrEmpty(name.GetString())));
+            Assert.Equal(
+                ["SwitchToPlayerButton", "SwitchToContainerButton", "AcceptButton", "TakeAllButton", "EquipOrStoreButton", "InspectButton", "ExitButton",
+                 "QuantityAcceptButton", "QuantityCancelButton", "SortButton"],
+                hints.EnumerateArray().Select(name => name.GetString()));
         }
     }
 }
