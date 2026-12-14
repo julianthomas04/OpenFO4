@@ -64,12 +64,16 @@ impl ScriptVm {
     /// the reference carries the script (`attached` holds the property values the reference gives
     /// it, empty for none), the value an instance would start with: the property value of an auto
     /// property backed by the variable, else the variable's declared initial value. `attached` is
-    /// `None` for a reference that does not carry the script. A property value whose type is not
-    /// the variable's declared type answers `Unknown(TypeMismatch)`: no documented rule says what
-    /// the game makes of it, so nothing is cast (a `Var` variable holds any value as it is; an
-    /// empty value is the declared type's default). Nothing is attached or run and no
-    /// form is registered; only `script` itself (with its parents) is loaded and linked when it
-    /// was not yet, since its variables are known only from its compiled file.
+    /// `None` for a reference that does not carry the script. Of the property values:
+    /// - one naming a quest alias answers `Unknown(AliasValue)`, as this version has no aliases;
+    /// - an empty one gives the default of the variable's declared type;
+    /// - one whose type is not the variable's declared type answers `Unknown(TypeMismatch)`: no
+    ///   documented rule says what the game makes of it, so nothing is cast (a `Var` variable
+    ///   holds any value as it is).
+    ///
+    /// Nothing is attached or run and no form is registered; only `script` itself (with its
+    /// parents) is loaded and linked when it was not yet, since its variables are known only from
+    /// its compiled file.
     pub fn script_variable(
         &mut self,
         form: &HostIdentity,
