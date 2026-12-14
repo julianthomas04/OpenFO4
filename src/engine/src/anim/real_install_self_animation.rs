@@ -1327,9 +1327,10 @@ fn every_weapon_graph_ends_its_draws_in_its_ready_state_before_the_transition_ti
     let mut failures = Vec::new();
     for subgraph in &subgraphs {
         let what = format!("{} {:?}", subgraph.behavior_graph, subgraph.anim_paths);
-        let mut animator = load_first_person_animation(&install.assets, &install.db, GraphSeed::Fixed)
-            .expect("first-person animation")
-            .animator;
+        let mut animator =
+            load_first_person_animation(&install.assets, &install.db, GraphSeed::Fixed)
+                .expect("first-person animation")
+                .animator;
         let equip = ActorCommand::Equip {
             keywords: subgraph.target_keywords.clone(),
         };
