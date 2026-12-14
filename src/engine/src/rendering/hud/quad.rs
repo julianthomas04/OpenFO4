@@ -9,6 +9,42 @@
 
 const VERTS_PER_RECT: usize = 6;
 
+/// The corners of a rectangle's two triangles in the order they are pushed, as whether each lies
+/// on the right edge and on the bottom edge.
+const CORNERS: [Corner; VERTS_PER_RECT] = [
+    Corner::TOP_LEFT,
+    Corner::BOTTOM_LEFT,
+    Corner::BOTTOM_RIGHT,
+    Corner::TOP_LEFT,
+    Corner::BOTTOM_RIGHT,
+    Corner::TOP_RIGHT,
+];
+
+#[derive(Clone, Copy)]
+struct Corner {
+    right: bool,
+    bottom: bool,
+}
+
+impl Corner {
+    const TOP_LEFT: Self = Self {
+        right: false,
+        bottom: false,
+    };
+    const TOP_RIGHT: Self = Self {
+        right: true,
+        bottom: false,
+    };
+    const BOTTOM_LEFT: Self = Self {
+        right: false,
+        bottom: true,
+    };
+    const BOTTOM_RIGHT: Self = Self {
+        right: true,
+        bottom: true,
+    };
+}
+
 /// A rectangle in framebuffer pixels (origin top-left, y down).
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct PxRect {
@@ -100,17 +136,16 @@ impl<'a> QuadBuilder<'a> {
         if r.w <= 0.0 || r.h <= 0.0 {
             return;
         }
-        let tl = self.to_clip(r.x, r.y);
-        let tr = self.to_clip(r.x + r.w, r.y);
-        let bl = self.to_clip(r.x, r.y + r.h);
-        let br = self.to_clip(r.x + r.w, r.y + r.h);
-        let v = |pos| HudVertex {
-            pos,
-            color,
-            tint_weight,
-        };
-        self.verts
-            .extend_from_slice(&[v(tl), v(bl), v(br), v(tl), v(br), v(tr)]);
+        for corner in CORNERS {
+            let x = if corner.right { r.x + r.w } else { r.x };
+            let y = if corner.bottom { r.y + r.h } else { r.y };
+            let pos = self.to_clip(x, y);
+            self.verts.push(HudVertex {
+                pos,
+                color,
+                tint_weight,
+            });
+        }
     }
 
     /// Push one filled rectangle. Its drop shadow is added by [`Self::finish`].
@@ -139,11 +174,12 @@ impl<'a> QuadBuilder<'a> {
         self.raw_rect(r, color, TINTED);
     }
 
-    /// Puts a drop shadow (a dark copy offset down-right) behind every shadowed rectangle, all of
-    /// them before every shadowed rectangle, so a shadow never covers a neighbouring element; the
-    /// flat rectangles come before the shadows. A shadow's alpha scales with its element's own alpha so a
-    /// semi-transparent piece (e.g. the crosshair dot fading out) casts a proportionally fainter
-    /// shadow instead of a full-strength ghost.
+    /// Puts a drop shadow behind every shadowed rectangle, all of them before every shadowed
+    /// rectangle, so a shadow never covers a neighbouring element; the flat rectangles come before
+    /// the shadows. The shadow is the rectangle swept to the shadow offset (see [`super::shadow`]):
+    /// the rectangle grown right and down by the offset. A shadow's alpha scales with its element's
+    /// own alpha so a semi-transparent piece (e.g. the crosshair dot fading out) casts a
+    /// proportionally fainter shadow instead of a full-strength ghost.
     pub fn finish(self) {
         let shadowed = self.shadowed_end.unwrap_or(self.verts.len());
         if self.shadow_offset > 0.0 {
@@ -156,10 +192,13 @@ impl<'a> QuadBuilder<'a> {
                 }
                 let mut color = self.shadow_color;
                 color[3] = alpha;
-                for vertex in index..index + VERTS_PER_RECT {
-                    let pos = self.verts[vertex].pos;
+                for (vertex, corner) in (index..index + VERTS_PER_RECT).zip(CORNERS) {
+                    let [x, y] = self.verts[vertex].pos;
                     self.verts.push(HudVertex {
-                        pos: [pos[0] + dx, pos[1] + dy],
+                        pos: [
+                            if corner.right { x + dx } else { x },
+                            if corner.bottom { y + dy } else { y },
+                        ],
                         color,
                         tint_weight: TINTED,
                     });
@@ -288,15 +327,28 @@ mod tests {
     }
 
     #[test]
-    fn a_shadow_is_the_shape_moved_down_and_right_with_its_alpha_scaled() {
+    fn a_shadow_is_the_shape_swept_down_and_right_with_its_alpha_scaled() {
         let mut verts = Vec::new();
         let mut quads = QuadBuilder::new(&mut verts, 100.0, 100.0, 5.0, SHADOW);
         quads.rect(rect(0.0), [1.0, 1.0, 1.0, 0.5]);
         quads.finish();
-        let (shadow, shape) = (verts[0], verts[6]);
-        assert!((shadow.pos[0] - shape.pos[0] - 0.1).abs() < 1e-6);
-        assert!((shape.pos[1] - shadow.pos[1] - 0.1).abs() < 1e-6);
-        assert!((shadow.color[3] - 0.25).abs() < 1e-6);
+        let rects = recorded_rects(&verts, (100.0, 100.0));
+        let [(shadow, shadow_colour), (shape, _)] = rects[..] else {
+            panic!("a shadow and the shape, got {rects:?}");
+        };
+        // Flush with the shape's top on the right and with its left at the bottom, d = 5 wide:
+        // the L right of and below the shape, and nothing above or left of it.
+        let expected = [shape.x, shape.y, shape.w + 5.0, shape.h + 5.0];
+        for (actual, expected) in [shadow.x, shadow.y, shadow.w, shadow.h]
+            .into_iter()
+            .zip(expected)
+        {
+            assert!(
+                (actual - expected).abs() < 1e-4,
+                "{shadow:?} vs {expected:?}"
+            );
+        }
+        assert!((shadow_colour[3] - 0.25).abs() < 1e-6);
     }
 
     #[test]

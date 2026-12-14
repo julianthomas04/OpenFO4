@@ -12,6 +12,7 @@ use glyphon::{
     SwashCache, TextArea, TextAtlas, TextBounds, TextRenderer, Viewport,
 };
 
+use super::shadow::sweep_steps;
 use crate::rendering::ui_fonts::UiFonts;
 use crate::ui_layout::scaleform_text::{FieldGeometry, VerticalAlign, fit_size};
 use crate::ui_layout::values::Align;
@@ -380,15 +381,21 @@ fn snapped_top(baseline_y: f32, line_y: f32) -> f32 {
     baseline_y.round() - line_y.round()
 }
 
-/// The areas `item` is drawn in when its buffer's top-left corner is at `(left, top)`: its shadow,
-/// then the text. glyphon truncates the top to a whole pixel (the left keeps quarter-pixel bins),
-/// so the shadow's vertical offset is rounded or a small one would be lost.
+/// The areas `item` is drawn in when its buffer's top-left corner is at `(left, top)`: the copies
+/// that sweep its shadow from the text's own place to the shadow offset (see [`sweep_steps`]), then
+/// the text. glyphon truncates the top to a whole pixel (the left keeps quarter-pixel bins), so the
+/// shadow's vertical reach and steps are rounded to whole pixels or a small one would be lost.
 fn placements(index: usize, (left, top): (f32, f32), item: &TextItem) -> Vec<Placed> {
-    let shadow = item.shadow.map(|shadow| Placed {
-        index,
-        left: left + shadow.offset,
-        top: top + shadow.offset.round(),
-        colour: shadow.colour,
+    let shadow = item.shadow.into_iter().flat_map(|shadow| {
+        let across = sweep_steps(shadow.offset);
+        sweep_steps(shadow.offset.round()).flat_map(move |down| {
+            across.clone().map(move |right| Placed {
+                index,
+                left: left + right,
+                top: top + down.round(),
+                colour: shadow.colour,
+            })
+        })
     });
     let text = Placed {
         index,
@@ -396,7 +403,7 @@ fn placements(index: usize, (left, top): (f32, f32), item: &TextItem) -> Vec<Pla
         top,
         colour: item.colour,
     };
-    shadow.into_iter().chain([text]).collect()
+    shadow.chain([text]).collect()
 }
 
 /// The rectangle the lines of `item` cover once shaped.
@@ -437,6 +444,7 @@ pub(super) fn baselines_of(font_system: &mut FontSystem, item: &TextItem) -> Vec
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::rendering::hud::shadow::MAX_SWEEP_STEP_PX;
     use crate::rendering::ui_fonts::test_support as fonts;
     use crate::ui_layout::scaleform_text::FontMetrics;
 
@@ -694,20 +702,45 @@ mod tests {
     }
 
     #[test]
-    fn the_shadow_moves_down_by_the_rounded_offset_and_right_by_the_exact_one() {
-        for offset in [0.84_f32, 1.4, 1.75, 2.5] {
+    fn the_shadow_copies_cover_the_box_to_the_offset_rounded_down_and_exact_right() {
+        for offset in [0.84_f32, 1.4, 1.75, 2.5, 3.2] {
             let mut item = item(None);
             item.shadow = Some(Shadow {
                 offset,
                 colour: [0, 0, 0, 255],
             });
             let placed = placements(7, (10.3, 20.0), &item);
-            let [shadow, text] = placed.as_slice() else {
-                panic!("a shadow and the text, got {} areas", placed.len());
-            };
-            assert_eq!(shadow.top - text.top, offset.round(), "offset {offset}");
-            assert!((shadow.left - text.left - offset).abs() < 1e-4);
-            assert_eq!((shadow.index, text.index), (7, 7));
+            let (text, shadows) = placed.split_last().expect("the text is placed");
+            assert_eq!(text.colour, item.colour);
+            assert!(shadows.iter().all(|copy| copy.colour == [0, 0, 0, 255]));
+            assert!(placed.iter().all(|area| area.index == 7));
+            let mut downs: Vec<f32> = shadows.iter().map(|copy| copy.top - text.top).collect();
+            let mut rights: Vec<f32> = shadows.iter().map(|copy| copy.left - text.left).collect();
+            for steps in [&mut downs, &mut rights] {
+                steps.sort_by(f32::total_cmp);
+                steps.dedup_by(|a, b| (*a - *b).abs() < 1e-4);
+            }
+            assert_eq!(
+                shadows.len(),
+                downs.len() * rights.len(),
+                "every pair: {offset}"
+            );
+            assert_eq!(downs.first(), Some(&0.0));
+            assert_eq!(downs.last(), Some(&offset.round()));
+            assert!(downs.iter().all(|down| down.fract() == 0.0), "{downs:?}");
+            assert!(rights[0].abs() < 1e-4);
+            assert!(
+                (rights[rights.len() - 1] - offset).abs() < 1e-4,
+                "{rights:?}"
+            );
+            for steps in [&downs, &rights] {
+                assert!(
+                    steps
+                        .windows(2)
+                        .all(|pair| pair[1] - pair[0] <= MAX_SWEEP_STEP_PX + 1e-4),
+                    "{steps:?}"
+                );
+            }
         }
     }
 

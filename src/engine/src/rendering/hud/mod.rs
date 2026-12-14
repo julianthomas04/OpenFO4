@@ -1029,6 +1029,24 @@ mod scene_tests {
             .unwrap();
     }
 
+    /// The vertices of one icon and the copies that sweep its shadow by the 3 pixels of the
+    /// synthetic stage's shadow offset at [`FB`]: one per pair of the sweep's steps.
+    fn icon_with_shadow_verts() -> usize {
+        let steps = shadow::sweep_steps(2.0 * shadow::QUAD_OFFSET_STAGE_PX).count();
+        (steps * steps + 1) * 6
+    }
+
+    /// A drawn art quad in framebuffer pixels with its atlas coordinates.
+    type ArtQuad = (quad::PxRect, [f32; 4]);
+
+    /// The icon the last frame drew, and the copies of its shadow, with their atlas coordinates.
+    fn icon_and_shadows(scene: &HudScene) -> (ArtQuad, Vec<ArtQuad>) {
+        let quads = art::recorded_quads(&scene.art_verts, FB);
+        let (icon, shadows) = quads.split_last().expect("an icon");
+        assert!(!shadows.is_empty(), "the icon has a shadow");
+        (*icon, shadows.to_vec())
+    }
+
     fn shows_north(scene: &HudScene) -> bool {
         scene.text_items.iter().any(|item| item.text == "N")
     }
@@ -1038,24 +1056,24 @@ mod scene_tests {
         let mut scene = scene_with_art();
         compose_with_a_marker(&mut scene, HudScope::Full, true);
         assert!(shows_north(&scene));
-        let quads = art::recorded_quads(&scene.art_verts, FB);
-        let [(shadow, _), (icon, _)] = quads.as_slice() else {
-            panic!("a shadow and an icon, got {} quads", quads.len());
-        };
+        let ((icon, _), shadows) = icon_and_shadows(&scene);
         let centre = icon.x + icon.w / 2.0;
         assert!(
             (centre - (320.0 + 10.0 * 2.0) * 2.0).abs() < 1e-3,
             "{centre}"
         );
         let offset = 2.0 * shadow::QUAD_OFFSET_STAGE_PX;
-        assert!((shadow.x - icon.x - offset).abs() < 1e-3, "{shadow:?}");
-        assert!((shadow.y - icon.y - offset).abs() < 1e-3, "{shadow:?}");
+        let (nearest, farthest) = (shadows[0].0, shadows[shadows.len() - 1].0);
+        assert!((nearest.x - icon.x).abs() < 1e-3, "{nearest:?}");
+        assert!((nearest.y - icon.y).abs() < 1e-3, "{nearest:?}");
+        assert!((farthest.x - icon.x - offset).abs() < 1e-3, "{farthest:?}");
+        assert!((farthest.y - icon.y - offset).abs() < 1e-3, "{farthest:?}");
         compose_with_a_marker(&mut scene, HudScope::OverPipboy, true);
         assert!(!shows_north(&scene));
         assert_eq!(scene.art_verts.len(), 0);
         compose_with_a_marker(&mut scene, HudScope::Full, true);
         assert!(shows_north(&scene));
-        assert_eq!(scene.art_verts.len(), 12);
+        assert_eq!(scene.art_verts.len(), icon_with_shadow_verts());
     }
 
     /// A frame facing north with one location marker `bearing_deg` off the view, `distance_units`
@@ -1085,28 +1103,20 @@ mod scene_tests {
     /// The bearing off the view of the synthetic strip's right edge, 2 stage pixels per degree.
     const EDGE_BEARING: f32 = 50.0;
 
-    /// The icon and the shadow quads of the last frame, in framebuffer pixels with their atlas
-    /// coordinates.
-    fn drawn_art(scene: &HudScene) -> Vec<(quad::PxRect, [f32; 4])> {
-        art::recorded_quads(&scene.art_verts, FB)
-    }
-
     #[test]
     fn an_icon_across_the_strip_edge_is_cut_there_and_one_beyond_it_is_not_drawn() {
         let mut scene = scene_with_art();
         compose_snapshot(&mut scene, &snapshot_with_a_marker_at(0.0, 1000.0));
         let edge = bar_right(&scene);
-        let [(_, _), (whole, whole_uv)] = drawn_art(&scene)[..] else {
-            panic!("a shadow and an icon");
-        };
+        let ((whole, whole_uv), _) = icon_and_shadows(&scene);
         assert!(whole.x + whole.w < edge, "inside the strip: {whole:?}");
 
         compose_snapshot(&mut scene, &snapshot_with_a_marker_at(EDGE_BEARING, 1000.0));
-        let [(shadow, _), (cut, cut_uv)] = drawn_art(&scene)[..] else {
-            panic!("a shadow and an icon");
-        };
+        let ((cut, cut_uv), shadows) = icon_and_shadows(&scene);
         assert!((cut.x + cut.w - edge).abs() < 1e-3, "{cut:?}");
-        assert!((shadow.x + shadow.w - edge).abs() < 1e-3, "{shadow:?}");
+        for (shadow, _) in shadows {
+            assert!((shadow.x + shadow.w - edge).abs() < 1e-3, "{shadow:?}");
+        }
         let kept = cut.w / whole.w;
         assert!(
             (kept - 0.5).abs() < 0.25,
@@ -1130,7 +1140,7 @@ mod scene_tests {
             &mut scene,
             &snapshot_with_a_marker_at(10.0, ICON_FADE_START),
         );
-        let (shadow, icon) = scene.art_verts.split_at(6);
+        let (shadow, icon) = scene.art_verts.split_at(scene.art_verts.len() - 6);
         assert!(icon.iter().all(|v| v.alpha == compass_icons::FAR_ALPHA));
         assert!(shadow.iter().all(|v| v.alpha == shadow::ALPHA));
 
@@ -1272,7 +1282,7 @@ mod scene_tests {
         assert_eq!(scene.verts.len(), 0);
         let mut with_icons = scene_with_art();
         compose_with_a_marker(&mut with_icons, HudScope::Full, true);
-        assert_eq!(with_icons.art_verts.len(), 12);
+        assert_eq!(with_icons.art_verts.len(), icon_with_shadow_verts());
         with_icons
             .compose(HudScope::Full, &hidden, false, None, 0.0, 0.0, FB, measure)
             .unwrap();

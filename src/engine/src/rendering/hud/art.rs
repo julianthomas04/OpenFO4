@@ -384,9 +384,9 @@ impl<'a> ArtBuilder<'a> {
     /// drawn while the atlas is not at the layout's scale.
     ///
     /// `alpha` is the opacity of the element, icon and shadow alike; `icon_dim` scales the icon's
-    /// opacity alone, so a dimmed icon keeps its full shadow. The shadow is the icon's quad moved
-    /// by the shadow offset and cut at `clip` like the icon itself; an icon with nothing inside
-    /// `clip` has no shadow either.
+    /// opacity alone, so a dimmed icon keeps its full shadow. The shadow is the icon swept to the
+    /// shadow offset: copies of its quad moved by every pair of [`shadow::sweep_steps`], each cut
+    /// at `clip` like the icon itself; an icon with nothing inside `clip` has no shadow either.
     pub fn frame(
         &mut self,
         frame: ArtFrame,
@@ -431,19 +431,24 @@ impl<'a> ArtBuilder<'a> {
         if self.shadow_offset <= 0.0 {
             return;
         }
-        let moved = PxRect {
-            x: quad.x + self.shadow_offset,
-            y: quad.y + self.shadow_offset,
-            ..quad
-        };
-        if let Some((shadow, shadow_uv)) = crop(moved, uv, clip) {
-            push_quad(
-                &mut self.shadows,
-                shadow.clip_edges(self.target),
-                shadow_uv,
-                alpha * shadow::ALPHA,
-                SHADOW,
-            );
+        let across = shadow::sweep_steps(self.shadow_offset);
+        for down in shadow::sweep_steps(self.shadow_offset) {
+            for right in across.clone() {
+                let moved = PxRect {
+                    x: quad.x + right,
+                    y: quad.y + down,
+                    ..quad
+                };
+                if let Some((shadow, shadow_uv)) = crop(moved, uv, clip) {
+                    push_quad(
+                        &mut self.shadows,
+                        shadow.clip_edges(self.target),
+                        shadow_uv,
+                        alpha * shadow::ALPHA,
+                        SHADOW,
+                    );
+                }
+            }
         }
     }
 
@@ -1058,17 +1063,38 @@ mod tests {
         verts
     }
 
+    /// The offsets of the shadow copies [`drawn_with_shadow`] and [`drawn_clipped`] sweep with
+    /// their offset of 2 pixels, rows first: every pair of the sweep's steps.
+    fn swept_offsets() -> Vec<(f32, f32)> {
+        let steps: Vec<f32> = shadow::sweep_steps(SHADOW_OFFSET).collect();
+        steps
+            .iter()
+            .flat_map(|&down| steps.iter().map(move |&right| (right, down)))
+            .collect()
+    }
+
     #[test]
-    fn every_shadow_is_drawn_before_every_icon_and_is_the_icon_moved_down_and_right_in_black() {
-        let verts = drawn_with_shadow(2.0, 0.5);
-        assert_eq!(verts.len(), 24);
-        let (shadows, icons) = verts.split_at(12);
-        assert!(shadows.iter().all(|vertex| vertex.colour_weight == 0.0));
-        assert!(icons.iter().all(|vertex| vertex.colour_weight == 1.0));
-        for (shadow, icon) in shadows.iter().zip(icons) {
-            assert!((shadow.pos[0] - icon.pos[0] - 2.0 / 1280.0 * 2.0).abs() < 1e-6);
-            assert!((icon.pos[1] - shadow.pos[1] - 2.0 / 720.0 * 2.0).abs() < 1e-6);
-            assert_eq!(shadow.uv, icon.uv);
+    fn every_shadow_is_drawn_before_every_icon_and_is_the_icon_swept_down_and_right_in_black() {
+        let verts = drawn_with_shadow(SHADOW_OFFSET, 0.5);
+        let copies = swept_offsets();
+        let quads = recorded_quads(&verts, (1280, 720));
+        assert_eq!(quads.len(), 2 * copies.len() + 2);
+        let (shadows, icons) = quads.split_at(2 * copies.len());
+        let (shadow_verts, icon_verts) = verts.split_at(shadows.len() * 6);
+        assert!(
+            shadow_verts
+                .iter()
+                .all(|vertex| vertex.colour_weight == 0.0)
+        );
+        assert!(icon_verts.iter().all(|vertex| vertex.colour_weight == 1.0));
+        for (icon, icon_copies) in icons.iter().zip(shadows.chunks(copies.len())) {
+            for (&(right, down), (copy, uv)) in copies.iter().zip(icon_copies) {
+                assert_rect(
+                    *copy,
+                    [icon.0.x + right, icon.0.y + down, icon.0.w, icon.0.h],
+                );
+                assert_eq!(*uv, icon.1);
+            }
         }
     }
 
@@ -1076,7 +1102,8 @@ mod tests {
     fn a_shadow_is_as_opaque_as_its_icon_and_no_more() {
         for alpha in [1.0, 0.4] {
             let verts = drawn_with_shadow(2.0, alpha);
-            assert!(verts[..12].iter().all(|vertex| vertex.alpha == alpha));
+            let (shadows, _) = verts.split_at(verts.len() - 12);
+            assert!(shadows.iter().all(|vertex| vertex.alpha == alpha));
         }
     }
 
@@ -1086,10 +1113,10 @@ mod tests {
     }
 
     /// What one frame at the stage centre draws against a clip with a [`SHADOW_OFFSET`] shadow:
-    /// the quads of the shadow and the icon with their atlas coordinates (`None` for a part not
-    /// drawn) and all vertices.
+    /// the quads of the shadow's copies and of the icon with their atlas coordinates (no copy and
+    /// `None` for a part not drawn) and all vertices.
     struct Drawn {
-        shadow: Option<(PxRect, [f32; 4])>,
+        shadows: Vec<(PxRect, [f32; 4])>,
         icon: Option<(PxRect, [f32; 4])>,
         verts: Vec<ArtVertex>,
     }
@@ -1106,13 +1133,12 @@ mod tests {
         builder.frame(frame, (640.0, 360.0), 1.0, icon_dim, clip);
         builder.finish();
         let quads = recorded_quads(&verts, (1280, 720));
-        let (shadow, icon) = match quads.as_slice() {
-            [] => (None, None),
-            [shadow, icon] => (Some(*shadow), Some(*icon)),
-            other => panic!("{} quads", other.len()),
+        let (shadows, icon) = match quads.split_last() {
+            None => (Vec::new(), None),
+            Some((icon, shadows)) => (shadows.to_vec(), Some(*icon)),
         };
         Drawn {
-            shadow,
+            shadows,
             icon,
             verts,
         }
@@ -1142,27 +1168,30 @@ mod tests {
     fn a_frame_wholly_beyond_the_clip_edge_draws_neither_icon_nor_shadow() {
         let whole = drawn_clipped(1.0, WHOLE).icon.unwrap().0;
         let drawn = drawn_clipped(1.0, clip_right_of(whole.x - 1.0));
-        assert_eq!((drawn.icon, drawn.shadow), (None, None));
+        assert_eq!((drawn.icon, drawn.shadows), (None, Vec::new()));
         assert_eq!(drawn.verts, []);
     }
 
     #[test]
-    fn the_shadow_is_cut_at_the_clip_edge_like_the_icon() {
+    fn every_shadow_copy_is_cut_at_the_clip_edge_like_the_icon() {
         let whole = drawn_clipped(1.0, WHOLE);
-        let edge = whole.icon.unwrap().0.x + whole.icon.unwrap().0.w - 1.0;
-        let (shadow, shadow_uv) = drawn_clipped(1.0, clip_right_of(edge)).shadow.unwrap();
-        let (uncut, uncut_uv) = whole.shadow.unwrap();
-        assert_rect(shadow, [uncut.x, uncut.y, edge - uncut.x, uncut.h]);
-        let kept = (edge - uncut.x) / uncut.w;
-        let expected_uv = uncut_uv[0] + (uncut_uv[2] - uncut_uv[0]) * kept;
-        assert!((shadow_uv[2] - expected_uv).abs() < 1e-6, "{shadow_uv:?}");
+        let icon = whole.icon.unwrap().0;
+        let edge = icon.x + icon.w - 1.0;
+        let cut = drawn_clipped(1.0, clip_right_of(edge)).shadows;
+        assert_eq!(cut.len(), swept_offsets().len());
+        for ((shadow, shadow_uv), (uncut, uncut_uv)) in cut.into_iter().zip(whole.shadows) {
+            assert_rect(shadow, [uncut.x, uncut.y, edge - uncut.x, uncut.h]);
+            let kept = (edge - uncut.x) / uncut.w;
+            let expected_uv = uncut_uv[0] + (uncut_uv[2] - uncut_uv[0]) * kept;
+            assert!((shadow_uv[2] - expected_uv).abs() < 1e-6, "{shadow_uv:?}");
+        }
     }
 
     #[test]
     fn dimming_scales_the_icon_alone_and_leaves_its_shadow_at_the_full_opacity_of_the_element() {
         const DIM: f32 = 0.4;
         let verts = drawn_clipped(DIM, WHOLE).verts;
-        let (shadows, icons) = verts.split_at(6);
+        let (shadows, icons) = verts.split_at(verts.len() - 6);
         assert!(icons.iter().all(|vertex| vertex.alpha == DIM));
         assert!(shadows.iter().all(|vertex| vertex.alpha == shadow::ALPHA));
     }
