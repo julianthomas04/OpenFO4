@@ -87,14 +87,31 @@ fn pack_into(sizes: &[(u32, u32)], order: &[usize], width: u32) -> Option<Packin
     })
 }
 
+/// How far a scaled size may lie from a whole number of texels and still be that number. The
+/// bounds pass through a few `f32` multiplications and subtractions (the compass marker scale,
+/// the framebuffer scale), whose rounding error is about 1e-7 of the size, so a few thousandths
+/// of a texel at the largest atlas edge and far less at icon sizes; a thousandth of a texel is
+/// above that and below anything an authored size means.
+const WHOLE_TEXEL_TOLERANCE: f32 = 1e-3;
+
 /// The texels a frame of symbol-local `bounds` (stage pixels) covers at `scale` framebuffer
-/// pixels per stage pixel: its stage size scaled, rounded up to whole texels.
+/// pixels per stage pixel: its stage size scaled, rounded up to whole texels, except that a size
+/// within [`WHOLE_TEXEL_TOLERANCE`] of a whole number is that number.
 pub fn raster_size(bounds: [f32; 4], scale: f32) -> (u32, u32) {
     let [x_min, y_min, x_max, y_max] = bounds;
     (
-        ((x_max - x_min) * scale).ceil() as u32,
-        ((y_max - y_min) * scale).ceil() as u32,
+        whole_texels((x_max - x_min) * scale),
+        whole_texels((y_max - y_min) * scale),
     )
+}
+
+fn whole_texels(size: f32) -> u32 {
+    let nearest = size.round();
+    if (size - nearest).abs() <= WHOLE_TEXEL_TOLERANCE {
+        nearest as u32
+    } else {
+        size.ceil() as u32
+    }
 }
 
 /// One frame to rasterise: its parsed SVG and the clip's symbol-local bounds.
@@ -224,6 +241,18 @@ mod tests {
     fn a_frame_takes_whole_texels_of_its_scaled_stage_size() {
         assert_eq!(raster_size([-10.6, -10.85, 10.6, 10.35], 1.0), (22, 22));
         assert_eq!(raster_size([-10.0, -5.0, 10.0, 5.0], 1.5), (30, 15));
+    }
+
+    #[test]
+    fn a_size_that_is_whole_up_to_float_noise_stays_that_number() {
+        let noisy = 27.000_004_f32;
+        assert_ne!(noisy, 27.0);
+        assert_eq!(raster_size([0.0, 0.0, noisy, noisy], 1.0), (27, 27));
+        assert_eq!(
+            raster_size([0.0, 0.0, 26.999_996, 26.999_996], 1.0),
+            (27, 27)
+        );
+        assert_eq!(raster_size([0.0, 0.0, 27.002, 27.002], 1.0), (28, 28));
     }
 
     const HALF_SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="4" viewBox="-4 -2 8 4"><rect x="-4" y="-2" width="4" height="4" fill="white"/></svg>"#;

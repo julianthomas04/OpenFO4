@@ -971,4 +971,38 @@ mod tests {
             println!("scale {scale}: atlas {:?}", atlas.packing.size);
         }
     }
+
+    #[test]
+    #[ignore = "needs OPENFO4_INSTALL_DIR with the installed art manifest"]
+    fn every_installed_hud_clip_rasters_at_the_marker_height_times_the_scale() {
+        let install = std::env::var(crate::assets::INSTALL_DIR_VAR).expect("OPENFO4_INSTALL_DIR");
+        let root = format!("{install}/{}", crate::assets::layout::ASSETS_DIR);
+        let library = ArtLibrary::load(std::path::Path::new(&root)).unwrap();
+        let types: Vec<u16> = (0..=u16::MAX)
+            .filter(|&marker_type| library.clip(&hud_marker_clip_id(marker_type)).is_some())
+            .collect();
+        let marker_height = crate::rendering::hud::CompassMarkerSettings::original().height();
+        let mut art = HudArt::load(&library, types.iter().copied(), marker_height, &[]).unwrap();
+        let mut ids = vec![String::new(); art.clips.len()];
+        for (id, &clip) in &art.by_id {
+            ids[clip].clone_from(id);
+        }
+        println!("{} marker clips and the player's", types.len());
+        for scale in [1.0, 1.125, 1.25, 1.5, 2.0] {
+            art.prepare(scale).unwrap();
+            let (atlas, _) = art.atlas().unwrap();
+            let expected_rows = (f64::from(marker_height) * f64::from(scale)).ceil() as u32;
+            let off: Vec<(&str, u32)> = art
+                .clips
+                .iter()
+                .enumerate()
+                .flat_map(|(index, clip)| {
+                    std::iter::repeat_n(ids[index].as_str(), clip.frames.len())
+                })
+                .zip(atlas.packing.slots.iter().map(|slot| slot.h))
+                .filter(|&(_, rows)| rows != expected_rows)
+                .collect();
+            assert_eq!(off, [], "clips off {expected_rows} rows at scale {scale}");
+        }
+    }
 }
