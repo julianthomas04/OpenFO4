@@ -55,6 +55,15 @@ impl ContainerCatalog {
         self.containers.get(form_key)
     }
 
+    /// Every open and close sound the records name.
+    pub fn sounds(&self) -> impl Iterator<Item = &str> {
+        self.containers
+            .values()
+            .flat_map(|definition| [&definition.open_sound, &definition.close_sound])
+            .flatten()
+            .map(String::as_str)
+    }
+
     pub(crate) fn len(&self) -> usize {
         self.containers.len()
     }

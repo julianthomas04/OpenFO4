@@ -61,7 +61,7 @@ pub(super) const TEST_DISTANCES: EntranceDistances = EntranceDistances {
 pub(super) const LIVE_PLAY: PlayState = PlayState {
     walking: true,
     phase: Phase::InGame,
-    pipboy_open: false,
+    menu_open: false,
     teleport_pending: false,
 };
 
@@ -78,14 +78,14 @@ pub(super) fn positive_distance(setting: &str, distance: f32) -> anyhow::Result<
 pub(super) struct PlayState {
     pub walking: bool,
     pub phase: Phase,
-    pub pipboy_open: bool,
+    pub menu_open: bool,
     pub teleport_pending: bool,
 }
 
 impl PlayState {
     /// Whether moves count for the edges: also while a load runs or fades in.
     pub(super) fn tracks_position(self) -> bool {
-        self.walking && !self.phase.shows_menu() && !self.pipboy_open
+        self.walking && !self.phase.shows_menu() && !self.menu_open
     }
 
     /// Whether a start may be queued and the prompt shown: only in play, no load pending.
@@ -1186,7 +1186,7 @@ mod tests {
     }
 
     #[test]
-    fn walk_in_is_live_only_while_walking_in_game_with_the_pipboy_closed_and_no_teleport_pending() {
+    fn walk_in_is_live_only_while_walking_in_game_with_no_menu_open_and_no_teleport_pending() {
         let live = LIVE_PLAY;
         assert!(live.walk_in_live());
         for blocked in [
@@ -1207,7 +1207,7 @@ mod tests {
                 ..live
             },
             PlayState {
-                pipboy_open: true,
+                menu_open: true,
                 ..live
             },
             PlayState {
@@ -1220,7 +1220,7 @@ mod tests {
     }
 
     #[test]
-    fn positions_count_while_a_load_runs_or_fades_in_but_not_behind_the_menus_or_the_pipboy() {
+    fn positions_count_while_a_load_runs_or_fades_in_but_not_behind_the_menus() {
         let tracking = LIVE_PLAY;
         for counted in [
             tracking,
@@ -1253,7 +1253,7 @@ mod tests {
                 ..tracking
             },
             PlayState {
-                pipboy_open: true,
+                menu_open: true,
                 ..tracking
             },
         ] {

@@ -192,15 +192,15 @@ pub(super) struct CarryContext {
     pub walk_mode: bool,
     pub gameplay_input: bool,
     pub preview_open: bool,
-    pub pipboy_open: bool,
+    pub menu_open: bool,
 }
 
 impl CarryContext {
-    /// Whether the carry controls drive the player: walk-mode gameplay with neither the Pip-Boy
-    /// nor the loading-screen preview up. The carried body follows the walking player's view,
+    /// Whether the carry controls drive the player: walk-mode gameplay with neither a menu nor
+    /// the loading-screen preview up. The carried body follows the walking player's view,
     /// so outside these nothing may stay carried, charged or held.
     pub(super) fn controls_live(self) -> bool {
-        self.walk_mode && self.gameplay_input && !self.preview_open && !self.pipboy_open
+        self.walk_mode && self.gameplay_input && !self.preview_open && !self.menu_open
     }
 }
 
@@ -1176,12 +1176,12 @@ mod tests {
     }
 
     #[test]
-    fn the_controls_are_live_only_in_walk_mode_gameplay_without_the_pipboy_or_the_preview() {
+    fn the_controls_are_live_only_in_walk_mode_gameplay_without_a_menu_or_the_preview() {
         let live = CarryContext {
             walk_mode: true,
             gameplay_input: true,
             preview_open: false,
-            pipboy_open: false,
+            menu_open: false,
         };
         assert!(live.controls_live());
         for context in [
@@ -1198,7 +1198,7 @@ mod tests {
                 ..live
             },
             CarryContext {
-                pipboy_open: true,
+                menu_open: true,
                 ..live
             },
         ] {

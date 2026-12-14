@@ -138,6 +138,10 @@ impl ContainerMenuScreen {
         &self.screen.hints
     }
 
+    pub fn sounds(&self) -> &super::sounds::ScreenSounds {
+        &self.screen.sounds
+    }
+
     pub fn context(&self) -> &egui::Context {
         &self.ctx
     }

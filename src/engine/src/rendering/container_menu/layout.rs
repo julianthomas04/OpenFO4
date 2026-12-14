@@ -7,6 +7,7 @@
 use egui::Vec2;
 
 use super::hints::{HintKeys, HintLayout};
+use super::sounds::{ScreenSounds, SoundKeys};
 use super::texts::{HeaderTexts, HeaderTextsKeys, WeightText, WeightTextKeys};
 use crate::assets::pipboy_art::FixedArt;
 use crate::rendering::pipboy::pages::inv::entry_text::{CountSuffix, CountSuffixKeys};
@@ -87,6 +88,7 @@ pub struct ContainerMenuKeys {
     pub weight: WeightTextKeys,
     pub count_suffix: CountSuffixKeys,
     pub hints: HintKeys,
+    pub sounds: SoundKeys,
 }
 
 key_check_fields!(ContainerMenuKeys {
@@ -103,6 +105,7 @@ key_check_fields!(ContainerMenuKeys {
     weight,
     count_suffix,
     hints,
+    sounds,
 });
 
 macro_rules! menu_path {
@@ -189,6 +192,7 @@ pub static KEYS: ContainerMenuKeys = ContainerMenuKeys {
         LiteralKey::texts(MOVIE, "ItemListEntry.SetEntryText#(\" (\"+$5)+", 1),
     ),
     hints: HintKeys::of(MOVIE),
+    sounds: SoundKeys::of(MOVIE),
 };
 
 fn validate(layout: &UiLayout) -> Result<(), UiLayoutError> {
@@ -355,6 +359,8 @@ pub struct ContainerMenuLayout {
     pub weight: WeightText,
     pub count_suffix: CountSuffix,
     pub hints: HintLayout,
+    /// The interface sounds by the editor ids the movie names.
+    pub sounds: ScreenSounds,
 }
 
 impl ContainerMenuLayout {
@@ -382,6 +388,7 @@ impl ContainerMenuLayout {
             weight: KEYS.weight.resolve(layout)?,
             count_suffix: KEYS.count_suffix.resolve(layout)?,
             hints: KEYS.hints.resolve(layout)?,
+            sounds: KEYS.sounds.resolve(layout)?,
         })
     }
 

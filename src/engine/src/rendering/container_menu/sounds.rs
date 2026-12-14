@@ -2,7 +2,11 @@
 //! switching to the player's or the container's pane. The names are sound descriptor editor ids;
 //! startup finds their records.
 
+use std::collections::BTreeSet;
+use std::path::Path;
+
 use crate::assets::db::DbClient;
+use crate::audio::OneShotSounds;
 use crate::ui_layout::{LiteralKey, UiLayout, UiLayoutError, key_check_fields};
 
 pub struct SoundKeys {
@@ -77,5 +81,81 @@ impl ScreenSounds {
 
     pub fn all(&self) -> [&str; 3] {
         [&self.focus, &self.to_player, &self.to_container]
+    }
+}
+
+/// The screen's sounds by their records, with every sound record the screen and the containers'
+/// `container_sounds` play readied to play once; none when a record cannot be found or used,
+/// which is reported, and the game runs without these sounds.
+pub fn load_screen_sounds<'a>(
+    db_path: &str,
+    sounds: &ScreenSounds,
+    container_sounds: impl IntoIterator<Item = &'a str>,
+    audio_dir: &Path,
+    seed: u64,
+) -> Option<(ScreenSounds, OneShotSounds)> {
+    let loaded = DbClient::new(db_path).and_then(|db| {
+        let records = sounds.find_records(&db)?;
+        let roots: BTreeSet<String> = records
+            .all()
+            .into_iter()
+            .map(str::to_owned)
+            .chain(container_sounds.into_iter().map(str::to_owned))
+            .collect();
+        let catalog = db.get_sound_catalog(roots.iter().cloned())?;
+        let roots: Vec<&str> = roots.iter().map(String::as_str).collect();
+        let one_shots = OneShotSounds::new(catalog, &roots, "menu sound", audio_dir, seed)?;
+        Ok((records, one_shots))
+    });
+    match loaded {
+        Ok(loaded) => Some(loaded),
+        Err(error) => {
+            tracing::error!("container screen and container sounds are off: {error:#}");
+            None
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::assets::db::test_support::database_with;
+
+    fn named() -> ScreenSounds {
+        ScreenSounds {
+            focus: "TestFocus".to_owned(),
+            to_player: "TestLeft".to_owned(),
+            to_container: "TestRight".to_owned(),
+        }
+    }
+
+    const DESCRIPTORS: &str = "INSERT INTO sound_descriptors (form_key, editor_id) VALUES
+        ('0F0001:Test.esm', 'TestFocus'),
+        ('0F0002:Test.esm', 'TestLeft'),
+        ('0F0003:Test.esm', 'TestRight');";
+
+    #[test]
+    fn the_named_sounds_are_found_by_their_editor_ids() {
+        let db = database_with(DESCRIPTORS);
+
+        assert_eq!(
+            named().find_records(&db).unwrap(),
+            ScreenSounds {
+                focus: "0F0001:Test.esm".to_owned(),
+                to_player: "0F0002:Test.esm".to_owned(),
+                to_container: "0F0003:Test.esm".to_owned(),
+            }
+        );
+    }
+
+    #[test]
+    fn a_sound_the_database_lacks_is_an_error_naming_it() {
+        let db = database_with(
+            "INSERT INTO sound_descriptors (form_key, editor_id) VALUES ('0F0001:Test.esm', 'TestFocus');",
+        );
+
+        let error = named().find_records(&db).unwrap_err();
+
+        assert!(error.to_string().contains("TestLeft"), "{error}");
     }
 }

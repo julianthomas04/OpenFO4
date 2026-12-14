@@ -10,6 +10,7 @@ mod hints;
 pub mod input;
 mod layout;
 mod screen;
+mod sounds;
 mod texts;
 
 use std::path::Path;
@@ -24,6 +25,7 @@ pub use input::ScreenAction;
 use input::{BindingError, KeyBindings};
 pub use layout::LAYOUT_KEYS;
 use screen::ContainerMenuScreen;
+pub use sounds::{ScreenSounds, load_screen_sounds};
 
 use crate::assets::layout as asset_layout;
 use crate::assets::pipboy_art::ArtLibrary;
@@ -84,6 +86,11 @@ impl ContainerMenuOverlay {
             (false, Some(_)) => self.opened_at = None,
             _ => {}
         }
+    }
+
+    /// The interface sounds by the editor ids the movie names.
+    pub fn sounds(&self) -> &ScreenSounds {
+        self.screen.sounds()
     }
 
     /// What a key event asks of the screen.

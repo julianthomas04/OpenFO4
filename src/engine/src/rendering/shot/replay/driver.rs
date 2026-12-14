@@ -168,7 +168,7 @@ impl State {
     /// menus, loading screen preview); the OS cursor capture alone is skipped, since an unattended
     /// shot leaves the cursor free. Returns whether the view turned.
     fn inject_look(&mut self, right_deg: f64, up_deg: f64) -> bool {
-        let look_live = !self.pipboy_open()
+        let look_live = self.open_menu().is_none()
             && self.flow.gameplay_input_enabled()
             && !self.loading_screen_preview_open();
         if look_live {

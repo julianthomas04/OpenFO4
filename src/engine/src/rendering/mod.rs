@@ -978,6 +978,12 @@ pub struct State {
     aimed_container: Option<EntityId>,
     /// Wheel travel not yet a whole step of the quick-loot selection.
     quick_loot_wheel: crate::game_flow::WheelAccumulator,
+    /// The keys that open the transfer screen from the quick-loot list.
+    transfer_keys: Vec<KeyCode>,
+    /// The container screen's interface sounds by record; none while these sounds are off.
+    screen_sounds: Option<container_menu::ScreenSounds>,
+    /// Sound records to play once, queued by input and played by the next update.
+    queued_sounds: Vec<String>,
     vram_last_refresh: Instant,
 
     // Stats
@@ -1170,17 +1176,17 @@ impl State {
         self.sim.apply(SimCommand::TeleportPlayer { pos });
     }
 
-    fn walk_in_play_state(&self, pipboy_open: bool) -> PlayState {
+    fn walk_in_play_state(&self, menu_open: bool) -> PlayState {
         PlayState {
             walking: self.input_mode == InputMode::Walk,
             phase: self.flow.phase(),
-            pipboy_open,
+            menu_open,
             teleport_pending: self.pending_teleport.is_some(),
         }
     }
 
-    fn walk_in_live(&self, pipboy_open: bool) -> bool {
-        self.walk_in_play_state(pipboy_open).walk_in_live()
+    fn walk_in_live(&self, menu_open: bool) -> bool {
+        self.walk_in_play_state(menu_open).walk_in_live()
     }
 
     /// Sprint FOV widening: ramps the additive adjust toward its target.
@@ -1195,9 +1201,9 @@ impl State {
     }
 
     /// Queues the teleport of the walk-in door the player entered, if any.
-    fn sample_walk_in(&mut self, pipboy_open: bool, dt: f32) {
+    fn sample_walk_in(&mut self, menu_open: bool, dt: f32) {
         self.walk_in_fired = None;
-        let play = self.walk_in_play_state(pipboy_open);
+        let play = self.walk_in_play_state(menu_open);
         let feet = self.sim.player_body().map(|body| body.feet);
         let location = player_location(&self.streamer);
         let fired = self.walk_in.step(play, location, feet).map(str::to_owned);
@@ -1360,10 +1366,10 @@ impl State {
             .cloned()
     }
 
-    /// What the walk-in entrance the player stands near shows. `pipboy_open` is the value the
+    /// What the walk-in entrance the player stands near shows. `menu_open` is the value the
     /// frame's walk-in sample used, so both judge the same liveness.
-    fn entrance_near_player(&self, pipboy_open: bool) -> Option<ShownEntrance> {
-        if !self.walk_in_live(pipboy_open) {
+    fn entrance_near_player(&self, menu_open: bool) -> Option<ShownEntrance> {
+        if !self.walk_in_live(menu_open) {
             return None;
         }
         let body = self.sim.player_body()?;
@@ -1483,7 +1489,7 @@ impl State {
             walk_mode: self.input_mode == InputMode::Walk,
             gameplay_input: self.flow.gameplay_input_enabled(),
             preview_open: self.loading_screen_preview_open(),
-            pipboy_open: self.pipboy_open(),
+            menu_open: self.open_menu().is_some(),
         }
     }
 
@@ -1585,12 +1591,16 @@ impl State {
         self.sim.set_aimed_container(aimed);
     }
 
-    /// Whether the quick-loot list shows and takes the inputs that move its selection.
+    /// Whether the quick-loot list shows and takes the inputs that move its selection and open
+    /// the transfer screen: not behind a menu and not while the HUD is hidden.
     fn quick_loot_takes_input(&self) -> bool {
-        self.input_mode == InputMode::Walk
-            && self.flow.gameplay_input_enabled()
-            && !self.pipboy_open()
-            && self.sim.quick_loot().is_some()
+        quick_loot_input::list_takes_input(quick_loot_input::ListContext {
+            walk_mode: self.input_mode == InputMode::Walk,
+            gameplay_input: self.flow.gameplay_input_enabled(),
+            menu_open: self.open_menu().is_some(),
+            hud_visible: self.hud_visible(),
+            list_shown: self.sim.quick_loot().is_some(),
+        })
     }
 
     /// Takes the selected stack of the placed container into the inventory; the sim plays it out
@@ -2073,7 +2083,9 @@ impl State {
             &hud::LAYOUT_KEYS,
             &menu::LAYOUT_KEYS,
             &container_menu::LAYOUT_KEYS,
+            &quick_loot_input::TRANSFER_KEYS,
         ])?;
+        let transfer_keys = quick_loot_input::transfer_key_codes(&ui_layout)?;
         let mut hud = hud::HudRenderer::new(
             &device,
             &queue,
@@ -2457,9 +2469,21 @@ impl State {
             .map_err(StartupError::Containers)?;
         let container_overrides =
             crate::sim::container_overrides::from_env().map_err(StartupError::Containers)?;
+        let container_catalog = Arc::new(container_catalog);
+        let screen_sounds = audio.as_mut().and_then(|audio| {
+            let (records, sounds) = container_menu::load_screen_sounds(
+                &db_path,
+                container_menu.sounds(),
+                container_catalog.sounds(),
+                Path::new(&layout::audio_dir(asset_server.asset_location())),
+                seed_from_clock(),
+            )?;
+            audio.set_one_shot_sounds(sounds);
+            Some(records)
+        });
         sim.install_containers(
             crate::sim::containers::ContainerStore::new(
-                Arc::new(container_catalog),
+                container_catalog,
                 streamer.leveled_lists().unwrap_or_default(),
                 streamer.session_seed(),
             )
@@ -2694,6 +2718,9 @@ impl State {
             aimed_interactible: false,
             aimed_container: None,
             quick_loot_wheel: crate::game_flow::WheelAccumulator::default(),
+            transfer_keys,
+            screen_sounds,
+            queued_sounds: Vec::new(),
             vram_last_refresh: Instant::now(),
             cull_stats,
             gpu_profiler,
@@ -4478,7 +4505,7 @@ impl State {
         self.apply_pipboy_env();
         self.drive_pipboy_capture(dt);
         let open_menu = self.sim.open_menu();
-        let pipboy_open = open_menu == Some(Menu::PipBoy);
+        let menu_open = open_menu.is_some();
         self.sync_menu_session();
         // The world stands still behind a pausing menu: render-side clocks get no time.
         let world_dt = self.sim.world_dt(dt);
@@ -4574,6 +4601,7 @@ impl State {
         // Before a teleport tears the world down, so a dropped item lands in the world the
         // player dropped it in.
         self.drain_inventory_events()?;
+        self.play_queued_sounds()?;
 
         // Apply a load-door activation (E): the same teardown + teleport path as
         // the debug pickers, but the arrival position, grid and facing all come
@@ -4656,7 +4684,7 @@ impl State {
                 // frame counts towards E's hold at its start.
                 self.advance_carry_input(frame_start);
                 self.sim.tick(dt);
-                self.sample_walk_in(pipboy_open, dt);
+                self.sample_walk_in(menu_open, dt);
                 // Until the player has spawned onto the ground the camera
                 // holds its last position (initial load, teleports).
                 if let Some(eye) = self.sim.player_eye() {
@@ -4705,7 +4733,7 @@ impl State {
             tracing::trace!(target: aim_log::AIM_TRACE_TARGET, "{line}");
         }
         self.aimed_interactible = aim.is_interactible();
-        let entrance = self.entrance_near_player(pipboy_open);
+        let entrance = self.entrance_near_player(menu_open);
         self.sync_aimed_container(aim);
         let ordinary = match aim {
             AimTarget::Item { entity, .. } => self.item_prompt_of(entity),
@@ -5295,7 +5323,7 @@ impl State {
     pub fn handle_menu_event(&mut self, menu: Menu, event: &winit::event::WindowEvent) -> bool {
         match menu {
             Menu::PipBoy => self.handle_pipboy_event(event),
-            Menu::Container => false,
+            Menu::Container => self.handle_container_menu_event(event),
         }
     }
 
@@ -5303,6 +5331,107 @@ impl State {
     /// Lets the Pip-Boy track the cursor while it is closed, so it opens knowing the pointer.
     pub fn observe_pipboy_event(&mut self, event: &winit::event::WindowEvent) {
         self.pipboy.observe_window_event(event);
+    }
+
+    /// Offers a pointer or wheel event to the container screen; key events are left to
+    /// [`Self::handle_key`], which takes them the same way from the window and from a replay.
+    fn handle_container_menu_event(&mut self, event: &winit::event::WindowEvent) -> bool {
+        let Some(snapshot) = self.sim.container_menu() else {
+            return false;
+        };
+        let (consumed, actions) = self.container_menu.handle_window_event(event, &snapshot);
+        for action in actions {
+            self.apply_container_menu_action(action);
+        }
+        consumed
+    }
+
+    /// Opens the transfer screen on the container the quick-loot list looks into, with the
+    /// container's open sound.
+    fn open_container_menu(&mut self) {
+        if let Err(error) = self.sim.open_container_menu() {
+            tracing::debug!("the transfer screen does not open: {error}");
+            return;
+        }
+        let open_sound = self
+            .sim
+            .container_menu()
+            .and_then(|menu| menu.open_sound.map(str::to_owned));
+        self.queue_sound(open_sound);
+    }
+
+    /// Closes the transfer screen with the container's close sound.
+    fn close_container_menu(&mut self) {
+        let close_sound = self
+            .sim
+            .container_menu()
+            .and_then(|menu| menu.close_sound.map(str::to_owned));
+        if self.sim.close_container_menu() {
+            self.queue_sound(close_sound);
+        }
+    }
+
+    /// Carries out what the container screen asks for, with the interface sound the movie plays
+    /// for it: a new selection plays the focus sound, a switch of panes the sound of its side.
+    fn apply_container_menu_action(&mut self, action: container_menu::ScreenAction) {
+        use container_menu::ScreenAction;
+        let sounds = self.screen_sounds.clone();
+        let sound = |pick: fn(&container_menu::ScreenSounds) -> &String| {
+            sounds.as_ref().map(|sounds| pick(sounds).clone())
+        };
+        match action {
+            ScreenAction::Move(step) => {
+                if self.sim.move_container_menu_selection(step) {
+                    self.queue_sound(sound(|sounds| &sounds.focus));
+                }
+            }
+            ScreenAction::PointAt(pane, row) => {
+                if self.sim.point_container_menu_at(pane, row) {
+                    self.queue_sound(sound(|sounds| &sounds.focus));
+                }
+            }
+            ScreenAction::SwitchTo(pane) => {
+                if self.sim.switch_container_menu_pane(pane) {
+                    self.queue_sound(match pane {
+                        crate::sim::container_menu::Pane::Player => {
+                            sound(|sounds| &sounds.to_player)
+                        }
+                        crate::sim::container_menu::Pane::Container => {
+                            sound(|sounds| &sounds.to_container)
+                        }
+                    });
+                }
+            }
+            ScreenAction::Transfer => match self.sim.transfer_container_menu_selection() {
+                Ok(_) => {}
+                Err(error @ crate::sim::container_menu::ContainerMenuError::EmptyPane(_)) => {
+                    tracing::debug!("container screen transfer ignored: {error}");
+                }
+                Err(error) => {
+                    tracing::error!("container screen transfer failed, nothing changed: {error}");
+                }
+            },
+            ScreenAction::Close => self.close_container_menu(),
+            ScreenAction::Inactive(role) => {
+                tracing::debug!("container screen: {role:?} is not built yet");
+            }
+        }
+    }
+
+    fn queue_sound(&mut self, descriptor: Option<String>) {
+        self.queued_sounds.extend(descriptor);
+    }
+
+    /// Plays the queued sound records once each. An audio error is fatal, as for item sounds.
+    fn play_queued_sounds(&mut self) -> Result<(), AudioError> {
+        let queued = std::mem::take(&mut self.queued_sounds);
+        let Some(audio) = &mut self.audio else {
+            return Ok(());
+        };
+        for descriptor in queued {
+            audio.play_sound_once(&descriptor)?;
+        }
+        Ok(())
     }
 
     fn handle_pipboy_event(&mut self, event: &winit::event::WindowEvent) -> bool {
@@ -5431,6 +5560,12 @@ impl State {
             self.handle_menu_key(code, is_pressed, is_repeat);
             return;
         }
+        if self.open_menu() == Some(Menu::Container) {
+            if let Some(action) = self.container_menu.key_action(code, is_pressed, is_repeat) {
+                self.apply_container_menu_action(action);
+            }
+            return;
+        }
         if let Some(open) = pipboy::input::open_key_press(code, is_pressed, is_repeat)
             .filter(|_| !self.pipboy_open())
         {
@@ -5459,6 +5594,18 @@ impl State {
             // only; the teleport (streamer teardown + player move) needs `asset_server` and runs
             // in `update`, like the debug pickers.
             self.handle_activate_key(is_pressed, is_repeat, is_synthetic);
+        } else if self.transfer_keys.contains(&code)
+            && quick_loot_input::opens_transfer(
+                quick_loot_input::KeyEvent {
+                    pressed: is_pressed,
+                    repeat: is_repeat,
+                    synthetic: is_synthetic,
+                },
+                self.sim.carried().is_some(),
+                self.quick_loot_takes_input(),
+            )
+        {
+            self.open_container_menu();
         } else if code == KeyCode::KeyR && self.input_mode == InputMode::Walk {
             self.handle_throw_key(is_pressed, is_repeat, is_synthetic);
         } else if let Some(step) =
