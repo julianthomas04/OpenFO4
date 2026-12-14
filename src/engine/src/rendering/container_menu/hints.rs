@@ -259,15 +259,22 @@ pub struct HintInputs {
     pub quantity_open: bool,
 }
 
-/// Whether a hint shows, the reading of the movie's hint handling in its loot mode. No hint is
-/// ever greyed out: the movie assigns no constant to any hint's `ButtonDisabled`, whose data
-/// starts `false` (measured in the original, job 20261214-0953-cl_xfer_keys: nothing dimmed in
-/// either pane's focus, take all neither with the container empty). While the quantity menu is
-/// open only its accept and cancel hints show. Otherwise the equip hint shows only while its
-/// action applies: `UpdateButtonHints` sets its `ButtonVisible`, not its `ButtonDisabled`
-/// (measured: no T hint with ammo selected on the player's pane nor on the container's pane);
-/// every other hint shows as created. Assumption, unmeasured: the equip hint with an equippable
-/// or equipped stack selected and with junk carried.
+/// Whether a hint shows in the movie's loot mode.
+///
+/// No hint is greyed out. Measured in the original, job 20261214-0953-cl_xfer_keys, in two
+/// states: nothing dimmed with the container's pane focused, nor with the player's focused and
+/// the container empty, the take all hint included. The document holds no constant for any
+/// hint's `ButtonDisabled`, which settles nothing: it records constants only, not values the
+/// script computes.
+///
+/// The equip hint: read from the document, `UpdateButtonHints` sets its `ButtonVisible`
+/// (`ContainerMenu.UpdateButtonHints#EquipOrStoreButton.ButtonVisible=`) and its label from three
+/// (`#EquipOrStoreButton.ButtonText=`). Assumption, unmeasured: the condition, that it shows
+/// while its action applies; measured in the same job, no T hint with ammo selected on the
+/// player's pane nor with mixed stacks on the container's.
+///
+/// Assumption, unmeasured: while the quantity menu is open only its accept and cancel hints
+/// show; every other hint shows as created.
 pub fn hint_shown(role: HintRole, inputs: HintInputs) -> bool {
     if inputs.quantity_open {
         return matches!(role, HintRole::QuantityAccept | HintRole::QuantityCancel);
