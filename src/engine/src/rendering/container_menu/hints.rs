@@ -350,9 +350,12 @@ pub struct HintInputs {
 ///
 /// The equip hint: read from the document, `UpdateButtonHints` sets its `ButtonVisible`
 /// (`ContainerMenu.UpdateButtonHints#EquipOrStoreButton.ButtonVisible=`) and its label from three
-/// (`#EquipOrStoreButton.ButtonText=`). Assumption, unmeasured: the condition, that it shows
-/// while its action applies; measured in the same job, no T hint with ammo selected on the
-/// player's pane nor with mixed stacks on the container's.
+/// (`#EquipOrStoreButton.ButtonText=`). `PopulateButtonBar` hands the hint to the bar only behind
+/// a branch, while it hands the other nine over always: read by the installer's author in the
+/// movie's bytecode, not in the document, whose list of the members handed over
+/// (`ContainerMenu.PopulateButtonBar#$1.push(0)`) records no condition. Assumption, unmeasured:
+/// the condition, here that it shows while its action applies; measured in the same job, no T
+/// hint with ammo selected on the player's pane nor with mixed stacks on the container's.
 ///
 /// Assumption, unmeasured: while the quantity menu is open only its accept and cancel hints
 /// show; every other hint shows as created.
