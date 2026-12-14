@@ -316,12 +316,15 @@ mod tests {
             editor_id: None,
             chance_none,
             flags: 0,
+            chance_none_global: None,
+            max_count: None,
             entries: entries
                 .iter()
                 .map(|&(target, level, count)| LeveledEntryRow {
                     target: target.to_owned(),
                     level,
                     count,
+                    chance_none: 0,
                 })
                 .collect(),
         }

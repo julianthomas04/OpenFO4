@@ -29,6 +29,10 @@ pub struct LeveledFlags {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LeveledList {
     pub chance_none: u8,
+    /// The global that stands for the list's chance none; carried from the row, not applied here.
+    pub chance_none_global: Option<String>,
+    /// The largest count of a roll; carried from the row, not applied here.
+    pub max_count: Option<u32>,
     pub flags: LeveledFlags,
     pub entries: Vec<LeveledEntryRow>,
 }
@@ -45,6 +49,8 @@ impl LeveledLists {
             .map(|row| {
                 let list = LeveledList {
                     chance_none: row.chance_none,
+                    chance_none_global: row.chance_none_global,
+                    max_count: row.max_count,
                     flags: LeveledFlags {
                         all_levels_at_or_below_player: row.flags
                             & FLAG_ALL_LEVELS_AT_OR_BELOW_PLAYER

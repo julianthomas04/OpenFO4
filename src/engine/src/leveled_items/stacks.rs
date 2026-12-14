@@ -165,6 +165,7 @@ mod tests {
             target: target.to_owned(),
             level,
             count,
+            chance_none: 0,
         }
     }
 
@@ -180,6 +181,8 @@ mod tests {
             chance_none,
             flags,
             entries,
+            chance_none_global: None,
+            max_count: None,
         }
     }
 

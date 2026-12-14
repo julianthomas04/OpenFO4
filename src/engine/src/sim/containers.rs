@@ -308,6 +308,7 @@ mod tests {
             target: target.to_owned(),
             level: 1,
             count: 2,
+            chance_none: 0,
         };
         let list = |form_key: &str, chance_none, entries| LeveledItemRow {
             form_key: form_key.to_owned(),
@@ -315,6 +316,8 @@ mod tests {
             chance_none,
             flags: 0,
             entries,
+            chance_none_global: None,
+            max_count: None,
         };
         LeveledLists::from_rows(vec![
             list(PART_LIST, 0, vec![part(SPROCKET), part(COIL)]),
@@ -424,21 +427,26 @@ mod tests {
             editor_id: None,
             chance_none: 0,
             flags: USE_ALL,
+            chance_none_global: None,
+            max_count: None,
             entries: vec![
                 LeveledEntryRow {
                     target: SPROCKET.to_owned(),
                     level: 1,
                     count: 2,
+                    chance_none: 0,
                 },
                 LeveledEntryRow {
                     target: COIL.to_owned(),
                     level: 1,
                     count: 1,
+                    chance_none: 0,
                 },
                 LeveledEntryRow {
                     target: SPROCKET.to_owned(),
                     level: 1,
                     count: 3,
+                    chance_none: 0,
                 },
             ],
         }]);

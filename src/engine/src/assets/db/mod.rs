@@ -860,7 +860,7 @@ impl DbClient {
 
     /// Every leveled item list; errors on the first malformed row, naming the list.
     pub fn get_leveled_items(&self) -> anyhow::Result<Vec<leveled_items::LeveledItemRow>> {
-        leveled_items::LeveledItemRow::list_all(&self.conn)
+        leveled_items::LeveledItemRow::list_all(&self.conn, self.schema)
     }
 
     pub fn get_weather(&self, form_key: &str) -> rusqlite::Result<weather::WeatherRow> {

@@ -124,6 +124,18 @@ mod tests {
     }
 
     #[test]
+    fn the_extra_data_keys_of_an_entry_do_not_fail_the_read() {
+        let catalog = build_container_catalog(&[row(
+            Some(CHEST),
+            Some(
+                r#"[{"item":"0AA001:Test.esm","count":2,"owner":"0D0001:Test.esm","owner_global":"0E0001:Test.esm","owner_rank":3,"condition":0.5}]"#,
+            ),
+        )]);
+
+        assert_eq!(catalog.get(CHEST).unwrap().entries, [entry(GIZMO, 2)]);
+    }
+
+    #[test]
     fn a_record_without_items_is_empty() {
         let catalog = build_container_catalog(&[row(Some(CHEST), None)]);
 

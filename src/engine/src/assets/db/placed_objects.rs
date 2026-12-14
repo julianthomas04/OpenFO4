@@ -1,7 +1,7 @@
 use crate::assets::db::cells::Cell;
 use crate::assets::db::schema::{
     DbSchema, placed_object_item_select_list, placed_object_light_select_list,
-    placed_object_ragdoll_pose_select_list,
+    placed_object_lock_select_list, placed_object_ragdoll_pose_select_list,
 };
 
 pub struct PlacedObject {
@@ -57,6 +57,13 @@ pub struct PlacedObject {
     /// XLIB: the leveled item the ref stands for; `None` when absent or the database predates the
     /// column.
     pub leveled_item: Option<String>,
+    /// XLOC lock level as stored (a byte: 1, 25, 50, 75, 100 for the picking levels, 251..=255 for
+    /// the special levels); `None` when the ref has no lock or the database predates the column.
+    pub lock_level: Option<i64>,
+    /// XLOC key form key; `None` when the ref has no lock or names no key.
+    pub lock_key: Option<String>,
+    /// XLOC flag byte (`LeveledLock` 0x1); `None` when the ref has no lock.
+    pub lock_flags: Option<i64>,
 }
 
 fn row_to_placed_object(row: &rusqlite::Row) -> rusqlite::Result<PlacedObject> {
@@ -93,6 +100,9 @@ fn row_to_placed_object(row: &rusqlite::Row) -> rusqlite::Result<PlacedObject> {
         item_count: row.get(29)?,
         owner: row.get(30)?,
         leveled_item: row.get(31)?,
+        lock_level: row.get(32)?,
+        lock_key: row.get(33)?,
+        lock_flags: row.get(34)?,
     })
 }
 
@@ -128,10 +138,11 @@ fn select_columns(schema: DbSchema, prefix: &str) -> String {
         .collect::<Vec<_>>()
         .join(", ");
     format!(
-        "{base}, {}, {}, {}",
+        "{base}, {}, {}, {}, {}",
         placed_object_light_select_list(schema, prefix),
         placed_object_ragdoll_pose_select_list(schema, prefix),
-        placed_object_item_select_list(schema, prefix)
+        placed_object_item_select_list(schema, prefix),
+        placed_object_lock_select_list(schema, prefix)
     )
 }
 
@@ -179,6 +190,9 @@ impl PlacedObject {
             item_count: Some(item_count),
             owner: None,
             leveled_item: None,
+            lock_level: None,
+            lock_key: None,
+            lock_flags: None,
         }
     }
 
@@ -614,6 +628,55 @@ mod tests {
 
         let keys: Vec<&str> = refs.iter().filter_map(|r| r.form_key.as_deref()).collect();
         assert_eq!(keys, ["OWN", "BASED"]);
+    }
+
+    #[test]
+    fn the_lock_level_key_and_flags_are_read_and_a_ref_without_a_lock_reads_none() {
+        let db = database_with(
+            "INSERT INTO placed_objects
+                (form_key, cell_form_key, base_object, object_type, position_x, position_y, position_z,
+                 rotation_x, rotation_y, rotation_z, lock_level, lock_key, lock_flags)
+             VALUES
+                ('0A:T.esm', 'C1:T.esm', '0B:T.esm', 'PlacedObject', 1, 2, 3, 0, 0, 0, 50, '0K:T.esm', 1),
+                ('0F:T.esm', 'C1:T.esm', '0B:T.esm', 'PlacedObject', 1, 2, 3, 0, 0, 0, NULL, NULL, NULL);",
+        );
+
+        let refs = db.get_placed_objects("C1:T.esm").unwrap();
+
+        let locked = placed(&refs, "0A:T.esm");
+        assert_eq!(locked.lock_level, Some(50));
+        assert_eq!(locked.lock_key.as_deref(), Some("0K:T.esm"));
+        assert_eq!(locked.lock_flags, Some(1));
+        let open = placed(&refs, "0F:T.esm");
+        assert_eq!(
+            (open.lock_level, open.lock_key.clone(), open.lock_flags),
+            (None, None, None)
+        );
+    }
+
+    #[test]
+    fn a_database_without_the_lock_columns_still_loads_with_no_lock_known() {
+        let db = database_with(
+            "ALTER TABLE placed_objects DROP COLUMN lock_level;
+             ALTER TABLE placed_objects DROP COLUMN lock_key;
+             ALTER TABLE placed_objects DROP COLUMN lock_flags;
+             INSERT INTO placed_objects (form_key, cell_form_key, base_object, object_type,
+                 position_x, position_y, position_z, rotation_x, rotation_y, rotation_z)
+             VALUES ('0A:T.esm', 'C1:T.esm', '0B:T.esm', 'PlacedObject', 1, 2, 3, 0, 0, 0);",
+        );
+
+        let refs = db.get_placed_objects("C1:T.esm").unwrap();
+
+        assert!(!db.schema().placed_object_lock_columns_present);
+        assert_eq!(refs.len(), 1);
+        assert_eq!(
+            (
+                refs[0].lock_level,
+                refs[0].lock_key.clone(),
+                refs[0].lock_flags
+            ),
+            (None, None, None)
+        );
     }
 
     #[test]

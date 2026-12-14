@@ -11,6 +11,7 @@ fn entry(target: &str, level: u32, count: u32) -> LeveledEntryRow {
         target: target.to_owned(),
         level,
         count,
+        chance_none: 0,
     }
 }
 
@@ -21,6 +22,8 @@ fn row(key: &str, chance_none: u8, flags: u8, entries: Vec<LeveledEntryRow>) -> 
         chance_none,
         flags,
         entries,
+        chance_none_global: None,
+        max_count: None,
     }
 }
 
