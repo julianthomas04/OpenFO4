@@ -54,6 +54,9 @@ pub struct BodyView {
     pub yaw: f32,
     /// Radians, positive looks up.
     pub pitch: f32,
+    /// How far the player's stance puts the eye below the standing height, engine units. The
+    /// animated camera bone sits that much lower in the stance's clips, which the eye already is.
+    pub eye_drop: f32,
 }
 
 /// Where the view is while it follows the animated `Camera` bone, in engine space.
@@ -73,34 +76,13 @@ pub struct FollowedView {
     pub camera_control: f32,
 }
 
-/// The model-space camera bone a body is anchored by while it leads the view: the animated bone
-/// of the frame the leading began, so the view does not jump when it starts.
-#[derive(Clone, Copy, Debug, Default)]
-pub(super) struct ViewAnchor(Option<Mat4>);
-
-impl ViewAnchor {
-    fn continue_from(&mut self, previous: &Self) {
-        *self = *previous;
-    }
-
-    /// The bone the body is placed by this frame, given the `animated` one.
-    pub(super) fn resolve(&mut self, animated: Mat4, leads_view: bool) -> Mat4 {
-        if leads_view {
-            *self.0.get_or_insert(animated)
-        } else {
-            self.0 = None;
-            animated
-        }
-    }
-}
-
 /// The body as shown this frame.
 #[derive(Clone, Copy, Debug)]
 pub struct ShownBody<'a> {
     /// The pose and place attachments follow.
     pub carrier: CarrierPose<'a>,
-    /// The view on the animated camera bone, while the body was asked to lead the view.
-    pub camera: Option<FollowedView>,
+    /// The view on the animated camera bone.
+    pub camera: FollowedView,
 }
 
 /// The first-person body, loaded once and added to a `CharacterSystem` while shown.
@@ -109,7 +91,8 @@ pub struct FirstPersonBody {
     id: Option<CharacterId>,
     camera: JointIndex,
     camera_control: JointIndex,
-    anchor: ViewAnchor,
+    /// The camera bone's model-space pose in the skeleton's rest pose.
+    rest_camera: Mat4,
     local: Vec<Trs>,
     model: Vec<Mat4>,
 }
@@ -143,11 +126,11 @@ impl FirstPersonBody {
         Ok(Self {
             local: rig.skeleton.rest_pose().to_vec(),
             model: rig.rest_model_pose().to_vec(),
+            rest_camera: rig.rest_model_pose()[usize::from(camera)],
             rig,
             id: None,
             camera,
             camera_control,
-            anchor: ViewAnchor::default(),
         })
     }
 
@@ -157,15 +140,14 @@ impl FirstPersonBody {
     }
 
     /// Shows the body in `local_pose` (the first joints of the rig, the rest at rest), facing and
-    /// pitched like the view. Its animated `Camera` bone sits at the eye; while it `leads_view`,
-    /// the bone as it was when the leading began sits there instead and the animated bone gives
-    /// the view, as the original's camera follows the arm raising the Pip-Boy.
+    /// pitched like the view. The `Camera` bone at rest sits at the eye and the animated bone
+    /// gives the view, as the original's camera follows the arm in every clip (the Pip-Boy's raise,
+    /// the draw and the holster, the gaits).
     pub fn show(
         &mut self,
         system: &mut CharacterSystem,
         local_pose: &[Trs],
         view: &BodyView,
-        leads_view: bool,
     ) -> Result<ShownBody<'_>, BodyError> {
         let joints = self.local.len();
         if local_pose.len() > joints {
@@ -176,9 +158,13 @@ impl FirstPersonBody {
         }
         self.local[..local_pose.len()].copy_from_slice(local_pose);
         local_to_model(&self.rig.skeleton, &self.local, &mut self.model)?;
-        let animated = self.model[usize::from(self.camera)];
-        let anchor = self.anchor.resolve(animated, leads_view);
-        let transform = view_transform(view, anchor);
+        let camera_control = self.local[usize::from(self.camera_control)].translation.y;
+        let (transform, camera) = followed_view(
+            view,
+            self.rest_camera,
+            self.model[usize::from(self.camera)],
+            camera_control,
+        );
         let id = match self.id {
             Some(id) => id,
             None => *self
@@ -193,17 +179,8 @@ impl FirstPersonBody {
                 model_pose: &self.model,
                 transform,
             },
-            camera: leads_view.then(|| FollowedView {
-                pose: followed_camera(transform, animated, anchor),
-                camera_control: self.local[usize::from(self.camera_control)].translation.y,
-            }),
+            camera,
         })
-    }
-
-    /// Continues the view of `previous` as if it were still shown: a body that replaces one while
-    /// the view follows the arm must keep that arm's anchor, or the view jumps.
-    pub fn continue_view_of(&mut self, previous: &Self) {
-        self.anchor.continue_from(&previous.anchor);
     }
 
     /// Takes the body out of the character system for good and gives its textures back.
@@ -217,11 +194,33 @@ impl FirstPersonBody {
 
     /// Takes the body out of the character system until it is shown again.
     pub fn hide(&mut self, system: &mut CharacterSystem) {
-        self.anchor = ViewAnchor::default();
         if let Some(id) = self.id.take() {
             system.queue_despawn(id);
         }
     }
+}
+
+/// Where the stance puts the model-space `rest` camera bone: lowered by `eye_drop`, as the clips'
+/// stance offsets lower the animated bone. The view is measured from it.
+pub(super) fn stance_camera(rest: Mat4, eye_drop: f32) -> Mat4 {
+    Mat4::from_translation(Vec3::NEG_Y * eye_drop) * rest
+}
+
+/// The body's world transform for `view`, with the bone at rest in the player's stance at the eye,
+/// and the view on the model-space `animated` camera bone.
+pub(crate) fn followed_view(
+    view: &BodyView,
+    rest_camera: Mat4,
+    animated: Mat4,
+    camera_control: f32,
+) -> (Mat4, FollowedView) {
+    let reference = stance_camera(rest_camera, view.eye_drop);
+    let transform = view_transform(view, reference);
+    let followed = FollowedView {
+        pose: followed_camera(transform, animated, reference),
+        camera_control,
+    };
+    (transform, followed)
 }
 
 /// World transform that puts the model-space `camera` joint at the eye: the model faces its -Z
@@ -259,6 +258,7 @@ mod tests {
                 eye: Vec3::new(100.0, 5.0, -40.0),
                 yaw,
                 pitch,
+                eye_drop: 0.0,
             };
             let transform = view_transform(&view, camera);
             let eye = transform.transform_point3(camera.w_axis.truncate());
@@ -273,31 +273,19 @@ mod tests {
     }
 
     #[test]
-    fn a_new_anchor_takes_the_bone_where_leading_begins_and_keeps_it() {
-        let first = Mat4::from_translation(Vec3::new(0.0, 12.0, 0.0));
-        let later = Mat4::from_translation(Vec3::new(0.0, 12.5, 0.0));
-        let mut anchor = ViewAnchor::default();
-        assert_eq!(anchor.resolve(first, true), first);
-        assert_eq!(anchor.resolve(later, true), first);
-        assert_eq!(anchor.resolve(later, false), later);
-        assert_eq!(
-            anchor.resolve(later, true),
-            later,
-            "leading again starts anew"
+    fn the_stance_lowers_the_reference_camera_by_the_eye_drop_and_leaves_its_turn() {
+        let rest = Mat4::from_rotation_translation(
+            Quat::from_rotation_x(-FRAC_PI_2),
+            Vec3::new(0.3, 12.0, -0.5),
         );
-    }
-
-    #[test]
-    fn an_anchor_taken_over_by_a_replacement_keeps_the_view_where_it_was() {
-        let first = Mat4::from_translation(Vec3::new(0.0, 12.0, 0.0));
-        let later = Mat4::from_translation(Vec3::new(0.0, 12.5, 0.0));
-        let mut old = ViewAnchor::default();
-        old.resolve(first, true);
-
-        let mut replacement = ViewAnchor::default();
-        replacement.continue_from(&old);
-
-        assert_eq!(replacement.resolve(later, true), first);
+        let lowered = stance_camera(rest, 4.0);
+        let (_, rotation, position) = lowered.to_scale_rotation_translation();
+        assert!(
+            position.abs_diff_eq(Vec3::new(0.3, 8.0, -0.5), 1e-5),
+            "{position}"
+        );
+        assert!(rotation.abs_diff_eq(Quat::from_rotation_x(-FRAC_PI_2), 1e-5));
+        assert_eq!(stance_camera(rest, 0.0), rest);
     }
 
     fn level_view() -> BodyView {
@@ -305,6 +293,7 @@ mod tests {
             eye: Vec3::new(100.0, 5.0, -40.0),
             yaw: 0.8,
             pitch: 0.0,
+            eye_drop: 0.0,
         }
     }
 
@@ -376,5 +365,63 @@ mod tests {
             look_direction(view.yaw - turn, 0.0)
         );
         assert!(camera.up.abs_diff_eq(Vec3::Y, 1e-5), "{}", camera.up);
+    }
+
+    #[test]
+    fn a_moving_camera_bone_moves_the_view_whatever_the_arm_does() {
+        let rest = Mat4::from_translation(Vec3::new(0.0, 12.0, 0.0));
+        let turn = 0.02;
+        let animated =
+            Mat4::from_rotation_translation(Quat::from_rotation_x(turn), Vec3::new(0.0, 12.0, 0.0));
+        let view = level_view();
+        let (_, followed) = followed_view(&view, rest, animated, 0.0);
+        assert!(
+            followed
+                .pose
+                .forward
+                .abs_diff_eq(look_direction(view.yaw, turn), 1e-5),
+            "{} vs {}",
+            followed.pose.forward,
+            look_direction(view.yaw, turn)
+        );
+        let (_, resting) = followed_view(&view, rest, rest, 0.0);
+        assert!(
+            resting
+                .pose
+                .forward
+                .abs_diff_eq(look_direction(view.yaw, 0.0), 1e-5)
+        );
+    }
+
+    #[test]
+    fn a_bone_lowered_by_the_stance_leaves_the_view_at_the_eye() {
+        let rest = Mat4::from_translation(Vec3::new(0.0, 12.0, 0.0));
+        let sneaking = BodyView {
+            eye_drop: 4.0,
+            ..level_view()
+        };
+        let lowered = Mat4::from_translation(Vec3::new(0.0, 8.0, 0.0));
+        let (_, followed) = followed_view(&sneaking, rest, lowered, 0.0);
+        assert!(
+            followed.pose.eye.abs_diff_eq(sneaking.eye, 1e-4),
+            "{}",
+            followed.pose.eye
+        );
+    }
+
+    #[test]
+    fn a_bone_still_rising_to_the_standing_height_while_the_stance_is_standing_lifts_the_view() {
+        let rest = Mat4::from_translation(Vec3::new(0.0, 12.0, 0.0));
+        let halfway = Mat4::from_translation(Vec3::new(0.0, 10.0, 0.0));
+        let view = level_view();
+        let (_, followed) = followed_view(&view, rest, halfway, 0.0);
+        assert!(
+            followed
+                .pose
+                .eye
+                .abs_diff_eq(view.eye - Vec3::Y * 2.0, 1e-4),
+            "{}",
+            followed.pose.eye
+        );
     }
 }

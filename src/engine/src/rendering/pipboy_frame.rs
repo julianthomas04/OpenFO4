@@ -43,15 +43,15 @@ const FIRST_PERSON_FOV_RANGE: std::ops::RangeInclusive<f32> = 1.0..=179.0;
 
 /// The vertical field of view, in degrees, the first-person meshes (the viewmodel pass) are drawn
 /// with: [`FIRST_PERSON_MESH_FOV_BASE`], moved by the clips' `Camera Control` channel while the
-/// view follows the arm (it ramps to -5.59 over the Pip-Boy's raise and back over the lower), and
-/// by the sprint widening otherwise. The world keeps its own field of view throughout, as
+/// arm leads the field of view (`arm`: the Pip-Boy is anywhere but down; the channel ramps to
+/// -5.59 over its raise and back over the lower), and by the sprint widening otherwise. The world keeps its own field of view throughout, as
 /// vanilla's background does (capture `game-harness_selfanim-pipboy-timing-capture.md`: no change
 /// of scale while it is visible), and so does not move the meshes' when its setting differs.
 pub(super) fn viewmodel_vertical_fov_degrees(
     sprint_fov_adjust_beth: f32,
-    followed: Option<&FollowedView>,
+    arm: Option<&FollowedView>,
 ) -> f32 {
-    let fov = match followed {
+    let fov = match arm {
         Some(view) => {
             FIRST_PERSON_MESH_FOV_BASE + FIRST_PERSON_FOV_PER_CAMERA_CONTROL * view.camera_control
         }
@@ -109,8 +109,9 @@ pub(super) fn follow_wrist(
 ) -> WristView {
     aim_camera(camera, followed.map(|view| view.pose));
     camera.fovy = frame.world_vertical_fov_degrees;
+    let arm_leads_fov = followed.filter(|_| !frame.presence.is_down());
     let viewmodel_vertical_fov_degrees =
-        viewmodel_vertical_fov_degrees(frame.sprint_fov_adjust_beth, followed);
+        viewmodel_vertical_fov_degrees(frame.sprint_fov_adjust_beth, arm_leads_fov);
     let screen = pipboy_shown(frame.open, frame.presence)
         .then(|| project(camera.view_projection_with_fovy(viewmodel_vertical_fov_degrees)))
         .flatten();
@@ -126,9 +127,9 @@ impl State {
         (open, pipboy_shown(open, self.sim.pipboy_presence()))
     }
 
-    /// After the first-person body is posed: the frame's view takes the animated camera bone while
-    /// the Pip-Boy is anywhere but down, the viewmodel its field of view, and the shown Pip-Boy
-    /// learns where its wrist screen is.
+    /// After the first-person body is posed: the frame's view takes the animated camera bone, the
+    /// viewmodel its field of view (the `Camera Control` channel's while the Pip-Boy is anywhere
+    /// but down), and the shown Pip-Boy learns where its wrist screen is.
     pub(super) fn follow_pipboy_wrist(&mut self, followed: Option<FollowedView>) {
         let (open, _) = self.pipboy_open_and_shown();
         let frame = WristFrame {

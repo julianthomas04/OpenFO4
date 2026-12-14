@@ -216,7 +216,7 @@ impl FirstPersonPlayer {
         if !self.wardrobe.dressed_for.change_to(&wanted) {
             return;
         }
-        let mut body = match self.wardrobe.load_body(gpu, &wanted) {
+        let body = match self.wardrobe.load_body(gpu, &wanted) {
             Ok(body) => body,
             Err(error) => return report_redress_failure(&wanted, &error),
         };
@@ -233,7 +233,6 @@ impl FirstPersonPlayer {
                 .map_err(|error| report_weapon_failure(form_key, &error))
                 .ok()
         });
-        body.continue_view_of(&self.body);
         std::mem::replace(&mut self.body, body).retire(characters, gpu);
         std::mem::replace(&mut self.pipboy, pipboy).retire(characters, gpu);
         self.pipboy_screen = screen;
@@ -277,9 +276,8 @@ impl FirstPersonPlayer {
     }
 
     /// Poses the body for this frame from the sim's player pose, looking along `look` (yaw and
-    /// pitch); hides it without a look (free camera) or without a placed player. While the
-    /// Pip-Boy is anywhere but down, returns the view on the animated camera bone and the
-    /// channel keying the first-person field of view.
+    /// pitch); hides it without a look (free camera) or without a placed player. Returns the
+    /// view on the animated camera bone and the channel keying the first-person field of view.
     pub fn sync(
         &mut self,
         characters: &mut CharacterSystem,
@@ -298,13 +296,17 @@ impl FirstPersonPlayer {
         }
         let view = look
             .zip(sim.player_eye())
-            .map(|((yaw, pitch), eye)| BodyView { eye, yaw, pitch });
-        let leads_view = !sim.pipboy_presence().is_down();
+            .map(|((yaw, pitch), eye)| BodyView {
+                eye,
+                yaw,
+                pitch,
+                eye_drop: sim.player_eye_drop(),
+            });
         let (Some(view), Some(pose)) = (view, sim.player_pose(&mut self.pose)) else {
             self.hide(characters);
             return None;
         };
-        let shown = match self.body.show(characters, pose, &view, leads_view) {
+        let shown = match self.body.show(characters, pose, &view) {
             Ok(shown) => self
                 .pipboy
                 .show(characters, &shown.carrier)
@@ -325,10 +327,7 @@ impl FirstPersonPlayer {
                 Err(())
             }
         };
-        shown.unwrap_or_else(|()| {
-            self.hide(characters);
-            None
-        })
+        shown.map_err(|()| self.hide(characters)).ok()
     }
 
     /// The Pip-Boy's screen as seen through `view_proj` in a window `window_px` large; `None`

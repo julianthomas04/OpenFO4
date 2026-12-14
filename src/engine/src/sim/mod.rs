@@ -845,6 +845,12 @@ impl SimWorld {
             .then(|| self.player.eye_between_steps(self.interp_alpha()))
     }
 
+    /// How far the player's stance puts the eye below the standing height, in engine units: zero
+    /// standing, the sneak shift sneaking. The first-person camera bone moves by it as well.
+    pub fn player_eye_drop(&self) -> f32 {
+        self.player.eye_drop()
+    }
+
     /// The interpolated body of the player; `None` under the same conditions as
     /// [`player_eye`](Self::player_eye).
     pub fn player_body(&self) -> Option<PlayerBody> {

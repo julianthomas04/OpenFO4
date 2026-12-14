@@ -378,6 +378,11 @@ impl PlayerState {
         self.eye_heights
     }
 
+    /// How far the stance puts the eye below the standing height.
+    pub(super) fn eye_drop(&self) -> f32 {
+        self.eye_heights.standing() - self.eye_heights.above_soles(self.crouching)
+    }
+
     /// Eye position at the last fixed step.
     pub(super) fn eye(&self) -> Vec3 {
         self.eye_between_steps(1.0)

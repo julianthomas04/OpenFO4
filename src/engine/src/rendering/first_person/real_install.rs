@@ -383,9 +383,7 @@ mod raised_pipboy {
     use crate::anim::actor::first_person::load_first_person_animation;
     use crate::anim::first_person_eye::{CAMERA_BONE, CAMERA_CONTROL_BONE};
     use crate::anim::pose::local_to_model;
-    use crate::rendering::first_person::body::{
-        BodyView, ViewAnchor, followed_camera, view_transform,
-    };
+    use crate::rendering::first_person::body::{BodyView, followed_view};
     use crate::rendering::pipboy::screen_mapping::{ProjectedScreen, ScreenSurface};
     use crate::sim::pipboy::PipBoyAction;
     use crate::sim::player_anim::PlayerAnimation;
@@ -410,6 +408,8 @@ mod raised_pipboy {
         pub skeleton: crate::anim::skeleton::Skeleton,
         camera: crate::anim::skeleton::JointIndex,
         camera_control: crate::anim::skeleton::JointIndex,
+        /// The model-space `Camera` joint at rest.
+        pub rest_camera: Mat4,
         local: Vec<crate::anim::skeleton::Trs>,
         pub model: Vec<Mat4>,
     }
@@ -442,9 +442,13 @@ mod raised_pipboy {
                 .expect("first-person clip index")
                 .load_rig_skeleton()
                 .expect("first-person skeleton");
+            let camera = skeleton.index_of(CAMERA_BONE).expect("Camera joint");
+            let rest_camera = crate::anim::character_assets::rest_model_pose(&skeleton)
+                .expect("rest pose of the skeleton")[usize::from(camera)];
             Self {
                 sim,
-                camera: skeleton.index_of(CAMERA_BONE).expect("Camera joint"),
+                camera,
+                rest_camera,
                 camera_control: skeleton
                     .index_of(CAMERA_CONTROL_BONE)
                     .expect("Camera Control joint"),
@@ -496,22 +500,21 @@ mod raised_pipboy {
                 eye: arm.eye(),
                 yaw: 0.0,
                 pitch: 0.0,
+                eye_drop: 0.0,
             };
-            let mut anchor = ViewAnchor::default();
-            let mut resolved = None;
+            let mut last = None;
             for step in 0..steps(IDLE_SECONDS + OPEN_SECONDS) {
                 let open = (step == steps(IDLE_SECONDS)).then_some(PipBoyAction::Open);
-                let step = arm.step(open);
-                let leads_view = !step.presence.is_down();
-                resolved = Some((leads_view, anchor.resolve(step.camera, leads_view), step));
+                last = Some(arm.step(open));
             }
-            let (leads_view, anchor, step) = resolved.expect("ticks");
+            let step = last.expect("ticks");
             assert!(
-                leads_view,
+                !step.presence.is_down(),
                 "the Pip-Boy is not raised after {OPEN_SECONDS} s"
             );
-            let transform = view_transform(&view, anchor);
-            let pose = followed_camera(transform, step.camera, anchor);
+            let (transform, followed) =
+                followed_view(&view, arm.rest_camera, step.camera, step.camera_control);
+            let pose = followed.pose;
             let path = full_path(&install.assets, PIPBOY_MODEL);
             let def = RigidAttachmentDef {
                 path: &path,

@@ -32,12 +32,12 @@ pub struct PipBoyCameraTrace {
     /// The dominant active states of the player's graph, from the root down.
     pub graph_states: Vec<Arc<str>>,
     pub clips: Vec<ActiveClip>,
-    /// The followed `Camera` bone's eye minus the player's eye, engine units; `None` while the
-    /// view does not follow it.
+    /// The followed `Camera` bone's eye minus the player's eye, engine units; `None` while no
+    /// first-person body is shown.
     pub camera_offset: Option<Vec3>,
     /// The view's pitch in degrees, positive up.
     pub view_pitch_degrees: f32,
-    /// The `Camera Control` channel; `None` while the view does not follow the arm.
+    /// The `Camera Control` channel; `None` while no first-person body is shown.
     pub camera_control: Option<f32>,
     pub world_vertical_fov_degrees: f32,
     pub viewmodel_vertical_fov_degrees: f32,
