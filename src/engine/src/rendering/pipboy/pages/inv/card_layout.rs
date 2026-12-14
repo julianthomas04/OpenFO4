@@ -25,12 +25,12 @@ pub struct RowKeys {
 }
 
 macro_rules! row_keys {
-    ($class:literal) => {
+    ($movie:expr, $class:literal) => {
         RowKeys {
-            bounds: BoundsKey::new(MOVIE, concat!("[", $class, "]")),
-            background: ShapeKey::new(MOVIE, concat!("[", $class, "]/@1/@1")),
-            label: TextKey::new(MOVIE, concat!("[", $class, "]/Label_tf")),
-            value: TextKey::new(MOVIE, concat!("[", $class, "]/Value_tf")),
+            bounds: BoundsKey::new($movie, concat!("[", $class, "]")),
+            background: ShapeKey::new($movie, concat!("[", $class, "]/@1/@1")),
+            label: TextKey::new($movie, concat!("[", $class, "]/Label_tf")),
+            value: TextKey::new($movie, concat!("[", $class, "]/Value_tf")),
         }
     };
 }
@@ -43,7 +43,7 @@ key_check_fields!(RowKeys {
 });
 
 /// A fixed-height entry: its bounds, background and text fields.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Row {
     bounds: [f32; 4],
     pub background: OutlinedShape,
@@ -160,7 +160,7 @@ key_check_fields!(TimedKeys {
     gap
 });
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Timed {
     pub row: Row,
     pub comparison: Vec2,
@@ -175,7 +175,7 @@ pub struct AmmoKeys {
 
 key_check_fields!(AmmoKeys { row, glyph });
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Ammo {
     pub row: Row,
     pub glyph: Vec2,
@@ -188,7 +188,7 @@ pub struct StandardKeys {
 
 key_check_fields!(StandardKeys { row, comparison });
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Standard {
     pub row: Row,
     pub comparison: Vec2,
@@ -206,7 +206,7 @@ key_check_fields!(DescriptionKeys {
     padding
 });
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Description {
     pub background: Stretch,
     pub label: FieldSpec,
@@ -243,7 +243,7 @@ key_check_fields!(MultiKeys {
     chip
 });
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Chip {
     pub bounds: [f32; 4],
     pub background: OutlinedShape,
@@ -252,7 +252,7 @@ pub struct Chip {
     pub icon: Vec2,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Multi {
     pub label: FieldSpec,
     pub background: Stretch,
@@ -310,7 +310,7 @@ key_check_fields!(ComponentsKeys {
     lead
 });
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Components {
     pub holder: Vec2,
     pub spacing: f32,
@@ -331,18 +331,18 @@ pub struct ComparisonKeys {
 }
 
 macro_rules! glyph_keys {
-    ($better:literal, $best:literal) => {
+    ($movie:expr, $better:literal, $best:literal) => {
         [
             PlacementKey::new(
-                MOVIE,
+                $movie,
                 concat!("[ItemCard_StandardEntry]/Comparison_mc:", $better, "/@1"),
             ),
             PlacementKey::new(
-                MOVIE,
+                $movie,
                 concat!("[ItemCard_StandardEntry]/Comparison_mc:", $better, "/@3"),
             ),
             PlacementKey::new(
-                MOVIE,
+                $movie,
                 concat!("[ItemCard_StandardEntry]/Comparison_mc:", $best, "/@5"),
             ),
         ]
@@ -374,7 +374,7 @@ impl Comparison {
             .any(|(up, down)| (up - down).abs() > GLYPH_TOLERANCE)
         {
             return Err(UiLayoutError::unresolved(
-                MOVIE,
+                keys.negative[1].movie,
                 keys.negative[1].path,
                 "the glyphs of a negative rating sit elsewhere than a positive one's",
             ));
@@ -413,97 +413,115 @@ pub struct CardKeys {
 }
 
 macro_rules! standard_keys {
-    ($class:literal) => {
+    ($movie:expr, $class:literal) => {
         StandardKeys {
-            row: row_keys!($class),
-            comparison: PlacementKey::new(MOVIE, concat!("[", $class, "]/Comparison_mc")),
+            row: row_keys!($movie, $class),
+            comparison: PlacementKey::new($movie, concat!("[", $class, "]/Comparison_mc")),
         }
     };
 }
 
-pub static CARD_KEYS: CardKeys = CardKeys {
-    anchor: PlacementKey::new(MOVIE, "ItemCard_mc"),
-    spacing: NumberKey::new(MOVIE, "Components.ItemCard.ENTRY_SPACING"),
-    multi_spacing: NumberKey::new(MOVIE, "Components.ItemCard_MultiEntry.ENTRY_SPACING"),
-    damage_label: StringKey::new(MOVIE, "Components.ItemCard_MultiEntry.DMG_WEAP_ID"),
-    resist_label: StringKey::new(MOVIE, "Components.ItemCard_MultiEntry.DMG_ARMO_ID"),
-    standard: standard_keys!("ItemCard_StandardEntry"),
-    ammo: AmmoKeys {
-        row: row_keys!("ItemCard_AmmoEntry"),
-        glyph: PlacementKey::new(MOVIE, "[ItemCard_AmmoEntry]/@5"),
-    },
-    timed: TimedKeys {
-        row: row_keys!("Components.ItemCard_TimedEntry"),
-        comparison: PlacementKey::new(MOVIE, "[Components.ItemCard_TimedEntry]/Comparison_mc"),
-        icon: icon_keys!(MOVIE, "[Components.ItemCard_TimedEntry]/TimerIcon_mc"),
-        gap: LiteralKey::new(
-            MOVIE,
-            "Components.ItemCard_TimedEntry.PopulateEntry#((Value_tf.x+Value_tf.getLineMetrics().x)-(TimerIcon_mc.width/2))-",
-            1,
-        ),
-    },
-    description: DescriptionKeys {
-        background: ShapeKey::new(
-            MOVIE,
-            "[Components.ItemCard_DescriptionEntry]/Background_mc/@1",
-        ),
-        label: TextKey::new(MOVIE, "[Components.ItemCard_DescriptionEntry]/Label_tf"),
-        padding: LiteralKey::new(
-            MOVIE,
-            "Components.ItemCard_DescriptionEntry.PopulateEntry#Label_tf.textHeight+",
-            1,
-        ),
-    },
-    multi: MultiKeys {
-        label: TextKey::new(MOVIE, "[Components.ItemCard_MultiEntry]/Label_tf"),
-        background: ShapeKey::new(MOVIE, "[Components.ItemCard_MultiEntry]/Background_mc/@1"),
-        holder: PlacementKey::new(MOVIE, "[Components.ItemCard_MultiEntry]/EntryHolder_mc"),
-        chip: ChipKeys {
-            bounds: BoundsKey::new(MOVIE, "[ItemCard_MultiEntry_Value]"),
-            background: ShapeKey::new(MOVIE, "[ItemCard_MultiEntry_Value]/@1/@1"),
-            value: TextKey::new(MOVIE, "[ItemCard_MultiEntry_Value]/Value_tf"),
-            comparison: PlacementKey::new(MOVIE, "[ItemCard_MultiEntry_Value]/Comparison_mc"),
-            icon: PlacementKey::new(MOVIE, "[ItemCard_MultiEntry_Value]/Icon_mc"),
-        },
-    },
-    components: ComponentsKeys {
-        holder: PlacementKey::new(
-            MOVIE,
-            "[Components.ItemCard_ComponentsEntry]/EntryHolder_mc",
-        ),
-        spacing: NumberKey::new(MOVIE, "Components.ItemCard_ComponentsEntry.ENTRY_SPACING"),
-        text: TextKey::new(
-            MOVIE,
-            "[Components.ItemCard_ComponentEntry_Entry]/textField",
-        ),
-        bounds: BoundsKey::new(MOVIE, "[Components.ItemCard_ComponentEntry_Entry]"),
-        icon: icon_keys!(
-            MOVIE,
-            "[Components.ItemCard_ComponentEntry_Entry]/FavIcon_mc",
-        ),
-        suffix: CountSuffixKeys::new(
-            LiteralKey::texts(
-                MOVIE,
-                "Components.ItemCard_ComponentEntry_Entry.SetEntryText#+$1.count",
-                1,
-            ),
-            LiteralKey::texts(
-                MOVIE,
-                "Components.ItemCard_ComponentEntry_Entry.SetEntryText#(\" (\"+$1.count)+",
-                1,
-            ),
-        ),
-        lead: LiteralKey::new(
-            MOVIE,
-            "Components.ItemCard_ComponentEntry_Entry.SetEntryText#((textField.x+(textField.width/2))+(textField.textWidth/2))+",
-            1,
-        ),
-    },
-    comparison: ComparisonKeys {
-        positive: glyph_keys!("Better", "Best"),
-        negative: glyph_keys!("Worse", "Worst"),
-    },
-};
+impl CardKeys {
+    /// The card's keys in `movie`, whose card instance is the clip at `anchor`: every movie with
+    /// the card draws it from the same `Components.ItemCard_*` symbols.
+    pub const fn of(movie: &'static str, anchor: &'static str) -> Self {
+        Self {
+            anchor: PlacementKey::new(movie, anchor),
+            spacing: NumberKey::new(movie, "Components.ItemCard.ENTRY_SPACING"),
+            multi_spacing: NumberKey::new(movie, "Components.ItemCard_MultiEntry.ENTRY_SPACING"),
+            damage_label: StringKey::new(movie, "Components.ItemCard_MultiEntry.DMG_WEAP_ID"),
+            resist_label: StringKey::new(movie, "Components.ItemCard_MultiEntry.DMG_ARMO_ID"),
+            standard: standard_keys!(movie, "ItemCard_StandardEntry"),
+            ammo: AmmoKeys {
+                row: row_keys!(movie, "ItemCard_AmmoEntry"),
+                glyph: PlacementKey::new(movie, "[ItemCard_AmmoEntry]/@5"),
+            },
+            timed: TimedKeys {
+                row: row_keys!(movie, "Components.ItemCard_TimedEntry"),
+                comparison: PlacementKey::new(
+                    movie,
+                    "[Components.ItemCard_TimedEntry]/Comparison_mc",
+                ),
+                icon: icon_keys!(movie, "[Components.ItemCard_TimedEntry]/TimerIcon_mc"),
+                gap: LiteralKey::new(
+                    movie,
+                    "Components.ItemCard_TimedEntry.PopulateEntry#((Value_tf.x+Value_tf.getLineMetrics().x)-(TimerIcon_mc.width/2))-",
+                    1,
+                ),
+            },
+            description: DescriptionKeys {
+                background: ShapeKey::new(
+                    movie,
+                    "[Components.ItemCard_DescriptionEntry]/Background_mc/@1",
+                ),
+                label: TextKey::new(movie, "[Components.ItemCard_DescriptionEntry]/Label_tf"),
+                padding: LiteralKey::new(
+                    movie,
+                    "Components.ItemCard_DescriptionEntry.PopulateEntry#Label_tf.textHeight+",
+                    1,
+                ),
+            },
+            multi: MultiKeys {
+                label: TextKey::new(movie, "[Components.ItemCard_MultiEntry]/Label_tf"),
+                background: ShapeKey::new(
+                    movie,
+                    "[Components.ItemCard_MultiEntry]/Background_mc/@1",
+                ),
+                holder: PlacementKey::new(movie, "[Components.ItemCard_MultiEntry]/EntryHolder_mc"),
+                chip: ChipKeys {
+                    bounds: BoundsKey::new(movie, "[ItemCard_MultiEntry_Value]"),
+                    background: ShapeKey::new(movie, "[ItemCard_MultiEntry_Value]/@1/@1"),
+                    value: TextKey::new(movie, "[ItemCard_MultiEntry_Value]/Value_tf"),
+                    comparison: PlacementKey::new(
+                        movie,
+                        "[ItemCard_MultiEntry_Value]/Comparison_mc",
+                    ),
+                    icon: PlacementKey::new(movie, "[ItemCard_MultiEntry_Value]/Icon_mc"),
+                },
+            },
+            components: ComponentsKeys {
+                holder: PlacementKey::new(
+                    movie,
+                    "[Components.ItemCard_ComponentsEntry]/EntryHolder_mc",
+                ),
+                spacing: NumberKey::new(movie, "Components.ItemCard_ComponentsEntry.ENTRY_SPACING"),
+                text: TextKey::new(
+                    movie,
+                    "[Components.ItemCard_ComponentEntry_Entry]/textField",
+                ),
+                bounds: BoundsKey::new(movie, "[Components.ItemCard_ComponentEntry_Entry]"),
+                icon: icon_keys!(
+                    movie,
+                    "[Components.ItemCard_ComponentEntry_Entry]/FavIcon_mc",
+                ),
+                suffix: CountSuffixKeys::new(
+                    LiteralKey::texts(
+                        movie,
+                        "Components.ItemCard_ComponentEntry_Entry.SetEntryText#+$1.count",
+                        1,
+                    ),
+                    LiteralKey::texts(
+                        movie,
+                        "Components.ItemCard_ComponentEntry_Entry.SetEntryText#(\" (\"+$1.count)+",
+                        1,
+                    ),
+                ),
+                lead: LiteralKey::new(
+                    movie,
+                    "Components.ItemCard_ComponentEntry_Entry.SetEntryText#((textField.x+(textField.width/2))+(textField.textWidth/2))+",
+                    1,
+                ),
+            },
+            comparison: ComparisonKeys {
+                positive: glyph_keys!(movie, "Better", "Best"),
+                negative: glyph_keys!(movie, "Worse", "Worst"),
+            },
+        }
+    }
+}
+
+/// The card of the Pip-Boy's inventory page.
+pub static CARD_KEYS: CardKeys = CardKeys::of(MOVIE, "ItemCard_mc");
 
 key_check_fields!(CardKeys {
     anchor,
@@ -521,7 +539,7 @@ key_check_fields!(CardKeys {
 });
 
 /// The item card resolved from the layout.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct CardLayout {
     pub anchor: Vec2,
     pub spacing: f32,
@@ -548,8 +566,7 @@ fn local_origin(layout: &UiLayout, key: &PlacementKey) -> Result<Vec2, UiLayoutE
 }
 
 impl CardLayout {
-    pub fn resolve(layout: &UiLayout) -> Result<Self, UiLayoutError> {
-        let keys = &CARD_KEYS;
+    pub fn resolve(layout: &UiLayout, keys: &CardKeys) -> Result<Self, UiLayoutError> {
         let timer_matrix = layout.get(&keys.timed.icon.clip)?.local.matrix;
         let [tx0, _, tx1, _] = layout.get(&keys.timed.icon.bounds)?;
         let [_, entry_top, _, entry_bottom] = layout.get(&keys.components.bounds)?;

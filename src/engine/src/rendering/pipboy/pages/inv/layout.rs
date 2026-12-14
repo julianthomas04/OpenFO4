@@ -252,7 +252,7 @@ impl InventoryLayout {
             item_icons: EntryIcons::resolve(layout, &ITEM_ICONS)?,
             component_icons: EntryIcons::resolve(layout, &COMPONENT_ICONS)?,
             suffix: COUNT_SUFFIX.resolve(layout)?,
-            card: CardLayout::resolve(layout)?,
+            card: CardLayout::resolve(layout, &CARD_KEYS)?,
             doll: DollLayout::resolve(layout)?,
             quantity: QuantityLayout::resolve(layout, &rules)?,
             favourites: FavouritesLayout::resolve(layout, &rules)?,
