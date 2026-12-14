@@ -150,15 +150,14 @@ fn parse_story_event(arguments: &str) -> Result<DebugStoryEvent, DebugCommandErr
     for word in words {
         let (member, value) = word
             .split_once('=')
-            .filter(|(_, value)| !value.is_empty())
             .ok_or_else(|| DebugCommandError::BadMember(word.to_owned()))?;
         let member = member.to_ascii_uppercase();
         match member.as_str() {
-            "K1" => put(&mut event.k1, value.to_owned(), &member)?,
-            "L1" => put(&mut event.l1, value.to_owned(), &member)?,
-            "L2" => put(&mut event.l2, value.to_owned(), &member)?,
-            "R1" => put(&mut event.r1, value.to_owned(), &member)?,
-            "R2" => put(&mut event.r2, value.to_owned(), &member)?,
+            "K1" => put(&mut event.k1, text_member(value, word)?, &member)?,
+            "L1" => put(&mut event.l1, text_member(value, word)?, &member)?,
+            "L2" => put(&mut event.l2, text_member(value, word)?, &member)?,
+            "R1" => put(&mut event.r1, text_member(value, word)?, &member)?,
+            "R2" => put(&mut event.r2, text_member(value, word)?, &member)?,
             "F1" => put(&mut event.f1, form(value)?, &member)?,
             "V1" => put(&mut event.v1, event_value(value)?, &member)?,
             "V2" => put(&mut event.v2, event_value(value)?, &member)?,
@@ -173,6 +172,13 @@ fn put<T>(slot: &mut Option<T>, value: T, member: &str) -> Result<(), DebugComma
         return Err(DebugCommandError::DuplicateMember(member.to_owned()));
     }
     Ok(())
+}
+
+fn text_member(value: &str, word: &str) -> Result<String, DebugCommandError> {
+    if value.is_empty() {
+        return Err(DebugCommandError::BadMember(word.to_owned()));
+    }
+    Ok(value.to_owned())
 }
 
 fn event_value(text: &str) -> Result<i32, DebugCommandError> {
