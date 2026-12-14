@@ -155,7 +155,6 @@ fn a_property_object_answers_native_calls_and_casts_of_its_declared_type() {
 /// A function that calls itself forever keeps a frame per call; the stack must end with an
 /// error at a depth limit instead of growing for as long as the game runs.
 #[test]
-#[ignore = "attack: F4 recursion depth is unbounded"]
 fn unbounded_recursion_ends_the_stack_with_an_error() {
     let builder = script("T")
         .function(func("Recurse").method("Recurse", id("self"), "::nonevar", vec![]))

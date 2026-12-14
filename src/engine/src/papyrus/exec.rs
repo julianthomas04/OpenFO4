@@ -22,6 +22,12 @@ use super::value::{self, ArrayRef, ObjectValue, StructRef, Value};
 /// The documented size limit of arrays created by scripts.
 const MAX_SCRIPT_ARRAY_LENGTH: usize = 128;
 
+/// The frames one stack may hold; a call beyond it ends the stack. A safety limit against
+/// unbounded recursion, not game behaviour: the deepest stack of the game's own scripts in the
+/// real-data run of every handled event holds 8 frames (`OnInit` alone 4), so the limit leaves
+/// 64 times that while a runaway recursion stops before its frames cost noticeable memory.
+const MAX_CALL_DEPTH: usize = 512;
+
 type StepResult = Result<Step, Fatal>;
 
 /// A callee: the function and the instance whose lock and variables it uses.
@@ -560,6 +566,11 @@ impl Machine {
         if function.is_native {
             return self.call_native(stack, &callee, &args, dest, context);
         }
+        if stack.frames.len() >= MAX_CALL_DEPTH {
+            return Err(Fatal(format!(
+                "the call depth limit of {MAX_CALL_DEPTH} frames was reached"
+            )));
+        }
         Self::await_result(stack, dest);
         stack.frames.push(Frame::script(
             callee.function,
@@ -567,6 +578,8 @@ impl Machine {
             callee.self_value,
             args,
         ));
+        let diagnostics = &mut self.diagnostics;
+        diagnostics.deepest_stack = diagnostics.deepest_stack.max(stack.frames.len());
         Ok(Step::Continue)
     }
 

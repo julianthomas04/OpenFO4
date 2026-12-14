@@ -697,6 +697,7 @@ struct RunReport {
     unbound: Tally,
     still_alive: Tally,
     instructions: u64,
+    deepest_stack: usize,
     error_count: u64,
     scripts_with_errors: u64,
     panics: Vec<String>,
@@ -810,6 +811,9 @@ fn run_one(
     }
     let stats = vm.stats();
     report.instructions += stats.instructions_executed;
+    report.deepest_stack = report
+        .deepest_stack
+        .max(vm.machine().diagnostics.deepest_stack);
     report.error_count += stats.errors;
     report.scripts_with_errors += u64::from(stats.errors > 0);
     for (native, count) in &stats.unbound_natives {
@@ -856,6 +860,7 @@ fn print_run(report: &RunReport) {
     println!("scripts: {}", report.scripts);
     println!("attached: {}", report.attached);
     println!("instructions run: {}", report.instructions);
+    println!("deepest stack: {} frames", report.deepest_stack);
     println!(
         "script errors: {} in {} scripts",
         report.error_count, report.scripts_with_errors

@@ -32,6 +32,8 @@ pub(crate) struct Machine {
 pub(crate) struct Diagnostics {
     pub errors: u64,
     pub instructions: u64,
+    /// The most frames a stack has held, to check [`super::exec`]'s call depth limit against.
+    pub deepest_stack: usize,
     /// Calls of native functions without an implementation, by `Script.Function`.
     pub unbound_natives: BTreeMap<String, u64>,
 }
