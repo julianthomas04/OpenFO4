@@ -6,15 +6,18 @@
 //! although nothing integrates. A frozen ragdoll, whose timers are preset so its island sleeps in
 //! its first step, would then miss its gravity-free fold and collapse from its authored pose.
 //!
-//! The invariant: a body that was ready to sleep and is still at rest after the pass keeps its
-//! timer and velocities as it was. A body the pass set moving, such as one a newly inserted
-//! collider overlaps, keeps the pass's result: its push-out velocity must survive, and its timer
-//! stays reset, or the island would sleep it inside the collider at the start of the next step.
-//! So does a body that lost a contact in the pass: rapier strong-wakes the bodies a removed
-//! collider touched (a support unloaded or picked up from under them), and an armed timer given
-//! back would let the island sleep take the body in the air. Contacts the pass found new do not
-//! count: a freshly spawned ragdoll meets its surroundings for the first time in the pass, and an
-//! overlap deep enough to matter is caught by its push-out velocity.
+//! The rule: a body that was ready to sleep keeps its timer and velocities through the pass if it
+//! is still at rest after it and still touches everything it touched before. A body the pass set
+//! moving keeps its push-out velocity and its reset timer, or the island would sleep it inside
+//! the collider; a body that lost a contact keeps the reset rapier's strong wake gave it, or the
+//! island would sleep it in the air. Contacts the pass found new do not count, because a freshly
+//! spawned ragdoll meets its surroundings for the first time in the pass.
+//!
+//! Known limit: the zero-time step pushes a body out of a newly loaded static collider only from
+//! about 0.05 u deep, so a resting body overlapped less than that sleeps inside it. That is
+//! accepted: a body cannot tell a collider that streamed into it from one it was authored
+//! against, and blocking the restore on such overlaps collapses frozen ragdolls near a streaming
+//! border, while a prop a few millimetres inside a wall is not visible.
 
 use std::ops::Range;
 
