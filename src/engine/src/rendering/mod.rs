@@ -457,8 +457,8 @@ enum InputMode {
     Fly,
 }
 
-/// Sprint widens the FOV. The magnitude and ramp rate are feel-tuned against
-/// footage, in Beth FOV degrees.
+/// Sprint widens the FOV. The magnitude and ramp rate are feel-tuned against footage, not
+/// measured, in Beth FOV degrees; the sprint widening of vanilla's world is not captured.
 const SPRINT_FOV_ADJUST: f32 = 10.0;
 const FOV_ADJUST_PER_SEC: f32 = 45.0;
 
@@ -471,11 +471,32 @@ fn player_location(streamer: &WorldStreamer) -> PlayerLocation<'_> {
 }
 
 /// Bethesda INI FOV (horizontal at a 16:9 base, Hor+ scaling) -> the vertical
-/// FOV the projection wants. fDefaultWorldFOV=70 comes out at 43.0° vertical.
+/// FOV the projection wants. fDefault1stPersonFOV=80 comes out at 50.5° vertical.
 fn beth_fov_to_vertical(fov_deg: f32) -> f32 {
     2.0 * ((fov_deg.to_radians() / 2.0).tan() * (9.0 / 16.0))
         .atan()
         .to_degrees()
+}
+
+/// The camera the world starts with, and its base field of view in Bethesda degrees (the value
+/// the sprint widening and texture streaming start from). Needs no GPU, so a test can pin which
+/// setting the world is drawn with.
+fn initial_world_camera(
+    settings: &game_settings::GameSettings,
+    override_beth: Option<f32>,
+    aspect: f32,
+) -> (Camera, f32) {
+    let world_fov_beth = settings.world_fov_beth(override_beth);
+    let camera = Camera {
+        eye: (0.0, 100.0, 0.0).into(),
+        target: (0.0, 100.0, -1.0).into(),
+        up: Vec3::Y,
+        aspect,
+        fovy: beth_fov_to_vertical(world_fov_beth),
+        znear: 0.5,
+        zfar: 100_000.0,
+    };
+    (camera, world_fov_beth)
 }
 
 /// Pressed-state of the walk-mode movement keys plus the FO4-style toggle
@@ -759,8 +780,10 @@ pub struct State {
     grab_input: GrabInput,
     /// Reach and grab hold of the E key, from one source.
     pick: PickSettings,
-    /// Base world FOV in Bethesda convention (horizontal at a 16:9 base),
-    /// from the INI cascade (`fDefaultWorldFOV`).
+    /// Base world FOV in Bethesda convention (horizontal at a 16:9 base) of the walk and fly
+    /// cameras: the INI cascade's `fDefault1stPersonFOV`, or the `OPENFO4_FOV` override. Vanilla
+    /// draws the world with that key in first person and ignores `fDefaultWorldFOV` there; what
+    /// its free camera uses is not captured.
     world_fov_beth: f32,
     /// Additive FOV adjust in Beth degrees, ramped toward its target each
     /// frame, like the vanilla camera's FOV adjust. Sprint widens through this
@@ -1475,20 +1498,12 @@ impl State {
         // Camera. Base FOV comes from the game INI cascade the installer
         // copies (step 2d), validated at startup.
         let overrides = SceneOverrides::from_env()?;
-        let world_fov_beth = overrides.world_fov.unwrap_or(settings.world_fov_beth);
-        tracing::info!(
-            "world FOV {world_fov_beth} ({:.1}° vertical)",
-            beth_fov_to_vertical(world_fov_beth),
+        let (mut camera, world_fov_beth) = initial_world_camera(
+            &settings,
+            overrides.world_fov,
+            Camera::aspect_of(config.width, config.height),
         );
-        let mut camera = Camera {
-            eye: (0.0, 100.0, 0.0).into(),
-            target: (0.0, 100.0, -1.0).into(),
-            up: Vec3::Y,
-            aspect: Camera::aspect_of(config.width, config.height),
-            fovy: beth_fov_to_vertical(world_fov_beth),
-            znear: 0.5,
-            zfar: 100_000.0,
-        };
+        tracing::info!("world FOV {world_fov_beth} ({:.1}° vertical)", camera.fovy,);
 
         let texture_streaming = settings.texture_streaming;
         let mut lighting = LightingState::new(
@@ -5159,6 +5174,7 @@ bUseWaterReflections=0
 [TerrainManager]
 fBlockMaximumDistance=120000.0
 [Interface]
+fDefault1stPersonFOV=85
 fDefaultWorldFOV=75
 fSafeZoneXWide=50.0
 iHUDColorR=51

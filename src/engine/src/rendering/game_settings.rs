@@ -22,7 +22,10 @@ use crate::rendering::water::WaterConfig;
 use crate::rendering::world_streamer::MAX_GRIDS_TO_LOAD;
 use crate::video::MenuVideoSettings;
 
-const WORLD_FOV: IniKey = IniKey::new("Interface", "fDefaultWorldFOV");
+/// The key the world is drawn with in first person: vanilla ignores `fDefaultWorldFOV` there.
+/// Measured for first person only; despite the name this is not a general world angle. A
+/// third-person camera needs its own source (`fDefaultWorldFOV` is the candidate, uncaptured).
+const WORLD_FOV: IniKey = IniKey::new("Interface", "fDefault1stPersonFOV");
 const SAFE_ZONE_X: IniKey = IniKey::new("Interface", "fSafeZoneXWide");
 /// The vertical safe-zone margin the game uses: its INI key is misspelled in every shipped INI
 /// ("fSafeZoneYWid"), so the game's built-in value applies.
@@ -46,8 +49,10 @@ impl SafeZone {
 
 #[derive(Debug, Clone)]
 pub struct GameSettings {
-    /// Horizontal field of view in Bethesda degrees at 16:9.
-    pub world_fov_beth: f32,
+    /// The first-person field of view in Bethesda degrees, horizontal at 16:9 (`fDefault1stPersonFOV`).
+    /// Captures show vanilla draws the world with it in first person and ignores `fDefaultWorldFOV`
+    /// there.
+    pub first_person_fov_beth: f32,
     pub ui_colours: UiColours,
     pub safe_zone: SafeZone,
     pub shadows: ShadowConfig,
@@ -74,6 +79,13 @@ pub struct GameSettings {
 }
 
 impl GameSettings {
+    /// The base field of view of the first-person world camera (walk and fly), in the convention
+    /// of [`Self::first_person_fov_beth`]: `override_beth` when a dev override is given. Not for a
+    /// third-person camera, which has no measured source yet.
+    pub fn world_fov_beth(&self, override_beth: Option<f32>) -> f32 {
+        override_beth.unwrap_or(self.first_person_fov_beth)
+    }
+
     /// Reads the INI cascade the installer copied into `<asset_root>/data`.
     pub fn load(asset_root: &Path) -> Result<Self, IniError> {
         Self::from_ini(&GameIni::load(&asset_root.join(layout::DATA_DIR))?)
@@ -83,7 +95,7 @@ impl GameSettings {
         let shadows = ShadowConfig::from_ini(ini)?;
         let loaded_grid = LoadedGrid::from_ini(ini, MAX_GRIDS_TO_LOAD)?;
         Ok(Self {
-            world_fov_beth: ini.require_valid::<f32>(
+            first_person_fov_beth: ini.require_valid::<f32>(
                 WORLD_FOV,
                 "a number above 0 and below 180",
                 |fov| *fov > 0.0 && *fov < 180.0,
@@ -133,7 +145,7 @@ mod tests {
     #[test]
     fn a_complete_ini_gives_the_settings() {
         let settings = GameSettings::from_ini(&ini_with("")).unwrap();
-        assert!((settings.world_fov_beth - 75.0).abs() < 1e-6);
+        assert!((settings.first_person_fov_beth - 85.0).abs() < 1e-6);
         assert_eq!(settings.loaded_grid.radius(), 3);
         assert_eq!(settings.grass_placement.min_grass_size, 30);
         assert_eq!(settings.texture_streaming.max_anisotropy, 8);
@@ -176,7 +188,7 @@ mod tests {
         let settings = GameSettings::load(root.path()).unwrap();
 
         assert_eq!(settings.texture_streaming.max_anisotropy, 4);
-        assert!((settings.world_fov_beth - 75.0).abs() < 1e-6);
+        assert!((settings.first_person_fov_beth - 85.0).abs() < 1e-6);
     }
 
     #[test]
@@ -189,6 +201,9 @@ mod tests {
     #[test]
     fn dropping_any_one_setting_is_an_error_naming_exactly_that_setting() {
         for key in fixture_keys() {
+            if key == "fDefaultWorldFOV" {
+                continue; // present in every install, read by nothing
+            }
             let error = GameSettings::from_ini(&without(key)).unwrap_err();
             assert!(
                 matches!(&error, IniError::MissingKey { key: missing, .. } if *missing == key),
@@ -198,25 +213,96 @@ mod tests {
     }
 
     #[test]
-    fn the_field_of_view_must_be_a_usable_angle() {
-        for text in [
-            "fDefaultWorldFOV=0\n",
-            "fDefaultWorldFOV=180\n",
-            "fDefaultWorldFOV=-70\n",
-            "fDefaultWorldFOV=NaN\n",
-            "fDefaultWorldFOV=wide\n",
-        ] {
-            let error = GameSettings::from_ini(&ini_with(text)).unwrap_err();
-            assert!(error.to_string().contains("fDefaultWorldFOV"), "{text}");
+    fn the_first_person_field_of_view_must_be_a_usable_angle() {
+        let key = "fDefault1stPersonFOV";
+        for value in ["0", "180", "-70", "NaN", "wide"] {
+            let error = GameSettings::from_ini(&ini_with(&format!("{key}={value}\n"))).unwrap_err();
+            assert!(error.to_string().contains(key), "{key}={value}: {error}");
         }
     }
 
     #[test]
-    fn the_field_of_view_accepts_the_open_interval() {
+    fn the_first_person_field_of_view_accepts_the_open_interval() {
         for fov in [0.5, 70.0, 179.5] {
-            let settings = GameSettings::from_ini(&ini_with(&format!("fDefaultWorldFOV={fov}\n")));
-            assert!((settings.unwrap().world_fov_beth - fov).abs() < 1e-6);
+            let settings =
+                GameSettings::from_ini(&ini_with(&format!("fDefault1stPersonFOV={fov}\n")))
+                    .unwrap();
+            assert!((settings.first_person_fov_beth - fov).abs() < 1e-6);
         }
+    }
+
+    #[test]
+    fn the_world_is_drawn_with_the_first_person_setting_at_16_by_9_and_4_by_3() {
+        let projected = |ini: &str, aspect: f32| {
+            let settings = GameSettings::from_ini(&ini_with(ini)).unwrap();
+            let (camera, _) = crate::rendering::initial_world_camera(&settings, None, aspect);
+            let projection = camera.projection_matrix();
+            let vertical = 2.0 * (1.0 / projection.y_axis.y).atan().to_degrees();
+            let horizontal = 2.0 * (1.0 / projection.x_axis.x).atan().to_degrees();
+            (vertical, horizontal)
+        };
+        let (vertical, horizontal) = projected("fDefault1stPersonFOV=80\n", 16.0 / 9.0);
+        assert!((vertical - 50.54).abs() < 0.01, "{vertical}");
+        assert!((horizontal - 80.0).abs() < 0.01, "{horizontal}");
+
+        let (vertical, horizontal) = projected("fDefault1stPersonFOV=80\n", 4.0 / 3.0);
+        assert!(
+            (vertical - 50.54).abs() < 0.01,
+            "the vertical angle is kept: {vertical}"
+        );
+        assert!((horizontal - 64.4).abs() < 0.1, "{horizontal}");
+    }
+
+    #[test]
+    fn the_world_camera_takes_its_angle_from_the_first_person_key_and_not_from_the_world_key() {
+        let world_fov = |ini: &str, override_beth: Option<f32>| {
+            GameSettings::from_ini(&ini_with(ini))
+                .unwrap()
+                .world_fov_beth(override_beth)
+        };
+        let base = world_fov("", None);
+        assert!((base - 85.0).abs() < 1e-6, "{base}");
+
+        let other_world_key = world_fov("[Display]\nfDefaultWorldFOV=30\n", None);
+        assert_eq!(other_world_key, base);
+
+        let other_first_person_key = world_fov("fDefault1stPersonFOV=63\n", None);
+        assert!((other_first_person_key - 63.0).abs() < 1e-6);
+
+        assert_eq!(world_fov("", Some(55.0)), 55.0);
+    }
+
+    #[test]
+    fn the_initial_world_camera_and_its_base_angle_follow_the_first_person_key() {
+        let build = |ini: &str, override_beth: Option<f32>| {
+            let settings = GameSettings::from_ini(&ini_with(ini)).unwrap();
+            crate::rendering::initial_world_camera(&settings, override_beth, 16.0 / 9.0)
+        };
+        let vertical = crate::rendering::beth_fov_to_vertical;
+
+        let (camera, base) = build("", None);
+        assert!((base - 85.0).abs() < 1e-6, "{base}");
+        assert!(
+            (camera.fovy - vertical(85.0)).abs() < 1e-4,
+            "{}",
+            camera.fovy
+        );
+
+        let (camera, base) = build("[Display]\nfDefaultWorldFOV=30\n", None);
+        assert!((base - 85.0).abs() < 1e-6, "{base}");
+        assert!(
+            (camera.fovy - vertical(85.0)).abs() < 1e-4,
+            "{}",
+            camera.fovy
+        );
+
+        let (camera, base) = build("", Some(55.0));
+        assert_eq!(base, 55.0);
+        assert!(
+            (camera.fovy - vertical(55.0)).abs() < 1e-4,
+            "{}",
+            camera.fovy
+        );
     }
 
     #[test]
