@@ -5536,9 +5536,13 @@ impl State {
                     sim: &mut self.sim,
                     lids: &mut self.animated_objects,
                 };
-                let feedback = self
-                    .container_menu
-                    .handle_key(code, is_pressed, is_repeat, &mut world);
+                let event = container_menu::input::KeyEvent {
+                    code,
+                    pressed: is_pressed,
+                    repeat: is_repeat,
+                    synthetic: is_synthetic,
+                };
+                let feedback = self.container_menu.handle_key(event, &mut world);
                 self.take_container_menu_feedback(feedback);
                 return;
             }

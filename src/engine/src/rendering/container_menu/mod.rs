@@ -47,11 +47,10 @@ use std::sync::Arc;
 
 use egui::Vec2;
 use winit::event::WindowEvent;
-use winit::keyboard::KeyCode;
 
 use controller::LidsOnFrameTime;
 pub use controller::{ScreenFeedback, ScreenNotices, ScreenWorld, clip_seconds};
-use input::{BindingError, KeyBindings};
+use input::{BindingError, KeyBindings, KeyEvent, ScreenKeys};
 pub use layout::LAYOUT_KEYS;
 use screen::ContainerMenuScreen;
 pub use sounds::{ScreenSounds, SoundRecords, load_screen_sounds};
@@ -77,11 +76,11 @@ pub enum ContainerMenuError {
     Keys(#[from] BindingError),
 }
 
-/// The screen as the frame loop sees it: the CPU screen, its key table, its egui renderer and the
+/// The screen as the frame loop sees it: the CPU screen, its keys, its egui renderer and the
 /// interface sounds it plays.
 pub struct ContainerMenuOverlay {
     screen: ContainerMenuScreen,
-    bindings: KeyBindings,
+    keys: ScreenKeys,
     pass: EguiPass,
     /// The frame time since the screen opened, which plays its intro; `None` while it is closed.
     seconds_open: Option<f64>,
@@ -105,7 +104,7 @@ impl ContainerMenuOverlay {
         let fonts = PipBoyFonts::load(Path::new(&asset_layout::fonts_dir(asset_root)))?;
         let screen = ContainerMenuScreen::new(fonts, art_library, layout, colours, safe_zone)?;
         Ok(Self {
-            bindings: KeyBindings::resolve(screen.hints())?,
+            keys: ScreenKeys::new(KeyBindings::resolve(screen.hints())?),
             screen,
             pass: EguiPass::new(device, surface_format),
             seconds_open: None,
@@ -151,8 +150,10 @@ impl ContainerMenuOverlay {
         self.sound_records = records;
     }
 
-    /// Opens the screen on the container the quick-loot list looks into.
+    /// Opens the screen on the container the quick-loot list looks into; the keys pressed before
+    /// are not the screen's.
     pub fn open(&mut self, world: &mut ScreenWorld<'_>) -> ScreenFeedback {
+        self.keys.forget_presses();
         let mut feedback = ScreenFeedback::default();
         controller::open(world, &mut feedback);
         self.follow_lids(&feedback);
@@ -170,19 +171,13 @@ impl ContainerMenuOverlay {
     }
 
     /// Carries out what a key event asks of the open screen.
-    pub fn handle_key(
-        &mut self,
-        code: KeyCode,
-        pressed: bool,
-        repeat: bool,
-        world: &mut ScreenWorld<'_>,
-    ) -> ScreenFeedback {
+    pub fn handle_key(&mut self, event: KeyEvent, world: &mut ScreenWorld<'_>) -> ScreenFeedback {
         let mut feedback = ScreenFeedback::default();
         let quantity_open = world
             .sim
             .container_menu()
             .is_some_and(|menu| menu.quantity.is_some());
-        if let Some(action) = self.bindings.action(code, pressed, repeat, quantity_open) {
+        if let Some(action) = self.keys.action(event, quantity_open) {
             controller::apply(
                 action,
                 self.screen.first_shown(),
