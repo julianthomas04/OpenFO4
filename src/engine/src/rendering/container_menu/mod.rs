@@ -1,0 +1,148 @@
+//! The container transfer screen (`ContainerMenu` in its loot mode): a full-screen 2D overlay
+//! painted with its own egui context over the world, the player's stacks on the left and the
+//! container's on the right. Reads `sim::container_menu::ContainerMenuSnapshot`; what its keys,
+//! pointer and wheel ask for comes out as [`ScreenAction`]s the frame loop applies.
+//!
+//! Not built yet: the item card, filter cycling, take all, sort, equip, inspect and the quantity
+//! menu; the hints of these show as the movie creates them and their keys do nothing.
+
+mod hints;
+pub mod input;
+mod layout;
+mod screen;
+mod texts;
+
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Instant;
+
+use egui::Vec2;
+use winit::event::WindowEvent;
+use winit::keyboard::KeyCode;
+
+pub use input::ScreenAction;
+use input::{BindingError, KeyBindings};
+pub use layout::LAYOUT_KEYS;
+use screen::ContainerMenuScreen;
+
+use crate::assets::layout as asset_layout;
+use crate::assets::pipboy_art::ArtLibrary;
+use crate::rendering::egui_pass::{EguiPass, EguiTarget};
+use crate::rendering::game_settings::SafeZone;
+use crate::rendering::gpu_profiler::{GpuPass, GpuProfiler};
+use crate::rendering::scaleform::fonts::{FontError, PipBoyFonts};
+use crate::rendering::ui_colour::UiColours;
+use crate::sim::container_menu::ContainerMenuSnapshot;
+use crate::ui_layout::{UiLayout, UiLayoutError};
+
+#[derive(Debug, thiserror::Error)]
+pub enum ContainerMenuError {
+    #[error(transparent)]
+    Layout(#[from] UiLayoutError),
+    #[error(transparent)]
+    Fonts(#[from] FontError),
+    #[error("container screen keys: {0}")]
+    Keys(#[from] BindingError),
+}
+
+/// The screen as the frame loop sees it: the CPU screen, its key table and its egui renderer.
+pub struct ContainerMenuOverlay {
+    screen: ContainerMenuScreen,
+    bindings: KeyBindings,
+    pass: EguiPass,
+    opened_at: Option<Instant>,
+}
+
+impl ContainerMenuOverlay {
+    pub fn new(
+        device: &wgpu::Device,
+        surface_format: wgpu::TextureFormat,
+        asset_root: &str,
+        art_library: Arc<ArtLibrary>,
+        layout: Arc<UiLayout>,
+        colours: &UiColours,
+        safe_zone: SafeZone,
+    ) -> Result<Self, ContainerMenuError> {
+        let fonts = PipBoyFonts::load(Path::new(&asset_layout::fonts_dir(asset_root)))?;
+        let screen = ContainerMenuScreen::new(fonts, art_library, layout, colours, safe_zone)?;
+        Ok(Self {
+            bindings: KeyBindings::resolve(screen.hints())?,
+            screen,
+            pass: EguiPass::new(device, surface_format),
+            opened_at: None,
+        })
+    }
+
+    /// Follows whether the screen is open: starts its clock and forgets the last session's list
+    /// positions on opening.
+    pub fn sync_open(&mut self, open: bool) {
+        match (open, self.opened_at) {
+            (true, None) => {
+                self.opened_at = Some(Instant::now());
+                self.screen.begin_session();
+            }
+            (false, Some(_)) => self.opened_at = None,
+            _ => {}
+        }
+    }
+
+    /// What a key event asks of the screen.
+    pub fn key_action(&self, code: KeyCode, pressed: bool, repeat: bool) -> Option<ScreenAction> {
+        self.bindings.action(code, pressed, repeat)
+    }
+
+    /// Takes a pointer or wheel event; returns whether it was the screen's, with what it asks.
+    pub fn handle_window_event(
+        &mut self,
+        event: &WindowEvent,
+        snapshot: &ContainerMenuSnapshot<'_>,
+    ) -> (bool, Vec<ScreenAction>) {
+        let mut actions = Vec::new();
+        let consumed = self
+            .screen
+            .handle_window_event(event, snapshot, &mut actions);
+        (consumed, actions)
+    }
+
+    pub fn set_window_size(&mut self, width: u32, height: u32) {
+        self.screen
+            .set_window_size(Vec2::new(width as f32, height as f32));
+    }
+
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "one call per frame, as the Pip-Boy's"
+    )]
+    pub fn render(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        view: &wgpu::TextureView,
+        size_in_pixels: [u32; 2],
+        profiler: &GpuProfiler,
+        snapshot: &ContainerMenuSnapshot<'_>,
+    ) {
+        let seconds_open = self
+            .opened_at
+            .map_or(0.0, |opened| opened.elapsed().as_secs_f64());
+        let window_px = Vec2::new(size_in_pixels[0] as f32, size_in_pixels[1] as f32);
+        let frame = self.screen.paint_frame(window_px, snapshot, seconds_open);
+        let target = EguiTarget {
+            label: "Container Menu Pass",
+            view,
+            size_in_pixels,
+            pixels_per_point: frame.fit.scale,
+            profiled_as: GpuPass::Hud,
+        };
+        self.pass.draw(
+            device,
+            queue,
+            encoder,
+            profiler,
+            &target,
+            self.screen.context(),
+            frame.output,
+        );
+    }
+}

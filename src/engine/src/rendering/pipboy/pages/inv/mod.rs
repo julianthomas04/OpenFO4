@@ -6,7 +6,7 @@ mod card_model;
 mod components;
 mod controls;
 mod doll;
-mod entry_text;
+pub(crate) mod entry_text;
 mod favourites;
 mod layout;
 mod modal;

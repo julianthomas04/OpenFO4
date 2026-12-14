@@ -16,6 +16,7 @@ pub mod camera;
 #[cfg(test)]
 mod container_aim_real_install_tests;
 mod container_lock;
+pub mod container_menu;
 pub mod cube_array;
 pub mod cull_stats;
 pub mod debug_skip;
@@ -924,6 +925,7 @@ pub struct State {
 
     // Pip-Boy screen: replaces the HUD while the model says it is open.
     pipboy: PipBoy,
+    container_menu: container_menu::ContainerMenuOverlay,
     /// Capture hooks not yet applied (they wait for the player to spawn).
     pipboy_env: PipBoyEnv,
     /// The screenshot session when `OPENFO4_PIPBOY_CAPTURE` is set.
@@ -2066,7 +2068,12 @@ impl State {
         let ui_layout = std::sync::Arc::new(crate::ui_layout::UiLayout::open(Path::new(
             &layout::ui_layout_dir(asset_server.asset_location()),
         ))?);
-        ui_layout.validate(&[&pipboy::LAYOUT_KEYS, &hud::LAYOUT_KEYS, &menu::LAYOUT_KEYS])?;
+        ui_layout.validate(&[
+            &pipboy::LAYOUT_KEYS,
+            &hud::LAYOUT_KEYS,
+            &menu::LAYOUT_KEYS,
+            &container_menu::LAYOUT_KEYS,
+        ])?;
         let mut hud = hud::HudRenderer::new(
             &device,
             &queue,
@@ -2103,6 +2110,15 @@ impl State {
             settings.safe_zone,
         )?;
         let menu_visible_rows = menu.layout().list.visible_rows;
+        let container_menu = container_menu::ContainerMenuOverlay::new(
+            &device,
+            surface_format,
+            asset_server.asset_location(),
+            Arc::clone(&art_library),
+            Arc::clone(&ui_layout),
+            &settings.ui_colours,
+            settings.safe_zone,
+        )?;
         let mut pipboy = PipBoy::new(
             &device,
             surface_format,
@@ -2647,6 +2663,7 @@ impl State {
             hud,
             version_overlay,
             pipboy,
+            container_menu,
             pipboy_env,
             capture,
             shot,
@@ -3400,6 +3417,22 @@ impl State {
         let shows_interface = !self.shot_active();
         let shows_hud = shows_interface || self.shot_shows_hud();
         self.render_pipboy_window(&mut encoder, &view, shows_interface);
+        let container_menu = self.sim.container_menu();
+        self.container_menu.sync_open(container_menu.is_some());
+        if let Some(snapshot) = container_menu
+            && shows_interface
+            && !skip.skips(DebugPass::PipBoy)
+        {
+            self.container_menu.render(
+                &self.device,
+                &self.queue,
+                &mut encoder,
+                &view,
+                [self.config.width, self.config.height],
+                &self.gpu_profiler,
+                &snapshot,
+            );
+        }
         // Over the open Pip-Boy the HUD holds only its message list (`update_over_pipboy`).
         if shows_hud && !skip.skips(DebugPass::Hud) {
             self.hud.render(
@@ -5223,6 +5256,7 @@ impl State {
 
             self.post.resize(&self.device, width, height);
             self.pipboy.set_window_size(width, height);
+            self.container_menu.set_window_size(width, height);
             self.scene_copy.resize(&self.device, width, height);
             self.skeleton_overlay
                 .resize(&self.device, &self.depth_texture.view);

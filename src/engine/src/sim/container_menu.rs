@@ -99,6 +99,30 @@ impl ContainerMenuSnapshot<'_> {
     }
 }
 
+#[cfg(test)]
+impl<'a> ContainerMenuSnapshot<'a> {
+    /// A screen on `name` with the first row of each pane selected, for drawing tests.
+    pub fn fixture(
+        name: &'a str,
+        focus: Pane,
+        player: &'a [InventoryItem],
+        container: &'a [InventoryItem],
+    ) -> Self {
+        Self {
+            name,
+            open_sound: None,
+            close_sound: None,
+            focus,
+            player,
+            container,
+            selected: [0, 0],
+            caps: 120,
+            carried_weight: 37.5,
+            carry_capacity: 210.0,
+        }
+    }
+}
+
 /// Which way a transfer moved a stack.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Transfer {

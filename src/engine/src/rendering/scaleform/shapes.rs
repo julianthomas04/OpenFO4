@@ -100,6 +100,23 @@ fn fill_shade(key: &ShapeKey, shape: &Shape) -> Result<Shade, UiLayoutError> {
     Ok(Shade::of(colour, &shape.placement.world.color))
 }
 
+/// The colour a glyph shape draws in under its world colour transform: its line's, else its
+/// first fill that is not transparent (a clip's transparent hit area can come first).
+pub fn glyph_shade(key: &ShapeKey, shape: &Shape) -> Result<Shade, UiLayoutError> {
+    let line = shape.lines.first().and_then(|line| line.color);
+    let fill = || {
+        shape
+            .fills
+            .iter()
+            .filter_map(|fill| fill.color)
+            .find(|colour| colour[3] > 0)
+    };
+    let colour = line.or_else(fill).ok_or_else(|| {
+        UiLayoutError::unresolved(key.movie, key.path, "the glyph has no line or visible fill")
+    })?;
+    Ok(Shade::of(colour, &shape.placement.world.color))
+}
+
 /// The box of a shape's edges at its world placement, for shapes the code only measures (a hit
 /// area) and never paints.
 pub fn edge_rect(layout: &UiLayout, key: &ShapeKey) -> Result<Rect, UiLayoutError> {

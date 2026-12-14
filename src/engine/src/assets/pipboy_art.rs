@@ -281,6 +281,14 @@ pub enum FixedArt {
     /// The Vault-Tec logo of the loading screen, an endless loop in the logo sprite's own
     /// coordinates; the loading screen's layout places it.
     LoadingIcon,
+    /// The container screen's list scroll arrow, pointing up; the down arrow is the same clip
+    /// turned round.
+    ContainerScrollArrow,
+    /// The container screen's list header arrow, pointing right; the left arrow is the same clip
+    /// mirrored.
+    ContainerHeaderArrow,
+    /// The container screen's list entry border: the selection bar of a row.
+    ContainerEntryBorder,
 }
 
 impl FixedArt {
@@ -300,6 +308,9 @@ impl FixedArt {
                 FixedArt::QuestDefaultBoy,
                 FixedArt::ListScrollArrow,
                 FixedArt::LoadingIcon,
+                FixedArt::ContainerScrollArrow,
+                FixedArt::ContainerHeaderArrow,
+                FixedArt::ContainerEntryBorder,
             ])
     }
 
@@ -316,6 +327,9 @@ impl FixedArt {
             FixedArt::QuestDefaultBoy => "quest/default_boy".to_owned(),
             FixedArt::ListScrollArrow => "list/scroll_arrow".to_owned(),
             FixedArt::LoadingIcon => "loading/vault_tec_logo".to_owned(),
+            FixedArt::ContainerScrollArrow => "container/scroll_arrow".to_owned(),
+            FixedArt::ContainerHeaderArrow => "container/header_arrow".to_owned(),
+            FixedArt::ContainerEntryBorder => "container/entry_border".to_owned(),
         }
     }
 }
@@ -851,7 +865,7 @@ mod tests {
         let ids: HashSet<String> = FixedArt::all().map(FixedArt::clip_id).collect();
         assert_eq!(
             ids.len(),
-            Icon::ALL.len() + DollPiece::ALL.len() + 17 + 1 + 7 + 6
+            Icon::ALL.len() + DollPiece::ALL.len() + 17 + 1 + 7 + 6 + 3
         );
     }
 

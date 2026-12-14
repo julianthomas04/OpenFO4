@@ -1,0 +1,431 @@
+//! The container screen as `ContainerMenu`'s layout document authors it, resolved once at boot.
+//!
+//! Every clip is read in the space of the movie's menu clip (`[ContainerMenu]/...`, the symbol of
+//! `FilterHolder_mc/Menu_mc`), so its colours carry none of that clip's opening fade; the fade and
+//! the slide of the menu clip are played from its own track ([`MenuIntro`]).
+
+use egui::Vec2;
+
+use super::hints::{HintKeys, HintLayout};
+use super::texts::{HeaderTexts, HeaderTextsKeys, WeightText, WeightTextKeys};
+use crate::assets::pipboy_art::FixedArt;
+use crate::rendering::pipboy::pages::inv::entry_text::{CountSuffix, CountSuffixKeys};
+use crate::rendering::scaleform::scaleform_text::{FieldSpec, TextAutoSize};
+use crate::rendering::scaleform::scrolling_list::{ListKeys, ListLayout, list_keys};
+use crate::rendering::scaleform::shapes::{OutlinedShape, Shade, glyph_shade};
+use crate::sim::container_menu::Pane;
+use crate::ui_layout::values::Matrix;
+use crate::ui_layout::{
+    LiteralKey, ModuleKeys, PlacementKey, ShapeKey, StageKey, TextKey, UiLayout, UiLayoutError,
+    key_check_fields,
+};
+
+pub const MOVIE: &str = "ContainerMenu";
+/// The `TextFieldEx` auto-size mode that shrinks a field's text to fit.
+const SHRINK_MODE: &str = "shrink";
+
+/// The keys of one pane's header: its text field and the two arrows beside it.
+pub struct HeaderKeys {
+    pub clip: PlacementKey,
+    pub text: TextKey,
+    pub left_arrow: PlacementKey,
+    pub right_arrow: PlacementKey,
+    /// The arrow's glyph, which colours both arrows.
+    pub arrow: ShapeKey,
+}
+
+key_check_fields!(HeaderKeys {
+    clip,
+    text,
+    left_arrow,
+    right_arrow,
+    arrow
+});
+
+/// The keys of one pane.
+pub struct PaneKeys {
+    pub list: ListKeys,
+    pub header: HeaderKeys,
+    /// The outline the pane's code measures its brackets from.
+    pub bracket: ShapeKey,
+}
+
+key_check_fields!(PaneKeys {
+    list,
+    header,
+    bracket
+});
+
+/// The weight and caps line under the player's pane: two fields, each on a shaded box.
+pub struct PlayerInfoKeys {
+    pub weight: TextKey,
+    pub caps: TextKey,
+    pub weight_box: ShapeKey,
+    pub caps_box: ShapeKey,
+}
+
+key_check_fields!(PlayerInfoKeys {
+    weight,
+    caps,
+    weight_box,
+    caps_box
+});
+
+pub struct ContainerMenuKeys {
+    pub stage: StageKey,
+    /// The clip that holds the menu clip, and the menu clip whose track fades and slides it in.
+    pub holder: PlacementKey,
+    pub menu: PlacementKey,
+    /// The frame whose script stops the holder's timeline: the intro ends there.
+    pub intro_stop: LiteralKey,
+    pub player: PaneKeys,
+    pub container: PaneKeys,
+    pub info: PlayerInfoKeys,
+    pub headers: HeaderTextsKeys,
+    pub header_auto_size: LiteralKey,
+    pub header_arrow_gap: LiteralKey,
+    pub weight: WeightTextKeys,
+    pub count_suffix: CountSuffixKeys,
+    pub hints: HintKeys,
+}
+
+key_check_fields!(ContainerMenuKeys {
+    stage,
+    holder,
+    menu,
+    intro_stop,
+    player,
+    container,
+    info,
+    headers,
+    header_auto_size,
+    header_arrow_gap,
+    weight,
+    count_suffix,
+    hints,
+});
+
+macro_rules! menu_path {
+    ($path:literal) => {
+        concat!("[ContainerMenu]/", $path)
+    };
+}
+
+macro_rules! header_keys {
+    ($path:literal) => {
+        HeaderKeys {
+            clip: PlacementKey::new(MOVIE, menu_path!($path)),
+            text: TextKey::new(MOVIE, concat!(menu_path!($path), "/textField")),
+            left_arrow: PlacementKey::new(MOVIE, concat!(menu_path!($path), "/LeftArrow")),
+            right_arrow: PlacementKey::new(MOVIE, concat!(menu_path!($path), "/RightArrow")),
+            arrow: ShapeKey::new(MOVIE, concat!(menu_path!($path), "/RightArrow/@2")),
+        }
+    };
+}
+
+pub static KEYS: ContainerMenuKeys = ContainerMenuKeys {
+    stage: StageKey::of(MOVIE),
+    holder: PlacementKey::new(MOVIE, "FilterHolder_mc"),
+    menu: PlacementKey::new(MOVIE, "FilterHolder_mc/Menu_mc"),
+    intro_stop: LiteralKey::new(
+        MOVIE,
+        "ContainerMenu_fla.FilterHolder_1.<init>#addFrameScript(0)",
+        1,
+    ),
+    player: PaneKeys {
+        list: list_keys!(
+            movie: "ContainerMenu",
+            list: "[ContainerMenu]/PlayerInventory_mc/PlayerList_mc",
+            set_prop: "ContainerMenu_fla.PlayerInventory_11.__setProp_PlayerList_mc_PlayerInventory_Layer1_0",
+            member: "PlayerList_mc",
+            entry: "PlayerListEntry",
+            border: "@1",
+            arrows: "@2",
+            arrow_art: FixedArt::ContainerScrollArrow,
+        ),
+        header: header_keys!("PlayerInventory_mc/PlayerListHeader"),
+        bracket: ShapeKey::new(
+            MOVIE,
+            menu_path!("PlayerInventory_mc/PlayerBracketBackground_mc/@1/@1"),
+        ),
+    },
+    container: PaneKeys {
+        list: list_keys!(
+            movie: "ContainerMenu",
+            list: "[ContainerMenu]/ContainerList_mc",
+            set_prop: "ContainerMenu.__setProp_ContainerList_mc_MenuObj_ContainerList_0",
+            member: "ContainerList_mc",
+            entry: "ContainerListEntry",
+            border: "@1",
+            arrows: "@2",
+            arrow_art: FixedArt::ContainerScrollArrow,
+        ),
+        header: header_keys!("ContainerInventory_mc/ContainerListHeader"),
+        bracket: ShapeKey::new(
+            MOVIE,
+            menu_path!("ContainerInventory_mc/ContainerBracketBackground_mc/@1/@1"),
+        ),
+    },
+    info: PlayerInfoKeys {
+        weight: TextKey::new(MOVIE, menu_path!("PlayerInventory_mc/PlayerWeight_tf")),
+        caps: TextKey::new(MOVIE, menu_path!("PlayerInventory_mc/PlayerCaps_tf")),
+        weight_box: ShapeKey::new(MOVIE, menu_path!("PlayerInventory_mc/@16/@1")),
+        caps_box: ShapeKey::new(MOVIE, menu_path!("PlayerInventory_mc/@18/@1")),
+    },
+    headers: HeaderTextsKeys::of(MOVIE),
+    header_auto_size: LiteralKey::texts(
+        MOVIE,
+        "ListHeader.<init>#TextFieldEx.setTextAutoSize(1)",
+        1,
+    ),
+    header_arrow_gap: LiteralKey::new(
+        MOVIE,
+        "ListHeader.set:headerText#(textField.x+$2.width)+",
+        1,
+    ),
+    weight: WeightTextKeys::of(MOVIE),
+    count_suffix: CountSuffixKeys::new(
+        LiteralKey::texts(MOVIE, "ItemListEntry.SetEntryText#+$5", 1),
+        LiteralKey::texts(MOVIE, "ItemListEntry.SetEntryText#(\" (\"+$5)+", 1),
+    ),
+    hints: HintKeys::of(MOVIE),
+};
+
+fn validate(layout: &UiLayout) -> Result<(), UiLayoutError> {
+    ContainerMenuLayout::resolve(layout).map(drop)
+}
+
+/// Every layout key the container screen reads, resolved at boot.
+pub static LAYOUT_KEYS: ModuleKeys = ModuleKeys {
+    keys: &[&KEYS],
+    resolve: validate,
+};
+
+/// The menu clip's opening: on each frame of its track an offset from where its children are
+/// authored and an opacity, held on the last key, where the holder's frame script stops it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MenuIntro {
+    fps: f32,
+    keys: Vec<(Vec2, f32)>,
+}
+
+impl MenuIntro {
+    fn resolve(layout: &UiLayout) -> Result<Self, UiLayoutError> {
+        let stage = layout.get(&KEYS.stage)?;
+        let holder = layout.get(&KEYS.holder)?.world.matrix;
+        translation_only(&KEYS.holder, &holder)?;
+        let menu = layout.get(&KEYS.menu)?;
+        let stop_frame = layout.lit_whole(&KEYS.intro_stop, 0)? + 1;
+        let track = menu.track();
+        if track.last().map(|key| key.frame) != Some(stop_frame) {
+            return Err(UiLayoutError::unresolved(
+                MOVIE,
+                KEYS.menu.path,
+                format!(
+                    "the menu clip's track does not end at frame {stop_frame}, where its holder stops"
+                ),
+            ));
+        }
+        let keys = track
+            .iter()
+            .map(|key| {
+                translation_only(&KEYS.menu, &key.placement.matrix)?;
+                Ok((
+                    Vec2::new(
+                        holder.tx + key.placement.matrix.tx,
+                        holder.ty + key.placement.matrix.ty,
+                    ),
+                    key.placement.color.mult[3],
+                ))
+            })
+            .collect::<Result<Vec<_>, UiLayoutError>>()?;
+        Ok(Self {
+            fps: stage.fps,
+            keys,
+        })
+    }
+
+    /// The offset and opacity of the menu clip `seconds` after the screen opened.
+    pub fn at(&self, seconds: f64) -> (Vec2, f32) {
+        let frame = (seconds.max(0.0) * f64::from(self.fps)) as usize;
+        self.keys[frame.min(self.keys.len() - 1)]
+    }
+}
+
+fn translation_only(key: &PlacementKey, matrix: &Matrix) -> Result<(), UiLayoutError> {
+    let moved = Matrix {
+        tx: matrix.tx,
+        ty: matrix.ty,
+        ..Matrix::IDENTITY
+    };
+    if *matrix == moved {
+        Ok(())
+    } else {
+        Err(UiLayoutError::unresolved(
+            key.movie,
+            key.path,
+            "the clip is scaled or rotated",
+        ))
+    }
+}
+
+/// A pane's header resolved: its text field (which shrinks its text to fit) in menu space and
+/// its arrows' clips; the right arrow follows the text by the header code's gap.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HeaderLayout {
+    pub text: FieldSpec,
+    /// The text field's x in the header clip, which the code adds the text's width to.
+    pub text_x: f32,
+    pub header_x: f32,
+    pub left_arrow: Matrix,
+    pub right_arrow: Matrix,
+    pub arrow_shade: Shade,
+    pub arrow_gap: f32,
+}
+
+impl HeaderLayout {
+    fn resolve(layout: &UiLayout, keys: &HeaderKeys) -> Result<Self, UiLayoutError> {
+        let auto_size = layout.lit_string(&KEYS.header_auto_size, 0)?;
+        if auto_size != SHRINK_MODE {
+            return Err(UiLayoutError::unresolved(
+                MOVIE,
+                KEYS.header_auto_size.path,
+                format!("the header sets the text auto-size '{auto_size}', not '{SHRINK_MODE}'"),
+            ));
+        }
+        let text = layout.get(&keys.text)?;
+        Ok(Self {
+            text: FieldSpec::resolve(layout, &keys.text, TextAutoSize::Shrink)?,
+            text_x: text.placement.local.matrix.tx,
+            header_x: layout.get(&keys.clip)?.world.matrix.tx,
+            left_arrow: layout.get(&keys.left_arrow)?.world.matrix,
+            right_arrow: layout.get(&keys.right_arrow)?.world.matrix,
+            arrow_shade: glyph_shade(&keys.arrow, &layout.get(&keys.arrow)?)?,
+            arrow_gap: layout.lit_number(&KEYS.header_arrow_gap, 0)? as f32,
+        })
+    }
+
+    /// The right arrow's clip once the header shows a text `text_width` wide.
+    pub fn right_arrow_after(&self, text_width: f32) -> Matrix {
+        Matrix {
+            tx: self.header_x + self.text_x + text_width + self.arrow_gap,
+            ..self.right_arrow
+        }
+    }
+}
+
+/// One pane resolved.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PaneLayout {
+    pub list: ListLayout,
+    pub header: HeaderLayout,
+    pub bracket: OutlinedShape,
+    /// The entry's `border` clip in entry space: where a row's selection bar art goes.
+    pub bar_clip: Matrix,
+}
+
+impl PaneLayout {
+    fn resolve(layout: &UiLayout, keys: &PaneKeys) -> Result<Self, UiLayoutError> {
+        Ok(Self {
+            list: ListLayout::resolve(layout, &keys.list)?,
+            header: HeaderLayout::resolve(layout, &keys.header)?,
+            bracket: OutlinedShape::resolve(layout, &keys.bracket)?,
+            bar_clip: layout.get(&keys.list.entry_border_clip)?.local.matrix,
+        })
+    }
+}
+
+/// The weight and caps fields and their boxes.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlayerInfoLayout {
+    pub weight: FieldSpec,
+    pub caps: FieldSpec,
+    pub weight_box: OutlinedShape,
+    pub caps_box: OutlinedShape,
+}
+
+/// The whole screen resolved, in the menu clip's space.
+pub struct ContainerMenuLayout {
+    pub stage: Vec2,
+    pub intro: MenuIntro,
+    player: PaneLayout,
+    container: PaneLayout,
+    pub info: PlayerInfoLayout,
+    pub headers: HeaderTexts,
+    pub weight: WeightText,
+    pub count_suffix: CountSuffix,
+    pub hints: HintLayout,
+}
+
+impl ContainerMenuLayout {
+    pub fn resolve(layout: &UiLayout) -> Result<Self, UiLayoutError> {
+        let [xmin, ymin, xmax, ymax] = layout.get(&KEYS.stage)?.rect;
+        if xmin != 0.0 || ymin != 0.0 {
+            return Err(UiLayoutError::unresolved(
+                MOVIE,
+                "stage",
+                "the stage does not start at the origin",
+            ));
+        }
+        Ok(Self {
+            stage: Vec2::new(xmax, ymax),
+            intro: MenuIntro::resolve(layout)?,
+            player: PaneLayout::resolve(layout, &KEYS.player)?,
+            container: PaneLayout::resolve(layout, &KEYS.container)?,
+            info: PlayerInfoLayout {
+                weight: FieldSpec::resolve(layout, &KEYS.info.weight, TextAutoSize::None)?,
+                caps: FieldSpec::resolve(layout, &KEYS.info.caps, TextAutoSize::None)?,
+                weight_box: OutlinedShape::resolve(layout, &KEYS.info.weight_box)?,
+                caps_box: OutlinedShape::resolve(layout, &KEYS.info.caps_box)?,
+            },
+            headers: KEYS.headers.resolve(layout)?,
+            weight: KEYS.weight.resolve(layout)?,
+            count_suffix: KEYS.count_suffix.resolve(layout)?,
+            hints: KEYS.hints.resolve(layout)?,
+        })
+    }
+
+    pub fn pane(&self, pane: Pane) -> &PaneLayout {
+        match pane {
+            Pane::Player => &self.player,
+            Pane::Container => &self.container,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui_layout::KeyCheck;
+
+    #[test]
+    fn the_intro_plays_its_keys_at_the_stage_rate_and_holds_the_last() {
+        let intro = MenuIntro {
+            fps: 10.0,
+            keys: vec![
+                (Vec2::new(0.0, 7.0), 0.0),
+                (Vec2::new(0.0, 3.0), 0.5),
+                (Vec2::ZERO, 1.0),
+            ],
+        };
+
+        assert_eq!(intro.at(0.0), (Vec2::new(0.0, 7.0), 0.0));
+        assert_eq!(intro.at(0.15), (Vec2::new(0.0, 3.0), 0.5));
+        assert_eq!(intro.at(0.2), (Vec2::ZERO, 1.0));
+        assert_eq!(intro.at(30.0), (Vec2::ZERO, 1.0));
+        assert_eq!(intro.at(-1.0), (Vec2::new(0.0, 7.0), 0.0));
+    }
+
+    /// Every key the screen reads resolves in the installed movie, and the screen resolves.
+    #[test]
+    #[ignore = "needs OPENFO4_INSTALL_DIR with the installer's layout documents"]
+    fn the_installed_movie_resolves_every_key_of_the_container_screen() {
+        let layout = crate::ui_layout::test_support::installed_layout();
+        let failures = LAYOUT_KEYS.failures(&layout);
+        assert!(failures.is_empty(), "{failures:#?}");
+        let screen = ContainerMenuLayout::resolve(&layout).unwrap();
+        assert_eq!(screen.pane(Pane::Container).list.max_items(), 10);
+        assert_eq!(screen.pane(Pane::Player).list.max_items(), 9);
+        assert_eq!(screen.intro.at(60.0).1, 1.0);
+    }
+}

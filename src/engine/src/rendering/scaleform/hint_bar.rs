@@ -107,10 +107,13 @@ pub enum HintKey {
     Alt,
     Tab,
     Mouse1,
+    /// The controller's left and right triggers, which some menus name as a hint's PC key.
+    LeftTrigger,
+    RightTrigger,
 }
 
 impl HintKey {
-    pub const ALL: [HintKey; 12] = [
+    pub const ALL: [HintKey; 14] = [
         HintKey::Enter,
         HintKey::R,
         HintKey::T,
@@ -123,6 +126,8 @@ impl HintKey {
         HintKey::Alt,
         HintKey::Tab,
         HintKey::Mouse1,
+        HintKey::LeftTrigger,
+        HintKey::RightTrigger,
     ];
 
     /// The key a hint label names, as the movies spell it.
@@ -144,6 +149,8 @@ impl HintKey {
             HintKey::Alt => "Alt",
             HintKey::Tab => "Tab",
             HintKey::Mouse1 => "Mouse1",
+            HintKey::LeftTrigger => "LT",
+            HintKey::RightTrigger => "RT",
         }
     }
 }
@@ -151,6 +158,8 @@ impl HintKey {
 #[derive(Clone, Debug, PartialEq)]
 pub struct ButtonHint {
     pub key: HintKey,
+    /// The key as the menu spells it, where that differs from [`HintKey::label`] ("TAB").
+    pub key_text: Option<String>,
     pub label: String,
     pub enabled: bool,
     pub flashing: bool,
@@ -160,10 +169,18 @@ impl ButtonHint {
     pub fn new(key: HintKey, label: impl Into<String>) -> Self {
         Self {
             key,
+            key_text: None,
             label: label.into(),
             enabled: true,
             flashing: false,
         }
+    }
+
+    /// The hint with its key spelled `text`.
+    #[must_use]
+    pub fn spelled(mut self, text: impl Into<String>) -> Self {
+        self.key_text = Some(text.into());
+        self
     }
 
     #[must_use]
@@ -352,7 +369,9 @@ impl HintBarLayout {
     }
 
     fn measure(&self, painter: &Painter, layout: &UiLayout, hint: &ButtonHint) -> HintRow {
-        let key = self.hint.key_caption(hint.key.label());
+        let key = self
+            .hint
+            .key_caption(hint.key_text.as_deref().unwrap_or(hint.key.label()));
         let label = self.hint.label_text(&self.rules, layout, &hint.label);
         let key_box = Self::sized_width(painter, &self.key_field, &key);
         let label_box = Self::sized_width(painter, &self.label, &label);
