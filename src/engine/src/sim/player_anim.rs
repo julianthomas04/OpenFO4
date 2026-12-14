@@ -859,8 +859,6 @@ mod tests {
     #[test]
     fn a_walk_key_held_across_the_pipboy_walks_on_once_its_graph_asks_to_leave_while_the_arm_still_lowers()
      {
-        // When the test graph's lowering clip raises `ReevaluateGraphState`.
-        const ASKS_TO_LEAVE_AFTER: f32 = 0.2;
         let mut sim = animated_player();
         hold(&mut sim, running(0.0));
         assert!(travelled(&mut sim, 0.3) > 1.0, "the player walks first");
@@ -886,8 +884,9 @@ mod tests {
             assert!(stood < 2.0, "the held key never walks again");
         };
         assert!(
-            stood >= ASKS_TO_LEAVE_AFTER - FIXED_DT,
-            "walked {stood} s after the close, before the graph asked to leave"
+            (ASKS_TO_LEAVE_AFTER - FIXED_DT..=ASKS_TO_LEAVE_AFTER + 2.0 * FIXED_DT)
+                .contains(&stood),
+            "walked {stood} s after the close, the graph asked to leave after {ASKS_TO_LEAVE_AFTER} s"
         );
         assert_eq!(
             presence_when_walking,
@@ -904,9 +903,12 @@ mod tests {
         );
     }
 
-    /// Closes the raised Pip-Boy of `sim` and ticks until the player's input acts again; returns the
-    /// seconds that took.
-    fn close_until_the_player_acts(sim: &mut SimWorld, acts: impl Fn(&SimWorld) -> bool) -> f32 {
+    /// When the test graph's lowering clip raises `ReevaluateGraphState`.
+    const ASKS_TO_LEAVE_AFTER: f32 = 0.2;
+
+    /// Closes the raised Pip-Boy of `sim` and ticks until the player's input acts again, which must
+    /// be within a tick or two of the graph asking to leave.
+    fn close_until_the_player_acts(sim: &mut SimWorld, acts: impl Fn(&SimWorld) -> bool) {
         sim.apply(SimCommand::PipBoy(PipBoyAction::Close));
         let mut waited = 0.0;
         while !acts(sim) {
@@ -914,7 +916,10 @@ mod tests {
             waited += FIXED_DT;
             assert!(waited < 2.0, "the held input never acts again");
         }
-        waited
+        assert!(
+            waited >= ASKS_TO_LEAVE_AFTER - FIXED_DT,
+            "the held input acted {waited} s after the close, before the graph asked to leave"
+        );
     }
 
     #[test]
@@ -934,8 +939,7 @@ mod tests {
             "the Pip-Boy holds the sprint"
         );
 
-        let waited = close_until_the_player_acts(&mut sim, SimWorld::player_sprints_forward);
-        assert!(waited > 0.0, "the sprint acted in the tick of the close");
+        close_until_the_player_acts(&mut sim, SimWorld::player_sprints_forward);
         assert_eq!(sim.pipboy_presence(), PipBoyPresence::Lowering);
     }
 
@@ -955,8 +959,7 @@ mod tests {
         frames(&mut sim, 0.5);
         assert_eq!(position(&sim).y, ground, "the Pip-Boy holds the jump");
 
-        let waited = close_until_the_player_acts(&mut sim, |sim| position(sim).y > ground);
-        assert!(waited > 0.0, "the jump acted in the tick of the close");
+        close_until_the_player_acts(&mut sim, |sim| position(sim).y > ground);
         assert_eq!(sim.pipboy_presence(), PipBoyPresence::Lowering);
     }
 

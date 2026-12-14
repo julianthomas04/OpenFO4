@@ -831,7 +831,7 @@ fn the_pipboy_holds_the_slot_from_the_open_until_its_graph_asks_to_leave() {
         assert!(lowering_for < 2.0, "the Pip-Boy never gives up the slot");
     }
     assert!(
-        (ASKS_TO_LEAVE_AFTER - DT..=ASKS_TO_LEAVE_AFTER + 2.0 * DT).contains(&lowering_for),
+        (ASKS_TO_LEAVE_AFTER - DT / 2.0..=ASKS_TO_LEAVE_AFTER + DT / 2.0).contains(&lowering_for),
         "gave up the slot {lowering_for} s into the lowering"
     );
     assert!(
