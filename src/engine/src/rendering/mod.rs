@@ -15,6 +15,7 @@ pub mod broken_asset;
 pub mod camera;
 #[cfg(test)]
 mod container_aim_real_install_tests;
+mod container_lock;
 pub mod cube_array;
 pub mod cull_stats;
 pub mod debug_skip;
@@ -256,6 +257,7 @@ use auto_activate::AutoActivate;
 use auto_anim::AutoAnim;
 use auto_character::AutoCharacters;
 use boot::{BootParts, GpuContext, StartupInputs, StateInputs};
+use container_lock::{LockPrompts, shown_lock};
 use cube_array::CubeArray;
 use door_prompt::{DoorPrompts, ShownEntrance, aim_hud};
 use drop_flow::{DropRefusal, handle_all, refuse_drop, return_abandoned, settle_drop};
@@ -268,7 +270,7 @@ use grab_input::{
 use item_drop::{Dropper, dropped_spec, placement};
 use item_feedback::{inventory_log_line, item_sound_of, load_item_sounds};
 use item_pickup::plan_pickup;
-use item_prompt::{ItemPromptCache, ItemPrompts, PlayerOwners, catalog_item_prompt};
+use item_prompt::{AimPromptCache, ItemPrompts, PlayerOwners, catalog_item_prompt};
 use light_anim::LightAnimator;
 use lighting::frame_uniform::FrameUniform;
 use load_transition::{
@@ -836,8 +838,10 @@ pub struct State {
     new_game_pending: bool,
     /// The same catalog the sim holds, so the item prompt never goes through the Pip-Boy.
     pipboy_catalog: Arc<crate::sim::pipboy::PipBoyCatalog>,
-    /// The prompt of the item aimed at, built once per aimed entity.
-    item_prompt_cache: ItemPromptCache,
+    /// The texts shown while aiming at a locked container, resolved at boot.
+    lock_prompts: LockPrompts,
+    /// The prompt of the item or locked container aimed at, built once per aimed entity.
+    prompt_cache: AimPromptCache,
     aim_trace: aim_log::AimTrace,
     /// The entrances of the walk-in (automatic) load doors; their sources are keys of
     /// `teleports`.
@@ -1342,7 +1346,7 @@ impl State {
 
     /// The rollover of the placed item aimed at, none when its base has no catalog entry.
     fn item_prompt_of(&mut self, entity: EntityId) -> Option<RolloverPrompt> {
-        self.item_prompt_cache
+        self.prompt_cache
             .get_or_build(entity, || {
                 catalog_item_prompt(
                     self.streamer.world_item(entity)?,
@@ -1369,6 +1373,18 @@ impl State {
     /// The ref id of the object under the crosshair within activation reach.
     fn aimed_ref(&self) -> Option<String> {
         self.aimed_hit()?.ref_id
+    }
+
+    /// The rollover of the placed container aimed at when it is locked, none when it opens.
+    fn locked_container_prompt_of(&mut self, entity: EntityId) -> Option<RolloverPrompt> {
+        self.prompt_cache
+            .get_or_build(entity, || {
+                let container = self.streamer.world_container(entity)?;
+                let level = shown_lock(&container.ref_key, container.lock.as_ref())?;
+                let name = self.sim.container_name(&container.base).unwrap_or_default();
+                Some(self.lock_prompts.prompt(name, level))
+            })
+            .cloned()
     }
 
     /// What the player aims at within activation reach: the crosshair ray, widened to a ball for
@@ -1546,7 +1562,8 @@ impl State {
         }
     }
 
-    /// Tells the sim which placed container the crosshair rests on, when that changes.
+    /// Tells the sim which placed container the crosshair rests on, when that changes. A locked
+    /// container is none: it shows its locked prompt, not the list.
     fn sync_aimed_container(&mut self, aim: AimTarget) {
         let entity = match aim {
             AimTarget::Container(entity) => Some(entity),
@@ -1558,6 +1575,7 @@ impl State {
         self.aimed_container = entity;
         let aimed = entity
             .and_then(|entity| self.streamer.world_container(entity))
+            .filter(|container| shown_lock(&container.ref_key, container.lock.as_ref()).is_none())
             .map(|container| AimedContainer {
                 ref_key: container.ref_key.clone(),
                 base: container.base.clone(),
@@ -1580,6 +1598,13 @@ impl State {
             tracing::warn!("take from {entity:?} refused: it is not a placed container");
             return;
         };
+        if shown_lock(&container.ref_key, container.lock.as_ref()).is_some() {
+            tracing::debug!(
+                "take from container {} ignored: it is locked, and unlocking is not implemented",
+                container.ref_key
+            );
+            return;
+        }
         let ref_key = container.ref_key.clone();
         match self.sim.take_selected(&ref_key) {
             Ok(()) => {}
@@ -2215,6 +2240,7 @@ impl State {
             teleports,
             door_prompts,
             item_prompts,
+            lock_prompts,
             player_owners,
             refusal_texts,
             too_heavy_text,
@@ -2555,6 +2581,7 @@ impl State {
             teleports,
             door_prompts,
             item_prompts,
+            lock_prompts,
             player_owners,
             too_heavy_text,
             refusal_messages: RefusalMessages::new(refusal_texts),
@@ -2563,7 +2590,7 @@ impl State {
             new_game_begun,
             new_game_pending: new_game_begun,
             pipboy_catalog,
-            item_prompt_cache: ItemPromptCache::default(),
+            prompt_cache: AimPromptCache::default(),
             aim_trace: aim_log::AimTrace::default(),
             walk_in,
             pending_teleport: spawn_target,
@@ -4641,17 +4668,19 @@ impl State {
         self.aimed_interactible = aim.is_interactible();
         let entrance = self.entrance_near_player(pipboy_open);
         self.sync_aimed_container(aim);
-        let ordinary = if let AimTarget::Item { entity, .. } = aim {
-            self.item_prompt_of(entity)
-        } else {
-            self.item_prompt_cache.clear();
-            self.door_prompts.prompt_for(
-                aimed_ref
-                    .as_deref()
-                    .filter(|ref_id| self.scripts.shows_prompt(ref_id)),
-                |ref_id| self.teleports.contains_key(ref_id),
-                |ref_id| self.animated_objects.door(refr_entity_id(ref_id)),
-            )
+        let ordinary = match aim {
+            AimTarget::Item { entity, .. } => self.item_prompt_of(entity),
+            AimTarget::Container(entity) => self.locked_container_prompt_of(entity),
+            _ => {
+                self.prompt_cache.clear();
+                self.door_prompts.prompt_for(
+                    aimed_ref
+                        .as_deref()
+                        .filter(|ref_id| self.scripts.shows_prompt(ref_id)),
+                    |ref_id| self.teleports.contains_key(ref_id),
+                    |ref_id| self.animated_objects.door(refr_entity_id(ref_id)),
+                )
+            }
         };
         let aim_hud = aim_hud(self.aimed_interactible, ordinary, entrance.as_ref());
         // The quick-loot list stands in for every rollover prompt while it shows.

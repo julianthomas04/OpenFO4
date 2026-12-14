@@ -144,8 +144,8 @@ use weapons::{
     add_weapon_parts, trace_enabled,
 };
 pub(crate) use world_edits::{
-    AbandonedDrop, DroppedItemSpec, ItemBoxError, PlacedContainer, PlacedItem, SpawnItemError,
-    WorldItemError, dropped_item_rotation,
+    AbandonedDrop, DroppedItemSpec, ItemBoxError, LockData, PlacedContainer, PlacedItem,
+    SpawnItemError, WorldItemError, dropped_item_rotation,
 };
 use world_edits::{
     CellEdits, ContainerCells, ItemBaseRole, PendingHide, PendingHides, RuntimeRefKeys,
@@ -6153,7 +6153,7 @@ struct ContainerRefKind {
 
 /// The container a placed reference registers as: one that spawns (not initially hidden), on a
 /// container base, not a marker, in a full-detail cell and placed by the game data, with a form
-/// key to keep its contents under.
+/// key to keep its contents under. It carries the reference's lock data as stored.
 fn placed_container_of(
     obj: &PlacedObject,
     base_key: &str,
@@ -6168,6 +6168,11 @@ fn placed_container_of(
         entity: refr_entity_id(form_key),
         ref_key: form_key.to_owned(),
         base: base_key.to_owned(),
+        lock: obj.lock_level.map(|level| LockData {
+            level,
+            key: obj.lock_key.clone(),
+            flags: obj.lock_flags,
+        }),
     })
 }
 
@@ -7804,6 +7809,28 @@ mod tests {
                 entity: refr_entity_id(CHEST_REF),
                 ref_key: CHEST_REF.to_owned(),
                 base: CHEST_BASE.to_owned(),
+                lock: None,
+            })
+        );
+    }
+
+    #[test]
+    fn a_locked_container_carries_its_lock_level_key_and_flags() {
+        let locked = PlacedObject {
+            lock_level: Some(75),
+            lock_key: Some("0C0FFF:Test.esm".to_owned()),
+            lock_flags: Some(4),
+            ..chest_ref()
+        };
+
+        let container = placed_container_of(&locked, CHEST_BASE, PLACED_CHEST).unwrap();
+
+        assert_eq!(
+            container.lock,
+            Some(LockData {
+                level: 75,
+                key: Some("0C0FFF:Test.esm".to_owned()),
+                flags: Some(4),
             })
         );
     }

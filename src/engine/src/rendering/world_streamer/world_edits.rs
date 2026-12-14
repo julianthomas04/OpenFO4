@@ -36,6 +36,18 @@ pub(crate) struct PlacedContainer {
     pub ref_key: String,
     /// Base container form key, the container catalog key.
     pub base: String,
+    /// The reference's lock, `None` when it has none.
+    pub lock: Option<LockData>,
+}
+
+/// The lock data (XLOC) of a placed reference as the database stores it; what a level means is
+/// read in `container_lock`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct LockData {
+    pub level: i64,
+    /// The key that opens the lock, `None` when the lock names none.
+    pub key: Option<String>,
+    pub flags: Option<i64>,
 }
 
 /// Placed container entity -> the full-detail cell, drawn or staged, that holds it, so the aim

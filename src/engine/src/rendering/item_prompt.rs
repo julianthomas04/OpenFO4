@@ -135,14 +135,14 @@ pub(super) fn catalog_item_prompt(
     Some(item_prompt(item, definition, prompts, player))
 }
 
-/// The prompt of the item last aimed at, so it is built once per aimed entity and not every
-/// frame.
+/// The prompt of the item or container last aimed at, so it is built once per aimed entity and
+/// not every frame.
 #[derive(Default)]
-pub(super) struct ItemPromptCache {
+pub(super) struct AimPromptCache {
     shown: Option<(EntityId, Option<RolloverPrompt>)>,
 }
 
-impl ItemPromptCache {
+impl AimPromptCache {
     /// The prompt of `entity`, from `build` unless it is the entity of the previous call.
     pub(super) fn get_or_build(
         &mut self,
@@ -321,7 +321,7 @@ mod tests {
                 verb: None,
             })
         };
-        let mut cache = ItemPromptCache::default();
+        let mut cache = AimPromptCache::default();
         let first = cache
             .get_or_build(EntityId(1), || prompt_named("one"))
             .cloned();
@@ -342,7 +342,7 @@ mod tests {
             builds.set(builds.get() + 1);
             None
         };
-        let mut cache = ItemPromptCache::default();
+        let mut cache = AimPromptCache::default();
         assert_eq!(cache.get_or_build(EntityId(1), none), None);
         assert_eq!(cache.get_or_build(EntityId(1), none), None);
         assert_eq!(builds.get(), 1);

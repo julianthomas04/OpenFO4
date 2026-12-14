@@ -94,15 +94,19 @@ impl SimWorld {
             return None;
         }
         let name = self
-            .containers
-            .record(&aimed.base)
-            .and_then(|record| record.name.clone())
-            .unwrap_or_default();
+            .container_name(&aimed.base)
+            .unwrap_or_default()
+            .to_owned();
         Some(LookedInto {
             ref_key: aimed.ref_key,
             name,
             selected: 0,
         })
+    }
+
+    /// The name of the container record `base`, `None` when the record is unknown or unnamed.
+    pub fn container_name(&self, base: &str) -> Option<&str> {
+        self.containers.record(base)?.name.as_deref()
     }
 
     /// The list of the container looked into, if any.
