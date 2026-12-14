@@ -46,6 +46,12 @@ const RASTERS_PER_FRAME: u64 = 3;
 /// size at which a pixel's footprint reaches [`MAX_TEXELS_PER_PX`].
 pub const MAX_SIZE_RATIO: f32 = MAX_TEXELS_PER_PX / OVERSAMPLE;
 
+/// Whether a clip prepared for `largest` can be drawn at `size`, the one test the marker laws
+/// and the drawing share so that no size the laws accept fails when drawn.
+pub fn drawable_at(largest: f32, size: f32) -> bool {
+    largest <= size * MAX_SIZE_RATIO
+}
+
 /// The largest size, as a factor on its unscaled size, each kind of clip is drawn at.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LargestSizes {
@@ -350,7 +356,10 @@ impl HudArt {
 
 impl Prepared {
     /// The raster of `frame` of `clip` (the clip at `clip_index`), made now if it was not drawn
-    /// before.
+    /// before. That costs about 0.3 ms a frame (at most 1.4 ms), and its swept raster for a reach
+    /// about 0.7 ms (at most 2.4 ms), at 1920 x 1080 over the installed art in the dev profile; it
+    /// is not made ahead because the scale and the reaches it is made for are only known once the
+    /// HUD is drawn.
     fn slot(&mut self, clip: &Clip, clip_index: usize, frame: usize) -> Result<Slot, AtlasError> {
         let index = clip.first_frame + frame;
         if let Some(slot) = self.slots[index] {
@@ -589,7 +598,7 @@ impl<'a> ArtBuilder<'a> {
             return Ok(());
         }
         let texels_per_px = framing.density / px_per_local;
-        if texels_per_px > MAX_TEXELS_PER_PX {
+        if !drawable_at(entry.largest(prepared.spec.largest), size) {
             return Err(HudArtError::TooSmall {
                 size,
                 largest: entry.largest(prepared.spec.largest),
@@ -1557,6 +1566,68 @@ mod tests {
             swept_reference::ART_SUBTEXELS
         );
         assert!(worst <= INSTALLED_SWEPT_ERROR, "worst pixel error {worst}");
+    }
+
+    #[test]
+    #[ignore = "needs OPENFO4_INSTALL_DIR with the installed art manifest"]
+    fn the_cost_of_a_first_draw_of_every_installed_frame_is_printed() {
+        let mut art = installed_art();
+        let fb = (1920, 1080);
+        let layout = Layout::hud_stage(fb);
+        art.prepare(RasterSpec {
+            scale: 1.5,
+            shadow_offset: layout.s(shadow::QUAD_OFFSET_STAGE_PX),
+            largest: crate::rendering::hud::CompassMarkerLaws::without_records().largest_sizes(),
+        })
+        .unwrap();
+        let reach = (layout.s(shadow::QUAD_OFFSET_STAGE_PX) * OVERSAMPLE).round() as u32;
+        let prepared = art.prepared.as_mut().unwrap();
+        let (mut raster_ms, mut sweep_ms) = (Vec::new(), Vec::new());
+        for (clip_index, clip) in art.clips.iter().enumerate() {
+            for frame in 0..clip.frames.len() {
+                let start = std::time::Instant::now();
+                let slot = prepared.slot(clip, clip_index, frame).unwrap();
+                raster_ms.push(start.elapsed().as_secs_f64() * 1e3);
+                let start = std::time::Instant::now();
+                prepared
+                    .swept_slot(clip.first_frame + frame, slot, reach)
+                    .unwrap();
+                sweep_ms.push(start.elapsed().as_secs_f64() * 1e3);
+            }
+        }
+        let summary = |name: &str, times: &mut Vec<f64>| {
+            times.sort_by(f64::total_cmp);
+            let mean = times.iter().sum::<f64>() / times.len() as f64;
+            println!(
+                "{name}: {} frames, mean {mean:.2} ms, median {:.2} ms, max {:.2} ms",
+                times.len(),
+                times[times.len() / 2],
+                times[times.len() - 1],
+            );
+        };
+        summary("raster", &mut raster_ms);
+        summary("sweep", &mut sweep_ms);
+    }
+
+    #[test]
+    fn the_shader_filters_one_texel_more_than_the_most_texels_a_pixel_spans() {
+        let shader = include_str!("../shaders/hud_art.wgsl");
+        let declared: i32 = shader
+            .lines()
+            .find_map(|line| line.strip_prefix("const MAX_FOOTPRINT_TEXELS: i32 = "))
+            .and_then(|rest| rest.strip_suffix(';'))
+            .expect("hud_art.wgsl declares MAX_FOOTPRINT_TEXELS")
+            .parse()
+            .expect("MAX_FOOTPRINT_TEXELS is an integer literal");
+        assert_eq!(declared as f32, MAX_TEXELS_PER_PX + 1.0);
+    }
+
+    #[test]
+    fn a_size_is_drawable_up_to_exactly_the_size_ratio_limit_below_the_largest() {
+        let largest = 2.0 * MAX_SIZE_RATIO;
+        assert!(drawable_at(largest, 2.0));
+        assert!(drawable_at(largest, 1.0 + 1.0));
+        assert!(!drawable_at(f32::from_bits(largest.to_bits() + 1), 2.0));
     }
 
     #[test]

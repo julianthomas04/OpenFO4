@@ -8,7 +8,7 @@
 //! (job 1553), and a record of that name in the installed data overrides it. What no setting
 //! supplies is a measured constant below.
 
-use super::art::{LargestSizes, MAX_SIZE_RATIO};
+use super::art::{LargestSizes, MAX_SIZE_RATIO, drawable_at};
 use super::compass_range::MarkerDistances;
 use crate::assets::db::DbClient;
 use crate::rendering::walk_in::positive_distance;
@@ -82,8 +82,8 @@ const NEAR_EXPONENT: f32 = 2.0;
 /// of the player-set marker's ramp in units of 100, the unit the marker's own distance number
 /// counts in. Measured in the vanilla capture jobs `20261214-0928-hud_compass_c3_marker` and
 /// `20261214-1228-hud_compass_d_marker`: size 1 up to 10000 units, 0.874 at 11950, 0.674 to 0.690
-/// at about 14950 and 0.671 at 20950 (the settings' law fits at scale rms 0.008), a series from 2500
-/// to 21000 units.
+/// at about 14950 and 0.671 at 20950 (the settings' law fits at scale rms 0.008), a series from
+/// 2500 to 21000 units.
 const QUEST_MARKER_DISTANCE_UNIT: f32 = 100.0;
 
 /// The near law of a location icon: how its brightness and size follow its distance `d` from the
@@ -204,8 +204,8 @@ impl CompassMarkerLaws {
 
     /// The laws from the settings `lookup` finds by name (`Ok(None)` for no record), each missing
     /// one at its executable default. A lookup error propagates; a value the law cannot use, a
-    /// min-size distance not beyond the full-size one, and sizes further apart than the HUD art can be drawn at ([`MAX_SIZE_RATIO`]), are errors
-    /// naming their settings.
+    /// min-size distance not beyond the full-size one, and sizes further apart than the HUD art
+    /// can be drawn at ([`MAX_SIZE_RATIO`]), are errors naming their settings.
     fn from_settings(lookup: impl Fn(&str) -> anyhow::Result<Option<f32>>) -> anyhow::Result<Self> {
         let read = |setting: GameSettingDefault| -> anyhow::Result<f32> {
             Ok(lookup(setting.name)?.unwrap_or(setting.value))
@@ -252,8 +252,9 @@ impl CompassMarkerLaws {
         );
         let drawable = |(smallest, largest): (f32, f32), settings: &str| {
             anyhow::ensure!(
-                largest <= smallest * MAX_SIZE_RATIO,
-                "game settings {settings} size markers from {smallest} to {largest} times, more than the {MAX_SIZE_RATIO} times apart the HUD art can be drawn at"
+                drawable_at(largest, smallest),
+                "game settings {settings} size markers from {smallest} to {largest} times, \
+                 more than the {MAX_SIZE_RATIO} times apart the HUD art can be drawn at"
             );
             Ok(())
         };
@@ -457,6 +458,17 @@ mod tests {
             "{error}"
         );
         assert!(with_record("fQuestMarkerMinPercentSize", smallest * 1.01).is_ok());
+    }
+
+    #[test]
+    fn markers_drawn_exactly_the_size_ratio_limit_apart_are_accepted() {
+        let laws = CompassMarkerLaws::from_settings(|asked| match asked {
+            "fMapMarkerMinPercentSize" => Ok(Some(100.0)),
+            "fMapMarkerMaxPercentSize" => Ok(Some(100.0 * MAX_SIZE_RATIO)),
+            _ => Ok(None),
+        })
+        .unwrap();
+        assert_eq!(laws.largest_sizes().markers, MAX_SIZE_RATIO);
     }
 
     #[test]
