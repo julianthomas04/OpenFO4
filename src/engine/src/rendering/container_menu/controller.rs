@@ -190,12 +190,10 @@ pub fn apply(
                 .sim
                 .container_menu()
                 .and_then(|menu| menu.take_all_sound.map(str::to_owned));
-            if report(
-                world.sim.take_all_from_container_menu(),
-                "take all",
-                notices,
-                feedback,
-            ) {
+            let result = world.sim.take_all_from_container_menu();
+            let moved = result.as_ref().is_ok_and(|took| took.moved > 0);
+            report(result, "take all", notices, feedback);
+            if moved {
                 feedback.sound(take_all_sound.as_deref());
             }
         }
@@ -268,6 +266,43 @@ mod tests {
         assert_eq!(clip_seconds(LID, &[LID], 0.0, 0.016), 0.016);
         assert_eq!(clip_seconds(DOOR, &[LID], 0.0, 0.016), 0.0);
         assert_eq!(clip_seconds(DOOR, &[LID], 0.5, 0.016), 0.5);
+    }
+
+    /// Takes all from the test bin, whose record has its own take-all sound, and returns the
+    /// sounds the screen asked for.
+    fn take_all_sounds(sim: &mut SimWorld) -> Vec<String> {
+        let mut lids = AnimatedObjects::default();
+        let mut world = ScreenWorld {
+            sim,
+            lids: &mut lids,
+        };
+        let notices = ScreenNotices {
+            cant_store: Arc::from(""),
+        };
+        let mut feedback = ScreenFeedback::default();
+        apply(
+            ScreenAction::TakeAll,
+            &mut world,
+            &SoundRecords::default(),
+            &notices,
+            &mut feedback,
+        );
+        feedback.sounds
+    }
+
+    #[test]
+    fn take_all_plays_the_containers_sound_only_when_a_stack_moved() {
+        use crate::sim::container_menu::tests::{
+            BIN_TAKES_ALL, GIZMO, entry, make_unmovable, world_looking_into_with,
+        };
+        let mut sim = world_looking_into_with(vec![entry(GIZMO, 2)], Some(BIN_TAKES_ALL));
+        sim.open_container_menu().unwrap();
+        let mut unmovable = world_looking_into_with(vec![entry(GIZMO, 2)], Some(BIN_TAKES_ALL));
+        unmovable.open_container_menu().unwrap();
+        make_unmovable(&mut unmovable, 0);
+
+        assert_eq!(take_all_sounds(&mut sim), [BIN_TAKES_ALL]);
+        assert_eq!(take_all_sounds(&mut unmovable), [] as [&str; 0]);
     }
 
     #[test]

@@ -798,7 +798,7 @@ impl SimWorld {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::sync::Arc;
 
     use super::*;
@@ -813,20 +813,20 @@ mod tests {
 
     const BIN: &str = "0C2001:Test.esm";
     const BIN_REF: &str = "0C2F01:Test.esm";
-    const GIZMO: &str = "0AC001:Test.esm";
-    const SPROCKET: &str = "0AC002:Test.esm";
+    pub(crate) const GIZMO: &str = "0AC001:Test.esm";
+    pub(crate) const SPROCKET: &str = "0AC002:Test.esm";
     const COIL: &str = "0AC003:Test.esm";
     const PISTOL: &str = "0AC004:Test.esm";
     const UNKNOWN: &str = "0AC0FF:Test.esm";
     const BIN_OPENS: &str = "0AD001:Test.esm";
-    const BIN_TAKES_ALL: &str = "0AD002:Test.esm";
+    pub(crate) const BIN_TAKES_ALL: &str = "0AD002:Test.esm";
     /// The test filters: everything, the weapons, the junk.
     const ALL: usize = 0;
     const WEAPONS: usize = 1;
     const JUNK: usize = 2;
     const THRESHOLD: u32 = 5;
 
-    fn entry(item: &str, count: u32) -> ContainerEntry {
+    pub(crate) fn entry(item: &str, count: u32) -> ContainerEntry {
         ContainerEntry {
             item: item.to_owned(),
             count,
@@ -847,7 +847,7 @@ mod tests {
 
     /// A world looking into a test bin that holds `entries` and has `take_all_sound`; the player
     /// holds 3 coils. Sprockets are junk, pistols weapons, the rest misc; each unit weighs 2.
-    fn world_looking_into_with(
+    pub(crate) fn world_looking_into_with(
         entries: Vec<ContainerEntry>,
         take_all_sound: Option<&str>,
     ) -> SimWorld {
@@ -890,6 +890,11 @@ mod tests {
             base: BIN.to_owned(),
         }));
         sim
+    }
+
+    /// Gives the bin's stack at `index` a record the catalog does not know, so it cannot move.
+    pub(crate) fn make_unmovable(sim: &mut SimWorld, index: usize) {
+        sim.containers.inventories_mut(BIN_REF).items[index].form_key = Some(UNKNOWN.to_owned());
     }
 
     fn world_looking_into(entries: Vec<ContainerEntry>) -> SimWorld {
