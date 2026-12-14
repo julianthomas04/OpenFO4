@@ -21,9 +21,9 @@
 //! quantity menu and the equip hint's key doing nothing (`input`), the panes' quantity rule
 //! (`sim::container_menu::WHOLE_STACK_PANE`), the hints that show (`hints::hint_shown`), the
 //! card's `scaleX` applied down as well (`layout::card_scale`), its weight's decimals
-//! (`screen::CARD_WEIGHT_PRECISION`), the frame's computed ends (`frame`) and the weight gain
-//! (`screen::weight_gain`). What is neither in the document nor measured is read in one named
-//! place each, marked "Assumption, unmeasured": the quantity keys
+//! (`screen::CARD_WEIGHT_PRECISION`) and the frame's computed ends (`frame`). What is neither in
+//! the document nor measured is read in one named place each, marked "Assumption, unmeasured":
+//! the quantity keys
 //! (`input::QUANTITY_KEYS`, `hint_actions`, `quantity::wheel_step`), the lists' wheel
 //! (`crate::rendering::wheel::selection_step`), the filter sounds' directions
 //! (`sounds::SoundKeys::resolve`), the headers (`filters::FilterKeys::resolve`,

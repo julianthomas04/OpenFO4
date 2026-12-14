@@ -432,7 +432,8 @@ impl ContainerMenuScreen {
         let weight = self.screen.weight.text(
             snapshot.carried_weight,
             snapshot.carry_capacity,
-            weight_gain(snapshot),
+            // A quantity panel opens only on the player's pane, a store, which adds no gain.
+            0.0,
         );
         info.weight.paint(painter, &weight, self.tint);
         info.caps
@@ -616,22 +617,6 @@ fn marker_art(icon: Icon) -> Option<FixedArt> {
     }
 }
 
-/// The weight a take would add, which `UpdateEncumbranceAndCaps` appends while it is above zero:
-/// the quantity menu's count of the container's stack while that is open on the container's
-/// pane, else nothing. Measured in the original, job 20261214-0953-cl_xfer_keys: a selected
-/// container stack of weight 3 adds no gain to the line. Assumption, unmeasured: the gain of the
-/// quantity menu's count.
-fn weight_gain(snapshot: &ContainerMenuSnapshot<'_>) -> f32 {
-    match snapshot.quantity {
-        Some(prompt) if prompt.pane == Pane::Container => snapshot
-            .stacks(Pane::Container)
-            .iter()
-            .find(|stack| stack.id == prompt.quantity.item)
-            .map_or(0.0, |stack| stack.weight * prompt.quantity.value() as f32),
-        _ => 0.0,
-    }
-}
-
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
@@ -665,31 +650,6 @@ pub(super) mod tests {
         let corner = scaling * Pos2::new(600.0, 380.0);
         assert!((corner.x - 630.0).abs() < 1e-3, "{corner:?}");
         assert!((corner.y - 410.0).abs() < 1e-3, "{corner:?}");
-    }
-
-    #[test]
-    fn the_weight_gain_is_the_quantity_menus_count_of_a_container_stack_and_nothing_else() {
-        use crate::sim::container_menu::QuantityPrompt;
-        use crate::sim::quantity::Quantity;
-        let player = stacks(&[("Flux Gizmo", 3)]);
-        let container = stacks(&[("Zeta Coil", 12)]);
-        let mut snapshot =
-            ContainerMenuSnapshot::fixture("Test Bin", Pane::Container, &player, &container.items);
-        assert_eq!(weight_gain(&snapshot), 0.0, "a selected stack adds nothing");
-
-        let mut taking = Quantity::new(container.items[0].id, 12, 1);
-        taking.set(7);
-        snapshot.quantity = Some(QuantityPrompt {
-            pane: Pane::Container,
-            quantity: taking,
-        });
-        assert_eq!(weight_gain(&snapshot), 7.0);
-
-        snapshot.quantity = Some(QuantityPrompt {
-            pane: Pane::Player,
-            quantity: Quantity::new(player.items[0].id, 3, 1),
-        });
-        assert_eq!(weight_gain(&snapshot), 0.0, "a store adds nothing");
     }
 
     fn texts(output: &egui::FullOutput) -> Vec<String> {
