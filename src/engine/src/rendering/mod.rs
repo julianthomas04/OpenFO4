@@ -5532,17 +5532,22 @@ impl State {
         let pipboy_key = pipboy::input::open_key_press(code, is_pressed, is_repeat);
         match key_routes::menu_route(self.open_menu(), pipboy_key) {
             Some(key_routes::MenuRoute::ContainerScreen) => {
-                let mut world = container_menu::ScreenWorld {
-                    sim: &mut self.sim,
-                    lids: &mut self.animated_objects,
-                };
                 let event = container_menu::input::KeyEvent {
                     code,
                     pressed: is_pressed,
                     repeat: is_repeat,
                     synthetic: is_synthetic,
                 };
-                let feedback = self.container_menu.handle_key(event, &mut world);
+                let driver = if self.replay_owns_input() {
+                    container_menu::input::Driver::Replay
+                } else {
+                    container_menu::input::Driver::Player
+                };
+                let mut world = container_menu::ScreenWorld {
+                    sim: &mut self.sim,
+                    lids: &mut self.animated_objects,
+                };
+                let feedback = self.container_menu.handle_key(event, driver, &mut world);
                 self.take_container_menu_feedback(feedback);
                 return;
             }

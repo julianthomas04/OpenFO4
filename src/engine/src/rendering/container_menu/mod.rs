@@ -50,7 +50,7 @@ use winit::event::WindowEvent;
 
 use controller::LidsOnFrameTime;
 pub use controller::{ScreenFeedback, ScreenNotices, ScreenWorld, clip_seconds};
-use input::{BindingError, KeyBindings, KeyEvent, ScreenKeys};
+use input::{BindingError, Driver, KeyBindings, KeyEvent, ScreenKeys};
 pub use layout::LAYOUT_KEYS;
 use screen::ContainerMenuScreen;
 pub use sounds::{ScreenSounds, SoundRecords, load_screen_sounds};
@@ -170,14 +170,19 @@ impl ContainerMenuOverlay {
         self.lids.moving(playing)
     }
 
-    /// Carries out what a key event asks of the open screen.
-    pub fn handle_key(&mut self, event: KeyEvent, world: &mut ScreenWorld<'_>) -> ScreenFeedback {
+    /// Carries out what a key event from `driver` asks of the open screen.
+    pub fn handle_key(
+        &mut self,
+        event: KeyEvent,
+        driver: Driver,
+        world: &mut ScreenWorld<'_>,
+    ) -> ScreenFeedback {
         let mut feedback = ScreenFeedback::default();
         let quantity_open = world
             .sim
             .container_menu()
             .is_some_and(|menu| menu.quantity.is_some());
-        if let Some(action) = self.keys.action(event, quantity_open) {
+        if let Some(action) = self.keys.action(event, quantity_open, driver) {
             controller::apply(
                 action,
                 self.screen.first_shown(),

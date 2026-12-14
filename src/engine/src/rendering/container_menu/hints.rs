@@ -1,6 +1,11 @@
 //! The container screen's button hints, as the movie's constructor creates them: a label and a
 //! PC key each, in creation order. Which of them show in the loot mode, and with which label, is
 //! the movie's script logic; [`hint_shown`] holds its reading in one place.
+//!
+//! The two pane-switch hints are not the screen's: their PC keys name the controller's triggers,
+//! which no keyboard key stands for, so the keyboard shows and binds neither (measured in the
+//! original, job 20261214-0953-cl_xfer_keys: no pane-switch hint in either pane's focus). The
+//! panes take the focus from the pointer and when the focused list empties.
 
 use super::input::is_controller_only;
 use crate::rendering::scaleform::hint_bar::{ButtonHint, HintKey};
@@ -9,6 +14,8 @@ use crate::ui_layout::{LiteralKey, UiLayout, UiLayoutError, key_check_fields};
 
 /// How many hints the constructor creates.
 const HINT_COUNT: usize = 10;
+/// The labels the constructor creates the pane-switch hints with.
+const PANE_SWITCH_LABELS: [&str; 2] = ["$TransferPlayerLabel", "$TransferContainerLabel"];
 /// How many labels the accept hint's getter chooses from.
 const ACCEPT_LABEL_COUNT: usize = 6;
 /// How many labels the take all hint's getter chooses from.
@@ -19,8 +26,6 @@ const EQUIP_LABEL_COUNT: usize = 3;
 /// What a hint does, named by the label the constructor creates it with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum HintRole {
-    SwitchToPlayer,
-    SwitchToContainer,
     /// Takes or stores the selected stack.
     Accept,
     TakeAll,
@@ -34,9 +39,7 @@ pub enum HintRole {
 }
 
 impl HintRole {
-    const ALL: [HintRole; HINT_COUNT] = [
-        HintRole::SwitchToPlayer,
-        HintRole::SwitchToContainer,
+    const ALL: [HintRole; 8] = [
         HintRole::Accept,
         HintRole::TakeAll,
         HintRole::EquipOrStore,
@@ -49,8 +52,6 @@ impl HintRole {
 
     fn constructor_label(self) -> &'static str {
         match self {
-            HintRole::SwitchToPlayer => "$TransferPlayerLabel",
-            HintRole::SwitchToContainer => "$TransferContainerLabel",
             HintRole::Accept => "$STORE",
             HintRole::TakeAll => "$TAKE ALL",
             HintRole::EquipOrStore => "$EQUIP",
@@ -149,6 +150,17 @@ impl HintKeys {
         let mut hints = Vec::with_capacity(HINT_COUNT);
         for index in 0..labels.len() {
             let label = layout.lit_string(&self.labels, index)?;
+            let pc_key = layout.lit_string(&self.pc_keys, index)?;
+            if PANE_SWITCH_LABELS.contains(&label.as_str()) {
+                if is_controller_only(&pc_key) {
+                    continue;
+                }
+                return Err(UiLayoutError::unresolved(
+                    self.pc_keys.movie,
+                    self.pc_keys.path,
+                    format!("the pane-switch hint '{label}' has the keyboard key '{pc_key}'"),
+                ));
+            }
             let role = HintRole::ALL
                 .into_iter()
                 .find(|role| role.constructor_label() == label)
@@ -160,7 +172,6 @@ impl HintKeys {
                     )
                 })?;
             layout.translate_text(&label)?;
-            let pc_key = layout.lit_string(&self.pc_keys, index)?;
             let key = hint_key_of(&pc_key).ok_or_else(|| {
                 UiLayoutError::unresolved(
                     self.pc_keys.movie,
@@ -214,7 +225,7 @@ pub struct MenuHint {
     pub pc_key: String,
 }
 
-/// Every hint in creation order.
+/// Every hint the keyboard shows, in creation order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HintLayout {
     hints: Vec<MenuHint>,
@@ -255,9 +266,8 @@ pub struct HintInputs {
 /// open only its accept and cancel hints show. Otherwise the equip hint shows only while its
 /// action applies: `UpdateButtonHints` sets its `ButtonVisible`, not its `ButtonDisabled`
 /// (measured: no T hint with ammo selected on the player's pane nor on the container's pane);
-/// every other hint shows as created, the switch hints only where their key is a keyboard key
-/// (see [`HintLayout::shown`]). Assumption, unmeasured: the equip hint with an equippable or
-/// equipped stack selected and with junk carried.
+/// every other hint shows as created. Assumption, unmeasured: the equip hint with an equippable
+/// or equipped stack selected and with junk carried.
 pub fn hint_shown(role: HintRole, inputs: HintInputs) -> bool {
     if inputs.quantity_open {
         return matches!(role, HintRole::QuantityAccept | HintRole::QuantityCancel);
@@ -265,9 +275,7 @@ pub fn hint_shown(role: HintRole, inputs: HintInputs) -> bool {
     match role {
         HintRole::EquipOrStore => inputs.equip.applies(),
         HintRole::QuantityAccept | HintRole::QuantityCancel => false,
-        HintRole::SwitchToPlayer
-        | HintRole::SwitchToContainer
-        | HintRole::Accept
+        HintRole::Accept
         | HintRole::TakeAll
         | HintRole::Sort
         | HintRole::Inspect
@@ -293,15 +301,14 @@ fn equip_label(equip: EquipHint) -> &'static str {
 }
 
 impl HintLayout {
-    /// The hints the bar shows for `inputs`, in creation order: those [`hint_shown`] shows whose
-    /// PC key is a keyboard key, as the keyboard is the only input the screen takes keys from.
+    /// The hints the bar shows for `inputs`, in creation order: those [`hint_shown`] shows.
     /// Not read from the document: the original shows the sort hint last, after exit, where the
     /// constructor creates it before inspect; the order the hints reach the bar is not in the
     /// document's constants.
     pub fn shown(&self, inputs: HintInputs) -> Vec<ButtonHint> {
         self.hints
             .iter()
-            .filter(|hint| !is_controller_only(&hint.pc_key) && hint_shown(hint.role, inputs))
+            .filter(|hint| hint_shown(hint.role, inputs))
             .map(|hint| {
                 let label = match hint.role {
                     HintRole::Accept => accept_label(inputs.focus),
@@ -314,7 +321,7 @@ impl HintLayout {
             .collect()
     }
 
-    /// Every hint as created.
+    /// Every hint the keyboard shows, as created.
     pub fn hints(&self) -> &[MenuHint] {
         &self.hints
     }
@@ -336,12 +343,11 @@ pub(super) fn layout_of(hints: &[(HintRole, &str)]) -> HintLayout {
     }
 }
 
-/// Every hint with the PC keys of an invented movie that spells them as the container menu does.
+/// Every keyboard hint with the PC keys of an invented movie that spells them as the container
+/// menu does.
 #[cfg(test)]
 pub(super) fn test_layout() -> HintLayout {
     layout_of(&[
-        (HintRole::SwitchToPlayer, "LT"),
-        (HintRole::SwitchToContainer, "RT"),
         (HintRole::Accept, "Enter"),
         (HintRole::TakeAll, "R"),
         (HintRole::EquipOrStore, "T"),
@@ -398,19 +404,62 @@ mod tests {
         assert_eq!(hints.len(), 5);
     }
 
-    #[test]
-    fn the_trigger_hints_show_on_no_pane() {
-        for focus in [Pane::Player, Pane::Container] {
-            let hints = test_layout().shown(inputs(focus, NO_JUNK));
+    const MOVIE: &str = "Fixture";
+    static KEYS: HintKeys = HintKeys::of(MOVIE);
 
-            assert!(
-                hints
-                    .iter()
-                    .all(|hint| hint.key != HintKey::LeftTrigger
-                        && hint.key != HintKey::RightTrigger),
-                "{focus:?}"
-            );
+    /// The fixture's labels and keys: the pane-switch hints with `switch_keys`, and every label
+    /// the getters choose from, each translated to itself.
+    fn movie_with_switch_keys(switch_keys: [&str; 2]) -> UiLayout {
+        let created = [
+            (PANE_SWITCH_LABELS[0], switch_keys[0]),
+            (PANE_SWITCH_LABELS[1], switch_keys[1]),
+            ("$STORE", "Enter"),
+            ("$TAKE ALL", "R"),
+            ("$EQUIP", "T"),
+            ("$SORT", "Z"),
+            ("$INSPECT", "X"),
+            ("$EXIT", "TAB"),
+            ("$ACCEPT", "E"),
+            ("$CANCEL", "TAB"),
+        ];
+        let texts = |values: Vec<&str>| serde_json::json!({ "values": values });
+        let overlay = serde_json::json!({ "literals": {
+            (KEYS.labels.path): texts(created.iter().map(|(label, _)| *label).collect()),
+            (KEYS.pc_keys.path): texts(created.iter().map(|(_, key)| *key).collect()),
+            (KEYS.accept_labels.path):
+                texts(vec!["$TestA", "$TestB", "$TestC", TAKE_LABEL, "$TestD", STORE_LABEL]),
+            (KEYS.take_all_labels.path): texts(vec![TAKE_ALL_LABEL, "$TestE"]),
+            (KEYS.equip_labels.path):
+                texts(vec![UNEQUIP_LABEL, EQUIP_LABEL, STORE_ALL_JUNK_LABEL]),
+        }});
+        let mut documents =
+            crate::ui_layout::test_support::synthesized_documents(&[&KEYS], &[(MOVIE, overlay)]);
+        for (label, _) in created {
+            documents.translate["entries"][label] = serde_json::json!(label);
         }
+        for label in [TAKE_LABEL, UNEQUIP_LABEL, STORE_ALL_JUNK_LABEL] {
+            documents.translate["entries"][label] = serde_json::json!(label);
+        }
+        documents.layout()
+    }
+
+    #[test]
+    fn the_pane_switch_hints_on_the_triggers_are_not_the_keyboards() {
+        let layout = movie_with_switch_keys(["LT", "RT"]);
+
+        let hints = KEYS.resolve(&layout).unwrap();
+
+        let roles: Vec<HintRole> = hints.hints().iter().map(|hint| hint.role).collect();
+        assert_eq!(roles, HintRole::ALL);
+    }
+
+    #[test]
+    fn a_pane_switch_hint_on_a_keyboard_key_is_refused() {
+        let layout = movie_with_switch_keys(["LT", "C"]);
+
+        let error = KEYS.resolve(&layout).unwrap_err();
+
+        assert!(error.to_string().contains("'C'"), "{error}");
     }
 
     #[test]

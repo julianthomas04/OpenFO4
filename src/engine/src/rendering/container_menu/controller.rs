@@ -143,7 +143,6 @@ pub fn apply(
                 feedback.sound(sounds.focus.as_deref());
             }
         }
-        ScreenAction::SwitchTo(pane) => switch_to(pane, first_shown, world, sounds, feedback),
         ScreenAction::SwitchPanes => {
             if let Some(focus) = world.sim.container_menu().map(|menu| menu.focus) {
                 switch_to(focus.other(), first_shown, world, sounds, feedback);
@@ -331,6 +330,44 @@ mod tests {
 
         assert_eq!(take_all_sounds(&mut sim), [BIN_TAKES_ALL]);
         assert_eq!(take_all_sounds(&mut unmovable), [] as [&str; 0]);
+    }
+
+    #[test]
+    fn the_capture_aids_pane_switch_gives_the_focus_to_the_other_pane_with_its_sound() {
+        use crate::sim::container_menu::tests::{GIZMO, entry, world_looking_into_with};
+        let mut sim = world_looking_into_with(vec![entry(GIZMO, 2)], None);
+        sim.open_container_menu().unwrap();
+        let mut lids = AnimatedObjects::default();
+        let mut world = ScreenWorld {
+            sim: &mut sim,
+            lids: &mut lids,
+        };
+        let sounds = SoundRecords {
+            to_player: Some("TestToPlayer".to_owned()),
+            to_container: Some("TestToContainer".to_owned()),
+            ..SoundRecords::default()
+        };
+        let notices = ScreenNotices {
+            cant_store: Arc::from(""),
+        };
+        let mut switch = || {
+            let mut feedback = ScreenFeedback::default();
+            apply(
+                ScreenAction::SwitchPanes,
+                [0, 0],
+                &mut world,
+                &sounds,
+                &notices,
+                &mut feedback,
+            );
+            (world.sim.container_menu().unwrap().focus, feedback.sounds)
+        };
+
+        assert_eq!(switch(), (Pane::Player, vec!["TestToPlayer".to_owned()]));
+        assert_eq!(
+            switch(),
+            (Pane::Container, vec!["TestToContainer".to_owned()])
+        );
     }
 
     #[test]
