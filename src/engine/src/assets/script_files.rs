@@ -104,8 +104,9 @@ struct ReadAhead {
 }
 
 enum Entry {
-    /// A worker reads it now.
-    Reading,
+    /// A worker reads it now; its reach is followed this far once it arrives, the most any
+    /// read-ahead asked for meanwhile.
+    Reading { reach: usize },
     /// Read and not taken; `None` bytes for a script without a compiled file. Its reach was
     /// followed `reach` steps.
     Waiting {
@@ -150,7 +151,7 @@ impl<S: ScriptSource> ScriptPrefetch<S> {
             .into_iter()
             .map(|name| (name.to_owned(), reach))
             .collect();
-        while let Some((name, reach)) = pending.pop() {
+        while let Some((name, mut reach)) = pending.pop() {
             let lowered = name.to_ascii_lowercase();
             let step = self.lock().step(&lowered, reach);
             let outline = match step {
@@ -159,8 +160,13 @@ impl<S: ScriptSource> ScriptPrefetch<S> {
                 Step::Read => {
                     let bytes = self.files.load(&name);
                     let outline = bytes.as_deref().and_then(|bytes| outline_of(&name, bytes));
-                    self.lock().arrived(lowered, bytes, outline.clone(), reach);
-                    outline
+                    match self.lock().arrived(lowered, bytes, outline.clone()) {
+                        Some(asked) => {
+                            reach = asked;
+                            outline
+                        }
+                        None => None,
+                    }
                 }
             };
             if let Some(outline) = outline {
@@ -191,8 +197,13 @@ impl ReadAhead {
     fn step(&mut self, lowered: &str, reach: usize) -> Step {
         match self.scripts.get_mut(lowered) {
             None => {
-                self.scripts.insert(lowered.to_owned(), Entry::Reading);
+                self.scripts
+                    .insert(lowered.to_owned(), Entry::Reading { reach });
                 Step::Read
+            }
+            Some(Entry::Reading { reach: asked }) => {
+                *asked = (*asked).max(reach);
+                Step::Skip
             }
             Some(Entry::Waiting {
                 outline: Some(outline),
@@ -207,17 +218,19 @@ impl ReadAhead {
     }
 
     /// Keeps what a worker read, unless the machine took the script meanwhile, then drops the
-    /// oldest waiting scripts while more than [`MAX_WAITING_BYTES`] wait.
+    /// oldest waiting scripts while more than [`MAX_WAITING_BYTES`] wait. Returns how far to
+    /// follow its reach: the most any read-ahead asked for while it was read; `None` when the
+    /// machine took it (then its reach is the machine's).
     fn arrived(
         &mut self,
         lowered: String,
         bytes: Option<Vec<u8>>,
         outline: Option<ScriptOutline>,
-        reach: usize,
-    ) {
-        if matches!(self.scripts.get(&lowered), Some(Entry::Taken)) {
-            return;
-        }
+    ) -> Option<usize> {
+        let Some(Entry::Reading { reach }) = self.scripts.get(&lowered) else {
+            return None;
+        };
+        let reach = *reach;
         self.waiting_bytes += bytes.as_ref().map_or(0, Vec::len);
         self.arrival.push_back(lowered.clone());
         self.scripts.insert(
@@ -242,6 +255,7 @@ impl ReadAhead {
                 });
             }
         }
+        Some(reach)
     }
 
     /// The machine takes `lowered`: what the read-ahead read of it, if anything.
@@ -251,7 +265,7 @@ impl ReadAhead {
                 self.waiting_bytes -= bytes.as_ref().map_or(0, Vec::len);
                 Taken::ReadAhead(bytes)
             }
-            Some(Entry::Reading | Entry::Taken) | None => Taken::NotReadAhead,
+            Some(Entry::Reading { .. } | Entry::Taken) | None => Taken::NotReadAhead,
         }
     }
 }
@@ -288,7 +302,7 @@ impl<S: ScriptSource> ScriptSource for Arc<ScriptPrefetch<S>> {
     fn outline(&self, name: &str) -> Option<ScriptOutline> {
         match self.lock().scripts.get(&name.to_ascii_lowercase()) {
             Some(Entry::Waiting { outline, .. }) => outline.clone(),
-            Some(Entry::Reading | Entry::Taken) | None => None,
+            Some(Entry::Reading { .. } | Entry::Taken) | None => None,
         }
     }
 }
@@ -594,7 +608,7 @@ mod tests {
             .iter()
             .filter_map(|(name, entry)| match entry {
                 Entry::Waiting { bytes, .. } => Some((name, bytes.as_ref().map_or(0, Vec::len))),
-                Entry::Reading | Entry::Taken => None,
+                Entry::Reading { .. } | Entry::Taken => None,
             })
             .collect();
         assert_eq!(
@@ -613,7 +627,7 @@ mod tests {
             !read
                 .scripts
                 .values()
-                .any(|entry| matches!(entry, Entry::Reading))
+                .any(|entry| matches!(entry, Entry::Reading { .. }))
         );
     }
 
@@ -622,7 +636,6 @@ mod tests {
     /// read, so `Mid` ends followed one step: `Deeper`, two steps from the attached `Mid`, is
     /// never read ahead and the machine reads it on the frame thread.
     #[test]
-    #[ignore = "open defect: a script being read when another cell reaches it with more reach is followed only as far as the first reader asked"]
     fn a_script_reached_with_more_reach_while_it_is_being_read_is_followed_that_far() {
         use std::sync::mpsc;
         let (reading, started) = mpsc::channel::<()>();
@@ -659,5 +672,48 @@ mod tests {
             prefetch.outline("Deeper").is_some(),
             "Deeper was not read ahead"
         );
+    }
+
+    /// The machine takes a script while a worker still reads it ahead: the worker's bytes are
+    /// dropped and its reach is not followed (the script is the machine's now).
+    #[test]
+    fn bytes_of_a_script_the_machine_took_while_it_was_read_ahead_are_dropped() {
+        use std::sync::mpsc;
+        let (reading, started) = mpsc::channel::<()>();
+        let (release, gate) = mpsc::channel::<()>();
+        let gate = Mutex::new(gate);
+        let reading = Mutex::new(reading);
+        let first_read = std::sync::atomic::AtomicBool::new(true);
+        let reads = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&reads);
+        let files = [
+            ("Mid", reaching("Mid", "Deep")),
+            ("Deep", reaching("Deep", "Deeper")),
+        ];
+        let source = move |name: &str| {
+            seen.lock().unwrap().push(name.to_ascii_lowercase());
+            if name.eq_ignore_ascii_case("Mid") && first_read.swap(false, Ordering::SeqCst) {
+                reading.lock().unwrap().send(()).unwrap();
+                gate.lock().unwrap().recv().unwrap();
+            }
+            files
+                .iter()
+                .find(|(file, _)| file.eq_ignore_ascii_case(name))
+                .map(|(_, bytes)| bytes.clone())
+        };
+        let prefetch = Arc::new(ScriptPrefetch::new(source));
+        let worker = {
+            let prefetch = Arc::clone(&prefetch);
+            std::thread::spawn(move || prefetch.read_ahead(["Mid"], SCRIPT_REACH))
+        };
+        started.recv().unwrap();
+
+        let taken = prefetch.load("Mid");
+        release.send(()).unwrap();
+        worker.join().unwrap();
+
+        assert!(taken.is_some());
+        assert_eq!(prefetch.lock().waiting_bytes, 0);
+        assert_eq!(*reads.lock().unwrap(), ["mid", "mid"]);
     }
 }
