@@ -1,10 +1,21 @@
-//! The distances that decide how location markers show on the compass: the range within which
-//! they show at all and the distance from which their icons are dimmed.
+//! The distances that decide how markers show on the compass: the range within which location
+//! markers show at all and the distance from which their icons are dimmed.
 
 use anyhow::Context;
 
 use crate::assets::db::DbClient;
 use crate::rendering::walk_in::positive_distance;
+
+/// The two game settings the compass draws its markers by, in game units. Both are positive and
+/// finite when read with [`load_location_range`] and [`load_icon_fade_start`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MarkerDistances {
+    /// `iMapMarkerFadeStartDistance`: from here on a location icon is dimmed, and the player-set
+    /// marker shrinks and loses its number.
+    pub fade_start: f32,
+    /// `fHUDCompassLocationMaxDist`: beyond it a location marker is not on the compass.
+    pub location_range: f32,
+}
 
 const LOCATION_RANGE_SETTING: &str = "fHUDCompassLocationMaxDist";
 const ICON_FADE_START_SETTING: &str = "iMapMarkerFadeStartDistance";

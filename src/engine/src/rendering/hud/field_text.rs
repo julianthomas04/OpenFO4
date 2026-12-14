@@ -12,6 +12,7 @@ use glyphon::{
     SwashCache, TextArea, TextAtlas, TextBounds, TextRenderer, Viewport,
 };
 
+use super::quad::PxRect;
 use super::shadow::{copy_alpha, sweep_steps};
 use crate::rendering::ui_fonts::UiFonts;
 use crate::ui_layout::scaleform_text::{FieldGeometry, VerticalAlign, fit_size};
@@ -57,6 +58,9 @@ pub struct TextItem {
     pub wrap_width: Option<f32>,
     /// The height in framebuffer pixels below which no line is drawn, or `None` for no limit.
     pub max_height: Option<f32>,
+    /// The framebuffer rectangle the text, shadow included, is cut to, or `None` for the whole
+    /// framebuffer.
+    pub clip: Option<PxRect>,
 }
 
 /// The framebuffer rectangle a text item's lines cover: the left edge of its longest line (so
@@ -181,12 +185,6 @@ impl FieldText {
             placed.extend(placements(index, origin, item));
         }
 
-        let bounds = TextBounds {
-            left: 0,
-            top: 0,
-            right: fb.0 as i32,
-            bottom: fb.1 as i32,
-        };
         let areas = placed.iter().map(|place| {
             let [r, g, b, a] = place.colour;
             TextArea {
@@ -194,7 +192,7 @@ impl FieldText {
                 left: place.left,
                 top: place.top,
                 scale: 1.0,
-                bounds,
+                bounds: text_bounds(fb, items[place.index].clip),
                 default_color: Color::rgba(r, g, b, a),
                 custom_glyphs: &[],
             }
@@ -255,6 +253,26 @@ impl FieldText {
     }
 }
 
+/// The rectangle glyphon cuts a text area to: `clip` (whole pixels, rounded to the nearest) inside
+/// the framebuffer of `fb` pixels, or the whole framebuffer.
+fn text_bounds(fb: (u32, u32), clip: Option<PxRect>) -> TextBounds {
+    let (width, height) = (fb.0 as i32, fb.1 as i32);
+    let Some(clip) = clip else {
+        return TextBounds {
+            left: 0,
+            top: 0,
+            right: width,
+            bottom: height,
+        };
+    };
+    TextBounds {
+        left: (clip.x.round() as i32).clamp(0, width),
+        top: (clip.y.round() as i32).clamp(0, height),
+        right: ((clip.x + clip.w).round() as i32).clamp(0, width),
+        bottom: ((clip.y + clip.h).round() as i32).clamp(0, height),
+    }
+}
+
 /// How far right, in stage pixels, `item` lies from `previous` when the two are the same text in
 /// the same field that has moved horizontally and nothing else, so that shaping `item` would give
 /// the shape of `previous` at a place that far (times the scale) to the right; `None` otherwise.
@@ -270,6 +288,7 @@ fn sideways_shift(previous: &TextItem, item: &TextItem) -> Option<f32> {
         shadow,
         wrap_width,
         max_height,
+        clip,
     } = previous;
     let (before, now) = (geometry, &item.geometry);
     let shift = now.left - before.left;
@@ -286,7 +305,8 @@ fn sideways_shift(previous: &TextItem, item: &TextItem) -> Option<f32> {
         && *colour == item.colour
         && *shadow == item.shadow
         && *wrap_width == item.wrap_width
-        && *max_height == item.max_height;
+        && *max_height == item.max_height
+        && *clip == item.clip;
     (same && ((now.right - before.right) - shift).abs() <= SIDEWAYS_TOLERANCE).then_some(shift)
 }
 
@@ -462,6 +482,31 @@ mod tests {
     use crate::rendering::ui_fonts::test_support as fonts;
     use crate::ui_layout::scaleform_text::FontMetrics;
 
+    fn bounds_of(bounds: TextBounds) -> [i32; 4] {
+        [bounds.left, bounds.top, bounds.right, bounds.bottom]
+    }
+
+    #[test]
+    fn text_without_a_clip_is_cut_at_the_framebuffer_only() {
+        assert_eq!(
+            bounds_of(text_bounds((1920, 1080), None)),
+            [0, 0, 1920, 1080]
+        );
+    }
+
+    #[test]
+    fn text_with_a_clip_is_cut_to_it_inside_the_framebuffer() {
+        let clip = |x, y, w, h| Some(PxRect { x, y, w, h });
+        assert_eq!(
+            bounds_of(text_bounds((1920, 1080), clip(732.0, 0.0, 456.0, 1080.0))),
+            [732, 0, 1188, 1080]
+        );
+        assert_eq!(
+            bounds_of(text_bounds((1920, 1080), clip(-50.0, -5.0, 3000.0, 2000.0))),
+            [0, 0, 1920, 1080]
+        );
+    }
+
     #[test]
     fn the_screen_map_scales_then_shifts() {
         let map = ScreenMap {
@@ -499,6 +544,7 @@ mod tests {
             shadow: None,
             wrap_width,
             max_height: None,
+            clip: None,
         }
     }
 

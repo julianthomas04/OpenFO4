@@ -18,6 +18,7 @@ mod backdrop;
 mod bracket;
 mod clip;
 mod compass;
+mod compass_distance;
 mod compass_icons;
 mod compass_letters;
 mod compass_marker_settings;
@@ -54,7 +55,9 @@ use art_pipeline::{AtlasTexture, HudArtPipeline};
 use compass::CompassSpec;
 use compass_icons::IconPlace;
 pub use compass_marker_settings::CompassMarkerSettings;
-pub(in crate::rendering) use compass_range::{load_icon_fade_start, load_location_range};
+pub(in crate::rendering) use compass_range::{
+    MarkerDistances, load_icon_fade_start, load_location_range,
+};
 use crosshair::{CrosshairSpec, CrosshairWidget};
 use field_text::{FieldText, TextExtent, TextItem};
 use layout::{Anchor, Layout};
@@ -88,6 +91,7 @@ pub static LAYOUT_KEYS: ModuleKeys = ModuleKeys {
         &crosshair::KEYS,
         &compass::KEYS,
         &compass_letters::KEYS,
+        &compass_distance::KEYS,
         &rollover::KEYS,
         &messages::KEYS,
     ],
@@ -178,9 +182,9 @@ struct HudScene {
     compass_items: Vec<TextItem>,
     /// The compass icons of the frame; retained like `verts`.
     icon_places: Vec<IconPlace>,
-    /// The distance in game units from which the compass dims its location icons; `None` until
-    /// [`Self::set_icon_fade_start`] gives it.
-    icon_fade_start: Option<f32>,
+    /// The distances the compass draws its markers by; `None` until
+    /// [`Self::set_marker_distances`] gives them.
+    marker_distances: Option<MarkerDistances>,
     rollover: RolloverWidget,
     messages: MessagesWidget,
     /// The labels for the framebuffer size they were built for.
@@ -222,7 +226,7 @@ impl HudScene {
             show_compass,
             compass_markers,
             compass_items: Vec::new(),
-            icon_fade_start: None,
+            marker_distances: None,
             icon_places: Vec::new(),
             rollover: RolloverWidget::new(spec.rollover, Arc::clone(layout)),
             messages: MessagesWidget::new(spec.messages, OBSERVED),
@@ -319,6 +323,15 @@ impl HudScene {
                 snapshot.compass.heading_deg,
                 &self.tint,
             );
+            self.compass.emit_distances(
+                &mut compass_items,
+                &layout,
+                self.safe_zone,
+                &snapshot.compass,
+                self.marker_distances.map(|distances| distances.fade_start),
+                &self.tint,
+                fb,
+            );
         }
         let compass_changed = compass_items != self.compass_items;
         if compass_changed {
@@ -387,7 +400,7 @@ impl HudScene {
                 layout,
                 self.safe_zone,
                 self.compass_markers.y(),
-                self.icon_fade_start,
+                self.marker_distances,
                 &mut self.icon_places,
             );
         }
@@ -405,7 +418,7 @@ impl HudScene {
         );
         let clip = self.compass.icon_clip(layout, self.safe_zone, fb);
         for icon in &self.icon_places {
-            builder.frame(icon.frame, icon.at, 1.0, icon.dim, clip);
+            builder.frame(icon.frame, icon.at, icon.scale, 1.0, icon.dim, clip);
         }
         builder.finish();
         Ok(())
@@ -415,8 +428,8 @@ impl HudScene {
         self.art = Some(art);
     }
 
-    fn set_icon_fade_start(&mut self, units: f32) {
-        self.icon_fade_start = Some(units);
+    fn set_marker_distances(&mut self, distances: MarkerDistances) {
+        self.marker_distances = Some(distances);
     }
 }
 
@@ -488,7 +501,9 @@ impl HudRenderer {
         compass_markers: CompassMarkerSettings,
     ) -> anyhow::Result<Self> {
         let spec = HudSpec::resolve(layout)?;
-        fonts.require_family(spec.compass.letter_family())?;
+        for family in spec.compass.families() {
+            fonts.require_family(family)?;
+        }
         for meter in [&spec.hp, &spec.ap] {
             fonts.require_family(&meter.label.face.family)?;
         }
@@ -546,10 +561,14 @@ impl HudRenderer {
         self.scene.install_art(art);
     }
 
-    /// Gives the compass the distance in game units from which it dims its location icons; run
+    /// Gives the compass the distances in game units it draws its markers by: from where it dims
+    /// location icons and shrinks the player-set marker, and the range of location markers; run
     /// once at start.
-    pub(in crate::rendering) fn set_compass_icon_fade_start(&mut self, units: f32) {
-        self.scene.set_icon_fade_start(units);
+    pub(in crate::rendering) fn set_compass_marker_distances(
+        &mut self,
+        distances: MarkerDistances,
+    ) {
+        self.scene.set_marker_distances(distances);
     }
 
     /// Advance animation and rebuild the retained vertex list from the
@@ -739,6 +758,12 @@ mod scene_tests {
     const FB: (u32, u32) = (1280, 720);
     /// The distance from which the scene's icons are dimmed.
     const ICON_FADE_START: f32 = 10_000.0;
+    /// The compass's location range, which the player-set marker's shrinking ends halfway to.
+    const LOCATION_RANGE: f32 = 20_000.0;
+    const DISTANCES: MarkerDistances = MarkerDistances {
+        fade_start: ICON_FADE_START,
+        location_range: LOCATION_RANGE,
+    };
     const LINE: &str = "Keys stay in the bag.";
     const SCENE_TINT: [f32; 3] = [0.0, 1.0, 0.0];
     /// Keeps the synthetic compass's group where it is authored on the 640 x 360 stage.
@@ -1136,7 +1161,7 @@ mod scene_tests {
     #[test]
     fn a_far_icon_is_dimmed_and_its_shadow_is_not() {
         let mut scene = scene_with_art();
-        scene.set_icon_fade_start(ICON_FADE_START);
+        scene.set_marker_distances(DISTANCES);
         compose_snapshot(
             &mut scene,
             &snapshot_with_a_marker_at(10.0, ICON_FADE_START),
@@ -1150,6 +1175,150 @@ mod scene_tests {
             &snapshot_with_a_marker_at(10.0, ICON_FADE_START - 1.0),
         );
         assert!(scene.art_verts.iter().all(|v| (v.alpha - 1.0).abs() < 1e-6));
+    }
+
+    /// A frame facing north with the player-set marker `bearing_deg` off the view, `distance_units`
+    /// away.
+    fn snapshot_with_the_player_set_marker_at(
+        bearing_deg: f32,
+        distance_units: f32,
+    ) -> HudSnapshot {
+        let mut snapshot = snapshot_with_a_marker();
+        snapshot.compass.markers = vec![crate::sim::CompassMarker {
+            bearing_deg,
+            distance_units,
+            kind: crate::sim::CompassMarkerKind::PlayerSet,
+        }];
+        snapshot
+    }
+
+    fn scene_with_the_distances() -> HudScene {
+        let mut scene = scene_with_art();
+        scene.set_marker_distances(DISTANCES);
+        scene
+    }
+
+    fn numbers(scene: &HudScene) -> Vec<&TextItem> {
+        scene
+            .text_items
+            .iter()
+            .filter(|item| item.text.chars().all(|c| c.is_ascii_digit()))
+            .collect()
+    }
+
+    #[test]
+    fn the_player_set_marker_keeps_its_foot_on_the_bar_bottom_while_it_shrinks() {
+        let foot = 2.0 * 332.0;
+        for (distance, size) in [
+            (2_950.0, 1.0),
+            (
+                LOCATION_RANGE * 0.6,
+                1.0 - (1.0 - compass_icons::PLAYER_SET_FAR_SCALE) * 0.4,
+            ),
+            (20_950.0, compass_icons::PLAYER_SET_FAR_SCALE),
+        ] {
+            let mut scene = scene_with_the_distances();
+            compose_snapshot(
+                &mut scene,
+                &snapshot_with_the_player_set_marker_at(0.0, distance),
+            );
+            let ((icon, _), _) = icon_and_shadows(&scene);
+            // The test clip spans 6 stage pixels above and 4 below its registration point.
+            let (above, below) = (2.0 * 6.0 * size, 2.0 * 4.0 * size);
+            assert!(
+                (icon.h - (above + below)).abs() < 1e-3,
+                "{distance}: {icon:?}"
+            );
+            assert!((icon.y + above - foot).abs() <= 0.5, "{distance}: {icon:?}");
+            assert!(
+                (icon.y + icon.h - below - foot).abs() <= 0.5,
+                "{distance}: {icon:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_player_set_marker_is_not_dimmed_beyond_the_location_range() {
+        let mut scene = scene_with_the_distances();
+        compose_snapshot(
+            &mut scene,
+            &snapshot_with_the_player_set_marker_at(10.0, LOCATION_RANGE + 950.0),
+        );
+        let (_, icon) = scene.art_verts.split_at(scene.art_verts.len() - 6);
+        assert!(icon.iter().all(|v| (v.alpha - 1.0).abs() < 1e-6));
+    }
+
+    #[test]
+    fn the_player_set_marker_shows_its_distance_in_hundreds_while_it_is_not_shrunk() {
+        let mut scene = scene_with_the_distances();
+        for (distance, expected) in [
+            (2_950.0, Some("29")),
+            (9_999.0, Some("99")),
+            (ICON_FADE_START, None),
+        ] {
+            compose_snapshot(
+                &mut scene,
+                &snapshot_with_the_player_set_marker_at(0.0, distance),
+            );
+            let shown: Vec<_> = numbers(&scene)
+                .iter()
+                .map(|item| item.text.as_str())
+                .collect();
+            assert_eq!(
+                shown,
+                expected.into_iter().collect::<Vec<_>>(),
+                "{distance}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_distance_number_and_the_marker_are_cut_at_the_same_strip_edge() {
+        let mut scene = scene_with_the_distances();
+        compose_snapshot(
+            &mut scene,
+            &snapshot_with_the_player_set_marker_at(EDGE_BEARING - 1.0, 2_950.0),
+        );
+        let edge = bar_right(&scene);
+        let ((icon, _), _) = icon_and_shadows(&scene);
+        assert!((icon.x + icon.w - edge).abs() < 1e-3, "{icon:?}");
+        let items = numbers(&scene);
+        assert_eq!(items.len(), 1);
+        let clip = items[0].clip.expect("the number is cut at the strip edge");
+        assert!((clip.x + clip.w - edge).abs() < 1e-3, "{clip:?}");
+        let map = items[0].map;
+        let (field_left, _) = map.point(items[0].geometry.left, 0.0);
+        let (field_right, _) = map.point(items[0].geometry.right, 0.0);
+        assert!(
+            field_left < edge && edge < field_right,
+            "{field_left} {field_right} {edge}"
+        );
+    }
+
+    #[test]
+    fn beyond_the_strip_the_marker_has_no_art_and_its_number_lies_wholly_outside_the_cut() {
+        let mut scene = scene_with_the_distances();
+        compose_snapshot(
+            &mut scene,
+            &snapshot_with_the_player_set_marker_at(EDGE_BEARING + 20.0, 2_950.0),
+        );
+        assert_eq!(scene.art_verts.len(), 0);
+        let items = numbers(&scene);
+        assert_eq!(items.len(), 1);
+        let clip = items[0].clip.unwrap();
+        let (field_left, _) = items[0].map.point(items[0].geometry.left, 0.0);
+        assert!(field_left >= clip.x + clip.w, "{field_left} {clip:?}");
+    }
+
+    #[test]
+    fn with_the_compass_switched_off_no_number_is_drawn() {
+        let mut scene = scene_with_art_and_compass(false);
+        scene.set_marker_distances(DISTANCES);
+        compose_snapshot(
+            &mut scene,
+            &snapshot_with_the_player_set_marker_at(0.0, 2_950.0),
+        );
+        assert_eq!(numbers(&scene), Vec::<&TextItem>::new());
     }
 
     #[test]
@@ -1438,6 +1607,7 @@ mod text_colour_tests {
             shadow: None,
             wrap_width: None,
             max_height: None,
+            clip: None,
         };
         let mut text = FieldText::new(
             device,

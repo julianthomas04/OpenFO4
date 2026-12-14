@@ -57,6 +57,13 @@ pub enum CrosshairState {
 /// (`PlayerVitals::heading_yaw`): the camera's heading in every input mode, walking, flying or
 /// with the camera frozen. In an interior the heading is turned by the cell's `NorthMarker`
 /// rotation (the facing angle minus it).
+///
+/// Contract for marker bearings: the render layer subtracts `heading_deg` from a marker's
+/// `bearing_deg` as it stands, so both must be in the same frame. In an interior `heading_deg` is
+/// turned by the cell's north rotation, so a marker bearing fed in an interior must be turned the
+/// same way (its bearing from the player minus the rotation). Today no markers are fed indoors, so
+/// nothing is turned yet; whoever starts feeding interior markers must apply the rotation to the
+/// bearing here, not in the render layer.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CompassFeed {
     pub heading_deg: f32,
@@ -73,8 +80,8 @@ pub struct CompassMarker {
     pub bearing_deg: f32,
     /// Distance from the player position the Pip-Boy arrow uses, in game units. Measured in 3D;
     /// whether the original game measures 3D or horizontal distance is not confirmed yet (a
-    /// vanilla capture of a marker at a height difference would settle it). Nothing reads it yet;
-    /// the icon brightness law over distance, which is being measured in the original game, will.
+    /// vanilla capture of a marker at a height difference would settle it). The compass reads it
+    /// for the dimming of location icons and for the size and the number of the player-set marker.
     pub distance_units: f32,
     pub kind: CompassMarkerKind,
 }
@@ -84,9 +91,9 @@ pub enum CompassMarkerKind {
     /// A map marker of the world map within the compass range; `discovered` is the Pip-Boy
     /// model's state.
     Location { marker_type: u16, discovered: bool },
-    /// The marker the player set on the map. Assumption: it is a candidate at any distance while
-    /// set, as no range for it is known; a vanilla capture with the marker set beyond the
-    /// location range would confirm or refute that.
+    /// The marker the player set on the map. It is a candidate at any distance while set: the
+    /// original still draws it at about 20950 units, beyond the location range
+    /// (`fHUDCompassLocationMaxDist`, 20000), which therefore filters location markers only.
     PlayerSet,
 }
 
@@ -267,6 +274,27 @@ mod tests {
         assert_eq!(markers[0].kind, CompassMarkerKind::PlayerSet);
         assert_eq!(markers[0].bearing_deg, 270.0);
         assert!((markers[0].distance_units - 50_000.0).abs() < 1.0);
+    }
+
+    /// The distance of the farthest player-set marker seen in the original, beyond its location
+    /// range of 20000 (vanilla capture job `20261214-1228-hud_compass_d_marker`).
+    const PLAYER_SET_SEEN_UNITS: f32 = 20_950.0;
+
+    #[test]
+    fn the_location_range_leaves_out_a_location_marker_but_not_the_player_set_one_at_the_same_distance()
+     {
+        let at = position_to_engine(0.0, PLAYER_SET_SEEN_UNITS, 0.0);
+        let mut model = model_with(
+            vec![location("far", 1, at, true)],
+            MarkerDiscoveryStart::All,
+        );
+        model.custom_marker = Some(at);
+        let kinds: Vec<_> =
+            compass_markers(Vec3::ZERO, Some(PLAYER_SET_SEEN_UNITS - 950.0), &model)
+                .into_iter()
+                .map(|candidate| candidate.kind)
+                .collect();
+        assert_eq!(kinds, [CompassMarkerKind::PlayerSet]);
     }
 
     #[test]

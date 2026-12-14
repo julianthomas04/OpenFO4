@@ -109,6 +109,7 @@ impl VersionOverlay {
             shadow: None,
             wrap_width: None,
             max_height: None,
+            clip: None,
         }
     }
 }

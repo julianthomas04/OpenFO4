@@ -389,6 +389,7 @@ fn item(
         shadow: None,
         wrap_width: None,
         max_height: None,
+        clip: None,
     }
 }
 
@@ -407,6 +408,7 @@ fn wrapped_item(
         wrap_width: Some(fit.s(geometry.content_width())),
         // Half a line short of the last whole line, so no rounding shows a line past the field.
         max_height: Some(fit.s((whole_lines - 0.5) * pitch)),
+        clip: None,
         ..item(
             &TextStyle {
                 geometry,

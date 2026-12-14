@@ -2,8 +2,10 @@
 //! player's own marker), parsed at start, rasterised into one [`Atlas`] at the size they are
 //! drawn at on the framebuffer and drawn as textured quads multiplied by the HUD tint.
 //!
-//! The clips are drawn with their bounds scaled to the compass marker height
-//! (`fCompMarkerHeight`). Each is rasterised at its final size, so no texture is stretched.
+//! The map marker clips are drawn with their bounds scaled to the compass marker height
+//! (`fCompMarkerHeight`), the player's own marker at its authored size. Each is rasterised at
+//! that size, so no texture is stretched unless a caller asks [`ArtBuilder::frame`] for another
+//! size (the player-set marker's, which follows its distance).
 //!
 //! Every clip must be white mask art: the atlas keeps only coverage, and the HUD tint gives the
 //! colour, the way the HUD's rectangles are white art multiplied by the tint.
@@ -21,6 +23,9 @@ use crate::assets::pipboy_art::{
     ArtClip, ArtColour, ArtLibrary, ArtManifestError, HUD_PLAYER_SET_CLIP_ID, hud_marker_clip_id,
 };
 use crate::rendering::svg_raster::MAX_RASTER_EDGE;
+
+/// The scale of a clip drawn at the size it is authored at.
+const AUTHORED_SCALE: f32 = 1.0;
 
 /// How far the art's frame may differ from the clip's bounds, in stage pixels: the exporter
 /// writes both rounded to the twentieth of a pixel the movie stores.
@@ -92,9 +97,9 @@ pub struct HudArt {
 }
 
 impl HudArt {
-    /// Reads and parses the player's marker clip and the compass clip of every one of
-    /// `marker_types`, all drawn with their bounds `marker_height` stage pixels tall; any of them
-    /// missing or not white mask art stops the start.
+    /// Reads and parses the player's marker clip, drawn at its authored size, and the compass clip
+    /// of every one of `marker_types`, drawn with their bounds `marker_height` stage pixels tall;
+    /// any of them missing or not white mask art stops the start.
     pub fn load(
         library: &ArtLibrary,
         marker_types: impl IntoIterator<Item = u16>,
@@ -117,7 +122,11 @@ impl HudArt {
                 .ok_or_else(|| HudArtError::MissingClip(id.clone()))?;
             // The manifest refuses clips whose bounds have no height.
             let [_, y_min, _, y_max] = clip.bounds;
-            let scale = marker_height / (y_max - y_min);
+            let scale = if id == HUD_PLAYER_SET_CLIP_ID {
+                AUTHORED_SCALE
+            } else {
+                marker_height / (y_max - y_min)
+            };
             let frames = load_frames(library, clip)?;
             let art_bottoms = frames
                 .iter()
@@ -377,8 +386,8 @@ impl<'a> ArtBuilder<'a> {
     }
 
     /// Draws `frame` with its registration point at the stage point `at`, at the size it was
-    /// rasterised at, one texel per pixel, and only what lies inside the framebuffer rectangle
-    /// `clip`. Its top edge lies on a whole pixel row; horizontally it keeps the exact position,
+    /// rasterised at times `size` (the art grows or shrinks about its registration point; 1 is one
+    /// texel per pixel), and only what lies inside the framebuffer rectangle `clip`. Its top edge lies on a whole pixel row; horizontally it keeps the exact position,
     /// so art sliding along the compass strip moves smoothly (the linear filter blends it between
     /// pixel columns) the way the original places its icons at fractional pixels. Nothing is
     /// drawn while the atlas is not at the layout's scale.
@@ -394,6 +403,7 @@ impl<'a> ArtBuilder<'a> {
         &mut self,
         frame: ArtFrame,
         at: (f32, f32),
+        size: f32,
         alpha: f32,
         icon_dim: f32,
         clip: PxRect,
@@ -407,12 +417,14 @@ impl<'a> ArtBuilder<'a> {
         let entry = &self.art.clips[frame.clip];
         let slot = atlas.packing.slots[entry.first_slot + frame.frame];
         let [x_min, y_min, _, _] = entry.drawn_bounds();
-        let (x, y) = self.layout.stage_point(at.0 + x_min, at.1 + y_min);
+        let (x, y) = self
+            .layout
+            .stage_point(at.0 + x_min * size, at.1 + y_min * size);
         let quad = PxRect {
             x,
             y: y.round(),
-            w: slot.w as f32,
-            h: slot.h as f32,
+            w: slot.w as f32 * size,
+            h: slot.h as f32 * size,
         };
         let (width, height) = (atlas.packing.size.0 as f32, atlas.packing.size.1 as f32);
         let uv = [
@@ -594,7 +606,9 @@ pub(crate) mod test_support {
 mod tests {
     use serde_json::json;
 
-    use super::test_support::{MARKER_HEIGHT, ONE_FRAME_TYPE, TWO_FRAME_TYPE, clip, library, svg};
+    use super::test_support::{
+        BOUNDS, MARKER_HEIGHT, ONE_FRAME_TYPE, TWO_FRAME_TYPE, clip, library, svg,
+    };
     use super::*;
 
     const WHOLE: PxRect = PxRect {
@@ -725,7 +739,7 @@ mod tests {
         let layout = Layout::hud_stage(fb);
         let mut verts = Vec::new();
         let mut builder = ArtBuilder::new(art, &mut verts, &layout, fb, 0.0);
-        builder.frame(frame, at, 1.0, 1.0, clip);
+        builder.frame(frame, at, 1.0, 1.0, 1.0, clip);
         recorded_quads(&verts, fb)
     }
 
@@ -786,20 +800,46 @@ mod tests {
     }
 
     #[test]
-    fn compass_clips_are_rasterised_and_drawn_with_their_bounds_at_the_marker_height() {
+    fn marker_clips_are_rasterised_and_drawn_with_their_bounds_at_the_marker_height() {
         let mut art = load_with_height(20.0, &[], vec![], &[]);
         art.prepare(1.0).unwrap();
-        for frame in [
-            art.frame(HUD_PLAYER_SET_CLIP_ID, 0).unwrap(),
-            art.marker(TWO_FRAME_TYPE, Discovery::Undiscovered).unwrap(),
-        ] {
-            assert_eq!(art.bounds(frame), [-20.0, -12.0, 20.0, 8.0]);
-            let drawn = quads(&art, (1280, 720), frame, (640.0, 360.0), WHOLE);
-            assert_rect(drawn[0].0, [620.0, 348.0, 40.0, 20.0]);
-            let (atlas, _) = art.atlas().unwrap();
-            let texels = (drawn[0].1[2] - drawn[0].1[0]) * atlas.packing.size.0 as f32;
-            assert_eq!(texels, 40.0);
-        }
+        let frame = art.marker(TWO_FRAME_TYPE, Discovery::Undiscovered).unwrap();
+        assert_eq!(art.bounds(frame), [-20.0, -12.0, 20.0, 8.0]);
+        let drawn = quads(&art, (1280, 720), frame, (640.0, 360.0), WHOLE);
+        assert_rect(drawn[0].0, [620.0, 348.0, 40.0, 20.0]);
+        let (atlas, _) = art.atlas().unwrap();
+        let texels = (drawn[0].1[2] - drawn[0].1[0]) * atlas.packing.size.0 as f32;
+        assert_eq!(texels, 40.0);
+    }
+
+    #[test]
+    fn the_player_set_clip_is_drawn_at_its_authored_size_whatever_the_marker_height() {
+        let mut art = load_with_height(20.0, &[], vec![], &[]);
+        art.prepare(1.0).unwrap();
+        let frame = art.frame(HUD_PLAYER_SET_CLIP_ID, 0).unwrap();
+        assert_eq!(art.bounds(frame), BOUNDS);
+        let drawn = quads(&art, (1280, 720), frame, (640.0, 360.0), WHOLE);
+        assert_rect(drawn[0].0, [630.0, 354.0, 20.0, 10.0]);
+    }
+
+    #[test]
+    fn a_frame_drawn_at_another_size_grows_about_its_registration_point() {
+        let mut art = art();
+        art.prepare(1.0).unwrap();
+        let frame = art.frame(HUD_PLAYER_SET_CLIP_ID, 0).unwrap();
+        let layout = Layout::hud_stage((1280, 720));
+        let mut verts = Vec::new();
+        let mut builder = ArtBuilder::new(&art, &mut verts, &layout, (1280, 720), 0.0);
+        builder.frame(frame, (640.0, 360.0), 0.5, 1.0, 1.0, WHOLE);
+        let drawn = recorded_quads(&verts, (1280, 720));
+        assert_rect(drawn[0].0, [635.0, 357.0, 10.0, 5.0]);
+        let full = {
+            let mut verts = Vec::new();
+            let mut builder = ArtBuilder::new(&art, &mut verts, &layout, (1280, 720), 0.0);
+            builder.frame(frame, (640.0, 360.0), 1.0, 1.0, 1.0, WHOLE);
+            recorded_quads(&verts, (1280, 720))
+        };
+        assert_eq!(drawn[0].1, full[0].1, "the same texels, only smaller");
     }
 
     /// White art from the top of the test bounds down to `bottom`.
@@ -1023,7 +1063,8 @@ mod tests {
 
     #[test]
     #[ignore = "needs OPENFO4_INSTALL_DIR with the installed art manifest"]
-    fn every_installed_hud_clip_rasters_at_the_marker_height_times_the_scale() {
+    fn every_installed_marker_clip_rasters_at_the_marker_height_and_the_player_s_at_its_own_times_the_scale()
+     {
         let install = std::env::var(crate::assets::INSTALL_DIR_VAR).expect("OPENFO4_INSTALL_DIR");
         let root = format!("{install}/{}", crate::assets::layout::ASSETS_DIR);
         let library = ArtLibrary::load(std::path::Path::new(&root)).unwrap();
@@ -1040,18 +1081,24 @@ mod tests {
         for scale in [1.0, 1.125, 1.25, 1.5, 2.0] {
             art.prepare(scale).unwrap();
             let (atlas, _) = art.atlas().unwrap();
-            let expected_rows = (f64::from(marker_height) * f64::from(scale)).ceil() as u32;
+            let rows_at = |height: f32| (f64::from(height) * f64::from(scale)).ceil() as u32;
             let off: Vec<(&str, u32)> = art
                 .clips
                 .iter()
                 .enumerate()
                 .flat_map(|(index, clip)| {
-                    std::iter::repeat_n(ids[index].as_str(), clip.frames.len())
+                    let height = if ids[index] == HUD_PLAYER_SET_CLIP_ID {
+                        clip.bounds[3] - clip.bounds[1]
+                    } else {
+                        marker_height
+                    };
+                    std::iter::repeat_n((ids[index].as_str(), rows_at(height)), clip.frames.len())
                 })
                 .zip(atlas.packing.slots.iter().map(|slot| slot.h))
-                .filter(|&(_, rows)| rows != expected_rows)
+                .filter(|&((_, expected), rows)| rows != expected)
+                .map(|((id, _), rows)| (id, rows))
                 .collect();
-            assert_eq!(off, [], "clips off {expected_rows} rows at scale {scale}");
+            assert_eq!(off, [], "clips off their rows at scale {scale}");
         }
     }
 
@@ -1062,8 +1109,8 @@ mod tests {
         let layout = Layout::hud_stage((1280, 720));
         let mut verts = Vec::new();
         let mut builder = ArtBuilder::new(&art, &mut verts, &layout, (1280, 720), offset);
-        builder.frame(frame, (640.0, 360.0), alpha, 1.0, WHOLE);
-        builder.frame(frame, (700.0, 360.0), alpha, 1.0, WHOLE);
+        builder.frame(frame, (640.0, 360.0), 1.0, alpha, 1.0, WHOLE);
+        builder.frame(frame, (700.0, 360.0), 1.0, alpha, 1.0, WHOLE);
         builder.finish();
         verts
     }
@@ -1142,7 +1189,7 @@ mod tests {
         let layout = Layout::hud_stage((1280, 720));
         let mut verts = Vec::new();
         let mut builder = ArtBuilder::new(&art, &mut verts, &layout, (1280, 720), SHADOW_OFFSET);
-        builder.frame(frame, (640.0, 360.0), 1.0, icon_dim, clip);
+        builder.frame(frame, (640.0, 360.0), 1.0, 1.0, icon_dim, clip);
         builder.finish();
         let quads = recorded_quads(&verts, (1280, 720));
         let (shadows, icon) = match quads.split_last() {

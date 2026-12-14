@@ -1,15 +1,18 @@
 //! The compass: the baseline and end ticks of `CompassBar_mc`, the panel the native engine draws
-//! over the rectangle of `CompassBGHolder_mc` ([`super::compass_panel`]), and the letters and
-//! marker icons it places around `OtherMarkerHolder_mc` along the strip ([`Strip`]). The bar is
+//! over the rectangle of `CompassBGHolder_mc` ([`super::compass_panel`]), and the letters, marker
+//! icons and the player-set marker's number it places around `OtherMarkerHolder_mc` along the
+//! strip ([`Strip`]). The bar is
 //! flattened from the converted `HUDMenu` movie ([`super::clip`]) at its place on the stage;
 //! everything moves with `BottomCenterGroup_mc`, which the HUD locks to the bottom centre of the
 //! safe rect.
 
 use super::art::HudArt;
 use super::clip::{ClipRect, flatten_clip};
+use super::compass_distance::DistanceText;
 use super::compass_icons::{IconPlace, place_icons};
 use super::compass_letters::LetterSpec;
 use super::compass_panel::{self, PanelLook};
+use super::compass_range::MarkerDistances;
 use super::compass_strip::Strip;
 use super::field_text::TextItem;
 use super::layout::Layout;
@@ -68,12 +71,15 @@ pub struct CompassSpec {
     group_origin: (f32, f32),
     /// The rectangles of the bar, in drawing order.
     rects: Vec<ClipRect>,
+    /// The stage y of the bottom of the bar as authored: where the player-set marker stands.
+    bar_bottom: f32,
     /// The rectangle the panel covers, `[left, top, right, bottom]`.
     panel: [f32; 4],
     /// Where the marker holder's registration point is authored.
     holder_origin: (f32, f32),
     strip: Strip,
     letters: LetterSpec,
+    distance: DistanceText,
 }
 
 impl CompassSpec {
@@ -89,19 +95,25 @@ impl CompassSpec {
         }
         let holder_origin = plain_origin(layout, &MARKER_HOLDER)?;
         let strip = Strip::resolve(MOVIE, BAR.timeline.path, holder_origin.0, &rects)?;
+        let bar_bottom = rects
+            .iter()
+            .map(|rect| rect.y + rect.h)
+            .fold(f32::NEG_INFINITY, f32::max);
         Ok(Self {
             group_origin: plain_origin(layout, &GROUP)?,
             rects,
+            bar_bottom,
             panel: layout.get(&PANEL)?,
             holder_origin,
             strip,
             letters: LetterSpec::resolve(layout)?,
+            distance: DistanceText::resolve(layout)?,
         })
     }
 
-    /// The font family the letters are drawn in.
-    pub fn letter_family(&self) -> &str {
-        self.letters.family()
+    /// The font families the letters and the distance number are drawn in.
+    pub fn families(&self) -> [&str; 2] {
+        [self.letters.family(), self.distance.family()]
     }
 
     /// The stage offset that locks `BottomCenterGroup_mc` to the bottom centre of the safe rect.
@@ -168,8 +180,15 @@ impl CompassSpec {
         compass_panel::emit(verts, frame, bottom - top, look, tint, target);
     }
 
-    /// Replaces `out` with the marker icons of `feed`, their art bottom `marker_y` stage pixels
-    /// below the baseline, dimmed from the distance `fade_start` on.
+    /// The stage y of the bottom of the bar, moved with the group: the foot of the player-set
+    /// marker.
+    fn foot(&self, layout: &Layout, safe_zone: SafeZone) -> f32 {
+        self.bar_bottom + self.shift(layout, safe_zone).1
+    }
+
+    /// Replaces `out` with the marker icons of `feed`: the location icons with their art bottom
+    /// `marker_y` stage pixels below the baseline, dimmed from the fade start of `distances` on, and
+    /// the player-set marker standing on the bottom of the bar, scaled by its distance.
     pub fn place_icons(
         &self,
         art: &HudArt,
@@ -177,15 +196,45 @@ impl CompassSpec {
         layout: &Layout,
         safe_zone: SafeZone,
         marker_y: f32,
-        fade_start: Option<f32>,
+        distances: Option<MarkerDistances>,
         out: &mut Vec<IconPlace>,
     ) {
         let holder = self.holder(layout, safe_zone);
-        place_icons(art, feed, holder, self.strip, marker_y, fade_start, out);
+        let foot = self.foot(layout, safe_zone);
+        place_icons(
+            art, feed, holder, self.strip, marker_y, foot, distances, out,
+        );
     }
 
-    /// The framebuffer rectangle the marker icons are cut to: the strip's clip edge on either
-    /// side of the marker holder, over the whole height of the `target` framebuffer.
+    /// Appends the distance number of the player-set marker of `feed`, if it has one, to `items`,
+    /// cut at the same edge as the icons ([`Self::icon_clip`]).
+    pub fn emit_distances(
+        &self,
+        items: &mut Vec<TextItem>,
+        layout: &Layout,
+        safe_zone: SafeZone,
+        feed: &CompassFeed,
+        fade_start: Option<f32>,
+        tint: &UiTint,
+        target: (u32, u32),
+    ) {
+        let holder = self.holder(layout, safe_zone);
+        self.distance.emit(
+            items,
+            layout,
+            feed,
+            holder.0,
+            self.foot(layout, safe_zone),
+            self.strip,
+            fade_start,
+            self.icon_clip(layout, safe_zone, target),
+            tint,
+        );
+    }
+
+    /// The framebuffer rectangle the marker icons and the distance number are cut to: the strip's
+    /// clip edge on either side of the marker holder, over the whole height of the `target`
+    /// framebuffer.
     pub fn icon_clip(&self, layout: &Layout, safe_zone: SafeZone, target: (u32, u32)) -> PxRect {
         let holder = self.holder(layout, safe_zone);
         let edge = self.strip.edge();
@@ -242,10 +291,12 @@ impl CompassSpec {
                 colour: [1.0; 3],
                 alpha: 1.0,
             }],
+            bar_bottom: 332.0,
             panel: [220.0, 310.0, 420.0, 332.0],
             holder_origin: (320.0, 332.0),
             strip: Strip::with_geometry(2.0, 100.0),
             letters: super::compass_letters::tests::synthetic(),
+            distance: super::compass_distance::tests::synthetic(),
         }
     }
 }
@@ -255,12 +306,15 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::*;
+    use crate::rendering::hud::compass_distance::tests::symbol_parts as distance_symbol_parts;
     use crate::rendering::hud::compass_letters::tests::{symbol_parts, translate};
     use crate::rendering::hud::compass_strip::HALF_ANGLE_DEG;
     use crate::rendering::hud::quad::{HudVertex, recorded_rects};
+    use crate::sim::{CompassMarker, CompassMarkerKind};
     use crate::ui_layout::test_support::{assert_close, font_config_json, instance, movie_json};
 
     const SAFE: SafeZone = SafeZone { x: 50.0, y: 36.0 };
+    const FADE_START: f32 = 10_000.0;
 
     /// A U-shaped bar of baseline 300 x 2 with 2 x 8 end ticks, 24 above a group at the bottom
     /// centre of the 1280 x 720 stage, and a 300 x 22 background above the baseline that is hidden
@@ -283,6 +337,7 @@ mod tests {
         let mut hidden = placed(4, "sprite", 640.0, 660.0);
         hidden["local"]["visible"] = json!(false);
         let (letter_characters, letter_instances) = symbol_parts();
+        let (distance_characters, distance_instances) = distance_symbol_parts();
         let mut parts = json!({
             "characters": {
                 "1": sprite, "2": sprite, "3": sprite, "4": sprite,
@@ -304,11 +359,16 @@ mod tests {
                 "BottomCenterGroup_mc/CompassWidget_mc/OtherMarkerHolder_mc": placed(3, "sprite", 640.0, 660.0),
             },
         });
-        for (key, value) in letter_characters.as_object().unwrap() {
-            parts["characters"][key] = value.clone();
-        }
-        for (key, value) in letter_instances.as_object().unwrap() {
-            parts["instances"][key] = value.clone();
+        for (characters, instances) in [
+            (letter_characters, letter_instances),
+            (distance_characters, distance_instances),
+        ] {
+            for (key, value) in characters.as_object().unwrap() {
+                parts["characters"][key] = value.clone();
+            }
+            for (key, value) in instances.as_object().unwrap() {
+                parts["instances"][key] = value.clone();
+            }
         }
         parts
     }
@@ -435,6 +495,75 @@ mod tests {
                 .0;
             assert_close(field_centre, expected_centre);
         }
+    }
+
+    /// The icons of a feed with the player-set marker `distance_units` away and a location icon at
+    /// the same distance, placed at the marker's foot.
+    fn player_set_feed(distance_units: f32) -> CompassFeed {
+        CompassFeed {
+            heading_deg: 0.0,
+            markers: vec![CompassMarker {
+                bearing_deg: 0.0,
+                distance_units,
+                kind: CompassMarkerKind::PlayerSet,
+            }],
+        }
+    }
+
+    fn the_art() -> HudArt {
+        let dir = tempfile::tempdir().unwrap();
+        let library = crate::rendering::hud::art::test_support::library(dir.path(), vec![], &[]);
+        HudArt::load(
+            &library,
+            [],
+            crate::rendering::hud::art::test_support::MARKER_HEIGHT,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn the_player_set_marker_stands_on_the_bottom_of_the_bar_on_every_screen() {
+        let spec = resolve(&parts()).unwrap();
+        let art = the_art();
+        for fb in [(1280_u32, 720_u32), (1920, 1080), (1440, 1080)] {
+            let layout = Layout::hud_stage(fb);
+            let bar_bottom = drawn(&spec, fb)
+                .iter()
+                .map(|r| r[3])
+                .fold(f32::MIN, f32::max);
+            let mut icons = Vec::new();
+            spec.place_icons(
+                &art,
+                &player_set_feed(0.0),
+                &layout,
+                SAFE,
+                0.0,
+                None,
+                &mut icons,
+            );
+            assert_eq!(icons.len(), 1);
+            assert_close(layout.stage_point(0.0, icons[0].at.1).1, bar_bottom);
+        }
+    }
+
+    #[test]
+    fn the_distance_number_is_cut_at_the_icon_clip() {
+        let spec = resolve(&parts()).unwrap();
+        let fb = (1920_u32, 1080_u32);
+        let layout = Layout::hud_stage(fb);
+        let mut items = Vec::new();
+        spec.emit_distances(
+            &mut items,
+            &layout,
+            SAFE,
+            &player_set_feed(2950.0),
+            Some(FADE_START),
+            &TINT,
+            fb,
+        );
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].text, "29");
+        assert_eq!(items[0].clip, Some(spec.icon_clip(&layout, SAFE, fb)));
     }
 
     #[test]
@@ -586,6 +715,25 @@ mod tests {
         }
     }
 
+    /// The stage y the player-set marker's clip bottom stands at in the original, in the vanilla
+    /// capture job `20261214-1228-hud_compass_d_marker` at 1920x1080 (mean 660.15 over ten
+    /// distances, +-0.3 from whole-pixel tops).
+    const MEASURED_FOOT_Y: f32 = 660.15;
+    const MEASURED_FOOT_TOLERANCE: f32 = 0.3;
+
+    #[test]
+    #[ignore = "needs OPENFO4_INSTALL_DIR with the installer's layout documents"]
+    fn the_installed_bar_bottom_is_the_measured_foot_line_of_the_player_set_marker() {
+        let layout = crate::rendering::hud::real_install::installed_layout();
+        let spec = CompassSpec::resolve(&layout).unwrap();
+        let foot = spec.foot(&Layout::hud_stage((1920, 1080)), SAFE);
+        println!("bar bottom (foot) stage y {foot}");
+        assert!(
+            (foot - MEASURED_FOOT_Y).abs() <= MEASURED_FOOT_TOLERANCE,
+            "{foot}"
+        );
+    }
+
     #[test]
     #[ignore = "needs OPENFO4_INSTALL_DIR with the installer's layout documents"]
     fn the_installed_bar_covers_the_extent_its_shape_declares() {
@@ -627,7 +775,6 @@ mod tests {
         use crate::rendering::hud::CompassMarkerSettings;
         use crate::rendering::hud::art::{Discovery, HudArt};
         use crate::rendering::hud::compass_letters;
-        use crate::sim::{CompassMarker, CompassMarkerKind};
         let layout = crate::rendering::hud::real_install::installed_layout();
         layout.validate(&[&KEYS, &compass_letters::KEYS]).unwrap();
         let spec = CompassSpec::resolve(&layout).unwrap();
