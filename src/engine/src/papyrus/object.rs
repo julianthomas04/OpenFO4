@@ -24,18 +24,20 @@ pub(crate) struct FormEntry {
     pub identity: HostIdentity,
     /// Unknown for forms that only appear in property values.
     pub native_type: Option<Name>,
-    /// The most derived type the properties holding the form declare. The real type of the form
-    /// is that type or derives from it.
-    pub declared_type: Option<Name>,
+    /// The most derived native type the properties holding the form declare (the native base of
+    /// each declared type). The real type of the form is that type or derives from it.
+    pub declared_native_type: Option<Name>,
     /// In attachment order.
     pub attached: Vec<InstanceId>,
 }
 
 impl FormEntry {
     /// The type calls, property access and casts of the form go through: the native type the
-    /// host reported, else the type its properties declare.
+    /// host reported, else the native type its properties declare.
     pub fn known_type(&self) -> Option<&Name> {
-        self.native_type.as_ref().or(self.declared_type.as_ref())
+        self.native_type
+            .as_ref()
+            .or(self.declared_native_type.as_ref())
     }
 }
 
@@ -115,19 +117,19 @@ impl FormTable {
                 key: key.to_owned(),
             },
             native_type: None,
-            declared_type: None,
+            declared_native_type: None,
             attached: Vec::new(),
         });
         self.by_key.insert(key.to_owned(), handle);
         handle
     }
 
-    /// Remembers the type a property declares for the form when it is the first one or narrower
-    /// than the one known; `narrows(ty, known)` tells whether `ty` derives from `known`.
+    /// Remembers the native type a property declares for the form when it is the first one or
+    /// narrower than the one known; `narrows(ty, known)` tells whether `ty` derives from `known`.
     ///
     /// ASSUMED: of two declarations where neither derives from the other (a mistyped property)
     /// the first one is kept.
-    pub fn note_declared_type(
+    pub fn note_declared_native_type(
         &mut self,
         handle: FormHandle,
         ty: &Name,
@@ -135,11 +137,11 @@ impl FormTable {
     ) {
         let entry = &mut self.entries[handle.0 as usize];
         let narrower = entry
-            .declared_type
+            .declared_native_type
             .as_ref()
             .is_none_or(|known| known != ty && narrows(ty, known));
         if narrower {
-            entry.declared_type = Some(ty.clone());
+            entry.declared_native_type = Some(ty.clone());
         }
     }
 

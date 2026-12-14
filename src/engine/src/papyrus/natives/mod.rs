@@ -465,11 +465,9 @@ mod tests {
         );
     }
 
-    /// The shape of `V111BedScript` calling the scripted `GetStageDone` of `Quest.pex` on a
-    /// `Quest` property whose form the host never reported.
-    #[test]
-    fn a_property_form_reaches_the_functions_and_properties_of_its_declared_type() {
-        let quest = script("Quest")
+    /// A native type with a native function, a scripted function and a full property.
+    fn quest() -> ObjectBuilder {
+        script("Quest")
             .parent("Form")
             .function(func("IsRunning").native().returns("Bool"))
             .function(
@@ -483,7 +481,24 @@ mod tests {
                 "Int",
                 Some(func("Priority").returns("Int").ret(int(5))),
                 None,
-            );
+            )
+    }
+
+    /// Attaches `user` with its property `TheQuest` naming a form the host never reported.
+    fn harness_with_quest_property(scripts: Scripts, user: ObjectBuilder) -> Harness {
+        let mut harness = Harness::new(scripts.add(user));
+        let properties = parse_properties(
+            r#"[{"name": "TheQuest", "type": "object", "value": {"form_key": "quest", "alias": -1}}]"#,
+        )
+        .unwrap();
+        harness.attach_with(REF, "T", &properties);
+        harness
+    }
+
+    /// The shape of `V111BedScript` calling the scripted `GetStageDone` of `Quest.pex` on a
+    /// `Quest` property whose form the host never reported.
+    #[test]
+    fn a_property_form_reaches_the_functions_and_properties_of_its_declared_type() {
         let user = on_init(
             func("OnInit")
                 .local("running", "Bool")
@@ -501,12 +516,8 @@ mod tests {
         )
         .variable("::Quest_var", "Quest", none())
         .auto_property("TheQuest", "Quest", "::Quest_var");
-        let mut harness = Harness::new(Scripts::with_base_types().add(quest).add(user));
-        let properties = parse_properties(
-            r#"[{"name": "TheQuest", "type": "object", "value": {"form_key": "quest", "alias": -1}}]"#,
-        )
-        .unwrap();
-        harness.attach_with(REF, "T", &properties);
+        let mut harness =
+            harness_with_quest_property(Scripts::with_base_types().add(quest()), user);
 
         let traced = traces(&harness.run());
 
@@ -514,6 +525,46 @@ mod tests {
         assert_eq!(traced, ["False", "True", "5"]);
         assert_eq!(stats.unbound_natives.get("Quest.IsRunning"), Some(&1));
         assert_eq!(stats.errors, 0);
+    }
+
+    /// A property declaring a script type tells the native type the form has, not that the
+    /// machine holds an instance of that script for it: the script's own functions stay out of
+    /// reach and the stack goes on.
+    #[test]
+    fn a_property_of_a_script_type_reaches_only_the_native_type_the_script_extends() {
+        let quest_script = script("MyQuestScript")
+            .parent("Quest")
+            .variable("count", "Int", int(3))
+            .function(func("Count").returns("Int").ret(id("count")));
+        let user = on_init(
+            func("OnInit")
+                .local("done", "Bool")
+                .local("count", "Int")
+                .local("seen", "MyQuestScript")
+                .method("GetStageDone", id("::Quest_var"), "done", vec![int(10)])
+                .method("Count", id("::Quest_var"), "count", vec![])
+                .op(
+                    crate::papyrus::opcode::Opcode::Cast,
+                    [id("seen"), id("::Quest_var")],
+                )
+                .trace(id("done"))
+                .trace(id("count"))
+                .trace(id("seen")),
+        )
+        .variable("::Quest_var", "MyQuestScript", none())
+        .auto_property("TheQuest", "MyQuestScript", "::Quest_var");
+        let scripts = Scripts::with_base_types().add(quest()).add(quest_script);
+        let mut harness = harness_with_quest_property(scripts, user);
+
+        let traced = traces(&harness.run());
+
+        assert_eq!(traced, ["True", "0", "None"]);
+        assert_eq!(
+            harness.vm.stats().errors,
+            1,
+            "Count has no instance to run in"
+        );
+        assert_eq!(harness.vm.stats().stacks_alive, 0);
     }
 
     #[test]

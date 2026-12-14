@@ -94,6 +94,21 @@ impl ScriptClass {
         std::iter::successors(Some(self), |class| class.parent.as_deref())
     }
 
+    /// The class or its nearest ancestor that is a native type: one declaring a native function
+    /// of its own. Its functions run without a script instance.
+    ///
+    /// UNVERIFIED (recalled, not checked against the compiler): only a script flagged `Native`
+    /// may declare native functions. A native type without native functions of its own is passed
+    /// over for its parent; it adds no function a call could reach.
+    pub(crate) fn native_base(&self) -> Option<&ScriptClass> {
+        self.chain().find(|class| {
+            class
+                .default_functions
+                .values()
+                .any(|function| function.is_native && function.script == class.name)
+        })
+    }
+
     /// Whether the class is `name` or extends it.
     pub(crate) fn extends(&self, name: &Name) -> bool {
         self.chain().any(|class| &class.name == name)

@@ -196,8 +196,8 @@ pub(crate) fn to_value(
         (PropertyValue::None, _) => ty.default_value(),
         (PropertyValue::Object { form, .. }, _) => {
             let handle = forms.by_key(form);
-            if let TypeRef::Object(declared) = ty {
-                forms.note_declared_type(handle, declared, |ty, known| {
+            if let Some(native) = declared_native_type(ty, library) {
+                forms.note_declared_native_type(handle, &native, |ty, known| {
                     library.class(ty).is_ok_and(|class| class.extends(known))
                 });
             }
@@ -240,6 +240,17 @@ pub(crate) fn to_value(
             ty.default_value()
         }
     }
+}
+
+/// The native base of an object type: a property declaring a script type (`MQ101Script`) tells
+/// that the form is of the native type that script extends (`Quest`), not that the machine has
+/// an instance of the script for it.
+fn declared_native_type(ty: &TypeRef, library: &mut Library) -> Option<Name> {
+    let TypeRef::Object(declared) = ty else {
+        return None;
+    };
+    let class = library.class(declared).ok()?;
+    class.native_base().map(|native| native.name.clone())
 }
 
 #[cfg(test)]
