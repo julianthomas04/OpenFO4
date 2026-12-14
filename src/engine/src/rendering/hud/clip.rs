@@ -197,14 +197,16 @@ pub fn flatten_clip(
 }
 
 /// The chain at the origin of the clip at `root`, or `None` when the clip or one of its ancestors
-/// up to the movie root is hidden. The colour transform is the one the movie composes for the clip.
+/// up to the movie root is hidden or not on the first frame of its parent, the frame every
+/// timeline above the clip shows. The colour transform is the one the movie composes for the clip.
 fn clip_chain(movie: &Movie, root: &str) -> Result<Option<Chain>, ClipError> {
     let ancestors = root
         .match_indices('/')
         .map(|(slash, _)| &root[..slash])
         .chain(std::iter::once(root));
     for key in ancestors {
-        if !movie.placement(key)?.local.visible {
+        let placement = movie.placement(key)?;
+        if !local_at(&placement, 1).is_some_and(|local| local.visible) {
             return Ok(None);
         }
     }
@@ -519,6 +521,26 @@ mod tests {
             assert_eq!(flatten_nested(&parts), [], "{hidden}");
         }
         assert_eq!(flatten_nested(&nested_clip()).len(), 1);
+    }
+
+    #[test]
+    fn a_clip_root_or_ancestor_not_on_its_parents_first_frame_draws_nothing() {
+        for absent in ["Group", "Group/Clip"] {
+            let mut parts = nested_clip();
+            parts["instances"][absent]["frames"] = json!([2, 3]);
+            assert_eq!(flatten_nested(&parts), [], "{absent}");
+        }
+    }
+
+    #[test]
+    fn an_ancestor_keyed_hidden_on_its_parents_first_frame_draws_nothing() {
+        let mut parts = nested_clip();
+        parts["instances"]["Group"]["frames"] = json!([1, 3]);
+        parts["instances"]["Group"]["track"] = json!([
+            {"frame": 1, "matrix": [1, 0, 0, 1, 0, 0], "color": identity_color(), "visible": false},
+            {"frame": 2, "matrix": [1, 0, 0, 1, 0, 0], "color": identity_color(), "visible": true},
+        ]);
+        assert_eq!(flatten_nested(&parts), []);
     }
 
     #[test]
