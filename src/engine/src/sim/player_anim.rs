@@ -904,6 +904,79 @@ mod tests {
         );
     }
 
+    /// Closes the raised Pip-Boy of `sim` and ticks until the player's input acts again; returns the
+    /// seconds that took.
+    fn close_until_the_player_acts(sim: &mut SimWorld, acts: impl Fn(&SimWorld) -> bool) -> f32 {
+        sim.apply(SimCommand::PipBoy(PipBoyAction::Close));
+        let mut waited = 0.0;
+        while !acts(sim) {
+            sim.tick(FIXED_DT);
+            waited += FIXED_DT;
+            assert!(waited < 2.0, "the held input never acts again");
+        }
+        waited
+    }
+
+    #[test]
+    fn a_sprint_held_across_the_pipboy_acts_once_its_graph_asks_to_leave_not_before() {
+        let mut sim = animated_player();
+        hold(
+            &mut sim,
+            PlayerInput {
+                sprint: true,
+                ..running(0.0)
+            },
+        );
+        sim.apply(SimCommand::PipBoy(PipBoyAction::Open));
+        frames(&mut sim, 1.0);
+        assert!(
+            !sim.player_sprints_forward(),
+            "the Pip-Boy holds the sprint"
+        );
+
+        let waited = close_until_the_player_acts(&mut sim, SimWorld::player_sprints_forward);
+        assert!(waited > 0.0, "the sprint acted in the tick of the close");
+        assert_eq!(sim.pipboy_presence(), PipBoyPresence::Lowering);
+    }
+
+    #[test]
+    fn a_jump_held_across_the_pipboy_launches_once_its_graph_asks_to_leave_not_before() {
+        let mut sim = animated_player();
+        hold(
+            &mut sim,
+            PlayerInput {
+                jump: true,
+                ..PlayerInput::default()
+            },
+        );
+        sim.apply(SimCommand::PipBoy(PipBoyAction::Open));
+        frames(&mut sim, 1.0);
+        let ground = position(&sim).y;
+        frames(&mut sim, 0.5);
+        assert_eq!(position(&sim).y, ground, "the Pip-Boy holds the jump");
+
+        let waited = close_until_the_player_acts(&mut sim, |sim| position(sim).y > ground);
+        assert!(waited > 0.0, "the jump acted in the tick of the close");
+        assert_eq!(sim.pipboy_presence(), PipBoyPresence::Lowering);
+    }
+
+    #[test]
+    fn a_pipboy_press_after_the_graph_asked_to_leave_is_dropped_and_the_walk_goes_on() {
+        let mut sim = animated_player();
+        hold(&mut sim, running(0.0));
+        sim.apply(SimCommand::PipBoy(PipBoyAction::Open));
+        frames(&mut sim, 1.0);
+        close_until_the_player_acts(&mut sim, |sim| sim.walking_input().move_dir != Vec2::ZERO);
+        assert_eq!(sim.pipboy_presence(), PipBoyPresence::Lowering);
+
+        sim.apply(SimCommand::PipBoy(PipBoyAction::Open));
+        assert!(!sim.pipboy_snapshot().model.open, "the press was dropped");
+        assert!(travelled(&mut sim, 0.1) > 0.0, "the player walks on");
+        frames(&mut sim, 1.0);
+        assert_eq!(sim.pipboy_presence(), PipBoyPresence::Down);
+        assert!(!sim.pipboy_snapshot().model.open);
+    }
+
     #[test]
     fn a_walk_key_released_while_the_pipboy_is_up_does_not_walk_after_it() {
         let mut sim = animated_player();
