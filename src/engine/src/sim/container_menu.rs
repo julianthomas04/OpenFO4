@@ -623,10 +623,11 @@ impl SimWorld {
     /// Takes every stack of the container, each whole and on its own: a stack that cannot move
     /// stays and is logged, the others move. A container with its own take-all sound moves them
     /// with [`InventoryEvent::TakenAll`], whose sound is that one; else each is an ordinary take
-    /// with its pick-up sound. Assumption, unmeasured, pending vanilla capture: the record's
-    /// sound stands for the stacks' own, vanilla's confirmation (`sConfirmContainerTakeAll`)
-    /// is not asked, as when vanilla asks it is not measured, and a take all takes the stacks
-    /// the container pane's filter hides as well.
+    /// with its pick-up sound. Measured in the original, job 20261214-1809-cl_xfer_click: no
+    /// question is asked (part `cl_xfer_takeall`, frame `all_b`), and the stacks the container
+    /// pane's filter hides move as well (part `cl_xfer_takeall_filter`, frames `all_b` to
+    /// `all_d`). Assumption, unmeasured, pending vanilla capture: the record's sound stands for
+    /// the stacks' own.
     pub fn take_all_from_container_menu(&mut self) -> Result<TakeAll, ContainerMenuError> {
         let session = self.open_session()?;
         if session.quantity.is_some() {
