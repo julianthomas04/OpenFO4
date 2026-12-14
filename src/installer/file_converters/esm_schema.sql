@@ -307,7 +307,8 @@ CREATE TABLE IF NOT EXISTS quests (
     priority INTEGER NOT NULL,          -- DNAM priority
     quest_type TEXT,                    -- DNAM type name: None, MainQuest, BrotherhoodOfSteel, Institute, Minutemen, Railroad, Misc, SideQuests, DLC01..DLC07
     flags INTEGER NOT NULL,             -- raw DNAM flags: 1 start game enabled, 2 completed, 4 add idle topic to hello, 8 allow repeated stages, 0x10 starts enabled, 0x20 displays in HUD, 0x40 failed, 0x80 stage wait, 0x100 run once, 0x200 exclude from dialogue export, 0x400 warn on alias fill failure, 0x800 active, 0x1000 repeats conditions, 0x2000 keep instance, 0x4000 want dormant, 0x8000 has dialogue data
-    event TEXT                          -- ENAM, the four-character story event type; NULL when the quest has none
+    event TEXT,                         -- ENAM, the four-character story event type; NULL when the quest has none
+    quest_group TEXT                    -- GNAM, a keyword (Mutagen: QuestGroup); NULL when the quest has none
 );
 
 CREATE TABLE IF NOT EXISTS quest_text_globals (
@@ -535,9 +536,9 @@ CREATE TABLE IF NOT EXISTS story_manager_nodes (
     previous_sibling TEXT,
     flags INTEGER NOT NULL,
     quest_flags INTEGER,
-    max_concurrent_quests INTEGER,      -- NULL when the node has none
+    max_concurrent_quests INTEGER,      -- XNAM; 0 when the node sets none
     max_quests_to_run INTEGER,          -- quest nodes
-    hours_until_reset REAL,             -- quest nodes
+    hours_until_reset REAL,             -- quest nodes, HNAM as stored in the file (the same unit as story_manager_node_quests.hours_until_reset)
     event TEXT
 );
 
@@ -546,7 +547,7 @@ CREATE TABLE IF NOT EXISTS story_manager_node_quests (
     ord INTEGER NOT NULL,
     quest TEXT NOT NULL REFERENCES quests(form_key),
     flags INTEGER,                      -- NULL when the entry has none
-    hours_until_reset REAL,             -- NULL when the entry has none
+    hours_until_reset REAL,             -- RNAM as stored in the file, NULL when the entry has none. Mutagen reports RNAM divided by 24; the installer multiplies that back
     PRIMARY KEY (node, ord)
 );
 
@@ -583,6 +584,7 @@ CREATE TABLE IF NOT EXISTS placed_location_ref_types (
 -- is_actor is 1 for the actor-cell lists (AC..), 0 for the location-cell lists (LC..) and NULL for the reference-cell lists (RC..).
 -- Per list: static fills ref (marker), ref_type, at_location, grid; unique fills actor_base, ref, at_location; persistent fills ref,
 -- at_location, grid. The reference-cell lists carry only the reference (static, persistent) or only the actor base (unique).
+-- grid_x and grid_y are (32767, 32767) for an entry whose reference lies in an interior cell, which has no grid.
 CREATE TABLE IF NOT EXISTS location_ref_entries (
     id INTEGER PRIMARY KEY,
     location TEXT NOT NULL REFERENCES locations(form_key),
@@ -891,7 +893,8 @@ CREATE TABLE IF NOT EXISTS globals (
     form_key TEXT PRIMARY KEY REFERENCES records(form_key),
     editor_id TEXT UNIQUE,
     value_type TEXT,
-    value REAL
+    value REAL,
+    constant INTEGER                    -- 1 when the record carries the constant flag (record flag 0x40), else 0
 );
 
 CREATE TABLE IF NOT EXISTS keywords (
@@ -1345,7 +1348,8 @@ CREATE TABLE IF NOT EXISTS packages (
     flags TEXT,                         -- JSON
     procedure_type TEXT,
     interrupt_override TEXT,
-    data TEXT                           -- JSON: conditions etc.
+    data TEXT,                          -- JSON: conditions etc.
+    owner_quest TEXT                    -- QNAM, the quest the package belongs to; NULL when it names none
 );
 
 -- ============================================
@@ -1465,7 +1469,16 @@ CREATE TABLE IF NOT EXISTS default_object_managers   (form_key TEXT PRIMARY KEY,
 CREATE TABLE IF NOT EXISTS default_objects           (form_key TEXT PRIMARY KEY, editor_id TEXT);
 CREATE TABLE IF NOT EXISTS dialog_branches           (form_key TEXT PRIMARY KEY, editor_id TEXT);
 CREATE TABLE IF NOT EXISTS dialog_responseses        (form_key TEXT PRIMARY KEY, editor_id TEXT);
-CREATE TABLE IF NOT EXISTS dialog_topics             (form_key TEXT PRIMARY KEY, editor_id TEXT);
+-- DIAL. quest is the topic's QNAM quest. topic_infos has one row for each INFO (dialog_responseses) with the DIAL it sits under.
+CREATE TABLE IF NOT EXISTS dialog_topics (
+    form_key TEXT PRIMARY KEY,
+    editor_id TEXT,
+    quest TEXT
+);
+CREATE TABLE IF NOT EXISTS topic_infos (
+    form_key TEXT PRIMARY KEY,          -- dialog_responseses.form_key
+    topic TEXT NOT NULL                 -- dialog_topics.form_key
+);
 CREATE TABLE IF NOT EXISTS dialog_views              (form_key TEXT PRIMARY KEY, editor_id TEXT);
 CREATE TABLE IF NOT EXISTS dual_cast_datas           (form_key TEXT PRIMARY KEY, editor_id TEXT);
 CREATE TABLE IF NOT EXISTS effect_shaders            (form_key TEXT PRIMARY KEY, editor_id TEXT);

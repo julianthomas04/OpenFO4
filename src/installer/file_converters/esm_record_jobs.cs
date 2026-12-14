@@ -224,7 +224,7 @@ namespace AssetConverter
         Simple<IDefaultObjectGetter>("DOBJ", "default_objects", f => f.DefaultObjects),
         Simple<IDialogBranchGetter>("DLBR", "dialog_branches", f => f.EnumerateMajorRecords<IDialogBranchGetter>()),
         Simple<IDialogResponsesGetter>("INFO", "dialog_responseses", f => f.EnumerateMajorRecords<IDialogResponsesGetter>()),
-        Simple<IDialogTopicGetter>("DIAL", "dialog_topics", f => f.EnumerateMajorRecords<IDialogTopicGetter>()),
+        Job<IDialogTopicGetter>("DIAL", ["dialog_topics", "topic_infos"], f => f.EnumerateMajorRecords<IDialogTopicGetter>(), _ => new DialogTopicProcessor()),
         Simple<IDialogViewGetter>("DLVW", "dialog_views", f => f.DialogViews),
         Simple<IDualCastDataGetter>("DUAL", "dual_cast_datas", f => f.EnumerateMajorRecords<IDualCastDataGetter>()),
         Simple<IEffectShaderGetter>("EFSH", "effect_shaders", f => f.EffectShaders),

@@ -43,10 +43,16 @@ namespace AssetConverter
             };
         }
 
+        /// <summary>
+        /// Mutagen divides the RNAM float of a node's quest by 24 on read, while the HNAM float of the node itself comes through unchanged.
+        /// Both columns hold the stored float, so the division is undone here.
+        /// </summary>
+        private const float RnamScale = 24f;
+
         private static List<StoryManagerQuestRow> Quests(IStoryManagerQuestNodeGetter node, string subject) =>
             node.Quests.Select((entry, ord) => new StoryManagerQuestRow(
                 ord, LinkKey.Text(entry.Quest) ?? throw new UnsupportedEsmDataException($"{subject}: quest {ord} is a null link."),
-                entry.FNAM, entry.HoursUntilReset)).ToList();
+                entry.FNAM, entry.HoursUntilReset * RnamScale)).ToList();
     }
 
     internal sealed class StoryManagerNodeProcessor : BaseRecordProcessor<IAStoryManagerNodeGetter>

@@ -1,5 +1,6 @@
 using System.Diagnostics.CodeAnalysis;
 using Mutagen.Bethesda.Fallout4;
+using Mutagen.Bethesda.Plugins;
 
 namespace AssetConverter
 {
@@ -35,12 +36,27 @@ namespace AssetConverter
 
         /// <summary>The filter of <see cref="TryGetBase"/> without building the base object's key.</summary>
         public static bool IsKept(IPlacedGetter placed) =>
-            (placed.MajorRecordFlagsRaw & RecordFlags.Deleted) == 0 && placed switch
+            !IsDeleted(placed) && placed switch
             {
                 IPlacedObjectGetter placedObject => !placedObject.Base.IsNull,
                 IPlacedNpcGetter placedNpc => !placedNpc.Base.IsNull,
                 _ => false,
             };
+
+        /// <summary>
+        /// The location reference types (XLRT) of a placed reference, or null when the record kind has none. Beyond the kept references,
+        /// trap-kind references (hazards, missiles, flames and the like) carry the list: they name a hazard or projectile where an object
+        /// reference names a base, so they own no placed_objects row, yet aliases ask for their types.
+        /// </summary>
+        public static IReadOnlyList<IFormLinkGetter<ILocationReferenceTypeGetter>>? LocationRefTypes(IPlacedGetter placed) => placed switch
+        {
+            IPlacedObjectGetter placedObject when IsKept(placed) => placedObject.LocationRefTypes,
+            IPlacedNpcGetter placedNpc when IsKept(placed) => placedNpc.LocationRefTypes,
+            IAPlacedTrapGetter trap when !IsDeleted(placed) => trap.LocationRefTypes,
+            _ => null,
+        };
+
+        private static bool IsDeleted(IPlacedGetter placed) => (placed.MajorRecordFlagsRaw & RecordFlags.Deleted) != 0;
 
         /// <summary>
         /// XTEL: load-door teleport. Only IPlacedObjectGetter carries it (ACHR/PlacedNpc cannot). The filter is "has a non-null

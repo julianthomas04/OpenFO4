@@ -676,6 +676,10 @@ namespace AssetConverter
             ("transforms", "zoom_max", "REAL"),
             ("placed_teleports", "flags", "INTEGER NOT NULL DEFAULT 0"),
             ("worldspaces", "location", "TEXT"),
+            ("globals", "constant", "INTEGER"),
+            ("dialog_topics", "quest", "TEXT"),
+            ("packages", "owner_quest", "TEXT"),
+            ("quests", "quest_group", "TEXT"),
         };
 
         private async Task AddColumnIfMissingAsync(string table, string column, string type)
@@ -1264,8 +1268,8 @@ namespace AssetConverter
         protected override async Task ProcessSpecificRecordAsync(IGlobalGetter record, string formKey, SqliteConnection conn, SqliteTransaction transaction)
         {
             const string sql = @"
-                INSERT OR REPLACE INTO globals (form_key, editor_id, value_type, value)
-                VALUES (@FormKey, @EditorId, @ValueType, @Value)";
+                INSERT OR REPLACE INTO globals (form_key, editor_id, value_type, value, constant)
+                VALUES (@FormKey, @EditorId, @ValueType, @Value, @Constant)";
 
             var (valueType, value) = Read(record, $"GLOB {formKey} ({record.EditorID})");
             if (value is double number)
@@ -1279,7 +1283,8 @@ namespace AssetConverter
                 FormKey = formKey,
                 EditorId = record.EditorID,
                 ValueType = valueType,
-                Value = value
+                Value = value,
+                Constant = record.MajorFlags.HasFlag(Global.MajorFlag.Constant)
             }, transaction);
         }
 
@@ -3873,8 +3878,8 @@ namespace AssetConverter
     {
         protected override async Task ProcessSpecificRecordAsync(IPackageGetter record, string formKey, SqliteConnection conn, SqliteTransaction transaction)
         {
-            await conn.ExecuteAsync(@"INSERT OR REPLACE INTO packages (form_key, editor_id, flags, procedure_type, interrupt_override, data) VALUES (@FormKey, @EditorId, @Flags, @ProcType, @IntOverride, @Data)",
-                new { FormKey = formKey, EditorId = record.EditorID, Flags = SafeSerialize(record.Flags), ProcType = (string?)null, IntOverride = (string?)null, Data = (string?)null }, transaction);
+            await conn.ExecuteAsync(@"INSERT OR REPLACE INTO packages (form_key, editor_id, flags, procedure_type, interrupt_override, data, owner_quest) VALUES (@FormKey, @EditorId, @Flags, @ProcType, @IntOverride, @Data, @OwnerQuest)",
+                new { FormKey = formKey, EditorId = record.EditorID, Flags = SafeSerialize(record.Flags), ProcType = (string?)null, IntOverride = (string?)null, Data = (string?)null, OwnerQuest = LinkKey.Text(record.OwnerQuest) }, transaction);
         }
     }
 

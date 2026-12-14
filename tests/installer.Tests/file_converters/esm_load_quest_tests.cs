@@ -97,9 +97,11 @@ namespace InstallerTests
         public async Task Quest_StoresPriorityTypeNameRawFlagsAndEvent()
         {
             var plugin = new TinyPlugin();
+            var group = plugin.AddKeyword("QuestGroupKeyword");
             plugin.AddQuest("QuestFull", quest =>
             {
                 quest.Name = "Made Up Name";
+                quest.QuestGroup.SetTo(group.FormKey);
                 quest.Data = Data(priority: 77, Quest.TypeEnum.SideQuests, Quest.Flag.StartGameEnabled | Quest.Flag.RunOnce | Quest.Flag.HasDialogueData);
                 quest.Event = new RecordType("TEST");
             });
@@ -109,8 +111,9 @@ namespace InstallerTests
             var full = connection.QuerySingle("SELECT * FROM quests WHERE form_key = @key", new { key = plugin["QuestFull"] });
             var bare = connection.QuerySingle("SELECT * FROM quests WHERE form_key = @key", new { key = plugin["QuestBare"] });
 
-            Assert.Equal(("Made Up Name", 77L, "SideQuests", (long)(0x1 | 0x100 | 0x8000), "TEST"), (full.name, full.priority, full.quest_type, full.flags, full.@event));
-            Assert.Equal((null, 0L, "None", 0L, null), (bare.name, bare.priority, bare.quest_type, bare.flags, bare.@event));
+            Assert.Equal(("Made Up Name", 77L, "SideQuests", (long)(0x1 | 0x100 | 0x8000), "TEST", plugin["QuestGroupKeyword"]),
+                (full.name, full.priority, full.quest_type, full.flags, full.@event, full.quest_group));
+            Assert.Equal((null, 0L, "None", 0L, null, null), (bare.name, bare.priority, bare.quest_type, bare.flags, bare.@event, bare.quest_group));
         }
 
         [Fact]
@@ -727,6 +730,100 @@ namespace InstallerTests
             Assert.Equal(["LCTN"], plan.RecordTypes);
         }
 
+        [Fact]
+        public void ConditionMapper_StoresParameterLinksOnlyForFormParameters()
+        {
+            var link = new FormLink<IFallout4MajorRecordGetter>(FormKey.Factory("0ABCDE:Fixture.esm"));
+            ConditionFloat WithParameters(Condition.Function function) => new()
+            {
+                Data = new FunctionConditionData { Function = function, ParameterOneRecord = link, ParameterTwoRecord = link },
+                CompareOperator = CompareOperator.EqualTo,
+                ComparisonValue = 1f,
+            };
+
+            var stageDone = ConditionMapper.Map(WithParameters(Condition.Function.GetStageDone), "subject");
+            var eventData = ConditionMapper.Map(WithParameters(Condition.Function.GetEventData), "subject");
+            var globalValue = ConditionMapper.Map(WithParameters(Condition.Function.GetGlobalValue), "subject");
+
+            Assert.Equal(("0ABCDE:Fixture.esm", null), (stageDone.Param1Record, stageDone.Param2Record));
+            Assert.Equal((null, null), (eventData.Param1Record, eventData.Param2Record));
+            Assert.Equal(("0ABCDE:Fixture.esm", null), (globalValue.Param1Record, globalValue.Param2Record));
+        }
+
+        [Fact]
+        public async Task Globals_StoreWhetherTheRecordIsConstant()
+        {
+            var plugin = new TinyPlugin();
+            plugin.AddGlobal("GlobalFixed", mod => new GlobalShort(mod) { Data = 1, MajorFlags = Global.MajorFlag.Constant });
+            plugin.AddGlobal("GlobalChanging", mod => new GlobalShort(mod) { Data = 2 });
+
+            using var connection = await LoadAsync(plugin);
+
+            Assert.Equal([(0L, 2.0), (1L, 1.0)],
+                connection.Query<(long Constant, double Value)>("SELECT constant, value FROM globals ORDER BY editor_id"));
+        }
+
+        [Fact]
+        public async Task Packages_StoreTheirOwnerQuestAndNullWhenTheyNameNone()
+        {
+            var plugin = new TinyPlugin();
+            var quest = AddQuest(plugin, "PackageQuest");
+            plugin.AddPackage("PackageOwned", package => package.OwnerQuest.SetTo(quest.FormKey));
+            plugin.AddPackage("PackageFree", _ => { });
+
+            using var connection = await LoadAsync(plugin);
+
+            Assert.Equal(plugin["PackageQuest"], connection.ExecuteScalar<string>("SELECT owner_quest FROM packages WHERE form_key = @key", new { key = plugin["PackageOwned"] }));
+            Assert.Null(connection.ExecuteScalar<string?>("SELECT owner_quest FROM packages WHERE form_key = @key", new { key = plugin["PackageFree"] }));
+        }
+
+        [Fact]
+        public async Task DialogTopics_StoreTheirQuestAndEachInfoItsTopic()
+        {
+            var plugin = new TinyPlugin();
+            var quest = AddQuest(plugin, "DialogQuest");
+            var topic = plugin.AddDialogTopic(quest, "TopicWithInfos", record => record.Quest.SetTo(quest.FormKey));
+            plugin.AddDialogResponses(topic, "InfoOne");
+            plugin.AddDialogResponses(topic, "InfoTwo");
+            plugin.AddDialogTopic(quest, "TopicEmpty", record => record.Quest.SetTo(quest.FormKey));
+
+            using var connection = await LoadAsync(plugin);
+
+            Assert.Equal(plugin["DialogQuest"], connection.ExecuteScalar<string>("SELECT quest FROM dialog_topics WHERE form_key = @key", new { key = plugin["TopicWithInfos"] }));
+            Assert.Equal(new[] { (plugin["InfoOne"], plugin["TopicWithInfos"]), (plugin["InfoTwo"], plugin["TopicWithInfos"]) }.Order(),
+                connection.Query<(string Info, string Topic)>("SELECT form_key, topic FROM topic_infos").Order());
+            Assert.Equal(2, connection.ExecuteScalar<long>("SELECT COUNT(*) FROM dialog_responseses"));
+        }
+
+        [Fact]
+        public void TopicInfosTable_ReloadsWithTheTopicsUnderTheirRecordType()
+        {
+            var plan = TableReloadPlan.Create(["topic_infos"]);
+
+            Assert.Equal(["dialog_topics", "topic_infos"], plan.Tables);
+            Assert.Equal(["DIAL"], plan.RecordTypes);
+        }
+
+        [Fact]
+        public async Task PlacedLocationRefTypes_IncludeTrapKindReferencesThatOwnNoPlacedObjectRow()
+        {
+            var plugin = new TinyPlugin();
+            plugin.AddWorldspace("FixtureWorld");
+            var typeA = plugin.AddLocationReferenceType("HazardTypeA");
+            var typeB = plugin.AddLocationReferenceType("HazardTypeB");
+            plugin.PlaceHazardInExterior("HazardRef", hazard => hazard.LocationRefTypes = [Type(typeA), Type(typeB)]);
+            plugin.PlaceHazardInExterior("HazardDeleted", hazard =>
+            {
+                hazard.MajorRecordFlagsRaw |= RecordFlags.Deleted;
+                hazard.LocationRefTypes = [Type(typeA)];
+            });
+
+            using var connection = await LoadAsync(plugin);
+
+            Assert.Equal([(plugin["HazardRef"], 0L, plugin["HazardTypeA"]), (plugin["HazardRef"], 1L, plugin["HazardTypeB"])],
+                connection.Query<(string Ref, long Ord, string RefType)>("SELECT ref, ord, ref_type FROM placed_location_ref_types ORDER BY ord"));
+        }
+
         static readonly FormKey RootParent = FormKey.Factory("00005B:Fallout4.esm");
 
         [Fact]
@@ -754,7 +851,7 @@ namespace InstallerTests
                 node.QuestFlags = StoryManagerQuestNode.QuestFlag.DoAllBeforeRepeating | StoryManagerQuestNode.QuestFlag.SharesEvent;
                 node.MaxNumQuestsToRun = 4;
                 node.HoursUntilReset = 0.5f;
-                node.Quests.Add(new StoryManagerQuest { Quest = { FormKey = questB.FormKey }, HoursUntilReset = 576f });
+                node.Quests.Add(new StoryManagerQuest { Quest = { FormKey = questB.FormKey }, HoursUntilReset = 24f });
                 node.Quests.Add(new StoryManagerQuest { Quest = { FormKey = questA.FormKey } });
             });
 

@@ -312,6 +312,16 @@ namespace InstallerTests
             return record;
         }
 
+        /// <summary>A trap-kind ref: it names a hazard where an object ref names a base.</summary>
+        public PlacedHazard PlaceHazardInExterior(string editorId, Action<PlacedHazard>? configure = null)
+        {
+            var record = new PlacedHazard(_mod) { EditorID = editorId };
+            configure?.Invoke(record);
+            _exterior.Temporary.Add(record);
+            Register(editorId, record.FormKey);
+            return record;
+        }
+
         /// <summary>A ref whose form key exists but which carries no base object (the loader must skip it).</summary>
         public PlacedObject PlaceBaselessInExterior(string editorId)
         {
@@ -473,6 +483,31 @@ namespace InstallerTests
             var record = new Scene(_mod) { EditorID = editorId };
             configure?.Invoke(record);
             owner.Scenes.Add(record);
+            Register(editorId, record.FormKey);
+            return record;
+        }
+
+        public DialogTopic AddDialogTopic(Quest owner, string editorId, Action<DialogTopic>? configure = null)
+        {
+            var record = new DialogTopic(_mod) { EditorID = editorId };
+            configure?.Invoke(record);
+            owner.DialogTopics.Add(record);
+            Register(editorId, record.FormKey);
+            return record;
+        }
+
+        public DialogResponses AddDialogResponses(DialogTopic owner, string editorId)
+        {
+            var record = new DialogResponses(_mod) { EditorID = editorId };
+            owner.Responses.Add(record);
+            Register(editorId, record.FormKey);
+            return record;
+        }
+
+        public Package AddPackage(string editorId, Action<Package> configure)
+        {
+            var record = _mod.Packages.AddNew(editorId);
+            configure(record);
             Register(editorId, record.FormKey);
             return record;
         }

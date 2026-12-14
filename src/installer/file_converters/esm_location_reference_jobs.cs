@@ -51,8 +51,9 @@ namespace AssetConverter
     public partial class ESMLoader
     {
         /// <summary>
-        /// The XLRT list of every placed reference the cell load keeps. The job owns no records rows and no record type, so a reload of
-        /// its table does not run the cell scan that fills <c>cells</c> and <c>placed_objects</c>.
+        /// The XLRT list of every placed reference the cell load keeps, and of the trap-kind references it does not (see
+        /// <see cref="PlacedReferences.LocationRefTypes"/>). The job owns no records rows and no record type, so a reload of its table
+        /// does not run the cell scan that fills <c>cells</c> and <c>placed_objects</c>.
         /// </summary>
         internal static RecordJob PlacedLocationRefTypesJob() => new(["placed_location_ref_types"], [],
             (loader, context, conn, transaction) =>
@@ -67,8 +68,7 @@ namespace AssetConverter
             var batches = file.Worldspaces.Select(worldspace => WorldspaceCells(worldspace, readFailures)).Append(TopLevelCells(file, readFailures));
             return batches.SelectMany(cells => cells)
                 .SelectMany(cell => (cell.Persistent ?? []).Concat(cell.Temporary ?? []))
-                .Where(PlacedReferences.IsKept)
-                .SelectMany(placed => LocationRefTypes(placed).Select((refType, ord) => new object?[]
+                .SelectMany(placed => (PlacedReferences.LocationRefTypes(placed) ?? []).Select((refType, ord) => new object?[]
                 {
                     placed.FormKey.ToString(),
                     ord,
@@ -76,12 +76,5 @@ namespace AssetConverter
                 }))
                 .ToList();
         }
-
-        private static List<IFormLinkGetter> LocationRefTypes(IPlacedGetter placed) => placed switch
-        {
-            IPlacedObjectGetter placedObject => placedObject.LocationRefTypes?.ToList<IFormLinkGetter>() ?? [],
-            IPlacedNpcGetter placedNpc => placedNpc.LocationRefTypes?.ToList<IFormLinkGetter>() ?? [],
-            _ => throw new InvalidOperationException($"Placed reference {placed.FormKey} of type {placed.GetType().Name} is neither an object nor an actor reference."),
-        };
     }
 }
