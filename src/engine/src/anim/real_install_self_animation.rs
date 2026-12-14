@@ -990,6 +990,45 @@ fn an_open_at_any_moment_of_the_lowering_is_ignored_and_a_later_one_raises_the_a
     }
 }
 
+/// A held walk key acts once the real Pip-Boy graph raises `ReevaluateGraphState` in `pipboyDown`
+/// (0.367 s into the clip in the data, `self-animation_pipboy-research-4.md`, section 2), while the
+/// lowering clip still plays, not once it has played out 0.3 s later.
+#[test]
+#[ignore = "needs the converted first-person behaviors, clips and database in the install"]
+fn a_walk_key_held_across_the_close_acts_when_the_pipboy_graph_raises_its_event() {
+    const EVENT_AFTER_SECONDS: f32 = 0.367;
+    let install = Install::open();
+    let mut sim = player_opening(&install, 0);
+    sim.apply(SimCommand::SetPlayerInput(PlayerInput {
+        move_dir: glam::Vec2::Y,
+        ..PlayerInput::default()
+    }));
+    let mut events = Vec::new();
+    let mut sim = run(sim, ARM_MOVES_WITHIN_SECONDS, &mut events);
+    assert_eq!(
+        sim.pipboy_presence(),
+        crate::sim::pipboy::PipBoyPresence::Up
+    );
+    let raised_at = sim.player_debug().pos;
+
+    sim.apply(SimCommand::PipBoy(PipBoyAction::Close));
+    let mut seconds = 0.0;
+    while sim.player_debug().pos == raised_at {
+        sim.tick(FIXED_DT);
+        seconds += FIXED_DT;
+        assert!(seconds < 2.0, "the held key never walks again");
+    }
+    assert!(
+        (EVENT_AFTER_SECONDS..=EVENT_AFTER_SECONDS + 3.0 * FIXED_DT).contains(&seconds),
+        "walked {seconds} s after the close, the graph raises its event after {EVENT_AFTER_SECONDS} s"
+    );
+    assert_eq!(
+        sim.pipboy_presence(),
+        crate::sim::pipboy::PipBoyPresence::Lowering,
+        "the lowering clip still plays"
+    );
+}
+
 /// The state of the gun graph that plays the fast draw (`EquipBehavior`'s `WPNEquipFast`).
 const FAST_DRAW_STATE: &str = "WPNEquipFast";
 /// The gun graph's draw handover variable, which the Pip-Boy graph does not declare.
