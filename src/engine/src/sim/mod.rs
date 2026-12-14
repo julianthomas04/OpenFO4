@@ -14,6 +14,7 @@ pub mod collision_repose;
 mod command_budget;
 pub mod commands;
 pub mod dev_equip;
+pub mod container_overrides;
 pub mod containers;
 mod drop_body_log;
 mod dynamic_body;

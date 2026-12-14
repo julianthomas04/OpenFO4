@@ -9,6 +9,7 @@ use crate::leveled_items::{ItemStack, LeveledLists, resolve_stacks};
 use crate::random::{SplitMix64, roll_seed};
 use crate::utils::warn_once;
 
+use super::container_overrides::ContainerOverrides;
 use super::inventory::{Inventory, ItemId, RemoveError};
 use super::inventory_event::ItemGrantError;
 use super::pipboy::PipBoyCatalog;
@@ -82,6 +83,9 @@ pub struct ContainerStore {
     /// Fixes every roll of the session: the same reference holds the same contents however often
     /// and in whatever order containers are looked into.
     session_seed: u64,
+    /// Entries a reference is filled from instead of its record's (the dev switch
+    /// [`super::container_overrides::ENV_VAR`]).
+    overrides: ContainerOverrides,
     inventories: HashMap<String, Inventory>,
 }
 
@@ -95,12 +99,20 @@ impl ContainerStore {
             catalog,
             lists,
             session_seed,
+            overrides: ContainerOverrides::new(),
             inventories: HashMap::new(),
         }
     }
 
+    /// The store with `overrides` filling the references they name instead of their records.
+    #[must_use]
+    pub fn with_overrides(self, overrides: ContainerOverrides) -> Self {
+        Self { overrides, ..self }
+    }
+
     /// The contents of the placed reference `ref_key` of the container record `base`, filled the
-    /// first time it is asked for and the same on every later call.
+    /// first time it is asked for (from its override's entries when it has one, logged) and the
+    /// same on every later call.
     pub fn contents(
         &mut self,
         ref_key: &str,
@@ -113,9 +125,21 @@ impl ContainerStore {
                 .catalog
                 .get(base)
                 .ok_or_else(|| ContainerFillError::UnknownBase(base.to_owned()))?;
+            let entries = match self.overrides.get(ref_key) {
+                Some(entries) => {
+                    tracing::info!(
+                        "{}: container {ref_key} is filled with {} entries instead of its record's",
+                        super::container_overrides::ENV_VAR,
+                        entries.len()
+                    );
+                    entries
+                }
+                None => &definition.entries,
+            };
             let inventory = fill(
                 ref_key,
                 definition,
+                entries,
                 &self.lists,
                 items,
                 player_level,
@@ -164,13 +188,15 @@ impl ContainerStore {
     }
 }
 
-/// Rolls the contents of one placed container: a concrete entry becomes a stack, a leveled entry
-/// adds every stack [`resolve_stacks`] rolls for it with the reference's seed (its rules and
-/// assumptions are documented there). Stacks of the same item merge. An item the catalog lacks
-/// and a list that does not resolve are left out, each logged once; the rest stays.
+/// Rolls the contents of one placed container of the record `definition` from `entries`: a
+/// concrete entry becomes a stack, a leveled entry adds every stack [`resolve_stacks`] rolls for it
+/// with the reference's seed (its rules and assumptions are documented there). Stacks of the same
+/// item merge. An item the catalog lacks and a list that does not resolve are left out, each
+/// logged once; the rest stays.
 fn fill(
     ref_key: &str,
     definition: &ContainerDefinition,
+    entries: &[ContainerEntry],
     lists: &LeveledLists,
     items: &PipBoyCatalog,
     player_level: u32,
@@ -179,7 +205,7 @@ fn fill(
     let mut rng = SplitMix64::new(roll_seed(session_seed, refr_entity_id(ref_key).0));
     let mut inventory = Inventory::default();
     let is_item = |key: &str| items.item(key).is_some();
-    for entry in &definition.entries {
+    for entry in entries {
         let stacks = if lists.get(&entry.item).is_some() {
             match resolve_stacks(
                 lists,
@@ -512,6 +538,23 @@ mod tests {
             assert!(matches!(money, Some(30 | 35)), "seed {seed}: {safe:?}");
             assert!(safe.len() >= 3, "seed {seed}: {safe:?}");
         }
+    }
+
+    #[test]
+    fn an_override_fills_its_reference_instead_of_the_record_and_leaves_others_alone() {
+        const OTHER_REF: &str = "0C0F02:Test.esm";
+        let overrides = ContainerOverrides::from([
+            (BIN_REF.to_owned(), vec![entry(COIL, 7), entry(SPROCKET, 2)]),
+            ("0C0F03:Test.esm".to_owned(), Vec::new()),
+        ]);
+        let mut store = store(vec![entry(GIZMO, 1)], 1).with_overrides(overrides);
+
+        assert_eq!(
+            contents_of(&mut store, BIN_REF),
+            [(COIL.to_owned(), 7), (SPROCKET.to_owned(), 2)]
+        );
+        assert_eq!(contents_of(&mut store, "0C0F03:Test.esm"), []);
+        assert_eq!(contents_of(&mut store, OTHER_REF), [(GIZMO.to_owned(), 1)]);
     }
 
     #[test]
