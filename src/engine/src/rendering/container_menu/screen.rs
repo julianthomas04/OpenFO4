@@ -540,8 +540,6 @@ impl ContainerMenuScreen {
     fn paint_hints(&self, ctx: &egui::Context, snapshot: &ContainerMenuSnapshot<'_>) {
         let hints = self.screen.hints.shown(HintInputs {
             focus: snapshot.focus,
-            player_has_stacks: !snapshot.stacks(Pane::Player).is_empty(),
-            container_has_stacks: !snapshot.stacks(Pane::Container).is_empty(),
             equip: equip_hint(snapshot),
             quantity_open: snapshot.quantity.is_some(),
         });
@@ -600,11 +598,11 @@ fn equip_hint(snapshot: &ContainerMenuSnapshot<'_>) -> EquipHint {
         Pane::Player => match snapshot.selected_stack(Pane::Player) {
             Some(stack) if stack.equipped => EquipHint::Unequip,
             stack => EquipHint::Equip {
-                enabled: stack.is_some_and(|stack| PipBoyAction::equip_toggle(stack).is_some()),
+                applies: stack.is_some_and(|stack| PipBoyAction::equip_toggle(stack).is_some()),
             },
         },
         Pane::Container => EquipHint::StoreAllJunk {
-            enabled: snapshot.player_has_junk,
+            applies: snapshot.player_has_junk,
         },
     }
 }
@@ -710,7 +708,6 @@ mod tests {
             "120".to_owned(),
             hint("$TAKE"),
             hint("$TAKE ALL"),
-            hint("$StoreAllJunk"),
             hint("$EXIT"),
         ] {
             assert!(shown.contains(&expected), "{expected} in {shown:?}");
