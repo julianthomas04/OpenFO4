@@ -429,12 +429,10 @@ impl ContainerMenuScreen {
                 placed.shade.colour(self.tint),
             );
         }
-        let weight = self.screen.weight.text(
-            snapshot.carried_weight,
-            snapshot.carry_capacity,
-            // A quantity panel opens only on the player's pane, a store, which adds no gain.
-            0.0,
-        );
+        let weight = self
+            .screen
+            .weight
+            .text(snapshot.carried_weight, snapshot.carry_capacity);
         info.weight.paint(painter, &weight, self.tint);
         info.caps
             .paint(painter, &caps_text(snapshot.caps), self.tint);
