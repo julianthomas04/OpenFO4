@@ -393,3 +393,40 @@ fn an_empty_object_property_is_none_and_a_parent_property_counts_on_the_child() 
     assert_eq!(target, ScriptVariable::Value(VariableValue::None));
     assert_eq!(work, ScriptVariable::Value(VariableValue::Int(4)));
 }
+
+#[test]
+fn a_scalar_of_another_type_than_the_variable_is_a_type_mismatch_and_none_is_its_default() {
+    let mut harness = Harness::new(guard_scripts());
+    let given = |value: PropertyValue| PropertyInput {
+        name: "IsGuard".to_owned(),
+        value,
+    };
+
+    let answers: Vec<ScriptVariable> = [
+        PropertyValue::Float(1.0),
+        PropertyValue::Bool(true),
+        PropertyValue::String("1".to_owned()),
+        PropertyValue::None,
+    ]
+    .into_iter()
+    .map(|value| {
+        ask(
+            &mut harness,
+            Some(&[given(value)]),
+            "Guard",
+            "::IsGuard_var",
+        )
+    })
+    .collect();
+
+    let mismatch = ScriptVariable::Unknown(UnknownVariable::TypeMismatch);
+    assert_eq!(
+        answers,
+        [
+            mismatch.clone(),
+            mismatch.clone(),
+            mismatch,
+            ScriptVariable::Value(VariableValue::Int(0)),
+        ]
+    );
+}

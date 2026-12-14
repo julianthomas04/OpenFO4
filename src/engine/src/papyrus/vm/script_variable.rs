@@ -9,7 +9,7 @@ use crate::papyrus::effects::HostIdentity;
 use crate::papyrus::name::Name;
 use crate::papyrus::properties::{PropertyInput, PropertyValue};
 use crate::papyrus::types::TypeRef;
-use crate::papyrus::value::{Value, coerce_literal};
+use crate::papyrus::value::Value;
 
 /// The native type every script attached to a placed reference extends.
 const REFERENCE_TYPE: &str = "ObjectReference";
@@ -64,7 +64,10 @@ impl ScriptVm {
     /// the reference carries the script (`attached` holds the property values the reference gives
     /// it, empty for none), the value an instance would start with: the property value of an auto
     /// property backed by the variable, else the variable's declared initial value. `attached` is
-    /// `None` for a reference that does not carry the script. Nothing is attached or run and no
+    /// `None` for a reference that does not carry the script. A property value whose type is not
+    /// the variable's declared type answers `Unknown(TypeMismatch)`: no documented rule says what
+    /// the game makes of it, so nothing is cast (a `Var` variable holds any value as it is; an
+    /// empty value is the declared type's default). Nothing is attached or run and no
     /// form is registered; only `script` itself (with its parents) is loaded and linked when it
     /// was not yet, since its variables are known only from its compiled file.
     pub fn script_variable(
@@ -127,30 +130,24 @@ impl ScriptVm {
     }
 }
 
-/// The value a variable declared `ty` starts with when the reference gives it `input`, as an
-/// attach sets it (`properties::to_value`), worked out without registering the form or loading the
-/// declared type's script. A struct or array type was answered before.
+/// The value a variable declared `ty` starts with when the reference gives it `input`: the value
+/// itself when its type is the declared one (or the variable is a `Var`), worked out without
+/// registering the form or loading the declared type's script. A struct or array type was
+/// answered before.
 fn starting_value(input: &PropertyValue, ty: &TypeRef) -> ScriptVariable {
-    let literal = match input {
-        PropertyValue::Object { alias: Some(_), .. } => {
+    let literal = match (input, ty) {
+        (PropertyValue::Object { alias: Some(_), .. }, _) => {
             return ScriptVariable::Unknown(UnknownVariable::AliasValue);
         }
-        PropertyValue::Object { form, alias: None } => {
-            return match ty {
-                TypeRef::Object(_) | TypeRef::Var => {
-                    ScriptVariable::Value(VariableValue::Form(form.clone()))
-                }
-                _ => ScriptVariable::Unknown(UnknownVariable::TypeMismatch),
-            };
+        (PropertyValue::Object { form, alias: None }, TypeRef::Object(_) | TypeRef::Var) => {
+            return ScriptVariable::Value(VariableValue::Form(form.clone()));
         }
-        PropertyValue::Struct(_) | PropertyValue::Array(_) => {
-            return ScriptVariable::Unknown(UnknownVariable::TypeMismatch);
-        }
-        PropertyValue::None => ty.default_value(),
-        PropertyValue::String(text) => coerce_literal(Value::string(text), ty),
-        PropertyValue::Int(number) => coerce_literal(Value::Int(*number), ty),
-        PropertyValue::Float(number) => coerce_literal(Value::Float(*number), ty),
-        PropertyValue::Bool(flag) => coerce_literal(Value::Bool(*flag), ty),
+        (PropertyValue::None, _) => ty.default_value(),
+        (PropertyValue::String(text), TypeRef::String | TypeRef::Var) => Value::string(text),
+        (PropertyValue::Int(number), TypeRef::Int | TypeRef::Var) => Value::Int(*number),
+        (PropertyValue::Float(number), TypeRef::Float | TypeRef::Var) => Value::Float(*number),
+        (PropertyValue::Bool(flag), TypeRef::Bool | TypeRef::Var) => Value::Bool(*flag),
+        _ => return ScriptVariable::Unknown(UnknownVariable::TypeMismatch),
     };
     not_an_object(&literal)
 }
