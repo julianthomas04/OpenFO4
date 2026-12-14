@@ -12,6 +12,7 @@ mod modal;
 mod native;
 mod quantity;
 
+pub(crate) use layout::{SORT_TEXT_KEYS, sort_text_index};
 pub(crate) use modal::authored_text;
 
 use std::sync::Arc;

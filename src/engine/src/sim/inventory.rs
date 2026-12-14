@@ -171,29 +171,32 @@ pub struct Inventory {
 }
 
 /// The sort modes every list but the weapons' offers, in cycling order.
-pub const COMMON_SORT_MODES: [SortMode; 3] =
+const COMMON_SORT_MODES: [SortMode; 3] =
     [SortMode::Alphabetical, SortMode::Value, SortMode::Weight];
 
 impl InventoryCategory {
     /// The sort modes the category's list offers, in cycling order; the first is the default.
     pub fn sort_modes(self) -> &'static [SortMode] {
-        const WEAPON_MODES: [SortMode; 7] = [
-            SortMode::Alphabetical,
-            SortMode::Damage,
-            SortMode::RateOfFire,
-            SortMode::Range,
-            SortMode::Accuracy,
-            SortMode::Value,
-            SortMode::Weight,
-        ];
         match self {
-            InventoryCategory::Weapons => &WEAPON_MODES,
+            InventoryCategory::Weapons => &SortMode::ALL,
             _ => &COMMON_SORT_MODES,
         }
     }
 }
 
 impl SortMode {
+    /// Every mode, in the order of the Pip-Boy's sort labels (`Pipboy_InvPage.<init>#SortText=`
+    /// indices 0 to 6).
+    pub const ALL: [SortMode; 7] = [
+        SortMode::Alphabetical,
+        SortMode::Damage,
+        SortMode::RateOfFire,
+        SortMode::Range,
+        SortMode::Accuracy,
+        SortMode::Value,
+        SortMode::Weight,
+    ];
+
     pub fn is_valid_for(self, category: InventoryCategory) -> bool {
         category.sort_modes().contains(&self)
     }
@@ -223,10 +226,23 @@ impl InventoryItem {
             .map_or(0.0, |stats| stats.damage.iter().map(|d| d.amount).sum())
     }
 
+    /// What a damage sort ranks by: a weapon's total damage, a piece of apparel's total damage
+    /// resistance, nothing for anything else. The apparel's part is measured in the original only
+    /// as far as a piece of resistance 35 sorting above weapons of less damage in the transfer
+    /// screen's mixed list (job 20261214-1809-cl_xfer_click, part `cl_xfer_nav`, frame
+    /// `nav_z_cab_1`). Assumption, unmeasured: its resistances add up, as a weapon's damage types
+    /// do.
+    fn damage_or_resistance(&self) -> f32 {
+        match &self.details {
+            ItemDetails::Apparel(stats) => stats.resistances.iter().map(|r| r.amount).sum(),
+            _ => self.total_damage(),
+        }
+    }
+
     fn sort_metric(&self, mode: SortMode) -> f32 {
         match mode {
             SortMode::Alphabetical => 0.0,
-            SortMode::Damage => self.total_damage(),
+            SortMode::Damage => self.damage_or_resistance(),
             SortMode::RateOfFire => self.weapon_stats().map_or(0.0, |s| s.fire_rate),
             SortMode::Range => self.weapon_stats().map_or(0.0, |s| s.range),
             SortMode::Accuracy => self.weapon_stats().map_or(0.0, |s| s.accuracy),
@@ -433,7 +449,7 @@ impl Inventory {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sim::pipboy::test_support::{aid, definition, weapon};
+    use crate::sim::pipboy::test_support::{aid, apparel, definition, weapon};
 
     fn inventory_of(items: Vec<InventoryItem>) -> Inventory {
         let mut inventory = Inventory::default();
@@ -474,6 +490,34 @@ mod tests {
         assert_eq!(
             inventory.equipped_weapon().map(|item| item.name.as_str()),
             Some("First")
+        );
+    }
+
+    #[test]
+    fn a_damage_sort_ranks_apparel_by_its_total_resistance_among_weapons() {
+        let mut vest = apparel("Test Vest", 1);
+        let ItemDetails::Apparel(stats) = &mut vest.details else {
+            unreachable!("apparel has apparel details");
+        };
+        stats.resistances = vec![
+            DamageValue {
+                kind: DamageType::Physical,
+                amount: 20.0,
+            },
+            DamageValue {
+                kind: DamageType::Energy,
+                amount: 15.0,
+            },
+        ];
+        let inventory = inventory_of(vec![
+            aid("Test Aid", 1.0, None),
+            weapon("Test Rifle", 33.0, 1.0),
+            vest,
+        ]);
+
+        assert_eq!(
+            names(&inventory.listed_where(|_| true, SortMode::Damage)),
+            ["Test Vest", "Test Rifle", "Test Aid"]
         );
     }
 

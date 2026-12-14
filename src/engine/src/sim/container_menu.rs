@@ -7,8 +7,7 @@
 
 use super::containers::{ContainerStoreError, ContainerTakeError};
 use super::inventory::{
-    COMMON_SORT_MODES, Inventory, InventoryCategory, InventoryItem, ItemId, ItemKind, RemoveError,
-    SortMode,
+    Inventory, InventoryCategory, InventoryItem, ItemId, ItemKind, RemoveError, SortMode,
 };
 use super::menu::Menu;
 use super::quantity::Quantity;
@@ -114,21 +113,23 @@ impl CategorySet {
         self.0 & Self::bit(category) != 0
     }
 
-    /// The one category the set holds, if it holds exactly one.
-    fn single(self) -> Option<InventoryCategory> {
-        let mut held = InventoryCategory::ALL
+    /// The sort modes a list of these categories cycles through, in the Pip-Boy's order
+    /// ([`SortMode::ALL`]): every mode one of its categories offers in its Pip-Boy list, and the
+    /// name order always. Measured in the original, job 20261214-1809-cl_xfer_click: the mixed
+    /// list of every category went from the name order to damage, then to rate of fire, on both
+    /// panes (part `cl_xfer_nav`, frames `nav_z_cab_1`, `nav_z_cab_2`; part
+    /// `cl_xfer_player_keys`, frames `pk_z_1`, `pk_z_2`). Assumption, unmeasured: the modes
+    /// after those, and a list of one category offering that category's modes.
+    pub fn sort_modes(self) -> Vec<SortMode> {
+        SortMode::ALL
             .into_iter()
-            .filter(|category| self.contains(*category));
-        let first = held.next()?;
-        held.next().is_none().then_some(first)
-    }
-
-    /// The sort modes a list of these categories cycles through. Assumption, unmeasured, pending
-    /// vanilla capture: a list of one category offers that category's modes, as its Pip-Boy list
-    /// does, and a list of several the modes every category shares.
-    pub fn sort_modes(self) -> &'static [SortMode] {
-        self.single()
-            .map_or(&COMMON_SORT_MODES[..], InventoryCategory::sort_modes)
+            .filter(|mode| {
+                *mode == SortMode::Alphabetical
+                    || InventoryCategory::ALL
+                        .into_iter()
+                        .any(|category| self.contains(category) && mode.is_valid_for(category))
+            })
+            .collect()
     }
 }
 
@@ -159,9 +160,9 @@ impl Default for ContainerMenuRules {
     }
 }
 
-/// One pane's own state.
+/// What a pane shows of its state: its selected row, its filter and that filter's sort mode.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct PaneState {
+struct ShownPane {
     /// The selected row, a row of the pane while it lists any; `None` while it selects none, the
     /// movie's `selectedIndex` of -1.
     selected: Option<usize>,
@@ -169,14 +170,39 @@ struct PaneState {
     sort: SortMode,
 }
 
+/// One pane's own state.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PaneState {
+    /// See [`ShownPane::selected`].
+    selected: Option<usize>,
+    filter: usize,
+    /// The sort mode of each filter, by filter: a filter keeps its own. Measured in the original,
+    /// job 20261214-1809-cl_xfer_click, part `cl_xfer_nav`: after two sorts on the first filter,
+    /// every other filter listed in the name order with the plain sort label (frames `nav_c_f01`
+    /// to `nav_c_f07`), and the first showed its rate of fire order again when the cycle came
+    /// back to it (frames `nav_c_f08`, `nav_c_b01`).
+    sorts: Vec<SortMode>,
+}
+
 impl PaneState {
-    /// Puts the pane on `filter`; its sort mode stays where the filter offers it, else it goes back
-    /// to the filter's first.
-    fn show_filter(&mut self, filter: usize, filters: &[CategorySet]) {
-        self.filter = filter;
-        let modes = filters[filter].sort_modes();
-        if !modes.contains(&self.sort) {
-            self.sort = modes[0];
+    /// A pane on `filter`, its first row selected and every filter on its first sort mode.
+    fn new(filter: usize, filters: &[CategorySet]) -> Self {
+        Self {
+            selected: Some(0),
+            filter,
+            sorts: filters.iter().map(|shows| shows.sort_modes()[0]).collect(),
+        }
+    }
+
+    fn sort(&self) -> SortMode {
+        self.sorts[self.filter]
+    }
+
+    fn shown(&self) -> ShownPane {
+        ShownPane {
+            selected: self.selected,
+            filter: self.filter,
+            sort: self.sort(),
         }
     }
 }
@@ -215,7 +241,7 @@ pub struct ContainerMenuSnapshot<'a> {
     /// The stacks each pane lists, by [`Pane::index`]: those of its filter, in its sort order.
     /// Bottle caps are no stack and not listed.
     listed: [Vec<&'a InventoryItem>; 2],
-    panes: [PaneState; 2],
+    panes: [ShownPane; 2],
     pub quantity: Option<QuantityPrompt>,
     /// What the player carries, which the item card compares and counts against.
     pub player_inventory: &'a Inventory,
@@ -265,7 +291,7 @@ impl<'a> ContainerMenuSnapshot<'a> {
         player: &'a Inventory,
         container: &'a [InventoryItem],
     ) -> Self {
-        let pane = PaneState {
+        let pane = ShownPane {
             selected: Some(0),
             filter: 0,
             sort: SortMode::default(),
@@ -344,7 +370,7 @@ pub enum ContainerMenuError {
 fn listed<'a>(
     inventory: &'a Inventory,
     rules: &ContainerMenuRules,
-    state: PaneState,
+    state: ShownPane,
 ) -> Vec<&'a InventoryItem> {
     let shows = rules.filters[state.filter];
     inventory.listed_where(|category| shows.contains(category), state.sort)
@@ -370,14 +396,7 @@ impl SimWorld {
             .ok_or(ContainerMenuError::NothingLookedInto)?;
         let record = self.containers.record(&looked_into.base);
         let rules = &self.container_menu_rules;
-        let pane = |pane: Pane| {
-            let filter = rules.start_filters[pane.index()];
-            PaneState {
-                selected: Some(0),
-                filter,
-                sort: rules.filters[filter].sort_modes()[0],
-            }
-        };
+        let pane = |pane: Pane| PaneState::new(rules.start_filters[pane.index()], &rules.filters);
         self.container_menu = Some(ContainerMenuSession {
             ref_key: looked_into.ref_key.clone(),
             name: looked_into.name.clone(),
@@ -409,7 +428,7 @@ impl SimWorld {
             take_all_sound: session.take_all_sound.as_deref(),
             focus: session.focus,
             listed: self.listed_panes(session),
-            panes: session.panes,
+            panes: session.panes.each_ref().map(PaneState::shown),
             quantity: session.quantity,
             player_inventory: inventory,
             tagged_components: &self.pipboy.tagged_components,
@@ -465,8 +484,8 @@ impl SimWorld {
     }
 
     /// Moves the focused pane `step` filters on (negative: back), wrapping past either end and
-    /// passing over every filter that lists nothing; its sort mode stays where the new filter
-    /// offers it, else it goes back to the filter's first. The selection keeps its row, or the last
+    /// passing over every filter that lists nothing; the new filter lists in its own sort mode.
+    /// The selection keeps its row, or the last
     /// row of a shorter list; a pane that selected none selects its first row, as the movie's
     /// `changeItemFilter` sets a selected clip index of -1 to 0
     /// (`ContainerMenu.changeItemFilter#$1.selectedClipIndex==` -1,
@@ -488,19 +507,21 @@ impl SimWorld {
         else {
             return false;
         };
-        let filters = self.container_menu_rules.filters.clone();
         self.session_mut(|session| {
             let pane = &mut session.panes[focus.index()];
-            pane.show_filter(filter, &filters);
+            pane.filter = filter;
             let last = lens[filter] - 1;
             pane.selected = Some(pane.selected.map_or(0, |row| row.min(last)));
         });
         true
     }
 
-    /// Moves the focused pane on to the next sort mode its filter offers. False while the quantity
-    /// menu is open. Assumption, unmeasured, pending vanilla capture: the selection keeps its row,
-    /// whichever stack the new order puts there.
+    /// Moves the focused pane's filter on to the next sort mode it offers; the other pane and the
+    /// other filters keep theirs. False while the quantity menu is open. Measured in the original,
+    /// job 20261214-1809-cl_xfer_click: Z re-ordered the focused container list and left the
+    /// player's as it was (part `cl_xfer_nav`, frames `nav_z_cab_1`, `nav_z_cab_2`). Assumption,
+    /// unmeasured, pending vanilla capture: the selection keeps its row, whichever stack the new
+    /// order puts there.
     pub fn cycle_container_menu_sort(&mut self) -> bool {
         let filters = self.container_menu_rules.filters.clone();
         self.session_mut(|session| {
@@ -508,9 +529,10 @@ impl SimWorld {
                 return false;
             }
             let pane = &mut session.panes[session.focus.index()];
-            let next = pane.sort.next_in(filters[pane.filter].sort_modes());
-            let changed = next != pane.sort;
-            pane.sort = next;
+            let filter = pane.filter;
+            let next = pane.sort().next_in(&filters[filter].sort_modes());
+            let changed = next != pane.sort();
+            pane.sorts[filter] = next;
             changed
         })
         .unwrap_or(false)
@@ -721,7 +743,6 @@ impl SimWorld {
         let lens = self.pane_lens(session);
         let filter_lens =
             [Pane::Player, Pane::Container].map(|pane| self.filter_lens(session, pane));
-        let filters = self.container_menu_rules.filters.clone();
         self.session_mut(|session| {
             for (index, pane) in session.panes.iter_mut().enumerate() {
                 if lens[index] > 0 {
@@ -729,10 +750,10 @@ impl SimWorld {
                 }
                 match next_listing_filter(pane.filter, 1, &filter_lens[index]) {
                     Some(filter) => {
-                        pane.show_filter(filter, &filters);
+                        pane.filter = filter;
                         pane.selected = None;
                     }
-                    None => pane.show_filter(start[index], &filters),
+                    None => pane.filter = start[index],
                 }
             }
         });
@@ -797,7 +818,7 @@ impl SimWorld {
         [Pane::Player, Pane::Container].map(|pane| {
             self.pane_inventory(session, pane)
                 .map_or_else(Vec::new, |inventory| {
-                    listed(inventory, rules, session.panes[pane.index()])
+                    listed(inventory, rules, session.panes[pane.index()].shown())
                 })
         })
     }
@@ -1504,29 +1525,52 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn sorting_cycles_the_modes_of_the_focused_panes_filter() {
+    fn sorting_cycles_the_focused_panes_modes_in_the_pipboy_order_and_leaves_the_other_pane() {
         let mut sim = open_on(vec![entry(GIZMO, 1), entry(PISTOL, 1)]);
-        sim.containers.inventories_mut(BIN_REF).items[0].value = 1;
-        sim.containers.inventories_mut(BIN_REF).items[1].value = 90;
 
         assert!(sim.cycle_container_menu_sort());
         let menu = sim.container_menu().unwrap();
-        assert_eq!(menu.sort(Pane::Container), SortMode::Value);
+        assert_eq!(menu.sort(Pane::Container), SortMode::Damage);
         assert_eq!(menu.sort(Pane::Player), SortMode::Alphabetical);
         assert_eq!(
             names(&sim, Pane::Container),
             [stack("Pistol", 1), stack("Flux Gizmo", 1)]
         );
 
-        sim.cycle_container_menu_filter(1);
-        assert!(
-            sim.cycle_container_menu_sort(),
-            "the weapons offer more modes"
-        );
+        assert!(sim.cycle_container_menu_sort());
         assert_eq!(
             sim.container_menu().unwrap().sort(Pane::Container),
-            SortMode::Weight
+            SortMode::RateOfFire
         );
+    }
+
+    #[test]
+    fn a_list_offers_every_mode_its_categories_offer_in_the_pipboy_order() {
+        assert_eq!(CategorySet::ALL.sort_modes(), SortMode::ALL);
+        assert_eq!(
+            CategorySet::of([InventoryCategory::Weapons]).sort_modes(),
+            SortMode::ALL
+        );
+        assert_eq!(
+            CategorySet::of([InventoryCategory::Junk]).sort_modes(),
+            InventoryCategory::Junk.sort_modes()
+        );
+        assert_eq!(
+            CategorySet::default().sort_modes(),
+            [SortMode::Alphabetical]
+        );
+    }
+
+    #[test]
+    fn each_filter_keeps_its_own_sort_mode() {
+        let mut sim = open_on(vec![entry(GIZMO, 1), entry(PISTOL, 1)]);
+        let sort = |sim: &SimWorld| sim.container_menu().unwrap().sort(Pane::Container);
+        sim.cycle_container_menu_sort();
+
+        sim.cycle_container_menu_filter(1);
+        assert_eq!(sort(&sim), SortMode::Alphabetical, "the weapons' own");
+        sim.cycle_container_menu_filter(-1);
+        assert_eq!(sort(&sim), SortMode::Damage, "the first filter's, kept");
     }
 
     #[test]
@@ -1772,10 +1816,6 @@ pub(crate) mod tests {
     #[test]
     fn after_a_sort_change_the_selection_keeps_its_row_on_the_stack_now_there() {
         let mut sim = open_on(vec![entry(GIZMO, 1), entry(PISTOL, 1), entry(SPROCKET, 1)]);
-        for (index, value) in [50, 1, 90].into_iter().enumerate() {
-            sim.containers.inventories_mut(BIN_REF).items[index].value = value;
-        }
-        sim.move_container_menu_selection(2);
         let selected_name = |sim: &SimWorld| {
             sim.container_menu()
                 .unwrap()
@@ -1784,11 +1824,11 @@ pub(crate) mod tests {
                 .name
                 .clone()
         };
-        assert_eq!(selected_name(&sim), "Quill Sprocket");
+        assert_eq!(selected_name(&sim), "Flux Gizmo");
 
         assert!(sim.cycle_container_menu_sort());
 
-        assert_eq!(selected(&sim, Pane::Container), Some(2));
-        assert_eq!(selected_name(&sim), "Pistol");
+        assert_eq!(selected(&sim, Pane::Container), Some(0));
+        assert_eq!(selected_name(&sim), "Pistol", "the damage order's first");
     }
 }

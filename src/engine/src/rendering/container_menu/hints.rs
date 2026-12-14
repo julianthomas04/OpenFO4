@@ -9,8 +9,10 @@
 //! panes take the focus from the pointer and when the focused list empties.
 
 use super::input::is_controller_only;
+use crate::rendering::pipboy::pages::inv::{SORT_TEXT_KEYS, sort_text_index};
 use crate::rendering::scaleform::hint_bar::{ButtonHint, HintKey};
 use crate::sim::container_menu::Pane;
+use crate::sim::inventory::SortMode;
 use crate::ui_layout::{LiteralKey, ReferenceListKey, UiLayout, UiLayoutError, key_check_fields};
 
 /// How many hints the constructor creates.
@@ -113,6 +115,8 @@ pub struct HintKeys {
     bar_order: ReferenceListKey,
     accept_labels: LiteralKey,
     take_all_labels: LiteralKey,
+    /// The sort hint's label of each mode: the Pip-Boy's (see [`HintLayout::shown`]).
+    sort_labels: [LiteralKey; 7],
 }
 
 key_check_fields!(HintKeys {
@@ -120,7 +124,8 @@ key_check_fields!(HintKeys {
     pc_keys,
     bar_order,
     accept_labels,
-    take_all_labels
+    take_all_labels,
+    sort_labels
 });
 
 /// The members `PopulateButtonBar` hands the bar, in the order it hands them over.
@@ -150,6 +155,7 @@ impl HintKeys {
                 "ContainerMenu.get:TakeAllText#return",
                 TAKE_ALL_LABEL_COUNT,
             ),
+            sort_labels: SORT_TEXT_KEYS,
         }
     }
 
@@ -265,7 +271,16 @@ impl HintKeys {
             TAKE_ALL_LABEL_COUNT,
             &[TAKE_ALL_LABEL],
         )?;
-        Ok(HintLayout { hints })
+        let sort_labels = self
+            .sort_labels
+            .iter()
+            .map(|key| {
+                let label = layout.lit_string(key, 0)?;
+                layout.translate_text(&label)?;
+                Ok(label)
+            })
+            .collect::<Result<_, UiLayoutError>>()?;
+        Ok(HintLayout { hints, sort_labels })
     }
 }
 
@@ -290,12 +305,16 @@ pub struct MenuHint {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HintLayout {
     hints: Vec<MenuHint>,
+    /// The sort hint's label of each mode, by `sort_text_index`.
+    sort_labels: Vec<String>,
 }
 
 /// What the screen's state is to its hints.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HintInputs {
     pub focus: Pane,
+    /// The focused pane's sort mode.
+    pub sort: SortMode,
     pub quantity_open: bool,
 }
 
@@ -342,7 +361,12 @@ fn accept_label(focus: Pane) -> &'static str {
 
 impl HintLayout {
     /// The hints the bar shows for `inputs`, in the order it receives them: those
-    /// [`hint_shown`] shows.
+    /// [`hint_shown`] shows. The sort hint names the focused pane's sort mode with the Pip-Boy's
+    /// label of it (`Pipboy_InvPage.<init>#SortText=`): the movie's own label is set by the game's
+    /// code (`ContainerMenu.requestSort#BGSCodeObj.updateSortButtonLabel(0)`, one call per pane).
+    /// Measured in the original, job 20261214-1809-cl_xfer_click: the label read as the Pip-Boy's
+    /// for the name, damage and rate of fire orders (part `cl_xfer_nav`, frames `nav_open`,
+    /// `nav_z_cab_1`, `nav_z_cab_2`).
     pub fn shown(&self, inputs: HintInputs) -> Vec<ButtonHint> {
         self.hints
             .iter()
@@ -351,6 +375,7 @@ impl HintLayout {
                 let label = match hint.role {
                     HintRole::Accept => accept_label(inputs.focus),
                     HintRole::TakeAll => TAKE_ALL_LABEL,
+                    HintRole::Sort => self.sort_labels[sort_text_index(inputs.sort)].as_str(),
                     _ => hint.label.as_str(),
                 };
                 ButtonHint::new(hint.key, label).spelled(hint.pc_key.clone())
@@ -376,6 +401,10 @@ pub(super) fn layout_of(hints: &[(HintRole, &str)]) -> HintLayout {
                 key: hint_key_of(pc_key).unwrap_or(HintKey::E),
                 pc_key: (*pc_key).to_owned(),
             })
+            .collect(),
+        sort_labels: SortMode::ALL
+            .iter()
+            .map(|mode| format!("$TestSort{mode:?}"))
             .collect(),
     }
 }
@@ -403,6 +432,7 @@ mod tests {
     fn inputs(focus: Pane) -> HintInputs {
         HintInputs {
             focus,
+            sort: SortMode::Alphabetical,
             quantity_open: false,
         }
     }
@@ -425,8 +455,31 @@ mod tests {
                 (TAKE_ALL_LABEL, true),
                 ("$INSPECT", true),
                 ("$EXIT", true),
-                ("$SORT", true)
+                ("$TestSortAlphabetical", true)
             ]
+        );
+    }
+
+    #[test]
+    fn the_sort_hint_names_the_focused_panes_sort_mode() {
+        let sort_label = |sort| {
+            test_layout()
+                .shown(HintInputs {
+                    sort,
+                    ..inputs(Pane::Player)
+                })
+                .into_iter()
+                .find(|hint| hint.key == HintKey::Z)
+                .map(|hint| hint.label)
+        };
+
+        assert_eq!(
+            sort_label(SortMode::Damage).as_deref(),
+            Some("$TestSortDamage")
+        );
+        assert_eq!(
+            sort_label(SortMode::Weight).as_deref(),
+            Some("$TestSortWeight")
         );
     }
 
@@ -491,6 +544,9 @@ mod tests {
             documents.translate["entries"][label] = serde_json::json!(label);
         }
         documents.translate["entries"][TAKE_LABEL] = serde_json::json!(TAKE_LABEL);
+        for key in &KEYS.sort_labels {
+            documents.translate["entries"][key.path] = serde_json::json!(key.path);
+        }
         documents.layout()
     }
 
@@ -574,6 +630,35 @@ mod tests {
                 HintRole::Sort,
             ]
         );
+    }
+
+    /// The installed sort hint reads as the Pip-Boy's label of the focused pane's mode, as the
+    /// original's read for the name, damage and rate of fire orders.
+    #[test]
+    #[ignore = "needs OPENFO4_INSTALL_DIR with the installer's layout documents"]
+    fn the_installed_sort_hint_takes_the_pipboys_label_of_the_mode() {
+        let layout = crate::ui_layout::test_support::installed_layout();
+        let hints = HintKeys::of(super::super::layout::MOVIE)
+            .resolve(&layout)
+            .unwrap();
+        let sort_label = |sort| {
+            hints
+                .shown(HintInputs {
+                    sort,
+                    ..inputs(Pane::Container)
+                })
+                .into_iter()
+                .find(|hint| hint.key == HintKey::Z)
+                .map(|hint| hint.label)
+        };
+
+        for (mode, label) in [
+            (SortMode::Alphabetical, "$SORT"),
+            (SortMode::Damage, "$SORT_DMG"),
+            (SortMode::RateOfFire, "$SORT_ROF"),
+        ] {
+            assert_eq!(sort_label(mode).as_deref(), Some(label), "{mode:?}");
+        }
     }
 
     #[test]

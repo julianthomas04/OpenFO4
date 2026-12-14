@@ -582,6 +582,7 @@ impl ContainerMenuScreen {
     fn paint_hints(&self, ctx: &egui::Context, snapshot: &ContainerMenuSnapshot<'_>) {
         let hints = self.screen.hints.shown(HintInputs {
             focus: snapshot.focus,
+            sort: snapshot.sort(snapshot.focus),
             quantity_open: snapshot.quantity.is_some(),
         });
         let screen_points = self.window_px / ctx.pixels_per_point();

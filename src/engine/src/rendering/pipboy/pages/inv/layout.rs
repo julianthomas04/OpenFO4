@@ -88,6 +88,25 @@ macro_rules! sort_text {
     };
 }
 
+/// The sort labels, one per mode, in the order of [`SortMode::ALL`].
+pub(crate) const SORT_TEXT_KEYS: [LiteralKey; 7] = [
+    sort_text!(0),
+    sort_text!(1),
+    sort_text!(2),
+    sort_text!(3),
+    sort_text!(4),
+    sort_text!(5),
+    sort_text!(6),
+];
+
+/// The index of `mode`'s label in [`SORT_TEXT_KEYS`].
+pub(crate) fn sort_text_index(mode: SortMode) -> usize {
+    SortMode::ALL
+        .iter()
+        .position(|known| *known == mode)
+        .expect("SortMode::ALL holds every mode")
+}
+
 struct HintKeys {
     labels: LiteralKey,
     sort: [LiteralKey; 7],
@@ -104,15 +123,7 @@ key_check_fields!(HintKeys {
 
 static HINT_KEYS: HintKeys = HintKeys {
     labels: LiteralKey::texts(MOVIE, "Pipboy_InvPage.<init>#new BSButtonHintData(0)", 10),
-    sort: [
-        sort_text!(0),
-        sort_text!(1),
-        sort_text!(2),
-        sort_text!(3),
-        sort_text!(4),
-        sort_text!(5),
-        sort_text!(6),
-    ],
+    sort: SORT_TEXT_KEYS,
     component_toggle: LiteralKey::texts(
         MOVIE,
         "Pipboy_InvPage.SetButtons#ComponentToggleButton.ButtonText=",
@@ -167,15 +178,7 @@ pub struct HintLabels {
 
 impl HintLabels {
     pub fn sort(&self, mode: SortMode) -> &str {
-        &self.sort[match mode {
-            SortMode::Alphabetical => 0,
-            SortMode::Damage => 1,
-            SortMode::RateOfFire => 2,
-            SortMode::Range => 3,
-            SortMode::Accuracy => 4,
-            SortMode::Value => 5,
-            SortMode::Weight => 6,
-        }]
+        &self.sort[sort_text_index(mode)]
     }
 
     fn resolve(
