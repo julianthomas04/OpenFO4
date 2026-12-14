@@ -2968,6 +2968,23 @@ namespace AssetConverter
                 Keywords = SafeSerialize(FormKeyStrings.Of(record.Keywords)),
                 Flags = (string?)null
             }, transaction);
+
+            await conn.ExecuteAsync(
+                @"INSERT OR REPLACE INTO location_ref_entries (location, list, ord, is_actor, ref, ref_type, at_location, grid_x, grid_y, actor_base)
+                  VALUES (@Location, @List, @Ord, @IsActor, @Ref, @RefType, @AtLocation, @GridX, @GridY, @ActorBase)",
+                LocationRefEntries.Rows(record).Select(entry => new
+                {
+                    Location = formKey,
+                    entry.List,
+                    entry.Ord,
+                    entry.IsActor,
+                    entry.Ref,
+                    entry.RefType,
+                    entry.AtLocation,
+                    entry.GridX,
+                    entry.GridY,
+                    entry.ActorBase,
+                }).ToList(), transaction);
         }
     }
 
@@ -3022,25 +3039,6 @@ namespace AssetConverter
         // overlay type, with no weapon, armor or NPC target and no property list. Expected data, not a conversion failure.
         internal IEnumerable<string> UntargetedSummaryLines() =>
             _untargeted.Select(entry => $"  WARNING: {entry.Value} {entry.Key} object modification(s) have no weapon, armor or NPC target; target_type stored as NULL.");
-    }
-
-    public class QuestProcessor : BaseRecordProcessor<IQuestGetter>
-    {
-        protected override async Task ProcessSpecificRecordAsync(IQuestGetter record, string formKey, SqliteConnection conn, SqliteTransaction transaction)
-        {
-            const string sql = @"INSERT OR REPLACE INTO quests (form_key, editor_id, name, priority, quest_type, flags, conditions)
-                VALUES (@FormKey, @EditorId, @Name, @Priority, @QuestType, @Flags, @Conditions)";
-            await conn.ExecuteAsync(sql, new
-            {
-                FormKey = formKey,
-                EditorId = record.EditorID,
-                Name = record.Name?.ToString(),
-                Priority = 0,
-                QuestType = record.Type.ToString(),
-                Flags = (string?)null,
-                Conditions = (string?)null
-            }, transaction);
-        }
     }
 
     public class MagicEffectProcessor : BaseRecordProcessor<IMagicEffectGetter>
@@ -3929,7 +3927,7 @@ namespace AssetConverter
                 FormKey = formKey,
                 EditorId = record.EditorID,
                 Title = record.Name?.ToString(),
-                Body = (string?)null,
+                Body = NullWhenBlank(record.Description.String),
                 Flags = SafeSerialize(record.Flags)
             }, transaction);
         }

@@ -120,6 +120,13 @@ namespace AssetConverter
             (loader, context, conn, transaction) => loader.ProcessActorValuesAsync(context.File, conn, transaction),
             CountWork: (_, file, _) => CountGroup(ActorValues(file)));
 
+        private static readonly string[] QuestTables =
+        [
+            "quests", "quest_text_globals", "quest_stages", "quest_log_entries", "quest_log_entry_conditions", "quest_objectives",
+            "quest_objective_targets", "quest_objective_target_conditions", "quest_aliases", "quest_alias_forms", "quest_alias_linked_aliases",
+            "quest_alias_conditions", "quest_dialogue_conditions", "quest_event_conditions",
+        ];
+
         // Record groups with no dependencies on each other: the full import
         // runs them concurrently, a partial reload runs the selected ones in turn.
         internal static readonly IReadOnlyList<RecordJob> RecordJobs =
@@ -146,10 +153,10 @@ namespace AssetConverter
         Job<IStaticCollectionGetter>("SCOL", ["static_collections"], f => f.StaticCollections, _ => new StaticCollectionProcessor()),
         Job<IFactionGetter>("FACT", ["factions"], f => f.Factions, _ => new FactionProcessor()),
         Job<IEncounterZoneGetter>("ECZN", ["encounter_zones"], f => f.EncounterZones, _ => new EncounterZoneProcessor()),
-        Job<ILocationGetter>("LCTN", ["locations"], f => f.Locations, _ => new LocationProcessor()),
+        Job<ILocationGetter>("LCTN", ["locations", "location_ref_entries"], f => f.Locations, _ => new LocationProcessor()),
         Job<IFormListGetter>("FLST", ["form_lists"], f => f.FormLists, _ => new FormListProcessor()),
         Job<IAObjectModificationGetter>("OMOD", ["object_modifications"], f => f.EnumerateMajorRecords<IAObjectModificationGetter>(), _ => new ObjectModificationProcessor()),
-        Job<IQuestGetter>("QUST", ["quests"], f => f.Quests, _ => new QuestProcessor()),
+        Job<IQuestGetter>("QUST", QuestTables, f => f.Quests, _ => new QuestProcessor()),
         Job<IMagicEffectGetter>("MGEF", ["magic_effects"], f => f.MagicEffects, _ => new MagicEffectProcessor()),
         Job<ISpellGetter>("SPEL", ["spells"], f => f.Spells, _ => new SpellProcessor()),
         PerkJob,
@@ -256,6 +263,7 @@ namespace AssetConverter
         LocationMusicJob(),
         WorldspaceMusicJob(),
         RegionMusicJob(),
+        PlacedLocationRefTypesJob(),
         ];
 
         internal static readonly RecordJob WorldspaceJob = new(["worldspaces", "map_markers"], ["WRLD"],

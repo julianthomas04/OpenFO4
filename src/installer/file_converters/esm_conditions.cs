@@ -42,11 +42,11 @@ namespace AssetConverter
         }
     }
 
-    /// <summary>Writes the conditions of one record into a condition table whose owner column is named by the caller.</summary>
+    /// <summary>Writes the conditions of one owner (a form key or a row id) into a condition table whose owner column is named by the caller.</summary>
     internal static class ConditionTable
     {
         public static Task InsertAsync(SqliteConnection conn, SqliteTransaction transaction, string table, string ownerColumn,
-            string ownerKey, IReadOnlyList<IConditionGetter>? conditions, string subject)
+            object ownerKey, IReadOnlyList<IConditionGetter>? conditions, string subject)
         {
             var rows = (conditions ?? []).Select((condition, ord) => (Ord: ord, Row: ConditionMapper.Map(condition, $"{subject} condition {ord}")))
                 .Select(entry => new
