@@ -7,6 +7,7 @@ use std::time::Instant;
 use glam::Vec3;
 use rapier3d::prelude::*;
 
+use self::pass_sleep_state::PassSleepState;
 use super::bake::{BakedCellColliders, CachedShape, RagdollBake, ShapeKey};
 use super::carry::{ReleaseReason, THROW_MAX_SPEED};
 use super::collider_user_data::{
@@ -16,7 +17,7 @@ use super::collision::{CellColliderBatch, ObjectColliderGroup, Placement, Terrai
 use super::commands::KinematicPose;
 use super::dynamic_body::{
     DYN_ANGULAR_DAMPING, DYN_LINEAR_DAMPING, DYN_SOFT_CCD_PREDICTION, GRAVITY_DYN, body_builder,
-    clamp_linvel, density_for_mass, sanitize_body, state_is_bounded, within_radius,
+    clamp_linvel, density_for_mass, is_at_rest, sanitize_body, state_is_bounded, within_radius,
 };
 use super::kinematic::KinematicBodies;
 use super::mirror::{KinematicMirror, scene_query_filter, static_scene_query_filter};
@@ -60,10 +61,14 @@ enum ActivationMode {
     /// settles on its own (about 2 s), so each cell crossing runs full world
     /// steps over the freshly activated clutter.
     Wake,
-    /// Flip to `Dynamic` but put the body straight to sleep on its first
-    /// activation (vanilla Havok keeps placed clutter inactive until
-    /// disturbed). A contact with an awake body or a player push wakes it
-    /// through rapier's islands, so resting clutter costs no solver time.
+    /// Flip to `Dynamic` and let the body sleep right after its first contact
+    /// update (vanilla Havok keeps placed clutter inactive until disturbed).
+    /// The update runs in a zero-time pass while the body is awake (see
+    /// [`PhysicsContext::settle_activated_bodies`]), so a body resting on its
+    /// support sleeps without moving; one placed deep inside a neighbour is
+    /// pushed out and simulates until it settles. A contact with an awake body
+    /// or a player push wakes it through rapier's islands, so resting clutter
+    /// costs no solver time.
     Sleep,
 }
 
@@ -353,6 +358,16 @@ pub(crate) struct PhysicsContext {
     dyn_center: CellGrid,
     dyn_radius: i32,
     activation: ActivationMode,
+    /// Bodies activated awake in `ActivationMode::Sleep` that still wait for
+    /// the zero-time contact pass after which they are let sleep. Kept by
+    /// handle, not by entity: a body removed and added back under the same
+    /// entity before its pass is a new body with a new handle, which must not
+    /// be settled as if it had been activated at the old one's pose.
+    awaiting_contact_pass: Vec<RigidBodyHandle>,
+    /// Bodies whose contact pass found them resting on something. They are made
+    /// sleep-eligible right before the next real step, not at the pass: every
+    /// zero-time step (a fold) resets rapier's sleep timer.
+    settled_awaiting_step: Vec<RigidBodyHandle>,
     /// Kinematic stand-in for the player capsule, created on first sync. Lets
     /// rapier's contact-start wake handle sleeping clutter the player touches.
     player_mirror: Option<KinematicMirror>,
@@ -396,6 +411,17 @@ pub(super) fn engine_world() -> PhysicsWorld {
     world
 }
 
+/// The contact pairs through which `rb` touches something.
+fn touching_pairs<'a>(
+    world: &'a PhysicsWorld,
+    rb: &'a RigidBody,
+) -> impl Iterator<Item = &'a ContactPair> {
+    rb.colliders()
+        .iter()
+        .flat_map(|&collider| world.contact_pairs_with(collider))
+        .filter(|pair| pair.has_any_active_contact())
+}
+
 impl PhysicsContext {
     pub fn new() -> Self {
         let world = engine_world();
@@ -422,6 +448,8 @@ impl PhysicsContext {
             dyn_center: (0, 0),
             dyn_radius: 2,
             activation,
+            awaiting_contact_pass: Vec::new(),
+            settled_awaiting_step: Vec::new(),
             player_mirror: None,
             mirror_settle_steps: 0,
             kinematic: KinematicBodies::default(),
@@ -653,6 +681,12 @@ impl PhysicsContext {
         }
         self.sync_terrain();
         self.audit_before_step();
+        // Freshly activated bodies must have their contact pass before they
+        // integrate: the pass is what lets them sleep without moving.
+        if !self.awaiting_contact_pass.is_empty() {
+            self.run_contact_pass();
+        }
+        self.arm_settled_bodies_for_sleep();
         {
             let _span = tracing::info_span!("sim_world_step").entered();
             self.world.step_with_events(self.ragdolls.hooks(), &());
@@ -693,20 +727,92 @@ impl PhysicsContext {
     /// without advancing dynamics. A zero-dt pipeline step refreshes the BVH —
     /// so freshly streamed colliders become queryable — but integrates no
     /// motion, so a streaming frame's fold never double-steps awake clutter on
-    /// top of the fixed `tick` (which owns time advancement). No-op when clean.
+    /// top of the fixed `tick` (which owns time advancement). The same pass is
+    /// the contact pass of freshly activated bodies. No-op when clean and no
+    /// body awaits its contact pass.
     pub fn fold(&mut self) {
-        if !self.dirty {
+        if !self.dirty && self.awaiting_contact_pass.is_empty() {
             return;
         }
         let _span = tracing::info_span!("sim_fold_world_step").entered();
         self.sync_terrain();
         self.audit_before_step();
+        self.run_contact_pass();
+        if self.dirty {
+            self.change_counter += 1;
+        }
+        self.dirty = false;
+    }
+
+    /// A zero-time pipeline step, then the settling of the bodies that waited for it. Every
+    /// other body that was ready to sleep keeps the sleep state it had (see [`PassSleepState`]).
+    fn run_contact_pass(&mut self) {
+        let resting = PassSleepState::of_resting_bodies(&self.world);
         let dt = self.world.integration_parameters.dt;
         self.world.integration_parameters.dt = 0.0;
         self.world.step_with_events(self.ragdolls.hooks(), &());
         self.world.integration_parameters.dt = dt;
-        self.change_counter += 1;
-        self.dirty = false;
+        resting.restore(&mut self.world);
+        self.settle_activated_bodies();
+    }
+
+    /// Lets the bodies activated in `ActivationMode::Sleep` sleep after their
+    /// contact pass. They were awake during the pass on purpose: rapier's contact
+    /// recycling keeps the solver hint of a pair's first full update, and a hint
+    /// written while the body slept leaves its resting contact out of the solver
+    /// once it wakes, so it would fall into its support for up to
+    /// `normalized_contact_recycle_distance * length_unit`.
+    ///
+    /// A body that something already pushed keeps simulating. A body resting on
+    /// something is made sleep-eligible before the next real step (see
+    /// [`Self::arm_settled_bodies_for_sleep`]): rapier's own island sleep then
+    /// takes it in that step before it integrates, and keeps it awake if a moving
+    /// neighbour shares its island. A body touching nothing is alone in its
+    /// island and safe to sleep by hand.
+    fn settle_activated_bodies(&mut self) {
+        for handle in std::mem::take(&mut self.awaiting_contact_pass) {
+            if !self.body_is_dynamic_and_at_rest(handle) {
+                continue;
+            }
+            if self.body_touches_anything(handle) {
+                self.settled_awaiting_step.push(handle);
+            } else if let Some(rb) = self.world.bodies.get_mut(handle) {
+                rb.sleep();
+            }
+        }
+    }
+
+    /// Makes the settled bodies sleep-eligible for the step about to run, unless
+    /// something pushed them since their contact pass: rapier's sleep check
+    /// reads only how far a body moved, so an eligible body would sleep with
+    /// its push and never move.
+    fn arm_settled_bodies_for_sleep(&mut self) {
+        for handle in std::mem::take(&mut self.settled_awaiting_step) {
+            if !self.body_is_dynamic_and_at_rest(handle) {
+                continue;
+            }
+            if let Some(rb) = self.world.bodies.get_mut(handle) {
+                let activation = rb.activation_mut();
+                activation.time_since_can_sleep = activation.time_until_sleep;
+            }
+        }
+    }
+
+    /// A body removed since it was listed is gone (its handle's generation is not reused), and
+    /// one frozen since by the radius reconcile is no longer dynamic: neither may be slept.
+    fn body_is_dynamic_and_at_rest(&self, handle: RigidBodyHandle) -> bool {
+        let length_unit = self.world.integration_parameters.length_unit;
+        self.world
+            .bodies
+            .get(handle)
+            .is_some_and(|rb| rb.is_dynamic() && is_at_rest(rb, length_unit))
+    }
+
+    fn body_touches_anything(&self, handle: RigidBodyHandle) -> bool {
+        self.world
+            .bodies
+            .get(handle)
+            .is_some_and(|rb| touching_pairs(&self.world, rb).next().is_some())
     }
 
     /// Rebuilds the terrain colliders after cells arrived or left, so that the step or fold that
@@ -1417,12 +1523,13 @@ impl PhysicsContext {
                 continue;
             };
             if in_radius {
-                // Only the first activation may stay asleep (settled authored
-                // pose); a body that has been simulated before must wake so it
+                // Awake in every case: only the first activation may go back to
+                // sleep (settled authored pose), and only after its contact pass;
+                // a body that has been simulated before must stay awake so it
                 // cannot resume asleep mid-air.
-                rb.set_body_type(RigidBodyType::Dynamic, wake || db.ever_active);
+                rb.set_body_type(RigidBodyType::Dynamic, true);
                 if !wake && !db.ever_active {
-                    rb.sleep();
+                    self.awaiting_contact_pass.push(db.handle);
                 }
                 db.ever_active = true;
                 // Reset interpolation to the resting pose so the body doesn't
@@ -1647,8 +1754,13 @@ fn ragdoll_placement(
 
 mod audit;
 mod carried;
+mod pass_sleep_state;
 pub(super) mod pick;
 
+#[cfg(test)]
+mod authored_pose_tests;
+#[cfg(test)]
+mod rapier_sleep_contract_tests;
 #[cfg(test)]
 pub(super) mod test_support;
 #[cfg(test)]

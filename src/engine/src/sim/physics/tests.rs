@@ -873,11 +873,25 @@ mod ragdoll {
 
     impl Scene {
         fn new(with_ground: bool) -> Self {
-            Self::with_bone_water(with_ground, None)
+            Self::placed(with_ground, None, SKELETON_AT)
         }
 
         /// Every bone carries `water` as its sidecar `water` object (none when `None`).
         fn with_bone_water(with_ground: bool, water: Option<&serde_json::Value>) -> Self {
+            Self::placed(with_ground, water, SKELETON_AT)
+        }
+
+        fn placed(with_ground: bool, water: Option<&serde_json::Value>, at: Vec3) -> Self {
+            Self::placed_in(wake_context(), with_ground, water, at)
+        }
+
+        /// As [`Self::placed`], in a `context` that may hold other bodies already.
+        fn placed_in(
+            mut context: PhysicsContext,
+            with_ground: bool,
+            water: Option<&serde_json::Value>,
+            at: Vec3,
+        ) -> Self {
             let dir = tempfile::tempdir().unwrap();
             let sidecar = write_chain_sidecar(dir.path(), water);
             let mut batch = CellColliderBatch::default();
@@ -886,14 +900,13 @@ mod ragdoll {
             }
             let mut group = object_group(
                 SKELETON_PATH,
-                vec![placement(SKELETON_REF, SKELETON_AT)],
+                vec![placement(SKELETON_REF, at)],
                 true,
                 Some(6.0),
             );
             group.ragdoll_sidecar = Some(sidecar);
             batch.objects.push(group);
             let baked = bake(&batch, &[(SKELETON_PATH, vec![box_shape(1.0)])]);
-            let mut context = wake_context();
             context.add_cell(NEIGHBOUR_CELL, &batch, Some(&baked));
             context.set_physics_center(NEIGHBOUR_CELL, 1);
             Self {
@@ -967,12 +980,7 @@ mod ragdoll {
         assert!(error <= ANCHOR_SLACK, "tick {tick}: pivots {error} u apart");
     }
 
-    #[test]
-    fn a_frozen_ragdoll_spawns_asleep_and_costs_no_steps() {
-        let scene = Scene::folded(true);
-        assert_eq!(scene.bones().len(), BONE_COUNT);
-        assert!(scene.is_asleep());
-        assert!(!scene.context.needs_step());
+    fn assert_in_the_authored_pose(scene: &Scene) {
         let expected = [3.0, 4.0, 5.0];
         for (position, height) in scene.positions().iter().zip(expected) {
             assert!(
@@ -980,6 +988,139 @@ mod ragdoll {
                 "{position}"
             );
         }
+    }
+
+    #[test]
+    fn a_frozen_ragdoll_spawns_asleep_and_costs_no_steps() {
+        let scene = Scene::folded(true);
+        assert_eq!(scene.bones().len(), BONE_COUNT);
+        assert!(scene.is_asleep());
+        assert!(!scene.context.needs_step());
+        assert_in_the_authored_pose(&scene);
+    }
+
+    /// The game's order: the frame that spawned the ragdoll folds before the next tick steps.
+    fn spawned_then_folded() -> Scene {
+        let mut scene = Scene::new(true);
+        scene.context.fold();
+        scene
+    }
+
+    #[test]
+    fn a_frozen_ragdoll_keeps_its_preset_sleep_timer_through_a_fold() {
+        let scene = spawned_then_folded();
+
+        assert!(
+            scene
+                .bones()
+                .iter()
+                .all(|bone| bone.activation().is_eligible_for_sleep())
+        );
+    }
+
+    /// A frozen ragdoll whose pelvis, authored 3 u above the placement, reaches `depth` into the
+    /// terrain: its first contact is found by the fold itself.
+    fn frozen_ragdoll_in_its_floor_after_a_fold(depth: f32) -> Scene {
+        let lying_at = Vec3::new(SKELETON_AT.x, BONE_RADIUS - depth - 3.0, SKELETON_AT.z);
+        let mut scene = Scene::placed(true, None, lying_at);
+        scene.context.fold();
+        scene
+    }
+
+    fn assert_touches_the_floor_and_keeps_its_preset_timer(scene: &Scene) {
+        let bones = scene.bones();
+        let world = &scene.context.world;
+        assert!(
+            bones
+                .iter()
+                .any(|bone| touching_pairs(world, bone).next().is_some())
+        );
+        assert!(
+            bones
+                .iter()
+                .all(|bone| bone.activation().is_eligible_for_sleep())
+        );
+    }
+
+    #[test]
+    fn a_frozen_ragdoll_lying_on_the_ground_keeps_its_preset_sleep_timer_through_a_fold() {
+        let scene = frozen_ragdoll_in_its_floor_after_a_fold(0.0);
+
+        assert_touches_the_floor_and_keeps_its_preset_timer(&scene);
+    }
+
+    /// Authored poses may sit in their floor; the zero-time step pushes nothing out this shallow.
+    #[test]
+    fn a_frozen_ragdoll_authored_slightly_inside_its_floor_keeps_its_preset_sleep_timer_through_a_fold()
+     {
+        let scene = frozen_ragdoll_in_its_floor_after_a_fold(0.04);
+
+        assert_touches_the_floor_and_keeps_its_preset_timer(&scene);
+    }
+
+    /// A frozen ragdoll overlapping a body asleep in its own right is frozen until disturbed with
+    /// it: the island they share stays asleep only if the body keeps its armed timer too.
+    #[test]
+    fn a_resting_body_a_frozen_ragdoll_spawns_into_keeps_its_sleep_timer_through_a_fold() {
+        let mut context = context_with_crate(sleeping_context(), CRATE_HALF_EXTENT);
+        run_ticks(&mut context, 1);
+        let crate_body = crate_handle(&context);
+        context.world.bodies[crate_body].wake_up(false);
+        let crate_at = context.world.bodies[crate_body].translation();
+        let overlap = 0.02;
+        // The pelvis, authored 3 u above the placement, rests on the terrain against the crate.
+        let pelvis_at = crate_at + Vec3::new(CRATE_HALF_EXTENT + BONE_RADIUS - overlap, 0.0, 0.0);
+        let mut scene =
+            Scene::placed_in(context, false, None, pelvis_at - Vec3::new(0.0, 3.0, 0.0));
+        assert!(!scene.bones().is_empty(), "the ragdoll spawned");
+
+        scene.context.fold();
+
+        assert!(
+            scene.context.world.bodies[crate_body]
+                .activation()
+                .is_eligible_for_sleep()
+        );
+    }
+
+    /// A cell streaming in after the ragdoll's floor contact was found may bring a static mesh
+    /// that reaches into a bone; the ragdoll must still sleep in its authored pose.
+    #[test]
+    fn a_frozen_ragdoll_keeps_its_authored_pose_when_a_later_fold_streams_a_static_collider_into_it()
+     {
+        let mut scene = frozen_ragdoll_in_its_floor_after_a_fold(0.0);
+        let authored = sorted_by_height(scene.positions());
+        let low = authored[0];
+        scene.context.world.insert_collider(
+            ColliderBuilder::cuboid(0.5, 0.5, 0.5).translation(Vec3::new(
+                low.x + BONE_RADIUS + 0.5 - 0.04,
+                low.y,
+                low.z,
+            )),
+            None,
+        );
+        scene.context.dirty = true;
+
+        scene.context.fold();
+        run_ticks(&mut scene.context, 120);
+
+        let after = sorted_by_height(scene.positions());
+        assert!(
+            (after[2].y - authored[2].y).abs() < 0.2,
+            "top bone {} -> {}",
+            authored[2].y,
+            after[2].y
+        );
+    }
+
+    #[test]
+    fn a_frozen_ragdoll_folded_before_its_first_step_sleeps_in_its_authored_pose() {
+        let mut scene = spawned_then_folded();
+
+        run_ticks(&mut scene.context, 10);
+
+        assert!(scene.is_asleep());
+        assert_in_the_authored_pose(&scene);
     }
 
     #[test]
@@ -1575,6 +1716,7 @@ mod item_removal {
     #[test]
     fn removing_a_sleeping_body_takes_its_body_collider_and_cell_entry_with_it() {
         let mut context = dynamic_widgets(sleeping_context());
+        run_ticks(&mut context, 1);
         assert!(body_probe(&context, widget()).sleeping);
         let handle = context.dyn_bodies[&widget()].handle;
         let colliders = context.collider_count();
@@ -2271,5 +2413,834 @@ mod scene_rays {
         };
         assert_eq!((point[0], point[2]), (x, z));
         assert!((point[1] - heights[4 * SIDE + 4]).abs() < HEIGHT_TOLERANCE);
+    }
+}
+
+/// Clutter activated in `ActivationMode::Sleep` gets its first contact update awake in a zero-time
+/// pass and sleeps right after it, so contact recycling never keeps a solver hint written while
+/// it slept.
+mod activation_contact_pass {
+    use super::*;
+    use crate::sim::collision::ColShape;
+
+    const FLOOR_PATH: &str = "meshes\\floor.glb";
+    const FLOOR_REF: &str = "0A0F00:Fallout4.esm";
+    const STACK_HEIGHT: usize = 3;
+    pub(super) const WATCH_TICKS: u32 = 30;
+    /// How deep a woken crate may sink below its resting height. With contact recycling off,
+    /// which cannot keep a stale solver hint, a woken stack of three sinks 0.011 u as its
+    /// contacts compress and a single crate 0.0005 u. 0.02 u (3 mm at 7 u/m) covers that with
+    /// margin, while a stale hint lets a crate sink up to the recycle distance (0.35 u).
+    pub(super) const SINK_BOUND: f32 = 0.02;
+    /// A push well under the shove cap: 6 u/s along x, sliding a resting crate about 0.5 u.
+    const PUSH: Vec3 = Vec3::new(CRATE_MASS * 6.0, 0.0, 0.0);
+
+    #[derive(Clone, Copy, Debug)]
+    pub(super) enum Floor {
+        Terrain,
+        Trimesh,
+    }
+
+    fn floor_batch(floor: Floor) -> CellColliderBatch {
+        match floor {
+            Floor::Terrain => ground_batch(),
+            Floor::Trimesh => CellColliderBatch {
+                terrain: TerrainCollision::Absent,
+                objects: vec![object_group(
+                    FLOOR_PATH,
+                    vec![placement(FLOOR_REF, Vec3::new(100.0, 0.0, -100.0))],
+                    false,
+                    None,
+                )],
+            },
+        }
+    }
+
+    fn floor_shape() -> PartShape {
+        PartShape {
+            shape: ColShape::Trimesh {
+                vertices: vec![
+                    Vec3::new(-50.0, 0.0, -50.0),
+                    Vec3::new(-50.0, 0.0, 50.0),
+                    Vec3::new(50.0, 0.0, 50.0),
+                    Vec3::new(50.0, 0.0, -50.0),
+                ],
+                indices: vec![[0, 1, 2], [0, 2, 3]],
+            },
+            node: None,
+            joint: None,
+            material: 0,
+        }
+    }
+
+    /// `count` crates stacked on `floor`, each resting on the one below, registered and inside
+    /// the dynamic radius but not stepped yet.
+    fn stack_on(floor: Floor, count: usize) -> PhysicsContext {
+        let mut context = registered_stack(floor, count);
+        context.set_physics_center(GROUND_CELL, 2);
+        context
+    }
+
+    /// As [`stack_on`], but the crates are still frozen: no physics center was set yet.
+    fn registered_stack(floor: Floor, count: usize) -> PhysicsContext {
+        registered_stack_in(sleeping_context(), floor, count)
+    }
+
+    /// `count` crates stacked on `floor` and registered in `context`, still frozen.
+    pub(super) fn registered_stack_in(
+        mut context: PhysicsContext,
+        floor: Floor,
+        count: usize,
+    ) -> PhysicsContext {
+        let mut batch = floor_batch(floor);
+        let placements = (0..count)
+            .map(|level| {
+                placement(
+                    &format!("{:06X}:Fallout4.esm", 0x0A_1000 + level),
+                    Vec3::new(100.0, rest_y(level), -100.0),
+                )
+            })
+            .collect();
+        batch
+            .objects
+            .push(object_group(CRATE_PATH, placements, true, Some(CRATE_MASS)));
+        let baked = bake(
+            &batch,
+            &[
+                (FLOOR_PATH, vec![floor_shape()]),
+                (CRATE_PATH, vec![box_shape(CRATE_HALF_EXTENT)]),
+            ],
+        );
+        context.add_cell(GROUND_CELL, &batch, Some(&baked));
+        context
+    }
+
+    fn rest_y(level: usize) -> f32 {
+        CRATE_HALF_EXTENT * (2 * level + 1) as f32
+    }
+
+    /// The crates bottom-up.
+    pub(super) fn stacked_crates(context: &PhysicsContext) -> Vec<RigidBodyHandle> {
+        let mut crates: Vec<(RigidBodyHandle, f32)> = context
+            .world
+            .bodies
+            .iter()
+            .filter(|(_, body)| body.is_dynamic())
+            .map(|(handle, body)| (handle, body.translation().y))
+            .collect();
+        crates.sort_by(|a, b| a.1.total_cmp(&b.1));
+        crates.into_iter().map(|(handle, _)| handle).collect()
+    }
+
+    /// The deepest any crate sank below its resting height over `ticks`.
+    pub(super) fn deepest_sink(context: &mut PhysicsContext, ticks: u32) -> f32 {
+        deepest_sink_with(context, ticks, |context| run_ticks(context, 1))
+    }
+
+    /// As [`deepest_sink`], but the world steps every tick, as when something else in it is awake.
+    fn deepest_sink_while_the_world_steps(context: &mut PhysicsContext, ticks: u32) -> f32 {
+        deepest_sink_with(context, ticks, PhysicsContext::step)
+    }
+
+    fn deepest_sink_with(
+        context: &mut PhysicsContext,
+        ticks: u32,
+        advance: impl Fn(&mut PhysicsContext),
+    ) -> f32 {
+        let crates = stacked_crates(context);
+        let mut deepest = 0.0_f32;
+        for _ in 0..ticks {
+            advance(context);
+            for (level, handle) in crates.iter().enumerate() {
+                let y = context.world.bodies[*handle].translation().y;
+                deepest = deepest.max(rest_y(level) - y);
+            }
+        }
+        deepest
+    }
+
+    fn all_asleep(context: &PhysicsContext) -> bool {
+        stacked_crates(context)
+            .iter()
+            .all(|handle| context.world.bodies[*handle].is_sleeping())
+    }
+
+    fn scenarios() -> impl Iterator<Item = (Floor, usize)> {
+        [Floor::Terrain, Floor::Trimesh]
+            .into_iter()
+            .flat_map(|floor| [(floor, 1), (floor, STACK_HEIGHT)])
+    }
+
+    #[test]
+    fn activated_crates_sleep_after_their_contact_pass_without_moving() {
+        for (floor, count) in scenarios() {
+            let mut context = stack_on(floor, count);
+
+            let sink = deepest_sink(&mut context, WATCH_TICKS);
+
+            assert_eq!(sink, 0.0, "{floor:?}, {count} crate(s)");
+            assert!(all_asleep(&context), "{floor:?}, {count} crate(s)");
+        }
+    }
+
+    /// Wakes the bottom crate; its island should take the rest of the stack along.
+    fn wake_the_bottom_crate(context: &mut PhysicsContext) {
+        let bottom = stacked_crates(context)[0];
+        context.world.wake_up(bottom, true);
+    }
+
+    fn none_asleep(context: &PhysicsContext) -> bool {
+        stacked_crates(context)
+            .iter()
+            .all(|handle| !context.world.bodies[*handle].is_sleeping())
+    }
+
+    fn crate_x(context: &PhysicsContext) -> f32 {
+        context.world.bodies[stacked_crates(context)[0]]
+            .translation()
+            .x
+    }
+
+    #[test]
+    fn woken_crates_stay_on_their_support() {
+        for (floor, count) in scenarios() {
+            let mut context = stack_on(floor, count);
+            run_ticks(&mut context, 1);
+            wake_the_bottom_crate(&mut context);
+            assert!(none_asleep(&context), "the stack wakes together");
+
+            let sink = deepest_sink(&mut context, WATCH_TICKS);
+
+            assert!(
+                sink < SINK_BOUND,
+                "{floor:?}, {count} crate(s): sank {sink} u"
+            );
+        }
+    }
+
+    #[test]
+    fn a_crate_activated_by_a_radius_move_sleeps_after_its_contact_pass_without_moving() {
+        let mut context = registered_stack(Floor::Terrain, 1);
+        run_ticks(&mut context, 1);
+        assert!(
+            !context.needs_step(),
+            "the frozen crate leaves nothing to step"
+        );
+
+        context.set_physics_center(GROUND_CELL, 2);
+        let sink = deepest_sink_while_the_world_steps(&mut context, WATCH_TICKS);
+
+        assert_eq!(sink, 0.0);
+        assert!(all_asleep(&context));
+    }
+
+    #[test]
+    fn crates_whose_contact_pass_was_a_fold_sleep_and_stay_on_their_support_when_woken() {
+        let mut context = stack_on(Floor::Trimesh, STACK_HEIGHT);
+        context.fold();
+        run_ticks(&mut context, 1);
+        assert!(all_asleep(&context));
+        wake_the_bottom_crate(&mut context);
+
+        let sink = deepest_sink(&mut context, WATCH_TICKS);
+
+        assert!(sink < SINK_BOUND, "sank {sink} u");
+    }
+
+    #[test]
+    fn crates_still_sleep_without_moving_when_another_fold_follows_their_contact_pass() {
+        let mut context = stack_on(Floor::Trimesh, STACK_HEIGHT);
+        context.fold();
+        context.add_cell(FAR_CELL, &ground_batch(), None);
+        context.fold();
+
+        run_ticks(&mut context, 1);
+
+        assert!(all_asleep(&context));
+        assert_eq!(deepest_sink(&mut context, WATCH_TICKS), 0.0);
+    }
+
+    /// How far `PUSH` slides a crate resting on terrain after `before_the_push` ran on its world.
+    fn distance_pushed(before_the_push: impl FnOnce(&mut PhysicsContext)) -> f32 {
+        let mut context = stack_on(Floor::Terrain, 1);
+        before_the_push(&mut context);
+        let start = crate_x(&context);
+        let handle = stacked_crates(&context)[0];
+        context.shove_body(handle, PUSH, None);
+        run_ticks(&mut context, WATCH_TICKS);
+        crate_x(&context) - start
+    }
+
+    fn distance_pushed_after_the_first_step() -> f32 {
+        let distance = distance_pushed(|context| run_ticks(context, 1));
+        assert!(
+            distance > 0.1,
+            "the push slides a settled crate ({distance} u)"
+        );
+        distance
+    }
+
+    #[test]
+    fn a_crate_pushed_before_its_contact_pass_slides_like_one_pushed_after_it() {
+        let after = distance_pushed_after_the_first_step();
+
+        let before = distance_pushed(|_| {});
+
+        assert!(
+            (before - after).abs() < 0.05 * after,
+            "{before} u vs {after} u"
+        );
+    }
+
+    #[test]
+    fn a_crate_pushed_between_its_fold_contact_pass_and_its_first_step_slides_like_one_pushed_after_it()
+     {
+        let after = distance_pushed_after_the_first_step();
+
+        let between = distance_pushed(PhysicsContext::fold);
+
+        assert!(
+            (between - after).abs() < 0.05 * after,
+            "{between} u vs {after} u"
+        );
+    }
+
+    /// A settled crate woken without resetting its sleep timer, so it is awake and still
+    /// sleep-eligible when the next contact pass runs.
+    fn awake_crate_with_an_armed_timer() -> (PhysicsContext, RigidBodyHandle) {
+        let mut context = stack_on(Floor::Terrain, 1);
+        run_ticks(&mut context, 1);
+        let handle = stacked_crates(&context)[0];
+        context.world.bodies[handle].wake_up(false);
+        assert!(
+            context.world.bodies[handle]
+                .activation()
+                .is_eligible_for_sleep()
+        );
+        (context, handle)
+    }
+
+    #[test]
+    fn a_resting_body_keeps_its_sleep_timer_through_a_contact_pass() {
+        let (mut context, handle) = awake_crate_with_an_armed_timer();
+
+        context.run_contact_pass();
+
+        assert!(
+            context.world.bodies[handle]
+                .activation()
+                .is_eligible_for_sleep()
+        );
+    }
+
+    #[test]
+    fn a_body_pushed_after_it_became_sleep_eligible_loses_its_armed_timer_in_a_contact_pass() {
+        let (mut context, handle) = awake_crate_with_an_armed_timer();
+        let start = crate_x(&context);
+        context.world.bodies[handle].set_linvel(PUSH / CRATE_MASS, false);
+
+        context.run_contact_pass();
+
+        assert!(
+            !context.world.bodies[handle]
+                .activation()
+                .is_eligible_for_sleep()
+        );
+        run_ticks(&mut context, WATCH_TICKS);
+        assert!(
+            crate_x(&context) - start > 0.1,
+            "the pushed crate slid {} u",
+            crate_x(&context) - start
+        );
+    }
+
+    #[test]
+    fn a_body_moving_slower_than_its_sleep_thresholds_keeps_its_velocity_through_a_contact_pass() {
+        let (mut context, handle) = awake_crate_with_an_armed_timer();
+        let length_unit = context.world.integration_parameters.length_unit;
+        let activation = *context.world.bodies[handle].activation();
+        let linvel = Vec3::X * 0.5 * activation.normalized_linear_threshold * length_unit;
+        let angvel = Vec3::Y * 0.5 * activation.angular_threshold;
+        context.world.bodies[handle].set_linvel(linvel, false);
+        context.world.bodies[handle].set_angvel(angvel, false);
+
+        context.run_contact_pass();
+
+        let body = &context.world.bodies[handle];
+        assert_eq!(body.linvel(), linvel);
+        assert_eq!(body.angvel(), angvel);
+    }
+
+    /// A resting crate on terrain, and a fixed cuboid inserted later that overlaps the crate's
+    /// +x face by `overlap`.
+    fn crate_overlapped_by_a_new_collider(overlap: f32) -> PhysicsContext {
+        let (mut context, handle) = awake_crate_with_an_armed_timer();
+        let at = context.world.bodies[handle].translation();
+        context.world.insert_collider(
+            ColliderBuilder::cuboid(CRATE_HALF_EXTENT, CRATE_HALF_EXTENT, CRATE_HALF_EXTENT)
+                .translation(Vector::new(
+                    at.x + 2.0 * CRATE_HALF_EXTENT - overlap,
+                    at.y,
+                    at.z,
+                )),
+            None,
+        );
+        context.dirty = true;
+        context
+    }
+
+    #[test]
+    fn a_resting_body_overlapped_by_a_new_static_collider_is_pushed_out_before_it_sleeps() {
+        for overlap in [0.05, 0.3] {
+            let mut context = crate_overlapped_by_a_new_collider(overlap);
+            let start = crate_x(&context);
+
+            context.fold();
+            for _ in 0..WATCH_TICKS {
+                context.step();
+            }
+
+            let moved_away = start - crate_x(&context);
+            assert!(
+                moved_away > 0.8 * overlap,
+                "overlap {overlap} u: moved away {moved_away} u"
+            );
+        }
+    }
+}
+
+/// Why `sanitize_body` no longer sleeps a recovered body by hand.
+mod sleeping_by_hand {
+    use super::activation_contact_pass::{
+        Floor, SINK_BOUND, WATCH_TICKS, deepest_sink, registered_stack_in, stacked_crates,
+    };
+    use super::*;
+
+    /// The top crate of an awake stack of two after `recover` dealt with it.
+    fn sink_after(recover: impl Fn(&mut RigidBody)) -> f32 {
+        let mut context = registered_stack_in(wake_context(), Floor::Terrain, 2);
+        context.set_physics_center(GROUND_CELL, 2);
+        run_ticks(&mut context, 1);
+        let top = stacked_crates(&context)[1];
+        recover(&mut context.world.bodies[top]);
+        deepest_sink(&mut context, WATCH_TICKS)
+    }
+
+    #[test]
+    fn a_body_slept_by_hand_in_an_awake_island_sinks_into_its_support() {
+        let sink = sink_after(RigidBody::sleep);
+
+        assert!(sink > 10.0 * SINK_BOUND, "sank {sink} u");
+    }
+
+    #[test]
+    fn a_body_recovered_from_a_non_finite_state_stays_on_its_support() {
+        let sink = sink_after(|body| {
+            let last_good = *body.position();
+            body.set_linvel(Vec3::new(f32::NAN, 0.0, 0.0), false);
+            sanitize_body(body, last_good);
+        });
+
+        assert!(sink < SINK_BOUND, "sank {sink} u");
+    }
+}
+
+/// What a body that went non-finite does now that `sanitize_body` no longer sleeps it by hand.
+/// The audit before a step quarantines a non-finite body and rapier disables one that turns
+/// non-finite inside a step, so the recovery runs on the state a step left behind: the test
+/// corrupts the body and recovers it between two steps.
+mod non_finite_body {
+    use super::activation_contact_pass::{Floor, registered_stack_in, stacked_crates};
+    use super::*;
+
+    const SETTLE_TICKS: u32 = 600;
+    const CRATES: usize = 2;
+
+    fn awake_stack() -> PhysicsContext {
+        let mut context = registered_stack_in(wake_context(), Floor::Terrain, CRATES);
+        context.set_physics_center(GROUND_CELL, 2);
+        run_ticks(&mut context, 1);
+        context
+    }
+
+    fn assert_every_crate_is_present_finite_and_at_rest_height(context: &PhysicsContext) {
+        let crates = stacked_crates(context);
+        assert_eq!(crates.len(), CRATES, "a crate left the world");
+        for (level, handle) in crates.into_iter().enumerate() {
+            let body = &context.world.bodies[handle];
+            let rest_y = CRATE_HALF_EXTENT * (2 * level + 1) as f32;
+            assert!(
+                body.translation().is_finite() && (body.translation().y - rest_y).abs() < 0.1,
+                "level {level}: {:?}",
+                body.translation()
+            );
+        }
+    }
+
+    fn recover_the_top_crate(context: &mut PhysicsContext, corrupt: impl Fn(&mut RigidBody)) {
+        let top = stacked_crates(context)[1];
+        let top = &mut context.world.bodies[top];
+        let last_good = *top.position();
+        corrupt(top);
+        sanitize_body(top, last_good);
+    }
+
+    fn assert_recovers_and_settles(corrupt: impl Fn(&mut RigidBody)) {
+        let mut context = awake_stack();
+        recover_the_top_crate(&mut context, corrupt);
+
+        run_ticks(&mut context, SETTLE_TICKS);
+
+        assert_every_crate_is_present_finite_and_at_rest_height(&context);
+        assert!(!context.needs_step(), "the recovered stack never settles");
+    }
+
+    #[test]
+    fn a_stack_whose_top_crate_had_an_infinite_velocity_recovers_and_settles() {
+        assert_recovers_and_settles(|body| body.set_linvel(Vec3::INFINITY, false));
+        assert_recovers_and_settles(|body| body.set_angvel(Vec3::NEG_INFINITY, false));
+    }
+
+    #[test]
+    fn a_stack_recovered_every_tick_stays_finite_and_settles_once_the_source_stops() {
+        let mut context = awake_stack();
+        for _ in 0..30 {
+            recover_the_top_crate(&mut context, |body| body.set_linvel(Vec3::NAN, false));
+            run_ticks(&mut context, 1);
+            assert_every_crate_is_present_finite_and_at_rest_height(&context);
+        }
+
+        run_ticks(&mut context, SETTLE_TICKS);
+
+        assert!(!context.needs_step());
+    }
+}
+
+/// Edges of the contact pass that streaming folds and the pass inside `step()` share.
+mod contact_pass_edges {
+    use std::collections::HashSet;
+
+    use super::activation_contact_pass::{Floor, registered_stack_in, stacked_crates};
+    use super::*;
+    use crate::sim::EntityId;
+    use crate::sim::physics::test_support::body_probe;
+
+    /// The reference of the bottom crate of [`registered_stack_in`].
+    const BOTTOM_OF_STACK_REF: &str = "0A1000:Fallout4.esm";
+    const SUPPORTED_REF: &str = "0A2001:Fallout4.esm";
+    const DROPPED_AT: Vec3 = Vec3::new(100.0, 12.0, -400.0);
+
+    fn supported() -> EntityId {
+        refr_entity_id(SUPPORTED_REF)
+    }
+
+    fn crate_batch(at: Vec3) -> (CellColliderBatch, BakedCellColliders) {
+        let batch = CellColliderBatch {
+            objects: vec![object_group(
+                CRATE_PATH,
+                vec![placement(SUPPORTED_REF, at)],
+                true,
+                Some(CRATE_MASS),
+            )],
+            ..CellColliderBatch::default()
+        };
+        let baked = bake(&batch, &[(CRATE_PATH, vec![box_shape(CRATE_HALF_EXTENT)])]);
+        (batch, baked)
+    }
+
+    /// A crate resting on the terrain of `GROUND_CELL` while it belongs to `NEIGHBOUR_CELL`, so
+    /// that removing the ground leaves the crate in the world.
+    fn crate_over_removable_ground(mut context: PhysicsContext) -> PhysicsContext {
+        let (batch, baked) = crate_batch(Vec3::new(100.0, CRATE_HALF_EXTENT, -400.0));
+        context.add_cell(GROUND_CELL, &ground_batch(), None);
+        context.add_cell(NEIGHBOUR_CELL, &batch, Some(&baked));
+        context.set_physics_center(NEIGHBOUR_CELL, 1);
+        context
+    }
+
+    fn height_of_the_crate(context: &PhysicsContext) -> f32 {
+        body_probe(context, supported()).translation.y
+    }
+
+    fn assert_the_crate_fell_off_its_support(context: &PhysicsContext) {
+        assert!(
+            height_of_the_crate(context) < CRATE_HALF_EXTENT - 1.0,
+            "hangs at {}",
+            height_of_the_crate(context)
+        );
+    }
+
+    #[test]
+    fn an_awake_body_ready_to_sleep_falls_when_a_fold_removes_its_support() {
+        let mut context = crate_over_removable_ground(sleeping_context());
+        run_ticks(&mut context, 1);
+        let handle = context.dyn_bodies[&supported()].handle;
+        context.world.bodies[handle].wake_up(false);
+        assert!(
+            context.world.bodies[handle]
+                .activation()
+                .is_eligible_for_sleep()
+        );
+
+        context.remove_cell(GROUND_CELL);
+        context.fold();
+        run_ticks(&mut context, 60);
+
+        assert_the_crate_fell_off_its_support(&context);
+    }
+
+    #[test]
+    fn a_body_added_under_the_id_of_an_activated_one_before_its_pass_is_not_slept_in_the_air() {
+        let mut context = crate_over_removable_ground(sleeping_context());
+        let (batch, baked) = crate_batch(DROPPED_AT);
+        assert!(context.remove_ref(supported()).is_some());
+        context
+            .add_objects(NEIGHBOUR_CELL, &batch, Some(&baked), &HashSet::new())
+            .unwrap();
+
+        context.fold();
+        run_ticks(&mut context, 60);
+
+        assert!(
+            height_of_the_crate(&context) < DROPPED_AT.y - 1.0,
+            "hangs at {}",
+            height_of_the_crate(&context)
+        );
+    }
+
+    #[test]
+    fn a_sleeping_body_falls_when_a_fold_unloads_the_cell_under_it() {
+        let mut context = crate_over_removable_ground(sleeping_context());
+        run_ticks(&mut context, 1);
+        assert!(body_probe(&context, supported()).sleeping);
+
+        context.remove_cell(GROUND_CELL);
+        context.fold();
+        run_ticks(&mut context, 60);
+
+        assert_the_crate_fell_off_its_support(&context);
+    }
+
+    #[test]
+    fn a_sleeping_body_falls_when_a_fold_removes_the_body_under_it() {
+        let mut context = registered_stack_in(sleeping_context(), Floor::Terrain, 2);
+        context.set_physics_center(GROUND_CELL, 2);
+        run_ticks(&mut context, 1);
+        let top = stacked_crates(&context)[1];
+        assert!(context.world.bodies[top].is_sleeping());
+
+        assert!(
+            context
+                .remove_ref(refr_entity_id(BOTTOM_OF_STACK_REF))
+                .is_some()
+        );
+        context.fold();
+        run_ticks(&mut context, 60);
+
+        let height = context.world.bodies[top].translation().y;
+        assert!(height < CRATE_HALF_EXTENT + 0.1, "hangs at {height}");
+    }
+
+    /// Rapier measures a fresh body's first step from the world origin, so only at the origin does
+    /// it see no drift: a timer armed for the new body there would let the island sleep take it
+    /// in the air. The crate is placed there for that reason.
+    #[test]
+    fn a_body_added_under_the_id_of_a_settled_one_before_its_step_is_not_armed_to_sleep_in_the_air()
+    {
+        let mut context = crate_over_removable_ground(sleeping_context());
+        context.fold();
+        assert_eq!(
+            context.settled_awaiting_step.len(),
+            1,
+            "the crate waits for its step"
+        );
+        let (batch, baked) = crate_batch(Vec3::ZERO);
+        assert!(context.remove_ref(supported()).is_some());
+        context.remove_cell(GROUND_CELL);
+        context
+            .add_objects(NEIGHBOUR_CELL, &batch, Some(&baked), &HashSet::new())
+            .unwrap();
+
+        run_ticks(&mut context, 60);
+
+        assert!(
+            height_of_the_crate(&context) < -1.0,
+            "hangs at {}",
+            height_of_the_crate(&context)
+        );
+    }
+}
+
+/// Which contacts a resting body must still have after a contact pass to keep its armed timer.
+mod contact_pass_pairs {
+    use rapier3d::prelude::RigidBodyBuilder;
+
+    use super::*;
+
+    /// A slab whose top face is the plane y = 0, `half` wide along x.
+    fn support(context: &mut PhysicsContext, x: f32, half: f32) -> ColliderHandle {
+        context.world.insert_collider(
+            ColliderBuilder::cuboid(half, 0.5, 5.0).translation(Vector::new(x, -0.5, 0.0)),
+            None,
+        )
+    }
+
+    /// One body resting on y = 0 with a unit cube collider at each of `offsets` along x.
+    fn body_on_the_plane(context: &mut PhysicsContext, offsets: &[f32]) -> RigidBodyHandle {
+        let body = context
+            .world
+            .insert_body(RigidBodyBuilder::dynamic().translation(Vector::new(0.0, 0.5, 0.0)));
+        for &x in offsets {
+            context.world.insert_collider(
+                ColliderBuilder::cuboid(0.5, 0.5, 0.5)
+                    .translation(Vector::new(x, 0.0, 0.0))
+                    .density(1.0),
+                Some(body),
+            );
+        }
+        body
+    }
+
+    fn arm_for_sleep(context: &mut PhysicsContext, body: RigidBodyHandle) {
+        arm_all_for_sleep(context, &[body]);
+    }
+
+    /// Steps first and arms afterwards, so that a body armed early does not fall asleep while the
+    /// context steps for the next one.
+    fn arm_all_for_sleep(context: &mut PhysicsContext, bodies: &[RigidBodyHandle]) {
+        for _ in 0..5 {
+            context.world.step_with_events(&(), &());
+        }
+        for &body in bodies {
+            let activation = context.world.bodies[body].activation_mut();
+            activation.time_since_can_sleep = activation.time_until_sleep;
+        }
+        context.dirty = true;
+    }
+
+    fn is_armed(context: &PhysicsContext, body: RigidBodyHandle) -> bool {
+        let rb = &context.world.bodies[body];
+        !rb.is_sleeping() && rb.activation().is_eligible_for_sleep()
+    }
+
+    #[test]
+    fn a_pass_that_changes_no_contact_leaves_the_timer_whatever_the_insertion_order() {
+        for support_first in [true, false] {
+            for offsets in [&[0.0][..], &[-2.0, 2.0][..]] {
+                let mut context = sleeping_context();
+                let body;
+                if support_first {
+                    support(&mut context, 0.0, 10.0);
+                    body = body_on_the_plane(&mut context, offsets);
+                } else {
+                    body = body_on_the_plane(&mut context, offsets);
+                    support(&mut context, 0.0, 10.0);
+                }
+                arm_for_sleep(&mut context, body);
+
+                context.fold();
+
+                assert!(
+                    is_armed(&context, body),
+                    "support first {support_first}, {} colliders",
+                    offsets.len()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_body_many_others_rest_on_keeps_its_timer_through_a_pass_that_changes_no_contact() {
+        let mut context = sleeping_context();
+        support(&mut context, 0.0, 10.0);
+        let hub = context
+            .world
+            .insert_body(RigidBodyBuilder::dynamic().translation(Vector::new(0.0, 0.5, 0.0)));
+        context.world.insert_collider(
+            ColliderBuilder::cuboid(4.0, 0.5, 4.0).density(1.0),
+            Some(hub),
+        );
+        for x in [-3.0, -1.0, 1.0, 3.0] {
+            for z in [-3.0, -1.0, 1.0, 3.0] {
+                let resting = context
+                    .world
+                    .insert_body(RigidBodyBuilder::dynamic().translation(Vector::new(x, 1.5, z)));
+                context.world.insert_collider(
+                    ColliderBuilder::cuboid(0.5, 0.5, 0.5).density(1.0),
+                    Some(resting),
+                );
+            }
+        }
+        arm_for_sleep(&mut context, hub);
+
+        context.fold();
+
+        assert!(is_armed(&context, hub));
+    }
+
+    #[test]
+    fn a_support_replaced_by_another_collider_costs_the_body_its_timer() {
+        let mut context = sleeping_context();
+        let old = support(&mut context, 0.0, 10.0);
+        let body = body_on_the_plane(&mut context, &[0.0]);
+        arm_for_sleep(&mut context, body);
+
+        context.world.remove_collider(old);
+        support(&mut context, 0.0, 3.0);
+        context.fold();
+
+        assert!(!is_armed(&context, body));
+    }
+
+    #[test]
+    fn losing_one_of_two_supports_to_a_new_collider_costs_the_body_its_timer() {
+        let mut context = sleeping_context();
+        support(&mut context, -2.0, 1.0);
+        let replaced = support(&mut context, 2.0, 1.0);
+        let body = body_on_the_plane(&mut context, &[-2.0, 2.0]);
+        arm_for_sleep(&mut context, body);
+
+        context.world.remove_collider(replaced);
+        support(&mut context, 2.0, 1.0);
+        context.fold();
+
+        assert!(!is_armed(&context, body));
+    }
+
+    #[test]
+    fn only_the_body_that_lost_its_support_loses_its_timer_among_armed_neighbours() {
+        let mut context = sleeping_context();
+        support(&mut context, -4.0, 1.0);
+        let middle_support = support(&mut context, 0.0, 1.0);
+        support(&mut context, 4.0, 1.0);
+        let bodies = [-4.0, 0.0, 4.0].map(|x| body_on_the_plane(&mut context, &[x]));
+        arm_all_for_sleep(&mut context, &bodies);
+
+        context.world.remove_collider(middle_support);
+        support(&mut context, 0.0, 1.0);
+        context.fold();
+
+        let armed = bodies.map(|body| is_armed(&context, body));
+        assert_eq!(armed, [true, false, true]);
+    }
+
+    #[test]
+    fn two_armed_bodies_resting_on_each_other_keep_their_timers_through_a_pass_that_changes_no_contact()
+     {
+        let mut context = sleeping_context();
+        support(&mut context, 0.0, 10.0);
+        let lower = body_on_the_plane(&mut context, &[0.0]);
+        let upper = context
+            .world
+            .insert_body(RigidBodyBuilder::dynamic().translation(Vector::new(0.0, 1.5, 0.0)));
+        context.world.insert_collider(
+            ColliderBuilder::cuboid(0.5, 0.5, 0.5).density(1.0),
+            Some(upper),
+        );
+        arm_all_for_sleep(&mut context, &[lower, upper]);
+
+        context.fold();
+
+        assert!(is_armed(&context, lower) && is_armed(&context, upper));
     }
 }
