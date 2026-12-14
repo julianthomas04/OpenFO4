@@ -1672,9 +1672,8 @@ proptest::proptest! {
 /// takes those, since the machine knows `Known`: they wait for the rest of the session. Once they
 /// fill the waiting bytes, no later cell's scripts are read ahead.
 #[test]
-#[ignore = "open defect: scripts read ahead that no preload takes fill the read-ahead for good"]
 fn scripts_read_ahead_behind_a_script_the_machine_knew_never_stop_later_read_ahead() {
-    use crate::assets::script_files::ScriptPrefetch;
+    use crate::assets::script_files::{SCRIPT_REACH, ScriptPrefetch};
     use crate::papyrus::test_pex::func;
     let files = base_types()
         .add(
@@ -1705,14 +1704,14 @@ fn scripts_read_ahead_behind_a_script_the_machine_knew_never_stop_later_read_ahe
         Duration::from_millis(1),
     ));
     link.vm.as_mut().unwrap().preload("Known").unwrap();
-    prefetch.read_ahead(["Child"]);
+    prefetch.read_ahead(["Child"], SCRIPT_REACH);
     load(&mut link, &cell(&["C"], &[("C", "Child")]));
     while link.queued() > 0 {
         run(&mut link);
     }
     let before = prefetch.reads_on_demand();
 
-    prefetch.read_ahead(["Lifecycle"]);
+    prefetch.read_ahead(["Lifecycle"], SCRIPT_REACH);
     load(&mut link, &cell(&["L"], &[("L", "Lifecycle")]));
     while link.queued() > 0 {
         run(&mut link);

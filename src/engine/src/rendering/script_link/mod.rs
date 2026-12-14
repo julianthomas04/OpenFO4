@@ -21,6 +21,7 @@ use std::collections::{HashSet, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crate::assets::script_files::REFERENCE_SCRIPTS;
 use crate::papyrus::{
     Budget, HostForm, HostIdentity, LOG_TARGET, ScriptEffect, ScriptSource, ScriptVm, TimeBudget,
     Value, VmStats,
@@ -68,14 +69,10 @@ pub(crate) struct ScriptSetup {
     random: Box<dyn RandomSource + Send>,
 }
 
-/// The native types every placed reference's scripts extend: linked when the machine starts, so
-/// the first cell's first attach does not link them inside a frame.
-const PRELOADED_SCRIPTS: [&str; 2] = ["ObjectReference", "Actor"];
-
 impl ScriptSetup {
     pub(crate) fn start(self) -> ScriptVm {
         let mut vm = ScriptVm::with_boxed_source(self.source, self.random);
-        for name in PRELOADED_SCRIPTS {
+        for name in REFERENCE_SCRIPTS {
             if let Err(error) = vm.preload(name) {
                 tracing::warn!(target: LOG_TARGET, "the script {name} cannot be preloaded: {error}");
             }
@@ -465,15 +462,15 @@ impl ScriptLink {
     }
 
     /// Puts the attach of `key` back behind one preload step for every script it needs that is
-    /// not loaded yet and that the read-ahead knows: parents before children, and the scripts
-    /// their code reaches up to [`PRELOAD_DEPTH`] steps away, so the attach itself and the
+    /// not loaded yet and that the read-ahead holds: parents before children, and the scripts
+    /// their code reaches as far as the read-ahead followed them, so the attach itself and the
     /// scripts' first calls link nothing inside one step.
     fn prepare_attach(&mut self, vm: &ScriptVm, cell: Arc<CellScripts>, key: String) {
         self.queue.pop_front();
         let mut order = Vec::new();
         let mut seen = HashSet::new();
         for script in cell.scripts.get(&key).into_iter().flatten() {
-            preload_order(vm, &script.name, 0, &mut seen, &mut order);
+            preload_order(vm, &script.name, &mut seen, &mut order);
         }
         self.queue.push_front(Work::Attach {
             cell,
@@ -556,32 +553,19 @@ impl ScriptLink {
     }
 }
 
-/// How far the preload steps of an attach follow the scripts its scripts reach; matches the
-/// read-ahead (`assets::script_files`), which knows no deeper ones.
-const PRELOAD_DEPTH: usize = 2;
-
-/// Appends `name` and what it needs to `order`, needed ones first, skipping scripts the machine
-/// loaded already and scripts the read-ahead does not know.
-fn preload_order(
-    vm: &ScriptVm,
-    name: &str,
-    depth: usize,
-    seen: &mut HashSet<String>,
-    order: &mut Vec<String>,
-) {
+/// Appends `name` and what it needs to `order`, needed ones first: every script the read-ahead
+/// holds that `name` reaches, through parents and the scripts their code names. The read-ahead
+/// decides how far that goes (`script_files::SCRIPT_REACH`); the machine's own scripts and the
+/// ones nobody read ahead end the walk.
+fn preload_order(vm: &ScriptVm, name: &str, seen: &mut HashSet<String>, order: &mut Vec<String>) {
     if vm.is_known(name) || !seen.insert(name.to_ascii_lowercase()) {
         return;
     }
     let Some(outline) = vm.outline(name) else {
         return;
     };
-    if let Some(parent) = &outline.parent {
-        preload_order(vm, parent, depth, seen, order);
-    }
-    if depth < PRELOAD_DEPTH {
-        for reached in &outline.references {
-            preload_order(vm, reached, depth + 1, seen, order);
-        }
+    for needed in outline.parent.iter().chain(&outline.references) {
+        preload_order(vm, needed, seen, order);
     }
     order.push(name.to_owned());
 }

@@ -2,7 +2,7 @@
 //! cell attaches, else read from disk the first time the virtual machine asks for a script name;
 //! the machine keeps what it read.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -72,9 +72,8 @@ impl ScriptSource for InstalledScripts {
 }
 
 /// Script bytes read ahead off the main thread. A cell worker reads the scripts its references
-/// attach, and the parents of each, before the cell is drawn; the machine on the main thread takes
-/// them from here and only reads the scripts nobody read ahead (classes its scripts reach while
-/// running, or bytes of a cell result that never arrived).
+/// attach, their parents and what their code reaches, before the cell is drawn; the machine on the
+/// main thread takes them from here and only reads the scripts nobody read ahead.
 pub struct ScriptPrefetch<S> {
     files: S,
     read: Mutex<ReadAhead>,
@@ -82,23 +81,49 @@ pub struct ScriptPrefetch<S> {
     reads_on_demand: AtomicUsize,
 }
 
-/// How far the read-ahead follows the scripts an attached script reaches (its parents always):
-/// the scripts its code names, and theirs. Deeper ones are read when a script first reaches them.
-const READ_AHEAD_DEPTH: usize = 2;
+/// How many steps of "the scripts its code names" the read-ahead follows from an attached
+/// script (parents always), and the preload steps of an attach with it: deeper scripts are read
+/// and linked when a running script first reaches them.
+pub const SCRIPT_REACH: usize = 2;
 
-/// The most bytes read ahead and not taken by the machine yet. Scripts reached through the code
-/// may never be needed; this bounds what they hold, at a few hundred typical scripts.
+/// The native types every placed reference's scripts extend: read ahead while the game loads and
+/// linked when the machine starts, so no frame reads or links them.
+pub const REFERENCE_SCRIPTS: [&str; 2] = ["ObjectReference", "Actor"];
+
+/// The most bytes read ahead and not taken by the machine yet. Beyond it the oldest waiting
+/// scripts are dropped (read again when needed), so reading ahead never stops for good.
 const MAX_WAITING_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Default)]
 struct ReadAhead {
-    /// Lowercased names ever read ahead; each is read once a session.
-    requested: HashSet<String>,
-    /// What was read and not taken yet; `None` for a script without a compiled file.
-    waiting: HashMap<String, Option<Vec<u8>>>,
+    /// What the read-ahead did with each script, by lowercased name.
+    scripts: HashMap<String, Entry>,
+    /// The scripts whose bytes wait, oldest first; an entry no longer waiting is skipped.
+    arrival: VecDeque<String>,
     waiting_bytes: usize,
-    /// What each script read ahead names, by lowercased name.
-    outlines: HashMap<String, ScriptOutline>,
+}
+
+enum Entry {
+    /// A worker reads it now.
+    Reading,
+    /// Read and not taken; `None` bytes for a script without a compiled file. Its reach was
+    /// followed `reach` steps.
+    Waiting {
+        bytes: Option<Vec<u8>>,
+        outline: Option<ScriptOutline>,
+        reach: usize,
+    },
+    /// The machine has it (taken from here or read itself), so what it reaches is the machine's
+    /// business: the read-ahead never reads it or follows it again.
+    Taken,
+}
+
+/// What the read-ahead does with a script it reaches.
+enum Step {
+    Skip,
+    Read,
+    /// Already waiting; follow its reach further.
+    Follow(ScriptOutline),
 }
 
 impl<S: ScriptSource> ScriptPrefetch<S> {
@@ -110,46 +135,37 @@ impl<S: ScriptSource> ScriptPrefetch<S> {
         }
     }
 
-    /// Reads every script of `names` that was never read ahead before, with its parents and the
-    /// scripts its code reaches up to [`READ_AHEAD_DEPTH`] steps away, while fewer than
-    /// [`MAX_WAITING_BYTES`] wait for the machine.
-    pub fn read_ahead<'a>(&self, names: impl IntoIterator<Item = &'a str>) {
-        let mut pending: Vec<(String, usize)> =
-            names.into_iter().map(|name| (name.to_owned(), 0)).collect();
-        while let Some((name, depth)) = pending.pop() {
+    /// Reads every script of `names` the machine does not have, with its parents and the scripts
+    /// its code reaches up to `reach` steps away. A script read before is not read again; when it
+    /// waits and was followed fewer steps, its reach is followed further.
+    pub fn read_ahead<'a>(&self, names: impl IntoIterator<Item = &'a str>, reach: usize) {
+        let mut pending: Vec<(String, usize)> = names
+            .into_iter()
+            .map(|name| (name.to_owned(), reach))
+            .collect();
+        while let Some((name, reach)) = pending.pop() {
             let lowered = name.to_ascii_lowercase();
-            {
-                let mut read = self.lock();
-                if read.waiting_bytes >= MAX_WAITING_BYTES {
-                    crate::utils::debug_once("papyrus-read-ahead-full", || {
-                        format!(
-                            "{MAX_WAITING_BYTES} bytes of scripts wait for the machine; reading ahead pauses"
-                        )
-                    });
-                    return;
+            let step = self.lock().step(&lowered, reach);
+            let outline = match step {
+                Step::Skip => continue,
+                Step::Follow(outline) => Some(outline),
+                Step::Read => {
+                    let bytes = self.files.load(&name);
+                    let outline = bytes.as_deref().and_then(|bytes| outline_of(&name, bytes));
+                    self.lock().arrived(lowered, bytes, outline.clone(), reach);
+                    outline
                 }
-                if !read.requested.insert(lowered.clone()) {
-                    continue;
-                }
-            }
-            let bytes = self.files.load(&name);
-            let outline = bytes.as_deref().and_then(|bytes| outline_of(&name, bytes));
-            if let Some(outline) = &outline {
-                pending.extend(outline.parent.iter().map(|parent| (parent.clone(), depth)));
-                if depth < READ_AHEAD_DEPTH {
+            };
+            if let Some(outline) = outline {
+                pending.extend(outline.parent.map(|parent| (parent, reach)));
+                if let Some(further) = reach.checked_sub(1) {
                     pending.extend(
                         outline
                             .references
-                            .iter()
-                            .map(|reached| (reached.clone(), depth + 1)),
+                            .into_iter()
+                            .map(|reached| (reached, further)),
                     );
                 }
-            }
-            let mut read = self.lock();
-            read.waiting_bytes += bytes.as_ref().map_or(0, Vec::len);
-            read.waiting.insert(lowered.clone(), bytes);
-            if let Some(outline) = outline {
-                read.outlines.insert(lowered, outline);
             }
         }
     }
@@ -161,6 +177,75 @@ impl<S: ScriptSource> ScriptPrefetch<S> {
 
     fn lock(&self) -> std::sync::MutexGuard<'_, ReadAhead> {
         self.read.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl ReadAhead {
+    fn step(&mut self, lowered: &str, reach: usize) -> Step {
+        match self.scripts.get_mut(lowered) {
+            None => {
+                self.scripts.insert(lowered.to_owned(), Entry::Reading);
+                Step::Read
+            }
+            Some(Entry::Waiting {
+                outline: Some(outline),
+                reach: followed,
+                ..
+            }) if *followed < reach => {
+                *followed = reach;
+                Step::Follow(outline.clone())
+            }
+            Some(_) => Step::Skip,
+        }
+    }
+
+    /// Keeps what a worker read, unless the machine took the script meanwhile, then drops the
+    /// oldest waiting scripts while more than [`MAX_WAITING_BYTES`] wait.
+    fn arrived(
+        &mut self,
+        lowered: String,
+        bytes: Option<Vec<u8>>,
+        outline: Option<ScriptOutline>,
+        reach: usize,
+    ) {
+        if matches!(self.scripts.get(&lowered), Some(Entry::Taken)) {
+            return;
+        }
+        self.waiting_bytes += bytes.as_ref().map_or(0, Vec::len);
+        self.arrival.push_back(lowered.clone());
+        self.scripts.insert(
+            lowered,
+            Entry::Waiting {
+                bytes,
+                outline,
+                reach,
+            },
+        );
+        while self.waiting_bytes > MAX_WAITING_BYTES {
+            let Some(oldest) = self.arrival.pop_front() else {
+                break;
+            };
+            if let Some(Entry::Waiting { bytes, .. }) = self.scripts.get(&oldest) {
+                self.waiting_bytes -= bytes.as_ref().map_or(0, Vec::len);
+                self.scripts.remove(&oldest);
+                crate::utils::debug_once("papyrus-read-ahead-full", || {
+                    format!(
+                        "more than {MAX_WAITING_BYTES} bytes of scripts wait for the machine; the oldest are dropped and read again when needed"
+                    )
+                });
+            }
+        }
+    }
+
+    /// The machine takes `lowered`: its bytes when they wait, else `None` (it reads them itself).
+    fn take(&mut self, lowered: &str) -> Option<Option<Vec<u8>>> {
+        match self.scripts.insert(lowered.to_owned(), Entry::Taken) {
+            Some(Entry::Waiting { bytes, .. }) => {
+                self.waiting_bytes -= bytes.as_ref().map_or(0, Vec::len);
+                Some(bytes)
+            }
+            Some(Entry::Reading | Entry::Taken) | None => None,
+        }
     }
 }
 
@@ -177,12 +262,9 @@ fn outline_of(name: &str, bytes: &[u8]) -> Option<ScriptOutline> {
 
 impl<S: ScriptSource> ScriptSource for Arc<ScriptPrefetch<S>> {
     fn load(&self, name: &str) -> Option<Vec<u8>> {
-        {
-            let mut read = self.lock();
-            if let Some(bytes) = read.waiting.remove(&name.to_ascii_lowercase()) {
-                read.waiting_bytes -= bytes.as_ref().map_or(0, Vec::len);
-                return bytes;
-            }
+        let waiting = self.lock().take(&name.to_ascii_lowercase());
+        if let Some(bytes) = waiting {
+            return bytes;
         }
         self.reads_on_demand.fetch_add(1, Ordering::Relaxed);
         let started = Instant::now();
@@ -197,10 +279,10 @@ impl<S: ScriptSource> ScriptSource for Arc<ScriptPrefetch<S>> {
     }
 
     fn outline(&self, name: &str) -> Option<ScriptOutline> {
-        self.lock()
-            .outlines
-            .get(&name.to_ascii_lowercase())
-            .cloned()
+        match self.lock().scripts.get(&name.to_ascii_lowercase()) {
+            Some(Entry::Waiting { outline, .. }) => outline.clone(),
+            Some(Entry::Reading | Entry::Taken) | None => None,
+        }
     }
 }
 
@@ -265,7 +347,7 @@ mod tests {
         ]);
         let prefetch = Arc::new(ScriptPrefetch::new(files));
 
-        prefetch.read_ahead(["Child"]);
+        prefetch.read_ahead(["Child"], SCRIPT_REACH);
         let read_ahead = reads.lock().unwrap().clone();
         let child = prefetch.load("CHILD");
         let base = prefetch.load("base");
@@ -291,7 +373,7 @@ mod tests {
         ]);
         let prefetch = Arc::new(ScriptPrefetch::new(files));
 
-        prefetch.read_ahead(["A"]);
+        prefetch.read_ahead(["A"], SCRIPT_REACH);
 
         assert_eq!(*reads.lock().unwrap(), ["a", "b", "c"]);
         assert_eq!(
@@ -312,7 +394,7 @@ mod tests {
             ("Late", compiled(script("Late"))),
         ]);
         let prefetch = Arc::new(ScriptPrefetch::new(files));
-        prefetch.read_ahead(["A"]);
+        prefetch.read_ahead(["A"], SCRIPT_REACH);
 
         prefetch.load("A");
         prefetch.load("Late");
@@ -326,13 +408,57 @@ mod tests {
         let (reads, files) = counted_files(vec![("A", compiled(script("A")))]);
         let prefetch = Arc::new(ScriptPrefetch::new(files));
 
-        prefetch.read_ahead(["A", "a", "Missing"]);
-        prefetch.read_ahead(["A"]);
+        prefetch.read_ahead(["A", "a", "Missing"], SCRIPT_REACH);
+        prefetch.read_ahead(["A"], SCRIPT_REACH);
         let missing = prefetch.load("Missing");
         let later = prefetch.load("Later");
 
         assert_eq!((missing, later), (None, None));
         assert_eq!(*reads.lock().unwrap(), ["missing", "a", "later"]);
+    }
+
+    #[test]
+    fn a_script_the_machine_read_itself_is_never_read_ahead_or_followed_later() {
+        let (reads, files) =
+            counted_files(vec![("A", reaching("A", "B")), ("B", reaching("B", "C"))]);
+        let prefetch = Arc::new(ScriptPrefetch::new(files));
+        prefetch.load("A");
+
+        prefetch.read_ahead(["A"], SCRIPT_REACH);
+
+        assert_eq!(*reads.lock().unwrap(), ["a"]);
+    }
+
+    #[test]
+    fn a_waiting_script_reached_shallow_has_its_reach_followed_when_it_is_attached_itself() {
+        let (reads, files) = counted_files(vec![
+            ("Root", reaching("Root", "Mid")),
+            ("Mid", reaching("Mid", "Deep")),
+            ("Deep", reaching("Deep", "Deeper")),
+            ("Deeper", reaching("Deeper", "Deepest")),
+        ]);
+        let prefetch = Arc::new(ScriptPrefetch::new(files));
+        prefetch.read_ahead(["Root"], 1);
+
+        prefetch.read_ahead(["Mid"], SCRIPT_REACH);
+
+        assert_eq!(*reads.lock().unwrap(), ["root", "mid", "deep", "deeper"]);
+    }
+
+    #[test]
+    fn beyond_the_waiting_bytes_the_oldest_waiting_script_is_dropped_and_reading_ahead_goes_on() {
+        let big = vec![0_u8; MAX_WAITING_BYTES];
+        let (reads, files) = counted_files(vec![("Old", big.clone()), ("New", big)]);
+        let prefetch = Arc::new(ScriptPrefetch::new(files));
+        prefetch.read_ahead(["Old"], 0);
+
+        prefetch.read_ahead(["New"], 0);
+        let new = prefetch.load("New");
+        prefetch.load("Old");
+
+        assert_eq!(new.map(|bytes| bytes.len()), Some(MAX_WAITING_BYTES));
+        assert_eq!(*reads.lock().unwrap(), ["old", "new", "old"]);
+        assert_eq!(prefetch.reads_on_demand(), 1);
     }
 
     // Attack test of fix round 2 (review of 93ab71f..d0c19e8).
@@ -360,13 +486,19 @@ mod tests {
             vm.preload(name).unwrap();
         }
 
-        prefetch.read_ahead(["ObjectReference"]);
+        prefetch.read_ahead(["ObjectReference"], SCRIPT_REACH);
 
         let read = prefetch.lock();
-        let known = read.waiting.keys().filter(|name| vm.is_known(name)).count();
+        let waiting: Vec<&String> = read
+            .scripts
+            .iter()
+            .filter(|(_, entry)| matches!(entry, Entry::Waiting { .. }))
+            .map(|(name, _)| name)
+            .collect();
+        let known = waiting.iter().filter(|name| vm.is_known(name)).count();
         println!(
             "{} scripts ({} bytes) wait after reading ahead the parent every attached script has; {known} of them the machine knows already",
-            read.waiting.len(),
+            waiting.len(),
             read.waiting_bytes
         );
     }

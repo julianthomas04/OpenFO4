@@ -1542,7 +1542,7 @@ impl WorldStreamer {
         // worldspace_persistents).
         Self::spawn_persistent_prefetch(db_path, &shared, worldspace);
         if shared.scripts.available {
-            Self::spawn_enable_index_read(db_path, &shared);
+            Self::spawn_script_data_read(db_path, &shared);
         }
 
         Ok(Self {
@@ -4657,23 +4657,25 @@ impl WorldStreamer {
         }
     }
 
-    /// Reads the enable-parent index on a background thread (see `EnableIndex`). Opens its own
-    /// read-only connection from the path; a spawn or open failure leaves the index empty, and
-    /// Enable and Disable then reach no children.
-    fn spawn_enable_index_read(db_path: &str, shared: &Arc<WorkerShared>) {
+    /// On a background thread, reads ahead the scripts every placed reference's scripts extend,
+    /// then the enable-parent index (see `EnableIndex`). Opens its own read-only connection from
+    /// the path; a spawn or open failure leaves the index empty, and Enable and Disable then reach
+    /// no children.
+    fn spawn_script_data_read(db_path: &str, shared: &Arc<WorkerShared>) {
         let shared = shared.clone();
         let db_path = db_path.to_string();
         let spawned = thread::Builder::new()
-            .name("enable_index".into())
+            .name("script_data".into())
             .spawn(move || {
                 crate::utils::lower_thread_priority();
+                shared.scripts.read_reference_scripts_ahead();
                 match DbClient::new(&db_path) {
                     Ok(db) => shared.scripts.load_enable_index(&db),
                     Err(e) => error!("enable-parent index: failed to open DB: {e}"),
                 }
             });
         if let Err(e) = spawned {
-            error!("enable-parent index: failed to spawn thread: {e}");
+            error!("script data: failed to spawn thread: {e}");
         }
     }
 

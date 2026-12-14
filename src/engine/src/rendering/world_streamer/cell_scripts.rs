@@ -8,7 +8,9 @@ use std::sync::{Arc, OnceLock, RwLock};
 use crate::assets::db::DbClient;
 use crate::assets::db::placed_objects::PlacedObject;
 use crate::assets::db::scripts::{AttachedScript, EnableChildren, LinkedRef, ScriptOwner};
-use crate::assets::script_files::{InstalledScripts, ScriptPrefetch};
+use crate::assets::script_files::{
+    InstalledScripts, REFERENCE_SCRIPTS, SCRIPT_REACH, ScriptPrefetch,
+};
 use crate::papyrus::LOG_TARGET;
 
 /// The `placed_objects.object_type` prefix of placed actors.
@@ -148,6 +150,12 @@ impl ScriptData {
         }
     }
 
+    /// Reads the scripts every placed reference's scripts extend, and their parents, for the
+    /// machine to link when it starts instead of reading them on the frame thread.
+    pub(crate) fn read_reference_scripts_ahead(&self) {
+        self.prefetch.read_ahead(REFERENCE_SCRIPTS, 0);
+    }
+
     /// Reads the enable-parent index into `enable_index`; a failed read leaves it empty and is
     /// logged: Enable and Disable then reach no children.
     pub(crate) fn load_enable_index(&self, db: &DbClient) {
@@ -196,6 +204,7 @@ impl ScriptData {
                 .values()
                 .flatten()
                 .map(|script| script.name.as_str()),
+            SCRIPT_REACH,
         );
         let linked = db.get_linked_refs(&keys).unwrap_or_else(|error| {
             tracing::error!(target: LOG_TARGET, "the linked references of a cell cannot be read ({error:#}); GetLinkedRef finds none");
