@@ -296,6 +296,36 @@ const QUEST_CONDITION_VALUE_COLUMNS: &[&str] = &[
     "param3",
 ];
 
+/// The tables of the Story Manager tree.
+const STORY_MANAGER_TABLES: &[(&str, &[&str])] = &[
+    (
+        "story_manager_nodes",
+        &[
+            "form_key",
+            "editor_id",
+            "kind",
+            "parent",
+            "previous_sibling",
+            "flags",
+            "quest_flags",
+            "max_concurrent_quests",
+            "max_quests_to_run",
+            "hours_until_reset",
+            "event",
+        ],
+    ),
+    (
+        "story_manager_node_quests",
+        &["node", "ord", "quest", "flags", "hours_until_reset"],
+    ),
+];
+
+/// The condition table of the Story Manager nodes and the column it names its owner by.
+const STORY_MANAGER_CONDITION_TABLE: (&str, &str) = ("story_manager_node_conditions", "node");
+/// The installer command that fills the Story Manager tables.
+const STORY_MANAGER_TABLES_FIX: &str =
+    "esm-only --tables story_manager_nodes,story_manager_node_quests,story_manager_node_conditions";
+
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub enum ColumnGroup {
     Light,
@@ -328,6 +358,7 @@ pub enum ColumnGroup {
     Navmesh,
     CollisionLayer,
     Quest,
+    StoryManager,
     SceneQuest,
     TopicQuest,
     TopicInfo,
@@ -378,6 +409,7 @@ impl std::fmt::Display for ColumnGroup {
             Self::Navmesh => "navmesh",
             Self::CollisionLayer => "collision layer",
             Self::Quest => "quest",
+            Self::StoryManager => "Story Manager",
             Self::SceneQuest => "scene quest",
             Self::TopicQuest => "topic quest",
             Self::TopicInfo => "topic info",
@@ -580,6 +612,8 @@ pub enum SchemaError {
     PartialLoadScreenTables { missing: Vec<ColumnGroup> },
     #[error("the quest data is present in some tables but missing from {}; the database is half converted, re-run the installer", missing.join(", "))]
     PartialQuestTables { missing: Vec<&'static str> },
+    #[error("the Story Manager data is present in some tables but missing from {}; the database is half converted, re-run the installer", missing.join(", "))]
+    PartialStoryManagerTables { missing: Vec<&'static str> },
     #[error("table `{table}` has only some of its {group} columns; missing: {}", missing.join(", "))]
     PartialColumnGroup {
         group: ColumnGroup,
@@ -629,6 +663,8 @@ pub struct DbSchema {
     /// The quest, alias, location reference and placed reference type tables the quest catalog
     /// reads, all or none.
     pub quest_tables_present: bool,
+    /// The Story Manager node, node quest and node condition tables, all or none.
+    pub story_manager_tables_present: bool,
     /// `scenes.quest`, the parent quest of a scene.
     pub scene_quest_column_present: bool,
     /// `dialog_topics.quest` and `topic_infos`, which link a topic info to its quest.
@@ -826,6 +862,7 @@ impl DbSchema {
             )?,
             load_screen_columns_present: load_screen_tables_present(conn)?,
             quest_tables_present: quest_tables_present(conn)?,
+            story_manager_tables_present: story_manager_tables_present(conn)?,
             scene_quest_column_present: column_group_present(
                 conn,
                 ColumnGroup::SceneQuest,
@@ -1002,6 +1039,11 @@ impl DbSchema {
             if !self.quest_tables_present {
                 tracing::warn!(
                     "quest tables missing (database predates the quest export); no quest starts and quest conditions read as unknown. Fix: run the installer with `{QUEST_TABLES_FIX}`"
+                );
+            }
+            if !self.story_manager_tables_present {
+                tracing::warn!(
+                    "Story Manager tables missing (database predates the Story Manager export); no story event starts a quest. Fix: run the installer with `{STORY_MANAGER_TABLES_FIX}`"
                 );
             }
             if !self.scene_quest_column_present {
@@ -1254,33 +1296,76 @@ fn load_screen_tables_present(conn: &Connection) -> anyhow::Result<bool> {
     }
 }
 
-/// Whether every quest catalog table is complete. Absent everywhere is a database from before the
-/// export; a mix means a half converted database.
+/// Which of a group of tables the database has, each judged by its columns.
+struct TableCensus {
+    any_present: bool,
+    missing: Vec<&'static str>,
+}
+
+impl TableCensus {
+    /// Absent everywhere is a database from before the export; a mix means a half converted
+    /// database, which `partial` names as an error.
+    fn complete(
+        self,
+        partial: impl FnOnce(Vec<&'static str>) -> SchemaError,
+    ) -> anyhow::Result<bool> {
+        if !self.any_present || self.missing.is_empty() {
+            Ok(self.missing.is_empty())
+        } else {
+            Err(partial(self.missing).into())
+        }
+    }
+}
+
+fn census(
+    conn: &Connection,
+    group: ColumnGroup,
+    tables: impl IntoIterator<Item = (&'static str, Vec<&'static str>)>,
+) -> anyhow::Result<TableCensus> {
+    let mut census = TableCensus {
+        any_present: false,
+        missing: Vec::new(),
+    };
+    for (table, columns) in tables {
+        if column_group_present(conn, group, table, &columns)? {
+            census.any_present = true;
+        } else {
+            census.missing.push(table);
+        }
+    }
+    Ok(census)
+}
+
+/// The condition table's owner column followed by the columns every condition table has.
+fn condition_table(
+    (table, owner): (&'static str, &'static str),
+) -> (&'static str, Vec<&'static str>) {
+    let columns = std::iter::once(owner)
+        .chain(QUEST_CONDITION_VALUE_COLUMNS.iter().copied())
+        .collect();
+    (table, columns)
+}
+
+/// Whether every quest catalog table is complete.
 fn quest_tables_present(conn: &Connection) -> anyhow::Result<bool> {
-    let condition_tables = QUEST_CONDITION_TABLES.iter().map(|&(table, owner)| {
-        let columns: Vec<&'static str> = std::iter::once(owner)
-            .chain(QUEST_CONDITION_VALUE_COLUMNS.iter().copied())
-            .collect();
-        (table, columns)
-    });
     let tables = QUEST_TABLES
         .iter()
         .map(|&(table, columns)| (table, columns.to_vec()))
-        .chain(condition_tables);
-    let mut any_present = false;
-    let mut missing = Vec::new();
-    for (table, columns) in tables {
-        if column_group_present(conn, ColumnGroup::Quest, table, &columns)? {
-            any_present = true;
-        } else {
-            missing.push(table);
-        }
-    }
-    if !any_present || missing.is_empty() {
-        Ok(missing.is_empty())
-    } else {
-        Err(SchemaError::PartialQuestTables { missing }.into())
-    }
+        .chain(QUEST_CONDITION_TABLES.iter().copied().map(condition_table));
+    census(conn, ColumnGroup::Quest, tables)?
+        .complete(|missing| SchemaError::PartialQuestTables { missing })
+}
+
+/// Whether every Story Manager table is complete.
+fn story_manager_tables_present(conn: &Connection) -> anyhow::Result<bool> {
+    let tables = STORY_MANAGER_TABLES
+        .iter()
+        .map(|&(table, columns)| (table, columns.to_vec()))
+        .chain(std::iter::once(condition_table(
+            STORY_MANAGER_CONDITION_TABLE,
+        )));
+    census(conn, ColumnGroup::StoryManager, tables)?
+        .complete(|missing| SchemaError::PartialStoryManagerTables { missing })
 }
 
 fn column_group_present(

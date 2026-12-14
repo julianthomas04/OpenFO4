@@ -2,6 +2,7 @@
 
 use crate::assets::db::conditions::{Condition, ConditionParam};
 
+use super::event_data::{EventMember, RUN_ON_EVENT_DATA, member_name};
 use super::{ConditionContext, ConditionError, PLAYER_REF, bad_parameter, flag_value};
 
 /// The reference or location a condition runs on, or that a parameter names.
@@ -19,6 +20,11 @@ pub trait RunOn {
     /// What the alias of the quest the conditions belong to holds; `None` when it holds nothing
     /// or several references.
     fn alias(&self, alias_id: u32) -> Option<Subject<'_>>;
+    /// What the event being dispatched holds in the member with these two characters (`R1`,
+    /// `L2`, `K1`...); `None` where there is no event or the member name is none the event knows.
+    fn event_member(&self, _member: [u8; 2]) -> Option<EventMember<'_>> {
+        None
+    }
 }
 
 /// Nothing bound: the subject is the player, as for load screens, music and quest log entries.
@@ -78,6 +84,18 @@ pub(super) fn run_on_target<'a>(
             .and_then(|alias| u32::try_from(alias).ok())
             .and_then(|alias| run_on.alias(alias))
             .ok_or_else(missing),
+        RUN_ON_EVENT_DATA => {
+            let member = condition
+                .param3
+                .and_then(|packed| u16::try_from(packed).ok())
+                .map(|packed| member_name(u32::from(packed) << 16))
+                .and_then(|name| run_on.event_member(name));
+            match member {
+                Some(EventMember::Reference(reference)) => Ok(Subject::Reference(reference)),
+                Some(EventMember::Location(location)) => Ok(Subject::Location(location)),
+                _ => Err(missing()),
+            }
+        }
         _ => Err(missing()),
     }
 }

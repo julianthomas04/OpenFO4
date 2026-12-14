@@ -14,5 +14,7 @@ mod lifecycle;
 mod natives;
 mod objectives;
 mod real_install;
+mod real_story;
 mod seam;
 mod stages;
+mod story;

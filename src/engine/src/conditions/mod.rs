@@ -10,6 +10,7 @@ use crate::assets::db::conditions::{Comparand, CompareOp, Condition};
 #[cfg(test)]
 mod attack_subject;
 mod context;
+mod event_data;
 mod subject;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
@@ -18,6 +19,7 @@ pub use context::{
     ConditionContext, FreshWorldContext, GAME_DAYS_PASSED_EDITOR_ID, GAME_HOUR_EDITOR_ID, GameTime,
     GlobalEntry, PLAYER_BASE, PLAYER_REF, global_entries,
 };
+pub use event_data::{EventMember, GET_EVENT_DATA};
 pub use subject::{
     GET_DEAD, GET_IN_FACTION, GET_IS_ID, GET_IS_RACE, GET_IS_SEX, GET_IS_VOICE_TYPE,
     GET_VM_SCRIPT_VARIABLE, HAS_KEYWORD, HAS_REF_TYPE, IS_LINKED_TO, LOCATION_HAS_KEYWORD,
@@ -59,6 +61,8 @@ pub enum ConditionError {
     },
     #[error("condition compares against the unknown global {0}")]
     UnknownGlobal(String),
+    #[error("GetEventData function {function} on event member {member} has no answer")]
+    EventDataUnanswered { function: u32, member: String },
     #[error("condition function {function} reads script variable {variable}, which has no answer")]
     ScriptVariableUnanswered { function: u16, variable: String },
     /// The run-on value names nothing bound, or something of the wrong kind for the function.
@@ -148,6 +152,9 @@ fn function_value(
         return value;
     }
     let function = condition.function;
+    if function == GET_EVENT_DATA {
+        return event_data::value(condition, ctx, run_on);
+    }
     if let Some(reference) = other_reference(condition, run_on)? {
         return match function {
             GET_IN_CELL => flag_value(

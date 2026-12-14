@@ -10,7 +10,7 @@ use super::errors::{
     AliasError, GlobalError, InstanceGlobalError, ObjectiveError, OwnerLookupError, QuestError,
     ResetError, ResetOutcome, ResolveError, StageError, StartError, StartOutcome,
 };
-use super::events::{QuestEventRecord, QuestNotice};
+use super::events::{QuestEventRecord, QuestNotice, StoryEvent, StoryEventCode};
 use super::facts::RefTypes;
 use super::keys::{
     AliasKey, AliasKind, LocationKey, QuestKey, RefKey, RefScriptType, ScriptObject,
@@ -21,8 +21,10 @@ use super::rules;
 use super::script_vars::ScriptContext;
 use super::seam::QuestStateView;
 use super::state::QuestState;
+use super::story::{StoryError, StoryOutcome, StoryReport};
 use super::world_facts::WorldFacts;
 use crate::assets::db::quests::QuestCatalog;
+use crate::assets::db::story_manager::StoryManagerTree;
 use crate::sim::SimWorld;
 use crate::sim::globals::GlobalStore;
 
@@ -50,6 +52,12 @@ impl SimWorld {
     pub fn install_quests(&mut self, catalog: Arc<QuestCatalog>, ref_types: RefTypes) {
         self.quests.install(catalog);
         self.ref_types = ref_types;
+    }
+
+    /// Replaces the Story Manager tree and forgets what earlier story events started. Without
+    /// one no story event starts a quest.
+    pub fn install_story_manager(&mut self, tree: Arc<StoryManagerTree>) {
+        self.quests.install_story_manager(tree);
     }
 
     /// Replaces what alias fills and quest conditions know about the world's references,
@@ -80,6 +88,57 @@ impl SimWorld {
             tracing::info!("quests: new game: {count} quests did not start: {cause}");
         }
         failures
+    }
+
+    /// `Keyword.SendStoryEvent`: raises a script story event (`SCPT`) with the keyword, an
+    /// optional location and two optional references and two integers, and starts the quests the
+    /// Story Manager picks. `SendStoryEventAndWait` answers whether any started, until measured.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the frozen seam signature of `Keyword.SendStoryEvent`"
+    )]
+    pub fn send_story_event(
+        &mut self,
+        keyword: &str,
+        location: Option<&LocationKey>,
+        ref1: Option<&ScriptRef>,
+        ref2: Option<&ScriptRef>,
+        value1: i32,
+        value2: i32,
+        scripts: &ScriptContext<'_>,
+    ) -> Result<StoryOutcome, StoryError> {
+        let event = StoryEvent {
+            code: StoryEventCode(*b"SCPT"),
+            r1: ref1.cloned(),
+            r2: ref2.cloned(),
+            l1: location.cloned(),
+            l2: None,
+            k1: Some(keyword.to_owned()),
+            f1: None,
+            v1: Some(value1),
+            v2: Some(value2),
+        };
+        self.raise_story_event(&event, scripts)
+            .map(|report| report.outcome())
+    }
+
+    /// Raises any story event: the engine hooks and the debug switch. What stopped each node of
+    /// the walk is in the report.
+    pub fn raise_story_event(
+        &mut self,
+        event: &StoryEvent,
+        scripts: &ScriptContext<'_>,
+    ) -> Result<StoryReport, StoryError> {
+        let report = self
+            .quests
+            .raise_story_event(event, &world!(self), scripts)?;
+        tracing::debug!(
+            "quests: story event {}: {} started, {} stopped",
+            String::from_utf8_lossy(&event.code.0),
+            report.started.len(),
+            report.blocked.len()
+        );
+        Ok(report)
     }
 
     /// The quest with this editor id, case-insensitive.

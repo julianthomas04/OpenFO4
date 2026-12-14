@@ -20,6 +20,7 @@ mod script_vars;
 mod seam;
 mod stages;
 mod state;
+mod story;
 mod text;
 #[cfg(test)]
 mod test_support;
@@ -52,6 +53,7 @@ pub use player_view::QuestTarget;
 pub use script_vars::{NoScriptVariables, ScriptContext, ScriptVariables};
 pub use seam::QuestStateView;
 pub use state::AliasContent;
+pub use story::{Blocked, BlockedBy, StoryError, StoryOutcome, StoryReport};
 pub use world_facts::WorldFacts;
 
 use crate::assets::db::quests::{Quest, QuestCatalog};
@@ -62,6 +64,7 @@ use conditions::QuestConditionView;
 use events::EventSink;
 use fill::{AliasFiller, DataFiller};
 use state::{AliasEffects, QuestState, Reservations};
+use story::StoryState;
 
 /// The state beside the quests that conditions and fills read.
 pub(crate) struct WorldInputs<'a> {
@@ -88,6 +91,8 @@ pub(crate) struct QuestSystem {
     /// Log entries with a condition that could not be answered, which counted as not passed,
     /// with the latest reason.
     unanswered_entries: BTreeMap<LogEntryId, ConditionError>,
+    /// The Story Manager tree and what its events started.
+    story: StoryState,
 }
 
 impl Default for QuestSystem {
@@ -108,6 +113,7 @@ impl QuestSystem {
             filler,
             editor_ids: HashMap::new(),
             unanswered_entries: BTreeMap::new(),
+            story: StoryState::default(),
         }
     }
 
@@ -134,6 +140,7 @@ impl QuestSystem {
         self.reservations = Reservations::default();
         self.effects = AliasEffects::default();
         self.unanswered_entries.clear();
+        self.story.forget_history();
         self.catalog = catalog;
     }
 

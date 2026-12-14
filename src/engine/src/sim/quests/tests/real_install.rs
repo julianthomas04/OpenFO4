@@ -137,8 +137,8 @@ fn assert_event_order(catalog: &QuestCatalog, events: &[QuestEvent]) {
 }
 
 /// The world as the installation holds it.
-struct RealWorld {
-    catalog: Arc<QuestCatalog>,
+pub(super) struct RealWorld {
+    pub(super) catalog: Arc<QuestCatalog>,
     globals: GlobalStore,
     facts: RefTypes,
     world: WorldFacts,
@@ -146,7 +146,7 @@ struct RealWorld {
 }
 
 impl RealWorld {
-    fn load() -> Self {
+    pub(super) fn load() -> Self {
         let db = installed_database();
         let catalog = Arc::new(
             db.get_quest_catalog()
@@ -168,7 +168,7 @@ impl RealWorld {
         }
     }
 
-    fn inputs(&self) -> WorldInputs<'_> {
+    pub(super) fn inputs(&self) -> WorldInputs<'_> {
         WorldInputs {
             globals: &self.globals,
             clock: &self.clock,

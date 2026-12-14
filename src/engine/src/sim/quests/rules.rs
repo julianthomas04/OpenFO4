@@ -1,12 +1,13 @@
 //! Every quest rule the data does not settle, one function each. Each body is the first reading;
 //! each is to measure against vanilla, and a measurement changes only the body.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use super::events::ObjectiveFlags;
 use super::keys::{RefKey, ScriptRef};
 use super::world_facts::Space;
 use crate::assets::db::quests::{LocationRefList, LogEntry, Quest, QuestCatalog};
+use crate::assets::db::story_manager::{NodeQuest, StoryNode};
 use crate::sim::globals::ClockGlobal;
 
 /// What `Start()` on a running quest answers.
@@ -351,4 +352,122 @@ pub(crate) fn template_actor<'a>(
 /// reading: no; 639 of the NPC faction rows have a negative rank.
 pub(crate) fn faction_member(rank: i64) -> bool {
     rank >= 0
+}
+
+// The Story Manager rules. The data stores the flags and numbers; what they do is not in it.
+
+/// To measure: whether `Random` on a node puts its children, or a quest node's quests, in uniform
+/// random order. First reading: yes, a Fisher-Yates shuffle of the whole list; without the flag
+/// the order is the sibling or record order.
+pub(crate) fn random_order<T>(random: bool, items: &mut [T], mut roll: impl FnMut(usize) -> usize) {
+    if !random {
+        return;
+    }
+    for last in (1..items.len()).rev() {
+        items.swap(last, roll(last + 1));
+    }
+}
+
+/// To measure: whether a quest started below a node uses up the event, so that the nodes after it
+/// are not tried. First reading: it does unless the quest node has `SharesEvent`.
+pub(crate) fn start_consumes_event(node: &StoryNode) -> bool {
+    !node.shares_event()
+}
+
+/// To measure: how many quests a quest node starts for one event. First reading: the node's
+/// `max_quests_to_run` when `NumQuestsToRun` is set, else one.
+pub(crate) fn quests_to_run(node: &StoryNode) -> usize {
+    if node.has_num_quests_to_run() {
+        node.max_quests_to_run as usize
+    } else {
+        1
+    }
+}
+
+/// The quests a quest node may start next, and whether this pool begins a new round.
+pub(crate) struct RepeatPool<'a> {
+    pub(crate) quests: Vec<&'a NodeQuest>,
+    pub(crate) new_round: bool,
+}
+
+/// To measure: what `DoAllBeforeRepeating` does. First reading: a quest the node has started is
+/// not offered again until every quest of the node has been started once, which begins a new
+/// round. Without the flag every quest is always offered.
+pub(crate) fn repeat_pool<'a>(
+    node: &'a StoryNode,
+    started_this_round: &BTreeSet<String>,
+) -> RepeatPool<'a> {
+    if !node.do_all_before_repeating() {
+        return RepeatPool {
+            quests: node.quests.iter().collect(),
+            new_round: false,
+        };
+    }
+    let remaining: Vec<&NodeQuest> = node
+        .quests
+        .iter()
+        .filter(|entry| !started_this_round.contains(&entry.quest))
+        .collect();
+    if remaining.is_empty() {
+        return RepeatPool {
+            quests: node.quests.iter().collect(),
+            new_round: true,
+        };
+    }
+    RepeatPool {
+        quests: remaining,
+        new_round: false,
+    }
+}
+
+/// To measure: whether a node's limit on concurrent quests is reached. First reading: when the
+/// limit is not 0 and that many quests started through the node or below it are running.
+pub(crate) fn concurrent_limit_reached(max_concurrent: u32, running: usize) -> bool {
+    max_concurrent != 0 && running >= max_concurrent as usize
+}
+
+/// To measure: the unit of the stored reset hours (game hours or real hours). First reading: game
+/// hours, as the stored values 24, 288, 576 and 4320 are whole days.
+pub(crate) fn reset_in_game_hours(stored: f32) -> f64 {
+    f64::from(stored)
+}
+
+/// To measure: from when the reset hours count, and which value applies. First reading: from the
+/// game time the node last started the quest, with the quest's own value before the node's; with
+/// neither, a start is never held back.
+pub(crate) fn reset_elapsed(
+    last_start: Option<f64>,
+    quest_hours: Option<f32>,
+    node_hours: Option<f32>,
+    now: f64,
+) -> bool {
+    let (Some(last_start), Some(stored)) = (last_start, quest_hours.or(node_hours)) else {
+        return true;
+    };
+    now >= last_start + reset_in_game_hours(stored)
+}
+
+/// To measure: whether the quest's own event conditions (`quest_event_conditions`) are checked when
+/// a story event starts it, with the player as subject. First reading: yes.
+pub(crate) fn quest_event_conditions_apply() -> bool {
+    true
+}
+
+/// To measure: whether a story start of a quest that already runs counts as a start. First
+/// reading: no, the quest is skipped.
+pub(crate) fn running_quest_counts_as_started() -> bool {
+    false
+}
+
+/// To measure: whether an event member the event does not carry (no location, no second
+/// reference) reads as the null form, so that `GetEventData` answers 0 for it. First reading: no,
+/// the condition stays unanswered.
+pub(crate) fn absent_event_member_reads_as_nothing() -> bool {
+    false
+}
+
+/// To measure: whether `WarnIfNoChildQuestStarted` does more than log. First reading: it only
+/// logs, when the walk of the node started nothing.
+pub(crate) fn warns_when_no_child_quest_started(node: &StoryNode) -> bool {
+    node.warns_if_no_child_quest_started()
 }

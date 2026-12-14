@@ -16,6 +16,7 @@ use super::{
 };
 use crate::assets::db::DbClient;
 use crate::assets::db::quests::QuestCatalog;
+use crate::assets::db::story_manager::StoryManagerTree;
 use crate::assets::db::teleports::TeleportRecord;
 use crate::game_flow::{SpawnLocation, StartMode, spawn_locations::resolve_spawn_locations};
 use crate::sim::{GlobalStore, RefTypes, WorldFacts};
@@ -38,6 +39,8 @@ pub(super) struct StartupDbReads {
     pub buoyancy_table: Option<MaterialBuoyancy>,
     /// `None` for a database without the quest tables or one that failed to load.
     pub quest_catalog: Option<QuestCatalog>,
+    /// `None` for a database without the Story Manager tables or one that failed to load.
+    pub story_manager: Option<StoryManagerTree>,
     pub globals: GlobalStore,
     pub ref_types: RefTypes,
     pub world_facts: WorldFacts,
@@ -62,6 +65,7 @@ impl StartupDbReads {
         let refusal_texts = refusal_texts::load(&db)?;
         let too_heavy_text = load_too_heavy_text(&db)?;
         let quest_catalog = Self::load_quest_catalog(&db);
+        let story_manager = Self::load_story_manager(&db);
         let world_facts = Self::load_world_facts(&db, quest_catalog.as_ref());
         let entrance_distances =
             EntranceDistances::load(&db).map_err(StartupError::WalkInSettings)?;
@@ -81,6 +85,7 @@ impl StartupDbReads {
             player_movement: Self::load_player_movement(db_path),
             buoyancy_table: material_buoyancy_table(db_path),
             quest_catalog,
+            story_manager,
             globals: Self::load_globals(&db),
             ref_types: Self::load_ref_types(&db),
             world_facts,
@@ -91,6 +96,13 @@ impl StartupDbReads {
     fn load_quest_catalog(db: &DbClient) -> Option<QuestCatalog> {
         db.get_quest_catalog().unwrap_or_else(|error| {
             tracing::warn!("quest catalog not loaded ({error:#}); no quest can start");
+            None
+        })
+    }
+
+    fn load_story_manager(db: &DbClient) -> Option<StoryManagerTree> {
+        db.get_story_manager_tree().unwrap_or_else(|error| {
+            tracing::warn!("Story Manager not loaded ({error:#}); no story event starts a quest");
             None
         })
     }
