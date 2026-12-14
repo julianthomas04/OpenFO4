@@ -8,6 +8,8 @@
 //! 5.0    look 90 0 1.0       # right and up in degrees, spread evenly over 1.0 s
 //! 7.0    angle z 180         # absolute heading, as `player.setangle z`
 //! 7.0    angle x 0           # absolute pitch, positive looks down, as `player.setangle x`
+//! 7.5    pointer 960 540     # cursor position in window pixels
+//! 7.6    wheel 3             # mouse-wheel notches, positive up, may be fractional or negative
 //! 8.0    record start        # every rendered frame until `record stop` is written
 //! 9.0    screenshot after_turn
 //! 10.0   record stop
@@ -56,6 +58,16 @@ pub enum Event {
     Angle {
         axis: AngleAxis,
         degrees: f64,
+    },
+    /// One mouse-wheel event of `lines` notches, positive away from the user.
+    Wheel {
+        lines: f64,
+    },
+    /// The cursor at `x`, `y` in window pixels, which are capture pixels: the window is as large
+    /// as the capture.
+    Pointer {
+        x: f64,
+        y: f64,
     },
     Record(RecordEdge),
     Screenshot(String),
@@ -126,7 +138,7 @@ impl fmt::Display for LineProblem {
             }
             Self::UnknownEvent(name) => write!(
                 f,
-                "unknown event {name:?}; expected key, look, angle, record, screenshot or end"
+                "unknown event {name:?}; expected key, look, angle, wheel, pointer, record, screenshot or end"
             ),
             Self::Usage(usage) => write!(f, "usage: <seconds> {usage}"),
             Self::BadNumber(text) => write!(f, "{text:?} is not a finite number"),
@@ -152,6 +164,8 @@ impl fmt::Display for LineProblem {
 const KEY_USAGE: &str = "key <KeyCode name> down|up";
 const LOOK_USAGE: &str = "look <right degrees> <up degrees> <over seconds>";
 const ANGLE_USAGE: &str = "angle x|z <degrees>";
+const WHEEL_USAGE: &str = "wheel <non-zero notches, positive up>";
+const POINTER_USAGE: &str = "pointer <x pixels> <y pixels>";
 const RECORD_USAGE: &str = "record start|stop";
 const SCREENSHOT_USAGE: &str = "screenshot <name>";
 const END_USAGE: &str = "end";
@@ -219,7 +233,10 @@ impl Validation {
                 }
                 self.ended = true;
             }
-            Event::Look { .. } | Event::Angle { .. } => {}
+            Event::Look { .. }
+            | Event::Angle { .. }
+            | Event::Wheel { .. }
+            | Event::Pointer { .. } => {}
         }
         Ok(())
     }
@@ -268,6 +285,8 @@ fn parse_line(content: &str) -> Result<TimedEvent, LineProblem> {
         "key" => parse_key(&args)?,
         "look" => parse_look(&args)?,
         "angle" => parse_angle(&args)?,
+        "wheel" => parse_wheel(&args)?,
+        "pointer" => parse_pointer(&args)?,
         "record" => parse_record(&args)?,
         "screenshot" => parse_screenshot(&args)?,
         "end" if args.is_empty() => Event::End,
@@ -317,6 +336,27 @@ fn parse_angle(args: &[&str]) -> Result<Event, LineProblem> {
     Ok(Event::Angle {
         axis,
         degrees: parse_number(degrees)?,
+    })
+}
+
+fn parse_wheel(args: &[&str]) -> Result<Event, LineProblem> {
+    let [lines] = args else {
+        return Err(LineProblem::Usage(WHEEL_USAGE));
+    };
+    let lines = parse_number(lines)?;
+    if lines == 0.0 {
+        return Err(LineProblem::Usage(WHEEL_USAGE));
+    }
+    Ok(Event::Wheel { lines })
+}
+
+fn parse_pointer(args: &[&str]) -> Result<Event, LineProblem> {
+    let [x, y] = args else {
+        return Err(LineProblem::Usage(POINTER_USAGE));
+    };
+    Ok(Event::Pointer {
+        x: parse_number(x)?,
+        y: parse_number(y)?,
     })
 }
 
@@ -583,6 +623,79 @@ mod tests {
         assert_eq!(
             problem_of("0 jump").1,
             LineProblem::UnknownEvent("jump".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_wheel_line_reads_signed_and_fractional_notches() {
+        let parsed = timeline("1 wheel 3\n2 wheel -1\n3 wheel 0.5\n4 end").unwrap();
+        let notches: Vec<f64> = parsed
+            .events()
+            .iter()
+            .filter_map(|timed| match timed.event {
+                Event::Wheel { lines } => Some(lines),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(notches, [3.0, -1.0, 0.5]);
+    }
+
+    #[test]
+    fn a_wheel_line_needs_exactly_one_non_zero_finite_number() {
+        assert_eq!(problem_of("0 wheel 0").1, LineProblem::Usage(WHEEL_USAGE));
+        assert_eq!(problem_of("0 wheel -0").1, LineProblem::Usage(WHEEL_USAGE));
+        assert_eq!(problem_of("0 wheel").1, LineProblem::Usage(WHEEL_USAGE));
+        assert_eq!(problem_of("0 wheel 1 2").1, LineProblem::Usage(WHEEL_USAGE));
+        assert_eq!(
+            problem_of("0 wheel up").1,
+            LineProblem::BadNumber("up".to_owned())
+        );
+        assert_eq!(
+            problem_of("0 wheel inf").1,
+            LineProblem::BadNumber("inf".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_pointer_line_reads_a_window_position() {
+        let parsed = timeline("1 pointer 960 540.5\n2 pointer 0 0\n3 end").unwrap();
+        let positions: Vec<(f64, f64)> = parsed
+            .events()
+            .iter()
+            .filter_map(|timed| match timed.event {
+                Event::Pointer { x, y } => Some((x, y)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(positions, [(960.0, 540.5), (0.0, 0.0)]);
+    }
+
+    #[test]
+    fn a_pointer_line_needs_exactly_two_finite_numbers() {
+        assert_eq!(
+            problem_of("0 pointer 1").1,
+            LineProblem::Usage(POINTER_USAGE)
+        );
+        assert_eq!(
+            problem_of("0 pointer 1 2 3").1,
+            LineProblem::Usage(POINTER_USAGE)
+        );
+        assert_eq!(
+            problem_of("0 pointer left 2").1,
+            LineProblem::BadNumber("left".to_owned())
+        );
+        assert_eq!(
+            problem_of("0 pointer 1 nan").1,
+            LineProblem::BadNumber("nan".to_owned())
+        );
+    }
+
+    #[test]
+    fn the_unknown_event_message_lists_the_wheel_and_the_pointer() {
+        let message = problem_of("0 jump").1.to_string();
+        assert!(
+            message.contains("wheel") && message.contains("pointer"),
+            "{message}"
         );
     }
 }

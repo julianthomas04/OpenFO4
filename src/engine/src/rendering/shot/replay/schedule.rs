@@ -10,6 +10,8 @@ use super::timeline::{AngleAxis, Event, RecordEdge, TimedEvent, Timeline};
 pub enum Action {
     Key { code: KeyCode, pressed: bool },
     Angle { axis: AngleAxis, degrees: f64 },
+    Wheel { lines: f64 },
+    Pointer { x: f64, y: f64 },
     Record(RecordEdge),
     Screenshot(String),
     End,
@@ -101,6 +103,8 @@ impl Scheduler {
                     axis: *axis,
                     degrees: *degrees,
                 },
+                Event::Wheel { lines } => Action::Wheel { lines: *lines },
+                Event::Pointer { x, y } => Action::Pointer { x: *x, y: *y },
                 Event::Record(edge) => Action::Record(*edge),
                 Event::Screenshot(name) => Action::Screenshot(name.clone()),
                 Event::End => {
@@ -223,6 +227,22 @@ mod tests {
         schedule.advance_to(0.9);
         let frame = schedule.advance_to(1.1);
         assert!(close(frame.look_right_deg, 10.0), "{frame:?}");
+    }
+
+    #[test]
+    fn a_wheel_and_a_pointer_move_come_as_instant_actions_in_timeline_order() {
+        let mut schedule = scheduler("1 pointer 10 20\n1 wheel -2.5\n1.5 wheel 1\n9 end");
+        assert_eq!(
+            schedule.advance_to(1.2).actions,
+            [
+                Action::Pointer { x: 10.0, y: 20.0 },
+                Action::Wheel { lines: -2.5 }
+            ]
+        );
+        assert_eq!(
+            schedule.advance_to(1.5).actions,
+            [Action::Wheel { lines: 1.0 }]
+        );
     }
 
     #[test]

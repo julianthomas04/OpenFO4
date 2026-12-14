@@ -1,6 +1,8 @@
 //! The engine side of the replay: feeds each frame's input through the paths real input takes and
 //! hands rendered frames to the recorder.
 
+use winit::dpi::PhysicalPosition;
+use winit::event::{DeviceId, MouseScrollDelta, TouchPhase, WindowEvent};
 use winit::keyboard::KeyCode;
 
 use super::key_names::key_name;
@@ -11,6 +13,21 @@ use crate::bethesda_space::yaw_from_rotation_z;
 use crate::rendering::State;
 use crate::rendering::frame_capture::FrameReadback;
 use crate::rendering::shot::{Progress, ShotError};
+
+fn wheel_event(lines: f32) -> WindowEvent {
+    WindowEvent::MouseWheel {
+        device_id: DeviceId::dummy(),
+        delta: MouseScrollDelta::LineDelta(0.0, lines),
+        phase: TouchPhase::Moved,
+    }
+}
+
+fn pointer_event(x: f64, y: f64) -> WindowEvent {
+    WindowEvent::CursorMoved {
+        device_id: DeviceId::dummy(),
+        position: PhysicalPosition::new(x, y),
+    }
+}
 
 impl State {
     fn replay_mut(&mut self) -> Option<&mut Replay> {
@@ -73,6 +90,14 @@ impl State {
                     };
                     self.log_replay_event(now_s, "angle", &format!("{axis_name} {degrees}"))?;
                 }
+                Action::Wheel { lines } => {
+                    self.inject_wheel(lines as f32);
+                    self.log_replay_event(now_s, "wheel", &lines.to_string())?;
+                }
+                Action::Pointer { x, y } => {
+                    self.inject_pointer(x, y);
+                    self.log_replay_event(now_s, "pointer", &format!("{x} {y}"))?;
+                }
                 Action::Record(RecordEdge::Start) => {
                     let name = self.replay_recorder()?.start_segment()?;
                     self.log_replay_event(now_s, "segment_start", &name)?;
@@ -128,6 +153,32 @@ impl State {
             self.flush_pipboy_actions();
         } else {
             self.handle_key(code, pressed, false, false);
+        }
+    }
+
+    /// One wheel event as the window delivers it: to the Pip-Boy while it is open, else to the
+    /// menus.
+    fn inject_wheel(&mut self, lines: f32) {
+        if !self.offer_to_pipboy(&wheel_event(lines)) {
+            self.handle_wheel(lines);
+        }
+    }
+
+    /// The cursor moved to `x`, `y` window pixels as the window reports it.
+    fn inject_pointer(&mut self, x: f64, y: f64) {
+        if !self.offer_to_pipboy(&pointer_event(x, y)) {
+            self.handle_pointer_moved(x, y);
+        }
+    }
+
+    /// The Pip-Boy's share of a window event: it takes the event while open and only observes the
+    /// cursor while closed. Returns whether it consumed the event.
+    fn offer_to_pipboy(&mut self, event: &WindowEvent) -> bool {
+        if self.pipboy_open() {
+            self.handle_pipboy_event(event)
+        } else {
+            self.observe_pipboy_event(event);
+            false
         }
     }
 
@@ -220,5 +271,55 @@ impl State {
         if let Some(shot) = self.shot.as_mut() {
             shot.progress = Progress::Failed(ShotError::Replay(error));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use egui::Pos2;
+    use winit::event::{MouseScrollDelta, WindowEvent};
+
+    use super::{pointer_event, wheel_event};
+    use crate::rendering::pipboy::input::{InputTranslator, ShellInput};
+    use crate::rendering::pipboy::stage::StageFit;
+    use crate::rendering::pipboy::tab::NavInput;
+
+    fn fit() -> StageFit {
+        StageFit {
+            scale: 2.0,
+            origin_px: Pos2::new(100.0, 0.0),
+        }
+    }
+
+    #[test]
+    fn the_wheel_event_carries_its_lines_as_the_window_delivers_a_notch() {
+        let WindowEvent::MouseWheel { delta, .. } = wheel_event(-2.5) else {
+            panic!("not a wheel event");
+        };
+        assert_eq!(delta, MouseScrollDelta::LineDelta(0.0, -2.5));
+    }
+
+    #[test]
+    fn the_pip_boy_scrolls_by_a_replayed_wheel_as_by_a_real_notch() {
+        let mut translator = InputTranslator::default();
+        let translated = translator.translate(&wheel_event(3.0), fit());
+        assert!(translated.consumed);
+        assert_eq!(
+            translated.inputs,
+            [ShellInput::Nav(NavInput::Scrolled(3.0))]
+        );
+    }
+
+    #[test]
+    fn the_pip_boy_sees_a_replayed_pointer_at_its_window_pixels() {
+        let mut translator = InputTranslator::default();
+        let translated = translator.translate(&pointer_event(300.0, 40.0), fit());
+        assert!(translated.consumed);
+        assert_eq!(
+            translated.inputs,
+            [ShellInput::Nav(NavInput::PointerMoved(Pos2::new(
+                100.0, 20.0
+            )))]
+        );
     }
 }
