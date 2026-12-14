@@ -167,7 +167,8 @@ fn deactivate_all(sub: &mut Ctx<'_>) {
 }
 
 /// Stops the oldest `count` graphs blending out, and puts back the variables the current graph
-/// does not declare, which they may have written.
+/// does not declare, which they may have written. Graphs that go on blending out read the
+/// variables they declare live, so those keep their values.
 fn drop_outgoing(ctx: &mut Ctx<'_>, id: NodeId, count: usize) {
     let count = count.min(swap_state(ctx, id).outgoing.len());
     if count == 0 {
@@ -183,7 +184,18 @@ fn drop_outgoing(ctx: &mut Ctx<'_>, id: NodeId, count: usize) {
     let Some(resets) = swap.current_resets.clone() else {
         return;
     };
-    for &(variable, initial) in resets.iter() {
+    let declared_by_remaining = |variable: VariableId| {
+        swap.outgoing.iter().any(|outgoing| {
+            let declared = &outgoing.graph.behavior.declared_variables;
+            declared.binary_search(&variable).is_ok()
+        })
+    };
+    let resets: Vec<_> = resets
+        .iter()
+        .copied()
+        .filter(|&(variable, _)| !declared_by_remaining(variable))
+        .collect();
+    for (variable, initial) in resets {
         if let Err(error) = ctx.vars.set_variable(variable, initial) {
             ctx.warn_node(id, "swap-reset", || {
                 format!(

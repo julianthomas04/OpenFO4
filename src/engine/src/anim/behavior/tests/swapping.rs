@@ -618,6 +618,49 @@ fn bare_graph(file: &str) -> BehaviorFile {
     graph.file(clip)
 }
 
+const LEVELED: &str = "Behaviors\\Leveled.hkx";
+
+/// A graph whose pose is `Level` (x = 0 to 100), a variable `weapon_graph` does not declare.
+fn leveled_graph(file: &str) -> BehaviorFile {
+    let mut graph = Graph::new(file);
+    let level = graph.variable("Level", "real", json!(0.0));
+    let blender = level_blend(&mut graph, level, vec![]);
+    graph.file(blender)
+}
+
+/// The graph that stays and the graphs blending out under it: the variables the graph that
+/// stays does not declare go back to their initial values when an older graph ends, but not
+/// those a graph still blending out declares, which it reads live. `Level` (50 in every tick)
+/// drives the middle graph's pose, which is 0.75 of the pose when the oldest graph ends.
+#[test]
+fn an_older_graph_ending_leaves_the_variables_a_graph_still_blending_out_declares() {
+    const BARE: &str = "Behaviors\\Bare.hkx";
+    let mut behaviors = TestBehaviors::default()
+        .with(BARE, bare_graph("Behaviors/Bare.hkx"))
+        .with(LEVELED, leveled_graph("Behaviors/Leveled.hkx"))
+        .with(GUN, weapon_graph("Behaviors/Gun.hkx"));
+    let mut clips = clips()
+        .with("Low.hkx", constant_clip("Low", 1.0, 0.0))
+        .with("High.hkx", constant_clip("High", 1.0, 100.0));
+    let mut instance = instance(&swap_root(), &mut clips);
+    instance
+        .swap_graph(BARE, &mut behaviors, &mut clips)
+        .unwrap();
+    tick(&mut instance, 0.1);
+    instance
+        .swap_graph_blending(LEVELED, &mut behaviors, &mut clips, SwapBlend::Linear(0.2))
+        .unwrap();
+    let level = variable(&instance, "Level");
+    let write = [(level, Value::Real(50.0))];
+    instance.tick(0.1, &write, &[]).unwrap();
+    instance
+        .swap_graph_blending(GUN, &mut behaviors, &mut clips, SwapBlend::Linear(0.4))
+        .unwrap();
+
+    let output = instance.tick(0.1, &write, &[]).unwrap();
+    assert_close(root_x(&output), 0.75 * 50.0 + 0.25 * 2.0);
+}
+
 /// The rule the Pip-Boy's graph shows in vanilla (`iSyncWeaponDrawState`, which it does not
 /// declare, is back at its initial value when the weapon graph returns): a swap puts every
 /// variable the incoming graph does not declare back to its initial value, the root's as well as
