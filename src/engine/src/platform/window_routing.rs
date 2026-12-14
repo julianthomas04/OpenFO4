@@ -1,19 +1,21 @@
-//! Where the window's pointer and wheel events go: to the Pip-Boy while it is open, else to the
-//! game's own handlers. The window's event loop and the shot replay both route through
+//! Where the window's pointer and wheel events go: to the open menu, else to the game's own
+//! handlers. The window's event loop and the shot replay both route through
 //! [`route_window_input`], so replayed input reaches exactly what real input reaches.
 
 use winit::event::{MouseScrollDelta, WindowEvent};
 
 use crate::rendering::State;
+use crate::sim::menu::Menu;
 
 /// How many pixels of a touchpad scroll count as one wheel line.
 const PIXELS_PER_LINE: f32 = 40.0;
 
 /// What routing a window event needs from the renderer state.
 pub trait InputTarget {
-    fn pipboy_open(&self) -> bool;
-    /// Offers `event` to the open Pip-Boy; `true` when it consumed the event.
-    fn handle_pipboy_event(&mut self, event: &WindowEvent) -> bool;
+    /// The menu that owns the keyboard and mouse, if any.
+    fn open_menu(&self) -> Option<Menu>;
+    /// Offers `event` to `menu`, the open one; `true` when it consumed the event.
+    fn handle_menu_event(&mut self, menu: Menu, event: &WindowEvent) -> bool;
     /// Lets the closed Pip-Boy track the cursor, so it opens knowing the pointer.
     fn observe_pipboy_event(&mut self, event: &WindowEvent);
     fn handle_pointer_moved(&mut self, x: f64, y: f64);
@@ -22,12 +24,12 @@ pub trait InputTarget {
 }
 
 impl InputTarget for State {
-    fn pipboy_open(&self) -> bool {
-        State::pipboy_open(self)
+    fn open_menu(&self) -> Option<Menu> {
+        State::open_menu(self)
     }
 
-    fn handle_pipboy_event(&mut self, event: &WindowEvent) -> bool {
-        State::handle_pipboy_event(self, event)
+    fn handle_menu_event(&mut self, menu: Menu, event: &WindowEvent) -> bool {
+        State::handle_menu_event(self, menu, event)
     }
 
     fn observe_pipboy_event(&mut self, event: &WindowEvent) {
@@ -43,14 +45,14 @@ impl InputTarget for State {
     }
 }
 
-/// Gives a window event that the developer UI did not take to the Pip-Boy (open: it may consume
-/// the event; closed: it observes the cursor) and, unless the Pip-Boy consumed it, delivers a
-/// cursor move or wheel event to the game's handler. Returns whether the Pip-Boy consumed the
+/// Gives a window event that the developer UI did not take to the open menu, which may consume it
+/// (with no menu open the Pip-Boy observes the cursor), and, unless the menu consumed it, delivers
+/// a cursor move or wheel event to the game's handler. Returns whether the menu consumed the
 /// event. Events the shot replay feeds do not pass the developer UI, which the window offers
 /// first.
 pub fn route_window_input(target: &mut impl InputTarget, event: &WindowEvent) -> bool {
-    if target.pipboy_open() {
-        if target.handle_pipboy_event(event) {
+    if let Some(menu) = target.open_menu() {
+        if target.handle_menu_event(menu, event) {
             return true;
         }
     } else {
@@ -79,38 +81,38 @@ pub mod fake {
 
     #[derive(Debug, Clone, PartialEq)]
     pub enum Call {
-        PipboyEvent(WindowEvent),
+        MenuEvent(Menu, WindowEvent),
         ObservedByPipboy,
         PointerMoved(f64, f64),
         Wheel(f32),
     }
 
-    /// Records what the routing calls; the Pip-Boy consumes every event it is offered unless
+    /// Records what the routing calls; the open menu consumes every event it is offered unless
     /// told not to.
     pub struct RecordingTarget {
-        pub pipboy_open: bool,
-        pub pipboy_consumes: bool,
+        pub open_menu: Option<Menu>,
+        pub menu_consumes: bool,
         pub calls: Vec<Call>,
     }
 
     impl RecordingTarget {
-        pub fn new(pipboy_open: bool) -> Self {
+        pub fn new(open_menu: Option<Menu>) -> Self {
             Self {
-                pipboy_open,
-                pipboy_consumes: true,
+                open_menu,
+                menu_consumes: true,
                 calls: Vec::new(),
             }
         }
     }
 
     impl InputTarget for RecordingTarget {
-        fn pipboy_open(&self) -> bool {
-            self.pipboy_open
+        fn open_menu(&self) -> Option<Menu> {
+            self.open_menu
         }
 
-        fn handle_pipboy_event(&mut self, event: &WindowEvent) -> bool {
-            self.calls.push(Call::PipboyEvent(event.clone()));
-            self.pipboy_consumes
+        fn handle_menu_event(&mut self, menu: Menu, event: &WindowEvent) -> bool {
+            self.calls.push(Call::MenuEvent(menu, event.clone()));
+            self.menu_consumes
         }
 
         fn observe_pipboy_event(&mut self, _event: &WindowEvent) {
@@ -152,7 +154,7 @@ mod tests {
 
     #[test]
     fn a_wheel_event_reaches_the_game_while_the_pip_boy_is_closed() {
-        let mut target = RecordingTarget::new(false);
+        let mut target = RecordingTarget::new(None);
         let event = wheel(MouseScrollDelta::LineDelta(0.0, -2.0));
         assert!(!route_window_input(&mut target, &event));
         assert_eq!(target.calls, [Call::ObservedByPipboy, Call::Wheel(-2.0)]);
@@ -160,15 +162,15 @@ mod tests {
 
     #[test]
     fn a_wheel_event_goes_to_the_open_pip_boy_and_stops_there() {
-        let mut target = RecordingTarget::new(true);
+        let mut target = RecordingTarget::new(Some(Menu::PipBoy));
         let event = wheel(MouseScrollDelta::LineDelta(0.0, 3.0));
         assert!(route_window_input(&mut target, &event));
-        assert_eq!(target.calls, [Call::PipboyEvent(event)]);
+        assert_eq!(target.calls, [Call::MenuEvent(Menu::PipBoy, event)]);
     }
 
     #[test]
     fn a_cursor_move_reaches_the_game_while_the_pip_boy_is_closed() {
-        let mut target = RecordingTarget::new(false);
+        let mut target = RecordingTarget::new(None);
         assert!(!route_window_input(&mut target, &cursor(300.0, 40.5)));
         assert_eq!(
             target.calls,
@@ -178,16 +180,16 @@ mod tests {
 
     #[test]
     fn a_cursor_move_goes_to_the_open_pip_boy_and_stops_there() {
-        let mut target = RecordingTarget::new(true);
+        let mut target = RecordingTarget::new(Some(Menu::PipBoy));
         let event = cursor(300.0, 40.5);
         assert!(route_window_input(&mut target, &event));
-        assert_eq!(target.calls, [Call::PipboyEvent(event)]);
+        assert_eq!(target.calls, [Call::MenuEvent(Menu::PipBoy, event)]);
     }
 
     #[test]
     fn an_event_the_open_pip_boy_leaves_goes_on_to_the_game() {
-        let mut target = RecordingTarget::new(true);
-        target.pipboy_consumes = false;
+        let mut target = RecordingTarget::new(Some(Menu::PipBoy));
+        target.menu_consumes = false;
         assert!(!route_window_input(
             &mut target,
             &wheel(MouseScrollDelta::LineDelta(0.0, 1.0))
@@ -197,7 +199,7 @@ mod tests {
 
     #[test]
     fn other_window_events_are_offered_to_the_pip_boy_only() {
-        let mut target = RecordingTarget::new(false);
+        let mut target = RecordingTarget::new(None);
         let event = WindowEvent::Resized(PhysicalSize::new(640, 480));
         assert!(!route_window_input(&mut target, &event));
         assert_eq!(target.calls, [Call::ObservedByPipboy]);

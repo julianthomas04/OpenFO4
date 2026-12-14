@@ -266,6 +266,7 @@ mod tests {
     use crate::rendering::pipboy::stage::StageFit;
     use crate::rendering::pipboy::tab::NavInput;
     use crate::rendering::shot::replay::schedule::MouseAction;
+    use crate::sim::menu::Menu;
 
     fn fit() -> StageFit {
         StageFit {
@@ -308,7 +309,7 @@ mod tests {
 
     #[test]
     fn a_replayed_wheel_reaches_the_games_wheel_handler() {
-        let mut target = RecordingTarget::new(false);
+        let mut target = RecordingTarget::new(None);
         let logged = inject_mouse(&mut target, MouseAction::Wheel { lines: -1.5 });
         assert_eq!(target.calls, [Call::ObservedByPipboy, Call::Wheel(-1.5)]);
         assert_eq!(logged, ("wheel", "-1.5".to_owned()));
@@ -316,7 +317,7 @@ mod tests {
 
     #[test]
     fn a_replayed_pointer_reaches_the_games_pointer_handler() {
-        let mut target = RecordingTarget::new(false);
+        let mut target = RecordingTarget::new(None);
         let logged = inject_mouse(&mut target, MouseAction::Pointer { x: 640.0, y: 360.5 });
         assert_eq!(
             target.calls,
@@ -327,14 +328,14 @@ mod tests {
 
     #[test]
     fn replayed_wheel_and_pointer_go_to_the_open_pip_boy_alone() {
-        let mut target = RecordingTarget::new(true);
+        let mut target = RecordingTarget::new(Some(Menu::PipBoy));
         inject_mouse(&mut target, MouseAction::Wheel { lines: 2.0 });
         inject_mouse(&mut target, MouseAction::Pointer { x: 5.0, y: 6.0 });
         assert_eq!(
             target.calls,
             [
-                Call::PipboyEvent(wheel_event(2.0)),
-                Call::PipboyEvent(pointer_event(5.0, 6.0)),
+                Call::MenuEvent(Menu::PipBoy, wheel_event(2.0)),
+                Call::MenuEvent(Menu::PipBoy, pointer_event(5.0, 6.0)),
             ]
         );
     }

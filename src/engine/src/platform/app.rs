@@ -299,8 +299,8 @@ impl ApplicationHandler for App {
             return;
         }
 
-        // The Pip-Boy, when open, takes every keyboard and mouse event the developer menu left;
-        // cursor moves and wheel notches it leaves go to the game here. Its key events keep the
+        // The open menu takes every keyboard and mouse event the developer menu left; cursor
+        // moves and wheel notches it leaves go to the game here. The Pip-Boy's key events keep the
         // held walk keys current, so the player walks on once the arm is down.
         if state.pipboy_open()
             && let Some((code, pressed)) = keyboard_key(&event)
