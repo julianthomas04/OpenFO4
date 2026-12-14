@@ -360,7 +360,7 @@ pub struct ContainerMenuLayout {
     pub count_suffix: CountSuffix,
     pub hints: HintLayout,
     /// The interface sounds by the editor ids the movie names.
-    pub sounds: ScreenSounds,
+    pub sounds: ScreenSounds<String>,
 }
 
 impl ContainerMenuLayout {

@@ -415,6 +415,7 @@ mod tests {
                 entries,
                 open_sound: Some(BIN_OPENS.to_owned()),
                 close_sound: None,
+                take_all_sound: None,
             }])),
             Arc::default(),
             1,

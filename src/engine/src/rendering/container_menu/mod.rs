@@ -26,7 +26,7 @@ pub use controller::{ScreenFeedback, ScreenNotices, ScreenWorld, clip_seconds, l
 use input::{BindingError, KeyBindings};
 pub use layout::LAYOUT_KEYS;
 use screen::ContainerMenuScreen;
-pub use sounds::{ScreenSounds, load_screen_sounds};
+pub use sounds::{ScreenSounds, SoundRecords, load_screen_sounds};
 
 use crate::assets::layout as asset_layout;
 use crate::assets::pipboy_art::ArtLibrary;
@@ -55,8 +55,8 @@ pub struct ContainerMenuOverlay {
     bindings: KeyBindings,
     pass: EguiPass,
     opened_at: Option<Instant>,
-    /// The interface sounds by record; none while these sounds are off.
-    sound_records: Option<ScreenSounds>,
+    /// The interface sounds by record; each `None` while it is off.
+    sound_records: SoundRecords,
     notices: ScreenNotices,
 }
 
@@ -78,7 +78,7 @@ impl ContainerMenuOverlay {
             screen,
             pass: EguiPass::new(device, surface_format),
             opened_at: None,
-            sound_records: None,
+            sound_records: SoundRecords::default(),
             notices,
         })
     }
@@ -97,13 +97,13 @@ impl ContainerMenuOverlay {
     }
 
     /// The interface sounds by the editor ids the movie names.
-    pub fn sounds(&self) -> &ScreenSounds {
+    pub fn sounds(&self) -> &ScreenSounds<String> {
         self.screen.sounds()
     }
 
     /// Lets the screen play its interface sounds, found by their records.
-    pub fn set_sound_records(&mut self, records: ScreenSounds) {
-        self.sound_records = Some(records);
+    pub fn set_sound_records(&mut self, records: SoundRecords) {
+        self.sound_records = records;
     }
 
     /// Opens the screen on the container the quick-loot list looks into.
@@ -126,7 +126,7 @@ impl ContainerMenuOverlay {
             controller::apply(
                 action,
                 world,
-                self.sound_records.as_ref(),
+                &self.sound_records,
                 &self.notices,
                 &mut feedback,
             );
@@ -153,7 +153,7 @@ impl ContainerMenuOverlay {
             controller::apply(
                 action,
                 world,
-                self.sound_records.as_ref(),
+                &self.sound_records,
                 &self.notices,
                 &mut feedback,
             );

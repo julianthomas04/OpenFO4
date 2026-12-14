@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use super::input::ScreenAction;
-use super::sounds::ScreenSounds;
+use super::sounds::SoundRecords;
 use crate::rendering::animated_objects::AnimatedObjects;
 use crate::sim::container_menu::{ContainerMenuError, Pane};
 use crate::sim::{EntityId, SimWorld, refr_entity_id};
@@ -37,7 +37,9 @@ pub struct ScreenWorld<'a> {
 }
 
 /// Opens the transfer screen on the container the quick-loot list looks into, with the
-/// container's open sound.
+/// container's open sound. Gap, pending positional one-shots: the container's open, close and
+/// take-all sounds play at the listener, as every one-shot does, since the audio path has no
+/// placement at a point in the world (`SourcePlacement` is the speakers or the listener).
 pub fn open(world: &mut ScreenWorld<'_>, feedback: &mut ScreenFeedback) {
     if let Err(error) = world.sim.open_container_menu() {
         tracing::debug!("the transfer screen does not open: {error}");
@@ -103,27 +105,26 @@ fn close(world: &mut ScreenWorld<'_>, feedback: &mut ScreenFeedback) {
 pub fn apply(
     action: ScreenAction,
     world: &mut ScreenWorld<'_>,
-    sounds: Option<&ScreenSounds>,
+    sounds: &SoundRecords,
     notices: &ScreenNotices,
     feedback: &mut ScreenFeedback,
 ) {
-    let sound = |pick: fn(&ScreenSounds) -> &String| sounds.map(|sounds| pick(sounds).as_str());
     match action {
         ScreenAction::Move(step) => {
             if world.sim.move_container_menu_selection(step) {
-                feedback.sound(sound(|sounds| &sounds.focus));
+                feedback.sound(sounds.focus.as_deref());
             }
         }
         ScreenAction::PointAt(pane, row) => {
             if world.sim.point_container_menu_at(pane, row) {
-                feedback.sound(sound(|sounds| &sounds.focus));
+                feedback.sound(sounds.focus.as_deref());
             }
         }
         ScreenAction::SwitchTo(pane) => {
             if world.sim.switch_container_menu_pane(pane) {
                 feedback.sound(match pane {
-                    Pane::Player => sound(|sounds| &sounds.to_player),
-                    Pane::Container => sound(|sounds| &sounds.to_container),
+                    Pane::Player => sounds.to_player.as_deref(),
+                    Pane::Container => sounds.to_container.as_deref(),
                 });
             }
         }

@@ -33,6 +33,8 @@ pub struct ContainerDefinition {
     /// The sound descriptors the container plays when it opens and when it closes.
     pub open_sound: Option<String>,
     pub close_sound: Option<String>,
+    /// The sound descriptor the container plays when everything in it is taken at once.
+    pub take_all_sound: Option<String>,
 }
 
 /// Every container record, by form key.
@@ -55,11 +57,17 @@ impl ContainerCatalog {
         self.containers.get(form_key)
     }
 
-    /// Every open and close sound the records name.
+    /// Every open, close and take-all sound the records name.
     pub fn sounds(&self) -> impl Iterator<Item = &str> {
         self.containers
             .values()
-            .flat_map(|definition| [&definition.open_sound, &definition.close_sound])
+            .flat_map(|definition| {
+                [
+                    &definition.open_sound,
+                    &definition.close_sound,
+                    &definition.take_all_sound,
+                ]
+            })
             .flatten()
             .map(String::as_str)
     }
@@ -371,6 +379,7 @@ mod tests {
             entries,
             open_sound: None,
             close_sound: None,
+            take_all_sound: None,
         }
     }
 

@@ -42,7 +42,7 @@ pub use error::AudioError;
 pub use footsteps::{FootstepError, Footsteps};
 pub use item_sounds::{ItemSoundError, ItemSoundKind, ItemSounds};
 pub use music::{MusicCommand, MusicDirector};
-pub use one_shots::{OneShotSoundError, OneShotSounds};
+pub use one_shots::{LabelledRoot, OneShotSoundError, OneShotSounds};
 pub use settings::MenuMusicSettings;
 pub use system::{AudioFrame, AudioSystem};
 pub use weather::{WeatherAudio, WeatherAudioError, WeatherAudioInput};

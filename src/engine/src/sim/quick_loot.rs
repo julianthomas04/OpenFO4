@@ -276,6 +276,7 @@ mod tests {
             entries: vec![entry(GIZMO, 4), entry(SPROCKET, 1)],
             open_sound: None,
             close_sound: None,
+            take_all_sound: None,
         };
         sim.install_containers(ContainerStore::new(
             Arc::new(ContainerCatalog::new([bin])),

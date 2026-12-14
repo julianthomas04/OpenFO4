@@ -138,7 +138,7 @@ impl ContainerMenuScreen {
         &self.screen.hints
     }
 
-    pub fn sounds(&self) -> &super::sounds::ScreenSounds {
+    pub fn sounds(&self) -> &super::sounds::ScreenSounds<String> {
         &self.screen.sounds
     }
 

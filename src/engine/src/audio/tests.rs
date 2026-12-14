@@ -430,4 +430,30 @@ mod one_shot_sounds {
             "{error}"
         );
     }
+
+    #[test]
+    fn a_root_that_cannot_be_used_is_left_out_silent_and_the_others_still_play() {
+        use crate::audio::LabelledRoot;
+        const UNKNOWN_ROOT: &str = "no_such_descriptor";
+        let root = install_with_music();
+        for file in all_files() {
+            write_audio_file(
+                root.path(),
+                &file,
+                &sine_flac(SAMPLE_RATE, HALF_SECOND_SAMPLES),
+            );
+        }
+        let roots = [UNKNOWN_ROOT, PISTOL_PICKUP].map(|root| LabelledRoot {
+            root,
+            label: "test sound",
+        });
+
+        let mut sounds =
+            OneShotSounds::each(catalog().sounds, &roots, &root.path().join("audio"), SEED)
+                .unwrap();
+
+        assert!(sounds.layer(PISTOL_PICKUP).unwrap().is_some());
+        assert_eq!(sounds.layer(UNKNOWN_ROOT).unwrap(), None);
+        assert!(sounds.layer("never_offered").is_err());
+    }
 }

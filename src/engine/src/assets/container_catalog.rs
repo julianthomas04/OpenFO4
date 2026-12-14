@@ -71,6 +71,7 @@ fn definition_of(row: &Container) -> anyhow::Result<ContainerDefinition> {
         entries,
         open_sound: non_blank(row.open_sound.as_deref()),
         close_sound: non_blank(row.close_sound.as_deref()),
+        take_all_sound: non_blank(row.take_all_sound.as_deref()),
     })
 }
 
@@ -153,6 +154,18 @@ mod tests {
         let chest = catalog.get(CHEST).unwrap();
         assert_eq!(chest.open_sound.as_deref(), Some(CHEST_OPENS));
         assert_eq!(chest.close_sound, None);
+    }
+
+    #[test]
+    fn a_record_keeps_its_take_all_sound() {
+        let catalog = build_container_catalog(&[Container {
+            take_all_sound: Some(CHEST_OPENS.to_owned()),
+            ..row(Some(CHEST), None)
+        }]);
+
+        let chest = catalog.get(CHEST).unwrap();
+        assert_eq!(chest.take_all_sound.as_deref(), Some(CHEST_OPENS));
+        assert!(catalog.sounds().any(|sound| sound == CHEST_OPENS));
     }
 
     #[test]
