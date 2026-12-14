@@ -24,8 +24,10 @@ pub(crate) struct FormEntry {
     pub identity: HostIdentity,
     /// Unknown for forms that only appear in property values.
     pub native_type: Option<Name>,
-    /// The most derived native type the properties holding the form declare (the native base of
-    /// each declared type). The real type of the form is that type or derives from it.
+    /// The native types the properties holding the form declare (the native base of each
+    /// declared type), each once.
+    pub declared_native_types: Vec<Name>,
+    /// The type of the form those declarations imply; the real type is it or derives from it.
     pub declared_native_type: Option<Name>,
     /// In attachment order.
     pub attached: Vec<InstanceId>,
@@ -117,6 +119,7 @@ impl FormTable {
                 key: key.to_owned(),
             },
             native_type: None,
+            declared_native_types: Vec::new(),
             declared_native_type: None,
             attached: Vec::new(),
         });
@@ -124,25 +127,20 @@ impl FormTable {
         handle
     }
 
-    /// Remembers the native type a property declares for the form when it is the first one or
-    /// narrower than the one known; `narrows(ty, known)` tells whether `ty` derives from `known`.
-    ///
-    /// ASSUMED: of two declarations where neither derives from the other (a mistyped property)
-    /// the first one is kept.
+    /// Adds a native type a property declares for the form; `implied` gives the type all
+    /// declarations so far imply, whatever order they came in.
     pub fn note_declared_native_type(
         &mut self,
         handle: FormHandle,
         ty: &Name,
-        narrows: impl FnOnce(&Name, &Name) -> bool,
+        implied: impl FnOnce(&[Name]) -> Option<Name>,
     ) {
         let entry = &mut self.entries[handle.0 as usize];
-        let narrower = entry
-            .declared_native_type
-            .as_ref()
-            .is_none_or(|known| known != ty && narrows(ty, known));
-        if narrower {
-            entry.declared_native_type = Some(ty.clone());
+        if entry.declared_native_types.contains(ty) {
+            return;
         }
+        entry.declared_native_types.push(ty.clone());
+        entry.declared_native_type = implied(&entry.declared_native_types);
     }
 
     pub fn find(&self, identity: &HostIdentity) -> Option<FormHandle> {

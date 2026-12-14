@@ -11,6 +11,7 @@
 
 use serde_json::Value as Json;
 
+use super::class::ScriptClass;
 use super::library::Library;
 use super::name::Name;
 use super::object::FormTable;
@@ -32,7 +33,7 @@ pub struct PropertyInput {
 #[derive(Debug, Clone, PartialEq)]
 pub enum PropertyValue {
     None,
-    /// A form by key. The alias id is kept but not used: the machine has no quest aliases yet.
+    /// A form by key; with an alias id the value is that alias of the quest the key names.
     Object {
         form: String,
         alias: Option<i32>,
@@ -183,8 +184,23 @@ fn shape(path: &str, problem: &str) -> PropertyError {
     }
 }
 
+impl PropertyValue {
+    /// Whether the value is or holds a quest alias, which [`to_value`] turns into None.
+    pub(crate) fn names_alias(&self) -> bool {
+        match self {
+            Self::Object { alias, .. } => alias.is_some(),
+            Self::Array(items) => items.iter().any(Self::names_alias),
+            Self::Struct(members) => members.iter().any(|member| member.value.names_alias()),
+            Self::None | Self::String(_) | Self::Int(_) | Self::Float(_) | Self::Bool(_) => false,
+        }
+    }
+}
+
 /// A property value as a script value of the declared type. Objects become forms looked up by
 /// key (an unknown key gets a form the host has not reported); scalars are cast to the type.
+///
+/// ASSUMED (scope): an alias becomes None; the machine has no quest aliases yet, and the quest
+/// form the value names is not the alias.
 pub(crate) fn to_value(
     input: &PropertyValue,
     ty: &TypeRef,
@@ -193,12 +209,14 @@ pub(crate) fn to_value(
 ) -> Value {
     let scalar = |literal: Value| value::coerce_literal(literal, ty);
     match (input, ty) {
-        (PropertyValue::None, _) => ty.default_value(),
-        (PropertyValue::Object { form, .. }, _) => {
+        (PropertyValue::None | PropertyValue::Object { alias: Some(_), .. }, _) => {
+            ty.default_value()
+        }
+        (PropertyValue::Object { form, alias: None }, _) => {
             let handle = forms.by_key(form);
             if let Some(native) = declared_native_type(ty, library) {
-                forms.note_declared_native_type(handle, &native, |ty, known| {
-                    library.class(ty).is_ok_and(|class| class.extends(known))
+                forms.note_declared_native_type(handle, &native, |declared| {
+                    implied_type(declared, library)
                 });
             }
             Value::Object(ObjectValue {
@@ -251,6 +269,28 @@ fn declared_native_type(ty: &TypeRef, library: &mut Library) -> Option<Name> {
     };
     let class = library.class(declared).ok()?;
     class.native_base().map(|native| native.name.clone())
+}
+
+/// The type a form declared as each of `declared` has: the most derived of them when they lie on
+/// one inheritance chain.
+///
+/// ASSUMED: declarations off one chain contradict each other, so one of them is wrong; their
+/// nearest common ancestor is what the form is whichever one is right.
+fn implied_type(declared: &[Name], library: &mut Library) -> Option<Name> {
+    let classes: Vec<_> = declared
+        .iter()
+        .filter_map(|name| library.class(name).ok())
+        .collect();
+    let extends_all =
+        |candidate: &ScriptClass| classes.iter().all(|class| candidate.extends(&class.name));
+    if let Some(most_derived) = classes.iter().find(|class| extends_all(class)) {
+        return Some(most_derived.name.clone());
+    }
+    classes
+        .first()?
+        .chain()
+        .find(|ancestor| classes.iter().all(|class| class.extends(&ancestor.name)))
+        .map(|ancestor| ancestor.name.clone())
 }
 
 #[cfg(test)]

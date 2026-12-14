@@ -43,6 +43,9 @@ pub(crate) struct Diagnostics {
     pub unbound_natives: HashMap<(Name, Name), u64>,
     /// The errors logged so far by script, function and message; each is logged once.
     logged_errors: HashSet<(Name, Name, String)>,
+    /// The script properties whose alias values were dropped, by script and property; each is
+    /// warned about once.
+    dropped_aliases: HashSet<(Name, Name)>,
 }
 
 impl Diagnostics {
@@ -249,6 +252,18 @@ impl Machine {
                 );
                 continue;
             };
+            let first_alias_drop = input.value.names_alias()
+                && self
+                    .diagnostics
+                    .dropped_aliases
+                    .insert((class.name.clone(), name.clone()));
+            if first_alias_drop {
+                tracing::warn!(
+                    target: super::LOG_TARGET,
+                    script = %class.name,
+                    "papyrus: the property {name} names a quest alias, which this version does not have; it holds None"
+                );
+            }
             let value = properties::to_value(
                 &input.value,
                 &property.ty,
@@ -322,14 +337,30 @@ mod tests {
     use tracing_subscriber::Layer;
     use tracing_subscriber::layer::{Context, SubscriberExt};
 
-    /// Counts the error events logged while it is the default subscriber.
-    #[derive(Clone, Default)]
-    struct ErrorCount(Arc<Mutex<usize>>);
+    /// Counts the events of one level logged while it is the default subscriber.
+    #[derive(Clone)]
+    struct LevelCount {
+        level: tracing::Level,
+        count: Arc<Mutex<usize>>,
+    }
 
-    impl<S: tracing::Subscriber> Layer<S> for ErrorCount {
+    impl LevelCount {
+        fn new(level: tracing::Level) -> Self {
+            Self {
+                level,
+                count: Arc::default(),
+            }
+        }
+
+        fn get(&self) -> usize {
+            *self.count.lock().unwrap()
+        }
+    }
+
+    impl<S: tracing::Subscriber> Layer<S> for LevelCount {
         fn on_event(&self, event: &tracing::Event<'_>, _: Context<'_, S>) {
-            if *event.metadata().level() == tracing::Level::ERROR {
-                *self.0.lock().unwrap() += 1;
+            if *event.metadata().level() == self.level {
+                *self.count.lock().unwrap() += 1;
             }
         }
     }
@@ -366,12 +397,12 @@ mod tests {
         harness.post("OnActivate", "a", &[]);
         harness.post("OnActivate", "a", &[]);
         harness.post("OnActivate", "b", &[]);
-        let logged = ErrorCount::default();
+        let logged = LevelCount::new(tracing::Level::ERROR);
         let subscriber = tracing_subscriber::registry().with(logged.clone());
 
         tracing::subscriber::with_default(subscriber, || harness.run());
 
-        assert_eq!(*logged.0.lock().unwrap(), 2);
+        assert_eq!(logged.get(), 2);
         assert_eq!(harness.vm.stats().errors, 6);
     }
 
@@ -471,35 +502,49 @@ mod tests {
         assert_eq!(traces(&harness.run()), ["[Actor <npc>]", "None"]);
     }
 
-    /// Casts the form `door`, known only from the properties `Thing` (declared `Form`) and
-    /// `Door` (declared `ObjectReference`), filled in the order `properties` names them, to `ty`.
-    fn cast_property_form_to(ty: &str, properties: [&str; 2]) -> Vec<String> {
-        let probe = script("Probe")
-            .parent("ObjectReference")
-            .variable("::Thing_var", "Form", none())
-            .variable("::Door_var", "ObjectReference", none())
-            .auto_property("Thing", "Form", "::Thing_var")
-            .auto_property("Door", "ObjectReference", "::Door_var")
-            .function(
-                func("OnInit")
-                    .local("seen", ty)
-                    .op(Opcode::Cast, [id("seen"), id("::Thing_var")])
-                    .trace(id("seen")),
-            );
-        let entries = properties.map(|name| {
-            format!(r#"{{"name": "{name}", "type": "object", "value": {{"form_key": "door", "alias": -1}}}}"#)
-        });
+    /// The property `name` of type `ty`, filled with `value`.
+    fn object_property(name: &str, value: &str) -> String {
+        format!(r#"{{"name": "{name}", "type": "object", "value": {value}}}"#)
+    }
+
+    /// Casts the form `door`, known only from the properties `declarations` names with their
+    /// declared types and fills in that order, to `ty` through the first property.
+    fn cast_property_form_to(ty: &str, declarations: &[(&str, &str)]) -> Vec<String> {
+        let first = format!("::{}_var", declarations[0].0);
+        let mut probe = script("Probe").parent("ObjectReference").function(
+            func("OnInit")
+                .local("seen", ty)
+                .op(Opcode::Cast, [id("seen"), id(&first)])
+                .trace(id("seen")),
+        );
+        for (name, declared) in declarations {
+            let backing = format!("::{name}_var");
+            probe = probe
+                .variable(&backing, declared, none())
+                .auto_property(name, declared, &backing);
+        }
+        let entries: Vec<_> = declarations
+            .iter()
+            .map(|(name, _)| object_property(name, r#"{"form_key": "door", "alias": -1}"#))
+            .collect();
         let properties = parse_properties(&format!("[{}]", entries.join(","))).unwrap();
-        let mut harness = Harness::new(hierarchy().add(probe));
+        let quest = script("Quest")
+            .parent("Form")
+            .function(func("IsRunning").native().returns("Bool"));
+        let mut harness = Harness::new(hierarchy().add(quest).add(probe));
         harness.attach_with(REF, "Probe", &properties);
         traces(&harness.run())
     }
 
+    const THING: (&str, &str) = ("Thing", "Form");
+    const DOOR: (&str, &str) = ("Door", "ObjectReference");
+    const QUEST: (&str, &str) = ("Quest", "Quest");
+
     #[test]
-    fn a_property_form_takes_the_narrowest_declared_type_in_either_order() {
-        for order in [["Thing", "Door"], ["Door", "Thing"]] {
+    fn a_property_form_takes_the_most_derived_declared_type_in_either_order() {
+        for order in [[THING, DOOR], [DOOR, THING]] {
             assert_eq!(
-                cast_property_form_to("ObjectReference", order),
+                cast_property_form_to("ObjectReference", &order),
                 ["[ObjectReference <door>]"],
                 "{order:?}"
             );
@@ -509,7 +554,7 @@ mod tests {
     #[test]
     fn a_property_form_casts_to_an_ancestor_of_its_declared_type() {
         assert_eq!(
-            cast_property_form_to("Form", ["Thing", "Door"]),
+            cast_property_form_to("Form", &[THING, DOOR]),
             ["[ObjectReference <door>]"]
         );
     }
@@ -517,11 +562,68 @@ mod tests {
     #[test]
     fn a_property_form_does_not_cast_below_its_declared_type() {
         for ty in ["Actor", "Parent"] {
-            assert_eq!(
-                cast_property_form_to(ty, ["Thing", "Door"]),
-                ["None"],
-                "{ty}"
-            );
+            assert_eq!(cast_property_form_to(ty, &[THING, DOOR]), ["None"], "{ty}");
         }
+    }
+
+    #[test]
+    fn contradicting_declarations_give_a_property_form_their_nearest_common_ancestor() {
+        for order in [[DOOR, QUEST], [QUEST, DOOR]] {
+            assert_eq!(
+                cast_property_form_to("Form", &order),
+                ["[Form <door>]"],
+                "{order:?}"
+            );
+            assert_eq!(cast_property_form_to("ObjectReference", &order), ["None"]);
+        }
+    }
+
+    #[test]
+    fn a_registered_form_keeps_its_native_type_whatever_properties_declare() {
+        let probe = script("Probe")
+            .parent("ObjectReference")
+            .variable("::Thing_var", "Form", none())
+            .auto_property("Thing", "Form", "::Thing_var")
+            .function(func("OnInit").trace(id("::Thing_var")));
+        let mut harness = Harness::new(hierarchy().add(probe));
+        harness.vm.form_value(&host_form("door", "Actor"));
+        let properties = parse_properties(&format!(
+            "[{}]",
+            object_property("Thing", r#"{"form_key": "door", "alias": -1}"#)
+        ))
+        .unwrap();
+        harness.attach_with(REF, "Probe", &properties);
+
+        assert_eq!(traces(&harness.run()), ["[Actor <door>]"]);
+    }
+
+    /// Two references carry the same script with an alias value: the property holds None and
+    /// the drop is warned about once.
+    #[test]
+    fn an_alias_value_fills_none_and_is_warned_about_once_per_script_property() {
+        let probe = script("Probe")
+            .parent("ObjectReference")
+            .variable("::Al_var", "Form", none())
+            .variable("::Als_var", "Form[]", none())
+            .auto_property("Al", "Form", "::Al_var")
+            .auto_property("Als", "Form[]", "::Als_var")
+            .function(func("OnInit").trace(id("::Al_var")).trace(id("::Als_var")));
+        let properties = parse_properties(&format!(
+            "[{}, {}]",
+            object_property("Al", r#"{"form_key": "quest", "alias": 3}"#),
+            r#"{"name": "Als", "type": "object_array", "value": [{"form_key": "quest", "alias": 4}]}"#
+        ))
+        .unwrap();
+        let mut harness = Harness::new(hierarchy().add(probe));
+        let warnings = LevelCount::new(tracing::Level::WARN);
+        let subscriber = tracing_subscriber::registry().with(warnings.clone());
+
+        tracing::subscriber::with_default(subscriber, || {
+            harness.attach_with("a", "Probe", &properties);
+            harness.attach_with("b", "Probe", &properties);
+        });
+
+        assert_eq!(traces(&harness.run()), ["None", "[None]", "None", "[None]"]);
+        assert_eq!(warnings.get(), 2, "one per property, not per reference");
     }
 }

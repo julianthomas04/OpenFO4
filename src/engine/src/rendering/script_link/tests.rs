@@ -649,3 +649,74 @@ fn real_install_pipboy_corner_runs_the_vault_111_cryo_scripts() {
         "V111BedScript reaches GetStageDone of its Quest property"
     );
 }
+
+fn quest_types() -> Scripts {
+    base_types()
+        .add(
+            script("Quest")
+                .parent("Form")
+                .function(func("IsRunning").native().returns("Bool")),
+        )
+        .add(
+            script("ReferenceAlias")
+                .parent("ScriptObject")
+                .function(func("GetReference").native().returns("ObjectReference")),
+        )
+}
+
+fn object_property(name: &str, form: &str, alias: Option<i32>) -> PropertyInput {
+    PropertyInput {
+        name: name.to_owned(),
+        value: crate::papyrus::PropertyValue::Object {
+            form: form.to_owned(),
+            alias,
+        },
+    }
+}
+
+/// An alias-typed property value (205 in the real data) carries the quest's form key and an alias
+/// id. It must not make the quest an alias for a later `Quest` property of the same quest.
+#[test]
+fn an_alias_property_does_not_change_what_its_quest_is_to_other_scripts() {
+    let holder = script("AliasHolder")
+        .parent("ObjectReference")
+        .variable("::Al_var", "ReferenceAlias", none())
+        .auto_property("Al", "ReferenceAlias", "::Al_var");
+    let user = script("QuestUser")
+        .parent("ObjectReference")
+        .variable("::Q_var", "Quest", none())
+        .auto_property("Q", "Quest", "::Q_var")
+        .function(func("OnInit").local("running", "Bool").method(
+            "IsRunning",
+            id("::Q_var"),
+            "running",
+            vec![],
+        ));
+    let mut link = link_with(quest_types().add(holder).add(user));
+    let cell = Arc::new(CellScripts {
+        placements: vec![placement("A", true), placement("B", true)],
+        scripts: HashMap::from([
+            (
+                "A".to_owned(),
+                vec![AttachedScript {
+                    name: "AliasHolder".to_owned(),
+                    properties: vec![object_property("Al", "QUEST", Some(3))],
+                }],
+            ),
+            (
+                "B".to_owned(),
+                vec![AttachedScript {
+                    name: "QuestUser".to_owned(),
+                    properties: vec![object_property("Q", "QUEST", None)],
+                }],
+            ),
+        ]),
+        ..CellScripts::default()
+    });
+    load(&mut link, &cell);
+    run(&mut link);
+
+    let stats = link.stats().unwrap();
+    assert_eq!(stats.unbound_natives.get("Quest.IsRunning"), Some(&1));
+    assert_eq!(stats.errors, 0);
+}
