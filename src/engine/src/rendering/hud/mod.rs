@@ -18,8 +18,11 @@ mod backdrop;
 mod bracket;
 mod clip;
 mod compass;
+mod compass_icons;
+mod compass_letters;
 mod compass_marker_settings;
 mod compass_range;
+mod compass_strip;
 mod crosshair;
 pub mod field_text;
 pub(crate) mod layout;
@@ -49,6 +52,7 @@ use art_pipeline::{AtlasTexture, HudArtPipeline};
 use art_probe::ProbeRow;
 pub use art_probe::{ArtProbe, ArtProbeError};
 use compass::CompassSpec;
+use compass_icons::IconPlace;
 pub use compass_marker_settings::CompassMarkerSettings;
 pub(in crate::rendering) use compass_range::load_location_range;
 use crosshair::{CrosshairSpec, CrosshairWidget};
@@ -76,6 +80,7 @@ pub static LAYOUT_KEYS: ModuleKeys = ModuleKeys {
         &meters::SET_TEXT,
         &crosshair::KEYS,
         &compass::KEYS,
+        &compass_letters::KEYS,
         &rollover::KEYS,
         &messages::KEYS,
     ],
@@ -162,6 +167,11 @@ struct HudScene {
     safe_zone: SafeZone,
     /// The `bShowCompass` preference, fixed for the run.
     show_compass: bool,
+    compass_markers: CompassMarkerSettings,
+    /// The compass letters of the last frame, retained so unchanged text is not prepared again.
+    compass_items: Vec<TextItem>,
+    /// The compass icons of the frame; retained like `verts`.
+    icon_places: Vec<IconPlace>,
     rollover: RolloverWidget,
     messages: MessagesWidget,
     /// The labels for the framebuffer size they were built for.
@@ -184,6 +194,7 @@ impl HudScene {
         tint: UiTint,
         safe_zone: SafeZone,
         show_compass: bool,
+        compass_markers: CompassMarkerSettings,
     ) -> Self {
         Self {
             verts: Vec::with_capacity(INITIAL_VBUF_VERTS as usize),
@@ -198,6 +209,9 @@ impl HudScene {
             compass: spec.compass,
             safe_zone,
             show_compass,
+            compass_markers,
+            compass_items: Vec::new(),
+            icon_places: Vec::new(),
             rollover: RolloverWidget::new(spec.rollover, Arc::clone(layout)),
             messages: MessagesWidget::new(spec.messages, OBSERVED),
             labels: Vec::new(),
@@ -262,6 +276,30 @@ impl HudScene {
                 .messages
                 .update(frame_dt, fb, &layout, &self.tint, &mut measure);
         }
+        let shows_compass = self.shows_compass(scope);
+        let shadow = layout.s(shadow::QUAD_OFFSET_STAGE_PX);
+        let mut qb = QuadBuilder::new(
+            &mut self.verts,
+            fb.0 as f32,
+            fb.1 as f32,
+            shadow,
+            shadow::QUAD_COLOUR,
+        );
+        let mut compass_items = Vec::new();
+        if shows_compass {
+            self.compass.emit(
+                &mut qb,
+                &mut compass_items,
+                &layout,
+                self.safe_zone,
+                snapshot.compass.heading_deg,
+                &self.tint,
+            );
+        }
+        if compass_items != self.compass_items {
+            self.compass_items = compass_items;
+            changed = true;
+        }
         if changed {
             self.text_scope = scope;
             self.text_items.clear();
@@ -274,16 +312,9 @@ impl HudScene {
             if scope.shows(HudPart::Messages) {
                 self.text_items.extend_from_slice(self.messages.items());
             }
+            self.text_items.extend_from_slice(&self.compass_items);
         }
 
-        let shadow = layout.s(shadow::QUAD_OFFSET_STAGE_PX);
-        let mut qb = QuadBuilder::new(
-            &mut self.verts,
-            fb.0 as f32,
-            fb.1 as f32,
-            shadow,
-            shadow::QUAD_COLOUR,
-        );
         if scope.shows(HudPart::Meters) {
             meters::emit(&mut qb, &layout, &self.hp, hp_bar, snapshot.hp);
             meters::emit(&mut qb, &layout, &self.ap, ap_bar, snapshot.ap);
@@ -295,30 +326,65 @@ impl HudScene {
                 prompt.is_some_and(RolloverPrompt::is_warning),
             );
         }
-        if self.show_compass && scope.shows(HudPart::Compass) {
-            self.compass.emit(&mut qb, &layout, self.safe_zone);
-        }
         if scope.shows(HudPart::Messages) {
             self.messages.emit(&mut qb, &layout);
         }
         qb.finish();
-        self.compose_art(scope, &layout, fb);
+        self.compose_art(scope, &snapshot.compass, &layout, fb);
     }
 
-    /// Lays out the textured quads. The atlas is rasterised at the layout's scale only while
-    /// something shown draws art, so a HUD without art costs no rasterising.
-    fn compose_art(&mut self, scope: HudScope, layout: &Layout, fb: (u32, u32)) {
+    fn shows_compass(&self, scope: HudScope) -> bool {
+        self.show_compass && scope.shows(HudPart::Compass)
+    }
+
+    /// Lays out the textured quads: the compass icons and the probe. The atlas is rasterised at
+    /// the layout's scale only while something shown draws art, so a HUD without art costs no
+    /// rasterising.
+    fn compose_art(
+        &mut self,
+        scope: HudScope,
+        compass: &crate::sim::CompassFeed,
+        layout: &Layout,
+        fb: (u32, u32),
+    ) {
+        self.icon_places.clear();
+        let shows_compass = self.shows_compass(scope);
+        let Some(art) = self.art.as_mut() else {
+            self.art_verts.clear();
+            return;
+        };
+        if shows_compass {
+            self.compass.place_icons(
+                art,
+                compass,
+                layout,
+                self.safe_zone,
+                self.compass_markers.y(),
+                &mut self.icon_places,
+            );
+        }
         let probe = self
             .probe
             .as_ref()
             .filter(|_| scope.shows(HudPart::ArtProbe));
-        let (Some(art), Some(probe)) = (self.art.as_mut(), probe) else {
+        if probe.is_none() && self.icon_places.is_empty() {
             self.art_verts.clear();
             return;
-        };
+        }
         art.prepare(layout.scale());
         let mut builder = ArtBuilder::new(art, &mut self.art_verts, layout, fb);
-        probe.emit(art, &mut builder, self.stage, fb);
+        let screen = quad::PxRect {
+            x: 0.0,
+            y: 0.0,
+            w: fb.0 as f32,
+            h: fb.1 as f32,
+        };
+        for icon in &self.icon_places {
+            builder.frame(icon.frame, icon.at, 1.0, screen);
+        }
+        if let Some(probe) = probe {
+            probe.emit(art, &mut builder, self.stage, fb);
+        }
     }
 
     fn install_art(&mut self, art: HudArt, probe: Option<&ArtProbe>) {
@@ -386,8 +452,10 @@ impl HudRenderer {
         tint: UiTint,
         safe_zone: SafeZone,
         show_compass: bool,
+        compass_markers: CompassMarkerSettings,
     ) -> anyhow::Result<Self> {
         let spec = HudSpec::resolve(layout)?;
+        fonts.require_family(spec.compass.letter_family())?;
         for meter in [&spec.hp, &spec.ap] {
             fonts.require_family(&meter.label.face.family)?;
         }
@@ -415,7 +483,7 @@ impl HudRenderer {
                 vertex_bytes(INITIAL_ART_VBUF_VERTS, std::mem::size_of::<ArtVertex>()),
             ),
             atlas_texture: None,
-            scene: HudScene::new(spec, layout, tint, safe_zone, show_compass),
+            scene: HudScene::new(spec, layout, tint, safe_zone, show_compass, compass_markers),
             text,
         })
     }
@@ -635,7 +703,14 @@ mod scene_tests {
             color: SCENE_TINT,
             opacity: 1.0,
         };
-        HudScene::new(spec, &layout, tint, SCENE_SAFE_ZONE, show_compass)
+        HudScene::new(
+            spec,
+            &layout,
+            tint,
+            SCENE_SAFE_ZONE,
+            show_compass,
+            CompassMarkerSettings::original(),
+        )
     }
 
     fn snapshot() -> HudSnapshot {
@@ -758,26 +833,128 @@ mod scene_tests {
         assert!(hidden.len() > 1, "meters and crosshair remain");
         assert_eq!(hidden.len() + removed.len(), shown.len());
         assert!(removed.iter().any(|(rect, _)| is_compass_bar(rect)));
-        assert_eq!(removed.len(), 2, "the bar and its shadow: {removed:?}");
+        assert_eq!(
+            removed.len(),
+            4,
+            "the bar, the north tick and their shadows: {removed:?}"
+        );
     }
 
     /// The scene with the test art installed, and the probe showing the player's marker when
     /// `probe` is set.
     fn scene_with_art(probe: bool) -> HudScene {
+        scene_with_art_and_compass(probe, true)
+    }
+
+    fn scene_with_art_and_compass(probe: bool, show_compass: bool) -> HudScene {
         let dir = tempfile::tempdir().unwrap();
         let library = art::test_support::library(dir.path(), vec![], &[]);
         let probe = probe
             .then(|| ArtProbe::parse(crate::assets::pipboy_art::HUD_PLAYER_SET_CLIP_ID).unwrap());
         let art = HudArt::load(
             &library,
-            [],
+            [art::test_support::TWO_FRAME_TYPE],
             art::test_support::MARKER_HEIGHT,
             probe.as_ref().map_or(&[], ArtProbe::clip_ids),
         )
         .unwrap();
-        let mut scene = scene();
+        let mut scene = scene_with_compass(show_compass);
         scene.install_art(art, probe.as_ref());
         scene
+    }
+
+    /// A frame facing north with a discovered location marker 10 degrees to the right.
+    fn snapshot_with_a_marker() -> HudSnapshot {
+        HudSnapshot {
+            compass: crate::sim::CompassFeed {
+                heading_deg: 0.0,
+                markers: vec![crate::sim::CompassMarker {
+                    bearing_deg: 10.0,
+                    distance_units: 1000.0,
+                    kind: crate::sim::CompassMarkerKind::Location {
+                        marker_type: art::test_support::TWO_FRAME_TYPE,
+                        discovered: true,
+                    },
+                }],
+            },
+            ..snapshot()
+        }
+    }
+
+    fn compose_with_a_marker(scene: &mut HudScene, scope: HudScope, visible: bool) {
+        let snapshot = HudSnapshot {
+            visible,
+            ..snapshot_with_a_marker()
+        };
+        scene.compose(scope, &snapshot, false, None, 0.0, 0.0, FB, measure);
+    }
+
+    fn shows_north(scene: &HudScene) -> bool {
+        scene.text_items.iter().any(|item| item.text == "N")
+    }
+
+    #[test]
+    fn the_compass_letters_and_icons_are_drawn_with_the_hud_and_hidden_over_the_pip_boy() {
+        let mut scene = scene_with_art(false);
+        compose_with_a_marker(&mut scene, HudScope::Full, true);
+        assert!(shows_north(&scene));
+        let icons = art::recorded_quads(&scene.art_verts, FB);
+        assert_eq!(icons.len(), 1);
+        let centre = icons[0].0.x + icons[0].0.w / 2.0;
+        assert!(
+            (centre - (320.0 + 10.0 * 2.0) * 2.0).abs() < 1e-3,
+            "{centre}"
+        );
+        compose_with_a_marker(&mut scene, HudScope::OverPipboy, true);
+        assert!(!shows_north(&scene));
+        assert_eq!(scene.art_verts.len(), 0);
+        compose_with_a_marker(&mut scene, HudScope::Full, true);
+        assert!(shows_north(&scene));
+        assert_eq!(scene.art_verts.len(), 6);
+    }
+
+    #[test]
+    fn with_the_compass_switched_off_no_letter_and_no_icon_is_drawn() {
+        let mut scene = scene_with_art_and_compass(false, false);
+        compose_with_a_marker(&mut scene, HudScope::Full, true);
+        assert!(!shows_north(&scene));
+        assert_eq!(scene.art_verts.len(), 0);
+        assert!(scene.art.as_ref().and_then(HudArt::atlas).is_none());
+    }
+
+    #[test]
+    fn before_the_player_spawns_no_letter_and_no_icon_is_drawn() {
+        let mut scene = scene_with_art(false);
+        compose_with_a_marker(&mut scene, HudScope::Full, false);
+        assert!(!shows_north(&scene));
+        assert_eq!(scene.art_verts.len(), 0);
+    }
+
+    #[test]
+    fn turning_moves_the_letters_without_a_change_elsewhere_in_the_text() {
+        let mut scene = scene();
+        compose(&mut scene, HudScope::Full, 0.0, 0.0);
+        let north = |scene: &HudScene| {
+            scene
+                .text_items
+                .iter()
+                .find(|item| item.text == "N")
+                .map(|item| item.geometry.left)
+        };
+        let before = north(&scene).unwrap();
+        let turned = HudSnapshot {
+            compass: crate::sim::CompassFeed {
+                heading_deg: 10.0,
+                markers: Vec::new(),
+            },
+            ..snapshot()
+        };
+        scene.compose(HudScope::Full, &turned, false, None, 0.0, 0.0, FB, measure);
+        let after = north(&scene).unwrap();
+        assert!(
+            (before - after - 10.0 * 2.0).abs() < 1e-3,
+            "{before} -> {after}"
+        );
     }
 
     #[test]
@@ -1014,7 +1191,14 @@ pub(crate) mod real_install {
             color: [0.0, 1.0, 0.0],
             opacity: 1.0,
         };
-        HudScene::new(spec, &layout, tint, SafeZone { x: 50.0, y: 36.0 }, true)
+        HudScene::new(
+            spec,
+            &layout,
+            tint,
+            SafeZone { x: 50.0, y: 36.0 },
+            true,
+            CompassMarkerSettings::original(),
+        )
     }
 
     fn snapshot() -> HudSnapshot {

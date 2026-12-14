@@ -1790,6 +1790,7 @@ impl State {
             settings.ui_colours.tint_for(UiColourSet::HudOverlay),
             settings.safe_zone,
             settings.show_compass,
+            settings.compass_markers,
         )
         .map_err(StartupError::Hud)?;
         let version_overlay = version_overlay::VersionOverlay::new(

@@ -1,0 +1,159 @@
+//! Where a direction lands on the compass strip. The original engine places every mark (letter,
+//! location icon, quest marker) linearly in the angle off the view: `x = k * relative bearing`
+//! from the marker holder's registration point, the same `k` for all of them, and shows a mark
+//! only inside the strip's half angle.
+//!
+//! Measured in the vanilla capture job `20261214-0057-hud_compass_strip` (four kinds of marks,
+//! rms residual 0.12 screen pixels at 1080p): `k = 3.020 +- 0.0015` stage pixels per degree, which
+//! equals the centre of the bar's end tick (151 stage pixels from the bar's centre in the layout)
+//! over [`HALF_ANGLE_DEG`]. `k` is derived from the layout here, the half angle is the named
+//! default.
+
+use super::clip::ClipRect;
+use crate::ui_layout::UiLayoutError;
+
+/// The half angle of the strip in degrees: the original engine's own value, as no setting for it
+/// was found (`fHUD_CompassDial` reads NOT FOUND with `getinisetting`). Provenance: the vanilla
+/// capture job `20261214-0057-hud_compass_strip`, where the letters show at 45 degrees off the
+/// view and are gone at exactly 50 on both sides, location icons show at 44 and are gone at 54,
+/// and the quest marker pins to the bar end beyond 53.4. Uncertain: the cut lies between 45 and
+/// 50 for the letters (and between 44 and 54 for the icons); 50 is taken because the measured `k`
+/// equals the end tick's centre over 50 to within 0.0004 stage pixels per degree. A second case
+/// (a run that changes the visible angle) is pending.
+pub const HALF_ANGLE_DEG: f32 = 50.0;
+
+/// How far a rectangle's right edge may be from the bar's right end and still reach it: the
+/// flattening rounds edges to the twentieth of a pixel the movie stores.
+const EDGE_TOLERANCE: f32 = 1e-3;
+
+/// The compass's angle-to-position rule.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Strip {
+    px_per_degree: f32,
+}
+
+impl Strip {
+    /// The rule for a bar drawn as `bar` (stage rectangles) around a marker holder at stage x
+    /// `holder_x`: the end tick is the narrowest rectangle reaching the bar's right end.
+    pub fn resolve(
+        movie: &str,
+        path: &str,
+        holder_x: f32,
+        bar: &[ClipRect],
+    ) -> Result<Self, UiLayoutError> {
+        let right = bar
+            .iter()
+            .map(|rect| rect.x + rect.w)
+            .fold(f32::NEG_INFINITY, f32::max);
+        let widest = bar.iter().map(|rect| rect.w).fold(0.0, f32::max);
+        let tick = bar
+            .iter()
+            .filter(|rect| (rect.x + rect.w - right).abs() <= EDGE_TOLERANCE)
+            .min_by(|a, b| a.w.total_cmp(&b.w))
+            .filter(|tick| tick.w < widest);
+        let Some(tick) = tick else {
+            return Err(UiLayoutError::unresolved(
+                movie,
+                path,
+                "the compass bar has no end tick at its right end",
+            ));
+        };
+        let tick_centre = tick.x + tick.w / 2.0 - holder_x;
+        if !(tick_centre.is_finite() && tick_centre > 0.0) {
+            return Err(UiLayoutError::unresolved(
+                movie,
+                path,
+                format!(
+                    "the compass bar's end tick lies at {tick_centre}, not right of the marker holder"
+                ),
+            ));
+        }
+        Ok(Self {
+            px_per_degree: tick_centre / HALF_ANGLE_DEG,
+        })
+    }
+
+    /// The stage x offset from the marker holder of a mark `relative_deg` degrees off the view
+    /// (positive to the right); `None` outside the half angle, where the mark is not drawn at all.
+    pub fn offset(self, relative_deg: f32) -> Option<f32> {
+        (relative_deg.abs() < HALF_ANGLE_DEG).then_some(relative_deg * self.px_per_degree)
+    }
+}
+
+#[cfg(test)]
+impl Strip {
+    /// A strip of `px_per_degree` stage pixels per degree.
+    pub(super) fn with_scale(px_per_degree: f32) -> Self {
+        Self { px_per_degree }
+    }
+
+    /// Stage pixels per degree off the view.
+    pub(super) fn px_per_degree(self) -> f32 {
+        self.px_per_degree
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rect(x: f32, w: f32) -> ClipRect {
+        ClipRect {
+            x,
+            y: 0.0,
+            w,
+            h: 2.0,
+            colour: [1.0; 3],
+            alpha: 1.0,
+        }
+    }
+
+    /// A bar like the game's around a holder at x 640: ticks 2 wide at each end of a baseline
+    /// reaching from 488 to 792.
+    fn bar() -> Vec<ClipRect> {
+        vec![rect(488.0, 2.0), rect(790.0, 2.0), rect(488.0, 304.0)]
+    }
+
+    #[test]
+    fn the_scale_is_the_end_tick_centre_over_the_half_angle() {
+        let strip = Strip::resolve("M", "bar", 640.0, &bar()).unwrap();
+        assert!((strip.px_per_degree() - 151.0 / HALF_ANGLE_DEG).abs() < 1e-6);
+        let wider = vec![rect(470.0, 4.0), rect(806.0, 4.0), rect(470.0, 340.0)];
+        let strip = Strip::resolve("M", "bar", 640.0, &wider).unwrap();
+        assert!((strip.px_per_degree() - 168.0 / HALF_ANGLE_DEG).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_bar_without_an_end_tick_is_refused() {
+        let error = Strip::resolve("M", "bar", 640.0, &[rect(490.0, 300.0)]).unwrap_err();
+        assert!(error.to_string().contains("end tick"), "{error}");
+        let error = Strip::resolve("M", "bar", 640.0, &[]).unwrap_err();
+        assert!(error.to_string().contains("end tick"), "{error}");
+    }
+
+    #[test]
+    fn an_end_tick_left_of_the_holder_is_refused() {
+        let error = Strip::resolve("M", "bar", 900.0, &bar()).unwrap_err();
+        assert!(error.to_string().contains("not right of"), "{error}");
+    }
+
+    #[test]
+    fn a_mark_is_placed_linearly_in_its_angle_off_the_view() {
+        let strip = Strip::with_scale(3.0);
+        assert_eq!(strip.offset(0.0), Some(0.0));
+        assert_eq!(strip.offset(10.0), Some(30.0));
+        assert_eq!(strip.offset(-20.0), Some(-60.0));
+    }
+
+    #[test]
+    fn a_mark_shows_only_strictly_inside_the_half_angle() {
+        let strip = Strip::with_scale(3.0);
+        let inside = HALF_ANGLE_DEG - 0.1;
+        assert!(strip.offset(inside).is_some());
+        assert!(strip.offset(-inside).is_some());
+        for outside in [HALF_ANGLE_DEG, HALF_ANGLE_DEG + 0.1, 180.0] {
+            assert_eq!(strip.offset(outside), None, "{outside}");
+            assert_eq!(strip.offset(-outside), None, "{outside}");
+        }
+    }
+}

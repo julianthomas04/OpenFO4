@@ -1,17 +1,31 @@
-//! The compass bar: the baseline and end ticks of `CompassBar_mc`, and the background of
-//! `CompassBGHolder_mc` as the movie shows it (authored hidden, so it draws nothing). Both are
-//! flattened from the converted `HUDMenu` movie ([`super::clip`]) at their places on the stage and
-//! move with `BottomCenterGroup_mc`, which the HUD locks to the bottom centre of the safe rect.
+//! The compass: the baseline and end ticks of `CompassBar_mc`, the background of
+//! `CompassBGHolder_mc` as the movie shows it (authored hidden, so it draws nothing), and the
+//! letters and marker icons the native engine places around `OtherMarkerHolder_mc` along the
+//! strip ([`Strip`]). Bar and background are flattened from the converted `HUDMenu` movie
+//! ([`super::clip`]) at their places on the stage; everything moves with `BottomCenterGroup_mc`,
+//! which the HUD locks to the bottom centre of the safe rect.
 
+use super::art::HudArt;
 use super::clip::{ClipRect, flatten_clip};
+use super::compass_icons::{IconPlace, place_icons};
+use super::compass_letters::LetterSpec;
+use super::compass_strip::Strip;
+use super::field_text::TextItem;
 use super::layout::Layout;
 use super::quad::{PxRect, QuadBuilder};
 use crate::rendering::game_settings::SafeZone;
 use crate::rendering::safe_rect::{SafeRectAnchor, plain_origin};
+use crate::rendering::ui_colour::UiTint;
+use crate::sim::CompassFeed;
 use crate::ui_layout::{KeyGroup, Movie, PlacementKey, TimelineKey, UiLayout, UiLayoutError};
 
 const MOVIE: &str = "HUDMenu";
 const GROUP: PlacementKey = PlacementKey::new(MOVIE, "BottomCenterGroup_mc");
+/// The clip the native engine fills with the letters and the location icons.
+const MARKER_HOLDER: PlacementKey = PlacementKey::new(
+    MOVIE,
+    "BottomCenterGroup_mc/CompassWidget_mc/OtherMarkerHolder_mc",
+);
 
 /// A static clip of the compass, read as its timeline and its place on the stage.
 struct Piece {
@@ -38,6 +52,7 @@ pub static KEYS: KeyGroup = KeyGroup(&[
     &BACKGROUND.placement,
     &BAR.timeline,
     &BAR.placement,
+    &MARKER_HOLDER,
 ]);
 
 /// The compass as the movie authors it, in stage pixels.
@@ -47,6 +62,10 @@ pub struct CompassSpec {
     group_origin: (f32, f32),
     /// The rectangles of the background and then of the bar, in drawing order.
     rects: Vec<ClipRect>,
+    /// Where the marker holder's registration point is authored.
+    holder_origin: (f32, f32),
+    strip: Strip,
+    letters: LetterSpec,
 }
 
 impl CompassSpec {
@@ -61,20 +80,50 @@ impl CompassSpec {
                 "the compass bar shows nothing",
             ));
         }
+        let holder_origin = plain_origin(layout, &MARKER_HOLDER)?;
+        let strip = Strip::resolve(MOVIE, BAR.timeline.path, holder_origin.0, &bar)?;
         rects.extend(bar);
         Ok(Self {
             group_origin: plain_origin(layout, &GROUP)?,
             rects,
+            holder_origin,
+            strip,
+            letters: LetterSpec::resolve(layout)?,
         })
     }
 
-    /// Draws the compass with `BottomCenterGroup_mc` locked to the bottom centre of the safe rect.
-    pub fn emit(&self, qb: &mut QuadBuilder, layout: &Layout, safe_zone: SafeZone) {
-        let (dx, dy) = SafeRectAnchor::BottomCenter.shift(
+    /// The font family the letters are drawn in.
+    pub fn letter_family(&self) -> &str {
+        self.letters.family()
+    }
+
+    /// The stage offset that locks `BottomCenterGroup_mc` to the bottom centre of the safe rect.
+    fn shift(&self, layout: &Layout, safe_zone: SafeZone) -> (f32, f32) {
+        SafeRectAnchor::BottomCenter.shift(
             layout.visible_stage_rect(),
             safe_zone,
             self.group_origin,
-        );
+        )
+    }
+
+    /// The marker holder's registration point on the stage, moved with the group.
+    fn holder(&self, layout: &Layout, safe_zone: SafeZone) -> (f32, f32) {
+        let (dx, dy) = self.shift(layout, safe_zone);
+        (self.holder_origin.0 + dx, self.holder_origin.1 + dy)
+    }
+
+    /// Draws the bar, and the letters for a view facing `heading` (compass degrees): their ticks
+    /// into `qb` after the bar, their text into `items`.
+    pub fn emit(
+        &self,
+        qb: &mut QuadBuilder,
+        items: &mut Vec<TextItem>,
+        layout: &Layout,
+        safe_zone: SafeZone,
+        heading: f32,
+        tint: &UiTint,
+    ) {
+        let (dx, dy) = self.shift(layout, safe_zone);
         for r in &self.rects {
             let (x, y) = layout.stage_point(r.x + dx, r.y + dy);
             let rect = PxRect {
@@ -85,6 +134,24 @@ impl CompassSpec {
             };
             qb.rect(rect, [r.colour[0], r.colour[1], r.colour[2], r.alpha]);
         }
+        let holder = self.holder(layout, safe_zone);
+        self.letters
+            .emit(qb, items, layout, holder, self.strip, heading, tint);
+    }
+
+    /// Replaces `out` with the marker icons of `feed` inside the strip, their art bottom
+    /// `marker_y` stage pixels below the baseline.
+    pub fn place_icons(
+        &self,
+        art: &HudArt,
+        feed: &CompassFeed,
+        layout: &Layout,
+        safe_zone: SafeZone,
+        marker_y: f32,
+        out: &mut Vec<IconPlace>,
+    ) {
+        let holder = self.holder(layout, safe_zone);
+        place_icons(art, feed, holder, self.strip, marker_y, out);
     }
 }
 
@@ -116,7 +183,9 @@ fn piece_rects(
 
 #[cfg(test)]
 impl CompassSpec {
-    /// A one-rect bar authored at the bottom centre of a 640 x 360 stage, for the scene tests.
+    /// A one-rect bar authored at the bottom centre of a 640 x 360 stage, the marker holder at
+    /// the bar's bottom centre, 2 stage pixels per degree and the letters of the synthetic
+    /// symbol, for the scene tests.
     pub(super) fn synthetic() -> Self {
         Self {
             group_origin: (320.0, 340.0),
@@ -128,6 +197,9 @@ impl CompassSpec {
                 colour: [1.0; 3],
                 alpha: 1.0,
             }],
+            holder_origin: (320.0, 332.0),
+            strip: Strip::with_scale(2.0),
+            letters: super::compass_letters::tests::synthetic(),
         }
     }
 }
@@ -137,8 +209,10 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::*;
+    use crate::rendering::hud::compass_letters::tests::{symbol_parts, translate};
+    use crate::rendering::hud::compass_strip::HALF_ANGLE_DEG;
     use crate::rendering::hud::quad::{HudVertex, recorded_rects};
-    use crate::ui_layout::test_support::{assert_close, instance, layout_with_movie, movie_json};
+    use crate::ui_layout::test_support::{assert_close, font_config_json, instance, movie_json};
 
     const SAFE: SafeZone = SafeZone { x: 50.0, y: 36.0 };
 
@@ -161,7 +235,8 @@ mod tests {
         };
         let mut hidden = placed(4, "sprite", 640.0, 660.0);
         hidden["local"]["visible"] = json!(false);
-        json!({
+        let (letter_characters, letter_instances) = symbol_parts();
+        let mut parts = json!({
             "characters": {
                 "1": sprite, "2": sprite, "3": sprite, "4": sprite,
                 "5": {"kind": "shape", "bounds": [-152, -8, 152, 0],
@@ -179,24 +254,66 @@ mod tests {
                 "BottomCenterGroup_mc/CompassWidget_mc/CompassBGHolder_mc/@1/@1": placed(6, "shape", 640.0, 660.0),
                 "BottomCenterGroup_mc/CompassWidget_mc/CompassBar_mc": placed(3, "sprite", 640.0, 660.0),
                 "BottomCenterGroup_mc/CompassWidget_mc/CompassBar_mc/@1": placed(5, "shape", 640.0, 660.0),
+                "BottomCenterGroup_mc/CompassWidget_mc/OtherMarkerHolder_mc": placed(3, "sprite", 640.0, 660.0),
             },
-        })
+        });
+        for (key, value) in letter_characters.as_object().unwrap() {
+            parts["characters"][key] = value.clone();
+        }
+        for (key, value) in letter_instances.as_object().unwrap() {
+            parts["instances"][key] = value.clone();
+        }
+        parts
+    }
+
+    fn layout(parts: &Value) -> UiLayout {
+        UiLayout::from_documents(
+            &translate(),
+            &font_config_json(),
+            &[(MOVIE, &movie_json(MOVIE, parts))],
+        )
+        .unwrap()
     }
 
     fn resolve(parts: &Value) -> Result<CompassSpec, UiLayoutError> {
-        CompassSpec::resolve(&layout_with_movie(MOVIE, &movie_json(MOVIE, parts)))
+        CompassSpec::resolve(&layout(parts))
     }
 
-    /// The framebuffer rectangles the compass draws, as `[left, top, right, bottom]`.
-    fn drawn(spec: &CompassSpec, fb: (u32, u32)) -> Vec<[f32; 4]> {
+    const TINT: UiTint = UiTint {
+        color: [1.0; 3],
+        opacity: 1.0,
+    };
+    /// The framebuffer rectangles the compass draws facing `heading`, as
+    /// `[left, top, right, bottom]`, and the letters' text items.
+    fn drawn_at(
+        spec: &CompassSpec,
+        fb: (u32, u32),
+        heading: f32,
+    ) -> (Vec<[f32; 4]>, Vec<TextItem>) {
         let mut verts: Vec<HudVertex> = Vec::new();
+        let mut items = Vec::new();
         let mut qb = QuadBuilder::new(&mut verts, fb.0 as f32, fb.1 as f32, 0.0, [0.0; 4]);
-        spec.emit(&mut qb, &Layout::hud_stage(fb), SAFE);
+        spec.emit(
+            &mut qb,
+            &mut items,
+            &Layout::hud_stage(fb),
+            SAFE,
+            heading,
+            &TINT,
+        );
         qb.finish();
-        recorded_rects(&verts, (fb.0 as f32, fb.1 as f32))
+        let rects = recorded_rects(&verts, (fb.0 as f32, fb.1 as f32))
             .into_iter()
             .map(|(r, _)| [r.x, r.y, r.x + r.w, r.y + r.h])
-            .collect()
+            .collect();
+        (rects, items)
+    }
+
+    /// The bar's framebuffer rectangles: the ones drawn before the letters' ticks.
+    fn drawn(spec: &CompassSpec, fb: (u32, u32)) -> Vec<[f32; 4]> {
+        let (mut rects, _) = drawn_at(spec, fb, 0.0);
+        rects.truncate(spec.rects.len());
+        rects
     }
 
     fn assert_rects(actual: &[[f32; 4]], expected: &[[f32; 4]]) {
@@ -246,6 +363,45 @@ mod tests {
     }
 
     #[test]
+    fn the_strip_scale_is_the_end_tick_centre_from_the_marker_holder_over_the_half_angle() {
+        let spec = resolve(&parts()).unwrap();
+        assert_close(spec.strip.px_per_degree(), 151.0 / HALF_ANGLE_DEG);
+    }
+
+    #[test]
+    fn a_letter_hangs_from_the_marker_holder_and_moves_with_the_group() {
+        let spec = resolve(&parts()).unwrap();
+        for fb in [(1920_u32, 1080_u32), (1440, 1080)] {
+            let (rects, items) = drawn_at(&spec, fb, 10.0);
+            let baseline = rects[2];
+            let tick = rects[3];
+            let scale = fb.0 as f32 / 1280.0;
+            let holder_x = fb.0 as f32 / 2.0;
+            let expected_centre = holder_x - 10.0 * 151.0 / HALF_ANGLE_DEG * scale;
+            assert_close(f32::midpoint(tick[0], tick[2]), expected_centre);
+            assert_close(tick[1], baseline[3] + 0.1 * scale);
+            assert_eq!(items.len(), 1);
+            let field = items[0].geometry;
+            let field_centre = items[0]
+                .map
+                .point(f32::midpoint(field.left, field.right), 0.0)
+                .0;
+            assert_close(field_centre, expected_centre);
+        }
+    }
+
+    #[test]
+    fn a_movie_without_the_letter_symbol_is_refused() {
+        let mut missing = parts();
+        missing["instances"]
+            .as_object_mut()
+            .unwrap()
+            .remove("[DirectionMarkerWidget]/Direction_tf");
+        let error = resolve(&missing).unwrap_err();
+        assert!(error.to_string().contains("Direction_tf"), "{error}");
+    }
+
+    #[test]
     fn a_shown_background_is_drawn_from_the_movie_so_its_bitmap_fill_is_refused() {
         let mut shown = parts();
         shown["instances"]["BottomCenterGroup_mc/CompassWidget_mc/CompassBGHolder_mc/@1"]["local"]
@@ -284,12 +440,13 @@ mod tests {
     fn the_keys_of_a_movie_without_the_compass_are_all_listed() {
         let mut missing = parts();
         missing["instances"] = json!({});
-        let layout = layout_with_movie(MOVIE, &movie_json(MOVIE, &missing));
+        let layout = layout(&missing);
         let error = layout.validate(&[&KEYS]).unwrap_err().to_string();
         for path in [
             "BottomCenterGroup_mc",
             "CompassBGHolder_mc",
             "CompassBar_mc",
+            "OtherMarkerHolder_mc",
         ] {
             assert!(error.contains(path), "{path}: {error}");
         }
@@ -342,6 +499,77 @@ mod tests {
         println!("drawn {drawn:?} declared {declared:?}");
         for (drawn, declared) in drawn.into_iter().zip(declared) {
             assert_close(drawn, declared);
+        }
+    }
+
+    #[test]
+    #[ignore = "needs OPENFO4_INSTALL_DIR with the installer's layout documents and art manifest"]
+    fn the_installed_letters_strip_and_marker_art_resolve() {
+        use crate::assets::pipboy_art::{ArtLibrary, hud_marker_clip_id};
+        use crate::rendering::hud::CompassMarkerSettings;
+        use crate::rendering::hud::art::{Discovery, HudArt};
+        use crate::rendering::hud::compass_letters;
+        use crate::sim::{CompassMarker, CompassMarkerKind};
+        let layout = crate::rendering::hud::real_install::installed_layout();
+        layout.validate(&[&KEYS, &compass_letters::KEYS]).unwrap();
+        let spec = CompassSpec::resolve(&layout).unwrap();
+        let k = spec.strip.px_per_degree();
+        println!(
+            "holder {:?} k {k} stage px/deg, end tick centre {}",
+            spec.holder_origin,
+            k * HALF_ANGLE_DEG
+        );
+        let (_, letters) = drawn_at(&spec, (1920, 1080), 0.0);
+        let texts: Vec<_> = letters.iter().map(|item| item.text.as_str()).collect();
+        assert_eq!(texts, ["N"]);
+        let (_, letters) = drawn_at(&spec, (1920, 1080), 225.0);
+        let texts: Vec<_> = letters.iter().map(|item| item.text.as_str()).collect();
+        assert_eq!(texts.len(), 2, "{texts:?}");
+
+        let install = std::env::var(crate::assets::INSTALL_DIR_VAR).expect("OPENFO4_INSTALL_DIR");
+        let root = format!("{install}/{}", crate::assets::layout::ASSETS_DIR);
+        let library = ArtLibrary::load(std::path::Path::new(&root)).unwrap();
+        let settings = CompassMarkerSettings::original();
+        let types = [12_u16, 15];
+        let art = HudArt::load(&library, types, settings.height(), &[]).unwrap();
+        let fb = (1920_u32, 1080_u32);
+        let stage = Layout::hud_stage(fb);
+        let holder = spec.holder(&stage, SAFE);
+        for marker_type in types {
+            let authored = library
+                .clip(&hud_marker_clip_id(marker_type))
+                .unwrap()
+                .bounds;
+            for discovery in [Discovery::Discovered, Discovery::Undiscovered] {
+                let frame = art.marker(marker_type, discovery).unwrap();
+                let feed = CompassFeed {
+                    heading_deg: 0.0,
+                    markers: vec![CompassMarker {
+                        bearing_deg: 16.0,
+                        distance_units: 10_000.0,
+                        kind: CompassMarkerKind::Location {
+                            marker_type,
+                            discovered: discovery == Discovery::Discovered,
+                        },
+                    }],
+                };
+                let mut icons = Vec::new();
+                spec.place_icons(&art, &feed, &stage, SAFE, settings.y(), &mut icons);
+                assert_eq!(icons.len(), 1);
+                assert_eq!(icons[0].frame, frame);
+                let drawn = art.bounds(frame);
+                let scale = (drawn[3] - drawn[1]) / (authored[3] - authored[1]);
+                let art_bottom = icons[0].at.1 + art.art_bottom(frame);
+                let bounds_bottom = icons[0].at.1 + drawn[3];
+                println!(
+                    "type {marker_type} {discovery:?}: authored bounds {authored:?}, scale {scale}, \
+                     centre x {} (screen {}), art bottom stage {art_bottom}, bounds bottom stage \
+                     {bounds_bottom}",
+                    icons[0].at.0,
+                    stage.stage_point(icons[0].at.0, 0.0).0
+                );
+                assert_close(art_bottom, holder.1 + settings.y());
+            }
         }
     }
 }
