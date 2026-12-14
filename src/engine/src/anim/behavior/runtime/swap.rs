@@ -125,6 +125,7 @@ fn with_graph<R>(
         rng: &mut *ctx.rng,
         pass: ctx.pass,
         tick: ctx.tick,
+        delivery: ctx.delivery,
         run_modifiers: ctx.run_modifiers,
         copy_inputs: ctx.copy_inputs,
     };

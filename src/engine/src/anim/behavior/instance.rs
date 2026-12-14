@@ -77,6 +77,8 @@ pub struct BehaviorInstance {
     pass: u32,
     /// Counts ticks, so modifiers can run once per tick.
     tick: u64,
+    /// Counts event deliveries, so a node handles each event once.
+    delivery: u64,
     scratch: TickScratch,
     /// Decides the graph's random choices (random start states); owned so that two instances
     /// never draw from one sequence.
@@ -102,6 +104,7 @@ impl BehaviorInstance {
             swap_cache: HashMap::new(),
             clip_report: GraphReport::default(),
             tick: 0,
+            delivery: 0,
             pass: 0,
             scratch: TickScratch::default(),
             rng: Box::new(SplitMix64::new(seed)),
@@ -386,6 +389,7 @@ impl BehaviorInstance {
             rng: &mut *self.rng,
             pass: self.pass,
             tick: self.tick,
+            delivery: self.delivery,
             run_modifiers: false,
             copy_inputs: false,
         };
@@ -437,6 +441,7 @@ impl BehaviorInstance {
         active_state_path(ctx.view(), root, &mut out.active_state_path);
         out.tagged_state = active_state_tag(ctx.view()).map(|tag| tag.state);
         self.pass = ctx.pass;
+        self.delivery = ctx.delivery;
         out.annotations.clear();
         std::mem::swap(&mut out.annotations, &mut self.scratch.annotations);
         out.graph_events.clear();
@@ -514,6 +519,7 @@ fn deliver_raised(ctx: &mut Ctx<'_>, root: NodeId) {
     std::mem::swap(&mut ctx.scratch.raised, &mut ctx.scratch.delivering);
     for index in 0..ctx.scratch.delivering.len() {
         let event = ctx.scratch.delivering[index];
+        ctx.delivery += 1;
         ctx.scratch.delivered.push(event);
         handle_event(ctx, root, event);
     }

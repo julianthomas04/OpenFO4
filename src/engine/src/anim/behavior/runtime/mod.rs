@@ -54,6 +54,8 @@ pub(super) struct NodeState {
     /// The tick a modifier last ran in: modifiers run at most once per tick, however many
     /// event rounds the tick takes.
     last_run_tick: u64,
+    /// The event delivery this node last handled (see [`Ctx::delivery`]).
+    last_delivery: u64,
     /// Bindings stop updating `params` while set (a frozen cyclic blend).
     inputs_frozen: bool,
     /// Current values of the bindable members.
@@ -83,6 +85,7 @@ impl NodeState {
             active: false,
             last_pass: 0,
             last_run_tick: 0,
+            last_delivery: 0,
             inputs_frozen: false,
             params: params.to_vec(),
             data,
@@ -142,6 +145,10 @@ pub(super) struct Ctx<'a> {
     pub pass: u32,
     /// Identifies the tick; starts at 1.
     pub tick: u64,
+    /// Identifies the delivery of one event from the root. A node that several active parents
+    /// reach (vanilla's weapon graph puts its default state machine under the default state and
+    /// under every jump blend) is one node and handles each event once.
+    pub delivery: u64,
     /// False in a tick's activation pass, which only starts nodes; modifiers run later.
     pub run_modifiers: bool,
     /// True only in a tick's time-advancing pass. Bound members take their variables once per
@@ -481,7 +488,9 @@ fn advance(ctx: &mut Ctx<'_>, id: NodeId, dt: f32) {
 
 /// Delivers `event` to `id` and its active descendants.
 pub(super) fn handle_event(ctx: &mut Ctx<'_>, id: NodeId, event: EventId) {
-    if !ctx.states[id.index()].active {
+    let delivery = ctx.delivery;
+    let state = &mut ctx.states[id.index()];
+    if !state.active || std::mem::replace(&mut state.last_delivery, delivery) == delivery {
         return;
     }
     let behavior = ctx.behavior;
