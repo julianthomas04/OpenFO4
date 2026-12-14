@@ -1,9 +1,12 @@
 //! `Math`: the arithmetic natives, as the Creation Kit documents the `Math` script. The
 //! trigonometric functions take and return angles in degrees.
 //!
-//! ASSUMED (undocumented): a value outside a function's domain (the square root of a negative
-//! number, the arcsine of 2) gives the IEEE result, NaN; `Floor` and `Ceiling` of a value beyond
-//! the `Int` range give the nearest `Int`, and of NaN give 0.
+//! The edges the documentation leaves open, each ASSUMED, not verified against the original:
+//! - a value outside a function's domain (the square root of a negative number, the arcsine
+//!   of 2) gives the IEEE result, NaN;
+//! - `Floor` and `Ceiling` of a value beyond the `Int` range give the nearest `Int` (the
+//!   original's cast may give the smallest `Int` instead);
+//! - `Floor` and `Ceiling` of NaN give 0 (the original may give the smallest `Int`).
 
 use super::{NativeCall, NativeEntry, NativeError, NativeOutcome};
 use crate::papyrus::value::Value;
@@ -50,7 +53,7 @@ fn to_int(
 ) -> Result<NativeOutcome, NativeError> {
     #[expect(
         clippy::cast_possible_truncation,
-        reason = "a float cast saturates at the Int range and turns NaN into 0, the documented choice above"
+        reason = "a float cast saturates at the Int range and turns NaN into 0, the assumed edges above"
     )]
     let int = round(call.float(0)?) as i32;
     Ok(NativeOutcome::Return(Value::Int(int)))
