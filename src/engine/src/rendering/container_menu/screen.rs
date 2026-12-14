@@ -10,13 +10,12 @@ use egui::{Color32, Id, LayerId, Order, Painter, Pos2, RawInput, Rect, Vec2};
 use winit::event::{ElementState, MouseButton, WindowEvent};
 
 use super::hints::{EquipHint, HintInputs};
-use super::input::{Hover, PointedRow, ScreenAction, wheel_step};
+use super::input::{Hover, PointedRow, ScreenAction};
 use super::layout::{ContainerMenuLayout, PaneLayout, check_info_icon_art};
 use super::texts::caps_text;
 use crate::assets::pipboy_art::{ArtLibrary, FixedArt, Icon};
 use crate::game_flow::WheelAccumulator;
 use crate::rendering::game_settings::SafeZone;
-use crate::rendering::pipboy::input::wheel_notches;
 use crate::rendering::pipboy::pages::inv::card::{self, CardArt, CardCanvas};
 use crate::rendering::pipboy::pages::inv::{card_model, counterpart};
 use crate::rendering::pipboy::stage::StageFit;
@@ -28,6 +27,7 @@ use crate::rendering::scaleform::nav_input::NavInput;
 use crate::rendering::scaleform::paint::draw_sprite_affine;
 use crate::rendering::scaleform::scrolling_list::{ListState, ListView};
 use crate::rendering::ui_colour::{UiColourSet, UiColours};
+use crate::rendering::wheel::{selection_step, wheel_lines};
 use crate::sim::container_menu::{ContainerMenuRules, ContainerMenuSnapshot, Pane};
 use crate::sim::pipboy::PipBoyAction;
 use crate::ui_layout::values::Matrix;
@@ -271,11 +271,11 @@ impl ContainerMenuScreen {
                 true
             }
             WindowEvent::MouseWheel { delta, .. } => {
-                if let Some(steps) = self.wheel.push(wheel_notches(*delta)) {
+                if let Some(steps) = self.wheel.push(wheel_lines(*delta)) {
                     actions.push(if snapshot.quantity.is_some() {
                         ScreenAction::Quantity(self.screen.quantity.wheel(steps))
                     } else {
-                        ScreenAction::Move(wheel_step(steps))
+                        ScreenAction::Move(selection_step(steps))
                     });
                 }
                 true

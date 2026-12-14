@@ -22,8 +22,9 @@
 //! (`screen::CARD_WEIGHT_PRECISION`), the frame's computed ends (`frame`) and the weight gain
 //! (`screen::weight_gain`). What is neither in the document nor measured is read in one named
 //! place each, marked "Assumption, unmeasured": the quantity keys
-//! (`input::QUANTITY_KEYS`, `hint_action`, `wheel_step`, `quantity::wheel_step`), the filter
-//! sounds' directions (`sounds::SoundKeys::resolve`), the headers (`filters::FilterKeys::resolve`,
+//! (`input::QUANTITY_KEYS`, `hint_action`, `quantity::wheel_step`), the lists' wheel
+//! (`crate::rendering::wheel::selection_step`), the filter sounds' directions
+//! (`sounds::SoundKeys::resolve`), the headers (`filters::FilterKeys::resolve`,
 //! `filters::Filters::header`), the quantity menu's thumb and brackets
 //! (`quantity::QuantityLayout`), the card's contents (`screen::ContainerMenuScreen::paint_card`),
 //! a click on a row (`offer_to_lists`), the pointer's hover (`input::Hover`), the stage fit

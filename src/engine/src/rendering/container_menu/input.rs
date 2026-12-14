@@ -346,13 +346,6 @@ impl Hover {
     }
 }
 
-/// How many stacks `lines` whole wheel lines (positive away from the user) move the selection
-/// down. Assumption, unmeasured, pending vanilla capture: each line moves it one stack, away
-/// from the user towards the first, as in the quick-loot list.
-pub fn wheel_step(lines: i32) -> i32 {
-    lines.saturating_neg()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -685,11 +678,5 @@ mod tests {
             hover.forget();
             assert_eq!(hover.rest_on(Some(replaced)), Some(replaced), "forgotten");
         }
-    }
-
-    #[test]
-    fn the_wheel_away_from_the_user_moves_towards_the_first_stack() {
-        assert_eq!(wheel_step(1), -1);
-        assert_eq!(wheel_step(-2), 2);
     }
 }

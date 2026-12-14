@@ -12,6 +12,7 @@ use winit::keyboard::KeyCode;
 
 use super::container_menu::input::key_codes_of;
 use crate::game_flow::WheelAccumulator;
+use crate::rendering::wheel::selection_step;
 use crate::sim::SimWorld;
 use crate::ui_layout::{LiteralKey, UiLayout, UiLayoutError, key_check_fields};
 
@@ -105,12 +106,6 @@ pub(super) fn opens_transfer(event: KeyEvent, carrying: bool, list_takes_input: 
     event.pressed && !event.repeat && !event.synthetic && !carrying && list_takes_input
 }
 
-/// How many stacks `lines` whole wheel lines (positive away from the user) move the selection
-/// down.
-fn wheel_step(lines: i32) -> i32 {
-    lines.saturating_neg()
-}
-
 /// The list's share of the mouse wheel: whole lines move its selection while it takes input.
 #[derive(Debug, Default)]
 pub(super) struct ListWheel {
@@ -126,7 +121,7 @@ impl ListWheel {
             return false;
         }
         if let Some(steps) = self.lines.push(lines) {
-            sim.move_quick_loot_selection(wheel_step(steps));
+            sim.move_quick_loot_selection(selection_step(steps));
         }
         true
     }
@@ -226,12 +221,6 @@ mod tests {
         let layout = crate::ui_layout::test_support::layout_with_movie(HUD_MOVIE, &movie);
 
         assert_eq!(transfer_key_codes(&layout).unwrap(), [KeyCode::KeyR]);
-    }
-
-    #[test]
-    fn the_wheel_away_from_the_user_moves_towards_the_first_stack() {
-        assert_eq!(wheel_step(1), -1);
-        assert_eq!(wheel_step(-3), 3);
     }
 
     /// The game in walk-mode play with the HUD shown: the open menu and the list are the sim's.
