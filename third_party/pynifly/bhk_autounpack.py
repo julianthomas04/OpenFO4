@@ -571,52 +571,6 @@ def decode_quads_u8(data: bytes, buf_abs: int, count: int,
     return tris, quad_of_tri
 
 
-def decode_quads_u16(data: bytes, buf_abs: int, count: int,
-                     num_local: int) -> Tuple[List[Tri], List[int]]:
-    """Decode quads with u16 indices: the triangles and, per triangle, the index of its quad."""
-    tris: List[Tri] = []
-    quad_of_tri: List[int] = []
-    for i in range(count):
-        off = buf_abs + i * 8
-        if off + 8 > len(data):
-            break
-        a = u16(data, off)
-        b = u16(data, off + 2)
-        c = u16(data, off + 4)
-        d = u16(data, off + 6)
-        if max(a, b, c, d) >= num_local:
-            continue
-        tris.append((a, b, c))
-        quad_of_tri.append(i)
-        if c != d:
-            tris.append((a, c, d))
-            quad_of_tri.append(i)
-    return tris, quad_of_tri
-
-
-def detect_index_format(data: bytes, quad_abs: int, num_quads: int,
-                        num_local: int) -> str:
-    """Detect whether quad indices are u8 or u16."""
-    if num_local > 255:
-        return "u16"
-
-    # Sample quads as u8 and u16, count out-of-range indices
-    sample = min(num_quads, 256)
-    bad_u8 = 0
-    bad_u16 = 0
-    for i in range(sample):
-        off8 = quad_abs + i * 4
-        if off8 + 4 <= len(data):
-            for j in range(4):
-                if data[off8 + j] >= num_local:
-                    bad_u8 += 1
-        off16 = quad_abs + i * 8
-        if off16 + 8 <= len(data):
-            for j in range(4):
-                if u16(data, off16 + j * 2) >= num_local:
-                    bad_u16 += 1
-    return "u16" if (bad_u16 < bad_u8) else "u8"
-
 
 # ── section struct parsing ───────────────────────────────────────────────────
 
@@ -1001,7 +955,6 @@ def parse_compressed_mesh_data(
     if total_verts == 0 or total_quads == 0:
         return None
 
-    idx_fmt = "u8"
     quad_stride = 4
 
     secs = read_sections(data, sections_abs, sections_count,
@@ -1055,10 +1008,7 @@ def parse_compressed_mesh_data(
         idx_limit = len(local_verts) + len(shared_verts)
         q_buf = quads_abs + first_q * quad_stride
 
-        if idx_fmt == "u16":
-            tris, quad_of_tri = decode_quads_u16(data, q_buf, num_q, idx_limit)
-        else:
-            tris, quad_of_tri = decode_quads_u8(data, q_buf, num_q, idx_limit)
+        tris, quad_of_tri = decode_quads_u8(data, q_buf, num_q, idx_limit)
         quad_materials = section_quad_materials(data, runs_abs, total_runs, sec, material_table)
         if quad_materials is not None:
             face_materials.extend(quad_materials[q] for q in quad_of_tri)
