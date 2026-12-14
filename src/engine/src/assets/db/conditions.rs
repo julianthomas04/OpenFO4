@@ -254,7 +254,11 @@ mod tests {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(SCHEMA).unwrap();
         conn.execute_batch(
-            "INSERT INTO quest_log_entry_conditions \
+            "INSERT INTO records (form_key, record_type, source_plugin) VALUES ('Q1', 'QUST', 'Test.esm'); \
+             INSERT INTO quests (form_key, priority, flags) VALUES ('Q1', 0, 0); \
+             INSERT INTO quest_log_entries (id, quest, stage, entry_index, flags) VALUES \
+             (7, 'Q1', 10, 0, 0), (9, 'Q1', 20, 0, 0); \
+             INSERT INTO quest_log_entry_conditions \
              (entry, ord, function, compare_op, or_flag, compare_value, run_on) VALUES \
              (7, 1, 12, 0, 0, 1.0, 0), (7, 0, 11, 0, 0, 1.0, 0), (9, 0, 13, 0, 0, 1.0, 0);",
         )
