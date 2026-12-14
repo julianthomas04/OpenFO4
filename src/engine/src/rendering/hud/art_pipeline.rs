@@ -3,16 +3,16 @@
 //! [`super::pipeline`]), so art and rectangles meet the screen the same way.
 
 use super::art::ArtVertex;
-use super::atlas::{Atlas, Changes, Slot};
+use super::atlas::{Atlas, Slot};
 use crate::rendering::post::tonemap::ui_gamma_format;
 use crate::rendering::shaders;
 
-const ATLAS_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
+const COVERAGE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+const DISTANCE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Uint;
 
 pub struct HudArtPipeline {
     pipeline: wgpu::RenderPipeline,
     atlas_layout: wgpu::BindGroupLayout,
-    sampler: wgpu::Sampler,
 }
 
 impl HudArtPipeline {
@@ -24,25 +24,21 @@ impl HudArtPipeline {
         tint_layout: &wgpu::BindGroupLayout,
     ) -> Self {
         let shader = shaders::HUD_ART.compile(device);
+        let texture = |binding, sample_type| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type,
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        };
         let atlas_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("hud_art_atlas_bgl"),
             entries: &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                    count: None,
-                },
+                texture(0, wgpu::TextureSampleType::Float { filterable: false }),
+                texture(1, wgpu::TextureSampleType::Uint),
             ],
         });
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -79,18 +75,9 @@ impl HudArtPipeline {
             multiview_mask: None,
             cache: None,
         });
-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("hud_art_sampler"),
-            address_mode_u: wgpu::AddressMode::ClampToEdge,
-            address_mode_v: wgpu::AddressMode::ClampToEdge,
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            ..Default::default()
-        });
         Self {
             pipeline,
             atlas_layout,
-            sampler,
         }
     }
 
@@ -111,32 +98,29 @@ impl HudArtPipeline {
     }
 }
 
-/// The GPU copy of an [`Atlas`], brought up to date only with what changed in it.
+/// The GPU copy of an [`Atlas`]: its two textures, brought up to date with the rasters added
+/// since the last sync.
 pub struct AtlasTexture {
-    texture: wgpu::Texture,
+    coverage: wgpu::Texture,
+    distances: wgpu::Texture,
     bind_group: wgpu::BindGroup,
-    /// The atlas revision the texels hold.
-    revision: u64,
+    /// The atlas the textures copy.
+    atlas: u64,
+    /// How many of its rasters they hold.
+    uploaded: usize,
 }
 
 impl AtlasTexture {
-    /// Brings `held` up to the atlas at `revision`: nothing while it holds that revision, the
-    /// rasters written since its own while the atlas keeps its size and was not emptied, all
-    /// texels otherwise, into a new texture when the size changed.
+    /// Brings `held` up to `atlas`: the rasters added since it last synced while it copies the
+    /// same atlas at the same size, all of them otherwise, into new textures when the size
+    /// changed.
     pub fn sync(
         held: &mut Option<Self>,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         pipeline: &HudArtPipeline,
         atlas: &Atlas,
-        revision: u64,
     ) {
-        if held
-            .as_ref()
-            .is_some_and(|texture| texture.revision == revision)
-        {
-            return;
-        }
         let (width, height) = atlas.size();
         let size = wgpu::Extent3d {
             width,
@@ -144,77 +128,107 @@ impl AtlasTexture {
             depth_or_array_layers: 1,
         };
         let texture = match held {
-            Some(texture) if texture.texture.size() == size => texture,
+            Some(texture) if texture.coverage.size() == size => texture,
             _ => held.insert(Self::create(device, pipeline, size)),
         };
-        let write = |slot: Slot| {
-            let start = slot.y as usize * width as usize + slot.x as usize;
-            queue.write_texture(
-                wgpu::TexelCopyTextureInfo {
-                    origin: wgpu::Origin3d {
-                        x: slot.x,
-                        y: slot.y,
-                        z: 0,
-                    },
-                    ..texture.texture.as_image_copy()
-                },
-                &atlas.coverage()[start..],
-                wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(width),
-                    rows_per_image: Some(slot.h),
-                },
-                wgpu::Extent3d {
-                    width: slot.w,
-                    height: slot.h,
-                    depth_or_array_layers: 1,
-                },
-            );
-        };
-        match atlas.changes_since(texture.revision) {
-            Changes::All => write(Slot {
-                x: 0,
-                y: 0,
-                w: width,
-                h: height,
-            }),
-            Changes::Slots(slots) => slots.into_iter().copied().for_each(write),
+        if texture.atlas != atlas.id() {
+            texture.atlas = atlas.id();
+            texture.uploaded = 0;
         }
-        texture.revision = revision;
+        for &slot in &atlas.slots()[texture.uploaded..] {
+            write_slot(
+                queue,
+                &texture.coverage,
+                bytemuck::cast_slice(atlas.coverage()),
+                4,
+                width,
+                slot,
+            );
+            write_slot(
+                queue,
+                &texture.distances,
+                bytemuck::cast_slice(atlas.distances()),
+                8,
+                width,
+                slot,
+            );
+        }
+        texture.uploaded = atlas.slots().len();
     }
 
     fn create(device: &wgpu::Device, pipeline: &HudArtPipeline, size: wgpu::Extent3d) -> Self {
-        let texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("hud_art_atlas"),
-            size,
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: ATLAS_FORMAT,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-        });
-        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let texture = |label, format| {
+            device.create_texture(&wgpu::TextureDescriptor {
+                label: Some(label),
+                size,
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            })
+        };
+        let coverage = texture("hud_art_coverage", COVERAGE_FORMAT);
+        let distances = texture("hud_art_distances", DISTANCE_FORMAT);
+        let coverage_view = coverage.create_view(&wgpu::TextureViewDescriptor::default());
+        let distance_view = distances.create_view(&wgpu::TextureViewDescriptor::default());
         let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("hud_art_atlas_bg"),
             layout: &pipeline.atlas_layout,
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&view),
+                    resource: wgpu::BindingResource::TextureView(&coverage_view),
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
-                    resource: wgpu::BindingResource::Sampler(&pipeline.sampler),
+                    resource: wgpu::BindingResource::TextureView(&distance_view),
                 },
             ],
         });
         Self {
-            texture,
+            coverage,
+            distances,
             bind_group,
-            revision: 0,
+            atlas: 0,
+            uploaded: 0,
         }
     }
+}
+
+/// Copies the texels of `slot` from `texels`, an atlas `width` texels wide of `texel_bytes` a
+/// texel, into `texture`.
+fn write_slot(
+    queue: &wgpu::Queue,
+    texture: &wgpu::Texture,
+    texels: &[u8],
+    texel_bytes: u32,
+    width: u32,
+    slot: Slot,
+) {
+    let start = (slot.y as usize * width as usize + slot.x as usize) * texel_bytes as usize;
+    queue.write_texture(
+        wgpu::TexelCopyTextureInfo {
+            origin: wgpu::Origin3d {
+                x: slot.x,
+                y: slot.y,
+                z: 0,
+            },
+            ..texture.as_image_copy()
+        },
+        &texels[start..],
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(width * texel_bytes),
+            rows_per_image: Some(slot.h),
+        },
+        wgpu::Extent3d {
+            width: slot.w,
+            height: slot.h,
+            depth_or_array_layers: 1,
+        },
+    );
 }
 
 #[cfg(test)]
@@ -223,24 +237,41 @@ mod tests {
     use wgpu::util::DeviceExt;
 
     use super::*;
-    use crate::assets::pipboy_art::HUD_PLAYER_SET_CLIP_ID;
+    use crate::rendering::gpu_test::test_device;
     use crate::rendering::hud::art::test_support as art_fixture;
-    use crate::rendering::hud::art::{ArtBuilder, HudArt};
+    use crate::rendering::hud::art::{ArtBuilder, Discovery, HudArt, LargestSizes, RasterSpec};
+    use crate::rendering::hud::fine_raster::{FineRaster, OVERSAMPLE};
     use crate::rendering::hud::layout::Layout;
     use crate::rendering::hud::pipeline::test_support::{SURFACE, drawn_on_display_view};
     use crate::rendering::hud::pipeline::{HudColours, HudPipeline};
     use crate::rendering::hud::quad::PxRect;
+    use crate::rendering::hud::shadow;
     use crate::rendering::srgb::srgb_to_linear;
     use crate::rendering::ui_colour::UiTint;
 
     const HUD_BYTES: [u8; 3] = [18, 255, 21];
 
-    /// A 4 x 1 atlas whose texels cover fully, half, not at all and fully.
+    /// The name the GPU tests of the art report a skip under.
+    const GPU_TEST: &str = "hud_art";
+
+    /// A 4 x 1 atlas whose texels cover fully, half, not at all and fully, with no shadow.
     fn atlas() -> Atlas {
-        Atlas::holding(4, 1, vec![255, 128, 0, 255])
+        let coverage = [255, 128, 0, 255]
+            .map(|share| [share, share, 0, 0])
+            .to_vec();
+        let mut atlas = Atlas::new(1, 4, 1, 4);
+        atlas
+            .insert(&FineRaster {
+                width: 4,
+                height: 1,
+                coverage,
+                distances: vec![[u16::MAX; 4]; 4],
+            })
+            .unwrap();
+        atlas
     }
 
-    /// What one draw of the whole atlas, texel for pixel, is made of.
+    /// What one draw of the whole atlas, a texel a pixel, is made of.
     #[derive(Clone, Copy)]
     struct Draw {
         alpha: f32,
@@ -258,14 +289,8 @@ mod tests {
         background: wgpu::Color::BLACK,
     };
 
-    /// The target's bytes after the atlas is drawn as `draw` says, the way the HUD pass draws it.
-    fn drawn(device: &wgpu::Device, queue: &wgpu::Queue, draw: Draw) -> Vec<u8> {
-        let Draw {
-            alpha,
-            opacity,
-            colour_weight,
-            background,
-        } = draw;
+    /// The HUD pipelines with the tint of [`HUD_BYTES`] at `opacity`.
+    fn pipelines(device: &wgpu::Device, opacity: f32) -> (HudArtPipeline, wgpu::BindGroup) {
         let hud = HudPipeline::new(device, SURFACE, HudColours::Linear);
         let art = HudArtPipeline::new(device, SURFACE, &hud.tint_layout);
         let tint = UiTint {
@@ -273,16 +298,52 @@ mod tests {
             opacity,
         };
         let tint = hud.create_tint_bind_group(device, &tint);
+        (art, tint)
+    }
+
+    /// The bytes of a `size` target cleared to `background` after `verts` were drawn from
+    /// `atlas`, the way the HUD pass draws them.
+    fn drawn_verts(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        atlas: &Atlas,
+        verts: &[ArtVertex],
+        opacity: f32,
+        size: (u32, u32),
+        background: wgpu::Color,
+    ) -> Vec<u8> {
+        let (pipeline, tint) = pipelines(device, opacity);
         let mut texture = None;
-        let atlas = atlas();
-        AtlasTexture::sync(&mut texture, device, queue, &art, &atlas, atlas.revision());
+        AtlasTexture::sync(&mut texture, device, queue, &pipeline, atlas);
         let texture = texture.expect("synced");
+        let vertices = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("hud_art_test_vertices"),
+            contents: bytemuck::cast_slice(verts),
+            usage: wgpu::BufferUsages::VERTEX,
+        });
+        let count = verts.len() as u32;
+        drawn_on_display_view(
+            device,
+            queue,
+            UVec2::new(size.0, size.1),
+            background,
+            |pass| {
+                if count > 0 {
+                    pipeline.draw(pass, &tint, &texture, vertices.slice(..), count);
+                }
+            },
+        )
+    }
+
+    /// The target's bytes after the atlas is drawn as `draw` says.
+    fn drawn(device: &wgpu::Device, queue: &wgpu::Queue, draw: Draw) -> Vec<u8> {
         let vertex = |x: f32, y: f32, u: f32, v: f32| ArtVertex {
             pos: [x, y],
             texel: [u, v],
             slot: [0.0, 0.0, 4.0, 1.0],
-            alpha,
-            colour_weight,
+            texels_per_px: 1.0,
+            alpha: draw.alpha,
+            colour_weight: draw.colour_weight,
             shadow: 0.0,
             reach: 0.0,
         };
@@ -294,14 +355,15 @@ mod tests {
             vertex(1.0, -1.0, 4.0, 1.0),
             vertex(1.0, 1.0, 4.0, 0.0),
         ];
-        let vertices = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("hud_art_test_vertices"),
-            contents: bytemuck::cast_slice(&quad),
-            usage: wgpu::BufferUsages::VERTEX,
-        });
-        drawn_on_display_view(device, queue, UVec2::new(4, 1), background, |pass| {
-            art.draw(pass, &tint, &texture, vertices.slice(..), 6);
-        })
+        drawn_verts(
+            device,
+            queue,
+            &atlas(),
+            &quad,
+            draw.opacity,
+            (4, 1),
+            draw.background,
+        )
     }
 
     fn rgb(bytes: &[u8], texel: usize) -> [u8; 3] {
@@ -310,7 +372,7 @@ mod tests {
 
     #[test]
     fn fully_covered_art_shows_the_configured_hud_bytes_and_uncovered_art_nothing() {
-        let Some((device, queue)) = crate::rendering::gpu_test::test_device("hud_art") else {
+        let Some((device, queue)) = test_device(GPU_TEST) else {
             return;
         };
         let bytes = drawn(&device, &queue, OVER_BLACK);
@@ -333,7 +395,7 @@ mod tests {
 
     #[test]
     fn partial_coverage_and_the_quads_alpha_blend_the_hud_colour_on_display_values() {
-        let Some((device, queue)) = crate::rendering::gpu_test::test_device("hud_art") else {
+        let Some((device, queue)) = test_device(GPU_TEST) else {
             return;
         };
         let expected = blended_over_black;
@@ -342,33 +404,24 @@ mod tests {
             near(half_covered, expected(128.0 / 255.0)),
             "{half_covered:?}"
         );
-        let half_alpha = rgb(
-            &drawn(
-                &device,
-                &queue,
-                Draw {
-                    alpha: 0.5,
-                    ..OVER_BLACK
-                },
-            ),
-            0,
-        );
+        let half_alpha = Draw {
+            alpha: 0.5,
+            ..OVER_BLACK
+        };
+        let half_alpha = rgb(&drawn(&device, &queue, half_alpha), 0);
         assert!(near(half_alpha, expected(0.5)), "{half_alpha:?}");
     }
 
     #[test]
     fn the_hud_opacity_scales_the_alpha_of_fully_covered_art() {
-        let Some((device, queue)) = crate::rendering::gpu_test::test_device("hud_art") else {
+        let Some((device, queue)) = test_device(GPU_TEST) else {
             return;
         };
-        let bytes = drawn(
-            &device,
-            &queue,
-            Draw {
-                opacity: 0.25,
-                ..OVER_BLACK
-            },
-        );
+        let quarter = Draw {
+            opacity: 0.25,
+            ..OVER_BLACK
+        };
+        let bytes = drawn(&device, &queue, quarter);
         let covered = rgb(&bytes, 0);
         assert!(near(covered, blended_over_black(0.25)), "{covered:?}");
         let half_covered = rgb(&bytes, 1);
@@ -385,16 +438,13 @@ mod tests {
 
     /// The bytes of the fully covered texel when the art is drawn at `colour_weight` over a grey
     /// ground.
-    fn covered_at(colour_weight: f32) -> [u8; 3] {
-        let Some((device, queue)) = crate::rendering::gpu_test::test_device("hud_art") else {
-            return HUD_BYTES;
-        };
+    fn covered_at(device: &wgpu::Device, queue: &wgpu::Queue, colour_weight: f32) -> [u8; 3] {
         let draw = Draw {
             colour_weight,
             background: GREY_GROUND,
             ..OVER_BLACK
         };
-        rgb(&drawn(&device, &queue, draw), 0)
+        rgb(&drawn(device, queue, draw), 0)
     }
 
     fn within_one(actual: [u8; 3], expected: [u8; 3]) -> bool {
@@ -406,94 +456,416 @@ mod tests {
 
     #[test]
     fn a_colour_weight_below_one_scales_the_display_bytes_whatever_lies_behind() {
-        if crate::rendering::gpu_test::test_device("hud_art").is_none() {
+        let Some((device, queue)) = test_device(GPU_TEST) else {
             return;
-        }
+        };
         let law = crate::rendering::hud::CompassMarkerLaws::without_records().location;
-        let far = covered_at(law.brightness(0.0));
+        let far = covered_at(&device, &queue, law.brightness(0.0));
         assert_eq!(far[1], 112, "{far:?}");
         assert!(within_one(far, [8, 112, 9]), "{far:?}");
     }
 
     #[test]
     fn a_colour_weight_above_one_raises_the_channels_and_clips_at_the_byte_range() {
-        if crate::rendering::gpu_test::test_device("hud_art").is_none() {
+        let Some((device, queue)) = test_device(GPU_TEST) else {
             return;
-        }
+        };
         let law = crate::rendering::hud::CompassMarkerLaws::without_records().location;
-        let at_3000 = covered_at(law.brightness(law.nearness(3_000.0, 10_000.0)));
+        let at_3000 = covered_at(
+            &device,
+            &queue,
+            law.brightness(law.nearness(3_000.0, 10_000.0)),
+        );
         assert!(within_one(at_3000, [19, 255, 22]), "{at_3000:?}");
-        let at_the_marker = covered_at(law.brightness(law.nearness(0.0, 10_000.0)));
+        let at_the_marker =
+            covered_at(&device, &queue, law.brightness(law.nearness(0.0, 10_000.0)));
         assert!(
             within_one(at_the_marker, [20, 255, 23]),
             "{at_the_marker:?}"
         );
     }
 
-    /// The framebuffer of [`drawn_art`]: the HUD stage at one pixel per stage pixel.
-    const ART_FB: (u32, u32) = (1280, 720);
+    /// The marker type of the probe clip, whose one frame a test writes.
+    const PROBE_TYPE: u16 = 20;
 
-    /// The bytes of an [`ART_FB`] target cleared to `background` after the test art's player-set
-    /// clip, white over its whole bounds (20 x 10 stage pixels, 10 left, 10 right, 6 above and 4
-    /// below its registration point), was drawn through [`ArtBuilder`] at the stage point `at`,
-    /// `size` times its size, with a shadow of `shadow_offset` pixels.
-    fn drawn_art(
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        at: (f32, f32),
-        size: f32,
-        shadow_offset: f32,
-        background: wgpu::Color,
-    ) -> Vec<u8> {
-        let dir = tempfile::tempdir().unwrap();
-        let library = art_fixture::library(dir.path(), vec![], &[]);
-        let mut art = HudArt::load(
-            &library,
-            [art_fixture::TWO_FRAME_TYPE],
-            art_fixture::MARKER_HEIGHT,
-        )
-        .unwrap();
-        art.prepare(1.0).unwrap();
-        let frame = art.frame(HUD_PLAYER_SET_CLIP_ID, 0).unwrap();
-        let layout = Layout::hud_stage(ART_FB);
-        let mut verts = Vec::new();
-        let whole = PxRect {
-            x: 0.0,
-            y: 0.0,
-            w: ART_FB.0 as f32,
-            h: ART_FB.1 as f32,
-        };
-        let mut builder = ArtBuilder::new(&mut art, &mut verts, &layout, ART_FB, shadow_offset);
-        builder.frame(frame, at, size, 1.0, 1.0, whole).unwrap();
-        builder.finish();
-        let hud = HudPipeline::new(device, SURFACE, HudColours::Linear);
-        let pipeline = HudArtPipeline::new(device, SURFACE, &hud.tint_layout);
-        let tint = UiTint {
-            color: HUD_BYTES.map(srgb_to_linear),
-            opacity: 1.0,
-        };
-        let tint = hud.create_tint_bind_group(device, &tint);
-        let mut texture = None;
-        let (atlas, revision) = art.atlas().unwrap();
-        AtlasTexture::sync(&mut texture, device, queue, &pipeline, atlas, revision);
-        let texture = texture.expect("synced");
-        let vertices = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("hud_art_test_vertices"),
-            contents: bytemuck::cast_slice(&verts),
-            usage: wgpu::BufferUsages::VERTEX,
-        });
-        let count = verts.len() as u32;
-        drawn_on_display_view(
-            device,
-            queue,
-            UVec2::new(ART_FB.0, ART_FB.1),
-            background,
-            |pass| pipeline.draw(pass, &tint, &texture, vertices.slice(..), count),
+    /// White mask art of the test bounds (20 x 10 symbol-local pixels, 10 left of, 10 right of,
+    /// 6 above and 4 below the registration point) made of rectangles `[left, top, right,
+    /// bottom]`, each with its opacity.
+    fn rects_svg(rects: &[([f32; 4], f32)]) -> String {
+        let shapes = rects
+            .iter()
+            .map(|&([left, top, right, bottom], opacity)| {
+                format!(
+                    r#"<rect x="{left}" y="{top}" width="{}" height="{}" fill="white" fill-opacity="{opacity}"/>"#,
+                    right - left,
+                    bottom - top
+                )
+            })
+            .collect::<Vec<_>>()
+            .concat();
+        format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="10" viewBox="-10 -6 20 10">{shapes}</svg>"#
         )
     }
 
-    fn pixel(bytes: &[u8], x: u32, y: u32) -> [u8; 3] {
-        rgb(bytes, (y * ART_FB.0 + x) as usize)
+    /// The whole test bounds.
+    const BOUNDS: [f32; 4] = [-10.0, -6.0, 10.0, 4.0];
+
+    /// How a probe draws its art.
+    #[derive(Clone, Copy)]
+    struct Probe {
+        fb: (u32, u32),
+        /// The registration point, in stage pixels.
+        at: (f32, f32),
+        size: f32,
+        /// Whether the HUD's drop shadow is drawn.
+        shadow: bool,
+        /// The largest size the art is prepared for.
+        largest: f32,
+        clip: Option<PxRect>,
+        background: wgpu::Color,
+    }
+
+    impl Probe {
+        fn at(fb: (u32, u32), at: (f32, f32)) -> Self {
+            Self {
+                fb,
+                at,
+                size: 1.0,
+                shadow: true,
+                largest: 1.0,
+                clip: None,
+                background: BRIGHT_GROUND,
+            }
+        }
+
+        fn layout(&self) -> Layout {
+            Layout::hud_stage(self.fb)
+        }
+
+        fn reach(&self) -> f32 {
+            if self.shadow {
+                self.layout().s(shadow::QUAD_OFFSET_STAGE_PX)
+            } else {
+                0.0
+            }
+        }
+
+        /// The framebuffer rectangle `[left, top, right, bottom]` the symbol-local `rect` is
+        /// drawn at.
+        fn on_screen(&self, [left, top, right, bottom]: [f32; 4]) -> [f32; 4] {
+            let layout = self.layout();
+            let (x, y) = layout.stage_point(self.at.0, self.at.1);
+            let scale = layout.scale() * self.size;
+            [
+                x + left * scale,
+                y + top * scale,
+                x + right * scale,
+                y + bottom * scale,
+            ]
+        }
+    }
+
+    /// The bytes of the probe's target after the probe clip, `svg`, was drawn as `probe` says.
+    fn drawn_probe(device: &wgpu::Device, queue: &wgpu::Queue, svg: &str, probe: Probe) -> Vec<u8> {
+        let dir = tempfile::tempdir().unwrap();
+        let id = crate::assets::pipboy_art::hud_marker_clip_id(PROBE_TYPE);
+        let library = art_fixture::library(
+            dir.path(),
+            vec![art_fixture::clip(&id, &["probe.svg"])],
+            &[("probe.svg", svg.to_owned())],
+        );
+        let mut art = HudArt::load(&library, [PROBE_TYPE], art_fixture::MARKER_HEIGHT).unwrap();
+        let layout = probe.layout();
+        art.prepare(RasterSpec {
+            scale: layout.scale(),
+            shadow_offset: probe.reach(),
+            largest: LargestSizes {
+                markers: probe.largest,
+                player_set: 1.0,
+            },
+        })
+        .unwrap();
+        let frame = art.marker(PROBE_TYPE, Discovery::Discovered).unwrap();
+        let whole = PxRect {
+            x: 0.0,
+            y: 0.0,
+            w: probe.fb.0 as f32,
+            h: probe.fb.1 as f32,
+        };
+        let mut verts = Vec::new();
+        let mut builder = ArtBuilder::new(&mut art, &mut verts, &layout, probe.fb);
+        builder
+            .frame(
+                frame,
+                probe.at,
+                probe.size,
+                1.0,
+                1.0,
+                probe.clip.unwrap_or(whole),
+            )
+            .unwrap();
+        builder.finish();
+        let atlas = art.atlas().unwrap();
+        drawn_verts(
+            device,
+            queue,
+            atlas,
+            &verts,
+            1.0,
+            probe.fb,
+            probe.background,
+        )
+    }
+
+    /// A bright ground, 204 in every display byte.
+    const BRIGHT_GROUND: wgpu::Color = wgpu::Color {
+        r: 0.8,
+        g: 0.8,
+        b: 0.8,
+        a: 1.0,
+    };
+    const GROUND: f32 = 204.0;
+
+    /// The shares of the pixel `(x, y)` of a target `width` pixels wide over [`BRIGHT_GROUND`]
+    /// that show the art and the world, from its red and green bytes; the rest shows black.
+    fn shares(bytes: &[u8], width: u32, (x, y): (u32, u32)) -> (f32, f32) {
+        let [red, green, _] = rgb(bytes, (y * width + x) as usize).map(f32::from);
+        let [hud_red, hud_green, _] = HUD_BYTES.map(f32::from);
+        let art = (green - red) / (hud_green - hud_red);
+        (art, (red - art * hud_red) / GROUND)
+    }
+
+    /// The area of the rectangle `[left, top, right, bottom]` in the pixel `(x, y)`.
+    fn area_in([left, top, right, bottom]: [f32; 4], (x, y): (u32, u32)) -> f32 {
+        let (x, y) = (x as f32, y as f32);
+        let across = (right.min(x + 1.0) - left.max(x)).max(0.0);
+        let down = (bottom.min(y + 1.0) - top.max(y)).max(0.0);
+        across * down
+    }
+
+    /// How far an edge of the art or its shadow may move a pixel's share, as a share of the
+    /// pixel: the box filter takes a fine texel's coverage as spread over the texel, which puts
+    /// up to a quarter of the texel an edge crosses on the wrong side of a pixel border, and the
+    /// rasteriser resolves edges to a quarter texel, an eighth either way. Both are of texels at
+    /// [`OVERSAMPLE`] a pixel, the fewest the art is drawn with.
+    const EDGE_ERROR: f32 = (0.25 + 0.125) / OVERSAMPLE;
+    /// What the bytes' rounding adds to every share.
+    const BYTE_ERROR: f32 = 0.01;
+
+    /// How many edges of `rect` (`[left, top, right, bottom]`) lie close enough to the pixel
+    /// `(x, y)` to move its share: within the texel spread of the pixel, along the pixel's
+    /// span.
+    fn edges_near([left, top, right, bottom]: [f32; 4], (x, y): (u32, u32)) -> u32 {
+        let reach = 0.25;
+        let (x, y) = (x as f32, y as f32);
+        let near = |edge: f32, start: f32| edge > start - reach && edge < start + 1.0 + reach;
+        let along =
+            |from: f32, to: f32, start: f32| to > start - reach && from < start + 1.0 + reach;
+        let columns = [left, right]
+            .into_iter()
+            .filter(|&edge| near(edge, x) && along(top, bottom, y))
+            .count();
+        let rows = [top, bottom]
+            .into_iter()
+            .filter(|&edge| near(edge, y) && along(left, right, x))
+            .count();
+        (columns + rows) as u32
+    }
+
+    /// Checks every pixel around the art `rect` (symbol-local) of `opacity` drawn by `probe`:
+    /// the art's share is its area times its opacity, the black share the area of the art swept
+    /// by the reach less the art's share, and nothing outside the probe's clip; each within
+    /// [`EDGE_ERROR`] for every edge of its region near the pixel. The black region of opaque art
+    /// has no edge along the art's left and top edges, so no black is allowed beside them.
+    fn assert_drawn(bytes: &[u8], probe: Probe, rect: [f32; 4], opacity: f32) {
+        let art = probe.on_screen(rect);
+        let reach = probe.reach();
+        let swept = [art[0], art[1], art[2] + reach, art[3] + reach];
+        // The black region of opaque art: right of it and below it.
+        let right_band = [art[2], art[1], swept[2], swept[3]];
+        let bottom_band = [art[0], art[3], art[2], swept[3]];
+        let (width, height) = probe.fb;
+        let clamp = |value: f32, end: u32| value.clamp(0.0, end as f32) as u32;
+        let xs = clamp(art[0].floor() - 2.0, width)..clamp(swept[2].ceil() + 2.0, width);
+        let ys = clamp(art[1].floor() - 2.0, height)..clamp(swept[3].ceil() + 2.0, height);
+        for y in ys {
+            for x in xs.clone() {
+                let pixel = (x, y);
+                let inside = probe.clip.is_none_or(|clip| {
+                    let (px, py) = (x as f32, y as f32);
+                    px >= clip.x
+                        && px + 1.0 <= clip.x + clip.w
+                        && py >= clip.y
+                        && py + 1.0 <= clip.y + clip.h
+                });
+                let (art_expected, swept_expected) = if inside {
+                    (opacity * area_in(art, pixel), area_in(swept, pixel))
+                } else {
+                    (0.0, 0.0)
+                };
+                let black_expected = swept_expected - art_expected;
+                let (art_share, world) = shares(bytes, width, pixel);
+                let black = 1.0 - art_share - world;
+                let art_edges = edges_near(art, pixel);
+                let art_tolerance = BYTE_ERROR + EDGE_ERROR * art_edges as f32;
+                assert!(
+                    (art_share - art_expected).abs() <= art_tolerance,
+                    "{pixel:?}: art {art_share} vs {art_expected} (art {art:?})"
+                );
+                let under_art = if opacity < 1.0 { art_edges } else { 0 };
+                let black_edges =
+                    edges_near(right_band, pixel) + edges_near(bottom_band, pixel) + under_art;
+                let black_tolerance = BYTE_ERROR + EDGE_ERROR * black_edges as f32;
+                assert!(
+                    (black - black_expected).abs() <= black_tolerance,
+                    "{pixel:?}: black {black} vs {black_expected} (swept {swept:?})"
+                );
+            }
+        }
+    }
+
+    /// The layouts the shadow is checked at, with their reach: 1.667 px at 1600 x 900, 2 px at
+    /// 1920 x 1080 and 2.667 px at 2560 x 1440.
+    const FRAMEBUFFERS: [(u32, u32); 3] = [(1600, 900), (1920, 1080), (2560, 1440)];
+
+    /// The stage point that puts the symbol-local point `local` of art drawn at `size` at the
+    /// framebuffer point `target` of `fb`.
+    fn placing(fb: (u32, u32), local: (f32, f32), size: f32, target: (f32, f32)) -> (f32, f32) {
+        let scale = Layout::hud_stage(fb).scale();
+        let (origin_x, origin_y) = Layout::hud_stage(fb).stage_point(0.0, 0.0);
+        (
+            (target.0 - origin_x) / scale - local.0 * size,
+            (target.1 - origin_y) / scale - local.1 * size,
+        )
+    }
+
+    #[test]
+    fn thin_strokes_cast_a_black_shadow_out_to_their_edge_plus_the_reach_at_every_phase() {
+        let Some((device, queue)) = test_device(GPU_TEST) else {
+            return;
+        };
+        for fb in FRAMEBUFFERS {
+            for width in [0.5, 1.0] {
+                for phase in [0.0, 0.25, 0.5] {
+                    let upright = [-2.0, -5.0, -2.0 + width, 3.0];
+                    let lying = [-8.0, -2.0, 6.0, -2.0 + width];
+                    let base = (fb.0 as f32 / 2.0, fb.1 as f32 / 2.0);
+                    for (rect, edge) in [
+                        (upright, (base.0 + phase, base.1)),
+                        (lying, (base.0, base.1 + phase)),
+                    ] {
+                        let at = placing(fb, (rect[0], rect[1]), 1.0, edge);
+                        let probe = Probe::at(fb, at);
+                        let bytes = drawn_probe(&device, &queue, &rects_svg(&[(rect, 1.0)]), probe);
+                        assert_drawn(&bytes, probe, rect, 1.0);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_shadow_is_black_right_of_and_below_the_art_and_leaves_the_world_left_of_and_above_it() {
+        let Some((device, queue)) = test_device(GPU_TEST) else {
+            return;
+        };
+        let rect = [-6.0, -4.0, 5.0, 3.0];
+        for fb in FRAMEBUFFERS {
+            for (phase_x, phase_y) in [(0.0, 0.0), (0.5, 0.25), (0.25, 0.5), (0.125, 0.875)] {
+                let corner = (fb.0 as f32 / 2.0 + phase_x, fb.1 as f32 / 2.0 + phase_y);
+                for size in [1.0, 1.25, 1.446] {
+                    let at = placing(fb, (rect[0], rect[1]), size, corner);
+                    let probe = Probe {
+                        size,
+                        largest: 1.446,
+                        ..Probe::at(fb, at)
+                    };
+                    let bytes = drawn_probe(&device, &queue, &rects_svg(&[(rect, 1.0)]), probe);
+                    assert_drawn(&bytes, probe, rect, 1.0);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn at_1920_by_1080_the_shadow_is_two_crisp_pixels_and_the_third_shows_the_world() {
+        let Some((device, queue)) = test_device(GPU_TEST) else {
+            return;
+        };
+        let fb = (1920, 1080);
+        let rect = [-6.0, -4.0, 5.0, 3.0];
+        let at = placing(fb, (rect[2], rect[3]), 1.0, (1000.0, 600.0));
+        let probe = Probe::at(fb, at);
+        let bytes = drawn_probe(&device, &queue, &rects_svg(&[(rect, 1.0)]), probe);
+        for (pixel, world) in [((1000, 595), 0.0), ((1001, 595), 0.0), ((1002, 595), 1.0)] {
+            let (_, measured) = shares(&bytes, fb.0, pixel);
+            assert!(
+                (measured - world).abs() <= 2.0 * BYTE_ERROR,
+                "{pixel:?}: {measured}"
+            );
+        }
+        for (pixel, world) in [((995, 600), 0.0), ((995, 601), 0.0), ((995, 602), 1.0)] {
+            let (_, measured) = shares(&bytes, fb.0, pixel);
+            assert!(
+                (measured - world).abs() <= 2.0 * BYTE_ERROR,
+                "{pixel:?}: {measured}"
+            );
+        }
+    }
+
+    #[test]
+    fn semi_transparent_art_shows_its_shadow_through_it_and_beyond_it() {
+        let Some((device, queue)) = test_device(GPU_TEST) else {
+            return;
+        };
+        let rect = [-4.0, -3.0, 4.0, 2.0];
+        for fb in [(1600, 900), (2560, 1440)] {
+            let at = placing(fb, (rect[0], rect[1]), 1.0, (700.25, 400.5));
+            let probe = Probe::at(fb, at);
+            let bytes = drawn_probe(&device, &queue, &rects_svg(&[(rect, 0.5)]), probe);
+            assert_drawn(&bytes, probe, rect, 0.5);
+        }
+    }
+
+    #[test]
+    fn art_partly_off_the_top_left_of_the_framebuffer_is_drawn_where_it_is_on_it() {
+        let Some((device, queue)) = test_device(GPU_TEST) else {
+            return;
+        };
+        let fb = (1600, 900);
+        let rect = [-6.0, -4.0, 5.0, 3.0];
+        let at = placing(fb, (rect[0], rect[1]), 1.0, (-5.3, -3.6));
+        let probe = Probe::at(fb, at);
+        let bytes = drawn_probe(&device, &queue, &rects_svg(&[(rect, 1.0)]), probe);
+        assert_drawn(&bytes, probe, rect, 1.0);
+    }
+
+    #[test]
+    fn art_just_left_of_the_clip_draws_the_part_of_its_shadow_inside_the_clip() {
+        let Some((device, queue)) = test_device(GPU_TEST) else {
+            return;
+        };
+        let fb = (1920, 1080);
+        let rect = [-6.0, -4.0, 5.0, 3.0];
+        let at = placing(fb, (rect[2], rect[1]), 1.0, (900.5, 500.0));
+        let clip = PxRect {
+            x: 901.0,
+            y: 0.0,
+            w: 500.0,
+            h: 1080.0,
+        };
+        let probe = Probe {
+            clip: Some(clip),
+            ..Probe::at(fb, at)
+        };
+        let bytes = drawn_probe(&device, &queue, &rects_svg(&[(rect, 1.0)]), probe);
+        let (_, world) = shares(&bytes, fb.0, (901, 505));
+        assert!(
+            world <= 2.0 * BYTE_ERROR,
+            "the shadow inside the clip: world {world}"
+        );
+        assert_drawn(&bytes, probe, rect, 1.0);
     }
 
     /// The 90 % to 10 % width of the falling edge of `profile` (coverage, 0 to 1, one value a
@@ -512,102 +884,133 @@ mod tests {
         crossing(0.1) - crossing(0.9)
     }
 
-    /// The widest 90 % to 10 % edge an anti-aliased edge drawn texel for pixel has by
-    /// [`edge_width`]: 0.8 px when the edge lies on a pixel border, up to 1.6 px when it halves a
-    /// pixel (1 + 0.8 - 0.2), plus 0.02 px for the coverage rounded to a byte. The original
-    /// measured 0.8 to 1.6 px; a raster shifted or stretched by a linear filter spans 2.1 to 2.6.
+    /// The widest 90 % to 10 % edge an anti-aliased edge has by [`edge_width`]: 0.8 px when the
+    /// edge lies on a pixel border, up to 1.6 px when it halves a pixel (1 + 0.8 - 0.2), plus
+    /// 0.02 px for the coverage rounded to a byte. The original measured 0.8 to 1.6 px; a raster
+    /// shifted or stretched by a linear filter spans 2.1 to 2.6.
     const SHARP_EDGE_PX: f32 = 1.62;
 
     #[test]
     fn the_art_s_edges_are_as_sharp_as_one_anti_aliased_pixel_at_every_size_and_place() {
-        let Some((device, queue)) = crate::rendering::gpu_test::test_device("hud_art") else {
+        let Some((device, queue)) = test_device(GPU_TEST) else {
             return;
         };
-        let green = |bytes: &[u8], x: u32, y: u32| f32::from(pixel(bytes, x, y)[1]) / 255.0;
-        for size in [1.0_f32, 1.25, 1.446] {
-            for x in [640.0_f32, 640.5, 640.25] {
-                let bytes = drawn_art(&device, &queue, (x, 360.0), size, 0.0, wgpu::Color::BLACK);
-                let (centre, row) = (x as u32, 359);
-                let reach = (10.0 * size) as u32 + 3;
-                let right: Vec<f32> = (centre..centre + reach)
-                    .map(|column| green(&bytes, column, row))
-                    .collect();
-                let left: Vec<f32> = (centre - reach..=centre)
-                    .rev()
-                    .map(|column| green(&bytes, column, row))
-                    .collect();
-                let below: Vec<f32> = (row..row + reach)
-                    .map(|y| green(&bytes, centre, y))
-                    .collect();
-                for (side, profile) in [("right", right), ("left", left), ("bottom", below)] {
-                    let width = edge_width(&profile);
-                    assert!(
-                        width <= SHARP_EDGE_PX,
-                        "size {size} at {x}, {side} edge {width} px: {profile:?}"
-                    );
+        let svg = rects_svg(&[(BOUNDS, 1.0)]);
+        for fb in [(1280, 720), (1600, 900), (2560, 1440)] {
+            for size in [1.0_f32, 1.25, 1.446] {
+                for phase in [0.0_f32, 0.5, 0.25, 0.875] {
+                    let centre = (fb.0 as f32 / 2.0 + phase, fb.1 as f32 / 2.0 + phase / 2.0);
+                    let at = placing(fb, (0.0, 0.0), size, centre);
+                    let probe = Probe {
+                        size,
+                        shadow: false,
+                        largest: 1.446,
+                        background: wgpu::Color::BLACK,
+                        ..Probe::at(fb, at)
+                    };
+                    let bytes = drawn_probe(&device, &queue, &svg, probe);
+                    let green =
+                        |x: u32, y: u32| f32::from(rgb(&bytes, (y * fb.0 + x) as usize)[1]) / 255.0;
+                    let (x, y) = (centre.0 as u32, centre.1 as u32);
+                    let span = (15.0 * size * Layout::hud_stage(fb).scale()) as u32 + 3;
+                    let right: Vec<f32> = (x..x + span).map(|column| green(column, y)).collect();
+                    let left: Vec<f32> = (x - span..=x)
+                        .rev()
+                        .map(|column| green(column, y))
+                        .collect();
+                    let below: Vec<f32> = (y..y + span).map(|row| green(x, row)).collect();
+                    let above: Vec<f32> = (y - span..=y).rev().map(|row| green(x, row)).collect();
+                    for (side, profile) in [
+                        ("right", right),
+                        ("left", left),
+                        ("bottom", below),
+                        ("top", above),
+                    ] {
+                        let width = edge_width(&profile);
+                        assert!(
+                            width <= SHARP_EDGE_PX,
+                            "{fb:?} size {size} phase {phase}, {side} edge {width} px: {profile:?}"
+                        );
+                    }
                 }
             }
         }
     }
 
-    /// A bright ground, 204 in every display byte.
-    const BRIGHT_GROUND: wgpu::Color = wgpu::Color {
-        r: 0.8,
-        g: 0.8,
-        b: 0.8,
-        a: 1.0,
-    };
-    const GROUND: u8 = 204;
+    /// Where the art ends on each side along the pixel column `x` of a probe's target, in
+    /// framebuffer pixels: the first pixel the art covers less the share it leaves empty, and
+    /// the last plus the share it covers.
+    fn ink_ends(bytes: &[u8], fb: (u32, u32), x: u32) -> (f32, f32) {
+        let art = |y: u32| shares(bytes, fb.0, (x, y)).0;
+        let covered: Vec<u32> = (0..fb.1).filter(|&y| art(y) > 0.01).collect();
+        let (first, last) = (covered[0], covered[covered.len() - 1]);
+        (first as f32 + 1.0 - art(first), last as f32 + art(last))
+    }
 
-    fn assert_red(bytes: &[u8], x: u32, y: u32, expected: f32) {
-        let red = pixel(bytes, x, y)[0];
-        assert!(
-            (f32::from(red) - expected).abs() <= 2.0,
-            "({x}, {y}): red {red}, expected {expected}"
-        );
+    /// The bottom line of the location icons as measured in the original at 1920x1080, in stage
+    /// pixels: 985.5 to 985.7 framebuffer pixels.
+    const ICON_LINE: f32 = 657.03;
+    /// The sizes the bottom line is checked at, from the far size to the largest near one.
+    const NEAR_SIZES: [f32; 5] = [1.0, 1.1, 1.2345, 1.37, 1.446];
+    /// How far below the registration point the probe art of the whole bounds ends.
+    const BOUNDS_BOTTOM: f32 = 4.0;
+
+    #[test]
+    fn a_location_icon_keeps_its_art_bottom_on_the_line_and_its_size_at_every_near_size() {
+        let Some((device, queue)) = test_device(GPU_TEST) else {
+            return;
+        };
+        let fb = (1920, 1080);
+        let svg = rects_svg(&[(BOUNDS, 1.0)]);
+        let line = ICON_LINE * 1.5;
+        for size in NEAR_SIZES {
+            let at = (640.37, ICON_LINE - size * BOUNDS_BOTTOM);
+            let probe = Probe {
+                size,
+                shadow: false,
+                largest: 1.446,
+                ..Probe::at(fb, at)
+            };
+            let bytes = drawn_probe(&device, &queue, &svg, probe);
+            let (top, bottom) = ink_ends(&bytes, fb, 960);
+            assert!(
+                (bottom - line).abs() <= 0.15,
+                "{size}: bottom {bottom} vs {line}"
+            );
+            let height = 10.0 * size * 1.5;
+            assert!(
+                (bottom - top - height).abs() < 0.25,
+                "{size}: {} vs {height}",
+                bottom - top
+            );
+        }
     }
 
     #[test]
-    fn the_shadow_is_black_right_of_and_below_the_art_and_leaves_the_ground_left_of_and_above_it() {
-        let Some((device, queue)) = crate::rendering::gpu_test::test_device("hud_art") else {
+    fn the_player_set_marker_keeps_its_foot_on_the_bar_bottom_at_every_size() {
+        let Some((device, queue)) = test_device(GPU_TEST) else {
             return;
         };
-        // The art covers 630.5 to 650.5 across and 354.5 to 364.5 down, so its edge pixels are
-        // half covered; the shadow reaches 2 px beyond its right and bottom edges.
-        let bytes = drawn_art(&device, &queue, (640.5, 360.5), 1.0, 2.0, BRIGHT_GROUND);
-        let ground = f32::from(GROUND);
-        let half_art = 0.5 * f32::from(HUD_BYTES[0]);
-        for y in 351..=367 {
-            for x in 627..=629 {
-                assert_red(&bytes, x, y, ground);
-            }
+        let fb = (1920, 1080);
+        let svg = rects_svg(&[(BOUNDS, 1.0)]);
+        let foot = 664.37;
+        for size in [1.0, 0.9, 0.8, 0.7, 2.0 / 3.0] {
+            let probe = Probe {
+                size,
+                shadow: false,
+                ..Probe::at(fb, (640.0, foot))
+            };
+            let bytes = drawn_probe(&device, &queue, &svg, probe);
+            let (top, bottom) = ink_ends(&bytes, fb, 960);
+            let foot_px = foot * 1.5;
+            assert!(
+                (top - (foot_px - 9.0 * size)).abs() <= 0.15,
+                "{size}: top {top}"
+            );
+            assert!(
+                (bottom - (foot_px + 6.0 * size)).abs() <= 0.15,
+                "{size}: {bottom}"
+            );
         }
-        for y in 351..=353 {
-            for x in 627..=652 {
-                assert_red(&bytes, x, y, ground);
-            }
-        }
-        for y in 355..=363 {
-            assert_red(&bytes, 630, y, half_art + 0.5 * ground);
-        }
-        for x in 631..=649 {
-            assert_red(&bytes, x, 354, half_art + 0.5 * ground);
-        }
-        for y in 355..=363 {
-            assert_red(&bytes, 650, y, half_art);
-            assert_eq!(pixel(&bytes, 651, y), [0, 0, 0], "{y}");
-            assert_red(&bytes, 652, y, 0.5 * ground);
-            assert_red(&bytes, 653, y, ground);
-        }
-        for x in 631..=649 {
-            assert_red(&bytes, x, 364, half_art);
-            assert_eq!(pixel(&bytes, x, 365), [0, 0, 0], "{x}");
-            assert_red(&bytes, x, 366, 0.5 * ground);
-            assert_red(&bytes, x, 367, ground);
-        }
-        // Flush with the art's own left column below it and its own top row right of it, which
-        // the art half covers, so the shadow there is half black.
-        assert_red(&bytes, 630, 365, 0.5 * ground);
-        assert_red(&bytes, 651, 354, 0.5 * ground);
     }
 }

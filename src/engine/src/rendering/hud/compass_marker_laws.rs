@@ -8,6 +8,7 @@
 //! (job 1553), and a record of that name in the installed data overrides it. What no setting
 //! supplies is a measured constant below.
 
+use super::art::{LargestSizes, MAX_SIZE_RATIO};
 use crate::assets::db::DbClient;
 use crate::rendering::walk_in::positive_distance;
 
@@ -127,6 +128,13 @@ impl LocationNearLaw {
     pub fn size(&self, nearness: f32) -> f32 {
         lerp(self.min_percent_size, self.max_percent_size, nearness) / self.min_percent_size
     }
+
+    /// The smallest and the largest size the law draws at, the far size (1) and the size at the
+    /// marker being its ends.
+    fn size_range(&self) -> (f32, f32) {
+        let at_marker = self.size(1.0);
+        (at_marker.min(1.0), at_marker.max(1.0))
+    }
 }
 
 /// The size law of the player-set marker: its authored size up to the full-size distance, then
@@ -155,6 +163,12 @@ impl PlayerSetSizeLaw {
             / (self.min_size_distance - self.full_size_distance);
         lerp(1.0, self.min_share, along)
     }
+
+    /// The smallest and the largest size the law draws at: the authored size and the smallest
+    /// share are its ends.
+    fn size_range(&self) -> (f32, f32) {
+        (self.min_share.min(1.0), self.min_share.max(1.0))
+    }
 }
 
 /// The laws of both kinds of compass marker.
@@ -165,6 +179,14 @@ pub struct CompassMarkerLaws {
 }
 
 impl CompassMarkerLaws {
+    /// The largest size each kind of marker is drawn at, which the HUD rasterises its art for.
+    pub fn largest_sizes(&self) -> LargestSizes {
+        LargestSizes {
+            markers: self.location.size_range().1,
+            player_set: self.player_set.size_range().1,
+        }
+    }
+
     /// The laws as the game has them when the installed data holds no record of their settings.
     #[cfg(test)]
     pub fn without_records() -> Self {
@@ -172,8 +194,9 @@ impl CompassMarkerLaws {
     }
 
     /// The laws from the settings `lookup` finds by name (`Ok(None)` for no record), each missing
-    /// one at its executable default. A lookup error propagates; a value the law cannot use is an
-    /// error naming its setting.
+    /// one at its executable default. A lookup error propagates; a value the law cannot use, and
+    /// sizes further apart than the HUD art can be drawn at ([`MAX_SIZE_RATIO`]), are errors
+    /// naming their settings.
     fn from_settings(lookup: impl Fn(&str) -> anyhow::Result<Option<f32>>) -> anyhow::Result<Self> {
         let read = |setting: GameSettingDefault| -> anyhow::Result<f32> {
             Ok(lookup(setting.name)?.unwrap_or(setting.value))
@@ -196,7 +219,7 @@ impl CompassMarkerLaws {
             "game setting {} is {min_fade_alpha}, not a percentage from 0 to 100",
             MAP_MARKER_MIN_FADE_ALPHA.name
         );
-        Ok(Self {
+        let laws = Self {
             location: LocationNearLaw {
                 min_fade_alpha: min_fade_alpha / 100.0,
                 min_percent_size: percent_size(MAP_MARKER_MIN_PERCENT_SIZE)?,
@@ -209,7 +232,26 @@ impl CompassMarkerLaws {
                 min_size_distance: quest_distance(QUEST_MARKER_MIN_SIZE_DISTANCE)?,
                 min_share: percent_size(QUEST_MARKER_MIN_PERCENT_SIZE)? / 100.0,
             },
-        })
+        };
+        let drawable = |(smallest, largest): (f32, f32), settings: &str| {
+            anyhow::ensure!(
+                largest <= smallest * MAX_SIZE_RATIO,
+                "game settings {settings} size markers from {smallest} to {largest} times, more than the {MAX_SIZE_RATIO} times apart the HUD art can be drawn at"
+            );
+            Ok(())
+        };
+        drawable(
+            laws.location.size_range(),
+            &format!(
+                "{} and {}",
+                MAP_MARKER_MIN_PERCENT_SIZE.name, MAP_MARKER_MAX_PERCENT_SIZE.name
+            ),
+        )?;
+        drawable(
+            laws.player_set.size_range(),
+            QUEST_MARKER_MIN_PERCENT_SIZE.name,
+        )?;
+        Ok(laws)
     }
 }
 
@@ -353,6 +395,42 @@ mod tests {
             let error = with_record(name, value).unwrap_err();
             assert!(error.to_string().contains(name), "{name} {value}: {error}");
         }
+    }
+
+    #[test]
+    fn the_largest_sizes_are_the_location_icon_s_at_the_marker_and_the_authored_player_set_marker()
+    {
+        let largest = CompassMarkerLaws::without_records().largest_sizes();
+        assert_near(largest.markers, 130.0 / 90.0, 1e-6);
+        assert_eq!(largest.player_set, 1.0);
+        let grown = with_record("fQuestMarkerMinPercentSize", 150.0)
+            .unwrap()
+            .largest_sizes();
+        assert_eq!(grown.player_set, 1.5);
+        let shrinking = with_record("fMapMarkerMaxPercentSize", 60.0)
+            .unwrap()
+            .largest_sizes();
+        assert_eq!(shrinking.markers, 1.0);
+    }
+
+    #[test]
+    fn sizes_further_apart_than_the_hud_art_can_be_drawn_at_are_an_error_naming_the_settings() {
+        let apart = 90.0 * MAX_SIZE_RATIO;
+        let error = with_record("fMapMarkerMaxPercentSize", apart * 1.01).unwrap_err();
+        let message = error.to_string();
+        assert!(
+            message.contains("fMapMarkerMinPercentSize")
+                && message.contains("fMapMarkerMaxPercentSize"),
+            "{message}"
+        );
+        assert!(with_record("fMapMarkerMaxPercentSize", apart * 0.99).is_ok());
+        let smallest = 100.0 / MAX_SIZE_RATIO;
+        let error = with_record("fQuestMarkerMinPercentSize", smallest * 0.99).unwrap_err();
+        assert!(
+            error.to_string().contains("fQuestMarkerMinPercentSize"),
+            "{error}"
+        );
+        assert!(with_record("fQuestMarkerMinPercentSize", smallest * 1.01).is_ok());
     }
 
     #[test]

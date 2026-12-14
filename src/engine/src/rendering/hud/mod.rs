@@ -28,6 +28,7 @@ mod compass_range;
 mod compass_strip;
 mod crosshair;
 pub mod field_text;
+mod fine_raster;
 pub(crate) mod layout;
 mod message_list;
 mod messages;
@@ -50,7 +51,7 @@ use crate::rendering::ui_colour::UiTint;
 use crate::rendering::ui_fonts::UiFonts;
 use crate::sim::{CrosshairState, HudSnapshot};
 use crate::ui_layout::{ModuleKeys, UiLayout, UiLayoutError};
-use art::{ArtBuilder, ArtVertex};
+use art::{ArtBuilder, ArtVertex, LargestSizes, RasterSpec};
 pub use art::{HudArt, HudArtError};
 use art_pipeline::{AtlasTexture, HudArtPipeline};
 use compass::CompassSpec;
@@ -415,14 +416,14 @@ impl HudScene {
             self.art_verts.clear();
             return Ok(());
         }
-        art.prepare(layout.scale())?;
-        let mut builder = ArtBuilder::new(
-            art,
-            &mut self.art_verts,
-            layout,
-            fb,
-            layout.s(shadow::QUAD_OFFSET_STAGE_PX),
-        );
+        art.prepare(RasterSpec {
+            scale: layout.scale(),
+            shadow_offset: layout.s(shadow::QUAD_OFFSET_STAGE_PX),
+            largest: self
+                .marker_laws
+                .map_or(LargestSizes::UNSCALED, |laws| laws.largest_sizes()),
+        })?;
+        let mut builder = ArtBuilder::new(art, &mut self.art_verts, layout, fb);
         let clip = self.compass.icon_clip(layout, self.safe_zone, fb);
         for icon in &self.icon_places {
             builder.frame(icon.frame, icon.at, icon.scale, 1.0, icon.brightness, clip)?;
@@ -670,14 +671,13 @@ impl HudRenderer {
             self.vbuf.write(device, queue, bytemuck::cast_slice(verts));
         }
         let art_verts = &self.scene.art_verts;
-        if let Some((atlas, generation)) = self.scene.art.as_ref().and_then(HudArt::atlas) {
+        if let Some(atlas) = self.scene.art.as_ref().and_then(HudArt::atlas) {
             AtlasTexture::sync(
                 &mut self.atlas_texture,
                 device,
                 queue,
                 &self.art_pipeline,
                 atlas,
-                generation,
             );
         }
         if !art_verts.is_empty() {
@@ -1249,16 +1249,11 @@ mod scene_tests {
             );
             let ((icon, _), _) = icon_and_shadows(&scene);
             // The test clip spans 6 stage pixels above and 4 below its registration point; the
-            // icon's raster starts in the pixel row of its top and ends in that of its bottom,
-            // each placed to an eighth of a pixel.
+            // icon's quad starts in the pixel row of its top and ends in that of its bottom.
             let (top, bottom) = (foot - 2.0 * 6.0 * size, foot + 2.0 * 4.0 * size);
-            let eighth = 1.0 / 8.0;
+            assert!((icon.y - top.floor()).abs() < 1e-3, "{distance}: {icon:?}");
             assert!(
-                icon.y <= top + eighth && top - eighth < icon.y + 1.0,
-                "{distance}: {icon:?}"
-            );
-            assert!(
-                icon.y + icon.h - 1.0 < bottom + eighth && bottom - eighth <= icon.y + icon.h,
+                (icon.y + icon.h - bottom.ceil()).abs() < 1e-3,
                 "{distance}: {icon:?}"
             );
         }
