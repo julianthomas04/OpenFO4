@@ -278,6 +278,17 @@ impl MenuIntro {
         let menu = layout.get(&KEYS.menu)?;
         let stop_frame = layout.lit_whole(&KEYS.intro_stop, 0)? + 1;
         let track = menu.track();
+        let dense = track
+            .iter()
+            .enumerate()
+            .all(|(index, key)| key.frame as usize == index + 1);
+        if !dense {
+            return Err(UiLayoutError::unresolved(
+                MOVIE,
+                KEYS.menu.path,
+                "the menu clip's track skips a frame, but it is played one key a frame",
+            ));
+        }
         if track.last().map(|key| key.frame) != Some(stop_frame) {
             return Err(UiLayoutError::unresolved(
                 MOVIE,

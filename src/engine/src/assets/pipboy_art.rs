@@ -880,7 +880,7 @@ mod tests {
         let ids: HashSet<String> = FixedArt::all().map(FixedArt::clip_id).collect();
         assert_eq!(
             ids.len(),
-            Icon::ALL.len() + DollPiece::ALL.len() + 17 + 1 + 7 + 6 + 3
+            Icon::ALL.len() + DollPiece::ALL.len() + 17 + 1 + 7 + 6 + 3 + 4
         );
     }
 

@@ -189,7 +189,9 @@ pub struct Filters {
 }
 
 impl Filters {
-    /// The header of `pane` on the filter `filter`, for a container named `name`.
+    /// The header of `pane` on the filter `filter`, for a container named `name`. Assumption,
+    /// unmeasured, pending vanilla capture: a container whose record has no name, `name` empty,
+    /// shows an empty header on the name filter.
     pub fn header(&self, pane: Pane, filter: usize, name: &str) -> String {
         let Some(header) = self.headers.get(filter) else {
             tracing::error!("the container screen has no filter {filter}");
