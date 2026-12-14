@@ -1,8 +1,8 @@
 //! INV: the seven inventory lists with the item card, paper doll, component view and prompts.
 
-mod card;
-mod card_layout;
-mod card_model;
+pub(crate) mod card;
+pub(crate) mod card_layout;
+pub(crate) mod card_model;
 mod components;
 mod controls;
 mod doll;
@@ -357,7 +357,18 @@ impl InventoryPage {
         );
         let rules = &layout.items.rules;
         let placed = card::plan(cx.painter, cx.layout, &layout.card, rules, &entries);
-        card::draw(cx, &layout.card, rules, &entries, &placed);
+        let (painter, ui_layout) = (cx.painter, cx.layout);
+        card::draw(
+            &mut card::CardCanvas {
+                painter,
+                layout: ui_layout,
+                art: cx,
+            },
+            &layout.card,
+            rules,
+            &entries,
+            &placed,
+        );
     }
 
     fn draw_components(&mut self, cx: &mut TabContext<'_>) {
