@@ -618,12 +618,12 @@ pub(crate) mod tests {
     }
 
     /// Job `20261214-2051-cl_quick_order2`'s 14-stack list, from the installed records, stored in
-    /// reverse of the measured order, compared by (type, value) of each row. Left out: the
+    /// reverse of the measured order, compared by (type, value, name) of each row. Left out: the
     /// stacks 00023736 and 00023742 (00023736 leads the aid rows against value order, an open
-    /// difference). Stacks alike in (type, value) compare equal, so their order is not checked here.
+    /// difference).
     #[test]
     #[ignore = "needs a converted installation (OPENFO4_INSTALL_DIR or OPENFO4_DB)"]
-    fn the_installed_fourteen_stack_list_follows_the_measured_order_by_type_and_value() {
+    fn the_installed_fourteen_stack_list_follows_the_measured_order_by_type_value_and_name() {
         const MEASURED: [&str; 14] = [
             "01F673", "01F66A", "01F276", "04CE87", "023736", "023742", "024057", "04835D",
             "05821E", "060E88", "059B02", "04835A", "01F92F", "059AF8",
@@ -632,9 +632,9 @@ pub(crate) mod tests {
         let key = |id: &str| format!("{id}:Fallout4.esm");
         let db = crate::assets::db::test_support::installed_database();
         let catalog = Arc::new(crate::assets::pipboy_catalog::load_pipboy_catalog(&db).unwrap());
-        let type_and_value = |form_key: &str| {
+        let type_value_and_name = |form_key: &str| {
             let item = catalog.item(form_key).expect("an installed item");
-            (item.category, item.value)
+            (item.category, item.value, item.name.clone())
         };
         let mut sim = world_with(&[]);
         sim.set_pipboy_catalog(Arc::clone(&catalog));
@@ -647,7 +647,7 @@ pub(crate) mod tests {
             form_keys
                 .iter()
                 .filter(|form_key| !OPEN_DIFFERENCE.iter().any(|id| **form_key == key(id)))
-                .map(|form_key| type_and_value(form_key))
+                .map(|form_key| type_value_and_name(form_key))
                 .collect()
         };
         assert_eq!(keys.len(), MEASURED.len());
