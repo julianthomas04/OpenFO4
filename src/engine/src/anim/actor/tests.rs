@@ -809,6 +809,37 @@ fn the_pipboy_counts_as_lowered_once_its_lowering_clip_has_played_out_after_the_
     assert_arm(&actor, UNARMED_IDLE);
 }
 
+/// The Pip-Boy graph gives up the slot when it asks to leave, before the arm counts as down; the
+/// player's movement keys come back at that moment (`self-animation_pipboy-research-4.md`,
+/// section 2).
+#[test]
+fn the_pipboy_holds_the_slot_from_the_open_until_its_graph_asks_to_leave() {
+    // When the test graph's lowering clip raises `ReevaluateGraphState`.
+    const ASKS_TO_LEAVE_AFTER: f32 = 0.2;
+    let mut actor = actor();
+    assert!(!actor.animator.pipboy_holds_slot(), "unarmed at the start");
+    actor.idle(DT, &[ActorCommand::PipboyOpen]);
+    assert!(actor.animator.pipboy_holds_slot(), "from the open");
+    actor.idle(1.5, &[]);
+    assert!(actor.animator.pipboy_holds_slot(), "while raised");
+
+    actor.idle(DT, &[ActorCommand::PipboyClose]);
+    let mut lowering_for = DT;
+    while actor.animator.pipboy_holds_slot() {
+        actor.idle(DT, &[]);
+        lowering_for += DT;
+        assert!(lowering_for < 2.0, "the Pip-Boy never gives up the slot");
+    }
+    assert!(
+        (ASKS_TO_LEAVE_AFTER - DT..=ASKS_TO_LEAVE_AFTER + 2.0 * DT).contains(&lowering_for),
+        "gave up the slot {lowering_for} s into the lowering"
+    );
+    assert!(
+        !actor.events.contains(&ActorEvent::PipboyLowered),
+        "the lowering clip still plays out"
+    );
+}
+
 /// The graph is re-picked on `ReevaluateGraphState`, which every clip that raises it places
 /// shortly before its end (`pipboyDown` 0.3 s, staggers 0.333 s and 0.5 s, `drinkEnd` 0.228 s):
 /// the replacing graph starts there and blends in over the time the lowering clip has left, while

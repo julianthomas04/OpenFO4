@@ -209,6 +209,13 @@ impl ActorAnimator {
         self.loadout.stance()
     }
 
+    /// Whether the Pip-Boy graph is in the swap slot after the last tick and has not yet asked to
+    /// leave it (`ReevaluateGraphState` in the first-person graphs); false once it asked, while
+    /// its lowering clip still plays out.
+    pub fn pipboy_holds_slot(&self) -> bool {
+        self.loadout.pipboy_holds_slot()
+    }
+
     /// The scalar value of the graph variable `name` after the last tick; `None` when no loaded
     /// graph declares it or it holds no scalar.
     pub fn variable(&self, name: &str) -> Option<f32> {

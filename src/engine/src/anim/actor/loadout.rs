@@ -189,6 +189,12 @@ impl Loadout {
                 && matches!(self.phase, Phase::Raising { .. } | Phase::Lowering { .. })
     }
 
+    /// Whether the Pip-Boy graph is in the slot and has not yet asked to give it back. It asks
+    /// while its lowering clip still plays, so this ends before the arm counts as down.
+    pub fn pipboy_holds_slot(&self) -> bool {
+        self.slot == Slot::Pipboy && !matches!(self.phase, Phase::Lowered { .. })
+    }
+
     /// The next step towards what the commands asked for, if the slot can take one now.
     pub fn plan(
         &mut self,
