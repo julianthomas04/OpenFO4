@@ -1,6 +1,8 @@
 //! The interface sounds the container screen's movie plays by name: on a new selection, on
-//! switching to the player's or the container's pane, on cycling a filter either way and on a
-//! changed quantity. The names are sound descriptor editor ids; startup finds their records.
+//! cycling a filter either way and on a changed quantity. The movie's pane-switch sounds, which
+//! `SwitchToPlayerList` and `SwitchToContainerList` play, are not read: only the gamepad hints
+//! the engine does not offer call those functions, and the pointer's switch, the movie's
+//! `onListMouseOver`, names no sound. The names are sound descriptor editor ids; startup finds their records.
 //! Each sound, and each container sound, is found and readied on its own: one that cannot be
 //! used is reported and stays silent, the others play.
 
@@ -21,16 +23,12 @@ const FILTER_SOUND_COUNT: usize = 2;
 
 pub struct SoundKeys {
     focus: LiteralKey,
-    to_player: LiteralKey,
-    to_container: LiteralKey,
     filter: LiteralKey,
     quantity: LiteralKey,
 }
 
 key_check_fields!(SoundKeys {
     focus,
-    to_player,
-    to_container,
     filter,
     quantity
 });
@@ -41,16 +39,6 @@ impl SoundKeys {
             focus: LiteralKey::texts(
                 movie,
                 "ContainerMenu.UpdateItemDisplay#BGSCodeObj.PlaySound(0)",
-                1,
-            ),
-            to_player: LiteralKey::texts(
-                movie,
-                "ContainerMenu.SwitchToPlayerList#BGSCodeObj.PlaySound(0)",
-                1,
-            ),
-            to_container: LiteralKey::texts(
-                movie,
-                "ContainerMenu.SwitchToContainerList#BGSCodeObj.PlaySound(0)",
                 1,
             ),
             filter: LiteralKey::texts(
@@ -72,8 +60,6 @@ impl SoundKeys {
     pub fn resolve(&self, layout: &UiLayout) -> Result<ScreenSounds<String>, UiLayoutError> {
         Ok(ScreenSounds {
             focus: layout.lit_string(&self.focus, 0)?,
-            to_player: layout.lit_string(&self.to_player, 0)?,
-            to_container: layout.lit_string(&self.to_container, 0)?,
             next_filter: layout.lit_string(&self.filter, 0)?,
             previous_filter: layout.lit_string(&self.filter, 1)?,
             quantity: layout.lit_string(&self.quantity, 0)?,
@@ -88,10 +74,6 @@ impl SoundKeys {
 pub struct ScreenSounds<T> {
     /// A new stack is selected.
     pub focus: T,
-    /// The focus moved to the player's pane.
-    pub to_player: T,
-    /// The focus moved to the container's pane.
-    pub to_container: T,
     /// The focused pane cycled to its next or previous filter.
     pub next_filter: T,
     pub previous_filter: T,
@@ -106,19 +88,15 @@ impl<T> ScreenSounds<T> {
     fn map<U>(&self, mut each: impl FnMut(&T) -> U) -> ScreenSounds<U> {
         ScreenSounds {
             focus: each(&self.focus),
-            to_player: each(&self.to_player),
-            to_container: each(&self.to_container),
             next_filter: each(&self.next_filter),
             previous_filter: each(&self.previous_filter),
             quantity: each(&self.quantity),
         }
     }
 
-    fn all(&self) -> [&T; 6] {
+    fn all(&self) -> [&T; 4] {
         [
             &self.focus,
-            &self.to_player,
-            &self.to_container,
             &self.next_filter,
             &self.previous_filter,
             &self.quantity,
@@ -226,8 +204,6 @@ mod tests {
     fn named() -> ScreenSounds<String> {
         ScreenSounds {
             focus: "TestFocus".to_owned(),
-            to_player: "TestLeft".to_owned(),
-            to_container: "TestRight".to_owned(),
             next_filter: "TestRight".to_owned(),
             previous_filter: "TestLeft".to_owned(),
             quantity: "TestCount".to_owned(),
@@ -248,8 +224,6 @@ mod tests {
             named().find_records(&db),
             ScreenSounds {
                 focus: Some("0F0001:Test.esm".to_owned()),
-                to_player: Some("0F0002:Test.esm".to_owned()),
-                to_container: Some("0F0003:Test.esm".to_owned()),
                 next_filter: Some("0F0003:Test.esm".to_owned()),
                 previous_filter: Some("0F0002:Test.esm".to_owned()),
                 quantity: Some("0F0004:Test.esm".to_owned()),
@@ -266,7 +240,7 @@ mod tests {
         let records = named().find_records(&db);
 
         assert_eq!(records.focus.as_deref(), Some("0F0001:Test.esm"));
-        assert_eq!(records.to_player, None);
+        assert_eq!(records.next_filter, None);
         assert_eq!(records.quantity, None);
     }
 }

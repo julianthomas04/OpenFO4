@@ -122,7 +122,10 @@ fn close(world: &mut ScreenWorld<'_>, feedback: &mut ScreenFeedback) {
 }
 
 /// Carries out what the screen asks for, with the interface sound the movie plays for it: a new
-/// selection plays the focus sound.
+/// selection plays the focus sound. The pointer giving the focus to the other pane plays no
+/// pane-switch sound, as the movie's `onListMouseOver`, which switches the panes' header arrows
+/// and sort label itself, names no sound where `SwitchToPlayerList` and `SwitchToContainerList`
+/// name theirs.
 pub fn apply(
     action: ScreenAction,
     world: &mut ScreenWorld<'_>,

@@ -421,29 +421,10 @@ impl SimWorld {
         self.select_in_pane(focus, target)
     }
 
-    /// Gives the focus to `pane`, which selects `first_shown`, the first row its list shows: the
-    /// movie's `SwitchLists` selects the entry of the list's first clip (`GetEntryFromClipIndex`
-    /// of 0). Refused (false) when the pane has the focus already or lists nothing, as the movie
-    /// switches only to a list that shows items, and while the quantity menu is open.
-    pub fn switch_container_menu_pane(&mut self, pane: Pane, first_shown: usize) -> bool {
-        let Some(session) = self.list_session() else {
-            return false;
-        };
-        let Some(last) = self.pane_lens(session)[pane.index()].checked_sub(1) else {
-            return false;
-        };
-        if session.focus == pane {
-            return false;
-        }
-        self.session_mut(|session| {
-            session.focus = pane;
-            session.panes[pane.index()].selected = first_shown.min(last);
-        });
-        true
-    }
-
-    /// The pointer rests on `row` of `pane`: that pane takes the focus and selects the row. True
-    /// when the selected stack changed; a row the pane does not list changes nothing.
+    /// The pointer entered `row` of `pane`: that pane takes the focus and selects the row, the
+    /// only way the focus moves to a pane of the player's choice, as the engine offers no
+    /// gamepad. True when the focused pane or its selected row changed; a row the pane does not
+    /// list changes nothing.
     pub fn point_container_menu_at(&mut self, pane: Pane, row: usize) -> bool {
         let Some(session) = self.list_session() else {
             return false;
@@ -763,8 +744,9 @@ impl SimWorld {
 
     /// Keeps each pane's selection on one of its rows and the focus off an empty pane.
     /// Assumption, unmeasured, pending vanilla capture: a pane the focus moves to this way selects
-    /// the row it selected when it last had the focus; the document does not hold whether
-    /// `ValidateListHighlight` switches lists through `SwitchLists`.
+    /// the row it selected when it last had the focus, and the move plays no pane-switch sound;
+    /// the document's `ValidateListHighlight` names no sound and does not show whether it
+    /// switches lists through `SwitchLists` or the `SwitchTo*List` functions that play one.
     fn settle_focus(&mut self) {
         let Some(session) = self.container_menu.as_ref() else {
             return;
@@ -1097,7 +1079,7 @@ pub(crate) mod tests {
     #[test]
     fn storing_moves_the_whole_selected_stack_into_the_container_with_a_stored_event() {
         let mut sim = open_on_bin();
-        assert!(sim.switch_container_menu_pane(Pane::Player, 0));
+        assert!(sim.point_container_menu_at(Pane::Player, 0));
         sim.drain_inventory_events();
 
         assert_eq!(
@@ -1132,7 +1114,7 @@ pub(crate) mod tests {
         sim.transfer_container_menu_selection().unwrap();
         assert_eq!(weight(&sim), 14.0, "four gizmos of 2 joined");
 
-        sim.switch_container_menu_pane(Pane::Player, 0);
+        sim.point_container_menu_at(Pane::Player, 0);
         sim.move_container_menu_selection(1);
         sim.transfer_container_menu_selection().unwrap();
         assert_eq!(weight(&sim), 8.0, "three coils of 2 left");
@@ -1146,7 +1128,7 @@ pub(crate) mod tests {
         coil.favourite = Some(FavouriteSlot(4));
         coil.legendary = true;
         coil.details = ItemDetails::Mod;
-        sim.switch_container_menu_pane(Pane::Player, 0);
+        sim.point_container_menu_at(Pane::Player, 0);
 
         sim.transfer_container_menu_selection().unwrap();
 
@@ -1189,7 +1171,7 @@ pub(crate) mod tests {
             .find(|item| item.form_key == COIL)
             .unwrap()
             .kind = ItemKind::Key;
-        sim.switch_container_menu_pane(Pane::Player, 0);
+        sim.point_container_menu_at(Pane::Player, 0);
         sim.drain_inventory_events();
 
         assert_eq!(
@@ -1251,16 +1233,20 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn switching_panes_needs_a_pane_with_stacks_that_is_not_focused_already() {
+    fn pointing_moves_the_focus_only_to_a_pane_with_stacks() {
         let mut sim = open_on(vec![entry(GIZMO, 1)]);
-        assert!(!sim.switch_container_menu_pane(Pane::Container, 0));
-        assert!(sim.switch_container_menu_pane(Pane::Player, 0));
+        assert!(
+            !sim.point_container_menu_at(Pane::Container, 0),
+            "focused already"
+        );
+        assert!(sim.point_container_menu_at(Pane::Player, 0));
         assert_eq!(focus(&sim), Pane::Player);
 
         sim.transfer_container_menu_selection().unwrap();
         assert_eq!(names(&sim, Pane::Player), []);
         assert_eq!(focus(&sim), Pane::Container);
-        assert!(!sim.switch_container_menu_pane(Pane::Player, 0));
+        assert!(!sim.point_container_menu_at(Pane::Player, 0));
+        assert_eq!(focus(&sim), Pane::Container);
     }
 
     #[test]
@@ -1270,37 +1256,31 @@ pub(crate) mod tests {
         assert!(sim.move_container_menu_selection(5));
         assert_eq!(selected(&sim, Pane::Container), Some(1));
         assert!(!sim.move_container_menu_selection(1), "no wrap");
-        sim.switch_container_menu_pane(Pane::Player, 0);
+        sim.point_container_menu_at(Pane::Player, 0);
         assert_eq!(selected(&sim, Pane::Player), Some(0));
         assert!(!sim.move_container_menu_selection(-1), "no wrap");
     }
 
     #[test]
-    fn only_the_focused_pane_has_a_selection_and_a_switch_selects_the_first_shown_row() {
+    fn only_the_focused_pane_has_a_selection_and_pointing_selects_the_row_pointed_at() {
         let mut sim = open_on(vec![entry(GIZMO, 1), entry(SPROCKET, 1), entry(PISTOL, 1)]);
         sim.restore_units(GIZMO, 1).unwrap();
         sim.move_container_menu_selection(2);
         assert_eq!(selected(&sim, Pane::Player), None);
 
-        assert!(sim.switch_container_menu_pane(Pane::Player, 1));
+        assert!(sim.point_container_menu_at(Pane::Player, 1));
         assert_eq!(selected(&sim, Pane::Container), None);
         assert_eq!(selected(&sim, Pane::Player), Some(1));
         let menu = sim.container_menu().unwrap();
         assert_eq!(menu.selected_stack(Pane::Container), None);
 
-        assert!(sim.switch_container_menu_pane(Pane::Container, 1));
+        assert!(sim.point_container_menu_at(Pane::Container, 1));
         assert_eq!(
             selected(&sim, Pane::Container),
             Some(1),
             "not the row it left"
         );
         assert_eq!(selected(&sim, Pane::Player), None);
-        assert!(sim.switch_container_menu_pane(Pane::Player, 9));
-        assert_eq!(
-            selected(&sim, Pane::Player),
-            Some(1),
-            "a row past the end is the last"
-        );
     }
 
     #[test]
@@ -1322,7 +1302,7 @@ pub(crate) mod tests {
     #[test]
     fn a_stack_the_container_cannot_take_stays_with_the_player() {
         let mut sim = open_on_bin();
-        sim.switch_container_menu_pane(Pane::Player, 0);
+        sim.point_container_menu_at(Pane::Player, 0);
         sim.pipboy.inventory.items[0].form_key = Some(UNKNOWN.to_owned());
         sim.drain_inventory_events();
 
@@ -1340,7 +1320,6 @@ pub(crate) mod tests {
         let mut sim = world_looking_into(vec![entry(GIZMO, 1)]);
 
         assert!(!sim.move_container_menu_selection(1));
-        assert!(!sim.switch_container_menu_pane(Pane::Player, 0));
         assert!(!sim.point_container_menu_at(Pane::Player, 0));
         assert!(!sim.cycle_container_menu_filter(1));
         assert!(!sim.cycle_container_menu_sort());
@@ -1470,7 +1449,7 @@ pub(crate) mod tests {
     #[test]
     fn a_whole_stack_store_of_an_equipped_stack_leaves_the_player_nothing_equipped() {
         let mut sim = holding_an_equipped_pistol(vec![entry(GIZMO, 1)]);
-        sim.switch_container_menu_pane(Pane::Player, 0);
+        sim.point_container_menu_at(Pane::Player, 0);
 
         assert_eq!(
             sim.transfer_whole_container_menu_selection(),
@@ -1494,7 +1473,7 @@ pub(crate) mod tests {
             .find(|item| item.form_key == COIL)
             .unwrap()
             .kind = ItemKind::Key;
-        sim.switch_container_menu_pane(Pane::Player, 0);
+        sim.point_container_menu_at(Pane::Player, 0);
         sim.drain_inventory_events();
 
         assert_eq!(
@@ -1530,7 +1509,7 @@ pub(crate) mod tests {
         assert!(sim.adjust_container_menu_quantity(-3));
         assert!(sim.adjust_container_menu_quantity(1));
         assert!(!sim.move_container_menu_selection(1));
-        assert!(!sim.switch_container_menu_pane(Pane::Player, 0));
+        assert!(!sim.point_container_menu_at(Pane::Player, 0));
         assert!(!sim.cycle_container_menu_filter(1));
         assert_eq!(
             sim.transfer_container_menu_selection(),
@@ -1624,7 +1603,7 @@ pub(crate) mod tests {
     fn the_equip_key_toggles_the_players_selected_gear_through_the_pipboy() {
         let mut sim = open_on(vec![entry(PISTOL, 1)]);
         sim.transfer_container_menu_selection().unwrap();
-        sim.switch_container_menu_pane(Pane::Player, 0);
+        sim.point_container_menu_at(Pane::Player, 0);
         let pistol = |sim: &SimWorld| {
             let stack = sim
                 .container_menu()
@@ -1700,7 +1679,7 @@ pub(crate) mod tests {
     #[test]
     fn storing_an_equipped_stack_whole_leaves_the_player_nothing_equipped() {
         let mut sim = holding_an_equipped_pistol(vec![entry(GIZMO, 1)]);
-        sim.switch_container_menu_pane(Pane::Player, 0);
+        sim.point_container_menu_at(Pane::Player, 0);
         assert_eq!(pistols(&sim.pipboy.inventory), [(1, true)]);
 
         assert_eq!(
@@ -1758,7 +1737,7 @@ pub(crate) mod tests {
             .pipboy
             .inventory
             .insert(crate::sim::pipboy::test_support::apparel("Test Rag", 0));
-        sim.switch_container_menu_pane(Pane::Player, 0);
+        sim.point_container_menu_at(Pane::Player, 0);
 
         assert_eq!(
             sim.equip_or_store_in_container_menu(),
