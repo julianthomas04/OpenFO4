@@ -159,6 +159,9 @@ impl State {
 
     /// A key as the window would deliver it: to the Pip-Boy while it is open, else to the game.
     fn inject_key(&mut self, code: KeyCode, pressed: bool) {
+        if code == KeyCode::Tab && self.handle_pipboy_key(pressed, false, false) {
+            return;
+        }
         if self.pipboy_open() {
             self.track_walk_key(code, pressed);
             self.pipboy

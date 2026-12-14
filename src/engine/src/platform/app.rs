@@ -273,8 +273,25 @@ impl ApplicationHandler for App {
         if debug_ui_takes(&event, state.developer_window_visible()) {
             let response = state.debug_ui.handle_event(&state.window, &event);
             if response.consumed {
+                // A press of Tab the window takes the release of must not act on a later one.
+                if keyboard_key(&event).is_some_and(|(code, _)| code == KeyCode::Tab) {
+                    state.cancel_pipboy_key();
+                }
                 return;
             }
+        }
+
+        // Tab opens or closes the Pip-Boy when it is released, so it is followed whether the
+        // menu is open or not.
+        if let Some((KeyCode::Tab, pressed)) = keyboard_key(&event)
+            && let WindowEvent::KeyboardInput {
+                event: KeyEvent { repeat, .. },
+                is_synthetic,
+                ..
+            } = &event
+            && state.handle_pipboy_key(pressed, *repeat, *is_synthetic)
+        {
+            return;
         }
 
         // The Pip-Boy, when open, takes every keyboard and mouse event the developer menu left;

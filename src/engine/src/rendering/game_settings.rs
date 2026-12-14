@@ -13,6 +13,7 @@ use crate::rendering::hud::CompassMarkerSettings;
 use crate::rendering::loading_screen::{LoadScreenLut, ModelControls, SceneLights};
 use crate::rendering::local_lights::LightFade;
 use crate::rendering::pick_settings::PickSettings;
+use crate::rendering::pipboy_key::PipboyKeySettings;
 use crate::rendering::post::depth_of_field::BokehGate;
 use crate::rendering::post::night_sky::SunSizes;
 use crate::rendering::shadows::lamps::LampShadowConfig;
@@ -86,6 +87,8 @@ pub struct GameSettings {
     pub pick: PickSettings,
     /// How the view's turns reach the player's graph as mouse input.
     pub mouse_look: MouseLookSettings,
+    /// How long Tab may stay down and still open the Pip-Boy.
+    pub pipboy_key: PipboyKeySettings,
 }
 
 impl GameSettings {
@@ -131,6 +134,7 @@ impl GameSettings {
             menu_video: MenuVideoSettings::from_ini(ini)?,
             pick: PickSettings::from_ini(ini)?,
             mouse_look: MouseLookSettings::from_ini(ini)?,
+            pipboy_key: PipboyKeySettings::from_ini(ini)?,
         })
     }
 }
@@ -197,6 +201,20 @@ mod tests {
         assert_eq!(
             settings.mouse_look,
             MouseLookSettings::from_ini(&controls).unwrap()
+        );
+    }
+
+    #[test]
+    fn the_pipboy_light_delay_of_the_ini_reaches_the_game_settings() {
+        let default = GameSettings::from_ini(&ini_with("")).unwrap();
+        assert_eq!(
+            default.pipboy_key.light_delay(),
+            std::time::Duration::from_millis(300)
+        );
+        let set = GameSettings::from_ini(&ini_with("[Controls]\nfPipboyLightDelay=0.5\n")).unwrap();
+        assert_eq!(
+            set.pipboy_key.light_delay(),
+            std::time::Duration::from_millis(500)
         );
     }
 

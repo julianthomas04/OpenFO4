@@ -908,6 +908,12 @@ impl PipBoy {
         self.screen.handle_key(code, pressed, snapshot);
     }
 
+    /// The Pip-Boy key was released with the menu open: offers it to the tab as its cancel key,
+    /// and closes the menu when the tab ignores it.
+    pub fn request_close(&mut self, snapshot: &PipBoySnapshot<'_>) {
+        self.screen.dispatch(ShellInput::Close, snapshot);
+    }
+
     /// Lets the Pip-Boy track window events it does not own while closed (the cursor).
     pub fn observe_window_event(&mut self, event: &WindowEvent) {
         self.screen.observe_window_event(event);

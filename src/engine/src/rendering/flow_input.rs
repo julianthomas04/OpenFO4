@@ -86,6 +86,7 @@ impl State {
         self.load_screens.focus_lost();
         let ready = self.grab_input.reset();
         self.end_ready_key(ready);
+        self.cancel_pipboy_key();
     }
 
     /// `lines` is the wheel's travel in lines, positive away from the user.

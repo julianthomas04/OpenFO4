@@ -41,7 +41,6 @@ impl From<Binding> for ShellInput {
 /// The key table while the Pip-Boy is open. Digits and `-`/`=` pick a favourites slot; the
 /// hint keys are the ones the hint bar names.
 const KEY_BINDINGS: &[(KeyCode, Binding)] = &[
-    (KeyCode::Tab, Binding::Close),
     (KeyCode::Escape, Binding::Close),
     (KeyCode::KeyA, Binding::PrevPage),
     (KeyCode::KeyD, Binding::NextPage),
@@ -93,7 +92,8 @@ const KEY_BINDINGS: &[(KeyCode, Binding)] = &[
 /// Keys that keep acting while held.
 const REPEATING: [NavInput; 2] = [NavInput::Up, NavInput::Down];
 
-/// What a key does while the Pip-Boy is closed: open it.
+/// What a key does while the Pip-Boy is closed: open it. Tab is not here: it opens the menu at its
+/// release, which `pipboy_key` decides.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OpenKey {
     /// Open where it was last left.
@@ -102,7 +102,6 @@ pub enum OpenKey {
 }
 
 const OPEN_KEYS: &[(KeyCode, OpenKey)] = &[
-    (KeyCode::Tab, OpenKey::Last),
     (KeyCode::KeyI, OpenKey::Page(Page::Inv)),
     (KeyCode::KeyJ, OpenKey::Page(Page::Data)),
     (KeyCode::KeyK, OpenKey::Page(Page::Stat)),
@@ -391,8 +390,8 @@ mod tests {
     }
 
     #[test]
-    fn open_keys_cover_tab_and_every_page_shortcut() {
-        assert_eq!(open_key(KeyCode::Tab), Some(OpenKey::Last));
+    fn open_keys_cover_every_page_shortcut_but_not_tab() {
+        assert_eq!(open_key(KeyCode::Tab), None);
         assert_eq!(open_key(KeyCode::KeyI), Some(OpenKey::Page(Page::Inv)));
         assert_eq!(open_key(KeyCode::KeyJ), Some(OpenKey::Page(Page::Data)));
         assert_eq!(open_key(KeyCode::KeyK), Some(OpenKey::Page(Page::Stat)));
@@ -429,12 +428,19 @@ mod tests {
     #[test]
     fn a_repeating_or_released_open_key_does_not_open() {
         assert_eq!(
-            open_key_press(KeyCode::Tab, true, false),
-            Some(OpenKey::Last)
+            open_key_press(KeyCode::KeyI, true, false),
+            Some(OpenKey::Page(Page::Inv))
         );
-        assert_eq!(open_key_press(KeyCode::Tab, true, true), None);
+        assert_eq!(open_key_press(KeyCode::KeyI, true, true), None);
         assert_eq!(open_key_press(KeyCode::KeyI, false, false), None);
         assert_eq!(open_key_press(KeyCode::KeyW, true, false), None);
+    }
+
+    #[test]
+    fn tab_neither_presses_nor_releases_into_a_shell_input() {
+        for pressed in [true, false] {
+            assert_eq!(translate_key(KeyCode::Tab, pressed, false), None);
+        }
     }
 
     #[test]

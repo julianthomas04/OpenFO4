@@ -126,7 +126,11 @@ fn game_units_or(read: Option<f32>, key: IniKey, default_game_units: f32) -> f32
 }
 
 /// The setting in seconds as a duration.
-fn delay_or(ini: &GameIni, key: IniKey, default: Duration) -> Result<Duration, IniError> {
+pub(super) fn delay_or(
+    ini: &GameIni,
+    key: IniKey,
+    default: Duration,
+) -> Result<Duration, IniError> {
     let seconds = ini.optional_valid::<f32>(
         key,
         "a finite number of seconds above 0 that a duration can hold",
