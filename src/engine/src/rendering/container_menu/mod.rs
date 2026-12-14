@@ -41,7 +41,6 @@ mod texts;
 
 use std::path::Path;
 use std::sync::Arc;
-use std::time::Instant;
 
 use egui::Vec2;
 use winit::event::WindowEvent;
@@ -81,7 +80,8 @@ pub struct ContainerMenuOverlay {
     screen: ContainerMenuScreen,
     bindings: KeyBindings,
     pass: EguiPass,
-    opened_at: Option<Instant>,
+    /// The frame time since the screen opened, which plays its intro; `None` while it is closed.
+    seconds_open: Option<f64>,
     /// The interface sounds by record; each `None` while it is off.
     sound_records: SoundRecords,
     notices: ScreenNotices,
@@ -105,7 +105,7 @@ impl ContainerMenuOverlay {
             bindings: KeyBindings::resolve(screen.hints())?,
             screen,
             pass: EguiPass::new(device, surface_format),
-            opened_at: None,
+            seconds_open: None,
             sound_records: SoundRecords::default(),
             notices,
             lids: LidsOnFrameTime::default(),
@@ -115,13 +115,21 @@ impl ContainerMenuOverlay {
     /// Follows whether the screen is open: starts its clock and forgets the last session's list
     /// positions on opening.
     pub fn sync_open(&mut self, open: bool) {
-        match (open, self.opened_at) {
+        match (open, self.seconds_open) {
             (true, None) => {
-                self.opened_at = Some(Instant::now());
+                self.seconds_open = Some(0.0);
                 self.screen.begin_session();
             }
-            (false, Some(_)) => self.opened_at = None,
+            (false, Some(_)) => self.seconds_open = None,
             _ => {}
+        }
+    }
+
+    /// Advances the open screen's clock by the frame's own time, so its intro follows the frames
+    /// a replay steps and not the wall clock.
+    pub fn advance(&mut self, frame_dt: f32) {
+        if let Some(seconds) = &mut self.seconds_open {
+            *seconds += f64::from(frame_dt.max(0.0));
         }
     }
 
@@ -231,9 +239,7 @@ impl ContainerMenuOverlay {
         profiler: &GpuProfiler,
         snapshot: &ContainerMenuSnapshot<'_>,
     ) {
-        let seconds_open = self
-            .opened_at
-            .map_or(0.0, |opened| opened.elapsed().as_secs_f64());
+        let seconds_open = self.seconds_open.unwrap_or(0.0);
         let window_px = Vec2::new(size_in_pixels[0] as f32, size_in_pixels[1] as f32);
         let frame = self.screen.paint_frame(window_px, snapshot, seconds_open);
         let target = EguiTarget {

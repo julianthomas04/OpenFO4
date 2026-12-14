@@ -4675,6 +4675,7 @@ impl State {
 
         self.tick_animated_objects(world_dt, dt);
         self.tick_scripts(scripts, world_dt);
+        self.container_menu.advance(dt);
 
         let sim_tick_span = tracing::info_span!("sim_tick").entered();
         if self.freeze_camera {
