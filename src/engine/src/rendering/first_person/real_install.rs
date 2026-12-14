@@ -593,12 +593,10 @@ fn the_raised_pipboys_glass_matches_the_earlier_build_frame_at_its_43_degree_wor
 const VANILLA_MENU_FOCAL_PX: f32 = 4500.0;
 const VANILLA_MENU_FOCAL_TOLERANCE_PX: f32 = 100.0;
 
-/// The first-person field of view the install's INI and the raised clip's `Camera Control` key
-/// give, as the viewmodel is drawn with it.
-fn raised_viewmodel_vertical_fov(install: &Install, raised: &raised_pipboy::Raised) -> f32 {
+/// The first-person meshes' field of view the raised clip's `Camera Control` key gives, as the
+/// viewmodel is drawn with it.
+fn raised_viewmodel_vertical_fov(raised: &raised_pipboy::Raised) -> f32 {
     use crate::rendering::first_person::body::{CameraPose, FollowedView};
-    let settings = crate::rendering::game_settings::GameSettings::load(Path::new(&install.assets))
-        .expect("the install's INI settings");
     let followed = FollowedView {
         pose: CameraPose {
             eye: glam::Vec3::ZERO,
@@ -607,11 +605,7 @@ fn raised_viewmodel_vertical_fov(install: &Install, raised: &raised_pipboy::Rais
         },
         camera_control: raised.camera_control,
     };
-    crate::rendering::pipboy_frame::viewmodel_vertical_fov_degrees(
-        settings.first_person_fov_beth,
-        WORLD_CAMERA_VFOV_DEGREES,
-        Some(&followed),
-    )
+    crate::rendering::pipboy_frame::viewmodel_vertical_fov_degrees(0.0, Some(&followed))
 }
 
 #[test]
@@ -621,7 +615,7 @@ fn the_raised_pipboys_glass_at_the_viewmodel_camera_matches_the_vanilla_fit() {
     let raised = raised_pipboy::Raised::pose(&install);
     let focal_px =
         |fovy_degrees: f32| raised_pipboy::WINDOW.y / 2.0 / (fovy_degrees.to_radians() / 2.0).tan();
-    let fovy = raised_viewmodel_vertical_fov(&install, &raised);
+    let fovy = raised_viewmodel_vertical_fov(&raised);
     assert!(
         (focal_px(fovy) - VANILLA_MENU_FOCAL_PX).abs() <= VANILLA_MENU_FOCAL_TOLERANCE_PX,
         "{} px at {fovy} degrees",

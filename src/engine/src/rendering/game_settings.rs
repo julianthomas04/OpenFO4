@@ -53,7 +53,8 @@ impl SafeZone {
 pub struct GameSettings {
     /// The first-person field of view in Bethesda degrees, horizontal at 16:9 (`fDefault1stPersonFOV`).
     /// Captures show vanilla draws the world with it in first person and ignores `fDefaultWorldFOV`
-    /// there.
+    /// there. The first-person meshes do not follow it: they keep their size when it is 30
+    /// (`pipboy_frame::FIRST_PERSON_MESH_FOV_BASE`).
     pub first_person_fov_beth: f32,
     pub ui_colours: UiColours,
     pub safe_zone: SafeZone,
@@ -290,6 +291,41 @@ mod tests {
         assert!((other_first_person_key - 63.0).abs() < 1e-6);
 
         assert_eq!(world_fov("", Some(55.0)), 55.0);
+    }
+
+    /// The world follows `fDefault1stPersonFOV`; the first-person meshes keep their own base,
+    /// with the Pip-Boy up or not.
+    #[test]
+    fn the_meshes_keep_their_angle_where_the_first_person_setting_moves_the_world() {
+        use crate::rendering::beth_fov_to_vertical;
+        use crate::rendering::first_person::body::{CameraPose, FollowedView};
+        use crate::rendering::pipboy_frame::viewmodel_vertical_fov_degrees;
+        let raised = FollowedView {
+            pose: CameraPose {
+                eye: glam::Vec3::ZERO,
+                forward: glam::Vec3::NEG_Z,
+                up: glam::Vec3::Y,
+            },
+            camera_control: -5.5909,
+        };
+        let angles = |setting: f32| {
+            let settings =
+                GameSettings::from_ini(&ini_with(&format!("fDefault1stPersonFOV={setting}\n")))
+                    .unwrap();
+            (
+                beth_fov_to_vertical(settings.world_fov_beth(None)),
+                viewmodel_vertical_fov_degrees(0.0, None),
+                viewmodel_vertical_fov_degrees(0.0, Some(&raised)),
+            )
+        };
+        let (default_world, default_mesh, default_raised_mesh) = angles(80.0);
+        assert_eq!(default_world, default_mesh, "at the default one angle");
+        for setting in [30.0, 85.0] {
+            let (world, mesh, raised_mesh) = angles(setting);
+            assert_eq!(world, beth_fov_to_vertical(setting));
+            assert_eq!(mesh, default_mesh, "setting {setting}");
+            assert_eq!(raised_mesh, default_raised_mesh, "setting {setting}");
+        }
     }
 
     #[test]

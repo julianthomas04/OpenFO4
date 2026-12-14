@@ -25,38 +25,42 @@ fn pipboy_shown(open: bool, presence: PipBoyPresence) -> bool {
 /// 1920x1080, jobs `20261213-0757-fov_base` and `20261213-1636-fov_aspect`: 13.6 degrees
 /// vertical, 23.9 Bethesda degrees), which is 80 minus 56.1, 10.0 per unit. The 80 equals the default
 /// `fDefault1stPersonFOV`, but a capture with that key at 30 left the raised Pip-Boy's size unchanged,
-/// so the base of the Pip-Boy and weapon view angle is not established as that key; the engine
-/// ties them to it as a named assumption until a capture settles it.
+/// so the base of the first-person meshes' view angle is not that key; see
+/// [`FIRST_PERSON_MESH_FOV_BASE`].
 /// Not yet checked against a second measured case: the sprint clips' +0.95 to +0.99 predict 9.5
 /// to 9.9 degrees of widening, and the only sprint figure at hand, `SPRINT_FOV_ADJUST`, is
 /// feel-tuned and not measured for the world or for the first-person meshes.
 const FIRST_PERSON_FOV_PER_CAMERA_CONTROL: f32 = 10.0;
+/// The Bethesda field of view the first-person meshes (weapon, arms, Pip-Boy) are drawn with
+/// before the clips' `Camera Control` channel moves it. Measured in the original as independent of
+/// `fDefault1stPersonFOV`: with that setting at 30, two weapons kept their size (ratios 1.0002 and
+/// 1.0000 against the default) and the Pip-Boy glass its scale (1.0000). Whether it is a constant
+/// or the setting `fDefaultFOV` is not established.
+pub(super) const FIRST_PERSON_MESH_FOV_BASE: f32 = 80.0;
 /// The Bethesda field of view a channel value may move the first-person one to; keeps the
 /// projection usable whatever a clip keys.
 const FIRST_PERSON_FOV_RANGE: std::ops::RangeInclusive<f32> = 1.0..=179.0;
 
 /// The vertical field of view, in degrees, the first-person meshes (the viewmodel pass) are drawn
-/// with while the view follows the arm: `fDefault1stPersonFOV` moved by the clips' `Camera
-/// Control` channel, which ramps to -5.59 over the raise and back over the lower. The world keeps
-/// its own field of view throughout, as vanilla's background does (capture
-/// `game-harness_selfanim-pipboy-timing-capture.md`: no change of scale while it is visible).
-/// Without a followed view the viewmodel takes the world's, as before the arm moved.
+/// with: [`FIRST_PERSON_MESH_FOV_BASE`], moved by the clips' `Camera Control` channel while the
+/// view follows the arm (it ramps to -5.59 over the Pip-Boy's raise and back over the lower), and
+/// by the sprint widening otherwise. The world keeps its own field of view throughout, as
+/// vanilla's background does (capture `game-harness_selfanim-pipboy-timing-capture.md`: no change
+/// of scale while it is visible), and so does not move the meshes' when its setting differs.
 pub(super) fn viewmodel_vertical_fov_degrees(
-    first_person_fov_beth: f32,
-    world_vertical_fov_degrees: f32,
+    sprint_fov_adjust_beth: f32,
     followed: Option<&FollowedView>,
 ) -> f32 {
-    match followed {
+    let fov = match followed {
         Some(view) => {
-            let fov =
-                first_person_fov_beth + FIRST_PERSON_FOV_PER_CAMERA_CONTROL * view.camera_control;
-            beth_fov_to_vertical(fov.clamp(
-                *FIRST_PERSON_FOV_RANGE.start(),
-                *FIRST_PERSON_FOV_RANGE.end(),
-            ))
+            FIRST_PERSON_MESH_FOV_BASE + FIRST_PERSON_FOV_PER_CAMERA_CONTROL * view.camera_control
         }
-        None => world_vertical_fov_degrees,
-    }
+        None => FIRST_PERSON_MESH_FOV_BASE + sprint_fov_adjust_beth,
+    };
+    beth_fov_to_vertical(fov.clamp(
+        *FIRST_PERSON_FOV_RANGE.start(),
+        *FIRST_PERSON_FOV_RANGE.end(),
+    ))
 }
 
 /// The screen the texture streamer measures demand against: the narrowest field of view the
@@ -81,7 +85,9 @@ pub(super) struct WristFrame {
     pub open: bool,
     pub presence: PipBoyPresence,
     pub world_vertical_fov_degrees: f32,
-    pub first_person_fov_beth: f32,
+    /// The sprint's widening of the view in Bethesda degrees; the meshes follow it when no arm
+    /// leads the view.
+    pub sprint_fov_adjust_beth: f32,
 }
 
 /// This frame's view of the first-person meshes.
@@ -103,11 +109,8 @@ pub(super) fn follow_wrist(
 ) -> WristView {
     aim_camera(camera, followed.map(|view| view.pose));
     camera.fovy = frame.world_vertical_fov_degrees;
-    let viewmodel_vertical_fov_degrees = viewmodel_vertical_fov_degrees(
-        frame.first_person_fov_beth,
-        frame.world_vertical_fov_degrees,
-        followed,
-    );
+    let viewmodel_vertical_fov_degrees =
+        viewmodel_vertical_fov_degrees(frame.sprint_fov_adjust_beth, followed);
     let screen = pipboy_shown(frame.open, frame.presence)
         .then(|| project(camera.view_projection_with_fovy(viewmodel_vertical_fov_degrees)))
         .flatten();
@@ -132,7 +135,7 @@ impl State {
             open,
             presence: self.sim.pipboy_presence(),
             world_vertical_fov_degrees: beth_fov_to_vertical(self.world_fov_beth + self.fov_adjust),
-            first_person_fov_beth: self.first_person_fov_beth,
+            sprint_fov_adjust_beth: self.fov_adjust,
         };
         let window_px = Vec2::new(self.config.width as f32, self.config.height as f32);
         let first_person = &self.first_person;
@@ -248,7 +251,6 @@ mod tests {
 
     /// `pipboyIdle`'s `Camera Control` key.
     const RAISED_CAMERA_CONTROL: f32 = -5.5909;
-    const FIRST_PERSON_FOV_BETH: f32 = 80.0;
 
     fn followed(camera_control: f32) -> FollowedView {
         FollowedView {
@@ -262,30 +264,30 @@ mod tests {
     }
 
     #[test]
-    fn the_viewmodel_takes_the_first_person_field_of_view_moved_by_the_camera_control_channel() {
-        let world = 43.0;
-        let viewmodel = |camera_control| {
-            viewmodel_vertical_fov_degrees(
-                FIRST_PERSON_FOV_BETH,
-                world,
-                Some(&followed(camera_control)),
-            )
-        };
+    fn the_viewmodel_takes_the_mesh_base_moved_by_the_camera_control_channel() {
+        let viewmodel =
+            |camera_control| viewmodel_vertical_fov_degrees(0.0, Some(&followed(camera_control)));
         assert!((viewmodel(0.0) - beth_fov_to_vertical(80.0)).abs() < 1e-4);
         // The vanilla menu camera fit: 4524 px focal length at 1080 pixels high, 13.6 degrees.
         let raised = viewmodel(RAISED_CAMERA_CONTROL);
         assert!((raised - 13.6).abs() < 0.15, "{raised}");
+    }
+
+    #[test]
+    fn without_a_followed_view_the_viewmodel_keeps_the_mesh_base_and_follows_the_sprint_widening() {
         assert_eq!(
-            viewmodel_vertical_fov_degrees(FIRST_PERSON_FOV_BETH, world, None),
-            world,
-            "no followed view"
+            viewmodel_vertical_fov_degrees(0.0, None),
+            beth_fov_to_vertical(FIRST_PERSON_MESH_FOV_BASE)
+        );
+        assert_eq!(
+            viewmodel_vertical_fov_degrees(10.0, None),
+            beth_fov_to_vertical(FIRST_PERSON_MESH_FOV_BASE + 10.0)
         );
     }
 
     #[test]
     fn a_channel_value_beyond_any_usable_field_of_view_is_held_at_the_narrowest() {
-        let narrowest =
-            viewmodel_vertical_fov_degrees(FIRST_PERSON_FOV_BETH, 43.0, Some(&followed(-20.0)));
+        let narrowest = viewmodel_vertical_fov_degrees(0.0, Some(&followed(-20.0)));
         assert!((narrowest - beth_fov_to_vertical(1.0)).abs() < 1e-5);
     }
 
@@ -335,7 +337,7 @@ mod tests {
                 open: true,
                 presence,
                 world_vertical_fov_degrees: WORLD_VFOV_DEGREES,
-                first_person_fov_beth: FIRST_PERSON_FOV_BETH,
+                sprint_fov_adjust_beth: 0.0,
             }
         }
 
@@ -400,12 +402,15 @@ mod tests {
         }
 
         #[test]
-        fn an_open_pipboy_without_a_drawn_wrist_keeps_the_world_field_of_view_for_both() {
+        fn an_open_pipboy_without_a_drawn_wrist_keeps_the_world_field_of_view_and_the_mesh_base() {
             let window = WINDOWS[0];
             let mut camera = camera_of_last_frame(13.6, window);
             let view = wrist(&mut camera, frame(PipBoyPresence::Up), None, window);
             assert_eq!(camera.fovy, WORLD_VFOV_DEGREES);
-            assert_eq!(view.viewmodel_vertical_fov_degrees, WORLD_VFOV_DEGREES);
+            assert_eq!(
+                view.viewmodel_vertical_fov_degrees,
+                beth_fov_to_vertical(FIRST_PERSON_MESH_FOV_BASE)
+            );
         }
 
         #[test]

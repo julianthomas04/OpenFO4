@@ -855,9 +855,6 @@ pub struct State {
     /// draws the world with that key in first person and ignores `fDefaultWorldFOV` there; what
     /// its free camera uses is not captured.
     world_fov_beth: f32,
-    /// Base first-person FOV in the same convention (`fDefault1stPersonFOV`), before the clips'
-    /// `Camera Control` channel moves it.
-    first_person_fov_beth: f32,
     /// The view as the Pip-Boy left it this frame, the viewmodel's field of view with it.
     wrist_camera: pipboy_camera_trace::WristCamera,
     /// Additive FOV adjust in Beth degrees, ramped toward its target each
@@ -2409,12 +2406,13 @@ impl State {
             grab_input: GrabInput::new(pick.grab_hold()),
             pick,
             world_fov_beth,
-            first_person_fov_beth: settings.first_person_fov_beth,
             wrist_camera: pipboy_camera_trace::WristCamera {
                 presence: crate::sim::pipboy::PipBoyPresence::Down,
                 followed: None,
                 world_vertical_fov_degrees: beth_fov_to_vertical(world_fov_beth),
-                viewmodel_vertical_fov_degrees: beth_fov_to_vertical(world_fov_beth),
+                viewmodel_vertical_fov_degrees: beth_fov_to_vertical(
+                    pipboy_frame::FIRST_PERSON_MESH_FOV_BASE,
+                ),
                 glass: None,
             },
             fov_adjust: 0.0,
