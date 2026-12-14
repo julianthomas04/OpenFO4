@@ -44,7 +44,7 @@ pub(crate) struct Diagnostics {
     /// The errors logged so far by script, function and message; each is logged once.
     logged_errors: HashSet<(Name, Name, String)>,
     /// The script properties whose alias values were dropped, by script and property; each is
-    /// warned about once.
+    /// logged once, at debug level (the host summarizes them per cell).
     dropped_aliases: HashSet<(Name, Name)>,
 }
 
@@ -258,7 +258,7 @@ impl Machine {
                     .dropped_aliases
                     .insert((class.name.clone(), name.clone()));
             if first_alias_drop {
-                tracing::warn!(
+                tracing::debug!(
                     target: super::LOG_TARGET,
                     script = %class.name,
                     "papyrus: the property {name} names a quest alias, which this version does not have; it holds None"
@@ -598,9 +598,9 @@ mod tests {
     }
 
     /// Two references carry the same script with an alias value: the property holds None and
-    /// the drop is warned about once.
+    /// the drop is logged once, at debug level.
     #[test]
-    fn an_alias_value_fills_none_and_is_warned_about_once_per_script_property() {
+    fn an_alias_value_fills_none_and_is_logged_at_debug_once_per_script_property() {
         let probe = script("Probe")
             .parent("ObjectReference")
             .variable("::Al_var", "Form", none())
@@ -616,7 +616,10 @@ mod tests {
         .unwrap();
         let mut harness = Harness::new(hierarchy().add(probe));
         let warnings = LevelCount::new(tracing::Level::WARN);
-        let subscriber = tracing_subscriber::registry().with(warnings.clone());
+        let debug = LevelCount::new(tracing::Level::DEBUG);
+        let subscriber = tracing_subscriber::registry()
+            .with(warnings.clone())
+            .with(debug.clone());
 
         tracing::subscriber::with_default(subscriber, || {
             harness.attach_with("a", "Probe", &properties);
@@ -624,6 +627,7 @@ mod tests {
         });
 
         assert_eq!(traces(&harness.run()), ["None", "[None]", "None", "[None]"]);
-        assert_eq!(warnings.get(), 2, "one per property, not per reference");
+        assert_eq!(debug.get(), 2, "one per property, not per reference");
+        assert_eq!(warnings.get(), 0);
     }
 }
