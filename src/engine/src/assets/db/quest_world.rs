@@ -551,7 +551,10 @@ mod tests {
 
     #[test]
     fn the_tables_this_installer_does_not_write_read_as_unknown() {
-        let world = rows("");
+        let world = rows(
+            "DROP TABLE script_attachments; DROP TABLE script_fragments;
+             DROP TABLE placed_linked_refs; DROP TABLE form_keywords;",
+        );
 
         assert_eq!(world.npc_templates, None);
         assert_eq!(world.linked_refs, None);
@@ -560,9 +563,7 @@ mod tests {
     #[test]
     fn linked_references_are_read_when_the_table_exists() {
         let world = rows(
-            "CREATE TABLE placed_linked_refs (ref TEXT NOT NULL, ord INTEGER NOT NULL, keyword TEXT,
-                 target TEXT NOT NULL, PRIMARY KEY (ref, ord));
-             INSERT INTO placed_linked_refs VALUES ('01:T.esm', 1, 'KW:T.esm', '03:T.esm'),
+            "INSERT INTO placed_linked_refs VALUES ('01:T.esm', 1, 'KW:T.esm', '03:T.esm'),
                                                    ('01:T.esm', 0, NULL, '02:T.esm');",
         );
 

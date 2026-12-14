@@ -531,4 +531,19 @@ mod tests {
         assert!(db.get_ref_scripts(&owners).unwrap().is_empty());
         assert!(db.get_linked_refs(&["R"]).unwrap().is_empty());
     }
+
+    #[test]
+    fn the_tables_the_scripts_installer_group_writes_satisfy_the_quest_linked_reference_check() {
+        const SCHEMA: &str = include_str!("../../../../installer/file_converters/esm_schema.sql");
+        let scripts_section = &SCHEMA[SCHEMA
+            .find("-- SCRIPTS")
+            .expect("the schema has a SCRIPTS section")..];
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch(scripts_section).unwrap();
+
+        let schema = crate::assets::db::schema::DbSchema::detect(&conn).unwrap();
+
+        assert!(schema.placed_linked_refs_table_present);
+        assert!(schema.script_tables_present);
+    }
 }
