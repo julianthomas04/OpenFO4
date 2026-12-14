@@ -5,6 +5,7 @@ mod atomicity;
 mod attack_aliases;
 mod attack_fill_edges;
 mod attack_order;
+mod attack_p11_from_event;
 mod attack_p5_view;
 mod attack_p8_events;
 mod attack_script_vars;
