@@ -8,25 +8,30 @@
 use super::quad::{HudVertex, PxRect, UNTINTED};
 use crate::rendering::ui_colour::UiTint;
 
-/// How much the panel's alpha grows per stage pixel down: 0.0228, 95 % interval 0.0198..0.0249.
-/// Measured in capture job `20261214-0057-hud_compass_strip` (8 frames at 1920 x 1080, 400
-/// bootstrap resamples over about 410 000 pixel pairs of the same world point inside and outside
-/// the panel), as the slope of out = (1 - a) * world + a * colour in display bytes, fitted per
-/// 2-row band; the alpha is linear in the row within 0.006. The second case (other resolutions and
-/// backgrounds, prediction `hud-compass_prediction-panel.md`, hashed before the run) is pending.
-const ALPHA_PER_STAGE_ROW: f32 = 0.0228;
+/// How much the panel's alpha grows per stage pixel down: 0.0254, 95 % interval 0.0249..0.0257.
+/// Measured on 28 frames at 1920 x 1080 from capture jobs `20261214-0057-hud_compass_strip` (job A)
+/// and `20261214-0603-hud_compass_b1080` (job B), day and night, by pairs of frames registered on
+/// the same world point inside and outside the panel (cluster bootstrap over the frames), as the
+/// slope of out = (1 - a) * world + a * colour in display bytes; the alpha is linear in the row and
+/// the same in every channel. The earlier value 0.0228 came from job A alone, and a prediction made
+/// with it and hashed before job B failed there. Not tested at other resolutions: the frames at
+/// 1600 x 900 and 1440 x 1080 bound the alpha only to about 30 %.
+const ALPHA_PER_STAGE_ROW: f32 = 0.0254;
 
 /// Where the panel's alpha is zero, in stage pixels below the top of the clip's rectangle: the fit
-/// of [`ALPHA_PER_STAGE_ROW`] puts it at stage y 636.9 (95 % interval 635.7..637.7) against the
-/// clip top at 638, so -1.1 (interval -2.3..-0.3), about one stage pixel above the top, which the
-/// fit prefers over a start at the top itself (that one triples the residual). Same capture job,
-/// second case pending as there.
-const RAMP_START_BELOW_CLIP_TOP: f32 = -1.1;
+/// of [`ALPHA_PER_STAGE_ROW`] puts it at stage y 637.6 against the clip top at 638, so -0.4. The
+/// bootstrap interval is 637.4..637.8, but a per-band fit of the same frames puts it at
+/// 637.05..637.36, so it is uncertain by about 0.5 stage pixels; slope and start are correlated
+/// and both fits give the same alpha at the bottom of the panel. Same frames as there; the
+/// earlier -1.1 came from job A alone and failed the same prediction.
+const RAMP_START_BELOW_CLIP_TOP: f32 = -0.4;
 
-/// The panel's colour as a fraction of the HUD colour in display bytes: 0.231, 95 % interval
-/// 0.225..0.241, about (4, 59, 5) for the HUD colour (18, 255, 21). From the same fit, capture job
-/// and bootstrap as [`ALPHA_PER_STAGE_ROW`]; second case pending as there.
-const COLOUR_FACTOR: f32 = 0.231;
+/// The panel's colour as a fraction of the HUD colour in display bytes: 0.224, 95 % interval
+/// 0.221..0.226, about (4, 57, 5) for the HUD colour (18, 255, 21). From the same fit and frames as
+/// [`ALPHA_PER_STAGE_ROW`], with the hue held at the HUD colour's (the red and blue of a free fit
+/// are dominated by the gain correction between frames). The earlier 0.231 came from job A alone
+/// and failed the same prediction.
+const COLOUR_FACTOR: f32 = 0.224;
 
 /// What the panel looks like: not in the movie, measured in the original. The alpha is linear in
 /// the stage row, zero `ramp_start` stage pixels below the top of the clip and growing by
