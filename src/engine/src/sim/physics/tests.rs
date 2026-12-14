@@ -3088,3 +3088,103 @@ mod contact_pass_edges {
         }
     }
 }
+
+/// Which contacts a resting body must still have after a contact pass to keep its armed timer.
+mod contact_pass_pairs {
+    use rapier3d::prelude::RigidBodyBuilder;
+
+    use super::*;
+
+    /// A slab whose top face is the plane y = 0, `half` wide along x.
+    fn support(context: &mut PhysicsContext, x: f32, half: f32) -> ColliderHandle {
+        context.world.insert_collider(
+            ColliderBuilder::cuboid(half, 0.5, 5.0).translation(Vector::new(x, -0.5, 0.0)),
+            None,
+        )
+    }
+
+    /// One body resting on y = 0 with a unit cube collider at each of `offsets` along x.
+    fn body_on_the_plane(context: &mut PhysicsContext, offsets: &[f32]) -> RigidBodyHandle {
+        let body = context
+            .world
+            .insert_body(RigidBodyBuilder::dynamic().translation(Vector::new(0.0, 0.5, 0.0)));
+        for &x in offsets {
+            context.world.insert_collider(
+                ColliderBuilder::cuboid(0.5, 0.5, 0.5)
+                    .translation(Vector::new(x, 0.0, 0.0))
+                    .density(1.0),
+                Some(body),
+            );
+        }
+        body
+    }
+
+    fn arm_for_sleep(context: &mut PhysicsContext, body: RigidBodyHandle) {
+        for _ in 0..5 {
+            context.world.step_with_events(&(), &());
+        }
+        let activation = context.world.bodies[body].activation_mut();
+        activation.time_since_can_sleep = activation.time_until_sleep;
+        context.dirty = true;
+    }
+
+    fn is_armed(context: &PhysicsContext, body: RigidBodyHandle) -> bool {
+        let rb = &context.world.bodies[body];
+        !rb.is_sleeping() && rb.activation().is_eligible_for_sleep()
+    }
+
+    #[test]
+    fn a_pass_that_changes_no_contact_leaves_the_timer_whatever_the_insertion_order() {
+        for support_first in [true, false] {
+            for offsets in [&[0.0][..], &[-2.0, 2.0][..]] {
+                let mut context = sleeping_context();
+                let body;
+                if support_first {
+                    support(&mut context, 0.0, 10.0);
+                    body = body_on_the_plane(&mut context, offsets);
+                } else {
+                    body = body_on_the_plane(&mut context, offsets);
+                    support(&mut context, 0.0, 10.0);
+                }
+                arm_for_sleep(&mut context, body);
+
+                context.fold();
+
+                assert!(
+                    is_armed(&context, body),
+                    "support first {support_first}, {} colliders",
+                    offsets.len()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_support_replaced_by_another_collider_costs_the_body_its_timer() {
+        let mut context = sleeping_context();
+        let old = support(&mut context, 0.0, 10.0);
+        let body = body_on_the_plane(&mut context, &[0.0]);
+        arm_for_sleep(&mut context, body);
+
+        context.world.remove_collider(old);
+        support(&mut context, 0.0, 3.0);
+        context.fold();
+
+        assert!(!is_armed(&context, body));
+    }
+
+    #[test]
+    fn losing_one_of_two_supports_to_a_new_collider_costs_the_body_its_timer() {
+        let mut context = sleeping_context();
+        support(&mut context, -2.0, 1.0);
+        let replaced = support(&mut context, 2.0, 1.0);
+        let body = body_on_the_plane(&mut context, &[-2.0, 2.0]);
+        arm_for_sleep(&mut context, body);
+
+        context.world.remove_collider(replaced);
+        support(&mut context, 2.0, 1.0);
+        context.fold();
+
+        assert!(!is_armed(&context, body));
+    }
+}
