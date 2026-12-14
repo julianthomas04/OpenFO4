@@ -1,5 +1,5 @@
-//! The category filters the movie's constructor pushes into `FilterInfoA`: each a text and a flag
-//! mask. The header of a pane shows its filter's text; the sim lists the categories it shows.
+//! The category filters the movie's constructor pushes into `FilterInfoA`, as many as its
+//! `NUM_FILTERS`: each a text and a flag mask. The header of a pane shows its filter's text; the sim lists the categories it shows.
 //!
 //! Which categories a filter shows is derived from the masks: the filter named for a category
 //! (`$InventoryCategory<Name>`, the names of the Pip-Boy's inventory tabs and of
@@ -9,19 +9,71 @@
 
 use crate::sim::container_menu::{CategorySet, ContainerMenuRules, Pane};
 use crate::sim::inventory::InventoryCategory;
-use crate::ui_layout::{LiteralKey, NumberKey, UiLayout, UiLayoutError, key_check_fields};
+use crate::ui_layout::{
+    Declaration, KeyCheck, LiteralKey, NumberKey, UiLayout, UiLayoutError, key_check_fields,
+};
 
-/// How many filters the movie's filter table holds (`NUM_FILTERS`).
-const FILTER_COUNT: usize = 8;
 /// What the filter named for a category is named, before the category's name.
 const CATEGORY_TEXT_PREFIX: &str = "$InventoryCategory";
+/// How many entries the filter table declares for a synthesized layout, whose number constants
+/// are all 1.
+const DECLARED_FILTER_COUNT: usize = 1;
+
+/// The filter table: a text and a flag mask for each of the movie's `NUM_FILTERS` filters.
+struct FilterTableKeys {
+    movie: &'static str,
+    count: NumberKey,
+    texts: &'static str,
+    flags: &'static str,
+}
+
+impl FilterTableKeys {
+    const fn of(movie: &'static str) -> Self {
+        Self {
+            movie,
+            count: NumberKey::new(movie, "ContainerMenu.NUM_FILTERS"),
+            texts: "ContainerMenu.<init>#FilterInfoA.push(0).text",
+            flags: "ContainerMenu.<init>#FilterInfoA.push(0).flag",
+        }
+    }
+
+    fn count(&self, layout: &UiLayout) -> Result<usize, UiLayoutError> {
+        Ok(layout.whole_constant(&self.count)? as usize)
+    }
+
+    fn texts(&self, count: usize) -> LiteralKey {
+        LiteralKey::texts(self.movie, self.texts, count)
+    }
+
+    fn flags(&self, count: usize) -> LiteralKey {
+        LiteralKey::new(self.movie, self.flags, count)
+    }
+}
+
+impl KeyCheck for FilterTableKeys {
+    fn failures(&self, layout: &UiLayout) -> Vec<UiLayoutError> {
+        match self.count(layout) {
+            Ok(count) => {
+                let mut failures = self.texts(count).failures(layout);
+                failures.extend(self.flags(count).failures(layout));
+                failures
+            }
+            Err(error) => vec![error],
+        }
+    }
+
+    fn declare(&self, out: &mut Vec<Declaration>) {
+        self.count.declare(out);
+        self.texts(DECLARED_FILTER_COUNT).declare(out);
+        self.flags(DECLARED_FILTER_COUNT).declare(out);
+    }
+}
 
 /// The literals the filters and the headers are built from: the filter table, the filter each
 /// pane starts on, the suffix that turns a filter into the player's own, the filter on which the
 /// container's header shows the container's name, and the quantity menu's threshold.
 pub struct FilterKeys {
-    texts: LiteralKey,
-    flags: LiteralKey,
+    table: FilterTableKeys,
     player_filter: LiteralKey,
     container_filter: LiteralKey,
     mine: LiteralKey,
@@ -30,8 +82,7 @@ pub struct FilterKeys {
 }
 
 key_check_fields!(FilterKeys {
-    texts,
-    flags,
+    table,
     player_filter,
     container_filter,
     mine,
@@ -42,16 +93,7 @@ key_check_fields!(FilterKeys {
 impl FilterKeys {
     pub const fn of(movie: &'static str) -> Self {
         Self {
-            texts: LiteralKey::texts(
-                movie,
-                "ContainerMenu.<init>#FilterInfoA.push(0).text",
-                FILTER_COUNT,
-            ),
-            flags: LiteralKey::new(
-                movie,
-                "ContainerMenu.<init>#FilterInfoA.push(0).flag",
-                FILTER_COUNT,
-            ),
+            table: FilterTableKeys::of(movie),
             player_filter: LiteralKey::new(movie, "ContainerMenu.<init>#uiPlayerFilterIndex=", 1),
             container_filter: LiteralKey::new(
                 movie,
@@ -80,15 +122,16 @@ impl FilterKeys {
     /// filter's text with the suffix appended, the container's its name while it is on the name
     /// filter, else its filter's translated text.
     pub fn resolve(&self, layout: &UiLayout) -> Result<Filters, UiLayoutError> {
-        let texts = (0..FILTER_COUNT)
-            .map(|index| layout.lit_string(&self.texts, index))
+        let count = self.table.count(layout)?;
+        let (texts_key, flags_key) = (self.table.texts(count), self.table.flags(count));
+        let texts = (0..count)
+            .map(|index| layout.lit_string(&texts_key, index))
             .collect::<Result<Vec<_>, _>>()?;
-        let masks = (0..FILTER_COUNT)
-            .map(|index| layout.lit_whole(&self.flags, index))
+        let masks = (0..count)
+            .map(|index| layout.lit_whole(&flags_key, index))
             .collect::<Result<Vec<_>, _>>()?;
-        let sets = category_sets(&texts, &masks).map_err(|reason| {
-            UiLayoutError::unresolved(self.flags.movie, self.flags.path, reason)
-        })?;
+        let sets = category_sets(&texts, &masks)
+            .map_err(|reason| UiLayoutError::unresolved(flags_key.movie, flags_key.path, reason))?;
         let mine = layout.lit_string(&self.mine, 0)?;
         let name_filter = layout.lit_whole(&self.name_filter, 0)? as usize;
         let headers = texts
@@ -107,13 +150,13 @@ impl FilterKeys {
             .collect::<Result<Vec<_>, UiLayoutError>>()?;
         let start = |key: &LiteralKey| -> Result<usize, UiLayoutError> {
             let index = layout.lit_whole(key, 0)? as usize;
-            if index < FILTER_COUNT {
+            if index < count {
                 Ok(index)
             } else {
                 Err(UiLayoutError::unresolved(
                     key.movie,
                     key.path,
-                    format!("the start filter {index} is not one of the {FILTER_COUNT}"),
+                    format!("the start filter {index} is not one of the {count}"),
                 ))
             }
         };
