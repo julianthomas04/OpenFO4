@@ -3,6 +3,7 @@
 
 use super::earlier::EarlierInstance;
 use super::fade::{FadeSpec, FadeStack};
+use super::pose_buf::AnimatingWeights;
 use super::query::{is_cyclic, output_additive_mode, output_is_additive};
 use super::{Ctx, NodeData, PoseBuf, generate, handle_event, reset_subtree, visit};
 use crate::anim::behavior::format::EffectSelfTransitionMode;
@@ -459,6 +460,7 @@ fn generate_layer_poses(
     }
     let behavior = ctx.behavior;
     let rest = &behavior.rest_pose;
+    let mut animating = AnimatingWeights::new(rest.len());
     for (index, &(target, weight)) in layers.iter().enumerate() {
         let Some(generator) = generator_of(target).filter(|_| weight > 0.0) else {
             continue;
@@ -471,14 +473,20 @@ fn generate_layer_poses(
             }
             same_kind
         });
-        if !same_kind {
+        if same_kind {
+            animating.add(&layer, weight);
+            if let Err(error) = out.accumulate(&layer, weight, None) {
+                ctx.warn_node(id, "fade-blend", || format!("cross-fade failed: {error}"));
+            }
+        } else {
             ctx.warn_node(id, "fade-mixed-additive", || {
                 "cannot cross-fade between an additive and a full pose; the faded-out side is dropped".to_owned()
             });
-        } else if let Err(error) = out.accumulate(&layer, weight, None) {
-            ctx.warn_node(id, "fade-blend", || format!("cross-fade failed: {error}"));
         }
         ctx.scratch.pool.give(layer);
+    }
+    if let Err(error) = out.fill_unanimated_share(&animating, rest) {
+        ctx.warn_node(id, "fade-blend", || format!("cross-fade failed: {error}"));
     }
 }
 

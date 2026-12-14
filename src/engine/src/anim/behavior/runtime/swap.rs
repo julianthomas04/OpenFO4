@@ -8,6 +8,7 @@
 use std::sync::Arc;
 
 use super::fade::shape;
+use super::pose_buf::AnimatingWeights;
 use super::{
     Ctx, NodeData, NodeState, PoseBuf, deactivate, deactivate_unreached, generate_absolute,
     handle_event, state_machine, visit,
@@ -309,9 +310,13 @@ pub(super) fn generate_swapped(ctx: &mut Ctx<'_>, id: NodeId, out: &mut PoseBuf)
         generate_absolute(sub, root, &mut incoming);
     });
     out.reset(rest);
+    let mut animating = AnimatingWeights::new(rest.len());
+    animating.add(&outgoing, 1.0 - weight);
+    animating.add(&incoming, weight);
     let blended = out
         .accumulate(&outgoing, 1.0 - weight, None)
-        .and_then(|()| out.accumulate(&incoming, weight, None));
+        .and_then(|()| out.accumulate(&incoming, weight, None))
+        .and_then(|()| out.fill_unanimated_share(&animating, rest));
     if let Err(error) = blended {
         ctx.warn_node(id, "swap-blend", || {
             format!("cannot blend the swap: {error}")

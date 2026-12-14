@@ -119,6 +119,31 @@ impl PoseBuf {
         Ok(())
     }
 
+    /// Completes a transition's cross-fade of full poses accumulated with [`Self::accumulate`]: a
+    /// joint that only some sides animate takes the reference pose for the share of the sides
+    /// that do not, so it fades in and out with the sides that animate it instead of following
+    /// them at full weight. Joints no side animates stay uncovered. A delta is left as it is:
+    /// its coverage already scales it, so an unanimated side counts as no change.
+    pub fn fill_unanimated_share(
+        &mut self,
+        animating: &AnimatingWeights,
+        rest: &[Trs],
+    ) -> Result<(), PoseOpError> {
+        if self.additive.is_some() {
+            return Ok(());
+        }
+        for (joint, share) in animating.shares().enumerate() {
+            if share <= 0.0 || share >= 1.0 {
+                continue;
+            }
+            let animated = self.local[joint];
+            self.local[joint] = rest[joint];
+            blend_joint(&mut self.local[joint], &animated, share)?;
+            self.coverage[joint] += (1.0 - share) * animating.total;
+        }
+        Ok(())
+    }
+
     /// Replaces the joints `mask` selects with `src`, keeping the rest.
     pub fn overlay(&mut self, src: &PoseBuf, mask: &BoneWeights) -> Result<(), PoseOpError> {
         self.require_same_shape(src)?;
@@ -165,6 +190,44 @@ fn blend_joint(joint: &mut Trs, target: &Trs, fraction: f32) -> Result<(), PoseO
         std::slice::from_ref(target),
         fraction,
     )
+}
+
+/// Per joint, the share of a cross-fade's weight held by the sides that animate it at all. A side
+/// animates a joint at any coverage above 0: coverage below 1 comes from blender children and
+/// their masks, which choose the joints a child animates, so the side still owns those joints.
+#[derive(Debug)]
+pub(in crate::anim::behavior) struct AnimatingWeights {
+    per_joint: Vec<f32>,
+    total: f32,
+}
+
+impl AnimatingWeights {
+    pub fn new(joints: usize) -> Self {
+        Self {
+            per_joint: vec![0.0; joints],
+            total: 0.0,
+        }
+    }
+
+    pub fn add(&mut self, side: &PoseBuf, weight: f32) {
+        self.total += weight;
+        for (animating, &coverage) in self.per_joint.iter_mut().zip(&side.coverage) {
+            if coverage > 0.0 {
+                *animating += weight;
+            }
+        }
+    }
+
+    /// The share of the sides added so far that animate each joint.
+    fn shares(&self) -> impl Iterator<Item = f32> + '_ {
+        self.per_joint.iter().map(|&animating| {
+            if self.total > 0.0 {
+                animating / self.total
+            } else {
+                0.0
+            }
+        })
+    }
 }
 
 /// Reuses pose buffers across the recursive pose build.

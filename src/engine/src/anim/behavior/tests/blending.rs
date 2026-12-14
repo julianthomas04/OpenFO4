@@ -449,3 +449,90 @@ fn a_nested_blender_that_also_has_a_full_pose_child_stays_a_full_pose() {
     // Inner: the full pose 2 with the delta on top = 2.5; the root averages it with 4.
     assert_close(root_x(&tick(&mut instance, 0.1)), 3.25);
 }
+
+/// `Idle` keys `Root` (x = 1) only; `Sprint` keys `Root` (x = 2) and `Arm` (x = 8), as the
+/// unarmed idle and sprint leave and key the collarbones and `Camera Control`. `Go` fades from
+/// `Idle` to `Sprint` and `Stop` back, each over 0.4 s on a linear curve. `Sprint` is `sprint`.
+fn idle_and_sprint(sprint: impl FnOnce(&mut Graph) -> i32) -> BehaviorInstance {
+    let mut graph = Graph::new("Behaviors/Test.hkx");
+    let go = graph.event("Go");
+    let stop = graph.event("Stop");
+    let effect = graph.blend_effect(0.4, "linear");
+    let idle_clip = graph.clip("IdleClip", "Idle.hkx", "looping");
+    let sprint_generator = sprint(&mut graph);
+    let idle = graph.state(
+        "Idle",
+        0,
+        idle_clip,
+        vec![transition_with(go, 1, None, Some(effect), &[])],
+    );
+    let sprinting = graph.state(
+        "Sprint",
+        1,
+        sprint_generator,
+        vec![transition_with(stop, 0, None, Some(effect), &[])],
+    );
+    let machine = graph.machine("Move", &[idle, sprinting], 0, vec![]);
+    let mut clips = TestClips::default()
+        .with("Idle.hkx", constant_clip("Idle", 1.0, 1.0))
+        .with(
+            "Sprint.hkx",
+            clip_on("Sprint", 1.0, &[("Root", 2.0), ("Arm", 8.0)], vec![]),
+        )
+        .with("Arm.hkx", clip_on("Arm", 1.0, &[("Arm", 8.0)], vec![]));
+    let mut instance = instance(&graph.file(machine), &mut clips);
+    tick(&mut instance, 0.0);
+    instance
+}
+
+fn sprint_clip(graph: &mut Graph) -> i32 {
+    graph.clip("SprintClip", "Sprint.hkx", "looping")
+}
+
+/// The arm's x over a fade in and, once it has ended, a fade out.
+fn arm_through_go_and_stop(instance: &mut BehaviorInstance) -> Vec<f32> {
+    let mut arms = vec![arm_x(&tick_event(instance, 0.1, "Go"))];
+    arms.extend((0..4).map(|_| arm_x(&tick(instance, 0.1))));
+    arms.push(arm_x(&tick_event(instance, 0.1, "Stop")));
+    arms.extend((0..4).map(|_| arm_x(&tick(instance, 0.1))));
+    arms
+}
+
+/// A joint only the state faded to animates fades in from the reference pose with that state's
+/// weight, and back out with it, as vanilla's `Camera Control` ramps over a sprint transition.
+#[test]
+fn a_joint_only_one_side_of_a_transition_animates_fades_with_that_sides_weight() {
+    let mut instance = idle_and_sprint(sprint_clip);
+    let arms = arm_through_go_and_stop(&mut instance);
+    let toward_sprint = |weight: f32| REST_X + (8.0 - REST_X) * weight;
+    let expected = [0.25, 0.5, 0.75, 1.0, 1.0, 0.75, 0.5, 0.25, 0.0, 0.0].map(toward_sprint);
+    for (tick, (actual, expected)) in arms.iter().zip(expected).enumerate() {
+        assert!((actual - expected).abs() < 1e-4, "tick {tick}: {arms:?}");
+    }
+}
+
+/// A side that animates a joint only through a weak, masked blender child still owns that joint
+/// in a transition: masks select joints, they do not leave them to the reference pose.
+#[test]
+fn a_joint_a_side_animates_through_a_masked_child_is_not_pulled_to_the_reference_pose() {
+    let mut instance = idle_and_sprint(|graph| {
+        let body_clip = graph.clip("BodyClip", "Idle.hkx", "looping");
+        let arm_clip = graph.clip("ArmClip", "Arm.hkx", "looping");
+        let arm_only = graph.node(
+            "hkbBoneWeightArray",
+            None,
+            json!({ "boneWeights": { "Arm": 1.0 } }),
+        );
+        let body = graph.blender_child(body_clip, 1.0, None);
+        let arm = graph.blender_child(arm_clip, 0.01, Some(arm_only));
+        graph.blender("Masked", &[body, arm], &[])
+    });
+    let arms = arm_through_go_and_stop(&mut instance);
+    let toward_masked = |weight: f32| REST_X + (8.0 - REST_X) * weight;
+    for (tick, weight) in [0.25, 0.5, 0.75, 1.0].into_iter().enumerate() {
+        assert!(
+            (arms[tick] - toward_masked(weight)).abs() < 1e-4,
+            "tick {tick}: {arms:?}"
+        );
+    }
+}

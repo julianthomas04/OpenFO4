@@ -42,7 +42,10 @@ fn clips() -> TestClips {
             constant_clip("MeleeReady", 1.0, 3.0),
         )
         .with("Firing.hkx", constant_clip("Firing", 1.0, 9.0))
-        .with("Entered.hkx", constant_clip("Entered", 1.0, 3.0))
+        .with(
+            "Entered.hkx",
+            clip_on("Entered", 1.0, &[("Root", 3.0), ("Arm", 8.0)], vec![]),
+        )
         .with("Ping.hkx", constant_clip("Ping", 0.1, 2.0))
 }
 
@@ -300,6 +303,17 @@ fn a_swap_entered_by_an_event_fades_as_the_transition_the_event_takes_in_the_new
     let blended: Vec<f32> = (0..5).map(|_| root_x(&tick(&mut instance, 0.1))).collect();
     for (actual, expected) in blended.iter().zip([2.0, 2.15625, 2.5, 2.84375, 3.0]) {
         assert_close(*actual, expected);
+    }
+}
+
+/// A joint only the new graph animates fades in from the reference pose with the new graph's
+/// weight instead of taking the new graph's value at once.
+#[test]
+fn a_joint_only_the_new_graph_animates_fades_in_with_its_weight() {
+    let mut instance = entering(GUN, "default", "Equip");
+    let arms: Vec<f32> = (0..5).map(|_| arm_x(&tick(&mut instance, 0.1))).collect();
+    for (actual, weight) in arms.iter().zip([0.0, 0.15625, 0.5, 0.84375, 1.0]) {
+        assert_close(*actual, REST_X + (8.0 - REST_X) * weight);
     }
 }
 
