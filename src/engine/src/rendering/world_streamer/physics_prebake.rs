@@ -314,7 +314,8 @@ fn collision_groups<'a>(
     } else {
         Rolls::Every
     };
-    for (obj, model) in walk_refs(placements, false, rolls, shared, |_| {}) {
+    let overlay = shared.scripts.overlay.snapshot();
+    for (obj, model) in walk_refs(placements, false, rolls, shared, overlay, |_| {}) {
         add_ref_collision(shared, &mut collision, obj, model);
     }
     collision.into_groups(shared, dropped).objects

@@ -2,6 +2,7 @@
 //! to walk a cell's references the same way.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use super::cell_scripts::is_enabled;
 use super::placeholders::{CellRoll, Effective};
@@ -39,16 +40,17 @@ pub(super) enum Rolls {
 /// The one walk over a cell's references that both cell assembly and the physics cache bake
 /// make: in placement order, each reference that spawns and stands alone, with every model it
 /// stands for (exactly one unless `Rolls::Every`). `on_spawned` sees each spawned reference
-/// before the precombined skip, in order with the yielded models.
+/// before the precombined skip, in order with the yielded models. `overlay` is the enable state
+/// scripts set, as the load read it.
 pub(super) fn walk_refs<'a, 's>(
     placements: impl Iterator<Item = &'a PlacedObject>,
     is_lod: bool,
     rolls: Rolls,
     shared: &'s WorkerShared,
+    overlay: Arc<HashMap<String, bool>>,
     mut on_spawned: impl FnMut(&'a PlacedObject),
 ) -> impl Iterator<Item = (&'a PlacedObject, RefModel<'s>)> {
     let is_item = move |key: &str| shared.base_object_lookup.contains_key(key);
-    let overlay = shared.scripts.overlay.snapshot();
     placements
         .filter(move |obj| spawns(obj, &overlay))
         .filter(|obj| obj.base_object.is_some())

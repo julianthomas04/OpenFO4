@@ -104,14 +104,9 @@ impl ScriptWorld {
         let overlay = self.overlay.snapshot();
         let mut stale = Vec::new();
         for placement in &cell.placements {
-            let set_by_script = overlay.get(&placement.key).copied();
-            // A reference a script disabled that the data enables was drawn when the cell's
-            // load began before the change; it is hidden at once (`stale`).
-            let built = match set_by_script {
-                Some(true) => true,
-                Some(false) | None => placement.initially_enabled,
-            };
-            if built && set_by_script == Some(false) {
+            let built = cell.built(placement);
+            // A script disabled it after the load read the enable state: it is hidden at once.
+            if built && overlay.get(&placement.key) == Some(&false) {
                 stale.push(placement.key.clone());
             }
             if let Some(state) = self.refs.get_mut(&placement.key) {
@@ -136,6 +131,12 @@ impl ScriptWorld {
             );
         }
         stale
+    }
+
+    /// The enable state scripts set, as a cell load reads it.
+    #[cfg(test)]
+    pub(crate) fn enable_snapshot(&self) -> Arc<HashMap<String, bool>> {
+        self.overlay.snapshot()
     }
 
     /// The key of a reference the scripts know, by its entity.

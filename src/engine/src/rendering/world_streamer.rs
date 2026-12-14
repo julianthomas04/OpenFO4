@@ -6401,7 +6401,13 @@ fn assemble_cell_payload<'a>(
     };
     {
         let _span = info_span!("resolve_transforms", count = placement_count).entered();
-        for (obj, model) in walk_refs(placements, is_lod, rolls, shared, place_lights) {
+        // The enable state the cell's script data was read with, so the scripts learn exactly
+        // which references this load built.
+        let overlay = result.scripts.as_ref().map_or_else(
+            || shared.scripts.overlay.snapshot(),
+            |scripts| Arc::clone(&scripts.enable_state),
+        );
+        for (obj, model) in walk_refs(placements, is_lod, rolls, shared, overlay, place_lights) {
             let MeshRef {
                 mesh_path,
                 info,

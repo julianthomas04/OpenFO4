@@ -60,6 +60,19 @@ pub(crate) struct CellScripts {
     pub scripts: HashMap<String, Vec<AttachedScript>>,
     /// The linked references of every reference of the cell that has any.
     pub linked: HashMap<String, Vec<LinkedRef>>,
+    /// The enable state scripts set, as the cell load read it: the load built exactly the
+    /// references it enables (see [`CellScripts::built`]).
+    pub enable_state: Arc<HashMap<String, bool>>,
+}
+
+impl CellScripts {
+    /// Whether the cell load built the 3D of `placement`: enabled in the state it read.
+    pub(crate) fn built(&self, placement: &ScriptPlacement) -> bool {
+        self.enable_state
+            .get(&placement.key)
+            .copied()
+            .unwrap_or(placement.initially_enabled)
+    }
 }
 
 /// Every enable-parent relation of the world, read once on a thread of its own at startup
@@ -181,6 +194,7 @@ impl ScriptData {
         if !self.available {
             return None;
         }
+        let enable_state = self.overlay.snapshot();
         let refs: Vec<&PlacedObject> = placements.filter(|obj| obj.form_key.is_some()).collect();
         let owners: Vec<ScriptOwner<'_>> = refs
             .iter()
@@ -237,6 +251,7 @@ impl ScriptData {
             placements,
             scripts,
             linked,
+            enable_state,
         }))
     }
 }

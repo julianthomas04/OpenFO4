@@ -133,8 +133,15 @@ fn cell(keys: &[&str], scripted: &[(&str, &str)]) -> Arc<CellScripts> {
     })
 }
 
+/// The cell loads, built with the enable state scripts set by now, as a cell worker reads it.
 fn load(link: &mut Linked, cell: &Arc<CellScripts>) -> Vec<String> {
-    link.apply_cell_events(vec![ScriptCellEvent::Loaded(Arc::clone(cell))])
+    let read = Arc::new(CellScripts {
+        placements: cell.placements.clone(),
+        scripts: cell.scripts.clone(),
+        linked: cell.linked.clone(),
+        enable_state: link.world.enable_snapshot(),
+    });
+    link.apply_cell_events(vec![ScriptCellEvent::Loaded(read)])
 }
 
 /// Reports every lifecycle event it gets as a HUD line.
@@ -467,6 +474,7 @@ fn pipboy_corner() -> Arc<CellScripts> {
             (SKELETON.to_owned(), link(FURNITURE)),
             (FURNITURE.to_owned(), link(MARKER)),
         ]),
+        enable_state: Arc::default(),
     })
 }
 
@@ -619,7 +627,9 @@ fn a_disable_lasts_the_session_and_a_cell_loaded_before_it_comes_back_with_the_r
     run(&mut link);
 
     link.apply_cell_events(vec![ScriptCellEvent::Unloaded(Arc::clone(&corner))]);
-    let stale = load(&mut link, &corner);
+    // The cell was read before the disable, so its load built them.
+    let read_before_the_disable = Arc::clone(&corner);
+    let stale = link.apply_cell_events(vec![ScriptCellEvent::Loaded(read_before_the_disable)]);
 
     let recorded = overlay.snapshot();
     assert_eq!(recorded.get(MARKER), Some(&false));
@@ -1077,6 +1087,26 @@ fn linked_enabler() -> ObjectBuilder {
     )
 }
 
+/// A script enables a reference after the cell worker read the enable state and before the cell
+/// is drawn: the load did not build it, so it has no 3D to load.
+#[test]
+fn a_reference_a_script_enables_while_its_cell_is_loading_gets_no_onload() {
+    use crate::papyrus::HostView;
+    let mut link = link_with(base_types().add(lifecycle()));
+    let read_before_the_enable = Arc::new(CellScripts {
+        placements: vec![placement("R", false)],
+        scripts: HashMap::from([("R".to_owned(), vec![attached("Lifecycle")])]),
+        ..CellScripts::default()
+    });
+    link.world.set_enabled("R", true);
+
+    link.apply_cell_events(vec![ScriptCellEvent::Loaded(read_before_the_enable)]);
+    let heard = run(&mut link);
+
+    assert_eq!(only_lifecycle(&heard), []);
+    assert!(!link.world.is_3d_loaded(&super::identity("R")));
+}
+
 #[test]
 fn a_reference_disabled_when_its_cell_loaded_is_shown_but_gets_no_onload_or_onunload() {
     let cell = Arc::new(CellScripts {
@@ -1086,6 +1116,7 @@ fn a_reference_disabled_when_its_cell_loaded_is_shown_but_gets_no_onload_or_onun
             ("R".to_owned(), vec![attached("Lifecycle")]),
         ]),
         linked: HashMap::from([("SWITCH".to_owned(), link("R"))]),
+        enable_state: Arc::default(),
     });
     let mut link = link_with(base_types().add(lifecycle()).add(linked_enabler()));
     load(&mut link, &cell);
@@ -1428,6 +1459,7 @@ fn a_reference_the_engine_cannot_draw_is_not_3d_loaded_after_enable() {
             ("R".to_owned(), vec![attached("Lifecycle")]),
         ]),
         linked: HashMap::from([("SWITCH".to_owned(), link("R"))]),
+        enable_state: Arc::default(),
     });
     let mut link = link_with(base_types().add(lifecycle()).add(linked_enabler()));
     load(&mut link, &cell);
