@@ -335,6 +335,8 @@ namespace InstallerTests
         public const int LeveledListChanceNone = 80;
         public const int EntryChanceNone = 30;
         public const int ListMaxCount = 3;
+        public const int RefOwnerRank = 3;
+        public const int CellOwnerRank = 2;
         public const LockLevel FixtureLockLevel = LockLevel.Advanced;
         const int JunkPadding = 0x263600;
 
@@ -389,6 +391,13 @@ namespace InstallerTests
                 ];
             });
             plugin.AddKey("FixtureKey");
+            plugin.AddFormList("ContainerFilterList");
+            plugin.AddContainer("ExtrasContainer", container =>
+            {
+                container.TakeAllSound.FormKey = plugin.FormKeyOf("ItemPickupSound");
+                container.FilterList.FormKey = plugin.FormKeyOf("ContainerFilterList");
+            });
+            plugin.AddContainer("BareContainer");
         }
 
         static LeveledItemEntry LeveledEntryOf(TinyPlugin plugin, string itemEditorId, short level, short count, double chanceNone)
@@ -613,6 +622,11 @@ namespace InstallerTests
             plugin.PlaceInExterior("NpcOwnedRef", "PlainMisc", r => r.Ownership = OwnershipOf(plugin, "OwnerNpc"));
             plugin.PlaceInExterior("FactionOwnedRef", "PlainMisc", r => r.Ownership = OwnershipOf(plugin, "OwnerFaction"));
             plugin.PlaceInExterior("LeveledRef", "PlainMisc", r => r.LeveledItemBaseObject.FormKey = plugin.FormKeyOf("FixtureLeveledList"));
+            plugin.PlaceInExterior("RankedRef", "PlainMisc", r =>
+            {
+                r.Ownership = OwnershipOf(plugin, "OwnerFaction");
+                r.FactionRank = RefOwnerRank;
+            });
             plugin.PlaceInExterior("KeyLockedRef", "PlainMisc", r => r.Lock = LockOf(plugin, "FixtureKey"));
             plugin.PlaceInExterior("KeylessLockedRef", "PlainMisc", r => r.Lock = LockOf(plugin, null));
             plugin.PlaceInExterior("JunkPaddedLockRef", "PlainMisc", r => r.Lock = new LockData { Level = (LockLevel)(JunkPadding | (int)FixtureLockLevel), Flags = (LockData.Flag)JunkPadding });
@@ -649,6 +663,7 @@ namespace InstallerTests
         {
             plugin.Interior.Name = new TranslatedString(Language.English, InteriorName);
             plugin.Interior.Ownership = OwnershipOf(plugin, "CellFaction");
+            plugin.Interior.FactionRank = CellOwnerRank;
             plugin.PlaceInInterior("CellOwnedRef", "PlainMisc");
             plugin.PlaceInInterior("OwnRefInOwnedCell", "PlainMisc", r => r.Ownership = OwnershipOf(plugin, "OwnerNpc"));
             plugin.PersistentCell.Name = new TranslatedString(Language.English, "  ");

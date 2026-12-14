@@ -103,13 +103,15 @@ stores the event function in the low 16 bits of `param1_num` and the two charact
 form key and the flag byte (Leveled Lock 0x1). All three are NULL for a reference without a lock, and `lock_key` is NULL
 for a lock that names no key. The record pads each byte to four and the game's data leaves junk in the padding, so
 only the low byte is kept. The level is stored as the record has it (1, 25, 50, 75 and 100 are the picking levels, 253
-to 255 the special ones) and nothing is derived from it.
+to 255 the special ones) and nothing is derived from it. `placed_objects.owner_rank` is the faction rank the reference's
+owner requires (XRNK): the reference's own, else its cell's when the reference has no owner of its own; NULL when absent.
 
 `containers.flags` is the number of the flag enum `Mutagen.Bethesda.Fallout4.Container.Flag` as text: Allow Sounds
 When Animation 0x1, Respawns 0x2, Show Owner 0x4. `containers.items` is a JSON array of `item` (form key) and `count`,
 plus the entry's extra data (COED) when it has one: `owner` (the NPC or faction), `owner_global` (the global that gates
 an NPC owner), `owner_rank` (the rank a faction owner requires) and `condition` (the item condition). Each key is absent
-when the entry lacks it.
+when the entry lacks it. `containers.take_all_sound` is the form key of the sound Take All plays and `containers.filter_list`
+that of the form list restricting what may be stored in the container; both are NULL when absent.
 
 `leveled_items.flags` is the number of `Mutagen.Bethesda.Fallout4.LeveledItem.Flag` as text: Calculate From All Levels
 Less Than Or Equal Player 0x1, Calculate For Each Item In Count 0x2, Use All 0x4. `leveled_items.entries` is a JSON array

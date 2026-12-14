@@ -711,7 +711,7 @@ impl DbClient {
 
     #[instrument(skip(self))]
     pub fn get_containers(&self) -> anyhow::Result<Vec<Container>> {
-        Container::get_all(&self.conn)
+        Container::get_all(&self.conn, self.schema)
     }
 
     #[instrument(skip(self))]

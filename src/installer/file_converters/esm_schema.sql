@@ -131,6 +131,7 @@ CREATE TABLE IF NOT EXISTS placed_objects (
     lock_level INTEGER,                 -- XLOC: raw lock level byte, NULL when the ref has no XLOC
     lock_key TEXT,                      -- XLOC: key form_key, NULL when the ref has no XLOC or names no key
     lock_flags INTEGER,                 -- XLOC: raw flag byte (LeveledLock 0x1), NULL when the ref has no XLOC
+    owner_rank INTEGER,                 -- XRNK: faction rank the owner requires (the ref's own, else its cell's when the ref has no XOWN), NULL when absent
     extra_data TEXT                     -- JSON
 );
 
@@ -1084,7 +1085,9 @@ CREATE TABLE IF NOT EXISTS containers (
     close_sound TEXT,
     flags TEXT,                         -- JSON
     items TEXT,                         -- JSON: Default inventory [{item, count, owner?, owner_global?, owner_rank?, condition?}, ...]
-    is_marker INTEGER DEFAULT 0         -- ESM major record flag 0x800000
+    is_marker INTEGER DEFAULT 0,        -- ESM major record flag 0x800000
+    take_all_sound TEXT,                -- form_key of the sound played by Take All, NULL when absent
+    filter_list TEXT                    -- form_key of the form list restricting what may be stored, NULL when absent
 );
 
 CREATE TABLE IF NOT EXISTS doors (

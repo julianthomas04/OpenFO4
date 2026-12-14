@@ -1,7 +1,8 @@
 use crate::assets::db::cells::Cell;
 use crate::assets::db::schema::{
     DbSchema, placed_object_item_select_list, placed_object_light_select_list,
-    placed_object_lock_select_list, placed_object_ragdoll_pose_select_list,
+    placed_object_lock_select_list, placed_object_owner_rank_select_list,
+    placed_object_ragdoll_pose_select_list,
 };
 
 pub struct PlacedObject {
@@ -64,6 +65,9 @@ pub struct PlacedObject {
     pub lock_key: Option<String>,
     /// XLOC flag byte (`LeveledLock` 0x1); `None` when the ref has no lock.
     pub lock_flags: Option<i64>,
+    /// XRNK: the faction rank the owner requires (the ref's own, else its cell's when the ref has
+    /// no owner of its own); `None` when absent or the database predates the column.
+    pub owner_rank: Option<i64>,
 }
 
 fn row_to_placed_object(row: &rusqlite::Row) -> rusqlite::Result<PlacedObject> {
@@ -103,6 +107,7 @@ fn row_to_placed_object(row: &rusqlite::Row) -> rusqlite::Result<PlacedObject> {
         lock_level: row.get(32)?,
         lock_key: row.get(33)?,
         lock_flags: row.get(34)?,
+        owner_rank: row.get(35)?,
     })
 }
 
@@ -138,11 +143,12 @@ fn select_columns(schema: DbSchema, prefix: &str) -> String {
         .collect::<Vec<_>>()
         .join(", ");
     format!(
-        "{base}, {}, {}, {}, {}",
+        "{base}, {}, {}, {}, {}, {}",
         placed_object_light_select_list(schema, prefix),
         placed_object_ragdoll_pose_select_list(schema, prefix),
         placed_object_item_select_list(schema, prefix),
-        placed_object_lock_select_list(schema, prefix)
+        placed_object_lock_select_list(schema, prefix),
+        placed_object_owner_rank_select_list(schema, prefix)
     )
 }
 
@@ -193,6 +199,7 @@ impl PlacedObject {
             lock_level: None,
             lock_key: None,
             lock_flags: None,
+            owner_rank: None,
         }
     }
 
@@ -651,6 +658,31 @@ mod tests {
         assert_eq!(
             (open.lock_level, open.lock_key.clone(), open.lock_flags),
             (None, None, None)
+        );
+    }
+
+    #[test]
+    fn the_owner_rank_is_read_and_an_older_database_reads_none() {
+        let with_rank = database_with(
+            "INSERT INTO placed_objects (form_key, cell_form_key, base_object, object_type,
+                 position_x, position_y, position_z, rotation_x, rotation_y, rotation_z, owner_rank)
+             VALUES ('0A:T.esm', 'C1:T.esm', '0B:T.esm', 'PlacedObject', 1, 2, 3, 0, 0, 0, 3);",
+        );
+        assert_eq!(
+            with_rank.get_placed_objects("C1:T.esm").unwrap()[0].owner_rank,
+            Some(3)
+        );
+
+        let without = database_with(
+            "ALTER TABLE placed_objects DROP COLUMN owner_rank;
+             INSERT INTO placed_objects (form_key, cell_form_key, base_object, object_type,
+                 position_x, position_y, position_z, rotation_x, rotation_y, rotation_z)
+             VALUES ('0A:T.esm', 'C1:T.esm', '0B:T.esm', 'PlacedObject', 1, 2, 3, 0, 0, 0);",
+        );
+        assert!(!without.schema().placed_object_owner_rank_column_present);
+        assert_eq!(
+            without.get_placed_objects("C1:T.esm").unwrap()[0].owner_rank,
+            None
         );
     }
 

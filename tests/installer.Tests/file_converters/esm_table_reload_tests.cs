@@ -225,6 +225,27 @@ namespace InstallerTests
         }
 
         [Fact]
+        public async Task Reload_Cells_AddsTheOwnerRankColumnAnOlderDatabaseLacks()
+        {
+            Execute("ALTER TABLE placed_objects DROP COLUMN owner_rank");
+
+            await Reload("cells");
+
+            Assert.Equal((long)LoadedFixtureDatabase.RefOwnerRank, Scalar<long>("SELECT owner_rank FROM placed_objects WHERE form_key = @key", new { key = _fixture.KeyOf("RankedRef") }));
+        }
+
+        [Fact]
+        public async Task Reload_Containers_AddsTheTakeAllSoundAndFilterListColumnsAnOlderDatabaseLacks()
+        {
+            Execute("ALTER TABLE containers DROP COLUMN take_all_sound");
+            Execute("ALTER TABLE containers DROP COLUMN filter_list");
+
+            await Reload("containers");
+
+            Assert.Equal(_fixture.KeyOf("ContainerFilterList"), Scalar<string>("SELECT filter_list FROM containers WHERE form_key = @key", new { key = _fixture.KeyOf("ExtrasContainer") }));
+        }
+
+        [Fact]
         public async Task Reload_LeveledItems_AddsTheChanceNoneGlobalAndMaxCountColumnsAnOlderDatabaseLacks()
         {
             var before = Dump("SELECT form_key, chance_none_global, max_count, entries FROM leveled_items ORDER BY form_key");

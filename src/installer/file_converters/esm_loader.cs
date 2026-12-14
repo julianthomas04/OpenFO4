@@ -540,6 +540,9 @@ namespace AssetConverter
             ("placed_objects", "lock_level", "INTEGER"),
             ("placed_objects", "lock_key", "TEXT"),
             ("placed_objects", "lock_flags", "INTEGER"),
+            ("placed_objects", "owner_rank", "INTEGER"),
+            ("containers", "take_all_sound", "TEXT"),
+            ("containers", "filter_list", "TEXT"),
             ("leveled_items", "chance_none_global", "TEXT"),
             ("leveled_items", "max_count", "INTEGER"),
             ("items", "is_marker", "INTEGER DEFAULT 0"),
@@ -811,7 +814,7 @@ namespace AssetConverter
             "light_end_distance_cap", "light_shadow_depth_bias", "light_near_clip",
             "light_volumetric_intensity", "record_flags", "ragdoll_pose", "water_currents",
             "item_count", "owner", "leveled_item",
-            "lock_level", "lock_key", "lock_flags",
+            "lock_level", "lock_key", "lock_flags", "owner_rank",
         };
         public static readonly string[] PlacedTeleports =
         {
@@ -2140,16 +2143,21 @@ namespace AssetConverter
             }
         }
 
+        /// <summary>The owner a cell gives the refs that have none, with the faction rank (XRNK) that goes with it.</summary>
+        private readonly record struct CellOwnership(string? Owner, int? Rank);
+
         // XCNT stack count, XLIB leveled-item base and the effective owner (the ref's XOWN, else the cell's) of an item ref.
         // All null for refs that carry none of them.
-        private readonly record struct PlacedItemFields(int? ItemCount, string? Owner, string? LeveledItem)
+        private readonly record struct PlacedItemFields(int? ItemCount, string? Owner, int? OwnerRank, string? LeveledItem)
         {
-            public static PlacedItemFields From(IPlacedGetter obj, string? cellOwner)
+            public static PlacedItemFields From(IPlacedGetter obj, CellOwnership cell)
             {
-                if (obj is not IPlacedObjectGetter placedObject) return new PlacedItemFields(null, cellOwner, null);
+                if (obj is not IPlacedObjectGetter placedObject) return new PlacedItemFields(null, cell.Owner, cell.Rank, null);
+                string? ownOwner = OwnerKeys.Of(placedObject.Ownership);
                 return new PlacedItemFields(
                     placedObject.ItemCount,
-                    OwnerKeys.Of(placedObject.Ownership) ?? cellOwner,
+                    ownOwner ?? cell.Owner,
+                    placedObject.FactionRank ?? (ownOwner == null ? cell.Rank : null),
                     placedObject.LeveledItemBaseObject.IsNull ? null : placedObject.LeveledItemBaseObject.FormKey.ToString());
             }
         }
@@ -2230,7 +2238,7 @@ namespace AssetConverter
             public readonly PlacedItemFields Item;
             public readonly PlacedLockFields Lock;
 
-            public PlacedObjectRow(IPlacedGetter src, string cellFk, string? cellOwner, bool isPersistent,
+            public PlacedObjectRow(IPlacedGetter src, string cellFk, CellOwnership cellOwner, bool isPersistent,
                 string baseObj, float px, float py, float pz,
                 float rx, float ry, float rz, float scale,
                 int initiallyDisabled, string? enableParent, int enableParentOpposite,
@@ -2269,7 +2277,7 @@ namespace AssetConverter
                 Light.EndDistanceCap, Light.ShadowDepthBias, Light.NearClip,
                 Light.VolumetricIntensity, RecordFlags, RagdollPose, WaterCurrents,
                 Item.ItemCount, Item.Owner, Item.LeveledItem,
-                Lock.Level, Lock.Key, Lock.Flags
+                Lock.Level, Lock.Key, Lock.Flags, Item.OwnerRank
             };
 
             public object?[] ToRecordValues() => new object?[] { FormKey, "REFR", EditorId, SourcePlugin };
@@ -2336,7 +2344,7 @@ namespace AssetConverter
                 var cellWaterType = new string?[cellCount];
                 var cellWaterEnvMap = new string?[cellCount];
                 var cellWaterCurrents = new string?[cellCount];
-                var cellOwners = new string?[cellCount];
+                var cellOwners = new CellOwnership[cellCount];
 
                 long cellFieldsStart = EsmTiming.Now();
                 for (int ci = 0; ci < cellCount; ci++)
@@ -2374,7 +2382,7 @@ namespace AssetConverter
                     cellWaterType[ci] = cell.Water.IsNull ? null : cell.Water.FormKey.ToString();
                     cellWaterEnvMap[ci] = cell.WaterEnvironmentMap;
                     cellWaterCurrents[ci] = _waterCurrents.GetValueOrDefault(cellFormKeys[ci]);
-                    cellOwners[ci] = OwnerKeys.Of(cell.Ownership);
+                    cellOwners[ci] = new CellOwnership(OwnerKeys.Of(cell.Ownership), cell.FactionRank);
                 }
                 EsmTiming.Add("cells.fields", cellFieldsStart, cellCount);
 
@@ -2492,7 +2500,7 @@ namespace AssetConverter
             }
         }
 
-        private void ExtractPlaced(IEnumerable<IPlacedGetter> objects, string cellFk, string? cellOwner, bool isPersistent, Dictionary<string, string> refrSwaps, Dictionary<string, string> waterCurrents, List<PlacedObjectRow> results, List<TeleportRow> teleports)
+        private void ExtractPlaced(IEnumerable<IPlacedGetter> objects, string cellFk, CellOwnership cellOwner, bool isPersistent, Dictionary<string, string> refrSwaps, Dictionary<string, string> waterCurrents, List<PlacedObjectRow> results, List<TeleportRow> teleports)
         {
             foreach (var obj in objects)
             {
@@ -2878,8 +2886,8 @@ namespace AssetConverter
     {
         protected override async Task ProcessSpecificRecordAsync(IContainerGetter record, string formKey, SqliteConnection conn, SqliteTransaction transaction)
         {
-            const string sql = @"INSERT OR REPLACE INTO containers (form_key, editor_id, name, model_path, open_sound, close_sound, flags, items, is_marker)
-                VALUES (@FormKey, @EditorId, @Name, @ModelPath, @OpenSound, @CloseSound, @Flags, @Items, @IsMarker)";
+            const string sql = @"INSERT OR REPLACE INTO containers (form_key, editor_id, name, model_path, open_sound, close_sound, flags, items, is_marker, take_all_sound, filter_list)
+                VALUES (@FormKey, @EditorId, @Name, @ModelPath, @OpenSound, @CloseSound, @Flags, @Items, @IsMarker, @TakeAllSound, @FilterList)";
             await conn.ExecuteAsync(sql, new
             {
                 FormKey = formKey,
@@ -2890,7 +2898,9 @@ namespace AssetConverter
                 CloseSound = record.CloseSound.IsNull ? (string?)null : record.CloseSound.FormKey.ToString(),
                 Flags = SafeSerialize(record.Flags),
                 Items = SafeSerialize(record.Items?.Select(ContainerEntryJson.Of).ToList()),
-                IsMarker = (record.MajorRecordFlagsRaw & 0x800000) != 0 ? 1 : 0
+                IsMarker = (record.MajorRecordFlagsRaw & 0x800000) != 0 ? 1 : 0,
+                TakeAllSound = record.TakeAllSound.IsNull ? (string?)null : record.TakeAllSound.FormKey.ToString(),
+                FilterList = record.FilterList.IsNull ? (string?)null : record.FilterList.FormKey.ToString()
             }, transaction);
         }
     }

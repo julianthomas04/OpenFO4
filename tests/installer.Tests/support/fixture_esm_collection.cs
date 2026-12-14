@@ -44,6 +44,7 @@ namespace InstallerTests
         public long? LockLevel { get; init; }
         public string? LockKey { get; init; }
         public long? LockFlags { get; init; }
+        public long? OwnerRank { get; init; }
     }
 
     public sealed class CellRow

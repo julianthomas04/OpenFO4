@@ -232,6 +232,22 @@ namespace InstallerTests
         }
 
         [Fact]
+        public void PlacedObject_WithFactionRank_StoresTheRank() =>
+            Assert.Equal((long)LoadedFixtureDatabase.RefOwnerRank, Placed("RankedRef").OwnerRank);
+
+        [Fact]
+        public void PlacedObject_WithoutOwnerInCellWithRank_TakesTheCellRank() =>
+            Assert.Equal((long)LoadedFixtureDatabase.CellOwnerRank, Placed("CellOwnedRef").OwnerRank);
+
+        [Fact]
+        public void PlacedObject_WithOwnOwnerInCellWithRank_DoesNotTakeTheCellRank() =>
+            Assert.Null(Placed("OwnRefInOwnedCell").OwnerRank);
+
+        [Fact]
+        public void PlacedObject_WithoutRank_LeavesTheRankNull() =>
+            Assert.Null(Placed("PlainRef").OwnerRank);
+
+        [Fact]
         public void PlacedObject_WithJunkInTheLockPadding_StoresOnlyTheLowBytes()
         {
             var row = Placed("JunkPaddedLockRef");

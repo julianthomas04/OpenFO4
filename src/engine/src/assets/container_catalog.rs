@@ -100,6 +100,8 @@ mod tests {
             flags: Some("not a number".to_owned()),
             items: items.map(str::to_owned),
             is_marker: false,
+            take_all_sound: None,
+            filter_list: None,
         }
     }
 
