@@ -8,6 +8,7 @@ mod attack_order;
 mod attack_p5_view;
 mod attack_script_vars;
 mod attack_sim;
+mod attack_story_walk;
 mod attack_stages;
 mod fill;
 mod lifecycle;

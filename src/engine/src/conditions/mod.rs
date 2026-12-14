@@ -8,6 +8,8 @@
 use crate::assets::db::conditions::{Comparand, CompareOp, Condition};
 
 #[cfg(test)]
+mod attack_event_data;
+#[cfg(test)]
 mod attack_subject;
 mod context;
 mod event_data;
