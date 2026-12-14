@@ -64,8 +64,8 @@ pub use player::{CENTER_ABOVE_FEET, EyeHeights, EyeHeightsError, PlayerMovement}
 pub use quests::{
     AliasError, AliasFillCause, AliasKey, AliasKind, AliasTarget, DebugCommandError,
     DebugQuestCommand, DeferredFill, FillFailure, FormRef, GlobalError, InstanceGlobalError,
-    LocationKey, NoScriptVariables, ObjectiveError, ObjectiveFlags, OwnerLookupError, QuestCommand,
-    QuestError, QuestEvent, QuestEventRecord, QuestKey, QuestNotice, QuestOverviewRow,
+    LocationKey, NoScriptVariables, ObjectiveError, ObjectiveFlags, OwnerLookupError, PlayerPlace,
+    QuestCommand, QuestError, QuestEvent, QuestEventRecord, QuestKey, QuestNotice, QuestOverviewRow,
     QuestStateView, QuestTarget, RefKey, RefScriptType, RefTypes, ResetError, ResetOutcome,
     ResolveError, ScriptContext, ScriptObject, ScriptObjectEntry, ScriptRef, ScriptVariables,
     StageError, StartError, StartOutcome, StoryEvent, StoryEventCode, WorldFacts,
@@ -605,7 +605,7 @@ impl SimWorld {
                 )
             });
         }
-        self.inventory_events.push(InventoryEvent::Added {
+        self.record_inventory_event(InventoryEvent::Added {
             form_key: form_key.to_owned(),
             count,
         });
@@ -672,7 +672,7 @@ impl SimWorld {
         }
         self.player.heal(effects.heal_hp);
         if let Some(stack) = effects.dropped.take() {
-            self.inventory_events.push(InventoryEvent::Dropped {
+            self.record_inventory_event(InventoryEvent::Dropped {
                 form_key: stack.form_key,
                 count: stack.count,
             });

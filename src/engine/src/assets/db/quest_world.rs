@@ -31,6 +31,8 @@ pub struct CellRow {
     pub interior: bool,
     /// XLCN, `None` when the cell names no location.
     pub location: Option<String>,
+    /// The position of an exterior cell in its worldspace; `None` for an interior cell.
+    pub grid: Option<(i32, i32)>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -198,27 +200,39 @@ fn load_references(conn: &Connection, schema: DbSchema) -> anyhow::Result<Vec<Pl
 fn load_cells(conn: &Connection) -> anyhow::Result<Vec<CellRow>> {
     let rows = collect_rows(
         conn,
-        "SELECT c.form_key, c.worldspace, c.is_interior, p.location FROM cells c \
-         LEFT JOIN cell_places p ON p.cell = c.form_key ORDER BY c.form_key",
+        "SELECT c.form_key, c.worldspace, c.is_interior, p.location, c.grid_x, c.grid_y \
+         FROM cells c LEFT JOIN cell_places p ON p.cell = c.form_key ORDER BY c.form_key",
         |row| {
             Ok((
                 row.get::<_, String>(0)?,
                 row.get::<_, Option<String>>(1)?,
                 row.get::<_, Option<i64>>(2)?,
                 row.get::<_, Option<String>>(3)?,
+                row.get::<_, Option<i64>>(4)?,
+                row.get::<_, Option<i64>>(5)?,
             ))
         },
     )?;
     rows.into_iter()
-        .map(|(form_key, worldspace, interior, location)| {
-            let row = format!("cell {form_key}");
-            Ok(CellRow {
-                interior: flag(interior.unwrap_or(0), "is_interior", &row)?,
-                form_key,
-                worldspace,
-                location,
-            })
-        })
+        .map(
+            |(form_key, worldspace, interior, location, grid_x, grid_y)| {
+                let row = format!("cell {form_key}");
+                let grid = match (grid_x, grid_y) {
+                    (Some(x), Some(y)) => {
+                        Some((narrow(x, "grid_x", &row)?, narrow(y, "grid_y", &row)?))
+                    }
+                    (None, None) => None,
+                    _ => anyhow::bail!("{row}: only one of grid_x and grid_y is set"),
+                };
+                Ok(CellRow {
+                    interior: flag(interior.unwrap_or(0), "is_interior", &row)?,
+                    form_key,
+                    worldspace,
+                    location,
+                    grid,
+                })
+            },
+        )
         .collect()
 }
 
@@ -493,6 +507,8 @@ mod tests {
             "INSERT INTO locations (form_key, parent_location, keywords) VALUES
                  ('L1:T.esm', NULL, '[\"K1:T.esm\"]'), ('L2:T.esm', 'L1:T.esm', NULL);
              INSERT INTO cells (form_key, worldspace, is_interior) VALUES ('C1:T.esm', NULL, 1);
+             INSERT INTO cells (form_key, worldspace, grid_x, grid_y, is_interior)
+                 VALUES ('C2:T.esm', 'W1:T.esm', -3, 7, 0);
              INSERT INTO cell_places (cell, location) VALUES ('C1:T.esm', 'L2:T.esm');",
         );
 
@@ -513,12 +529,22 @@ mod tests {
         );
         assert_eq!(
             world.cells,
-            [CellRow {
-                form_key: "C1:T.esm".into(),
-                worldspace: None,
-                interior: true,
-                location: Some("L2:T.esm".into()),
-            }]
+            [
+                CellRow {
+                    form_key: "C1:T.esm".into(),
+                    worldspace: None,
+                    interior: true,
+                    location: Some("L2:T.esm".into()),
+                    grid: None,
+                },
+                CellRow {
+                    form_key: "C2:T.esm".into(),
+                    worldspace: Some("W1:T.esm".into()),
+                    interior: false,
+                    location: None,
+                    grid: Some((-3, 7)),
+                },
+            ]
         );
     }
 }

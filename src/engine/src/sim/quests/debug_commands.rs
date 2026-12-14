@@ -6,7 +6,9 @@ use std::path::PathBuf;
 use serde_json::{Value, json};
 
 use super::commands::QuestCommand;
-use super::keys::QuestKey;
+use super::events::{StoryEvent, StoryEventCode};
+use super::keys::{FormRef, LocationKey, QuestKey, RefKey, RefScriptType, ScriptRef};
+use super::script_vars::ScriptContext;
 use super::seam::QuestStateView;
 use super::state::AliasContent;
 use crate::assets::db::quests::Quest;
@@ -29,8 +31,24 @@ pub enum DebugQuestCommand {
         quest: String,
         objective: i32,
     },
+    /// Raises a story event as if the engine had.
+    StoryEvent(DebugStoryEvent),
     /// Writes the state of every quest that has any as JSON.
     Dump(PathBuf),
+}
+
+/// A story event as typed: references and locations by form key, resolved when it runs.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DebugStoryEvent {
+    pub code: [u8; 4],
+    pub k1: Option<String>,
+    pub l1: Option<String>,
+    pub l2: Option<String>,
+    pub r1: Option<String>,
+    pub r2: Option<String>,
+    pub f1: Option<FormRef>,
+    pub v1: Option<i32>,
+    pub v2: Option<i32>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -52,6 +70,16 @@ pub enum DebugCommandError {
         command: &'static str,
         value: String,
     },
+    #[error("storyevent: {0:?} is not a four-letter event code")]
+    BadEventCode(String),
+    #[error("storyevent: {0:?} is not <member>=<value>")]
+    BadMember(String),
+    #[error("storyevent: no member {0:?}; the members are K1 L1 L2 R1 R2 F1 V1 V2")]
+    UnknownMember(String),
+    #[error("storyevent: member {0} given twice")]
+    DuplicateMember(String),
+    #[error("storyevent: F1 {0:?} is not <RECD>/<form key>")]
+    BadForm(String),
     #[error("no quest {0:?}, by editor id or form key")]
     UnknownQuest(String),
     #[error("the quest system refused: {0}")]
@@ -91,6 +119,7 @@ fn parse_command(text: &str) -> Result<DebugQuestCommand, DebugCommandError> {
                 quest_and_number("completeobjective", "<quest> <objective>", arguments)?;
             Ok(DebugQuestCommand::CompleteObjective { quest, objective })
         }
+        "storyevent" => parse_story_event(arguments).map(DebugQuestCommand::StoryEvent),
         "dump" if arguments.is_empty() => Err(DebugCommandError::MissingArgument {
             command: "dump",
             expected: "<path>",
@@ -99,6 +128,70 @@ fn parse_command(text: &str) -> Result<DebugQuestCommand, DebugCommandError> {
         "dump" => Ok(DebugQuestCommand::Dump(PathBuf::from(arguments))),
         _ => Err(DebugCommandError::UnknownCommand(verb.to_owned())),
     }
+}
+
+fn parse_story_event(arguments: &str) -> Result<DebugStoryEvent, DebugCommandError> {
+    let mut words = arguments.split_whitespace();
+    let code = words.next().ok_or(DebugCommandError::MissingArgument {
+        command: "storyevent",
+        expected: "<CODE> [<member>=<value>...]",
+    })?;
+    let code: [u8; 4] = code
+        .to_ascii_uppercase()
+        .as_bytes()
+        .try_into()
+        .ok()
+        .filter(|code: &[u8; 4]| code.iter().all(u8::is_ascii_alphabetic))
+        .ok_or_else(|| DebugCommandError::BadEventCode(code.to_owned()))?;
+    let mut event = DebugStoryEvent {
+        code,
+        ..DebugStoryEvent::default()
+    };
+    for word in words {
+        let (member, value) = word
+            .split_once('=')
+            .ok_or_else(|| DebugCommandError::BadMember(word.to_owned()))?;
+        let member = member.to_ascii_uppercase();
+        match member.as_str() {
+            "K1" => put(&mut event.k1, value.to_owned(), &member)?,
+            "L1" => put(&mut event.l1, value.to_owned(), &member)?,
+            "L2" => put(&mut event.l2, value.to_owned(), &member)?,
+            "R1" => put(&mut event.r1, value.to_owned(), &member)?,
+            "R2" => put(&mut event.r2, value.to_owned(), &member)?,
+            "F1" => put(&mut event.f1, form(value)?, &member)?,
+            "V1" => put(&mut event.v1, event_value(value)?, &member)?,
+            "V2" => put(&mut event.v2, event_value(value)?, &member)?,
+            _ => return Err(DebugCommandError::UnknownMember(member)),
+        }
+    }
+    Ok(event)
+}
+
+fn put<T>(slot: &mut Option<T>, value: T, member: &str) -> Result<(), DebugCommandError> {
+    if slot.replace(value).is_some() {
+        return Err(DebugCommandError::DuplicateMember(member.to_owned()));
+    }
+    Ok(())
+}
+
+fn event_value(text: &str) -> Result<i32, DebugCommandError> {
+    text.parse().map_err(|_| DebugCommandError::NotANumber {
+        command: "storyevent",
+        value: text.to_owned(),
+    })
+}
+
+fn form(text: &str) -> Result<FormRef, DebugCommandError> {
+    let bad = || DebugCommandError::BadForm(text.to_owned());
+    let (record, key) = text.split_once('/').ok_or_else(bad)?;
+    let record: [u8; 4] = record.to_ascii_uppercase().as_bytes().try_into().map_err(|_| bad())?;
+    if key.is_empty() {
+        return Err(bad());
+    }
+    Ok(FormRef {
+        key: key.to_owned(),
+        record,
+    })
 }
 
 fn one_quest(command: &'static str, arguments: &str) -> Result<String, DebugCommandError> {
@@ -204,10 +297,44 @@ impl SimWorld {
                     completed: true,
                 }
             }
+            DebugQuestCommand::StoryEvent(typed) => return self.raise_typed_story_event(typed),
             DebugQuestCommand::Dump(path) => return self.write_quest_dump(path),
         };
         self.try_apply_quest(&quest_command)
             .map_err(DebugCommandError::Refused)
+    }
+
+    fn raise_typed_story_event(&mut self, typed: &DebugStoryEvent) -> Result<(), DebugCommandError> {
+        let reference = |sim: &Self, key: &Option<String>| {
+            key.as_ref().map(|key| {
+                let key = RefKey::new(key.as_str());
+                let script_type = sim
+                    .ref_script_type(&key)
+                    .unwrap_or(RefScriptType::ObjectReference);
+                ScriptRef { key, script_type }
+            })
+        };
+        let event = StoryEvent {
+            code: StoryEventCode(typed.code),
+            r1: reference(self, &typed.r1),
+            r2: reference(self, &typed.r2),
+            l1: typed.l1.as_deref().map(LocationKey::new),
+            l2: typed.l2.as_deref().map(LocationKey::new),
+            k1: typed.k1.clone(),
+            f1: typed.f1.clone(),
+            v1: typed.v1,
+            v2: typed.v2,
+        };
+        let report = self
+            .raise_story_event(&event, &ScriptContext::without_scripts())
+            .map_err(|error| DebugCommandError::Refused(error.to_string()))?;
+        let started: Vec<&str> = report.started.iter().map(QuestKey::as_str).collect();
+        tracing::info!(
+            "quests: story event {}: started {started:?}, {} nodes stopped",
+            String::from_utf8_lossy(&typed.code),
+            report.blocked.len()
+        );
+        Ok(())
     }
 
     fn debug_quest(&self, name: &str) -> Result<QuestKey, DebugCommandError> {
@@ -408,6 +535,83 @@ mod tests {
             DebugCommandError::ExtraArgument {
                 command: "setstage",
                 extra: "2".into()
+            }
+        );
+    }
+
+    #[test]
+    fn a_story_event_parses_its_code_and_every_member() {
+        assert_eq!(
+            ok("StoryEvent cloc L1=000A01:T.esm l2=000A02:T.esm R1=000014:T.esm K1=000B01:T.esm \
+                F1=weap/000C01:T.esm V1=-3 V2=4"),
+            [DebugQuestCommand::StoryEvent(DebugStoryEvent {
+                code: *b"CLOC",
+                k1: Some("000B01:T.esm".into()),
+                l1: Some("000A01:T.esm".into()),
+                l2: Some("000A02:T.esm".into()),
+                r1: Some("000014:T.esm".into()),
+                r2: None,
+                f1: Some(FormRef {
+                    key: "000C01:T.esm".into(),
+                    record: *b"WEAP",
+                }),
+                v1: Some(-3),
+                v2: Some(4),
+            })]
+        );
+    }
+
+    #[test]
+    fn a_story_event_without_members_parses() {
+        assert_eq!(
+            ok("storyevent AIPL"),
+            [DebugQuestCommand::StoryEvent(DebugStoryEvent {
+                code: *b"AIPL",
+                ..DebugStoryEvent::default()
+            })]
+        );
+    }
+
+    #[test]
+    fn a_bad_story_event_names_what_is_wrong() {
+        let error = |script: &str| parse_debug_script(script).remove(0).unwrap_err();
+
+        assert_eq!(
+            error("storyevent"),
+            DebugCommandError::MissingArgument {
+                command: "storyevent",
+                expected: "<CODE> [<member>=<value>...]"
+            }
+        );
+        assert_eq!(
+            error("storyevent CLO"),
+            DebugCommandError::BadEventCode("CLO".into())
+        );
+        assert_eq!(
+            error("storyevent CL0C"),
+            DebugCommandError::BadEventCode("CL0C".into())
+        );
+        assert_eq!(
+            error("storyevent CLOC L1"),
+            DebugCommandError::BadMember("L1".into())
+        );
+        assert_eq!(
+            error("storyevent CLOC X9=1"),
+            DebugCommandError::UnknownMember("X9".into())
+        );
+        assert_eq!(
+            error("storyevent CLOC L1=A L1=B"),
+            DebugCommandError::DuplicateMember("L1".into())
+        );
+        assert_eq!(
+            error("storyevent AIPL F1=000C01:T.esm"),
+            DebugCommandError::BadForm("000C01:T.esm".into())
+        );
+        assert_eq!(
+            error("storyevent AIPL V1=many"),
+            DebugCommandError::NotANumber {
+                command: "storyevent",
+                value: "many".into()
             }
         );
     }

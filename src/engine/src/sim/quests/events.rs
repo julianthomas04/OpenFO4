@@ -86,7 +86,7 @@ pub struct ObjectiveFlags {
 pub struct StoryEventCode(pub [u8; 4]);
 
 /// A story event by the member names `GetEventData` and the from-event fills use.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StoryEvent {
     pub code: StoryEventCode,
     pub r1: Option<ScriptRef>,

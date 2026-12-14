@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use super::keys::RefKey;
 use super::rules;
-use crate::assets::db::quest_world::{NpcRow, QuestWorldRows};
+use crate::assets::db::quest_world::{CellRow, NpcRow, QuestWorldRows};
 use crate::assets::db::quests::{LocationRefList, QuestCatalog};
 use crate::conditions::{PLAYER_BASE, PLAYER_REF};
 
@@ -70,10 +70,28 @@ type LinkedRefs = HashMap<RefKey, Vec<(Option<String>, String)>>;
 /// Where a reference is, as far as the facts know.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ReferenceLocation<'a> {
-    /// A reference the facts do not hold, the player among them.
+    /// A reference the facts do not hold; the player until the engine reports where it is.
     Unknown,
     Nowhere,
     At(&'a str),
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+enum PlayerLocation {
+    #[default]
+    Unreported,
+    Nowhere,
+    At(String),
+}
+
+/// Where the player stands, as the world streaming knows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlayerPlace {
+    pub worldspace: String,
+    /// The interior cell the player is in; `None` outdoors.
+    pub interior_cell: Option<String>,
+    /// The exterior grid cell under the player, read only outdoors.
+    pub grid: (i32, i32),
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -84,6 +102,10 @@ pub struct WorldFacts {
     searchable: Vec<RefKey>,
     actors_by_base: HashMap<String, Vec<RefKey>>,
     cell_locations: HashMap<String, String>,
+    /// Exterior cells by worldspace and grid position.
+    exterior_cells: HashMap<String, HashMap<(i32, i32), String>>,
+    /// Where the player is, as the engine last reported: unknown until the first report.
+    player_location: PlayerLocation,
     locations: BTreeMap<String, LocationFacts>,
     ref_types: HashMap<RefKey, BTreeSet<String>>,
     /// The location a persistent or unique list names a reference at.
@@ -122,6 +144,7 @@ impl WorldFacts {
                 .iter()
                 .filter_map(|cell| Some((cell.form_key.clone(), cell.location.clone()?)))
                 .collect(),
+            exterior_cells: exterior_cells(&rows.cells),
             form_lists: rows
                 .form_lists
                 .iter()
@@ -298,8 +321,39 @@ impl WorldFacts {
         .collect()
     }
 
+    /// The location of the cell at `place`; `None` for a cell the data names no location for and
+    /// for a cell it does not hold.
+    pub(crate) fn location_at(&self, place: &PlayerPlace) -> Option<&str> {
+        let cell = match &place.interior_cell {
+            Some(cell) => cell,
+            None => self
+                .exterior_cells
+                .get(&place.worldspace)?
+                .get(&place.grid)?,
+        };
+        self.cell_locations.get(cell).map(String::as_str)
+    }
+
+    /// What the engine last reported for the player: unknown before any report.
+    pub(crate) fn player_location(&self) -> ReferenceLocation<'_> {
+        match &self.player_location {
+            PlayerLocation::Unreported => ReferenceLocation::Unknown,
+            PlayerLocation::Nowhere => ReferenceLocation::Nowhere,
+            PlayerLocation::At(location) => ReferenceLocation::At(location),
+        }
+    }
+
+    pub(crate) fn set_player_location(&mut self, location: Option<&str>) {
+        self.player_location = location.map_or(PlayerLocation::Nowhere, |location| {
+            PlayerLocation::At(location.to_owned())
+        });
+    }
+
     /// The current location of a reference.
     pub(crate) fn reference_location(&self, reference: &str) -> ReferenceLocation<'_> {
+        if reference == PLAYER_REF {
+            return self.player_location();
+        }
         let Some(placed) = self.references.get(reference) else {
             return ReferenceLocation::Unknown;
         };
@@ -425,6 +479,19 @@ impl WorldFacts {
     }
 }
 
+fn exterior_cells(cells: &[CellRow]) -> HashMap<String, HashMap<(i32, i32), String>> {
+    let mut by_worldspace: HashMap<String, HashMap<(i32, i32), String>> = HashMap::new();
+    for cell in cells.iter().filter(|cell| !cell.interior) {
+        if let (Some(worldspace), Some(grid)) = (&cell.worldspace, cell.grid) {
+            by_worldspace
+                .entry(worldspace.clone())
+                .or_default()
+                .insert(grid, cell.form_key.clone());
+        }
+    }
+    by_worldspace
+}
+
 /// Every NPC's traits after its templates.
 fn resolve_actor_bases(
     rows: &QuestWorldRows,
@@ -506,7 +573,7 @@ fn template_source<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::assets::db::quest_world::{CellRow, NpcFactionMembership, PlacedReferenceRow};
+    use crate::assets::db::quest_world::{NpcFactionMembership, PlacedReferenceRow};
     use crate::assets::db::quests::LocationRefEntry;
 
     const ACTOR: &str = "000901:Test.esm";
@@ -522,6 +589,7 @@ mod tests {
     const CELL: &str = "000C09:Test.esm";
     const CELL_LOCATION: &str = "000A01:Test.esm";
     const LISTED_LOCATION: &str = "000A02:Test.esm";
+    const WORLDSPACE: &str = "000A03:Test.esm";
 
     fn placed(key: &str, base: &str) -> PlacedReferenceRow {
         PlacedReferenceRow {
@@ -555,6 +623,7 @@ mod tests {
                 worldspace: None,
                 interior: true,
                 location: Some(CELL_LOCATION.into()),
+                grid: None,
             }],
             npcs,
             npc_factions: Some(vec![NpcFactionMembership {
@@ -634,6 +703,7 @@ mod tests {
                 worldspace: None,
                 interior: true,
                 location: Some(CELL_LOCATION.into()),
+                grid: None,
             }],
             ..QuestWorldRows::default()
         };
@@ -666,6 +736,79 @@ mod tests {
         assert_eq!(
             world.reference_location(PLAYER_REF),
             ReferenceLocation::Unknown
+        );
+    }
+
+    fn place(interior: Option<&str>, grid: (i32, i32)) -> PlayerPlace {
+        PlayerPlace {
+            worldspace: WORLDSPACE.into(),
+            interior_cell: interior.map(Into::into),
+            grid,
+        }
+    }
+
+    fn exterior(form_key: &str, location: Option<&str>, grid: (i32, i32)) -> CellRow {
+        CellRow {
+            form_key: form_key.into(),
+            worldspace: Some(WORLDSPACE.into()),
+            interior: false,
+            location: location.map(Into::into),
+            grid: Some(grid),
+        }
+    }
+
+    #[test]
+    fn the_location_of_a_place_comes_from_its_interior_cell_or_its_exterior_grid_cell() {
+        let rows = QuestWorldRows {
+            cells: vec![
+                CellRow {
+                    form_key: CELL.into(),
+                    worldspace: None,
+                    interior: true,
+                    location: Some(CELL_LOCATION.into()),
+                    grid: None,
+                },
+                exterior("000C01:Test.esm", Some(LISTED_LOCATION), (4, -2)),
+                exterior("000C02:Test.esm", None, (4, -1)),
+            ],
+            ..QuestWorldRows::default()
+        };
+        let world = WorldFacts::build(&rows, &QuestCatalog::default());
+
+        assert_eq!(
+            world.location_at(&place(Some(CELL), (0, 0))),
+            Some(CELL_LOCATION)
+        );
+        assert_eq!(
+            world.location_at(&place(None, (4, -2))),
+            Some(LISTED_LOCATION)
+        );
+        assert_eq!(world.location_at(&place(None, (4, -1))), None, "no location");
+        assert_eq!(world.location_at(&place(None, (9, 9))), None, "no such cell");
+        assert_eq!(
+            world.location_at(&PlayerPlace {
+                worldspace: "000A99:Test.esm".into(),
+                ..place(None, (4, -2))
+            }),
+            None,
+            "another worldspace"
+        );
+    }
+
+    #[test]
+    fn the_player_is_where_the_engine_last_reported_and_nowhere_when_that_has_no_location() {
+        let mut world = WorldFacts::default();
+
+        world.set_player_location(Some(CELL_LOCATION));
+        assert_eq!(
+            world.reference_location(PLAYER_REF),
+            ReferenceLocation::At(CELL_LOCATION)
+        );
+
+        world.set_player_location(None);
+        assert_eq!(
+            world.reference_location(PLAYER_REF),
+            ReferenceLocation::Nowhere
         );
     }
 }

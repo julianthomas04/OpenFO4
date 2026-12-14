@@ -4111,6 +4111,12 @@ impl State {
 
         self.tick_walk_in_hook();
 
+        // Not while a load covers the world, so a place the load passes through reports nothing.
+        if world_shown {
+            self.sim
+                .observe_player_place(&self.streamer.player_place(self.camera.eye));
+        }
+
         // Before a teleport tears the world down, so a dropped item lands in the world the
         // player dropped it in.
         self.drain_inventory_events()?;

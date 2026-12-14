@@ -6,6 +6,7 @@ mod aliases;
 mod commands;
 mod conditions;
 mod debug_commands;
+mod engine_events;
 mod errors;
 mod events;
 mod facts;
@@ -54,7 +55,7 @@ pub use script_vars::{NoScriptVariables, ScriptContext, ScriptVariables};
 pub use seam::QuestStateView;
 pub use state::AliasContent;
 pub use story::{Blocked, BlockedBy, StoryError, StoryOutcome, StoryReport};
-pub use world_facts::WorldFacts;
+pub use world_facts::{PlayerPlace, WorldFacts};
 
 use crate::assets::db::quests::{Quest, QuestCatalog};
 use crate::conditions::ConditionError;

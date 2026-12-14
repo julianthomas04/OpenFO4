@@ -70,6 +70,7 @@ impl SimWorld {
     /// the quests that did not start, which it also logs.
     pub fn begin_new_game(&mut self, scripts: &ScriptContext<'_>) -> Vec<(QuestKey, StartError)> {
         let failures = self.quests.begin_new_game(&world!(self), scripts);
+        self.quests.open_engine_story_events();
         let mut by_cause: BTreeMap<String, usize> = BTreeMap::new();
         for (quest, error) in &failures {
             let label = self

@@ -88,6 +88,7 @@ fn rows(
             worldspace: Some(WORLDSPACE.into()),
             interior: false,
             location: Some(cell_location.into()),
+            grid: None,
         }],
         locations,
         npcs,

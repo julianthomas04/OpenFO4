@@ -84,6 +84,8 @@ pub(super) struct StoryState {
     /// The quests started through a node or below it.
     started_through: BTreeMap<String, BTreeSet<QuestKey>>,
     roll_state: u64,
+    /// Whether the engine raises story events by itself: from the new game on.
+    engine_events_open: bool,
 }
 
 impl StoryState {
@@ -117,6 +119,15 @@ impl QuestSystem {
     /// Replaces the tree and forgets what earlier events started.
     pub(crate) fn install_story_manager(&mut self, tree: Arc<StoryManagerTree>) {
         self.story = StoryState::with_tree(tree);
+    }
+
+    /// From now on the engine's own occurrences raise story events.
+    pub(crate) fn open_engine_story_events(&mut self) {
+        self.story.engine_events_open = true;
+    }
+
+    pub(crate) fn engine_story_events_open(&self) -> bool {
+        self.story.engine_events_open
     }
 
     /// Walks the tree of the event's code and starts the quests it picks. Evaluates conditions

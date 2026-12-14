@@ -37,7 +37,11 @@ OPENFO4_QUESTS="start MQ102; setstage MQ102 10; showobjective MQ102 1; dump ques
 | `setstage <quest> <stage>` | Sets the current stage. |
 | `showobjective <quest> <index>` | Displays the objective. |
 | `completeobjective <quest> <index>` | Completes the objective. |
+| `storyevent <CODE> [<member>=<value>...]` | Raises the story event with this four-letter code, as the engine does for `CLOC` (the player's location changed), `AIPL` and `REMP` (an item joined or left the player). The members are `K1` (keyword), `L1` and `L2` (locations), `R1` and `R2` (references), `F1` (a form, written `<RECD>/<form key>`) and `V1` and `V2` (integers); locations, references and keywords are form keys. The log names the quests the event started. |
 | `dump <path>` | Writes the state of every quest that ran or changed as JSON. The path is the rest of the command, so it may hold spaces but no `;`, and quotes are part of it. A relative path is relative to the game's working directory. |
+
+Story events that the engine raises itself are logged at debug level, with the
+quests they started.
 
 A quest is named by editor id (any case) or by form key. The "Quests" section of
 the developer menu lists the quests that ran, and any quest whose editor id,

@@ -70,6 +70,7 @@ fn rows(references: Vec<PlacedReferenceRow>) -> QuestWorldRows {
             worldspace: Some(WORLDSPACE.into()),
             interior: false,
             location: Some(L2.into()),
+            grid: None,
         }],
         locations: vec![
             LocationRow {

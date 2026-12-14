@@ -471,3 +471,29 @@ pub(crate) fn absent_event_member_reads_as_nothing() -> bool {
 pub(crate) fn warns_when_no_child_quest_started(node: &StoryNode) -> bool {
     node.warns_if_no_child_quest_started()
 }
+
+/// To measure: whether the first place the engine reports after the new game began raises a
+/// change of location. First reading: no, there is no earlier place to change from.
+pub(crate) fn first_place_raises_change_location() -> bool {
+    false
+}
+
+/// To measure: the acquire type (`V1`) of an item added to the player. The data tests it on the
+/// `AIPL` nodes of `CA_Stealing` and `CA_PickPocket` (1 and 3), which the engine has no
+/// occurrence for. First reading: 0, a value no data condition tests, for every pickup.
+pub(crate) fn acquire_type_of_pickup() -> i32 {
+    0
+}
+
+/// To measure: the remove type (`V1`) of an item removed from the player. The data tests it on
+/// the `REMP` nodes `CA_DropUsefulItem` (4) and `CA_DrinkOrChems` (2); only the names say which
+/// is the drop. First reading: 4.
+pub(crate) fn remove_type_of_drop() -> i32 {
+    4
+}
+
+/// To measure: the second integer (`V2`) of an item event. The data tests it once, on the `REMP`
+/// node `CA_DropUsefulItem` (at least 50). First reading: the count of units.
+pub(crate) fn item_event_second_value(count: u32) -> i32 {
+    i32::try_from(count).unwrap_or(i32::MAX)
+}
