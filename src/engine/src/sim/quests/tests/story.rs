@@ -421,21 +421,22 @@ fn a_condition_the_engine_cannot_answer_blocks_the_node_and_names_its_function()
 }
 
 #[test]
-fn a_member_the_event_does_not_carry_leaves_its_condition_unanswered() {
+fn a_member_the_event_does_not_carry_reads_as_nothing_so_is_not_conditions_pass() {
+    let is_the_form = is_form(*b"L1", L1);
+    let mut is_not_the_form = is_the_form.clone();
+    is_not_the_form.comparand = Comparand::Value(0.0);
     let mut harness = harness(
-        plain_quests(&[Q1]),
-        vec![quest_node("N1", &[Q1]).when(is_form(*b"L1", L1))],
+        plain_quests(&[Q1, Q2]),
+        vec![
+            quest_node("N1", &[Q1]).when(is_the_form),
+            quest_node("N2", &[Q2]).when(is_not_the_form),
+        ],
     );
 
     let report = raise(&mut harness, &keyword_event("KW"));
 
-    assert_eq!(report.started, []);
-    assert_eq!(
-        blocked_by(&report),
-        [&BlockedBy::ConditionsUnanswered {
-            function: GET_EVENT_DATA
-        }]
-    );
+    assert_eq!(started_keys(&report), [Q2]);
+    assert_eq!(blocked_by(&report), [&BlockedBy::ConditionsFailed]);
 }
 
 #[test]

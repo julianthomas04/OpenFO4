@@ -33,6 +33,9 @@ pub struct CellRow {
     pub location: Option<String>,
     /// The position of an exterior cell in its worldspace; `None` for an interior cell.
     pub grid: Option<(i32, i32)>,
+    /// The worldspace's persistent cell: it holds the persistent references, its grid position
+    /// is a placeholder shared with the real cell at that position.
+    pub persistent: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -100,6 +103,9 @@ pub struct QuestWorldRows {
     pub linked_refs: Option<Vec<LinkedRefRow>>,
     /// The name of each NPC base and location by form key; a record without a name has none.
     pub names: HashMap<String, String>,
+    /// The keywords of each item base by form key (`items.keywords`, KWDA); an item whose record
+    /// stores no keyword list is not here, so its keywords are unknown.
+    pub item_keywords: HashMap<String, Vec<String>>,
 }
 
 /// The references a fill can find or a quest names: persistent references, placed actors, and
@@ -136,6 +142,7 @@ impl QuestWorldRows {
                 .then(|| load_linked_refs(conn))
                 .transpose()?,
             names: load_names(conn)?,
+            item_keywords: load_item_keywords(conn)?,
         })
     }
 }
@@ -200,7 +207,8 @@ fn load_references(conn: &Connection, schema: DbSchema) -> anyhow::Result<Vec<Pl
 fn load_cells(conn: &Connection) -> anyhow::Result<Vec<CellRow>> {
     let rows = collect_rows(
         conn,
-        "SELECT c.form_key, c.worldspace, c.is_interior, p.location, c.grid_x, c.grid_y \
+        "SELECT c.form_key, c.worldspace, c.is_interior, p.location, c.grid_x, c.grid_y, \
+         COALESCE(c.is_worldspace_persistent_cell, 0) \
          FROM cells c LEFT JOIN cell_places p ON p.cell = c.form_key ORDER BY c.form_key",
         |row| {
             Ok((
@@ -210,12 +218,13 @@ fn load_cells(conn: &Connection) -> anyhow::Result<Vec<CellRow>> {
                 row.get::<_, Option<String>>(3)?,
                 row.get::<_, Option<i64>>(4)?,
                 row.get::<_, Option<i64>>(5)?,
+                row.get::<_, i64>(6)?,
             ))
         },
     )?;
     rows.into_iter()
         .map(
-            |(form_key, worldspace, interior, location, grid_x, grid_y)| {
+            |(form_key, worldspace, interior, location, grid_x, grid_y, persistent)| {
                 let row = format!("cell {form_key}");
                 let grid = match (grid_x, grid_y) {
                     (Some(x), Some(y)) => {
@@ -230,6 +239,7 @@ fn load_cells(conn: &Connection) -> anyhow::Result<Vec<CellRow>> {
                     worldspace,
                     location,
                     grid,
+                    persistent: flag(persistent, "is_worldspace_persistent_cell", &row)?,
                 })
             },
         )
@@ -272,6 +282,20 @@ fn load_names(conn: &Connection) -> anyhow::Result<HashMap<String, String>> {
             Some((form_key, name.filter(|name| !name.trim().is_empty())?))
         })
         .collect())
+}
+
+fn load_item_keywords(conn: &Connection) -> anyhow::Result<HashMap<String, Vec<String>>> {
+    collect_rows(
+        conn,
+        "SELECT form_key, keywords FROM items WHERE keywords IS NOT NULL ORDER BY form_key",
+        |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+    )?
+    .into_iter()
+    .map(|(form_key, keywords)| {
+        let keywords = json_keys(Some(&keywords), "keywords", &format!("item {form_key}"))?;
+        Ok((form_key, keywords))
+    })
+    .collect()
 }
 
 fn load_npcs(conn: &Connection, schema: DbSchema) -> anyhow::Result<Vec<NpcRow>> {
@@ -536,6 +560,7 @@ mod tests {
                     interior: true,
                     location: Some("L2:T.esm".into()),
                     grid: None,
+                    persistent: false,
                 },
                 CellRow {
                     form_key: "C2:T.esm".into(),
@@ -543,8 +568,61 @@ mod tests {
                     interior: false,
                     location: None,
                     grid: Some((-3, 7)),
+                    persistent: false,
                 },
             ]
         );
+    }
+
+    #[test]
+    fn a_worldspaces_persistent_cell_is_flagged_beside_the_real_cell_at_its_grid_position() {
+        let world = rows(
+            "INSERT INTO cells (form_key, worldspace, grid_x, grid_y, is_interior, is_worldspace_persistent_cell)
+             VALUES ('C1:T.esm', 'W1:T.esm', 0, 0, 0, 1), ('C2:T.esm', 'W1:T.esm', 0, 0, 0, 0),
+                    ('C3:T.esm', 'W1:T.esm', 1, 0, 0, NULL);",
+        );
+
+        let persistent: Vec<(&str, bool)> = world
+            .cells
+            .iter()
+            .map(|cell| (cell.form_key.as_str(), cell.persistent))
+            .collect();
+        assert_eq!(
+            persistent,
+            [("C1:T.esm", true), ("C2:T.esm", false), ("C3:T.esm", false)]
+        );
+    }
+
+    #[test]
+    fn item_keywords_are_read_for_the_items_that_store_a_list() {
+        let world = rows(
+            "INSERT INTO items (form_key, item_type, name, keywords) VALUES
+                 ('I1:T.esm', 'MISC', 'Listed', '[\"K1:T.esm\",\"K2:T.esm\"]'),
+                 ('I2:T.esm', 'MISC', 'Empty list', '[]'),
+                 ('I3:T.esm', 'MISC', 'No list', NULL);",
+        );
+
+        assert_eq!(
+            world.item_keywords,
+            HashMap::from([
+                (
+                    "I1:T.esm".to_owned(),
+                    vec!["K1:T.esm".to_owned(), "K2:T.esm".to_owned()]
+                ),
+                ("I2:T.esm".to_owned(), Vec::new()),
+            ])
+        );
+    }
+
+    #[test]
+    fn a_malformed_item_keyword_list_fails_the_read_naming_the_item() {
+        let error = database_with(
+            "INSERT INTO items (form_key, item_type, name, keywords) VALUES ('I1:T.esm', 'MISC', 'Bad', 'oops');",
+        )
+        .get_quest_world()
+        .unwrap_err()
+        .to_string();
+
+        assert!(error.starts_with("item I1:T.esm: keywords is not a list of form keys"));
     }
 }

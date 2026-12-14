@@ -65,6 +65,7 @@ fn cell(form_key: &str, location: Option<&str>, grid: Option<(i32, i32)>) -> Cel
         interior: grid.is_none(),
         location: location.map(str::to_owned),
         grid,
+        persistent: false,
     }
 }
 
@@ -308,6 +309,7 @@ fn a_count_beyond_the_range_of_an_event_value_saturates_without_a_panic() {
         form_key: ITEM.to_owned(),
         count: u32::MAX,
     });
+    sim.confirm_item_drop(ITEM, u32::MAX);
 
     assert!(running(&sim, Q3));
 }
@@ -374,7 +376,6 @@ fn a_story_event_value_outside_32_bits_or_with_a_fraction_is_refused() {
 
 /// Finding P8-F3: an empty member value parses and raises an event with a location named "".
 #[test]
-#[ignore = "attack finding P8-F3: an empty member value is accepted"]
 fn a_story_event_member_without_a_value_is_refused() {
     for member in ["L1", "L2", "K1", "R1", "R2"] {
         let script = format!("storyevent CLOC {member}=");
@@ -384,28 +385,32 @@ fn a_story_event_member_without_a_value_is_refused() {
 
 /// Finding P8-F3: the record of `F1` is not checked to be letters.
 #[test]
-#[ignore = "attack finding P8-F3: a record type of digits is accepted"]
 fn a_story_event_form_with_a_record_that_is_no_record_type_is_refused() {
     assert!(matches!(
-        parse_debug_script("storyevent AIPL F1=1234/000E01:Test.esm")
-            .remove(0),
+        parse_debug_script("storyevent AIPL F1=1234/000E01:Test.esm").remove(0),
         Err(DebugCommandError::BadForm(_))
     ));
 }
 
-/// Finding P8-F4: a worldspace's persistent cell shares grid (0, 0) with the real cell, and the
-/// one the rows list last wins whatever location either holds.
+/// Finding P8-F4: a worldspace's persistent cell shares grid (0, 0) with the real cell; it must
+/// not hide the real cell whatever order the rows list them in.
 #[test]
-#[ignore = "attack finding P8-F4: exterior_cells keeps the last cell of a grid position"]
-fn a_cell_with_a_location_is_not_hidden_by_another_cell_at_its_grid_position() {
-    let rows = QuestWorldRows {
-        cells: vec![
-            cell(NEW_EXTERIOR, Some(NEW_LOCATION), Some((0, 0))),
-            cell(NO_LOCATION_EXTERIOR, None, Some((0, 0))),
-        ],
-        ..QuestWorldRows::default()
+fn a_persistent_cell_does_not_hide_the_cell_at_its_grid_position() {
+    let persistent = CellRow {
+        persistent: true,
+        ..cell(NO_LOCATION_EXTERIOR, None, Some((0, 0)))
     };
-    let facts = WorldFacts::build(&rows, &catalog(vec![quest(Q1, 0)]));
+    let real = cell(NEW_EXTERIOR, Some(NEW_LOCATION), Some((0, 0)));
+    for cells in [
+        vec![real.clone(), persistent.clone()],
+        vec![persistent, real],
+    ] {
+        let rows = QuestWorldRows {
+            cells,
+            ..QuestWorldRows::default()
+        };
+        let facts = WorldFacts::build(&rows, &catalog(vec![quest(Q1, 0)]));
 
-    assert_eq!(facts.location_at(&grid(0, 0)), Some(NEW_LOCATION));
+        assert_eq!(facts.location_at(&grid(0, 0)), Some(NEW_LOCATION));
+    }
 }

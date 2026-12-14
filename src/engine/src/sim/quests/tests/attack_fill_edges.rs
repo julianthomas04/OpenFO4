@@ -89,6 +89,7 @@ fn rows(
             interior: false,
             location: Some(cell_location.into()),
             grid: None,
+            persistent: false,
         }],
         locations,
         npcs,

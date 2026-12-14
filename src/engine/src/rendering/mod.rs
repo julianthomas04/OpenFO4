@@ -1369,8 +1369,9 @@ impl State {
 
     /// Gives back the units of every drop the world never took, then handles every inventory
     /// event of the sim, whatever an earlier one did: a taken item plays its pick-up sound, a
-    /// dropped stack goes into the world and plays its put-down sound once the world accepted
-    /// it. An audio error is fatal, as for footsteps, and returned after the last event.
+    /// dropped stack goes into the world, plays its put-down sound and raises its story event
+    /// once the world accepted it. An audio error is fatal, as for footsteps, and returned after
+    /// the last event.
     fn drain_inventory_events(&mut self) -> Result<(), AudioError> {
         return_abandoned(self.streamer.take_abandoned_drops(), |form_key, count| {
             self.sim.restore_units(form_key, count)
@@ -1382,7 +1383,13 @@ impl State {
                     self.streamer.prepare_item_collision_box(form_key);
                     true
                 }
-                InventoryEvent::Dropped { form_key, count } => self.place_dropped(form_key, *count),
+                InventoryEvent::Dropped { form_key, count } => {
+                    let took = self.place_dropped(form_key, *count);
+                    if took {
+                        self.sim.confirm_item_drop(form_key, *count);
+                    }
+                    took
+                }
             };
             if world_took_it {
                 self.play_item_sound(&event)

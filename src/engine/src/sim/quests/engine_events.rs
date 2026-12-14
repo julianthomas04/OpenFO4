@@ -54,10 +54,23 @@ impl SimWorld {
         });
     }
 
-    /// Queues the event for the sound and the HUD, and raises the story event it stands for.
+    /// Queues the event for the sound and the HUD. An added item raises its story event at once;
+    /// a dropped stack waits until the world took it ([`Self::confirm_item_drop`]), because the
+    /// units return to the inventory when the world refuses the drop.
     pub(in crate::sim) fn record_inventory_event(&mut self, event: InventoryEvent) {
-        self.raise_engine_story_event(|sim| sim.item_story_event(&event));
+        if matches!(event, InventoryEvent::Added { .. }) {
+            self.raise_engine_story_event(|sim| sim.item_story_event(&event));
+        }
         self.inventory_events.push(event);
+    }
+
+    /// Raises `REMP` for a stack the world took after the player dropped it.
+    pub fn confirm_item_drop(&mut self, form_key: &str, count: u32) {
+        let dropped = InventoryEvent::Dropped {
+            form_key: form_key.to_owned(),
+            count,
+        };
+        self.raise_engine_story_event(|sim| sim.item_story_event(&dropped));
     }
 
     fn item_story_event(&self, event: &InventoryEvent) -> StoryEvent {
@@ -205,6 +218,7 @@ mod tests {
             interior: grid.is_none(),
             location: location.map(str::to_owned),
             grid,
+            persistent: false,
         }
     }
 
@@ -471,6 +485,8 @@ mod tests {
             form_key: ITEM.to_owned(),
             count: 5,
         });
+        assert!(!running(&sim, Q3), "the world has not taken the stack yet");
+        sim.confirm_item_drop(ITEM, 5);
 
         assert!(running(&sim, Q3));
         assert_eq!(sim.drain_inventory_events().len(), 1);

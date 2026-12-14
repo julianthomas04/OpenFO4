@@ -150,6 +150,7 @@ fn parse_story_event(arguments: &str) -> Result<DebugStoryEvent, DebugCommandErr
     for word in words {
         let (member, value) = word
             .split_once('=')
+            .filter(|(_, value)| !value.is_empty())
             .ok_or_else(|| DebugCommandError::BadMember(word.to_owned()))?;
         let member = member.to_ascii_uppercase();
         match member.as_str() {
@@ -184,7 +185,13 @@ fn event_value(text: &str) -> Result<i32, DebugCommandError> {
 fn form(text: &str) -> Result<FormRef, DebugCommandError> {
     let bad = || DebugCommandError::BadForm(text.to_owned());
     let (record, key) = text.split_once('/').ok_or_else(bad)?;
-    let record: [u8; 4] = record.to_ascii_uppercase().as_bytes().try_into().map_err(|_| bad())?;
+    let record: [u8; 4] = record
+        .to_ascii_uppercase()
+        .as_bytes()
+        .try_into()
+        .ok()
+        .filter(|record: &[u8; 4]| record.iter().all(u8::is_ascii_alphabetic))
+        .ok_or_else(bad)?;
     if key.is_empty() {
         return Err(bad());
     }

@@ -116,6 +116,8 @@ pub struct WorldFacts {
     linked_refs: Option<LinkedRefs>,
     /// NPC base and location names by form key.
     names: HashMap<String, String>,
+    /// The keywords of the item bases whose record stores a keyword list (`items.keywords`).
+    item_keywords: HashMap<String, BTreeSet<String>>,
 }
 
 impl WorldFacts {
@@ -161,6 +163,11 @@ impl WorldFacts {
                 by_reference
             }),
             names: rows.names.clone(),
+            item_keywords: rows
+                .item_keywords
+                .iter()
+                .map(|(item, keywords)| (item.clone(), keywords.iter().cloned().collect()))
+                .collect(),
             ..Self::default()
         };
         for row in &rows.references {
@@ -474,14 +481,27 @@ impl WorldFacts {
         })
     }
 
+    /// An item base answers only when its record stores a keyword list; the list is then
+    /// complete. Other forms (and items without a list) stay unanswered.
+    pub(crate) fn form_has_keyword(&self, form: &str, keyword: &str) -> Option<bool> {
+        self.item_keywords
+            .get(form)
+            .map(|keywords| keywords.contains(keyword))
+    }
+
     pub(crate) fn form_list(&self, form: &str) -> Option<&[String]> {
         self.form_lists.get(form).map(Vec::as_slice)
     }
 }
 
+/// The worldspace's persistent cell is left out: its grid position (0, 0) is a placeholder that
+/// the real cell there also holds, and it never names the location the player stands in.
 fn exterior_cells(cells: &[CellRow]) -> HashMap<String, HashMap<(i32, i32), String>> {
     let mut by_worldspace: HashMap<String, HashMap<(i32, i32), String>> = HashMap::new();
-    for cell in cells.iter().filter(|cell| !cell.interior) {
+    for cell in cells
+        .iter()
+        .filter(|cell| !cell.interior && !cell.persistent)
+    {
         if let (Some(worldspace), Some(grid)) = (&cell.worldspace, cell.grid) {
             by_worldspace
                 .entry(worldspace.clone())
@@ -624,6 +644,7 @@ mod tests {
                 interior: true,
                 location: Some(CELL_LOCATION.into()),
                 grid: None,
+                persistent: false,
             }],
             npcs,
             npc_factions: Some(vec![NpcFactionMembership {
@@ -704,6 +725,7 @@ mod tests {
                 interior: true,
                 location: Some(CELL_LOCATION.into()),
                 grid: None,
+                persistent: false,
             }],
             ..QuestWorldRows::default()
         };
@@ -754,6 +776,7 @@ mod tests {
             interior: false,
             location: location.map(Into::into),
             grid: Some(grid),
+            persistent: false,
         }
     }
 
@@ -767,6 +790,7 @@ mod tests {
                     interior: true,
                     location: Some(CELL_LOCATION.into()),
                     grid: None,
+                    persistent: false,
                 },
                 exterior("000C01:Test.esm", Some(LISTED_LOCATION), (4, -2)),
                 exterior("000C02:Test.esm", None, (4, -1)),
@@ -810,5 +834,51 @@ mod tests {
             world.reference_location(PLAYER_REF),
             ReferenceLocation::Nowhere
         );
+    }
+
+    #[test]
+    fn an_item_answers_a_keyword_only_when_its_record_stores_a_keyword_list() {
+        let rows = QuestWorldRows {
+            item_keywords: HashMap::from([
+                (OBJECT.to_owned(), vec![KEYWORD.to_owned()]),
+                (STATIC.to_owned(), Vec::new()),
+            ]),
+            ..QuestWorldRows::default()
+        };
+        let world = WorldFacts::build(&rows, &QuestCatalog::default());
+
+        assert_eq!(world.form_has_keyword(OBJECT, KEYWORD), Some(true));
+        assert_eq!(world.form_has_keyword(OBJECT, RACE), Some(false));
+        assert_eq!(world.form_has_keyword(STATIC, KEYWORD), Some(false));
+        assert_eq!(world.form_has_keyword(LEVELED, KEYWORD), None);
+    }
+
+    #[test]
+    fn the_persistent_cell_of_a_worldspace_does_not_hide_the_real_cell_at_its_grid_position() {
+        let persistent = CellRow {
+            persistent: true,
+            ..exterior("000C0F:Test.esm", None, (0, 0))
+        };
+        for cells in [
+            vec![
+                exterior("000C01:Test.esm", Some(LISTED_LOCATION), (0, 0)),
+                persistent.clone(),
+            ],
+            vec![
+                persistent,
+                exterior("000C01:Test.esm", Some(LISTED_LOCATION), (0, 0)),
+            ],
+        ] {
+            let rows = QuestWorldRows {
+                cells,
+                ..QuestWorldRows::default()
+            };
+            let world = WorldFacts::build(&rows, &QuestCatalog::default());
+
+            assert_eq!(
+                world.location_at(&place(None, (0, 0))),
+                Some(LISTED_LOCATION)
+            );
+        }
     }
 }

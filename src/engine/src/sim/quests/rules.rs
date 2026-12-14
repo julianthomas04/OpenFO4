@@ -512,10 +512,11 @@ pub(crate) fn running_quest_counts_as_started() -> bool {
 }
 
 /// To measure: whether an event member the event does not carry (no location, no second
-/// reference) reads as the null form, so that `GetEventData` answers 0 for it. First reading: no,
-/// the condition stays unanswered.
+/// reference) reads as the null form, so that `GetEventData` answers 0 for it. First reading: yes.
+/// The data's `== 0` conditions on `L1` and `L2` of `CLOC` mean "is not X" and would never pass
+/// for a place without a location, which most places are.
 pub(crate) fn absent_event_member_reads_as_nothing() -> bool {
-    false
+    true
 }
 
 /// To measure: whether `WarnIfNoChildQuestStarted` does more than log. First reading: it only
