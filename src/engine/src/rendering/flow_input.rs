@@ -7,6 +7,7 @@ use winit::keyboard::KeyCode;
 use super::grab_input::SpinButton;
 use super::load_transition::routed_art_key;
 use super::pipboy_key::{self, PipboyKeyInput};
+use super::quick_loot_input;
 use super::stream_settle::{self, ColliderSettle, StreamReport};
 use super::{ResolvedTarget, State};
 use crate::game_flow::{FlowAction, FlowEvent, Phase, SpawnLocation, StreamCounts};
@@ -93,13 +94,15 @@ impl State {
     /// `lines` is the wheel's travel in lines, positive away from the user: it moves the
     /// quick-loot selection while the list takes input, else it scrolls the menu list.
     pub fn handle_wheel(&mut self, lines: f32) {
-        let list_takes_input = self.quick_loot_takes_input();
-        if !self
-            .quick_loot_wheel
-            .take(lines, list_takes_input, &mut self.sim)
-        {
-            self.flow.scroll(lines);
-        }
+        let around = self.quick_loot_surroundings();
+        let flow = &mut self.flow;
+        quick_loot_input::feed_wheel(
+            &mut self.quick_loot_wheel,
+            lines,
+            around,
+            &mut self.sim,
+            |lines| flow.scroll(lines),
+        );
     }
 
     /// Whether the developer window is shown and so takes pointer and keyboard input.

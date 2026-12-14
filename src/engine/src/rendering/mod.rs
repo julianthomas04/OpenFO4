@@ -1594,13 +1594,15 @@ impl State {
     /// Whether the quick-loot list shows and takes the inputs that move its selection and open
     /// the transfer screen: not behind a menu and not while the HUD is hidden.
     fn quick_loot_takes_input(&self) -> bool {
-        quick_loot_input::list_takes_input(quick_loot_input::ListContext {
+        quick_loot_input::list_takes_input(self.quick_loot_surroundings().with(&self.sim))
+    }
+
+    fn quick_loot_surroundings(&self) -> quick_loot_input::Surroundings {
+        quick_loot_input::Surroundings {
             walk_mode: self.input_mode == InputMode::Walk,
             gameplay_input: self.flow.gameplay_input_enabled(),
-            menu_open: self.open_menu().is_some(),
             hud_visible: self.hud_visible(),
-            list_shown: self.sim.quick_loot_shown(),
-        })
+        }
     }
 
     /// Takes the selected stack of the placed container into the inventory; the sim plays it out

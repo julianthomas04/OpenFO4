@@ -281,6 +281,7 @@ mod tests {
     use super::*;
     use crate::platform::window_routing::InputTarget;
     use crate::rendering::animated_objects::AnimatedObjects;
+    use crate::rendering::quick_loot_input::{ListWheel, Surroundings, feed_wheel};
     use crate::rendering::shot::replay::{MouseAction, inject_mouse};
     use crate::sim::SimWorld;
     use crate::sim::container_menu::Pane;
@@ -289,11 +290,26 @@ mod tests {
 
     const WINDOW_PX: Vec2 = Vec2::new(1600.0, 900.0);
 
-    /// The game with the transfer screen as the menu it routes window events to.
+    /// The game with the transfer screen as the menu it routes window events to, and the
+    /// quick-loot list's wheel behind it; the menu list's scroll is recorded.
     struct OpenScreen {
         screen: ContainerMenuScreen,
         sim: SimWorld,
         lids: AnimatedObjects,
+        quick_loot_wheel: ListWheel,
+        menu_scrolled: Vec<f32>,
+    }
+
+    impl OpenScreen {
+        fn new(screen: ContainerMenuScreen, sim: SimWorld) -> Self {
+            Self {
+                screen,
+                sim,
+                lids: AnimatedObjects::default(),
+                quick_loot_wheel: ListWheel::default(),
+                menu_scrolled: Vec::new(),
+            }
+        }
     }
 
     impl InputTarget for OpenScreen {
@@ -324,7 +340,20 @@ mod tests {
 
         fn handle_pointer_moved(&mut self, _x: f64, _y: f64) {}
 
-        fn handle_wheel(&mut self, _lines: f32) {}
+        fn handle_wheel(&mut self, lines: f32) {
+            let around = Surroundings {
+                walk_mode: true,
+                gameplay_input: true,
+                hud_visible: true,
+            };
+            feed_wheel(
+                &mut self.quick_loot_wheel,
+                lines,
+                around,
+                &mut self.sim,
+                |lines| self.menu_scrolled.push(lines),
+            );
+        }
     }
 
     /// The transfer screen on a bin of 2 gizmos opens on the container's pane; a replayed pointer
@@ -340,11 +369,7 @@ mod tests {
         let mut frame = screen.paint_frame(WINDOW_PX, &snapshot, 10.0);
         frame.output.textures_delta.clear();
         let at = screen.row_window_px(Pane::Player, 0, &snapshot).unwrap();
-        let mut game = OpenScreen {
-            screen,
-            sim,
-            lids: AnimatedObjects::default(),
-        };
+        let mut game = OpenScreen::new(screen, sim);
 
         inject_mouse(
             &mut game,
@@ -385,11 +410,7 @@ mod tests {
         frame.output.textures_delta.clear();
         let first = screen.row_window_px(Pane::Container, 0, &snapshot).unwrap();
         let player_row = screen.row_window_px(Pane::Player, 0, &snapshot).unwrap();
-        let mut game = OpenScreen {
-            screen,
-            sim,
-            lids: AnimatedObjects::default(),
-        };
+        let mut game = OpenScreen::new(screen, sim);
         point(&mut game, first);
         assert!(game.sim.move_container_menu_selection(1));
 
@@ -404,5 +425,26 @@ mod tests {
 
         point(&mut game, player_row);
         assert_eq!(selection(&game), (Pane::Player, Some(0)));
+    }
+
+    /// With the transfer screen open on a bin of a gizmo and a sprocket, a replayed wheel notch
+    /// towards the user is the screen's: it moves the bin's selection down, and neither the
+    /// quick-loot list nor the menu list behind the screen sees it.
+    #[test]
+    #[ignore = "needs OPENFO4_INSTALL_DIR with the installer's layout documents, art and fonts"]
+    fn the_open_transfer_screen_takes_the_wheel_before_the_quick_loot_list() {
+        let mut sim = world_looking_into_with(vec![entry(GIZMO, 1), entry(SPROCKET, 1)], None);
+        sim.open_container_menu().unwrap();
+        let quick_loot_before = sim.quick_loot().map(|list| list.selected);
+        let mut game = OpenScreen::new(screen::tests::installed_screen(), sim);
+
+        inject_mouse(&mut game, MouseAction::Wheel { lines: -1.0 });
+
+        assert_eq!(selection(&game), (Pane::Container, Some(1)));
+        assert_eq!(
+            game.sim.quick_loot().map(|list| list.selected),
+            quick_loot_before
+        );
+        assert_eq!(game.menu_scrolled, [] as [f32; 0]);
     }
 }

@@ -79,6 +79,27 @@ pub(super) struct ListContext {
     pub list_shown: bool,
 }
 
+/// What the list's input depends on outside the sim.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Surroundings {
+    pub walk_mode: bool,
+    pub gameplay_input: bool,
+    pub hud_visible: bool,
+}
+
+impl Surroundings {
+    /// The list's context, with the open menu and the looked-into container `sim` holds.
+    pub fn with(self, sim: &SimWorld) -> ListContext {
+        ListContext {
+            walk_mode: self.walk_mode,
+            gameplay_input: self.gameplay_input,
+            menu_open: sim.open_menu().is_some(),
+            hud_visible: self.hud_visible,
+            list_shown: sim.quick_loot_shown(),
+        }
+    }
+}
+
 /// Whether the list takes the inputs that move its selection and open the transfer screen: only
 /// while it shows in walk-mode gameplay, with no menu over it and the HUD not hidden.
 pub(super) fn list_takes_input(context: ListContext) -> bool {
@@ -124,6 +145,22 @@ impl ListWheel {
             sim.move_quick_loot_selection(selection_step(steps));
         }
         true
+    }
+}
+
+/// The game's own wheel, which no menu took: `lines` of travel (positive away from the user) move
+/// the list's selection while it takes input, else they go to `scroll_menu`, the menu list's
+/// scroll.
+pub(super) fn feed_wheel(
+    wheel: &mut ListWheel,
+    lines: f32,
+    around: Surroundings,
+    sim: &mut SimWorld,
+    scroll_menu: impl FnOnce(f32),
+) {
+    let takes_input = list_takes_input(around.with(sim));
+    if !wheel.take(lines, takes_input, sim) {
+        scroll_menu(lines);
     }
 }
 
@@ -223,10 +260,18 @@ mod tests {
         assert_eq!(transfer_key_codes(&layout).unwrap(), [KeyCode::KeyR]);
     }
 
-    /// The game in walk-mode play with the HUD shown: the open menu and the list are the sim's.
+    const LIVE: Surroundings = Surroundings {
+        walk_mode: true,
+        gameplay_input: true,
+        hud_visible: true,
+    };
+
+    /// The game in walk-mode play with the HUD shown: the open menu and the list are the sim's;
+    /// the menu list's scroll is recorded.
     struct Gameplay {
         sim: SimWorld,
         wheel: ListWheel,
+        menu_scrolled: Vec<f32>,
     }
 
     impl InputTarget for Gameplay {
@@ -243,14 +288,9 @@ mod tests {
         fn handle_pointer_moved(&mut self, _x: f64, _y: f64) {}
 
         fn handle_wheel(&mut self, lines: f32) {
-            let takes_input = list_takes_input(ListContext {
-                walk_mode: true,
-                gameplay_input: true,
-                menu_open: self.sim.open_menu().is_some(),
-                hud_visible: true,
-                list_shown: self.sim.quick_loot_shown(),
+            feed_wheel(&mut self.wheel, lines, LIVE, &mut self.sim, |lines| {
+                self.menu_scrolled.push(lines);
             });
-            self.wheel.take(lines, takes_input, &mut self.sim);
         }
     }
 
@@ -259,6 +299,7 @@ mod tests {
         let mut game = Gameplay {
             sim: crate::sim::quick_loot::tests::world_looking_into_bin(),
             wheel: ListWheel::default(),
+            menu_scrolled: Vec::new(),
         };
         let selected = |game: &Gameplay| game.sim.quick_loot().unwrap().selected;
 
@@ -266,6 +307,25 @@ mod tests {
         assert_eq!(selected(&game), 1, "a notch towards the user");
         inject_mouse(&mut game, MouseAction::Wheel { lines: 1.0 });
         assert_eq!(selected(&game), 0, "a notch away from the user");
+        assert_eq!(game.menu_scrolled, [] as [f32; 0]);
+    }
+
+    #[test]
+    fn the_wheel_scrolls_the_menu_list_while_the_quick_loot_list_takes_no_input() {
+        let mut sim = crate::sim::quick_loot::tests::world_looking_into_bin();
+        let mut wheel = ListWheel::default();
+        let mut scrolled = Vec::new();
+        let hidden_hud = Surroundings {
+            hud_visible: false,
+            ..LIVE
+        };
+
+        feed_wheel(&mut wheel, -1.0, hidden_hud, &mut sim, |lines| {
+            scrolled.push(lines);
+        });
+
+        assert_eq!(scrolled, [-1.0]);
+        assert_eq!(sim.quick_loot().unwrap().selected, 0);
     }
 
     #[test]
