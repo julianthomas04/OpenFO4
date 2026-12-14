@@ -60,6 +60,8 @@ pub(super) struct ContainerMenuSession {
     ref_key: String,
     /// The record's name; empty when the record has none.
     name: String,
+    open_sound: Option<String>,
+    close_sound: Option<String>,
     focus: Pane,
     /// The selected row of each pane, by [`Pane::index`]; a row of the pane while it lists any.
     selected: [usize; 2],
@@ -69,6 +71,9 @@ pub(super) struct ContainerMenuSession {
 #[derive(Clone, Copy, Debug)]
 pub struct ContainerMenuSnapshot<'a> {
     pub name: &'a str,
+    /// The sound descriptors of the container's record for opening and closing.
+    pub open_sound: Option<&'a str>,
+    pub close_sound: Option<&'a str>,
     pub focus: Pane,
     /// The player's stacks in inventory order. Bottle caps are no stack and not listed.
     pub player: &'a [InventoryItem],
@@ -131,16 +136,22 @@ impl SimWorld {
         if let Some(menu) = self.open_menu() {
             return Err(ContainerMenuError::MenuOpen(menu));
         }
-        let (ref_key, name) = self
+        let looked_into = self
             .looked_into()
             .ok_or(ContainerMenuError::NothingLookedInto)?;
-        let (ref_key, name) = (ref_key.to_owned(), name.to_owned());
-        let lens = self.pane_lens(&ref_key);
-        self.container_menu = Some(ContainerMenuSession {
-            ref_key,
-            name,
-            focus: settled_focus(FIRST_FOCUS, lens),
+        let record = self.containers.record(&looked_into.base);
+        let session = ContainerMenuSession {
+            ref_key: looked_into.ref_key.clone(),
+            name: looked_into.name.clone(),
+            open_sound: record.and_then(|record| record.open_sound.clone()),
+            close_sound: record.and_then(|record| record.close_sound.clone()),
+            focus: FIRST_FOCUS,
             selected: [0, 0],
+        };
+        let lens = self.pane_lens(&session.ref_key);
+        self.container_menu = Some(ContainerMenuSession {
+            focus: settled_focus(FIRST_FOCUS, lens),
+            ..session
         });
         self.hold_for_open_menu();
         Ok(())
@@ -161,6 +172,8 @@ impl SimWorld {
         let inventory = &self.pipboy.inventory;
         Some(ContainerMenuSnapshot {
             name: &session.name,
+            open_sound: session.open_sound.as_deref(),
+            close_sound: session.close_sound.as_deref(),
             focus: session.focus,
             player: &inventory.items,
             container,
@@ -333,6 +346,7 @@ mod tests {
     const SPROCKET: &str = "0AC002:Test.esm";
     const COIL: &str = "0AC003:Test.esm";
     const UNKNOWN: &str = "0AC0FF:Test.esm";
+    const BIN_OPENS: &str = "0AD001:Test.esm";
 
     fn entry(item: &str, count: u32) -> ContainerEntry {
         ContainerEntry {
@@ -358,6 +372,8 @@ mod tests {
                 editor_id: None,
                 name: Some("Test Bin".to_owned()),
                 entries,
+                open_sound: Some(BIN_OPENS.to_owned()),
+                close_sound: None,
             }])),
             Arc::default(),
             1,
@@ -407,6 +423,7 @@ mod tests {
 
         let menu = sim.container_menu().unwrap();
         assert_eq!(menu.name, "Test Bin");
+        assert_eq!((menu.open_sound, menu.close_sound), (Some(BIN_OPENS), None));
         assert_eq!(menu.focus, Pane::Container);
         assert_eq!(sim.open_menu(), Some(Menu::Container));
         assert_eq!(

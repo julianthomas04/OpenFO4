@@ -16,10 +16,12 @@ pub struct AimedContainer {
 
 /// The container being looked into.
 #[derive(Debug)]
-struct LookedInto {
-    ref_key: String,
+pub(super) struct LookedInto {
+    pub(super) ref_key: String,
+    /// The container record.
+    pub(super) base: String,
     /// The record's name; empty when the record has none.
-    name: String,
+    pub(super) name: String,
     /// The stack the list selects, by its row. Always a row of the contents while there is one.
     selected: usize,
 }
@@ -99,6 +101,7 @@ impl SimWorld {
             .to_owned();
         Some(LookedInto {
             ref_key: aimed.ref_key,
+            base: aimed.base,
             name,
             selected: 0,
         })
@@ -109,12 +112,9 @@ impl SimWorld {
         self.containers.record(base)?.name.as_deref()
     }
 
-    /// The reference key and name of the container looked into, if any.
-    pub(super) fn looked_into(&self) -> Option<(&str, &str)> {
-        self.quick_loot
-            .looked_into
-            .as_ref()
-            .map(|looked_into| (looked_into.ref_key.as_str(), looked_into.name.as_str()))
+    /// The container looked into, if any.
+    pub(super) fn looked_into(&self) -> Option<&LookedInto> {
+        self.quick_loot.looked_into.as_ref()
     }
 
     /// The list of the container looked into, if any.
@@ -273,6 +273,8 @@ mod tests {
             editor_id: None,
             name: Some("Test Bin".to_owned()),
             entries: vec![entry(GIZMO, 4), entry(SPROCKET, 1)],
+            open_sound: None,
+            close_sound: None,
         };
         sim.install_containers(ContainerStore::new(
             Arc::new(ContainerCatalog::new([bin])),

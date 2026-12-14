@@ -30,6 +30,9 @@ pub struct ContainerDefinition {
     pub editor_id: Option<String>,
     pub name: Option<String>,
     pub entries: Vec<ContainerEntry>,
+    /// The sound descriptors the container plays when it opens and when it closes.
+    pub open_sound: Option<String>,
+    pub close_sound: Option<String>,
 }
 
 /// Every container record, by form key.
@@ -349,6 +352,8 @@ mod tests {
             editor_id: Some("TestBin".to_owned()),
             name: Some("Test Bin".to_owned()),
             entries,
+            open_sound: None,
+            close_sound: None,
         }
     }
 

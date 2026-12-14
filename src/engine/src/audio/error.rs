@@ -4,7 +4,7 @@ use kira::sound::FromFileError;
 use kira::{PlaySoundError, ResourceLimitReached};
 
 use super::footsteps::FootstepError;
-use super::item_sounds::ItemSoundError;
+use super::one_shots::OneShotSoundError;
 use super::world_music::WorldMusicError;
 use crate::assets::layout::AudioKeyError;
 
@@ -63,5 +63,5 @@ pub enum AudioError {
     #[error(transparent)]
     Footsteps(#[from] FootstepError),
     #[error(transparent)]
-    ItemSounds(#[from] ItemSoundError),
+    OneShotSounds(#[from] OneShotSoundError),
 }

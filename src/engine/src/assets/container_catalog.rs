@@ -58,7 +58,16 @@ fn definition_of(row: &Container) -> anyhow::Result<ContainerDefinition> {
         editor_id: row.editor_id.clone(),
         name: row.name.clone(),
         entries,
+        open_sound: non_blank(row.open_sound.as_deref()),
+        close_sound: non_blank(row.close_sound.as_deref()),
     })
+}
+
+/// A sound column's form key; a blank value names no sound.
+fn non_blank(key: Option<&str>) -> Option<String> {
+    key.map(str::trim)
+        .filter(|key| !key.is_empty())
+        .map(str::to_owned)
 }
 
 fn entries_of(form_key: &str, json: &str) -> anyhow::Result<Vec<ContainerEntry>> {
@@ -88,6 +97,7 @@ mod tests {
     const CHEST: &str = "0C0001:Test.esm";
     const GIZMO: &str = "0AA001:Test.esm";
     const GIZMO_LIST: &str = "0B0001:Test.esm";
+    const CHEST_OPENS: &str = "0D0001:Test.esm";
 
     fn row(form_key: Option<&str>, items: Option<&str>) -> Container {
         Container {
@@ -95,8 +105,8 @@ mod tests {
             editor_id: Some("TestChest".to_owned()),
             name: Some("Test Chest".to_owned()),
             model_path: None,
-            open_sound: None,
-            close_sound: None,
+            open_sound: Some(CHEST_OPENS.to_owned()),
+            close_sound: Some("  ".to_owned()),
             flags: Some("not a number".to_owned()),
             items: items.map(str::to_owned),
             is_marker: false,
@@ -123,6 +133,15 @@ mod tests {
         assert_eq!(chest.name.as_deref(), Some("Test Chest"));
         assert_eq!(chest.editor_id.as_deref(), Some("TestChest"));
         assert_eq!(chest.entries, [entry(GIZMO, 5), entry(GIZMO_LIST, 1)]);
+    }
+
+    #[test]
+    fn a_record_keeps_its_open_sound_and_a_blank_close_sound_names_none() {
+        let catalog = build_container_catalog(&[row(Some(CHEST), None)]);
+
+        let chest = catalog.get(CHEST).unwrap();
+        assert_eq!(chest.open_sound.as_deref(), Some(CHEST_OPENS));
+        assert_eq!(chest.close_sound, None);
     }
 
     #[test]

@@ -1,11 +1,9 @@
 //! Item pick-up and put-down sounds: the item's own sound descriptor, else the default of its record
 //! type's slot, each side on its own.
 //!
-//! `ItemSounds` is the stateful shell around the pure `descriptor_for`: it checks the converted
-//! files at startup, rehearses every descriptor once so unusable data fails there and never
-//! mid-game, and warns once about an item the catalog does not know. A source file the game never
-//! shipped is absent from the install; startup logs it once and leaves it out, and a sound left
-//! with no file is silent.
+//! `ItemSounds` is the stateful shell around the pure `descriptor_for`: it plays the descriptors
+//! through [`OneShotSounds`], which checks the converted files at startup and rehearses every
+//! descriptor once, and warns once about an item the catalog does not know.
 
 pub mod resolve;
 #[cfg(test)]
@@ -16,15 +14,11 @@ use std::path::Path;
 
 pub use resolve::descriptor_for;
 
-use super::file_probe::{ProbeError, probe_sounds};
-use super::sound_mix::SourcePlacement;
+pub use super::one_shots::OneShotSoundError as ItemSoundError;
+use super::one_shots::OneShotSounds;
 pub use super::sound_resolve::LayerPlay;
-use super::sound_resolve::{SoundError, reachable_sounds, resolve_one_shot_placed};
+use super::sound_resolve::SoundError;
 use crate::assets::db::item_sounds::ItemSoundCatalog;
-use crate::random::SplitMix64;
-
-/// An item is picked up or put down by the player: the sound has no direction and no distance.
-const PLACEMENT: SourcePlacement = SourcePlacement::AtListener;
 
 /// The tracing target of everything the item sounds decide.
 pub const LOG_TARGET: &str = "openfo4::audio::item_sounds";
@@ -35,44 +29,28 @@ pub enum ItemSoundKind {
     PutDown,
 }
 
-/// A compound, looping or output-model-less descriptor surfaces as `Resolve(SoundError::..)`
-/// (`UnsupportedDescriptor`, `Looping`, `NoOutputModel`); looping is `sound_mix::is_looping`
-/// (`looping_flags` 1 and 2 are not looping).
-#[derive(Debug, thiserror::Error)]
-pub enum ItemSoundError {
-    #[error(transparent)]
-    Resolve(#[from] SoundError),
-    #[error(transparent)]
-    Probe(#[from] ProbeError),
-}
-
+/// An item is picked up or put down by the player: the sound has no direction and no distance.
 pub struct ItemSounds {
+    /// The entries and defaults; the descriptors moved into `sounds`.
     catalog: ItemSoundCatalog,
-    rng: SplitMix64,
-    missing_files: HashSet<String>,
+    sounds: OneShotSounds,
     reported: HashSet<String>,
 }
 
 impl ItemSounds {
-    /// Probes every file any entry or default can reach and rehearses every descriptor once through
-    /// `resolve_one_shot_placed`, so unusable data fails here and never mid-game. An absent file is logged
-    /// once and skipped.
+    /// Readies every descriptor any entry or default names as a [`OneShotSounds`], so unusable
+    /// data fails here and never mid-game. An absent file is logged once and skipped.
     pub fn new(
-        catalog: ItemSoundCatalog,
+        mut catalog: ItemSoundCatalog,
         audio_dir: &Path,
         seed: u64,
     ) -> Result<Self, ItemSoundError> {
-        let roots = Self::roots(&catalog);
-        let sounds = reachable_sounds(&catalog.sounds, roots.iter().copied())?;
-        let missing_files = probe_sounds("item sound", &sounds, audio_dir)?;
-        let mut rng = SplitMix64::new(seed);
-        for root in &roots {
-            resolve_one_shot_placed(&catalog.sounds, root, &missing_files, PLACEMENT, &mut rng)?;
-        }
+        let descriptors = std::mem::take(&mut catalog.sounds);
+        let roots: Vec<&str> = Self::roots(&catalog).into_iter().collect();
+        let sounds = OneShotSounds::new(descriptors, &roots, "item sound", audio_dir, seed)?;
         Ok(Self {
             catalog,
-            rng,
-            missing_files,
+            sounds,
             reported: HashSet::new(),
         })
     }
@@ -100,13 +78,7 @@ impl ItemSounds {
                 }
                 .to_string(),
             })?;
-        Ok(resolve_one_shot_placed(
-            &self.catalog.sounds,
-            key,
-            &self.missing_files,
-            PLACEMENT,
-            &mut self.rng,
-        )?)
+        Ok(self.sounds.layer(key)?)
     }
 
     fn roots(catalog: &ItemSoundCatalog) -> BTreeSet<&str> {

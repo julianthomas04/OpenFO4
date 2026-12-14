@@ -233,6 +233,25 @@ impl DbClient {
         weapon_sounds::load(&self.conn)
     }
 
+    /// The sound descriptors reachable from the descriptors `roots`, with the output models and
+    /// categories they name; errors when the installer has not extracted the sound tables, a root
+    /// is not a sound descriptor or a row is malformed.
+    #[instrument(skip(self, roots))]
+    pub fn get_sound_catalog(
+        &self,
+        roots: impl IntoIterator<Item = String>,
+    ) -> anyhow::Result<sound_catalog::SoundCatalog> {
+        schema::require_weather_sound_tables(&self.conn)?;
+        sound_catalog::SoundCatalog::load_reachable(&self.conn, roots)
+    }
+
+    /// The form key of the sound descriptor with the editor id `editor_id`; `Ok(None)` when the
+    /// database has none, an error when it has several.
+    #[instrument(skip(self))]
+    pub fn get_sound_descriptor_key(&self, editor_id: &str) -> anyhow::Result<Option<String>> {
+        sound_catalog::descriptor_key(&self.conn, editor_id)
+    }
+
     /// The sound descriptors reachable from the weather sound descriptors `roots`, with the output
     /// models and categories they name; errors when the installer has not extracted the sound
     /// tables, a root is not a sound descriptor or a row is malformed.
