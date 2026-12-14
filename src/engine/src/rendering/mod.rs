@@ -1598,7 +1598,7 @@ impl State {
             gameplay_input: self.flow.gameplay_input_enabled(),
             menu_open: self.open_menu().is_some(),
             hud_visible: self.hud_visible(),
-            list_shown: self.sim.quick_loot().is_some(),
+            list_shown: self.sim.quick_loot_shown(),
         })
     }
 

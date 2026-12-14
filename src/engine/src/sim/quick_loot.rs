@@ -153,6 +153,14 @@ impl SimWorld {
         self.quick_loot.looked_into.as_ref()
     }
 
+    /// Whether [`Self::quick_loot`] shows a list, without building it.
+    pub fn quick_loot_shown(&self) -> bool {
+        self.quick_loot
+            .looked_into
+            .as_ref()
+            .is_some_and(|looked_into| self.containers.filled(&looked_into.ref_key).is_some())
+    }
+
     /// The list of the container looked into, if any.
     pub fn quick_loot(&self) -> Option<QuickLootSnapshot<'_>> {
         let looked_into = self.quick_loot.looked_into.as_ref()?;
@@ -482,6 +490,25 @@ mod tests {
         sim.set_aimed_container(Some(aimed(BIN_REF, UNKNOWN_BASE)));
 
         assert!(sim.quick_loot().is_none());
+        assert!(!sim.quick_loot_shown());
+    }
+
+    #[test]
+    fn a_list_shows_while_a_container_with_a_record_is_looked_into_also_when_empty() {
+        let mut sim = world_with_bin();
+        assert!(!sim.quick_loot_shown());
+
+        sim.set_aimed_container(Some(aimed(BIN_REF, BIN)));
+        assert!(sim.quick_loot_shown());
+        sim.take_selected(BIN_REF).unwrap();
+        sim.take_selected(BIN_REF).unwrap();
+        assert!(
+            sim.quick_loot_shown(),
+            "an emptied container keeps its list"
+        );
+
+        sim.set_aimed_container(None);
+        assert!(!sim.quick_loot_shown());
     }
 
     #[test]
