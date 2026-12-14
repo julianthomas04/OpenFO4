@@ -1328,9 +1328,7 @@ pub(super) mod tests {
     #[test]
     fn the_measured_backdrop_lands_on_the_measured_interior_the_way_the_engine_blends() {
         const TOLERANCE_LEVELS: f32 = 4.0;
-        let tint = MEASURED
-            .hud_colour
-            .map(|channel| f32::from(channel) / 255.0);
+        let tint = MEASURED.hud_colour.map(srgb_to_linear);
         for end in 0..2 {
             let scene = MEASURED.scene.map(|range| range[end]);
             let shown = on_screen(OBSERVED.backdrop, tint, scene);
@@ -1349,9 +1347,7 @@ pub(super) mod tests {
 
     #[test]
     fn the_rejected_srgb_space_fit_would_miss_the_measured_interior_in_the_engine() {
-        let tint = MEASURED
-            .hud_colour
-            .map(|channel| f32::from(channel) / 255.0);
+        let tint = MEASURED.hud_colour.map(srgb_to_linear);
         let rejected = BackdropLook {
             colour: [12, 56, 11],
             alpha: 0.68,
