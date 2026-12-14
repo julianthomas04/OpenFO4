@@ -11,7 +11,7 @@ use self::pass_sleep_state::PassSleepState;
 use super::bake::{BakedCellColliders, CachedShape, RagdollBake, ShapeKey};
 use super::carry::{ReleaseReason, THROW_MAX_SPEED};
 use super::collider_user_data::{
-    ColliderTag, pack_grid, pack_path, pack_ref, unpack_path, unpack_ref,
+    ColliderTag, REF_BITS, pack_grid, pack_path, pack_ref, unpack_path, unpack_ref,
 };
 use super::collision::{CellColliderBatch, ObjectColliderGroup, Placement, TerrainCollision};
 use super::commands::KinematicPose;
@@ -1404,6 +1404,39 @@ impl PhysicsContext {
         }
         self.dirty = true;
         Some(grid)
+    }
+
+    /// Takes every body and collider of the reference `ref_key` out of the registered cell
+    /// `grid` (a reference a script disabled): its moving or pinned body, the kinematic bodies of
+    /// its animated parts and its static colliders, found by the reference bits of their
+    /// `user_data`. Bodies that rested on it wake. True when anything was removed.
+    pub fn remove_ref_colliders(&mut self, grid: CellGrid, ref_key: &str) -> bool {
+        let entity = refr_entity_id(ref_key);
+        let mut removed = self.remove_ref(entity).is_some();
+        removed |= self.kinematic.remove_entity(&mut self.world, grid, entity);
+        let ref_bits = self.pack_ref_key(Some(ref_key));
+        if ref_bits != 0
+            && let Some(handles) = self.cell_colliders.get_mut(&grid)
+        {
+            let world = &mut self.world;
+            let before = handles.len();
+            handles.retain(|&handle| {
+                let owned = world
+                    .colliders
+                    .get(handle)
+                    .is_some_and(|collider| collider.user_data & REF_BITS == ref_bits);
+                if owned {
+                    world.remove_collider(handle);
+                }
+                !owned
+            });
+            removed |= handles.len() < before;
+        }
+        if removed {
+            self.dirty = true;
+            self.wake_bodies_near_cell(grid);
+        }
+        removed
     }
 
     /// Apply a player shove to `handle` (at `point`, or through its centre of

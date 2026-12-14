@@ -1955,6 +1955,45 @@ mod item_removal {
     }
 
     #[test]
+    fn removing_a_reference_takes_its_collider_or_body_and_leaves_its_neighbour() {
+        for kind in [
+            Kind::Dynamic { mass: WIDGET_MASS },
+            Kind::Pinned,
+            Kind::Static,
+        ] {
+            let mut context = context_with(wake_context(), kind);
+            let colliders = context.collider_count();
+
+            assert!(context.remove_ref_colliders(GROUND_CELL, WIDGET_REF));
+
+            assert_eq!(context.collider_count(), colliders - 1);
+            assert!(!context.dyn_bodies.contains_key(&widget()));
+            assert!(!context.remove_ref_colliders(GROUND_CELL, WIDGET_REF));
+            assert!(!context.remove_ref_colliders(GROUND_CELL, UNPLACED_REF));
+        }
+    }
+
+    #[test]
+    fn a_removed_static_reference_comes_back_as_added_objects() {
+        let mut context = context_with(wake_context(), Kind::Static);
+        let colliders = context.collider_count();
+        context.remove_ref_colliders(GROUND_CELL, WIDGET_REF);
+        let (mut batch, baked) = widgets_of(Kind::Static);
+        batch.terrain = TerrainCollision::Absent;
+        for group in &mut batch.objects {
+            group
+                .placements
+                .retain(|placement| placement.ref_key.as_deref() == Some(WIDGET_REF));
+        }
+
+        context
+            .add_objects(GROUND_CELL, &batch, Some(&baked), &HashSet::new())
+            .unwrap();
+
+        assert_eq!(context.collider_count(), colliders);
+    }
+
+    #[test]
     fn a_cell_registered_again_with_the_skip_set_keeps_the_picked_up_body_gone() {
         let (batch, baked) = widgets_of(Kind::Dynamic { mass: WIDGET_MASS });
         let mut context = wake_context();

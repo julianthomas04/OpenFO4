@@ -175,6 +175,26 @@ impl KinematicBodies {
         true
     }
 
+    /// Despawns the bodies of one entity of the cell (a reference a script disabled); true if
+    /// any existed.
+    pub fn remove_entity(
+        &mut self,
+        world: &mut PhysicsWorld,
+        grid: CellGrid,
+        entity: EntityId,
+    ) -> bool {
+        let Some(parts) = self.by_entity.remove(&entity) else {
+            return false;
+        };
+        for part in parts {
+            world.remove_body(part.handle);
+        }
+        if let Some(owned) = self.by_cell.get_mut(&grid) {
+            owned.retain(|owned| *owned != entity);
+        }
+        true
+    }
+
     pub fn needs_step(&self) -> bool {
         self.steps_owed > 0
     }

@@ -493,6 +493,13 @@ impl SimWorld {
                     apply_collider_work(&mut self.physics, Deferred::AddObjects { grid, payload });
                 }
             }
+            SimCommand::RemoveRefColliders { grid, ref_key } => {
+                if self.defers_colliders() {
+                    self.pending_colliders.push_remove_ref(grid, ref_key);
+                } else {
+                    apply_collider_work(&mut self.physics, Deferred::RemoveRef { grid, ref_key });
+                }
+            }
             SimCommand::RemoveCellColliders { grid } => {
                 self.pending_colliders.cancel_add(grid);
                 let _span =
@@ -1200,6 +1207,13 @@ fn apply_collider_work(physics: &mut physics::PhysicsContext, work: Deferred<Cel
         Deferred::PhysicsCenter { grid, radius } => {
             let _span = tracing::trace_span!("sim_set_physics_center").entered();
             physics.set_physics_center(grid, radius);
+        }
+        Deferred::RemoveRef { grid, ref_key } => {
+            if !physics.remove_ref_colliders(grid, &ref_key) {
+                tracing::debug!(
+                    "sim: {ref_key} has no body or collider in cell {grid:?} to remove"
+                );
+            }
         }
     }
 }

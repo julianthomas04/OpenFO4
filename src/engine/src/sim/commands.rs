@@ -57,6 +57,10 @@ pub enum SimCommand {
         batch: Arc<CellColliderBatch>,
         baked: Option<BakedCellColliders>,
     },
+    /// Take every body and collider of one placed reference out of its registered cell (a script
+    /// disabled it). Takes the same defer branch as the adds, so it never overtakes the
+    /// registration that built them.
+    RemoveRefColliders { grid: CellGrid, ref_key: String },
     /// Drop every collider a cell registered (unload or LOD demotion). Also
     /// despawns any dynamic rigid bodies the cell owned.
     RemoveCellColliders { grid: CellGrid },
