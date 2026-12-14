@@ -59,6 +59,7 @@ pub mod menu;
 mod menu_frame;
 pub mod mouse_capture;
 pub mod navmesh_overlay;
+mod new_game;
 pub mod particles;
 pub mod perf_log;
 mod pick_settings;
@@ -66,6 +67,8 @@ pub mod pipboy;
 pub mod pipboy_capture;
 pub mod placed_light;
 pub mod post;
+mod quest_feedback;
+mod quest_panel;
 pub mod ragdoll_debug_panel;
 pub mod ragdoll_objects;
 mod ragdoll_sim_link;
@@ -254,6 +257,8 @@ use particles::CameraBasis;
 use pick_settings::PickSettings;
 use ragdoll_objects::RagdollObjects;
 use refraction::{RefractionFrameInputs, RefractionStage};
+use quest_feedback::QuestFeedback;
+use quest_panel::{QuestPanelState, quest_panel};
 use refusal_texts::{RefusalMessages, apply_each};
 use reveal_texture_check::{Draw, RevealTextureCheck};
 use rollover_prompt::RolloverPrompt;
@@ -736,6 +741,11 @@ pub struct State {
     too_heavy_text: Arc<str>,
     /// Turns the Pip-Boy's refusals into HUD message lines.
     refusal_messages: RefusalMessages,
+    /// Turns the quest notices into HUD message lines.
+    quest_feedback: QuestFeedback,
+    quest_panel: QuestPanelState,
+    /// Whether the new game began: its quests started and the quest debug commands ran.
+    new_game_begun: bool,
     /// The same catalog the sim holds, so the item prompt never goes through the Pip-Boy.
     pipboy_catalog: Arc<crate::sim::pipboy::PipBoyCatalog>,
     /// The prompt of the item aimed at, built once per aimed entity.
@@ -1927,6 +1937,7 @@ impl State {
             player_owners,
             refusal_texts,
             too_heavy_text,
+            quest_texts,
             walk_in,
             player_movement,
             buoyancy_table,
@@ -1983,9 +1994,11 @@ impl State {
         if !water_physics::test_plane_requested() {
             sim.set_water_query(Some(physics_query(water_world)));
         }
-        if start_mode == StartMode::Direct {
+        let new_game_begun = start_mode == StartMode::Direct;
+        if new_game_begun {
             sim.apply(SimCommand::SpawnPlayer { pos: start_pos });
             sim.set_fold_hold(true);
+            new_game::begin_new_game(&mut sim);
         }
         let mut audio = AudioSystem::open_default(
             Path::new(asset_server.asset_location()),
@@ -2180,6 +2193,9 @@ impl State {
             player_owners,
             too_heavy_text,
             refusal_messages: RefusalMessages::new(refusal_texts),
+            quest_feedback: QuestFeedback::new(quest_texts),
+            quest_panel: QuestPanelState::default(),
+            new_game_begun,
             pipboy_catalog,
             item_prompt_cache: ItemPromptCache::default(),
             aim_trace: aim_log::AimTrace::default(),
@@ -3524,6 +3540,14 @@ impl State {
                                     });
                             });
 
+                        egui::CollapsingHeader::new("Quests")
+                            .default_open(false)
+                            .show(ui, |ui| {
+                                let mut commands = Vec::new();
+                                quest_panel(ui, &mut self.quest_panel, &self.sim, &mut commands);
+                                self.quest_panel.run(&mut self.sim, commands);
+                            });
+
                         egui::CollapsingHeader::new("Lighting")
                             .default_open(false)
                             .show(ui, |ui| {
@@ -3952,9 +3976,11 @@ impl State {
         let dt = self.replay_frame(self.fps_utils.dt().unwrap_or(0.0));
         self.flow.tick(dt);
         self.sync_menu_video();
-        // Drained every frame, also in the menu, so the queue stays short until the HUD shows
-        // the notices.
-        drop(self.sim.drain_quest_notices());
+        // Drained every frame, also in the menu, so the queue stays short.
+        let quest_notices = self.sim.drain_quest_notices();
+        for line in self.quest_feedback.lines(quest_notices, &self.sim) {
+            self.hud.show_message(line);
+        }
         // Nothing is loaded and nothing simulates until the player picks a spawn.
         if self.flow.phase().shows_menu() {
             self.drive_pipboy_capture(dt);

@@ -18,6 +18,31 @@ Tracy can be used to profile the engine by building with the `tracy` feature.
 Each session writes a log to `<install>/logs/`, and only the most recent
 sessions are kept. `RUST_LOG` sets the filter.
 
+### Quests
+
+`OPENFO4_QUESTS` holds quest commands separated by `;`. They run once, right
+after the start-game quests started at the beginning of a new game, in the menu
+start as well as with `OPENFO4_SKIP_MENU`. A command that does not parse or that
+the quest system refuses is logged and the rest still run.
+
+```
+OPENFO4_QUESTS="start MQ102; setstage MQ102 10; showobjective MQ102 1; dump quests.json"
+```
+
+| Command | Effect |
+|---|---|
+| `start <quest>` | Starts the quest. |
+| `stop <quest>` | Stops the quest. |
+| `setstage <quest> <stage>` | Sets the current stage. |
+| `showobjective <quest> <index>` | Displays the objective. |
+| `completeobjective <quest> <index>` | Completes the objective. |
+| `dump <path>` | Writes the state of every quest that ran or changed as JSON. The path is the rest of the command, so it may hold spaces but no `;`. |
+
+A quest is named by editor id (any case) or by form key. The "Quests" section of
+the developer menu lists the quests that ran, and any quest whose editor id,
+name or form key matches the search. It shows stage, run state, objectives and
+alias fills, and has buttons for the same commands.
+
 ## Environment switches
 
 All environment switches start with `OPENFO4_`. An invalid value for an optional

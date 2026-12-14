@@ -6,6 +6,7 @@ use std::sync::Arc;
 use super::door_prompt::DoorPrompts;
 use super::item_feedback::load_too_heavy_text;
 use super::item_prompt::{ItemPrompts, PlayerOwners};
+use super::quest_feedback::QuestTexts;
 use super::refusal_texts;
 use super::{
     InteriorLightingCatalog, InteriorOption, MaterialBuoyancy, PlayerMovement, ResolvedTarget,
@@ -31,6 +32,7 @@ pub(super) struct StartupDbReads {
     pub player_owners: PlayerOwners,
     pub refusal_texts: HashMap<&'static str, Arc<str>>,
     pub too_heavy_text: Arc<str>,
+    pub quest_texts: QuestTexts,
     pub walk_in: WalkInTriggers,
     pub player_movement: PlayerMovement,
     pub buoyancy_table: Option<MaterialBuoyancy>,
@@ -74,6 +76,7 @@ impl StartupDbReads {
             player_owners,
             refusal_texts,
             too_heavy_text,
+            quest_texts: QuestTexts::load(&db),
             walk_in: State::build_walk_in(&db, entrance_distances),
             player_movement: Self::load_player_movement(db_path),
             buoyancy_table: material_buoyancy_table(db_path),

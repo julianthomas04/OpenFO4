@@ -62,10 +62,11 @@ pub use inventory_event::{InventoryEvent, ItemGrantError};
 pub use physics::pick::{PickClass, PickRay};
 pub use player::{CENTER_ABOVE_FEET, EyeHeights, EyeHeightsError, PlayerMovement};
 pub use quests::{
-    AliasError, AliasFillCause, AliasKey, AliasKind, AliasTarget, DeferredFill, FillFailure,
+    AliasError, AliasFillCause, AliasKey, AliasKind, AliasTarget, DebugCommandError,
+    DebugQuestCommand, DeferredFill, FillFailure,
     FormRef, GlobalError, InstanceGlobalError, LocationKey, NoScriptVariables, ObjectiveError,
     ObjectiveFlags, OwnerLookupError, QuestCommand, QuestError, QuestEvent, QuestEventRecord,
-    QuestKey, QuestNotice, QuestStateView, RefKey, RefScriptType, RefTypes, ResetError,
+    QuestKey, QuestNotice, QuestOverviewRow, QuestStateView, QuestTarget, RefKey, RefScriptType, RefTypes, ResetError,
     ResetOutcome, ResolveError, ScriptContext, ScriptObject, ScriptObjectEntry, ScriptRef,
     ScriptVariables, StageError, StartError, StartOutcome, StoryEvent, StoryEventCode, WorldFacts,
 };
@@ -658,7 +659,17 @@ impl SimWorld {
             self.pipboy.reject(pipboy::PipBoyActionError::Airborne);
             return;
         }
+        if matches!(action, pipboy::PipBoyAction::Open) {
+            self.refresh_pipboy_quests();
+        }
+        let toggled_quest = match &action {
+            pipboy::PipBoyAction::ToggleQuestTracked(id) => Some(id.clone()),
+            _ => None,
+        };
         let mut effects = self.pipboy.submit(action);
+        if let Some(id) = toggled_quest {
+            self.route_pipboy_tracking(&id);
+        }
         self.player.heal(effects.heal_hp);
         if let Some(stack) = effects.dropped.take() {
             self.inventory_events.push(InventoryEvent::Dropped {
