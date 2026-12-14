@@ -1014,6 +1014,9 @@ const NONE_PROPERTY: &str = "Cannot access property _ on a None object";
 const NONE_STRUCT: &str = "Cannot access member _ of a None struct";
 const NO_PROPERTY: &str = "The object has no property _";
 const NO_FUNCTION: &str = "Unable to call _ - the object has no such function";
+/// Registrations for custom and remote events with a None sender: the run attaches each script
+/// alone, so properties naming quests and aliases hold None.
+const NATIVE_FAILED: &str = "A native function failed";
 
 /// Fails when the errors grew past what was measured: the totals, and each class (a class not
 /// listed is a new one and fails).
@@ -1045,13 +1048,14 @@ fn every_installed_script_runs_on_init_without_panicking() {
     assert!(report.panics.is_empty(), "panics in {:?}", report.panics);
     assert_errors_within(
         &report,
-        177,
-        59,
+        219,
+        78,
         &[
             (NONE_CALL, 56),
             (NONE_ARRAY, 50),
             (NONE_PROPERTY, 44),
             (NONE_STRUCT, 14),
+            (NATIVE_FAILED, 42),
             (NO_PROPERTY, 11),
             (NO_FUNCTION, 2),
         ],
@@ -1067,8 +1071,8 @@ fn every_installed_script_runs_its_events_without_panicking() {
     assert!(report.panics.is_empty(), "panics in {:?}", report.panics);
     assert_errors_within(
         &report,
-        14_806,
-        1_184,
+        14_996,
+        1_230,
         &[
             (NONE_CALL, 11_823),
             (NONE_ARRAY, 1_516),
@@ -1076,6 +1080,7 @@ fn every_installed_script_runs_its_events_without_panicking() {
             (NO_FUNCTION, 239),
             (NONE_STRUCT, 201),
             (NO_PROPERTY, 195),
+            (NATIVE_FAILED, 190),
             ("Array index N is out of range for N elements", 136),
             ("Divide by zero", 8),
             ("Cannot change the state of a form without a script", 1),
