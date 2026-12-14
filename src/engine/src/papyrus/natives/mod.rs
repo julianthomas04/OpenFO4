@@ -74,25 +74,30 @@ pub(crate) struct NativeTable {
     entries: HashMap<(Name, Name), NativeFn>,
 }
 
+const STANDARD: [&[NativeEntry]; 6] = [
+    actor::NATIVES,
+    debug::NATIVES,
+    game::NATIVES,
+    object_reference::NATIVES,
+    script_object::NATIVES,
+    utility::NATIVES,
+];
+
+/// Every native the machine implements, across all files.
+pub(crate) fn standard_entries() -> impl Iterator<Item = &'static NativeEntry> {
+    STANDARD.into_iter().flatten()
+}
+
 impl NativeTable {
     pub fn standard() -> Self {
         let mut table = Self {
             entries: HashMap::new(),
         };
-        for slice in [
-            actor::NATIVES,
-            debug::NATIVES,
-            game::NATIVES,
-            object_reference::NATIVES,
-            script_object::NATIVES,
-            utility::NATIVES,
-        ] {
-            table.add(slice);
-        }
+        table.add(standard_entries());
         table
     }
 
-    pub fn add(&mut self, entries: &[NativeEntry]) {
+    pub fn add<'a>(&mut self, entries: impl IntoIterator<Item = &'a NativeEntry>) {
         for entry in entries {
             self.entries.insert(
                 (Name::new(entry.script), Name::new(entry.function)),
@@ -644,7 +649,6 @@ mod tests {
             ("ObjectReference", "PlayAnimation"),
             ("ObjectReference", "Enable"),
             ("ObjectReference", "Disable"),
-            ("ObjectReference", "IsEnabled"),
             ("ObjectReference", "IsDisabled"),
             ("ObjectReference", "GetLinkedRef"),
             ("ObjectReference", "BlockActivation"),

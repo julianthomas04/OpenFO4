@@ -23,6 +23,7 @@ use super::class::{FunctionDef, ScriptClass};
 use super::code::{Dest, Instr, Operand, Place};
 use super::library::{Library, LoadError};
 use super::name::Name;
+use super::natives::standard_entries;
 use super::pex::{PexFile, Value as PexValue};
 use super::properties::{PropertyInput, parse_properties};
 use super::scheduler::InstructionBudget;
@@ -503,6 +504,43 @@ fn collect_operands<'a>(
             count,
         } => operands.extend([array, index, count]),
     }
+}
+
+/// Every entry of the native table names a function its script declares `native`: an entry for
+/// a function the game implements in script (or does not declare) is never called.
+#[test]
+#[ignore = "needs a converted installation with assets/scripts (OPENFO4_INSTALL_DIR)"]
+fn every_native_table_entry_is_a_native_of_the_installed_script() {
+    let source = folder_source(scripts_dir());
+    let mut failures = Vec::new();
+
+    for entry in standard_entries() {
+        let qualified = format!("{}.{}", entry.script, entry.function);
+        let Some(bytes) = source(entry.script) else {
+            failures.push(format!("{qualified}: the script is not installed"));
+            continue;
+        };
+        let file = PexFile::parse(&bytes).unwrap_or_else(|error| panic!("{qualified}: {error}"));
+        let wanted = Name::new(entry.function);
+        let declared = file
+            .objects
+            .iter()
+            .flat_map(|object| &object.states)
+            .filter(|state| state.name.as_str().is_empty())
+            .flat_map(|state| &state.functions)
+            .find(|function| function.name == wanted);
+        match declared {
+            None => failures.push(format!("{qualified}: the script declares no such function")),
+            Some(function) if !function.is_native => {
+                failures.push(format!(
+                    "{qualified}: the script implements it, it is not native"
+                ));
+            }
+            Some(_) => {}
+        }
+    }
+
+    assert!(failures.is_empty(), "{failures:#?}");
 }
 
 #[test]

@@ -29,11 +29,6 @@ pub(super) const NATIVES: &[NativeEntry] = &[
     },
     NativeEntry {
         script: SCRIPT,
-        function: "IsEnabled",
-        call: is_enabled,
-    },
-    NativeEntry {
-        script: SCRIPT,
         function: "IsDisabled",
         call: is_disabled,
     },
@@ -107,27 +102,16 @@ fn set_enabled(call: &mut NativeCall<'_>, enabled: bool) -> Result<NativeOutcome
     Ok(done())
 }
 
-/// `bool IsEnabled()`
-fn is_enabled(call: &mut NativeCall<'_>) -> Result<NativeOutcome, NativeError> {
-    let enabled = enabled_now(call)?;
-    Ok(NativeOutcome::Return(Value::Bool(enabled)))
-}
-
-/// `bool IsDisabled()`
+/// `bool IsDisabled()`, counting an `Enable` or `Disable` made earlier in this run that the host
+/// has not applied yet. The game implements `IsEnabled` in script on top of it.
 fn is_disabled(call: &mut NativeCall<'_>) -> Result<NativeOutcome, NativeError> {
-    let enabled = enabled_now(call)?;
-    Ok(NativeOutcome::Return(Value::Bool(!enabled)))
-}
-
-/// Whether the self form is enabled, counting an `Enable` or `Disable` made earlier in this run
-/// that the host has not applied yet.
-fn enabled_now(call: &NativeCall<'_>) -> Result<bool, NativeError> {
     let form = call.self_identity()?;
     let pending = call.effects.iter().rev().find_map(|effect| match effect {
         ScriptEffect::SetEnabled { target, enabled } if *target == form => Some(*enabled),
         _ => None,
     });
-    Ok(pending.unwrap_or_else(|| call.host.is_enabled(&form)))
+    let enabled = pending.unwrap_or_else(|| call.host.is_enabled(&form));
+    Ok(NativeOutcome::Return(Value::Bool(!enabled)))
 }
 
 /// `ObjectReference GetLinkedRef(Keyword apKeyword = None)`
