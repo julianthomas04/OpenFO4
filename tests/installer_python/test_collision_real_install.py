@@ -239,5 +239,48 @@ class RealCompoundPlacementTests(unittest.TestCase):
         self.assertTrue(all("layer" in s for s in self.shapes[SCALED_SCOL]))
 
 
+MUSEUM = "meshes/architecture/unique/concordmuseum01.nif"
+MUSEUM_NODE = "ConcordMuseum01"
+# The museum's visual mesh (its BSTriShapes) spans these NIF-local bounds in game units.
+MUSEUM_VISUAL_BOUNDS = [(-923.5, 923.5), (-1401.0, 1304.0), (-259.5, 1233.0)]
+
+
+@unittest.skipUnless(os.environ.get("OPENFO4_FO4_PATH"), "OPENFO4_FO4_PATH names no Fallout 4 install.")
+class RealMuseumOfFreedomTests(unittest.TestCase):
+    """The Museum of Freedom in Concord: its walls are compressed meshes inside a compound, each placed by an instance
+    translation. Dropping that translation put them 704 units along y off the building."""
+
+    @classmethod
+    def setUpClass(cls):
+        data_dir = Path(os.environ["OPENFO4_FO4_PATH"]) / "Data"
+        nifs: Dict[str, bytes] = {}
+        for archive in MESH_ARCHIVES:
+            nifs.update(read_general_ba2_entries(data_dir / archive, {MUSEUM} - set(nifs)))
+        with tempfile.TemporaryDirectory() as folder:
+            nif = Path(folder) / "mesh.nif"
+            sidecar = Path(folder) / "mesh.col.json"
+            nif.write_bytes(nifs[MUSEUM])
+            worker.process_nif(nif, sidecar)
+            shapes = json.loads(sidecar.read_text())["shapes"]
+        cls.walls = [s for s in shapes if s["type"] == "trimesh" and s["node"] == MUSEUM_NODE]
+
+    def test_every_wall_mesh_lies_within_the_visual_building_and_carries_the_static_layer(self):
+        self.assertEqual(len(self.walls), 8)
+        for wall in self.walls:
+            with self.subTest(vertices=len(wall["vertices"])):
+                for (low, high), (visual_low, visual_high) in zip(nif_local_bounds([wall]), MUSEUM_VISUAL_BOUNDS):
+                    self.assertGreaterEqual(low, visual_low - 10.0)
+                    self.assertLessEqual(high, visual_high + 10.0)
+                self.assertEqual(wall.get("layer"), L_STATIC)
+
+    def test_the_largest_wall_mesh_spans_the_visual_building(self):
+        largest = max(self.walls, key=lambda wall: len(wall["vertices"]))
+        for axis, ((low, high), (visual_low, visual_high)) in enumerate(zip(nif_local_bounds([largest]),
+                                                                            MUSEUM_VISUAL_BOUNDS)):
+            with self.subTest(axis="xyz"[axis]):
+                self.assertAlmostEqual(low, visual_low, delta=8.0)
+                self.assertAlmostEqual(high, visual_high, delta=8.0)
+
+
 if __name__ == "__main__":
     unittest.main()
