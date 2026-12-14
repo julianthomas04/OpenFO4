@@ -4279,6 +4279,7 @@ impl State {
     fn apply_stream_teleport(&mut self, start: Vec3) {
         stream_settle::apply_teardown(&mut self.sim, self.streamer.take_sim_commands());
         self.walk_in.rearm();
+        self.hud.forget_quick_loot_placement();
         self.camera.eye = start;
         self.sim.apply(SimCommand::SpawnPlayer { pos: start });
     }

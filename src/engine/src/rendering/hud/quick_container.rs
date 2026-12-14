@@ -21,7 +21,8 @@
 //!   the upper bracket, the rows and the top of the background move down by the row clips' pitch
 //!   for every clip the list leaves empty; the lower bracket and the hint row stay. A list of one
 //!   stack, and a container emptied while looked into, keep the placement before them
-//!   ([`ListPlacement::rows_for`] says which cases are measured).
+//!   ([`ListPlacement::rows_for`] says which cases are measured), and a load forgets it
+//!   ([`QuickContainerWidget::forget_placement`]).
 //! - The hint row `ButtonHintBar_mc`: the hints of the widget's `new BSButtonHintData` literals,
 //!   laid out and greyed out by the shared button hint component ([`HintRowSpec`]); boot refuses
 //!   a layout that turns the bar's own brackets or background on.
@@ -872,6 +873,14 @@ impl QuickContainerWidget {
 
     pub fn items(&self) -> &[TextItem] {
         &self.items
+    }
+
+    /// Forgets the size the frame was laid out for, so the next list is placed as the first one.
+    /// Called on every load (another worldspace or an interior entered). Assumption, unmeasured:
+    /// that a load resets the frame; it is chosen so that a list never takes its place from a
+    /// container of a world left behind. Crossing exterior cells keeps it.
+    pub fn forget_placement(&mut self) {
+        self.placed = None;
     }
 
     /// Shows `view` (or nothing) on a framebuffer of `fb` pixels laid out by `layout`; true when
@@ -1855,6 +1864,21 @@ pub(super) mod tests {
             shift_for(&mut widget, OTHER_CONTAINER, &parts(1), 2),
             2.0 * pitch,
         );
+    }
+
+    #[test]
+    fn after_a_load_one_stack_is_placed_as_a_first_list_and_an_empty_one_as_another_container() {
+        let mut widget = widget();
+        let pitch = ROW_PITCH as f32;
+        assert_close(shift_for(&mut widget, CONTAINER, &parts(2), 1), 3.0 * pitch);
+        update(&mut widget, None);
+
+        widget.forget_placement();
+
+        assert_close(shift_for(&mut widget, CONTAINER, &parts(1), 2), 0.0);
+        update(&mut widget, None);
+        widget.forget_placement();
+        assert_close(shift_for(&mut widget, CONTAINER, &[], 3), 4.0 * pitch);
     }
 
     /// The installed movie resolves, and the placement it gives matches the original at 1280 x 720

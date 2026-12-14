@@ -604,6 +604,20 @@ impl HudRenderer {
         self.scene.install_art(art, markers);
     }
 
+    /// A load happened: see [`QuickContainerWidget::forget_placement`].
+    pub(in crate::rendering) fn forget_quick_loot_placement(&mut self) {
+        self.scene.quick_container.forget_placement();
+    }
+
+    fn create_vbuf(device: &wgpu::Device, verts: u64) -> wgpu::Buffer {
+        device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("hud_vbuf"),
+            size: verts * std::mem::size_of::<HudVertex>() as u64,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        })
+    }
+
     /// Advance animation and rebuild the retained vertex list from the
     /// snapshot. `activate` overrides the crosshair to the Activate state
     /// (door-aim, selected render-side); `aimed` is what to show of the aimed target, if any;
