@@ -503,3 +503,21 @@ fn a_randomized_counter_whose_minimum_exceeds_its_number_sends_on_every_nth_even
     assert_eq!(checks_until_send(&mut instance, 10), Some(2));
     assert_eq!(checks_until_send(&mut instance, 10), Some(2));
 }
+
+#[test]
+fn a_randomized_counter_with_a_minimum_below_one_draws_from_one_to_its_number() {
+    // `below(3)` answers 0 to 2 stand for the thresholds 1 to 3; a minimum of 0 must not widen it.
+    let script = ScriptedRandom::new(&[2, 0], &[]);
+    let mut instance = instance_drawing_from(&every_n_events(3, 0, true), &mut clips(), script);
+    tick(&mut instance, 0.1);
+    assert_eq!(checks_until_send(&mut instance, 10), Some(3));
+}
+
+#[test]
+fn a_counter_that_waits_for_no_events_sends_on_every_event() {
+    let file = every_n_events(0, 0, false);
+    let mut instance = instance_drawing_from(&file, &mut clips(), ScriptedRandom::silent());
+    tick(&mut instance, 0.1);
+    assert_eq!(checks_until_send(&mut instance, 10), Some(1));
+    assert_eq!(checks_until_send(&mut instance, 10), Some(1));
+}

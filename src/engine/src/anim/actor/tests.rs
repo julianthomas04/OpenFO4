@@ -327,6 +327,14 @@ fn actor_entered_by_transitions() -> Actor {
 }
 
 fn actor_of(roles: &[Role], behaviors: TestBehaviors) -> Result<Actor, AnimatorError> {
+    actor_seeded(roles, behaviors, 1)
+}
+
+fn actor_seeded(
+    roles: &[Role],
+    behaviors: TestBehaviors,
+    seed: u64,
+) -> Result<Actor, AnimatorError> {
     let subgraphs = roles
         .iter()
         .enumerate()
@@ -342,7 +350,7 @@ fn actor_of(roles: &[Role], behaviors: TestBehaviors) -> Result<Actor, AnimatorE
     let animator = ActorAnimator::new(
         compiled(&root_graph(), &mut TestBehaviors::default()),
         AnimatorAssets {
-            seed: 1,
+            seed,
             selector: SubgraphSelector::new(subgraphs),
             perspective: Perspective::First,
             actor_keywords: Vec::new(),
@@ -1137,4 +1145,37 @@ fn a_blended_draw_ends_when_the_weapon_graph_in_the_slot_is_ready() {
         ended.contains(&ActorEvent::HolsterStarted),
         "the chained draw ends once the weapon graph is ready: {ended:?}"
     );
+}
+
+/// An unarmed graph whose random-start machine plays `UnarmedIdle` or `UnarmedRun`, one of them
+/// drawn when the graph enters.
+fn coin_flip_graph() -> crate::anim::behavior::format::BehaviorFile {
+    let mut graph = Graph::new("Behaviors/Unarmed.hkx");
+    let idle_clip = graph.clip("IdleClip", "UnarmedIdle.hkt", "looping");
+    let run_clip = graph.clip("RunClip", "UnarmedRun.hkt", "looping");
+    let idle = graph.state("Idle", 0, idle_clip, vec![]);
+    let run = graph.state("Run", 1, run_clip, vec![]);
+    let machine = graph.machine("CoinFlip", &[idle, run], 0, vec![]);
+    graph.random_start_state(machine);
+    graph.file(machine)
+}
+
+/// The `Arm` x of the unarmed graph's drawn start in an actor seeded with `seed`.
+fn drawn_arm_x(seed: u64) -> f32 {
+    let behaviors = TestBehaviors::default().with(UNARMED, coin_flip_graph());
+    let mut actor = actor_seeded(&[Role::Mt], behaviors, seed).unwrap();
+    actor.idle(DT, &[]);
+    actor.arm_x()
+}
+
+#[test]
+fn the_seed_of_the_assets_decides_the_graphs_random_start() {
+    let seeds: Vec<u64> = (0..16).collect();
+    let drawn: Vec<f32> = seeds.iter().map(|&seed| drawn_arm_x(seed)).collect();
+    assert!(
+        drawn.contains(&UNARMED_IDLE) && drawn.contains(&UNARMED_RUN),
+        "{drawn:?}"
+    );
+    let again: Vec<f32> = seeds.iter().map(|&seed| drawn_arm_x(seed)).collect();
+    assert_eq!(again, drawn, "equal seeds draw equal starts");
 }

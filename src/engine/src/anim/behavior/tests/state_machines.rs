@@ -748,3 +748,24 @@ fn a_random_machine_whose_states_all_lack_probability_starts_in_its_start_state(
     let mut instance = instance_drawing_from(&file, &mut clips(), ScriptedRandom::silent());
     assert_eq!(tick(&mut instance, 0.0).path(), ["Active", "D"]);
 }
+
+#[test]
+fn a_draw_on_the_edge_between_two_weights_belongs_to_the_later_state() {
+    // Weights 1 and 1: A owns [0, 1) of the scaled draw, B [1, 2); 0.5 scales to exactly 1.
+    let file = fidget_machine(true, [1.0, 1.0, 0.0, 0.0]);
+    let mut instance = instance_drawing_from(&file, &mut clips(), ScriptedRandom::new(&[], &[0.5]));
+    assert_eq!(tick(&mut instance, 0.0).path(), ["Active", "B"]);
+}
+
+#[test]
+fn a_draw_that_rounding_leaves_past_every_weight_starts_the_last_weighted_state() {
+    // In f32, the largest draw scaled by 1.8 and reduced by 0.3 and 0.9 stays at the last weight 0.6.
+    let largest_unit = 1.0 - 1.0 / (1u32 << 24) as f32;
+    let file = fidget_machine(true, [0.3, 0.9, 0.6, 0.0]);
+    let mut instance = instance_drawing_from(
+        &file,
+        &mut clips(),
+        ScriptedRandom::new(&[], &[largest_unit]),
+    );
+    assert_eq!(tick(&mut instance, 0.0).path(), ["Active", "C"]);
+}
