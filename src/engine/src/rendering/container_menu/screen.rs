@@ -13,13 +13,13 @@ use super::hints::{EquipHint, HintInputs};
 use super::input::{ScreenAction, wheel_quantity_step, wheel_step};
 use super::layout::{ContainerMenuLayout, PaneLayout};
 use super::texts::caps_text;
-use crate::assets::pipboy_art::{ArtLibrary, FixedArt};
+use crate::assets::pipboy_art::{ArtLibrary, FixedArt, Icon};
 use crate::game_flow::WheelAccumulator;
 use crate::rendering::game_settings::SafeZone;
 use crate::rendering::pipboy::input::wheel_notches;
 use crate::rendering::pipboy::stage::StageFit;
 use crate::rendering::scaleform::art::{ArtCache, ArtCanvas};
-use crate::rendering::scaleform::entry_text::list_entry_text;
+use crate::rendering::scaleform::entry_text::{EntryFlags, list_entry_text};
 use crate::rendering::scaleform::fonts::PipBoyFonts;
 use crate::rendering::scaleform::hint_bar::HintBarLayout;
 use crate::rendering::scaleform::nav_input::NavInput;
@@ -220,9 +220,15 @@ impl ContainerMenuScreen {
                 button: MouseButton::Left,
                 ..
             } => {
-                if let Some(at) = self.pointer().filter(|_| snapshot.quantity.is_none()) {
-                    self.offer_to_headers(at, snapshot, actions);
-                    self.offer_to_lists(at, true, snapshot, actions);
+                match (self.pointer(), snapshot.quantity) {
+                    (Some(at), Some(_)) => {
+                        actions.extend(self.screen.quantity.click(at).map(ScreenAction::Quantity));
+                    }
+                    (Some(at), None) => {
+                        self.offer_to_headers(at, snapshot, actions);
+                        self.offer_to_lists(at, true, snapshot, actions);
+                    }
+                    (None, _) => {}
                 }
                 true
             }
@@ -350,6 +356,17 @@ impl ContainerMenuScreen {
         info.weight.paint(painter, &weight, self.tint);
         info.caps
             .paint(painter, &caps_text(snapshot.caps), self.tint);
+        if let Some(prompt) = snapshot.quantity {
+            let mut canvas = Canvas {
+                painter,
+                art: &mut self.art,
+                library: &self.art_library,
+                tint: self.tint,
+            };
+            self.screen
+                .quantity
+                .draw(painter, &mut canvas, &prompt.quantity, self.tint);
+        }
     }
 
     fn draw_pane(&mut self, painter: &Painter, snapshot: &ContainerMenuSnapshot<'_>, pane: Pane) {
@@ -361,6 +378,8 @@ impl ContainerMenuScreen {
             header,
             bracket,
             bar_clip,
+            icons,
+            icon_scales,
         } = screen.pane(pane);
         bracket.paint(painter, tint);
         let title = screen
@@ -393,6 +412,7 @@ impl ContainerMenuScreen {
         let stacks = snapshot.stacks(pane);
         let view = ListView::new(list, stacks.len()).bar_painted_by_rows();
         let state = self.lists[index(pane)];
+        let mut markers = Vec::new();
         state.paint(painter, tint, &view, |painter, row| {
             if let Some(colour) = list.bar_colour(row.selected, row.alpha, tint) {
                 let bar = translation(row.origin).then(bar_clip);
@@ -406,8 +426,32 @@ impl ContainerMenuScreen {
                 &stack.name,
                 stack.count,
             );
-            list.paint_text(painter, row, &shown);
+            let flags = EntryFlags {
+                legendary: stack.legendary,
+                favourite: stack.favourite.is_some(),
+                search: false,
+                equipped: stack.equipped,
+            };
+            markers.extend(icons.paint_row(painter, list, row, &shown, flags));
         });
+        for (icon, at, colour) in markers {
+            let Some(art) = marker_art(icon) else {
+                tracing::error!("the container screen has no art for the row marker {icon:?}");
+                continue;
+            };
+            let scale = icon_scales
+                .iter()
+                .find_map(|(scaled, scale)| (*scaled == icon).then_some(*scale))
+                .unwrap_or(Vec2::splat(1.0));
+            let matrix = Matrix {
+                a: scale.x,
+                d: scale.y,
+                tx: at.x,
+                ty: at.y,
+                ..Matrix::IDENTITY
+            };
+            canvas.draw_fixed_affine(art, 0, &matrix, colour);
+        }
         state.paint_arrows(&mut canvas, &view);
     }
 
@@ -433,6 +477,16 @@ impl ContainerMenuScreen {
             &hints,
             self.seconds_open,
         );
+    }
+}
+
+/// The container art of a row marker the entry decorations place. The tagged-for-search marker
+/// has no state behind it on this screen and is never asked for.
+fn marker_art(icon: Icon) -> Option<FixedArt> {
+    match icon {
+        Icon::Legendary => Some(FixedArt::ContainerLegendary),
+        Icon::Favourite => Some(FixedArt::ContainerFavourite),
+        _ => None,
     }
 }
 
@@ -551,9 +605,11 @@ mod tests {
             "Flux Gizmo (3)",
             "Quill Sprocket",
             "Zeta Coil (12)",
-            "37/210",
+            "37/210 (+1)",
             "120",
             "TAKE",
+            "TAKE ALL",
+            "STORE ALL JUNK",
             "EXIT",
         ] {
             assert!(
@@ -561,5 +617,24 @@ mod tests {
                 "{expected} in {shown:?}"
             );
         }
+
+        let mut asking = snapshot.clone();
+        let mut quantity = crate::sim::quantity::Quantity::new(container[1].id, 12, 1);
+        quantity.set(7);
+        asking.quantity = Some(crate::sim::container_menu::QuantityPrompt {
+            pane: Pane::Container,
+            quantity,
+        });
+        let mut frame = screen.paint_frame(Vec2::new(1280.0, 720.0), &asking, 10.0);
+        frame.output.textures_delta.clear();
+
+        let shown = texts(&frame.output);
+        for expected in ["QUANTITY", "7", "37/210 (+7)", "ACCEPT", "CANCEL"] {
+            assert!(
+                shown.iter().any(|text| text == expected),
+                "{expected} in {shown:?}"
+            );
+        }
+        assert!(!shown.iter().any(|text| text == "TAKE ALL"), "{shown:?}");
     }
 }

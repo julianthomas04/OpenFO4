@@ -289,6 +289,13 @@ pub enum FixedArt {
     ContainerHeaderArrow,
     /// The container screen's list entry border: the selection bar of a row.
     ContainerEntryBorder,
+    /// The container screen's row markers: a favourite stack and a legendary one.
+    ContainerFavourite,
+    ContainerLegendary,
+    /// The container screen's quantity menu: its side bracket, the right one is the same clip
+    /// mirrored, and its scroll bar's arrow, pointing right.
+    ContainerQuantityBracket,
+    ContainerScrollbarArrow,
 }
 
 impl FixedArt {
@@ -311,6 +318,10 @@ impl FixedArt {
                 FixedArt::ContainerScrollArrow,
                 FixedArt::ContainerHeaderArrow,
                 FixedArt::ContainerEntryBorder,
+                FixedArt::ContainerFavourite,
+                FixedArt::ContainerLegendary,
+                FixedArt::ContainerQuantityBracket,
+                FixedArt::ContainerScrollbarArrow,
             ])
     }
 
@@ -330,6 +341,10 @@ impl FixedArt {
             FixedArt::ContainerScrollArrow => "container/scroll_arrow".to_owned(),
             FixedArt::ContainerHeaderArrow => "container/header_arrow".to_owned(),
             FixedArt::ContainerEntryBorder => "container/entry_border".to_owned(),
+            FixedArt::ContainerFavourite => "container/favourite".to_owned(),
+            FixedArt::ContainerLegendary => "container/legendary".to_owned(),
+            FixedArt::ContainerQuantityBracket => "container/quantity_bracket".to_owned(),
+            FixedArt::ContainerScrollbarArrow => "container/scrollbar_arrow".to_owned(),
         }
     }
 }

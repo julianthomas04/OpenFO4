@@ -11,6 +11,7 @@ mod filters;
 mod hints;
 pub mod input;
 mod layout;
+mod quantity;
 mod screen;
 mod sounds;
 mod texts;

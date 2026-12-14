@@ -12,6 +12,8 @@ mod modal;
 mod native;
 mod quantity;
 
+pub(crate) use modal::authored_text;
+
 use std::sync::Arc;
 
 use egui::Pos2;

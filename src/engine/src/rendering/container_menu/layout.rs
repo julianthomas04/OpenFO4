@@ -8,10 +8,13 @@ use egui::{Rect, Vec2};
 
 use super::filters::{FilterKeys, Filters};
 use super::hints::{HintKeys, HintLayout};
+use super::quantity::{QuantityKeys, QuantityLayout};
 use super::sounds::{ScreenSounds, SoundKeys};
 use super::texts::{WeightText, WeightTextKeys};
-use crate::assets::pipboy_art::FixedArt;
-use crate::rendering::scaleform::entry_text::{CountSuffix, CountSuffixKeys};
+use crate::assets::pipboy_art::{FixedArt, Icon};
+use crate::rendering::scaleform::entry_text::{
+    CountSuffix, CountSuffixKeys, EntryIconKeys, EntryIcons, IconKeys, icon_keys,
+};
 use crate::rendering::scaleform::scaleform_text::{FieldSpec, TextAutoSize};
 use crate::rendering::scaleform::scrolling_list::{ListKeys, ListLayout, list_keys};
 use crate::rendering::scaleform::shapes::{OutlinedShape, Shade, glyph_shade, rect_of};
@@ -50,13 +53,43 @@ pub struct PaneKeys {
     pub header: HeaderKeys,
     /// The outline the pane's code measures its brackets from.
     pub bracket: ShapeKey,
+    /// The decorations of the pane's entry class.
+    pub icons: EntryIconKeys,
 }
 
 key_check_fields!(PaneKeys {
     list,
     header,
-    bracket
+    bracket,
+    icons
 });
+
+/// The space `ItemListEntry.SetEntryText` keeps between a decoration's centre and the next.
+const ICON_GAP: LiteralKey = LiteralKey::new(
+    MOVIE,
+    "ItemListEntry.SetEntryText#(FavoriteIcon_mc.width/2)+",
+    1,
+);
+/// The space it keeps between the text and the first decoration.
+const ICON_LEAD: LiteralKey = LiteralKey::new(
+    MOVIE,
+    "ItemListEntry.SetEntryText#(textField.getLineMetrics().width+textField.x)+",
+    1,
+);
+
+macro_rules! entry_icon_keys {
+    ($entry:literal, $legendary:literal, $favourite:literal, $search:literal) => {
+        EntryIconKeys {
+            text: TextKey::new(MOVIE, concat!("[", $entry, "]/textField")),
+            legendary: Some(icon_keys!(MOVIE, $legendary)),
+            favourite: Some(icon_keys!(MOVIE, $favourite)),
+            search: icon_keys!(MOVIE, $search),
+            equip: ShapeKey::new(MOVIE, concat!("[", $entry, "]/LeftIcon_mc/EquipIcon_mc/@1")),
+            gap: ICON_GAP,
+            lead: ICON_LEAD,
+        }
+    };
+}
 
 /// The weight and caps line under the player's pane: two fields, each on a shaded box.
 pub struct PlayerInfoKeys {
@@ -90,6 +123,7 @@ pub struct ContainerMenuKeys {
     pub count_suffix: CountSuffixKeys,
     pub hints: HintKeys,
     pub sounds: SoundKeys,
+    pub quantity: QuantityKeys,
 }
 
 key_check_fields!(ContainerMenuKeys {
@@ -107,6 +141,7 @@ key_check_fields!(ContainerMenuKeys {
     count_suffix,
     hints,
     sounds,
+    quantity,
 });
 
 macro_rules! menu_path {
@@ -152,6 +187,12 @@ pub static KEYS: ContainerMenuKeys = ContainerMenuKeys {
             MOVIE,
             menu_path!("PlayerInventory_mc/PlayerBracketBackground_mc/@1/@1"),
         ),
+        icons: entry_icon_keys!(
+            "PlayerListEntry",
+            "[PlayerListEntry]/LegendaryIcon_mc",
+            "[PlayerListEntry]/FavoriteIcon_mc",
+            "[PlayerListEntry]/TaggedForSearchIcon_mc"
+        ),
     },
     container: PaneKeys {
         list: list_keys!(
@@ -168,6 +209,12 @@ pub static KEYS: ContainerMenuKeys = ContainerMenuKeys {
         bracket: ShapeKey::new(
             MOVIE,
             menu_path!("ContainerInventory_mc/ContainerBracketBackground_mc/@1/@1"),
+        ),
+        icons: entry_icon_keys!(
+            "ContainerListEntry",
+            "[ContainerListEntry]/LegendaryIcon_mc",
+            "[ContainerListEntry]/FavoriteIcon_mc",
+            "[ContainerListEntry]/TaggedForSearchIcon_mc"
         ),
     },
     info: PlayerInfoKeys {
@@ -194,6 +241,7 @@ pub static KEYS: ContainerMenuKeys = ContainerMenuKeys {
     ),
     hints: HintKeys::of(MOVIE),
     sounds: SoundKeys::of(MOVIE),
+    quantity: QuantityKeys::of(MOVIE),
 };
 
 fn validate(layout: &UiLayout) -> Result<(), UiLayoutError> {
@@ -336,22 +384,38 @@ impl HeaderLayout {
 }
 
 /// One pane resolved.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub struct PaneLayout {
     pub list: ListLayout,
     pub header: HeaderLayout,
     pub bracket: OutlinedShape,
     /// The entry's `border` clip in entry space: where a row's selection bar art goes.
     pub bar_clip: Matrix,
+    /// The entry's text and decorations: the equipped square and the icons after the text.
+    pub icons: EntryIcons,
+    /// The scale each decoration clip draws its art at, by the icon it shows.
+    pub icon_scales: [(Icon, Vec2); 2],
 }
 
 impl PaneLayout {
     fn resolve(layout: &UiLayout, keys: &PaneKeys) -> Result<Self, UiLayoutError> {
+        let scale = |icon: Icon, clip: Option<&IconKeys>| -> Result<(Icon, Vec2), UiLayoutError> {
+            let clip = clip.ok_or_else(|| {
+                UiLayoutError::unresolved(MOVIE, keys.icons.text.path, "the entry lacks an icon")
+            })?;
+            let matrix = layout.get(&clip.clip)?.local.matrix;
+            Ok((icon, Vec2::new(matrix.a, matrix.d)))
+        };
         Ok(Self {
             list: ListLayout::resolve(layout, &keys.list)?,
             header: HeaderLayout::resolve(layout, &keys.header)?,
             bracket: OutlinedShape::resolve(layout, &keys.bracket)?,
             bar_clip: layout.get(&keys.list.entry_border_clip)?.local.matrix,
+            icons: EntryIcons::resolve(layout, &keys.icons)?,
+            icon_scales: [
+                scale(Icon::Legendary, keys.icons.legendary.as_ref())?,
+                scale(Icon::Favourite, keys.icons.favourite.as_ref())?,
+            ],
         })
     }
 }
@@ -378,6 +442,7 @@ pub struct ContainerMenuLayout {
     pub hints: HintLayout,
     /// The interface sounds by the editor ids the movie names.
     pub sounds: ScreenSounds<String>,
+    pub quantity: QuantityLayout,
 }
 
 impl ContainerMenuLayout {
@@ -390,10 +455,12 @@ impl ContainerMenuLayout {
                 "the stage does not start at the origin",
             ));
         }
+        let player = PaneLayout::resolve(layout, &KEYS.player)?;
+        let quantity = QuantityLayout::resolve(layout, &KEYS.quantity, &player.list.rules)?;
         Ok(Self {
             stage: Vec2::new(xmax, ymax),
             intro: MenuIntro::resolve(layout)?,
-            player: PaneLayout::resolve(layout, &KEYS.player)?,
+            player,
             container: PaneLayout::resolve(layout, &KEYS.container)?,
             info: PlayerInfoLayout {
                 weight: FieldSpec::resolve(layout, &KEYS.info.weight, TextAutoSize::None)?,
@@ -406,6 +473,7 @@ impl ContainerMenuLayout {
             count_suffix: KEYS.count_suffix.resolve(layout)?,
             hints: KEYS.hints.resolve(layout)?,
             sounds: KEYS.sounds.resolve(layout)?,
+            quantity,
         })
     }
 
