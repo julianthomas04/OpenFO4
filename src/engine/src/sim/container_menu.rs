@@ -470,8 +470,9 @@ impl SimWorld {
         .unwrap_or(false)
     }
 
-    /// Moves the focused pane on to the next sort mode its filter offers, keeping the selected
-    /// row. False while the quantity menu is open.
+    /// Moves the focused pane on to the next sort mode its filter offers. False while the quantity
+    /// menu is open. Assumption, unmeasured, pending vanilla capture: the selection keeps its row,
+    /// whichever stack the new order puts there.
     pub fn cycle_container_menu_sort(&mut self) -> bool {
         let filters = self.container_menu_rules.filters.clone();
         self.session_mut(|session| {
@@ -489,7 +490,9 @@ impl SimWorld {
 
     /// Asks to move the selected stack of the focused pane to the other side: a stack of more
     /// units than the movie's threshold opens the quantity menu, a smaller one moves whole (see
-    /// [`Self::move_container_menu_units`]). On `Err` nothing changed.
+    /// [`Self::move_container_menu_units`]). On `Err` nothing changed. Assumption, unmeasured,
+    /// pending vanilla capture: the quantity menu opens at the whole stack, as [`Quantity::new`]
+    /// opens it for the Pip-Boy.
     pub fn transfer_container_menu_selection(
         &mut self,
     ) -> Result<TransferOutcome, ContainerMenuError> {
@@ -555,8 +558,9 @@ impl SimWorld {
     /// stays and is logged, the others move. A container with its own take-all sound moves them
     /// with [`InventoryEvent::TakenAll`], whose sound is that one; else each is an ordinary take
     /// with its pick-up sound. Assumption, unmeasured, pending vanilla capture: the record's
-    /// sound stands for the stacks' own, and vanilla's confirmation (`sConfirmContainerTakeAll`)
-    /// is not asked; when vanilla asks it is not measured.
+    /// sound stands for the stacks' own, vanilla's confirmation (`sConfirmContainerTakeAll`)
+    /// is not asked, as when vanilla asks it is not measured, and a take all takes the stacks
+    /// the container pane's filter hides as well.
     pub fn take_all_from_container_menu(&mut self) -> Result<TakeAll, ContainerMenuError> {
         let session = self.open_session()?;
         if session.quantity.is_some() {
@@ -597,10 +601,11 @@ impl SimWorld {
 
     /// The equip hint's key. On the player's pane it equips the selected stack or takes it off,
     /// through the Pip-Boy's own action, and a refusal of the Pip-Boy changes nothing and is the
-    /// `Err`; on the container's pane it stores every junk stack the
-    /// player holds, each on its own as [`Self::take_all_from_container_menu`] takes. Assumption,
-    /// unmeasured, pending vanilla capture: the reading of the movie's `UpdateButtonHints`, which
-    /// labels the hint equip or unequip for the player's list and store all junk otherwise.
+    /// `Err`; on the container's pane it stores every junk stack the player holds, each on its own
+    /// as [`Self::take_all_from_container_menu`] takes. Assumption, unmeasured, pending vanilla
+    /// capture: the reading of the movie's `UpdateButtonHints`, which labels the hint equip or
+    /// unequip for the player's list and store all junk otherwise, and each stored junk stack is
+    /// its own [`InventoryEvent::Stored`], so each plays its own put-down sound.
     pub fn equip_or_store_in_container_menu(&mut self) -> Result<EquipOrStore, ContainerMenuError> {
         let session = self.open_session()?;
         if session.quantity.is_some() {
@@ -1522,6 +1527,102 @@ pub(crate) mod tests {
             Err(ContainerMenuError::NotEquippable),
             "the coil is no gear"
         );
+    }
+
+    #[test]
+    fn take_all_under_a_filter_takes_the_stacks_the_filter_hides_too() {
+        let mut sim = open_on(vec![entry(GIZMO, 1), entry(SPROCKET, 1), entry(PISTOL, 1)]);
+        sim.cycle_container_menu_filter(1);
+        assert_eq!(names(&sim, Pane::Container), [stack("Pistol", 1)]);
+
+        assert_eq!(sim.take_all_from_container_menu(), Ok(TakeAll { moved: 3 }));
+
+        assert!(sim.containers.filled(BIN_REF).unwrap().items.is_empty());
+        assert_eq!(
+            names(&sim, Pane::Player),
+            [
+                stack("Flux Gizmo", 1),
+                stack("Pistol", 1),
+                stack("Quill Sprocket", 1),
+                stack("Zeta Coil", 3)
+            ]
+        );
+    }
+
+    /// The bin holding one pistol, taken and equipped by the player.
+    fn holding_an_equipped_pistol(entries: Vec<ContainerEntry>) -> SimWorld {
+        let mut sim = open_on(entries);
+        sim.restore_units(PISTOL, 1).unwrap();
+        let pistol = sim
+            .pipboy
+            .inventory
+            .items
+            .iter()
+            .find(|stack| stack.form_key.as_deref() == Some(PISTOL))
+            .unwrap()
+            .id;
+        sim.apply_pipboy(PipBoyAction::Equip(pistol));
+        sim
+    }
+
+    fn pistols(inventory: &Inventory) -> Vec<(u32, bool)> {
+        inventory
+            .items
+            .iter()
+            .filter(|stack| stack.form_key.as_deref() == Some(PISTOL))
+            .map(|stack| (stack.count, stack.equipped))
+            .collect()
+    }
+
+    #[test]
+    fn storing_an_equipped_stack_whole_leaves_the_player_nothing_equipped() {
+        let mut sim = holding_an_equipped_pistol(vec![entry(GIZMO, 1)]);
+        sim.switch_container_menu_pane(Pane::Player);
+        assert_eq!(pistols(&sim.pipboy.inventory), [(1, true)]);
+
+        assert_eq!(
+            sim.transfer_container_menu_selection(),
+            moved(Transfer::Stored)
+        );
+
+        assert_eq!(pistols(&sim.pipboy.inventory), []);
+        assert!(sim.pipboy.inventory.items.iter().all(|item| !item.equipped));
+        assert_eq!(
+            pistols(sim.containers.filled(BIN_REF).unwrap()),
+            [(1, false)]
+        );
+    }
+
+    #[test]
+    fn a_taken_stack_joins_the_players_equipped_stack_of_its_record_as_a_pick_up_does() {
+        let mut sim = holding_an_equipped_pistol(vec![entry(PISTOL, 2)]);
+
+        assert_eq!(sim.transfer_container_menu_selection(), moved(Transfer::Took));
+
+        assert_eq!(pistols(&sim.pipboy.inventory), [(3, true)]);
+    }
+
+    #[test]
+    fn after_a_sort_change_the_selection_keeps_its_row_on_the_stack_now_there() {
+        let mut sim = open_on(vec![entry(GIZMO, 1), entry(PISTOL, 1), entry(SPROCKET, 1)]);
+        for (index, value) in [50, 1, 90].into_iter().enumerate() {
+            sim.containers.inventories_mut(BIN_REF).items[index].value = value;
+        }
+        sim.move_container_menu_selection(2);
+        let selected_name = |sim: &SimWorld| {
+            sim.container_menu()
+                .unwrap()
+                .selected_stack(Pane::Container)
+                .unwrap()
+                .name
+                .clone()
+        };
+        assert_eq!(selected_name(&sim), "Quill Sprocket");
+
+        assert!(sim.cycle_container_menu_sort());
+
+        assert_eq!(selected(&sim, Pane::Container), 2);
+        assert_eq!(selected_name(&sim), "Pistol");
     }
 
     #[test]
