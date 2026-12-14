@@ -12,11 +12,14 @@ use winit::event::{ElementState, MouseButton, WindowEvent};
 use super::hints::{EquipHint, HintInputs};
 use super::input::{ScreenAction, wheel_quantity_step, wheel_step};
 use super::layout::{ContainerMenuLayout, PaneLayout};
+use super::squash::SquashX;
 use super::texts::caps_text;
 use crate::assets::pipboy_art::{ArtLibrary, FixedArt, Icon};
 use crate::game_flow::WheelAccumulator;
 use crate::rendering::game_settings::SafeZone;
 use crate::rendering::pipboy::input::wheel_notches;
+use crate::rendering::pipboy::pages::inv::card::{self, CardArt, CardCanvas};
+use crate::rendering::pipboy::pages::inv::{card_model, counterpart};
 use crate::rendering::pipboy::stage::StageFit;
 use crate::rendering::scaleform::art::{ArtCache, ArtCanvas};
 use crate::rendering::scaleform::entry_text::{EntryFlags, list_entry_text};
@@ -33,6 +36,7 @@ use crate::ui_layout::{UiLayout, UiLayoutError};
 
 const LAYER_NAME: &str = "container-menu";
 const HINT_LAYER_NAME: &str = "container-menu-hints";
+const CARD_LAYER_NAME: &str = "container-menu-card";
 const PANES: [Pane; 2] = [Pane::Player, Pane::Container];
 /// The share of the window the stage is fitted to; see [`ContainerMenuScreen::fit`].
 const STAGE_FRACTION: f32 = 1.0;
@@ -43,6 +47,10 @@ fn layer() -> LayerId {
 
 fn hint_layer() -> LayerId {
     LayerId::new(Order::Foreground, Id::new(HINT_LAYER_NAME))
+}
+
+fn card_layer() -> LayerId {
+    LayerId::new(Order::Foreground, Id::new(CARD_LAYER_NAME))
 }
 
 /// One painted frame: the egui output and the fit it was laid out for.
@@ -72,6 +80,16 @@ impl ArtCanvas for Canvas<'_> {
         if let Some(sprite) = sprite {
             draw_sprite_affine(self.painter, sprite, scale, matrix, colour);
         }
+    }
+}
+
+impl CardArt for Canvas<'_> {
+    fn tint(&self) -> Color32 {
+        self.tint
+    }
+
+    fn draw_icon(&mut self, icon: Icon, at: Pos2, colour: Color32) {
+        self.draw_fixed_affine(FixedArt::Icon(icon), 0, &translation(at.to_vec2()), colour);
     }
 }
 
@@ -321,21 +339,22 @@ impl ContainerMenuScreen {
         let (offset, alpha) = self.screen.intro.at(seconds_open);
         self.art.set_scale(fit.scale);
         self.ctx.set_pixels_per_point(fit.scale);
-        self.ctx.set_transform_layer(
-            layer(),
-            TSTransform::from_translation(fit.origin_points() + offset),
-        );
+        let menu_transform = TSTransform::from_translation(fit.origin_points() + offset);
+        self.ctx.set_transform_layer(layer(), menu_transform);
+        self.ctx.set_transform_layer(card_layer(), menu_transform);
         let raw_input = RawInput {
             screen_rect: Some(fit.screen_rect_points(window_px)),
             ..RawInput::default()
         };
         let ctx = self.ctx.clone();
         let output = ctx.run_ui(raw_input, |_ui| {
-            let mut painter = ctx
-                .layer_painter(layer())
-                .with_clip_rect(Rect::from_min_size(Pos2::ZERO - offset, self.screen.stage));
+            let clip = Rect::from_min_size(Pos2::ZERO - offset, self.screen.stage);
+            let mut painter = ctx.layer_painter(layer()).with_clip_rect(clip);
             painter.multiply_opacity(alpha);
             self.draw(&painter, snapshot);
+            let mut card_painter = ctx.layer_painter(card_layer()).with_clip_rect(clip);
+            card_painter.multiply_opacity(alpha);
+            self.paint_card(&ctx, &card_painter, snapshot);
             self.paint_hints(&ctx, snapshot);
         });
         PaintedFrame { output, fit }
@@ -367,6 +386,59 @@ impl ContainerMenuScreen {
                 .quantity
                 .draw(painter, &mut canvas, &prompt.quantity, self.tint);
         }
+    }
+
+    /// Paints the item card of the focused pane's selected stack into the card's own layer, then
+    /// scales that layer along x as the constructor's `ItemCard_mc.scaleX` scales the card. The
+    /// card hides while the quantity menu is open, as `OpenQuantityMenu` hides it. Assumption,
+    /// unmeasured, pending vanilla capture: the card shows the focused pane's selection, the
+    /// direct reading of `UpdateItemDisplay`, and compares it with what the player has equipped,
+    /// as the Pip-Boy's card does.
+    fn paint_card(
+        &mut self,
+        ctx: &egui::Context,
+        painter: &Painter,
+        snapshot: &ContainerMenuSnapshot<'_>,
+    ) {
+        if snapshot.quantity.is_some() {
+            return;
+        }
+        let Some(stack) = snapshot.selected_stack(snapshot.focus) else {
+            return;
+        };
+        let from = ctx.graphics_mut(|graphics| graphics.entry(card_layer()).next_idx());
+        let inventory = snapshot.player_inventory;
+        let entries = card_model::entries(
+            stack,
+            counterpart(inventory, stack),
+            inventory,
+            snapshot.tagged_components,
+        );
+        let card = &self.screen.card;
+        let rules = &self.screen.pane(snapshot.focus).list.rules;
+        let placed = card::plan(painter, &self.layout, card, rules, &entries);
+        let mut canvas = Canvas {
+            painter,
+            art: &mut self.art,
+            library: &self.art_library,
+            tint: self.tint,
+        };
+        card::draw(
+            &mut CardCanvas {
+                painter,
+                layout: &self.layout,
+                art: &mut canvas,
+            },
+            card,
+            rules,
+            &entries,
+            &placed,
+        );
+        SquashX {
+            origin_x: card.anchor.x,
+            scale_x: self.screen.card_scale_x,
+        }
+        .apply(ctx, card_layer(), from);
     }
 
     fn draw_pane(&mut self, painter: &Painter, snapshot: &ContainerMenuSnapshot<'_>, pane: Pane) {
@@ -532,10 +604,10 @@ fn equip_hint(snapshot: &ContainerMenuSnapshot<'_>) -> EquipHint {
 mod tests {
     use super::*;
     use crate::sim::inventory::{
-        Inventory, InventoryCategory, InventoryItem, ItemDefinition, ItemDetails, ItemKind,
+        Inventory, InventoryCategory, ItemDefinition, ItemDetails, ItemKind,
     };
 
-    fn stacks(names: &[(&str, u32)]) -> Vec<InventoryItem> {
+    fn stacks(names: &[(&str, u32)]) -> Inventory {
         let mut inventory = Inventory::default();
         for (index, (name, count)) in names.iter().enumerate() {
             let definition = ItemDefinition {
@@ -550,7 +622,20 @@ mod tests {
             };
             inventory.add_units(&definition, *count).unwrap();
         }
-        inventory.items
+        inventory
+    }
+
+    /// How many glyph meshes a frame holds: the item card's texts, which its squash turned into
+    /// the meshes they are drawn as.
+    fn glyph_meshes(output: &egui::FullOutput) -> usize {
+        output
+            .shapes
+            .iter()
+            .filter(|clipped| {
+                matches!(&clipped.shape, egui::Shape::Mesh(mesh)
+                    if mesh.texture_id == egui::TextureId::default() && !mesh.is_empty())
+            })
+            .count()
     }
 
     fn texts(output: &egui::FullOutput) -> Vec<String> {
@@ -593,7 +678,7 @@ mod tests {
         let player = stacks(&[("Flux Gizmo", 3)]);
         let container = stacks(&[("Quill Sprocket", 1), ("Zeta Coil", 12)]);
         let snapshot =
-            ContainerMenuSnapshot::fixture("Test Bin", Pane::Container, &player, &container);
+            ContainerMenuSnapshot::fixture("Test Bin", Pane::Container, &player, &container.items);
 
         let mut frame = screen.paint_frame(Vec2::new(1280.0, 720.0), &snapshot, 10.0);
         frame.output.textures_delta.clear();
@@ -618,8 +703,10 @@ mod tests {
             );
         }
 
+        assert!(glyph_meshes(&frame.output) > 0, "the card shows its rows");
+
         let mut asking = snapshot.clone();
-        let mut quantity = crate::sim::quantity::Quantity::new(container[1].id, 12, 1);
+        let mut quantity = crate::sim::quantity::Quantity::new(container.items[1].id, 12, 1);
         quantity.set(7);
         asking.quantity = Some(crate::sim::container_menu::QuantityPrompt {
             pane: Pane::Container,
@@ -636,5 +723,6 @@ mod tests {
             );
         }
         assert!(!shown.iter().any(|text| text == "TAKE ALL"), "{shown:?}");
+        assert_eq!(glyph_meshes(&frame.output), 0, "the card hides");
     }
 }

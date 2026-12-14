@@ -14,6 +14,7 @@ mod layout;
 mod quantity;
 mod screen;
 mod sounds;
+mod squash;
 mod texts;
 
 use std::path::Path;

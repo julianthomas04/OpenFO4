@@ -182,6 +182,10 @@ pub struct ContainerMenuSnapshot<'a> {
     pub quantity: Option<QuantityPrompt>,
     /// Whether the player holds a junk stack.
     pub player_has_junk: bool,
+    /// What the player carries, which the item card compares and counts against.
+    pub player_inventory: &'a Inventory,
+    /// The components the player tagged for search.
+    pub tagged_components: &'a [String],
     pub caps: u32,
     pub carried_weight: f32,
     pub carry_capacity: f32,
@@ -218,7 +222,7 @@ impl<'a> ContainerMenuSnapshot<'a> {
     pub fn fixture(
         name: &'a str,
         focus: Pane,
-        player: &'a [InventoryItem],
+        player: &'a Inventory,
         container: &'a [InventoryItem],
     ) -> Self {
         let pane = PaneState {
@@ -232,10 +236,12 @@ impl<'a> ContainerMenuSnapshot<'a> {
             close_sound: None,
             take_all_sound: None,
             focus,
-            listed: [player.iter().collect(), container.iter().collect()],
+            listed: [player.items.iter().collect(), container.iter().collect()],
             panes: [pane; 2],
             quantity: None,
             player_has_junk: false,
+            player_inventory: player,
+            tagged_components: &[],
             caps: 120,
             carried_weight: 37.5,
             carry_capacity: 210.0,
@@ -381,6 +387,8 @@ impl SimWorld {
                 .items
                 .iter()
                 .any(|stack| stack.category == InventoryCategory::Junk),
+            player_inventory: inventory,
+            tagged_components: &self.pipboy.tagged_components,
             caps: self.pipboy.caps,
             carried_weight: inventory.carried_weight(),
             carry_capacity: self.pipboy.carry_capacity,

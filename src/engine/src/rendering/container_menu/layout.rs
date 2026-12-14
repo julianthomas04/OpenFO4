@@ -12,6 +12,7 @@ use super::quantity::{QuantityKeys, QuantityLayout};
 use super::sounds::{ScreenSounds, SoundKeys};
 use super::texts::{WeightText, WeightTextKeys};
 use crate::assets::pipboy_art::{FixedArt, Icon};
+use crate::rendering::pipboy::pages::inv::card_layout::{CardKeys, CardLayout};
 use crate::rendering::scaleform::entry_text::{
     CountSuffix, CountSuffixKeys, EntryIconKeys, EntryIcons, IconKeys, icon_keys,
 };
@@ -124,6 +125,9 @@ pub struct ContainerMenuKeys {
     pub hints: HintKeys,
     pub sounds: SoundKeys,
     pub quantity: QuantityKeys,
+    pub card: CardKeys,
+    /// The horizontal scale the constructor gives the card instance in code.
+    pub card_scale_x: LiteralKey,
 }
 
 key_check_fields!(ContainerMenuKeys {
@@ -142,6 +146,8 @@ key_check_fields!(ContainerMenuKeys {
     hints,
     sounds,
     quantity,
+    card,
+    card_scale_x,
 });
 
 macro_rules! menu_path {
@@ -242,6 +248,8 @@ pub static KEYS: ContainerMenuKeys = ContainerMenuKeys {
     hints: HintKeys::of(MOVIE),
     sounds: SoundKeys::of(MOVIE),
     quantity: QuantityKeys::of(MOVIE),
+    card: CardKeys::of(MOVIE, menu_path!("ItemCard_mc")),
+    card_scale_x: LiteralKey::new(MOVIE, "ContainerMenu.<init>#ItemCard_mc.scaleX=", 1),
 };
 
 fn validate(layout: &UiLayout) -> Result<(), UiLayoutError> {
@@ -443,6 +451,10 @@ pub struct ContainerMenuLayout {
     /// The interface sounds by the editor ids the movie names.
     pub sounds: ScreenSounds<String>,
     pub quantity: QuantityLayout,
+    /// The item card, drawn at its authored size and then scaled about its anchor by
+    /// `card_scale_x` along x alone.
+    pub card: CardLayout,
+    pub card_scale_x: f32,
 }
 
 impl ContainerMenuLayout {
@@ -474,6 +486,8 @@ impl ContainerMenuLayout {
             hints: KEYS.hints.resolve(layout)?,
             sounds: KEYS.sounds.resolve(layout)?,
             quantity,
+            card: CardLayout::resolve(layout, &KEYS.card)?,
+            card_scale_x: layout.lit_number(&KEYS.card_scale_x, 0)? as f32,
         })
     }
 
