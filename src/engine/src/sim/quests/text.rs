@@ -17,7 +17,8 @@ pub(crate) struct ResolvedText {
 /// The text of a global as quest text shows it: a whole value without a fraction.
 pub(crate) fn format_global(value: f32) -> String {
     if value.fract() == 0.0 && value.abs() < 1.0e9 {
-        format!("{value:.0}")
+        let whole = if value == 0.0 { 0.0 } else { value };
+        format!("{whole:.0}")
     } else {
         value.to_string()
     }
@@ -34,6 +35,12 @@ pub(crate) fn resolve_tokens(text: &str, values: &dyn TokenValues) -> ResolvedTe
             rest = after;
             break;
         };
+        // A `<` inside the brackets opens the real token; what stands before it is plain text.
+        if let Some(inner_open) = after[1..close].rfind('<') {
+            out.push_str(&after[..=inner_open]);
+            rest = &after[inner_open + 1..];
+            continue;
+        }
         let token = &after[..=close];
         match token_value(&token[1..token.len() - 1], values) {
             TokenOutcome::Value(value) => out.push_str(&value),
@@ -128,5 +135,12 @@ mod tests {
     fn a_whole_global_has_no_fraction() {
         assert_eq!(format_global(5.0), "5");
         assert_eq!(format_global(2.5), "2.5");
+    }
+
+    #[test]
+    fn a_stray_bracket_before_a_token_stays_text_and_the_token_resolves() {
+        let resolved = resolve_tokens("a < b <Global=Count> <<Global=Count>>", &Fixed);
+
+        assert_eq!(resolved.text, "a < b 3 <3>");
     }
 }

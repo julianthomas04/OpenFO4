@@ -2,6 +2,8 @@
 //! read, as plain rows. Which references are read is decided here; what they mean is decided by
 //! the quest simulation.
 
+use std::collections::HashMap;
+
 use rusqlite::Connection;
 
 use crate::assets::db::rows::{collect_rows, flag, narrow};
@@ -94,6 +96,8 @@ pub struct QuestWorldRows {
     pub npc_factions: Option<Vec<NpcFactionMembership>>,
     pub form_lists: Vec<FormListRow>,
     pub linked_refs: Option<Vec<LinkedRefRow>>,
+    /// The name of each NPC base and location by form key; a record without a name has none.
+    pub names: HashMap<String, String>,
 }
 
 /// The references a fill can find or a quest names: persistent references, placed actors, and
@@ -129,6 +133,7 @@ impl QuestWorldRows {
                 .placed_linked_refs_table_present
                 .then(|| load_linked_refs(conn))
                 .transpose()?,
+            names: load_names(conn)?,
         })
     }
 }
@@ -239,6 +244,20 @@ fn load_locations(conn: &Connection) -> anyhow::Result<Vec<LocationRow>> {
             })
         })
         .collect()
+}
+
+fn load_names(conn: &Connection) -> anyhow::Result<HashMap<String, String>> {
+    let rows = collect_rows(
+        conn,
+        "SELECT form_key, name FROM npcs UNION ALL SELECT form_key, name FROM locations",
+        |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?)),
+    )?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|(form_key, name)| {
+            Some((form_key, name.filter(|name| !name.trim().is_empty())?))
+        })
+        .collect())
 }
 
 fn load_npcs(conn: &Connection, schema: DbSchema) -> anyhow::Result<Vec<NpcRow>> {
@@ -402,6 +421,22 @@ mod tests {
         let persistent = &world.references[0];
         assert!(persistent.persistent && persistent.initially_hidden);
         assert_eq!(persistent.position, [1.0, 2.0, 3.0]);
+    }
+
+    #[test]
+    fn the_names_of_npcs_and_locations_are_read_and_a_blank_name_is_left_out() {
+        let world = rows(
+            "INSERT INTO npcs (form_key, name) VALUES ('0A:T.esm', 'Piper'), ('0B:T.esm', '  '), ('0C:T.esm', NULL);
+             INSERT INTO locations (form_key, name) VALUES ('1A:T.esm', 'Diamond City'), ('1B:T.esm', NULL);",
+        );
+
+        assert_eq!(
+            world.names,
+            HashMap::from([
+                ("0A:T.esm".to_owned(), "Piper".to_owned()),
+                ("1A:T.esm".to_owned(), "Diamond City".to_owned()),
+            ])
+        );
     }
 
     #[test]

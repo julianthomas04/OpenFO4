@@ -92,6 +92,8 @@ pub struct WorldFacts {
     form_lists: HashMap<String, Vec<String>>,
     /// `None` for a database without the linked reference table.
     linked_refs: Option<LinkedRefs>,
+    /// NPC base and location names by form key.
+    names: HashMap<String, String>,
 }
 
 impl WorldFacts {
@@ -135,6 +137,7 @@ impl WorldFacts {
                 }
                 by_reference
             }),
+            names: rows.names.clone(),
             ..Self::default()
         };
         for row in &rows.references {
@@ -237,6 +240,20 @@ impl WorldFacts {
                 }
             }
         }
+    }
+
+    /// The name of a location, if the data gives it one.
+    pub(crate) fn location_name(&self, location: &str) -> Option<&str> {
+        self.locations
+            .contains_key(location)
+            .then(|| self.names.get(location).map(String::as_str))
+            .flatten()
+    }
+
+    /// The name of a placed reference's base object, if known. Only NPC bases carry a name here.
+    pub(crate) fn reference_name(&self, reference: &str) -> Option<&str> {
+        let base = &self.references.get(reference)?.base;
+        self.names.get(base).map(String::as_str)
     }
 
     pub(crate) fn reference(&self, reference: &str) -> Option<&PlacedReference> {
@@ -349,7 +366,8 @@ impl WorldFacts {
         let links = self.linked_refs.as_ref()?;
         Some(links.get(reference).is_some_and(|links| {
             links.iter().any(|(link_keyword, link_target)| {
-                rules::link_keyword_matches(link_keyword.as_deref(), keyword) && link_target == target
+                rules::link_keyword_matches(link_keyword.as_deref(), keyword)
+                    && link_target == target
             })
         }))
     }

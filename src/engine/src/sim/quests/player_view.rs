@@ -1,7 +1,7 @@
 //! What the player can see of the quests: which quests count, their text, the Pip-Boy entries
 //! and the places the objectives point at.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use glam::Vec3;
 
@@ -9,6 +9,7 @@ use super::events::ObjectiveFlags;
 use super::facts::PLAYER_REF;
 use super::keys::{QuestKey, RefKey};
 use super::seam::QuestStateView;
+use super::state::{AliasContent, QuestState};
 use super::text::{ResolvedText, TokenValues, format_global, resolve_tokens};
 use crate::assets::db::quests::Quest;
 use crate::bethesda_space::position_to_engine;
@@ -30,11 +31,8 @@ pub struct QuestTarget {
     pub tracked: bool,
 }
 
-/// Whether the player can see the quest at all: it has a name and shows at least one of its
-/// objectives. To measure: vanilla's rule for announcing a quest and listing it in the Pip-Boy;
-/// check against quests with a name and no displayed objective (start-game quests) and against
-/// quests whose displayed objective has no text.
-pub(crate) fn visible_to_player(quest: &Quest, objectives: &BTreeMap<u16, ObjectiveFlags>) -> bool {
+/// Whether the quest has a name and shows at least one of its objectives.
+fn has_player_text(quest: &Quest, objectives: &BTreeMap<u16, ObjectiveFlags>) -> bool {
     let named = quest
         .name
         .as_deref()
@@ -45,10 +43,13 @@ pub(crate) fn visible_to_player(quest: &Quest, objectives: &BTreeMap<u16, Object
             .any(|(index, flags)| flags.displayed && quest.objectives.contains_key(index))
 }
 
-/// Whether the Pip-Boy lists the quest. To measure: that a stopped quest that completed or
-/// failed stays in the list, and that a quest that failed counts as completed there.
-fn listed_in_pipboy(quest: &Quest, view: &QuestStateView<'_>) -> bool {
-    (view.running || view.completed || view.failed) && visible_to_player(quest, view.objectives)
+/// Whether the player can see the quest: the HUD announces it and the Pip-Boy lists it. It has a
+/// name, shows at least one objective, and is running or ended. To measure: vanilla's rule for
+/// announcing and listing a quest; check against quests with a name and no displayed objective
+/// (start-game quests), quests whose displayed objective has no text, a stopped quest that
+/// completed or failed (listed here), and a failed quest (listed as completed).
+fn visible_to_player(quest: &Quest, view: &QuestStateView<'_>) -> bool {
+    (view.running || view.completed || view.failed) && has_player_text(quest, view.objectives)
 }
 
 /// The text of the latest log entry shown. To measure: "latest" is the highest stage with a
@@ -70,7 +71,7 @@ fn latest_log_text<'a>(quest: &'a Quest, view: &QuestStateView<'_>) -> Option<&'
 struct TokenSource<'a> {
     world: &'a SimWorld,
     quest: &'a Quest,
-    instance_globals: Option<&'a BTreeMap<String, f32>>,
+    state: Option<&'a QuestState>,
 }
 
 impl TokenValues for TokenSource<'_> {
@@ -79,29 +80,39 @@ impl TokenValues for TokenSource<'_> {
     fn global(&self, name: &str) -> Option<String> {
         let form_key = self.world.globals.lookup_key(name)?;
         let snapshot = self
-            .instance_globals
-            .and_then(|snapshots| snapshots.get(form_key).copied());
+            .state
+            .and_then(|state| state.instance_globals.get(form_key).copied());
         snapshot
             .or_else(|| self.world.global_value(form_key).ok())
             .map(format_global)
     }
 
-    /// The alias's display name where the data gives one. To measure: that vanilla shows it for
-    /// the alias token; without a reference name table the name of the filled reference is not
-    /// known.
+    /// The text of the alias: its display name message where the data gives one, else the name
+    /// of the location or reference it holds. To measure: that vanilla puts the display name
+    /// before the held name, and what a collection alias shows (here: nothing).
     fn alias(&self, name: &str) -> Option<String> {
-        self.quest
-            .aliases
-            .values()
-            .find(|alias| {
-                alias
-                    .name
-                    .as_deref()
-                    .is_some_and(|alias_name| alias_name.eq_ignore_ascii_case(name))
-            })?
-            .display_name
+        let alias = self.quest.aliases.values().find(|alias| {
+            alias
+                .name
+                .as_deref()
+                .is_some_and(|alias_name| alias_name.eq_ignore_ascii_case(name))
+        })?;
+        alias
+            .display_text
             .clone()
-            .filter(|text| !text.trim().is_empty())
+            .or_else(|| self.held_name(alias.alias_id))
+    }
+}
+
+impl TokenSource<'_> {
+    fn held_name(&self, alias_id: u32) -> Option<String> {
+        let facts = &self.world.world_facts;
+        let name = match self.state?.aliases.get(&alias_id)? {
+            AliasContent::Location(location) => facts.location_name(location.as_str()),
+            AliasContent::Ref(reference) => facts.reference_name(reference.key.as_str()),
+            AliasContent::Collection(_) => None,
+        };
+        name.map(str::to_owned)
     }
 }
 
@@ -115,10 +126,7 @@ impl SimWorld {
         let source = TokenSource {
             world: self,
             quest: record,
-            instance_globals: self
-                .quests
-                .known(quest)
-                .map(|(_, state)| &state.instance_globals),
+            state: self.quests.known(quest).map(|(_, state)| state),
         };
         let ResolvedText { text, unresolved } = resolve_tokens(text, &source);
         for token in unresolved {
@@ -134,7 +142,7 @@ impl SimWorld {
         self.quests
             .state_view(quest)
             .zip(self.quests.catalog().quest(quest.as_str()))
-            .is_some_and(|(view, record)| visible_to_player(record, view.objectives))
+            .is_some_and(|(view, record)| visible_to_player(record, &view))
     }
 
     /// The quest's name for the player, tokens resolved; `None` for a quest without one.
@@ -175,7 +183,7 @@ impl SimWorld {
             let Some(view) = self.quests.state_view(&key) else {
                 continue;
             };
-            if !view.running || !visible_to_player(record, view.objectives) {
+            if !view.running || !visible_to_player(record, &view) {
                 continue;
             }
             for (&objective, flags) in view.objectives {
@@ -207,6 +215,7 @@ impl SimWorld {
         let Some(objective) = record.objectives.get(&objective) else {
             return Vec::new();
         };
+        let mut seen = HashSet::new();
         objective
             .targets
             .iter()
@@ -218,6 +227,7 @@ impl SimWorld {
             })
             .flat_map(|content| content.references())
             .filter(|reference| reference.key.as_str() != PLAYER_REF)
+            .filter(|reference| seen.insert(reference.key.clone()))
             .filter_map(|reference| {
                 let [x, y, z] = self.world_facts.reference(reference.key.as_str())?.position;
                 Some((
@@ -258,7 +268,7 @@ impl SimWorld {
             .filter_map(|record| {
                 let key = QuestKey::new(record.form_key.as_str());
                 let view = self.quests.state_view(&key)?;
-                listed_in_pipboy(record, &view).then(|| self.pipboy_quest(&key, record, &view))
+                visible_to_player(record, &view).then(|| self.pipboy_quest(&key, record, &view))
             })
             .collect()
     }
@@ -308,7 +318,7 @@ mod tests {
 
     use super::*;
     use crate::assets::db::globals::GlobalTable;
-    use crate::assets::db::quest_world::{PlacedReferenceRow, QuestWorldRows};
+    use crate::assets::db::quest_world::{LocationRow, NpcRow, PlacedReferenceRow, QuestWorldRows};
     use crate::assets::db::quests::{AliasFill, ObjectiveTarget};
     use crate::sim::globals::GlobalStore;
     use crate::sim::pipboy::PipBoyAction;
@@ -350,25 +360,37 @@ mod tests {
         record
     }
 
+    fn row_at(form_key: &str, base: &str) -> PlacedReferenceRow {
+        PlacedReferenceRow {
+            form_key: form_key.into(),
+            base: base.into(),
+            cell: None,
+            persistent: true,
+            initially_hidden: false,
+            record_flags: Some(0),
+            position: [1.0, 2.0, 3.0],
+        }
+    }
+
     fn sim_with(quests: Vec<Quest>) -> SimWorld {
+        sim_with_rows(quests, QuestWorldRows::default())
+    }
+
+    fn sim_with_rows(quests: Vec<Quest>, extra: QuestWorldRows) -> SimWorld {
         let mut sim = SimWorld::new(
             PlayerMovement::default(),
             EyeHeights::default(),
             WorldClock::fixture(),
         );
         let catalog = catalog(quests);
-        let rows = QuestWorldRows {
-            references: vec![PlacedReferenceRow {
-                form_key: R1.into(),
-                base: "000C01:Test.esm".into(),
-                cell: None,
-                persistent: true,
-                initially_hidden: false,
-                record_flags: Some(0),
+        let mut rows = extra;
+        rows.references.insert(
+            0,
+            PlacedReferenceRow {
                 position: [100.0, 200.0, 300.0],
-            }],
-            ..QuestWorldRows::default()
-        };
+                ..row_at(R1, "000C01:Test.esm")
+            },
+        );
         sim.install_globals(GlobalStore::new(GlobalTable {
             values: HashMap::from([(COUNTER.to_owned(), 3.0)]),
             form_keys: HashMap::from([("TestCounter".to_owned(), COUNTER.to_owned())]),
@@ -392,7 +414,7 @@ mod tests {
     }
 
     #[test]
-    fn a_quest_is_visible_only_with_a_name_and_a_displayed_objective_it_has() {
+    fn a_quest_has_player_text_only_with_a_name_and_a_displayed_objective_it_has() {
         let mut named = named_quest();
         let displayed = BTreeMap::from([(
             OBJECTIVE,
@@ -410,13 +432,13 @@ mod tests {
             },
         )]);
 
-        assert!(visible_to_player(&named, &displayed));
-        assert!(!visible_to_player(&named, &hidden));
-        assert!(!visible_to_player(&named, &undefined));
+        assert!(has_player_text(&named, &displayed));
+        assert!(!has_player_text(&named, &hidden));
+        assert!(!has_player_text(&named, &undefined));
         named.name = Some("  ".into());
-        assert!(!visible_to_player(&named, &displayed));
+        assert!(!has_player_text(&named, &displayed));
         named.name = None;
-        assert!(!visible_to_player(&named, &displayed));
+        assert!(!has_player_text(&named, &displayed));
     }
 
     #[test]
@@ -559,13 +581,101 @@ mod tests {
         let mut record = named_quest();
         let alias = record.aliases.get_mut(&1).unwrap();
         alias.name = Some("Boss".into());
-        alias.display_name = Some("Kellogg".into());
+        alias.display_name = Some("01F68C:Test.esm".into());
+        alias.display_text = Some("Kellogg".into());
         let sim = sim_with(vec![record]);
 
         assert_eq!(
             sim.quest_objective_text(&qk(NAMED), OBJECTIVE).as_deref(),
             Some("Search Kellogg")
         );
+    }
+
+    #[test]
+    fn an_alias_token_resolves_to_the_name_of_the_location_the_alias_holds() {
+        const PLACE: &str = "000D01:Test.esm";
+        let mut record = with_alias(
+            named_quest(),
+            3,
+            AliasKind::Location,
+            0,
+            AliasFill::SpecificLocation {
+                location: PLACE.into(),
+            },
+        );
+        record.aliases.get_mut(&3).unwrap().name = Some("Place".into());
+        record.objectives.get_mut(&OBJECTIVE).unwrap().text = Some("Go to <Alias=Place>".into());
+        let rows = QuestWorldRows {
+            locations: vec![LocationRow {
+                form_key: PLACE.into(),
+                parent: None,
+                keywords: Vec::new(),
+            }],
+            names: HashMap::from([(PLACE.to_owned(), "Diamond City".to_owned())]),
+            ..QuestWorldRows::default()
+        };
+        let mut sim = sim_with_rows(vec![record], rows);
+        let objective = |sim: &SimWorld| sim.quest_objective_text(&qk(NAMED), OBJECTIVE);
+
+        assert_eq!(objective(&sim).as_deref(), Some("Go to <Alias=Place>"));
+        sim.quest_start(&qk(NAMED), &ScriptContext::without_scripts())
+            .unwrap();
+
+        assert_eq!(objective(&sim).as_deref(), Some("Go to Diamond City"));
+    }
+
+    #[test]
+    fn an_alias_token_resolves_to_the_name_of_the_actor_the_alias_holds() {
+        const ACTOR: &str = "000D02:Test.esm";
+        const NPC: &str = "000D03:Test.esm";
+        let mut record = with_alias(
+            named_quest(),
+            3,
+            AliasKind::Reference,
+            0,
+            AliasFill::Forced {
+                reference: ACTOR.into(),
+            },
+        );
+        record.aliases.get_mut(&3).unwrap().name = Some("Contact".into());
+        record.objectives.get_mut(&OBJECTIVE).unwrap().text = Some("Meet <Alias=Contact>".into());
+        let rows = QuestWorldRows {
+            references: vec![row_at(ACTOR, NPC)],
+            npcs: vec![NpcRow {
+                form_key: NPC.into(),
+                race: None,
+                voice_type: None,
+                flags: None,
+                template: None,
+                template_flags: None,
+                keywords: None,
+            }],
+            names: HashMap::from([(NPC.to_owned(), "Piper".to_owned())]),
+            ..QuestWorldRows::default()
+        };
+        let mut sim = sim_with_rows(vec![record], rows);
+
+        sim.quest_start(&qk(NAMED), &ScriptContext::without_scripts())
+            .unwrap();
+
+        assert_eq!(
+            sim.quest_objective_text(&qk(NAMED), OBJECTIVE).as_deref(),
+            Some("Meet Piper")
+        );
+    }
+
+    #[test]
+    fn a_stopped_or_never_started_quest_is_not_visible_to_the_player() {
+        let mut sim = sim_with(vec![named_quest()]);
+        let _ = sim.quest_set_objective_displayed(&qk(NAMED), i32::from(OBJECTIVE), true, false);
+        assert!(!sim.quest_visible_to_player(&qk(NAMED)));
+
+        start_and_show(&mut sim, i32::from(OBJECTIVE));
+        assert!(sim.quest_visible_to_player(&qk(NAMED)));
+
+        sim.quest_stop(&qk(NAMED), &ScriptContext::without_scripts())
+            .unwrap();
+        assert!(!sim.quest_visible_to_player(&qk(NAMED)));
     }
 
     #[test]

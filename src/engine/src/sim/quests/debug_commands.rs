@@ -47,13 +47,15 @@ pub enum DebugCommandError {
         command: &'static str,
         extra: String,
     },
-    #[error("{command}: {value:?} is not a whole number")]
+    #[error("{command}: {value:?} is not a whole number that fits in 32 bits")]
     NotANumber {
         command: &'static str,
         value: String,
     },
     #[error("no quest {0:?}, by editor id or form key")]
     UnknownQuest(String),
+    #[error("the quest system refused: {0}")]
+    Refused(String),
     #[error("cannot write the dump to {path}: {message}")]
     DumpFailed { path: String, message: String },
 }
@@ -176,7 +178,7 @@ impl SimWorld {
         }
     }
 
-    /// Runs one command. The quest operations log their own refusals, like any quest command.
+    /// Runs one command; a refusal by the quest system is an `Err`.
     pub fn run_quest_debug(
         &mut self,
         command: &DebugQuestCommand,
@@ -204,8 +206,8 @@ impl SimWorld {
             }
             DebugQuestCommand::Dump(path) => return self.write_quest_dump(path),
         };
-        self.apply_quest(&quest_command);
-        Ok(())
+        self.try_apply_quest(&quest_command)
+            .map_err(DebugCommandError::Refused)
     }
 
     fn debug_quest(&self, name: &str) -> Result<QuestKey, DebugCommandError> {

@@ -23,7 +23,8 @@ sessions are kept. `RUST_LOG` sets the filter.
 `OPENFO4_QUESTS` holds quest commands separated by `;`. They run once, right
 after the start-game quests started at the beginning of a new game, in the menu
 start as well as with `OPENFO4_SKIP_MENU`. A command that does not parse or that
-the quest system refuses is logged and the rest still run.
+the quest system refuses is logged and the rest still run. The developer menu shows
+the error of a refused command.
 
 ```
 OPENFO4_QUESTS="start MQ102; setstage MQ102 10; showobjective MQ102 1; dump quests.json"
@@ -36,12 +37,17 @@ OPENFO4_QUESTS="start MQ102; setstage MQ102 10; showobjective MQ102 1; dump ques
 | `setstage <quest> <stage>` | Sets the current stage. |
 | `showobjective <quest> <index>` | Displays the objective. |
 | `completeobjective <quest> <index>` | Completes the objective. |
-| `dump <path>` | Writes the state of every quest that ran or changed as JSON. The path is the rest of the command, so it may hold spaces but no `;`. |
+| `dump <path>` | Writes the state of every quest that ran or changed as JSON. The path is the rest of the command, so it may hold spaces but no `;`, and quotes are part of it. A relative path is relative to the game's working directory. |
 
 A quest is named by editor id (any case) or by form key. The "Quests" section of
 the developer menu lists the quests that ran, and any quest whose editor id,
 name or form key matches the search. It shows stage, run state, objectives and
 alias fills, and has buttons for the same commands.
+
+The HUD lines for quests take their leading words from the game settings
+`sQuestAddedText`, `sQuestCompletedText`, `sQuestFailed`, `sHUDStarted`,
+`sHUDCompleted` and `sHUDFailed`. A setting that is missing or blank is logged
+once and its lines show the text alone.
 
 ## Environment switches
 

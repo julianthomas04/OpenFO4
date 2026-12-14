@@ -275,6 +275,9 @@ pub struct Alias {
     pub force_into_alias: Option<u32>,
     /// Message form key.
     pub display_name: Option<String>,
+    /// What the display name message says: its title, else its body; `None` for an alias without
+    /// a display name and for a message the database lacks or leaves blank.
+    pub display_text: Option<String>,
     /// The marker count of a collection alias; `None` for the other kinds and for a collection without one.
     pub max_initial_fill: Option<u32>,
     pub forms: Vec<AliasForm>,
@@ -838,6 +841,7 @@ fn load_aliases(conn: &Connection, quests: &mut Quests) -> anyhow::Result<()> {
     let mut linked = load_linked_aliases(conn)?;
     let mut conditions =
         load_conditions::<i64>(conn, "quest_alias_conditions", "alias_row", "quest alias")?;
+    let message_texts = load_display_messages(conn)?;
     for mut row in read_alias_rows(conn)? {
         let label = format!("quest {} alias row {}", row.quest, row.id);
         let kind = AliasKind::parse(&row.kind, &label)?;
@@ -857,6 +861,11 @@ fn load_aliases(conn: &Connection, quests: &mut Quests) -> anyhow::Result<()> {
             fill,
             closest_to_alias: narrow_optional(row.closest_to_alias, "closest_to_alias", &label)?,
             force_into_alias: narrow_optional(row.force_into_alias, "force_into_alias", &label)?,
+            display_text: row
+                .display_name
+                .as_ref()
+                .and_then(|message| message_texts.get(message))
+                .cloned(),
             display_name: row.display_name,
             max_initial_fill: narrow_optional(row.max_initial_fill, "max_initial_fill", &label)?,
             forms: forms.remove(&row.id).unwrap_or_default(),
@@ -870,6 +879,28 @@ fn load_aliases(conn: &Connection, quests: &mut Quests) -> anyhow::Result<()> {
     reject_unclaimed(&forms, "quest alias forms", "alias")?;
     reject_unclaimed(&linked, "quest alias linked aliases", "alias")?;
     reject_unclaimed(&conditions, "quest alias conditions", "alias")
+}
+
+/// The text of every message an alias names as its display name, by message form key. The title
+/// is the name the message record gives; the body is only used where a message has no title.
+fn load_display_messages(conn: &Connection) -> anyhow::Result<HashMap<String, String>> {
+    let rows = collect_rows(
+        conn,
+        "SELECT form_key, title, body FROM messages \
+         WHERE form_key IN (SELECT display_name FROM quest_aliases WHERE display_name IS NOT NULL)",
+        |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, Option<String>>(1)?,
+                row.get::<_, Option<String>>(2)?,
+            ))
+        },
+    )?;
+    let present = |text: Option<String>| text.filter(|text| !text.trim().is_empty());
+    Ok(rows
+        .into_iter()
+        .filter_map(|(form_key, title, body)| Some((form_key, present(title).or(present(body))?)))
+        .collect())
 }
 
 fn load_alias_forms(conn: &Connection) -> anyhow::Result<HashMap<i64, Vec<AliasForm>>> {
@@ -1340,6 +1371,42 @@ mod tests {
             (AliasKind::Collection, Some(0), Some(4))
         );
         assert_eq!(catalog.alias("Q1", 10).unwrap().max_initial_fill, None);
+    }
+
+    #[test]
+    fn an_alias_display_name_message_gives_its_title_else_its_body() {
+        let aliases = [
+            ("MSG_TITLE", 1),
+            ("MSG_BODY", 2),
+            ("MSG_BLANK", 3),
+            ("MSG_MISSING", 4),
+        ]
+        .map(|(message, id)| {
+            format!(
+                "INSERT INTO quest_aliases (id, quest, alias_id, ord, kind, fill_type, display_name) \
+                 VALUES ({id}, 'Q1', {id}, {id}, 'reference', 'none', '{message}');"
+            )
+        })
+        .concat();
+        let catalog = catalog(&with_quest(&format!(
+            "{aliases}
+             INSERT INTO messages (form_key, title, body) VALUES
+                 ('MSG_TITLE', 'Gristle', 'Other'), ('MSG_BODY', NULL, 'Body text'),
+                 ('MSG_BLANK', '  ', NULL);"
+        )))
+        .unwrap();
+
+        let text = |alias_id| {
+            catalog
+                .alias("Q1", alias_id)
+                .unwrap()
+                .display_text
+                .as_deref()
+        };
+        assert_eq!(text(1), Some("Gristle"));
+        assert_eq!(text(2), Some("Body text"));
+        assert_eq!(text(3), None);
+        assert_eq!(text(4), None);
     }
 
     #[test]

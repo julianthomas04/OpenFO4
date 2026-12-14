@@ -39,8 +39,15 @@ pub enum QuestCommand {
 impl SimWorld {
     /// Runs the command through the same method a script would call; a refusal is logged.
     pub(crate) fn apply_quest(&mut self, command: &QuestCommand) {
+        if let Err(error) = self.try_apply_quest(command) {
+            tracing::warn!("sim: quest command {command:?} refused: {error}");
+        }
+    }
+
+    /// Runs the command like [`Self::apply_quest`] and returns the refusal instead of logging it.
+    pub(crate) fn try_apply_quest(&mut self, command: &QuestCommand) -> Result<(), String> {
         let scripts = ScriptContext::without_scripts();
-        let result = match command {
+        match command {
             QuestCommand::Start(quest) => self
                 .quest_start(quest, &scripts)
                 .map(|_| ())
@@ -83,9 +90,6 @@ impl SimWorld {
             QuestCommand::CompleteQuest(quest) => self
                 .quest_complete_quest(quest, &scripts)
                 .map_err(error_text),
-        };
-        if let Err(error) = result {
-            tracing::warn!("sim: quest command {command:?} refused: {error}");
         }
     }
 }

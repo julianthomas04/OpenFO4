@@ -149,6 +149,7 @@ pub(super) fn with_alias(
             closest_to_alias: None,
             force_into_alias: None,
             display_name: None,
+            display_text: None,
             max_initial_fill: None,
             forms: Vec::new(),
             linked_aliases: Vec::new(),

@@ -7,22 +7,41 @@ use std::sync::Arc;
 use super::game_text::non_blank;
 use crate::assets::db::DbClient;
 use crate::sim::{ObjectiveFlags, QuestKey, QuestNotice, SimWorld};
+use crate::utils::warn_once;
 
-/// The game settings holding the words in front of a quest line. To measure: the names, and
-/// whether vanilla puts the words and the text on one line, on two lines or in a banner.
-const STARTED_SETTING: &str = "sQuestStarted";
-const COMPLETED_SETTING: &str = "sQuestCompleted";
-const FAILED_SETTING: &str = "sQuestFailed";
-const OBJECTIVE_COMPLETED_SETTING: &str = "sObjectiveCompleted";
-const OBJECTIVE_FAILED_SETTING: &str = "sObjectiveFailed";
+/// The kinds of HUD line a quest notice gives.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HudLine {
+    QuestStarted,
+    QuestCompleted,
+    QuestFailed,
+    ObjectiveShown,
+    ObjectiveCompleted,
+    ObjectiveFailed,
+}
+
+/// To measure in vanilla: which word the HUD shows before a quest or objective line, and whether
+/// the word and the text share one line, two lines or a banner. First reading: the quest lines
+/// take the quest words and the objective lines take the `sHUD` words.
+fn words_setting(line: HudLine) -> &'static str {
+    match line {
+        HudLine::QuestStarted => "sQuestAddedText",
+        HudLine::QuestCompleted => "sQuestCompletedText",
+        HudLine::QuestFailed => "sQuestFailed",
+        HudLine::ObjectiveShown => "sHUDStarted",
+        HudLine::ObjectiveCompleted => "sHUDCompleted",
+        HudLine::ObjectiveFailed => "sHUDFailed",
+    }
+}
 
 /// The words in front of each kind of line; a setting the database lacks leaves its line
-/// without them. A newly shown objective has none.
+/// without them.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct QuestTexts {
     started: Option<Arc<str>>,
     completed: Option<Arc<str>>,
     failed: Option<Arc<str>>,
+    objective_shown: Option<Arc<str>>,
     objective_completed: Option<Arc<str>>,
     objective_failed: Option<Arc<str>>,
 }
@@ -30,22 +49,56 @@ pub(super) struct QuestTexts {
 impl QuestTexts {
     pub(super) fn load(db: &DbClient) -> Self {
         let texts = Self {
-            started: read_setting(db, STARTED_SETTING),
-            completed: read_setting(db, COMPLETED_SETTING),
-            failed: read_setting(db, FAILED_SETTING),
-            objective_completed: read_setting(db, OBJECTIVE_COMPLETED_SETTING),
-            objective_failed: read_setting(db, OBJECTIVE_FAILED_SETTING),
+            started: read_setting(db, HudLine::QuestStarted),
+            completed: read_setting(db, HudLine::QuestCompleted),
+            failed: read_setting(db, HudLine::QuestFailed),
+            objective_shown: read_setting(db, HudLine::ObjectiveShown),
+            objective_completed: read_setting(db, HudLine::ObjectiveCompleted),
+            objective_failed: read_setting(db, HudLine::ObjectiveFailed),
         };
         tracing::info!("quests: HUD texts from game settings: {texts:?}");
         texts
     }
+
+    fn words(&self, line: HudLine) -> Option<&Arc<str>> {
+        match line {
+            HudLine::QuestStarted => &self.started,
+            HudLine::QuestCompleted => &self.completed,
+            HudLine::QuestFailed => &self.failed,
+            HudLine::ObjectiveShown => &self.objective_shown,
+            HudLine::ObjectiveCompleted => &self.objective_completed,
+            HudLine::ObjectiveFailed => &self.objective_failed,
+        }
+        .as_ref()
+    }
 }
 
-fn read_setting(db: &DbClient, name: &'static str) -> Option<Arc<str>> {
+fn read_setting(db: &DbClient, line: HudLine) -> Option<Arc<str>> {
+    let name = words_setting(line);
     match db.get_game_setting_string(name) {
-        Ok(text) => non_blank(text.as_deref()).map(Arc::from),
+        Ok(Some(text)) => {
+            let words = non_blank(Some(&text)).map(Arc::from);
+            if words.is_none() {
+                warn_once(&format!("quest HUD setting {name}"), || {
+                    format!("quests: game setting {name} is blank, {line:?} lines go without words")
+                });
+            }
+            words
+        }
+        Ok(None) => {
+            warn_once(&format!("quest HUD setting {name}"), || {
+                format!(
+                    "quests: game setting {name} does not exist, {line:?} lines go without words"
+                )
+            });
+            None
+        }
         Err(error) => {
-            tracing::warn!("quests: game setting {name} not read: {error:#}");
+            warn_once(&format!("quest HUD setting {name}"), || {
+                format!(
+                    "quests: game setting {name} not read, {line:?} lines go without words: {error:#}"
+                )
+            });
             None
         }
     }
@@ -117,16 +170,30 @@ impl QuestFeedback {
                         .unwrap_or_default();
                     self.announce(&quest, source, &mut lines);
                     if self.announced.contains(&quest) {
-                        self.objective_line(&quest, objective, (before, state), forced, source)
-                            .into_iter()
-                            .for_each(|line| lines.push(line));
+                        lines.extend(self.objective_line(
+                            &quest,
+                            objective,
+                            (before, state),
+                            forced,
+                            source,
+                        ));
                     }
                 }
                 QuestNotice::Completed { quest } => {
-                    Self::ended(&quest, self.texts.completed.as_ref(), source, &mut lines);
+                    Self::ended(
+                        &quest,
+                        self.texts.words(HudLine::QuestCompleted),
+                        source,
+                        &mut lines,
+                    );
                 }
                 QuestNotice::Failed { quest } => {
-                    Self::ended(&quest, self.texts.failed.as_ref(), source, &mut lines);
+                    Self::ended(
+                        &quest,
+                        self.texts.words(HudLine::QuestFailed),
+                        source,
+                        &mut lines,
+                    );
                 }
             }
         }
@@ -145,7 +212,7 @@ impl QuestFeedback {
         }
         self.announced.insert(quest.clone());
         if let Some(name) = source.name(quest) {
-            lines.push(line(self.texts.started.as_ref(), &name));
+            lines.push(line(self.texts.words(HudLine::QuestStarted), &name));
         }
     }
 
@@ -171,28 +238,29 @@ impl QuestFeedback {
         forced: bool,
         source: &dyn QuestTextSource,
     ) -> Option<Arc<str>> {
-        let words = if after.completed && !before.completed {
-            self.texts.objective_completed.as_ref()
+        let kind = if after.completed && !before.completed {
+            HudLine::ObjectiveCompleted
         } else if after.failed && !before.failed {
-            self.texts.objective_failed.as_ref()
+            HudLine::ObjectiveFailed
         } else if after.displayed
             && !after.completed
             && !after.failed
             && (!before.displayed || forced)
         {
-            None
+            HudLine::ObjectiveShown
         } else {
             return None;
         };
         let text = source.objective_text(quest, objective)?;
-        Some(line(words, &text))
+        Some(line(self.texts.words(kind), &text))
     }
 }
 
-/// The words, one space, the text; the text alone where the game setting has no words.
+/// The words, a colon, the text; the text alone where the game setting has no words. The game
+/// settings hold the words without punctuation.
 fn line(words: Option<&Arc<str>>, text: &str) -> Arc<str> {
     match words {
-        Some(words) => format!("{} {text}", words.trim_end()).into(),
+        Some(words) => format!("{}: {text}", words.trim_end().trim_end_matches(':')).into(),
         None => text.into(),
     }
 }
@@ -248,6 +316,7 @@ mod tests {
             started: words("Started:"),
             completed: words("Done:"),
             failed: words("Lost:"),
+            objective_shown: words("Shown"),
             objective_completed: words("Objective done:"),
             objective_failed: words("Objective lost:"),
         }
@@ -322,7 +391,7 @@ mod tests {
             as_text(&lines),
             [
                 "Started: Hearth",
-                "Find the key",
+                "Shown: Find the key",
                 "Objective done: Find the key"
             ]
         );
@@ -360,7 +429,7 @@ mod tests {
         );
         assert_eq!(
             as_text(&feedback.lines(vec![forced], &source)),
-            ["Find the key"]
+            ["Shown: Find the key"]
         );
     }
 
@@ -403,7 +472,7 @@ mod tests {
 
         let lines = feedback.lines(vec![objective(1, true, false, false)], &shown);
 
-        assert_eq!(as_text(&lines), ["Started: Hearth", "Find the key"]);
+        assert_eq!(as_text(&lines), ["Started: Hearth", "Shown: Find the key"]);
     }
 
     #[test]
@@ -414,7 +483,7 @@ mod tests {
 
         let lines = feedback.lines(vec![started(), objective(1, true, false, false)], &source);
 
-        assert_eq!(as_text(&lines), ["Started: Hearth", "Find the key"]);
+        assert_eq!(as_text(&lines), ["Started: Hearth", "Shown: Find the key"]);
     }
 
     #[test]
