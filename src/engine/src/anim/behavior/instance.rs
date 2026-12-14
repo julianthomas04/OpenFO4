@@ -11,7 +11,7 @@ use super::names::{EventId, NameTable, Value, VariableError, VariableId, Variabl
 use super::report::{GraphReport, Issue};
 use super::runtime::{
     ActiveClip, Annotation, Ctx, NodeData, NodeState, PendingSwap, SubGraph, TickScratch,
-    active_state_path, deactivate_unreached, generate, handle_event, visit,
+    active_state_path, active_state_tag, deactivate_unreached, generate, handle_event, visit,
 };
 use crate::anim::skeleton::Trs;
 use crate::random::{RandomSource, SplitMix64};
@@ -33,6 +33,9 @@ pub struct AnimOutput {
     pub graph_events: Vec<EventId>,
     /// Names of the dominant active states from the root state machine down.
     pub active_state_path: Vec<Arc<str>>,
+    /// The state the active `BSiStateTaggingGenerator` of the highest priority tags (`iState`);
+    /// `None` while none is active.
+    pub tagged_state: Option<i32>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -377,6 +380,7 @@ impl BehaviorInstance {
         ctx.scratch.pool.give(pose);
         out.active_state_path.clear();
         active_state_path(ctx.view(), root, &mut out.active_state_path);
+        out.tagged_state = active_state_tag(ctx.view()).map(|tag| tag.state);
         self.pass = ctx.pass;
         out.annotations.clear();
         std::mem::swap(&mut out.annotations, &mut self.scratch.annotations);

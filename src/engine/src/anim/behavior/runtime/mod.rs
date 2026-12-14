@@ -23,7 +23,7 @@ pub(super) use clip::ClipState;
 use clip::Crossed;
 pub(super) use pose_buf::{PoseBuf, PosePool};
 pub use query::ActiveClip;
-pub(super) use query::{View, active_clips, active_state_path};
+pub(super) use query::{View, active_clips, active_state_path, active_state_tag};
 pub(super) use swap::{PendingSwap, SubGraph, SwapState};
 
 /// A clip marker crossed this tick.
@@ -417,6 +417,7 @@ fn advance(ctx: &mut Ctx<'_>, id: NodeId, dt: f32) {
         }
         NodeKind::Wrapper {
             generator: Some(generator),
+            ..
         } => visit(ctx, *generator, dt),
         NodeKind::GraphSwap => swap::advance_swapped(ctx, id, dt),
         NodeKind::OffsetAnimation {
@@ -466,6 +467,7 @@ pub(super) fn handle_event(ctx: &mut Ctx<'_>, id: NodeId, event: EventId) {
         }
         NodeKind::Wrapper {
             generator: Some(generator),
+            ..
         }
         | NodeKind::OffsetAnimation {
             default: Some(generator),
@@ -514,6 +516,7 @@ fn set_phase(ctx: &mut Ctx<'_>, id: NodeId, phase: f32) {
         }
         | NodeKind::Wrapper {
             generator: Some(generator),
+            ..
         }
         | NodeKind::OffsetAnimation {
             default: Some(generator),
@@ -564,6 +567,7 @@ pub(super) fn generate(ctx: &mut Ctx<'_>, id: NodeId, out: &mut PoseBuf) {
         }
         | NodeKind::Wrapper {
             generator: Some(generator),
+            ..
         } => generate(ctx, *generator, out),
         NodeKind::ReferencePose => out.reference(rest),
         NodeKind::GraphSwap => swap::generate_swapped(ctx, id, out),

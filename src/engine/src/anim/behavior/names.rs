@@ -183,6 +183,16 @@ impl NameTable {
         self.variables.names.name(id.0)
     }
 
+    /// Every variable with its name, in id order.
+    pub fn variables(&self) -> impl Iterator<Item = (VariableId, &str)> {
+        self.variables
+            .names
+            .names
+            .iter()
+            .enumerate()
+            .map(|(index, name)| (VariableId(index as u32), name.as_str()))
+    }
+
     pub fn variable_type(&self, id: VariableId) -> VariableType {
         self.variables.types[id.0 as usize]
     }

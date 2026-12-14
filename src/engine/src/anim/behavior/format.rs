@@ -283,8 +283,10 @@ pub struct WrappedGeneratorFields {
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct DefaultGeneratorFields {
+pub struct StateTaggingFields {
     pub default_generator: Option<i32>,
+    pub i_state_to_set_as: i32,
+    pub i_priority_to_set_as: i32,
 }
 
 #[derive(Clone, Debug, Deserialize)]

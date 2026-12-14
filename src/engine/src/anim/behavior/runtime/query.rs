@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use super::{NodeData, NodeState, blender, state_machine};
 use crate::anim::behavior::format::PlaybackMode;
-use crate::anim::behavior::graph::{CompiledBehavior, NodeId, NodeKind};
+use crate::anim::behavior::graph::{CompiledBehavior, NodeId, NodeKind, StateTag};
 use crate::anim::pose_ops::AdditiveMode;
 
 /// The node states of one compiled behavior, read-only.
@@ -39,17 +39,16 @@ impl<'v> View<'v> {
 
     /// The generator a single-child generator passes through.
     fn inner(&self, id: NodeId) -> Option<(View<'v>, NodeId)> {
-        let inner = match self.kind(id) {
-            NodeKind::GraphSwap => return self.swapped(id),
-            NodeKind::ModifierGenerator { generator, .. } | NodeKind::Wrapper { generator } => {
-                *generator
-            }
-            NodeKind::OffsetAnimation { default, .. } | NodeKind::BoneSwitch { default, .. } => {
-                *default
-            }
-            NodeKind::CyclicBlendTransition { blender, .. } => *blender,
-            _ => None,
-        };
+        let inner =
+            match self.kind(id) {
+                NodeKind::GraphSwap => return self.swapped(id),
+                NodeKind::ModifierGenerator { generator, .. }
+                | NodeKind::Wrapper { generator, .. } => *generator,
+                NodeKind::OffsetAnimation { default, .. }
+                | NodeKind::BoneSwitch { default, .. } => *default,
+                NodeKind::CyclicBlendTransition { blender, .. } => *blender,
+                _ => None,
+            };
         inner.map(|inner| (*self, inner))
     }
 
@@ -187,4 +186,28 @@ pub(in crate::anim::behavior) fn active_clips(view: View<'_>, out: &mut Vec<Acti
             _ => {}
         }
     }
+}
+
+/// The tag of the highest priority among the active state tagging nodes of `view` and of every
+/// graph swapped into it; of equal priorities the first in node order.
+pub(in crate::anim::behavior) fn active_state_tag(view: View<'_>) -> Option<StateTag> {
+    let mut best: Option<StateTag> = None;
+    for (index, (node, state)) in view.behavior.nodes.iter().zip(view.states).enumerate() {
+        if !state.active {
+            continue;
+        }
+        let candidate = match &node.kind {
+            NodeKind::Wrapper { tag, .. } => *tag,
+            NodeKind::GraphSwap => view
+                .swapped(NodeId(index as u32))
+                .and_then(|(swapped, _)| active_state_tag(swapped)),
+            _ => None,
+        };
+        if let Some(candidate) = candidate
+            && best.is_none_or(|best| candidate.priority > best.priority)
+        {
+            best = Some(candidate);
+        }
+    }
+    best
 }

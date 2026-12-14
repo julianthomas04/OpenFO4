@@ -8,18 +8,19 @@ use super::super::format::{
     AssignVariablesModifierFields, BehaviorReferenceFields, BlendCurve, BlenderChildFields,
     BlenderGeneratorFields, BlendingEndMode, BlendingTransitionEffectFields,
     BoneSwitchBoneDataFields, BoneSwitchFields, BoneWeightArrayFields, ClipGeneratorFields,
-    CyclicBlendTransitionFields, DampingModifierFields, DefaultGeneratorFields, EffectEventMode,
+    CyclicBlendTransitionFields, DampingModifierFields, EffectEventMode,
     EvaluateExpressionModifierFields, EventDrivenModifierFields, EventEveryNEventsModifierFields,
     EventOnDeactivateModifierFields, EventOnFalseToTrueModifierFields,
     EventsFromRangeModifierFields, ExpressionConditionFields, ExpressionData,
     InterpValueModifierFields, IsActiveModifierFields, ManualSelectorFields,
     ModifierGeneratorFields, ModifierListFields, ModifyOnceModifierFields, OffsetAnimationFields,
     RawNode, RawTransition, StartStateMode, StateInfoFields, StateMachineFields,
-    TimerModifierFields, WrappedGeneratorFields,
+    StateTaggingFields, TimerModifierFields, WrappedGeneratorFields,
 };
 use super::super::graph::{
     BlenderChildNode, BlenderNode, BlendingEffectNode, ClipNode, EventRangeNode, ExpressionNode,
-    Node, NodeKind, SelectorNode, StartPolicy, StateMachineNode, StateNode, Transition, Trigger,
+    Node, NodeKind, SelectorNode, StartPolicy, StateMachineNode, StateNode, StateTag, Transition,
+    Trigger,
 };
 use super::super::names::{MaskId, ValueSlot, VariableId};
 use super::super::report::{Issue, NodeLabel};
@@ -252,12 +253,24 @@ impl Compiler<'_> {
             "DynamicAnimationTaggingGenerator" => {
                 let f: WrappedGeneratorFields = parse(fields)?;
                 let generator = scope.node(f.generator, issues);
-                (NodeKind::Wrapper { generator }, Vec::new())
+                (
+                    NodeKind::Wrapper {
+                        generator,
+                        tag: None,
+                    },
+                    Vec::new(),
+                )
             }
             "BSiStateTaggingGenerator" => {
-                let f: DefaultGeneratorFields = parse(fields)?;
-                let generator = scope.node(f.default_generator, issues);
-                (NodeKind::Wrapper { generator }, Vec::new())
+                let f: StateTaggingFields = parse(fields)?;
+                let kind = NodeKind::Wrapper {
+                    generator: scope.node(f.default_generator, issues),
+                    tag: Some(StateTag {
+                        state: f.i_state_to_set_as,
+                        priority: f.i_priority_to_set_as,
+                    }),
+                };
+                (kind, Vec::new())
             }
             "BSBoneSwitchGenerator" => {
                 let f: BoneSwitchFields = parse(fields)?;
@@ -306,7 +319,13 @@ impl Compiler<'_> {
             "hkbBehaviorReferenceGenerator" => {
                 let f: BehaviorReferenceFields = parse(fields)?;
                 let generator = self.compile_reference(scope, label, &f.behavior_name);
-                (NodeKind::Wrapper { generator }, Vec::new())
+                (
+                    NodeKind::Wrapper {
+                        generator,
+                        tag: None,
+                    },
+                    Vec::new(),
+                )
             }
             "hkbBlendingTransitionEffect" => {
                 blending_effect(&parse(fields)?, self.default_event_mode, issues)

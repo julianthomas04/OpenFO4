@@ -6,7 +6,7 @@ use super::format::{
     BlendCurve, EffectEventMode, EffectSelfTransitionMode, EventRangeMode, ExpressionEventMode,
     PlaybackMode,
 };
-use super::names::{EventId, MaskId, NameTable, ValueSlot, VariableId, VariableStore};
+use super::names::{EventId, MaskId, NameTable, Value, ValueSlot, VariableId, VariableStore};
 use super::report::{GraphReport, NodeLabel};
 use crate::anim::pose_ops::BoneWeights;
 use std::sync::Arc;
@@ -144,6 +144,13 @@ pub(super) struct ExpressionNode {
     pub event_mode: ExpressionEventMode,
 }
 
+/// A state an active node tags its actor with; of several active tags, the highest priority wins.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct StateTag {
+    pub state: i32,
+    pub priority: i32,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(super) struct EventRangeNode {
     pub upper_bound: f32,
@@ -169,9 +176,12 @@ pub(super) enum NodeKind {
         modifier: Option<NodeId>,
         generator: Option<NodeId>,
     },
-    /// A generator that passes its child through: animation tagging, or a resolved behavior reference.
+    /// A generator that passes its child through: animation or state tagging, or a resolved
+    /// behavior reference.
     Wrapper {
         generator: Option<NodeId>,
+        /// The state a `BSiStateTaggingGenerator` tags while it is active.
+        tag: Option<StateTag>,
     },
     ReferencePose,
     /// Filled at runtime with a separately compiled behavior; see `BehaviorInstance::swap_graph`.
@@ -350,7 +360,7 @@ impl NodeKind {
                 add("modifier", *modifier, Role::Modifier);
                 add("generator", *generator, Role::Generator);
             }
-            Self::Wrapper { generator } => add("generator", *generator, Role::Generator),
+            Self::Wrapper { generator, .. } => add("generator", *generator, Role::Generator),
             Self::OffsetAnimation {
                 default,
                 offset_clip,
@@ -606,6 +616,12 @@ pub struct CompiledBehavior {
 impl CompiledBehavior {
     pub fn names(&self) -> &NameTable {
         &self.names
+    }
+
+    /// The value the graph declares for the variable before anything writes it; `None` for an id
+    /// the graph has no slot for.
+    pub fn initial_value(&self, id: VariableId) -> Option<Value> {
+        self.initial_values.get_variable(id)
     }
 
     /// Load-time problems: unsupported classes, unknown names, expression errors and the like.

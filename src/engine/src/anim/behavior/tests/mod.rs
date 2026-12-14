@@ -8,6 +8,7 @@ mod playback;
 mod reporting;
 mod state_machines;
 mod swapping;
+mod tagging;
 
 use std::collections::HashMap;
 use std::sync::Arc;
