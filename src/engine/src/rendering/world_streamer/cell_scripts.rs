@@ -83,6 +83,11 @@ impl CellScripts {
 /// (a scan of every placed reference, 0.6 to 1.4 s) so no cell load waits for it; empty until then.
 pub(crate) type EnableIndex = Arc<OnceLock<EnableChildren>>;
 
+/// The script data of every persistent placed reference that carries scripts, interior and
+/// exterior, read once on the same startup thread after the enable-parent index; unset until
+/// then. Its `triggers` stay empty: a volume follows its reference's drawn cell.
+pub(crate) type PersistentScripts = Arc<OnceLock<Arc<CellScripts>>>;
+
 /// A scripted reference's cell came into the world or left it.
 pub(crate) enum ScriptCellEvent {
     /// A full-detail cell was promoted: its references are drawn.
@@ -149,11 +154,13 @@ pub(crate) fn is_enabled(overlay: &HashMap<String, bool>, obj: &PlacedObject) ->
 }
 
 /// The worker side of the script data: whether the database has it, the enable overlay, the
-/// enable-parent index, the compiled scripts read ahead for the machine and the trigger volumes.
+/// enable-parent index, the persistent references' script data, the compiled scripts read ahead
+/// for the machine and the trigger volumes.
 pub(crate) struct ScriptData {
     pub available: bool,
     pub overlay: EnableOverlay,
     pub enable_index: EnableIndex,
+    pub persistent: PersistentScripts,
     pub prefetch: Arc<ScriptPrefetch<InstalledScripts>>,
     triggers: TriggerShapes,
 }
@@ -168,6 +175,7 @@ impl ScriptData {
             available: db.scripts_available(),
             overlay: EnableOverlay::default(),
             enable_index: EnableIndex::default(),
+            persistent: PersistentScripts::default(),
             prefetch: Arc::new(ScriptPrefetch::new(InstalledScripts::new(asset_root))),
             triggers: TriggerShapes::new(asset_root, layers),
         }
@@ -194,6 +202,32 @@ impl ScriptData {
         }
     }
 
+    /// Reads the script data of every persistent placed reference that carries scripts into
+    /// `persistent`, reading their scripts ahead as a cell load does. A failed read is logged and
+    /// leaves the data empty: those references then attach only when their cell is drawn.
+    pub(crate) fn load_persistent(&self, db: &DbClient) {
+        let objects = db.get_scripted_persistent_objects().unwrap_or_else(|error| {
+            tracing::error!(
+                target: LOG_TARGET,
+                "the persistent references with scripts cannot be read ({error:#}); they attach only when their cell is drawn"
+            );
+            Vec::new()
+        });
+        let refs: Vec<&PlacedObject> = objects
+            .iter()
+            .filter(|obj| obj.form_key.is_some())
+            .collect();
+        let persistent = self.references(db, &refs);
+        tracing::info!(
+            target: LOG_TARGET,
+            "session start: {} persistent references with scripts read",
+            persistent.scripts.len()
+        );
+        if self.persistent.set(Arc::new(persistent)).is_err() {
+            tracing::warn!(target: LOG_TARGET, "the persistent references were read twice; the first read stays");
+        }
+    }
+
     /// The script data of a full-detail cell with these references; `None` without script
     /// tables. A failed read leaves the part empty and is logged: the cell still loads.
     pub(crate) fn cell<'a>(
@@ -204,8 +238,25 @@ impl ScriptData {
         if !self.available {
             return None;
         }
-        let enable_state = self.overlay.snapshot();
         let refs: Vec<&PlacedObject> = placements.filter(|obj| obj.form_key.is_some()).collect();
+        let mut cell = self.references(db, &refs);
+        let scripted: Vec<&PlacedObject> = refs
+            .iter()
+            .copied()
+            .filter(|obj| {
+                obj.form_key
+                    .as_deref()
+                    .is_some_and(|key| cell.scripts.contains_key(key))
+            })
+            .collect();
+        cell.triggers = self.triggers.volumes(db, &scripted);
+        Some(Arc::new(cell))
+    }
+
+    /// Everything but the trigger volumes for these references (each with a key): their
+    /// scripts, read ahead, their links and how the player meets them.
+    fn references(&self, db: &DbClient, refs: &[&PlacedObject]) -> CellScripts {
+        let enable_state = self.overlay.snapshot();
         let owners: Vec<ScriptOwner<'_>> = refs
             .iter()
             .filter_map(|obj| {
@@ -220,7 +271,7 @@ impl ScriptData {
             .filter_map(|obj| obj.form_key.as_deref())
             .collect();
         let scripts = db.get_ref_scripts(&owners).unwrap_or_else(|error| {
-            tracing::error!(target: LOG_TARGET, "the scripts of a cell cannot be read ({error:#}); its references run none");
+            tracing::error!(target: LOG_TARGET, "the scripts of placed references cannot be read ({error:#}); those references run none");
             HashMap::new()
         });
         self.prefetch.read_ahead(
@@ -231,14 +282,14 @@ impl ScriptData {
             SCRIPT_REACH,
         );
         let linked = db.get_linked_refs(&keys).unwrap_or_else(|error| {
-            tracing::error!(target: LOG_TARGET, "the linked references of a cell cannot be read ({error:#}); GetLinkedRef finds none");
+            tracing::error!(target: LOG_TARGET, "the linked references of placed references cannot be read ({error:#}); GetLinkedRef finds none of theirs");
             HashMap::new()
         });
         let mut bases: Vec<&str> = owners.iter().map(|owner| owner.base).collect();
         bases.sort_unstable();
         bases.dedup();
         let record_types = db.get_record_types(&bases).unwrap_or_else(|error| {
-            tracing::error!(target: LOG_TARGET, "the base record types of a cell cannot be read ({error:#}); its scripted references are activated only where the engine has a default action");
+            tracing::error!(target: LOG_TARGET, "the base record types of placed references cannot be read ({error:#}); their scripted ones are activated only where the engine has a default action");
             HashMap::new()
         });
         let placements = refs
@@ -257,23 +308,13 @@ impl ScriptData {
                 })
             })
             .collect();
-        let scripted: Vec<&PlacedObject> = refs
-            .iter()
-            .copied()
-            .filter(|obj| {
-                obj.form_key
-                    .as_deref()
-                    .is_some_and(|key| scripts.contains_key(key))
-            })
-            .collect();
-        let triggers = self.triggers.volumes(db, &scripted);
-        Some(Arc::new(CellScripts {
+        CellScripts {
             placements,
             scripts,
             linked,
             enable_state,
-            triggers,
-        }))
+            triggers: Vec::new(),
+        }
     }
 }
 
@@ -344,6 +385,29 @@ mod tests {
             .collect();
         assert_eq!(activated, [("LEVER", true), ("PISTOL", false)]);
         assert_eq!(cell.scripts.len(), 2);
+    }
+
+    #[test]
+    fn the_persistent_references_with_scripts_are_read_with_their_links_and_no_volumes() {
+        let db = crate::assets::db::test_support::database_with(&format!(
+            "{CELL}
+            {}
+            UPDATE placed_objects SET is_persistent = 1 WHERE form_key = 'LEVER';
+            INSERT INTO placed_linked_refs VALUES ('LEVER', 0, NULL, 'PISTOL');
+            INSERT INTO placed_primitives VALUES ('LEVER', 1, 100, 100, 100, 0, 0, 0, 0);",
+            crate::assets::db::test_support::PLACED_PRIMITIVES_TABLE
+        ));
+        let root = tempfile::tempdir().unwrap();
+        let data = ScriptData::new(&db, root.path());
+
+        data.load_persistent(&db);
+
+        let persistent = data.persistent.get().expect("the read is done");
+        let keys: Vec<&str> = persistent.scripts.keys().map(String::as_str).collect();
+        assert_eq!(keys, ["LEVER"]);
+        assert_eq!(persistent.linked["LEVER"][0].target, "PISTOL");
+        assert!(persistent.placements[0].activated);
+        assert!(persistent.triggers.is_empty());
     }
 
     #[test]

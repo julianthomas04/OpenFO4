@@ -107,7 +107,7 @@ pub(crate) use cell_scripts::ScriptData;
 #[cfg(test)]
 pub(crate) use cell_scripts::ScriptPlacement;
 pub(crate) use cell_scripts::{
-    CellScripts, EnableIndex, EnableOverlay, ScriptCellEvent, native_type_of,
+    CellScripts, EnableIndex, EnableOverlay, PersistentScripts, ScriptCellEvent, native_type_of,
 };
 pub(crate) use script_visibility::VisibilityError;
 mod effect_shapes;
@@ -3255,6 +3255,11 @@ impl WorldStreamer {
         Arc::clone(&self.worker_shared.scripts.enable_index)
     }
 
+    /// The persistent references' script data, once its background read finished.
+    pub(crate) fn persistent_scripts(&self) -> PersistentScripts {
+        Arc::clone(&self.worker_shared.scripts.persistent)
+    }
+
     /// The enable state scripts set this session, which every later cell load honours.
     pub(crate) fn enable_overlay(&self) -> EnableOverlay {
         self.worker_shared.scripts.overlay.clone()
@@ -4658,9 +4663,10 @@ impl WorldStreamer {
     }
 
     /// On a background thread, reads ahead the scripts every placed reference's scripts extend,
-    /// then the enable-parent index (see `EnableIndex`). Opens its own read-only connection from
-    /// the path; a spawn or open failure leaves the index empty, and Enable and Disable then reach
-    /// no children.
+    /// then the enable-parent index (see `EnableIndex`), then the persistent references' script
+    /// data (see `PersistentScripts`). Opens its own read-only connection from the path; a spawn
+    /// or open failure leaves both empty: Enable and Disable then reach no children, and
+    /// persistent references attach only when their cell is drawn.
     fn spawn_script_data_read(db_path: &str, shared: &Arc<WorkerShared>) {
         let shared = shared.clone();
         let db_path = db_path.to_string();
@@ -4670,8 +4676,11 @@ impl WorldStreamer {
                 crate::utils::lower_thread_priority();
                 shared.scripts.read_reference_scripts_ahead();
                 match DbClient::new(&db_path) {
-                    Ok(db) => shared.scripts.load_enable_index(&db),
-                    Err(e) => error!("enable-parent index: failed to open DB: {e}"),
+                    Ok(db) => {
+                        shared.scripts.load_enable_index(&db);
+                        shared.scripts.load_persistent(&db);
+                    }
+                    Err(e) => error!("script data: failed to open DB: {e}"),
                 }
             });
         if let Err(e) = spawned {

@@ -609,6 +609,15 @@ impl DbClient {
         scripts::enable_children(&self.conn)
     }
 
+    /// The persistent placed references that carry scripts, own or of their base form, in every
+    /// cell; empty without the script tables.
+    pub fn get_scripted_persistent_objects(&self) -> anyhow::Result<Vec<PlacedObject>> {
+        if !self.scripts_available() {
+            return Ok(Vec::new());
+        }
+        PlacedObject::get_scripted_persistent(&self.conn, self.schema)
+    }
+
     #[instrument(skip(self))]
     pub fn get_worldspace_persistent_objects(
         &self,
