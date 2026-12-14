@@ -5,6 +5,7 @@ use crate::anim::behavior::{SwapBlend, SwapError, Value};
 
 const GUN: &str = "Behaviors\\GunBehavior.hkx";
 const MELEE: &str = "Behaviors\\MeleeBehavior.hkx";
+const THIRD: &str = "Behaviors\\ThirdBehavior.hkx";
 
 /// A root graph that is only a swap node.
 fn swap_root() -> BehaviorFile {
@@ -41,6 +42,10 @@ fn clips() -> TestClips {
             "Behaviors/Melee.hkx.Ready",
             constant_clip("MeleeReady", 1.0, 3.0),
         )
+        .with(
+            "Behaviors/Third.hkx.Ready",
+            constant_clip("ThirdReady", 1.0, 5.0),
+        )
         .with("Firing.hkx", constant_clip("Firing", 1.0, 9.0))
         .with(
             "Entered.hkx",
@@ -69,7 +74,8 @@ fn behaviors() -> CountingBehaviors {
     CountingBehaviors {
         inner: TestBehaviors::default()
             .with(GUN, weapon_graph("Behaviors/Gun.hkx"))
-            .with(MELEE, weapon_graph("Behaviors/Melee.hkx")),
+            .with(MELEE, weapon_graph("Behaviors/Melee.hkx"))
+            .with(THIRD, weapon_graph("Behaviors/Third.hkx")),
         loads: Cell::new(0),
     }
 }
@@ -207,10 +213,10 @@ fn the_old_graph_of_a_blended_swap_keeps_playing_its_own_state() {
     );
 }
 
-/// A swap asked for while a blend runs ends that blend: the graph that was blending out stops,
-/// and the new blend starts from the graph that was coming in.
+/// A swap at once, asked for while a blend runs, ends the blend: the new graph shows alone and
+/// every graph blending out stops.
 #[test]
-fn a_swap_during_a_blend_drops_the_graph_that_was_blending_out() {
+fn a_swap_at_once_during_a_blend_drops_the_graph_that_was_blending_out() {
     let mut instance = instance(&swap_root(), &mut clips());
     instance
         .swap_graph(GUN, &mut behaviors(), &mut clips())
@@ -230,6 +236,133 @@ fn a_swap_during_a_blend_drops_the_graph_that_was_blending_out() {
         .swap_graph(GUN, &mut behaviors(), &mut clips())
         .unwrap();
     assert_close(root_x(&tick(&mut instance, 0.1)), 2.0);
+}
+
+fn swap_blending(instance: &mut BehaviorInstance, target: &str, seconds: f32) {
+    instance
+        .swap_graph_blending(
+            target,
+            &mut behaviors(),
+            &mut clips(),
+            SwapBlend::Linear(seconds),
+        )
+        .unwrap();
+}
+
+/// An instance showing `GUN` (x = 2) that blends to `MELEE` (x = 3) over 0.4 s and is 0.2 s into
+/// it.
+fn halfway_from_gun_to_melee() -> BehaviorInstance {
+    let mut instance = instance(&swap_root(), &mut clips());
+    instance
+        .swap_graph(GUN, &mut behaviors(), &mut clips())
+        .unwrap();
+    tick(&mut instance, 0.1);
+    swap_blending(&mut instance, MELEE, 0.4);
+    assert_close(root_x(&tick(&mut instance, 0.1)), 2.25);
+    assert_close(root_x(&tick(&mut instance, 0.1)), 2.5);
+    instance
+}
+
+/// A swap asked for while a blend runs chains a blend over it: the graphs blending out keep
+/// fading on their own clocks under the new one, and a graph that has faded in fully ends the
+/// graphs under it. At 0.1 s into the second blend `GUN` is 0.75 faded out under `MELEE`, and
+/// `MELEE` 0.25 under `THIRD`: 0.1875, 0.5625 and 0.25 of the pose.
+#[test]
+fn a_swap_during_a_blend_chains_a_blend_over_the_running_one() {
+    let mut instance = halfway_from_gun_to_melee();
+    swap_blending(&mut instance, THIRD, 0.4);
+    let chained: Vec<f32> = (0..5).map(|_| root_x(&tick(&mut instance, 0.1))).collect();
+    for (actual, expected) in chained.iter().zip([3.3125, 4.0, 4.5, 5.0, 5.0]) {
+        assert_close(*actual, expected);
+    }
+}
+
+/// Of two swaps asked for in one tick the later one takes effect: the graph showing then fades
+/// into it, and the earlier one's graph never shows.
+#[test]
+fn of_two_swaps_asked_for_in_one_tick_only_the_later_one_takes_effect() {
+    let mut instance = instance(&swap_root(), &mut clips());
+    instance
+        .swap_graph(GUN, &mut behaviors(), &mut clips())
+        .unwrap();
+    tick(&mut instance, 0.1);
+    swap_blending(&mut instance, MELEE, 0.4);
+    swap_blending(&mut instance, THIRD, 0.4);
+    let blended: Vec<f32> = (0..4).map(|_| root_x(&tick(&mut instance, 0.1))).collect();
+    for (actual, expected) in blended.iter().zip([2.75, 3.5, 4.25, 5.0]) {
+        assert_close(*actual, expected);
+    }
+}
+
+/// A blend over no finite time is no blend.
+#[test]
+fn a_blend_over_an_infinite_time_switches_at_once() {
+    let mut instance = instance(&swap_root(), &mut clips());
+    instance
+        .swap_graph(GUN, &mut behaviors(), &mut clips())
+        .unwrap();
+    tick(&mut instance, 0.1);
+    swap_blending(&mut instance, MELEE, f32::INFINITY);
+    assert_close(root_x(&tick(&mut instance, 0.1)), 3.0);
+}
+
+/// An entry event that does not come in the tick of the swap does not leave the old graph's pose
+/// showing alone: the new graph replaces it from the next tick on.
+#[test]
+fn a_swap_whose_entry_event_never_comes_switches_in_the_next_tick() {
+    let mut instance = instance(&swap_root(), &mut clips());
+    instance
+        .swap_graph(GUN, &mut behaviors(), &mut clips())
+        .unwrap();
+    tick(&mut instance, 0.1);
+    instance
+        .swap_graph_blending(
+            MELEE,
+            &mut behaviors(),
+            &mut clips(),
+            SwapBlend::EntryTransition("Fire"),
+        )
+        .unwrap();
+    assert_close(root_x(&tick(&mut instance, 0.1)), 2.0);
+    assert_close(root_x(&tick(&mut instance, 0.1)), 3.0);
+}
+
+/// A graph whose clip raises `Fire` when it is deactivated.
+fn leaving_graph(file: &str) -> BehaviorFile {
+    let mut graph = Graph::new(file);
+    let fire = graph.event("Fire");
+    let on_deactivate = graph.node(
+        "BSEventOnDeactivateModifier",
+        Some("OnLeave"),
+        json!({ "enable": true, "event": { "id": fire, "payload": null } }),
+    );
+    let clip = graph.clip("Clip", "Firing.hkx", "looping");
+    let modified = graph.modifier_generator(on_deactivate, clip);
+    graph.file(modified)
+}
+
+/// The end of a graph blending out raises nothing either: its `Fire` on deactivation does not
+/// switch the new graph's `Ready` to `Firing`.
+#[test]
+fn a_graph_blending_out_raises_no_event_when_it_ends() {
+    const LEAVING: &str = "Behaviors\\Leaving.hkx";
+    let mut behaviors = TestBehaviors::default()
+        .with(LEAVING, leaving_graph("Behaviors/Leaving.hkx"))
+        .with(MELEE, weapon_graph("Behaviors/Melee.hkx"));
+    let mut instance = instance(&swap_root(), &mut clips());
+    instance
+        .swap_graph(LEAVING, &mut behaviors, &mut clips())
+        .unwrap();
+    tick(&mut instance, 0.1);
+    instance
+        .swap_graph_blending(MELEE, &mut behaviors, &mut clips(), SwapBlend::Linear(0.2))
+        .unwrap();
+
+    for _ in 0..4 {
+        let output = tick(&mut instance, 0.1);
+        assert_eq!(output.path(), ["Ready"]);
+        assert_eq!(event_names(&instance, &output), Vec::<String>::new());
+    }
 }
 
 const ENTERED: &str = "Behaviors\\Entered.hkx";
