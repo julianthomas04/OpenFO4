@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-# Modified by OpenFO4 contributors, 2026: collision materials, transforms, nodes, ragdolls and compound shapes.
+# Modified by OpenFO4 contributors, 2026: collision materials, transforms, nodes, ragdolls and compound shapes
+# (static and dynamic compounds, compressed-mesh children, instance rotation, translation and scale).
 # Based on the GPL-3.0 PyNifly helper; see SOURCE.md for provenance and source review baseline.
 """
 bhk_autounpack.py
