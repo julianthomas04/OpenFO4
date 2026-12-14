@@ -275,9 +275,9 @@ fn acts_on_release(action: ScreenAction) -> bool {
 }
 
 /// The screen's keys across events: its key tables and the keys whose press reached it, each
-/// with the table that took the press. A release acts only on a press the screen saw in the
-/// table that still takes the keys, so a key held down while the screen opens, or while the
-/// quantity menu closes, does nothing when it comes up.
+/// with the table that took the press. A release or a repeat acts only on a press the screen saw
+/// in the table that still takes the keys, so a key held down while the screen opens, or while
+/// the quantity menu closes, does nothing while it is held or when it comes up.
 #[derive(Debug, Clone)]
 pub struct ScreenKeys {
     bindings: KeyBindings,
@@ -305,7 +305,8 @@ impl ScreenKeys {
 
     /// What a key event from `driver` does with the quantity menu open or not. A made-up event
     /// does nothing; a made-up release only forgets its press. A repeat only moves the selection
-    /// or the count.
+    /// or the count, and, as a release, only after a press the screen saw in the table that still
+    /// takes the keys.
     pub fn action(
         &mut self,
         event: KeyEvent,
@@ -327,6 +328,8 @@ impl ScreenKeys {
         if !event.repeat {
             self.release(event.code);
             self.held.push((event.code, table));
+        } else if !self.held.contains(&(event.code, table)) {
+            return None;
         }
         let action = self.bindings.bound(event.code, table, driver)?;
         let repeats = matches!(action, ScreenAction::Move(_) | ScreenAction::Quantity(_));
@@ -542,6 +545,7 @@ mod tests {
         assert_eq!(press(KeyCode::KeyD), Some(ScreenAction::Quantity(1)));
         assert_eq!(press(KeyCode::Enter), None);
         assert_eq!(press(KeyCode::ArrowDown), None);
+        assert_eq!(press(KeyCode::ArrowRight), Some(ScreenAction::Quantity(1)));
         assert_eq!(
             keys.action(repeat(KeyCode::ArrowRight), QUANTITY, PLAYER),
             Some(ScreenAction::Quantity(1)),
@@ -554,6 +558,10 @@ mod tests {
         let mut keys = keys();
 
         assert_eq!(
+            keys.action(event(KeyCode::ArrowUp, true), LISTS, PLAYER),
+            Some(ScreenAction::Move(-1))
+        );
+        assert_eq!(
             keys.action(repeat(KeyCode::ArrowUp), LISTS, PLAYER),
             Some(ScreenAction::Move(-1))
         );
@@ -561,8 +569,40 @@ mod tests {
             keys.action(event(KeyCode::KeyS, true), LISTS, PLAYER),
             Some(ScreenAction::Move(1))
         );
+        assert_eq!(
+            keys.action(event(KeyCode::Enter, true), LISTS, PLAYER),
+            Some(ScreenAction::Transfer)
+        );
         assert_eq!(keys.action(repeat(KeyCode::Enter), LISTS, PLAYER), None);
         assert_eq!(tap(KeyCode::Enter)[1], None);
+    }
+
+    #[test]
+    fn a_repeat_whose_press_the_screen_never_saw_in_its_table_does_nothing() {
+        let mut keys = keys();
+
+        assert_eq!(
+            keys.action(repeat(KeyCode::ArrowDown), LISTS, PLAYER),
+            None,
+            "held while the screen opened"
+        );
+        assert_eq!(
+            keys.action(event(KeyCode::KeyD, true), QUANTITY, PLAYER),
+            Some(ScreenAction::Quantity(1))
+        );
+        assert_eq!(
+            keys.action(repeat(KeyCode::KeyD), QUANTITY, PLAYER),
+            Some(ScreenAction::Quantity(1))
+        );
+        assert_eq!(
+            keys.action(event(KeyCode::ArrowDown, true), QUANTITY, PLAYER),
+            None
+        );
+        assert_eq!(
+            keys.action(repeat(KeyCode::ArrowDown), LISTS, PLAYER),
+            None,
+            "pressed while the quantity menu was open"
+        );
     }
 
     #[test]
