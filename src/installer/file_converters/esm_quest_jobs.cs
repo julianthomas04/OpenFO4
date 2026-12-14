@@ -70,12 +70,20 @@ namespace AssetConverter
         /// <summary>
         /// The data lists a collection alias after the reference alias blocks, as an id and a fill count. The id is that of a reference
         /// alias of the same quest, which is the collection: its block carries the fill, so the two become one row.
+        /// Mutagen's overlay hands every marker list entry the rest of the quest's markers too, so the same marker arrives more than
+        /// once; a repeat with the same count is that, and a repeat with another count is a conflict.
         /// </summary>
         private static void MarkCollection(List<QuestAliasRow> rows, ICollectionAliasGetter marker, string subject)
         {
             int index = rows.FindIndex(row => row.AliasId == marker.AliasID);
-            if (index < 0 || rows[index].Kind != ReferenceKind)
-                throw new UnsupportedEsmDataException($"{subject}: the collection marker for alias {marker.AliasID} names no reference alias of the quest that is not already a collection.");
+            if (index < 0 || rows[index].Kind == LocationKind)
+                throw new UnsupportedEsmDataException($"{subject}: the collection marker for alias {marker.AliasID} names no reference alias of the quest.");
+            if (rows[index].Kind == CollectionKind)
+            {
+                if (rows[index].MaxInitialFill != marker.MaxInitialFillCount)
+                    throw new UnsupportedEsmDataException($"{subject}: alias {marker.AliasID} has collection markers with the fill counts {rows[index].MaxInitialFill} and {marker.MaxInitialFillCount}.");
+                return;
+            }
             rows[index] = rows[index] with { Kind = CollectionKind, MaxInitialFill = marker.MaxInitialFillCount };
         }
 

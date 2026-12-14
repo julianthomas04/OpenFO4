@@ -498,6 +498,23 @@ namespace InstallerTests
         }
 
         [Fact]
+        public async Task CollectionMarkersOfOneAliasWithDifferentCounts_AreAnErrorNamingTheRecord()
+        {
+            var plugin = new TinyPlugin();
+            AddQuest(plugin, "QuestConflictingMarkers", record =>
+            {
+                var collection = new QuestCollectionAlias();
+                collection.Collection.Add(new CollectionAlias { AliasID = 3, MaxInitialFillCount = 6 });
+                collection.Collection.Add(new CollectionAlias { AliasID = 3, MaxInitialFillCount = 7 });
+                record.Aliases = [new QuestReferenceAlias { ID = 3 }, collection];
+            });
+
+            var error = await Assert.ThrowsAnyAsync<Exception>(() => LoadAsync(plugin));
+
+            Assert.Contains("QuestConflictingMarkers", Flatten(error), StringComparison.Ordinal);
+        }
+
+        [Fact]
         public async Task AliasesWithTheSameId_AreAnErrorNamingTheRecord()
         {
             var plugin = new TinyPlugin();
