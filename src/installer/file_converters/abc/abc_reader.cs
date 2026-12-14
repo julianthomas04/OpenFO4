@@ -122,19 +122,22 @@ namespace AssetConverter.Abc
                 bytes.U30();
             string name = PoolEntry(strings, bytes.U30(), "string") ?? "";
             var flags = (AbcMethodFlags)bytes.U8();
+            List<AbcValueRef> defaults = [];
             if (flags.HasFlag(AbcMethodFlags.HasOptional))
             {
                 int optionCount = bytes.U30();
+                if (optionCount > parameterCount)
+                    throw new AbcFormatException($"A method of {parameterCount} parameters states {optionCount} optional ones.");
                 for (int i = 0; i < optionCount; i++)
                 {
-                    bytes.U30();
-                    bytes.U8();
+                    int index = bytes.U30();
+                    defaults.Add(new AbcValueRef(bytes.U8(), index));
                 }
             }
             if (flags.HasFlag(AbcMethodFlags.HasParamNames))
                 for (int i = 0; i < parameterCount; i++)
                     bytes.U30();
-            return new AbcMethod(parameterCount, name, flags);
+            return new AbcMethod(parameterCount, name, flags, defaults);
         }
 
         private static void SkipMetadata(AbcBytes bytes)

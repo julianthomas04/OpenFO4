@@ -61,7 +61,8 @@ namespace AssetConverter.Abc
         HasParamNames = 0x80,
     }
 
-    internal sealed record AbcMethod(int ParameterCount, string Name, AbcMethodFlags Flags);
+    /// <param name="Defaults">The stated defaults of the optional parameters, which are the last <c>Defaults.Count</c> of the method's parameters.</param>
+    internal sealed record AbcMethod(int ParameterCount, string Name, AbcMethodFlags Flags, IReadOnlyList<AbcValueRef> Defaults);
 
     internal enum AbcTraitKind
     {
