@@ -713,10 +713,7 @@ mod tests {
             hint("$StoreAllJunk"),
             hint("$EXIT"),
         ] {
-            assert!(
-                shown.iter().any(|text| *text == expected),
-                "{expected} in {shown:?}"
-            );
+            assert!(shown.contains(&expected), "{expected} in {shown:?}");
         }
 
         assert!(glyph_meshes(&frame.output) > 0, "the card shows its rows");
@@ -739,10 +736,7 @@ mod tests {
             hint("$ACCEPT"),
             hint("$CANCEL"),
         ] {
-            assert!(
-                shown.iter().any(|text| *text == expected),
-                "{expected} in {shown:?}"
-            );
+            assert!(shown.contains(&expected), "{expected} in {shown:?}");
         }
         assert!(
             !shown.iter().any(|text| *text == hint("$TAKE ALL")),

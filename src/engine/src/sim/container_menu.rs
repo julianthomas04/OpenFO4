@@ -1575,8 +1575,7 @@ pub(crate) mod tests {
         assert_eq!(names(&sim, Pane::Container), [stack("Pistol", 1)]);
 
         assert_eq!(sim.take_all_from_container_menu(), Ok(TakeAll { moved: 3 }));
-
-        assert!(sim.containers.filled(BIN_REF).unwrap().items.is_empty());
+        assert_eq!(sim.containers.filled(BIN_REF).unwrap().items, []);
         assert_eq!(
             names(&sim, Pane::Player),
             [
