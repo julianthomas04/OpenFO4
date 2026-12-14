@@ -1071,3 +1071,39 @@ fn a_draw_during_the_blend_after_the_pipboy_chains_a_blend_instead_of_dropping_t
     );
     assert_close(*arms.last().unwrap(), GUN_EQUIP);
 }
+
+/// While the unarmed graph blends out under a draw (and, in the swap's own tick, while the old
+/// pose still shows alone), the draw ends by the weapon graph in the slot reaching its ready
+/// state: not before the draw clip gets there, and not never. The same holds for a draw chained
+/// over the blend after the Pip-Boy.
+#[test]
+fn a_blended_draw_ends_when_the_weapon_graph_in_the_slot_is_ready() {
+    let mut actor = actor_entered_by_transitions();
+    actor.idle(0.1, &[]);
+    let drawing = actor.idle(0.35, &[equip()]);
+    assert!(
+        !drawing.contains(&ActorEvent::EquipComplete),
+        "the draw clip is not ready before 0.4 s: {drawing:?}"
+    );
+    let drawn = actor.idle(0.3, &[]);
+    assert_eq!(count(&drawn, &ActorEvent::EquipComplete), 1, "{drawn:?}");
+    assert_arm(&actor, GUN_READY);
+
+    actor.idle(1.5, &[ActorCommand::Sheathe]);
+    actor.idle(1.5, &[ActorCommand::PipboyOpen]);
+    actor.idle(DT, &[ActorCommand::PipboyClose]);
+    while (actor.arm_x() - PIPBOY_DOWN).abs() < 1e-5 {
+        actor.idle(DT, &[]);
+    }
+    actor.idle(0.3, &[ActorCommand::Draw]);
+    let early = actor.idle(DT, &[ActorCommand::Sheathe]);
+    assert!(
+        !early.contains(&ActorEvent::HolsterStarted),
+        "a holster waits for the chained draw to end: {early:?}"
+    );
+    let ended = actor.idle(0.3, &[]);
+    assert!(
+        ended.contains(&ActorEvent::HolsterStarted),
+        "the chained draw ends once the weapon graph is ready: {ended:?}"
+    );
+}
