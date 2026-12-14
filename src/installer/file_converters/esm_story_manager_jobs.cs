@@ -85,10 +85,9 @@ namespace AssetConverter
 
     public partial class ESMLoader
     {
-        private static readonly string[] StoryManagerTables = ["story_manager_nodes", "story_manager_node_quests", "story_manager_node_conditions"];
-
         /// <summary>The three node records fill one table, each under its own record type in <c>records</c>.</summary>
-        internal static RecordJob StoryManagerJob() => new(StoryManagerTables, ["SMEN", "SMBN", "SMQN"],
+        internal static RecordJob StoryManagerJob() => new(
+            ["story_manager_nodes", "story_manager_node_quests", "story_manager_node_conditions"], ["SMEN", "SMBN", "SMQN"],
             async (loader, context, conn, transaction) =>
             {
                 var processor = new StoryManagerNodeProcessor();
