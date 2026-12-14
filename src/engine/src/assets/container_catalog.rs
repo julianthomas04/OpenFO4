@@ -5,6 +5,7 @@ use serde::Deserialize;
 
 use crate::assets::db::DbClient;
 use crate::assets::db::containers::Container;
+use crate::sim::container_overrides::StoredKeys;
 use crate::sim::containers::{ContainerCatalog, ContainerDefinition, ContainerEntry};
 
 /// One element of a record's `items` JSON as the installer writes it.
@@ -12,6 +13,16 @@ use crate::sim::containers::{ContainerCatalog, ContainerDefinition, ContainerEnt
 struct StoredEntry {
     item: String,
     count: i64,
+}
+
+impl StoredKeys for DbClient {
+    fn record_key(&self, key: &str) -> anyhow::Result<Option<String>> {
+        self.get_record_key(key)
+    }
+
+    fn placed_container_key(&self, key: &str) -> anyhow::Result<Option<String>> {
+        self.get_placed_container_key(key)
+    }
 }
 
 /// Reads every container record. Only a failed read of the table is an error; a row the catalog

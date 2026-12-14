@@ -2464,11 +2464,19 @@ impl State {
             graph_seed,
         )?;
         timer.mark("first_person")?;
-        let container_catalog = crate::assets::db::DbClient::new(&db_path)
-            .and_then(|db| crate::assets::container_catalog::load_container_catalog(&db))
+        let container_db =
+            crate::assets::db::DbClient::new(&db_path).map_err(StartupError::Containers)?;
+        let container_catalog =
+            crate::assets::container_catalog::load_container_catalog(&container_db)
+                .map_err(StartupError::Containers)?;
+        let container_overrides = crate::sim::container_overrides::from_env()
+            .and_then(|overrides| {
+                crate::sim::container_overrides::spelled_as_stored(overrides, &container_db)
+            })
             .map_err(StartupError::Containers)?;
-        let container_overrides =
-            crate::sim::container_overrides::from_env().map_err(StartupError::Containers)?;
+        let start_items =
+            crate::sim::start_items::from_env(&container_db).map_err(StartupError::Containers)?;
+        sim.give_items(&start_items);
         let container_catalog = Arc::new(container_catalog);
         let screen_sounds = audio.as_mut().and_then(|audio| {
             let (records, sounds) = container_menu::load_screen_sounds(
@@ -3444,10 +3452,12 @@ impl State {
         let shows_interface = !self.shot_active();
         let shows_hud = shows_interface || self.shot_shows_hud();
         self.render_pipboy_window(&mut encoder, &view, shows_interface);
+        // The container screen stands in for the HUD while it is open, so a shot that keeps the
+        // HUD keeps the screen too: a replay photographs it with `OPENFO4_SHOT_HUD=1`.
         let container_menu = self.sim.container_menu();
         self.container_menu.sync_open(container_menu.is_some());
         if let Some(snapshot) = container_menu
-            && shows_interface
+            && shows_hud
             && !skip.skips(DebugPass::PipBoy)
         {
             self.container_menu.render(

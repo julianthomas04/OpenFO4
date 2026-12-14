@@ -45,6 +45,7 @@ mod rounded_hull;
 mod sidecar_hash;
 mod solid_mass;
 mod sound_pose;
+pub mod start_items;
 mod terrain_field;
 mod water_materials;
 pub mod water_physics;

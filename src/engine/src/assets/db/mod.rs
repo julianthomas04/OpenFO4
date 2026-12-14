@@ -62,6 +62,7 @@ pub mod worldspaces;
 use std::collections::HashMap;
 
 use rusqlite::{Connection, OpenFlags};
+use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use tracing::instrument;
 
 use crate::assets::db::{
@@ -243,6 +244,47 @@ impl DbClient {
     ) -> anyhow::Result<sound_catalog::SoundCatalog> {
         schema::require_weather_sound_tables(&self.conn)?;
         sound_catalog::SoundCatalog::load_reachable(&self.conn, roots)
+    }
+
+    /// The form key a record is stored under that is `key` but for the case of its letters;
+    /// `Ok(None)` when no record is.
+    #[instrument(skip(self))]
+    pub fn get_record_key(&self, key: &str) -> anyhow::Result<Option<String>> {
+        self.stored_key(
+            "SELECT form_key FROM records WHERE form_key = ?1",
+            "SELECT form_key FROM records WHERE form_key = ?1 COLLATE NOCASE",
+            key,
+        )
+    }
+
+    /// The form key a placed reference of a container record is stored under that is `key` but
+    /// for the case of its letters; `Ok(None)` when no such reference is.
+    #[instrument(skip(self))]
+    pub fn get_placed_container_key(&self, key: &str) -> anyhow::Result<Option<String>> {
+        const PLACED: &str = "SELECT placed.form_key FROM placed_objects AS placed \
+             JOIN containers ON containers.form_key = placed.base_object \
+             WHERE placed.form_key = ?1";
+        self.stored_key(PLACED, &format!("{PLACED} COLLATE NOCASE"), key)
+    }
+
+    /// The first key `exact` finds for `key`, else the first `ignoring_case` finds; the exact
+    /// query uses the key's index, the other scans.
+    fn stored_key(
+        &self,
+        exact: &str,
+        ignoring_case: &str,
+        key: &str,
+    ) -> anyhow::Result<Option<String>> {
+        for sql in [exact, ignoring_case] {
+            let found = self
+                .conn
+                .query_row(sql, [key], |row| row.get::<_, String>(0))
+                .optional()?;
+            if found.is_some() {
+                return Ok(found);
+            }
+        }
+        Ok(None)
     }
 
     /// The form key of the sound descriptor with the editor id `editor_id`; `Ok(None)` when the
@@ -1051,6 +1093,34 @@ impl DbClient {
 #[cfg(test)]
 mod tests {
     use super::test_support::database_with;
+
+    #[test]
+    fn a_record_and_a_placed_container_are_found_whatever_the_case_of_the_key() {
+        let db = database_with(
+            "INSERT INTO records (form_key, record_type, source_plugin) VALUES ('0A0B0C:Test.esm', 'MISC', 'Test.esm');
+             INSERT INTO containers (form_key) VALUES ('0C0001:Test.esm');
+             INSERT INTO placed_objects (form_key, base_object, object_type)
+             VALUES ('0F0001:Test.esm', '0C0001:Test.esm', 'PlacedObject'),
+                    ('0F0002:Test.esm', '0A0B0C:Test.esm', 'PlacedObject');",
+        );
+
+        assert_eq!(
+            db.get_record_key("0a0b0c:TEST.ESM").unwrap().as_deref(),
+            Some("0A0B0C:Test.esm")
+        );
+        assert_eq!(db.get_record_key("0A0B0D:Test.esm").unwrap(), None);
+        assert_eq!(
+            db.get_placed_container_key("0f0001:test.esm")
+                .unwrap()
+                .as_deref(),
+            Some("0F0001:Test.esm")
+        );
+        assert_eq!(
+            db.get_placed_container_key("0F0002:Test.esm").unwrap(),
+            None,
+            "an item, not a container"
+        );
+    }
 
     #[test]
     fn a_keyword_is_found_by_its_editor_id() {
