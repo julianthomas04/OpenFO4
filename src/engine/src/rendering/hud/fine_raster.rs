@@ -13,7 +13,7 @@
 //! axes, and the most of a box is the most of its rows' most: a sliding maximum along the rows,
 //! then along the columns. [`swept`] makes it for one reach, rounded to whole texels, which is
 //! at most half a texel (1/8 px at [`OVERSAMPLE`]) from the reach. The art is swept as if it were
-//! opaque, as its [`geometric`] coverage, so semi-transparent art casts a full shadow.
+//! opaque, from its [`geometric`] coverage, so semi-transparent art casts a full shadow.
 
 use std::collections::VecDeque;
 
@@ -56,9 +56,9 @@ pub struct FineRaster {
     pub coverage: Vec<u8>,
 }
 
-/// The art's coverage of the texels of `tree`, whose frame spans `bounds`, framed as `framing`
-/// says, with the raster's size.
-fn render_coverage(
+/// The fine raster of `tree`, whose frame spans `bounds`, framed as `framing` says: the art's
+/// coverage of the texels.
+pub fn rasterise(
     tree: &usvg::Tree,
     bounds: [f32; 4],
     framing: Framing,
@@ -92,15 +92,6 @@ fn render_coverage(
     })
 }
 
-/// The fine raster of `tree`, whose frame spans `bounds`, framed as `framing` says.
-pub fn rasterise(
-    tree: &usvg::Tree,
-    bounds: [f32; 4],
-    framing: Framing,
-) -> Result<FineRaster, BadRasterSize> {
-    render_coverage(tree, bounds, framing)
-}
-
 /// The art's coverage of the texels of a raster [`rasterise`] makes, `factor` times as fine on
 /// each axis, so that texel `(x, y)` of the raster is the block of `factor` x `factor` of them
 /// from `(factor * x, factor * y)`; the size of the finer raster, and its coverage as shares.
@@ -117,7 +108,7 @@ pub fn render_finer(
         lead: framing.lead * factor,
         trail: framing.trail * factor,
     };
-    let raster = render_coverage(tree, bounds, finer)?;
+    let raster = rasterise(tree, bounds, finer)?;
     let shares = raster
         .coverage
         .iter()
@@ -136,8 +127,19 @@ impl FineRaster {
 }
 
 /// The share of each texel of `raster` the art's shapes cover, whatever their opacity: the
-/// coverage over the most coverage around it, so an anti-aliased edge of opaque art keeps its
-/// share and semi-transparent art covers its texels whole.
+/// coverage over the most coverage in the 3 x 3 texels around it, so an anti-aliased edge of
+/// opaque art keeps its share and semi-transparent art covers its texels whole.
+///
+/// The raster holds the coverage times the opacity, so the shapes' own coverage is only estimated
+/// from the neighbourhood, and the estimate is wrong in two cases:
+/// - A stroke thinner than a texel (under 0.25 px at [`OVERSAMPLE`]) has no texel it covers more
+///   than partly, so its texels are taken as covered whole and it casts a shadow thicker than
+///   itself.
+/// - A semi-transparent shape next to an opaque one is divided by the opaque one's coverage, so
+///   it casts only its opacity's share of a shadow.
+///
+/// The installed art has neither: it has no opacity, and its thinnest stroke is about 0.64 px at
+/// 1920 x 1080, 2.6 texels.
 pub fn geometric(raster: &FineRaster) -> FineRaster {
     let coverage = (0..i64::from(raster.height))
         .flat_map(|y| (0..i64::from(raster.width)).map(move |x| (x, y)))
@@ -176,12 +178,12 @@ fn trailing_max(line: &mut [u8], reach: usize) {
     }
 }
 
-/// The coverage of the art of `raster` swept down and right by `reach` texels: the most of the
-/// geometric coverage of the texels up to `reach` left of a texel in its row and then up to
-/// `reach` above it in its column, which is the union of the art shifted over every offset of
-/// whole texels in `0..=reach` on both axes.
-pub fn swept(raster: &FineRaster, reach: u32) -> FineRaster {
-    let mut swept = geometric(raster);
+/// The coverage of the art swept down and right by `reach` texels, from its `geometric` coverage:
+/// the most of the texels up to `reach` left of a texel in its row and then up to `reach` above
+/// it in its column, which is the union of the art shifted over every offset of whole texels in
+/// `0..=reach` on both axes.
+pub fn swept(geometric: &FineRaster, reach: u32) -> FineRaster {
+    let mut swept = geometric.clone();
     let (width, height) = (swept.width as usize, swept.height as usize);
     let reach = reach as usize;
     for row in swept.coverage.chunks_exact_mut(width) {
@@ -258,7 +260,7 @@ mod tests {
         };
         for reach in [0, 1, 2, 5, 11, 40] {
             assert_eq!(
-                swept(&raster, reach).coverage,
+                swept(&geometric(&raster), reach).coverage,
                 brute_force(&raster, i64::from(reach)),
                 "reach {reach}"
             );
@@ -274,7 +276,7 @@ mod tests {
             (starting_between, [0.0, 0.5, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0]),
             (ending_between, [0.0, 1.0, 1.0, 1.0, 0.5, 0.0, 0.0, 0.0]),
         ] {
-            let swept = swept(&raster(&[line, line, line]), 2);
+            let swept = swept(&geometric(&raster(&[line, line, line])), 2);
             for (x, want) in expected.into_iter().enumerate() {
                 let got = share(&swept, x as u32, 1);
                 assert!(
@@ -290,7 +292,7 @@ mod tests {
         let empty: &[f32] = &[0.0; 5];
         let line: &[f32] = &[0.0, 0.25, 1.0, 1.0, 0.0];
         let top: &[f32] = &[0.0, 0.1, 0.4, 0.4, 0.0];
-        let swept = swept(&raster(&[empty, top, line, line, line]), 3);
+        let swept = swept(&geometric(&raster(&[empty, top, line, line, line])), 3);
         for y in 2..5 {
             assert!(
                 (share(&swept, 1, y) - 0.25).abs() < 0.01,
@@ -306,7 +308,10 @@ mod tests {
     fn semi_transparent_art_sweeps_as_if_it_were_opaque() {
         let empty: &[f32] = &[0.0; 6];
         let line: &[f32] = &[0.0, 0.5, 0.5, 0.0, 0.0, 0.0];
-        let swept = swept(&raster(&[empty, line, line, empty, empty, empty]), 2);
+        let swept = swept(
+            &geometric(&raster(&[empty, line, line, empty, empty, empty])),
+            2,
+        );
         for x in 1..=4 {
             assert_eq!(share(&swept, x, 2), 1.0, "{x}");
         }
@@ -318,7 +323,20 @@ mod tests {
     #[test]
     fn an_anti_aliased_edge_keeps_its_share_where_the_art_is_swept_from_it() {
         let line: &[f32] = &[0.0, 0.25, 1.0, 1.0, 0.0];
-        let swept = swept(&raster(&[line; 3]), 0);
+        let swept = swept(&geometric(&raster(&[line; 3])), 0);
         assert!((share(&swept, 1, 1) - 0.25).abs() < 0.01);
+    }
+
+    #[test]
+    fn the_geometric_coverage_is_estimated_from_the_neighbourhood_with_the_limits_it_documents() {
+        let empty: &[f32] = &[0.0; 7];
+        // A stroke thinner than a texel, alone: taken as covering its texel whole.
+        let hairline: &[f32] = &[0.0, 0.0, 0.2, 0.0, 0.0, 0.0, 0.0];
+        // A half-opaque shape touching an opaque one: divided by the opaque one's coverage.
+        let touching: &[f32] = &[0.0, 0.0, 0.0, 0.0, 0.5, 1.0, 0.0];
+        let geometric = geometric(&raster(&[empty, hairline, empty, empty, touching, empty]));
+        assert_eq!(share(&geometric, 2, 1), 1.0);
+        assert!((share(&geometric, 4, 4) - 0.5).abs() < 0.01);
+        assert_eq!(share(&geometric, 5, 4), 1.0);
     }
 }

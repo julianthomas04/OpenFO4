@@ -4,27 +4,21 @@
 //! fine coverage itself, which tests the sweep, or the art drawn finer, which tests what the
 //! rasteriser makes of it.
 
-use std::collections::VecDeque;
-
 use resvg::usvg;
 
 use super::fine_raster::{FineRaster, Framing, geometric, render_finer};
 use crate::rendering::svg_raster::BadRasterSize;
 
-/// The most of the `steps + 1` cells ending at each cell of `line`.
+/// The most of the `steps + 1` cells ending at each cell of `line`, by looking at every one of
+/// them: the plain definition the sliding maximum of [`super::fine_raster::swept`] is tested
+/// against.
 fn trailing_max(line: &[f32], steps: usize) -> Vec<f32> {
-    let mut window: VecDeque<usize> = VecDeque::new();
-    line.iter()
-        .enumerate()
-        .map(|(at, &value)| {
-            while window.back().is_some_and(|&back| line[back] <= value) {
-                window.pop_back();
-            }
-            window.push_back(at);
-            while window.front().is_some_and(|&front| front + steps < at) {
-                window.pop_front();
-            }
-            line[window[0]]
+    (0..line.len())
+        .map(|at| {
+            line[at.saturating_sub(steps)..=at]
+                .iter()
+                .copied()
+                .fold(0.0, f32::max)
         })
         .collect()
 }

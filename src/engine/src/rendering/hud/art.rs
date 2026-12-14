@@ -19,7 +19,7 @@ use std::path::PathBuf;
 use resvg::usvg;
 
 use super::atlas::{Atlas, AtlasError, Slot};
-use super::fine_raster::{self, Framing, OVERSAMPLE};
+use super::fine_raster::{self, FineRaster, Framing, OVERSAMPLE};
 use super::layout::Layout;
 use super::quad::PxRect;
 use super::shadow;
@@ -38,8 +38,10 @@ const SIZE_TOLERANCE: f32 = 0.01;
 /// footprint loop reads up to one more (`MAX_FOOTPRINT_TEXELS` in `hud_art.wgsl`).
 const MAX_TEXELS_PER_PX: f32 = 15.0;
 
-/// How many rasters of a frame's size the atlas is made room for: the frame's own and the swept
-/// ones of the few reaches the sizes it is drawn at make.
+/// How many rasters of a frame's size the atlas is made wide enough for: the frame's own and the
+/// swept ones of a few reaches. A frame drawn at more sizes makes more, which the atlas holds
+/// until it is more than half full and is then cleared ([`HudArt::make_room`]); what one draw
+/// needs, a raster and a swept one for each frame and reach it draws, is far below that half.
 const RASTERS_PER_FRAME: u64 = 3;
 
 /// How many times smaller than the largest size it is prepared for a frame can be drawn: the
@@ -182,6 +184,8 @@ struct Prepared {
     framings: Vec<Framing>,
     /// Each frame's raster, by its index among the frames of all clips, once it was drawn.
     slots: Vec<Option<Slot>>,
+    /// The geometric coverage of each frame's raster, by its index, once a shadow swept it.
+    geometric: Vec<Option<FineRaster>>,
     /// The swept rasters of the frames' shadows, by the frame's index and the reach they sweep
     /// by in fine texels, once they were drawn.
     swept: HashMap<(usize, u32), Slot>,
@@ -343,9 +347,28 @@ impl HudArt {
             atlas: Atlas::new(self.atlases_made, widest, tallest, area),
             framings,
             slots: vec![None; frames],
+            geometric: vec![None; frames],
             swept: HashMap::new(),
         });
         Ok(())
+    }
+
+    /// Clears the atlas when its rasters fill more than half of it, as a new atlas for the same
+    /// spec, so that the rasters of the sizes a frame was drawn at long ago do not pile up while
+    /// the room for what is drawn now stays. Called between two draws, because the quads of a
+    /// draw point into the atlas it started with; the frames of the next draw are rasterised
+    /// again. A draw fits as long as the rasters of the frames and reaches it draws fill no more
+    /// than the other half: the atlas is at most 8192 x 8192 texels, and a raster of an installed
+    /// frame is about 0.2 million texels at 3840 x 2160, so a draw fits some 80 rasters, 40
+    /// frames with a swept raster each.
+    fn make_room(&mut self) {
+        let Some(prepared) = self.prepared.as_mut() else {
+            return;
+        };
+        if prepared.atlas.is_crowded() {
+            self.atlases_made += 1;
+            prepared.restart(self.atlases_made);
+        }
     }
 
     /// The atlas the frames are drawn from; `None` before the first [`Self::prepare`].
@@ -355,6 +378,14 @@ impl HudArt {
 }
 
 impl Prepared {
+    /// Forgets every raster, the atlas becoming the atlas `id`.
+    fn restart(&mut self, id: u64) {
+        self.atlas.clear(id);
+        self.slots.fill(None);
+        self.geometric.fill(None);
+        self.swept.clear();
+    }
+
     /// The raster of `frame` of `clip` (the clip at `clip_index`), made now if it was not drawn
     /// before. That costs about 0.3 ms a frame (at most 1.4 ms), and its swept raster for a reach
     /// about 0.7 ms (at most 2.4 ms), at 1920 x 1080 over the installed art in the dev profile; it
@@ -378,7 +409,10 @@ impl Prepared {
         if let Some(&swept) = self.swept.get(&(index, reach)) {
             return Ok(swept);
         }
-        let raster = fine_raster::swept(&self.atlas.raster(slot), reach);
+        let atlas = &self.atlas;
+        let geometric = self.geometric[index]
+            .get_or_insert_with(|| fine_raster::geometric(&atlas.raster(slot)));
+        let raster = fine_raster::swept(geometric, reach);
         let swept = self.atlas.insert(&raster)?;
         self.swept.insert((index, reach), swept);
         Ok(swept)
@@ -543,6 +577,7 @@ impl<'a> ArtBuilder<'a> {
         target: (u32, u32),
     ) -> Self {
         verts.clear();
+        art.make_room();
         Self {
             art,
             verts,
@@ -1542,11 +1577,12 @@ mod tests {
                 let lead = framing.lead as usize;
                 let means =
                     |texels: &[f32]| swept_reference::pixel_means(texels, size, lead, per_px).2;
-                let made: Vec<f32> = fine_raster::swept(&raster, sweep.round() as u32)
-                    .coverage
-                    .iter()
-                    .map(|&byte| f32::from(byte) / 255.0)
-                    .collect();
+                let made: Vec<f32> =
+                    fine_raster::swept(&fine_raster::geometric(&raster), sweep.round() as u32)
+                        .coverage
+                        .iter()
+                        .map(|&byte| f32::from(byte) / 255.0)
+                        .collect();
                 let of_coverage = swept_reference::union_of_fine_coverage(&raster, sweep);
                 let (error, _) =
                     swept_reference::differences(&means(&made), &means(&of_coverage), 0.0);
@@ -1609,6 +1645,132 @@ mod tests {
         summary("sweep", &mut sweep_ms);
     }
 
+    /// How many sizes between the smallest and the largest one a frame is drawn at: enough that
+    /// every reach in whole texels of the range is made.
+    const SIZE_STEPS: u32 = 2000;
+
+    /// How many frames one draw shows, taking turns: far more than the compass has markers.
+    const FRAMES_PER_DRAW: usize = 24;
+
+    /// Draws every frame of `art`, prepared for `fb`, [`FRAMES_PER_DRAW`] frames at a time over
+    /// [`SIZE_STEPS`] sizes from the smallest of its clip (`smallest` of whether the clip is the
+    /// player-set marker's) to the largest it is prepared for, and returns the number of rasters
+    /// the atlas holds at the end.
+    fn draw_every_frame_at_every_size(
+        art: &mut HudArt,
+        fb: (u32, u32),
+        smallest: impl Fn(bool) -> f32,
+    ) -> Result<usize, HudArtError> {
+        let layout = Layout::hud_stage(fb);
+        let largest = art.prepared.as_ref().unwrap().spec.largest;
+        let frames: Vec<(ArtFrame, f32, f32)> = art
+            .clips
+            .iter()
+            .enumerate()
+            .flat_map(|(clip, entry)| {
+                let (low, high) = (smallest(entry.player_set), entry.largest(largest));
+                (0..entry.frames.len()).map(move |frame| (ArtFrame { clip, frame }, low, high))
+            })
+            .collect();
+        let mut verts = Vec::new();
+        for step in 0..=SIZE_STEPS {
+            let along = step as f32 / SIZE_STEPS as f32;
+            let mut builder = ArtBuilder::new(art, &mut verts, &layout, fb);
+            let first = step as usize * FRAMES_PER_DRAW % frames.len();
+            for &(frame, low, high) in frames.iter().cycle().skip(first).take(FRAMES_PER_DRAW) {
+                let size = low + (high - low) * along;
+                builder.frame(frame, (640.0, 360.0), size, 1.0, 1.0, WHOLE)?;
+            }
+            builder.finish();
+            let atlas = art.atlas().unwrap();
+            for vert in &verts {
+                let [x0, y0, x1, y1] = vert.slot.map(|texel| texel as u32);
+                let own = Slot {
+                    x: x0,
+                    y: y0,
+                    w: x1 - x0,
+                    h: y1 - y0,
+                };
+                assert!(atlas.slots().contains(&own), "{own:?} is not in the atlas");
+                if vert.shadow > 0.0 {
+                    let swept = Slot {
+                        x: (x0 as f32 + vert.swept_offset[0]) as u32,
+                        y: (y0 as f32 + vert.swept_offset[1]) as u32,
+                        ..own
+                    };
+                    assert!(
+                        atlas.slots().contains(&swept),
+                        "{swept:?} is not in the atlas"
+                    );
+                }
+            }
+        }
+        Ok(art.atlas().unwrap().slots().len())
+    }
+
+    #[test]
+    #[ignore = "needs OPENFO4_INSTALL_DIR with the installed art manifest"]
+    fn every_installed_frame_is_drawn_at_every_size_the_marker_laws_make_at_1080p_and_4k() {
+        let laws = crate::rendering::hud::CompassMarkerLaws::without_records();
+        let largest = laws.largest_sizes();
+        let smallest = |player_set| {
+            if player_set {
+                laws.player_set.min_share
+            } else {
+                1.0
+            }
+        };
+        for fb in [(1920, 1080), (3840, 2160)] {
+            let mut art = installed_art();
+            let layout = Layout::hud_stage(fb);
+            art.prepare(RasterSpec {
+                scale: layout.scale(),
+                shadow_offset: layout.s(shadow::QUAD_OFFSET_STAGE_PX),
+                largest,
+            })
+            .unwrap();
+            let made = draw_every_frame_at_every_size(&mut art, fb, smallest);
+            let atlas = art.atlas().unwrap();
+            println!(
+                "{fb:?}: {} frames, atlas {} of size {:?} holds {} rasters, result {:?}",
+                art.prepared.as_ref().unwrap().slots.len(),
+                atlas.id(),
+                atlas.size(),
+                atlas.slots().len(),
+                made.as_ref().map_err(ToString::to_string),
+            );
+            made.unwrap();
+        }
+    }
+
+    #[test]
+    fn a_frame_drawn_at_every_size_down_to_the_size_ratio_limit_is_drawn_whole() {
+        let fb = (3840, 2160);
+        let layout = Layout::hud_stage(fb);
+        let mut art = art();
+        art.prepare(RasterSpec {
+            scale: layout.scale(),
+            shadow_offset: layout.s(shadow::QUAD_OFFSET_STAGE_PX),
+            largest: LargestSizes {
+                markers: MAX_SIZE_RATIO,
+                player_set: MAX_SIZE_RATIO,
+            },
+        })
+        .unwrap();
+        let made = draw_every_frame_at_every_size(&mut art, fb, |_| 1.0);
+        let atlas = art.atlas().unwrap();
+        println!(
+            "atlas {} of size {:?} holds {} rasters, result {:?}",
+            atlas.id(),
+            atlas.size(),
+            atlas.slots().len(),
+            made.as_ref().map_err(ToString::to_string),
+        );
+        made.unwrap();
+        // More rasters were made over the sizes than the atlas holds at once.
+        assert!(art.atlas().unwrap().id() > 1);
+    }
+
     #[test]
     fn the_shader_filters_one_texel_more_than_the_most_texels_a_pixel_spans() {
         let shader = include_str!("../shaders/hud_art.wgsl");
@@ -1643,7 +1805,7 @@ mod tests {
         };
         assert_eq!(
             atlas.raster(*swept),
-            fine_raster::swept(&atlas.raster(*own), reach)
+            fine_raster::swept(&fine_raster::geometric(&atlas.raster(*own)), reach)
         );
         let offset = [swept.x as f32 - own.x as f32, swept.y as f32 - own.y as f32];
         assert!(drawn.verts[..6].iter().all(|v| v.swept_offset == offset));

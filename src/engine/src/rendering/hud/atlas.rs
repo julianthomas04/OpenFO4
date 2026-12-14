@@ -1,7 +1,8 @@
 //! The HUD art atlas: the fine rasters ([`super::fine_raster`]) of the frames drawn so far,
 //! and the swept ones of their drop shadows ([`super::fine_raster::swept`]), packed shelf by shelf
 //! into one texture of coverage bytes. Rasters are only added: a frame is rasterised the first
-//! time it is drawn and kept while the atlas lives, which is while the HUD is drawn at one scale.
+//! time it is drawn and kept until the atlas is [cleared](Atlas::clear) for lack of room, which
+//! the owner does between two draws, never in the middle of one.
 
 use super::fine_raster::FineRaster;
 use crate::rendering::svg_raster::{BadRasterSize, MAX_RASTER_EDGE};
@@ -97,6 +98,21 @@ impl Atlas {
             height: slot.h,
             coverage,
         }
+    }
+
+    /// Whether the rasters fill more than half of the most rows an atlas can have, so that what
+    /// one draw adds still fits after it.
+    pub fn is_crowded(&self) -> bool {
+        let (_, top, height) = self.shelf;
+        top + height > MAX_RASTER_EDGE / 2
+    }
+
+    /// Forgets every raster and becomes the atlas `id`, of the size it has grown to.
+    pub fn clear(&mut self, id: u64) {
+        self.id = id;
+        self.texels.fill(0);
+        self.slots.clear();
+        self.shelf = (0, 0, 0);
     }
 
     /// The rasters in the order they were added.
@@ -227,6 +243,29 @@ mod tests {
                 width,
                 max_edge: MAX_RASTER_EDGE
             })
+        );
+    }
+
+    #[test]
+    fn an_atlas_is_crowded_past_half_its_largest_height_and_a_cleared_one_is_empty_again() {
+        let mut atlas = Atlas::new(1, 10, 1000, 0);
+        let width = atlas.size().0;
+        atlas.insert(&raster(width, 4000, 7)).unwrap();
+        assert!(!atlas.is_crowded());
+        atlas.insert(&raster(width, 100, 7)).unwrap();
+        assert!(atlas.is_crowded());
+        atlas.clear(2);
+        assert_eq!((atlas.id(), atlas.slots().len()), (2, 0));
+        assert!(!atlas.is_crowded());
+        assert!(atlas.texels().iter().all(|&texel| texel == 0));
+        assert_eq!(
+            atlas.insert(&raster(5, 5, 1)).unwrap(),
+            Slot {
+                x: 0,
+                y: 0,
+                w: 5,
+                h: 5
+            }
         );
     }
 }
