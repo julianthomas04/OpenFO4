@@ -628,7 +628,7 @@ mod tests {
         let (reading, started) = mpsc::channel::<()>();
         let (release, gate) = mpsc::channel::<()>();
         let gate = Mutex::new(gate);
-        let files = vec![
+        let files = [
             ("Mid", reaching("Mid", "Deep")),
             ("Deep", reaching("Deep", "Deeper")),
             ("Deeper", reaching("Deeper", "Deepest")),
