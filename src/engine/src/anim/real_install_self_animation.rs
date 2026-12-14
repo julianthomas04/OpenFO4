@@ -1445,3 +1445,107 @@ fn every_weapon_graph_ends_its_draws_in_its_ready_state_before_the_transition_ti
         "weapon graphs whose draws end only by the timeout: {failures:#?}"
     );
 }
+
+const HUNTING_RIFLE: &str = "04F46A:Fallout4.esm";
+/// How long after the weapon is asked for a seed must play no visible fidget to be offered for a
+/// replay: twice the 30 s of a test action, so that a replay whose action starts up to 30 s after
+/// the draw is covered too.
+const SEED_WATCH_SECONDS: f32 = 60.0;
+/// The weapons a replay equips with `OPENFO4_DEV_EQUIP`, or `None` for the unarmed player.
+const SEED_TABLE_WEAPONS: [(&str, Option<&str>); 3] = [
+    ("10mm pistol", Some(TEN_MM)),
+    ("hunting rifle", Some(HUNTING_RIFLE)),
+    ("unarmed", None),
+];
+/// Seeds that play no visible fidget within [`SEED_WATCH_SECONDS`] on every weapon of
+/// [`SEED_TABLE_WEAPONS`], as `seed_table_for_replays_of_each_weapon` prints them.
+const QUIET_SEEDS: [u64; 8] = [0, 2, 3, 4, 5, 8, 9, 11];
+/// When the default seed first plays a visible fidget after the draw of the 10mm and of the
+/// hunting rifle, in seconds; the unarmed idle has none.
+const DEFAULT_SEED_FIRST_FIDGET: [(Option<&str>, f32); 2] =
+    [(Some(TEN_MM), 22.15), (Some(HUNTING_RIFLE), 21.47)];
+
+/// The time of the first visible fidget (B or C) within `seconds` of a player standing still,
+/// with `weapon` asked for at the first tick, under `seed`; `None` when the idle plays none in
+/// that time.
+fn first_visible_fidget(
+    install: &Install,
+    weapon: Option<&str>,
+    seed: GraphSeed,
+    seconds: f32,
+) -> Option<f32> {
+    let mut animator = load_first_person_animation(&install.assets, &install.db, seed)
+        .expect("first-person animation")
+        .animator;
+    let equip: Vec<ActorCommand> = weapon
+        .map(|weapon| ActorCommand::Equip {
+            keywords: install.weapon_keywords(weapon),
+        })
+        .into_iter()
+        .collect();
+    (0..(seconds / TICK_SECONDS).round() as usize).find_map(|tick| {
+        let commands = if tick == 0 { &equip[..] } else { &[] };
+        animator
+            .tick(TICK_SECONDS, &standing_still(), commands, &mut Vec::new())
+            .expect("animator tick");
+        let leaf = animator.active_state_path().last()?;
+        VISIBLE_FIDGETS
+            .contains(&&**leaf)
+            .then(|| (tick + 1) as f32 * TICK_SECONDS)
+    })
+}
+
+/// Prints, per weapon, when the default seed first fidgets and the first seeds from 0 on that
+/// play no visible fidget within [`SEED_WATCH_SECONDS`]; the table of `shot-input-replay_usage.md`
+/// is this output.
+#[test]
+#[ignore = "needs the converted first-person behaviors and clips in the install"]
+fn seed_table_for_replays_of_each_weapon() {
+    const SEEDS_WANTED: usize = 12;
+    let install = Install::open();
+    for (name, weapon) in SEED_TABLE_WEAPONS {
+        let default = first_visible_fidget(&install, weapon, GraphSeed::Fixed, SEED_WATCH_SECONDS);
+        let quiet: Vec<u64> = (0..)
+            .filter(|&seed| {
+                first_visible_fidget(
+                    &install,
+                    weapon,
+                    GraphSeed::Requested(seed),
+                    SEED_WATCH_SECONDS,
+                )
+                .is_none()
+            })
+            .take(SEEDS_WANTED)
+            .collect();
+        eprintln!("{name}: default seed first fidget {default:?} s; quiet seeds {quiet:?}");
+    }
+}
+
+#[test]
+#[ignore = "needs the converted first-person behaviors and clips in the install"]
+fn the_documented_seeds_play_no_visible_fidget_and_the_default_seed_plays_its_first_when_documented()
+ {
+    let install = Install::open();
+    for (name, weapon) in SEED_TABLE_WEAPONS {
+        for seed in QUIET_SEEDS {
+            assert_eq!(
+                first_visible_fidget(
+                    &install,
+                    weapon,
+                    GraphSeed::Requested(seed),
+                    SEED_WATCH_SECONDS
+                ),
+                None,
+                "{name}, seed {seed}"
+            );
+        }
+    }
+    for (weapon, documented) in DEFAULT_SEED_FIRST_FIDGET {
+        let first = first_visible_fidget(&install, weapon, GraphSeed::Fixed, SEED_WATCH_SECONDS)
+            .unwrap_or_else(|| panic!("{weapon:?}: no fidget under the default seed"));
+        assert!(
+            (first - documented).abs() < TICK_SECONDS,
+            "{weapon:?}: first fidget at {first} s, documented {documented} s"
+        );
+    }
+}
