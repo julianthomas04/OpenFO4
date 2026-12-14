@@ -1019,17 +1019,15 @@ mod scene_tests {
             .unwrap();
     }
 
-    /// The vertices of one icon and the copies that sweep its shadow by the shadow offset of the
-    /// synthetic stage at [`FB`]: one per pair of the sweep's steps.
+    /// The vertices of one icon and of the quad its shadow is swept in.
     fn icon_with_shadow_verts() -> usize {
-        let steps = shadow::sweep_steps(2.0 * shadow::QUAD_OFFSET_STAGE_PX).count();
-        (steps * steps + 1) * 6
+        2 * 6
     }
 
     /// A drawn art quad in framebuffer pixels with its atlas coordinates.
     type ArtQuad = (quad::PxRect, [f32; 4]);
 
-    /// The icon the last frame drew, and the copies of its shadow, with their atlas coordinates.
+    /// The icon the last frame drew, and its shadow's quad, with their atlas coordinates.
     fn icon_and_shadows(scene: &HudScene) -> (ArtQuad, Vec<ArtQuad>) {
         let quads = art::recorded_quads(&scene.art_verts, FB);
         let (icon, shadows) = quads.split_last().expect("an icon");
@@ -1052,12 +1050,15 @@ mod scene_tests {
             (centre - (320.0 + 10.0 * 2.0) * 2.0).abs() < 1e-3,
             "{centre}"
         );
-        let offset = 2.0 * shadow::QUAD_OFFSET_STAGE_PX;
-        let (nearest, farthest) = (shadows[0].0, shadows[shadows.len() - 1].0);
-        assert!((nearest.x - icon.x).abs() < 1e-3, "{nearest:?}");
-        assert!((nearest.y - icon.y).abs() < 1e-3, "{nearest:?}");
-        assert!((farthest.x - icon.x - offset).abs() < 1e-3, "{farthest:?}");
-        assert!((farthest.y - icon.y - offset).abs() < 1e-3, "{farthest:?}");
+        // The shadow's quad reaches the whole pixel its offset ends in.
+        let grown = (2.0 * shadow::QUAD_OFFSET_STAGE_PX).ceil();
+        let [(swept, _)] = shadows[..] else {
+            panic!("one shadow quad: {shadows:?}");
+        };
+        assert!((swept.x - icon.x).abs() < 1e-3, "{swept:?}");
+        assert!((swept.y - icon.y).abs() < 1e-3, "{swept:?}");
+        assert!((swept.w - icon.w - grown).abs() < 1e-3, "{swept:?}");
+        assert!((swept.h - icon.h - grown).abs() < 1e-3, "{swept:?}");
         compose_with_a_marker(&mut scene, HudScope::OverPipboy, true);
         assert!(!shows_north(&scene));
         assert_eq!(scene.art_verts.len(), 0);
@@ -1177,7 +1178,7 @@ mod scene_tests {
             assert!(
                 shadow
                     .iter()
-                    .all(|v| v.colour_weight == 0.0 && v.alpha == shadow::ALPHA),
+                    .all(|v| v.colour_weight == 0.0 && v.shadow == shadow::ALPHA),
                 "{distance}"
             );
         }
@@ -1229,15 +1230,17 @@ mod scene_tests {
                 &snapshot_with_the_player_set_marker_at(0.0, distance),
             );
             let ((icon, _), _) = icon_and_shadows(&scene);
-            // The test clip spans 6 stage pixels above and 4 below its registration point.
-            let (above, below) = (2.0 * 6.0 * size, 2.0 * 4.0 * size);
+            // The test clip spans 6 stage pixels above and 4 below its registration point; the
+            // icon's raster starts in the pixel row of its top and ends in that of its bottom,
+            // each placed to an eighth of a pixel.
+            let (top, bottom) = (foot - 2.0 * 6.0 * size, foot + 2.0 * 4.0 * size);
+            let eighth = 1.0 / 8.0;
             assert!(
-                (icon.h - (above + below)).abs() < 1e-3,
+                icon.y <= top + eighth && top - eighth < icon.y + 1.0,
                 "{distance}: {icon:?}"
             );
-            assert!((icon.y + above - foot).abs() <= 0.5, "{distance}: {icon:?}");
             assert!(
-                (icon.y + icon.h - below - foot).abs() <= 0.5,
+                icon.y + icon.h - 1.0 < bottom + eighth && bottom - eighth <= icon.y + icon.h,
                 "{distance}: {icon:?}"
             );
         }

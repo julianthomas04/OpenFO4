@@ -3,7 +3,7 @@
 //! [`super::pipeline`]), so art and rectangles meet the screen the same way.
 
 use super::art::ArtVertex;
-use super::atlas::Atlas;
+use super::atlas::{Atlas, Changes, Slot};
 use crate::rendering::post::tonemap::ui_gamma_format;
 use crate::rendering::shaders;
 
@@ -111,56 +111,76 @@ impl HudArtPipeline {
     }
 }
 
-/// The GPU copy of an [`Atlas`], uploaded again only when a new atlas was built.
+/// The GPU copy of an [`Atlas`], brought up to date only with what changed in it.
 pub struct AtlasTexture {
     texture: wgpu::Texture,
     bind_group: wgpu::BindGroup,
-    generation: u64,
+    /// The atlas revision the texels hold.
+    revision: u64,
 }
 
 impl AtlasTexture {
-    /// Brings `held` up to the atlas of `generation`: the texels are written when the generation
-    /// differs, into the same texture while the size stays, into a new one otherwise.
+    /// Brings `held` up to the atlas at `revision`: nothing while it holds that revision, the
+    /// rasters written since its own while the atlas keeps its size and was not emptied, all
+    /// texels otherwise, into a new texture when the size changed.
     pub fn sync(
         held: &mut Option<Self>,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         pipeline: &HudArtPipeline,
         atlas: &Atlas,
-        generation: u64,
+        revision: u64,
     ) {
         if held
             .as_ref()
-            .is_some_and(|texture| texture.generation == generation)
+            .is_some_and(|texture| texture.revision == revision)
         {
             return;
         }
-        let (width, height) = atlas.packing.size;
+        let (width, height) = atlas.size();
         let size = wgpu::Extent3d {
             width,
             height,
             depth_or_array_layers: 1,
         };
-        if held
-            .as_ref()
-            .is_none_or(|texture| texture.texture.size() != size)
-        {
-            *held = Some(Self::create(device, pipeline, size));
-        }
-        let Some(texture) = held.as_mut() else {
-            return;
+        let texture = match held {
+            Some(texture) if texture.texture.size() == size => texture,
+            _ => held.insert(Self::create(device, pipeline, size)),
         };
-        queue.write_texture(
-            texture.texture.as_image_copy(),
-            &atlas.coverage,
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(width),
-                rows_per_image: Some(height),
-            },
-            size,
-        );
-        texture.generation = generation;
+        let write = |slot: Slot| {
+            let start = slot.y as usize * width as usize + slot.x as usize;
+            queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    origin: wgpu::Origin3d {
+                        x: slot.x,
+                        y: slot.y,
+                        z: 0,
+                    },
+                    ..texture.texture.as_image_copy()
+                },
+                &atlas.coverage()[start..],
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(width),
+                    rows_per_image: Some(slot.h),
+                },
+                wgpu::Extent3d {
+                    width: slot.w,
+                    height: slot.h,
+                    depth_or_array_layers: 1,
+                },
+            );
+        };
+        match atlas.changes_since(texture.revision) {
+            Changes::All => write(Slot {
+                x: 0,
+                y: 0,
+                w: width,
+                h: height,
+            }),
+            Changes::Slots(slots) => slots.into_iter().copied().for_each(write),
+        }
+        texture.revision = revision;
     }
 
     fn create(device: &wgpu::Device, pipeline: &HudArtPipeline, size: wgpu::Extent3d) -> Self {
@@ -192,7 +212,7 @@ impl AtlasTexture {
         Self {
             texture,
             bind_group,
-            generation: 0,
+            revision: 0,
         }
     }
 }
@@ -203,9 +223,13 @@ mod tests {
     use wgpu::util::DeviceExt;
 
     use super::*;
-    use crate::rendering::hud::atlas::{Packing, Slot};
+    use crate::assets::pipboy_art::HUD_PLAYER_SET_CLIP_ID;
+    use crate::rendering::hud::art::test_support as art_fixture;
+    use crate::rendering::hud::art::{ArtBuilder, HudArt};
+    use crate::rendering::hud::layout::Layout;
     use crate::rendering::hud::pipeline::test_support::{SURFACE, drawn_on_display_view};
     use crate::rendering::hud::pipeline::{HudColours, HudPipeline};
+    use crate::rendering::hud::quad::PxRect;
     use crate::rendering::srgb::srgb_to_linear;
     use crate::rendering::ui_colour::UiTint;
 
@@ -213,19 +237,7 @@ mod tests {
 
     /// A 4 x 1 atlas whose texels cover fully, half, not at all and fully.
     fn atlas() -> Atlas {
-        Atlas {
-            scale: 1.0,
-            packing: Packing {
-                size: (4, 1),
-                slots: vec![Slot {
-                    x: 0,
-                    y: 0,
-                    w: 4,
-                    h: 1,
-                }],
-            },
-            coverage: vec![255, 128, 0, 255],
-        }
+        Atlas::holding(4, 1, vec![255, 128, 0, 255])
     }
 
     /// What one draw of the whole atlas, texel for pixel, is made of.
@@ -262,21 +274,25 @@ mod tests {
         };
         let tint = hud.create_tint_bind_group(device, &tint);
         let mut texture = None;
-        AtlasTexture::sync(&mut texture, device, queue, &art, &atlas(), 1);
+        let atlas = atlas();
+        AtlasTexture::sync(&mut texture, device, queue, &art, &atlas, atlas.revision());
         let texture = texture.expect("synced");
-        let vertex = |x: f32, y: f32, u: f32| ArtVertex {
+        let vertex = |x: f32, y: f32, u: f32, v: f32| ArtVertex {
             pos: [x, y],
-            uv: [u, 0.5],
+            texel: [u, v],
+            slot: [0.0, 0.0, 4.0, 1.0],
             alpha,
             colour_weight,
+            shadow: 0.0,
+            reach: 0.0,
         };
         let quad = [
-            vertex(-1.0, 1.0, 0.0),
-            vertex(-1.0, -1.0, 0.0),
-            vertex(1.0, -1.0, 1.0),
-            vertex(-1.0, 1.0, 0.0),
-            vertex(1.0, -1.0, 1.0),
-            vertex(1.0, 1.0, 1.0),
+            vertex(-1.0, 1.0, 0.0, 0.0),
+            vertex(-1.0, -1.0, 0.0, 1.0),
+            vertex(1.0, -1.0, 4.0, 1.0),
+            vertex(-1.0, 1.0, 0.0, 0.0),
+            vertex(1.0, -1.0, 4.0, 1.0),
+            vertex(1.0, 1.0, 4.0, 0.0),
         ];
         let vertices = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("hud_art_test_vertices"),
@@ -413,22 +429,184 @@ mod tests {
         );
     }
 
+    /// The framebuffer of [`drawn_art`]: the HUD stage at one pixel per stage pixel.
+    const ART_FB: (u32, u32) = (1280, 720);
+
+    /// The bytes of an [`ART_FB`] target cleared to `background` after the test art's player-set
+    /// clip, white over its whole bounds (20 x 10 stage pixels, 10 left, 10 right, 6 above and 4
+    /// below its registration point), was drawn through [`ArtBuilder`] at the stage point `at`,
+    /// `size` times its size, with a shadow of `shadow_offset` pixels.
+    fn drawn_art(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        at: (f32, f32),
+        size: f32,
+        shadow_offset: f32,
+        background: wgpu::Color,
+    ) -> Vec<u8> {
+        let dir = tempfile::tempdir().unwrap();
+        let library = art_fixture::library(dir.path(), vec![], &[]);
+        let mut art = HudArt::load(
+            &library,
+            [art_fixture::TWO_FRAME_TYPE],
+            art_fixture::MARKER_HEIGHT,
+        )
+        .unwrap();
+        art.prepare(1.0).unwrap();
+        let frame = art.frame(HUD_PLAYER_SET_CLIP_ID, 0).unwrap();
+        let layout = Layout::hud_stage(ART_FB);
+        let mut verts = Vec::new();
+        let whole = PxRect {
+            x: 0.0,
+            y: 0.0,
+            w: ART_FB.0 as f32,
+            h: ART_FB.1 as f32,
+        };
+        let mut builder = ArtBuilder::new(&mut art, &mut verts, &layout, ART_FB, shadow_offset);
+        builder.frame(frame, at, size, 1.0, 1.0, whole);
+        builder.finish();
+        let hud = HudPipeline::new(device, SURFACE, HudColours::Linear);
+        let pipeline = HudArtPipeline::new(device, SURFACE, &hud.tint_layout);
+        let tint = UiTint {
+            color: HUD_BYTES.map(srgb_to_linear),
+            opacity: 1.0,
+        };
+        let tint = hud.create_tint_bind_group(device, &tint);
+        let mut texture = None;
+        let (atlas, revision) = art.atlas().unwrap();
+        AtlasTexture::sync(&mut texture, device, queue, &pipeline, atlas, revision);
+        let texture = texture.expect("synced");
+        let vertices = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("hud_art_test_vertices"),
+            contents: bytemuck::cast_slice(&verts),
+            usage: wgpu::BufferUsages::VERTEX,
+        });
+        let count = verts.len() as u32;
+        drawn_on_display_view(
+            device,
+            queue,
+            UVec2::new(ART_FB.0, ART_FB.1),
+            background,
+            |pass| pipeline.draw(pass, &tint, &texture, vertices.slice(..), count),
+        )
+    }
+
+    fn pixel(bytes: &[u8], x: u32, y: u32) -> [u8; 3] {
+        rgb(bytes, (y * ART_FB.0 + x) as usize)
+    }
+
+    /// The 90 % to 10 % width of the falling edge of `profile` (coverage, 0 to 1, one value a
+    /// pixel, starting inside the art), measured as the comparison with the original measures
+    /// it: between the points where the profile, linear between pixel centres, crosses 0.9 and
+    /// 0.1.
+    fn edge_width(profile: &[f32]) -> f32 {
+        let crossing = |level: f32| {
+            let below = profile
+                .iter()
+                .position(|&value| value < level)
+                .expect("the profile falls past the level");
+            let (before, after) = (profile[below - 1], profile[below]);
+            (below - 1) as f32 + (before - level) / (before - after)
+        };
+        crossing(0.1) - crossing(0.9)
+    }
+
+    /// The widest 90 % to 10 % edge an anti-aliased edge drawn texel for pixel has by
+    /// [`edge_width`]: 0.8 px when the edge lies on a pixel border, up to 1.6 px when it halves a
+    /// pixel (1 + 0.8 - 0.2), plus 0.02 px for the coverage rounded to a byte. The original
+    /// measured 0.8 to 1.6 px; a raster shifted or stretched by a linear filter spans 2.1 to 2.6.
+    const SHARP_EDGE_PX: f32 = 1.62;
+
     #[test]
-    fn a_shadow_is_black_over_a_bright_background_wherever_it_is_fully_covered() {
+    fn the_art_s_edges_are_as_sharp_as_one_anti_aliased_pixel_at_every_size_and_place() {
         let Some((device, queue)) = crate::rendering::gpu_test::test_device("hud_art") else {
             return;
         };
-        let bytes = drawn(
-            &device,
-            &queue,
-            Draw {
-                colour_weight: 0.0,
-                background: wgpu::Color::WHITE,
-                ..OVER_BLACK
-            },
+        let green = |bytes: &[u8], x: u32, y: u32| f32::from(pixel(bytes, x, y)[1]) / 255.0;
+        for size in [1.0_f32, 1.25, 1.446] {
+            for x in [640.0_f32, 640.5, 640.25] {
+                let bytes = drawn_art(&device, &queue, (x, 360.0), size, 0.0, wgpu::Color::BLACK);
+                let (centre, row) = (x as u32, 359);
+                let reach = (10.0 * size) as u32 + 3;
+                let right: Vec<f32> = (centre..centre + reach)
+                    .map(|column| green(&bytes, column, row))
+                    .collect();
+                let left: Vec<f32> = (centre - reach..=centre)
+                    .rev()
+                    .map(|column| green(&bytes, column, row))
+                    .collect();
+                let below: Vec<f32> = (row..row + reach)
+                    .map(|y| green(&bytes, centre, y))
+                    .collect();
+                for (side, profile) in [("right", right), ("left", left), ("bottom", below)] {
+                    let width = edge_width(&profile);
+                    assert!(
+                        width <= SHARP_EDGE_PX,
+                        "size {size} at {x}, {side} edge {width} px: {profile:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// A bright ground, 204 in every display byte.
+    const BRIGHT_GROUND: wgpu::Color = wgpu::Color {
+        r: 0.8,
+        g: 0.8,
+        b: 0.8,
+        a: 1.0,
+    };
+    const GROUND: u8 = 204;
+
+    fn assert_red(bytes: &[u8], x: u32, y: u32, expected: f32) {
+        let red = pixel(bytes, x, y)[0];
+        assert!(
+            (f32::from(red) - expected).abs() <= 2.0,
+            "({x}, {y}): red {red}, expected {expected}"
         );
-        assert_eq!(rgb(&bytes, 0), [0, 0, 0]);
-        assert_eq!(rgb(&bytes, 3), [0, 0, 0]);
-        assert_eq!(rgb(&bytes, 2), [255, 255, 255]);
+    }
+
+    #[test]
+    fn the_shadow_is_black_right_of_and_below_the_art_and_leaves_the_ground_left_of_and_above_it() {
+        let Some((device, queue)) = crate::rendering::gpu_test::test_device("hud_art") else {
+            return;
+        };
+        // The art covers 630.5 to 650.5 across and 354.5 to 364.5 down, so its edge pixels are
+        // half covered; the shadow reaches 2 px beyond its right and bottom edges.
+        let bytes = drawn_art(&device, &queue, (640.5, 360.5), 1.0, 2.0, BRIGHT_GROUND);
+        let ground = f32::from(GROUND);
+        let half_art = 0.5 * f32::from(HUD_BYTES[0]);
+        for y in 351..=367 {
+            for x in 627..=629 {
+                assert_red(&bytes, x, y, ground);
+            }
+        }
+        for y in 351..=353 {
+            for x in 627..=652 {
+                assert_red(&bytes, x, y, ground);
+            }
+        }
+        for y in 355..=363 {
+            assert_red(&bytes, 630, y, half_art + 0.5 * ground);
+        }
+        for x in 631..=649 {
+            assert_red(&bytes, x, 354, half_art + 0.5 * ground);
+        }
+        for y in 355..=363 {
+            assert_red(&bytes, 650, y, half_art);
+            assert_eq!(pixel(&bytes, 651, y), [0, 0, 0], "{y}");
+            assert_red(&bytes, 652, y, 0.5 * ground);
+            assert_red(&bytes, 653, y, ground);
+        }
+        for x in 631..=649 {
+            assert_red(&bytes, x, 364, half_art);
+            assert_eq!(pixel(&bytes, x, 365), [0, 0, 0], "{x}");
+            assert_red(&bytes, x, 366, 0.5 * ground);
+            assert_red(&bytes, x, 367, ground);
+        }
+        // Flush with the art's own left column below it and its own top row right of it, which
+        // the art half covers, so the shadow there is half black.
+        assert_red(&bytes, 630, 365, 0.5 * ground);
+        assert_red(&bytes, 651, 354, 0.5 * ground);
     }
 }

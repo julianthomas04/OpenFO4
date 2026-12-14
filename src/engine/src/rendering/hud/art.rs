@@ -1,11 +1,12 @@
 //! HUD art: the art-manifest clips the HUD draws (the compass's map marker symbols and the
-//! player's own marker), parsed at start, rasterised into one [`Atlas`] at the size they are
-//! drawn at on the framebuffer and drawn as textured quads multiplied by the HUD tint.
+//! player's own marker), parsed at start, rasterised into a [`RasterCache`] at the size and
+//! sub-pixel place each is drawn at on the framebuffer, and drawn texel for pixel as quads
+//! multiplied by the HUD tint, the way a vector renderer computes coverage at the device size.
 //!
 //! The map marker clips are drawn with their bounds scaled to the compass marker height
-//! (`fCompMarkerHeight`), the player's own marker at its authored size. Each is rasterised at
-//! that size, so no texture is stretched unless a caller asks [`ArtBuilder::frame`] for another
-//! size (the player-set marker's, which follows its distance).
+//! (`fCompMarkerHeight`), the player's own marker at its authored size; a caller may ask
+//! [`ArtBuilder::frame`] for another size (a near location icon's, the player-set marker's), which
+//! is rasterised at that size, not stretched.
 //!
 //! Every clip must be white mask art: the atlas keeps only coverage, and the HUD tint gives the
 //! colour, the way the HUD's rectangles are white art multiplied by the tint.
@@ -15,14 +16,13 @@ use std::path::PathBuf;
 
 use resvg::usvg;
 
-use super::atlas::{Atlas, AtlasError, AtlasFrame};
+use super::atlas::{self, Atlas, AtlasError, RasterCache, largest_raster};
 use super::layout::Layout;
 use super::quad::PxRect;
 use super::shadow;
 use crate::assets::pipboy_art::{
     ArtClip, ArtColour, ArtLibrary, ArtManifestError, HUD_PLAYER_SET_CLIP_ID, hud_marker_clip_id,
 };
-use crate::rendering::svg_raster::MAX_RASTER_EDGE;
 
 /// The scale of a clip drawn at the size it is authored at.
 const AUTHORED_SCALE: f32 = 1.0;
@@ -83,17 +83,18 @@ struct Clip {
     frames: Vec<usvg::Tree>,
     /// How far below the registration point each frame's art ends, in authored pixels.
     art_bottoms: Vec<f32>,
-    /// The atlas slot of the first frame; the frames follow it in order.
-    first_slot: usize,
+    /// The index of the first frame among the frames of all clips; the frames follow it in order.
+    first_frame: usize,
 }
 
-/// The HUD's clips and the atlas they are drawn from.
+/// The HUD's clips and the rasters they are drawn from.
 pub struct HudArt {
     clips: Vec<Clip>,
     by_id: HashMap<String, usize>,
-    atlas: Option<Atlas>,
-    /// Counts the atlases built, so the GPU copy knows when to upload.
-    generation: u64,
+    cache: Option<RasterCache>,
+    /// A raster a frame could not make, reported by the next [`Self::prepare`]: drawing cannot
+    /// return it.
+    failure: Option<HudArtError>,
 }
 
 impl HudArt {
@@ -112,10 +113,10 @@ impl HudArt {
         let mut art = Self {
             clips: Vec::new(),
             by_id: HashMap::new(),
-            atlas: None,
-            generation: 0,
+            cache: None,
+            failure: None,
         };
-        let mut slots = 0;
+        let mut frames_before = 0;
         for id in ids {
             let clip = library
                 .clip(&id)
@@ -135,11 +136,11 @@ impl HudArt {
             art.clips.push(Clip {
                 bounds: clip.bounds,
                 scale,
-                first_slot: slots,
+                first_frame: frames_before,
                 frames,
                 art_bottoms,
             });
-            slots += clip.frames.len();
+            frames_before += clip.frames.len();
             art.by_id.insert(id, art.clips.len() - 1);
         }
         Ok(art)
@@ -173,7 +174,8 @@ impl HudArt {
     /// The symbol-local bounds of the clip of `frame` as drawn, in stage pixels.
     #[cfg(test)]
     pub fn bounds(&self, frame: ArtFrame) -> [f32; 4] {
-        self.clips[frame.clip].drawn_bounds()
+        let clip = &self.clips[frame.clip];
+        clip.bounds.map(|edge| edge * clip.scale)
     }
 
     /// How far below the registration point the art of `frame` ends as drawn, in stage pixels:
@@ -183,44 +185,44 @@ impl HudArt {
         clip.art_bottoms[frame.frame] * clip.scale
     }
 
-    /// Rasterises every frame at `scale` framebuffer pixels per stage pixel unless the atlas is
-    /// already at that scale. The art the HUD needs cannot be drawn at a scale it fails at, so
-    /// the failure is the caller's error to end the game with.
+    /// Readies the rasters for `scale` framebuffer pixels per stage pixel: a new, empty cache
+    /// unless the cache is already for that scale, refused when a frame at its unscaled size
+    /// could not be rasterised at the scale. A raster an earlier frame could not make is reported
+    /// here. The art the HUD needs cannot be drawn at a scale it fails at, so the failure is the
+    /// caller's error to end the game with.
     pub fn prepare(&mut self, scale: f32) -> Result<(), HudArtError> {
+        if let Some(failure) = self.failure.take() {
+            return Err(failure);
+        }
         if self
-            .atlas
+            .cache
             .as_ref()
-            .is_some_and(|atlas| atlas.scale.to_bits() == scale.to_bits())
+            .is_some_and(|cache| cache.scale.to_bits() == scale.to_bits())
         {
             return Ok(());
         }
-        let frames: Vec<AtlasFrame<'_>> = self
-            .clips
-            .iter()
-            .flat_map(|clip| {
-                clip.frames.iter().map(|tree| AtlasFrame {
-                    tree,
-                    bounds: clip.drawn_bounds(),
-                })
-            })
-            .collect();
-        let atlas = Atlas::rasterise(&frames, scale, MAX_RASTER_EDGE)
+        let largest = self.clips.iter().flat_map(|clip| {
+            std::iter::repeat_n(
+                largest_raster(clip.bounds, scale * clip.scale),
+                clip.frames.len(),
+            )
+        });
+        let revision = self
+            .cache
+            .as_ref()
+            .map_or(0, |cache| cache.atlas().revision());
+        let cache = RasterCache::new(scale, largest, revision)
             .map_err(|source| HudArtError::Rasterise { scale, source })?;
-        self.atlas = Some(atlas);
-        self.generation += 1;
+        self.cache = Some(cache);
         Ok(())
     }
 
-    /// The atlas the frames are drawn from and how many atlases were built before it; `None`
-    /// before the first [`Self::prepare`].
+    /// The atlas the frames are drawn from and its revision, which rises with every change;
+    /// `None` before the first [`Self::prepare`].
     pub fn atlas(&self) -> Option<(&Atlas, u64)> {
-        self.atlas.as_ref().map(|atlas| (atlas, self.generation))
-    }
-}
-
-impl Clip {
-    fn drawn_bounds(&self) -> [f32; 4] {
-        self.bounds.map(|edge| edge * self.scale)
+        self.cache
+            .as_ref()
+            .map(|cache| (cache.atlas(), cache.atlas().revision()))
     }
 }
 
@@ -306,21 +308,30 @@ fn paints_only_white(group: &usvg::Group) -> Result<(), &'static str> {
 pub struct ArtVertex {
     /// Clip-space position (x, y in [-1, 1], y up).
     pub pos: [f32; 2],
-    /// Atlas coordinates, 0 to 1 across the texture.
-    pub uv: [f32; 2],
+    /// Atlas coordinates in texels, which the shader divides by the atlas size, so the atlas may
+    /// grow while a frame's quads are laid out.
+    pub texel: [f32; 2],
+    /// The texels of the quad's raster, `[left, top, right, bottom]`; outside them the art has no
+    /// coverage.
+    pub slot: [f32; 4],
     /// The opacity of the art, multiplied by its coverage and the HUD opacity.
     pub alpha: f32,
     /// The factor on the display bytes of the HUD colour (not on its linear light), each channel
-    /// limited at the byte range: 1 for the HUD colour, 0 for black (a shadow).
+    /// limited at the byte range: 1 for the HUD colour; 0 on a shadow quad, which is black.
     pub colour_weight: f32,
+    /// On a shadow quad the alpha of the shadow where the art covers nothing; 0 on the art's own
+    /// quad.
+    pub shadow: f32,
+    /// On a shadow quad how far the art is swept down and right, in framebuffer pixels (which are
+    /// texels); 0 on the art's own quad.
+    pub reach: f32,
 }
-
-const SHADOW: f32 = 0.0;
 
 impl ArtVertex {
     pub fn desc() -> wgpu::VertexBufferLayout<'static> {
-        const ATTRS: [wgpu::VertexAttribute; 4] = wgpu::vertex_attr_array![
-            0 => Float32x2, 1 => Float32x2, 2 => Float32, 3 => Float32
+        const ATTRS: [wgpu::VertexAttribute; 7] = wgpu::vertex_attr_array![
+            0 => Float32x2, 1 => Float32x2, 2 => Float32x4, 3 => Float32, 4 => Float32,
+            5 => Float32, 6 => Float32
         ];
         wgpu::VertexBufferLayout {
             array_stride: std::mem::size_of::<ArtVertex>() as wgpu::BufferAddress,
@@ -354,10 +365,10 @@ pub fn crop(quad: PxRect, uv: [f32; 4], clip: PxRect) -> Option<(PxRect, [f32; 4
 }
 
 /// Accumulates textured HUD quads into a retained vertex vector (cleared on creation, capacity
-/// kept) from the atlas `art` holds at the layout's scale, each with its drop shadow.
+/// kept), each with its drop shadow, rasterising what the cache of `art` lacks.
 /// [`Self::finish`] puts the shadows beneath the icons.
 pub struct ArtBuilder<'a> {
-    art: &'a HudArt,
+    art: &'a mut HudArt,
     verts: &'a mut Vec<ArtVertex>,
     shadows: Vec<ArtVertex>,
     layout: &'a Layout,
@@ -367,14 +378,18 @@ pub struct ArtBuilder<'a> {
 }
 
 impl<'a> ArtBuilder<'a> {
+    /// Starts a frame's art: a cache that grew past its budget in the last frame is emptied.
     pub fn new(
-        art: &'a HudArt,
+        art: &'a mut HudArt,
         verts: &'a mut Vec<ArtVertex>,
         layout: &'a Layout,
         target: (u32, u32),
         shadow_offset: f32,
     ) -> Self {
         verts.clear();
+        if let Some(cache) = art.cache.as_mut() {
+            cache.begin_frame();
+        }
         Self {
             art,
             verts,
@@ -385,23 +400,24 @@ impl<'a> ArtBuilder<'a> {
         }
     }
 
-    /// Draws `frame` with its registration point at the stage point `at`, at the size it was
-    /// rasterised at times `size` (the art grows or shrinks about its registration point; 1 is one
-    /// texel per pixel; another size stretches the same texture quad, which the linear filter
-    /// samples), and only what lies inside the framebuffer rectangle `clip`. Its top edge lies on
-    /// a whole pixel row; horizontally it keeps the exact position, so art sliding along the
-    /// compass strip moves smoothly (the linear filter blends it between pixel columns) the way
-    /// the original places its icons at fractional pixels. Nothing is drawn while the atlas is not
-    /// at the layout's scale.
+    /// Draws `frame` with its registration point at the stage point `at`, at its unscaled size
+    /// times `size` (the art grows or shrinks about its registration point), and only what lies
+    /// inside the framebuffer rectangle `clip`. The frame is drawn from a raster made at that
+    /// size and place ([`atlas::plan`]: within 1/32 px of the size at the art's farthest point
+    /// and 1/16 px of the place), laid texel for pixel on whole pixels, so its edges are as sharp
+    /// as the rasteriser's anti-aliasing and art sliding along the compass strip moves in eighths
+    /// of a pixel. Nothing is drawn while the cache is not at the layout's scale, nor is anything
+    /// rasterised for a frame with nothing inside `clip`. A raster that cannot be made is not
+    /// drawn and is reported by the next [`HudArt::prepare`].
     ///
     /// `alpha` is the opacity of the element, icon and shadow alike; `icon_brightness` is the
     /// factor on the display bytes of the icon's colour alone ([`ArtVertex::colour_weight`]), at
     /// the icon's full opacity, so a dimmed icon keeps its black shadow. The shadow is the icon
-    /// swept to the shadow offset: copies of its quad moved by every pair of [`shadow::sweep_steps`], each cut
-    /// at `clip` like the icon itself; an icon with nothing inside `clip` has no shadow either.
-    /// The copies overlap, so each has the alpha ([`shadow::copy_alpha`]) at which all of them
-    /// together give the shadow its alpha; along the edge of the swept shape, where fewer overlap,
-    /// the shadow is lighter.
+    /// swept to the shadow offset, a quad of the raster grown right and down by the offset whose
+    /// shader takes the most coverage over the sweep ([`ArtVertex::reach`]) and shows the part of
+    /// it the icon itself does not cover, each pixel's share of it at the shadow's alpha: black
+    /// right of every right edge and below every bottom edge, nothing under the icon's own
+    /// anti-aliased edges. It is cut at `clip` like the icon.
     pub fn frame(
         &mut self,
         frame: ArtFrame,
@@ -411,64 +427,89 @@ impl<'a> ArtBuilder<'a> {
         icon_brightness: f32,
         clip: PxRect,
     ) {
-        let Some((atlas, _)) = self.art.atlas() else {
+        let HudArt {
+            clips,
+            cache,
+            failure,
+            ..
+        } = &mut *self.art;
+        let Some(cache) = cache.as_mut() else {
             return;
         };
-        if atlas.scale.to_bits() != self.layout.scale().to_bits() || alpha <= 0.0 {
+        let scale = self.layout.scale();
+        if cache.scale.to_bits() != scale.to_bits() || alpha <= 0.0 {
             return;
         }
-        let entry = &self.art.clips[frame.clip];
-        let slot = atlas.packing.slots[entry.first_slot + frame.frame];
-        let [x_min, y_min, _, _] = entry.drawn_bounds();
-        let (x, y) = self
-            .layout
-            .stage_point(at.0 + x_min * size, at.1 + y_min * size);
+        let entry = &clips[frame.clip];
+        let registration = self.layout.stage_point(at.0, at.1);
+        let Some(plan) = atlas::plan(
+            entry.first_frame + frame.frame,
+            entry.bounds,
+            registration,
+            scale * entry.scale,
+            size,
+        ) else {
+            return;
+        };
         let quad = PxRect {
-            x,
-            y: y.round(),
-            w: slot.w as f32 * size,
-            h: slot.h as f32 * size,
+            x: plan.origin.0,
+            y: plan.origin.1,
+            w: plan.size.0 as f32,
+            h: plan.size.1 as f32,
         };
-        let (width, height) = (atlas.packing.size.0 as f32, atlas.packing.size.1 as f32);
-        let uv = [
-            slot.x as f32 / width,
-            slot.y as f32 / height,
-            (slot.x + slot.w) as f32 / width,
-            (slot.y + slot.h) as f32 / height,
-        ];
-        let Some((icon, icon_uv)) = crop(quad, uv, clip) else {
-            return;
-        };
-        push_quad(
-            self.verts,
-            icon.clip_edges(self.target),
-            icon_uv,
-            alpha,
-            icon_brightness,
-        );
-        if self.shadow_offset <= 0.0 {
+        if crop(quad, [0.0; 4], clip).is_none() {
             return;
         }
-        let across = shadow::sweep_steps(self.shadow_offset);
-        let copies = across.clone().count().pow(2);
-        let copy_alpha = shadow::copy_alpha(alpha * shadow::ALPHA, copies);
-        for down in shadow::sweep_steps(self.shadow_offset) {
-            for right in across.clone() {
-                let moved = PxRect {
-                    x: quad.x + right,
-                    y: quad.y + down,
-                    ..quad
-                };
-                if let Some((shadow, shadow_uv)) = crop(moved, uv, clip) {
-                    push_quad(
-                        &mut self.shadows,
-                        shadow.clip_edges(self.target),
-                        shadow_uv,
-                        copy_alpha,
-                        SHADOW,
-                    );
-                }
+        let slot = match cache.slot(&plan, &entry.frames[frame.frame], entry.bounds) {
+            Ok(slot) => slot,
+            Err(source) => {
+                failure.get_or_insert(HudArtError::Rasterise { scale, source });
+                return;
             }
+        };
+        let texels = [
+            slot.x as f32,
+            slot.y as f32,
+            (slot.x + slot.w) as f32,
+            (slot.y + slot.h) as f32,
+        ];
+        let Some((icon, icon_texels)) = crop(quad, texels, clip) else {
+            return;
+        };
+        let look = ArtVertex {
+            pos: [0.0; 2],
+            texel: [0.0; 2],
+            slot: texels,
+            alpha,
+            colour_weight: icon_brightness,
+            shadow: 0.0,
+            reach: 0.0,
+        };
+        push_quad(self.verts, icon.clip_edges(self.target), icon_texels, look);
+        if !(self.shadow_offset > 0.0) {
+            return;
+        }
+        // Whole pixels, so the pixels the sweep's far edge covers in part are drawn.
+        let grown = self.shadow_offset.ceil();
+        let swept = PxRect {
+            w: quad.w + grown,
+            h: quad.h + grown,
+            ..quad
+        };
+        let swept_texels = [texels[0], texels[1], texels[2] + grown, texels[3] + grown];
+        if let Some((shadow, shadow_texels)) = crop(swept, swept_texels, clip) {
+            let shadow_look = ArtVertex {
+                colour_weight: SHADOW,
+                shadow: alpha * shadow::ALPHA,
+                reach: self.shadow_offset,
+                ..look
+            };
+            push_quad(
+                &mut self.shadows,
+                shadow.clip_edges(self.target),
+                shadow_texels,
+                shadow_look,
+            );
         }
     }
 
@@ -481,35 +522,36 @@ impl<'a> ArtBuilder<'a> {
     }
 }
 
-/// The two triangles of the quad with clip-space `[left, top, right, bottom]` and atlas
-/// coordinates `uv`.
+/// The colour weight of a shadow quad: black.
+const SHADOW: f32 = 0.0;
+
+/// The two triangles of the quad with clip-space `[left, top, right, bottom]` and atlas texels
+/// `texels`, with the rest of every vertex as in `look`.
 fn push_quad(
     verts: &mut Vec<ArtVertex>,
     [left, top, right, bottom]: [f32; 4],
-    uv: [f32; 4],
-    alpha: f32,
-    colour_weight: f32,
+    texels: [f32; 4],
+    look: ArtVertex,
 ) {
     let vertex = |x, y, u, v| ArtVertex {
         pos: [x, y],
-        uv: [u, v],
-        alpha,
-        colour_weight,
+        texel: [u, v],
+        ..look
     };
-    let top_left = vertex(left, top, uv[0], uv[1]);
-    let bottom_right = vertex(right, bottom, uv[2], uv[3]);
+    let top_left = vertex(left, top, texels[0], texels[1]);
+    let bottom_right = vertex(right, bottom, texels[2], texels[3]);
     verts.extend_from_slice(&[
         top_left,
-        vertex(left, bottom, uv[0], uv[3]),
+        vertex(left, bottom, texels[0], texels[3]),
         bottom_right,
         top_left,
         bottom_right,
-        vertex(right, top, uv[2], uv[1]),
+        vertex(right, top, texels[2], texels[1]),
     ]);
 }
 
 /// The quads of `verts` (as [`ArtBuilder`] writes them) in framebuffer pixels with their atlas
-/// coordinates.
+/// texels.
 #[cfg(test)]
 pub(crate) fn recorded_quads(verts: &[ArtVertex], fb: (u32, u32)) -> Vec<(PxRect, [f32; 4])> {
     verts
@@ -531,7 +573,12 @@ pub(crate) fn recorded_quads(verts: &[ArtVertex], fb: (u32, u32)) -> Vec<(PxRect
             };
             (
                 rect,
-                [quad[0].uv[0], quad[0].uv[1], quad[2].uv[0], quad[2].uv[1]],
+                [
+                    quad[0].texel[0],
+                    quad[0].texel[1],
+                    quad[2].texel[0],
+                    quad[2].texel[1],
+                ],
             )
         })
         .collect()
@@ -732,18 +779,91 @@ mod tests {
         assert!(error.to_string().contains("odd.svg"), "{error}");
     }
 
-    fn quads(
-        art: &HudArt,
+    /// What one frame drew: the icon's quad and the shadow's, each with its atlas texels, `None`
+    /// for a part not drawn, and all vertices.
+    struct Drawn {
+        icon: Option<(PxRect, [f32; 4])>,
+        shadow: Option<(PxRect, [f32; 4])>,
+        verts: Vec<ArtVertex>,
+    }
+
+    /// How [`draw`] draws a frame, besides where.
+    #[derive(Clone, Copy)]
+    struct Look {
+        size: f32,
+        shadow_offset: f32,
+        alpha: f32,
+        brightness: f32,
+        clip: PxRect,
+    }
+
+    const PLAIN: Look = Look {
+        size: 1.0,
+        shadow_offset: 0.0,
+        alpha: 1.0,
+        brightness: 1.0,
+        clip: WHOLE,
+    };
+
+    const SHADOW_OFFSET: f32 = 2.0;
+
+    const SHADOWED: Look = Look {
+        shadow_offset: SHADOW_OFFSET,
+        ..PLAIN
+    };
+
+    fn draw_all(
+        art: &mut HudArt,
+        fb: (u32, u32),
+        frames: &[(ArtFrame, (f32, f32))],
+        look: Look,
+    ) -> Vec<ArtVertex> {
+        let layout = Layout::hud_stage(fb);
+        let mut verts = Vec::new();
+        let mut builder = ArtBuilder::new(art, &mut verts, &layout, fb, look.shadow_offset);
+        for &(frame, at) in frames {
+            builder.frame(frame, at, look.size, look.alpha, look.brightness, look.clip);
+        }
+        builder.finish();
+        verts
+    }
+
+    fn draw(
+        art: &mut HudArt,
         fb: (u32, u32),
         frame: ArtFrame,
         at: (f32, f32),
-        clip: PxRect,
-    ) -> Vec<(PxRect, [f32; 4])> {
-        let layout = Layout::hud_stage(fb);
-        let mut verts = Vec::new();
-        let mut builder = ArtBuilder::new(art, &mut verts, &layout, fb, 0.0);
-        builder.frame(frame, at, 1.0, 1.0, 1.0, clip);
-        recorded_quads(&verts, fb)
+        look: Look,
+    ) -> Drawn {
+        let verts = draw_all(art, fb, &[(frame, at)], look);
+        let quads = recorded_quads(&verts, fb);
+        let (icon, shadow) = match quads[..] {
+            [] => (None, None),
+            [icon] => (Some(icon), None),
+            [shadow, icon] => (Some(icon), Some(shadow)),
+            _ => panic!("one icon and at most one shadow, got {quads:?}"),
+        };
+        Drawn {
+            icon,
+            shadow,
+            verts,
+        }
+    }
+
+    fn player_set(art: &HudArt) -> ArtFrame {
+        art.frame(HUD_PLAYER_SET_CLIP_ID, 0).unwrap()
+    }
+
+    fn prepared(scale: f32) -> HudArt {
+        let mut art = art();
+        art.prepare(scale).unwrap();
+        art
+    }
+
+    /// The icon `look` draws of the player-set clip at the stage point `at`.
+    fn icon_at(art: &mut HudArt, fb: (u32, u32), at: (f32, f32), look: Look) -> (PxRect, [f32; 4]) {
+        let frame = player_set(art);
+        draw(art, fb, frame, at, look).icon.expect("an icon")
     }
 
     fn assert_rect(actual: PxRect, expected: [f32; 4]) {
@@ -753,40 +873,53 @@ mod tests {
         }
     }
 
+    /// The coverage, 0 to 1, of the atlas texel at `texels` plus `(x, y)`.
+    fn coverage(art: &HudArt, texels: [f32; 4], (x, y): (u32, u32)) -> f32 {
+        let (atlas, _) = art.atlas().unwrap();
+        let width = atlas.size().0;
+        let index = (texels[1] as u32 + y) * width + texels[0] as u32 + x;
+        f32::from(atlas.coverage()[index as usize]) / 255.0
+    }
+
+    /// The summed coverage of the texels of a drawn quad.
+    fn ink(art: &HudArt, (rect, texels): (PxRect, [f32; 4])) -> f32 {
+        (0..rect.h.round() as u32)
+            .flat_map(|y| (0..rect.w.round() as u32).map(move |x| (x, y)))
+            .map(|texel| coverage(art, texels, texel))
+            .sum()
+    }
+
     #[test]
     fn at_1280_by_720_a_frame_covers_its_bounds_around_the_registration_point_texel_for_pixel() {
-        let mut art = art();
-        art.prepare(1.0).unwrap();
-        let frame = art.frame(HUD_PLAYER_SET_CLIP_ID, 0).unwrap();
-        let drawn = quads(&art, (1280, 720), frame, (640.0, 360.0), WHOLE);
-        assert_eq!(drawn.len(), 1);
-        let (rect, uv) = drawn[0];
+        let mut art = prepared(1.0);
+        let (rect, texels) = icon_at(&mut art, (1280, 720), (640.0, 360.0), PLAIN);
         assert_rect(rect, [630.0, 354.0, 20.0, 10.0]);
-        let (atlas, _) = art.atlas().unwrap();
-        let size = atlas.packing.size;
-        assert_eq!((uv[2] - uv[0]) * size.0 as f32, 20.0);
-        assert_eq!((uv[3] - uv[1]) * size.1 as f32, 10.0);
+        assert_eq!([texels[2] - texels[0], texels[3] - texels[1]], [20.0, 10.0]);
+        assert_eq!(ink(&art, (rect, texels)), 200.0);
     }
 
     #[test]
     fn at_1920_by_1080_the_frame_is_one_and_a_half_times_larger() {
-        let mut art = art();
-        art.prepare(1.5).unwrap();
-        let frame = art.frame(HUD_PLAYER_SET_CLIP_ID, 0).unwrap();
-        let drawn = quads(&art, (1920, 1080), frame, (640.0, 360.0), WHOLE);
-        let (rect, uv) = drawn[0];
+        let mut art = prepared(1.5);
+        let (rect, texels) = icon_at(&mut art, (1920, 1080), (640.0, 360.0), PLAIN);
         assert_rect(rect, [945.0, 531.0, 30.0, 15.0]);
-        let (atlas, _) = art.atlas().unwrap();
-        assert_eq!((uv[2] - uv[0]) * atlas.packing.size.0 as f32, 30.0);
+        assert_eq!([texels[2] - texels[0], texels[3] - texels[1]], [30.0, 15.0]);
     }
 
     #[test]
-    fn a_frame_moves_sideways_by_fractions_of_a_pixel_but_keeps_its_top_on_a_pixel_row() {
-        let mut art = art();
-        art.prepare(1.5).unwrap();
-        let frame = art.frame(HUD_PLAYER_SET_CLIP_ID, 0).unwrap();
-        let drawn = quads(&art, (1920, 1080), frame, (640.3, 360.3), WHOLE);
-        assert_rect(drawn[0].0, [945.45, 531.0, 30.0, 15.0]);
+    fn a_frame_between_pixels_is_laid_on_whole_pixels_from_a_raster_made_at_its_place() {
+        let mut art = prepared(1.5);
+        let (rect, texels) = icon_at(&mut art, (1920, 1080), (640.3, 360.3), PLAIN);
+        // The bounds' corner at (945.45, 531.45), at the nearest eighth: (945.5, 531.5).
+        assert_rect(rect, [945.0, 531.0, 31.0, 16.0]);
+        assert_eq!([texels[2] - texels[0], texels[3] - texels[1]], [31.0, 16.0]);
+        let half = |texel| (coverage(&art, texels, texel) - 0.5).abs() < 0.01;
+        assert!(half((0, 8)), "the left column is half covered");
+        assert!(half((30, 8)), "the right column is half covered");
+        assert!(half((15, 0)), "the top row is half covered");
+        assert!(half((15, 15)), "the bottom row is half covered");
+        assert_eq!(coverage(&art, texels, (1, 8)), 1.0);
+        assert!((ink(&art, (rect, texels)) - 450.0).abs() < 0.5);
     }
 
     /// The fixture's two-frame marker and the markers of `extra_types`, whose clips `extra` adds.
@@ -808,41 +941,31 @@ mod tests {
         art.prepare(1.0).unwrap();
         let frame = art.marker(TWO_FRAME_TYPE, Discovery::Undiscovered).unwrap();
         assert_eq!(art.bounds(frame), [-20.0, -12.0, 20.0, 8.0]);
-        let drawn = quads(&art, (1280, 720), frame, (640.0, 360.0), WHOLE);
-        assert_rect(drawn[0].0, [620.0, 348.0, 40.0, 20.0]);
-        let (atlas, _) = art.atlas().unwrap();
-        let texels = (drawn[0].1[2] - drawn[0].1[0]) * atlas.packing.size.0 as f32;
-        assert_eq!(texels, 40.0);
+        let (rect, texels) = draw(&mut art, (1280, 720), frame, (640.0, 360.0), PLAIN)
+            .icon
+            .unwrap();
+        assert_rect(rect, [620.0, 348.0, 40.0, 20.0]);
+        assert_eq!(texels[2] - texels[0], 40.0);
+        assert_eq!(ink(&art, (rect, texels)), 400.0, "the left half, 20 x 20");
     }
 
     #[test]
     fn the_player_set_clip_is_drawn_at_its_authored_size_whatever_the_marker_height() {
         let mut art = load_with_height(20.0, &[], vec![], &[]);
         art.prepare(1.0).unwrap();
-        let frame = art.frame(HUD_PLAYER_SET_CLIP_ID, 0).unwrap();
-        assert_eq!(art.bounds(frame), BOUNDS);
-        let drawn = quads(&art, (1280, 720), frame, (640.0, 360.0), WHOLE);
-        assert_rect(drawn[0].0, [630.0, 354.0, 20.0, 10.0]);
+        assert_eq!(art.bounds(player_set(&art)), BOUNDS);
+        let (rect, _) = icon_at(&mut art, (1280, 720), (640.0, 360.0), PLAIN);
+        assert_rect(rect, [630.0, 354.0, 20.0, 10.0]);
     }
 
     #[test]
-    fn a_frame_drawn_at_another_size_grows_about_its_registration_point() {
-        let mut art = art();
-        art.prepare(1.0).unwrap();
-        let frame = art.frame(HUD_PLAYER_SET_CLIP_ID, 0).unwrap();
-        let layout = Layout::hud_stage((1280, 720));
-        let mut verts = Vec::new();
-        let mut builder = ArtBuilder::new(&art, &mut verts, &layout, (1280, 720), 0.0);
-        builder.frame(frame, (640.0, 360.0), 0.5, 1.0, 1.0, WHOLE);
-        let drawn = recorded_quads(&verts, (1280, 720));
-        assert_rect(drawn[0].0, [635.0, 357.0, 10.0, 5.0]);
-        let full = {
-            let mut verts = Vec::new();
-            let mut builder = ArtBuilder::new(&art, &mut verts, &layout, (1280, 720), 0.0);
-            builder.frame(frame, (640.0, 360.0), 1.0, 1.0, 1.0, WHOLE);
-            recorded_quads(&verts, (1280, 720))
-        };
-        assert_eq!(drawn[0].1, full[0].1, "the same texels, only smaller");
+    fn a_frame_drawn_at_another_size_is_rasterised_at_that_size_about_its_registration_point() {
+        let mut art = prepared(1.0);
+        let half = Look { size: 0.5, ..PLAIN };
+        let (rect, texels) = icon_at(&mut art, (1280, 720), (640.0, 360.0), half);
+        assert_rect(rect, [635.0, 357.0, 10.0, 5.0]);
+        assert_eq!([texels[2] - texels[0], texels[3] - texels[1]], [10.0, 5.0]);
+        assert_eq!(ink(&art, (rect, texels)), 50.0);
     }
 
     /// White art from the top of the test bounds down to `bottom`.
@@ -896,59 +1019,77 @@ mod tests {
     #[test]
     fn nothing_is_drawn_from_an_atlas_of_another_scale() {
         let mut art = art();
-        let frame = art.frame(HUD_PLAYER_SET_CLIP_ID, 0).unwrap();
-        assert_eq!(quads(&art, (1280, 720), frame, (640.0, 360.0), WHOLE), []);
+        let frame = player_set(&art);
+        let at = (640.0, 360.0);
+        assert!(draw(&mut art, (1280, 720), frame, at, PLAIN).icon.is_none());
         art.prepare(1.5).unwrap();
-        assert_eq!(quads(&art, (1280, 720), frame, (640.0, 360.0), WHOLE), []);
+        assert!(draw(&mut art, (1280, 720), frame, at, PLAIN).icon.is_none());
     }
 
     #[test]
-    fn a_new_scale_rasterises_the_atlas_again_and_the_same_scale_keeps_it() {
+    fn a_new_scale_starts_an_empty_cache_and_the_same_scale_keeps_it() {
         let mut art = art();
         assert!(art.atlas().is_none());
         art.prepare(1.0).unwrap();
-        let (atlas, first) = art.atlas().unwrap();
-        assert_eq!(atlas.scale, 1.0);
-        let small = atlas.packing.slots[0];
+        icon_at(&mut art, (1280, 720), (640.0, 360.0), PLAIN);
+        let (_, drawn) = art.atlas().unwrap();
         art.prepare(1.0).unwrap();
-        assert_eq!(art.atlas().unwrap().1, first);
+        assert_eq!(art.atlas().unwrap().1, drawn);
+        assert_eq!(art.cache.as_ref().unwrap().len(), 1);
         art.prepare(2.0).unwrap();
-        let (atlas, second) = art.atlas().unwrap();
-        assert!(second > first);
-        assert_eq!(atlas.scale, 2.0);
-        let large = atlas.packing.slots[0];
-        assert_eq!((large.w, large.h), (small.w * 2, small.h * 2));
+        let (_, rescaled) = art.atlas().unwrap();
+        assert!(rescaled > drawn);
+        let cache = art.cache.as_ref().unwrap();
+        assert_eq!((cache.scale, cache.len()), (2.0, 0));
     }
 
     #[test]
     fn a_scale_the_art_cannot_be_rasterised_at_is_an_error_naming_it() {
-        let mut art = art();
-        art.prepare(1.0).unwrap();
+        let mut art = prepared(1.0);
         let error = art.prepare(10_000.0).unwrap_err();
         assert!(
-            matches!(error, HudArtError::Rasterise { scale, source: AtlasError::Full { .. } } if scale == 10_000.0),
+            matches!(error, HudArtError::Rasterise { scale, source: AtlasError::Raster(_) } if scale == 10_000.0),
             "{error}"
         );
         assert!(error.to_string().contains("10000"), "{error}");
     }
 
     #[test]
-    fn every_frame_gets_its_own_slot_holding_its_own_coverage() {
-        let mut art = art();
-        art.prepare(1.0).unwrap();
-        let (atlas, _) = art.atlas().unwrap();
-        let id = hud_marker_clip_id(TWO_FRAME_TYPE);
-        let covered = |frame: usize| {
-            let entry = &art.clips[art.frame(&id, frame).unwrap().clip];
-            let slot = atlas.packing.slots[entry.first_slot + frame];
-            let width = atlas.packing.size.0;
-            (slot.y..slot.y + slot.h)
-                .flat_map(|y| (slot.x..slot.x + slot.w).map(move |x| (y * width + x) as usize))
-                .filter(|&texel| atlas.coverage[texel] == 255)
-                .count()
+    fn a_raster_that_cannot_be_made_is_not_drawn_and_ends_the_next_prepare() {
+        let mut art = prepared(1.0);
+        let huge = Look {
+            size: 1_000.0,
+            ..SHADOWED
         };
-        assert_eq!(covered(0), 200);
-        assert_eq!(covered(1), 100);
+        let frame = player_set(&art);
+        let drawn = draw(&mut art, (1280, 720), frame, (640.0, 360.0), huge);
+        assert_eq!(drawn.verts, []);
+        let error = art.prepare(1.0).unwrap_err();
+        assert!(
+            matches!(
+                error,
+                HudArtError::Rasterise {
+                    source: AtlasError::Full { .. },
+                    ..
+                }
+            ),
+            "{error}"
+        );
+        art.prepare(1.0).unwrap();
+    }
+
+    #[test]
+    fn every_frame_gets_its_own_raster_holding_its_own_coverage() {
+        let mut art = prepared(1.0);
+        let id = hud_marker_clip_id(TWO_FRAME_TYPE);
+        for (frame, covered) in [(0, 200.0), (1, 100.0)] {
+            let frame = art.frame(&id, frame).unwrap();
+            let icon = draw(&mut art, (1280, 720), frame, (640.0, 360.0), PLAIN)
+                .icon
+                .unwrap();
+            assert_eq!(ink(&art, icon), covered);
+        }
+        assert_eq!(art.cache.as_ref().unwrap().len(), 2);
     }
 
     const UV: [f32; 4] = [0.25, 0.5, 0.75, 1.0];
@@ -1007,24 +1148,33 @@ mod tests {
 
     #[test]
     fn the_builder_crops_a_frame_to_the_clip_rectangle() {
-        let mut art = art();
-        art.prepare(1.0).unwrap();
-        let frame = art.frame(HUD_PLAYER_SET_CLIP_ID, 0).unwrap();
+        let mut art = prepared(1.0);
         let left_half = PxRect {
             x: 0.0,
             y: 0.0,
             w: 640.0,
             h: 720.0,
         };
-        let drawn = quads(&art, (1280, 720), frame, (640.0, 360.0), left_half);
-        assert_rect(drawn[0].0, [630.0, 354.0, 10.0, 10.0]);
-        let right_of = PxRect {
-            x: 651.0,
-            ..left_half
+        let cut = Look {
+            clip: left_half,
+            ..PLAIN
         };
+        let (rect, _) = icon_at(&mut art, (1280, 720), (640.0, 360.0), cut);
+        assert_rect(rect, [630.0, 354.0, 10.0, 10.0]);
+        let right_of = Look {
+            clip: PxRect {
+                x: 651.0,
+                ..left_half
+            },
+            ..PLAIN
+        };
+        let frame = player_set(&art);
+        let drawn = draw(&mut art, (1280, 720), frame, (640.0, 360.0), right_of);
+        assert_eq!(drawn.verts, []);
         assert_eq!(
-            quads(&art, (1280, 720), frame, (640.0, 360.0), right_of),
-            []
+            art.cache.as_ref().unwrap().len(),
+            1,
+            "nothing rasterised for it"
         );
     }
 
@@ -1060,7 +1210,7 @@ mod tests {
         for scale in [1.0, 1.25, 1.5, 2.0] {
             art.prepare(scale).unwrap();
             let (atlas, _) = art.atlas().expect("the installed art fits an atlas");
-            println!("scale {scale}: atlas {:?}", atlas.packing.size);
+            println!("scale {scale}: atlas {:?}", atlas.size());
         }
     }
 
@@ -1075,135 +1225,100 @@ mod tests {
             .filter(|&marker_type| library.clip(&hud_marker_clip_id(marker_type)).is_some())
             .collect();
         let marker_height = crate::rendering::hud::CompassMarkerSettings::original().height();
-        let mut art = HudArt::load(&library, types.iter().copied(), marker_height).unwrap();
+        let art = HudArt::load(&library, types.iter().copied(), marker_height).unwrap();
         let mut ids = vec![String::new(); art.clips.len()];
         for (id, &clip) in &art.by_id {
             ids[clip].clone_from(id);
         }
         println!("{} marker clips and the player's", types.len());
         for scale in [1.0, 1.125, 1.25, 1.5, 2.0] {
-            art.prepare(scale).unwrap();
-            let (atlas, _) = art.atlas().unwrap();
             let rows_at = |height: f32| (f64::from(height) * f64::from(scale)).ceil() as u32;
             let off: Vec<(&str, u32)> = art
                 .clips
                 .iter()
                 .enumerate()
-                .flat_map(|(index, clip)| {
+                .filter_map(|(index, clip)| {
                     let height = if ids[index] == HUD_PLAYER_SET_CLIP_ID {
                         clip.bounds[3] - clip.bounds[1]
                     } else {
                         marker_height
                     };
-                    std::iter::repeat_n((ids[index].as_str(), rows_at(height)), clip.frames.len())
+                    let base = scale * clip.scale;
+                    // The bounds' top-left corner on a whole pixel.
+                    let corner = (-clip.bounds[0] * base, -clip.bounds[1] * base);
+                    let plan = atlas::plan(clip.first_frame, clip.bounds, corner, base, 1.0)?;
+                    let rows = plan.size.1;
+                    (rows != rows_at(height)).then_some((ids[index].as_str(), rows))
                 })
-                .zip(atlas.packing.slots.iter().map(|slot| slot.h))
-                .filter(|&((_, expected), rows)| rows != expected)
-                .map(|((id, _), rows)| (id, rows))
                 .collect();
             assert_eq!(off, [], "clips off their rows at scale {scale}");
         }
     }
 
-    fn drawn_with_shadow(offset: f32, alpha: f32) -> Vec<ArtVertex> {
-        let mut art = art();
-        art.prepare(1.0).unwrap();
-        let frame = art.frame(HUD_PLAYER_SET_CLIP_ID, 0).unwrap();
-        let layout = Layout::hud_stage((1280, 720));
-        let mut verts = Vec::new();
-        let mut builder = ArtBuilder::new(&art, &mut verts, &layout, (1280, 720), offset);
-        builder.frame(frame, (640.0, 360.0), 1.0, alpha, 1.0, WHOLE);
-        builder.frame(frame, (700.0, 360.0), 1.0, alpha, 1.0, WHOLE);
-        builder.finish();
-        verts
-    }
-
-    /// The offsets of the shadow copies [`drawn_with_shadow`] and [`drawn_clipped`] sweep with
-    /// their offset of 2 pixels, rows first: every pair of the sweep's steps.
-    fn swept_offsets() -> Vec<(f32, f32)> {
-        let steps: Vec<f32> = shadow::sweep_steps(SHADOW_OFFSET).collect();
-        steps
-            .iter()
-            .flat_map(|&down| steps.iter().map(move |&right| (right, down)))
-            .collect()
-    }
-
     #[test]
-    fn every_shadow_is_drawn_before_every_icon_and_is_the_icon_swept_down_and_right_in_black() {
-        let verts = drawn_with_shadow(SHADOW_OFFSET, 0.5);
-        let copies = swept_offsets();
-        let quads = recorded_quads(&verts, (1280, 720));
-        assert_eq!(quads.len(), 2 * copies.len() + 2);
-        let (shadows, icons) = quads.split_at(2 * copies.len());
-        let (shadow_verts, icon_verts) = verts.split_at(shadows.len() * 6);
-        assert!(
-            shadow_verts
-                .iter()
-                .all(|vertex| vertex.colour_weight == 0.0)
+    fn the_shadow_is_one_quad_beneath_every_icon_grown_right_and_down_by_the_offset_in_black() {
+        let mut art = prepared(1.0);
+        let frame = player_set(&art);
+        let half = Look {
+            alpha: 0.5,
+            ..SHADOWED
+        };
+        let verts = draw_all(
+            &mut art,
+            (1280, 720),
+            &[(frame, (640.0, 360.0)), (frame, (700.0, 360.0))],
+            half,
         );
-        assert!(icon_verts.iter().all(|vertex| vertex.colour_weight == 1.0));
-        for (icon, icon_copies) in icons.iter().zip(shadows.chunks(copies.len())) {
-            for (&(right, down), (copy, uv)) in copies.iter().zip(icon_copies) {
-                assert_rect(
-                    *copy,
-                    [icon.0.x + right, icon.0.y + down, icon.0.w, icon.0.h],
-                );
-                assert_eq!(*uv, icon.1);
-            }
+        let quads = recorded_quads(&verts, (1280, 720));
+        assert_eq!(quads.len(), 4);
+        let (shadows, icons) = quads.split_at(2);
+        let (shadow_verts, icon_verts) = verts.split_at(12);
+        for ((shadow, shadow_texels), (icon, icon_texels)) in shadows.iter().zip(icons) {
+            let grow = |[x, y, w, h]: [f32; 4]| [x, y, w + SHADOW_OFFSET, h + SHADOW_OFFSET];
+            assert_rect(*shadow, grow([icon.x, icon.y, icon.w, icon.h]));
+            let [left, top, right, bottom] = *icon_texels;
+            assert_eq!(
+                *shadow_texels,
+                [left, top, right + SHADOW_OFFSET, bottom + SHADOW_OFFSET]
+            );
+        }
+        assert!(shadow_verts.iter().all(|v| v.colour_weight == 0.0
+            && v.alpha == 0.5
+            && v.shadow == 0.5 * shadow::ALPHA
+            && v.reach == SHADOW_OFFSET));
+        assert!(icon_verts.iter().all(|v| v.colour_weight == 1.0
+            && v.alpha == 0.5
+            && v.shadow == 0.0
+            && v.reach == 0.0));
+        for (shadow, icon) in shadow_verts.chunks(6).zip(icon_verts.chunks(6)) {
+            assert_eq!(
+                shadow[0].slot, icon[0].slot,
+                "the shadow reads the icon's raster"
+            );
         }
     }
 
     #[test]
-    fn the_overlapping_shadow_copies_stack_to_the_alpha_of_the_icon_and_no_more() {
-        let copies = swept_offsets().len();
-        for alpha in [1.0_f32, 0.5, 0.4] {
-            let verts = drawn_with_shadow(2.0, alpha);
-            let (shadows, _) = verts.split_at(verts.len() - 12);
-            for vertex in shadows {
-                let stacked = 1.0 - (1.0 - vertex.alpha).powi(copies as i32);
-                assert!(
-                    (stacked - alpha).abs() < 1e-6,
-                    "{alpha}: {copies} copies give {stacked}"
-                );
-            }
-        }
+    fn a_shadow_offset_between_pixels_grows_the_quad_to_the_pixel_it_ends_in() {
+        let mut art = prepared(1.0);
+        let thin = Look {
+            shadow_offset: 1.6,
+            ..PLAIN
+        };
+        let frame = player_set(&art);
+        let drawn = draw(&mut art, (1280, 720), frame, (640.0, 360.0), thin);
+        let (icon, shadow) = (drawn.icon.unwrap().0, drawn.shadow.unwrap().0);
+        assert_rect(shadow, [icon.x, icon.y, icon.w + 2.0, icon.h + 2.0]);
+        assert!(drawn.verts[..6].iter().all(|v| v.reach == 1.6));
     }
 
     #[test]
     fn without_an_offset_there_is_no_shadow() {
-        assert_eq!(drawn_with_shadow(0.0, 1.0).len(), 12);
-    }
-
-    /// What one frame at the stage centre draws against a clip with a [`SHADOW_OFFSET`] shadow:
-    /// the quads of the shadow's copies and of the icon with their atlas coordinates (no copy and
-    /// `None` for a part not drawn) and all vertices.
-    struct Drawn {
-        shadows: Vec<(PxRect, [f32; 4])>,
-        icon: Option<(PxRect, [f32; 4])>,
-        verts: Vec<ArtVertex>,
-    }
-
-    const SHADOW_OFFSET: f32 = 2.0;
-
-    fn drawn_clipped(icon_brightness: f32, clip: PxRect) -> Drawn {
-        let mut art = art();
-        art.prepare(1.0).unwrap();
-        let frame = art.frame(HUD_PLAYER_SET_CLIP_ID, 0).unwrap();
-        let layout = Layout::hud_stage((1280, 720));
-        let mut verts = Vec::new();
-        let mut builder = ArtBuilder::new(&art, &mut verts, &layout, (1280, 720), SHADOW_OFFSET);
-        builder.frame(frame, (640.0, 360.0), 1.0, 1.0, icon_brightness, clip);
-        builder.finish();
-        let quads = recorded_quads(&verts, (1280, 720));
-        let (shadows, icon) = match quads.split_last() {
-            None => (Vec::new(), None),
-            Some((icon, shadows)) => (shadows.to_vec(), Some(*icon)),
-        };
-        Drawn {
-            shadows,
-            icon,
-            verts,
-        }
+        let mut art = prepared(1.0);
+        let frame = player_set(&art);
+        let drawn = draw(&mut art, (1280, 720), frame, (640.0, 360.0), PLAIN);
+        assert!(drawn.shadow.is_none());
+        assert_eq!(drawn.verts.len(), 6);
     }
 
     fn clip_right_of(x: f32) -> PxRect {
@@ -1215,46 +1330,58 @@ mod tests {
         }
     }
 
+    fn drawn_clipped(look: Look) -> Drawn {
+        let mut art = prepared(1.0);
+        let frame = player_set(&art);
+        draw(&mut art, (1280, 720), frame, (640.0, 360.0), look)
+    }
+
+    fn cut_at(x: f32) -> Look {
+        Look {
+            clip: clip_right_of(x),
+            ..SHADOWED
+        }
+    }
+
     #[test]
-    fn a_frame_across_the_clip_edge_ends_at_it_with_the_atlas_coordinates_of_what_is_left() {
-        let whole = drawn_clipped(1.0, WHOLE).icon.unwrap();
-        let edge = whole.0.x + whole.0.w / 4.0;
-        let (rect, uv) = drawn_clipped(1.0, clip_right_of(edge)).icon.unwrap();
-        assert_rect(rect, [whole.0.x, whole.0.y, edge - whole.0.x, whole.0.h]);
-        let kept_uv = whole.1[0] + (whole.1[2] - whole.1[0]) / 4.0;
-        assert!((uv[2] - kept_uv).abs() < 1e-6, "{uv:?}");
-        assert_eq!([uv[0], uv[1], uv[3]], [whole.1[0], whole.1[1], whole.1[3]]);
+    fn a_frame_across_the_clip_edge_ends_at_it_with_the_atlas_texels_of_what_is_left() {
+        let whole = drawn_clipped(SHADOWED).icon.unwrap();
+        let edge = whole.0.x + 5.0;
+        let (rect, texels) = drawn_clipped(cut_at(edge)).icon.unwrap();
+        assert_rect(rect, [whole.0.x, whole.0.y, 5.0, whole.0.h]);
+        assert_eq!(
+            texels,
+            [whole.1[0], whole.1[1], whole.1[0] + 5.0, whole.1[3]]
+        );
     }
 
     #[test]
     fn a_frame_wholly_beyond_the_clip_edge_draws_neither_icon_nor_shadow() {
-        let whole = drawn_clipped(1.0, WHOLE).icon.unwrap().0;
-        let drawn = drawn_clipped(1.0, clip_right_of(whole.x - 1.0));
-        assert_eq!((drawn.icon, drawn.shadows), (None, Vec::new()));
+        let whole = drawn_clipped(SHADOWED).icon.unwrap().0;
+        let drawn = drawn_clipped(cut_at(whole.x - 1.0));
         assert_eq!(drawn.verts, []);
     }
 
     #[test]
-    fn every_shadow_copy_is_cut_at_the_clip_edge_like_the_icon() {
-        let whole = drawn_clipped(1.0, WHOLE);
-        let icon = whole.icon.unwrap().0;
-        let edge = icon.x + icon.w - 1.0;
-        let cut = drawn_clipped(1.0, clip_right_of(edge)).shadows;
-        assert_eq!(cut.len(), swept_offsets().len());
-        for ((shadow, shadow_uv), (uncut, uncut_uv)) in cut.into_iter().zip(whole.shadows) {
-            assert_rect(shadow, [uncut.x, uncut.y, edge - uncut.x, uncut.h]);
-            let kept = (edge - uncut.x) / uncut.w;
-            let expected_uv = uncut_uv[0] + (uncut_uv[2] - uncut_uv[0]) * kept;
-            assert!((shadow_uv[2] - expected_uv).abs() < 1e-6, "{shadow_uv:?}");
-        }
+    fn the_shadow_is_cut_at_the_clip_edge_like_the_icon() {
+        let whole = drawn_clipped(SHADOWED);
+        let (uncut, uncut_texels) = whole.shadow.unwrap();
+        let edge = uncut.x + uncut.w - 1.0;
+        let (cut, texels) = drawn_clipped(cut_at(edge)).shadow.unwrap();
+        assert_rect(cut, [uncut.x, uncut.y, edge - uncut.x, uncut.h]);
+        assert_eq!(texels[2], uncut_texels[2] - 1.0);
     }
 
     #[test]
     fn the_brightness_is_a_colour_factor_on_the_icon_alone_and_the_shadow_stays_black_at_the_alpha_of_the_element()
      {
         for brightness in [0.4, 1.0, 1.1] {
-            let verts = drawn_clipped(brightness, WHOLE).verts;
-            let (shadows, icons) = verts.split_at(verts.len() - 6);
+            let verts = drawn_clipped(Look {
+                brightness,
+                ..SHADOWED
+            })
+            .verts;
+            let (shadows, icons) = verts.split_at(6);
             assert!(
                 icons
                     .iter()
@@ -1264,53 +1391,133 @@ mod tests {
             assert!(
                 shadows
                     .iter()
-                    .all(|v| v.colour_weight == 0.0 && v.alpha == shadow::ALPHA),
+                    .all(|v| v.colour_weight == 0.0 && v.shadow == shadow::ALPHA),
                 "{brightness}"
             );
         }
     }
 
-    fn drawn_at_size(size: f32, clip: PxRect) -> Drawn {
-        let mut art = art();
-        art.prepare(1.0).unwrap();
-        let frame = art.frame(HUD_PLAYER_SET_CLIP_ID, 0).unwrap();
-        let layout = Layout::hud_stage((1280, 720));
-        let mut verts = Vec::new();
-        let mut builder = ArtBuilder::new(&art, &mut verts, &layout, (1280, 720), SHADOW_OFFSET);
-        builder.frame(frame, (640.0, 360.0), size, 1.0, 1.0, clip);
-        builder.finish();
-        let quads = recorded_quads(&verts, (1280, 720));
-        let (icon, shadows) = quads.split_last().unwrap();
-        Drawn {
-            shadows: shadows.to_vec(),
-            icon: Some(*icon),
-            verts,
+    #[test]
+    fn the_shadow_of_a_scaled_icon_follows_the_scaled_raster() {
+        let big = drawn_clipped(Look {
+            size: 1.4,
+            ..SHADOWED
+        });
+        let (icon, shadow) = (big.icon.unwrap().0, big.shadow.unwrap().0);
+        // The top at 351.6, at the nearest eighth: 351.625.
+        assert_rect(icon, [626.0, 351.0, 28.0, 15.0]);
+        assert_rect(shadow, [626.0, 351.0, 30.0, 17.0]);
+    }
+
+    /// Where the art ends on each side along the texel row or column `line` of a drawn quad,
+    /// in framebuffer pixels: the first texel the art covers, less the share of it the art
+    /// leaves empty, and the last, plus the share it covers.
+    fn ink_ends(art: &HudArt, (rect, texels): (PxRect, [f32; 4]), line: Line) -> (f32, f32) {
+        let (start, count) = match line {
+            Line::Row(_) => (rect.x, rect.w.round() as u32),
+            Line::Column(_) => (rect.y, rect.h.round() as u32),
+        };
+        let at = |step: u32| match line {
+            Line::Row(row) => coverage(art, texels, (step, row)),
+            Line::Column(column) => coverage(art, texels, (column, step)),
+        };
+        let covered: Vec<u32> = (0..count).filter(|&step| at(step) > 0.0).collect();
+        let (first, last) = (covered[0], covered[covered.len() - 1]);
+        (
+            start + first as f32 + 1.0 - at(first),
+            start + last as f32 + at(last),
+        )
+    }
+
+    #[derive(Clone, Copy)]
+    enum Line {
+        Row(u32),
+        Column(u32),
+    }
+
+    /// The bottom line of the location icons as measured in the original at 1920x1080, in stage
+    /// pixels: 985.5 to 985.7 framebuffer pixels.
+    const ICON_LINE: f32 = 657.03;
+    /// The sizes the bottom line is checked at, from the far size to the largest near one.
+    const NEAR_SIZES: [f32; 5] = [1.0, 1.1, 1.2345, 1.37, 1.446];
+
+    #[test]
+    fn a_location_icon_keeps_its_art_bottom_on_the_line_and_its_size_at_every_near_size() {
+        let mut art = prepared(1.5);
+        let frame = art.marker(TWO_FRAME_TYPE, Discovery::Discovered).unwrap();
+        let line = ICON_LINE * 1.5;
+        for size in NEAR_SIZES {
+            let at = (640.37, ICON_LINE - size * art.art_bottom(frame));
+            let look = Look { size, ..PLAIN };
+            let icon = draw(&mut art, (1920, 1080), frame, at, look).icon.unwrap();
+            let middle = Line::Column(icon.0.w.round() as u32 / 2);
+            let (top, bottom) = ink_ends(&art, icon, middle);
+            assert!(
+                (bottom - line).abs() <= 0.15,
+                "{size}: bottom {bottom} vs {line}"
+            );
+            let height = 10.0 * size * 1.5;
+            assert!(
+                (bottom - top - height).abs() < 0.25,
+                "{size}: {} vs {height}",
+                bottom - top
+            );
+            let (left, right) = ink_ends(&art, icon, Line::Row(icon.0.h.round() as u32 / 2));
+            let centre = 640.37 * 1.5;
+            assert!(
+                (f32::midpoint(left, right) - centre).abs() <= 0.1,
+                "{size}: {left} {right}"
+            );
+            assert!((right - left - 20.0 * size * 1.5).abs() < 0.25, "{size}");
         }
     }
 
     #[test]
-    fn the_shadow_of_a_scaled_icon_follows_the_scaled_shape_and_is_cut_at_the_clip_edge() {
-        let whole = drawn_at_size(1.0, WHOLE);
-        let big = drawn_at_size(1.4, WHOLE);
-        let (small_icon, big_icon) = (whole.icon.unwrap().0, big.icon.unwrap().0);
-        assert!((big_icon.w - small_icon.w * 1.4).abs() < 1e-3);
-        assert!((big_icon.h - small_icon.h * 1.4).abs() < 1e-3);
-        let offsets = swept_offsets();
-        assert_eq!(big.shadows.len(), offsets.len());
-        for ((shadow, _), (right, down)) in big.shadows.iter().zip(offsets) {
-            assert_rect(
-                *shadow,
-                [
-                    big_icon.x + right,
-                    big_icon.y + down,
-                    big_icon.w,
-                    big_icon.h,
-                ],
+    fn the_player_set_marker_keeps_its_foot_on_the_bar_bottom_at_every_size() {
+        let mut art = prepared(1.5);
+        let frame = player_set(&art);
+        let foot = 664.37;
+        for size in [1.0, 0.9, 0.8, 0.7, 2.0 / 3.0] {
+            let look = Look { size, ..PLAIN };
+            let icon = draw(&mut art, (1920, 1080), frame, (640.0, foot), look)
+                .icon
+                .unwrap();
+            let (top, bottom) = ink_ends(&art, icon, Line::Column(icon.0.w.round() as u32 / 2));
+            // The test clip spans 6 stage pixels above its registration point and 4 below.
+            let foot_px = foot * 1.5;
+            assert!(
+                (top - (foot_px - 9.0 * size)).abs() <= 0.15,
+                "{size}: top {top}"
+            );
+            assert!(
+                (bottom - (foot_px + 6.0 * size)).abs() <= 0.15,
+                "{size}: {bottom}"
             );
         }
-        let edge = big_icon.x + big_icon.w - 1.0;
-        for (shadow, _) in drawn_at_size(1.4, clip_right_of(edge)).shadows {
-            assert!(shadow.x + shadow.w <= edge + 1e-3, "{shadow:?}");
+    }
+
+    #[test]
+    fn rasters_beyond_the_cache_budget_are_dropped_at_the_next_frame_and_icons_still_drawn_right() {
+        let mut art = prepared(1.0);
+        let frame = player_set(&art);
+        let budget = art.atlas().unwrap().0.size();
+        let mut size = 1.0;
+        while art.atlas().unwrap().0.size() == budget {
+            size += 0.01;
+            let look = Look { size, ..PLAIN };
+            draw(&mut art, (1280, 720), frame, (640.0, 360.0), look);
         }
+        let held = art.cache.as_ref().unwrap().len();
+        let look = Look {
+            size: 1.25,
+            ..PLAIN
+        };
+        let icon = draw(&mut art, (1280, 720), frame, (640.5, 360.0), look)
+            .icon
+            .unwrap();
+        assert_eq!(art.atlas().unwrap().0.size(), budget);
+        assert_eq!(art.cache.as_ref().unwrap().len(), 1, "of {held}");
+        assert_rect(icon.0, [628.0, 352.0, 25.0, 13.0]);
+        assert!((ink(&art, icon) - 25.0 * 12.5).abs() < 0.5);
     }
 }
