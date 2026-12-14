@@ -713,6 +713,16 @@ pub struct Row {
     pub alpha: f32,
 }
 
+/// Where the entry `index`, shown `top` below the list origin, takes the pointer.
+fn row_rect(view: &ListView<'_>, index: usize, top: f32) -> Rect {
+    let [x0, y0, x1, _] = view.layout.entry_bounds;
+    let origin = view.origin().to_pos2() + Vec2::new(0.0, top);
+    Rect::from_min_max(
+        origin + Vec2::new(x0, y0),
+        origin + Vec2::new(x1, y0 + view.height(index)),
+    )
+}
+
 /// Selection and scroll position of a list, changed the way the game's list changes them.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ListState {
@@ -791,16 +801,18 @@ impl ListState {
 
     /// The entry whose row is under `pos`, among the rows shown.
     pub fn row_at(&self, view: &ListView<'_>, pos: Pos2) -> Option<usize> {
-        let layout = view.layout;
-        let [x0, y0, x1, _] = layout.entry_bounds;
-        view.rows(self.scroll).into_iter().find_map(|(index, top)| {
-            let origin = view.origin().to_pos2() + Vec2::new(0.0, top);
-            let rect = Rect::from_min_max(
-                origin + Vec2::new(x0, y0),
-                origin + Vec2::new(x1, y0 + view.height(index)),
-            );
-            rect.contains(pos).then_some(index)
-        })
+        view.rows(self.scroll)
+            .into_iter()
+            .find_map(|(index, top)| row_rect(view, index, top).contains(pos).then_some(index))
+    }
+
+    /// Where the entry `index` takes the pointer, if it is among the rows shown.
+    #[cfg(test)]
+    pub fn row_rect(&self, view: &ListView<'_>, index: usize) -> Option<Rect> {
+        view.rows(self.scroll)
+            .into_iter()
+            .find(|(row, _)| *row == index)
+            .map(|(row, top)| row_rect(view, row, top))
     }
 
     fn arrow_at(&self, view: &ListView<'_>, pos: Pos2) -> Option<isize> {

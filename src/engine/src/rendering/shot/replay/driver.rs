@@ -33,7 +33,10 @@ fn pointer_event(x: f64, y: f64) -> WindowEvent {
 
 /// Delivers one wheel notch or cursor position as the window would, through the routing real
 /// events take; returns the name and detail the input log records.
-fn inject_mouse(target: &mut impl InputTarget, action: MouseAction) -> (&'static str, String) {
+pub(crate) fn inject_mouse(
+    target: &mut impl InputTarget,
+    action: MouseAction,
+) -> (&'static str, String) {
     match action {
         MouseAction::Wheel { lines } => {
             route_window_input(target, &wheel_event(lines as f32));

@@ -287,7 +287,7 @@ impl SimWorld {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::sync::Arc;
 
     use super::*;
@@ -360,7 +360,7 @@ mod tests {
         sim
     }
 
-    fn world_looking_into_bin() -> SimWorld {
+    pub(crate) fn world_looking_into_bin() -> SimWorld {
         let mut sim = world_with_bin();
         sim.set_aimed_container(Some(aimed(BIN_REF, BIN)));
         sim

@@ -11,6 +11,8 @@
 use winit::keyboard::KeyCode;
 
 use super::container_menu::input::key_codes_of;
+use crate::game_flow::WheelAccumulator;
+use crate::sim::SimWorld;
 use crate::ui_layout::{LiteralKey, UiLayout, UiLayoutError, key_check_fields};
 
 const HUD_MOVIE: &str = "HUDMenu";
@@ -105,13 +107,39 @@ pub(super) fn opens_transfer(event: KeyEvent, carrying: bool, list_takes_input: 
 
 /// How many stacks `lines` whole wheel lines (positive away from the user) move the selection
 /// down.
-pub(super) fn wheel_step(lines: i32) -> i32 {
+fn wheel_step(lines: i32) -> i32 {
     lines.saturating_neg()
+}
+
+/// The list's share of the mouse wheel: whole lines move its selection while it takes input.
+#[derive(Debug, Default)]
+pub(super) struct ListWheel {
+    lines: WheelAccumulator,
+}
+
+impl ListWheel {
+    /// Offers `lines` of wheel travel (positive away from the user) to the list. False, with the
+    /// collected remainder forgotten, while the list does not take input: the wheel is not its.
+    pub fn take(&mut self, lines: f32, list_takes_input: bool, sim: &mut SimWorld) -> bool {
+        if !list_takes_input {
+            self.lines.reset();
+            return false;
+        }
+        if let Some(steps) = self.lines.push(lines) {
+            sim.move_quick_loot_selection(wheel_step(steps));
+        }
+        true
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    use winit::event::WindowEvent;
+
     use super::*;
+    use crate::platform::window_routing::InputTarget;
+    use crate::rendering::shot::replay::{MouseAction, inject_mouse};
+    use crate::sim::menu::Menu;
 
     #[test]
     fn the_list_takes_input_only_in_gameplay_without_a_menu_or_a_hidden_hud() {
@@ -204,5 +232,61 @@ mod tests {
     fn the_wheel_away_from_the_user_moves_towards_the_first_stack() {
         assert_eq!(wheel_step(1), -1);
         assert_eq!(wheel_step(-3), 3);
+    }
+
+    /// The game in walk-mode play with the HUD shown: the open menu and the list are the sim's.
+    struct Gameplay {
+        sim: SimWorld,
+        wheel: ListWheel,
+    }
+
+    impl InputTarget for Gameplay {
+        fn open_menu(&self) -> Option<Menu> {
+            self.sim.open_menu()
+        }
+
+        fn handle_menu_event(&mut self, _menu: Menu, _event: &WindowEvent) -> bool {
+            false
+        }
+
+        fn observe_pipboy_event(&mut self, _event: &WindowEvent) {}
+
+        fn handle_pointer_moved(&mut self, _x: f64, _y: f64) {}
+
+        fn handle_wheel(&mut self, lines: f32) {
+            let takes_input = list_takes_input(ListContext {
+                walk_mode: true,
+                gameplay_input: true,
+                menu_open: self.sim.open_menu().is_some(),
+                hud_visible: true,
+                list_shown: self.sim.quick_loot_shown(),
+            });
+            self.wheel.take(lines, takes_input, &mut self.sim);
+        }
+    }
+
+    #[test]
+    fn replayed_wheel_notches_move_the_quick_loot_selection_down_and_back_up() {
+        let mut game = Gameplay {
+            sim: crate::sim::quick_loot::tests::world_looking_into_bin(),
+            wheel: ListWheel::default(),
+        };
+        let selected = |game: &Gameplay| game.sim.quick_loot().unwrap().selected;
+
+        inject_mouse(&mut game, MouseAction::Wheel { lines: -1.0 });
+        assert_eq!(selected(&game), 1, "a notch towards the user");
+        inject_mouse(&mut game, MouseAction::Wheel { lines: 1.0 });
+        assert_eq!(selected(&game), 0, "a notch away from the user");
+    }
+
+    #[test]
+    fn the_wheel_is_not_the_lists_while_it_takes_no_input_and_its_remainder_is_dropped() {
+        let mut sim = crate::sim::quick_loot::tests::world_looking_into_bin();
+        let mut wheel = ListWheel::default();
+
+        assert!(wheel.take(-0.5, true, &mut sim));
+        assert!(!wheel.take(-0.5, false, &mut sim));
+        assert!(wheel.take(-0.5, true, &mut sim));
+        assert_eq!(sim.quick_loot().unwrap().selected, 0, "two halves apart");
     }
 }

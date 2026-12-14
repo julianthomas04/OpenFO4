@@ -284,6 +284,21 @@ impl ContainerMenuScreen {
         }
     }
 
+    /// The window pixel at the centre of `row` of `pane`, where the list shows it.
+    #[cfg(test)]
+    pub fn row_window_px(
+        &self,
+        pane: Pane,
+        row: usize,
+        snapshot: &ContainerMenuSnapshot<'_>,
+    ) -> Option<Pos2> {
+        let view = self.view(pane, snapshot);
+        let menu = self.lists[index(pane)].row_rect(&view, row)?.center();
+        let stage = menu + self.screen.intro.at(self.seconds_open).0;
+        let fit = self.fit();
+        Some(fit.origin_px + stage.to_vec2() * fit.scale)
+    }
+
     /// The cursor in the menu clip's space.
     fn pointer(&self) -> Option<Pos2> {
         let stage = self.fit().window_to_stage(self.cursor_px?);
@@ -620,7 +635,7 @@ fn equip_hint(snapshot: &ContainerMenuSnapshot<'_>) -> EquipHint {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::sim::inventory::{
         Inventory, InventoryCategory, ItemDefinition, ItemDetails, ItemKind,
@@ -690,11 +705,8 @@ mod tests {
             .collect()
     }
 
-    /// The installed movie, art and fonts paint both panes, the headers, the weight and caps line
-    /// and the hint bar.
-    #[test]
-    #[ignore = "needs OPENFO4_INSTALL_DIR with the installer's layout documents, art and fonts"]
-    fn the_installed_screen_paints_both_panes_their_headers_and_the_hints() {
+    /// The screen built from the install's movie, art and fonts.
+    pub(in crate::rendering::container_menu) fn installed_screen() -> ContainerMenuScreen {
         let install = std::env::var(crate::assets::INSTALL_DIR_VAR).expect("OPENFO4_INSTALL_DIR");
         let assets = std::path::PathBuf::from(&install).join(crate::assets::layout::ASSETS_DIR);
         let layout = Arc::new(crate::ui_layout::test_support::installed_layout());
@@ -703,26 +715,23 @@ mod tests {
             &assets.to_string_lossy(),
         )))
         .unwrap();
-        let colours = crate::rendering::ui_colour::UiColours::new(
-            crate::rendering::ui_colour::UiTint {
-                color: [0.1, 1.0, 0.2],
-                opacity: 1.0,
-            },
-            crate::rendering::ui_colour::UiTint {
-                color: [0.1, 1.0, 0.2],
-                opacity: 1.0,
-            },
-        );
+        let tint = crate::rendering::ui_colour::UiTint {
+            color: [0.1, 1.0, 0.2],
+            opacity: 1.0,
+        };
+        let colours = crate::rendering::ui_colour::UiColours::new(tint, tint);
+        ContainerMenuScreen::new(fonts, art, layout, &colours, SafeZone { x: 0.0, y: 0.0 }).unwrap()
+    }
+
+    /// The installed movie, art and fonts paint both panes, the headers, the weight and caps line
+    /// and the hint bar.
+    #[test]
+    #[ignore = "needs OPENFO4_INSTALL_DIR with the installer's layout documents, art and fonts"]
+    fn the_installed_screen_paints_both_panes_their_headers_and_the_hints() {
+        let mut screen = installed_screen();
+        let layout = Arc::clone(&screen.layout);
         let translated = |key: &str| layout.translate_text(key).unwrap();
         let hint = |key: &str| translated(key).to_uppercase();
-        let mut screen = ContainerMenuScreen::new(
-            fonts,
-            art,
-            Arc::clone(&layout),
-            &colours,
-            SafeZone { x: 0.0, y: 0.0 },
-        )
-        .unwrap();
         let player = stacks(&[("Flux Gizmo", 3)]);
         let container = stacks(&[("Quill Sprocket", 1), ("Zeta Coil", 12)]);
         let snapshot =

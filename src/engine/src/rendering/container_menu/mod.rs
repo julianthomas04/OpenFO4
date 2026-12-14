@@ -205,24 +205,13 @@ impl ContainerMenuOverlay {
         event: &WindowEvent,
         world: &mut ScreenWorld<'_>,
     ) -> (bool, ScreenFeedback) {
-        let mut feedback = ScreenFeedback::default();
-        let Some(snapshot) = world.sim.container_menu() else {
-            return (false, feedback);
-        };
-        let mut actions = Vec::new();
-        let consumed = self
-            .screen
-            .handle_window_event(event, &snapshot, &mut actions);
-        for action in actions {
-            controller::apply(
-                action,
-                self.screen.first_shown(),
-                world,
-                &self.sound_records,
-                &self.notices,
-                &mut feedback,
-            );
-        }
+        let (consumed, feedback) = act_on_window_event(
+            &mut self.screen,
+            event,
+            world,
+            &self.sound_records,
+            &self.notices,
+        );
         self.follow_lids(&feedback);
         (consumed, feedback)
     }
@@ -265,5 +254,117 @@ impl ContainerMenuOverlay {
             self.screen.context(),
             frame.output,
         );
+    }
+}
+
+/// Carries out what a pointer or wheel event asks of the open screen; returns whether the event
+/// was the screen's.
+fn act_on_window_event(
+    screen: &mut ContainerMenuScreen,
+    event: &WindowEvent,
+    world: &mut ScreenWorld<'_>,
+    sounds: &SoundRecords,
+    notices: &ScreenNotices,
+) -> (bool, ScreenFeedback) {
+    let mut feedback = ScreenFeedback::default();
+    let Some(snapshot) = world.sim.container_menu() else {
+        return (false, feedback);
+    };
+    let mut actions = Vec::new();
+    let consumed = screen.handle_window_event(event, &snapshot, &mut actions);
+    for action in actions {
+        controller::apply(
+            action,
+            screen.first_shown(),
+            world,
+            sounds,
+            notices,
+            &mut feedback,
+        );
+    }
+    (consumed, feedback)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::platform::window_routing::InputTarget;
+    use crate::rendering::animated_objects::AnimatedObjects;
+    use crate::rendering::shot::replay::{MouseAction, inject_mouse};
+    use crate::sim::SimWorld;
+    use crate::sim::container_menu::Pane;
+    use crate::sim::container_menu::tests::{GIZMO, entry, world_looking_into_with};
+    use crate::sim::menu::Menu;
+
+    const WINDOW_PX: Vec2 = Vec2::new(1600.0, 900.0);
+
+    /// The game with the transfer screen as the menu it routes window events to.
+    struct OpenScreen {
+        screen: ContainerMenuScreen,
+        sim: SimWorld,
+        lids: AnimatedObjects,
+    }
+
+    impl InputTarget for OpenScreen {
+        fn open_menu(&self) -> Option<Menu> {
+            self.sim.open_menu()
+        }
+
+        fn handle_menu_event(&mut self, menu: Menu, event: &WindowEvent) -> bool {
+            assert_eq!(menu, Menu::Container);
+            let mut world = ScreenWorld {
+                sim: &mut self.sim,
+                lids: &mut self.lids,
+            };
+            let notices = ScreenNotices {
+                cant_store: Arc::from(""),
+            };
+            act_on_window_event(
+                &mut self.screen,
+                event,
+                &mut world,
+                &SoundRecords::default(),
+                &notices,
+            )
+            .0
+        }
+
+        fn observe_pipboy_event(&mut self, _event: &WindowEvent) {}
+
+        fn handle_pointer_moved(&mut self, _x: f64, _y: f64) {}
+
+        fn handle_wheel(&mut self, _lines: f32) {}
+    }
+
+    /// The transfer screen on a bin of 2 gizmos opens on the container's pane; a replayed pointer
+    /// on the player's only row gives that pane the focus.
+    #[test]
+    #[ignore = "needs OPENFO4_INSTALL_DIR with the installer's layout documents, art and fonts"]
+    fn a_replayed_pointer_over_the_players_list_gives_the_container_screen_focus_to_it() {
+        let mut sim = world_looking_into_with(vec![entry(GIZMO, 2)], None);
+        sim.open_container_menu().unwrap();
+        let mut screen = screen::tests::installed_screen();
+        let snapshot = sim.container_menu().unwrap();
+        assert_eq!(snapshot.focus, Pane::Container);
+        let mut frame = screen.paint_frame(WINDOW_PX, &snapshot, 10.0);
+        frame.output.textures_delta.clear();
+        let at = screen.row_window_px(Pane::Player, 0, &snapshot).unwrap();
+        let mut game = OpenScreen {
+            screen,
+            sim,
+            lids: AnimatedObjects::default(),
+        };
+
+        inject_mouse(
+            &mut game,
+            MouseAction::Pointer {
+                x: f64::from(at.x),
+                y: f64::from(at.y),
+            },
+        );
+
+        assert_eq!(game.sim.container_menu().unwrap().focus, Pane::Player);
     }
 }

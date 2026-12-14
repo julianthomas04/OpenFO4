@@ -978,7 +978,7 @@ pub struct State {
     /// The placed container the crosshair rested on when the sim was last told.
     aimed_container: Option<EntityId>,
     /// Wheel travel not yet a whole step of the quick-loot selection.
-    quick_loot_wheel: crate::game_flow::WheelAccumulator,
+    quick_loot_wheel: quick_loot_input::ListWheel,
     /// The keys that open the transfer screen from the quick-loot list.
     transfer_keys: Vec<KeyCode>,
     /// Sound records to play once, queued by input and played by the next update.
@@ -2738,7 +2738,7 @@ impl State {
             memory_section_open: false,
             aimed_interactible: false,
             aimed_container: None,
-            quick_loot_wheel: crate::game_flow::WheelAccumulator::default(),
+            quick_loot_wheel: quick_loot_input::ListWheel::default(),
             transfer_keys,
             queued_sounds: Vec::new(),
             vram_last_refresh: Instant::now(),
