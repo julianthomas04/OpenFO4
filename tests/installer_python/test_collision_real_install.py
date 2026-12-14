@@ -228,7 +228,7 @@ class RealCompoundPlacementTests(unittest.TestCase):
         self.assertAlmostEqual(lowest, -0.3, delta=1.0)
         self.assertEqual({s["layer"] for s in self.shapes[COFFEE_TABLE]}, {L_STATIC})
 
-    def test_a_scaled_instance_s_translation_is_applied_once(self):
+    def test_the_scaled_pistol_s_translation_is_scaled_by_the_node_only_once(self):
         # The pistol's instances have scale 1.25 and a translation; visual pistol y -18.0..3.2. The node scaling the
         # raw translation again would put it at y -21.9..0.7.
         pistol = [s for s in self.shapes[SCALED_SCOL] if s["node"] == "LoadScreenLaserPistol01"]
