@@ -227,9 +227,12 @@ pub struct TextField {
 }
 
 impl TextField {
-    /// The field as it shows text set the way `setting` says. Text set as plain text takes the
-    /// field's record format, which has no letter spacing: the authored HTML run's format, letter
-    /// spacing included, applies only to text set as HTML.
+    /// The field as it shows text set the way `setting` says. Text set as HTML keeps the authored
+    /// HTML run's format. Text set as plain text drops the run's letter spacing, measured in the
+    /// original (job `20261214-0953-cl_xfer_keys`, 1600 x 900: the transfer screen's player header,
+    /// set as plain text, 184 px wide against 191 px drawn with its run's letter spacing), and
+    /// takes the record's align, margins, indent and leading. Assumption, unmeasured: the
+    /// paragraph attributes; for the fields drawn so far the record and the HTML run agree on them.
     #[must_use]
     pub fn set_as(&self, setting: TextSetting) -> Self {
         match setting {
