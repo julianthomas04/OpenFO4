@@ -8,6 +8,10 @@ reads the collision out of the meshes using `third_party/pynifly`. While meshes
 are extracted, the C# side marks the ones that contain collision, and the worker
 opens only those.
 
+A compound shape places each child by its instance transform, in the frame of
+the node that owns the compound's body. Every child takes that body's
+collision layer. The node's scale is applied once: the instance scale equals it.
+
 A small manifest indexes all sidecars. The engine reads it once at startup to
 know which meshes have collision without opening every sidecar.
 

@@ -7267,10 +7267,47 @@ pub(crate) mod real_install {
     use crate::sim::bake::BakedCellColliders;
     use crate::sim::collision::CellColliderBatch;
 
-    /// The collision batch and its baked shapes of the interior cell `cell_form_key`.
-    pub(crate) fn interior_collision(
-        cell_form_key: &str,
-    ) -> (Arc<CellColliderBatch>, BakedCellColliders) {
+    /// A cell's collision batch and its baked shapes.
+    pub(crate) type CellCollision = (Arc<CellColliderBatch>, BakedCellColliders);
+
+    /// The collision of the interior cell `cell_form_key`.
+    pub(crate) fn interior_collision(cell_form_key: &str) -> CellCollision {
+        let streamer = installed_streamer();
+        cell_collision(
+            &streamer,
+            &installed_db(),
+            &CellRequest::Interior {
+                cell_form_key: cell_form_key.to_owned(),
+                grid: (0, 0),
+                epoch: 0,
+            },
+        )
+        .expect("the interior has a collision batch")
+    }
+
+    /// The collision of each Commonwealth cell of `grids`, in order; `None` for a cell without
+    /// collision.
+    pub(crate) fn commonwealth_collision(grids: &[(i32, i32)]) -> Vec<Option<CellCollision>> {
+        let streamer = installed_streamer();
+        let db = installed_db();
+        grids
+            .iter()
+            .map(|&(gx, gy)| {
+                cell_collision(
+                    &streamer,
+                    &db,
+                    &CellRequest::Full {
+                        gx,
+                        gy,
+                        worldspace: COMMONWEALTH.to_owned(),
+                        epoch: 0,
+                    },
+                )
+            })
+            .collect()
+    }
+
+    fn installed_streamer() -> WorldStreamer {
         let db_path = installed_database_path();
         let asset_root = resolve_asset_root(
             &AssetRootEnv::from_process(),
@@ -7279,7 +7316,7 @@ pub(crate) mod real_install {
         .expect("set OPENFO4_INSTALL_DIR to a converted installation");
         let grass = GrassSettings::from_ini(&GameIni::from_texts(["[Grass]\niMinGrassSize=20\n"]))
             .expect("the grass settings parse");
-        let streamer = WorldStreamer::new(
+        WorldStreamer::new(
             &db_path,
             asset_root.to_str().expect("the asset root is UTF-8"),
             COMMONWEALTH,
@@ -7291,25 +7328,27 @@ pub(crate) mod real_install {
             grid_of_side(5),
             grass,
         )
-        .expect("the streamer starts on the installed database");
-        let db = DbClient::new(&db_path).expect("the installed database opens");
-        let request = CellRequest::Interior {
-            cell_form_key: cell_form_key.to_owned(),
-            grid: (0, 0),
-            epoch: 0,
-        };
-        let WorkerResponse::Full(result) = process_request(&request, &db, &streamer.worker_shared)
+        .expect("the streamer starts on the installed database")
+    }
+
+    fn installed_db() -> DbClient {
+        DbClient::new(&installed_database_path()).expect("the installed database opens")
+    }
+
+    fn cell_collision(
+        streamer: &WorldStreamer,
+        db: &DbClient,
+        request: &CellRequest,
+    ) -> Option<CellCollision> {
+        let WorkerResponse::Full(result) = process_request(request, db, &streamer.worker_shared)
         else {
-            panic!("an interior request answers with a full cell");
+            panic!("a full or interior request answers with a full cell");
         };
-        (
-            result
-                .colliders
-                .expect("the interior has a collision batch"),
-            result
-                .baked_colliders
-                .expect("the interior's collision is baked"),
-        )
+        let batch = result.colliders?;
+        let baked = result
+            .baked_colliders
+            .expect("a cell's collision batch is baked");
+        Some((batch, baked))
     }
 }
 

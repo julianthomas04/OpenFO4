@@ -848,8 +848,8 @@ mod ragdoll {
         })
     }
 
-    fn write_chain_sidecar(dir: &Path, water: Option<&serde_json::Value>) -> String {
-        let sidecar = json!({
+    fn chain_sidecar(water: Option<&serde_json::Value>) -> serde_json::Value {
+        json!({
             "version": 2,
             "bodies": [
                 bone("Pelvis", 3.0, None, water),
@@ -857,9 +857,12 @@ mod ragdoll {
                 bone("Head", 5.0, Some(1), water),
             ],
             "constraints": [joint(1, 0), joint(2, 1)],
-        });
+        })
+    }
+
+    fn write_sidecar(dir: &Path, sidecar: &serde_json::Value) -> String {
         let path = dir.join("skeleton.col.json");
-        std::fs::write(&path, serde_json::to_vec(&sidecar).unwrap()).unwrap();
+        std::fs::write(&path, serde_json::to_vec(sidecar).unwrap()).unwrap();
         path.to_str().unwrap().to_owned()
     }
 
@@ -882,18 +885,23 @@ mod ragdoll {
         }
 
         fn placed(with_ground: bool, water: Option<&serde_json::Value>, at: Vec3) -> Self {
-            Self::placed_in(wake_context(), with_ground, water, at)
+            Self::placed_in(wake_context(), with_ground, &chain_sidecar(water), at)
         }
 
-        /// As [`Self::placed`], in a `context` that may hold other bodies already.
+        fn with_sidecar(with_ground: bool, sidecar: &serde_json::Value) -> Self {
+            Self::placed_in(wake_context(), with_ground, sidecar, SKELETON_AT)
+        }
+
+        /// As [`Self::placed`] with the ragdoll `sidecar`, in a `context` that may hold other
+        /// bodies already.
         fn placed_in(
             mut context: PhysicsContext,
             with_ground: bool,
-            water: Option<&serde_json::Value>,
+            sidecar: &serde_json::Value,
             at: Vec3,
         ) -> Self {
             let dir = tempfile::tempdir().unwrap();
-            let sidecar = write_chain_sidecar(dir.path(), water);
+            let sidecar = write_sidecar(dir.path(), sidecar);
             let mut batch = CellColliderBatch::default();
             if with_ground {
                 batch.terrain = ground_batch().terrain;
@@ -978,6 +986,50 @@ mod ragdoll {
         let child_pivot = child.position() * Vec3::new(0.0, -0.5, 0.0);
         let error = parent_pivot.distance(child_pivot);
         assert!(error <= ANCHOR_SLACK, "tick {tick}: pivots {error} u apart");
+    }
+
+    /// A vehicle's frame is an anchored body; once the converter keeps compound children under
+    /// their body, its compressed mesh becomes a triangle mesh of that anchor.
+    #[test]
+    fn an_anchored_body_carrying_a_triangle_mesh_is_fixed_and_holds_a_falling_bone() {
+        let floor = json!({
+            "type": "trimesh",
+            "vertices": [[-5.0, 0.0, -5.0], [5.0, 0.0, -5.0], [5.0, 0.0, 5.0], [-5.0, 0.0, 5.0]],
+            // Wound counter-clockwise seen from above: the faces point up, as converted meshes'
+            // walkable faces do; the collider keeps internal edges fixed by the face normals.
+            "indices": [[0, 2, 1], [0, 3, 2]],
+        });
+        let frame_body = json!({
+            "node": "Frame", "mass": 0.0, "anchor": true, "damping": [0.0, 0.0],
+            "rest": frame(0.0, 0.0, 0.0), "shapes": [floor], "node_parent": null,
+        });
+        let sidecar = json!({
+            "version": 2,
+            "bodies": [frame_body, bone("Door", 3.0, None, None)],
+            "constraints": [],
+        });
+        let mut scene = Scene::with_sidecar(false, &sidecar);
+        run_ticks(&mut scene.context, 10);
+        let fixed_trimeshes = scene
+            .context
+            .world
+            .colliders
+            .iter()
+            .filter(|(_, collider)| collider.shape().as_trimesh().is_some())
+            .filter_map(|(_, collider)| collider.parent())
+            .filter(|&body| scene.context.world.bodies[body].is_fixed())
+            .count();
+        assert_eq!(fixed_trimeshes, 1, "the anchor holds the triangle mesh");
+
+        scene.context.world.wake_up_all(true);
+        run_ticks(&mut scene.context, 3 * 60);
+        let door = scene.positions();
+        assert_eq!(door.len(), 1, "only the door simulates");
+        assert!(
+            (door[0].y - (SKELETON_AT.y + BONE_RADIUS)).abs() < 0.1,
+            "the door rests on the anchor's mesh, at {}",
+            door[0]
+        );
     }
 
     fn assert_in_the_authored_pose(scene: &Scene) {
@@ -1070,8 +1122,12 @@ mod ragdoll {
         let overlap = 0.02;
         // The pelvis, authored 3 u above the placement, rests on the terrain against the crate.
         let pelvis_at = crate_at + Vec3::new(CRATE_HALF_EXTENT + BONE_RADIUS - overlap, 0.0, 0.0);
-        let mut scene =
-            Scene::placed_in(context, false, None, pelvis_at - Vec3::new(0.0, 3.0, 0.0));
+        let mut scene = Scene::placed_in(
+            context,
+            false,
+            &chain_sidecar(None),
+            pelvis_at - Vec3::new(0.0, 3.0, 0.0),
+        );
         assert!(!scene.bones().is_empty(), "the ragdoll spawned");
 
         scene.context.fold();
