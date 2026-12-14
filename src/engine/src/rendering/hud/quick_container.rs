@@ -1,7 +1,7 @@
 //! The quick-loot widget of the HUD movie (`CenterGroup_mc/QuickContainerWidget_mc`): the name of
-//! the container aimed at, its bracket art, its shaded background and one row per stack, the
-//! selected row on its selection bar. The movie places all of it relative to the centre of the
-//! stage, where the crosshair is.
+//! the container aimed at, its bracket art, its shaded background, one row per shown stack with the
+//! selected row on its selection bar, and the hint row below. The movie places all of it relative
+//! to the centre of the stage, where the crosshair is.
 //!
 //! Drawn from the layout document:
 //! - The header field `ListHeaderAndBracket_mc/ContainerName_mc/textField_tf` and the two bracket
@@ -11,22 +11,39 @@
 //!   (`HUDMenu_fla.ListHeaderAndBracket_50.__setProp_BracketPairHolder_mc_...`):
 //!   `bUseShadedBackground` (true in the installed movie) draws the shaded background with
 //!   [`super::backdrop`] over the holder's bounds; `bShowBrackets` (false there) would add the
-//!   component's own brackets, drawn only when the document enables them. The button hint bar's
-//!   `bShowBrackets` and `bUseShadedBackground` (both false) belong to the hint row.
-//! - As many rows as `QuickContainerWidget.cuiNumClips` (5) names, each `ListItems_mc/ItemText<n>`
-//!   with its `SelectionIndicator_mc` and `ItemName_tf`, and the `QuickContainerItem` literals
-//!   for the text colour, the bar's alpha, the count suffix and the `SetText` arguments.
+//!   component's own brackets, drawn only when the document enables them.
+//! - As many row clips as `QuickContainerWidget.cuiNumClips` (5) names, each
+//!   `ListItems_mc/ItemText<n>` with its `SelectionIndicator_mc` and `ItemName_tf`, and the
+//!   `QuickContainerItem` literals for the text colour, the bar's alpha, the count suffix and the
+//!   `SetText` arguments. A list longer than the clips shows a window of them that follows the
+//!   selection ([`window_start`]).
+//! - The placement for the list's size (`PositionForListSize`, see [`ListPlacement`]): the header,
+//!   the upper bracket, the rows and the top of the background move down by the row clips' pitch
+//!   for every clip the list leaves empty; the lower bracket and the hint row stay.
+//! - The hint row `ButtonHintBar_mc`: the hints of the widget's `new BSButtonHintData` literals,
+//!   laid out and greyed out by the shared button hint component ([`HintRowSpec`]); boot refuses
+//!   a layout that turns the bar's own brackets or background on.
 //!
-//! Not drawn yet: the hint row (`ButtonHintBar_mc`), the fade and the initial visibility
-//! (`QuickContainerWidget.<init>#alpha=` 0, `visible=` false), the row icons, the bracket placement
-//! for lists shorter than the row count (`PositionForListSize`), scrolling past the last row and
-//! an empty state: an empty container shows its header, bracket art and background only.
+//! Assumptions, each a measurement of the original without a source in the document:
+//! - [`hint_states`]: which hints show and which are greyed out.
+//! - An empty container shows no shaded background (measured on one empty container; the shader
+//!   is native, and when it is drawn is not in the document).
+//! - The background's look is the one measured on the message list ([`MESSAGE_LIST_LOOK`]), whose
+//!   holder names the same native shader method and type. Open point: on the quick-loot list the
+//!   original reads as a layer of about 0.61 alpha blended in display (sRGB) values, which also
+//!   fits the message list's measurement; the HUD pass blends in linear light, so over dark scenes
+//!   this engine's background is more opaque and greener than the original's.
+//!
+//! Not drawn: the fade and the initial visibility (`QuickContainerWidget.<init>#alpha=` 0,
+//! `visible=` false), and the row icons (legendary, favourite, tagged for search, better than
+//! equipped): their art is exported, but nothing marks a container's stack with these states yet.
 
 use std::sync::Arc;
 
 use super::backdrop::{BackdropKeys, BackdropSpec, backdrop_keys};
 use super::bracket::{BracketKeys, BracketSpec, bracket_keys};
-use super::field_text::{ScreenMap, TextItem};
+use super::field_text::{ScreenMap, TextExtent, TextItem};
+use super::hint_row::{HintRowSpec, HudHint};
 use super::layout::Layout;
 use super::messages::OBSERVED as MESSAGE_LIST_LOOK;
 use super::meters;
@@ -34,8 +51,8 @@ use super::quad::{PxRect, QuadBuilder};
 use super::shape::{StageBox, StageRect, outline_boxes};
 use super::text_face::TextFace;
 use crate::rendering::ui_colour::UiTint;
-use crate::sim::inventory::InventoryItem;
 use crate::sim::quick_loot::QuickLootSnapshot;
+use crate::ui_layout::button_hint::ButtonHintKeys;
 use crate::ui_layout::set_text::SetTextRules;
 use crate::ui_layout::{
     BoundsKey, LiteralKey, NumberKey, PlacementKey, ShapeKey, TextKey, UiLayout, UiLayoutError,
@@ -51,6 +68,13 @@ macro_rules! holder_prefix {
     };
 }
 
+/// The setting literals of the hint bar.
+macro_rules! bar_prefix {
+    () => {
+        "QuickContainerWidget.__setProp_ButtonHintBar_mc_QuickContainerWidget_ButtonHintBar_mc_0#ButtonHintBar_mc"
+    };
+}
+
 macro_rules! widget_path {
     ($rest:expr) => {
         concat!("CenterGroup_mc/QuickContainerWidget_mc/", $rest)
@@ -60,6 +84,10 @@ macro_rules! widget_path {
 macro_rules! row_keys {
     ($index:literal) => {
         RowKeys {
+            clip: PlacementKey::new(
+                MOVIE,
+                widget_path!(concat!("ListItems_mc/ItemText", $index)),
+            ),
             indicator: ShapeKey::new(
                 MOVIE,
                 widget_path!(concat!(
@@ -78,11 +106,16 @@ macro_rules! row_keys {
 
 /// One row clip of the list.
 pub struct RowKeys {
+    clip: PlacementKey,
     indicator: ShapeKey,
     name: TextKey,
 }
 
-key_check_fields!(RowKeys { indicator, name });
+key_check_fields!(RowKeys {
+    clip,
+    indicator,
+    name
+});
 
 pub struct QuickContainerKeys {
     centre: PlacementKey,
@@ -98,6 +131,12 @@ pub struct QuickContainerKeys {
     row_count: NumberKey,
     /// Keys of the row clips, top to bottom; the movie uses the first `row_count`.
     rows: [RowKeys; 5],
+    /// How many positions `PositionForListSize` holds beyond `cuiNumClips` (see
+    /// [`ListPlacement`]).
+    positions_beyond_clips: LiteralKey,
+    /// The list size whose position `PositionForListSize` is read at by a literal index: the
+    /// size an empty list is placed as.
+    empty_list_size: LiteralKey,
     /// The two values `textColor` takes in the row's redraw (see [`SELECTED`]).
     row_text_colours: LiteralKey,
     /// The two values the selection bar's `alpha` takes in the row's redraw (see [`SELECTED`]).
@@ -109,7 +148,18 @@ pub struct QuickContainerKeys {
     row_upper_case: LiteralKey,
     row_truncates: LiteralKey,
     row_auto_size: LiteralKey,
+    /// The hint bar, its component settings, and the labels and PC keys of its hints in the order
+    /// the widget creates them.
+    bar: PlacementKey,
+    bar_brackets: LiteralKey,
+    bar_backdrop: LiteralKey,
+    hint: ButtonHintKeys,
+    hint_labels: LiteralKey,
+    hint_keys: LiteralKey,
 }
+
+/// The hints the widget creates: take, transfer and a special action, in this order.
+const HINTS: usize = 3;
 
 pub static KEYS: QuickContainerKeys = QuickContainerKeys {
     centre: PlacementKey::new(MOVIE, "CenterGroup_mc"),
@@ -144,6 +194,12 @@ pub static KEYS: QuickContainerKeys = QuickContainerKeys {
         row_keys!("3"),
         row_keys!("4"),
     ],
+    positions_beyond_clips: LiteralKey::new(MOVIE, "QuickContainerWidget.<init>#cuiNumClips+", 1),
+    empty_list_size: LiteralKey::new(
+        MOVIE,
+        "QuickContainerWidget.<init>#PositionForListSize[]",
+        1,
+    ),
     row_text_colours: LiteralKey::new(
         MOVIE,
         "QuickContainerItem.redrawUIComponent#ItemName_tf.textColor=",
@@ -180,6 +236,20 @@ pub static KEYS: QuickContainerKeys = QuickContainerKeys {
         "QuickContainerItem.<init>#TextFieldEx.setTextAutoSize(1)",
         1,
     ),
+    bar: PlacementKey::new(MOVIE, widget_path!("ButtonHintBar_mc")),
+    bar_brackets: LiteralKey::flags(MOVIE, concat!(bar_prefix!(), ".bShowBrackets="), 1),
+    bar_backdrop: LiteralKey::flags(MOVIE, concat!(bar_prefix!(), ".bUseShadedBackground="), 1),
+    hint: ButtonHintKeys::of(MOVIE),
+    hint_labels: LiteralKey::texts(
+        MOVIE,
+        "QuickContainerWidget.<init>#new BSButtonHintData(0)",
+        HINTS,
+    ),
+    hint_keys: LiteralKey::texts(
+        MOVIE,
+        "QuickContainerWidget.<init>#new BSButtonHintData(1)",
+        HINTS,
+    ),
 };
 
 key_check_fields!(QuickContainerKeys {
@@ -193,6 +263,8 @@ key_check_fields!(QuickContainerKeys {
     holder_backdrop,
     row_count,
     rows,
+    positions_beyond_clips,
+    empty_list_size,
     row_text_colours,
     indicator_alphas,
     count_shown_above,
@@ -201,11 +273,43 @@ key_check_fields!(QuickContainerKeys {
     row_upper_case,
     row_truncates,
     row_auto_size,
+    bar,
+    bar_brackets,
+    bar_backdrop,
+    hint,
+    hint_labels,
+    hint_keys,
 });
 
-/// The value of a two-value row literal (`textColor`, `alpha`) that a selected row takes.
-/// Assumption, to confirm by a vanilla capture: the first value is the selected row's (the
-/// document gives both values of the redraw's branches, not which branch is which).
+/// How a hint of the row shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum HintState {
+    Hidden,
+    Enabled,
+    Disabled,
+}
+
+/// The state of each hint, in the order the widget creates them: take is greyed out while the
+/// container is empty, transfer always shows, the special action never does.
+///
+/// Assumption, measured in the original on one container with stacks and one empty container: the
+/// widget's `PopulateButtonBar` sets each hint's visibility from values the game passes in, which
+/// the document does not hold; whether take is disabled or hidden on any other condition is not
+/// known.
+pub(super) fn hint_states(has_stacks: bool) -> [HintState; HINTS] {
+    let take = if has_stacks {
+        HintState::Enabled
+    } else {
+        HintState::Disabled
+    };
+    [take, HintState::Enabled, HintState::Hidden]
+}
+
+/// The value of a two-value row literal (`textColor`, `alpha`) that a selected row takes: the
+/// first, confirmed by the original, whose selected row is black (`textColor` 0) on its opaque bar
+/// (`alpha` 1). The measured core of the original's selected text, about (1, 16, 1) at 1600 x 900,
+/// is the bar showing through the edges of thin glyph strokes, not a colour of the text: its
+/// darkest pixels are black.
 const SELECTED: usize = 0;
 const UNSELECTED: usize = 1;
 
@@ -222,6 +326,96 @@ struct RowSpec {
     name: TextFace,
 }
 
+/// Where the list sits for its size, read from the widget's `PositionForListSize`: the script
+/// keeps one vertical position per list size, `cuiNumClips` plus `cuiNumClips+` (1) of them, so
+/// sizes 0 to `cuiNumClips`, and reads the position of size `PositionForListSize[]` (1) by a
+/// literal index, which places an empty list as a list of that size. The script computes the
+/// positions themselves; the reading here is that a list `rows` long has its top at the authored
+/// place of the full list moved down by the row clips' pitch for each clip it leaves empty, while
+/// the lower bracket and the hint row stay where they are authored. Confirmed in the original for
+/// 2 rows and for an empty list; predicted for the other sizes.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct ListPlacement {
+    /// The vertical distance between two row clips, from their authored positions.
+    pitch: f32,
+    clips: usize,
+    /// The size an empty list is placed as.
+    least_rows: usize,
+}
+
+impl ListPlacement {
+    fn resolve(layout: &UiLayout, clips: &[RowKeys]) -> Result<Self, UiLayoutError> {
+        let beyond = layout.lit_whole(&KEYS.positions_beyond_clips, 0)?;
+        if beyond != 1 {
+            return Err(UiLayoutError::unresolved(
+                MOVIE,
+                KEYS.positions_beyond_clips.path,
+                format!(
+                    "the list keeps {beyond} positions beyond its clips, not one per list size"
+                ),
+            ));
+        }
+        let least_rows = layout.lit_whole(&KEYS.empty_list_size, 0)? as usize;
+        if least_rows > clips.len() {
+            return Err(UiLayoutError::unresolved(
+                MOVIE,
+                KEYS.empty_list_size.path,
+                format!(
+                    "an empty list is placed as {least_rows} rows, more than the {} clips",
+                    clips.len()
+                ),
+            ));
+        }
+        let tops = clips
+            .iter()
+            .map(|clip| Ok(layout.get(&clip.clip)?.world.matrix.ty))
+            .collect::<Result<Vec<f32>, UiLayoutError>>()?;
+        Ok(Self {
+            pitch: row_pitch(&tops)?,
+            clips: clips.len(),
+            least_rows,
+        })
+    }
+
+    /// How far down from its authored place the list's top sits for a list `rows` long.
+    fn shift(&self, rows: usize) -> f32 {
+        let shown = rows.clamp(self.least_rows, self.clips);
+        self.pitch * (self.clips - shown) as f32
+    }
+}
+
+/// The one distance between consecutive row clips, whose authored tops are `tops`.
+fn row_pitch(tops: &[f32]) -> Result<f32, UiLayoutError> {
+    let path = KEYS.rows[0].clip.path;
+    let [first, second, ..] = tops else {
+        return Err(UiLayoutError::unresolved(
+            MOVIE,
+            path,
+            "fewer than two row clips give no row pitch",
+        ));
+    };
+    let pitch = second - first;
+    let even = tops
+        .windows(2)
+        .all(|pair| ((pair[1] - pair[0]) - pitch).abs() < 1e-3);
+    if pitch <= 0.0 || !even {
+        return Err(UiLayoutError::unresolved(
+            MOVIE,
+            path,
+            format!("the row clips at {tops:?} are not evenly spaced downwards"),
+        ));
+    }
+    Ok(pitch)
+}
+
+/// The first of the `rows` stacks shown of a list `len` long, with stack `selected` selected and
+/// the window starting at `first` before: it moves only as far as the selection needs and never
+/// past the end of the list, so a list whose first stack is selected starts at it.
+pub(super) fn window_start(first: usize, selected: usize, len: usize, rows: usize) -> usize {
+    let showing_selection = first.max((selected + 1).saturating_sub(rows)).min(selected);
+    showing_selection.min(len.saturating_sub(rows))
+}
+
 /// The quick-loot widget's values from the layout, resolved once. Positions are stage pixels of
 /// the HUD movie.
 #[derive(Debug, Clone, PartialEq)]
@@ -230,12 +424,15 @@ pub struct QuickContainerSpec {
     centre: (f32, f32),
     header: TextFace,
     header_upper_case: bool,
-    brackets: Vec<StageBox>,
-    /// The bracket holder's bounds, which its shaded background and its own brackets frame.
+    upper_bracket: Vec<StageBox>,
+    lower_bracket: Vec<StageBox>,
+    /// The bracket holder's bounds as authored for a full list, which its shaded background and
+    /// its own brackets frame.
     holder: StageRect,
     holder_brackets: Option<BracketSpec>,
     holder_backdrop: Option<BackdropSpec>,
     rows: Vec<RowSpec>,
+    placement: ListPlacement,
     selected: RowLook,
     unselected: RowLook,
     count_shown_above: u32,
@@ -245,16 +442,30 @@ pub struct QuickContainerSpec {
     row_truncates: bool,
     row_shrinks: bool,
     set_text: SetTextRules,
+    /// The registration point of the hint bar.
+    bar: (f32, f32),
+    hints: HintRowSpec,
+    hint_labels: [String; HINTS],
+    hint_keys: [String; HINTS],
 }
 
 impl QuickContainerSpec {
     pub fn resolve(layout: &UiLayout) -> Result<Self, UiLayoutError> {
+        for setting in [&KEYS.bar_brackets, &KEYS.bar_backdrop] {
+            if layout.lit_flag(setting, 0)? {
+                return Err(UiLayoutError::unresolved(
+                    MOVIE,
+                    setting.path,
+                    "the quick-loot hint bar draws brackets or a shaded background, which the HUD does not draw",
+                ));
+            }
+        }
         let centre = layout.get(&KEYS.centre)?.world.matrix;
+        let bar = layout.get(&KEYS.bar)?.world.matrix;
         let shape_boxes = |key: &ShapeKey| outline_boxes(MOVIE, key.path, &layout.get(key)?);
-        let mut brackets = shape_boxes(&KEYS.upper_bracket)?;
-        brackets.extend(shape_boxes(&KEYS.lower_bracket)?);
         let [x0, y0, x1, y1] = layout.get(&KEYS.holder)?;
-        let rows = row_keys(layout)?
+        let clips = row_keys(layout)?;
+        let rows = clips
             .iter()
             .map(|row| {
                 Ok(RowSpec {
@@ -269,11 +480,20 @@ impl QuickContainerSpec {
                 indicator_alpha: layout.lit_number(&KEYS.indicator_alphas, index)? as f32,
             })
         };
+        let hint_texts = |key: &LiteralKey| {
+            let mut texts: [String; HINTS] = Default::default();
+            for (index, text) in texts.iter_mut().enumerate() {
+                *text = layout.lit_string(key, index)?;
+            }
+            Ok::<_, UiLayoutError>(texts)
+        };
+        let set_text = meters::SET_TEXT.resolve(layout)?;
         Ok(Self {
             centre: (centre.tx, centre.ty),
             header: TextFace::resolve(layout, &KEYS.header, None)?,
             header_upper_case: layout.lit_flag(&KEYS.header_upper_case, 0)?,
-            brackets,
+            upper_bracket: shape_boxes(&KEYS.upper_bracket)?,
+            lower_bracket: shape_boxes(&KEYS.lower_bracket)?,
             holder: StageRect {
                 x: x0,
                 y: y0,
@@ -283,6 +503,7 @@ impl QuickContainerSpec {
             holder_brackets: BracketSpec::resolve(layout, &KEYS.holder_brackets)?,
             holder_backdrop: BackdropSpec::resolve(layout, &KEYS.holder_backdrop)?,
             rows,
+            placement: ListPlacement::resolve(layout, clips)?,
             selected: look(SELECTED)?,
             unselected: look(UNSELECTED)?,
             count_shown_above: layout.lit_whole(&KEYS.count_shown_above, 0)?,
@@ -291,7 +512,11 @@ impl QuickContainerSpec {
             row_upper_case: same_for_both_rows(layout, &KEYS.row_upper_case)?,
             row_truncates: same_for_both_rows(layout, &KEYS.row_truncates)?,
             row_shrinks: shrinks(layout)?,
-            set_text: meters::SET_TEXT.resolve(layout)?,
+            hints: HintRowSpec::resolve(layout, &KEYS.hint, set_text.clone())?,
+            set_text,
+            bar: (bar.tx, bar.ty),
+            hint_labels: hint_texts(&KEYS.hint_labels)?,
+            hint_keys: hint_texts(&KEYS.hint_keys)?,
         })
     }
 
@@ -300,6 +525,12 @@ impl QuickContainerSpec {
         std::iter::once(&self.header)
             .chain(self.rows.iter().map(|row| &row.name))
             .map(|face| face.family.as_str())
+            .chain(self.hints.families())
+    }
+
+    /// How many stacks show at once.
+    fn clips(&self) -> usize {
+        self.rows.len()
     }
 
     fn look(&self, selected: bool) -> RowLook {
@@ -319,34 +550,49 @@ impl QuickContainerSpec {
         }
     }
 
-    /// The rows shown: the first stacks, one per row clip.
-    fn shown_rows<'v>(
-        &'v self,
-        stacks: &'v [InventoryItem],
-    ) -> impl Iterator<Item = (usize, &'v RowSpec, &'v InventoryItem)> {
-        self.rows
-            .iter()
-            .zip(stacks)
-            .enumerate()
-            .map(|(index, (spec, stack))| (index, spec, stack))
+    /// The hints the row shows for a list with or without stacks, left to right.
+    fn shown_hints(&self, has_stacks: bool) -> Vec<HudHint<'_>> {
+        hint_states(has_stacks)
+            .into_iter()
+            .zip(self.hint_keys.iter().zip(&self.hint_labels))
+            .filter(|(state, _)| *state != HintState::Hidden)
+            .map(|(state, (key, label))| HudHint {
+                key,
+                label,
+                detail: None,
+                enabled: state == HintState::Enabled,
+            })
+            .collect()
     }
 
+    /// The header, the rows of the window starting at stack `first`, and the hint row.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "one list's inputs, named at the call"
+    )]
     fn items(
         &self,
         view: &QuickLootSnapshot<'_>,
+        first: usize,
         ui: &UiLayout,
         layout: &Layout,
         tint: &UiTint,
+        measure: impl FnMut(&TextItem) -> TextExtent,
     ) -> Vec<TextItem> {
         let map = ScreenMap::centred_on(layout, self.centre);
+        let shift = self.placement.shift(view.stacks.len());
         // The header's call passes no truncate argument.
         let header_text = self
             .set_text
             .apply(ui, view.name, self.header_upper_case, false);
-        let header = self
-            .header
-            .item(self.header.geometry, header_text, map, tint);
-        let rows = self.shown_rows(view.stacks).map(|(index, spec, stack)| {
+        let header = self.header.item(
+            self.header.geometry.translated(0.0, shift),
+            header_text,
+            map,
+            tint,
+        );
+        let window = view.stacks.iter().enumerate().skip(first);
+        let rows = self.rows.iter().zip(window).map(|(spec, (index, stack))| {
             let face = TextFace {
                 colour: self.look(index == view.selected).text,
                 ..spec.name.clone()
@@ -359,30 +605,43 @@ impl QuickContainerSpec {
             );
             TextItem {
                 shrink: self.row_shrinks,
-                ..face.item(face.geometry, text, map, tint)
+                ..face.item(face.geometry.translated(0.0, shift), text, map, tint)
             }
         });
-        std::iter::once(header).chain(rows).collect()
+        let hints = self.shown_hints(!view.stacks.is_empty());
+        let hint_items = self
+            .hints
+            .items(self.bar, &hints, ui, layout, map, tint, measure);
+        std::iter::once(header)
+            .chain(rows)
+            .chain(hint_items)
+            .collect()
     }
 
-    /// The bracket art, the selection bar of row `selected` among the first `rows` row clips, the
-    /// holder's own brackets when the movie enables them and its shaded background, which as a
-    /// flat rectangle is pushed after every shadowed one and drawn beneath them.
-    ///
-    /// The background's look is the one measured on the message list ([`MESSAGE_LIST_LOOK`]),
-    /// which uses the same shader method and type; assumption, not measured on this widget.
-    fn emit(&self, rows: usize, selected: usize, qb: &mut QuadBuilder, layout: &Layout) {
+    /// The bracket art, the selection bar in slot `selected_slot` of the first `slots` row clips,
+    /// the holder's own brackets when the movie enables them and, for a list with stacks, its
+    /// shaded background, which as a flat rectangle is pushed after every shadowed one and drawn
+    /// beneath them. `len`, the length of the whole list, places it.
+    fn emit(
+        &self,
+        len: usize,
+        slots: usize,
+        selected_slot: usize,
+        qb: &mut QuadBuilder,
+        layout: &Layout,
+    ) {
         let map = ScreenMap::centred_on(layout, self.centre);
-        let (x, y) = map.point(self.holder.x, self.holder.y);
+        let shift = self.placement.shift(len);
+        let (x, y) = map.point(self.holder.x, self.holder.y + shift);
         let holder = PxRect {
             x,
             y,
             w: self.holder.w * map.scale,
-            h: self.holder.h * map.scale,
+            h: (self.holder.h - shift) * map.scale,
         };
-        let mut draw = |stage_box: &StageBox, alpha: f32| {
+        let mut draw = |stage_box: &StageBox, dy: f32, alpha: f32| {
             let [r, g, b, a] = stage_box.colour;
-            let (x, y) = map.point(stage_box.rect.x, stage_box.rect.y);
+            let (x, y) = map.point(stage_box.rect.x, stage_box.rect.y + dy);
             qb.rect(
                 PxRect {
                     x,
@@ -393,21 +652,24 @@ impl QuickContainerSpec {
                 [r, g, b, a * alpha],
             );
         };
-        for bracket in &self.brackets {
-            draw(bracket, 1.0);
+        for bracket in &self.upper_bracket {
+            draw(bracket, shift, 1.0);
         }
-        for (index, spec) in self.rows.iter().take(rows).enumerate() {
-            let alpha = self.look(index == selected).indicator_alpha;
+        for bracket in &self.lower_bracket {
+            draw(bracket, 0.0, 1.0);
+        }
+        for (slot, spec) in self.rows.iter().take(slots).enumerate() {
+            let alpha = self.look(slot == selected_slot).indicator_alpha;
             if alpha > 0.0 {
                 for part in &spec.indicator {
-                    draw(part, alpha);
+                    draw(part, shift, alpha);
                 }
             }
         }
         if let Some(brackets) = &self.holder_brackets {
             brackets.emit(qb, layout, brackets.frame(holder, layout), 1.0);
         }
-        if self.holder_backdrop.is_some() {
+        if self.holder_backdrop.is_some() && len > 0 {
             BackdropSpec::emit(qb, holder, MESSAGE_LIST_LOOK.backdrop, 1.0);
         }
     }
@@ -469,28 +731,26 @@ fn shrinks(layout: &UiLayout) -> Result<bool, UiLayoutError> {
     }
 }
 
-/// What the widget last built its items for.
+/// What the widget last built its items for: the list's revision and length, its selection and
+/// the first stack of its window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Shown {
     revision: u64,
     fb: (u32, u32),
-    rows: usize,
+    len: usize,
     selected: usize,
+    first: usize,
 }
 
 impl Shown {
-    fn of(view: &QuickLootSnapshot<'_>, fb: (u32, u32)) -> Self {
-        Self {
-            revision: view.revision,
-            fb,
-            rows: view.stacks.len(),
-            selected: view.selected,
-        }
+    /// How many row clips the window fills.
+    fn slots(&self, clips: usize) -> usize {
+        self.len.saturating_sub(self.first).min(clips)
     }
 }
 
-/// The quick-loot widget's text items, rebuilt only when the list's revision or the framebuffer
-/// size changes, and its quads.
+/// The quick-loot widget's text items, rebuilt only when the list's revision, its window or the
+/// framebuffer size changes, and its quads. It keeps where the window of shown stacks starts.
 pub struct QuickContainerWidget {
     spec: QuickContainerSpec,
     ui: Arc<UiLayout>,
@@ -513,29 +773,54 @@ impl QuickContainerWidget {
     }
 
     /// Shows `view` (or nothing) on a framebuffer of `fb` pixels laid out by `layout`; true when
-    /// the items changed.
+    /// the items changed. `measure` reports how much room a text takes, which the hint row needs.
     pub fn update(
         &mut self,
         view: Option<QuickLootSnapshot<'_>>,
         fb: (u32, u32),
         layout: &Layout,
         tint: &UiTint,
+        measure: impl FnMut(&TextItem) -> TextExtent,
     ) -> bool {
-        let shown = view.as_ref().map(|view| Shown::of(view, fb));
-        if shown == self.shown {
+        let Some(view) = view else {
+            let changed = self.shown.is_some();
+            self.shown = None;
+            self.items.clear();
+            return changed;
+        };
+        let previous_first = self.shown.map_or(0, |shown| shown.first);
+        let shown = Shown {
+            revision: view.revision,
+            fb,
+            len: view.stacks.len(),
+            selected: view.selected,
+            first: window_start(
+                previous_first,
+                view.selected,
+                view.stacks.len(),
+                self.spec.clips(),
+            ),
+        };
+        if self.shown == Some(shown) {
             return false;
         }
-        self.items = view.map_or_else(Vec::new, |view| {
-            self.spec.items(&view, &self.ui, layout, tint)
-        });
-        self.shown = shown;
+        self.items = self
+            .spec
+            .items(&view, shown.first, &self.ui, layout, tint, measure);
+        self.shown = Some(shown);
         true
     }
 
-    /// The brackets and the selection bar of what `update` last showed.
+    /// The brackets, the selection bar and the background of what `update` last showed.
     pub fn emit(&self, qb: &mut QuadBuilder, layout: &Layout) {
         if let Some(shown) = &self.shown {
-            self.spec.emit(shown.rows, shown.selected, qb, layout);
+            self.spec.emit(
+                shown.len,
+                shown.slots(self.spec.clips()),
+                shown.selected.wrapping_sub(shown.first),
+                qb,
+                layout,
+            );
         }
     }
 }
@@ -544,7 +829,7 @@ impl QuickContainerWidget {
 pub(super) mod tests {
     use super::*;
     use crate::rendering::hud::quad::recorded_rects;
-    use crate::sim::inventory::{InventoryCategory, ItemDetails, ItemId};
+    use crate::sim::inventory::{InventoryCategory, InventoryItem, ItemDetails, ItemId};
     use crate::ui_layout::test_support::{
         FIXTURE_REGULAR_CLASS, assert_close, identity_color, instance, set_text_parts,
         synthesized_layout,
@@ -556,12 +841,18 @@ pub(super) mod tests {
     const LOWER_PATH: &str = "CenterGroup_mc/QuickContainerWidget_mc/ListHeaderAndBracket_mc/BracketPairHolder_mc/LowerBracket_mc/@1";
     const HOLDER_PATH: &str =
         "CenterGroup_mc/QuickContainerWidget_mc/ListHeaderAndBracket_mc/BracketPairHolder_mc";
-    /// Where the fixture places the header box and the first row, and the rows' pitch.
+    const BAR_PATH: &str = "CenterGroup_mc/QuickContainerWidget_mc/ButtonHintBar_mc";
+    /// Where the fixture places the header box, the upper and lower bracket and the first row,
+    /// and the rows' pitch.
     const HEADER_AT: (f64, f64) = (700.0, 100.0);
+    const UPPER_Y: f32 = 130.0;
+    const LOWER_Y: f32 = 300.0;
     const FIRST_ROW_Y: f64 = 140.0;
     const ROW_PITCH: f64 = 30.0;
+    const CLIPS: usize = 5;
     const SELECTED_RGB: [u8; 3] = [0x10, 0x20, 0x30];
     const OTHER_RGB: [u8; 3] = [0xF0, 0xE0, 0xD0];
+    const GREY_OUT: f32 = 0.25;
     const TINT: UiTint = UiTint {
         color: [1.0; 3],
         opacity: 1.0,
@@ -597,8 +888,13 @@ pub(super) mod tests {
         FIRST_ROW_Y + ROW_PITCH * index as f64
     }
 
+    fn row_clip_path(index: usize) -> String {
+        format!("CenterGroup_mc/QuickContainerWidget_mc/ListItems_mc/ItemText{index}")
+    }
+
     /// Rows whose selection bar is a 10x10 box scaled to 180x28 two pixels above and ten left of
-    /// the row's name box; a header and two 200x4 bars standing in for the brackets.
+    /// the row's name box; a header and two 200x4 bars standing in for the brackets; the hints
+    /// "K", "L" and "M" labelled with two translate keys and a plain text.
     fn fixture() -> Arc<UiLayout> {
         Arc::new(fixture_with(json!({})))
     }
@@ -626,6 +922,10 @@ pub(super) mod tests {
         json!({"literals": {format!("{}.{name}", holder_prefix!()): {"values": [value]}}})
     }
 
+    fn bar_setting(name: &str, value: bool) -> Value {
+        json!({"literals": {format!("{}.{name}", bar_prefix!()): {"values": [value]}}})
+    }
+
     /// The fixture with the sections of `changes` laid over it.
     fn fixture_with(changes: Value) -> UiLayout {
         let literal = |values: Value| json!({"values": values});
@@ -636,12 +936,22 @@ pub(super) mod tests {
             HEADER_PATH.into(),
             instance(10, "text", HEADER_AT.0, HEADER_AT.1),
         );
-        instances.insert(UPPER_PATH.into(), instance(20, "shape", 690.0, 130.0));
-        instances.insert(LOWER_PATH.into(), instance(20, "shape", 690.0, 300.0));
-        instances.insert(HOLDER_PATH.into(), instance(1, "sprite", 690.0, 130.0));
-        for index in 0..5 {
-            let row =
-                format!("CenterGroup_mc/QuickContainerWidget_mc/ListItems_mc/ItemText{index}");
+        instances.insert(
+            UPPER_PATH.into(),
+            instance(20, "shape", 690.0, f64::from(UPPER_Y)),
+        );
+        instances.insert(
+            LOWER_PATH.into(),
+            instance(20, "shape", 690.0, f64::from(LOWER_Y)),
+        );
+        instances.insert(
+            HOLDER_PATH.into(),
+            instance(1, "sprite", 690.0, f64::from(UPPER_Y)),
+        );
+        instances.insert(BAR_PATH.into(), instance(1, "sprite", 790.0, 330.0));
+        for index in 0..CLIPS {
+            let row = row_clip_path(index);
+            instances.insert(row.clone(), instance(1, "sprite", 690.0, row_y(index)));
             instances.insert(
                 format!("{row}/ItemName_tf"),
                 instance(11, "text", 714.0, row_y(index)),
@@ -652,6 +962,7 @@ pub(super) mod tests {
             );
         }
         let redraw = "QuickContainerItem.redrawUIComponent#";
+        let hint = "Shared.AS3.BSButtonHint";
         let mut literals = holder_settings();
         literals.extend(
             json!({
@@ -665,6 +976,15 @@ pub(super) mod tests {
                 format!("{redraw}GlobalFunc.SetText(3)"): literal(json!([false, false])),
                 format!("{redraw}GlobalFunc.SetText(4)"): literal(json!([false, false])),
                 "QuickContainerItem.<init>#TextFieldEx.setTextAutoSize(1)": literal(json!(["shrink"])),
+                "QuickContainerWidget.<init>#cuiNumClips+": literal(json!([1])),
+                "QuickContainerWidget.<init>#PositionForListSize[]": literal(json!([1])),
+                "QuickContainerWidget.<init>#new BSButtonHintData(0)":
+                    literal(json!(["$FIXTURE_A", "$FIXTURE_B", "Extra"])),
+                "QuickContainerWidget.<init>#new BSButtonHintData(1)": literal(json!(["K", "L", "M"])),
+                format!("{}.bShowBrackets=", bar_prefix!()): literal(json!([false])),
+                format!("{}.bUseShadedBackground=", bar_prefix!()): literal(json!([false])),
+                format!("{hint}.GetExpectedFont#$1="): literal(json!(vec![FIXTURE_REGULAR_CLASS; 3])),
+                format!("{hint}.get:PCKey#_buttonHintData.PCKey+"): literal(json!([")"])),
             })
             .as_object()
             .unwrap()
@@ -678,7 +998,10 @@ pub(super) mod tests {
                 "21": filled_box(10.0, 10.0),
             },
             "instances": instances,
-            "constants": {"QuickContainerWidget.cuiNumClips": 5},
+            "constants": {
+                "QuickContainerWidget.cuiNumClips": CLIPS,
+                format!("{hint}.DISABLED_GREY_OUT_ALPHA"): GREY_OUT,
+            },
             "literals": literals,
         });
         synthesized_layout(
@@ -720,6 +1043,13 @@ pub(super) mod tests {
             .collect()
     }
 
+    /// `count` stacks named "Part 0", "Part 1" and so on, one unit each.
+    fn parts(count: usize) -> Vec<InventoryItem> {
+        let names: Vec<String> = (0..count).map(|index| format!("Part {index}")).collect();
+        let named: Vec<(&str, u32)> = names.iter().map(|name| (name.as_str(), 1)).collect();
+        stacks(&named)
+    }
+
     fn view(stacks: &[InventoryItem]) -> QuickLootSnapshot<'_> {
         QuickLootSnapshot {
             name: "Test Bin",
@@ -733,12 +1063,38 @@ pub(super) mod tests {
         Layout::for_stage(1280.0, 720.0, fb.0 as f32, fb.1 as f32)
     }
 
+    /// Every character 10 stage pixels wide.
+    fn fake_measure(item: &TextItem) -> TextExtent {
+        TextExtent {
+            left: 0.0,
+            top: 0.0,
+            width: item.text.chars().count() as f32 * 10.0 * item.map.scale,
+            height: 0.0,
+        }
+    }
+
+    fn items_of(view: &QuickLootSnapshot<'_>, first: usize, fb: (u32, u32)) -> Vec<TextItem> {
+        spec().items(
+            view,
+            first,
+            &fixture(),
+            &hud_layout(fb),
+            &TINT,
+            fake_measure,
+        )
+    }
+
     fn items_at(fb: (u32, u32), named: &[(&str, u32)]) -> Vec<TextItem> {
-        spec().items(&view(&stacks(named)), &fixture(), &hud_layout(fb), &TINT)
+        items_of(&view(&stacks(named)), 0, fb)
     }
 
     fn texts(items: &[TextItem]) -> Vec<&str> {
         items.iter().map(|item| item.text.as_str()).collect()
+    }
+
+    /// The header and the row texts, without the hint row's two items per hint.
+    fn list_texts(items: &[TextItem], hints: usize) -> Vec<&str> {
+        texts(&items[..items.len() - 2 * hints])
     }
 
     #[test]
@@ -748,7 +1104,7 @@ pub(super) mod tests {
             &[("Flux Gizmo", 3), ("Quill Sprocket", 2), ("Zeta Coil", 1)],
         );
         assert_eq!(
-            texts(&items),
+            list_texts(&items, 2),
             ["TEST BIN", "Flux Gizmo <3>", "Quill Sprocket", "Zeta Coil"]
         );
     }
@@ -756,16 +1112,22 @@ pub(super) mod tests {
     #[test]
     fn the_header_is_upper_case_and_the_rows_keep_their_case() {
         let items = items_at((1280, 720), &[("Flux gizmo", 1)]);
-        assert_eq!(texts(&items), ["TEST BIN", "Flux gizmo"]);
+        assert_eq!(list_texts(&items, 2), ["TEST BIN", "Flux gizmo"]);
     }
 
     #[test]
-    fn only_as_many_stacks_as_the_movie_has_rows_are_shown() {
-        let names: Vec<String> = (0..7).map(|index| format!("Part {index}")).collect();
-        let named: Vec<(&str, u32)> = names.iter().map(|name| (name.as_str(), 1)).collect();
-        let items = items_at((1280, 720), &named);
-        assert_eq!(items.len(), 1 + 5);
-        assert_eq!(items[5].text, "Part 4");
+    fn a_window_of_as_many_stacks_as_the_movie_has_rows_is_shown() {
+        let all = parts(7);
+        let first = items_of(&view(&all), 0, (1280, 720));
+        assert_eq!(
+            list_texts(&first, 2)[1..],
+            ["Part 0", "Part 1", "Part 2", "Part 3", "Part 4"]
+        );
+        let later = items_of(&view(&all), 2, (1280, 720));
+        assert_eq!(
+            list_texts(&later, 2)[1..],
+            ["Part 2", "Part 3", "Part 4", "Part 5", "Part 6"]
+        );
     }
 
     #[test]
@@ -776,46 +1138,222 @@ pub(super) mod tests {
         );
         let [r, g, b] = TINT.apply_to(SELECTED_RGB);
         assert_eq!(items[1].colour, [r, g, b, 255]);
-        for item in &items[2..] {
+        for item in &items[2..4] {
             let [r, g, b] = TINT.apply_to(OTHER_RGB);
             assert_eq!(item.colour, [r, g, b, 255], "{}", item.text);
         }
-        assert!(items[1..].iter().all(|item| item.shrink));
+        assert!(items[1..4].iter().all(|item| item.shrink));
         assert!(!items[0].shrink);
     }
 
     #[test]
-    fn header_and_rows_sit_at_the_stage_centre_plus_their_offset_at_any_size() {
+    fn the_selection_is_coloured_in_its_row_of_the_window() {
+        let all = parts(8);
+        let selected = QuickLootSnapshot {
+            selected: 6,
+            ..view(&all)
+        };
+        let items = items_of(&selected, 2, (1280, 720));
+        let [r, g, b] = TINT.apply_to(SELECTED_RGB);
+        let coloured: Vec<&str> = items[1..=CLIPS]
+            .iter()
+            .filter(|item| item.colour == [r, g, b, 255])
+            .map(|item| item.text.as_str())
+            .collect();
+        assert_eq!(coloured, ["Part 6"]);
+    }
+
+    /// Where the list's top sits for a list `rows` long, by the placement rule: the authored full
+    /// list, moved down a pitch for each of the five clips left empty, an empty list counted as one
+    /// row.
+    fn expected_shift(rows: usize) -> f32 {
+        (ROW_PITCH as f32) * (CLIPS - rows.clamp(1, CLIPS)) as f32
+    }
+
+    #[test]
+    fn header_and_rows_sit_at_the_stage_centre_plus_their_offset_and_the_shift_at_any_size() {
         for fb in [(1280_u32, 720_u32), (3440, 1440)] {
             let items = items_at(fb, &[("Flux Gizmo", 1), ("Quill Sprocket", 1)]);
             let scale = hud_layout(fb).scale();
             let centre = (fb.0 as f32 / 2.0, fb.1 as f32 / 2.0);
+            let shift = expected_shift(2);
             let origin = |item: &TextItem| {
                 item.map
                     .point(item.geometry.content_left(), item.geometry.line_top())
             };
             let (x, y) = origin(&items[0]);
             assert_close(x, centre.0 + (HEADER_AT.0 as f32 - 640.0) * scale);
-            assert_close(y, centre.1 + (HEADER_AT.1 as f32 - 360.0) * scale);
+            assert_close(y, centre.1 + (HEADER_AT.1 as f32 + shift - 360.0) * scale);
             let (x, y) = origin(&items[2]);
             assert_close(x, centre.0 + (714.0 - 640.0) * scale);
-            assert_close(y, centre.1 + (row_y(1) as f32 - 360.0) * scale);
+            assert_close(y, centre.1 + (row_y(1) as f32 + shift - 360.0) * scale);
         }
     }
 
-    fn rects_of(rows: usize, selected: usize, fb: (u32, u32)) -> Vec<(PxRect, [f32; 4])> {
-        rects_with(&spec(), rows, selected, fb)
+    #[test]
+    fn the_list_is_placed_for_its_size_from_zero_rows_past_the_clips() {
+        for rows in 0..=7 {
+            let all = parts(rows);
+            let shift = expected_shift(rows);
+            let items = items_of(&view(&all), 0, (1280, 720));
+            assert_close(items[0].geometry.top, HEADER_AT.1 as f32 - 2.0 + shift);
+            let drawn = rects_of(rows, rows.min(CLIPS), 0, (1280, 720));
+            let brackets: Vec<f32> = drawn
+                .iter()
+                .filter(|(rect, _)| (rect.h - 4.0).abs() < 1e-3)
+                .map(|(rect, _)| rect.y)
+                .collect();
+            assert_eq!(brackets.len(), 2, "{rows} rows: {drawn:?}");
+            assert_close(brackets[0], UPPER_Y + shift);
+            assert_close(brackets[1], LOWER_Y);
+        }
+    }
+
+    #[test]
+    fn the_shaded_background_spans_from_the_moved_upper_to_the_lower_bracket_and_not_when_empty() {
+        for rows in 1..=7 {
+            let shift = expected_shift(rows);
+            let (backdrop, colour) = rects_of(rows, rows.min(CLIPS), 0, (1280, 720))[0];
+            assert_rect(
+                backdrop,
+                [
+                    690.0,
+                    UPPER_Y + shift,
+                    200.0,
+                    LOWER_Y + 4.0 - UPPER_Y - shift,
+                ],
+            );
+            assert!((colour[3] - MESSAGE_LIST_LOOK.backdrop.alpha).abs() < 1e-6);
+        }
+        let empty = rects_of(0, 0, 0, (1280, 720));
+        assert_eq!(empty.len(), 2, "the brackets only: {empty:?}");
+        assert!(empty.iter().all(|(_, colour)| opaque_white(colour)));
+    }
+
+    #[test]
+    fn a_placement_without_one_position_per_list_size_is_refused() {
+        let error = QuickContainerSpec::resolve(&fixture_with(json!({"literals": {
+            "QuickContainerWidget.<init>#cuiNumClips+": {"values": [2]},
+        }})))
+        .unwrap_err();
+        assert!(error.to_string().contains("cuiNumClips+"), "{error}");
+    }
+
+    #[test]
+    fn row_clips_not_evenly_spaced_are_refused() {
+        let error = QuickContainerSpec::resolve(&fixture_with(json!({"instances": {
+            row_clip_path(3): instance(1, "sprite", 690.0, row_y(3) + 1.0),
+        }})))
+        .unwrap_err();
+        assert!(error.to_string().contains("evenly spaced"), "{error}");
+    }
+
+    #[test]
+    fn the_window_follows_the_selection_without_moving_more_than_needed() {
+        let rows = CLIPS;
+        assert_eq!(window_start(0, 0, 12, rows), 0, "a new list shows its top");
+        assert_eq!(window_start(0, 4, 12, rows), 0);
+        assert_eq!(window_start(0, 5, 12, rows), 1);
+        assert_eq!(window_start(1, 11, 12, rows), 7);
+        assert_eq!(
+            window_start(7, 9, 12, rows),
+            7,
+            "inside the window it stays"
+        );
+        assert_eq!(window_start(7, 6, 12, rows), 6);
+        assert_eq!(window_start(7, 0, 12, rows), 0);
+    }
+
+    #[test]
+    fn the_window_never_reaches_past_a_list_that_got_shorter() {
+        assert_eq!(window_start(7, 6, 8, CLIPS), 3);
+        assert_eq!(window_start(3, 2, 3, CLIPS), 0);
+        assert_eq!(window_start(4, 0, 0, CLIPS), 0);
+    }
+
+    #[test]
+    fn take_shows_greyed_out_for_an_empty_list_transfer_always_and_the_special_action_never() {
+        use HintState::{Disabled, Enabled, Hidden};
+        assert_eq!(hint_states(true), [Enabled, Enabled, Hidden]);
+        assert_eq!(hint_states(false), [Disabled, Enabled, Hidden]);
+    }
+
+    fn hint_items(items: &[TextItem]) -> Vec<(&str, u8)> {
+        items[items.len() - 4..]
+            .iter()
+            .map(|item| (item.text.as_str(), item.colour[3]))
+            .collect()
+    }
+
+    /// The labels are translate keys, shown as the table writes them.
+    #[test]
+    fn the_hint_row_shows_take_and_transfer_and_greys_out_take_for_an_empty_list() {
+        let full = items_at((1280, 720), &[("Flux Gizmo", 1)]);
+        assert_eq!(
+            hint_items(&full),
+            [
+                ("K)", 255),
+                ("Fixture alpha", 255),
+                ("L)", 255),
+                ("Fixture beta", 255)
+            ]
+        );
+        let empty = items_at((1280, 720), &[]);
+        let grey = (255.0 * GREY_OUT).round() as u8;
+        assert_eq!(
+            hint_items(&empty),
+            [
+                ("K)", grey),
+                ("Fixture alpha", grey),
+                ("L)", 255),
+                ("Fixture beta", 255)
+            ]
+        );
+        assert_eq!(texts(&empty).len(), 1 + 4, "the header and the hints");
+    }
+
+    #[test]
+    fn the_hint_row_stays_on_its_bar_whatever_the_list_size() {
+        let tops = |rows: usize| {
+            let all = parts(rows);
+            let items = items_of(&view(&all), 0, (1280, 720));
+            items[items.len() - 4..]
+                .iter()
+                .map(|item| item.geometry.top)
+                .collect::<Vec<f32>>()
+        };
+        assert_eq!(tops(0), tops(5));
+        assert_eq!(tops(2), tops(7));
+    }
+
+    #[test]
+    fn a_hint_bar_with_its_own_brackets_or_background_is_refused() {
+        for setting in ["bShowBrackets=", "bUseShadedBackground="] {
+            let error =
+                QuickContainerSpec::resolve(&fixture_with(bar_setting(setting, true))).unwrap_err();
+            assert!(error.to_string().contains(setting), "{error}");
+        }
+    }
+
+    fn rects_of(
+        len: usize,
+        slots: usize,
+        selected: usize,
+        fb: (u32, u32),
+    ) -> Vec<(PxRect, [f32; 4])> {
+        rects_with(&spec(), len, slots, selected, fb)
     }
 
     fn rects_with(
         spec: &QuickContainerSpec,
-        rows: usize,
+        len: usize,
+        slots: usize,
         selected: usize,
         fb: (u32, u32),
     ) -> Vec<(PxRect, [f32; 4])> {
         let mut verts = Vec::new();
         let mut qb = QuadBuilder::new(&mut verts, fb.0 as f32, fb.1 as f32, 0.0, [0.0; 4]);
-        spec.emit(rows, selected, &mut qb, &hud_layout(fb));
+        spec.emit(len, slots, selected, &mut qb, &hud_layout(fb));
         qb.finish();
         recorded_rects(&verts, (fb.0 as f32, fb.1 as f32))
     }
@@ -838,15 +1376,12 @@ pub(super) mod tests {
 
     #[test]
     fn the_bracket_art_the_selected_rows_bar_and_the_shaded_background_are_drawn() {
-        let rects = rects_of(3, 0, (1280, 720));
+        let rects = rects_of(5, 5, 0, (1280, 720));
         assert_eq!(rects.len(), 4);
-        assert_rect(rects[1].0, [690.0, 130.0, 200.0, 4.0]);
-        assert_rect(rects[2].0, [690.0, 300.0, 200.0, 4.0]);
+        assert_rect(rects[1].0, [690.0, UPPER_Y, 200.0, 4.0]);
+        assert_rect(rects[2].0, [690.0, LOWER_Y, 200.0, 4.0]);
         assert_rect(rects[3].0, [704.0, row_y(0) as f32 - 2.0, 180.0, 28.0]);
         assert!(rects[1..].iter().all(|(_, colour)| opaque_white(colour)));
-        let (backdrop, colour) = rects[0];
-        assert_rect(backdrop, [690.0, 130.0, 200.0, 174.0]);
-        assert!((colour[3] - MESSAGE_LIST_LOOK.backdrop.alpha).abs() < 1e-6);
     }
 
     #[test]
@@ -857,7 +1392,7 @@ pub(super) mod tests {
         )))
         .unwrap();
 
-        let rects = rects_with(&spec, 3, 0, (1280, 720));
+        let rects = rects_with(&spec, 3, 3, 0, (1280, 720));
 
         assert_eq!(rects.len(), 3);
         assert!(rects.iter().all(|(_, colour)| opaque_white(colour)));
@@ -869,11 +1404,11 @@ pub(super) mod tests {
             QuickContainerSpec::resolve(&fixture_with(holder_setting("bShowBrackets=", true)))
                 .unwrap();
 
-        let rects = rects_with(&spec, 3, 0, (1280, 720));
+        let rects = rects_with(&spec, 5, 5, 0, (1280, 720));
 
         assert_eq!(rects.len(), 4 + 6, "two bars and four hooks more");
         let left_bar = rects[4].0;
-        assert_rect(left_bar, [690.0, 130.0, 1.5, 174.0]);
+        assert_rect(left_bar, [690.0, UPPER_Y, 1.5, 174.0]);
     }
 
     #[test]
@@ -903,7 +1438,7 @@ pub(super) mod tests {
 
     #[test]
     fn the_bar_follows_the_selection_and_scales_with_the_framebuffer() {
-        let rects = rects_of(2, 1, (2560, 1440));
+        let rects = rects_of(5, 5, 1, (2560, 1440));
         assert_eq!(rects.len(), 4);
         assert_rect(
             rects[3].0,
@@ -940,28 +1475,77 @@ pub(super) mod tests {
         QuickContainerWidget::new(spec(), fixture())
     }
 
+    fn update(widget: &mut QuickContainerWidget, view: Option<QuickLootSnapshot<'_>>) -> bool {
+        widget.update(
+            view,
+            (1280, 720),
+            &hud_layout((1280, 720)),
+            &TINT,
+            fake_measure,
+        )
+    }
+
     #[test]
     fn items_are_rebuilt_only_when_the_revision_or_the_framebuffer_changes() {
         let mut widget = widget();
         let layout = hud_layout((1280, 720));
         let full = stacks(&[("Flux Gizmo", 3)]);
-        assert!(!widget.update(None, (1280, 720), &layout, &TINT));
-        assert!(widget.update(Some(view(&full)), (1280, 720), &layout, &TINT));
-        assert!(!widget.update(Some(view(&full)), (1280, 720), &layout, &TINT));
-        assert!(widget.update(Some(view(&full)), (2560, 1440), &layout, &TINT));
+        assert!(!update(&mut widget, None));
+        assert!(update(&mut widget, Some(view(&full))));
+        assert!(!update(&mut widget, Some(view(&full))));
+        assert!(widget.update(
+            Some(view(&full)),
+            (2560, 1440),
+            &layout,
+            &TINT,
+            fake_measure
+        ));
         let taken = QuickLootSnapshot {
             revision: 2,
             ..view(&[])
         };
-        assert!(widget.update(Some(taken), (2560, 1440), &layout, &TINT));
-        assert_eq!(texts(widget.items()), ["TEST BIN"]);
-        assert!(widget.update(None, (2560, 1440), &layout, &TINT));
+        assert!(widget.update(Some(taken), (2560, 1440), &layout, &TINT, fake_measure));
+        assert_eq!(list_texts(widget.items(), 2), ["TEST BIN"]);
+        assert!(widget.update(None, (2560, 1440), &layout, &TINT, fake_measure));
         assert_eq!(widget.items(), []);
     }
 
     #[test]
+    fn the_widgets_window_follows_the_selection_down_and_back_up() {
+        let mut widget = widget();
+        let all = parts(12);
+        let at = |selected: usize, revision: u64| QuickLootSnapshot {
+            selected,
+            revision,
+            ..view(&all)
+        };
+        let shown_rows = |widget: &QuickContainerWidget| -> Vec<String> {
+            list_texts(widget.items(), 2)[1..]
+                .iter()
+                .map(|text| (*text).to_owned())
+                .collect()
+        };
+        update(&mut widget, Some(at(0, 1)));
+        assert_eq!(shown_rows(&widget)[0], "Part 0");
+        update(&mut widget, Some(at(6, 2)));
+        assert_eq!(
+            shown_rows(&widget),
+            ["Part 2", "Part 3", "Part 4", "Part 5", "Part 6"]
+        );
+        update(&mut widget, Some(at(3, 3)));
+        assert_eq!(shown_rows(&widget)[0], "Part 2", "the window stays");
+        update(&mut widget, Some(at(1, 4)));
+        assert_eq!(shown_rows(&widget)[0], "Part 1");
+    }
+
+    /// The installed movie resolves, and the placement it gives matches the original at 1280 x 720
+    /// stage pixels: the upper bracket line at y 312.0 for 2 rows and 342.4 for an empty container
+    /// (measured), at 222.0 for a full list, the lower bracket line at 376.0 for every size; the
+    /// ink sits within a stage pixel of the shape's edge.
+    #[test]
     #[ignore = "needs OPENFO4_INSTALL_DIR with the installer's layout documents"]
-    fn the_installed_movie_resolves_the_quick_loot_widget() {
+    fn the_installed_movie_resolves_the_quick_loot_widget_and_places_it_as_the_original() {
+        const MEASURING: f32 = 1.0;
         let layout = super::super::real_install::installed_layout();
         layout.validate(&[&KEYS]).unwrap();
         let spec = QuickContainerSpec::resolve(&layout).unwrap();
@@ -970,5 +1554,37 @@ pub(super) mod tests {
         assert_eq!(spec.rows.len(), row_count);
         assert!(spec.holder_backdrop.is_some(), "bUseShadedBackground");
         assert!(spec.holder_brackets.is_none(), "bShowBrackets");
+        let top = |boxes: &[StageBox]| {
+            boxes
+                .iter()
+                .map(|part| part.rect.y)
+                .fold(f32::INFINITY, f32::min)
+        };
+        let upper = top(&spec.upper_bracket);
+        let lower = spec
+            .lower_bracket
+            .iter()
+            .filter(|part| part.rect.w > part.rect.h)
+            .map(|part| part.rect.y)
+            .fold(f32::INFINITY, f32::min);
+        for (rows, measured) in [(2, 312.0), (0, 342.4), (row_count, 222.0)] {
+            let line = upper + spec.placement.shift(rows);
+            assert!(
+                (line - measured).abs() <= MEASURING,
+                "{rows} rows: upper line {line} against {measured}"
+            );
+        }
+        assert!((lower - 376.0).abs() <= MEASURING, "lower line {lower}");
+        let take = spec.shown_hints(true);
+        assert_eq!(take.len(), 2);
+        let set_text = meters::SET_TEXT.resolve(&layout).unwrap();
+        for hint in take {
+            let label = set_text.apply(&layout, hint.label, true, false);
+            assert!(
+                !label.is_empty() && !label.starts_with('$'),
+                "{}: {label}",
+                hint.label
+            );
+        }
     }
 }

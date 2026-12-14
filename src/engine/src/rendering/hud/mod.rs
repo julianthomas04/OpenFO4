@@ -313,9 +313,9 @@ impl HudScene {
                 .update(prompt, fb, &layout, &self.tint, &mut measure);
         }
         if scope.shows(HudPart::QuickContainer) {
-            changed |= self
-                .quick_container
-                .update(quick_loot, fb, &layout, &self.tint);
+            changed |=
+                self.quick_container
+                    .update(quick_loot, fb, &layout, &self.tint, &mut measure);
         }
         if scope.shows(HudPart::Messages) {
             changed |= self
