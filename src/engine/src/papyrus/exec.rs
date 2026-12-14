@@ -60,6 +60,13 @@ impl PropertyTarget {
     }
 }
 
+/// The arguments of a call cast to the parameter types, and a message for each that fell back
+/// to the default value of its type.
+pub(crate) struct CastArguments {
+    pub values: Vec<Value>,
+    pub mismatches: Vec<String>,
+}
+
 impl Machine {
     pub(crate) fn step(&mut self, stack: &mut Stack, context: &mut RunContext<'_>) -> StepResult {
         let frame = stack.frames.last_mut().expect("a frame to step");
@@ -538,14 +545,18 @@ impl Machine {
             Value::Array(array) => array.borrow().items.clone(),
             _ => Vec::new(),
         };
-        let args = match self.cast_arguments(&callee.function, &args) {
-            Ok(args) => args,
-            Err(message) => {
-                return self.fail_call(stack, dest, ErrorKind::WrongArgumentCount, &message);
-            }
-        };
+        let CastArguments { values, mismatches } =
+            match self.cast_arguments(&callee.function, &args) {
+                Ok(cast) => cast,
+                Err(message) => {
+                    return self.fail_call(stack, dest, ErrorKind::WrongArgumentCount, &message);
+                }
+            };
+        for mismatch in &mismatches {
+            self.report(stack, ErrorKind::ArgumentTypeMismatch, mismatch);
+        }
         if request.wait {
-            return self.call(stack, callee, args, dest, context);
+            return self.call(stack, callee, values, dest, context);
         }
         if callee.function.is_native {
             let message = format!(
@@ -554,27 +565,45 @@ impl Machine {
             );
             return self.fail_call(stack, dest, ErrorKind::NativeFailed, &message);
         }
-        self.spawn_call(callee, args);
+        self.spawn_call(callee, values);
         self.write(stack, dest, Value::None)?;
         Ok(Step::Continue)
     }
 
     /// `args` cast to the parameter types of `function`; the error message when their number
     /// does not match.
+    ///
+    /// ASSUMED: an argument that is not None and casts to the default value of its parameter
+    /// type (`"abc"` to an `Int`, an object that is not of the type) is a mismatch; the call
+    /// goes on with the default. A `0` or `0.5` to an `Int` counts too, as it casts to 0.
     pub(crate) fn cast_arguments(
         &mut self,
         function: &FunctionDef,
         args: &[Value],
-    ) -> Result<Vec<Value>, String> {
+    ) -> Result<CastArguments, String> {
         if args.len() != function.params.len() {
             return Err(wrong_argument_count(function, args.len()));
         }
         let mut objects = self.objects();
-        Ok(args
+        let mut mismatches = Vec::new();
+        let values = args
             .iter()
             .zip(&function.params)
-            .map(|(arg, ty)| value::cast(arg, ty, &mut objects))
-            .collect())
+            .enumerate()
+            .map(|(index, (arg, ty))| {
+                let cast = value::cast(arg, ty, &mut objects);
+                if !matches!(arg, Value::None) && cast != *arg && cast == ty.default_value() {
+                    mismatches.push(format!(
+                        "Argument {} of {}.{} cannot be cast to {ty}",
+                        index + 1,
+                        function.script,
+                        function.name
+                    ));
+                }
+                cast
+            })
+            .collect();
+        Ok(CastArguments { values, mismatches })
     }
 
     /// Resolves a method on an object: through the instance it is seen through, then through

@@ -145,7 +145,6 @@ fn a_custom_registration_does_not_outlive_the_sender_it_was_made_for() {
 
 /// `CallFunction("Fragment", ["abc"])` for an `Int` parameter.
 #[test]
-#[ignore = "attack: callfunction-wrong-type"]
 fn call_function_with_an_argument_of_the_wrong_type_is_logged() {
     use crate::papyrus::opcode::Opcode;
     use crate::papyrus::test_pex::int;

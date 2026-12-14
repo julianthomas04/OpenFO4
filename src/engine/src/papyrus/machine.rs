@@ -42,6 +42,7 @@ pub(crate) enum ErrorKind {
     NoSuchParentFunction,
     NoSuchGlobalFunction,
     WrongArgumentCount,
+    ArgumentTypeMismatch,
     NativeFailed,
     PropertyOnNone,
     NoSuchProperty,
@@ -67,12 +68,13 @@ pub(crate) enum ErrorKind {
 
 impl ErrorKind {
     /// Every kind, in declaration order, so `kind as usize` indexes it.
-    pub(crate) const ALL: [Self; 26] = [
+    pub(crate) const ALL: [Self; 27] = [
         Self::CallOnNone,
         Self::NoSuchFunction,
         Self::NoSuchParentFunction,
         Self::NoSuchGlobalFunction,
         Self::WrongArgumentCount,
+        Self::ArgumentTypeMismatch,
         Self::NativeFailed,
         Self::PropertyOnNone,
         Self::NoSuchProperty,
@@ -104,6 +106,7 @@ impl ErrorKind {
             Self::NoSuchParentFunction => "Unable to call parent function _ - it does not exist",
             Self::NoSuchGlobalFunction => "Unable to call _._ - the function does not exist",
             Self::WrongArgumentCount => "Incorrect number of arguments passed",
+            Self::ArgumentTypeMismatch => "An argument could not be cast to the parameter type",
             Self::NativeFailed => "A native function failed",
             Self::PropertyOnNone => "Cannot access property _ on a None object",
             Self::NoSuchProperty => "The object has no property _",
@@ -335,17 +338,22 @@ impl Machine {
         }
     }
 
+    /// Counts an error that happened where no script stack runs, a call made by the host.
+    pub fn report_unlocated(&mut self, kind: ErrorKind, message: &str) {
+        let nowhere = Name::new("");
+        if self
+            .diagnostics
+            .count_error(&nowhere, &nowhere, kind, message)
+        {
+            tracing::error!(target: super::LOG_TARGET, "papyrus: {message}");
+        }
+    }
+
     /// Counts a script error and logs it with where the stack is, once per script, function and
     /// message: a script repeating an error in a loop or on every event would flood the log.
     pub fn report(&mut self, stack: &Stack, kind: ErrorKind, message: &str) {
         let Some(frame) = stack.frames.last() else {
-            let nowhere = Name::new("");
-            if self
-                .diagnostics
-                .count_error(&nowhere, &nowhere, kind, message)
-            {
-                tracing::error!(target: super::LOG_TARGET, "papyrus: {message}");
-            }
+            self.report_unlocated(kind, message);
             return;
         };
         let function = &frame.function;

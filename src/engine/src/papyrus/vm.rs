@@ -6,9 +6,9 @@ use std::time::Duration;
 use crate::random::RandomSource;
 
 use super::effects::{HostForm, HostIdentity, HostView, ScriptEffect};
-use super::exec::Callee;
+use super::exec::{Callee, CastArguments};
 use super::library::{Library, LoadError, ScriptOutline, ScriptSource};
-use super::machine::Machine;
+use super::machine::{ErrorKind, Machine};
 use super::name::Name;
 use super::natives::NativeTable;
 use super::properties::PropertyInput;
@@ -237,16 +237,20 @@ impl ScriptVm {
                 function: found.name.to_string(),
             });
         }
-        let args = self
+        let CastArguments { values, mismatches } = self
             .machine
             .cast_arguments(&found, args)
             .map_err(CallError::WrongArgumentCount)?;
+        for mismatch in &mismatches {
+            self.machine
+                .report_unlocated(ErrorKind::ArgumentTypeMismatch, mismatch);
+        }
         let callee = Callee {
             function: found,
             instance: Some(instance),
             self_value: self.machine.instance_object(instance),
         };
-        self.machine.spawn_call(callee, args);
+        self.machine.spawn_call(callee, values);
         Ok(())
     }
 
