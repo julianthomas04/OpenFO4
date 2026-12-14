@@ -6,10 +6,12 @@
 //! Measured in the vanilla capture jobs `20261214-0928-hud_compass_c3_marker` and
 //! `20261214-1228-hud_compass_d_marker` (1920x1080): the digits sit at the field's place,
 //! centred on the marker, in the HUD colour with the HUD text shadow, at every spot from 1450 to
-//! 9950 units and not at 11950 and 20950. At the strip's ends the number is cut at the same
-//! columns as the marker's icon, not hidden as a whole. The number does not follow the marker's
-//! size: the two are never seen together (with the original's settings the marker shrinks only
-//! beyond the fade start, where the number is gone), so whether the original scales it is unknown, and here it does not.
+//! 9950 units and not at 11950 and 20950. At the strip's ends the number is cut at the strip's
+//! clip edge like the marker's icon, not hidden as a whole. The icon is cut at the edge as it is;
+//! the text pass rounds the number's cut to whole pixels, so the two edges lie up to half a pixel
+//! apart. The number does not follow the marker's size: the two are never seen together (with the
+//! original's settings the marker shrinks only beyond the fade start, where the number is gone), so
+//! whether the original scales it is unknown, and here it does not.
 
 use super::compass_strip::Strip;
 use super::field_text::{ScreenMap, TextItem};
@@ -47,11 +49,9 @@ pub static KEYS: KeyGroup = KeyGroup(&[&TEXT]);
 pub const UNITS_PER_COUNT: f32 = 100.0;
 
 /// The count the number shows for a marker `distance_units` away, or `None` while there is no
-/// number: from the distance `fade_start` on (`None` before it is known) and for a distance that
-/// is negative or not a number.
-pub fn count_of(distance_units: f32, fade_start: Option<f32>) -> Option<u32> {
-    let start = fade_start?;
-    (distance_units >= 0.0 && distance_units < start)
+/// number: from the distance `fade_start` on and for a distance that is negative or not a number.
+pub fn count_of(distance_units: f32, fade_start: f32) -> Option<u32> {
+    (distance_units >= 0.0 && distance_units < fade_start)
         .then(|| (distance_units / UNITS_PER_COUNT).floor() as u32)
 }
 
@@ -85,7 +85,7 @@ impl DistanceText {
         holder_x: f32,
         foot_y: f32,
         strip: Strip,
-        fade_start: Option<f32>,
+        fade_start: f32,
         clip: PxRect,
         tint: &UiTint,
     ) {
@@ -179,7 +179,7 @@ pub(super) mod tests {
         h: 720.0,
     };
 
-    fn drawn(markers: Vec<CompassMarker>, fade_start: Option<f32>) -> Vec<TextItem> {
+    fn drawn(markers: Vec<CompassMarker>) -> Vec<TextItem> {
         let spec = synthetic();
         let feed = CompassFeed {
             heading_deg: 0.0,
@@ -193,7 +193,7 @@ pub(super) mod tests {
             HOLDER_X,
             FOOT_Y,
             Strip::with_scale(SCALE),
-            fade_start,
+            FADE_START,
             CLIP,
             &TINT,
         );
@@ -201,10 +201,7 @@ pub(super) mod tests {
     }
 
     fn texts(markers: Vec<CompassMarker>) -> Vec<String> {
-        drawn(markers, Some(FADE_START))
-            .into_iter()
-            .map(|item| item.text)
-            .collect()
+        drawn(markers).into_iter().map(|item| item.text).collect()
     }
 
     #[test]
@@ -223,8 +220,7 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn there_is_no_number_before_the_fade_start_is_known_or_for_a_distance_that_is_no_distance() {
-        assert_eq!(drawn(vec![player_set(0.0, 2950.0)], None), []);
+    fn there_is_no_number_for_a_distance_that_is_no_distance() {
         for distance in [f32::NAN, -1.0] {
             assert_eq!(texts(vec![player_set(0.0, distance)]), Vec::<String>::new());
         }
@@ -245,7 +241,7 @@ pub(super) mod tests {
 
     #[test]
     fn the_number_is_centred_on_the_marker_and_its_field_stands_on_the_marker_s_foot() {
-        let items = drawn(vec![player_set(10.0, 2950.0)], Some(FADE_START));
+        let items = drawn(vec![player_set(10.0, 2950.0)]);
         assert_eq!(items.len(), 1);
         let field = items[0].geometry;
         let centre = f32::midpoint(field.left, field.right);
@@ -260,21 +256,21 @@ pub(super) mod tests {
 
     #[test]
     fn the_number_does_not_depend_on_the_marker_s_size() {
-        let near = drawn(vec![player_set(0.0, 2950.0)], Some(FADE_START));
-        let just_before = drawn(vec![player_set(0.0, FADE_START - 1.0)], Some(FADE_START));
+        let near = drawn(vec![player_set(0.0, 2950.0)]);
+        let just_before = drawn(vec![player_set(0.0, FADE_START - 1.0)]);
         assert_eq!(near[0].geometry, just_before[0].geometry);
         assert_eq!(near[0].map, just_before[0].map);
     }
 
     #[test]
     fn the_number_is_cut_to_the_clip_it_is_given() {
-        let items = drawn(vec![player_set(40.0, 2950.0)], Some(FADE_START));
+        let items = drawn(vec![player_set(40.0, 2950.0)]);
         assert_eq!(items[0].clip, Some(CLIP));
     }
 
     #[test]
     fn the_number_has_the_hud_colour_and_shadow_of_other_text() {
-        let items = drawn(vec![player_set(0.0, 2950.0)], Some(FADE_START));
+        let items = drawn(vec![player_set(0.0, 2950.0)]);
         assert_eq!(items[0].colour, [255, 255, 255, 255]);
         assert!(items[0].shadow.is_some());
     }

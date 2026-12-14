@@ -9,6 +9,7 @@
 //! supplies is a measured constant below.
 
 use super::art::{LargestSizes, MAX_SIZE_RATIO};
+use super::compass_range::MarkerDistances;
 use crate::assets::db::DbClient;
 use crate::rendering::walk_in::positive_distance;
 
@@ -81,8 +82,8 @@ const NEAR_EXPONENT: f32 = 2.0;
 /// of the player-set marker's ramp in units of 100, the unit the marker's own distance number
 /// counts in. Measured in the vanilla capture jobs `20261214-0928-hud_compass_c3_marker` and
 /// `20261214-1228-hud_compass_d_marker`: size 1 up to 10000 units, 0.874 at 11950, 0.674 to 0.690
-/// at about 14950 and 0.671 at 20950 (the settings' law fits at scale rms 0.008). A second series
-/// is pending (laptop job `jobE_marker2`).
+/// at about 14950 and 0.671 at 20950 (the settings' law fits at scale rms 0.008), a series from 2500
+/// to 21000 units.
 const QUEST_MARKER_DISTANCE_UNIT: f32 = 100.0;
 
 /// The near law of a location icon: how its brightness and size follow its distance `d` from the
@@ -151,7 +152,8 @@ pub struct PlayerSetSizeLaw {
 
 impl PlayerSetSizeLaw {
     /// The size `distance_units` away as a share of the authored size; 1 for a distance that is not
-    /// a number. A min-size distance not beyond the full-size distance gives a step there.
+    /// a number. The min-size distance is beyond the full-size one in every law
+    /// [`CompassMarkerLaws::from_settings`] builds.
     pub fn scale(&self, distance_units: f32) -> f32 {
         if !(distance_units > self.full_size_distance) {
             return 1.0;
@@ -169,6 +171,13 @@ impl PlayerSetSizeLaw {
     fn size_range(&self) -> (f32, f32) {
         (self.min_share.min(1.0), self.min_share.max(1.0))
     }
+}
+
+/// Everything the compass draws its markers by that the game settings decide.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CompassMarkerConfig {
+    pub distances: MarkerDistances,
+    pub laws: CompassMarkerLaws,
 }
 
 /// The laws of both kinds of compass marker.
@@ -194,8 +203,8 @@ impl CompassMarkerLaws {
     }
 
     /// The laws from the settings `lookup` finds by name (`Ok(None)` for no record), each missing
-    /// one at its executable default. A lookup error propagates; a value the law cannot use, and
-    /// sizes further apart than the HUD art can be drawn at ([`MAX_SIZE_RATIO`]), are errors
+    /// one at its executable default. A lookup error propagates; a value the law cannot use, a
+    /// min-size distance not beyond the full-size one, and sizes further apart than the HUD art can be drawn at ([`MAX_SIZE_RATIO`]), are errors
     /// naming their settings.
     fn from_settings(lookup: impl Fn(&str) -> anyhow::Result<Option<f32>>) -> anyhow::Result<Self> {
         let read = |setting: GameSettingDefault| -> anyhow::Result<f32> {
@@ -233,6 +242,14 @@ impl CompassMarkerLaws {
                 min_share: percent_size(QUEST_MARKER_MIN_PERCENT_SIZE)? / 100.0,
             },
         };
+        anyhow::ensure!(
+            laws.player_set.min_size_distance > laws.player_set.full_size_distance,
+            "game setting {} ({} units) is not beyond {} ({} units)",
+            QUEST_MARKER_MIN_SIZE_DISTANCE.name,
+            laws.player_set.min_size_distance,
+            QUEST_MARKER_FULL_SIZE_DISTANCE.name,
+            laws.player_set.full_size_distance
+        );
         let drawable = |(smallest, largest): (f32, f32), settings: &str| {
             anyhow::ensure!(
                 largest <= smallest * MAX_SIZE_RATIO,
@@ -372,12 +389,21 @@ mod tests {
     }
 
     #[test]
-    fn a_min_size_distance_not_beyond_the_full_size_one_gives_a_step() {
-        let law = with_record("fQuestMarkerMinSizeDistance", 100.0)
-            .unwrap()
-            .player_set;
-        assert_eq!(law.scale(10_000.0), 1.0);
-        assert_near(law.scale(10_001.0), law.min_share, 1e-6);
+    fn a_min_size_distance_not_beyond_the_full_size_one_is_an_error_naming_both_settings() {
+        for (name, value) in [
+            ("fQuestMarkerMinSizeDistance", 100.0),
+            ("fQuestMarkerMinSizeDistance", 50.0),
+            ("fQuestMarkerFullSizeDistance", 150.0),
+            ("fQuestMarkerFullSizeDistance", 200.0),
+        ] {
+            let message = with_record(name, value).unwrap_err().to_string();
+            assert!(
+                message.contains("fQuestMarkerMinSizeDistance")
+                    && message.contains("fQuestMarkerFullSizeDistance"),
+                "{name} {value}: {message}"
+            );
+        }
+        assert!(with_record("fQuestMarkerMinSizeDistance", 100.5).is_ok());
     }
 
     #[test]
@@ -431,6 +457,29 @@ mod tests {
             "{error}"
         );
         assert!(with_record("fQuestMarkerMinPercentSize", smallest * 1.01).is_ok());
+    }
+
+    #[test]
+    fn the_size_ratio_limit_bounds_absurd_percentages_and_lets_equal_ones_cancel() {
+        let error = with_record("fMapMarkerMaxPercentSize", 1e9).unwrap_err();
+        assert!(
+            error.to_string().contains("fMapMarkerMaxPercentSize"),
+            "{error}"
+        );
+        let error = with_record("fQuestMarkerMinPercentSize", 1e9).unwrap_err();
+        assert!(
+            error.to_string().contains("fQuestMarkerMinPercentSize"),
+            "{error}"
+        );
+        let both = CompassMarkerLaws::from_settings(|name| {
+            Ok(matches!(
+                name,
+                "fMapMarkerMinPercentSize" | "fMapMarkerMaxPercentSize"
+            )
+            .then_some(1e9))
+        })
+        .unwrap();
+        assert_eq!(both.location.size(1.0), 1.0);
     }
 
     #[test]

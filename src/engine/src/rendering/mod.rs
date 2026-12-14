@@ -2124,12 +2124,16 @@ impl State {
             settings.compass_markers.height(),
         )?;
         drop(hud_art_library);
-        hud.install_art(hud_art);
-        hud.set_compass_marker_distances(hud::MarkerDistances {
-            fade_start: compass_icon_fade_start_units,
-            location_range: compass_location_range_units,
-        });
-        hud.set_compass_marker_laws(compass_marker_laws);
+        hud.install_art(
+            hud_art,
+            hud::CompassMarkerConfig {
+                distances: hud::MarkerDistances {
+                    fade_start: compass_icon_fade_start_units,
+                    location_range: compass_location_range_units,
+                },
+                laws: compass_marker_laws,
+            },
+        );
         pipboy.load_perk_grid(&device, &queue, surface_format)?;
         let pipboy_catalog = Arc::new(pipboy_catalog);
         sim.set_pipboy_catalog(Arc::clone(&pipboy_catalog), marker_discovery);

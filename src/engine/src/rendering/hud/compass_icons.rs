@@ -21,8 +21,7 @@
 //! location marker height, and it is never dimmed.
 
 use super::art::{ArtFrame, Discovery, HudArt};
-use super::compass_marker_laws::{CompassMarkerLaws, LocationNearLaw, PlayerSetSizeLaw};
-use super::compass_range::MarkerDistances;
+use super::compass_marker_laws::{CompassMarkerConfig, LocationNearLaw};
 use super::compass_strip::Strip;
 use crate::assets::pipboy_art::HUD_PLAYER_SET_CLIP_ID;
 use crate::sim::{CompassFeed, CompassMarkerKind};
@@ -38,32 +37,16 @@ pub struct IconPlace {
     pub brightness: f32,
 }
 
-/// The brightness factor and the size factor of a location icon `distance_units` away when the
-/// law changes it from `fade_start` on. Without a known law or fade start the icon keeps the full
-/// colour and its far size.
-fn location_look(
-    law: Option<LocationNearLaw>,
-    distance_units: f32,
-    fade_start: Option<f32>,
-) -> (f32, f32) {
-    match (law, fade_start) {
-        (Some(law), Some(start)) => {
-            let nearness = law.nearness(distance_units, start);
-            (law.brightness(nearness), law.size(nearness))
-        }
-        _ => (1.0, 1.0),
-    }
-}
-
-/// The size of the player-set marker `distance_units` away, as a share of its authored size, by
-/// `law`; 1 while the law is not known.
-fn player_set_scale(distance_units: f32, law: Option<PlayerSetSizeLaw>) -> f32 {
-    law.map_or(1.0, |law| law.scale(distance_units))
+/// The brightness factor and the size factor of a location icon `distance_units` away when `law`
+/// changes it from `fade_start` on.
+fn location_look(law: LocationNearLaw, distance_units: f32, fade_start: f32) -> (f32, f32) {
+    let nearness = law.nearness(distance_units, fade_start);
+    (law.brightness(nearness), law.size(nearness))
 }
 
 /// Replaces `out` with the icons of `feed`, around the marker holder at the stage point `holder`:
 /// a location icon with its art bottom `marker_y` stage pixels below the holder, with the
-/// brightness and size the location law of `laws` gives at its distance; the player-set marker
+/// brightness and size the location law of `config` gives at its distance; the player-set marker
 /// with its foot at the stage height `foot_y`, scaled by its distance by the player-set law. An
 /// icon beyond the strip's clip edge is placed all the same; cutting it is the drawing's part. A
 /// marker whose art `art` lacks is left out; the art loaded at start covers every marker type of
@@ -75,8 +58,7 @@ pub fn place_icons(
     strip: Strip,
     marker_y: f32,
     foot_y: f32,
-    distances: Option<MarkerDistances>,
-    laws: Option<CompassMarkerLaws>,
+    config: CompassMarkerConfig,
     out: &mut Vec<IconPlace>,
 ) {
     out.clear();
@@ -98,9 +80,9 @@ pub fn place_icons(
                 };
                 let frame = art.marker(marker_type, discovery)?;
                 let (brightness, size) = location_look(
-                    laws.map(|known| known.location),
+                    config.laws.location,
                     marker.distance_units,
-                    distances.map(|known| known.fade_start),
+                    config.distances.fade_start,
                 );
                 // The art grows about its registration point, so the registration point sits
                 // `size` times as far above the line as the unscaled art bottom does: the bottom
@@ -115,7 +97,7 @@ pub fn place_icons(
             CompassMarkerKind::PlayerSet => Some(IconPlace {
                 frame: art.frame(HUD_PLAYER_SET_CLIP_ID, 0)?,
                 at: (x, foot_y),
-                scale: player_set_scale(marker.distance_units, laws.map(|known| known.player_set)),
+                scale: config.laws.player_set.scale(marker.distance_units),
                 brightness: 1.0,
             }),
         }
@@ -130,6 +112,8 @@ mod tests {
     use crate::rendering::hud::art::test_support::{
         BOUNDS, MARKER_HEIGHT, TWO_FRAME_TYPE, library,
     };
+    use crate::rendering::hud::compass_marker_laws::CompassMarkerLaws;
+    use crate::rendering::hud::compass_range::MarkerDistances;
     use crate::rendering::hud::compass_strip::HALF_ANGLE_DEG;
     use crate::sim::CompassMarker;
 
@@ -183,16 +167,6 @@ mod tests {
     }
 
     fn placed(art: &HudArt, heading_deg: f32, markers: Vec<CompassMarker>) -> Vec<IconPlace> {
-        placed_by(art, heading_deg, markers, Some(DISTANCES), Some(laws()))
-    }
-
-    fn placed_by(
-        art: &HudArt,
-        heading_deg: f32,
-        markers: Vec<CompassMarker>,
-        distances: Option<MarkerDistances>,
-        laws: Option<CompassMarkerLaws>,
-    ) -> Vec<IconPlace> {
         let feed = CompassFeed {
             heading_deg,
             markers,
@@ -210,8 +184,10 @@ mod tests {
             Strip::with_scale(SCALE),
             MARKER_Y,
             FOOT_Y,
-            distances,
-            laws,
+            CompassMarkerConfig {
+                distances: DISTANCES,
+                laws: laws(),
+            },
             &mut out,
         );
         out
@@ -302,19 +278,6 @@ mod tests {
     }
 
     #[test]
-    fn without_a_known_fade_start_or_law_an_icon_keeps_its_colour_and_far_size() {
-        let art = art(MARKER_HEIGHT);
-        let near = CompassMarker {
-            distance_units: 0.0,
-            ..location(0.0, true)
-        };
-        for (distances, laws) in [(None, Some(laws())), (Some(DISTANCES), None)] {
-            let icon = placed_by(&art, 0.0, vec![near], distances, laws)[0];
-            assert_eq!((icon.brightness, icon.scale), (1.0, 1.0));
-        }
-    }
-
-    #[test]
     fn the_art_bottom_and_the_centre_x_stay_put_as_the_icon_grows() {
         let art = art(MARKER_HEIGHT);
         for distance in [FADE_START, FADE_START / 2.0, 0.0] {
@@ -381,25 +344,6 @@ mod tests {
         assert!(
             1.0 > low && low > scale_at(halfway) && scale_at(halfway) > high && high > smallest
         );
-    }
-
-    #[test]
-    fn the_player_set_marker_shrinks_by_its_law_without_the_marker_distances() {
-        let art = art(MARKER_HEIGHT);
-        let icon = placed_by(
-            &art,
-            0.0,
-            vec![player_set(0.0, RAMP_END)],
-            None,
-            Some(laws()),
-        )[0];
-        assert_near(icon.scale, laws().player_set.min_share);
-    }
-
-    #[test]
-    fn without_the_law_or_a_distance_the_player_set_marker_keeps_its_size() {
-        assert_eq!(player_set_scale(RAMP_END, None), 1.0);
-        assert_eq!(player_set_scale(f32::NAN, Some(laws().player_set)), 1.0);
     }
 
     #[test]

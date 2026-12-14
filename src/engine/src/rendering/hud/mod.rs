@@ -51,12 +51,14 @@ use crate::rendering::ui_colour::UiTint;
 use crate::rendering::ui_fonts::UiFonts;
 use crate::sim::{CrosshairState, HudSnapshot};
 use crate::ui_layout::{ModuleKeys, UiLayout, UiLayoutError};
-use art::{ArtBuilder, ArtVertex, LargestSizes, RasterSpec};
+use art::{ArtBuilder, ArtVertex, RasterSpec};
 pub use art::{HudArt, HudArtError};
 use art_pipeline::{AtlasTexture, HudArtPipeline};
 use compass::CompassSpec;
 use compass_icons::IconPlace;
-pub(in crate::rendering) use compass_marker_laws::{CompassMarkerLaws, load_marker_laws};
+pub(in crate::rendering) use compass_marker_laws::{
+    CompassMarkerConfig, CompassMarkerLaws, load_marker_laws,
+};
 pub use compass_marker_settings::CompassMarkerSettings;
 pub(in crate::rendering) use compass_range::{
     MarkerDistances, load_icon_fade_start, load_location_range,
@@ -169,7 +171,7 @@ struct HudScene {
     /// The compass panel, drawn beneath everything else; retained like `verts`.
     panel_verts: Vec<HudVertex>,
     /// The art the widgets draw, once [`HudRenderer::install_art`] has loaded it.
-    art: Option<HudArt>,
+    art: Option<InstalledArt>,
     stage: (f32, f32),
     hp: MeterSpec,
     ap: MeterSpec,
@@ -185,12 +187,6 @@ struct HudScene {
     compass_items: Vec<TextItem>,
     /// The compass icons of the frame; retained like `verts`.
     icon_places: Vec<IconPlace>,
-    /// The distances the compass draws its markers by; `None` until
-    /// [`Self::set_marker_distances`] gives them.
-    marker_distances: Option<MarkerDistances>,
-    /// The laws the compass sizes and brightens its markers by; `None` until
-    /// [`Self::set_marker_laws`] gives them.
-    marker_laws: Option<CompassMarkerLaws>,
     rollover: RolloverWidget,
     messages: MessagesWidget,
     /// The labels for the framebuffer size they were built for.
@@ -232,8 +228,6 @@ impl HudScene {
             show_compass,
             compass_markers,
             compass_items: Vec::new(),
-            marker_distances: None,
-            marker_laws: None,
             icon_places: Vec::new(),
             rollover: RolloverWidget::new(spec.rollover, Arc::clone(layout)),
             messages: MessagesWidget::new(spec.messages, OBSERVED),
@@ -330,15 +324,17 @@ impl HudScene {
                 snapshot.compass.heading_deg,
                 &self.tint,
             );
-            self.compass.emit_distances(
-                &mut compass_items,
-                &layout,
-                self.safe_zone,
-                &snapshot.compass,
-                self.marker_distances.map(|distances| distances.fade_start),
-                &self.tint,
-                fb,
-            );
+            if let Some(installed) = &self.art {
+                self.compass.emit_distances(
+                    &mut compass_items,
+                    &layout,
+                    self.safe_zone,
+                    &snapshot.compass,
+                    installed.markers.distances.fade_start,
+                    &self.tint,
+                    fb,
+                );
+            }
         }
         let compass_changed = compass_items != self.compass_items;
         if compass_changed {
@@ -396,7 +392,7 @@ impl HudScene {
     ) -> Result<(), HudArtError> {
         self.icon_places.clear();
         let shows_compass = self.shows_compass(scope);
-        let Some(art) = self.art.as_mut() else {
+        let Some(InstalledArt { art, markers }) = self.art.as_mut() else {
             self.art_verts.clear();
             return Ok(());
         };
@@ -407,8 +403,7 @@ impl HudScene {
                 layout,
                 self.safe_zone,
                 self.compass_markers.y(),
-                self.marker_distances,
-                self.marker_laws,
+                *markers,
                 &mut self.icon_places,
             );
         }
@@ -419,9 +414,7 @@ impl HudScene {
         art.prepare(RasterSpec {
             scale: layout.scale(),
             shadow_offset: layout.s(shadow::QUAD_OFFSET_STAGE_PX),
-            largest: self
-                .marker_laws
-                .map_or(LargestSizes::UNSCALED, |laws| laws.largest_sizes()),
+            largest: markers.laws.largest_sizes(),
         })?;
         let mut builder = ArtBuilder::new(art, &mut self.art_verts, layout, fb);
         let clip = self.compass.icon_clip(layout, self.safe_zone, fb);
@@ -432,17 +425,16 @@ impl HudScene {
         Ok(())
     }
 
-    fn install_art(&mut self, art: HudArt) {
-        self.art = Some(art);
+    fn install_art(&mut self, art: HudArt, markers: CompassMarkerConfig) {
+        self.art = Some(InstalledArt { art, markers });
     }
+}
 
-    fn set_marker_distances(&mut self, distances: MarkerDistances) {
-        self.marker_distances = Some(distances);
-    }
-
-    fn set_marker_laws(&mut self, laws: CompassMarkerLaws) {
-        self.marker_laws = Some(laws);
-    }
+/// The art the compass draws with the config of its markers; start reads both before it installs
+/// them, so the compass never draws a marker by values it does not have.
+struct InstalledArt {
+    art: HudArt,
+    markers: CompassMarkerConfig,
 }
 
 /// The swapchain texture viewed without sRGB encoding ([`ui_gamma_format`]), the view the HUD
@@ -568,25 +560,12 @@ impl HudRenderer {
         self.scene.messages.push(text);
     }
 
-    /// Hands the HUD the art its widgets draw; run once at start, after the art is loaded.
-    pub(in crate::rendering) fn install_art(&mut self, art: HudArt) {
-        self.scene.install_art(art);
-    }
-
-    /// Gives the compass the distances in game units it draws its markers by: from where it dims
-    /// location icons and hides the player-set marker's number, and the range of location
-    /// markers; run once at start.
-    pub(in crate::rendering) fn set_compass_marker_distances(
-        &mut self,
-        distances: MarkerDistances,
-    ) {
-        self.scene.set_marker_distances(distances);
-    }
-
-    /// Gives the compass the laws it brightens and sizes its markers by with their distance; run
-    /// once at start.
-    pub(in crate::rendering) fn set_compass_marker_laws(&mut self, laws: CompassMarkerLaws) {
-        self.scene.set_marker_laws(laws);
+    /// Hands the HUD the art its widgets draw and the config the compass draws its markers by: the
+    /// distances in game units from which it dims location icons and hides the player-set marker's
+    /// number, and the laws that brighten and size them; run once at start, after both are loaded.
+    /// The compass draws no marker and no number before it.
+    pub(in crate::rendering) fn install_art(&mut self, art: HudArt, markers: CompassMarkerConfig) {
+        self.scene.install_art(art, markers);
     }
 
     /// Advance animation and rebuild the retained vertex list from the
@@ -671,7 +650,12 @@ impl HudRenderer {
             self.vbuf.write(device, queue, bytemuck::cast_slice(verts));
         }
         let art_verts = &self.scene.art_verts;
-        if let Some(atlas) = self.scene.art.as_ref().and_then(HudArt::atlas) {
+        if let Some(atlas) = self
+            .scene
+            .art
+            .as_ref()
+            .and_then(|installed| installed.art.atlas())
+        {
             AtlasTexture::sync(
                 &mut self.atlas_texture,
                 device,
@@ -777,10 +761,16 @@ mod scene_tests {
     const ICON_FADE_START: f32 = 10_000.0;
     /// The compass's location range.
     const LOCATION_RANGE: f32 = 20_000.0;
-    const DISTANCES: MarkerDistances = MarkerDistances {
-        fade_start: ICON_FADE_START,
-        location_range: LOCATION_RANGE,
-    };
+    /// The distances above and the laws by the settings' defaults.
+    fn markers() -> CompassMarkerConfig {
+        CompassMarkerConfig {
+            distances: MarkerDistances {
+                fade_start: ICON_FADE_START,
+                location_range: LOCATION_RANGE,
+            },
+            laws: CompassMarkerLaws::without_records(),
+        }
+    }
     const LINE: &str = "Keys stay in the bag.";
     const SCENE_TINT: [f32; 3] = [0.0, 1.0, 0.0];
     /// Keeps the synthetic compass's group where it is authored on the 640 x 360 stage.
@@ -1004,7 +994,7 @@ mod scene_tests {
         )
         .unwrap();
         let mut scene = scene_with_compass(show_compass);
-        scene.install_art(art);
+        scene.install_art(art, markers());
         scene
     }
 
@@ -1178,8 +1168,8 @@ mod scene_tests {
 
     #[test]
     fn a_far_icon_is_dimmed_in_colour_and_a_near_one_brightened_and_their_shadows_stay_black() {
-        let mut scene = scene_with_the_distances();
-        let law = CompassMarkerLaws::without_records().location;
+        let mut scene = scene_with_art();
+        let law = markers().laws.location;
         for (distance, weight) in [
             (ICON_FADE_START, law.brightness(0.0)),
             (0.0, law.brightness(1.0)),
@@ -1216,14 +1206,6 @@ mod scene_tests {
         snapshot
     }
 
-    /// A scene with the art, the marker distances and the marker laws by the settings' defaults.
-    fn scene_with_the_distances() -> HudScene {
-        let mut scene = scene_with_art();
-        scene.set_marker_distances(DISTANCES);
-        scene.set_marker_laws(CompassMarkerLaws::without_records());
-        scene
-    }
-
     fn numbers(scene: &HudScene) -> Vec<&TextItem> {
         scene
             .text_items
@@ -1235,14 +1217,14 @@ mod scene_tests {
     #[test]
     fn the_player_set_marker_keeps_its_foot_on_the_bar_bottom_while_it_shrinks() {
         let foot = 2.0 * 332.0;
-        let smallest = CompassMarkerLaws::without_records().player_set.min_share;
+        let smallest = markers().laws.player_set.min_share;
         // The defaults shrink the marker from 10000 to 15000 units.
         for (distance, size) in [
             (2_950.0, 1.0),
             (12_000.0, 1.0 - (1.0 - smallest) * 0.4),
             (20_950.0, smallest),
         ] {
-            let mut scene = scene_with_the_distances();
+            let mut scene = scene_with_art();
             compose_snapshot(
                 &mut scene,
                 &snapshot_with_the_player_set_marker_at(0.0, distance),
@@ -1261,7 +1243,7 @@ mod scene_tests {
 
     #[test]
     fn the_player_set_marker_is_not_dimmed_beyond_the_location_range() {
-        let mut scene = scene_with_the_distances();
+        let mut scene = scene_with_art();
         compose_snapshot(
             &mut scene,
             &snapshot_with_the_player_set_marker_at(10.0, LOCATION_RANGE + 950.0),
@@ -1272,7 +1254,7 @@ mod scene_tests {
 
     #[test]
     fn the_player_set_marker_shows_its_distance_in_hundreds_while_it_is_not_shrunk() {
-        let mut scene = scene_with_the_distances();
+        let mut scene = scene_with_art();
         for (distance, expected) in [
             (2_950.0, Some("29")),
             (9_999.0, Some("99")),
@@ -1296,7 +1278,7 @@ mod scene_tests {
 
     #[test]
     fn the_distance_number_and_the_marker_are_cut_at_the_same_strip_edge() {
-        let mut scene = scene_with_the_distances();
+        let mut scene = scene_with_art();
         compose_snapshot(
             &mut scene,
             &snapshot_with_the_player_set_marker_at(EDGE_BEARING - 1.0, 2_950.0),
@@ -1319,7 +1301,7 @@ mod scene_tests {
 
     #[test]
     fn beyond_the_strip_the_marker_has_no_art_and_its_number_lies_wholly_outside_the_cut() {
-        let mut scene = scene_with_the_distances();
+        let mut scene = scene_with_art();
         compose_snapshot(
             &mut scene,
             &snapshot_with_the_player_set_marker_at(EDGE_BEARING + 20.0, 2_950.0),
@@ -1335,7 +1317,6 @@ mod scene_tests {
     #[test]
     fn with_the_compass_switched_off_no_number_is_drawn() {
         let mut scene = scene_with_art_and_compass(false);
-        scene.set_marker_distances(DISTANCES);
         compose_snapshot(
             &mut scene,
             &snapshot_with_the_player_set_marker_at(0.0, 2_950.0),
@@ -1349,7 +1330,13 @@ mod scene_tests {
         compose_with_a_marker(&mut scene, HudScope::Full, true);
         assert!(!shows_north(&scene));
         assert_eq!(scene.art_verts.len(), 0);
-        assert!(scene.art.as_ref().and_then(HudArt::atlas).is_none());
+        assert!(
+            scene
+                .art
+                .as_ref()
+                .and_then(|installed| installed.art.atlas())
+                .is_none()
+        );
     }
 
     #[test]
@@ -1435,7 +1422,7 @@ mod scene_tests {
         let too_tall = f32::from(u16::MAX);
         let art = HudArt::load(&library, [art::test_support::TWO_FRAME_TYPE], too_tall).unwrap();
         let mut scene = scene();
-        scene.install_art(art);
+        scene.install_art(art, markers());
         let result = scene.compose(
             HudScope::Full,
             &snapshot_with_a_marker(),
@@ -1457,7 +1444,13 @@ mod scene_tests {
         let mut scene = scene_with_art();
         compose(&mut scene, HudScope::Full, 0.0, 0.0);
         assert_eq!(scene.art_verts.len(), 0);
-        assert!(scene.art.as_ref().and_then(HudArt::atlas).is_none());
+        assert!(
+            scene
+                .art
+                .as_ref()
+                .and_then(|installed| installed.art.atlas())
+                .is_none()
+        );
     }
 
     #[test]

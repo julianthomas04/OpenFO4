@@ -11,9 +11,8 @@ use super::clip::{ClipRect, flatten_clip};
 use super::compass_distance::DistanceText;
 use super::compass_icons::{IconPlace, place_icons};
 use super::compass_letters::LetterSpec;
-use super::compass_marker_laws::CompassMarkerLaws;
+use super::compass_marker_laws::CompassMarkerConfig;
 use super::compass_panel::{self, PanelLook};
-use super::compass_range::MarkerDistances;
 use super::compass_strip::Strip;
 use super::field_text::TextItem;
 use super::layout::Layout;
@@ -189,7 +188,7 @@ impl CompassSpec {
 
     /// Replaces `out` with the marker icons of `feed`: the location icons with their art bottom
     /// `marker_y` stage pixels below the baseline, brightened and enlarged by their distance below
-    /// the fade start of `distances` by the location law of `laws`, and the player-set marker
+    /// the fade start of `config` by its location law, and the player-set marker
     /// standing on the bottom of the bar, scaled by its distance by the player-set law.
     pub fn place_icons(
         &self,
@@ -198,15 +197,12 @@ impl CompassSpec {
         layout: &Layout,
         safe_zone: SafeZone,
         marker_y: f32,
-        distances: Option<MarkerDistances>,
-        laws: Option<CompassMarkerLaws>,
+        config: CompassMarkerConfig,
         out: &mut Vec<IconPlace>,
     ) {
         let holder = self.holder(layout, safe_zone);
         let foot = self.foot(layout, safe_zone);
-        place_icons(
-            art, feed, holder, self.strip, marker_y, foot, distances, laws, out,
-        );
+        place_icons(art, feed, holder, self.strip, marker_y, foot, config, out);
     }
 
     /// Appends the distance number of the player-set marker of `feed`, if it has one, to `items`,
@@ -217,7 +213,7 @@ impl CompassSpec {
         layout: &Layout,
         safe_zone: SafeZone,
         feed: &CompassFeed,
-        fade_start: Option<f32>,
+        fade_start: f32,
         tint: &UiTint,
         target: (u32, u32),
     ) {
@@ -311,6 +307,8 @@ mod tests {
     use super::*;
     use crate::rendering::hud::compass_distance::tests::symbol_parts as distance_symbol_parts;
     use crate::rendering::hud::compass_letters::tests::{symbol_parts, translate};
+    use crate::rendering::hud::compass_marker_laws::CompassMarkerLaws;
+    use crate::rendering::hud::compass_range::MarkerDistances;
     use crate::rendering::hud::compass_strip::HALF_ANGLE_DEG;
     use crate::rendering::hud::quad::{HudVertex, recorded_rects};
     use crate::sim::{CompassMarker, CompassMarkerKind};
@@ -318,6 +316,16 @@ mod tests {
 
     const SAFE: SafeZone = SafeZone { x: 50.0, y: 36.0 };
     const FADE_START: f32 = 10_000.0;
+
+    fn config() -> CompassMarkerConfig {
+        CompassMarkerConfig {
+            distances: MarkerDistances {
+                fade_start: FADE_START,
+                location_range: 2.0 * FADE_START,
+            },
+            laws: CompassMarkerLaws::without_records(),
+        }
+    }
 
     /// A U-shaped bar of baseline 300 x 2 with 2 x 8 end ticks, 24 above a group at the bottom
     /// centre of the 1280 x 720 stage, and a 300 x 22 background above the baseline that is hidden
@@ -541,8 +549,7 @@ mod tests {
                 &layout,
                 SAFE,
                 0.0,
-                None,
-                None,
+                config(),
                 &mut icons,
             );
             assert_eq!(icons.len(), 1);
@@ -561,7 +568,7 @@ mod tests {
             &layout,
             SAFE,
             &player_set_feed(2950.0),
-            Some(FADE_START),
+            FADE_START,
             &TINT,
             fb,
         );
@@ -830,8 +837,7 @@ mod tests {
                     &stage,
                     SAFE,
                     settings.y(),
-                    None,
-                    None,
+                    config(),
                     &mut icons,
                 );
                 assert_eq!(icons.len(), 1);
