@@ -1,6 +1,11 @@
 //! HUD art: the art-manifest clips the HUD draws (the compass's map marker symbols and the
 //! player's own marker, plus any the art probe names), parsed at start, rasterised into one
-//! [`Atlas`] at the framebuffer scale and drawn as textured quads multiplied by the HUD tint.
+//! [`Atlas`] at the size they are drawn at on the framebuffer and drawn as textured quads
+//! multiplied by the HUD tint.
+//!
+//! The compass clips are drawn with their bounds scaled to the compass marker height
+//! (`fCompMarkerHeight`); every other clip at its authored size. Each is rasterised at its final
+//! size, so no texture is stretched.
 //!
 //! Every clip must be white mask art: the atlas keeps only coverage, and the HUD tint gives the
 //! colour, the way the HUD's rectangles are white art multiplied by the tint.
@@ -65,8 +70,13 @@ pub struct ArtFrame {
 }
 
 struct Clip {
+    /// The symbol-local bounds as authored.
     bounds: [f32; 4],
+    /// Stage pixels the clip is drawn at per authored pixel.
+    scale: f32,
     frames: Vec<usvg::Tree>,
+    /// How far below the registration point each frame's art ends, in authored pixels.
+    art_bottoms: Vec<f32>,
     /// The atlas slot of the first frame; the frames follow it in order.
     first_slot: usize,
 }
@@ -83,19 +93,22 @@ pub struct HudArt {
 }
 
 impl HudArt {
-    /// Reads and parses the player's marker clip, the compass clip of every one of
-    /// `marker_types` and the clips named in `extra`; any of them missing or not white mask art
-    /// stops the start.
+    /// Reads and parses the player's marker clip and the compass clip of every one of
+    /// `marker_types`, all drawn with their bounds `marker_height` stage pixels tall, and the
+    /// clips named in `extra` at their authored size (a clip named in both is drawn as a compass
+    /// clip); any of them missing or not white mask art stops the start.
     pub fn load(
         library: &ArtLibrary,
         marker_types: impl IntoIterator<Item = u16>,
+        marker_height: f32,
         extra: &[String],
     ) -> Result<Self, HudArtError> {
         let marker_types: BTreeSet<u16> = marker_types.into_iter().collect();
         library.require_hud_marker_clips(marker_types.iter().copied())?;
         let ids = std::iter::once(HUD_PLAYER_SET_CLIP_ID.to_owned())
             .chain(marker_types.into_iter().map(hud_marker_clip_id))
-            .chain(extra.iter().cloned());
+            .map(|id| (id, Some(marker_height)))
+            .chain(extra.iter().map(|id| (id.clone(), None)));
         let mut art = Self {
             clips: Vec::new(),
             by_id: HashMap::new(),
@@ -104,18 +117,29 @@ impl HudArt {
             generation: 0,
         };
         let mut slots = 0;
-        for id in ids {
+        for (id, height) in ids {
             if art.by_id.contains_key(&id) {
                 continue;
             }
             let clip = library
                 .clip(&id)
                 .ok_or_else(|| HudArtError::MissingClip(id.clone()))?;
+            // The manifest refuses clips whose bounds have no height.
+            let scale = height.map_or(1.0, |height| {
+                let [_, y_min, _, y_max] = clip.bounds;
+                height / (y_max - y_min)
+            });
             let frames = load_frames(library, clip)?;
+            let art_bottoms = frames
+                .iter()
+                .map(|tree| art_bottom(tree, clip.bounds))
+                .collect();
             art.clips.push(Clip {
                 bounds: clip.bounds,
+                scale,
                 first_slot: slots,
                 frames,
+                art_bottoms,
             });
             slots += clip.frames.len();
             art.by_id.insert(id, art.clips.len() - 1);
@@ -148,9 +172,16 @@ impl HudArt {
         self.frame(&id, frame)
     }
 
-    /// The symbol-local bounds of the clip of `frame`, in stage pixels.
+    /// The symbol-local bounds of the clip of `frame` as drawn, in stage pixels.
     pub fn bounds(&self, frame: ArtFrame) -> [f32; 4] {
-        self.clips[frame.clip].bounds
+        self.clips[frame.clip].drawn_bounds()
+    }
+
+    /// How far below the registration point the art of `frame` ends as drawn, in stage pixels:
+    /// the bottom of what it paints, which may lie above the bottom of its clip's bounds.
+    pub fn art_bottom(&self, frame: ArtFrame) -> f32 {
+        let clip = &self.clips[frame.clip];
+        clip.art_bottoms[frame.frame] * clip.scale
     }
 
     /// Rasterises every frame at `scale` framebuffer pixels per stage pixel unless the atlas is
@@ -171,7 +202,7 @@ impl HudArt {
             .flat_map(|clip| {
                 clip.frames.iter().map(|tree| AtlasFrame {
                     tree,
-                    bounds: clip.bounds,
+                    bounds: clip.drawn_bounds(),
                 })
             })
             .collect();
@@ -195,6 +226,26 @@ impl HudArt {
     /// before the first [`Self::prepare`] or after a failed one.
     pub fn atlas(&self) -> Option<(&Atlas, u64)> {
         self.atlas.as_ref().map(|atlas| (atlas, self.generation))
+    }
+}
+
+impl Clip {
+    fn drawn_bounds(&self) -> [f32; 4] {
+        self.bounds.map(|edge| edge * self.scale)
+    }
+}
+
+/// The symbol-local y (authored pixels) where what `tree` paints ends; the bottom of `bounds`
+/// for a frame that paints nothing (its box is empty, though the viewBox may still wrap it in a
+/// group). The tree spans `bounds` one to one, as [`load_frames`]
+/// checks.
+fn art_bottom(tree: &usvg::Tree, bounds: [f32; 4]) -> f32 {
+    let [_, y_min, _, y_max] = bounds;
+    let painted = tree.root().abs_stroke_bounding_box();
+    if painted.width() > 0.0 || painted.height() > 0.0 {
+        y_min + painted.bottom()
+    } else {
+        y_max
     }
 }
 
@@ -332,10 +383,12 @@ impl<'a> ArtBuilder<'a> {
         }
     }
 
-    /// Draws `frame` with its registration point at the stage point `at`, the size the stage
-    /// gives it, its top-left corner on a whole pixel so every texel lands on one pixel, and only
-    /// what lies inside the framebuffer rectangle `clip`. Nothing is drawn while the atlas is not
-    /// at the layout's scale.
+    /// Draws `frame` with its registration point at the stage point `at`, at the size it was
+    /// rasterised at, one texel per pixel, and only what lies inside the framebuffer rectangle
+    /// `clip`. Its top edge lies on a whole pixel row; horizontally it keeps the exact position,
+    /// so art sliding along the compass strip moves smoothly (the linear filter blends it between
+    /// pixel columns) the way the original places its icons at fractional pixels. Nothing is
+    /// drawn while the atlas is not at the layout's scale.
     pub fn frame(&mut self, frame: ArtFrame, at: (f32, f32), alpha: f32, clip: PxRect) {
         let Some((atlas, _)) = self.art.atlas() else {
             return;
@@ -345,10 +398,10 @@ impl<'a> ArtBuilder<'a> {
         }
         let entry = &self.art.clips[frame.clip];
         let slot = atlas.packing.slots[entry.first_slot + frame.frame];
-        let [x_min, y_min, _, _] = entry.bounds;
+        let [x_min, y_min, _, _] = entry.drawn_bounds();
         let (x, y) = self.layout.stage_point(at.0 + x_min, at.1 + y_min);
         let quad = PxRect {
-            x: x.round(),
+            x,
             y: y.round(),
             w: slot.w as f32,
             h: slot.h as f32,
@@ -425,6 +478,8 @@ pub(crate) mod test_support {
 
     /// The bounds of every test clip: 20 x 10 stage pixels around the registration point.
     pub const BOUNDS: [f32; 4] = [-10.0, -6.0, 10.0, 4.0];
+    /// The compass marker height that draws the test clips at their authored size.
+    pub const MARKER_HEIGHT: f32 = 10.0;
     /// A marker type with a discovered and an undiscovered frame.
     pub const TWO_FRAME_TYPE: u16 = 3;
     /// A marker type with one frame.
@@ -481,7 +536,7 @@ pub(crate) mod test_support {
 mod tests {
     use serde_json::json;
 
-    use super::test_support::{ONE_FRAME_TYPE, TWO_FRAME_TYPE, clip, library, svg};
+    use super::test_support::{MARKER_HEIGHT, ONE_FRAME_TYPE, TWO_FRAME_TYPE, clip, library, svg};
     use super::*;
 
     const WHOLE: PxRect = PxRect {
@@ -494,7 +549,12 @@ mod tests {
     fn load(extra: Vec<serde_json::Value>, svgs: &[(&str, String)]) -> Result<HudArt, HudArtError> {
         let dir = tempfile::tempdir().unwrap();
         let library = library(dir.path(), extra, svgs);
-        HudArt::load(&library, [TWO_FRAME_TYPE, ONE_FRAME_TYPE], &[])
+        HudArt::load(
+            &library,
+            [TWO_FRAME_TYPE, ONE_FRAME_TYPE],
+            MARKER_HEIGHT,
+            &[],
+        )
     }
 
     fn art() -> HudArt {
@@ -538,7 +598,7 @@ mod tests {
     fn a_marker_type_without_its_hud_clip_stops_the_start() {
         let dir = tempfile::tempdir().unwrap();
         let library = library(dir.path(), vec![], &[]);
-        let error = HudArt::load(&library, [TWO_FRAME_TYPE, 40, 7], &[])
+        let error = HudArt::load(&library, [TWO_FRAME_TYPE, 40, 7], MARKER_HEIGHT, &[])
             .err()
             .expect("types 7 and 40 have no clip");
         assert!(
@@ -555,7 +615,7 @@ mod tests {
     fn a_named_clip_the_manifest_lacks_stops_the_start() {
         let dir = tempfile::tempdir().unwrap();
         let library = library(dir.path(), vec![], &[]);
-        let error = HudArt::load(&library, [], &["hud/nothing".to_owned()])
+        let error = HudArt::load(&library, [], MARKER_HEIGHT, &["hud/nothing".to_owned()])
             .err()
             .expect("the clip is missing");
         assert!(
@@ -568,7 +628,7 @@ mod tests {
     fn a_named_clip_from_elsewhere_in_the_manifest_is_loaded() {
         let dir = tempfile::tempdir().unwrap();
         let library = library(dir.path(), vec![], &[]);
-        let art = HudArt::load(&library, [], &["icon/caps".to_owned()]).unwrap();
+        let art = HudArt::load(&library, [], MARKER_HEIGHT, &["icon/caps".to_owned()]).unwrap();
         assert_eq!(art.frame_count("icon/caps"), Some(1));
     }
 
@@ -579,7 +639,7 @@ mod tests {
             vec![clip_json],
             &[("odd.svg", svg_text.to_owned())],
         );
-        HudArt::load(&library, [], &["hud/odd".to_owned()])
+        HudArt::load(&library, [], MARKER_HEIGHT, &["hud/odd".to_owned()])
             .err()
             .expect("the clip is refused")
     }
@@ -653,7 +713,7 @@ mod tests {
     }
 
     #[test]
-    fn at_1920_by_1080_the_frame_is_one_and_a_half_times_larger_and_snapped_to_whole_pixels() {
+    fn at_1920_by_1080_the_frame_is_one_and_a_half_times_larger() {
         let mut art = art();
         art.prepare(1.5);
         let frame = art.frame(HUD_PLAYER_SET_CLIP_ID, 0).unwrap();
@@ -662,8 +722,94 @@ mod tests {
         assert_rect(rect, [945.0, 531.0, 30.0, 15.0]);
         let (atlas, _) = art.atlas().unwrap();
         assert_eq!((uv[2] - uv[0]) * atlas.packing.size.0 as f32, 30.0);
-        let drawn = quads(&art, (1920, 1080), frame, (640.3, 360.0), WHOLE);
-        assert_rect(drawn[0].0, [945.0, 531.0, 30.0, 15.0]);
+    }
+
+    #[test]
+    fn a_frame_moves_sideways_by_fractions_of_a_pixel_but_keeps_its_top_on_a_pixel_row() {
+        let mut art = art();
+        art.prepare(1.5);
+        let frame = art.frame(HUD_PLAYER_SET_CLIP_ID, 0).unwrap();
+        let drawn = quads(&art, (1920, 1080), frame, (640.3, 360.3), WHOLE);
+        assert_rect(drawn[0].0, [945.45, 531.0, 30.0, 15.0]);
+    }
+
+    fn load_with_height(
+        marker_height: f32,
+        svgs: &[(&str, String)],
+        extra: Vec<serde_json::Value>,
+        named: &[String],
+    ) -> HudArt {
+        let dir = tempfile::tempdir().unwrap();
+        let library = library(dir.path(), extra, svgs);
+        HudArt::load(&library, [TWO_FRAME_TYPE], marker_height, named).unwrap()
+    }
+
+    #[test]
+    fn compass_clips_are_rasterised_and_drawn_with_their_bounds_at_the_marker_height() {
+        let mut art = load_with_height(20.0, &[], vec![], &["icon/caps".to_owned()]);
+        art.prepare(1.0);
+        for frame in [
+            art.frame(HUD_PLAYER_SET_CLIP_ID, 0).unwrap(),
+            art.marker(TWO_FRAME_TYPE, Discovery::Undiscovered).unwrap(),
+        ] {
+            assert_eq!(art.bounds(frame), [-20.0, -12.0, 20.0, 8.0]);
+            let drawn = quads(&art, (1280, 720), frame, (640.0, 360.0), WHOLE);
+            assert_rect(drawn[0].0, [620.0, 348.0, 40.0, 20.0]);
+            let (atlas, _) = art.atlas().unwrap();
+            let texels = (drawn[0].1[2] - drawn[0].1[0]) * atlas.packing.size.0 as f32;
+            assert_eq!(texels, 40.0);
+        }
+        let caps = art.frame("icon/caps", 0).unwrap();
+        assert_eq!(art.bounds(caps), super::test_support::BOUNDS);
+    }
+
+    #[test]
+    fn a_clip_named_for_the_probe_and_the_compass_is_drawn_at_the_compass_size() {
+        let art = load_with_height(20.0, &[], vec![], &[HUD_PLAYER_SET_CLIP_ID.to_owned()]);
+        let frame = art.frame(HUD_PLAYER_SET_CLIP_ID, 0).unwrap();
+        assert_eq!(art.bounds(frame), [-20.0, -12.0, 20.0, 8.0]);
+    }
+
+    /// White art from the top of the test bounds down to `bottom`.
+    fn svg_down_to(bottom: f32) -> String {
+        format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="10" viewBox="-10 -6 20 10"><rect x="-6" y="-6" width="12" height="{}" fill="white"/></svg>"#,
+            bottom + 6.0
+        )
+    }
+
+    #[test]
+    fn the_art_bottom_is_where_the_painted_art_ends_scaled_like_the_clip() {
+        let empty = r#"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="10" viewBox="-10 -6 20 10"></svg>"#;
+        let svgs = [
+            ("short.svg", svg_down_to(1.5)),
+            ("empty.svg", empty.to_owned()),
+        ];
+        let art = load_with_height(
+            20.0,
+            &svgs,
+            vec![clip("hud/short", &["short.svg", "empty.svg"])],
+            &["hud/short".to_owned()],
+        );
+        let near = |actual: f32, expected: f32| (actual - expected).abs() < 1e-4;
+        let short = art.frame("hud/short", 0).unwrap();
+        assert!(
+            near(art.art_bottom(short), 1.5),
+            "{}",
+            art.art_bottom(short)
+        );
+        let blank = art.frame("hud/short", 1).unwrap();
+        assert!(
+            near(art.art_bottom(blank), 4.0),
+            "{}",
+            art.art_bottom(blank)
+        );
+        let marker = art.marker(TWO_FRAME_TYPE, Discovery::Discovered).unwrap();
+        assert!(
+            near(art.art_bottom(marker), 8.0),
+            "{}",
+            art.art_bottom(marker)
+        );
     }
 
     #[test]
@@ -818,7 +964,8 @@ mod tests {
             .map(|marker| marker.marker_type)
             .collect();
         let library = ArtLibrary::load(std::path::Path::new(&root)).unwrap();
-        let mut art = HudArt::load(&library, types.iter().copied(), &[]).unwrap();
+        let marker_height = crate::rendering::hud::CompassMarkerSettings::original().height();
+        let mut art = HudArt::load(&library, types.iter().copied(), marker_height, &[]).unwrap();
         println!("{} marker types: {types:?}", types.len());
         for &marker_type in &types {
             let id = hud_marker_clip_id(marker_type);

@@ -18,6 +18,7 @@ mod backdrop;
 mod bracket;
 mod clip;
 mod compass;
+mod compass_marker_settings;
 mod compass_range;
 mod crosshair;
 pub mod field_text;
@@ -48,6 +49,7 @@ use art_pipeline::{AtlasTexture, HudArtPipeline};
 use art_probe::ProbeRow;
 pub use art_probe::{ArtProbe, ArtProbeError};
 use compass::CompassSpec;
+pub use compass_marker_settings::CompassMarkerSettings;
 pub(in crate::rendering) use compass_range::load_location_range;
 use crosshair::{CrosshairSpec, CrosshairWidget};
 use field_text::{FieldText, TextExtent, TextItem};
@@ -766,8 +768,13 @@ mod scene_tests {
         let library = art::test_support::library(dir.path(), vec![], &[]);
         let probe = probe
             .then(|| ArtProbe::parse(crate::assets::pipboy_art::HUD_PLAYER_SET_CLIP_ID).unwrap());
-        let art =
-            HudArt::load(&library, [], probe.as_ref().map_or(&[], ArtProbe::clip_ids)).unwrap();
+        let art = HudArt::load(
+            &library,
+            [],
+            art::test_support::MARKER_HEIGHT,
+            probe.as_ref().map_or(&[], ArtProbe::clip_ids),
+        )
+        .unwrap();
         let mut scene = scene();
         scene.install_art(art, probe.as_ref());
         scene

@@ -2094,6 +2094,7 @@ impl State {
                 .world_map
                 .iter()
                 .flat_map(|map| map.markers.iter().map(|marker| marker.marker_type)),
+            settings.compass_markers.height(),
             art_probe.as_ref().map_or(&[], hud::ArtProbe::clip_ids),
         )?;
         drop(hud_art_library);

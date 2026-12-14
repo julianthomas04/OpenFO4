@@ -1,6 +1,7 @@
 //! A developer view of the HUD art path: `OPENFO4_HUD_ART_PROBE=<clip id>[,<clip id>...]` draws
-//! every frame of the named art-manifest clips in one row centred on the stage, at the stage's
-//! own size, through the same atlas and pipeline the compass icons use.
+//! every frame of the named art-manifest clips in one row centred on the stage, at their authored
+//! size (a compass clip at the size the compass draws it), through the same atlas and pipeline the
+//! compass icons use.
 
 use super::art::{ArtBuilder, ArtFrame, HudArt};
 use super::quad::PxRect;
@@ -97,7 +98,7 @@ mod tests {
     use super::*;
     use crate::assets::pipboy_art::hud_marker_clip_id;
     use crate::rendering::hud::art::recorded_quads;
-    use crate::rendering::hud::art::test_support::{TWO_FRAME_TYPE, library};
+    use crate::rendering::hud::art::test_support::{MARKER_HEIGHT, TWO_FRAME_TYPE, library};
     use crate::rendering::hud::layout::Layout;
 
     #[test]
@@ -126,7 +127,7 @@ mod tests {
             hud_marker_clip_id(TWO_FRAME_TYPE)
         ))
         .unwrap();
-        let mut art = HudArt::load(&library, [], probe.clip_ids()).unwrap();
+        let mut art = HudArt::load(&library, [], MARKER_HEIGHT, probe.clip_ids()).unwrap();
         art.prepare(1.0);
         let row = probe.row(&art);
         let fb = (1280, 720);

@@ -9,6 +9,7 @@ use crate::assets::types::grass_placement::GrassSettings;
 use crate::assets::world_settings::LoadedGrid;
 use crate::audio::MenuMusicSettings;
 use crate::rendering::grass::FadeLimits;
+use crate::rendering::hud::CompassMarkerSettings;
 use crate::rendering::loading_screen::{LoadScreenLut, ModelControls, SceneLights};
 use crate::rendering::local_lights::LightFade;
 use crate::rendering::pick_settings::PickSettings;
@@ -58,6 +59,8 @@ pub struct GameSettings {
     pub safe_zone: SafeZone,
     /// Whether the HUD draws the compass.
     pub show_compass: bool,
+    /// Where and how large the compass draws its marker icons.
+    pub compass_markers: CompassMarkerSettings,
     pub shadows: ShadowConfig,
     pub lamp_shadows: LampShadowConfig,
     pub light_fade: LightFade,
@@ -106,6 +109,7 @@ impl GameSettings {
             ui_colours: UiColours::from_ini(ini)?,
             safe_zone: SafeZone::from_ini(ini)?,
             show_compass: ini.require_flag(SHOW_COMPASS)?,
+            compass_markers: CompassMarkerSettings::from_ini(ini)?,
             lamp_shadows: LampShadowConfig::from_ini(ini, &shadows)?,
             shadows,
             light_fade: LightFade::from_ini(ini)?,
@@ -161,6 +165,7 @@ mod tests {
         assert!(settings.menu_video.enabled);
         assert_eq!(settings.safe_zone, SafeZone { x: 50.0, y: 36.0 });
         assert!(!settings.show_compass);
+        assert_eq!(settings.compass_markers, CompassMarkerSettings::original());
         assert_eq!(
             settings.pick,
             crate::rendering::pick_settings::ORIGINAL_PICK_DEFAULTS
