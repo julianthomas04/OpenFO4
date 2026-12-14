@@ -3,6 +3,7 @@
 mod aliases;
 mod atomicity;
 mod attack_aliases;
+mod attack_fill_edges;
 mod attack_order;
 mod attack_script_vars;
 mod attack_sim;

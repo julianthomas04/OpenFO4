@@ -7,6 +7,8 @@
 
 use crate::assets::db::conditions::{Comparand, CompareOp, Condition};
 
+#[cfg(test)]
+mod attack_subject;
 mod context;
 mod subject;
 #[cfg(any(test, feature = "test-support"))]
