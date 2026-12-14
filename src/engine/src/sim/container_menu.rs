@@ -11,7 +11,7 @@ use super::inventory::{
     SortMode,
 };
 use super::menu::Menu;
-use super::pipboy::PipBoyAction;
+use super::pipboy::{PipBoyAction, PipBoyActionError};
 use super::quantity::Quantity;
 use super::{InventoryEvent, SimWorld};
 
@@ -280,7 +280,7 @@ pub enum EquipOrStore {
     StoredJunk(usize),
 }
 
-#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+#[derive(Debug, thiserror::Error, PartialEq)]
 pub enum ContainerMenuError {
     #[error("no container is looked into")]
     NothingLookedInto,
@@ -304,6 +304,8 @@ pub enum ContainerMenuError {
     NotEquippable,
     #[error("the player holds no junk")]
     NoJunk,
+    #[error("the Pip-Boy refused to equip or take off the stack: {0}")]
+    EquipRefused(PipBoyActionError),
     #[error(transparent)]
     Take(#[from] ContainerTakeError),
     #[error(transparent)]
@@ -594,7 +596,8 @@ impl SimWorld {
     }
 
     /// The equip hint's key. On the player's pane it equips the selected stack or takes it off,
-    /// through the Pip-Boy's own action; on the container's pane it stores every junk stack the
+    /// through the Pip-Boy's own action, and a refusal of the Pip-Boy changes nothing and is the
+    /// `Err`; on the container's pane it stores every junk stack the
     /// player holds, each on its own as [`Self::take_all_from_container_menu`] takes. Assumption,
     /// unmeasured, pending vanilla capture: the reading of the movie's `UpdateButtonHints`, which
     /// labels the hint equip or unequip for the player's list and store all junk otherwise.
@@ -611,7 +614,9 @@ impl SimWorld {
                     .and_then(|stack| {
                         PipBoyAction::equip_toggle(stack).ok_or(ContainerMenuError::NotEquippable)
                     })?;
-                self.apply_pipboy(action.clone());
+                self.pipboy
+                    .try_submit(action.clone())
+                    .map_err(ContainerMenuError::EquipRefused)?;
                 self.settle_container_menu();
                 Ok(EquipOrStore::Toggled(action))
             }
@@ -1512,6 +1517,24 @@ mod tests {
             Err(ContainerMenuError::NotEquippable),
             "the coil is no gear"
         );
+    }
+
+    #[test]
+    fn an_equip_the_pipboy_refuses_is_the_refusal_and_equips_nothing() {
+        let mut sim = open_on_bin();
+        let rag = sim
+            .pipboy
+            .inventory
+            .insert(crate::sim::pipboy::test_support::apparel("Test Rag", 0));
+        sim.switch_container_menu_pane(Pane::Player);
+
+        assert_eq!(
+            sim.equip_or_store_in_container_menu(),
+            Err(ContainerMenuError::EquipRefused(
+                PipBoyActionError::NotEquippable(rag)
+            ))
+        );
+        assert!(!sim.pipboy.inventory.item(rag).unwrap().equipped);
     }
 
     #[test]

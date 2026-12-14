@@ -213,6 +213,9 @@ fn report<T>(
         | ContainerMenuError::NoJunk => {
             tracing::debug!("container screen {what} ignored: {error}");
         }
+        ContainerMenuError::EquipRefused(_) => {
+            tracing::info!("container screen {what} refused: {error}");
+        }
         ContainerMenuError::KeyNotStorable(_) => {
             tracing::info!("container screen {what} refused: {error}");
             feedback.messages.push(Arc::clone(&notices.cant_store));

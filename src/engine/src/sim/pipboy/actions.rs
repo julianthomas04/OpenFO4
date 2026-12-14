@@ -255,14 +255,19 @@ impl PipBoyModel {
     /// [`apply`](Self::apply) plus the bookkeeping the sim wants: an accepted action clears
     /// `last_rejection`, a rejected one is stored and logged. A rejected action has no effects.
     pub fn submit(&mut self, action: PipBoyAction) -> ActionEffects {
+        self.try_submit(action).unwrap_or_default()
+    }
+
+    /// [`submit`](Self::submit) that also tells the caller why an action was rejected.
+    pub fn try_submit(&mut self, action: PipBoyAction) -> Result<ActionEffects, PipBoyActionError> {
         match self.apply(action) {
             Ok(effects) => {
                 self.last_rejection = None;
-                effects
+                Ok(effects)
             }
             Err(error) => {
-                self.reject(error);
-                ActionEffects::default()
+                self.reject(error.clone());
+                Err(error)
             }
         }
     }
