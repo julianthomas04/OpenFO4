@@ -503,7 +503,7 @@ mod tests {
 
         let change = hide_in_cell(&mut res, refr_entity_id(ANY)).unwrap();
 
-        assert!(change.slots.is_empty());
+        assert_eq!(change.slots, Vec::<RowSlot>::new());
         assert!(!res.items.contains_key(&refr_entity_id(ANY)));
         assert!(res.edits.removed.contains(&refr_entity_id(ANY)));
     }
