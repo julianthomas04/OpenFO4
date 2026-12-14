@@ -1,0 +1,652 @@
+//! The script link with compiled test scripts and hand-built cells: what the engine is told to do
+//! when scripted references stream, are activated and run.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use super::{Activation, EngineAction, ScriptLink, player_form};
+use crate::assets::db::scripts::{AttachedScript, EnableChild, EnableChildren, LinkedRef};
+use crate::papyrus::opcode::Opcode;
+use crate::papyrus::test_pex::{
+    FunctionBuilder, ObjectBuilder, boolean, func, id, int, none, script, string,
+};
+use crate::papyrus::test_vm::{FunctionExt, Scripts};
+use crate::papyrus::{InstructionBudget, PropertyInput};
+use crate::random::test_support::ScriptedRandom;
+use crate::rendering::world_streamer::{
+    CellScripts, EnableOverlay, ScriptCellEvent, ScriptPlacement,
+};
+
+const SKELETON: &str = "0AB6AF:Fallout4.esm";
+const FURNITURE: &str = "075039:Fallout4.esm";
+const MARKER: &str = "0A77B4:Fallout4.esm";
+const ROACH: &str = "09F3F1:Fallout4.esm";
+const OPPOSITE: &str = "000AAA:Test.esm";
+const LEVER: &str = "0A17A5:Fallout4.esm";
+
+fn link_with(scripts: Scripts) -> ScriptLink {
+    ScriptLink::new(
+        scripts.source(),
+        Box::new(ScriptedRandom::silent()),
+        EnableOverlay::default(),
+        Duration::from_millis(1),
+    )
+}
+
+fn run(link: &mut ScriptLink) -> Vec<EngineAction> {
+    link.tick_with_budget(0.0, &mut InstructionBudget::new(100_000))
+}
+
+fn message(text: &str) -> EngineAction {
+    EngineAction::Message(text.to_owned())
+}
+
+/// `Debug.Notification(text)`, which comes back as a HUD line.
+fn notify(f: FunctionBuilder, text: &str) -> FunctionBuilder {
+    f.global_call("Debug", "Notification", "::nonevar", vec![string(text)])
+}
+
+fn base_types() -> Scripts {
+    Scripts::with_base_types()
+}
+
+fn placement(key: &str, initially_enabled: bool) -> ScriptPlacement {
+    ScriptPlacement {
+        key: key.to_owned(),
+        native_type: "ObjectReference",
+        initially_enabled,
+    }
+}
+
+fn attached(name: &str) -> AttachedScript {
+    AttachedScript {
+        name: name.to_owned(),
+        properties: Vec::<PropertyInput>::new(),
+    }
+}
+
+/// A cell of enabled references; `scripted` names the script each scripted reference carries.
+fn cell(keys: &[&str], scripted: &[(&str, &str)]) -> Arc<CellScripts> {
+    Arc::new(CellScripts {
+        placements: keys.iter().map(|key| placement(key, true)).collect(),
+        scripts: scripted
+            .iter()
+            .map(|(key, name)| ((*key).to_owned(), vec![attached(name)]))
+            .collect(),
+        ..CellScripts::default()
+    })
+}
+
+fn load(link: &mut ScriptLink, cell: &Arc<CellScripts>) -> Vec<String> {
+    link.apply_cell_events(vec![ScriptCellEvent::Loaded(Arc::clone(cell))])
+}
+
+/// Reports every lifecycle event it gets as a HUD line.
+fn lifecycle() -> ObjectBuilder {
+    let mut builder = script("Lifecycle").parent("ObjectReference");
+    for event in [
+        "OnInit",
+        "OnCellAttach",
+        "OnLoad",
+        "OnUnload",
+        "OnCellDetach",
+    ] {
+        builder = builder.function(notify(func(event), event));
+    }
+    builder
+}
+
+#[test]
+fn a_streamed_in_reference_runs_oninit_then_oncellattach_then_onload() {
+    let mut link = link_with(base_types().add(lifecycle()));
+    load(&mut link, &cell(&["R"], &[("R", "Lifecycle")]));
+
+    assert_eq!(
+        run(&mut link),
+        [
+            message("OnInit"),
+            message("OnCellAttach"),
+            message("OnLoad")
+        ]
+    );
+}
+
+#[test]
+fn a_reference_that_streams_out_and_back_keeps_its_scripts_without_a_second_oninit() {
+    let mut link = link_with(base_types().add(lifecycle()));
+    let cell = cell(&["R"], &[("R", "Lifecycle")]);
+    load(&mut link, &cell);
+    run(&mut link);
+
+    link.apply_cell_events(vec![ScriptCellEvent::Unloaded(Arc::clone(&cell))]);
+    let unloaded = run(&mut link);
+    link.apply_cell_events(vec![ScriptCellEvent::Loaded(Arc::clone(&cell))]);
+    let reloaded = run(&mut link);
+
+    assert_eq!(unloaded, [message("OnUnload"), message("OnCellDetach")]);
+    assert_eq!(reloaded, [message("OnCellAttach"), message("OnLoad")]);
+    assert_eq!(link.stats().unwrap().instances, 1);
+}
+
+#[test]
+fn a_teardown_of_every_cell_unloads_the_scripted_references() {
+    let mut link = link_with(base_types().add(lifecycle()));
+    load(&mut link, &cell(&["R"], &[("R", "Lifecycle")]));
+    run(&mut link);
+
+    link.apply_cell_events(vec![ScriptCellEvent::Cleared]);
+
+    assert_eq!(
+        run(&mut link),
+        [message("OnUnload"), message("OnCellDetach")]
+    );
+}
+
+#[test]
+fn a_disabled_reference_gets_its_oninit_but_no_onload() {
+    let mut link = link_with(base_types().add(lifecycle()));
+    let cell = Arc::new(CellScripts {
+        placements: vec![placement("R", false)],
+        scripts: HashMap::from([("R".to_owned(), vec![attached("Lifecycle")])]),
+        ..CellScripts::default()
+    });
+    load(&mut link, &cell);
+
+    assert_eq!(run(&mut link), [message("OnInit")]);
+}
+
+#[test]
+fn a_script_is_read_only_when_a_reference_carrying_it_is_first_drawn_and_only_once() {
+    let requests = Arc::new(Mutex::new(Vec::<String>::new()));
+    let seen = Arc::clone(&requests);
+    let files = base_types().add(lifecycle()).source();
+    let mut link = ScriptLink::new(
+        move |name: &str| {
+            seen.lock().unwrap().push(name.to_owned());
+            files(name)
+        },
+        Box::new(ScriptedRandom::silent()),
+        EnableOverlay::default(),
+        Duration::from_millis(1),
+    );
+    let lifecycle_reads = || {
+        requests
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|name| name.eq_ignore_ascii_case("Lifecycle"))
+            .count()
+    };
+
+    assert_eq!(lifecycle_reads(), 0);
+    load(
+        &mut link,
+        &cell(&["A", "B"], &[("A", "Lifecycle"), ("B", "Lifecycle")]),
+    );
+    assert_eq!(lifecycle_reads(), 1);
+}
+
+#[test]
+fn a_missing_compiled_script_leaves_the_other_scripts_of_the_reference_running() {
+    let mut link = link_with(base_types().add(lifecycle()));
+    let cell = Arc::new(CellScripts {
+        placements: vec![placement("R", true)],
+        scripts: HashMap::from([(
+            "R".to_owned(),
+            vec![attached("NoSuchScript"), attached("Lifecycle")],
+        )]),
+        ..CellScripts::default()
+    });
+    load(&mut link, &cell);
+
+    assert_eq!(
+        run(&mut link),
+        [
+            message("OnInit"),
+            message("OnCellAttach"),
+            message("OnLoad")
+        ]
+    );
+    assert_eq!(link.stats().unwrap().instances, 1);
+}
+
+/// Says whether the player activated it.
+fn activation_reporter() -> ObjectBuilder {
+    script("Reporter").parent("ObjectReference").function(
+        func("OnActivate")
+            .param("akActionRef", "ObjectReference")
+            .local("::player", "Actor")
+            .local("::is_player", "Bool")
+            .global_call("Game", "GetPlayer", "::player", vec![])
+            .op(
+                Opcode::CmpEq,
+                [id("::is_player"), id("akActionRef"), id("::player")],
+            )
+            .op(Opcode::JmpF, [id("::is_player"), int(3)])
+            .global_call(
+                "Debug",
+                "Notification",
+                "::nonevar",
+                vec![string("by the player")],
+            )
+            .op(Opcode::Jmp, [int(2)])
+            .global_call(
+                "Debug",
+                "Notification",
+                "::nonevar",
+                vec![string("by someone else")],
+            ),
+    )
+}
+
+#[test]
+fn activation_tells_the_scripts_with_the_player_as_the_activator() {
+    let mut link = link_with(base_types().add(activation_reporter()));
+    load(&mut link, &cell(&["R"], &[("R", "Reporter")]));
+    run(&mut link);
+
+    let outcome = link.activate("R", Some(&player_form().identity));
+
+    assert_eq!(outcome, Activation::Default);
+    assert_eq!(run(&mut link), [message("by the player")]);
+}
+
+/// The shape of `Vault111LeverScript`: blocks its own activation on init, reacts on activate.
+fn lever() -> ObjectBuilder {
+    script("Lever")
+        .parent("ObjectReference")
+        .function(func("OnInit").method(
+            "BlockActivation",
+            id("self"),
+            "::nonevar",
+            vec![boolean(true), boolean(false)],
+        ))
+        .function(notify(
+            func("OnActivate").param("akActionRef", "ObjectReference"),
+            "lever pulled",
+        ))
+}
+
+#[test]
+fn a_blocked_reference_skips_the_default_action_but_its_scripts_still_hear_of_it() {
+    let mut link = link_with(base_types().add(lever()));
+    load(&mut link, &cell(&[LEVER], &[(LEVER, "Lever")]));
+    run(&mut link);
+
+    let outcome = link.activate(LEVER, Some(&player_form().identity));
+
+    assert_eq!(outcome, Activation::Blocked);
+    assert_eq!(run(&mut link), [message("lever pulled")]);
+    assert!(
+        link.is_scripted_target(LEVER),
+        "a blocked reference stays aimable"
+    );
+    assert!(!link.hides_activate_text(LEVER));
+}
+
+#[test]
+fn a_destroyed_reference_is_no_target_and_hears_nothing() {
+    let destroyer = script("Destroyer")
+        .parent("ObjectReference")
+        .function(func("OnInit").method(
+            "SetDestroyed",
+            id("self"),
+            "::nonevar",
+            vec![boolean(true)],
+        ))
+        .function(notify(
+            func("OnActivate").param("akActionRef", "ObjectReference"),
+            "activated",
+        ));
+    let mut link = link_with(base_types().add(destroyer));
+    load(&mut link, &cell(&["R"], &[("R", "Destroyer")]));
+    run(&mut link);
+
+    assert!(!link.is_scripted_target("R"));
+    assert_eq!(
+        link.activate("R", Some(&player_form().identity)),
+        Activation::Inert
+    );
+    assert_eq!(run(&mut link), []);
+}
+
+/// The shape of `V111PipboySkeletonScript`: the player, out of combat, activates the linked
+/// reference as the player, and the skeleton enters a state that ignores activation and is
+/// destroyed.
+fn skeleton() -> ObjectBuilder {
+    script("V111PipboySkeletonScript")
+        .parent("ObjectReference")
+        .function(
+            func("OnActivate")
+                .param("akActionRef", "ObjectReference")
+                .local("::player", "Actor")
+                .local("::ok", "Bool")
+                .local("::fighting", "Bool")
+                .local("::linked", "ObjectReference")
+                .global_call("Game", "GetPlayer", "::player", vec![])
+                .op(
+                    Opcode::CmpEq,
+                    [id("::ok"), id("akActionRef"), id("::player")],
+                )
+                .op(Opcode::JmpF, [id("::ok"), int(7)])
+                .method("IsInCombat", id("::player"), "::fighting", vec![])
+                .op(Opcode::JmpT, [id("::fighting"), int(5)])
+                .method(
+                    "GotoState",
+                    id("self"),
+                    "::nonevar",
+                    vec![string("hasbeentriggered")],
+                )
+                .method("GetLinkedRef", id("self"), "::linked", vec![none()])
+                .method(
+                    "Activate",
+                    id("::linked"),
+                    "::nonevar",
+                    vec![id("::player"), boolean(false)],
+                )
+                .method("SetDestroyed", id("self"), "::nonevar", vec![boolean(true)]),
+        )
+        .state(
+            "hasbeentriggered",
+            [func("OnActivate").param("akActionRef", "ObjectReference")],
+        )
+}
+
+/// The shape of `MQ102PipboyTakeFurnitureScript`: the player, out of combat, disables the
+/// linked reference.
+fn pipboy_furniture() -> ObjectBuilder {
+    script("MQ102PipboyTakeFurnitureScript")
+        .parent("ObjectReference")
+        .function(
+            func("OnActivate")
+                .param("akActionRef", "ObjectReference")
+                .local("::player", "Actor")
+                .local("::ok", "Bool")
+                .local("::fighting", "Bool")
+                .local("::linked", "ObjectReference")
+                .global_call("Game", "GetPlayer", "::player", vec![])
+                .op(
+                    Opcode::CmpEq,
+                    [id("::ok"), id("akActionRef"), id("::player")],
+                )
+                .op(Opcode::JmpF, [id("::ok"), int(5)])
+                .method("IsInCombat", id("::player"), "::fighting", vec![])
+                .op(Opcode::JmpT, [id("::fighting"), int(3)])
+                .method("GetLinkedRef", id("self"), "::linked", vec![none()])
+                .method("Disable", id("::linked"), "::nonevar", vec![boolean(false)]),
+        )
+}
+
+fn link(target: &str) -> Vec<LinkedRef> {
+    vec![LinkedRef {
+        keyword: None,
+        target: target.to_owned(),
+        target_object_type: Some("PlacedObjectBinaryOverlay".to_owned()),
+    }]
+}
+
+/// The Pip-Boy corner of `Vault111Cryo`: the skeleton linked to the furniture, the furniture linked to
+/// the enable marker, which is the enable parent of a roach and of an opposite child.
+fn pipboy_corner() -> Arc<CellScripts> {
+    Arc::new(CellScripts {
+        placements: vec![
+            placement(SKELETON, true),
+            placement(FURNITURE, true),
+            placement(MARKER, true),
+            placement(ROACH, true),
+            placement(OPPOSITE, false),
+        ],
+        scripts: HashMap::from([
+            (
+                SKELETON.to_owned(),
+                vec![attached("V111PipboySkeletonScript")],
+            ),
+            (
+                FURNITURE.to_owned(),
+                vec![attached("MQ102PipboyTakeFurnitureScript")],
+            ),
+        ]),
+        linked: HashMap::from([
+            (SKELETON.to_owned(), link(FURNITURE)),
+            (FURNITURE.to_owned(), link(MARKER)),
+        ]),
+        enable_children: Arc::new(EnableChildren::from_iter([
+            (
+                MARKER.to_owned(),
+                EnableChild {
+                    child: ROACH.to_owned(),
+                    opposite: false,
+                },
+            ),
+            (
+                MARKER.to_owned(),
+                EnableChild {
+                    child: OPPOSITE.to_owned(),
+                    opposite: true,
+                },
+            ),
+        ])),
+    })
+}
+
+fn corner_link() -> ScriptLink {
+    let mut link = link_with(base_types().add(skeleton()).add(pipboy_furniture()));
+    load(&mut link, &pipboy_corner());
+    run(&mut link);
+    link
+}
+
+#[test]
+fn activating_the_skeleton_activates_the_furniture_which_disables_the_marker_and_its_children() {
+    let mut link = corner_link();
+
+    let first = link.activate(SKELETON, Some(&player_form().identity));
+    let skeleton_ran = run(&mut link);
+    let furniture_ran = run(&mut link);
+
+    assert_eq!(first, Activation::Default);
+    assert_eq!(
+        skeleton_ran,
+        [EngineAction::DefaultActivation(FURNITURE.to_owned())]
+    );
+    assert_eq!(
+        furniture_ran,
+        [
+            EngineAction::Hide(MARKER.to_owned()),
+            EngineAction::Hide(ROACH.to_owned()),
+            EngineAction::Show(OPPOSITE.to_owned()),
+        ]
+    );
+    assert_eq!(link.stats().unwrap().errors, 0);
+}
+
+#[test]
+fn the_second_activation_of_the_skeleton_does_nothing() {
+    let mut link = corner_link();
+    link.activate(SKELETON, Some(&player_form().identity));
+    run(&mut link);
+    run(&mut link);
+
+    assert!(!link.is_scripted_target(SKELETON));
+    assert_eq!(
+        link.activate(SKELETON, Some(&player_form().identity)),
+        Activation::Inert
+    );
+    assert_eq!(run(&mut link), []);
+}
+
+#[test]
+fn someone_other_than_the_player_activating_the_skeleton_changes_nothing() {
+    let mut link = corner_link();
+    let npc = super::identity("NPC");
+
+    link.activate(SKELETON, Some(&npc));
+
+    assert_eq!(run(&mut link), []);
+    assert!(link.is_scripted_target(SKELETON));
+}
+
+#[test]
+fn a_disable_lasts_the_session_and_a_cell_loaded_before_it_comes_back_with_the_references_to_hide()
+{
+    let overlay = EnableOverlay::default();
+    let mut link = ScriptLink::new(
+        base_types()
+            .add(skeleton())
+            .add(pipboy_furniture())
+            .source(),
+        Box::new(ScriptedRandom::silent()),
+        overlay.clone(),
+        Duration::from_millis(1),
+    );
+    let corner = pipboy_corner();
+    load(&mut link, &corner);
+    run(&mut link);
+    link.activate(SKELETON, Some(&player_form().identity));
+    run(&mut link);
+    run(&mut link);
+
+    link.apply_cell_events(vec![ScriptCellEvent::Unloaded(Arc::clone(&corner))]);
+    let stale = load(&mut link, &corner);
+
+    let recorded = overlay.snapshot();
+    assert_eq!(recorded.get(MARKER), Some(&false));
+    assert_eq!(recorded.get(ROACH), Some(&false));
+    assert_eq!(recorded.get(OPPOSITE), Some(&true));
+    assert_eq!(stale, [MARKER.to_owned(), ROACH.to_owned()]);
+    assert!(link.is_inert(MARKER) && link.is_inert(ROACH) && !link.is_inert(OPPOSITE));
+}
+
+#[test]
+fn enabling_a_disabled_parent_enables_its_child_and_disables_its_opposite_child() {
+    let enabler = script("Enabler")
+        .parent("ObjectReference")
+        .function(func("OnInit").method("Enable", id("self"), "::nonevar", vec![boolean(false)]));
+    let mut link = link_with(base_types().add(enabler));
+    let corner = pipboy_corner();
+    let marker_cell = Arc::new(CellScripts {
+        placements: vec![
+            placement(MARKER, false),
+            placement(ROACH, false),
+            placement(OPPOSITE, true),
+        ],
+        scripts: HashMap::from([(MARKER.to_owned(), vec![attached("Enabler")])]),
+        enable_children: Arc::clone(&corner.enable_children),
+        ..CellScripts::default()
+    });
+    load(&mut link, &marker_cell);
+
+    assert_eq!(
+        run(&mut link),
+        [
+            EngineAction::Show(MARKER.to_owned()),
+            EngineAction::Show(ROACH.to_owned()),
+            EngineAction::Hide(OPPOSITE.to_owned()),
+        ]
+    );
+}
+
+#[test]
+fn without_script_data_nothing_attaches_and_activation_keeps_the_engine_default() {
+    let mut link = ScriptLink::off(EnableOverlay::default());
+    load(&mut link, &cell(&["R"], &[("R", "Lifecycle")]));
+
+    assert!(link.stats().is_none());
+    assert!(!link.is_scripted_target("R"));
+    assert_eq!(
+        link.activate("R", Some(&player_form().identity)),
+        Activation::Default
+    );
+    assert_eq!(run(&mut link), []);
+}
+
+const VAULT_111_CRYO: &str = "0016D8:Fallout4.esm";
+
+/// Every `ref` and `base` script of `Vault111Cryo` from the real database with the real compiled
+/// scripts: `OnInit` and `OnLoad` run, then the player activates the Pip-Boy skeleton twice.
+/// Prints the engine actions, the statistics, the unbound natives and the errors; asserts only
+/// what the data predicts. Run with `OPENFO4_INSTALL_DIR=<install> cargo test --lib
+/// real_install_pipboy_corner -- --ignored --nocapture`.
+#[test]
+#[ignore = "needs a converted installation with assets/scripts (OPENFO4_INSTALL_DIR); fails until the machine runs the game's script GotoState over ::State (F0)"]
+fn real_install_pipboy_corner_runs_the_vault_111_cryo_scripts() {
+    use crate::assets::db::test_support::installed_database;
+    use crate::assets::script_files::InstalledScripts;
+    use crate::assets::{AssetRootEnv, resolve_asset_root};
+    use crate::rendering::world_streamer::ScriptData;
+
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter("openfo4::papyrus=info")
+        .with_test_writer()
+        .try_init();
+    let root = resolve_asset_root(
+        &AssetRootEnv::from_process(),
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")),
+    )
+    .expect("set OPENFO4_INSTALL_DIR to a converted installation");
+    let db = installed_database();
+    let placed = db.get_placed_objects(VAULT_111_CRYO).unwrap();
+    let cell = ScriptData::new(&db)
+        .cell(&db, placed.iter())
+        .expect("the install has the script tables");
+    let attachments: usize = cell.scripts.values().map(Vec::len).sum();
+    println!(
+        "cell {VAULT_111_CRYO}: {} references, {} scripted, {attachments} attachments",
+        cell.placements.len(),
+        cell.scripts.len()
+    );
+    let mut link = ScriptLink::new(
+        InstalledScripts::new(&root),
+        Box::new(crate::random::SplitMix64::new(1)),
+        EnableOverlay::default(),
+        Duration::from_millis(1),
+    );
+    let tick = |link: &mut ScriptLink| {
+        let mut actions = Vec::new();
+        for _ in 0..4 {
+            actions.extend(link.tick_with_budget(0.1, &mut InstructionBudget::new(1_000_000)));
+        }
+        actions
+    };
+
+    load(&mut link, &cell);
+    let startup = tick(&mut link);
+    println!("after OnInit and OnLoad: {} actions", startup.len());
+    for action in &startup {
+        println!("  {action:?}");
+    }
+
+    let first = link.activate(SKELETON, Some(&player_form().identity));
+    let after_first = tick(&mut link);
+    println!("first activation of {SKELETON}: {first:?}");
+    for action in &after_first {
+        println!("  {action:?}");
+    }
+    let second = link.activate(SKELETON, Some(&player_form().identity));
+    let after_second = tick(&mut link);
+    println!("second activation of {SKELETON}: {second:?}");
+    for action in &after_second {
+        println!("  {action:?}");
+    }
+
+    let stats = link.stats().unwrap();
+    println!(
+        "stats: {} instances, {} live stacks, {} instructions, {} errors",
+        stats.instances, stats.stacks_alive, stats.instructions_executed, stats.errors
+    );
+    println!("unbound natives:");
+    for (name, count) in &stats.unbound_natives {
+        println!("  {name}: {count}");
+    }
+
+    assert!(after_first.contains(&EngineAction::DefaultActivation(FURNITURE.to_owned())));
+    assert!(after_first.contains(&EngineAction::Hide(MARKER.to_owned())));
+    let touches_corner = |action: &EngineAction| {
+        matches!(action,
+            EngineAction::DefaultActivation(key) | EngineAction::Hide(key) | EngineAction::Show(key)
+                if [SKELETON, FURNITURE, MARKER].contains(&key.as_str()))
+    };
+    assert_eq!(second, Activation::Inert);
+    assert!(!after_second.iter().any(touches_corner), "{after_second:?}");
+}

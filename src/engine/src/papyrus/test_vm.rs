@@ -46,7 +46,7 @@ impl Scripts {
         self
     }
 
-    fn source(self) -> impl Fn(&str) -> Option<Vec<u8>> + 'static {
+    pub fn source(self) -> impl Fn(&str) -> Option<Vec<u8>> + Send + 'static {
         move |name: &str| self.files.get(&name.to_ascii_lowercase()).cloned()
     }
 }

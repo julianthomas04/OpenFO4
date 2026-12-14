@@ -7,6 +7,7 @@ pub mod animated_objects;
 mod animation_audio;
 #[cfg(test)]
 mod attack_p5_quest_texts;
+mod auto_activate;
 mod auto_anim;
 mod auto_character;
 pub mod boot;
@@ -91,6 +92,7 @@ pub(crate) mod row_pose;
 pub(crate) mod safe_rect;
 pub mod scene_copy;
 pub mod scene_overrides;
+mod script_link;
 pub mod shaders;
 pub mod shadows;
 pub mod shot;
@@ -236,10 +238,11 @@ use crate::startup::{StartupError, StartupTimer};
 use crate::utils;
 use crate::video::{MenuVideo, VideoCommand, VideoError};
 use crate::water_world::{Scope as WaterScope, SharedWaterWorld, WaterWorld, physics_query};
-use activation::{Activation, TeleportRefusal, teleport_gate};
+use activation::{TeleportRefusal, teleport_gate};
 use addon_nodes::AddonFx;
 use animated_objects::AnimatedObjects;
 use animation_audio::{load_animation_sounds, play_player_sounds};
+use auto_activate::AutoActivate;
 use auto_anim::AutoAnim;
 use auto_character::AutoCharacters;
 use boot::{BootParts, GpuContext, StartupInputs, StateInputs};
@@ -834,9 +837,8 @@ pub struct State {
     /// activation dispatch (both interior and worldspace branches, and the round
     /// trip) be exercised in headless/automated runs where OS input can't be
     /// injected into the window.
-    auto_activate: Vec<String>,
-    auto_idx: usize,
-    auto_cooldown: u32,
+    /// Dev override (`OPENFO4_AUTO_ACTIVATE`): references activated without keyboard input.
+    auto_activate: AutoActivate,
     /// Dev override (`OPENFO4_AUTO_WALK_IN="ref1,ref2,..."`): walk the player into the listed
     /// walk-in doors so the real detector fires.
     walk_in_hook: WalkInDevHook,
@@ -850,6 +852,8 @@ pub struct State {
     ragdoll_objects: RagdollObjects,
     /// Dev override (`OPENFO4_AUTO_ANIM="ref1,ref2,..."`): toggle those objects' animations.
     auto_anim: AutoAnim,
+    /// The Papyrus virtual machine and the scripted references it runs.
+    scripts: script_link::ScriptLink,
     /// Dev override (`OPENFO4_AUTO_CHARACTER`): spawn skinned characters playing given clips.
     auto_characters: AutoCharacters,
     reveal_texture_check: RevealTextureCheck,
@@ -1298,11 +1302,15 @@ impl State {
 
     /// What the ref is to the pick: the one place that tells a door, an item and a solid apart,
     /// for the ball and for `aim_target_of` alike.
+    /// A destroyed or disabled reference is never activated; a scripted one always may be, even
+    /// without a default action of the engine's.
     fn pick_class_of(&self, ref_id: &str) -> PickClass {
-        grab_input::pick_class(
-            activation::resolve(ref_id, &self.teleports, &self.animated_objects).is_some(),
-            || self.streamer.world_item(refr_entity_id(ref_id)).is_some(),
-        )
+        let activatable = !self.scripts.is_inert(ref_id)
+            && (activation::resolve(ref_id, &self.teleports, &self.animated_objects).is_some()
+                || self.scripts.is_scripted_target(ref_id));
+        grab_input::pick_class(activatable, || {
+            self.streamer.world_item(refr_entity_id(ref_id)).is_some()
+        })
     }
 
     /// The rollover of the placed item aimed at, none when its base has no catalog entry.
@@ -1365,24 +1373,48 @@ impl State {
         Ok(())
     }
 
-    /// E-press: queues the aimed load door's teleport or toggles the aimed animated object.
+    /// Carries out the `OPENFO4_AUTO_ACTIVATE` step due this frame: a load door teleports, any
+    /// other resident reference is activated as the player would with E. A step whose door
+    /// refuses for now (loading, teleport pending) or whose reference is not resident yet stays
+    /// due.
+    fn drive_auto_activate(&mut self, dt: f32) {
+        let spawned = self.sim.player_eye().is_some();
+        let Some((index, step)) = self.auto_activate.due(dt, spawned) else {
+            return;
+        };
+        let reference = step.reference.clone();
+        if self.teleports.contains_key(&reference) {
+            match self.queue_teleport(&reference) {
+                Ok(()) => {
+                    tracing::info!("OPENFO4_AUTO_ACTIVATE[{index}]: {reference}");
+                    self.auto_activate.consume();
+                }
+                Err(refusal) => {
+                    tracing::debug!("OPENFO4_AUTO_ACTIVATE: {reference} deferred: {refusal}");
+                }
+            }
+            return;
+        }
+        let resident = self.scripts.is_resident(&reference)
+            || self.animated_objects.contains(refr_entity_id(&reference));
+        if resident {
+            tracing::info!("OPENFO4_AUTO_ACTIVATE[{index}]: activate {reference}");
+            self.player_activates(&reference);
+            self.auto_activate.consume();
+        } else if self.auto_activate.first_wait() {
+            tracing::info!(
+                "OPENFO4_AUTO_ACTIVATE[{index}]: {reference} is not resident; waiting for it"
+            );
+        }
+    }
+
+    /// E-press: the aimed reference's scripts hear of it, and unless they blocked it the aimed
+    /// load door teleports or the aimed animated object toggles.
     fn activate_aimed(&mut self) {
         let Some(ref_id) = self.aimed_ref() else {
             return;
         };
-        match activation::resolve(&ref_id, &self.teleports, &self.animated_objects) {
-            Some(Activation::Teleport) => {
-                if let Err(refusal) = self.queue_teleport(&ref_id) {
-                    tracing::debug!("activation of {ref_id} refused: {refusal}");
-                }
-            }
-            Some(Activation::Animate(entity)) => {
-                if let Err(error) = self.animated_objects.toggle(entity) {
-                    tracing::warn!("activation: {error}");
-                }
-            }
-            None => {}
-        }
+        self.player_activates(&ref_id);
     }
 
     fn carry_context(&self) -> CarryContext {
@@ -2307,6 +2339,18 @@ impl State {
             preview: LoadScreenPreview::default(),
         };
         let pick = settings.pick;
+        let scripts = if streamer.scripts_available() {
+            script_link::ScriptLink::new(
+                crate::assets::script_files::InstalledScripts::new(Path::new(
+                    asset_server.asset_location(),
+                )),
+                Box::new(crate::random::SplitMix64::new(seed_from_clock())),
+                streamer.enable_overlay(),
+                settings.script_budget,
+            )
+        } else {
+            script_link::ScriptLink::off(streamer.enable_overlay())
+        };
         Ok(Box::new(Self {
             surface,
             device,
@@ -2408,16 +2452,7 @@ impl State {
             aim_trace: aim_log::AimTrace::default(),
             walk_in,
             pending_teleport: spawn_target,
-            auto_activate: std::env::var("OPENFO4_AUTO_ACTIVATE")
-                .ok()
-                .map_or_default(|s| {
-                    s.split(',')
-                        .map(|x| x.trim().to_string())
-                        .filter(|x| !x.is_empty())
-                        .collect()
-                }),
-            auto_idx: 0,
-            auto_cooldown: 0,
+            auto_activate: AutoActivate::from_env(AUTO_ACTIVATE_COOLDOWN_FRAMES),
             walk_in_hook: WalkInDevHook::from_list(
                 &std::env::var("OPENFO4_AUTO_WALK_IN").unwrap_or_default(),
                 AUTO_ACTIVATE_COOLDOWN_FRAMES,
@@ -2427,6 +2462,7 @@ impl State {
             animated_objects: AnimatedObjects::default(),
             ragdoll_objects: RagdollObjects::default(),
             auto_anim: AutoAnim::from_env(),
+            scripts,
             auto_characters: AutoCharacters::from_env(),
             reveal_texture_check: RevealTextureCheck::default(),
             sim,
@@ -3728,6 +3764,8 @@ impl State {
                                 }
                             });
 
+                        script_link::scripts_section(ui, &self.scripts);
+
                         egui::CollapsingHeader::new("Navmesh")
                             .default_open(false)
                             .show(ui, |ui| {
@@ -4331,35 +4369,7 @@ impl State {
             }
         }
 
-        // Dev override: teleport through OPENFO4_AUTO_ACTIVATE's door sequence, one
-        // hop per readiness window (player spawned + a cooldown). Drives the
-        // activation dispatch directly by ref where OS input can't be injected;
-        // the raycast path itself is covered by the is_interactible readout.
-        if self.auto_idx < self.auto_activate.len() {
-            if self.auto_cooldown > 0 {
-                self.auto_cooldown -= 1;
-            } else if self.sim.player_eye().is_some() {
-                let r = self.auto_activate[self.auto_idx].clone();
-                let hop_consumed = match self.queue_teleport(&r) {
-                    Ok(()) => {
-                        tracing::info!("OPENFO4_AUTO_ACTIVATE[{}]: {r}", self.auto_idx);
-                        true
-                    }
-                    Err(refusal @ TeleportRefusal::UnknownSource(_)) => {
-                        tracing::warn!("OPENFO4_AUTO_ACTIVATE: {refusal}");
-                        true
-                    }
-                    Err(refusal) => {
-                        tracing::debug!("OPENFO4_AUTO_ACTIVATE: {r} deferred: {refusal}");
-                        false
-                    }
-                };
-                if hop_consumed {
-                    self.auto_idx += 1;
-                    self.auto_cooldown = AUTO_ACTIVATE_COOLDOWN_FRAMES;
-                }
-            }
-        }
+        self.drive_auto_activate(dt);
 
         self.tick_walk_in_hook();
 
@@ -4416,6 +4426,7 @@ impl State {
         self.sync_load_screen(dt);
 
         self.tick_animated_objects(world_dt);
+        self.tick_scripts(world_dt);
 
         let sim_tick_span = tracing::info_span!("sim_tick").entered();
         if self.freeze_camera {
@@ -4508,7 +4519,9 @@ impl State {
         } else {
             self.item_prompt_cache.clear();
             self.door_prompts.prompt_for(
-                aimed_ref.as_deref(),
+                aimed_ref
+                    .as_deref()
+                    .filter(|ref_id| !self.scripts.hides_activate_text(ref_id)),
                 |ref_id| self.teleports.contains_key(ref_id),
                 |ref_id| self.animated_objects.door(refr_entity_id(ref_id)),
             )

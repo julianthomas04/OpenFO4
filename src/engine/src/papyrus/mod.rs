@@ -25,7 +25,7 @@ mod scheduler;
 #[cfg(test)]
 pub(crate) mod test_pex;
 #[cfg(test)]
-mod test_vm;
+pub(crate) mod test_vm;
 mod types;
 pub mod value;
 mod vm;

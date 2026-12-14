@@ -1,0 +1,92 @@
+//! Where the frame meets the scripts: the per-frame tick, activation and the engine actions
+//! script effects turn into.
+
+use std::sync::Arc;
+
+use super::{Activation, EngineAction, LOG_TARGET, player_form};
+use crate::papyrus::HostIdentity;
+use crate::rendering::State;
+use crate::rendering::activation::{self, Activation as DefaultAction};
+use crate::rendering::world_streamer::HideRefError;
+use crate::sim::refr_entity_id;
+use crate::utils::warn_once;
+
+impl State {
+    /// Follows scripted references in and out of the world, runs the scripts for `world_dt`
+    /// within the frame's budget and carries out what they asked for. Script errors are logged
+    /// by the machine and never end the frame.
+    pub(in crate::rendering) fn tick_scripts(&mut self, world_dt: f32) {
+        let stale = self
+            .scripts
+            .apply_cell_events(self.streamer.take_script_events());
+        for key in stale {
+            self.hide_reference(&key);
+        }
+        let actions = self.scripts.tick(world_dt);
+        for action in actions {
+            self.apply_engine_action(action);
+        }
+    }
+
+    /// The player activates `key` (E on the aimed reference, or the dev hook).
+    pub(in crate::rendering) fn player_activates(&mut self, key: &str) {
+        self.activate_reference(key, Some(&player_form().identity));
+    }
+
+    /// The scripts of `key` hear of the activation and, unless they blocked it or the reference
+    /// is destroyed or disabled, the engine runs its default activation.
+    fn activate_reference(&mut self, key: &str, activator: Option<&HostIdentity>) {
+        if self.scripts.activate(key, activator) == Activation::Default {
+            self.default_activation(key);
+        }
+    }
+
+    /// The engine's own activation: a load door teleports, an animated object toggles its clip;
+    /// anything else has none.
+    pub(in crate::rendering) fn default_activation(&mut self, key: &str) {
+        match activation::resolve(key, &self.teleports, &self.animated_objects) {
+            Some(DefaultAction::Teleport) => {
+                if let Err(refusal) = self.queue_teleport(key) {
+                    tracing::debug!("activation of {key} refused: {refusal}");
+                }
+            }
+            Some(DefaultAction::Animate(entity)) => {
+                if let Err(error) = self.animated_objects.toggle(entity) {
+                    tracing::warn!("activation: {error}");
+                }
+            }
+            None => {}
+        }
+    }
+
+    fn apply_engine_action(&mut self, action: EngineAction) {
+        match action {
+            EngineAction::Message(text) => self.hud.show_message(Arc::from(text)),
+            EngineAction::PlayAnimation { reference, clip } => {
+                if let Err(error) = self
+                    .animated_objects
+                    .play_named(refr_entity_id(&reference), &clip)
+                {
+                    warn_once(&format!("papyrus-play:{reference}:{clip}"), || {
+                        format!("PlayAnimation({clip:?}) on {reference} plays nothing: {error}")
+                    });
+                }
+            }
+            EngineAction::Hide(key) => self.hide_reference(&key),
+            EngineAction::Show(key) => tracing::info!(
+                target: LOG_TARGET,
+                "enable {key}: drawn again when its cell loads again (a drawn cell cannot add it)"
+            ),
+            EngineAction::DefaultActivation(key) => self.default_activation(&key),
+        }
+    }
+
+    fn hide_reference(&mut self, key: &str) {
+        match self.streamer.hide_placed_ref(refr_entity_id(key)) {
+            Ok(()) => tracing::info!(target: LOG_TARGET, "disable {key}: hidden"),
+            Err(error @ HideRefError::NotTracked(_)) => {
+                tracing::debug!(target: LOG_TARGET, "disable {key}: {error}");
+            }
+        }
+    }
+}

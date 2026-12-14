@@ -2,6 +2,7 @@
 //! before the window opens, so a missing or invalid setting stops the engine at startup.
 
 use std::path::Path;
+use std::time::Duration;
 
 use crate::assets::ini::{GameIni, IniError, IniKey};
 use crate::assets::layout;
@@ -16,6 +17,7 @@ use crate::rendering::pick_settings::PickSettings;
 use crate::rendering::pipboy_key::PipboyKeySettings;
 use crate::rendering::post::depth_of_field::BokehGate;
 use crate::rendering::post::night_sky::SunSizes;
+use crate::rendering::script_link::update_budget;
 use crate::rendering::shadows::lamps::LampShadowConfig;
 use crate::rendering::shadows::settings::ShadowConfig;
 use crate::rendering::texture_streaming::TextureStreamingConfig;
@@ -89,6 +91,8 @@ pub struct GameSettings {
     pub mouse_look: MouseLookSettings,
     /// How long Tab may stay down and still open the Pip-Boy.
     pub pipboy_key: PipboyKeySettings,
+    /// How long the scripts may run per frame.
+    pub script_budget: Duration,
 }
 
 impl GameSettings {
@@ -135,6 +139,7 @@ impl GameSettings {
             pick: PickSettings::from_ini(ini)?,
             mouse_look: MouseLookSettings::from_ini(ini)?,
             pipboy_key: PipboyKeySettings::from_ini(ini)?,
+            script_budget: update_budget(ini)?,
         })
     }
 }
