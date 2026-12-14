@@ -1693,7 +1693,7 @@ proptest::proptest! {
             .iter()
             .enumerate()
             .all(|(index, event)| *event == message(if index % 2 == 0 { "OnLoad" } else { "OnUnload" }));
-        proptest::prop_assert!(alternates && lifecycle.len() % 2 == 0, "{:?} from {:?}", lifecycle, steps);
+        proptest::prop_assert!(alternates && lifecycle.len().is_multiple_of(2), "{:?} from {:?}", lifecycle, steps);
     }
 }
 
@@ -1753,4 +1753,21 @@ fn scripts_read_ahead_behind_a_script_the_machine_knew_never_stop_later_read_ahe
         before,
         "Lifecycle was read on the frame thread"
     );
+}
+
+/// What the script data thread reads at start-up is all the machine reads when it starts.
+#[test]
+fn the_reference_base_types_read_ahead_at_start_up_leave_the_machine_start_nothing_to_read() {
+    use crate::assets::script_files::{REFERENCE_SCRIPTS, ScriptPrefetch};
+    let prefetch = Arc::new(ScriptPrefetch::new(base_types().source()));
+    prefetch.read_ahead(REFERENCE_SCRIPTS, 0);
+
+    let _link = started(ScriptLink::new(
+        Arc::clone(&prefetch),
+        Box::new(ScriptedRandom::silent()),
+        enables(),
+        Duration::from_millis(1),
+    ));
+
+    assert_eq!(prefetch.reads_on_demand(), 0);
 }

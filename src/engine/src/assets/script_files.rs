@@ -118,6 +118,13 @@ enum Entry {
     Taken,
 }
 
+/// What the machine gets from the read-ahead for a script.
+enum Taken {
+    /// Its bytes, `None` for a script without a compiled file.
+    ReadAhead(Option<Vec<u8>>),
+    NotReadAhead,
+}
+
 /// What the read-ahead does with a script it reaches.
 enum Step {
     Skip,
@@ -237,14 +244,14 @@ impl ReadAhead {
         }
     }
 
-    /// The machine takes `lowered`: its bytes when they wait, else `None` (it reads them itself).
-    fn take(&mut self, lowered: &str) -> Option<Option<Vec<u8>>> {
+    /// The machine takes `lowered`: what the read-ahead read of it, if anything.
+    fn take(&mut self, lowered: &str) -> Taken {
         match self.scripts.insert(lowered.to_owned(), Entry::Taken) {
             Some(Entry::Waiting { bytes, .. }) => {
                 self.waiting_bytes -= bytes.as_ref().map_or(0, Vec::len);
-                Some(bytes)
+                Taken::ReadAhead(bytes)
             }
-            Some(Entry::Reading | Entry::Taken) | None => None,
+            Some(Entry::Reading | Entry::Taken) | None => Taken::NotReadAhead,
         }
     }
 }
@@ -262,8 +269,8 @@ fn outline_of(name: &str, bytes: &[u8]) -> Option<ScriptOutline> {
 
 impl<S: ScriptSource> ScriptSource for Arc<ScriptPrefetch<S>> {
     fn load(&self, name: &str) -> Option<Vec<u8>> {
-        let waiting = self.lock().take(&name.to_ascii_lowercase());
-        if let Some(bytes) = waiting {
+        let taken = self.lock().take(&name.to_ascii_lowercase());
+        if let Taken::ReadAhead(bytes) = taken {
             return bytes;
         }
         self.reads_on_demand.fetch_add(1, Ordering::Relaxed);
