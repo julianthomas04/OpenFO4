@@ -249,6 +249,9 @@ pub struct SimWorld {
     steps_last_tick: u32,
     warned_substep_clamp: bool,
     pipboy: pipboy::PipBoyModel,
+    /// A start-up request to place the player-set marker at this Bethesda world `(x, y)`, carried
+    /// out once the player stands in the world.
+    pending_player_marker: Option<(f32, f32)>,
     /// How far a location marker may be to show on the compass, in game units.
     compass_location_range_units: Option<f32>,
     /// Z rotation in degrees of the `NorthMarker` of the interior the player is in; 0 without one.
@@ -287,6 +290,7 @@ impl SimWorld {
             steps_last_tick: 0,
             warned_substep_clamp: false,
             pipboy: pipboy::PipBoyModel::new(Arc::default()),
+            pending_player_marker: None,
             compass_location_range_units: None,
             interior_north_rotation_degrees: 0.0,
             world_clock,
@@ -706,6 +710,7 @@ impl SimWorld {
     /// per-command spans are `trace` level: see them with
     /// `RUST_LOG=openfo4=trace OPENFO4_LOG_SPANS=1`.
     pub fn tick(&mut self, frame_dt: f32) {
+        self.place_pending_player_marker();
         if self.pipboy.open {
             self.accumulator = 0.0;
             self.steps_last_tick = 0;
@@ -952,6 +957,29 @@ impl SimWorld {
         discovery: pipboy::MarkerDiscoveryStart,
     ) {
         self.pipboy = pipboy::PipBoyModel::with_marker_discovery(catalog, discovery);
+    }
+
+    /// Asks for the player-set marker to be placed at the Bethesda world position `(x, y)` (game
+    /// units) as soon as the player has spawned, through the action the Pip-Boy map places it with.
+    /// Like the map, the marker takes the player's height at that moment.
+    pub fn set_start_player_marker(&mut self, x: f32, y: f32) {
+        self.pending_player_marker = Some((x, y));
+    }
+
+    fn place_pending_player_marker(&mut self) {
+        let Some((x, y)) = self.pending_player_marker else {
+            return;
+        };
+        let Some(body) = self.player_body() else {
+            return;
+        };
+        self.pending_player_marker = None;
+        let ground = crate::bethesda_space::position_to_engine(x, y, 0.0);
+        self.apply_pipboy(pipboy::PipBoyAction::PlaceCustomMarker(Vec3::new(
+            ground.x,
+            body.feet.y,
+            ground.z,
+        )));
     }
 
     /// Installs the distance, in game units, within which location markers show on the compass.
@@ -2869,7 +2897,7 @@ mod item_pickup_tests {
 #[cfg(test)]
 mod compass_marker_tests {
     use super::pipboy::{MapMarker, MarkerDiscoveryStart, PipBoyCatalog, WorldMap};
-    use super::test_world::{SPAWN_AT, spawned_at, world_with};
+    use super::test_world::{SPAWN_AT, spawned_at, tick, world_with};
     use super::*;
     use crate::bethesda_space::position_to_engine;
 
@@ -2917,6 +2945,26 @@ mod compass_marker_tests {
                 discovered: false
             }
         );
+    }
+
+    #[test]
+    fn a_start_up_player_marker_is_placed_once_the_player_stands_and_shows_on_the_compass() {
+        let mut sim = world_with(&[]);
+        sim.set_start_player_marker(0.0, 3000.0);
+        sim.tick(0.0);
+        assert_eq!(sim.hud_snapshot().compass.markers, Vec::new());
+        sim.apply(SimCommand::SpawnPlayer { pos: SPAWN_AT });
+        tick(&mut sim, 2);
+        sim.tick(0.0);
+        let feet = sim.player_body().unwrap().feet;
+        let target = position_to_engine(0.0, 3000.0, 0.0);
+        assert_eq!(
+            sim.pipboy.custom_marker,
+            Some(Vec3::new(target.x, feet.y, target.z))
+        );
+        let markers = sim.hud_snapshot().compass.markers;
+        assert_eq!(markers.len(), 1);
+        assert_eq!(markers[0].kind, CompassMarkerKind::PlayerSet);
     }
 
     #[test]

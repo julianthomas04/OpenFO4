@@ -59,6 +59,7 @@ use crate::ui_layout::{KeyGroup, TranslateKey, UiLayout, UiLayoutError};
 const OPEN_ENV: &str = "OPENFO4_PIPBOY_OPEN";
 const SELECT_ENV: &str = "OPENFO4_PIPBOY_SELECT";
 const MARKER_DISCOVERY_ENV: &str = "OPENFO4_MAP_MARKERS";
+const PLAYER_MARKER_ENV: &str = "OPENFO4_PLAYER_MARKER";
 const LAYER_NAME: &str = "pipboy";
 const HINT_LAYER_NAME: &str = "pipboy-hints";
 
@@ -96,6 +97,29 @@ fn parse_marker_discovery(text: &str) -> anyhow::Result<MarkerDiscoveryStart> {
     MarkerDiscoveryStart::parse(text).ok_or_else(|| {
         anyhow::anyhow!("{MARKER_DISCOVERY_ENV}: '{text}' is neither 'all' nor 'authored'")
     })
+}
+
+/// Where the player-set map marker starts: `OPENFO4_PLAYER_MARKER=x,y`, Bethesda world units in the
+/// starting exterior worldspace; unset places none. The marker is placed once the player has
+/// spawned, through the action the map places one with, so the map and the compass show it. Like
+/// the map's placement it takes the player's height, so there is no z to give.
+pub fn player_marker_from_env() -> anyhow::Result<Option<(f32, f32)>> {
+    crate::utils::optional_env_var(PLAYER_MARKER_ENV)
+        .map(|text| parse_player_marker(&text))
+        .transpose()
+}
+
+fn parse_player_marker(text: &str) -> anyhow::Result<(f32, f32)> {
+    let invalid = || anyhow::anyhow!("{PLAYER_MARKER_ENV}: '{text}' is not 'x,y' in game units");
+    let (x, y) = text.split_once(',').ok_or_else(invalid)?;
+    let parse = |part: &str| {
+        part.trim()
+            .parse::<f32>()
+            .ok()
+            .filter(|value| value.is_finite())
+            .ok_or_else(invalid)
+    };
+    Ok((parse(x)?, parse(y)?))
 }
 
 pub(crate) static SET_TEXT: SetTextKeys = SetTextKeys::new("PipboyMenu");
