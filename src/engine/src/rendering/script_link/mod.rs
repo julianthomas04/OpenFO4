@@ -318,9 +318,10 @@ impl ScriptLink {
         self.world.is_destroyed(key) || !self.world.is_enabled(key)
     }
 
-    /// A script blocked activation and asked to hide the activation text.
-    pub(crate) fn hides_activate_text(&self, key: &str) -> bool {
-        self.world.blocked(key) == Some(true)
+    /// Whether the activation prompt of `key` shows: not when a script blocked activation and
+    /// asked to hide the text, nor for a destroyed or disabled reference.
+    pub(crate) fn shows_prompt(&self, key: &str) -> bool {
+        self.world.blocked(key) != Some(true) && !self.is_inert(key)
     }
 
     /// The player or a script activates `key`: tells the reference's scripts (`OnActivate` with

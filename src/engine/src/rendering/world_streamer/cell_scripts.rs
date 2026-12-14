@@ -1,7 +1,7 @@
 //! The script data of a full-detail cell, read on the cell worker with the rest of the cell, and
 //! the enable state scripts gave references this session, which every later cell load honours.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, OnceLock, RwLock};
 
@@ -10,7 +10,6 @@ use crate::assets::db::placed_objects::PlacedObject;
 use crate::assets::db::scripts::{AttachedScript, EnableChildren, LinkedRef, ScriptOwner};
 use crate::assets::script_files::{InstalledScripts, ScriptPrefetch};
 use crate::papyrus::LOG_TARGET;
-use crate::sim::{EntityId, refr_entity_id};
 
 /// The `placed_objects.object_type` prefix of placed actors.
 const PLACED_NPC_PREFIX: &str = "PlacedNpc";
@@ -61,29 +60,6 @@ pub(crate) struct CellScripts {
     pub linked: HashMap<String, Vec<LinkedRef>>,
     /// Every enable-parent relation of the world; one shared copy.
     pub enable_children: Arc<EnableChildren>,
-}
-
-impl CellScripts {
-    /// The references whose rows must be hideable: those with scripts, those with an enable
-    /// parent and the targets of linked references, which is what scripts enable and disable.
-    pub(crate) fn hideable_entities(&self) -> HashSet<EntityId> {
-        let scripted = self.scripts.keys().map(String::as_str);
-        let linked = self
-            .linked
-            .values()
-            .flatten()
-            .map(|link| link.target.as_str());
-        let children = self
-            .placements
-            .iter()
-            .map(|placement| placement.key.as_str())
-            .filter(|key| self.enable_children.has_parent(key));
-        scripted
-            .chain(linked)
-            .chain(children)
-            .map(refr_entity_id)
-            .collect()
-    }
 }
 
 /// A scripted reference's cell came into the world or left it.

@@ -4537,7 +4537,7 @@ impl State {
             self.door_prompts.prompt_for(
                 aimed_ref
                     .as_deref()
-                    .filter(|ref_id| !self.scripts.hides_activate_text(ref_id)),
+                    .filter(|ref_id| self.scripts.shows_prompt(ref_id)),
                 |ref_id| self.teleports.contains_key(ref_id),
                 |ref_id| self.animated_objects.door(refr_entity_id(ref_id)),
             )

@@ -332,7 +332,7 @@ fn a_blocked_reference_skips_the_default_action_but_its_scripts_still_hear_of_it
         link.is_scripted_target(LEVER),
         "a blocked reference stays aimable"
     );
-    assert!(!link.hides_activate_text(LEVER));
+    assert!(link.shows_prompt(LEVER));
 }
 
 #[test]
@@ -509,6 +509,18 @@ fn activating_the_skeleton_activates_the_furniture_which_disables_the_marker_and
         ]
     );
     assert_eq!(link.stats().unwrap().errors, 0);
+}
+
+#[test]
+fn a_destroyed_or_disabled_reference_shows_no_prompt() {
+    let mut link = corner_link();
+    link.activate(SKELETON, Some(&player_form().identity));
+    run(&mut link);
+    run(&mut link);
+
+    assert!(!link.shows_prompt(SKELETON), "destroyed");
+    assert!(!link.shows_prompt(MARKER), "disabled");
+    assert!(link.shows_prompt(FURNITURE));
 }
 
 #[test]
@@ -1043,36 +1055,6 @@ fn a_reference_enabled_while_its_cell_is_drawn_gets_onload_and_later_its_onunloa
         [EngineAction::Show("R".to_owned()), message("OnLoad")]
     );
     assert_eq!(unloaded, [message("OnUnload")]);
-}
-
-/// `ObjectReference Property X Auto` then `X.Disable()` is the common shape (1,429 Disable calls
-/// in the game's scripts); 827 object properties of placed-reference scripts name placed
-/// references. Their rows are not tracked, so `hide_placed_ref` cannot hide them while drawn.
-#[test]
-#[ignore = "attack: E1 references named by object properties are not hideable"]
-fn a_reference_named_by_an_object_property_of_a_script_is_hideable() {
-    let cell = CellScripts {
-        placements: vec![placement("S", true), placement("X", true)],
-        scripts: HashMap::from([(
-            "S".to_owned(),
-            vec![AttachedScript {
-                name: "Disabler".to_owned(),
-                properties: vec![PropertyInput {
-                    name: "Target".to_owned(),
-                    value: crate::papyrus::PropertyValue::Object {
-                        form: "X".to_owned(),
-                        alias: None,
-                    },
-                }],
-            }],
-        )]),
-        ..CellScripts::default()
-    };
-
-    assert!(
-        cell.hideable_entities()
-            .contains(&crate::sim::refr_entity_id("X"))
-    );
 }
 
 /// Entering the start cell attaches its scripted references over several frames, each within the

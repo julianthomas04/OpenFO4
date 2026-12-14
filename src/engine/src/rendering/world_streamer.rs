@@ -107,6 +107,7 @@ pub(crate) use cell_scripts::ScriptData;
 #[cfg(test)]
 pub(crate) use cell_scripts::ScriptPlacement;
 pub(crate) use cell_scripts::{CellScripts, EnableOverlay, ScriptCellEvent, native_type_of};
+pub(crate) use script_visibility::VisibilityError;
 mod effect_shapes;
 pub(crate) use effect_shapes::{AddonAttachment, AttachmentKey};
 use effect_shapes::{
@@ -129,6 +130,7 @@ pub(crate) use physics_prebake::{PrebakeProgress, prebake_install};
 mod placeholders;
 mod ref_model;
 mod row_poses;
+mod script_visibility;
 mod weapons;
 mod world_edits;
 use load_pacing::{IntegrationProgress, LoadFrameMeter, integration_must_stop};
@@ -676,11 +678,10 @@ struct PreparedMeshGroup {
     /// The mesh's sidecar describes a ragdoll: its rows are tracked per entity
     /// so the skinned replacement can hide and restore them.
     ragdoll: bool,
-    /// A placement scripts may disable: its rows are tracked per entity so they can be hidden.
-    hideable: bool,
-    /// Per-transform REFR entity id (parallel to `transforms`), populated only
-    /// when `dynamic` or the mesh is an animated model (empty otherwise). Keys
-    /// the dynamic-instance row map so a pose maps back to its instance slots.
+    /// Per-transform REFR entity id (parallel to `transforms`) of a full-detail cell, empty for
+    /// LOD cells. Keys the rows of every reference (`CellResources::ref_rows`) and, for
+    /// dynamic, ragdoll and animated meshes, the dynamic-instance row map so a pose maps back to
+    /// its instance slots.
     entities: Vec<Option<EntityId>>,
 }
 
@@ -1047,12 +1048,11 @@ struct CellResources {
     /// The script data of a full-detail cell, handed to the scripts when the cell is drawn and
     /// taken back when it leaves.
     scripts: Option<Arc<CellScripts>>,
-}
-
-#[derive(Debug, thiserror::Error, PartialEq, Eq)]
-pub(crate) enum HideRefError {
-    #[error("{0:?} has no tracked rows in a drawn cell; it stays drawn until its cell loads again")]
-    NotTracked(EntityId),
+    /// The instance rows of every placed reference of a full-detail cell, by entity, so scripts
+    /// can hide and show any of them.
+    ref_rows: HashMap<EntityId, Vec<script_visibility::RowSlot>>,
+    /// The references scripts hid while the cell is drawn, with what showing them puts back.
+    hidden: HashMap<EntityId, script_visibility::HiddenRef>,
 }
 
 /// Per-frame time budget for releasing cells that left the rings.
@@ -1351,6 +1351,8 @@ pub struct WorldStreamer {
     pose_run: Vec<GpuInstance>,
     /// Items taken out of the world whose rows `apply_pending_hides` has not hidden yet.
     pending_hides: PendingHides,
+    /// References scripts hid or showed whose slab rows `apply_pending_hides` has not written yet.
+    slot_writes: Vec<script_visibility::SlotWrite>,
     /// Allocates the reference keys of dropped items.
     runtime_ref_keys: RuntimeRefKeys,
     /// Dropped items whose payload the workers are building, by entity.
@@ -1579,6 +1581,7 @@ impl WorldStreamer {
             pose_order: Vec::new(),
             pose_run: Vec::new(),
             pending_hides: PendingHides::default(),
+            slot_writes: Vec::new(),
             runtime_ref_keys: RuntimeRefKeys::new(),
             pending_drops: HashMap::new(),
             buffered_runtime: VecDeque::new(),
@@ -2540,9 +2543,9 @@ impl WorldStreamer {
             }
         }
         Self::add_cell_grass(&mut res, &result.grass, &result.grass_models, targets);
-        // Index the dynamic REFRs now: their bodies simulate while the cell is staged, and the
-        // pose readback keeps its rows where the bodies are by the time it is drawn.
-        for entity in res.dynamic_instances.keys() {
+        // Index the REFRs now: dynamic bodies simulate while the cell is staged, and the pose
+        // readback keeps their rows where the bodies are by the time it is drawn.
+        for entity in res.ref_rows.keys() {
             self.entity_cell.insert(*entity, grid);
         }
         let spawn = DeferredSpawn {
@@ -2800,7 +2803,7 @@ impl WorldStreamer {
     /// so it holds no slab ranges or navigation meshes and is not in the tallies.
     fn drop_staged(&mut self, res: &CellResources, targets: &mut StreamTargets) {
         self.demand_stale = true;
-        for entity in res.dynamic_instances.keys() {
+        for entity in res.ref_rows.keys() {
             self.entity_cell.remove(entity);
         }
         if res.has_grass {
@@ -2880,41 +2883,6 @@ impl WorldStreamer {
             at: item.position,
         });
         Ok(item)
-    }
-
-    /// Hides a placed reference a script disabled: its rows collapse like a taken item's (see
-    /// `apply_pending_hides`), a later registration of its cell builds no body for it, and an
-    /// item stops being one. Only references whose rows are tracked can be hidden while drawn:
-    /// moving, animated, ragdoll and hideable ones (`CellScripts::hideable_entities`); every
-    /// later load of the cell leaves a disabled reference out (`EnableOverlay`).
-    pub(crate) fn hide_placed_ref(&mut self, entity: EntityId) -> Result<(), HideRefError> {
-        let grid = *self
-            .entity_cell
-            .get(&entity)
-            .ok_or(HideRefError::NotTracked(entity))?;
-        let res = self
-            .full_cell_mut(grid)
-            .ok_or(HideRefError::NotTracked(entity))?;
-        let at = res
-            .dynamic_instances
-            .get(&entity)
-            .and_then(|rows| rows.first())
-            .map(|row| {
-                let transform =
-                    res.object_groups[row.group_idx].instances[row.instance_idx].transform;
-                Vec3::new(transform[3][0], transform[3][1], transform[3][2])
-            })
-            .ok_or(HideRefError::NotTracked(entity))?;
-        res.items.remove(&entity);
-        Arc::make_mut(&mut res.edits.removed).insert(entity);
-        let residency = res.residency;
-        self.pending_hides.push(PendingHide {
-            entity,
-            grid,
-            residency,
-            at,
-        });
-        Ok(())
     }
 
     /// The player level linked references roll at; cells loaded afterwards use it.
@@ -3226,7 +3194,7 @@ impl WorldStreamer {
 
     fn forget_cell_entities(&mut self, res: &CellResources) {
         self.nav.retire(&res.nav_meshes);
-        for entity in res.dynamic_instances.keys() {
+        for entity in res.ref_rows.keys() {
             self.entity_cell.remove(entity);
         }
         self.animated_events.extend(
@@ -3935,12 +3903,20 @@ impl WorldStreamer {
             // instance); recorded after the push so group_idx is final and a
             // submesh skipped on mega-allocation failure contributes none.
             let group_idx = res.object_groups.len();
+            for (instance_idx, entity) in group.entities.iter().enumerate() {
+                if let Some(entity) = entity {
+                    res.ref_rows
+                        .entry(*entity)
+                        .or_default()
+                        .push((group_idx, instance_idx));
+                }
+            }
             let moving_joint = prepared
                 .anim
                 .as_ref()
                 .filter(|part| !group.dynamic && part.is_moving())
                 .map(|part| part.joint);
-            if group.dynamic || group.ragdoll || group.hideable || moving_joint.is_some() {
+            if group.dynamic || group.ragdoll || moving_joint.is_some() {
                 for (i, entity) in group.entities.iter().enumerate() {
                     if let Some(entity) = entity {
                         let scale = group.transforms[i].to_scale_rotation_translation().0.x;
@@ -4328,6 +4304,7 @@ impl WorldStreamer {
         // physics-center tracker so the new content's first ring sync re-pushes.
         self.entity_cell.clear();
         self.pending_hides.clear();
+        self.slot_writes.clear();
         self.buffered_runtime.clear();
         for (_, PendingDrop { spec, .. }) in std::mem::take(&mut self.pending_drops) {
             self.abandon_drop(spec, "the world was torn down");
@@ -6334,10 +6311,6 @@ fn assemble_cell_payload<'a>(
     shared: &WorkerShared,
 ) {
     let (gx, gy) = result.grid;
-    let hideable = result
-        .scripts
-        .as_deref()
-        .map_or_default(CellScripts::hideable_entities);
 
     // Resolve placements to mesh paths, grouped so each path parses once.
     // Keyed by (path, is_marker, is_fx, swap): a mesh placed under more
@@ -6537,15 +6510,6 @@ fn assemble_cell_payload<'a>(
             if let Some(submeshes) = resolved.get(&path) {
                 if submeshes.has_content() {
                     let ragdoll = groups.ragdoll_paths.contains(&path);
-                    let hideable_group = !is_lod
-                        && entities
-                            .iter()
-                            .flatten()
-                            .any(|entity| hideable.contains(entity));
-                    let tracks_entities = dynamic
-                        || ragdoll
-                        || hideable_group
-                        || (!is_lod && is_animated_model(submeshes));
                     let overrides = swap
                         .as_ref()
                         .and_then(|s| shared.swap_entries.get(s))
@@ -6604,12 +6568,7 @@ fn assemble_cell_payload<'a>(
                         overrides,
                         dynamic,
                         ragdoll,
-                        hideable: hideable_group,
-                        entities: if tracks_entities {
-                            entities
-                        } else {
-                            Vec::new()
-                        },
+                        entities: if is_lod { Vec::new() } else { entities },
                     });
                 } else if is_marker {
                     // Marker NIFs whose shapes were all stripped at
@@ -6629,7 +6588,6 @@ fn assemble_cell_payload<'a>(
                         overrides: Vec::new(),
                         dynamic: false,
                         ragdoll: false,
-                        hideable: false,
                         entities: Vec::new(),
                     });
                 }

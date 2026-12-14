@@ -7,8 +7,8 @@ use super::{Activation, EngineAction, LOG_TARGET, player_form};
 use crate::papyrus::{HostIdentity, ScriptVm};
 use crate::rendering::State;
 use crate::rendering::activation::{self, Activation as DefaultAction};
-use crate::rendering::world_streamer::HideRefError;
-use crate::sim::{EntityId, refr_entity_id};
+use crate::rendering::world_streamer::VisibilityError;
+use crate::sim::{EntityId, SimCommand, refr_entity_id};
 
 /// Whether a pick-up goes ahead as far as scripts are concerned.
 pub(in crate::rendering) enum PickupGate {
@@ -113,19 +113,38 @@ impl State {
                 }
             }
             EngineAction::Hide(key) => self.hide_reference(&key),
-            EngineAction::Show(key) => tracing::info!(
-                target: LOG_TARGET,
-                "enable {key}: drawn again when its cell loads again (a drawn cell cannot add it)"
-            ),
+            EngineAction::Show(key) => self.show_reference(&key),
             EngineAction::DefaultActivation(key) => self.default_activation(&key),
         }
     }
 
+    /// A script disabled `key`: its rows, bodies and colliders leave the drawn world.
     fn hide_reference(&mut self, key: &str) {
-        match self.streamer.hide_placed_ref(refr_entity_id(key)) {
-            Ok(()) => tracing::info!(target: LOG_TARGET, "disable {key}: hidden"),
-            Err(error @ HideRefError::NotTracked(_)) => {
-                tracing::debug!(target: LOG_TARGET, "disable {key}: {error}");
+        let outcome = self.streamer.hide_placed_ref(key);
+        self.apply_visibility("disable", key, outcome);
+    }
+
+    /// A script enabled `key`: what hiding it took comes back without reloading its cell.
+    fn show_reference(&mut self, key: &str) {
+        let outcome = self.streamer.show_placed_ref(key);
+        self.apply_visibility("enable", key, outcome);
+    }
+
+    fn apply_visibility(
+        &mut self,
+        change: &str,
+        key: &str,
+        outcome: Result<Option<SimCommand>, VisibilityError>,
+    ) {
+        match outcome {
+            Ok(command) => {
+                tracing::info!(target: LOG_TARGET, "{change} {key}: done in the drawn world");
+                if let Some(command) = command {
+                    self.sim.apply(command);
+                }
+            }
+            Err(error @ VisibilityError::NotDrawn(_)) => {
+                tracing::info!(target: LOG_TARGET, "{change} {key}: {error}");
             }
         }
     }
