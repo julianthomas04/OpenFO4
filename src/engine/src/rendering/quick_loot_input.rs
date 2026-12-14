@@ -1,8 +1,10 @@
 //! The inputs of the quick-loot list. The widget's script holds no input literal, so what moves
-//! the selection is the executable's and comes from measurements of the original (job
-//! `cl_quick`): the mouse wheel is the only input seen to move it, one stack per notch, a notch
-//! towards the user moving down; the arrow keys, W, S, Page Down and Home did not move it (W and S
-//! walk the player). The stop at the first and the last stack is the sim's (see
+//! the selection is the executable's and comes from measurements of the original: the mouse
+//! wheel is the only input seen to move it, one stack per notch, a notch towards the user moving
+//! down (job `cl_quick`); W, S, Page Down and Home did not move it (job `cl_quick`; W and S walk
+//! the player), nor did the Down arrow, the only arrow key tried (job `job2a_short_list`).
+//! Assumption, unmeasured: the Up arrow does not move it either, so no arrow key is bound. The
+//! stop at the first and the last stack is the sim's (see
 //! `SimWorld::move_quick_loot_selection`). The take is E's release (see the grab input). The key
 //! that opens the transfer screen is the PC key the HUD movie's transfer hint names.
 
