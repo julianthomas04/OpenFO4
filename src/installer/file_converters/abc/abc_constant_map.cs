@@ -16,7 +16,8 @@ namespace AssetConverter.Abc
     /// <item><c>ReferenceLists</c>, keyed <c>Class.member</c>: a member the initialiser assigns an array literal of looked-up names (the
     /// names the list holds, qualified where they are classes, in order); such a member is in no other map. Keyed
     /// <c>Class.method#signature</c>: the two or more names a call argument receives where it is only ever a looked-up name or a
-    /// literal list of them, in bytecode order; a key with constants is in <c>Literals</c> instead.</item>
+    /// literal list of them, in the order the calls run (a call that may be skipped keeps its place); a key whose calls lie on exclusive
+    /// branches or in a loop is unresolved, and a key with constants is in <c>Literals</c> instead.</item>
     /// </list>
     /// </summary>
     internal sealed record AbcConstantMap(
@@ -64,7 +65,10 @@ namespace AssetConverter.Abc
             public Dictionary<string, string> SuperClasses { get; } = new(StringComparer.Ordinal);
             public Dictionary<string, IReadOnlyList<string>> ReferenceLists { get; } = new(StringComparer.Ordinal);
 
-            public IEnumerable<string> Keys => Constants.Keys.Concat(Literals.Keys).Concat(Statics.Keys).Concat(Unresolved.Keys).Concat(ReferenceLists.Keys);
+            /// <summary>The call keys whose names are no single order: their calls lie on exclusive branches or in a loop.</summary>
+            public HashSet<string> UnorderedNameLists { get; } = new(StringComparer.Ordinal);
+
+            public IEnumerable<string> Keys => Constants.Keys.Concat(Literals.Keys).Concat(Statics.Keys).Concat(Unresolved.Keys).Concat(ReferenceLists.Keys).Concat(UnorderedNameLists);
         }
 
         private static AbcConstantMap MergeBlocks(List<BlockResult> blocks)
@@ -102,6 +106,8 @@ namespace AssetConverter.Abc
                 ResolveStatics(block, constants, folded, literals, unresolved);
             foreach (string key in literals.Keys)
                 referenceLists.Remove(key);
+            foreach (string key in blocks.SelectMany(b => b.UnorderedNameLists).Where(k => !literals.ContainsKey(k) && !unresolved.ContainsKey(k)))
+                unresolved[key] = CalledConditionally;
             foreach (string key in unresolved.Keys)
             {
                 constants.Remove(key);
@@ -199,8 +205,13 @@ namespace AssetConverter.Abc
                         result.LiteralOrigins[key] = origins;
                     }
                 }
-                foreach ((string key, IReadOnlyList<string> arguments) in ArgumentNameLists(name, analysed[distinct[0]]))
-                    result.ReferenceLists[key] = arguments;
+                foreach ((string key, IReadOnlyList<string> arguments, bool ordered) in ArgumentNameLists(name, analysed[distinct[0]]))
+                {
+                    if (ordered)
+                        result.ReferenceLists[key] = arguments;
+                    else
+                        result.UnorderedNameLists.Add(key);
+                }
                 foreach (var group in analysed[distinct[0]].StaticUses.GroupBy(u => $"{name}#{u.Signature}", StringComparer.Ordinal))
                 {
                     if (group.Key.Contains(AbcValues.Undescribable, StringComparison.Ordinal))
@@ -247,17 +258,20 @@ namespace AssetConverter.Abc
             });
 
         /// <summary>
-        /// The ordered names each call signature of a method receives, where every argument it receives is a plain lookup or a literal
-        /// list of them: the one list a single call passes, or the names of repeated calls (<c>v.push(a)</c>, <c>v.push(b)</c>) in
-        /// bytecode order. Several lists, or lists mixed with single names, are not one order and give nothing; neither does a single
-        /// name, which states no order and would only grow the document.
+        /// The names each call signature of a method receives, where every argument it receives is a plain lookup or a literal list of
+        /// them: the one list a single call passes, or the names of repeated calls (<c>v.push(a)</c>, <c>v.push(b)</c>) in bytecode
+        /// order. Several lists, or lists mixed with single names, are not one order and give nothing; neither does a single name, which
+        /// states no order and would only grow the document. The names are the order the calls run in only where the calls form one
+        /// sequence (<c>Ordered</c>, see <see cref="AbcCallArgumentNames.InSequence"/>); calls on exclusive branches or in a loop do not.
         /// </summary>
-        private static IEnumerable<(string, IReadOnlyList<string>)> ArgumentNameLists(string method, AbcMethodLiterals literals) =>
+        private static IEnumerable<(string Key, IReadOnlyList<string> Names, bool Ordered)> ArgumentNameLists(string method, AbcMethodLiterals literals) =>
             literals.Arguments.GroupBy(a => a.Signature, StringComparer.Ordinal)
                 .Where(g => !g.Key.Contains(AbcValues.Undescribable, StringComparison.Ordinal) && g.All(a => a.Names is not null))
                 .Where(g => g.Count() == 1 || g.All(a => !a.IsList))
-                .Select(g => ($"{method}#{g.Key}", (IReadOnlyList<string>)g.OrderBy(a => a.Call).SelectMany(a => a.Names!).ToList()))
+                .Select(g => ($"{method}#{g.Key}", (IReadOnlyList<string>)g.OrderBy(a => a.Call).SelectMany(a => a.Names!).ToList(), g.All(a => a.InSequence)))
                 .Where(list => list.Item2.Count >= MinimumNameList);
+
+        private const string CalledConditionally = "called on exclusive branches or in a loop";
 
         private const int MinimumNameList = 2;
 

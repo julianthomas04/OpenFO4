@@ -106,6 +106,11 @@ namespace AssetConverter.Abc
         IReadOnlyList<AbcScript> Scripts,
         IReadOnlyList<AbcMethodBody> Bodies)
     {
+        private IReadOnlySet<string>? _definedClasses;
+
+        /// <summary>The qualified names of the classes this block defines.</summary>
+        public IReadOnlySet<string> DefinedClasses => _definedClasses ??= Instances.Select(instance => QualifiedName(instance.Name)).ToHashSet(StringComparer.Ordinal);
+
         public AbcMultiname Multiname(int index) =>
             index > 0 && index < Multinames.Count && Multinames[index] is { } name
                 ? name

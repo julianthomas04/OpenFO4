@@ -19,7 +19,9 @@ namespace InstallerTests
     {
         public const int ConstantUtf8 = 0x01;
         public const int ConstantInt = 0x03;
+        public const int ConstantUInt = 0x04;
         public const int ConstantDouble = 0x06;
+        public const int ConstantNamespace = 0x08;
         public const int ConstantTrue = 0x0B;
         public const int ConstantFalse = 0x0A;
         public const int ConstantNull = 0x0C;

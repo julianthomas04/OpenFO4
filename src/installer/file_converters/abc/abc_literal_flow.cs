@@ -32,7 +32,11 @@ namespace AssetConverter.Abc
     /// <param name="Call">The offset of the call instruction.</param>
     /// <param name="Names">The looked-up name when the argument is one plain lookup, the names when it is an array or vector literal of
     /// plain lookups (<paramref name="IsList"/>); <c>null</c> for any other argument.</param>
-    internal sealed record AbcCallArgumentNames(string Signature, int Call, IReadOnlyList<string>? Names, bool IsList);
+    /// <param name="InSequence">
+    /// Whether the calls of the signature run in bytecode order whenever they run: none is in a loop, and each lies on a path from the one
+    /// before it. A call that may be skipped keeps the order of the others; calls on exclusive branches (if and else) are no sequence.
+    /// </param>
+    internal sealed record AbcCallArgumentNames(string Signature, int Call, IReadOnlyList<string>? Names, bool IsList, bool InSequence);
 
     /// <param name="Closures">The method indices of the functions the method creates, in bytecode order.</param>
     /// <param name="OwnCalls">The calls of the method's own object or scope, in bytecode order.</param>
@@ -74,10 +78,11 @@ namespace AssetConverter.Abc
             public static readonly FlowValue Other = new(ImmutableSortedSet<int>.Empty, true, Unknown, null, false, null);
 
             public FlowValue(ImmutableSortedSet<int> origins, bool maybeOther, string description, object? literal, bool folded, ImmutableArray<(string Suffix, FlowValue Value)>? parts, string? reference = null,
-                ImmutableSortedSet<(int Origin, string Member)>? statics = null, string? lookup = null)
+                ImmutableSortedSet<(int Origin, string Member)>? statics = null, string? lookup = null, string? referencedClass = null)
             {
                 Reference = reference;
                 Lookup = lookup;
+                ReferencedClass = referencedClass;
                 Statics = statics ?? ImmutableSortedSet<(int Origin, string Member)>.Empty;
                 Origins = origins;
                 MaybeOther = maybeOther;
@@ -99,9 +104,13 @@ namespace AssetConverter.Abc
             /// <summary>The qualified name when the value is exactly one looked-up name (<c>getlex</c>) on every path.</summary>
             public string? Reference { get; }
 
+            /// <summary>The qualified name when the value is exactly one looked-up class on every path: a <see cref="Reference"/> that names a class.</summary>
+            public string? ReferencedClass { get; }
+
             /// <summary>
             /// The name when the value is exactly one plain lookup on every path: a looked-up name (<see cref="Reference"/>), a property of
-            /// the method's own object or scope, or a static member of a looked-up class (<c>Class.member</c>, by qualified class).
+            /// the method's own object or scope, or a static member of a looked-up class (<c>Class.member</c>, by qualified class). A
+            /// property of a looked-up name that is no class (<c>textField.text</c>) is a path through an instance, not a plain lookup.
             /// </summary>
             public string? Lookup { get; }
 
@@ -112,11 +121,12 @@ namespace AssetConverter.Abc
 
             public static FlowValue Described(string description) => new(ImmutableSortedSet<int>.Empty, true, description, null, false, null);
 
-            public static FlowValue StaticMember(string description, int origin, string member) =>
-                new(ImmutableSortedSet<int>.Empty, true, description, null, false, null, null, ImmutableSortedSet.Create((origin, member)), member);
+            /// <param name="ofClass">Whether the member is read off a looked-up class, which makes it a plain lookup.</param>
+            public static FlowValue StaticMember(string description, int origin, string member, bool ofClass) =>
+                new(ImmutableSortedSet<int>.Empty, true, description, null, false, null, null, ImmutableSortedSet.Create((origin, member)), ofClass ? member : null);
 
-            public static FlowValue Referenced(string description, string qualifiedName) =>
-                new(ImmutableSortedSet<int>.Empty, true, description, null, false, null, qualifiedName, lookup: qualifiedName);
+            public static FlowValue Referenced(string description, string qualifiedName, bool namesClass) =>
+                new(ImmutableSortedSet<int>.Empty, true, description, null, false, null, qualifiedName, lookup: qualifiedName, referencedClass: namesClass ? qualifiedName : null);
 
             public static FlowValue OwnProperty(string name) => new(ImmutableSortedSet<int>.Empty, true, name, null, false, null, lookup: name);
 
@@ -136,12 +146,13 @@ namespace AssetConverter.Abc
                 bool samePure = IsPure && other.IsPure && Origins.SetEquals(other.Origins) && Equals(Literal, other.Literal);
                 bool sameParts = Parts is { } mine && other.Parts is { } theirs && mine.SequenceEqual(theirs);
                 return new FlowValue(origins, maybeOther, description, samePure ? Literal : null, samePure && Folded, sameParts ? Parts : null,
-                    Reference == other.Reference ? Reference : null, Statics.Union(other.Statics), Lookup == other.Lookup ? Lookup : null);
+                    Reference == other.Reference ? Reference : null, Statics.Union(other.Statics), Lookup == other.Lookup ? Lookup : null,
+                    ReferencedClass == other.ReferencedClass ? ReferencedClass : null);
             }
 
             public bool Equals(FlowValue? other) =>
                 other is not null && MaybeOther == other.MaybeOther && Description == other.Description && Equals(Literal, other.Literal)
-                && Folded == other.Folded && Reference == other.Reference && Lookup == other.Lookup && Origins.SetEquals(other.Origins) && Statics.SetEquals(other.Statics)
+                && Folded == other.Folded && Reference == other.Reference && Lookup == other.Lookup && ReferencedClass == other.ReferencedClass && Origins.SetEquals(other.Origins) && Statics.SetEquals(other.Statics)
                 && (Parts is { } mine ? other.Parts is { } theirs && mine.SequenceEqual(theirs) : other.Parts is null);
 
             public override bool Equals(object? obj) => Equals(obj as FlowValue);
@@ -174,11 +185,14 @@ namespace AssetConverter.Abc
             private readonly List<AbcMemberAssignment> _assignments = [];
             private readonly List<AbcOwnCall> _ownCalls = [];
             private readonly List<AbcStaticUse> _staticUses = [];
-            private readonly List<AbcCallArgumentNames> _arguments = [];
+            private readonly List<(int Index, string Signature, IReadOnlyList<string>? Names, bool IsList)> _arguments = [];
             private readonly HashSet<int> _straight = [];
             private readonly Dictionary<int, (string Condition, bool TakenWhenTrue)> _conditions = [];
             private HashSet<int>[] _dominators = [];
             private HashSet<int> _inCycle = [];
+            private HashSet<int> _inLoop = [];
+            private List<Block> _blocks = [];
+            private int[] _blockOf = [];
             private bool _recording;
 
             public AbcMethodLiterals Run()
@@ -189,12 +203,54 @@ namespace AssetConverter.Abc
                 MarkUnconditional(blocks);
                 _dominators = Dominators(blocks);
                 _inCycle = BlocksInCycles(blocks);
+                _inLoop = _inCycle.SelectMany(k => Enumerable.Range(blocks[k].Start, blocks[k].End - blocks[k].Start)).ToHashSet();
+                _blocks = blocks;
+                _blockOf = BlockOfEachInstruction(blocks, code.Count);
                 Solve(blocks);
                 _literals.Clear();
                 _recording = true;
                 foreach (Block block in blocks.Where(b => b.Entry is not null))
                     Transfer(block, block.Entry!);
-                return new AbcMethodLiterals(CollectUses(), _assignments, Closures(), _ownCalls, [.. _staticUses.Distinct()], _arguments);
+                return new AbcMethodLiterals(CollectUses(), _assignments, Closures(), _ownCalls, [.. _staticUses.Distinct()], SequencedArguments());
+            }
+
+            private static int[] BlockOfEachInstruction(List<Block> blocks, int instructions)
+            {
+                int[] blockOf = Enumerable.Repeat(-1, instructions).ToArray();
+                for (int k = 0; k < blocks.Count; k++)
+                    for (int i = blocks[k].Start; i < blocks[k].End; i++)
+                        blockOf[i] = k;
+                return blockOf;
+            }
+
+            private List<AbcCallArgumentNames> SequencedArguments()
+            {
+                var sequenced = _arguments.GroupBy(a => a.Signature, StringComparer.Ordinal)
+                    .Where(g => InOneSequence([.. g.Select(a => a.Index).Order()]))
+                    .Select(g => g.Key).ToHashSet(StringComparer.Ordinal);
+                return _arguments.Select(a => new AbcCallArgumentNames(a.Signature, code[a.Index].Offset, a.Names, a.IsList, sequenced.Contains(a.Signature))).ToList();
+            }
+
+            /// <summary>Whether the instructions, in bytecode order, run in that order whenever they run: none in a loop, each reachable from the one before.</summary>
+            private bool InOneSequence(List<int> indices) =>
+                indices.All(i => !_inLoop.Contains(i)) && indices.Zip(indices.Skip(1)).All(pair => Reaches(pair.First, pair.Second));
+
+            private bool Reaches(int from, int to)
+            {
+                int start = _blockOf[from], target = _blockOf[to];
+                if (start == target)
+                    return from < to;
+                var seen = new HashSet<int>();
+                var pending = new Stack<int>(_blocks[start].Successors);
+                while (pending.Count > 0)
+                {
+                    int next = pending.Pop();
+                    if (next == target)
+                        return true;
+                    if (seen.Add(next))
+                        _blocks[next].Successors.ForEach(pending.Push);
+                }
+                return false;
             }
 
             private List<int> Closures() =>
@@ -504,7 +560,7 @@ namespace AssetConverter.Abc
                         Use(part, signature + suffix);
             }
 
-            /// <param name="call">The offset of the call; <c>null</c> for the type arguments of <c>applytype</c>, which are no call's names.</param>
+            /// <param name="call">The instruction index of the call; <c>null</c> for the type arguments of <c>applytype</c>, which are no call's names.</param>
             private void UseArgument(FlowValue value, string signature, int? call)
             {
                 Use(value, signature);
@@ -512,11 +568,10 @@ namespace AssetConverter.Abc
                     return;
                 foreach ((int origin, string member) in value.Statics)
                     _staticUses.Add(new AbcStaticUse(signature, origin, member));
-                if (call is not { } offset)
+                if (call is not { } index)
                     return;
-                _arguments.Add(value.Lookup is { } name ? new AbcCallArgumentNames(signature, offset, [name], false)
-                    : References(value) is { } names ? new AbcCallArgumentNames(signature, offset, names, true)
-                    : new AbcCallArgumentNames(signature, offset, null, false));
+                IReadOnlyList<string>? names = value.Lookup is { } name ? [name] : NameList(value);
+                _arguments.Add((index, signature, names, value.Lookup is null && names is not null));
             }
 
             private FlowValue Literal(int origin, object value, bool folded)
@@ -636,7 +691,9 @@ namespace AssetConverter.Abc
                         stack.Add(FlowValue.Described(Scope));
                         return;
                     case "getlex":
-                        stack.Add(FlowValue.Referenced(abc.LocalName(operands[0]), QualifiedReference(operands[0])));
+                        stack.Add(GlobalValues.Contains(abc.LocalName(operands[0])) && QualifiedReference(operands[0]) == abc.LocalName(operands[0])
+                            ? FlowValue.Described(abc.LocalName(operands[0]))
+                            : FlowValue.Referenced(abc.LocalName(operands[0]), QualifiedReference(operands[0]), NamesClass(operands[0])));
                         return;
                     case "getproperty":
                         {
@@ -647,7 +704,7 @@ namespace AssetConverter.Abc
                             string member = Name(operands[0], runtime);
                             string description = name.HasRuntimeName ? values[0].Description + member : Prefix(values[0]) + member;
                             stack.Add(name.HasRuntimeName ? FlowValue.Described(description)
-                                : values[0].Reference is { } owner ? FlowValue.StaticMember(description, instruction.Offset, $"{owner}.{member}")
+                                : values[0].Reference is { } owner ? FlowValue.StaticMember(description, instruction.Offset, $"{owner}.{member}", values[0].ReferencedClass is not null)
                                 : values[0].Description is This or Scope ? FlowValue.OwnProperty(member)
                                 : FlowValue.Described(description));
                             return;
@@ -718,7 +775,7 @@ namespace AssetConverter.Abc
                             runtime.ForEach(v => Use(v, $"{receiver.Description}[]()"));
                             var arguments = values.Skip(1 + name.RuntimeOperands).ToList();
                             for (int a = 0; a < arguments.Count; a++)
-                                UseArgument(arguments[a], $"{callee}({a})", offset);
+                                UseArgument(arguments[a], $"{callee}({a})", index);
                             if (!mnemonic.StartsWith("callsuper", StringComparison.Ordinal) && mnemonic != "constructprop" && !name.HasRuntimeName
                                 && receiver.Description is This or Scope)
                                 RecordOwnCall(member, arguments, index);
@@ -732,7 +789,7 @@ namespace AssetConverter.Abc
                             string callee = values[0].Description;
                             Use(values[1], $"<call receiver>");
                             for (int a = 2; a < values.Count; a++)
-                                UseArgument(values[a], $"{callee}({a - 2})", offset);
+                                UseArgument(values[a], $"{callee}({a - 2})", index);
                             stack.Add(Called(callee));
                             return;
                         }
@@ -741,7 +798,7 @@ namespace AssetConverter.Abc
                             var values = Pop(stack, 1 + operands[0], instruction);
                             string callee = (mnemonic == "construct" ? "new " : "") + values[0].Description;
                             for (int a = 1; a < values.Count; a++)
-                                UseArgument(values[a], $"{callee}({a - 1})", mnemonic == "construct" ? offset : null);
+                                UseArgument(values[a], $"{callee}({a - 1})", mnemonic == "construct" ? index : null);
                             FlowValue constructed = Called(callee);
                             stack.Add(constructed.Description == VectorLiteral ? FlowValue.Composite(VectorLiteral, []) : constructed);
                             return;
@@ -750,7 +807,7 @@ namespace AssetConverter.Abc
                         {
                             var values = Pop(stack, 1 + operands[0], instruction);
                             for (int a = 1; a < values.Count; a++)
-                                UseArgument(values[a], $"super({a - 1})", offset);
+                                UseArgument(values[a], $"super({a - 1})", index);
                             return;
                         }
                     case "callmethod" or "callstatic":
@@ -758,7 +815,7 @@ namespace AssetConverter.Abc
                             var values = Pop(stack, 1 + operands[1], instruction);
                             string callee = $"{mnemonic}{operands[0]}";
                             for (int a = 1; a < values.Count; a++)
-                                UseArgument(values[a], $"{callee}({a - 1})", offset);
+                                UseArgument(values[a], $"{callee}({a - 1})", index);
                             stack.Add(Called(callee));
                             return;
                         }
@@ -923,11 +980,30 @@ namespace AssetConverter.Abc
                         stack[i] = filled;
             }
 
-            /// <summary>The names an array or vector literal lists when every element is a plain lookup; otherwise <c>null</c>.</summary>
+            /// <summary>The qualified names an array literal lists when every element is a looked-up name (<c>getlex</c>); otherwise <c>null</c>.</summary>
             private static List<string>? References(FlowValue value) =>
+                value.Parts is { Length: > 0 } parts && value.Description == ArrayLiteral && parts.All(part => part.Value.Reference is not null)
+                    ? parts.Select(part => part.Value.Reference!).ToList()
+                    : null;
+
+            /// <summary>The names an array or vector literal lists when every element is a plain lookup (<see cref="FlowValue.Lookup"/>); otherwise <c>null</c>.</summary>
+            private static List<string>? NameList(FlowValue value) =>
                 value.Parts is { Length: > 0 } parts && value.Description is ArrayLiteral or VectorLiteral && parts.All(part => part.Value.Lookup is not null)
                     ? parts.Select(part => part.Value.Lookup!).ToList()
                     : null;
+
+            /// <summary>
+            /// Whether a looked-up name names a class: one this ABC block defines, or one in a named package (<c>flash.events.MouseEvent</c>).
+            /// A field or a top-level name of the player (<c>Math</c>) is neither, so a member read off it is no plain lookup.
+            /// </summary>
+            private bool NamesClass(int multiname)
+            {
+                AbcMultiname name = abc.Multiname(multiname);
+                if (name.Kind is not (AbcMultinameKind.QName or AbcMultinameKind.QNameA or AbcMultinameKind.Multiname or AbcMultinameKind.MultinameA))
+                    return false;
+                return abc.DefinedClasses.Contains(abc.QualifiedName(multiname))
+                    || name.Namespace is { Kind: AbcNamespaceKind.PackageNamespace, Name.Length: > 0 };
+            }
 
             private string QualifiedReference(int multiname) =>
                 abc.Multiname(multiname).Kind is AbcMultinameKind.QName or AbcMultinameKind.QNameA or AbcMultinameKind.Multiname or AbcMultinameKind.MultinameA
@@ -964,6 +1040,9 @@ namespace AssetConverter.Abc
             private T PoolValue<T>(IReadOnlyList<T> pool, int index, string what) =>
                 index > 0 && index < pool.Count ? pool[index] : throw new AbcFormatException($"{where}: {what} pool index {index} is outside the pool of {pool.Count}.");
         }
+
+        /// <summary>The global names that hold values, not definitions: looking one up reads a value, never a name.</summary>
+        private static readonly HashSet<string> GlobalValues = new(StringComparer.Ordinal) { "undefined", "NaN", "Infinity" };
 
         private static readonly IReadOnlyDictionary<string, string> BinaryOperators = new Dictionary<string, string>
         {
