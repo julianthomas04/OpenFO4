@@ -207,8 +207,13 @@ pub(crate) fn game_month_value(clock_month: u8) -> f32 {
 /// to forced aliases. 3 forced aliases name an actor that starts dead, 2 of them with Allow Dead.
 /// With the rule on, those 33 aliases block their quest. Measure first on one of the 7
 /// start-game quests.
+///
+/// Current reading: no. `MQ102`, the main quest the game runs after Vault 111, forces its
+/// alias 47 to a reference that starts disabled and lacks Allow Disabled; with the check on,
+/// `MQ102` could never start, which contradicts the game. So the check is not applied to forced
+/// aliases until a vanilla measurement says otherwise.
 pub(crate) fn forced_fill_checks_state() -> bool {
-    true
+    false
 }
 
 /// To measure in vanilla: whether an external alias is refused a reference that is initially
