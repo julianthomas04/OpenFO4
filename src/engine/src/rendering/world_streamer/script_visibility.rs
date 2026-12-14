@@ -208,9 +208,13 @@ pub(super) fn hide_in_cell(res: &mut CellResources, entity: EntityId) -> Option<
 }
 
 /// Puts back what [`hide_in_cell`] took from `entity`; its moving rows take the next pose
-/// written. `None` when it is not hidden.
+/// written. `None` when it is not hidden, or when it was taken out of the world before the hide
+/// (a picked-up item), which stays out: its rows, its body and its removed entry.
 pub(super) fn show_in_cell(res: &mut CellResources, entity: EntityId) -> Option<RowChange> {
     let hidden = res.hidden.remove(&entity)?;
+    if hidden.removed_before {
+        return None;
+    }
     let mut touched = None;
     let mut slots = Vec::with_capacity(hidden.rows.len());
     for (slot, instance) in hidden.rows {
@@ -226,9 +230,7 @@ pub(super) fn show_in_cell(res: &mut CellResources, entity: EntityId) -> Option<
     if let Some(item) = hidden.item {
         res.items.insert(entity, item);
     }
-    if !hidden.removed_before {
-        Arc::make_mut(&mut res.edits.removed).remove(&entity);
-    }
+    Arc::make_mut(&mut res.edits.removed).remove(&entity);
     Some(RowChange { slots, touched })
 }
 
