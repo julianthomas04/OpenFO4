@@ -131,7 +131,7 @@ impl Library {
         if took > SLOW_LINK {
             tracing::warn!(target: super::LOG_TARGET, "script link: {name} took {took:?} to parse and link");
         } else {
-            tracing::debug!(target: super::LOG_TARGET, "script link: {name} in {took:?}");
+            tracing::trace!(target: super::LOG_TARGET, "script link: {name} in {took:?}");
         }
         class
     }
