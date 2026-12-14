@@ -2112,7 +2112,6 @@ pub(super) mod tests {
         let layout = super::super::real_install::installed_layout();
         layout.validate(&[&KEYS]).unwrap();
         let spec = QuickContainerSpec::resolve(&layout).unwrap();
-        println!("{spec:#?}");
         let row_count = layout.whole_constant(&KEYS.row_count).unwrap() as usize;
         assert_eq!(spec.rows.len(), row_count);
         assert!(spec.holder_backdrop.is_some(), "bUseShadedBackground");
