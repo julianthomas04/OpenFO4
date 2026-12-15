@@ -47,6 +47,7 @@ units. `bethesda_space.rs` owns the conversion.
 | `game_flow/` | Game phases from the main menu to in-game | [game-flow.md](game-flow.md) |
 | `rendering/` | `State` and the GPU frame | [rendering/](rendering/README.md) |
 | `sim/` | Gameplay state and physics | [simulation.md](simulation.md) |
+| `sim/quests/` | Quest state, aliases and the Story Manager | [quests.md](quests.md) |
 | `water_world/` | The world-side water model | [simulation.md](simulation.md) |
 | `navmesh/` | Runtime navigation meshes | [navmesh.md](navmesh.md) |
 | `anim/` | Skeletons, clips and pose playback | [characters.md](characters.md) |
