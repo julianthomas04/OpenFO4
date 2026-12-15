@@ -7,16 +7,16 @@ use winit::dpi::PhysicalSize;
 use super::gate::{ShotFrame, ShotGate, ShotStep};
 use super::replay::Replay;
 use super::{LoadingScreenStage, Progress, ShotError};
+use crate::game_flow::Phase;
+use crate::rendering::State;
+use crate::rendering::frame_capture::{FrameReadback, PendingFrame};
+use crate::rendering::load_transition::ScreenRequest;
 
 /// A frame copy recorded for the shot.
 pub(in crate::rendering) enum ShotCapture {
     Single(PendingFrame),
     Replay(FrameReadback),
 }
-use crate::game_flow::Phase;
-use crate::rendering::State;
-use crate::rendering::frame_capture::{FrameReadback, PendingFrame};
-use crate::rendering::load_transition::ScreenRequest;
 
 impl State {
     pub(in crate::rendering) fn shot_active(&self) -> bool {
