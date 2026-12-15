@@ -86,6 +86,47 @@ namespace InstallerTests.Pipeline
             Assert.Empty(decision.Plan.Reconverted);
         }
 
+        [Fact]
+        public void AMatchingRecordSaysNothingAboutTheFingerprint()
+        {
+            AssetVersionMarker.Write(Marker, new InstalledAssets("1.0.0", AssetGroups.CurrentRevisions, Inputs));
+
+            var decision = ReconversionDecision.Read(Marker, AssetGroups.CurrentRevisions, Inputs);
+
+            Assert.False(decision.AdoptsFingerprint);
+            Assert.DoesNotContain(decision.Describe(AssetGroups.CurrentRevisions), line => line.Contains("fingerprint", StringComparison.Ordinal));
+        }
+
+        [Fact]
+        public void ARecordWithAFingerprintOfTheOlderFormatKeepsItsGroupsAndSaysThatTheCurrentFingerprintIsAdopted()
+        {
+            var old = new GameInputs(Inputs.Language, new string('d', 64), GameFingerprint.LastWriteTimeFormat);
+            AssetVersionMarker.Write(Marker, new InstalledAssets("1.0.0", AssetGroups.CurrentRevisions, old));
+
+            var decision = ReconversionDecision.Read(Marker, AssetGroups.CurrentRevisions, Inputs);
+
+            Assert.Null(decision.Drift);
+            Assert.True(decision.AdoptsFingerprint);
+            Assert.Empty(decision.Plan.Reconverted);
+            var lines = decision.Describe(AssetGroups.CurrentRevisions);
+            Assert.Equal("The install record's game file fingerprint is in an older format and could not be compared; the current one is adopted.", lines[0]);
+            Assert.Equal("Asset groups of the install being updated (recorded by installer 1.0.0):", lines[1]);
+            Assert.All(lines.Skip(2), line => Assert.Matches(@"^  [a-z-]+: kept \(revision \d+\)$", line));
+        }
+
+        [Fact]
+        public void ARecordWithAFingerprintOfTheOlderFormatStillConvertsEverythingWhenTheLanguageChanged()
+        {
+            var old = new GameInputs("de", new string('d', 64), GameFingerprint.LastWriteTimeFormat);
+            AssetVersionMarker.Write(Marker, new InstalledAssets("1.0.0", AssetGroups.CurrentRevisions, old));
+
+            var decision = ReconversionDecision.Read(Marker, AssetGroups.CurrentRevisions, Inputs);
+
+            Assert.Equal("the game language changed from 'de' to 'en'", decision.Drift);
+            Assert.False(decision.AdoptsFingerprint);
+            Assert.Equal(AssetGroups.All.ToHashSet(), decision.Plan.Reconverted);
+        }
+
         public static TheoryData<string?, string?, string> Drifts() => new()
         {
             { "de", null, "the game language changed from 'en' to 'de'" },

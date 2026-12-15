@@ -49,7 +49,13 @@ namespace AssetConverter.Pipeline
             return new(installed, inputs, drift, ReconversionPlan.Decide(drift is null ? installed : null, current), null);
         }
 
-        /// <returns>Why the groups <paramref name="installed"/> records were converted from other inputs than <paramref name="inputs"/>, or null when they were not.</returns>
+        /// <summary>Whether the record's fingerprint is of an older format than the current inputs', so that it could not be compared and the current one replaces it.</summary>
+        public bool AdoptsFingerprint => Drift is null && Installed?.Inputs is { } recorded && Inputs is { } now && recorded.FilesFormat != now.FilesFormat;
+
+        /// <returns>
+        /// Why the groups <paramref name="installed"/> records were converted from other inputs than <paramref name="inputs"/>, or null when they were not.
+        /// A fingerprint of another format cannot tell, so the groups count as converted from these inputs (see <see cref="AdoptsFingerprint"/>).
+        /// </returns>
         public static string? DriftOf(InstalledAssets installed, GameInputs? inputs)
         {
             if (inputs is null)
@@ -58,6 +64,8 @@ namespace AssetConverter.Pipeline
                 return "the record names no game language and files";
             if (installed.Inputs.Language != inputs.Language)
                 return $"the game language changed from '{installed.Inputs.Language}' to '{inputs.Language}'";
+            if (installed.Inputs.FilesFormat != inputs.FilesFormat)
+                return null;
             return installed.Inputs.Files == inputs.Files ? null : "the game files changed";
         }
 
@@ -72,7 +80,11 @@ namespace AssetConverter.Pipeline
             else if (Drift is not null)
                 lines.Add($"The install being updated (recorded by installer {Installed.Version}) cannot be kept: {Drift}. Every asset group is converted.");
             else
+            {
+                if (AdoptsFingerprint)
+                    lines.Add("The install record's game file fingerprint is in an older format and could not be compared; the current one is adopted.");
                 lines.Add($"Asset groups of the install being updated (recorded by installer {Installed.Version}):");
+            }
             lines.AddRange(AssetGroups.All.Select(group => $"  {AssetGroups.Id(group)}: {Verdict(group, current[group])}"));
             return lines;
         }
