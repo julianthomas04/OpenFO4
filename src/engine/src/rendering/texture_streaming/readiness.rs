@@ -32,6 +32,26 @@ impl TextureReadiness {
     }
 }
 
+/// Lets a model that is loaded before it is shown take its first frame only once every texture
+/// it uses is ready, so a stand-in is never on screen. Once open it stays open: a texture that
+/// later refines (a finer mip is bound) is no reason to take a model that is in sight out again.
+#[derive(Debug, Default)]
+pub struct FirstShowGate {
+    open: bool,
+}
+
+impl FirstShowGate {
+    /// Whether the model may be drawn this frame, given the readiness of all its textures.
+    pub fn admits(&mut self, textures: impl IntoIterator<Item = TextureReadiness>) -> bool {
+        if !self.open {
+            self.open = textures
+                .into_iter()
+                .all(|texture| texture == TextureReadiness::Ready);
+        }
+        self.open
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -50,5 +70,25 @@ mod tests {
         for load in [Some(TextureLoad::Pending), Some(TextureLoad::Broken), None] {
             assert_eq!(TextureReadiness::of(load, true), Loading);
         }
+    }
+
+    #[test]
+    fn a_gate_stays_shut_until_every_texture_is_ready() {
+        let mut gate = FirstShowGate::default();
+        assert!(!gate.admits([Ready, Unbound]));
+        assert!(!gate.admits([Ready, Loading]));
+        assert!(gate.admits([Ready, Ready]));
+    }
+
+    #[test]
+    fn a_gate_admits_a_model_without_textures() {
+        assert!(FirstShowGate::default().admits([]));
+    }
+
+    #[test]
+    fn an_open_gate_stays_open_while_a_texture_refines() {
+        let mut gate = FirstShowGate::default();
+        assert!(gate.admits([Ready]));
+        assert!(gate.admits([Unbound, Loading]));
     }
 }

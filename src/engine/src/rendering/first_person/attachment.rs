@@ -7,8 +7,10 @@ use glam::Mat4;
 
 use crate::anim::skeleton::JointIndex;
 
+use crate::rendering::gpu_driven::TextureHandle;
 use crate::rendering::skinning::CharacterSystem;
 use crate::rendering::skinning::character::CharacterId;
+use crate::rendering::skinning::gpu_mesh::GpuSkinnedMesh;
 use crate::rendering::skinning::materials::CharacterGpuContext;
 use crate::rendering::skinning::rig::{
     CreatureLoadError, CreatureRig, ParsedAttachment, RigidAttachmentDef,
@@ -70,6 +72,14 @@ impl RigidAttachment {
             hidden: false,
             joint_to_view: None,
         })
+    }
+
+    /// The textures the model's materials hold.
+    pub fn texture_refs(&self) -> impl Iterator<Item = TextureHandle> + '_ {
+        self.rig
+            .meshes
+            .iter()
+            .flat_map(GpuSkinnedMesh::texture_refs)
     }
 
     /// The model's space to the view's eye-relative space as last shown, i.e. where its carrier

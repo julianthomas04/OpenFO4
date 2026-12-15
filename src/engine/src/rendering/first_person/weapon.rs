@@ -14,9 +14,12 @@ use crate::assets::db::weapon_models::WeaponModelRow;
 use crate::assets::types::glb_key::glb_key;
 use crate::assets::types::weapon_assembly::{self, ModRow};
 use crate::assets::types::weapon_model::{ConnectReadError, read_connect_info};
+use crate::rendering::gpu_driven::TextureArray;
 use crate::rendering::skinning::CharacterSystem;
 use crate::rendering::skinning::materials::CharacterGpuContext;
 use crate::rendering::skinning::rig::{CreatureLoadError, CreatureRig, RigidAttachmentDef};
+use crate::rendering::texture_streaming::readiness::{FirstShowGate, TextureReadiness};
+use crate::rendering::texture_streaming::residency::TextureResidency;
 use crate::sim::pipboy::PipBoyModel;
 use crate::utils::{error_once, info_once, warn_once};
 
@@ -158,6 +161,9 @@ pub fn plan_parts<S: BuildHasher>(
 /// A weapon in the hand: one rigid attachment per part, all on the `WEAPON` joint.
 pub struct HeldWeapon {
     parts: Vec<RigidAttachment>,
+    /// Keeps the weapon out of sight until its textures are ready, so the draw clip never shows
+    /// it in stand-in textures.
+    first_show: FirstShowGate,
 }
 
 impl HeldWeapon {
@@ -217,7 +223,10 @@ impl HeldWeapon {
                 count: plan.len(),
                 first: Box::new(first),
             }),
-            _ => Ok(Self { parts }),
+            _ => Ok(Self {
+                parts,
+                first_show: FirstShowGate::default(),
+            }),
         }
     }
 
@@ -227,12 +236,33 @@ impl HeldWeapon {
         }
     }
 
-    /// Draws the weapon on the carrier as posed and placed this frame; while hidden, takes it out.
+    /// Asks for the weapon's textures at full detail. Call every frame from the equip on: a weapon
+    /// that is not drawn yet is no character of the system, whose demand sweep would miss it, and
+    /// an unrequested texture is never loaded.
+    pub fn note_texture_demand(&self, residency: &mut TextureResidency) {
+        for handle in self.parts.iter().flat_map(RigidAttachment::texture_refs) {
+            residency.note_demand(handle.slot, f32::INFINITY);
+        }
+    }
+
+    /// Draws the weapon on the carrier as posed and placed this frame; while hidden, or until its
+    /// textures are ready for the first time, takes it out.
     pub fn show(
         &mut self,
         system: &mut CharacterSystem,
         carrier: &CarrierPose<'_>,
+        residency: &TextureResidency,
+        array: &TextureArray,
     ) -> Result<(), AttachmentError> {
+        let readiness = self
+            .parts
+            .iter()
+            .flat_map(RigidAttachment::texture_refs)
+            .map(|handle| TextureReadiness::of_handle(residency, array, handle));
+        if !self.first_show.admits(readiness) {
+            self.withdraw(system);
+            return Ok(());
+        }
         self.parts
             .iter_mut()
             .try_for_each(|part| part.show(system, carrier))
