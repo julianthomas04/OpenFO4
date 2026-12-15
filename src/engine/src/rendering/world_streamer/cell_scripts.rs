@@ -10,7 +10,8 @@ use crate::assets::db::collision_layers::PlayerCollisionLayers;
 use crate::assets::db::placed_objects::PlacedObject;
 use crate::assets::db::scripts::{AttachedScript, EnableChildren, LinkedRef, ScriptOwner};
 use crate::assets::script_files::{
-    InstalledScripts, QUEST_SCRIPTS, REFERENCE_SCRIPTS, SCRIPT_REACH, ScriptPrefetch,
+    InstalledScripts, QUEST_SCRIPTS, REFERENCE_SCRIPTS, ReadAheadReport, SCRIPT_REACH,
+    ScriptPrefetch,
 };
 use crate::papyrus::LOG_TARGET;
 use crate::rendering::trigger_volumes::{TriggerShapes, TriggerVolume};
@@ -189,27 +190,28 @@ impl ScriptData {
 
     /// Reads the scripts every placed reference's, quest's and alias's scripts extend, and their
     /// parents, for the machine to link when it starts instead of reading them on the frame thread.
-    pub(crate) fn read_reference_scripts_ahead(&self) {
+    pub(crate) fn read_reference_scripts_ahead(&self) -> ReadAheadReport {
         self.prefetch
-            .read_ahead(REFERENCE_SCRIPTS.into_iter().chain(QUEST_SCRIPTS), 0);
+            .read_ahead(REFERENCE_SCRIPTS.into_iter().chain(QUEST_SCRIPTS), 0)
     }
 
     /// Reads ahead the scripts the data attaches to quests, aliases and stage fragments, with
     /// their parents and what their code reaches, so the quest attach pass links them from memory
     /// instead of reading them on the frame thread; then says so in `quest_scripts_read`. A failed
     /// read is logged and leaves them to be read when the pass reaches them.
-    pub(crate) fn read_quest_scripts_ahead(&self, db: &DbClient) {
+    pub(crate) fn read_quest_scripts_ahead(&self, db: &DbClient) -> ReadAheadReport {
         let attachments = db.get_quest_attachments().unwrap_or_else(|error| {
             tracing::error!(target: LOG_TARGET, "the quest and alias scripts cannot be read ({error:#}); they are read when attached");
             Vec::new()
         });
-        self.prefetch.read_ahead(
+        let report = self.prefetch.read_ahead(
             attachments
                 .iter()
                 .map(|attachment| attachment.script.as_str()),
             SCRIPT_REACH,
         );
         self.mark_quest_scripts_read();
+        report
     }
 
     /// Lets the quest attach pass start, also when the scripts could not be read ahead.

@@ -4434,6 +4434,73 @@ mod quest_read_ahead {
         assert_eq!(session.prefetch.reads_on_demand(), 0);
     }
 
+    #[test]
+    #[ignore = "wall-clock measurement, run by hand; needs a converted installation with assets/scripts (OPENFO4_INSTALL_DIR)"]
+    fn real_install_the_start_up_read_aheads_are_timed_apart() {
+        use crate::assets::script_files::InstalledScripts;
+        use crate::papyrus::{Name, PexFile, ScriptSource};
+        let installed = InstalledCells::open();
+        let timed = |label: &str, run: &dyn Fn() -> Option<(usize, usize)>| {
+            let started = std::time::Instant::now();
+            let counts = run();
+            let (scripts, bytes) = counts.unwrap_or_default();
+            println!(
+                "{label}: {scripts} scripts, {bytes} bytes, {:?}",
+                started.elapsed()
+            );
+        };
+        timed("native types", &|| {
+            let report = installed.data.read_reference_scripts_ahead();
+            Some((report.scripts, report.bytes))
+        });
+        timed("quest, alias and fragment scripts", &|| {
+            let report = installed.data.read_quest_scripts_ahead(&installed.db);
+            Some((report.scripts, report.bytes))
+        });
+        timed("enable index", &|| {
+            installed.data.load_enable_index(&installed.db);
+            None
+        });
+        timed("persistent references", &|| {
+            installed.data.load_persistent(&installed.db);
+            None
+        });
+
+        let attachments = installed.db.get_quest_attachments().unwrap();
+        let mut names: Vec<&str> = attachments.iter().map(|a| a.script.as_str()).collect();
+        names.sort_unstable();
+        names.dedup();
+        let root = crate::assets::resolve_asset_root(
+            &crate::assets::AssetRootEnv::from_process(),
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")),
+        )
+        .unwrap();
+        let files = InstalledScripts::new(&root);
+        let (mut read, mut parse, mut bytes_total) = (Duration::ZERO, Duration::ZERO, 0_usize);
+        let mut slowest = (Duration::ZERO, "");
+        for name in &names {
+            let started = std::time::Instant::now();
+            let bytes = files.load(name).unwrap_or_default();
+            let read_took = started.elapsed();
+            let started = std::time::Instant::now();
+            let file = PexFile::parse(&bytes).ok();
+            let _ = file
+                .as_ref()
+                .and_then(|f| f.object(&Name::new(name)).map(|o| o.referenced_scripts()));
+            let parse_took = started.elapsed();
+            read += read_took;
+            parse += parse_took;
+            bytes_total += bytes.len();
+            slowest = slowest.max((read_took + parse_took, name));
+        }
+        println!(
+            "{} distinct attached scripts, {bytes_total} bytes: file reads {read:?}, parse and outline {parse:?}, slowest {:?} ({})",
+            names.len(),
+            slowest.0,
+            slowest.1
+        );
+    }
+
     /// Times the budget calls of one frame: the gap before each call is the work done since the
     /// previous one, so the longest gaps name the slow steps.
     struct Probe {

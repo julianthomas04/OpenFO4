@@ -81,6 +81,14 @@ pub struct ScriptPrefetch<S> {
     reads_on_demand: AtomicUsize,
 }
 
+/// What one [`ScriptPrefetch::read_ahead`] call read itself: scripts other calls read are not
+/// counted.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ReadAheadReport {
+    pub scripts: usize,
+    pub bytes: usize,
+}
+
 /// How many steps of "the scripts its code names" the read-ahead follows from an attached
 /// script (parents always), and the preload steps of an attach with it: deeper scripts are read
 /// and linked when a running script first reaches them.
@@ -158,7 +166,12 @@ impl<S: ScriptSource> ScriptPrefetch<S> {
     /// Reads every script of `names` the machine does not have, with its parents and the scripts
     /// its code reaches up to `reach` steps away. A script read before is not read again; when it
     /// waits and was followed fewer steps, its reach is followed further.
-    pub fn read_ahead<'a>(&self, names: impl IntoIterator<Item = &'a str>, reach: usize) {
+    pub fn read_ahead<'a>(
+        &self,
+        names: impl IntoIterator<Item = &'a str>,
+        reach: usize,
+    ) -> ReadAheadReport {
+        let mut report = ReadAheadReport::default();
         let mut pending: Vec<(String, usize)> = names
             .into_iter()
             .map(|name| (name.to_owned(), reach))
@@ -171,6 +184,8 @@ impl<S: ScriptSource> ScriptPrefetch<S> {
                 Step::Follow(outline) => Some(outline),
                 Step::Read => {
                     let bytes = self.files.load(&name);
+                    report.scripts += 1;
+                    report.bytes += bytes.as_ref().map_or(0, Vec::len);
                     let outline = bytes.as_deref().and_then(|bytes| outline_of(&name, bytes));
                     match self.lock().arrived(lowered, bytes, outline.clone()) {
                         Some(asked) => {
@@ -193,6 +208,7 @@ impl<S: ScriptSource> ScriptPrefetch<S> {
                 }
             }
         }
+        report
     }
 
     /// How many scripts the machine had to read itself so far.
