@@ -8,7 +8,8 @@
 //! With `OPENFO4_SHOT_FIRST_PERSON=1` the player walks at the spawn instead of a parked free
 //! camera, so the first-person body is drawn; `OPENFO4_PIPBOY_OPEN` then opens the Pip-Boy and
 //! the shot waits until it is open. The wrist screen is part of the scene and is painted; the
-//! window interface (HUD, hint bar, developer UI) stays hidden.
+//! window interface (hint bar, developer UI, and the HUD unless `OPENFO4_SHOT_HUD=1`) stays
+//! hidden.
 //!
 //! With `OPENFO4_SHOT_INPUT=<timeline>` the shot replays timed input from the first-person view
 //! once the world is ready, instead of writing one frame, and `OPENFO4_SHOT` names the folder it
