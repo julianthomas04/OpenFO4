@@ -471,4 +471,14 @@ mod tests {
 
         assert_eq!(events.pending.len(), 1);
     }
+
+    #[test]
+    fn a_later_batch_of_older_events_does_not_move_the_next_sequence_back() {
+        let mut events = QuestEvents::default();
+        events.receive(vec![stopped(5, "A")]);
+
+        events.receive(vec![stopped(2, "B")]);
+
+        assert_eq!(events.next_seq, 6);
+    }
 }
