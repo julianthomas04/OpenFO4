@@ -8,6 +8,7 @@ use super::keys::{RefKey, ScriptRef};
 use super::world_facts::Space;
 use crate::assets::db::quests::{LocationRefList, LogEntry, Quest, QuestCatalog};
 use crate::assets::db::story_manager::{NodeQuest, StoryNode};
+use crate::assets::types::terrain::CELL_SIZE;
 use crate::sim::globals::ClockGlobal;
 
 /// What `Start()` on a running quest answers.
@@ -378,14 +379,12 @@ pub(crate) fn reference_location<'a>(
     listed.or(cell_location)
 }
 
-/// Edge length of an exterior grid cell, in Bethesda units.
-const GRID_CELL_UNITS: f64 = 4096.0;
-
 /// The exterior grid cell a position lies in.
 pub(crate) fn grid_cell_at(position: [f64; 3]) -> (i32, i32) {
+    let cell_units = f64::from(CELL_SIZE);
     (
-        (position[0] / GRID_CELL_UNITS).floor() as i32,
-        (position[1] / GRID_CELL_UNITS).floor() as i32,
+        (position[0] / cell_units).floor() as i32,
+        (position[1] / cell_units).floor() as i32,
     )
 }
 

@@ -157,6 +157,7 @@ pub(super) struct RealWorld {
     facts: RefTypes,
     world: WorldFacts,
     clock: crate::sim::world_clock::WorldClock,
+    form_keywords_present: bool,
 }
 
 impl RealWorld {
@@ -167,18 +168,19 @@ impl RealWorld {
                 .unwrap()
                 .expect("the database has the quest tables"),
         );
-        let world = WorldFacts::build(
-            &db.get_quest_world()
-                .unwrap()
-                .expect("the database has the quest tables"),
-            &catalog,
-        );
+        let quest_world = db
+            .get_quest_world()
+            .unwrap()
+            .expect("the database has the quest tables");
+        let form_keywords_present = quest_world.form_keywords.is_some();
+        let world = WorldFacts::build(&quest_world, &catalog);
         Self {
             globals: GlobalStore::new(db.get_globals().unwrap()),
             facts: RefTypes::from_placed_actors(&db.get_placed_actors().unwrap()),
             clock: load_world_clock(&db).unwrap(),
             catalog,
             world,
+            form_keywords_present,
         }
     }
 
@@ -533,10 +535,14 @@ const VANILLA_WORKSHOPS: [&str; 29] = [
 ];
 
 #[test]
-#[ignore = "needs a converted installation (OPENFO4_INSTALL_DIR)"]
+#[ignore = "needs a converted installation (OPENFO4_INSTALL_DIR) with the form_keywords table"]
 fn a_new_game_on_the_real_catalog_fills_the_workshops_collection_with_the_29_base_game_references()
 {
     let real = RealWorld::load();
+    assert!(
+        real.form_keywords_present,
+        "known gap: the database has no form_keywords table, so HasKeyword on the workbench bases is unanswered and the Workshops fill finds no reference; the installer's script work writes that table"
+    );
     let catalog = Arc::clone(&real.catalog);
     let parent = catalog
         .quests
