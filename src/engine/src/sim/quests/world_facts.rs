@@ -5,6 +5,7 @@
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::Once;
 
 use super::created::CreatedRefs;
 use super::keys::RefKey;
@@ -122,6 +123,8 @@ pub struct WorldFacts {
     created: CreatedRefs,
     /// The keywords of the item bases whose record stores a keyword list (`items.keywords`).
     item_keywords: HashMap<String, BTreeSet<String>>,
+    /// The keywords of every keyword-carrying record, when the `form_keywords` table exists.
+    form_keywords: Option<HashMap<String, BTreeSet<String>>>,
 }
 
 impl WorldFacts {
@@ -172,6 +175,12 @@ impl WorldFacts {
                 .iter()
                 .map(|(item, keywords)| (item.clone(), keywords.iter().cloned().collect()))
                 .collect(),
+            form_keywords: rows.form_keywords.as_ref().map(|forms| {
+                forms
+                    .iter()
+                    .map(|(form, keywords)| (form.clone(), keywords.iter().cloned().collect()))
+                    .collect()
+            }),
             ..Self::default()
         };
         for row in &rows.references {
@@ -492,23 +501,46 @@ impl WorldFacts {
         self.ask_actor(reference, None, |base| base.female)
     }
 
-    /// Only a keyword the NPC lists is certain: the keywords of the race and of the base forms
-    /// of other references are not in the data.
+    /// Only a keyword the NPC lists is certain: the keywords of the race are not in the data. The
+    /// base of any other reference answers from the `form_keywords` table, when it exists.
     pub(crate) fn has_keyword(&self, reference: &str, keyword: &str) -> Option<bool> {
-        self.ask_actor(reference, None, |base| {
-            base.keywords
+        let placed = self.known_reference(reference)?;
+        match self.actor_bases.get(&placed.base) {
+            Some(base) => base
+                .keywords
                 .as_ref()
                 .filter(|keywords| keywords.contains(keyword))
-                .map(|_| true)
-        })
+                .map(|_| true),
+            None => self.form_table_has_keyword(&placed.base, keyword),
+        }
     }
 
-    /// An item base answers only when its record stores a keyword list; the list is then
-    /// complete. Other forms (and items without a list) stay unanswered.
+    /// An item base answers when its record stores a keyword list; the list is then complete.
+    /// Any other form answers from the `form_keywords` table, when it exists.
     pub(crate) fn form_has_keyword(&self, form: &str, keyword: &str) -> Option<bool> {
-        self.item_keywords
-            .get(form)
-            .map(|keywords| keywords.contains(keyword))
+        match self.item_keywords.get(form) {
+            Some(keywords) => Some(keywords.contains(keyword)),
+            None => self.form_table_has_keyword(form, keyword),
+        }
+    }
+
+    /// Without the table (the Papyrus branch's installer writes it) the question has no answer,
+    /// and never "no".
+    fn form_table_has_keyword(&self, form: &str, keyword: &str) -> Option<bool> {
+        let Some(table) = &self.form_keywords else {
+            static LOGGED: Once = Once::new();
+            LOGGED.call_once(|| {
+                tracing::warn!(
+                    "quests: keyword conditions on non-NPC forms stay unanswered: the `form_keywords` table is missing from the database"
+                );
+            });
+            return None;
+        };
+        Some(
+            table
+                .get(form)
+                .is_some_and(|keywords| keywords.contains(keyword)),
+        )
     }
 
     pub(crate) fn form_list(&self, form: &str) -> Option<&[String]> {
@@ -881,6 +913,32 @@ mod tests {
         assert_eq!(world.form_has_keyword(OBJECT, RACE), Some(false));
         assert_eq!(world.form_has_keyword(STATIC, KEYWORD), Some(false));
         assert_eq!(world.form_has_keyword(LEVELED, KEYWORD), None);
+    }
+
+    #[test]
+    fn a_non_npc_base_answers_a_keyword_from_the_form_keywords_table_and_never_false_without_it() {
+        let references = vec![placed(ACTOR, NPC), placed(OBJECT, STATIC)];
+        let with_table = QuestWorldRows {
+            references: references.clone(),
+            npcs: vec![npc(NPC, None, 0)],
+            form_keywords: Some(HashMap::from([(
+                STATIC.to_owned(),
+                vec![KEYWORD.to_owned()],
+            )])),
+            ..QuestWorldRows::default()
+        };
+        let without_table = QuestWorldRows {
+            form_keywords: None,
+            ..with_table.clone()
+        };
+        let with_table = WorldFacts::build(&with_table, &QuestCatalog::default());
+        let without_table = WorldFacts::build(&without_table, &QuestCatalog::default());
+
+        assert_eq!(with_table.has_keyword(OBJECT, KEYWORD), Some(true));
+        assert_eq!(with_table.has_keyword(OBJECT, RACE), Some(false));
+        assert_eq!(with_table.form_has_keyword(LEVELED, KEYWORD), Some(false));
+        assert_eq!(without_table.has_keyword(OBJECT, KEYWORD), None);
+        assert_eq!(without_table.form_has_keyword(LEVELED, KEYWORD), None);
     }
 
     #[test]

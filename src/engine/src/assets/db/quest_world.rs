@@ -106,6 +106,10 @@ pub struct QuestWorldRows {
     /// The keywords of each item base by form key (`items.keywords`, KWDA); an item whose record
     /// stores no keyword list is not here, so its keywords are unknown.
     pub item_keywords: HashMap<String, Vec<String>>,
+    /// The keywords of every keyword-carrying record by form key (`form_keywords`, written by the
+    /// Papyrus branch's installer); `None` when the table is absent. A form with no row has no
+    /// keyword.
+    pub form_keywords: Option<HashMap<String, Vec<String>>>,
 }
 
 /// The references a fill can find or a quest names: persistent references, placed actors, and
@@ -143,6 +147,7 @@ impl QuestWorldRows {
                 .transpose()?,
             names: load_names(conn)?,
             item_keywords: load_item_keywords(conn)?,
+            form_keywords: load_form_keywords(conn)?,
         })
     }
 }
@@ -282,6 +287,27 @@ fn load_names(conn: &Connection) -> anyhow::Result<HashMap<String, String>> {
             Some((form_key, name.filter(|name| !name.trim().is_empty())?))
         })
         .collect())
+}
+
+fn load_form_keywords(conn: &Connection) -> anyhow::Result<Option<HashMap<String, Vec<String>>>> {
+    let present: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'form_keywords')",
+        [],
+        |row| row.get(0),
+    )?;
+    if !present {
+        return Ok(None);
+    }
+    let rows = collect_rows(
+        conn,
+        "SELECT form_key, keyword_form_key FROM form_keywords ORDER BY form_key, keyword_form_key",
+        |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+    )?;
+    let mut by_form: HashMap<String, Vec<String>> = HashMap::new();
+    for (form_key, keyword) in rows {
+        by_form.entry(form_key).or_default().push(keyword);
+    }
+    Ok(Some(by_form))
 }
 
 fn load_item_keywords(conn: &Connection) -> anyhow::Result<HashMap<String, Vec<String>>> {
@@ -590,6 +616,29 @@ mod tests {
         assert_eq!(
             persistent,
             [("C1:T.esm", true), ("C2:T.esm", false), ("C3:T.esm", false)]
+        );
+    }
+
+    #[test]
+    fn form_keywords_are_read_when_the_table_exists_and_absent_without_it() {
+        assert_eq!(rows("").form_keywords, None);
+
+        let world = rows(
+            "CREATE TABLE form_keywords (form_key TEXT NOT NULL, keyword_form_key TEXT NOT NULL,
+                 PRIMARY KEY (form_key, keyword_form_key));
+             INSERT INTO form_keywords VALUES ('F1:T.esm', 'K2:T.esm'), ('F1:T.esm', 'K1:T.esm'),
+                 ('F2:T.esm', 'K1:T.esm');",
+        );
+
+        assert_eq!(
+            world.form_keywords,
+            Some(HashMap::from([
+                (
+                    "F1:T.esm".to_owned(),
+                    vec!["K1:T.esm".to_owned(), "K2:T.esm".to_owned()]
+                ),
+                ("F2:T.esm".to_owned(), vec!["K1:T.esm".to_owned()]),
+            ]))
         );
     }
 

@@ -435,3 +435,39 @@ fn a_new_game_on_the_real_catalog_creates_the_references_of_its_create_aliases()
         "a created key lacks the FF prefix"
     );
 }
+
+/// Vanilla holds 37 references in `Workshops` (alias 62) of `WorkshopParent` at game start:
+/// measured in vanilla, job `20261215-0054-quests_core_rerun`, alias list read to its header.
+/// The fill keeps a workbench by `HasKeyword(WorkshopKeyword)` on its base, a container, furniture
+/// or activator, which only the `form_keywords` table of the Papyrus branch's installer answers.
+#[test]
+#[ignore = "needs form_keywords (Papyrus installer)"]
+fn a_new_game_on_the_real_catalog_fills_the_workshops_collection_with_37_references() {
+    let real = RealWorld::load();
+    let catalog = Arc::clone(&real.catalog);
+    let parent = catalog
+        .quests
+        .values()
+        .find(|quest| quest.editor_id.as_deref() == Some("WorkshopParent"))
+        .expect("the catalog has WorkshopParent");
+    let alias_id = parent
+        .aliases
+        .iter()
+        .find(|(_, alias)| alias.name.as_deref() == Some("Workshops"))
+        .map(|(id, _)| *id)
+        .expect("WorkshopParent has the alias Workshops");
+
+    let (system, failures, _) = new_game(&real, DataFiller);
+
+    let key = QuestKey::new(parent.form_key.as_str());
+    let blocked = failures.iter().find(|(quest, _)| quest == &key);
+    let members = match system.states[&key].aliases.get(&alias_id) {
+        Some(AliasContent::Collection(members)) => members.len(),
+        _ => 0,
+    };
+    assert_eq!(
+        members, 37,
+        "Workshops holds {members} references; the database needs the form_keywords table \
+         (Papyrus installer) for the keyword condition; WorkshopParent start: {blocked:?}"
+    );
+}

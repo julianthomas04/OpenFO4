@@ -271,9 +271,9 @@ pub(crate) fn any_event_member_falls_back_to_search() -> bool {
 /// the alias takes every candidate. The data: all 554 collections carry a value, 278 of them 0.
 /// The 0s sit on the fill types that find many references: 218 of 386 location alias references,
 /// 14 of 23 conditions, 10 of 14 external, and all 11 near-alias; no create collection (80) has
-/// one. `Workshops` of `WorkshopParent` is a conditions collection with 0, and vanilla holds at
-/// least 36 references in it when the game starts (30 placed workbenches of the base game and 6 of
-/// the DLCs), which a "fill none initially" reading would not. Against it: those may come from the
+/// one. `Workshops` of `WorkshopParent` is a conditions collection with 0, and vanilla holds 37
+/// references in it when the game starts (measured in vanilla, job
+/// `20261215-0054-quests_core_rerun`), which a "fill none initially" reading would not. Against it: those may come from the
 /// quest's scripts, with the fill itself taking none.
 pub(crate) fn collection_initial_fill_limit(max_initial_fill: Option<u32>) -> Option<usize> {
     max_initial_fill
