@@ -819,6 +819,10 @@ fn a_scripted_item_is_found_by_its_entity() {
 }
 
 const VAULT_111_CRYO: &str = "0016D8:Fallout4.esm";
+/// The quest of `V111BedScript`'s `DialogueVault111` property.
+const DIALOGUE_VAULT_111: &str = "01ED62:Fallout4.esm";
+/// The stage `V111BedScript` asks `DialogueVault111` about.
+const V111_BED_STAGE_ASKED: i32 = 200;
 
 /// Every `ref` and `base` script of `Vault111Cryo` from the real database with the real compiled
 /// scripts: `OnInit` and `OnLoad` run, then the player activates the Pip-Boy skeleton twice.
@@ -860,6 +864,7 @@ fn real_install_pipboy_corner_runs_the_vault_111_cryo_scripts() {
         (EnableOverlay::default(), Arc::clone(&data.enable_index)),
         Duration::from_millis(1),
     ));
+    link.sim = installed_new_game_world();
     let tick = |link: &mut Linked| {
         let mut actions = Vec::new();
         for _ in 0..4 {
@@ -902,9 +907,17 @@ fn real_install_pipboy_corner_runs_the_vault_111_cryo_scripts() {
     assert!(after_first.contains(&EngineAction::Hide(MARKER.to_owned())));
     assert_eq!(second, Activation::Inert);
     assert_eq!(after_second, []);
+    assert_eq!(stats.errors, 0, "{:?}", stats.errors_by_kind);
+    let quest = crate::sim::QuestKey::new(DIALOGUE_VAULT_111);
     assert_eq!(
-        stats.errors, 0,
-        "V111BedScript reaches GetStageDone of its Quest property"
+        link.sim.quest_is_running(&quest),
+        Ok(true),
+        "the quest the beds ask is a start-game quest"
+    );
+    assert_eq!(
+        link.sim.quest_is_stage_done(&quest, V111_BED_STAGE_ASKED),
+        Ok(false),
+        "no stage is done at a new game, so the beds stay usable"
     );
 }
 
