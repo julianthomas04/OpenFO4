@@ -4476,6 +4476,16 @@ mod quest_read_ahead {
         )
         .unwrap();
         let files = InstalledScripts::new(&root);
+        for threads in [1, 8, 1, 8] {
+            let prefetch = ScriptPrefetch::new(InstalledScripts::new(&root));
+            let started = std::time::Instant::now();
+            let report = prefetch.read_ahead_across(&names, SCRIPT_REACH, threads);
+            println!(
+                "read-ahead on {threads} threads: {} scripts, {:?}",
+                report.scripts,
+                started.elapsed()
+            );
+        }
         let (mut read, mut parse, mut bytes_total) = (Duration::ZERO, Duration::ZERO, 0_usize);
         let mut slowest = (Duration::ZERO, "");
         for name in &names {
@@ -4484,9 +4494,10 @@ mod quest_read_ahead {
             let read_took = started.elapsed();
             let started = std::time::Instant::now();
             let file = PexFile::parse(&bytes).ok();
-            let _ = file
-                .as_ref()
-                .and_then(|f| f.object(&Name::new(name)).map(|o| o.referenced_scripts()));
+            let _ = file.as_ref().and_then(|f| {
+                f.object(&Name::new(name))
+                    .map(crate::papyrus::pex::Object::referenced_scripts)
+            });
             let parse_took = started.elapsed();
             read += read_took;
             parse += parse_took;

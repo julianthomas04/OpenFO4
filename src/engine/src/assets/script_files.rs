@@ -211,6 +211,36 @@ impl<S: ScriptSource> ScriptPrefetch<S> {
         report
     }
 
+    /// [`Self::read_ahead`] over `threads` threads, each taking every `threads`-th name: a file
+    /// read waits on the disk, so reads in flight together finish in a fraction of the time one
+    /// after another take. Returns what all threads read.
+    pub fn read_ahead_across(&self, names: &[&str], reach: usize, threads: usize) -> ReadAheadReport
+    where
+        S: Sync,
+    {
+        let threads = threads.clamp(1, names.len().max(1));
+        std::thread::scope(|scope| {
+            let readers: Vec<_> = (0..threads)
+                .map(|first| {
+                    let share = names.iter().skip(first).step_by(threads).copied();
+                    scope.spawn(move || self.read_ahead(share, reach))
+                })
+                .collect();
+            readers
+                .into_iter()
+                .map(|reader| match reader.join() {
+                    Ok(report) => report,
+                    Err(panic) => std::panic::resume_unwind(panic),
+                })
+                .fold(ReadAheadReport::default(), |total, report| {
+                    ReadAheadReport {
+                        scripts: total.scripts + report.scripts,
+                        bytes: total.bytes + report.bytes,
+                    }
+                })
+        })
+    }
+
     /// How many scripts the machine had to read itself so far.
     pub fn reads_on_demand(&self) -> usize {
         self.reads_on_demand.load(Ordering::Relaxed)
@@ -392,6 +422,71 @@ mod tests {
 
     fn compiled(builder: crate::papyrus::test_pex::ObjectBuilder) -> Vec<u8> {
         crate::papyrus::test_pex::write(&builder.build()).bytes
+    }
+
+    #[test]
+    fn read_ahead_across_threads_reads_every_script_once_with_files_in_flight_together() {
+        use std::sync::atomic::AtomicUsize;
+        let files: Vec<(String, Vec<u8>)> = (0..16)
+            .map(|index| {
+                (
+                    format!("S{index}"),
+                    reaching(&format!("S{index}"), "Shared"),
+                )
+            })
+            .chain([("Shared".to_owned(), reaching("Shared", "Shared"))])
+            .collect();
+        let (in_flight, most_in_flight) = (AtomicUsize::new(0), AtomicUsize::new(0));
+        let reads = Mutex::new(Vec::new());
+        let source = |name: &str| {
+            let now = in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+            most_in_flight.fetch_max(now, Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(20));
+            in_flight.fetch_sub(1, Ordering::SeqCst);
+            reads.lock().unwrap().push(name.to_ascii_lowercase());
+            files
+                .iter()
+                .find(|(file, _)| file.eq_ignore_ascii_case(name))
+                .map(|(_, bytes)| bytes.clone())
+        };
+        let prefetch = ScriptPrefetch::new(source);
+        let names: Vec<&str> = files
+            .iter()
+            .take(16)
+            .map(|(name, _)| name.as_str())
+            .collect();
+
+        let report = prefetch.read_ahead_across(&names, SCRIPT_REACH, 4);
+
+        let mut read = reads.lock().unwrap().clone();
+        read.sort_unstable();
+        let mut expected: Vec<String> = files
+            .iter()
+            .map(|(name, _)| name.to_ascii_lowercase())
+            .collect();
+        expected.sort_unstable();
+        assert_eq!(read, expected, "each script is read once");
+        assert_eq!(report.scripts, 17);
+        assert_eq!(
+            report.bytes,
+            files.iter().map(|(_, bytes)| bytes.len()).sum::<usize>()
+        );
+        assert!(
+            most_in_flight.load(Ordering::SeqCst) > 1,
+            "the reads ran one after another"
+        );
+    }
+
+    #[test]
+    fn read_ahead_across_no_names_reads_nothing() {
+        let (reads, files) = counted_files(Vec::new());
+        let prefetch = ScriptPrefetch::new(files);
+
+        assert_eq!(
+            prefetch.read_ahead_across(&[], SCRIPT_REACH, 8),
+            ReadAheadReport::default()
+        );
+        assert!(reads.lock().unwrap().is_empty());
     }
 
     #[test]

@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, OnceLock, RwLock};
+use std::time::Instant;
 
 use crate::assets::db::DbClient;
 use crate::assets::db::collision_layers::PlayerCollisionLayers;
@@ -15,6 +16,10 @@ use crate::assets::script_files::{
 };
 use crate::papyrus::LOG_TARGET;
 use crate::rendering::trigger_volumes::{TriggerShapes, TriggerVolume};
+
+/// How many files the quest read-ahead has in flight: on a cold disk each read takes about a
+/// millisecond or more waiting, not working, and the new game waits for the last one.
+const QUEST_READ_THREADS: usize = 8;
 
 /// The `placed_objects.object_type` prefix of placed actors.
 const PLACED_NPC_PREFIX: &str = "PlacedNpc";
@@ -198,17 +203,29 @@ impl ScriptData {
     /// Reads ahead the scripts the data attaches to quests, aliases and stage fragments, with
     /// their parents and what their code reaches, so the quest attach pass links them from memory
     /// instead of reading them on the frame thread; then says so in `quest_scripts_read`. A failed
-    /// read is logged and leaves them to be read when the pass reaches them.
+    /// read is logged and leaves them to be read when the pass reaches them. Several threads read
+    /// at once, as the reads wait on the disk.
     pub(crate) fn read_quest_scripts_ahead(&self, db: &DbClient) -> ReadAheadReport {
         let attachments = db.get_quest_attachments().unwrap_or_else(|error| {
             tracing::error!(target: LOG_TARGET, "the quest and alias scripts cannot be read ({error:#}); they are read when attached");
             Vec::new()
         });
-        let report = self.prefetch.read_ahead(
-            attachments
-                .iter()
-                .map(|attachment| attachment.script.as_str()),
-            SCRIPT_REACH,
+        let mut names: Vec<&str> = attachments
+            .iter()
+            .map(|attachment| attachment.script.as_str())
+            .collect();
+        names.sort_unstable();
+        names.dedup();
+        let started = Instant::now();
+        let report = self
+            .prefetch
+            .read_ahead_across(&names, SCRIPT_REACH, QUEST_READ_THREADS);
+        tracing::info!(
+            target: LOG_TARGET,
+            "quest read-ahead finished: {} scripts, {} bytes, {:?}",
+            report.scripts,
+            report.bytes,
+            started.elapsed()
         );
         self.mark_quest_scripts_read();
         report
