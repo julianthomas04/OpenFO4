@@ -2,7 +2,8 @@
 //! is ready the shot plays the timeline's keys, view turns, mouse-wheel notches and cursor
 //! positions through the same paths real input takes, records frames, screenshots and a per-frame
 //! trace into the folder `OPENFO4_SHOT` names, and quits at the timeline's `end`.
-//! `OPENFO4_SHOT_FIXED_DT=<seconds>` steps every frame by that time instead of the measured one.
+//! `OPENFO4_SHOT_FIXED_DT=<seconds>`, from 0.0001 to 0.25, steps every frame by that time instead
+//! of the measured one.
 //! The timeline format is in [`timeline`], the output in [`recorder`].
 //!
 //! While the replay runs the window ignores real keyboard, mouse and focus-loss events, so

@@ -18,7 +18,10 @@
 //!
 //! Times are seconds since the replay began and never go back. `#` starts a comment. The file
 //! must end with `end`, with every key released and no recording open. A `look` or `angle` turns
-//! by at most a million degrees, and screenshot names differing only in case count as one name.
+//! by at most a million degrees. A screenshot name is a file name, so it is refused when it names a
+//! Windows device (`NUL`, `CON`, `PRN`, `AUX`, `COM1` to `COM9`, `LPT1` to `LPT9`, with or without
+//! an extension), and names differing only in case count as one name. A leading UTF-8 byte order
+//! mark is ignored.
 
 use std::collections::HashSet;
 use std::fmt;
@@ -169,8 +172,9 @@ impl fmt::Display for LineProblem {
     }
 }
 
-/// The largest turn a `look` or `angle` takes: far beyond any real view, and small enough that
-/// the radians and mouse counts made of it stay finite in the camera's `f32`.
+/// The largest turn a `look` or `angle` takes. An input-validation bound, not a game value: far
+/// beyond any real view, and small enough that the radians and mouse counts made of it stay
+/// finite and exact enough in the camera's `f32`.
 const MAX_DEGREES: f64 = 1_000_000.0;
 
 const KEY_USAGE: &str = "key <KeyCode name> down|up";

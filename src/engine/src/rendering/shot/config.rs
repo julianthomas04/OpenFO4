@@ -22,8 +22,9 @@ pub const SHOT_INPUT_ENV: &str = "OPENFO4_SHOT_INPUT";
 const FIXED_DT_ENV: &str = "OPENFO4_SHOT_FIXED_DT";
 /// The longest fixed frame step: longer frames would hand the sim more steps than one frame takes.
 const MAX_FIXED_DT: f64 = 0.25;
-/// The shortest fixed frame step: a shorter one makes a timeline of seconds take millions of
-/// frames, and below `f32`'s range the sim would be handed no time at all.
+/// The shortest fixed frame step. An input-validation bound, not a game value: a minute of
+/// timeline already takes 600000 frames at this step, and a step far below it rounds to no time
+/// in the sim's `f32`.
 const MIN_FIXED_DT: f64 = 0.0001;
 /// Consecutive ready frames before the shot: a second at 60 fps, long enough for rain and other
 /// particles to fill the view after the world settled.
