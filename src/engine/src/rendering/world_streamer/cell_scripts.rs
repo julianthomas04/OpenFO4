@@ -217,6 +217,12 @@ impl ScriptData {
         self.quest_scripts_read.set(()).ok();
     }
 
+    /// Marks the quest scripts as read when the returned guard drops, so every exit of the
+    /// read-ahead thread, a panic included, lets the quest attach pass start.
+    pub(crate) fn mark_quest_scripts_read_on_exit(&self) -> QuestScriptsReadMark<'_> {
+        QuestScriptsReadMark(self)
+    }
+
     /// Reads the enable-parent index into `enable_index`; a failed read leaves it empty and is
     /// logged: Enable and Disable then reach no children.
     pub(crate) fn load_enable_index(&self, db: &DbClient) {
@@ -348,9 +354,34 @@ impl ScriptData {
     }
 }
 
+/// Marks the quest scripts as read when it drops (see
+/// [`ScriptData::mark_quest_scripts_read_on_exit`]).
+pub(crate) struct QuestScriptsReadMark<'a>(&'a ScriptData);
+
+impl Drop for QuestScriptsReadMark<'_> {
+    fn drop(&mut self) {
+        self.0.mark_quest_scripts_read();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_panic_while_the_scripts_are_read_ahead_still_lets_the_quest_pass_start() {
+        let db = crate::assets::db::test_support::database_with(CELL);
+        let root = tempfile::tempdir().unwrap();
+        let data = ScriptData::new(&db, root.path());
+
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _mark = data.mark_quest_scripts_read_on_exit();
+            panic!("the read failed");
+        }));
+
+        assert!(panicked.is_err());
+        assert!(data.quest_scripts_read.get().is_some());
+    }
 
     #[test]
     fn placed_actors_are_actors_and_everything_else_an_object_reference() {

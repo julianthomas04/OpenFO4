@@ -4678,6 +4678,7 @@ impl WorldStreamer {
             .name("script_data".into())
             .spawn(move || {
                 crate::utils::lower_thread_priority();
+                let _quest_scripts_mark = thread_shared.scripts.mark_quest_scripts_read_on_exit();
                 thread_shared.scripts.read_reference_scripts_ahead();
                 match DbClient::new(&db_path) {
                     Ok(db) => {
@@ -4685,10 +4686,7 @@ impl WorldStreamer {
                         thread_shared.scripts.load_enable_index(&db);
                         thread_shared.scripts.load_persistent(&db);
                     }
-                    Err(e) => {
-                        error!("script data: failed to open DB: {e}");
-                        thread_shared.scripts.mark_quest_scripts_read();
-                    }
+                    Err(e) => error!("script data: failed to open DB: {e}"),
                 }
             });
         if let Err(e) = spawned {
