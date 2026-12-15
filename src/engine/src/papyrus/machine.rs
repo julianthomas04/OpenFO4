@@ -300,23 +300,40 @@ impl Machine {
             self.world
                 .registrations
                 .forget_all(&[Registry::Custom, Registry::Remote], instance);
-            let victims: Vec<StackId> = self
-                .stacks
-                .values()
-                .filter(|stack| {
-                    stack.frames.iter().any(|f| f.instance == Some(instance))
-                        || stack
-                            .entry
-                            .as_ref()
-                            .is_some_and(|e| e.instance() == Some(instance))
-                })
-                .map(|stack| stack.id)
-                .collect();
+            let victims = self.stacks_in(instance);
             for victim in victims {
                 self.kill(victim);
             }
             self.world.instances.remove(instance);
         }
+    }
+
+    /// The stacks with a frame in the instance, or that start in it.
+    fn stacks_in(&self, instance: InstanceId) -> Vec<StackId> {
+        self.stacks
+            .values()
+            .filter(|stack| {
+                stack.frames.iter().any(|f| f.instance == Some(instance))
+                    || stack
+                        .entry
+                        .as_ref()
+                        .is_some_and(|e| e.instance() == Some(instance))
+            })
+            .map(|stack| stack.id)
+            .collect()
+    }
+
+    /// Whether a stack runs or waits in an instance attached to `form`, or an event waits for the
+    /// end of an instance's `OnInit`.
+    pub fn is_busy(&self, form: FormHandle) -> bool {
+        self.world.forms.get(form).attached.iter().any(|&instance| {
+            !self.stacks_in(instance).is_empty()
+                || self
+                    .world
+                    .instances
+                    .get(instance)
+                    .is_some_and(|found| !found.deferred.is_empty())
+        })
     }
 
     pub fn instance_object(&self, instance: InstanceId) -> Value {

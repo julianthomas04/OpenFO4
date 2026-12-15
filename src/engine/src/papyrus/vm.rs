@@ -162,6 +162,17 @@ impl ScriptVm {
         }
     }
 
+    /// Whether a stack runs or waits in a script of the form, or an event waits behind an
+    /// instance's `OnInit`: removing the form's scripts now would end work. A form the machine
+    /// never saw is not busy.
+    pub fn is_busy(&self, form: &HostIdentity) -> bool {
+        self.machine
+            .world
+            .forms
+            .find(form)
+            .is_some_and(|handle| self.machine.is_busy(handle))
+    }
+
     /// Sends an event to every script attached to the form, then to every script registered for
     /// it as a remote event (see [`ScriptVm::take_listen_changes`]); a form neither has ignores
     /// it, as does a form the machine never saw.
