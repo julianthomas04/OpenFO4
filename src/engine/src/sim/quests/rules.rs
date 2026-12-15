@@ -115,14 +115,15 @@ pub(crate) fn completion_stops_quest() -> bool {
     false
 }
 
-/// To measure further (two quests): whether `Reset()` starts the quest again. Measured: job
-/// `20261215-0324-quests_hud_named_reset`, console command `resetquest FFDiamondCity08` (0502AC,
-/// start-game enabled, running) left it `Running` with stage 0 current and no stage done; console
-/// commands `startquest 2Djam` then `resetquest 2Djam` (08BB60, not start-game enabled) left it
-/// `Stopped` with stage 0 current and no stage done. Reading: a start-game enabled quest starts
-/// again, any other stays stopped.
-pub(crate) fn restart_after_reset(quest: &Quest) -> bool {
-    quest.start_game_enabled()
+/// To measure further (two quests): whether `Reset()` starts the quest again. Measured in job
+/// `20261215-0324-quests_hud_named_reset`: console command `resetquest FFDiamondCity08` on a running
+/// start-game enabled quest (0502AC) left it `Running` with stage 0 current and no stage done;
+/// console commands `startquest 2Djam` then `resetquest 2Djam` on a running quest that is not
+/// start-game enabled (08BB60) left it `Stopped` with stage 0 current and no stage done. Reading: a
+/// quest restarts only if it was running and is start-game enabled. A reset of a stopped quest is
+/// not measured.
+pub(crate) fn restart_after_reset(quest: &Quest, was_running: bool) -> bool {
+    was_running && quest.start_game_enabled()
 }
 
 /// To measure: whether `Reset()` acts on a run-once quest. First reading: yes.

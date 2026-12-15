@@ -12,8 +12,13 @@ use crate::utils::warn_once;
 /// The kinds of HUD line a quest notice gives.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum HudLine {
+    /// Not measured at all, neither the words nor the line.
     QuestFailed,
+    /// The line for a named quest is measured (see [`words_setting`]). Not measured: the rule that
+    /// only named quests get this line, which is a guess for unnamed quests, and script-driven
+    /// completions in normal play.
     ObjectiveCompleted,
+    /// Not measured at all, neither the words nor the line.
     ObjectiveFailed,
 }
 
@@ -177,13 +182,12 @@ impl QuestFeedback {
                         source,
                     ));
                 }
-                QuestNotice::Completed { quest } => {
-                    if source.visible(&quest)
-                        && let Some(name) = source.name(&quest)
-                    {
-                        lines.extend(quest_completed_line(&name));
-                    }
-                }
+                // Measured: no quest-completed line, in job `20261215-0221-quests_hud_completed`
+                // (`completequest` on `FFDiamondCity08`) and job `20261215-0227-quests_hud_stage_flag`
+                // (`setstage FFDiamondCity02 100`, a stage that sets the complete flag); each showed
+                // only a "+0077 XP" popup within 20 s. Script-driven completions in normal play are not
+                // measured and may show a completion line.
+                QuestNotice::Completed { .. } => {}
                 QuestNotice::Failed { quest } => {
                     Self::ended(
                         &quest,
@@ -257,16 +261,6 @@ fn change_kind(
     } else {
         None
     }
-}
-
-/// The line for a quest that is completed; none. Measured: job
-/// `20261215-0221-quests_hud_completed`, console command `completequest` on `FFDiamondCity08`,
-/// and job `20261215-0227-quests_hud_stage_flag`, console command `setstage FFDiamondCity02 100`
-/// (a stage that sets the complete flag), each showed only a "+0077 XP" popup and no
-/// quest-completed line within 20 s. Script-driven completions in normal play are not measured
-/// and may show more, for example a completion line.
-fn quest_completed_line(_quest_name: &str) -> Option<Arc<str>> {
-    None
 }
 
 /// The line for a shown objective, named quest or not: the objective text alone, and no line for
