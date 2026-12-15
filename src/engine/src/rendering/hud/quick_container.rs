@@ -20,7 +20,8 @@
 //! - The placement for the list's size (`PositionForListSize`, see [`ListPlacement`]): the header,
 //!   the upper bracket, the rows and the top of the background move down by the row clips' pitch
 //!   for every clip the list leaves empty; the lower bracket and the hint row stay. A list of one
-//!   stack keeps the placement before it (the first list after a load takes one row), a
+//!   stack of the same container keeps the placement before it (the first list after a load, and
+//!   one of another container, take one row), a
 //!   container emptied while looked into keeps it ([`ListPlacement::rows_for`] says which cases are measured), and a load
 //!   forgets it ([`QuickContainerWidget::forget_placement`]).
 //! - The hint row `ButtonHintBar_mc`: the hints of the widget's `new BSButtonHintData` literals,
@@ -366,12 +367,14 @@ struct ListPlacement {
     least_rows: usize,
 }
 
-/// The rows the first list after a load is laid out for when it holds one stack: the one-row
-/// place, upper bracket line at 342.4 on the 1280 x 720 stage. Measured (class b): job
-/// `20261214-1944-cl_quick_order`, frame `s1_n01` (a one-row frame, 341.6 read against 342.4
-/// nominal). Caveat of that job: the player may have faced the cabinet before the frame, which
-/// no frame shows; the geometry makes that unlikely, not impossible.
-const FIRST_LIST_ONE_STACK_ROWS: usize = 1;
+/// The rows a list of one stack is laid out for when the frame is laid out fresh: after a load,
+/// and when the aimed container is not the one laid out before. The one-row place, upper bracket
+/// line at 342.4 on the 1280 x 720 stage. Measured (class b): job `20261214-1944-cl_quick_order`,
+/// frame `s1_n01` (first list after a load, 341.6 read against 342.4 nominal; caveat: the player
+/// may have faced the cabinet before the frame), and job `20261215-0211-cl_open_rows_b`, frames
+/// `ob_b1` (first list after a load, upper line 427 px = 341.6 stage) and `ob_b3`/`ob_b5` (one
+/// stack of cabinet 000ADF3A after a five-row list of another container, 427 again, not 277).
+const FRESH_ONE_STACK_ROWS: usize = 1;
 
 /// The fewest rows a list of one stack takes after the frame was laid out for an empty list. Measured (class b): job `20261214-1215-cl_quick`, frames `q1_desk_a` to
 /// `q1_desk_c`: the desk, first aimed at while empty (one-row place, 342.4, job 0c's frame of the
@@ -427,15 +430,17 @@ impl ListPlacement {
     /// - Two stacks or more: that many rows, at most the clips (the reading above). Assumption,
     ///   unmeasured: a take that leaves two of three stacks lays the frame out anew at the two-row
     ///   place; no measured frame shows a list a take shrank from three stacks to two.
-    /// - One stack: the rows laid out before, also after looking away and back (measured, class b:
-    ///   job `20261214-1944-cl_quick_order`, frames `s2_n05`/`s2_n01` 5 rows to one stack at 221.6,
-    ///   `s3_n03`/`s3_n01` 3 rows at 281.6, `s4_added_n01` 3 rows kept after looking away and
-    ///   back at 281.6; job `20261214-1215-cl_quick`: a take that left one of two stayed at the
-    ///   two-row place, a rebuild with one stack after four stayed at four), but at least
-    ///   [`ONE_STACK_AFTER_EMPTY_ROWS`] after a frame laid out for an empty list. With no layout before (the
-    ///   first list after a load): [`FIRST_LIST_ONE_STACK_ROWS`]. Assumption, unmeasured: one
-    ///   stack of a container other than the one laid out before (job 6's O5 had no second
-    ///   container).
+    /// - One stack: the rows laid out before while the list shows the same container, also after
+    ///   looking away and back (measured, class b: job `20261214-1944-cl_quick_order`, frames
+    ///   `s2_n05`/`s2_n01` 5 rows to one stack at 221.6, `s3_n03`/`s3_n01` 3 rows at 281.6,
+    ///   `s4_added_n01` 3 rows kept after looking away and back at 281.6; job
+    ///   `20261214-1215-cl_quick`: a take that left one of two stayed at the two-row place, a
+    ///   rebuild with one stack after four stayed at four), but at least
+    ///   [`ONE_STACK_AFTER_EMPTY_ROWS`] after a frame laid out for an empty list. With no layout
+    ///   before, or for another container than the one laid out before, the frame is laid out
+    ///   fresh: [`FRESH_ONE_STACK_ROWS`] (rule (b), measured: job `20261215-0211-cl_open_rows_b`,
+    ///   frames `ob_b1..ob_b5` upper lines 427/277/427/427/427, one stack after a five-row list of
+    ///   another container at 427, not 277).
     /// - No stack: the empty-list size for a container other than the one laid out before
     ///   (measured in the original, job `cl_search`: an empty desk aimed at after a two-row
     ///   cabinet at 342.4), and the layout kept when the same container empties, also after
@@ -447,7 +452,8 @@ impl ListPlacement {
         match (len, previous) {
             (0, Some(placed)) if placed.container == container => placed.rows,
             (0, _) => self.least_rows,
-            (1, None) => FIRST_LIST_ONE_STACK_ROWS,
+            (1, None) => FRESH_ONE_STACK_ROWS,
+            (1, Some(placed)) if placed.container != container => FRESH_ONE_STACK_ROWS,
             (1, Some(placed)) if placed.for_empty_list => {
                 placed.rows.max(ONE_STACK_AFTER_EMPTY_ROWS).min(self.clips)
             }
@@ -1418,7 +1424,7 @@ pub(super) mod tests {
     fn expected_shift(rows: usize) -> f32 {
         let laid_out_for = match rows {
             0 => 1,
-            1 => FIRST_LIST_ONE_STACK_ROWS,
+            1 => FRESH_ONE_STACK_ROWS,
             more => more.min(CLIPS),
         };
         (ROW_PITCH as f32) * (CLIPS - laid_out_for) as f32
@@ -2018,7 +2024,7 @@ pub(super) mod tests {
 
         assert_close(
             shift_for(&mut widget, CONTAINER, &parts(1), 1),
-            shift_of_rows(FIRST_LIST_ONE_STACK_ROWS),
+            shift_of_rows(FRESH_ONE_STACK_ROWS),
         );
     }
 
@@ -2072,14 +2078,39 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn one_stack_of_another_container_keeps_the_frame_of_the_container_before() {
+    fn one_stack_of_another_container_lays_the_frame_out_fresh_at_one_row() {
         let mut widget = widget();
-        shift_for(&mut widget, CONTAINER, &parts(3), 1);
+        shift_for(&mut widget, CONTAINER, &parts(5), 1);
         update(&mut widget, None);
 
         assert_close(
             shift_for(&mut widget, OTHER_CONTAINER, &parts(1), 2),
-            shift_of_rows(3),
+            shift_of_rows(FRESH_ONE_STACK_ROWS),
+        );
+    }
+
+    #[test]
+    fn one_stack_of_another_container_lays_out_fresh_also_after_an_empty_list() {
+        let mut widget = widget();
+        shift_for(&mut widget, CONTAINER, &parts(5), 1);
+        shift_for(&mut widget, OTHER_CONTAINER, &[], 2);
+
+        assert_close(
+            shift_for(&mut widget, CONTAINER, &parts(1), 3),
+            shift_of_rows(FRESH_ONE_STACK_ROWS),
+        );
+    }
+
+    #[test]
+    fn one_stack_of_the_same_container_keeps_its_rows_after_looking_away() {
+        let mut widget = widget();
+        shift_for(&mut widget, CONTAINER, &parts(5), 1);
+        update(&mut widget, None);
+        update(&mut widget, None);
+
+        assert_close(
+            shift_for(&mut widget, CONTAINER, &parts(1), 2),
+            shift_of_rows(5),
         );
     }
 
@@ -2093,7 +2124,7 @@ pub(super) mod tests {
 
         assert_close(
             shift_for(&mut widget, CONTAINER, &parts(1), 2),
-            shift_of_rows(FIRST_LIST_ONE_STACK_ROWS),
+            shift_of_rows(FRESH_ONE_STACK_ROWS),
         );
         update(&mut widget, None);
         widget.forget_placement();
