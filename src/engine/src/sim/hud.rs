@@ -245,14 +245,15 @@ mod tests {
     #[test]
     fn the_player_set_marker_counts_the_horizontal_distance_while_a_location_marker_counts_3d() {
         let origin = position_to_engine(0.0, 0.0, 3500.0);
-        let ground = position_to_engine(9075.0, 0.0, 0.0);
+        let ground = position_to_engine(6000.0, 3000.0, 0.0);
         let mut model = model_with(
             vec![location("tower", 1, ground, true)],
             MarkerDiscoveryStart::All,
         );
         model.custom_marker = Some(ground);
         let markers = compass_markers(origin, Some(RANGE_UNITS * 10.0), &model);
-        let distance_3d = (9075.0_f32.powi(2) + 3500.0_f32.powi(2)).sqrt();
+        let distance_3d = (6000.0_f32.powi(2) + 3000.0_f32.powi(2) + 3500.0_f32.powi(2)).sqrt();
+        let distance_horizontal = (6000.0_f32.powi(2) + 3000.0_f32.powi(2)).sqrt();
         assert_eq!(
             markers[0].kind,
             CompassMarkerKind::Location {
@@ -266,7 +267,7 @@ mod tests {
         );
         assert_eq!(markers[1].kind, CompassMarkerKind::PlayerSet);
         assert!(
-            (markers[1].distance_units - 9075.0).abs() < 0.05,
+            (markers[1].distance_units - distance_horizontal).abs() < 0.05,
             "{markers:?}"
         );
     }

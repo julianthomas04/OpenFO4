@@ -1652,6 +1652,31 @@ mod tests {
     /// How many frames one draw shows, taking turns: far more than the compass has markers.
     const FRAMES_PER_DRAW: usize = 24;
 
+    /// Asserts that the icon and the swept shadow raster of every quad of `verts` lie in `atlas`.
+    fn assert_quads_in_atlas(atlas: &Atlas, verts: &[ArtVertex]) {
+        for vert in verts {
+            let [x0, y0, x1, y1] = vert.slot.map(|texel| texel as u32);
+            let own = Slot {
+                x: x0,
+                y: y0,
+                w: x1 - x0,
+                h: y1 - y0,
+            };
+            assert!(atlas.slots().contains(&own), "{own:?} is not in the atlas");
+            if vert.shadow > 0.0 {
+                let swept = Slot {
+                    x: (x0 as f32 + vert.swept_offset[0]) as u32,
+                    y: (y0 as f32 + vert.swept_offset[1]) as u32,
+                    ..own
+                };
+                assert!(
+                    atlas.slots().contains(&swept),
+                    "{swept:?} is not in the atlas"
+                );
+            }
+        }
+    }
+
     /// Draws every frame of `art`, prepared for `fb`, [`FRAMES_PER_DRAW`] frames at a time over
     /// [`SIZE_STEPS`] sizes from the smallest of its clip (`smallest` of whether the clip is the
     /// player-set marker's) to the largest it is prepared for, and returns the number of rasters
@@ -1682,28 +1707,7 @@ mod tests {
                 builder.frame(frame, (640.0, 360.0), size, 1.0, 1.0, WHOLE)?;
             }
             builder.finish();
-            let atlas = art.atlas().unwrap();
-            for vert in &verts {
-                let [x0, y0, x1, y1] = vert.slot.map(|texel| texel as u32);
-                let own = Slot {
-                    x: x0,
-                    y: y0,
-                    w: x1 - x0,
-                    h: y1 - y0,
-                };
-                assert!(atlas.slots().contains(&own), "{own:?} is not in the atlas");
-                if vert.shadow > 0.0 {
-                    let swept = Slot {
-                        x: (x0 as f32 + vert.swept_offset[0]) as u32,
-                        y: (y0 as f32 + vert.swept_offset[1]) as u32,
-                        ..own
-                    };
-                    assert!(
-                        atlas.slots().contains(&swept),
-                        "{swept:?} is not in the atlas"
-                    );
-                }
-            }
+            assert_quads_in_atlas(art.atlas().unwrap(), &verts);
         }
         Ok(art.atlas().unwrap().slots().len())
     }
@@ -1769,6 +1773,65 @@ mod tests {
         made.unwrap();
         // More rasters were made over the sizes than the atlas holds at once.
         assert!(art.atlas().unwrap().id() > 1);
+    }
+
+    /// The atlas coverage at the centre of the icon `icon` drew.
+    fn centre_coverage(art: &HudArt, icon: (PxRect, [f32; 4])) -> u8 {
+        let atlas = art.atlas().unwrap();
+        let (rect, _) = icon;
+        let (x, y) = texel_at(icon, (rect.x + rect.w / 2.0, rect.y + rect.h / 2.0));
+        atlas.texels()[y as usize * atlas.size().0 as usize + x as usize]
+    }
+
+    #[test]
+    fn a_draw_after_an_atlas_clear_draws_its_icons_from_the_new_atlas_with_the_coverage_they_had() {
+        let fb = (3840, 2160);
+        let layout = Layout::hud_stage(fb);
+        let mut art = art();
+        art.prepare(RasterSpec {
+            scale: layout.scale(),
+            shadow_offset: layout.s(shadow::QUAD_OFFSET_STAGE_PX),
+            largest: LargestSizes {
+                markers: MAX_SIZE_RATIO,
+                player_set: MAX_SIZE_RATIO,
+            },
+        })
+        .unwrap();
+        let frame = player_set(&art);
+        let at = (640.0, 360.0);
+        let reference = Look { size: 2.0, ..PLAIN };
+
+        let icon = draw(&mut art, fb, frame, at, reference)
+            .icon
+            .expect("an icon");
+        let coverage_before = centre_coverage(&art, icon);
+        assert!(coverage_before > 0, "the icon's centre is not painted");
+        let id_before = art.atlas().unwrap().id();
+
+        let every_frame: Vec<(ArtFrame, (f32, f32))> = (0..art.clips.len())
+            .flat_map(|clip| {
+                (0..art.clips[clip].frames.len())
+                    .map(move |index| (ArtFrame { clip, frame: index }, at))
+            })
+            .collect();
+        let cleared = (0..=SIZE_STEPS).any(|step| {
+            let size = 1.0 + (MAX_SIZE_RATIO - 1.0) * step as f32 / SIZE_STEPS as f32;
+            draw_all(&mut art, fb, &every_frame, Look { size, ..PLAIN });
+            art.atlas().unwrap().id() != id_before
+        });
+        assert!(cleared, "the sizes never cleared the atlas");
+
+        let icons = [
+            (frame, at),
+            (frame, (900.0, 500.0)),
+            (frame, (300.0, 200.0)),
+        ];
+        let verts = draw_all(&mut art, fb, &icons, reference);
+        assert_quads_in_atlas(art.atlas().unwrap(), &verts);
+        let icon = draw(&mut art, fb, frame, at, reference)
+            .icon
+            .expect("an icon");
+        assert_eq!(centre_coverage(&art, icon), coverage_before);
     }
 
     #[test]
