@@ -145,6 +145,19 @@ pub struct QuickLootSnapshot<'a> {
     pub revision: u64,
 }
 
+/// What a quick-loot take asks of the container's lid. The sim does not know the lid's state: a
+/// request for the state the lid is in moves nothing.
+///
+/// Measured in the original, job `20261214-1215-cl_quick`: a take on a closed drawer opens it and
+/// a take on an open one does not move it (so a take asks to open), and the take that empties the
+/// container closes it. Assumption, unmeasured: aiming away after an opening take, and a take that
+/// empties a closed container, move nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LidMotion {
+    Open,
+    Close,
+}
+
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum QuickLootTakeError {
     #[error("container {requested} is not the one looked into ({looked_into:?})")]
@@ -276,11 +289,12 @@ impl SimWorld {
     /// The player takes the selected stack of the container `ref_key`, which must be the one
     /// looked into: the units join the inventory as a pickup does, with its event, and the
     /// selection follows the list (see [`Self::container_contents_changed`]). On `Err` nothing
-    /// changed.
+    /// changed. On `Ok` the container's lid is asked to open, or to close when the take emptied
+    /// the container.
     ///
     /// A take moves the whole stack (measured in the original, job `cl_quick`: a tap and a 1.2 s
     /// hold of E each took a stack of 5 whole).
-    pub fn take_selected(&mut self, ref_key: &str) -> Result<(), QuickLootTakeError> {
+    pub fn take_selected(&mut self, ref_key: &str) -> Result<LidMotion, QuickLootTakeError> {
         let looked_into = self
             .quick_loot
             .looked_into
@@ -304,7 +318,15 @@ impl SimWorld {
             .ok_or_else(|| QuickLootTakeError::Empty(ref_key.to_owned()))?;
         let (item, count) = (stack.id, stack.count);
         self.take_stack(ref_key, item, count)?;
-        Ok(())
+        let emptied = self
+            .containers
+            .filled(ref_key)
+            .is_none_or(|contents| contents.items.is_empty());
+        Ok(if emptied {
+            LidMotion::Close
+        } else {
+            LidMotion::Open
+        })
     }
 
     /// Moves `count` units of the stack `item` out of the container `ref_key` into what the
@@ -881,7 +903,7 @@ pub(crate) mod tests {
         let mut sim = world_looking_into_bin();
         let before = revision(&sim);
 
-        assert_eq!(sim.take_selected(BIN_REF), Ok(()));
+        assert!(sim.take_selected(BIN_REF).is_ok());
 
         assert_eq!(held(&sim), [("Flux Gizmo".to_owned(), 4)]);
         assert_eq!(listed(&sim), [("Quill Sprocket".to_owned(), 1)]);
@@ -962,6 +984,50 @@ pub(crate) mod tests {
 
         assert_eq!(listed(&sim)[0], ("Flux Gizmo".to_owned(), 4));
         assert_eq!(sim.drain_inventory_events(), []);
+    }
+
+    #[test]
+    fn a_take_that_leaves_stacks_behind_asks_the_lid_to_open_every_time() {
+        let mut sim = world_with_stocked_bin(&MIXED_STOCK);
+        sim.set_aimed_container(Some(aimed(BIN_REF, BIN)));
+
+        assert_eq!(sim.take_selected(BIN_REF), Ok(LidMotion::Open));
+        assert_eq!(sim.take_selected(BIN_REF), Ok(LidMotion::Open));
+    }
+
+    #[test]
+    fn the_take_that_empties_the_container_asks_the_lid_to_close() {
+        let mut sim = world_looking_into_bin();
+
+        assert_eq!(sim.take_selected(BIN_REF), Ok(LidMotion::Open));
+        assert_eq!(sim.take_selected(BIN_REF), Ok(LidMotion::Close));
+    }
+
+    #[test]
+    fn a_take_that_fails_asks_nothing_of_the_lid() {
+        let mut empty = world_looking_into_bin();
+        empty.take_selected(BIN_REF).unwrap();
+        empty.take_selected(BIN_REF).unwrap();
+        let mut elsewhere = world_looking_into_bin();
+        elsewhere.set_aimed_container(Some(aimed(OTHER_BIN_REF, BIN)));
+        let mut ungrantable = world_looking_into_bin();
+        ungrantable.set_pipboy_catalog(
+            Arc::new(PipBoyCatalog::default()),
+            MarkerDiscoveryStart::Authored,
+        );
+
+        assert!(matches!(
+            empty.take_selected(BIN_REF),
+            Err(QuickLootTakeError::Empty(_))
+        ));
+        assert!(matches!(
+            elsewhere.take_selected(BIN_REF),
+            Err(QuickLootTakeError::NotLookedInto { .. })
+        ));
+        assert!(matches!(
+            ungrantable.take_selected(BIN_REF),
+            Err(QuickLootTakeError::Take(_))
+        ));
     }
 
     #[test]

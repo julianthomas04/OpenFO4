@@ -55,7 +55,9 @@ use egui::Vec2;
 use winit::event::WindowEvent;
 
 use controller::LidsOnFrameTime;
-pub use controller::{ScreenFeedback, ScreenNotices, ScreenWorld, clip_seconds};
+pub use controller::{
+    ScreenFeedback, ScreenNotices, ScreenWorld, clip_seconds, follow_quick_loot_take,
+};
 use input::{BindingError, KeyBindings, KeyEvent, ScreenKeys};
 pub use layout::LAYOUT_KEYS;
 use screen::ContainerMenuScreen;
@@ -174,7 +176,8 @@ impl ContainerMenuOverlay {
         feedback
     }
 
-    fn follow_lids(&mut self, feedback: &ScreenFeedback) {
+    /// Runs the lids `feedback` set moving on the frame's own time.
+    pub fn follow_lids(&mut self, feedback: &ScreenFeedback) {
         self.lids.set_moving(feedback.moved_lids.iter().copied());
     }
 

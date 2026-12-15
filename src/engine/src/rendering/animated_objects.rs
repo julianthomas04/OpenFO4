@@ -744,13 +744,13 @@ impl PoseSource for AnimatedPoses<'_> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::anim::clip::Marker;
     use crate::anim::{AnimationAsset, Clip, Cycle, Interpolation, Keys, NodeTrack, Skeleton};
     use crate::sim::refr_entity_id;
 
-    fn rig(clips: &[(&str, Cycle)]) -> Arc<AnimationRig> {
+    pub(crate) fn rig(clips: &[(&str, Cycle)]) -> Arc<AnimationRig> {
         rig_with_markers(clips, &[])
     }
 
@@ -802,7 +802,11 @@ mod tests {
         Arc::new(AnimationRig::new(asset).unwrap())
     }
 
-    fn placed(key: &str, rig: &Arc<AnimationRig>, activatable: bool) -> AnimatedObjectEvent {
+    pub(crate) fn placed(
+        key: &str,
+        rig: &Arc<AnimationRig>,
+        activatable: bool,
+    ) -> AnimatedObjectEvent {
         placed_as(key, rig, activatable, ActivatorKind::Other)
     }
 

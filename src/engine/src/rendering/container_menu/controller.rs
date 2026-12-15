@@ -7,11 +7,12 @@ use super::input::ScreenAction;
 use super::sounds::SoundRecords;
 use crate::rendering::animated_objects::AnimatedObjects;
 use crate::sim::container_menu::ContainerMenuError;
+use crate::sim::quick_loot::LidMotion;
 use crate::sim::{EntityId, SimWorld, refr_entity_id};
 
 /// What the frame loop carries out after the screen acted: sound records to play once and lines
 /// for the HUD's message list, which shows over the screen as it shows over the Pip-Boy, and the
-/// lids the screen set moving.
+/// lids the screen or a quick-loot take set moving.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct ScreenFeedback {
     pub sounds: Vec<String>,
@@ -48,21 +49,37 @@ pub fn open(world: &mut ScreenWorld<'_>, feedback: &mut ScreenFeedback) {
         return;
     }
     feedback.sound(world.sim.container_menu().and_then(|menu| menu.open_sound));
-    move_lid(world, true, feedback);
+    move_screen_lid(world, true, feedback);
 }
 
 /// Opens or closes the lid of the container the transfer screen shows, where its model has one.
 /// Assumption, unmeasured, pending vanilla capture: the lid opens with the screen and closes with
-/// it, and the quick-loot list never moves it.
-fn move_lid(world: &mut ScreenWorld<'_>, open: bool, feedback: &mut ScreenFeedback) {
-    let Some(ref_key) = world.sim.container_menu_ref() else {
-        return;
-    };
+/// it.
+fn move_screen_lid(world: &mut ScreenWorld<'_>, open: bool, feedback: &mut ScreenFeedback) {
+    if let Some(ref_key) = world.sim.container_menu_ref() {
+        move_lid(world.lids, ref_key, open, feedback);
+    }
+}
+
+/// Moves the lid of the container `ref_key` as a quick-loot take asked (see [`LidMotion`]), through
+/// the path the transfer screen uses. The original starts the motion about 0.05 s after the list
+/// changes (job `20261214-1215-cl_quick`); the engine starts it in the same frame, as the transfer
+/// screen does, since the clip carries no such lead-in to take it from.
+pub fn follow_quick_loot_take(
+    lids: &mut AnimatedObjects,
+    ref_key: &str,
+    motion: LidMotion,
+    feedback: &mut ScreenFeedback,
+) {
+    move_lid(lids, ref_key, motion == LidMotion::Open, feedback);
+}
+
+fn move_lid(lids: &mut AnimatedObjects, ref_key: &str, open: bool, feedback: &mut ScreenFeedback) {
     let entity = refr_entity_id(ref_key);
-    if !world.lids.contains(entity) {
+    if !lids.contains(entity) {
         return;
     }
-    match world.lids.move_to(entity, open) {
+    match lids.move_to(entity, open) {
         Ok(true) => feedback.moved_lids.push(entity),
         Ok(false) => {}
         Err(error) => tracing::warn!("container lid of {ref_key}: {error}"),
@@ -115,7 +132,7 @@ fn close(world: &mut ScreenWorld<'_>, feedback: &mut ScreenFeedback) {
         .sim
         .container_menu()
         .and_then(|menu| menu.close_sound.map(str::to_owned));
-    move_lid(world, false, feedback);
+    move_screen_lid(world, false, feedback);
     if world.sim.close_container_menu() {
         feedback.sound(close_sound.as_deref());
     }
@@ -335,5 +352,92 @@ mod tests {
             [OTHER_LID],
             "a finished lid is forgotten"
         );
+    }
+
+    mod lid {
+        use super::*;
+        use crate::anim::Cycle;
+        use crate::rendering::animated_objects::tests::{placed, rig};
+        use crate::sim::container_menu::tests::{
+            BIN_REF, GIZMO, PISTOL, SPROCKET, entry, world_looking_into_with,
+        };
+
+        fn lids_with_closed_cabinet() -> AnimatedObjects {
+            let mut lids = AnimatedObjects::default();
+            lids.apply_events(vec![placed(
+                BIN_REF,
+                &rig(&[("Open", Cycle::Clamp), ("Close", Cycle::Clamp)]),
+                true,
+            )]);
+            lids
+        }
+
+        fn take_from_list(sim: &mut SimWorld, lids: &mut AnimatedObjects) -> Vec<EntityId> {
+            let motion = sim.take_selected(BIN_REF).unwrap();
+            let mut feedback = ScreenFeedback::default();
+            follow_quick_loot_take(lids, BIN_REF, motion, &mut feedback);
+            feedback.moved_lids
+        }
+
+        /// Asking for the state the lid already heads for moves nothing.
+        fn heads_for(lids: &mut AnimatedObjects, open: bool) -> bool {
+            !lids.move_to(refr_entity_id(BIN_REF), open).unwrap()
+        }
+
+        #[test]
+        fn a_take_opens_a_closed_container_and_a_second_take_does_not_move_it_again() {
+            let mut sim = world_looking_into_with(
+                vec![entry(GIZMO, 1), entry(SPROCKET, 1), entry(PISTOL, 1)],
+                None,
+            );
+            let mut lids = lids_with_closed_cabinet();
+
+            let first = take_from_list(&mut sim, &mut lids);
+            let second = take_from_list(&mut sim, &mut lids);
+
+            assert_eq!(first, [refr_entity_id(BIN_REF)]);
+            assert_eq!(second, [] as [EntityId; 0]);
+            assert!(heads_for(&mut lids, true));
+        }
+
+        #[test]
+        fn the_take_that_empties_an_open_container_closes_it() {
+            let mut sim = world_looking_into_with(vec![entry(GIZMO, 1), entry(SPROCKET, 1)], None);
+            let mut lids = lids_with_closed_cabinet();
+            take_from_list(&mut sim, &mut lids);
+
+            let last = take_from_list(&mut sim, &mut lids);
+
+            assert_eq!(last, [refr_entity_id(BIN_REF)]);
+            assert!(heads_for(&mut lids, false));
+        }
+
+        #[test]
+        fn take_all_closes_the_lid_the_screen_opened() {
+            let mut sim = world_looking_into_with(vec![entry(GIZMO, 2)], None);
+            let mut lids = lids_with_closed_cabinet();
+            let mut world = ScreenWorld {
+                sim: &mut sim,
+                lids: &mut lids,
+            };
+            let mut opened = ScreenFeedback::default();
+            open(&mut world, &mut opened);
+            let notices = ScreenNotices {
+                cant_store: Arc::from(""),
+            };
+            let mut taken = ScreenFeedback::default();
+
+            apply(
+                ScreenAction::TakeAll,
+                &mut world,
+                &SoundRecords::default(),
+                &notices,
+                &mut taken,
+            );
+
+            assert_eq!(opened.moved_lids, [refr_entity_id(BIN_REF)]);
+            assert_eq!(taken.moved_lids, [refr_entity_id(BIN_REF)]);
+            assert!(heads_for(&mut lids, false));
+        }
     }
 }

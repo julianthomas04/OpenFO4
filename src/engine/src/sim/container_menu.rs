@@ -874,7 +874,7 @@ pub(crate) mod tests {
     use crate::sim::test_world::world_with;
 
     const BIN: &str = "0C2001:Test.esm";
-    const BIN_REF: &str = "0C2F01:Test.esm";
+    pub(crate) const BIN_REF: &str = "0C2F01:Test.esm";
     pub(crate) const GIZMO: &str = "0AC001:Test.esm";
     pub(crate) const SPROCKET: &str = "0AC002:Test.esm";
     const COIL: &str = "0AC003:Test.esm";
