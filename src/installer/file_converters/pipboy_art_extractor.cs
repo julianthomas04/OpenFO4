@@ -18,7 +18,7 @@ namespace AssetConverter
         const string ComponentsRoot = @"Components\";
 
         /// <summary>Raised whenever the export changes its output for the same game files.</summary>
-        internal const int ExtractorVersion = 5;
+        internal const int ExtractorVersion = 6;
 
         /// <summary>Every export job runs its own ffdec JVM; more than two at once exhausts memory on a loaded machine.</summary>
         const int MaxConcurrentFfdecProcesses = 2;
