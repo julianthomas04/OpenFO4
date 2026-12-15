@@ -663,6 +663,11 @@ mod tests {
     use crate::sim::refr_entity_id;
 
     fn rig(clips: &[(&str, Cycle)]) -> Arc<AnimationRig> {
+        rig_with_markers(clips, &[])
+    }
+
+    /// Every clip carries the markers `(time, text)`.
+    fn rig_with_markers(clips: &[(&str, Cycle)], markers: &[(f32, &str)]) -> Arc<AnimationRig> {
         let skeleton = Skeleton::new(
             vec!["node".to_owned()],
             vec![None],
@@ -689,7 +694,14 @@ mod tests {
                     rotation: None,
                     scale: None,
                 };
-                Clip::new((*name).to_owned(), 1.0, *cycle, vec![track], vec![]).unwrap()
+                let markers = markers
+                    .iter()
+                    .map(|&(time, text)| crate::anim::Marker {
+                        time,
+                        text: text.to_owned(),
+                    })
+                    .collect();
+                Clip::new((*name).to_owned(), 1.0, *cycle, vec![track], markers).unwrap()
             })
             .collect();
         let asset = AnimationAsset {
@@ -1004,6 +1016,33 @@ mod tests {
         objects.apply_events(vec![AnimatedObjectEvent::Removed(refr_entity_id("s"))]);
         tick_for(&mut objects, 5);
         assert!(!objects.has_updates());
+    }
+
+    #[test]
+    fn the_markers_a_toggle_clip_and_a_played_clip_pass_are_taken_once_as_the_model_spells_them() {
+        let markers = [(0.25, "Stage2"), (0.5, "Sound: Open")];
+        let rig = rig_with_markers(&[("Open", Cycle::Clamp), ("Play", Cycle::Clamp)], &markers);
+        let mut objects = AnimatedObjects::default();
+        objects.apply_events(vec![placed("d", &rig, true)]);
+        let entity = refr_entity_id("d");
+        let reached = |names: &[&str]| -> Vec<MarkerReached> {
+            names
+                .iter()
+                .map(|name| MarkerReached {
+                    key: "d".to_owned(),
+                    name: (*name).to_owned(),
+                })
+                .collect()
+        };
+
+        objects.toggle(entity, None).unwrap();
+        tick_for(&mut objects, 15);
+        assert_eq!(objects.take_markers(), reached(&["Stage2", "Sound: Open"]));
+        assert_eq!(objects.take_markers(), [], "taken once");
+
+        objects.play_named(entity, "Play").unwrap();
+        tick_for(&mut objects, 15);
+        assert_eq!(objects.take_markers(), reached(&["Stage2", "Sound: Open"]));
     }
 
     #[test]
