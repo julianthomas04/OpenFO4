@@ -3,10 +3,10 @@
 
 use std::collections::HashMap;
 
-use rusqlite::{params_from_iter, Connection};
+use rusqlite::{Connection, params_from_iter};
 
-use super::rows::{placeholders, KEYS_PER_QUERY};
-use crate::papyrus::{parse_properties, PropertyInput};
+use super::rows::{KEYS_PER_QUERY, placeholders};
+use crate::papyrus::{PropertyInput, parse_properties};
 
 /// The attachment flag of a script entry the record marks inherited from its base form.
 const INHERITED_FLAG: i64 = 1;
