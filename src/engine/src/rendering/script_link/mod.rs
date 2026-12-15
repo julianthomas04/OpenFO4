@@ -241,6 +241,8 @@ enum Work {
         args: Vec<EventArg>,
         route: Route,
     },
+    /// Sends the animation event `name` of the reference `key` to the scripts registered for it.
+    AnimationEvent { key: String, name: String },
     /// Runs `function` of the instance of `script` on the form `form` on a stack of its own.
     Call {
         form: String,
@@ -662,6 +664,18 @@ impl ScriptLink {
         self.post(event, key, vec![activator]);
     }
 
+    /// The clip of the reference `key` passed the marker `name`: the scripts registered for that
+    /// animation event of the reference hear `OnAnimationEvent`, and no others.
+    pub(crate) fn animation_event(&mut self, key: &str, name: String) {
+        if !self.enabled {
+            return;
+        }
+        self.queue.push_back(Work::AnimationEvent {
+            key: key.to_owned(),
+            name,
+        });
+    }
+
     /// Queues `event` for the scripts of an attached reference, behind its attach, and for the
     /// scripts of the aliases holding the reference. The aliases are read when the event is
     /// served (see `serve`), not now: an alias filled since the last frame is not known yet.
@@ -1013,6 +1027,9 @@ impl ScriptLink {
                 if let Route::Held(posted) | Route::HeldOnly(posted) = route {
                     self.forward_to_holders(event, &key, &args, posted);
                 }
+            }
+            Work::AnimationEvent { key, name } => {
+                vm.post_animation_event(&identity(&key), &name);
             }
             Work::Reset { quest, objects } => {
                 tracing::debug!(target: LOG_TARGET, "reset of {quest} waits for its scripts");

@@ -2061,7 +2061,10 @@ fn queued_until_the_attach(link: &Linked) -> Vec<String> {
                 queued.push("ATTACH".to_owned());
                 break;
             }
-            super::Work::Post { .. } | super::Work::Call { .. } | super::Work::Reset { .. } => {}
+            super::Work::Post { .. }
+            | super::Work::AnimationEvent { .. }
+            | super::Work::Call { .. }
+            | super::Work::Reset { .. } => {}
         }
     }
     queued
@@ -4752,7 +4755,8 @@ mod alias_activation {
             .add(blocking_reference_alias())
             .add(silent_reference_alias())
             .add(collection_alias())
-            .add(door_alias());
+            .add(door_alias())
+            .add(clip_alias());
         let link = ScriptLink::new(
             scripts.source(),
             Box::new(ScriptedRandom::silent()),
@@ -4844,6 +4848,43 @@ mod alias_activation {
                 func("OnClose").param("akActionRef", "ObjectReference"),
                 "alias heard close",
             ))
+    }
+
+    /// Registers for the animation event `Stage2` of the reference it is filled with and hears it.
+    fn clip_alias() -> ObjectBuilder {
+        script("ClipAlias")
+            .parent("ReferenceAlias")
+            .function(
+                func("OnAliasInit")
+                    .local("held", "ObjectReference")
+                    .method("GetReference", id("self"), "held", vec![])
+                    .method(
+                        "RegisterForAnimationEvent",
+                        id("self"),
+                        "::nonevar",
+                        vec![id("held"), string("Stage2")],
+                    ),
+            )
+            .function(notify(
+                func("OnAnimationEvent")
+                    .param("akSource", "ObjectReference")
+                    .param("asEventName", "String"),
+                "alias heard marker",
+            ))
+    }
+
+    #[test]
+    fn a_marker_of_the_clip_reaches_the_alias_registered_for_it_and_nobody_else() {
+        let mut link = linked("ClipAlias", AliasKind::Reference);
+        link.sim.ref_alias_force_ref_to(&alias(), &pod()).unwrap();
+        run(&mut link);
+
+        link.animation_event(POD, "Stage3".to_owned());
+        link.animation_event("0A0000:Fallout4.esm", "Stage2".to_owned());
+        assert_eq!(run(&mut link), []);
+
+        link.animation_event(POD, "stage2".to_owned());
+        assert_eq!(run(&mut link), [message("alias heard marker")]);
     }
 
     #[test]

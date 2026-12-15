@@ -104,6 +104,14 @@ pub struct Settled {
     pub cause: Option<String>,
 }
 
+/// A named marker an object's playing clip passed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MarkerReached {
+    pub key: String,
+    /// The marker's text exactly as the converted model gives it.
+    pub name: String,
+}
+
 pub struct AnimatedObjectState {
     refr: String,
     model: Arc<AnimationRig>,
@@ -284,7 +292,12 @@ impl AnimatedObjectState {
     }
 
     /// Advances the playing clip and refreshes the pose; true once it finished.
-    fn advance(&mut self, dt: f32, fired: &mut Vec<FiredMarker>) -> Result<bool, TickError> {
+    fn advance(
+        &mut self,
+        dt: f32,
+        fired: &mut Vec<FiredMarker>,
+        reached_markers: &mut Vec<MarkerReached>,
+    ) -> Result<bool, TickError> {
         let (Some(player), Some(cursors)) = (&mut self.player, &mut self.cursors) else {
             return Ok(true);
         };
@@ -315,6 +328,10 @@ impl AnimatedObjectState {
                 marker.text,
                 marker.time
             );
+            reached_markers.push(MarkerReached {
+                key: self.refr.clone(),
+                name: marker.text.to_string(),
+            });
             let reached = match marker.text.trim().to_ascii_lowercase().as_str() {
                 "opened" => Some(DoorState::Open),
                 "closed" => Some(DoorState::Closed),
@@ -396,6 +413,8 @@ pub struct AnimatedObjects {
     finished: Vec<EntityId>,
     /// Objects that reached their open or closed state since the last `take_settled`.
     settled: Vec<Settled>,
+    /// Markers the playing clips passed since the last `take_markers`, in the order they fired.
+    markers: Vec<MarkerReached>,
     /// Entities whose remembered kinematic poses the sim must forget.
     released: Vec<EntityId>,
     released_all: bool,
@@ -526,7 +545,7 @@ impl AnimatedObjects {
                 self.finished.push(entity);
                 continue;
             };
-            match state.advance(dt, &mut self.fired) {
+            match state.advance(dt, &mut self.fired, &mut self.markers) {
                 Ok(finished) => {
                     self.updated.push(entity);
                     state.push_kinematic_poses(entity, &mut self.kinematic);
@@ -559,6 +578,12 @@ impl AnimatedObjects {
     /// other activators the engine animates all appear here; a clip a script played does not.
     pub fn take_settled(&mut self) -> Vec<Settled> {
         std::mem::take(&mut self.settled)
+    }
+
+    /// The named markers the playing clips passed since the last call, for the toggle clips and
+    /// the clips a script played alike.
+    pub fn take_markers(&mut self) -> Vec<MarkerReached> {
+        std::mem::take(&mut self.markers)
     }
 
     /// This frame's world poses for the kinematic bodies; valid until the next tick.
