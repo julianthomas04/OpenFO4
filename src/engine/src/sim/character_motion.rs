@@ -13,9 +13,18 @@ use rapier3d::prelude::*;
 use super::mirror::static_scene_query_filter;
 use super::physics::PhysicsContext;
 
+/// Gravity while rising, 9.8 m/s² at 1 unit ≈ 14.3 cm.
+pub(super) const GRAVITY: f32 = 68.59;
+/// Gravity while falling: the rise gravity scaled by the vanilla `fInAirFallingCharGravityMult`
+/// default of 1.85. The step fires at zero vertical velocity, so there is no visible kink.
+pub(super) const GRAVITY_FALL: f32 = 126.89;
+/// Terminal velocity: engine safety net, no vanilla equivalent found (~29 m/s, reached after
+/// ~1.6 s of free fall).
+pub(super) const MAX_FALL_SPEED: f32 = 200.0;
+
 /// The collision capsule of a character, the same in every posture.
 #[derive(Copy, Clone, Debug)]
-pub(super) struct CharacterShape {
+pub struct CharacterShape {
     /// Soles to crown, rounded ends included.
     pub height: f32,
     pub radius: f32,
@@ -23,7 +32,7 @@ pub(super) struct CharacterShape {
 
 /// How a character moves through the static scene, in engine units and radians.
 #[derive(Copy, Clone, Debug)]
-pub(super) struct MotionLimits {
+pub struct MotionLimits {
     /// Gap the controller preserves around the capsule (safe-margin analog).
     pub offset: f32,
     /// Highest collision top above the soles the character is lifted onto.
@@ -54,6 +63,110 @@ pub(super) struct Resting {
     pub float_above_rest: f32,
     /// Height of the surface point the character stands on.
     pub footing_height: f32,
+}
+
+/// What a character's vertical motion and its contact with the ground carry from one step to the
+/// next. The player and every NPC body keep one and move it through the same glue: [`Footing::fall`]
+/// before the collide-and-slide, [`Footing::settle`] after it.
+#[derive(Copy, Clone, Debug)]
+pub(super) struct Footing {
+    pub vertical_vel: f32,
+    pub grounded: bool,
+    /// Height of the surface point the character last stood on, or of the point it was placed on.
+    /// No autostep lifts it onto a point more than the step limit above
+    /// [`CharacterMotion::step_reference`], which never trusts it above the soles' reach.
+    pub height: f32,
+    /// How far the capsule floated above resting on the ground at the last step: the controller
+    /// keeps a gap below the capsule that varies from step to step by up to its offset. Zero while
+    /// airborne or on a dynamic support.
+    pub float_above_rest: f32,
+    /// Ticks since ground contact was last seen: 0 while grounded, saturates.
+    pub ticks_airborne: u32,
+}
+
+impl Footing {
+    /// A character that has not touched the ground yet.
+    pub(super) const fn airborne() -> Self {
+        Self {
+            vertical_vel: 0.0,
+            grounded: false,
+            height: 0.0,
+            float_above_rest: 0.0,
+            ticks_airborne: u32::MAX,
+        }
+    }
+
+    /// Integrates gravity over `dt` while airborne: full gravity while rising,
+    /// [`GRAVITY_FALL`] from the apex on, so a walk off a ledge (v = 0) starts straight on the fall
+    /// branch. Returns the vertical velocity the step started with; the capsule travels the mean
+    /// of that and the new one, which is exact under constant gravity, so a jump peaks at its
+    /// height whatever the step length.
+    pub(super) fn fall(&mut self, dt: f32) -> f32 {
+        let at_start = self.vertical_vel;
+        if !self.grounded {
+            let gravity = if self.vertical_vel > 0.0 {
+                GRAVITY
+            } else {
+                GRAVITY_FALL
+            };
+            self.vertical_vel = (self.vertical_vel - gravity * dt).max(-MAX_FALL_SPEED);
+        }
+        at_start
+    }
+
+    /// Closes a step after the capsule moved from where it was to `pos`: glues a character that
+    /// walked off the ground back onto it, records what it rests on, and brings the vertical
+    /// velocity in line with what the collision allowed. `was_grounded` is the state the step
+    /// began in, `achieved_rise` how far the collide-and-slide lifted the capsule, and
+    /// `dynamic_support_height` the contact height of a dynamic body it landed on.
+    pub(super) fn settle(
+        &mut self,
+        motion: &CharacterMotion,
+        physics: &PhysicsContext,
+        pos: &mut Vec3,
+        was_grounded: bool,
+        achieved_rise: f32,
+        dynamic_support_height: Option<f32>,
+        dt: f32,
+    ) {
+        // Ground stick: a tick that starts grounded, isn't a jump launch, and ends airborne glues
+        // the capsule onto the walkable surface below it, see `CharacterMotion::ground_stick_drop`.
+        if was_grounded
+            && !self.grounded
+            && self.vertical_vel <= 0.0
+            && let Some(drop) = motion.ground_stick_drop(physics, *pos)
+        {
+            pos.y -= drop;
+            self.grounded = true;
+        }
+
+        self.float_above_rest = 0.0;
+        if self.grounded {
+            self.ticks_airborne = 0;
+            if self.vertical_vel <= 0.0 {
+                let resting = motion.resting_on(physics, *pos, dynamic_support_height, self.height);
+                self.float_above_rest = resting.float_above_rest;
+                self.height = resting.footing_height;
+            }
+        } else {
+            self.ticks_airborne = self.ticks_airborne.saturating_add(1);
+        }
+        if self.grounded && self.vertical_vel < 0.0 {
+            self.vertical_vel = 0.0;
+        }
+        // The controller only clips the *movement*; mirror vertical clipping back into the tracked
+        // velocity or a ceiling bump leaves the capsule pinned while the upward velocity decays
+        // under rise gravity ("hover until the rise runs out"). While rising, snap/autostep are
+        // inactive, so any vertical shortfall means overhead contact: adopt the achieved velocity
+        // — flat ceilings zero it (the fall starts next step), sloped ceilings keep the slide
+        // component. Tolerance is well above float noise, far below a real head bump.
+        if self.vertical_vel > 0.0 {
+            let achieved = achieved_rise / dt;
+            if achieved < self.vertical_vel - 0.5 {
+                self.vertical_vel = achieved.max(0.0);
+            }
+        }
+    }
 }
 
 /// A character's capsule with the limits it moves by, and the controller built from them.

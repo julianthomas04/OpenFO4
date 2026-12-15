@@ -13,7 +13,11 @@ use std::sync::Arc;
 
 use glam::{Vec2, Vec3};
 
-use super::character_motion::{CharacterMotion, CharacterShape, MotionLimits, center_above_feet};
+use super::character_motion::{
+    CharacterMotion, CharacterShape, Footing, GRAVITY, MotionLimits, center_above_feet,
+};
+#[cfg(test)]
+use super::character_motion::{GRAVITY_FALL, MAX_FALL_SPEED};
 use super::commands::PlayerInput;
 use super::dynamic_contact::{self, Character};
 use super::physics::PhysicsContext;
@@ -38,8 +42,6 @@ use crate::anim::first_person_eye::FirstPersonCamera;
 // assumed, to be re-measured against vanilla. The one vanilla measurement that
 // exists is the air time, 0.84 s against OpenFO4's 0.91 s
 // (`self-animation_comparison-suite-a-7917db6.md`).
-const GRAVITY: f32 = 68.59;
-const GRAVITY_FALL: f32 = 126.89;
 const JUMP_WINDUP_TICKS: u32 = 2;
 /// Coyote time: jumping stays allowed this many ticks (100 ms) after ground
 /// contact is lost — the standard grace-window fix. FO4's noisy collision
@@ -47,9 +49,6 @@ const JUMP_WINDUP_TICKS: u32 = 2;
 /// the surface while moving downhill, which otherwise eats jump inputs;
 /// vanilla absorbs the same noise inside Havok's support-query tolerance.
 const COYOTE_TICKS: u32 = 6;
-/// Terminal velocity: engine safety net, no vanilla equivalent found
-/// (~29 m/s, reached after ~1.6 s of free fall).
-const MAX_FALL_SPEED: f32 = 200.0;
 /// Heights of the first-person eye above the soles, standing and sneaking, in engine units. Read
 /// from the first-person skeleton's `Camera` bone and its sneak offset clip; independent of the
 /// collision capsule.
@@ -174,7 +173,26 @@ const CHAR_MASS: f32 = 80.0;
 const CHAR_PUSH_FORCE: f32 = CHAR_MASS * 135.0;
 /// Far enough that a downward spawn-snap ray reaches the ground from any
 /// reasonable height above it (the cast starts at the requested point).
-const SPAWN_RAY_MAX: f32 = 100_000.0;
+pub(super) const SPAWN_RAY_MAX: f32 = 100_000.0;
+
+/// The collision capsule of the player.
+pub(super) const PLAYER_SHAPE: CharacterShape = CharacterShape {
+    height: HEIGHT,
+    radius: RADIUS,
+};
+
+/// How anything that walks moves through the static scene, the player and the NPC bodies alike.
+/// The step height is measured on the player. The slopes and the stick reach are feel-tuned on the
+/// player, not read from game data; the NPC bodies borrow them until the data says otherwise.
+pub(super) const WALKING_LIMITS: MotionLimits = MotionLimits {
+    offset: OFFSET,
+    step_up: MAX_STEP_UP,
+    step_min_width: STEP_MIN_WIDTH,
+    max_slope_climb: MAX_SLOPE_CLIMB,
+    min_slope_slide: MIN_SLOPE_SLIDE,
+    snap_len: SNAP_LEN,
+    ground_stick_reach: GROUND_STICK_REACH,
+};
 
 /// Placeholder actor-value maxima until the AV store + AVIF extraction land
 /// (R1). The documented FO4 bridge formulas
@@ -214,28 +232,18 @@ pub(crate) struct PlayerState {
     pub prev_pos: Vec3,
     /// World-space XZ velocity (x, z).
     pub horizontal_vel: Vec2,
-    pub vertical_vel: f32,
-    pub grounded: bool,
+    /// Vertical velocity, ground contact and what the player stands on.
+    pub(super) footing: Footing,
     pub crouching: bool,
     /// The last `step_player` launched a jump.
     pub launched: bool,
-    /// Height of the surface point the player last stood on, or of the point it was placed on.
-    /// No autostep lifts the player onto a point more than `MAX_STEP_UP` above
-    /// [`PlayerState::step_reference`], which never trusts it above the soles' reach.
-    footing_height: f32,
-    /// How far the capsule floated above resting on the ground at the last step, and at the one
-    /// before: the controller keeps a gap below the capsule that varies from step to step by up
-    /// to its offset. Zero while airborne or on a dynamic support.
-    float_above_rest: f32,
+    /// `footing.float_above_rest` at the step before the last.
     prev_float_above_rest: f32,
     pub spawned: bool,
     pub pending_spawn: Option<PendingSpawn>,
     /// Ticks left of jump wind-up (FO4's pre-liftoff animation anticipation);
     /// `Some(0)` launches on the next step.
     jump_windup: Option<u32>,
-    /// Ticks since ground contact was last seen; 0 while grounded, saturates.
-    /// Drives the coyote window; set to MAX on jump launch to consume it.
-    ticks_airborne: u32,
     pub(super) movement: PlayerMovement,
     /// The movement type the player's behavior graph tagged at its last step; `None` without a
     /// tag or an animated player.
@@ -256,17 +264,13 @@ impl PlayerState {
             pos: Vec3::ZERO,
             prev_pos: Vec3::ZERO,
             horizontal_vel: Vec2::ZERO,
-            vertical_vel: 0.0,
-            grounded: false,
+            footing: Footing::airborne(),
             crouching: false,
             launched: false,
-            footing_height: 0.0,
-            float_above_rest: 0.0,
             prev_float_above_rest: 0.0,
             spawned: false,
             pending_spawn: None,
             jump_windup: None,
-            ticks_airborne: u32::MAX,
             movement,
             movement_type: None,
             eye_heights,
@@ -274,28 +278,14 @@ impl PlayerState {
             hp_max: PLACEHOLDER_MAX_HP,
             ap: PLACEHOLDER_MAX_AP,
             ap_max: PLACEHOLDER_MAX_AP,
-            motion: CharacterMotion::new(
-                CharacterShape {
-                    height: HEIGHT,
-                    radius: RADIUS,
-                },
-                MotionLimits {
-                    offset: OFFSET,
-                    step_up: MAX_STEP_UP,
-                    step_min_width: STEP_MIN_WIDTH,
-                    max_slope_climb: MAX_SLOPE_CLIMB,
-                    min_slope_slide: MIN_SLOPE_SLIDE,
-                    snap_len: SNAP_LEN,
-                    ground_stick_reach: GROUND_STICK_REACH,
-                },
-            ),
+            motion: CharacterMotion::new(PLAYER_SHAPE, WALKING_LIMITS),
         }
     }
 
     pub fn request_spawn(&mut self, pos: Vec3, snap: SpawnSnap) {
         self.pending_spawn = Some(PendingSpawn { pos, snap });
         self.horizontal_vel = Vec2::ZERO;
-        self.vertical_vel = 0.0;
+        self.footing.vertical_vel = 0.0;
         self.jump_windup = None;
     }
 
@@ -330,7 +320,7 @@ impl PlayerState {
     /// and an eye riding it would bob the view while the player moves over even ground.
     pub(super) fn eye_between_steps(&self, alpha: f32) -> Vec3 {
         let float = self.prev_float_above_rest
-            + (self.float_above_rest - self.prev_float_above_rest) * alpha;
+            + (self.footing.float_above_rest - self.prev_float_above_rest) * alpha;
         self.eye_above(self.prev_pos.lerp(self.pos, alpha)) - Vec3::Y * float
     }
 
@@ -338,7 +328,7 @@ impl PlayerState {
     /// the one before.
     fn begin_step(&mut self) {
         self.prev_pos = self.pos;
-        self.prev_float_above_rest = self.float_above_rest;
+        self.prev_float_above_rest = self.footing.float_above_rest;
     }
 
     /// Where the eye will be after a fixed step of `dt` if the player keeps moving: the last
@@ -347,7 +337,7 @@ impl PlayerState {
     /// the player step, so what follows the eye in it aims here rather than one step behind.
     pub(super) fn eye_after_next_step(&self, dt: f32) -> Vec3 {
         let travelled = self.pos - self.prev_pos;
-        self.eye() + Vec3::new(travelled.x, self.vertical_vel * dt, travelled.z)
+        self.eye() + Vec3::new(travelled.x, self.footing.vertical_vel * dt, travelled.z)
     }
 
     /// Current/max hit points, for the HUD HP bar.
@@ -425,10 +415,10 @@ pub(crate) fn step_player(
             SpawnSnap::Settle => (Vec3::new(p.x, p.y + foot_lift, p.z), false),
         };
         state.pos = pos;
-        state.float_above_rest = 0.0;
+        state.footing.float_above_rest = 0.0;
         state.begin_step();
-        state.grounded = grounded;
-        state.footing_height = soles_below(pos).y;
+        state.footing.grounded = grounded;
+        state.footing.height = soles_below(pos).y;
         state.spawned = true;
         state.pending_spawn = None;
         physics.sync_player_mirror(state.pos, state.motion.capsule(), true);
@@ -445,32 +435,20 @@ pub(crate) fn step_player(
     if !physics.spawn_ready(world_to_grid(state.pos)) {
         state.begin_step();
         state.horizontal_vel = Vec2::ZERO;
-        state.vertical_vel = 0.0;
+        state.footing.vertical_vel = 0.0;
         return;
     }
 
     // 3. Sneak: the posture changes the eye and the gait, never the collision shape.
     state.crouching = input.crouch;
 
-    // 4. Velocities, vanilla FO4 model (see constants): full gravity while
-    // rising, fInAirFallingCharGravityMult-scaled gravity from the apex on —
-    // ledge walk-offs (v = 0) start straight on the fall branch. The capsule travels the mean of
-    // a step's first and last vertical velocity: exact under constant gravity, so a jump peaks at
-    // its height whatever the step length.
-    let mut vertical_vel_at_start = state.vertical_vel;
-    if !state.grounded {
-        let g = if state.vertical_vel > 0.0 {
-            GRAVITY
-        } else {
-            GRAVITY_FALL
-        };
-        state.vertical_vel = (state.vertical_vel - g * dt).max(-MAX_FALL_SPEED);
-    }
+    // 4. Velocities, vanilla FO4 model (see `Footing::fall` and the jump notes above).
+    let mut vertical_vel_at_start = state.footing.fall(dt);
     // Jump permission: grounded, or just barely not (coyote window) and not
     // already rising — covers grounded-flicker on rough terrain and fair
     // ledge-edge jumps without enabling double jumps.
-    let can_jump =
-        state.grounded || (state.ticks_airborne <= COYOTE_TICKS && state.vertical_vel <= 0.0);
+    let can_jump = state.footing.grounded
+        || (state.footing.ticks_airborne <= COYOTE_TICKS && state.footing.vertical_vel <= 0.0);
     // Jump wind-up: FO4 plays an anticipation animation and only launches the
     // capsule when the behavior graph fires the jump event mid-animation.
     if input.jump && can_jump && state.jump_windup.is_none() {
@@ -483,10 +461,10 @@ pub(crate) fn step_player(
         } else if ticks == 0 {
             let launch_vel = launch_speed(state.movement.jump_height);
             vertical_vel_at_start = launch_vel;
-            state.vertical_vel = launch_vel - GRAVITY * dt;
+            state.footing.vertical_vel = launch_vel - GRAVITY * dt;
             state.launched = true;
             state.jump_windup = None;
-            state.ticks_airborne = u32::MAX; // consume the coyote window
+            state.footing.ticks_airborne = u32::MAX; // consume the coyote window
         } else {
             state.jump_windup = Some(ticks - 1);
         }
@@ -510,7 +488,7 @@ pub(crate) fn step_player(
     } else {
         None
     };
-    if state.grounded {
+    if state.footing.grounded {
         // On the ground velocity is authoritative input, player.gd semantics.
         if let Some(t) = target {
             state.horizontal_vel = t;
@@ -527,7 +505,7 @@ pub(crate) fn step_player(
 
     // 5. Collide-and-slide through the character controller over static
     // geometry; dynamic bodies are shoved and walked on by `dynamic_contact`.
-    let vertical_vel_travelled = f32::midpoint(vertical_vel_at_start, state.vertical_vel);
+    let vertical_vel_travelled = f32::midpoint(vertical_vel_at_start, state.footing.vertical_vel);
     let desired = Vec3::new(
         state.horizontal_vel.x,
         vertical_vel_travelled,
@@ -542,7 +520,7 @@ pub(crate) fn step_player(
         skin: OFFSET,
     };
     let start = state.pos;
-    let was_grounded = state.grounded;
+    let was_grounded = state.footing.grounded;
     let movement = {
         let _span = tracing::info_span!("sim_char_move").entered();
         state.motion.move_within_step_limit(
@@ -550,8 +528,8 @@ pub(crate) fn step_player(
             start,
             desired,
             dt,
-            state.grounded,
-            state.footing_height,
+            state.footing.grounded,
+            state.footing.height,
         )
     };
     let horizontal = Vec3::new(movement.translation.x, 0.0, movement.translation.z);
@@ -563,70 +541,35 @@ pub(crate) fn step_player(
 
     state.begin_step();
     state.pos += movement.translation - horizontal + allowed;
-    state.grounded = movement.grounded;
+    state.footing.grounded = movement.grounded;
     let static_grounded = movement.grounded;
 
     // Landing on a dynamic body: static geometry never saw it, so cast down
     // from where the tick began and stop on its walkable surface.
     let mut support = None;
-    if state.vertical_vel <= 0.0 {
+    if state.footing.vertical_vel <= 0.0 {
         let reach = (start.y - state.pos.y).max(0.0) + SNAP_REACH;
         let origin = Vec3::new(state.pos.x, start.y, state.pos.z);
         support =
             dynamic_contact::support_below(physics, &character, origin, reach, MAX_SLOPE_CLIMB);
         if let Some(support) = &support {
             state.pos.y = state.pos.y.max(start.y - support.drop);
-            state.grounded = true;
+            state.footing.grounded = true;
             dynamic_contact::load_support(physics, &character, support, dt);
         }
     }
 
-    // Ground stick: a tick that starts grounded, isn't a jump launch, and ends airborne glues
-    // the capsule onto the walkable surface below it, see `CharacterMotion::ground_stick_drop`.
-    if was_grounded
-        && !state.grounded
-        && state.vertical_vel <= 0.0
-        && let Some(drop) = state.motion.ground_stick_drop(physics, state.pos)
-    {
-        state.pos.y -= drop;
-        state.grounded = true;
-    }
-
-    state.float_above_rest = 0.0;
-    if state.grounded {
-        state.ticks_airborne = 0;
-        if state.vertical_vel <= 0.0 {
-            let resting = state.motion.resting_on(
-                physics,
-                state.pos,
-                support
-                    .as_ref()
-                    .map(dynamic_contact::Support::contact_height),
-                state.footing_height,
-            );
-            state.float_above_rest = resting.float_above_rest;
-            state.footing_height = resting.footing_height;
-        }
-    } else {
-        state.ticks_airborne = state.ticks_airborne.saturating_add(1);
-    }
-    if state.grounded && state.vertical_vel < 0.0 {
-        state.vertical_vel = 0.0;
-    }
-    // The controller only clips the *movement*; mirror vertical clipping back
-    // into the tracked velocity or a ceiling bump leaves the capsule pinned
-    // while the upward velocity decays under rise gravity ("hover until the
-    // rise runs out"). While rising, snap/autostep are inactive, so any
-    // vertical shortfall means overhead contact: adopt the achieved velocity —
-    // flat ceilings zero it (the fall starts next step), sloped ceilings keep
-    // the slide component. Tolerance is well above float noise, far below a
-    // real head bump.
-    if state.vertical_vel > 0.0 {
-        let achieved = movement.translation.y / dt;
-        if achieved < state.vertical_vel - 0.5 {
-            state.vertical_vel = achieved.max(0.0);
-        }
-    }
+    state.footing.settle(
+        &state.motion,
+        physics,
+        &mut state.pos,
+        was_grounded,
+        movement.translation.y,
+        support
+            .as_ref()
+            .map(dynamic_contact::Support::contact_height),
+        dt,
+    );
 
     dynamic_contact::trace_step(&dynamic_contact::StepTrace {
         start,
@@ -635,7 +578,7 @@ pub(crate) fn step_player(
         static_translation: movement.translation,
         allowed_horizontal: allowed,
         static_grounded,
-        grounded: state.grounded,
+        grounded: state.footing.grounded,
         support: support.as_ref(),
     });
 
@@ -1382,7 +1325,7 @@ mod tests {
         let mut stood_on_the_floor = false;
         for _ in 0..90 {
             tick(&mut sim, 1);
-            stood_on_the_floor |= sim.player.grounded
+            stood_on_the_floor |= sim.player.footing.grounded
                 && soles_below(sim.player.pos).y.abs() < 0.1
                 && position(&sim).x < LEDGE_FACE_X - RADIUS - 1.0;
         }
@@ -1563,10 +1506,10 @@ mod tests {
         });
         tick(&mut sim, 30);
         assert!(
-            (sim.player.footing_height - top).abs() < 0.1,
+            (sim.player.footing.height - top).abs() < 0.1,
             "standing at {} on footing {}",
             position(&sim),
-            sim.player.footing_height
+            sim.player.footing.height
         );
         sim
     }
@@ -1688,9 +1631,9 @@ mod tests {
         hold(&mut sim, running(PI));
         tick(&mut sim, 60);
         assert!(
-            sim.player.footing_height.abs() < 0.1,
+            sim.player.footing.height.abs() < 0.1,
             "footing {} at {}",
-            sim.player.footing_height,
+            sim.player.footing.height,
             position(&sim)
         );
     }
@@ -2036,7 +1979,7 @@ mod tests {
             };
             steps_since_launch += 1;
             apex = apex.max(sim.player.pos.y - launch_y);
-            if sim.player.grounded && steps_since_launch > 1 {
+            if sim.player.footing.grounded && steps_since_launch > 1 {
                 return (apex, steps_since_launch as f32 * dt);
             }
         }

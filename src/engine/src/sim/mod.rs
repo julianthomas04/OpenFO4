@@ -798,7 +798,7 @@ impl SimWorld {
                 self.pipboy_presence()
             );
         }
-        if matches!(action, pipboy::PipBoyAction::Drop { .. }) && !self.player.grounded {
+        if matches!(action, pipboy::PipBoyAction::Drop { .. }) && !self.player.footing.grounded {
             self.pipboy.reject(pipboy::PipBoyActionError::Airborne);
             return;
         }
@@ -1052,8 +1052,8 @@ impl SimWorld {
         let cell = world_to_grid(self.player.pos);
         PlayerDebug {
             pos: self.player.pos,
-            grounded: self.player.grounded,
-            vertical_vel: self.player.vertical_vel,
+            grounded: self.player.footing.grounded,
+            vertical_vel: self.player.footing.vertical_vel,
             crouching: self.player.crouching,
             spawned: self.player.spawned,
             waiting_for_ground: self.player.pending_spawn.is_some(),
@@ -1067,7 +1067,7 @@ impl SimWorld {
     /// moved by the mean of its start and end velocities.
     pub fn player_velocity(&self) -> Vec3 {
         let horizontal = self.player.horizontal_vel;
-        Vec3::new(horizontal.x, self.player.vertical_vel, horizontal.y)
+        Vec3::new(horizontal.x, self.player.footing.vertical_vel, horizontal.y)
     }
 
     /// Read-only HUD feed for the native overlay (HP/AP/crosshair/compass). Mirrors
@@ -1449,7 +1449,7 @@ mod tests {
             WorldClock::fixture(),
         );
         sim.player.horizontal_vel = Vec2::new(1.5, -2.0);
-        sim.player.vertical_vel = 3.0;
+        sim.player.footing.vertical_vel = 3.0;
         assert_eq!(sim.player_velocity(), Vec3::new(1.5, 3.0, -2.0));
     }
 
@@ -2827,7 +2827,7 @@ mod item_pickup_tests {
         let mut sim = spawned_at(sim, SPAWN_AT);
         tick(&mut sim, 30);
         assert!(
-            sim.player.grounded,
+            sim.player.footing.grounded,
             "the fixture player stands on the ground"
         );
         (sim, stack)
@@ -2860,7 +2860,7 @@ mod item_pickup_tests {
     #[test]
     fn an_airborne_drop_changes_nothing_and_reports_the_refusal() {
         let (mut sim, stack) = sim_with_stock();
-        sim.player.grounded = false;
+        sim.player.footing.grounded = false;
 
         sim.apply(drop_action(stack, DROPPED_UNITS));
 
@@ -2875,7 +2875,7 @@ mod item_pickup_tests {
     #[test]
     fn only_a_drop_is_refused_while_airborne() {
         let (mut sim, _) = sim_with_stock();
-        sim.player.grounded = false;
+        sim.player.footing.grounded = false;
 
         sim.apply(SimCommand::PipBoy(pipboy::PipBoyAction::Open));
 
