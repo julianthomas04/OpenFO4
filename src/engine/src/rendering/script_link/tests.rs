@@ -15,6 +15,7 @@ use crate::papyrus::test_vm::{FunctionExt, Scripts};
 use crate::papyrus::{Budget, ScriptVm, VmStats};
 use crate::papyrus::{InstructionBudget, PropertyInput};
 use crate::random::test_support::ScriptedRandom;
+use crate::rendering::animated_objects::DoorState;
 use crate::rendering::world_streamer::{
     CellScripts, EnableIndex, EnableOverlay, ScriptCellEvent, ScriptPlacement,
 };
@@ -413,6 +414,103 @@ fn a_destroyed_reference_is_no_target_and_hears_nothing() {
     assert_eq!(run(&mut link), []);
 }
 
+/// Says who opened the door (the player or not) and whether anyone closed it.
+fn door_reporter() -> ObjectBuilder {
+    script("DoorReporter")
+        .parent("ObjectReference")
+        .function(
+            func("OnOpen")
+                .param("akActionRef", "ObjectReference")
+                .local("::player", "Actor")
+                .local("::is_player", "Bool")
+                .global_call("Game", "GetPlayer", "::player", vec![])
+                .op(
+                    Opcode::CmpEq,
+                    [id("::is_player"), id("akActionRef"), id("::player")],
+                )
+                .op(Opcode::JmpF, [id("::is_player"), int(3)])
+                .global_call(
+                    "Debug",
+                    "Notification",
+                    "::nonevar",
+                    vec![string("opened by the player")],
+                )
+                .op(Opcode::Jmp, [int(2)])
+                .global_call(
+                    "Debug",
+                    "Notification",
+                    "::nonevar",
+                    vec![string("opened by someone else")],
+                ),
+        )
+        .function(
+            func("OnClose")
+                .param("akActionRef", "ObjectReference")
+                .local("::nobody", "Bool")
+                .op(Opcode::CmpEq, [id("::nobody"), id("akActionRef"), none()])
+                .op(Opcode::JmpF, [id("::nobody"), int(3)])
+                .global_call(
+                    "Debug",
+                    "Notification",
+                    "::nonevar",
+                    vec![string("closed by nobody")],
+                )
+                .op(Opcode::Jmp, [int(2)])
+                .global_call(
+                    "Debug",
+                    "Notification",
+                    "::nonevar",
+                    vec![string("closed by someone")],
+                ),
+        )
+}
+
+fn door_link() -> Linked {
+    let mut link = link_with(base_types().add(door_reporter()));
+    load(&mut link, &cell(&["D"], &[("D", "DoorReporter")]));
+    run(&mut link);
+    link
+}
+
+#[test]
+fn a_door_that_finished_opening_tells_its_scripts_who_opened_it_and_closing_tells_them_too() {
+    let mut link = door_link();
+    let player = player_form().identity.key.clone();
+
+    link.door_settled("D", DoorState::Open, Some(player.clone()));
+    let opened = run(&mut link);
+    link.door_settled("D", DoorState::Closed, None);
+    let closed_by_nobody = run(&mut link);
+    link.door_settled("D", DoorState::Closed, Some(player));
+    let closed_by_someone = run(&mut link);
+
+    assert_eq!(opened, [message("opened by the player")]);
+    assert_eq!(closed_by_nobody, [message("closed by nobody")]);
+    assert_eq!(closed_by_someone, [message("closed by someone")]);
+}
+
+#[test]
+fn a_door_still_in_motion_sends_no_event() {
+    let mut link = door_link();
+
+    link.door_settled("D", DoorState::Opening, None);
+    link.door_settled("D", DoorState::Closing, None);
+
+    assert_eq!(run(&mut link), []);
+}
+
+#[test]
+fn a_door_without_a_handler_for_the_event_and_a_reference_without_scripts_get_none() {
+    let mut link = link_with(base_types().add(lever()));
+    load(&mut link, &cell(&["D", "PLAIN"], &[("D", "Lever")]));
+    run(&mut link);
+
+    link.door_settled("D", DoorState::Open, None);
+    link.door_settled("PLAIN", DoorState::Closed, None);
+
+    assert_eq!(run(&mut link), []);
+}
+
 /// The shape of `V111PipboySkeletonScript`: the player, out of combat, activates the linked
 /// reference as the player, and the skeleton enters a state that ignores activation and is
 /// destroyed.
@@ -562,7 +660,10 @@ fn activating_the_skeleton_activates_the_furniture_which_disables_the_marker_and
     assert_eq!(first, Activation::Default);
     assert_eq!(
         skeleton_ran,
-        [EngineAction::DefaultActivation(FURNITURE.to_owned())]
+        [EngineAction::DefaultActivation {
+            key: FURNITURE.to_owned(),
+            activator: Some(player_form().identity.key.clone()),
+        }]
     );
     assert_eq!(
         furniture_ran,
@@ -903,7 +1004,10 @@ fn real_install_pipboy_corner_runs_the_vault_111_cryo_scripts() {
         println!("  {name}: {count}");
     }
 
-    assert!(after_first.contains(&EngineAction::DefaultActivation(FURNITURE.to_owned())));
+    assert!(after_first.contains(&EngineAction::DefaultActivation {
+        key: FURNITURE.to_owned(),
+        activator: Some(player_form().identity.key.clone()),
+    }));
     assert!(after_first.contains(&EngineAction::Hide(MARKER.to_owned())));
     assert_eq!(second, Activation::Inert);
     assert_eq!(after_second, []);
@@ -4647,7 +4751,8 @@ mod alias_activation {
         let scripts = base_types()
             .add(blocking_reference_alias())
             .add(silent_reference_alias())
-            .add(collection_alias());
+            .add(collection_alias())
+            .add(door_alias());
         let link = ScriptLink::new(
             scripts.source(),
             Box::new(ScriptedRandom::silent()),
@@ -4727,6 +4832,35 @@ mod alias_activation {
         assert!(!link.shows_prompt(POD), "the alias script hid the prompt");
     }
 
+    /// Hears a door open and close: the alias script of the lever beside the spouse pod.
+    fn door_alias() -> ObjectBuilder {
+        script("DoorAlias")
+            .parent("ReferenceAlias")
+            .function(notify(
+                func("OnOpen").param("akActionRef", "ObjectReference"),
+                "alias heard open",
+            ))
+            .function(notify(
+                func("OnClose").param("akActionRef", "ObjectReference"),
+                "alias heard close",
+            ))
+    }
+
+    #[test]
+    fn the_alias_holding_a_door_hears_it_open_and_close() {
+        let mut link = linked("DoorAlias", AliasKind::Reference);
+        link.sim.ref_alias_force_ref_to(&alias(), &pod()).unwrap();
+        run(&mut link);
+
+        link.door_settled(POD, DoorState::Open, Some(player().key));
+        link.door_settled(POD, DoorState::Closed, Some(player().key));
+
+        assert_eq!(
+            run(&mut link),
+            [message("alias heard open"), message("alias heard close")]
+        );
+    }
+
     #[test]
     fn a_reference_in_a_collection_alias_with_an_activate_handler_is_a_target_too() {
         let mut link = linked("PodCollection", AliasKind::Collection);
@@ -4782,6 +4916,84 @@ mod alias_activation {
             "the alias script did not take the event"
         );
         assert_eq!(link.stats().unwrap().errors, errors);
+    }
+
+    /// Records the machine's debug lines of the script link.
+    #[derive(Clone, Default)]
+    struct LinkLog(Arc<Mutex<Vec<String>>>);
+
+    impl LinkLog {
+        fn lines(&self) -> Vec<String> {
+            self.0.lock().unwrap().clone()
+        }
+    }
+
+    impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for LinkLog {
+        fn on_event(
+            &self,
+            event: &tracing::Event<'_>,
+            _: tracing_subscriber::layer::Context<'_, S>,
+        ) {
+            struct Message(String);
+            impl tracing::field::Visit for Message {
+                fn record_debug(
+                    &mut self,
+                    field: &tracing::field::Field,
+                    value: &dyn std::fmt::Debug,
+                ) {
+                    if field.name() == "message" {
+                        self.0 = format!("{value:?}");
+                    }
+                }
+            }
+            let mut message = Message(String::new());
+            event.record(&mut message);
+            self.0.lock().unwrap().push(message.0);
+        }
+    }
+
+    /// The lever beside the spouse pod of `Vault111Cryo` (an animated door) and the alias of
+    /// `DialogueVault111` that holds it.
+    const SPOUSE_LEVER: &str = "0A179F:Fallout4.esm";
+    const SPOUSE_LEVER_ALIAS: u32 = 7;
+
+    #[test]
+    #[ignore = "needs a converted installation with assets/scripts (OPENFO4_INSTALL_DIR)"]
+    fn real_install_the_spouse_lever_opening_and_closing_reaches_its_alias_script() {
+        use super::quest_read_ahead::installed_quests;
+        use crate::rendering::new_game::begin_when_ready;
+        use tracing_subscriber::layer::SubscriberExt;
+        let mut session = installed_quests();
+        let link = &mut session.link;
+        while !link.quests_ready() {
+            link.tick_from(0.016, std::time::Instant::now());
+        }
+        let mut pending = true;
+        begin_when_ready(&mut pending, &link.link, link.vm.as_ref(), &mut link.sim);
+        for _ in 0..1200 {
+            link.tick_from(0.016, std::time::Instant::now());
+        }
+        assert!(!pending);
+        let log = LinkLog::default();
+        let subscriber = tracing_subscriber::registry().with(log.clone());
+
+        tracing::subscriber::with_default(subscriber, || {
+            link.activate(SPOUSE_LEVER, Some(&player()));
+            link.door_settled(SPOUSE_LEVER, DoorState::Open, Some(player().key));
+            link.door_settled(SPOUSE_LEVER, DoorState::Closed, Some(player().key));
+            for _ in 0..600 {
+                link.tick_from(0.016, std::time::Instant::now());
+            }
+        });
+
+        let alias = AliasKey::new(QuestKey::new("01ED62:Fallout4.esm"), SPOUSE_LEVER_ALIAS);
+        let log = log.lines();
+        for event in ["OnOpen", "OnClose"] {
+            assert!(
+                log.contains(&format!("event {event} -> {alias}")),
+                "the alias script never took {event}: {log:?}"
+            );
+        }
     }
 }
 

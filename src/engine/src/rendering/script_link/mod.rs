@@ -41,6 +41,7 @@ use crate::papyrus::{
     Value, VmStats,
 };
 use crate::random::RandomSource;
+use crate::rendering::animated_objects::DoorState;
 use crate::rendering::trigger_volumes::{PlayerCapsule, TriggerOccupancy};
 use crate::rendering::world_streamer::{
     CellScripts, EnableIndex, EnableOverlay, PersistentScripts, QuestScriptsRead, ScriptCellEvent,
@@ -50,6 +51,8 @@ use crate::sim::{AliasKind, QuestKey, ScriptObject, SimWorld};
 pub(crate) use budget::update_budget;
 
 const ON_ACTIVATE: &str = "OnActivate";
+const ON_OPEN: &str = "OnOpen";
+const ON_CLOSE: &str = "OnClose";
 use host::ScriptWorld;
 pub(super) use panel::scripts_section;
 use quest_events::{Holder, MIN_TRANSLATED_PER_FRAME, QuestEvents, StageFragments};
@@ -90,8 +93,11 @@ pub(crate) enum EngineAction {
     Hide(String),
     /// Draw the reference again.
     Show(String),
-    /// Run the engine's default activation of the reference.
-    DefaultActivation(String),
+    /// Run the engine's default activation of the reference for `activator`, if any.
+    DefaultActivation {
+        key: String,
+        activator: Option<String>,
+    },
 }
 
 /// What the machine is built from: `Send`, so it can travel with `State` and be turned into a
@@ -641,6 +647,21 @@ impl ScriptLink {
         }
     }
 
+    /// The activated object `key` finished opening or closing: its scripts, and those of the
+    /// aliases holding it, hear `OnOpen` or `OnClose` with the reference that activated it.
+    pub(crate) fn door_settled(&mut self, key: &str, state: DoorState, cause: Option<String>) {
+        if !self.enabled {
+            return;
+        }
+        let event = match state {
+            DoorState::Open => ON_OPEN,
+            DoorState::Closed => ON_CLOSE,
+            DoorState::Opening | DoorState::Closing => return,
+        };
+        let activator = cause.map_or(EventArg::None, EventArg::Form);
+        self.post(event, key, vec![activator]);
+    }
+
     /// Queues `event` for the scripts of an attached reference, behind its attach, and for the
     /// scripts of the aliases holding the reference. The aliases are read when the event is
     /// served (see `serve`), not now: an alias filled since the last frame is not known yet.
@@ -1137,7 +1158,10 @@ impl ScriptLink {
                         self.activate(&target.key, activator.as_ref())
                     };
                     if outcome == Activation::Default {
-                        actions.push(EngineAction::DefaultActivation(target.key));
+                        actions.push(EngineAction::DefaultActivation {
+                            key: target.key,
+                            activator: activator.map(|activator| activator.key),
+                        });
                     }
                 }
             }

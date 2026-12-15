@@ -45,6 +45,10 @@ impl State {
         if let Some(player) = self.sim.player_capsule() {
             self.scripts.detect_triggers(&PlayerCapsule::new(&player));
         }
+        for settled in self.animated_objects.take_settled() {
+            self.scripts
+                .door_settled(&settled.key, settled.state, settled.cause);
+        }
         let actions = self.scripts.tick(vm, world_dt, started, &mut self.sim);
         for action in actions {
             self.apply_engine_action(action);
@@ -77,13 +81,13 @@ impl State {
     /// is destroyed or disabled, the engine runs its default activation.
     fn activate_reference(&mut self, key: &str, activator: Option<&HostIdentity>) {
         if self.scripts.activate(key, activator) == Activation::Default {
-            self.default_activation(key);
+            self.default_activation(key, activator.map(|activator| activator.key.as_str()));
         }
     }
 
     /// The engine's own activation: a load door teleports, an animated object toggles its clip;
     /// anything else has none.
-    pub(in crate::rendering) fn default_activation(&mut self, key: &str) {
+    pub(in crate::rendering) fn default_activation(&mut self, key: &str, activator: Option<&str>) {
         match activation::resolve(key, &self.teleports, &self.animated_objects) {
             Some(DefaultAction::Teleport) => {
                 if let Err(refusal) = self.queue_teleport(key) {
@@ -91,7 +95,10 @@ impl State {
                 }
             }
             Some(DefaultAction::Animate(entity)) => {
-                if let Err(error) = self.animated_objects.toggle(entity) {
+                if let Err(error) = self
+                    .animated_objects
+                    .toggle(entity, activator.map(str::to_owned))
+                {
                     tracing::warn!("activation: {error}");
                 }
             }
@@ -121,7 +128,9 @@ impl State {
             }
             EngineAction::Hide(key) => self.hide_reference(&key),
             EngineAction::Show(key) => self.show_reference(&key),
-            EngineAction::DefaultActivation(key) => self.default_activation(&key),
+            EngineAction::DefaultActivation { key, activator } => {
+                self.default_activation(&key, activator.as_deref());
+            }
         }
     }
 

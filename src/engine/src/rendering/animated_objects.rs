@@ -93,6 +93,17 @@ pub enum TickError {
     Pose(#[from] PoseError),
 }
 
+/// An activated object that finished opening or closing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Settled {
+    pub key: String,
+    /// `Open` or `Closed`.
+    pub state: DoorState,
+    /// The reference whose activation started the motion, or last reversed it; `None` when the
+    /// activation names none.
+    pub cause: Option<String>,
+}
+
 pub struct AnimatedObjectState {
     refr: String,
     model: Arc<AnimationRig>,
@@ -109,6 +120,11 @@ pub struct AnimatedObjectState {
     /// Responds to activation; false for statics that merely loop.
     activatable: bool,
     kind: ActivatorKind,
+    /// Whether the playing clip is an open or close motion an activation started (not a clip a
+    /// script played), so that its end is reported as `Settled`.
+    activated: bool,
+    /// The activator of that motion.
+    cause: Option<String>,
 }
 
 impl AnimatedObjectState {
@@ -128,6 +144,8 @@ impl AnimatedObjectState {
             door_state: DoorState::Closed,
             target: DoorState::Closed,
             activatable,
+            activated: false,
+            cause: None,
         }
     }
 
@@ -210,7 +228,7 @@ impl AnimatedObjectState {
         Ok(())
     }
 
-    fn toggle(&mut self) -> Result<(), ActivationError> {
+    fn toggle(&mut self, cause: Option<String>) -> Result<(), ActivationError> {
         let in_motion = self.is_in_motion();
         if let (Some(player), true) = (self.player.as_mut(), in_motion) {
             let reversed = -player.speed();
@@ -220,6 +238,7 @@ impl AnimatedObjectState {
                 _ => (DoorState::Opening, DoorState::Open),
             };
             info!("anim: reverse {} speed={reversed}", self.refr);
+            self.cause = cause;
             return Ok(());
         }
         let roles = self.model.roles();
@@ -243,6 +262,8 @@ impl AnimatedObjectState {
             }
             (self.door_state, self.target) = (DoorState::Closing, DoorState::Closed);
         }
+        self.activated = true;
+        self.cause = cause;
         Ok(())
     }
 
@@ -373,6 +394,8 @@ pub struct AnimatedObjects {
     updated: Vec<EntityId>,
     kinematic: Vec<KinematicPose>,
     finished: Vec<EntityId>,
+    /// Objects that reached their open or closed state since the last `take_settled`.
+    settled: Vec<Settled>,
     /// Entities whose remembered kinematic poses the sim must forget.
     released: Vec<EntityId>,
     released_all: bool,
@@ -440,14 +463,19 @@ impl AnimatedObjects {
         })
     }
 
-    /// Opens a closed object, closes an open one, reverses one mid-motion.
-    pub fn toggle(&mut self, entity: EntityId) -> Result<(), ActivationError> {
+    /// Opens a closed object, closes an open one, reverses one mid-motion. `cause` is the
+    /// reference that activated it, reported with the `Settled` that ends the motion.
+    pub fn toggle(
+        &mut self,
+        entity: EntityId,
+        cause: Option<String>,
+    ) -> Result<(), ActivationError> {
         let state = self
             .states
             .get_mut(&entity)
             .filter(|state| state.activatable)
             .ok_or(ActivationError::NotResident(entity))?;
-        state.toggle()?;
+        state.toggle(cause)?;
         self.held.remove(&entity);
         self.active.insert(entity);
         Ok(())
@@ -479,6 +507,7 @@ impl AnimatedObjects {
             length: clips[clip].duration(),
         };
         state.start(clip, false)?;
+        state.activated = false;
         self.held.insert(entity, clip);
         self.active.insert(entity);
         Ok(played)
@@ -503,6 +532,13 @@ impl AnimatedObjects {
                     state.push_kinematic_poses(entity, &mut self.kinematic);
                     if finished {
                         self.finished.push(entity);
+                        if std::mem::take(&mut state.activated) {
+                            self.settled.push(Settled {
+                                key: state.refr.clone(),
+                                state: state.door_state,
+                                cause: state.cause.take(),
+                            });
+                        }
                     }
                 }
                 Err(error) => {
@@ -517,6 +553,12 @@ impl AnimatedObjects {
         for entity in &self.finished {
             self.active.remove(*entity);
         }
+    }
+
+    /// The objects an activation opened or closed since the last call. Doors, containers and the
+    /// other activators the engine animates all appear here; a clip a script played does not.
+    pub fn take_settled(&mut self) -> Vec<Settled> {
+        std::mem::take(&mut self.settled)
     }
 
     /// This frame's world poses for the kinematic bodies; valid until the next tick.
@@ -754,7 +796,7 @@ mod tests {
         let rig = tripwire_rig();
         let mut objects = AnimatedObjects::default();
         objects.apply_events(vec![placed("wire", &rig, true)]);
-        objects.toggle(refr_entity_id("wire")).unwrap();
+        objects.toggle(refr_entity_id("wire"), None).unwrap();
         tick_for(&mut objects, 2);
 
         let played = objects.play_named(refr_entity_id("wire"), "trip").unwrap();
@@ -856,7 +898,7 @@ mod tests {
         objects.apply_events(vec![placed("s", &rig, false)]);
         assert!(!objects.contains(refr_entity_id("s")));
         assert!(matches!(
-            objects.toggle(refr_entity_id("s")),
+            objects.toggle(refr_entity_id("s"), None),
             Err(ActivationError::NotResident(_))
         ));
     }
@@ -869,7 +911,7 @@ mod tests {
         tick_for(&mut objects, 5);
         assert!(x_of(&objects, "d").abs() < 1e-6);
         assert!(objects.contains(refr_entity_id("d")));
-        objects.toggle(refr_entity_id("d")).unwrap();
+        objects.toggle(refr_entity_id("d"), None).unwrap();
         tick_for(&mut objects, 5);
         assert!((x_of(&objects, "d") - 0.5).abs() < 1e-4);
     }
@@ -901,17 +943,17 @@ mod tests {
         let entity = refr_entity_id("d");
         assert_eq!(target_of(&objects, "d"), DoorState::Closed);
 
-        objects.toggle(entity).unwrap();
+        objects.toggle(entity, None).unwrap();
         assert_eq!(target_of(&objects, "d"), DoorState::Open, "opening");
         tick_for(&mut objects, 3);
         assert_eq!(target_of(&objects, "d"), DoorState::Open, "still opening");
 
-        objects.toggle(entity).unwrap();
+        objects.toggle(entity, None).unwrap();
         assert_eq!(target_of(&objects, "d"), DoorState::Closed, "closing");
 
         tick_for(&mut objects, 15);
         assert_eq!(target_of(&objects, "d"), DoorState::Closed, "closed");
-        objects.toggle(entity).unwrap();
+        objects.toggle(entity, None).unwrap();
         tick_for(&mut objects, 15);
         assert_eq!(target_of(&objects, "d"), DoorState::Open, "open");
     }
@@ -937,5 +979,61 @@ mod tests {
         objects.apply_events(vec![AnimatedObjectEvent::Removed(refr_entity_id("s"))]);
         tick_for(&mut objects, 5);
         assert!(!objects.has_updates());
+    }
+
+    #[test]
+    fn an_activated_object_settles_open_then_closed_each_with_its_activator() {
+        let rig = rig(&[("Open", Cycle::Clamp)]);
+        let mut objects = AnimatedObjects::default();
+        objects.apply_events(vec![placed("d", &rig, true)]);
+        let entity = refr_entity_id("d");
+
+        objects.toggle(entity, Some("player".to_owned())).unwrap();
+        tick_for(&mut objects, 5);
+        assert_eq!(objects.take_settled(), [], "still opening");
+        tick_for(&mut objects, 10);
+        let opened = objects.take_settled();
+        objects.toggle(entity, None).unwrap();
+        tick_for(&mut objects, 15);
+        let closed = objects.take_settled();
+
+        let settled = |state, cause: Option<&str>| Settled {
+            key: "d".to_owned(),
+            state,
+            cause: cause.map(str::to_owned),
+        };
+        assert_eq!(opened, [settled(DoorState::Open, Some("player"))]);
+        assert_eq!(closed, [settled(DoorState::Closed, None)]);
+        assert_eq!(objects.take_settled(), [], "reported once");
+    }
+
+    #[test]
+    fn an_object_reversed_mid_motion_settles_closed_with_the_last_activator() {
+        let rig = rig(&[("Open", Cycle::Clamp)]);
+        let mut objects = AnimatedObjects::default();
+        objects.apply_events(vec![placed("d", &rig, true)]);
+        let entity = refr_entity_id("d");
+
+        objects.toggle(entity, Some("first".to_owned())).unwrap();
+        tick_for(&mut objects, 3);
+        objects.toggle(entity, Some("second".to_owned())).unwrap();
+        tick_for(&mut objects, 15);
+
+        let settled = objects.take_settled();
+        assert_eq!(settled.len(), 1);
+        assert_eq!(settled[0].state, DoorState::Closed);
+        assert_eq!(settled[0].cause.as_deref(), Some("second"));
+    }
+
+    #[test]
+    fn a_clip_a_script_played_settles_nothing() {
+        let rig = rig(&[("Open", Cycle::Clamp), ("Idle", Cycle::Clamp)]);
+        let mut objects = AnimatedObjects::default();
+        objects.apply_events(vec![placed("d", &rig, true)]);
+
+        objects.play_named(refr_entity_id("d"), "Idle").unwrap();
+        tick_for(&mut objects, 15);
+
+        assert_eq!(objects.take_settled(), []);
     }
 }
