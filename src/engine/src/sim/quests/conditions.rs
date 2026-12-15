@@ -180,11 +180,6 @@ impl ConditionContext for QuestConditionView<'_> {
         self.facts.location_has_keyword(location, keyword)
     }
 
-    fn location_has_ref_type(&self, location: &str, ref_type: &str) -> Option<bool> {
-        self.facts.location_has_ref_type(location, ref_type)
-    }
-
-    fn form_has_keyword(&self, form: &str, keyword: &str) -> Option<bool> {
     fn reference_location_has_keyword(&self, reference: &str, keyword: &str) -> Option<bool> {
         match self.facts.reference_location(reference) {
             ReferenceLocation::Unknown => None,
@@ -193,6 +188,11 @@ impl ConditionContext for QuestConditionView<'_> {
         }
     }
 
+    fn location_has_ref_type(&self, location: &str, ref_type: &str) -> Option<bool> {
+        self.facts.location_has_ref_type(location, ref_type)
+    }
+
+    fn form_has_keyword(&self, form: &str, keyword: &str) -> Option<bool> {
         self.facts.form_has_keyword(form, keyword)
     }
 

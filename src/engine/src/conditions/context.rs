@@ -128,11 +128,11 @@ pub trait ConditionContext {
     fn location_has_keyword(&self, _location: &str, _keyword: &str) -> Option<bool> {
         None
     }
-    /// Whether the base form (an item an event carries) has the keyword. Needs a table of the
     /// Whether the location the reference is in now has the keyword.
     fn reference_location_has_keyword(&self, _reference: &str, _keyword: &str) -> Option<bool> {
         None
     }
+    /// Whether the base form (an item an event carries) has the keyword. Needs a table of the
     /// keywords of the item records (`WEAP`, `ARMO`, `ALCH`, `AMMO`, `MISC`...), which no context
     /// holds yet.
     fn form_has_keyword(&self, _form: &str, _keyword: &str) -> Option<bool> {

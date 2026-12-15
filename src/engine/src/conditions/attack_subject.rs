@@ -129,12 +129,12 @@ impl ConditionContext for Probe {
             .push(format!("actor_is_female({reference})"));
         self.female
     }
-    fn location_has_keyword(&self, location: &str, keyword: &str) -> Option<bool> {
     fn reference_location_has_keyword(&self, reference: &str, keyword: &str) -> Option<bool> {
         self.ask(format!(
             "reference_location_has_keyword({reference},{keyword})"
         ))
     }
+    fn location_has_keyword(&self, location: &str, keyword: &str) -> Option<bool> {
         self.ask(format!("location_has_keyword({location},{keyword})"))
     }
     fn location_has_ref_type(&self, location: &str, ref_type: &str) -> Option<bool> {
@@ -460,7 +460,6 @@ fn a_function_about_a_reference_on_a_location_is_unanswered() {
         &probe,
         &Bound::on(Subject::Location(LOCATION)),
     );
-    let keyword_on_reference = evaluate_on(
 
     assert!(!dead_on_location.passed);
     assert!(matches!(
@@ -473,6 +472,7 @@ fn a_function_about_a_reference_on_a_location_is_unanswered() {
 #[test]
 fn a_location_keyword_on_a_reference_asks_the_location_the_reference_is_in() {
     let probe = Probe::answering(Some(true));
+    let keyword_on_reference = evaluate_on(
         &[with_param1(
             is_one(LOCATION_HAS_KEYWORD),
             record_param(FORM),
