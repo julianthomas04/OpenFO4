@@ -8,11 +8,21 @@ use crate::ui_layout::scaleform_text::FieldGeometry;
 use crate::ui_layout::values::TextSetting;
 use crate::ui_layout::{TextKey, UiLayout, UiLayoutError};
 
+/// Whether a text draws the HUD's drop shadow beneath it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TextShadow {
+    /// The shadow of [`shadow::text`]: every HUD text has it unless a measurement says otherwise.
+    Drop,
+    /// No shadow, for dark text on a filled bar.
+    None,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct TextFace {
     pub family: String,
     pub geometry: FieldGeometry,
     pub colour: [u8; 3],
+    pub shadow: TextShadow,
 }
 
 impl TextFace {
@@ -49,11 +59,12 @@ impl TextFace {
             family: layout.font_family(font)?,
             geometry: FieldGeometry::of(&field, layout.font_metrics(font)?),
             colour: [colour[0], colour[1], colour[2]],
+            shadow: TextShadow::Drop,
         })
     }
 
     /// `text` in the field `geometry` (the face's own, or moved), single line, with the HUD's text
-    /// colour and shadow.
+    /// colour and, unless the face has [`TextShadow::None`], shadow.
     pub fn item(
         &self,
         geometry: FieldGeometry,
@@ -70,7 +81,10 @@ impl TextFace {
             map,
             shrink: false,
             colour: [r, g, b, alpha],
-            shadow: Some(shadow::text(geometry.size, map.scale, tint)),
+            shadow: match self.shadow {
+                TextShadow::Drop => Some(shadow::text(geometry.size, map.scale, tint)),
+                TextShadow::None => None,
+            },
             wrap_width: None,
             max_height: None,
             clip: None,
@@ -133,6 +147,28 @@ mod tests {
             ..face.item(geometry, TEXT.to_owned(), map, &tint)
         };
         extent_of(&mut fonts::ui_fonts().font_system(), &item).width
+    }
+
+    #[test]
+    fn a_face_draws_its_drop_shadow_unless_it_has_none() {
+        let map = ScreenMap {
+            origin: (0.0, 0.0),
+            scale: 1.5,
+        };
+        let tint = UiTint {
+            color: [1.0; 3],
+            opacity: 1.0,
+        };
+        let drawn = |shadow| {
+            let face = TextFace {
+                shadow,
+                ..TextFace::resolve(&layout(), &FIELD, None).unwrap()
+            };
+            face.item(face.geometry, TEXT.to_owned(), map, &tint).shadow
+        };
+
+        assert!(drawn(TextShadow::Drop).is_some_and(|shadow| shadow.offset > 0.0));
+        assert_eq!(drawn(TextShadow::None), None);
     }
 
     #[test]

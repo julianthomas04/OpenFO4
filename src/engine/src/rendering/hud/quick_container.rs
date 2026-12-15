@@ -65,7 +65,7 @@ use super::messages::OBSERVED as MESSAGE_LIST_LOOK;
 use super::meters;
 use super::quad::{PxRect, QuadBuilder};
 use super::shape::{StageBox, StageRect, outline_boxes};
-use super::text_face::TextFace;
+use super::text_face::{TextFace, TextShadow};
 use super::warning::{WARNING_RGB, warning_linear};
 use crate::rendering::ui_colour::UiTint;
 use crate::sim::quick_loot::QuickLootSnapshot;
@@ -339,6 +339,13 @@ pub(super) fn hint_states(has_stacks: bool) -> [HintState; HINTS] {
 /// darkest pixels are black.
 const SELECTED: usize = 0;
 const UNSELECTED: usize = 1;
+
+/// (b) Measured in the original: the selected row's dark text on its filled bar has no shadow,
+/// while the unselected rows' text has one (a black pixel right of each stem). Seen at 1600 x 900
+/// in capture job `20261214-2051-cl_quick_order2`, frames `o2_n14_down_03`, `o2_n14_down_07` and
+/// `o2_n15_down_09`: the stems of the selected text are as wide as the lit stems of the
+/// unselected text, with antialiasing on both sides and no swept dark edge.
+const SELECTED_SHADOW: TextShadow = TextShadow::None;
 
 /// How a row looks selected or not.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -756,6 +763,11 @@ impl QuickContainerSpec {
             .map(|(spec, (selected, label))| {
                 let face = TextFace {
                     colour: self.look(selected).text,
+                    shadow: if selected {
+                        SELECTED_SHADOW
+                    } else {
+                        TextShadow::Drop
+                    },
                     ..spec.name.clone()
                 };
                 let text = self
@@ -1519,6 +1531,18 @@ pub(super) mod tests {
         }
         assert!(items[1..4].iter().all(|item| item.shrink));
         assert!(!items[0].shrink);
+    }
+
+    #[test]
+    fn the_selected_row_has_no_shadow_and_the_header_and_other_rows_keep_theirs() {
+        let items = items_at(
+            (1280, 720),
+            &[("Flux Gizmo", 1), ("Quill Sprocket", 1), ("Zeta Coil", 1)],
+        );
+        assert!(items[1].shadow.is_none(), "{}", items[1].text);
+        for item in [&items[0], &items[2], &items[3]] {
+            assert!(item.shadow.is_some(), "{}", item.text);
+        }
     }
 
     #[test]
