@@ -388,4 +388,19 @@ mod tests {
             assert!(debug_ui_takes(&event, false), "{event:?}");
         }
     }
+
+    #[test]
+    fn a_replay_drops_the_users_pointer_and_the_focus_loss_that_would_release_its_keys() {
+        for event in pointer_and_wheel_events() {
+            assert!(replay_drops(&event), "{event:?}");
+        }
+        assert!(replay_drops(&WindowEvent::Focused(false)));
+    }
+
+    #[test]
+    fn a_replay_keeps_the_window_state_events() {
+        for event in window_state_events() {
+            assert!(!replay_drops(&event), "{event:?}");
+        }
+    }
 }
