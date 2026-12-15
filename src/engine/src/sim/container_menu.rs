@@ -869,7 +869,7 @@ pub(crate) mod tests {
     };
     use crate::sim::inventory::{FavouriteSlot, ItemDetails};
     use crate::sim::pipboy::test_support::definition;
-    use crate::sim::pipboy::{PipBoyAction, PipBoyCatalog};
+    use crate::sim::pipboy::{MarkerDiscoveryStart, PipBoyAction, PipBoyCatalog};
     use crate::sim::quick_loot::AimedContainer;
     use crate::sim::test_world::world_with;
 
@@ -925,15 +925,18 @@ pub(crate) mod tests {
             details: crate::sim::pipboy::test_support::weapon("Pistol", 10.0, 1.0).details,
             ..definition(PISTOL, "Pistol")
         };
-        sim.set_pipboy_catalog(Arc::new(PipBoyCatalog {
-            items: vec![
-                definition(GIZMO, "Flux Gizmo"),
-                sprocket,
-                definition(COIL, "Zeta Coil"),
-                pistol,
-            ],
-            ..PipBoyCatalog::default()
-        }));
+        sim.set_pipboy_catalog(
+            Arc::new(PipBoyCatalog {
+                items: vec![
+                    definition(GIZMO, "Flux Gizmo"),
+                    sprocket,
+                    definition(COIL, "Zeta Coil"),
+                    pistol,
+                ],
+                ..PipBoyCatalog::default()
+            }),
+            MarkerDiscoveryStart::Authored,
+        );
         sim.install_containers(ContainerStore::new(
             Arc::new(ContainerCatalog::new([ContainerDefinition {
                 form_key: BIN.to_owned(),

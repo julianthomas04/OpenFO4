@@ -267,7 +267,7 @@ mod tests {
     use crate::platform::window_routing::fake::{Call, RecordingTarget};
     use crate::rendering::pipboy::input::{InputTranslator, ShellInput};
     use crate::rendering::pipboy::stage::StageFit;
-    use crate::rendering::pipboy::tab::NavInput;
+    use crate::rendering::scaleform::nav_input::NavInput;
     use crate::rendering::shot::replay::schedule::MouseAction;
     use crate::sim::menu::Menu;
 

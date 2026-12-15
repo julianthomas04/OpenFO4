@@ -401,7 +401,7 @@ impl HudScene {
             );
         }
         if scope.shows(HudPart::QuickContainer) {
-            self.quick_container.emit(&mut qb, &layout);
+            self.quick_container.emit(&mut qb, &layout, &self.tint);
         }
         if scope.shows(HudPart::Messages) {
             self.messages.emit(&mut qb, &layout, &self.tint);
@@ -607,15 +607,6 @@ impl HudRenderer {
     /// A load happened: see [`QuickContainerWidget::forget_placement`].
     pub(in crate::rendering) fn forget_quick_loot_placement(&mut self) {
         self.scene.quick_container.forget_placement();
-    }
-
-    fn create_vbuf(device: &wgpu::Device, verts: u64) -> wgpu::Buffer {
-        device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("hud_vbuf"),
-            size: verts * std::mem::size_of::<HudVertex>() as u64,
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        })
     }
 
     /// Advance animation and rebuild the retained vertex list from the
@@ -1010,7 +1001,16 @@ mod scene_tests {
             ..snapshot()
         };
         unspawned
-            .compose(HudScope::Full, &hidden, false, None, 0.0, 0.0, FB, measure)
+            .compose(
+                HudScope::Full,
+                &hidden,
+                false,
+                AimedHud::default(),
+                0.0,
+                0.0,
+                FB,
+                measure,
+            )
             .unwrap();
         assert_eq!(drawn_panel(&unspawned), None);
     }
@@ -1076,7 +1076,16 @@ mod scene_tests {
             ..snapshot_with_a_marker()
         };
         scene
-            .compose(scope, &snapshot, false, None, 0.0, 0.0, FB, measure)
+            .compose(
+                scope,
+                &snapshot,
+                false,
+                AimedHud::default(),
+                0.0,
+                0.0,
+                FB,
+                measure,
+            )
             .unwrap();
     }
 
@@ -1139,7 +1148,16 @@ mod scene_tests {
 
     fn compose_snapshot(scene: &mut HudScene, snapshot: &HudSnapshot) {
         scene
-            .compose(HudScope::Full, snapshot, false, None, 0.0, 0.0, FB, measure)
+            .compose(
+                HudScope::Full,
+                snapshot,
+                false,
+                AimedHud::default(),
+                0.0,
+                0.0,
+                FB,
+                measure,
+            )
             .unwrap();
     }
 
@@ -1421,7 +1439,16 @@ mod scene_tests {
             ..snapshot()
         };
         scene
-            .compose(HudScope::Full, &turned, false, None, 0.0, 0.0, FB, measure)
+            .compose(
+                HudScope::Full,
+                &turned,
+                false,
+                AimedHud::default(),
+                0.0,
+                0.0,
+                FB,
+                measure,
+            )
             .unwrap();
         let after = north(&scene).unwrap();
         assert!(
@@ -1453,7 +1480,7 @@ mod scene_tests {
                     HudScope::Full,
                     &snapshot,
                     false,
-                    None,
+                    AimedHud::default(),
                     0.0,
                     0.0,
                     FB,
@@ -1481,7 +1508,7 @@ mod scene_tests {
             HudScope::Full,
             &snapshot_with_a_marker(),
             false,
-            None,
+            AimedHud::default(),
             0.0,
             0.0,
             FB,
@@ -1515,7 +1542,16 @@ mod scene_tests {
             ..snapshot()
         };
         scene
-            .compose(HudScope::Full, &hidden, false, None, 0.0, 0.0, FB, measure)
+            .compose(
+                HudScope::Full,
+                &hidden,
+                false,
+                AimedHud::default(),
+                0.0,
+                0.0,
+                FB,
+                measure,
+            )
             .unwrap();
         assert!(!scene.visible);
         assert_eq!(scene.verts.len(), 0);
@@ -1523,7 +1559,16 @@ mod scene_tests {
         compose_with_a_marker(&mut with_icons, HudScope::Full, true);
         assert_eq!(with_icons.art_verts.len(), icon_with_shadow_verts());
         with_icons
-            .compose(HudScope::Full, &hidden, false, None, 0.0, 0.0, FB, measure)
+            .compose(
+                HudScope::Full,
+                &hidden,
+                false,
+                AimedHud::default(),
+                0.0,
+                0.0,
+                FB,
+                measure,
+            )
             .unwrap();
         assert_eq!(with_icons.art_verts.len(), 0);
     }

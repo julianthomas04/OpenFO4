@@ -51,7 +51,7 @@ mod tests {
 
     use super::*;
     use crate::sim::pipboy::test_support::definition;
-    use crate::sim::pipboy::{CAPS_FORM_KEY, PipBoyCatalog};
+    use crate::sim::pipboy::{CAPS_FORM_KEY, MarkerDiscoveryStart, PipBoyCatalog};
     use crate::sim::test_world::world_with;
 
     const GIZMO: &str = "0AB001:Test.esm";
@@ -60,10 +60,13 @@ mod tests {
     #[test]
     fn the_player_holds_the_given_stacks_and_caps_and_an_unknown_item_is_left_out() {
         let mut sim = world_with(&[]);
-        sim.set_pipboy_catalog(Arc::new(PipBoyCatalog {
-            items: vec![definition(GIZMO, "Flux Gizmo")],
-            ..PipBoyCatalog::default()
-        }));
+        sim.set_pipboy_catalog(
+            Arc::new(PipBoyCatalog {
+                items: vec![definition(GIZMO, "Flux Gizmo")],
+                ..PipBoyCatalog::default()
+            }),
+            MarkerDiscoveryStart::Authored,
+        );
         let stacks = parse(&format!("{GIZMO}x3, {UNKNOWN}x1, {CAPS_FORM_KEY}x40")).unwrap();
 
         sim.give_items(&stacks);

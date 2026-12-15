@@ -794,6 +794,7 @@ impl QuickContainerSpec {
         stealing: bool,
         qb: &mut QuadBuilder,
         layout: &Layout,
+        tint: &UiTint,
     ) {
         let map = ScreenMap::centred_on(layout, self.centre);
         let shift = self.placement.shift(placed_rows);
@@ -838,7 +839,7 @@ impl QuickContainerSpec {
             brackets.emit(qb, layout, brackets.frame(holder, layout), 1.0);
         }
         if self.holder_backdrop.is_some() && has_stacks {
-            BackdropSpec::emit(qb, holder, MESSAGE_LIST_LOOK.backdrop, 1.0);
+            BackdropSpec::emit(qb, holder, MESSAGE_LIST_LOOK.backdrop, tint, 1.0);
         }
     }
 }
@@ -1019,7 +1020,7 @@ impl QuickContainerWidget {
     }
 
     /// The brackets, the selection bar and the background of what `update` last showed.
-    pub fn emit(&self, qb: &mut QuadBuilder, layout: &Layout) {
+    pub fn emit(&self, qb: &mut QuadBuilder, layout: &Layout, tint: &UiTint) {
         if let Some(shown) = &self.shown {
             self.spec.emit(
                 shown.placed_rows,
@@ -1029,6 +1030,7 @@ impl QuickContainerWidget {
                 shown.stealing,
                 qb,
                 layout,
+                tint,
             );
         }
     }
@@ -1749,6 +1751,7 @@ pub(super) mod tests {
             stealing,
             &mut qb,
             &hud_layout(fb),
+            &TINT,
         );
         qb.finish();
         recorded_rects(&verts, (fb.0 as f32, fb.1 as f32))
@@ -1925,7 +1928,7 @@ pub(super) mod tests {
         let bar_top = |widget: &QuickContainerWidget| {
             let mut verts = Vec::new();
             let mut qb = QuadBuilder::new(&mut verts, 1280.0, 720.0, 0.0, [0.0; 4]);
-            widget.emit(&mut qb, &hud_layout((1280, 720)));
+            widget.emit(&mut qb, &hud_layout((1280, 720)), &TINT);
             qb.finish();
             let bars: Vec<f32> = recorded_rects(&verts, (1280.0, 720.0))
                 .iter()

@@ -374,8 +374,8 @@ pub(crate) mod tests {
     };
     use crate::sim::inventory::ItemDefinition;
     use crate::sim::inventory_event::ItemGrantError;
-    use crate::sim::pipboy::PipBoyCatalog;
     use crate::sim::pipboy::test_support::definition;
+    use crate::sim::pipboy::{MarkerDiscoveryStart, PipBoyCatalog};
     use crate::sim::test_world::world_with;
 
     const BIN: &str = "0C1001:Test.esm";
@@ -423,17 +423,20 @@ pub(crate) mod tests {
     /// [`world_with_stocked_bin`] with the value of one unit of each stack as a fifth field.
     fn world_with_valued_bin(stock: &[(&str, &str, InventoryCategory, u32, u32)]) -> SimWorld {
         let mut sim = world_with(&[]);
-        sim.set_pipboy_catalog(Arc::new(PipBoyCatalog {
-            items: stock
-                .iter()
-                .map(|&(form_key, name, category, _, value)| ItemDefinition {
-                    category,
-                    value,
-                    ..definition(form_key, name)
-                })
-                .collect(),
-            ..PipBoyCatalog::default()
-        }));
+        sim.set_pipboy_catalog(
+            Arc::new(PipBoyCatalog {
+                items: stock
+                    .iter()
+                    .map(|&(form_key, name, category, _, value)| ItemDefinition {
+                        category,
+                        value,
+                        ..definition(form_key, name)
+                    })
+                    .collect(),
+                ..PipBoyCatalog::default()
+            }),
+            MarkerDiscoveryStart::Authored,
+        );
         install_bin(
             &mut sim,
             stock.iter().map(|&(item, _, _, count, _)| (item, count)),
@@ -645,7 +648,7 @@ pub(crate) mod tests {
             (item.category, item.value, item.name.clone())
         };
         let mut sim = world_with(&[]);
-        sim.set_pipboy_catalog(Arc::clone(&catalog));
+        sim.set_pipboy_catalog(Arc::clone(&catalog), MarkerDiscoveryStart::Authored);
         let stored: Vec<String> = MEASURED.iter().rev().map(|id| key(id)).collect();
         install_bin(&mut sim, stored.iter().map(|item| (item.as_str(), 1)));
 
@@ -945,7 +948,10 @@ pub(crate) mod tests {
     #[test]
     fn a_stack_the_player_cannot_receive_stays_in_the_container() {
         let mut sim = world_looking_into_bin();
-        sim.set_pipboy_catalog(Arc::new(PipBoyCatalog::default()));
+        sim.set_pipboy_catalog(
+            Arc::new(PipBoyCatalog::default()),
+            MarkerDiscoveryStart::Authored,
+        );
 
         assert!(matches!(
             sim.take_selected(BIN_REF),

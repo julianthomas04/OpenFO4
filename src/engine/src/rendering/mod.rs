@@ -1602,7 +1602,7 @@ impl State {
         quick_loot_input::Surroundings {
             walk_mode: self.input_mode == InputMode::Walk,
             gameplay_input: self.flow.gameplay_input_enabled(),
-            hud_visible: self.hud_visible(),
+            hud_visible: self.hud_shown(&self.sim.hud_snapshot()),
         }
     }
 
