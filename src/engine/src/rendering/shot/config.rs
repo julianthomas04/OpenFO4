@@ -493,6 +493,14 @@ mod tests {
             ShotConfig::parse(replay(" ")),
             Err(ShotConfigError::EmptyInput)
         );
+        let fixed_dt_without_shot = ShotEnv {
+            fixed_dt: Some("0.02".to_owned()),
+            ..ShotEnv::default()
+        };
+        assert_eq!(
+            ShotConfig::parse(fixed_dt_without_shot),
+            Err(ShotConfigError::FixedDtWithoutInput)
+        );
     }
 
     #[test]
