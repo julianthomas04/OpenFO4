@@ -120,7 +120,7 @@ impl QuestAttachPass {
             .filter(|form| vm.is_busy(form))
             .collect();
         if busy.is_empty() {
-            self.progress = Progress::Initialised;
+            self.finish();
             return;
         }
         *waited += dt;
@@ -132,8 +132,13 @@ impl QuestAttachPass {
                 names.len(),
                 names.join(", ")
             );
-            self.progress = Progress::Initialised;
+            self.finish();
         }
+    }
+
+    fn finish(&mut self) {
+        self.progress = Progress::Initialised;
+        tracing::info!(target: LOG_TARGET, "quests ready: the scripts are attached and initialised");
     }
 
     /// Attaches as many script objects as the budget allows. An object without scripts only
@@ -157,6 +162,11 @@ impl QuestAttachPass {
             }
             queue.pop_front();
         }
+        tracing::info!(
+            target: LOG_TARGET,
+            "quest attach pass finished: {} objects have scripts",
+            self.scripted.len()
+        );
         self.progress = Progress::Attached { waited: 0.0 };
     }
 

@@ -20,6 +20,7 @@ pub(super) fn begin_when_ready(
         return;
     }
     *pending = false;
+    tracing::info!("new game begins");
     match vm {
         Some(vm) => begin_new_game(sim, &VmVariables(vm)),
         None => begin_new_game(sim, &NoScriptVariables),
