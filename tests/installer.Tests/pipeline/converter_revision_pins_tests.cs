@@ -24,9 +24,9 @@ namespace InstallerTests.Pipeline
             { AssetGroups.Id(AssetGroup.Collision), nameof(CollisionSidecars), CollisionSidecars.ExtractorVersion, 4, 3 },
             { AssetGroups.Id(AssetGroup.Audio), nameof(AudioConversion), AudioConversion.ConverterVersion, 1, 1 },
             { AssetGroups.Id(AssetGroup.Video), nameof(VideoConversion), VideoConversion.ConverterVersion, 1, 1 },
-            { AssetGroups.Id(AssetGroup.Interface), nameof(FontExtractor), FontExtractor.ExtractorVersion, 1, 3 },
-            { AssetGroups.Id(AssetGroup.Interface), nameof(PipboyArtExtractor), PipboyArtExtractor.ExtractorVersion, 5, 3 },
-            { AssetGroups.Id(AssetGroup.Interface), nameof(UiDocumentHeader), UiDocumentHeader.ExtractorVersion, 8, 3 },
+            { AssetGroups.Id(AssetGroup.Interface), nameof(FontExtractor), FontExtractor.ExtractorVersion, 1, 4 },
+            { AssetGroups.Id(AssetGroup.Interface), nameof(PipboyArtExtractor), PipboyArtExtractor.ExtractorVersion, 5, 4 },
+            { AssetGroups.Id(AssetGroup.Interface), nameof(UiDocumentHeader), UiDocumentHeader.ExtractorVersion, 8, 4 },
             // Revision 7: race subgraphs, armor addons and first-person weapon data are extracted. Revision 8: the script tables. Revision 9: the placed primitive volumes.
             { AssetGroups.Id(AssetGroup.TexturesDatabase), nameof(StringTables), StringTables.ExtractorVersion, 1, 9 },
         };
