@@ -214,11 +214,15 @@ impl NativeCall<'_> {
         self.world.identity(object.form).clone()
     }
 
-    /// Natives have no class library to tell a descendant type apart, so a form keeps the native
-    /// type it is known as.
+    /// Natives have no class library to tell a descendant type apart, so the only refinement
+    /// taken is a plain reference the host later reports as an `Actor`; every other form keeps
+    /// the native type it is first known as.
     pub fn host_object(&mut self, form: Option<HostForm>) -> Value {
         form.map_or(Value::None, |form| {
-            self.world.host_object(&form, |_, _| false)
+            self.world.host_object(&form, |reported, known| {
+                reported.as_str() == "Actor"
+                    && matches!(known.as_str(), "Form" | "ObjectReference")
+            })
         })
     }
 
