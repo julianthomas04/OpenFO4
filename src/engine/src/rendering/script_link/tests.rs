@@ -18,6 +18,8 @@ use crate::random::test_support::ScriptedRandom;
 use crate::rendering::world_streamer::{
     CellScripts, EnableIndex, EnableOverlay, ScriptCellEvent, ScriptPlacement,
 };
+use crate::sim::SimWorld;
+use crate::sim::test_world::flat_world;
 
 const SKELETON: &str = "0AB6AF:Fallout4.esm";
 const FURNITURE: &str = "075039:Fallout4.esm";
@@ -30,26 +32,38 @@ const LEVER: &str = "0A17A5:Fallout4.esm";
 struct Linked {
     link: ScriptLink,
     vm: Option<ScriptVm>,
+    /// The simulation the scripts' quest natives reach; it knows no quest until a test installs
+    /// some.
+    sim: SimWorld,
 }
 
 fn started(mut link: ScriptLink) -> Linked {
     let vm = link.take_setup().map(super::ScriptSetup::start);
-    Linked { link, vm }
+    Linked {
+        link,
+        vm,
+        sim: flat_world(),
+    }
 }
 
 impl Linked {
     fn tick_with_budget(&mut self, dt: f32, budget: &mut dyn Budget) -> Vec<EngineAction> {
-        self.link.tick_with_budget(self.vm.as_mut(), dt, budget)
+        self.link
+            .tick_with_budget(self.vm.as_mut(), dt, budget, &mut self.sim)
     }
 
     /// A frame whose script work began at `started`.
     fn tick_from(&mut self, dt: f32, started: std::time::Instant) -> Vec<EngineAction> {
-        self.link.tick(self.vm.as_mut(), dt, started)
+        self.link.tick(self.vm.as_mut(), dt, started, &mut self.sim)
     }
 
     fn tick(&mut self, dt: f32) -> Vec<EngineAction> {
-        self.link
-            .tick(self.vm.as_mut(), dt, std::time::Instant::now())
+        self.link.tick(
+            self.vm.as_mut(),
+            dt,
+            std::time::Instant::now(),
+            &mut self.sim,
+        )
     }
 
     fn stats(&self) -> Option<VmStats> {
@@ -2555,7 +2569,7 @@ fn step_by_step(linked: &mut Linked) -> Vec<EngineAction> {
             break;
         }
         actions.extend(linked.tick_with_budget(0.0, &mut StepLimit { steps: 1 }));
-        let Linked { link, vm } = linked;
+        let Linked { link, vm, .. } = linked;
         let effects = vm.as_mut().unwrap().run_with_budget(
             0.0,
             &mut InstructionBudget::new(100_000),
@@ -2963,4 +2977,209 @@ fn real_install_session_start_attaches_every_persistent_reference() {
     );
     assert_eq!(designed.link.queued(), 0);
     assert_eq!(designed.installed.data.prefetch.reads_on_demand(), 0);
+}
+
+mod quest_seam {
+    //! The scripts' quest natives reach a small real quest system through the link.
+
+    use std::collections::BTreeMap;
+
+    use super::*;
+    use crate::assets::db::quests::{Alias, AliasFill, AliasKind, Quest, QuestCatalog, QuestStage};
+    use crate::papyrus::PropertyValue;
+    use crate::sim::{AliasKey, QuestKey, RefKey, RefScriptType, RefTypes, ScriptRef};
+
+    const QUEST: &str = "0A0001:Test.esm";
+    const OTHER_QUEST: &str = "0A0002:Test.esm";
+    const STAGE: i32 = 7;
+    /// The alias flag of an alias a start may leave empty.
+    const ALIAS_OPTIONAL: u32 = 0x2;
+
+    pub(super) fn quest(form_key: &str) -> Quest {
+        Quest {
+            form_key: form_key.to_owned(),
+            editor_id: None,
+            name: None,
+            priority: 0,
+            quest_type: None,
+            flags: 0,
+            event: None,
+            text_globals: Vec::new(),
+            stages: BTreeMap::new(),
+            objectives: BTreeMap::new(),
+            aliases: BTreeMap::new(),
+            dialogue_conditions: Vec::new(),
+            event_conditions: Vec::new(),
+        }
+    }
+
+    pub(super) fn with_stage(mut quest: Quest, index: u16) -> Quest {
+        quest.stages.insert(
+            index,
+            QuestStage {
+                index,
+                flags: 0,
+                log_entries: Vec::new(),
+            },
+        );
+        quest
+    }
+
+    pub(super) fn with_alias(mut quest: Quest, alias_id: u32, kind: AliasKind) -> Quest {
+        let ord = u32::try_from(quest.aliases.len()).unwrap();
+        quest.aliases.insert(
+            alias_id,
+            Alias {
+                row_id: i64::from(alias_id),
+                alias_id,
+                ord,
+                kind,
+                name: None,
+                flags: Some(ALIAS_OPTIONAL),
+                fill: AliasFill::None,
+                closest_to_alias: None,
+                force_into_alias: None,
+                display_name: None,
+                display_text: None,
+                max_initial_fill: None,
+                forms: Vec::new(),
+                linked_aliases: Vec::new(),
+                conditions: Vec::new(),
+            },
+        );
+        quest
+    }
+
+    pub(super) fn install(sim: &mut SimWorld, quests: Vec<Quest>) {
+        let catalog = QuestCatalog {
+            quests: quests
+                .into_iter()
+                .map(|quest| (quest.form_key.clone(), quest))
+                .collect(),
+            ..QuestCatalog::default()
+        };
+        sim.install_quests(Arc::new(catalog), RefTypes::default());
+    }
+
+    fn object_property(name: &str, form: &str) -> PropertyInput {
+        PropertyInput {
+            name: name.to_owned(),
+            value: PropertyValue::Object {
+                form: form.to_owned(),
+                alias: None,
+            },
+        }
+    }
+
+    /// `QuestUser` on the reference `R`: its `OnInit` starts the quest, sets a stage and puts the
+    /// reference itself into the alias, then reports whether the alias answers with the reference.
+    fn quest_user() -> ObjectBuilder {
+        let mut builder = script("QuestUser").parent("ObjectReference");
+        for (name, ty) in [("TheQuest", "Quest"), ("TheAlias", "ReferenceAlias")] {
+            let variable = format!("::{name}_var");
+            builder = builder
+                .variable(&variable, ty, none())
+                .auto_property(name, ty, &variable);
+        }
+        builder.function(
+            func("OnInit")
+                .local("started", "Bool")
+                .local("staged", "Bool")
+                .local("held", "ObjectReference")
+                .local("same", "Bool")
+                .method("Start", id("::TheQuest_var"), "started", vec![])
+                .method(
+                    "SetCurrentStageID",
+                    id("::TheQuest_var"),
+                    "staged",
+                    vec![int(STAGE)],
+                )
+                .method(
+                    "ForceRefTo",
+                    id("::TheAlias_var"),
+                    "::nonevar",
+                    vec![id("self")],
+                )
+                .method("GetReference", id("::TheAlias_var"), "held", vec![])
+                .op(Opcode::CmpEq, [id("same"), id("held"), id("self")])
+                .op(Opcode::JmpF, [id("started"), int(4)])
+                .op(Opcode::JmpF, [id("staged"), int(3)])
+                .op(Opcode::JmpF, [id("same"), int(2)])
+                .global_call(
+                    "Debug",
+                    "Notification",
+                    "::nonevar",
+                    vec![string("started, staged and filled")],
+                ),
+        )
+    }
+
+    fn cell_of_quest_user(alias_form: &str) -> Arc<CellScripts> {
+        Arc::new(CellScripts {
+            placements: vec![placement("R", true)],
+            scripts: HashMap::from([(
+                "R".to_owned(),
+                vec![AttachedScript {
+                    name: "QuestUser".to_owned(),
+                    properties: vec![
+                        object_property("TheQuest", QUEST),
+                        object_property("TheAlias", alias_form),
+                    ],
+                }],
+            )]),
+            ..CellScripts::default()
+        })
+    }
+
+    fn quest_link() -> Linked {
+        let mut link = link_with(base_types().add(quest_user()));
+        let pod = with_alias(
+            with_stage(quest(QUEST), STAGE as u16),
+            1,
+            AliasKind::Reference,
+        );
+        install(&mut link.sim, vec![pod, quest(OTHER_QUEST)]);
+        link
+    }
+
+    #[test]
+    fn a_script_starts_a_quest_sets_its_stage_and_fills_its_alias_in_the_quest_system() {
+        let mut link = quest_link();
+        let quest = QuestKey::new(QUEST);
+        let alias = AliasKey::new(quest.clone(), 1);
+        load(&mut link, &cell_of_quest_user(&alias.to_string()));
+
+        let actions = run(&mut link);
+
+        assert_eq!(actions, [message("started, staged and filled")]);
+        assert_eq!(link.sim.quest_is_running(&quest), Ok(true));
+        assert_eq!(link.sim.quest_get_current_stage_id(&quest), Ok(STAGE));
+        assert_eq!(
+            link.sim.ref_alias_get_reference(&alias),
+            Ok(Some(ScriptRef {
+                key: RefKey::new("R"),
+                script_type: RefScriptType::ObjectReference,
+            }))
+        );
+        assert_eq!(
+            link.sim.quest_is_running(&QuestKey::new(OTHER_QUEST)),
+            Ok(false)
+        );
+        assert_eq!(link.stats().unwrap().errors, 0);
+    }
+
+    #[test]
+    fn a_native_naming_an_alias_the_quest_does_not_have_answers_its_default_and_counts_an_error() {
+        let mut link = quest_link();
+        load(&mut link, &cell_of_quest_user("0A0001:Test.esm#alias9"));
+
+        let actions = run(&mut link);
+
+        assert_eq!(actions, []);
+        assert_eq!(
+            link.sim.quest_get_current_stage_id(&QuestKey::new(QUEST)),
+            Ok(STAGE)
+        );
+        assert_eq!(link.stats().unwrap().errors, 2);
+    }
 }

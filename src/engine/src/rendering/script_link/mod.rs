@@ -22,6 +22,7 @@
 mod budget;
 mod host;
 mod panel;
+mod quests;
 mod state_hooks;
 mod variables;
 
@@ -40,10 +41,12 @@ use crate::rendering::trigger_volumes::{PlayerCapsule, TriggerOccupancy};
 use crate::rendering::world_streamer::{
     CellScripts, EnableIndex, EnableOverlay, PersistentScripts, ScriptCellEvent,
 };
+use crate::sim::SimWorld;
 
 pub(crate) use budget::update_budget;
 use host::ScriptWorld;
 pub(super) use panel::scripts_section;
+use quests::QuestSeam;
 pub(super) use state_hooks::PickupGate;
 pub(crate) use variables::VmVariables;
 
@@ -536,15 +539,17 @@ impl ScriptLink {
     /// Feeds the queued work into the machine and runs the scripts for `dt` seconds of game time,
     /// together within the frame's budget, and turns their effects into engine actions. The
     /// budget counts from `started`, the moment the frame began its script work, so following
-    /// cells in and out (`apply_cell_events`) is charged too.
+    /// cells in and out (`apply_cell_events`) is charged too. The scripts' quest, alias and global
+    /// variable natives change `sim`'s quest system at once.
     pub(crate) fn tick(
         &mut self,
         vm: Option<&mut ScriptVm>,
         dt: f32,
         started: Instant,
+        sim: &mut SimWorld,
     ) -> Vec<EngineAction> {
         let mut budget = TimeBudget::until(started + self.budget);
-        self.tick_with_budget(vm, dt, &mut budget)
+        self.tick_with_budget(vm, dt, &mut budget, sim)
     }
 
     pub(crate) fn tick_with_budget(
@@ -552,15 +557,16 @@ impl ScriptLink {
         vm: Option<&mut ScriptVm>,
         dt: f32,
         budget: &mut dyn Budget,
+        sim: &mut SimWorld,
     ) -> Vec<EngineAction> {
         let Some(vm) = vm.filter(|_| self.enabled) else {
             return Vec::new();
         };
         self.take_persistent();
         self.feed(vm, budget, Lane::Foreground);
-        let mut effects = vm.run_with_budget(dt, budget, &self.world);
+        let mut effects = vm.run_with_host(dt, budget, &self.world, &mut QuestSeam::new(sim));
         if self.feed(vm, budget, Lane::Startup) {
-            effects.extend(vm.run_with_budget(0.0, budget, &self.world));
+            effects.extend(vm.run_with_host(0.0, budget, &self.world, &mut QuestSeam::new(sim)));
         }
         self.count_startup_frame();
         if self.stats_read.replace(false) {

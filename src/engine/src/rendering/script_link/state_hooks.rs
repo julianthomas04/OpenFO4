@@ -45,7 +45,7 @@ impl State {
         if let Some(player) = self.sim.player_capsule() {
             self.scripts.detect_triggers(&PlayerCapsule::new(&player));
         }
-        let actions = self.scripts.tick(vm, world_dt, started);
+        let actions = self.scripts.tick(vm, world_dt, started, &mut self.sim);
         for action in actions {
             self.apply_engine_action(action);
         }
