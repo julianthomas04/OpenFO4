@@ -646,4 +646,132 @@ mod tests {
             assert_eq!(resting.float_above_rest, 0.0);
         }
     }
+
+    fn airborne_footing(vertical_vel: f32) -> Footing {
+        Footing {
+            vertical_vel,
+            ..Footing::airborne()
+        }
+    }
+
+    /// Settles a footing that ended its step over open air, 20 units above the ground.
+    fn settle_over_air(footing: &mut Footing, was_grounded: bool, achieved_rise: f32) -> Vec3 {
+        let physics = world_with_block(1.0);
+        let motion = motion(1.0, 6.0);
+        let mut pos = Vec3::new(FACE_X - 50.0, 20.0, Z);
+        footing.settle(
+            &motion,
+            &physics,
+            &mut pos,
+            was_grounded,
+            achieved_rise,
+            None,
+            FIXED_DT,
+        );
+        pos
+    }
+
+    #[test]
+    fn a_grounded_footing_does_not_fall_and_reports_the_velocity_it_started_with() {
+        let mut footing = Footing {
+            grounded: true,
+            ..airborne_footing(-3.0)
+        };
+        assert_eq!(footing.fall(FIXED_DT), -3.0);
+        assert_eq!(footing.vertical_vel, -3.0);
+    }
+
+    #[test]
+    fn gravity_pulls_a_rising_footing_with_the_rise_gravity_and_a_resting_or_falling_one_with_the_fall_gravity()
+     {
+        let mut rising = airborne_footing(10.0);
+        assert_eq!(rising.fall(FIXED_DT), 10.0);
+        assert_eq!(rising.vertical_vel, 10.0 - GRAVITY * FIXED_DT);
+
+        for start in [0.0, -10.0] {
+            let mut falling = airborne_footing(start);
+            assert_eq!(falling.fall(FIXED_DT), start);
+            assert_eq!(falling.vertical_vel, start - GRAVITY_FALL * FIXED_DT);
+        }
+    }
+
+    #[test]
+    fn a_falling_footing_never_exceeds_the_terminal_speed() {
+        let mut footing = airborne_footing(-MAX_FALL_SPEED);
+        footing.fall(FIXED_DT);
+        assert_eq!(footing.vertical_vel, -MAX_FALL_SPEED);
+    }
+
+    #[test]
+    fn the_ticks_airborne_count_each_settled_step_without_ground_and_restart_on_ground_contact() {
+        let mut footing = Footing {
+            ticks_airborne: 0,
+            ..airborne_footing(-1.0)
+        };
+        for expected in 1..=3 {
+            settle_over_air(&mut footing, false, 0.0);
+            assert_eq!(footing.ticks_airborne, expected);
+        }
+        footing.grounded = true;
+        settle_over_air(&mut footing, true, 0.0);
+        assert_eq!(footing.ticks_airborne, 0);
+
+        let mut never_landed = airborne_footing(-1.0);
+        settle_over_air(&mut never_landed, false, 0.0);
+        assert_eq!(never_landed.ticks_airborne, u32::MAX);
+    }
+
+    #[test]
+    fn a_settled_airborne_step_forgets_the_float_of_the_one_before() {
+        let mut footing = Footing {
+            float_above_rest: 0.04,
+            ..airborne_footing(-1.0)
+        };
+        settle_over_air(&mut footing, false, 0.0);
+        assert_eq!(footing.float_above_rest, 0.0);
+    }
+
+    #[test]
+    fn the_ground_stick_glues_only_a_step_that_began_grounded_and_is_not_rising() {
+        let lift = center_above_feet(6.0, limits().offset);
+        let over_ground = |footing: &mut Footing, was_grounded: bool| {
+            let physics = world_with_block(1.0);
+            let motion = motion(1.0, 6.0);
+            let mut pos = Vec3::new(FACE_X - 50.0, 1.5 + lift, Z);
+            footing.settle(
+                &motion,
+                &physics,
+                &mut pos,
+                was_grounded,
+                0.0,
+                None,
+                FIXED_DT,
+            );
+            pos
+        };
+
+        let mut glued = airborne_footing(-1.0);
+        let pos = over_ground(&mut glued, true);
+        assert!(glued.grounded && glued.vertical_vel == 0.0);
+        assert!((pos.y - lift).abs() < 0.01, "{pos}");
+
+        let mut launched = airborne_footing(5.0);
+        over_ground(&mut launched, true);
+        assert!(!launched.grounded);
+
+        let mut was_in_the_air = airborne_footing(-1.0);
+        over_ground(&mut was_in_the_air, false);
+        assert!(!was_in_the_air.grounded);
+    }
+
+    #[test]
+    fn a_ceiling_bump_adopts_the_rise_the_collision_allowed_and_a_free_rise_keeps_its_velocity() {
+        let mut bumped = airborne_footing(10.0);
+        settle_over_air(&mut bumped, false, 0.0);
+        assert_eq!(bumped.vertical_vel, 0.0);
+
+        let mut free = airborne_footing(10.0);
+        settle_over_air(&mut free, false, 10.0 * FIXED_DT);
+        assert_eq!(free.vertical_vel, 10.0);
+    }
 }

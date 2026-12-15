@@ -235,6 +235,27 @@ mod tests {
     }
 
     #[test]
+    fn a_body_asked_to_stand_a_little_below_the_ground_is_lifted_onto_it() {
+        let mut sim = flat_world();
+        let below = WALKING_LIMITS.step_up * 0.5;
+        spawn(&mut sim, A, Vec3::new(200.0, -below, -100.0), PLAYER_SHAPE);
+        tick(&mut sim, 1);
+        let body = sim.npc_body_state(A).unwrap();
+        assert!(body.placed && body.grounded, "{body:?}");
+        assert!(body.feet.y.abs() < 0.1, "feet at {}", body.feet);
+    }
+
+    #[test]
+    fn a_body_is_placed_airborne_where_there_is_no_ground() {
+        let mut sim = world_in(CellColliderBatch::default(), &[]);
+        spawn(&mut sim, A, Vec3::new(200.0, 40.0, -100.0), PLAYER_SHAPE);
+        tick(&mut sim, 1);
+        let body = sim.npc_body_state(A).unwrap();
+        assert!(body.placed && !body.grounded, "{body:?}");
+        assert_eq!(body.feet.y, 40.0);
+    }
+
+    #[test]
     fn a_body_over_nothing_falls() {
         let mut sim = world_in(CellColliderBatch::default(), &[]);
         spawn(&mut sim, A, Vec3::new(200.0, 40.0, -100.0), PLAYER_SHAPE);
@@ -282,6 +303,32 @@ mod tests {
             "{settled:?} -> {held:?}"
         );
         assert_eq!((held.feet.x, held.feet.z), (feet.x, feet.z));
+    }
+
+    #[test]
+    fn a_body_keeps_the_way_it_faces_while_it_holds() {
+        let mut sim = flat_world();
+        sim.spawn_npc_body(
+            A,
+            Vec3::new(100.0, 0.0, -100.0),
+            0.7,
+            PLAYER_SHAPE,
+            WALKING_LIMITS,
+        );
+        tick(&mut sim, 10);
+        assert_eq!(sim.npc_body_state(A).unwrap().yaw, 0.7);
+
+        sim.set_npc_order(
+            A,
+            NpcOrder::Move {
+                velocity: Vec2::new(30.0, 0.0),
+                yaw: 1.5,
+            },
+        );
+        tick(&mut sim, 5);
+        sim.set_npc_order(A, NpcOrder::Hold);
+        tick(&mut sim, 5);
+        assert_eq!(sim.npc_body_state(A).unwrap().yaw, 1.5);
     }
 
     #[test]

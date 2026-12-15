@@ -217,6 +217,29 @@ mod tests {
     }
 
     #[test]
+    fn a_capsule_without_a_radius_or_a_height_gives_no_shape() {
+        for capsule in [
+            r#"{"type": "capsule", "node": "CharacterBumper", "height": 12.0}"#,
+            r#"{"type": "capsule", "node": "CharacterBumper", "radius": 1.5}"#,
+        ] {
+            let sidecar = format!(r#"{{"shapes": [{capsule}]}}"#);
+            assert!(matches!(
+                read_walking_capsule(sidecar.as_bytes(), CapsulePolicy::UNDECIDED),
+                Err(CapsuleError::NoCapsule("CharacterBumper"))
+            ));
+        }
+    }
+
+    #[test]
+    fn a_capsule_of_no_radius_is_refused_as_degenerate() {
+        let flat = br#"{"shapes": [{"type": "capsule", "node": "CharacterBumper", "radius": 0.0, "height": 5.0}]}"#;
+        assert!(matches!(
+            read_walking_capsule(flat, CapsulePolicy::UNDECIDED),
+            Err(CapsuleError::Degenerate { .. })
+        ));
+    }
+
+    #[test]
     fn a_skeleton_without_a_usable_sidecar_walks_with_the_shape_of_the_player() {
         let dir = tempfile::tempdir().unwrap();
         let missing = dir.path().join("missing.col.json");
