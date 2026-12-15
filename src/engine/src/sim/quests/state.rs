@@ -35,6 +35,14 @@ impl QuestState {
         matches!(self.run, RunState::Running { .. })
     }
 
+    /// The story event the running quest started from.
+    pub(crate) fn story(&self) -> Option<&StoryEvent> {
+        match &self.run {
+            RunState::Running { story } => story.as_ref(),
+            RunState::Stopped => None,
+        }
+    }
+
     /// Everything a reset or a restart clears; the run state and the alias contents stay.
     pub(crate) fn clear_progress(&mut self) {
         self.completed = false;

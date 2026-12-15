@@ -11,7 +11,7 @@ use super::facts::RefTypes;
 use super::keys::{
     AliasKey, AliasKind, HostKey, QuestKey, RefKey, RefScriptType, ScriptObject, ScriptObjectEntry,
 };
-use super::state::{AliasContent, RunState};
+use super::state::AliasContent;
 use super::{QuestSystem, WorldInputs};
 use crate::assets::db::quests::{OwnerQuests, Quest};
 
@@ -173,10 +173,7 @@ impl QuestSystem {
 
     pub(crate) fn state_view(&self, key: &QuestKey) -> Option<QuestStateView<'_>> {
         let (quest, state) = self.known(key)?;
-        let story = match &state.run {
-            RunState::Running { story } => story.as_ref(),
-            RunState::Stopped => None,
-        };
+        let story = state.story();
         Some(QuestStateView {
             running: state.is_running(),
             story,

@@ -244,18 +244,26 @@ pub(crate) fn from_event_fills_across_event_codes() -> bool {
     false
 }
 
-/// To measure in vanilla: which event references the data value `0x7FFFFFFF` of a from-event
-/// alias takes, in order. First reading: "any participant": the first of `R1`, `R2` that is
-/// present, may fill the alias and passes its conditions. The data shape supports it but does
-/// not prove it: the value sits on 439 aliases (ADIA 421, AHEL 18), all reference aliases, only
-/// under the two events that have two actors, and every one carries fill conditions (1 to 4,
-/// 324 of them one) that run on the candidate itself (run-on Subject) and tell actors apart:
-/// `GetIsVoiceType` (426) 260 rows, `GetIsID` (72) 233, function 71 90, 161 17, the rest 7.
-/// Against it: the value could be an event participant the engine does not model (the speaker
-/// of a scene), or the actor the player talks to. It is also the largest int, as an unset
-/// index would be.
+/// To measure in vanilla: which references the data value `0x7FFFFFFF` of a from-event alias
+/// takes. First reading: "any": the first of `R1`, `R2` that is present, unused by another alias
+/// and passes the conditions, else (see [`any_event_member_falls_back_to_search`]) the first
+/// world reference the conditions alone choose. The value sits on 439 aliases (ADIA 421, AHEL 18),
+/// all reference aliases, only under the two events that have two actors, and every one carries
+/// fill conditions (1 to 4, 324 of them one) that run on the candidate itself (run-on Subject):
+/// `GetIsVoiceType` (426) 260 rows, `GetIsID` (72) 233, function 71 90, 161 17, the rest 7. The
+/// data shows the value is no "R1 or R2": quests 1690AB, 1690B9 and 1690BE hold three required
+/// any-member aliases, each a `GetIsID` on a different named actor, under an event that carries
+/// two. Against the reading: the value could be an event participant the engine does not model
+/// (the speaker of a scene), or the actor the player talks to. It is also the largest int, as an
+/// unset index would be.
 pub(crate) fn any_event_member_candidates() -> [AliasEventMember; 2] {
     [AliasEventMember::Ref1, AliasEventMember::Ref2]
+}
+
+/// To measure in vanilla: whether an any-member alias that no event participant fills searches
+/// the world with its conditions. First reading: yes, as the three quests above need.
+pub(crate) fn any_event_member_falls_back_to_search() -> bool {
+    true
 }
 
 /// To measure in vanilla: how many references a collection alias takes when it fills at the

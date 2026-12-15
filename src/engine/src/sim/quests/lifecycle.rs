@@ -75,6 +75,7 @@ impl QuestSystem {
             return Err(ResetError::RunOnce(quest.clone()));
         }
         let was_running = state.is_running();
+        let story = state.story().cloned();
         let restart = rules::restart_after_reset(was_running, record);
         if was_running {
             self.commit_stop(quest, world, scripts);
@@ -86,7 +87,7 @@ impl QuestSystem {
         if !restart {
             return Ok(ResetOutcome::Reset);
         }
-        Ok(match self.start(quest, None, world, scripts) {
+        Ok(match self.start(quest, story, world, scripts) {
             Ok(_) => ResetOutcome::Restarted,
             Err(error) => ResetOutcome::RestartFailed(error),
         })

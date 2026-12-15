@@ -337,7 +337,6 @@ fn a_second_event_does_not_refill_a_quest_that_is_running() {
 /// quest with a required from-event alias cannot come back. Expected red until the reset reads
 /// the story before the stop.
 #[test]
-#[ignore = "P11 finding: reset restarts a quest without the event it started from"]
 fn a_reset_quest_restarts_from_the_event_it_started_from() {
     let record = from_event(1, AliasKind::Reference, 0, "SCPT", b"R1\0\0")(quest(Q1, 0));
     let mut harness = Harness::with_data(vec![record], world(Vec::new()), RefTypes::default());

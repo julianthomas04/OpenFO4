@@ -203,6 +203,9 @@ impl Fill<'_> {
 
     /// An event reference keeps the type the event gave it.
     fn event_reference(&self, reference: &ScriptRef) -> FillOutcome {
+        if self.held_by_earlier_alias(&reference.key) {
+            return FillOutcome::Failed(FillFailure::NoMatch);
+        }
         if rules::from_event_fill_checks_state()
             && let Err(failure) = self.available(&reference.key)
         {
@@ -222,11 +225,18 @@ impl Fill<'_> {
                 member: AliasEventMember::AnyReference,
             });
         }
-        self.first_passing(
+        let from_event = self.first_passing(
             candidates,
             |candidate| &candidate.key,
             |candidate| candidate,
-        )
+        );
+        if rules::any_event_member_falls_back_to_search()
+            && matches!(from_event, FillOutcome::Failed(FillFailure::NoMatch))
+            && let found @ FillOutcome::Filled(_) = self.search_references()
+        {
+            return found;
+        }
+        from_event
     }
 
     fn unique_actor_placements(&self, actor: &str) -> Vec<RefKey> {
@@ -475,6 +485,11 @@ impl Fill<'_> {
     }
 
     /// Whether an alias of this quest decided before holds the reference.
+    /// Whether the reference is held by another alias of the quest and this alias may not share it.
+    fn held_by_earlier_alias(&self, reference: &RefKey) -> bool {
+        !self.alias.allow_reuse_in_quest() && self.used_in_quest(reference)
+    }
+
     fn used_in_quest(&self, reference: &RefKey) -> bool {
         self.filled.values().any(|content| {
             content
@@ -541,10 +556,7 @@ impl Fill<'_> {
                 break;
             }
             let reference = key(&candidate).clone();
-            if take.skip_reused
-                && !self.alias.allow_reuse_in_quest()
-                && self.used_in_quest(&reference)
-            {
+            if take.skip_reused && self.held_by_earlier_alias(&reference) {
                 continue;
             }
             if take.check_state
