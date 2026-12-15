@@ -296,8 +296,8 @@ impl FirstPersonPlayer {
                 other => tracing::trace!(target: ANIMATION_EVENT_TARGET, "{other:?}"),
             }
         }
-        if let Some(held) = self.weapon.held_mut() {
-            held.note_texture_demand(gpu.residency);
+        for model in self.weapon.models() {
+            model.note_texture_demand(gpu.residency);
         }
         let view = look
             .zip(sim.player_eye())

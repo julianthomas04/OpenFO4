@@ -25,6 +25,13 @@ impl<W> Handover<W> {
         model.map_or(Self::Nothing, Self::Weapon)
     }
 
+    fn model(&self) -> Option<&W> {
+        match self {
+            Self::Nothing => None,
+            Self::Weapon(model) => Some(model),
+        }
+    }
+
     fn into_model(self) -> Option<W> {
         match self {
             Self::Nothing => None,
@@ -66,6 +73,14 @@ impl<W: Holdable> CarriedWeapon<W> {
 
     pub fn held_mut(&mut self) -> Option<&mut W> {
         self.held.as_mut()
+    }
+
+    /// Every model that is loaded: the one in the hand and the one waiting for the old weapon's
+    /// holster, whose textures should already be loading by the time it takes the hand.
+    pub fn models(&self) -> impl Iterator<Item = &W> {
+        self.held
+            .iter()
+            .chain(self.pending.as_ref().and_then(Handover::model))
     }
 
     /// The animation drew or holstered the weapon: a waiting new weapon takes the hand first.
@@ -161,6 +176,10 @@ mod tests {
 
     fn names(models: &[Model]) -> Vec<&'static str> {
         models.iter().map(|model| model.name).collect()
+    }
+
+    fn names_of(carried: &CarriedWeapon<Model>) -> Vec<&'static str> {
+        carried.models().map(|model| model.name).collect()
     }
 
     fn in_hand(carried: &mut CarriedWeapon<Model>) -> Option<(&'static str, bool)> {
@@ -284,6 +303,38 @@ mod tests {
         let retired = carried.set_drawn(false);
         assert_eq!(names(&retired), ["pistol"]);
         assert_eq!(in_hand(&mut carried), None);
+    }
+
+    #[test]
+    fn the_loaded_models_are_the_one_in_the_hand_and_the_one_waiting_for_the_holster() {
+        let mut carried = CarriedWeapon::default();
+        assert_eq!(carried.models().count(), 0);
+
+        let _ = carried.change_to(Some("pistol".into()), Some(model("pistol")));
+        assert_eq!(names_of(&carried), ["pistol"]);
+
+        let _ = carried.set_drawn(true);
+        let _ = carried.change_to(Some("rifle".into()), Some(model("rifle")));
+        assert_eq!(names_of(&carried), ["pistol", "rifle"]);
+
+        let _ = carried.change_to(Some("shotgun".into()), Some(model("shotgun")));
+        assert_eq!(
+            names_of(&carried),
+            ["pistol", "shotgun"],
+            "a second change drops the model that never came into the hand"
+        );
+
+        let _ = carried.set_drawn(false);
+        assert_eq!(names_of(&carried), ["shotgun"]);
+    }
+
+    #[test]
+    fn no_model_is_loaded_while_the_one_waiting_for_the_holster_has_none() {
+        let mut carried = drawn_pistol();
+        let _ = carried.change_to(None, None);
+        assert_eq!(names_of(&carried), ["pistol"]);
+        let _ = carried.set_drawn(false);
+        assert_eq!(carried.models().count(), 0);
     }
 
     #[test]
