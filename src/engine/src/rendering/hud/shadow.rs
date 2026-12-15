@@ -14,13 +14,14 @@
 //! The copies of a swept shadow overlap, so each carries only part of the shadow's alpha
 //! ([`copy_alpha`]).
 //!
-//! Measured in the original game, opaque and hard-edged, with this shadow on: the compass bar,
-//! ticks, letters and icons at 1920x1080, 2 px (runs 20261214-0057 and 20261214-1431); HP text and
-//! bar at 1920x1080 (run 20261214-0928); AP text and bar at 1600x900 and 1440x1080 (runs
-//! 20261214-2347 and 20261214-1657); the activation prompt at 1600x900 (runs 20261214-1215 and
-//! 20261214-0315); quick-loot unselected rows at 1600x900 (run 20261214-2051). The original draws no shadow under
-//! dark text on a filled bar (the selected quick-loot row, run 20261214-2051, 3 frames), so a
-//! renderer for such text must not draw one. HUD message text is not measured.
+//! The original draws the same hard, opaque black shadow (2 px at 1920x1080, 1 px at 1600x900)
+//! under every HUD kind measured: the compass bar, ticks, letters and icons at 1920x1080 (runs
+//! `20261214-0057` and `20261214-1431`); HP text and bar at 1920x1080 (run `20261214-0928`); AP
+//! text and bar at 1600x900 and 1440x1080 (runs `20261213-2347` and `20261214-1657`); the
+//! activation prompt at 1600x900 (runs `20261214-1215` and `20261215-0315`); unselected
+//! quick-loot rows at 1600x900 (run `20261214-2051`). It draws none under dark text on a filled
+//! bar (the selected quick-loot row, run `20261214-2051`, 3 frames), so a renderer for such text
+//! must not draw one. HUD message text is not measured.
 
 use super::field_text::Shadow;
 use crate::rendering::ui_colour::UiTint;
