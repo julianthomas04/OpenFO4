@@ -369,12 +369,55 @@ pub(crate) fn listed_location<'a>(
 }
 
 /// To measure: a reference's current location before it moves. First reading: the location a
-/// persistent or unique list names it at (its editor location), else the location of its cell.
+/// persistent or unique list names it at (its editor location), else the location of its cell
+/// (`location_cell_of_reference`).
 pub(crate) fn reference_location<'a>(
     listed: Option<&'a str>,
     cell_location: Option<&'a str>,
 ) -> Option<&'a str> {
     listed.or(cell_location)
+}
+
+/// Edge length of an exterior grid cell, in Bethesda units.
+const GRID_CELL_UNITS: f64 = 4096.0;
+
+/// The exterior grid cell a position lies in.
+pub(crate) fn grid_cell_at(position: [f64; 3]) -> (i32, i32) {
+    (
+        (position[0] / GRID_CELL_UNITS).floor() as i32,
+        (position[1] / GRID_CELL_UNITS).floor() as i32,
+    )
+}
+
+/// Measured (vanilla console run, job `20261215-0731-quests_ref_locations`, prediction sealed
+/// beforehand, `LocationHasKeyword 083C9A`): the location of a reference is the location of its
+/// cell. A reference stored in a worldspace's persistent cell takes the location of the exterior
+/// cell of that worldspace at its own grid position. Persistent references `0E4DCB` (Covenant)
+/// and `193EB6` (Warwick) read 1, `191D5F` (a location without the keyword) read 0; the interior
+/// controls `0ADED3` read 1 and `035C57` read 0. The reading "the persistent cell's own
+/// location" predicted 0 for the first two and is refuted.
+///
+/// Returns the cell whose location the reference has; `None` when the persistent cell's
+/// worldspace holds no exterior cell at the position.
+///
+/// Open, not decided here:
+/// - whether a keyword on a parent location counts for the reference;
+/// - what a grid cell without a location means: the worldspace's location may apply (a
+///   `GetIsEditorLocation` read 1 in a case with no explanation, and that function had no
+///   negative control), this rule gives no location;
+/// - a per-reference location override (XLCN on a placed actor) is not extracted by the installer;
+/// - `encounter_zones.location` is empty in the database although the plugin fills most zones
+///   (installer extraction defect).
+pub(crate) fn location_cell_of_reference<'a>(
+    own_cell: &'a str,
+    persistent_cell_worldspace: Option<&str>,
+    position: [f64; 3],
+    exterior_cell: impl FnOnce(&str, (i32, i32)) -> Option<&'a str>,
+) -> Option<&'a str> {
+    match persistent_cell_worldspace {
+        Some(worldspace) => exterior_cell(worldspace, grid_cell_at(position)),
+        None => Some(own_cell),
+    }
 }
 
 /// To measure: which references a search that is not limited to the loaded area can find. First

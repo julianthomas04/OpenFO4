@@ -491,15 +491,51 @@ fn a_new_game_on_the_real_catalog_reports_the_near_alias_outcomes() {
 }
 
 /// Vanilla holds 37 references in `Workshops` (alias 62) of `WorkshopParent` at game start:
-/// measured in vanilla, job `20261215-0054-quests_core_rerun`, alias list read to its header.
-/// The fill keeps a workbench by `LocationHasKeyword(LocTypeWorkshopSettlement)` on the reference
-/// and `HasKeyword(WorkshopKeyword)` on its base. The workbenches' locations come only from
-/// location static lists, which the engine does not read for a reference's location, so the
-/// location condition reads false for them. Reading the static lists as the location would find
-/// 29 of the 37 and leave 8 unexplained; the engine uses neither.
+/// measured in vanilla, job `20261215-0054-quests_core_rerun` (run D), alias list read to its
+/// header. The 29 base-game members are asserted as a set. The other 8 carry a DLC load-order
+/// prefix (`0600BCE7`, `06047DFB`, `03038EA8`, `0302064C`, `0301C6AA`, `0300AB20`, `05000FEF`,
+/// `01000E4C`); they are out of scope because the installer reads only `Fallout4.esm`.
+/// `01B339` (interior cell, no location) and `141DF5` (interior cell whose location lacks
+/// `LocTypeWorkshopSettlement`) are absent in vanilla and must be here. The fill keeps a
+/// workbench by `LocationHasKeyword(LocTypeWorkshopSettlement)` on the reference and
+/// `HasKeyword(WorkshopKeyword)` on its base; a persistent reference's location is that of the
+/// exterior grid cell it stands in (`rules::location_cell_of_reference`).
+const VANILLA_WORKSHOPS: [&str; 29] = [
+    "019956:Fallout4.esm",
+    "01D0E2:Fallout4.esm",
+    "024A26:Fallout4.esm",
+    "0250FE:Fallout4.esm",
+    "054BAE:Fallout4.esm",
+    "066EB6:Fallout4.esm",
+    "06F5C5:Fallout4.esm",
+    "09B18F:Fallout4.esm",
+    "09B197:Fallout4.esm",
+    "09B19D:Fallout4.esm",
+    "09B1A5:Fallout4.esm",
+    "09B1AC:Fallout4.esm",
+    "09B1BE:Fallout4.esm",
+    "09B1D1:Fallout4.esm",
+    "09B1DB:Fallout4.esm",
+    "09B1F1:Fallout4.esm",
+    "0B3506:Fallout4.esm",
+    "0E0505:Fallout4.esm",
+    "135A90:Fallout4.esm",
+    "161F4B:Fallout4.esm",
+    "164321:Fallout4.esm",
+    "1654B8:Fallout4.esm",
+    "1654BD:Fallout4.esm",
+    "1654CF:Fallout4.esm",
+    "1654D5:Fallout4.esm",
+    "168945:Fallout4.esm",
+    "16D28E:Fallout4.esm",
+    "1E81EA:Fallout4.esm",
+    "1F0711:Fallout4.esm",
+];
+
 #[test]
-#[ignore = "reading the location static lists as the location would find 29 of the 37 and leave 8 unexplained; the engine uses neither"]
-fn a_new_game_on_the_real_catalog_fills_the_workshops_collection_with_37_references() {
+#[ignore = "needs a converted installation (OPENFO4_INSTALL_DIR)"]
+fn a_new_game_on_the_real_catalog_fills_the_workshops_collection_with_the_29_base_game_references()
+{
     let real = RealWorld::load();
     let catalog = Arc::clone(&real.catalog);
     let parent = catalog
@@ -518,14 +554,18 @@ fn a_new_game_on_the_real_catalog_fills_the_workshops_collection_with_37_referen
 
     let key = QuestKey::new(parent.form_key.as_str());
     let blocked = failures.iter().find(|(quest, _)| quest == &key);
-    let members = match system.states[&key].aliases.get(&alias_id) {
-        Some(AliasContent::Collection(members)) => members.len(),
-        _ => 0,
+    let members: BTreeSet<&str> = match system.states[&key].aliases.get(&alias_id) {
+        Some(AliasContent::Collection(members)) => {
+            members.iter().map(|member| member.key.as_str()).collect()
+        }
+        _ => BTreeSet::new(),
     };
+    let expected: BTreeSet<&str> = VANILLA_WORKSHOPS.into_iter().collect();
     assert_eq!(
-        members, 37,
-        "Workshops holds {members} references; reading the location static lists as the location \
-         would find 29 of the 37 and leave 8 unexplained; the engine uses neither; \
-         WorkshopParent start: {blocked:?}"
+        members, expected,
+        "Workshops differs from vanilla's base-game members; WorkshopParent start: {blocked:?}"
     );
+    for absent in ["01B339:Fallout4.esm", "141DF5:Fallout4.esm"] {
+        assert!(!members.contains(absent), "{absent} is absent in vanilla");
+    }
 }
