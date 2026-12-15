@@ -743,7 +743,7 @@ pub(super) mod tests {
         let shown = texts(&frame.output);
         for expected in [
             translated("$INVENTORYMine"),
-            "Test Bin".to_owned(),
+            "TEST BIN".to_owned(),
             "Flux Gizmo (3)".to_owned(),
             "Quill Sprocket".to_owned(),
             "Zeta Coil (12)".to_owned(),
@@ -1000,7 +1000,7 @@ pub(super) mod tests {
         };
         assert_eq!(colour_of("Zeta Coil (12)"), warning_tint(screen.tint));
         assert_ne!(colour_of("Flux Gizmo (3)"), warning_tint(screen.tint));
-        assert_ne!(colour_of("Test Bin"), warning_tint(screen.tint));
+        assert_ne!(colour_of("TEST BIN"), warning_tint(screen.tint));
     }
 
     #[test]

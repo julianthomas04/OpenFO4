@@ -9,6 +9,7 @@
 
 use crate::sim::container_menu::{CategorySet, ContainerMenuRules, Pane};
 use crate::sim::inventory::InventoryCategory;
+use crate::ui_layout::set_text::upper_case;
 use crate::ui_layout::{
     Declaration, KeyCheck, LiteralKey, NumberKey, UiLayout, UiLayoutError, key_check_fields,
 };
@@ -258,16 +259,23 @@ impl Filters {
     /// The header of `pane` on the filter `filter`, for a container named `name`. Assumption,
     /// unmeasured, pending vanilla capture: a container whose record has no name, `name` empty,
     /// shows an empty header on the name filter.
+    ///
+    /// Upper case. (b) Measured in the original, job `20261214-1809-cl_xfer_click`, frames
+    /// `nav_open` and `nav_c_01`: the container's header reads `FILE CABINET`. No data in the
+    /// layout document decides it: the header's `SetText` call has no upper-case argument literal
+    /// and the movie has no `toUpperCase` call, so this follows the quick-loot header, whose
+    /// `SetText` literal upper-cases the name.
     pub fn header(&self, pane: Pane, filter: usize, name: &str) -> String {
         let Some(header) = self.headers.get(filter) else {
             tracing::error!("the container screen has no filter {filter}");
             return String::new();
         };
-        match (pane, &header.container) {
-            (Pane::Player, _) => header.player.clone(),
-            (Pane::Container, ContainerHeader::Name) => name.to_owned(),
-            (Pane::Container, ContainerHeader::Text(text)) => text.clone(),
-        }
+        let shown = match (pane, &header.container) {
+            (Pane::Player, _) => &header.player,
+            (Pane::Container, ContainerHeader::Name) => name,
+            (Pane::Container, ContainerHeader::Text(text)) => text,
+        };
+        upper_case(shown)
     }
 }
 
@@ -346,7 +354,7 @@ mod tests {
         };
 
         assert_eq!(filters.header(Pane::Player, 0, "Test Bin"), "MY THINGS");
-        assert_eq!(filters.header(Pane::Container, 0, "Test Bin"), "Test Bin");
+        assert_eq!(filters.header(Pane::Container, 0, "Test Bin"), "TEST BIN");
         assert_eq!(filters.header(Pane::Container, 1, "Test Bin"), "GADGETS");
         assert_eq!(player_header_key("$TestFilter", "Mine"), "$TestFilterMine");
     }
