@@ -2202,6 +2202,8 @@ pub(super) mod tests {
         }
     }
 
+    /// (c) Assumption, unmeasured: a container switch during a fade keeps the fade's current
+    /// opacity with no new delay, as a reversal does; the original was not captured across a switch.
     #[test]
     fn the_contents_switch_to_a_new_container_at_once_while_the_fade_goes_on() {
         let first = stacks(&[("Flux Gizmo", 3)]);
@@ -2214,12 +2216,14 @@ pub(super) mod tests {
             revision: 2,
             ..view(&second)
         };
-        step(&mut widget, Some(other), 0.0);
+        step(&mut widget, Some(other.clone()), 0.0);
         let texts = list_texts(widget.items(), 2);
         assert!(texts.contains(&"Other Thing"), "{texts:?}");
         assert!(!texts.contains(&"Flux Gizmo <3>"), "{texts:?}");
+        let (text, quads) = drawn_opacity(&widget, at_full(&other));
+        assert!((text - 0.5).abs() < 0.01, "text {text}");
+        assert!((quads - 0.5).abs() < 0.01, "quads {quads}");
     }
-
     #[test]
     fn the_widgets_window_follows_the_selection_down_and_back_up_with_its_bar_on_the_selected_row()
     {
