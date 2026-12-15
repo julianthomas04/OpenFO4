@@ -3517,7 +3517,10 @@ mod new_game {
         pending = true;
         begin_when_ready(&mut pending, &link.link, link.vm.as_ref(), &mut link.sim);
         link.sim
-            .quest_stop(&QuestKey::new(QUEST), &crate::sim::ScriptContext::without_scripts())
+            .quest_stop(
+                &QuestKey::new(QUEST),
+                &crate::sim::ScriptContext::without_scripts(),
+            )
             .unwrap();
         begin_when_ready(&mut pending, &link.link, link.vm.as_ref(), &mut link.sim);
         assert!(!running(&link.sim), "the second call did nothing");
