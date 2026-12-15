@@ -4365,3 +4365,91 @@ mod alias_activation {
         assert_eq!(link.stats().unwrap().errors, errors);
     }
 }
+
+mod objective_natives {
+    //! The objective natives pass their arguments to the quest system in the order they declare.
+
+    use super::quest_seam::{install, quest};
+    use super::*;
+    use crate::assets::db::quests::Objective;
+    use crate::assets::db::scripts::QuestAttachment;
+    use crate::rendering::script_link::QuestScripts;
+    use crate::sim::QuestKey;
+
+    const QUEST: &str = "0A0001:Test.esm";
+    const SHOWN: i32 = 5;
+    const HIDDEN_AGAIN: i32 = 6;
+
+    fn calling(function: FunctionBuilder, objective: i32, flags: [bool; 2]) -> FunctionBuilder {
+        function.method(
+            "SetObjectiveDisplayed",
+            id("self"),
+            "::nonevar",
+            vec![int(objective), boolean(flags[0]), boolean(flags[1])],
+        )
+    }
+
+    #[test]
+    fn set_objective_displayed_passes_displayed_and_force_in_that_order() {
+        let objectives = script("ObjectiveUser").parent("Quest").function(calling(
+            calling(
+                calling(
+                    func("OnInit").local("started", "Bool").method(
+                        "Start",
+                        id("self"),
+                        "started",
+                        vec![],
+                    ),
+                    SHOWN,
+                    [true, false],
+                ),
+                HIDDEN_AGAIN,
+                [true, false],
+            ),
+            HIDDEN_AGAIN,
+            [false, true],
+        ));
+        let link = ScriptLink::new(
+            base_types().add(objectives).source(),
+            Box::new(ScriptedRandom::silent()),
+            enables(),
+            Duration::from_millis(1),
+        )
+        .with_quest_scripts(QuestScripts::from_attachments(vec![QuestAttachment {
+            owner: QUEST.to_owned(),
+            kind: "quest".to_owned(),
+            alias_id: None,
+            script: "ObjectiveUser".to_owned(),
+            properties: Vec::new(),
+        }]));
+        let mut link = started(link);
+        let mut with_objectives = quest(QUEST);
+        for index in [SHOWN, HIDDEN_AGAIN] {
+            let index = u16::try_from(index).unwrap();
+            with_objectives.objectives.insert(
+                index,
+                Objective {
+                    index,
+                    flags: 0,
+                    text: None,
+                    targets: Vec::new(),
+                },
+            );
+        }
+        install(&mut link.sim, vec![with_objectives]);
+
+        run(&mut link);
+
+        let quest = QuestKey::new(QUEST);
+        assert_eq!(link.stats().unwrap().errors, 0);
+        assert_eq!(
+            link.sim.quest_is_objective_displayed(&quest, SHOWN),
+            Ok(true)
+        );
+        assert_eq!(
+            link.sim.quest_is_objective_displayed(&quest, HIDDEN_AGAIN),
+            Ok(false),
+            "displayed false with force true hides it"
+        );
+    }
+}
