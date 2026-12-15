@@ -383,6 +383,7 @@ mod tests {
                 .map(|index| crate::ui_layout::values::Fill {
                     kind: "solid".to_owned(),
                     color: Some([index as u8, 0, 0, 255]),
+                    ..Default::default()
                 })
                 .collect(),
             lines,

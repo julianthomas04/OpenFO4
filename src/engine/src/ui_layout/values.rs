@@ -78,6 +78,24 @@ impl Matrix {
         )
     }
 
+    /// The matrix that undoes this one, or `None` when it flattens the plane.
+    #[must_use]
+    pub fn inverse(&self) -> Option<Matrix> {
+        let det = self.a * self.d - self.b * self.c;
+        if det == 0.0 || !det.is_finite() {
+            return None;
+        }
+        let (a, b, c, d) = (self.d / det, -self.b / det, -self.c / det, self.a / det);
+        Some(Matrix {
+            a,
+            b,
+            c,
+            d,
+            tx: -(a * self.tx + c * self.ty),
+            ty: -(b * self.tx + d * self.ty),
+        })
+    }
+
     pub fn is_axis_aligned(&self) -> bool {
         self.b == 0.0 && self.c == 0.0
     }
@@ -250,11 +268,30 @@ impl TextField {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+/// One colour stop of a gradient fill: `ratio` runs 0 to 255 along the gradient.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+pub struct GradientStop {
+    pub ratio: u8,
+    pub color: [u8; 4],
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
 pub struct Fill {
     #[serde(rename = "type")]
     pub kind: String,
     pub color: Option<[u8; 4]>,
+    /// A gradient fill's gradient space in the shape's pixels.
+    #[serde(default)]
+    pub matrix: Option<Matrix>,
+    /// A gradient fill's stops, in ratio order.
+    #[serde(default)]
+    pub stops: Vec<GradientStop>,
+    /// A gradient fill's spread mode, 0 being pad.
+    #[serde(default)]
+    pub spread: Option<u8>,
+    /// A gradient fill's colour interpolation, 0 being in RGB.
+    #[serde(default)]
+    pub interpolation: Option<u8>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]

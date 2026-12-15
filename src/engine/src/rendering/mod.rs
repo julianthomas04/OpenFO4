@@ -2090,6 +2090,7 @@ impl State {
             &menu::LAYOUT_KEYS,
             &container_menu::LAYOUT_KEYS,
             &scaleform::cursor::LAYOUT_KEYS,
+            &scaleform::vignette::LAYOUT_KEYS,
             &quick_loot_input::TRANSFER_KEYS,
         ])?;
         let transfer_keys = quick_loot_input::transfer_key_codes(&ui_layout)?;
@@ -3473,6 +3474,16 @@ impl State {
         // HUD keeps the screen too: a replay photographs it with `OPENFO4_SHOT_HUD=1`.
         let container_menu = self.sim.container_menu();
         self.container_menu.sync_open(container_menu.is_some());
+        if shows_hud && !skip.skips(DebugPass::PipBoy) {
+            self.container_menu.render_vignette(
+                &self.device,
+                &self.queue,
+                &mut encoder,
+                &view,
+                [self.config.width, self.config.height],
+                &self.gpu_profiler,
+            );
+        }
         if let Some(snapshot) = container_menu
             && shows_hud
             && !skip.skips(DebugPass::PipBoy)

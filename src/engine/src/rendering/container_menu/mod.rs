@@ -67,6 +67,7 @@ use crate::rendering::egui_pass::{EguiPass, EguiTarget};
 use crate::rendering::game_settings::SafeZone;
 use crate::rendering::gpu_profiler::{GpuPass, GpuProfiler};
 use crate::rendering::scaleform::fonts::{FontError, PipBoyFonts};
+use crate::rendering::scaleform::vignette::VignetteLayer;
 use crate::rendering::ui_colour::UiColours;
 use crate::sim::EntityId;
 use crate::sim::container_menu::{ContainerMenuRules, ContainerMenuSnapshot};
@@ -88,6 +89,9 @@ pub struct ContainerMenuOverlay {
     screen: ContainerMenuScreen,
     keys: ScreenKeys,
     pass: EguiPass,
+    /// The dim of the world behind the screen, which fades on its own clock and outlives the
+    /// screen by its fade out.
+    vignette: VignetteLayer,
     /// The frame time since the screen opened, which plays its intro; `None` while it is closed.
     seconds_open: Option<f64>,
     /// The interface sounds by record; each `None` while it is off.
@@ -108,11 +112,13 @@ impl ContainerMenuOverlay {
         notices: ScreenNotices,
     ) -> Result<Self, ContainerMenuError> {
         let fonts = PipBoyFonts::load(Path::new(&asset_layout::fonts_dir(asset_root)))?;
+        let vignette = VignetteLayer::new(device, surface_format, &layout)?;
         let screen = ContainerMenuScreen::new(fonts, art_library, layout, colours, safe_zone)?;
         Ok(Self {
             keys: ScreenKeys::new(KeyBindings::resolve(screen.hints())?),
             screen,
             pass: EguiPass::new(device, surface_format),
+            vignette,
             seconds_open: None,
             sound_records: SoundRecords::default(),
             notices,
@@ -123,6 +129,7 @@ impl ContainerMenuOverlay {
     /// Follows whether the screen is open: starts its clock and forgets the last session's list
     /// positions on opening.
     pub fn sync_open(&mut self, open: bool) {
+        self.vignette.sync_open(open);
         match (open, self.seconds_open) {
             (true, None) => {
                 self.seconds_open = Some(0.0);
@@ -136,6 +143,7 @@ impl ContainerMenuOverlay {
     /// Advances the open screen's clock by the frame's own time, so its intro follows the frames
     /// a replay steps and not the wall clock.
     pub fn advance(&mut self, frame_dt: f32) {
+        self.vignette.advance(frame_dt);
         if let Some(seconds) = &mut self.seconds_open {
             *seconds += f64::from(frame_dt.max(0.0));
         }
@@ -217,6 +225,21 @@ impl ContainerMenuOverlay {
     pub fn set_window_size(&mut self, width: u32, height: u32) {
         self.screen
             .set_window_size(Vec2::new(width as f32, height as f32));
+    }
+
+    /// Draws the dim of the world, which goes under the screen and shows while the screen is open
+    /// and for the vignette's fade out after it.
+    pub fn render_vignette(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        view: &wgpu::TextureView,
+        size_in_pixels: [u32; 2],
+        profiler: &GpuProfiler,
+    ) {
+        self.vignette
+            .render(device, queue, encoder, view, size_in_pixels, profiler);
     }
 
     #[allow(

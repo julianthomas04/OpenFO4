@@ -9,7 +9,7 @@ use super::test_support::{
     FIXTURE_FONT_CLASS, assert_all_close, assert_close, font_config_json, instance,
     layout_with_movie, movie_json, text_character, translate_json,
 };
-use super::values::{Align, Edge, TextSetting};
+use super::values::{Align, Edge, Matrix, TextSetting};
 use super::{UiLayout, UiLayoutError};
 
 const MOVIE: &str = "Fixture";
@@ -563,4 +563,18 @@ fn collect_movies(root: &std::path::Path, dir: &std::path::Path, names: &mut Vec
             }
         }
     }
+}
+
+#[test]
+fn a_matrix_composed_with_its_inverse_is_the_identity() {
+    let matrix = Matrix::from([0.0, -0.5, 1.25, 0.0, 640.0, 360.0]);
+    let inverse = matrix.inverse().unwrap();
+    let (x, y) = inverse.apply(matrix.apply(30.0, -12.0).0, matrix.apply(30.0, -12.0).1);
+    assert_close(x, 30.0);
+    assert_close(y, -12.0);
+}
+
+#[test]
+fn a_matrix_that_flattens_the_plane_has_no_inverse() {
+    assert_eq!(Matrix::from([1.0, 2.0, 2.0, 4.0, 0.0, 0.0]).inverse(), None);
 }

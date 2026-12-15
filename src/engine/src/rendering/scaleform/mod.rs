@@ -11,3 +11,4 @@ pub mod paint;
 pub mod scaleform_text;
 pub mod scrolling_list;
 pub mod shapes;
+pub mod vignette;
