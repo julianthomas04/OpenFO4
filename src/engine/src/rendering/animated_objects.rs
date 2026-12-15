@@ -1100,4 +1100,16 @@ mod tests {
 
         assert_eq!(objects.take_settled(), []);
     }
+
+    #[test]
+    fn an_activatable_with_no_open_motion_of_its_own_settles_nothing() {
+        let rig = rig(&[("Idle", Cycle::Clamp)]);
+        let mut objects = AnimatedObjects::default();
+        objects.apply_events(vec![placed("a", &rig, true)]);
+
+        objects.toggle(refr_entity_id("a"), None).unwrap();
+        tick_for(&mut objects, 15);
+
+        assert_eq!(objects.take_settled(), []);
+    }
 }
