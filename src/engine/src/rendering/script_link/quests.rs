@@ -43,7 +43,7 @@ pub(super) fn object_form(object: &ScriptObject) -> HostForm {
 /// `<quest>#alias3`, registered with the native type its kind gives (the quest itself as a
 /// `Quest`). A value the quest system does not know (any other form, an alias of no known quest)
 /// stays as it is; the machine makes a remaining alias value None.
-pub(super) fn resolve_properties(
+pub(crate) fn resolve_properties(
     vm: &mut ScriptVm,
     sim: &SimWorld,
     properties: &[PropertyInput],
@@ -131,12 +131,12 @@ impl ScriptVariables for RunVariables<'_> {
 }
 
 /// The quest system, lent to the machine for one run.
-pub(super) struct QuestSeam<'a> {
+pub(crate) struct QuestSeam<'a> {
     sim: &'a mut SimWorld,
 }
 
 impl<'a> QuestSeam<'a> {
-    pub(super) fn new(sim: &'a mut SimWorld) -> Self {
+    pub(crate) fn new(sim: &'a mut SimWorld) -> Self {
         Self { sim }
     }
 

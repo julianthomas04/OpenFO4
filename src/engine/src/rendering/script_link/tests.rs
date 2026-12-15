@@ -46,6 +46,30 @@ fn started(mut link: ScriptLink) -> Linked {
     }
 }
 
+/// The quest system of the converted install after the new game began, built and begun as the
+/// engine does: the catalog installed, the quest and alias scripts attached, their variables
+/// read by the quest conditions.
+pub(crate) fn installed_new_game_world() -> SimWorld {
+    let mut session = quest_read_ahead::installed_quests();
+    let mut frames = 0_u32;
+    while !session.link.quests_ready() {
+        session.link.tick(0.016);
+        frames += 1;
+        assert!(frames < 200_000, "the quests never get ready");
+    }
+    let link = &mut session.link;
+    link.sim.set_quest_script_events(true);
+    let mut pending = true;
+    crate::rendering::new_game::begin_when_ready(
+        &mut pending,
+        &link.link,
+        link.vm.as_ref(),
+        &mut link.sim,
+    );
+    assert!(!pending, "the new game did not begin");
+    session.link.sim
+}
+
 impl Linked {
     fn tick_with_budget(&mut self, dt: f32, budget: &mut dyn Budget) -> Vec<EngineAction> {
         self.link

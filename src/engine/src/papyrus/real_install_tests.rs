@@ -2,7 +2,8 @@
 //! instantiated with its attached property values and run through `OnInit` and every event it
 //! handles. The tests print grouped findings, so they measure how far the machine gets with real
 //! data; the runs fail on panics and on script errors beyond the measured counts, in total and per
-//! error class. `OPENFO4_PAPYRUS_ERRORS_FILE=<prefix>` writes every error row to
+//! error class. Every script runs against the quest system the engine has after a new game
+//! begins, through the engine's own adapter. `OPENFO4_PAPYRUS_ERRORS_FILE=<prefix>` writes every error row to
 //! `<prefix>.<run>.tsv`.
 //!
 //! Ignored by default (needs a converted installation with `assets/scripts` and
@@ -36,6 +37,10 @@ use super::value::Value;
 use super::vm::ScriptVm;
 use crate::assets::layout::{SCRIPTS_DIR, data_dir};
 use crate::random::RandomSource;
+use crate::rendering::script_link_access::{
+    QuestSeam, installed_new_game_world, resolve_properties,
+};
+use crate::sim::SimWorld;
 
 const EXAMPLES: usize = 3;
 const TOP: usize = 20;
@@ -797,10 +802,11 @@ fn handled_events(library: &mut Library, name: &str) -> Vec<(String, Vec<TypeRef
 }
 
 /// Runs the machine in rounds: one without time, then rounds a second apart so waits end.
-fn run_rounds(vm: &mut ScriptVm, host: &FakeHost) {
+fn run_rounds(vm: &mut ScriptVm, host: &FakeHost, sim: &mut SimWorld) {
     for round in 0..6 {
         let dt = if round == 0 { 0.0 } else { 1.0 };
-        vm.run_with_budget(dt, &mut InstructionBudget::new(20_000), host);
+        let mut quests = QuestSeam::new(sim);
+        vm.run_with_host(dt, &mut InstructionBudget::new(20_000), host, &mut quests);
     }
 }
 
@@ -823,6 +829,7 @@ fn record_logs(report: &mut RunReport, captured: &Captured, script: &str) {
 
 fn run_one(
     report: &mut RunReport,
+    sim: &mut SimWorld,
     captured: &Captured,
     folder: &Path,
     attachments: &HashMap<String, String>,
@@ -832,7 +839,7 @@ fn run_one(
     let mut kinds = Library::new(Box::new(folder_source(folder.to_path_buf())));
     let native = native_type(&mut kinds, name);
     let events = handled_events(&mut kinds, name);
-    let properties: Vec<PropertyInput> = match attachments.get(&name.to_ascii_lowercase()) {
+    let parsed: Vec<PropertyInput> = match attachments.get(&name.to_ascii_lowercase()) {
         None => Vec::new(),
         Some(json) => parse_properties(json).unwrap_or_else(|error| {
             let text = error.to_string();
@@ -846,6 +853,7 @@ fn run_one(
         player: Some(host_form("player", "Actor")),
         ..FakeHost::default()
     };
+    let properties = resolve_properties(&mut vm, sim, &parsed);
     let form = host_form(&format!("dummy:{name}"), &native);
     vm.register_form(&host.player.clone().unwrap());
     if let Err(error) = vm.attach(&form, name, &properties) {
@@ -854,7 +862,7 @@ fn run_one(
         return;
     }
     report.attached += 1;
-    run_rounds(&mut vm, &host);
+    run_rounds(&mut vm, &host, sim);
     if with_events {
         for (event, params) in &events {
             let args: Vec<Value> = params
@@ -862,7 +870,7 @@ fn run_one(
                 .map(|ty| event_argument(&mut vm, ty))
                 .collect();
             vm.post_event(event, &form.identity, &args);
-            run_rounds(&mut vm, &host);
+            run_rounds(&mut vm, &host, sim);
         }
     }
     let stats = vm.stats();
@@ -906,12 +914,14 @@ fn run_every_script(with_events: bool) -> RunReport {
     let captured = Captured::default();
     let subscriber = tracing_subscriber::registry().with(captured.clone());
     let mut report = RunReport::default();
+    let mut sim = installed_new_game_world();
     tracing::subscriber::with_default(subscriber, || {
         for name in &names {
             report.scripts += 1;
             let outcome = catch_unwind(AssertUnwindSafe(|| {
                 run_one(
                     &mut report,
+                    &mut sim,
                     &captured,
                     &folder,
                     &attachments,
@@ -948,7 +958,7 @@ fn print_run(report: &RunReport) {
         .print("stacks ended by an error, by reason", TOP);
     report
         .errors
-        .print("logged script errors (stack continued)", 30);
+        .print("logged script errors (stack continued)", 90);
     report.warnings.print("warnings", TOP);
     report.unbound.print("unbound natives called (calls)", 40);
     report
@@ -1014,8 +1024,9 @@ const NONE_PROPERTY: &str = "Cannot access property _ on a None object";
 const NONE_STRUCT: &str = "Cannot access member _ of a None struct";
 const NO_PROPERTY: &str = "The object has no property _";
 const NO_FUNCTION: &str = "Unable to call _ - the object has no such function";
-/// Registrations for custom and remote events with a None sender: the run attaches each script
-/// alone, so properties naming quests and aliases hold None.
+/// Natives that name a form the run does not hold: the run attaches each script alone to a
+/// dummy form, so an alias script's own alias is no alias of the quest system, and registrations
+/// for custom and remote events with a None sender fail.
 const NATIVE_FAILED: &str = "A native function failed";
 
 /// Fails when the errors grew past what was measured: the totals, and each class (a class not
@@ -1048,14 +1059,14 @@ fn every_installed_script_runs_on_init_without_panicking() {
     assert!(report.panics.is_empty(), "panics in {:?}", report.panics);
     assert_errors_within(
         &report,
-        219,
-        78,
+        201,
+        77,
         &[
-            (NONE_CALL, 56),
+            (NONE_CALL, 44),
             (NONE_ARRAY, 50),
             (NONE_PROPERTY, 44),
             (NONE_STRUCT, 14),
-            (NATIVE_FAILED, 42),
+            (NATIVE_FAILED, 36),
             (NO_PROPERTY, 11),
             (NO_FUNCTION, 2),
         ],
@@ -1071,16 +1082,16 @@ fn every_installed_script_runs_its_events_without_panicking() {
     assert!(report.panics.is_empty(), "panics in {:?}", report.panics);
     assert_errors_within(
         &report,
-        14_996,
-        1_230,
+        14_776,
+        1_250,
         &[
-            (NONE_CALL, 11_823),
-            (NONE_ARRAY, 1_516),
+            (NONE_CALL, 10_872),
+            (NONE_ARRAY, 1_518),
             (NONE_PROPERTY, 687),
-            (NO_FUNCTION, 239),
+            (NO_FUNCTION, 240),
             (NONE_STRUCT, 201),
             (NO_PROPERTY, 195),
-            (NATIVE_FAILED, 190),
+            (NATIVE_FAILED, 918),
             ("Array index N is out of range for N elements", 136),
             ("Divide by zero", 8),
             ("Cannot change the state of a form without a script", 1),

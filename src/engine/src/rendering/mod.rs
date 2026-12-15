@@ -93,6 +93,8 @@ pub(crate) mod safe_rect;
 pub mod scene_copy;
 pub mod scene_overrides;
 mod script_link;
+#[cfg(test)]
+pub(crate) use script_link::test_access as script_link_access;
 pub mod shaders;
 pub mod shadows;
 pub mod shot;

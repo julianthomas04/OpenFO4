@@ -56,6 +56,13 @@ use quest_events::{QuestEvents, StageFragments};
 use quest_scripts::QuestAttachPass;
 pub(crate) use quest_scripts::QuestScripts;
 use quests::{QuestSeam, resolve_properties};
+/// The engine's quest wiring and the installed quest world, for the machine's real-install runs.
+#[cfg(test)]
+pub(crate) mod test_access {
+    pub(crate) use super::quests::{QuestSeam, resolve_properties};
+    pub(crate) use super::tests::installed_new_game_world;
+}
+
 pub(super) use state_hooks::PickupGate;
 pub(crate) use variables::VmVariables;
 
