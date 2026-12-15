@@ -167,7 +167,7 @@ impl fmt::Display for DeferredFill {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ResetOutcome {
-    /// Progress cleared; the quest stays stopped.
+    /// Progress cleared; the quest stays stopped (`rules::restart_after_reset` said no).
     Reset,
     /// Progress cleared and the quest started again (`rules::restart_after_reset`).
     Restarted,

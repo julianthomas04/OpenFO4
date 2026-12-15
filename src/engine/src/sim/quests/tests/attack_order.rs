@@ -46,7 +46,7 @@ fn cleared(quest: &str, alias_id: u32, reference: &str) -> QuestEvent {
 /// from id order. Two startup stages and two shutdown stages, each defined out of order.
 fn record_order_quest() -> Quest {
     let record = with_alias(
-        quest(Q1, 0),
+        quest(Q1, START_GAME_ENABLED),
         9,
         AliasKind::Reference,
         0,

@@ -257,10 +257,11 @@ fn stopping_a_stopped_quest_queues_nothing() {
     assert!(harness.state(Q1).stages_done.is_empty());
 }
 
+/// Job `20261215-0324-quests_hud_named_reset`: `resetquest FFDiamondCity08`.
 #[test]
-fn resetting_a_running_quest_stops_it_reports_the_reset_and_starts_it_again() {
+fn resetting_a_running_start_game_quest_stops_it_reports_the_reset_and_starts_it_again() {
     let record = with_stage(
-        with_stage(quest(Q1, 0), 10, STARTUP, vec![]),
+        with_stage(quest(Q1, START_GAME_ENABLED), 10, STARTUP, vec![]),
         90,
         SHUTDOWN,
         vec![],
@@ -284,6 +285,24 @@ fn resetting_a_running_quest_stops_it_reports_the_reset_and_starts_it_again() {
     );
 }
 
+/// Job `20261215-0324-quests_hud_named_reset`: `startquest 2Djam` then `resetquest 2Djam`.
+#[test]
+fn resetting_a_running_quest_that_is_not_start_game_enabled_clears_its_progress_and_leaves_it_stopped()
+ {
+    let record = with_stage(quest(Q1, 0), 10, 0, vec![]);
+    let mut harness = Harness::plain(vec![record]);
+    harness.start(Q1).unwrap();
+    harness.set_stage(Q1, 10).unwrap();
+    harness.settle();
+
+    let outcome = harness.run(|system, world, scripts| system.reset(&qk(Q1), world, scripts));
+
+    assert_eq!(outcome, Ok(ResetOutcome::Reset));
+    assert!(!harness.state(Q1).is_running());
+    assert_eq!(harness.state(Q1).current_stage, 0);
+    assert!(harness.state(Q1).stages_done.is_empty());
+}
+
 #[test]
 fn resetting_a_stopped_quest_clears_its_progress_and_only_reports_the_reset() {
     let mut harness = Harness::plain(vec![with_stage(quest(Q1, 0), 10, 0, vec![])]);
@@ -301,7 +320,7 @@ fn resetting_a_stopped_quest_clears_its_progress_and_only_reports_the_reset() {
 
 #[test]
 fn a_reset_whose_restart_fails_reports_the_failure_and_leaves_the_quest_stopped() {
-    let mut harness = Harness::plain(vec![quest(Q1, RUN_ONCE)]);
+    let mut harness = Harness::plain(vec![quest(Q1, RUN_ONCE | START_GAME_ENABLED)]);
     harness.start(Q1).unwrap();
 
     let outcome = harness.run(|system, world, scripts| system.reset(&qk(Q1), world, scripts));

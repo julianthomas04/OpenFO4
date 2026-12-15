@@ -75,8 +75,12 @@ fn world(references: &[&str], links: Vec<LinkedRefRow>, marker_typed: &[&str]) -
 }
 
 fn forced_1(quest_key: &str) -> Quest {
+    forced_1_with_flags(quest_key, 0)
+}
+
+fn forced_1_with_flags(quest_key: &str, flags: u32) -> Quest {
     with_alias(
-        quest(quest_key, 0),
+        quest(quest_key, flags),
         1,
         AliasKind::Reference,
         0,
@@ -352,7 +356,7 @@ fn a_create_anchored_on_a_created_reference_of_the_same_fill_takes_the_next_key(
 
 fn creating_with_holder() -> Vec<Quest> {
     let creating = with_alias(
-        forced_1(Q1),
+        forced_1_with_flags(Q1, START_GAME_ENABLED),
         2,
         AliasKind::Reference,
         0,

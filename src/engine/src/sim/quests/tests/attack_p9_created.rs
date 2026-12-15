@@ -36,7 +36,7 @@ fn create_at(anchor: u32) -> AliasFill {
 /// `R1` is forced into alias 1; alias 2 creates a static at it.
 fn creating() -> Quest {
     let record = with_alias(
-        quest(Q1, 0),
+        quest(Q1, START_GAME_ENABLED),
         1,
         AliasKind::Reference,
         0,

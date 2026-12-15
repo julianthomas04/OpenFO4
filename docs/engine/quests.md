@@ -62,7 +62,8 @@ that returns an error leaves the state and both queues as they were.
 A start fills the aliases (see [Aliases](#aliases)), reports `Started`, then
 sets the stages flagged as startup stages. A stop sets the shutdown stages,
 empties every alias and reports `Stopped`. A reset clears the progress (stages,
-objectives, end flags). A run-once quest that ran does not start again.
+objectives, end flags) and starts the quest again only if it is start-game
+enabled; any other quest stays stopped. A run-once quest that ran does not start again.
 
 ### Stages and log entries
 
@@ -197,16 +198,15 @@ and the player's view carry the same marker in `rendering/quest_feedback.rs` and
 ## What the player sees
 
 HUD lines. `QuestFeedback` (`rendering/quest_feedback.rs`) turns the notices of
-a frame into lines for a quest starting or failing and for an objective
-shown, completed or failed. A quest completing gives no line; a shown objective
-of a quest without a name is the bare objective text. Lines made while the world is hidden are
-held until it is shown. The leading words come from game settings (see
+a frame into lines for a quest failing and for an objective shown, completed
+or failed. A quest starting or completing gives no line; a shown objective is
+the bare objective text, with or without a quest name. Lines made while the
+world is hidden are held until it is shown. The leading words come from game settings (see
 [debugging](debugging.md#quests)).
 
 Visibility. A quest is visible to the player when it has a name, shows at least
 one of its objectives and is running or ended. Only visible quests get HUD
-lines or a Pip-Boy entry. A quest that becomes visible after it started is
-announced then.
+lines or a Pip-Boy entry.
 
 Pip-Boy. The quest list is rebuilt from the quest state each time the Pip-Boy
 opens. An entry has the quest's name, the text of the latest shown log entry,

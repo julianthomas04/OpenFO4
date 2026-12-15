@@ -49,8 +49,7 @@ name or form key matches the search. It shows stage, run state, objectives and
 alias fills, and has buttons for the same commands.
 
 The HUD lines for quests take their leading words from the game settings
-`sQuestAddedText`, `sQuestFailed`, `sHUDStarted`,
-`sHUDCompleted` and `sHUDFailed`. A setting that is missing or blank is logged
+`sQuestFailed`, `sHUDCompleted` and `sHUDFailed`. A setting that is missing or blank is logged
 once and its lines show the text alone.
 
 ## Environment switches

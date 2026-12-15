@@ -79,7 +79,7 @@ impl QuestSystem {
         }
         let was_running = state.is_running();
         let story = state.story().cloned();
-        let restart = rules::restart_after_reset(was_running, record);
+        let restart = rules::restart_after_reset(record);
         if was_running {
             self.commit_stop(quest, world, scripts);
         }
