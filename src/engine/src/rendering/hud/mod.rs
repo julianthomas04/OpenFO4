@@ -27,6 +27,7 @@ mod compass_panel;
 mod compass_range;
 mod compass_strip;
 mod crosshair;
+mod fade;
 pub mod field_text;
 mod fine_raster;
 mod hint_row;
@@ -313,9 +314,14 @@ impl HudScene {
                 .update(prompt, fb, &layout, &self.tint, &mut measure);
         }
         if scope.shows(HudPart::QuickContainer) {
-            changed |=
-                self.quick_container
-                    .update(quick_loot, fb, &layout, &self.tint, &mut measure);
+            changed |= self.quick_container.update(
+                quick_loot,
+                frame_dt,
+                fb,
+                &layout,
+                &self.tint,
+                &mut measure,
+            );
         }
         if scope.shows(HudPart::Messages) {
             changed |= self

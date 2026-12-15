@@ -101,7 +101,9 @@ impl Surroundings {
 }
 
 /// Whether the list takes the inputs that move its selection and open the transfer screen: only
-/// while it shows in walk-mode gameplay, with no menu over it and the HUD not hidden.
+/// while it shows in walk-mode gameplay, with no menu over it and the HUD not hidden. `list_shown`
+/// is the sim's: it ends the moment the crosshair leaves the container, so the list that is still
+/// fading out takes no input. Assumption, unmeasured: the original's fading list takes none.
 pub(super) fn list_takes_input(context: ListContext) -> bool {
     context.walk_mode
         && context.gameplay_input

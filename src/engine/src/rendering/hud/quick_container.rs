@@ -45,14 +45,19 @@
 //! original, job `20261214-1931-cl_steal_lock`, frames `s1_aim_a` and `s1_aim_b`: peak RGB about
 //! (255, 95, 60) on the rows and the bar, which [`WARNING_RGB`] matches within one level.
 //!
-//! Not drawn: the fade and the initial visibility (`QuickContainerWidget.<init>#alpha=` 0,
-//! `visible=` false), and the row icons (legendary, favourite, tagged for search, better than
+//! The fade ([`SHOW_FADE`], [`HIDE_FADE`]) multiplies the whole widget: frame, rows, bar and
+//! hints. The HUD document does not hold it: the widget's constructor holds only `alpha=0` and
+//! `visible=false` (`QuickContainerWidget.<init>#alpha=`, `visible=`), so the timing is the
+//! executable's and comes from the measurements on the constants.
+//!
+//! Not drawn: the row icons (legendary, favourite, tagged for search, better than
 //! equipped): their art is exported, but nothing marks a container's stack with these states yet.
 
 use std::sync::Arc;
 
 use super::backdrop::{BackdropKeys, BackdropSpec, backdrop_keys};
 use super::bracket::{BracketKeys, BracketSpec, bracket_keys};
+use super::fade::{Fade, FadeTiming};
 use super::field_text::{ScreenMap, TextExtent, TextItem};
 use super::hint_row::{HintRowSpec, HudHint};
 use super::layout::Layout;
@@ -780,7 +785,7 @@ impl QuickContainerSpec {
     /// the holder's own brackets when the movie enables them and, for a list with stacks, its
     /// shaded background, which as a flat rectangle is pushed after every shadowed one and drawn
     /// beneath them, all placed for a frame laid out for `placed_rows`. The selection bar takes
-    /// the warning colour while `stealing`.
+    /// the warning colour while `stealing`. Every alpha is multiplied by `opacity`.
     #[allow(
         clippy::too_many_arguments,
         reason = "one list's inputs, named at the call"
@@ -792,6 +797,7 @@ impl QuickContainerSpec {
         slots: usize,
         selected_slot: usize,
         stealing: bool,
+        opacity: f32,
         qb: &mut QuadBuilder,
         layout: &Layout,
         tint: &UiTint,
@@ -816,9 +822,9 @@ impl QuickContainerSpec {
             };
             if warning {
                 let [r, g, b] = warning_linear();
-                qb.rect_untinted(rect, [r, g, b, a * alpha]);
+                qb.rect_untinted(rect, [r, g, b, a * alpha * opacity]);
             } else {
-                qb.rect(rect, [r, g, b, a * alpha]);
+                qb.rect(rect, [r, g, b, a * alpha * opacity]);
             }
         };
         for bracket in &self.upper_bracket {
@@ -836,10 +842,10 @@ impl QuickContainerSpec {
             }
         }
         if let Some(brackets) = &self.holder_brackets {
-            brackets.emit(qb, layout, brackets.frame(holder, layout), 1.0);
+            brackets.emit(qb, layout, brackets.frame(holder, layout), opacity);
         }
         if self.holder_backdrop.is_some() && has_stacks {
-            BackdropSpec::emit(qb, holder, MESSAGE_LIST_LOOK.backdrop, tint, 1.0);
+            BackdropSpec::emit(qb, holder, MESSAGE_LIST_LOOK.backdrop, tint, opacity);
         }
     }
 }
@@ -923,15 +929,52 @@ struct Shown {
     stealing: bool,
 }
 
+/// One frame at the 60 fps every fade cycle was captured at.
+const MEASURED_FRAME_SECONDS: f32 = 1.0 / 60.0;
+
+/// (b) Measured in the original, in the bar's opacity: opacity 0 for the first 2 frames after the
+/// crosshair lands on a container, then a linear rise of about 0.18 per frame to 1 at frame 7.
+/// Delay 2 frames / 60 fps = 0.0333 s (33 ms); ramp (frame 2 to frame 7) 5 frames / 60 fps =
+/// 0.0833 s. Four fade-ins in job `20261215-0608-cl_ql_fade`, agreeing within 0.04 per frame;
+/// every cycle was captured at 60 fps, so whether the game keeps a fixed time or a fixed frame
+/// count is open until a 30 fps run decides it. A straight 5-frame ramp from the end of the
+/// delay is within 0.2 of the measured frames in between.
+pub(super) const SHOW_FADE: FadeTiming = FadeTiming {
+    delay: 2.0 * MEASURED_FRAME_SECONDS,
+    ramp: 5.0 * MEASURED_FRAME_SECONDS,
+};
+
+/// (b) Measured in the original, in the bar's opacity: full for 2 frames after the crosshair
+/// leaves, then a linear fall (0.91, 0.71, 0.51, 0.30, 0.03, 0) over the next 5 frames. Delay 2
+/// frames / 60 fps = 0.0333 s (33 ms); ramp 5 frames / 60 fps = 0.0833 s. Eight fade-outs: four in
+/// job `20261215-0608-cl_ql_fade` (within 0.05) and four in `20261215-0328-cl_fade_rec`
+/// (a slightly less linear curve, same hold); 12 fade cycles in the two jobs, all at 60 fps, so
+/// the fixed-time reading is pending a 30 fps run.
+///
+/// (c) Assumption, unmeasured: a crosshair that returns during a hide, or leaves during a show,
+/// turns the ramp from the current opacity with no new delay; the original was captured only
+/// through uninterrupted cycles.
+pub(super) const HIDE_FADE: FadeTiming = FadeTiming {
+    delay: 2.0 * MEASURED_FRAME_SECONDS,
+    ramp: 5.0 * MEASURED_FRAME_SECONDS,
+};
+
 /// The quick-loot widget's text items, rebuilt only when the list's revision, its window or the
 /// framebuffer size changes, and its quads. It keeps where the window of shown stacks starts, and
-/// the layout of its frame also while no list shows.
+/// the layout of its frame also while no list shows. While the list fades out it keeps drawing
+/// the list it last showed, at the fade's opacity; a list for another container replaces it at
+/// once.
 pub struct QuickContainerWidget {
     spec: QuickContainerSpec,
     ui: Arc<UiLayout>,
     shown: Option<Shown>,
     placed: Option<Placed>,
+    fade: Fade,
+    /// The items of `shown` at full opacity.
+    laid_out: Vec<TextItem>,
+    /// `laid_out` at `drawn_opacity`.
     items: Vec<TextItem>,
+    drawn_opacity: f32,
 }
 
 impl QuickContainerWidget {
@@ -941,7 +984,10 @@ impl QuickContainerWidget {
             ui,
             shown: None,
             placed: None,
+            fade: Fade::new(SHOW_FADE, HIDE_FADE),
+            laid_out: Vec::new(),
             items: Vec::new(),
+            drawn_opacity: 0.0,
         }
     }
 
@@ -957,22 +1003,49 @@ impl QuickContainerWidget {
         self.placed = None;
     }
 
-    /// Shows `view` (or nothing) on a framebuffer of `fb` pixels laid out by `layout`; true when
-    /// the items changed. `measure` reports how much room a text takes, which the hint row needs.
+    /// Shows `view` (or fades out the list last shown) on a framebuffer of `fb` pixels laid out
+    /// by `layout`, `dt` seconds after the last call; true when the items or their opacity
+    /// changed. `measure` reports how much room a text takes, which the hint row needs. Whether
+    /// the list takes input is the sim's, which follows `view`, not the fade.
     pub fn update(
         &mut self,
         view: Option<QuickLootSnapshot<'_>>,
+        dt: f32,
         fb: (u32, u32),
         layout: &Layout,
         tint: &UiTint,
         measure: impl FnMut(&TextItem) -> TextExtent,
     ) -> bool {
-        let Some(view) = view else {
-            let changed = self.shown.is_some();
-            self.shown = None;
-            self.items.clear();
-            return changed;
+        self.fade.advance(view.is_some(), dt);
+        let mut changed = match view {
+            Some(view) => self.lay_out(&view, fb, layout, tint, measure),
+            None if self.fade.is_gone() && self.shown.is_some() => {
+                self.shown = None;
+                self.laid_out.clear();
+                true
+            }
+            None => false,
         };
+        let opacity = self.fade.opacity();
+        if changed || (opacity - self.drawn_opacity).abs() > 0.0 {
+            self.items.clone_from(&self.laid_out);
+            for item in &mut self.items {
+                item.fade(opacity);
+            }
+            self.drawn_opacity = opacity;
+            changed = true;
+        }
+        changed
+    }
+
+    fn lay_out(
+        &mut self,
+        view: &QuickLootSnapshot<'_>,
+        fb: (u32, u32),
+        layout: &Layout,
+        tint: &UiTint,
+        measure: impl FnMut(&TextItem) -> TextExtent,
+    ) -> bool {
         let previous_first = self.shown.map_or(0, |shown| shown.window.first);
         let placed_rows =
             self.spec
@@ -1006,8 +1079,8 @@ impl QuickContainerWidget {
         if self.shown == Some(shown) {
             return false;
         }
-        self.items = self.spec.items(
-            &view,
+        self.laid_out = self.spec.items(
+            view,
             shown.window,
             placed_rows,
             &self.ui,
@@ -1028,6 +1101,7 @@ impl QuickContainerWidget {
                 shown.window.stacks,
                 shown.selected.wrapping_sub(shown.window.first),
                 shown.stealing,
+                self.fade.opacity(),
                 qb,
                 layout,
                 tint,
@@ -1749,6 +1823,7 @@ pub(super) mod tests {
             slots,
             selected,
             stealing,
+            1.0,
             &mut qb,
             &hud_layout(fb),
             &TINT,
@@ -1870,6 +1945,10 @@ pub(super) mod tests {
         assert!(error.to_string().contains("not an RGB value"), "{error}");
     }
 
+    /// A step long enough to finish any fade, so a test that is not about the fade sees the list
+    /// at full opacity after one call and gone after one call without a view.
+    const SETTLED: f32 = 10.0;
+
     fn widget() -> QuickContainerWidget {
         QuickContainerWidget::new(spec(), fixture())
     }
@@ -1877,6 +1956,7 @@ pub(super) mod tests {
     fn update(widget: &mut QuickContainerWidget, view: Option<QuickLootSnapshot<'_>>) -> bool {
         widget.update(
             view,
+            SETTLED,
             (1280, 720),
             &hud_layout((1280, 720)),
             &TINT,
@@ -1894,6 +1974,7 @@ pub(super) mod tests {
         assert!(!update(&mut widget, Some(view(&full))));
         assert!(widget.update(
             Some(view(&full)),
+            SETTLED,
             (2560, 1440),
             &layout,
             &TINT,
@@ -1903,10 +1984,167 @@ pub(super) mod tests {
             revision: 2,
             ..view(&[])
         };
-        assert!(widget.update(Some(taken), (2560, 1440), &layout, &TINT, fake_measure));
+        assert!(widget.update(
+            Some(taken),
+            SETTLED,
+            (2560, 1440),
+            &layout,
+            &TINT,
+            fake_measure
+        ));
         assert_eq!(list_texts(widget.items(), 2), ["TEST BIN"]);
-        assert!(widget.update(None, (2560, 1440), &layout, &TINT, fake_measure));
+        assert!(widget.update(None, SETTLED, (2560, 1440), &layout, &TINT, fake_measure));
         assert_eq!(widget.items(), []);
+    }
+
+    const FRAME: f32 = MEASURED_FRAME_SECONDS;
+
+    /// The most opaque quad the widget emits, which is its backdrop.
+    fn backdrop_alpha(widget: &QuickContainerWidget) -> f32 {
+        let mut verts = Vec::new();
+        let mut qb = QuadBuilder::new(&mut verts, 1280.0, 720.0, 0.0, [0.0; 4]);
+        widget.emit(&mut qb, &hud_layout((1280, 720)));
+        qb.finish();
+        recorded_rects(&verts, (1280.0, 720.0))
+            .iter()
+            .map(|(_, colour)| colour[3])
+            .fold(0.0, f32::max)
+    }
+
+    /// The header's alpha and the backdrop's alpha of `view` at full opacity.
+    fn at_full(view: &QuickLootSnapshot<'_>) -> (u8, f32) {
+        let mut widget = widget();
+        update(&mut widget, Some(view.clone()));
+        (widget.items()[0].colour[3], backdrop_alpha(&widget))
+    }
+
+    /// The header's alpha and the backdrop's alpha as fractions of their full values.
+    fn drawn_opacity(
+        widget: &QuickContainerWidget,
+        (full_header, full_backdrop): (u8, f32),
+    ) -> (f32, f32) {
+        (
+            f32::from(widget.items()[0].colour[3]) / f32::from(full_header),
+            backdrop_alpha(widget) / full_backdrop,
+        )
+    }
+
+    fn step(widget: &mut QuickContainerWidget, view: Option<QuickLootSnapshot<'_>>, dt: f32) {
+        widget.update(
+            view,
+            dt,
+            (1280, 720),
+            &hud_layout((1280, 720)),
+            &TINT,
+            fake_measure,
+        );
+    }
+
+    #[test]
+    fn a_list_shows_nothing_for_the_delay_then_ramps_up_and_reaches_full() {
+        let full = stacks(&[("Flux Gizmo", 3)]);
+        let full_look = at_full(&view(&full));
+        let mut widget = widget();
+        let mut sampled = Vec::new();
+        for _ in 0..8 {
+            step(&mut widget, Some(view(&full)), FRAME);
+            sampled.push(drawn_opacity(&widget, full_look));
+        }
+        let ramp = SHOW_FADE.ramp / FRAME;
+        let held = (SHOW_FADE.delay / FRAME) as usize;
+        for (index, (text, quads)) in sampled.iter().enumerate() {
+            let frames_ramped = (index + 1).saturating_sub(held) as f32;
+            let expected = (frames_ramped / ramp).min(1.0);
+            assert!(
+                (text - expected).abs() < 0.01,
+                "text at frame {index}: {text}"
+            );
+            assert!(
+                (quads - expected).abs() < 0.01,
+                "quads at frame {index}: {quads}"
+            );
+        }
+        assert_eq!(sampled[held - 1], (0.0, 0.0), "nothing during the delay");
+        assert_eq!(sampled[7], (1.0, 1.0));
+    }
+
+    #[test]
+    fn a_list_stays_full_for_the_delay_after_the_view_goes_then_falls_to_nothing() {
+        let full = stacks(&[("Flux Gizmo", 3)]);
+        let full_look = at_full(&view(&full));
+        let mut widget = widget();
+        update(&mut widget, Some(view(&full)));
+        let held = (HIDE_FADE.delay / FRAME) as usize;
+        let ramp = HIDE_FADE.ramp / FRAME;
+        let gone_at = ((HIDE_FADE.delay + HIDE_FADE.ramp) / FRAME).round() as usize;
+        for frame in 1..gone_at {
+            step(&mut widget, None, FRAME);
+            let (text, quads) = drawn_opacity(&widget, full_look);
+            let expected = (1.0 - (frame as f32 - held as f32) / ramp).clamp(0.0, 1.0);
+            assert!(
+                (text - expected).abs() < 0.01,
+                "text at frame {frame}: {text}"
+            );
+            assert!(
+                (quads - expected).abs() < 0.01,
+                "quads at frame {frame}: {quads}"
+            );
+        }
+        step(&mut widget, None, FRAME);
+        assert!(
+            widget.items().iter().all(|item| item.colour[3] == 0),
+            "nothing visible at the end of the ramp"
+        );
+        step(&mut widget, None, FRAME);
+        assert_eq!(widget.items(), [], "gone once faded out");
+    }
+
+    #[test]
+    fn a_return_during_a_hide_ramps_back_up_from_the_current_opacity_without_a_delay() {
+        let full = stacks(&[("Flux Gizmo", 3)]);
+        let full_look = at_full(&view(&full));
+        let mut widget = widget();
+        update(&mut widget, Some(view(&full)));
+        step(&mut widget, None, HIDE_FADE.delay + HIDE_FADE.ramp * 0.5);
+        let (low, _) = drawn_opacity(&widget, full_look);
+        assert!((low - 0.5).abs() < 0.01, "{low}");
+        step(&mut widget, Some(view(&full)), SHOW_FADE.ramp * 0.25);
+        let (back, quads) = drawn_opacity(&widget, full_look);
+        assert!((back - 0.75).abs() < 0.01, "text {back}");
+        assert!((quads - 0.75).abs() < 0.01, "quads {quads}");
+    }
+
+    #[test]
+    fn a_leave_during_a_show_ramps_down_from_the_current_opacity_without_a_delay() {
+        let full = stacks(&[("Flux Gizmo", 3)]);
+        let full_look = at_full(&view(&full));
+        let mut widget = widget();
+        step(
+            &mut widget,
+            Some(view(&full)),
+            SHOW_FADE.delay + SHOW_FADE.ramp * 0.5,
+        );
+        step(&mut widget, None, HIDE_FADE.ramp * 0.25);
+        let (text, _) = drawn_opacity(&widget, full_look);
+        assert!((text - 0.25).abs() < 0.01, "{text}");
+    }
+
+    #[test]
+    fn the_contents_switch_to_a_new_container_at_once_while_the_fade_goes_on() {
+        let first = stacks(&[("Flux Gizmo", 3)]);
+        let second = stacks(&[("Other Thing", 1)]);
+        let mut widget = widget();
+        update(&mut widget, Some(view(&first)));
+        step(&mut widget, None, HIDE_FADE.delay + HIDE_FADE.ramp * 0.5);
+        assert!(list_texts(widget.items(), 2).contains(&"Flux Gizmo <3>"));
+        let other = QuickLootSnapshot {
+            revision: 2,
+            ..view(&second)
+        };
+        step(&mut widget, Some(other), 0.0);
+        let texts = list_texts(widget.items(), 2);
+        assert!(texts.contains(&"Other Thing"), "{texts:?}");
+        assert!(!texts.contains(&"Flux Gizmo <3>"), "{texts:?}");
     }
 
     #[test]
