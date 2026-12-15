@@ -746,8 +746,10 @@ pub struct State {
     /// Turns the quest notices into HUD message lines.
     quest_feedback: QuestFeedback,
     quest_panel: QuestPanelState,
-    /// Whether the new game began: its quests started and the quest debug commands ran.
+    /// Whether the new game began or is due: the player passed the menu, or the start skipped it.
     new_game_begun: bool,
+    /// The new game is due but its quests did not start yet (see `new_game::begin_when_ready`).
+    new_game_pending: bool,
     /// The same catalog the sim holds, so the item prompt never goes through the Pip-Boy.
     pipboy_catalog: Arc<crate::sim::pipboy::PipBoyCatalog>,
     /// The prompt of the item aimed at, built once per aimed entity.
@@ -2011,7 +2013,6 @@ impl State {
         if new_game_begun {
             sim.apply(SimCommand::SpawnPlayer { pos: start_pos });
             sim.set_fold_hold(true);
-            new_game::begin_new_game(&mut sim);
         }
         let mut audio = AudioSystem::open_default(
             Path::new(asset_server.asset_location()),
@@ -2209,6 +2210,7 @@ impl State {
             quest_feedback: QuestFeedback::new(quest_texts),
             quest_panel: QuestPanelState::default(),
             new_game_begun,
+            new_game_pending: new_game_begun,
             pipboy_catalog,
             item_prompt_cache: ItemPromptCache::default(),
             aim_trace: aim_log::AimTrace::default(),
@@ -3989,6 +3991,7 @@ impl State {
         let dt = self.replay_frame(self.fps_utils.dt().unwrap_or(0.0));
         self.flow.tick(dt);
         self.sync_menu_video();
+        new_game::begin_when_ready(&mut self.new_game_pending, &mut self.sim);
         // Drained every frame, also in the menu, so the queue stays short.
         let quest_notices = self.sim.drain_quest_notices();
         let quest_lines = self.quest_feedback.lines(quest_notices, &self.sim);
