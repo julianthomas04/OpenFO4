@@ -13,7 +13,6 @@ use crate::utils::warn_once;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum HudLine {
     QuestStarted,
-    QuestCompleted,
     QuestFailed,
     ObjectiveShown,
     ObjectiveCompleted,
@@ -23,10 +22,16 @@ enum HudLine {
 /// To measure in vanilla: which word the HUD shows before a quest or objective line, and whether
 /// the word and the text share one line, two lines or a banner. First reading: the quest lines
 /// take the quest words and the objective lines take the `sHUD` words.
+///
+/// Measured for `ObjectiveCompleted`: job `20261215-0221-quests_hud_completed`, console command
+/// `setobjectivecompleted FFDiamondCity08 10 1`, showed one line "Completed: Give Sheffield a
+/// Nuka-Cola" with a check mark in front. The `sHUDCompleted` setting is "Completed" without a
+/// check mark, and no font in the installed interface fonts folder has a check mark glyph
+/// (U+2713, U+2714), so the engine shows the line without it. Script-driven completions in
+/// normal play are not measured and may show more.
 fn words_setting(line: HudLine) -> &'static str {
     match line {
         HudLine::QuestStarted => "sQuestAddedText",
-        HudLine::QuestCompleted => "sQuestCompletedText",
         HudLine::QuestFailed => "sQuestFailed",
         HudLine::ObjectiveShown => "sHUDStarted",
         HudLine::ObjectiveCompleted => "sHUDCompleted",
@@ -39,7 +44,6 @@ fn words_setting(line: HudLine) -> &'static str {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct QuestTexts {
     started: Option<Arc<str>>,
-    completed: Option<Arc<str>>,
     failed: Option<Arc<str>>,
     objective_shown: Option<Arc<str>>,
     objective_completed: Option<Arc<str>>,
@@ -50,7 +54,6 @@ impl QuestTexts {
     pub(super) fn load(db: &DbClient) -> Self {
         let texts = Self {
             started: read_setting(db, HudLine::QuestStarted),
-            completed: read_setting(db, HudLine::QuestCompleted),
             failed: read_setting(db, HudLine::QuestFailed),
             objective_shown: read_setting(db, HudLine::ObjectiveShown),
             objective_completed: read_setting(db, HudLine::ObjectiveCompleted),
@@ -63,7 +66,6 @@ impl QuestTexts {
     fn words(&self, line: HudLine) -> Option<&Arc<str>> {
         match line {
             HudLine::QuestStarted => &self.started,
-            HudLine::QuestCompleted => &self.completed,
             HudLine::QuestFailed => &self.failed,
             HudLine::ObjectiveShown => &self.objective_shown,
             HudLine::ObjectiveCompleted => &self.objective_completed,
@@ -181,6 +183,16 @@ impl QuestFeedback {
                         .objectives
                         .insert((quest.clone(), objective), state)
                         .unwrap_or_default();
+                    if source.name(&quest).is_none() {
+                        lines.extend(Self::unnamed_objective_line(
+                            &quest,
+                            objective,
+                            (before, state),
+                            forced,
+                            source,
+                        ));
+                        continue;
+                    }
                     self.announce(&quest, source, &mut lines);
                     if self.announced.contains(&quest) {
                         lines.extend(self.objective_line(
@@ -193,12 +205,11 @@ impl QuestFeedback {
                     }
                 }
                 QuestNotice::Completed { quest } => {
-                    Self::ended(
-                        &quest,
-                        self.texts.words(HudLine::QuestCompleted),
-                        source,
-                        &mut lines,
-                    );
+                    if source.visible(&quest)
+                        && let Some(name) = source.name(&quest)
+                    {
+                        lines.extend(quest_completed_line(&name));
+                    }
                 }
                 QuestNotice::Failed { quest } => {
                     Self::ended(
@@ -247,26 +258,64 @@ impl QuestFeedback {
         &self,
         quest: &QuestKey,
         objective: u16,
-        (before, after): (ObjectiveFlags, ObjectiveFlags),
+        flags: (ObjectiveFlags, ObjectiveFlags),
         forced: bool,
         source: &dyn QuestTextSource,
     ) -> Option<Arc<str>> {
-        let kind = if after.completed && !before.completed {
-            HudLine::ObjectiveCompleted
-        } else if after.failed && !before.failed {
-            HudLine::ObjectiveFailed
-        } else if after.displayed
-            && !after.completed
-            && !after.failed
-            && (!before.displayed || forced)
-        {
-            HudLine::ObjectiveShown
-        } else {
-            return None;
-        };
+        let kind = change_kind(flags, forced)?;
         let text = source.objective_text(quest, objective)?;
         Some(line(self.texts.words(kind), &text))
     }
+
+    /// The line of an objective change on a quest without a name: only a shown objective gets
+    /// one, see [`unnamed_quest_objective_shown_line`].
+    fn unnamed_objective_line(
+        quest: &QuestKey,
+        objective: u16,
+        flags: (ObjectiveFlags, ObjectiveFlags),
+        forced: bool,
+        source: &dyn QuestTextSource,
+    ) -> Option<Arc<str>> {
+        if change_kind(flags, forced)? != HudLine::ObjectiveShown {
+            return None;
+        }
+        let text = source.objective_text(quest, objective)?;
+        Some(unnamed_quest_objective_shown_line(&text))
+    }
+}
+
+/// Which line an objective change gives, if any.
+fn change_kind((before, after): (ObjectiveFlags, ObjectiveFlags), forced: bool) -> Option<HudLine> {
+    if after.completed && !before.completed {
+        Some(HudLine::ObjectiveCompleted)
+    } else if after.failed && !before.failed {
+        Some(HudLine::ObjectiveFailed)
+    } else if after.displayed && !after.completed && !after.failed && (!before.displayed || forced)
+    {
+        Some(HudLine::ObjectiveShown)
+    } else {
+        None
+    }
+}
+
+/// The line for a quest that is completed; none. Measured: job
+/// `20261215-0221-quests_hud_completed`, console command `completequest` on `FFDiamondCity08`,
+/// and job `20261215-0227-quests_hud_stage_flag`, console command `setstage FFDiamondCity02 100`
+/// (a stage that sets the complete flag), each showed only a "+0077 XP" popup and no
+/// quest-completed line within 20 s. Script-driven completions in normal play are not measured
+/// and may show more, for example a completion line.
+fn quest_completed_line(_quest_name: &str) -> Option<Arc<str>> {
+    None
+}
+
+/// The line for a shown objective of a quest without a name: the objective text alone. Measured:
+/// job `20261215-0224-quests_hud_noname`, console command `setobjectivedisplayed
+/// MS02MiscObjective 100 1` on the unnamed quest `MS02MiscObjective`, showed the bare text
+/// "Investigate sea monster rumor" with no prefix. Script-driven starts in normal play are not
+/// measured and may show more, for example a start banner. The shown objective of a named
+/// quest is not covered by this measurement.
+fn unnamed_quest_objective_shown_line(objective_text: &str) -> Arc<str> {
+    objective_text.into()
 }
 
 /// The words, a colon, the text; the text alone where the game setting has no words. The game
@@ -327,7 +376,6 @@ mod tests {
         let words = |text: &str| Some(Arc::from(text));
         QuestTexts {
             started: words("Started:"),
-            completed: words("Done:"),
             failed: words("Lost:"),
             objective_shown: words("Shown"),
             objective_completed: words("Objective done:"),
@@ -367,7 +415,7 @@ mod tests {
     }
 
     #[test]
-    fn a_visible_quest_that_starts_and_ends_gets_a_line_for_each() {
+    fn a_visible_quest_that_starts_and_fails_gets_a_line_but_completing_gets_none() {
         let mut feedback = QuestFeedback::new(texts());
         let source = visible_fake();
 
@@ -380,10 +428,7 @@ mod tests {
             &source,
         );
 
-        assert_eq!(
-            as_text(&lines),
-            ["Started: Hearth", "Done: Hearth", "Lost: Hearth"]
-        );
+        assert_eq!(as_text(&lines), ["Started: Hearth", "Lost: Hearth"]);
     }
 
     #[test]
@@ -513,7 +558,47 @@ mod tests {
             &source,
         );
 
-        assert_eq!(as_text(&lines), ["Hearth", "Find the key", "Hearth"]);
+        assert_eq!(as_text(&lines), ["Hearth", "Find the key"]);
+    }
+
+    /// Job `20261215-0224-quests_hud_noname`: `setobjectivedisplayed MS02MiscObjective 100 1`.
+    #[test]
+    fn a_shown_objective_of_a_quest_without_a_name_gets_its_bare_text() {
+        let mut feedback = QuestFeedback::new(texts());
+        let source = Fake::default().objective(Q, 1, "Find the key");
+
+        let lines = feedback.lines(vec![objective(1, true, false, false)], &source);
+
+        assert_eq!(as_text(&lines), ["Find the key"]);
+    }
+
+    #[test]
+    fn a_quest_without_a_name_gets_no_line_for_anything_else() {
+        let mut feedback = QuestFeedback::new(texts());
+        let source = Fake::default().objective(Q, 1, "Find the key");
+
+        let lines = feedback.lines(
+            vec![
+                started(),
+                objective(1, true, false, false),
+                objective(1, true, true, false),
+                QuestNotice::Completed { quest: quest() },
+            ],
+            &source,
+        );
+
+        assert_eq!(as_text(&lines), ["Find the key"]);
+    }
+
+    #[test]
+    fn a_shown_objective_of_a_quest_without_a_name_is_not_told_again() {
+        let mut feedback = QuestFeedback::new(texts());
+        let source = Fake::default().objective(Q, 1, "Find the key");
+        feedback.lines(vec![objective(1, true, false, false)], &source);
+
+        let lines = feedback.lines(vec![objective(1, true, false, false)], &source);
+
+        assert_eq!(lines, []);
     }
 
     #[test]

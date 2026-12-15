@@ -197,8 +197,9 @@ and the player's view carry the same marker in `rendering/quest_feedback.rs` and
 ## What the player sees
 
 HUD lines. `QuestFeedback` (`rendering/quest_feedback.rs`) turns the notices of
-a frame into lines for a quest starting, completing or failing and for an
-objective shown, completed or failed. Lines made while the world is hidden are
+a frame into lines for a quest starting or failing and for an objective
+shown, completed or failed. A quest completing gives no line; a shown objective
+of a quest without a name is the bare objective text. Lines made while the world is hidden are
 held until it is shown. The leading words come from game settings (see
 [debugging](debugging.md#quests)).
 
