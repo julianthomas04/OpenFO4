@@ -116,10 +116,17 @@ pub fn shot_requested() -> bool {
 /// a replay. A malformed `OPENFO4_SHOT_FIRST_PERSON` counts as unset here; [`ShotConfig::from_env`]
 /// reports it.
 pub fn shot_parks_camera() -> bool {
-    shot_requested()
-        && std::env::var_os(SHOT_INPUT_ENV).is_none()
-        && !crate::utils::optional_env_var(SHOT_FIRST_PERSON_ENV)
-            .and_then(|text| crate::utils::parse_flag(&text))
+    parks_camera(
+        shot_requested(),
+        std::env::var_os(SHOT_INPUT_ENV).is_some(),
+        crate::utils::optional_env_var(SHOT_FIRST_PERSON_ENV).as_deref(),
+    )
+}
+
+fn parks_camera(shot: bool, replay: bool, first_person: Option<&str>) -> bool {
+    shot && !replay
+        && !first_person
+            .and_then(crate::utils::parse_flag)
             .unwrap_or(false)
 }
 
@@ -520,5 +527,18 @@ mod tests {
             Err(ShotConfigError::FirstPersonWithParkedCamera)
         );
         assert!(ShotConfig::parse(parked("0")).unwrap().is_some());
+    }
+
+    #[test]
+    fn only_a_plain_shot_parks_the_camera() {
+        assert!(parks_camera(true, false, None));
+        assert!(parks_camera(true, false, Some("0")));
+        assert!(
+            parks_camera(true, false, Some("yes")),
+            "a malformed flag is reported by the config, not here"
+        );
+        assert!(!parks_camera(true, false, Some("1")), "first person walks");
+        assert!(!parks_camera(true, true, None), "a replay walks");
+        assert!(!parks_camera(false, false, None), "no shot, no parking");
     }
 }
