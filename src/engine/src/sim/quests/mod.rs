@@ -5,6 +5,7 @@
 mod aliases;
 mod commands;
 mod conditions;
+mod created;
 mod debug_commands;
 mod engine_events;
 mod errors;
@@ -33,6 +34,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 pub use commands::QuestCommand;
+pub use created::{CreatePlacement, CreatedReference};
 pub use debug_commands::{
     DebugCommandError, DebugQuestCommand, QuestOverviewRow, parse_debug_script,
 };

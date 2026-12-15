@@ -603,3 +603,17 @@ pub(crate) fn event_location_is(member: &str, wanted: &str) -> bool {
 pub(crate) fn event_data_ignores_run_on_member() -> bool {
     false
 }
+
+/// To measure: the base a create-reference alias gives its reference when the object is a leveled
+/// list (14 item lists and 1 NPC list in the data). First reading: the list itself. Vanilla may
+/// roll one entry of the list, by chance or by the player's level.
+pub(crate) fn created_base(object: &str) -> &str {
+    object
+}
+
+/// To measure: whether a reference an alias created outlives its quest. First reading: no. It is
+/// deleted when the quest stops, unless another alias still holds it. No alias flag in the data
+/// says otherwise.
+pub(crate) fn created_reference_survives_stop() -> bool {
+    false
+}

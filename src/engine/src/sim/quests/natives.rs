@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use super::WorldInputs;
+use super::created::CreatedReference;
 use super::errors::{
     AliasError, GlobalError, InstanceGlobalError, ObjectiveError, OwnerLookupError, QuestError,
     ResetError, ResetOutcome, ResolveError, StageError, StartError, StartOutcome,
@@ -190,6 +191,12 @@ impl SimWorld {
 
     pub fn quest_script_objects(&self) -> impl Iterator<Item = ScriptObjectEntry> + '_ {
         self.quests.script_objects()
+    }
+
+    /// The references create-reference aliases made this session and still keep, in key order.
+    /// Each stands where its anchor stands; nothing shows them in the world.
+    pub fn quest_created_references(&self) -> Vec<CreatedReference> {
+        self.world_facts.created().all()
     }
 
     pub fn quest_aliases_holding(&self, reference: &RefKey) -> Vec<(AliasKey, AliasKind)> {

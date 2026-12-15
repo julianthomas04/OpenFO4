@@ -4,6 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
+use super::created::CreatedReference;
 use super::errors::{
     AliasFillCause, DeferredFill, QuestError, ResetError, ResetOutcome, StartError, StartOutcome,
 };
@@ -22,6 +23,8 @@ use crate::utils::error_once;
 #[derive(Debug, Default)]
 pub(super) struct StartPlan {
     fills: Vec<(u32, AliasContent)>,
+    /// The references the fills create, to register before the fills commit.
+    created: Vec<CreatedReference>,
     unfilled_optional: BTreeMap<u32, AliasFillCause>,
 }
 
@@ -167,6 +170,11 @@ impl QuestSystem {
                     plan.fills.push((alias.alias_id, content));
                     continue;
                 }
+                FillOutcome::Created { content, reference } => {
+                    plan.fills.push((alias.alias_id, content));
+                    plan.created.push(*reference);
+                    continue;
+                }
                 FillOutcome::Empty => AliasFillCause::Empty,
                 FillOutcome::Failed(failure) => AliasFillCause::Failed(failure),
                 FillOutcome::Deferred(deferred) => AliasFillCause::Deferred(deferred),
@@ -218,6 +226,13 @@ impl QuestSystem {
         };
         state.ever_started = true;
         state.unfilled_optional = plan.unfilled_optional;
+        for reference in plan.created {
+            if let Err(duplicate) = world.world.created().register(reference) {
+                error_once(&format!("quests: {duplicate}"), || {
+                    format!("quests: {duplicate}; the fill keeps the reference already there")
+                });
+            }
+        }
         for (alias_id, content) in plan.fills {
             if let Some(alias) = quest.aliases.get(&alias_id) {
                 self.fill_alias(key, alias, content);
@@ -257,10 +272,23 @@ impl QuestSystem {
         for alias in quest.aliases_in_record_order() {
             self.clear_alias(&AliasKey::new(key.clone(), alias.alias_id), alias);
         }
+        if !rules::created_reference_survives_stop() {
+            self.delete_created_by(key, world);
+        }
         let state = self.state_mut(key);
         state.run = RunState::Stopped;
         state.unfilled_optional.clear();
         self.sink.script(QuestEvent::Stopped { quest: key.clone() });
+    }
+
+    /// Deletes the references the quest's aliases created, except any another alias still holds.
+    fn delete_created_by(&self, quest: &QuestKey, world: &WorldInputs<'_>) {
+        let created = world.world.created();
+        for reference in created.created_by(quest) {
+            if self.aliases_holding(&reference).is_empty() {
+                created.delete(&reference);
+            }
+        }
     }
 
     /// Stores what the alias now holds, reserves it where the alias reserves, and reports each

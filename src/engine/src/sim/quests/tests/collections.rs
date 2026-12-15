@@ -287,7 +287,8 @@ fn a_collection_whose_condition_cannot_be_answered_fails_unanswered() {
 }
 
 #[test]
-fn a_collection_without_a_fill_type_stays_empty_and_near_and_create_stay_deferred() {
+fn a_collection_without_a_fill_type_stays_empty_and_near_stays_deferred_and_create_needs_its_anchor()
+ {
     let near = AliasFill::NearAlias {
         alias: 0,
         near_type: None,
@@ -312,7 +313,7 @@ fn a_collection_without_a_fill_type_stays_empty_and_near_and_create_stay_deferre
         [
             FillOutcome::Empty,
             FillOutcome::Deferred(DeferredFill::NearAlias),
-            FillOutcome::Deferred(DeferredFill::Create),
+            failed(FillFailure::SourceEmpty { alias: ak(Q1, 0) }),
         ]
     );
 }

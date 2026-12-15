@@ -148,7 +148,6 @@ pub enum DeferredFill {
     /// position or place, or a keyword narrowing no data uses.
     NotBuilt,
     NearAlias,
-    Create,
 }
 
 impl fmt::Display for DeferredFill {
@@ -158,7 +157,6 @@ impl fmt::Display for DeferredFill {
                 "the fill needs the loaded area, the player's place or a keyword narrowing, not built yet"
             }
             Self::NearAlias => "near-alias fills are not built yet",
-            Self::Create => "create-reference fills are not built yet",
         })
     }
 }

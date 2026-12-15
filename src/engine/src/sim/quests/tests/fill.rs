@@ -476,7 +476,7 @@ fn a_fill_condition_on_an_earlier_alias_reads_what_it_was_given() {
 }
 
 #[test]
-fn the_fills_of_later_packages_stay_deferred_by_type() {
+fn the_near_fill_stays_deferred_and_create_needs_an_anchor_alias() {
     let fills = [
         (
             1,
@@ -510,7 +510,7 @@ fn the_fills_of_later_packages_stay_deferred_by_type() {
         outcomes,
         [
             FillOutcome::Deferred(DeferredFill::NearAlias),
-            FillOutcome::Deferred(DeferredFill::Create),
+            failed(FillFailure::SourceEmpty { alias: ak(Q1, 0) }),
         ]
     );
 }

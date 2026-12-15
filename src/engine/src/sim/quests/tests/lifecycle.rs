@@ -124,7 +124,8 @@ fn a_required_alias_that_fails_or_is_deferred_blocks_the_start_and_changes_nothi
 #[test]
 fn an_optional_alias_that_fails_does_not_block_and_is_recorded_as_unfilled() {
     let record = reference_alias(quest(Q1, 0), 4, OPTIONAL);
-    let filler = ScriptedFiller::default().with(Q1, 4, FillOutcome::Deferred(DeferredFill::Create));
+    let filler =
+        ScriptedFiller::default().with(Q1, 4, FillOutcome::Deferred(DeferredFill::NearAlias));
     let mut harness = Harness::new(vec![record], filler);
 
     assert_eq!(harness.start(Q1), Ok(StartOutcome::Started));
@@ -132,7 +133,7 @@ fn an_optional_alias_that_fails_does_not_block_and_is_recorded_as_unfilled() {
     assert_eq!(harness.events(), [started(Q1)]);
     assert_eq!(
         harness.state(Q1).unfilled_optional.get(&4),
-        Some(&AliasFillCause::Deferred(DeferredFill::Create))
+        Some(&AliasFillCause::Deferred(DeferredFill::NearAlias))
     );
 }
 

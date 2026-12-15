@@ -1,10 +1,12 @@
 //! What the quest system knows about the world from the data: placed references, cells,
 //! locations and NPC bases, as alias fills and their conditions ask about them. Built once at
-//! install; nothing here changes while the game runs, because the engine has no enable, disable
-//! or death of its own yet.
+//! install; what the data holds does not change while the game runs, because the engine has no
+//! enable, disable or death of its own yet. The references quests create (`created`) come and go.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
+use super::created::CreatedRefs;
 use super::keys::RefKey;
 use super::rules;
 use crate::assets::db::quest_world::{CellRow, NpcRow, QuestWorldRows};
@@ -116,6 +118,8 @@ pub struct WorldFacts {
     linked_refs: Option<LinkedRefs>,
     /// NPC base and location names by form key.
     names: HashMap<String, String>,
+    /// The references create-reference aliases made; they stand where their anchor stands.
+    created: CreatedRefs,
     /// The keywords of the item bases whose record stores a keyword list (`items.keywords`).
     item_keywords: HashMap<String, BTreeSet<String>>,
 }
@@ -282,12 +286,30 @@ impl WorldFacts {
 
     /// The name of a placed reference's base object, if known. Only NPC bases carry a name here.
     pub(crate) fn reference_name(&self, reference: &str) -> Option<&str> {
-        let base = &self.references.get(reference)?.base;
-        self.names.get(base).map(String::as_str)
+        let placed = self.known_reference(reference)?;
+        self.names.get(&placed.base).map(String::as_str)
     }
 
+    /// A reference the data places. Searches look only at these.
     pub(crate) fn reference(&self, reference: &str) -> Option<&PlacedReference> {
         self.references.get(reference)
+    }
+
+    /// A placed reference, or one a quest created.
+    pub(crate) fn known_reference(&self, reference: &str) -> Option<Cow<'_, PlacedReference>> {
+        match self.references.get(reference) {
+            Some(placed) => Some(Cow::Borrowed(placed)),
+            None => self.created.placed(reference).map(Cow::Owned),
+        }
+    }
+
+    pub(crate) fn created(&self) -> &CreatedRefs {
+        &self.created
+    }
+
+    /// Whether the form is an NPC, so a reference to it is an actor.
+    pub(crate) fn is_actor_base(&self, base: &str) -> bool {
+        self.actor_bases.contains_key(base)
     }
 
     /// The placed actors of an NPC base; the player for the player's base.
@@ -361,7 +383,7 @@ impl WorldFacts {
         if reference == PLAYER_REF {
             return self.player_location();
         }
-        let Some(placed) = self.references.get(reference) else {
+        let Some(placed) = self.known_reference(reference) else {
             return ReferenceLocation::Unknown;
         };
         let cell_location = placed
@@ -415,7 +437,7 @@ impl WorldFacts {
             .ref_types
             .get(reference)
             .is_some_and(|types| types.contains(ref_type));
-        (listed || self.references.contains_key(reference)).then_some(listed)
+        (listed || self.known_reference(reference).is_some()).then_some(listed)
     }
 
     pub(crate) fn linked_to(
@@ -442,7 +464,7 @@ impl WorldFacts {
         no_actor: Option<bool>,
         query: impl FnOnce(&ActorBase) -> Option<bool>,
     ) -> Option<bool> {
-        let placed = self.references.get(reference)?;
+        let placed = self.known_reference(reference)?;
         self.actor_bases.get(&placed.base).map_or(no_actor, query)
     }
 

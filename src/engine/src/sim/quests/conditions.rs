@@ -1,5 +1,6 @@
 //! The live quest state and the world facts as the condition evaluator reads them.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use super::QuestSystem;
@@ -108,12 +109,16 @@ impl ConditionContext for QuestConditionView<'_> {
         Some(self.state(quest).is_some_and(|state| state.completed))
     }
 
-    fn reference_base(&self, reference: &str) -> Option<&str> {
+    fn reference_base(&self, reference: &str) -> Option<Cow<'_, str>> {
         if reference == PLAYER_REF {
-            return Some(PLAYER_BASE);
+            return Some(Cow::Borrowed(PLAYER_BASE));
         }
-        let base = self.facts.reference(reference)?.base.as_str();
-        Some(rules::is_id_subject(base, reference))
+        Some(match self.facts.known_reference(reference)? {
+            Cow::Borrowed(placed) => Cow::Borrowed(rules::is_id_subject(&placed.base, reference)),
+            Cow::Owned(placed) => {
+                Cow::Owned(rules::is_id_subject(&placed.base, reference).to_owned())
+            }
+        })
     }
 
     fn reference_has_ref_type(&self, reference: &str, ref_type: &str) -> Option<bool> {
@@ -135,7 +140,7 @@ impl ConditionContext for QuestConditionView<'_> {
         if reference == PLAYER_REF {
             return Some(false);
         }
-        self.facts.reference(reference)?.dead
+        self.facts.known_reference(reference)?.dead
     }
 
     fn reference_has_keyword(&self, reference: &str, keyword: &str) -> Option<bool> {
@@ -151,7 +156,7 @@ impl ConditionContext for QuestConditionView<'_> {
     }
 
     fn reference_in_cell(&self, reference: &str, cell: &str) -> Option<bool> {
-        let placed = self.facts.reference(reference)?;
+        let placed = self.facts.known_reference(reference)?;
         Some(placed.cell.as_deref() == Some(cell))
     }
 

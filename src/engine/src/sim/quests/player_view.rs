@@ -230,7 +230,10 @@ impl SimWorld {
             .filter(|reference| reference.key.as_str() != PLAYER_REF)
             .filter(|reference| seen.insert(reference.key.clone()))
             .filter_map(|reference| {
-                let [x, y, z] = self.world_facts.reference(reference.key.as_str())?.position;
+                let [x, y, z] = self
+                    .world_facts
+                    .known_reference(reference.key.as_str())?
+                    .position;
                 Some((
                     reference.key.clone(),
                     position_to_engine(x as f32, y as f32, z as f32),
@@ -518,6 +521,37 @@ mod tests {
         sim.quest_set_active(&qk(NAMED), true).unwrap();
 
         assert!(pipboy_quests(&mut sim)[0].tracked);
+    }
+
+    #[test]
+    fn a_target_on_a_created_reference_is_where_the_reference_was_created() {
+        let mut record = with_alias(
+            named_quest(),
+            2,
+            AliasKind::Reference,
+            0,
+            AliasFill::Create {
+                object: "000C02:Test.esm".into(),
+                alias: 1,
+                mode: 0,
+                level: 0,
+            },
+        );
+        record.objectives.get_mut(&OBJECTIVE).unwrap().targets[0].alias = 2;
+        let mut sim = sim_with(vec![record]);
+
+        start_and_show(&mut sim, i32::from(OBJECTIVE));
+
+        assert_eq!(
+            sim.quest_targets(),
+            [QuestTarget {
+                quest: qk(NAMED),
+                objective: OBJECTIVE,
+                reference: RefKey::new("FF000001"),
+                position: position_to_engine(100.0, 200.0, 300.0),
+                tracked: false,
+            }]
+        );
     }
 
     #[test]

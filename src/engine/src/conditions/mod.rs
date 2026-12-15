@@ -335,6 +335,7 @@ mod tests {
     use crate::conditions::test_support::{
         condition, day, night, number_param, or, record_param, text_param, time, with_params,
     };
+    use std::borrow::Cow;
 
     fn clock(hour: f32) -> FreshWorldContext {
         FreshWorldContext::new(hour, [])
@@ -643,8 +644,8 @@ mod tests {
         fn is_in_interior(&self) -> Option<bool> {
             self.0.is_in_interior()
         }
-        fn reference_base(&self, reference: &str) -> Option<&str> {
-            (reference == REFERENCE).then_some(BASE)
+        fn reference_base(&self, reference: &str) -> Option<Cow<'_, str>> {
+            (reference == REFERENCE).then_some(Cow::Borrowed(BASE))
         }
         fn reference_linked_to(
             &self,

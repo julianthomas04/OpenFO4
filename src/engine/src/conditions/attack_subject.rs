@@ -2,6 +2,7 @@
 //! asks the context, what the comparison reads, who a condition runs on, and how unanswered
 //! conditions combine in OR and AND blocks.
 
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::HashMap;
 
@@ -88,11 +89,11 @@ impl ConditionContext for Probe {
         ));
         None
     }
-    fn reference_base(&self, reference: &str) -> Option<&str> {
+    fn reference_base(&self, reference: &str) -> Option<Cow<'_, str>> {
         self.calls
             .borrow_mut()
             .push(format!("reference_base({reference})"));
-        self.base.as_deref()
+        self.base.as_deref().map(Cow::Borrowed)
     }
     fn reference_has_ref_type(&self, reference: &str, ref_type: &str) -> Option<bool> {
         self.ask(format!("reference_has_ref_type({reference},{ref_type})"))

@@ -3,13 +3,14 @@
 
 use std::collections::{BTreeMap, HashMap};
 
+use super::created::{CreatePlacement, CreatedReference};
 use super::errors::{DeferredFill, FillFailure};
 use super::events::{AliasEventMember, StoryEvent};
 use super::facts::RefTypes;
-use super::keys::{AliasKey, AliasKind, LocationKey, QuestKey, RefKey, ScriptRef};
+use super::keys::{AliasKey, AliasKind, LocationKey, QuestKey, RefKey, RefScriptType, ScriptRef};
 use super::rules;
 use super::state::{AliasContent, QuestState, Reservations};
-use super::world_facts::{ReferenceLocation, WorldFacts};
+use super::world_facts::{ReferenceLocation, Space, WorldFacts};
 use crate::assets::db::quests::{Alias, AliasFill, Quest};
 use crate::conditions::{ConditionContext, RunOn, Subject, evaluate_on};
 
@@ -43,6 +44,12 @@ pub(crate) struct AliasDecision {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum FillOutcome {
     Filled(AliasContent),
+    /// The alias holds a reference that does not exist yet: the start registers it when it
+    /// commits the fill.
+    Created {
+        content: AliasContent,
+        reference: Box<CreatedReference>,
+    },
     /// The data gives the alias nothing to hold.
     Empty,
     Failed(FillFailure),
@@ -58,6 +65,7 @@ impl AliasFiller for DataFiller {
     fn fill(&self, request: &FillRequest<'_>) -> Vec<AliasDecision> {
         let quest = QuestKey::new(request.quest.form_key.as_str());
         let mut filled: BTreeMap<u32, AliasContent> = BTreeMap::new();
+        let mut created: Vec<CreatedReference> = Vec::new();
         request
             .quest
             .aliases_in_record_order()
@@ -68,10 +76,18 @@ impl AliasFiller for DataFiller {
                     quest: &quest,
                     alias,
                     filled: &filled,
+                    created: &created,
                 }
                 .outcome();
-                if let FillOutcome::Filled(content) = &outcome {
-                    filled.insert(alias.alias_id, content.clone());
+                match &outcome {
+                    FillOutcome::Filled(content) => {
+                        filled.insert(alias.alias_id, content.clone());
+                    }
+                    FillOutcome::Created { content, reference } => {
+                        filled.insert(alias.alias_id, content.clone());
+                        created.push(CreatedReference::clone(reference));
+                    }
+                    FillOutcome::Empty | FillOutcome::Failed(_) | FillOutcome::Deferred(_) => {}
                 }
                 AliasDecision {
                     alias_id: alias.alias_id,
@@ -113,6 +129,8 @@ struct Fill<'a> {
     quest: &'a QuestKey,
     alias: &'a Alias,
     filled: &'a BTreeMap<u32, AliasContent>,
+    /// What the aliases decided before created, which no world fact holds yet.
+    created: &'a [CreatedReference],
 }
 
 impl Fill<'_> {
@@ -127,7 +145,15 @@ impl Fill<'_> {
             (AliasFill::FromEvent { event, data }, kind) => {
                 self.event_member_fill(event.as_deref(), data.as_deref(), kind)
             }
-            (AliasFill::Create { .. }, _) => deferred(DeferredFill::Create),
+            (
+                AliasFill::Create {
+                    object,
+                    alias,
+                    mode,
+                    level,
+                },
+                _,
+            ) => self.create(object, *alias, *mode, *level),
             (AliasFill::Forced { reference }, _) => self.fixed_reference(
                 &RefKey::new(reference.as_str()),
                 rules::forced_fill_checks_state(),
@@ -199,6 +225,84 @@ impl Fill<'_> {
                 .map_or(missing, |location| self.fixed_location(location)),
             _ => not_fillable,
         }
+    }
+
+    /// A new reference of `object` at or in the reference an earlier alias holds. It stands where
+    /// the anchor stands, so an anchor the facts do not place (the player, a reference no data
+    /// places) leaves a world placement unbuilt; an inventory placement needs no spot.
+    fn create(&self, object: &str, anchor_alias: u32, mode: u32, level: u32) -> FillOutcome {
+        let Some(placement) = CreatePlacement::from_raw(mode) else {
+            return FillOutcome::Deferred(DeferredFill::NotBuilt);
+        };
+        let Some(AliasContent::Ref(anchor)) = self.filled.get(&anchor_alias) else {
+            return FillOutcome::Failed(FillFailure::SourceEmpty {
+                alias: self.own_alias(anchor_alias),
+            });
+        };
+        let spot = match (self.spot_of(&anchor.key), placement) {
+            (Some(spot), _) => spot,
+            (None, CreatePlacement::In) => Spot::default(),
+            (None, CreatePlacement::At) => return FillOutcome::Deferred(DeferredFill::NotBuilt),
+        };
+        // The six digits of the key counter are used up: a session never gets there.
+        let Some(key) = self
+            .request
+            .world
+            .created()
+            .upcoming_key(self.created.len())
+        else {
+            return FillOutcome::Deferred(DeferredFill::NotBuilt);
+        };
+        let script_type = if self.request.world.is_actor_base(object) {
+            RefScriptType::Actor
+        } else {
+            RefScriptType::ObjectReference
+        };
+        let held = ScriptRef {
+            key: key.clone(),
+            script_type,
+        };
+        let content = if self.alias.kind == AliasKind::Collection {
+            AliasContent::Collection(vec![held])
+        } else {
+            AliasContent::Ref(held)
+        };
+        let reference = CreatedReference {
+            key: key.clone(),
+            base: rules::created_base(object).to_owned(),
+            script_type,
+            placement,
+            anchor: anchor.key.clone(),
+            level,
+            owner: self.own_alias(self.alias.alias_id),
+            cell: spot.cell,
+            space: spot.space,
+            position: spot.position,
+        };
+        match self.checked(Subject::Reference(key.as_str()), content) {
+            FillOutcome::Filled(content) => FillOutcome::Created {
+                content,
+                reference: Box::new(reference),
+            },
+            other => other,
+        }
+    }
+
+    /// Where a reference stands: a reference an earlier alias created, or one the facts hold.
+    fn spot_of(&self, reference: &RefKey) -> Option<Spot> {
+        if let Some(made) = self.created.iter().find(|made| &made.key == reference) {
+            return Some(Spot {
+                cell: made.cell.clone(),
+                space: made.space.clone(),
+                position: made.position,
+            });
+        }
+        let placed = self.request.world.known_reference(reference.as_str())?;
+        Some(Spot {
+            cell: placed.cell.clone(),
+            space: placed.space.clone(),
+            position: placed.position,
+        })
     }
 
     /// An event reference keeps the type the event gave it.
@@ -287,7 +391,7 @@ impl Fill<'_> {
     /// Whether the reference may fill the alias by its state and reservation. The engine knows
     /// no death but Starts Dead, and no enable state but the initial one.
     fn available(&self, reference: &RefKey) -> Result<(), FillFailure> {
-        if let Some(placed) = self.request.world.reference(reference.as_str()) {
+        if let Some(placed) = self.request.world.known_reference(reference.as_str()) {
             if placed.initially_hidden && !self.alias.allow_disabled() {
                 return Err(FillFailure::InitiallyDisabled);
             }
@@ -614,7 +718,12 @@ impl Fill<'_> {
                 AliasKind::Reference,
             )),
             AliasFill::NearAlias { .. } => Err(FillOutcome::Deferred(DeferredFill::NearAlias)),
-            AliasFill::Create { .. } => Err(FillOutcome::Deferred(DeferredFill::Create)),
+            AliasFill::Create {
+                object,
+                alias,
+                mode,
+                level,
+            } => Err(self.create(object, *alias, *mode, *level)),
             // A collection holds references, and no location is one.
             AliasFill::SpecificLocation { .. } | AliasFill::AliasLocation { .. } => {
                 Err(FillOutcome::Failed(FillFailure::NoMatch))
@@ -701,6 +810,15 @@ fn one_member(outcome: FillOutcome) -> Result<Vec<ScriptRef>, FillOutcome> {
     }
 }
 
+/// Where a created reference stands; the origin in no cell for an inventory placement in an
+/// anchor the facts do not place.
+#[derive(Default)]
+struct Spot {
+    cell: Option<String>,
+    space: Option<Space>,
+    position: [f64; 3],
+}
+
 /// How a scan takes candidates.
 #[derive(Clone, Copy)]
 struct Take {
@@ -747,7 +865,6 @@ impl AliasFiller for DirectFiller {
                     (AliasFill::NearAlias { .. }, _) => {
                         FillOutcome::Deferred(DeferredFill::NearAlias)
                     }
-                    (AliasFill::Create { .. }, _) => FillOutcome::Deferred(DeferredFill::Create),
                     _ => FillOutcome::Deferred(DeferredFill::NotBuilt),
                 };
                 AliasDecision {

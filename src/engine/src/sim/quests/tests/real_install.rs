@@ -20,7 +20,7 @@ use crate::sim::quests::facts::RefTypes;
 use crate::sim::quests::fill::{
     AliasDecision, AliasFiller, DataFiller, DirectFiller, FillOutcome, FillRequest,
 };
-use crate::sim::quests::keys::{AliasKind, QuestKey};
+use crate::sim::quests::keys::{AliasKind, QuestKey, RefKey};
 use crate::sim::quests::state::AliasContent;
 use crate::sim::quests::world_facts::WorldFacts;
 use crate::sim::quests::{QuestSystem, ScriptContext, WorldInputs};
@@ -77,6 +77,7 @@ fn decision_label(outcome: &FillOutcome) -> String {
             "filled, empty".to_owned()
         }
         FillOutcome::Filled(_) => "filled".to_owned(),
+        FillOutcome::Created { .. } => "created".to_owned(),
         FillOutcome::Empty => "empty".to_owned(),
         FillOutcome::Failed(failure) => format!("failed: {failure}"),
         FillOutcome::Deferred(deferred) => format!("deferred: {deferred}"),
@@ -370,4 +371,67 @@ fn a_new_game_on_the_real_catalog_runs_blocks_or_defers_every_start_game_quest()
             Ok(&entry.object)
         );
     }
+}
+
+#[test]
+#[ignore = "needs a converted installation (OPENFO4_INSTALL_DIR)"]
+fn a_new_game_on_the_real_catalog_creates_the_references_of_its_create_aliases() {
+    let real = RealWorld::load();
+    let catalog = Arc::clone(&real.catalog);
+
+    let (system, failures, decisions) = new_game(&real, DataFiller);
+
+    print_counts(
+        "start-game quests by outcome:",
+        &start_outcomes(&catalog, &system, &failures),
+    );
+    let create_decisions: Vec<(&'static str, String)> = decisions
+        .into_iter()
+        .filter(|(_, outcome)| outcome == "created" || outcome.contains("create"))
+        .collect();
+    print_counts(
+        "decisions that created a reference or name the create fill:",
+        &decisions_by_fill_type(&create_decisions),
+    );
+    let created = real.world.created().all();
+    let mut by_kind: BTreeMap<String, usize> = BTreeMap::new();
+    for reference in &created {
+        let placed = if reference.cell.is_some() {
+            "in a cell"
+        } else {
+            "no cell"
+        };
+        let label = format!(
+            "{:?}, {:?}, {placed}",
+            reference.placement, reference.script_type
+        );
+        *by_kind.entry(label).or_default() += 1;
+    }
+    print_counts("created references by placement, type and cell:", &by_kind);
+    for reference in &created {
+        let record = catalog.quest(reference.owner.quest().as_str()).unwrap();
+        let name = record
+            .aliases
+            .get(&reference.owner.alias_id())
+            .and_then(|alias| alias.name.as_deref())
+            .unwrap_or("?");
+        println!(
+            "  {} {} of {}: {} {:?} at {} {:?}",
+            reference.key,
+            name,
+            record.label(),
+            reference.base,
+            reference.placement,
+            reference.anchor,
+            reference.position
+        );
+    }
+    let keys: BTreeSet<&RefKey> = created.iter().map(|reference| &reference.key).collect();
+    assert_eq!(keys.len(), created.len(), "a created key repeats");
+    assert!(
+        created
+            .iter()
+            .all(|reference| reference.key.as_str().starts_with("FF")),
+        "a created key lacks the FF prefix"
+    );
 }

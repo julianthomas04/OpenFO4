@@ -1,5 +1,6 @@
 //! The state a condition reads: the context trait, the new-game context and the world clock.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::hash::BuildHasher;
 
@@ -81,7 +82,7 @@ pub trait ConditionContext {
     // where the context does not know, which leaves the condition unanswered rather than guessed.
 
     /// The base form the reference places.
-    fn reference_base(&self, _reference: &str) -> Option<&str> {
+    fn reference_base(&self, _reference: &str) -> Option<Cow<'_, str>> {
         None
     }
     /// Whether the reference stands for this location reference type.
