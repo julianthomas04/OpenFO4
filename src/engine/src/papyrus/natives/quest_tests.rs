@@ -494,3 +494,22 @@ fn an_actor_first_returned_as_a_plain_reference_is_an_actor_once_the_host_return
     let result = harness.variable(REF, "T", "result");
     assert_eq!(key_of(&harness, &result), "npc");
 }
+
+#[test]
+fn find_on_an_alias_the_quest_system_refuses_answers_minus_one_without_a_script_error() {
+    let body = func("OnInit")
+        .local("player", "Actor")
+        .local("index", "Int")
+        .global_call("Game", "GetPlayer", "player", vec![])
+        .method("Find", prop("TheCollection"), "index", vec![id("player")])
+        .trace(id("index"));
+    let mut harness = harness_with_quests(body);
+    harness.quests.aliases.get_mut(COLLECTION).unwrap().1 =
+        FakeContent::Reference(None);
+    harness.host.player = Some(host_form("player", "Actor"));
+
+    let traced = traces(&harness.run());
+
+    assert_eq!(traced, ["-1"]);
+    assert_eq!(harness.vm.stats().errors, 0);
+}

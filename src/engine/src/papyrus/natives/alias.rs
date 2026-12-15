@@ -3,6 +3,7 @@
 //! answers at once, so a read after a write in the same function sees the write.
 
 use super::{NativeCall, NativeEntry, NativeError, NativeOutcome, acknowledge, answer};
+use crate::papyrus::effects::QuestHostError;
 use crate::papyrus::value::Value;
 
 type NativeResult = Result<NativeOutcome, NativeError>;
@@ -114,12 +115,20 @@ fn get_at(call: &mut NativeCall<'_>) -> NativeResult {
     answer(reference, |form| call.host_object(Some(form)))
 }
 
-/// `int Find(ObjectReference akFindRef)`: -1 when the collection does not hold it.
+/// `int Find(ObjectReference akFindRef)`: -1 when the collection does not hold it, and -1 when
+/// the quest system refuses the search, since no index was found.
 fn find(call: &mut NativeCall<'_>) -> NativeResult {
+    const NOT_FOUND: i32 = -1;
     let alias = call.self_identity()?;
     let reference = call.some_object(0).map(|object| call.identity(object))?;
-    let index = call.quests.collection_find(&alias, &reference);
-    answer(index, |index| Value::Int(index.unwrap_or(-1)))
+    match call.quests.collection_find(&alias, &reference) {
+        Ok(index) => Ok(NativeOutcome::Return(Value::Int(index.unwrap_or(NOT_FOUND)))),
+        Err(QuestHostError::Refused(reason)) => {
+            tracing::debug!(%reason, "the quest system refused the search");
+            Ok(NativeOutcome::Return(Value::Int(NOT_FOUND)))
+        }
+        Err(error) => Err(error.into()),
+    }
 }
 
 /// `AddRef(ObjectReference akNewRef)`
