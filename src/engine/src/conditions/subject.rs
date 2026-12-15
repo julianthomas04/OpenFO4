@@ -251,7 +251,13 @@ fn target_answer(
             ctx.reference_has_ref_type(reference(condition, target)?, record(condition, 1)?)
         }
         LOCATION_HAS_KEYWORD => {
-            ctx.location_has_keyword(location(condition, target)?, record(condition, 1)?)
+            let keyword = record(condition, 1)?;
+            match target {
+                Subject::Location(location) => ctx.location_has_keyword(location, keyword),
+                Subject::Reference(reference) => {
+                    ctx.reference_location_has_keyword(reference, keyword)
+                }
+            }
         }
         LOCATION_HAS_REF_TYPE => {
             ctx.location_has_ref_type(location(condition, target)?, record(condition, 1)?)

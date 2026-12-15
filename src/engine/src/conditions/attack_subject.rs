@@ -129,6 +129,11 @@ impl ConditionContext for Probe {
         self.female
     }
     fn location_has_keyword(&self, location: &str, keyword: &str) -> Option<bool> {
+    fn reference_location_has_keyword(&self, reference: &str, keyword: &str) -> Option<bool> {
+        self.ask(format!(
+            "reference_location_has_keyword({reference},{keyword})"
+        ))
+    }
         self.ask(format!("location_has_keyword({location},{keyword})"))
     }
     fn location_has_ref_type(&self, location: &str, ref_type: &str) -> Option<bool> {
@@ -447,7 +452,7 @@ fn a_quest_alias_run_on_reads_the_alias_named_by_the_third_parameter() {
 }
 
 #[test]
-fn a_function_about_a_reference_on_a_location_and_the_reverse_is_unanswered() {
+fn a_function_about_a_reference_on_a_location_is_unanswered() {
     let probe = Probe::answering(Some(true));
     let dead_on_location = evaluate_on(
         &[is_one(GET_DEAD)],
@@ -455,6 +460,18 @@ fn a_function_about_a_reference_on_a_location_and_the_reverse_is_unanswered() {
         &Bound::on(Subject::Location(LOCATION)),
     );
     let keyword_on_reference = evaluate_on(
+
+    assert!(!dead_on_location.passed);
+    assert!(matches!(
+        unanswered_errors(&dead_on_location)[..],
+        [ConditionError::NoSubject { .. }]
+    ));
+    assert_eq!(probe.calls(), Vec::<String>::new());
+}
+
+#[test]
+fn a_location_keyword_on_a_reference_asks_the_location_the_reference_is_in() {
+    let probe = Probe::answering(Some(true));
         &[with_param1(
             is_one(LOCATION_HAS_KEYWORD),
             record_param(FORM),
@@ -463,14 +480,13 @@ fn a_function_about_a_reference_on_a_location_and_the_reverse_is_unanswered() {
         &Bound::on(Subject::Reference(REFERENCE)),
     );
 
-    for evaluation in [dead_on_location, keyword_on_reference] {
-        assert!(!evaluation.passed);
-        assert!(matches!(
-            unanswered_errors(&evaluation)[..],
-            [ConditionError::NoSubject { .. }]
-        ));
-    }
-    assert_eq!(probe.calls(), Vec::<String>::new());
+    assert!(keyword_on_reference.passed);
+    assert_eq!(
+        probe.calls(),
+        [format!(
+            "reference_location_has_keyword({REFERENCE},{FORM})"
+        )]
+    );
 }
 
 #[test]

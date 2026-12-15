@@ -7,9 +7,9 @@
 
 use std::collections::HashMap;
 
-use crate::assets::db::conditions::{Comparand, CompareOp, ConditionParam};
+use crate::assets::db::conditions::{Comparand, CompareOp, Condition, ConditionParam};
 use crate::assets::db::globals::GlobalTable;
-use crate::assets::db::quest_world::{NpcRow, PlacedReferenceRow, QuestWorldRows};
+use crate::assets::db::quest_world::{LocationRow, NpcRow, PlacedReferenceRow, QuestWorldRows};
 use crate::assets::db::quests::{
     AliasFill, LocationRefEntry, LocationRefList, ObjectiveTarget, Quest, QuestCatalog,
 };
@@ -385,9 +385,16 @@ fn a_collection_built_on_a_collection_that_filled_empty_starts_empty() {
     assert!(harness.start(Q1).is_ok());
 }
 
-#[test]
-fn the_workshops_shape_asks_a_reference_for_the_keyword_of_its_location_and_fails_unanswered() {
-    let location_keyword = with_params(
+fn workshop_collection(conditions: Vec<Condition>) -> Quest {
+    with_conditions(
+        collection(quest(Q1, 0), 1, ALLOW_REUSE, Some(0), AliasFill::Conditions),
+        1,
+        conditions,
+    )
+}
+
+fn location_keyword_condition() -> Condition {
+    with_params(
         condition(
             LOCATION_HAS_KEYWORD,
             CompareOp::Equal,
@@ -395,23 +402,67 @@ fn the_workshops_shape_asks_a_reference_for_the_keyword_of_its_location_and_fail
         ),
         record_param(KEYWORD),
         ConditionParam::default(),
-    );
+    )
+}
+
+/// `R1` stands in `L1` and `R2` in `L2`; only `L1` has the keyword.
+fn located_world() -> (WorldFacts, RefTypes) {
+    let listed = |reference: &str| LocationRefEntry {
+        list: LocationRefList::Persistent,
+        reference: Some(reference.into()),
+        ..marker_entry(0, reference)
+    };
+    let catalog = QuestCatalog {
+        location_entries: HashMap::from([
+            (L1.to_owned(), vec![listed(R1)]),
+            (L2.to_owned(), vec![listed(R2)]),
+        ]),
+        ..QuestCatalog::default()
+    };
+    let mut data = rows(vec![placed(R1, STATIC), placed(R2, STATIC)]);
+    data.locations = vec![
+        LocationRow {
+            form_key: L1.into(),
+            parent: None,
+            keywords: vec![KEYWORD.into()],
+        },
+        LocationRow {
+            form_key: L2.into(),
+            parent: None,
+            keywords: Vec::new(),
+        },
+    ];
+    (WorldFacts::build(&data, &catalog), RefTypes::default())
+}
+
+#[test]
+fn a_location_keyword_condition_on_a_reference_reads_the_location_the_reference_stands_in() {
+    let record = workshop_collection(vec![location_keyword_condition()]);
+
+    assert_eq!(decide(record, located_world(), 1), objects(&[R1]));
+}
+
+#[test]
+fn a_reference_in_no_location_fails_a_location_keyword_condition_and_leaves_the_collection_empty() {
+    let record = workshop_collection(vec![location_keyword_condition()]);
+    let world = (world(vec![placed(R1, STATIC)]), RefTypes::default());
+
+    assert_eq!(decide(record, world, 1), objects(&[]));
+}
+
+#[test]
+fn the_workshops_shape_still_fails_unanswered_on_the_keyword_of_a_non_npc_base() {
     let has_keyword = with_params(
         condition(HAS_KEYWORD, CompareOp::Equal, Comparand::Value(1.0)),
         record_param(OTHER_KEYWORD),
         ConditionParam::default(),
     );
-    let record = with_conditions(
-        collection(quest(Q1, 0), 1, ALLOW_REUSE, Some(0), AliasFill::Conditions),
-        1,
-        vec![location_keyword, has_keyword],
-    );
-    let world = (world(vec![placed(R1, STATIC)]), RefTypes::default());
+    let record = workshop_collection(vec![location_keyword_condition(), has_keyword]);
 
     assert_eq!(
-        decide(record, world, 1),
+        decide(record, located_world(), 1),
         failed(FillFailure::NotPassed {
-            function: LOCATION_HAS_KEYWORD
+            function: HAS_KEYWORD
         })
     );
 }

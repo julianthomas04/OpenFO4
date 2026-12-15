@@ -271,9 +271,10 @@ pub(crate) fn any_event_member_falls_back_to_search() -> bool {
 /// the alias takes every candidate. The data: all 554 collections carry a value, 278 of them 0.
 /// The 0s sit on the fill types that find many references: 218 of 386 location alias references,
 /// 14 of 23 conditions, 10 of 14 external, and all 11 near-alias; no create collection (80) has
-/// one. `Workshops` of `WorkshopParent` is a conditions collection with 0, and vanilla fills 20
-/// references into it when the game starts, which a "fill none initially" reading would not. Against
-/// it: those 20 may come from the quest's scripts, with the fill itself taking none.
+/// one. `Workshops` of `WorkshopParent` is a conditions collection with 0, and vanilla holds at
+/// least 36 references in it when the game starts (30 placed workbenches of the base game and 6 of
+/// the DLCs), which a "fill none initially" reading would not. Against it: those may come from the
+/// quest's scripts, with the fill itself taking none.
 pub(crate) fn collection_initial_fill_limit(max_initial_fill: Option<u32>) -> Option<usize> {
     max_initial_fill
         .filter(|&count| count > 0)
@@ -298,7 +299,10 @@ pub(crate) fn unique_actor_counts_disabled() -> bool {
 }
 
 /// To measure: the locations whose keywords `LocationHasKeyword` reads. First reading: the
-/// location's own keywords only, none of its ancestors'.
+/// location's own keywords only, none of its ancestors'. Run on a reference, the function reads
+/// the location the reference is in now (the reading `Workshops` of `WorkshopParent` needs: its
+/// candidates are workbench references); Mutagen 0.50.1 names the function but documents no
+/// subject, so this is unmeasured.
 pub(crate) fn location_keyword_scope(location: &str) -> [&str; 1] {
     [location]
 }

@@ -180,6 +180,14 @@ impl ConditionContext for QuestConditionView<'_> {
     }
 
     fn form_has_keyword(&self, form: &str, keyword: &str) -> Option<bool> {
+    fn reference_location_has_keyword(&self, reference: &str, keyword: &str) -> Option<bool> {
+        match self.facts.reference_location(reference) {
+            ReferenceLocation::Unknown => None,
+            ReferenceLocation::Nowhere => Some(false),
+            ReferenceLocation::At(current) => self.facts.location_has_keyword(current, keyword),
+        }
+    }
+
         self.facts.form_has_keyword(form, keyword)
     }
 
