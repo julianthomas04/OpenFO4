@@ -293,6 +293,63 @@ mod tests {
         assert_eq!(acc.coverage, [1.0, 0.25]);
     }
 
+    /// The cross-fade the state machines and the swap build: the sides added with their weights,
+    /// then the joints only some of them animate filled from the reference pose.
+    fn crossfade(sides: &[(&PoseBuf, f32)], rest: &[Trs]) -> PoseBuf {
+        let mut out = PoseBuf::new(rest);
+        let mut animating = AnimatingWeights::new(rest.len());
+        for &(side, weight) in sides {
+            animating.add(side, weight);
+            out.accumulate(side, weight, None).unwrap();
+        }
+        out.fill_unanimated_share(&animating, rest).unwrap();
+        out
+    }
+
+    #[test]
+    fn a_joint_only_some_sides_animate_takes_the_reference_pose_for_the_share_of_the_others() {
+        let rest = [at(0.0), at(0.0)];
+        let both = pose(&[8.0, 8.0], &[1.0, 1.0]);
+        let one_joint = pose(&[4.0, 4.0], &[1.0, 0.0]);
+        let result = crossfade(&[(&both, 0.25), (&one_joint, 0.75)], &rest);
+        assert_eq!(xs(&result), [5.0, 2.0]);
+        assert_eq!(
+            result.coverage,
+            [1.0, 1.0],
+            "the reference pose covers its share"
+        );
+    }
+
+    #[test]
+    fn a_joint_no_side_animates_stays_uncovered() {
+        let rest = [at(-5.0), at(-5.0)];
+        let one_joint = pose(&[4.0, 4.0], &[1.0, 0.0]);
+        let result = crossfade(&[(&one_joint, 0.4), (&one_joint, 0.6)], &rest);
+        assert_eq!(xs(&result), [4.0, -5.0]);
+        assert_eq!(result.coverage, [1.0, 0.0]);
+    }
+
+    #[test]
+    fn a_cross_fade_of_no_sides_leaves_the_reference_pose() {
+        let rest = [at(-5.0), at(-5.0)];
+        let result = crossfade(&[], &rest);
+        assert_eq!(xs(&result), [-5.0, -5.0]);
+        assert_eq!(result.coverage, [0.0, 0.0]);
+    }
+
+    #[test]
+    fn a_delta_is_left_as_it_is_by_the_fill() {
+        let rest = [at(-5.0), at(-5.0)];
+        let mut out = PoseBuf::new(&rest);
+        out.identity_delta(AdditiveMode::Local);
+        let mut animating = AnimatingWeights::new(2);
+        animating.add(&pose(&[1.0, 1.0], &[1.0, 1.0]), 0.5);
+        animating.add(&pose(&[1.0, 1.0], &[1.0, 0.0]), 0.5);
+        out.fill_unanimated_share(&animating, &rest).unwrap();
+        assert_eq!(xs(&out), [0.0, 0.0]);
+        assert_eq!(out.coverage, [0.0, 0.0]);
+    }
+
     #[test]
     fn accumulate_scales_by_the_mask() {
         let mut acc = pose(&[0.0, 0.0], &[0.0, 0.0]);
