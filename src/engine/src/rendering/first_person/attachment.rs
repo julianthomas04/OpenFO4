@@ -31,7 +31,7 @@ pub enum AttachmentError {
 pub struct CarrierPose<'a> {
     /// The carrier rig's model-space pose, one matrix per joint.
     pub model_pose: &'a [Mat4],
-    /// The carrier's world transform.
+    /// The carrier's transform, relative to the view's eye (see `body::followed_view`).
     pub transform: Mat4,
 }
 
@@ -41,8 +41,8 @@ pub struct RigidAttachment {
     joint: JointIndex,
     id: Option<CharacterId>,
     hidden: bool,
-    /// The model's space to world as last shown; `None` while not shown.
-    joint_to_world: Option<Mat4>,
+    /// The model's space to the view's eye-relative space as last shown; `None` while not shown.
+    joint_to_view: Option<Mat4>,
 }
 
 impl RigidAttachment {
@@ -68,14 +68,14 @@ impl RigidAttachment {
             joint: parsed.joint,
             id: None,
             hidden: false,
-            joint_to_world: None,
+            joint_to_view: None,
         })
     }
 
-    /// The model's space to world as last shown, i.e. where its carrier joint was drawn; `None`
-    /// while it is not shown.
-    pub fn joint_to_world(&self) -> Option<Mat4> {
-        self.joint_to_world
+    /// The model's space to the view's eye-relative space as last shown, i.e. where its carrier
+    /// joint was drawn; `None` while it is not shown.
+    pub fn joint_to_view(&self) -> Option<Mat4> {
+        self.joint_to_view
     }
 
     /// Hides or shows the model from the next [`show`](Self::show) on, e.g. a weapon while it is
@@ -117,7 +117,7 @@ impl RigidAttachment {
             .ok_or_else(|| AttachmentError::NotSpawned(self.rig.name.clone()))?;
         character.set_model_pose(carrier.model_pose);
         character.set_transform(carrier.transform);
-        self.joint_to_world = Some(carrier.transform * *joint);
+        self.joint_to_view = Some(carrier.transform * *joint);
         Ok(())
     }
 
@@ -132,7 +132,7 @@ impl RigidAttachment {
 
     /// Takes the model out of the character system until it is shown again.
     pub fn withdraw(&mut self, system: &mut CharacterSystem) {
-        self.joint_to_world = None;
+        self.joint_to_view = None;
         if let Some(id) = self.id.take() {
             system.queue_despawn(id);
         }

@@ -72,6 +72,8 @@ pub struct FrameUniform {
     /// x: 1 minus the ratio of the viewmodel camera's half-angle tangent to the world camera's,
     /// how far a viewmodel pixel's offset from the viewport centre shrinks to reach the world
     /// camera's pixel the light clusters are laid out by; 0 for passes through the world camera.
+    /// yzw: the world position of the origin the viewmodel's vertices are relative to (the
+    /// view's eye); zero for the world passes, whose vertices are world positions.
     pub viewmodel: Vec4,
 }
 

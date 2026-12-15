@@ -206,8 +206,13 @@ pub(super) fn stance_camera(rest: Mat4, eye_drop: f32) -> Mat4 {
     Mat4::from_translation(Vec3::NEG_Y * eye_drop) * rest
 }
 
-/// The body's world transform for `view`, with the bone at rest in the player's stance at the eye,
-/// and the view on the model-space `animated` camera bone.
+/// The body's transform and the view for `view`, with the `Camera` bone at rest in the player's
+/// stance at the eye and the view on the model-space `animated` camera bone.
+///
+/// The transform is relative to the view's eye (`FollowedView::pose.eye`, which the viewmodel pass
+/// takes as its origin), not to the world's: at world coordinates in the thousands of engine units
+/// an f32 spaces its values by about 0.001, a pixel or more on a model this close, so the body is
+/// placed from the model's own small coordinates and only the eye itself is a world position.
 pub(crate) fn followed_view(
     view: &BodyView,
     rest_camera: Mat4,
@@ -215,33 +220,32 @@ pub(crate) fn followed_view(
     camera_control: f32,
 ) -> (Mat4, FollowedView) {
     let reference = stance_camera(rest_camera, view.eye_drop);
-    let transform = view_transform(view, reference);
+    let orientation = view_orientation(view);
+    let (_, animated_rotation, animated_position) = animated.to_scale_rotation_translation();
+    let (_, reference_rotation, reference_position) = reference.to_scale_rotation_translation();
+    let turn = orientation * (animated_rotation * reference_rotation.inverse());
     let followed = FollowedView {
-        pose: followed_camera(transform, animated, reference),
+        pose: CameraPose {
+            eye: view.eye + orientation * (animated_position - reference_position),
+            forward: (turn * Vec3::NEG_Z).normalize(),
+            up: (turn * Vec3::Y).normalize(),
+        },
         camera_control,
     };
+    let transform = Mat4::from_quat(orientation) * Mat4::from_translation(-animated_position);
     (transform, followed)
 }
 
-/// World transform that puts the model-space `camera` joint at the eye: the model faces its -Z
-/// axis (the converted forward), turned to the view's yaw and pitched about its own right axis.
-pub(super) fn view_transform(view: &BodyView, camera: Mat4) -> Mat4 {
-    let facing = rotation_to_engine(0.0, 0.0, view.yaw + FRAC_PI_2);
-    Mat4::from_translation(view.eye)
-        * Mat4::from_quat(facing * Quat::from_rotation_x(view.pitch))
-        * Mat4::from_translation(-camera.w_axis.truncate())
+/// How the model is turned to face the view: it faces its -Z axis (the converted forward), turned
+/// to the view's yaw and pitched about its own right axis.
+fn view_orientation(view: &BodyView) -> Quat {
+    rotation_to_engine(0.0, 0.0, view.yaw + FRAC_PI_2) * Quat::from_rotation_x(view.pitch)
 }
 
-/// The view on the model-space `animated` camera joint of a body placed by `transform`: at the
-/// joint, turned by as much as the joint turned from `reference`.
-pub(super) fn followed_camera(transform: Mat4, animated: Mat4, reference: Mat4) -> CameraPose {
-    let (_, animated_rotation, animated_position) = animated.to_scale_rotation_translation();
-    let (_, reference_rotation, _) = reference.to_scale_rotation_translation();
-    let turn = animated_rotation * reference_rotation.inverse();
-    CameraPose {
-        eye: transform.transform_point3(animated_position),
-        forward: transform.transform_vector3(turn * Vec3::NEG_Z).normalize(),
-        up: transform.transform_vector3(turn * Vec3::Y).normalize(),
+impl CameraPose {
+    /// The view of this pose with the eye at the origin, for everything placed relative to `eye`.
+    pub fn eye_relative_view(&self) -> Mat4 {
+        Mat4::look_to_rh(Vec3::ZERO, self.forward, self.up)
     }
 }
 
@@ -260,14 +264,51 @@ mod tests {
                 pitch,
                 eye_drop: 0.0,
             };
-            let transform = view_transform(&view, camera);
+            let (transform, followed) = followed_view(&view, camera, camera, 0.0);
             let eye = transform.transform_point3(camera.w_axis.truncate());
-            assert!(eye.abs_diff_eq(view.eye, 1e-4), "{eye} vs {}", view.eye);
+            assert!(
+                eye.abs_diff_eq(Vec3::ZERO, 1e-5),
+                "{eye}: the joint is the origin"
+            );
+            assert!(
+                followed.pose.eye.abs_diff_eq(view.eye, 1e-4),
+                "{} vs {}",
+                followed.pose.eye,
+                view.eye
+            );
             let forward = transform.transform_vector3(Vec3::NEG_Z);
             assert!(
                 forward.abs_diff_eq(look_direction(yaw, pitch), 1e-5),
                 "{forward} vs {}",
                 look_direction(yaw, pitch)
+            );
+        }
+    }
+
+    #[test]
+    fn the_body_is_placed_relative_to_the_eye_wherever_in_the_world_the_player_stands() {
+        let rest = Mat4::from_translation(Vec3::new(0.3, 12.0, -0.5));
+        let animated = Mat4::from_rotation_translation(
+            Quat::from_rotation_y(0.2),
+            Vec3::new(0.35, 12.4, -0.55),
+        );
+        let placed_at = |eye: Vec3| {
+            let view = BodyView {
+                eye,
+                ..level_view()
+            };
+            followed_view(&view, rest, animated, 0.0)
+        };
+        let (near, near_view) = placed_at(Vec3::new(100.0, 5.0, -40.0));
+        for eye in [
+            Vec3::new(-8_235.2, 781.7, -8_760.0),
+            Vec3::new(131_071.9, 8_192.1, -99_999.7),
+        ] {
+            let (far, far_view) = placed_at(eye);
+            assert_eq!(far, near, "{eye}: the transform holds no world coordinate");
+            assert_eq!(
+                (far_view.pose.forward, far_view.pose.up),
+                (near_view.pose.forward, near_view.pose.up)
             );
         }
     }
@@ -307,7 +348,7 @@ mod tests {
             pitch: 0.4,
             ..level_view()
         };
-        let camera = followed_camera(view_transform(&view, reference), reference, reference);
+        let camera = followed_view(&view, reference, reference, 0.0).1.pose;
         assert!(camera.eye.abs_diff_eq(view.eye, 1e-4), "{}", camera.eye);
         assert!(
             camera
@@ -325,7 +366,7 @@ mod tests {
         let animated =
             Mat4::from_rotation_translation(Quat::from_rotation_y(turn), Vec3::new(0.0, 12.5, 0.0));
         let view = level_view();
-        let camera = followed_camera(view_transform(&view, reference), animated, reference);
+        let camera = followed_view(&view, reference, animated, 0.0).1.pose;
         assert!(
             camera.eye.abs_diff_eq(view.eye + Vec3::Y * 0.5, 1e-4),
             "{}",
@@ -354,7 +395,7 @@ mod tests {
             Vec3::new(0.0, 12.0, 0.0),
         );
         let view = level_view();
-        let camera = followed_camera(view_transform(&view, reference), animated, reference);
+        let camera = followed_view(&view, reference, animated, 0.0).1.pose;
         assert!(camera.eye.abs_diff_eq(view.eye, 1e-4), "{}", camera.eye);
         assert!(
             camera

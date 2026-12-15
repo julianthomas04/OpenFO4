@@ -16,6 +16,7 @@ use crate::rendering::frustum::Aabb;
 use crate::rendering::lighting::frame_binding::FrameBinding;
 use crate::rendering::shaders;
 use crate::rendering::skinning::CharacterSystem;
+use crate::rendering::skinning::character::RenderLayer;
 
 const ENV_VAR: &str = "OPENFO4_SKELETON_OVERLAY";
 /// About 50 m.
@@ -140,6 +141,7 @@ impl SkeletonOverlay {
         view: impl FnOnce() -> OverlayView,
         objects: &AnimatedObjects,
         characters: &CharacterSystem,
+        viewmodel_origin: Vec3,
     ) {
         if !self.enabled {
             self.release();
@@ -160,7 +162,12 @@ impl SkeletonOverlay {
             let skeleton = PosedSkeleton {
                 parents: character.rig().skeleton.parents(),
                 model_pose: character.model_pose(),
-                world: *character.transform(),
+                world: match character.kind().layer() {
+                    RenderLayer::World => *character.transform(),
+                    RenderLayer::Viewmodel => {
+                        Mat4::from_translation(viewmodel_origin) * *character.transform()
+                    }
+                },
                 joint_reach: character.rig().joint_reach(),
             };
             character_count += usize::from(self.append(&view, &skeleton, CHARACTER_PALETTE));

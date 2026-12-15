@@ -19,7 +19,7 @@ use glam::Mat4;
 
 use crate::rendering::frustum::Aabb;
 use bind_layout::{SkinnedBindLayout, SkinnedFrameBuffers};
-use character::{CharacterId, CharacterInstance, CharacterKind};
+use character::{CharacterId, CharacterInstance, CharacterKind, RenderLayer};
 use gpu_mesh::GpuSkinnedPart;
 pub use materials::MaterialOverride;
 use materials::{CharacterGpuContext, SurfaceKind};
@@ -117,6 +117,14 @@ pub struct CharacterSystem {
     /// A character spawned or despawned since the frame data was built.
     roster_changed: bool,
     last_stats_log: Instant,
+}
+
+/// The view-projections characters are culled by: each layer through its own, in the frame its
+/// characters' transforms are in (the viewmodel's is relative to the view's eye).
+#[derive(Clone, Copy)]
+pub struct CullViews<'a> {
+    pub world: &'a Mat4,
+    pub viewmodel: &'a Mat4,
 }
 
 impl CharacterSystem {
@@ -240,7 +248,7 @@ impl CharacterSystem {
         self.spawn_error.as_deref()
     }
 
-    pub fn update(&mut self, dt: f32, view_proj: &Mat4, gpu: &mut CharacterGpuContext) {
+    pub fn update(&mut self, dt: f32, views: CullViews<'_>, gpu: &mut CharacterGpuContext) {
         self.apply_pending(gpu);
         self.visible.clear();
         if self.characters.is_empty() {
@@ -263,7 +271,7 @@ impl CharacterSystem {
                 &self.palette_bases,
             );
         }
-        self.cull(view_proj);
+        self.cull(views);
         self.log_stats();
     }
 
@@ -548,13 +556,22 @@ impl CharacterSystem {
         }
     }
 
-    fn cull(&mut self, view_proj: &Mat4) {
-        let planes = frustum::clip_planes(view_proj);
-        self.visible.extend(
-            self.world_bounds
-                .iter()
-                .map(|bounds| !bounds.is_outside(&planes)),
-        );
+    fn cull(&mut self, views: CullViews<'_>) {
+        let world_planes = frustum::clip_planes(views.world);
+        let viewmodel_planes = frustum::clip_planes(views.viewmodel);
+        self.visible
+            .extend(
+                self.characters
+                    .iter()
+                    .zip(&self.world_bounds)
+                    .map(|(character, bounds)| {
+                        let planes = match character.kind().layer() {
+                            RenderLayer::World => &world_planes,
+                            RenderLayer::Viewmodel => &viewmodel_planes,
+                        };
+                        !bounds.is_outside(planes)
+                    }),
+            );
     }
 
     fn log_stats(&mut self) {

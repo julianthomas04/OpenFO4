@@ -12,6 +12,7 @@ use super::first_person::body::{CameraPose, FollowedView};
 use super::pipboy::screen_mapping::ProjectedScreen;
 use super::pipboy_camera_trace::WristCamera;
 use super::texture_streaming::demand::ScreenView;
+use super::viewmodel_view;
 use crate::sim::pipboy::PipBoyPresence;
 
 /// Whether the Pip-Boy is shown: open, or still on its way down after closing.
@@ -101,7 +102,8 @@ pub(super) struct WristView {
 
 /// Sets this frame's view (the followed camera bone and the world's field of view together, so
 /// nothing projects with last frame's) and returns the viewmodel's field of view with the wrist
-/// screen as `project` places it through the viewmodel camera.
+/// screen as `project` places it through the viewmodel camera: a view relative to the followed
+/// eye, as the rig is (`viewmodel_view`).
 pub(super) fn follow_wrist(
     camera: &mut Camera,
     frame: WristFrame,
@@ -114,7 +116,14 @@ pub(super) fn follow_wrist(
     let viewmodel_vertical_fov_degrees =
         viewmodel_vertical_fov_degrees(frame.sprint_fov_adjust_beth, arm_leads_fov);
     let screen = pipboy_shown(frame.open, frame.presence)
-        .then(|| project(camera.view_projection_with_fovy(viewmodel_vertical_fov_degrees)))
+        .then(|| {
+            let pose = viewmodel_view::viewmodel_pose(camera, followed.map(|view| &view.pose));
+            project(viewmodel_view::view_projection(
+                camera,
+                &pose,
+                viewmodel_vertical_fov_degrees,
+            ))
+        })
         .flatten();
     WristView {
         viewmodel_vertical_fov_degrees,
@@ -310,20 +319,27 @@ mod tests {
         const AIMED_ROW: u32 = 7;
         const AIMED_UV: Vec2 = Vec2::new(0.3, (AIMED_ROW as f32 + 0.5) * ROW_HEIGHT / TEXTURE.y);
 
-        fn to_world() -> Mat4 {
-            Mat4::from_rotation_y(0.3)
+        const WRIST_EYE: Vec3 = Vec3::new(1.0, 0.5, 12.0);
+
+        /// The screen square, drawn at the world's origin, in the space relative to the eye.
+        fn to_view() -> Mat4 {
+            Mat4::from_translation(-WRIST_EYE) * Mat4::from_rotation_y(0.3)
         }
 
-        fn wrist_view(camera_control: f32) -> FollowedView {
-            let eye = Vec3::new(1.0, 0.5, 12.0);
+        /// A view along `-WRIST_EYE` from an eye `shift` further along the world's axes.
+        fn wrist_view_shifted(camera_control: f32, shift: Vec3) -> FollowedView {
             FollowedView {
                 pose: CameraPose {
-                    eye,
-                    forward: -eye.normalize(),
+                    eye: WRIST_EYE + shift,
+                    forward: -WRIST_EYE.normalize(),
                     up: Vec3::Y,
                 },
                 camera_control,
             }
+        }
+
+        fn wrist_view(camera_control: f32) -> FollowedView {
+            wrist_view_shifted(camera_control, Vec3::ZERO)
         }
 
         /// The camera as the previous frame left it, with `fovy_degrees` it was drawn with.
@@ -353,14 +369,14 @@ mod tests {
         ) -> WristView {
             let surface = ScreenSurface::facing_square();
             follow_wrist(camera, frame, followed, |view_projection| {
-                Some(surface.project(to_world(), view_projection, window))
+                Some(surface.project(to_view(), view_projection, window))
             })
         }
 
         /// The window pixel the aimed texture point is drawn at through `view_projection`.
         fn aimed_pixel_drawn_by(view_projection: Mat4, window: Vec2) -> Pos2 {
             let on_square = Vec3::new(AIMED_UV.x * 2.0 - 1.0, 1.0 - AIMED_UV.y * 2.0, 0.0);
-            let clip = view_projection * to_world() * on_square.extend(1.0);
+            let clip = view_projection * to_view() * on_square.extend(1.0);
             let ndc = clip.truncate().truncate() / clip.w;
             Pos2::new(
                 f32::midpoint(ndc.x, 1.0) * window.x,
@@ -390,8 +406,11 @@ mod tests {
                     let followed = wrist_view(camera_control);
                     let view = wrist(&mut camera, frame(presence), Some(&followed), window);
                     assert_eq!(camera.fovy, WORLD_VFOV_DEGREES, "the world keeps its view");
-                    let drawn_by =
-                        camera.view_projection_with_fovy(view.viewmodel_vertical_fov_degrees);
+                    let drawn_by = viewmodel_view::view_projection(
+                        &camera,
+                        &followed.pose,
+                        view.viewmodel_vertical_fov_degrees,
+                    );
                     assert_eq!(
                         row_under(
                             aimed_pixel_drawn_by(drawn_by, window),
@@ -401,6 +420,34 @@ mod tests {
                         "{window} {presence:?}"
                     );
                 }
+            }
+        }
+
+        #[test]
+        fn the_wrist_screen_is_placed_the_same_wherever_in_the_world_the_eye_is() {
+            let window = WINDOWS[0];
+            let glass_at = |shift: Vec3| {
+                let mut camera = camera_of_last_frame(13.6, window);
+                let followed = wrist_view_shifted(RAISED_CAMERA_CONTROL, shift);
+                let view = wrist(
+                    &mut camera,
+                    frame(PipBoyPresence::Up),
+                    Some(&followed),
+                    window,
+                );
+                view.screen.unwrap().glass_window_bounds().unwrap()
+            };
+            let near = glass_at(Vec3::ZERO);
+            for shift in [
+                Vec3::new(-82_352.0, 8_760.0, 87_600.0),
+                Vec3::new(131_071.0, -8_191.0, -99_999.0),
+            ] {
+                let far = glass_at(shift);
+                assert!(
+                    (far.min - near.min).abs().max_elem() < 1e-3
+                        && (far.max - near.max).abs().max_elem() < 1e-3,
+                    "{shift}: {far:?} vs {near:?}"
+                );
             }
         }
 

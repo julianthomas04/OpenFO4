@@ -383,7 +383,7 @@ mod raised_pipboy {
     use crate::anim::actor::first_person::{GraphSeed, load_first_person_animation};
     use crate::anim::first_person_eye::{CAMERA_BONE, CAMERA_CONTROL_BONE};
     use crate::anim::pose::local_to_model;
-    use crate::rendering::first_person::body::{BodyView, followed_view};
+    use crate::rendering::first_person::body::{BodyView, CameraPose, followed_view};
     use crate::rendering::pipboy::screen_mapping::{ProjectedScreen, ScreenSurface};
     use crate::sim::pipboy::PipBoyAction;
     use crate::sim::player_anim::PlayerAnimation;
@@ -486,10 +486,8 @@ mod raised_pipboy {
     }
 
     pub struct Raised {
-        eye: Vec3,
-        forward: Vec3,
-        up: Vec3,
-        joint_to_world: Mat4,
+        pose: CameraPose,
+        joint_to_view: Mat4,
         surface: ScreenSurface,
         pub camera_control: f32,
     }
@@ -515,7 +513,6 @@ mod raised_pipboy {
             );
             let (transform, followed) =
                 followed_view(&view, arm.rest_camera, step.camera, step.camera_control);
-            let pose = followed.pose;
             let path = full_path(&install.assets, PIPBOY_MODEL);
             let def = RigidAttachmentDef {
                 path: &path,
@@ -526,10 +523,8 @@ mod raised_pipboy {
             };
             let (parsed, surface) = parse_pipboy(&arm.skeleton, &def).expect("the Pip-Boy model");
             Self {
-                eye: pose.eye,
-                forward: pose.forward,
-                up: pose.up,
-                joint_to_world: transform * arm.model[usize::from(parsed.joint)],
+                pose: followed.pose,
+                joint_to_view: transform * arm.model[usize::from(parsed.joint)],
                 surface,
                 camera_control: step.camera_control,
             }
@@ -542,8 +537,8 @@ mod raised_pipboy {
                 fovy_degrees.to_radians(),
                 WINDOW.x / WINDOW.y,
                 0.5,
-            ) * Mat4::look_at_rh(self.eye, self.eye + self.forward, self.up);
-            let projected = self.surface.project(self.joint_to_world, view_proj, WINDOW);
+            ) * self.pose.eye_relative_view();
+            let projected = self.surface.project(self.joint_to_view, view_proj, WINDOW);
             bounds_of_visible_glass(&projected)
         }
     }

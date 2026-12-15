@@ -38,7 +38,7 @@ impl Camera {
         self.projection_with_fovy(fovy) * self.view_matrix()
     }
 
-    fn projection_with_fovy(&self, fovy: f32) -> glam::Mat4 {
+    pub fn projection_with_fovy(&self, fovy: f32) -> glam::Mat4 {
         glam::Mat4::perspective_infinite_reverse_rh(fovy.to_radians(), self.aspect, self.znear)
     }
 

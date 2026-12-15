@@ -332,12 +332,12 @@ impl FirstPersonPlayer {
         shown.map_err(|()| self.hide(characters)).ok()
     }
 
-    /// The Pip-Boy's screen as seen through `view_proj` in a window `window_px` large; `None`
-    /// while the body is not shown.
+    /// The Pip-Boy's screen as seen through `view_proj`, a view relative to the eye the body is
+    /// placed by, in a window `window_px` large; `None` while the body is not shown.
     pub fn pipboy_screen(&self, view_proj: Mat4, window_px: Vec2) -> Option<ProjectedScreen> {
         self.pipboy
-            .joint_to_world()
-            .map(|to_world| self.pipboy_screen.project(to_world, view_proj, window_px))
+            .joint_to_view()
+            .map(|to_view| self.pipboy_screen.project(to_view, view_proj, window_px))
     }
 
     fn hide(&mut self, characters: &mut CharacterSystem) {

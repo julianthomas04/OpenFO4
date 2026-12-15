@@ -206,7 +206,7 @@ use crate::rendering::{
     },
     skeleton_overlay::{OverlayView, SkeletonOverlay},
     skinning::{
-        CharacterSystem, character::RenderLayer, gpu_mesh::GpuSkinnedMesh,
+        CharacterSystem, CullViews, character::RenderLayer, gpu_mesh::GpuSkinnedMesh,
         materials::CharacterGpuContext, pipelines::SkinnedPipelines, scene::Visibility,
     },
     texture::Texture,
@@ -4661,14 +4661,18 @@ impl State {
         }
         let frame_uniform_write_span = tracing::info_span!("frame_uniform_write").entered();
         self.frame_binding.write(&self.queue, &frame_uniform);
-        self.frame_binding.write_viewmodel(
-            &self.queue,
-            &viewmodel_view::viewmodel_frame_uniform(
-                &frame_uniform,
-                &self.camera,
-                self.wrist_camera.viewmodel_vertical_fov_degrees,
-            ),
+        let viewmodel_pose = viewmodel_view::viewmodel_pose(
+            &self.camera,
+            self.wrist_camera.followed.as_ref().map(|view| &view.pose),
         );
+        let viewmodel_frame = viewmodel_view::viewmodel_frame_uniform(
+            &frame_uniform,
+            &self.camera,
+            &viewmodel_pose,
+            self.wrist_camera.viewmodel_vertical_fov_degrees,
+        );
+        self.frame_binding
+            .write_viewmodel(&self.queue, &viewmodel_frame);
         let exposure = self.lighting.exposure.gpu_params(dt);
         let exposure = if self.shot_adapts_at_once() {
             exposure.adapted_at_once()
@@ -4746,7 +4750,10 @@ impl State {
         let characters_span = tracing::info_span!("characters").entered();
         self.characters.update(
             world_dt,
-            &self.cached_vp,
+            CullViews {
+                world: &self.cached_vp,
+                viewmodel: &viewmodel_frame.view_proj,
+            },
             &mut CharacterGpuContext {
                 device: &self.device,
                 queue: &self.queue,
@@ -4783,6 +4790,7 @@ impl State {
             },
             &self.animated_objects,
             &self.characters,
+            viewmodel_pose.eye,
         );
         // The object slab uploads per-cell ranges inside the streamer; here we
         // only learn whether its buffer handle moved (growth). Terrain and
