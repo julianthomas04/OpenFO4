@@ -963,6 +963,11 @@ pub(super) const HIDE_FADE: FadeTiming = FadeTiming {
     ramp: 0.075,
 };
 
+/// The frame delta the fade integrates; a non-finite or negative one counts as none, as the sim's does.
+fn frame_delta(dt: f32) -> f32 {
+    if dt.is_finite() { dt.max(0.0) } else { 0.0 }
+}
+
 /// The quick-loot widget's text items, rebuilt only when the list's revision, its window or the
 /// framebuffer size changes, and its quads. It keeps where the window of shown stacks starts, and
 /// the layout of its frame also while no list shows. While the list fades out it keeps drawing
@@ -1020,7 +1025,7 @@ impl QuickContainerWidget {
         tint: &UiTint,
         measure: impl FnMut(&TextItem) -> TextExtent,
     ) -> bool {
-        self.fade.advance(view.is_some(), dt);
+        self.fade.advance(view.is_some(), frame_delta(dt));
         let mut changed = match view {
             Some(view) => self.lay_out(&view, fb, layout, tint, measure),
             None if self.fade.is_gone() && self.shown.is_some() => {
@@ -2130,6 +2135,27 @@ pub(super) mod tests {
         step(&mut widget, None, HIDE_FADE.ramp * 0.25);
         let (text, _) = drawn_opacity(&widget, full_look);
         assert!((text - 0.25).abs() < 0.01, "{text}");
+    }
+
+    #[test]
+    fn a_non_finite_or_negative_frame_delta_counts_as_none() {
+        let full = stacks(&[("Flux Gizmo", 3)]);
+        let full_look = at_full(&view(&full));
+        let mut widget = widget();
+        step(&mut widget, Some(view(&full)), -1.0);
+        step(
+            &mut widget,
+            Some(view(&full)),
+            SHOW_FADE.delay + SHOW_FADE.ramp * 0.5,
+        );
+        let (text, quads) = drawn_opacity(&widget, full_look);
+        assert!((text - 0.5).abs() < 0.01, "text {text}");
+        assert!((quads - 0.5).abs() < 0.01, "quads {quads}");
+        let before = drawn_opacity(&widget, full_look);
+        for dt in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            step(&mut widget, Some(view(&full)), dt);
+            assert_eq!(drawn_opacity(&widget, full_look), before, "dt {dt}");
+        }
     }
 
     #[test]
