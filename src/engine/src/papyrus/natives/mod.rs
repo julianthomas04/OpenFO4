@@ -220,8 +220,7 @@ impl NativeCall<'_> {
     pub fn host_object(&mut self, form: Option<HostForm>) -> Value {
         form.map_or(Value::None, |form| {
             self.world.host_object(&form, |reported, known| {
-                reported.as_str() == "Actor"
-                    && matches!(known.as_str(), "Form" | "ObjectReference")
+                reported.as_str() == "Actor" && matches!(known.as_str(), "Form" | "ObjectReference")
             })
         })
     }
