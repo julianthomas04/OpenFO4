@@ -929,34 +929,30 @@ struct Shown {
     stealing: bool,
 }
 
-/// One frame at the 60 fps every fade cycle was captured at.
-const MEASURED_FRAME_SECONDS: f32 = 1.0 / 60.0;
-
-/// (b) Measured in the original, in the bar's opacity: opacity 0 for the first 2 frames after the
-/// crosshair lands on a container, then a linear rise of about 0.18 per frame to 1 at frame 7.
-/// Delay 2 frames / 60 fps = 0.0333 s (33 ms); ramp (frame 2 to frame 7) 5 frames / 60 fps =
-/// 0.0833 s. Four fade-ins in job `20261215-0608-cl_ql_fade`, agreeing within 0.04 per frame;
-/// every cycle was captured at 60 fps, so whether the game keeps a fixed time or a fixed frame
-/// count is open until a 30 fps run decides it. A straight 5-frame ramp from the end of the
-/// delay is within 0.2 of the measured frames in between.
+/// (b) Measured in the original, in the bar's opacity, from the first frame on the container (f0):
+/// the mean of four fade-ins in job `20261215-0608-cl_ql_fade`, fitted by least squares over
+/// (delay, ramp) of a clamped linear ramp sampled at n / 60 s. Fit: delay 0.016 s, ramp 0.089 s,
+/// rounded to 1 ms; per-frame residual at most 0.020 (frame 3). All cycles were captured at
+/// 60 fps, so whether the game keeps a fixed time or a fixed frame count waits for a 30 fps run
+/// (pending).
 pub(super) const SHOW_FADE: FadeTiming = FadeTiming {
-    delay: 2.0 * MEASURED_FRAME_SECONDS,
-    ramp: 5.0 * MEASURED_FRAME_SECONDS,
+    delay: 0.016,
+    ramp: 0.089,
 };
 
-/// (b) Measured in the original, in the bar's opacity: full for 2 frames after the crosshair
-/// leaves, then a linear fall (0.91, 0.71, 0.51, 0.30, 0.03, 0) over the next 5 frames. Delay 2
-/// frames / 60 fps = 0.0333 s (33 ms); ramp 5 frames / 60 fps = 0.0833 s. Eight fade-outs: four in
-/// job `20261215-0608-cl_ql_fade` (within 0.05) and four in `20261215-0328-cl_fade_rec`
-/// (a slightly less linear curve, same hold); 12 fade cycles in the two jobs, all at 60 fps, so
-/// the fixed-time reading is pending a 30 fps run.
+/// (b) Measured in the original, in the bar's opacity, from the first frame off the container
+/// (f0): the mean of eight fade-outs, four in job `20261215-0608-cl_ql_fade` and four in
+/// `20261215-0328-cl_fade_rec`, fitted as for [`SHOW_FADE`] on 1 minus the opacity. Fit: delay
+/// 0.027 s, ramp 0.075 s, rounded to 1 ms; per-frame residual at most 0.007 (frames 2 and 6).
+/// Twelve fade cycles in the two jobs (four shows, eight hides), all at 60 fps; the 30 fps run
+/// (pending) decides the fixed-time reading.
 ///
 /// (c) Assumption, unmeasured: a crosshair that returns during a hide, or leaves during a show,
 /// turns the ramp from the current opacity with no new delay; the original was captured only
 /// through uninterrupted cycles.
 pub(super) const HIDE_FADE: FadeTiming = FadeTiming {
-    delay: 2.0 * MEASURED_FRAME_SECONDS,
-    ramp: 5.0 * MEASURED_FRAME_SECONDS,
+    delay: 0.027,
+    ramp: 0.075,
 };
 
 /// The quick-loot widget's text items, rebuilt only when the list's revision, its window or the
@@ -1997,7 +1993,12 @@ pub(super) mod tests {
         assert_eq!(widget.items(), []);
     }
 
-    const FRAME: f32 = MEASURED_FRAME_SECONDS;
+    const FRAME: f32 = 1.0 / 60.0;
+
+    /// The opacity of a fade in at `t` seconds after its target changed from settled.
+    fn fade_in_at(timing: FadeTiming, t: f32) -> f32 {
+        ((t - timing.delay) / timing.ramp).clamp(0.0, 1.0)
+    }
 
     /// The most opaque quad the widget emits, which is its backdrop.
     fn backdrop_alpha(widget: &QuickContainerWidget) -> f32 {
@@ -2050,11 +2051,8 @@ pub(super) mod tests {
             step(&mut widget, Some(view(&full)), FRAME);
             sampled.push(drawn_opacity(&widget, full_look));
         }
-        let ramp = SHOW_FADE.ramp / FRAME;
-        let held = (SHOW_FADE.delay / FRAME) as usize;
         for (index, (text, quads)) in sampled.iter().enumerate() {
-            let frames_ramped = (index + 1).saturating_sub(held) as f32;
-            let expected = (frames_ramped / ramp).min(1.0);
+            let expected = fade_in_at(SHOW_FADE, (index + 1) as f32 * FRAME);
             assert!(
                 (text - expected).abs() < 0.01,
                 "text at frame {index}: {text}"
@@ -2064,7 +2062,6 @@ pub(super) mod tests {
                 "quads at frame {index}: {quads}"
             );
         }
-        assert_eq!(sampled[held - 1], (0.0, 0.0), "nothing during the delay");
         assert_eq!(sampled[7], (1.0, 1.0));
     }
 
@@ -2074,13 +2071,11 @@ pub(super) mod tests {
         let full_look = at_full(&view(&full));
         let mut widget = widget();
         update(&mut widget, Some(view(&full)));
-        let held = (HIDE_FADE.delay / FRAME) as usize;
-        let ramp = HIDE_FADE.ramp / FRAME;
-        let gone_at = ((HIDE_FADE.delay + HIDE_FADE.ramp) / FRAME).round() as usize;
+        let gone_at = ((HIDE_FADE.delay + HIDE_FADE.ramp) / FRAME).ceil() as usize;
         for frame in 1..gone_at {
             step(&mut widget, None, FRAME);
             let (text, quads) = drawn_opacity(&widget, full_look);
-            let expected = (1.0 - (frame as f32 - held as f32) / ramp).clamp(0.0, 1.0);
+            let expected = 1.0 - fade_in_at(HIDE_FADE, frame as f32 * FRAME);
             assert!(
                 (text - expected).abs() < 0.01,
                 "text at frame {frame}: {text}"
