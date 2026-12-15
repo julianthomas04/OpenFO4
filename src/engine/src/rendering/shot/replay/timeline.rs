@@ -244,6 +244,8 @@ impl Validation {
 
 /// Reads a timeline from its text.
 pub fn parse_timeline(text: &str) -> Result<Timeline, TimelineError> {
+    // Windows editors and shells write a byte order mark in front of UTF-8 text.
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let mut lines = text
         .lines()
         .enumerate()
@@ -634,6 +636,22 @@ mod tests {
         assert_eq!(
             problem_of("0 jump").1,
             LineProblem::UnknownEvent("jump".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_timeline_saved_with_windows_line_ends_and_a_byte_order_mark_reads_the_same() {
+        let unix = "openfo4-input-timeline 1\n0 key KeyW down # go\n1 key KeyW up\n2 end\n";
+        let windows = format!("\u{feff}{}", unix.replace('\n', "\r\n"));
+        assert_eq!(parse_timeline(&windows), parse_timeline(unix));
+        assert!(parse_timeline(unix).is_ok());
+    }
+
+    #[test]
+    fn a_comment_only_body_is_a_timeline_without_end() {
+        assert_eq!(
+            timeline("# nothing\n\n   # more"),
+            Err(TimelineError::MissingEnd)
         );
     }
 
