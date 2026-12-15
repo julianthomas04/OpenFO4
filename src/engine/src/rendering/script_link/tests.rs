@@ -3944,3 +3944,84 @@ mod quest_events {
         );
     }
 }
+
+
+mod attack_binding_c {
+    //! Defects found by attacking the quest binding.
+
+    use super::quest_seam::{install, quest, with_stage};
+    use super::*;
+    use crate::assets::db::conditions::{Comparand, CompareOp};
+    use crate::assets::db::quests::LogEntry;
+    use crate::assets::db::scripts::QuestAttachment;
+    use crate::conditions::GET_VM_QUEST_VARIABLE;
+    use crate::conditions::test_support::{condition, record_param, text_param, with_params};
+    use crate::rendering::new_game::begin_when_ready;
+    use crate::rendering::script_link::QuestScripts;
+    use crate::sim::QuestKey;
+
+    const QUEST: &str = "0A0001:Test.esm";
+    const STAGE: u16 = 10;
+    const COUNT: i32 = 3;
+
+    /// A start-game quest whose start-up stage shows its entry only while the quest's script
+    /// variable `count` is [`COUNT`], and whose script sets `count` in `OnInit`.
+    fn quest_whose_oninit_sets_the_variable() -> Linked {
+        let mut start_quest = with_stage(quest(QUEST), STAGE);
+        start_quest.flags = 0x1;
+        let stage = start_quest.stages.get_mut(&STAGE).unwrap();
+        stage.flags = 0x2;
+        stage.log_entries.push(LogEntry {
+            row_id: 1,
+            index: 0,
+            flags: 0,
+            text: None,
+            next_quest: None,
+            conditions: vec![with_params(
+                condition(
+                    GET_VM_QUEST_VARIABLE,
+                    CompareOp::Equal,
+                    Comparand::Value(COUNT as f32),
+                ),
+                record_param(QUEST),
+                text_param("count"),
+            )],
+        });
+        let counting = script("Counting")
+            .parent("Quest")
+            .variable("count", "Int", int(0))
+            .function(func("OnInit").op(Opcode::Assign, [id("count"), int(COUNT)]));
+        let link = ScriptLink::new(
+            base_types().add(counting).source(),
+            Box::new(ScriptedRandom::silent()),
+            enables(),
+            Duration::from_millis(1),
+        )
+        .with_quest_scripts(QuestScripts::from_attachments(vec![QuestAttachment {
+            owner: QUEST.to_owned(),
+            kind: "quest".to_owned(),
+            alias_id: None,
+            script: "Counting".to_owned(),
+            properties: Vec::new(),
+        }]));
+        let mut linked = started(link);
+        install(&mut linked.sim, vec![start_quest]);
+        linked
+    }
+
+    /// Vanilla initialises a quest's scripts (`OnInit`) before the quest starts; here the new
+    /// game begins the moment the pass is done, even when the frame's budget ended before the
+    /// `OnInit` ran.
+    #[test]
+    fn the_new_game_reads_variables_after_the_oninit_of_the_attached_scripts_ran() {
+        let mut link = quest_whose_oninit_sets_the_variable();
+        let mut pending = true;
+
+        link.tick_with_budget(0.0, &mut AttachesOnly);
+        begin_when_ready(&mut pending, &link.link, link.vm.as_ref(), &mut link.sim);
+
+        let view = link.sim.quest_state(&QuestKey::new(QUEST)).expect("quest");
+        assert!(!pending);
+        assert_eq!(view.shown_entries.get(&STAGE), Some(&0));
+    }
+}
