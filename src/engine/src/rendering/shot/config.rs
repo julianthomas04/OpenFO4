@@ -521,6 +521,21 @@ mod tests {
     }
 
     #[test]
+    fn the_hud_can_be_kept_in_a_replay() {
+        let env = ShotEnv {
+            hud: Some("1".to_owned()),
+            ..replay("walk.timeline")
+        };
+        let config = ShotConfig::parse(env).unwrap().unwrap();
+        assert!(config.hud);
+        assert_eq!(
+            config.replay.map(|replay| replay.input),
+            Some(PathBuf::from("walk.timeline"))
+        );
+        assert!(config.first_person);
+    }
+
+    #[test]
     fn an_input_timeline_makes_a_first_person_replay_into_a_folder() {
         let config = ShotConfig::parse(replay("walk.timeline")).unwrap().unwrap();
         assert_eq!(config.path, PathBuf::from("out/run"));
