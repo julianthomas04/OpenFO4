@@ -52,7 +52,7 @@ pub(crate) use budget::update_budget;
 const ON_ACTIVATE: &str = "OnActivate";
 use host::ScriptWorld;
 pub(super) use panel::scripts_section;
-use quest_events::{MIN_TRANSLATED_PER_FRAME, QuestEvents, StageFragments};
+use quest_events::{Holder, MIN_TRANSLATED_PER_FRAME, QuestEvents, StageFragments};
 use quest_scripts::QuestAttachPass;
 pub(crate) use quest_scripts::QuestScripts;
 use quests::{QuestSeam, resolve_properties};
@@ -207,15 +207,15 @@ enum Lane {
 }
 
 /// Who hears a posted event besides the scripts of the form it names.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum Route {
     /// The scripts of the form only.
     Direct,
-    /// The scripts of the form, then those of the aliases holding it when the event is served.
-    Held,
-    /// The scripts of the aliases holding the form when the event is served; the form has none
-    /// attached.
-    HeldOnly,
+    /// The scripts of the form, then those of the aliases that held it when the event was posted
+    /// or hold it when the event is served.
+    Held(Vec<Holder>),
+    /// The scripts of those aliases only; the form has none attached.
+    HeldOnly(Vec<Holder>),
 }
 
 /// Work for the machine, in the order the engine asked for it.
@@ -650,14 +650,15 @@ impl ScriptLink {
         if attached {
             self.promote(key);
         }
+        let holders = self.quest_events.holders_of(key).to_vec();
         self.queue.push_back(Work::Post {
             event,
             key: key.to_owned(),
             args,
             route: if attached {
-                Route::Held
+                Route::Held(holders)
             } else {
-                Route::HeldOnly
+                Route::HeldOnly(holders)
             },
         });
     }
@@ -983,13 +984,13 @@ impl ScriptLink {
                 args,
                 route,
             } => {
-                if route != Route::HeldOnly {
+                if !matches!(route, Route::HeldOnly(_)) {
                     let values = self.values(vm, &args);
                     tracing::debug!(target: LOG_TARGET, "event {event} -> {key}");
                     vm.post_event(event, &identity(&key), &values);
                 }
-                if route != Route::Direct {
-                    self.forward_to_holders(event, &key, &args);
+                if let Route::Held(posted) | Route::HeldOnly(posted) = route {
+                    self.forward_to_holders(event, &key, &args, posted);
                 }
             }
             Work::Reset { quest, objects } => {
@@ -1015,11 +1016,24 @@ impl ScriptLink {
         }
     }
 
-    /// Queues `event` of the reference `key` for the aliases holding it, behind the work queued
-    /// so far: an alias filled in the same frame hears its `OnAliasInit` first. A collection
-    /// alias hears it with the reference as the sender in front of the arguments.
-    fn forward_to_holders(&mut self, event: &'static str, key: &str, args: &[EventArg]) {
+    /// Queues `event` of the reference `key` for the aliases that held it when it was posted and
+    /// those holding it now, behind the work queued so far: an alias filled in the same frame
+    /// hears its `OnAliasInit` first, and one cleared since still hears an event posted while it
+    /// held the reference, as it heard no `OnAliasShutdown` before it. A collection alias hears
+    /// it with the reference as the sender in front of the arguments.
+    fn forward_to_holders(
+        &mut self,
+        event: &'static str,
+        key: &str,
+        args: &[EventArg],
+        mut holders: Vec<Holder>,
+    ) {
         for holder in self.quest_events.holders_of(key) {
+            if !holders.contains(holder) {
+                holders.push(holder.clone());
+            }
+        }
+        for holder in holders {
             let mut alias_args = args.to_vec();
             if holder.kind == AliasKind::Collection {
                 alias_args.insert(0, EventArg::Form(key.to_owned()));

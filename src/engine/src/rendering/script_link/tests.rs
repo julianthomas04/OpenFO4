@@ -4166,6 +4166,21 @@ mod quest_events {
         }
 
         #[test]
+        fn an_event_posted_while_an_alias_held_the_reference_reaches_it_though_it_is_cleared_before_the_serve()
+         {
+            let mut link = started_quest();
+            link.sim
+                .ref_alias_force_ref_to(&alias(REFERENCE_ALIAS), &reference("R"))
+                .unwrap();
+            run(&mut link);
+
+            link.activate("R", Some(&player_form().identity));
+            link.sim.ref_alias_clear(&alias(REFERENCE_ALIAS)).unwrap();
+
+            assert_eq!(texts(&mut link), [message("alias activated")]);
+        }
+
+        #[test]
         fn a_reset_waits_for_a_waiting_shutdown_to_finish() {
             let shutdown = script("Waiter")
                 .parent("Quest")
