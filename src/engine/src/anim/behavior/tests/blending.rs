@@ -611,6 +611,6 @@ fn the_reference_pose_in_a_transition_covers_its_share_of_the_joint() {
     let transition_arm = REST_X + (8.0 - REST_X) * 0.25;
     assert_close(
         arm_x(&tick_event(&mut instance, 0.1, "Go")),
-        (transition_arm + 3.0) / 2.0,
+        f32::midpoint(transition_arm, 3.0),
     );
 }
