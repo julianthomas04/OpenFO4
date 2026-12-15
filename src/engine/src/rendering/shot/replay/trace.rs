@@ -132,10 +132,16 @@ const CAMERA: TraceColumns = TraceColumns {
         row.number(state.camera_controller.yaw().to_degrees());
         row.number(state.camera_controller.pitch().to_degrees());
         row.number(state.camera.fovy);
-        let half_y = (state.camera.fovy.to_radians() / 2.0).tan();
-        row.number((2.0 * (half_y * state.camera.aspect).atan()).to_degrees());
+        row.number(horizontal_fov_deg(state.camera.fovy, state.camera.aspect));
     },
 };
+
+/// The horizontal field of view, degrees, of a vertical one of `fov_y_deg` at `aspect` (width
+/// over height).
+fn horizontal_fov_deg(fov_y_deg: f32, aspect: f32) -> f32 {
+    let half_y = (fov_y_deg.to_radians() / 2.0).tan();
+    (2.0 * (half_y * aspect).atan()).to_degrees()
+}
 
 /// The player body's engine-space velocity.
 const PLAYER: TraceColumns = TraceColumns {
@@ -174,6 +180,44 @@ mod tests {
                 names: &["a", "b"],
                 got: 1
             })
+        );
+    }
+
+    #[test]
+    fn a_group_that_fills_more_values_than_it_names_is_an_error() {
+        const LONG: TraceColumns<Vec3> = TraceColumns {
+            names: &["only"],
+            read: |position, row| row.vec3(*position),
+        };
+        assert_eq!(
+            read_groups(&[LONG], &Vec3::ZERO),
+            Err(TraceShapeError {
+                names: &["only"],
+                got: 3
+            })
+        );
+    }
+
+    #[test]
+    fn the_horizontal_field_of_view_follows_the_aspect() {
+        assert!((horizontal_fov_deg(75.0, 1.0) - 75.0).abs() < 1e-3);
+        let narrow = 1.0 / 3.0_f32.sqrt();
+        assert!((horizontal_fov_deg(90.0, narrow) - 60.0).abs() < 1e-3);
+        assert!(horizontal_fov_deg(60.0, 16.0 / 9.0) > 90.0);
+    }
+
+    #[test]
+    fn missing_and_optional_values_leave_an_empty_field() {
+        let mut row = TraceRow::default();
+        row.optional_number(Some(2.0));
+        row.optional_number(None);
+        row.missing();
+        row.quat(Quat::IDENTITY);
+        assert_eq!(
+            row.values,
+            [
+                "2.000000", "", "", "0.000000", "0.000000", "0.000000", "1.000000"
+            ]
         );
     }
 
