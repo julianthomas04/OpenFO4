@@ -31,6 +31,7 @@ pub mod menu;
 mod mirror;
 pub mod mouse_look;
 pub mod npc_body;
+pub mod npc_capsule;
 mod physics;
 pub mod pipboy;
 mod player;
