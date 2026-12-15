@@ -113,14 +113,15 @@ pub struct QuestWorldRows {
 }
 
 /// The references a fill can find or a quest names: persistent references, placed actors, and
-/// the references the location lists, the reference types and the forced aliases name. The rest
-/// of the world's references exist only in loaded cells.
+/// the references the location lists, the reference types, the forced aliases name and, when the
+/// table exists, the references that link to another one: a near-alias fill asks each of them for
+/// its reference types. The rest of the world's references exist only in loaded cells.
 const REFERENCES_QUERY: &str = "SELECT form_key, base_object, cell_form_key, is_persistent, \
      initially_hidden, {record_flags}, position_x, position_y, position_z FROM placed_objects \
      WHERE is_persistent = 1 OR object_type LIKE 'PlacedNpc%' \
      OR form_key IN (SELECT ref FROM location_ref_entries WHERE ref IS NOT NULL) \
      OR form_key IN (SELECT ref FROM placed_location_ref_types) \
-     OR form_key IN (SELECT forced_ref FROM quest_aliases WHERE forced_ref IS NOT NULL) \
+     OR form_key IN (SELECT forced_ref FROM quest_aliases WHERE forced_ref IS NOT NULL){linkers} \
      ORDER BY form_key";
 
 impl QuestWorldRows {
@@ -165,9 +166,16 @@ fn load_references(conn: &Connection, schema: DbSchema) -> anyhow::Result<Vec<Pl
     } else {
         "NULL"
     };
+    let linkers = if schema.placed_linked_refs_table_present {
+        " OR form_key IN (SELECT ref FROM placed_linked_refs)"
+    } else {
+        ""
+    };
     let rows = collect_rows(
         conn,
-        &REFERENCES_QUERY.replace("{record_flags}", record_flags),
+        &REFERENCES_QUERY
+            .replace("{record_flags}", record_flags)
+            .replace("{linkers}", linkers),
         |row| {
             Ok((
                 row.get::<_, String>(0)?,
@@ -485,6 +493,27 @@ mod tests {
         let persistent = &world.references[0];
         assert!(persistent.persistent && persistent.initially_hidden);
         assert_eq!(persistent.position, [1.0, 2.0, 3.0]);
+    }
+
+    #[test]
+    fn a_reference_that_links_to_another_is_loaded_with_the_link_table_and_not_without() {
+        let placed = "INSERT INTO placed_objects (form_key, cell_form_key, base_object, object_type, is_persistent,
+                    position_x, position_y, position_z, rotation_x, rotation_y, rotation_z, initially_hidden)
+             VALUES ('01:T.esm', 'C1:T.esm', 'B1:T.esm', 'PlacedObject', 0, 0, 0, 0, 0, 0, 0, 0),
+                    ('02:T.esm', 'C1:T.esm', 'B1:T.esm', 'PlacedObject', 0, 0, 0, 0, 0, 0, 0, 0);";
+        let links = "CREATE TABLE placed_linked_refs (ref TEXT NOT NULL, ord INTEGER NOT NULL, keyword TEXT,
+                 target TEXT NOT NULL, PRIMARY KEY (ref, ord));
+             INSERT INTO placed_linked_refs VALUES ('01:T.esm', 0, 'KW:T.esm', '02:T.esm');";
+        let keys = |world: QuestWorldRows| -> Vec<String> {
+            world
+                .references
+                .into_iter()
+                .map(|reference| reference.form_key)
+                .collect()
+        };
+
+        assert_eq!(keys(rows(&format!("{placed}{links}"))), ["01:T.esm"]);
+        assert_eq!(keys(rows(placed)), Vec::<String>::new());
     }
 
     #[test]

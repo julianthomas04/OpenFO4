@@ -275,15 +275,17 @@ impl QuestSystem {
         let state = self.state_mut(key);
         state.run = RunState::Stopped;
         state.unfilled_optional.clear();
-        if !rules::created_reference_survives_stop() {
-            self.delete_unheld_created(world);
-        }
+        self.sweep_created(world);
         self.sink.script(QuestEvent::Stopped { quest: key.clone() });
     }
 
     /// Deletes every created reference whose quest is not running and that no alias holds. A
-    /// reference another quest held past its owner's stop goes when its last holder stops.
-    fn delete_unheld_created(&self, world: &WorldInputs<'_>) {
+    /// reference another quest held past its owner's stop goes when its last holder lets go: on
+    /// the holder's stop or when the holding alias is cleared or refilled.
+    pub(crate) fn sweep_created(&self, world: &WorldInputs<'_>) {
+        if rules::created_reference_survives_stop() {
+            return;
+        }
         let created = world.world.created();
         for reference in created.all() {
             let owner_running = self

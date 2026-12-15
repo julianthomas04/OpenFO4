@@ -438,6 +438,12 @@ impl SimWorld {
         self.quests.alias_record(alias).map(|_| ())
     }
 
+    /// A reference an alias let go of is deleted when its owner no longer runs and no other
+    /// alias holds it.
+    fn sweep_created_references(&self) {
+        self.quests.sweep_created(&world!(self));
+    }
+
     // Reference alias.
 
     pub fn ref_alias_get_reference(
@@ -452,11 +458,15 @@ impl SimWorld {
         alias: &AliasKey,
         reference: &ScriptRef,
     ) -> Result<(), AliasError> {
-        self.quests.force_ref_to(alias, reference)
+        self.quests.force_ref_to(alias, reference)?;
+        self.sweep_created_references();
+        Ok(())
     }
 
     pub fn ref_alias_clear(&mut self, alias: &AliasKey) -> Result<(), AliasError> {
-        self.quests.clear_reference(alias)
+        self.quests.clear_reference(alias)?;
+        self.sweep_created_references();
+        Ok(())
     }
 
     pub fn ref_alias_apply_to_ref(
@@ -528,11 +538,15 @@ impl SimWorld {
         alias: &AliasKey,
         reference: &RefKey,
     ) -> Result<(), AliasError> {
-        self.quests.collection_remove(alias, reference)
+        self.quests.collection_remove(alias, reference)?;
+        self.sweep_created_references();
+        Ok(())
     }
 
     pub fn collection_remove_all(&mut self, alias: &AliasKey) -> Result<(), AliasError> {
-        self.quests.collection_remove_all(alias)
+        self.quests.collection_remove_all(alias)?;
+        self.sweep_created_references();
+        Ok(())
     }
 
     // Globals.

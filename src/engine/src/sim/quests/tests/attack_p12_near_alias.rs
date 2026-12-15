@@ -403,6 +403,24 @@ fn a_reference_held_across_a_reset_of_its_owner_is_deleted_with_its_last_holder_
 }
 
 #[test]
+fn a_created_reference_goes_when_its_last_holder_lets_go_after_the_owner_stopped() {
+    let mut harness = Harness::with_data(
+        creating_with_holder(),
+        world(&[R1], Vec::new(), &[]),
+        RefTypes::default(),
+    );
+    harness.start(Q1).unwrap();
+    harness.start(Q2).unwrap();
+    harness.stop(Q1);
+    assert_eq!(created_keys(&harness), [RefKey::new(FIRST)]);
+
+    harness.system.clear_reference(&ak(Q2, 1)).unwrap();
+    harness.run(|system, world, _| system.sweep_created(world));
+
+    assert_eq!(created_keys(&harness), []);
+}
+
+#[test]
 fn stopping_an_unrelated_quest_keeps_the_references_of_a_running_owner() {
     let mut harness = Harness::with_data(
         creating_with_holder(),

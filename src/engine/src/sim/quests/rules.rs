@@ -392,7 +392,10 @@ pub(crate) enum LinkDirection {
 /// condition "`IsLinkedTo` the near alias" run on the candidate, and in `placed_linked_refs` the
 /// targets of keyword `02E006` (the Workshop references) never link back to their sources, so
 /// following the near reference's own links would find nothing for them. `LinkedRef` is read from
-/// its name alone: no data condition separates it. An unnamed type has no reading.
+/// its name and one data check: quest 047917 aliases 40 and 90 (near forced ref 05674C) carry
+/// `HasRefType` 24592E, which one forward link target holds and no source holds, so only the
+/// forward reading can fill them. Still to measure: the order among several candidates. An
+/// unnamed type has no reading.
 pub(crate) fn near_alias_link_direction(near_type: Option<u32>) -> Option<LinkDirection> {
     match near_type? {
         0 => Some(LinkDirection::FromSources),
