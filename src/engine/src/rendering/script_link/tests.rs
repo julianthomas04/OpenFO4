@@ -500,6 +500,16 @@ fn a_door_still_in_motion_sends_no_event() {
 }
 
 #[test]
+fn a_door_disabled_while_it_moved_hears_nothing_when_it_settles() {
+    let mut link = door_link();
+
+    link.world.set_enabled("D", false);
+    link.door_settled("D", DoorState::Open, None);
+
+    assert_eq!(run(&mut link), []);
+}
+
+#[test]
 fn a_door_without_a_handler_for_the_event_and_a_reference_without_scripts_get_none() {
     let mut link = link_with(base_types().add(lever()));
     load(&mut link, &cell(&["D", "PLAIN"], &[("D", "Lever")]));
