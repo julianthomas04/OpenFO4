@@ -243,6 +243,10 @@ fn has_keyword_collection(cap: Option<u32>) -> Quest {
     )
 }
 
+/// Changed by the engine decision of commit fb617df7: a collection skips a candidate whose
+/// conditions cannot be answered. Evidence: vanilla filled the `Workshops` collection of
+/// `WorkshopParent` with 37 references (job 20261215-0054-quests_core_rerun), while the old abort
+/// let one unanswerable candidate, the player, empty the whole collection.
 #[test]
 fn a_collection_skips_a_candidate_that_cannot_be_answered_and_goes_on() {
     let world = || keyword_world_of(&[(R1, NPC), (R2, OTHER_NPC), (R3, NPC)]);
@@ -303,6 +307,25 @@ fn a_location_collection_searches_the_location_before_its_children_and_the_cap_t
 
     assert_eq!(all, objects(&[M2, M1]));
     assert_eq!(first, objects(&[M2]));
+}
+
+/// The skip holds for every collection fill type, here a location alias reference: the same
+/// engine decision of commit fb617df7, evidence as above.
+#[test]
+fn a_location_collection_skips_a_marker_whose_condition_cannot_be_answered() {
+    const GET_VALUE: u16 = 14;
+    let record = with_conditions(
+        marker_collection(None),
+        2,
+        vec![condition(
+            GET_VALUE,
+            CompareOp::Equal,
+            Comparand::Value(1.0),
+        )],
+    );
+    let world = marker_world(vec![(L1, vec![marker_entry(0, M1), marker_entry(1, M2)])]);
+
+    assert_eq!(decide(record, world, 2), objects(&[]));
 }
 
 #[test]
@@ -506,6 +529,10 @@ fn a_reference_in_no_location_fails_a_location_keyword_condition_and_leaves_the_
     );
 }
 
+/// Changed by the engine decision of commit fb617df7: a collection skips a candidate whose
+/// conditions cannot be answered. Evidence: vanilla filled the `Workshops` collection of
+/// `WorkshopParent` with 37 references (job 20261215-0054-quests_core_rerun), while the old abort
+/// let one unanswerable candidate, the player, empty the whole collection.
 #[test]
 fn the_workshops_shape_skips_the_keyword_of_a_non_npc_base_it_cannot_answer() {
     let has_keyword = with_params(

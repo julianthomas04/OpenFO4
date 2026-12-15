@@ -129,7 +129,7 @@ differently:
 - A single-reference fill takes the first passing candidate, so an unanswered
   candidate that could pass may be the one vanilla takes. The fill stops and
   fails as a condition that could not be answered.
-- A conditions-filled collection takes every passing candidate, so an
+- A collection, whatever its fill type, takes every passing candidate, so an
   unanswered candidate only leaves a gap. The fill skips it, goes on, and logs
   how many it skipped at debug level. This is an engine choice for facts the
   simulation does not know, not a vanilla measurement.

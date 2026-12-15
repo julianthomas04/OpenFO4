@@ -698,12 +698,11 @@ impl Fill<'_> {
     }
 
     /// The candidates, in the given order, that may fill the alias and pass its conditions, up to
-    /// the limit. A candidate whose conditions cannot be answered, and could pass with an answer,
-    /// ends the scan unanswered, because the first passing candidate is taken and an unknown
-    /// earlier one could be it. A scan that takes every passing candidate (`skip_unanswered`)
-    /// skips such a candidate instead: it is no member and no reason to stop, because a
-    /// collection lists every passing candidate and an unknown one only leaves a gap. That is an engine choice for facts the
-    /// simulation does not know, not a vanilla measurement; the skipped count is logged once.
+    /// the limit. A candidate whose conditions cannot be answered ends the scan unanswered, since
+    /// the first passing candidate is taken and it may be the one. A collection scan
+    /// (`skip_unanswered`) skips it instead, because a collection lists every passing candidate
+    /// and an unknown one only leaves a gap. That is an engine choice, not a vanilla measurement;
+    /// the skipped count is logged once.
     fn scan<C>(
         &self,
         candidates: Vec<C>,
@@ -764,18 +763,13 @@ impl Fill<'_> {
             limit,
             skip_reused: true,
             check_state: true,
-            skip_unanswered: false,
+            skip_unanswered: true,
         };
         let members = match &self.alias.fill {
             AliasFill::None => return FillOutcome::Empty,
-            AliasFill::Conditions => {
-                let every_known_member = Take {
-                    skip_unanswered: true,
-                    ..search
-                };
-                self.reference_candidates()
-                    .and_then(|candidates| self.members_of(candidates, every_known_member))
-            }
+            AliasFill::Conditions => self
+                .reference_candidates()
+                .and_then(|candidates| self.members_of(candidates, search)),
             AliasFill::LocationAliasRef {
                 location_alias,
                 keyword,
@@ -868,7 +862,7 @@ impl Fill<'_> {
             limit,
             skip_reused: false,
             check_state: rules::external_fill_checks_state(),
-            skip_unanswered: false,
+            skip_unanswered: true,
         };
         self.scan(
             candidates,
@@ -914,7 +908,8 @@ struct Take {
     skip_reused: bool,
     /// Skip a reference the alias may not hold by its state and reservation.
     check_state: bool,
-    /// Skip a candidate whose conditions cannot be answered, instead of ending the scan.
+    /// Skip a candidate whose conditions cannot be answered, instead of ending the scan: every
+    /// collection fill does, a single-reference fill does not.
     skip_unanswered: bool,
 }
 

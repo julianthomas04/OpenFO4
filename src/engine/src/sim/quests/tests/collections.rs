@@ -265,6 +265,10 @@ fn an_external_collection_takes_every_reference_the_source_collection_holds() {
     assert_eq!(after, filled_collection(&[R1]));
 }
 
+/// Changed by the engine decision of commit fb617df7: a collection skips a candidate whose
+/// conditions cannot be answered. Evidence: vanilla filled the `Workshops` collection of
+/// `WorkshopParent` with 37 references (job 20261215-0054-quests_core_rerun), while the old abort
+/// let one unanswerable candidate, the player, empty the whole collection.
 #[test]
 fn a_collection_whose_condition_cannot_be_answered_for_any_candidate_fills_empty() {
     const GET_VALUE: u16 = 14;

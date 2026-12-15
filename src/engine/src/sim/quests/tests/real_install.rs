@@ -495,9 +495,10 @@ fn a_new_game_on_the_real_catalog_reports_the_near_alias_outcomes() {
 /// The fill keeps a workbench by `LocationHasKeyword(LocTypeWorkshopSettlement)` on the reference
 /// and `HasKeyword(WorkshopKeyword)` on its base. The workbenches' locations come only from
 /// location static lists, which the engine does not read for a reference's location, so the
-/// location condition reads false for them.
+/// location condition reads false for them. Reading the static lists as the location would find
+/// 29 of the 37 and leave 8 unexplained; the engine uses neither.
 #[test]
-#[ignore = "the workbench references' locations come only from location static lists, which the engine does not use for a reference's location"]
+#[ignore = "reading the location static lists as the location would find 29 of the 37 and leave 8 unexplained; the engine uses neither"]
 fn a_new_game_on_the_real_catalog_fills_the_workshops_collection_with_37_references() {
     let real = RealWorld::load();
     let catalog = Arc::clone(&real.catalog);
@@ -523,8 +524,8 @@ fn a_new_game_on_the_real_catalog_fills_the_workshops_collection_with_37_referen
     };
     assert_eq!(
         members, 37,
-        "Workshops holds {members} references; the workbench references' locations come only from \
-         location static lists, which the engine does not use for a reference's location; \
+        "Workshops holds {members} references; reading the location static lists as the location \
+         would find 29 of the 37 and leave 8 unexplained; the engine uses neither; \
          WorkshopParent start: {blocked:?}"
     );
 }
