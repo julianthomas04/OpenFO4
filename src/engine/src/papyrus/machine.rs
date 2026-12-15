@@ -432,7 +432,7 @@ impl Machine {
                 tracing::debug!(
                     target: super::LOG_TARGET,
                     script = %class.name,
-                    "papyrus: the property {name} names a quest alias, which this version does not have; it holds None"
+                    "papyrus: the property {name} names a quest alias the host did not resolve; it holds None"
                 );
             }
             let value = properties::to_value(

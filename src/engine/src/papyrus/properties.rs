@@ -185,7 +185,8 @@ fn shape(path: &str, problem: &str) -> PropertyError {
 }
 
 impl PropertyValue {
-    /// Whether the value is or holds a quest alias, which [`to_value`] turns into None.
+    /// Whether the value is or holds a quest alias, which [`to_value`] turns into None: the host
+    /// resolves the aliases it knows before it attaches.
     pub(crate) fn names_alias(&self) -> bool {
         match self {
             Self::Object { alias, .. } => alias.is_some(),
@@ -199,8 +200,9 @@ impl PropertyValue {
 /// A property value as a script value of the declared type. Objects become forms looked up by
 /// key (an unknown key gets a form the host has not reported); scalars are cast to the type.
 ///
-/// ASSUMED (scope): an alias becomes None; the machine has no quest aliases yet, and the quest
-/// form the value names is not the alias.
+/// An alias value that reaches here is one the host could not resolve to an alias form (it
+/// resolves the others before attaching): it becomes None, as the
+/// quest form the value names is not the alias.
 pub(crate) fn to_value(
     input: &PropertyValue,
     ty: &TypeRef,

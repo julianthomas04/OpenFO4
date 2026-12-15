@@ -6,7 +6,8 @@ use std::fmt::Display;
 
 use super::identity;
 use crate::papyrus::{
-    HostForm, HostIdentity, QuestHost, QuestHostError, QuestResult, VariableReader,
+    HostForm, HostIdentity, PropertyInput, PropertyValue, QuestHost, QuestHostError, QuestResult,
+    ScriptVm, VariableReader,
 };
 use crate::sim::{
     AliasKey, AliasKind, LocationKey, QuestKey, RefKey, RefScriptType, ResetOutcome, ScriptContext,
@@ -34,6 +35,50 @@ pub(super) fn object_form(object: &ScriptObject) -> HostForm {
     HostForm {
         identity: identity(&object.host_key()),
         native_type: native_type_of_object(object).to_owned(),
+    }
+}
+
+/// The property values with every quest and alias they name resolved through the quest system.
+/// The machine knows a form by its key, so a value naming alias 3 of a quest becomes the form
+/// `<quest>#alias3`, registered with the native type its kind gives (the quest itself as a
+/// `Quest`). A value the quest system does not know (any other form, an alias of no known quest)
+/// stays as it is; the machine makes a remaining alias value None.
+pub(super) fn resolve_properties(
+    vm: &mut ScriptVm,
+    sim: &SimWorld,
+    properties: &[PropertyInput],
+) -> Vec<PropertyInput> {
+    properties
+        .iter()
+        .map(|property| PropertyInput {
+            name: property.name.clone(),
+            value: resolve_value(vm, sim, &property.value),
+        })
+        .collect()
+}
+
+fn resolve_value(vm: &mut ScriptVm, sim: &SimWorld, value: &PropertyValue) -> PropertyValue {
+    match value {
+        PropertyValue::Object { form, alias } => match sim.quest_resolve_object(form, *alias) {
+            Ok(object) => {
+                vm.register_form(&object_form(&object));
+                PropertyValue::Object {
+                    form: object.host_key(),
+                    alias: None,
+                }
+            }
+            Err(_) => value.clone(),
+        },
+        PropertyValue::Array(items) => PropertyValue::Array(
+            items
+                .iter()
+                .map(|item| resolve_value(vm, sim, item))
+                .collect(),
+        ),
+        PropertyValue::Struct(members) => {
+            PropertyValue::Struct(resolve_properties(vm, sim, members))
+        }
+        other => other.clone(),
     }
 }
 

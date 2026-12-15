@@ -10,7 +10,7 @@ use crate::assets::db::collision_layers::PlayerCollisionLayers;
 use crate::assets::db::placed_objects::PlacedObject;
 use crate::assets::db::scripts::{AttachedScript, EnableChildren, LinkedRef, ScriptOwner};
 use crate::assets::script_files::{
-    InstalledScripts, REFERENCE_SCRIPTS, SCRIPT_REACH, ScriptPrefetch,
+    InstalledScripts, QUEST_SCRIPTS, REFERENCE_SCRIPTS, SCRIPT_REACH, ScriptPrefetch,
 };
 use crate::papyrus::LOG_TARGET;
 use crate::rendering::trigger_volumes::{TriggerShapes, TriggerVolume};
@@ -181,10 +181,11 @@ impl ScriptData {
         }
     }
 
-    /// Reads the scripts every placed reference's scripts extend, and their parents, for the
-    /// machine to link when it starts instead of reading them on the frame thread.
+    /// Reads the scripts every placed reference's, quest's and alias's scripts extend, and their
+    /// parents, for the machine to link when it starts instead of reading them on the frame thread.
     pub(crate) fn read_reference_scripts_ahead(&self) {
-        self.prefetch.read_ahead(REFERENCE_SCRIPTS, 0);
+        self.prefetch
+            .read_ahead(REFERENCE_SCRIPTS.into_iter().chain(QUEST_SCRIPTS), 0);
     }
 
     /// Reads the enable-parent index into `enable_index`; a failed read leaves it empty and is

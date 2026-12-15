@@ -31,7 +31,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use crate::assets::script_files::{REFERENCE_SCRIPTS, SCRIPT_REACH};
+use crate::assets::script_files::{QUEST_SCRIPTS, REFERENCE_SCRIPTS, SCRIPT_REACH};
 use crate::papyrus::{
     Budget, HostForm, HostIdentity, LOG_TARGET, ScriptEffect, ScriptSource, ScriptVm, TimeBudget,
     Value, VmStats,
@@ -46,7 +46,7 @@ use crate::sim::SimWorld;
 pub(crate) use budget::update_budget;
 use host::ScriptWorld;
 pub(super) use panel::scripts_section;
-use quests::QuestSeam;
+use quests::{QuestSeam, resolve_properties};
 pub(super) use state_hooks::PickupGate;
 pub(crate) use variables::VmVariables;
 
@@ -88,7 +88,7 @@ pub(crate) struct ScriptSetup {
 impl ScriptSetup {
     pub(crate) fn start(self) -> ScriptVm {
         let mut vm = ScriptVm::with_boxed_source(self.source, self.random);
-        for name in REFERENCE_SCRIPTS {
+        for name in REFERENCE_SCRIPTS.into_iter().chain(QUEST_SCRIPTS) {
             if let Err(error) = vm.preload(name) {
                 tracing::warn!(target: LOG_TARGET, "the script {name} cannot be preloaded: {error}");
             }
@@ -115,7 +115,6 @@ struct HandOver {
     unhanded: HashSet<String>,
     /// The attaches queued so far.
     queued: usize,
-    alias_values: usize,
 }
 
 impl HandOver {
@@ -134,7 +133,6 @@ impl HandOver {
             next: 0,
             unhanded,
             queued: 0,
-            alias_values: 0,
         }
     }
 
@@ -154,12 +152,6 @@ impl HandOver {
 
     fn tally(&mut self, unattached: &[String]) {
         self.queued += unattached.len();
-        self.alias_values += unattached
-            .iter()
-            .flat_map(|key| &self.cell.scripts[key])
-            .flat_map(|script| &script.properties)
-            .filter(|property| property.value.names_alias())
-            .count();
     }
 }
 
@@ -339,17 +331,11 @@ impl ScriptLink {
             .map(|placement| placement.key.as_str())
             .filter(|key| cell.scripts.contains_key(*key))
             .collect();
-        let mut alias_values = 0;
         for key in &scripted {
             if self.world.state(key).is_some_and(|state| state.attached) {
                 self.promote(key);
                 continue;
             }
-            alias_values += cell.scripts[*key]
-                .iter()
-                .flat_map(|script| &script.properties)
-                .filter(|property| property.value.names_alias())
-                .count();
             self.world.mark_attached(key);
             self.forget_unhanded(key);
             self.queue.push_back(Work::Attach {
@@ -357,12 +343,6 @@ impl ScriptLink {
                 key: (*key).to_owned(),
                 prepared: false,
             });
-        }
-        if alias_values > 0 {
-            tracing::info!(
-                target: LOG_TARGET,
-                "a drawn cell attaches scripts with {alias_values} quest alias property values; aliases are not supported yet, those properties hold None"
-            );
         }
         for key in scripted {
             if self.world.is_enabled(key) {
@@ -563,9 +543,9 @@ impl ScriptLink {
             return Vec::new();
         };
         self.take_persistent();
-        self.feed(vm, budget, Lane::Foreground);
+        self.feed(vm, budget, Lane::Foreground, sim);
         let mut effects = vm.run_with_host(dt, budget, &self.world, &mut QuestSeam::new(sim));
-        if self.feed(vm, budget, Lane::Startup) {
+        if self.feed(vm, budget, Lane::Startup, sim) {
             effects.extend(vm.run_with_host(0.0, budget, &self.world, &mut QuestSeam::new(sim)));
         }
         self.count_startup_frame();
@@ -632,9 +612,8 @@ impl ScriptLink {
         }
         tracing::info!(
             target: LOG_TARGET,
-            "session start: {} persistent references with scripts queued ({} quest alias property values hold None; aliases are not supported yet)",
-            hand_over.queued,
-            hand_over.alias_values
+            "session start: {} persistent references with scripts queued",
+            hand_over.queued
         );
     }
 
@@ -719,7 +698,13 @@ impl ScriptLink {
     /// the second run cannot finish waits in the machine for the next frame's first run.
     ///
     /// Returns whether it handed any work over.
-    fn feed(&mut self, vm: &mut ScriptVm, budget: &mut dyn Budget, lane: Lane) -> bool {
+    fn feed(
+        &mut self,
+        vm: &mut ScriptVm,
+        budget: &mut dyn Budget,
+        lane: Lane,
+        sim: &SimWorld,
+    ) -> bool {
         let mut fed = false;
         while let Some(work) = self.lane(lane).pop_front() {
             match work {
@@ -738,7 +723,7 @@ impl ScriptLink {
                         self.lane(lane).push_front(work);
                         break;
                     }
-                    self.serve(vm, work);
+                    self.serve(vm, work, sim);
                     fed = true;
                 }
             }
@@ -746,11 +731,11 @@ impl ScriptLink {
         fed
     }
 
-    fn serve(&mut self, vm: &mut ScriptVm, work: Work) {
+    fn serve(&mut self, vm: &mut ScriptVm, work: Work, sim: &SimWorld) {
         match work {
             Work::Attach { cell, key, .. } => {
                 self.pending_startup.remove(&key);
-                self.attach(vm, &cell, &key);
+                self.attach(vm, &cell, &key, sim);
             }
             Work::Preload(name) => {
                 if let Err(error) = vm.preload(&name) {
@@ -792,11 +777,12 @@ impl ScriptLink {
         }
     }
 
-    fn attach(&self, vm: &mut ScriptVm, cell: &CellScripts, key: &str) {
+    fn attach(&self, vm: &mut ScriptVm, cell: &CellScripts, key: &str, sim: &SimWorld) {
         let form = self.world.host_form(key);
         vm.register_form(&form);
         for script in cell.scripts.get(key).into_iter().flatten() {
-            match vm.attach(&form, &script.name, &script.properties) {
+            let properties = resolve_properties(vm, sim, &script.properties);
+            match vm.attach(&form, &script.name, &properties) {
                 Ok(()) => tracing::debug!(target: LOG_TARGET, "attach {} to {key}", script.name),
                 Err(error) => tracing::warn!(target: LOG_TARGET, "on {key}: {error}"),
             }

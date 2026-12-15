@@ -1789,9 +1789,9 @@ fn scripts_read_ahead_behind_a_script_the_machine_knew_never_stop_later_read_ahe
 /// What the script data thread reads at start-up is all the machine reads when it starts.
 #[test]
 fn the_reference_base_types_read_ahead_at_start_up_leave_the_machine_start_nothing_to_read() {
-    use crate::assets::script_files::{REFERENCE_SCRIPTS, ScriptPrefetch};
+    use crate::assets::script_files::{QUEST_SCRIPTS, REFERENCE_SCRIPTS, ScriptPrefetch};
     let prefetch = Arc::new(ScriptPrefetch::new(base_types().source()));
-    prefetch.read_ahead(REFERENCE_SCRIPTS, 0);
+    prefetch.read_ahead(REFERENCE_SCRIPTS.into_iter().chain(QUEST_SCRIPTS), 0);
 
     let _link = started(ScriptLink::new(
         Arc::clone(&prefetch),
@@ -2986,7 +2986,7 @@ mod quest_seam {
 
     use super::*;
     use crate::assets::db::quests::{Alias, AliasFill, AliasKind, Quest, QuestCatalog, QuestStage};
-    use crate::papyrus::PropertyValue;
+    use crate::papyrus::{PropertyValue, ScriptVariable, VariableValue};
     use crate::sim::{AliasKey, QuestKey, RefKey, RefScriptType, RefTypes, ScriptRef};
 
     const QUEST: &str = "0A0001:Test.esm";
@@ -3181,5 +3181,133 @@ mod quest_seam {
             Ok(STAGE)
         );
         assert_eq!(link.stats().unwrap().errors, 2);
+    }
+
+    fn alias_value(name: &str, quest: &str, alias_id: i32) -> PropertyInput {
+        PropertyInput {
+            name: name.to_owned(),
+            value: PropertyValue::Object {
+                form: quest.to_owned(),
+                alias: Some(alias_id),
+            },
+        }
+    }
+
+    fn cell_with(script: &str, properties: Vec<PropertyInput>) -> Arc<CellScripts> {
+        Arc::new(CellScripts {
+            placements: vec![placement("R", true)],
+            scripts: HashMap::from([(
+                "R".to_owned(),
+                vec![AttachedScript {
+                    name: script.to_owned(),
+                    properties,
+                }],
+            )]),
+            ..CellScripts::default()
+        })
+    }
+
+    fn form_type(link: &Linked, key: &str) -> String {
+        let machine = link.vm.as_ref().unwrap().machine();
+        let form = machine
+            .world
+            .forms
+            .find(&super::super::identity(key))
+            .expect("a known form");
+        machine
+            .world
+            .forms
+            .get(form)
+            .known_type()
+            .expect("a known type")
+            .to_string()
+    }
+
+    #[test]
+    fn an_alias_valued_property_is_the_alias_object_the_script_can_call() {
+        let mut link = quest_link();
+        let quest = QuestKey::new(QUEST);
+        let alias = AliasKey::new(quest.clone(), 1);
+        let properties = vec![
+            object_property("TheQuest", QUEST),
+            alias_value("TheAlias", QUEST, 1),
+        ];
+        load(&mut link, &cell_with("QuestUser", properties));
+
+        let actions = run(&mut link);
+
+        assert_eq!(actions, [message("started, staged and filled")]);
+        assert_eq!(
+            link.sim.ref_alias_get_reference(&alias),
+            Ok(Some(ScriptRef {
+                key: RefKey::new("R"),
+                script_type: RefScriptType::ObjectReference,
+            }))
+        );
+        assert_eq!(link.stats().unwrap().errors, 0);
+    }
+
+    #[test]
+    fn quest_and_alias_values_are_typed_by_the_quest_system_whatever_the_script_declares() {
+        let declares = ["TheQuest", "TheCollection", "TheReference"]
+            .into_iter()
+            .fold(
+                script("Declares").parent("ObjectReference"),
+                |builder, name| {
+                    let ty = if name == "TheQuest" { "Quest" } else { "Alias" };
+                    let variable = format!("::{name}_var");
+                    builder
+                        .variable(&variable, ty, none())
+                        .auto_property(name, ty, &variable)
+                },
+            );
+        let mut link = link_with(base_types().add(declares));
+        let quest = with_alias(
+            with_alias(quest(QUEST), 1, AliasKind::Reference),
+            2,
+            AliasKind::Collection,
+        );
+        install(&mut link.sim, vec![quest]);
+        let properties = vec![
+            object_property("TheQuest", QUEST),
+            alias_value("TheCollection", QUEST, 2),
+            alias_value("TheReference", QUEST, 1),
+        ];
+        load(&mut link, &cell_with("Declares", properties));
+
+        run(&mut link);
+
+        assert_eq!(form_type(&link, QUEST), "Quest");
+        assert_eq!(
+            form_type(&link, &format!("{QUEST}#alias2")),
+            "RefCollectionAlias"
+        );
+        assert_eq!(
+            form_type(&link, &format!("{QUEST}#alias1")),
+            "ReferenceAlias"
+        );
+        assert_eq!(link.stats().unwrap().errors, 0);
+    }
+
+    #[test]
+    fn an_alias_value_of_a_quest_the_system_does_not_know_still_holds_none() {
+        let mut link = quest_link();
+        let properties = vec![
+            object_property("TheQuest", QUEST),
+            alias_value("TheAlias", "0A0FFF:Test.esm", 1),
+        ];
+        load(&mut link, &cell_with("QuestUser", properties));
+
+        run(&mut link);
+
+        assert_eq!(
+            link.vm.as_mut().unwrap().script_variable(
+                &super::super::identity("R"),
+                None,
+                "QuestUser",
+                "::TheAlias_var"
+            ),
+            ScriptVariable::Value(VariableValue::None)
+        );
     }
 }

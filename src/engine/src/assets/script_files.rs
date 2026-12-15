@@ -90,6 +90,16 @@ pub const SCRIPT_REACH: usize = 2;
 /// linked when the machine starts, so no frame reads or links them.
 pub const REFERENCE_SCRIPTS: [&str; 2] = ["ObjectReference", "Actor"];
 
+/// The native types of the quests and aliases the quest system owns: linked when the machine
+/// starts, as the quest and alias scripts and the property values naming them need them.
+pub const QUEST_SCRIPTS: [&str; 5] = [
+    "Quest",
+    "Alias",
+    "ReferenceAlias",
+    "RefCollectionAlias",
+    "LocationAlias",
+];
+
 /// The most bytes read ahead and not taken by the machine yet. Beyond it the oldest waiting
 /// scripts are dropped (read again when needed), so reading ahead never stops for good.
 const MAX_WAITING_BYTES: usize = 16 * 1024 * 1024;
