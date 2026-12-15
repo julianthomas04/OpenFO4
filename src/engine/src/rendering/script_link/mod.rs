@@ -697,9 +697,6 @@ impl ScriptLink {
         {
             self.quest_pass.advance(vm, budget, sim);
         }
-        for reset in &mut self.resets {
-            reset.waited += dt;
-        }
         let mut effects = Vec::new();
         let mut step = dt;
         let mut minimum = MIN_TRANSLATED_PER_FRAME;
@@ -708,6 +705,11 @@ impl ScriptLink {
             minimum = 0;
             let fed = self.feed(vm, budget, Lane::Foreground, sim);
             effects.extend(vm.run_with_host(step, budget, &self.world, &mut QuestSeam::new(sim)));
+            // Counted once the frame ran, so a shutdown that ends within a long frame is not
+            // given up on before it ran.
+            for reset in &mut self.resets {
+                reset.waited += step;
+            }
             step = 0.0;
             if !(drained || fed || self.quest_events.has_new(sim)) {
                 break;

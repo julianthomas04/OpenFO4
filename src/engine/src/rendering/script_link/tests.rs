@@ -4130,6 +4130,42 @@ mod quest_events {
         }
 
         #[test]
+        fn a_reset_waits_for_a_shutdown_that_finishes_within_one_long_frame() {
+            let shutdown = script("Waiter")
+                .parent("Quest")
+                .function(notify(
+                    func("OnQuestShutdown").global_call(
+                        "Utility",
+                        "Wait",
+                        "::nonevar",
+                        vec![crate::papyrus::test_pex::float(1.0)],
+                    ),
+                    "shutdown finished",
+                ))
+                .function(handler("OnReset", "reset"));
+            let mut link = custom(vec![shutdown], quest_scripts_on("Waiter"), quest(QUEST));
+            start_quest(&mut link);
+            run(&mut link);
+            with_scripts(&mut link, |sim, scripts| {
+                sim.quest_stop(&QuestKey::new(QUEST), scripts)
+            })
+            .unwrap();
+            link.tick(0.0);
+            with_scripts(&mut link, |sim, scripts| {
+                sim.quest_reset(&QuestKey::new(QUEST), scripts)
+            })
+            .unwrap();
+            link.tick(0.0);
+
+            let actions = link.tick(10.0);
+
+            assert!(
+                actions.contains(&message("shutdown finished")),
+                "the reset counted the frame before the scripts ran it: {actions:?}"
+            );
+        }
+
+        #[test]
         fn a_reset_waits_for_a_waiting_shutdown_to_finish() {
             let shutdown = script("Waiter")
                 .parent("Quest")
