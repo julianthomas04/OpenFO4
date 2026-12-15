@@ -557,3 +557,60 @@ fn a_joint_a_side_animates_through_a_masked_child_is_not_pulled_to_the_reference
         );
     }
 }
+
+/// `Idle` keys `Root` only; `Sprint` keys `Root` and, if `sprint_keys_arm`, `Arm`. `Go` fades from
+/// `Idle` to `Sprint` over 0.4 s on a linear curve. The machine is beside a clip that keys only
+/// `Arm` (x = 3), in a blender whose children weigh the same.
+fn transition_beside_an_arm_clip(sprint_keys_arm: bool) -> BehaviorInstance {
+    let mut graph = Graph::new("Behaviors/Test.hkx");
+    let go = graph.event("Go");
+    let effect = graph.blend_effect(0.4, "linear");
+    let idle_clip = graph.clip("IdleClip", "Idle.hkx", "looping");
+    let sprint_clip = graph.clip("SprintClip", "Sprint.hkx", "looping");
+    let idle = graph.state(
+        "Idle",
+        0,
+        idle_clip,
+        vec![transition_with(go, 1, None, Some(effect), &[])],
+    );
+    let sprinting = graph.state("Sprint", 1, sprint_clip, vec![]);
+    let machine = graph.machine("Move", &[idle, sprinting], 0, vec![]);
+    let arm_clip = graph.clip("ArmClip", "Arm.hkx", "looping");
+    let moving = graph.blender_child(machine, 1.0, None);
+    let arm = graph.blender_child(arm_clip, 1.0, None);
+    let root = graph.blender("Layers", &[moving, arm], &[]);
+    let sprint_keys: &[(&str, f32)] = if sprint_keys_arm {
+        &[("Root", 2.0), ("Arm", 8.0)]
+    } else {
+        &[("Root", 2.0)]
+    };
+    let mut clips = TestClips::default()
+        .with("Idle.hkx", constant_clip("Idle", 1.0, 1.0))
+        .with("Sprint.hkx", clip_on("Sprint", 1.0, sprint_keys, vec![]))
+        .with("Arm.hkx", clip_on("Arm", 1.0, &[("Arm", 3.0)], vec![]));
+    let mut instance = instance(&graph.file(root), &mut clips);
+    tick(&mut instance, 0.0);
+    instance
+}
+
+/// A joint no side of a transition animates stays uncovered, so the clip beside the transition
+/// supplies it instead of averaging with the reference pose.
+#[test]
+fn a_joint_no_side_of_a_transition_animates_is_left_to_the_layer_beside_it() {
+    let mut instance = transition_beside_an_arm_clip(false);
+    assert_close(arm_x(&tick_event(&mut instance, 0.1, "Go")), 3.0);
+}
+
+/// The reference pose that fills a joint only one side animates covers its share of the joint
+/// like the side does: a quarter into the fade the transition's `Arm` is a quarter of the way
+/// from the reference pose to the sprint's, with full coverage, and the clip beside it weighs
+/// the same.
+#[test]
+fn the_reference_pose_in_a_transition_covers_its_share_of_the_joint() {
+    let mut instance = transition_beside_an_arm_clip(true);
+    let transition_arm = REST_X + (8.0 - REST_X) * 0.25;
+    assert_close(
+        arm_x(&tick_event(&mut instance, 0.1, "Go")),
+        (transition_arm + 3.0) / 2.0,
+    );
+}
