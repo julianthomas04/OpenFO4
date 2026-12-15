@@ -43,7 +43,7 @@ installer writes it empty when an install starts in a folder without one; when
 it updates an existing install, it first rewrites the marker to list only the
 groups it keeps. Its content is a first line
 `Asset Version <installer version>`, naming the installer that last wrote the
-file, then a line `Game Language <code>` and a line `Game Files <hash>`, naming the
+file, then a line `Game Language <code>` and a line `Game Files 2 <hash>`, naming the
 language the game is installed in and a SHA-256 fingerprint of the game files
 the installer reads, and then one `<group id>=<revision>` line per asset group
 whose converted output is complete, at the revision it was converted at. The
@@ -61,6 +61,16 @@ groups or game inputs were recorded, an unreadable one (a malformed line, a
 repeated id, a revision that is not a positive number, only one of the two game
 lines) and an empty one all count as no record, and every group is rebuilt. The engine does
 not read the marker.
+
+The fingerprint is a SHA-256 over the path and size of `Fallout4.esm`, the
+`Fallout4 - *.ba2` archives and the videos in `Data/Video`. It does not use
+modification times, since the game platform may re-stamp files that did not change,
+and it does not read file contents, so a change that keeps a file's size is not
+detected. A `Game Files` line without the `2` is a fingerprint of the earlier
+format, which also hashed modification times and cannot be recomputed. A marker
+with such a line cannot be compared; the installer keeps its groups, provided the
+language matches, logs that it adopted the current fingerprint, and writes it in
+the new format.
 
 ## Finding the install
 

@@ -129,7 +129,8 @@ At the start of an install, a group whose recorded revision is missing or
 differs from the installer's is converted again, together with every group built
 from it. All other groups are kept, and the decision is logged. A marker with no
 readable record, or whose recorded game language or game files differ from the
-current ones, converts every group, since a revision only vouches for the
+current ones (the files are compared by path and size, see the
+[install marker](../install-contract.md#install-marker)), converts every group, since a revision only vouches for the
 installer's side of a group's output. A group that is converted again starts
 from none of its previous output, so its conversion stamps cannot keep stale files. A kept
 group's work is skipped.
