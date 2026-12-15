@@ -290,11 +290,12 @@ impl CharacterMotion {
 mod tests {
     use super::*;
     use crate::sim::FIXED_DT;
-    use crate::sim::collision::PartShape;
+    use crate::sim::collision::{ColShape, PartShape};
     use crate::sim::physics::test_support::{
         GROUND_CELL, bake, ground_batch, object_group, placement,
     };
     use crate::sim::test_world::prop_box;
+    use glam::{Quat, Vec2};
 
     const STEP_UP: f32 = 2.0;
     const BLOCK_PATH: &str = "meshes\\block.glb";
@@ -328,17 +329,34 @@ mod tests {
             Vec3::new(20.0, top / 2.0, 50.0),
         )
         .shape;
+        world_with_part(block, Vec3::new(FACE_X + 20.0, top / 2.0, Z))
+    }
+
+    /// Flat ground at height 0 and a ramp of `slope` radians rising from `FACE_X`.
+    fn world_with_ramp(slope: f32) -> PhysicsContext {
+        let along = Vec2::new(slope.cos(), slope.sin());
+        let normal = Vec2::new(-slope.sin(), slope.cos());
+        let half_length = 100.0;
+        let half_thickness = 1.0;
+        let center = Vec2::new(FACE_X, 0.0) + along * (half_length - 5.0) - normal * half_thickness;
+        let mut ramp = prop_box(BLOCK_PATH, Vec3::new(center.x, center.y, Z), Vec3::ZERO).shape;
+        ramp.shape = ColShape::Box {
+            center: Vec3::ZERO,
+            rotation: Quat::from_rotation_z(slope),
+            half_extents: Vec3::new(half_length, half_thickness, 50.0),
+        };
+        world_with_part(ramp, Vec3::new(center.x, center.y, Z))
+    }
+
+    fn world_with_part(shape: PartShape, at: Vec3) -> PhysicsContext {
         let mut batch = ground_batch();
         batch.objects.push(object_group(
             BLOCK_PATH,
-            vec![placement(
-                "0A0000:Fallout4.esm",
-                Vec3::new(FACE_X + 20.0, top / 2.0, Z),
-            )],
+            vec![placement("0A0000:Fallout4.esm", at)],
             false,
             None,
         ));
-        let baked = bake(&batch, &[(BLOCK_PATH, vec![block])]);
+        let baked = bake(&batch, &[(BLOCK_PATH, vec![shape])]);
         let mut physics = PhysicsContext::new();
         physics.add_cell(GROUND_CELL, &batch, Some(&baked));
         physics.step();
@@ -417,5 +435,93 @@ mod tests {
             .expect("ground within reach");
         assert!((drop - 1.5).abs() < 0.01, "drop = {drop}");
         assert_eq!(motion.ground_stick_drop(&physics, above(3.0)), None);
+    }
+
+    #[test]
+    fn a_character_climbs_a_slope_up_to_its_climb_limit_and_is_stopped_by_a_steeper_one() {
+        let motion = motion(2.5, 12.6);
+        let lift = center_above_feet(12.6, limits().offset);
+        let climbed = walk_at_the_face(&motion, &world_with_ramp(50.0_f32.to_radians()));
+        assert!(
+            climbed.y > lift + 3.0,
+            "the gentle slope was not climbed: {climbed}"
+        );
+        let stopped = walk_at_the_face(&motion, &world_with_ramp(68.0_f32.to_radians()));
+        assert!(
+            stopped.y < lift + 0.1,
+            "the steep slope was climbed: {stopped}"
+        );
+    }
+
+    #[test]
+    fn the_ground_stick_takes_a_slope_within_the_climb_limit_and_refuses_a_steeper_one() {
+        let motion = motion(1.0, 6.0);
+        let lift = center_above_feet(6.0, limits().offset);
+        let above = |slope: f32| {
+            let along = 20.0;
+            let surface = along * slope.tan();
+            Vec3::new(FACE_X + along, surface + 1.0 + lift, Z)
+        };
+        let gentle = 50.0_f32.to_radians();
+        let steep = 68.0_f32.to_radians();
+        assert!(
+            motion
+                .ground_stick_drop(&world_with_ramp(gentle), above(gentle))
+                .is_some()
+        );
+        assert_eq!(
+            motion.ground_stick_drop(&world_with_ramp(steep), above(steep)),
+            None
+        );
+    }
+
+    #[test]
+    fn the_step_reference_is_the_last_footing_held_to_what_the_state_of_the_feet_allows() {
+        let motion = motion(2.5, 12.6);
+        let limits = limits();
+        let sag = limits.offset + 2.5 * (1.0 - limits.max_slope_climb.cos());
+        assert!((motion.step_reference(true, 100.0, 3.0) - (3.0 + sag)).abs() < 1.0e-5);
+        assert_eq!(motion.step_reference(false, 100.0, 3.0), 3.0);
+        assert_eq!(motion.step_reference(true, 1.0, 3.0), 1.0);
+    }
+
+    #[test]
+    fn a_dynamic_support_is_what_the_character_rests_on_whatever_lies_below_it() {
+        let physics = world_with_block(1.0);
+        let motion = motion(1.0, 6.0);
+        let lift = center_above_feet(6.0, limits().offset);
+        let floating = Vec3::new(FACE_X - 50.0, 0.03 + lift, Z);
+
+        let on_static = motion.resting_on(&physics, floating, None, 9.0);
+        assert!(on_static.footing_height.abs() < 0.01, "{on_static:?}");
+        assert!(
+            (on_static.float_above_rest - 0.03).abs() < 0.01,
+            "{on_static:?}"
+        );
+
+        let on_dynamic = motion.resting_on(&physics, floating, Some(5.0), 9.0);
+        assert_eq!(
+            on_dynamic,
+            Resting {
+                float_above_rest: 0.0,
+                footing_height: 5.0
+            }
+        );
+    }
+
+    #[test]
+    fn without_a_walkable_footing_the_character_rests_at_its_soles_or_its_lower_previous_footing() {
+        let physics = world_with_block(1.0);
+        let motion = motion(1.0, 6.0);
+        let lift = center_above_feet(6.0, limits().offset);
+        let airborne = Vec3::new(FACE_X - 50.0, 3.0 + lift, Z);
+        for (previous, footing_height) in [(9.0, 3.0), (1.0, 1.0)] {
+            let resting = motion.resting_on(&physics, airborne, None, previous);
+            assert!(
+                (resting.footing_height - footing_height).abs() < 1.0e-4,
+                "{resting:?}"
+            );
+            assert_eq!(resting.float_above_rest, 0.0);
+        }
     }
 }
