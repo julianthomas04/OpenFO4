@@ -513,3 +513,40 @@ fn find_on_an_alias_the_quest_system_refuses_answers_minus_one_without_a_script_
     assert_eq!(traced, ["-1"]);
     assert_eq!(harness.vm.stats().errors, 0);
 }
+
+#[test]
+fn set_active_then_is_active_in_the_same_function_reaches_the_quest_system() {
+    let body = func("OnInit")
+        .local("active", "Bool")
+        .method("SetActive", prop("TheQuest"), "::nonevar", vec![boolean(true)])
+        .method("IsActive", prop("TheQuest"), "active", vec![])
+        .trace(id("active"));
+    let mut harness = harness_with_quests(body);
+
+    let traced = traces(&harness.run());
+
+    assert_eq!(traced, ["True"]);
+    assert!(harness.quests.quests[QUEST].active);
+    assert_eq!(harness.vm.stats().errors, 0);
+}
+
+#[test]
+fn force_ref_to_none_empties_the_alias_so_get_reference_answers_none() {
+    let body = func("OnInit")
+        .local("held", "ObjectReference")
+        .method("ForceRefTo", prop("TheAlias"), "::nonevar", vec![none()])
+        .method("GetReference", prop("TheAlias"), "held", vec![])
+        .trace(id("held"));
+    let mut harness = harness_with_quests(body);
+    harness.quests.aliases.get_mut(ALIAS).unwrap().1 =
+        FakeContent::Reference(Some(host_form("npc", "Actor")));
+
+    let traced = traces(&harness.run());
+
+    assert_eq!(traced, ["None"]);
+    assert_eq!(
+        harness.quests.aliases[ALIAS].1,
+        FakeContent::Reference(None)
+    );
+    assert_eq!(harness.vm.stats().errors, 0);
+}
