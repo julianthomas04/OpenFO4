@@ -377,6 +377,31 @@ mod tests {
     }
 
     #[test]
+    fn a_key_press_gives_its_input_and_only_up_and_down_repeat() {
+        assert_eq!(
+            translate_key(KeyCode::KeyW, true, false),
+            Some(ShellInput::Nav(NavInput::Up))
+        );
+        assert_eq!(
+            translate_key(KeyCode::ArrowDown, true, true),
+            Some(ShellInput::Nav(NavInput::Down)),
+            "a held arrow keeps scrolling"
+        );
+        assert!(translate_key(KeyCode::KeyA, true, false).is_some());
+        assert_eq!(
+            translate_key(KeyCode::KeyA, true, true),
+            None,
+            "a held page key does not keep turning pages"
+        );
+        assert_eq!(
+            translate_key(KeyCode::KeyW, false, false),
+            None,
+            "a release"
+        );
+        assert_eq!(translate_key(KeyCode::KeyF, true, false), None, "unbound");
+    }
+
+    #[test]
     fn a_repeating_or_released_open_key_does_not_open() {
         assert_eq!(
             open_key_press(KeyCode::Tab, true, false),
