@@ -1137,6 +1137,18 @@ mod tests {
     }
 
     #[test]
+    fn the_player_velocity_is_engine_space_with_the_vertical_speed_in_y() {
+        let mut sim = SimWorld::new(
+            PlayerMovement::default(),
+            EyeHeights::default(),
+            WorldClock::fixture(),
+        );
+        sim.player.horizontal_vel = Vec2::new(1.5, -2.0);
+        sim.player.vertical_vel = 3.0;
+        assert_eq!(sim.player_velocity(), Vec3::new(1.5, 3.0, -2.0));
+    }
+
+    #[test]
     fn one_fixed_step_of_time_runs_exactly_one_step() {
         let mut sim = SimWorld::new(
             PlayerMovement::default(),
