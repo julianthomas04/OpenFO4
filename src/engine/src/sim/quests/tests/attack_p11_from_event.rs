@@ -42,7 +42,7 @@ fn placed_of(key: &str, base: &str, record_flags: u32) -> PlacedReferenceRow {
         persistent: true,
         initially_hidden: false,
         record_flags: Some(record_flags),
-        position: [0.0; 3],
+        position: Some([0.0; 3]),
     }
 }
 

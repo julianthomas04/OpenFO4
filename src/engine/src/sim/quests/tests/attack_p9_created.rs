@@ -19,7 +19,7 @@ const MATCHING_REF_CLOSEST: u32 = 0x2000;
 
 fn at(key: &str, base: &str, position: [f64; 3]) -> PlacedReferenceRow {
     PlacedReferenceRow {
-        position,
+        position: Some(position),
         ..placed(key, base)
     }
 }

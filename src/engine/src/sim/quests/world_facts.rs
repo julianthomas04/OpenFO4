@@ -38,7 +38,8 @@ pub(crate) struct PlacedReference {
     pub(crate) cell: Option<String>,
     pub(crate) space: Option<Space>,
     /// Bethesda units.
-    pub(crate) position: [f64; 3],
+    /// `None` when the database holds no position.
+    pub(crate) position: Option<[f64; 3]>,
     pub(crate) persistent: bool,
     pub(crate) initially_hidden: bool,
     /// Placed actors: whether they start dead; `None` for other references and for a database
@@ -114,7 +115,8 @@ pub struct WorldFacts {
     /// Exterior cells by worldspace and grid position.
     exterior_cells: HashMap<String, HashMap<(i32, i32), String>>,
     /// The worldspace of each worldspace persistent cell, by cell.
-    persistent_cells: HashMap<String, String>,
+    /// The worldspace persistent cells, with their worldspace when the database names one.
+    persistent_cells: HashMap<String, Option<String>>,
     /// Where the player is, as the engine last reported: unknown until the first report.
     player_location: PlayerLocation,
     locations: BTreeMap<String, LocationFacts>,
@@ -166,7 +168,7 @@ impl WorldFacts {
                 .cells
                 .iter()
                 .filter(|cell| cell.persistent)
-                .filter_map(|cell| Some((cell.form_key.clone(), cell.worldspace.clone()?)))
+                .map(|cell| (cell.form_key.clone(), cell.worldspace.clone()))
                 .collect(),
             form_lists: rows
                 .form_lists
@@ -204,6 +206,16 @@ impl WorldFacts {
             }),
             ..Self::default()
         };
+        let without_worldspace = facts
+            .persistent_cells
+            .values()
+            .filter(|worldspace| worldspace.is_none())
+            .count();
+        if without_worldspace > 0 {
+            tracing::warn!(
+                "quests: {without_worldspace} persistent cells name no worldspace; the references in them have no location"
+            );
+        }
         for row in &rows.references {
             let key = RefKey::new(row.form_key.as_str());
             let actor = npcs.contains_key(row.base.as_str());
@@ -422,7 +434,12 @@ impl WorldFacts {
             .and_then(|cell| {
                 rules::location_cell_of_reference(
                     cell,
-                    self.persistent_cells.get(cell).map(String::as_str),
+                    self.persistent_cells.get(cell).map_or(
+                        rules::CellKind::Ordinary,
+                        |worldspace| rules::CellKind::Persistent {
+                            worldspace: worldspace.as_deref(),
+                        },
+                    ),
                     placed.position,
                     |worldspace, grid| {
                         self.exterior_cells
@@ -735,7 +752,7 @@ mod tests {
             persistent: true,
             initially_hidden: false,
             record_flags: Some(0),
-            position: [0.0; 3],
+            position: Some([0.0; 3]),
         }
     }
 
@@ -1046,7 +1063,7 @@ mod tests {
     fn reference_at(cell: &str, position: [f64; 3]) -> PlacedReferenceRow {
         PlacedReferenceRow {
             cell: Some(cell.into()),
-            position,
+            position: Some(position),
             ..placed(OBJECT, STATIC)
         }
     }

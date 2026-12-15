@@ -20,8 +20,8 @@ pub struct PlacedReferenceRow {
     pub initially_hidden: bool,
     /// Raw major record flags; `None` for a database without the column.
     pub record_flags: Option<u32>,
-    /// Bethesda units.
-    pub position: [f64; 3],
+    /// Bethesda units; `None` when any coordinate is NULL.
+    pub position: Option<[f64; 3]>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -207,7 +207,10 @@ fn load_references(conn: &Connection, schema: DbSchema) -> anyhow::Result<Vec<Pl
                                 .map(|bits| u32::from_ne_bytes(bits.to_ne_bytes()))
                         })
                         .transpose()?,
-                    position: position.map(Option::unwrap_or_default),
+                    position: match position {
+                        [Some(x), Some(y), Some(z)] => Some([x, y, z]),
+                        _ => None,
+                    },
                     form_key,
                     base,
                     cell,
@@ -492,7 +495,7 @@ mod tests {
         assert_eq!(keys, ["01:T.esm", "02:T.esm", "04:T.esm"]);
         let persistent = &world.references[0];
         assert!(persistent.persistent && persistent.initially_hidden);
-        assert_eq!(persistent.position, [1.0, 2.0, 3.0]);
+        assert_eq!(persistent.position, Some([1.0, 2.0, 3.0]));
     }
 
     #[test]

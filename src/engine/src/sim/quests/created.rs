@@ -70,7 +70,7 @@ impl CreatedReference {
             base: self.base.clone(),
             cell: self.cell.clone(),
             space: self.space.clone(),
-            position: self.position,
+            position: Some(self.position),
             persistent: true,
             initially_hidden: false,
             dead: (self.script_type == RefScriptType::Actor).then_some(false),

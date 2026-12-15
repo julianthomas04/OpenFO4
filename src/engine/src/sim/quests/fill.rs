@@ -316,7 +316,7 @@ impl Fill<'_> {
         Some(Spot {
             cell: placed.cell.clone(),
             space: placed.space.clone(),
-            position: placed.position,
+            position: placed.position.unwrap_or_default(),
         })
     }
 
@@ -574,7 +574,7 @@ impl Fill<'_> {
         let world = self.request.world;
         let located = |reference: &RefKey| {
             let placed = world.known_reference(reference.as_str())?;
-            Some((placed.space.clone()?, placed.position))
+            Some((placed.space.clone()?, placed.position.unwrap_or_default()))
         };
         let Some((anchor_space, anchor_position)) = located(&anchor.key) else {
             return Err(FillOutcome::Deferred(DeferredFill::NotBuilt));

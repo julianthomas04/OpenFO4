@@ -396,8 +396,10 @@ pub(crate) fn grid_cell_at(position: [f64; 3]) -> (i32, i32) {
 /// controls `0ADED3` read 1 and `035C57` read 0. The reading "the persistent cell's own
 /// location" predicted 0 for the first two and is refuted.
 ///
-/// Returns the cell whose location the reference has; `None` when the persistent cell's
-/// worldspace holds no exterior cell at the position.
+/// Returns the cell whose location the reference has; `None` when it has none or it is unknown:
+/// the persistent cell's worldspace holds no exterior cell at the position, the persistent cell
+/// names no worldspace, or the reference has no position. The measurement refuted the persistent
+/// cell's own location, so none of these falls back to it.
 ///
 /// Open, not decided here:
 /// - whether a keyword on a parent location counts for the reference;
@@ -409,14 +411,24 @@ pub(crate) fn grid_cell_at(position: [f64; 3]) -> (i32, i32) {
 ///   (installer extraction defect).
 pub(crate) fn location_cell_of_reference<'a>(
     own_cell: &'a str,
-    persistent_cell_worldspace: Option<&str>,
-    position: [f64; 3],
+    kind: CellKind<'_>,
+    position: Option<[f64; 3]>,
     exterior_cell: impl FnOnce(&str, (i32, i32)) -> Option<&'a str>,
 ) -> Option<&'a str> {
-    match persistent_cell_worldspace {
-        Some(worldspace) => exterior_cell(worldspace, grid_cell_at(position)),
-        None => Some(own_cell),
+    match kind {
+        CellKind::Ordinary => Some(own_cell),
+        CellKind::Persistent { worldspace } => exterior_cell(worldspace?, grid_cell_at(position?)),
     }
+}
+
+/// What a cell is for the location of the references stored in it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CellKind<'a> {
+    Ordinary,
+    /// A worldspace persistent cell; `None` when the database names no worldspace for it.
+    Persistent {
+        worldspace: Option<&'a str>,
+    },
 }
 
 /// To measure: which references a search that is not limited to the loaded area can find. First

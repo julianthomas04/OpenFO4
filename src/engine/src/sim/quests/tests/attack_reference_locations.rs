@@ -6,7 +6,7 @@ use std::collections::HashMap;
 
 use crate::assets::db::quest_world::{CellRow, PlacedReferenceRow, QuestWorldRows};
 use crate::assets::db::quests::{LocationRefEntry, LocationRefList, QuestCatalog};
-use crate::sim::quests::rules::{grid_cell_at, location_cell_of_reference};
+use crate::sim::quests::rules::{CellKind, grid_cell_at, location_cell_of_reference};
 use crate::sim::quests::world_facts::{ReferenceLocation, WorldFacts};
 
 const REFERENCE: &str = "000001:Test.esm";
@@ -40,7 +40,7 @@ fn reference_in(cell: &str, position: [f64; 3]) -> PlacedReferenceRow {
         persistent: true,
         initially_hidden: false,
         record_flags: None,
-        position,
+        position: Some(position),
     }
 }
 
@@ -91,8 +91,10 @@ fn the_rule_asks_for_the_grid_cell_in_the_worldspace_of_the_persistent_cell() {
     let mut asked = Vec::new();
     let found = location_cell_of_reference(
         "own",
-        Some(WORLDSPACE),
-        [-5000.0, 9000.0, 0.0],
+        CellKind::Persistent {
+            worldspace: Some(WORLDSPACE),
+        },
+        Some([-5000.0, 9000.0, 0.0]),
         |worldspace, grid| {
             asked.push((worldspace.to_owned(), grid));
             Some("grid cell")
@@ -105,9 +107,10 @@ fn the_rule_asks_for_the_grid_cell_in_the_worldspace_of_the_persistent_cell() {
 
 #[test]
 fn a_cell_outside_a_persistent_cell_never_asks_for_a_grid_cell() {
-    let found = location_cell_of_reference("own", None, [1.0, 2.0, 3.0], |_, _| {
-        panic!("an ordinary cell keeps its own location")
-    });
+    let found =
+        location_cell_of_reference("own", CellKind::Ordinary, Some([1.0, 2.0, 3.0]), |_, _| {
+            panic!("an ordinary cell keeps its own location")
+        });
 
     assert_eq!(found, Some("own"));
 }
@@ -249,5 +252,51 @@ fn a_location_a_list_names_wins_over_the_grid_cell_of_a_persistent_reference() {
     assert_eq!(
         location_of([100.0, 100.0, 0.0], cells, &catalog),
         Some("000A09:Test.esm".to_owned())
+    );
+}
+
+#[test]
+fn a_reference_without_a_position_in_a_persistent_cell_is_nowhere_not_at_the_origin_cell() {
+    let rows = QuestWorldRows {
+        references: vec![PlacedReferenceRow {
+            position: None,
+            ..reference_in("000C00:Test.esm", [0.0; 3])
+        }],
+        cells: vec![
+            persistent("000C00:Test.esm", WORLDSPACE, Some("000A00:Test.esm")),
+            cell(
+                "000C01:Test.esm",
+                WORLDSPACE,
+                (0, 0),
+                Some("000A01:Test.esm"),
+            ),
+        ],
+        ..QuestWorldRows::default()
+    };
+
+    let world = WorldFacts::build(&rows, &QuestCatalog::default());
+
+    assert_eq!(
+        world.reference_location(REFERENCE),
+        ReferenceLocation::Nowhere
+    );
+}
+
+#[test]
+fn a_reference_in_a_persistent_cell_without_a_worldspace_is_nowhere_not_at_the_cell_location() {
+    let rows = QuestWorldRows {
+        references: vec![reference_in("000C00:Test.esm", [10.0, 10.0, 0.0])],
+        cells: vec![CellRow {
+            worldspace: None,
+            ..persistent("000C00:Test.esm", WORLDSPACE, Some("000A00:Test.esm"))
+        }],
+        ..QuestWorldRows::default()
+    };
+
+    let world = WorldFacts::build(&rows, &QuestCatalog::default());
+
+    assert_eq!(
+        world.reference_location(REFERENCE),
+        ReferenceLocation::Nowhere
     );
 }
