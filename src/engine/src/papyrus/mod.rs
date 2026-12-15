@@ -35,9 +35,13 @@ pub(crate) mod test_pex;
 pub(crate) mod test_vm;
 mod types;
 pub mod value;
+mod variables;
 mod vm;
 
-pub use effects::{HostForm, HostIdentity, HostView, ScriptEffect};
+pub use effects::{
+    HostForm, HostIdentity, HostView, NoQuests, QuestHost, QuestHostError, QuestResult,
+    ScriptEffect, VariableReader,
+};
 pub use error::{PexError, PexErrorKind};
 pub use library::{LoadError, ScriptOutline, ScriptSource};
 pub use link::{InstructionProblem, LinkError};
