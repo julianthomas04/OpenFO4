@@ -22,6 +22,9 @@ pub const SHOT_INPUT_ENV: &str = "OPENFO4_SHOT_INPUT";
 const FIXED_DT_ENV: &str = "OPENFO4_SHOT_FIXED_DT";
 /// The longest fixed frame step: longer frames would hand the sim more steps than one frame takes.
 const MAX_FIXED_DT: f64 = 0.25;
+/// The shortest fixed frame step: a shorter one makes a timeline of seconds take millions of
+/// frames, and below `f32`'s range the sim would be handed no time at all.
+const MIN_FIXED_DT: f64 = 0.0001;
 /// Consecutive ready frames before the shot: a second at 60 fps, long enough for rain and other
 /// particles to fill the view after the world settled.
 const DEFAULT_SETTLE_FRAMES: u32 = 60;
@@ -62,7 +65,9 @@ pub enum ShotConfigError {
     InputWithoutFirstPerson,
     #[error("{SHOT_INPUT_ENV} cannot be combined with {SHOT_LOADING_SCREEN_ENV}")]
     InputWithLoadingScreen,
-    #[error("{FIXED_DT_ENV}={0:?} is not a number of seconds above 0 and at most {MAX_FIXED_DT}")]
+    #[error(
+        "{FIXED_DT_ENV}={0:?} is not a number of seconds from {MIN_FIXED_DT} to {MAX_FIXED_DT}"
+    )]
     InvalidFixedDt(String),
     #[error("{FIXED_DT_ENV} needs {SHOT_INPUT_ENV}, which names the input timeline to replay")]
     FixedDtWithoutInput,
@@ -228,7 +233,7 @@ fn parse_replay(
             text.trim()
                 .parse::<f64>()
                 .ok()
-                .filter(|seconds| *seconds > 0.0 && *seconds <= MAX_FIXED_DT)
+                .filter(|seconds| (MIN_FIXED_DT..=MAX_FIXED_DT).contains(seconds))
                 .ok_or(ShotConfigError::InvalidFixedDt(text))
         })
         .transpose()?;
@@ -454,7 +459,10 @@ mod tests {
         let config = ShotConfig::parse(with_dt(" 0.024 ")).unwrap().unwrap();
         assert_eq!(config.replay.unwrap().fixed_dt, Some(0.024));
         assert!(ShotConfig::parse(with_dt("0.25")).is_ok());
-        for text in ["0", "-0.1", "0.26", "fast", "nan"] {
+        assert!(ShotConfig::parse(with_dt("0.0001")).is_ok());
+        for text in [
+            "0", "-0.1", "0.26", "fast", "nan", "inf", "0.00009", "1e-300", "",
+        ] {
             assert_eq!(
                 ShotConfig::parse(with_dt(text)),
                 Err(ShotConfigError::InvalidFixedDt(text.to_owned())),
