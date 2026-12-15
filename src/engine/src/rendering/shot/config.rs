@@ -473,6 +473,19 @@ mod tests {
     }
 
     #[test]
+    fn a_refused_fixed_step_is_reported_with_its_value_and_bounds() {
+        let env = ShotEnv {
+            fixed_dt: Some("0.00001".to_owned()),
+            ..replay("walk.timeline")
+        };
+        let message = ShotConfig::parse(env).unwrap_err().to_string();
+        assert_eq!(
+            message,
+            "OPENFO4_SHOT_FIXED_DT=\"0.00001\" is not a number of seconds from 0.0001 to 0.25"
+        );
+    }
+
+    #[test]
     fn replay_options_need_their_counterparts() {
         let input_only = ShotEnv {
             input: Some("walk.timeline".to_owned()),
