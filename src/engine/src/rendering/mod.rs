@@ -821,7 +821,8 @@ pub struct State {
     quest_panel: QuestPanelState,
     /// Whether the new game began or is due: the player passed the menu, or the start skipped it.
     new_game_begun: bool,
-    /// The new game is due but its quests did not start yet (see `new_game::begin_when_ready`).
+    /// The new game is due but its quests did not start yet: they wait for the scripts of the
+    /// quests and aliases (see `new_game::begin_when_ready`).
     new_game_pending: bool,
     /// The same catalog the sim holds, so the item prompt never goes through the Pip-Boy.
     pipboy_catalog: Arc<crate::sim::pipboy::PipBoyCatalog>,
@@ -4306,7 +4307,12 @@ impl State {
         let dt = self.replay_frame(self.fps_utils.dt().unwrap_or(0.0));
         self.flow.tick(dt);
         self.sync_menu_video();
-        new_game::begin_when_ready(&mut self.new_game_pending, &mut self.sim);
+        new_game::begin_when_ready(
+            &mut self.new_game_pending,
+            &self.scripts,
+            scripts.as_deref(),
+            &mut self.sim,
+        );
         // Drained every frame, also in the menu, so the queue stays short.
         let quest_notices = self.sim.drain_quest_notices();
         let quest_lines = self.quest_feedback.lines(quest_notices, &self.sim);

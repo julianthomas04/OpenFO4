@@ -3398,3 +3398,128 @@ mod quest_attach {
         assert!(link.quests_ready());
     }
 }
+
+mod new_game {
+    //! The new game begins once the scripts of the quests and aliases are attached.
+
+    use super::quest_seam::{install, quest, with_stage};
+    use super::*;
+    use crate::assets::db::conditions::{Comparand, CompareOp};
+    use crate::assets::db::quests::{LogEntry, Quest};
+    use crate::assets::db::scripts::QuestAttachment;
+    use crate::conditions::GET_VM_QUEST_VARIABLE;
+    use crate::conditions::test_support::{condition, record_param, text_param, with_params};
+    use crate::rendering::new_game::begin_when_ready;
+    use crate::rendering::script_link::QuestScripts;
+    use crate::sim::QuestKey;
+
+    const QUEST: &str = "0A0001:Test.esm";
+    const START_GAME_ENABLED: u32 = 0x1;
+    const STARTUP_STAGE: u32 = 0x2;
+    const STAGE: u16 = 10;
+    const COUNT: i32 = 3;
+
+    /// A start-game quest whose start-up stage shows its log entry only while the quest's script
+    /// variable `count` is [`COUNT`].
+    fn start_game_quest() -> Quest {
+        let mut quest = with_stage(quest(QUEST), STAGE);
+        quest.flags = START_GAME_ENABLED;
+        let stage = quest.stages.get_mut(&STAGE).unwrap();
+        stage.flags = STARTUP_STAGE;
+        stage.log_entries.push(LogEntry {
+            row_id: 1,
+            index: 0,
+            flags: 0,
+            text: None,
+            next_quest: None,
+            conditions: vec![with_params(
+                condition(
+                    GET_VM_QUEST_VARIABLE,
+                    CompareOp::Equal,
+                    Comparand::Value(COUNT as f32),
+                ),
+                record_param(QUEST),
+                text_param("count"),
+            )],
+        });
+        quest
+    }
+
+    fn counting_link() -> Linked {
+        let counting = script("Counting")
+            .parent("Quest")
+            .variable("count", "Int", int(COUNT));
+        let link = ScriptLink::new(
+            base_types().add(counting).source(),
+            Box::new(ScriptedRandom::silent()),
+            enables(),
+            Duration::from_millis(1),
+        )
+        .with_quest_scripts(QuestScripts::from_attachments(vec![QuestAttachment {
+            owner: QUEST.to_owned(),
+            kind: "quest".to_owned(),
+            alias_id: None,
+            script: "Counting".to_owned(),
+            properties: Vec::new(),
+        }]));
+        let mut linked = started(link);
+        install(&mut linked.sim, vec![start_game_quest()]);
+        linked
+    }
+
+    fn shows_entry(sim: &SimWorld) -> bool {
+        let view = sim.quest_state(&QuestKey::new(QUEST)).expect("the quest");
+        view.running && view.shown_entries.get(&STAGE) == Some(&0)
+    }
+
+    fn running(sim: &SimWorld) -> bool {
+        sim.quest_is_running(&QuestKey::new(QUEST)) == Ok(true)
+    }
+
+    #[test]
+    fn the_new_game_waits_for_the_attach_pass_and_then_reads_the_attach_time_variable() {
+        let mut link = counting_link();
+        let mut pending = true;
+        begin_when_ready(&mut pending, &link.link, link.vm.as_ref(), &mut link.sim);
+        assert!(pending, "no script is attached yet");
+        assert!(!running(&link.sim));
+
+        link.tick_with_budget(0.0, &mut AttachesOnly);
+        begin_when_ready(&mut pending, &link.link, link.vm.as_ref(), &mut link.sim);
+
+        assert!(!pending);
+        assert!(shows_entry(&link.sim), "the condition read count == 3");
+    }
+
+    #[test]
+    fn a_new_game_that_began_before_the_scripts_cannot_read_their_variables() {
+        let mut sim = crate::sim::test_world::flat_world();
+        install(&mut sim, vec![start_game_quest()]);
+        let nothing = ScriptLink::off(EnableOverlay::default());
+        let mut pending = true;
+
+        begin_when_ready(&mut pending, &nothing, None, &mut sim);
+
+        assert!(!pending);
+        assert!(running(&sim), "the quest starts");
+        assert!(!shows_entry(&sim), "its condition cannot be answered");
+    }
+
+    #[test]
+    fn a_new_game_that_is_not_due_starts_nothing_and_one_that_began_does_not_begin_twice() {
+        let mut link = counting_link();
+        link.tick_with_budget(0.0, &mut AttachesOnly);
+        let mut pending = false;
+
+        begin_when_ready(&mut pending, &link.link, link.vm.as_ref(), &mut link.sim);
+
+        assert!(!running(&link.sim));
+        pending = true;
+        begin_when_ready(&mut pending, &link.link, link.vm.as_ref(), &mut link.sim);
+        link.sim
+            .quest_stop(&QuestKey::new(QUEST), &crate::sim::ScriptContext::without_scripts())
+            .unwrap();
+        begin_when_ready(&mut pending, &link.link, link.vm.as_ref(), &mut link.sim);
+        assert!(!running(&link.sim), "the second call did nothing");
+    }
+}
