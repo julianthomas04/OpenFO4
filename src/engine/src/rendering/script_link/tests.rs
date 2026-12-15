@@ -4009,7 +4009,11 @@ mod quest_events {
                 .function(handler("OnAliasInit", "location init"));
             let quest = with_alias(quest(QUEST), LOCATION_ALIAS, AliasKind::Location);
             let mut attachments = quest_scripts_on("QuestScript");
-            attachments.push(attachment("alias", Some(i64::from(LOCATION_ALIAS)), "LocScript"));
+            attachments.push(attachment(
+                "alias",
+                Some(i64::from(LOCATION_ALIAS)),
+                "LocScript",
+            ));
             let mut link = custom(vec![quest_script(), script], attachments, quest);
             start_quest(&mut link);
             run(&mut link);
@@ -4025,13 +4029,17 @@ mod quest_events {
         }
 
         #[test]
-        fn a_cleared_alias_hears_onaliasshutdown() {
+        fn an_alias_hears_onaliasshutdown_when_its_quest_stops_not_when_it_is_cleared() {
             let script = script("ShutScript")
                 .parent("ReferenceAlias")
                 .function(handler("OnAliasShutdown", "alias shutdown"));
             let mut attachments = quest_scripts_on("QuestScript");
             attachments.push(attachment("alias", Some(1), "ShutScript"));
-            let mut link = custom(vec![quest_script(), script], attachments, quest_with_stages());
+            let mut link = custom(
+                vec![quest_script(), script],
+                attachments,
+                quest_with_stages(),
+            );
             start_quest(&mut link);
             run(&mut link);
             link.sim
@@ -4040,19 +4048,31 @@ mod quest_events {
             run(&mut link);
 
             link.sim.ref_alias_clear(&alias(REFERENCE_ALIAS)).unwrap();
+            assert_eq!(texts(&mut link), []);
 
-            assert_eq!(texts(&mut link), [message("alias shutdown")]);
+            link.sim
+                .ref_alias_force_ref_to(&alias(REFERENCE_ALIAS), &reference("R"))
+                .unwrap();
+            run(&mut link);
+            with_scripts(&mut link, |sim, scripts| {
+                sim.quest_stop(&QuestKey::new(QUEST), scripts)
+            })
+            .unwrap();
+            assert_eq!(
+                texts(&mut link),
+                [message("alias shutdown"), message("shutdown")]
+            );
         }
 
         fn waiter() -> ObjectBuilder {
-            script("Waiter").parent("Quest").function(
-                func("OnQuestInit").global_call(
+            script("Waiter")
+                .parent("Quest")
+                .function(func("OnQuestInit").global_call(
                     "Utility",
                     "Wait",
                     "::nonevar",
                     vec![crate::papyrus::test_pex::float(1.0e9)],
-                ),
-            )
+                ))
         }
 
         #[test]
@@ -4070,6 +4090,42 @@ mod quest_events {
             }
 
             assert!(link.resets.is_empty(), "the reset is still parked");
+        }
+
+        #[test]
+        fn a_reset_waits_for_a_waiting_shutdown_to_finish() {
+            let shutdown = script("Waiter")
+                .parent("Quest")
+                .function(func("OnQuestShutdown").global_call(
+                    "Utility",
+                    "Wait",
+                    "::nonevar",
+                    vec![crate::papyrus::test_pex::float(2.0)],
+                ))
+                .function(handler("OnReset", "reset"));
+            let mut link = custom(vec![shutdown], quest_scripts_on("Waiter"), quest(QUEST));
+            start_quest(&mut link);
+            run(&mut link);
+            with_scripts(&mut link, |sim, scripts| {
+                sim.quest_stop(&QuestKey::new(QUEST), scripts)
+            })
+            .unwrap();
+            link.tick(0.0);
+            with_scripts(&mut link, |sim, scripts| {
+                sim.quest_reset(&QuestKey::new(QUEST), scripts)
+            })
+            .unwrap();
+
+            link.tick(0.5);
+            assert!(
+                !link.resets.is_empty(),
+                "the reset did not wait for the shutdown"
+            );
+            for _ in 0..4 {
+                link.tick(1.0);
+            }
+
+            assert!(link.resets.is_empty());
         }
     }
 }
@@ -4288,6 +4344,83 @@ mod quest_read_ahead {
             session.prefetch.dropped_for_size()
         );
         assert_eq!(session.prefetch.reads_on_demand(), 0);
+    }
+
+    /// Times the budget calls of one frame: the gap before each call is the work done since the
+    /// previous one, so the longest gaps name the slow steps.
+    struct Probe {
+        inner: crate::papyrus::TimeBudget,
+        last: std::time::Instant,
+        gaps: Vec<(Duration, &'static str, usize)>,
+        calls: usize,
+    }
+
+    impl Probe {
+        fn new(started: std::time::Instant, budget: Duration) -> Self {
+            Self {
+                inner: crate::papyrus::TimeBudget::until(started + budget),
+                last: started,
+                gaps: Vec::new(),
+                calls: 0,
+            }
+        }
+
+        fn note(&mut self, kind: &'static str) {
+            let now = std::time::Instant::now();
+            self.gaps.push((now - self.last, kind, self.calls));
+            self.calls += 1;
+            self.last = now;
+        }
+    }
+
+    impl Budget for Probe {
+        fn take(&mut self) -> bool {
+            self.note("run");
+            self.inner.take()
+        }
+
+        fn take_step(&mut self) -> bool {
+            self.note("step");
+            self.inner.take_step()
+        }
+    }
+
+    /// Where the frames after `begin_new_game` spend their time on the real install.
+    #[test]
+    #[ignore = "wall-clock measurement, run by hand; needs a converted installation with assets/scripts (OPENFO4_INSTALL_DIR)"]
+    fn real_install_the_frames_after_the_new_game_begins_stay_within_the_budget() {
+        let mut session = installed_quests();
+        let mut frames = 0_u32;
+        while !session.link.quests_ready() {
+            session.link.tick(0.016);
+            frames += 1;
+            assert!(frames < 200_000, "the quests never get ready");
+        }
+        let link = &mut session.link;
+        let begun = std::time::Instant::now();
+        link.sim.set_quest_script_events(true);
+        let mut pending = true;
+        crate::rendering::new_game::begin_when_ready(
+            &mut pending,
+            &link.link,
+            link.vm.as_ref(),
+            &mut link.sim,
+        );
+        println!("begin_new_game: {:?}", begun.elapsed());
+        let budget = Duration::from_micros(1200);
+        for frame in 0..60 {
+            let started = std::time::Instant::now();
+            let mut probe = Probe::new(started, budget);
+            link.tick_with_budget(0.016, &mut probe);
+            let total = started.elapsed();
+            probe.gaps.sort_by_key(|gap| std::cmp::Reverse(gap.0));
+            println!(
+                "frame {frame}: {total:?}, {} budget calls, queued {}, worst gaps {:?}",
+                probe.calls,
+                link.link.queued(),
+                &probe.gaps[..probe.gaps.len().min(3)]
+            );
+        }
     }
 }
 

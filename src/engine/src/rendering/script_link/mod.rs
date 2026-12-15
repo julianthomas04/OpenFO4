@@ -199,6 +199,18 @@ enum Lane {
     Startup,
 }
 
+/// Who hears a posted event besides the scripts of the form it names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Route {
+    /// The scripts of the form only.
+    Direct,
+    /// The scripts of the form, then those of the aliases holding it when the event is served.
+    Held,
+    /// The scripts of the aliases holding the form when the event is served; the form has none
+    /// attached.
+    HeldOnly,
+}
+
 /// Work for the machine, in the order the engine asked for it.
 enum Work {
     /// Attach the scripts the cell names for `key`; their `OnInit` runs next. Before it is
@@ -214,6 +226,7 @@ enum Work {
         event: &'static str,
         key: String,
         args: Vec<EventArg>,
+        route: Route,
     },
     /// Runs `function` of the instance of `script` on the form `form` on a stack of its own.
     Call {
@@ -230,11 +243,19 @@ enum Work {
     },
 }
 
+/// The seconds of game time a reset waits for the scripts of its quest to finish before it
+/// removes them anyway. ASSUMED: the engine's own bound is not known. A shutdown handler that
+/// waits a few seconds still finishes; a script that waits for ever (a polling loop, a long
+/// `Utility.Wait`) must not keep the quest from restarting.
+const RESET_PATIENCE: f32 = 5.0;
+
 /// A reset waiting for the scripts of its quest to finish, and the work queued behind it that
 /// addresses those scripts: it must reach the instances attached after the reset.
 struct PendingReset {
     objects: Vec<ScriptObject>,
     held: Vec<Work>,
+    /// The seconds of game time the reset has waited so far.
+    waited: f32,
 }
 
 impl PendingReset {
@@ -619,29 +640,23 @@ impl ScriptLink {
     }
 
     /// Queues `event` for the scripts of an attached reference, behind its attach, and for the
-    /// scripts of the aliases holding the reference. A collection alias hears it with the
-    /// reference as the sender in front of the arguments.
+    /// scripts of the aliases holding the reference. The aliases are read when the event is
+    /// served (see `serve`), not now: an alias filled since the last frame is not known yet.
     fn post(&mut self, event: &'static str, key: &str, args: Vec<EventArg>) {
         self.hand_over_now(key);
-        for holder in self.quest_events.holders_of(key) {
-            let mut alias_args = args.clone();
-            if holder.kind == AliasKind::Collection {
-                alias_args.insert(0, EventArg::Form(key.to_owned()));
-            }
-            self.queue.push_back(Work::Post {
-                event,
-                key: holder.alias.to_string(),
-                args: alias_args,
-            });
+        let attached = self.world.state(key).is_some_and(|state| state.attached);
+        if attached {
+            self.promote(key);
         }
-        if !self.world.state(key).is_some_and(|state| state.attached) {
-            return;
-        }
-        self.promote(key);
         self.queue.push_back(Work::Post {
             event,
             key: key.to_owned(),
             args,
+            route: if attached {
+                Route::Held
+            } else {
+                Route::HeldOnly
+            },
         });
     }
 
@@ -679,6 +694,9 @@ impl ScriptLink {
             .is_none_or(|read| read.get().is_some())
         {
             self.quest_pass.advance(vm, budget, sim);
+        }
+        for reset in &mut self.resets {
+            reset.waited += dt;
         }
         let mut effects = Vec::new();
         let mut step = dt;
@@ -916,10 +934,12 @@ impl ScriptLink {
         let mut released = false;
         let mut index = 0;
         while index < self.resets.len() {
-            let busy = self.resets[index]
-                .objects
-                .iter()
-                .any(|object| vm.is_busy(&identity(&object.host_key())));
+            let reset = &self.resets[index];
+            let busy = reset.waited < RESET_PATIENCE
+                && reset
+                    .objects
+                    .iter()
+                    .any(|object| vm.is_busy(&identity(&object.host_key())));
             if busy || !budget.take_step() {
                 index += 1;
                 continue;
@@ -948,16 +968,27 @@ impl ScriptLink {
                     tracing::debug!(target: LOG_TARGET, "the script {name} cannot be preloaded: {error}");
                 }
             }
-            Work::Post { event, key, args } => {
-                let args = self.values(vm, &args);
-                tracing::debug!(target: LOG_TARGET, "event {event} -> {key}");
-                vm.post_event(event, &identity(&key), &args);
+            Work::Post {
+                event,
+                key,
+                args,
+                route,
+            } => {
+                if route != Route::HeldOnly {
+                    let values = self.values(vm, &args);
+                    tracing::debug!(target: LOG_TARGET, "event {event} -> {key}");
+                    vm.post_event(event, &identity(&key), &values);
+                }
+                if route != Route::Direct {
+                    self.forward_to_holders(event, &key, &args);
+                }
             }
             Work::Reset { quest, objects } => {
                 tracing::debug!(target: LOG_TARGET, "reset of {quest} waits for its scripts");
                 self.resets.push(PendingReset {
                     objects,
                     held: Vec::new(),
+                    waited: 0.0,
                 });
             }
             Work::Call {
@@ -972,6 +1003,24 @@ impl ScriptLink {
                     tracing::warn!(target: LOG_TARGET, "call {script}.{function} on {form}: {error}");
                 }
             }
+        }
+    }
+
+    /// Queues `event` of the reference `key` for the aliases holding it, behind the work queued
+    /// so far: an alias filled in the same frame hears its `OnAliasInit` first. A collection
+    /// alias hears it with the reference as the sender in front of the arguments.
+    fn forward_to_holders(&mut self, event: &'static str, key: &str, args: &[EventArg]) {
+        for holder in self.quest_events.holders_of(key) {
+            let mut alias_args = args.to_vec();
+            if holder.kind == AliasKind::Collection {
+                alias_args.insert(0, EventArg::Form(key.to_owned()));
+            }
+            self.queue.push_back(Work::Post {
+                event,
+                key: holder.alias.to_string(),
+                args: alias_args,
+                route: Route::Direct,
+            });
         }
     }
 

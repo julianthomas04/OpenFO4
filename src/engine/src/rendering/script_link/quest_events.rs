@@ -5,7 +5,7 @@
 use std::collections::{HashMap, HashSet};
 
 use super::quests::reference_form;
-use super::{EventArg, Work, identity};
+use super::{EventArg, Route, Work, identity};
 use crate::assets::db::scripts::ScriptFragment;
 use crate::papyrus::{LOG_TARGET, ScriptVm};
 use crate::sim::{
@@ -93,6 +93,9 @@ pub(super) struct QuestEvents {
     /// The collection aliases that heard `OnAliasInit` since their quest started.
     initialised: HashSet<AliasKey>,
     kinds: Option<HashMap<AliasKey, AliasKind>>,
+    /// The aliases that lost a target and were not filled again since: the ones a stop of their
+    /// quest shuts down.
+    emptied: Vec<AliasKey>,
     /// The sequence number after the last event drained.
     next_seq: u64,
 }
@@ -134,10 +137,13 @@ impl QuestEvents {
 
     /// Drains the quest system's script events and translates them, in sequence order.
     pub(super) fn drain(&mut self, sim: &mut SimWorld) -> Vec<Work> {
-        let mut records = sim.drain_quest_events();
+        self.translate_batch(sim.drain_quest_events(), sim)
+    }
+
+    fn translate_batch(&mut self, mut records: Vec<QuestEventRecord>, sim: &SimWorld) -> Vec<Work> {
         records.sort_by_key(|record| record.seq);
-        if let Some(last) = records.last() {
-            self.next_seq = last.seq + 1;
+        if let Some(newest) = records.iter().map(|record| record.seq).max() {
+            self.next_seq = self.next_seq.max(newest + 1);
         }
         let mut work = Vec::new();
         for record in records {
@@ -156,6 +162,15 @@ impl QuestEvents {
             }
             QuestEvent::Stopped { quest } => {
                 self.initialised.retain(|alias| alias.quest() != &quest);
+                let (shut, kept): (Vec<AliasKey>, Vec<AliasKey>) =
+                    std::mem::take(&mut self.emptied)
+                        .into_iter()
+                        .partition(|alias| alias.quest() == &quest);
+                self.emptied = kept;
+                work.extend(
+                    shut.iter()
+                        .map(|alias| post("OnAliasShutdown", &alias.to_string(), Vec::new())),
+                );
                 work.push(post("OnQuestShutdown", quest.as_str(), Vec::new()));
             }
             QuestEvent::Reset { quest } => {
@@ -172,29 +187,24 @@ impl QuestEvents {
                         .map(|alias| post("OnAliasReset", &alias.host_key(), Vec::new())),
                 );
             }
-            QuestEvent::AliasFilled {
-                alias,
-                target: AliasTarget::Ref(reference),
-            } => {
-                let kind = self.kind_of(sim, &alias);
-                self.holders
-                    .entry(reference.key.as_str().to_owned())
-                    .or_default()
-                    .push(Holder {
-                        alias: alias.clone(),
-                        kind,
-                    });
-                let first_of_collection =
-                    kind == AliasKind::Collection && self.initialised.insert(alias.clone());
-                if kind == AliasKind::Reference || first_of_collection {
+            QuestEvent::AliasFilled { alias, target } => {
+                self.emptied.retain(|emptied| emptied != &alias);
+                let init = match target {
+                    AliasTarget::Ref(reference) => self.hold(sim, &alias, &reference),
+                    AliasTarget::Location(_) => true,
+                };
+                if init {
                     work.push(post("OnAliasInit", &alias.to_string(), Vec::new()));
                 }
             }
-            QuestEvent::AliasCleared {
-                alias,
-                target: AliasTarget::Ref(reference),
-            } => self.forget_holder(reference.key.as_str(), &alias),
-            QuestEvent::AliasFilled { .. } | QuestEvent::AliasCleared { .. } => {}
+            QuestEvent::AliasCleared { alias, target } => {
+                if let AliasTarget::Ref(reference) = target {
+                    self.forget_holder(reference.key.as_str(), &alias);
+                }
+                if !self.emptied.contains(&alias) {
+                    self.emptied.push(alias);
+                }
+            }
             QuestEvent::StageSet {
                 quest,
                 stage,
@@ -220,6 +230,20 @@ impl QuestEvents {
                 ));
             }
         }
+    }
+
+    /// Records that `alias` holds `reference`; whether the fill gives the alias its `OnAliasInit`.
+    fn hold(&mut self, sim: &SimWorld, alias: &AliasKey, reference: &ScriptRef) -> bool {
+        let kind = self.kind_of(sim, alias);
+        self.holders
+            .entry(reference.key.as_str().to_owned())
+            .or_default()
+            .push(Holder {
+                alias: alias.clone(),
+                kind,
+            });
+        kind == AliasKind::Reference
+            || (kind == AliasKind::Collection && self.initialised.insert(alias.clone()))
     }
 
     fn forget_holder(&mut self, reference: &str, alias: &AliasKey) {
@@ -253,6 +277,7 @@ fn post(event: &'static str, key: &str, args: Vec<EventArg>) -> Work {
         event,
         key: key.to_owned(),
         args,
+        route: Route::Direct,
     }
 }
 
@@ -313,4 +338,36 @@ fn story_event(quest: &str, story: &StoryEvent) -> Option<Work> {
         }
     };
     Some(post(event, quest, args))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_misordered_batch_is_translated_in_order_and_the_next_sequence_follows_the_newest() {
+        let sim = crate::sim::test_world::flat_world();
+        let stopped = |seq, quest: &str| QuestEventRecord {
+            seq,
+            event: QuestEvent::Stopped {
+                quest: QuestKey::new(quest),
+            },
+        };
+        let mut events = QuestEvents::default();
+
+        let work = events.translate_batch(
+            vec![stopped(5, "C"), stopped(3, "A"), stopped(4, "B")],
+            &sim,
+        );
+
+        let keys: Vec<&str> = work
+            .iter()
+            .filter_map(|work| match work {
+                Work::Post { key, .. } => Some(key.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(keys, ["A", "B", "C"]);
+        assert_eq!(events.next_seq, 6);
+    }
 }
