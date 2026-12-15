@@ -2038,7 +2038,7 @@ pub(super) mod tests {
     fn backdrop_alpha(widget: &QuickContainerWidget) -> f32 {
         let mut verts = Vec::new();
         let mut qb = QuadBuilder::new(&mut verts, 1280.0, 720.0, 0.0, [0.0; 4]);
-        widget.emit(&mut qb, &hud_layout((1280, 720)));
+        widget.emit(&mut qb, &hud_layout((1280, 720)), &TINT);
         qb.finish();
         recorded_rects(&verts, (1280.0, 720.0))
             .iter()

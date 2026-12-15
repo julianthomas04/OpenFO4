@@ -1677,22 +1677,24 @@ mod scene_tests {
         quick_loot: Option<QuickLootSnapshot<'_>>,
         frame_dt: f32,
     ) {
-        scene.compose(
-            scope,
-            &HudSnapshot {
-                visible,
-                ..snapshot()
-            },
-            false,
-            AimedHud {
-                quick_loot,
-                ..AimedHud::default()
-            },
-            0.0,
-            frame_dt,
-            FB,
-            measure,
-        );
+        scene
+            .compose(
+                scope,
+                &HudSnapshot {
+                    visible,
+                    ..snapshot()
+                },
+                false,
+                AimedHud {
+                    quick_loot,
+                    ..AimedHud::default()
+                },
+                0.0,
+                frame_dt,
+                FB,
+                measure,
+            )
+            .unwrap();
     }
 
     fn quick_header_alpha(scene: &HudScene) -> u8 {
