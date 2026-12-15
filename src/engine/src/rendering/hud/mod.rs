@@ -216,7 +216,7 @@ struct HudScene {
     /// then the compass's, which start at `compass_start`.
     text_items: Vec<TextItem>,
     compass_start: usize,
-    text_scope: HudScope,
+    text_scope: Option<HudScope>,
     fb: (u32, u32),
     /// Whether the HUD is shown this frame (false until the player has spawned,
     /// so meters and crosshair appear/disappear together — FO4 hides the HUD
@@ -256,7 +256,7 @@ impl HudScene {
             labels_for: (0, 0),
             text_items: Vec::new(),
             compass_start: 0,
-            text_scope: HudScope::Full,
+            text_scope: None,
             fb: (0, 0),
             visible: false,
         }
@@ -288,6 +288,10 @@ impl HudScene {
             self.verts.clear();
             self.art_verts.clear();
             self.panel_verts.clear();
+            self.text_scope = None;
+            self.text_items.clear();
+            self.compass_start = 0;
+            self.quick_container.settle(quick_loot.is_some());
             return Ok(());
         }
         if scope.shows(HudPart::Crosshair) {
@@ -299,7 +303,7 @@ impl HudScene {
         let hp_bar = meters::bar_rect(&layout, &self.hp);
         let ap_bar = meters::bar_rect(&layout, &self.ap);
         self.fb = fb;
-        let mut changed = scope != self.text_scope;
+        let mut changed = self.text_scope != Some(scope);
         if scope.shows(HudPart::Meters) && (self.labels_for != fb || self.labels.is_empty()) {
             self.labels = vec![
                 meters::label_item(&layout, &self.hp, hp_bar, &self.tint),
@@ -322,6 +326,8 @@ impl HudScene {
                 &self.tint,
                 &mut measure,
             );
+        } else {
+            changed |= self.quick_container.settle(quick_loot.is_some());
         }
         if scope.shows(HudPart::Messages) {
             changed |= self
@@ -373,7 +379,7 @@ impl HudScene {
             self.compass_items = compass_items;
         }
         if changed {
-            self.text_scope = scope;
+            self.text_scope = Some(scope);
             self.text_items.clear();
             if scope.shows(HudPart::Meters) {
                 self.text_items.extend_from_slice(&self.labels);
@@ -1662,6 +1668,88 @@ mod scene_tests {
         assert_eq!(scene.messages.items(), []);
         compose(&mut scene, HudScope::Full, 0.0, 0.0);
         assert_eq!(scene.messages.items(), []);
+    }
+
+    fn compose_quick(
+        scene: &mut HudScene,
+        scope: HudScope,
+        visible: bool,
+        quick_loot: Option<QuickLootSnapshot<'_>>,
+        frame_dt: f32,
+    ) {
+        scene.compose(
+            scope,
+            &HudSnapshot {
+                visible,
+                ..snapshot()
+            },
+            false,
+            AimedHud {
+                quick_loot,
+                ..AimedHud::default()
+            },
+            0.0,
+            frame_dt,
+            FB,
+            measure,
+        );
+    }
+
+    fn quick_header_alpha(scene: &HudScene) -> u8 {
+        scene.quick_container.items()[0].colour[3]
+    }
+
+    /// (c) Assumption, unmeasured: a menu or a hidden HUD settles the quick-loot fade at the sim's
+    /// state with no ramp, so the list comes back at full opacity, not from the ramp it left.
+    #[test]
+    fn a_menu_or_a_hidden_hud_settles_the_quick_loot_fade_with_no_ramp() {
+        let list = quick_container::tests::stacks(&[("Flux Gizmo", 3)]);
+        let mut reference = scene();
+        compose_quick(
+            &mut reference,
+            HudScope::Full,
+            true,
+            Some(quick_container::tests::view(&list)),
+            10.0,
+        );
+        let full_alpha = quick_header_alpha(&reference);
+        for (scope, visible) in [(HudScope::OverPipboy, true), (HudScope::Full, false)] {
+            let mut scene = scene();
+            compose_quick(
+                &mut scene,
+                HudScope::Full,
+                true,
+                Some(quick_container::tests::view(&list)),
+                10.0,
+            );
+            compose_quick(
+                &mut scene,
+                HudScope::Full,
+                true,
+                None,
+                quick_container::HIDE_FADE.delay + quick_container::HIDE_FADE.ramp * 0.5,
+            );
+            assert!(quick_header_alpha(&scene) < full_alpha);
+            compose_quick(
+                &mut scene,
+                scope,
+                visible,
+                Some(quick_container::tests::view(&list)),
+                0.0,
+            );
+            compose_quick(
+                &mut scene,
+                HudScope::Full,
+                true,
+                Some(quick_container::tests::view(&list)),
+                0.0,
+            );
+            assert_eq!(
+                quick_header_alpha(&scene),
+                full_alpha,
+                "{scope:?} with the HUD visible: {visible}"
+            );
+        }
     }
 }
 

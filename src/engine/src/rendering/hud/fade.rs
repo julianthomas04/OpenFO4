@@ -40,6 +40,13 @@ impl Fade {
         !self.shown && self.opacity <= 0.0
     }
 
+    /// Puts the fade at the settled opacity of `shown`, with no delay and no ramp.
+    pub fn settle(&mut self, shown: bool) {
+        self.shown = shown;
+        self.opacity = if shown { 1.0 } else { 0.0 };
+        self.delay_left = 0.0;
+    }
+
     /// Advances by `dt` seconds towards `shown`. A change of target from a settled state waits
     /// the new direction's delay; a change while the opacity has not settled (a delay or a ramp
     /// in progress) ramps back from the current opacity at once.
@@ -153,6 +160,19 @@ mod tests {
         assert_close(fade.opacity(), 0.3);
         fade.advance(true, 0.1);
         assert_close(fade.opacity(), 0.4);
+    }
+
+    #[test]
+    fn settling_jumps_to_the_target_with_no_delay_or_ramp() {
+        let mut fade = new_fade();
+        fade.advance(true, 0.1);
+        fade.settle(true);
+        assert_close(fade.opacity(), 1.0);
+        fade.advance(false, 0.0);
+        assert_close(fade.opacity(), 1.0);
+        fade.settle(false);
+        assert_close(fade.opacity(), 0.0);
+        assert!(fade.is_gone());
     }
 
     #[test]

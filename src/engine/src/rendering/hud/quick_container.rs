@@ -984,6 +984,7 @@ pub struct QuickContainerWidget {
     /// `laid_out` at `drawn_opacity`.
     items: Vec<TextItem>,
     drawn_opacity: f32,
+    settle_on_next_update: bool,
 }
 
 impl QuickContainerWidget {
@@ -997,6 +998,7 @@ impl QuickContainerWidget {
             laid_out: Vec::new(),
             items: Vec::new(),
             drawn_opacity: 0.0,
+            settle_on_next_update: false,
         }
     }
 
@@ -1004,12 +1006,29 @@ impl QuickContainerWidget {
         &self.items
     }
 
-    /// Forgets the size the frame was laid out for, so the next list is placed as the first one.
-    /// Called on every load (another worldspace or an interior entered). Assumption, unmeasured:
-    /// that a load resets the frame; it is chosen so that a list never takes its place from a
-    /// container of a world left behind. Crossing exterior cells keeps it.
+    /// Forgets the size the frame was laid out for, so the next list is placed as the first one,
+    /// and settles the fade on the next update. Called on every load (another worldspace or an
+    /// interior entered). Assumption, unmeasured: that a load resets the frame; it is chosen so
+    /// that a list never takes its place from a container of a world left behind. Crossing
+    /// exterior cells keeps it.
     pub fn forget_placement(&mut self) {
         self.placed = None;
+        self.settle_on_next_update = true;
+    }
+
+    /// Puts the fade at the sim's state of `shown` with no ramp, and drops the list drawn so far so
+    /// the next list is laid out afresh. Returns whether the drawn items changed.
+    /// (c) Assumption, unmeasured: a menu, a hidden HUD or a load snaps the fade to the sim's
+    /// state rather than resuming the ramp it was in.
+    pub fn settle(&mut self, shown: bool) -> bool {
+        let had_contents = self.shown.is_some() || !self.items.is_empty();
+        self.fade.settle(shown);
+        self.shown = None;
+        self.laid_out.clear();
+        self.items.clear();
+        self.drawn_opacity = self.fade.opacity();
+        self.settle_on_next_update = false;
+        had_contents
     }
 
     /// Shows `view` (or fades out the list last shown) on a framebuffer of `fb` pixels laid out
@@ -1025,6 +1044,7 @@ impl QuickContainerWidget {
         tint: &UiTint,
         measure: impl FnMut(&TextItem) -> TextExtent,
     ) -> bool {
+        let settled = self.settle_on_next_update && self.settle(view.is_some());
         self.fade.advance(view.is_some(), frame_delta(dt));
         let mut changed = match view {
             Some(view) => self.lay_out(&view, fb, layout, tint, measure),
@@ -1035,6 +1055,7 @@ impl QuickContainerWidget {
             }
             None => false,
         };
+        changed |= settled;
         let opacity = self.fade.opacity();
         if changed || (opacity - self.drawn_opacity).abs() > 0.0 {
             self.items.clone_from(&self.laid_out);
@@ -1317,7 +1338,7 @@ pub(super) mod tests {
         spec()
     }
 
-    fn stacks(named: &[(&str, u32)]) -> Vec<InventoryItem> {
+    pub(in crate::rendering::hud) fn stacks(named: &[(&str, u32)]) -> Vec<InventoryItem> {
         named
             .iter()
             .zip(0..)
@@ -1347,7 +1368,7 @@ pub(super) mod tests {
     const CONTAINER: &str = "0C1F01:Test.esm";
     const OTHER_CONTAINER: &str = "0C1F02:Test.esm";
 
-    fn view(stacks: &[InventoryItem]) -> QuickLootSnapshot<'_> {
+    pub(in crate::rendering::hud) fn view(stacks: &[InventoryItem]) -> QuickLootSnapshot<'_> {
         QuickLootSnapshot {
             container: CONTAINER,
             name: "Test Bin",
@@ -2135,6 +2156,29 @@ pub(super) mod tests {
         step(&mut widget, None, HIDE_FADE.ramp * 0.25);
         let (text, _) = drawn_opacity(&widget, full_look);
         assert!((text - 0.25).abs() < 0.01, "{text}");
+    }
+
+    /// (c) Assumption, unmeasured: a load settles the fade at the sim's state, with no ramp.
+    #[test]
+    fn a_load_settles_the_fade_at_the_sims_state_with_no_ramp() {
+        let full = stacks(&[("Flux Gizmo", 3)]);
+        let full_look = at_full(&view(&full));
+        let mut widget = widget();
+        update(&mut widget, Some(view(&full)));
+        step(&mut widget, None, HIDE_FADE.delay + HIDE_FADE.ramp * 0.5);
+        widget.forget_placement();
+        step(&mut widget, None, FRAME);
+        assert_eq!(widget.items(), [], "the stale list is dropped at once");
+
+        let mut showing = self::widget();
+        step(
+            &mut showing,
+            Some(view(&full)),
+            SHOW_FADE.delay + SHOW_FADE.ramp * 0.5,
+        );
+        showing.forget_placement();
+        step(&mut showing, Some(view(&full)), 0.0);
+        assert_eq!(drawn_opacity(&showing, full_look), (1.0, 1.0));
     }
 
     #[test]
