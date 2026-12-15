@@ -704,6 +704,68 @@ mod tests {
     }
 
     #[test]
+    fn every_numbered_device_and_every_extension_of_a_device_is_refused() {
+        let numbered = ["COM", "LPT"]
+            .iter()
+            .flat_map(|prefix| (1..=9).map(move |digit| format!("{prefix}{digit}")));
+        for device in ["CON", "PRN", "AUX", "NUL"]
+            .map(str::to_owned)
+            .into_iter()
+            .chain(numbered)
+        {
+            for name in [
+                device.clone(),
+                device.to_ascii_lowercase(),
+                format!("{device}."),
+                format!("{device}.png"),
+                format!("{device}.tar.gz"),
+            ] {
+                assert_eq!(
+                    problem_of(&format!("0 screenshot {name}")).1,
+                    LineProblem::BadScreenshotName(name.clone()),
+                    "{name}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn names_that_only_start_like_a_device_are_taken() {
+        for name in [
+            "nul-1", "con_x", "com", "lpt01", "aux2", "prn1", "x.com1", "1com1",
+        ] {
+            assert!(
+                timeline(&format!("0 screenshot {name}\n1 end")).is_ok(),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn names_differing_in_case_collide_with_any_earlier_name_not_only_the_last() {
+        let (line, problem) =
+            problem_of("0 screenshot Turn\n1 screenshot other\n2 screenshot TURN");
+        assert_eq!(
+            (line, problem),
+            (4, LineProblem::DuplicateScreenshot("TURN".to_owned()))
+        );
+    }
+
+    #[test]
+    fn a_refused_value_is_named_with_its_line_in_the_message() {
+        for (body, value) in [
+            ("0 screenshot CON.png", "\"CON.png\""),
+            ("0 screenshot a\n1 screenshot A", "\"A\""),
+            ("0 look 2000000 0 1", "\"2000000\""),
+        ] {
+            let message = timeline(body).unwrap_err().to_string();
+            let line = body.lines().count() + 1;
+            assert!(message.starts_with(&format!("line {line}: ")), "{message}");
+            assert!(message.contains(value), "{message}");
+        }
+    }
+
+    #[test]
     fn turns_beyond_a_million_degrees_are_refused_and_a_million_is_taken() {
         for line in [
             "0 look 1000001 0 1",
