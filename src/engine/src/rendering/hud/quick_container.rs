@@ -932,9 +932,14 @@ struct Shown {
 /// (b) Measured in the original, in the bar's opacity, from the first frame on the container (f0):
 /// the mean of four fade-ins in job `20261215-0608-cl_ql_fade`, fitted by least squares over
 /// (delay, ramp) of a clamped linear ramp sampled at n / 60 s. Fit: delay 0.016 s, ramp 0.089 s,
-/// rounded to 1 ms; per-frame residual at most 0.020 (frame 3). All cycles were captured at
-/// 60 fps, so whether the game keeps a fixed time or a fixed frame count waits for a 30 fps run
-/// (pending).
+/// rounded to 1 ms; per-frame residual at most 0.020 (frame 3). The delay is the fitted start of
+/// the ramp, not a measured wait: vanilla held opacity 0 on f0 and f1, so the ramp starts between
+/// f1 (16.7 ms) and f2 (33.3 ms); at 60 fps this is not resolved better than one frame. Two
+/// parameters per direction were fitted by least squares to about five ramp frames (jobs
+/// `20261215-0608-cl_ql_fade` and `20261215-0328-cl_fade_rec`).
+///
+/// (c) Assumption, unmeasured: the fade is a fixed time (driven by dt), not a fixed frame count,
+/// pending a 30 fps run.
 pub(super) const SHOW_FADE: FadeTiming = FadeTiming {
     delay: 0.016,
     ramp: 0.089,
@@ -944,12 +949,15 @@ pub(super) const SHOW_FADE: FadeTiming = FadeTiming {
 /// (f0): the mean of eight fade-outs, four in job `20261215-0608-cl_ql_fade` and four in
 /// `20261215-0328-cl_fade_rec`, fitted as for [`SHOW_FADE`] on 1 minus the opacity. Fit: delay
 /// 0.027 s, ramp 0.075 s, rounded to 1 ms; per-frame residual at most 0.007 (frames 2 and 6).
-/// Twelve fade cycles in the two jobs (four shows, eight hides), all at 60 fps; the 30 fps run
-/// (pending) decides the fixed-time reading.
+/// Twelve fade cycles in the two jobs (four shows, eight hides), all at 60 fps. The delay is the
+/// fitted start of the ramp, not a measured wait, as for [`SHOW_FADE`].
 ///
 /// (c) Assumption, unmeasured: a crosshair that returns during a hide, or leaves during a show,
 /// turns the ramp from the current opacity with no new delay; the original was captured only
 /// through uninterrupted cycles.
+///
+/// (c) Assumption, unmeasured: the fade is a fixed time (driven by dt), not a fixed frame count,
+/// pending a 30 fps run.
 pub(super) const HIDE_FADE: FadeTiming = FadeTiming {
     delay: 0.027,
     ramp: 0.075,

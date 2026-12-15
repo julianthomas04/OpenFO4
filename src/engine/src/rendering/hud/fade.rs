@@ -4,7 +4,7 @@
 /// How one direction of a fade runs, in seconds.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct FadeTiming {
-    /// How long the opacity stays where it is after the target changed from a settled state.
+    /// The time before the ramp starts, after the target changed from a settled state.
     pub delay: f32,
     /// How long a ramp over the whole range from 0 to 1 (or 1 to 0) takes.
     pub ramp: f32,
