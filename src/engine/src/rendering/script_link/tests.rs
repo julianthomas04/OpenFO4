@@ -3952,6 +3952,123 @@ mod quest_events {
             [message("shutdown"), message("attached"), message("reset")]
         );
     }
+
+    mod attack {
+        //! Defects in how the quest system's events reach the scripts.
+
+        use super::*;
+        use crate::sim::LocationKey;
+
+        const LOCATION_ALIAS: u32 = 3;
+
+        fn custom(scripts: Vec<ObjectBuilder>, attachments: Vec<QuestAttachment>, quest: Quest) -> Linked {
+            let mut types = base_types();
+            for script in scripts {
+                types = types.add(script);
+            }
+            let link = ScriptLink::new(
+                types.source(),
+                Box::new(ScriptedRandom::silent()),
+                enables(),
+                Duration::from_millis(1),
+            )
+            .with_quest_scripts(QuestScripts::from_attachments(attachments));
+            let mut linked = started(link);
+            install(&mut linked.sim, vec![quest]);
+            run(&mut linked);
+            linked
+        }
+
+        fn quest_scripts_on(script_name: &str) -> Vec<QuestAttachment> {
+            vec![attachment("quest", None, script_name)]
+        }
+
+        #[test]
+        fn an_alias_filled_just_before_an_activation_still_hears_it_after_its_init() {
+            let mut link = started_quest();
+            link.sim
+                .ref_alias_force_ref_to(&alias(REFERENCE_ALIAS), &reference("R"))
+                .unwrap();
+
+            link.activate("R", Some(&player_form().identity));
+
+            assert_eq!(
+                texts(&mut link),
+                [message("alias init"), message("alias activated")]
+            );
+        }
+
+        #[test]
+        fn a_location_alias_fill_runs_onaliasinit() {
+            let script = script("LocScript")
+                .parent("LocationAlias")
+                .function(handler("OnAliasInit", "location init"));
+            let quest = with_alias(quest(QUEST), LOCATION_ALIAS, AliasKind::Location);
+            let mut attachments = quest_scripts_on("QuestScript");
+            attachments.push(attachment("alias", Some(i64::from(LOCATION_ALIAS)), "LocScript"));
+            let mut link = custom(vec![quest_script(), script], attachments, quest);
+            start_quest(&mut link);
+            run(&mut link);
+
+            link.sim
+                .location_alias_force_location_to(
+                    &AliasKey::new(QuestKey::new(QUEST), LOCATION_ALIAS),
+                    &LocationKey::new("0B0001:Test.esm"),
+                )
+                .unwrap();
+
+            assert_eq!(texts(&mut link), [message("location init")]);
+        }
+
+        #[test]
+        fn a_cleared_alias_hears_onaliasshutdown() {
+            let script = script("ShutScript")
+                .parent("ReferenceAlias")
+                .function(handler("OnAliasShutdown", "alias shutdown"));
+            let mut attachments = quest_scripts_on("QuestScript");
+            attachments.push(attachment("alias", Some(1), "ShutScript"));
+            let mut link = custom(vec![quest_script(), script], attachments, quest_with_stages());
+            start_quest(&mut link);
+            run(&mut link);
+            link.sim
+                .ref_alias_force_ref_to(&alias(REFERENCE_ALIAS), &reference("R"))
+                .unwrap();
+            run(&mut link);
+
+            link.sim.ref_alias_clear(&alias(REFERENCE_ALIAS)).unwrap();
+
+            assert_eq!(texts(&mut link), [message("alias shutdown")]);
+        }
+
+        fn waiter() -> ObjectBuilder {
+            script("Waiter").parent("Quest").function(
+                func("OnQuestInit").global_call(
+                    "Utility",
+                    "Wait",
+                    "::nonevar",
+                    vec![crate::papyrus::test_pex::float(1.0e9)],
+                ),
+            )
+        }
+
+        #[test]
+        fn a_reset_does_not_wait_for_ever_for_a_stack_that_waits() {
+            let mut link = custom(vec![waiter()], quest_scripts_on("Waiter"), quest(QUEST));
+            start_quest(&mut link);
+            run(&mut link);
+
+            with_scripts(&mut link, |sim, scripts| {
+                sim.quest_reset(&QuestKey::new(QUEST), scripts)
+            })
+            .unwrap();
+            for _ in 0..10 {
+                link.tick(1.0);
+            }
+
+            assert!(link.resets.is_empty(), "the reset is still parked");
+        }
+
+    }
 }
 
 mod attack_binding_c {
