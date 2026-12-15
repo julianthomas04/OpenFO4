@@ -7,7 +7,7 @@
 pub mod bake;
 mod cache_purge;
 mod carry;
-mod character_motion;
+pub mod character_motion;
 mod collider_user_data;
 pub mod collision;
 pub mod collision_box;
@@ -30,6 +30,7 @@ pub mod limb;
 pub mod menu;
 mod mirror;
 pub mod mouse_look;
+pub mod npc_body;
 mod physics;
 pub mod pipboy;
 mod player;
@@ -64,7 +65,9 @@ use crate::footsteps::{FootstepEvent, SurfaceMaterial};
 use crate::utils::warn_once;
 use crate::weather::WeatherRollTable;
 
+use character_motion::{CharacterShape, MotionLimits};
 use command_budget::{Deferred, DeferredQueue};
+use npc_body::{NpcBodyId, NpcBodyState, NpcOrder};
 use weather::{WeatherCycle, WeatherStep};
 
 pub use carry::{CarriedInfo, GrabRefusal, ReleaseReason};
@@ -272,6 +275,7 @@ impl CellPayload {
 pub struct SimWorld {
     physics: physics::PhysicsContext,
     player: player::PlayerState,
+    npc_bodies: npc_body::NpcBodies,
     input: commands::PlayerInput,
     accumulator: f32,
     steps_last_tick: u32,
@@ -318,6 +322,7 @@ impl SimWorld {
         Self {
             physics,
             player: player::PlayerState::new(movement, eye_heights),
+            npc_bodies: npc_body::NpcBodies::default(),
             input: commands::PlayerInput::default(),
             accumulator: 0.0,
             steps_last_tick: 0,
@@ -918,12 +923,47 @@ impl SimWorld {
                 player::step_player(&mut self.player, &input, &mut self.physics, FIXED_DT);
             }
             launched |= self.player.launched;
+            {
+                let _span = tracing::trace_span!("sim_npc_step").entered();
+                self.npc_bodies.step(&self.physics, FIXED_DT);
+            }
             steps += 1;
         }
         substeps_span.record("steps", steps);
         self.steps_last_tick = steps;
         drop(substeps_span);
         self.step_player_animation(frame_dt, launched);
+    }
+
+    /// Adds the capsule body of an AI actor, to stand with its soles on the ground below `feet`
+    /// once the collision of its cell is resident. It holds until ordered.
+    pub fn spawn_npc_body(
+        &mut self,
+        id: NpcBodyId,
+        feet: Vec3,
+        yaw: f32,
+        shape: CharacterShape,
+        limits: MotionLimits,
+    ) {
+        self.npc_bodies.spawn(id, feet, yaw, shape, limits);
+    }
+
+    /// Removes a body; returns whether there was one.
+    pub fn remove_npc_body(&mut self, id: NpcBodyId) -> bool {
+        self.npc_bodies.remove(id)
+    }
+
+    /// Sets what a body does from its next step on; returns whether there is such a body.
+    pub fn set_npc_order(&mut self, id: NpcBodyId, order: NpcOrder) -> bool {
+        self.npc_bodies.set_order(id, order)
+    }
+
+    pub fn npc_body_state(&self, id: NpcBodyId) -> Option<NpcBodyState> {
+        self.npc_bodies.state(id)
+    }
+
+    pub fn npc_body_count(&self) -> usize {
+        self.npc_bodies.len()
     }
 
     /// What the soles stand on, sampled once per call.

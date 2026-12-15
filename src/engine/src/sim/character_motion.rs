@@ -221,8 +221,17 @@ impl CharacterMotion {
         &self.capsule
     }
 
+    pub(super) fn limits(&self) -> &MotionLimits {
+        &self.limits
+    }
+
+    /// Height of the capsule centre above the soles.
+    pub(super) fn center_above_feet(&self) -> f32 {
+        center_above_feet(self.shape.height, self.limits.offset)
+    }
+
     /// The soles of the capsule centred at `center`.
-    fn soles_below(&self, center: Vec3) -> Vec3 {
+    pub(super) fn soles_below(&self, center: Vec3) -> Vec3 {
         center - Vec3::Y * center_above_feet(self.shape.height, self.limits.offset)
     }
 

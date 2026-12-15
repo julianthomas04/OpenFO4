@@ -1,0 +1,360 @@
+//! Capsule bodies of the AI-driven actors: each stands on the static scene, falls when the ground
+//! is gone and walks where its order sends it, through the same collide-and-slide and ground
+//! glue as the player ([`CharacterMotion`], [`Footing`]). A body knows nothing of the player:
+//! it is not shoved by dynamic bodies, does not stand on them, and neither blocks nor wakes them.
+
+use std::collections::HashMap;
+
+use glam::{Vec2, Vec3};
+
+use super::character_motion::{CharacterMotion, CharacterShape, Footing, MotionLimits};
+use super::physics::PhysicsContext;
+use super::player::SPAWN_RAY_MAX;
+use super::world_to_grid;
+
+/// Names a body: the number of the AI agent that owns it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct NpcBodyId(pub u32);
+
+/// What a body does until its next order.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum NpcOrder {
+    /// Stand where it is, facing the way it faces; gravity still holds it to the ground.
+    Hold,
+    /// Walk at `velocity` (world x and z, units per second) and face `yaw`.
+    Move { velocity: Vec2, yaw: f32 },
+}
+
+/// A body as the rest of the game reads it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct NpcBodyState {
+    /// Soles of the capsule; where it was asked to stand until the ground is ready.
+    pub feet: Vec3,
+    pub yaw: f32,
+    pub grounded: bool,
+    /// Whether the body has been placed on the scene yet: its cell's collision may still stream in.
+    pub placed: bool,
+}
+
+struct NpcBody {
+    id: NpcBodyId,
+    motion: CharacterMotion,
+    /// Capsule centre once placed.
+    pos: Vec3,
+    /// The point to stand on, until the cell's collision is resident and the body is placed.
+    pending_feet: Option<Vec3>,
+    yaw: f32,
+    order: NpcOrder,
+    footing: Footing,
+}
+
+impl NpcBody {
+    fn feet(&self) -> Vec3 {
+        self.pending_feet
+            .unwrap_or_else(|| self.motion.soles_below(self.pos))
+    }
+
+    /// Stands the capsule's soles on the surface below the requested point, or leaves it airborne
+    /// there when there is none. The ray starts a step height above the point: a position taken
+    /// from a coarse height (a navmesh) may lie a little below the ground it stands on.
+    fn place(&mut self, physics: &PhysicsContext, feet: Vec3) {
+        let origin = feet + Vec3::Y * self.motion.limits().step_up;
+        let ground = physics.raycast_down(origin, SPAWN_RAY_MAX);
+        let soles = ground.unwrap_or(feet.y);
+        self.pos = Vec3::new(feet.x, soles, feet.z) + Vec3::Y * self.motion.center_above_feet();
+        self.footing = Footing {
+            grounded: ground.is_some(),
+            height: soles,
+            ..Footing::airborne()
+        };
+        self.pending_feet = None;
+    }
+
+    fn step(&mut self, physics: &PhysicsContext, dt: f32) {
+        if let Some(feet) = self.pending_feet {
+            if physics.spawn_ready(world_to_grid(feet)) {
+                self.place(physics, feet);
+            }
+            return;
+        }
+        if !physics.spawn_ready(world_to_grid(self.pos)) {
+            self.footing.vertical_vel = 0.0;
+            return;
+        }
+        let horizontal = match self.order {
+            NpcOrder::Hold => Vec2::ZERO,
+            NpcOrder::Move { velocity, yaw } => {
+                self.yaw = yaw;
+                velocity
+            }
+        };
+        let vertical_at_start = self.footing.fall(dt);
+        let desired = Vec3::new(
+            horizontal.x,
+            f32::midpoint(vertical_at_start, self.footing.vertical_vel),
+            horizontal.y,
+        ) * dt;
+        let was_grounded = self.footing.grounded;
+        let movement = self.motion.move_within_step_limit(
+            physics,
+            self.pos,
+            desired,
+            dt,
+            was_grounded,
+            self.footing.height,
+        );
+        self.pos += movement.translation;
+        self.footing.grounded = movement.grounded;
+        self.footing.settle(
+            &self.motion,
+            physics,
+            &mut self.pos,
+            was_grounded,
+            movement.translation.y,
+            None,
+            dt,
+        );
+    }
+}
+
+/// Every NPC body of the world. Bodies are stepped in a dense list, so a step costs nothing but
+/// the bodies themselves.
+#[derive(Default)]
+pub struct NpcBodies {
+    bodies: Vec<NpcBody>,
+    index: HashMap<NpcBodyId, usize>,
+}
+
+impl NpcBodies {
+    /// Adds a body that will stand with its soles on the ground below `feet`, holding. Replaces
+    /// the body of the same id, if any.
+    pub fn spawn(
+        &mut self,
+        id: NpcBodyId,
+        feet: Vec3,
+        yaw: f32,
+        shape: CharacterShape,
+        limits: MotionLimits,
+    ) {
+        self.remove(id);
+        self.index.insert(id, self.bodies.len());
+        self.bodies.push(NpcBody {
+            id,
+            motion: CharacterMotion::new(shape, limits),
+            pos: Vec3::ZERO,
+            pending_feet: Some(feet),
+            yaw,
+            order: NpcOrder::Hold,
+            footing: Footing::airborne(),
+        });
+    }
+
+    /// Removes a body; returns whether there was one.
+    pub fn remove(&mut self, id: NpcBodyId) -> bool {
+        let Some(slot) = self.index.remove(&id) else {
+            return false;
+        };
+        self.bodies.swap_remove(slot);
+        if let Some(moved) = self.bodies.get(slot) {
+            self.index.insert(moved.id, slot);
+        }
+        true
+    }
+
+    /// Sets what a body does from its next step on; returns whether there is such a body.
+    pub fn set_order(&mut self, id: NpcBodyId, order: NpcOrder) -> bool {
+        let Some(&slot) = self.index.get(&id) else {
+            return false;
+        };
+        self.bodies[slot].order = order;
+        true
+    }
+
+    pub fn state(&self, id: NpcBodyId) -> Option<NpcBodyState> {
+        let body = &self.bodies[*self.index.get(&id)?];
+        Some(NpcBodyState {
+            feet: body.feet(),
+            yaw: body.yaw,
+            grounded: body.footing.grounded,
+            placed: body.pending_feet.is_none(),
+        })
+    }
+
+    pub fn len(&self) -> usize {
+        self.bodies.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.bodies.is_empty()
+    }
+
+    /// Steps every body over the static scene by one fixed step.
+    pub(super) fn step(&mut self, physics: &PhysicsContext, dt: f32) {
+        for body in &mut self.bodies {
+            body.step(physics, dt);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::sim::collision::CellColliderBatch;
+    use crate::sim::commands::SimCommand;
+    use crate::sim::physics::test_support::ground_batch;
+    use crate::sim::player::{PLAYER_SHAPE, WALKING_LIMITS};
+    use crate::sim::player_movement::PlayerMovement;
+    use crate::sim::test_world::{flat_world, prop_box, tick, world_in, world_with};
+    use crate::sim::{EyeHeights, SimWorld, WorldClock};
+
+    const A: NpcBodyId = NpcBodyId(7);
+    const B: NpcBodyId = NpcBodyId(8);
+    const FACE_X: f32 = 300.0;
+
+    fn spawn(sim: &mut SimWorld, id: NpcBodyId, feet: Vec3, shape: CharacterShape) {
+        sim.spawn_npc_body(id, feet, 0.0, shape, WALKING_LIMITS);
+    }
+
+    fn walk_east(speed: f32) -> NpcOrder {
+        NpcOrder::Move {
+            velocity: Vec2::new(speed, 0.0),
+            yaw: 0.0,
+        }
+    }
+
+    #[test]
+    fn a_body_spawned_above_the_ground_ends_standing_on_it() {
+        let mut sim = flat_world();
+        spawn(&mut sim, A, Vec3::new(200.0, 40.0, -100.0), PLAYER_SHAPE);
+        tick(&mut sim, 30);
+        let body = sim.npc_body_state(A).unwrap();
+        assert!(body.placed && body.grounded);
+        assert!(body.feet.y.abs() < 0.1, "feet at {}", body.feet);
+    }
+
+    #[test]
+    fn a_body_over_nothing_falls() {
+        let mut sim = world_in(CellColliderBatch::default(), &[]);
+        spawn(&mut sim, A, Vec3::new(200.0, 40.0, -100.0), PLAYER_SHAPE);
+        tick(&mut sim, 2);
+        let early = sim.npc_body_state(A).unwrap();
+        tick(&mut sim, 30);
+        let later = sim.npc_body_state(A).unwrap();
+        assert!(!later.grounded);
+        assert!(later.feet.y < early.feet.y - 5.0, "{early:?} -> {later:?}");
+    }
+
+    #[test]
+    fn a_body_waits_for_the_collision_of_its_cell() {
+        let mut sim = SimWorld::new(
+            PlayerMovement::default(),
+            EyeHeights::default(),
+            WorldClock::fixture(),
+        );
+        spawn(&mut sim, A, Vec3::new(200.0, 40.0, -100.0), PLAYER_SHAPE);
+        tick(&mut sim, 5);
+        assert!(!sim.npc_body_state(A).unwrap().placed);
+        sim.apply(SimCommand::AddCellColliders {
+            grid: (0, 0),
+            batch: Arc::new(ground_batch()),
+            baked: None,
+        });
+        tick(&mut sim, 5);
+        let body = sim.npc_body_state(A).unwrap();
+        assert!(body.placed && body.grounded);
+        assert!(body.feet.y.abs() < 0.1, "feet at {}", body.feet);
+    }
+
+    #[test]
+    fn a_body_that_holds_stays_where_it_stands() {
+        let mut sim = flat_world();
+        let feet = Vec3::new(200.0, 0.0, -100.0);
+        spawn(&mut sim, A, feet, PLAYER_SHAPE);
+        tick(&mut sim, 10);
+        let settled = sim.npc_body_state(A).unwrap();
+        tick(&mut sim, 120);
+        let held = sim.npc_body_state(A).unwrap();
+        assert!(held.grounded);
+        assert!(
+            held.feet.distance(settled.feet) < 0.01,
+            "{settled:?} -> {held:?}"
+        );
+        assert_eq!((held.feet.x, held.feet.z), (feet.x, feet.z));
+    }
+
+    #[test]
+    fn a_body_walks_at_the_ordered_velocity_and_faces_the_ordered_way() {
+        let mut sim = flat_world();
+        spawn(&mut sim, A, Vec3::new(100.0, 0.0, -100.0), PLAYER_SHAPE);
+        tick(&mut sim, 10);
+        let start = sim.npc_body_state(A).unwrap();
+        sim.set_npc_order(
+            A,
+            NpcOrder::Move {
+                velocity: Vec2::new(30.0, 0.0),
+                yaw: 1.5,
+            },
+        );
+        tick(&mut sim, 60);
+        let end = sim.npc_body_state(A).unwrap();
+        assert!(
+            (end.feet.x - start.feet.x - 30.0).abs() < 1.0,
+            "{start:?} -> {end:?}"
+        );
+        assert!((end.feet.z - start.feet.z).abs() < 0.01);
+        assert_eq!(end.yaw, 1.5);
+    }
+
+    #[test]
+    fn bodies_of_different_shapes_step_independently() {
+        let wall = prop_box(
+            "meshes\\wall.glb",
+            Vec3::new(FACE_X + 10.0, 10.0, -100.0),
+            Vec3::new(10.0, 10.0, 60.0),
+        );
+        let mut sim = world_with(&[wall]);
+        let slim = CharacterShape {
+            height: 6.0,
+            radius: 1.0,
+        };
+        let wide = CharacterShape {
+            height: 20.0,
+            radius: 4.0,
+        };
+        spawn(&mut sim, A, Vec3::new(200.0, 0.0, -130.0), slim);
+        spawn(&mut sim, B, Vec3::new(200.0, 0.0, -70.0), wide);
+        sim.set_npc_order(A, walk_east(60.0));
+        tick(&mut sim, 120);
+        let slim_at = sim.npc_body_state(A).unwrap().feet;
+        let wide_at = sim.npc_body_state(B).unwrap().feet;
+        assert!((slim_at.x - (FACE_X - 1.0)).abs() < 0.3, "{slim_at}");
+        assert_eq!(wide_at.x, 200.0, "the body that was not ordered moved");
+
+        sim.set_npc_order(B, walk_east(60.0));
+        tick(&mut sim, 120);
+        let wide_at = sim.npc_body_state(B).unwrap().feet;
+        assert!((wide_at.x - (FACE_X - 4.0)).abs() < 0.3, "{wide_at}");
+    }
+
+    #[test]
+    fn a_removed_body_is_gone_and_the_others_keep_their_ids() {
+        let mut sim = flat_world();
+        for (id, x) in [(A, 100.0), (B, 200.0)] {
+            spawn(&mut sim, id, Vec3::new(x, 0.0, -100.0), PLAYER_SHAPE);
+        }
+        tick(&mut sim, 10);
+        assert!(sim.remove_npc_body(A));
+        assert!(!sim.remove_npc_body(A));
+        assert!(sim.npc_body_state(A).is_none());
+        assert!(!sim.set_npc_order(A, walk_east(30.0)));
+        assert_eq!(sim.npc_body_count(), 1);
+
+        let before = sim.npc_body_state(B).unwrap().feet;
+        assert!(sim.set_npc_order(B, walk_east(30.0)));
+        tick(&mut sim, 60);
+        let after = sim.npc_body_state(B).unwrap().feet;
+        assert!(after.x - before.x > 25.0, "{before} -> {after}");
+    }
+}
