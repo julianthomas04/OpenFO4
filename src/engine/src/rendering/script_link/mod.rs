@@ -356,8 +356,8 @@ impl ScriptLink {
         self
     }
 
-    /// Whether the quests and aliases have their scripts, so the quest system may evaluate
-    /// conditions that read script variables: always with scripts off, which attach nothing.
+    /// Whether the quests and aliases have their scripts and those ran their `OnInit`, so the
+    /// quest system may evaluate conditions that read script variables: always with scripts off, which attach nothing.
     pub(crate) fn quests_ready(&self) -> bool {
         !self.enabled || self.quest_pass.is_done()
     }
@@ -670,6 +670,7 @@ impl ScriptLink {
             effects.extend(vm.run_with_host(0.0, budget, &self.world, &mut QuestSeam::new(sim)));
         }
         self.count_startup_frame();
+        self.quest_pass.settle(vm);
         if self.stats_read.replace(false) {
             self.stats = Some(vm.stats());
         }

@@ -3380,15 +3380,19 @@ mod quest_attach {
     }
 
     #[test]
-    fn the_pass_attaches_one_script_object_per_step_and_the_quests_are_ready_when_it_is_done() {
+    fn the_pass_attaches_one_script_object_per_step_and_the_quests_are_ready_when_their_oninit_ran()
+    {
         let mut link = scripted_quests();
 
         link.tick_with_budget(0.0, &mut StepLimit { steps: 1 });
         assert!(!link.quests_ready(), "the alias still waits");
 
         link.tick_with_budget(0.0, &mut AttachesOnly);
-        assert!(link.quests_ready());
         assert_eq!(link.vm.as_ref().unwrap().stats().instances, 3);
+        assert!(!link.quests_ready(), "their OnInit still waits");
+
+        run(&mut link);
+        assert!(link.quests_ready());
     }
 
     #[test]
@@ -3477,7 +3481,8 @@ mod new_game {
     }
 
     #[test]
-    fn the_new_game_waits_for_the_attach_pass_and_then_reads_the_attach_time_variable() {
+    fn the_new_game_waits_for_the_attach_pass_and_the_init_and_then_reads_the_attach_time_variable()
+    {
         let mut link = counting_link();
         let mut pending = true;
         begin_when_ready(&mut pending, &link.link, link.vm.as_ref(), &mut link.sim);
@@ -3485,6 +3490,10 @@ mod new_game {
         assert!(!running(&link.sim));
 
         link.tick_with_budget(0.0, &mut AttachesOnly);
+        begin_when_ready(&mut pending, &link.link, link.vm.as_ref(), &mut link.sim);
+        assert!(pending, "the attached script's init still waits");
+
+        run(&mut link);
         begin_when_ready(&mut pending, &link.link, link.vm.as_ref(), &mut link.sim);
 
         assert!(!pending);
@@ -3508,7 +3517,7 @@ mod new_game {
     #[test]
     fn a_new_game_that_is_not_due_starts_nothing_and_one_that_began_does_not_begin_twice() {
         let mut link = counting_link();
-        link.tick_with_budget(0.0, &mut AttachesOnly);
+        run(&mut link);
         let mut pending = false;
 
         begin_when_ready(&mut pending, &link.link, link.vm.as_ref(), &mut link.sim);
@@ -3945,7 +3954,6 @@ mod quest_events {
     }
 }
 
-
 mod attack_binding_c {
     //! Defects found by attacking the quest binding.
 
@@ -4018,6 +4026,10 @@ mod attack_binding_c {
         let mut pending = true;
 
         link.tick_with_budget(0.0, &mut AttachesOnly);
+        begin_when_ready(&mut pending, &link.link, link.vm.as_ref(), &mut link.sim);
+        assert!(pending, "the quest script's OnInit has not run");
+
+        run(&mut link);
         begin_when_ready(&mut pending, &link.link, link.vm.as_ref(), &mut link.sim);
 
         let view = link.sim.quest_state(&QuestKey::new(QUEST)).expect("quest");

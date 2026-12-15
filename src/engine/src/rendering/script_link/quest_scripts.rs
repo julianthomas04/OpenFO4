@@ -5,7 +5,7 @@ use std::collections::{HashMap, VecDeque};
 
 use super::quests::{object_form, resolve_properties};
 use crate::assets::db::scripts::{AttachedScript, QuestAttachment};
-use crate::papyrus::{Budget, LOG_TARGET, ScriptVm};
+use crate::papyrus::{Budget, HostIdentity, LOG_TARGET, ScriptVm};
 use crate::sim::{AliasKey, QuestKey, ScriptObject, SimWorld};
 
 const QUEST_OWNER: &str = "quest";
@@ -67,15 +67,21 @@ enum Progress {
     Waiting,
     /// The quests and aliases whose forms and scripts are not attached yet, in listing order.
     Running(VecDeque<ScriptObject>),
-    Done,
+    /// Every object has its scripts; their `OnInit` may still wait or run.
+    Attached,
+    /// No attached object has work left: nothing reads an uninitialised script.
+    Initialised,
 }
 
 /// Makes a form of every quest and alias the quest system lists and attaches their scripts, a
-/// script object at a time within the frame's budget. The scripts' instances exist when it is
-/// done, which is when the quest system may start evaluating conditions that read them.
+/// script object at a time within the frame's budget. The quest system may start evaluating
+/// conditions that read the scripts' variables once the instances exist and their `OnInit` ran
+/// (see [`Self::is_done`]).
 pub(super) struct QuestAttachPass {
     scripts: QuestScripts,
     progress: Progress,
+    /// The objects that got at least one script, whose `OnInit` the pass waits for.
+    scripted: Vec<HostIdentity>,
 }
 
 impl QuestAttachPass {
@@ -83,11 +89,24 @@ impl QuestAttachPass {
         Self {
             scripts,
             progress: Progress::Waiting,
+            scripted: Vec::new(),
         }
     }
 
+    /// Whether every quest and alias has its scripts and none of them still initialises. Once
+    /// true it stays true: a later reset or reattach does not take it back.
     pub(super) fn is_done(&self) -> bool {
-        matches!(self.progress, Progress::Done)
+        matches!(self.progress, Progress::Initialised)
+    }
+
+    /// Notes that the objects' `OnInit` finished, as far as the machine knows. The frame calls it
+    /// after its scripts ran, since a frame's budget may end before the queued `OnInit`s did.
+    pub(super) fn settle(&mut self, vm: &ScriptVm) {
+        if matches!(self.progress, Progress::Attached)
+            && !self.scripted.iter().any(|form| vm.is_busy(form))
+        {
+            self.progress = Progress::Initialised;
+        }
     }
 
     /// Attaches as many script objects as the budget allows. An object without scripts only
@@ -106,9 +125,12 @@ impl QuestAttachPass {
                 return;
             }
             attach_object(vm, sim, object, scripts);
+            if !scripts.is_empty() {
+                self.scripted.push(object_form(object).identity);
+            }
             queue.pop_front();
         }
-        self.progress = Progress::Done;
+        self.progress = Progress::Attached;
     }
 
     /// Attaches the scripts of these objects again, after their instances were removed.
