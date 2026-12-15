@@ -11,6 +11,7 @@ mod attack_p12_near_alias;
 mod attack_p5_view;
 mod attack_p8_events;
 mod attack_p9_created;
+mod attack_reset_rule;
 mod attack_script_vars;
 mod attack_sim;
 mod attack_stages;

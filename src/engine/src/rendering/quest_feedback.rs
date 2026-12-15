@@ -620,3 +620,6 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod attack_hud_lines;
