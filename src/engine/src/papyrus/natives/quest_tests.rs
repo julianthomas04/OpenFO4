@@ -504,8 +504,7 @@ fn find_on_an_alias_the_quest_system_refuses_answers_minus_one_without_a_script_
         .method("Find", prop("TheCollection"), "index", vec![id("player")])
         .trace(id("index"));
     let mut harness = harness_with_quests(body);
-    harness.quests.aliases.get_mut(COLLECTION).unwrap().1 =
-        FakeContent::Reference(None);
+    harness.quests.aliases.get_mut(COLLECTION).unwrap().1 = FakeContent::Reference(None);
     harness.host.player = Some(host_form("player", "Actor"));
 
     let traced = traces(&harness.run());
@@ -518,7 +517,12 @@ fn find_on_an_alias_the_quest_system_refuses_answers_minus_one_without_a_script_
 fn set_active_then_is_active_in_the_same_function_reaches_the_quest_system() {
     let body = func("OnInit")
         .local("active", "Bool")
-        .method("SetActive", prop("TheQuest"), "::nonevar", vec![boolean(true)])
+        .method(
+            "SetActive",
+            prop("TheQuest"),
+            "::nonevar",
+            vec![boolean(true)],
+        )
         .method("IsActive", prop("TheQuest"), "active", vec![])
         .trace(id("active"));
     let mut harness = harness_with_quests(body);

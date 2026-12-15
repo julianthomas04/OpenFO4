@@ -122,7 +122,9 @@ fn find(call: &mut NativeCall<'_>) -> NativeResult {
     let alias = call.self_identity()?;
     let reference = call.some_object(0).map(|object| call.identity(object))?;
     match call.quests.collection_find(&alias, &reference) {
-        Ok(index) => Ok(NativeOutcome::Return(Value::Int(index.unwrap_or(NOT_FOUND)))),
+        Ok(index) => Ok(NativeOutcome::Return(Value::Int(
+            index.unwrap_or(NOT_FOUND),
+        ))),
         Err(QuestHostError::Refused(reason)) => {
             tracing::debug!(%reason, "the quest system refused the search");
             Ok(NativeOutcome::Return(Value::Int(NOT_FOUND)))
