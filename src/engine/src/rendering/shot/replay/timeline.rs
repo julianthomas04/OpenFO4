@@ -790,6 +790,35 @@ mod tests {
     }
 
     #[test]
+    fn a_byte_order_mark_counts_only_at_the_start_of_the_file() {
+        let bom = "\u{feff}";
+        assert_eq!(
+            parse_timeline(&format!("{bom}{bom}{HEADER}\n0 end\n")),
+            Err(TimelineError::MissingHeader)
+        );
+        assert_eq!(
+            parse_timeline(&format!("{HEADER}\n{bom}0 end\n")),
+            Err(TimelineError::Line {
+                line: 2,
+                problem: LineProblem::BadTime(format!("{bom}0")),
+            })
+        );
+        assert_eq!(parse_timeline(bom), Err(TimelineError::MissingHeader));
+    }
+
+    #[test]
+    fn lines_are_counted_from_the_first_line_after_a_byte_order_mark() {
+        let text = format!("\u{feff}# saved by an editor\n{HEADER}\n0 jump\n");
+        assert_eq!(
+            parse_timeline(&text),
+            Err(TimelineError::Line {
+                line: 3,
+                problem: LineProblem::UnknownEvent("jump".to_owned()),
+            })
+        );
+    }
+
+    #[test]
     fn a_comment_only_body_is_a_timeline_without_end() {
         assert_eq!(
             timeline("# nothing\n\n   # more"),
