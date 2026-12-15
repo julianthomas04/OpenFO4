@@ -686,6 +686,7 @@ impl Fill<'_> {
             limit: Some(1),
             skip_reused: true,
             check_state: true,
+            skip_unanswered: false,
         };
         match self.scan(candidates, key, held, take) {
             Err(failure) => FillOutcome::Failed(failure),
@@ -698,7 +699,11 @@ impl Fill<'_> {
 
     /// The candidates, in the given order, that may fill the alias and pass its conditions, up to
     /// the limit. A candidate whose conditions cannot be answered, and could pass with an answer,
-    /// ends the scan unanswered: it may be one vanilla takes.
+    /// ends the scan unanswered, because the first passing candidate is taken and an unknown
+    /// earlier one could be it. A scan that takes every passing candidate (`skip_unanswered`)
+    /// skips such a candidate instead: it is no member and no reason to stop, because a
+    /// collection lists every passing candidate and an unknown one only leaves a gap. That is an engine choice for facts the
+    /// simulation does not know, not a vanilla measurement; the skipped count is logged once.
     fn scan<C>(
         &self,
         candidates: Vec<C>,
@@ -710,6 +715,7 @@ impl Fill<'_> {
             members: Vec::new(),
             first_skip: None,
         };
+        let mut unanswered = 0_usize;
         for candidate in candidates {
             if take
                 .limit
@@ -734,8 +740,17 @@ impl Fill<'_> {
             match self.verdict(Subject::Reference(reference.as_str())) {
                 Verdict::Pass => scanned.members.push(held(candidate)),
                 Verdict::Fail => {}
+                Verdict::Unanswered(_) if take.skip_unanswered => unanswered += 1,
                 Verdict::Unanswered(function) => return Err(FillFailure::NotPassed { function }),
             }
+        }
+        if unanswered > 0 {
+            tracing::debug!(
+                quest = %self.quest,
+                alias = self.alias.alias_id,
+                unanswered,
+                "collection fill skipped candidates whose conditions cannot be answered"
+            );
         }
         Ok(scanned)
     }
@@ -749,12 +764,18 @@ impl Fill<'_> {
             limit,
             skip_reused: true,
             check_state: true,
+            skip_unanswered: false,
         };
         let members = match &self.alias.fill {
             AliasFill::None => return FillOutcome::Empty,
-            AliasFill::Conditions => self
-                .reference_candidates()
-                .and_then(|candidates| self.members_of(candidates, search)),
+            AliasFill::Conditions => {
+                let every_known_member = Take {
+                    skip_unanswered: true,
+                    ..search
+                };
+                self.reference_candidates()
+                    .and_then(|candidates| self.members_of(candidates, every_known_member))
+            }
             AliasFill::LocationAliasRef {
                 location_alias,
                 keyword,
@@ -847,6 +868,7 @@ impl Fill<'_> {
             limit,
             skip_reused: false,
             check_state: rules::external_fill_checks_state(),
+            skip_unanswered: false,
         };
         self.scan(
             candidates,
@@ -892,6 +914,8 @@ struct Take {
     skip_reused: bool,
     /// Skip a reference the alias may not hold by its state and reservation.
     check_state: bool,
+    /// Skip a candidate whose conditions cannot be answered, instead of ending the scan.
+    skip_unanswered: bool,
 }
 
 struct Scanned {

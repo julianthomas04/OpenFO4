@@ -119,9 +119,20 @@ Every alias that is not filled is reported with its reason, as the
 `AliasFillCause` of the outcome. A required alias that is not filled refuses the
 start with `StartError::AliasNotFilled`, naming the first such alias in record
 order and its cause. An optional alias is recorded in the quest's
-`unfilled_optional` with its cause, and the developer menu shows it. A fill that
-needs a table or column the database lacks stays unanswered and fails as a
-condition that could not be answered; it does not read as false.
+`unfilled_optional` with its cause, and the developer menu shows it.
+
+A candidate whose conditions cannot be answered never reads as false. A fill
+that needs a table or column the database lacks, or a fact the simulation does
+not know, meets such candidates, and the two kinds of fill treat them
+differently:
+
+- A single-reference fill takes the first passing candidate, so an unanswered
+  candidate that could pass may be the one vanilla takes. The fill stops and
+  fails as a condition that could not be answered.
+- A conditions-filled collection takes every passing candidate, so an
+  unanswered candidate only leaves a gap. The fill skips it, goes on, and logs
+  how many it skipped at debug level. This is an engine choice for facts the
+  simulation does not know, not a vanilla measurement.
 
 A running quest's aliases can also change at any time through the functions of
 the [seam](#the-script-seam). Every element that enters or leaves an alias is

@@ -266,7 +266,7 @@ fn an_external_collection_takes_every_reference_the_source_collection_holds() {
 }
 
 #[test]
-fn a_collection_whose_condition_cannot_be_answered_fails_unanswered() {
+fn a_collection_whose_condition_cannot_be_answered_for_any_candidate_fills_empty() {
     const GET_VALUE: u16 = 14;
     let record = with_conditions(
         collection(quest(Q1, 0), 1, 0, None, AliasFill::Conditions),
@@ -280,9 +280,7 @@ fn a_collection_whose_condition_cannot_be_answered_fails_unanswered() {
 
     assert_eq!(
         collection_decision(record, three_actors()),
-        failed(FillFailure::NotPassed {
-            function: GET_VALUE
-        })
+        filled_collection(&[])
     );
 }
 

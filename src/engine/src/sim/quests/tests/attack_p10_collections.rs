@@ -195,7 +195,10 @@ fn the_cap_counts_the_members_taken_and_not_the_candidates_scanned() {
     assert_eq!(beyond, held(&[R2, R3, R4]));
 }
 
-fn keyword_world() -> (WorldFacts, RefTypes) {
+/// Placed actors in the given order, each with its base: `NPC` carries `KEYWORD`, `OTHER_NPC`
+/// carries no keyword. `HasKeyword(KEYWORD)` passes for the first and stays unanswered for the
+/// second, whose absence of the keyword no fact states.
+fn keyword_world_of(placements: &[(&str, &str)]) -> (WorldFacts, RefTypes) {
     let npc = |form_key: &str, keywords: Vec<String>| NpcRow {
         form_key: form_key.into(),
         race: None,
@@ -205,11 +208,16 @@ fn keyword_world() -> (WorldFacts, RefTypes) {
         template_flags: Some(0),
         keywords: Some(keywords),
     };
-    let mut data = rows(vec![placed(R1, NPC), placed(R2, OTHER_NPC)]);
+    let references = placements
+        .iter()
+        .map(|(reference, base)| placed(reference, base))
+        .collect();
+    let keys: Vec<&str> = placements.iter().map(|(reference, _)| *reference).collect();
+    let mut data = rows(references);
     data.npcs = vec![npc(NPC, vec![KEYWORD.into()]), npc(OTHER_NPC, Vec::new())];
     (
         WorldFacts::build(&data, &QuestCatalog::default()),
-        actors(&[R1, R2]),
+        actors(&keys),
     )
 }
 
@@ -236,18 +244,49 @@ fn has_keyword_collection(cap: Option<u32>) -> Quest {
 }
 
 #[test]
-fn a_candidate_that_cannot_be_answered_fails_the_whole_collection_unless_the_cap_ends_the_scan_first()
- {
-    let uncapped = decide(has_keyword_collection(None), keyword_world(), 1);
-    let capped = decide(has_keyword_collection(Some(1)), keyword_world(), 1);
+fn a_collection_skips_a_candidate_that_cannot_be_answered_and_goes_on() {
+    let world = || keyword_world_of(&[(R1, NPC), (R2, OTHER_NPC), (R3, NPC)]);
+
+    let uncapped = decide(has_keyword_collection(None), world(), 1);
+    let capped = decide(has_keyword_collection(Some(1)), world(), 1);
+
+    assert_eq!(uncapped, held(&[R1, R3]));
+    assert_eq!(capped, held(&[R1]));
+}
+
+#[test]
+fn a_collection_whose_every_candidate_is_unanswered_fills_empty() {
+    let world = keyword_world_of(&[(R1, OTHER_NPC), (R2, OTHER_NPC)]);
+
+    assert_eq!(decide(has_keyword_collection(None), world, 1), held(&[]));
+}
+
+#[test]
+fn a_single_fill_still_ends_unanswered_on_an_unanswered_candidate_before_a_passing_one() {
+    let has_keyword = with_params(
+        condition(HAS_KEYWORD, CompareOp::Equal, Comparand::Value(1.0)),
+        record_param(KEYWORD),
+        ConditionParam::default(),
+    );
+    let record = with_conditions(
+        with_alias(
+            quest(Q1, 0),
+            1,
+            AliasKind::Reference,
+            ACTORS_ONLY,
+            AliasFill::Conditions,
+        ),
+        1,
+        vec![has_keyword, not_the_player()],
+    );
+    let world = keyword_world_of(&[(R1, OTHER_NPC), (R2, NPC)]);
 
     assert_eq!(
-        uncapped,
+        decide(record, world, 1),
         failed(FillFailure::NotPassed {
             function: HAS_KEYWORD
         })
     );
-    assert_eq!(capped, held(&[R1]));
 }
 
 #[test]
@@ -468,7 +507,7 @@ fn a_reference_in_no_location_fails_a_location_keyword_condition_and_leaves_the_
 }
 
 #[test]
-fn the_workshops_shape_still_fails_unanswered_on_the_keyword_of_a_non_npc_base() {
+fn the_workshops_shape_skips_the_keyword_of_a_non_npc_base_it_cannot_answer() {
     let has_keyword = with_params(
         condition(HAS_KEYWORD, CompareOp::Equal, Comparand::Value(1.0)),
         record_param(OTHER_KEYWORD),
@@ -476,12 +515,7 @@ fn the_workshops_shape_still_fails_unanswered_on_the_keyword_of_a_non_npc_base()
     );
     let record = workshop_collection(vec![location_keyword_condition(), has_keyword]);
 
-    assert_eq!(
-        decide(record, located_world(), 1),
-        failed(FillFailure::NotPassed {
-            function: HAS_KEYWORD
-        })
-    );
+    assert_eq!(decide(record, located_world(), 1), objects(&[]));
 }
 
 /// Alias 1 and alias 2 both take the `OTHER_NPC` actors, both reserve, alias 2 may reuse.
