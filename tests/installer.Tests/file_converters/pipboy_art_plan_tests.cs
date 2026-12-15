@@ -53,7 +53,7 @@ namespace InstallerTests
         static IReadOnlyList<ResolvedClip> ResolveHud(ArtMovie hud, string[] markers)
         {
             var plan = PipboyArtPlan.Build(Archive(markers: markers));
-            var hudWork = plan.Symbols.Where(work => work.Movie == PipboyArtCatalog.HudMenu).ToList();
+            var hudWork = plan.Symbols.Where(work => work.Movie == PipboyArtCatalog.HudMenu && work.ClipId.StartsWith("hud/", StringComparison.Ordinal)).ToList();
             return PipboyArtPlan.ResolveAll(new Dictionary<string, ArtMovie> { [PipboyArtCatalog.HudMenu] = hud }, new PipboyArtPlan(hudWork, []));
         }
 
@@ -160,7 +160,7 @@ namespace InstallerTests
             var plan = PipboyArtPlan.Build(Archive());
 
             var movieOf = plan.Symbols.ToDictionary(work => work.ClipId, work => work.Movie);
-            Assert.Equal(PipboyArtCatalog.Hud, movieOf["quickloot/better"]);
+            Assert.Equal(PipboyArtCatalog.HudMenu, movieOf["quickloot/better"]);
             Assert.Equal(PipboyArtCatalog.ContainerScreen, movieOf["container/equip"]);
             Assert.Equal(PipboyArtCatalog.ContainerScreen, movieOf["container/header_arrow"]);
         }

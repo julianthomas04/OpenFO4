@@ -265,10 +265,10 @@ namespace AssetConverter
         /// </summary>
         public static IReadOnlyList<NamedSymbolClipSource> ContainerSymbols { get; } =
         [
-            Icon("quickloot/better", Hud, Child(Class(QuickContainerItemClass), "BetterIcon_mc")),
-            Icon("quickloot/favourite", Hud, Child(Class(QuickContainerItemClass), "FavoriteIcon_mc")),
-            Icon("quickloot/legendary", Hud, Child(Class(QuickContainerItemClass), "LegendaryIcon_mc")),
-            Icon("quickloot/search_tag", Hud, Child(Class(QuickContainerItemClass), "TaggedForSearchIcon_mc")),
+            Icon("quickloot/better", HudMenu, Child(Class(QuickContainerItemClass), "BetterIcon_mc")),
+            Icon("quickloot/favourite", HudMenu, Child(Class(QuickContainerItemClass), "FavoriteIcon_mc")),
+            Icon("quickloot/legendary", HudMenu, Child(Class(QuickContainerItemClass), "LegendaryIcon_mc")),
+            Icon("quickloot/search_tag", HudMenu, Child(Class(QuickContainerItemClass), "TaggedForSearchIcon_mc")),
             Icon("container/equip", ContainerScreen, Child(Child(Class(ContainerListEntryClass), ContainerEntryIconsInstance), "EquipIcon_mc")),
             Icon("container/barter", ContainerScreen, Child(Child(Class(ContainerListEntryClass), ContainerEntryIconsInstance), "BarterIcon_mc")),
             Icon("container/best", ContainerScreen, Child(Child(Class(ContainerListEntryClass), ContainerEntryIconsInstance), "BestIcon_mc")),
