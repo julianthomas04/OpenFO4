@@ -482,6 +482,97 @@ fn the_instance_a_blending_self_transition_leaves_ends_with_its_fade() {
     assert_eq!(left_per_tick, [vec![], vec![], vec!["Left"]]);
 }
 
+#[test]
+fn a_continuing_self_transition_plays_the_state_on() {
+    let mut instance = ramp_entered_again("looping", "continue", "default");
+    assert_close(root_x(&tick_event(&mut instance, 0.1, "Again")), 0.4);
+    assert_close(root_x(&tick(&mut instance, 0.1)), 0.5);
+}
+
+/// A state of `Outer` holding the machine `Inner`: `Ready` (x = 1) goes to `Firing` (x = 9) on
+/// `Fire` and back on `Stop`. `Again` enters the state again from itself over 0.25 s on a linear
+/// curve, with a blend.
+fn firing_entered_again() -> BehaviorInstance {
+    let mut graph = Graph::new("Behaviors/Test.hkx");
+    let again = graph.event("Again");
+    let fire = graph.event("Fire");
+    let stop = graph.event("Stop");
+    let ready_clip = graph.clip("ReadyClip", "Ready.hkx", "looping");
+    let firing_clip = graph.clip("FiringClip", "Firing.hkx", "looping");
+    let ready = graph.state("Ready", 0, ready_clip, vec![transition(fire, 1)]);
+    let firing = graph.state("Firing", 1, firing_clip, vec![transition(stop, 0)]);
+    let inner = graph.machine("Inner", &[ready, firing], 0, vec![]);
+    let effect = graph.self_transition_effect(0.25, "linear", "default", "blend");
+    let weapon = graph.state(
+        "Weapon",
+        0,
+        inner,
+        vec![transition_with(again, 0, None, Some(effect), &[])],
+    );
+    let outer = graph.machine("Outer", &[weapon], 0, vec![]);
+    let mut clips = TestClips::default()
+        .with("Ready.hkx", constant_clip("Ready", 1.0, 1.0))
+        .with("Firing.hkx", constant_clip("Firing", 1.0, 9.0));
+    let mut instance = instance(&graph.file(outer), &mut clips);
+    tick(&mut instance, 0.0);
+    instance
+}
+
+/// The instance a blending self-transition leaves keeps receiving events: a `Stop` during the
+/// fade takes both of the machine's instances back to `Ready`.
+#[test]
+fn the_instance_a_blending_self_transition_leaves_receives_events_during_the_fade() {
+    let mut instance = firing_entered_again();
+    assert_close(root_x(&tick_event(&mut instance, 0.1, "Fire")), 9.0);
+    assert_close(
+        root_x(&tick_event(&mut instance, 0.1, "Again")),
+        0.6 * 9.0 + 0.4 * 1.0,
+    );
+    assert_close(root_x(&tick_event(&mut instance, 0.1, "Stop")), 1.0);
+}
+
+/// Leaving a machine ends the instances it set aside as well as its own: both raise `Left` as
+/// they end.
+#[test]
+fn leaving_a_machine_ends_the_instances_it_set_aside() {
+    let mut graph = Graph::new("Behaviors/Test.hkx");
+    let again = graph.event("Again");
+    let leave = graph.event("Leave");
+    let left = graph.event("Left");
+    let ramp = graph.clip("Ramp", "Ramp.hkx", "looping");
+    let on_leave = graph.node(
+        "BSEventOnDeactivateModifier",
+        Some("OnLeave"),
+        json!({ "enable": true, "event": { "id": left, "payload": null } }),
+    );
+    let leaving_ramp = graph.modifier_generator(on_leave, ramp);
+    let effect = graph.self_transition_effect(0.25, "linear", "default", "blend");
+    let playing = graph.state("Playing", 0, leaving_ramp, vec![]);
+    let inner = graph.machine(
+        "Inner",
+        &[playing],
+        0,
+        vec![transition_with(
+            again,
+            0,
+            None,
+            Some(effect),
+            &["allowSelfTransitionByTransitionFromAnyState"],
+        )],
+    );
+    let home = graph.state("Home", 0, inner, vec![transition(leave, 1)]);
+    let away_clip = graph.clip("AwayClip", "Ramp.hkx", "looping");
+    let away = graph.state("Away", 1, away_clip, vec![]);
+    let outer = graph.machine("Outer", &[home, away], 0, vec![]);
+    let mut clips = TestClips::default().with("Ramp.hkx", ramp_clip("Ramp", 2.0));
+    let mut instance = instance(&graph.file(outer), &mut clips);
+    tick(&mut instance, 0.0);
+    tick_event(&mut instance, 0.1, "Again");
+
+    let output = tick_event(&mut instance, 0.1, "Leave");
+    assert_eq!(event_names(&instance, &output), ["Left", "Left"]);
+}
+
 /// A blend over no time has no running instance to fade out of.
 #[test]
 fn a_blending_self_transition_over_no_time_restarts_the_state_at_once() {
