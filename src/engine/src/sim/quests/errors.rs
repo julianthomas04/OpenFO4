@@ -147,6 +147,8 @@ pub enum DeferredFill {
     /// The fill needs what the quest system is not handed yet: the loaded area, the player's
     /// position or place, or a keyword narrowing no data uses.
     NotBuilt,
+    /// The database lacks `placed_linked_refs`, which every near-alias fill reads. An alias that
+    /// reads a deferred alias of the same quest is deferred for the same reason.
     NearAlias,
 }
 
@@ -156,7 +158,9 @@ impl fmt::Display for DeferredFill {
             Self::NotBuilt => {
                 "the fill needs the loaded area, the player's place or a keyword narrowing, not built yet"
             }
-            Self::NearAlias => "near-alias fills are not built yet",
+            Self::NearAlias => {
+                "near-alias fills need the placed_linked_refs table, which the database lacks"
+            }
         })
     }
 }

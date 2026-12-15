@@ -9,7 +9,7 @@
 use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use super::keys::{AliasKey, QuestKey, RefKey, RefScriptType};
+use super::keys::{AliasKey, RefKey, RefScriptType};
 use super::world_facts::{PlacedReference, Space};
 
 /// Raw ALCA mode of an alias that creates its object at the anchor.
@@ -130,6 +130,14 @@ impl CreatedRefs {
         Ok(())
     }
 
+    /// Makes a reference the facts answer for until the guard drops, without taking its key out of
+    /// the counter: a fill plans a reference its conditions must see before the start registers it.
+    pub(crate) fn stage(&self, created: CreatedReference) -> StagedReference<'_> {
+        let key = created.key.clone();
+        self.registry().by_key.insert(key.clone(), created);
+        StagedReference { refs: self, key }
+    }
+
     pub(crate) fn delete(&self, key: &RefKey) -> Option<CreatedReference> {
         self.registry().by_key.remove(key)
     }
@@ -146,24 +154,23 @@ impl CreatedRefs {
             .map(CreatedReference::placed)
     }
 
-    /// The references the quest's aliases created, in key order.
-    pub(crate) fn created_by(&self, quest: &QuestKey) -> Vec<RefKey> {
-        let mut keys: Vec<RefKey> = self
-            .registry()
-            .by_key
-            .values()
-            .filter(|created| created.owner.quest() == quest)
-            .map(|created| created.key.clone())
-            .collect();
-        keys.sort();
-        keys
-    }
-
     /// Every created reference, in key order.
     pub(crate) fn all(&self) -> Vec<CreatedReference> {
         let mut all: Vec<CreatedReference> = self.registry().by_key.values().cloned().collect();
         all.sort_by(|a, b| a.key.cmp(&b.key));
         all
+    }
+}
+
+/// A reference staged for a fill; leaving scope takes it out again.
+pub(crate) struct StagedReference<'a> {
+    refs: &'a CreatedRefs,
+    key: RefKey,
+}
+
+impl Drop for StagedReference<'_> {
+    fn drop(&mut self) {
+        self.refs.delete(&self.key);
     }
 }
 
@@ -194,6 +201,7 @@ fn counter_of(key: &RefKey) -> Option<u32> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::keys::QuestKey;
     use super::*;
 
     fn created(key: &str) -> CreatedReference {
@@ -237,6 +245,18 @@ mod tests {
         refs.register(created("FFFFFFFF")).unwrap();
 
         assert_eq!(refs.upcoming_key(0), None);
+    }
+
+    #[test]
+    fn a_staged_reference_is_known_until_its_guard_drops_and_never_moves_the_counter() {
+        let refs = CreatedRefs::default();
+
+        let staged = refs.stage(created("FF000001"));
+        assert!(refs.placed("FF000001").is_some());
+        assert_eq!(refs.upcoming_key(0), Some(RefKey::new("FF000001")));
+
+        drop(staged);
+        assert_eq!(refs.placed("FF000001"), None);
     }
 
     #[test]

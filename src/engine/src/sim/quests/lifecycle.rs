@@ -272,21 +272,26 @@ impl QuestSystem {
         for alias in quest.aliases_in_record_order() {
             self.clear_alias(&AliasKey::new(key.clone(), alias.alias_id), alias);
         }
-        if !rules::created_reference_survives_stop() {
-            self.delete_created_by(key, world);
-        }
         let state = self.state_mut(key);
         state.run = RunState::Stopped;
         state.unfilled_optional.clear();
+        if !rules::created_reference_survives_stop() {
+            self.delete_unheld_created(world);
+        }
         self.sink.script(QuestEvent::Stopped { quest: key.clone() });
     }
 
-    /// Deletes the references the quest's aliases created, except any another alias still holds.
-    fn delete_created_by(&self, quest: &QuestKey, world: &WorldInputs<'_>) {
+    /// Deletes every created reference whose quest is not running and that no alias holds. A
+    /// reference another quest held past its owner's stop goes when its last holder stops.
+    fn delete_unheld_created(&self, world: &WorldInputs<'_>) {
         let created = world.world.created();
-        for reference in created.created_by(quest) {
-            if self.aliases_holding(&reference).is_empty() {
-                created.delete(&reference);
+        for reference in created.all() {
+            let owner_running = self
+                .states
+                .get(reference.owner.quest())
+                .is_some_and(QuestState::is_running);
+            if !owner_running && self.aliases_holding(&reference.key).is_empty() {
+                created.delete(&reference.key);
             }
         }
     }

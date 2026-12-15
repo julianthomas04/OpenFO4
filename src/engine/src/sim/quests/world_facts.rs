@@ -67,8 +67,14 @@ struct ActorBase {
     keywords: Option<BTreeSet<String>>,
 }
 
-/// Reference to its links: keyword (`None` for the link without one) and target.
-type LinkedRefs = HashMap<RefKey, Vec<(Option<String>, String)>>;
+/// The linked references, both ways.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct LinkedRefs {
+    /// Reference to its links in link order: keyword (`None` for the link without one) and target.
+    forward: HashMap<RefKey, Vec<(Option<String>, String)>>,
+    /// Target to the references that link to it.
+    backward: HashMap<RefKey, Vec<RefKey>>,
+}
 
 /// Where a reference is, as far as the facts know.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -160,14 +166,21 @@ impl WorldFacts {
                 .map(|list| (list.form_key.clone(), list.entries.clone()))
                 .collect(),
             linked_refs: rows.linked_refs.as_ref().map(|links| {
-                let mut by_reference = LinkedRefs::new();
+                let mut index = LinkedRefs::default();
                 for link in links {
-                    by_reference
-                        .entry(RefKey::new(link.reference.as_str()))
+                    let reference = RefKey::new(link.reference.as_str());
+                    index
+                        .backward
+                        .entry(RefKey::new(link.target.as_str()))
+                        .or_default()
+                        .push(reference.clone());
+                    index
+                        .forward
+                        .entry(reference)
                         .or_default()
                         .push((link.keyword.clone(), link.target.clone()));
                 }
-                by_reference
+                index
             }),
             names: rows.names.clone(),
             item_keywords: rows
@@ -456,12 +469,40 @@ impl WorldFacts {
         keyword: Option<&str>,
     ) -> Option<bool> {
         let links = self.linked_refs.as_ref()?;
-        Some(links.get(reference).is_some_and(|links| {
+        Some(links.forward.get(reference).is_some_and(|links| {
             links.iter().any(|(link_keyword, link_target)| {
                 rules::link_keyword_matches(link_keyword.as_deref(), keyword)
                     && link_target == target
             })
         }))
+    }
+
+    pub(crate) fn has_linked_refs(&self) -> bool {
+        self.linked_refs.is_some()
+    }
+
+    /// The references a near-alias fill takes from `near`, in the order it tries them. Empty for
+    /// a database without the linked reference table too: `has_linked_refs` tells the two apart.
+    pub(crate) fn linked_candidates(
+        &self,
+        near: &str,
+        direction: rules::LinkDirection,
+    ) -> Vec<RefKey> {
+        let Some(links) = self.linked_refs.as_ref() else {
+            return Vec::new();
+        };
+        match direction {
+            rules::LinkDirection::ToTargets => links
+                .forward
+                .get(near)
+                .into_iter()
+                .flatten()
+                .map(|(_, target)| RefKey::new(target.as_str()))
+                .collect(),
+            rules::LinkDirection::FromSources => {
+                rules::link_sources_order(links.backward.get(near).cloned().unwrap_or_default())
+            }
+        }
     }
 
     /// Answers an actor question with `query`; a known reference that is no actor answers

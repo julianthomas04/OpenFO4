@@ -19,6 +19,7 @@ mod created;
 mod fill;
 mod lifecycle;
 mod natives;
+mod near_alias;
 mod objectives;
 mod real_install;
 mod real_story;

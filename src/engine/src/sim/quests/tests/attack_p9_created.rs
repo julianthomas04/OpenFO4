@@ -1,9 +1,6 @@
 //! Attacks on the create-reference alias fill: the counter across a reset, what holds a created
 //! reference after its quest stops, conditions on the created reference itself, an anchor that
 //! is deferred, and a closest search anchored on a created reference.
-//!
-//! Tests marked `#[ignore]` state the contract the fill should keep and break today; the reason
-//! names the finding in `quests_attack-p9.md`.
 
 use super::fill::{OTHER_NPC, STATIC, decisions, is_id, placed, with_conditions, world};
 use crate::assets::db::quest_world::PlacedReferenceRow;
@@ -87,7 +84,6 @@ fn a_reset_of_a_running_quest_deletes_its_reference_and_the_restart_takes_the_ne
 }
 
 #[test]
-#[ignore = "F1: the last holder of a created reference whose quest stopped never deletes it"]
 fn a_created_reference_held_after_its_quest_stopped_is_deleted_when_the_last_holder_stops() {
     let holder = with_alias(
         quest(Q2, 0),
@@ -111,7 +107,6 @@ fn a_created_reference_held_after_its_quest_stopped_is_deleted_when_the_last_hol
 }
 
 #[test]
-#[ignore = "F2: conditions run before the reference is registered, so the world facts do not know it"]
 fn a_condition_on_the_created_reference_is_answered_for_the_reference_it_creates() {
     let record = with_conditions(creating(), 2, vec![is_id(STATIC)]);
     let mut harness = harness(vec![record]);
@@ -122,7 +117,6 @@ fn a_condition_on_the_created_reference_is_answered_for_the_reference_it_creates
 }
 
 #[test]
-#[ignore = "F3: a deferred anchor reads as an empty source"]
 fn a_create_anchored_on_a_deferred_alias_is_deferred_for_the_same_reason() {
     let record = with_alias(
         quest(Q1, 0),
@@ -144,7 +138,6 @@ fn a_create_anchored_on_a_deferred_alias_is_deferred_for_the_same_reason() {
 }
 
 #[test]
-#[ignore = "F4: the closest search reads placed references only"]
 fn a_closest_search_anchored_on_a_created_reference_takes_the_candidate_nearest_to_it() {
     let mut record = with_alias(
         creating(),

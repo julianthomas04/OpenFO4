@@ -21,6 +21,7 @@ use crate::sim::quests::fill::{
     AliasDecision, AliasFiller, DataFiller, DirectFiller, FillOutcome, FillRequest,
 };
 use crate::sim::quests::keys::{AliasKind, QuestKey, RefKey};
+use crate::sim::quests::rules;
 use crate::sim::quests::state::AliasContent;
 use crate::sim::quests::world_facts::WorldFacts;
 use crate::sim::quests::{QuestSystem, ScriptContext, WorldInputs};
@@ -434,6 +435,59 @@ fn a_new_game_on_the_real_catalog_creates_the_references_of_its_create_aliases()
             .all(|reference| reference.key.as_str().starts_with("FF")),
         "a created key lacks the FF prefix"
     );
+}
+
+/// A new game reaches few near aliases: most read an alias a story event fills. The decisions
+/// print by outcome, and so does what each near alias anchored on a forced reference would try
+/// (the number of linked candidates per type), which needs `placed_linked_refs`.
+#[test]
+#[ignore = "needs a converted installation (OPENFO4_INSTALL_DIR)"]
+fn a_new_game_on_the_real_catalog_reports_the_near_alias_outcomes() {
+    let real = RealWorld::load();
+
+    let (_, _, decisions) = new_game(&real, DataFiller);
+
+    println!(
+        "placed_linked_refs in the database: {}",
+        real.world.has_linked_refs()
+    );
+    let near: Vec<(&'static str, String)> = decisions
+        .into_iter()
+        .filter(|(fill, _)| *fill == "near alias")
+        .collect();
+    print_counts(
+        "near alias decisions of a new game:",
+        &decisions_by_fill_type(&near),
+    );
+    let mut candidates: BTreeMap<String, usize> = BTreeMap::new();
+    for quest in real.catalog.quests.values() {
+        for alias in quest.aliases.values() {
+            let AliasFill::NearAlias {
+                alias: near_alias,
+                near_type,
+            } = &alias.fill
+            else {
+                continue;
+            };
+            let Some(AliasFill::Forced { reference }) =
+                quest.aliases.get(near_alias).map(|anchor| &anchor.fill)
+            else {
+                continue;
+            };
+            let Some(direction) = rules::near_alias_link_direction(*near_type) else {
+                *candidates
+                    .entry("no reading of the type".to_owned())
+                    .or_default() += 1;
+                continue;
+            };
+            let count = real.world.linked_candidates(reference, direction).len();
+            let bucket = if count == 0 { "none" } else { "some" };
+            *candidates
+                .entry(format!("{direction:?}: {bucket} linked candidates"))
+                .or_default() += 1;
+        }
+    }
+    print_counts("near aliases anchored on a forced reference:", &candidates);
 }
 
 /// Vanilla holds 37 references in `Workshops` (alias 62) of `WorkshopParent` at game start:

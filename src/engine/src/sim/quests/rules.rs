@@ -378,6 +378,36 @@ pub(crate) fn searchable_outside_loaded_area(persistent: bool) -> bool {
     persistent
 }
 
+/// Which way a near-alias fill follows links from the near alias's reference.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LinkDirection {
+    /// The references the near reference links to (`LinkedRef`).
+    ToTargets,
+    /// The references that link to the near reference (`LinkedFrom`).
+    FromSources,
+}
+
+/// The direction of ALNT, from Mutagen 0.50.1 `FindMatchingRefNearAlias.TypeEnum` (`LinkedFrom` =
+/// 0, `LinkedRef` = 1). The data reads `LinkedFrom` as sources: 2,270 aliases take type 0 with the
+/// condition "`IsLinkedTo` the near alias" run on the candidate, and in `placed_linked_refs` the
+/// targets of keyword `02E006` (the Workshop references) never link back to their sources, so
+/// following the near reference's own links would find nothing for them. `LinkedRef` is read from
+/// its name alone: no data condition separates it. An unnamed type has no reading.
+pub(crate) fn near_alias_link_direction(near_type: Option<u32>) -> Option<LinkDirection> {
+    match near_type? {
+        0 => Some(LinkDirection::FromSources),
+        1 => Some(LinkDirection::ToTargets),
+        _ => None,
+    }
+}
+
+/// To measure in vanilla: the order a near-alias fill tries the references that link to the near
+/// reference. First reading: form key order. The data holds no order for them.
+pub(crate) fn link_sources_order(mut sources: Vec<RefKey>) -> Vec<RefKey> {
+    sources.sort();
+    sources
+}
+
 /// Where a reference stands: its space and position in Bethesda units.
 pub(crate) type Placement<'a> = (&'a Space, [f64; 3]);
 

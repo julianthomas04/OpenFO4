@@ -65,7 +65,10 @@ impl AliasFiller for DataFiller {
     fn fill(&self, request: &FillRequest<'_>) -> Vec<AliasDecision> {
         let quest = QuestKey::new(request.quest.form_key.as_str());
         let mut filled: BTreeMap<u32, AliasContent> = BTreeMap::new();
+        let mut deferred: BTreeMap<u32, DeferredFill> = BTreeMap::new();
         let mut created: Vec<CreatedReference> = Vec::new();
+        // Later aliases ask about an earlier created reference, which no world fact holds yet.
+        let mut staged = Vec::new();
         request
             .quest
             .aliases_in_record_order()
@@ -76,6 +79,7 @@ impl AliasFiller for DataFiller {
                     quest: &quest,
                     alias,
                     filled: &filled,
+                    deferred: &deferred,
                     created: &created,
                 }
                 .outcome();
@@ -85,9 +89,18 @@ impl AliasFiller for DataFiller {
                     }
                     FillOutcome::Created { content, reference } => {
                         filled.insert(alias.alias_id, content.clone());
+                        staged.push(
+                            request
+                                .world
+                                .created()
+                                .stage(CreatedReference::clone(reference)),
+                        );
                         created.push(CreatedReference::clone(reference));
                     }
-                    FillOutcome::Empty | FillOutcome::Failed(_) | FillOutcome::Deferred(_) => {}
+                    FillOutcome::Deferred(reason) => {
+                        deferred.insert(alias.alias_id, reason.clone());
+                    }
+                    FillOutcome::Empty | FillOutcome::Failed(_) => {}
                 }
                 AliasDecision {
                     alias_id: alias.alias_id,
@@ -129,19 +142,25 @@ struct Fill<'a> {
     quest: &'a QuestKey,
     alias: &'a Alias,
     filled: &'a BTreeMap<u32, AliasContent>,
-    /// What the aliases decided before created, which no world fact holds yet.
+    /// Why the aliases decided before that were deferred stayed unfilled.
+    deferred: &'a BTreeMap<u32, DeferredFill>,
+    /// What the aliases decided before created; the count gives the next key.
     created: &'a [CreatedReference],
 }
 
 impl Fill<'_> {
     fn outcome(&self) -> FillOutcome {
-        let deferred = FillOutcome::Deferred;
         if self.alias.kind == AliasKind::Collection {
             return self.collection_outcome();
         }
         match (&self.alias.fill, self.alias.kind) {
             (AliasFill::None, _) => FillOutcome::Empty,
-            (AliasFill::NearAlias { .. }, _) => deferred(DeferredFill::NearAlias),
+            (AliasFill::NearAlias { alias, near_type }, _) => {
+                match self.near_alias_candidates(*alias, *near_type) {
+                    Ok(candidates) => self.first_reference(candidates),
+                    Err(outcome) => outcome,
+                }
+            }
             (AliasFill::FromEvent { event, data }, kind) => {
                 self.event_member_fill(event.as_deref(), data.as_deref(), kind)
             }
@@ -235,9 +254,7 @@ impl Fill<'_> {
             return FillOutcome::Deferred(DeferredFill::NotBuilt);
         };
         let Some(AliasContent::Ref(anchor)) = self.filled.get(&anchor_alias) else {
-            return FillOutcome::Failed(FillFailure::SourceEmpty {
-                alias: self.own_alias(anchor_alias),
-            });
+            return self.source_missing(anchor_alias);
         };
         let spot = match (self.spot_of(&anchor.key), placement) {
             (Some(spot), _) => spot,
@@ -279,7 +296,11 @@ impl Fill<'_> {
             space: spot.space,
             position: spot.position,
         };
-        match self.checked(Subject::Reference(key.as_str()), content) {
+        // The conditions on the new reference ask the facts about it, so it is staged for them.
+        let staged = self.request.world.created().stage(reference.clone());
+        let checked = self.checked(Subject::Reference(key.as_str()), content);
+        drop(staged);
+        match checked {
             FillOutcome::Filled(content) => FillOutcome::Created {
                 content,
                 reference: Box::new(reference),
@@ -288,15 +309,9 @@ impl Fill<'_> {
         }
     }
 
-    /// Where a reference stands: a reference an earlier alias created, or one the facts hold.
+    /// Where a reference stands: a reference an earlier alias created (staged for the fill), or
+    /// one the facts hold.
     fn spot_of(&self, reference: &RefKey) -> Option<Spot> {
-        if let Some(made) = self.created.iter().find(|made| &made.key == reference) {
-            return Some(Spot {
-                cell: made.cell.clone(),
-                space: made.space.clone(),
-                position: made.position,
-            });
-        }
         let placed = self.request.world.known_reference(reference.as_str())?;
         Some(Spot {
             cell: placed.cell.clone(),
@@ -358,6 +373,17 @@ impl Fill<'_> {
 
     fn own_alias(&self, alias_id: u32) -> AliasKey {
         AliasKey::new(self.quest.clone(), alias_id)
+    }
+
+    /// The outcome of reading an earlier alias that holds nothing: the deferral of its fill, else
+    /// its emptiness.
+    fn source_missing(&self, alias_id: u32) -> FillOutcome {
+        match self.deferred.get(&alias_id) {
+            Some(reason) => FillOutcome::Deferred(reason.clone()),
+            None => FillOutcome::Failed(FillFailure::SourceEmpty {
+                alias: self.own_alias(alias_id),
+            }),
+        }
     }
 
     fn verdict(&self, subject: Subject<'_>) -> Verdict {
@@ -464,9 +490,7 @@ impl Fill<'_> {
             return FillOutcome::Deferred(DeferredFill::NotBuilt);
         }
         let Some(AliasContent::Ref(reference)) = self.filled.get(&reference_alias) else {
-            return FillOutcome::Failed(FillFailure::SourceEmpty {
-                alias: self.own_alias(reference_alias),
-            });
+            return self.source_missing(reference_alias);
         };
         match self
             .request
@@ -505,9 +529,7 @@ impl Fill<'_> {
             return Err(FillOutcome::Deferred(DeferredFill::NotBuilt));
         }
         let Some(AliasContent::Location(location)) = self.filled.get(&location_alias) else {
-            return Err(FillOutcome::Failed(FillFailure::SourceEmpty {
-                alias: self.own_alias(location_alias),
-            }));
+            return Err(self.source_missing(location_alias));
         };
         Ok(self
             .request
@@ -547,26 +569,62 @@ impl Fill<'_> {
             return Err(FillOutcome::Deferred(DeferredFill::NotBuilt));
         };
         let Some(AliasContent::Ref(anchor)) = self.filled.get(&anchor_alias) else {
-            return Err(FillOutcome::Failed(FillFailure::SourceEmpty {
-                alias: self.own_alias(anchor_alias),
-            }));
+            return Err(self.source_missing(anchor_alias));
         };
         let world = self.request.world;
-        let placement = |reference: &RefKey| {
-            let placed = world.reference(reference.as_str())?;
-            Some((placed.space.as_ref()?, placed.position))
+        let located = |reference: &RefKey| {
+            let placed = world.known_reference(reference.as_str())?;
+            Some((placed.space.clone()?, placed.position))
         };
-        let Some(anchor) = placement(&anchor.key) else {
+        let Some((anchor_space, anchor_position)) = located(&anchor.key) else {
             return Err(FillOutcome::Deferred(DeferredFill::NotBuilt));
         };
-        let placed = candidates
+        let positions: Vec<_> = candidates
             .into_iter()
             .map(|reference| {
-                let at = placement(&reference);
+                let at = located(&reference);
                 (reference, at)
             })
             .collect();
-        Ok(rules::closest_first(anchor, placed))
+        let placed = positions
+            .iter()
+            .map(|(reference, at)| {
+                let at = at.as_ref().map(|(space, position)| (space, *position));
+                (reference.clone(), at)
+            })
+            .collect();
+        Ok(rules::closest_first(
+            (&anchor_space, anchor_position),
+            placed,
+        ))
+    }
+
+    /// The references linked to or from the near alias's reference, in the order they are tried.
+    /// A database without the linked reference table decides none of these aliases.
+    fn near_alias_candidates(
+        &self,
+        near_alias: u32,
+        near_type: Option<u32>,
+    ) -> Result<Vec<RefKey>, FillOutcome> {
+        let world = self.request.world;
+        if !world.has_linked_refs() {
+            return Err(FillOutcome::Deferred(DeferredFill::NearAlias));
+        }
+        let Some(direction) = rules::near_alias_link_direction(near_type) else {
+            return Err(FillOutcome::Deferred(DeferredFill::NotBuilt));
+        };
+        let near = match self.filled.get(&near_alias) {
+            Some(AliasContent::Ref(near)) => near,
+            Some(_) => return Err(FillOutcome::Failed(FillFailure::NoMatch)),
+            None => return Err(self.source_missing(near_alias)),
+        };
+        Ok(world
+            .linked_candidates(near.key.as_str(), direction)
+            .into_iter()
+            .filter(|reference| {
+                !self.alias.matching_ref_actors_only() || self.request.facts.is_actor(reference)
+            })
+            .collect())
     }
 
     /// Conditions only, on locations: every location in form key order.
@@ -721,7 +779,9 @@ impl Fill<'_> {
                 data.as_deref(),
                 AliasKind::Reference,
             )),
-            AliasFill::NearAlias { .. } => Err(FillOutcome::Deferred(DeferredFill::NearAlias)),
+            AliasFill::NearAlias { alias, near_type } => self
+                .near_alias_candidates(*alias, *near_type)
+                .and_then(|candidates| self.members_of(candidates, search)),
             AliasFill::Create {
                 object,
                 alias,
