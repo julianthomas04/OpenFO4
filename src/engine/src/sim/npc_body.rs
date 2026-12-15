@@ -12,7 +12,8 @@ use super::physics::PhysicsContext;
 use super::player::SPAWN_RAY_MAX;
 use super::world_to_grid;
 
-/// Names a body: the number of the AI agent that owns it.
+/// Names a body: the number of the actor that owns it, so its owner finds the body without a
+/// table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct NpcBodyId(pub u32);
 
@@ -21,7 +22,8 @@ pub struct NpcBodyId(pub u32);
 pub enum NpcOrder {
     /// Stand where it is, facing the way it faces; gravity still holds it to the ground.
     Hold,
-    /// Walk at `velocity` (world x and z, units per second) and face `yaw`.
+    /// Walk at `velocity` (world x and z, units per second) and face `yaw`: radians about the
+    /// vertical axis, 0 facing engine -Z, the same as the AI's yaw.
     Move { velocity: Vec2, yaw: f32 },
 }
 
@@ -30,6 +32,7 @@ pub enum NpcOrder {
 pub struct NpcBodyState {
     /// Soles of the capsule; where it was asked to stand until the ground is ready.
     pub feet: Vec3,
+    /// Radians about the vertical axis, 0 facing engine -Z, the same as the AI's yaw.
     pub yaw: f32,
     pub grounded: bool,
     /// Whether the body has been placed on the scene yet: its cell's collision may still stream in.
