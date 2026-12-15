@@ -127,6 +127,59 @@ namespace InstallerTests.Pipeline
             Assert.Equal(AssetGroups.All.ToHashSet(), decision.Plan.Reconverted);
         }
 
+        [Fact]
+        public void AnOlderFingerprintCostsOnlyTheGroupsWhoseRevisionDiffersAndIsAdoptedOnce()
+        {
+            var old = new GameInputs(Inputs.Language, new string('d', 64), GameFingerprint.LastWriteTimeFormat);
+            var recorded = AssetGroups.CurrentRevisions.ToDictionary(r => r.Key, r => r.Key == AssetGroup.Collision ? r.Value - 1 : r.Value);
+            AssetVersionMarker.Write(Marker, new InstalledAssets("1.0.0", recorded, old));
+
+            var first = ReconversionDecision.Read(Marker, AssetGroups.CurrentRevisions, Inputs);
+            AssetVersionMarker.Update(Marker, installed => installed!.Keeping(first.Plan.Kept) with { Version = "2.0.0", Inputs = first.Inputs });
+            var second = ReconversionDecision.Read(Marker, AssetGroups.CurrentRevisions, Inputs);
+
+            Assert.True(first.AdoptsFingerprint);
+            Assert.Equal([AssetGroup.Collision], first.Plan.Reconverted);
+            Assert.False(second.AdoptsFingerprint);
+            Assert.Null(second.Drift);
+            Assert.DoesNotContain(second.Describe(AssetGroups.CurrentRevisions), line => line.Contains("adopted", StringComparison.Ordinal));
+        }
+
+        [Fact]
+        public void ARecordOfTheCurrentFormatWhoseFilesDifferStillConvertsEverything()
+        {
+            AssetVersionMarker.Write(Marker, new InstalledAssets("1.0.0", AssetGroups.CurrentRevisions, new GameInputs(Inputs.Language, new string('d', 64))));
+
+            var decision = ReconversionDecision.Read(Marker, AssetGroups.CurrentRevisions, Inputs);
+
+            Assert.Equal("the game files changed", decision.Drift);
+            Assert.False(decision.AdoptsFingerprint);
+            Assert.Equal(AssetGroups.All.ToHashSet(), decision.Plan.Reconverted);
+        }
+
+        [Fact]
+        public void ARecordWithAFingerprintOfAFormatThisInstallerDoesNotKnowIsNoRecordAndConvertsEverything()
+        {
+            File.WriteAllText(Marker, $"Asset Version 1.0.0\nGame Language en\nGame Files 3 {new string('a', 64)}\nshaders=1\n");
+
+            var decision = ReconversionDecision.Read(Marker, AssetGroups.CurrentRevisions, Inputs);
+
+            Assert.Null(decision.Installed);
+            Assert.False(decision.AdoptsFingerprint);
+            Assert.Equal(AssetGroups.All.ToHashSet(), decision.Plan.Reconverted);
+        }
+
+        [Fact]
+        public void ARecordWithoutInputsDoesNotAdoptAnything()
+        {
+            AssetVersionMarker.Write(Marker, new InstalledAssets("1.0.0", AssetGroups.CurrentRevisions));
+
+            var decision = ReconversionDecision.Read(Marker, AssetGroups.CurrentRevisions, Inputs);
+
+            Assert.False(decision.AdoptsFingerprint);
+            Assert.DoesNotContain(decision.Describe(AssetGroups.CurrentRevisions), line => line.Contains("adopted", StringComparison.Ordinal));
+        }
+
         public static TheoryData<string?, string?, string> Drifts() => new()
         {
             { "de", null, "the game language changed from 'en' to 'de'" },
