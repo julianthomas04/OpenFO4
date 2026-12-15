@@ -105,8 +105,8 @@ mod cell_scripts;
 use cell_collision::{CollisionGroups, CollisionPlacements, RefCollision, mesh_ref_collision};
 pub(crate) use cell_scripts::ScriptData;
 pub(crate) use cell_scripts::{
-    CellScripts, EnableIndex, EnableOverlay, PersistentScripts, ScriptCellEvent, ScriptPlacement,
-    native_type_of,
+    CellScripts, EnableIndex, EnableOverlay, PersistentScripts, QuestScriptsRead, ScriptCellEvent,
+    ScriptPlacement, native_type_of,
 };
 pub(crate) use script_visibility::VisibilityError;
 mod effect_shapes;
@@ -3259,6 +3259,11 @@ impl WorldStreamer {
         Arc::clone(&self.worker_shared.scripts.persistent)
     }
 
+    /// Whether the quest and alias scripts are read ahead, once the background read is done.
+    pub(crate) fn quest_scripts_read(&self) -> QuestScriptsRead {
+        Arc::clone(&self.worker_shared.scripts.quest_scripts_read)
+    }
+
     /// The enable state scripts set this session, which every later cell load honours.
     pub(crate) fn enable_overlay(&self) -> EnableOverlay {
         self.worker_shared.scripts.overlay.clone()
@@ -4667,23 +4672,28 @@ impl WorldStreamer {
     /// or open failure leaves both empty: Enable and Disable then reach no children, and
     /// persistent references attach only when their cell is drawn.
     fn spawn_script_data_read(db_path: &str, shared: &Arc<WorkerShared>) {
-        let shared = shared.clone();
+        let thread_shared = shared.clone();
         let db_path = db_path.to_string();
         let spawned = thread::Builder::new()
             .name("script_data".into())
             .spawn(move || {
                 crate::utils::lower_thread_priority();
-                shared.scripts.read_reference_scripts_ahead();
+                thread_shared.scripts.read_reference_scripts_ahead();
                 match DbClient::new(&db_path) {
                     Ok(db) => {
-                        shared.scripts.load_enable_index(&db);
-                        shared.scripts.load_persistent(&db);
+                        thread_shared.scripts.read_quest_scripts_ahead(&db);
+                        thread_shared.scripts.load_enable_index(&db);
+                        thread_shared.scripts.load_persistent(&db);
                     }
-                    Err(e) => error!("script data: failed to open DB: {e}"),
+                    Err(e) => {
+                        error!("script data: failed to open DB: {e}");
+                        thread_shared.scripts.mark_quest_scripts_read();
+                    }
                 }
             });
         if let Err(e) = spawned {
             error!("script data: failed to spawn thread: {e}");
+            shared.scripts.mark_quest_scripts_read();
         }
     }
 

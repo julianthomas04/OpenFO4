@@ -43,7 +43,7 @@ use crate::papyrus::{
 use crate::random::RandomSource;
 use crate::rendering::trigger_volumes::{PlayerCapsule, TriggerOccupancy};
 use crate::rendering::world_streamer::{
-    CellScripts, EnableIndex, EnableOverlay, PersistentScripts, ScriptCellEvent,
+    CellScripts, EnableIndex, EnableOverlay, PersistentScripts, QuestScriptsRead, ScriptCellEvent,
 };
 use crate::sim::{AliasKind, QuestKey, ScriptObject, SimWorld};
 
@@ -271,6 +271,9 @@ pub(crate) struct ScriptLink {
     handing_over: Option<HandOver>,
     /// The attach of the scripts of every quest and alias the quest system lists.
     quest_pass: QuestAttachPass,
+    /// Whether the quests' scripts are read ahead; the pass starts when they are. `None`: no
+    /// read-ahead runs, the pass starts at once.
+    quest_scripts_read: Option<QuestScriptsRead>,
     /// The quest system's events as work, and the aliases that hold references.
     quest_events: QuestEvents,
     /// The resets that wait for their quests' scripts to finish.
@@ -305,6 +308,7 @@ impl ScriptLink {
             persistent: None,
             handing_over: None,
             quest_pass: QuestAttachPass::new(QuestScripts::default()),
+            quest_scripts_read: None,
             quest_events: QuestEvents::default(),
             resets: Vec::new(),
             startup_frames: None,
@@ -327,6 +331,7 @@ impl ScriptLink {
             persistent: None,
             handing_over: None,
             quest_pass: QuestAttachPass::new(QuestScripts::default()),
+            quest_scripts_read: None,
             quest_events: QuestEvents::default(),
             resets: Vec::new(),
             startup_frames: None,
@@ -347,6 +352,13 @@ impl ScriptLink {
     /// that reads their variables runs (see [`Self::quests_ready`]).
     pub(crate) fn with_quest_scripts(mut self, scripts: QuestScripts) -> Self {
         self.quest_pass = QuestAttachPass::new(scripts);
+        self
+    }
+
+    /// Starts the attach of the quests' and aliases' scripts only once `read` says the
+    /// background read-ahead of them is done, so the pass reads no file on the frame thread.
+    pub(crate) fn with_quest_scripts_read(mut self, read: QuestScriptsRead) -> Self {
+        self.quest_scripts_read = Some(read);
         self
     }
 
@@ -654,7 +666,13 @@ impl ScriptLink {
         };
         sim.set_quest_script_events(true);
         self.take_persistent();
-        self.quest_pass.advance(vm, budget, sim);
+        if self
+            .quest_scripts_read
+            .as_ref()
+            .is_none_or(|read| read.get().is_some())
+        {
+            self.quest_pass.advance(vm, budget, sim);
+        }
         let mut effects = Vec::new();
         let mut step = dt;
         loop {

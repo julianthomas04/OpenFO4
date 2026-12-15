@@ -88,6 +88,10 @@ pub(crate) type EnableIndex = Arc<OnceLock<EnableChildren>>;
 /// then. Its `triggers` stay empty: a volume follows its reference's drawn cell.
 pub(crate) type PersistentScripts = Arc<OnceLock<Arc<CellScripts>>>;
 
+/// Set once the scripts of every quest and alias were read ahead, whatever the outcome: the
+/// quest attach pass starts then and links them from memory.
+pub(crate) type QuestScriptsRead = Arc<OnceLock<()>>;
+
 /// A scripted reference's cell came into the world or left it.
 pub(crate) enum ScriptCellEvent {
     /// A full-detail cell was promoted: its references are drawn.
@@ -161,6 +165,7 @@ pub(crate) struct ScriptData {
     pub overlay: EnableOverlay,
     pub enable_index: EnableIndex,
     pub persistent: PersistentScripts,
+    pub quest_scripts_read: QuestScriptsRead,
     pub prefetch: Arc<ScriptPrefetch<InstalledScripts>>,
     triggers: TriggerShapes,
 }
@@ -176,6 +181,7 @@ impl ScriptData {
             overlay: EnableOverlay::default(),
             enable_index: EnableIndex::default(),
             persistent: PersistentScripts::default(),
+            quest_scripts_read: QuestScriptsRead::default(),
             prefetch: Arc::new(ScriptPrefetch::new(InstalledScripts::new(asset_root))),
             triggers: TriggerShapes::new(asset_root, layers),
         }
@@ -186,6 +192,29 @@ impl ScriptData {
     pub(crate) fn read_reference_scripts_ahead(&self) {
         self.prefetch
             .read_ahead(REFERENCE_SCRIPTS.into_iter().chain(QUEST_SCRIPTS), 0);
+    }
+
+    /// Reads ahead the scripts the data attaches to quests, aliases and stage fragments, with
+    /// their parents and what their code reaches, so the quest attach pass links them from memory
+    /// instead of reading them on the frame thread; then says so in `quest_scripts_read`. A failed
+    /// read is logged and leaves them to be read when the pass reaches them.
+    pub(crate) fn read_quest_scripts_ahead(&self, db: &DbClient) {
+        let attachments = db.get_quest_attachments().unwrap_or_else(|error| {
+            tracing::error!(target: LOG_TARGET, "the quest and alias scripts cannot be read ({error:#}); they are read when attached");
+            Vec::new()
+        });
+        self.prefetch.read_ahead(
+            attachments
+                .iter()
+                .map(|attachment| attachment.script.as_str()),
+            SCRIPT_REACH,
+        );
+        self.mark_quest_scripts_read();
+    }
+
+    /// Lets the quest attach pass start, also when the scripts could not be read ahead.
+    pub(crate) fn mark_quest_scripts_read(&self) {
+        self.quest_scripts_read.set(()).ok();
     }
 
     /// Reads the enable-parent index into `enable_index`; a failed read leaves it empty and is

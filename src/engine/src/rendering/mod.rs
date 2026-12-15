@@ -2384,6 +2384,7 @@ impl State {
             .with_quest_scripts(script_link::QuestScripts::from_attachments(
                 quest_attachments,
             ))
+            .with_quest_scripts_read(streamer.quest_scripts_read())
             .with_stage_fragments(script_fragments)
         } else {
             script_link::ScriptLink::off(streamer.enable_overlay())

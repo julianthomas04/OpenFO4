@@ -111,6 +111,8 @@ struct ReadAhead {
     /// The scripts whose bytes wait, oldest first; an entry no longer waiting is skipped.
     arrival: VecDeque<String>,
     waiting_bytes: usize,
+    /// How many waiting scripts were dropped to stay within [`MAX_WAITING_BYTES`].
+    dropped: usize,
 }
 
 enum Entry {
@@ -198,6 +200,12 @@ impl<S: ScriptSource> ScriptPrefetch<S> {
         self.reads_on_demand.load(Ordering::Relaxed)
     }
 
+    /// How many read-ahead scripts were dropped unused because more than 16 MiB waited for the
+    /// machine; each is read again when needed, on the frame thread.
+    pub fn dropped_for_size(&self) -> usize {
+        self.lock().dropped
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, ReadAhead> {
         self.read.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -258,6 +266,7 @@ impl ReadAhead {
             if let Some(Entry::Waiting { bytes, .. }) = self.scripts.get(&oldest) {
                 self.waiting_bytes -= bytes.as_ref().map_or(0, Vec::len);
                 self.scripts.remove(&oldest);
+                self.dropped += 1;
                 crate::utils::debug_once("papyrus-read-ahead-full", || {
                     format!(
                         "more than {MAX_WAITING_BYTES} bytes of scripts wait for the machine; the oldest are dropped and read again when needed"
@@ -482,8 +491,10 @@ mod tests {
         let (reads, files) = counted_files(vec![("Old", big.clone()), ("New", big)]);
         let prefetch = Arc::new(ScriptPrefetch::new(files));
         prefetch.read_ahead(["Old"], 0);
+        assert_eq!(prefetch.dropped_for_size(), 0);
 
         prefetch.read_ahead(["New"], 0);
+        assert_eq!(prefetch.dropped_for_size(), 1);
         let new = prefetch.load("New");
         prefetch.load("Old");
 

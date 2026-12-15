@@ -4037,3 +4037,136 @@ mod attack_binding_c {
         assert_eq!(view.shown_entries.get(&STAGE), Some(&0));
     }
 }
+
+mod quest_read_ahead {
+    //! The quest and alias scripts are read ahead off the frame thread, and the attach pass
+    //! starts when that is done.
+
+    use super::quest_seam::{install, quest};
+    use super::*;
+    use crate::assets::db::scripts::QuestAttachment;
+    use crate::assets::script_files::{
+        QUEST_SCRIPTS, REFERENCE_SCRIPTS, SCRIPT_REACH, ScriptPrefetch,
+    };
+    use crate::rendering::script_link::QuestScripts;
+    use crate::rendering::world_streamer::QuestScriptsRead;
+
+    const QUEST: &str = "0A0001:Test.esm";
+
+    fn scripts() -> Scripts {
+        base_types().add(script("QuestBase").parent("Quest")).add(
+            script("QuestScript")
+                .parent("QuestBase")
+                .function(notify(func("OnInit"), "quest")),
+        )
+    }
+
+    #[test]
+    fn the_pass_waits_for_the_read_ahead_and_then_links_from_memory() {
+        let prefetch = Arc::new(ScriptPrefetch::new(scripts().source()));
+        prefetch.read_ahead(REFERENCE_SCRIPTS.into_iter().chain(QUEST_SCRIPTS), 0);
+        let read = QuestScriptsRead::default();
+        let link = ScriptLink::new(
+            Arc::clone(&prefetch),
+            Box::new(ScriptedRandom::silent()),
+            enables(),
+            Duration::from_millis(1),
+        )
+        .with_quest_scripts(QuestScripts::from_attachments(vec![QuestAttachment {
+            owner: QUEST.to_owned(),
+            kind: "quest".to_owned(),
+            alias_id: None,
+            script: "QuestScript".to_owned(),
+            properties: Vec::new(),
+        }]))
+        .with_quest_scripts_read(Arc::clone(&read));
+        let mut link = started(link);
+        install(&mut link.sim, vec![quest(QUEST)]);
+
+        let waiting = run(&mut link);
+
+        assert_eq!(waiting, []);
+        assert!(!link.quests_ready(), "the scripts are not read ahead yet");
+        assert_eq!(link.stats().unwrap().instances, 0);
+
+        prefetch.read_ahead(["QuestScript"], SCRIPT_REACH);
+        read.set(()).expect("set once");
+        let attached = run(&mut link);
+
+        assert_eq!(attached, [message("quest")]);
+        assert!(link.quests_ready());
+        assert_eq!(link.stats().unwrap().instances, 1);
+        assert_eq!(
+            prefetch.reads_on_demand(),
+            0,
+            "a script was read on the frame"
+        );
+    }
+
+    /// The quest system and scripts of the converted install as the engine builds them at
+    /// start-up, the scripts read ahead as the start-up thread reads them.
+    pub(super) struct InstalledQuests {
+        pub(super) link: Linked,
+        pub(super) prefetch: Arc<ScriptPrefetch<crate::assets::script_files::InstalledScripts>>,
+    }
+
+    pub(super) fn installed_quests() -> InstalledQuests {
+        use crate::assets::db::test_support::installed_database_path;
+        use crate::game_flow::StartMode;
+        let installed = InstalledCells::open();
+        installed.data.read_reference_scripts_ahead();
+        installed.data.read_quest_scripts_ahead(&installed.db);
+        let reads = crate::rendering::startup_reads::StartupDbReads::load(
+            &installed_database_path(),
+            StartMode::Direct,
+        )
+        .expect("the install's start-up reads");
+        let prefetch = Arc::clone(&installed.data.prefetch);
+        let mut link = started(
+            ScriptLink::new(
+                Arc::clone(&prefetch),
+                Box::new(crate::random::SplitMix64::new(1)),
+                (
+                    EnableOverlay::default(),
+                    Arc::clone(&installed.data.enable_index),
+                ),
+                Duration::from_micros(1200),
+            )
+            .with_quest_scripts(QuestScripts::from_attachments(reads.quest_attachments))
+            .with_stage_fragments(reads.script_fragments)
+            .with_quest_scripts_read(Arc::clone(&installed.data.quest_scripts_read)),
+        );
+        link.sim.install_globals(reads.globals);
+        link.sim.install_quests(
+            Arc::new(reads.quest_catalog.expect("the install has quests")),
+            reads.ref_types,
+        );
+        link.sim.install_world_facts(reads.world_facts);
+        InstalledQuests { link, prefetch }
+    }
+
+    #[test]
+    #[ignore = "wall-clock measurement, run by hand; needs a converted installation with assets/scripts (OPENFO4_INSTALL_DIR)"]
+    fn real_install_the_quest_attach_pass_reads_no_file_on_the_frame_thread() {
+        let mut session = installed_quests();
+        let (mut frames, mut slowest) = (0_u32, Duration::ZERO);
+
+        while !session.link.quests_ready() {
+            let frame = std::time::Instant::now();
+            session.link.tick_from(0.016, frame);
+            slowest = slowest.max(frame.elapsed());
+            frames += 1;
+            assert!(frames < 200_000, "the quests never get ready");
+        }
+
+        let stats = session.link.stats().unwrap();
+        println!(
+            "quest scripts: ready after {frames} frames, slowest {slowest:?}, {} instances, {} errors, {} frame-thread reads, {} read-ahead scripts dropped for the 16 MiB cap",
+            stats.instances,
+            stats.errors,
+            session.prefetch.reads_on_demand(),
+            session.prefetch.dropped_for_size()
+        );
+        assert_eq!(session.prefetch.reads_on_demand(), 0);
+    }
+}
