@@ -110,6 +110,13 @@ impl QuestAttachPass {
         }
         self.progress = Progress::Done;
     }
+
+    /// Attaches the scripts of these objects again, after their instances were removed.
+    pub(super) fn reattach(&self, vm: &mut ScriptVm, sim: &SimWorld, objects: &[ScriptObject]) {
+        for object in objects {
+            attach_object(vm, sim, object, self.scripts.of(&object.host_key()));
+        }
+    }
 }
 
 fn attach_object(

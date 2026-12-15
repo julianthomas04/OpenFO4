@@ -22,6 +22,7 @@
 mod budget;
 mod host;
 mod panel;
+mod quest_events;
 mod quest_scripts;
 mod quests;
 mod state_hooks;
@@ -29,9 +30,11 @@ mod variables;
 
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crate::assets::db::scripts::ScriptFragment;
 use crate::assets::script_files::{QUEST_SCRIPTS, REFERENCE_SCRIPTS, SCRIPT_REACH};
 use crate::papyrus::{
     Budget, HostForm, HostIdentity, LOG_TARGET, ScriptEffect, ScriptSource, ScriptVm, TimeBudget,
@@ -42,11 +45,12 @@ use crate::rendering::trigger_volumes::{PlayerCapsule, TriggerOccupancy};
 use crate::rendering::world_streamer::{
     CellScripts, EnableIndex, EnableOverlay, PersistentScripts, ScriptCellEvent,
 };
-use crate::sim::SimWorld;
+use crate::sim::{AliasKind, QuestKey, ScriptObject, SimWorld};
 
 pub(crate) use budget::update_budget;
 use host::ScriptWorld;
 pub(super) use panel::scripts_section;
+use quest_events::{QuestEvents, StageFragments};
 use quest_scripts::QuestAttachPass;
 pub(crate) use quest_scripts::QuestScripts;
 use quests::{QuestSeam, resolve_properties};
@@ -100,12 +104,38 @@ impl ScriptSetup {
     }
 }
 
-/// An event argument the machine turns into a value when the event reaches it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// An event or call argument the machine turns into a value when the work reaches it. The
+/// machine does not cast event arguments to the handler's parameter types, so each variant is
+/// already the type the handler declares.
+#[derive(Debug, Clone, PartialEq)]
 enum EventArg {
     /// The reference with this key, typed as the scripts know it.
     Form(String),
+    /// A form of a type the sender knows better than the scripts' own record of it: a quest, an
+    /// alias, a location, a keyword, or a reference whose type the quest system gave.
+    Typed {
+        key: String,
+        native_type: String,
+    },
+    Int(i32),
+    /// The numeric and text kinds no bound handler takes yet; built as the type the handler
+    /// declares, as the others are.
+    #[allow(dead_code)]
+    Float(f32),
+    #[allow(dead_code)]
+    Bool(bool),
+    #[allow(dead_code)]
+    String(String),
     None,
+}
+
+impl EventArg {
+    fn typed(key: impl Into<String>, native_type: impl Into<String>) -> Self {
+        Self::Typed {
+            key: key.into(),
+            native_type: native_type.into(),
+        }
+    }
 }
 
 /// The persistent references taken at session start, handed to the start-up queue a slice of
@@ -183,6 +213,39 @@ enum Work {
         key: String,
         args: Vec<EventArg>,
     },
+    /// Runs `function` of the instance of `script` on the form `form` on a stack of its own.
+    Call {
+        form: String,
+        script: String,
+        function: String,
+        args: Vec<EventArg>,
+    },
+    /// Removes the scripts of a quest and its aliases and attaches them again, once none of them
+    /// runs or waits: the shutdown work of the quest's stop comes before it.
+    Reset {
+        quest: QuestKey,
+        objects: Vec<ScriptObject>,
+    },
+}
+
+/// A reset waiting for the scripts of its quest to finish, and the work queued behind it that
+/// addresses those scripts: it must reach the instances attached after the reset.
+struct PendingReset {
+    objects: Vec<ScriptObject>,
+    held: Vec<Work>,
+}
+
+impl PendingReset {
+    fn addresses(&self, work: &Work) -> bool {
+        let target = match work {
+            Work::Post { key, .. } => key,
+            Work::Call { form, .. } => form,
+            _ => return false,
+        };
+        self.objects
+            .iter()
+            .any(|object| object.host_key() == *target)
+    }
 }
 
 pub(crate) struct ScriptLink {
@@ -208,6 +271,10 @@ pub(crate) struct ScriptLink {
     handing_over: Option<HandOver>,
     /// The attach of the scripts of every quest and alias the quest system lists.
     quest_pass: QuestAttachPass,
+    /// The quest system's events as work, and the aliases that hold references.
+    quest_events: QuestEvents,
+    /// The resets that wait for their quests' scripts to finish.
+    resets: Vec<PendingReset>,
     /// Frames served since the start-up queue was filled, while it holds work.
     startup_frames: Option<u32>,
     budget: Duration,
@@ -238,6 +305,8 @@ impl ScriptLink {
             persistent: None,
             handing_over: None,
             quest_pass: QuestAttachPass::new(QuestScripts::default()),
+            quest_events: QuestEvents::default(),
+            resets: Vec::new(),
             startup_frames: None,
             budget,
             stats: None,
@@ -258,6 +327,8 @@ impl ScriptLink {
             persistent: None,
             handing_over: None,
             quest_pass: QuestAttachPass::new(QuestScripts::default()),
+            quest_events: QuestEvents::default(),
+            resets: Vec::new(),
             startup_frames: None,
             budget: Duration::ZERO,
             stats: None,
@@ -276,6 +347,12 @@ impl ScriptLink {
     /// that reads their variables runs (see [`Self::quests_ready`]).
     pub(crate) fn with_quest_scripts(mut self, scripts: QuestScripts) -> Self {
         self.quest_pass = QuestAttachPass::new(scripts);
+        self
+    }
+
+    /// Runs these fragment rows when the quest system sets the stages they belong to.
+    pub(crate) fn with_stage_fragments(mut self, rows: Vec<ScriptFragment>) -> Self {
+        self.quest_events = QuestEvents::new(StageFragments::from_rows(rows));
         self
     }
 
@@ -522,9 +599,22 @@ impl ScriptLink {
         }
     }
 
-    /// Queues `event` for the scripts of an attached reference, behind its attach.
+    /// Queues `event` for the scripts of an attached reference, behind its attach, and for the
+    /// scripts of the aliases holding the reference. A collection alias hears it with the
+    /// reference as the sender in front of the arguments.
     fn post(&mut self, event: &'static str, key: &str, args: Vec<EventArg>) {
         self.hand_over_now(key);
+        for holder in self.quest_events.holders_of(key) {
+            let mut alias_args = args.clone();
+            if holder.kind == AliasKind::Collection {
+                alias_args.insert(0, EventArg::Form(key.to_owned()));
+            }
+            self.queue.push_back(Work::Post {
+                event,
+                key: holder.alias.to_string(),
+                args: alias_args,
+            });
+        }
         if !self.world.state(key).is_some_and(|state| state.attached) {
             return;
         }
@@ -562,10 +652,20 @@ impl ScriptLink {
         let Some(vm) = vm.filter(|_| self.enabled) else {
             return Vec::new();
         };
+        sim.set_quest_script_events(true);
         self.take_persistent();
         self.quest_pass.advance(vm, budget, sim);
-        self.feed(vm, budget, Lane::Foreground, sim);
-        let mut effects = vm.run_with_host(dt, budget, &self.world, &mut QuestSeam::new(sim));
+        let mut effects = Vec::new();
+        let mut step = dt;
+        loop {
+            let drained = self.queue_quest_events(sim);
+            let fed = self.feed(vm, budget, Lane::Foreground, sim);
+            effects.extend(vm.run_with_host(step, budget, &self.world, &mut QuestSeam::new(sim)));
+            step = 0.0;
+            if !(drained || fed || self.quest_events.has_new(sim)) {
+                break;
+            }
+        }
         if self.feed(vm, budget, Lane::Startup, sim) {
             effects.extend(vm.run_with_host(0.0, budget, &self.world, &mut QuestSeam::new(sim)));
         }
@@ -578,6 +678,14 @@ impl ScriptLink {
         self.enable_changes(late_changes, &mut actions);
         actions.extend(self.apply(effects));
         actions
+    }
+
+    /// Queues the quest system's events behind the work already waiting; whether there were any.
+    fn queue_quest_events(&mut self, sim: &mut SimWorld) -> bool {
+        let work = self.quest_events.drain(sim);
+        let any = !work.is_empty();
+        self.queue.extend(work);
+        any
     }
 
     /// The engine side of enable changes: the reference is shown or hidden, and its scripts
@@ -726,7 +834,7 @@ impl ScriptLink {
         lane: Lane,
         sim: &SimWorld,
     ) -> bool {
-        let mut fed = false;
+        let mut fed = lane == Lane::Foreground && self.release_resets(vm, budget, sim);
         while let Some(work) = self.lane(lane).pop_front() {
             match work {
                 Work::Attach { ref key, .. }
@@ -740,16 +848,63 @@ impl ScriptLink {
                     prepared: false,
                 } => self.prepare_attach(vm, lane, cell, key),
                 work => {
-                    if !budget.take_step() {
-                        self.lane(lane).push_front(work);
-                        break;
+                    if let Some(work) = self.hold_behind_reset(work) {
+                        if !budget.take_step() {
+                            self.lane(lane).push_front(work);
+                            break;
+                        }
+                        self.serve(vm, work, sim);
+                        fed = true;
                     }
-                    self.serve(vm, work, sim);
-                    fed = true;
                 }
             }
         }
         fed
+    }
+
+    /// Keeps `work` behind the reset it must come after, when it addresses the scripts of a quest
+    /// whose reset still waits; hands it back otherwise.
+    fn hold_behind_reset(&mut self, work: Work) -> Option<Work> {
+        match self.resets.iter_mut().find(|reset| reset.addresses(&work)) {
+            Some(reset) => {
+                reset.held.push(work);
+                None
+            }
+            None => Some(work),
+        }
+    }
+
+    /// Resets the quests whose scripts finished, in the order they were queued: their scripts are
+    /// removed and attached again, and the work held behind them goes to the front of the
+    /// foreground queue. Returns whether any reset was done.
+    fn release_resets(
+        &mut self,
+        vm: &mut ScriptVm,
+        budget: &mut dyn Budget,
+        sim: &SimWorld,
+    ) -> bool {
+        let mut released = false;
+        let mut index = 0;
+        while index < self.resets.len() {
+            let busy = self.resets[index]
+                .objects
+                .iter()
+                .any(|object| vm.is_busy(&identity(&object.host_key())));
+            if busy || !budget.take_step() {
+                index += 1;
+                continue;
+            }
+            let reset = self.resets.remove(index);
+            for object in &reset.objects {
+                vm.detach(&identity(&object.host_key()));
+            }
+            self.quest_pass.reattach(vm, sim, &reset.objects);
+            for work in reset.held.into_iter().rev() {
+                self.queue.push_front(work);
+            }
+            released = true;
+        }
+        released
     }
 
     fn serve(&mut self, vm: &mut ScriptVm, work: Work, sim: &SimWorld) {
@@ -764,17 +919,47 @@ impl ScriptLink {
                 }
             }
             Work::Post { event, key, args } => {
-                let args: Vec<Value> = args
-                    .iter()
-                    .map(|arg| match arg {
-                        EventArg::Form(form) => vm.form_value(&self.world.host_form(form)),
-                        EventArg::None => Value::None,
-                    })
-                    .collect();
+                let args = self.values(vm, &args);
                 tracing::debug!(target: LOG_TARGET, "event {event} -> {key}");
                 vm.post_event(event, &identity(&key), &args);
             }
+            Work::Reset { quest, objects } => {
+                tracing::debug!(target: LOG_TARGET, "reset of {quest} waits for its scripts");
+                self.resets.push(PendingReset {
+                    objects,
+                    held: Vec::new(),
+                });
+            }
+            Work::Call {
+                form,
+                script,
+                function,
+                args,
+            } => {
+                let args = self.values(vm, &args);
+                tracing::debug!(target: LOG_TARGET, "call {script}.{function} on {form}");
+                if let Err(error) = vm.call_function(&identity(&form), &script, &function, &args) {
+                    tracing::warn!(target: LOG_TARGET, "call {script}.{function} on {form}: {error}");
+                }
+            }
         }
+    }
+
+    fn values(&self, vm: &mut ScriptVm, args: &[EventArg]) -> Vec<Value> {
+        args.iter()
+            .map(|arg| match arg {
+                EventArg::Form(key) => vm.form_value(&self.world.host_form(key)),
+                EventArg::Typed { key, native_type } => vm.form_value(&HostForm {
+                    identity: identity(key),
+                    native_type: native_type.clone(),
+                }),
+                EventArg::Int(value) => Value::Int(*value),
+                EventArg::Float(value) => Value::Float(*value),
+                EventArg::Bool(value) => Value::Bool(*value),
+                EventArg::String(text) => Value::Str(Rc::from(text.as_str())),
+                EventArg::None => Value::None,
+            })
+            .collect()
     }
 
     /// Puts the attach of `key` back at the front of its lane behind one preload step for every

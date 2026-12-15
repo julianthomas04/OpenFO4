@@ -1920,7 +1920,7 @@ fn queued_until_the_attach(link: &Linked) -> Vec<String> {
                 queued.push("ATTACH".to_owned());
                 break;
             }
-            super::Work::Post { .. } => {}
+            super::Work::Post { .. } | super::Work::Call { .. } | super::Work::Reset { .. } => {}
         }
     }
     queued
@@ -3524,5 +3524,423 @@ mod new_game {
             .unwrap();
         begin_when_ready(&mut pending, &link.link, link.vm.as_ref(), &mut link.sim);
         assert!(!running(&link.sim), "the second call did nothing");
+    }
+}
+
+mod quest_events {
+    //! What the quest system reports reaches the scripts of quests, aliases and fragments.
+
+    use super::quest_seam::{install, quest, with_alias, with_stage};
+    use super::*;
+    use crate::assets::db::conditions::{Comparand, CompareOp};
+    use crate::assets::db::quests::{AliasKind, LogEntry, Quest};
+    use crate::assets::db::scripts::{QuestAttachment, ScriptFragment};
+    use crate::conditions::GET_VM_QUEST_VARIABLE;
+    use crate::conditions::test_support::{condition, record_param, text_param, with_params};
+    use crate::rendering::script_link::{EventArg, QuestScripts, VmVariables, Work};
+    use crate::sim::{AliasKey, QuestKey, RefKey, RefScriptType, ScriptContext, ScriptRef};
+
+    const QUEST: &str = "0A0001:Test.esm";
+    const COUNT: i32 = 3;
+    const REFERENCE_ALIAS: u32 = 1;
+    const COLLECTION_ALIAS: u32 = 2;
+
+    fn say(f: FunctionBuilder, variable: &str) -> FunctionBuilder {
+        f.ensure_local("::say", "String")
+            .op(Opcode::Cast, [id("::say"), id(variable)])
+            .global_call("Debug", "Notification", "::nonevar", vec![id("::say")])
+    }
+
+    fn handler(event: &str, text: &str) -> FunctionBuilder {
+        notify(func(event), text)
+    }
+
+    fn quest_script() -> ObjectBuilder {
+        let on_stage_set = func("OnStageSet")
+            .param("auiStageID", "Int")
+            .param("auiItemID", "Int");
+        let on_stage_set = say(say(on_stage_set, "auiStageID"), "auiItemID");
+        script("QuestScript")
+            .parent("Quest")
+            .variable("count", "Int", int(COUNT))
+            .function(handler("OnInit", "attached"))
+            .function(handler("OnQuestInit", "quest init"))
+            .function(handler("OnQuestShutdown", "shutdown"))
+            .function(handler("OnReset", "reset"))
+            .function(on_stage_set)
+    }
+
+    fn set_stage(f: FunctionBuilder, stage: i32) -> FunctionBuilder {
+        f.method(
+            "SetCurrentStageID",
+            id("self"),
+            "::nonevar",
+            vec![int(stage)],
+        )
+    }
+
+    fn fragment_script() -> ObjectBuilder {
+        script("FragmentScript")
+            .parent("Quest")
+            .function(handler("Fragment_10_0", "fragment 0"))
+            .function(handler("Fragment_10_1", "fragment 1"))
+            .function(set_stage(handler("Fragment_20_0", "chain 20"), 30))
+            .function(handler("Fragment_30_0", "chain 30"))
+    }
+
+    fn alias_script() -> ObjectBuilder {
+        script("AliasScript")
+            .parent("ReferenceAlias")
+            .function(handler("OnAliasInit", "alias init"))
+            .function(
+                handler("OnActivate", "alias activated").param("akActivator", "ObjectReference"),
+            )
+    }
+
+    fn collection_script() -> ObjectBuilder {
+        let on_activate = func("OnActivate")
+            .param("akSenderRef", "ObjectReference")
+            .param("akActivator", "ObjectReference")
+            .local("nobody", "Bool")
+            .op(Opcode::CmpEq, [id("nobody"), id("akSenderRef"), none()])
+            .op(Opcode::JmpT, [id("nobody"), int(2)]);
+        script("CollectionScript")
+            .parent("RefCollectionAlias")
+            .function(handler("OnAliasInit", "collection init"))
+            .function(notify(on_activate, "collection heard its sender"))
+    }
+
+    fn attachment(kind: &str, alias_id: Option<i64>, script: &str) -> QuestAttachment {
+        QuestAttachment {
+            owner: QUEST.to_owned(),
+            kind: kind.to_owned(),
+            alias_id,
+            script: script.to_owned(),
+            properties: Vec::new(),
+        }
+    }
+
+    fn fragment(stage: i64, entry: i64, function: &str) -> ScriptFragment {
+        ScriptFragment {
+            owner: QUEST.to_owned(),
+            kind: "quest_stage".to_owned(),
+            stage: Some(stage),
+            stage_index: Some(entry),
+            fragment_index: Some(0),
+            flags: None,
+            script: "FragmentScript".to_owned(),
+            function: function.to_owned(),
+        }
+    }
+
+    fn entry(index: u32, count: i32) -> LogEntry {
+        LogEntry {
+            row_id: i64::from(index) + 1,
+            index,
+            flags: 0,
+            text: None,
+            next_quest: None,
+            conditions: vec![with_params(
+                condition(
+                    GET_VM_QUEST_VARIABLE,
+                    CompareOp::Equal,
+                    Comparand::Value(count as f32),
+                ),
+                record_param(QUEST),
+                text_param("count"),
+            )],
+        }
+    }
+
+    fn open_entry(index: u32) -> LogEntry {
+        LogEntry {
+            conditions: Vec::new(),
+            ..entry(index, 0)
+        }
+    }
+
+    fn quest_with_stages() -> Quest {
+        let mut quest = with_alias(
+            with_stage(quest(QUEST), 10),
+            REFERENCE_ALIAS,
+            AliasKind::Reference,
+        );
+        quest = with_alias(quest, COLLECTION_ALIAS, AliasKind::Collection);
+        quest = with_stage(with_stage(quest, 20), 30);
+        // Stage 10 has two entries; only the second passes.
+        quest.stages.get_mut(&10).unwrap().log_entries = vec![entry(0, 99), entry(1, COUNT)];
+        quest.stages.get_mut(&20).unwrap().log_entries = vec![open_entry(0)];
+        quest.stages.get_mut(&30).unwrap().log_entries = vec![open_entry(0)];
+        quest
+    }
+
+    /// The quests' scripts attached (the quest's `OnInit` said so), nothing started.
+    fn scripted() -> Linked {
+        let scripts = base_types()
+            .add(quest_script())
+            .add(fragment_script())
+            .add(alias_script())
+            .add(collection_script());
+        let link = ScriptLink::new(
+            scripts.source(),
+            Box::new(ScriptedRandom::silent()),
+            enables(),
+            Duration::from_millis(1),
+        )
+        .with_quest_scripts(QuestScripts::from_attachments(vec![
+            attachment("quest", None, "QuestScript"),
+            attachment("fragment", None, "FragmentScript"),
+            attachment("alias", Some(1), "AliasScript"),
+            attachment("alias", Some(2), "CollectionScript"),
+        ]))
+        .with_stage_fragments(vec![
+            fragment(10, 0, "Fragment_10_0"),
+            fragment(10, 1, "Fragment_10_1"),
+            fragment(20, 0, "Fragment_20_0"),
+            fragment(30, 0, "Fragment_30_0"),
+        ]);
+        let mut linked = started(link);
+        install(&mut linked.sim, vec![quest_with_stages()]);
+        assert_eq!(run(&mut linked), [message("attached")]);
+        linked
+    }
+
+    /// Lends the quest system what a script native would: the machine's variables.
+    fn with_scripts<T>(
+        link: &mut Linked,
+        call: impl FnOnce(&mut SimWorld, &ScriptContext<'_>) -> T,
+    ) -> T {
+        let vm = link.vm.as_ref().unwrap();
+        call(
+            &mut link.sim,
+            &ScriptContext {
+                variables: &VmVariables(vm),
+            },
+        )
+    }
+
+    fn start_quest(link: &mut Linked) {
+        with_scripts(link, |sim, scripts| {
+            sim.quest_start(&QuestKey::new(QUEST), scripts)
+        })
+        .unwrap();
+    }
+
+    fn started_quest() -> Linked {
+        let mut link = scripted();
+        start_quest(&mut link);
+        assert_eq!(run(&mut link), [message("quest init")]);
+        link
+    }
+
+    fn texts(link: &mut Linked) -> Vec<EngineAction> {
+        let actions = run(link);
+        let stats = link.stats().unwrap();
+        assert_eq!(stats.errors, 0, "{:?}", stats.errors_by_kind);
+        actions
+    }
+
+    fn reference(key: &str) -> ScriptRef {
+        ScriptRef {
+            key: RefKey::new(key),
+            script_type: RefScriptType::ObjectReference,
+        }
+    }
+
+    fn alias(id: u32) -> AliasKey {
+        AliasKey::new(QuestKey::new(QUEST), id)
+    }
+
+    #[test]
+    fn event_arguments_arrive_as_the_types_they_were_built_as() {
+        let mut on_probe = func("OnProbe")
+            .param("count", "Int")
+            .param("flag", "Bool")
+            .param("ratio", "Float")
+            .param("text", "String")
+            .param("quest", "Quest")
+            .local("running", "Bool");
+        for variable in ["count", "flag", "ratio", "text"] {
+            on_probe = say(on_probe, variable);
+        }
+        let on_probe = say(
+            on_probe.method("IsRunning", id("quest"), "running", vec![]),
+            "running",
+        );
+        let probe = script("Probe").parent("ObjectReference").function(on_probe);
+        let mut link = link_with(base_types().add(probe));
+        install(&mut link.sim, vec![quest(QUEST)]);
+        link.sim
+            .quest_start(&QuestKey::new(QUEST), &ScriptContext::without_scripts())
+            .unwrap();
+        load(&mut link, &cell(&["R"], &[("R", "Probe")]));
+
+        link.post(
+            "OnProbe",
+            "R",
+            vec![
+                EventArg::Int(5),
+                EventArg::Bool(true),
+                EventArg::Float(0.5),
+                EventArg::String("hi".to_owned()),
+                EventArg::typed(QUEST, "Quest"),
+            ],
+        );
+
+        assert_eq!(
+            texts(&mut link),
+            [
+                message("5"),
+                message("True"),
+                message("0.500000"),
+                message("hi"),
+                message("True"),
+            ]
+        );
+    }
+
+    #[test]
+    fn work_call_runs_the_named_function_with_its_arguments() {
+        let target = script("Target")
+            .parent("ObjectReference")
+            .function(say(func("Take").param("count", "Int"), "count"));
+        let mut link = link_with(base_types().add(target));
+        load(&mut link, &cell(&["R"], &[("R", "Target")]));
+        run(&mut link);
+
+        link.queue.push_back(Work::Call {
+            form: "R".to_owned(),
+            script: "Target".to_owned(),
+            function: "Take".to_owned(),
+            args: vec![EventArg::Int(7)],
+        });
+
+        assert_eq!(texts(&mut link), [message("7")]);
+    }
+
+    #[test]
+    fn a_started_quest_hears_onquestinit() {
+        let mut link = scripted();
+
+        start_quest(&mut link);
+
+        assert_eq!(texts(&mut link), [message("quest init")]);
+    }
+
+    #[test]
+    fn a_stage_set_runs_only_the_reported_entry_s_fragment_then_onstageset() {
+        let mut link = started_quest();
+
+        with_scripts(&mut link, |sim, scripts| {
+            sim.quest_set_current_stage_id(&QuestKey::new(QUEST), 10, scripts)
+        })
+        .unwrap();
+
+        assert_eq!(
+            texts(&mut link),
+            [message("fragment 1"), message("10"), message("1")]
+        );
+    }
+
+    #[test]
+    fn a_stage_chain_set_from_fragments_completes_in_one_frame() {
+        let mut link = started_quest();
+        with_scripts(&mut link, |sim, scripts| {
+            sim.quest_set_current_stage_id(&QuestKey::new(QUEST), 20, scripts)
+        })
+        .unwrap();
+
+        let actions = texts(&mut link);
+
+        assert_eq!(
+            actions,
+            [
+                message("chain 20"),
+                message("20"),
+                message("0"),
+                message("chain 30"),
+                message("30"),
+                message("0"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_filled_alias_hears_onaliasinit_and_a_collection_only_for_its_first_member() {
+        let mut link = started_quest();
+
+        link.sim
+            .ref_alias_force_ref_to(&alias(REFERENCE_ALIAS), &reference("R"))
+            .unwrap();
+        link.sim
+            .collection_add_ref(&alias(COLLECTION_ALIAS), &reference("R"))
+            .unwrap();
+        link.sim
+            .collection_add_ref(&alias(COLLECTION_ALIAS), &reference("S"))
+            .unwrap();
+
+        assert_eq!(
+            texts(&mut link),
+            [message("alias init"), message("collection init")]
+        );
+    }
+
+    #[test]
+    fn an_event_of_a_reference_reaches_the_script_of_the_alias_holding_it() {
+        let mut link = started_quest();
+        link.sim
+            .ref_alias_force_ref_to(&alias(REFERENCE_ALIAS), &reference("R"))
+            .unwrap();
+        run(&mut link);
+
+        link.activate("R", Some(&player_form().identity));
+
+        assert_eq!(texts(&mut link), [message("alias activated")]);
+    }
+
+    #[test]
+    fn a_collection_alias_hears_the_event_with_the_reference_as_its_sender() {
+        let mut link = started_quest();
+        link.sim
+            .collection_add_ref(&alias(COLLECTION_ALIAS), &reference("R"))
+            .unwrap();
+        run(&mut link);
+
+        link.activate("R", Some(&player_form().identity));
+
+        assert_eq!(texts(&mut link), [message("collection heard its sender")]);
+    }
+
+    #[test]
+    fn a_reference_an_alias_let_go_no_longer_reaches_it() {
+        let mut link = started_quest();
+        link.sim
+            .ref_alias_force_ref_to(&alias(REFERENCE_ALIAS), &reference("R"))
+            .unwrap();
+        run(&mut link);
+        link.sim.ref_alias_clear(&alias(REFERENCE_ALIAS)).unwrap();
+        run(&mut link);
+
+        link.activate("R", Some(&player_form().identity));
+
+        assert_eq!(texts(&mut link), []);
+    }
+
+    #[test]
+    fn a_reset_lets_the_shutdown_run_before_the_scripts_are_attached_again() {
+        let mut link = started_quest();
+
+        with_scripts(&mut link, |sim, scripts| {
+            sim.quest_reset(&QuestKey::new(QUEST), scripts)
+        })
+        .unwrap();
+
+        // Whether the quest system starts the quest again afterwards is its own rule: only the
+        // order up to the new instance's `OnReset` is the wiring's.
+        let actions = texts(&mut link);
+        assert_eq!(
+            actions[..3],
+            [message("shutdown"), message("attached"), message("reset")]
+        );
     }
 }

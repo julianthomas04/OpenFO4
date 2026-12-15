@@ -17,8 +17,8 @@ use super::{
 use crate::assets::db::DbClient;
 use crate::assets::db::movement_types::MovementType;
 use crate::assets::db::quests::QuestCatalog;
+use crate::assets::db::scripts::{QuestAttachment, ScriptFragment};
 use crate::assets::db::story_manager::StoryManagerTree;
-use crate::assets::db::scripts::QuestAttachment;
 use crate::assets::db::teleports::TeleportRecord;
 use crate::game_flow::{SpawnLocation, StartMode, spawn_locations::resolve_spawn_locations};
 use crate::sim::{GlobalStore, RefTypes, WorldFacts};
@@ -48,6 +48,8 @@ pub(super) struct StartupDbReads {
     pub story_manager: Option<StoryManagerTree>,
     /// The scripts the data attaches to quests and aliases; empty without the script tables.
     pub quest_attachments: Vec<QuestAttachment>,
+    /// The fragment functions of quest stages; empty without the script tables.
+    pub script_fragments: Vec<ScriptFragment>,
     pub globals: GlobalStore,
     pub ref_types: RefTypes,
     pub world_facts: WorldFacts,
@@ -103,6 +105,7 @@ impl StartupDbReads {
             quest_catalog,
             story_manager,
             quest_attachments: Self::load_quest_attachments(&db),
+            script_fragments: Self::load_script_fragments(&db),
             globals: Self::load_globals(&db),
             ref_types: Self::load_ref_types(&db),
             world_facts,
@@ -127,6 +130,13 @@ impl StartupDbReads {
     fn load_quest_attachments(db: &DbClient) -> Vec<QuestAttachment> {
         db.get_quest_attachments().unwrap_or_else(|error| {
             tracing::warn!("quest and alias scripts not read ({error:#}); none are attached");
+            Vec::new()
+        })
+    }
+
+    fn load_script_fragments(db: &DbClient) -> Vec<ScriptFragment> {
+        db.get_script_fragments().unwrap_or_else(|error| {
+            tracing::warn!("stage fragments not read ({error:#}); no stage runs a fragment");
             Vec::new()
         })
     }

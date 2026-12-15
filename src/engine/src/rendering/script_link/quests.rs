@@ -82,7 +82,7 @@ fn resolve_value(vm: &mut ScriptVm, sim: &SimWorld, value: &PropertyValue) -> Pr
     }
 }
 
-fn reference_form(reference: &ScriptRef) -> HostForm {
+pub(super) fn reference_form(reference: &ScriptRef) -> HostForm {
     HostForm {
         identity: identity(reference.key.as_str()),
         native_type: match reference.script_type {

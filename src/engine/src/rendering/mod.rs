@@ -2159,6 +2159,7 @@ impl State {
             quest_catalog,
             story_manager,
             quest_attachments,
+            script_fragments,
             globals,
             ref_types,
             world_facts,
@@ -2383,6 +2384,7 @@ impl State {
             .with_quest_scripts(script_link::QuestScripts::from_attachments(
                 quest_attachments,
             ))
+            .with_stage_fragments(script_fragments)
         } else {
             script_link::ScriptLink::off(streamer.enable_overlay())
         };
