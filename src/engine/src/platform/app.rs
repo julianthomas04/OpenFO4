@@ -1,5 +1,6 @@
 use super::boot_handoff::{StartupToasts, configure_pending_surface, finish_boot};
 use super::key_input::resolve_key_code;
+use super::window_routing::route_window_input;
 use crate::assets::AssetServer;
 use crate::game_flow::StartMode;
 use crate::rendering::State;
@@ -14,13 +15,10 @@ use std::time::{Duration, Instant};
 use winit::{
     application::ApplicationHandler,
     dpi::PhysicalSize,
-    event::{ElementState, KeyEvent, MouseButton, MouseScrollDelta, StartCause, WindowEvent},
+    event::{ElementState, KeyEvent, MouseButton, StartCause, WindowEvent},
     event_loop::{ActiveEventLoop, ControlFlow},
     window::{Fullscreen, Icon, Window, WindowId},
 };
-
-/// How many pixels of a touchpad scroll count as one wheel line.
-const PIXELS_PER_LINE: f32 = 40.0;
 
 /// Time between the black frames shown while the engine starts up.
 const BOOT_FRAME_INTERVAL: Duration = Duration::from_millis(33);
@@ -29,14 +27,23 @@ const BOOT_FRAME_INTERVAL: Duration = Duration::from_millis(33);
 /// developer window is hidden (menus, loading); everything else the UI needs to stay in step with
 /// the window.
 fn debug_ui_takes(event: &WindowEvent, developer_window_visible: bool) -> bool {
-    let is_pointer_or_keyboard = matches!(
+    developer_window_visible || !is_pointer_or_keyboard(event)
+}
+
+fn is_pointer_or_keyboard(event: &WindowEvent) -> bool {
+    matches!(
         event,
         WindowEvent::CursorMoved { .. }
             | WindowEvent::MouseInput { .. }
             | WindowEvent::MouseWheel { .. }
             | WindowEvent::KeyboardInput { .. }
-    );
-    developer_window_visible || !is_pointer_or_keyboard
+    )
+}
+
+/// Whether a replay that drives the player drops `event`: the user's input and the focus loss
+/// that would release the keys the replay holds.
+fn replay_drops(event: &WindowEvent) -> bool {
+    is_pointer_or_keyboard(event) || matches!(event, WindowEvent::Focused(false))
 }
 
 type AppPhase = BootState<BootContext, Box<State>>;
@@ -222,6 +229,9 @@ impl ApplicationHandler for App {
         let Some(BootState::Running(state)) = self.phase.as_mut() else {
             return;
         };
+        if state.replay_owns_input() && replay_drops(&event) {
+            return;
+        }
         // Before anything can consume it: the gameplay buttons follow the physical button.
         if let WindowEvent::MouseInput {
             state: button_state,
@@ -239,13 +249,10 @@ impl ApplicationHandler for App {
             }
         }
 
-        // The Pip-Boy, when open, takes every keyboard and mouse event the developer menu left.
-        if state.pipboy_open() {
-            if state.handle_pipboy_event(&event) {
-                return;
-            }
-        } else {
-            state.observe_pipboy_event(&event);
+        // The Pip-Boy, when open, takes every keyboard and mouse event the developer menu left;
+        // cursor moves and wheel notches it leaves go to the game here.
+        if route_window_input(&mut **state, &event) {
+            return;
         }
 
         match event {
@@ -269,9 +276,6 @@ impl ApplicationHandler for App {
                 #[cfg(feature = "tracy")]
                 tracing_tracy::client::frame_mark();
             }
-            WindowEvent::CursorMoved { position, .. } => {
-                state.handle_pointer_moved(position.x, position.y);
-            }
             WindowEvent::MouseInput {
                 state: ElementState::Pressed,
                 button: MouseButton::Left,
@@ -283,13 +287,6 @@ impl ApplicationHandler for App {
                 ..
             } => state.handle_pointer_released(),
             WindowEvent::Focused(false) => state.handle_focus_lost(),
-            WindowEvent::MouseWheel { delta, .. } => {
-                let lines = match delta {
-                    MouseScrollDelta::LineDelta(_, lines) => lines,
-                    MouseScrollDelta::PixelDelta(pixels) => pixels.y as f32 / PIXELS_PER_LINE,
-                };
-                state.handle_wheel(lines);
-            }
             WindowEvent::KeyboardInput {
                 event:
                     KeyEvent {
@@ -325,6 +322,7 @@ impl ApplicationHandler for App {
         };
         if let winit::event::DeviceEvent::MouseMotion { delta: (dx, dy) } = event
             && !state.pipboy_open()
+            && !state.replay_owns_input()
         {
             state.handle_mouse_motion(dx, dy);
         }
@@ -334,7 +332,7 @@ impl ApplicationHandler for App {
 #[cfg(test)]
 mod tests {
     use winit::dpi::{PhysicalPosition, PhysicalSize};
-    use winit::event::{DeviceId, Modifiers, TouchPhase};
+    use winit::event::{DeviceId, Modifiers, MouseScrollDelta, TouchPhase};
 
     use super::*;
 
@@ -388,6 +386,21 @@ mod tests {
     fn the_debug_ui_still_follows_the_window_while_hidden() {
         for event in window_state_events() {
             assert!(debug_ui_takes(&event, false), "{event:?}");
+        }
+    }
+
+    #[test]
+    fn a_replay_drops_the_users_pointer_and_the_focus_loss_that_would_release_its_keys() {
+        for event in pointer_and_wheel_events() {
+            assert!(replay_drops(&event), "{event:?}");
+        }
+        assert!(replay_drops(&WindowEvent::Focused(false)));
+    }
+
+    #[test]
+    fn a_replay_keeps_the_window_state_events() {
+        for event in window_state_events() {
+            assert!(!replay_drops(&event), "{event:?}");
         }
     }
 }

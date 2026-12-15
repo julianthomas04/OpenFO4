@@ -3,6 +3,7 @@ mod boot_handoff;
 pub mod fatal_error;
 mod key_input;
 pub mod logging;
+pub mod window_routing;
 
 use app::App;
 use winit::event_loop::EventLoop;

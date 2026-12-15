@@ -845,6 +845,13 @@ impl SimWorld {
         }
     }
 
+    /// The player body's engine-space velocity: the horizontal velocity of the last fixed step
+    /// and the vertical one.
+    pub fn player_velocity(&self) -> Vec3 {
+        let horizontal = self.player.horizontal_vel;
+        Vec3::new(horizontal.x, self.player.vertical_vel, horizontal.y)
+    }
+
     /// Read-only HUD feed for the native overlay (HP/AP/crosshair). Mirrors
     /// [`player_debug`](Self::player_debug): gameplay values are derived here,
     /// the render layer reads only final numbers. The crosshair carries the
@@ -1127,6 +1134,18 @@ mod tests {
     fn engine_minus_z_is_the_positive_grid_y_axis() {
         assert_eq!(world_to_grid(Vec3::new(0.0, 0.0, 10.0)).1, -1);
         assert_eq!(world_to_grid(Vec3::new(0.0, 0.0, -10.0)).1, 0);
+    }
+
+    #[test]
+    fn the_player_velocity_is_engine_space_with_the_vertical_speed_in_y() {
+        let mut sim = SimWorld::new(
+            PlayerMovement::default(),
+            EyeHeights::default(),
+            WorldClock::fixture(),
+        );
+        sim.player.horizontal_vel = Vec2::new(1.5, -2.0);
+        sim.player.vertical_vel = 3.0;
+        assert_eq!(sim.player_velocity(), Vec3::new(1.5, 3.0, -2.0));
     }
 
     #[test]

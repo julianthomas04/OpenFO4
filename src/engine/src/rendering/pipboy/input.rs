@@ -144,6 +144,13 @@ pub fn wheel_notches(delta: MouseScrollDelta) -> f32 {
     }
 }
 
+/// The shell input of a key press; releases and repeats of keys that do not repeat give none.
+pub fn translate_key(code: KeyCode, pressed: bool, repeat: bool) -> Option<ShellInput> {
+    let input = ShellInput::from(key_binding(code).filter(|_| pressed)?);
+    let allowed_repeat = matches!(input, ShellInput::Nav(nav) if REPEATING.contains(&nav));
+    (!repeat || allowed_repeat).then_some(input)
+}
+
 /// The result of one window event: whether the Pip-Boy swallowed it and the inputs it produced.
 #[derive(Debug, Default, PartialEq)]
 pub struct Translated {
@@ -215,16 +222,12 @@ impl InputTranslator {
         match event {
             WindowEvent::KeyboardInput { event, .. } => {
                 out.consumed = true;
-                if let (PhysicalKey::Code(code), ElementState::Pressed) =
-                    (event.physical_key, event.state)
-                    && let Some(binding) = key_binding(code)
-                {
-                    let input = ShellInput::from(binding);
-                    let allowed_repeat =
-                        matches!(input, ShellInput::Nav(nav) if REPEATING.contains(&nav));
-                    if !event.repeat || allowed_repeat {
-                        out.inputs.push(input);
-                    }
+                if let PhysicalKey::Code(code) = event.physical_key {
+                    out.inputs.extend(translate_key(
+                        code,
+                        event.state == ElementState::Pressed,
+                        event.repeat,
+                    ));
                 }
             }
             WindowEvent::CursorMoved { .. } => {
@@ -371,6 +374,31 @@ mod tests {
         assert_eq!(open_key(KeyCode::KeyM), Some(OpenKey::Page(Page::Map)));
         assert_eq!(open_key(KeyCode::KeyO), Some(OpenKey::Page(Page::Radio)));
         assert_eq!(open_key(KeyCode::KeyW), None);
+    }
+
+    #[test]
+    fn a_key_press_gives_its_input_and_only_up_and_down_repeat() {
+        assert_eq!(
+            translate_key(KeyCode::KeyW, true, false),
+            Some(ShellInput::Nav(NavInput::Up))
+        );
+        assert_eq!(
+            translate_key(KeyCode::ArrowDown, true, true),
+            Some(ShellInput::Nav(NavInput::Down)),
+            "a held arrow keeps scrolling"
+        );
+        assert!(translate_key(KeyCode::KeyA, true, false).is_some());
+        assert_eq!(
+            translate_key(KeyCode::KeyA, true, true),
+            None,
+            "a held page key does not keep turning pages"
+        );
+        assert_eq!(
+            translate_key(KeyCode::KeyW, false, false),
+            None,
+            "a release"
+        );
+        assert_eq!(translate_key(KeyCode::KeyF, true, false), None, "unbound");
     }
 
     #[test]

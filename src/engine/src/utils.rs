@@ -246,7 +246,7 @@ where
 
 /// `1`/`true` -> `true`, `0`/`false` -> `false` (case-insensitive, trimmed);
 /// anything else is not a flag.
-fn parse_flag(raw: &str) -> Option<bool> {
+pub(crate) fn parse_flag(raw: &str) -> Option<bool> {
     match raw.trim().to_ascii_lowercase().as_str() {
         "1" | "true" => Some(true),
         "0" | "false" => Some(false),

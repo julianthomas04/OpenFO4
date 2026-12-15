@@ -28,6 +28,10 @@ pub struct ShotFrame {
     pub materials_bound: bool,
     /// No weather transition is running.
     pub weather_settled: bool,
+    /// The player stands placed in the world, which a first-person shot needs for its body.
+    pub player_placed: bool,
+    /// The Pip-Boy is where the shot wants it: opened if it was asked to open, else anywhere.
+    pub pipboy_ready: bool,
     /// The latest exposure the GPU reported; 0 until it reported one.
     pub exposure: f32,
 }
@@ -41,6 +45,8 @@ pub enum Blocker {
     Textures(u32),
     Materials,
     Weather,
+    Player,
+    PipBoy,
     Exposure,
 }
 
@@ -56,6 +62,8 @@ impl fmt::Display for Blocker {
             Self::Textures(pending) => write!(f, "{pending} texture reads are still pending"),
             Self::Materials => write!(f, "the material bind group is not yet rebuilt"),
             Self::Weather => write!(f, "a weather transition is still running"),
+            Self::Player => write!(f, "the player is not placed in the world yet"),
+            Self::PipBoy => write!(f, "the Pip-Boy is not opened yet"),
             Self::Exposure => write!(f, "the eye adaptation has not converged"),
         }
     }
@@ -134,6 +142,10 @@ impl ShotGate {
             Some(Blocker::Materials)
         } else if !frame.weather_settled {
             Some(Blocker::Weather)
+        } else if !frame.player_placed {
+            Some(Blocker::Player)
+        } else if !frame.pipboy_ready {
+            Some(Blocker::PipBoy)
         } else if !exposure_converged(self.previous_exposure, frame.exposure) {
             Some(Blocker::Exposure)
         } else {
@@ -166,6 +178,8 @@ mod tests {
             textures_pending: 0,
             materials_bound: true,
             weather_settled: true,
+            player_placed: true,
+            pipboy_ready: true,
             exposure: 1.0,
         }
     }
@@ -228,6 +242,14 @@ mod tests {
             },
             ShotFrame {
                 weather_settled: false,
+                ..ready()
+            },
+            ShotFrame {
+                player_placed: false,
+                ..ready()
+            },
+            ShotFrame {
+                pipboy_ready: false,
                 ..ready()
             },
             ShotFrame {

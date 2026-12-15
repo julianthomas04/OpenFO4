@@ -6,16 +6,31 @@ use winit::dpi::PhysicalSize;
 
 use crate::rendering::frame_capture::{InvalidCaptureSize, capture_size, size_from_env};
 use crate::rendering::pipboy_capture::CAPTURE_DIR_ENV;
+use crate::rendering::shot::replay::ReplaySetupError;
 
 pub const SHOT_ENV: &str = "OPENFO4_SHOT";
 /// Names the loading screen (editor id or form key) to photograph instead of the world.
 pub const SHOT_LOADING_SCREEN_ENV: &str = "OPENFO4_SHOT_LOADSCREEN";
+/// Photographs the first-person view: the player walks at the spawn, so the arms and an opened
+/// Pip-Boy (`OPENFO4_PIPBOY_OPEN`) are in the frame, instead of a parked free camera.
+const SHOT_FIRST_PERSON_ENV: &str = "OPENFO4_SHOT_FIRST_PERSON";
 const SETTLE_FRAMES_ENV: &str = "OPENFO4_SHOT_SETTLE_FRAMES";
+/// Names an input timeline to replay once the world is ready; `OPENFO4_SHOT` then names the
+/// folder the replay writes into (see `shot::replay`).
+pub const SHOT_INPUT_ENV: &str = "OPENFO4_SHOT_INPUT";
+/// Steps every replayed frame by this many seconds instead of the measured frame time.
+const FIXED_DT_ENV: &str = "OPENFO4_SHOT_FIXED_DT";
+/// The longest fixed frame step: longer frames would hand the sim more steps than one frame takes.
+const MAX_FIXED_DT: f64 = 0.25;
+/// The shortest fixed frame step. An input-validation bound, not a game value: a minute of
+/// timeline already takes 600000 frames at this step, and a step far below it rounds to no time
+/// in the sim's `f32`.
+const MIN_FIXED_DT: f64 = 0.0001;
 /// Consecutive ready frames before the shot: a second at 60 fps, long enough for rain and other
 /// particles to fill the view after the world settled.
 const DEFAULT_SETTLE_FRAMES: u32 = 60;
 
-#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, PartialEq, thiserror::Error)]
 pub enum ShotConfigError {
     #[error("{SHOT_ENV} is empty; expected the path of the .png to write")]
     EmptyPath,
@@ -25,6 +40,14 @@ pub enum ShotConfigError {
     InvalidSize(#[from] InvalidCaptureSize),
     #[error("{SETTLE_FRAMES_ENV}={0:?} is not a whole number of at least 1")]
     InvalidSettleFrames(String),
+    #[error("{SHOT_FIRST_PERSON_ENV}={0:?} is not 1, true, 0 or false")]
+    InvalidFirstPerson(String),
+    #[error("{SHOT_FIRST_PERSON_ENV} needs {SHOT_ENV}, which names the .png to write")]
+    FirstPersonWithoutShot,
+    #[error(
+        "{SHOT_FIRST_PERSON_ENV} cannot be combined with a parked camera (OPENFO4_FREEZE_CAMERA)"
+    )]
+    FirstPersonWithParkedCamera,
     #[error("{SHOT_ENV} and {CAPTURE_DIR_ENV} cannot be set together")]
     PipBoyCaptureAlsoSet,
     #[error(
@@ -33,9 +56,35 @@ pub enum ShotConfigError {
     EmptyLoadingScreen,
     #[error("{SHOT_LOADING_SCREEN_ENV} needs {SHOT_ENV}, which names the .png to write")]
     LoadingScreenWithoutShot,
+    #[error("{SHOT_INPUT_ENV} is empty; expected the path of an input timeline")]
+    EmptyInput,
+    #[error("{SHOT_INPUT_ENV} needs {SHOT_ENV}, which names the folder the replay writes into")]
+    InputWithoutShot,
+    #[error(
+        "{SHOT_INPUT_ENV} replays the first-person view; {SHOT_FIRST_PERSON_ENV}=0 contradicts it"
+    )]
+    InputWithoutFirstPerson,
+    #[error("{SHOT_INPUT_ENV} cannot be combined with {SHOT_LOADING_SCREEN_ENV}")]
+    InputWithLoadingScreen,
+    #[error(
+        "{FIXED_DT_ENV}={0:?} is not a number of seconds from {MIN_FIXED_DT} to {MAX_FIXED_DT}"
+    )]
+    InvalidFixedDt(String),
+    #[error("{FIXED_DT_ENV} needs {SHOT_INPUT_ENV}, which names the input timeline to replay")]
+    FixedDtWithoutInput,
+    #[error(transparent)]
+    Replay(#[from] ReplaySetupError),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// A replay of an input timeline in place of the single frame.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ReplayRequest {
+    pub input: PathBuf,
+    /// Seconds every frame steps; `None` steps by the measured frame time.
+    pub fixed_dt: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct ShotConfig {
     pub path: PathBuf,
     pub window_size: PhysicalSize<u32>,
@@ -43,6 +92,11 @@ pub struct ShotConfig {
     pub settle_frames: u32,
     /// The loading screen to photograph in place of the world.
     pub loading_screen: Option<String>,
+    /// The player walks at the spawn and the first-person body is drawn, instead of a parked
+    /// free camera.
+    pub first_person: bool,
+    /// With a replay, `path` is the folder it writes into.
+    pub replay: Option<ReplayRequest>,
 }
 
 /// The environment variables the shot mode reads, as given.
@@ -52,12 +106,34 @@ struct ShotEnv {
     size: Option<String>,
     settle_frames: Option<String>,
     loading_screen: Option<String>,
+    first_person: Option<String>,
+    input: Option<String>,
+    fixed_dt: Option<String>,
+    camera_parked: bool,
     pipboy_capture_set: bool,
 }
 
 /// Whether `OPENFO4_SHOT` is set, valid or not.
 pub fn shot_requested() -> bool {
     std::env::var_os(SHOT_ENV).is_some()
+}
+
+/// Whether the shot parks a free camera at the spawn: it does unless it is a first-person shot or
+/// a replay. A malformed `OPENFO4_SHOT_FIRST_PERSON` counts as unset here; [`ShotConfig::from_env`]
+/// reports it.
+pub fn shot_parks_camera() -> bool {
+    parks_camera(
+        shot_requested(),
+        std::env::var_os(SHOT_INPUT_ENV).is_some(),
+        crate::utils::optional_env_var(SHOT_FIRST_PERSON_ENV).as_deref(),
+    )
+}
+
+fn parks_camera(shot: bool, replay: bool, first_person: Option<&str>) -> bool {
+    shot && !replay
+        && !first_person
+            .and_then(crate::utils::parse_flag)
+            .unwrap_or(false)
 }
 
 impl ShotConfig {
@@ -68,15 +144,26 @@ impl ShotConfig {
             size: size_from_env(),
             settle_frames: crate::utils::optional_env_var(SETTLE_FRAMES_ENV),
             loading_screen: crate::utils::optional_env_var(SHOT_LOADING_SCREEN_ENV),
+            first_person: crate::utils::optional_env_var(SHOT_FIRST_PERSON_ENV),
+            input: crate::utils::optional_env_var(SHOT_INPUT_ENV),
+            fixed_dt: crate::utils::optional_env_var(FIXED_DT_ENV),
+            camera_parked: crate::rendering::camera_frozen(crate::utils::env_flag),
             pipboy_capture_set: std::env::var_os(CAPTURE_DIR_ENV).is_some(),
         })
     }
 
     fn parse(env: ShotEnv) -> Result<Option<Self>, ShotConfigError> {
         let Some(path) = env.path else {
-            return match env.loading_screen {
-                Some(_) => Err(ShotConfigError::LoadingScreenWithoutShot),
-                None => Ok(None),
+            return if env.loading_screen.is_some() {
+                Err(ShotConfigError::LoadingScreenWithoutShot)
+            } else if env.first_person.is_some() {
+                Err(ShotConfigError::FirstPersonWithoutShot)
+            } else if env.input.is_some() {
+                Err(ShotConfigError::InputWithoutShot)
+            } else if env.fixed_dt.is_some() {
+                Err(ShotConfigError::FixedDtWithoutInput)
+            } else {
+                Ok(None)
             };
         };
         if env.pipboy_capture_set {
@@ -86,11 +173,15 @@ impl ShotConfig {
             return Err(ShotConfigError::EmptyPath);
         }
         let path = PathBuf::from(path);
+        let replay = parse_replay(env.input, env.fixed_dt)?;
         let is_png = path
             .extension()
             .is_some_and(|extension| extension.eq_ignore_ascii_case("png"));
-        if !is_png {
+        if replay.is_none() && !is_png {
             return Err(ShotConfigError::NotPng(path.display().to_string()));
+        }
+        if replay.is_some() && env.loading_screen.is_some() {
+            return Err(ShotConfigError::InputWithLoadingScreen);
         }
         let loading_screen = env
             .loading_screen
@@ -103,6 +194,15 @@ impl ShotConfig {
                 }
             })
             .transpose()?;
+        let first_person = env.first_person.map_or(Ok(replay.is_some()), |text| {
+            crate::utils::parse_flag(&text).ok_or(ShotConfigError::InvalidFirstPerson(text))
+        })?;
+        if replay.is_some() && !first_person {
+            return Err(ShotConfigError::InputWithoutFirstPerson);
+        }
+        if first_person && env.camera_parked {
+            return Err(ShotConfigError::FirstPersonWithParkedCamera);
+        }
         Ok(Some(Self {
             path,
             window_size: capture_size(env.size.as_deref())?,
@@ -110,8 +210,38 @@ impl ShotConfig {
                 .settle_frames
                 .map_or(Ok(DEFAULT_SETTLE_FRAMES), |text| parse_settle_frames(&text))?,
             loading_screen,
+            first_person,
+            replay,
         }))
     }
+}
+
+fn parse_replay(
+    input: Option<String>,
+    fixed_dt: Option<String>,
+) -> Result<Option<ReplayRequest>, ShotConfigError> {
+    let Some(input) = input else {
+        return match fixed_dt {
+            Some(_) => Err(ShotConfigError::FixedDtWithoutInput),
+            None => Ok(None),
+        };
+    };
+    if input.trim().is_empty() {
+        return Err(ShotConfigError::EmptyInput);
+    }
+    let fixed_dt = fixed_dt
+        .map(|text| {
+            text.trim()
+                .parse::<f64>()
+                .ok()
+                .filter(|seconds| (MIN_FIXED_DT..=MAX_FIXED_DT).contains(seconds))
+                .ok_or(ShotConfigError::InvalidFixedDt(text))
+        })
+        .transpose()?;
+    Ok(Some(ReplayRequest {
+        input: PathBuf::from(input),
+        fixed_dt,
+    }))
 }
 
 fn parse_settle_frames(text: &str) -> Result<u32, ShotConfigError> {
@@ -253,5 +383,192 @@ mod tests {
             ShotConfig::parse(env),
             Err(ShotConfigError::PipBoyCaptureAlsoSet)
         );
+    }
+
+    #[test]
+    fn the_first_person_shot_is_off_unless_asked_for() {
+        let plain = ShotConfig::parse(shot("view.png")).unwrap().unwrap();
+        assert!(!plain.first_person);
+        for (text, wanted) in [
+            ("1", true),
+            (" TRUE ", true),
+            ("0", false),
+            ("false", false),
+        ] {
+            let env = ShotEnv {
+                first_person: Some(text.to_owned()),
+                ..shot("view.png")
+            };
+            let config = ShotConfig::parse(env).unwrap().unwrap();
+            assert_eq!(config.first_person, wanted, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_malformed_first_person_flag_is_rejected() {
+        let env = ShotEnv {
+            first_person: Some("yes".to_owned()),
+            ..shot("view.png")
+        };
+        assert_eq!(
+            ShotConfig::parse(env),
+            Err(ShotConfigError::InvalidFirstPerson("yes".to_owned()))
+        );
+    }
+
+    #[test]
+    fn a_first_person_flag_without_the_path_to_write_is_rejected() {
+        let env = ShotEnv {
+            first_person: Some("0".to_owned()),
+            ..ShotEnv::default()
+        };
+        assert_eq!(
+            ShotConfig::parse(env),
+            Err(ShotConfigError::FirstPersonWithoutShot)
+        );
+    }
+
+    fn replay(input: &str) -> ShotEnv {
+        ShotEnv {
+            input: Some(input.to_owned()),
+            ..shot("out/run")
+        }
+    }
+
+    #[test]
+    fn an_input_timeline_makes_a_first_person_replay_into_a_folder() {
+        let config = ShotConfig::parse(replay("walk.timeline")).unwrap().unwrap();
+        assert_eq!(config.path, PathBuf::from("out/run"));
+        assert!(config.first_person);
+        assert_eq!(
+            config.replay,
+            Some(ReplayRequest {
+                input: PathBuf::from("walk.timeline"),
+                fixed_dt: None,
+            })
+        );
+        let plain = ShotConfig::parse(shot("view.png")).unwrap().unwrap();
+        assert_eq!(plain.replay, None);
+    }
+
+    #[test]
+    fn a_fixed_step_is_taken_in_seconds_within_its_bounds() {
+        let with_dt = |text: &str| ShotEnv {
+            fixed_dt: Some(text.to_owned()),
+            ..replay("walk.timeline")
+        };
+        let config = ShotConfig::parse(with_dt(" 0.024 ")).unwrap().unwrap();
+        assert_eq!(config.replay.unwrap().fixed_dt, Some(0.024));
+        assert!(ShotConfig::parse(with_dt("0.25")).is_ok());
+        assert!(ShotConfig::parse(with_dt("0.0001")).is_ok());
+        for text in [
+            "0", "-0.1", "0.26", "fast", "nan", "inf", "0.00009", "1e-300", "",
+        ] {
+            assert_eq!(
+                ShotConfig::parse(with_dt(text)),
+                Err(ShotConfigError::InvalidFixedDt(text.to_owned())),
+                "{text:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_refused_fixed_step_is_reported_with_its_value_and_bounds() {
+        let env = ShotEnv {
+            fixed_dt: Some("0.00001".to_owned()),
+            ..replay("walk.timeline")
+        };
+        let message = ShotConfig::parse(env).unwrap_err().to_string();
+        assert_eq!(
+            message,
+            "OPENFO4_SHOT_FIXED_DT=\"0.00001\" is not a number of seconds from 0.0001 to 0.25"
+        );
+    }
+
+    #[test]
+    fn replay_options_need_their_counterparts() {
+        let input_only = ShotEnv {
+            input: Some("walk.timeline".to_owned()),
+            ..ShotEnv::default()
+        };
+        assert_eq!(
+            ShotConfig::parse(input_only),
+            Err(ShotConfigError::InputWithoutShot)
+        );
+        let fixed_dt_only = ShotEnv {
+            fixed_dt: Some("0.02".to_owned()),
+            ..shot("view.png")
+        };
+        assert_eq!(
+            ShotConfig::parse(fixed_dt_only),
+            Err(ShotConfigError::FixedDtWithoutInput)
+        );
+        assert_eq!(
+            ShotConfig::parse(replay(" ")),
+            Err(ShotConfigError::EmptyInput)
+        );
+        let fixed_dt_without_shot = ShotEnv {
+            fixed_dt: Some("0.02".to_owned()),
+            ..ShotEnv::default()
+        };
+        assert_eq!(
+            ShotConfig::parse(fixed_dt_without_shot),
+            Err(ShotConfigError::FixedDtWithoutInput)
+        );
+    }
+
+    #[test]
+    fn a_replay_is_first_person_and_photographs_no_loading_screen() {
+        let third_person = ShotEnv {
+            first_person: Some("0".to_owned()),
+            ..replay("walk.timeline")
+        };
+        assert_eq!(
+            ShotConfig::parse(third_person),
+            Err(ShotConfigError::InputWithoutFirstPerson)
+        );
+        let with_screen = ShotEnv {
+            loading_screen: Some("LSDog".to_owned()),
+            ..replay("walk.timeline")
+        };
+        assert_eq!(
+            ShotConfig::parse(with_screen),
+            Err(ShotConfigError::InputWithLoadingScreen)
+        );
+        let parked = ShotEnv {
+            camera_parked: true,
+            ..replay("walk.timeline")
+        };
+        assert_eq!(
+            ShotConfig::parse(parked),
+            Err(ShotConfigError::FirstPersonWithParkedCamera)
+        );
+    }
+
+    #[test]
+    fn a_first_person_shot_cannot_have_a_parked_camera_but_a_plain_shot_can() {
+        let parked = |first_person: &str| ShotEnv {
+            first_person: Some(first_person.to_owned()),
+            camera_parked: true,
+            ..shot("view.png")
+        };
+        assert_eq!(
+            ShotConfig::parse(parked("1")),
+            Err(ShotConfigError::FirstPersonWithParkedCamera)
+        );
+        assert!(ShotConfig::parse(parked("0")).unwrap().is_some());
+    }
+
+    #[test]
+    fn only_a_plain_shot_parks_the_camera() {
+        assert!(parks_camera(true, false, None));
+        assert!(parks_camera(true, false, Some("0")));
+        assert!(
+            parks_camera(true, false, Some("yes")),
+            "a malformed flag is reported by the config, not here"
+        );
+        assert!(!parks_camera(true, false, Some("1")), "first person walks");
+        assert!(!parks_camera(true, true, None), "a replay walks");
+        assert!(!parks_camera(false, false, None), "no shot, no parking");
     }
 }

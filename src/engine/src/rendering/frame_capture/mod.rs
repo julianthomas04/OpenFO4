@@ -6,7 +6,7 @@ mod size;
 
 use std::path::PathBuf;
 
-use readback::{FrameReadback, ReadbackError};
+pub use readback::{FrameReadback, ReadbackError};
 pub use size::{DEFAULT_CAPTURE_SIZE, InvalidCaptureSize, SIZE_ENV, capture_size, size_from_env};
 
 #[derive(Debug, thiserror::Error)]
