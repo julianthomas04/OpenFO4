@@ -3961,7 +3961,11 @@ mod quest_events {
 
         const LOCATION_ALIAS: u32 = 3;
 
-        fn custom(scripts: Vec<ObjectBuilder>, attachments: Vec<QuestAttachment>, quest: Quest) -> Linked {
+        fn custom(
+            scripts: Vec<ObjectBuilder>,
+            attachments: Vec<QuestAttachment>,
+            quest: Quest,
+        ) -> Linked {
             let mut types = base_types();
             for script in scripts {
                 types = types.add(script);
@@ -4067,7 +4071,6 @@ mod quest_events {
 
             assert!(link.resets.is_empty(), "the reset is still parked");
         }
-
     }
 }
 
