@@ -2,7 +2,7 @@
 //! answers at once, so a read after a write in the same function sees the write.
 
 use super::{NativeCall, NativeEntry, NativeError, NativeOutcome, acknowledge, answer};
-use crate::papyrus::effects::{HostIdentity, QuestHost, QuestResult};
+use crate::papyrus::effects::{HostIdentity, QuestHost, QuestHostError, QuestResult};
 use crate::papyrus::value::Value;
 
 natives! {
@@ -53,13 +53,25 @@ fn objective_flag(
     answer(read(&*call.quests, &quest, objective), Value::Bool)
 }
 
+/// A call that succeeds answers `true`; a refusal answers `false`, because the quest system
+/// refusing is an ordinary outcome of the script's request, not a script error. An unknown form
+/// is still an error.
+fn answer_success_or_refusal(result: QuestResult<()>) -> NativeResult {
+    match result {
+        Ok(()) => Ok(NativeOutcome::Return(Value::Bool(true))),
+        Err(QuestHostError::Refused(reason)) => {
+            tracing::debug!(%reason, "the quest system refused the call");
+            Ok(NativeOutcome::Return(Value::Bool(false)))
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
 /// `bool Start()`: false when the quest system refuses, say a required alias that did not fill.
 fn start(call: &mut NativeCall<'_>) -> NativeResult {
     let quest = call.self_identity()?;
     let (quests, variables) = call.quests_with_variables();
-    answer(quests.quest_start(&quest, &variables), |()| {
-        Value::Bool(true)
-    })
+    answer_success_or_refusal(quests.quest_start(&quest, &variables))
 }
 
 /// `Stop()`
@@ -138,10 +150,7 @@ fn set_current_stage_id(call: &mut NativeCall<'_>) -> NativeResult {
     let quest = call.self_identity()?;
     let stage = call.int(0)?;
     let (quests, variables) = call.quests_with_variables();
-    answer(
-        quests.quest_set_current_stage_id(&quest, stage, &variables),
-        |()| Value::Bool(true),
-    )
+    answer_success_or_refusal(quests.quest_set_current_stage_id(&quest, stage, &variables))
 }
 
 /// `bool HasObjective(int aiObjective)`

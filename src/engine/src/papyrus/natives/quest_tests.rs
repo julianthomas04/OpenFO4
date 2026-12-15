@@ -110,7 +110,7 @@ fn start_answers_false_when_the_quest_system_refuses_it() {
     let traced = traces(&harness.run());
 
     assert_eq!(traced, ["False"]);
-    assert_eq!(harness.vm.stats().errors, 1);
+    assert_eq!(harness.vm.stats().errors, 0);
     assert!(!harness.quests.quests[QUEST].running);
 }
 
