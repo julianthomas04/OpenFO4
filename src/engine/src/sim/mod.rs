@@ -7,6 +7,7 @@
 pub mod bake;
 mod cache_purge;
 mod carry;
+mod character_motion;
 mod collider_user_data;
 pub mod collision;
 pub mod collision_box;

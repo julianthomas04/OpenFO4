@@ -12,15 +12,10 @@
 use std::sync::Arc;
 
 use glam::{Vec2, Vec3};
-use rapier3d::control::{
-    CharacterAutostep, CharacterLength, EffectiveCharacterMovement, KinematicCharacterController,
-};
-use rapier3d::parry::query::details::ShapeCastOptions;
-use rapier3d::prelude::*;
 
+use super::character_motion::{CharacterMotion, CharacterShape, MotionLimits, center_above_feet};
 use super::commands::PlayerInput;
 use super::dynamic_contact::{self, Character};
-use super::mirror::static_scene_query_filter;
 use super::physics::PhysicsContext;
 use super::player_movement::{PlayerMovement, Stride};
 use super::world_to_grid;
@@ -155,7 +150,7 @@ const SNAP_LEN: f32 = 1.5;
 /// Gap the controller preserves around the capsule (safe-margin analog).
 const OFFSET: f32 = 0.05;
 /// Height of the capsule centre above the soles: half the height plus the controller gap.
-pub const CENTER_ABOVE_FEET: f32 = HEIGHT / 2.0 + OFFSET;
+pub const CENTER_ABOVE_FEET: f32 = center_above_feet(HEIGHT, OFFSET);
 /// Height of the capsule top above the soles.
 pub(super) const TOP_ABOVE_FEET: f32 = HEIGHT + OFFSET;
 /// How far below the capsule a dynamic body still counts as ground.
@@ -252,7 +247,7 @@ pub(crate) struct PlayerState {
     hp_max: f32,
     ap: f32,
     ap_max: f32,
-    controller: KinematicCharacterController,
+    motion: CharacterMotion,
 }
 
 impl PlayerState {
@@ -279,20 +274,21 @@ impl PlayerState {
             hp_max: PLACEHOLDER_MAX_HP,
             ap: PLACEHOLDER_MAX_AP,
             ap_max: PLACEHOLDER_MAX_AP,
-            controller: KinematicCharacterController {
-                up: Vec3::Y,
-                offset: CharacterLength::Absolute(OFFSET),
-                slide: true,
-                autostep: Some(CharacterAutostep {
-                    max_height: CharacterLength::Absolute(MAX_STEP_UP),
-                    min_width: CharacterLength::Absolute(STEP_MIN_WIDTH),
-                    include_dynamic_bodies: false,
-                }),
-                max_slope_climb_angle: MAX_SLOPE_CLIMB,
-                min_slope_slide_angle: MIN_SLOPE_SLIDE,
-                snap_to_ground: Some(CharacterLength::Absolute(SNAP_LEN)),
-                normal_nudge_factor: 1.0e-4,
-            },
+            motion: CharacterMotion::new(
+                CharacterShape {
+                    height: HEIGHT,
+                    radius: RADIUS,
+                },
+                MotionLimits {
+                    offset: OFFSET,
+                    step_up: MAX_STEP_UP,
+                    step_min_width: STEP_MIN_WIDTH,
+                    max_slope_climb: MAX_SLOPE_CLIMB,
+                    min_slope_slide: MIN_SLOPE_SLIDE,
+                    snap_len: SNAP_LEN,
+                    ground_stick_reach: GROUND_STICK_REACH,
+                },
+            ),
         }
     }
 
@@ -308,20 +304,6 @@ impl PlayerState {
     pub(super) fn sole_probe(&self) -> (Vec3, f32) {
         let origin = soles_below(self.pos) + Vec3::Y * OFFSET;
         (origin, SNAP_LEN)
-    }
-
-    /// Height the autostep limit is measured from: the point the player last stood on, but no
-    /// higher than a footing can lie above the soles: on the steepest walkable slope while
-    /// grounded, at the soles while airborne. A fall, a spawn over the void or a support that
-    /// vanished underfoot so cannot leave it above the player, and a grounded tick on nothing
-    /// walkable has already lowered it to the soles.
-    fn step_reference(&self, soles: f32) -> f32 {
-        let highest_footing = if self.grounded {
-            soles + OFFSET + RADIUS * (1.0 - MAX_SLOPE_CLIMB.cos())
-        } else {
-            soles
-        };
-        self.footing_height.min(highest_footing)
     }
 
     /// Eye position of the capsule centred at `center`.
@@ -391,133 +373,9 @@ impl PlayerState {
     }
 }
 
-/// Queries over the static scene the character controller collides with.
-fn static_scene(physics: &PhysicsContext) -> QueryPipeline<'_> {
-    physics
-        .world
-        .query_pipeline_with_filter(static_scene_query_filter())
-}
-
 /// The soles of the capsule centred at `center`.
 pub(super) fn soles_below(center: Vec3) -> Vec3 {
     center - Vec3::Y * CENTER_ABOVE_FEET
-}
-
-/// The player's collision capsule, the same in every posture.
-fn player_capsule() -> Capsule {
-    Capsule::new_y(HALF_CYLINDER, RADIUS)
-}
-
-/// The player's collide-and-slide, with every autostep held to `MAX_STEP_UP` above the player's
-/// step reference. The controller lifts the soles, which sag below that point on a slope, so it
-/// may lift them by that sag more. Its own step limit also grows with the approach angle, so a
-/// move that rose more than `desired` asked for is redone without autostep when the point it
-/// would stand on is higher, or when it would stand on nothing.
-fn move_within_step_limit(
-    state: &PlayerState,
-    physics: &PhysicsContext,
-    capsule: &Capsule,
-    start: Vec3,
-    desired: Vec3,
-    dt: f32,
-) -> EffectiveCharacterMovement {
-    let soles = soles_below(start).y;
-    let reference = state.step_reference(soles);
-    let soles_sag = (reference - soles).max(0.0);
-    let controller = KinematicCharacterController {
-        autostep: state.controller.autostep.map(|autostep| CharacterAutostep {
-            max_height: CharacterLength::Absolute(MAX_STEP_UP + soles_sag),
-            ..autostep
-        }),
-        ..state.controller
-    };
-    let movement = move_capsule(&controller, physics, capsule, start, desired, dt);
-    if movement.translation.y <= desired.y {
-        return movement;
-    }
-    let end = start + movement.translation;
-    let within_limit = static_footing(physics, capsule, end, soles_below(end).y)
-        .is_some_and(|footing| footing.height - reference <= MAX_STEP_UP);
-    if within_limit {
-        return movement;
-    }
-    let without_autostep = KinematicCharacterController {
-        autostep: None,
-        ..state.controller
-    };
-    move_capsule(&without_autostep, physics, capsule, start, desired, dt)
-}
-
-/// One collide-and-slide of `capsule` from `start` over the static scene.
-fn move_capsule(
-    controller: &KinematicCharacterController,
-    physics: &PhysicsContext,
-    capsule: &Capsule,
-    start: Vec3,
-    desired: Vec3,
-    dt: f32,
-) -> EffectiveCharacterMovement {
-    controller.move_shape(
-        dt,
-        &static_scene(physics),
-        capsule,
-        &Pose::from_translation(start),
-        desired,
-        |_| {},
-    )
-}
-
-/// A static point the capsule rests on.
-struct StaticFooting {
-    height: f32,
-    /// How far the capsule moves down before it touches the point.
-    gap: f32,
-    /// Whether the point touches the rounded bottom no steeper than the controller climbs, so the
-    /// capsule stands on it rather than grazing it at the side.
-    walkable: bool,
-}
-
-/// The static point the capsule centred at `center` with its soles at `soles` rests on: the first
-/// one below it, when that touches the rounded bottom below its rim and lies within the
-/// controller gap of the soles. The rounded bottom rests on an edge itself while the
-/// controller's autostep has only partly lifted it onto a step, so this is the top of whatever it
-/// climbed; a capsule held up only at its side rests on nothing.
-fn static_footing(
-    physics: &PhysicsContext,
-    capsule: &Capsule,
-    center: Vec3,
-    soles: f32,
-) -> Option<StaticFooting> {
-    // A point touching the rounded bottom below its rim more than this far down lies below the
-    // soles less the gap.
-    let deepest_footing = capsule.radius + OFFSET;
-    let (_, hit) = static_scene(physics).cast_shape(
-        &Pose::from_translation(center),
-        -Vec3::Y,
-        capsule,
-        ShapeCastOptions {
-            target_distance: 0.0,
-            stop_at_penetration: false,
-            max_time_of_impact: deepest_footing,
-            compute_impact_geometry_on_penetration: true,
-        },
-    )?;
-    let below_the_rim = -hit.witness2.y - capsule.half_height();
-    let height = center.y - hit.time_of_impact + hit.witness2.y;
-    (below_the_rim > OFFSET && height >= soles - OFFSET).then_some(StaticFooting {
-        height,
-        gap: hit.time_of_impact,
-        walkable: below_the_rim >= capsule.radius * MAX_SLOPE_CLIMB.cos(),
-    })
-}
-
-impl StaticFooting {
-    /// How far the capsule floats above resting on this point at the controller's offset. Held
-    /// within the offset either way, so it only ever takes out the controller's own variation and
-    /// never hides a step or a drop.
-    fn float_above_rest(&self) -> f32 {
-        (self.gap - OFFSET).clamp(-OFFSET, OFFSET)
-    }
 }
 
 /// The speed that carries a body `height` up against the rise gravity before it stops.
@@ -573,7 +431,7 @@ pub(crate) fn step_player(
         state.footing_height = soles_below(pos).y;
         state.spawned = true;
         state.pending_spawn = None;
-        physics.sync_player_mirror(state.pos, &player_capsule(), true);
+        physics.sync_player_mirror(state.pos, state.motion.capsule(), true);
         return;
     }
     if !state.spawned {
@@ -675,7 +533,7 @@ pub(crate) fn step_player(
         vertical_vel_travelled,
         state.horizontal_vel.y,
     ) * dt;
-    let capsule = player_capsule();
+    let capsule = *state.motion.capsule();
     let character = Character {
         capsule: &capsule,
         mass: CHAR_MASS,
@@ -687,7 +545,14 @@ pub(crate) fn step_player(
     let was_grounded = state.grounded;
     let movement = {
         let _span = tracing::info_span!("sim_char_move").entered();
-        move_within_step_limit(state, physics, &capsule, start, desired, dt)
+        state.motion.move_within_step_limit(
+            physics,
+            start,
+            desired,
+            dt,
+            state.grounded,
+            state.footing_height,
+        )
     };
     let horizontal = Vec3::new(movement.translation.x, 0.0, movement.translation.z);
     let allowed = {
@@ -716,56 +581,31 @@ pub(crate) fn step_player(
         }
     }
 
-    // Ground stick (Source-engine "StayOnGround" analog). Rapier's built-in
-    // snap_to_ground is double-gated: it needs ground contact within
-    // offset+0.05 at the START pose, and a downward component in the APPLIED
-    // translation. A grounded capsule moving horizontally out over a
-    // downslope satisfies neither — translation.y is exactly 0, nothing
-    // blocks the move — so it goes airborne and falls from v = 0, taking
-    // dozens of ticks to recontact a steep slope: the downhill bounce.
-    // Instead: a tick that starts grounded, isn't a jump launch, and ends
-    // airborne casts down `GROUND_STICK_REACH` and glues onto any walkable
-    // surface (the normal check keeps cliff faces from grabbing the capsule
-    // at ledge lips). Taller drops — real ledges — still fall naturally.
-    if was_grounded && !state.grounded && state.vertical_vel <= 0.0 {
-        let down_pose = Pose::from_translation(state.pos);
-        let hit = static_scene(physics).cast_shape(
-            &down_pose,
-            -Vec3::Y,
-            &capsule,
-            ShapeCastOptions {
-                target_distance: OFFSET,
-                stop_at_penetration: false,
-                max_time_of_impact: GROUND_STICK_REACH,
-                compute_impact_geometry_on_penetration: true,
-            },
-        );
-        if let Some((_, hit)) = hit
-            && hit.normal1.y >= MAX_SLOPE_CLIMB.cos()
-        {
-            state.pos.y -= hit.time_of_impact;
-            state.grounded = true;
-        }
+    // Ground stick: a tick that starts grounded, isn't a jump launch, and ends airborne glues
+    // the capsule onto the walkable surface below it, see `CharacterMotion::ground_stick_drop`.
+    if was_grounded
+        && !state.grounded
+        && state.vertical_vel <= 0.0
+        && let Some(drop) = state.motion.ground_stick_drop(physics, state.pos)
+    {
+        state.pos.y -= drop;
+        state.grounded = true;
     }
 
     state.float_above_rest = 0.0;
     if state.grounded {
         state.ticks_airborne = 0;
         if state.vertical_vel <= 0.0 {
-            let soles = soles_below(state.pos).y;
-            let footing = support
-                .is_none()
-                .then(|| static_footing(physics, &capsule, state.pos, soles))
-                .flatten()
-                .filter(|footing| footing.walkable);
-            state.float_above_rest = footing
-                .as_ref()
-                .map_or(0.0, StaticFooting::float_above_rest);
-            state.footing_height = support
-                .as_ref()
-                .map(dynamic_contact::Support::contact_height)
-                .or_else(|| footing.map(|footing| footing.height))
-                .unwrap_or(state.footing_height.min(soles));
+            let resting = state.motion.resting_on(
+                physics,
+                state.pos,
+                support
+                    .as_ref()
+                    .map(dynamic_contact::Support::contact_height),
+                state.footing_height,
+            );
+            state.float_above_rest = resting.float_above_rest;
+            state.footing_height = resting.footing_height;
         }
     } else {
         state.ticks_airborne = state.ticks_airborne.saturating_add(1);
