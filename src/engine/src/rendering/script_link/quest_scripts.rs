@@ -62,13 +62,20 @@ fn object_key(attachment: &QuestAttachment) -> Option<String> {
     }
 }
 
+/// How long the pass waits for the `OnInit` of the attached scripts, in game seconds, before it
+/// lets the quest system read their variables anyway. ASSUMED: the original begins the game
+/// whatever its scripts still run, so a script that waits for good must not hold the new game;
+/// the value is a guess, long enough for an `OnInit` that waits a few seconds.
+const INIT_PATIENCE: f32 = 30.0;
+
 enum Progress {
     /// The quest system's listing is not taken yet.
     Waiting,
     /// The quests and aliases whose forms and scripts are not attached yet, in listing order.
     Running(VecDeque<ScriptObject>),
-    /// Every object has its scripts; their `OnInit` may still wait or run.
-    Attached,
+    /// Every object has its scripts; their `OnInit` may still wait or run. Holds the game seconds
+    /// waited for it so far.
+    Attached { waited: f32 },
     /// No attached object has work left: nothing reads an uninitialised script.
     Initialised,
 }
@@ -93,18 +100,38 @@ impl QuestAttachPass {
         }
     }
 
-    /// Whether every quest and alias has its scripts and none of them still initialises. Once
-    /// true it stays true: a later reset or reattach does not take it back.
+    /// Whether every quest and alias has its scripts and none of them still initialises, or the
+    /// patience for the ones that do ran out. Once true it stays true: a later reset or reattach
+    /// does not take it back.
     pub(super) fn is_done(&self) -> bool {
         matches!(self.progress, Progress::Initialised)
     }
 
-    /// Notes that the objects' `OnInit` finished, as far as the machine knows. The frame calls it
-    /// after its scripts ran, since a frame's budget may end before the queued `OnInit`s did.
-    pub(super) fn settle(&mut self, vm: &ScriptVm) {
-        if matches!(self.progress, Progress::Attached)
-            && !self.scripted.iter().any(|form| vm.is_busy(form))
-        {
+    /// Notes that the objects' `OnInit` finished, as far as the machine knows, or that the pass
+    /// waited `INIT_PATIENCE` for them. The frame calls it after its scripts ran, since a frame's
+    /// budget may end before the queued `OnInit`s did; `dt` is the frame's game time.
+    pub(super) fn settle(&mut self, vm: &ScriptVm, dt: f32) {
+        let Progress::Attached { waited } = &mut self.progress else {
+            return;
+        };
+        let busy: Vec<&HostIdentity> = self
+            .scripted
+            .iter()
+            .filter(|form| vm.is_busy(form))
+            .collect();
+        if busy.is_empty() {
+            self.progress = Progress::Initialised;
+            return;
+        }
+        *waited += dt;
+        if *waited >= INIT_PATIENCE {
+            let names: Vec<&str> = busy.iter().map(|form| form.key.as_str()).collect();
+            tracing::warn!(
+                target: LOG_TARGET,
+                "{} still run their OnInit after {INIT_PATIENCE} s; the game begins without waiting for them: {}",
+                names.len(),
+                names.join(", ")
+            );
             self.progress = Progress::Initialised;
         }
     }
@@ -130,7 +157,7 @@ impl QuestAttachPass {
             }
             queue.pop_front();
         }
-        self.progress = Progress::Attached;
+        self.progress = Progress::Attached { waited: 0.0 };
     }
 
     /// Attaches the scripts of these objects again, after their instances were removed.

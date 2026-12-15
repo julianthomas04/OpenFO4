@@ -4872,3 +4872,54 @@ mod attack_binding_e {
         );
     }
 }
+
+mod endless_oninit {
+    //! A quest script that waits in `OnInit` for good must not stall the new game.
+
+    use super::quest_seam::{install, quest};
+    use super::*;
+    use crate::assets::db::scripts::QuestAttachment;
+    use crate::papyrus::test_pex::float;
+    use crate::rendering::new_game::begin_when_ready;
+    use crate::rendering::script_link::QuestScripts;
+
+    const QUEST: &str = "0A0001:Test.esm";
+
+    #[test]
+    fn a_quest_script_whose_oninit_waits_forever_does_not_stop_the_new_game_for_good() {
+        let forever = script("Forever").parent("Quest").function(
+            func("OnInit")
+                .global_call("Utility", "Wait", "::nonevar", vec![float(1.0)])
+                .op(Opcode::Jmp, [int(-1)]),
+        );
+        let attachment = QuestAttachment {
+            owner: QUEST.to_owned(),
+            kind: "quest".to_owned(),
+            alias_id: None,
+            script: "Forever".to_owned(),
+            properties: Vec::new(),
+        };
+        let link = ScriptLink::new(
+            base_types().add(forever).source(),
+            Box::new(ScriptedRandom::silent()),
+            enables(),
+            Duration::from_millis(1),
+        )
+        .with_quest_scripts(QuestScripts::from_attachments(vec![attachment]));
+        let mut linked = started(link);
+        install(&mut linked.sim, vec![quest(QUEST)]);
+        let mut pending = true;
+
+        for _ in 0..600 {
+            linked.tick_with_budget(1.0, &mut InstructionBudget::new(100_000));
+            begin_when_ready(
+                &mut pending,
+                &linked.link,
+                linked.vm.as_ref(),
+                &mut linked.sim,
+            );
+        }
+
+        assert!(!pending, "ten game minutes later the new game still waits");
+    }
+}

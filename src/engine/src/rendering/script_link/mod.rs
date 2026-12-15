@@ -720,7 +720,7 @@ impl ScriptLink {
             effects.extend(vm.run_with_host(0.0, budget, &self.world, &mut QuestSeam::new(sim)));
         }
         self.count_startup_frame();
-        self.quest_pass.settle(vm);
+        self.quest_pass.settle(vm, dt);
         self.quest_events.refresh_activation_targets(vm);
         if self.stats_read.replace(false) {
             self.stats = Some(vm.stats());
