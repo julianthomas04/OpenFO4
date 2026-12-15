@@ -340,6 +340,11 @@ impl ScriptVm {
         }
     }
 
+    /// How many instructions the machine has executed, cheaper to ask than [`Self::stats`].
+    pub fn instructions_executed(&self) -> u64 {
+        self.machine.diagnostics.instructions
+    }
+
     pub fn stats(&self) -> VmStats {
         let diagnostics = &self.machine.diagnostics;
         VmStats {

@@ -4743,3 +4743,81 @@ mod objective_natives {
         );
     }
 }
+
+mod attack_binding_e {
+    //! An alias script that changes state keeps the activation target set right.
+
+    use super::quest_seam::{install, quest, with_alias};
+    use super::*;
+    use crate::assets::db::quests::AliasKind;
+    use crate::assets::db::scripts::QuestAttachment;
+    use crate::rendering::script_link::QuestScripts;
+    use crate::sim::{AliasKey, QuestKey, RefKey, RefScriptType, ScriptRef};
+
+    const QUEST: &str = "0A0001:Test.esm";
+    const POD: &str = "04A012:Fallout4.esm";
+
+    fn attach(owner_kind: &str, alias_id: Option<i64>, script: &str) -> QuestAttachment {
+        QuestAttachment {
+            owner: QUEST.to_owned(),
+            kind: owner_kind.to_owned(),
+            alias_id,
+            script: script.to_owned(),
+            properties: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn an_alias_script_that_enters_the_state_with_its_activate_handler_in_oninit_makes_a_target() {
+        let aliased = script("Switching")
+            .parent("ReferenceAlias")
+            .function(func("OnAliasInit").method(
+                "GotoState",
+                id("self"),
+                "::nonevar",
+                vec![string("Ready")],
+            ))
+            .state(
+                "Ready",
+                [func("OnActivate").param("akActionRef", "ObjectReference")],
+            );
+        let link = ScriptLink::new(
+            base_types().add(aliased).source(),
+            Box::new(ScriptedRandom::silent()),
+            enables(),
+            Duration::from_millis(1),
+        )
+        .with_quest_scripts(QuestScripts::from_attachments(vec![attach(
+            "alias",
+            Some(1),
+            "Switching",
+        )]));
+        let mut linked = started(link);
+        install(
+            &mut linked.sim,
+            vec![with_alias(quest(QUEST), 1, AliasKind::Reference)],
+        );
+        linked
+            .sim
+            .quest_start(
+                &QuestKey::new(QUEST),
+                &crate::sim::ScriptContext::without_scripts(),
+            )
+            .unwrap();
+        run(&mut linked);
+        let alias = AliasKey::new(QuestKey::new(QUEST), 1);
+        let pod = ScriptRef {
+            key: RefKey::new(POD),
+            script_type: RefScriptType::ObjectReference,
+        };
+
+        linked.sim.ref_alias_force_ref_to(&alias, &pod).unwrap();
+        run(&mut linked);
+        run(&mut linked);
+
+        assert!(
+            linked.is_scripted_target(POD),
+            "the alias is in Ready, which handles OnActivate"
+        );
+    }
+}

@@ -2,12 +2,12 @@
 //! the fragment functions of the stages, and the story events. The quest system names no script,
 //! function or handler; this is where the data's fragment rows and the handlers' names come in.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use super::quests::reference_form;
-use super::{EventArg, Route, Work, identity};
+use super::{EventArg, ON_ACTIVATE, Route, Work, identity};
 use crate::assets::db::scripts::ScriptFragment;
-use crate::papyrus::{LOG_TARGET, ScriptVm};
+use crate::papyrus::{Budget, LOG_TARGET, ScriptVm};
 use crate::sim::{
     AliasKey, AliasKind, AliasTarget, LocationKey, QuestEvent, QuestEventRecord, QuestKey,
     ScriptObject, ScriptRef, SimWorld, StoryEvent,
@@ -15,6 +15,11 @@ use crate::sim::{
 
 /// The `script_fragments.kind` of a quest stage's fragment function.
 const QUEST_STAGE: &str = "quest_stage";
+
+/// How many events one frame translates at least, whatever the budget: the frames after a new
+/// game begins report over a thousand, and a frame whose budget is spent elsewhere must still
+/// get through them.
+pub(super) const MIN_TRANSLATED_PER_FRAME: usize = 8;
 
 const KEYWORD: &str = "Keyword";
 const LOCATION: &str = "Location";
@@ -98,6 +103,17 @@ pub(super) struct QuestEvents {
     emptied: Vec<AliasKey>,
     /// The sequence number after the last event drained.
     next_seq: u64,
+    /// The drained events not translated yet, oldest first: a frame translates as many as its
+    /// budget lets it.
+    pending: VecDeque<QuestEventRecord>,
+    /// The references each alias holds, as of the events translated so far.
+    held: HashMap<AliasKey, HashSet<String>>,
+    /// The references an alias holds whose scripts handle `OnActivate` as of the last refresh.
+    activation_targets: HashSet<String>,
+    /// Whether the aliases holding references changed since the last refresh.
+    held_changed: bool,
+    /// The instructions the machine had executed at the last refresh.
+    refreshed_at: u64,
 }
 
 impl QuestEvents {
@@ -118,38 +134,60 @@ impl QuestEvents {
         self.holders.get(reference).map_or(&[], Vec::as_slice)
     }
 
-    /// The references held by an alias whose scripts handle `event`, as of the events translated
-    /// so far.
-    pub(super) fn references_held_for(&self, vm: &ScriptVm, event: &str) -> HashSet<String> {
-        let mut handles: HashMap<&AliasKey, bool> = HashMap::new();
-        self.holders
-            .iter()
-            .filter(|(_, holders)| {
-                holders.iter().any(|holder| {
-                    *handles.entry(&holder.alias).or_insert_with(|| {
-                        vm.handles_event(&identity(&holder.alias.to_string()), event)
-                    })
-                })
-            })
-            .map(|(reference, _)| reference.clone())
-            .collect()
+    /// Whether the reference is held by an alias whose scripts handled `OnActivate` at the last
+    /// [`Self::refresh_activation_targets`].
+    pub(super) fn is_activation_target(&self, reference: &str) -> bool {
+        self.activation_targets.contains(reference)
     }
 
-    /// Drains the quest system's script events and translates them, in sequence order.
-    pub(super) fn drain(&mut self, sim: &mut SimWorld) -> Vec<Work> {
-        self.translate_batch(sim.drain_quest_events(), sim)
-    }
-
-    fn translate_batch(&mut self, mut records: Vec<QuestEventRecord>, sim: &SimWorld) -> Vec<Work> {
-        records.sort_by_key(|record| record.seq);
-        if let Some(newest) = records.iter().map(|record| record.seq).max() {
-            self.next_seq = self.next_seq.max(newest + 1);
+    /// Looks again at which held references have an alias whose scripts handle `OnActivate`: a
+    /// script changes state in `OnAliasInit` or any other handler, after the event that filled
+    /// its alias was translated. One check per alias that holds something, not per reference, and
+    /// none in a frame where neither the holdings changed nor a script ran.
+    pub(super) fn refresh_activation_targets(&mut self, vm: &ScriptVm) {
+        let executed = vm.instructions_executed();
+        if !self.held_changed && executed == self.refreshed_at {
+            return;
         }
+        self.held_changed = false;
+        self.refreshed_at = executed;
+        self.activation_targets.clear();
+        for (alias, references) in &self.held {
+            if vm.handles_event(&identity(&alias.to_string()), ON_ACTIVATE) {
+                self.activation_targets.extend(references.iter().cloned());
+            }
+        }
+    }
+
+    /// Drains the quest system's script events and translates them in sequence order for as long
+    /// as the budget lasts, and at least `minimum` of them; the rest wait for the next call.
+    pub(super) fn drain(
+        &mut self,
+        sim: &mut SimWorld,
+        budget: &mut dyn Budget,
+        minimum: usize,
+    ) -> Vec<Work> {
+        self.receive(sim.drain_quest_events());
         let mut work = Vec::new();
-        for record in records {
+        let mut translated = 0;
+        while translated < minimum || budget.take_step() {
+            let Some(record) = self.pending.pop_front() else {
+                break;
+            };
             self.translate(record, sim, &mut work);
+            translated += 1;
         }
         work
+    }
+
+    /// Queues drained records behind the ones waiting; a drain is sorted, for the sink may hand
+    /// its records over misordered.
+    fn receive(&mut self, mut records: Vec<QuestEventRecord>) {
+        records.sort_by_key(|record| record.seq);
+        if let Some(newest) = records.last() {
+            self.next_seq = self.next_seq.max(newest.seq + 1);
+        }
+        self.pending.extend(records);
     }
 
     fn translate(&mut self, record: QuestEventRecord, sim: &SimWorld, work: &mut Vec<Work>) {
@@ -235,6 +273,11 @@ impl QuestEvents {
     /// Records that `alias` holds `reference`; whether the fill gives the alias its `OnAliasInit`.
     fn hold(&mut self, sim: &SimWorld, alias: &AliasKey, reference: &ScriptRef) -> bool {
         let kind = self.kind_of(sim, alias);
+        self.held_changed = true;
+        self.held
+            .entry(alias.clone())
+            .or_default()
+            .insert(reference.key.as_str().to_owned());
         self.holders
             .entry(reference.key.as_str().to_owned())
             .or_default()
@@ -247,6 +290,13 @@ impl QuestEvents {
     }
 
     fn forget_holder(&mut self, reference: &str, alias: &AliasKey) {
+        self.held_changed = true;
+        if let Some(references) = self.held.get_mut(alias) {
+            references.remove(reference);
+            if references.is_empty() {
+                self.held.remove(alias);
+            }
+        }
         let Some(holders) = self.holders.get_mut(reference) else {
             return;
         };
@@ -343,31 +393,82 @@ fn story_event(quest: &str, story: &StoryEvent) -> Option<Work> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::papyrus::InstructionBudget;
 
-    #[test]
-    fn a_misordered_batch_is_translated_in_order_and_the_next_sequence_follows_the_newest() {
-        let sim = crate::sim::test_world::flat_world();
-        let stopped = |seq, quest: &str| QuestEventRecord {
+    /// A budget that allows a number of steps and no instruction.
+    struct Steps(usize);
+
+    impl Budget for Steps {
+        fn take(&mut self) -> bool {
+            false
+        }
+
+        fn take_step(&mut self) -> bool {
+            let allowed = self.0 > 0;
+            self.0 = self.0.saturating_sub(1);
+            allowed
+        }
+    }
+
+    fn stopped(seq: u64, quest: &str) -> QuestEventRecord {
+        QuestEventRecord {
             seq,
             event: QuestEvent::Stopped {
                 quest: QuestKey::new(quest),
             },
-        };
-        let mut events = QuestEvents::default();
+        }
+    }
 
-        let work = events.translate_batch(
-            vec![stopped(5, "C"), stopped(3, "A"), stopped(4, "B")],
-            &sim,
-        );
-
-        let keys: Vec<&str> = work
-            .iter()
+    /// The quests whose `OnQuestShutdown` the work posts, in order.
+    fn shut_quests(work: &[Work]) -> Vec<&str> {
+        work.iter()
             .filter_map(|work| match work {
                 Work::Post { key, .. } => Some(key.as_str()),
                 _ => None,
             })
-            .collect();
-        assert_eq!(keys, ["A", "B", "C"]);
+            .collect()
+    }
+
+    #[test]
+    fn a_misordered_batch_is_translated_in_order_and_the_next_sequence_follows_the_newest() {
+        let mut sim = crate::sim::test_world::flat_world();
+        let mut events = QuestEvents::default();
+        events.receive(vec![stopped(5, "C"), stopped(3, "A"), stopped(4, "B")]);
+
+        let work = events.drain(&mut sim, &mut InstructionBudget::new(1), 0);
+
+        assert_eq!(shut_quests(&work), ["A", "B", "C"]);
         assert_eq!(events.next_seq, 6);
+    }
+
+    #[test]
+    fn a_spent_budget_translates_the_minimum_and_the_rest_follows_in_order_on_later_calls() {
+        let mut sim = crate::sim::test_world::flat_world();
+        let mut events = QuestEvents::default();
+        events.receive(vec![stopped(4, "D"), stopped(2, "B"), stopped(1, "A")]);
+
+        let first = events.drain(&mut sim, &mut Steps(0), 1);
+        events.receive(vec![stopped(6, "F"), stopped(5, "E")]);
+        let second = events.drain(&mut sim, &mut Steps(2), 0);
+        let third = events.drain(&mut sim, &mut Steps(0), 0);
+        let rest = events.drain(&mut sim, &mut Steps(10), 0);
+
+        assert_eq!(shut_quests(&first), ["A"]);
+        assert_eq!(shut_quests(&second), ["B", "D"]);
+        assert_eq!(shut_quests(&third), Vec::<&str>::new());
+        assert_eq!(shut_quests(&rest), ["E", "F"]);
+        assert!(events.pending.is_empty());
+        assert_eq!(events.next_seq, 7);
+    }
+
+    #[test]
+    fn events_wait_while_the_budget_is_spent() {
+        let mut sim = crate::sim::test_world::flat_world();
+        let mut events = QuestEvents::default();
+        events.receive(vec![stopped(1, "A"), stopped(2, "B")]);
+
+        events.drain(&mut sim, &mut Steps(0), 1);
+
+        assert_eq!(events.pending.len(), 1);
     }
 }

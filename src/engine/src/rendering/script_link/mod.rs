@@ -52,17 +52,17 @@ pub(crate) use budget::update_budget;
 const ON_ACTIVATE: &str = "OnActivate";
 use host::ScriptWorld;
 pub(super) use panel::scripts_section;
-use quest_events::{QuestEvents, StageFragments};
+use quest_events::{MIN_TRANSLATED_PER_FRAME, QuestEvents, StageFragments};
 use quest_scripts::QuestAttachPass;
 pub(crate) use quest_scripts::QuestScripts;
 use quests::{QuestSeam, resolve_properties};
+
 /// The engine's quest wiring and the installed quest world, for the machine's real-install runs.
 #[cfg(test)]
 pub(crate) mod test_access {
     pub(crate) use super::quests::{QuestSeam, resolve_properties};
     pub(crate) use super::tests::installed_new_game_world;
 }
-
 pub(super) use state_hooks::PickupGate;
 pub(crate) use variables::VmVariables;
 
@@ -306,9 +306,6 @@ pub(crate) struct ScriptLink {
     quest_scripts_read: Option<QuestScriptsRead>,
     /// The quest system's events as work, and the aliases that hold references.
     quest_events: QuestEvents,
-    /// The references an alias holds whose scripts handle `OnActivate`: targets of the player's
-    /// activation although they carry no script of their own.
-    alias_activation: HashSet<String>,
     /// The resets that wait for their quests' scripts to finish.
     resets: Vec<PendingReset>,
     /// Frames served since the start-up queue was filled, while it holds work.
@@ -343,7 +340,6 @@ impl ScriptLink {
             quest_pass: QuestAttachPass::new(QuestScripts::default()),
             quest_scripts_read: None,
             quest_events: QuestEvents::default(),
-            alias_activation: HashSet::new(),
             resets: Vec::new(),
             startup_frames: None,
             budget,
@@ -367,7 +363,6 @@ impl ScriptLink {
             quest_pass: QuestAttachPass::new(QuestScripts::default()),
             quest_scripts_read: None,
             quest_events: QuestEvents::default(),
-            alias_activation: HashSet::new(),
             resets: Vec::new(),
             startup_frames: None,
             budget: Duration::ZERO,
@@ -593,7 +588,7 @@ impl ScriptLink {
             .world
             .state(key)
             .is_some_and(|state| state.attached && state.activated);
-        self.enabled && (own || self.alias_activation.contains(key)) && !self.is_inert(key)
+        self.enabled && (own || self.quest_events.is_activation_target(key)) && !self.is_inert(key)
     }
 
     /// The key of a reference of a drawn cell, by its entity.
@@ -707,12 +702,10 @@ impl ScriptLink {
         }
         let mut effects = Vec::new();
         let mut step = dt;
+        let mut minimum = MIN_TRANSLATED_PER_FRAME;
         loop {
-            let reported = self.quest_events.has_new(sim);
-            let drained = self.queue_quest_events(sim);
-            if reported {
-                self.alias_activation = self.quest_events.references_held_for(vm, ON_ACTIVATE);
-            }
+            let drained = self.queue_quest_events(budget, sim, minimum);
+            minimum = 0;
             let fed = self.feed(vm, budget, Lane::Foreground, sim);
             effects.extend(vm.run_with_host(step, budget, &self.world, &mut QuestSeam::new(sim)));
             step = 0.0;
@@ -725,6 +718,7 @@ impl ScriptLink {
         }
         self.count_startup_frame();
         self.quest_pass.settle(vm);
+        self.quest_events.refresh_activation_targets(vm);
         if self.stats_read.replace(false) {
             self.stats = Some(vm.stats());
         }
@@ -735,9 +729,15 @@ impl ScriptLink {
         actions
     }
 
-    /// Queues the quest system's events behind the work already waiting; whether there were any.
-    fn queue_quest_events(&mut self, sim: &mut SimWorld) -> bool {
-        let work = self.quest_events.drain(sim);
+    /// Queues the quest system's events the budget lets the frame translate behind the work
+    /// already waiting; whether there were any.
+    fn queue_quest_events(
+        &mut self,
+        budget: &mut dyn Budget,
+        sim: &mut SimWorld,
+        minimum: usize,
+    ) -> bool {
+        let work = self.quest_events.drain(sim, budget, minimum);
         let any = !work.is_empty();
         self.queue.extend(work);
         any
