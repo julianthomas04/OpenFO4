@@ -17,8 +17,16 @@
 //! the second of the two values the function subtracts there, 0 and not 17 (482 and 1198 px, 482
 //! and 1197 predicted, for the unfocused player header and the focused container header). Not
 //! drawn: the gaps the function leaves for the pane-switch glyphs, which a keyboard does not show.
+//!
+//! The pane's panel, the dim the world shows through inside the frame, is the rectangle the
+//! frame's outer lines bound, filled by [`PANEL_ALPHA`] and [`PANEL_TINT_SHARE`]. (b) Measured in
+//! the original at 1600x900, frames `wd4_gym_1` and `oa_open` of `20261215-0736-cl_world_dim4` and
+//! `20261215-0207-cl_open_rows_a`: the container's fill runs from 967.3 to 1368.8 px, 401.5 wide.
+//! The frame's lines give 967.7 to 1369.0, 401.3; the guide rectangle alone, which starts at the
+//! bracket background 1 stage unit right of the pane, gives 968.9 to 1369.0, 400.1, so its left
+//! edge is not the fill's. The player's fill starts at 231.5 px, the frame's 231.7.
 
-use egui::{Color32, Painter, Pos2, Stroke};
+use egui::{Color32, Painter, Pos2, Rect, Stroke};
 
 use super::layout::{HeaderLayout, MOVIE};
 use crate::rendering::scaleform::shapes::{OutlinedShape, Shade};
@@ -41,6 +49,25 @@ pub(super) const PER_PANE: usize = 2;
 /// second, 0, not 17 (see the module comment). The two are not meant to agree: the function
 /// subtracts each in its own branch, which the document does not tell apart.
 const GAP_END_TRIM_INDEX: usize = 1;
+
+/// The alpha of the panel's fill. (b) Measured in the original at 1600x900 inside both panels,
+/// text and quick-loot pixels masked, by fitting the open frame against the frame before the
+/// screen opened (a fill of colour `c` at alpha `a` over the world `W` gives `(1 - a) * W + a * c`,
+/// so the slope is `1 - a`): the mean of the four scenes. Jobs `20261215-0736-cl_world_dim4`
+/// (frames `wd4_cryo`, `wd4_inst` and `wd4_gym`, each closed `_0` and open `_1`) and
+/// `20261215-0207-cl_open_rows_a` (`oa_closed`, `oa_open`): 0.561 (cryo, a dark scene), 0.606
+/// (inst), 0.621 (gym), 0.629 (`rows_a`). The spread is 0.055 over the four on the mean of the
+/// three channels (0.068 on green alone) and 0.023 on green without the dark cryo scene, which is
+/// the outlier, as it was in the vignette's check; no scene shows what makes it differ.
+pub const PANEL_ALPHA: f32 = 0.604;
+
+/// The share of the menu's tint the panel's fill is: the fill's colour is the tint times this.
+/// (b) Measured in the same frames: the open pixel's green at a world of zero, the fit's intercept
+/// (31.4, 36.5, 33.0 and 32.3 in the four scenes), is `a * k * 255`, so `k` is that over the
+/// scene's own alpha, 0.219, 0.236, 0.208 and 0.201, whose mean is this value and whose spread is
+/// 0.035. Red and blue intercepts (3 to 5, noisy) agree within that. A fill of the full tint would
+/// have shown an intercept of about 156.
+pub const PANEL_TINT_SHARE: f32 = 0.216;
 
 /// The function's literals shared by both panes.
 pub struct FrameStyleKeys {
@@ -321,6 +348,30 @@ impl PaneFrame {
         ]
     }
 
+    /// The rectangle the frame's outer lines bound.
+    fn panel(&self) -> Rect {
+        Rect::from_min_max(
+            Pos2::new(self.left, self.top),
+            Pos2::new(self.right, self.bottom),
+        )
+    }
+
+    /// The panel's fill, which goes under everything the pane draws.
+    pub fn paint_panel(&self, painter: &Painter, tint: Color32) {
+        let [r, g, b, _] = tint.to_srgba_unmultiplied();
+        let share = |channel: u8| (f32::from(channel) * PANEL_TINT_SHARE).round() as u8;
+        painter.rect_filled(
+            self.panel(),
+            0.0,
+            Color32::from_rgba_unmultiplied(
+                share(r),
+                share(g),
+                share(b),
+                (PANEL_ALPHA * 255.0).round() as u8,
+            ),
+        );
+    }
+
     pub fn paint(&self, painter: &Painter, header: &HeaderLayout, text_width: f32, tint: Color32) {
         let stroke = Stroke::new(self.stroke_width, self.shade.colour(tint));
         for segment in self.segments(header, text_width) {
@@ -399,6 +450,37 @@ mod tests {
             frame.right - 110.0,
             frame.bottom - 80.0,
             "the square guide's width and height past the bracket's position"
+        );
+    }
+
+    #[test]
+    fn the_panel_is_the_frames_rectangle_filled_with_a_share_of_the_tint_at_the_measured_alpha() {
+        let frame = frame(|_| {}).unwrap();
+        let ctx = egui::Context::default();
+        let mut output = ctx.run_ui(egui::RawInput::default(), |_| {
+            let painter = ctx.layer_painter(egui::LayerId::new(
+                egui::Order::Foreground,
+                egui::Id::new("panel"),
+            ));
+            frame.paint_panel(&painter, Color32::from_rgb(20, 250, 100));
+        });
+        output.textures_delta.clear();
+
+        let rects: Vec<_> = output
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Rect(rect) => Some((rect.rect, rect.fill)),
+                _ => None,
+            })
+            .collect();
+
+        assert_eq!(
+            rects,
+            [(
+                Rect::from_min_max(Pos2::new(101.0, 70.0), Pos2::new(frame.right, frame.bottom)),
+                Color32::from_rgba_unmultiplied(4, 54, 22, 154)
+            )]
         );
     }
 

@@ -544,6 +544,7 @@ impl ContainerMenuScreen {
         let title = screen
             .filters
             .header(pane, snapshot.filter(pane), snapshot.name);
+        frame.paint_panel(painter, tint);
         let painted = header.text.paint(painter, &title, tint);
         let text_width = painted.run.1 - painted.run.0;
         self.header_widths[index(pane)] = text_width;
