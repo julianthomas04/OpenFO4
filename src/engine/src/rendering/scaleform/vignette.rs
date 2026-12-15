@@ -4,6 +4,20 @@
 //! The gradient and both fades are read from the movie's document. egui has no gradient fill, so
 //! the gradient is sampled once over a grid of the stage and drawn as a mesh with a colour per
 //! vertex.
+//!
+//! (b) Measured in the original at 1600x900, where the mesh is the document's gradient at the
+//! uniform scale 1.25: jobs `20261215-0315-cl_world_dim` (frames `wd_bright_0` and `wd_bright_1`)
+//! and `20261215-0736-cl_world_dim4` (`wd4_cryo`, `wd4_gym` and `wd4_inst`, each closed `_0` and
+//! open `_1`), the open frame over the closed one in the window's edge strips outside both panels
+//! and the UI, by the distance from the centre in bands of a tenth of the corner's. The ratio,
+//! summed over each band and averaged over the four scenes, is 0.911, 0.766, 0.599 and 0.455 for
+//! the bands 0.6 to 0.7, 0.7 to 0.8, 0.8 to 0.9 and 0.9 to 1.0; the gradient predicts 0.956, 0.825,
+//! 0.660 and 0.518, so the original is darker than the document's gradient by 0.045, 0.058, 0.061
+//! and 0.063 in those bands. The residual is not drawn and no cause is known: the gradient is
+//! kept as the document gives it. The scenes differ by 0.012, 0.010, 0.006 and 0.008 per band
+//! (0.033 in the first band on the median of the ratios instead of the sum); the dark `cryo`
+//! scene, whose strip averages 19 against 38 to 98, is the outlier there, as it is for the panel
+//! fill (`frame::PANEL_ALPHA`).
 
 use egui::epaint::{Mesh, Vertex, WHITE_UV};
 use egui::{Color32, Context, LayerId, Order, Painter, Pos2, RawInput, Rect, Vec2};
