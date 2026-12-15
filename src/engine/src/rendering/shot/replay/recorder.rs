@@ -390,6 +390,31 @@ mod tests {
         ));
     }
 
+    fn small_picture() -> RgbaImage {
+        RgbaImage::from_pixel(2, 2, image::Rgba([1, 2, 3, 4]))
+    }
+
+    #[test]
+    fn a_failed_picture_is_reported_by_a_later_submission() {
+        let temp = tempfile::tempdir().unwrap();
+        let sink = PngSink::start().unwrap();
+        sink.submit(temp.path().join("no_such_folder/a.png"), small_picture())
+            .unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let error = loop {
+            match sink.submit(temp.path().join("later.png"), small_picture()) {
+                Err(error) => break error,
+                Ok(()) => assert!(
+                    std::time::Instant::now() < deadline,
+                    "the failure never surfaced"
+                ),
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        };
+        assert!(matches!(error, RecorderError::Io { path, .. } if path.ends_with("a.png")));
+        sink.finish().unwrap();
+    }
+
     #[test]
     fn a_recording_writes_events_segments_frames_and_screenshots() {
         let temp = tempfile::tempdir().unwrap();
