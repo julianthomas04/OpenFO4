@@ -660,6 +660,10 @@ impl Fill<'_> {
                 break;
             }
             let reference = key(&candidate).clone();
+            // A location lists a reference twice (189 pairs in the data); a member is held once.
+            if scanned.members.iter().any(|member| member.key == reference) {
+                continue;
+            }
             if take.skip_reused && self.held_by_earlier_alias(&reference) {
                 continue;
             }
@@ -754,6 +758,8 @@ impl Fill<'_> {
     }
 
     /// What an alias of another quest holds now: a reference, or the references of a collection.
+    /// A running quest with no state for the alias holds an empty collection there, because state
+    /// keeps no empty alias and a collection may fill empty.
     fn external_members(
         &self,
         quest: &str,
@@ -761,11 +767,8 @@ impl Fill<'_> {
         limit: Option<usize>,
     ) -> Result<Vec<ScriptRef>, FillOutcome> {
         let source = AliasKey::new(QuestKey::new(quest), alias_id);
-        let held = self
-            .request
-            .states
-            .get(source.quest())
-            .and_then(|state| state.aliases.get(&alias_id));
+        let source_state = self.request.states.get(source.quest());
+        let held = source_state.and_then(|state| state.aliases.get(&alias_id));
         let candidates = match held {
             Some(content @ (AliasContent::Ref(_) | AliasContent::Collection(_))) => {
                 content.references().to_vec()
@@ -773,6 +776,7 @@ impl Fill<'_> {
             Some(AliasContent::Location(_)) => {
                 return Err(FillOutcome::Failed(FillFailure::NoMatch));
             }
+            None if source_state.is_some_and(QuestState::is_running) => Vec::new(),
             None => {
                 return Err(FillOutcome::Failed(FillFailure::SourceEmpty {
                     alias: source,

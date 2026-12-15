@@ -15,7 +15,11 @@ use crate::sim::quests::test_support::*;
 use crate::sim::quests::world_facts::WorldFacts;
 use std::collections::BTreeMap;
 
+use super::fill::{is_id, with_conditions};
+
 const NPC: &str = "000C01:Test.esm";
+const SECOND_NPC: &str = "000C02:Test.esm";
+const THIRD_NPC: &str = "000C03:Test.esm";
 const CELL: &str = "000C05:Test.esm";
 const WORLDSPACE: &str = "000C06:Test.esm";
 
@@ -27,9 +31,13 @@ const SCPT: [u8; 4] = *b"SCPT";
 const ADIA: [u8; 4] = *b"ADIA";
 
 fn placed(key: &str, record_flags: u32) -> PlacedReferenceRow {
+    placed_of(key, NPC, record_flags)
+}
+
+fn placed_of(key: &str, base: &str, record_flags: u32) -> PlacedReferenceRow {
     PlacedReferenceRow {
         form_key: key.into(),
-        base: NPC.into(),
+        base: base.into(),
         cell: Some(CELL.into()),
         persistent: true,
         initially_hidden: false,
@@ -161,28 +169,48 @@ fn an_any_member_alias_whose_participants_are_all_dead_fails_as_dead() {
     assert_eq!(outcomes[&1], failed(FillFailure::Dead));
 }
 
-/// Real data: 3 quests (`1690AB`, `1690B9`, `1690BE`) hold three required any-member aliases,
-/// each narrowed to one actor by `GetIsID`, under a dialogue event that has two actors. The
-/// reading "the first of R1 and R2" cannot fill the third.
+/// Real data: quests `1690AB`, `1690B9` and `1690BE` hold three required any-member aliases
+/// (value `0x7FFFFFFF`), each narrowed to one named actor by `GetIsID`, under a dialogue event
+/// (`ADIA`) that carries two actors. The two participants fill the aliases they match; the third
+/// actor is no participant, so the world search by the conditions finds it (rule
+/// `any_event_member_falls_back_to_search`, commit `c6203384`).
 #[test]
-fn a_third_any_member_alias_finds_no_participant_left() {
-    let record = from_event(1, AliasKind::Reference, 0, "ADIA", &any_data())(quest(Q1, 0));
-    let record = from_event(2, AliasKind::Reference, 0, "ADIA", &any_data())(record);
-    let record = from_event(3, AliasKind::Reference, 0, "ADIA", &any_data())(record);
-    let mut harness = Harness::with_data(vec![record], world(Vec::new()), RefTypes::default());
+fn a_third_any_member_alias_is_filled_by_the_world_search_when_no_participant_matches() {
+    let any = |alias_id, base| {
+        move |quest| {
+            let quest = from_event(alias_id, AliasKind::Reference, 0, "ADIA", &any_data())(quest);
+            with_conditions(quest, alias_id, vec![is_id(base)])
+        }
+    };
+    let record = any(3, THIRD_NPC)(any(2, SECOND_NPC)(any(1, NPC)(quest(Q1, 0))));
+    let references = vec![
+        placed_of(R1, NPC, 0),
+        placed_of(R2, SECOND_NPC, 0),
+        placed_of(R3, THIRD_NPC, 0),
+    ];
+    let mut harness = Harness::with_data(vec![record], world(references), actors(&[R1, R2, R3]));
 
     let outcomes = decisions_from(&mut harness, &event(ADIA, Some(R1), Some(R2)));
 
     assert_eq!(outcomes[&1], filled_actor(R1));
     assert_eq!(outcomes[&2], filled_actor(R2));
-    assert_eq!(outcomes[&3], failed(FillFailure::NoMatch));
+    assert_eq!(outcomes[&3], filled_actor(R3));
 }
 
+/// Both participants are one reference and alias 1 holds it: the conditions of alias 2 match no
+/// other reference, so it finds none. The conditions are the real shape (every any-member alias
+/// in the data carries 1 to 4, see `rules::any_event_member_candidates`); without them the world
+/// search would take the player.
 #[test]
 fn an_event_whose_two_participants_are_one_reference_fills_one_any_member_alias() {
-    let record = from_event(1, AliasKind::Reference, 0, "ADIA", &any_data())(quest(Q1, 0));
-    let record = from_event(2, AliasKind::Reference, 0, "ADIA", &any_data())(record);
-    let mut harness = Harness::with_data(vec![record], world(Vec::new()), RefTypes::default());
+    let any = |alias_id| {
+        move |quest| {
+            let quest = from_event(alias_id, AliasKind::Reference, 0, "ADIA", &any_data())(quest);
+            with_conditions(quest, alias_id, vec![is_id(NPC)])
+        }
+    };
+    let record = any(2)(any(1)(quest(Q1, 0)));
+    let mut harness = Harness::with_data(vec![record], world(vec![placed(R1, 0)]), actors(&[R1]));
 
     let outcomes = decisions_from(&mut harness, &event(ADIA, Some(R1), Some(R1)));
 

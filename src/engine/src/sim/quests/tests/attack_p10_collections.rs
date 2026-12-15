@@ -1,9 +1,6 @@
 //! Attacks on the collection alias fill: search order and the cap, reservations across members
 //! and aliases, a collection as the source of another alias, the collection natives after the
 //! fill, the events of a start and a stop, and the targets of a collection objective.
-//!
-//! Tests marked `#[ignore]` state the contract the fill should keep and break today; the reason
-//! names the finding.
 
 use std::collections::HashMap;
 
@@ -15,7 +12,7 @@ use crate::assets::db::quests::{
 };
 use crate::bethesda_space::position_to_engine;
 use crate::conditions::test_support::{condition, record_param, with_params};
-use crate::conditions::{HAS_KEYWORD, LOCATION_HAS_KEYWORD};
+use crate::conditions::{HAS_KEYWORD, LOCATION_HAS_KEYWORD, PLAYER_BASE};
 use crate::sim::globals::GlobalStore;
 use crate::sim::pipboy::PipBoyAction;
 use crate::sim::quests::ScriptContext;
@@ -216,6 +213,15 @@ fn keyword_world() -> (WorldFacts, RefTypes) {
     )
 }
 
+/// `GetIsID player == 0`: the player, a candidate of every search whose keywords no fact answers,
+/// is answered out of the scan, so the contrast between the actors stays the one under test.
+fn not_the_player() -> Condition {
+    Condition {
+        comparand: Comparand::Value(0.0),
+        ..is_id(PLAYER_BASE)
+    }
+}
+
 fn has_keyword_collection(cap: Option<u32>) -> Quest {
     let has_keyword = with_params(
         condition(HAS_KEYWORD, CompareOp::Equal, Comparand::Value(1.0)),
@@ -225,7 +231,7 @@ fn has_keyword_collection(cap: Option<u32>) -> Quest {
     with_conditions(
         collection(quest(Q1, 0), 1, ACTORS_ONLY, cap, AliasFill::Conditions),
         1,
-        vec![has_keyword],
+        vec![has_keyword, not_the_player()],
     )
 }
 
@@ -405,6 +411,13 @@ fn location_keyword_condition() -> Condition {
     )
 }
 
+/// The player, a candidate of every conditions search, stands in no location: a location keyword
+/// is answered false for it, as the engine answers once it has reported where the player is.
+fn without_player_location(mut facts: WorldFacts) -> WorldFacts {
+    facts.set_player_location(None);
+    facts
+}
+
 /// `R1` stands in `L1` and `R2` in `L2`; only `L1` has the keyword.
 fn located_world() -> (WorldFacts, RefTypes) {
     let listed = |reference: &str| LocationRefEntry {
@@ -432,7 +445,8 @@ fn located_world() -> (WorldFacts, RefTypes) {
             keywords: Vec::new(),
         },
     ];
-    (WorldFacts::build(&data, &catalog), RefTypes::default())
+    let facts = WorldFacts::build(&data, &catalog);
+    (without_player_location(facts), RefTypes::default())
 }
 
 #[test]
@@ -445,9 +459,12 @@ fn a_location_keyword_condition_on_a_reference_reads_the_location_the_reference_
 #[test]
 fn a_reference_in_no_location_fails_a_location_keyword_condition_and_leaves_the_collection_empty() {
     let record = workshop_collection(vec![location_keyword_condition()]);
-    let world = (world(vec![placed(R1, STATIC)]), RefTypes::default());
+    let facts = without_player_location(world(vec![placed(R1, STATIC)]));
 
-    assert_eq!(decide(record, world, 1), objects(&[]));
+    assert_eq!(
+        decide(record, (facts, RefTypes::default()), 1),
+        objects(&[])
+    );
 }
 
 #[test]
