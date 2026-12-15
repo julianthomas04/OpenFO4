@@ -23,6 +23,7 @@ mod budget;
 mod host;
 mod panel;
 mod state_hooks;
+mod variables;
 
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -44,6 +45,7 @@ pub(crate) use budget::update_budget;
 use host::ScriptWorld;
 pub(super) use panel::scripts_section;
 pub(super) use state_hooks::PickupGate;
+pub(crate) use variables::VmVariables;
 
 /// What the engine does for an activation the scripts were told about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -5,7 +5,9 @@ use std::time::Duration;
 
 use crate::random::RandomSource;
 
-use super::effects::{HostForm, HostIdentity, HostView, NoQuests, QuestHost, ScriptEffect};
+use super::effects::{
+    HostForm, HostIdentity, HostView, NoQuests, QuestHost, ScriptEffect, VariableReader,
+};
 use super::exec::{Callee, CastArguments};
 use super::library::{Library, LoadError, ScriptOutline, ScriptSource};
 use super::machine::{ErrorKind, Machine};
@@ -14,6 +16,7 @@ use super::natives::NativeTable;
 use super::properties::PropertyInput;
 use super::scheduler::{Budget, LatentToken, TimeBudget};
 use super::value::Value;
+use super::variables::WorldVariables;
 
 mod script_variable;
 
@@ -294,6 +297,28 @@ impl ScriptVm {
         self.machine.run(dt, budget, host, quests)
     }
 
+    /// An Int, Float or Bool variable of a live script instance, as the number a condition
+    /// compares (Bool as 0 or 1). `script` names the script on the form; `None` searches every
+    /// script attached to the form, as a quest condition does. Nothing is attached, loaded or
+    /// registered: a form the machine never saw, a script with no instance, a missing variable
+    /// and any other type answer `None`.
+    pub fn read_variable(
+        &self,
+        form_key: &str,
+        script: Option<&str>,
+        variable: &str,
+    ) -> Option<f32> {
+        let variables = WorldVariables::new(&self.machine.world);
+        let form = HostIdentity {
+            host_id: None,
+            key: form_key.to_owned(),
+        };
+        match script {
+            Some(script) => variables.reference_variable(&form, script, variable),
+            None => variables.quest_variable(&form, variable),
+        }
+    }
+
     pub fn stats(&self) -> VmStats {
         let diagnostics = &self.machine.diagnostics;
         VmStats {
@@ -316,8 +341,9 @@ impl ScriptVm {
 mod tests {
     use crate::papyrus::effects::ScriptEffect;
     use crate::papyrus::library::LoadError;
+    use crate::papyrus::opcode::Opcode;
     use crate::papyrus::properties::parse_properties;
-    use crate::papyrus::test_pex::{func, int, none, script, string};
+    use crate::papyrus::test_pex::{boolean, float, func, id, int, none, script, string};
     use crate::papyrus::test_vm::{
         FunctionExt, Harness, REF, Scripts, host_form, identity, traces,
     };
@@ -587,5 +613,97 @@ mod tests {
             assert!(format!("{refused:?}").starts_with(expected), "{refused:?}");
         }
         assert_eq!(harness.vm.stats().stacks_alive, 0);
+    }
+
+    fn variable_harness() -> Harness {
+        let first = script("First")
+            .parent("ObjectReference")
+            .variable("count", "Int", int(3))
+            .variable("ratio", "Float", float(1.5))
+            .variable("flag", "Bool", boolean(true))
+            .variable("name", "String", string("x"));
+        let second = script("Second")
+            .parent("ObjectReference")
+            .variable("count", "Int", int(9));
+        let mut harness = Harness::new(Scripts::with_base_types().add(first).add(second));
+        harness.attach(REF, "First");
+        harness.attach(REF, "Second");
+        harness
+    }
+
+    #[test]
+    fn read_variable_answers_int_float_and_bool_as_numbers_and_nothing_else() {
+        let harness = variable_harness();
+        let read = |variable| harness.vm.read_variable(REF, Some("First"), variable);
+
+        assert_eq!(read("count"), Some(3.0));
+        assert_eq!(read("ratio"), Some(1.5));
+        assert_eq!(read("flag"), Some(1.0));
+        assert_eq!(read("name"), None);
+        assert_eq!(read("missing"), None);
+    }
+
+    #[test]
+    fn read_variable_tells_two_scripts_with_one_variable_name_apart() {
+        let harness = variable_harness();
+
+        assert_eq!(
+            harness.vm.read_variable(REF, Some("second"), "COUNT"),
+            Some(9.0)
+        );
+        assert_eq!(
+            harness.vm.read_variable(REF, Some("First"), "count"),
+            Some(3.0)
+        );
+    }
+
+    #[test]
+    fn read_variable_without_a_script_name_searches_every_script_of_the_form() {
+        let harness = variable_harness();
+
+        assert_eq!(harness.vm.read_variable(REF, None, "ratio"), Some(1.5));
+        assert_eq!(harness.vm.read_variable(REF, None, "missing"), None);
+    }
+
+    #[test]
+    fn read_variable_of_a_script_without_an_instance_or_an_unseen_form_is_none_and_adds_nothing() {
+        let harness = variable_harness();
+
+        assert_eq!(harness.vm.read_variable(REF, Some("Third"), "count"), None);
+        assert_eq!(
+            harness.vm.read_variable("ghost", Some("First"), "count"),
+            None
+        );
+        assert_eq!(harness.vm.read_variable("ghost", None, "count"), None);
+        assert!(
+            harness
+                .vm
+                .machine()
+                .world
+                .forms
+                .find(&identity("ghost"))
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn read_variable_sees_the_value_a_script_wrote() {
+        let writer = script("Writer")
+            .parent("ObjectReference")
+            .variable("count", "Int", int(1))
+            .function(func("OnInit").op(Opcode::Assign, [id("count"), int(7)]));
+        let mut harness = Harness::new(Scripts::with_base_types().add(writer));
+        harness.attach(REF, "Writer");
+        assert_eq!(
+            harness.vm.read_variable(REF, Some("Writer"), "count"),
+            Some(1.0)
+        );
+
+        harness.run();
+
+        assert_eq!(
+            harness.vm.read_variable(REF, Some("Writer"), "count"),
+            Some(7.0)
+        );
     }
 }
