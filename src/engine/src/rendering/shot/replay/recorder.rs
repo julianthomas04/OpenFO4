@@ -360,6 +360,7 @@ mod tests {
         assert_eq!(csv_field("Root/Locomotion"), "Root/Locomotion");
         assert_eq!(csv_field("a,b"), "\"a,b\"");
         assert_eq!(csv_field("say \"hi\""), "\"say \"\"hi\"\"\"");
+        assert_eq!(csv_field("two\nlines"), "\"two\nlines\"");
     }
 
     #[test]
@@ -373,6 +374,20 @@ mod tests {
             prepare_output(&fresh),
             Err(OutputFolderError::NotEmpty(fresh))
         );
+    }
+
+    #[test]
+    fn a_picture_that_cannot_be_written_fails_the_recording_when_it_finishes() {
+        let temp = tempfile::tempdir().unwrap();
+        let recorder = Recorder::start(temp.path().to_owned(), vec![]).unwrap();
+        let image = RgbaImage::from_pixel(2, 2, image::Rgba([1, 2, 3, 4]));
+        recorder
+            .save_screenshot("no_such_folder/shot", image)
+            .unwrap();
+        assert!(matches!(
+            recorder.finish(),
+            Err(RecorderError::Io { path, .. }) if path.ends_with("shot.png")
+        ));
     }
 
     #[test]
