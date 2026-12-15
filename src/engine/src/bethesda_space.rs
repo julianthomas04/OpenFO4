@@ -4,7 +4,7 @@
 //! agree on one convention.
 
 use glam::{Quat, Vec3};
-use std::f32::consts::FRAC_PI_2;
+use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
 /// Engine units per Bethesda game unit.
 pub const UNITS_TO_ENGINE: f32 = 0.1;
@@ -104,6 +104,23 @@ pub fn rotation_z_from_compass_heading_degrees(degrees: f32) -> f32 {
     degrees.to_radians()
 }
 
+/// The rotation about the vertical axis (radians, 0 faces engine -Z) that faces the horizontal
+/// direction of `direction`; `None` for a vertical one.
+pub fn yaw_towards(direction: Vec3) -> Option<f32> {
+    let horizontal = direction.with_y(0.0).try_normalize()?;
+    Some((-horizontal.x).atan2(-horizontal.z))
+}
+
+/// The signed angle from `from` to `to` by the shorter way, in `-PI..PI`.
+pub fn yaw_difference(from: f32, to: f32) -> f32 {
+    (to - from + PI).rem_euclid(TAU) - PI
+}
+
+/// `yaw` turned towards `target` by the shorter way, by at most `most` radians.
+pub fn turn_yaw_towards(yaw: f32, target: f32, most: f32) -> f32 {
+    yaw + yaw_difference(yaw, target).clamp(-most, most)
+}
+
 /// Ray casting with the boundary counted as inside.
 pub fn polygon_contains(polygon: &[(f32, f32)], point: (f32, f32)) -> bool {
     let (px, py) = (f64::from(point.0), f64::from(point.1));
@@ -144,6 +161,37 @@ mod tests {
             actual.abs_diff_eq(expected, 1e-5),
             "expected {expected:?}, got {actual:?}"
         );
+    }
+
+    #[test]
+    fn yaw_towards_is_zero_towards_engine_minus_z_and_quarter_turns_towards_minus_x() {
+        assert_eq!(yaw_towards(Vec3::NEG_Z), Some(0.0));
+        assert!((yaw_towards(Vec3::NEG_X).unwrap() - FRAC_PI_2).abs() < 1e-6);
+        assert!((yaw_towards(Vec3::X).unwrap() + FRAC_PI_2).abs() < 1e-6);
+        assert!((yaw_towards(Vec3::Z).unwrap().abs() - PI).abs() < 1e-6);
+    }
+
+    #[test]
+    fn yaw_towards_ignores_height_and_has_no_yaw_for_a_vertical_direction() {
+        assert_eq!(yaw_towards(Vec3::new(0.0, 5.0, -1.0)), Some(0.0));
+        assert_eq!(yaw_towards(Vec3::Y), None);
+    }
+
+    #[test]
+    fn the_yaw_difference_is_the_signed_shorter_way_round() {
+        assert!((yaw_difference(0.0, 1.0) - 1.0).abs() < 1e-6);
+        assert!((yaw_difference(1.0, 0.0) + 1.0).abs() < 1e-6);
+        assert!((yaw_difference(3.0, -3.0) - (TAU - 6.0)).abs() < 1e-5);
+        assert!((yaw_difference(-3.0, 3.0) + (TAU - 6.0)).abs() < 1e-5);
+    }
+
+    #[test]
+    fn turning_takes_the_shorter_way_and_at_most_the_given_step() {
+        assert!((turn_yaw_towards(0.0, 1.0, 0.25) - 0.25).abs() < 1e-6);
+        assert!((turn_yaw_towards(0.0, -1.0, 0.25) + 0.25).abs() < 1e-6);
+        assert!((turn_yaw_towards(0.0, 0.1, 0.25) - 0.1).abs() < 1e-6);
+        // From just below PI to just above -PI is a short way round, upwards.
+        assert!(turn_yaw_towards(3.0, -3.0, 0.1) > 3.0);
     }
 
     #[test]
