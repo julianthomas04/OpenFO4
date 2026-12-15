@@ -1,0 +1,336 @@
+//! Turns the path of an AI agent into the orders of its capsule body: walk towards the next
+//! corner at the speed of the gait, turn no faster than the actor turns, and stand on the last
+//! corner. The follower keeps no position. Each tick it reads where the body actually is, so a
+//! body that is blocked or pushed off its line neither skips a corner nor arrives early.
+
+use std::sync::Arc;
+
+use glam::{Vec2, Vec3};
+
+use super::npc_body::{NpcBodyState, NpcOrder};
+use crate::bethesda_space::{turn_yaw_towards, yaw_towards};
+
+/// How a path is followed, in engine units and radians per second.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FollowRates {
+    /// Walking speed of the gait.
+    pub speed: f32,
+    pub turning_speed: f32,
+    /// How close, horizontally, the body must come to a corner for it to count as passed.
+    pub corner_radius: f32,
+}
+
+/// What a follower asks of the body for one tick, and how far along the path it is.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Follow {
+    pub order: NpcOrder,
+    /// The corner walked towards; the last one once the path has ended.
+    pub next_corner: usize,
+    /// The body is standing on the last corner.
+    pub ended: bool,
+    /// The body reached the last corner at this tick: true once per path.
+    pub arrived: bool,
+}
+
+/// Follows one path at a time; a different path (not the same allocation) starts over at its
+/// first corner.
+#[derive(Default)]
+pub struct PathFollower {
+    path: Option<Arc<[Vec3]>>,
+    next: usize,
+    ended: bool,
+}
+
+impl PathFollower {
+    /// The order for the next fixed step of a body standing as `body` says, along `corners`.
+    /// Holds while the body is not placed on the scene yet, and once the path has ended.
+    pub fn step(
+        &mut self,
+        corners: &Arc<[Vec3]>,
+        body: &NpcBodyState,
+        rates: FollowRates,
+        dt: f32,
+    ) -> Follow {
+        self.adopt(corners);
+        let mut arrived = false;
+        if body.placed {
+            arrived = self.pass_corners(body.feet, rates.corner_radius);
+        }
+        let order = match corners.get(self.next) {
+            Some(&corner) if body.placed && !self.ended => {
+                steer(body, corner, &rates, dt).unwrap_or(NpcOrder::Hold)
+            }
+            _ => NpcOrder::Hold,
+        };
+        Follow {
+            order,
+            next_corner: self.next,
+            ended: self.ended,
+            arrived,
+        }
+    }
+
+    fn adopt(&mut self, corners: &Arc<[Vec3]>) {
+        if self
+            .path
+            .as_ref()
+            .is_none_or(|path| !Arc::ptr_eq(path, corners))
+        {
+            self.path = Some(Arc::clone(corners));
+            self.next = 0;
+            self.ended = false;
+        }
+    }
+
+    /// Moves on past every corner the body stands within `radius` of; returns whether that
+    /// ended the path.
+    fn pass_corners(&mut self, feet: Vec3, radius: f32) -> bool {
+        let Some(corners) = self.path.as_ref() else {
+            return false;
+        };
+        while !self.ended {
+            let Some(&corner) = corners.get(self.next) else {
+                break;
+            };
+            if horizontal_offset(feet, corner).length() > radius {
+                break;
+            }
+            if self.next + 1 == corners.len() {
+                self.ended = true;
+                return true;
+            }
+            self.next += 1;
+        }
+        false
+    }
+}
+
+/// Walks the body straight at `corner`, slowing for the last tick before it so that it
+/// never steps past. `None` when the body is already on it.
+fn steer(body: &NpcBodyState, corner: Vec3, rates: &FollowRates, dt: f32) -> Option<NpcOrder> {
+    let offset = horizontal_offset(body.feet, corner);
+    let distance = offset.length();
+    let heading = yaw_towards(Vec3::new(offset.x, 0.0, offset.y))?;
+    Some(NpcOrder::Move {
+        velocity: offset / distance * rates.speed.min(distance / dt),
+        yaw: turn_yaw_towards(body.yaw, heading, rates.turning_speed * dt),
+    })
+}
+
+fn horizontal_offset(from: Vec3, to: Vec3) -> Vec2 {
+    Vec2::new(to.x - from.x, to.z - from.z)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::f32::consts::FRAC_PI_2;
+
+    use super::*;
+    use crate::sim::FIXED_DT;
+    use crate::sim::SimWorld;
+    use crate::sim::collision::CellColliderBatch;
+    use crate::sim::npc_body::NpcBodyId;
+    use crate::sim::player::{PLAYER_SHAPE, WALKING_LIMITS};
+    use crate::sim::test_world::{flat_world, prop_box, tick, world_in, world_with};
+
+    const BODY: NpcBodyId = NpcBodyId(3);
+    const RATES: FollowRates = FollowRates {
+        speed: 30.0,
+        turning_speed: std::f32::consts::TAU,
+        corner_radius: 0.5,
+    };
+
+    fn path(corners: &[Vec3]) -> Arc<[Vec3]> {
+        corners.into()
+    }
+
+    fn standing(feet: Vec3, yaw: f32) -> NpcBodyState {
+        NpcBodyState {
+            feet,
+            yaw,
+            grounded: true,
+            placed: true,
+        }
+    }
+
+    fn spawn_at(sim: &mut SimWorld, feet: Vec3) {
+        sim.spawn_npc_body(BODY, feet, 0.0, PLAYER_SHAPE, WALKING_LIMITS);
+        tick(sim, 5);
+    }
+
+    /// Follows `corners` for `ticks` fixed steps the way the AI will: read the body, order, step.
+    fn follow(
+        sim: &mut SimWorld,
+        follower: &mut PathFollower,
+        corners: &Arc<[Vec3]>,
+        ticks: u32,
+    ) -> Vec<Follow> {
+        (0..ticks)
+            .map(|_| {
+                let body = sim.npc_body_state(BODY).unwrap();
+                let followed = follower.step(corners, &body, RATES, FIXED_DT);
+                sim.set_npc_order(BODY, followed.order);
+                tick(sim, 1);
+                followed
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_body_follows_a_two_corner_path_on_flat_ground_and_arrives_once() {
+        let mut sim = flat_world();
+        let start = Vec3::new(100.0, 0.0, -100.0);
+        let end = Vec3::new(130.0, 0.0, -140.0);
+        spawn_at(&mut sim, start);
+        let corners = path(&[start, Vec3::new(130.0, 0.0, -100.0), end]);
+
+        let followed = follow(&mut sim, &mut PathFollower::default(), &corners, 300);
+
+        let body = sim.npc_body_state(BODY).unwrap();
+        assert!(
+            (body.feet.x - end.x).hypot(body.feet.z - end.z) < RATES.corner_radius,
+            "{body:?}"
+        );
+        assert_eq!(followed.iter().filter(|step| step.arrived).count(), 1);
+        let last = followed.last().unwrap();
+        assert!(last.ended && last.order == NpcOrder::Hold, "{last:?}");
+        // The last leg heads for engine -Z, which is yaw 0.
+        assert!(body.yaw.abs() < 1e-3, "{}", body.yaw);
+    }
+
+    #[test]
+    fn a_body_stopped_by_a_wall_makes_no_progress_and_no_corner_is_skipped() {
+        let wall = prop_box(
+            "meshes\\wall.glb",
+            Vec3::new(310.0, 10.0, -100.0),
+            Vec3::new(10.0, 10.0, 60.0),
+        );
+        let mut sim = world_with(&[wall]);
+        let start = Vec3::new(200.0, 0.0, -100.0);
+        spawn_at(&mut sim, start);
+        let corners = path(&[
+            start,
+            Vec3::new(400.0, 0.0, -100.0),
+            Vec3::new(400.0, 0.0, -140.0),
+        ]);
+        let mut follower = PathFollower::default();
+
+        follow(&mut sim, &mut follower, &corners, 240);
+        let stopped = sim.npc_body_state(BODY).unwrap().feet;
+        let later = follow(&mut sim, &mut follower, &corners, 120);
+
+        assert!(stopped.x > 280.0 && stopped.x < 300.0, "{stopped}");
+        let still = sim.npc_body_state(BODY).unwrap().feet;
+        assert!(still.distance(stopped) < 0.05, "{stopped} -> {still}");
+        assert!(
+            later
+                .iter()
+                .all(|step| step.next_corner == 1 && !step.ended && !step.arrived),
+            "{:?}",
+            later.last()
+        );
+    }
+
+    #[test]
+    fn a_body_not_yet_placed_is_held_and_consumes_no_corner() {
+        let mut sim = world_in(CellColliderBatch::default(), &[]);
+        let start = Vec3::new(200.0, 40.0, -100.0);
+        sim.spawn_npc_body(BODY, start, 0.0, PLAYER_SHAPE, WALKING_LIMITS);
+        sim.set_npc_order(BODY, NpcOrder::Hold);
+        let corners = path(&[start, Vec3::new(260.0, 40.0, -100.0)]);
+        let body = NpcBodyState {
+            placed: false,
+            ..sim.npc_body_state(BODY).unwrap()
+        };
+        let mut follower = PathFollower::default();
+
+        for _ in 0..5 {
+            let followed = follower.step(&corners, &body, RATES, FIXED_DT);
+            assert_eq!(followed.order, NpcOrder::Hold);
+            assert_eq!(followed.next_corner, 0);
+            assert!(!followed.arrived);
+        }
+        let placed = NpcBodyState {
+            placed: true,
+            ..body
+        };
+        let followed = follower.step(&corners, &placed, RATES, FIXED_DT);
+        assert!(
+            matches!(followed.order, NpcOrder::Move { .. }),
+            "{followed:?}"
+        );
+        assert_eq!(followed.next_corner, 1);
+    }
+
+    #[test]
+    fn the_facing_turns_by_no_more_than_the_turning_speed_per_tick() {
+        let rates = FollowRates {
+            turning_speed: FRAC_PI_2,
+            ..RATES
+        };
+        let corners = path(&[Vec3::ZERO, Vec3::new(500.0, 0.0, 0.0)]);
+        let mut body = standing(Vec3::ZERO, 0.0);
+        let mut follower = PathFollower::default();
+        let most = FRAC_PI_2 * FIXED_DT;
+
+        let mut yaws = Vec::new();
+        for _ in 0..60 {
+            let NpcOrder::Move { yaw, .. } = follower.step(&corners, &body, rates, FIXED_DT).order
+            else {
+                panic!("the body should be walking");
+            };
+            assert!((yaw - body.yaw).abs() <= most + 1e-6);
+            body.yaw = yaw;
+            yaws.push(yaw);
+        }
+
+        // East is a quarter turn clockwise seen from above, yaw -PI/2: reached after one second.
+        assert!((yaws[0] + most).abs() < 1e-6);
+        assert!((yaws[59] + FRAC_PI_2).abs() < 1e-4, "{}", yaws[59]);
+    }
+
+    #[test]
+    fn the_body_walks_at_the_gait_speed_and_slows_only_to_stop_on_a_corner() {
+        let rates = FollowRates {
+            corner_radius: 0.01,
+            ..RATES
+        };
+        let corners = path(&[Vec3::ZERO, Vec3::new(10.0, 0.0, 0.0)]);
+        let mut follower = PathFollower::default();
+        let speed_of = |follower: &mut PathFollower, x: f32| match follower
+            .step(
+                &corners,
+                &standing(Vec3::new(x, 0.0, 0.0), -FRAC_PI_2),
+                rates,
+                FIXED_DT,
+            )
+            .order
+        {
+            NpcOrder::Move { velocity, .. } => velocity.length(),
+            NpcOrder::Hold => panic!("held at x = {x}"),
+        };
+
+        assert!((speed_of(&mut follower, 0.0) - RATES.speed).abs() < 1e-4);
+        // 0.2 units short of the end at 30 units per second would overshoot in one tick.
+        let near = speed_of(&mut follower, 9.8);
+        assert!((near * FIXED_DT - 0.2).abs() < 1e-4, "{near}");
+    }
+
+    #[test]
+    fn a_different_path_starts_over_and_the_same_path_is_continued() {
+        let first = path(&[Vec3::ZERO, Vec3::new(5.0, 0.0, 0.0)]);
+        let second = path(&[Vec3::ZERO, Vec3::new(5.0, 0.0, 0.0)]);
+        let mut follower = PathFollower::default();
+        let at_start = standing(Vec3::ZERO, 0.0);
+        let at_end = standing(Vec3::new(5.0, 0.0, 0.0), 0.0);
+
+        follower.step(&first, &at_start, RATES, FIXED_DT);
+        let ended = follower.step(&first, &at_end, RATES, FIXED_DT);
+        let still_ended = follower.step(&first, &at_end, RATES, FIXED_DT);
+        let restarted = follower.step(&second, &at_start, RATES, FIXED_DT);
+
+        assert!(ended.arrived && ended.ended);
+        assert!(still_ended.ended && !still_ended.arrived);
+        assert!(!restarted.ended && restarted.next_corner == 1);
+    }
+}
