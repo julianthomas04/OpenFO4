@@ -18,7 +18,7 @@
 //!
 //! Times are seconds since the replay began and never go back. `#` starts a comment. The file
 //! must end with `end`, with every key released and no recording open. A `look` or `angle` turns
-//! by at most a million degrees.
+//! by at most a million degrees, and screenshot names differing only in case count as one name.
 
 use std::collections::HashSet;
 use std::fmt;
@@ -154,9 +154,12 @@ impl fmt::Display for LineProblem {
             Self::NotRecording => write!(f, "`record stop` without an open recording"),
             Self::BadScreenshotName(name) => write!(
                 f,
-                "screenshot name {name:?} is not letters, digits, `_`, `.` and `-` starting with a letter or digit"
+                "screenshot name {name:?} is not letters, digits, `_`, `.` and `-` starting with a letter or digit, or it names a Windows device"
             ),
-            Self::DuplicateScreenshot(name) => write!(f, "screenshot name {name:?} is taken"),
+            Self::DuplicateScreenshot(name) => write!(
+                f,
+                "screenshot name {name:?} is taken (names that differ only in case are the same file on Windows)"
+            ),
             Self::AfterEnd => write!(f, "an event after `end`"),
             Self::KeysDownAtEnd(names) => {
                 write!(f, "keys still down at `end`: {}", names.join(", "))
@@ -185,6 +188,7 @@ struct Validation {
     previous_s: f64,
     keys_down: Vec<KeyCode>,
     recording: bool,
+    /// Lower-cased: Windows file names do not tell `A.png` from `a.png`.
     screenshots: HashSet<String>,
     ended: bool,
 }
@@ -228,7 +232,7 @@ impl Validation {
             }
             Event::Record(edge) => self.recording = *edge == RecordEdge::Start,
             Event::Screenshot(name) => {
-                if !self.screenshots.insert(name.clone()) {
+                if !self.screenshots.insert(name.to_ascii_lowercase()) {
                     return Err(LineProblem::DuplicateScreenshot(name.clone()));
                 }
             }
@@ -389,7 +393,9 @@ fn parse_screenshot(args: &[&str]) -> Result<Event, LineProblem> {
     Ok(Event::Screenshot((*name).to_owned()))
 }
 
-/// Letters, digits, `_ . -`, starting with a letter or digit: safe as a file name everywhere.
+/// Letters, digits, `_ . -`, starting with a letter or digit and not naming a Windows device
+/// (`NUL.png` is the null device there, and the picture would vanish): safe as a file name
+/// everywhere.
 fn is_file_name(name: &str) -> bool {
     name.chars()
         .next()
@@ -397,6 +403,21 @@ fn is_file_name(name: &str) -> bool {
         && name
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
+        && !is_windows_device(name)
+}
+
+fn is_windows_device(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or_default();
+    let numbered = |prefix: &str| {
+        stem.len() == prefix.len() + 1
+            && stem[..prefix.len()].eq_ignore_ascii_case(prefix)
+            && matches!(stem.as_bytes()[prefix.len()], b'1'..=b'9')
+    };
+    ["CON", "PRN", "AUX", "NUL"]
+        .iter()
+        .any(|device| stem.eq_ignore_ascii_case(device))
+        || numbered("COM")
+        || numbered("LPT")
 }
 
 /// A number the game's `f32` handlers take: one too large for `f32` is no more usable than a
@@ -655,6 +676,27 @@ mod tests {
             problem_of("0 jump").1,
             LineProblem::UnknownEvent("jump".to_owned())
         );
+    }
+
+    #[test]
+    fn screenshot_names_differing_in_case_collide_and_device_names_are_refused() {
+        assert_eq!(
+            problem_of("0 screenshot Turn\n1 screenshot tURN").1,
+            LineProblem::DuplicateScreenshot("tURN".to_owned())
+        );
+        for name in ["nul", "CON.final", "Aux", "com1", "LPT9.x", "prn"] {
+            assert_eq!(
+                problem_of(&format!("0 screenshot {name}")).1,
+                LineProblem::BadScreenshotName(name.to_owned()),
+                "{name}"
+            );
+        }
+        for name in ["null", "console", "com0", "com10", "lpt", "a.nul", "com1x"] {
+            assert!(
+                timeline(&format!("0 screenshot {name}\n1 end")).is_ok(),
+                "{name}"
+            );
+        }
     }
 
     #[test]
