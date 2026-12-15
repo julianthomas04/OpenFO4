@@ -313,8 +313,35 @@ mod tests {
         let header = header();
         let unique: std::collections::HashSet<_> = header.iter().collect();
         assert_eq!(unique.len(), header.len());
-        for column in ["camera_x", "dt_s", "velocity_z"] {
+        for column in [
+            "camera_x",
+            "dt_s",
+            "velocity_z",
+            "first_person_states",
+            "TurnDelta",
+            "weapon_qw",
+            "pipboy_open",
+        ] {
             assert!(header.contains(&column), "{column}");
         }
+    }
+
+    #[test]
+    fn the_header_keeps_the_replay_columns_ahead_of_the_animation_ones() {
+        let header = header();
+        let at = |name: &str| header.iter().position(|column| *column == name).unwrap();
+        let order = [
+            "dt_s",
+            "camera_x",
+            "velocity_x",
+            "velocity_z",
+            "first_person_states",
+            "TurnDelta",
+            "weapon_x",
+            "pipboy_open",
+        ];
+        let positions: Vec<_> = order.iter().map(|name| at(name)).collect();
+        assert!(positions.is_sorted(), "{order:?} at {positions:?}");
+        assert_eq!(at("first_person_states"), at("velocity_z") + 1);
     }
 }
