@@ -7,7 +7,6 @@ use super::{Activation, EngineAction, LOG_TARGET, player_form};
 use crate::papyrus::{HostIdentity, ScriptVm};
 use crate::rendering::State;
 use crate::rendering::activation::{self, Activation as DefaultAction};
-use crate::rendering::new_game;
 use crate::rendering::trigger_volumes::PlayerCapsule;
 use crate::rendering::world_streamer::VisibilityError;
 use crate::sim::{EntityId, SimCommand, refr_entity_id};

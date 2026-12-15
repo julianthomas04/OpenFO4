@@ -467,6 +467,11 @@ mod tests {
     use super::*;
     use crate::assets::db::test_support::database_with;
 
+    /// A database from an installer that predates the script tables.
+    const WITHOUT_SCRIPT_TABLES: &str =
+        "DROP TABLE script_attachments; DROP TABLE script_fragments;
+         DROP TABLE placed_linked_refs; DROP TABLE form_keywords;";
+
     fn rows(statements: &str) -> QuestWorldRows {
         database_with(statements)
             .get_quest_world()
@@ -504,9 +509,8 @@ mod tests {
                     position_x, position_y, position_z, rotation_x, rotation_y, rotation_z, initially_hidden)
              VALUES ('01:T.esm', 'C1:T.esm', 'B1:T.esm', 'PlacedObject', 0, 0, 0, 0, 0, 0, 0, 0),
                     ('02:T.esm', 'C1:T.esm', 'B1:T.esm', 'PlacedObject', 0, 0, 0, 0, 0, 0, 0, 0);";
-        let links = "CREATE TABLE placed_linked_refs (ref TEXT NOT NULL, ord INTEGER NOT NULL, keyword TEXT,
-                 target TEXT NOT NULL, PRIMARY KEY (ref, ord));
-             INSERT INTO placed_linked_refs VALUES ('01:T.esm', 0, 'KW:T.esm', '02:T.esm');";
+        let links =
+            "INSERT INTO placed_linked_refs VALUES ('01:T.esm', 0, 'KW:T.esm', '02:T.esm');";
         let keys = |world: QuestWorldRows| -> Vec<String> {
             world
                 .references
@@ -516,7 +520,10 @@ mod tests {
         };
 
         assert_eq!(keys(rows(&format!("{placed}{links}"))), ["01:T.esm"]);
-        assert_eq!(keys(rows(placed)), Vec::<String>::new());
+        assert_eq!(
+            keys(rows(&format!("{placed}{WITHOUT_SCRIPT_TABLES}"))),
+            Vec::<String>::new()
+        );
     }
 
     #[test]
@@ -551,10 +558,7 @@ mod tests {
 
     #[test]
     fn the_tables_this_installer_does_not_write_read_as_unknown() {
-        let world = rows(
-            "DROP TABLE script_attachments; DROP TABLE script_fragments;
-             DROP TABLE placed_linked_refs; DROP TABLE form_keywords;",
-        );
+        let world = rows(WITHOUT_SCRIPT_TABLES);
 
         assert_eq!(world.npc_templates, None);
         assert_eq!(world.linked_refs, None);
@@ -654,12 +658,10 @@ mod tests {
 
     #[test]
     fn form_keywords_are_read_when_the_table_exists_and_absent_without_it() {
-        assert_eq!(rows("").form_keywords, None);
+        assert_eq!(rows(WITHOUT_SCRIPT_TABLES).form_keywords, None);
 
         let world = rows(
-            "CREATE TABLE form_keywords (form_key TEXT NOT NULL, keyword_form_key TEXT NOT NULL,
-                 PRIMARY KEY (form_key, keyword_form_key));
-             INSERT INTO form_keywords VALUES ('F1:T.esm', 'K2:T.esm'), ('F1:T.esm', 'K1:T.esm'),
+            "INSERT INTO form_keywords VALUES ('F1:T.esm', 'K2:T.esm'), ('F1:T.esm', 'K1:T.esm'),
                  ('F2:T.esm', 'K1:T.esm');",
         );
 
