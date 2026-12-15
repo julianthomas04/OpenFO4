@@ -21,6 +21,8 @@ namespace InstallerTests
         private const string Step = "Extracting collision";
         private const string Root = @"C:\staging\Meshes";
 
+        private const string ReadOneLineScript = "import sys\nsys.stdin.readline()";
+
         private const string NumberingScript = "import sys\nfor i, line in enumerate(sys.stdin, 1): print(f'{i}:{line}', end='', flush=True)";
 
         private static readonly TimeSpan Patience = TimeSpan.FromSeconds(30);
@@ -96,6 +98,9 @@ namespace InstallerTests
         }
 
         private static ProcessStartInfo NumberingWorker() => Command("python.exe", "-u", "-c", NumberingScript);
+
+        /// <summary>A worker that ends successfully, but only after it has taken the first line, so the feeder never writes to a pipe whose reader is gone.</summary>
+        private static ProcessStartInfo WorkerThatExitsAfterOneLine() => Command("python.exe", "-u", "-c", ReadOneLineScript);
 
         private static ProcessStartInfo FailingWorker(int exitCode) => Command("cmd.exe", "/c", $"exit {exitCode}");
 
@@ -261,7 +266,7 @@ namespace InstallerTests
         public async Task AWorkerThatExitsSuccessfullyBeforeTheQueueEndedIsAnErrorBecauseItMissedNifs()
         {
             RequireWindows();
-            var run = RunInBackground(FailingWorker(0), Queued(finished: false, "a.nif"), Ct);
+            var run = RunInBackground(WorkerThatExitsAfterOneLine(), Queued(finished: false, "a.nif"), Ct);
 
             var raised = await Assert.ThrowsAsync<InvalidOperationException>(() => run.WaitAsync(Patience, Ct));
 
