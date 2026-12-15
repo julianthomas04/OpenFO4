@@ -813,6 +813,80 @@ fn an_older_graph_ending_leaves_the_variables_a_graph_still_blending_out_declare
     assert_close(root_x(&output), 0.75 * 50.0 + 0.25 * 2.0);
 }
 
+/// One tick of 0.125 s (exact in binary) with `Level` written to 50, as a caller driving it does.
+fn tick_leveled(instance: &mut BehaviorInstance, level: VariableId) -> Value {
+    instance
+        .tick(0.125, &[(level, Value::Real(50.0))], &[])
+        .unwrap();
+    instance.variables().variable(level)
+}
+
+/// The graph blending out that declares a variable is the last to end: the variable goes back to
+/// its initial value in the tick it ends, not before.
+#[test]
+fn a_variable_goes_back_when_the_last_graph_blending_out_that_declares_it_ends() {
+    let mut behaviors = TestBehaviors::default()
+        .with(LEVELED, leveled_graph("Behaviors/Leveled.hkx"))
+        .with(GUN, weapon_graph("Behaviors/Gun.hkx"));
+    let mut clips = clips()
+        .with("Low.hkx", constant_clip("Low", 1.0, 0.0))
+        .with("High.hkx", constant_clip("High", 1.0, 100.0));
+    let mut instance = instance(&swap_root(), &mut clips);
+    instance
+        .swap_graph(LEVELED, &mut behaviors, &mut clips)
+        .unwrap();
+    let level = variable(&instance, "Level");
+    tick_leveled(&mut instance, level);
+    instance
+        .swap_graph_blending(GUN, &mut behaviors, &mut clips, SwapBlend::Linear(0.25))
+        .unwrap();
+
+    assert_eq!(tick_leveled(&mut instance, level), Value::Real(50.0));
+    assert_eq!(tick_leveled(&mut instance, level), Value::Real(0.0));
+}
+
+/// Of the graphs blending out, the oldest ends while one that declares the variable and a newer
+/// one that does not both go on: the variable stays until the one that declares it ends, whichever
+/// graph is the newest.
+#[test]
+fn a_graph_blending_out_that_declares_a_variable_keeps_it_under_a_newer_one_that_does_not() {
+    const BARE: &str = "Behaviors\\Bare.hkx";
+    let mut behaviors = TestBehaviors::default()
+        .with(BARE, bare_graph("Behaviors/Bare.hkx"))
+        .with(LEVELED, leveled_graph("Behaviors/Leveled.hkx"))
+        .with(GUN, weapon_graph("Behaviors/Gun.hkx"));
+    let mut clips = clips()
+        .with("Low.hkx", constant_clip("Low", 1.0, 0.0))
+        .with("High.hkx", constant_clip("High", 1.0, 100.0));
+    let mut instance = instance(&swap_root(), &mut clips);
+    instance
+        .swap_graph(BARE, &mut behaviors, &mut clips)
+        .unwrap();
+    tick(&mut instance, 0.125);
+    instance
+        .swap_graph_blending(
+            LEVELED,
+            &mut behaviors,
+            &mut clips,
+            SwapBlend::Linear(0.375),
+        )
+        .unwrap();
+    let level = variable(&instance, "Level");
+    tick_leveled(&mut instance, level);
+    instance
+        .swap_graph_blending(BARE, &mut behaviors, &mut clips, SwapBlend::Linear(0.5))
+        .unwrap();
+    tick_leveled(&mut instance, level);
+    instance
+        .swap_graph_blending(GUN, &mut behaviors, &mut clips, SwapBlend::Linear(0.75))
+        .unwrap();
+
+    // The oldest graph ends in the first of these ticks, the one that declares `Level` in the last.
+    assert_eq!(tick_leveled(&mut instance, level), Value::Real(50.0));
+    assert_eq!(tick_leveled(&mut instance, level), Value::Real(50.0));
+    assert_eq!(tick_leveled(&mut instance, level), Value::Real(0.0));
+}
+
 /// The rule the Pip-Boy's graph shows in vanilla (`iSyncWeaponDrawState`, which it does not
 /// declare, is back at its initial value when the weapon graph returns): a swap puts every
 /// variable the incoming graph does not declare back to its initial value, the root's as well as
