@@ -17,7 +17,8 @@
 //! ```
 //!
 //! Times are seconds since the replay began and never go back. `#` starts a comment. The file
-//! must end with `end`, with every key released and no recording open.
+//! must end with `end`, with every key released and no recording open. A `look` or `angle` turns
+//! by at most a million degrees.
 
 use std::collections::HashSet;
 use std::fmt;
@@ -114,6 +115,7 @@ pub enum LineProblem {
     UnknownEvent(String),
     Usage(&'static str),
     BadNumber(String),
+    DegreesOutOfRange(String),
     UnknownKey(String),
     KeyAlreadyDown(String),
     KeyNotDown(String),
@@ -142,6 +144,9 @@ impl fmt::Display for LineProblem {
             ),
             Self::Usage(usage) => write!(f, "usage: <seconds> {usage}"),
             Self::BadNumber(text) => write!(f, "{text:?} is not a finite number"),
+            Self::DegreesOutOfRange(text) => {
+                write!(f, "{text:?} is beyond {MAX_DEGREES} degrees either way")
+            }
             Self::UnknownKey(name) => write!(f, "unknown key {name:?}"),
             Self::KeyAlreadyDown(name) => write!(f, "{name} is pressed while already down"),
             Self::KeyNotDown(name) => write!(f, "{name} is released while not down"),
@@ -160,6 +165,10 @@ impl fmt::Display for LineProblem {
         }
     }
 }
+
+/// The largest turn a `look` or `angle` takes: far beyond any real view, and small enough that
+/// the radians and mouse counts made of it stay finite in the camera's `f32`.
+const MAX_DEGREES: f64 = 1_000_000.0;
 
 const KEY_USAGE: &str = "key <KeyCode name> down|up";
 const LOOK_USAGE: &str = "look <right degrees> <up degrees> <over seconds>";
@@ -320,8 +329,8 @@ fn parse_look(args: &[&str]) -> Result<Event, LineProblem> {
         return Err(LineProblem::Usage(LOOK_USAGE));
     }
     Ok(Event::Look {
-        right_deg: parse_number(right)?,
-        up_deg: parse_number(up)?,
+        right_deg: parse_degrees(right)?,
+        up_deg: parse_degrees(up)?,
         over_s,
     })
 }
@@ -337,7 +346,7 @@ fn parse_angle(args: &[&str]) -> Result<Event, LineProblem> {
     };
     Ok(Event::Angle {
         axis,
-        degrees: parse_number(degrees)?,
+        degrees: parse_degrees(degrees)?,
     })
 }
 
@@ -398,6 +407,15 @@ fn parse_number_within_f32(text: &str) -> Result<f64, LineProblem> {
         Ok(number)
     } else {
         Err(LineProblem::BadNumber(text.to_owned()))
+    }
+}
+
+fn parse_degrees(text: &str) -> Result<f64, LineProblem> {
+    let degrees = parse_number(text)?;
+    if degrees.abs() <= MAX_DEGREES {
+        Ok(degrees)
+    } else {
+        Err(LineProblem::DegreesOutOfRange(text.to_owned()))
     }
 }
 
@@ -637,6 +655,22 @@ mod tests {
             problem_of("0 jump").1,
             LineProblem::UnknownEvent("jump".to_owned())
         );
+    }
+
+    #[test]
+    fn turns_beyond_a_million_degrees_are_refused_and_a_million_is_taken() {
+        for line in [
+            "0 look 1000001 0 1",
+            "0 look 0 -1e300 1",
+            "0 angle z 1e7",
+            "0 angle x -1000000.5",
+        ] {
+            assert!(
+                matches!(problem_of(line).1, LineProblem::DegreesOutOfRange(_)),
+                "{line}"
+            );
+        }
+        assert!(timeline("0 look 1000000 -1000000 0\n0 angle z -1000000\n1 end").is_ok());
     }
 
     #[test]
