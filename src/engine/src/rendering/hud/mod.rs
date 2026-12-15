@@ -1714,6 +1714,15 @@ mod scene_tests {
             Some(quick_container::tests::view(&list)),
             10.0,
         );
+        for _ in 0..quick_container::SHOW_FADE.hold_frames {
+            compose_quick(
+                &mut reference,
+                HudScope::Full,
+                true,
+                Some(quick_container::tests::view(&list)),
+                10.0,
+            );
+        }
         let full_alpha = quick_header_alpha(&reference);
         for (scope, visible) in [(HudScope::OverPipboy, true), (HudScope::Full, false)] {
             let mut scene = scene();
@@ -1724,13 +1733,21 @@ mod scene_tests {
                 Some(quick_container::tests::view(&list)),
                 10.0,
             );
-            compose_quick(
-                &mut scene,
-                HudScope::Full,
-                true,
-                None,
-                quick_container::HIDE_FADE.delay + quick_container::HIDE_FADE.ramp * 0.5,
-            );
+            for _ in 0..quick_container::SHOW_FADE.hold_frames {
+                compose_quick(
+                    &mut scene,
+                    HudScope::Full,
+                    true,
+                    Some(quick_container::tests::view(&list)),
+                    10.0,
+                );
+            }
+            let hold = quick_container::HIDE_FADE.hold_frames;
+            for dt in std::iter::repeat_n(0.0, hold as usize)
+                .chain([quick_container::HIDE_FADE.ramp * 0.5])
+            {
+                compose_quick(&mut scene, HudScope::Full, true, None, dt);
+            }
             assert!(quick_header_alpha(&scene) < full_alpha);
             compose_quick(
                 &mut scene,

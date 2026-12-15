@@ -1,12 +1,13 @@
-//! The opacity of a widget that fades in and out as a whole: a delay after its target changes,
-//! then a linear ramp, each with its own length per direction.
+//! The opacity of a widget that fades in and out as a whole: a hold of rendered frames after its
+//! target changes, then a linear ramp that runs on the clock, each with its own ramp per direction.
 
-/// How one direction of a fade runs, in seconds.
+/// How one direction of a fade runs.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct FadeTiming {
-    /// The time before the ramp starts, after the target changed from a settled state.
-    pub delay: f32,
-    /// How long a ramp over the whole range from 0 to 1 (or 1 to 0) takes.
+    /// The rendered frames, the one on which the target changed included, that keep the old
+    /// opacity after the target changed from a settled state, whatever their length.
+    pub hold_frames: u32,
+    /// Seconds a ramp over the whole range from 0 to 1 (or 1 to 0) takes.
     pub ramp: f32,
 }
 
@@ -16,7 +17,7 @@ pub(super) struct Fade {
     hide: FadeTiming,
     opacity: f32,
     shown: bool,
-    delay_left: f32,
+    hold_left: u32,
 }
 
 impl Fade {
@@ -27,7 +28,7 @@ impl Fade {
             hide,
             opacity: 0.0,
             shown: false,
-            delay_left: 0.0,
+            hold_left: 0,
         }
     }
 
@@ -40,16 +41,17 @@ impl Fade {
         !self.shown && self.opacity <= 0.0
     }
 
-    /// Puts the fade at the settled opacity of `shown`, with no delay and no ramp.
+    /// Puts the fade at the settled opacity of `shown`, with no hold and no ramp.
     pub fn settle(&mut self, shown: bool) {
         self.shown = shown;
         self.opacity = if shown { 1.0 } else { 0.0 };
-        self.delay_left = 0.0;
+        self.hold_left = 0;
     }
 
-    /// Advances by `dt` seconds towards `shown`. A change of target from a settled state waits
-    /// the new direction's delay; a change while the opacity has not settled (a delay or a ramp
-    /// in progress) ramps back from the current opacity at once.
+    /// Advances by one rendered frame of `dt` seconds towards `shown`. A change of target from a
+    /// settled state holds the old opacity for the new direction's hold frames, the frame of the
+    /// change first, then the ramp advances by each frame's `dt`; a change while the opacity has
+    /// not settled (a hold or a ramp in progress) ramps back from the current opacity at once.
     pub fn advance(&mut self, shown: bool, dt: f32) {
         if shown != self.shown {
             let settled = if self.shown {
@@ -58,11 +60,17 @@ impl Fade {
                 self.opacity <= 0.0
             };
             self.shown = shown;
-            self.delay_left = if settled { self.timing().delay } else { 0.0 };
+            self.hold_left = if settled {
+                self.timing().hold_frames
+            } else {
+                0
+            };
         }
-        let waited = dt.min(self.delay_left);
-        self.delay_left -= waited;
-        let step = (dt - waited) / self.timing().ramp;
+        if self.hold_left > 0 {
+            self.hold_left -= 1;
+            return;
+        }
+        let step = dt / self.timing().ramp;
         self.opacity = if self.shown {
             (self.opacity + step).min(1.0)
         } else {
@@ -81,11 +89,11 @@ mod tests {
     use crate::ui_layout::test_support::assert_close;
 
     const SHOW: FadeTiming = FadeTiming {
-        delay: 0.2,
+        hold_frames: 2,
         ramp: 1.0,
     };
     const HIDE: FadeTiming = FadeTiming {
-        delay: 0.1,
+        hold_frames: 3,
         ramp: 0.5,
     };
 
@@ -93,68 +101,91 @@ mod tests {
         Fade::new(SHOW, HIDE)
     }
 
-    #[test]
-    fn showing_waits_the_delay_then_rises_linearly_to_full() {
-        for (shown_for, expected) in [
-            (0.1, 0.0),
-            (0.2, 0.0),
-            (0.45, 0.25),
-            (0.7, 0.5),
-            (1.2, 1.0),
-            (2.0, 1.0),
-        ] {
-            let mut fade = new_fade();
-            fade.advance(true, shown_for);
-            assert_close(fade.opacity(), expected);
-        }
-    }
-
-    #[test]
-    fn many_small_steps_match_one_large_step() {
-        let mut stepped = new_fade();
-        for _ in 0..70 {
-            stepped.advance(true, 0.01);
-        }
-        let mut once = new_fade();
-        once.advance(true, 0.7);
-        assert_close(stepped.opacity(), once.opacity());
-    }
-
-    #[test]
-    fn hiding_holds_full_for_the_delay_then_falls_linearly_to_zero() {
-        for (hidden_for, expected) in [
-            (0.05, 1.0),
-            (0.1, 1.0),
-            (0.2, 0.8),
-            (0.35, 0.5),
-            (0.6, 0.0),
-            (1.0, 0.0),
-        ] {
-            let mut fade = new_fade();
-            fade.advance(true, 5.0);
-            fade.advance(false, hidden_for);
-            assert_close(fade.opacity(), expected);
-        }
-    }
-
-    #[test]
-    fn leaving_during_a_hide_delay_or_a_show_delay_changes_nothing_and_waits_no_more() {
+    fn settled_shown() -> Fade {
         let mut fade = new_fade();
+        fade.settle(true);
+        fade
+    }
+
+    #[test]
+    fn showing_holds_the_old_opacity_for_the_hold_frames_at_any_frame_length() {
+        for dt in [0.0, 0.001, 0.0167, 0.2, 5.0] {
+            let mut fade = new_fade();
+            fade.advance(true, dt);
+            fade.advance(true, dt);
+            assert_close(fade.opacity(), 0.0);
+            fade.advance(true, 0.25);
+            assert_close(fade.opacity(), 0.25);
+        }
+    }
+
+    #[test]
+    fn hiding_holds_the_old_opacity_for_the_hold_frames_at_any_frame_length() {
+        for dt in [0.0, 0.001, 0.0167, 0.2, 5.0] {
+            let mut fade = settled_shown();
+            for _ in 0..3 {
+                fade.advance(false, dt);
+                assert_close(fade.opacity(), 1.0);
+            }
+            fade.advance(false, 0.25);
+            assert_close(fade.opacity(), 0.5);
+        }
+    }
+
+    #[test]
+    fn the_ramp_runs_on_the_clock_so_equal_time_in_fewer_frames_reaches_the_same_opacity() {
+        let mut fast = new_fade();
+        let mut slow = new_fade();
+        for _ in 0..2 {
+            fast.advance(true, 0.0);
+            slow.advance(true, 0.0);
+        }
+        for _ in 0..8 {
+            fast.advance(true, 0.05);
+        }
+        for _ in 0..2 {
+            slow.advance(true, 0.2);
+        }
+        assert_close(fast.opacity(), 0.4);
+        assert_close(slow.opacity(), 0.4);
+    }
+
+    #[test]
+    fn the_ramp_reaches_full_and_empty_and_stops_there() {
+        let mut fade = new_fade();
+        for _ in 0..2 {
+            fade.advance(true, 0.0);
+        }
         fade.advance(true, 5.0);
-        fade.advance(false, 0.05);
-        fade.advance(true, 0.0);
         assert_close(fade.opacity(), 1.0);
-        let mut fade = new_fade();
-        fade.advance(true, 0.1);
-        fade.advance(false, 0.0);
+        for _ in 0..3 {
+            fade.advance(false, 0.0);
+        }
+        fade.advance(false, 5.0);
         assert_close(fade.opacity(), 0.0);
         assert!(fade.is_gone());
     }
 
     #[test]
-    fn a_reversal_mid_ramp_turns_from_the_current_opacity_with_no_new_delay() {
+    fn a_reversal_during_a_hold_changes_nothing_and_holds_the_new_direction_in_turn() {
+        let mut fade = settled_shown();
+        fade.advance(false, 0.1);
+        fade.advance(true, 0.1);
+        assert_close(fade.opacity(), 1.0);
         let mut fade = new_fade();
-        fade.advance(true, 0.7);
+        fade.advance(true, 0.1);
+        fade.advance(false, 0.1);
+        assert_close(fade.opacity(), 0.0);
+        assert!(fade.is_gone());
+    }
+
+    #[test]
+    fn a_reversal_mid_ramp_turns_from_the_current_opacity_with_no_new_hold() {
+        let mut fade = new_fade();
+        for _ in 0..2 {
+            fade.advance(true, 0.0);
+        }
+        fade.advance(true, 0.5);
         assert_close(fade.opacity(), 0.5);
         fade.advance(false, 0.1);
         assert_close(fade.opacity(), 0.3);
@@ -163,7 +194,7 @@ mod tests {
     }
 
     #[test]
-    fn settling_jumps_to_the_target_with_no_delay_or_ramp() {
+    fn settling_jumps_to_the_target_with_no_hold_or_ramp() {
         let mut fade = new_fade();
         fade.advance(true, 0.1);
         fade.settle(true);
@@ -173,15 +204,19 @@ mod tests {
         fade.settle(false);
         assert_close(fade.opacity(), 0.0);
         assert!(fade.is_gone());
+        fade.advance(false, 1.0);
+        assert_close(fade.opacity(), 0.0);
     }
 
     #[test]
-    fn a_settled_fade_waits_its_delay_again_for_the_next_change() {
-        let mut fade = new_fade();
-        fade.advance(true, 5.0);
-        fade.advance(false, 5.0);
+    fn a_settled_fade_holds_again_for_the_next_change() {
+        let mut fade = settled_shown();
+        for _ in 0..4 {
+            fade.advance(false, 5.0);
+        }
         assert!(fade.is_gone());
-        fade.advance(true, 0.2);
+        fade.advance(true, 5.0);
+        fade.advance(true, 5.0);
         assert_close(fade.opacity(), 0.0);
         assert!(!fade.is_gone());
     }

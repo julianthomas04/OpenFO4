@@ -929,38 +929,52 @@ struct Shown {
     stealing: bool,
 }
 
-/// (b) Measured in the original, in the bar's opacity, from the first frame on the container (f0):
-/// the mean of four fade-ins in job `20261215-0608-cl_ql_fade`, fitted by least squares over
-/// (delay, ramp) of a clamped linear ramp sampled at n / 60 s. Fit: delay 0.016 s, ramp 0.089 s,
-/// rounded to 1 ms; per-frame residual at most 0.020 (frame 3). The delay is the fitted start of
-/// the ramp, not a measured wait: vanilla held opacity 0 on f0 and f1, so the ramp starts between
-/// f1 (16.7 ms) and f2 (33.3 ms); at 60 fps this is not resolved better than one frame. Two
-/// parameters per direction were fitted by least squares to about five ramp frames (jobs
-/// `20261215-0608-cl_ql_fade` and `20261215-0328-cl_fade_rec`).
+/// (b) Measured in the original, in the bar's opacity: after the aim changes the list keeps its
+/// old opacity for two rendered frames, 33 ms at 60 fps and 67 ms at 30 fps, in both directions.
+/// Jobs `20261215-0608-cl_ql_fade` (60 fps, four fade-ins and four fade-outs),
+/// `20261215-0328-cl_fade_rec` (60 fps, four fade-outs) and `20261215-0708-cl_ql_fade` (target
+/// `laptop-vanilla-30hz`, 30 fps, four fade-ins and four fade-outs). That the hold is a frame
+/// count and not a time was decided by the 30 Hz run, sealed prediction
+/// `containers-looting_predictions-ql-fade-30.md`, whose verdict was "neither A nor B": the delay
+/// counts frames, the ramp counts time. (The first 30 fps job, `20261215-0638-cl_ql_fade`, was
+/// void: the game ran at 60 fps.)
 ///
-/// (c) Assumption, unmeasured: the fade is a fixed time (driven by dt), not a fixed frame count,
-/// pending a 30 fps run.
+/// The frames are counted from the frame that draws the new aim, as the measurement counts them:
+/// there f0 is the first video frame in which the world has moved, and f0 and f1 keep the old
+/// opacity, so the first change of opacity is on f2. The engine's latency from the pick to the
+/// draw is zero frames (capture `wp20`/OE-B2: the world jump and the list switching fully on are
+/// the same frame, 30, and on hide both are frame 120), so the update that first sees the new
+/// target is f0 and the opacity first changes on the third update.
+const HOLD_FRAMES: u32 = 2;
+
+/// (b) Measured in the original, in the bar's opacity, from the first frame on the container (f0):
+/// the mean per frame of the fade-ins of jobs `20261215-0608-cl_ql_fade` (60 fps) and
+/// `20261215-0708-cl_ql_fade` (30 fps), fitted by least squares over one ramp duration of the
+/// model of [`HOLD_FRAMES`]: frames f0 and f1 keep the opacity, then each frame from f2 on adds
+/// its own dt over the ramp, clamped to 1. A free start frame fitted to 1.99. Fit: ramp 0.090 s
+/// (90.5 ms, rounded to 1 ms); residual at most 0.028 at 60 fps (frame 6) and 0.007 at 30 fps
+/// (frame 3). The script is `fit_fade.py` of the session; the per-frame means are in the findings
+/// sections `ql_fade` and `ql_fade 30 Hz` of the vanilla-open-rows notes.
 pub(super) const SHOW_FADE: FadeTiming = FadeTiming {
-    delay: 0.016,
-    ramp: 0.089,
+    hold_frames: HOLD_FRAMES,
+    ramp: 0.090,
 };
 
 /// (b) Measured in the original, in the bar's opacity, from the first frame off the container
-/// (f0): the mean of eight fade-outs, four in job `20261215-0608-cl_ql_fade` and four in
-/// `20261215-0328-cl_fade_rec`, fitted as for [`SHOW_FADE`] on 1 minus the opacity. Fit: delay
-/// 0.027 s, ramp 0.075 s, rounded to 1 ms; per-frame residual at most 0.007 (frames 2 and 6).
-/// Twelve fade cycles in the two jobs (four shows, eight hides), all at 60 fps. The delay is the
-/// fitted start of the ramp, not a measured wait, as for [`SHOW_FADE`].
+/// (f0): the mean per frame of the fade-outs of jobs `20261215-0608-cl_ql_fade` and
+/// `20261215-0328-cl_fade_rec` (60 fps) and `20261215-0708-cl_ql_fade` (30 fps), fitted as for
+/// [`SHOW_FADE`] on 1 minus the opacity. Fit: ramp 0.092 s (91.6 ms, rounded to 1 ms); residual
+/// at most 0.096 at 60 fps (frame 2 of `0608`; the two 60 fps jobs differ from each other by up to
+/// 0.10 per frame, `0608` falling slower than `0328`) and 0.053 at 30 fps (frame 2). With the
+/// start frame free the fit prefers 2.37 and 81 ms, a better fit by 0.025 of squared error; the
+/// model keeps the start at f2 as in [`SHOW_FADE`].
 ///
 /// (c) Assumption, unmeasured: a crosshair that returns during a hide, or leaves during a show,
-/// turns the ramp from the current opacity with no new delay; the original was captured only
+/// turns the ramp from the current opacity with no new hold; the original was captured only
 /// through uninterrupted cycles.
-///
-/// (c) Assumption, unmeasured: the fade is a fixed time (driven by dt), not a fixed frame count,
-/// pending a 30 fps run.
 pub(super) const HIDE_FADE: FadeTiming = FadeTiming {
-    delay: 0.027,
-    ramp: 0.075,
+    hold_frames: HOLD_FRAMES,
+    ramp: 0.092,
 };
 
 /// The frame delta the fade integrates; a non-finite or negative one counts as none, as the sim's does.
@@ -1975,23 +1989,32 @@ pub(super) mod tests {
         assert!(error.to_string().contains("not an RGB value"), "{error}");
     }
 
-    /// A step long enough to finish any fade, so a test that is not about the fade sees the list
-    /// at full opacity after one call and gone after one call without a view.
+    /// A step long enough to finish any fade after the hold, so a test that is not about the fade
+    /// sees the list at full opacity after one call and gone after one call without a view.
     const SETTLED: f32 = 10.0;
 
     fn widget() -> QuickContainerWidget {
         QuickContainerWidget::new(spec(), fixture())
     }
 
+    /// Runs the hold frames and then one settling step; true when any of them changed the items
+    /// or their opacity.
     fn update(widget: &mut QuickContainerWidget, view: Option<QuickLootSnapshot<'_>>) -> bool {
-        widget.update(
-            view,
-            SETTLED,
-            (1280, 720),
-            &hud_layout((1280, 720)),
-            &TINT,
-            fake_measure,
-        )
+        let mut run = |view, dt| {
+            widget.update(
+                view,
+                dt,
+                (1280, 720),
+                &hud_layout((1280, 720)),
+                &TINT,
+                fake_measure,
+            )
+        };
+        let mut changed = false;
+        for _ in 0..HOLD_FRAMES {
+            changed |= run(view.clone(), 0.0);
+        }
+        changed | run(view, SETTLED)
     }
 
     #[test]
@@ -2023,15 +2046,11 @@ pub(super) mod tests {
             fake_measure
         ));
         assert_eq!(list_texts(widget.items(), 2), ["TEST BIN"]);
+        for _ in 0..HOLD_FRAMES {
+            widget.update(None, 0.0, (2560, 1440), &layout, &TINT, fake_measure);
+        }
         assert!(widget.update(None, SETTLED, (2560, 1440), &layout, &TINT, fake_measure));
         assert_eq!(widget.items(), []);
-    }
-
-    const FRAME: f32 = 1.0 / 60.0;
-
-    /// The opacity of a fade in at `t` seconds after its target changed from settled.
-    fn fade_in_at(timing: FadeTiming, t: f32) -> f32 {
-        ((t - timing.delay) / timing.ramp).clamp(0.0, 1.0)
     }
 
     /// The most opaque quad the widget emits, which is its backdrop.
@@ -2075,66 +2094,158 @@ pub(super) mod tests {
         );
     }
 
-    #[test]
-    fn a_list_shows_nothing_for_the_delay_then_ramps_up_and_reaches_full() {
-        let full = stacks(&[("Flux Gizmo", 3)]);
-        let full_look = at_full(&view(&full));
-        let mut widget = widget();
-        let mut sampled = Vec::new();
-        for _ in 0..8 {
-            step(&mut widget, Some(view(&full)), FRAME);
-            sampled.push(drawn_opacity(&widget, full_look));
+    /// Steps through the hold with no time passing and then one frame of `ramp_fraction` of
+    /// `ramp`, from a settled fade.
+    fn step_into_ramp(
+        widget: &mut QuickContainerWidget,
+        view: Option<QuickLootSnapshot<'_>>,
+        ramp: f32,
+        ramp_fraction: f32,
+    ) {
+        for _ in 0..HOLD_FRAMES {
+            step(widget, view.clone(), 0.0);
         }
-        for (index, (text, quads)) in sampled.iter().enumerate() {
-            let expected = fade_in_at(SHOW_FADE, (index + 1) as f32 * FRAME);
-            assert!(
-                (text - expected).abs() < 0.01,
-                "text at frame {index}: {text}"
-            );
-            assert!(
-                (quads - expected).abs() < 0.01,
-                "quads at frame {index}: {quads}"
-            );
-        }
-        assert_eq!(sampled[7], (1.0, 1.0));
+        step(widget, view, ramp * ramp_fraction);
+    }
+
+    /// The text's and the quads' opacity after each of `frames` frames of `dt` seconds; a list that
+    /// is gone counts as 0.
+    fn sampled_opacity(
+        widget: &mut QuickContainerWidget,
+        view: &QuickLootSnapshot<'_>,
+        shown: bool,
+        dt: f32,
+        frames: usize,
+    ) -> Vec<(f32, f32)> {
+        let full_look = at_full(view);
+        (0..frames)
+            .map(|_| {
+                step(widget, shown.then(|| view.clone()), dt);
+                if widget.items().is_empty() {
+                    (0.0, 0.0)
+                } else {
+                    drawn_opacity(widget, full_look)
+                }
+            })
+            .collect()
     }
 
     #[test]
-    fn a_list_stays_full_for_the_delay_after_the_view_goes_then_falls_to_nothing() {
+    fn a_list_holds_its_old_opacity_for_exactly_two_frames_at_any_frame_length() {
+        let full = stacks(&[("Flux Gizmo", 3)]);
+        let full_look = at_full(&view(&full));
+        for dt in [0.0, 0.001, 1.0 / 60.0, 1.0 / 30.0, 1.0, SETTLED] {
+            let mut showing = widget();
+            for frame in 0..HOLD_FRAMES {
+                step(&mut showing, Some(view(&full)), dt);
+                assert_eq!(
+                    drawn_opacity(&showing, full_look),
+                    (0.0, 0.0),
+                    "show, dt {dt}, frame {frame}"
+                );
+            }
+            step(&mut showing, Some(view(&full)), SHOW_FADE.ramp * 0.25);
+            let (text, quads) = drawn_opacity(&showing, full_look);
+            assert!((text - 0.25).abs() < 0.01, "show, dt {dt}: text {text}");
+            assert!((quads - 0.25).abs() < 0.01, "show, dt {dt}: quads {quads}");
+
+            let mut hiding = widget();
+            update(&mut hiding, Some(view(&full)));
+            for frame in 0..HOLD_FRAMES {
+                step(&mut hiding, None, dt);
+                assert_eq!(
+                    drawn_opacity(&hiding, full_look),
+                    (1.0, 1.0),
+                    "hide, dt {dt}, frame {frame}"
+                );
+            }
+            step(&mut hiding, None, HIDE_FADE.ramp * 0.25);
+            let (text, quads) = drawn_opacity(&hiding, full_look);
+            assert!((text - 0.75).abs() < 0.01, "hide, dt {dt}: text {text}");
+            assert!((quads - 0.75).abs() < 0.01, "hide, dt {dt}: quads {quads}");
+        }
+    }
+
+    /// (b) The per-frame means of the original's bar opacity from the first frame after the aim
+    /// changed, with the frame interval of the job and the largest residual of the fit plus 0.005
+    /// as the tolerance: `(dt, means, tolerance)`. Jobs `20261215-0608-cl_ql_fade` (60 fps),
+    /// `20261215-0328-cl_fade_rec` (60 fps, hide only) and `20261215-0708-cl_ql_fade` (30 fps).
+    const MEASURED_SHOW: [(f32, &[f32], f32); 2] = [
+        (
+            0.0171,
+            &[0.0, 0.0, 0.18, 0.40, 0.5775, 0.7575, 0.9225, 1.0],
+            0.033,
+        ),
+        (0.0332, &[0.0, 0.0, 0.365, 0.745, 1.0, 1.0, 1.0], 0.012),
+    ];
+    const MEASURED_HIDE: [(f32, &[f32], f32); 3] = [
+        (
+            0.0171,
+            &[1.0, 1.0, 0.91, 0.71, 0.51, 0.30, 0.03, 0.0],
+            0.101,
+        ),
+        (
+            1.0 / 60.0,
+            &[1.0, 1.0, 0.9075, 0.6775, 0.44, 0.1975, 0.0, 0.0],
+            0.101,
+        ),
+        (0.0332, &[1.0, 1.0, 0.6925, 0.2775, 0.0125, 0.0, 0.0], 0.058),
+    ];
+
+    #[test]
+    fn the_fade_in_follows_the_measured_frames_at_60_and_30_fps() {
+        let full = stacks(&[("Flux Gizmo", 3)]);
+        for (dt, means, tolerance) in MEASURED_SHOW {
+            let sampled = sampled_opacity(&mut widget(), &view(&full), true, dt, means.len());
+            for (frame, ((text, quads), mean)) in sampled.iter().zip(means).enumerate() {
+                assert!(
+                    (text - mean).abs() <= tolerance && (quads - mean).abs() <= tolerance,
+                    "dt {dt}, frame {frame}: text {text}, quads {quads}, measured {mean}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_fade_out_follows_the_measured_frames_at_60_and_30_fps_and_then_the_list_is_gone() {
+        let full = stacks(&[("Flux Gizmo", 3)]);
+        for (dt, means, tolerance) in MEASURED_HIDE {
+            let mut widget = widget();
+            update(&mut widget, Some(view(&full)));
+            let sampled = sampled_opacity(&mut widget, &view(&full), false, dt, means.len());
+            for (frame, ((text, quads), mean)) in sampled.iter().zip(means).enumerate() {
+                assert!(
+                    (text - mean).abs() <= tolerance && (quads - mean).abs() <= tolerance,
+                    "dt {dt}, frame {frame}: text {text}, quads {quads}, measured {mean}"
+                );
+            }
+            step(&mut widget, None, dt);
+            assert_eq!(widget.items(), [], "dt {dt}: gone once faded out");
+        }
+    }
+
+    /// The index of the first frame whose opacity differs from the first, counted from f0, the
+    /// frame that draws the new aim (the engine's latency from pick to draw is zero frames).
+    #[test]
+    fn the_opacity_first_changes_on_the_third_frame_counted_from_the_aim_change_frame() {
+        let full = stacks(&[("Flux Gizmo", 3)]);
+        let first_change = |widget: &mut QuickContainerWidget, shown: bool| {
+            let sampled = sampled_opacity(widget, &view(&full), shown, 1.0 / 60.0, 6);
+            sampled.iter().position(|opacity| *opacity != sampled[0])
+        };
+        assert_eq!(first_change(&mut widget(), true), Some(2), "show");
+        let mut hiding = widget();
+        update(&mut hiding, Some(view(&full)));
+        assert_eq!(first_change(&mut hiding, false), Some(2), "hide");
+    }
+
+    #[test]
+    fn a_return_during_a_hide_ramps_back_up_from_the_current_opacity_with_no_new_hold() {
         let full = stacks(&[("Flux Gizmo", 3)]);
         let full_look = at_full(&view(&full));
         let mut widget = widget();
         update(&mut widget, Some(view(&full)));
-        let gone_at = ((HIDE_FADE.delay + HIDE_FADE.ramp) / FRAME).ceil() as usize;
-        for frame in 1..gone_at {
-            step(&mut widget, None, FRAME);
-            let (text, quads) = drawn_opacity(&widget, full_look);
-            let expected = 1.0 - fade_in_at(HIDE_FADE, frame as f32 * FRAME);
-            assert!(
-                (text - expected).abs() < 0.01,
-                "text at frame {frame}: {text}"
-            );
-            assert!(
-                (quads - expected).abs() < 0.01,
-                "quads at frame {frame}: {quads}"
-            );
-        }
-        step(&mut widget, None, FRAME);
-        assert!(
-            widget.items().iter().all(|item| item.colour[3] == 0),
-            "nothing visible at the end of the ramp"
-        );
-        step(&mut widget, None, FRAME);
-        assert_eq!(widget.items(), [], "gone once faded out");
-    }
-
-    #[test]
-    fn a_return_during_a_hide_ramps_back_up_from_the_current_opacity_without_a_delay() {
-        let full = stacks(&[("Flux Gizmo", 3)]);
-        let full_look = at_full(&view(&full));
-        let mut widget = widget();
-        update(&mut widget, Some(view(&full)));
-        step(&mut widget, None, HIDE_FADE.delay + HIDE_FADE.ramp * 0.5);
+        step_into_ramp(&mut widget, None, HIDE_FADE.ramp, 0.5);
         let (low, _) = drawn_opacity(&widget, full_look);
         assert!((low - 0.5).abs() < 0.01, "{low}");
         step(&mut widget, Some(view(&full)), SHOW_FADE.ramp * 0.25);
@@ -2144,15 +2255,11 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn a_leave_during_a_show_ramps_down_from_the_current_opacity_without_a_delay() {
+    fn a_leave_during_a_show_ramps_down_from_the_current_opacity_with_no_new_hold() {
         let full = stacks(&[("Flux Gizmo", 3)]);
         let full_look = at_full(&view(&full));
         let mut widget = widget();
-        step(
-            &mut widget,
-            Some(view(&full)),
-            SHOW_FADE.delay + SHOW_FADE.ramp * 0.5,
-        );
+        step_into_ramp(&mut widget, Some(view(&full)), SHOW_FADE.ramp, 0.5);
         step(&mut widget, None, HIDE_FADE.ramp * 0.25);
         let (text, _) = drawn_opacity(&widget, full_look);
         assert!((text - 0.25).abs() < 0.01, "{text}");
@@ -2165,52 +2272,46 @@ pub(super) mod tests {
         let full_look = at_full(&view(&full));
         let mut widget = widget();
         update(&mut widget, Some(view(&full)));
-        step(&mut widget, None, HIDE_FADE.delay + HIDE_FADE.ramp * 0.5);
+        step_into_ramp(&mut widget, None, HIDE_FADE.ramp, 0.5);
         widget.forget_placement();
-        step(&mut widget, None, FRAME);
+        step(&mut widget, None, 0.0);
         assert_eq!(widget.items(), [], "the stale list is dropped at once");
 
         let mut showing = self::widget();
-        step(
-            &mut showing,
-            Some(view(&full)),
-            SHOW_FADE.delay + SHOW_FADE.ramp * 0.5,
-        );
+        step_into_ramp(&mut showing, Some(view(&full)), SHOW_FADE.ramp, 0.5);
         showing.forget_placement();
         step(&mut showing, Some(view(&full)), 0.0);
         assert_eq!(drawn_opacity(&showing, full_look), (1.0, 1.0));
     }
 
     #[test]
-    fn a_non_finite_or_negative_frame_delta_counts_as_none() {
+    fn a_non_finite_or_negative_frame_delta_counts_as_none_but_still_as_a_frame() {
         let full = stacks(&[("Flux Gizmo", 3)]);
         let full_look = at_full(&view(&full));
         let mut widget = widget();
         step(&mut widget, Some(view(&full)), -1.0);
-        step(
-            &mut widget,
-            Some(view(&full)),
-            SHOW_FADE.delay + SHOW_FADE.ramp * 0.5,
-        );
+        step(&mut widget, Some(view(&full)), f32::NAN);
+        assert_eq!(drawn_opacity(&widget, full_look), (0.0, 0.0), "both held");
+        step(&mut widget, Some(view(&full)), SHOW_FADE.ramp * 0.5);
         let (text, quads) = drawn_opacity(&widget, full_look);
         assert!((text - 0.5).abs() < 0.01, "text {text}");
         assert!((quads - 0.5).abs() < 0.01, "quads {quads}");
         let before = drawn_opacity(&widget, full_look);
-        for dt in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        for dt in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -1.0] {
             step(&mut widget, Some(view(&full)), dt);
             assert_eq!(drawn_opacity(&widget, full_look), before, "dt {dt}");
         }
     }
 
     /// (c) Assumption, unmeasured: a container switch during a fade keeps the fade's current
-    /// opacity with no new delay, as a reversal does; the original was not captured across a switch.
+    /// opacity with no new hold, as a reversal does; the original was not captured across a switch.
     #[test]
     fn the_contents_switch_to_a_new_container_at_once_while_the_fade_goes_on() {
         let first = stacks(&[("Flux Gizmo", 3)]);
         let second = stacks(&[("Other Thing", 1)]);
         let mut widget = widget();
         update(&mut widget, Some(view(&first)));
-        step(&mut widget, None, HIDE_FADE.delay + HIDE_FADE.ramp * 0.5);
+        step_into_ramp(&mut widget, None, HIDE_FADE.ramp, 0.5);
         assert!(list_texts(widget.items(), 2).contains(&"Flux Gizmo <3>"));
         let other = QuickLootSnapshot {
             revision: 2,
@@ -2224,6 +2325,7 @@ pub(super) mod tests {
         assert!((text - 0.5).abs() < 0.01, "text {text}");
         assert!((quads - 0.5).abs() < 0.01, "quads {quads}");
     }
+
     #[test]
     fn the_widgets_window_follows_the_selection_down_and_back_up_with_its_bar_on_the_selected_row()
     {
