@@ -277,6 +277,9 @@ fn acknowledge(result: QuestResult<()>) -> Result<NativeOutcome, NativeError> {
 }
 
 #[cfg(test)]
+mod quest_tests;
+
+#[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
 
