@@ -379,6 +379,12 @@ impl Machine {
         );
     }
 
+    /// How many distinct errors have been logged, each once.
+    #[cfg(test)]
+    pub fn logged_error_count(&self) -> usize {
+        self.diagnostics.logged_errors.len()
+    }
+
     /// Counts a call of a native without an implementation and warns on the first one.
     pub fn record_unbound(&mut self, script: &Name, function: &Name) {
         let count = self
@@ -704,7 +710,7 @@ mod tests {
         let properties = parse_properties(&format!("[{}]", entries.join(","))).unwrap();
         let quest = script("Quest")
             .parent("Form")
-            .function(func("IsRunning").native().returns("Bool"));
+            .function(func("IsRunningUnbound").native().returns("Bool"));
         let mut harness = Harness::new(hierarchy().add(quest).add(probe));
         harness.attach_with(REF, "Probe", &properties);
         traces(&harness.run())

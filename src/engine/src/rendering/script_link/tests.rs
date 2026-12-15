@@ -875,7 +875,7 @@ fn quest_types() -> Scripts {
         .add(
             script("Quest")
                 .parent("Form")
-                .function(func("IsRunning").native().returns("Bool")),
+                .function(func("IsRunningUnbound").native().returns("Bool")),
         )
         .add(
             script("ReferenceAlias")
@@ -907,7 +907,7 @@ fn an_alias_property_does_not_change_what_its_quest_is_to_other_scripts() {
         .variable("::Q_var", "Quest", none())
         .auto_property("Q", "Quest", "::Q_var")
         .function(func("OnInit").local("running", "Bool").method(
-            "IsRunning",
+            "IsRunningUnbound",
             id("::Q_var"),
             "running",
             vec![],
@@ -937,7 +937,10 @@ fn an_alias_property_does_not_change_what_its_quest_is_to_other_scripts() {
     run(&mut link);
 
     let stats = link.stats().unwrap();
-    assert_eq!(stats.unbound_natives.get("Quest.IsRunning"), Some(&1));
+    assert_eq!(
+        stats.unbound_natives.get("Quest.IsRunningUnbound"),
+        Some(&1)
+    );
     assert_eq!(stats.errors, 0);
 }
 

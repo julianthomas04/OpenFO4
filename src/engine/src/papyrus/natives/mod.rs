@@ -1,11 +1,25 @@
 //! Native functions: the functions a `.pex` file declares `native`, implemented here. One table
 //! keyed by declaring script and function name, built from a static slice per file.
 
+/// A `NATIVES` table from `"Script"."Function" => implementation` lines.
+macro_rules! natives {
+    ($($script:literal . $function:literal => $call:ident,)*) => {
+        pub(super) const NATIVES: &[NativeEntry] = &[$(NativeEntry {
+            script: $script,
+            function: $function,
+            call: $call,
+        }),*];
+    };
+}
+
 mod actor;
+mod alias;
 mod debug;
 mod game;
+mod global_variable;
 mod math;
 mod object_reference;
+mod quest;
 mod script_object;
 mod utility;
 
@@ -13,12 +27,16 @@ use std::collections::HashMap;
 
 use crate::random::RandomSource;
 
-use super::effects::{HostForm, HostIdentity, HostView, ScriptEffect};
+use super::effects::{
+    HostForm, HostIdentity, HostView, QuestHost, QuestHostError, QuestResult, ScriptEffect,
+    VariableReader,
+};
 use super::events::Delivery;
 use super::name::Name;
 use super::object::{InstanceId, World};
 use super::scheduler::LatentToken;
 use super::value::{self, ObjectValue, Value};
+use super::variables::WorldVariables;
 
 pub(crate) type NativeFn = fn(&mut NativeCall<'_>) -> Result<NativeOutcome, NativeError>;
 
@@ -70,6 +88,8 @@ pub(crate) enum NativeError {
     NoSelf,
     #[error("it needs a script instance, but was called on a form without one")]
     NoInstance,
+    #[error(transparent)]
+    Quests(#[from] QuestHostError),
 }
 
 /// Everything a native sees: its self object, its arguments, the world, the host and the sinks.
@@ -78,6 +98,7 @@ pub(crate) struct NativeCall<'a> {
     pub args: &'a [Value],
     pub world: &'a mut World,
     pub host: &'a dyn HostView,
+    pub quests: &'a mut dyn QuestHost,
     pub effects: &'a mut Vec<ScriptEffect>,
     /// Events for script instances, each on a stack of its own once the native has returned.
     pub posts: &'a mut Vec<(InstanceId, Delivery)>,
@@ -95,12 +116,15 @@ pub(crate) struct NativeTable {
     entries: HashMap<(Name, Name), NativeFn>,
 }
 
-const STANDARD: [&[NativeEntry]; 7] = [
+const STANDARD: [&[NativeEntry]; 10] = [
     actor::NATIVES,
+    alias::NATIVES,
     debug::NATIVES,
     game::NATIVES,
+    global_variable::NATIVES,
     math::NATIVES,
     object_reference::NATIVES,
+    quest::NATIVES,
     script_object::NATIVES,
     utility::NATIVES,
 ];
@@ -198,6 +222,32 @@ impl NativeCall<'_> {
         })
     }
 
+    /// The quest system and a read-only view of the script variables, to hand to a call that
+    /// evaluates conditions; they borrow different parts of the call.
+    pub fn quests_with_variables(&mut self) -> (&mut dyn QuestHost, impl VariableReader + '_) {
+        (&mut *self.quests, WorldVariables::new(self.world))
+    }
+
+    /// An object argument as the reference the quest system receives: typed `Actor` when the form
+    /// is known as one or an attached script extends it, else `ObjectReference`.
+    pub fn reference_form(&self, object: ObjectValue) -> HostForm {
+        let actor = Name::new("Actor");
+        let entry = self.world.forms.get(object.form);
+        let scripted_actor = object
+            .instance
+            .and_then(|id| self.world.instances.get(id))
+            .is_some_and(|instance| instance.class.extends(&actor));
+        let native_type = if scripted_actor || entry.known_type() == Some(&actor) {
+            "Actor"
+        } else {
+            "ObjectReference"
+        };
+        HostForm {
+            identity: entry.identity.clone(),
+            native_type: native_type.to_owned(),
+        }
+    }
+
     pub fn emit(&mut self, effect: ScriptEffect) {
         self.effects.push(effect);
     }
@@ -210,6 +260,20 @@ impl NativeCall<'_> {
 /// The outcome of a native that returns nothing.
 fn done() -> NativeOutcome {
     NativeOutcome::Return(Value::None)
+}
+
+/// The outcome of a native that returns what the quest system answered; a refusal is an error the
+/// machine logs once before it answers the default of the return type.
+fn answer<T>(
+    result: QuestResult<T>,
+    to_value: impl FnOnce(T) -> Value,
+) -> Result<NativeOutcome, NativeError> {
+    Ok(NativeOutcome::Return(to_value(result?)))
+}
+
+/// The outcome of a native that returns nothing but may be refused.
+fn acknowledge(result: QuestResult<()>) -> Result<NativeOutcome, NativeError> {
+    answer(result, |()| Value::None)
 }
 
 #[cfg(test)]
@@ -541,7 +605,7 @@ mod tests {
     fn quest() -> ObjectBuilder {
         script("Quest")
             .parent("Form")
-            .function(func("IsRunning").native().returns("Bool"))
+            .function(func("IsRunningUnbound").native().returns("Bool"))
             .function(
                 func("GetStageDone")
                     .param("aiStage", "Int")
@@ -576,7 +640,7 @@ mod tests {
                 .local("running", "Bool")
                 .local("done", "Bool")
                 .local("priority", "Int")
-                .method("IsRunning", id("::Quest_var"), "running", vec![])
+                .method("IsRunningUnbound", id("::Quest_var"), "running", vec![])
                 .method("GetStageDone", id("::Quest_var"), "done", vec![int(10)])
                 .op(
                     crate::papyrus::opcode::Opcode::PropGet,
@@ -595,7 +659,10 @@ mod tests {
 
         let stats = harness.vm.stats();
         assert_eq!(traced, ["False", "True", "5"]);
-        assert_eq!(stats.unbound_natives.get("Quest.IsRunning"), Some(&1));
+        assert_eq!(
+            stats.unbound_natives.get("Quest.IsRunningUnbound"),
+            Some(&1)
+        );
         assert_eq!(stats.errors, 0);
     }
 

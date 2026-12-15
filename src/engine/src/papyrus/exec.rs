@@ -708,6 +708,7 @@ impl Machine {
             args,
             world: &mut self.world,
             host: context.host,
+            quests: &mut *context.quests,
             effects: context.effects,
             posts: &mut posts,
             random: self.random.as_mut(),
@@ -1743,7 +1744,7 @@ mod tests {
         let quest = script("Quest")
             .parent("Form")
             .function(
-                func("IsStageDone")
+                func("IsStageDoneUnbound")
                     .native()
                     .returns("Bool")
                     .param("aiStage", "Int"),
@@ -1753,7 +1754,12 @@ mod tests {
                     .returns("Bool")
                     .param("aiStage", "Int")
                     .local("done", "Bool")
-                    .method("IsStageDone", id("self"), "done", vec![id("aiStage")])
+                    .method(
+                        "IsStageDoneUnbound",
+                        id("self"),
+                        "done",
+                        vec![id("aiStage")],
+                    )
                     .op(Opcode::Not, [id("done"), id("done")])
                     .ret(id("done")),
             );
@@ -1776,7 +1782,10 @@ mod tests {
 
         assert_eq!(harness.variable(REF, "T", "result"), Value::Bool(true));
         let stats = harness.vm.stats();
-        assert_eq!(stats.unbound_natives.get("Quest.IsStageDone"), Some(&1));
+        assert_eq!(
+            stats.unbound_natives.get("Quest.IsStageDoneUnbound"),
+            Some(&1)
+        );
         assert_eq!(stats.errors, 0);
     }
 

@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use super::class::FunctionDef;
 use super::code::Dest;
-use super::effects::{HostView, ScriptEffect};
+use super::effects::{HostView, QuestHost, ScriptEffect};
 use super::events::Delivery;
 #[cfg(test)]
 use super::events::Handler;
@@ -179,6 +179,7 @@ pub(crate) struct Frame {
 /// The host side of a run: what natives may ask and where their effects go.
 pub(crate) struct RunContext<'a> {
     pub host: &'a dyn HostView,
+    pub quests: &'a mut dyn QuestHost,
     pub effects: &'a mut Vec<ScriptEffect>,
 }
 
@@ -239,12 +240,14 @@ impl Machine {
         dt: f32,
         budget: &mut dyn Budget,
         host: &dyn HostView,
+        quests: &mut dyn QuestHost,
     ) -> Vec<ScriptEffect> {
         let mut effects = Vec::new();
         self.wake_sleepers(dt);
         self.advance_timers(dt);
         let mut context = RunContext {
             host,
+            quests,
             effects: &mut effects,
         };
         while !self.ready.is_empty() && budget.take_step() {

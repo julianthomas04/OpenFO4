@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use crate::random::RandomSource;
 
-use super::effects::{HostForm, HostIdentity, HostView, ScriptEffect};
+use super::effects::{HostForm, HostIdentity, HostView, NoQuests, QuestHost, ScriptEffect};
 use super::exec::{Callee, CastArguments};
 use super::library::{Library, LoadError, ScriptOutline, ScriptSource};
 use super::machine::{ErrorKind, Machine};
@@ -273,13 +273,25 @@ impl ScriptVm {
         self.run_with_budget(dt, &mut TimeBudget::new(budget), host)
     }
 
+    /// A run without a quest system: the natives that need one fail with an unknown form.
     pub fn run_with_budget(
         &mut self,
         dt: f32,
         budget: &mut dyn Budget,
         host: &dyn HostView,
     ) -> Vec<ScriptEffect> {
-        self.machine.run(dt, budget, host)
+        self.run_with_host(dt, budget, host, &mut NoQuests)
+    }
+
+    /// Like [`Self::run_with_budget`], with the quest system the natives change at once.
+    pub fn run_with_host(
+        &mut self,
+        dt: f32,
+        budget: &mut dyn Budget,
+        host: &dyn HostView,
+        quests: &mut dyn QuestHost,
+    ) -> Vec<ScriptEffect> {
+        self.machine.run(dt, budget, host, quests)
     }
 
     pub fn stats(&self) -> VmStats {
