@@ -472,3 +472,25 @@ fn a_run_without_a_quest_system_answers_unknown_form_defaults() {
     assert_eq!(traces(&effects), ["False", "False", "0"]);
     assert_eq!(harness.vm.stats().errors, 3);
 }
+
+#[test]
+fn an_actor_first_returned_as_a_plain_reference_is_an_actor_once_the_host_returns_it_typed() {
+    let body = func("OnInit")
+        .local("weak", "ObjectReference")
+        .local("strong", "ObjectReference")
+        .local("actor", "Actor")
+        .method("GetReference", prop("TheAlias"), "weak", vec![])
+        .method("GetAt", prop("TheCollection"), "strong", vec![int(0)])
+        .op(Opcode::Cast, [id("actor"), id("strong")])
+        .op(Opcode::Assign, [id("result"), id("actor")]);
+    let mut harness = harness_with_quests(body);
+    harness.quests.aliases.get_mut(ALIAS).unwrap().1 =
+        FakeContent::Reference(Some(host_form("npc", "ObjectReference")));
+    harness.quests.aliases.get_mut(COLLECTION).unwrap().1 =
+        FakeContent::Collection(vec![host_form("npc", "Actor")]);
+
+    harness.run();
+
+    let result = harness.variable(REF, "T", "result");
+    assert_eq!(key_of(&harness, &result), "npc");
+}
