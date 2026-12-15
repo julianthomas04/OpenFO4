@@ -4170,3 +4170,198 @@ mod quest_read_ahead {
         assert_eq!(session.prefetch.reads_on_demand(), 0);
     }
 }
+
+mod alias_activation {
+    //! A reference only an alias script handles `OnActivate` for is a target of the player's
+    //! activation, and what that script does to it holds.
+
+    use super::quest_seam::{install, quest, with_alias};
+    use super::*;
+    use crate::assets::db::quests::AliasKind;
+    use crate::assets::db::scripts::QuestAttachment;
+    use crate::rendering::script_link::QuestScripts;
+    use crate::sim::{AliasKey, QuestKey, RefKey, RefScriptType, ScriptRef};
+
+    const QUEST: &str = "0A0001:Test.esm";
+    const POD: &str = "04A012:Fallout4.esm";
+
+    /// Blocks the activation of the reference it is filled with and hides the prompt, and
+    /// hears the activation: what the spouse pod's alias script does on the real install.
+    fn blocking_reference_alias() -> ObjectBuilder {
+        script("PodAlias")
+            .parent("ReferenceAlias")
+            .function(
+                func("OnAliasInit")
+                    .local("held", "ObjectReference")
+                    .method("GetReference", id("self"), "held", vec![])
+                    .method(
+                        "BlockActivation",
+                        id("held"),
+                        "::nonevar",
+                        vec![boolean(true), boolean(true)],
+                    ),
+            )
+            .function(notify(
+                func("OnActivate").param("akActionRef", "ObjectReference"),
+                "alias heard",
+            ))
+    }
+
+    fn silent_reference_alias() -> ObjectBuilder {
+        script("QuietAlias")
+            .parent("ReferenceAlias")
+            .function(notify(func("OnAliasInit"), "quiet"))
+    }
+
+    fn collection_alias() -> ObjectBuilder {
+        script("PodCollection")
+            .parent("RefCollectionAlias")
+            .function(notify(
+                func("OnActivate")
+                    .param("akSender", "ObjectReference")
+                    .param("akActionRef", "ObjectReference"),
+                "collection heard",
+            ))
+    }
+
+    fn linked(script_name: &str, kind: AliasKind) -> Linked {
+        let scripts = base_types()
+            .add(blocking_reference_alias())
+            .add(silent_reference_alias())
+            .add(collection_alias());
+        let link = ScriptLink::new(
+            scripts.source(),
+            Box::new(ScriptedRandom::silent()),
+            enables(),
+            Duration::from_millis(1),
+        )
+        .with_quest_scripts(QuestScripts::from_attachments(vec![QuestAttachment {
+            owner: QUEST.to_owned(),
+            kind: "alias".to_owned(),
+            alias_id: Some(1),
+            script: script_name.to_owned(),
+            properties: Vec::new(),
+        }]));
+        let mut linked = started(link);
+        install(&mut linked.sim, vec![with_alias(quest(QUEST), 1, kind)]);
+        linked
+            .sim
+            .quest_start(
+                &QuestKey::new(QUEST),
+                &crate::sim::ScriptContext::without_scripts(),
+            )
+            .unwrap();
+        run(&mut linked);
+        linked
+    }
+
+    fn alias() -> AliasKey {
+        AliasKey::new(QuestKey::new(QUEST), 1)
+    }
+
+    fn pod() -> ScriptRef {
+        ScriptRef {
+            key: RefKey::new(POD),
+            script_type: RefScriptType::ObjectReference,
+        }
+    }
+
+    fn player() -> crate::papyrus::HostIdentity {
+        player_form().identity
+    }
+
+    #[test]
+    fn a_reference_an_alias_with_an_activate_handler_holds_is_a_scripted_target_until_it_is_cleared()
+     {
+        let mut link = linked("PodAlias", AliasKind::Reference);
+        assert!(!link.is_scripted_target(POD));
+
+        link.sim.ref_alias_force_ref_to(&alias(), &pod()).unwrap();
+        run(&mut link);
+        assert!(link.is_scripted_target(POD));
+
+        link.sim.ref_alias_clear(&alias()).unwrap();
+        run(&mut link);
+        assert!(!link.is_scripted_target(POD));
+    }
+
+    #[test]
+    fn an_alias_script_without_an_activate_handler_makes_its_reference_no_target() {
+        let mut link = linked("QuietAlias", AliasKind::Reference);
+
+        link.sim.ref_alias_force_ref_to(&alias(), &pod()).unwrap();
+
+        assert_eq!(run(&mut link), [message("quiet")]);
+        assert!(!link.is_scripted_target(POD));
+    }
+
+    #[test]
+    fn activating_the_reference_reaches_the_alias_script_whose_block_holds() {
+        let mut link = linked("PodAlias", AliasKind::Reference);
+        link.sim.ref_alias_force_ref_to(&alias(), &pod()).unwrap();
+        run(&mut link);
+
+        let outcome = link.activate(POD, Some(&player()));
+
+        assert_eq!(outcome, Activation::Blocked);
+        assert_eq!(run(&mut link), [message("alias heard")]);
+        assert!(!link.shows_prompt(POD), "the alias script hid the prompt");
+    }
+
+    #[test]
+    fn a_reference_in_a_collection_alias_with_an_activate_handler_is_a_target_too() {
+        let mut link = linked("PodCollection", AliasKind::Collection);
+        link.sim.collection_add_ref(&alias(), &pod()).unwrap();
+        run(&mut link);
+        assert!(link.is_scripted_target(POD));
+
+        link.activate(POD, Some(&player()));
+
+        assert_eq!(run(&mut link), [message("collection heard")]);
+    }
+
+    /// The spouse pod of `Vault111Cryo`, filled into an alias of the start-game quest
+    /// `DialogueVault111` whose script blocks its activation and handles `OnActivate`.
+    #[test]
+    #[ignore = "needs a converted installation with assets/scripts (OPENFO4_INSTALL_DIR)"]
+    fn real_install_the_spouse_pod_is_a_target_and_its_activation_reaches_the_alias_script() {
+        use super::quest_read_ahead::installed_quests;
+        use crate::rendering::new_game::begin_when_ready;
+        let mut session = installed_quests();
+        let link = &mut session.link;
+        while !link.quests_ready() {
+            link.tick_from(0.016, std::time::Instant::now());
+        }
+
+        let mut pending = true;
+        begin_when_ready(&mut pending, &link.link, link.vm.as_ref(), &mut link.sim);
+        for _ in 0..600 {
+            link.tick_from(0.016, std::time::Instant::now());
+        }
+
+        assert!(!pending);
+        assert!(link.is_scripted_target(POD), "no alias script handles it");
+        for _ in 0..600 {
+            link.tick_from(0.016, std::time::Instant::now());
+        }
+        let queued = link.queued();
+        let errors = link.stats().unwrap().errors;
+
+        assert_eq!(link.activate(POD, Some(&player())), Activation::Blocked);
+        assert_eq!(
+            link.queued(),
+            queued + 1,
+            "no event was queued for the alias"
+        );
+        for _ in 0..600 {
+            link.tick_from(0.016, std::time::Instant::now());
+        }
+
+        assert_eq!(
+            link.queued(),
+            queued,
+            "the alias script did not take the event"
+        );
+        assert_eq!(link.stats().unwrap().errors, errors);
+    }
+}

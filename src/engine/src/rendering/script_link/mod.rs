@@ -48,6 +48,8 @@ use crate::rendering::world_streamer::{
 use crate::sim::{AliasKind, QuestKey, ScriptObject, SimWorld};
 
 pub(crate) use budget::update_budget;
+
+const ON_ACTIVATE: &str = "OnActivate";
 use host::ScriptWorld;
 pub(super) use panel::scripts_section;
 use quest_events::{QuestEvents, StageFragments};
@@ -276,6 +278,9 @@ pub(crate) struct ScriptLink {
     quest_scripts_read: Option<QuestScriptsRead>,
     /// The quest system's events as work, and the aliases that hold references.
     quest_events: QuestEvents,
+    /// The references an alias holds whose scripts handle `OnActivate`: targets of the player's
+    /// activation although they carry no script of their own.
+    alias_activation: HashSet<String>,
     /// The resets that wait for their quests' scripts to finish.
     resets: Vec<PendingReset>,
     /// Frames served since the start-up queue was filled, while it holds work.
@@ -310,6 +315,7 @@ impl ScriptLink {
             quest_pass: QuestAttachPass::new(QuestScripts::default()),
             quest_scripts_read: None,
             quest_events: QuestEvents::default(),
+            alias_activation: HashSet::new(),
             resets: Vec::new(),
             startup_frames: None,
             budget,
@@ -333,6 +339,7 @@ impl ScriptLink {
             quest_pass: QuestAttachPass::new(QuestScripts::default()),
             quest_scripts_read: None,
             quest_events: QuestEvents::default(),
+            alias_activation: HashSet::new(),
             resets: Vec::new(),
             startup_frames: None,
             budget: Duration::ZERO,
@@ -552,13 +559,13 @@ impl ScriptLink {
     /// scripts, whatever the engine's own default for it: a scripted reference the original lets
     /// the player activate. Scripts never change what a reference is: a scripted item is still
     /// taken and a scripted movable static still grabbed.
+    /// A reference that only an alias script handles `OnActivate` for counts as well.
     pub(crate) fn is_scripted_target(&self, key: &str) -> bool {
-        self.enabled
-            && self
-                .world
-                .state(key)
-                .is_some_and(|state| state.attached && state.activated)
-            && !self.is_inert(key)
+        let own = self
+            .world
+            .state(key)
+            .is_some_and(|state| state.attached && state.activated);
+        self.enabled && (own || self.alias_activation.contains(key)) && !self.is_inert(key)
     }
 
     /// The key of a reference of a drawn cell, by its entity.
@@ -602,7 +609,7 @@ impl ScriptLink {
             return Activation::Inert;
         }
         let argument = activator.map(|activator| EventArg::Form(activator.key.clone()));
-        self.post("OnActivate", key, argument.into_iter().collect());
+        self.post(ON_ACTIVATE, key, argument.into_iter().collect());
         if self.world.blocked(key).is_some() {
             tracing::info!(target: LOG_TARGET, "activate {key}: blocked by its scripts, no default action");
             Activation::Blocked
@@ -676,7 +683,11 @@ impl ScriptLink {
         let mut effects = Vec::new();
         let mut step = dt;
         loop {
+            let reported = self.quest_events.has_new(sim);
             let drained = self.queue_quest_events(sim);
+            if reported {
+                self.alias_activation = self.quest_events.references_held_for(vm, ON_ACTIVATE);
+            }
             let fed = self.feed(vm, budget, Lane::Foreground, sim);
             effects.extend(vm.run_with_host(step, budget, &self.world, &mut QuestSeam::new(sim)));
             step = 0.0;

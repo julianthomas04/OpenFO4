@@ -336,6 +336,16 @@ impl Machine {
         })
     }
 
+    /// Whether a script attached to `form` has a handler for `event` in its current state.
+    pub fn handles_event(&self, form: FormHandle, event: &Name) -> bool {
+        self.world.forms.get(form).attached.iter().any(|&instance| {
+            self.world
+                .instances
+                .get(instance)
+                .is_some_and(|found| found.class.function(&found.state, event).is_some())
+        })
+    }
+
     pub fn instance_object(&self, instance: InstanceId) -> Value {
         self.world
             .instances

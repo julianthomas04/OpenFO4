@@ -173,6 +173,16 @@ impl ScriptVm {
             .is_some_and(|handle| self.machine.is_busy(handle))
     }
 
+    /// Whether a script attached to the form handles `event` in its current state; a form the
+    /// machine never saw handles nothing.
+    pub fn handles_event(&self, form: &HostIdentity, event: &str) -> bool {
+        self.machine
+            .world
+            .forms
+            .find(form)
+            .is_some_and(|handle| self.machine.handles_event(handle, &Name::new(event)))
+    }
+
     /// Sends an event to every script attached to the form, then to every script registered for
     /// it as a remote event (see [`ScriptVm::take_listen_changes`]); a form neither has ignores
     /// it, as does a form the machine never saw.

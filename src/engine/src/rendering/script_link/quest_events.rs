@@ -5,9 +5,9 @@
 use std::collections::{HashMap, HashSet};
 
 use super::quests::reference_form;
-use super::{EventArg, Work};
+use super::{EventArg, Work, identity};
 use crate::assets::db::scripts::ScriptFragment;
-use crate::papyrus::LOG_TARGET;
+use crate::papyrus::{LOG_TARGET, ScriptVm};
 use crate::sim::{
     AliasKey, AliasKind, AliasTarget, LocationKey, QuestEvent, QuestEventRecord, QuestKey,
     ScriptObject, ScriptRef, SimWorld, StoryEvent,
@@ -113,6 +113,23 @@ impl QuestEvents {
     /// The aliases holding the reference, as of the events translated so far.
     pub(super) fn holders_of(&self, reference: &str) -> &[Holder] {
         self.holders.get(reference).map_or(&[], Vec::as_slice)
+    }
+
+    /// The references held by an alias whose scripts handle `event`, as of the events translated
+    /// so far.
+    pub(super) fn references_held_for(&self, vm: &ScriptVm, event: &str) -> HashSet<String> {
+        let mut handles: HashMap<&AliasKey, bool> = HashMap::new();
+        self.holders
+            .iter()
+            .filter(|(_, holders)| {
+                holders.iter().any(|holder| {
+                    *handles.entry(&holder.alias).or_insert_with(|| {
+                        vm.handles_event(&identity(&holder.alias.to_string()), event)
+                    })
+                })
+            })
+            .map(|(reference, _)| reference.clone())
+            .collect()
     }
 
     /// Drains the quest system's script events and translates them, in sequence order.
