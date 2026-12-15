@@ -22,6 +22,7 @@
 mod budget;
 mod host;
 mod panel;
+mod quest_scripts;
 mod quests;
 mod state_hooks;
 mod variables;
@@ -46,6 +47,8 @@ use crate::sim::SimWorld;
 pub(crate) use budget::update_budget;
 use host::ScriptWorld;
 pub(super) use panel::scripts_section;
+pub(crate) use quest_scripts::QuestScripts;
+use quest_scripts::QuestAttachPass;
 use quests::{QuestSeam, resolve_properties};
 pub(super) use state_hooks::PickupGate;
 pub(crate) use variables::VmVariables;
@@ -203,6 +206,8 @@ pub(crate) struct ScriptLink {
     /// The taken persistent references still to hand over to the start-up queue, a slice of
     /// placements per frame.
     handing_over: Option<HandOver>,
+    /// The attach of the scripts of every quest and alias the quest system lists.
+    quest_pass: QuestAttachPass,
     /// Frames served since the start-up queue was filled, while it holds work.
     startup_frames: Option<u32>,
     budget: Duration,
@@ -232,6 +237,7 @@ impl ScriptLink {
             pending_startup: HashMap::new(),
             persistent: None,
             handing_over: None,
+            quest_pass: QuestAttachPass::new(QuestScripts::default()),
             startup_frames: None,
             budget,
             stats: None,
@@ -251,6 +257,7 @@ impl ScriptLink {
             pending_startup: HashMap::new(),
             persistent: None,
             handing_over: None,
+            quest_pass: QuestAttachPass::new(QuestScripts::default()),
             startup_frames: None,
             budget: Duration::ZERO,
             stats: None,
@@ -263,6 +270,19 @@ impl ScriptLink {
     pub(crate) fn with_persistent_scripts(mut self, persistent: PersistentScripts) -> Self {
         self.persistent = Some(persistent);
         self
+    }
+
+    /// Attaches these scripts to the quests and aliases the quest system lists, before anything
+    /// that reads their variables runs (see [`Self::quests_ready`]).
+    pub(crate) fn with_quest_scripts(mut self, scripts: QuestScripts) -> Self {
+        self.quest_pass = QuestAttachPass::new(scripts);
+        self
+    }
+
+    /// Whether the quests and aliases have their scripts, so the quest system may evaluate
+    /// conditions that read script variables: always with scripts off, which attach nothing.
+    pub(crate) fn quests_ready(&self) -> bool {
+        !self.enabled || self.quest_pass.is_done()
     }
 
     /// What the machine is built from, once; `None` with scripts off.
@@ -543,6 +563,7 @@ impl ScriptLink {
             return Vec::new();
         };
         self.take_persistent();
+        self.quest_pass.advance(vm, budget, sim);
         self.feed(vm, budget, Lane::Foreground, sim);
         let mut effects = vm.run_with_host(dt, budget, &self.world, &mut QuestSeam::new(sim));
         if self.feed(vm, budget, Lane::Startup, sim) {

@@ -3311,3 +3311,90 @@ mod quest_seam {
         );
     }
 }
+
+mod quest_attach {
+    //! The scripts of quests and aliases are attached from the quest system's listing.
+
+    use super::quest_seam::{install, quest, with_alias};
+    use super::*;
+    use crate::assets::db::quests::AliasKind;
+    use crate::assets::db::scripts::QuestAttachment;
+    use crate::rendering::script_link::QuestScripts;
+
+    const QUEST: &str = "0A0001:Test.esm";
+
+    fn attachment(owner: &str, kind: &str, alias_id: Option<i64>, script: &str) -> QuestAttachment {
+        QuestAttachment {
+            owner: owner.to_owned(),
+            kind: kind.to_owned(),
+            alias_id,
+            script: script.to_owned(),
+            properties: Vec::new(),
+        }
+    }
+
+    /// A script of `parent` that reports `text` when it starts.
+    fn announcing(name: &str, parent: &str, text: &str) -> ObjectBuilder {
+        script(name)
+            .parent(parent)
+            .function(notify(func("OnInit"), text))
+    }
+
+    fn scripted_quests() -> Linked {
+        let scripts = base_types()
+            .add(announcing("QuestScript", "Quest", "quest"))
+            .add(announcing("FragmentScript", "Quest", "fragment"))
+            .add(announcing("AliasScript", "ReferenceAlias", "alias"));
+        let link = ScriptLink::new(
+            scripts.source(),
+            Box::new(ScriptedRandom::silent()),
+            enables(),
+            Duration::from_millis(1),
+        )
+        .with_quest_scripts(QuestScripts::from_attachments(vec![
+            attachment(QUEST, "fragment", None, "FragmentScript"),
+            attachment(QUEST, "alias", Some(1), "AliasScript"),
+            attachment(QUEST, "quest", None, "QuestScript"),
+            attachment("0A0F00:Test.esm", "fragment", None, "FragmentScript"),
+        ]));
+        let mut linked = started(link);
+        let quests = with_alias(quest(QUEST), 1, AliasKind::Reference);
+        install(&mut linked.sim, vec![quests]);
+        linked
+    }
+
+    #[test]
+    fn a_quest_gets_its_own_scripts_then_its_fragment_scripts_and_each_alias_its_own() {
+        let mut link = scripted_quests();
+
+        assert!(!link.quests_ready());
+        let actions = run(&mut link);
+
+        assert!(link.quests_ready());
+        assert_eq!(
+            actions,
+            [message("quest"), message("fragment"), message("alias")]
+        );
+        assert_eq!(link.stats().unwrap().instances, 3);
+        assert_eq!(link.stats().unwrap().errors, 0);
+    }
+
+    #[test]
+    fn the_pass_attaches_one_script_object_per_step_and_the_quests_are_ready_when_it_is_done() {
+        let mut link = scripted_quests();
+
+        link.tick_with_budget(0.0, &mut StepLimit { steps: 1 });
+        assert!(!link.quests_ready(), "the alias still waits");
+
+        link.tick_with_budget(0.0, &mut AttachesOnly);
+        assert!(link.quests_ready());
+        assert_eq!(link.vm.as_ref().unwrap().stats().instances, 3);
+    }
+
+    #[test]
+    fn scripts_off_have_nothing_to_wait_for() {
+        let link = ScriptLink::off(EnableOverlay::default());
+
+        assert!(link.quests_ready());
+    }
+}

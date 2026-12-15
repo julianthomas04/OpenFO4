@@ -2157,6 +2157,7 @@ impl State {
             buoyancy_table,
             quest_catalog,
             story_manager,
+            quest_attachments,
             globals,
             ref_types,
             world_facts,
@@ -2378,6 +2379,9 @@ impl State {
                 settings.script_budget,
             )
             .with_persistent_scripts(streamer.persistent_scripts())
+            .with_quest_scripts(script_link::QuestScripts::from_attachments(
+                quest_attachments,
+            ))
         } else {
             script_link::ScriptLink::off(streamer.enable_overlay())
         };
