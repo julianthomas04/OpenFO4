@@ -1,5 +1,6 @@
 //! Which script instances listen to the events of other objects: custom events a script sends
-//! (`RegisterForCustomEvent`) and the engine's events of another form (`RegisterForRemoteEvent`).
+//! (`RegisterForCustomEvent`), the engine's events of another form (`RegisterForRemoteEvent`)
+//! and the animation events of a reference (`RegisterForAnimationEvent`).
 
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
@@ -12,6 +13,13 @@ use super::object::{FormHandle, InstanceId};
 pub(crate) enum Registry {
     Custom,
     Remote,
+    /// Animation events by the reference playing the animation and the event name; they go to
+    /// the registrants only, never to the scripts of the reference.
+    Animation,
+}
+
+impl Registry {
+    pub const ALL: [Registry; 3] = [Self::Custom, Self::Remote, Self::Animation];
 }
 
 /// An event of one sender, by the sender's form and the event name.

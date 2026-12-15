@@ -11,6 +11,7 @@ use super::registrations::Registry;
 use super::value::{ObjectValue, Value};
 
 const ON_TIMER: &str = "OnTimer";
+const ON_ANIMATION_EVENT: &str = "OnAnimationEvent";
 
 /// The prefix the compiler gives the functions that handle another object's events.
 const LISTENER_PREFIX: &str = "::remote_";
@@ -101,6 +102,30 @@ impl Machine {
                 args: with_sender.clone(),
             };
             self.post_to_instance(listener, delivery);
+        }
+    }
+
+    /// Sends `OnAnimationEvent(sender, name)` to the instances registered for the animation event
+    /// `name` of the reference, in the order they registered, and to nobody else: the
+    /// reference's own scripts hear it only when they registered.
+    pub fn post_animation_event(&mut self, sender: FormHandle, name: &str) {
+        let listeners = self
+            .world
+            .registrations
+            .listeners(Registry::Animation, sender, &Name::new(name))
+            .to_vec();
+        let args = vec![
+            Value::Object(ObjectValue {
+                form: sender,
+                instance: None,
+            }),
+            Value::Str(name.into()),
+        ];
+        for listener in listeners {
+            self.post_to_instance(
+                listener,
+                Delivery::own(Name::new(ON_ANIMATION_EVENT), args.clone()),
+            );
         }
     }
 

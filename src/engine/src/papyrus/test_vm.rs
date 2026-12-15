@@ -132,6 +132,17 @@ fn base_types() -> Vec<ObjectBuilder> {
                     .param("asEventName", "String"),
             )
             .function(native("UnregisterForAllRemoteEvents"))
+            .function(
+                native("RegisterForAnimationEvent")
+                    .returns("Bool")
+                    .param("akSender", "ObjectReference")
+                    .param("asEventName", "String"),
+            )
+            .function(
+                native("UnregisterForAnimationEvent")
+                    .param("akSender", "ObjectReference")
+                    .param("asEventName", "String"),
+            )
             .function(native("UnregisterForAllEvents"))
             .function(
                 native("CallFunction")

@@ -1,7 +1,20 @@
 //! `ScriptObject`: timers of a script instance, custom events, registrations for other objects'
-//! events and calls by name. `GotoState` and `GetState` are
+//! events, animation events and calls by name. `GotoState` and `GetState` are
 //! not native: the game's `ScriptObject` implements them in script over the implicit `::State`
 //! variable.
+//!
+//! Animation events (`RegisterForAnimationEvent`) come from the named markers of the clips the
+//! engine plays on a reference, a toggle clip or a clip a script started with `PlayAnimation`;
+//! the marker text is the event name, as the converted model spells it. The original also
+//! delivers events a marker cannot give, ASSUMED (not verified against the original):
+//! - events of the actor behaviour graph (weapon, foot, equip and talk events of actors and
+//!   creatures), which the engine does not run;
+//! - events of clips the engine does not play, and events a behaviour graph raises without any
+//!   clip marker;
+//! - the registration result: the original reports whether the reference has an animation graph,
+//!   here every registration succeeds.
+//!
+//! The scripts that register for such names never hear them.
 
 use super::{CallRequest, CallTarget, NativeCall, NativeEntry, NativeError, NativeOutcome, done};
 use crate::papyrus::events::{Delivery, Handler};
@@ -57,6 +70,16 @@ pub(super) const NATIVES: &[NativeEntry] = &[
         script: SCRIPT,
         function: "UnregisterForAllRemoteEvents",
         call: unregister_for_all_remote_events,
+    },
+    NativeEntry {
+        script: SCRIPT,
+        function: "RegisterForAnimationEvent",
+        call: register_for_animation_event,
+    },
+    NativeEntry {
+        script: SCRIPT,
+        function: "UnregisterForAnimationEvent",
+        call: unregister_for_animation_event,
     },
     NativeEntry {
         script: SCRIPT,
@@ -178,13 +201,38 @@ fn unregister_for_all_remote_events(
     forget_all(call, &[Registry::Remote])
 }
 
-/// `UnregisterForAllEvents()`: custom and remote events; the other kinds of registration have no
-/// implementation that could hold one.
+/// `bool RegisterForAnimationEvent(ObjectReference akSender, string asEventName)`: this instance
+/// gets `OnAnimationEvent(akSource, asEventName)` whenever the engine passes a marker of that name
+/// in a clip it plays on the reference, while it stays registered. The reference's own scripts do
+/// not get it unless they registered too.
+///
+/// ASSUMED: it succeeds for any reference and name, and returns true for a repeated registration
+/// too. The original returns false when the reference has no animation graph; here a reference
+/// without clips just never sends the event.
+fn register_for_animation_event(call: &mut NativeCall<'_>) -> Result<NativeOutcome, NativeError> {
+    let (listener, sender, event) = registration(call)?;
+    call.world
+        .registrations
+        .listen(Registry::Animation, sender, &event, listener);
+    Ok(NativeOutcome::Return(Value::Bool(true)))
+}
+
+/// `UnregisterForAnimationEvent(ObjectReference akSender, string asEventName)`
+fn unregister_for_animation_event(call: &mut NativeCall<'_>) -> Result<NativeOutcome, NativeError> {
+    let (listener, sender, event) = registration(call)?;
+    call.world
+        .registrations
+        .forget(Registry::Animation, sender, &event, listener);
+    Ok(done())
+}
+
+/// `UnregisterForAllEvents()`: custom, remote and animation events; the other kinds of
+/// registration have no implementation that could hold one.
 ///
 /// ASSUMED (not documented either way): the custom registrations this instance holds go too, as
 /// the remote ones do; the original may keep them.
 fn unregister_for_all_events(call: &mut NativeCall<'_>) -> Result<NativeOutcome, NativeError> {
-    forget_all(call, &[Registry::Custom, Registry::Remote])
+    forget_all(call, &Registry::ALL)
 }
 
 /// `Var CallFunction(string asFuncName, Var[] aParams)`: the function of this object, run on the

@@ -299,7 +299,7 @@ impl Machine {
         for instance in attached {
             self.world
                 .registrations
-                .forget_all(&[Registry::Custom, Registry::Remote], instance);
+                .forget_all(&Registry::ALL, instance);
             let victims = self.stacks_in(instance);
             for victim in victims {
                 self.kill(victim);

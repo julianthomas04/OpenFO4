@@ -192,6 +192,15 @@ impl ScriptVm {
         }
     }
 
+    /// Sends `OnAnimationEvent(sender, name)` to the scripts registered for the animation event
+    /// `name` of the reference `sender`, and to no other; a reference nobody registered for, or
+    /// the machine never saw, ignores it.
+    pub fn post_animation_event(&mut self, sender: &HostIdentity, name: &str) {
+        if let Some(handle) = self.machine.world.forms.find(sender) {
+            self.machine.post_animation_event(handle, name);
+        }
+    }
+
     /// The forms and events whose remote registrations changed between none and some since the
     /// last call, each once with where it ended up, in no particular order. The host keeps the
     /// listened pairs to know which events of forms without scripts to post.
