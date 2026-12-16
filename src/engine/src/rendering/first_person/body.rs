@@ -252,6 +252,7 @@ impl CameraPose {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::rendering::first_person::test_eyes::{LARGE_COORDINATES, NEAR_ORIGIN};
     use crate::sim::look_direction;
 
     #[test]
@@ -299,11 +300,8 @@ mod tests {
             };
             followed_view(&view, rest, animated, 0.0)
         };
-        let (near, near_view) = placed_at(Vec3::new(100.0, 5.0, -40.0));
-        for eye in [
-            Vec3::new(-8_235.2, 781.7, -8_760.0),
-            Vec3::new(131_071.9, 8_192.1, -99_999.7),
-        ] {
+        let (near, near_view) = placed_at(NEAR_ORIGIN);
+        for eye in LARGE_COORDINATES {
             let (far, far_view) = placed_at(eye);
             assert_eq!(far, near, "{eye}: the transform holds no world coordinate");
             assert_eq!(

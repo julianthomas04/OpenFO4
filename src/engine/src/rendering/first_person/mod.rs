@@ -7,4 +7,6 @@ pub mod outfit;
 pub mod player;
 #[cfg(test)]
 mod real_install;
+#[cfg(test)]
+pub(crate) mod test_eyes;
 pub mod weapon;

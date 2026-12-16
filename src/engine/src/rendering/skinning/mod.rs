@@ -1,6 +1,7 @@
 pub mod bind_layout;
 pub mod character;
 pub mod creatures;
+mod cull;
 pub mod gpu_mesh;
 pub mod materials;
 pub mod pipelines;
@@ -19,7 +20,9 @@ use glam::Mat4;
 
 use crate::rendering::frustum::Aabb;
 use bind_layout::{SkinnedBindLayout, SkinnedFrameBuffers};
-use character::{CharacterId, CharacterInstance, CharacterKind, RenderLayer};
+use character::{CharacterId, CharacterInstance, CharacterKind};
+use cull::CullPlanes;
+pub use cull::CullViews;
 use gpu_mesh::GpuSkinnedPart;
 pub use materials::MaterialOverride;
 use materials::{CharacterGpuContext, SurfaceKind};
@@ -27,7 +30,6 @@ use rig::{CreatureDef, CreatureLoadError, CreatureRig, PropModel};
 use scene::{PartDraw, SkinnedScene};
 
 use crate::rendering::{
-    frustum,
     gpu_driven::{
         GpuInstance, INSTANCE_FLAGS_BLEND, INSTANCE_FLAGS_MULTIPLY, INSTANCE_FLAGS_TWO_SIDED,
     },
@@ -117,14 +119,6 @@ pub struct CharacterSystem {
     /// A character spawned or despawned since the frame data was built.
     roster_changed: bool,
     last_stats_log: Instant,
-}
-
-/// The view-projections characters are culled by: each layer through its own, in the frame its
-/// characters' transforms are in (the viewmodel's is relative to the view's eye).
-#[derive(Clone, Copy)]
-pub struct CullViews<'a> {
-    pub world: &'a Mat4,
-    pub viewmodel: &'a Mat4,
 }
 
 impl CharacterSystem {
@@ -557,21 +551,13 @@ impl CharacterSystem {
     }
 
     fn cull(&mut self, views: CullViews<'_>) {
-        let world_planes = frustum::clip_planes(views.world);
-        let viewmodel_planes = frustum::clip_planes(views.viewmodel);
-        self.visible
-            .extend(
-                self.characters
-                    .iter()
-                    .zip(&self.world_bounds)
-                    .map(|(character, bounds)| {
-                        let planes = match character.kind().layer() {
-                            RenderLayer::World => &world_planes,
-                            RenderLayer::Viewmodel => &viewmodel_planes,
-                        };
-                        !bounds.is_outside(planes)
-                    }),
-            );
+        let planes = CullPlanes::new(views);
+        self.visible.extend(
+            self.characters
+                .iter()
+                .zip(&self.world_bounds)
+                .map(|(character, bounds)| planes.sees(character.kind().layer(), bounds)),
+        );
     }
 
     fn log_stats(&mut self) {

@@ -306,7 +306,11 @@ mod tests {
     mod frame_order {
         use egui::Pos2;
 
+        use glam::Quat;
+
         use super::*;
+        use crate::rendering::first_person::body::{BodyView, followed_view};
+        use crate::rendering::first_person::test_eyes::{LARGE_COORDINATES, NEAR_ORIGIN};
         use crate::rendering::pipboy::screen_mapping::{
             ScreenMapping, ScreenSurface, WindowToStage,
         };
@@ -326,20 +330,15 @@ mod tests {
             Mat4::from_translation(-WRIST_EYE) * Mat4::from_rotation_y(0.3)
         }
 
-        /// A view along `-WRIST_EYE` from an eye `shift` further along the world's axes.
-        fn wrist_view_shifted(camera_control: f32, shift: Vec3) -> FollowedView {
+        fn wrist_view(camera_control: f32) -> FollowedView {
             FollowedView {
                 pose: CameraPose {
-                    eye: WRIST_EYE + shift,
+                    eye: WRIST_EYE,
                     forward: -WRIST_EYE.normalize(),
                     up: Vec3::Y,
                 },
                 camera_control,
             }
-        }
-
-        fn wrist_view(camera_control: f32) -> FollowedView {
-            wrist_view_shifted(camera_control, Vec3::ZERO)
         }
 
         /// The camera as the previous frame left it, with `fovy_degrees` it was drawn with.
@@ -423,31 +422,64 @@ mod tests {
             }
         }
 
-        #[test]
-        fn the_wrist_screen_is_placed_the_same_wherever_in_the_world_the_eye_is() {
+        /// How far the animation moves the Pip-Boy's screen per frame, in model units: a fifth of
+        /// the spacing of f32 values at the far spawn.
+        const SCREEN_STEP: f32 = 2e-4;
+
+        const FRAMES: usize = 40;
+
+        /// The glass of the wrist screen with the player's eye at `eye` and the arm `frame` steps
+        /// into an animation, the view held still: the body placed as `followed_view` places it,
+        /// the screen's joint at a model point about where the raised Pip-Boy has it.
+        fn glass_with_the_player_at(eye: Vec3, frame_index: usize) -> egui::Rect {
             let window = WINDOWS[0];
-            let glass_at = |shift: Vec3| {
-                let mut camera = camera_of_last_frame(13.6, window);
-                let followed = wrist_view_shifted(RAISED_CAMERA_CONTROL, shift);
-                let view = wrist(
-                    &mut camera,
-                    frame(PipBoyPresence::Up),
-                    Some(&followed),
-                    window,
-                );
-                view.screen.unwrap().glass_window_bounds().unwrap()
+            let view = BodyView {
+                eye,
+                yaw: 0.8,
+                pitch: 0.3,
+                eye_drop: 0.0,
             };
-            let near = glass_at(Vec3::ZERO);
-            for shift in [
-                Vec3::new(-82_352.0, 8_760.0, 87_600.0),
-                Vec3::new(131_071.0, -8_191.0, -99_999.0),
-            ] {
-                let far = glass_at(shift);
-                assert!(
-                    (far.min - near.min).abs().max_elem() < 1e-3
-                        && (far.max - near.max).abs().max_elem() < 1e-3,
-                    "{shift}: {far:?} vs {near:?}"
-                );
+            let rest = Mat4::from_translation(Vec3::new(0.0, 12.0, 0.0));
+            let animated = Mat4::from_rotation_translation(
+                Quat::from_rotation_y(0.1),
+                Vec3::new(0.2, 12.4, -0.3),
+            );
+            let (transform, followed) = followed_view(&view, rest, animated, RAISED_CAMERA_CONTROL);
+            let joint = Mat4::from_translation(Vec3::new(
+                0.5 + frame_index as f32 * SCREEN_STEP,
+                11.9,
+                -12.6,
+            ));
+            let surface = ScreenSurface::facing_square();
+            let mut camera = camera_of_last_frame(13.6, window);
+            let view = follow_wrist(
+                &mut camera,
+                frame(PipBoyPresence::Up),
+                Some(&followed),
+                |view_projection| Some(surface.project(transform * joint, view_projection, window)),
+            );
+            view.screen.unwrap().glass_window_bounds().unwrap()
+        }
+
+        #[test]
+        fn the_wrist_screen_moves_as_smoothly_at_large_coordinates_as_near_the_origin() {
+            let near: Vec<_> = (0..FRAMES)
+                .map(|frame_index| glass_with_the_player_at(NEAR_ORIGIN, frame_index))
+                .collect();
+            assert!(
+                near.windows(2)
+                    .all(|pair| (pair[1].center() - pair[0].center()).length() > 0.03),
+                "the animation moves the glass by a visible fraction of a pixel per frame"
+            );
+            for eye in LARGE_COORDINATES {
+                for (frame_index, near) in near.iter().enumerate() {
+                    let far = glass_with_the_player_at(eye, frame_index);
+                    assert!(
+                        (far.min - near.min).abs().max_elem() < 1e-3
+                            && (far.max - near.max).abs().max_elem() < 1e-3,
+                        "{eye}, frame {frame_index}: {far:?} vs {near:?}"
+                    );
+                }
             }
         }
 

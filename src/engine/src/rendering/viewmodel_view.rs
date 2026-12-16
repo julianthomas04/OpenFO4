@@ -55,10 +55,13 @@ pub(super) fn viewmodel_frame_uniform(
 
 #[cfg(test)]
 mod tests {
-    use glam::{Quat, Vec2, Vec3};
+    use glam::{Mat3, Quat, Vec2, Vec3, Vec4Swizzles};
 
     use super::*;
-    use crate::rendering::first_person::body::{BodyView, followed_view};
+    use crate::rendering::first_person::body::{BodyView, FollowedView, followed_view};
+    use crate::rendering::first_person::test_eyes::{
+        FAR_SPAWN, LARGE_COORDINATES, NEAR_ORIGIN, ONE_E5_BETHESDA_UNITS,
+    };
 
     const VIEWPORT: Vec2 = Vec2::new(1920.0, 1080.0);
 
@@ -131,14 +134,12 @@ mod tests {
     fn the_viewmodel_frame_hands_the_eye_to_the_shaders_as_the_origin_of_its_positions() {
         let camera = camera();
         let pose = CameraPose {
-            eye: Vec3::new(-82_352.0, 8_760.0, 87_600.0),
+            eye: FAR_SPAWN,
             ..pose_of(&camera)
         };
         let viewmodel =
             viewmodel_frame_uniform(&bytemuck::Zeroable::zeroed(), &camera, &pose, 13.6);
-        assert_eq!(viewmodel.viewmodel.y, pose.eye.x);
-        assert_eq!(viewmodel.viewmodel.z, pose.eye.y);
-        assert_eq!(viewmodel.viewmodel.w, pose.eye.z);
+        assert_eq!(viewmodel.viewmodel.yzw(), FAR_SPAWN);
     }
 
     #[test]
@@ -155,9 +156,18 @@ mod tests {
         assert_eq!(viewmodel_pose(&camera, Some(&followed)), followed);
     }
 
-    /// Where the viewmodel pass draws the model point `point` of the first-person rig, in
-    /// viewport pixels, with the player's eye at `eye`.
-    fn drawn_pixel(eye: Vec3, point: Vec3) -> Vec2 {
+    /// A point of the rig's model, about where the raised Pip-Boy's screen is from the camera bone.
+    const RIG_POINT: Vec3 = Vec3::new(0.5, 11.9, -7.3);
+
+    /// How far an animating rig point moves per frame: a fifth of the spacing of f32 values at the
+    /// far spawn, so each step is a small fraction of a pixel.
+    const ANIMATION_STEP: f32 = 2e-4;
+
+    const FRAMES: usize = 40;
+
+    /// The first-person body for a player standing at `eye`, as `followed_view` places it with
+    /// the camera bone held still: its transform and the viewmodel pass's view-projection.
+    fn rig_placed_at(eye: Vec3) -> (Mat4, Mat4, FollowedView) {
         let view = BodyView {
             eye,
             yaw: 0.8,
@@ -169,21 +179,107 @@ mod tests {
             Mat4::from_rotation_translation(Quat::from_rotation_y(0.1), Vec3::new(0.2, 12.4, -0.3));
         let (transform, followed) = followed_view(&view, rest, animated, 0.0);
         let view_proj = view_projection(&camera(), &followed.pose, 13.6);
+        (transform, view_proj, followed)
+    }
+
+    /// Where the viewmodel pass draws `point` of the rig with the player's eye at `eye`, in
+    /// viewport pixels.
+    fn drawn_pixel(eye: Vec3, point: Vec3) -> Vec2 {
+        let (transform, view_proj, _) = rig_placed_at(eye);
         pixel(view_proj, transform.transform_point3(point))
+    }
+
+    fn animated_point(frame: usize) -> Vec3 {
+        RIG_POINT + Vec3::X * (frame as f32 * ANIMATION_STEP)
     }
 
     #[test]
     fn a_rig_point_is_drawn_at_the_same_pixel_wherever_in_the_world_the_player_stands() {
-        let point = Vec3::new(-3.0, 9.0, -14.0);
-        let near_origin = drawn_pixel(Vec3::new(20.0, 3.0, -8.0), point);
-        for eye in [
-            Vec3::new(-82_352.0, 8_760.0, 87_600.0),
-            Vec3::new(131_071.9, 8_192.1, -99_999.7),
-        ] {
-            let far = drawn_pixel(eye, point);
+        let near_origin = drawn_pixel(NEAR_ORIGIN, RIG_POINT);
+        for eye in LARGE_COORDINATES {
+            let far = drawn_pixel(eye, RIG_POINT);
             assert!(
                 (far - near_origin).abs().max_element() < 1e-3,
                 "{eye}: {far} vs {near_origin}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_animating_rig_point_moves_as_smoothly_at_large_coordinates_as_near_the_origin() {
+        let trajectory = |eye: Vec3| -> Vec<Vec2> {
+            (0..FRAMES)
+                .map(|frame| drawn_pixel(eye, animated_point(frame)))
+                .collect()
+        };
+        let near_origin = trajectory(NEAR_ORIGIN);
+        let step_of = |pixels: &[Vec2], frame: usize| pixels[frame + 1] - pixels[frame];
+        assert!(
+            near_origin
+                .windows(2)
+                .all(|pair| (pair[1] - pair[0]).length() > 0.05),
+            "the animation moves the point by a visible fraction of a pixel per frame"
+        );
+        for eye in LARGE_COORDINATES {
+            let far = trajectory(eye);
+            for frame in 0..FRAMES - 1 {
+                let jitter = (step_of(&far, frame) - step_of(&near_origin, frame))
+                    .abs()
+                    .max_element();
+                assert!(
+                    jitter < 1e-3,
+                    "{eye}, frame {frame}: the step differs by {jitter} px from the near-origin one"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_rig_point_does_not_move_on_screen_while_the_eye_it_hangs_from_creeps_along() {
+        let eye_creeping = |step: usize| FAR_SPAWN + Vec3::splat(step as f32 * 0.000_977);
+        let at_rest = drawn_pixel(FAR_SPAWN, RIG_POINT);
+        for step in 1..=8 {
+            let creeping = drawn_pixel(eye_creeping(step), RIG_POINT);
+            assert!(
+                (creeping - at_rest).abs().max_element() < 1e-3,
+                "step {step}: {creeping} vs {at_rest}"
+            );
+        }
+    }
+
+    /// The position of rig point `point` the viewmodel's fragment shaders light and shadow: the
+    /// vertex relative to the eye plus the eye, as `object.wgsl` rebuilds it.
+    fn rebuilt_world_position(eye: Vec3, point: Vec3) -> Vec3 {
+        let (transform, _, followed) = rig_placed_at(eye);
+        let frame = viewmodel_frame_uniform(
+            &bytemuck::Zeroable::zeroed(),
+            &camera(),
+            &followed.pose,
+            13.6,
+        );
+        transform.transform_point3(point) + frame.viewmodel.yzw()
+    }
+
+    /// The same position as the absolute placement gave it before the rig was placed relative
+    /// to the eye: the body at the eye in the world, in f32.
+    fn absolutely_placed_world_position(eye: Vec3, point: Vec3) -> Vec3 {
+        let (relative, _, _) = rig_placed_at(eye);
+        let rest_camera = Vec3::new(0.0, 12.0, 0.0);
+        let turned = Mat4::from_mat3(Mat3::from_mat4(relative));
+        let absolute = Mat4::from_translation(eye) * turned * Mat4::from_translation(-rest_camera);
+        absolute.transform_point3(point)
+    }
+
+    #[test]
+    fn the_world_position_the_shaders_light_a_rig_point_by_is_the_one_the_absolute_placement_gave()
+    {
+        for eye in [NEAR_ORIGIN, FAR_SPAWN, ONE_E5_BETHESDA_UNITS] {
+            let rebuilt = rebuilt_world_position(eye, RIG_POINT);
+            let absolute = absolutely_placed_world_position(eye, RIG_POINT);
+            let spacing = f32::EPSILON * absolute.abs().max_element();
+            assert!(
+                (rebuilt - absolute).abs().max_element() <= 4.0 * spacing,
+                "{eye}: {rebuilt} vs {absolute}"
             );
         }
     }
