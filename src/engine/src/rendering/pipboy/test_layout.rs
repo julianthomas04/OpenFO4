@@ -96,6 +96,11 @@ fn header_strip() -> serde_json::Value {
 }
 
 pub fn pipboy_layout() -> Arc<UiLayout> {
+    pipboy_layout_with_shaded_hint_bar(true)
+}
+
+/// [`pipboy_layout`] whose hint bar's document turns its shaded background on or off.
+pub fn pipboy_layout_with_shaded_hint_bar(shaded: bool) -> Arc<UiLayout> {
     let bar = "Pipboy_BottomBar.redrawUIComponent#";
     let overlay = json!({
         "literals": {
@@ -137,6 +142,10 @@ pub fn pipboy_layout() -> Arc<UiLayout> {
         ("PipboyMenu", header_strip()),
         ("ButtonBarMenu", hint_bar),
         ("ButtonBarMenu", hint_holder()),
+        (
+            "ButtonBarMenu",
+            crate::rendering::scaleform::hint_bar::shaded_background_literals(shaded),
+        ),
     ];
     overlays.extend(lists);
     let mut documents = synthesized_documents(&[&super::LAYOUT_KEYS], &overlays);

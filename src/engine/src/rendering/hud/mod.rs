@@ -14,7 +14,7 @@
 mod art;
 mod art_pipeline;
 mod atlas;
-mod backdrop;
+pub(crate) mod backdrop;
 mod bracket;
 mod clip;
 mod compass;

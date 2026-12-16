@@ -11,10 +11,10 @@ use crate::ui_layout::{LiteralKey, UiLayout, UiLayoutError, key_check_fields};
 const SHADER_METHOD: &str = "Shader";
 const NORMAL_TYPE: &str = "normal";
 
-pub(super) struct BackdropKeys {
-    pub(super) shows: LiteralKey,
-    pub(super) method: LiteralKey,
-    pub(super) kind: LiteralKey,
+pub(crate) struct BackdropKeys {
+    pub(crate) shows: LiteralKey,
+    pub(crate) method: LiteralKey,
+    pub(crate) kind: LiteralKey,
 }
 
 key_check_fields!(BackdropKeys {
@@ -45,7 +45,7 @@ macro_rules! backdrop_keys {
         }
     };
 }
-pub(super) use backdrop_keys;
+pub(crate) use backdrop_keys;
 
 /// What the backdrop looks like: not in the movie, measured in the original.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -58,12 +58,12 @@ pub(super) struct BackdropLook {
 
 /// A component's backdrop: the one kind the HUD draws, so nothing to hold.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct BackdropSpec;
+pub(crate) struct BackdropSpec;
 
 impl BackdropSpec {
     /// `None` when the component draws no backdrop; an error naming the literal when the method or
     /// the type is not the one the HUD draws.
-    pub(super) fn resolve(
+    pub(crate) fn resolve(
         layout: &UiLayout,
         keys: &BackdropKeys,
     ) -> Result<Option<Self>, UiLayoutError> {

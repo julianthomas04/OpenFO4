@@ -17,7 +17,7 @@
 //! kept as the document gives it. The scenes differ by 0.012, 0.010, 0.006 and 0.008 per band
 //! (0.033 in the first band on the median of the ratios instead of the sum); the dark `cryo`
 //! scene, whose strip averages 19 against 38 to 98, is the outlier there, as it is for the panel
-//! fill (`frame::PANEL_ALPHA`).
+//! fill (`paint::PANEL_ALPHA`).
 
 use egui::epaint::{Mesh, Vertex, WHITE_UV};
 use egui::{Color32, Context, LayerId, Order, Painter, Pos2, RawInput, Rect, Vec2};

@@ -35,6 +35,40 @@ pub fn faded(colour: Color32, alpha: f32) -> Color32 {
     colour.gamma_multiply(alpha.clamp(0.0, 1.0))
 }
 
+/// The alpha of the dim the original draws behind a menu's panels (the transfer screen's lists
+/// and its button hint bar). (b) Measured in the original at 1600x900 inside both panels,
+/// text and quick-loot pixels masked, by fitting the open frame against the frame before the
+/// screen opened (a fill of colour `c` at alpha `a` over the world `W` gives `(1 - a) * W + a * c`,
+/// so the slope is `1 - a`): the mean of the four scenes. Jobs `20261215-0736-cl_world_dim4`
+/// (frames `wd4_cryo`, `wd4_inst` and `wd4_gym`, each closed `_0` and open `_1`) and
+/// `20261215-0207-cl_open_rows_a` (`oa_closed`, `oa_open`): 0.561 (cryo, a dark scene), 0.606
+/// (inst), 0.621 (gym), 0.629 (`rows_a`). The spread is 0.055 over the four on the mean of the
+/// three channels (0.068 on green alone) and 0.023 on green without the dark cryo scene, which is
+/// the outlier, as it was in the vignette's check; no scene shows what makes it differ.
+pub const PANEL_ALPHA: f32 = 0.604;
+
+/// The share of the menu's tint the dim's colour is: the fill's colour is the tint times this.
+/// (b) Measured in the same frames: the open pixel's green at a world of zero, the fit's intercept
+/// (31.4, 36.5, 33.0 and 32.3 in the four scenes), is `a * k * 255`, so `k` is that over the
+/// scene's own alpha, 0.219, 0.236, 0.208 and 0.201, whose mean is this value and whose spread is
+/// 0.035. Red and blue intercepts (3 to 5, noisy) agree within that. A fill of the full tint would
+/// have shown an intercept of about 156.
+pub const PANEL_TINT_SHARE: f32 = 0.216;
+
+/// The dim drawn behind a panel in a menu painted in `tint`: the tint times
+/// [`PANEL_TINT_SHARE`] at [`PANEL_ALPHA`], so over the world `W` it shows
+/// `(1 - a) * W + a * k * tint`.
+pub fn panel_fill(tint: Color32) -> Color32 {
+    let [r, g, b, _] = tint.to_srgba_unmultiplied();
+    let share = |channel: u8| (f32::from(channel) * PANEL_TINT_SHARE).round() as u8;
+    Color32::from_rgba_unmultiplied(
+        share(r),
+        share(g),
+        share(b),
+        (PANEL_ALPHA * 255.0).round() as u8,
+    )
+}
+
 pub const BLACK: Color32 = Color32::BLACK;
 
 pub fn fill(painter: &Painter, rect: Rect, colour: Color32) {
@@ -210,6 +244,36 @@ pub fn text_field(painter: &Painter, field: TextField, text: &str, style: TextSt
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn shown_over(world: [u8; 3], fill: Color32) -> [f32; 3] {
+        let alpha = f32::from(fill.a()) / 255.0;
+        let [r, g, b, _] = fill.to_srgba_unmultiplied();
+        let mix = |world: u8, fill: u8| (1.0 - alpha) * f32::from(world) + alpha * f32::from(fill);
+        [mix(world[0], r), mix(world[1], g), mix(world[2], b)]
+    }
+
+    #[test]
+    fn the_panel_fill_is_the_measured_share_of_the_tint_at_the_measured_alpha() {
+        let fill = panel_fill(Color32::from_rgb(20, 250, 100));
+        assert_eq!(fill, Color32::from_rgba_unmultiplied(4, 54, 22, 154));
+        assert_eq!(panel_fill(Color32::BLACK).a(), 154);
+        assert_eq!(
+            panel_fill(Color32::WHITE).to_srgba_unmultiplied()[..3],
+            [55; 3]
+        );
+    }
+
+    #[test]
+    fn over_a_world_the_panel_shows_the_measured_blend_of_both() {
+        let tint = Color32::from_rgb(20, 250, 100);
+        let [r, g, b] = shown_over([100, 200, 0], panel_fill(tint));
+        let expected = |world: f32, tint: f32| {
+            (1.0 - PANEL_ALPHA) * world + PANEL_ALPHA * PANEL_TINT_SHARE * tint
+        };
+        assert!((r - expected(100.0, 20.0)).abs() < 1.0, "{r}");
+        assert!((g - expected(200.0, 250.0)).abs() < 1.0, "{g}");
+        assert!((b - expected(0.0, 100.0)).abs() < 1.0, "{b}");
+    }
 
     const TINT: Color32 = Color32::from_rgb(100, 200, 40);
 
