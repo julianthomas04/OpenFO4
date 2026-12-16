@@ -98,7 +98,7 @@ namespace InstallerTests.Pipeline
         }
 
         [Fact]
-        public void ARecordWithAFingerprintOfTheOlderFormatKeepsItsGroupsAndSaysThatTheCurrentFingerprintIsAdopted()
+        public void ARecordWithAFingerprintOfTheOlderFormatKeepsItsGroupsAndSaysThatTheGameFilesAreAssumedUnchanged()
         {
             var old = new GameInputs(Inputs.Language, new string('d', 64), GameFingerprint.LastWriteTimeFormat);
             AssetVersionMarker.Write(Marker, new InstalledAssets("1.0.0", AssetGroups.CurrentRevisions, old));
@@ -109,7 +109,7 @@ namespace InstallerTests.Pipeline
             Assert.True(decision.AdoptsFingerprint);
             Assert.Empty(decision.Plan.Reconverted);
             var lines = decision.Describe(AssetGroups.CurrentRevisions);
-            Assert.Equal("The install record's game file fingerprint is in an older format and could not be compared; the game files are assumed unchanged, and the current one is adopted.", lines[0]);
+            Assert.Equal("The install record's game file fingerprint is in an older format and could not be compared; the game files are assumed unchanged.", lines[0]);
             Assert.Equal("Asset groups of the install being updated (recorded by installer 1.0.0):", lines[1]);
             Assert.All(lines.Skip(2), line => Assert.Matches(@"^  [a-z-]+: kept \(revision \d+\)$", line));
         }
