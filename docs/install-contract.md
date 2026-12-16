@@ -56,28 +56,28 @@ an install started and no group has finished.
 The installer keeps a group when the marker's language matches the current
 language, its game-file fingerprint matches or is in the earlier format described
 below, and neither the group's revision nor a group it is built from requires
-conversion again. Otherwise it
-converts the group again, together with every group built from it. A different or
-missing language or fingerprint converts every group. A marker from before
-groups or game inputs were recorded, an unreadable one (a malformed line, a
-repeated id, a revision that is not a positive number, only one of the two game
-lines) and an empty one all count as no record, and every group is rebuilt. The engine does
-not read the marker.
+conversion again. Otherwise it converts the group again, together with every
+group built from it. A different or missing language, a missing fingerprint, or a
+different fingerprint of the current format converts every group. A marker from
+before groups or game inputs were recorded, an unreadable one (a malformed line,
+a repeated id, a revision that is not a positive number, only one of the two
+game lines) and an empty one all count as no record, and every group is rebuilt.
+The engine does not read the marker.
 
 The fingerprint is a SHA-256 over the path and size of `Fallout4.esm`, the
 `Fallout4 - *.ba2` archives in `Data` and the `*.bk2` videos directly in
-`Data/Video`. It does not use
-modification times, since the game platform may re-stamp files that did not change,
-and it does not read file contents, so a change that keeps a file's size is not
-detected. A `Game Files` line without the `2` is a fingerprint of the earlier
-format, which also hashed modification times and cannot be recomputed. A marker
-with such a line cannot be compared, so the installer assumes the game files are
-unchanged and keeps the groups the language and the revisions allow. It writes
-the fingerprint of the current format to the marker when it records a kept or a
-newly completed group. A `Game Files` line with a format number the installer does not know is
-unreadable, so the marker counts as no record and every group is converted. An
-installer that predates the format number reads a marker written by this one the
-same way, and converts every group.
+`Data/Video`. It does not use modification times, since the game platform may
+re-stamp files that did not change, and it does not read file contents, so a
+change that keeps a file's size is not detected. A `Game Files` line without the
+`2` is a fingerprint of the earlier format, which also hashed modification times
+and cannot be recomputed. A marker with such a line cannot be compared, so the
+installer assumes the game files are unchanged and keeps the groups the language
+and the revisions allow. It writes the fingerprint of the current format to the
+marker when it records a kept or a newly completed group. A `Game Files` line
+with a format number the installer does not know is unreadable, so the marker
+counts as no record and every group is converted. An installer that predates the
+format number reads a marker written by this one the same way, and converts
+every group.
 
 ## Finding the install
 
