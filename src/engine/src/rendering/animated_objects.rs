@@ -330,7 +330,7 @@ impl AnimatedObjectState {
             );
             reached_markers.push(MarkerReached {
                 key: self.refr.clone(),
-                name: marker.text.to_string(),
+                name: marker.text.clone(),
             });
             let reached = match marker.text.trim().to_ascii_lowercase().as_str() {
                 "opened" => Some(DoorState::Open),
