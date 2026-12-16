@@ -9,6 +9,8 @@ __pycache__/
 # AI
 .agents.local
 .claude
+.opencode
+opencode.json
 AGENTS.local.md
 CLAUDE.local.md
 
