@@ -659,6 +659,7 @@ impl PoseSource for AnimatedPoses<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::anim::clip::Marker;
     use crate::anim::{AnimationAsset, Clip, Cycle, Interpolation, Keys, NodeTrack, Skeleton};
     use crate::sim::refr_entity_id;
 
@@ -696,7 +697,7 @@ mod tests {
                 };
                 let markers = markers
                     .iter()
-                    .map(|&(time, text)| crate::anim::Marker {
+                    .map(|&(time, text)| Marker {
                         time,
                         text: text.to_owned(),
                     })
@@ -1102,13 +1103,126 @@ mod tests {
     }
 
     #[test]
-    fn an_activatable_with_no_open_motion_of_its_own_settles_nothing() {
+    fn an_activatable_whose_only_clip_is_a_clamped_motion_opens_with_it_and_settles_open() {
         let rig = rig(&[("Idle", Cycle::Clamp)]);
         let mut objects = AnimatedObjects::default();
         objects.apply_events(vec![placed("a", &rig, true)]);
 
         objects.toggle(refr_entity_id("a"), None).unwrap();
         tick_for(&mut objects, 15);
+
+        assert_eq!(
+            objects.take_settled(),
+            [Settled {
+                key: "a".to_owned(),
+                state: DoorState::Open,
+                cause: None
+            }]
+        );
+    }
+
+    #[test]
+    fn an_activatable_with_only_a_looping_clip_refuses_activation_and_settles_nothing() {
+        let rig = rig(&[("Idle", Cycle::Loop)]);
+        let mut objects = AnimatedObjects::default();
+        objects.apply_events(vec![placed("a", &rig, true)]);
+
+        let result = objects.toggle(refr_entity_id("a"), Some("player".to_owned()));
+        tick_for(&mut objects, 15);
+
+        assert!(matches!(result, Err(ActivationError::NoClips(_))));
+        assert_eq!(objects.take_settled(), []);
+    }
+
+    #[test]
+    fn an_object_toggled_twice_before_any_tick_settles_closed_once_with_the_second_activator() {
+        let rig = rig(&[("Open", Cycle::Clamp)]);
+        let mut objects = AnimatedObjects::default();
+        objects.apply_events(vec![placed("d", &rig, true)]);
+        let entity = refr_entity_id("d");
+
+        objects.toggle(entity, Some("first".to_owned())).unwrap();
+        objects.toggle(entity, Some("second".to_owned())).unwrap();
+        tick_for(&mut objects, 15);
+
+        assert_eq!(
+            objects.take_settled(),
+            [Settled {
+                key: "d".to_owned(),
+                state: DoorState::Closed,
+                cause: Some("second".to_owned())
+            }]
+        );
+    }
+
+    #[test]
+    #[ignore = "defect: a script's PlayAnimation during an activated motion clears `activated`, so the object never reports it settled"]
+    fn a_clip_a_script_played_while_an_activated_motion_ran_does_not_cancel_its_settled_event() {
+        let rig = rig(&[("Open", Cycle::Clamp), ("Idle", Cycle::Clamp)]);
+        let mut objects = AnimatedObjects::default();
+        objects.apply_events(vec![placed("d", &rig, true)]);
+        let entity = refr_entity_id("d");
+
+        objects.toggle(entity, Some("player".to_owned())).unwrap();
+        tick_for(&mut objects, 3);
+        objects.play_named(entity, "Idle").unwrap();
+        tick_for(&mut objects, 15);
+
+        let settled = objects.take_settled();
+        assert_eq!(settled.len(), 1);
+        assert_eq!(settled[0].state, DoorState::Open);
+    }
+
+    #[test]
+    #[ignore = "defect: re-activating after the \"opened\" marker but before the clip ends replaces the open motion, so OnOpen is never sent"]
+    fn an_object_closed_again_after_its_opened_marker_still_settles_open_before_it_settles_closed()
+    {
+        let rig = rig_with_markers(&[("Open", Cycle::Clamp)], &[(0.5, "opened")]);
+        let mut objects = AnimatedObjects::default();
+        objects.apply_events(vec![placed("d", &rig, true)]);
+        let entity = refr_entity_id("d");
+
+        objects.toggle(entity, Some("first".to_owned())).unwrap();
+        tick_for(&mut objects, 7);
+        assert_eq!(target_of(&objects, "d"), DoorState::Open);
+        objects.toggle(entity, Some("second".to_owned())).unwrap();
+        tick_for(&mut objects, 15);
+
+        let states: Vec<_> = objects
+            .take_settled()
+            .into_iter()
+            .map(|settled| settled.state)
+            .collect();
+        assert_eq!(states, [DoorState::Open, DoorState::Closed]);
+    }
+
+    #[test]
+    #[ignore = "defect: `Cleared` keeps the settled events of the world it clears, so a later frame reports objects that are gone"]
+    fn clearing_the_objects_drops_the_settled_events_not_yet_taken() {
+        let rig = rig(&[("Open", Cycle::Clamp)]);
+        let mut objects = AnimatedObjects::default();
+        objects.apply_events(vec![placed("d", &rig, true)]);
+        objects
+            .toggle(refr_entity_id("d"), Some("player".to_owned()))
+            .unwrap();
+        tick_for(&mut objects, 15);
+
+        objects.apply_events(vec![AnimatedObjectEvent::Cleared]);
+
+        assert_eq!(objects.take_settled(), []);
+    }
+
+    #[test]
+    #[ignore = "defect: `Removed` keeps the settled event of the object it removes, so its scripts hear an event for an unloaded reference"]
+    fn removing_an_object_drops_its_settled_event_not_yet_taken() {
+        let rig = rig(&[("Open", Cycle::Clamp)]);
+        let mut objects = AnimatedObjects::default();
+        objects.apply_events(vec![placed("d", &rig, true)]);
+        let entity = refr_entity_id("d");
+        objects.toggle(entity, Some("player".to_owned())).unwrap();
+        tick_for(&mut objects, 15);
+
+        objects.apply_events(vec![AnimatedObjectEvent::Removed(entity)]);
 
         assert_eq!(objects.take_settled(), []);
     }

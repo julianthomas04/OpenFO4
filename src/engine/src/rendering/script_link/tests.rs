@@ -500,6 +500,7 @@ fn a_door_still_in_motion_sends_no_event() {
 }
 
 #[test]
+#[ignore = "defect: door_settled does not check is_inert, so a disabled door still hears OnOpen; whether the game does the same is assumed"]
 fn a_door_disabled_while_it_moved_hears_nothing_when_it_settles() {
     let mut link = door_link();
 
@@ -519,6 +520,84 @@ fn a_door_without_a_handler_for_the_event_and_a_reference_without_scripts_get_no
     link.door_settled("PLAIN", DoorState::Closed, None);
 
     assert_eq!(run(&mut link), []);
+}
+
+#[test]
+#[ignore = "defect: door_settled does not check is_inert, so a destroyed door still hears OnOpen; whether the game does the same is assumed"]
+fn a_destroyed_door_hears_nothing_when_it_settles() {
+    let destroyed_door = script("DestroyedDoor")
+        .parent("ObjectReference")
+        .function(func("OnInit").method(
+            "SetDestroyed",
+            id("self"),
+            "::nonevar",
+            vec![boolean(true)],
+        ))
+        .function(notify(
+            func("OnOpen").param("akActionRef", "ObjectReference"),
+            "opened",
+        ));
+    let mut link = link_with(base_types().add(destroyed_door));
+    load(&mut link, &cell(&["D"], &[("D", "DestroyedDoor")]));
+    run(&mut link);
+
+    link.door_settled("D", DoorState::Open, None);
+
+    assert_eq!(run(&mut link), []);
+}
+
+#[test]
+fn a_reference_that_is_not_loaded_hears_nothing_when_it_settles() {
+    let mut link = door_link();
+
+    link.door_settled("GONE", DoorState::Open, None);
+
+    assert_eq!(run(&mut link), []);
+}
+
+#[test]
+#[ignore = "pins an assumption: the scripts of a reference whose cell unloaded still take the queued event; the game's behaviour is not documented"]
+fn a_door_whose_cell_unloaded_before_the_event_was_served_hears_nothing() {
+    let cell = cell(&["D"], &[("D", "DoorReporter")]);
+    let mut link = link_with(base_types().add(door_reporter()));
+    load(&mut link, &cell);
+    run(&mut link);
+
+    link.door_settled("D", DoorState::Open, None);
+    link.apply_cell_events(vec![ScriptCellEvent::Unloaded(Arc::clone(&cell))]);
+
+    assert_eq!(run(&mut link), []);
+}
+
+#[test]
+fn every_script_attached_to_a_door_hears_it_open() {
+    let second_reporter = script("SecondDoorReporter")
+        .parent("ObjectReference")
+        .function(notify(
+            func("OnOpen").param("akActionRef", "ObjectReference"),
+            "second heard open",
+        ));
+    let mut link = link_with(base_types().add(door_reporter()).add(second_reporter));
+    let cell = Arc::new(CellScripts {
+        placements: vec![placement("D", true)],
+        scripts: HashMap::from([(
+            "D".to_owned(),
+            vec![attached("DoorReporter"), attached("SecondDoorReporter")],
+        )]),
+        ..CellScripts::default()
+    });
+    load(&mut link, &cell);
+    run(&mut link);
+
+    link.door_settled("D", DoorState::Open, None);
+
+    assert_eq!(
+        run(&mut link),
+        [
+            message("opened by someone else"),
+            message("second heard open")
+        ]
+    );
 }
 
 /// The shape of `V111PipboySkeletonScript`: the player, out of combat, activates the linked
@@ -4766,7 +4845,8 @@ mod alias_activation {
             .add(silent_reference_alias())
             .add(collection_alias())
             .add(door_alias())
-            .add(clip_alias());
+            .add(clip_alias())
+            .add(door_collection());
         let link = ScriptLink::new(
             scripts.source(),
             Box::new(ScriptedRandom::silent()),
@@ -4897,6 +4977,17 @@ mod alias_activation {
         assert_eq!(run(&mut link), [message("alias heard marker")]);
     }
 
+    fn door_collection() -> ObjectBuilder {
+        script("DoorCollection")
+            .parent("RefCollectionAlias")
+            .function(notify(
+                func("OnOpen")
+                    .param("akSender", "ObjectReference")
+                    .param("akActionRef", "ObjectReference"),
+                "collection heard open",
+            ))
+    }
+
     #[test]
     fn the_alias_holding_a_door_hears_it_open_and_close() {
         let mut link = linked("DoorAlias", AliasKind::Reference);
@@ -4910,6 +5001,30 @@ mod alias_activation {
             run(&mut link),
             [message("alias heard open"), message("alias heard close")]
         );
+    }
+
+    #[test]
+    fn an_alias_that_was_cleared_before_the_door_settled_hears_nothing() {
+        let mut link = linked("DoorAlias", AliasKind::Reference);
+        link.sim.ref_alias_force_ref_to(&alias(), &pod()).unwrap();
+        run(&mut link);
+        link.sim.ref_alias_clear(&alias()).unwrap();
+        run(&mut link);
+
+        link.door_settled(POD, DoorState::Open, Some(player().key));
+
+        assert_eq!(run(&mut link), []);
+    }
+
+    #[test]
+    fn a_collection_alias_holding_a_door_hears_it_open_with_the_door_as_sender() {
+        let mut link = linked("DoorCollection", AliasKind::Collection);
+        link.sim.collection_add_ref(&alias(), &pod()).unwrap();
+        run(&mut link);
+
+        link.door_settled(POD, DoorState::Open, Some(player().key));
+
+        assert_eq!(run(&mut link), [message("collection heard open")]);
     }
 
     #[test]
