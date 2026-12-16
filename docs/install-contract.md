@@ -68,9 +68,13 @@ modification times, since the game platform may re-stamp files that did not chan
 and it does not read file contents, so a change that keeps a file's size is not
 detected. A `Game Files` line without the `2` is a fingerprint of the earlier
 format, which also hashed modification times and cannot be recomputed. A marker
-with such a line cannot be compared; the installer keeps its groups, provided the
-language matches, logs that it adopted the current fingerprint, and writes it in
-the new format.
+with such a line cannot be compared, so the installer assumes the game files are
+unchanged: it keeps the groups, provided the language matches and their revisions
+do, logs that it adopted the fingerprint of the current format, and writes that
+one. A `Game Files` line with a format number the installer does not know is
+unreadable, so the marker counts as no record and every group is converted. An
+installer that predates the format number reads a marker written by this one the
+same way, and converts every group.
 
 ## Finding the install
 
