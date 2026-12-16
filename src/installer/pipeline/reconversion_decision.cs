@@ -82,7 +82,7 @@ namespace AssetConverter.Pipeline
             else
             {
                 if (AdoptsFingerprint)
-                    lines.Add("The install record's game file fingerprint is in an older format and could not be compared; the current one is adopted.");
+                    lines.Add("The install record's game file fingerprint is in an older format and could not be compared; the game files are assumed unchanged, and the current one is adopted.");
                 lines.Add($"Asset groups of the install being updated (recorded by installer {Installed.Version}):");
             }
             lines.AddRange(AssetGroups.All.Select(group => $"  {AssetGroups.Id(group)}: {Verdict(group, current[group])}"));
