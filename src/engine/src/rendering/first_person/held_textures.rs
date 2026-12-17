@@ -14,6 +14,7 @@ use crate::rendering::texture_streaming::view_binding::ViewBinding;
 #[derive(Debug, Default)]
 pub struct HeldTextures {
     first_show: FirstShowGate,
+    overdue_reported: bool,
 }
 
 impl HeldTextures {
@@ -33,7 +34,9 @@ impl HeldTextures {
         match self.first_show.admission(readiness, now) {
             FirstShow::Admit => true,
             FirstShow::Wait => false,
+            FirstShow::Overdue if self.overdue_reported => false,
             FirstShow::Overdue => {
+                self.overdue_reported = true;
                 let waiting = unready_textures(residency, binding, handles.iter().copied());
                 residency.report_broken(BrokenAsset::HeldWeaponTexturesOverdue {
                     waited: self.first_show.waited(),
@@ -178,6 +181,15 @@ mod tests {
         rig.wait_for(LAST_STEP_BEFORE_DEADLINE);
 
         assert_eq!(rig.residency.take_broken(), Vec::new());
+    }
+
+    #[test]
+    fn an_overdue_weapon_is_reported_once_however_long_it_keeps_waiting() {
+        let mut rig = Rig::new();
+
+        rig.wait_for(TEXTURE_READY_DEADLINE + MAX_WAIT_STEP * 4);
+
+        assert_eq!(rig.residency.take_broken().len(), 1);
     }
 
     #[test]
