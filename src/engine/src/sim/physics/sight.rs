@@ -197,6 +197,37 @@ mod tests {
     }
 
     #[test]
+    fn the_centre_is_taken_between_all_colliders_a_reference_has_in_the_world() {
+        let mut batch = ground_batch();
+        batch.objects.push(pinned_group(
+            POD_PATH,
+            vec![
+                placement(POD, Vec3::new(110.0, 5.0, -102.0)),
+                placement(POD, Vec3::new(110.0, 5.0, -98.0)),
+            ],
+        ));
+        batch.objects.push(object_group(
+            WALL_PATH,
+            vec![placement(WALL, Vec3::new(105.0, 5.0, -100.0))],
+            false,
+            None,
+        ));
+        let baked = bake(
+            &batch,
+            &[
+                (POD_PATH, vec![box_shape(0.5)]),
+                (WALL_PATH, vec![box_shape(0.2)]),
+            ],
+        );
+        let mut context = wake_context();
+        context.add_cell(GROUND_CELL, &batch, Some(&baked));
+        context.set_physics_center(GROUND_CELL, 2);
+        run_ticks(&mut context, 1);
+
+        assert_eq!(context.sees_reference(EYE, POD), Some(false));
+    }
+
+    #[test]
     fn a_reference_buried_in_a_wall_is_hidden() {
         let wall = [(WALL, Vec3::new(110.0, 5.0, -100.0), 3.0)];
 
