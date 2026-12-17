@@ -120,6 +120,13 @@ namespace AssetConverter
             (loader, context, conn, transaction) => loader.ProcessActorValuesAsync(context.File, conn, transaction),
             CountWork: (_, file, _) => CountGroup(ActorValues(file)));
 
+        private static readonly string[] QuestTables =
+        [
+            "quests", "quest_text_globals", "quest_stages", "quest_log_entries", "quest_log_entry_conditions", "quest_objectives",
+            "quest_objective_targets", "quest_objective_target_conditions", "quest_aliases", "quest_alias_forms", "quest_alias_linked_aliases",
+            "quest_alias_conditions", "quest_dialogue_conditions", "quest_event_conditions",
+        ];
+
         // Record groups with no dependencies on each other: the full import
         // runs them concurrently, a partial reload runs the selected ones in turn.
         internal static readonly IReadOnlyList<RecordJob> RecordJobs =
@@ -146,10 +153,10 @@ namespace AssetConverter
         Job<IStaticCollectionGetter>("SCOL", ["static_collections"], f => f.StaticCollections, _ => new StaticCollectionProcessor()),
         Job<IFactionGetter>("FACT", ["factions"], f => f.Factions, _ => new FactionProcessor()),
         Job<IEncounterZoneGetter>("ECZN", ["encounter_zones"], f => f.EncounterZones, _ => new EncounterZoneProcessor()),
-        Job<ILocationGetter>("LCTN", ["locations"], f => f.Locations, _ => new LocationProcessor()),
+        Job<ILocationGetter>("LCTN", ["locations", "location_ref_entries"], f => f.Locations, _ => new LocationProcessor()),
         Job<IFormListGetter>("FLST", ["form_lists"], f => f.FormLists, _ => new FormListProcessor()),
         Job<IAObjectModificationGetter>("OMOD", ["object_modifications"], f => f.EnumerateMajorRecords<IAObjectModificationGetter>(), _ => new ObjectModificationProcessor()),
-        Job<IQuestGetter>("QUST", ["quests"], f => f.Quests, _ => new QuestProcessor()),
+        Job<IQuestGetter>("QUST", QuestTables, f => f.Quests, _ => new QuestProcessor()),
         Job<IMagicEffectGetter>("MGEF", ["magic_effects"], f => f.MagicEffects, _ => new MagicEffectProcessor()),
         Job<ISpellGetter>("SPEL", ["spells"], f => f.Spells, _ => new SpellProcessor()),
         PerkJob,
@@ -217,7 +224,7 @@ namespace AssetConverter
         Simple<IDefaultObjectGetter>("DOBJ", "default_objects", f => f.DefaultObjects),
         Simple<IDialogBranchGetter>("DLBR", "dialog_branches", f => f.EnumerateMajorRecords<IDialogBranchGetter>()),
         Simple<IDialogResponsesGetter>("INFO", "dialog_responseses", f => f.EnumerateMajorRecords<IDialogResponsesGetter>()),
-        Simple<IDialogTopicGetter>("DIAL", "dialog_topics", f => f.EnumerateMajorRecords<IDialogTopicGetter>()),
+        Job<IDialogTopicGetter>("DIAL", ["dialog_topics", "topic_infos"], f => f.EnumerateMajorRecords<IDialogTopicGetter>(), _ => new DialogTopicProcessor()),
         Simple<IDialogViewGetter>("DLVW", "dialog_views", f => f.DialogViews),
         Simple<IDualCastDataGetter>("DUAL", "dual_cast_datas", f => f.EnumerateMajorRecords<IDualCastDataGetter>()),
         Simple<IEffectShaderGetter>("EFSH", "effect_shaders", f => f.EffectShaders),
@@ -243,19 +250,20 @@ namespace AssetConverter
         Simple<IReferenceGroupGetter>("RFGP", "reference_groups", f => f.ReferenceGroups),
         Simple<IReverbParametersGetter>("REVB", "reverb_parameterses", f => f.EnumerateMajorRecords<IReverbParametersGetter>()),
         Simple<ISceneCollectionGetter>("STSC", "scene_collections", f => f.SceneCollections),
-        Simple<ISceneGetter>("SCEN", "scenes", f => f.EnumerateMajorRecords<ISceneGetter>()),
+        Job<ISceneGetter>("SCEN", ["scenes"], f => f.EnumerateMajorRecords<ISceneGetter>(), _ => new SceneProcessor()),
         Job<IShaderParticleGeometryGetter>("SPGD", ["shader_particle_geometries"], f => f.ShaderParticleGeometries, l => new ShaderParticleGeometryProcessor(l._materialsRoot)),
         Simple<ISoundKeywordMappingGetter>("SKMA", "sound_keyword_mappings", f => f.SoundKeywordMappings),
         Simple<ISoundMarkerGetter>("SOUN", "sound_markers", f => f.SoundMarkers),
         Job<ITransformGetter>("TRNS", ["transforms"], f => f.Transforms, _ => new TransformProcessor()),
         Simple<IZoomGetter>("ZOOM", "zooms", f => f.Zooms),
         Simple<IADamageTypeGetter>("DMGT", "damage_types", f => f.EnumerateMajorRecords<IADamageTypeGetter>()),
-        Simple<IAStoryManagerNodeGetter>("SMBN", "story_manager_nodes", f => f.EnumerateMajorRecords<IAStoryManagerNodeGetter>()),
+        StoryManagerJob(),
         NavMeshJob(),
         CellPlacesJob(),
         LocationMusicJob(),
         WorldspaceMusicJob(),
         RegionMusicJob(),
+        PlacedLocationRefTypesJob(),
         ];
 
         internal static readonly RecordJob WorldspaceJob = new(["worldspaces", "map_markers"], ["WRLD"],

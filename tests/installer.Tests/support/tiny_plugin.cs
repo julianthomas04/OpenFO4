@@ -312,6 +312,16 @@ namespace InstallerTests
             return record;
         }
 
+        /// <summary>A trap-kind ref: it names a hazard where an object ref names a base.</summary>
+        public PlacedHazard PlaceHazardInExterior(string editorId, Action<PlacedHazard>? configure = null)
+        {
+            var record = new PlacedHazard(_mod) { EditorID = editorId };
+            configure?.Invoke(record);
+            _exterior.Temporary.Add(record);
+            Register(editorId, record.FormKey);
+            return record;
+        }
+
         /// <summary>A ref whose form key exists but which carries no base object (the loader must skip it).</summary>
         public PlacedObject PlaceBaselessInExterior(string editorId)
         {
@@ -456,6 +466,87 @@ namespace InstallerTests
         {
             var record = _mod.Locations.AddNew(editorId);
             configure(record);
+            Register(editorId, record.FormKey);
+            return record;
+        }
+
+        public Quest AddQuest(string editorId, Action<Quest> configure)
+        {
+            var record = _mod.Quests.AddNew(editorId);
+            configure(record);
+            Register(editorId, record.FormKey);
+            return record;
+        }
+
+        public Scene AddScene(Quest owner, string editorId, Action<Scene>? configure = null)
+        {
+            var record = new Scene(_mod) { EditorID = editorId };
+            configure?.Invoke(record);
+            owner.Scenes.Add(record);
+            Register(editorId, record.FormKey);
+            return record;
+        }
+
+        public DialogTopic AddDialogTopic(Quest owner, string editorId, Action<DialogTopic>? configure = null)
+        {
+            var record = new DialogTopic(_mod) { EditorID = editorId };
+            configure?.Invoke(record);
+            owner.DialogTopics.Add(record);
+            Register(editorId, record.FormKey);
+            return record;
+        }
+
+        public DialogResponses AddDialogResponses(DialogTopic owner, string editorId)
+        {
+            var record = new DialogResponses(_mod) { EditorID = editorId };
+            owner.Responses.Add(record);
+            Register(editorId, record.FormKey);
+            return record;
+        }
+
+        public Package AddPackage(string editorId, Action<Package> configure)
+        {
+            var record = _mod.Packages.AddNew(editorId);
+            configure(record);
+            Register(editorId, record.FormKey);
+            return record;
+        }
+
+        public StoryManagerEventNode AddStoryEventNode(string editorId, Action<StoryManagerEventNode> configure)
+        {
+            var record = _mod.StoryManagerEventNodes.AddNew(editorId);
+            configure(record);
+            Register(editorId, record.FormKey);
+            return record;
+        }
+
+        public StoryManagerBranchNode AddStoryBranchNode(string editorId, Action<StoryManagerBranchNode> configure)
+        {
+            var record = _mod.StoryManagerBranchNodes.AddNew(editorId);
+            configure(record);
+            Register(editorId, record.FormKey);
+            return record;
+        }
+
+        public StoryManagerQuestNode AddStoryQuestNode(string editorId, Action<StoryManagerQuestNode> configure)
+        {
+            var record = _mod.StoryManagerQuestNodes.AddNew(editorId);
+            configure(record);
+            Register(editorId, record.FormKey);
+            return record;
+        }
+
+        public Message AddMessage(string editorId, Action<Message> configure)
+        {
+            var record = _mod.Messages.AddNew(editorId);
+            configure(record);
+            Register(editorId, record.FormKey);
+            return record;
+        }
+
+        public LocationReferenceType AddLocationReferenceType(string editorId)
+        {
+            var record = _mod.LocationReferenceTypes.AddNew(editorId);
             Register(editorId, record.FormKey);
             return record;
         }

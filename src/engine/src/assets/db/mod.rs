@@ -31,12 +31,15 @@ pub mod navigation_meshes;
 pub mod npc_factions;
 pub mod perks;
 pub mod placed_objects;
+pub mod quest_world;
+pub mod quests;
 mod rows;
 pub mod schema;
 pub mod sound_catalog;
 pub mod special_attributes;
 pub mod static_collections;
 pub mod statics;
+pub mod story_manager;
 pub mod teleports;
 #[cfg(test)]
 pub(crate) mod test_support;
@@ -149,6 +152,38 @@ impl DbClient {
             return Ok(None);
         }
         load_screens::LoadScreenCatalog::from_connection(&self.conn, self.schema).map(Some)
+    }
+
+    /// The quests with their aliases and the location reference data, or `None` for a database
+    /// converted before the installer exported them; errors when a row is malformed.
+    #[instrument(skip(self))]
+    pub fn get_quest_catalog(&self) -> anyhow::Result<Option<quests::QuestCatalog>> {
+        if !self.schema.quest_tables_present {
+            return Ok(None);
+        }
+        quests::QuestCatalog::from_connection(&self.conn, self.schema).map(Some)
+    }
+
+    /// The Story Manager tree, or `None` for a database converted before the installer exported
+    /// it; errors when a row is malformed.
+    #[instrument(skip(self))]
+    pub fn get_story_manager_tree(
+        &self,
+    ) -> anyhow::Result<Option<story_manager::StoryManagerTree>> {
+        if !self.schema.story_manager_tables_present {
+            return Ok(None);
+        }
+        story_manager::StoryManagerTree::from_connection(&self.conn).map(Some)
+    }
+
+    /// The references, cells, locations and NPC bases quest fills read, or `None` for a database
+    /// without the quest tables; errors when a row is malformed.
+    #[instrument(skip(self))]
+    pub fn get_quest_world(&self) -> anyhow::Result<Option<quest_world::QuestWorldRows>> {
+        if !self.schema.quest_tables_present {
+            return Ok(None);
+        }
+        quest_world::QuestWorldRows::from_connection(&self.conn, self.schema).map(Some)
     }
 
     /// The ambient music tables; errors when the installer has not extracted them.
@@ -674,6 +709,18 @@ impl DbClient {
     #[instrument(skip(self))]
     pub fn get_global(&self, editor_id: &str) -> anyhow::Result<Option<f32>> {
         Ok(globals::get_global(editor_id, &self.conn)?)
+    }
+
+    /// Every global with its start value, independent of the catalogs that compare against them.
+    #[instrument(skip(self))]
+    pub fn get_globals(&self) -> anyhow::Result<globals::GlobalTable> {
+        globals::load_global_table(&self.conn, self.schema)
+    }
+
+    /// Every placed actor (ACHR) with its base.
+    #[instrument(skip(self))]
+    pub fn get_placed_actors(&self) -> anyhow::Result<Vec<placed_objects::PlacedActor>> {
+        placed_objects::PlacedActor::get_all(&self.conn)
     }
 
     /// `Ok(None)` when the database has no game setting with this editor id.

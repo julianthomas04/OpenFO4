@@ -14,6 +14,7 @@ use glam::{Quat, Vec2, Vec3};
 use super::bake::BakedCellColliders;
 use super::collision::CellColliderBatch;
 use super::pipboy::PipBoyAction;
+use super::quests::QuestCommand;
 use super::ragdoll_tuning::RagdollSettings;
 use super::{CellGrid, EntityId};
 use crate::weather::WeatherId;
@@ -95,6 +96,8 @@ pub enum SimCommand {
     /// A change to the weather cycle; the sim rejects an invalid one with a warning and leaves
     /// the cycle as it was.
     SetWeather(WeatherEdit),
+    /// A change to a quest; the sim logs a refusal and leaves the quests as they were.
+    Quest(QuestCommand),
     /// Start carrying this loose body in front of the camera. A refusal is kept for
     /// `SimWorld::take_grab_refusal`.
     GrabBody { entity: EntityId },

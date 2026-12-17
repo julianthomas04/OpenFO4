@@ -1,5 +1,6 @@
 //! The state a condition reads: the context trait, the new-game context and the world clock.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::hash::BuildHasher;
 
@@ -42,7 +43,9 @@ pub trait ConditionContext {
     fn quest_running(&self, quest: &str) -> bool;
     fn quest_stage(&self, quest: &str) -> i32;
     fn stage_done(&self, quest: &str, stage: i32) -> bool;
-    fn vm_quest_variable(&self, quest: &str, variable: &str) -> f32;
+    /// `GetVMQuestVariable`: `None` where the context cannot answer, which leaves the condition
+    /// not passed rather than guessed.
+    fn vm_quest_variable(&self, quest: &str, variable: &str) -> Option<f32>;
     fn is_first_person(&self) -> bool;
     fn has_silent_running_perk(&self) -> bool;
     /// Whether the player is in an interior cell; `None` where the context does not know, which
@@ -66,11 +69,89 @@ pub trait ConditionContext {
     fn in_current_location(&self, _location: &str) -> Option<bool> {
         None
     }
+    /// `GetVMScriptVariable`: `variable` of the script `script` on `reference`; `None` where unknown.
+    fn vm_script_variable(&self, _reference: &str, _script: &str, _variable: &str) -> Option<f32> {
+        None
+    }
     /// Whether the quest is completed; `None` where the context has no quest state.
     fn quest_completed(&self, _quest: &str) -> Option<bool> {
         None
     }
+
+    // What a condition asks about the reference or location it runs on. Each answers `None`
+    // where the context does not know, which leaves the condition unanswered rather than guessed.
+
+    /// The base form the reference places.
+    fn reference_base(&self, _reference: &str) -> Option<Cow<'_, str>> {
+        None
+    }
+    /// Whether the reference stands for this location reference type.
+    fn reference_has_ref_type(&self, _reference: &str, _ref_type: &str) -> Option<bool> {
+        None
+    }
+    /// Whether the reference links to `target`, through the link with `keyword` (`None` for the
+    /// link without a keyword).
+    fn reference_linked_to(
+        &self,
+        _reference: &str,
+        _target: &str,
+        _keyword: Option<&str>,
+    ) -> Option<bool> {
+        None
+    }
+    fn reference_dead(&self, _reference: &str) -> Option<bool> {
+        None
+    }
+    fn reference_has_keyword(&self, _reference: &str, _keyword: &str) -> Option<bool> {
+        None
+    }
+    /// Whether the reference's current location is this location or one of its descendants.
+    fn reference_in_location(&self, _reference: &str, _location: &str) -> Option<bool> {
+        None
+    }
+    fn reference_in_cell(&self, _reference: &str, _cell: &str) -> Option<bool> {
+        None
+    }
+    /// For a reference that is no actor: `Some(false)` where the context knows that.
+    fn actor_in_faction(&self, _reference: &str, _faction: &str) -> Option<bool> {
+        None
+    }
+    fn actor_has_voice_type(&self, _reference: &str, _voice_type: &str) -> Option<bool> {
+        None
+    }
+    fn actor_is_race(&self, _reference: &str, _race: &str) -> Option<bool> {
+        None
+    }
+    fn actor_is_female(&self, _reference: &str) -> Option<bool> {
+        None
+    }
+    fn location_has_keyword(&self, _location: &str, _keyword: &str) -> Option<bool> {
+        None
+    }
+    /// Whether the location the reference is in now has the keyword.
+    fn reference_location_has_keyword(&self, _reference: &str, _keyword: &str) -> Option<bool> {
+        None
+    }
+    /// Whether the base form (an item an event carries) has the keyword. Needs a table of the
+    /// keywords of the item records (`WEAP`, `ARMO`, `ALCH`, `AMMO`, `MISC`...), which no context
+    /// holds yet.
+    fn form_has_keyword(&self, _form: &str, _keyword: &str) -> Option<bool> {
+        None
+    }
+    /// Whether a reference of this type stands in the location.
+    fn location_has_ref_type(&self, _location: &str, _ref_type: &str) -> Option<bool> {
+        None
+    }
+    /// The entries of a form list; `None` for a form that is no known form list.
+    fn form_list(&self, _form: &str) -> Option<&[String]> {
+        None
+    }
 }
+
+/// The player's reference.
+pub const PLAYER_REF: &str = "000014:Fallout4.esm";
+/// The player's base record.
+pub const PLAYER_BASE: &str = "000007:Fallout4.esm";
 
 #[derive(Debug, Clone)]
 pub struct GlobalEntry {
@@ -180,8 +261,8 @@ impl ConditionContext for FreshWorldContext {
         false
     }
 
-    fn vm_quest_variable(&self, _quest: &str, _variable: &str) -> f32 {
-        0.0
+    fn vm_quest_variable(&self, _quest: &str, _variable: &str) -> Option<f32> {
+        Some(0.0)
     }
 
     fn is_first_person(&self) -> bool {

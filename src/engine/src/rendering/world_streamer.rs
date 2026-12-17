@@ -88,7 +88,7 @@ use crate::sim::collision::{
 };
 use crate::sim::collision_box::CollisionBox;
 use crate::sim::pipboy::ItemKind;
-use crate::sim::{EntityId, SimCommand, refr_entity_id};
+use crate::sim::{EntityId, PlayerPlace, SimCommand, refr_entity_id};
 use crate::utils::{drop_off_thread, warn_once};
 use crate::water_world::{LoadedCell, VolumeShapes};
 use one_shot::OneShot;
@@ -4046,6 +4046,15 @@ impl WorldStreamer {
     /// and the point in Bethesda units.
     pub(crate) fn music_place(&self, eye: Vec3) -> PlaceSnapshot {
         Self::place_snapshot(&self.worldspace, self.interior_cell.as_deref(), eye)
+    }
+
+    /// Where the player is for the quests: the worldspace or loaded interior and the grid cell.
+    pub(crate) fn player_place(&self, eye: Vec3) -> PlayerPlace {
+        PlayerPlace {
+            worldspace: self.worldspace.clone(),
+            interior_cell: self.interior_cell.clone(),
+            grid: Self::camera_to_grid(eye),
+        }
     }
 
     fn place_snapshot(worldspace: &str, interior_cell: Option<&str>, eye: Vec3) -> PlaceSnapshot {

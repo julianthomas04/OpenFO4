@@ -304,11 +304,302 @@ CREATE TABLE IF NOT EXISTS quests (
     form_key TEXT PRIMARY KEY REFERENCES records(form_key),
     editor_id TEXT,
     name TEXT,
-    priority INTEGER DEFAULT 0,
-    quest_type TEXT,
-    flags TEXT,                         -- JSON
-    conditions TEXT                     -- JSON
+    priority INTEGER NOT NULL,          -- DNAM priority
+    quest_type TEXT,                    -- DNAM type name: None, MainQuest, BrotherhoodOfSteel, Institute, Minutemen, Railroad, Misc, SideQuests, DLC01..DLC07
+    flags INTEGER NOT NULL,             -- raw DNAM flags: 1 start game enabled, 2 completed, 4 add idle topic to hello, 8 allow repeated stages, 0x10 starts enabled, 0x20 displays in HUD, 0x40 failed, 0x80 stage wait, 0x100 run once, 0x200 exclude from dialogue export, 0x400 warn on alias fill failure, 0x800 active, 0x1000 repeats conditions, 0x2000 keep instance, 0x4000 want dormant, 0x8000 has dialogue data
+    event TEXT,                         -- ENAM, the four-character story event type; NULL when the quest has none
+    quest_group TEXT                    -- GNAM, a keyword (Mutagen: QuestGroup); NULL when the quest has none
 );
+
+CREATE TABLE IF NOT EXISTS quest_text_globals (
+    quest TEXT NOT NULL REFERENCES quests(form_key),
+    ord INTEGER NOT NULL,
+    global TEXT NOT NULL,               -- QTGL: global whose value the quest's text tokens read
+    PRIMARY KEY (quest, ord)
+);
+
+CREATE TABLE IF NOT EXISTS quest_stages (
+    quest TEXT NOT NULL REFERENCES quests(form_key),
+    stage INTEGER NOT NULL,             -- the stage index
+    flags INTEGER NOT NULL,             -- raw stage flags: 2 run on start (startup stage), 4 run on stop (shutdown stage), 8 keep instance data from here on
+    PRIMARY KEY (quest, stage)
+);
+
+CREATE TABLE IF NOT EXISTS quest_log_entries (
+    id INTEGER PRIMARY KEY,
+    quest TEXT NOT NULL REFERENCES quests(form_key),
+    stage INTEGER NOT NULL,
+    entry_index INTEGER NOT NULL,       -- 0-based position among the log entries of the stage, in record order
+    flags INTEGER NOT NULL,             -- raw log entry flags (0 when the entry has none): 1 complete quest, 2 fail quest
+    text TEXT,                          -- CNAM, NULL when the entry has no text
+    next_quest TEXT,                    -- NULL when the entry names no next quest
+    UNIQUE (quest, stage, entry_index)
+);
+
+CREATE TABLE IF NOT EXISTS quest_objectives (
+    quest TEXT NOT NULL REFERENCES quests(form_key),
+    objective INTEGER NOT NULL,         -- the objective index
+    flags INTEGER NOT NULL,             -- raw objective flags (0 when the objective has none): 1 or with previous, 2 no stats tracking
+    text TEXT,                          -- NNAM, NULL when the objective has no text
+    PRIMARY KEY (quest, objective)
+);
+
+CREATE TABLE IF NOT EXISTS quest_objective_targets (
+    id INTEGER PRIMARY KEY,
+    quest TEXT NOT NULL REFERENCES quests(form_key),
+    objective INTEGER NOT NULL,
+    ord INTEGER NOT NULL,               -- 0-based position among the targets of the objective
+    alias INTEGER NOT NULL,             -- alias id the target points at
+    flags INTEGER NOT NULL,             -- raw target flags: 1 compass marker ignores locks, 2 hostile, 4 use straight line pathing
+    keyword TEXT,                       -- NULL when the target names no keyword
+    UNIQUE (quest, objective, ord)
+);
+
+-- One row per alias. fill_type names the one fill shape the alias carries:
+--   forced (ALFR), unique_actor (ALUA), location_alias_ref (ALFA: a reference alias finds a reference of ref_type in a location alias),
+--   specific_location, alias_location (a location alias takes the location of a reference alias, narrowed by a keyword),
+--   near_alias (ALNT is its type), from_event, create (ALCA, ALCL), external, conditions (no shape, only fill conditions),
+--   none (no shape and no conditions).
+-- location_alias holds the alias id named by location_alias_ref and by alias_location; the columns of every other shape stay NULL.
+-- kind is reference, location or collection. A collection alias is a reference alias that the data marks as a collection: it is one row,
+-- with the fill of its reference alias block, and max_initial_fill is the count of its marker.
+CREATE TABLE IF NOT EXISTS quest_aliases (
+    id INTEGER PRIMARY KEY,
+    quest TEXT NOT NULL REFERENCES quests(form_key),
+    alias_id INTEGER NOT NULL,          -- the id scripts and objective targets use
+    ord INTEGER NOT NULL,               -- 0-based position among the aliases of the quest, in record order
+    kind TEXT NOT NULL,                 -- reference, location, collection
+    name TEXT,                          -- NULL when the alias has none
+    flags INTEGER,                      -- raw FNAM flags; 1 reserves location or reference, 2 optional, 4 quest object, 8 allow reuse in quest, 0x10 allow dead, 0x20 matching ref in loaded area, 0x40 essential, 0x80 allow disabled, 0x100 stores text, 0x200 allow reserved, 0x400 protected, 0x800 forced by aliases, 0x1000 allow destroyed, 0x2000 matching ref closest, 0x4000 uses stored text, 0x8000 initially disabled, 0x10000 allow cleared, 0x20000 clear names when removed; higher bits are stored but unnamed
+    fill_type TEXT NOT NULL,
+    forced_ref TEXT,                    -- ALFR
+    unique_actor TEXT,                  -- ALUA
+    specific_location TEXT,
+    location_alias INTEGER,             -- ALFA, or the reference alias of alias_location
+    location_keyword TEXT,              -- the keyword of the same shape
+    ref_type TEXT,                      -- ALRT of location_alias_ref
+    near_alias INTEGER,
+    near_type INTEGER,                  -- raw ALNT
+    event TEXT,                         -- four-character event type
+    event_data BLOB,
+    external_quest TEXT,
+    external_alias INTEGER,
+    create_object TEXT,
+    create_alias INTEGER,               -- ALCA alias id
+    create_mode INTEGER,                -- raw ALCA mode: 0 at, 0x8000 in
+    create_level INTEGER,               -- raw ALCL
+    closest_to_alias INTEGER,           -- the alias the match is closest to, independent of the fill shape
+    force_into_alias INTEGER,           -- the alias the filled reference is forced into
+    display_name TEXT,                  -- message form key
+    max_initial_fill INTEGER,           -- the marker count of a collection alias, otherwise NULL
+    UNIQUE (quest, alias_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_quest_aliases_quest ON quest_aliases(quest);
+
+-- Forms an alias hands to the reference it fills. kind is one of: package (PackageData), faction, keyword, item (count set), spell,
+-- voice_type (the alias voice type list), forced_voice, death_item, spectator_override_list, observe_dead_body_override_list,
+-- guard_warn_override_list, combat_override_list. count is NULL except for item.
+CREATE TABLE IF NOT EXISTS quest_alias_forms (
+    alias_row INTEGER NOT NULL REFERENCES quest_aliases(id),
+    kind TEXT NOT NULL,
+    ord INTEGER NOT NULL,
+    form TEXT NOT NULL,
+    count INTEGER,
+    PRIMARY KEY (alias_row, kind, ord)
+);
+
+CREATE TABLE IF NOT EXISTS quest_alias_linked_aliases (
+    alias_row INTEGER NOT NULL REFERENCES quest_aliases(id),
+    ord INTEGER NOT NULL,
+    keyword TEXT,                       -- NULL for the link with no keyword
+    linked_alias INTEGER NOT NULL,
+    PRIMARY KEY (alias_row, ord)
+);
+
+CREATE TABLE IF NOT EXISTS quest_dialogue_conditions (
+    quest TEXT NOT NULL REFERENCES quests(form_key),
+    -- CTDA block of the quest record: the conditions of its dialogue
+    ord INTEGER NOT NULL,
+    function INTEGER NOT NULL,          -- condition function index
+    compare_op INTEGER NOT NULL,        -- 0 ==, 1 !=, 2 >, 3 >=, 4 <, 5 <=
+    or_flag INTEGER NOT NULL,           -- 1 when this condition is OR-ed with the next
+    flags INTEGER NOT NULL DEFAULT 0,   -- other CTDA type bits: 2 parameters use aliases, 8 use pack data, 16 swap subject and target
+    compare_value REAL,                 -- set for a literal comparison
+    compare_global TEXT,                -- set instead when the comparison value is a global form key
+    run_on INTEGER NOT NULL,            -- 0 Subject, 1 Target, 2 Reference, ...
+    reference TEXT,
+    param1_num INTEGER,
+    param1_record TEXT,
+    param1_string TEXT,
+    param2_num INTEGER,
+    param2_record TEXT,
+    param2_string TEXT,
+    param3 INTEGER,
+    PRIMARY KEY (quest, ord)
+);
+
+CREATE TABLE IF NOT EXISTS quest_event_conditions (
+    quest TEXT NOT NULL REFERENCES quests(form_key),
+    -- CTDA block after the quest's NEXT marker (Mutagen: UnusedConditions)
+    ord INTEGER NOT NULL,
+    function INTEGER NOT NULL,          -- condition function index
+    compare_op INTEGER NOT NULL,        -- 0 ==, 1 !=, 2 >, 3 >=, 4 <, 5 <=
+    or_flag INTEGER NOT NULL,           -- 1 when this condition is OR-ed with the next
+    flags INTEGER NOT NULL DEFAULT 0,   -- other CTDA type bits: 2 parameters use aliases, 8 use pack data, 16 swap subject and target
+    compare_value REAL,                 -- set for a literal comparison
+    compare_global TEXT,                -- set instead when the comparison value is a global form key
+    run_on INTEGER NOT NULL,            -- 0 Subject, 1 Target, 2 Reference, ...
+    reference TEXT,
+    param1_num INTEGER,
+    param1_record TEXT,
+    param1_string TEXT,
+    param2_num INTEGER,
+    param2_record TEXT,
+    param2_string TEXT,
+    param3 INTEGER,
+    PRIMARY KEY (quest, ord)
+);
+
+CREATE TABLE IF NOT EXISTS quest_log_entry_conditions (
+    entry INTEGER NOT NULL REFERENCES quest_log_entries(id),
+    ord INTEGER NOT NULL,
+    function INTEGER NOT NULL,          -- condition function index
+    compare_op INTEGER NOT NULL,        -- 0 ==, 1 !=, 2 >, 3 >=, 4 <, 5 <=
+    or_flag INTEGER NOT NULL,           -- 1 when this condition is OR-ed with the next
+    flags INTEGER NOT NULL DEFAULT 0,   -- other CTDA type bits: 2 parameters use aliases, 8 use pack data, 16 swap subject and target
+    compare_value REAL,                 -- set for a literal comparison
+    compare_global TEXT,                -- set instead when the comparison value is a global form key
+    run_on INTEGER NOT NULL,            -- 0 Subject, 1 Target, 2 Reference, ...
+    reference TEXT,
+    param1_num INTEGER,
+    param1_record TEXT,
+    param1_string TEXT,
+    param2_num INTEGER,
+    param2_record TEXT,
+    param2_string TEXT,
+    param3 INTEGER,
+    PRIMARY KEY (entry, ord)
+);
+
+CREATE TABLE IF NOT EXISTS quest_objective_target_conditions (
+    target INTEGER NOT NULL REFERENCES quest_objective_targets(id),
+    ord INTEGER NOT NULL,
+    function INTEGER NOT NULL,          -- condition function index
+    compare_op INTEGER NOT NULL,        -- 0 ==, 1 !=, 2 >, 3 >=, 4 <, 5 <=
+    or_flag INTEGER NOT NULL,           -- 1 when this condition is OR-ed with the next
+    flags INTEGER NOT NULL DEFAULT 0,   -- other CTDA type bits: 2 parameters use aliases, 8 use pack data, 16 swap subject and target
+    compare_value REAL,                 -- set for a literal comparison
+    compare_global TEXT,                -- set instead when the comparison value is a global form key
+    run_on INTEGER NOT NULL,            -- 0 Subject, 1 Target, 2 Reference, ...
+    reference TEXT,
+    param1_num INTEGER,
+    param1_record TEXT,
+    param1_string TEXT,
+    param2_num INTEGER,
+    param2_record TEXT,
+    param2_string TEXT,
+    param3 INTEGER,
+    PRIMARY KEY (target, ord)
+);
+
+CREATE TABLE IF NOT EXISTS quest_alias_conditions (
+    alias_row INTEGER NOT NULL REFERENCES quest_aliases(id),
+    ord INTEGER NOT NULL,
+    function INTEGER NOT NULL,          -- condition function index
+    compare_op INTEGER NOT NULL,        -- 0 ==, 1 !=, 2 >, 3 >=, 4 <, 5 <=
+    or_flag INTEGER NOT NULL,           -- 1 when this condition is OR-ed with the next
+    flags INTEGER NOT NULL DEFAULT 0,   -- other CTDA type bits: 2 parameters use aliases, 8 use pack data, 16 swap subject and target
+    compare_value REAL,                 -- set for a literal comparison
+    compare_global TEXT,                -- set instead when the comparison value is a global form key
+    run_on INTEGER NOT NULL,            -- 0 Subject, 1 Target, 2 Reference, ...
+    reference TEXT,
+    param1_num INTEGER,
+    param1_record TEXT,
+    param1_string TEXT,
+    param2_num INTEGER,
+    param2_record TEXT,
+    param2_string TEXT,
+    param3 INTEGER,
+    PRIMARY KEY (alias_row, ord)
+);
+
+-- Story manager nodes, one row per SMEN, SMBN and SMQN record. kind is event, branch or quest.
+-- parent is NULL for an event node (its stored parent is a fixed id that is no record). previous_sibling is the stored link, which may
+-- name a node of another parent. flags and quest_flags are raw: flags 1 random, 2 warn if no child quest started; quest_flags 1 do all
+-- before repeating, 2 shares event, 4 num quests to run (quest nodes only). event is the four-character event code of an event node.
+CREATE TABLE IF NOT EXISTS story_manager_nodes (
+    form_key TEXT PRIMARY KEY REFERENCES records(form_key),
+    editor_id TEXT,
+    kind TEXT NOT NULL,
+    parent TEXT,
+    previous_sibling TEXT,
+    flags INTEGER NOT NULL,
+    quest_flags INTEGER,
+    max_concurrent_quests INTEGER,      -- XNAM; 0 when the node sets none
+    max_quests_to_run INTEGER,          -- quest nodes
+    hours_until_reset REAL,             -- quest nodes, HNAM as stored in the file (the same unit as story_manager_node_quests.hours_until_reset)
+    event TEXT
+);
+
+CREATE TABLE IF NOT EXISTS story_manager_node_quests (
+    node TEXT NOT NULL REFERENCES story_manager_nodes(form_key),
+    ord INTEGER NOT NULL,
+    quest TEXT NOT NULL REFERENCES quests(form_key),
+    flags INTEGER,                      -- NULL when the entry has none
+    hours_until_reset REAL,             -- RNAM as stored in the file, NULL when the entry has none. Mutagen reports RNAM divided by 24; the installer multiplies that back
+    PRIMARY KEY (node, ord)
+);
+
+CREATE TABLE IF NOT EXISTS story_manager_node_conditions (
+    node TEXT NOT NULL REFERENCES story_manager_nodes(form_key),
+    ord INTEGER NOT NULL,
+    function INTEGER NOT NULL,          -- condition function index
+    compare_op INTEGER NOT NULL,        -- 0 ==, 1 !=, 2 >, 3 >=, 4 <, 5 <=
+    or_flag INTEGER NOT NULL,           -- 1 when this condition is OR-ed with the next
+    flags INTEGER NOT NULL DEFAULT 0,   -- other CTDA type bits: 2 parameters use aliases, 8 use pack data, 16 swap subject and target
+    compare_value REAL,                 -- set for a literal comparison
+    compare_global TEXT,                -- set instead when the comparison value is a global form key
+    run_on INTEGER NOT NULL,            -- 0 Subject, 1 Target, 2 Reference, ...
+    reference TEXT,
+    param1_num INTEGER,                 -- GetEventData: the event function in the low 16 bits, two ASCII characters naming the event member in the high 16 bits
+    param1_record TEXT,
+    param1_string TEXT,
+    param2_num INTEGER,
+    param2_record TEXT,
+    param2_string TEXT,
+    param3 INTEGER,
+    PRIMARY KEY (node, ord)
+);
+
+-- XLRT of a placed reference: the location reference types the reference stands for.
+CREATE TABLE IF NOT EXISTS placed_location_ref_types (
+    ref TEXT NOT NULL,
+    ord INTEGER NOT NULL,
+    ref_type TEXT NOT NULL,
+    PRIMARY KEY (ref, ord)
+);
+
+-- The reference lists of a location (LCTN). list is static (ACSR/LCSR/RCSR), unique (ACUN/LCUN/RCUN) or persistent (ACPR/LCPR/RCPR).
+-- is_actor is 1 for the actor-cell lists (AC..), 0 for the location-cell lists (LC..) and NULL for the reference-cell lists (RC..).
+-- Per list: static fills ref (marker), ref_type, at_location, grid; unique fills actor_base, ref, at_location; persistent fills ref,
+-- at_location, grid. The reference-cell lists carry only the reference (static, persistent) or only the actor base (unique).
+-- grid_x and grid_y are (32767, 32767) for an entry whose reference lies in an interior cell, which has no grid.
+CREATE TABLE IF NOT EXISTS location_ref_entries (
+    id INTEGER PRIMARY KEY,
+    location TEXT NOT NULL REFERENCES locations(form_key),
+    list TEXT NOT NULL,
+    ord INTEGER NOT NULL,               -- 0-based position inside its subrecord list
+    is_actor INTEGER,
+    ref TEXT,
+    ref_type TEXT,
+    at_location TEXT,
+    grid_x INTEGER,
+    grid_y INTEGER,
+    actor_base TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_location_ref_entries_location ON location_ref_entries(location);
 
 -- ============================================
 -- MAGIC & EFFECTS
@@ -602,7 +893,8 @@ CREATE TABLE IF NOT EXISTS globals (
     form_key TEXT PRIMARY KEY REFERENCES records(form_key),
     editor_id TEXT UNIQUE,
     value_type TEXT,
-    value REAL
+    value REAL,
+    constant INTEGER                    -- 1 when the record carries the constant flag (record flag 0x40), else 0
 );
 
 CREATE TABLE IF NOT EXISTS keywords (
@@ -1056,7 +1348,8 @@ CREATE TABLE IF NOT EXISTS packages (
     flags TEXT,                         -- JSON
     procedure_type TEXT,
     interrupt_override TEXT,
-    data TEXT                           -- JSON: conditions etc.
+    data TEXT,                          -- JSON: conditions etc.
+    owner_quest TEXT                    -- QNAM, the quest the package belongs to; NULL when it names none
 );
 
 -- ============================================
@@ -1176,7 +1469,16 @@ CREATE TABLE IF NOT EXISTS default_object_managers   (form_key TEXT PRIMARY KEY,
 CREATE TABLE IF NOT EXISTS default_objects           (form_key TEXT PRIMARY KEY, editor_id TEXT);
 CREATE TABLE IF NOT EXISTS dialog_branches           (form_key TEXT PRIMARY KEY, editor_id TEXT);
 CREATE TABLE IF NOT EXISTS dialog_responseses        (form_key TEXT PRIMARY KEY, editor_id TEXT);
-CREATE TABLE IF NOT EXISTS dialog_topics             (form_key TEXT PRIMARY KEY, editor_id TEXT);
+-- DIAL. quest is the topic's QNAM quest. topic_infos has one row for each INFO (dialog_responseses) with the DIAL it sits under.
+CREATE TABLE IF NOT EXISTS dialog_topics (
+    form_key TEXT PRIMARY KEY,
+    editor_id TEXT,
+    quest TEXT
+);
+CREATE TABLE IF NOT EXISTS topic_infos (
+    form_key TEXT PRIMARY KEY,          -- dialog_responseses.form_key
+    topic TEXT NOT NULL                 -- dialog_topics.form_key
+);
 CREATE TABLE IF NOT EXISTS dialog_views              (form_key TEXT PRIMARY KEY, editor_id TEXT);
 CREATE TABLE IF NOT EXISTS dual_cast_datas           (form_key TEXT PRIMARY KEY, editor_id TEXT);
 CREATE TABLE IF NOT EXISTS effect_shaders            (form_key TEXT PRIMARY KEY, editor_id TEXT);
@@ -1281,7 +1583,11 @@ CREATE TABLE IF NOT EXISTS pack_ins                  (form_key TEXT PRIMARY KEY,
 CREATE TABLE IF NOT EXISTS reference_groups          (form_key TEXT PRIMARY KEY, editor_id TEXT);
 CREATE TABLE IF NOT EXISTS reverb_parameterses       (form_key TEXT PRIMARY KEY, editor_id TEXT);
 CREATE TABLE IF NOT EXISTS scene_collections         (form_key TEXT PRIMARY KEY, editor_id TEXT);
-CREATE TABLE IF NOT EXISTS scenes                    (form_key TEXT PRIMARY KEY, editor_id TEXT);
+CREATE TABLE IF NOT EXISTS scenes (
+    form_key TEXT PRIMARY KEY,
+    editor_id TEXT,
+    quest TEXT                          -- the scene's parent quest, NULL when the record names none
+);
 CREATE TABLE IF NOT EXISTS shader_particle_geometries (
     form_key TEXT PRIMARY KEY,
     editor_id TEXT,
@@ -1309,4 +1615,3 @@ CREATE TABLE IF NOT EXISTS transforms (
 );
 CREATE TABLE IF NOT EXISTS zooms                     (form_key TEXT PRIMARY KEY, editor_id TEXT);
 CREATE TABLE IF NOT EXISTS damage_types              (form_key TEXT PRIMARY KEY, editor_id TEXT);
-CREATE TABLE IF NOT EXISTS story_manager_nodes       (form_key TEXT PRIMARY KEY, editor_id TEXT);

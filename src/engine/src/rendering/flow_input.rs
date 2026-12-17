@@ -159,6 +159,9 @@ impl State {
     fn begin_play(&mut self, location: &SpawnLocation) {
         let target = ResolvedTarget::picked_spawn(location);
         self.sim.set_fold_hold(true);
+        if !std::mem::replace(&mut self.new_game_begun, true) {
+            self.new_game_pending = true;
+        }
         self.load_spawn_cell = target.grid;
         self.pending_teleport = Some(target);
     }

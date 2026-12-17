@@ -30,6 +30,7 @@ What the installer writes and the engine reads is described in
 | [engine/game-flow.md](engine/game-flow.md) | Game phases from the main menu to in-game |
 | [engine/world-streaming.md](engine/world-streaming.md) | Loading the world, textures and grass around the player |
 | [engine/simulation.md](engine/simulation.md) | Gameplay state, physics and the player controller |
+| [engine/quests.md](engine/quests.md) | Quests, aliases and the Story Manager |
 | [engine/navmesh.md](engine/navmesh.md) | Runtime navigation meshes |
 | [engine/characters.md](engine/characters.md) | Animation, skinning and ragdolls |
 | [engine/audio-and-video.md](engine/audio-and-video.md) | Music, sound and video playback |

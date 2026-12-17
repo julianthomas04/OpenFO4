@@ -4,6 +4,8 @@ pub mod addon_nodes;
 mod aim_log;
 pub mod anim_debug_panel;
 pub mod animated_objects;
+#[cfg(test)]
+mod attack_p5_quest_texts;
 mod auto_anim;
 mod auto_character;
 pub mod boot;
@@ -59,6 +61,7 @@ pub mod menu;
 mod menu_frame;
 pub mod mouse_capture;
 pub mod navmesh_overlay;
+mod new_game;
 pub mod particles;
 pub mod perf_log;
 mod pick_settings;
@@ -66,6 +69,8 @@ pub mod pipboy;
 pub mod pipboy_capture;
 pub mod placed_light;
 pub mod post;
+mod quest_feedback;
+mod quest_panel;
 pub mod ragdoll_debug_panel;
 pub mod ragdoll_objects;
 mod ragdoll_sim_link;
@@ -252,6 +257,8 @@ use material_rebuild::MaterialDirt;
 use menu::{MenuRenderer, OverlayForeground, PanelContent};
 use particles::CameraBasis;
 use pick_settings::PickSettings;
+use quest_feedback::QuestFeedback;
+use quest_panel::{QuestPanelState, quest_panel};
 use ragdoll_objects::RagdollObjects;
 use refraction::{RefractionFrameInputs, RefractionStage};
 use refusal_texts::{RefusalMessages, apply_each};
@@ -736,6 +743,13 @@ pub struct State {
     too_heavy_text: Arc<str>,
     /// Turns the Pip-Boy's refusals into HUD message lines.
     refusal_messages: RefusalMessages,
+    /// Turns the quest notices into HUD message lines.
+    quest_feedback: QuestFeedback,
+    quest_panel: QuestPanelState,
+    /// Whether the new game began or is due: the player passed the menu, or the start skipped it.
+    new_game_begun: bool,
+    /// The new game is due but its quests did not start yet (see `new_game::begin_when_ready`).
+    new_game_pending: bool,
     /// The same catalog the sim holds, so the item prompt never goes through the Pip-Boy.
     pipboy_catalog: Arc<crate::sim::pipboy::PipBoyCatalog>,
     /// The prompt of the item aimed at, built once per aimed entity.
@@ -1357,8 +1371,9 @@ impl State {
 
     /// Gives back the units of every drop the world never took, then handles every inventory
     /// event of the sim, whatever an earlier one did: a taken item plays its pick-up sound, a
-    /// dropped stack goes into the world and plays its put-down sound once the world accepted
-    /// it. An audio error is fatal, as for footsteps, and returned after the last event.
+    /// dropped stack goes into the world, plays its put-down sound and raises its story event
+    /// once the world accepted it. An audio error is fatal, as for footsteps, and returned after
+    /// the last event.
     fn drain_inventory_events(&mut self) -> Result<(), AudioError> {
         return_abandoned(self.streamer.take_abandoned_drops(), |form_key, count| {
             self.sim.restore_units(form_key, count)
@@ -1370,7 +1385,13 @@ impl State {
                     self.streamer.prepare_item_collision_box(form_key);
                     true
                 }
-                InventoryEvent::Dropped { form_key, count } => self.place_dropped(form_key, *count),
+                InventoryEvent::Dropped { form_key, count } => {
+                    let took = self.place_dropped(form_key, *count);
+                    if took {
+                        self.sim.confirm_item_drop(form_key, *count);
+                    }
+                    took
+                }
             };
             if world_took_it {
                 self.play_item_sound(&event)
@@ -1927,9 +1948,15 @@ impl State {
             player_owners,
             refusal_texts,
             too_heavy_text,
+            quest_texts,
             walk_in,
             player_movement,
             buoyancy_table,
+            quest_catalog,
+            story_manager,
+            globals,
+            ref_types,
+            world_facts,
         } = match db_reads.join() {
             Ok(reads) => reads?,
             Err(panic) => std::panic::resume_unwind(panic),
@@ -1971,10 +1998,19 @@ impl State {
         if let Some(table) = buoyancy_table {
             sim.set_material_buoyancy_table(std::sync::Arc::new(table));
         }
+        sim.install_globals(globals);
+        if let Some(catalog) = quest_catalog {
+            sim.install_quests(std::sync::Arc::new(catalog), ref_types);
+            sim.install_world_facts(world_facts);
+        }
+        if let Some(tree) = story_manager {
+            sim.install_story_manager(std::sync::Arc::new(tree));
+        }
         if !water_physics::test_plane_requested() {
             sim.set_water_query(Some(physics_query(water_world)));
         }
-        if start_mode == StartMode::Direct {
+        let new_game_begun = start_mode == StartMode::Direct;
+        if new_game_begun {
             sim.apply(SimCommand::SpawnPlayer { pos: start_pos });
             sim.set_fold_hold(true);
         }
@@ -2171,6 +2207,10 @@ impl State {
             player_owners,
             too_heavy_text,
             refusal_messages: RefusalMessages::new(refusal_texts),
+            quest_feedback: QuestFeedback::new(quest_texts),
+            quest_panel: QuestPanelState::default(),
+            new_game_begun,
+            new_game_pending: new_game_begun,
             pipboy_catalog,
             item_prompt_cache: ItemPromptCache::default(),
             aim_trace: aim_log::AimTrace::default(),
@@ -3515,6 +3555,14 @@ impl State {
                                     });
                             });
 
+                        egui::CollapsingHeader::new("Quests")
+                            .default_open(false)
+                            .show(ui, |ui| {
+                                let mut commands = Vec::new();
+                                quest_panel(ui, &mut self.quest_panel, &self.sim, &mut commands);
+                                self.quest_panel.run(&mut self.sim, commands);
+                            });
+
                         egui::CollapsingHeader::new("Lighting")
                             .default_open(false)
                             .show(ui, |ui| {
@@ -3943,6 +3991,14 @@ impl State {
         let dt = self.replay_frame(self.fps_utils.dt().unwrap_or(0.0));
         self.flow.tick(dt);
         self.sync_menu_video();
+        new_game::begin_when_ready(&mut self.new_game_pending, &mut self.sim);
+        // Drained every frame, also in the menu, so the queue stays short.
+        let quest_notices = self.sim.drain_quest_notices();
+        let quest_lines = self.quest_feedback.lines(quest_notices, &self.sim);
+        let world_shown = self.world_is_shown();
+        for line in self.quest_feedback.release(quest_lines, world_shown) {
+            self.hud.show_message(line);
+        }
         // Nothing is loaded and nothing simulates until the player picks a spawn.
         if self.flow.phase().shows_menu() {
             self.drive_pipboy_capture(dt);
@@ -4064,6 +4120,12 @@ impl State {
         }
 
         self.tick_walk_in_hook();
+
+        // Not while a load covers the world, so a place the load passes through reports nothing.
+        if world_shown {
+            self.sim
+                .observe_player_place(&self.streamer.player_place(self.camera.eye));
+        }
 
         // Before a teleport tears the world down, so a dropped item lands in the world the
         // player dropped it in.

@@ -91,6 +91,33 @@ const CELL_AND_REGION_TABLES_FIX: &str = "esm-only --tables cells,regions";
 /// The installer command that fills the Pip-Boy tables and columns.
 const PIPBOY_TABLES_FIX: &str =
     "esm-only --tables worldspaces,map_markers,perks,perk_chart,special_attributes";
+/// The installer command that fills the quest tables.
+const QUEST_TABLES_FIX: &str =
+    "esm-only --tables quests,locations,messages,placed_location_ref_types";
+const SCENE_QUEST_COLUMNS: &[&str] = &["quest"];
+/// The installer command that fills the scene quest column.
+const SCENE_QUEST_TABLES_FIX: &str = "esm-only --tables scenes";
+/// `dialog_topics.quest` (DIAL QNAM) and the `topic_infos` table (each INFO with its DIAL).
+const TOPIC_QUEST_COLUMNS: &[&str] = &["quest"];
+const TOPIC_INFO_COLUMNS: &[&str] = &["form_key", "topic"];
+/// The installer command that fills the topic quest column and the topic infos.
+const TOPIC_INFO_TABLES_FIX: &str = "esm-only --tables dialog_topics,topic_infos";
+/// `packages.owner_quest` (PACK QNAM).
+const PACKAGE_OWNER_QUEST_COLUMNS: &[&str] = &["owner_quest"];
+/// The installer command that fills the package owner quest column.
+const PACKAGE_OWNER_QUEST_TABLES_FIX: &str = "esm-only --tables packages";
+/// `globals.constant` (GLOB record flag 0x40).
+const GLOBAL_CONSTANT_COLUMNS: &[&str] = &["constant"];
+/// The installer command that fills the global constant column.
+const GLOBAL_CONSTANT_TABLES_FIX: &str = "esm-only --tables globals";
+/// `npcs.template` and `npcs.template_flags` (TPLT and the template use flags).
+const NPC_TEMPLATE_COLUMNS: &[&str] = &["template", "template_flags"];
+/// `npc_template_actors`: the template actor of each template use (TPTA).
+const NPC_TEMPLATE_ACTOR_COLUMNS: &[&str] = &["npc", "slot", "template"];
+/// `npcs.keywords` (KWDA).
+const NPC_KEYWORD_COLUMNS: &[&str] = &["keywords"];
+/// `placed_linked_refs`: the linked references of placed references (XLKR).
+const PLACED_LINKED_REF_COLUMNS: &[&str] = &["ref", "ord", "keyword", "target"];
 const WEAPON_DEFAULT_MODS_COLUMNS: &[&str] = &["default_mods"];
 const OBJECT_MOD_MODEL_COLUMNS: &[&str] = &["model_path", "attach_point_name"];
 const LOAD_SCREEN_COLUMNS: &[&str] = &[
@@ -149,6 +176,156 @@ const NAVMESH_COLUMNS: &[&str] = &[
     "door_links",
 ];
 
+/// The tables of the quest catalog. `quests` is listed by the column the installer added to the
+/// older stub table, so a database from before the export reads as absent instead of half converted.
+const QUEST_TABLES: &[(&str, &[&str])] = &[
+    ("quests", &["event"]),
+    ("quest_text_globals", &["quest", "ord", "global"]),
+    ("quest_stages", &["quest", "stage", "flags"]),
+    (
+        "quest_log_entries",
+        &[
+            "id",
+            "quest",
+            "stage",
+            "entry_index",
+            "flags",
+            "text",
+            "next_quest",
+        ],
+    ),
+    ("quest_objectives", &["quest", "objective", "flags", "text"]),
+    (
+        "quest_objective_targets",
+        &[
+            "id",
+            "quest",
+            "objective",
+            "ord",
+            "alias",
+            "flags",
+            "keyword",
+        ],
+    ),
+    (
+        "quest_aliases",
+        &[
+            "id",
+            "quest",
+            "alias_id",
+            "ord",
+            "kind",
+            "name",
+            "flags",
+            "fill_type",
+            "forced_ref",
+            "unique_actor",
+            "specific_location",
+            "location_alias",
+            "location_keyword",
+            "ref_type",
+            "near_alias",
+            "near_type",
+            "event",
+            "event_data",
+            "external_quest",
+            "external_alias",
+            "create_object",
+            "create_alias",
+            "create_mode",
+            "create_level",
+            "closest_to_alias",
+            "force_into_alias",
+            "display_name",
+            "max_initial_fill",
+        ],
+    ),
+    (
+        "quest_alias_forms",
+        &["alias_row", "kind", "ord", "form", "count"],
+    ),
+    (
+        "quest_alias_linked_aliases",
+        &["alias_row", "ord", "keyword", "linked_alias"],
+    ),
+    ("placed_location_ref_types", &["ref", "ord", "ref_type"]),
+    (
+        "location_ref_entries",
+        &[
+            "id",
+            "location",
+            "list",
+            "ord",
+            "is_actor",
+            "ref",
+            "ref_type",
+            "at_location",
+            "grid_x",
+            "grid_y",
+            "actor_base",
+        ],
+    ),
+];
+
+/// The five condition tables of the quest catalog and the column each names its owner by.
+const QUEST_CONDITION_TABLES: &[(&str, &str)] = &[
+    ("quest_dialogue_conditions", "quest"),
+    ("quest_event_conditions", "quest"),
+    ("quest_log_entry_conditions", "entry"),
+    ("quest_objective_target_conditions", "target"),
+    ("quest_alias_conditions", "alias_row"),
+];
+
+/// The condition columns every condition table has besides its owner column.
+const QUEST_CONDITION_VALUE_COLUMNS: &[&str] = &[
+    "ord",
+    "function",
+    "compare_op",
+    "or_flag",
+    "flags",
+    "compare_value",
+    "compare_global",
+    "run_on",
+    "reference",
+    "param1_num",
+    "param1_record",
+    "param1_string",
+    "param2_num",
+    "param2_record",
+    "param2_string",
+    "param3",
+];
+
+/// The tables of the Story Manager tree.
+const STORY_MANAGER_TABLES: &[(&str, &[&str])] = &[
+    (
+        "story_manager_nodes",
+        &[
+            "form_key",
+            "editor_id",
+            "kind",
+            "parent",
+            "previous_sibling",
+            "flags",
+            "quest_flags",
+            "max_concurrent_quests",
+            "max_quests_to_run",
+            "hours_until_reset",
+            "event",
+        ],
+    ),
+    (
+        "story_manager_node_quests",
+        &["node", "ord", "quest", "flags", "hours_until_reset"],
+    ),
+];
+
+/// The condition table of the Story Manager nodes and the column it names its owner by.
+const STORY_MANAGER_CONDITION_TABLE: (&str, &str) = ("story_manager_node_conditions", "node");
+/// The installer command that fills the Story Manager tables.
+const STORY_MANAGER_TABLES_FIX: &str =
+    "esm-only --tables story_manager_nodes,story_manager_node_quests,story_manager_node_conditions";
+
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub enum ColumnGroup {
     Light,
@@ -180,6 +357,13 @@ pub enum ColumnGroup {
     ObjectModModel,
     Navmesh,
     CollisionLayer,
+    Quest,
+    StoryManager,
+    SceneQuest,
+    TopicQuest,
+    TopicInfo,
+    PackageOwnerQuest,
+    GlobalConstant,
     LoadScreen,
     LoadScreenCondition,
     Transform,
@@ -187,6 +371,9 @@ pub enum ColumnGroup {
     WorldspaceLocation,
     CellName,
     RegionMap,
+    NpcTemplate,
+    NpcKeywords,
+    PlacedLinkedRefs,
 }
 
 impl std::fmt::Display for ColumnGroup {
@@ -221,6 +408,13 @@ impl std::fmt::Display for ColumnGroup {
             Self::ObjectModModel => "object modification model",
             Self::Navmesh => "navmesh",
             Self::CollisionLayer => "collision layer",
+            Self::Quest => "quest",
+            Self::StoryManager => "Story Manager",
+            Self::SceneQuest => "scene quest",
+            Self::TopicQuest => "topic quest",
+            Self::TopicInfo => "topic info",
+            Self::PackageOwnerQuest => "package owner quest",
+            Self::GlobalConstant => "global constant",
             Self::LoadScreen => "load screen",
             Self::LoadScreenCondition => "load screen condition",
             Self::Transform => "transform",
@@ -228,6 +422,9 @@ impl std::fmt::Display for ColumnGroup {
             Self::WorldspaceLocation => "worldspace location",
             Self::CellName => "cell name",
             Self::RegionMap => "region map",
+            Self::NpcTemplate => "NPC template",
+            Self::NpcKeywords => "NPC keywords",
+            Self::PlacedLinkedRefs => "placed linked references",
         })
     }
 }
@@ -413,6 +610,10 @@ pub enum SchemaError {
     },
     #[error("the load screen data is present in some tables but missing from the {} columns; the database is half converted, re-run the installer", missing.iter().map(ToString::to_string).collect::<Vec<_>>().join(" and "))]
     PartialLoadScreenTables { missing: Vec<ColumnGroup> },
+    #[error("the quest data is present in some tables but missing from {}; the database is half converted, re-run the installer", missing.join(", "))]
+    PartialQuestTables { missing: Vec<&'static str> },
+    #[error("the Story Manager data is present in some tables but missing from {}; the database is half converted, re-run the installer", missing.join(", "))]
+    PartialStoryManagerTables { missing: Vec<&'static str> },
     #[error("table `{table}` has only some of its {group} columns; missing: {}", missing.join(", "))]
     PartialColumnGroup {
         group: ColumnGroup,
@@ -459,10 +660,30 @@ pub struct DbSchema {
     /// The load screen, load screen condition and transform tables the loading screen catalog
     /// reads, all or none.
     pub load_screen_columns_present: bool,
+    /// The quest, alias, location reference and placed reference type tables the quest catalog
+    /// reads, all or none.
+    pub quest_tables_present: bool,
+    /// The Story Manager node, node quest and node condition tables, all or none.
+    pub story_manager_tables_present: bool,
+    /// `scenes.quest`, the parent quest of a scene.
+    pub scene_quest_column_present: bool,
+    /// `dialog_topics.quest` and `topic_infos`, which link a topic info to its quest.
+    pub topic_info_quest_columns_present: bool,
+    /// `packages.owner_quest`.
+    pub package_owner_quest_column_present: bool,
+    /// `globals.constant`.
+    pub global_constant_column_present: bool,
     pub teleport_flags_column_present: bool,
     pub worldspace_location_column_present: bool,
     pub cell_name_column_present: bool,
     pub region_map_column_present: bool,
+    /// `npcs.template`, `npcs.template_flags` and `npc_template_actors`, which say which NPC
+    /// traits come from a template.
+    pub npc_template_columns_present: bool,
+    /// `npcs.keywords`.
+    pub npc_keyword_column_present: bool,
+    /// `placed_linked_refs`.
+    pub placed_linked_refs_table_present: bool,
 }
 
 impl DbSchema {
@@ -640,6 +861,37 @@ impl DbSchema {
                 COLLISION_LAYER_COLUMNS,
             )?,
             load_screen_columns_present: load_screen_tables_present(conn)?,
+            quest_tables_present: quest_tables_present(conn)?,
+            story_manager_tables_present: story_manager_tables_present(conn)?,
+            scene_quest_column_present: column_group_present(
+                conn,
+                ColumnGroup::SceneQuest,
+                "scenes",
+                SCENE_QUEST_COLUMNS,
+            )?,
+            topic_info_quest_columns_present: column_group_present(
+                conn,
+                ColumnGroup::TopicQuest,
+                "dialog_topics",
+                TOPIC_QUEST_COLUMNS,
+            )? & column_group_present(
+                conn,
+                ColumnGroup::TopicInfo,
+                "topic_infos",
+                TOPIC_INFO_COLUMNS,
+            )?,
+            package_owner_quest_column_present: column_group_present(
+                conn,
+                ColumnGroup::PackageOwnerQuest,
+                "packages",
+                PACKAGE_OWNER_QUEST_COLUMNS,
+            )?,
+            global_constant_column_present: column_group_present(
+                conn,
+                ColumnGroup::GlobalConstant,
+                "globals",
+                GLOBAL_CONSTANT_COLUMNS,
+            )?,
             teleport_flags_column_present: column_group_present(
                 conn,
                 ColumnGroup::TeleportFlags,
@@ -663,6 +915,29 @@ impl DbSchema {
                 ColumnGroup::RegionMap,
                 "regions",
                 REGION_MAP_COLUMNS,
+            )?,
+            npc_template_columns_present: column_group_present(
+                conn,
+                ColumnGroup::NpcTemplate,
+                "npcs",
+                NPC_TEMPLATE_COLUMNS,
+            )? & column_group_present(
+                conn,
+                ColumnGroup::NpcTemplate,
+                "npc_template_actors",
+                NPC_TEMPLATE_ACTOR_COLUMNS,
+            )?,
+            npc_keyword_column_present: column_group_present(
+                conn,
+                ColumnGroup::NpcKeywords,
+                "npcs",
+                NPC_KEYWORD_COLUMNS,
+            )?,
+            placed_linked_refs_table_present: column_group_present(
+                conn,
+                ColumnGroup::PlacedLinkedRefs,
+                "placed_linked_refs",
+                PLACED_LINKED_REF_COLUMNS,
             )?,
         })
     }
@@ -761,6 +1036,36 @@ impl DbSchema {
                     "load screen columns missing (database predates the load screen extraction); large loading screens fall back to the small one"
                 );
             }
+            if !self.quest_tables_present {
+                tracing::warn!(
+                    "quest tables missing (database predates the quest export); no quest starts and quest conditions read as unknown. Fix: run the installer with `{QUEST_TABLES_FIX}`"
+                );
+            }
+            if !self.story_manager_tables_present {
+                tracing::warn!(
+                    "Story Manager tables missing (database predates the Story Manager export); no story event starts a quest. Fix: run the installer with `{STORY_MANAGER_TABLES_FIX}`"
+                );
+            }
+            if !self.scene_quest_column_present {
+                tracing::warn!(
+                    "scenes.quest column missing (database predates the scene quest export); scenes have no known parent quest. Fix: run the installer with `{SCENE_QUEST_TABLES_FIX}`"
+                );
+            }
+            if !self.topic_info_quest_columns_present {
+                tracing::warn!(
+                    "dialog_topics.quest / topic_infos missing (database predates the topic info export); no topic info has a known owning quest. Fix: run the installer with `{TOPIC_INFO_TABLES_FIX}`"
+                );
+            }
+            if !self.package_owner_quest_column_present {
+                tracing::warn!(
+                    "packages.owner_quest column missing (database predates the package owner export); no package has a known owning quest. Fix: run the installer with `{PACKAGE_OWNER_QUEST_TABLES_FIX}`"
+                );
+            }
+            if !self.global_constant_column_present {
+                tracing::warn!(
+                    "globals.constant column missing (database predates the global constant export); scripts may set every global. Fix: run the installer with `{GLOBAL_CONSTANT_TABLES_FIX}`"
+                );
+            }
             if !self.worldspace_location_column_present {
                 tracing::warn!(
                     "worldspaces.location column missing (database predates the worldspace location export); exterior cells without a location of their own are in no location"
@@ -779,6 +1084,21 @@ impl DbSchema {
             if !self.region_map_column_present {
                 tracing::warn!(
                     "regions.map_priority column missing (database predates the region map export); doors into the open world show the worldspace name instead of the map region. Fix: run the installer with `{CELL_AND_REGION_TABLES_FIX}`"
+                );
+            }
+            if !self.npc_template_columns_present {
+                tracing::warn!(
+                    "npcs.template/template_flags or npc_template_actors missing (database predates the NPC template export); the race, sex, voice type, factions and keywords of NPCs are unknown to quest conditions"
+                );
+            }
+            if !self.npc_keyword_column_present {
+                tracing::warn!(
+                    "npcs.keywords column missing (database predates the NPC keyword export); quest conditions cannot tell an actor's keywords"
+                );
+            }
+            if !self.placed_linked_refs_table_present {
+                tracing::warn!(
+                    "placed_linked_refs table missing (database predates the linked reference export); quest conditions cannot tell linked references"
                 );
             }
         });
@@ -974,6 +1294,78 @@ fn load_screen_tables_present(conn: &Connection) -> anyhow::Result<bool> {
     } else {
         Err(SchemaError::PartialLoadScreenTables { missing }.into())
     }
+}
+
+/// Which of a group of tables the database has, each judged by its columns.
+struct TableCensus {
+    any_present: bool,
+    missing: Vec<&'static str>,
+}
+
+impl TableCensus {
+    /// Absent everywhere is a database from before the export; a mix means a half converted
+    /// database, which `partial` names as an error.
+    fn complete(
+        self,
+        partial: impl FnOnce(Vec<&'static str>) -> SchemaError,
+    ) -> anyhow::Result<bool> {
+        if !self.any_present || self.missing.is_empty() {
+            Ok(self.missing.is_empty())
+        } else {
+            Err(partial(self.missing).into())
+        }
+    }
+}
+
+fn census(
+    conn: &Connection,
+    group: ColumnGroup,
+    tables: impl IntoIterator<Item = (&'static str, Vec<&'static str>)>,
+) -> anyhow::Result<TableCensus> {
+    let mut census = TableCensus {
+        any_present: false,
+        missing: Vec::new(),
+    };
+    for (table, columns) in tables {
+        if column_group_present(conn, group, table, &columns)? {
+            census.any_present = true;
+        } else {
+            census.missing.push(table);
+        }
+    }
+    Ok(census)
+}
+
+/// The condition table's owner column followed by the columns every condition table has.
+fn condition_table(
+    (table, owner): (&'static str, &'static str),
+) -> (&'static str, Vec<&'static str>) {
+    let columns = std::iter::once(owner)
+        .chain(QUEST_CONDITION_VALUE_COLUMNS.iter().copied())
+        .collect();
+    (table, columns)
+}
+
+/// Whether every quest catalog table is complete.
+fn quest_tables_present(conn: &Connection) -> anyhow::Result<bool> {
+    let tables = QUEST_TABLES
+        .iter()
+        .map(|&(table, columns)| (table, columns.to_vec()))
+        .chain(QUEST_CONDITION_TABLES.iter().copied().map(condition_table));
+    census(conn, ColumnGroup::Quest, tables)?
+        .complete(|missing| SchemaError::PartialQuestTables { missing })
+}
+
+/// Whether every Story Manager table is complete.
+fn story_manager_tables_present(conn: &Connection) -> anyhow::Result<bool> {
+    let tables = STORY_MANAGER_TABLES
+        .iter()
+        .map(|&(table, columns)| (table, columns.to_vec()))
+        .chain(std::iter::once(condition_table(
+            STORY_MANAGER_CONDITION_TABLE,
+        )));
+    census(conn, ColumnGroup::StoryManager, tables)?
+        .complete(|missing| SchemaError::PartialStoryManagerTables { missing })
 }
 
 fn column_group_present(

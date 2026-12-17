@@ -6,6 +6,7 @@ use std::sync::Arc;
 use super::door_prompt::DoorPrompts;
 use super::item_feedback::load_too_heavy_text;
 use super::item_prompt::{ItemPrompts, PlayerOwners};
+use super::quest_feedback::QuestTexts;
 use super::refusal_texts;
 use super::{
     InteriorLightingCatalog, InteriorOption, MaterialBuoyancy, PlayerMovement, ResolvedTarget,
@@ -14,8 +15,11 @@ use super::{
     world_streamer,
 };
 use crate::assets::db::DbClient;
+use crate::assets::db::quests::QuestCatalog;
+use crate::assets::db::story_manager::StoryManagerTree;
 use crate::assets::db::teleports::TeleportRecord;
 use crate::game_flow::{SpawnLocation, StartMode, spawn_locations::resolve_spawn_locations};
+use crate::sim::{GlobalStore, RefTypes, WorldFacts};
 use crate::startup::StartupError;
 
 pub(super) struct StartupDbReads {
@@ -29,9 +33,17 @@ pub(super) struct StartupDbReads {
     pub player_owners: PlayerOwners,
     pub refusal_texts: HashMap<&'static str, Arc<str>>,
     pub too_heavy_text: Arc<str>,
+    pub quest_texts: QuestTexts,
     pub walk_in: WalkInTriggers,
     pub player_movement: PlayerMovement,
     pub buoyancy_table: Option<MaterialBuoyancy>,
+    /// `None` for a database without the quest tables or one that failed to load.
+    pub quest_catalog: Option<QuestCatalog>,
+    /// `None` for a database without the Story Manager tables or one that failed to load.
+    pub story_manager: Option<StoryManagerTree>,
+    pub globals: GlobalStore,
+    pub ref_types: RefTypes,
+    pub world_facts: WorldFacts,
 }
 
 impl StartupDbReads {
@@ -52,6 +64,9 @@ impl StartupDbReads {
         let player_owners = PlayerOwners::load(&db).map_err(StartupError::PlayerOwners)?;
         let refusal_texts = refusal_texts::load(&db)?;
         let too_heavy_text = load_too_heavy_text(&db)?;
+        let quest_catalog = Self::load_quest_catalog(&db);
+        let story_manager = Self::load_story_manager(&db);
+        let world_facts = Self::load_world_facts(&db, quest_catalog.as_ref());
         let entrance_distances =
             EntranceDistances::load(&db).map_err(StartupError::WalkInSettings)?;
         Ok(Self {
@@ -65,10 +80,72 @@ impl StartupDbReads {
             player_owners,
             refusal_texts,
             too_heavy_text,
+            quest_texts: QuestTexts::load(&db),
             walk_in: State::build_walk_in(&db, entrance_distances),
             player_movement: Self::load_player_movement(db_path),
             buoyancy_table: material_buoyancy_table(db_path),
+            quest_catalog,
+            story_manager,
+            globals: Self::load_globals(&db),
+            ref_types: Self::load_ref_types(&db),
+            world_facts,
         })
+    }
+
+    /// A database without the quest tables is reported by the schema check; a failed load here.
+    fn load_quest_catalog(db: &DbClient) -> Option<QuestCatalog> {
+        db.get_quest_catalog().unwrap_or_else(|error| {
+            tracing::warn!("quest catalog not loaded ({error:#}); no quest can start");
+            None
+        })
+    }
+
+    fn load_story_manager(db: &DbClient) -> Option<StoryManagerTree> {
+        db.get_story_manager_tree().unwrap_or_else(|error| {
+            tracing::warn!("Story Manager not loaded ({error:#}); no story event starts a quest");
+            None
+        })
+    }
+
+    fn load_globals(db: &DbClient) -> GlobalStore {
+        db.get_globals().map_or_else(
+            |error| {
+                tracing::warn!("globals not loaded ({error:#}); every global is unknown");
+                GlobalStore::default()
+            },
+            GlobalStore::new,
+        )
+    }
+
+    /// The references, locations and NPCs quest fills and conditions read; empty without a quest
+    /// catalog.
+    fn load_world_facts(db: &DbClient, catalog: Option<&QuestCatalog>) -> WorldFacts {
+        let Some(catalog) = catalog else {
+            return WorldFacts::default();
+        };
+        match db.get_quest_world() {
+            Ok(Some(rows)) => WorldFacts::build(&rows, catalog),
+            Ok(None) => WorldFacts::default(),
+            Err(error) => {
+                tracing::warn!(
+                    "quest world facts not loaded ({error:#}); alias fills find no reference and conditions on references stay unanswered"
+                );
+                WorldFacts::default()
+            }
+        }
+    }
+
+    /// Placed actors, so references the quest fills find are typed as actors.
+    fn load_ref_types(db: &DbClient) -> RefTypes {
+        db.get_placed_actors().map_or_else(
+            |error| {
+                tracing::warn!(
+                    "placed actors not read ({error:#}); quest fills type only the player as an actor"
+                );
+                RefTypes::default()
+            },
+            |actors| RefTypes::from_placed_actors(&actors),
+        )
     }
 
     /// The load door rows both the teleport map and the door prompts are built from. A failed read

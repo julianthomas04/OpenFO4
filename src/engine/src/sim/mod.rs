@@ -16,6 +16,7 @@ mod drop_body_log;
 mod dynamic_body;
 mod dynamic_contact;
 mod footstep_clock;
+pub mod globals;
 pub mod hud;
 mod inventory_event;
 mod kinematic;
@@ -23,6 +24,7 @@ mod mirror;
 mod physics;
 pub mod pipboy;
 mod player;
+pub mod quests;
 mod ragdoll;
 mod ragdoll_pose;
 pub mod ragdoll_spec;
@@ -54,10 +56,21 @@ use weather::{WeatherCycle, WeatherStep};
 pub use carry::{CarriedInfo, GrabRefusal, ReleaseReason};
 pub use commands::{AddedObjects, KinematicPose, PlayerInput, SimCommand, look_direction};
 pub use footstep_clock::{JumpWindupMismatch, jump_windup_mismatch};
+pub use globals::GlobalStore;
 pub use hud::{CrosshairState, HudSnapshot, MeterFill};
 pub use inventory_event::{InventoryEvent, ItemGrantError};
 pub use physics::pick::{PickClass, PickRay};
 pub use player::{CENTER_ABOVE_FEET, EyeHeights, EyeHeightsError, PlayerMovement};
+pub use quests::{
+    AliasError, AliasFillCause, AliasKey, AliasKind, AliasTarget, CreatePlacement,
+    CreatedReference, DebugCommandError, DebugQuestCommand, DeferredFill, FillFailure, FormRef,
+    GlobalError, InstanceGlobalError, LocationKey, NoScriptVariables, ObjectiveError,
+    ObjectiveFlags, OwnerLookupError, PlayerPlace, QuestCommand, QuestError, QuestEvent,
+    QuestEventRecord, QuestKey, QuestNotice, QuestOverviewRow, QuestStateView, QuestTarget, RefKey,
+    RefScriptType, RefTypes, ResetError, ResetOutcome, ResolveError, ScriptContext, ScriptObject,
+    ScriptObjectEntry, ScriptRef, ScriptVariables, StageError, StartError, StartOutcome,
+    StoryEvent, StoryEventCode, WorldFacts,
+};
 pub use ragdoll::{BodyDelta, MAX_SKINNED_RAGDOLLS, RagdollEntry, RagdollPoses};
 pub use ragdoll_tuning::RagdollSettings;
 pub use water_materials::{MaterialBuoyancy, WaterBodyProps};
@@ -245,6 +258,14 @@ pub struct SimWorld {
     inventory_events: Vec<InventoryEvent>,
     /// Why the latest refused grab was refused, until taken.
     grab_refusal: Option<GrabRefusal>,
+    /// No quest is known until `install_quests`.
+    quests: quests::QuestSystem,
+    /// Empty until `install_globals`.
+    globals: GlobalStore,
+    /// Only the player is an actor until `install_quests`.
+    ref_types: RefTypes,
+    /// Empty until `install_world_facts`.
+    world_facts: WorldFacts,
 }
 
 impl SimWorld {
@@ -267,6 +288,10 @@ impl SimWorld {
             footsteps: Vec::new(),
             inventory_events: Vec::new(),
             grab_refusal: None,
+            quests: quests::QuestSystem::default(),
+            globals: GlobalStore::default(),
+            ref_types: RefTypes::default(),
+            world_facts: WorldFacts::default(),
         }
     }
 
@@ -491,6 +516,7 @@ impl SimWorld {
             SimCommand::PipBoy(action) => self.apply_pipboy(action),
             SimCommand::SetWorldClock(edit) => self.apply_clock_edit(edit),
             SimCommand::SetWeather(edit) => self.apply_weather_edit(edit),
+            SimCommand::Quest(command) => self.apply_quest(&command),
             SimCommand::GrabBody { entity } => self.grab_body(entity),
             SimCommand::DropCarried => {
                 if !self.physics.release(ReleaseReason::Dropped) {
@@ -580,7 +606,7 @@ impl SimWorld {
                 )
             });
         }
-        self.inventory_events.push(InventoryEvent::Added {
+        self.record_inventory_event(InventoryEvent::Added {
             form_key: form_key.to_owned(),
             count,
         });
@@ -634,10 +660,20 @@ impl SimWorld {
             self.pipboy.reject(pipboy::PipBoyActionError::Airborne);
             return;
         }
+        if matches!(action, pipboy::PipBoyAction::Open) {
+            self.refresh_pipboy_quests();
+        }
+        let toggled_quest = match &action {
+            pipboy::PipBoyAction::ToggleQuestTracked(id) => Some(id.clone()),
+            _ => None,
+        };
         let mut effects = self.pipboy.submit(action);
+        if let Some(id) = toggled_quest {
+            self.route_pipboy_tracking(&id);
+        }
         self.player.heal(effects.heal_hp);
         if let Some(stack) = effects.dropped.take() {
-            self.inventory_events.push(InventoryEvent::Dropped {
+            self.record_inventory_event(InventoryEvent::Dropped {
                 form_key: stack.form_key,
                 count: stack.count,
             });
