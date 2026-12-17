@@ -397,6 +397,9 @@ impl Loadout {
         let mut action = self.replace_pipboy(bindings, out);
         if let SlotAction::Swap(request) = &mut action {
             request.fade = SwapFade::Linear(blend_seconds);
+            // The draw handover variable already starts the weapon graph in its draw state, so the
+            // equip event would only restart that state and play its annotations a second time.
+            request.then_send = None;
         }
         action
     }

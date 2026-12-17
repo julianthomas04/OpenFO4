@@ -788,6 +788,47 @@ pub(super) fn assert_gun_ready(what: &str, dressed: &Dressed) {
 
 #[test]
 #[ignore = "needs the converted first-person behaviors, clips and database in the install"]
+fn a_weapon_swapped_in_through_the_pipboy_plays_its_equip_annotation_once() {
+    let install = Install::open();
+    let mut sim = animated_player(&install);
+    sim.dev_equip(&[TEN_MM.to_owned()])
+        .unwrap_or_else(|error| panic!("{error}"));
+    let mut sim = run(spawned_at(sim, SPAWN_AT), STARTUP_SECONDS, &mut Vec::new());
+    sim.restore_units(HUNTING_RIFLE, 1)
+        .unwrap_or_else(|error| panic!("{error}"));
+    let id = sim
+        .pipboy_snapshot()
+        .model
+        .inventory
+        .items
+        .iter()
+        .find(|item| item.form_key.as_deref() == Some(HUNTING_RIFLE))
+        .expect("the rifle is in the inventory")
+        .id;
+    sim.apply(SimCommand::PipBoy(PipBoyAction::Open));
+    let mut sim = run(sim, 1.5, &mut Vec::new());
+    sim.apply(SimCommand::PipBoy(PipBoyAction::Equip(id)));
+    sim.apply(SimCommand::PipBoy(PipBoyAction::Close));
+    sim.drain_player_sounds();
+    let mut sounds = Vec::new();
+    for tick in 0..(STARTUP_SECONDS / FIXED_DT).round() as usize {
+        sim.tick(FIXED_DT);
+        sounds.extend(
+            sim.drain_player_sounds()
+                .into_iter()
+                .map(|name| (tick, name)),
+        );
+    }
+    eprintln!("sounds after the swap: {sounds:?}");
+    let equips = sounds
+        .iter()
+        .filter(|(_, name)| name == "WPNRifleHuntingAEquipUp")
+        .count();
+    assert_eq!(equips, 1, "{sounds:?}");
+}
+
+#[test]
+#[ignore = "needs the converted first-person behaviors, clips and database in the install"]
 fn equipping_in_the_pipboy_reaches_the_animator_and_ends_in_the_guns_ready_state() {
     let install = Install::open();
     assert_gun_ready("pip-boy equip", &player_with_pipboy_equip(&install, TEN_MM));
