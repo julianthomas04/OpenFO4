@@ -1,5 +1,7 @@
 //! The boundary to the host: what scripts may ask about the world and what they ask it to do.
 
+use super::scheduler::LatentToken;
+
 /// How the host names a form: its own id when it has one, and the textual form key.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct HostIdentity {
@@ -38,6 +40,14 @@ pub enum ScriptEffect {
     PlayAnimation {
         target: HostIdentity,
         name: String,
+    },
+    /// A latent call: the script waits until the host completes `token` with whether the event
+    /// came.
+    PlayAnimationAndWait {
+        target: HostIdentity,
+        name: String,
+        event: String,
+        token: LatentToken,
     },
     /// `default_processing_only`: the target does its default activation without telling its
     /// own scripts.

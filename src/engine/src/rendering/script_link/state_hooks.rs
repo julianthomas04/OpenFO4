@@ -7,6 +7,7 @@ use super::{Activation, EngineAction, LOG_TARGET, player_form};
 use crate::papyrus::{HostIdentity, ScriptVm};
 use crate::rendering::State;
 use crate::rendering::activation::{self, Activation as DefaultAction};
+use crate::rendering::animated_objects::PlayedClip;
 use crate::rendering::trigger_volumes::PlayerCapsule;
 use crate::rendering::world_streamer::VisibilityError;
 use crate::sim::{EntityId, SimCommand, refr_entity_id};
@@ -113,26 +114,58 @@ impl State {
         match action {
             EngineAction::Message(text) => self.hud.show_message(Arc::from(text)),
             EngineAction::PlayAnimation { reference, clip } => {
-                match self
-                    .animated_objects
-                    .play_named(refr_entity_id(&reference), &clip)
-                {
-                    Ok(played) => tracing::info!(
-                        target: LOG_TARGET,
-                        "PlayAnimation({clip:?}) on {reference}: started {:?} ({:.3} s), its last pose holds",
-                        played.name,
-                        played.length
-                    ),
-                    Err(error) => tracing::warn!(
-                        target: LOG_TARGET,
-                        "PlayAnimation({clip:?}) on {reference} plays nothing: {error}"
-                    ),
-                }
+                self.play_clip(&reference, &clip);
+            }
+            EngineAction::PlayAnimationAndWait {
+                reference,
+                clip,
+                event,
+                token,
+            } => {
+                let outcome = self
+                    .play_clip(&reference, &clip)
+                    .ok_or_else(|| "the clip cannot be played".to_owned())
+                    .and_then(|played| {
+                        if played.has_marker(&event) {
+                            Ok(played.length)
+                        } else {
+                            Err(format!(
+                                "the clip {:?} has no marker {event:?}",
+                                played.name
+                            ))
+                        }
+                    });
+                self.scripts.animation_wait_started(token, outcome);
             }
             EngineAction::Hide(key) => self.hide_reference(&key),
             EngineAction::Show(key) => self.show_reference(&key),
             EngineAction::DefaultActivation { key, activator } => {
                 self.default_activation(&key, activator.as_deref());
+            }
+        }
+    }
+
+    /// A script plays the clip `clip` on `reference`; what started, when something did.
+    fn play_clip(&mut self, reference: &str, clip: &str) -> Option<PlayedClip> {
+        match self
+            .animated_objects
+            .play_named(refr_entity_id(reference), clip)
+        {
+            Ok(played) => {
+                tracing::info!(
+                    target: LOG_TARGET,
+                    "PlayAnimation({clip:?}) on {reference}: started {:?} ({:.3} s), its last pose holds",
+                    played.name,
+                    played.length
+                );
+                Some(played)
+            }
+            Err(error) => {
+                tracing::warn!(
+                    target: LOG_TARGET,
+                    "PlayAnimation({clip:?}) on {reference} plays nothing: {error}"
+                );
+                None
             }
         }
     }

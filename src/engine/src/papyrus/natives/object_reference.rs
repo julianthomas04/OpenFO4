@@ -19,6 +19,11 @@ pub(super) const NATIVES: &[NativeEntry] = &[
     },
     NativeEntry {
         script: SCRIPT,
+        function: "PlayAnimationAndWait",
+        call: play_animation_and_wait,
+    },
+    NativeEntry {
+        script: SCRIPT,
         function: "Enable",
         call: enable,
     },
@@ -92,6 +97,24 @@ fn play_animation(call: &mut NativeCall<'_>) -> Result<NativeOutcome, NativeErro
     let name = call.string(0)?;
     call.emit(ScriptEffect::PlayAnimation { target, name });
     Ok(NativeOutcome::Return(Value::Bool(true)))
+}
+
+/// `bool PlayAnimationAndWait(string asAnimation, string asEventName)`, latent: the script
+/// resumes once the host completes the call, with true when the event came and false when the
+/// animation could not be started or the reference went away while it played (the documented
+/// results). The host always completes it; see `ScriptLink`'s animation waits.
+fn play_animation_and_wait(call: &mut NativeCall<'_>) -> Result<NativeOutcome, NativeError> {
+    let target = call.self_identity()?;
+    let name = call.string(0)?;
+    let event = call.string(1)?;
+    let token = call.latent_token;
+    call.emit(ScriptEffect::PlayAnimationAndWait {
+        target,
+        name,
+        event,
+        token,
+    });
+    Ok(NativeOutcome::Host(token))
 }
 
 /// `Enable(bool abFadeIn = false)`, and `EnableNoWait(bool abFadeIn = false)`, which is documented

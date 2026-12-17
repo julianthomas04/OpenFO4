@@ -19,6 +19,7 @@
 //! `OnTriggerLeave` with the player as the action reference; only the player can set off a
 //! trigger today (see [`crate::rendering::trigger_volumes`]).
 
+mod animation_waits;
 mod budget;
 mod host;
 mod panel;
@@ -37,8 +38,8 @@ use std::time::{Duration, Instant};
 use crate::assets::db::scripts::ScriptFragment;
 use crate::assets::script_files::{QUEST_SCRIPTS, REFERENCE_SCRIPTS, SCRIPT_REACH};
 use crate::papyrus::{
-    Budget, HostForm, HostIdentity, LOG_TARGET, ScriptEffect, ScriptSource, ScriptVm, TimeBudget,
-    Value, VmStats,
+    Budget, HostForm, HostIdentity, LOG_TARGET, LatentToken, ScriptEffect, ScriptSource, ScriptVm,
+    TimeBudget, Value, VmStats,
 };
 use crate::random::RandomSource;
 use crate::rendering::animated_objects::DoorState;
@@ -53,6 +54,7 @@ pub(crate) use budget::update_budget;
 const ON_ACTIVATE: &str = "OnActivate";
 const ON_OPEN: &str = "OnOpen";
 const ON_CLOSE: &str = "OnClose";
+use animation_waits::AnimationWaits;
 use host::ScriptWorld;
 pub(super) use panel::scripts_section;
 use quest_events::{Holder, MIN_TRANSLATED_PER_FRAME, QuestEvents, StageFragments};
@@ -88,6 +90,14 @@ pub(crate) enum EngineAction {
     PlayAnimation {
         reference: String,
         clip: String,
+    },
+    /// Like `PlayAnimation`, for a script that waits for the clip's marker `event`; the engine says
+    /// how the clip started with [`ScriptLink::animation_wait_started`].
+    PlayAnimationAndWait {
+        reference: String,
+        clip: String,
+        event: String,
+        token: LatentToken,
     },
     /// Take the reference's rows out of the world.
     Hide(String),
@@ -316,6 +326,8 @@ pub(crate) struct ScriptLink {
     quest_events: QuestEvents,
     /// The resets that wait for their quests' scripts to finish.
     resets: Vec<PendingReset>,
+    /// The scripts waiting in `PlayAnimationAndWait`.
+    animation_waits: AnimationWaits,
     /// Frames served since the start-up queue was filled, while it holds work.
     startup_frames: Option<u32>,
     budget: Duration,
@@ -349,6 +361,7 @@ impl ScriptLink {
             quest_scripts_read: None,
             quest_events: QuestEvents::default(),
             resets: Vec::new(),
+            animation_waits: AnimationWaits::default(),
             startup_frames: None,
             budget,
             stats: None,
@@ -372,6 +385,7 @@ impl ScriptLink {
             quest_scripts_read: None,
             quest_events: QuestEvents::default(),
             resets: Vec::new(),
+            animation_waits: AnimationWaits::default(),
             startup_frames: None,
             budget: Duration::ZERO,
             stats: None,
@@ -507,6 +521,8 @@ impl ScriptLink {
     /// that got `OnCellAttach`, also one disabled since.
     fn unload(&mut self, keys: &[String]) {
         for key in keys {
+            self.animation_waits
+                .release(key, "the reference left the world");
             self.set_drawn(key, false);
             if self
                 .world
@@ -671,6 +687,7 @@ impl ScriptLink {
         if !self.enabled {
             return;
         }
+        self.animation_waits.marker(key, &name);
         self.queue.push_back(Work::AnimationEvent {
             key: key.to_owned(),
             name,
@@ -727,6 +744,7 @@ impl ScriptLink {
         };
         sim.set_quest_script_events(true);
         self.take_persistent();
+        self.resume_animation_waits(vm, dt);
         if self
             .quest_scripts_read
             .as_ref()
@@ -768,6 +786,26 @@ impl ScriptLink {
         actions
     }
 
+    /// Resumes the scripts whose `PlayAnimationAndWait` ended since the last frame.
+    fn resume_animation_waits(&mut self, vm: &mut ScriptVm, dt: f32) {
+        self.animation_waits.advance(dt);
+        for (token, event_came) in self.animation_waits.take_completed() {
+            if let Err(error) = vm.complete_latent(token, Value::Bool(event_came)) {
+                tracing::warn!(target: LOG_TARGET, "{error}");
+            }
+        }
+    }
+
+    /// The engine tried to start the clip of a `PlayAnimationAndWait`: it plays for `Ok` seconds,
+    /// or cannot play for the reason in `Err`, and the script resumes with false.
+    pub(crate) fn animation_wait_started(
+        &mut self,
+        token: LatentToken,
+        outcome: Result<f32, String>,
+    ) {
+        self.animation_waits.started(token, outcome);
+    }
+
     /// Queues the quest system's events the budget lets the frame translate behind the work
     /// already waiting; whether there were any.
     fn queue_quest_events(
@@ -786,6 +824,10 @@ impl ScriptLink {
     /// hear that its 3D came or went.
     fn enable_changes(&mut self, changes: Vec<(String, bool)>, actions: &mut Vec<EngineAction>) {
         for (key, now_enabled) in changes {
+            if !now_enabled {
+                self.animation_waits
+                    .release(&key, "the reference was disabled");
+            }
             self.set_drawn(&key, now_enabled);
             actions.push(if now_enabled {
                 EngineAction::Show(key)
@@ -1151,6 +1193,21 @@ impl ScriptLink {
                     actions.push(EngineAction::PlayAnimation {
                         reference: target.key,
                         clip: name,
+                    });
+                }
+                ScriptEffect::PlayAnimationAndWait {
+                    target,
+                    name,
+                    event,
+                    token,
+                } => {
+                    self.animation_waits
+                        .begin(token, &target.key, &name, &event);
+                    actions.push(EngineAction::PlayAnimationAndWait {
+                        reference: target.key,
+                        clip: name,
+                        event,
+                        token,
                     });
                 }
                 ScriptEffect::SetEnabled { target, enabled } => {

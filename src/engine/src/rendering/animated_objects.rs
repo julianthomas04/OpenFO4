@@ -410,6 +410,17 @@ pub struct PlayedClip {
     pub name: String,
     /// Seconds.
     pub length: f32,
+    /// The text of every marker the clip carries.
+    pub markers: Vec<String>,
+}
+
+impl PlayedClip {
+    /// Whether the clip carries a marker named `event`, whatever its case.
+    pub fn has_marker(&self, event: &str) -> bool {
+        self.markers
+            .iter()
+            .any(|marker| marker.trim().eq_ignore_ascii_case(event))
+    }
 }
 
 #[derive(Default)]
@@ -545,6 +556,11 @@ impl AnimatedObjects {
         let played = PlayedClip {
             name: clips[clip].name().to_owned(),
             length: clips[clip].duration(),
+            markers: clips[clip]
+                .markers()
+                .iter()
+                .map(|marker| marker.text.clone())
+                .collect(),
         };
         state.start(clip, false)?;
         self.held.insert(entity, clip);
@@ -792,6 +808,18 @@ mod tests {
         let state = &objects.states[&refr_entity_id("f")];
         assert_eq!(state.player.as_ref().map(AnimPlayer::clip), Some(1));
         assert!((x_of(&objects, "f") - 0.5).abs() < 1e-3);
+    }
+
+    #[test]
+    fn a_played_clip_names_the_markers_it_carries_whatever_their_case() {
+        let rig = rig_with_markers(&[("Stage2", Cycle::Clamp)], &[(0.5, "TransitionComplete")]);
+        let mut objects = AnimatedObjects::default();
+        objects.apply_events(vec![placed("f", &rig, true)]);
+
+        let played = objects.play_named(refr_entity_id("f"), "stage2").unwrap();
+
+        assert!(played.has_marker("transitioncomplete"));
+        assert!(!played.has_marker("Stage3"));
     }
 
     #[test]

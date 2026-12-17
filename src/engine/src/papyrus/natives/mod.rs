@@ -56,10 +56,6 @@ pub(crate) enum NativeOutcome {
     /// A call of a script function by name, which the machine resolves (`CallFunction` and kin).
     Call(CallRequest),
     /// A latent wait until the host completes the token.
-    #[allow(
-        dead_code,
-        reason = "no native of the first set waits on the host; the variant is the contract for those that will"
-    )]
     Host(LatentToken),
 }
 

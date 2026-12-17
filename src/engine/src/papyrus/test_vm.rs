@@ -170,6 +170,12 @@ fn base_types() -> Vec<ObjectBuilder> {
                     .returns("Bool")
                     .param("asAnimation", "String"),
             )
+            .function(
+                native("PlayAnimationAndWait")
+                    .returns("Bool")
+                    .param("asAnimation", "String")
+                    .param("asEventName", "String"),
+            )
             .function(native("Enable").param("abFadeIn", "Bool"))
             .function(native("Disable").param("abFadeOut", "Bool"))
             .function(native("EnableNoWait").param("abFadeIn", "Bool"))

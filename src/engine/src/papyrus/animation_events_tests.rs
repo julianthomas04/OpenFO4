@@ -4,6 +4,8 @@
 use crate::papyrus::properties::{PropertyInput, parse_properties};
 use crate::papyrus::test_pex::{FunctionBuilder, ObjectBuilder, func, id, none, script, string};
 use crate::papyrus::test_vm::{FunctionExt, Harness, harness, host_form, identity, traces};
+use crate::papyrus::value::Value;
+use crate::papyrus::{LatentToken, ScriptEffect};
 
 const DOOR: &str = "door";
 const OTHER: &str = "other";
@@ -163,4 +165,58 @@ fn two_markers_in_a_row_are_heard_in_order() {
 
     assert_eq!(heard.len(), 6);
     assert_eq!([&heard[2], &heard[5]], ["Stage2", "stage2"]);
+}
+
+fn waiter() -> ObjectBuilder {
+    script("Waiter").parent("ObjectReference").function(
+        func("OnInit")
+            .local("ok", "Bool")
+            .method(
+                "PlayAnimationAndWait",
+                id("self"),
+                "ok",
+                vec![string("Stage2"), string("TransitionComplete")],
+            )
+            .trace(id("ok")),
+    )
+}
+
+fn waiting_effect(harness: &mut Harness) -> LatentToken {
+    let effects = harness.run();
+    assert_eq!(traces(&effects), Vec::<String>::new(), "it does not wait");
+    effects
+        .into_iter()
+        .find_map(|effect| match effect {
+            ScriptEffect::PlayAnimationAndWait {
+                name, event, token, ..
+            } => {
+                assert_eq!(
+                    (name.as_str(), event.as_str()),
+                    ("Stage2", "TransitionComplete")
+                );
+                Some(token)
+            }
+            _ => None,
+        })
+        .expect("the call asks the host to play the clip")
+}
+
+#[test]
+fn play_animation_and_wait_resumes_with_what_the_host_completes_it_with() {
+    for event_came in [true, false] {
+        let mut harness = harness([waiter()]);
+        harness.attach("w", "Waiter");
+        let token = waiting_effect(&mut harness);
+
+        harness
+            .vm
+            .complete_latent(token, Value::Bool(event_came))
+            .unwrap();
+
+        assert_eq!(
+            traces(&harness.run()),
+            [if event_came { "True" } else { "False" }]
+        );
+        assert_eq!(harness.vm.stats().errors, 0);
+    }
 }

@@ -5496,3 +5496,136 @@ mod endless_oninit {
         assert!(!pending, "ten game minutes later the new game still waits");
     }
 }
+
+mod animation_wait {
+    //! `PlayAnimationAndWait`: the script resumes with true when the marker of the clip comes, and
+    //! with false, at once or when the clip should have ended, when it cannot.
+
+    use super::*;
+    use crate::papyrus::LatentToken;
+
+    const WAITER: &str = "W";
+
+    fn waiter() -> ObjectBuilder {
+        script("Waiter").parent("ObjectReference").function(
+            func("OnActivate")
+                .param("akActionRef", "ObjectReference")
+                .local("ok", "Bool")
+                .local("text", "String")
+                .method(
+                    "PlayAnimationAndWait",
+                    id("self"),
+                    "ok",
+                    vec![string("Stage2"), string("TransitionComplete")],
+                )
+                .op(Opcode::Cast, [id("text"), id("ok")])
+                .global_call("Debug", "Notification", "::nonevar", vec![id("text")]),
+        )
+    }
+
+    /// The waiter has asked the engine to play its clip; the token of its wait.
+    fn waiting() -> (Linked, Arc<CellScripts>, LatentToken) {
+        let cell = cell(&[WAITER], &[(WAITER, "Waiter")]);
+        let mut link = link_with(base_types().add(waiter()));
+        load(&mut link, &cell);
+        run(&mut link);
+        link.activate(WAITER, Some(&player_form().identity));
+        let actions = run(&mut link);
+        let token = actions
+            .into_iter()
+            .find_map(|action| match action {
+                EngineAction::PlayAnimationAndWait {
+                    reference,
+                    clip,
+                    event,
+                    token,
+                } => {
+                    assert_eq!(
+                        (reference.as_str(), clip.as_str(), event.as_str()),
+                        (WAITER, "Stage2", "TransitionComplete")
+                    );
+                    Some(token)
+                }
+                _ => None,
+            })
+            .expect("the call asks the engine to play the clip");
+        (link, cell, token)
+    }
+
+    #[test]
+    fn the_script_resumes_with_true_when_the_clip_passes_the_marker() {
+        let (mut link, _, token) = waiting();
+        link.animation_wait_started(token, Ok(5.3));
+
+        link.animation_event("OTHER", "TransitionComplete".to_owned());
+        link.animation_event(WAITER, "Stage3".to_owned());
+        assert_eq!(run(&mut link), [], "another reference or marker");
+
+        link.animation_event(WAITER, "transitioncomplete".to_owned());
+        assert_eq!(run(&mut link), [message("True")]);
+    }
+
+    #[test]
+    fn the_script_resumes_with_false_at_once_when_the_clip_cannot_start_or_lacks_the_marker() {
+        for reason in [
+            "the model has no clip named Stage2",
+            "the clip has no marker",
+        ] {
+            let (mut link, _, token) = waiting();
+
+            link.animation_wait_started(token, Err(reason.to_owned()));
+
+            assert_eq!(run(&mut link), [message("False")], "{reason}");
+        }
+    }
+
+    #[test]
+    fn the_script_resumes_with_false_when_its_reference_unloads_while_the_clip_plays() {
+        let (mut link, cell, token) = waiting();
+        link.animation_wait_started(token, Ok(5.3));
+
+        link.apply_cell_events(vec![ScriptCellEvent::Unloaded(cell)]);
+
+        assert_eq!(run(&mut link), [message("False")]);
+    }
+
+    #[test]
+    fn the_script_resumes_with_false_when_its_reference_is_disabled_while_the_clip_plays() {
+        let (mut link, _, token) = waiting();
+        link.animation_wait_started(token, Ok(5.3));
+
+        link.apply(vec![crate::papyrus::ScriptEffect::SetEnabled {
+            target: crate::rendering::script_link::identity(WAITER),
+            enabled: false,
+        }]);
+
+        assert_eq!(run(&mut link), [message("False")]);
+    }
+
+    #[test]
+    fn the_script_resumes_with_false_when_the_clip_ends_without_the_marker() {
+        let (mut link, _, token) = waiting();
+        link.animation_wait_started(token, Ok(2.0));
+
+        assert_eq!(
+            link.tick_with_budget(2.0, &mut InstructionBudget::new(100_000)),
+            []
+        );
+        assert_eq!(
+            link.tick_with_budget(2.0, &mut InstructionBudget::new(100_000)),
+            [message("False")]
+        );
+    }
+
+    #[test]
+    fn a_marker_before_the_engine_started_the_clip_does_not_resume_the_script() {
+        let (mut link, _, token) = waiting();
+
+        link.animation_event(WAITER, "TransitionComplete".to_owned());
+        assert_eq!(run(&mut link), []);
+
+        link.animation_wait_started(token, Ok(5.3));
+        link.animation_event(WAITER, "TransitionComplete".to_owned());
+        assert_eq!(run(&mut link), [message("True")]);
+    }
+}
