@@ -7,6 +7,7 @@ pub mod grass_placement;
 pub mod material_name;
 pub mod mesh;
 pub mod model_extras;
+pub mod model_repose;
 pub mod particle_system;
 pub mod skinned_mesh;
 pub mod terrain;

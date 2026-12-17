@@ -10,6 +10,7 @@ use glam::Mat4;
 
 use super::mesh::node_world_matrices;
 use super::model_extras::{ExtrasError, ModelExtras};
+use super::model_repose::NodeRepose;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ParentPoint {
@@ -147,6 +148,9 @@ pub struct MovedNode {
     pub name: String,
     /// Weapon-space matrix the node takes.
     pub node_to_weapon: Mat4,
+    /// The matrix that carries the node's subtree from where its file keeps it to where it
+    /// takes, in the part's model space.
+    pub model_delta: Mat4,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -161,6 +165,19 @@ pub struct WeaponPart {
     /// `None` for the base model.
     pub mod_key: Option<String>,
     pub connect: Arc<ConnectInfo>,
+}
+
+impl WeaponPart {
+    /// The subtree moves of this part, for a model that carries them (see `model_repose`).
+    pub fn reposes(&self) -> Vec<NodeRepose> {
+        self.moved_nodes
+            .iter()
+            .map(|node| NodeRepose {
+                node: node.name.clone(),
+                delta: node.model_delta,
+            })
+            .collect()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -250,6 +267,9 @@ fn move_child_nodes(assembly: &mut Assembly) {
                     Some(node_to_weapon) => moved.push(MovedNode {
                         name: node.name.clone(),
                         node_to_weapon,
+                        model_delta: part.part_to_weapon.inverse()
+                            * node_to_weapon
+                            * node.node_world.inverse(),
                     }),
                     None => unplaced.push(format!("{}:{}", part.model_path, node.name)),
                 }

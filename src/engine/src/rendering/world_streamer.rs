@@ -26,6 +26,7 @@ use crate::assets::types::grass_placement::GrassSettings;
 use crate::assets::types::material_name::MaterialName;
 use crate::assets::types::mesh::CpuMesh;
 use crate::assets::types::model_extras::ModelExtras;
+use crate::assets::types::model_repose::{NodeRepose, adjustments_by_name, parse_variant_path};
 use crate::assets::types::terrain;
 use crate::assets::types::texture::{self, TexturePayload};
 use crate::assets::types::water_shader::WaterShaderToken;
@@ -87,6 +88,7 @@ use crate::sim::collision::{
     TerrainCollision, load_manifest, load_sidecar_file, manifest_key,
 };
 use crate::sim::collision_box::CollisionBox;
+use crate::sim::collision_repose::repose_shapes;
 use crate::sim::pipboy::ItemKind;
 use crate::sim::{EntityId, PlayerPlace, SimCommand, refr_entity_id};
 use crate::utils::{drop_off_thread, warn_once};
@@ -5132,8 +5134,22 @@ fn retain_deferred_drop(
 /// decode, once per path — never per placed instance or per cell). An animated
 /// model yields one part per mesh node, vertices kept in the node's space.
 fn parse_glb_submeshes(shared: &WorkerShared, path: &str) -> Arc<PreparedModel> {
-    let full_path = format!("{}/{}", shared.asset_root, path);
-    let model = match load_model(&full_path, path, is_havok_dynamic(shared, path)) {
+    let (file, reposes) = match parse_variant_path(path) {
+        Ok(parsed) => parsed,
+        Err(error) => {
+            crate::utils::warn_once(path, || {
+                format!("model path {path:?} is unusable ({error}); refs using it render nothing")
+            });
+            return Arc::new(PreparedModel::of_submeshes(Vec::new()));
+        }
+    };
+    let full_path = format!("{}/{}", shared.asset_root, file);
+    let loaded = if reposes.is_empty() {
+        load_model(&full_path, path, is_havok_dynamic(shared, path))
+    } else {
+        load_static_model_reposed(&full_path, &reposes)
+    };
+    let model = match loaded {
         Ok(ModelAsset {
             model: LoadedModel::Static(meshes),
             extras,
@@ -5199,6 +5215,17 @@ fn load_model(
 
 fn load_static_model(full_path: &str) -> Result<ModelAsset, ModelLoadError> {
     let model = CpuMesh::load_model(full_path)?;
+    Ok(ModelAsset {
+        model: LoadedModel::Static(model.meshes),
+        extras: model.extras,
+    })
+}
+
+fn load_static_model_reposed(
+    full_path: &str,
+    reposes: &[NodeRepose],
+) -> Result<ModelAsset, ModelLoadError> {
+    let model = CpuMesh::load_model_reposed(full_path, reposes)?;
     Ok(ModelAsset {
         model: LoadedModel::Static(model.meshes),
         extras: model.extras,
@@ -5280,8 +5307,37 @@ fn load_collider_sidecar(
     path: &str,
     layers: &PlayerCollisionLayers,
 ) -> Option<SidecarData> {
-    let stem = path.strip_suffix(".glb")?;
-    load_sidecar_file(&format!("{asset_root}/{stem}.col.json"), layers)
+    let (file, reposes) = match parse_variant_path(path) {
+        Ok(parsed) => parsed,
+        Err(error) => {
+            crate::utils::warn_once(path, || {
+                format!("collision: model path {path:?} is unusable ({error}); no collider")
+            });
+            return None;
+        }
+    };
+    let stem = file.strip_suffix(".glb")?;
+    let mut sidecar = load_sidecar_file(&format!("{asset_root}/{stem}.col.json"), layers)?;
+    if !reposes.is_empty() {
+        match reposed_shape_deltas(&format!("{asset_root}/{file}"), &reposes) {
+            Ok(deltas) => sidecar.shapes = Arc::new(repose_shapes(&sidecar.shapes, &deltas)),
+            Err(error) => crate::utils::warn_once(&format!("collision-repose:{path}"), || {
+                format!(
+                    "collision: {path} cannot be reposed ({error}); its shapes stay where the file keeps them"
+                )
+            }),
+        }
+    }
+    Some(sidecar)
+}
+
+/// The delta of each model node whose shapes follow a repose.
+fn reposed_shape_deltas(
+    full_path: &str,
+    reposes: &[NodeRepose],
+) -> anyhow::Result<HashMap<String, Mat4>> {
+    let document = gltf::Gltf::open(full_path)?.document;
+    Ok(adjustments_by_name(&document, reposes)?)
 }
 
 /// The box around the collision a dropped `form_key` gets, in its model space: the base model's,
@@ -7366,6 +7422,7 @@ mod tests {
     use super::placeholders::Effective;
     use super::world_edits::AddedObject;
     use super::*;
+    use crate::assets::types::model_repose::variant_path;
     use crate::leveled_items::{LeveledLists, resolve};
     use crate::random::SplitMix64;
     use crate::sim::pipboy::character::STARTING_LEVEL;
@@ -8510,5 +8567,95 @@ mod tests {
     fn placements_demand_without_placements_is_no_demand() {
         let view = DemandView::default();
         assert_eq!(placements_demand(&view, 1.0, std::iter::empty()), NO_DEMAND);
+    }
+
+    struct ReposedModel {
+        root: tempfile::TempDir,
+    }
+
+    impl ReposedModel {
+        const FILE: &'static str = "meshes/x.glb";
+
+        fn new() -> Self {
+            let root = tempfile::tempdir().unwrap();
+            std::fs::create_dir_all(root.path().join("meshes")).unwrap();
+            std::fs::write(
+                root.path().join(Self::FILE),
+                r#"{"asset":{"version":"2.0"},"nodes":[
+                    {"name":"Root","children":[1,3]},
+                    {"name":"CSight","children":[2]},
+                    {"name":"Post"},
+                    {"name":"Body"}]}"#,
+            )
+            .unwrap();
+            std::fs::write(
+                root.path().join("meshes/x.col.json"),
+                r#"{"shapes":[
+                    {"type":"sphere","radius":1.0,"center":[0,0,-4],"node":"Post"},
+                    {"type":"sphere","radius":1.0,"center":[0,0,0],"node":"Body"},
+                    {"type":"sphere","radius":1.0,"center":[1,2,3]}]}"#,
+            )
+            .unwrap();
+            Self { root }
+        }
+
+        fn shapes(&self, path: &str) -> Vec<String> {
+            let root = self.root.path().to_str().unwrap();
+            load_collider_sidecar(root, path, &PlayerCollisionLayers::all_solid())
+                .unwrap()
+                .shapes
+                .iter()
+                .map(|part| format!("{:?}", part.shape))
+                .collect()
+        }
+    }
+
+    fn sight_repose(node: &str) -> Vec<NodeRepose> {
+        vec![NodeRepose {
+            node: node.to_owned(),
+            delta: Mat4::from_translation(Vec3::new(0.0, 0.0, 2.5)),
+        }]
+    }
+
+    #[test]
+    fn a_path_without_reposes_loads_its_sidecar_shapes_as_the_file_has_them() {
+        let model = ReposedModel::new();
+        let root = model.root.path().to_str().unwrap();
+        let direct = load_sidecar_file(
+            &format!("{root}/meshes/x.col.json"),
+            &PlayerCollisionLayers::all_solid(),
+        )
+        .unwrap();
+        let direct: Vec<String> = direct
+            .shapes
+            .iter()
+            .map(|part| format!("{:?}", part.shape))
+            .collect();
+
+        assert_eq!(model.shapes(ReposedModel::FILE), direct);
+    }
+
+    #[test]
+    fn a_reposed_path_moves_the_shapes_under_the_node_and_no_other_shape() {
+        let model = ReposedModel::new();
+        let plain = model.shapes(ReposedModel::FILE);
+
+        let reposed = model.shapes(&variant_path(ReposedModel::FILE, &sight_repose("CSight")));
+
+        assert_eq!(reposed.len(), plain.len());
+        assert_ne!(reposed[0], plain[0]);
+        assert!(reposed[0].contains("-1.5"), "{}", reposed[0]);
+        assert_eq!(reposed[1], plain[1]);
+        assert_eq!(reposed[2], plain[2]);
+    }
+
+    #[test]
+    fn a_repose_of_a_node_the_model_lacks_leaves_every_shape_where_it_was() {
+        let model = ReposedModel::new();
+        let plain = model.shapes(ReposedModel::FILE);
+
+        let reposed = model.shapes(&variant_path(ReposedModel::FILE, &sight_repose("CGone")));
+
+        assert_eq!(reposed, plain);
     }
 }

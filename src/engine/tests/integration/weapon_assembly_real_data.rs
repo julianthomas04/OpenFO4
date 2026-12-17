@@ -15,11 +15,15 @@ use std::sync::Arc;
 
 use glam::{Mat4, Quat, Vec3};
 use openfo4::assets::db::DbClient;
+use openfo4::assets::db::collision_layers::PlayerCollisionLayers;
 use openfo4::assets::db::weapons::WeaponRow;
 use openfo4::assets::types::glb_key::glb_key;
 use openfo4::assets::types::mesh::CpuMesh;
+use openfo4::assets::types::model_repose::adjustments_by_name;
 use openfo4::assets::types::weapon_assembly::{Assembly, ConnectInfo, ModRow, assemble};
 use openfo4::assets::types::weapon_model::read_connect_info;
+use openfo4::sim::collision::load_sidecar_file;
+use openfo4::sim::collision_repose::repose_shapes;
 use rusqlite::{Connection, OpenFlags};
 
 /// Parts closer than this (engine units) count as touching.
@@ -387,4 +391,119 @@ fn the_reference_weapons_assemble_to_the_pinned_part_poses() {
         }
     }
     println!("{checked} part poses match the pinned values");
+}
+
+const WORLD_REPOSE_TOLERANCE: f32 = 1e-4;
+
+/// Name, form key, and how many shapes are owned below a moved node.
+const WEAPONS_WITH_MOVED_NODES: [(&str, &str, usize); 4] = [
+    ("hunting rifle", "04F46A:Fallout4.esm", 1),
+    ("laser gun", "09983B:Fallout4.esm", 0),
+    ("combat shotgun", "14831C:Fallout4.esm", 1),
+    ("missile launcher", MISSILE_LAUNCHER, 0),
+];
+
+/// The world draws each placed part as its file with the subtrees of the moved nodes reposed. The
+/// node origins land where the first-person assembly puts them, only the vertices below a moved
+/// node move, and only the shapes owned by a node below a moved node follow.
+#[test]
+#[ignore = "needs a converted installation with weapon assembly data"]
+fn the_world_poses_moved_nodes_where_first_person_puts_them_and_moves_only_their_shapes() {
+    let Installation {
+        root,
+        weapons,
+        mods,
+        ..
+    } = load_installation();
+
+    for (name, form_key, expected_moved_shapes) in WEAPONS_WITH_MOVED_NODES {
+        let weapon = weapons
+            .iter()
+            .find(|weapon| weapon.form_key == form_key)
+            .unwrap_or_else(|| panic!("{name} is not in the database"));
+        let assembly = assemble_weapon(&root, weapon, &mods).unwrap().assembly;
+        let mut moved_shapes = 0;
+        let mut moved_vertices = 0;
+        for part in assembly
+            .mods
+            .iter()
+            .filter(|part| !part.moved_nodes.is_empty())
+        {
+            let file = glb_key(&part.model_path);
+            let full_path = glb_path(&root, &part.model_path);
+            let reposes = part.reposes();
+
+            for node in &part.moved_nodes {
+                let node_world = part
+                    .connect
+                    .child_nodes
+                    .iter()
+                    .find(|child| child.name == node.name)
+                    .unwrap()
+                    .node_world;
+                let world_origin = (part.part_to_weapon * node.model_delta * node_world)
+                    .transform_point3(Vec3::ZERO);
+                let first_person_origin = node.node_to_weapon.transform_point3(Vec3::ZERO);
+                println!(
+                    "{name}: {} {} world {world_origin} first person {first_person_origin}",
+                    part.model_path, node.name
+                );
+                assert!(
+                    world_origin.distance(first_person_origin) < WORLD_REPOSE_TOLERANCE,
+                    "{name} {}",
+                    node.name
+                );
+            }
+
+            let plain = CpuMesh::load(&full_path).unwrap();
+            let reposed = CpuMesh::load_model_reposed(&full_path, &reposes)
+                .unwrap()
+                .meshes;
+            assert_eq!(plain.len(), reposed.len(), "{name}: {file}");
+            for (before, after) in plain.iter().zip(&reposed) {
+                assert_eq!(before.vertices.len(), after.vertices.len());
+                for (a, b) in before.vertices.iter().zip(&after.vertices) {
+                    let (from, to) = (Vec3::from(a.position), Vec3::from(b.position));
+                    if from == to {
+                        continue;
+                    }
+                    assert!(
+                        reposes.iter().any(|repose| {
+                            repose.delta.transform_point3(from).distance(to)
+                                < WORLD_REPOSE_TOLERANCE
+                        }),
+                        "{name}: {file} vertex moved without a delta"
+                    );
+                    moved_vertices += usize::from(from.distance(to) > WORLD_REPOSE_TOLERANCE);
+                }
+            }
+
+            let sidecar = format!("{}.col.json", file.strip_suffix(".glb").unwrap());
+            let Some(sidecar) = load_sidecar_file(
+                &format!("{}/{sidecar}", root.to_str().unwrap()),
+                &PlayerCollisionLayers::all_solid(),
+            ) else {
+                continue;
+            };
+            let document = gltf::Gltf::open(&full_path).unwrap().document;
+            let deltas = adjustments_by_name(&document, &reposes).unwrap();
+            let after = repose_shapes(&sidecar.shapes, &deltas);
+            for (before, after) in sidecar.shapes.iter().zip(&after) {
+                let follows = before
+                    .node
+                    .as_ref()
+                    .is_some_and(|node| deltas.contains_key(node));
+                assert_eq!(
+                    follows,
+                    format!("{:?}", before.shape) != format!("{:?}", after.shape),
+                    "{name}: shape of node {:?}",
+                    before.node
+                );
+                moved_shapes += usize::from(follows);
+            }
+        }
+        println!("{name}: moved vertices {moved_vertices}, moved shapes {moved_shapes}");
+        assert!(moved_vertices > 0, "{name}: no geometry moved");
+        assert_eq!(moved_shapes, expected_moved_shapes, "{name}");
+    }
 }

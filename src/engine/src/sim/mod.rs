@@ -10,6 +10,7 @@ mod carry;
 mod collider_user_data;
 pub mod collision;
 pub mod collision_box;
+pub mod collision_repose;
 mod command_budget;
 pub mod commands;
 pub mod dev_equip;
