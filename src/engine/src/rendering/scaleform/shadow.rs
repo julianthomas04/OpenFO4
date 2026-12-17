@@ -103,6 +103,7 @@ fn pixels_per_unit(painter: &Painter) -> f32 {
         .map_or(1.0, |transform| transform.scaling);
     layer_scale * ctx.pixels_per_point()
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -170,7 +171,8 @@ mod tests {
         (shadow, *text)
     }
 
-    /// The copies' offsets from the text in the painter's units, from shapes laid out at `layer_scale`.
+    /// The copies' offsets from the text in the painter's units, from shapes laid out at
+    /// `layer_scale`.
     fn offsets_of_the_copies(
         shadow: &[(Pos2, Color32)],
         text_at: Pos2,
@@ -253,6 +255,7 @@ mod tests {
         );
         assert_eq!(sweep_offsets(3.0, 2.0).collect::<Vec<_>>(), [0.0, 1.5, 3.0]);
     }
+
     #[test]
     fn copies_that_all_overlap_add_up_to_the_alpha_of_the_shadow() {
         let stacked = |copy: f32, copies: usize| 1.0 - (1.0 - copy).powi(copies as i32);

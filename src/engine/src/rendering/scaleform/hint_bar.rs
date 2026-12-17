@@ -795,6 +795,7 @@ mod tests {
                 .all(|copy| copy.pos.x >= text.pos.x && copy.pos.y >= text.pos.y)
         );
     }
+
     #[test]
     fn the_shade_is_drawn_before_the_brackets_and_the_hint_text() {
         let (_, shapes) = shapes_painted_for(Some(true), &hints());
