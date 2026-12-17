@@ -33,6 +33,10 @@ const FIRST_INPUT_CHANNEL: u32 = 0;
 const LEFT_SPEAKER: &str = "L";
 const RIGHT_SPEAKER: &str = "R";
 const CENTER_SPEAKER: &str = "C";
+/// Assumption: the game data holds only the per-speaker table and no fold-down setting, so a model
+/// that sends a mono source to the center speaker alone is folded into the front pair with the
+/// equal-power gain, -3 dB per side.
+const CENTER_FOLD_DOWN_GAIN: f32 = std::f32::consts::FRAC_1_SQRT_2;
 const CENTIDB_PER_DB: f32 = 100.0;
 const PERCENT: f32 = 100.0;
 
@@ -172,11 +176,11 @@ fn gain_db(
     )
 }
 
-/// The share of input channel 0 that reaches the left and right speaker; the center speaker feeds
-/// both, so a model that sends a mono source to the center only (the UI models) is not silent. A
-/// positional (HRTF) model has no matrix: it mixes only for a source stated to be at the listener,
-/// else it is an error, as are unequal speaker shares (not decided) and a speaker-defined model
-/// without its shares.
+/// The share of input channel 0 that reaches the left and right speaker; a model with neither
+/// shares the center speaker's share folded down (see `CENTER_FOLD_DOWN_GAIN`), so the UI models
+/// are not silent. A positional (HRTF) model has no matrix: it mixes only for a source stated to
+/// be at the listener, else it is an error, as are unequal speaker shares (not decided) and a
+/// speaker-defined model without its shares.
 fn channel_gain(model: &SoundOutputModel, placement: SourcePlacement) -> Result<f32, MixError> {
     if placement == SourcePlacement::AtListener && model.output_type == OUTPUT_TYPE_USES_HRTF {
         return Ok(listener_position_gain());
@@ -194,11 +198,11 @@ fn channel_gain(model: &SoundOutputModel, placement: SourcePlacement) -> Result<
                 speaker,
             })
     };
-    let center = share(CENTER_SPEAKER).unwrap_or(0);
-    let (left, right) = (
-        share(LEFT_SPEAKER)? + center,
-        share(RIGHT_SPEAKER)? + center,
-    );
+    let (left, right) = (share(LEFT_SPEAKER)?, share(RIGHT_SPEAKER)?);
+    if left == 0 && right == 0 {
+        let center = share(CENTER_SPEAKER).unwrap_or(0);
+        return Ok(center as f32 / PERCENT * CENTER_FOLD_DOWN_GAIN);
+    }
     if left != right {
         return Err(MixError::UnequalChannelShares {
             model: model.form_key.clone(),
@@ -423,12 +427,28 @@ mod tests {
     }
 
     #[test]
-    fn a_center_only_model_reaches_both_front_speakers() {
-        let center_only = model(
-            0.0,
-            vec![channel("L", 0), channel("R", 0), channel("C", 100)],
-        );
-        assert_close(mix(&descriptor(), &center_only).gain_db, 0.0);
+    fn a_center_only_model_is_folded_into_the_front_pair_at_minus_three_decibels() {
+        for (share, expected) in [(100, -3.0103), (50, -9.0309)] {
+            let center_only = model(
+                0.0,
+                vec![channel("L", 0), channel("R", 0), channel("C", share)],
+            );
+            assert_close(mix(&descriptor(), &center_only).gain_db, expected);
+        }
+    }
+
+    #[test]
+    fn a_model_with_its_own_left_and_right_shares_ignores_the_center() {
+        let with_center = |center| {
+            model(
+                0.0,
+                vec![channel("L", 75), channel("R", 75), channel("C", center)],
+            )
+        };
+        for center in [75, 50] {
+            let result = mix(&descriptor(), &with_center(center));
+            assert_close(result.gain_db, -2.4988);
+        }
     }
 
     #[test]
