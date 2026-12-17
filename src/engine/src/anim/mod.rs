@@ -8,6 +8,7 @@ pub mod clip_library;
 pub mod clip_roles;
 pub mod first_person_eye;
 pub mod gltf_import;
+pub mod object_graph;
 pub mod player;
 pub mod pose;
 pub mod pose_ops;

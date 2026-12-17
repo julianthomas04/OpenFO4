@@ -51,6 +51,11 @@ pub fn collision_manifest_path(asset_root: &str) -> String {
     format!("{asset_root}/{MESHES_DIR}/collision_manifest.json")
 }
 
+/// The installer's index from each model to the behavior graphs it runs.
+pub fn behavior_graph_index_path(asset_root: &str) -> String {
+    format!("{asset_root}/{MESHES_DIR}/behavior_graphs.json")
+}
+
 pub fn audio_dir(asset_root: &str) -> String {
     format!("{asset_root}/{AUDIO_DIR}")
 }

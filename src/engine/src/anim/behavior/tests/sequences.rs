@@ -1,5 +1,6 @@
 //! `BGSGamebryoSequenceGenerator`: clips of the model's own animation set played by sequence name.
 
+use super::pod::pod;
 use super::*;
 use crate::anim::behavior::Issue;
 
@@ -114,71 +115,6 @@ fn a_sequence_generator_with_the_usual_settings_reports_nothing() {
     let behavior = compiled(&graph.file(node), &mut TestBehaviors::default());
 
     assert!(behavior.report().is_empty());
-}
-
-/// The spouse pod's shape: `Stage2` plays `Stage2Transition`, whose last text key moves on to the
-/// looping `Stage2`; `Stage1` plays back through `Stage1Transition`.
-fn pod() -> (BehaviorFile, TestClips) {
-    let mut graph = Graph::new("GenericBehaviors/StagesCycle/Behaviors/Behavior.hkx");
-    let stage2 = graph.event("Stage2");
-    let complete = graph.event("TransitionComplete");
-    let stage1 = graph.event("Stage1");
-    let entered = graph.event("Entered");
-    let rest = graph.sequence("Stage1Clip", "Stage1");
-    let opening = graph.sequence("Stage2TransitionClip", "Stage2Transition");
-    let open = graph.sequence("Stage2Clip", "Stage2");
-    let closing = graph.sequence("Stage1TransitionClip", "Stage1Transition");
-    let rest_state = graph.state("stage1State", 0, rest, vec![transition(stage2, 1)]);
-    let opening_state = graph.state(
-        "stage2Transition",
-        1,
-        opening,
-        vec![transition(complete, 2)],
-    );
-    let open_state = graph.state("stage2State", 2, open, vec![transition(stage1, 3)]);
-    graph.notify_on_enter(open_state, entered);
-    let closing_state = graph.state(
-        "stage1Transition",
-        3,
-        closing,
-        vec![transition(complete, 0)],
-    );
-    let machine = graph.machine(
-        "Behavior00",
-        &[rest_state, opening_state, open_state, closing_state],
-        0,
-        vec![],
-    );
-    let clips = TestClips::default()
-        .with(
-            "Stage1",
-            held_clip("Stage1", 0.1, 1.0, Cycle::Clamp, vec![]),
-        )
-        .with(
-            "Stage2Transition",
-            held_clip(
-                "Stage2Transition",
-                2.0,
-                2.0,
-                Cycle::Clamp,
-                vec![
-                    marker(0.0, "SoundPlay.Open"),
-                    marker(2.0, "TransitionComplete"),
-                ],
-            ),
-        )
-        .with("Stage2", held_clip("Stage2", 1.0, 3.0, Cycle::Loop, vec![]))
-        .with(
-            "Stage1Transition",
-            held_clip(
-                "Stage1Transition",
-                2.0,
-                4.0,
-                Cycle::Clamp,
-                vec![marker(2.0, "TransitionComplete")],
-            ),
-        );
-    (graph.file(machine), clips)
 }
 
 #[test]

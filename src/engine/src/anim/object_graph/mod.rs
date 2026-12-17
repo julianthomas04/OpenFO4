@@ -1,0 +1,12 @@
+//! Behavior graphs of placed world objects (furniture, doors and the like): which objects run one,
+//! and the running instance an object owns. Objects off the allow-list play their clips by name.
+
+pub mod allow_list;
+mod graphs;
+pub mod model_index;
+mod object_graph;
+#[cfg(test)]
+pub(crate) mod test_support;
+
+pub use graphs::{GraphLoadError, ObjectGraphs};
+pub use object_graph::{EventReply, IgnoredEvent, ObjectGraph, RigClips};

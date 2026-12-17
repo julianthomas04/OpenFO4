@@ -5,6 +5,7 @@ mod layering;
 mod linking;
 mod modifiers;
 mod playback;
+pub(crate) mod pod;
 mod reporting;
 mod sequences;
 mod sharing;
@@ -385,12 +386,15 @@ impl Graph {
         )
     }
 
-    pub fn file(&self, root: i32) -> BehaviorFile {
-        serde_json::from_value(json!({
+    pub fn json(&self, root: i32) -> Json {
+        json!({
             "schema": 1, "file": self.file, "events": self.events, "variables": self.variables,
             "characterProperties": [], "nodes": self.nodes, "root": root
-        }))
-        .unwrap()
+        })
+    }
+
+    pub fn file(&self, root: i32) -> BehaviorFile {
+        serde_json::from_value(self.json(root)).unwrap()
     }
 }
 
