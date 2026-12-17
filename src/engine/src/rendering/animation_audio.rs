@@ -37,6 +37,9 @@ pub(super) fn play_player_sounds<B: AudioBackend>(
     audio: Option<&mut AudioSystem<B>>,
 ) -> Result<(), AudioError> {
     let Some(audio) = audio.filter(|_| has_body) else {
+        if !names.is_empty() {
+            tracing::debug!("animation sounds {names:?} dropped: no player body or no audio");
+        }
         return Ok(());
     };
     names

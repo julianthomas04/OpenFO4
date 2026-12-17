@@ -198,9 +198,11 @@ impl<B: AudioBackend> AudioSystem<B> {
     /// cannot be decoded or played is a fatal error.
     pub fn play_animation_sound(&mut self, name: &str) -> Result<(), AudioError> {
         if !in_world(self.phase) {
+            tracing::debug!("animation sound {name} dropped in phase {:?}", self.phase);
             return Ok(());
         }
         let Some(sounds) = &mut self.animation_sounds else {
+            tracing::debug!("animation sound {name} dropped: no animation sounds are set");
             return Ok(());
         };
         for layer in sounds.sound(name) {

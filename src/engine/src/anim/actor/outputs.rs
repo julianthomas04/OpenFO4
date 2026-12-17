@@ -60,12 +60,17 @@ pub(super) fn translate<'e>(
         if let Some(&(_, mark)) = bindings.footsteps.iter().find(|(name, _)| *name == text) {
             out.push(ActorEvent::Foot(mark));
         } else if let Some(sound) = sound_of(bindings, text) {
+            tracing::debug!(
+                "annotation of clip {} asks for sound {sound}",
+                annotation.clip
+            );
             out.push(ActorEvent::Sound(sound.to_owned()));
         }
     }
     out.extend(
         graph_events
             .filter_map(|event| sound_of(bindings, event))
+            .inspect(|sound| tracing::debug!("graph event asks for sound {sound}"))
             .map(|sound| ActorEvent::Sound(sound.to_owned())),
     );
 }

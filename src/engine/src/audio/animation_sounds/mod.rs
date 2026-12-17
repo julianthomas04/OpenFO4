@@ -75,7 +75,21 @@ impl AnimationSounds {
             return Vec::new();
         }
         match self.try_sound(name) {
-            Ok(layers) => layers,
+            Ok(layers) => {
+                tracing::debug!(
+                    target: LOG_TARGET,
+                    "animation sound {name} plays {} (at the listener, sfx bus)",
+                    layers
+                        .iter()
+                        .map(|layer| format!(
+                            "{} at {:.1} dB, rate {:.2}",
+                            layer.file_key, layer.mix.gain_db, layer.mix.playback_rate
+                        ))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                );
+                layers
+            }
             Err(error) => {
                 tracing::warn!(target: LOG_TARGET, "animation sound {name} is silent: {error}");
                 self.silenced.insert(name.to_owned());
