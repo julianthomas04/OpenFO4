@@ -483,6 +483,8 @@ mod tests {
         largest: f32,
         clip: Option<PxRect>,
         background: wgpu::Color,
+        /// The HUD opacity.
+        opacity: f32,
     }
 
     impl Probe {
@@ -495,6 +497,7 @@ mod tests {
                 largest: 1.0,
                 clip: None,
                 background: BRIGHT_GROUND,
+                opacity: 1.0,
             }
         }
 
@@ -571,7 +574,7 @@ mod tests {
             queue,
             atlas,
             &verts,
-            1.0,
+            probe.opacity,
             probe.fb,
             probe.background,
         )
@@ -807,6 +810,36 @@ mod tests {
             let probe = Probe::at(fb, at);
             let bytes = drawn_probe(&device, &queue, &rects_svg(&[(rect, 0.5)]), probe);
             assert_drawn(&bytes, probe, rect, 0.5);
+        }
+    }
+
+    /// Measured in the original game, job `20261217-1723-hud_compass_m2_100`: relative shadow
+    /// strength 0.496 at HUD opacity 0.5, 0.241 at 0.25. The pre-registered pixel-count condition
+    /// was met by one of four icon poses; the result is the same without the 1 px exclusion.
+    #[test]
+    fn the_shadow_fades_with_the_hud_opacity_as_in_the_original() {
+        let Some((device, queue)) = test_device(GPU_TEST) else {
+            return;
+        };
+        let rect = [-4.0, -3.0, 4.0, 2.0];
+        let fb = (2560, 1440);
+        for opacity in [0.5, 0.25] {
+            let at = placing(fb, (rect[0], rect[1]), 1.0, (700.0, 400.0));
+            let probe = Probe {
+                opacity,
+                ..Probe::at(fb, at)
+            };
+            let bytes = drawn_probe(&device, &queue, &rects_svg(&[(rect, 1.0)]), probe);
+            let art = probe.on_screen(rect);
+            let band = [art[2], art[1], art[2] + probe.reach(), art[3]];
+            let pixel = (art[2].floor() as u32, f32::midpoint(art[1], art[3]) as u32);
+            let (art_share, world) = shares(&bytes, fb.0, pixel);
+            let black = 1.0 - art_share - world;
+            let tolerance = BYTE_ERROR + EDGE_ERROR * edges_near(band, pixel) as f32;
+            assert!(
+                (black - opacity * area_in(band, pixel)).abs() <= tolerance,
+                "opacity {opacity}: black {black} at {pixel:?}"
+            );
         }
     }
 
