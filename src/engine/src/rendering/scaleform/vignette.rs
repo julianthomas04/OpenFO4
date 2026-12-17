@@ -154,6 +154,17 @@ impl Vignette {
         (alpha > 0.0).then_some(alpha)
     }
 
+    /// The time into the fade in at which its layer alpha first reaches `alpha`, in the middle of
+    /// that frame; the fade's end when it never does.
+    fn fade_in_seconds_reaching(&self, alpha: f32) -> f64 {
+        let frame = self
+            .fade_in
+            .iter()
+            .position(|frame_alpha| *frame_alpha >= alpha)
+            .unwrap_or(self.fade_in.len() - 1);
+        (frame as f64 + 0.5) / f64::from(self.fps)
+    }
+
     fn frame_index(&self, seconds: f64, frames: usize) -> usize {
         ((seconds.max(0.0) * f64::from(self.fps)) as usize).min(frames - 1)
     }
@@ -256,8 +267,9 @@ impl Gradient {
         let (x, y) = self.to_gradient.apply(point.x, point.y);
         let ratio = (x.hypot(y) / GRADIENT_RADIUS_PX * LAST_RATIO).min(LAST_RATIO);
         let colour = self.colour_at(ratio);
+        let channel = |value: f32| value.round() as u8;
         Node {
-            rgb: [colour[0] as u8, colour[1] as u8, colour[2] as u8],
+            rgb: [channel(colour[0]), channel(colour[1]), channel(colour[2])],
             alpha: colour[3] / LAST_RATIO,
         }
     }
@@ -355,9 +367,13 @@ impl VignetteFade {
         }
     }
 
-    /// Starts the fade in from its first frame.
-    pub fn open(&mut self) {
-        self.phase = Phase::In(0.0);
+    /// Starts the fade in from its first frame, or from the frame that matches what still shows
+    /// of a fade out in play, so a reopening does not flash to nothing first.
+    pub fn open(&mut self, vignette: &Vignette) {
+        let played = self
+            .alpha(vignette)
+            .map_or(0.0, |alpha| vignette.fade_in_seconds_reaching(alpha));
+        self.phase = Phase::In(played);
     }
 
     /// Starts the fade out from its first frame; a vignette that is not fading in stays as it is.
@@ -389,10 +405,44 @@ impl VignetteFade {
     }
 }
 
-/// A vignette with its own egui renderer, drawn full window under a menu's pass.
-pub struct VignetteLayer {
+/// A vignette and the fade that plays it: everything that decides whether it shows and how
+/// strongly, with no GPU in it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct VignetteTimeline {
     vignette: Vignette,
     fade: VignetteFade,
+}
+
+impl VignetteTimeline {
+    pub fn new(vignette: Vignette) -> Self {
+        Self {
+            vignette,
+            fade: VignetteFade::hidden(),
+        }
+    }
+
+    /// Follows whether the menu is open: opening fades the vignette in, closing fades it out.
+    pub fn sync_open(&mut self, open: bool) {
+        match (open, self.fade.is_fading_in()) {
+            (true, false) => self.fade.open(&self.vignette),
+            (false, true) => self.fade.close(),
+            _ => {}
+        }
+    }
+
+    pub fn advance(&mut self, frame_dt: f32) {
+        self.fade.advance(f64::from(frame_dt));
+    }
+
+    /// The layer alpha to draw the vignette with now, or `None` while nothing of it shows.
+    pub fn alpha_now(&self) -> Option<f32> {
+        self.fade.alpha(&self.vignette)
+    }
+}
+
+/// A vignette with its own egui renderer, drawn full window under a menu's pass.
+pub struct VignetteLayer {
+    timeline: VignetteTimeline,
     ctx: Context,
     pass: EguiPass,
 }
@@ -404,24 +454,18 @@ impl VignetteLayer {
         layout: &UiLayout,
     ) -> Result<Self, UiLayoutError> {
         Ok(Self {
-            vignette: Vignette::resolve(layout)?,
-            fade: VignetteFade::hidden(),
+            timeline: VignetteTimeline::new(Vignette::resolve(layout)?),
             ctx: Context::default(),
             pass: EguiPass::new(device, surface_format),
         })
     }
 
-    /// Follows whether the menu is open: opening fades the vignette in, closing fades it out.
     pub fn sync_open(&mut self, open: bool) {
-        match (open, self.fade.is_fading_in()) {
-            (true, false) => self.fade.open(),
-            (false, true) => self.fade.close(),
-            _ => {}
-        }
+        self.timeline.sync_open(open);
     }
 
     pub fn advance(&mut self, frame_dt: f32) {
-        self.fade.advance(f64::from(frame_dt));
+        self.timeline.advance(frame_dt);
     }
 
     /// Draws the vignette over `view`'s whole area when anything of it shows.
@@ -434,7 +478,7 @@ impl VignetteLayer {
         size_in_pixels: [u32; 2],
         profiler: &GpuProfiler,
     ) {
-        let Some(alpha) = self.fade.alpha(&self.vignette) else {
+        let Some(alpha) = self.timeline.alpha_now() else {
             return;
         };
         let window = Rect::from_min_size(
@@ -449,7 +493,7 @@ impl VignetteLayer {
         let ctx = self.ctx.clone();
         let output = ctx.run_ui(raw_input, |_ui| {
             let painter = ctx.layer_painter(LayerId::new(Order::Background, "vignette".into()));
-            self.vignette.paint(&painter, window, alpha);
+            self.timeline.vignette.paint(&painter, window, alpha);
         });
         let target = EguiTarget {
             label: "Vignette Pass",
@@ -543,8 +587,29 @@ mod tests {
         let mesh = resolved().mesh(stage_rect(), 1.0);
         let centre = mesh.vertices[GRID_ROWS / 2 * (GRID_COLUMNS + 1) + GRID_COLUMNS / 2];
         assert_eq!(centre.color.a(), 0);
-        let corner = f32::from(mesh.vertices[0].color.a()) / 255.0;
-        assert!((corner - 640.0_f32.hypot(360.0) / GRADIENT_RADIUS_PX).abs() < 0.005);
+        assert_eq!(mesh.vertices[0].color.a(), EXPECTED_CORNER_ALPHA);
+    }
+
+    /// The corner of the 1280x720 stage lies sqrt(640^2 + 360^2) = 734.30 px from the centre the
+    /// fixture's matrix puts the gradient at, and Flash's gradient square (SWF file format
+    /// specification: 16384 twips, 20 twips to the pixel) has the radius 819.2 px, so the corner
+    /// sits at 734.30 / 819.2 = 0.8964 of the way to the last ratio, 255 * 0.8964 = 228.57 on the
+    /// fixture's black ramp of alpha 0 to 255, which rounds to 229.
+    const EXPECTED_CORNER_ALPHA: u8 = 229;
+
+    #[test]
+    fn a_colour_channel_between_two_values_is_rounded_not_cut() {
+        let ramp = layout(&parts(
+            &radial(&json!([
+                {"ratio": 0, "color": [0, 0, 0, 255]},
+                {"ratio": 255, "color": [255, 255, 255, 255]}
+            ])),
+            &[0.0; 5],
+        ));
+
+        let corner = Vignette::resolve(&ramp).unwrap().nodes[0];
+
+        assert_eq!(corner.rgb, [229; 3], "228.57 on each channel");
     }
 
     #[test]
@@ -587,7 +652,7 @@ mod tests {
         let vignette = resolved();
         let mut fade = VignetteFade::hidden();
         assert_eq!(fade.alpha(&vignette), None);
-        fade.open();
+        fade.open(&vignette);
         fade.advance(1.0);
         assert_eq!(fade.alpha(&vignette), Some(1.0));
         fade.close();
@@ -598,16 +663,120 @@ mod tests {
 
     #[test]
     fn closing_a_hidden_or_fading_out_vignette_changes_nothing() {
+        let vignette = resolved();
         let mut hidden = VignetteFade::hidden();
         hidden.close();
         assert_eq!(hidden, VignetteFade::hidden());
         let mut fading = VignetteFade::hidden();
-        fading.open();
+        fading.open(&vignette);
         fading.close();
         fading.advance(0.001);
         let before = fading;
         fading.close();
         assert_eq!(fading, before);
+    }
+
+    #[test]
+    fn reopening_during_the_fade_out_continues_from_the_alpha_that_still_shows() {
+        let vignette = resolved();
+        let mut fade = VignetteFade::hidden();
+        fade.open(&vignette);
+        fade.advance(1.0);
+        fade.close();
+        assert_eq!(fade.alpha(&vignette), Some(0.5));
+
+        fade.open(&vignette);
+
+        assert_eq!(fade.alpha(&vignette), Some(0.5), "no flash to nothing");
+        fade.advance(1.0 / 30.0);
+        assert_eq!(fade.alpha(&vignette), Some(1.0), "the fade in goes on");
+    }
+
+    #[test]
+    fn reopening_after_the_fade_out_has_ended_fades_in_from_nothing() {
+        let vignette = resolved();
+        let mut fade = VignetteFade::hidden();
+        fade.open(&vignette);
+        fade.close();
+        fade.advance(1.0);
+        assert_eq!(fade.alpha(&vignette), None);
+
+        fade.open(&vignette);
+
+        assert_eq!(fade.alpha(&vignette), Some(0.0));
+    }
+
+    fn timeline() -> VignetteTimeline {
+        VignetteTimeline::new(resolved())
+    }
+
+    #[test]
+    fn a_timeline_shows_nothing_until_its_menu_opens() {
+        let mut timeline = timeline();
+        assert_eq!(timeline.alpha_now(), None);
+        timeline.advance(1.0);
+        assert_eq!(timeline.alpha_now(), None);
+
+        timeline.sync_open(true);
+
+        assert_eq!(timeline.alpha_now(), Some(0.0));
+    }
+
+    #[test]
+    fn an_open_menus_timeline_fades_in_with_the_frame_time_and_holds() {
+        let mut timeline = timeline();
+        timeline.sync_open(true);
+        timeline.advance(1.0 / 30.0 + 1e-6);
+        assert_eq!(timeline.alpha_now(), Some(0.5));
+
+        timeline.advance(60.0);
+        timeline.sync_open(true);
+
+        assert_eq!(timeline.alpha_now(), Some(1.0));
+    }
+
+    #[test]
+    fn a_closed_menus_timeline_fades_out_and_is_then_gone() {
+        let mut timeline = timeline();
+        timeline.sync_open(true);
+        timeline.advance(1.0);
+        timeline.sync_open(false);
+        assert_eq!(timeline.alpha_now(), Some(0.5));
+
+        timeline.advance(1.0);
+
+        assert_eq!(timeline.alpha_now(), None);
+        timeline.sync_open(false);
+        assert_eq!(timeline.alpha_now(), None);
+    }
+
+    #[test]
+    fn a_menu_reopened_during_the_fade_out_shows_without_a_gap() {
+        let mut timeline = timeline();
+        timeline.sync_open(true);
+        timeline.advance(1.0);
+        timeline.sync_open(false);
+
+        timeline.sync_open(true);
+
+        assert_eq!(timeline.alpha_now(), Some(0.5));
+    }
+
+    #[test]
+    fn a_missing_gradient_shape_fails_the_boot_check_naming_its_path() {
+        let mut document = parts(&radial(&black_ramp()), &[0.0; 5]);
+        document["instances"] = json!({
+            "VignetteClipInstance": document["instances"]["VignetteClipInstance"].clone(),
+        });
+
+        let failures = LAYOUT_KEYS.failures(&layout(&document));
+
+        assert!(
+            failures
+                .iter()
+                .any(|failure| failure.to_string().contains(KEYS.gradient.path)),
+            "{failures:#?}"
+        );
     }
 
     #[test]
