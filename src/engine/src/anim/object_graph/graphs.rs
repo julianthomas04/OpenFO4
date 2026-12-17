@@ -100,6 +100,25 @@ fn compile_project(
     Ok(compiled)
 }
 
+/// The graph of `key` (project, model), or `None` after reporting why it cannot be loaded.
+fn load_reporting(
+    asset_root: &str,
+    key: &(String, String),
+    rig: &AnimationRig,
+) -> Option<Arc<CompiledBehavior>> {
+    match compile_project(asset_root, &key.0, rig) {
+        Ok(compiled) => Some(Arc::new(compiled)),
+        Err(error) => {
+            tracing::error!(
+                "object graphs: {} cannot run {}: {error}; it plays its clips by name",
+                key.1,
+                key.0
+            );
+            None
+        }
+    }
+}
+
 struct Source {
     asset_root: String,
     index: ModelGraphIndex,
@@ -158,23 +177,12 @@ impl ObjectGraphs {
         let source = self.source.as_ref()?;
         let project = allowed_project(source.index.projects_of(model_path))?.to_owned();
         let key = (project, model_key(model_path));
-        let compiled = match self.compiled.get(&key) {
-            Some(compiled) => compiled.clone(),
-            None => {
-                let loaded = match compile_project(&source.asset_root, &key.0, rig) {
-                    Ok(compiled) => Some(Arc::new(compiled)),
-                    Err(error) => {
-                        tracing::error!(
-                            "object graphs: {} cannot run {}: {error}; it plays its clips by name",
-                            key.1,
-                            key.0
-                        );
-                        None
-                    }
-                };
-                self.compiled.insert(key, loaded.clone());
-                loaded
-            }
+        let compiled = if let Some(cached) = self.compiled.get(&key) {
+            cached.clone()
+        } else {
+            let loaded = load_reporting(&source.asset_root, &key, rig);
+            self.compiled.insert(key, loaded.clone());
+            loaded
         }?;
         let seed = xxhash_rust::xxh3::xxh3_64(seed_key.as_bytes());
         Some(ObjectGraph::new(compiled, rig, seed))

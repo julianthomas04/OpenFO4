@@ -199,7 +199,7 @@ fn a_text_key_matches_an_event_name_exactly_including_case() {
 
     assert_eq!(finished.path(), ["stage2Transition"]);
     assert!(finished.annotations.iter().all(|note| note.event.is_none()));
-    assert!(event_names(&instance, &finished).is_empty());
+    assert_eq!(event_names(&instance, &finished), Vec::<String>::new());
 }
 
 #[test]
@@ -222,6 +222,6 @@ fn a_clip_generator_marker_named_like_an_event_raises_nothing() {
 
     assert_eq!(output.annotations.len(), 1);
     assert_eq!(output.annotations[0].event, None);
-    assert!(output.graph_events.is_empty());
+    assert_eq!(output.graph_events, []);
     assert_eq!(output.path(), ["Idle"]);
 }

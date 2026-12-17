@@ -139,7 +139,7 @@ mod tests {
         let projects = index.projects_of(&glb_key(r"Furniture\CryoPod\CryoPod02.nif"));
 
         assert_eq!(projects, ["genericbehaviors/stagescycle/stagescycle.hkx"]);
-        assert!(index.projects_of("props/crate.nif").is_empty());
+        assert_eq!(index.projects_of("props/crate.nif"), [] as [String; 0]);
     }
 
     #[test]

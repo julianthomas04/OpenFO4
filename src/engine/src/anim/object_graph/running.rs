@@ -246,7 +246,7 @@ mod tests {
             })
         );
         assert_eq!(graph.state_path(), "stage1State");
-        assert!(graph.take_stream().is_empty());
+        assert_eq!(graph.take_stream(), Vec::<String>::new());
     }
 
     #[test]

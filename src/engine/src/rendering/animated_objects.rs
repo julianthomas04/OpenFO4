@@ -1932,7 +1932,7 @@ pub(crate) mod tests {
                 GraphReply::Ignored(IgnoredEvent::NotAcceptedInState { .. })
             ));
             assert!((x_of(&objects, POD) - 1.0).abs() < 1e-4);
-            assert!(objects.take_markers().is_empty());
+            assert_eq!(objects.take_markers(), Vec::<MarkerReached>::new());
         }
 
         #[test]
