@@ -77,7 +77,8 @@ fn assert_rifle_stays(spawn: [f32; 3]) {
 
 const WALK_START_DISTANCE: f32 = 80.0;
 const WALK_SECONDS: u32 = 4;
-const COMPARISON_PROPS: usize = 3;
+const COMPARISON_PROPS: usize = 8;
+const COMPARISON_PROP: &str = "14BFA2:Fallout4.esm";
 const COMPARISON_RADIUS: f32 = 60.0;
 
 /// Placements of dynamic, mass-bearing props near `rifle`, nearest first, that are no weapon part.
@@ -145,33 +146,39 @@ fn walk_into(ref_key: &str, target: Vec3, approach: Vec3) -> (f32, f32) {
     (at.distance(target), reach)
 }
 
-/// The first of four approaches (west, east, south, north) from which the walker gets to within
-/// `REACHED` engine units of `target`; its displacement and approach, or `None` when all are
-/// blocked.
-fn walk_from_a_free_side(ref_key: &str, target: Vec3) -> Option<(f32, Vec3)> {
+/// Per approach (west, east, south, north) the displacement of `ref_key`'s body and whether the
+/// walker got to within `REACHED` engine units of it.
+fn walk_from_every_side(ref_key: &str, target: Vec3) -> Vec<(Vec3, f32, bool)> {
     [Vec3::X, -Vec3::X, Vec3::Y, -Vec3::Y]
         .into_iter()
-        .find_map(|approach| {
+        .map(|approach| {
             let (displaced, reach) = walk_into(ref_key, target, approach);
-            (reach < REACHED).then_some((displaced, approach))
+            (approach, displaced, reach < REACHED)
         })
+        .collect()
 }
-
 const REACHED: f32 = 4.0;
 
+/// Print-only: the same four fixed approaches into the placed rifle and an ordinary loose prop.
+/// Whether the world poses the rifle's sights (`model_repose`) is a build-time choice, so the two
+/// runs this compares are two builds of the same test; no single run can assert a bound.
 #[test]
 #[ignore = "needs a converted installation (OPENFO4_INSTALL_DIR)"]
-fn walking_into_the_placed_rifle_moves_it_like_other_props() {
+fn walking_into_the_placed_rifle_and_a_loose_prop_from_four_sides() {
     let (batch, _) = interior_collision(SANDY_COVES_HOME);
     let rifle = bethesda_space::position_to_engine(RIFLE_AT[0], RIFLE_AT[1], RIFLE_AT[2]);
-    let report = |label: &str, ref_key: &str, at: Vec3| match walk_from_a_free_side(ref_key, at) {
-        Some((displaced, side)) => println!(
-            "{label} {ref_key}: displaced {displaced:.2} engine units, walked in along {side}"
-        ),
-        None => println!("{label} {ref_key}: no free approach reached it"),
-    };
-    report("rifle", PLACED_RIFLE, rifle);
-    for (ref_key, at) in nearby_props(&batch, rifle) {
-        report("prop", &ref_key, at);
+    let prop = nearby_props(&batch, rifle)
+        .into_iter()
+        .find(|(ref_key, _)| ref_key == COMPARISON_PROP)
+        .expect("the comparison prop is placed beside the rifle");
+    for (label, ref_key, at) in [
+        ("rifle", PLACED_RIFLE, rifle),
+        ("prop", COMPARISON_PROP, prop.1),
+    ] {
+        for (approach, displaced, reached) in walk_from_every_side(ref_key, at) {
+            println!(
+                "{label} {ref_key} from {approach}: displaced {displaced:.2} reached {reached}"
+            );
+        }
     }
 }
