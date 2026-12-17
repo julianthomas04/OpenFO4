@@ -27,8 +27,8 @@ namespace InstallerTests.Pipeline
             { AssetGroups.Id(AssetGroup.Interface), nameof(FontExtractor), FontExtractor.ExtractorVersion, 1, 4 },
             { AssetGroups.Id(AssetGroup.Interface), nameof(PipboyArtExtractor), PipboyArtExtractor.ExtractorVersion, 6, 4 },
             { AssetGroups.Id(AssetGroup.Interface), nameof(UiDocumentHeader), UiDocumentHeader.ExtractorVersion, 8, 4 },
-            // Revision 7: race subgraphs, armor addons and first-person weapon data are extracted. Revision 8: the script tables. Revision 9: the placed primitive volumes.
-            { AssetGroups.Id(AssetGroup.TexturesDatabase), nameof(StringTables), StringTables.ExtractorVersion, 1, 9 },
+            // Revision 7: race subgraphs, armor addons and first-person weapon data are extracted. Revision 8: the script tables. Revision 9: the placed primitive volumes. Revision 10: the container, lock and leveled list data.
+            { AssetGroups.Id(AssetGroup.TexturesDatabase), nameof(StringTables), StringTables.ExtractorVersion, 1, 10 },
         };
 
         [Theory]
