@@ -126,6 +126,23 @@ namespace InstallerTests.Havok
         }
 
         [Fact]
+        public void TheIndexedProjectPathResolvesToTheWrittenProjectJsonWhenComparedIgnoringCaseBecauseTheOutputKeepsTheArchiveCasing()
+        {
+            StagePodUnit(@"Furniture\CryoPod", "CryoPod01");
+            Stage(@"Furniture\CryoPod\CryoPod02.nif", BehaviorGraphNif.Build(@"furniture\cryopod\CRYOPOD01.hkx"));
+
+            HavokAnimationStage.Convert(_fx.StagingRoot, _fx.MeshesOut, MemoryBudget.Unlimited(), Ct);
+            var index = HavokAnimationStage.IndexBehaviorGraphModels(_fx.StagingRoot, _fx.MeshesOut, Ct);
+
+            string project = Assert.Single(index.Models["furniture/cryopod/cryopod02.nif"]);
+            string converted = project[..^".hkx".Length] + ".project.json";
+            var written = Directory.EnumerateFiles(_fx.MeshesOut, "*.project.json", SearchOption.AllDirectories)
+                .Select(path => Path.GetRelativePath(_fx.MeshesOut, path).Replace('\\', '/')).ToList();
+            Assert.DoesNotContain(converted, written, StringComparer.Ordinal);
+            Assert.Contains(converted, written, StringComparer.OrdinalIgnoreCase);
+        }
+
+        [Fact]
         public void TheStageConvertsGraphUnitsEvenWhenNoCreatureIsStaged()
         {
             StagePodUnit(@"GenericBehaviors\StagesCycle", "StagesCycle");

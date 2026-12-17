@@ -30,7 +30,7 @@ namespace AssetConverter
         public sealed record Summary(
             int Creatures, int CreaturesFailed, int Skeletons, int ClipsOk, int ClipsFailed, int NonAnimationFiles,
             int TracksDropped, int Packs, long Bytes, TimeSpan Elapsed, int BehaviorsConverted, int BehaviorsFailed,
-            int NonBehaviorFiles, IReadOnlyDictionary<string, int> OpaqueClasses, int GraphUnits = 0);
+            int NonBehaviorFiles, IReadOnlyDictionary<string, int> OpaqueClasses, int GraphUnits);
 
         /// <summary>The .hkx files of the animation archive, as the staging extraction takes them; the archive's text files are left out.</summary>
         internal static StagingSource HkxSource { get; } = new(ArchiveName, $".{ArchiveName}.{HkxMarkerSuffix}", IsHkx)
@@ -125,6 +125,7 @@ namespace AssetConverter
         /// once all mesh archives are extracted.
         /// </summary>
         /// <exception cref="DirectoryNotFoundException">The staged meshes do not exist.</exception>
+        /// <exception cref="InvalidOperationException">The scan did not produce a usable index (see <see cref="BehaviorGraphModelIndex.RequireUsable"/>); none is written.</exception>
         public static BehaviorGraphModelIndexResult IndexBehaviorGraphModels(string stagingRoot, string meshesOut, CancellationToken ct = default)
         {
             var timer = Stopwatch.StartNew();
@@ -133,15 +134,18 @@ namespace AssetConverter
                 throw new DirectoryNotFoundException($"The staged meshes '{stagedMeshes}' do not exist; the models' behavior graphs cannot be indexed.");
 
             var result = BehaviorGraphModelIndex.Build(stagedMeshes, Math.Min(Environment.ProcessorCount, 12), ct);
-            BehaviorGraphModelIndex.Write(Path.Combine(meshesOut, BehaviorGraphModelIndex.FileName), result.Models);
 
             foreach (string problem in result.Problems.Take(ProblemsListed))
                 Console.Error.WriteLine($"  WARNING behavior graph index: {problem}");
             if (result.Problems.Count > ProblemsListed)
                 Console.Error.WriteLine($"  WARNING behavior graph index: and {result.Problems.Count - ProblemsListed} more");
             Console.WriteLine(
-                $"Behavior graph index: {result.Models.Count} of {result.NifsRead} staged NIFs name a graph ({result.Models.Values.Distinct().Count()} projects), " +
-                $"{result.Problems.Count} problems, {timer.Elapsed.TotalSeconds.ToString("F1", CultureInfo.InvariantCulture)}s");
+                $"Behavior graph index: {result.Models.Count} of {result.NifsRead} staged NIFs name a graph " +
+                $"({result.Models.Values.SelectMany(projects => projects).Distinct().Count()} projects, {result.ModelsWithSeveralGraphs} models with several graphs), " +
+                $"{result.Unreadable} unreadable, {result.Problems.Count} problems, {timer.Elapsed.TotalSeconds.ToString("F1", CultureInfo.InvariantCulture)}s");
+
+            BehaviorGraphModelIndex.RequireUsable(result);
+            BehaviorGraphModelIndex.Write(Path.Combine(meshesOut, BehaviorGraphModelIndex.FileName), result.Models);
             return result;
         }
 
