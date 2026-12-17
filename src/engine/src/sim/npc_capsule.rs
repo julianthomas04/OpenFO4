@@ -1,24 +1,26 @@
 //! The walking capsule of an NPC, read from the `skeleton.col.json` that the installer writes
 //! next to each skeleton (`meshes/Actors/<Name>/CharacterAssets/skeleton.col.json`).
 //!
-//! What the file says is not yet settled, so the two open questions are named in
-//! [`CapsulePolicy`] and not buried in the reader: which of its capsules is the one that walks,
-//! and what its `height` measures. Until the ledger decides them the policy is
-//! [`CapsulePolicy::UNDECIDED`], and a skeleton without a usable capsule walks with the shape of
-//! the player ([`PLAYER_SHAPE_FALLBACK`]), logged once per skeleton.
+//! A capsule in the file has a centre, a rotation that takes its axis (local Y) onto the Havok
+//! segment, a radius and a `height` that is the whole length, rounded ends included (the
+//! installer writes the segment length plus two radii). Quadrupeds carry capsules lying along (or
+//! near) the actor's z axis, so the reader keeps the placement and gives the oriented shape.
+//!
+//! Which capsule of a skeleton walks is not recorded in the file, see
+//! [`INFERRED_WALKING_NODES`]. A skeleton without such a capsule has no capsule body: nothing
+//! here makes up a shape for it, and its agents stay on the path mover.
 
 use std::path::Path;
 
+use glam::{Quat, Vec3};
+
 use super::character_motion::CharacterShape;
 use super::collision::RawShape;
-use super::player::PLAYER_SHAPE;
 
 /// The `node` of a skeleton capsule that can be the walking one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WalkingNode {
-    /// The character controller proper. Molerat and Deathclaw have one; Human has none.
     CharacterController,
-    /// The bumper. Every skeleton checked has one.
     CharacterBumper,
 }
 
@@ -31,35 +33,19 @@ impl WalkingNode {
     }
 }
 
-/// What the `height` of a capsule in the file measures.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum HeightMeaning {
-    /// Soles to crown, rounded ends included, as the player's capsule and every other capsule in
-    /// the collision sidecars (the Godot `CapsuleShape3D` convention).
-    Total,
-    /// Only the straight part between the two rounded ends (the Havok capsule's two points).
-    CylinderLength,
-}
-
-/// The two decisions about the skeleton capsules that the data does not settle.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct CapsulePolicy {
-    pub node: WalkingNode,
-    pub height: HeightMeaning,
-}
-
-impl CapsulePolicy {
-    /// Undecided, see ledger. The bumper is the only capsule all three skeletons checked share;
-    /// the total height keeps the convention of the other sidecars.
-    pub const UNDECIDED: Self = Self {
-        node: WalkingNode::CharacterBumper,
-        height: HeightMeaning::Total,
-    };
-}
-
-/// The shape a skeleton without a usable capsule walks with: the player's. Not a decision that
-/// this is right for any actor, only what keeps a body standing until the data is read.
-pub const PLAYER_SHAPE_FALLBACK: CharacterShape = PLAYER_SHAPE;
+/// INFERRED, PROVISIONAL: the nodes whose capsule can walk, in the order they are tried. The
+/// sidecar records for each shape only its node name, its layer and its geometry, and both nodes
+/// carry the character-controller layer, so nothing in the data says which one walks. The rule
+/// is taken from the node names: the `CharacterController`, else the `CharacterBumper`. To be
+/// replaced when the user decides.
+///
+/// A node is matched by its exact name, so `CharacterController01` of the feral ghoul is not a
+/// candidate next to its `CharacterController`; when a name repeats (the vertibird) the first
+/// capsule in the file wins, which is the stable order of the skeleton.
+pub const INFERRED_WALKING_NODES: [WalkingNode; 2] = [
+    WalkingNode::CharacterController,
+    WalkingNode::CharacterBumper,
+];
 
 #[derive(Debug, thiserror::Error)]
 pub enum CapsuleError {
@@ -67,8 +53,10 @@ pub enum CapsuleError {
     Unreadable(#[from] std::io::Error),
     #[error("not a collision sidecar: {0}")]
     Malformed(#[from] serde_json::Error),
-    #[error("no capsule on the node {0}")]
-    NoCapsule(&'static str),
+    #[error("no capsule on a CharacterController or CharacterBumper node")]
+    NoWalkingNode,
+    #[error("the capsule on the node {0} has no radius or no height")]
+    Incomplete(&'static str),
     #[error(
         "the capsule on the node {node} has radius {radius} and height {height}, which no walking capsule has"
     )]
@@ -77,15 +65,15 @@ pub enum CapsuleError {
         radius: f32,
         height: f32,
     },
+    #[error("the capsule on the node {0} has a centre or rotation that is not a usable placement")]
+    Misplaced(&'static str),
 }
 
-/// Where the shape of a body came from.
-#[derive(Debug)]
-pub enum ShapeSource {
-    /// The capsule of this node in the skeleton's sidecar.
-    Skeleton(WalkingNode),
-    /// The fallback, because the sidecar gave none.
-    PlayerFallback(CapsuleError),
+/// The walking capsule of a skeleton and the node it came from.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WalkingCapsule {
+    pub shape: CharacterShape,
+    pub node: WalkingNode,
 }
 
 #[derive(serde::Deserialize)]
@@ -93,165 +81,396 @@ struct Sidecar {
     shapes: Vec<RawShape>,
 }
 
-/// The walking capsule in the bytes of a skeleton sidecar. A node with several capsules gives
-/// its first.
-pub fn read_walking_capsule(
-    sidecar: &[u8],
-    policy: CapsulePolicy,
-) -> Result<CharacterShape, CapsuleError> {
-    let node = policy.node.name();
-    let capsule = serde_json::from_slice::<Sidecar>(sidecar)?
-        .shapes
+/// The walking capsule in the bytes of a skeleton sidecar.
+pub fn read_walking_capsule(sidecar: &[u8]) -> Result<WalkingCapsule, CapsuleError> {
+    let shapes = serde_json::from_slice::<Sidecar>(sidecar)?.shapes;
+    let (node, capsule) = INFERRED_WALKING_NODES
         .into_iter()
-        .find(|shape| shape.kind == "capsule" && shape.node.as_deref() == Some(node))
-        .ok_or(CapsuleError::NoCapsule(node))?;
+        .find_map(|node| {
+            shapes
+                .iter()
+                .find(|shape| shape.kind == "capsule" && shape.node.as_deref() == Some(node.name()))
+                .map(|capsule| (node, capsule))
+        })
+        .ok_or(CapsuleError::NoWalkingNode)?;
+    Ok(WalkingCapsule {
+        shape: shape_of(node.name(), capsule)?,
+        node,
+    })
+}
+
+/// The segment of a capsule entry: its centre moved by half the straight length along the axis
+/// either way, the same as the installer's own `_capsule_segment`.
+fn shape_of(node: &'static str, capsule: &RawShape) -> Result<CharacterShape, CapsuleError> {
     let (Some(radius), Some(height)) = (capsule.radius, capsule.height) else {
-        return Err(CapsuleError::NoCapsule(node));
+        return Err(CapsuleError::Incomplete(node));
     };
-    let total = match policy.height {
-        HeightMeaning::Total => height,
-        HeightMeaning::CylinderLength => height + 2.0 * radius,
-    };
-    if !(radius > 0.0 && total > 2.0 * radius && total.is_finite()) {
+    if !(radius > 0.0 && height > 2.0 * radius && height.is_finite()) {
         return Err(CapsuleError::Degenerate {
             node,
             radius,
             height,
         });
     }
-    Ok(CharacterShape::upright(total, radius))
+    let center = capsule.center.map_or(Vec3::ZERO, Vec3::from);
+    let rotation = capsule
+        .rotation
+        .map_or(Quat::IDENTITY, |q| Quat::from_xyzw(q[0], q[1], q[2], q[3]));
+    let has_direction = rotation.is_finite() && rotation.length_squared() > 0.0;
+    if !(has_direction && center.is_finite()) {
+        return Err(CapsuleError::Misplaced(node));
+    }
+    let rotation = rotation.normalize();
+    let half_segment = rotation * Vec3::Y * (height / 2.0 - radius);
+    Ok(CharacterShape::oriented(
+        center - half_segment,
+        center + half_segment,
+        radius,
+    ))
 }
 
-/// The walking shape of the skeleton whose sidecar is at `path`: its capsule, or the
-/// [`PLAYER_SHAPE_FALLBACK`] with the reason. Says once per skeleton which of the two it is.
-pub fn walking_shape(path: &Path, policy: CapsulePolicy) -> (CharacterShape, ShapeSource) {
+/// The walking capsule of the skeleton whose sidecar is at `path`, or why it has none. Says once
+/// per skeleton which of the two it is.
+pub fn walking_capsule(path: &Path) -> Result<WalkingCapsule, CapsuleError> {
     let read = std::fs::read(path)
         .map_err(CapsuleError::from)
-        .and_then(|bytes| read_walking_capsule(&bytes, policy));
+        .and_then(|bytes| read_walking_capsule(&bytes));
     let key = format!("npc-capsule:{}", path.display());
-    match read {
-        Ok(shape) => {
-            crate::utils::info_once(&key, || {
-                format!(
-                    "npc capsule: {} walks with the {} capsule {shape:?} ({:?}; policy undecided, see ledger)",
-                    path.display(),
-                    policy.node.name(),
-                    policy.height,
-                )
-            });
-            (shape, ShapeSource::Skeleton(policy.node))
-        }
-        Err(error) => {
-            crate::utils::warn_once(&key, || {
-                format!(
-                    "npc capsule: {} gives no walking capsule ({error}); its bodies walk with the player's shape",
-                    path.display()
-                )
-            });
-            (PLAYER_SHAPE_FALLBACK, ShapeSource::PlayerFallback(error))
-        }
+    match &read {
+        Ok(capsule) => crate::utils::info_once(&key, || {
+            format!(
+                "npc capsule: {} walks with the {} capsule {:?} (node chosen by an inferred rule)",
+                path.display(),
+                capsule.node.name(),
+                capsule.shape,
+            )
+        }),
+        Err(error) => crate::utils::warn_once(&key, || {
+            format!(
+                "npc capsule: {} gives no walking capsule ({error}); no capsule body is built for it",
+                path.display()
+            )
+        }),
     }
+    read
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    const SIDECAR: &str = r#"{"shapes": [
-        {"type": "box", "node": "CharacterBumper", "half_extents": [1, 1, 1]},
-        {"type": "capsule", "node": "CharacterController", "layer": 30, "radius": 2.0, "height": 10.0},
-        {"type": "capsule", "node": "CharacterBumper", "layer": 29, "radius": 1.5, "height": 12.0}
-    ]}"#;
+    const UPRIGHT: &str = "[1, 0, 0, 0]";
+    const ALONG_Z: &str = "[-0.70710678, 0, 0, 0.70710678]";
+    const ALONG_MINUS_Z: &str = "[0.70710678, 0, 0, 0.70710678]";
 
-    fn policy(node: WalkingNode, height: HeightMeaning) -> CapsulePolicy {
-        CapsulePolicy { node, height }
+    fn capsule(node: &str, center: &str, rotation: &str, radius: f32, height: f32) -> String {
+        format!(
+            r#"{{"type": "capsule", "node": "{node}", "layer": 30, "center": {center}, "rotation": {rotation}, "radius": {radius}, "height": {height}}}"#
+        )
     }
 
-    fn read(node: WalkingNode, height: HeightMeaning) -> Result<CharacterShape, CapsuleError> {
-        read_walking_capsule(SIDECAR.as_bytes(), policy(node, height))
+    fn sidecar(shapes: &[String]) -> String {
+        format!(r#"{{"shapes": [{}]}}"#, shapes.join(","))
+    }
+
+    fn read(shapes: &[String]) -> Result<WalkingCapsule, CapsuleError> {
+        read_walking_capsule(sidecar(shapes).as_bytes())
+    }
+
+    fn assert_segment(shape: CharacterShape, ends: [Vec3; 2]) {
+        let [a, b] = shape.segment();
+        let in_order = a.distance(ends[0]) + b.distance(ends[1]);
+        let swapped = a.distance(ends[1]) + b.distance(ends[0]);
+        assert!(
+            in_order.min(swapped) < 2.0e-3,
+            "{:?} != {ends:?}",
+            shape.segment()
+        );
     }
 
     #[test]
-    fn the_policy_picks_the_node_whose_capsule_walks() {
-        let controller = read(WalkingNode::CharacterController, HeightMeaning::Total).unwrap();
-        assert_eq!(controller, CharacterShape::upright(10.0, 2.0));
-        let bumper = read(WalkingNode::CharacterBumper, HeightMeaning::Total).unwrap();
-        assert_eq!(bumper, CharacterShape::upright(12.0, 1.5));
+    fn an_upright_capsule_keeps_its_offset_centre() {
+        let human = capsule("CharacterBumper", "[0, 6.17, -2.5]", UPRIGHT, 1.33, 12.35);
+        let walking = read(&[human]).unwrap();
+        assert_eq!(walking.node, WalkingNode::CharacterBumper);
+        let half = 12.35 / 2.0 - 1.33;
+        assert_segment(
+            walking.shape,
+            [
+                Vec3::new(0.0, 6.17 - half, -2.5),
+                Vec3::new(0.0, 6.17 + half, -2.5),
+            ],
+        );
     }
 
     #[test]
-    fn a_cylinder_length_is_grown_by_both_rounded_ends_to_the_total_height() {
-        let shape = read(WalkingNode::CharacterBumper, HeightMeaning::CylinderLength).unwrap();
-        assert_eq!(shape, CharacterShape::upright(12.0 + 2.0 * 1.5, 1.5));
+    fn a_capsule_turned_onto_the_z_axis_keeps_its_offset_centre_and_lies_along_z() {
+        let deathclaw = capsule("CharacterBumper", "[0, 10.8, 1.0]", ALONG_Z, 8.73, 20.61);
+        let half = 20.61 / 2.0 - 8.73;
+        let walking = read(&[deathclaw]).unwrap();
+        assert_segment(
+            walking.shape,
+            [
+                Vec3::new(0.0, 10.8, 1.0 - half),
+                Vec3::new(0.0, 10.8, 1.0 + half),
+            ],
+        );
+
+        let molerat = capsule(
+            "CharacterController",
+            "[0, 4, 0]",
+            ALONG_MINUS_Z,
+            1.87,
+            9.16,
+        );
+        let half = 9.16 / 2.0 - 1.87;
+        assert_segment(
+            read(&[molerat]).unwrap().shape,
+            [Vec3::new(0.0, 4.0, -half), Vec3::new(0.0, 4.0, half)],
+        );
     }
 
     #[test]
-    fn a_node_without_a_capsule_gives_no_shape() {
+    fn a_capsule_without_a_placement_is_upright_at_the_origin() {
+        let bare =
+            r#"{"type": "capsule", "node": "CharacterBumper", "radius": 1.5, "height": 12.0}"#;
+        let walking = read(&[bare.to_owned()]).unwrap();
+        assert_segment(
+            walking.shape,
+            [Vec3::new(0.0, -4.5, 0.0), Vec3::new(0.0, 4.5, 0.0)],
+        );
+    }
+
+    #[test]
+    fn the_antiparallel_rotation_gives_the_same_vertical_capsule() {
+        let flipped = read(&[capsule("CharacterBumper", "[0, 5, 0]", UPRIGHT, 2.0, 10.0)]).unwrap();
+        let identity = read(&[capsule(
+            "CharacterBumper",
+            "[0, 5, 0]",
+            "[0, 0, 0, 1]",
+            2.0,
+            10.0,
+        )])
+        .unwrap();
+        assert_segment(flipped.shape, identity.shape.segment());
+    }
+
+    #[test]
+    fn the_controller_walks_before_the_bumper_whatever_their_order_in_the_file() {
+        let bumper = capsule("CharacterBumper", "[0, 6, 0]", UPRIGHT, 1.5, 12.0);
+        let controller = capsule("CharacterController", "[0, 5, 0]", UPRIGHT, 2.0, 10.0);
+        for shapes in [
+            [bumper.clone(), controller.clone()],
+            [controller.clone(), bumper.clone()],
+        ] {
+            let walking = read(&shapes).unwrap();
+            assert_eq!(walking.node, WalkingNode::CharacterController);
+            assert_eq!(walking.shape.radius(), 2.0);
+        }
+        let walking = read(&[bumper]).unwrap();
+        assert_eq!(walking.node, WalkingNode::CharacterBumper);
+        assert_eq!(walking.shape.radius(), 1.5);
+    }
+
+    #[test]
+    fn a_suffixed_twin_of_the_controller_is_no_candidate() {
+        let twin = capsule("CharacterController01", "[0, 2, 0]", UPRIGHT, 1.8, 3.81);
+        let controller = capsule("CharacterController", "[0, 6, 0]", UPRIGHT, 2.2, 11.67);
+        let walking = read(&[twin.clone(), controller]).unwrap();
+        assert_eq!(walking.shape.radius(), 2.2);
+        assert!(matches!(read(&[twin]), Err(CapsuleError::NoWalkingNode)));
+    }
+
+    #[test]
+    fn a_name_that_repeats_gives_its_first_capsule() {
+        let first = capsule("CharacterController", "[0, 30, 0]", UPRIGHT, 15.0, 90.0);
+        let second = capsule("CharacterController", "[0, 40, 0]", UPRIGHT, 16.0, 80.0);
+        assert_eq!(read(&[first, second]).unwrap().shape.radius(), 15.0);
+    }
+
+    #[test]
+    fn a_skeleton_with_neither_node_has_no_walking_capsule() {
+        let dogmeat = [
+            capsule("Dogmeat_CC_Body", "[0, 4, 0]", UPRIGHT, 1.55, 9.38),
+            capsule("Capsule001", "[0, 4, 0]", UPRIGHT, 3.0, 8.0),
+        ];
+        assert!(matches!(read(&dogmeat), Err(CapsuleError::NoWalkingNode)));
+        assert!(matches!(read(&[]), Err(CapsuleError::NoWalkingNode)));
         let only_a_box = br#"{"shapes": [{"type": "box", "node": "CharacterBumper", "half_extents": [1, 1, 1]}]}"#;
         assert!(matches!(
-            read_walking_capsule(only_a_box, CapsulePolicy::UNDECIDED),
-            Err(CapsuleError::NoCapsule("CharacterBumper"))
-        ));
-        let human = br#"{"shapes": [{"type": "capsule", "node": "CharacterBumper", "radius": 1.325, "height": 12.348}]}"#;
-        assert!(matches!(
-            read_walking_capsule(
-                human,
-                policy(WalkingNode::CharacterController, HeightMeaning::Total)
-            ),
-            Err(CapsuleError::NoCapsule("CharacterController"))
+            read_walking_capsule(only_a_box),
+            Err(CapsuleError::NoWalkingNode)
         ));
     }
 
     #[test]
-    fn a_capsule_no_character_can_stand_in_is_refused() {
-        let squashed = br#"{"shapes": [{"type": "capsule", "node": "CharacterBumper", "radius": 3.0, "height": 5.0}]}"#;
+    fn a_broken_controller_capsule_is_reported_and_not_replaced_by_the_bumper() {
+        let squashed = capsule("CharacterController", "[0, 3, 0]", UPRIGHT, 3.0, 5.0);
+        let bumper = capsule("CharacterBumper", "[0, 6, 0]", UPRIGHT, 1.5, 12.0);
         assert!(matches!(
-            read_walking_capsule(squashed, CapsulePolicy::UNDECIDED),
+            read(&[squashed, bumper]),
+            Err(CapsuleError::Degenerate {
+                node: "CharacterController",
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn a_capsule_that_is_not_a_proper_capsule_is_refused() {
+        let flat = capsule("CharacterBumper", "[0, 1, 0]", UPRIGHT, 0.0, 5.0);
+        assert!(matches!(
+            read(&[flat]),
             Err(CapsuleError::Degenerate { .. })
         ));
-    }
-
-    #[test]
-    fn a_capsule_without_a_radius_or_a_height_gives_no_shape() {
-        for capsule in [
+        for missing in [
             r#"{"type": "capsule", "node": "CharacterBumper", "height": 12.0}"#,
             r#"{"type": "capsule", "node": "CharacterBumper", "radius": 1.5}"#,
         ] {
-            let sidecar = format!(r#"{{"shapes": [{capsule}]}}"#);
             assert!(matches!(
-                read_walking_capsule(sidecar.as_bytes(), CapsulePolicy::UNDECIDED),
-                Err(CapsuleError::NoCapsule("CharacterBumper"))
+                read(&[missing.to_owned()]),
+                Err(CapsuleError::Incomplete("CharacterBumper"))
             ));
         }
     }
 
     #[test]
-    fn a_capsule_of_no_radius_is_refused_as_degenerate() {
-        let flat = br#"{"shapes": [{"type": "capsule", "node": "CharacterBumper", "radius": 0.0, "height": 5.0}]}"#;
+    fn a_rotation_that_is_no_rotation_is_refused() {
+        let no_turn = capsule("CharacterBumper", "[0, 6, 0]", "[0, 0, 0, 0]", 1.5, 12.0);
         assert!(matches!(
-            read_walking_capsule(flat, CapsulePolicy::UNDECIDED),
-            Err(CapsuleError::Degenerate { .. })
+            read(&[no_turn]),
+            Err(CapsuleError::Misplaced("CharacterBumper"))
         ));
     }
 
     #[test]
-    fn a_skeleton_without_a_usable_sidecar_walks_with_the_shape_of_the_player() {
+    fn a_file_that_is_not_a_sidecar_is_malformed() {
+        assert!(matches!(
+            read_walking_capsule(b"not json"),
+            Err(CapsuleError::Malformed(_))
+        ));
+    }
+
+    #[test]
+    fn a_skeleton_without_a_usable_sidecar_has_no_walking_capsule() {
         let dir = tempfile::tempdir().unwrap();
         let missing = dir.path().join("missing.col.json");
-        let (shape, source) = walking_shape(&missing, CapsulePolicy::UNDECIDED);
-        assert_eq!(shape, PLAYER_SHAPE_FALLBACK);
         assert!(matches!(
-            source,
-            ShapeSource::PlayerFallback(CapsuleError::Unreadable(_))
+            walking_capsule(&missing),
+            Err(CapsuleError::Unreadable(_))
         ));
 
         let present = dir.path().join("skeleton.col.json");
-        std::fs::write(&present, SIDECAR).unwrap();
-        let (shape, source) = walking_shape(&present, CapsulePolicy::UNDECIDED);
-        assert_eq!(shape.radius(), 1.5);
-        assert!(matches!(
-            source,
-            ShapeSource::Skeleton(WalkingNode::CharacterBumper)
-        ));
+        std::fs::write(
+            &present,
+            sidecar(&[capsule("CharacterBumper", "[0, 6, 0]", UPRIGHT, 1.5, 12.0)]),
+        )
+        .unwrap();
+        let walking = walking_capsule(&present).unwrap();
+        assert_eq!(walking.node, WalkingNode::CharacterBumper);
+        assert_eq!(walking.shape.radius(), 1.5);
+    }
+
+    /// Every skeleton sidecar of a converted install, read the way the engine reads it.
+    mod census {
+        use std::path::PathBuf;
+
+        use super::*;
+        use crate::assets::{AssetRootEnv, resolve_asset_root};
+
+        fn skeleton_sidecars() -> Vec<(String, PathBuf)> {
+            let asset_root = resolve_asset_root(
+                &AssetRootEnv::from_process(),
+                Path::new(env!("CARGO_MANIFEST_DIR")),
+            )
+            .expect("set OPENFO4_INSTALL_DIR to a converted installation");
+            let actors = asset_root.join("meshes").join("Actors");
+            let mut found: Vec<_> = std::fs::read_dir(&actors)
+                .unwrap_or_else(|error| panic!("{} cannot be read: {error}", actors.display()))
+                .map(|entry| entry.unwrap().path())
+                .map(|dir| {
+                    let sidecar = dir.join("CharacterAssets").join("skeleton.col.json");
+                    (
+                        dir.file_name().unwrap().to_string_lossy().into_owned(),
+                        sidecar,
+                    )
+                })
+                .filter(|(_, sidecar)| sidecar.is_file())
+                .collect();
+            found.sort();
+            found
+        }
+
+        fn walking(skeleton: &str) -> Result<WalkingCapsule, CapsuleError> {
+            let sidecars = skeleton_sidecars();
+            let (_, path) = sidecars
+                .iter()
+                .find(|(name, _)| name == skeleton)
+                .unwrap_or_else(|| panic!("the install has no {skeleton} sidecar"));
+            read_walking_capsule(&std::fs::read(path).unwrap())
+        }
+
+        fn axis(shape: CharacterShape) -> Vec3 {
+            let [a, b] = shape.segment();
+            (b - a).normalize_or_zero()
+        }
+
+        #[test]
+        #[ignore = "needs a converted installation (OPENFO4_INSTALL_DIR or OPENFO4_DB)"]
+        fn no_walking_capsule_of_the_install_lies_across_the_actor() {
+            let mut read = 0;
+            for (skeleton, path) in skeleton_sidecars() {
+                let Ok(walking) = read_walking_capsule(&std::fs::read(&path).unwrap()) else {
+                    continue;
+                };
+                read += 1;
+                let axis = axis(walking.shape);
+                assert!(
+                    axis.x.abs() < 0.01,
+                    "{skeleton}: the capsule lies along {axis}"
+                );
+                let [a, b] = walking.shape.segment();
+                assert!(
+                    a.is_finite() && b.is_finite() && walking.shape.radius() > 0.0,
+                    "{skeleton}: {:?}",
+                    walking.shape
+                );
+            }
+            assert!(read > 10, "only {read} skeletons gave a walking capsule");
+        }
+
+        #[test]
+        #[ignore = "needs a converted installation (OPENFO4_INSTALL_DIR or OPENFO4_DB)"]
+        fn the_named_skeletons_take_the_node_and_the_posture_the_rule_gives() {
+            let human = walking("Character").unwrap();
+            assert_eq!(human.node, WalkingNode::CharacterBumper);
+            assert!(axis(human.shape).y.abs() > 0.999);
+
+            let deathclaw = walking("Deathclaw").unwrap();
+            assert_eq!(deathclaw.node, WalkingNode::CharacterController);
+            assert!(axis(deathclaw.shape).y.abs() > 0.999);
+
+            let molerat = walking("Molerat").unwrap();
+            assert_eq!(molerat.node, WalkingNode::CharacterController);
+            assert!(axis(molerat.shape).z.abs() > 0.999);
+
+            let cat = walking("Cat").unwrap();
+            assert_eq!(cat.node, WalkingNode::CharacterBumper);
+            assert!(axis(cat.shape).z.abs() > 0.999);
+
+            let ghoul = walking("FeralGhoul").unwrap();
+            assert_eq!(ghoul.node, WalkingNode::CharacterController);
+        }
+
+        #[test]
+        #[ignore = "needs a converted installation (OPENFO4_INSTALL_DIR or OPENFO4_DB)"]
+        fn the_skeletons_without_a_character_node_have_no_walking_capsule() {
+            for skeleton in ["Dogmeat", "FEVHound", "RadStag"] {
+                assert!(
+                    matches!(walking(skeleton), Err(CapsuleError::NoWalkingNode)),
+                    "{skeleton} gave a capsule"
+                );
+            }
+        }
     }
 }

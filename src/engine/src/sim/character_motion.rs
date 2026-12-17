@@ -62,6 +62,11 @@ impl CharacterShape {
         self.radius
     }
 
+    /// The ends of the straight segment, in the frame of the body position at yaw 0.
+    pub const fn segment(&self) -> [Vec3; 2] {
+        self.segment
+    }
+
     /// The end of the segment whose rounded end is the lower one.
     fn lower_end(&self) -> Vec3 {
         let [a, b] = self.segment;
