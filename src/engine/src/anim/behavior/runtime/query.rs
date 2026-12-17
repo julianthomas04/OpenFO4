@@ -4,7 +4,9 @@ use std::sync::Arc;
 
 use super::{NodeData, NodeState, blender, state_machine};
 use crate::anim::behavior::format::PlaybackMode;
-use crate::anim::behavior::graph::{CompiledBehavior, NodeId, NodeKind, StateTag};
+use crate::anim::behavior::graph::{
+    CompiledBehavior, NodeId, NodeKind, StateMachineNode, StateNode, StateTag,
+};
 use crate::anim::behavior::names::EventId;
 use crate::anim::pose_ops::AdditiveMode;
 
@@ -169,8 +171,30 @@ pub(in crate::anim::behavior) fn active_state_path(
     }
 }
 
+/// Whether the machine's wildcard transition on `event` would leave state `current`: it needs a
+/// target state that is enabled, and a target other than `current` unless it allows that.
+fn wildcard_leaves(
+    view: View<'_>,
+    machine: &StateMachineNode,
+    current: &StateNode,
+    event: EventId,
+) -> bool {
+    machine.wildcards.iter().any(|wildcard| {
+        wildcard.event == Some(event)
+            && (wildcard.to_state_id != current.state_id || wildcard.allow_self_from_wildcard)
+            && machine.states.iter().any(|&state| {
+                matches!(
+                    view.kind(state),
+                    NodeKind::State(target)
+                        if target.state_id == wildcard.to_state_id && target.enabled
+                )
+            })
+    })
+}
+
 /// Whether an active state machine of `view`, or of a graph swapped into it, is in a state with a
-/// transition on `event`. Wildcards and transition conditions are not considered.
+/// transition on `event`, its own or a wildcard of the machine. Transition conditions are not
+/// considered.
 pub(in crate::anim::behavior) fn in_state_left_on(view: View<'_>, event: EventId) -> bool {
     view.behavior
         .nodes
@@ -188,6 +212,7 @@ pub(in crate::anim::behavior) fn in_state_left_on(view: View<'_>, event: EventId
                             view.kind(machine.states[current]),
                             NodeKind::State(info)
                                 if info.transitions.iter().any(|t| t.event == Some(event))
+                                    || wildcard_leaves(view, machine, info, event)
                         )
                     })
                 }
