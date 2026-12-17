@@ -54,7 +54,7 @@ pub struct PathProgress {
 impl PathFollower {
     /// A follower that takes `progress` over as it is: the path goes on at its corner, and an ended
     /// path stays ended.
-    pub fn resumed(progress: PathProgress) -> Self {
+    pub fn resumed(progress: &PathProgress) -> Self {
         let mut follower = Self::default();
         follower.adopt(&progress.corners);
         let last = progress.corners.len().saturating_sub(1);
@@ -486,7 +486,7 @@ mod tests {
             Vec3::new(10.0, 0.0, 0.0),
             Vec3::new(20.0, 0.0, 0.0),
         ]);
-        let mut resumed = PathFollower::resumed(PathProgress {
+        let mut resumed = PathFollower::resumed(&PathProgress {
             corners: Arc::clone(&corners),
             next: 2,
             ended: false,
@@ -504,7 +504,7 @@ mod tests {
         assert!(Arc::ptr_eq(&progress.corners, &corners));
         assert_eq!((progress.next, progress.ended), (2, false));
 
-        let mut ended = PathFollower::resumed(PathProgress {
+        let mut ended = PathFollower::resumed(&PathProgress {
             ended: true,
             ..progress
         });
@@ -611,9 +611,9 @@ mod tests {
         let followed = follow(&mut sim, &mut PathFollower::default(), &corners, 800);
 
         let body = sim.npc_body_state(BODY).unwrap();
-        assert_eq!(body.footprint, 12.0 + 2.5 + WALKING_LIMITS.offset);
         assert!(followed.iter().any(|step| step.arrived), "{body:?}");
         assert!(body.feet.x > 380.0, "{body:?}");
+        assert_eq!(body.footprint, 12.0 + 2.5 + WALKING_LIMITS.offset);
     }
 
     #[test]
