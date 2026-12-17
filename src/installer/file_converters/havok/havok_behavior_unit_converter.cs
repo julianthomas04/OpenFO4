@@ -27,8 +27,6 @@ namespace AssetConverter.Havok
         public const string CharacterSuffix = ".character.json";
         public const string ProjectSuffix = ".project.json";
 
-        private const string SourcePattern = "*.hkx";
-
         private static readonly IReadOnlyDictionary<HavokBehaviorFileKind, string> SuffixesByKind = new Dictionary<HavokBehaviorFileKind, string>
         {
             [HavokBehaviorFileKind.Behavior] = BehaviorSuffix,
@@ -129,9 +127,9 @@ namespace AssetConverter.Havok
             foreach (string folder in new[] { BehaviorsFolder, CharactersFolder })
             {
                 string dir = Path.Combine(sourceDir, folder);
-                if (Directory.Exists(dir)) paths.AddRange(Directory.EnumerateFiles(dir, SourcePattern, SearchOption.AllDirectories));
+                if (Directory.Exists(dir)) paths.AddRange(Directory.EnumerateFiles(dir, HavokPaths.HkxPattern, SearchOption.AllDirectories));
             }
-            if (Directory.Exists(sourceDir)) paths.AddRange(Directory.EnumerateFiles(sourceDir, SourcePattern, SearchOption.TopDirectoryOnly));
+            if (Directory.Exists(sourceDir)) paths.AddRange(Directory.EnumerateFiles(sourceDir, HavokPaths.HkxPattern, SearchOption.TopDirectoryOnly));
             return paths.Order(StringComparer.Ordinal);
         }
 

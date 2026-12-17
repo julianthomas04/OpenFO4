@@ -24,7 +24,6 @@ namespace AssetConverter.Havok
         public const string RootPackName = "root";
 
         private const int InFlightPerWorker = 2;
-        private const string ClipSearchPattern = "*.hkx";
 
         private sealed record ClipSource(string Name, string Path, string Pack);
 
@@ -77,7 +76,7 @@ namespace AssetConverter.Havok
             if (!Directory.Exists(animationsDir)) return new List<ClipSource>();
 
             var sources = new List<ClipSource>();
-            foreach (string path in Directory.EnumerateFiles(animationsDir, ClipSearchPattern, SearchOption.AllDirectories))
+            foreach (string path in Directory.EnumerateFiles(animationsDir, HavokPaths.HkxPattern, SearchOption.AllDirectories))
             {
                 string relative = Path.GetRelativePath(animationsDir, path).Replace('\\', '/');
                 int firstSlash = relative.IndexOf('/');

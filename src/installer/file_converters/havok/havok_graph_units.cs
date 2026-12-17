@@ -14,9 +14,6 @@ namespace AssetConverter.Havok
     /// </summary>
     public static class HavokGraphUnits
     {
-        private const string ActorsFolder = "Actors";
-        private const string ProjectPattern = "*.hkx";
-
         /// <summary>Units in label order: every folder below <paramref name="meshesSource"/> (outside Actors) with a Behaviors folder and a .hkx file beside it.</summary>
         public static List<HavokGraphUnit> Discover(string meshesSource, string meshesOutput)
         {
@@ -46,9 +43,9 @@ namespace AssetConverter.Havok
         }
 
         private static bool IsInActors(string relative) =>
-            relative.Split(Path.DirectorySeparatorChar, 2)[0].Equals(ActorsFolder, StringComparison.OrdinalIgnoreCase);
+            relative.Split(Path.DirectorySeparatorChar, 2)[0].Equals(HavokPaths.ActorsFolder, StringComparison.OrdinalIgnoreCase);
 
         private static bool HoldsProject(string unitDir) =>
-            Directory.EnumerateFiles(unitDir, ProjectPattern, SearchOption.TopDirectoryOnly).Any();
+            Directory.EnumerateFiles(unitDir, HavokPaths.HkxPattern, SearchOption.TopDirectoryOnly).Any();
     }
 }

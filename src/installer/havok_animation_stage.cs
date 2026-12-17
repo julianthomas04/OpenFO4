@@ -17,9 +17,7 @@ namespace AssetConverter
     {
         public const string ArchiveName = "Fallout4 - Animations.ba2";
 
-        private const string ActorsFolder = "Actors";
         private const string ArchiveMeshesFolder = "Meshes";
-        private const string HkxExtension = ".hkx";
         private const int OpaqueClassesListed = 12;
         private const int ProblemsListed = 20;
 
@@ -62,9 +60,9 @@ namespace AssetConverter
                 .ToList();
         }
 
-        private static string ActorsSource(string stagingRoot) => Path.Combine(stagingRoot, ArchiveMeshesFolder, ActorsFolder);
+        private static string ActorsSource(string stagingRoot) => Path.Combine(stagingRoot, ArchiveMeshesFolder, HavokPaths.ActorsFolder);
 
-        private static string ActorsOutput(string meshesOut) => Path.Combine(meshesOut, ActorsFolder);
+        private static string ActorsOutput(string meshesOut) => Path.Combine(meshesOut, HavokPaths.ActorsFolder);
 
         private static string MeshesSource(string stagingRoot) => Path.Combine(stagingRoot, ArchiveMeshesFolder);
 
@@ -168,7 +166,7 @@ namespace AssetConverter
                 Console.Error.WriteLine($"ERROR: no {HavokCreatureConverter.AssetsFolder}/{HavokCreatureConverter.SkeletonSourceName} under '{actorsSource}'; no creatures converted.");
         }
 
-        internal static bool IsHkx(string archivePath) => ArchivePath.Matches(archivePath, "", HkxExtension);
+        internal static bool IsHkx(string archivePath) => ArchivePath.Matches(archivePath, "", HavokPaths.HkxExtension);
 
         private static HavokBehaviorReport ConvertGraphUnit(HavokGraphUnit unit, CancellationToken ct)
         {
@@ -221,7 +219,7 @@ namespace AssetConverter
             foreach (string animations in Directory.EnumerateDirectories(actorsSource, HavokCreatureConverter.AnimationsFolder, SearchOption.AllDirectories)
                          .Order(StringComparer.OrdinalIgnoreCase))
             {
-                int count = Directory.EnumerateFiles(Path.GetFullPath(animations), "*" + HkxExtension, SearchOption.AllDirectories)
+                int count = Directory.EnumerateFiles(Path.GetFullPath(animations), HavokPaths.HkxPattern, SearchOption.AllDirectories)
                     .Count(file => !covered.Any(root => IsUnder(file, root)));
                 if (count == 0) continue;
                 orphans.Add((Path.GetRelativePath(actorsSource, animations).Replace('\\', '/'), count));
