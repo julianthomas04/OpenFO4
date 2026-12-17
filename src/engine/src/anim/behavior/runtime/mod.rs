@@ -70,7 +70,7 @@ pub(super) struct NodeState {
 impl NodeState {
     pub fn new(kind: &NodeKind, params: &[f32]) -> Self {
         let data = match kind {
-            NodeKind::Clip(_) => NodeData::Clip(ClipState::default()),
+            NodeKind::Clip(_) | NodeKind::Sequence(_) => NodeData::Clip(ClipState::default()),
             NodeKind::StateMachine(_) => {
                 NodeData::StateMachine(state_machine::MachineState::default())
             }
@@ -335,7 +335,7 @@ fn ensure_active(ctx: &mut Ctx<'_>, id: NodeId) {
 fn activate(ctx: &mut Ctx<'_>, id: NodeId) {
     let behavior = ctx.behavior;
     match &behavior.node(id).kind {
-        NodeKind::Clip(_) => {
+        NodeKind::Clip(_) | NodeKind::Sequence(_) => {
             let state = ctx.state(id);
             if let NodeData::Clip(clip) = &mut state.data {
                 clip.activate(&state.params);
@@ -425,14 +425,17 @@ pub(super) fn deactivate_unreached(ctx: &mut Ctx<'_>) {
 fn advance(ctx: &mut Ctx<'_>, id: NodeId, dt: f32) {
     let behavior = ctx.behavior;
     match &behavior.node(id).kind {
-        NodeKind::Clip(node) => {
+        kind @ (NodeKind::Clip(_) | NodeKind::Sequence(_)) => {
             let state = &mut ctx.states[id.index()];
             let NodeData::Clip(clip) = &mut state.data else {
                 return;
             };
+            let Some(playback) = clip.playback(kind) else {
+                return;
+            };
             let scratch = &mut *ctx.scratch;
             scratch.crossed_markers.clear();
-            clip.advance(node, &state.params, dt, &mut |crossed| match crossed {
+            clip.advance(playback, &state.params, dt, &mut |crossed| match crossed {
                 Crossed::Event(event) => {
                     scratch.raised.push(event);
                     scratch.all_raised.push(event);
@@ -552,7 +555,7 @@ pub(super) fn handle_event(ctx: &mut Ctx<'_>, id: NodeId, event: EventId) {
 fn set_phase(ctx: &mut Ctx<'_>, id: NodeId, phase: f32) {
     let behavior = ctx.behavior;
     match &behavior.node(id).kind {
-        NodeKind::Clip(_) => {
+        NodeKind::Clip(_) | NodeKind::Sequence(_) => {
             let state = &mut ctx.states[id.index()];
             if let NodeData::Clip(clip) = &mut state.data {
                 clip.set_phase(&state.params, phase);
@@ -598,7 +601,7 @@ pub(super) fn generate(ctx: &mut Ctx<'_>, id: NodeId, out: &mut PoseBuf) {
     let behavior = ctx.behavior;
     let rest = &behavior.rest_pose;
     match &behavior.node(id).kind {
-        NodeKind::Clip(_) => generate_clip(ctx, id, out),
+        NodeKind::Clip(_) | NodeKind::Sequence(_) => generate_clip(ctx, id, out),
         NodeKind::StateMachine(machine) => state_machine::generate_machine(ctx, id, machine, out),
         NodeKind::Selector(selector) => state_machine::generate_selector(ctx, id, selector, out),
         NodeKind::Blender(node) => blender::generate_blend(ctx, id, node, out),

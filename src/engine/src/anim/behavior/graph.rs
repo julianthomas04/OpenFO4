@@ -63,6 +63,13 @@ pub(super) struct ClipNode {
     pub triggers: Vec<Trigger>,
 }
 
+/// A clip of the model's own animation set, found by sequence name. Plays like a clip generator
+/// without triggers; the playback mode follows the bound clip's cycle.
+#[derive(Clone, Debug)]
+pub(super) struct SequenceNode {
+    pub sequence: Option<String>,
+}
+
 #[derive(Clone, Debug)]
 pub(super) struct Transition {
     pub event: Option<EventId>,
@@ -161,6 +168,7 @@ pub(super) struct EventRangeNode {
 #[derive(Clone, Debug)]
 pub(super) enum NodeKind {
     Clip(ClipNode),
+    Sequence(SequenceNode),
     StateMachine(StateMachineNode),
     State(StateNode),
     Blender(BlenderNode),
@@ -271,6 +279,7 @@ impl NodeKind {
     pub fn role(&self) -> Role {
         match self {
             Self::Clip(_)
+            | Self::Sequence(_)
             | Self::StateMachine(_)
             | Self::Blender(_)
             | Self::BoneSwitch { .. }
@@ -414,7 +423,8 @@ pub(super) fn members(kind: &NodeKind) -> (&'static [&'static str], &'static [&'
         NodeKind::AssignVariables => (assign_params::MEMBERS, assign_params::OUTPUTS),
         NodeKind::EventEveryN { .. } => (every_n_params::MEMBERS, &[]),
         NodeKind::EventsFromRange(_) => (range_params::MEMBERS, &[]),
-        NodeKind::State(_)
+        NodeKind::Sequence(_)
+        | NodeKind::State(_)
         | NodeKind::BoneSwitch { .. }
         | NodeKind::BoneSwitchChild(_)
         | NodeKind::ModifierGenerator { .. }
@@ -447,6 +457,9 @@ pub(super) mod clip_params {
     pub const START_TIME: usize = 3;
     pub const ENFORCED_DURATION: usize = 4;
     pub const USER_FRACTION: usize = 5;
+    /// Members of a node that has no such members of its own (a sequence): full speed, no crop,
+    /// from the start.
+    pub const UNBOUND_DEFAULTS: [f32; 6] = [1.0, 0.0, 0.0, 0.0, 0.0, 0.0];
 }
 
 pub(super) mod state_machine_params {

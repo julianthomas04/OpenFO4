@@ -71,7 +71,9 @@ impl<'v> View<'v> {
 pub(super) fn sync_duration(view: View<'_>, id: NodeId) -> Option<f32> {
     let state = view.state(id);
     match (view.kind(id), &state.data) {
-        (NodeKind::Clip(node), NodeData::Clip(clip)) => clip.sync_duration(node, &state.params),
+        (kind @ (NodeKind::Clip(_) | NodeKind::Sequence(_)), NodeData::Clip(clip)) => {
+            clip.sync_duration(clip.playback(kind)?, &state.params)
+        }
         (NodeKind::StateMachine(_), _) => sync_duration(view, view.current_child(id)?),
         (NodeKind::Blender(node), NodeData::Blender(data)) => {
             blender::sync_duration(view, node, data)
@@ -86,7 +88,15 @@ pub(super) fn sync_duration(view: View<'_>, id: NodeId) -> Option<f32> {
 /// Whether a generator loops: a cyclic self transition continues instead of restarting.
 pub(super) fn is_cyclic(view: View<'_>, id: NodeId) -> bool {
     match view.kind(id) {
-        NodeKind::Clip(clip) => matches!(clip.mode, PlaybackMode::Looping | PlaybackMode::PingPong),
+        kind @ (NodeKind::Clip(_) | NodeKind::Sequence(_)) => match &view.state(id).data {
+            NodeData::Clip(clip) => clip.playback(kind).is_some_and(|playback| {
+                matches!(
+                    playback.mode,
+                    PlaybackMode::Looping | PlaybackMode::PingPong
+                )
+            }),
+            _ => false,
+        },
         NodeKind::StateMachine(_) | NodeKind::Selector(_) => view
             .current_child(id)
             .is_some_and(|child| is_cyclic(view, child)),
@@ -110,7 +120,9 @@ pub(super) fn output_is_additive(view: View<'_>, id: NodeId) -> bool {
 /// The order a generator's deltas apply in; `None` for a full pose.
 pub(super) fn output_additive_mode(view: View<'_>, id: NodeId) -> Option<AdditiveMode> {
     match (view.kind(id), &view.state(id).data) {
-        (NodeKind::Clip(_), NodeData::Clip(clip)) => clip.bound.as_ref()?.additive,
+        (NodeKind::Clip(_) | NodeKind::Sequence(_), NodeData::Clip(clip)) => {
+            clip.bound.as_ref()?.additive
+        }
         (NodeKind::StateMachine(_) | NodeKind::Selector(_), _) => {
             output_additive_mode(view, view.current_child(id)?)
         }
@@ -204,11 +216,15 @@ pub(in crate::anim::behavior) fn active_clips(view: View<'_>, out: &mut Vec<Acti
             continue;
         }
         match (&node.kind, &state.data) {
-            (NodeKind::Clip(clip_node), NodeData::Clip(clip)) => out.push(ActiveClip {
-                name: node.label.name.clone(),
-                time: clip.time,
-                single_play_left: clip.single_play_left(clip_node, &state.params),
-            }),
+            (NodeKind::Clip(_) | NodeKind::Sequence(_), NodeData::Clip(clip)) => {
+                out.push(ActiveClip {
+                    name: node.label.name.clone(),
+                    time: clip.time,
+                    single_play_left: clip
+                        .playback(&node.kind)
+                        .and_then(|playback| clip.single_play_left(playback, &state.params)),
+                });
+            }
             (NodeKind::GraphSwap, _) => {
                 if let Some((swapped, _)) = view.swapped(NodeId(index as u32)) {
                     active_clips(swapped, out);

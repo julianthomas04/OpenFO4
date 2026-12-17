@@ -12,15 +12,15 @@ use super::super::format::{
     EvaluateExpressionModifierFields, EventDrivenModifierFields, EventEveryNEventsModifierFields,
     EventOnDeactivateModifierFields, EventOnFalseToTrueModifierFields,
     EventsFromRangeModifierFields, ExpressionConditionFields, ExpressionData,
-    InterpValueModifierFields, IsActiveModifierFields, ManualSelectorFields,
-    ModifierGeneratorFields, ModifierListFields, ModifyOnceModifierFields, OffsetAnimationFields,
-    RawNode, RawTransition, StartStateMode, StateInfoFields, StateMachineFields,
-    StateTaggingFields, TimerModifierFields, WrappedGeneratorFields,
+    GamebryoSequenceGeneratorFields, InterpValueModifierFields, IsActiveModifierFields,
+    ManualSelectorFields, ModifierGeneratorFields, ModifierListFields, ModifyOnceModifierFields,
+    OffsetAnimationFields, RawNode, RawTransition, StartStateMode, StateInfoFields,
+    StateMachineFields, StateTaggingFields, TimerModifierFields, WrappedGeneratorFields,
 };
 use super::super::graph::{
     BlenderChildNode, BlenderNode, BlendingEffectNode, ClipNode, EventRangeNode, ExpressionNode,
-    Node, NodeKind, SelectorNode, StartPolicy, StateMachineNode, StateNode, StateTag, Transition,
-    Trigger,
+    Node, NodeKind, SelectorNode, SequenceNode, StartPolicy, StateMachineNode, StateNode, StateTag,
+    Transition, Trigger, clip_params,
 };
 use super::super::names::{MaskId, ValueSlot, VariableId};
 use super::super::report::{Issue, NodeLabel};
@@ -235,6 +235,7 @@ impl Compiler<'_> {
         let fields = raw.fields.as_ref();
         Ok(match raw.class.as_str() {
             "hkbClipGenerator" => clip(scope, &parse(fields)?, issues),
+            "BGSGamebryoSequenceGenerator" => sequence(&parse(fields)?, issues),
             "hkbStateMachine" => state_machine(scope, &parse(fields)?, issues),
             "hkbStateMachineStateInfo" => {
                 state(scope, raw.name.as_deref(), &parse(fields)?, issues)
@@ -522,6 +523,22 @@ fn clip(scope: &GraphScope<'_>, f: &ClipGeneratorFields, issues: &mut Vec<Issue>
         triggers,
     });
     (kind, params)
+}
+
+fn sequence(f: &GamebryoSequenceGeneratorFields, issues: &mut Vec<Issue>) -> Decoded {
+    if f.blend_mode_function != 0 {
+        ignored("blendModeFunction of a sequence generator", issues);
+    }
+    if (f.f_percent - 1.0).abs() > f32::EPSILON {
+        ignored("fPercent of a sequence generator", issues);
+    }
+    if f.f_time_percent {
+        ignored("fTimePercent of a sequence generator", issues);
+    }
+    let kind = NodeKind::Sequence(SequenceNode {
+        sequence: f.sequence_name.clone(),
+    });
+    (kind, clip_params::UNBOUND_DEFAULTS.to_vec())
 }
 
 fn state_machine(

@@ -3,12 +3,20 @@
 
 use crate::anim::behavior::clips::BoundClip;
 use crate::anim::behavior::format::PlaybackMode;
-use crate::anim::behavior::graph::{ClipNode, clip_params};
+use crate::anim::behavior::graph::{NodeKind, Trigger, clip_params};
 use crate::anim::behavior::names::EventId;
+use crate::anim::clip::Cycle;
 use crate::anim::sampler::ClipCursors;
 
 /// Bounds the trigger work of one advance however short a looping clip is.
 const MAX_WRAPS_PER_ADVANCE: u32 = 8;
+
+/// How a clip-playing node moves its clip.
+#[derive(Clone, Copy, Debug)]
+pub(in crate::anim::behavior) struct Playback<'a> {
+    pub mode: PlaybackMode,
+    pub triggers: &'a [Trigger],
+}
 
 #[derive(Clone, Debug, Default)]
 pub(in crate::anim::behavior) struct ClipState {
@@ -133,6 +141,25 @@ impl ClipState {
         self.bound = bound;
     }
 
+    /// How the node of `kind` moves the bound clip; `None` for a node that plays no clip. A
+    /// sequence plays as its clip's cycle says: a looping clip loops, any other plays once.
+    pub fn playback<'a>(&self, kind: &'a NodeKind) -> Option<Playback<'a>> {
+        match kind {
+            NodeKind::Clip(node) => Some(Playback {
+                mode: node.mode,
+                triggers: &node.triggers,
+            }),
+            NodeKind::Sequence(_) => Some(Playback {
+                mode: match self.bound.as_ref().map(|bound| bound.clip.cycle()) {
+                    Some(Cycle::Loop) => PlaybackMode::Looping,
+                    Some(Cycle::Clamp) | None => PlaybackMode::SinglePlay,
+                },
+                triggers: &[],
+            }),
+            _ => None,
+        }
+    }
+
     pub fn activate(&mut self, params: &[f32]) {
         let duration = self.bound.as_ref().map_or(0.0, |b| b.clip.duration());
         let (start, end) = window(duration, params);
@@ -143,19 +170,19 @@ impl ClipState {
     }
 
     /// Seconds one cycle takes at the current speed; `None` when the clip cannot be synced.
-    pub fn sync_duration(&self, node: &ClipNode, params: &[f32]) -> Option<f32> {
+    pub fn sync_duration(&self, playback: Playback<'_>, params: &[f32]) -> Option<f32> {
         let bound = self.bound.as_ref()?;
         let (start, end) = window(bound.clip.duration(), params);
         let span = end - start;
         let speed = effective_speed(params, span).abs();
-        (node.mode != PlaybackMode::UserControlled && span > 0.0 && speed > 0.0)
+        (playback.mode != PlaybackMode::UserControlled && span > 0.0 && speed > 0.0)
             .then(|| span / speed)
     }
 
     /// Seconds a single-play clip still plays before it holds its end at the current speed;
     /// `None` for any other playback mode, an unbound clip or one that does not move forwards.
-    pub fn single_play_left(&self, node: &ClipNode, params: &[f32]) -> Option<f32> {
-        if node.mode != PlaybackMode::SinglePlay {
+    pub fn single_play_left(&self, playback: Playback<'_>, params: &[f32]) -> Option<f32> {
+        if playback.mode != PlaybackMode::SinglePlay {
             return None;
         }
         let bound = self.bound.as_ref()?;
@@ -176,7 +203,7 @@ impl ClipState {
     /// Advances clip time by `dt` and reports every trigger and marker crossed, in order.
     pub fn advance(
         &mut self,
-        node: &ClipNode,
+        playback: Playback<'_>,
         params: &[f32],
         dt: f32,
         crossed: &mut impl FnMut(Crossed),
@@ -188,7 +215,7 @@ impl ClipState {
         let delta = dt * effective_speed(params, end - start);
         let delta = if delta.is_finite() { delta } else { 0.0 };
         let mut segments = Segments::new();
-        match node.mode {
+        match playback.mode {
             PlaybackMode::SinglePlay => {
                 let to = (self.time + delta).clamp(start, end);
                 segments.push(self.segment_to(to));
@@ -201,7 +228,7 @@ impl ClipState {
             PlaybackMode::PingPong => self.advance_ping_pong(delta, start, end, &mut segments),
         }
         self.fresh = false;
-        self.fire(node, start, end, segments.as_slice(), crossed);
+        self.fire(playback.triggers, start, end, segments.as_slice(), crossed);
     }
 
     fn segment_to(&mut self, to: f32) -> Segment {
@@ -298,7 +325,7 @@ impl ClipState {
 
     fn fire(
         &self,
-        node: &ClipNode,
+        triggers: &[Trigger],
         start: f32,
         end: f32,
         segments: &[Segment],
@@ -308,7 +335,7 @@ impl ClipState {
             return;
         };
         for segment in segments {
-            for trigger in &node.triggers {
+            for trigger in triggers {
                 if trigger.acyclic && segment.cycle > 0 {
                     continue;
                 }

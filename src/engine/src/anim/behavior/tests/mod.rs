@@ -6,6 +6,7 @@ mod linking;
 mod modifiers;
 mod playback;
 mod reporting;
+mod sequences;
 mod sharing;
 mod state_machines;
 mod swapping;
@@ -88,6 +89,29 @@ pub(crate) fn delta_clip(name: &str, x: f32) -> Clip {
 pub(crate) fn ramp_clip(name: &str, duration: f32) -> Clip {
     let tracks = vec![x_track("Root", vec![0.0, duration], vec![0.0, duration])];
     Clip::new(name.to_owned(), duration, Cycle::Loop, tracks, vec![]).unwrap()
+}
+
+/// A clip that holds `Root` at x = `x`, with the cycle and markers of the caller's choosing.
+pub(crate) fn held_clip(
+    name: &str,
+    duration: f32,
+    x: f32,
+    cycle: Cycle,
+    markers: Vec<Marker>,
+) -> Clip {
+    let tracks = vec![x_track("Root", vec![0.0, duration], vec![x, x])];
+    Clip::new(name.to_owned(), duration, cycle, tracks, markers).unwrap()
+}
+
+/// Like [`ramp_clip`], with the cycle and markers of the caller's choosing.
+pub(crate) fn ramp_clip_with(
+    name: &str,
+    duration: f32,
+    cycle: Cycle,
+    markers: Vec<Marker>,
+) -> Clip {
+    let tracks = vec![x_track("Root", vec![0.0, duration], vec![0.0, duration])];
+    Clip::new(name.to_owned(), duration, cycle, tracks, markers).unwrap()
 }
 
 pub(crate) fn marker(time: f32, text: &str) -> Marker {
@@ -234,6 +258,17 @@ impl Graph {
                 "animationName": animation, "triggers": Json::Array(triggers), "cropStartAmountLocalTime": 0.0,
                 "cropEndAmountLocalTime": 0.0, "startTime": 0.0, "playbackSpeed": 1.0, "enforcedDuration": 0.0,
                 "userControlledTimeFraction": 0.0, "mode": mode, "flags": []
+            }),
+        )
+    }
+
+    /// A `BGSGamebryoSequenceGenerator` playing the sequence `sequence`.
+    pub fn sequence(&mut self, name: &str, sequence: &str) -> i32 {
+        self.node(
+            "BGSGamebryoSequenceGenerator",
+            Some(name),
+            json!({
+                "sequenceName": sequence, "blendModeFunction": 0, "fPercent": 1.0, "fTimePercent": false
             }),
         )
     }

@@ -501,15 +501,17 @@ fn bind_clip_states(
     let mut report = GraphReport::default();
     let joint_count = behavior.joint_count();
     for (index, node) in behavior.nodes.iter().enumerate() {
-        let NodeKind::Clip(clip) = &node.kind else {
-            continue;
+        let requested = match &node.kind {
+            NodeKind::Clip(clip) => clip.animation.as_deref(),
+            NodeKind::Sequence(sequence) => sequence.sequence.as_deref(),
+            _ => continue,
         };
         let NodeData::Clip(state) = &mut states[index].data else {
             continue;
         };
         let file = behavior.file_of(NodeId(index as u32));
-        let animation = clip.animation.as_deref().unwrap_or_default();
-        let resolved = clip.animation.as_deref().and_then(|name| clips.clip(name));
+        let animation = requested.unwrap_or_default();
+        let resolved = requested.and_then(|name| clips.clip(name));
         let issue = match &resolved {
             None => Some(Issue::UnresolvedClip {
                 animation: animation.to_owned(),
