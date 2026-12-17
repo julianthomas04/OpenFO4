@@ -32,6 +32,7 @@ namespace AssetConverter
             var header = new NiHeader();
             try
             {
+                int stringCount = NifHeaderPrescan.Check(stream);
                 header.Read(new NiStreamReader(stream, new NifFile()));
                 if (!header.Valid) throw new NifBehaviorGraphException("not a readable NIF header");
 
@@ -39,7 +40,7 @@ namespace AssetConverter
                 if (graphBlocks.Count == 0) return [];
 
                 var blockStarts = BlockStarts(header, stream.Position);
-                return graphBlocks.Select(block => ReadGraphFile(stream, header, blockStarts[block], block)).ToList();
+                return graphBlocks.Select(block => ReadGraphFile(stream, header, stringCount, blockStarts[block], block)).ToList();
             }
             catch (EndOfStreamException e)
             {
@@ -57,7 +58,7 @@ namespace AssetConverter
             return starts;
         }
 
-        private static string ReadGraphFile(Stream stream, NiHeader header, long blockStart, int block)
+        private static string ReadGraphFile(Stream stream, NiHeader header, int stringCount, long blockStart, int block)
         {
             if (header.GetBlockSize(block) < MinimumBlockSize)
                 throw new NifBehaviorGraphException($"block {block} ({BlockTypeName}) is {header.GetBlockSize(block)} bytes, too short for its string indices");
@@ -65,7 +66,10 @@ namespace AssetConverter
             stream.Seek(blockStart + GraphFileOffset, SeekOrigin.Begin);
             var index = new byte[StringIndexSize];
             stream.ReadExactly(index);
-            return header.GetString(BitConverter.ToInt32(index)) ?? "";
+            int stringIndex = BitConverter.ToInt32(index);
+            if (stringIndex >= stringCount)
+                throw new NifBehaviorGraphException($"block {block} ({BlockTypeName}) names header string {stringIndex} of {stringCount}");
+            return stringIndex < 0 ? "" : header.GetString(stringIndex) ?? "";
         }
     }
 

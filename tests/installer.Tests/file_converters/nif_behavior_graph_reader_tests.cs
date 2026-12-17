@@ -52,6 +52,61 @@ namespace InstallerTests
         }
 
         [Fact]
+        public void TheAssembledFileReadsLikeAWrittenOne()
+        {
+            Assert.Equal(["Pod.hkx"], Read(BehaviorGraphNif.BuildAssembled()));
+        }
+
+        [Fact]
+        public void AGraphFileNamingAHeaderStringThatDoesNotExistFailsWithTheReaderException()
+        {
+            var thrown = Assert.Throws<NifBehaviorGraphException>(() => Read(BehaviorGraphNif.BuildAssembled(graphStringIndex: 7)));
+
+            Assert.Contains("header string 7 of 2", thrown.Message, StringComparison.Ordinal);
+        }
+
+        [Fact]
+        public void AGraphFileWithoutAStringIndexReadsAsEmpty()
+        {
+            Assert.Equal([""], Read(BehaviorGraphNif.BuildAssembled(graphStringIndex: -1)));
+        }
+
+        [Theory]
+        [InlineData("block count", uint.MaxValue, 2u, 24u, 9u)]
+        [InlineData("header string count", 1u, uint.MaxValue, 24u, 9u)]
+        [InlineData("block type name", 1u, 2u, uint.MaxValue, 9u)]
+        [InlineData("blocks claim", 1u, 2u, 24u, uint.MaxValue)]
+        public void ACountInTheHeaderThatTheFileCannotHoldFailsWithTheReaderExceptionBeforeAnythingIsAllocatedByIt(
+            string reason, uint blockCount, uint stringCount, uint blockTypeNameLength, uint blockSize)
+        {
+            var thrown = Assert.Throws<NifBehaviorGraphException>(
+                () => Read(BehaviorGraphNif.BuildAssembled(blockCount: blockCount, stringCount: stringCount, blockTypeNameLength: blockTypeNameLength, blockSize: blockSize)));
+
+            Assert.Contains(reason, thrown.Message, StringComparison.Ordinal);
+        }
+
+        [Fact]
+        public void AnyHandfulOfCorruptedBytesEndsInAResultOrTheReaderExceptionNeverInAnotherException()
+        {
+            byte[] nif = BehaviorGraphNif.Build("First.hkx", @"GenericBehaviors\StagesCycle\StagesCycle.hkx", "Third.hkx");
+            var random = new Random(7);
+            for (int attempt = 0; attempt < 3000; attempt++)
+            {
+                byte[] damaged = (byte[])nif.Clone();
+                for (int edit = random.Next(1, 4); edit > 0; edit--)
+                    damaged[random.Next(damaged.Length)] = (byte)random.Next(256);
+
+                try
+                {
+                    Read(damaged);
+                }
+                catch (NifBehaviorGraphException)
+                {
+                }
+            }
+        }
+
+        [Fact]
         public void AFileCutBeforeTheGraphBlockFailsWithTheReaderException()
         {
             byte[] nif = BehaviorGraphNif.Build("Pod.hkx");
