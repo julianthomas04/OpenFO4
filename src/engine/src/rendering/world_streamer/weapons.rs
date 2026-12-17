@@ -565,6 +565,7 @@ mod tests {
                     local: Mat4::from_translation(Vec3::new(1.0, 2.0, 3.0)),
                 }],
                 child_root: None,
+                child_nodes: vec![],
                 has_geometry: false,
                 rejected: vec![],
             }
@@ -572,6 +573,7 @@ mod tests {
             ConnectInfo {
                 parents: vec![],
                 child_root: Some(Mat4::IDENTITY),
+                child_nodes: vec![],
                 has_geometry: true,
                 rejected: vec![],
             }

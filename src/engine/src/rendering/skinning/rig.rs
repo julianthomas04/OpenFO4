@@ -12,7 +12,7 @@ use crate::anim::character_assets::{
     load_animation_file, load_skeleton, rest_model_pose,
 };
 use crate::anim::{Clip, JointIndex, PoseError, Skeleton};
-use crate::assets::types::skinned_mesh::{SkinnedMesh, SkinnedMeshError};
+use crate::assets::types::skinned_mesh::{NodePlacement, SkinnedMesh, SkinnedMeshError};
 use crate::rendering::frustum::Aabb;
 
 pub const CHARACTER_ASSETS_DIR: &str = "CharacterAssets";
@@ -91,6 +91,8 @@ pub struct RigidAttachmentDef<'a> {
     pub root_transform: Mat4,
     /// Nodes left out with their subtrees, besides those the converter hides.
     pub skipped_nodes: &'a [&'a str],
+    /// Nodes that sit elsewhere than their file keeps them, with their subtrees.
+    pub moved_nodes: &'a [NodePlacement<'a>],
     /// Mesh nodes that draw with a material made elsewhere instead of their own.
     pub node_materials: &'a [NodeMaterial<'a>],
 }
@@ -195,6 +197,7 @@ impl CreatureRig {
             joint,
             def.root_transform,
             def.skipped_nodes,
+            def.moved_nodes,
         )
         .map_err(body_error)?;
         Ok(ParsedAttachment { joint, mesh })

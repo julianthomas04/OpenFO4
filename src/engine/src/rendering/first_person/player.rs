@@ -133,6 +133,7 @@ impl Wardrobe {
             joint: PIPBOY_JOINT,
             root_transform: Mat4::IDENTITY,
             skipped_nodes: &PIPBOY_SKIPPED_NODES,
+            moved_nodes: &[],
             node_materials: &[NodeMaterial {
                 node: PIPBOY_SCREEN_NODE,
                 material_id: self.screen_material,

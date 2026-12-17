@@ -14,7 +14,8 @@ use super::held_textures::HeldTextures;
 use crate::assets::db::DbClient;
 use crate::assets::db::weapon_models::WeaponModelRow;
 use crate::assets::types::glb_key::glb_key;
-use crate::assets::types::weapon_assembly::{self, ModRow};
+use crate::assets::types::skinned_mesh::NodePlacement;
+use crate::assets::types::weapon_assembly::{self, ModRow, MovedNode};
 use crate::assets::types::weapon_model::{ConnectReadError, read_connect_info};
 use crate::rendering::gpu_driven::TextureHandle;
 use crate::rendering::skinning::CharacterSystem;
@@ -63,6 +64,20 @@ pub struct WeaponPart {
     /// A database model path of the file drawn.
     pub model_path: String,
     pub part_to_weapon: Mat4,
+    /// Nodes of the file that sit at a connect point of another part, in weapon space.
+    pub moved_nodes: Vec<MovedNode>,
+}
+
+impl WeaponPart {
+    pub fn node_placements(&self) -> Vec<NodePlacement<'_>> {
+        self.moved_nodes
+            .iter()
+            .map(|node| NodePlacement {
+                name: &node.name,
+                to_joint: node.node_to_weapon,
+            })
+            .collect()
+    }
 }
 
 /// The form key of the weapon in hand, as the inventory names it; `None` when no weapon is
@@ -146,12 +161,21 @@ pub fn plan_parts<S: BuildHasher>(
             )
         });
     }
+    if !assembly.unplaced_nodes.is_empty() {
+        warn_once(&format!("first-person-weapon-nodes:{form_key}"), || {
+            format!(
+                "first-person weapon {form_key}: connect nodes without a connect point on another part stay where their file keeps them {:?}",
+                assembly.unplaced_nodes
+            )
+        });
+    }
     let parts: Vec<WeaponPart> = assembly
         .parts()
         .filter(|part| part.connect.has_geometry)
         .map(|part| WeaponPart {
             model_path: part.model_path.clone(),
             part_to_weapon: part.part_to_weapon,
+            moved_nodes: part.moved_nodes.clone(),
         })
         .collect();
     if parts.is_empty() {
@@ -197,11 +221,13 @@ impl HeldWeapon {
                 .join(glb_key(&part.model_path))
                 .to_string_lossy()
                 .into_owned();
+            let moved_nodes = part.node_placements();
             let def = RigidAttachmentDef {
                 path: &path,
                 joint: WEAPON_JOINT,
                 root_transform: part.part_to_weapon,
                 skipped_nodes: &[],
+                moved_nodes: &moved_nodes,
                 node_materials: &[],
             };
             match RigidAttachment::load(carrier, &def, gpu) {

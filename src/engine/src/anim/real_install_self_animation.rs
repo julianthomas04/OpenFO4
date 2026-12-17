@@ -869,9 +869,15 @@ fn visible_share(
             install.assets,
             crate::assets::types::glb_key::glb_key(&part.model_path)
         );
-        let mesh =
-            SkinnedMesh::load_rigid_attached(&path, &skeleton, joint, part.part_to_weapon, &[])
-                .unwrap_or_else(|error| panic!("{path}: {error}"));
+        let mesh = SkinnedMesh::load_rigid_attached(
+            &path,
+            &skeleton,
+            joint,
+            part.part_to_weapon,
+            &[],
+            &part.node_placements(),
+        )
+        .unwrap_or_else(|error| panic!("{path}: {error}"));
         for vertex in mesh.parts.iter().flat_map(|part| &part.vertices) {
             let offset = joint_model.transform_point3(glam::Vec3::from(vertex.position)) - camera;
             total += 1;

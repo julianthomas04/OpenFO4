@@ -176,6 +176,7 @@ fn the_default_outfit_is_the_race_skin_hands_and_body_with_the_skin_textures_the
         joint: PIPBOY_JOINT,
         root_transform: Mat4::IDENTITY,
         skipped_nodes: &PIPBOY_SKIPPED_NODES,
+        moved_nodes: &[],
         node_materials: &[],
     };
     parse_pipboy(&install.parse_rig(&paths).skeleton, &def)
@@ -255,11 +256,13 @@ impl Install {
         let skeleton = self.parse_rig(&self.paths(Sex::Male, &[])).skeleton;
         for part in parts {
             let path = full_path(&self.assets, &glb_key(&part.model_path));
+            let moved_nodes = part.node_placements();
             let def = RigidAttachmentDef {
                 path: &path,
                 joint: WEAPON_JOINT,
                 root_transform: part.part_to_weapon,
                 skipped_nodes: &[],
+                moved_nodes: &moved_nodes,
                 node_materials: &[],
             };
             CreatureRig::parse_rigid_attachment(&skeleton, &def)
@@ -314,6 +317,66 @@ fn the_carried_weapons_resolve_to_first_person_parts_that_load_on_the_weapon_joi
             .parse_parts(&parts)
             .unwrap_or_else(|error| panic!("{name}: {error}"));
     }
+}
+
+const HUNTING_RIFLE: &str = "04F46A:Fallout4.esm";
+const LASER_GUN: &str = "09983B:Fallout4.esm";
+
+const COMBAT_SHOTGUN: &str = "14831C:Fallout4.esm";
+const MISSILE_LAUNCHER: &str = "03F6F8:Fallout4.esm";
+
+/// `(model path, node name, weapon-space position)` of every node the assembly moved.
+fn moved_node_positions(parts: &[super::weapon::WeaponPart]) -> Vec<(String, String, glam::Vec3)> {
+    parts
+        .iter()
+        .flat_map(|part| {
+            part.moved_nodes.iter().map(|node| {
+                (
+                    part.model_path.clone(),
+                    node.name.clone(),
+                    node.node_to_weapon.transform_point3(glam::Vec3::ZERO),
+                )
+            })
+        })
+        .collect()
+}
+
+fn front_sight_position(parts: &[super::weapon::WeaponPart]) -> glam::Vec3 {
+    moved_node_positions(parts)
+        .into_iter()
+        .find_map(|(_, name, position)| (name == "CFrontSight").then_some(position))
+        .unwrap_or_else(|| panic!("no moved front sight in {:?}", lower_paths(parts)))
+}
+
+#[test]
+#[ignore = "needs a converted installation: set OPENFO4_INSTALL_DIR"]
+fn the_front_sights_sit_at_the_front_sight_point_of_the_barrel_the_default_mods_give() {
+    let install = Install::open();
+    let weapons = [
+        ("hunting rifle", HUNTING_RIFLE),
+        ("laser gun", LASER_GUN),
+        ("combat shotgun", COMBAT_SHOTGUN),
+        ("missile launcher", MISSILE_LAUNCHER),
+    ]
+    .map(|(name, form_key)| (name, install.weapon_parts(form_key).unwrap()));
+    for (name, parts) in &weapons {
+        for (model, node, position) in moved_node_positions(parts) {
+            eprintln!("{name}: {model} {node} at {position}");
+        }
+        install
+            .parse_parts(parts)
+            .unwrap_or_else(|error| panic!("{name}: {error}"));
+    }
+
+    let rifle = front_sight_position(&weapons[0].1);
+    let laser = front_sight_position(&weapons[1].1);
+
+    let near = |actual: glam::Vec3, expected: glam::Vec3| actual.distance(expected) < 0.01;
+    assert!(near(rifle, glam::Vec3::new(0.0, 0.468, -2.895)), "{rifle}");
+    assert!(
+        near(laser, glam::Vec3::new(0.001, 0.543, -2.627)),
+        "{laser}"
+    );
 }
 
 #[test]
@@ -519,6 +582,7 @@ mod raised_pipboy {
                 joint: PIPBOY_JOINT,
                 root_transform: Mat4::IDENTITY,
                 skipped_nodes: &PIPBOY_SKIPPED_NODES,
+                moved_nodes: &[],
                 node_materials: &[],
             };
             let (parsed, surface) = parse_pipboy(&arm.skeleton, &def).expect("the Pip-Boy model");
