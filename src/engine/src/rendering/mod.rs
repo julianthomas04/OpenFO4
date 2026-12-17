@@ -145,6 +145,7 @@ use winit::{keyboard::KeyCode, window::Window};
 use crate::anim::character_assets::FIRST_PERSON_ASSETS_DIR;
 use crate::anim::clip_library::ClipLibrary;
 use crate::anim::first_person_eye::read_first_person_camera;
+use crate::anim::object_graph::ObjectGraphs;
 use crate::assets::AssetServer;
 use crate::assets::layout;
 use crate::assets::pipboy_art::ArtLibrary;
@@ -2685,7 +2686,9 @@ impl State {
             ),
             walk_in_fired: None,
             walk_in_trace: WalkInTrace::from_env(),
-            animated_objects: AnimatedObjects::default(),
+            animated_objects: AnimatedObjects::with_graphs(ObjectGraphs::open(
+                asset_server.asset_location(),
+            )),
             ragdoll_objects: RagdollObjects::default(),
             auto_anim: AutoAnim::from_env(),
             scripts,
