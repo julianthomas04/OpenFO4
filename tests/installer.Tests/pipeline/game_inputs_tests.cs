@@ -11,7 +11,7 @@ namespace InstallerTests.Pipeline
 
         public void Dispose() => _root.Dispose();
 
-        private static GameFileStamp Stamp(string path, long length = 10, DateTime? written = null) => new(path, length, written ?? Written);
+        private static GameFileStamp Stamp(string path, long length = 10) => new(path, length);
 
         private string Data => Path.Combine(_root.Path, "Data");
 
@@ -37,13 +37,13 @@ namespace InstallerTests.Pipeline
             Assert.Equal(GameFingerprint.Compute([Stamp("Video/Intro.bk2")]), GameFingerprint.Compute([Stamp(@"video\intro.BK2")]));
 
         [Fact]
-        public void AChangedSizeATimeANameOrAMissingFileChangesTheFingerprint()
+        public void AChangedSizeANameAnAddedOrAMissingFileChangesTheFingerprint()
         {
             string baseline = GameFingerprint.Compute([Stamp("a.ba2"), Stamp("b.ba2")]);
 
             Assert.NotEqual(baseline, GameFingerprint.Compute([Stamp("a.ba2", length: 11), Stamp("b.ba2")]));
-            Assert.NotEqual(baseline, GameFingerprint.Compute([Stamp("a.ba2", written: Written.AddTicks(1)), Stamp("b.ba2")]));
             Assert.NotEqual(baseline, GameFingerprint.Compute([Stamp("a.ba2"), Stamp("c.ba2")]));
+            Assert.NotEqual(baseline, GameFingerprint.Compute([Stamp("a.ba2"), Stamp("b.ba2"), Stamp("c.ba2")]));
             Assert.NotEqual(baseline, GameFingerprint.Compute([Stamp("a.ba2")]));
         }
 
@@ -68,13 +68,13 @@ namespace InstallerTests.Pipeline
         }
 
         [Fact]
-        public void ScanningSeesARewrittenFileThroughItsSizeOrItsTime()
+        public void ScanningSeesARewrittenFileThroughItsSizeAndNotThroughItsTime()
         {
             Touch("Fallout4 - Meshes.ba2", "one");
             string baseline = GameFingerprint.Scan(Data);
 
             Touch("Fallout4 - Meshes.ba2", "two", written: Written.AddMinutes(1));
-            Assert.NotEqual(baseline, GameFingerprint.Scan(Data));
+            Assert.Equal(baseline, GameFingerprint.Scan(Data));
 
             Touch("Fallout4 - Meshes.ba2", "three");
             Assert.NotEqual(baseline, GameFingerprint.Scan(Data));
@@ -97,6 +97,7 @@ namespace InstallerTests.Pipeline
 
             Assert.Equal("de", inputs.Language);
             Assert.Equal(GameFingerprint.Scan(locations.GameDataDirectory), inputs.Files);
+            Assert.Equal(GameFingerprint.CurrentFormat, inputs.FilesFormat);
         }
     }
 }

@@ -18,8 +18,9 @@ namespace AssetConverter.Pipeline
 
     /// <summary>
     /// The content of the ownership marker: the line <c>Asset Version &lt;version&gt;</c> (the version of the installer that wrote the marker, any
-    /// token without whitespace), then the two lines <c>Game Language &lt;code&gt;</c> (letters) and <c>Game Files &lt;64 hex digits&gt;</c> naming
-    /// the <see cref="GameInputs"/> the groups were converted from (both or neither, in this order; a marker without them vouches for nothing), then one <c>&lt;id&gt;=&lt;revision&gt;</c> line per asset group (see <see cref="AssetGroups"/>) whose converted
+    /// token without whitespace), then the two lines <c>Game Language &lt;code&gt;</c> (letters) and <c>Game Files 2 &lt;64 hex digits&gt;</c> naming
+    /// the <see cref="GameInputs"/> the groups were converted from (both or neither, in this order; a marker without them vouches for nothing; a
+    /// <c>Game Files</c> line without the <c>2</c> is a fingerprint of the older format, see <see cref="GameFingerprint.LastWriteTimeFormat"/>), then one <c>&lt;id&gt;=&lt;revision&gt;</c> line per asset group (see <see cref="AssetGroups"/>) whose converted
     /// output is complete, at the revision it was converted at; lines end with <c>\n</c>. Whether assets need converting again is decided by
     /// the revisions alone (see <see cref="ReconversionPlan"/>); the version is for logs and support.
     /// An empty marker (<see cref="WritePending"/>) says an install started without any group recorded. A marker that cannot be read, because a line is malformed, an id repeats or a revision
@@ -31,6 +32,7 @@ namespace AssetConverter.Pipeline
         public const string Prefix = "Asset Version ";
         public const string LanguagePrefix = "Game Language ";
         public const string FilesPrefix = "Game Files ";
+        public const string CurrentFilesMarker = "2 ";
 
         private const string TemporarySuffix = ".tmp";
         private static readonly UTF8Encoding Utf8WithoutBom = new(encoderShouldEmitUTF8Identifier: false);
@@ -44,12 +46,12 @@ namespace AssetConverter.Pipeline
             if (assets.Revisions.Any(revision => revision.Value < 1))
                 throw new ArgumentException("A revision must be a positive number.", nameof(assets));
 
-            if (assets.Inputs is { } inputs && (!ValidLanguage().IsMatch(inputs.Language) || !ValidFingerprint().IsMatch(inputs.Files)))
-                throw new ArgumentException("The game inputs are not a language code and a fingerprint.", nameof(assets));
+            if (assets.Inputs is { } inputs && (!ValidLanguage().IsMatch(inputs.Language) || !ValidFingerprint().IsMatch(inputs.Files) || inputs.FilesFormat is not (GameFingerprint.CurrentFormat or GameFingerprint.LastWriteTimeFormat)))
+                throw new ArgumentException("The game inputs are not a language code and a fingerprint of a known format.", nameof(assets));
 
             var text = new StringBuilder().Append(Prefix).Append(assets.Version).Append('\n');
             if (assets.Inputs is { } recorded)
-                text.Append(LanguagePrefix).Append(recorded.Language).Append('\n').Append(FilesPrefix).Append(recorded.Files).Append('\n');
+                text.Append(LanguagePrefix).Append(recorded.Language).Append('\n').Append(FilesPrefix).Append(recorded.FilesFormat == GameFingerprint.CurrentFormat ? CurrentFilesMarker : "").Append(recorded.Files).Append('\n');
             foreach (var group in AssetGroups.All.Where(assets.Revisions.ContainsKey))
                 text.Append(AssetGroups.Id(group)).Append('=').Append(assets.Revisions[group]).Append('\n');
             return text.ToString();
@@ -83,7 +85,8 @@ namespace AssetConverter.Pipeline
                 var files = lines.Count > 2 ? FilesLine().Match(lines[2]) : null;
                 if (!language.Success || files is not { Success: true })
                     return null;
-                inputs = new GameInputs(language.Groups[1].Value, files.Groups[1].Value);
+                int format = files.Groups[1].Success ? GameFingerprint.CurrentFormat : GameFingerprint.LastWriteTimeFormat;
+                inputs = new GameInputs(language.Groups[1].Value, files.Groups[2].Value, format);
                 next = 3;
             }
 
@@ -166,7 +169,7 @@ namespace AssetConverter.Pipeline
         [GeneratedRegex("^" + LanguagePrefix + @"([A-Za-z]+)\z")]
         private static partial Regex LanguageLine();
 
-        [GeneratedRegex("^" + FilesPrefix + @"([0-9a-f]{64})\z")]
+        [GeneratedRegex("^" + FilesPrefix + @"(2 )?([0-9a-f]{64})\z")]
         private static partial Regex FilesLine();
 
         [GeneratedRegex(@"^[A-Za-z]+\z")]

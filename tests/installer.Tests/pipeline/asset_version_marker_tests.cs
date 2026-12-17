@@ -211,7 +211,7 @@ namespace InstallerTests.Pipeline
         {
             AssetVersionMarker.Write(MarkerPath, Assets("1.0.0", (AssetGroup.Shaders, 3)) with { Inputs = Inputs });
 
-            Assert.Equal(System.Text.Encoding.UTF8.GetBytes($"Asset Version 1.0.0\nGame Language en\nGame Files {Inputs.Files}\nshaders=3\n"), File.ReadAllBytes(MarkerPath));
+            Assert.Equal(System.Text.Encoding.UTF8.GetBytes($"Asset Version 1.0.0\nGame Language en\nGame Files 2 {Inputs.Files}\nshaders=3\n"), File.ReadAllBytes(MarkerPath));
         }
 
         [Fact]
@@ -224,8 +224,31 @@ namespace InstallerTests.Pipeline
             Assert.Null(AssetVersionMarker.Read(MarkerPath)!.Inputs);
         }
 
+        [Fact]
+        public void AFingerprintLineWithoutTheFormatNumberReadsAsTheOlderFormatAndIsWrittenBackAsSuch()
+        {
+            string old = $"Asset Version 1.0.0\nGame Language en\nGame Files {Inputs.Files}\nshaders=3\n";
+
+            var parsed = AssetVersionMarker.Parse(old)!;
+
+            Assert.Equal(new GameInputs("en", Inputs.Files, GameFingerprint.LastWriteTimeFormat), parsed.Inputs);
+            Assert.Equal(old, AssetVersionMarker.Format(parsed));
+        }
+
+        [Theory]
+        [InlineData(GameFingerprint.CurrentFormat, "Game Files 2 ")]
+        [InlineData(GameFingerprint.LastWriteTimeFormat, "Game Files ")]
+        public void AFingerprintLineEndingInCarriageReturnAndLineFeedIsReadInItsFormat(int format, string prefix)
+        {
+            var parsed = AssetVersionMarker.Parse($"Asset Version 1.0.0\r\nGame Language en\r\n{prefix}{Inputs.Files}\r\nshaders=3\r\n")!;
+
+            Assert.Equal(new GameInputs("en", Inputs.Files, format), parsed.Inputs);
+        }
+
         [Theory]
         [InlineData("Asset Version 1.0.0\nGame Language en\n")]
+        [InlineData("Asset Version 1.0.0\nGame Language en\nGame Files 3 {F}\n")]
+        [InlineData("Asset Version 1.0.0\nGame Language en\nGame Files 2{F}\n")]
         [InlineData("Asset Version 1.0.0\nGame Files {F}\n")]
         [InlineData("Asset Version 1.0.0\nGame Files {F}\nGame Language en\n")]
         [InlineData("Asset Version 1.0.0\nshaders=1\nGame Language en\nGame Files {F}\n")]
@@ -234,9 +257,23 @@ namespace InstallerTests.Pipeline
         [InlineData("Asset Version 1.0.0\nGame Language en US\nGame Files {F}\n")]
         [InlineData("Asset Version 1.0.0\nGame Language en\nGame Files {FU}\n")]
         [InlineData("Asset Version 1.0.0\nGame Language en\nGame Files {F63}\n")]
+        [InlineData("Asset Version 1.0.0\nGame Language en\nGame Files {F65}\n")]
+        [InlineData("Asset Version 1.0.0\nGame Language en\nGame Files 2 {F63}\n")]
+        [InlineData("Asset Version 1.0.0\nGame Language en\nGame Files 2 {F65}\n")]
+        [InlineData("Asset Version 1.0.0\nGame Language en\nGame Files 2 {FU}\n")]
+        [InlineData("Asset Version 1.0.0\nGame Language en\nGame Files 2\n")]
+        [InlineData("Asset Version 1.0.0\nGame Language en\nGame Files 2 \n")]
+        [InlineData("Asset Version 1.0.0\nGame Language en\nGame Files  {F}\n")]
+        [InlineData("Asset Version 1.0.0\nGame Language en\nGame Files 2  {F}\n")]
+        [InlineData("Asset Version 1.0.0\nGame Language en\nGame Files 2\t{F}\n")]
+        [InlineData("Asset Version 1.0.0\nGame Language en\nGame Files\t{F}\n")]
+        [InlineData("Asset Version 1.0.0\nGame Language en\nGame Files 02 {F}\n")]
+        [InlineData("Asset Version 1.0.0\nGame Language en\nGame Files 1 {F}\n")]
+        [InlineData("Asset Version 1.0.0\nGame Language en\nGame Files 2 {F} \n")]
         public void MalformedOrMisplacedInputLinesMakeTheWholeMarkerUnreadable(string template)
         {
             string content = template.Replace("{FU}", new string('A', 64), StringComparison.Ordinal).Replace("{F63}", new string('a', 63), StringComparison.Ordinal)
+                .Replace("{F65}", new string('a', 65), StringComparison.Ordinal)
                 .Replace("{F}", Inputs.Files, StringComparison.Ordinal);
 
             Assert.Null(AssetVersionMarker.Parse(content));
@@ -248,6 +285,10 @@ namespace InstallerTests.Pipeline
         [InlineData("e1")]
         public void FormattingRefusesALanguageThatIsNotLetters(string language) =>
             Assert.Throws<ArgumentException>(() => AssetVersionMarker.Format(Assets("1.0.0") with { Inputs = new GameInputs(language, Inputs.Files) }));
+
+        [Fact]
+        public void FormattingRefusesAFingerprintOfAnUnknownFormat() =>
+            Assert.Throws<ArgumentException>(() => AssetVersionMarker.Format(Assets("1.0.0") with { Inputs = new GameInputs("en", Inputs.Files, FilesFormat: 3) }));
 
         [Fact]
         public void FormattingRefusesAFingerprintThatIsNotSixtyFourHexDigits() =>
@@ -321,6 +362,32 @@ namespace InstallerTests.Pipeline
 
         private InstallLocations Locations => new(Path.Combine(_root.Path, "game"), Path.Combine(_root.Path, "install"));
 
+        private static readonly GameInputs Current = new("en", new string('a', 64));
+
+        [Fact]
+        public void RecordingAGroupKeepsAFingerprintLineOfEitherFormatAsItWas()
+        {
+            Locations.CreateOutputDirectories();
+            File.WriteAllText(Locations.OwnershipMarker, $"Asset Version 1.0.0\nGame Language en\nGame Files {Current.Files}\nshaders=1\n");
+            Locations.RecordGroupAtCurrentRevision(AssetGroup.Shaders);
+            Assert.Equal($"Asset Version 1.0.0\nGame Language en\nGame Files {Current.Files}\nshaders={AssetGroups.CurrentRevisions[AssetGroup.Shaders]}\n", File.ReadAllText(Locations.OwnershipMarker));
+
+            File.WriteAllText(Locations.OwnershipMarker, $"Asset Version 1.0.0\nGame Language en\nGame Files 2 {Current.Files}\nshaders=1\n");
+            Locations.RecordGroupAtCurrentRevision(AssetGroup.Shaders);
+            Assert.Equal($"Asset Version 1.0.0\nGame Language en\nGame Files 2 {Current.Files}\nshaders={AssetGroups.CurrentRevisions[AssetGroup.Shaders]}\n", File.ReadAllText(Locations.OwnershipMarker));
+        }
+
+        [Fact]
+        public void CompletingAGroupOfAnInstallWithAnOlderFingerprintWritesTheCurrentFingerprintInTheCurrentFormat()
+        {
+            Locations.CreateOutputDirectories();
+            File.WriteAllText(Locations.OwnershipMarker, $"Asset Version 1.0.0\nGame Language en\nGame Files {new string('d', 64)}\nshaders=1\n");
+
+            Locations.MarkGroupComplete(AssetGroup.Audio, "2.0.0", Current);
+
+            Assert.Equal(Current, AssetVersionMarker.Read(Locations.OwnershipMarker)!.Inputs);
+        }
+
         private InstalledAssets? Marker() => AssetVersionMarker.Read(Locations.OwnershipMarker);
 
         private static ReconversionPlan PlanReconverting(params AssetGroup[] groups)
@@ -369,6 +436,18 @@ namespace InstallerTests.Pipeline
 
             Assert.Equal("2.0.0", Marker()?.Version);
             Assert.Equal([AssetGroup.Shaders, AssetGroup.Audio], Marker()!.Revisions.Keys.Order());
+        }
+
+        [Fact]
+        public void WithdrawingReplacesAFingerprintOfTheOlderFormatWithTheCurrentOneAndKeepsTheGroups()
+        {
+            var current = new GameInputs("en", new string('a', 64));
+            Locations.CreateOutputDirectories();
+            File.WriteAllText(Locations.OwnershipMarker, $"Asset Version 1.0.0\nGame Language en\nGame Files {new string('d', 64)}\nshaders=1\n");
+
+            Locations.WithdrawReconverted(PlanReconverting(), "2.0.0", current);
+
+            Assert.Equal($"Asset Version 2.0.0\nGame Language en\nGame Files 2 {current.Files}\nshaders=1\n", File.ReadAllText(Locations.OwnershipMarker));
         }
 
         [Fact]
