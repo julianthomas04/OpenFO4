@@ -35,7 +35,7 @@ namespace InstallerTests.Havok
         private static IReadOnlyDictionary<string, IReadOnlyList<string>> Models(params (string Model, string[] Projects)[] models) =>
             models.ToDictionary(model => model.Model, model => (IReadOnlyList<string>)model.Projects);
 
-        private static BehaviorGraphModelIndexResult Result(int read, int unreadable, int indexed, int problems) =>
+        private static BehaviorGraphModelIndexResult Result(int read, string[] unreadable, int indexed, int problems) =>
             new(
                 Enumerable.Range(0, indexed).ToDictionary(i => $"m{i}.nif", _ => (IReadOnlyList<string>)["x.hkx"]),
                 read, unreadable, 0, [.. Enumerable.Range(0, problems).Select(i => $"problem {i}")]);
@@ -128,26 +128,44 @@ namespace InstallerTests.Havok
         }
 
         [Fact]
-        public void RequireUsable_AcceptsAScanWhereTheUnreadableShareIsAtTheLimit()
+        public void RequireUsable_AcceptsAScanWithoutUnreadableNifs()
         {
-            BehaviorGraphModelIndex.RequireUsable(Result(read: 100, unreadable: 1, indexed: 50, problems: 1));
-            BehaviorGraphModelIndex.RequireUsable(Result(read: 100, unreadable: 0, indexed: 0, problems: 0));
+            BehaviorGraphModelIndex.RequireUsable(Result(read: 100, unreadable: [], indexed: 50, problems: 0));
+            BehaviorGraphModelIndex.RequireUsable(Result(read: 100, unreadable: [], indexed: 0, problems: 0));
         }
 
         [Fact]
         public void RequireUsable_RefusesAScanThatReadNifsAndIndexedNoneWhileProblemsExist()
         {
-            var thrown = Assert.Throws<InvalidOperationException>(() => BehaviorGraphModelIndex.RequireUsable(Result(read: 5, unreadable: 0, indexed: 0, problems: 2)));
+            var thrown = Assert.Throws<InvalidOperationException>(() => BehaviorGraphModelIndex.RequireUsable(Result(read: 5, unreadable: [], indexed: 0, problems: 2)));
 
             Assert.Contains("not writing an empty index", thrown.Message, StringComparison.Ordinal);
         }
 
         [Fact]
-        public void RequireUsable_RefusesAScanWithMoreUnreadableNifsThanTheShareAllows()
+        public void RequireUsable_RefusesASingleUnreadableNifAmongManyReadableOnes()
         {
-            var thrown = Assert.Throws<InvalidOperationException>(() => BehaviorGraphModelIndex.RequireUsable(Result(read: 100, unreadable: 2, indexed: 50, problems: 2)));
+            var thrown = Assert.Throws<InvalidOperationException>(() => BehaviorGraphModelIndex.RequireUsable(Result(read: 100000, unreadable: ["props/broken.nif"], indexed: 50, problems: 1)));
 
-            Assert.Contains("2 of 100 staged NIFs are unreadable", thrown.Message, StringComparison.Ordinal);
+            Assert.Contains("1 of 100000 staged NIFs are unreadable", thrown.Message, StringComparison.Ordinal);
+            Assert.Contains("props/broken.nif", thrown.Message, StringComparison.Ordinal);
+        }
+
+        [Fact]
+        public void RequireUsable_AcceptsAnUnreadableNifThatIsListedAsAnException()
+        {
+            var listed = new HashSet<string>(StringComparer.Ordinal) { "props/known_bad.nif" };
+
+            BehaviorGraphModelIndex.RequireUsable(Result(read: 100, unreadable: ["props/known_bad.nif"], indexed: 50, problems: 1), listed);
+
+            Assert.Throws<InvalidOperationException>(() =>
+                BehaviorGraphModelIndex.RequireUsable(Result(read: 100, unreadable: ["props/known_bad.nif", "props/other.nif"], indexed: 50, problems: 2), listed));
+        }
+
+        [Fact]
+        public void TheDefaultExceptionListIsEmpty()
+        {
+            Assert.Empty(BehaviorGraphModelIndex.UnreadableModelExceptions);
         }
 
         [Fact]

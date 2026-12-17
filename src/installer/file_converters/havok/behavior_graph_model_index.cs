@@ -4,11 +4,14 @@ namespace AssetConverter.Havok
 {
     /// <param name="Models">Model path to the behavior graph project paths the model names, in block order without repeats; see <see cref="BehaviorGraphModelIndex"/> for the form of both.</param>
     /// <param name="NifsRead">NIFs whose header was read.</param>
-    /// <param name="Unreadable">NIFs whose header or graph block could not be read.</param>
+    /// <param name="UnreadableModels">Model keys (see <see cref="BehaviorGraphModelIndex"/>) of the NIFs whose header or graph block could not be read, in ordinal order.</param>
     /// <param name="ModelsWithSeveralGraphs">Models in <paramref name="Models"/> that name more than one distinct graph project.</param>
     /// <param name="Problems">One line per NIF that could not be read or whose graph reference is unusable.</param>
     public sealed record BehaviorGraphModelIndexResult(
-        IReadOnlyDictionary<string, IReadOnlyList<string>> Models, int NifsRead, int Unreadable, int ModelsWithSeveralGraphs, IReadOnlyList<string> Problems);
+        IReadOnlyDictionary<string, IReadOnlyList<string>> Models, int NifsRead, IReadOnlyList<string> UnreadableModels, int ModelsWithSeveralGraphs, IReadOnlyList<string> Problems)
+    {
+        public int Unreadable => UnreadableModels.Count;
+    }
 
     /// <summary>
     /// Which behavior graphs each model runs: the BSBehaviorGraphExtraData of the staged NIFs, written as one JSON file below the converted
@@ -30,11 +33,11 @@ namespace AssetConverter.Havok
         public const int Version = 1;
 
         /// <summary>
-        /// The share of NIFs that may be unreadable before the index is refused. A few damaged or foreign-format files are an exception to be
-        /// reported; a reader that cannot parse a whole class of files fails them in numbers, and an index built from the rest would silently lack
-        /// those models. Nothing in the game's data fixes the value: it only has to sit far above the rare file and far below a systematic failure.
+        /// Model keys that may be unreadable without failing the index; any other unreadable NIF refuses it, because an index built from the rest
+        /// would silently lack that model. Empty, and the limit is zero, on a measurement: a real run on 17 December 2026 read all 159,866 staged
+        /// base-game NIFs and found 0 unreadable. A model that a later game version or archive makes unreadable is named here once it is known to be harmless.
         /// </summary>
-        public const double MaxUnreadableShare = 0.01;
+        public static readonly IReadOnlySet<string> UnreadableModelExceptions = new HashSet<string>(StringComparer.Ordinal);
 
         private const string MeshesPrefix = "meshes/";
 
@@ -69,20 +72,25 @@ namespace AssetConverter.Havok
             var models = outcomes.Where(outcome => outcome.Projects.Count > 0).OrderBy(outcome => outcome.Key, StringComparer.Ordinal)
                 .ToDictionary(outcome => outcome.Key, outcome => outcome.Projects);
             return new BehaviorGraphModelIndexResult(
-                models, nifs.Length, outcomes.Count(outcome => outcome.Unreadable), models.Values.Count(projects => projects.Count > 1),
+                models, nifs.Length, [.. outcomes.Where(outcome => outcome.Unreadable).Select(outcome => outcome.Key).Order(StringComparer.Ordinal)],
+                models.Values.Count(projects => projects.Count > 1),
                 [.. outcomes.Where(outcome => outcome.Problem is not null).Select(outcome => $"{outcome.Key}: {outcome.Problem}").Order(StringComparer.Ordinal)]);
         }
 
-        /// <summary>Fails when the result is not a usable index: NIFs were read, problems arose and none could be indexed, or more than <see cref="MaxUnreadableShare"/> of them are unreadable.</summary>
+        /// <summary>Fails when the result is not a usable index: NIFs were read, problems arose and none could be indexed, or a NIF outside <see cref="UnreadableModelExceptions"/> is unreadable.</summary>
         /// <exception cref="InvalidOperationException">The result must not be written as the index.</exception>
-        public static void RequireUsable(BehaviorGraphModelIndexResult result)
+        public static void RequireUsable(BehaviorGraphModelIndexResult result) => RequireUsable(result, UnreadableModelExceptions);
+
+        internal static void RequireUsable(BehaviorGraphModelIndexResult result, IReadOnlySet<string> unreadableExceptions)
         {
             ArgumentNullException.ThrowIfNull(result);
+            ArgumentNullException.ThrowIfNull(unreadableExceptions);
             if (result.NifsRead > 0 && result.Models.Count == 0 && result.Problems.Count > 0)
                 throw new InvalidOperationException($"None of the {result.NifsRead} staged NIFs could be indexed ({result.Problems.Count} problems, {result.Unreadable} unreadable); not writing an empty index.");
-            if (result.Unreadable > result.NifsRead * MaxUnreadableShare)
+            var unexpected = result.UnreadableModels.Where(model => !unreadableExceptions.Contains(model)).ToList();
+            if (unexpected.Count > 0)
                 throw new InvalidOperationException(
-                    $"{result.Unreadable} of {result.NifsRead} staged NIFs are unreadable, more than {MaxUnreadableShare:P0}; the index would lack their models.");
+                    $"{unexpected.Count} of {result.NifsRead} staged NIFs are unreadable and not listed as exceptions ({string.Join(", ", unexpected.Take(5))}{(unexpected.Count > 5 ? ", ..." : "")}); the index would lack their models.");
         }
 
         /// <summary>Replaces the index file; the keys are written in ordinal order, so the same models always give the same bytes.</summary>
