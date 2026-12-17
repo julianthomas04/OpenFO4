@@ -616,11 +616,6 @@ impl AnimatedObjects {
         self.tick_each(|_| dt);
     }
 
-    /// Advances the clip of `entity` alone by `dt`, through [`Self::tick_each`].
-    pub fn advance_only(&mut self, entity: EntityId, dt: f32) {
-        self.tick_each(|other| if other == entity { dt } else { 0.0 });
-    }
-
     /// Advances every playing clip by the seconds `dt_of` gives its entity. Costs nothing when
     /// none plays.
     pub fn tick_each(&mut self, dt_of: impl Fn(EntityId) -> f32) {

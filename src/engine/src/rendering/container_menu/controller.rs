@@ -164,11 +164,11 @@ impl LidsOnFrameTime {
         self.set_moving(feedback.moved_lids.iter().copied());
     }
 
-    /// Lets `frame_dt` pass for the waiting lids and starts those whose lag is over, in the order
-    /// of their deadlines (the order they were taken in for equal ones), through the path the
-    /// transfer screen uses, then runs them on frame time. A lid commanded more than once, or
-    /// already moving, is advanced to each command's deadline before the command applies, so a
-    /// later command meets the pose the earlier one left.
+    /// Lets `frame_dt` pass for the waiting lids and starts the due ones, in the order of their
+    /// deadlines (the order they were taken in for equal ones), through the path the transfer
+    /// screen uses, then runs them on frame time. Each lid takes at most one command per frame,
+    /// the earliest due; a later one waits for the next frame, so the second of two takes of one
+    /// container in a frame starts up to one frame late.
     pub fn release_due(&mut self, frame_dt: f32, lids: &mut AnimatedObjects) {
         self.started.clear();
         for waiting in &mut self.pending {
@@ -177,30 +177,29 @@ impl LidsOnFrameTime {
             }
             waiting.counting = true;
         }
-        let (mut due, waiting): (Vec<_>, Vec<_>) = std::mem::take(&mut self.pending)
-            .into_iter()
-            .partition(|lid| lid.seconds_left <= 0.0);
-        self.pending = waiting;
-        due.sort_by(|a, b| a.seconds_left.total_cmp(&b.seconds_left));
-        for lid in due {
-            let past_deadline = -lid.seconds_left;
-            let previous = self
-                .started
-                .iter()
-                .find(|(started, _)| *started == lid.lid)
-                .map_or(frame_dt, |(_, past)| *past);
-            lids.advance_only(lid.lid, (previous - past_deadline).max(0.0));
+        let mut queue = std::mem::take(&mut self.pending);
+        queue.sort_by(|a, b| a.seconds_left.total_cmp(&b.seconds_left));
+        let mut released = Vec::new();
+        for waiting in queue {
+            if waiting.seconds_left > 0.0 || released.contains(&waiting.lid) {
+                self.pending.push(waiting);
+                continue;
+            }
+            released.push(waiting.lid);
             let mut feedback = ScreenFeedback::default();
             move_lid(
                 lids,
-                &lid.ref_key,
-                lid.motion == LidMotion::Open,
+                &waiting.ref_key,
+                waiting.motion == LidMotion::Open,
                 &mut feedback,
             );
-            for moved in &feedback.moved_lids {
-                self.started.retain(|(started, _)| started != moved);
-                self.started.push((*moved, past_deadline));
-            }
+            let past_deadline = (-waiting.seconds_left).min(frame_dt);
+            self.started.extend(
+                feedback
+                    .moved_lids
+                    .iter()
+                    .map(|moved| (*moved, past_deadline)),
+            );
             self.set_moving(feedback.moved_lids);
         }
     }
@@ -600,7 +599,7 @@ mod tests {
         }
 
         #[test]
-        fn a_close_due_in_the_same_slow_frame_as_an_open_meets_the_lid_the_open_left_half_way() {
+        fn an_open_and_a_later_close_due_in_one_slow_frame_start_in_two_frames() {
             let mut lids = lids_with_closed_cabinet();
             let mut on_frame_time = LidsOnFrameTime::default();
             on_frame_time.schedule_quick_loot_take(BIN_REF, LidMotion::Open);
@@ -610,13 +609,65 @@ mod tests {
 
             on_frame_time.release_due(0.06, &mut lids);
             let clock = on_frame_time.clock(|entity| lids.is_playing(entity));
-            lids.tick_each(|entity| clock.seconds(entity, 0.0, 0.06));
-
+            assert!((clock.seconds(lid(), 0.0, 0.06) - 0.03).abs() < 1e-6);
             assert!(
-                lids.is_playing(lid()),
-                "the lid is still closing from the opening between the deadlines"
+                heads_for(&mut lids, true),
+                "the close waits for the next frame"
+            );
+
+            on_frame_time.release_due(0.016, &mut lids);
+            let clock = on_frame_time.clock(|entity| lids.is_playing(entity));
+            assert_eq!(
+                clock.seconds(lid(), 0.0, 0.016),
+                0.016,
+                "charged the time past its deadline, capped at the frame"
             );
             assert!(heads_for(&mut lids, false));
+        }
+
+        #[test]
+        fn two_staggered_opens_charge_the_lid_only_for_the_first() {
+            let mut lids = lids_with_closed_cabinet();
+            let mut on_frame_time = LidsOnFrameTime::default();
+            on_frame_time.schedule_quick_loot_take(BIN_REF, LidMotion::Open);
+            release_after(&mut on_frame_time, &mut lids, 0.02);
+            on_frame_time.schedule_quick_loot_take(BIN_REF, LidMotion::Open);
+            on_frame_time.release_due(0.0, &mut lids);
+
+            on_frame_time.release_due(0.06, &mut lids);
+            let clock = on_frame_time.clock(|entity| lids.is_playing(entity));
+            assert!((clock.seconds(lid(), 0.0, 0.06) - 0.03).abs() < 1e-6);
+
+            on_frame_time.release_due(0.016, &mut lids);
+            let clock = on_frame_time.clock(|entity| lids.is_playing(entity));
+            assert_eq!(clock.seconds(lid(), 0.0, 0.016), 0.016);
+        }
+
+        /// The player advances a clip by at most 0.1 s a frame, so a one second clip takes about ten
+        /// frames, in each of which a no-op open is due.
+        #[test]
+        fn a_clip_that_finishes_in_a_frame_with_another_take_due_still_writes_its_pose() {
+            let mut lids = lids_with_closed_cabinet();
+            let mut on_frame_time = LidsOnFrameTime::default();
+            on_frame_time.schedule_quick_loot_take(BIN_REF, LidMotion::Open);
+            release_after(&mut on_frame_time, &mut lids, MEASURED_LAG);
+            let mut finished_with_a_pose = false;
+
+            for _ in 0..15 {
+                on_frame_time.schedule_quick_loot_take(BIN_REF, LidMotion::Open);
+                on_frame_time.release_due(0.1, &mut lids);
+                let clock = on_frame_time.clock(|entity| lids.is_playing(entity));
+                lids.tick_each(|entity| clock.seconds(entity, 0.0, 0.1));
+                if !lids.is_playing(lid()) {
+                    finished_with_a_pose = lids.has_updates();
+                    break;
+                }
+            }
+
+            assert!(
+                finished_with_a_pose,
+                "the finishing frame writes its final pose"
+            );
         }
 
         #[test]
@@ -633,15 +684,36 @@ mod tests {
         }
 
         #[test]
-        fn takes_released_in_one_frame_run_in_the_order_they_were_taken() {
+        fn an_open_and_a_close_due_together_start_in_two_frames_and_the_lid_ends_closing() {
             let mut lids = lids_with_closed_cabinet();
             let mut on_frame_time = LidsOnFrameTime::default();
             on_frame_time.schedule_quick_loot_take(BIN_REF, LidMotion::Open);
             on_frame_time.schedule_quick_loot_take(BIN_REF, LidMotion::Close);
 
             release_after(&mut on_frame_time, &mut lids, MEASURED_LAG);
+            assert!(heads_for(&mut lids, true), "the open releases first");
 
-            assert!(heads_for(&mut lids, false), "the last take decides");
+            on_frame_time.release_due(0.016, &mut lids);
+            assert!(heads_for(&mut lids, false), "the close follows next frame");
+        }
+
+        #[test]
+        fn entries_queued_out_of_deadline_order_release_the_earliest_first() {
+            let mut lids = lids_with_closed_cabinet();
+            let mut on_frame_time = LidsOnFrameTime::default();
+            on_frame_time.schedule_quick_loot_take(BIN_REF, LidMotion::Close);
+            on_frame_time.pending[0].seconds_left = -0.01;
+            on_frame_time.schedule_quick_loot_take(BIN_REF, LidMotion::Open);
+            on_frame_time.pending[1].seconds_left = -0.03;
+
+            on_frame_time.release_due(0.0, &mut lids);
+            assert!(
+                heads_for(&mut lids, true),
+                "the earlier deadline went first"
+            );
+
+            on_frame_time.release_due(0.016, &mut lids);
+            assert!(heads_for(&mut lids, false), "the later one followed");
         }
 
         #[test]
