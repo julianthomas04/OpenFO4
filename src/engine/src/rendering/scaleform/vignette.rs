@@ -24,6 +24,7 @@ use egui::{Color32, Context, LayerId, Order, Painter, Pos2, RawInput, Rect, Vec2
 
 use crate::rendering::egui_pass::{EguiPass, EguiTarget};
 use crate::rendering::gpu_profiler::{GpuPass, GpuProfiler};
+use crate::rendering::hud::DisplayView;
 use crate::ui_layout::values::{Fill, GradientStop, Matrix};
 use crate::ui_layout::{
     LiteralKey, MainTimelineKey, ModuleKeys, PlacementKey, ShapeKey, StageKey, UiLayout,
@@ -456,7 +457,7 @@ impl VignetteLayer {
         Ok(Self {
             timeline: VignetteTimeline::new(Vignette::resolve(layout)?),
             ctx: Context::default(),
-            pass: EguiPass::new(device, surface_format),
+            pass: EguiPass::in_display_space(device, surface_format),
         })
     }
 
@@ -474,7 +475,7 @@ impl VignetteLayer {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
-        view: &wgpu::TextureView,
+        view: DisplayView<'_>,
         size_in_pixels: [u32; 2],
         profiler: &GpuProfiler,
     ) {
@@ -497,7 +498,7 @@ impl VignetteLayer {
         });
         let target = EguiTarget {
             label: "Vignette Pass",
-            view,
+            view: view.0,
             size_in_pixels,
             pixels_per_point: 1.0,
             profiled_as: GpuPass::Hud,

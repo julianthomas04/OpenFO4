@@ -3475,7 +3475,7 @@ impl State {
                 &self.device,
                 &self.queue,
                 &mut encoder,
-                &view,
+                hud::DisplayView(&overlay_view),
                 [self.config.width, self.config.height],
                 &self.gpu_profiler,
             );
@@ -3488,7 +3488,7 @@ impl State {
                 &self.device,
                 &self.queue,
                 &mut encoder,
-                &view,
+                hud::DisplayView(&overlay_view),
                 [self.config.width, self.config.height],
                 &self.gpu_profiler,
                 &snapshot,

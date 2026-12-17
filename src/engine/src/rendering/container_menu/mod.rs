@@ -67,6 +67,7 @@ use crate::rendering::animated_objects::AnimatedObjects;
 use crate::rendering::egui_pass::{EguiPass, EguiTarget};
 use crate::rendering::game_settings::SafeZone;
 use crate::rendering::gpu_profiler::{GpuPass, GpuProfiler};
+use crate::rendering::hud::DisplayView;
 use crate::rendering::scaleform::fonts::{FontError, PipBoyFonts};
 use crate::rendering::scaleform::vignette::VignetteLayer;
 use crate::rendering::ui_colour::UiColours;
@@ -119,7 +120,7 @@ impl ContainerMenuOverlay {
         Ok(Self {
             keys: ScreenKeys::new(KeyBindings::resolve(screen.hints())?),
             screen,
-            pass: EguiPass::new(device, surface_format),
+            pass: EguiPass::in_display_space(device, surface_format),
             vignette,
             seconds_open: None,
             sound_records: SoundRecords::default(),
@@ -248,7 +249,7 @@ impl ContainerMenuOverlay {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
-        view: &wgpu::TextureView,
+        view: DisplayView<'_>,
         size_in_pixels: [u32; 2],
         profiler: &GpuProfiler,
     ) {
@@ -265,7 +266,7 @@ impl ContainerMenuOverlay {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
-        view: &wgpu::TextureView,
+        view: DisplayView<'_>,
         size_in_pixels: [u32; 2],
         profiler: &GpuProfiler,
         snapshot: &ContainerMenuSnapshot<'_>,
@@ -275,7 +276,7 @@ impl ContainerMenuOverlay {
         let frame = self.screen.paint_frame(window_px, snapshot, seconds_open);
         let target = EguiTarget {
             label: "Container Menu Pass",
-            view,
+            view: view.0,
             size_in_pixels,
             pixels_per_point: frame.fit.scale,
             profiled_as: GpuPass::Hud,
