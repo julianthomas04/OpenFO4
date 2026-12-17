@@ -236,6 +236,19 @@ impl AnimatedObjectState {
         Ok(())
     }
 
+    /// The settled event of an activated motion whose marker was passed while its clip still
+    /// plays: an activation now replaces that clip, so the event is owed before it.
+    fn reached_settle(&self) -> Option<Settled> {
+        if self.player.is_none() || self.is_in_motion() || !self.activated {
+            return None;
+        }
+        Some(Settled {
+            key: self.refr.clone(),
+            state: self.door_state,
+            cause: self.cause.clone(),
+        })
+    }
+
     fn toggle(&mut self, cause: Option<String>) -> Result<(), ActivationError> {
         let in_motion = self.is_in_motion();
         if let (Some(player), true) = (self.player.as_mut(), in_motion) {
@@ -494,7 +507,9 @@ impl AnimatedObjects {
             .get_mut(&entity)
             .filter(|state| state.activatable)
             .ok_or(ActivationError::NotResident(entity))?;
+        let owed = state.reached_settle();
         state.toggle(cause)?;
+        self.settled.extend(owed);
         self.held.remove(&entity);
         self.active.insert(entity);
         Ok(())
@@ -1173,7 +1188,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "defect: re-activating after the \"opened\" marker but before the clip ends replaces the open motion, so OnOpen is never sent"]
     fn an_object_closed_again_after_its_opened_marker_still_settles_open_before_it_settles_closed()
     {
         let rig = rig_with_markers(&[("Open", Cycle::Clamp)], &[(0.5, "opened")]);
