@@ -97,6 +97,9 @@ namespace InstallerTests
 
         private static ProcessStartInfo NumberingWorker() => Command("python.exe", "-u", "-c", NumberingScript);
 
+        /// <summary>A worker that ends successfully, but only after it has taken the first line, so the feeder never writes to a pipe whose reader is gone.</summary>
+        private static ProcessStartInfo WorkerThatExitsAfterOneLine() => Command("cmd.exe", "/c", "set /p line=");
+
         private static ProcessStartInfo FailingWorker(int exitCode) => Command("cmd.exe", "/c", $"exit {exitCode}");
 
         private static string Nif(string relative) => Path.Combine(Root, relative);
@@ -261,7 +264,7 @@ namespace InstallerTests
         public async Task AWorkerThatExitsSuccessfullyBeforeTheQueueEndedIsAnErrorBecauseItMissedNifs()
         {
             RequireWindows();
-            var run = RunInBackground(FailingWorker(0), Queued(finished: false, "a.nif"), Ct);
+            var run = RunInBackground(WorkerThatExitsAfterOneLine(), Queued(finished: false, "a.nif"), Ct);
 
             var raised = await Assert.ThrowsAsync<InvalidOperationException>(() => run.WaitAsync(Patience, Ct));
 
