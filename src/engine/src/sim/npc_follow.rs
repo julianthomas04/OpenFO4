@@ -38,12 +38,14 @@ pub struct PathFollower {
     next: usize,
     ended: bool,
     reported_invalid_feet: bool,
+    /// The adopted path has a corner that is not a real point: it is not walked at all.
+    has_invalid_corner: bool,
 }
 
 impl PathFollower {
     /// The order for the next fixed step of a body standing as `body` says, along `corners`.
     /// Holds while the body is not placed on the scene yet, while its position is not a real
-    /// point, and once the path has ended.
+    /// point, while the path has a corner that is not, and once the path has ended.
     pub fn step(
         &mut self,
         corners: &Arc<[Vec3]>,
@@ -52,7 +54,7 @@ impl PathFollower {
         dt: f32,
     ) -> Follow {
         self.adopt(corners);
-        let positioned = body.placed && self.positioned_finitely(body);
+        let positioned = body.placed && self.positioned_finitely(body) && !self.has_invalid_corner;
         let mut arrived = false;
         if positioned {
             arrived = self.pass_corners(body.feet, body.footprint);
@@ -94,6 +96,12 @@ impl PathFollower {
             self.path = Some(Arc::clone(corners));
             self.next = 0;
             self.ended = false;
+            self.has_invalid_corner = corners.iter().any(|corner| !corner.is_finite());
+            if self.has_invalid_corner {
+                tracing::warn!(
+                    "NPC path follower: a path has a corner that is not a real point, holding the body"
+                );
+            }
         }
     }
 
@@ -334,6 +342,25 @@ mod tests {
             assert!(!followed.arrived && !followed.ended, "{followed:?}");
             assert_eq!(followed.next_corner, 0);
             assert_eq!(followed.order, NpcOrder::Hold);
+        }
+    }
+
+    #[test]
+    fn a_path_with_a_corner_that_is_not_a_real_point_is_not_walked_and_arrives_nowhere() {
+        let ahead = Vec3::new(30.0, 0.0, 0.0);
+        for corners in [
+            path(&[Vec3::NAN]),
+            path(&[Vec3::new(f32::INFINITY, 0.0, 0.0)]),
+            path(&[Vec3::ZERO, Vec3::NAN, ahead]),
+        ] {
+            let mut follower = PathFollower::default();
+
+            for _ in 0..2 {
+                let followed = follower.step(&corners, &standing(Vec3::ZERO, 0.0), RATES, FIXED_DT);
+
+                assert!(!followed.arrived && !followed.ended, "{followed:?}");
+                assert_eq!(followed.order, NpcOrder::Hold);
+            }
         }
     }
 
