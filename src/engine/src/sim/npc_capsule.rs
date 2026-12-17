@@ -304,6 +304,22 @@ mod tests {
     }
 
     #[test]
+    fn a_rotation_that_is_not_of_unit_length_gives_the_same_capsule_as_its_unit_one() {
+        let unit = capsule("CharacterBumper", "[0, 10.8, 1.0]", ALONG_Z, 8.73, 20.61);
+        let doubled = capsule(
+            "CharacterBumper",
+            "[0, 10.8, 1.0]",
+            "[-1.41421356, 0, 0, 1.41421356]",
+            8.73,
+            20.61,
+        );
+        assert_segment(
+            read(&[doubled]).unwrap().shape,
+            read(&[unit]).unwrap().shape.segment(),
+        );
+    }
+
+    #[test]
     fn a_convex_hull_on_the_controller_node_does_not_hide_its_capsule() {
         let hull = r#"{"type": "convex", "node": "CharacterController", "layer": 30, "vertices": [[0,0,0],[1,0,0],[0,1,0],[0,0,1]], "convex_radius": 0.07}"#;
         let controller = capsule("CharacterController", "[0, 8, 1.6]", UPRIGHT, 5.1, 15.7);

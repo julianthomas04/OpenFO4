@@ -700,6 +700,19 @@ mod tests {
     }
 
     #[test]
+    fn a_body_that_stops_sleeps_once_it_has_held_still_for_exactly_the_settle_time() {
+        let mut sim = flat_world();
+        spawn(&mut sim, A, Vec3::new(100.0, 0.0, -100.0), PLAYER_SHAPE);
+        sim.set_npc_order(A, walk_east(30.0));
+        tick(&mut sim, 20);
+        sim.set_npc_order(A, NpcOrder::Hold);
+        tick(&mut sim, SLEEP_AFTER_TICKS - 1);
+        assert_eq!(sim.npc_awake_count(), 1, "it slept too early");
+        tick(&mut sim, 1);
+        assert_eq!(sim.npc_awake_count(), 0, "it slept too late");
+    }
+
+    #[test]
     fn spawning_over_a_sleeping_body_replaces_it_awake() {
         let mut sim = sleeping_world();
         spawn(&mut sim, A, Vec3::new(250.0, 0.0, -100.0), PLAYER_SHAPE);
