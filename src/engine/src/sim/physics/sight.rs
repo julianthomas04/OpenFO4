@@ -8,10 +8,9 @@ use super::{PhysicsContext, REF_BITS, cast_scene_segment};
 use crate::sim::mirror::scene_query_filter;
 
 impl PhysicsContext {
-    /// The centre of the box around every collider of the reference `ref_key`; `None` while none
-    /// of them is loaded.
-    fn reference_center(&self, ref_key: &str) -> Option<Vec3> {
-        let ref_bits = self.packed_ref_key(ref_key)?;
+    /// The centre of the box around every collider that carries the reference bits `ref_bits`; `None`
+    /// while none of them is loaded.
+    fn reference_center(&self, ref_bits: u128) -> Option<Vec3> {
         self.world
             .colliders
             .iter()
@@ -22,17 +21,19 @@ impl PhysicsContext {
     }
 
     /// Whether `from` sees the centre of the reference `ref_key`: the first thing the straight
-    /// line from `from` to that centre meets is a collider of the reference itself, or nothing.
+    /// line from `from` to that centre meets is a collider of the reference itself, or nothing; the
+    /// reference is told by its packed key, not by the spelling of the form key.
     /// `None` while the reference has no collider loaded, so there is nothing to look at.
     pub fn sees_reference(&self, from: Vec3, ref_key: &str) -> Option<bool> {
-        let center = self.reference_center(ref_key)?;
+        let ref_bits = self.packed_ref_key(ref_key)?;
+        let center = self.reference_center(ref_bits)?;
         let Some((handle, dist)) =
             cast_scene_segment(&self.world, from, center, scene_query_filter())
         else {
             return Some(true);
         };
-        let first = self.attribute(handle, dist).and_then(|probe| probe.ref_id);
-        Some(first.as_deref() == Some(ref_key))
+        let first = self.attribute(handle, dist)?;
+        Some(first.user_data & REF_BITS == ref_bits)
     }
 }
 
@@ -262,7 +263,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "the hit's key is compared as text with the asked key, so a form key spelled in lower case finds the reference's collider but never counts it as the first hit (ASSUMED: keys reach the host in the database's upper case spelling, so low severity)"]
     fn a_form_key_in_lower_case_names_the_same_reference() {
         let context = world_of(vec![box_shape(0.5)], &[]);
 
