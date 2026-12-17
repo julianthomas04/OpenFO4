@@ -161,14 +161,15 @@ impl FilterKeys {
             .iter()
             .enumerate()
             .map(|(index, text)| {
-                Ok(FilterHeader {
-                    player: layout.translate_text(&player_header_key(text, &mine))?,
-                    container: if index == name_filter {
-                        ContainerHeader::Name
-                    } else {
-                        ContainerHeader::Text(layout.translate_text(text)?)
-                    },
-                })
+                let container_text = if index == name_filter {
+                    None
+                } else {
+                    Some(layout.translate_text(text)?)
+                };
+                Ok(FilterHeader::upper_cased(
+                    &layout.translate_text(&player_header_key(text, &mine))?,
+                    container_text.as_deref(),
+                ))
             })
             .collect::<Result<Vec<_>, UiLayoutError>>()?;
         let start = |key: &LiteralKey| -> Result<usize, UiLayoutError> {
@@ -185,6 +186,7 @@ impl FilterKeys {
         };
         Ok(Filters {
             headers,
+            container_name: ContainerName::default(),
             rules: ContainerMenuRules {
                 filters: sets,
                 start_filters: [start(&self.player_filter)?, start(&self.container_filter)?],
@@ -241,7 +243,7 @@ enum ContainerHeader {
     Text(String),
 }
 
-/// The two headers of one filter.
+/// The two headers of one filter, upper-cased when resolved (see [`Filters::header`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FilterHeader {
     player: String,
@@ -252,30 +254,61 @@ pub struct FilterHeader {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Filters {
     headers: Vec<FilterHeader>,
+    container_name: ContainerName,
     pub rules: ContainerMenuRules,
 }
 
+impl FilterHeader {
+    /// The headers of a filter: the player's and the container's, `None` where the container's
+    /// shows its own name.
+    fn upper_cased(player: &str, container: Option<&str>) -> Self {
+        Self {
+            player: upper_case(player),
+            container: container.map_or(ContainerHeader::Name, |text| {
+                ContainerHeader::Text(upper_case(text))
+            }),
+        }
+    }
+}
+
+/// The container's name and the upper-cased form the headers show.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct ContainerName {
+    given: String,
+    shown: String,
+}
+
 impl Filters {
-    /// The header of `pane` on the filter `filter`, for a container named `name`. Assumption,
-    /// unmeasured, pending vanilla capture: a container whose record has no name, `name` empty,
-    /// shows an empty header on the name filter.
+    /// Takes the name of the container the screen shows; upper-cases it only when it differs from
+    /// the name taken last.
+    pub fn set_container_name(&mut self, name: &str) {
+        if self.container_name.given != name {
+            self.container_name = ContainerName {
+                given: name.to_owned(),
+                shown: upper_case(name),
+            };
+        }
+    }
+
+    /// The header of `pane` on the filter `filter`, for the container named by
+    /// [`Self::set_container_name`]. Assumption, unmeasured, pending vanilla capture: a container
+    /// whose record has no name, empty, shows an empty header on the name filter.
     ///
     /// Upper case. (b) Measured in the original, job `20261214-1809-cl_xfer_click`, frames
     /// `nav_open` and `nav_c_01`: the container's header reads `FILE CABINET`. No data in the
     /// layout document decides it: the header's `SetText` call has no upper-case argument literal
     /// and the movie has no `toUpperCase` call, so this follows the quick-loot header, whose
     /// `SetText` literal upper-cases the name.
-    pub fn header(&self, pane: Pane, filter: usize, name: &str) -> String {
+    pub fn header(&self, pane: Pane, filter: usize) -> &str {
         let Some(header) = self.headers.get(filter) else {
             tracing::error!("the container screen has no filter {filter}");
-            return String::new();
+            return "";
         };
-        let shown = match (pane, &header.container) {
+        match (pane, &header.container) {
             (Pane::Player, _) => &header.player,
-            (Pane::Container, ContainerHeader::Name) => name,
+            (Pane::Container, ContainerHeader::Name) => &self.container_name.shown,
             (Pane::Container, ContainerHeader::Text(text)) => text,
-        };
-        upper_case(shown)
+        }
     }
 }
 
@@ -339,24 +372,54 @@ mod tests {
 
     #[test]
     fn the_players_header_is_its_own_and_the_container_header_is_the_name_on_the_name_filter() {
-        let filters = Filters {
-            headers: vec![
-                FilterHeader {
-                    player: "MY THINGS".to_owned(),
-                    container: ContainerHeader::Name,
-                },
-                FilterHeader {
-                    player: "MY GADGETS".to_owned(),
-                    container: ContainerHeader::Text("GADGETS".to_owned()),
-                },
-            ],
-            rules: ContainerMenuRules::default(),
-        };
+        let mut filters = filters_of(vec![
+            FilterHeader::upper_cased("My things", None),
+            FilterHeader::upper_cased("My gadgets", Some("Gadgets")),
+        ]);
+        filters.set_container_name("Test Bin");
 
-        assert_eq!(filters.header(Pane::Player, 0, "Test Bin"), "MY THINGS");
-        assert_eq!(filters.header(Pane::Container, 0, "Test Bin"), "TEST BIN");
-        assert_eq!(filters.header(Pane::Container, 1, "Test Bin"), "GADGETS");
+        assert_eq!(filters.header(Pane::Player, 0), "MY THINGS");
+        assert_eq!(filters.header(Pane::Container, 0), "TEST BIN");
+        assert_eq!(filters.header(Pane::Container, 1), "GADGETS");
         assert_eq!(player_header_key("$TestFilter", "Mine"), "$TestFilterMine");
+    }
+
+    fn filters_of(headers: Vec<FilterHeader>) -> Filters {
+        Filters {
+            headers,
+            container_name: ContainerName::default(),
+            rules: ContainerMenuRules::default(),
+        }
+    }
+
+    #[test]
+    fn the_container_header_follows_a_name_that_changes() {
+        let mut filters = filters_of(vec![FilterHeader::upper_cased("Mine", None)]);
+        filters.set_container_name("Bin");
+        assert_eq!(filters.header(Pane::Container, 0), "BIN");
+
+        filters.set_container_name("Cabinet");
+
+        assert_eq!(filters.header(Pane::Container, 0), "CABINET");
+    }
+
+    #[test]
+    fn headers_are_upper_cased_by_simple_case_mapping_beyond_ascii() {
+        let mut filters = filters_of(vec![FilterHeader::upper_cased(
+            "Meine Gro\u{df}e Kiste",
+            Some("K\u{fc}hlschrank"),
+        )]);
+        filters.set_container_name("K\u{fc}hlschrank");
+
+        assert_eq!(filters.header(Pane::Player, 0), "MEINE GRO\u{df}E KISTE");
+        assert_eq!(filters.header(Pane::Container, 0), "K\u{dc}HLSCHRANK");
+    }
+
+    #[test]
+    fn a_filter_the_screen_does_not_have_shows_an_empty_header() {
+        let filters = filters_of(vec![FilterHeader::upper_cased("Mine", None)]);
+
+        assert_eq!(filters.header(Pane::Player, 1), "");
     }
 
     #[test]

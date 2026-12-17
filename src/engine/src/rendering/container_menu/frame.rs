@@ -339,11 +339,27 @@ impl PaneFrame {
     }
 
     /// The panel's fill, which goes under everything the pane draws.
-    pub fn paint_panel(&self, painter: &Painter, tint: Color32) {
+    fn paint_panel(&self, painter: &Painter, tint: Color32) {
         fill(painter, self.panel(), panel_fill(tint));
     }
 
-    pub fn paint(&self, painter: &Painter, header: &HeaderLayout, text_width: f32, tint: Color32) {
+    /// Paints the pane's frame around its header: the panel under everything, the header's
+    /// `title`, then the lines broken around it. Returns the width the title took.
+    pub fn paint_chrome(
+        &self,
+        painter: &Painter,
+        header: &HeaderLayout,
+        title: &str,
+        tint: Color32,
+    ) -> f32 {
+        self.paint_panel(painter, tint);
+        let painted = header.text.paint(painter, title, tint);
+        let text_width = painted.run.1 - painted.run.0;
+        self.paint(painter, header, text_width, tint);
+        text_width
+    }
+
+    fn paint(&self, painter: &Painter, header: &HeaderLayout, text_width: f32, tint: Color32) {
         let stroke = Stroke::new(self.stroke_width, self.shade.colour(tint));
         for segment in self.segments(header, text_width) {
             painter.line_segment(segment, stroke);
@@ -356,7 +372,10 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::*;
-    use crate::ui_layout::test_support::{instance, synthesized_layout};
+    use crate::rendering::scaleform::fonts::{PipBoyFonts, Weight};
+    use crate::rendering::scaleform::scaleform_text::{FieldSpec, TextAutoSize};
+    use crate::ui_layout::scaleform_text::FieldGeometry;
+    use crate::ui_layout::test_support::{FIXTURE_METRICS, instance, synthesized_layout};
 
     static STYLE: FrameStyleKeys = FrameStyleKeys::of(MOVIE);
     static PANE: FrameKeys = frame_keys!("TestPane_mc", "TestBracket_mc", "TestHeader");
@@ -453,6 +472,52 @@ mod tests {
                 Color32::from_rgba_unmultiplied(4, 54, 22, 154)
             )]
         );
+    }
+
+    fn header_in_default_fonts() -> (egui::Context, HeaderLayout) {
+        let defaults = egui::FontDefinitions::default();
+        let bytes = defaults.font_data["Ubuntu-Light"].font.to_vec();
+        let ctx = egui::Context::default();
+        ctx.set_fonts(PipBoyFonts::new(bytes.clone(), bytes).definitions());
+        let field = crate::ui_layout::test_support::text_field([0.0, 0.0, 200.0, 30.0], 20.0);
+        let text = FieldSpec {
+            geometry: FieldGeometry::of(&field, FIXTURE_METRICS),
+            weight: Weight::Regular,
+            shade: Shade::WHITE,
+            auto_size: TextAutoSize::Shrink,
+            field_auto_size: None,
+        };
+        (ctx, HeaderLayout::fixture(text))
+    }
+
+    #[test]
+    fn a_pane_paints_its_panel_before_its_header_text_and_its_lines_after_both() {
+        let frame = frame(|_| {}).unwrap();
+        let (ctx, header) = header_in_default_fonts();
+        let mut width = 0.0;
+        let mut output = ctx.run_ui(egui::RawInput::default(), |_| {
+            let painter = ctx.layer_painter(egui::LayerId::new(
+                egui::Order::Foreground,
+                egui::Id::new("pane"),
+            ));
+            width = frame.paint_chrome(&painter, &header, "Bin", Color32::WHITE);
+        });
+        output.textures_delta.clear();
+
+        let kinds: Vec<_> = output
+            .shapes
+            .iter()
+            .map(|clipped| match &clipped.shape {
+                egui::Shape::Rect(_) => "panel",
+                egui::Shape::Text(_) => "text",
+                egui::Shape::LineSegment { .. } => "line",
+                other => panic!("an unexpected shape {other:?}"),
+            })
+            .collect();
+
+        assert_eq!(kinds[..2], ["panel", "text"], "{kinds:?}");
+        assert_eq!(kinds[2..], ["line"; 7]);
+        assert!(width > 0.0, "the title took no room");
     }
 
     fn refused(change: impl FnOnce(&mut Value), naming: &str) {

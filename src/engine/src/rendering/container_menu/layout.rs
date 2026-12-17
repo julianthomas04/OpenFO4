@@ -441,6 +441,24 @@ impl HeaderLayout {
     }
 }
 
+#[cfg(test)]
+impl HeaderLayout {
+    /// Invented numbers: a header at x 10 showing its text in `text`, arrows 10 wide at the
+    /// origin, 4 units between the text and the right arrow.
+    pub(super) fn fixture(text: FieldSpec) -> Self {
+        Self {
+            text,
+            text_x: 0.0,
+            header_x: 10.0,
+            left_arrow: Matrix::IDENTITY,
+            right_arrow: Matrix::IDENTITY,
+            arrow_shade: Shade::WHITE,
+            arrow_gap: 4.0,
+            arrow_bounds: [0.0, 0.0, 10.0, 10.0],
+        }
+    }
+}
+
 /// One pane resolved. The header and the rows show their texts as their code's
 /// `GlobalFunc.SetText` calls set them, as plain text (see
 /// [`crate::ui_layout::values::TextField::set_as`]); the original agrees (measured in the

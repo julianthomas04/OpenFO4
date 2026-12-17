@@ -408,6 +408,7 @@ impl ContainerMenuScreen {
         self.window_px = window_px;
         self.seconds_open = seconds_open;
         self.follow_selection(snapshot);
+        self.screen.filters.set_container_name(snapshot.name);
         let fit = self.fit();
         let (offset, alpha) = self.screen.intro.at(seconds_open);
         self.art.set_scale(fit.scale);
@@ -541,14 +542,9 @@ impl ContainerMenuScreen {
             icons,
             icon_scales,
         } = screen.pane(pane);
-        let title = screen
-            .filters
-            .header(pane, snapshot.filter(pane), snapshot.name);
-        frame.paint_panel(painter, tint);
-        let painted = header.text.paint(painter, &title, tint);
-        let text_width = painted.run.1 - painted.run.0;
+        let title = screen.filters.header(pane, snapshot.filter(pane));
+        let text_width = frame.paint_chrome(painter, header, title, tint);
         self.header_widths[index(pane)] = text_width;
-        frame.paint(painter, header, text_width, tint);
         let mut canvas = Canvas {
             painter,
             art: &mut self.art,
