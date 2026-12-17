@@ -986,9 +986,9 @@ mod tests {
     /// The black share of each pixel of the `columns` x `rows` pixels from the pixel `first` of
     /// the framebuffer, that the art `svg` drawn by `probe` leaves of its shadow, by the
     /// reference: the union of the art's fine coverage shifted by every offset in `0..=sweep`
-    /// texels on both axes, averaged over the pixel, times what the art's coverage leaves. The art's bounds
-    /// start on a pixel border, so its fine texels (four a pixel, the first after one of lead)
-    /// line up with the pixels.
+    /// texels on both axes, averaged over the pixel, times what the art's coverage leaves. The
+    /// art's bounds start on a pixel border, so its fine texels (four a pixel, the first after one
+    /// of lead) line up with the pixels.
     fn reference_black(
         svg: &str,
         probe: Probe,

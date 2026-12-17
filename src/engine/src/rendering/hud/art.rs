@@ -513,8 +513,8 @@ pub struct ArtVertex {
     /// The factor on the display bytes of the HUD colour (not on its linear light), each channel
     /// limited at the byte range: 1 for the HUD colour; 0 on a shadow quad, which is black.
     pub colour_weight: f32,
-    /// On a shadow quad the alpha of the shadow where the art covers nothing; 0 on the art's own
-    /// quad.
+    /// On a shadow quad the shadow strength: alpha is this times the swept coverage, also under
+    /// the art, which blends over it; 0 on the art's own quad.
     pub shadow: f32,
     /// On a shadow quad where the swept raster lies relative to the quad's raster, in atlas
     /// texels; 0 on the art's own quad.
