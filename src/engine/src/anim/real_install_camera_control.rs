@@ -154,15 +154,14 @@ fn weapon_script(
     release: PlayerInput,
 ) -> (Vec<Sample>, f32, f32) {
     let channel = Channel::new(install);
-    let mut sim = match weapon {
-        Some(weapon) => player_with_dev_equip(install, weapon).sim,
-        None => {
-            let mut sim = spawned_at(animated_player(install), SPAWN_AT);
-            for _ in 0..(6.0 / FIXED_DT) as usize {
-                sim.tick(FIXED_DT);
-            }
-            sim
+    let mut sim = if let Some(weapon) = weapon {
+        player_with_dev_equip(install, weapon).sim
+    } else {
+        let mut sim = spawned_at(animated_player(install), SPAWN_AT);
+        for _ in 0..(6.0 / FIXED_DT) as usize {
+            sim.tick(FIXED_DT);
         }
+        sim
     };
     crate::sim::test_world::add_flat_cells_around(&mut sim, 2);
     script(sim, &channel, release)
