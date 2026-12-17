@@ -45,6 +45,12 @@ namespace InstallerTests.Pipeline
         }
 
         [Fact]
+        public void TheAnimationsRevisionCoversTheGraphUnitsAndTheModelIndexTheGroupNowWrites()
+        {
+            Assert.Equal(3, AssetGroups.CurrentRevisions[AssetGroup.Animations]);
+        }
+
+        [Fact]
         public void NoGroupIsBuiltFromItselfThroughItsDependents()
         {
             Assert.All(AssetGroups.All, group =>
