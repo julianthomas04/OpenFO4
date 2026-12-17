@@ -459,12 +459,15 @@ impl AnimatedObjects {
                     self.states.insert(entity, state);
                 }
                 AnimatedObjectEvent::Removed(entity) => {
-                    self.states.remove(&entity);
+                    if let Some(state) = self.states.remove(&entity) {
+                        self.settled.retain(|settled| settled.key != state.refr);
+                    }
                     self.active.remove(entity);
                     self.released.push(entity);
                 }
                 AnimatedObjectEvent::Cleared => {
                     self.states.clear();
+                    self.settled.clear();
                     self.active = ActiveSet::new();
                     self.released.clear();
                     self.released_all = true;
@@ -1210,7 +1213,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "defect: `Cleared` keeps the settled events of the world it clears, so a later frame reports objects that are gone"]
     fn clearing_the_objects_drops_the_settled_events_not_yet_taken() {
         let rig = rig(&[("Open", Cycle::Clamp)]);
         let mut objects = AnimatedObjects::default();
@@ -1226,7 +1228,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "defect: `Removed` keeps the settled event of the object it removes, so its scripts hear an event for an unloaded reference"]
     fn removing_an_object_drops_its_settled_event_not_yet_taken() {
         let rig = rig(&[("Open", Cycle::Clamp)]);
         let mut objects = AnimatedObjects::default();
