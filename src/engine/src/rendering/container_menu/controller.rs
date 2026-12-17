@@ -67,11 +67,13 @@ fn move_screen_lid(world: &mut ScreenWorld<'_>, open: bool, feedback: &mut Scree
 /// screen does, since the clip carries no such lead-in to take it from.
 pub fn follow_quick_loot_take(
     lids: &mut AnimatedObjects,
+    on_frame_time: &mut LidsOnFrameTime,
     ref_key: &str,
     motion: LidMotion,
-    feedback: &mut ScreenFeedback,
 ) {
-    move_lid(lids, ref_key, motion == LidMotion::Open, feedback);
+    let mut feedback = ScreenFeedback::default();
+    move_lid(lids, ref_key, motion == LidMotion::Open, &mut feedback);
+    on_frame_time.set_moving(feedback.moved_lids);
 }
 
 fn move_lid(lids: &mut AnimatedObjects, ref_key: &str, open: bool, feedback: &mut ScreenFeedback) {
@@ -374,9 +376,9 @@ mod tests {
 
         fn take_from_list(sim: &mut SimWorld, lids: &mut AnimatedObjects) -> Vec<EntityId> {
             let motion = sim.take_selected(BIN_REF).unwrap();
-            let mut feedback = ScreenFeedback::default();
-            follow_quick_loot_take(lids, BIN_REF, motion, &mut feedback);
-            feedback.moved_lids
+            let mut on_frame_time = LidsOnFrameTime::default();
+            follow_quick_loot_take(lids, &mut on_frame_time, BIN_REF, motion);
+            on_frame_time.moving(|_| true).to_vec()
         }
 
         /// Asking for the state the lid already heads for moves nothing.
@@ -398,6 +400,35 @@ mod tests {
             assert_eq!(first, [refr_entity_id(BIN_REF)]);
             assert_eq!(second, [] as [EntityId; 0]);
             assert!(heads_for(&mut lids, true));
+        }
+
+        #[test]
+        fn a_take_runs_the_lid_on_frame_time_until_its_clip_ends() {
+            let mut sim = world_looking_into_with(vec![entry(GIZMO, 1), entry(SPROCKET, 1)], None);
+            let mut lids = lids_with_closed_cabinet();
+            let mut on_frame_time = LidsOnFrameTime::default();
+            let lid = refr_entity_id(BIN_REF);
+
+            let motion = sim.take_selected(BIN_REF).unwrap();
+            follow_quick_loot_take(&mut lids, &mut on_frame_time, BIN_REF, motion);
+
+            let moving = on_frame_time
+                .moving(|entity| lids.is_playing(entity))
+                .to_vec();
+            assert_eq!(moving, [lid]);
+            assert_eq!(clip_seconds(lid, &moving, 0.0, 0.016), 0.016);
+        }
+
+        #[test]
+        fn a_take_from_a_container_without_a_resident_lid_moves_nothing() {
+            let mut sim = world_looking_into_with(vec![entry(GIZMO, 1), entry(SPROCKET, 1)], None);
+            let mut lids = AnimatedObjects::default();
+
+            let opened = take_from_list(&mut sim, &mut lids);
+            let closed = take_from_list(&mut sim, &mut lids);
+
+            assert_eq!(opened, [] as [EntityId; 0]);
+            assert_eq!(closed, [] as [EntityId; 0]);
         }
 
         #[test]

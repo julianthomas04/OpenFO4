@@ -242,7 +242,7 @@ use crate::sim::collision_box::CollisionBox;
 use crate::sim::commands::{ClockEdit, WeatherEdit};
 use crate::sim::menu::Menu;
 use crate::sim::pipboy::PipBoyAction;
-use crate::sim::quick_loot::{AimedContainer, LidMotion, QuickLootTakeError};
+use crate::sim::quick_loot::{AimedContainer, QuickLootTakeError};
 use crate::sim::{
     ClockFrame, DynamicPose, EntityId, EyeHeights, InventoryEvent, MaterialBuoyancy, PickClass,
     PlayerInput, PlayerMovement, RayHit, SimCommand, SimWorld, refr_entity_id, water_physics,
@@ -1622,7 +1622,13 @@ impl State {
         }
         let ref_key = container.ref_key.clone();
         match self.sim.take_selected(&ref_key) {
-            Ok(motion) => self.move_lid_after_take(&ref_key, motion),
+            Ok(motion) => {
+                self.container_menu.follow_quick_loot_take(
+                    &mut self.animated_objects,
+                    &ref_key,
+                    motion,
+                );
+            }
             Err(QuickLootTakeError::Empty(_)) => {
                 tracing::debug!("take from container {ref_key} ignored: it is empty");
             }
@@ -1633,19 +1639,6 @@ impl State {
                 tracing::error!("take from container {ref_key} failed, nothing changed: {error}");
             }
         }
-    }
-
-    /// Moves the lid of the container just taken from as the sim asked, on the frame's own time as
-    /// the transfer screen's lid runs.
-    fn move_lid_after_take(&mut self, ref_key: &str, motion: LidMotion) {
-        let mut feedback = container_menu::ScreenFeedback::default();
-        container_menu::follow_quick_loot_take(
-            &mut self.animated_objects,
-            ref_key,
-            motion,
-            &mut feedback,
-        );
-        self.container_menu.follow_lids(&feedback);
     }
 
     /// Takes the placed item into the inventory: the lookup and the plan change nothing, the sim

@@ -55,9 +55,7 @@ use egui::Vec2;
 use winit::event::WindowEvent;
 
 use controller::LidsOnFrameTime;
-pub use controller::{
-    ScreenFeedback, ScreenNotices, ScreenWorld, clip_seconds, follow_quick_loot_take,
-};
+pub use controller::{ScreenFeedback, ScreenNotices, ScreenWorld, clip_seconds};
 use input::{BindingError, KeyBindings, KeyEvent, ScreenKeys};
 pub use layout::LAYOUT_KEYS;
 use screen::ContainerMenuScreen;
@@ -65,6 +63,7 @@ pub use sounds::{ScreenSounds, SoundRecords, load_screen_sounds};
 
 use crate::assets::layout as asset_layout;
 use crate::assets::pipboy_art::ArtLibrary;
+use crate::rendering::animated_objects::AnimatedObjects;
 use crate::rendering::egui_pass::{EguiPass, EguiTarget};
 use crate::rendering::game_settings::SafeZone;
 use crate::rendering::gpu_profiler::{GpuPass, GpuProfiler};
@@ -73,6 +72,7 @@ use crate::rendering::scaleform::vignette::VignetteLayer;
 use crate::rendering::ui_colour::UiColours;
 use crate::sim::EntityId;
 use crate::sim::container_menu::{ContainerMenuRules, ContainerMenuSnapshot};
+use crate::sim::quick_loot::LidMotion;
 use crate::ui_layout::{UiLayout, UiLayoutError};
 
 #[derive(Debug, thiserror::Error)]
@@ -179,6 +179,17 @@ impl ContainerMenuOverlay {
     /// Runs the lids `feedback` set moving on the frame's own time.
     pub fn follow_lids(&mut self, feedback: &ScreenFeedback) {
         self.lids.set_moving(feedback.moved_lids.iter().copied());
+    }
+
+    /// Moves the lid of the container a quick-loot take just took from as the sim asked, on the
+    /// frame's own time.
+    pub fn follow_quick_loot_take(
+        &mut self,
+        lids: &mut AnimatedObjects,
+        ref_key: &str,
+        motion: LidMotion,
+    ) {
+        controller::follow_quick_loot_take(lids, &mut self.lids, ref_key, motion);
     }
 
     /// The lids that run on the frame's own time this frame (see [`clip_seconds`]), by whether

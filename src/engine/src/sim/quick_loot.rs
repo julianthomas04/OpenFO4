@@ -151,7 +151,8 @@ pub struct QuickLootSnapshot<'a> {
 /// Measured in the original, job `20261214-1215-cl_quick`: a take on a closed drawer opens it and
 /// a take on an open one does not move it (so a take asks to open), and the take that empties the
 /// container closes it. Assumption, unmeasured: aiming away after an opening take, and a take that
-/// empties a closed container, move nothing.
+/// empties a closed container, move nothing. Unmeasured too: a take that leaves stacks, within
+/// about 0.3 s of the transfer screen closing, reverses the closing lid back to open.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LidMotion {
     Open,
