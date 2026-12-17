@@ -16,8 +16,6 @@ pub struct FollowRates {
     /// Walking speed of the gait.
     pub speed: f32,
     pub turning_speed: f32,
-    /// How close, horizontally, the body must come to a corner for it to count as passed.
-    pub corner_radius: f32,
 }
 
 /// What a follower asks of the body for one tick, and how far along the path it is.
@@ -54,11 +52,11 @@ impl PathFollower {
         self.adopt(corners);
         let mut arrived = false;
         if body.placed {
-            arrived = self.pass_corners(body.feet, rates.corner_radius);
+            arrived = self.pass_corners(body.feet, body.footprint);
         }
         let order = match corners.get(self.next) {
             Some(&corner) if body.placed && !self.ended => {
-                steer(body, corner, &rates, dt).unwrap_or(NpcOrder::Hold)
+                steer(body, corner, rates, dt).unwrap_or(NpcOrder::Hold)
             }
             _ => NpcOrder::Hold,
         };
@@ -82,9 +80,10 @@ impl PathFollower {
         }
     }
 
-    /// Moves on past every corner the body stands within `radius` of; returns whether that
-    /// ended the path.
-    fn pass_corners(&mut self, feet: Vec3, radius: f32) -> bool {
+    /// Moves on past every corner that lies within the body's `footprint` horizontally, as a
+    /// body stopped by a wall the corner hugs can come no closer; returns whether that ended the
+    /// path.
+    fn pass_corners(&mut self, feet: Vec3, footprint: f32) -> bool {
         let Some(corners) = self.path.as_ref() else {
             return false;
         };
@@ -92,7 +91,7 @@ impl PathFollower {
             let Some(&corner) = corners.get(self.next) else {
                 break;
             };
-            if horizontal_offset(feet, corner).length() > radius {
+            if horizontal_offset(feet, corner).length() > footprint {
                 break;
             }
             if self.next + 1 == corners.len() {
@@ -107,7 +106,7 @@ impl PathFollower {
 
 /// Walks the body straight at `corner`, slowing for the last tick before it so that it
 /// never steps past. `None` when the body is already on it.
-fn steer(body: &NpcBodyState, corner: Vec3, rates: &FollowRates, dt: f32) -> Option<NpcOrder> {
+fn steer(body: &NpcBodyState, corner: Vec3, rates: FollowRates, dt: f32) -> Option<NpcOrder> {
     let offset = horizontal_offset(body.feet, corner);
     let distance = offset.length();
     let heading = yaw_towards(Vec3::new(offset.x, 0.0, offset.y))?;
@@ -131,14 +130,14 @@ mod tests {
     use crate::sim::collision::CellColliderBatch;
     use crate::sim::npc_body::NpcBodyId;
     use crate::sim::player::{PLAYER_SHAPE, WALKING_LIMITS};
-    use crate::sim::test_world::{flat_world, prop_box, tick, world_in, world_with};
+    use crate::sim::test_world::{Prop, flat_world, prop_box, tick, world_in, world_with};
 
     const BODY: NpcBodyId = NpcBodyId(3);
     const RATES: FollowRates = FollowRates {
         speed: 30.0,
         turning_speed: std::f32::consts::TAU,
-        corner_radius: 0.5,
     };
+    const FOOTPRINT: f32 = PLAYER_SHAPE.radius + WALKING_LIMITS.offset;
 
     fn path(corners: &[Vec3]) -> Arc<[Vec3]> {
         corners.into()
@@ -150,6 +149,7 @@ mod tests {
             yaw,
             grounded: true,
             placed: true,
+            footprint: FOOTPRINT,
         }
     }
 
@@ -188,14 +188,15 @@ mod tests {
 
         let body = sim.npc_body_state(BODY).unwrap();
         assert!(
-            (body.feet.x - end.x).hypot(body.feet.z - end.z) < RATES.corner_radius,
+            (body.feet.x - end.x).hypot(body.feet.z - end.z) <= FOOTPRINT,
             "{body:?}"
         );
         assert_eq!(followed.iter().filter(|step| step.arrived).count(), 1);
         let last = followed.last().unwrap();
         assert!(last.ended && last.order == NpcOrder::Hold, "{last:?}");
-        // The last leg heads for engine -Z, which is yaw 0.
-        assert!(body.yaw.abs() < 1e-3, "{}", body.yaw);
+        // The last leg heads for engine -Z, which is yaw 0. The turn onto it ends a footprint
+        // before the corner, so the body arrives a few degrees short of the heading.
+        assert!(body.yaw.abs() < 0.1, "{}", body.yaw);
     }
 
     #[test]
@@ -229,6 +230,73 @@ mod tests {
             "{:?}",
             later.last()
         );
+    }
+
+    fn wall_facing_west_at(x: f32) -> Prop {
+        prop_box(
+            "meshes\\wall.glb",
+            Vec3::new(x + 10.0, 10.0, -100.0),
+            Vec3::new(10.0, 10.0, 60.0),
+        )
+    }
+
+    #[test]
+    fn a_last_corner_just_in_front_of_a_wall_is_arrived_on() {
+        let mut sim = world_with(&[wall_facing_west_at(300.0)]);
+        let start = Vec3::new(200.0, 0.0, -100.0);
+        spawn_at(&mut sim, start);
+        let corners = path(&[start, Vec3::new(299.0, 0.0, -100.0)]);
+
+        let followed = follow(&mut sim, &mut PathFollower::default(), &corners, 400);
+
+        let body = sim.npc_body_state(BODY).unwrap();
+        assert!(
+            followed.iter().any(|step| step.arrived),
+            "stopped at {} of 299, {:?}",
+            body.feet.x,
+            followed.last()
+        );
+    }
+
+    #[test]
+    fn a_corner_in_the_inner_angle_of_two_walls_is_arrived_on() {
+        let north_wall = prop_box(
+            "meshes\\north_wall.glb",
+            Vec3::new(255.0, 10.0, -120.0),
+            Vec3::new(60.0, 10.0, 10.0),
+        );
+        let mut sim = world_with(&[wall_facing_west_at(300.0), north_wall]);
+        let start = Vec3::new(200.0, 0.0, -100.0);
+        spawn_at(&mut sim, start);
+        let corners = path(&[start, Vec3::new(299.0, 0.0, -109.0)]);
+
+        let followed = follow(&mut sim, &mut PathFollower::default(), &corners, 400);
+
+        let body = sim.npc_body_state(BODY).unwrap();
+        assert!(
+            followed.iter().any(|step| step.arrived),
+            "stopped at {}, {:?}",
+            body.feet,
+            followed.last()
+        );
+    }
+
+    #[test]
+    #[ignore = "pins the open case: the apex of the inner angle lies a footprint times the square root of two from a body stopped by both walls; a blocked-progress rule (stuck handling) is to settle it"]
+    fn a_corner_on_the_apex_of_two_walls_is_arrived_on() {
+        let north_wall = prop_box(
+            "meshes\\north_wall.glb",
+            Vec3::new(255.0, 10.0, -120.0),
+            Vec3::new(60.0, 10.0, 10.0),
+        );
+        let mut sim = world_with(&[wall_facing_west_at(300.0), north_wall]);
+        let start = Vec3::new(200.0, 0.0, -100.0);
+        spawn_at(&mut sim, start);
+        let corners = path(&[start, Vec3::new(300.0, 0.0, -110.0)]);
+
+        let followed = follow(&mut sim, &mut PathFollower::default(), &corners, 400);
+
+        assert!(followed.iter().any(|step| step.arrived), "{:?}", followed.last());
     }
 
     #[test]
@@ -291,17 +359,16 @@ mod tests {
 
     #[test]
     fn the_body_walks_at_the_gait_speed_and_slows_only_to_stop_on_a_corner() {
-        let rates = FollowRates {
-            corner_radius: 0.01,
-            ..RATES
-        };
         let corners = path(&[Vec3::ZERO, Vec3::new(10.0, 0.0, 0.0)]);
         let mut follower = PathFollower::default();
         let speed_of = |follower: &mut PathFollower, x: f32| match follower
             .step(
                 &corners,
-                &standing(Vec3::new(x, 0.0, 0.0), -FRAC_PI_2),
-                rates,
+                &NpcBodyState {
+                    footprint: 0.01,
+                    ..standing(Vec3::new(x, 0.0, 0.0), -FRAC_PI_2)
+                },
+                RATES,
                 FIXED_DT,
             )
             .order
@@ -473,7 +540,7 @@ mod tests {
             let (results, sim) = walk_with_frames(&corners, &frame_dts);
 
             let body = sim.npc_body_state(BODY).unwrap();
-            assert!(body.feet.distance(end) < RATES.corner_radius, "{fps}: {body:?}");
+            assert!(body.feet.distance(end) <= FOOTPRINT, "{fps}: {body:?}");
             assert_eq!(results.iter().filter(|r| r.arrived).count(), 1, "{fps}");
             assert!(results.last().unwrap().ended, "{fps}");
             let visited: Vec<usize> = results.iter().map(|r| r.next_corner).collect();
@@ -482,8 +549,8 @@ mod tests {
     }
 
     #[test]
-    fn a_corner_exactly_the_radius_away_is_passed() {
-        let corners = path(&[Vec3::new(RATES.corner_radius, 0.0, 0.0), Vec3::new(9.0, 0.0, 0.0)]);
+    fn a_corner_exactly_the_footprint_away_is_passed() {
+        let corners = path(&[Vec3::new(FOOTPRINT, 0.0, 0.0), Vec3::new(9.0, 0.0, 0.0)]);
 
         let followed = PathFollower::default().step(
             &corners,

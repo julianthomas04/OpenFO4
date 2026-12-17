@@ -225,6 +225,11 @@ impl CharacterMotion {
         &self.limits
     }
 
+    /// How far from a wall the capsule centre stops: the capsule radius and the controller gap.
+    pub(super) fn footprint(&self) -> f32 {
+        self.shape.radius + self.limits.offset
+    }
+
     /// Height of the capsule centre above the soles.
     pub(super) fn center_above_feet(&self) -> f32 {
         center_above_feet(self.shape.height, self.limits.offset)

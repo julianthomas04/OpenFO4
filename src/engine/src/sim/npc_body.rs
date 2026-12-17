@@ -37,6 +37,8 @@ pub struct NpcBodyState {
     pub grounded: bool,
     /// Whether the body has been placed on the scene yet: its cell's collision may still stream in.
     pub placed: bool,
+    /// Horizontal reach of the capsule: how close to a wall its centre comes.
+    pub footprint: f32,
 }
 
 struct NpcBody {
@@ -180,6 +182,7 @@ impl NpcBodies {
             yaw: body.yaw,
             grounded: body.footing.grounded,
             placed: body.pending_feet.is_none(),
+            footprint: body.motion.footprint(),
         })
     }
 
