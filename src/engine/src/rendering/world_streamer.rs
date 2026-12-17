@@ -8784,6 +8784,7 @@ mod tests {
     )]
     fn the_placed_hunting_rifle_shows_its_sights_in_bethesda_world_units() {
         use crate::assets::db::test_support::installed_database_path;
+        use crate::assets::types::model_repose::adjustments_by_name;
         use crate::assets::types::weapon_assembly::assemble;
         use crate::assets::types::weapon_model::read_connect_info;
         use crate::assets::{AssetRootEnv, resolve_asset_root};
@@ -8869,6 +8870,55 @@ mod tests {
             println!("{ref_key} receiver origin {}", at(receiver));
             println!("{ref_key} barrel direction receiver->muzzle {direction}");
             assert!((direction.length() - 1.0).abs() < 1e-5);
+
+            for part in assembly
+                .mods
+                .iter()
+                .filter(|part| !part.moved_nodes.is_empty())
+            {
+                let file = crate::assets::types::glb_key::glb_key(&part.model_path);
+                let stem = file.strip_suffix(".glb").unwrap();
+                let Some(sidecar) = crate::sim::collision::load_sidecar_file(
+                    &format!("{}/{stem}.col.json", root.to_str().unwrap()),
+                    &PlayerCollisionLayers::all_solid(),
+                ) else {
+                    continue;
+                };
+                let document = gltf::Gltf::open(root.join(&file)).unwrap().document;
+                let reposes = part.reposes();
+                let deltas = adjustments_by_name(&document, &reposes).unwrap();
+                let moved = crate::sim::collision_repose::repose_shapes(&sidecar.shapes, &deltas);
+                for (plain, moved) in sidecar.shapes.iter().zip(&moved) {
+                    for (label, shape) in [("plain", plain), ("reposed", moved)] {
+                        let crate::sim::collision::ColShape::Convex {
+                            center,
+                            rotation,
+                            vertices,
+                            ..
+                        } = &shape.shape
+                        else {
+                            continue;
+                        };
+                        let corners: Vec<Vec3> = vertices
+                            .iter()
+                            .map(|vertex| {
+                                bethesda_space::position_from_engine(
+                                    world.transform_point3(
+                                        part.part_to_weapon
+                                            .transform_point3(*center + *rotation * *vertex),
+                                    ),
+                                )
+                            })
+                            .collect();
+                        let min = corners.iter().copied().reduce(Vec3::min).unwrap();
+                        let max = corners.iter().copied().reduce(Vec3::max).unwrap();
+                        println!(
+                            "{ref_key} {label} shape of node {:?}: world {min} .. {max}",
+                            shape.node
+                        );
+                    }
+                }
+            }
         }
     }
 }

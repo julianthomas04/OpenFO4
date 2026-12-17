@@ -1762,6 +1762,8 @@ mod authored_pose_tests;
 #[cfg(test)]
 mod rapier_sleep_contract_tests;
 #[cfg(test)]
+mod rifle_settle_tests;
+#[cfg(test)]
 pub(super) mod test_support;
 #[cfg(test)]
 mod tests;
