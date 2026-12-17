@@ -5614,6 +5614,13 @@ mod animation_wait {
 
     const WAITER: &str = "W";
 
+    /// `count` frames of `dt` seconds; what they made the engine do.
+    fn frames(link: &mut Linked, dt: f32, count: usize) -> Vec<EngineAction> {
+        (0..count)
+            .flat_map(|_| link.tick_with_budget(dt, &mut InstructionBudget::new(100_000)))
+            .collect()
+    }
+
     fn waiter() -> ObjectBuilder {
         script("Waiter").parent("ObjectReference").function(
             func("OnActivate")
@@ -5715,14 +5722,20 @@ mod animation_wait {
         let (mut link, _, token) = waiting();
         link.animation_wait_started(token, Ok(2.0));
 
-        assert_eq!(
-            link.tick_with_budget(2.0, &mut InstructionBudget::new(100_000)),
-            []
-        );
-        assert_eq!(
-            link.tick_with_budget(2.0, &mut InstructionBudget::new(100_000)),
-            [message("False")]
-        );
+        assert_eq!(frames(&mut link, 0.1, 20), []);
+        assert_eq!(frames(&mut link, 0.1, 12), [message("False")]);
+    }
+
+    /// The clip player moves a clip by at most `clip_seconds` of a frame, so a long frame moves the wait
+    /// no further than that either.
+    #[test]
+    fn a_long_frame_moves_the_wait_no_further_than_it_moves_the_clip() {
+        let (mut link, _, token) = waiting();
+        link.animation_wait_started(token, Ok(2.0));
+
+        assert_eq!(frames(&mut link, 5.0, 1), []);
+        assert_eq!(frames(&mut link, 0.1, 20), []);
+        assert_eq!(frames(&mut link, 0.1, 10), [message("False")]);
     }
 
     #[test]
@@ -5763,12 +5776,11 @@ mod animation_wait {
     #[test]
     fn a_wait_ends_with_false_when_the_clip_and_its_slack_have_passed_to_the_instant() {
         let (mut link, _, token) = waiting();
-        link.animation_wait_started(token, Ok(2.0));
+        link.animation_wait_started(token, Ok(0.5));
 
-        assert_eq!(
-            link.tick_with_budget(3.0, &mut InstructionBudget::new(100_000)),
-            [message("False")]
-        );
+        // 1.5 s of clip time and slack, in frames of 1/16 s: 24 of them, in whole binary fractions.
+        assert_eq!(frames(&mut link, 0.0625, 23), []);
+        assert_eq!(frames(&mut link, 0.0625, 1), [message("False")]);
     }
     fn token_of(actions: Vec<EngineAction>) -> LatentToken {
         actions

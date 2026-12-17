@@ -6,6 +6,12 @@ const MIN_LOOP_DURATION_SECONDS: f32 = 1e-4;
 /// Bounds the marker work of one advance however short the loop is.
 const MAX_WRAPS_PER_ADVANCE: f32 = 8.0;
 
+/// The seconds a clip moves in a frame of `dt` seconds: a long frame moves it no further than
+/// [`MAX_DELTA_SECONDS`].
+pub fn clip_seconds(dt: f32) -> f32 {
+    dt.clamp(0.0, MAX_DELTA_SECONDS)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PlayState {
     Playing,
@@ -77,7 +83,7 @@ impl AnimPlayer {
         if self.is_finished() || !dt.is_finite() || !self.speed.is_finite() {
             return;
         }
-        let delta = dt.clamp(0.0, MAX_DELTA_SECONDS) * self.speed;
+        let delta = clip_seconds(dt) * self.speed;
         if delta == 0.0 && !self.fresh {
             return;
         }

@@ -3,6 +3,7 @@
 //! the marker, never passes it, or its reference leaves the world.
 
 use super::LOG_TARGET;
+use crate::anim::clip_seconds;
 use crate::papyrus::LatentToken;
 
 /// The seconds a wait outlasts the clip it started: a reversed or replaced clip never passes the
@@ -80,9 +81,15 @@ impl AnimationWaits {
         }
     }
 
-    /// Lets `seconds` of game time pass: a wait whose clip should have passed the marker long
-    /// ago resumes with false.
-    pub(super) fn advance(&mut self, seconds: f32) {
+    /// A frame of `dt` seconds passes: a wait whose clip should have passed the marker long ago
+    /// resumes with false. The wait counts what the clip moves in that frame, which is not more
+    /// than the clip player moves it in one.
+    pub(super) fn advance(&mut self, dt: f32) {
+        let seconds = if dt.is_finite() {
+            clip_seconds(dt)
+        } else {
+            0.0
+        };
         for wait in &mut self.waiting {
             if let Some(remaining) = &mut wait.remaining {
                 *remaining -= seconds;
