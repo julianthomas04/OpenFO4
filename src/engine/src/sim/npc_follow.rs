@@ -37,11 +37,13 @@ pub struct PathFollower {
     path: Option<Arc<[Vec3]>>,
     next: usize,
     ended: bool,
+    reported_invalid_feet: bool,
 }
 
 impl PathFollower {
     /// The order for the next fixed step of a body standing as `body` says, along `corners`.
-    /// Holds while the body is not placed on the scene yet, and once the path has ended.
+    /// Holds while the body is not placed on the scene yet, while its position is not a real
+    /// point, and once the path has ended.
     pub fn step(
         &mut self,
         corners: &Arc<[Vec3]>,
@@ -50,12 +52,13 @@ impl PathFollower {
         dt: f32,
     ) -> Follow {
         self.adopt(corners);
+        let positioned = body.placed && self.positioned_finitely(body);
         let mut arrived = false;
-        if body.placed {
+        if positioned {
             arrived = self.pass_corners(body.feet, body.footprint);
         }
         let order = match corners.get(self.next) {
-            Some(&corner) if body.placed && !self.ended => {
+            Some(&corner) if positioned && !self.ended => {
                 steer(body, corner, rates, dt).unwrap_or(NpcOrder::Hold)
             }
             _ => NpcOrder::Hold,
@@ -66,6 +69,17 @@ impl PathFollower {
             ended: self.ended,
             arrived,
         }
+    }
+
+    /// Whether the body stands at a real position; a body that does not is held and, until it
+    /// recovers, reported once instead of every tick.
+    fn positioned_finitely(&mut self, body: &NpcBodyState) -> bool {
+        let finite = body.feet.is_finite();
+        if !finite && !self.reported_invalid_feet {
+            tracing::warn!("NPC path follower: the body stands at {}, holding it", body.feet);
+        }
+        self.reported_invalid_feet = !finite;
+        finite
     }
 
     fn adopt(&mut self, corners: &Arc<[Vec3]>) {
@@ -297,6 +311,35 @@ mod tests {
         let followed = follow(&mut sim, &mut PathFollower::default(), &corners, 400);
 
         assert!(followed.iter().any(|step| step.arrived), "{:?}", followed.last());
+    }
+
+    #[test]
+    fn a_body_whose_position_is_not_a_number_arrives_nowhere_and_is_held() {
+        let corners = path(&[Vec3::new(5.0, 0.0, 0.0), Vec3::new(9.0, 0.0, 0.0)]);
+        let mut follower = PathFollower::default();
+
+        for feet in [
+            Vec3::new(f32::NAN, 0.0, 0.0),
+            Vec3::new(0.0, 0.0, f32::INFINITY),
+        ] {
+            let followed = follower.step(&corners, &standing(feet, 0.0), RATES, FIXED_DT);
+
+            assert!(!followed.arrived && !followed.ended, "{followed:?}");
+            assert_eq!(followed.next_corner, 0);
+            assert_eq!(followed.order, NpcOrder::Hold);
+        }
+    }
+
+    #[test]
+    fn a_body_whose_position_recovers_resumes_the_path_where_it_was() {
+        let corners = path(&[Vec3::ZERO, Vec3::new(20.0, 0.0, 0.0)]);
+        let mut follower = PathFollower::default();
+
+        follower.step(&corners, &standing(Vec3::NAN, 0.0), RATES, FIXED_DT);
+        let followed = follower.step(&corners, &standing(Vec3::ZERO, 0.0), RATES, FIXED_DT);
+
+        assert_eq!(followed.next_corner, 1);
+        assert!(matches!(followed.order, NpcOrder::Move { .. }), "{followed:?}");
     }
 
     #[test]
