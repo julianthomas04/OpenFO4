@@ -348,8 +348,11 @@ impl AnimatedObjectState {
                 marker.text,
                 marker.time
             );
-            if clip.cycle() == Cycle::Loop || !self.reported.contains(&index) {
-                self.reported.push(index);
+            let looping = clip.cycle() == Cycle::Loop;
+            if looping || !self.reported.contains(&index) {
+                if !looping {
+                    self.reported.push(index);
+                }
                 reached_markers.push(MarkerReached {
                     key: self.refr.clone(),
                     name: marker.text.clone(),
@@ -1399,7 +1402,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "the list of reported markers grows by one entry on every pass of a looping clip, for as long as the loop plays"]
     fn a_looping_clip_keeps_no_record_of_the_markers_it_passed() {
         let mut objects = played_with_marker_at(0.5, Cycle::Loop);
         for _ in 0..2_000 {
