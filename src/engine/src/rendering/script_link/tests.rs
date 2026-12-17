@@ -5278,6 +5278,57 @@ mod alias_activation {
             );
         }
     }
+
+    /// The lever script's own call: `OnOpen` plays the clip `Stage2` on the spouse pod and waits
+    /// for its marker `TransitionComplete`; however the engine answers, the script goes on.
+    #[test]
+    #[ignore = "needs a converted installation with assets/scripts (OPENFO4_INSTALL_DIR)"]
+    fn real_install_the_spouse_lever_opening_plays_the_pod_clip_and_waits_for_its_marker() {
+        use super::quest_read_ahead::installed_quests;
+        use crate::rendering::new_game::begin_when_ready;
+        let mut session = installed_quests();
+        let link = &mut session.link;
+        while !link.quests_ready() {
+            link.tick_from(0.016, std::time::Instant::now());
+        }
+        let mut pending = true;
+        begin_when_ready(&mut pending, &link.link, link.vm.as_ref(), &mut link.sim);
+        for _ in 0..1200 {
+            link.tick_from(0.016, std::time::Instant::now());
+        }
+        let errors = link.stats().unwrap().errors;
+
+        link.door_settled(SPOUSE_LEVER, DoorState::Open, Some(player().key));
+        let mut waits = Vec::new();
+        for _ in 0..600 {
+            waits.extend(
+                link.tick_from(0.016, std::time::Instant::now())
+                    .into_iter()
+                    .filter(|action| matches!(action, EngineAction::PlayAnimationAndWait { .. })),
+            );
+        }
+
+        let [
+            EngineAction::PlayAnimationAndWait {
+                reference,
+                clip,
+                event,
+                token,
+            },
+        ] = waits.as_slice()
+        else {
+            panic!("the lever asked for {waits:?}");
+        };
+        assert_eq!(
+            (reference.as_str(), clip.as_str(), event.as_str()),
+            (POD, "Stage2", "TransitionComplete")
+        );
+        link.animation_wait_started(*token, Err("the clip cannot be played".to_owned()));
+        for _ in 0..60 {
+            link.tick_from(0.016, std::time::Instant::now());
+        }
+        assert_eq!(link.stats().unwrap().errors, errors);
+    }
 }
 
 mod objective_natives {
