@@ -3,13 +3,15 @@
 
 use std::sync::Arc;
 
-use egui::{Pos2, Vec2};
+use egui::emath::TSTransform;
+use egui::{Pos2, Rect, Vec2};
 
 use super::fonts::PipBoyFonts;
+use super::hint_bar::ScreenFit;
 use super::input::ShellInput;
 use super::nav::{Page, Screen, SubTab, TabId};
 use super::shapes::OutlinedShape;
-use super::tab::{HintKey, NavInput};
+use super::tab::{ButtonHint, HintKey, NavInput};
 use super::{PipBoyScreen, stage::StageFit};
 use crate::assets::layout::{INTERFACE_DIR, PIPBOY_ART_MANIFEST_FILE, PIPBOY_DIR};
 use crate::assets::pipboy_art::{ArtLibrary, FixedArt};
@@ -256,6 +258,121 @@ fn the_painted_frame_is_laid_out_for_the_stage_of_the_screen() {
         assert!((frame.fit.scale - expected.scale).abs() < 1e-4);
     }
     assert!((shell.fit.scale - chart.fit.scale).abs() > 1e-4);
+}
+
+const HINT_WINDOWS: [Vec2; 4] = [
+    Vec2::new(1280.0, 720.0),
+    Vec2::new(1920.0, 1080.0),
+    Vec2::new(2560.0, 1440.0),
+    Vec2::new(2560.0, 1080.0),
+];
+const HINT_MOVIE: Vec2 = Vec2::new(1280.0, 720.0);
+
+fn bar_hints() -> Vec<ButtonHint> {
+    vec![
+        ButtonHint::new(HintKey::Enter, "Select"),
+        ButtonHint::new(HintKey::Tab, "Back").flashing(true),
+        ButtonHint::new(HintKey::T, "Perks").enabled(false),
+    ]
+}
+
+fn hint_frame_at(screen: &mut PipBoyScreen, window: Vec2) -> super::HintFrame {
+    screen.window_px = window;
+    screen.hints = bar_hints();
+    let mut frame = screen.paint_hint_frame().expect("hints were asked for");
+    frame.output.textures_delta.clear();
+    frame
+}
+
+/// Where each shape of the hint bar starts, in window pixels: a text at its position, any other
+/// shape at the corner of its bounds.
+fn window_anchors(shapes: &[egui::epaint::ClippedShape], pixels_per_point: f32) -> Vec<Pos2> {
+    shapes
+        .iter()
+        .map(|clipped| match &clipped.shape {
+            egui::Shape::Text(text) => text.pos * pixels_per_point,
+            other => other.visual_bounding_rect().min * pixels_per_point,
+        })
+        .collect()
+}
+
+/// The bar as it was drawn before it was rasterised at its own density: in a context at the shell's
+/// density, the layer scaling it up to the screen. Also the window pixels one pixel of that coarse
+/// grid spans (the layer's zoom): text metrics snap to it, so positions agree within it and no
+/// closer.
+fn magnified_hint_anchors(screen: &PipBoyScreen, window: Vec2) -> (Vec<Pos2>, f32) {
+    let (stage, fraction) = screen.stages.of(screen.nav.screen());
+    let shell_density = StageFit::new(stage, window, fraction).scale;
+    let points = window / shell_density;
+    let zoom = (points.x / HINT_MOVIE.x).min(points.y / HINT_MOVIE.y);
+    let visible = Rect::from_center_size(
+        Rect::from_min_size(Pos2::ZERO, HINT_MOVIE).center(),
+        points / zoom,
+    );
+    let transform = TSTransform::new(-visible.min.to_vec2() * zoom, zoom);
+    let ctx = egui::Context::default();
+    ctx.set_fonts(fonts().definitions());
+    ctx.set_pixels_per_point(shell_density);
+    let raw_input = egui::RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, points)),
+        ..egui::RawInput::default()
+    };
+    let mut output = ctx.run_ui(raw_input, |_ui| {
+        ctx.set_transform_layer(super::hint_layer(), transform);
+        let painter = ctx
+            .layer_painter(super::hint_layer())
+            .with_clip_rect(visible);
+        let fit = ScreenFit {
+            transform,
+            visible,
+            pixels_per_point: shell_density,
+        };
+        screen.hint_bar.paint(
+            &painter,
+            &screen.layout,
+            &fit,
+            screen.safe_zone,
+            screen.hud_tint,
+            &bar_hints(),
+            0.0,
+        );
+    });
+    output.textures_delta.clear();
+    (window_anchors(&output.shapes, shell_density), zoom)
+}
+
+#[test]
+fn the_hint_bar_is_rasterised_at_the_density_it_is_shown_at() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut screen = screen(dir.path());
+    for window in HINT_WINDOWS {
+        let frame = hint_frame_at(&mut screen, window);
+        let shown_at = (window.x / HINT_MOVIE.x).min(window.y / HINT_MOVIE.y);
+        assert!(
+            (frame.pixels_per_point - shown_at).abs() < 1e-4,
+            "{window:?}"
+        );
+        assert!((screen.hint_ctx.pixels_per_point() - shown_at).abs() < 1e-4);
+    }
+}
+
+#[test]
+fn the_hint_bar_keeps_every_shape_on_the_window_pixel_it_had_when_it_was_magnified() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut screen = screen(dir.path());
+    for window in HINT_WINDOWS {
+        let (before, coarse_pixel) = magnified_hint_anchors(&screen, window);
+        let frame = hint_frame_at(&mut screen, window);
+        let after = window_anchors(&frame.output.shapes, frame.pixels_per_point);
+        assert!(before.len() > 6, "{window:?}: the bar painted {before:?}");
+        assert_eq!(before.len(), after.len(), "{window:?}");
+        for (before, after) in before.iter().zip(&after) {
+            assert!(
+                (*before - *after).length() <= coarse_pixel,
+                "{window:?}: {before:?} became {after:?}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -928,7 +1045,7 @@ fn on_the_wrist_the_shell_fills_the_screen_texture_and_the_perk_chart_stays_on_t
 }
 
 #[test]
-fn the_shells_hints_come_in_a_frame_of_their_own_at_the_scale_of_the_window() {
+fn the_shells_hints_come_in_a_frame_of_their_own_at_the_density_of_the_hint_movie_on_the_window() {
     let dir = tempfile::tempdir().unwrap();
     let mut screen = screen(dir.path());
     let model = populated_model();
@@ -945,10 +1062,9 @@ fn the_shells_hints_come_in_a_frame_of_their_own_at_the_scale_of_the_window() {
 
     let hints = frame.hints.expect("the inventory shows hints");
     assert_ne!(hints.output.shapes.len(), 0, "the hint bar paints");
-    let (stage, fraction) = screen.stages.of(shell);
     assert_eq!(
         hints.pixels_per_point,
-        StageFit::new(stage, WINDOW, fraction).scale
+        (WINDOW.x / HINT_MOVIE.x).min(WINDOW.y / HINT_MOVIE.y)
     );
 }
 

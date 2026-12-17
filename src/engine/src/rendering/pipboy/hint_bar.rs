@@ -95,23 +95,29 @@ pub static LAYOUT_KEYS: ModuleKeys = ModuleKeys {
 };
 
 /// How the hint bar's 1280 x 720 movie maps onto the screen: scaled uniformly to fit, centred,
-/// with the visible rectangle being the whole screen in movie units.
+/// with the visible rectangle being the whole screen in movie units. The painter's points are
+/// movie units and the context rasterises at the final density, so glyphs are drawn sharp
+/// instead of drawn small and magnified.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ScreenFit {
-    /// From movie units to the painter's points.
+    /// From movie units to the painter's points: a translation only.
     pub transform: TSTransform,
     /// The screen in movie units.
     pub visible: Rect,
+    /// Screen pixels per movie unit; the context's `pixels_per_point`.
+    pub pixels_per_point: f32,
 }
 
 impl ScreenFit {
-    /// The fit of a movie with stage `stage` onto a screen `screen_points` large.
-    pub fn new(stage: Rect, screen_points: Vec2) -> Self {
-        let scale = (screen_points.x / stage.width()).min(screen_points.y / stage.height());
-        let visible_size = screen_points / scale;
-        let visible = Rect::from_center_size(stage.center(), visible_size);
-        let transform = TSTransform::new(-visible.min.to_vec2() * scale, scale);
-        Self { transform, visible }
+    /// The fit of a movie with stage `stage` onto a screen `screen_px` large.
+    pub fn new(stage: Rect, screen_px: Vec2) -> Self {
+        let scale = (screen_px.x / stage.width()).min(screen_px.y / stage.height());
+        let visible = Rect::from_center_size(stage.center(), screen_px / scale);
+        Self {
+            transform: TSTransform::from_translation(-visible.min.to_vec2()),
+            visible,
+            pixels_per_point: scale,
+        }
     }
 }
 
@@ -234,9 +240,9 @@ impl HintBarLayout {
         })
     }
 
-    /// The fit of the bar's movie onto a screen `screen_points` large.
-    pub fn fit(&self, screen_points: Vec2) -> ScreenFit {
-        ScreenFit::new(self.stage, screen_points)
+    /// The fit of the bar's movie onto a screen `screen_px` large.
+    pub fn fit(&self, screen_px: Vec2) -> ScreenFit {
+        ScreenFit::new(self.stage, screen_px)
     }
 
     /// The key's opacity `seconds` into its flashing loop.
@@ -469,13 +475,62 @@ mod tests {
     fn a_wider_screen_shows_more_of_the_stage_around_its_centre() {
         let stage = Rect::from_min_size(Pos2::ZERO, Vec2::new(100.0, 50.0));
         let fit = ScreenFit::new(stage, Vec2::new(400.0, 100.0));
-        assert_close(fit.transform.scaling, 2.0);
         assert_eq!(
             fit.visible,
             Rect::from_min_max(Pos2::new(-50.0, 0.0), Pos2::new(150.0, 50.0))
         );
         assert_eq!(fit.transform * fit.visible.min, Pos2::ZERO);
-        assert_eq!(fit.transform * fit.visible.max, Pos2::new(400.0, 100.0));
+        assert_eq!(fit.transform * fit.visible.max, Pos2::new(200.0, 50.0));
+    }
+
+    #[test]
+    fn the_bar_is_rasterised_at_the_density_it_is_shown_at_and_never_magnified() {
+        let stage = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0));
+        for (width, height, density) in [
+            (1280.0, 720.0, 1.0),
+            (1920.0, 1080.0, 1.5),
+            (2560.0, 1440.0, 2.0),
+            (2560.0, 1080.0, 1.5),
+        ] {
+            let fit = ScreenFit::new(stage, Vec2::new(width, height));
+            assert_close(fit.pixels_per_point, density);
+            assert_eq!(fit.transform.scaling, 1.0);
+            assert_close(fit.visible.height(), 720.0);
+        }
+    }
+
+    /// The movie-to-points transform of the bar when its context ran at the shell's density and
+    /// the layer scaled the bar up to the screen.
+    fn magnifying_transform(stage: Rect, screen_points: Vec2) -> TSTransform {
+        let scale = (screen_points.x / stage.width()).min(screen_points.y / stage.height());
+        let visible = Rect::from_center_size(stage.center(), screen_points / scale);
+        TSTransform::new(-visible.min.to_vec2() * scale, scale)
+    }
+
+    #[test]
+    fn a_movie_point_lands_on_the_same_window_pixel_as_when_the_layer_was_magnified() {
+        let stage = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0));
+        let shell_density = 0.617;
+        for window in [
+            Vec2::new(1280.0, 720.0),
+            Vec2::new(1920.0, 1080.0),
+            Vec2::new(2560.0, 1440.0),
+        ] {
+            let fit = ScreenFit::new(stage, window);
+            let magnifying = magnifying_transform(stage, window / shell_density);
+            for point in [
+                Pos2::new(0.0, 0.0),
+                Pos2::new(640.0, 700.0),
+                Pos2::new(1280.0, 720.0),
+            ] {
+                let native = fit.transform * point * fit.pixels_per_point;
+                let before = magnifying * point * shell_density;
+                assert!(
+                    (native - before).length() < 0.01,
+                    "{window:?} {point:?}: {native:?} vs {before:?}"
+                );
+            }
+        }
     }
 
     #[test]

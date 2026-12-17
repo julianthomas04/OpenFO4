@@ -41,7 +41,7 @@ use self::bottom_bar::{BarInputs, BottomBarLayout};
 use self::fonts::PipBoyFonts;
 use self::grid_view::GridViewHint;
 use self::header::{Chrome, ChromeHit, HeaderLayout};
-use self::hint_bar::HintBarLayout;
+use self::hint_bar::{HintBarLayout, ScreenFit};
 use self::input::{InputTranslator, ShellInput};
 use self::nav::{Nav, Screen, Step};
 use self::notice::{NoticeLine, PERK_CHART_LINE_TOP, SHELL_LINE_TOP};
@@ -623,25 +623,24 @@ impl PipBoyScreen {
         }
     }
 
-    /// Paints the hints the shell asked for into the hint bar's context, at the scale the shell
-    /// would have over the window.
+    /// Paints the hints the shell asked for into the hint bar's context, which rasterises at the
+    /// density the bar is shown at.
     fn paint_hint_frame(&mut self) -> Option<HintFrame> {
         if self.hints.is_empty() {
             return None;
         }
         let hints = std::mem::take(&mut self.hints);
-        let (stage, window_fraction) = self.stages.of(self.nav.screen());
-        let scale = StageFit::new(stage, self.window_px, window_fraction).scale;
-        self.hint_ctx.set_pixels_per_point(scale);
+        let fit = self.hint_bar.fit(self.window_px);
+        self.hint_ctx.set_pixels_per_point(fit.pixels_per_point);
         let raw_input = RawInput {
-            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.window_px / scale)),
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, fit.visible.size())),
             ..RawInput::default()
         };
         let ctx = self.hint_ctx.clone();
-        let output = ctx.run_ui(raw_input, |_ui| self.paint_hints(&ctx, &hints));
+        let output = ctx.run_ui(raw_input, |_ui| self.paint_hints(&ctx, &fit, &hints));
         Some(HintFrame {
             output,
-            pixels_per_point: scale,
+            pixels_per_point: fit.pixels_per_point,
         })
     }
 
@@ -704,15 +703,13 @@ impl PipBoyScreen {
     }
 
     /// Paints `hints` in the screen-space hint bar, over everything else.
-    fn paint_hints(&self, ctx: &egui::Context, hints: &[tab::ButtonHint]) {
-        let screen_points = self.window_px / ctx.pixels_per_point();
-        let fit = self.hint_bar.fit(screen_points);
+    fn paint_hints(&self, ctx: &egui::Context, fit: &ScreenFit, hints: &[tab::ButtonHint]) {
         ctx.set_transform_layer(hint_layer(), fit.transform);
         let painter = ctx.layer_painter(hint_layer()).with_clip_rect(fit.visible);
         self.hint_bar.paint(
             &painter,
             &self.layout,
-            &fit,
+            fit,
             self.safe_zone,
             self.hud_tint,
             hints,
