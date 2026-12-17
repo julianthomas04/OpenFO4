@@ -20,8 +20,8 @@ use super::names::{EventId, MaskId, PointerTarget, StoreRefused, Value, ValueSlo
 use crate::anim::pose_ops::BoneWeights;
 use crate::random::RandomSource;
 use crate::utils::{debug_once, warn_once};
-pub(super) use clip::ClipState;
 use clip::Crossed;
+pub(super) use clip::{ClipState, marker_events};
 pub(super) use pose_buf::{PoseBuf, PosePool};
 pub use query::ActiveClip;
 pub(super) use query::{View, active_clips, active_state_path, active_state_tag, in_state_left_on};
@@ -33,6 +33,9 @@ pub struct Annotation {
     pub text: String,
     /// Name of the clip the marker belongs to.
     pub clip: String,
+    /// The graph event the marker raised: only the markers of a sequence generator's clip raise
+    /// one, when the text equals an event name exactly.
+    pub event: Option<EventId>,
 }
 
 #[derive(Clone, Debug)]
@@ -103,7 +106,7 @@ impl NodeState {
         let mut fresh = Self::new(kind, params);
         match (&self.data, &mut fresh.data) {
             (NodeData::Swap(_), _) => return None,
-            (NodeData::Clip(running), NodeData::Clip(clip)) => clip.bind(running.bound.clone()),
+            (NodeData::Clip(running), NodeData::Clip(clip)) => clip.bind_like(running),
             _ => {}
         }
         Some(fresh)
@@ -444,9 +447,15 @@ fn advance(ctx: &mut Ctx<'_>, id: NodeId, dt: f32) {
             });
             if let Some(bound) = &clip.bound {
                 for &marker in &scratch.crossed_markers {
+                    let event = clip.marker_event(marker);
+                    if let Some(event) = event {
+                        scratch.raised.push(event);
+                        scratch.all_raised.push(event);
+                    }
                     scratch.annotations.push(Annotation {
                         text: bound.clip.markers()[marker].text.clone(),
                         clip: bound.clip.name().to_owned(),
+                        event,
                     });
                 }
             }

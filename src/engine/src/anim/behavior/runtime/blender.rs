@@ -563,6 +563,7 @@ mod tests {
         let note = |text: &str| Annotation {
             text: text.to_owned(),
             clip: String::new(),
+            event: None,
         };
         let mut annotations = vec![
             note("before"),

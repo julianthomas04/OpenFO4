@@ -11,7 +11,8 @@ use super::names::{EventId, NameTable, Value, VariableError, VariableId, Variabl
 use super::report::{GraphReport, Issue};
 use super::runtime::{
     ActiveClip, Annotation, Ctx, Handover, NodeData, NodeState, PendingSwap, SubGraph, TickScratch,
-    active_state_path, active_state_tag, deactivate_unreached, generate, handle_event, visit,
+    active_state_path, active_state_tag, deactivate_unreached, generate, handle_event,
+    marker_events, visit,
 };
 use crate::anim::skeleton::Trs;
 use crate::random::{RandomSource, SplitMix64};
@@ -531,8 +532,13 @@ fn bind_clip_states(
         } else {
             resolved
         };
+        let raises_events = matches!(node.kind, NodeKind::Sequence(_));
+        let marker_events = match &bound {
+            Some(bound) if raises_events => marker_events(&bound.clip, &behavior.names),
+            _ => Vec::new(),
+        };
         let time = state.time;
-        state.bind(bound);
+        state.bind(bound, marker_events);
         state.time = time;
     }
     report

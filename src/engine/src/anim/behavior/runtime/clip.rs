@@ -4,8 +4,8 @@
 use crate::anim::behavior::clips::BoundClip;
 use crate::anim::behavior::format::PlaybackMode;
 use crate::anim::behavior::graph::{NodeKind, Trigger, clip_params};
-use crate::anim::behavior::names::EventId;
-use crate::anim::clip::Cycle;
+use crate::anim::behavior::names::{EventId, NameTable};
+use crate::anim::clip::{Clip, Cycle};
 use crate::anim::sampler::ClipCursors;
 
 /// Bounds the trigger work of one advance however short a looping clip is.
@@ -18,9 +18,23 @@ pub(in crate::anim::behavior) struct Playback<'a> {
     pub triggers: &'a [Trigger],
 }
 
+/// The graph event each marker of `clip` raises when crossed: the one whose name equals the
+/// marker's text exactly (case included). `None` for a marker that names no event of the graph.
+pub(in crate::anim::behavior) fn marker_events(
+    clip: &Clip,
+    names: &NameTable,
+) -> Vec<Option<EventId>> {
+    clip.markers()
+        .iter()
+        .map(|marker| names.event_id(&marker.text))
+        .collect()
+}
+
 #[derive(Clone, Debug, Default)]
 pub(in crate::anim::behavior) struct ClipState {
     pub bound: Option<BoundClip>,
+    /// Per marker of the bound clip, the event it raises; empty when its markers raise none.
+    marker_events: Vec<Option<EventId>>,
     pub cursors: Option<ClipCursors>,
     /// Clip time in seconds, inside the cropped window.
     pub time: f32,
@@ -136,9 +150,20 @@ fn effective_speed(params: &[f32], span: f32) -> f32 {
 }
 
 impl ClipState {
-    pub fn bind(&mut self, bound: Option<BoundClip>) {
+    pub fn bind(&mut self, bound: Option<BoundClip>, marker_events: Vec<Option<EventId>>) {
         self.cursors = bound.as_ref().map(|bound| ClipCursors::new(&bound.clip));
         self.bound = bound;
+        self.marker_events = marker_events;
+    }
+
+    /// Binds to what `other` is bound to, marker events included.
+    pub fn bind_like(&mut self, other: &Self) {
+        self.bind(other.bound.clone(), other.marker_events.clone());
+    }
+
+    /// The event the marker at `index` of the bound clip raises.
+    pub fn marker_event(&self, index: usize) -> Option<EventId> {
+        self.marker_events.get(index).copied().flatten()
     }
 
     /// How the node of `kind` moves the bound clip; `None` for a node that plays no clip. A
