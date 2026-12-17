@@ -294,7 +294,7 @@ mod tests {
             7.077,
         );
         let half = 7.077 / 2.0 - 3.004;
-        let tilt = std::f32::consts::FRAC_PI_2 - 2.0 * 0.6285883_f32.atan2(0.7777382);
+        let tilt = std::f32::consts::FRAC_PI_2 - 2.0 * 0.628_588_3_f32.atan2(0.777_738_2);
         let reach = Vec3::new(0.0, tilt.sin(), tilt.cos()) * half;
         let centre = Vec3::new(0.0, -0.342, -1.062);
         assert_segment(
