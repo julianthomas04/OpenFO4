@@ -3,6 +3,11 @@
 //! [`TEXT_OFFSET_EM`]). It is the text swept from its own place to the offset (see
 //! [`sweep_steps`]), drawn black beneath it.
 
+use egui::{Color32, Painter};
+
+use super::scaleform_text::{FieldStyle, PaintedField, paint_field};
+use crate::ui_layout::scaleform_text::FieldGeometry;
+
 /// The largest step, in framebuffer pixels, between two copies of an element that sweep its
 /// shadow: a cost bound, not a measured value. A feature of the element narrower than the step
 /// leaves a gap of the step minus its width between neighbouring copies; one at least as wide
@@ -56,10 +61,137 @@ pub fn copy_alpha(alpha: f32, copies: usize) -> f32 {
 /// the original's text offset varies with the font height.
 pub const TEXT_OFFSET_EM: f32 = 0.07;
 
+/// Draws `text` in the field `geometry` over its drop shadow: black, down and right of the text
+/// only, `TEXT_OFFSET_EM` of the font size away (in the painter's units), at [`ALPHA`] of the
+/// text's own alpha. Measured on the button hint bar of the original at 1600x900, in the
+/// container screen (job `20261214-2057-cl_xfer_click2`, frame `cl_open_2`) and in the Pip-Boy
+/// (job `20261215-0045-quests_pipboy_quests`, frame `pq_list`): the pixel 2 px right of a solid
+/// stroke has a median 0.38 (container) and 0.28 (Pip-Boy) of the shade's green and the one 2 px
+/// below 0.81 and 0.46, and black reaches no pixel left of or above a stroke (median 1.0 at
+/// 2 px), which 1.5 to 2 px of black swept right and down gives. The offset is the HUD text's, not fitted to these frames.
+pub fn paint_shadowed(
+    painter: &Painter,
+    geometry: &FieldGeometry,
+    text: &str,
+    style: FieldStyle,
+) -> PaintedField {
+    let reach = geometry.size * TEXT_OFFSET_EM;
+    let copies = sweep_steps(reach).count().pow(2);
+    let alpha = copy_alpha(ALPHA * f32::from(style.colour.a()) / 255.0, copies);
+    let shadow = FieldStyle {
+        colour: Color32::from_black_alpha((alpha * 255.0).round() as u8),
+        ..style
+    };
+    for down in sweep_steps(reach) {
+        for across in sweep_steps(reach) {
+            paint_field(painter, &geometry.translated(across, down), text, shadow);
+        }
+    }
+    paint_field(painter, geometry, text, style)
+}
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::rendering::scaleform::fonts::{PipBoyFonts, Weight};
+    use crate::ui_layout::scaleform_text::FontMetrics;
+    use crate::ui_layout::values::Align;
+    use egui::Pos2;
 
+    const SIZE: f32 = 16.0;
+
+    /// The text shapes `paint_shadowed` draws for "Shadow" in `colour`, in painted order, as the
+    /// position and the colour of each.
+    fn painted(colour: Color32) -> Vec<(Pos2, Color32)> {
+        let ctx = egui::Context::default();
+        let defaults = egui::FontDefinitions::default();
+        let bytes = defaults.font_data["Ubuntu-Light"].font.to_vec();
+        ctx.set_fonts(PipBoyFonts::new(bytes.clone(), bytes).definitions());
+        let geometry = FieldGeometry::content_box(
+            (0.0, 0.0),
+            100.0,
+            20.0,
+            SIZE,
+            Align::Left,
+            FontMetrics {
+                ascent: 0.9,
+                descent: 0.2,
+            },
+        );
+        let paint = |ctx: &egui::Context| {
+            let mut output = ctx.run_ui(egui::RawInput::default(), |_| {
+                let painter = ctx.layer_painter(egui::LayerId::new(
+                    egui::Order::Foreground,
+                    egui::Id::new("shadow"),
+                ));
+                paint_shadowed(
+                    &painter,
+                    &geometry,
+                    "Shadow",
+                    FieldStyle::new(Weight::Regular, colour),
+                );
+            });
+            output.textures_delta.clear();
+            output
+        };
+        paint(&ctx);
+        paint(&ctx)
+            .shapes
+            .into_iter()
+            .filter_map(|clipped| match clipped.shape {
+                egui::Shape::Text(text) => {
+                    Some((text.pos, text.galley.job.sections[0].format.color))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn the_shadow_and_the_text(
+        painted: &[(Pos2, Color32)],
+    ) -> (&[(Pos2, Color32)], (Pos2, Color32)) {
+        let (text, shadow) = painted.split_last().expect("the text is painted");
+        (shadow, *text)
+    }
+
+    #[test]
+    fn the_text_is_painted_last_over_black_copies_swept_right_and_down_by_the_em_fraction() {
+        let tint = Color32::from_rgb(20, 250, 100);
+        let painted = painted(tint);
+        let (shadow, (text_at, text_colour)) = the_shadow_and_the_text(&painted);
+        assert_eq!(text_colour, tint);
+        let reach = SIZE * TEXT_OFFSET_EM;
+        assert_eq!(shadow.len(), 4, "two steps on each axis: {shadow:?}");
+        let mut offsets: Vec<(f32, f32)> = shadow
+            .iter()
+            .map(|(at, _)| (at.x - text_at.x, at.y - text_at.y))
+            .collect();
+        offsets.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        for (found, expected) in
+            offsets
+                .iter()
+                .zip([(0.0, 0.0), (0.0, reach), (reach, 0.0), (reach, reach)])
+        {
+            assert!(
+                (found.0 - expected.0).abs() < 1e-3 && (found.1 - expected.1).abs() < 1e-3,
+                "{offsets:?}"
+            );
+        }
+        assert!(shadow.iter().all(|(_, colour)| *colour == Color32::BLACK));
+    }
+
+    #[test]
+    fn the_shadow_has_the_alpha_of_the_text_so_that_a_faded_text_fades_its_shadow() {
+        let faded = Color32::from_rgba_unmultiplied(20, 250, 100, 128).gamma_multiply(1.0);
+        let painted = painted(faded);
+        let (shadow, _) = the_shadow_and_the_text(&painted);
+        let copy = (copy_alpha(f32::from(faded.a()) / 255.0, 4) * 255.0).round() as u8;
+        assert_eq!(shadow.len(), 4, "{shadow:?}");
+        assert!(
+            shadow.iter().all(|(_, colour)| colour.a() == copy),
+            "{shadow:?}"
+        );
+        assert!(copy < 255 && copy > 0);
+    }
     #[test]
     fn copies_that_all_overlap_add_up_to_the_alpha_of_the_shadow() {
         let stacked = |copy: f32, copies: usize| 1.0 - (1.0 - copy).powi(copies as i32);

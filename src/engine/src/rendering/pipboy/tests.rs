@@ -494,8 +494,12 @@ fn the_perk_chart_uses_the_hud_colour_and_the_pages_the_pipboy_colour() {
         "the level box is drawn in the HUD colour"
     );
     assert!(
-        !chart_text.is_empty() && chart_text.iter().all(|colour| is_shade_of(*colour, hud)),
-        "every chart text is a visible shade of the HUD colour"
+        !chart_text.is_empty()
+            && chart_text
+                .iter()
+                .filter(|colour| **colour != egui::Color32::BLACK)
+                .all(|colour| is_shade_of(*colour, hud)),
+        "every chart text but its black drop shadow is a visible shade of the HUD colour"
     );
     assert!(
         !chart.contains(&pipboy),

@@ -15,8 +15,9 @@ use egui::emath::TSTransform;
 use egui::{Color32, Painter, Pos2, Rect, Vec2};
 
 use super::paint::{faded, fill, panel_fill};
-use super::scaleform_text::{FieldSpec, FieldStyle, TextAutoSize, natural_width, paint_field};
+use super::scaleform_text::{FieldSpec, FieldStyle, TextAutoSize, natural_width};
 use super::shaded_background::{BackdropKeys, BackdropSpec, backdrop_keys};
+use super::shadow::paint_shadowed;
 use super::shapes::{Bracket, Shade, alpha_at_frame, rect_of};
 use crate::rendering::game_settings::SafeZone;
 use crate::ui_layout::button_hint::{
@@ -525,7 +526,7 @@ impl HintBarLayout {
             enabled_alpha
         };
         let key_colour = faded(self.key_field.shade.colour(tint), key_alpha);
-        paint_field(
+        paint_shadowed(
             painter,
             &self.key_field.translated(origin).geometry,
             &row.key,
@@ -533,7 +534,7 @@ impl HintBarLayout {
         );
         let label_colour = faded(self.label.shade.colour(tint), enabled_alpha);
         let label_origin = origin + Vec2::new(row.label_shift, 0.0);
-        paint_field(
+        paint_shadowed(
             painter,
             &self.label.translated(label_origin).geometry,
             &row.label,
@@ -715,6 +716,32 @@ mod tests {
             .map(egui::Shape::visual_bounding_rect)
             .collect();
         (bar, rects)
+    }
+
+    #[test]
+    fn the_hint_text_is_drawn_over_its_black_shadow() {
+        let (_, shapes) = shapes_painted_for(Some(true), &hints());
+        let colours: Vec<Color32> = shapes
+            .iter()
+            .filter_map(|shape| match shape {
+                egui::Shape::Text(text) => Some(text.galley.job.sections[0].format.color),
+                _ => None,
+            })
+            .collect();
+        let blacks = colours
+            .iter()
+            .filter(|colour| **colour == Color32::BLACK)
+            .count();
+        assert!(blacks > 0 && blacks < colours.len(), "{colours:?}");
+        let first_tinted = colours
+            .iter()
+            .position(|colour| *colour != Color32::BLACK)
+            .unwrap();
+        assert!(
+            colours[..first_tinted]
+                .iter()
+                .all(|colour| *colour == Color32::BLACK)
+        );
     }
 
     #[test]
