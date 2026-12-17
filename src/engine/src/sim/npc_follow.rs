@@ -342,6 +342,125 @@ mod tests {
         assert!(matches!(followed.order, NpcOrder::Move { .. }), "{followed:?}");
     }
 
+    struct WarningCounter(Arc<std::sync::atomic::AtomicUsize>);
+
+    impl tracing::Subscriber for WarningCounter {
+        fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+            true
+        }
+        fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            tracing::span::Id::from_u64(1)
+        }
+        fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+        fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+        fn event(&self, event: &tracing::Event<'_>) {
+            if *event.metadata().level() == tracing::Level::WARN {
+                self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+        fn enter(&self, _: &tracing::span::Id) {}
+        fn exit(&self, _: &tracing::span::Id) {}
+    }
+
+    #[test]
+    fn a_body_at_no_real_point_is_reported_once_per_stretch_of_bad_positions() {
+        let corners = path(&[Vec3::ZERO, Vec3::new(20.0, 0.0, 0.0)]);
+        let warnings = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut follower = PathFollower::default();
+
+        tracing::subscriber::with_default(WarningCounter(Arc::clone(&warnings)), || {
+            let mut steps = |feet: Vec3| {
+                follower.step(&corners, &standing(feet, 0.0), RATES, FIXED_DT);
+                warnings.load(std::sync::atomic::Ordering::SeqCst)
+            };
+
+            assert_eq!(steps(Vec3::ZERO), 0);
+            assert_eq!(steps(Vec3::NAN), 1);
+            assert_eq!(steps(Vec3::NAN), 1);
+            assert_eq!(steps(Vec3::ZERO), 1);
+            assert_eq!(steps(Vec3::NAN), 2);
+        });
+    }
+
+    #[test]
+    fn a_body_that_recovers_resumes_at_the_corner_it_had_reached_and_keeps_an_ended_path_ended() {
+        let corners = path(&[Vec3::ZERO, Vec3::new(20.0, 0.0, 0.0), Vec3::new(40.0, 0.0, 0.0)]);
+        let mut follower = PathFollower::default();
+        let on = |x: f32| standing(Vec3::new(x, 0.0, 0.0), 0.0);
+
+        assert_eq!(follower.step(&corners, &on(0.0), RATES, FIXED_DT).next_corner, 1);
+        follower.step(&corners, &standing(Vec3::NAN, 0.0), RATES, FIXED_DT);
+        let resumed = follower.step(&corners, &on(20.0), RATES, FIXED_DT);
+        let arrived = follower.step(&corners, &on(40.0), RATES, FIXED_DT);
+        follower.step(&corners, &standing(Vec3::NAN, 0.0), RATES, FIXED_DT);
+        let still_ended = follower.step(&corners, &on(0.0), RATES, FIXED_DT);
+
+        assert_eq!(resumed.next_corner, 2);
+        assert!(arrived.arrived && arrived.ended);
+        assert!(still_ended.ended && !still_ended.arrived);
+        assert_eq!(still_ended.order, NpcOrder::Hold);
+    }
+
+    fn spawn_shaped(sim: &mut SimWorld, feet: Vec3, radius: f32) {
+        let shape = crate::sim::character_motion::CharacterShape {
+            height: 6.0 * radius,
+            radius,
+        };
+        sim.spawn_npc_body(BODY, feet, 0.0, shape, WALKING_LIMITS);
+        tick(sim, 5);
+    }
+
+    fn gap_between_walls(gap: f32) -> [Prop; 2] {
+        let half_depth = 25.0;
+        [
+            prop_box(
+                "meshes\\wall_a.glb",
+                Vec3::new(310.0, 10.0, -100.0 - gap / 2.0 - half_depth),
+                Vec3::new(10.0, 10.0, half_depth),
+            ),
+            prop_box(
+                "meshes\\wall_b.glb",
+                Vec3::new(310.0, 10.0, -100.0 + gap / 2.0 + half_depth),
+                Vec3::new(10.0, 10.0, half_depth),
+            ),
+        ]
+    }
+
+    #[test]
+    fn a_body_follows_a_path_through_a_gap_a_little_wider_than_itself() {
+        let mut sim = world_with(&gap_between_walls(10.0));
+        let start = Vec3::new(200.0, 0.0, -90.0);
+        spawn_at(&mut sim, start);
+        let corners = path(&[start, Vec3::new(310.0, 0.0, -100.0), Vec3::new(400.0, 0.0, -100.0)]);
+
+        let followed = follow(&mut sim, &mut PathFollower::default(), &corners, 500);
+
+        let body = sim.npc_body_state(BODY).unwrap();
+        assert!(followed.iter().any(|step| step.arrived), "{body:?}");
+        assert!(body.feet.x > 330.0, "{body:?}");
+    }
+
+    #[test]
+    fn a_body_of_any_size_rounds_a_wall_corner_the_path_hugs_and_arrives_beyond_it() {
+        for radius in [2.5_f32, 10.0, 25.0] {
+            let wall = prop_box(
+                "meshes\\wall.glb",
+                Vec3::new(360.0, 10.0, -160.0),
+                Vec3::new(60.0, 10.0, 50.0),
+            );
+            let mut sim = world_with(&[wall]);
+            let start = Vec3::new(200.0, 0.0, -100.0);
+            spawn_shaped(&mut sim, start, radius);
+            let corners = path(&[start, Vec3::new(300.0, 0.0, -110.0), Vec3::new(400.0, 0.0, -110.0)]);
+
+            let followed = follow(&mut sim, &mut PathFollower::default(), &corners, 800);
+
+            let body = sim.npc_body_state(BODY).unwrap();
+            assert!(followed.iter().any(|step| step.arrived), "radius {radius}: {body:?}");
+            assert!(body.feet.x > 380.0, "radius {radius}: {body:?}");
+        }
+    }
+
     #[test]
     fn a_body_not_yet_placed_is_held_and_consumes_no_corner() {
         let mut sim = world_in(CellColliderBatch::default(), &[]);
