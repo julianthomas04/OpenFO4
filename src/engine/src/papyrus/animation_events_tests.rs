@@ -167,6 +167,94 @@ fn two_markers_in_a_row_are_heard_in_order() {
     assert_eq!([&heard[2], &heard[5]], ["Stage2", "stage2"]);
 }
 
+fn registers_on_load() -> FunctionBuilder {
+    func("OnLoad").method(
+        "RegisterForAnimationEvent",
+        id("self"),
+        "::nonevar",
+        vec![id("::Target_var"), string("Stage2")],
+    )
+}
+
+fn unregisters_on_load() -> FunctionBuilder {
+    func("OnLoad").method(
+        "UnregisterForAnimationEvent",
+        id("self"),
+        "::nonevar",
+        vec![id("::Target_var"), string("Stage2")],
+    )
+}
+
+#[test]
+fn two_instances_registered_for_one_marker_each_hear_it_once_in_registration_order() {
+    let mut harness = scene([watcher("Stage2", [])], "Stage2");
+    harness.attach_with("w2", "Watcher", &target());
+    assert_eq!(traces(&harness.run()), ["True"]);
+
+    let heard = marker(&mut harness, DOOR, "Stage2");
+
+    assert_eq!(heard.len(), 6, "{heard:?}");
+    assert_eq!([&heard[0], &heard[3]], ["[Watcher <w>]", "[Watcher <w2>]"]);
+}
+
+#[test]
+fn one_instance_unregistering_leaves_the_other_registered() {
+    let mut harness = scene([watcher("Stage2", [unregisters_on_load()])], "Stage2");
+    harness.attach_with("w2", "Watcher", &target());
+    harness.run();
+    harness.post("OnLoad", "w", &[]);
+    harness.run();
+
+    let heard = marker(&mut harness, DOOR, "Stage2");
+
+    assert_eq!(heard.len(), 3, "{heard:?}");
+    assert_eq!(heard[0], "[Watcher <w2>]");
+}
+
+#[test]
+fn registering_again_is_heard_once_and_registering_after_unregistering_is_heard_again() {
+    let mut harness = scene([watcher("Stage2", [registers_on_load()])], "Stage2");
+    harness.post("OnLoad", "w", &[]);
+    harness.post("OnLoad", "w", &[]);
+    harness.run();
+    assert_eq!(marker(&mut harness, DOOR, "Stage2").len(), 3, "twice");
+
+    let registers_again = func("OnUnload").method(
+        "RegisterForAnimationEvent",
+        id("self"),
+        "::nonevar",
+        vec![id("::Target_var"), string("Stage2")],
+    );
+    let mut harness = scene(
+        [watcher("Stage2", [unregisters_on_load(), registers_again])],
+        "Stage2",
+    );
+    harness.post("OnLoad", "w", &[]);
+    harness.run();
+    assert_eq!(
+        marker(&mut harness, DOOR, "Stage2").len(),
+        0,
+        "unregistered"
+    );
+    harness.post("OnUnload", "w", &[]);
+    harness.run();
+    assert_eq!(
+        marker(&mut harness, DOOR, "Stage2").len(),
+        3,
+        "registered again"
+    );
+}
+
+#[test]
+#[ignore = "the registration compares the event name exactly while PlayAnimationAndWait trims both names; a marker the model spells with a trailing blank reaches the wait and not the registrant (original: ASSUMED to match the graph's exact event name)"]
+fn a_marker_with_blanks_around_it_reaches_the_script_registered_for_its_trimmed_name() {
+    let mut harness = scene([watcher("Stage2", [])], "Stage2");
+
+    let heard = marker(&mut harness, DOOR, "Stage2 ");
+
+    assert_eq!(heard.len(), 3);
+}
+
 fn waiter() -> ObjectBuilder {
     script("Waiter").parent("ObjectReference").function(
         func("OnInit")

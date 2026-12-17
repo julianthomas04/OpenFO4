@@ -1264,6 +1264,127 @@ mod tests {
         assert_eq!(objects.take_settled(), []);
     }
 
+    fn marker_names_taken_from(objects: &mut AnimatedObjects) -> Vec<String> {
+        objects
+            .take_markers()
+            .into_iter()
+            .map(|marker| marker.name)
+            .collect()
+    }
+
+    fn played_with_marker_at(time: f32, cycle: Cycle) -> AnimatedObjects {
+        let rig = rig_with_markers(&[("Play", cycle)], &[(time, "mark")]);
+        let mut objects = AnimatedObjects::default();
+        objects.apply_events(vec![placed("d", &rig, true)]);
+        objects.play_named(refr_entity_id("d"), "Play").unwrap();
+        objects
+    }
+
+    #[test]
+    fn a_marker_at_the_start_of_a_played_clip_is_passed_once() {
+        let mut objects = played_with_marker_at(0.0, Cycle::Clamp);
+
+        tick_for(&mut objects, 15);
+
+        assert_eq!(marker_names_taken_from(&mut objects), ["mark"]);
+    }
+
+    #[test]
+    fn a_marker_at_the_very_end_of_a_played_clip_is_passed_once_however_the_time_is_stepped() {
+        let missed: Vec<u32> = [10_u32, 16, 40]
+            .into_iter()
+            .filter(|&steps| {
+                let mut objects = played_with_marker_at(1.0, Cycle::Clamp);
+                for _ in 0..steps {
+                    objects.tick(1.0 / steps as f32);
+                }
+                objects.tick(0.1);
+                marker_names_taken_from(&mut objects) != ["mark"]
+            })
+            .collect();
+
+        assert_eq!(missed, Vec::<u32>::new(), "steps that lost the marker");
+    }
+
+    #[test]
+    fn a_looping_clip_passes_its_marker_in_every_loop() {
+        let mut objects = played_with_marker_at(0.5, Cycle::Loop);
+
+        tick_for(&mut objects, 23);
+
+        assert_eq!(marker_names_taken_from(&mut objects), ["mark", "mark"]);
+    }
+
+    #[test]
+    fn ticks_of_no_time_pass_no_marker_twice() {
+        let mut objects = played_with_marker_at(0.5, Cycle::Clamp);
+
+        objects.tick(0.0);
+        tick_for(&mut objects, 6);
+        objects.tick(0.0);
+        objects.tick(0.0);
+
+        assert_eq!(marker_names_taken_from(&mut objects), ["mark"]);
+    }
+
+    #[test]
+    #[ignore = "a reversed motion passes its marker again on the way back, so a script registered for it hears the event twice per open and close (original: ASSUMED to send the event once per played animation)"]
+    fn a_motion_reversed_after_its_marker_does_not_pass_the_marker_again_on_the_way_back() {
+        let mut objects = played_with_marker_at(0.5, Cycle::Clamp);
+        let entity = refr_entity_id("d");
+        objects.toggle(entity, None).unwrap();
+        tick_for(&mut objects, 7);
+        let on_the_way_out = marker_names_taken_from(&mut objects);
+
+        objects.toggle(entity, None).unwrap();
+        tick_for(&mut objects, 15);
+
+        assert_eq!(on_the_way_out, ["mark"]);
+        assert_eq!(
+            marker_names_taken_from(&mut objects),
+            [] as [&str; 0],
+            "the clip passes the marker again backwards"
+        );
+    }
+
+    #[test]
+    fn a_motion_that_a_script_clip_replaced_settles_with_the_activator_and_the_state_it_headed_for()
+    {
+        let rig = rig(&[("Open", Cycle::Clamp), ("Idle", Cycle::Clamp)]);
+        let mut objects = AnimatedObjects::default();
+        objects.apply_events(vec![placed("d", &rig, true)]);
+        let entity = refr_entity_id("d");
+
+        objects.toggle(entity, Some("player".to_owned())).unwrap();
+        tick_for(&mut objects, 3);
+        objects.play_named(entity, "Idle").unwrap();
+        tick_for(&mut objects, 15);
+
+        assert_eq!(
+            objects.take_settled(),
+            [Settled {
+                key: "d".to_owned(),
+                state: DoorState::Open,
+                cause: Some("player".to_owned())
+            }]
+        );
+    }
+
+    #[test]
+    fn a_script_clip_replaced_by_a_script_clip_passes_only_the_markers_of_the_second() {
+        let rig = rig_with_markers(&[("A", Cycle::Clamp)], &[(0.5, "mark")]);
+        let mut objects = AnimatedObjects::default();
+        objects.apply_events(vec![placed("d", &rig, true)]);
+        let entity = refr_entity_id("d");
+        objects.play_named(entity, "A").unwrap();
+        tick_for(&mut objects, 3);
+
+        objects.play_named(entity, "A").unwrap();
+        tick_for(&mut objects, 7);
+
+        assert_eq!(marker_names_taken_from(&mut objects), ["mark"]);
+    }
+
     fn two_objects_that_passed_a_marker() -> AnimatedObjects {
         let rig = rig_with_markers(&[("Open", Cycle::Clamp)], &[(0.5, "mark")]);
         let mut objects = AnimatedObjects::default();

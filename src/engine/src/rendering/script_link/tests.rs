@@ -5736,4 +5736,103 @@ mod animation_wait {
         link.animation_event(WAITER, "TransitionComplete".to_owned());
         assert_eq!(run(&mut link), [message("True")]);
     }
+
+    fn token_of(actions: Vec<EngineAction>) -> LatentToken {
+        actions
+            .into_iter()
+            .find_map(|action| match action {
+                EngineAction::PlayAnimationAndWait { token, .. } => Some(token),
+                _ => None,
+            })
+            .expect("the call asks the engine to play the clip")
+    }
+
+    #[test]
+    fn a_wait_that_ended_with_the_marker_does_not_resume_again_on_timeout_or_unload() {
+        let (mut link, cell, token) = waiting();
+        link.animation_wait_started(token, Ok(0.5));
+        link.animation_event(WAITER, "TransitionComplete".to_owned());
+        assert_eq!(run(&mut link), [message("True")]);
+
+        let later = link.tick_with_budget(5.0, &mut InstructionBudget::new(100_000));
+        link.apply_cell_events(vec![ScriptCellEvent::Unloaded(cell)]);
+
+        assert_eq!(later, []);
+        assert_eq!(run(&mut link), []);
+    }
+
+    #[test]
+    fn ticks_of_no_time_never_time_a_wait_out() {
+        let (mut link, _, token) = waiting();
+        link.animation_wait_started(token, Ok(0.0));
+
+        for _ in 0..50 {
+            assert_eq!(run(&mut link), []);
+        }
+
+        link.animation_event(WAITER, "TransitionComplete".to_owned());
+        assert_eq!(run(&mut link), [message("True")]);
+    }
+
+    #[test]
+    fn a_marker_that_comes_in_the_frame_of_the_deadline_beats_the_deadline() {
+        let (mut link, _, token) = waiting();
+        link.animation_wait_started(token, Ok(2.0));
+
+        link.animation_event(WAITER, "TransitionComplete".to_owned());
+
+        assert_eq!(
+            link.tick_with_budget(3.0, &mut InstructionBudget::new(100_000)),
+            [message("True")]
+        );
+    }
+
+    #[test]
+    fn a_marker_names_surrounding_whitespace_does_not_stop_the_wait_from_resuming() {
+        let (mut link, _, token) = waiting();
+        link.animation_wait_started(token, Ok(5.3));
+
+        link.animation_event(WAITER, " TransitionComplete ".to_owned());
+
+        assert_eq!(run(&mut link), [message("True")]);
+    }
+
+    #[test]
+    #[ignore = "ASSUMED original behaviour: PlayAnimationAndWait on a reference that waits already replaces its clip, so the first wait ends false; here both resume true on the marker of the second clip"]
+    fn a_second_wait_on_the_reference_ends_the_first_with_false() {
+        let (mut link, _, first) = waiting();
+        link.animation_wait_started(first, Ok(5.3));
+        link.activate(WAITER, Some(&player_form().identity));
+        let second = token_of(run(&mut link));
+        link.animation_wait_started(second, Ok(5.3));
+
+        link.animation_event(WAITER, "TransitionComplete".to_owned());
+
+        assert_eq!(run(&mut link), [message("False"), message("True")]);
+    }
+
+    #[test]
+    fn two_waits_on_the_reference_both_resume_with_true_when_the_marker_of_the_same_clip_comes() {
+        let (mut link, _, first) = waiting();
+        link.animation_wait_started(first, Ok(5.3));
+        link.activate(WAITER, Some(&player_form().identity));
+        let second = token_of(run(&mut link));
+        link.animation_wait_started(second, Ok(5.3));
+
+        link.animation_event(WAITER, "TransitionComplete".to_owned());
+
+        assert_eq!(run(&mut link), [message("True"), message("True")]);
+    }
+
+    #[test]
+    fn a_wait_whose_start_comes_after_its_reference_unloaded_resumes_nothing_twice() {
+        let (mut link, cell, token) = waiting();
+        link.apply_cell_events(vec![ScriptCellEvent::Unloaded(cell)]);
+        assert_eq!(run(&mut link), [message("False")]);
+
+        link.animation_wait_started(token, Ok(5.3));
+        link.animation_event(WAITER, "TransitionComplete".to_owned());
+
+        assert_eq!(run(&mut link), []);
+    }
 }
