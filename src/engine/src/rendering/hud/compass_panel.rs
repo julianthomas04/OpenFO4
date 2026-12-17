@@ -195,7 +195,8 @@ pub(super) mod tests {
     }
 
     /// Same fit: the colour is 0.221..0.226 of the HUD colour in display bytes, about
-    /// (4.0, 57.1, 4.7) for the HUD colour (18, 255, 21). The slack covers the byte encoding.
+    /// (4.0, 57.1, 4.7) for the HUD colour (18, 255, 21). The 0.01 byte slack covers f32 round-off
+    /// through `linear_to_srgb_unit`.
     #[test]
     fn the_colour_lies_in_the_vanilla_interval_of_the_hud_colour_in_display_bytes() {
         const ENCODING_SLACK_BYTES: f32 = 0.01;
@@ -203,6 +204,7 @@ pub(super) mod tests {
         for (linear, hud) in [r, g, b].into_iter().zip(HUD_BYTES) {
             let display = linear_to_srgb_unit(linear) * 255.0;
             let hud = f32::from(hud);
+            // R/B bounds follow from the factor at the HUD hue; a free R/B fit was unreliable (blend-analysis sec. 7).
             let vanilla = 0.221 * hud - ENCODING_SLACK_BYTES..=0.226 * hud + ENCODING_SLACK_BYTES;
             assert!(vanilla.contains(&display), "HUD byte {hud}: {display}");
         }
