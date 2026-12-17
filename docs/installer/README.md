@@ -113,7 +113,7 @@ id, a revision and the groups built from its output:
 | `video` | converted video |
 | `meshes` | GLB models, including the skeleton GLBs |
 | `collision` | collision sidecars next to the GLBs |
-| `animations` | clip packs and their index |
+| `animations` | clip packs and their index, behavior graph JSON, the model-to-graph index |
 | `textures-database` | textures and `data.db` |
 | `scripts` | compiled scripts and the script tables of `data.db` |
 
