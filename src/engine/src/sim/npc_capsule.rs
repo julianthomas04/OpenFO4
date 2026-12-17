@@ -6,9 +6,8 @@
 //! installer writes the segment length plus two radii). Quadrupeds carry capsules lying along (or
 //! near) the actor's z axis, so the reader keeps the placement and gives the oriented shape.
 //!
-//! Which capsule of a skeleton walks is not recorded in the file, see
-//! [`INFERRED_WALKING_NODES`]. A skeleton without such a capsule has no capsule body: nothing
-//! here makes up a shape for it, and its agents stay on the path mover.
+//! The capsule that walks is the one of the first of [`WALKING_NODES`] a skeleton has. A skeleton
+//! without a usable one has no capsule body: nothing here makes up a shape for it.
 
 use std::path::Path;
 
@@ -33,16 +32,15 @@ impl WalkingNode {
     }
 }
 
-/// INFERRED, PROVISIONAL: the nodes whose capsule can walk, in the order they are tried. The
-/// sidecar records for each shape only its node name, its layer and its geometry, and both nodes
-/// carry the character-controller layer, so nothing in the data says which one walks. The rule
-/// is taken from the node names: the `CharacterController`, else the `CharacterBumper`. To be
-/// replaced when the user decides.
+/// The nodes whose capsule walks, in the order they are tried: the `CharacterController`, else the
+/// `CharacterBumper`. Inferred from the node names in the game's files; the data has no role
+/// field.
 ///
-/// A node is matched by its exact name, so `CharacterController01` of the feral ghoul is not a
-/// candidate next to its `CharacterController`; when a name repeats (the vertibird) the first
-/// capsule in the file wins, which is the stable order of the skeleton.
-pub const INFERRED_WALKING_NODES: [WalkingNode; 2] = [
+/// A node is matched by its exact name, so `CharacterController01` of the feral ghoul is no
+/// candidate next to its `CharacterController`. The first node with any shape is the one: if it
+/// has no capsule (the eyebot's controller is a sphere) or a broken one, that is an error, and the
+/// next node is not tried. When a name repeats (the vertibird) the first capsule in the file wins.
+pub const WALKING_NODES: [WalkingNode; 2] = [
     WalkingNode::CharacterController,
     WalkingNode::CharacterBumper,
 ];
@@ -53,8 +51,10 @@ pub enum CapsuleError {
     Unreadable(#[from] std::io::Error),
     #[error("not a collision sidecar: {0}")]
     Malformed(#[from] serde_json::Error),
-    #[error("no capsule on a CharacterController or CharacterBumper node")]
+    #[error("no shape on a CharacterController or CharacterBumper node")]
     NoWalkingNode,
+    #[error("the node {0} has shapes but no capsule")]
+    NotACapsule(&'static str),
     #[error("the capsule on the node {0} has no radius or no height")]
     Incomplete(&'static str),
     #[error(
@@ -84,15 +84,18 @@ struct Sidecar {
 /// The walking capsule in the bytes of a skeleton sidecar.
 pub fn read_walking_capsule(sidecar: &[u8]) -> Result<WalkingCapsule, CapsuleError> {
     let shapes = serde_json::from_slice::<Sidecar>(sidecar)?.shapes;
-    let (node, capsule) = INFERRED_WALKING_NODES
+    let on_node = |node: WalkingNode| {
+        shapes
+            .iter()
+            .filter(move |shape| shape.node.as_deref() == Some(node.name()))
+    };
+    let node = WALKING_NODES
         .into_iter()
-        .find_map(|node| {
-            shapes
-                .iter()
-                .find(|shape| shape.kind == "capsule" && shape.node.as_deref() == Some(node.name()))
-                .map(|capsule| (node, capsule))
-        })
+        .find(|&node| on_node(node).next().is_some())
         .ok_or(CapsuleError::NoWalkingNode)?;
+    let capsule = on_node(node)
+        .find(|shape| shape.kind == "capsule")
+        .ok_or(CapsuleError::NotACapsule(node.name()))?;
     Ok(WalkingCapsule {
         shape: shape_of(node.name(), capsule)?,
         node,
@@ -296,11 +299,29 @@ mod tests {
         ];
         assert!(matches!(read(&dogmeat), Err(CapsuleError::NoWalkingNode)));
         assert!(matches!(read(&[]), Err(CapsuleError::NoWalkingNode)));
+    }
+
+    #[test]
+    fn a_walking_node_without_a_capsule_is_an_error_and_the_bumper_is_not_tried() {
+        let sphere = r#"{"type": "sphere", "node": "CharacterController", "radius": 2.0}"#;
+        let bumper = capsule("CharacterBumper", "[0, 6, 0]", UPRIGHT, 1.5, 12.0);
+        assert!(matches!(
+            read(&[sphere.to_owned(), bumper]),
+            Err(CapsuleError::NotACapsule("CharacterController"))
+        ));
         let only_a_box = br#"{"shapes": [{"type": "box", "node": "CharacterBumper", "half_extents": [1, 1, 1]}]}"#;
         assert!(matches!(
             read_walking_capsule(only_a_box),
-            Err(CapsuleError::NoWalkingNode)
+            Err(CapsuleError::NotACapsule("CharacterBumper"))
         ));
+    }
+
+    #[test]
+    fn a_controller_with_a_hull_beside_its_capsule_walks_on_the_capsule() {
+        let hull = r#"{"type": "convex", "node": "CharacterController", "vertices": []}"#;
+        let controller = capsule("CharacterController", "[0, 5, 0]", UPRIGHT, 2.0, 10.0);
+        let walking = read(&[hull.to_owned(), controller]).unwrap();
+        assert_eq!(walking.shape.radius(), 2.0);
     }
 
     #[test]
@@ -460,6 +481,15 @@ mod tests {
 
             let ghoul = walking("FeralGhoul").unwrap();
             assert_eq!(ghoul.node, WalkingNode::CharacterController);
+        }
+
+        #[test]
+        #[ignore = "needs a converted installation (OPENFO4_INSTALL_DIR or OPENFO4_DB)"]
+        fn a_skeleton_whose_walking_node_is_no_capsule_has_no_walking_capsule() {
+            assert!(matches!(
+                walking("Eyebot"),
+                Err(CapsuleError::NotACapsule("CharacterController"))
+            ));
         }
 
         #[test]
