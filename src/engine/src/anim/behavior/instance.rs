@@ -345,6 +345,15 @@ impl BehaviorInstance {
         )
     }
 
+    /// Whether a state machine or selector, across swapped-in graphs, is still cross-fading
+    /// between two children: the pose is changing even when every clip holds its end.
+    pub fn is_blending(&self) -> bool {
+        super::runtime::is_blending(super::runtime::View {
+            behavior: &self.behavior,
+            states: &self.states,
+        })
+    }
+
     pub fn variables(&self) -> &VariableStore {
         &self.variables
     }

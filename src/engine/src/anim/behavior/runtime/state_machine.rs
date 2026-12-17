@@ -111,9 +111,13 @@ pub(super) fn state_generator(
     state_info(behavior, machine, index)?.generator
 }
 
-fn index_of_state(ctx: &Ctx<'_>, machine: &StateMachineNode, state_id: i32) -> Option<usize> {
+fn index_of_state(
+    behavior: &CompiledBehavior,
+    machine: &StateMachineNode,
+    state_id: i32,
+) -> Option<usize> {
     (0..machine.states.len()).find(|&index| {
-        state_info(ctx.behavior, machine, index).is_some_and(|state| state.state_id == state_id)
+        state_info(behavior, machine, index).is_some_and(|state| state.state_id == state_id)
     })
 }
 
@@ -124,7 +128,7 @@ fn start_by_id(
     machine: &StateMachineNode,
     start_id: i32,
 ) -> Option<usize> {
-    index_of_state(ctx, machine, start_id).or_else(|| {
+    index_of_state(ctx.behavior, machine, start_id).or_else(|| {
         ctx.warn_node(id, "start-state", || {
             format!("start state id {start_id} does not exist; starting with the first state")
         });
@@ -205,6 +209,39 @@ fn condition_passes(ctx: &Ctx<'_>, transition: &Transition) -> bool {
     }
 }
 
+/// A transition out of a state that can be taken: its target exists and is enabled, and a wildcard
+/// into the state it is in needs to allow that.
+pub(super) struct Candidate<'a> {
+    pub transition: &'a Transition,
+    /// Index of the target state in the machine's states.
+    pub to: usize,
+}
+
+/// The transitions out of `current` that can be taken, regardless of event and condition: the
+/// state's own transitions first, then the machine's wildcards.
+pub(super) fn candidates<'a>(
+    behavior: &'a CompiledBehavior,
+    machine: &'a StateMachineNode,
+    current: usize,
+) -> impl Iterator<Item = Candidate<'a>> {
+    let own = state_info(behavior, machine, current)
+        .map_or(&[][..], |state| state.transitions.as_slice());
+    own.iter()
+        .map(|transition| (transition, false))
+        .chain(
+            machine
+                .wildcards
+                .iter()
+                .map(|transition| (transition, true)),
+        )
+        .filter_map(move |(transition, wildcard)| {
+            let to = index_of_state(behavior, machine, transition.to_state_id)?;
+            let enabled = state_info(behavior, machine, to).is_some_and(|state| state.enabled);
+            let self_refused = wildcard && to == current && !transition.allow_self_from_wildcard;
+            (enabled && !self_refused).then_some(Candidate { transition, to })
+        })
+}
+
 /// The first transition out of `current` that `event` (or, for `None`, its condition alone)
 /// triggers: the state's own transitions first, then the wildcards.
 fn find_transition<'a>(
@@ -213,15 +250,8 @@ fn find_transition<'a>(
     current: usize,
     event: Option<EventId>,
 ) -> Option<(usize, &'a Transition)> {
-    let own = state_info(ctx.behavior, machine, current)
-        .map_or(&[][..], |state| state.transitions.as_slice());
-    let candidates = own.iter().map(|transition| (transition, false)).chain(
-        machine
-            .wildcards
-            .iter()
-            .map(|transition| (transition, true)),
-    );
-    for (transition, wildcard) in candidates {
+    candidates(ctx.behavior, machine, current).find_map(|candidate| {
+        let transition = candidate.transition;
         let triggered = match event {
             Some(event) => transition.event == Some(event),
             None => {
@@ -230,25 +260,9 @@ fn find_transition<'a>(
                     && !transition.ignore_condition
             }
         };
-        if !triggered {
-            continue;
-        }
-        let Some(to) = index_of_state(ctx, machine, transition.to_state_id) else {
-            continue;
-        };
-        if !state_info(ctx.behavior, machine, to).is_some_and(|state| state.enabled) {
-            continue;
-        }
-        if wildcard && to == current && !transition.allow_self_from_wildcard {
-            continue;
-        }
-        if condition_passes(ctx, transition) {
-            return Some((to, transition));
-        }
-    }
-    None
+        (triggered && condition_passes(ctx, transition)).then_some((candidate.to, transition))
+    })
 }
-
 /// The fade an effect describes, and how it treats a transition to the same state.
 fn effect_spec(
     ctx: &mut Ctx<'_>,

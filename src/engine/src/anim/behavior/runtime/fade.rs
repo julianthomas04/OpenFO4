@@ -89,6 +89,11 @@ impl<I> FadeStack<I> {
         self.layers.push(Layer::in_place(target));
     }
 
+    /// Whether more than one child shows: a fade is still running.
+    pub fn is_blending(&self) -> bool {
+        self.layers.len() > 1
+    }
+
     /// The child being faded to, or shown alone.
     pub fn current(&self) -> Option<usize> {
         self.layers.last().map(|layer| layer.target)

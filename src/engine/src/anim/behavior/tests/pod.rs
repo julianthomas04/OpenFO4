@@ -42,25 +42,31 @@ pub(crate) fn pod_graph() -> (Graph, i32) {
 /// The model's sequences for [`pod_graph`]; the pose of each holds `Root` at x = 1 (`Stage1`),
 /// 2 (`Stage2Transition`), 3 (`Stage2`) and 4 (`Stage1Transition`).
 pub(crate) fn pod_sequences() -> Vec<Clip> {
+    pod_sequences_lasting(2.0, 2.0)
+}
+
+/// [`pod_sequences`] with the given lengths of `Stage2Transition` and `Stage1Transition`, the
+/// last text key of each at its clip's end.
+pub(crate) fn pod_sequences_lasting(opening: f32, closing: f32) -> Vec<Clip> {
     vec![
         held_clip("Stage1", 0.1, 1.0, Cycle::Clamp, vec![]),
         held_clip(
             "Stage2Transition",
-            2.0,
+            opening,
             2.0,
             Cycle::Clamp,
             vec![
                 marker(0.0, "SoundPlay.Open"),
-                marker(2.0, "TransitionComplete"),
+                marker(opening, "TransitionComplete"),
             ],
         ),
         held_clip("Stage2", 1.0, 3.0, Cycle::Loop, vec![]),
         held_clip(
             "Stage1Transition",
-            2.0,
+            closing,
             4.0,
             Cycle::Clamp,
-            vec![marker(2.0, "TransitionComplete")],
+            vec![marker(closing, "TransitionComplete")],
         ),
     ]
 }

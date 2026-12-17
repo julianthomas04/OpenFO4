@@ -845,3 +845,28 @@ fn a_wildcard_into_a_disabled_state_does_not_count() {
 
     assert!(!left_on(&instance, "ToWalk"));
 }
+
+#[test]
+fn an_own_transition_into_a_disabled_or_missing_state_does_not_count() {
+    let TwoStates {
+        mut graph,
+        idle_clip,
+        walk_clip,
+    } = TwoStates::new();
+    let to_walk = graph.event("ToWalk");
+    let to_nowhere = graph.event("ToNowhere");
+    let idle = graph.state(
+        "Idle",
+        0,
+        idle_clip,
+        vec![transition(to_walk, 1), transition(to_nowhere, 7)],
+    );
+    let walk = graph.state("Walk", 1, walk_clip, vec![]);
+    graph.disable_state(walk);
+    let machine = graph.machine("Locomotion", &[idle, walk], 0, vec![]);
+    let mut instance = instance(&graph.file(machine), &mut clips());
+    tick(&mut instance, 0.1);
+
+    assert!(!left_on(&instance, "ToWalk"));
+    assert!(!left_on(&instance, "ToNowhere"));
+}
