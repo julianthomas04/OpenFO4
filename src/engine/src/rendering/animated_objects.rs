@@ -56,12 +56,15 @@ pub struct AnimatedRefr {
     /// anything else only runs its looping sequence on its own.
     pub activatable: bool,
     pub kind: ActivatorKind,
+    /// The allow-listed behavior graph project the object's model engages, in the index's form.
+    pub graph_project: Option<String>,
 }
 
 impl AnimatedRefr {
-    /// Whether the runtime has anything to do with this object.
+    /// Whether the runtime has anything to do with this object: it responds to activation, runs
+    /// a looping sequence on its own, or runs a behavior graph.
     pub fn is_runtime_object(&self) -> bool {
-        self.activatable || self.rig.roles().auto_loop.is_some()
+        self.activatable || self.rig.roles().auto_loop.is_some() || self.graph_project.is_some()
     }
 }
 
@@ -112,6 +115,9 @@ pub enum GraphReply {
     /// The graph took the event and moved on; `time_left` is how long the longest single-play
     /// clip now running still plays, `None` when none runs.
     Accepted { time_left: Option<f32> },
+    /// The graph or the pose it produced is unusable: the event may or may not have been taken.
+    /// Reported at error level; the caller must not wait on the object.
+    Failed(String),
 }
 
 /// An activated object that finished opening or closing.
@@ -338,6 +344,9 @@ impl AnimatedObjectState {
     }
 
     fn start(&mut self, clip: usize, from_end: bool) -> Result<(), ActivationError> {
+        if self.graph.is_some() {
+            return Err(ActivationError::OwnedByGraph(self.refr.clone()));
+        }
         let duration = self.model.asset.clips[clip].duration();
         let (time, speed) = if from_end {
             (duration, -1.0)
@@ -600,9 +609,10 @@ impl AnimatedObjects {
                     let entity = refr.entity;
                     self.active.remove(entity);
                     self.released.push(entity);
-                    let graph = self
-                        .graphs
-                        .engage(&refr.model_path, &refr.rig, &refr.form_key);
+                    let graph = refr.graph_project.as_deref().and_then(|project| {
+                        self.graphs
+                            .engage(project, &refr.model_path, &refr.rig, &refr.form_key)
+                    });
                     let mut state = AnimatedObjectState::new(refr);
                     let engaged = graph.is_some_and(|graph| state.engage(graph));
                     let running = if engaged {
@@ -778,9 +788,7 @@ impl AnimatedObjects {
                     "anim: {} could not take the event '{name}': {error}",
                     state.refr
                 );
-                GraphReply::Ignored(IgnoredEvent::GraphFailed {
-                    reason: error.to_string(),
-                })
+                GraphReply::Failed(error.to_string())
             }
         }
     }
@@ -998,6 +1006,7 @@ pub(crate) mod tests {
             rig: Arc::clone(rig),
             activatable,
             kind,
+            graph_project: None,
         })
     }
 
@@ -1208,6 +1217,7 @@ pub(crate) mod tests {
             rig: Arc::clone(&rig),
             activatable: false,
             kind: ActivatorKind::Other,
+            graph_project: None,
         };
         assert!(!refr.is_runtime_object());
         let mut objects = AnimatedObjects::default();
@@ -1816,14 +1826,16 @@ pub(crate) mod tests {
         fn pod_objects(projects: &[&str]) -> (tempfile::TempDir, AnimatedObjects) {
             let root = tempfile::tempdir().unwrap();
             write_pod_unit(root.path());
-            let graphs =
-                ObjectGraphs::with_index(root.path().to_str().unwrap(), pod_index(projects));
+            let graphs = ObjectGraphs::new(root.path().to_str().unwrap());
             let mut objects = AnimatedObjects::with_graphs(graphs);
-            objects.apply_events(vec![placed_pod(POD)]);
+            let project = pod_index(projects)
+                .engaged_project(POD_MODEL_KEY)
+                .map(str::to_owned);
+            objects.apply_events(vec![placed_pod(POD, project)]);
             (root, objects)
         }
 
-        fn placed_pod(key: &str) -> AnimatedObjectEvent {
+        fn placed_pod(key: &str, graph_project: Option<String>) -> AnimatedObjectEvent {
             AnimatedObjectEvent::Added(AnimatedRefr {
                 entity: refr_entity_id(key),
                 model_path: POD_MODEL_KEY.to_owned(),
@@ -1832,6 +1844,7 @@ pub(crate) mod tests {
                 rig: pod_rig(),
                 activatable: true,
                 kind: ActivatorKind::Other,
+                graph_project,
             })
         }
 
@@ -1962,6 +1975,57 @@ pub(crate) mod tests {
         }
 
         #[test]
+        fn markers_not_yet_taken_go_with_a_removed_object_and_with_a_cleared_world() {
+            let (_root, mut objects) = pod_objects(&[POD_PROJECT]);
+            objects.apply_events(vec![placed_pod("other", Some(POD_PROJECT.to_owned()))]);
+            objects.send_event(refr_entity_id(POD), "Stage2");
+            objects.send_event(refr_entity_id("other"), "Stage2");
+
+            objects.apply_events(vec![AnimatedObjectEvent::Removed(refr_entity_id(POD))]);
+
+            let kept = objects.take_markers();
+            assert_eq!(kept.len(), 1);
+            assert_eq!(kept[0].key, "other");
+
+            objects.send_event(refr_entity_id("other"), "Stage1");
+            objects.tick(5.0);
+            objects.apply_events(vec![AnimatedObjectEvent::Cleared]);
+            assert_eq!(objects.take_markers(), Vec::<MarkerReached>::new());
+        }
+
+        #[test]
+        fn a_clip_cannot_be_started_on_an_object_a_graph_owns() {
+            let (_root, mut objects) = pod_objects(&[POD_PROJECT]);
+            let state = objects.states.get_mut(&refr_entity_id(POD)).unwrap();
+
+            assert!(matches!(
+                state.start(0, false),
+                Err(ActivationError::OwnedByGraph(_))
+            ));
+        }
+
+        #[test]
+        fn a_graph_whose_pose_does_not_fit_the_model_fails_the_event_instead_of_ignoring_it() {
+            let (_root, mut objects) = pod_objects(&[POD_PROJECT]);
+            let entity = refr_entity_id("narrow");
+            objects.apply_events(vec![placed(
+                "narrow",
+                &rig(&[("Open", Cycle::Clamp)]),
+                true,
+            )]);
+            let mut graph = objects
+                .graphs
+                .engage(POD_PROJECT, POD_MODEL_KEY, &pod_rig(), "narrow")
+                .unwrap();
+            graph.tick(0.0).unwrap();
+            objects.states.get_mut(&entity).unwrap().graph = Some(graph);
+
+            let reply = objects.send_event(entity, "Stage2");
+
+            assert!(matches!(reply, GraphReply::Failed(_)), "{reply:?}");
+        }
+
+        #[test]
         fn unloading_drops_the_graph_and_a_reload_starts_at_the_start_state() {
             let (_root, mut objects) = pod_objects(&[POD_PROJECT]);
             let entity = refr_entity_id(POD);
@@ -1970,7 +2034,7 @@ pub(crate) mod tests {
 
             objects.apply_events(vec![AnimatedObjectEvent::Removed(entity)]);
             assert_eq!(objects.send_event(entity, "Stage2"), GraphReply::NoGraph);
-            objects.apply_events(vec![placed_pod(POD)]);
+            objects.apply_events(vec![placed_pod(POD, Some(POD_PROJECT.to_owned()))]);
 
             assert!((x_of(&objects, POD) - 1.0).abs() < 1e-4);
             assert_eq!(

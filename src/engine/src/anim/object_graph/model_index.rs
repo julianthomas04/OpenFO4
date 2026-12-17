@@ -5,6 +5,7 @@ use std::collections::HashMap;
 
 use serde::Deserialize;
 
+use super::allow_list::allowed_project;
 use crate::assets::layout::behavior_graph_index_path;
 
 const SUPPORTED_VERSION: u32 = 1;
@@ -41,6 +42,8 @@ pub enum IndexError {
         path: String,
         source: serde_json::Error,
     },
+    #[error("the behavior graph index lists the model '{model}' under several spellings")]
+    DuplicateModel { model: String },
     #[error(
         "the behavior graph index '{path}' has version {found}, the engine reads {SUPPORTED_VERSION}"
     )]
@@ -84,17 +87,42 @@ impl ModelGraphIndex {
                 found: file.version,
             });
         }
-        Ok(Self::from_models(file.models))
+        Self::from_models(file.models)
+    }
+
+    /// The index at `asset_root`, or an empty one after reporting why there is none: no object
+    /// then runs a graph and every object plays its clips by name.
+    pub fn load_or_report(asset_root: &str) -> Self {
+        Self::load(asset_root).unwrap_or_else(|error| {
+            if matches!(error, IndexError::Missing { .. }) {
+                tracing::warn!("object graphs: {error}");
+            } else {
+                tracing::error!("object graphs: {error}");
+            }
+            Self::default()
+        })
     }
 
     /// An index of `models`, whose keys may be in any of the forms [`model_key`] accepts.
-    pub fn from_models(models: impl IntoIterator<Item = (String, Vec<String>)>) -> Self {
-        Self {
-            models: models
-                .into_iter()
-                .map(|(model, projects)| (model_key(&model), projects))
-                .collect(),
+    ///
+    /// # Errors
+    /// Two keys name the same model once normalized.
+    pub fn from_models(
+        models: impl IntoIterator<Item = (String, Vec<String>)>,
+    ) -> Result<Self, IndexError> {
+        let mut keyed = HashMap::new();
+        for (model, projects) in models {
+            let key = model_key(&model);
+            if keyed.insert(key.clone(), projects).is_some() {
+                return Err(IndexError::DuplicateModel { model: key });
+            }
         }
+        Ok(Self { models: keyed })
+    }
+
+    /// The allow-listed graph project the model engages, if the model names one.
+    pub fn engaged_project(&self, model_path: &str) -> Option<&str> {
+        allowed_project(self.projects_of(model_path))
     }
 
     /// The graph projects the model names, in the NIF's order; empty for a model without one.
@@ -134,7 +162,8 @@ mod tests {
         let index = ModelGraphIndex::from_models([(
             "furniture/cryopod/cryopod02.nif".to_owned(),
             vec!["genericbehaviors/stagescycle/stagescycle.hkx".to_owned()],
-        )]);
+        )])
+        .unwrap();
 
         let projects = index.projects_of(&glb_key(r"Furniture\CryoPod\CryoPod02.nif"));
 
@@ -170,6 +199,44 @@ mod tests {
         assert!(matches!(
             ModelGraphIndex::parse(r#"{"version":2,"models":{}}"#, "index.json"),
             Err(IndexError::UnsupportedVersion { found: 2, .. })
+        ));
+    }
+
+    #[test]
+    fn a_model_engages_the_allow_listed_project_it_names_and_none_for_another() {
+        let index = ModelGraphIndex::from_models([
+            (
+                "furniture/cryopod/cryopod02.nif".to_owned(),
+                vec!["genericbehaviors/stagescycle/stagescycle.hkx".to_owned()],
+            ),
+            (
+                "furniture/cryopod/cryopod01.nif".to_owned(),
+                vec!["furniture/cryopod/cryopod01.hkx".to_owned()],
+            ),
+        ])
+        .unwrap();
+
+        assert_eq!(
+            index.engaged_project(&glb_key(r"Furniture\CryoPod\CryoPod02.nif")),
+            Some("genericbehaviors/stagescycle/stagescycle.hkx")
+        );
+        assert_eq!(
+            index.engaged_project("furniture/cryopod/cryopod01.nif"),
+            None
+        );
+        assert_eq!(index.engaged_project("props/crate.nif"), None);
+    }
+
+    #[test]
+    fn two_keys_that_name_one_model_are_an_error_not_an_overwrite() {
+        let result = ModelGraphIndex::from_models([
+            ("Furniture/Pod.nif".to_owned(), vec!["a.hkx".to_owned()]),
+            ("furniture\\pod.nif".to_owned(), vec!["b.hkx".to_owned()]),
+        ]);
+
+        assert!(matches!(
+            result,
+            Err(IndexError::DuplicateModel { model }) if model == "furniture/pod.nif"
         ));
     }
 }

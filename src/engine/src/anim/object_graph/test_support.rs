@@ -8,6 +8,7 @@ use serde_json::json;
 
 use super::model_index::ModelGraphIndex;
 use crate::anim::behavior::tests::{pod, skeleton};
+use crate::anim::clip::Clip;
 use crate::anim::gltf_import::AnimationAsset;
 use crate::anim::rig::AnimationRig;
 
@@ -16,18 +17,23 @@ pub(crate) const POD_MODEL: &str = "furniture/cryopod/cryopod02.nif";
 /// A model path as a placed reference carries it.
 pub(crate) const POD_MODEL_KEY: &str = r"meshes\Furniture\CryoPod\CryoPod02.glb";
 
-/// The rig of the pod model: the test skeleton and the sequences of the pod graph.
-pub(crate) fn pod_rig() -> Arc<AnimationRig> {
+/// A rig of the test skeleton whose sequences are clips.
+pub(crate) fn rig_of(clips: Vec<Clip>) -> Arc<AnimationRig> {
     Arc::new(
         AnimationRig::new(AnimationAsset {
             skeleton: skeleton(),
             anim_joints: vec![],
-            clips: pod::pod_sequences(),
+            clips,
             skins: vec![],
             warnings: vec![],
         })
         .unwrap(),
     )
+}
+
+/// The rig of the pod model: the test skeleton and the sequences of the pod graph.
+pub(crate) fn pod_rig() -> Arc<AnimationRig> {
+    rig_of(pod::pod_sequences())
 }
 
 /// Writes the pod graph as the installer's converted unit below `asset_root`, in the casing the
@@ -67,4 +73,5 @@ pub(crate) fn pod_index(projects: &[&str]) -> ModelGraphIndex {
             .map(|project| (*project).to_owned())
             .collect(),
     )])
+    .unwrap()
 }

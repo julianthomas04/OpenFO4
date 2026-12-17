@@ -2686,7 +2686,7 @@ impl State {
             ),
             walk_in_fired: None,
             walk_in_trace: WalkInTrace::from_env(),
-            animated_objects: AnimatedObjects::with_graphs(ObjectGraphs::open(
+            animated_objects: AnimatedObjects::with_graphs(ObjectGraphs::new(
                 asset_server.asset_location(),
             )),
             ragdoll_objects: RagdollObjects::default(),

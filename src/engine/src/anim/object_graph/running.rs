@@ -1,43 +1,10 @@
 //! One placed object's running behavior graph: events in, pose and event stream out.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
-use crate::anim::behavior::{
-    AnimOutput, BehaviorInstance, BoundClip, ClipSource, CompiledBehavior, VariableError,
-};
-use crate::anim::rig::AnimationRig;
+use super::rig_clips::RigClips;
+use crate::anim::behavior::{AnimOutput, BehaviorInstance, CompiledBehavior, VariableError};
 use crate::anim::skeleton::Trs;
-
-/// The clips of an object's model, found by sequence name the way the rig finds a clip by name:
-/// without regard to ASCII case.
-pub struct RigClips {
-    by_name: HashMap<String, BoundClip>,
-}
-
-impl RigClips {
-    pub fn new(rig: &AnimationRig) -> Self {
-        let mut by_name = HashMap::new();
-        for (index, clip) in rig.asset.clips.iter().enumerate() {
-            by_name
-                .entry(clip.name().to_ascii_lowercase())
-                .or_insert_with(|| BoundClip {
-                    clip: Arc::new(clip.clone()),
-                    binding: Arc::new(rig.binding(index).clone()),
-                    additive: None,
-                });
-        }
-        Self { by_name }
-    }
-}
-
-impl ClipSource for RigClips {
-    fn clip(&mut self, raw_animation_name: &str) -> Option<BoundClip> {
-        self.by_name
-            .get(&raw_animation_name.to_ascii_lowercase())
-            .cloned()
-    }
-}
 
 /// Why a running graph did not take an event.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -46,8 +13,6 @@ pub enum IgnoredEvent {
     UnknownEvent { event: String },
     #[error("the graph's state '{state}' has no transition on '{event}'")]
     NotAcceptedInState { state: String, event: String },
-    #[error("the graph failed: {reason}")]
-    GraphFailed { reason: String },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -69,10 +34,10 @@ pub struct ObjectGraph {
 }
 
 impl ObjectGraph {
-    /// A graph at its start state, its sequences taken from `rig`'s clips. `seed` fixes the
-    /// graph's random choices.
-    pub fn new(compiled: Arc<CompiledBehavior>, rig: &AnimationRig, seed: u64) -> Self {
-        let instance = BehaviorInstance::new(compiled, seed, &mut RigClips::new(rig));
+    /// A graph at its start state, its sequences taken from `clips`. `seed` fixes the graph's
+    /// random choices.
+    pub fn new(compiled: Arc<CompiledBehavior>, clips: &mut RigClips, seed: u64) -> Self {
+        let instance = BehaviorInstance::new(compiled, seed, clips);
         Self {
             instance,
             output: AnimOutput::default(),
@@ -135,13 +100,15 @@ impl ObjectGraph {
         })
     }
 
-    /// Whether the graph shows a still pose that only an event can change: every running clip
-    /// is a single-play clip that reached its end.
+    /// Whether the graph shows a still pose that only an event can change: no transition is
+    /// still blending and every running clip is a single-play clip that reached its end.
     pub fn is_settled(&self) -> bool {
-        self.instance
-            .active_clip_states()
-            .iter()
-            .all(|clip| clip.single_play_left.is_some_and(|left| left <= 0.0))
+        !self.instance.is_blending()
+            && self
+                .instance
+                .active_clip_states()
+                .iter()
+                .all(|clip| clip.single_play_left.is_some_and(|left| left <= 0.0))
     }
 
     /// What the graph raised since the last call, for scripts: first every graph event in the
@@ -172,12 +139,13 @@ impl ObjectGraph {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::anim::behavior::tests::pod::pod_graph;
-    use crate::anim::object_graph::test_support::pod_rig;
+    use crate::anim::behavior::tests::pod::{pod_graph, pod_sequences_lasting};
+    use crate::anim::behavior::tests::{Graph, held_clip, transition_with};
+    use crate::anim::clip::Cycle;
+    use crate::anim::object_graph::test_support::{pod_rig, rig_of};
 
-    fn running_pod() -> ObjectGraph {
-        let (graph, root) = pod_graph();
-        let compiled = Arc::new(
+    fn compiled(graph: &Graph, root: i32) -> Arc<CompiledBehavior> {
+        Arc::new(
             crate::anim::behavior::compile(
                 &graph.file(root),
                 None,
@@ -186,8 +154,16 @@ mod tests {
                 &mut crate::anim::behavior::tests::TestBehaviors::default(),
             )
             .unwrap(),
+        )
+    }
+
+    fn running_pod() -> ObjectGraph {
+        let (graph, root) = pod_graph();
+        let mut graph = ObjectGraph::new(
+            compiled(&graph, root),
+            &mut RigClips::new(&pod_rig(), "pod"),
+            1,
         );
-        let mut graph = ObjectGraph::new(compiled, &pod_rig(), 1);
         graph.tick(0.0).unwrap();
         graph.take_stream();
         graph
@@ -197,15 +173,139 @@ mod tests {
         graph.pose()[0].translation.x
     }
 
-    #[test]
-    fn sequences_are_found_by_name_without_regard_to_case() {
-        let mut clips = RigClips::new(&pod_rig());
-
-        assert_eq!(
-            clips.clip("sTaGe2tRaNsItIoN").unwrap().clip.name(),
-            "Stage2Transition"
+    /// Two single-play sequences that end within 0.1 s, with a one second blend from the first
+    /// to the second on Go.
+    fn blended_pair() -> ObjectGraph {
+        let mut graph = Graph::new("Blend.hkx");
+        let go = graph.event("Go");
+        let first = graph.sequence("FirstClip", "First");
+        let second = graph.sequence("SecondClip", "Second");
+        let blend = graph.blend_effect(1.0, "linear");
+        let from = graph.state(
+            "from",
+            0,
+            first,
+            vec![transition_with(go, 1, None, Some(blend), &[])],
         );
-        assert!(clips.clip("Stage3").is_none());
+        let to = graph.state("to", 1, second, vec![]);
+        let machine = graph.machine("M", &[from, to], 0, vec![]);
+        let rig = rig_of(vec![
+            held_clip("First", 0.1, 1.0, Cycle::Clamp, vec![]),
+            held_clip("Second", 0.1, 5.0, Cycle::Clamp, vec![]),
+        ]);
+        let mut graph = ObjectGraph::new(
+            compiled(&graph, machine),
+            &mut RigClips::new(&rig, "pair"),
+            1,
+        );
+        graph.tick(0.0).unwrap();
+        graph
+    }
+
+    #[test]
+    fn a_graph_is_not_settled_while_a_blend_between_two_finished_clips_runs() {
+        let mut graph = blended_pair();
+        graph.tick(0.2).unwrap();
+        assert!(graph.is_settled());
+
+        graph.send_event("Go").unwrap();
+        graph.tick(0.3).unwrap();
+        assert!(!graph.is_settled(), "30 % into the blend");
+        assert!(root_x(&graph) > 1.0 && root_x(&graph) < 5.0);
+
+        graph.tick(1.0).unwrap();
+        assert!(graph.is_settled());
+        assert!((root_x(&graph) - 5.0).abs() < 1e-4);
+    }
+
+    fn pod_with_real_durations() -> ObjectGraph {
+        let (graph, root) = pod_graph();
+        let rig = rig_of(pod_sequences_lasting(5.3333, 4.8333));
+        let mut graph =
+            ObjectGraph::new(compiled(&graph, root), &mut RigClips::new(&rig, "pod"), 1);
+        graph.tick(0.0).unwrap();
+        graph.take_stream();
+        graph
+    }
+
+    fn completions(graph: &mut ObjectGraph) -> usize {
+        graph
+            .take_stream()
+            .iter()
+            .filter(|name| *name == "TransitionComplete")
+            .count()
+    }
+
+    /// Plays seconds in steps equal ticks and counts the completions they raised.
+    fn play(graph: &mut ObjectGraph, seconds: f32, steps: u32) -> usize {
+        (0..steps)
+            .map(|_| {
+                graph.tick(seconds / steps as f32).unwrap();
+                completions(graph)
+            })
+            .sum()
+    }
+
+    /// Time that has passed when a frame ends is never the clip's length to the last bit; a
+    /// hundredth of a second more stands for that.
+    const FRAME_SLACK: f32 = 0.01;
+
+    #[test]
+    fn a_single_tick_of_exactly_the_clip_length_completes_it_once() {
+        let mut graph = pod_with_real_durations();
+        graph.send_event("Stage2").unwrap();
+        graph.take_stream();
+
+        assert_eq!(play(&mut graph, 5.3333, 1), 1);
+        assert_eq!(graph.state_path(), "stage2State");
+    }
+
+    #[test]
+    fn the_pod_opens_closes_and_opens_again_with_one_completion_each_whatever_the_tick_size() {
+        for steps in [1, 7, 320] {
+            let mut graph = pod_with_real_durations();
+
+            let opening = graph.send_event("Stage2").unwrap();
+            assert!(matches!(
+                opening,
+                EventReply::Accepted { time_left: Some(left) } if (left - 5.3333).abs() < 1e-4
+            ));
+            assert!(matches!(
+                graph.send_event("Stage2").unwrap(),
+                EventReply::Ignored(IgnoredEvent::NotAcceptedInState { .. })
+            ));
+            graph.take_stream();
+            assert_eq!(
+                play(&mut graph, 5.3333 + FRAME_SLACK, steps),
+                1,
+                "{steps} steps"
+            );
+            assert_eq!(graph.state_path(), "stage2State");
+            assert_eq!(play(&mut graph, 3.0, steps), 0);
+            assert!(matches!(
+                graph.send_event("Stage2").unwrap(),
+                EventReply::Ignored(IgnoredEvent::NotAcceptedInState { .. })
+            ));
+
+            let closing = graph.send_event("Stage1").unwrap();
+            assert!(matches!(
+                closing,
+                EventReply::Accepted { time_left: Some(left) } if (left - 4.8333).abs() < 1e-4
+            ));
+            assert_eq!(graph.state_path(), "stage1Transition");
+            graph.take_stream();
+            assert_eq!(
+                play(&mut graph, 4.8333 + FRAME_SLACK, steps),
+                1,
+                "{steps} steps"
+            );
+            assert_eq!(graph.state_path(), "stage1State");
+
+            assert!(matches!(
+                graph.send_event("Stage2").unwrap(),
+                EventReply::Accepted { .. }
+            ));
+        }
     }
 
     #[test]

@@ -4,8 +4,8 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 
-use super::allow_list::allowed_project;
-use super::model_index::{IndexError, ModelGraphIndex, model_key};
+use super::model_index::model_key;
+use super::rig_clips::RigClips;
 use super::running::ObjectGraph;
 use crate::anim::behavior::{CompileError, CompiledBehavior, compile};
 use crate::anim::rig::AnimationRig;
@@ -100,14 +100,21 @@ fn compile_project(
     Ok(compiled)
 }
 
-/// The graph of `key` (project, model), or `None` after reporting why it cannot be loaded.
-fn load_reporting(
-    asset_root: &str,
-    key: &(String, String),
-    rig: &AnimationRig,
-) -> Option<Arc<CompiledBehavior>> {
+/// What the objects of one model share: the compiled graph and the model's sequences.
+#[derive(Clone)]
+struct Shared {
+    compiled: Arc<CompiledBehavior>,
+    clips: RigClips,
+}
+
+/// The graph of `key` (project, model) with the model's clips, or `None` after reporting why the
+/// graph cannot be loaded.
+fn load_reporting(asset_root: &str, key: &(String, String), rig: &AnimationRig) -> Option<Shared> {
     match compile_project(asset_root, &key.0, rig) {
-        Ok(compiled) => Some(Arc::new(compiled)),
+        Ok(compiled) => Some(Shared {
+            compiled: Arc::new(compiled),
+            clips: RigClips::new(rig, &key.1),
+        }),
         Err(error) => {
             tracing::error!(
                 "object graphs: {} cannot run {}: {error}; it plays its clips by name",
@@ -119,18 +126,13 @@ fn load_reporting(
     }
 }
 
-struct Source {
-    asset_root: String,
-    index: ModelGraphIndex,
-}
-
-/// The objects' graph engagement: reads the install's index once, applies the allow-list and
-/// compiles each graph once per model.
+/// The objects' graph engagement: compiles each graph once per model and hands every object of
+/// the model its own running instance over the shared graph and clips.
 #[derive(Default)]
 pub struct ObjectGraphs {
-    source: Option<Source>,
+    asset_root: Option<String>,
     /// By project and model key; a graph that failed to load is remembered as `None`.
-    compiled: HashMap<(String, String), Option<Arc<CompiledBehavior>>>,
+    shared: HashMap<(String, String), Option<Shared>>,
 }
 
 impl ObjectGraphs {
@@ -139,103 +141,73 @@ impl ObjectGraphs {
         Self::default()
     }
 
-    /// Reads the index below `asset_root`. An index that is missing or unusable disables the
-    /// engagement and is reported; every object then plays its clips by name, as before.
-    pub fn open(asset_root: &str) -> Self {
-        match ModelGraphIndex::load(asset_root) {
-            Ok(index) => Self::with_index(asset_root, index),
-            Err(error @ IndexError::Missing { .. }) => {
-                tracing::warn!("object graphs: {error}; objects play their clips by name");
-                Self::disabled()
-            }
-            Err(error) => {
-                tracing::error!("object graphs: {error}; objects play their clips by name");
-                Self::disabled()
-            }
-        }
-    }
-
-    pub fn with_index(asset_root: &str, index: ModelGraphIndex) -> Self {
+    /// Graphs are read from the converted units below `asset_root`.
+    pub fn new(asset_root: &str) -> Self {
         Self {
-            source: Some(Source {
-                asset_root: asset_root.to_owned(),
-                index,
-            }),
-            compiled: HashMap::new(),
+            asset_root: Some(asset_root.to_owned()),
+            shared: HashMap::new(),
         }
     }
 
-    /// The running graph for an object of the model `model_path`, or `None` when the model names
-    /// no allow-listed graph or the graph cannot be loaded (reported once; the object then keeps
-    /// the clip-by-name path). `seed_key` seeds the graph's random choices.
+    /// The running graph of `project` (an index path, chosen by the allow-list) for an object of
+    /// the model `model_path`, or `None` when the graph cannot be loaded (reported once; the
+    /// object then keeps the clip-by-name path). `seed_key` seeds the graph's random choices.
     pub fn engage(
         &mut self,
+        project: &str,
         model_path: &str,
         rig: &AnimationRig,
         seed_key: &str,
     ) -> Option<ObjectGraph> {
-        let source = self.source.as_ref()?;
-        let project = allowed_project(source.index.projects_of(model_path))?.to_owned();
-        let key = (project, model_key(model_path));
-        let compiled = if let Some(cached) = self.compiled.get(&key) {
+        let asset_root = self.asset_root.as_deref()?;
+        let key = (project.to_owned(), model_key(model_path));
+        let shared = if let Some(cached) = self.shared.get(&key) {
             cached.clone()
         } else {
-            let loaded = load_reporting(&source.asset_root, &key, rig);
-            self.compiled.insert(key, loaded.clone());
+            let loaded = load_reporting(asset_root, &key, rig);
+            self.shared.insert(key, loaded.clone());
             loaded
         }?;
         let seed = xxhash_rust::xxh3::xxh3_64(seed_key.as_bytes());
-        Some(ObjectGraph::new(compiled, rig, seed))
+        Some(ObjectGraph::new(
+            shared.compiled,
+            &mut shared.clips.clone(),
+            seed,
+        ))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::anim::behavior::ClipSource;
     use crate::anim::object_graph::test_support::{
-        POD_MODEL_KEY, POD_PROJECT, pod_index, pod_rig, write_pod_unit,
+        POD_MODEL_KEY, POD_PROJECT, pod_rig, write_pod_unit,
     };
 
-    fn graphs_over(projects: &[&str]) -> (tempfile::TempDir, ObjectGraphs) {
+    fn graphs_over_pod_unit() -> (tempfile::TempDir, ObjectGraphs) {
         let root = tempfile::tempdir().unwrap();
         write_pod_unit(root.path());
-        let graphs = ObjectGraphs::with_index(root.path().to_str().unwrap(), pod_index(projects));
+        let graphs = ObjectGraphs::new(root.path().to_str().unwrap());
         (root, graphs)
     }
 
     #[test]
-    fn a_model_naming_an_allowed_graph_runs_it_from_the_converted_unit_whatever_the_folders_casing()
-    {
-        let (_root, mut graphs) = graphs_over(&[POD_PROJECT]);
+    fn a_graph_runs_from_the_converted_unit_whatever_the_folders_casing() {
+        let (_root, mut graphs) = graphs_over_pod_unit();
 
-        let graph = graphs.engage(POD_MODEL_KEY, &pod_rig(), "ref").unwrap();
+        let graph = graphs
+            .engage(POD_PROJECT, POD_MODEL_KEY, &pod_rig(), "ref")
+            .unwrap();
 
         assert!(graph.graph_name().ends_with("Behavior.hkx"));
-    }
-
-    #[test]
-    fn a_model_whose_graph_is_not_allowed_runs_none_although_the_index_names_it() {
-        let (_root, mut graphs) = graphs_over(&["furniture/cryopod/cryopod01.hkx"]);
-
-        assert!(graphs.engage(POD_MODEL_KEY, &pod_rig(), "ref").is_none());
-    }
-
-    #[test]
-    fn a_model_the_index_does_not_list_runs_no_graph() {
-        let (_root, mut graphs) = graphs_over(&[POD_PROJECT]);
-
-        assert!(
-            graphs
-                .engage(r"meshes\Props\Crate.glb", &pod_rig(), "ref")
-                .is_none()
-        );
     }
 
     #[test]
     fn disabled_graphs_engage_nothing() {
         assert!(
             ObjectGraphs::disabled()
-                .engage(POD_MODEL_KEY, &pod_rig(), "ref")
+                .engage(POD_PROJECT, POD_MODEL_KEY, &pod_rig(), "ref")
                 .is_none()
         );
     }
@@ -243,29 +215,31 @@ mod tests {
     #[test]
     fn a_missing_or_unusable_unit_leaves_the_object_on_its_clips_and_is_not_retried() {
         let root = tempfile::tempdir().unwrap();
-        let mut graphs =
-            ObjectGraphs::with_index(root.path().to_str().unwrap(), pod_index(&[POD_PROJECT]));
+        let mut graphs = ObjectGraphs::new(root.path().to_str().unwrap());
 
-        assert!(graphs.engage(POD_MODEL_KEY, &pod_rig(), "a").is_none());
+        assert!(
+            graphs
+                .engage(POD_PROJECT, POD_MODEL_KEY, &pod_rig(), "a")
+                .is_none()
+        );
         write_pod_unit(root.path());
-        assert!(graphs.engage(POD_MODEL_KEY, &pod_rig(), "b").is_none());
-    }
-
-    #[test]
-    fn open_without_an_index_engages_nothing() {
-        let root = tempfile::tempdir().unwrap();
-
-        let mut graphs = ObjectGraphs::open(root.path().to_str().unwrap());
-
-        assert!(graphs.engage(POD_MODEL_KEY, &pod_rig(), "ref").is_none());
+        assert!(
+            graphs
+                .engage(POD_PROJECT, POD_MODEL_KEY, &pod_rig(), "b")
+                .is_none()
+        );
     }
 
     #[test]
     fn two_objects_of_one_model_share_the_compiled_graph_and_keep_their_own_state() {
-        let (_root, mut graphs) = graphs_over(&[POD_PROJECT]);
+        let (_root, mut graphs) = graphs_over_pod_unit();
         let rig = pod_rig();
-        let mut first = graphs.engage(POD_MODEL_KEY, &rig, "one").unwrap();
-        let mut second = graphs.engage(POD_MODEL_KEY, &rig, "two").unwrap();
+        let mut first = graphs
+            .engage(POD_PROJECT, POD_MODEL_KEY, &rig, "one")
+            .unwrap();
+        let mut second = graphs
+            .engage(POD_PROJECT, POD_MODEL_KEY, &rig, "two")
+            .unwrap();
         first.tick(0.0).unwrap();
         second.tick(0.0).unwrap();
 
@@ -277,5 +251,26 @@ mod tests {
             first.instance().behavior(),
             second.instance().behavior()
         ));
+    }
+
+    #[test]
+    fn the_objects_of_one_model_bind_the_same_clips_instead_of_copying_them_each() {
+        let (_root, mut graphs) = graphs_over_pod_unit();
+        let rig = pod_rig();
+        graphs
+            .engage(POD_PROJECT, POD_MODEL_KEY, &rig, "one")
+            .unwrap();
+        let held_by = |graphs: &ObjectGraphs| {
+            let shared = graphs.shared.values().next().unwrap().as_ref().unwrap();
+            Arc::strong_count(&shared.clips.clone().clip("Stage1").unwrap().clip)
+        };
+        let after_one = held_by(&graphs);
+
+        let _second = graphs
+            .engage(POD_PROJECT, POD_MODEL_KEY, &rig, "two")
+            .unwrap();
+
+        assert_eq!(graphs.shared.len(), 1);
+        assert_eq!(held_by(&graphs), after_one + 1);
     }
 }

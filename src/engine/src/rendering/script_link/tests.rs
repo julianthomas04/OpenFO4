@@ -5861,6 +5861,7 @@ mod alias_activation {
             rig: model.rig,
             activatable: true,
             kind: ActivatorKind::Other,
+            graph_project: None,
         })]);
         objects
     }

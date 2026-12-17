@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use glam::{Mat3, Mat4, Vec3};
 use tracing::{debug, error, info, info_span, warn};
 
+use crate::anim::object_graph::model_index::ModelGraphIndex;
 use crate::anim::{AnimationRig, JointIndex};
 use crate::assets::AssetServer;
 use crate::assets::db::DbClient;
@@ -5022,6 +5023,8 @@ struct WorkerShared {
     /// collision". The bulky shapes are read lazily from the loose sidecar only
     /// when a cold `.colbin` miss forces a bake.
     collision_manifest: HashMap<String, CollisionMeta>,
+    /// Which models run a behavior graph; their placements are admitted as runtime objects.
+    graph_index: ModelGraphIndex,
     /// Which collision layers never touch the player; static sidecar shapes on
     /// those layers are left out of the bake.
     player_layers: PlayerCollisionLayers,
@@ -5208,6 +5211,7 @@ impl WorkerShared {
             grass_models: GrassModelCache::new(asset_root),
             asset_root: asset_root.to_string(),
             collision_manifest,
+            graph_index: ModelGraphIndex::load_or_report(asset_root),
             player_layers: player_layers.clone(),
             resident_textures,
             texture_policy,
@@ -5762,11 +5766,15 @@ struct InteractablePlacement<'a> {
 fn animated_refs(
     interactables: Vec<InteractablePlacement<'_>>,
     resolved: &HashMap<String, Arc<PreparedModel>>,
+    graph_index: &ModelGraphIndex,
 ) -> Vec<AnimatedRefr> {
     interactables
         .into_iter()
         .filter_map(|placement| {
             let rig = animation_rig_of(resolved.get(&placement.mesh_path)?)?;
+            let graph_project = graph_index
+                .engaged_project(&placement.mesh_path)
+                .map(str::to_owned);
             Some(AnimatedRefr {
                 entity: refr_entity_id(placement.form_key),
                 model_path: placement.mesh_path,
@@ -5775,6 +5783,7 @@ fn animated_refs(
                 rig: Arc::clone(rig),
                 activatable: placement.activatable,
                 kind: placement.kind,
+                graph_project,
             })
         })
         .filter(AnimatedRefr::is_runtime_object)
@@ -6807,7 +6816,7 @@ fn assemble_cell_payload<'a>(
         if swapped_groups > 0 {
             debug!("cell ({gx},{gy}): {swapped_groups} mesh groups material-swapped");
         }
-        result.animated_refs = animated_refs(interactables, &resolved);
+        result.animated_refs = animated_refs(interactables, &resolved, &shared.graph_index);
     }
 
     // Pre-read the mips of every texture the cell will acquire at
@@ -7805,6 +7814,93 @@ mod tests {
     use crate::sim::pipboy::character::STARTING_LEVEL;
 
     const ROLLS_PER_LIST: u64 = 64;
+
+    /// A model whose only part is animated by a rig with one clamped clip, so that placed
+    /// objects of it neither loop nor (unless told) respond to activation.
+    fn clamped_animated_model() -> Arc<PreparedModel> {
+        use crate::anim::{AnimationAsset, Clip, Cycle, Interpolation, Keys, NodeTrack, Skeleton};
+        let skeleton = Skeleton::new(
+            vec!["node".to_owned()],
+            vec![None],
+            vec![crate::anim::Trs::IDENTITY],
+        )
+        .unwrap();
+        let track = NodeTrack {
+            node_name: "node".to_owned(),
+            translation: Some(
+                Keys::new(vec![0.0], vec![Vec3::ZERO], Interpolation::Linear).unwrap(),
+            ),
+            rotation: None,
+            scale: None,
+        };
+        let clip = Clip::new("Swing".to_owned(), 1.0, Cycle::Clamp, vec![track], vec![]).unwrap();
+        let rig = Arc::new(
+            AnimationRig::new(AnimationAsset {
+                skeleton,
+                anim_joints: vec![],
+                clips: vec![clip],
+                skins: vec![],
+                warnings: vec![],
+            })
+            .unwrap(),
+        );
+        let mesh = CpuMesh {
+            vertices: Vec::new(),
+            topology: crate::assets::types::mesh::Topology::Triangles,
+            indices: Vec::new(),
+            texture_path: None,
+            vertex_colors: None,
+            effect: None,
+            refraction: None,
+        };
+        let material = SubMeshMaterial::parse(None);
+        Arc::new(PreparedModel::of_submeshes(vec![PreparedSubMesh {
+            mega_key: "pod#0".into(),
+            mesh,
+            local_aabb: None,
+            world_per_uv: demand::NO_UV_DENSITY,
+            material,
+            anim: Some(PartAnim {
+                rig,
+                joint: 0,
+                rest_in_model: Mat4::IDENTITY,
+            }),
+            route: ShapeRoute::Object,
+        }]))
+    }
+
+    fn placement(mesh_path: &str) -> InteractablePlacement<'static> {
+        InteractablePlacement {
+            mesh_path: mesh_path.to_owned(),
+            form_key: "000001:Test.esm",
+            transform: Mat4::IDENTITY,
+            activatable: false,
+            kind: ActivatorKind::Other,
+        }
+    }
+
+    #[test]
+    fn a_placement_whose_model_engages_a_graph_is_admitted_without_activation_or_a_loop() {
+        let pod = r"meshes\Furniture\CryoPod\CryoPod02.glb";
+        let other = r"meshes\Props\Crate.glb";
+        let resolved = HashMap::from([
+            (pod.to_owned(), clamped_animated_model()),
+            (other.to_owned(), clamped_animated_model()),
+        ]);
+        let index = ModelGraphIndex::from_models([(
+            "furniture/cryopod/cryopod02.nif".to_owned(),
+            vec!["genericbehaviors/stagescycle/stagescycle.hkx".to_owned()],
+        )])
+        .unwrap();
+
+        let refs = animated_refs(vec![placement(pod), placement(other)], &resolved, &index);
+
+        assert_eq!(refs.len(), 1, "the crate neither loops nor activates");
+        assert_eq!(
+            refs[0].graph_project.as_deref(),
+            Some("genericbehaviors/stagescycle/stagescycle.hkx")
+        );
+    }
 
     #[test]
     fn a_dropped_stack_is_built_with_the_rotation_its_placement_assumed() {
