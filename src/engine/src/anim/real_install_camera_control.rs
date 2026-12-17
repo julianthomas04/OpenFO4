@@ -15,7 +15,8 @@ use crate::sim::test_world::{SPAWN_AT, spawned_at};
 use crate::sim::{FIXED_DT, SimCommand, SimWorld};
 
 const HUNTING_RIFLE: &str = "04F46A:Fallout4.esm";
-const SPRINT_STATE: &str = "Sprint";
+/// The sprint state of the armed graphs and of the unarmed one.
+const SPRINT_STATES: [&str; 2] = ["Sprint", "MTSprintState"];
 const CHANNEL_JOINT: &str = "Camera Control";
 /// Clip values of the channel while sprinting, read from the clips (`Pistol/WPNSprint` 0.9514,
 /// `HuntingRifle/WPNSprint` 0.9518).
@@ -86,7 +87,9 @@ fn hold(
         samples.push(Sample {
             time,
             channel: channel.read(sim),
-            sprint_state: state_names(sim).iter().any(|state| state == SPRINT_STATE),
+            sprint_state: state_names(sim)
+                .iter()
+                .any(|state| SPRINT_STATES.contains(&state.as_str())),
         });
     }
 }
@@ -180,7 +183,7 @@ fn the_sprint_channel_of_each_weapon_holds_the_clips_value_while_the_graph_sprin
         report(what, &samples, pressed, released);
         assert!(
             samples.iter().any(|sample| sample.sprint_state),
-            "{what}: the graph never entered {SPRINT_STATE}"
+            "{what}: the graph never entered a sprint state {SPRINT_STATES:?}"
         );
         if expected.is_finite() {
             let held = held_value(&samples, released - 0.5, released);
