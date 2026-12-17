@@ -200,8 +200,8 @@ fn channel_gain(model: &SoundOutputModel, placement: SourcePlacement) -> Result<
     };
     let (left, right) = (share(LEFT_SPEAKER)?, share(RIGHT_SPEAKER)?);
     if left == 0 && right == 0 {
-        let center = share(CENTER_SPEAKER).unwrap_or(0);
-        return Ok(center as f32 / PERCENT * CENTER_FOLD_DOWN_GAIN);
+        let center = checked_share(model, share(CENTER_SPEAKER).unwrap_or(0))?;
+        return Ok(center * CENTER_FOLD_DOWN_GAIN);
     }
     if left != right {
         return Err(MixError::UnequalChannelShares {
@@ -210,13 +210,17 @@ fn channel_gain(model: &SoundOutputModel, placement: SourcePlacement) -> Result<
             right,
         });
     }
-    if left < 0 {
+    checked_share(model, left)
+}
+
+fn checked_share(model: &SoundOutputModel, percent: i32) -> Result<f32, MixError> {
+    if percent < 0 {
         return Err(MixError::NegativeChannelShare {
             model: model.form_key.clone(),
-            percent: left,
+            percent,
         });
     }
-    Ok(left as f32 / PERCENT)
+    Ok(percent as f32 / PERCENT)
 }
 
 fn listener_position_gain() -> f32 {
@@ -435,6 +439,52 @@ mod tests {
             );
             assert_close(mix(&descriptor(), &center_only).gain_db, expected);
         }
+    }
+
+    #[test]
+    fn a_model_without_any_share_is_silent() {
+        let silent = model(0.0, vec![channel("L", 0), channel("R", 0), channel("C", 0)]);
+        assert_eq!(mix(&descriptor(), &silent).gain_db, f32::NEG_INFINITY);
+    }
+
+    #[test]
+    fn a_negative_center_share_is_an_error() {
+        let negative = model(
+            0.0,
+            vec![channel("L", 0), channel("R", 0), channel("C", -50)],
+        );
+        let result = draw(
+            &descriptor(),
+            &negative,
+            &unity_categories(),
+            &[MIDDLE, MIDDLE],
+        );
+        assert!(matches!(
+            result,
+            Err(MixError::NegativeChannelShare { percent: -50, .. })
+        ));
+    }
+
+    #[test]
+    fn a_center_does_not_make_up_for_one_missing_side() {
+        let one_sided = model(
+            0.0,
+            vec![channel("L", 0), channel("R", 100), channel("C", 100)],
+        );
+        let result = draw(
+            &descriptor(),
+            &one_sided,
+            &unity_categories(),
+            &[MIDDLE, MIDDLE],
+        );
+        assert!(matches!(
+            result,
+            Err(MixError::UnequalChannelShares {
+                left: 0,
+                right: 100,
+                ..
+            })
+        ));
     }
 
     #[test]
