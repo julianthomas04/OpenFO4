@@ -1385,6 +1385,39 @@ mod tests {
         assert_eq!(marker_names_taken_from(&mut objects), ["mark"]);
     }
 
+    #[test]
+    fn a_played_clip_finds_its_marker_whatever_blanks_the_model_puts_around_it() {
+        let rig = rig_with_markers(&[("Play", Cycle::Clamp)], &[(0.5, " TransitionComplete ")]);
+        let mut objects = AnimatedObjects::default();
+        objects.apply_events(vec![placed("d", &rig, true)]);
+
+        let played = objects.play_named(refr_entity_id("d"), "Play").unwrap();
+
+        assert!(played.has_marker("TransitionComplete"));
+    }
+
+    #[test]
+    fn an_activation_during_a_script_clip_on_an_open_object_settles_only_the_close() {
+        let rig = rig(&[("Open", Cycle::Clamp), ("Idle", Cycle::Clamp)]);
+        let mut objects = AnimatedObjects::default();
+        objects.apply_events(vec![placed("d", &rig, true)]);
+        let entity = refr_entity_id("d");
+        objects.toggle(entity, None).unwrap();
+        tick_for(&mut objects, 15);
+        objects.take_settled();
+        objects.play_named(entity, "Idle").unwrap();
+        tick_for(&mut objects, 3);
+
+        objects.toggle(entity, None).unwrap();
+        tick_for(&mut objects, 15);
+
+        let states: Vec<_> = objects
+            .take_settled()
+            .into_iter()
+            .map(|s| s.state)
+            .collect();
+        assert_eq!(states, [DoorState::Closed]);
+    }
     fn two_objects_that_passed_a_marker() -> AnimatedObjects {
         let rig = rig_with_markers(&[("Open", Cycle::Clamp)], &[(0.5, "mark")]);
         let mut objects = AnimatedObjects::default();

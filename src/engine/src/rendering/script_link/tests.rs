@@ -5737,6 +5737,16 @@ mod animation_wait {
         assert_eq!(run(&mut link), [message("True")]);
     }
 
+    #[test]
+    fn a_wait_ends_with_false_when_the_clip_and_its_slack_have_passed_to_the_instant() {
+        let (mut link, _, token) = waiting();
+        link.animation_wait_started(token, Ok(2.0));
+
+        assert_eq!(
+            link.tick_with_budget(3.0, &mut InstructionBudget::new(100_000)),
+            [message("False")]
+        );
+    }
     fn token_of(actions: Vec<EngineAction>) -> LatentToken {
         actions
             .into_iter()
