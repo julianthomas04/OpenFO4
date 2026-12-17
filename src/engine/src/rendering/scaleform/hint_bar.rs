@@ -41,14 +41,17 @@ const MOVIE: &str = "ButtonBarMenu";
 /// shifted by exactly one screen pixel right and down, black, at alpha `clamp(K * coverage)` with
 /// K 4.8 (5 to 8 per half), no blur, so any partly covered pixel is fully black, and over it
 /// the neighbouring glyph pixel bleeds in at 0.075 (fits 0.076 to 0.10). Fractional offsets,
-/// blurs and Flash drop shadow fit 2 to 4 times worse. Stacked black copies saturate like the clamp:
-/// `n` of them leave `1 - (1 - c)^n` over a pixel covered `c`, 0.93 at the 0.36 of the
-/// smallest partial pixel measured with `n` 6.
+/// blurs and Flash drop shadow fit 2 to 4 times worse. The black is six stacked copies, each at an
+/// alpha that adds up to the text's, standing in for the clamp, which egui cannot draw. The count
+/// is not derived from egui's text coverage curve (its default alpha is not linear in coverage); it
+/// is what the engine's capture wp33 matched on screen: fit 0.039 against the vanilla held-out
+/// 0.061 and 0.088 and a noise floor of 0.03 to 0.04 (note, section "On screen").
 const HINT_SHADOW: PixelShadow = PixelShadow {
     shift_px: 1.0,
     black_copies: 6,
     bleed_share: 0.075,
 };
+
 struct HintBarKeys {
     stage: StageKey,
     bar: PlacementKey,
@@ -750,9 +753,15 @@ mod tests {
     }
 
     #[test]
-    fn a_pixel_a_third_covered_is_nearly_black_under_the_stacked_copies() {
-        let black = 1.0 - (1.0_f32 - 0.36).powi(HINT_SHADOW.black_copies as i32);
-        assert!(black >= 0.9, "{black}");
+    fn the_hint_shadow_is_the_measured_one() {
+        assert_eq!(
+            HINT_SHADOW,
+            PixelShadow {
+                shift_px: 1.0,
+                black_copies: 6,
+                bleed_share: 0.075,
+            }
+        );
     }
 
     #[test]
