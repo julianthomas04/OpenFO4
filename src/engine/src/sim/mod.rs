@@ -770,7 +770,6 @@ impl SimWorld {
             animation.observe_look(self.input.yaw, self.input.pitch, frame_dt);
         }
         if self.world_paused() {
-            self.accumulator = 0.0;
             self.steps_last_tick = 0;
             self.animate_player_while_paused(frame_dt);
             return;

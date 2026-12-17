@@ -526,10 +526,11 @@ impl SimWorld {
             })
     }
 
-    /// The world stands still while the Pip-Boy is up and still wanted; closing it lets the world
-    /// run again at once, while the arm lowers it.
+    /// The world stands still from the moment an open is accepted, while the arm still raises the
+    /// Pip-Boy (vanilla stops it with the Tab release, not at the end of the raise), until the close
+    /// is accepted; it runs again while the arm lowers the Pip-Boy.
     pub(super) fn world_paused(&self) -> bool {
-        self.pipboy.open && self.pipboy_presence() == PipBoyPresence::Up
+        self.pipboy.open
     }
 
     /// Names of the dominant active states of the player's graph, from the root down.
@@ -811,25 +812,59 @@ mod tests {
     }
 
     #[test]
-    fn the_world_runs_while_the_pipboy_is_raised_and_pauses_once_it_is_up() {
+    fn the_world_pauses_when_the_open_is_accepted_and_the_arm_keeps_raising() {
         let mut sim = animated_player();
         sim.apply(SimCommand::PipBoy(PipBoyAction::Open));
-        assert_eq!(sim.world_dt(0.1), 0.1, "world time passes during the raise");
+        assert_eq!(sim.world_dt(0.1), 0.0, "no world time from the open on");
         sim.tick(FIXED_DT);
         assert_eq!(sim.pipboy_presence(), PipBoyPresence::Raising);
-        assert_eq!(
-            sim.stats().steps_last_tick,
-            1,
-            "the world steps during the raise"
-        );
+        assert_eq!(sim.stats().steps_last_tick, 0, "the world is paused");
 
         assert_eq!(frames(&mut sim, 1.0), [ActorEvent::PipboyRaised]);
         assert_eq!(sim.pipboy_presence(), PipBoyPresence::Up);
-        let before = position(&sim);
-        sim.tick(FIXED_DT);
-        assert_eq!(sim.stats().steps_last_tick, 0, "the world is paused");
+        assert_eq!(sim.stats().steps_last_tick, 0, "the world stays paused");
         assert_eq!(sim.world_dt(0.1), 0.0);
-        assert_eq!(position(&sim), before);
+    }
+
+    /// A player in the air after a jump, with no key held.
+    fn jumping_player() -> SimWorld {
+        let mut sim = animated_player();
+        let ground = position(&sim).y;
+        hold(
+            &mut sim,
+            PlayerInput {
+                jump: true,
+                ..PlayerInput::default()
+            },
+        );
+        while position(&sim).y < ground + 0.3 {
+            sim.tick(FIXED_DT);
+        }
+        hold(&mut sim, PlayerInput::default());
+        assert!(!sim.player.grounded);
+        sim
+    }
+
+    #[test]
+    fn a_jump_into_the_open_stays_in_the_air_and_goes_on_unchanged_after_the_close() {
+        let mut sim = jumping_player();
+        let mut undisturbed = jumping_player();
+
+        sim.apply(SimCommand::PipBoy(PipBoyAction::Open));
+        let (position_at_open, velocity_at_open) = (position(&sim), sim.player.vertical_vel);
+        frames(&mut sim, 2.0);
+        assert_eq!(sim.pipboy_presence(), PipBoyPresence::Up);
+        assert_eq!(position(&sim), position_at_open, "the player hangs");
+        assert_eq!(sim.player.vertical_vel, velocity_at_open);
+        assert!(!sim.player.grounded);
+
+        sim.apply(SimCommand::PipBoy(PipBoyAction::Close));
+        for _ in 0..20 {
+            sim.tick(FIXED_DT);
+            undisturbed.tick(FIXED_DT);
+        }
+        assert_eq!(position(&sim), position(&undisturbed));
+        assert_eq!(sim.player.vertical_vel, undisturbed.player.vertical_vel);
     }
 
     #[test]

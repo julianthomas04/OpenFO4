@@ -1,7 +1,7 @@
 //! Where the Pip-Boy is: down at the player's side, raised to the face, or on its way.
 
-/// Where the Pip-Boy is. The world pauses only while it is up; it keeps running while the arm
-/// raises and lowers it.
+/// Where the Pip-Boy is. The world pauses while the Pip-Boy is open, from the accepted open on,
+/// whatever the arm's progress; the arm, camera and menu keep running meanwhile.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum PipBoyPresence {
     #[default]
