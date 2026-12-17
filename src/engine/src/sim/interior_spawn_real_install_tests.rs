@@ -74,3 +74,104 @@ fn assert_rifle_stays(spawn: [f32; 3]) {
         }
     }
 }
+
+const WALK_START_DISTANCE: f32 = 80.0;
+const WALK_SECONDS: u32 = 4;
+const COMPARISON_PROPS: usize = 3;
+const COMPARISON_RADIUS: f32 = 60.0;
+
+/// Placements of dynamic, mass-bearing props near `rifle`, nearest first, that are no weapon part.
+fn nearby_props(
+    batch: &crate::sim::collision::CellColliderBatch,
+    rifle: Vec3,
+) -> Vec<(String, Vec3)> {
+    let mut props: Vec<(String, Vec3)> = batch
+        .objects
+        .iter()
+        .filter(|group| group.dynamic && group.ragdoll_sidecar.is_none())
+        .flat_map(|group| &group.placements)
+        .filter(|placement| placement.part_local.is_none())
+        .filter_map(|placement| Some((placement.ref_key.clone()?, placement.translation)))
+        .filter(|(_, at)| at.distance(rifle) < COMPARISON_RADIUS && at.distance(rifle) > 0.5)
+        .collect();
+    props.sort_by(|a, b| a.1.distance(rifle).total_cmp(&b.1.distance(rifle)));
+    props.dedup_by(|a, b| a.0 == b.0);
+    props.truncate(COMPARISON_PROPS);
+    props
+}
+
+/// Walks the player from `WALK_START_DISTANCE` Bethesda units west of `target` straight at it and
+/// returns how far the body of `ref_key` ended from where it was placed.
+fn walk_into(ref_key: &str, target: Vec3, approach: Vec3) -> (f32, f32) {
+    let (batch, baked) = interior_collision(SANDY_COVES_HOME);
+    let mut sim = SimWorld::new(
+        PlayerMovement::default(),
+        EyeHeights::default(),
+        WorldClock::fixture(),
+    );
+    sim.apply(SimCommand::SetInteriorMode(true));
+    sim.apply(SimCommand::AddCellColliders {
+        grid: (0, 0),
+        batch,
+        baked: Some(baked),
+    });
+    sim.apply(SimCommand::SetPhysicsCenter {
+        grid: (0, 0),
+        radius: 1,
+    });
+    let target_beth = bethesda_space::position_from_engine(target);
+    let spawn_beth = target_beth - approach * WALK_START_DISTANCE + Vec3::Z * 2.0;
+    let spawn = bethesda_space::position_to_engine(spawn_beth.x, spawn_beth.y, spawn_beth.z);
+    sim.apply(SimCommand::SpawnPlayer { pos: spawn });
+    tick(&mut sim, TICKS_PER_SECOND);
+    let towards = target - sim.player_debug().pos;
+    super::test_world::hold(
+        &mut sim,
+        super::test_world::running(towards.z.atan2(towards.x)),
+    );
+
+    let entity = refr_entity_id(ref_key);
+    let mut poses: Vec<DynamicPose> = Vec::new();
+    let mut at = target;
+    for _ in 0..WALK_SECONDS * TICKS_PER_SECOND {
+        tick(&mut sim, 1);
+        sim.dynamic_poses(&mut poses);
+        if let Some(pose) = poses.iter().find(|pose| pose.entity == entity) {
+            at = pose.translation;
+        }
+    }
+    let gap = sim.player_debug().pos - target;
+    let reach = gap.x.hypot(gap.z);
+    (at.distance(target), reach)
+}
+
+/// The first of four approaches (west, east, south, north) from which the walker gets to within
+/// `REACHED` engine units of `target`; its displacement and approach, or `None` when all are
+/// blocked.
+fn walk_from_a_free_side(ref_key: &str, target: Vec3) -> Option<(f32, Vec3)> {
+    [Vec3::X, -Vec3::X, Vec3::Y, -Vec3::Y]
+        .into_iter()
+        .find_map(|approach| {
+            let (displaced, reach) = walk_into(ref_key, target, approach);
+            (reach < REACHED).then_some((displaced, approach))
+        })
+}
+
+const REACHED: f32 = 4.0;
+
+#[test]
+#[ignore = "needs a converted installation (OPENFO4_INSTALL_DIR)"]
+fn walking_into_the_placed_rifle_moves_it_like_other_props() {
+    let (batch, _) = interior_collision(SANDY_COVES_HOME);
+    let rifle = bethesda_space::position_to_engine(RIFLE_AT[0], RIFLE_AT[1], RIFLE_AT[2]);
+    let report = |label: &str, ref_key: &str, at: Vec3| match walk_from_a_free_side(ref_key, at) {
+        Some((displaced, side)) => println!(
+            "{label} {ref_key}: displaced {displaced:.2} engine units, walked in along {side}"
+        ),
+        None => println!("{label} {ref_key}: no free approach reached it"),
+    };
+    report("rifle", PLACED_RIFLE, rifle);
+    for (ref_key, at) in nearby_props(&batch, rifle) {
+        report("prop", &ref_key, at);
+    }
+}

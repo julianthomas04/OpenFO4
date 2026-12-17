@@ -8973,42 +8973,4 @@ mod tests {
             }
         }
     }
-
-    #[test]
-    #[ignore = "needs a converted installation: set OPENFO4_INSTALL_DIR"]
-    fn dump_the_hunting_rifle_groups_of_sandy_coves() {
-        let streamer = real_install::installed_streamer();
-        let db = real_install::installed_db();
-        let WorkerResponse::Full(result) = process_request(
-            &CellRequest::Interior {
-                cell_form_key: "0252BF:Fallout4.esm".to_owned(),
-                grid: (0, 0),
-                epoch: 0,
-            },
-            &db,
-            &streamer.worker_shared,
-        ) else {
-            panic!("an interior request answers with a full cell");
-        };
-        for group in &result.meshes {
-            if group
-                .model_path
-                .to_ascii_lowercase()
-                .contains("huntingrifle")
-                || group
-                    .model_path
-                    .to_ascii_lowercase()
-                    .contains("308smallmag")
-            {
-                println!(
-                    "group {} submeshes {} instances {} first {:?} locals {}",
-                    &group.model_path[..group.model_path.len().min(90)],
-                    group.submeshes.len(),
-                    group.transforms.len(),
-                    group.transforms.first().map(|m| m.w_axis),
-                    group.locals.len()
-                );
-            }
-        }
-    }
 }
