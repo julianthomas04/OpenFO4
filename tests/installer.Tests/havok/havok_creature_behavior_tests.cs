@@ -11,30 +11,11 @@ namespace InstallerTests.Havok
     {
         private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
-        private static byte[] BehaviorFile()
-        {
-            var builder = new HkbBuilder();
-            int graph = builder.Graph(["E0"], []);
-            builder.SetRoot(graph, builder.Node("BSBehaviorGraphSwapGenerator", 0xA0, "Swap"));
-            return builder.Build();
-        }
+        private static byte[] BehaviorFile() => HkbSampleFiles.Behavior();
 
-        private static byte[] CharacterFile() =>
-            CharacterBuilder().Build();
+        private static byte[] CharacterFile() => HkbSampleFiles.Character();
 
-        private static HkbBuilder CharacterBuilder()
-        {
-            var builder = new HkbBuilder();
-            builder.Character("Dog", "Behaviors\\Root.hkx", [], [], []);
-            return builder;
-        }
-
-        private static byte[] ProjectFile()
-        {
-            var builder = new HkbBuilder();
-            builder.Project(["Characters\\Dog.hkx"], []);
-            return builder.Build();
-        }
+        private static byte[] ProjectFile() => HkbSampleFiles.Project();
 
         private static CreatureFixture FixtureWithBehaviorFiles() =>
             new CreatureFixture().WithSkeleton().WithRenderSkeleton().WithClip("Idle.hkx")

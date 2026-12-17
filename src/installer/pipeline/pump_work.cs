@@ -7,7 +7,7 @@ namespace AssetConverter.Pipeline
     /// index is part of the texture work: the meshes and the database read it, and a meshes change always converts the textures and the database too.
     /// </summary>
     /// <param name="CopyGameData">Copies the game's ESM and extracts the string tables.</param>
-    /// <param name="ExtractMeshArchives">Stages the mesh, material and actor animation archives.</param>
+    /// <param name="ExtractMeshArchives">Stages the mesh, material and animation archives.</param>
     /// <param name="ExtractTextures">Indexes the texture names, then extracts the texture pixels and the colour LUTs.</param>
     internal readonly record struct PumpWork(bool CopyGameData, bool ExtractMeshArchives, bool ExtractTextures)
     {

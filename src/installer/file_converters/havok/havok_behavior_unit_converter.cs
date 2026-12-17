@@ -43,6 +43,15 @@ namespace AssetConverter.Havok
             ArgumentNullException.ThrowIfNull(boneNames);
             if (unit.BehaviorSourceDir is not { } sourceDir || unit.BehaviorOutputDir is not { } outputDir)
                 return HavokBehaviorReport.None;
+            return Convert(sourceDir, outputDir, boneNames, ct);
+        }
+
+        /// <summary>Converts the behavior files of the folder <paramref name="sourceDir"/> to the same layout below <paramref name="outputDir"/>.</summary>
+        public static HavokBehaviorReport Convert(string sourceDir, string outputDir, IReadOnlyList<string> boneNames, CancellationToken ct)
+        {
+            ArgumentException.ThrowIfNullOrEmpty(sourceDir);
+            ArgumentException.ThrowIfNullOrEmpty(outputDir);
+            ArgumentNullException.ThrowIfNull(boneNames);
 
             int converted = 0, failed = 0, notBehavior = 0;
             long bytes = 0;
@@ -82,7 +91,14 @@ namespace AssetConverter.Havok
         public static void DeleteStaleOutputs(HavokSkeletonUnit unit)
         {
             ArgumentNullException.ThrowIfNull(unit);
-            if (unit.BehaviorOutputDir is not { } outputDir || !Directory.Exists(outputDir)) return;
+            if (unit.BehaviorOutputDir is { } outputDir) DeleteStaleOutputs(outputDir);
+        }
+
+        /// <summary>The same removal for a behavior output folder that belongs to no <see cref="HavokSkeletonUnit"/>.</summary>
+        public static void DeleteStaleOutputs(string outputDir)
+        {
+            ArgumentException.ThrowIfNullOrEmpty(outputDir);
+            if (!Directory.Exists(outputDir)) return;
 
             foreach (string folder in new[] { BehaviorsFolder, CharactersFolder })
             {

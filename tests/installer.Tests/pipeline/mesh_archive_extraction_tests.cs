@@ -20,6 +20,7 @@ namespace InstallerTests.Pipeline
         private const string AnimationsArchive = "Fallout4 - Animations.ba2";
         private const string MeshesArchive = "Fallout4 - Meshes.ba2";
         private const string MeshesExtraArchive = "Fallout4 - MeshesExtra.ba2";
+        private static readonly string AnimationsMarker = $".{AnimationsArchive}.{HavokAnimationStage.HkxMarkerSuffix}";
 
         private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
@@ -68,7 +69,7 @@ namespace InstallerTests.Pipeline
         {
             WriteArchive(MaterialsArchive, Entry(@"materials\wall.bgsm", 120, 1));
             WriteArchive(AnimationsArchive, Entry(@"Meshes\Actors\Dog\CharacterAssets\skeleton.hkx", 80, 2), Entry(@"Meshes\Actors\Dog\Animations\walk.hkx", 90, 3),
-                Entry(@"Meshes\Other\ignored.hkx", 90, 4));
+                Entry(@"Meshes\Furniture\Pod\Pod.hkx", 90, 4), Entry(@"Meshes\AnimTextData\Pod\pod.txt", 30, 12));
             WriteArchive(MeshesArchive, Entry(@"Meshes\a\one.nif", 3000, 5), Entry(@"Meshes\a\notes.txt", 40, 6), Entry(@"Meshes\b\two.nif", 500, 7));
             WriteArchive(MeshesExtraArchive, Entry(@"Meshes\c\three.nif", 4000, 8), Entry(@"Meshes\Actors\Dog\CharacterAssets\skeleton.nif", 700, 9));
         }
@@ -114,7 +115,42 @@ namespace InstallerTests.Pipeline
             Assert.True(materialsStaged);
             Assert.True(hkxStaged);
             Assert.False(anyNifStaged);
-            Assert.False(File.Exists(Staged(@"Meshes\Other\ignored.hkx")));
+        }
+
+        [Fact]
+        public void EveryHkxOfTheAnimationArchiveIsStagedWhetherOrNotItBelongsToAnActorAndItsTextFilesAreNot()
+        {
+            WriteColdGameArchives();
+
+            Stages().ExtractMeshArchives(new NifWorkQueue(), new PriorityFiles(() => { }), () => { });
+
+            Assert.Equal(TestBytes.Random(90, 4), File.ReadAllBytes(Staged(@"Meshes\Furniture\Pod\Pod.hkx")));
+            Assert.True(File.Exists(Staged(@"Meshes\Actors\Dog\Animations\walk.hkx")));
+            Assert.False(File.Exists(Staged(@"Meshes\AnimTextData\Pod\pod.txt")));
+            Assert.True(File.Exists(Staged($".{AnimationsArchive}.{HavokAnimationStage.HkxMarkerSuffix}")));
+        }
+
+        [Fact]
+        public void AnInstallThatStagedOnlyTheActorHkxFilesUnderTheOldMarkerExtractsTheAnimationArchiveAgain()
+        {
+            WriteColdGameArchives();
+            MarkExtracted($".{AnimationsArchive}.extracted-hkx");
+
+            Stages().ExtractMeshArchives(new NifWorkQueue(), new PriorityFiles(() => { }), () => { });
+
+            Assert.True(File.Exists(Staged(@"Meshes\Furniture\Pod\Pod.hkx")));
+            Assert.True(File.Exists(Staged(@"Meshes\Actors\Dog\Animations\walk.hkx")));
+        }
+
+        [Fact]
+        public void AnAnimationArchiveMarkedUnderTheCurrentMarkerIsNotExtractedAgain()
+        {
+            WriteColdGameArchives();
+            MarkExtracted($".{AnimationsArchive}.{HavokAnimationStage.HkxMarkerSuffix}");
+
+            Stages().ExtractMeshArchives(new NifWorkQueue(), new PriorityFiles(() => { }), () => { });
+
+            Assert.False(File.Exists(Staged(@"Meshes\Furniture\Pod\Pod.hkx")));
         }
 
         [Theory]
@@ -192,15 +228,15 @@ namespace InstallerTests.Pipeline
 
             Stages().ExtractMeshArchives(queue, new PriorityFiles(() => { }), () => { });
 
-            Assert.Equal(8, Step().Total);
-            Assert.Equal(8, Step().Completed);
+            Assert.Equal(9, Step().Total);
+            Assert.Equal(9, Step().Completed);
         }
 
         [Fact]
         public void AWarmRunQueuesNothingOpensTheInputsGateAndCompletesTheQueue()
         {
             WriteColdGameArchives();
-            foreach (string marker in new[] { $".{MaterialsArchive}.extracted", $".{AnimationsArchive}.extracted-hkx", $".{MeshesArchive}.extracted", $".{MeshesExtraArchive}.extracted" })
+            foreach (string marker in new[] { $".{MaterialsArchive}.extracted", AnimationsMarker, $".{MeshesArchive}.extracted", $".{MeshesExtraArchive}.extracted" })
                 MarkExtracted(marker);
             var queue = new NifWorkQueue();
             bool inputsReady = false;
@@ -343,7 +379,7 @@ namespace InstallerTests.Pipeline
         public void EveryNifLeftByAnEarlierRunIsACandidateAndTheWorkersPrefilterDecidesIt()
         {
             WriteColdGameArchives();
-            foreach (string marker in new[] { $".{MaterialsArchive}.extracted", $".{AnimationsArchive}.extracted-hkx" })
+            foreach (string marker in new[] { $".{MaterialsArchive}.extracted", AnimationsMarker })
                 MarkExtracted(marker);
             MarkMeshArchivesExtracted();
             StageNif(@"Meshes\old\solid.nif", withCollision: true, seed: 1);

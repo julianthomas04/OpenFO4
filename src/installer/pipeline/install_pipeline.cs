@@ -120,9 +120,19 @@ namespace AssetConverter.Pipeline
 
             // Reads staged .hkx files and needs only the render skeleton GLBs of the NIF conversion, which come first there and only
             // after the GLB purge that would delete the clip packs; the rest of the NIF conversion runs beside it. With the meshes kept,
-            // their lane opens the gate as soon as the .hkx files are staged, since the skeletons are on disk already.
-            var animations = RunGroup(AssetGroup.Animations, InstallSteps.AnimationLane, _stages.ConvertAnimations, "Havok animations -> glTF",
-                after: [_skeletonGlbsReady], recordAfter: _meshesExtracted);
+            // their lane opens the gate as soon as the .hkx files are staged, since the skeletons are on disk already. The behavior graph
+            // units (no skeleton, JSON only) are converted by the same lane.
+            var animationUnits = RunGroup(_lanes, _plan.Reconverts(AssetGroup.Animations), InstallSteps.AnimationLane,
+                () => ConvertGroup(AssetGroup.Animations, _stages.ConvertAnimations), "Havok animations -> glTF", after: [_skeletonGlbsReady]);
+
+            // The staged NIFs are only complete once the mesh extraction is over, which is long after the lane above starts. This lane ends
+            // the group, so the marker lists it only with the index written and after the extraction's verdict is in.
+            var animations = RunGroup(_lanes, _plan.Reconverts(AssetGroup.Animations), [],
+                () =>
+                {
+                    _stages.IndexBehaviorGraphModels();
+                    _recorder.Complete(AssetGroup.Animations);
+                }, "behavior graph model index", after: [animationUnits, _meshesExtracted]);
 
             // The textures and the database are one group: palette bakes overwrite the extracted textures in place and the tail bakes and
             // reads them again, so neither can be converted without the other. The group is complete when the tail has ended.
@@ -163,7 +173,7 @@ namespace AssetConverter.Pipeline
             // the database while they are written. The game was installed before any lane started.
             var physicsCache = _lanes.Run(InstallSteps.PhysicsCacheLane, _stages.BakePhysicsCache, "bake physics cache", after: [meshes, collision, tail, scripts]);
 
-            return [pump, shaders, interfaceAssets, audio, video, meshes, collision, collisionBacklog, animations, database, palettes, lodWater, tail, scripts, physicsCache];
+            return [pump, shaders, interfaceAssets, audio, video, meshes, collision, collisionBacklog, animationUnits, animations, database, palettes, lodWater, tail, scripts, physicsCache];
         }
 
         /// <summary>

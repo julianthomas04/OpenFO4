@@ -54,7 +54,7 @@ namespace AssetConverter.Pipeline
         internal NifWorkQueue CollisionWork { get; } = new(CollisionWorkProducers);
 
         /// <summary>
-        /// Materials, the actor .hkx files, then the mesh archives: what the CPU stages need first, in the order they need it. Each NIF is
+        /// Materials, the .hkx files, then the mesh archives: what the CPU stages need first, in the order they need it. Each NIF is
         /// handed to <paramref name="meshes"/> the moment it is complete, so the conversion runs while the archives are still extracting.
         /// A failure ends the queue with the same exception, so the workers waiting on it never hang. Each NIF that carries the collision
         /// marker is recorded in <see cref="CollisionWork"/> in the same way, which the collision step reads once the extraction is over.
@@ -148,7 +148,7 @@ namespace AssetConverter.Pipeline
             return
             [
                 ArchiveSource(MaterialsArchiveName),
-                HavokAnimationStage.ActorHkxSource with
+                HavokAnimationStage.HkxSource with
                 {
                     OnFinished = () => skeletons.Prioritize(HavokAnimationStage.RenderSkeletonSources(_paths.StagingRoot, _paths.MeshesOut)),
                 },
@@ -413,8 +413,11 @@ namespace AssetConverter.Pipeline
             }
         }
 
-        /// <summary>Staged .hkx files and the render skeleton GLBs -> clip packs.</summary>
+        /// <summary>Staged .hkx files and the render skeleton GLBs -> clip packs, and the behavior graph units -> JSON.</summary>
         public void ConvertAnimations() => HavokAnimationStage.Convert(_paths.StagingRoot, _paths.MeshesOut, _memory, _ct);
+
+        /// <summary>Reads the behavior graph every staged NIF names, which needs the mesh archives extracted completely (the animation lane starts while they still extract).</summary>
+        public void IndexBehaviorGraphModels() => HavokAnimationStage.IndexBehaviorGraphModels(_paths.StagingRoot, _paths.MeshesOut, _ct);
 
         /// <summary>
         /// The census (staging materials + texture index, built here if no other lane built it yet) and the extracted textures. Winner

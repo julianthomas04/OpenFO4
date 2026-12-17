@@ -265,6 +265,32 @@ namespace InstallerTests.Havok
         }
     }
 
+    /// <summary>Minimal packfiles of each kind a behavior graph unit holds, which the unit converter writes as JSON.</summary>
+    internal static class HkbSampleFiles
+    {
+        public static byte[] Behavior()
+        {
+            var builder = new HkbBuilder();
+            int graph = builder.Graph(["E0"], []);
+            builder.SetRoot(graph, builder.Node("BSBehaviorGraphSwapGenerator", 0xA0, "Swap"));
+            return builder.Build();
+        }
+
+        public static byte[] Character(string name = "Dog")
+        {
+            var builder = new HkbBuilder();
+            builder.Character(name, "Behaviors\\Root.hkx", [], [], []);
+            return builder.Build();
+        }
+
+        public static byte[] Project(string character = "Dog")
+        {
+            var builder = new HkbBuilder();
+            builder.Project([$"Characters\\{character}.hkx"], []);
+            return builder.Build();
+        }
+    }
+
     /// <summary>Runs the behavior converter on built packfiles against a three-bone skeleton.</summary>
     internal static class HkbConvert
     {

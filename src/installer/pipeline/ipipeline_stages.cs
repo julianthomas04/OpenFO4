@@ -42,6 +42,9 @@ namespace AssetConverter.Pipeline
 
         void ConvertAnimations();
 
+        /// <summary>Needs the mesh archives extracted completely.</summary>
+        void IndexBehaviorGraphModels();
+
         void BakePalettes();
 
         Task LoadDatabase();
