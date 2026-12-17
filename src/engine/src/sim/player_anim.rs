@@ -631,7 +631,7 @@ impl SimWorld {
         self.route_player_animation_events(sprinting);
     }
 
-    /// Keeps the player's animation running while the world is paused (the Pip-Boy is up), so the
+    /// Keeps the player's animation running while the world is paused (the Pip-Boy is open, the raise included), so the
     /// Pip-Boy can be lowered again; the player stands still meanwhile.
     pub(super) fn animate_player_while_paused(&mut self, frame_dt: f32) {
         let Some(dt) = frame_step(frame_dt) else {
@@ -843,6 +843,26 @@ mod tests {
         hold(&mut sim, PlayerInput::default());
         assert!(!sim.player.grounded);
         sim
+    }
+
+    #[test]
+    fn the_partial_step_before_the_open_neither_snaps_the_eye_nor_is_lost_at_the_resume() {
+        let half_step = 0.5 * FIXED_DT;
+        let mut sim = jumping_player();
+        let mut undisturbed = jumping_player();
+        sim.tick(half_step);
+        undisturbed.tick(half_step);
+        let eye = sim.player_eye();
+
+        sim.apply(SimCommand::PipBoy(PipBoyAction::Open));
+        frames(&mut sim, 2.0);
+        assert_eq!(sim.player_eye(), eye, "the eye does not snap at the pause");
+
+        sim.apply(SimCommand::PipBoy(PipBoyAction::Close));
+        sim.tick(half_step);
+        undisturbed.tick(half_step);
+        assert_eq!(sim.stats().steps_last_tick, 1, "the half step survived");
+        assert_eq!(position(&sim), position(&undisturbed));
     }
 
     #[test]
