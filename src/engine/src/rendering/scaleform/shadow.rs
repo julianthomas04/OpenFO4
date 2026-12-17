@@ -3,7 +3,7 @@
 //! [`TEXT_OFFSET_EM`]). It is the text swept from its own place to the offset (see
 //! [`sweep_steps`]), drawn black beneath it.
 
-use egui::{Color32, Painter, Vec2};
+use egui::{Color32, Painter};
 
 use super::scaleform_text::{FieldStyle, PaintedField, paint_field};
 use crate::ui_layout::scaleform_text::FieldGeometry;
@@ -23,20 +23,14 @@ pub const MAX_SWEEP_STEP_PX: f32 = 2.0;
 /// together sweep it from its place to the offset `(reach, reach)`. Only 0 for a `reach` of 0
 /// or less, or one that is not finite.
 pub fn sweep_steps(reach: f32) -> impl Iterator<Item = f32> + Clone {
-    sweep_offsets(reach, MAX_SWEEP_STEP_PX)
-}
-
-/// [`sweep_steps`] with copies at most `max_step` apart, in the unit of `reach`.
-pub fn sweep_offsets(reach: f32, max_step: f32) -> impl Iterator<Item = f32> + Clone {
     let reach = if reach.is_finite() {
         reach.max(0.0)
     } else {
         0.0
     };
-    let steps = (reach / max_step).ceil() as u32;
+    let steps = (reach / MAX_SWEEP_STEP_PX).ceil() as u32;
     (0..=steps).map(move |step| reach * step as f32 / steps.max(1) as f32)
 }
-
 /// Darkness of every shadow (rectangle, text and art), as a fraction of the alpha of its element
 /// (which scales it, so a fading element fades its shadow) and of the HUD opacity.
 ///
@@ -66,31 +60,51 @@ pub fn copy_alpha(alpha: f32, copies: usize) -> f32 {
 /// the original's text offset varies with the font height.
 pub const TEXT_OFFSET_EM: f32 = 0.07;
 
-/// Draws `text` in the field `geometry` over its drop shadow: black, down and right of the text
-/// only, `offset_em` (right, down) times the font size away in the painter's units, at [`ALPHA`]
-/// of the text's own alpha. The copies that sweep the shadow are at most [`MAX_SWEEP_STEP_PX`]
-/// framebuffer pixels apart, whatever scale the painter's layer is drawn at.
-pub fn paint_shadowed(
+/// A drop shadow that is the text's coverage shifted by whole screen pixels, not by a fraction
+/// of the font size: black, saturated, with a faint bleed of the text's own colour over it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PixelShadow {
+    /// The shift right and down, in framebuffer pixels whatever scale the painter is drawn at.
+    pub shift_px: f32,
+    /// How many black copies are stacked: where the text covers a fraction `c` of a pixel, `n`
+    /// copies leave `1 - (1 - c)^n` of black, which saturates the way a clamped multiple of `c`
+    /// does.
+    pub black_copies: usize,
+    /// The colour of the bleed copy over the black ones, as a fraction of the text's colour.
+    pub bleed_share: f32,
+}
+
+/// Draws `text` in the field `geometry` over its [`PixelShadow`]: the black copies, then the bleed
+/// copy, both at the text's own alpha and exactly `shadow.shift_px` right and down on the screen,
+/// then the text.
+pub fn paint_pixel_shadowed(
     painter: &Painter,
     geometry: &FieldGeometry,
     text: &str,
     style: FieldStyle,
-    offset_em: Vec2,
+    shadow: PixelShadow,
 ) -> PaintedField {
-    let max_step = MAX_SWEEP_STEP_PX / pixels_per_unit(painter);
-    let across = sweep_offsets(geometry.size * offset_em.x, max_step);
-    let down = sweep_offsets(geometry.size * offset_em.y, max_step);
-    let copies = across.clone().count() * down.clone().count();
-    let alpha = copy_alpha(ALPHA * f32::from(style.colour.a()) / 255.0, copies);
-    let shadow = FieldStyle {
-        colour: Color32::from_black_alpha((alpha * 255.0).round() as u8),
+    let shift = shadow.shift_px / pixels_per_unit(painter);
+    let shifted = geometry.translated(shift, shift);
+    let black = FieldStyle {
+        colour: Color32::BLACK.gamma_multiply(f32::from(style.colour.a()) / 255.0),
         ..style
     };
-    for dy in down {
-        for dx in across.clone() {
-            paint_field(painter, &geometry.translated(dx, dy), text, shadow);
-        }
+    for _ in 0..shadow.black_copies {
+        paint_field(painter, &shifted, text, black);
     }
+    let [r, g, b, a] = style.colour.to_srgba_unmultiplied();
+    let bleed_channel = |channel: u8| (f32::from(channel) * shadow.bleed_share).round() as u8;
+    let bleed = FieldStyle {
+        colour: Color32::from_rgba_unmultiplied(
+            bleed_channel(r),
+            bleed_channel(g),
+            bleed_channel(b),
+            a,
+        ),
+        ..style
+    };
+    paint_field(painter, &shifted, text, bleed);
     paint_field(painter, geometry, text, style)
 }
 
@@ -103,7 +117,6 @@ fn pixels_per_unit(painter: &Painter) -> f32 {
         .map_or(1.0, |transform| transform.scaling);
     layer_scale * ctx.pixels_per_point()
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -114,10 +127,14 @@ mod tests {
     use egui::emath::TSTransform;
 
     const SIZE: f32 = 16.0;
-    /// A reach of 1.6 right and 0.8 down at SIZE.
-    const OFFSET_EM: Vec2 = Vec2::new(0.1, 0.05);
+    const TINT: Color32 = Color32::from_rgb(20, 250, 100);
+    const SHADOW: PixelShadow = PixelShadow {
+        shift_px: 1.0,
+        black_copies: 3,
+        bleed_share: 0.075,
+    };
 
-    /// The text shapes `paint_shadowed` draws for "Shadow" in `colour`, in painted order, as the
+    /// The text shapes `paint_pixel_shadowed` draws for "Shadow" in `colour`, in painted order, as the
     /// position and the colour of each.
     fn painted(colour: Color32, layer_scale: f32) -> Vec<(Pos2, Color32)> {
         let ctx = egui::Context::default();
@@ -140,12 +157,12 @@ mod tests {
                 let layer = egui::LayerId::new(egui::Order::Foreground, egui::Id::new("shadow"));
                 ctx.set_transform_layer(layer, TSTransform::from_scaling(layer_scale));
                 let painter = ctx.layer_painter(layer);
-                paint_shadowed(
+                paint_pixel_shadowed(
                     &painter,
                     &geometry,
                     "Shadow",
                     FieldStyle::new(Weight::Regular, colour),
-                    OFFSET_EM,
+                    SHADOW,
                 );
             });
             output.textures_delta.clear();
@@ -171,91 +188,45 @@ mod tests {
         (shadow, *text)
     }
 
-    /// The copies' offsets from the text in the painter's units, from shapes laid out at
-    /// `layer_scale`.
-    fn offsets_of_the_copies(
-        shadow: &[(Pos2, Color32)],
-        text_at: Pos2,
-        layer_scale: f32,
-    ) -> Vec<(f32, f32)> {
-        let mut offsets: Vec<(f32, f32)> = shadow
-            .iter()
-            .map(|(at, _)| {
-                (
-                    (at.x - text_at.x) / layer_scale,
-                    (at.y - text_at.y) / layer_scale,
-                )
-            })
-            .collect();
-        offsets.sort_by(|a, b| a.partial_cmp(b).unwrap());
-        offsets
-    }
-
-    fn assert_offsets(found: &[(f32, f32)], expected: &[(f32, f32)]) {
-        assert_eq!(found.len(), expected.len(), "{found:?}");
-        for (found, expected) in found.iter().zip(expected) {
-            assert!(
-                (found.0 - expected.0).abs() < 1e-3 && (found.1 - expected.1).abs() < 1e-3,
-                "{found:?} against {expected:?}"
-            );
+    #[test]
+    fn every_copy_is_exactly_the_shift_in_screen_pixels_right_and_down_at_any_layer_scale() {
+        for layer_scale in [1.0, 1.25, 2.0] {
+            let painted = painted(TINT, layer_scale);
+            let (shadow, (text_at, _)) = the_shadow_and_the_text(&painted);
+            assert_eq!(shadow.len(), SHADOW.black_copies + 1, "{layer_scale}");
+            for (at, _) in shadow {
+                let found = (at.x - text_at.x, at.y - text_at.y);
+                assert!(
+                    (found.0 - SHADOW.shift_px).abs() < 1e-3
+                        && (found.1 - SHADOW.shift_px).abs() < 1e-3,
+                    "{layer_scale}: {found:?}"
+                );
+            }
         }
     }
 
     #[test]
-    fn the_text_is_painted_last_over_black_copies_swept_right_and_down_by_each_axis_em() {
-        let tint = Color32::from_rgb(20, 250, 100);
-        let painted = painted(tint, 1.0);
-        let (shadow, (text_at, text_colour)) = the_shadow_and_the_text(&painted);
-        assert_eq!(text_colour, tint);
-        let (right, down) = (SIZE * OFFSET_EM.x, SIZE * OFFSET_EM.y);
-        assert_offsets(
-            &offsets_of_the_copies(shadow, text_at, 1.0),
-            &[(0.0, 0.0), (0.0, down), (right, 0.0), (right, down)],
-        );
-        assert!(shadow.iter().all(|(_, colour)| *colour == Color32::BLACK));
+    fn the_shadow_is_stacked_black_then_a_bleed_of_the_text_colour_then_the_text() {
+        let painted = painted(TINT, 1.0);
+        let (shadow, (_, text_colour)) = the_shadow_and_the_text(&painted);
+        assert_eq!(text_colour, TINT);
+        let (black, bleed) = shadow.split_at(SHADOW.black_copies);
+        assert!(black.iter().all(|(_, colour)| *colour == Color32::BLACK));
+        assert_eq!(bleed.len(), 1);
+        assert_eq!(bleed[0].1, Color32::from_rgb(2, 19, 8));
     }
 
     #[test]
-    fn the_copies_are_at_most_the_step_cap_in_framebuffer_pixels_apart_at_any_layer_scale() {
-        let painted = painted(Color32::WHITE, 2.0);
-        let (shadow, (text_at, _)) = the_shadow_and_the_text(&painted);
-        let (right, down) = (SIZE * OFFSET_EM.x, SIZE * OFFSET_EM.y);
-        assert_offsets(
-            &offsets_of_the_copies(shadow, text_at, 2.0),
-            &[
-                (0.0, 0.0),
-                (0.0, down),
-                (right / 2.0, 0.0),
-                (right / 2.0, down),
-                (right, 0.0),
-                (right, down),
-            ],
-        );
-    }
-
-    #[test]
-    fn the_shadow_has_the_alpha_of_the_text_so_that_a_faded_text_fades_its_shadow() {
-        let faded = Color32::from_rgba_unmultiplied(20, 250, 100, 128).gamma_multiply(1.0);
+    fn a_faded_text_fades_its_black_copies_and_its_bleed() {
+        let faded = Color32::from_rgba_unmultiplied(20, 250, 100, 128);
         let painted = painted(faded, 1.0);
-        let (shadow, _) = the_shadow_and_the_text(&painted);
-        let copy = (copy_alpha(f32::from(faded.a()) / 255.0, 4) * 255.0).round() as u8;
-        assert_eq!(shadow.len(), 4, "{shadow:?}");
+        let (shadow, (_, text_colour)) = the_shadow_and_the_text(&painted);
+        assert_eq!(text_colour, faded);
         assert!(
-            shadow.iter().all(|(_, colour)| colour.a() == copy),
+            shadow.iter().all(|(_, colour)| colour.a() == 128),
             "{shadow:?}"
         );
-        assert!(copy < 255 && copy > 0);
     }
-
-    #[test]
-    fn a_step_cap_in_another_unit_spaces_the_copies_by_it() {
-        assert_eq!(
-            sweep_offsets(3.0, 1.0).collect::<Vec<_>>(),
-            [0.0, 1.0, 2.0, 3.0]
-        );
-        assert_eq!(sweep_offsets(3.0, 2.0).collect::<Vec<_>>(), [0.0, 1.5, 3.0]);
-    }
-
     #[test]
     fn copies_that_all_overlap_add_up_to_the_alpha_of_the_shadow() {
         let stacked = |copy: f32, copies: usize| 1.0 - (1.0 - copy).powi(copies as i32);

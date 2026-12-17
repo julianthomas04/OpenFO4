@@ -17,7 +17,7 @@ use egui::{Color32, Painter, Pos2, Rect, Vec2};
 use super::paint::{faded, fill, panel_fill};
 use super::scaleform_text::{FieldSpec, FieldStyle, TextAutoSize, natural_width};
 use super::shaded_background::{BackdropKeys, BackdropSpec, backdrop_keys};
-use super::shadow::paint_shadowed;
+use super::shadow::{PixelShadow, paint_pixel_shadowed};
 use super::shapes::{Bracket, Shade, alpha_at_frame, rect_of};
 use crate::rendering::game_settings::SafeZone;
 use crate::ui_layout::button_hint::{
@@ -33,17 +33,22 @@ use crate::ui_layout::{
 
 const MOVIE: &str = "ButtonBarMenu";
 
-/// How far the hint text's drop shadow reaches right and down, as a fraction of the font size.
-/// The document stores no shadow; (b) measured in the original at 1600x900 (scale 1.25) on frame
-/// `cl_open_2` of job `20261214-2057-cl_xfer_click2`, the container screen's bar, with the long
-/// bars normalised to the shade: the pixel 2 px right of a solid stroke is at 0.37 of the shade
-/// (quartiles 0.24 and 1.15), 2 px below at 0.79, and left of and above a stroke at 1.0. That
-/// coverage gives a reach of about 1.6 px right and 1.2 px down, 1.28 and 0.96 stage units, over
-/// the 19 stage units that are the mean of the hint's two fonts (the key's 20 and the label's
-/// 18 in the bar's document), so 0.067 and 0.050. The two axes differ, which one reach cannot
-/// give.
-const SHADOW_OFFSET_EM: Vec2 = Vec2::new(0.067, 0.050);
-
+/// The hint text's drop shadow. The document stores none; (b) measured in the original at 1600x900
+/// on the container screen's bar (frames `cl_open_2` of job `20261214-2057-cl_xfer_click2`, and
+/// `xv_B1_post` and `xv_P40_post` of `20261217-1218-cl_xfer_camera_v2`) and the Pip-Boy's
+/// (`pq_list` of job `20261215-0045-quests_pipboy_quests`), on straight glyph edges with held-out
+/// stems (notes `containers-looting_hint-shadow-model.md`): the shadow is the glyph coverage
+/// shifted by exactly one screen pixel right and down, black, at alpha `clamp(K * coverage)` with
+/// K 4.8 (5 to 8 per half), no blur, so any partly covered pixel is fully black, and over it
+/// the neighbouring glyph pixel bleeds in at 0.075 (fits 0.076 to 0.10). Fractional offsets,
+/// blurs and Flash drop shadow fit 2 to 4 times worse. Stacked black copies saturate like the clamp:
+/// `n` of them leave `1 - (1 - c)^n` over a pixel covered `c`, 0.93 at the 0.36 of the
+/// smallest partial pixel measured with `n` 6.
+const HINT_SHADOW: PixelShadow = PixelShadow {
+    shift_px: 1.0,
+    black_copies: 6,
+    bleed_share: 0.075,
+};
 struct HintBarKeys {
     stage: StageKey,
     bar: PlacementKey,
@@ -537,21 +542,21 @@ impl HintBarLayout {
             enabled_alpha
         };
         let key_colour = faded(self.key_field.shade.colour(tint), key_alpha);
-        paint_shadowed(
+        paint_pixel_shadowed(
             painter,
             &self.key_field.translated(origin).geometry,
             &row.key,
             Self::style(&self.key_field, key_colour),
-            SHADOW_OFFSET_EM,
+            HINT_SHADOW,
         );
         let label_colour = faded(self.label.shade.colour(tint), enabled_alpha);
         let label_origin = origin + Vec2::new(row.label_shift, 0.0);
-        paint_shadowed(
+        paint_pixel_shadowed(
             painter,
             &self.label.translated(label_origin).geometry,
             &row.label,
             Self::style(&self.label, label_colour),
-            SHADOW_OFFSET_EM,
+            HINT_SHADOW,
         );
     }
 }
@@ -603,7 +608,6 @@ mod tests {
     use super::*;
     use crate::rendering::pipboy::test_layout::pipboy_layout_with_shaded_hint_bar;
     use crate::rendering::scaleform::fonts::PipBoyFonts;
-    use crate::rendering::scaleform::shadow::sweep_steps;
     use crate::ui_layout::test_support::assert_close;
 
     #[test]
@@ -732,70 +736,54 @@ mod tests {
         (bar, rects)
     }
 
-    /// The painted text shapes in order as run by run: the black copies each tinted text is drawn
-    /// over, then that text.
-    fn shadow_runs(
-        shapes: &[egui::Shape],
-    ) -> Vec<(Vec<egui::epaint::TextShape>, egui::epaint::TextShape)> {
-        let mut runs = Vec::new();
-        let mut copies = Vec::new();
-        for shape in shapes {
-            let egui::Shape::Text(text) = shape else {
-                continue;
-            };
-            if text.galley.job.sections[0].format.color == Color32::BLACK {
-                copies.push(text.clone());
-            } else {
-                runs.push((std::mem::take(&mut copies), text.clone()));
+    /// The text shapes in painted order, as the position and the colour of each.
+    fn texts(shapes: &[egui::Shape]) -> Vec<(egui::Pos2, Color32)> {
+        shapes
+            .iter()
+            .filter_map(|shape| match shape {
+                egui::Shape::Text(text) => {
+                    Some((text.pos, text.galley.job.sections[0].format.color))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_pixel_a_third_covered_is_nearly_black_under_the_stacked_copies() {
+        let black = 1.0 - (1.0_f32 - 0.36).powi(HINT_SHADOW.black_copies as i32);
+        assert!(black >= 0.9, "{black}");
+    }
+
+    #[test]
+    fn every_hint_text_is_drawn_over_its_black_stack_and_its_bleed_one_pixel_right_and_down() {
+        let (_, shapes) = shapes_painted_for(Some(true), &hints());
+        let texts = texts(&shapes);
+        let per_text = HINT_SHADOW.black_copies + 2;
+        assert_eq!(
+            texts.len(),
+            hints().len() * 2 * per_text,
+            "key and label of each hint"
+        );
+        for chunk in texts.chunks(per_text) {
+            let (&(text_at, text_colour), shadow) = chunk.split_last().unwrap();
+            let (black, bleed) = shadow.split_at(HINT_SHADOW.black_copies);
+            assert!(
+                black.iter().all(|(_, colour)| *colour == Color32::BLACK),
+                "{chunk:?}"
+            );
+            let [r, g, b, a] = text_colour.to_srgba_unmultiplied();
+            let share = |channel: u8| (f32::from(channel) * HINT_SHADOW.bleed_share).round() as u8;
+            assert_eq!(
+                bleed[0].1,
+                Color32::from_rgba_unmultiplied(share(r), share(g), share(b), a)
+            );
+            for (at, _) in shadow {
+                assert_close(at.x - text_at.x, 1.0);
+                assert_close(at.y - text_at.y, 1.0);
             }
         }
-        assert!(copies.is_empty(), "black text is drawn after the last text");
-        runs
     }
-
-    fn copies_of(size: f32) -> usize {
-        sweep_steps(size * SHADOW_OFFSET_EM.x).count()
-            * sweep_steps(size * SHADOW_OFFSET_EM.y).count()
-    }
-
-    #[test]
-    fn every_hint_text_is_drawn_over_its_own_black_copies() {
-        let (bar, shapes) = shapes_painted_for(Some(true), &hints());
-        let runs = shadow_runs(&shapes);
-        let sizes = [bar.key_field.geometry.size, bar.label.geometry.size];
-        let expected: Vec<usize> = (0..hints().len())
-            .flat_map(|_| sizes)
-            .map(copies_of)
-            .collect();
-        let found: Vec<usize> = runs.iter().map(|(copies, _)| copies.len()).collect();
-        assert_eq!(
-            found, expected,
-            "the key's and the label's copies of each hint"
-        );
-        assert!(expected.iter().all(|copies| *copies > 1));
-    }
-
-    #[test]
-    fn the_hint_shadow_reaches_further_right_than_down() {
-        let (bar, shapes) = shapes_painted_for(Some(true), &hints());
-        let size = bar.label.geometry.size;
-        let (copies, text) = &shadow_runs(&shapes)[1];
-        let reach = |axis: fn(egui::Pos2) -> f32| {
-            copies
-                .iter()
-                .map(|copy| axis(copy.pos) - axis(text.pos))
-                .fold(0.0, f32::max)
-        };
-        assert_close(reach(|at| at.x), size * SHADOW_OFFSET_EM.x);
-        assert_close(reach(|at| at.y), size * SHADOW_OFFSET_EM.y);
-        assert!(reach(|at| at.x) > reach(|at| at.y));
-        assert!(
-            copies
-                .iter()
-                .all(|copy| copy.pos.x >= text.pos.x && copy.pos.y >= text.pos.y)
-        );
-    }
-
     #[test]
     fn the_shade_is_drawn_before_the_brackets_and_the_hint_text() {
         let (_, shapes) = shapes_painted_for(Some(true), &hints());
