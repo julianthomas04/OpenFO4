@@ -42,7 +42,36 @@ pub struct PathFollower {
     has_invalid_corner: bool,
 }
 
+/// How far along a path a carrier has got: what another carrier needs to take it over.
+#[derive(Debug, Clone)]
+pub struct PathProgress {
+    pub corners: Arc<[Vec3]>,
+    /// The corner walked towards; the last one once the path has ended.
+    pub next: usize,
+    pub ended: bool,
+}
+
 impl PathFollower {
+    /// A follower that takes `progress` over as it is: the path goes on at its corner, and an ended
+    /// path stays ended.
+    pub fn resumed(progress: PathProgress) -> Self {
+        let mut follower = Self::default();
+        follower.adopt(&progress.corners);
+        let last = progress.corners.len().saturating_sub(1);
+        follower.next = progress.next.min(last);
+        follower.ended = progress.ended && !progress.corners.is_empty();
+        follower
+    }
+
+    /// How far along its path the follower is; `None` before it has followed one.
+    pub fn progress(&self) -> Option<PathProgress> {
+        self.path.as_ref().map(|corners| PathProgress {
+            corners: Arc::clone(corners),
+            next: self.next,
+            ended: self.ended,
+        })
+    }
+
     /// The order for the next fixed step of a body standing as `body` says, along `corners`.
     /// Holds while the body is not placed on the scene yet, while its position is not a real
     /// point, while the path has a corner that is not, and once the path has ended.
@@ -152,6 +181,7 @@ mod tests {
     use super::*;
     use crate::sim::FIXED_DT;
     use crate::sim::SimWorld;
+    use crate::sim::character_motion::CharacterShape;
     use crate::sim::collision::CellColliderBatch;
     use crate::sim::npc_body::NpcBodyId;
     use crate::sim::player::{PLAYER_SHAPE, WALKING_LIMITS};
@@ -175,6 +205,7 @@ mod tests {
             grounded: true,
             placed: true,
             footprint: FOOTPRINT,
+            resident: true,
         }
     }
 
@@ -447,8 +478,51 @@ mod tests {
         assert_eq!(still_ended.order, NpcOrder::Hold);
     }
 
+    #[test]
+    fn a_follower_resumed_with_the_progress_of_another_carrier_goes_on_where_it_got() {
+        let corners = path(&[
+            Vec3::ZERO,
+            Vec3::new(10.0, 0.0, 0.0),
+            Vec3::new(20.0, 0.0, 0.0),
+        ]);
+        let mut resumed = PathFollower::resumed(PathProgress {
+            corners: Arc::clone(&corners),
+            next: 2,
+            ended: false,
+        });
+
+        let followed = resumed.step(
+            &corners,
+            &standing(Vec3::new(5.0, 0.0, 0.0), 0.0),
+            RATES,
+            FIXED_DT,
+        );
+        assert_eq!(followed.next_corner, 2);
+        assert!(matches!(followed.order, NpcOrder::Move { .. }));
+        let progress = resumed.progress().unwrap();
+        assert!(Arc::ptr_eq(&progress.corners, &corners));
+        assert_eq!((progress.next, progress.ended), (2, false));
+
+        let mut ended = PathFollower::resumed(PathProgress {
+            ended: true,
+            ..progress
+        });
+        let followed = ended.step(
+            &corners,
+            &standing(Vec3::new(20.0, 0.0, 0.0), 0.0),
+            RATES,
+            FIXED_DT,
+        );
+        assert!(followed.ended && !followed.arrived);
+        assert_eq!(followed.order, NpcOrder::Hold);
+        assert!(PathFollower::default().progress().is_none());
+    }
+
     fn spawn_shaped(sim: &mut SimWorld, feet: Vec3, radius: f32) {
-        let shape = crate::sim::character_motion::CharacterShape::upright(6.0 * radius, radius);
+        spawn_with_shape(sim, feet, CharacterShape::upright(6.0 * radius, radius));
+    }
+
+    fn spawn_with_shape(sim: &mut SimWorld, feet: Vec3, shape: CharacterShape) {
         sim.spawn_npc_body(BODY, feet, 0.0, shape, WALKING_LIMITS);
         tick(sim, 5);
     }
@@ -513,6 +587,32 @@ mod tests {
             );
             assert!(body.feet.x > 380.0, "radius {radius}: {body:?}");
         }
+    }
+
+    #[test]
+    fn a_body_with_a_sideways_capsule_rounds_a_wall_corner_the_path_hugs_as_well() {
+        let half = Vec3::Z * 12.0;
+        let sideways = CharacterShape::oriented(-half, half, 2.5);
+        let wall = prop_box(
+            "meshes\\wall.glb",
+            Vec3::new(360.0, 10.0, -160.0),
+            Vec3::new(60.0, 10.0, 50.0),
+        );
+        let mut sim = world_with(&[wall]);
+        let start = Vec3::new(200.0, 0.0, -100.0);
+        spawn_with_shape(&mut sim, start, sideways);
+        let corners = path(&[
+            start,
+            Vec3::new(300.0, 0.0, -110.0),
+            Vec3::new(400.0, 0.0, -110.0),
+        ]);
+
+        let followed = follow(&mut sim, &mut PathFollower::default(), &corners, 800);
+
+        let body = sim.npc_body_state(BODY).unwrap();
+        assert_eq!(body.footprint, 12.0 + 2.5 + WALKING_LIMITS.offset);
+        assert!(followed.iter().any(|step| step.arrived), "{body:?}");
+        assert!(body.feet.x > 380.0, "{body:?}");
     }
 
     #[test]
@@ -590,7 +690,7 @@ mod tests {
             .order
         {
             NpcOrder::Move { velocity, .. } => velocity.length(),
-            NpcOrder::Hold => panic!("held at x = {x}"),
+            NpcOrder::Hold | NpcOrder::Face { .. } => panic!("held at x = {x}"),
         };
 
         assert!((speed_of(&mut follower, 0.0) - RATES.speed).abs() < 1e-4);

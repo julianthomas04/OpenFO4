@@ -961,7 +961,18 @@ impl SimWorld {
     }
 
     pub fn npc_body_state(&self, id: NpcBodyId) -> Option<NpcBodyState> {
-        self.npc_bodies.state(id)
+        self.npc_bodies.state(id, &self.physics)
+    }
+
+    /// Whether the collision of the cell around `position` is installed, so that a body asked to
+    /// stand there is placed in the next step.
+    pub fn collision_resident_at(&self, position: Vec3) -> bool {
+        self.physics.spawn_ready(world_to_grid(position))
+    }
+
+    /// The limits every NPC body moves by.
+    pub const fn npc_motion_limits() -> MotionLimits {
+        player::WALKING_LIMITS
     }
 
     pub fn npc_body_count(&self) -> usize {

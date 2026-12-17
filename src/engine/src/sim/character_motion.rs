@@ -67,6 +67,14 @@ impl CharacterShape {
         self.segment
     }
 
+    /// How far the capsule reaches from the body position in any horizontal direction: the
+    /// farther end of the segment from the vertical axis, rounded. A body turns about that axis,
+    /// so this holds at every yaw.
+    pub fn horizontal_reach(&self) -> f32 {
+        let [a, b] = self.segment;
+        a.x.hypot(a.z).max(b.x.hypot(b.z)) + self.radius
+    }
+
     /// The end of the segment whose rounded end is the lower one.
     fn lower_end(&self) -> Vec3 {
         let [a, b] = self.segment;
@@ -278,9 +286,10 @@ impl CharacterMotion {
         self.facing = Quat::from_rotation_y(yaw);
     }
 
-    /// How far from a wall the capsule centre stops: the capsule radius and the controller gap.
+    /// How far from a wall the body position can stop: the horizontal reach of the capsule and
+    /// the controller gap.
     pub(super) fn footprint(&self) -> f32 {
-        self.shape.radius + self.limits.offset
+        self.shape.horizontal_reach() + self.limits.offset
     }
 
     /// Height of the body position above the soles: the soles are the lowest point of the capsule
@@ -630,6 +639,23 @@ mod tests {
             motion(2.5, 12.6).origin_above_feet(),
             center_above_feet(12.6, limits().offset)
         );
+    }
+
+    #[test]
+    fn the_footprint_is_the_horizontal_reach_of_the_capsule_and_the_gap() {
+        let offset = limits().offset;
+        assert_eq!(motion(2.5, 12.6).footprint(), 2.5 + offset);
+        let lying = lying_motion(0.7);
+        assert_eq!(
+            lying.footprint(),
+            LYING_HALF_SEGMENT + LYING_RADIUS + offset
+        );
+        let shifted = CharacterShape::oriented(
+            Vec3::new(3.0, 5.0, -4.0),
+            Vec3::new(1.0, 5.0, 0.5),
+            LYING_RADIUS,
+        );
+        assert_eq!(shifted.horizontal_reach(), 5.0 + LYING_RADIUS);
     }
 
     #[test]

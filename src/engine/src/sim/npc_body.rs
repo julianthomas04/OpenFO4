@@ -15,6 +15,7 @@ use super::character_motion::{CharacterMotion, CharacterShape, Footing, MotionLi
 use super::physics::PhysicsContext;
 use super::player::SPAWN_RAY_MAX;
 use super::world_to_grid;
+use crate::bethesda_space::{turn_yaw_towards, yaw_difference};
 
 /// INFERRED: steps in a row a holding body must stand still before it sleeps; half a second. No
 /// game data has a value for it: it only has to outlast the controller's settling after a stop.
@@ -22,6 +23,8 @@ const SLEEP_AFTER_TICKS: u32 = 30;
 /// INFERRED: how little a holding body moves in one step to count as standing still, engine units
 /// (a seventh of a millimetre).
 const SLEEP_MOTION_EPSILON: f32 = 1.0e-3;
+/// INFERRED: how little a body turns in one step to count as standing still, radians.
+const SLEEP_TURN_EPSILON: f32 = 1.0e-4;
 
 /// Names a body: the number of the actor that owns it, so its owner finds the body without a
 /// table.
@@ -36,6 +39,31 @@ pub enum NpcOrder {
     /// Walk at `velocity` (world x and z, units per second) and face `yaw`: radians about the
     /// vertical axis, 0 facing engine -Z, the same as the AI's yaw.
     Move { velocity: Vec2, yaw: f32 },
+    /// Stand where it is and turn towards `yaw` by the shorter way, at most `turning_speed`
+    /// radians per second; once there it faces `yaw` and, like a hold, sleeps.
+    Face { yaw: f32, turning_speed: f32 },
+}
+
+impl NpcOrder {
+    /// Whether the order keeps the body where it is, so that a body that has come to rest under
+    /// it can sleep. A move never does, whatever its velocity: it is the order of a body on its
+    /// way.
+    fn stands_in_place(self) -> bool {
+        matches!(self, Self::Hold | Self::Face { .. })
+    }
+}
+
+/// `yaw` turned towards `target` by at most `most`, and exactly on it once within reach. A target
+/// or a rate that is not a number leaves the yaw as it is.
+fn turned_towards(yaw: f32, target: f32, most: f32) -> f32 {
+    if !(target.is_finite() && most.is_finite()) {
+        return yaw;
+    }
+    if yaw_difference(yaw, target).abs() <= most {
+        target
+    } else {
+        turn_yaw_towards(yaw, target, most)
+    }
 }
 
 /// A body as the rest of the game reads it.
@@ -48,8 +76,11 @@ pub struct NpcBodyState {
     pub grounded: bool,
     /// Whether the body has been placed on the scene yet: its cell's collision may still stream in.
     pub placed: bool,
-    /// Horizontal reach of the capsule: how close to a wall its centre comes.
+    /// Horizontal reach of the capsule: how close to a wall its body position comes.
     pub footprint: f32,
+    /// Whether the collision of the cell the body stands in is installed. A body outside it does
+    /// not move, and neither falls nor walks.
+    pub resident: bool,
 }
 
 /// Whether a body is stepped. A body that holds and has stopped moving falls asleep and stays so
@@ -101,18 +132,24 @@ impl NpcBody {
         self.rest = Rest::Awake { still_ticks: 0 };
     }
 
+    fn face(&mut self, yaw: f32) {
+        self.yaw = yaw;
+        self.motion.face(yaw);
+    }
+
     /// One fixed step. A body that sleeps does nothing until the scene it rests on changes.
     fn step(&mut self, physics: &PhysicsContext, dt: f32) {
         let scene = physics.collider_generation();
         if self.rest == (Rest::Asleep { scene }) {
             return;
         }
-        let before = self.pos;
+        let (position_before, yaw_before) = (self.pos, self.yaw);
         let stepped = self.advance(physics, dt);
         let resting = stepped
-            && self.order == NpcOrder::Hold
+            && self.order.stands_in_place()
             && self.footing.grounded
-            && self.pos.distance(before) < SLEEP_MOTION_EPSILON;
+            && self.pos.distance(position_before) < SLEEP_MOTION_EPSILON
+            && yaw_difference(yaw_before, self.yaw).abs() < SLEEP_TURN_EPSILON;
         let still_ticks = match self.rest {
             Rest::Awake { still_ticks } if resting => still_ticks + 1,
             _ => 0,
@@ -140,9 +177,12 @@ impl NpcBody {
         let horizontal = match self.order {
             NpcOrder::Hold => Vec2::ZERO,
             NpcOrder::Move { velocity, yaw } => {
-                self.yaw = yaw;
-                self.motion.face(yaw);
+                self.face(yaw);
                 velocity
+            }
+            NpcOrder::Face { yaw, turning_speed } => {
+                self.face(turned_towards(self.yaw, yaw, turning_speed * dt));
+                Vec2::ZERO
             }
         };
         let vertical_at_start = self.footing.fall(dt);
@@ -244,14 +284,16 @@ impl NpcBodies {
             .count()
     }
 
-    pub fn state(&self, id: NpcBodyId) -> Option<NpcBodyState> {
+    pub(super) fn state(&self, id: NpcBodyId, physics: &PhysicsContext) -> Option<NpcBodyState> {
         let body = &self.bodies[*self.index.get(&id)?];
+        let feet = body.feet();
         Some(NpcBodyState {
-            feet: body.feet(),
+            feet,
             yaw: body.yaw,
             grounded: body.footing.grounded,
             placed: body.pending_feet.is_none(),
             footprint: body.motion.footprint(),
+            resident: physics.spawn_ready(world_to_grid(feet)),
         })
     }
 
@@ -608,6 +650,81 @@ mod tests {
         tick(&mut sim, TICKS_TO_SLEEP);
         assert_eq!(sim.npc_body_count(), 260);
         assert_eq!(sim.npc_awake_count(), 0);
+    }
+
+    fn face(yaw: f32, turning_speed: f32) -> NpcOrder {
+        NpcOrder::Face { yaw, turning_speed }
+    }
+
+    #[test]
+    fn a_body_ordered_to_face_turns_in_place_at_the_rate_and_sleeps_once_it_faces() {
+        let mut sim = sleeping_world();
+        let feet = sim.npc_body_state(A).unwrap().feet;
+        sim.set_npc_order(A, face(1.0, 1.0));
+
+        tick(&mut sim, 30);
+        let half_way = sim.npc_body_state(A).unwrap();
+        assert!((half_way.yaw - 0.5).abs() < 0.02, "{half_way:?}");
+        assert_eq!(sim.npc_awake_count(), 1);
+
+        tick(&mut sim, 30 + TICKS_TO_SLEEP);
+        let facing = sim.npc_body_state(A).unwrap();
+        assert_eq!(facing.yaw, 1.0);
+        assert!(
+            facing.feet.distance(feet) < 0.01,
+            "the body turns where it stands: {feet} -> {}",
+            facing.feet
+        );
+        assert_eq!(sim.npc_awake_count(), 0);
+    }
+
+    #[test]
+    fn a_body_turns_the_shorter_way_and_ignores_a_heading_that_is_not_a_number() {
+        let mut sim = sleeping_world();
+        sim.set_npc_order(A, face(std::f32::consts::TAU - 0.5, 1.0));
+        tick(&mut sim, 15);
+        let turning = sim.npc_body_state(A).unwrap().yaw;
+        assert!((turning + 0.25).abs() < 0.02, "{turning}");
+
+        sim.set_npc_order(A, face(f32::NAN, 1.0));
+        let before = sim.npc_body_state(A).unwrap().yaw;
+        tick(&mut sim, 5);
+        assert_eq!(sim.npc_body_state(A).unwrap().yaw, before);
+    }
+
+    #[test]
+    fn a_walking_order_with_no_velocity_never_lets_the_body_sleep() {
+        let mut sim = sleeping_world();
+        sim.set_npc_order(
+            A,
+            NpcOrder::Move {
+                velocity: Vec2::ZERO,
+                yaw: 0.0,
+            },
+        );
+        tick(&mut sim, TICKS_TO_SLEEP * 2);
+        assert_eq!(sim.npc_awake_count(), 1);
+    }
+
+    #[test]
+    fn a_body_reports_whether_the_collision_under_it_is_installed() {
+        let mut sim = flat_world();
+        spawn(&mut sim, A, Vec3::new(200.0, 0.0, -100.0), PLAYER_SHAPE);
+        tick(&mut sim, 5);
+        assert!(sim.npc_body_state(A).unwrap().resident);
+        assert!(sim.collision_resident_at(Vec3::new(200.0, 0.0, -100.0)));
+
+        sim.apply(SimCommand::RemoveCellColliders { grid: (0, 0) });
+        tick(&mut sim, 2);
+        let unloaded = sim.npc_body_state(A).unwrap();
+        assert!(!unloaded.resident, "{unloaded:?}");
+        assert!(!sim.collision_resident_at(Vec3::new(200.0, 0.0, -100.0)));
+        tick(&mut sim, 30);
+        assert_eq!(
+            sim.npc_body_state(A).unwrap().feet,
+            unloaded.feet,
+            "a body outside the collision does not fall"
+        );
     }
 
     #[test]
