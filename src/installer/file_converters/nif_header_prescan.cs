@@ -5,7 +5,7 @@ namespace AssetConverter
     /// <summary>
     /// Walks the header of a Fallout 4 NIF before NiflySharp reads it and checks every count in it against what the file can hold, because
     /// the reader allocates and loops by those counts: a damaged one makes it throw from deep inside, run for minutes or exhaust memory.
-    /// Layout (nif.xml, Gamebryo 20.2.0.7, Bethesda stream 130): version line, version, endianness, user version, block count, stream
+    /// Layout (niftools nif.xml structs Header, BSStreamHeader and ExportString; Gamebryo 20.2.0.7, Bethesda stream 130): version line, version, endianness, user version, block count, stream
     /// version, four short strings, block type names, block type index and size of every block, header strings, groups.
     /// </summary>
     internal static class NifHeaderPrescan
