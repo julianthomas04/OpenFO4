@@ -44,7 +44,7 @@ pub struct NpcBodyState {
 struct NpcBody {
     id: NpcBodyId,
     motion: CharacterMotion,
-    /// Capsule centre once placed.
+    /// Body position (the frame of the capsule) once placed.
     pos: Vec3,
     /// The point to stand on, until the cell's collision is resident and the body is placed.
     pending_feet: Option<Vec3>,
@@ -66,7 +66,7 @@ impl NpcBody {
         let origin = feet + Vec3::Y * self.motion.limits().step_up;
         let ground = physics.raycast_down(origin, SPAWN_RAY_MAX);
         let soles = ground.unwrap_or(feet.y);
-        self.pos = Vec3::new(feet.x, soles, feet.z) + Vec3::Y * self.motion.center_above_feet();
+        self.pos = Vec3::new(feet.x, soles, feet.z) + Vec3::Y * self.motion.origin_above_feet();
         self.footing = Footing {
             grounded: ground.is_some(),
             height: soles,
@@ -90,6 +90,7 @@ impl NpcBody {
             NpcOrder::Hold => Vec2::ZERO,
             NpcOrder::Move { velocity, yaw } => {
                 self.yaw = yaw;
+                self.motion.face(yaw);
                 velocity
             }
         };
@@ -143,9 +144,11 @@ impl NpcBodies {
     ) {
         self.remove(id);
         self.index.insert(id, self.bodies.len());
+        let mut motion = CharacterMotion::new(shape, limits);
+        motion.face(yaw);
         self.bodies.push(NpcBody {
             id,
-            motion: CharacterMotion::new(shape, limits),
+            motion,
             pos: Vec3::ZERO,
             pending_feet: Some(feet),
             yaw,
@@ -368,14 +371,8 @@ mod tests {
             Vec3::new(10.0, 10.0, 60.0),
         );
         let mut sim = world_with(&[wall]);
-        let slim = CharacterShape {
-            height: 6.0,
-            radius: 1.0,
-        };
-        let wide = CharacterShape {
-            height: 20.0,
-            radius: 4.0,
-        };
+        let slim = CharacterShape::upright(6.0, 1.0);
+        let wide = CharacterShape::upright(20.0, 4.0);
         spawn(&mut sim, A, Vec3::new(200.0, 0.0, -130.0), slim);
         spawn(&mut sim, B, Vec3::new(200.0, 0.0, -70.0), wide);
         sim.set_npc_order(A, walk_east(60.0));
@@ -389,6 +386,38 @@ mod tests {
         tick(&mut sim, 120);
         let wide_at = sim.npc_body_state(B).unwrap().feet;
         assert!((wide_at.x - (FACE_X - 4.0)).abs() < 0.3, "{wide_at}");
+    }
+
+    #[test]
+    fn a_body_with_a_lying_capsule_turns_the_capsule_with_the_way_it_faces() {
+        let wall = prop_box(
+            "meshes\\wall.glb",
+            Vec3::new(FACE_X + 10.0, 10.0, -100.0),
+            Vec3::new(10.0, 10.0, 60.0),
+        );
+        let mut sim = world_with(&[wall]);
+        let half = Vec3::Z * 6.0;
+        let lying = CharacterShape::oriented(-half, half, 2.0);
+        let walk_east_facing = |sim: &mut SimWorld, id: NpcBodyId, z: f32, yaw: f32| {
+            sim.spawn_npc_body(id, Vec3::new(200.0, 0.0, z), yaw, lying, WALKING_LIMITS);
+            sim.set_npc_order(
+                id,
+                NpcOrder::Move {
+                    velocity: Vec2::new(60.0, 0.0),
+                    yaw,
+                },
+            );
+        };
+        walk_east_facing(&mut sim, A, -130.0, 0.0);
+        walk_east_facing(&mut sim, B, -70.0, std::f32::consts::FRAC_PI_2);
+        tick(&mut sim, 120);
+        let along_the_wall = sim.npc_body_state(A).unwrap().feet.x;
+        let head_on = sim.npc_body_state(B).unwrap().feet.x;
+        assert!(
+            (along_the_wall - (FACE_X - 2.0)).abs() < 0.3,
+            "{along_the_wall}"
+        );
+        assert!((head_on - (FACE_X - 2.0 - 6.0)).abs() < 0.3, "{head_on}");
     }
 
     #[test]

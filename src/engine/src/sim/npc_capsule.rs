@@ -119,10 +119,7 @@ pub fn read_walking_capsule(
             height,
         });
     }
-    Ok(CharacterShape {
-        height: total,
-        radius,
-    })
+    Ok(CharacterShape::upright(total, radius))
 }
 
 /// The walking shape of the skeleton whose sidecar is at `path`: its capsule, or the
@@ -136,11 +133,9 @@ pub fn walking_shape(path: &Path, policy: CapsulePolicy) -> (CharacterShape, Sha
         Ok(shape) => {
             crate::utils::info_once(&key, || {
                 format!(
-                    "npc capsule: {} walks with the {} capsule, radius {} height {} ({:?}; policy undecided, see ledger)",
+                    "npc capsule: {} walks with the {} capsule {shape:?} ({:?}; policy undecided, see ledger)",
                     path.display(),
                     policy.node.name(),
-                    shape.radius,
-                    shape.height,
                     policy.height,
                 )
             });
@@ -179,15 +174,15 @@ mod tests {
     #[test]
     fn the_policy_picks_the_node_whose_capsule_walks() {
         let controller = read(WalkingNode::CharacterController, HeightMeaning::Total).unwrap();
-        assert_eq!((controller.radius, controller.height), (2.0, 10.0));
+        assert_eq!(controller, CharacterShape::upright(10.0, 2.0));
         let bumper = read(WalkingNode::CharacterBumper, HeightMeaning::Total).unwrap();
-        assert_eq!((bumper.radius, bumper.height), (1.5, 12.0));
+        assert_eq!(bumper, CharacterShape::upright(12.0, 1.5));
     }
 
     #[test]
     fn a_cylinder_length_is_grown_by_both_rounded_ends_to_the_total_height() {
         let shape = read(WalkingNode::CharacterBumper, HeightMeaning::CylinderLength).unwrap();
-        assert_eq!(shape.height, 12.0 + 2.0 * 1.5);
+        assert_eq!(shape, CharacterShape::upright(12.0 + 2.0 * 1.5, 1.5));
     }
 
     #[test]
@@ -244,8 +239,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let missing = dir.path().join("missing.col.json");
         let (shape, source) = walking_shape(&missing, CapsulePolicy::UNDECIDED);
-        assert_eq!(shape.height, PLAYER_SHAPE_FALLBACK.height);
-        assert_eq!(shape.radius, PLAYER_SHAPE_FALLBACK.radius);
+        assert_eq!(shape, PLAYER_SHAPE_FALLBACK);
         assert!(matches!(
             source,
             ShapeSource::PlayerFallback(CapsuleError::Unreadable(_))
@@ -254,7 +248,7 @@ mod tests {
         let present = dir.path().join("skeleton.col.json");
         std::fs::write(&present, SIDECAR).unwrap();
         let (shape, source) = walking_shape(&present, CapsulePolicy::UNDECIDED);
-        assert_eq!(shape.radius, 1.5);
+        assert_eq!(shape.radius(), 1.5);
         assert!(matches!(
             source,
             ShapeSource::Skeleton(WalkingNode::CharacterBumper)

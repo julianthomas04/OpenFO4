@@ -176,10 +176,7 @@ const CHAR_PUSH_FORCE: f32 = CHAR_MASS * 135.0;
 pub(super) const SPAWN_RAY_MAX: f32 = 100_000.0;
 
 /// The collision capsule of the player.
-pub(super) const PLAYER_SHAPE: CharacterShape = CharacterShape {
-    height: HEIGHT,
-    radius: RADIUS,
-};
+pub(super) const PLAYER_SHAPE: CharacterShape = CharacterShape::upright(HEIGHT, RADIUS);
 
 /// How anything that walks moves through the static scene, the player and the NPC bodies alike.
 /// The step height is measured on the player. The slopes and the stick reach are feel-tuned on the

@@ -3,7 +3,7 @@
 //! the ground after a tick that walked off it. The shape and the limits are the caller's; the
 //! player's own values live with the player.
 
-use glam::Vec3;
+use glam::{Quat, Vec3};
 use rapier3d::control::{
     CharacterAutostep, CharacterLength, EffectiveCharacterMovement, KinematicCharacterController,
 };
@@ -22,12 +22,51 @@ pub(super) const GRAVITY_FALL: f32 = 126.89;
 /// ~1.6 s of free fall).
 pub(super) const MAX_FALL_SPEED: f32 = 200.0;
 
-/// The collision capsule of a character, the same in every posture.
-#[derive(Copy, Clone, Debug)]
+/// The collision capsule of a character, the same in every posture. It lies in the frame of the
+/// body position: the straight segment between the rounded ends, as it stands at yaw 0 (the body
+/// turns it about the vertical axis). An upright capsule is centred on the body position, so the
+/// player's is [`CharacterShape::upright`].
+#[derive(Copy, Clone, Debug, PartialEq)]
 pub struct CharacterShape {
-    /// Soles to crown, rounded ends included.
-    pub height: f32,
-    pub radius: f32,
+    segment: [Vec3; 2],
+    radius: f32,
+    /// How far the lowest point of the capsule lies below the body position.
+    reach_below: f32,
+}
+
+impl CharacterShape {
+    /// A capsule standing on its soles, `height` from soles to crown with the rounded ends included.
+    pub const fn upright(height: f32, radius: f32) -> Self {
+        let half_segment = height / 2.0 - radius;
+        Self {
+            segment: [
+                Vec3::new(0.0, -half_segment, 0.0),
+                Vec3::new(0.0, half_segment, 0.0),
+            ],
+            radius,
+            reach_below: height / 2.0,
+        }
+    }
+
+    /// A capsule of any orientation: the segment from `a` to `b` in the frame of the body
+    /// position, rounded by `radius`.
+    pub fn oriented(a: Vec3, b: Vec3, radius: f32) -> Self {
+        Self {
+            segment: [a, b],
+            radius,
+            reach_below: radius - a.y.min(b.y),
+        }
+    }
+
+    pub const fn radius(&self) -> f32 {
+        self.radius
+    }
+
+    /// The end of the segment whose rounded end is the lower one.
+    fn lower_end(&self) -> Vec3 {
+        let [a, b] = self.segment;
+        if a.y <= b.y { a } else { b }
+    }
 }
 
 /// How a character moves through the static scene, in engine units and radians.
@@ -174,6 +213,8 @@ pub(super) struct CharacterMotion {
     shape: CharacterShape,
     limits: MotionLimits,
     capsule: Capsule,
+    /// The turn of the capsule about the vertical axis: identity until the body is turned.
+    facing: Quat,
     controller: KinematicCharacterController,
 }
 
@@ -199,7 +240,8 @@ impl CharacterMotion {
         Self {
             shape,
             limits,
-            capsule: Capsule::new_y(shape.height / 2.0 - shape.radius, shape.radius),
+            capsule: Capsule::new(shape.segment[0], shape.segment[1], shape.radius),
+            facing: Quat::IDENTITY,
             controller: KinematicCharacterController {
                 up: Vec3::Y,
                 offset: CharacterLength::Absolute(limits.offset),
@@ -225,19 +267,30 @@ impl CharacterMotion {
         &self.limits
     }
 
+    /// Turns the capsule about the vertical axis to `yaw`: radians, 0 facing engine -Z. Only a
+    /// capsule that is not centred on the body position changes by it.
+    pub(super) fn face(&mut self, yaw: f32) {
+        self.facing = Quat::from_rotation_y(yaw);
+    }
+
     /// How far from a wall the capsule centre stops: the capsule radius and the controller gap.
     pub(super) fn footprint(&self) -> f32 {
         self.shape.radius + self.limits.offset
     }
 
-    /// Height of the capsule centre above the soles.
-    pub(super) fn center_above_feet(&self) -> f32 {
-        center_above_feet(self.shape.height, self.limits.offset)
+    /// Height of the body position above the soles: the soles are the lowest point of the capsule
+    /// less the controller gap.
+    pub(super) fn origin_above_feet(&self) -> f32 {
+        self.shape.reach_below + self.limits.offset
     }
 
-    /// The soles of the capsule centred at `center`.
+    /// The soles of the capsule whose body position is `center`.
     pub(super) fn soles_below(&self, center: Vec3) -> Vec3 {
-        center - Vec3::Y * center_above_feet(self.shape.height, self.limits.offset)
+        center - Vec3::Y * self.origin_above_feet()
+    }
+
+    fn pose(&self, center: Vec3) -> Pose {
+        Pose::from_parts(center, self.facing)
     }
 
     /// Height the autostep limit is measured from: the point the character last stood on, but no
@@ -312,7 +365,7 @@ impl CharacterMotion {
             dt,
             &static_scene(physics),
             &self.capsule,
-            &Pose::from_translation(start),
+            &self.pose(start),
             desired,
             |_| {},
         )
@@ -328,9 +381,8 @@ impl CharacterMotion {
     /// check keeps cliff faces from grabbing the capsule at ledge lips. Taller drops — real
     /// ledges — still fall naturally.
     pub(super) fn ground_stick_drop(&self, physics: &PhysicsContext, center: Vec3) -> Option<f32> {
-        let down_pose = Pose::from_translation(center);
         let (_, hit) = static_scene(physics).cast_shape(
-            &down_pose,
+            &self.pose(center),
             -Vec3::Y,
             &self.capsule,
             ShapeCastOptions {
@@ -385,7 +437,7 @@ impl CharacterMotion {
         // soles less the gap.
         let deepest_footing = self.capsule.radius + offset;
         let (_, hit) = static_scene(physics).cast_shape(
-            &Pose::from_translation(center),
+            &self.pose(center),
             -Vec3::Y,
             &self.capsule,
             ShapeCastOptions {
@@ -395,8 +447,10 @@ impl CharacterMotion {
                 compute_impact_geometry_on_penetration: true,
             },
         )?;
-        let below_the_rim = -hit.witness2.y - self.capsule.half_height();
-        let height = center.y - hit.time_of_impact + hit.witness2.y;
+        // The witness lies in the frame of the capsule, which the body turns about the vertical axis.
+        let contact_above_center = (self.facing * hit.witness2).y;
+        let below_the_rim = self.shape.lower_end().y - contact_above_center;
+        let height = center.y - hit.time_of_impact + contact_above_center;
         (below_the_rim > offset && height >= soles - offset).then_some(StaticFooting {
             height,
             gap: hit.time_of_impact,
@@ -445,7 +499,21 @@ mod tests {
     }
 
     fn motion(radius: f32, height: f32) -> CharacterMotion {
-        CharacterMotion::new(CharacterShape { height, radius }, limits())
+        CharacterMotion::new(CharacterShape::upright(height, radius), limits())
+    }
+
+    const LYING_RADIUS: f32 = 2.5;
+    const LYING_HALF_SEGMENT: f32 = 6.0;
+
+    /// A capsule lying along the actor's z axis, like a quadruped's, turned to face `yaw`.
+    fn lying_motion(yaw: f32) -> CharacterMotion {
+        let half = Vec3::Z * LYING_HALF_SEGMENT;
+        let mut motion = CharacterMotion::new(
+            CharacterShape::oriented(-half, half, LYING_RADIUS),
+            limits(),
+        );
+        motion.face(yaw);
+        motion
     }
 
     /// Flat ground at height 0 and a block `top` high whose near face is at `FACE_X`.
@@ -493,7 +561,7 @@ mod tests {
     /// Where a character that starts on the ground `START_SHORT_OF_FACE` short of the face ends after
     /// walking at the face for a second at 30 units per second.
     fn walk_at_the_face(motion: &CharacterMotion, physics: &PhysicsContext) -> Vec3 {
-        let lift = center_above_feet(motion.shape.height, motion.limits.offset);
+        let lift = motion.origin_above_feet();
         let mut pos = Vec3::new(FACE_X - START_SHORT_OF_FACE, lift, Z);
         let mut footing_height = 0.0;
         let mut grounded = true;
@@ -549,6 +617,84 @@ mod tests {
                 "radius {radius} was not stopped: {blocked}"
             );
         }
+    }
+
+    #[test]
+    fn an_upright_capsule_rests_with_its_centre_half_its_height_and_the_gap_above_the_soles() {
+        assert_eq!(
+            motion(2.5, 12.6).origin_above_feet(),
+            center_above_feet(12.6, limits().offset)
+        );
+    }
+
+    #[test]
+    fn a_capsule_rests_on_its_lowest_point_wherever_the_body_position_lies_to_it() {
+        let radius = LYING_RADIUS;
+        let at_origin = lying_motion(0.0);
+        assert_eq!(
+            at_origin.origin_above_feet(),
+            radius + limits().offset,
+            "a lying capsule rests on its radius"
+        );
+        let raised = Vec3::Y * 10.0;
+        let shape = CharacterShape::oriented(
+            raised - Vec3::Z * LYING_HALF_SEGMENT,
+            raised + Vec3::Z * LYING_HALF_SEGMENT,
+            radius,
+        );
+        let floating = CharacterMotion::new(shape, limits());
+        assert_eq!(
+            floating.origin_above_feet(),
+            radius - raised.y + limits().offset,
+            "a segment held above the body position still rests on the ground"
+        );
+    }
+
+    #[test]
+    fn a_lying_capsule_stands_on_the_ground_it_is_over() {
+        let physics = world_with_block(1.0);
+        let motion = lying_motion(0.0);
+        let floating = Vec3::new(FACE_X - 50.0, 0.03 + motion.origin_above_feet(), Z);
+        let resting = motion.resting_on(&physics, floating, None, 9.0);
+        assert!(resting.footing_height.abs() < 0.01, "{resting:?}");
+        assert!(
+            (resting.float_above_rest - 0.03).abs() < 0.01,
+            "{resting:?}"
+        );
+        assert!(motion.ground_stick_drop(&physics, floating).is_some());
+    }
+
+    #[test]
+    fn a_lying_capsule_is_stopped_by_a_wall_by_the_half_of_its_length_it_faces_the_wall_with() {
+        let wall = world_with_block(100.0);
+        let sideways = walk_at_the_face(&lying_motion(0.0), &wall);
+        assert!(
+            (sideways.x - (FACE_X - LYING_RADIUS)).abs() < 0.2,
+            "along the wall it ended at x = {}",
+            sideways.x
+        );
+        let head_on = walk_at_the_face(&lying_motion(std::f32::consts::FRAC_PI_2), &wall);
+        assert!(
+            (head_on.x - (FACE_X - LYING_RADIUS - LYING_HALF_SEGMENT)).abs() < 0.2,
+            "head on it ended at x = {}",
+            head_on.x
+        );
+    }
+
+    #[test]
+    fn a_lying_capsule_climbs_what_its_step_limit_allows_and_is_stopped_by_what_it_does_not() {
+        let motion = lying_motion(std::f32::consts::FRAC_PI_2);
+        let lift = motion.origin_above_feet();
+        let climbed = walk_at_the_face(&motion, &world_with_block(STEP_UP - 0.5));
+        assert!(
+            climbed.x > FACE_X && (climbed.y - (STEP_UP - 0.5 + lift)).abs() < 0.1,
+            "it did not climb: {climbed}"
+        );
+        let blocked = walk_at_the_face(&motion, &world_with_block(STEP_UP + 1.0));
+        assert!(
+            blocked.x < FACE_X && (blocked.y - lift).abs() < 0.1,
+            "it was not stopped: {blocked}"
+        );
     }
 
     #[test]

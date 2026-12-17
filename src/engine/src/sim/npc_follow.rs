@@ -162,7 +162,7 @@ mod tests {
         speed: 30.0,
         turning_speed: std::f32::consts::TAU,
     };
-    const FOOTPRINT: f32 = PLAYER_SHAPE.radius + WALKING_LIMITS.offset;
+    const FOOTPRINT: f32 = PLAYER_SHAPE.radius() + WALKING_LIMITS.offset;
 
     fn path(corners: &[Vec3]) -> Arc<[Vec3]> {
         corners.into()
@@ -448,10 +448,7 @@ mod tests {
     }
 
     fn spawn_shaped(sim: &mut SimWorld, feet: Vec3, radius: f32) {
-        let shape = crate::sim::character_motion::CharacterShape {
-            height: 6.0 * radius,
-            radius,
-        };
+        let shape = crate::sim::character_motion::CharacterShape::upright(6.0 * radius, radius);
         sim.spawn_npc_body(BODY, feet, 0.0, shape, WALKING_LIMITS);
         tick(sim, 5);
     }
