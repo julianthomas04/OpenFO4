@@ -317,6 +317,171 @@ mod tests {
     }
 
     #[test]
+    fn an_empty_path_holds_and_reports_nothing() {
+        let followed = PathFollower::default().step(
+            &path(&[]),
+            &standing(Vec3::ZERO, 0.0),
+            RATES,
+            FIXED_DT,
+        );
+
+        assert_eq!(followed.order, NpcOrder::Hold);
+        assert_eq!(followed.next_corner, 0);
+        assert!(!followed.arrived && !followed.ended, "{followed:?}");
+    }
+
+    #[test]
+    fn a_one_corner_path_is_walked_to_and_arrived_on() {
+        let corners = path(&[Vec3::new(10.0, 0.0, 0.0)]);
+        let mut follower = PathFollower::default();
+
+        let walking = follower.step(&corners, &standing(Vec3::ZERO, 0.0), RATES, FIXED_DT);
+        let arrived = follower.step(
+            &corners,
+            &standing(Vec3::new(9.8, 0.0, 0.0), 0.0),
+            RATES,
+            FIXED_DT,
+        );
+
+        assert!(matches!(walking.order, NpcOrder::Move { .. }) && !walking.arrived);
+        assert!(arrived.arrived && arrived.ended && arrived.order == NpcOrder::Hold);
+        assert_eq!(arrived.next_corner, 0);
+    }
+
+    #[test]
+    fn corners_above_and_below_the_body_are_passed_by_their_horizontal_distance() {
+        let corners = path(&[
+            Vec3::new(0.0, 30.0, 0.0),
+            Vec3::new(20.0, -30.0, 0.0),
+            Vec3::new(40.0, 0.0, 0.0),
+        ]);
+        let mut follower = PathFollower::default();
+
+        let first = follower.step(&corners, &standing(Vec3::ZERO, 0.0), RATES, FIXED_DT);
+        let second = follower.step(
+            &corners,
+            &standing(Vec3::new(20.0, 0.0, 0.0), 0.0),
+            RATES,
+            FIXED_DT,
+        );
+
+        assert_eq!(first.next_corner, 1);
+        let NpcOrder::Move { velocity, .. } = first.order else {
+            panic!("{first:?}");
+        };
+        assert!((velocity - Vec2::new(RATES.speed, 0.0)).length() < 1e-3, "{velocity}");
+        assert_eq!(second.next_corner, 2);
+        assert!(!second.ended);
+    }
+
+    #[test]
+    fn duplicate_consecutive_corners_are_all_passed_in_one_step() {
+        let corners = path(&[
+            Vec3::ZERO,
+            Vec3::ZERO,
+            Vec3::ZERO,
+            Vec3::new(10.0, 0.0, 0.0),
+        ]);
+
+        let followed = PathFollower::default().step(
+            &corners,
+            &standing(Vec3::ZERO, 0.0),
+            RATES,
+            FIXED_DT,
+        );
+
+        assert_eq!(followed.next_corner, 3);
+        assert!(matches!(followed.order, NpcOrder::Move { .. }));
+    }
+
+    #[test]
+    fn a_body_already_on_the_last_corner_arrives_in_the_first_step_and_holds() {
+        let corners = path(&[Vec3::new(5.2, 0.0, 4.0), Vec3::new(5.0, 0.0, 4.0)]);
+
+        let followed = PathFollower::default().step(
+            &corners,
+            &standing(Vec3::new(5.0, 7.0, 4.0), 0.0),
+            RATES,
+            FIXED_DT,
+        );
+
+        assert!(followed.arrived && followed.ended, "{followed:?}");
+        assert_eq!(followed.next_corner, 1);
+        assert_eq!(followed.order, NpcOrder::Hold);
+    }
+
+    #[test]
+    fn a_body_that_is_moved_off_the_last_corner_after_arriving_stays_held() {
+        let corners = path(&[Vec3::new(4.8, 0.0, 0.0), Vec3::new(5.0, 0.0, 0.0)]);
+        let mut follower = PathFollower::default();
+        follower.step(
+            &corners,
+            &standing(Vec3::new(5.0, 0.0, 0.0), 0.0),
+            RATES,
+            FIXED_DT,
+        );
+
+        let pushed = follower.step(
+            &corners,
+            &standing(Vec3::new(25.0, 0.0, 0.0), 0.0),
+            RATES,
+            FIXED_DT,
+        );
+
+        assert!(pushed.ended && !pushed.arrived);
+        assert_eq!(pushed.order, NpcOrder::Hold);
+    }
+
+    /// One AI order per drawn frame, applied for every fixed substep that frame owes (an
+    /// accumulator of at most four), as the game loop does. Returns every follow result and the
+    /// furthest the body strayed from the straight legs of the path.
+    fn walk_with_frames(corners: &Arc<[Vec3]>, frame_dts: &[f32]) -> (Vec<Follow>, SimWorld) {
+        let mut sim = flat_world();
+        spawn_at(&mut sim, corners[0]);
+        let mut follower = PathFollower::default();
+        let (mut owed, mut results) = (0.0_f32, Vec::new());
+        for &frame_dt in frame_dts {
+            let body = sim.npc_body_state(BODY).unwrap();
+            let followed = follower.step(corners, &body, RATES, frame_dt);
+            sim.set_npc_order(BODY, followed.order);
+            owed += frame_dt;
+            let substeps = ((owed / FIXED_DT) as u32).min(4);
+            owed -= substeps as f32 * FIXED_DT;
+            tick(&mut sim, substeps);
+            results.push(followed);
+        }
+        (results, sim)
+    }
+
+    #[test]
+    fn a_multi_corner_path_is_walked_to_its_end_at_any_even_or_uneven_frame_rate() {
+        let corners = path(&[
+            Vec3::new(100.0, 0.0, -100.0),
+            Vec3::new(130.0, 0.0, -100.0),
+            Vec3::new(130.0, 0.0, -130.0),
+            Vec3::new(110.0, 0.0, -130.0),
+        ]);
+        let end = corners[3];
+        let uneven = [1.0 / 30.0, 1.0 / 144.0, 1.0 / 60.0, 1.0 / 20.0, 1.0 / 240.0, 1.0 / 90.0];
+        let schedules: Vec<(f32, Vec<f32>)> = [15.0_f32, 30.0, 60.0, 144.0, 240.0]
+            .iter()
+            .map(|fps| (*fps, vec![1.0 / fps; (8.0 * fps) as usize]))
+            .chain([(0.0, uneven.iter().copied().cycle().take(900).collect())])
+            .collect();
+
+        for (fps, frame_dts) in schedules {
+            let (results, sim) = walk_with_frames(&corners, &frame_dts);
+
+            let body = sim.npc_body_state(BODY).unwrap();
+            assert!(body.feet.distance(end) < RATES.corner_radius, "{fps}: {body:?}");
+            assert_eq!(results.iter().filter(|r| r.arrived).count(), 1, "{fps}");
+            assert!(results.last().unwrap().ended, "{fps}");
+            let visited: Vec<usize> = results.iter().map(|r| r.next_corner).collect();
+            assert!(visited.windows(2).all(|w| w[1] - w[0] <= 1 && w[1] >= w[0]), "{fps}");
+        }
+    }
+
+    #[test]
     fn a_different_path_starts_over_and_the_same_path_is_continued() {
         let first = path(&[Vec3::ZERO, Vec3::new(5.0, 0.0, 0.0)]);
         let second = path(&[Vec3::ZERO, Vec3::new(5.0, 0.0, 0.0)]);
