@@ -1179,7 +1179,7 @@ mod tests {
     {
         let rig = rig_with_markers(&[("Open", Cycle::Clamp)], &[(0.5, "opened")]);
         let mut objects = AnimatedObjects::default();
-        objects.apply_events(vec![placed("d", &rig, true)]);
+        objects.apply_events(vec![placed_as("d", &rig, true, door_named(None))]);
         let entity = refr_entity_id("d");
 
         objects.toggle(entity, Some("first".to_owned())).unwrap();

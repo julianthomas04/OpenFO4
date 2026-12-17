@@ -556,6 +556,15 @@ fn a_reference_that_is_not_loaded_hears_nothing_when_it_settles() {
 }
 
 #[test]
+fn a_link_with_scripts_off_queues_no_event_when_a_door_settles() {
+    let mut link = ScriptLink::off(EnableOverlay::default());
+
+    link.door_settled("D", DoorState::Open, Some("player".to_owned()));
+
+    assert!(link.queue.is_empty());
+}
+
+#[test]
 #[ignore = "pins an assumption: the scripts of a reference whose cell unloaded still take the queued event; the game's behaviour is not documented"]
 fn a_door_whose_cell_unloaded_before_the_event_was_served_hears_nothing() {
     let cell = cell(&["D"], &[("D", "DoorReporter")]);
