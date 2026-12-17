@@ -32,6 +32,7 @@ const FULL_SHARE_AT_LISTENER: f32 = 1.0;
 const FIRST_INPUT_CHANNEL: u32 = 0;
 const LEFT_SPEAKER: &str = "L";
 const RIGHT_SPEAKER: &str = "R";
+const CENTER_SPEAKER: &str = "C";
 const CENTIDB_PER_DB: f32 = 100.0;
 const PERCENT: f32 = 100.0;
 
@@ -171,9 +172,11 @@ fn gain_db(
     )
 }
 
-/// The share of input channel 0 that reaches the left and right speaker. A positional (HRTF) model
-/// has no matrix: it mixes only for a source stated to be at the listener, else it is an error, as
-/// are unequal speaker shares (not decided) and a speaker-defined model without its shares.
+/// The share of input channel 0 that reaches the left and right speaker; the center speaker feeds
+/// both, so a model that sends a mono source to the center only (the UI models) is not silent. A
+/// positional (HRTF) model has no matrix: it mixes only for a source stated to be at the listener,
+/// else it is an error, as are unequal speaker shares (not decided) and a speaker-defined model
+/// without its shares.
 fn channel_gain(model: &SoundOutputModel, placement: SourcePlacement) -> Result<f32, MixError> {
     if placement == SourcePlacement::AtListener && model.output_type == OUTPUT_TYPE_USES_HRTF {
         return Ok(listener_position_gain());
@@ -191,7 +194,11 @@ fn channel_gain(model: &SoundOutputModel, placement: SourcePlacement) -> Result<
                 speaker,
             })
     };
-    let (left, right) = (share(LEFT_SPEAKER)?, share(RIGHT_SPEAKER)?);
+    let center = share(CENTER_SPEAKER).unwrap_or(0);
+    let (left, right) = (
+        share(LEFT_SPEAKER)? + center,
+        share(RIGHT_SPEAKER)? + center,
+    );
     if left != right {
         return Err(MixError::UnequalChannelShares {
             model: model.form_key.clone(),
@@ -413,6 +420,15 @@ mod tests {
             &model(2.0, vec![channel("L", 100), channel("R", 100)]),
         );
         assert_eq!(positional, speakers);
+    }
+
+    #[test]
+    fn a_center_only_model_reaches_both_front_speakers() {
+        let center_only = model(
+            0.0,
+            vec![channel("L", 0), channel("R", 0), channel("C", 100)],
+        );
+        assert_close(mix(&descriptor(), &center_only).gain_db, 0.0);
     }
 
     #[test]
