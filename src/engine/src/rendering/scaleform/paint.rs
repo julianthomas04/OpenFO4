@@ -36,24 +36,27 @@ pub fn faded(colour: Color32, alpha: f32) -> Color32 {
 }
 
 /// The alpha of the dim the original draws behind a menu's panels (the transfer screen's lists
-/// and its button hint bar). (b) Measured in the original at 1600x900 inside both panels,
-/// text and quick-loot pixels masked, by fitting the open frame against the frame before the
-/// screen opened (a fill of colour `c` at alpha `a` over the world `W` gives `(1 - a) * W + a * c`,
-/// so the slope is `1 - a`): the mean of the four scenes. Jobs `20261215-0736-cl_world_dim4`
-/// (frames `wd4_cryo`, `wd4_inst` and `wd4_gym`, each closed `_0` and open `_1`) and
-/// `20261215-0207-cl_open_rows_a` (`oa_closed`, `oa_open`): 0.561 (cryo, a dark scene), 0.606
-/// (inst), 0.621 (gym), 0.629 (`rows_a`). The spread is 0.055 over the four on the mean of the
-/// three channels (0.068 on green alone) and 0.023 on green without the dark cryo scene, which is
-/// the outlier, as it was in the vignette's check; no scene shows what makes it differ.
-pub const PANEL_ALPHA: f32 = 0.604;
+/// and its button hint bar). The original blends it on the encoded values, `(1 - a) * W + a * c`
+/// over the world `W`, which is the space [`EguiPass::in_display_space`] draws in, so the slope of
+/// the shown value over `W` is `1 - a`. (b) Measured in the original at 1600x900 in 18 pairs of
+/// frames, each the screen before it opened and after (jobs `20261217-1218-cl_xfer_camera_v2`,
+/// `20261217-1451` and `20261217-1542`): inside both panels where the vignette is zero, with the
+/// text, the quick-loot list and bright pixels masked, the median open value per world level 3 to
+/// 75 is fitted by a line, 3.1 million pixels. The slope is 0.437, 0.436 and 0.437 in red, green
+/// and blue (rms 0.29 level), so `a` is 0.564 on the pooled levels and 0.57, with 0.01 either way,
+/// as the mean of the scenes whose worlds span a wide range. A fit in linear light is two to four
+/// times worse and gives a different `a` per channel, 0.36 to 0.76, which one fill cannot.
+///
+/// [`EguiPass::in_display_space`]: crate::rendering::egui_pass::EguiPass::in_display_space
+pub const PANEL_ALPHA: f32 = 0.57;
 
 /// The share of the menu's tint the dim's colour is: the fill's colour is the tint times this.
-/// (b) Measured in the same frames: the open pixel's green at a world of zero, the fit's intercept
-/// (31.4, 36.5, 33.0 and 32.3 in the four scenes), is `a * k * 255`, so `k` is that over the
-/// scene's own alpha, 0.219, 0.236, 0.208 and 0.201, whose mean is this value and whose spread is
-/// 0.035. Red and blue intercepts (3 to 5, noisy) agree within that. A fill of the full tint would
-/// have shown an intercept of about 156.
-pub const PANEL_TINT_SHARE: f32 = 0.216;
+/// (b) Measured in the same fit: the intercept `F = a * c` at a world of zero is 2.24, 31.89 and
+/// 2.65 in red, green and blue (+/- 0.5 in green over the scenes), so at [`PANEL_ALPHA`] the
+/// colour `c` is 3.9, 56.5 and 4.6, which over the HUD tint `iHUDColor` of the install's
+/// `Fallout4Prefs.ini`, (18, 255, 21), is 0.22, 0.222 and 0.22 in the three channels. A fill of
+/// the full tint would have shown an intercept of about 145.
+pub const PANEL_TINT_SHARE: f32 = 0.222;
 
 /// The dim drawn behind a panel in a menu painted in `tint`: the tint times
 /// [`PANEL_TINT_SHARE`] at [`PANEL_ALPHA`], so over the world `W` it shows
@@ -252,27 +255,31 @@ mod tests {
         [mix(world[0], r), mix(world[1], g), mix(world[2], b)]
     }
 
+    /// The install's HUD tint, `iHUDColor`: the tint the measured fill is a share of.
+    const HUD_TINT: Color32 = Color32::from_rgb(18, 255, 21);
+
+    /// Over the HUD tint the measured colour is (3.9, 56.5, 4.6) at 0.57 of 255: 145.35.
     #[test]
     fn the_panel_fill_is_the_measured_share_of_the_tint_at_the_measured_alpha() {
-        let fill = panel_fill(Color32::from_rgb(20, 250, 100));
-        assert_eq!(fill, Color32::from_rgba_unmultiplied(4, 54, 22, 154));
-        assert_eq!(panel_fill(Color32::BLACK).a(), 154);
+        let fill = panel_fill(HUD_TINT);
+        assert_eq!(fill, Color32::from_rgba_unmultiplied(4, 57, 5, 145));
+        assert_eq!(panel_fill(Color32::BLACK).a(), 145);
         assert_eq!(
-            panel_fill(Color32::WHITE).to_srgba_unmultiplied()[..3],
-            [55; 3]
+            panel_fill(Color32::WHITE).to_array()[..3],
+            [32; 3],
+            "stored premultiplied: 57 * 145 / 255 = 32.4"
         );
     }
 
+    /// The measured line over the world `W`, `0.43 * W + F` with `F = 0.57 * c` and `c` the
+    /// tint's 0.222: red `0.43 * 100 + 0.57 * 4.0`, green `0.43 * 200 + 0.57 * 56.6`, blue
+    /// `0.43 * 0 + 0.57 * 4.7`.
     #[test]
     fn over_a_world_the_panel_shows_the_measured_blend_of_both() {
-        let tint = Color32::from_rgb(20, 250, 100);
-        let [r, g, b] = shown_over([100, 200, 0], panel_fill(tint));
-        let expected = |world: f32, tint: f32| {
-            (1.0 - PANEL_ALPHA) * world + PANEL_ALPHA * PANEL_TINT_SHARE * tint
-        };
-        assert!((r - expected(100.0, 20.0)).abs() < 1.0, "{r}");
-        assert!((g - expected(200.0, 250.0)).abs() < 1.0, "{g}");
-        assert!((b - expected(0.0, 100.0)).abs() < 1.0, "{b}");
+        let [r, g, b] = shown_over([100, 200, 0], panel_fill(HUD_TINT));
+        assert!((r - 45.3).abs() < 1.0, "{r}");
+        assert!((g - 118.3).abs() < 1.0, "{g}");
+        assert!((b - 2.7).abs() < 1.0, "{b}");
     }
 
     const TINT: Color32 = Color32::from_rgb(100, 200, 40);

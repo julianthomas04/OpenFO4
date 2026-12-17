@@ -452,7 +452,7 @@ mod tests {
                 egui::Order::Foreground,
                 egui::Id::new("panel"),
             ));
-            frame.paint_panel(&painter, Color32::from_rgb(20, 250, 100));
+            frame.paint_panel(&painter, Color32::from_rgb(18, 255, 21));
         });
         output.textures_delta.clear();
 
@@ -469,7 +469,7 @@ mod tests {
             rects,
             [(
                 Rect::from_min_max(Pos2::new(101.0, 70.0), Pos2::new(frame.right, frame.bottom)),
-                Color32::from_rgba_unmultiplied(4, 54, 22, 154)
+                Color32::from_rgba_unmultiplied(4, 57, 5, 145)
             )]
         );
     }
