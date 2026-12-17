@@ -461,6 +461,7 @@ impl AnimatedObjects {
                 AnimatedObjectEvent::Removed(entity) => {
                     if let Some(state) = self.states.remove(&entity) {
                         self.settled.retain(|settled| settled.key != state.refr);
+                        self.markers.retain(|marker| marker.key != state.refr);
                     }
                     self.active.remove(entity);
                     self.released.push(entity);
@@ -468,6 +469,7 @@ impl AnimatedObjects {
                 AnimatedObjectEvent::Cleared => {
                     self.states.clear();
                     self.settled.clear();
+                    self.markers.clear();
                     self.active = ActiveSet::new();
                     self.released.clear();
                     self.released_all = true;
@@ -1232,6 +1234,44 @@ mod tests {
         objects.play_named(entity, "Idle").unwrap();
         tick_for(&mut objects, 15);
         assert_eq!(objects.take_settled(), []);
+    }
+
+    fn two_objects_that_passed_a_marker() -> AnimatedObjects {
+        let rig = rig_with_markers(&[("Open", Cycle::Clamp)], &[(0.5, "mark")]);
+        let mut objects = AnimatedObjects::default();
+        objects.apply_events(vec![placed("a", &rig, true), placed("b", &rig, true)]);
+        for key in ["a", "b"] {
+            objects.play_named(refr_entity_id(key), "Open").unwrap();
+        }
+        tick_for(&mut objects, 15);
+        assert!(!objects.markers.is_empty(), "the clip passed no marker");
+        objects
+    }
+
+    #[test]
+    fn clearing_the_objects_drops_the_markers_not_yet_taken() {
+        let mut objects = two_objects_that_passed_a_marker();
+
+        objects.apply_events(vec![AnimatedObjectEvent::Cleared]);
+
+        assert_eq!(objects.take_markers(), []);
+    }
+
+    #[test]
+    fn removing_an_object_drops_its_markers_not_yet_taken_and_keeps_the_others() {
+        let mut objects = two_objects_that_passed_a_marker();
+
+        objects.apply_events(vec![AnimatedObjectEvent::Removed(refr_entity_id("a"))]);
+
+        let keys: Vec<_> = objects
+            .take_markers()
+            .into_iter()
+            .map(|marker| marker.key)
+            .collect();
+        assert!(
+            !keys.is_empty() && keys.iter().all(|key| key == "b"),
+            "{keys:?}"
+        );
     }
 
     #[test]
