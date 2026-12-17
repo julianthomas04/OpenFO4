@@ -5,19 +5,11 @@
 //! the gradient is sampled once over a grid of the stage and drawn as a mesh with a colour per
 //! vertex.
 //!
-//! (b) Measured in the original at 1600x900, where the mesh is the document's gradient at the
-//! uniform scale 1.25: jobs `20261215-0315-cl_world_dim` (frames `wd_bright_0` and `wd_bright_1`)
-//! and `20261215-0736-cl_world_dim4` (`wd4_cryo`, `wd4_gym` and `wd4_inst`, each closed `_0` and
-//! open `_1`), the open frame over the closed one in the window's edge strips outside both panels
-//! and the UI, by the distance from the centre in bands of a tenth of the corner's. The ratio,
-//! summed over each band and averaged over the four scenes, is 0.911, 0.766, 0.599 and 0.455 for
-//! the bands 0.6 to 0.7, 0.7 to 0.8, 0.8 to 0.9 and 0.9 to 1.0; the gradient predicts 0.956, 0.825,
-//! 0.660 and 0.518, so the original is darker than the document's gradient by 0.045, 0.058, 0.061
-//! and 0.063 in those bands. The residual is not drawn and no cause is known: the gradient is
-//! kept as the document gives it. The scenes differ by 0.012, 0.010, 0.006 and 0.008 per band
-//! (0.033 in the first band on the median of the ratios instead of the sum); the dark `cryo`
-//! scene, whose strip averages 19 against 38 to 98, is the outlier there, as it is for the panel
-//! fill (`paint::PANEL_ALPHA`).
+//! The original draws the document's gradient with the document's stops and layer alpha, blended on
+//! the encoded values ([`EguiPass::in_display_space`]) and as large as
+//! [`GRADIENT_SCALE_OF_WINDOW`] of the window's scale, which is measured, not read.
+//!
+//! [`EguiPass::in_display_space`]: crate::rendering::egui_pass::EguiPass::in_display_space
 
 use egui::epaint::{Mesh, Vertex, WHITE_UV};
 use egui::{Color32, Context, LayerId, Order, Painter, Pos2, RawInput, Rect, Vec2};
@@ -38,6 +30,19 @@ pub const MOVIE: &str = "VignetteMenu";
 /// value of the document.
 const GRADIENT_RADIUS_PX: f32 = 16384.0 / 20.0;
 const LAST_RATIO: f32 = 255.0;
+
+/// How large the original draws the document's gradient, as a fraction of the window's scale
+/// about the stage centre. Neither the movie nor the menu documents hold it: the stage is the
+/// 1280x720 the window is fitted to, the gradient instance's matrix is a translation of half a
+/// unit and no mode scales the movie. (b) Measured in the original at 1600x900 in the 18 frame
+/// pairs of the panel fill (`paint::PANEL_ALPHA`): the gradient is sampled at 1.2 pixels per
+/// stage unit where the window is at 1.25, 1.2 / 1.25 = 0.96. The fit of the per-pixel ratio of
+/// open to closed frames, on the encoded values, gives 1.194 to 1.199 pixels per unit (rms 0.0043
+/// of the alpha, 0.0038 with the layer alpha free at 0.983), 0.9552 to 0.9592 of the window; 1.2
+/// is the round figure within 0.2 % of the best fit, 1.1988. The centre is the stage's, within a pixel, and the
+/// scale is the same in both axes. Not measured: whether the original keeps this fraction at other
+/// window sizes or the 1.2 pixels.
+const GRADIENT_SCALE_OF_WINDOW: f32 = 0.96;
 
 /// Cells of the grid the gradient is sampled on. The alpha is piecewise linear along the radius,
 /// so a grid this fine follows it closely. A choice of this engine, not measured.
@@ -126,13 +131,15 @@ impl Vignette {
             ));
         }
         let gradient = Gradient::resolve(layout)?;
+        let centre = Pos2::new(xmin.midpoint(xmax), ymin.midpoint(ymax));
         let nodes = (0..=GRID_ROWS)
             .flat_map(|row| (0..=GRID_COLUMNS).map(move |column| (column, row)))
             .map(|(column, row)| {
-                gradient.sample(Pos2::new(
+                let drawn_at = Pos2::new(
                     xmin + (xmax - xmin) * column as f32 / GRID_COLUMNS as f32,
                     ymin + (ymax - ymin) * row as f32 / GRID_ROWS as f32,
-                ))
+                );
+                gradient.sample(document_point(drawn_at, centre))
             })
             .collect();
         let alphas = FrameAlphas::resolve(layout)?;
@@ -215,6 +222,12 @@ impl Vignette {
     pub fn paint(&self, painter: &Painter, rect: Rect, alpha: f32) {
         painter.add(egui::Shape::mesh(self.mesh(rect, alpha)));
     }
+}
+
+/// The point of the document's gradient that shows where the gradient is drawn at `drawn_at`:
+/// the gradient is drawn [`GRADIENT_SCALE_OF_WINDOW`] as large as the stage, about `centre`.
+fn document_point(drawn_at: Pos2, centre: Pos2) -> Pos2 {
+    centre + (drawn_at - centre) / GRADIENT_SCALE_OF_WINDOW
 }
 
 /// A radial gradient fill placed on the stage.
@@ -592,25 +605,101 @@ mod tests {
     }
 
     /// The corner of the 1280x720 stage lies sqrt(640^2 + 360^2) = 734.30 px from the centre the
-    /// fixture's matrix puts the gradient at, and Flash's gradient square (SWF file format
-    /// specification: 16384 twips, 20 twips to the pixel) has the radius 819.2 px, so the corner
-    /// sits at 734.30 / 819.2 = 0.8964 of the way to the last ratio, 255 * 0.8964 = 228.57 on the
-    /// fixture's black ramp of alpha 0 to 255, which rounds to 229.
-    const EXPECTED_CORNER_ALPHA: u8 = 229;
+    /// fixture's matrix puts the gradient at, and the gradient is drawn 0.96 as large, so it shows
+    /// the document's point 734.30 / 0.96 = 764.90 px out. Flash's gradient square (SWF file
+    /// format specification: 16384 twips, 20 twips to the pixel) has the radius 819.2 px, so that
+    /// point sits at 764.90 / 819.2 = 0.9337 of the way to the last ratio, 255 * 0.9337 = 238.10
+    /// on the fixture's black ramp of alpha 0 to 255, which rounds to 238.
+    const EXPECTED_CORNER_ALPHA: u8 = 238;
+
+    /// The installed movie's gradient: black from alpha 0 at ratio 133 to alpha 255 at 255, on the
+    /// ellipse of the installed fill's matrix about the stage centre.
+    fn installed_gradient() -> Value {
+        json!({"type": "radial", "matrix": [0, -0.826_354_980_468_75, 1.288_482_666_015_625, 0, 640, 360],
+               "spread": 0, "interpolation": 0,
+               "stops": [{"ratio": 133, "color": [0, 0, 0, 0]},
+                         {"ratio": 255, "color": [0, 0, 0, 255]}]})
+    }
+
+    /// How much of the world the installed gradient lets through at the pixel (`x`, `y`) of a
+    /// 1600x900 window, as the mesh interpolates it between its vertices.
+    fn shown_at(x: f32, y: f32) -> f32 {
+        let window = Rect::from_min_size(Pos2::ZERO, Vec2::new(1600.0, 900.0));
+        let document = parts(&installed_gradient(), &[1.0; 5]);
+        let mesh = Vignette::resolve(&layout(&document))
+            .unwrap()
+            .mesh(window, 1.0);
+        let at = Vec2::new(x, y);
+        let weights = |a: Vec2, b: Vec2, c: Vec2| {
+            let area = (b - a).x * (c - a).y - (b - a).y * (c - a).x;
+            let wb = ((at - a).x * (c - a).y - (at - a).y * (c - a).x) / area;
+            let wc = ((b - a).x * (at - a).y - (b - a).y * (at - a).x) / area;
+            [1.0 - wb - wc, wb, wc]
+        };
+        mesh.indices
+            .chunks(3)
+            .find_map(|triangle| {
+                let corners = [0, 1, 2].map(|at| mesh.vertices[triangle[at] as usize]);
+                let weights = weights(
+                    corners[0].pos.to_vec2(),
+                    corners[1].pos.to_vec2(),
+                    corners[2].pos.to_vec2(),
+                );
+                weights.iter().all(|weight| *weight >= -1e-4).then(|| {
+                    let alpha: f32 = weights
+                        .iter()
+                        .zip(corners)
+                        .map(|(weight, corner)| weight * f32::from(corner.color.a()) / 255.0)
+                        .sum();
+                    1.0 - alpha
+                })
+            })
+            .expect("the mesh covers the window")
+    }
+
+    /// At mid-height the gradient is horizontal, one stage unit of 1.2885 gradient units, so a
+    /// pixel `x` draws the document's point `640 - (640 - x / 1.25) / 0.96` and shows
+    /// `1 - (ratio - 133) / 122` at ratio `255 * |offset| / 1.2885 / 819.2`: x = 20 is 650.0 out,
+    /// ratio 157.0, 0.80; x = 100 is 583.3 out, ratio 140.9, 0.935; the
+    /// gradient starts at ratio 133, 550.8 out, pixel 139.
+    #[test]
+    fn the_original_vignette_shows_what_was_measured_along_the_left_edge() {
+        let mid_height = 450.0;
+
+        assert!((shown_at(20.0, mid_height) - 0.80).abs() < 0.01);
+        assert!((shown_at(100.0, mid_height) - 0.935).abs() < 0.01);
+        assert_eq!(shown_at(150.0, mid_height), 1.0);
+        assert_eq!(shown_at(800.0, mid_height), 1.0);
+    }
+
+    /// The same by hand for the corners, where the gradient axes are the matrix's: the pixel
+    /// (10, 10) is the stage point (8, 8), 632 and 352 from the centre, which draws the document's
+    /// point 658.3 and 366.7 out; that is 510.9 gradient units along one axis (658.3 / 1.2885)
+    /// and 443.7 along the other (366.7 / 0.8264), 676.7 out, ratio 210.6, shown 0.364. The pixel
+    /// (50, 40) is the stage point (40, 32), 625.0 and 341.7 out, 485.1 and 413.5 units, 637.4
+    /// out, ratio 198.4, shown 0.464.
+    #[test]
+    fn the_original_vignette_shows_what_was_measured_in_the_corner() {
+        assert!((shown_at(10.0, 10.0) - 0.36).abs() < 0.01);
+        assert!((shown_at(50.0, 40.0) - 0.46).abs() < 0.01);
+    }
 
     #[test]
     fn a_colour_channel_between_two_values_is_rounded_not_cut() {
         let ramp = layout(&parts(
             &radial(&json!([
                 {"ratio": 0, "color": [0, 0, 0, 255]},
-                {"ratio": 255, "color": [255, 255, 255, 255]}
+                {"ratio": 255, "color": [248, 248, 248, 255]}
             ])),
             &[0.0; 5],
         ));
 
         let corner = Vignette::resolve(&ramp).unwrap().nodes[0];
 
-        assert_eq!(corner.rgb, [229; 3], "228.57 on each channel");
+        assert_eq!(
+            corner.rgb, [232; 3],
+            "248 * 238.10 / 255 = 231.56 on each channel"
+        );
     }
 
     #[test]
@@ -813,7 +902,7 @@ mod tests {
     }
 
     /// The installed document's numbers: a fade in of 15 frames at 30 fps, a fade out from the
-    /// frame the movie labels `AnimateOut`, and a stage corner at about 0.60 of the layer alpha.
+    /// frame the movie labels `AnimateOut`, and a stage corner at about 0.67 of the layer alpha.
     #[test]
     #[ignore = "needs OPENFO4_INSTALL_DIR with the installer's layout documents"]
     fn the_installed_movie_fades_in_over_fifteen_frames_and_out_over_four() {
@@ -827,6 +916,6 @@ mod tests {
         assert_eq!(vignette.fade_out_alpha(0.0), Some(0.800_781_25));
         assert_eq!(vignette.fade_out_alpha(4.0 / 30.0 + 1e-6), None);
         let corner = vignette.mesh(stage_rect(), 1.0).vertices[0].color.a();
-        assert!(corner.abs_diff(152) <= 2, "{corner}");
+        assert!(corner.abs_diff(170) <= 2, "{corner}");
     }
 }
