@@ -448,12 +448,14 @@ impl ContainerMenuScreen {
     }
 
     fn draw(&mut self, painter: &Painter, snapshot: &ContainerMenuSnapshot<'_>) {
+        // Measured in the original (see `frame`): the weight and caps boxes show through the
+        // player pane's dim, so they go under it; their icons and texts stay over it.
+        self.screen.info.weight_box.paint(painter, self.tint);
+        self.screen.info.caps_box.paint(painter, self.tint);
         for pane in PANES {
             self.draw_pane(painter, snapshot, pane);
         }
         let info = &self.screen.info;
-        info.weight_box.paint(painter, self.tint);
-        info.caps_box.paint(painter, self.tint);
         let mut canvas = Canvas {
             painter,
             art: &mut self.art,
@@ -784,6 +786,47 @@ pub(super) mod tests {
             "{shown:?}"
         );
         assert!(!shown.contains(&weight), "the card hides: {shown:?}");
+    }
+
+    /// The weight and caps boxes are in the document's display list over the pane's bracket
+    /// background (depths 16 and 18 against 1), but the original draws the pane's dim over them.
+    /// Measured at 1600x900 over the same world: the bar's green is 56 in the original, the box
+    /// then the dim, and 84 when the box is painted over the dim.
+    #[test]
+    #[ignore = "needs OPENFO4_INSTALL_DIR with the installer's layout documents, art and fonts"]
+    fn the_installed_screen_paints_the_weight_and_caps_boxes_before_the_player_panel_fill() {
+        let mut screen = installed_screen();
+        let player = stacks(&[("Flux Gizmo", 3)]);
+        let container = stacks(&[("Quill Sprocket", 1)]);
+        let snapshot =
+            ContainerMenuSnapshot::fixture("Test Bin", Pane::Container, &player, &container.items);
+        let boxes = [&screen.screen.info.weight_box, &screen.screen.info.caps_box]
+            .map(|shape| shape.fill_bounds().expect("the box has a fill"));
+        let panel_fill = crate::rendering::scaleform::paint::panel_fill(screen.tint);
+
+        let mut frame = screen.paint_frame(WINDOW_PX, &snapshot, 10.0);
+        frame.output.textures_delta.clear();
+
+        let rects: Vec<(Rect, Color32)> = frame
+            .output
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Rect(rect) => Some((rect.rect, rect.fill)),
+                _ => None,
+            })
+            .collect();
+        for shown in boxes {
+            let panel = rects
+                .iter()
+                .position(|(rect, fill)| *fill == panel_fill && rect.contains_rect(shown))
+                .expect("the player's panel is filled under the box");
+            let at = rects
+                .iter()
+                .position(|(rect, _)| *rect == shown)
+                .expect("the box is painted");
+            assert!(at < panel, "box at {at}, panel fill at {panel}");
+        }
     }
 
     const WINDOW_PX: Vec2 = Vec2::new(1280.0, 720.0);
