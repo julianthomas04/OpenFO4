@@ -142,6 +142,7 @@ fn placement(key: &str, initially_enabled: bool) -> ScriptPlacement {
         native_type: "ObjectReference",
         initially_enabled,
         activated: true,
+        base: None,
     }
 }
 
@@ -1353,6 +1354,46 @@ fn linked_enabler() -> ObjectBuilder {
             .method("GetLinkedRef", id("self"), "::linked", vec![none()])
             .method("Enable", id("::linked"), "::nonevar", vec![boolean(false)]),
     )
+}
+
+/// The base form of a reference: the player's fixed record, a placed reference's own as its data
+/// named and typed it, and none for a reference without one or one the scripts never heard of.
+#[test]
+fn the_base_object_of_a_reference_is_what_its_data_names_and_the_player_has_its_own() {
+    use crate::papyrus::HostView;
+    let mut link = link_with(base_types().add(lifecycle()));
+    let cell = Arc::new(CellScripts {
+        placements: vec![
+            ScriptPlacement {
+                base: Some(crate::rendering::world_streamer::BaseForm {
+                    key: "0A0001:Fallout4.esm".to_owned(),
+                    native_type: "Furniture",
+                }),
+                ..placement("WITH", true)
+            },
+            placement("WITHOUT", true),
+        ],
+        ..CellScripts::default()
+    });
+    load(&mut link, &cell);
+
+    let base = |key: &str| link.world.base_object(&super::identity(key));
+
+    let furniture = base("WITH").expect("the data names a base");
+    assert_eq!(
+        (
+            furniture.identity.key.as_str(),
+            furniture.native_type.as_str()
+        ),
+        ("0A0001:Fallout4.esm", "Furniture")
+    );
+    assert_eq!(base("WITHOUT"), None);
+    assert_eq!(base("GONE"), None);
+    let player = base(super::PLAYER_REF).expect("the player has a base");
+    assert_eq!(
+        (player.identity.key.as_str(), player.native_type.as_str()),
+        ("000007:Fallout4.esm", "ActorBase")
+    );
 }
 
 /// A script enables a reference after the cell worker read the enable state and before the cell
@@ -5210,6 +5251,10 @@ mod alias_activation {
         assert!(
             !log.iter().any(|line| line.contains("HasDirectLOS")),
             "the stage's line of sight question is unanswered: {log:?}"
+        );
+        assert!(
+            !log.iter().any(|line| line.contains("on a None object")),
+            "the stage still calls on a None object: {log:?}"
         );
     }
 
