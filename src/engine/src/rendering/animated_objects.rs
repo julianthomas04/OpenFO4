@@ -502,7 +502,8 @@ impl AnimatedObjects {
 
     /// Plays the clip named `name` (case-insensitive) on the object once from its start, as a
     /// script's `PlayAnimation` asks, and holds its last pose afterwards, also when the object
-    /// streams in again; the open/closed state it is heading for stays.
+    /// streams in again; the open/closed state it is heading for stays. A motion an activation
+    /// started still settles when this clip ends; a clip played on its own settles nothing.
     pub fn play_named(
         &mut self,
         entity: EntityId,
@@ -526,7 +527,6 @@ impl AnimatedObjects {
             length: clips[clip].duration(),
         };
         state.start(clip, false)?;
-        state.activated = false;
         self.held.insert(entity, clip);
         self.active.insert(entity);
         Ok(played)
@@ -1156,7 +1156,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "defect: a script's PlayAnimation during an activated motion clears `activated`, so the object never reports it settled"]
     fn a_clip_a_script_played_while_an_activated_motion_ran_does_not_cancel_its_settled_event() {
         let rig = rig(&[("Open", Cycle::Clamp), ("Idle", Cycle::Clamp)]);
         let mut objects = AnimatedObjects::default();
