@@ -526,3 +526,54 @@ impl QuestHost for QuestSeam<'_> {
         self.sim.player_sees_reference(&target.key).unwrap_or(false)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rendering::script_link::PLAYER_REF;
+    use crate::sim::test_world::{
+        SPAWN_AT, flat_world, pinned_prop, prop_box, spawned_at, world_with,
+    };
+
+    const TARGET: &str = "0A0000:Fallout4.esm";
+
+    fn eye_height() -> f32 {
+        spawned_at(flat_world(), SPAWN_AT).player_eye().unwrap().y
+    }
+
+    fn player_sees(sim: &mut SimWorld, source: &str, target: &str) -> bool {
+        QuestSeam::new(sim).has_direct_los(&identity(source), &identity(target))
+    }
+
+    #[test]
+    fn only_the_player_sees_and_only_what_is_loaded_and_unobstructed() {
+        let y = eye_height();
+        let mut open = spawned_at(
+            world_with(&[pinned_prop(glam::Vec3::new(210.0, y, -100.0))]),
+            SPAWN_AT,
+        );
+        assert!(player_sees(&mut open, PLAYER_REF, TARGET), "in the open");
+        assert!(
+            !player_sees(&mut open, "0A00FF:Fallout4.esm", TARGET),
+            "another source"
+        );
+        assert!(
+            !player_sees(&mut open, PLAYER_REF, "0A0099:Fallout4.esm"),
+            "no collider"
+        );
+
+        let wall = prop_box(
+            "meshes\\wall.glb",
+            glam::Vec3::new(205.0, y, -100.0),
+            glam::Vec3::new(0.2, 2.0, 2.0),
+        );
+        let mut hidden = spawned_at(
+            world_with(&[pinned_prop(glam::Vec3::new(210.0, y, -100.0)), wall]),
+            SPAWN_AT,
+        );
+        assert!(
+            !player_sees(&mut hidden, PLAYER_REF, TARGET),
+            "behind a wall"
+        );
+    }
+}

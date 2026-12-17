@@ -173,6 +173,30 @@ mod tests {
     }
 
     #[test]
+    fn a_blocker_on_the_line_to_the_centre_hides_a_large_reference_whose_corner_is_in_view() {
+        let blocker = [(WALL, Vec3::new(105.0, 5.0, -100.0), 0.2)];
+
+        assert_eq!(
+            world_of(vec![box_shape(2.0)], &blocker).sees_reference(EYE, POD),
+            Some(false)
+        );
+    }
+
+    #[test]
+    fn the_centre_is_taken_between_all_parts_of_the_reference() {
+        let gap = vec![
+            box_at(Vec3::new(0.0, 0.0, -2.0), 0.5),
+            box_at(Vec3::new(0.0, 0.0, 2.0), 0.5),
+        ];
+        let blocker = [(WALL, Vec3::new(105.0, 5.0, -100.0), 0.2)];
+
+        assert_eq!(
+            world_of(gap, &blocker).sees_reference(EYE, POD),
+            Some(false)
+        );
+    }
+
+    #[test]
     fn a_reference_buried_in_a_wall_is_hidden() {
         let wall = [(WALL, Vec3::new(110.0, 5.0, -100.0), 3.0)];
 

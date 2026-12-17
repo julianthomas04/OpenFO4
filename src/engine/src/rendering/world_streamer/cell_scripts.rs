@@ -517,6 +517,38 @@ mod tests {
     }
 
     #[test]
+    fn a_cell_types_the_base_of_each_placement_by_its_record_and_a_base_without_a_record_is_a_form()
+    {
+        let db = crate::assets::db::test_support::database_with(&format!(
+            "{CELL}
+            INSERT INTO placed_objects (form_key, cell_form_key, base_object, object_type,
+                position_x, position_y, position_z, rotation_x, rotation_y, rotation_z, scale)
+             VALUES ('GHOST', 'C', 'NO_RECORD', 'PlacedObjectBinaryOverlay', 0, 0, 0, 0, 0, 0, 1);
+            INSERT INTO script_attachments VALUES ('GHOST', 'ref', NULL, 0, 'Ghost', 0, '[]');"
+        ));
+
+        let cell = cell_of(&db).unwrap();
+
+        let mut bases: Vec<(&str, &str, &str)> = cell
+            .placements
+            .iter()
+            .filter_map(|placement| {
+                let base = placement.base.as_ref()?;
+                Some((placement.key.as_str(), base.key.as_str(), base.native_type))
+            })
+            .collect();
+        bases.sort_unstable();
+        assert_eq!(
+            bases,
+            [
+                ("GHOST", "NO_RECORD", "Form"),
+                ("LEVER", "LEVER_BASE", "Activator"),
+                ("PISTOL", "PISTOL_BASE", "Weapon"),
+            ]
+        );
+    }
+
+    #[test]
     fn the_persistent_references_with_scripts_are_read_with_their_links_and_no_volumes() {
         let db = crate::assets::db::test_support::database_with(&format!(
             "{CELL}
