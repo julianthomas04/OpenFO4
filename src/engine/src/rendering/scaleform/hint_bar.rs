@@ -19,7 +19,6 @@ use super::scaleform_text::{FieldSpec, FieldStyle, TextAutoSize, natural_width, 
 use super::shaded_background::{BackdropKeys, BackdropSpec, backdrop_keys};
 use super::shapes::{Bracket, Shade, alpha_at_frame, rect_of};
 use crate::rendering::game_settings::SafeZone;
-
 use crate::ui_layout::button_hint::{
     ButtonHintKeys, ButtonHintRules, HintBounds, HintRowPlacement,
 };
@@ -565,6 +564,24 @@ pub(crate) fn shaded_background_literals(shaded: bool) -> serde_json::Value {
     }})
 }
 
+/// Takes the shaded background's flag out of the `ButtonBarMenu` document of a test layout.
+#[cfg(test)]
+pub(crate) fn remove_shaded_background_flag(
+    documents: &mut crate::ui_layout::test_support::LayoutDocuments,
+) {
+    let movie = documents
+        .movies
+        .get_mut(MOVIE)
+        .expect("the test layout holds the bar's movie");
+    let mut document: serde_json::Value = serde_json::from_str(movie).unwrap();
+    let removed = document["literals"]
+        .as_object_mut()
+        .unwrap()
+        .remove(KEYS.shaded_background.shows.path);
+    assert!(removed.is_some(), "the flag was declared");
+    *movie = document.to_string();
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -638,13 +655,16 @@ mod tests {
 
     const TINT: Color32 = Color32::from_rgb(20, 250, 100);
 
-    fn bar(shaded: bool) -> (HintBarLayout, UiLayout) {
+    fn bar(shaded: Option<bool>) -> (HintBarLayout, UiLayout) {
         let layout = Arc::try_unwrap(pipboy_layout_with_shaded_hint_bar(shaded))
             .unwrap_or_else(|_| unreachable!("a fresh layout has one owner"));
         (HintBarLayout::resolve(&layout).unwrap(), layout)
     }
 
-    fn shapes_painted_for(shaded: bool, hints: &[ButtonHint]) -> (HintBarLayout, Vec<egui::Shape>) {
+    fn shapes_painted_for(
+        shaded: Option<bool>,
+        hints: &[ButtonHint],
+    ) -> (HintBarLayout, Vec<egui::Shape>) {
         let (bar, layout) = bar(shaded);
         let ctx = egui::Context::default();
         let defaults = egui::FontDefinitions::default();
@@ -684,7 +704,10 @@ mod tests {
         matches!(shape, egui::Shape::Rect(rect) if rect.fill == panel_fill(TINT))
     }
 
-    fn the_rects_painted_for(shaded: bool, hints: &[ButtonHint]) -> (HintBarLayout, Vec<Rect>) {
+    fn the_rects_painted_for(
+        shaded: Option<bool>,
+        hints: &[ButtonHint],
+    ) -> (HintBarLayout, Vec<Rect>) {
         let (bar, shapes) = shapes_painted_for(shaded, hints);
         let rects = shapes
             .iter()
@@ -696,7 +719,7 @@ mod tests {
 
     #[test]
     fn the_shade_is_drawn_before_the_brackets_and_the_hint_text() {
-        let (_, shapes) = shapes_painted_for(true, &hints());
+        let (_, shapes) = shapes_painted_for(Some(true), &hints());
         let shade = shapes.iter().position(is_shade).expect("a shade");
         assert_eq!(shapes.iter().filter(|shape| is_shade(shape)).count(), 1);
         assert_eq!(shade, 0, "something is drawn under the shade: {shapes:?}");
@@ -718,21 +741,30 @@ mod tests {
 
     #[test]
     fn the_bar_is_shaded_exactly_when_the_document_turns_the_background_on() {
-        assert!(bar(true).0.shaded_background.is_some());
-        assert!(bar(false).0.shaded_background.is_none());
+        assert!(bar(Some(true)).0.shaded_background.is_some());
+        assert!(bar(Some(false)).0.shaded_background.is_none());
+    }
+
+    #[test]
+    fn a_document_that_does_not_declare_the_flag_gives_a_bar_without_a_shade() {
+        let (bar, layout) = bar(None);
+        assert!(bar.shaded_background.is_none());
+        let (_, shapes) = shapes_painted_for(None, &hints());
+        assert!(!shapes.iter().any(is_shade), "{shapes:?}");
+        assert!(HintBarLayout::resolve(&layout).is_ok());
     }
 
     #[test]
     fn a_shaded_bar_is_filled_with_the_panels_dim_and_an_unshaded_one_is_not() {
-        let (_, shaded) = the_rects_painted_for(true, &hints());
-        let (_, plain) = the_rects_painted_for(false, &hints());
+        let (_, shaded) = the_rects_painted_for(Some(true), &hints());
+        let (_, plain) = the_rects_painted_for(Some(false), &hints());
         assert_eq!(shaded.len(), 1);
         assert!(plain.is_empty(), "{plain:?}");
     }
 
     #[test]
     fn the_shade_spans_the_bracket_and_the_row_band_of_the_bar_as_laid_out() {
-        let (bar, shaded) = the_rects_painted_for(true, &hints());
+        let (bar, shaded) = the_rects_painted_for(Some(true), &hints());
         let [shade] = shaded[..] else {
             panic!("one shade expected, got {shaded:?}");
         };
@@ -748,21 +780,28 @@ mod tests {
             .fold(bar.row_extent[1], f32::max);
         assert_close(shade.min.y, origin_y + top);
         assert_close(shade.max.y, origin_y + bottom);
-        let row_width: f32 = bar.left_bracket.bounds().width() + bar.right_bracket.bounds().width();
-        assert!(shade.width() > row_width, "{shade:?} holds the hints too");
+        let (_, shapes) = shapes_painted_for(Some(true), &hints());
+        let painted_brackets = shapes
+            .iter()
+            .filter(|shape| !is_shade(shape) && !matches!(shape, egui::Shape::Text(_)))
+            .map(egui::Shape::visual_bounding_rect)
+            .reduce(Rect::union)
+            .expect("the brackets are painted");
+        assert_close(shade.min.x, painted_brackets.min.x);
+        assert_close(shade.max.x, painted_brackets.max.x);
     }
 
     #[test]
     fn more_hints_widen_the_shade_and_keep_its_height() {
-        let (_, one) = the_rects_painted_for(true, &hints()[..1]);
-        let (_, two) = the_rects_painted_for(true, &hints());
+        let (_, one) = the_rects_painted_for(Some(true), &hints()[..1]);
+        let (_, two) = the_rects_painted_for(Some(true), &hints());
         assert!(two[0].width() > one[0].width());
         assert_close(two[0].height(), one[0].height());
     }
 
     #[test]
     fn a_bar_without_hints_draws_no_shade() {
-        let (_, none) = the_rects_painted_for(true, &[]);
+        let (_, none) = the_rects_painted_for(Some(true), &[]);
         assert!(none.is_empty(), "{none:?}");
     }
 
