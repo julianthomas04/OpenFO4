@@ -165,7 +165,10 @@ impl LidsOnFrameTime {
     }
 
     /// Lets `frame_dt` pass for the waiting lids and starts those whose lag is over, in the order
-    /// they were taken, through the path the transfer screen uses, then runs them on frame time.
+    /// of their deadlines (the order they were taken in for equal ones), through the path the
+    /// transfer screen uses, then runs them on frame time. A lid commanded more than once, or
+    /// already moving, is advanced to each command's deadline before the command applies, so a
+    /// later command meets the pose the earlier one left.
     pub fn release_due(&mut self, frame_dt: f32, lids: &mut AnimatedObjects) {
         self.started.clear();
         for waiting in &mut self.pending {
@@ -174,11 +177,19 @@ impl LidsOnFrameTime {
             }
             waiting.counting = true;
         }
-        let (due, waiting): (Vec<_>, Vec<_>) = std::mem::take(&mut self.pending)
+        let (mut due, waiting): (Vec<_>, Vec<_>) = std::mem::take(&mut self.pending)
             .into_iter()
             .partition(|lid| lid.seconds_left <= 0.0);
         self.pending = waiting;
+        due.sort_by(|a, b| a.seconds_left.total_cmp(&b.seconds_left));
         for lid in due {
+            let past_deadline = -lid.seconds_left;
+            let previous = self
+                .started
+                .iter()
+                .find(|(started, _)| *started == lid.lid)
+                .map_or(frame_dt, |(_, past)| *past);
+            lids.advance_only(lid.lid, (previous - past_deadline).max(0.0));
             let mut feedback = ScreenFeedback::default();
             move_lid(
                 lids,
@@ -188,7 +199,7 @@ impl LidsOnFrameTime {
             );
             for moved in &feedback.moved_lids {
                 self.started.retain(|(started, _)| started != moved);
-                self.started.push((*moved, -lid.seconds_left));
+                self.started.push((*moved, past_deadline));
             }
             self.set_moving(feedback.moved_lids);
         }
@@ -586,6 +597,26 @@ mod tests {
             release_after(&mut on_frame_time, &mut lids, MEASURED_LAG);
 
             assert!(lids.is_playing(lid()));
+        }
+
+        #[test]
+        fn a_close_due_in_the_same_slow_frame_as_an_open_meets_the_lid_the_open_left_half_way() {
+            let mut lids = lids_with_closed_cabinet();
+            let mut on_frame_time = LidsOnFrameTime::default();
+            on_frame_time.schedule_quick_loot_take(BIN_REF, LidMotion::Open);
+            release_after(&mut on_frame_time, &mut lids, 0.02);
+            on_frame_time.schedule_quick_loot_take(BIN_REF, LidMotion::Close);
+            on_frame_time.release_due(0.0, &mut lids);
+
+            on_frame_time.release_due(0.06, &mut lids);
+            let clock = on_frame_time.clock(|entity| lids.is_playing(entity));
+            lids.tick_each(|entity| clock.seconds(entity, 0.0, 0.06));
+
+            assert!(
+                lids.is_playing(lid()),
+                "the lid is still closing from the opening between the deadlines"
+            );
+            assert!(heads_for(&mut lids, false));
         }
 
         #[test]
