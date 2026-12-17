@@ -33,11 +33,6 @@ impl Camera {
         self.projection_matrix() * self.view_matrix()
     }
 
-    /// The view through this camera with a vertical field of view of `fovy` degrees instead.
-    pub fn view_projection_with_fovy(&self, fovy: f32) -> glam::Mat4 {
-        self.projection_with_fovy(fovy) * self.view_matrix()
-    }
-
     pub fn projection_with_fovy(&self, fovy: f32) -> glam::Mat4 {
         glam::Mat4::perspective_infinite_reverse_rh(fovy.to_radians(), self.aspect, self.znear)
     }
