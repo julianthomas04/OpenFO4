@@ -986,6 +986,21 @@ mod tests {
     }
 
     #[test]
+    fn a_reposed_model_has_the_manifest_key_of_its_file() {
+        let reposed = crate::assets::types::model_repose::variant_path(
+            "meshes/Weapons/Gun.glb",
+            &[crate::assets::types::model_repose::NodeRepose {
+                node: "CSight".to_owned(),
+                delta: glam::Mat4::from_translation(Vec3::X),
+            }],
+        );
+        assert_eq!(
+            manifest_key(&reposed),
+            manifest_key("meshes/Weapons/Gun.glb")
+        );
+    }
+
+    #[test]
     fn manifest_key_lowercases_and_uses_backslashes() {
         assert_eq!(
             manifest_key("meshes/Architecture/Walls/Wall01.glb"),
