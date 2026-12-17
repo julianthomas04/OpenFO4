@@ -26,7 +26,9 @@ use crate::assets::types::grass_placement::GrassSettings;
 use crate::assets::types::material_name::MaterialName;
 use crate::assets::types::mesh::CpuMesh;
 use crate::assets::types::model_extras::ModelExtras;
-use crate::assets::types::model_repose::{NodeRepose, adjustments_by_name, parse_variant_path};
+use crate::assets::types::model_repose::{
+    NodeRepose, adjustments_by_name, file_of, parse_variant_path,
+};
 use crate::assets::types::terrain;
 use crate::assets::types::texture::{self, TexturePayload};
 use crate::assets::types::water_shader::WaterShaderToken;
@@ -5137,18 +5139,20 @@ fn parse_glb_submeshes(shared: &WorkerShared, path: &str) -> Arc<PreparedModel> 
     let (file, reposes) = match parse_variant_path(path) {
         Ok(parsed) => parsed,
         Err(error) => {
-            crate::utils::warn_once(path, || {
+            crate::utils::warn_once(&format!("model-path:{path}"), || {
                 format!("model path {path:?} is unusable ({error}); refs using it render nothing")
             });
             return Arc::new(PreparedModel::of_submeshes(Vec::new()));
         }
     };
     let full_path = format!("{}/{}", shared.asset_root, file);
-    let loaded = if reposes.is_empty() {
-        load_model(&full_path, path, is_havok_dynamic(shared, path))
-    } else {
-        load_static_model_reposed(&full_path, &reposes)
-    };
+    let loaded = load_posed_model(
+        &shared.asset_root,
+        file,
+        path,
+        reposes,
+        is_havok_dynamic(shared, path),
+    );
     let model = match loaded {
         Ok(ModelAsset {
             model: LoadedModel::Static(meshes),
@@ -5310,7 +5314,7 @@ fn load_collider_sidecar(
     let (file, reposes) = match parse_variant_path(path) {
         Ok(parsed) => parsed,
         Err(error) => {
-            crate::utils::warn_once(path, || {
+            crate::utils::warn_once(&format!("collision-model-path:{path}"), || {
                 format!("collision: model path {path:?} is unusable ({error}); no collider")
             });
             return None;
@@ -5318,26 +5322,71 @@ fn load_collider_sidecar(
     };
     let stem = file.strip_suffix(".glb")?;
     let mut sidecar = load_sidecar_file(&format!("{asset_root}/{stem}.col.json"), layers)?;
-    if !reposes.is_empty() {
-        match reposed_shape_deltas(&format!("{asset_root}/{file}"), &reposes) {
-            Ok(deltas) => sidecar.shapes = Arc::new(repose_shapes(&sidecar.shapes, &deltas)),
-            Err(error) => crate::utils::warn_once(&format!("collision-repose:{path}"), || {
-                format!(
-                    "collision: {path} cannot be reposed ({error}); its shapes stay where the file keeps them"
-                )
-            }),
-        }
+    let applied = applied_reposes(asset_root, file, reposes);
+    if !applied.reposes.is_empty() {
+        sidecar.shapes = Arc::new(repose_shapes(&sidecar.shapes, &applied.shape_deltas));
     }
     Some(sidecar)
 }
 
-/// The delta of each model node whose shapes follow a repose.
-fn reposed_shape_deltas(
-    full_path: &str,
-    reposes: &[NodeRepose],
-) -> anyhow::Result<HashMap<String, Mat4>> {
-    let document = gltf::Gltf::open(full_path)?.document;
-    Ok(adjustments_by_name(&document, reposes)?)
+/// The reposes of a model path that its model can take.
+struct AppliedReposes {
+    reposes: Vec<NodeRepose>,
+    /// The delta of each model node whose collision shapes follow a repose.
+    shape_deltas: HashMap<String, Mat4>,
+}
+
+/// `reposes` when the model can take all of them, else none: the mesh and the colliders of a
+/// model that cannot take them (a node it lacks, an unreadable file) both stay where the file
+/// keeps them, and one warning per model says why.
+fn applied_reposes(asset_root: &str, file: &str, reposes: Vec<NodeRepose>) -> AppliedReposes {
+    let none = || AppliedReposes {
+        reposes: Vec::new(),
+        shape_deltas: HashMap::new(),
+    };
+    if reposes.is_empty() {
+        return none();
+    }
+    let document = match gltf::Gltf::open(format!("{asset_root}/{file}")) {
+        Ok(gltf) => gltf.document,
+        Err(error) => {
+            crate::utils::warn_once(&format!("repose-unreadable:{file}"), || {
+                format!(
+                    "model {file} is unreadable ({error}); its moved nodes stay where it keeps them"
+                )
+            });
+            return none();
+        }
+    };
+    match adjustments_by_name(&document, &reposes) {
+        Ok(shape_deltas) => AppliedReposes {
+            reposes,
+            shape_deltas,
+        },
+        Err(error) => {
+            crate::utils::warn_once(&format!("repose-node:{file}"), || {
+                format!("model {file}: {error}; its moved nodes stay where it keeps them")
+            });
+            none()
+        }
+    }
+}
+
+/// The model of `file` with the reposes it can take; the plain model when it can take none.
+fn load_posed_model(
+    asset_root: &str,
+    file: &str,
+    path: &str,
+    reposes: Vec<NodeRepose>,
+    havok_dynamic: bool,
+) -> Result<ModelAsset, ModelLoadError> {
+    let full_path = format!("{asset_root}/{file}");
+    let applied = applied_reposes(asset_root, file, reposes);
+    if applied.reposes.is_empty() {
+        load_model(&full_path, path, havok_dynamic)
+    } else {
+        load_static_model_reposed(&full_path, &applied.reposes)
+    }
 }
 
 /// The box around the collision a dropped `form_key` gets, in its model space: the base model's,
@@ -5379,7 +5428,7 @@ fn item_collision_box(shared: &WorkerShared, form_key: &str) -> Result<Collision
 
 /// `foo.glb` -> `{asset_root}/foo.col.json`, the sidecar carrying the ragdoll bodies.
 fn ragdoll_sidecar_path(asset_root: &str, path: &str) -> Option<String> {
-    let stem = path.strip_suffix(".glb")?;
+    let stem = file_of(path).strip_suffix(".glb")?;
     Some(format!("{asset_root}/{stem}.col.json"))
 }
 
@@ -8581,11 +8630,15 @@ mod tests {
             std::fs::create_dir_all(root.path().join("meshes")).unwrap();
             std::fs::write(
                 root.path().join(Self::FILE),
-                r#"{"asset":{"version":"2.0"},"nodes":[
+                r#"{"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],"nodes":[
                     {"name":"Root","children":[1,3]},
                     {"name":"CSight","children":[2]},
-                    {"name":"Post"},
-                    {"name":"Body"}]}"#,
+                    {"name":"Post","mesh":0},
+                    {"name":"Body","mesh":0}],
+                    "meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],
+                    "buffers":[{"byteLength":36,"uri":"data:application/octet-stream;base64,AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAA"}],
+                    "bufferViews":[{"buffer":0,"byteLength":36}],
+                    "accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]}]}"#,
             )
             .unwrap();
             std::fs::write(
@@ -8649,6 +8702,67 @@ mod tests {
         assert_eq!(reposed[2], plain[2]);
     }
 
+    fn node_positions(model: &ReposedModel, reposes: Vec<NodeRepose>) -> Vec<Vec<[f32; 3]>> {
+        let root = model.root.path().to_str().unwrap();
+        let path = variant_path(ReposedModel::FILE, &reposes);
+        let LoadedModel::Static(meshes) =
+            load_posed_model(root, ReposedModel::FILE, &path, reposes, false)
+                .unwrap()
+                .model
+        else {
+            unreachable!("the test model has no skeleton")
+        };
+        meshes
+            .iter()
+            .map(|mesh| mesh.vertices.iter().map(|vertex| vertex.position).collect())
+            .collect()
+    }
+
+    #[test]
+    fn a_reposed_model_moves_the_mesh_under_the_node_and_no_other_mesh() {
+        let model = ReposedModel::new();
+        let plain = node_positions(&model, vec![]);
+
+        let reposed = node_positions(&model, sight_repose("CSight"));
+
+        assert_eq!(reposed.len(), plain.len());
+        assert_ne!(reposed[0], plain[0]);
+        assert_eq!(reposed[1], plain[1]);
+    }
+
+    #[test]
+    fn a_repose_of_a_node_the_model_lacks_leaves_mesh_and_shapes_both_where_they_were() {
+        let model = ReposedModel::new();
+        let path = variant_path(ReposedModel::FILE, &sight_repose("CGone"));
+
+        assert_eq!(
+            node_positions(&model, sight_repose("CGone")),
+            node_positions(&model, vec![])
+        );
+        assert_eq!(model.shapes(&path), model.shapes(ReposedModel::FILE));
+    }
+
+    #[test]
+    fn an_unreadable_model_takes_no_repose() {
+        let applied = applied_reposes("no/such/root", "meshes/x.glb", sight_repose("CSight"));
+
+        assert_eq!(applied.reposes, Vec::<NodeRepose>::new());
+        assert_eq!(applied.shape_deltas, HashMap::new());
+    }
+
+    #[test]
+    fn a_reposed_path_has_the_sidecar_path_of_its_file() {
+        let reposed = variant_path(ReposedModel::FILE, &sight_repose("CSight"));
+
+        assert_eq!(
+            ragdoll_sidecar_path("root", &reposed),
+            Some("root/meshes/x.col.json".to_owned())
+        );
+        assert_eq!(
+            ragdoll_sidecar_path("root", &reposed),
+            ragdoll_sidecar_path("root", ReposedModel::FILE)
+        );
+    }
     #[test]
     fn a_repose_of_a_node_the_model_lacks_leaves_every_shape_where_it_was() {
         let model = ReposedModel::new();
