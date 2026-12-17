@@ -12,8 +12,8 @@ use tracing::{debug, error, info};
 use super::row_pose::{PoseSource, RowPose};
 use super::skeleton_overlay::PosedSkeleton;
 use crate::anim::{
-    ActiveSet, AnimPlayer, AnimationRig, ClipCursors, FiredMarker, PoseError, SampleError, Trs,
-    local_to_model, sample,
+    ActiveSet, AnimPlayer, AnimationRig, ClipCursors, Cycle, FiredMarker, PoseError, SampleError,
+    Trs, local_to_model, sample,
 };
 use crate::sim::{EntityId, KinematicPose, SimCommand};
 
@@ -133,6 +133,10 @@ pub struct AnimatedObjectState {
     activated: bool,
     /// The activator of that motion.
     cause: Option<String>,
+    /// The markers of the playing clip a script was told about since it started: scripts hear a
+    /// marker once per played animation, also when the motion is reversed and passes it again.
+    /// A looping clip passes its markers every cycle and tells about each pass.
+    reported: Vec<usize>,
 }
 
 impl AnimatedObjectState {
@@ -154,6 +158,7 @@ impl AnimatedObjectState {
             activatable,
             activated: false,
             cause: None,
+            reported: Vec::new(),
         }
     }
 
@@ -233,6 +238,7 @@ impl AnimatedObjectState {
             .map_err(|error| ActivationError::Pose(self.refr.clone(), error))?;
         self.player = Some(AnimPlayer::new(clip, time, speed));
         self.cursors = Some(ClipCursors::new(&self.model.asset.clips[clip]));
+        self.reported.clear();
         Ok(())
     }
 
@@ -330,9 +336,9 @@ impl AnimatedObjectState {
             &mut self.model_pose,
         )?;
 
-        for marker in fired
+        for (index, marker) in fired
             .iter()
-            .map(|fired| &clip.markers()[fired.marker_index])
+            .map(|fired| (fired.marker_index, &clip.markers()[fired.marker_index]))
         {
             debug!(
                 "anim: marker {} {} {:?} at {:.3}",
@@ -341,10 +347,13 @@ impl AnimatedObjectState {
                 marker.text,
                 marker.time
             );
-            reached_markers.push(MarkerReached {
-                key: self.refr.clone(),
-                name: marker.text.clone(),
-            });
+            if clip.cycle() == Cycle::Loop || !self.reported.contains(&index) {
+                self.reported.push(index);
+                reached_markers.push(MarkerReached {
+                    key: self.refr.clone(),
+                    name: marker.text.clone(),
+                });
+            }
             let reached = match marker.text.trim().to_ascii_lowercase().as_str() {
                 "opened" => Some(DoorState::Open),
                 "closed" => Some(DoorState::Closed),
@@ -1328,7 +1337,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "a reversed motion passes its marker again on the way back, so a script registered for it hears the event twice per open and close (original: ASSUMED to send the event once per played animation)"]
     fn a_motion_reversed_after_its_marker_does_not_pass_the_marker_again_on_the_way_back() {
         let mut objects = played_with_marker_at(0.5, Cycle::Clamp);
         let entity = refr_entity_id("d");
