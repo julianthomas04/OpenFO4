@@ -470,6 +470,49 @@ mod tests {
     }
 
     #[test]
+    fn the_base_object_is_one_form_however_often_it_is_asked_and_casts_only_to_its_own_type() {
+        let body = func("OnInit")
+            .local("first", "Form")
+            .local("second", "Form")
+            .local("same", "Bool")
+            .local("furniture", "Furniture")
+            .local("weapon", "Weapon")
+            .method("GetBaseObject", id("self"), "first", vec![])
+            .method("GetBaseObject", id("self"), "second", vec![])
+            .op(
+                crate::papyrus::opcode::Opcode::CmpEq,
+                [id("same"), id("first"), id("second")],
+            )
+            .op(
+                crate::papyrus::opcode::Opcode::Cast,
+                [id("furniture"), id("first")],
+            )
+            .op(
+                crate::papyrus::opcode::Opcode::Cast,
+                [id("weapon"), id("first")],
+            )
+            .trace(id("same"))
+            .trace(id("furniture"))
+            .trace(id("weapon"));
+        let scripts = Scripts::with_base_types()
+            .add(script("Furniture").parent("Form"))
+            .add(script("Weapon").parent("Form"))
+            .add(on_init(body));
+        let mut harness = Harness::new(scripts);
+        harness
+            .host
+            .bases
+            .insert(REF.to_owned(), host_form("base", "Furniture"));
+        harness.attach(REF, "T");
+
+        assert_eq!(
+            traces(&run(&mut harness).0),
+            ["True", "[Furniture <base>]", "None"]
+        );
+        assert_eq!(harness.vm.stats().errors, 0);
+    }
+
+    #[test]
     fn without_a_player_get_player_returns_none() {
         let mut harness = harness_with(on_init(player_in_combat_body()));
 

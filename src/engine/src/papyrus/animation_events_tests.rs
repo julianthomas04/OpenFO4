@@ -254,6 +254,39 @@ fn a_marker_with_blanks_around_it_reaches_the_script_registered_for_its_trimmed_
     assert_eq!(heard.len(), 3);
 }
 
+#[test]
+fn a_registration_with_blanks_around_the_name_hears_the_marker_without_them() {
+    let mut harness = scene([watcher(" Stage2\t", [])], " Stage2\t");
+
+    assert_eq!(marker(&mut harness, DOOR, "stage2").len(), 3);
+}
+
+#[test]
+fn blanks_inside_a_marker_name_make_it_another_event() {
+    let mut harness = scene([watcher("Stage 2", [])], "Stage 2");
+
+    assert_eq!(marker(&mut harness, DOOR, "Stage2").len(), 0);
+    assert_eq!(marker(&mut harness, DOOR, "stage 2").len(), 3);
+}
+
+#[test]
+fn unregistering_with_other_blanks_and_case_removes_the_registration() {
+    let unregisters_spelled_differently = func("OnLoad").method(
+        "UnregisterForAnimationEvent",
+        id("self"),
+        "::nonevar",
+        vec![id("::Target_var"), string(" stage2 ")],
+    );
+    let mut harness = scene(
+        [watcher("Stage2", [unregisters_spelled_differently])],
+        "Stage2",
+    );
+    harness.post("OnLoad", "w", &[]);
+    harness.run();
+
+    assert_eq!(marker(&mut harness, DOOR, "Stage2").len(), 0);
+}
+
 fn waiter() -> ObjectBuilder {
     script("Waiter").parent("ObjectReference").function(
         func("OnInit")

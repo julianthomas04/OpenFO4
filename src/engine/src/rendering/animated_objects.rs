@@ -1360,6 +1360,61 @@ mod tests {
     }
 
     #[test]
+    fn a_motion_reversed_twice_passes_its_marker_once_in_all() {
+        let mut objects = played_with_marker_at(0.5, Cycle::Clamp);
+        let entity = refr_entity_id("d");
+        objects.toggle(entity, None).unwrap();
+        tick_for(&mut objects, 7);
+        objects.toggle(entity, None).unwrap();
+        tick_for(&mut objects, 3);
+        objects.toggle(entity, None).unwrap();
+        tick_for(&mut objects, 15);
+
+        assert_eq!(marker_names_taken_from(&mut objects), ["mark"]);
+    }
+
+    #[test]
+    fn a_motion_reversed_before_its_marker_passes_it_once_when_it_goes_on() {
+        let mut objects = played_with_marker_at(0.5, Cycle::Clamp);
+        let entity = refr_entity_id("d");
+        objects.toggle(entity, None).unwrap();
+        tick_for(&mut objects, 3);
+        objects.toggle(entity, None).unwrap();
+        tick_for(&mut objects, 2);
+        objects.toggle(entity, None).unwrap();
+        tick_for(&mut objects, 15);
+
+        assert_eq!(marker_names_taken_from(&mut objects), ["mark"]);
+    }
+
+    #[test]
+    fn the_same_clip_played_again_passes_its_marker_again() {
+        let mut objects = played_with_marker_at(0.5, Cycle::Clamp);
+        let entity = refr_entity_id("d");
+        tick_for(&mut objects, 7);
+        objects.play_named(entity, "Play").unwrap();
+        tick_for(&mut objects, 15);
+
+        assert_eq!(marker_names_taken_from(&mut objects), ["mark", "mark"]);
+    }
+
+    #[test]
+    #[ignore = "the list of reported markers grows by one entry on every pass of a looping clip, for as long as the loop plays"]
+    fn a_looping_clip_keeps_no_record_of_the_markers_it_passed() {
+        let mut objects = played_with_marker_at(0.5, Cycle::Loop);
+        for _ in 0..2_000 {
+            objects.tick(0.1);
+        }
+        let state = &objects.states[&refr_entity_id("d")];
+
+        assert!(
+            state.reported.len() <= 1,
+            "{} entries after 200 s of a 1 s loop",
+            state.reported.len()
+        );
+    }
+
+    #[test]
     fn a_motion_that_a_script_clip_replaced_settles_with_the_activator_and_the_state_it_headed_for()
     {
         let rig = rig(&[("Open", Cycle::Clamp), ("Idle", Cycle::Clamp)]);

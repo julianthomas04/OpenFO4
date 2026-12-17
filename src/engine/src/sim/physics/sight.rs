@@ -39,10 +39,12 @@ impl PhysicsContext {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sim::collision::PartShape;
     use crate::sim::physics::test_support::{
-        GROUND_CELL, bake, box_shape, ground_batch, object_group, pinned_group, placement,
-        run_ticks, wake_context,
+        GROUND_CELL, bake, box_shape, box_shape_posed, ground_batch, object_group, pinned_group,
+        placement, run_ticks, wake_context,
     };
+    use glam::Quat;
 
     const POD_PATH: &str = "meshes\\pod.glb";
     const WALL_PATH: &str = "meshes\\wall.glb";
@@ -105,5 +107,113 @@ mod tests {
 
         assert_eq!(context.sees_reference(EYE, "0A0099:Fallout4.esm"), None);
         assert_eq!(context.sees_reference(EYE, "not a form key"), None);
+    }
+
+    /// `pod_shapes` pods at 110 along +X from the eye, plus each static `(ref, at, half extent)`
+    /// box in the way.
+    fn world_of(pod_shapes: Vec<PartShape>, boxes: &[(&str, Vec3, f32)]) -> PhysicsContext {
+        let mut batch = ground_batch();
+        batch.objects.push(pinned_group(
+            POD_PATH,
+            vec![placement(POD, Vec3::new(110.0, 5.0, -100.0))],
+        ));
+        let mut shapes = vec![(POD_PATH, pod_shapes)];
+        let paths: Vec<String> = (0..boxes.len())
+            .map(|i| format!("meshes\\box{i}.glb"))
+            .collect();
+        for (path, (key, at, half)) in paths.iter().zip(boxes) {
+            batch
+                .objects
+                .push(object_group(path, vec![placement(key, *at)], false, None));
+            shapes.push((path.as_str(), vec![box_shape(*half)]));
+        }
+        let baked = bake(&batch, &shapes);
+        let mut context = wake_context();
+        context.add_cell(GROUND_CELL, &batch, Some(&baked));
+        context.set_physics_center(GROUND_CELL, 2);
+        run_ticks(&mut context, 1);
+        context
+    }
+
+    fn box_at(center: Vec3, half: f32) -> PartShape {
+        box_shape_posed(half, center, Quat::IDENTITY)
+    }
+
+    #[test]
+    fn a_hollow_reference_is_seen_through_its_own_wall() {
+        let ring = vec![
+            box_at(Vec3::new(-2.0, 0.0, 0.0), 0.5),
+            box_at(Vec3::new(2.0, 0.0, 0.0), 0.5),
+            box_at(Vec3::new(0.0, 0.0, -2.0), 0.5),
+            box_at(Vec3::new(0.0, 0.0, 2.0), 0.5),
+        ];
+
+        assert_eq!(world_of(ring, &[]).sees_reference(EYE, POD), Some(true));
+    }
+
+    #[test]
+    fn a_hollow_reference_is_hidden_by_a_wall_in_front_of_its_own() {
+        let ring = vec![
+            box_at(Vec3::new(-2.0, 0.0, 0.0), 0.5),
+            box_at(Vec3::new(2.0, 0.0, 0.0), 0.5),
+        ];
+        let wall = [(WALL, Vec3::new(105.0, 5.0, -100.0), 1.0)];
+
+        assert_eq!(world_of(ring, &wall).sees_reference(EYE, POD), Some(false));
+    }
+
+    #[test]
+    fn a_centre_in_the_gap_between_two_parts_is_seen_along_the_gap() {
+        let gap = vec![
+            box_at(Vec3::new(0.0, 0.0, -2.0), 0.5),
+            box_at(Vec3::new(0.0, 0.0, 2.0), 0.5),
+        ];
+
+        assert_eq!(world_of(gap, &[]).sees_reference(EYE, POD), Some(true));
+    }
+
+    #[test]
+    fn a_reference_buried_in_a_wall_is_hidden() {
+        let wall = [(WALL, Vec3::new(110.0, 5.0, -100.0), 3.0)];
+
+        assert_eq!(
+            world_of(vec![box_shape(0.5)], &wall).sees_reference(EYE, POD),
+            Some(false)
+        );
+    }
+
+    #[test]
+    fn an_eye_inside_the_wall_sees_nothing_beyond_it() {
+        let wall = [(WALL, EYE, 1.0)];
+
+        assert_eq!(
+            world_of(vec![box_shape(0.5)], &wall).sees_reference(EYE, POD),
+            Some(false)
+        );
+    }
+
+    #[test]
+    fn an_eye_inside_the_reference_itself_sees_it() {
+        let context = world_of(vec![box_shape(0.5)], &[]);
+
+        assert_eq!(
+            context.sees_reference(Vec3::new(110.0, 5.0, -100.0), POD),
+            Some(true)
+        );
+        assert_eq!(
+            context.sees_reference(Vec3::new(110.2, 5.0, -100.0), POD),
+            Some(true)
+        );
+    }
+
+    #[test]
+    #[ignore = "the hit's key is compared as text with the asked key, so a form key spelled in lower case finds the reference's collider but never counts it as the first hit (ASSUMED: keys reach the host in the database's upper case spelling, so low severity)"]
+    fn a_form_key_in_lower_case_names_the_same_reference() {
+        let context = world_of(vec![box_shape(0.5)], &[]);
+
+        assert_eq!(
+            context.sees_reference(EYE, "0a0001:Fallout4.esm"),
+            Some(true)
+        );
     }
 }

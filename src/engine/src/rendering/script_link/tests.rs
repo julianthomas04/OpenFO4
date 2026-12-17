@@ -5739,6 +5739,25 @@ mod animation_wait {
     }
 
     #[test]
+    fn every_frame_above_the_cap_moves_the_wait_by_the_cap() {
+        let (mut link, _, token) = waiting();
+        link.animation_wait_started(token, Ok(0.5));
+
+        assert_eq!(frames(&mut link, 0.15, 14), []);
+        assert_eq!(frames(&mut link, 0.15, 2), [message("False")]);
+    }
+
+    #[test]
+    fn a_frame_of_a_negative_length_does_not_give_the_wait_time_back() {
+        let (mut link, _, token) = waiting();
+        link.animation_wait_started(token, Ok(0.5));
+
+        assert_eq!(frames(&mut link, 0.1, 10), []);
+        assert_eq!(frames(&mut link, -5.0, 3), []);
+        assert_eq!(frames(&mut link, 0.1, 8), [message("False")]);
+    }
+
+    #[test]
     fn a_second_clip_a_script_plays_on_the_reference_ends_the_wait_with_false() {
         let (mut link, _, token) = waiting();
         link.animation_wait_started(token, Ok(5.3));
