@@ -968,6 +968,11 @@ impl SimWorld {
         self.npc_bodies.len()
     }
 
+    /// How many bodies a tick steps: those that are not asleep.
+    pub fn npc_awake_count(&self) -> usize {
+        self.npc_bodies.awake_count()
+    }
+
     /// What the soles stand on, sampled once per call.
     fn surface_under_feet(
         player: &player::PlayerState,

@@ -2,6 +2,10 @@
 //! is gone and walks where its order sends it, through the same collide-and-slide and ground
 //! glue as the player ([`CharacterMotion`], [`Footing`]). A body knows nothing of the player:
 //! it is not shoved by dynamic bodies, does not stand on them, and neither blocks nor wakes them.
+//! A body that holds and has come to rest sleeps, which costs one comparison per step; it wakes on
+//! an order that differs from the one it has and when the static scene changes under it (the
+//! generation of the queryable colliders, `PhysicsContext::collider_generation`, moves exactly
+//! when a query starts to see a different scene).
 
 use std::collections::HashMap;
 
@@ -11,6 +15,13 @@ use super::character_motion::{CharacterMotion, CharacterShape, Footing, MotionLi
 use super::physics::PhysicsContext;
 use super::player::SPAWN_RAY_MAX;
 use super::world_to_grid;
+
+/// INFERRED: steps in a row a holding body must stand still before it sleeps; half a second. No
+/// game data has a value for it: it only has to outlast the controller's settling after a stop.
+const SLEEP_AFTER_TICKS: u32 = 30;
+/// INFERRED: how little a holding body moves in one step to count as standing still, engine units
+/// (a seventh of a millimetre).
+const SLEEP_MOTION_EPSILON: f32 = 1.0e-3;
 
 /// Names a body: the number of the actor that owns it, so its owner finds the body without a
 /// table.
@@ -41,6 +52,16 @@ pub struct NpcBodyState {
     pub footprint: f32,
 }
 
+/// Whether a body is stepped. A body that holds and has stopped moving falls asleep and stays so
+/// until it is ordered something else or the static scene changes under it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Rest {
+    /// Stepped every tick; `still_ticks` counts the steps in a row that held it still.
+    Awake { still_ticks: u32 },
+    /// Not stepped, as long as the static scene is the one of this generation.
+    Asleep { scene: u64 },
+}
+
 struct NpcBody {
     id: NpcBodyId,
     motion: CharacterMotion,
@@ -51,6 +72,7 @@ struct NpcBody {
     yaw: f32,
     order: NpcOrder,
     footing: Footing,
+    rest: Rest,
 }
 
 impl NpcBody {
@@ -75,16 +97,45 @@ impl NpcBody {
         self.pending_feet = None;
     }
 
+    fn wake(&mut self) {
+        self.rest = Rest::Awake { still_ticks: 0 };
+    }
+
+    /// One fixed step. A body that sleeps does nothing until the scene it rests on changes.
     fn step(&mut self, physics: &PhysicsContext, dt: f32) {
+        let scene = physics.collider_generation();
+        if self.rest == (Rest::Asleep { scene }) {
+            return;
+        }
+        let before = self.pos;
+        let stepped = self.advance(physics, dt);
+        let resting = stepped
+            && self.order == NpcOrder::Hold
+            && self.footing.grounded
+            && self.pos.distance(before) < SLEEP_MOTION_EPSILON;
+        let still_ticks = match self.rest {
+            Rest::Awake { still_ticks } if resting => still_ticks + 1,
+            _ => 0,
+        };
+        self.rest = if still_ticks >= SLEEP_AFTER_TICKS {
+            Rest::Asleep { scene }
+        } else {
+            Rest::Awake { still_ticks }
+        };
+    }
+
+    /// Places the body or moves it by one step; whether the step was a full one: a body waiting
+    /// for the collision of its cell has not moved.
+    fn advance(&mut self, physics: &PhysicsContext, dt: f32) -> bool {
         if let Some(feet) = self.pending_feet {
             if physics.spawn_ready(world_to_grid(feet)) {
                 self.place(physics, feet);
             }
-            return;
+            return false;
         }
         if !physics.spawn_ready(world_to_grid(self.pos)) {
             self.footing.vertical_vel = 0.0;
-            return;
+            return false;
         }
         let horizontal = match self.order {
             NpcOrder::Hold => Vec2::ZERO,
@@ -120,6 +171,7 @@ impl NpcBody {
             None,
             dt,
         );
+        true
     }
 }
 
@@ -154,6 +206,7 @@ impl NpcBodies {
             yaw,
             order: NpcOrder::Hold,
             footing: Footing::airborne(),
+            rest: Rest::Awake { still_ticks: 0 },
         });
     }
 
@@ -169,13 +222,26 @@ impl NpcBodies {
         true
     }
 
-    /// Sets what a body does from its next step on; returns whether there is such a body.
+    /// Sets what a body does from its next step on, waking it when that is not what it does
+    /// already; returns whether there is such a body.
     pub fn set_order(&mut self, id: NpcBodyId, order: NpcOrder) -> bool {
         let Some(&slot) = self.index.get(&id) else {
             return false;
         };
-        self.bodies[slot].order = order;
+        let body = &mut self.bodies[slot];
+        if body.order != order {
+            body.order = order;
+            body.wake();
+        }
         true
+    }
+
+    /// How many bodies a step visits: those that are not asleep.
+    pub fn awake_count(&self) -> usize {
+        self.bodies
+            .iter()
+            .filter(|body| matches!(body.rest, Rest::Awake { .. }))
+            .count()
     }
 
     pub fn state(&self, id: NpcBodyId) -> Option<NpcBodyState> {
@@ -418,6 +484,130 @@ mod tests {
             "{along_the_wall}"
         );
         assert!((head_on - (FACE_X - 2.0 - 6.0)).abs() < 0.3, "{head_on}");
+    }
+
+    /// Ticks after which a body spawned on the ground has settled and slept.
+    const TICKS_TO_SLEEP: u32 = SLEEP_AFTER_TICKS + 10;
+
+    fn sleeping_world() -> SimWorld {
+        let mut sim = flat_world();
+        spawn(&mut sim, A, Vec3::new(200.0, 0.0, -100.0), PLAYER_SHAPE);
+        tick(&mut sim, TICKS_TO_SLEEP);
+        sim
+    }
+
+    #[test]
+    fn a_holding_body_sleeps_after_it_has_stood_still_for_the_settle_time() {
+        let mut sim = flat_world();
+        spawn(&mut sim, A, Vec3::new(200.0, 0.0, -100.0), PLAYER_SHAPE);
+        tick(&mut sim, SLEEP_AFTER_TICKS / 2);
+        assert_eq!(sim.npc_awake_count(), 1);
+        tick(&mut sim, SLEEP_AFTER_TICKS);
+        assert_eq!(sim.npc_awake_count(), 0);
+        assert_eq!(sim.npc_body_count(), 1);
+    }
+
+    #[test]
+    fn a_sleeping_body_stays_where_it_stands() {
+        let mut sim = sleeping_world();
+        let asleep_at = sim.npc_body_state(A).unwrap();
+        tick(&mut sim, 120);
+        assert_eq!(sim.npc_body_state(A).unwrap(), asleep_at);
+        assert_eq!(sim.npc_awake_count(), 0);
+    }
+
+    #[test]
+    fn a_body_that_walks_or_falls_does_not_sleep() {
+        let mut sim = flat_world();
+        spawn(&mut sim, A, Vec3::new(100.0, 0.0, -100.0), PLAYER_SHAPE);
+        sim.set_npc_order(A, walk_east(5.0));
+        tick(&mut sim, TICKS_TO_SLEEP * 2);
+        assert_eq!(sim.npc_awake_count(), 1);
+
+        let mut over_nothing = world_in(CellColliderBatch::default(), &[]);
+        spawn(
+            &mut over_nothing,
+            A,
+            Vec3::new(200.0, 40.0, -100.0),
+            PLAYER_SHAPE,
+        );
+        tick(&mut over_nothing, TICKS_TO_SLEEP * 2);
+        assert_eq!(over_nothing.npc_awake_count(), 1);
+    }
+
+    #[test]
+    fn a_body_waiting_for_its_cell_does_not_sleep() {
+        let mut sim = SimWorld::new(
+            PlayerMovement::default(),
+            EyeHeights::default(),
+            WorldClock::fixture(),
+        );
+        spawn(&mut sim, A, Vec3::new(200.0, 40.0, -100.0), PLAYER_SHAPE);
+        tick(&mut sim, TICKS_TO_SLEEP * 2);
+        assert_eq!(sim.npc_awake_count(), 1);
+    }
+
+    #[test]
+    fn a_sleeping_body_wakes_on_an_order_that_differs_and_walks() {
+        let mut sim = sleeping_world();
+        let asleep_at = sim.npc_body_state(A).unwrap();
+        sim.set_npc_order(A, NpcOrder::Hold);
+        tick(&mut sim, 1);
+        assert_eq!(
+            sim.npc_awake_count(),
+            0,
+            "the same order is no reason to wake"
+        );
+
+        sim.set_npc_order(A, walk_east(30.0));
+        tick(&mut sim, 60);
+        assert_eq!(sim.npc_awake_count(), 1);
+        let walked = sim.npc_body_state(A).unwrap();
+        assert!(
+            walked.feet.x - asleep_at.feet.x > 25.0,
+            "{asleep_at:?} -> {walked:?}"
+        );
+
+        sim.set_npc_order(A, NpcOrder::Hold);
+        tick(&mut sim, TICKS_TO_SLEEP);
+        assert_eq!(sim.npc_awake_count(), 0, "it sleeps again where it stopped");
+    }
+
+    #[test]
+    fn a_sleeping_body_wakes_when_the_scene_under_it_changes() {
+        let mut sim = sleeping_world();
+        let ground = sim.npc_body_state(A).unwrap().feet.y;
+        sim.apply(SimCommand::AddCellColliders {
+            grid: (0, 0),
+            batch: Arc::new(CellColliderBatch::default()),
+            baked: None,
+        });
+        tick(&mut sim, 30);
+        let body = sim.npc_body_state(A).unwrap();
+        assert!(
+            !body.grounded && body.feet.y < ground - 1.0,
+            "it did not fall with the ground gone: {body:?}"
+        );
+    }
+
+    #[test]
+    fn spawning_over_a_sleeping_body_replaces_it_awake() {
+        let mut sim = sleeping_world();
+        spawn(&mut sim, A, Vec3::new(250.0, 0.0, -100.0), PLAYER_SHAPE);
+        assert_eq!(sim.npc_awake_count(), 1);
+        assert_eq!(sim.npc_body_count(), 1);
+    }
+
+    #[test]
+    fn a_crowd_of_resting_bodies_is_not_stepped_once_it_has_settled() {
+        let mut sim = flat_world();
+        for number in 0..260u32 {
+            let feet = Vec3::new(20.0 + number as f32 * 1.5, 0.0, -100.0 - number as f32);
+            spawn(&mut sim, NpcBodyId(number), feet, PLAYER_SHAPE);
+        }
+        tick(&mut sim, TICKS_TO_SLEEP);
+        assert_eq!(sim.npc_body_count(), 260);
+        assert_eq!(sim.npc_awake_count(), 0);
     }
 
     #[test]
