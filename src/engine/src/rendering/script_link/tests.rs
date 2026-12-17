@@ -4959,6 +4959,116 @@ mod alias_activation {
         assert_eq!(link.stats().unwrap().errors, errors);
     }
 
+    /// The spouse pod model `CryoPod02`, loaded from the install as the streamer loads it, placed
+    /// as the animated reference `POD`.
+    fn installed_spouse_pod() -> crate::rendering::animated_objects::AnimatedObjects {
+        use crate::assets::types::animated_mesh::LoadedModel;
+        use crate::rendering::animated_objects::{
+            ActivatorKind, AnimatedObjectEvent, AnimatedObjects, AnimatedRefr,
+        };
+        use crate::sim::refr_entity_id;
+
+        let database = crate::assets::db::test_support::installed_database_path();
+        let assets = std::path::Path::new(&database)
+            .ancestors()
+            .nth(2)
+            .expect("the database lies in the data folder of the assets");
+        let path = assets.join("meshes/Furniture/CryoPod/CryoPod02.glb");
+        let path = path.to_str().expect("the install path is UTF-8");
+        let LoadedModel::Animated(model) = LoadedModel::load(path)
+            .expect("the spouse pod model loads")
+            .model
+        else {
+            panic!("the spouse pod model carries no animation");
+        };
+        let mut objects = AnimatedObjects::default();
+        objects.apply_events(vec![AnimatedObjectEvent::Added(AnimatedRefr {
+            entity: refr_entity_id(POD),
+            model_path: path.to_owned(),
+            form_key: POD.to_owned(),
+            world: glam::Mat4::IDENTITY,
+            rig: model.rig,
+            activatable: true,
+            kind: ActivatorKind::Other,
+        })]);
+        objects
+    }
+
+    /// The stage of `DialogueVault111` whose fragment registers for the animation event.
+    const REGISTERING_STAGE: i32 = 56;
+    /// The stage its `OnAnimationEvent` sets, as the run shows it.
+    const STAGE_SET_BY_THE_EVENT: i32 = 58;
+
+    /// The stages of `DialogueVault111` that are done.
+    fn stages_done(link: &Linked) -> Vec<i32> {
+        let quest = crate::sim::QuestKey::new(DIALOGUE_VAULT_111);
+        (0..=1000)
+            .filter(|&stage| link.sim.quest_is_stage_done(&quest, stage) == Ok(true))
+            .collect()
+    }
+
+    /// The start-game quest registers for the `TransitionComplete` of the spouse pod; the pod's
+    /// own clip `Stage2Transition` passes that marker, and the quest's `OnAnimationEvent` sets
+    /// the next stage.
+    #[test]
+    #[ignore = "needs a converted installation with assets/scripts and the spouse pod model (OPENFO4_INSTALL_DIR)"]
+    fn real_install_the_spouse_pod_clip_marker_reaches_the_quest_and_it_sets_its_stage() {
+        use super::quest_read_ahead::installed_quests;
+        use crate::rendering::new_game::begin_when_ready;
+        let mut session = installed_quests();
+        let link = &mut session.link;
+        while !link.quests_ready() {
+            link.tick_from(0.016, std::time::Instant::now());
+        }
+        link.sim.set_quest_script_events(true);
+        let mut pending = true;
+        begin_when_ready(&mut pending, &link.link, link.vm.as_ref(), &mut link.sim);
+        assert!(!pending);
+        link.sim.run_quest_debug_script(&format!(
+            "setstage {DIALOGUE_VAULT_111} {REGISTERING_STAGE}"
+        ));
+        for _ in 0..600 {
+            link.tick_from(0.016, std::time::Instant::now());
+        }
+        let before = stages_done(link);
+        assert!(
+            before.contains(&REGISTERING_STAGE),
+            "the quest did not reach its stage {REGISTERING_STAGE}: {before:?}"
+        );
+        for _ in 0..600 {
+            link.tick_from(0.016, std::time::Instant::now());
+        }
+        assert_eq!(stages_done(link), before, "the quest was not at rest");
+
+        let mut pod = installed_spouse_pod();
+        let played = pod
+            .play_named(crate::sim::refr_entity_id(POD), "Stage2Transition")
+            .expect("the pod plays its clip");
+        let mut markers = Vec::new();
+        for _ in 0..((played.length / 0.016) as usize + 2) {
+            pod.tick(0.016);
+            markers.extend(pod.take_markers());
+        }
+        assert!(
+            markers
+                .iter()
+                .any(|marker| marker.name == "TransitionComplete"),
+            "the clip passed {markers:?}"
+        );
+        for marker in markers {
+            link.animation_event(&marker.key, marker.name);
+        }
+        for _ in 0..600 {
+            link.tick_from(0.016, std::time::Instant::now());
+        }
+
+        let newly_done: Vec<i32> = stages_done(link)
+            .into_iter()
+            .filter(|stage| !before.contains(stage))
+            .collect();
+        assert_eq!(newly_done, [STAGE_SET_BY_THE_EVENT]);
+    }
+
     /// Records the machine's debug lines of the script link.
     #[derive(Clone, Default)]
     struct LinkLog(Arc<Mutex<Vec<String>>>);
