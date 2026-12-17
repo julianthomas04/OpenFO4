@@ -61,20 +61,11 @@ fn move_screen_lid(world: &mut ScreenWorld<'_>, open: bool, feedback: &mut Scree
     }
 }
 
-/// Moves the lid of the container `ref_key` as a quick-loot take asked (see [`LidMotion`]), through
-/// the path the transfer screen uses. The original starts the motion about 0.05 s after the list
-/// changes (job `20261214-1215-cl_quick`); the engine starts it in the same frame, as the transfer
-/// screen does, since the clip carries no such lead-in to take it from.
-pub fn follow_quick_loot_take(
-    lids: &mut AnimatedObjects,
-    on_frame_time: &mut LidsOnFrameTime,
-    ref_key: &str,
-    motion: LidMotion,
-) {
-    let mut feedback = ScreenFeedback::default();
-    move_lid(lids, ref_key, motion == LidMotion::Open, &mut feedback);
-    on_frame_time.set_moving(feedback.moved_lids);
-}
+/// Seconds from the list changing to the lid starting, for a quick-loot take. Measured in the
+/// original at 60 fps, job `20261214-1215-cl_quick`: the list changes, and the drawer motion starts
+/// about 0.05 s later. The transfer screen's lid start has not been measured this way and starts
+/// at once.
+pub const QUICK_LOOT_LID_LAG_SECONDS: f32 = 0.05;
 
 fn move_lid(lids: &mut AnimatedObjects, ref_key: &str, open: bool, feedback: &mut ScreenFeedback) {
     let entity = refr_entity_id(ref_key);
@@ -88,12 +79,23 @@ fn move_lid(lids: &mut AnimatedObjects, ref_key: &str, open: bool, feedback: &mu
     }
 }
 
-/// The lids the screen set moving. Each runs on the frame's own time until its clip ends, so it
-/// moves in sight while a screen pauses the world, also a lid still closing when the next
-/// container's screen opens.
+/// A quick-loot take whose lid has not started yet.
+#[derive(Debug)]
+struct PendingLid {
+    ref_key: String,
+    motion: LidMotion,
+    seconds_left: f32,
+}
+
+/// The lids that run on the frame's own time, and the quick-loot lids waiting to start. Each
+/// moving lid runs on the frame's own time until its clip ends, so it moves in sight while a
+/// screen pauses the world, also a lid still closing when the next container's screen opens. A
+/// waiting lid counts down on the same time and starts whatever the screen or the aim does in the
+/// meantime.
 #[derive(Debug, Default)]
 pub struct LidsOnFrameTime {
     lids: Vec<EntityId>,
+    pending: Vec<PendingLid>,
 }
 
 impl LidsOnFrameTime {
@@ -103,6 +105,38 @@ impl LidsOnFrameTime {
                 self.lids.push(lid);
             }
         }
+    }
+
+    /// Queues the lid of the container `ref_key` to move as a quick-loot take asked (see
+    /// [`LidMotion`]) [`QUICK_LOOT_LID_LAG_SECONDS`] from now.
+    pub fn schedule_quick_loot_take(&mut self, ref_key: &str, motion: LidMotion) {
+        self.pending.push(PendingLid {
+            ref_key: ref_key.to_owned(),
+            motion,
+            seconds_left: QUICK_LOOT_LID_LAG_SECONDS,
+        });
+    }
+
+    /// Lets `frame_dt` pass for the waiting lids and starts those whose lag is over, through the
+    /// path the transfer screen uses, then runs them on frame time.
+    pub fn release_due(&mut self, frame_dt: f32, lids: &mut AnimatedObjects) {
+        for waiting in &mut self.pending {
+            waiting.seconds_left -= frame_dt;
+        }
+        let (due, waiting): (Vec<_>, Vec<_>) = std::mem::take(&mut self.pending)
+            .into_iter()
+            .partition(|lid| lid.seconds_left <= 0.0);
+        self.pending = waiting;
+        let mut feedback = ScreenFeedback::default();
+        for lid in due {
+            move_lid(
+                lids,
+                &lid.ref_key,
+                lid.motion == LidMotion::Open,
+                &mut feedback,
+            );
+        }
+        self.set_moving(feedback.moved_lids);
     }
 
     /// The lids still moving, by `playing`; a lid whose clip ended is forgotten.
@@ -377,7 +411,8 @@ mod tests {
         fn take_from_list(sim: &mut SimWorld, lids: &mut AnimatedObjects) -> Vec<EntityId> {
             let motion = sim.take_selected(BIN_REF).unwrap();
             let mut on_frame_time = LidsOnFrameTime::default();
-            follow_quick_loot_take(lids, &mut on_frame_time, BIN_REF, motion);
+            on_frame_time.schedule_quick_loot_take(BIN_REF, motion);
+            on_frame_time.release_due(QUICK_LOOT_LID_LAG_SECONDS, lids);
             on_frame_time.moving(|_| true).to_vec()
         }
 
@@ -403,20 +438,50 @@ mod tests {
         }
 
         #[test]
-        fn a_take_runs_the_lid_on_frame_time_until_its_clip_ends() {
+        fn a_take_starts_the_lid_only_after_the_measured_lag_and_runs_it_on_frame_time() {
             let mut sim = world_looking_into_with(vec![entry(GIZMO, 1), entry(SPROCKET, 1)], None);
             let mut lids = lids_with_closed_cabinet();
             let mut on_frame_time = LidsOnFrameTime::default();
             let lid = refr_entity_id(BIN_REF);
-
             let motion = sim.take_selected(BIN_REF).unwrap();
-            follow_quick_loot_take(&mut lids, &mut on_frame_time, BIN_REF, motion);
+            on_frame_time.schedule_quick_loot_take(BIN_REF, motion);
 
+            let early = QUICK_LOOT_LID_LAG_SECONDS - 0.01;
+            on_frame_time.release_due(early, &mut lids);
+            assert!(!lids.is_playing(lid), "no motion before the lag");
+            assert_eq!(on_frame_time.moving(|_| true), [] as [EntityId; 0]);
+
+            on_frame_time.release_due(0.02, &mut lids);
             let moving = on_frame_time
                 .moving(|entity| lids.is_playing(entity))
                 .to_vec();
-            assert_eq!(moving, [lid]);
+            assert_eq!(moving, [lid], "motion once the lag has passed");
             assert_eq!(clip_seconds(lid, &moving, 0.0, 0.016), 0.016);
+        }
+
+        #[test]
+        fn a_waiting_lid_starts_once_even_when_the_screen_opened_the_container_meanwhile() {
+            let mut sim = world_looking_into_with(vec![entry(GIZMO, 2), entry(SPROCKET, 1)], None);
+            let mut lids = lids_with_closed_cabinet();
+            let mut on_frame_time = LidsOnFrameTime::default();
+            let motion = sim.take_selected(BIN_REF).unwrap();
+            on_frame_time.schedule_quick_loot_take(BIN_REF, motion);
+            let mut world = ScreenWorld {
+                sim: &mut sim,
+                lids: &mut lids,
+            };
+            let mut opened = ScreenFeedback::default();
+            open(&mut world, &mut opened);
+
+            on_frame_time.release_due(QUICK_LOOT_LID_LAG_SECONDS, &mut lids);
+            on_frame_time.release_due(QUICK_LOOT_LID_LAG_SECONDS, &mut lids);
+
+            assert_eq!(opened.moved_lids, [refr_entity_id(BIN_REF)]);
+            assert!(
+                on_frame_time.moving(|_| true).is_empty(),
+                "the lid was moving already, and a take is released once"
+            );
+            assert!(heads_for(&mut lids, true));
         }
 
         #[test]

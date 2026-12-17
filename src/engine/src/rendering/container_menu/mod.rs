@@ -181,15 +181,15 @@ impl ContainerMenuOverlay {
         self.lids.set_moving(feedback.moved_lids.iter().copied());
     }
 
-    /// Moves the lid of the container a quick-loot take just took from as the sim asked, on the
-    /// frame's own time.
-    pub fn follow_quick_loot_take(
-        &mut self,
-        lids: &mut AnimatedObjects,
-        ref_key: &str,
-        motion: LidMotion,
-    ) {
-        controller::follow_quick_loot_take(lids, &mut self.lids, ref_key, motion);
+    /// Has the lid of the container a quick-loot take just took from move as the sim asked, once
+    /// the measured lag has passed.
+    pub fn schedule_quick_loot_lid(&mut self, ref_key: &str, motion: LidMotion) {
+        self.lids.schedule_quick_loot_take(ref_key, motion);
+    }
+
+    /// Lets the frame's own time pass for the lids waiting to start, and starts those that are due.
+    pub fn release_due_lids(&mut self, frame_dt: f32, lids: &mut AnimatedObjects) {
+        self.lids.release_due(frame_dt, lids);
     }
 
     /// The lids that run on the frame's own time this frame (see [`clip_seconds`]), by whether

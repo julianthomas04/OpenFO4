@@ -1623,11 +1623,8 @@ impl State {
         let ref_key = container.ref_key.clone();
         match self.sim.take_selected(&ref_key) {
             Ok(motion) => {
-                self.container_menu.follow_quick_loot_take(
-                    &mut self.animated_objects,
-                    &ref_key,
-                    motion,
-                );
+                self.container_menu
+                    .schedule_quick_loot_lid(&ref_key, motion);
             }
             Err(QuickLootTakeError::Empty(_)) => {
                 tracing::debug!("take from container {ref_key} ignored: it is empty");
@@ -4386,6 +4383,8 @@ impl State {
             || self.sim.player_eye().is_some(),
             &mut self.animated_objects,
         );
+        self.container_menu
+            .release_due_lids(frame_dt, &mut self.animated_objects);
         let animated_objects = &mut self.animated_objects;
         let lids = self
             .container_menu
