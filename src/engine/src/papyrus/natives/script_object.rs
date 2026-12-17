@@ -17,7 +17,7 @@
 //! The scripts that register for such names never hear them.
 
 use super::{CallRequest, CallTarget, NativeCall, NativeEntry, NativeError, NativeOutcome, done};
-use crate::papyrus::events::{Delivery, Handler};
+use crate::papyrus::events::{Delivery, Handler, animation_event_name};
 use crate::papyrus::name::Name;
 use crate::papyrus::object::{FormHandle, InstanceId};
 use crate::papyrus::registrations::Registry;
@@ -211,18 +211,24 @@ fn unregister_for_all_remote_events(
 /// without clips just never sends the event.
 fn register_for_animation_event(call: &mut NativeCall<'_>) -> Result<NativeOutcome, NativeError> {
     let (listener, sender, event) = registration(call)?;
-    call.world
-        .registrations
-        .listen(Registry::Animation, sender, &event, listener);
+    call.world.registrations.listen(
+        Registry::Animation,
+        sender,
+        &Name::new(animation_event_name(event.as_str())),
+        listener,
+    );
     Ok(NativeOutcome::Return(Value::Bool(true)))
 }
 
 /// `UnregisterForAnimationEvent(ObjectReference akSender, string asEventName)`
 fn unregister_for_animation_event(call: &mut NativeCall<'_>) -> Result<NativeOutcome, NativeError> {
     let (listener, sender, event) = registration(call)?;
-    call.world
-        .registrations
-        .forget(Registry::Animation, sender, &event, listener);
+    call.world.registrations.forget(
+        Registry::Animation,
+        sender,
+        &Name::new(animation_event_name(event.as_str())),
+        listener,
+    );
     Ok(done())
 }
 

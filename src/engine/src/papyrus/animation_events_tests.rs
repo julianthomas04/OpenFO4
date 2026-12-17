@@ -246,7 +246,6 @@ fn registering_again_is_heard_once_and_registering_after_unregistering_is_heard_
 }
 
 #[test]
-#[ignore = "the registration compares the event name exactly while PlayAnimationAndWait trims both names; a marker the model spells with a trailing blank reaches the wait and not the registrant (original: ASSUMED to match the graph's exact event name)"]
 fn a_marker_with_blanks_around_it_reaches_the_script_registered_for_its_trimmed_name() {
     let mut harness = scene([watcher("Stage2", [])], "Stage2");
 

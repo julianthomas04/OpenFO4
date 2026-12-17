@@ -13,6 +13,17 @@ use super::value::{ObjectValue, Value};
 const ON_TIMER: &str = "OnTimer";
 const ON_ANIMATION_EVENT: &str = "OnAnimationEvent";
 
+/// An animation event name as every comparison takes it: without the blanks around it. A marker the
+/// model spells with one still matches the name a script registers or waits for.
+pub fn animation_event_name(name: &str) -> &str {
+    name.trim()
+}
+
+/// Whether two animation event names are the same event: equal once normalised, whatever the case.
+pub fn same_animation_event(a: &str, b: &str) -> bool {
+    animation_event_name(a).eq_ignore_ascii_case(animation_event_name(b))
+}
+
 /// The prefix the compiler gives the functions that handle another object's events.
 const LISTENER_PREFIX: &str = "::remote_";
 
@@ -112,7 +123,11 @@ impl Machine {
         let listeners = self
             .world
             .registrations
-            .listeners(Registry::Animation, sender, &Name::new(name))
+            .listeners(
+                Registry::Animation,
+                sender,
+                &Name::new(animation_event_name(name)),
+            )
             .to_vec();
         let args = vec![
             Value::Object(ObjectValue {

@@ -16,6 +16,7 @@ mod code;
 pub mod effects;
 pub mod error;
 mod events;
+pub use events::{animation_event_name, same_animation_event};
 mod exec;
 mod library;
 mod link;

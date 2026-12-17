@@ -15,6 +15,7 @@ use crate::anim::{
     ActiveSet, AnimPlayer, AnimationRig, ClipCursors, Cycle, FiredMarker, PoseError, SampleError,
     Trs, local_to_model, sample,
 };
+use crate::papyrus::{animation_event_name, same_animation_event};
 use crate::sim::{EntityId, KinematicPose, SimCommand};
 
 /// Where in its loop a looping static starts, as a fraction of the clip: derived from the ref,
@@ -354,7 +355,10 @@ impl AnimatedObjectState {
                     name: marker.text.clone(),
                 });
             }
-            let reached = match marker.text.trim().to_ascii_lowercase().as_str() {
+            let reached = match animation_event_name(&marker.text)
+                .to_ascii_lowercase()
+                .as_str()
+            {
                 "opened" => Some(DoorState::Open),
                 "closed" => Some(DoorState::Closed),
                 _ => None,
@@ -428,7 +432,7 @@ impl PlayedClip {
     pub fn has_marker(&self, event: &str) -> bool {
         self.markers
             .iter()
-            .any(|marker| marker.trim().eq_ignore_ascii_case(event))
+            .any(|marker| same_animation_event(marker, event))
     }
 }
 

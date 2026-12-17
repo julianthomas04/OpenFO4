@@ -4,7 +4,7 @@
 
 use super::LOG_TARGET;
 use crate::anim::clip_seconds;
-use crate::papyrus::LatentToken;
+use crate::papyrus::{LatentToken, same_animation_event};
 
 /// The seconds a wait outlasts the clip it started: a reversed or replaced clip never passes the
 /// marker, and then nothing else would end the wait.
@@ -67,7 +67,7 @@ impl AnimationWaits {
             .partition(|wait| {
                 wait.remaining.is_some()
                     && wait.key == key
-                    && wait.event.trim().eq_ignore_ascii_case(name.trim())
+                    && same_animation_event(&wait.event, name)
             });
         self.waiting = waiting;
         self.completed
