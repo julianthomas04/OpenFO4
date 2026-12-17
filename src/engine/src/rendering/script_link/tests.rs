@@ -5187,18 +5187,30 @@ mod alias_activation {
                 .any(|marker| marker.name == "TransitionComplete"),
             "the clip passed {markers:?}"
         );
-        for marker in markers {
-            link.animation_event(&marker.key, marker.name);
-        }
-        for _ in 0..600 {
-            link.tick_from(0.016, std::time::Instant::now());
-        }
+        let log = LinkLog::default();
+        let subscriber = tracing_subscriber::layer::SubscriberExt::with(
+            tracing_subscriber::registry(),
+            log.clone(),
+        );
+        tracing::subscriber::with_default(subscriber, || {
+            for marker in markers {
+                link.animation_event(&marker.key, marker.name);
+            }
+            for _ in 0..600 {
+                link.tick_from(0.016, std::time::Instant::now());
+            }
+        });
 
         let newly_done: Vec<i32> = stages_done(link)
             .into_iter()
             .filter(|stage| !before.contains(stage))
             .collect();
         assert_eq!(newly_done, [STAGE_SET_BY_THE_EVENT]);
+        let log = log.lines();
+        assert!(
+            !log.iter().any(|line| line.contains("HasDirectLOS")),
+            "the stage's line of sight question is unanswered: {log:?}"
+        );
     }
 
     /// Records the machine's debug lines of the script link.
