@@ -110,6 +110,11 @@ impl State {
         self.flow.developer_window_visible() && !self.loading_screen_preview_open()
     }
 
+    /// Whether gameplay owns the mouse: the cursor is hidden and confined to the window.
+    pub fn mouse_captured(&self) -> bool {
+        self.mouse_capture.is_locked()
+    }
+
     /// Whether the player asked to quit from the main menu.
     pub fn quit_requested(&self) -> bool {
         self.quit_requested

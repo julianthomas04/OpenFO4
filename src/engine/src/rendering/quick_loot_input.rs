@@ -315,6 +315,22 @@ mod tests {
     }
 
     #[test]
+    fn two_replayed_notches_down_and_one_up_leave_the_second_of_three_stacks_selected() {
+        let mut game = Gameplay {
+            sim: crate::sim::quick_loot::tests::world_looking_into_three_stack_bin(),
+            wheel: ListWheel::default(),
+            menu_scrolled: Vec::new(),
+        };
+
+        for lines in [-1.0, -1.0, 1.0] {
+            inject_mouse(&mut game, MouseAction::Wheel { lines });
+        }
+
+        assert_eq!(game.sim.quick_loot().unwrap().selected, 1);
+        assert_eq!(game.menu_scrolled, [] as [f32; 0]);
+    }
+
+    #[test]
     fn the_wheel_scrolls_the_menu_list_while_the_quick_loot_list_takes_no_input() {
         let mut sim = crate::sim::quick_loot::tests::world_looking_into_bin();
         let mut wheel = ListWheel::default();

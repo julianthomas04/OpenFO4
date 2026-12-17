@@ -26,10 +26,22 @@ use winit::{
 const BOOT_FRAME_INTERVAL: Duration = Duration::from_millis(33);
 
 /// Whether the debug UI is offered `event`. Pointer and keyboard input is the game's while the
-/// developer window is hidden (menus, loading); everything else the UI needs to stay in step with
-/// the window.
-fn debug_ui_takes(event: &WindowEvent, developer_window_visible: bool) -> bool {
-    developer_window_visible || !is_pointer_or_keyboard(event)
+/// developer window is hidden (menus, loading); pointer and wheel input is also the game's while
+/// the mouse is captured: the hidden cursor can rest over a debug UI area (it drifts into the
+/// corner the developer menu and the toasts draw in), which would swallow the wheel and clicks
+/// the game needs. Everything else the UI needs to stay in step with the window.
+fn debug_ui_takes(
+    event: &WindowEvent,
+    developer_window_visible: bool,
+    mouse_captured: bool,
+) -> bool {
+    if is_pointer(event) {
+        developer_window_visible && !mouse_captured
+    } else if is_keyboard(event) {
+        developer_window_visible
+    } else {
+        true
+    }
 }
 
 /// The key a keyboard event names and whether it went down; `None` for other events and for keys
@@ -51,14 +63,21 @@ fn keyboard_key(event: &WindowEvent) -> Option<(KeyCode, bool)> {
     resolve_key_code(*physical_key, logical_key).map(|code| (code, state.is_pressed()))
 }
 
-fn is_pointer_or_keyboard(event: &WindowEvent) -> bool {
+fn is_pointer(event: &WindowEvent) -> bool {
     matches!(
         event,
         WindowEvent::CursorMoved { .. }
             | WindowEvent::MouseInput { .. }
             | WindowEvent::MouseWheel { .. }
-            | WindowEvent::KeyboardInput { .. }
     )
+}
+
+fn is_keyboard(event: &WindowEvent) -> bool {
+    matches!(event, WindowEvent::KeyboardInput { .. })
+}
+
+fn is_pointer_or_keyboard(event: &WindowEvent) -> bool {
+    is_pointer(event) || is_keyboard(event)
 }
 
 /// Whether a replay that drives the player drops `event`: the user's input and the focus loss
@@ -276,7 +295,11 @@ impl ApplicationHandler for App {
             state.track_walk_key(code, false);
         }
         // Let the debug ui consume the event first if applicable, else handle it ourselves.
-        if debug_ui_takes(&event, state.developer_window_visible()) {
+        if debug_ui_takes(
+            &event,
+            state.developer_window_visible(),
+            state.mouse_captured(),
+        ) {
             let response = state.debug_ui.handle_event(&state.window, &event);
             if response.consumed {
                 if let Some((code, _)) = keyboard_key(&event) {
@@ -424,24 +447,36 @@ mod tests {
     #[test]
     fn the_game_keeps_pointer_input_while_the_debug_window_is_hidden() {
         for event in pointer_and_wheel_events() {
-            assert!(!debug_ui_takes(&event, false), "{event:?}");
+            for captured in [false, true] {
+                assert!(!debug_ui_takes(&event, false, captured), "{event:?}");
+            }
         }
     }
 
     #[test]
-    fn the_debug_ui_gets_every_event_while_its_window_is_shown() {
+    fn the_debug_ui_gets_every_event_while_its_window_is_shown_and_the_mouse_released() {
         for event in pointer_and_wheel_events()
             .into_iter()
             .chain(window_state_events())
         {
-            assert!(debug_ui_takes(&event, true), "{event:?}");
+            assert!(debug_ui_takes(&event, true, false), "{event:?}");
         }
     }
 
     #[test]
-    fn the_debug_ui_still_follows_the_window_while_hidden() {
+    fn the_game_keeps_the_wheel_and_the_pointer_while_the_mouse_is_captured() {
+        for event in pointer_and_wheel_events() {
+            assert!(!debug_ui_takes(&event, true, true), "{event:?}");
+        }
+    }
+
+    #[test]
+    fn the_debug_ui_follows_the_window_whether_or_not_it_is_shown_or_the_mouse_is_captured() {
         for event in window_state_events() {
-            assert!(debug_ui_takes(&event, false), "{event:?}");
+            for (visible, captured) in [(false, false), (false, true), (true, false), (true, true)]
+            {
+                assert!(debug_ui_takes(&event, visible, captured), "{event:?}");
+            }
         }
     }
 

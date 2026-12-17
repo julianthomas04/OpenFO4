@@ -407,6 +407,7 @@ pub(crate) mod tests {
     const UNKNOWN_BASE: &str = "0C10FF:Test.esm";
     const GIZMO: &str = "0AB001:Test.esm";
     const SPROCKET: &str = "0AB002:Test.esm";
+    const WIDGET: &str = "0AB003:Test.esm";
 
     fn aimed(ref_key: &str, base: &str) -> AimedContainer {
         AimedContainer {
@@ -499,6 +500,17 @@ pub(crate) mod tests {
             .iter()
             .map(|stack| stack.form_key.clone().expect("a stack of a record"))
             .collect()
+    }
+
+    /// A world looking into a bin of three stacks, so a selection has room to move both ways.
+    pub(crate) fn world_looking_into_three_stack_bin() -> SimWorld {
+        let mut sim = world_with_stocked_bin(&[
+            (GIZMO, "Flux Gizmo", InventoryCategory::Misc, 4),
+            (SPROCKET, "Quill Sprocket", InventoryCategory::Misc, 1),
+            (WIDGET, "Brass Widget", InventoryCategory::Misc, 2),
+        ]);
+        sim.set_aimed_container(Some(aimed(BIN_REF, BIN)));
+        sim
     }
 
     pub(crate) fn world_looking_into_bin() -> SimWorld {
