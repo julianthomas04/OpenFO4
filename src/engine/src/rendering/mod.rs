@@ -4371,7 +4371,7 @@ impl State {
     /// aim their kinematic bodies for this frame's physics step. Does nothing
     /// (no allocation, no sim command) while no clip plays. Clips follow the world's
     /// time `dt`, except the lids the container screen set moving, which follow the frame's own
-    /// time `frame_dt` until their clip ends (see [`container_menu::clip_seconds`]).
+    /// time `frame_dt` until their clip ends (see [`container_menu::LidClock`]).
     fn tick_animated_objects(&mut self, dt: f32, frame_dt: f32) {
         self.animated_objects
             .apply_events(self.streamer.take_animated_events());
@@ -4386,11 +4386,10 @@ impl State {
         self.container_menu
             .release_due_lids(frame_dt, &mut self.animated_objects);
         let animated_objects = &mut self.animated_objects;
-        let lids = self
+        let clock = self
             .container_menu
-            .lids_on_frame_time(|entity| animated_objects.is_playing(entity));
-        animated_objects
-            .tick_each(|entity| container_menu::clip_seconds(entity, lids, dt, frame_dt));
+            .lid_clock(|entity| animated_objects.is_playing(entity));
+        animated_objects.tick_each(|entity| clock.seconds(entity, dt, frame_dt));
         let kinematic = self.animated_objects.kinematic_poses();
         if !kinematic.is_empty() {
             self.sim.set_kinematic_poses(kinematic);

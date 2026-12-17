@@ -55,7 +55,7 @@ use egui::Vec2;
 use winit::event::WindowEvent;
 
 use controller::LidsOnFrameTime;
-pub use controller::{ScreenFeedback, ScreenNotices, ScreenWorld, clip_seconds};
+pub use controller::{LidClock, ScreenFeedback, ScreenNotices, ScreenWorld};
 use input::{BindingError, KeyBindings, KeyEvent, ScreenKeys};
 pub use layout::LAYOUT_KEYS;
 use screen::ContainerMenuScreen;
@@ -178,7 +178,7 @@ impl ContainerMenuOverlay {
 
     /// Runs the lids `feedback` set moving on the frame's own time.
     pub fn follow_lids(&mut self, feedback: &ScreenFeedback) {
-        self.lids.set_moving(feedback.moved_lids.iter().copied());
+        self.lids.follow_screen(feedback);
     }
 
     /// Has the lid of the container a quick-loot take just took from move as the sim asked, once
@@ -192,10 +192,10 @@ impl ContainerMenuOverlay {
         self.lids.release_due(frame_dt, lids);
     }
 
-    /// The lids that run on the frame's own time this frame (see [`clip_seconds`]), by whether
-    /// their clip still plays.
-    pub fn lids_on_frame_time(&mut self, playing: impl Fn(EntityId) -> bool) -> &[EntityId] {
-        self.lids.moving(playing)
+    /// How far each clip advances this frame (see [`LidClock`]); `playing` tells whether a clip
+    /// still plays.
+    pub fn lid_clock(&mut self, playing: impl Fn(EntityId) -> bool) -> LidClock<'_> {
+        self.lids.clock(playing)
     }
 
     /// Carries out what a key event asks of the open screen.
