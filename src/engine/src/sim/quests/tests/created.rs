@@ -55,7 +55,7 @@ fn creating(object: &str, mode: u32) -> Quest {
 /// `R1` stands in the test cell at (10, 20, 30).
 fn anchor_world() -> WorldFacts {
     let anchor = PlacedReferenceRow {
-        position: [10.0, 20.0, 30.0],
+        position: Some([10.0, 20.0, 30.0]),
         ..placed(R1, STATIC)
     };
     WorldFacts::build(&rows(vec![anchor]), &QuestCatalog::default())

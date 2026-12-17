@@ -46,7 +46,7 @@ pub(super) fn placed(key: &str, base: &str) -> PlacedReferenceRow {
         persistent: true,
         initially_hidden: false,
         record_flags: Some(0),
-        position: [0.0; 3],
+        position: Some([0.0; 3]),
     }
 }
 

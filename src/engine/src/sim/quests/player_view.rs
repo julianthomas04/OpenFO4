@@ -233,7 +233,7 @@ impl SimWorld {
                 let [x, y, z] = self
                     .world_facts
                     .known_reference(reference.key.as_str())?
-                    .position;
+                    .position?;
                 Some((
                     reference.key.clone(),
                     position_to_engine(x as f32, y as f32, z as f32),
@@ -372,7 +372,7 @@ mod tests {
             persistent: true,
             initially_hidden: false,
             record_flags: Some(0),
-            position: [1.0, 2.0, 3.0],
+            position: Some([1.0, 2.0, 3.0]),
         }
     }
 
@@ -391,7 +391,7 @@ mod tests {
         rows.references.insert(
             0,
             PlacedReferenceRow {
-                position: [100.0, 200.0, 300.0],
+                position: Some([100.0, 200.0, 300.0]),
                 ..row_at(R1, "000C01:Test.esm")
             },
         );

@@ -43,13 +43,13 @@ fn placed(key: &str, base: &str) -> PlacedReferenceRow {
         persistent: true,
         initially_hidden: false,
         record_flags: Some(0),
-        position: [0.0; 3],
+        position: Some([0.0; 3]),
     }
 }
 
 fn at(key: &str, base: &str, position: [f64; 3]) -> PlacedReferenceRow {
     PlacedReferenceRow {
-        position,
+        position: Some(position),
         ..placed(key, base)
     }
 }

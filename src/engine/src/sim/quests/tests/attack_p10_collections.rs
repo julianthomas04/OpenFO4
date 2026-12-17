@@ -752,7 +752,7 @@ fn view_row(form_key: &str, position: [f64; 3]) -> PlacedReferenceRow {
         persistent: true,
         initially_hidden: false,
         record_flags: Some(0),
-        position,
+        position: Some(position),
     }
 }
 

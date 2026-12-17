@@ -206,6 +206,21 @@ changes the body of one function and nothing else. The rules for the HUD words
 and the player's view carry the same marker in `rendering/quest_feedback.rs` and
 `sim/quests/player_view.rs`.
 
+### Open items
+
+A reference's location is the location of its cell; a reference in a
+worldspace's persistent cell takes the location of the exterior cell at its
+grid position (`location_cell_of_reference`). The data leaves these open:
+
+- whether a keyword on a parent location counts for a reference in a child
+  location,
+- what a grid cell without a location means; the worldspace's location may
+  apply,
+- a location set on a single placed actor, which the installer does not
+  extract,
+- the location of an encounter zone, which the installer does not extract
+  although the plugin sets it.
+
 ## What the player sees
 
 HUD lines. `QuestFeedback` (`rendering/quest_feedback.rs`) turns the notices of

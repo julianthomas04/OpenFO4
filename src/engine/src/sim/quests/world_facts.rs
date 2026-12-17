@@ -38,7 +38,8 @@ pub(crate) struct PlacedReference {
     pub(crate) cell: Option<String>,
     pub(crate) space: Option<Space>,
     /// Bethesda units.
-    pub(crate) position: [f64; 3],
+    /// `None` when the database holds no position.
+    pub(crate) position: Option<[f64; 3]>,
     pub(crate) persistent: bool,
     pub(crate) initially_hidden: bool,
     /// Placed actors: whether they start dead; `None` for other references and for a database
@@ -113,6 +114,9 @@ pub struct WorldFacts {
     cell_locations: HashMap<String, String>,
     /// Exterior cells by worldspace and grid position.
     exterior_cells: HashMap<String, HashMap<(i32, i32), String>>,
+    /// The worldspace of each worldspace persistent cell, by cell.
+    /// The worldspace persistent cells, with their worldspace when the database names one.
+    persistent_cells: HashMap<String, Option<String>>,
     /// Where the player is, as the engine last reported: unknown until the first report.
     player_location: PlayerLocation,
     locations: BTreeMap<String, LocationFacts>,
@@ -160,6 +164,12 @@ impl WorldFacts {
                 .filter_map(|cell| Some((cell.form_key.clone(), cell.location.clone()?)))
                 .collect(),
             exterior_cells: exterior_cells(&rows.cells),
+            persistent_cells: rows
+                .cells
+                .iter()
+                .filter(|cell| cell.persistent)
+                .map(|cell| (cell.form_key.clone(), cell.worldspace.clone()))
+                .collect(),
             form_lists: rows
                 .form_lists
                 .iter()
@@ -196,6 +206,16 @@ impl WorldFacts {
             }),
             ..Self::default()
         };
+        let without_worldspace = facts
+            .persistent_cells
+            .values()
+            .filter(|worldspace| worldspace.is_none())
+            .count();
+        if without_worldspace > 0 {
+            tracing::warn!(
+                "quests: {without_worldspace} persistent cells name no worldspace; the references in them have no location"
+            );
+        }
         for row in &rows.references {
             let key = RefKey::new(row.form_key.as_str());
             let actor = npcs.contains_key(row.base.as_str());
@@ -411,6 +431,24 @@ impl WorldFacts {
         let cell_location = placed
             .cell
             .as_deref()
+            .and_then(|cell| {
+                rules::location_cell_of_reference(
+                    cell,
+                    self.persistent_cells.get(cell).map_or(
+                        rules::CellKind::Ordinary,
+                        |worldspace| rules::CellKind::Persistent {
+                            worldspace: worldspace.as_deref(),
+                        },
+                    ),
+                    placed.position,
+                    |worldspace, grid| {
+                        self.exterior_cells
+                            .get(worldspace)?
+                            .get(&grid)
+                            .map(String::as_str)
+                    },
+                )
+            })
             .and_then(|cell| self.cell_locations.get(cell))
             .map(String::as_str);
         rules::reference_location(
@@ -714,7 +752,7 @@ mod tests {
             persistent: true,
             initially_hidden: false,
             record_flags: Some(0),
-            position: [0.0; 3],
+            position: Some([0.0; 3]),
         }
     }
 
@@ -1009,5 +1047,81 @@ mod tests {
                 Some(LISTED_LOCATION)
             );
         }
+    }
+
+    const PERSISTENT_CELL: &str = "000C0F:Test.esm";
+    const GRID_CELL: &str = "000C10:Test.esm";
+    const OTHER_GRID_CELL: &str = "000C11:Test.esm";
+
+    fn persistent_cell() -> CellRow {
+        CellRow {
+            persistent: true,
+            ..exterior(PERSISTENT_CELL, None, (0, 0))
+        }
+    }
+
+    fn reference_at(cell: &str, position: [f64; 3]) -> PlacedReferenceRow {
+        PlacedReferenceRow {
+            cell: Some(cell.into()),
+            position: Some(position),
+            ..placed(OBJECT, STATIC)
+        }
+    }
+
+    fn world_with(reference: PlacedReferenceRow, cells: Vec<CellRow>) -> WorldFacts {
+        let rows = QuestWorldRows {
+            references: vec![reference],
+            cells,
+            ..QuestWorldRows::default()
+        };
+        WorldFacts::build(&rows, &QuestCatalog::default())
+    }
+
+    #[test]
+    fn a_reference_in_the_persistent_cell_takes_the_location_of_the_grid_cell_it_stands_in() {
+        let cells = vec![
+            persistent_cell(),
+            exterior(GRID_CELL, Some(CELL_LOCATION), (2, -1)),
+            exterior(OTHER_GRID_CELL, Some(LISTED_LOCATION), (2, 0)),
+        ];
+        // x 8192 to 12287 is grid column 2; y -4096 to -1 is grid row -1.
+        let reference = reference_at(PERSISTENT_CELL, [9000.0, -1.0, 0.0]);
+
+        assert_eq!(
+            world_with(reference, cells).reference_location(OBJECT),
+            ReferenceLocation::At(CELL_LOCATION)
+        );
+    }
+
+    #[test]
+    fn a_reference_in_the_persistent_cell_on_a_grid_cell_without_a_location_has_none() {
+        let cells = vec![persistent_cell(), exterior(GRID_CELL, None, (0, 0))];
+        let reference = reference_at(PERSISTENT_CELL, [10.0, 10.0, 0.0]);
+
+        assert_eq!(
+            world_with(reference, cells).reference_location(OBJECT),
+            ReferenceLocation::Nowhere
+        );
+    }
+
+    #[test]
+    fn a_reference_in_an_interior_cell_keeps_the_location_of_that_cell_wherever_it_stands() {
+        let cells = vec![
+            CellRow {
+                form_key: CELL.into(),
+                worldspace: None,
+                interior: true,
+                location: Some(CELL_LOCATION.into()),
+                grid: None,
+                persistent: false,
+            },
+            exterior(GRID_CELL, Some(LISTED_LOCATION), (2, 2)),
+        ];
+        let reference = reference_at(CELL, [9000.0, 9000.0, 0.0]);
+
+        assert_eq!(
+            world_with(reference, cells).reference_location(OBJECT),
+            ReferenceLocation::At(CELL_LOCATION)
+        );
     }
 }
