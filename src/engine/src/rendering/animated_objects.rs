@@ -583,6 +583,8 @@ impl AnimatedObjects {
                     state.player = None;
                     state.cursors = None;
                     state.door_state = state.target;
+                    state.activated = false;
+                    state.cause = None;
                     self.finished.push(entity);
                 }
             }
@@ -1210,6 +1212,26 @@ mod tests {
             .map(|settled| settled.state)
             .collect();
         assert_eq!(states, [DoorState::Open, DoorState::Closed]);
+    }
+
+    #[test]
+    fn a_motion_that_failed_to_play_settles_nothing_and_leaves_no_stale_activator_behind() {
+        let rig = rig(&[("Open", Cycle::Clamp), ("Idle", Cycle::Clamp)]);
+        let mut objects = AnimatedObjects::default();
+        objects.apply_events(vec![placed("d", &rig, true)]);
+        let entity = refr_entity_id("d");
+        objects.toggle(entity, Some("player".to_owned())).unwrap();
+        let state = objects.states.get_mut(&entity).unwrap();
+        state.local_pose.pop();
+
+        tick_for(&mut objects, 15);
+        assert_eq!(objects.take_settled(), []);
+
+        let state = objects.states.get_mut(&entity).unwrap();
+        state.local_pose = rig.rest_local().to_vec();
+        objects.play_named(entity, "Idle").unwrap();
+        tick_for(&mut objects, 15);
+        assert_eq!(objects.take_settled(), []);
     }
 
     #[test]
