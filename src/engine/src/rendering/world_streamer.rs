@@ -8777,6 +8777,11 @@ mod tests {
     /// the assembly and the REFR matrix the streamer uses.
     #[test]
     #[ignore = "needs a converted installation: set OPENFO4_INSTALL_DIR"]
+    #[allow(
+        clippy::unreadable_literal,
+        clippy::excessive_precision,
+        reason = "the reference poses are copied verbatim from the database"
+    )]
     fn the_placed_hunting_rifle_shows_its_sights_in_bethesda_world_units() {
         use crate::assets::db::test_support::installed_database_path;
         use crate::assets::types::weapon_assembly::assemble;
@@ -8806,49 +8811,64 @@ mod tests {
             |path| read_connect_info(&root, path).ok().map(Arc::new),
         );
 
-        let mut object = PlacedObject::runtime(
-            "1D2C50:Fallout4.esm".to_owned(),
-            "04F46A:Fallout4.esm".to_owned(),
-            [-94129.5234375, 11610.43359375, 6065.98974609375],
-            0.0,
-            1,
-        );
-        object.rotation_x = 1.9569785594940186;
-        object.rotation_y = 0.4081871509552002;
-        object.rotation_z = 4.9825639724731445;
-        let world = refr_world(&object);
-        let at = |weapon_space: Mat4| {
-            bethesda_space::position_from_engine(
-                world.transform_point3(weapon_space.transform_point3(Vec3::ZERO)),
-            )
-        };
-        let point = |name: &str| {
-            assembly
-                .parts()
-                .find_map(|part| {
-                    part.connect
-                        .parents
-                        .iter()
-                        .find(|point| point.name.eq_ignore_ascii_case(name))
-                        .map(|point| part.part_to_weapon * point.node_world * point.local)
-                })
-                .unwrap_or_else(|| panic!("no point {name}"))
-        };
-        let front_sight = assembly
-            .mods
-            .iter()
-            .flat_map(|part| &part.moved_nodes)
-            .find(|node| node.name == "CFrontSight")
-            .unwrap()
-            .node_to_weapon;
-        let (receiver, rear_sight, muzzle) = (Mat4::IDENTITY, point("P-Scope"), point("P-Muzzle"));
+        let refs = [
+            (
+                "1D2C50:Fallout4.esm",
+                [-94129.5234375, 11610.43359375, 6065.98974609375],
+                [1.9569785594940186, 0.4081871509552002, 4.9825639724731445],
+            ),
+            (
+                "14BFE5:Fallout4.esm",
+                [5494.80712890625, 1102.7833251953125, 7050.7685546875],
+                [-1.5703288316726685, -1.147631049156189, 4.712162971496582],
+            ),
+        ];
+        for (ref_key, position, rotation) in refs {
+            let mut object = PlacedObject::runtime(
+                ref_key.to_owned(),
+                "04F46A:Fallout4.esm".to_owned(),
+                position,
+                0.0,
+                1,
+            );
+            object.rotation_x = rotation[0];
+            object.rotation_y = rotation[1];
+            object.rotation_z = rotation[2];
+            let world = refr_world(&object);
+            let at = |weapon_space: Mat4| {
+                bethesda_space::position_from_engine(
+                    world.transform_point3(weapon_space.transform_point3(Vec3::ZERO)),
+                )
+            };
+            let point = |name: &str| {
+                assembly
+                    .parts()
+                    .find_map(|part| {
+                        part.connect
+                            .parents
+                            .iter()
+                            .find(|point| point.name.eq_ignore_ascii_case(name))
+                            .map(|point| part.part_to_weapon * point.node_world * point.local)
+                    })
+                    .unwrap_or_else(|| panic!("no point {name}"))
+            };
+            let front_sight = assembly
+                .mods
+                .iter()
+                .flat_map(|part| &part.moved_nodes)
+                .find(|node| node.name == "CFrontSight")
+                .unwrap()
+                .node_to_weapon;
+            let (receiver, rear_sight, muzzle) =
+                (Mat4::IDENTITY, point("P-Scope"), point("P-Muzzle"));
 
-        let direction = (at(muzzle) - at(receiver)).normalize();
-        println!("front sight (CFrontSight) {}", at(front_sight));
-        println!("muzzle (P-Muzzle) {}", at(muzzle));
-        println!("rear sight (P-Scope) {}", at(rear_sight));
-        println!("receiver origin {}", at(receiver));
-        println!("barrel direction receiver->muzzle {direction}");
-        assert!((direction.length() - 1.0).abs() < 1e-5);
+            let direction = (at(muzzle) - at(receiver)).normalize();
+            println!("{ref_key} front sight (CFrontSight) {}", at(front_sight));
+            println!("{ref_key} muzzle (P-Muzzle) {}", at(muzzle));
+            println!("{ref_key} rear sight (P-Scope) {}", at(rear_sight));
+            println!("{ref_key} receiver origin {}", at(receiver));
+            println!("{ref_key} barrel direction receiver->muzzle {direction}");
+            assert!((direction.length() - 1.0).abs() < 1e-5);
+        }
     }
 }
