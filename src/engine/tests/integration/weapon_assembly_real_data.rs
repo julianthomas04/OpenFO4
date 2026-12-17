@@ -462,6 +462,18 @@ fn the_world_poses_moved_nodes_where_first_person_puts_them_and_moves_only_their
             assert_eq!(plain.len(), reposed.len(), "{name}: {file}");
             for (before, after) in plain.iter().zip(&reposed) {
                 assert_eq!(before.vertices.len(), after.vertices.len());
+                for vertex in &after.vertices {
+                    let attributes = vertex
+                        .position
+                        .iter()
+                        .chain(&vertex.normal)
+                        .chain(&vertex.tangent)
+                        .chain(&vertex.tex_coords);
+                    assert!(
+                        attributes.into_iter().all(|value| value.is_finite()),
+                        "{name}: {file} has a non-finite vertex attribute"
+                    );
+                }
                 for (a, b) in before.vertices.iter().zip(&after.vertices) {
                     let (from, to) = (Vec3::from(a.position), Vec3::from(b.position));
                     if from == to {
