@@ -161,7 +161,7 @@ namespace InstallerTests
         }
 
         /// <summary>The art extractor version and the SHA-256 of the manifest and frame files the writer makes for the clips below.</summary>
-        static readonly (int ExtractorVersion, string Sha256) Golden = (4, "ec8e5fda3814ebb231c97d1561a00a8e6c49bfaf7b2559e5a4339b0b2f867273");
+        static readonly (int ExtractorVersion, string Sha256) Golden = (5, "ec8e5fda3814ebb231c97d1561a00a8e6c49bfaf7b2559e5a4339b0b2f867273");
 
         [Fact]
         public void Writer_ChangedOutput_RaisesTheExtractorVersion()

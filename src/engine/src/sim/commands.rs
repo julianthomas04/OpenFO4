@@ -82,6 +82,10 @@ pub enum SimCommand {
     /// Set by the debug interior view around its teleport; cleared on any
     /// worldspace switch.
     SetInteriorMode(bool),
+    /// The Z rotation, in degrees, of the `NorthMarker` of the interior being entered (0 when it
+    /// has none). In an interior the compass heading is the facing angle minus it. Sent with
+    /// every interior entry; has no effect outside interior mode.
+    SetInteriorNorthRotation { degrees: f32 },
     /// The renderer dropped these animated objects: forget their remembered poses.
     ReleaseKinematicPoses(Vec<EntityId>),
     /// The renderer dropped every animated object.
@@ -172,6 +176,18 @@ pub struct PlayerInput {
 }
 
 impl PlayerInput {
+    /// A view and nothing else: no movement, spin or stance. For the modes where the camera is
+    /// not the player's body (fly, frozen camera) but the view direction still feeds the compass
+    /// and the Pip-Boy arrow.
+    #[must_use]
+    pub fn looking(yaw: f32, pitch: f32) -> Self {
+        Self {
+            yaw,
+            pitch,
+            ..Self::default()
+        }
+    }
+
     /// The same camera view and stance, with every movement and spin intent released.
     #[must_use]
     pub fn without_movement(self) -> Self {

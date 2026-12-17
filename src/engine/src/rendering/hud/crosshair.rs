@@ -95,7 +95,7 @@ fn flatten(
     key: &TimelineKey,
 ) -> Result<Vec<Frame>, UiLayoutError> {
     let frame_count = layout.get(key)?.frame_count;
-    let frames = flatten_clip(movie, MOVIE, key.path, frame_count)
+    let frames = flatten_clip(movie, key.path, frame_count)
         .map_err(|error| error.into_layout(MOVIE, key.path))?;
     if frames.iter().all(Vec::is_empty) {
         return Err(UiLayoutError::unresolved(

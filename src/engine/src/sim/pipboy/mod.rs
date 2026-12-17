@@ -14,7 +14,7 @@ pub mod stats;
 pub mod workshops;
 
 #[cfg(test)]
-mod test_support;
+pub(super) mod test_support;
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -29,7 +29,7 @@ pub use character::{Character, Limb, Sex, Special};
 pub use inventory::{
     DamageType, Inventory, InventoryCategory, InventoryError, InventoryItem, ItemId,
 };
-pub use map::{MapMarker, MapMarkerId, WorldMap, WorldMapProjection};
+pub use map::{MapMarker, MapMarkerId, MarkerDiscoveryStart, WorldMap, WorldMapProjection};
 pub use perks::{OwnedPerks, PerkDefinition, PerkId};
 pub use quests::{Quest, QuestId};
 pub use radio::{Radio, StationId};
@@ -50,7 +50,8 @@ pub struct PipBoyModel {
     pub current_location: Option<String>,
     /// Engine-space position of the player-placed map marker.
     pub custom_marker: Option<Vec3>,
-    /// The map markers the player has discovered; every marker until runtime discovery exists.
+    /// The map markers the player has discovered; they start as the start switch says (every marker by
+    /// default) until runtime discovery exists.
     pub discovered_markers: HashSet<MapMarkerId>,
     pub fast_travel_request: Option<MapMarkerId>,
     /// The item the player asked to examine; the engine consumes it.
@@ -66,8 +67,16 @@ const STARTING_CARRY_CAPACITY: f32 = 200.0;
 const STARTING_XP_FOR_NEXT_LEVEL: u32 = 200;
 
 impl PipBoyModel {
-    /// An empty model over `catalog`: nothing owned, nothing known.
+    /// An empty model over `catalog`: nothing owned, every map marker known.
     pub fn new(catalog: Arc<PipBoyCatalog>) -> Self {
+        Self::with_marker_discovery(catalog, MarkerDiscoveryStart::All)
+    }
+
+    /// An empty model over `catalog` that knows the map markers `discovery` says.
+    pub fn with_marker_discovery(
+        catalog: Arc<PipBoyCatalog>,
+        discovery: MarkerDiscoveryStart,
+    ) -> Self {
         let mut character = Character::default();
         character.special.0 = [character::SpecialValue { base: 1, bonus: 0 }; 7];
         character.progression = character::Progression {
@@ -97,7 +106,7 @@ impl PipBoyModel {
             last_rejection: None,
             rejection_count: 0,
         };
-        model.discover_all_markers();
+        model.discover_start_markers(discovery);
         model
     }
 }

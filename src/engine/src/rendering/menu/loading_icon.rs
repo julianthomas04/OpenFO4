@@ -12,11 +12,11 @@ use std::path::PathBuf;
 use resvg::usvg;
 
 use super::image_quad::{ImageQuadParams, ImageQuadPipeline, params_buffer};
-use super::safe_rect::{Anchor, plain_origin};
 use crate::assets::pipboy_art::{ArtClip, ArtLibrary, FixedArt};
 use crate::rendering::game_settings::SafeZone;
 use crate::rendering::hud::layout::Layout;
 use crate::rendering::hud::quad::PxRect;
+use crate::rendering::safe_rect::{SafeRectAnchor, plain_origin};
 use crate::rendering::svg_raster::{self, BadRasterSize};
 use crate::ui_layout::values::{ColorTransform, Matrix};
 use crate::ui_layout::{PlacementKey, StageKey, UiLayout, UiLayoutError};
@@ -80,7 +80,8 @@ impl IconPlacement {
     /// by `fit` and the logo locked to the bottom-right corner of the safe zone.
     pub fn screen_rect(&self, bounds: [f32; 4], fit: &Layout, safe_zone: SafeZone) -> PxRect {
         let [xmin, ymin, xmax, ymax] = bounds;
-        let (shift_x, shift_y) = Anchor::BottomRight.shift(fit, safe_zone, self.origin);
+        let (shift_x, shift_y) =
+            SafeRectAnchor::BottomRight.shift(fit.visible_stage_rect(), safe_zone, self.origin);
         let (left, top) = self.matrix.apply(xmin, ymin);
         let (right, bottom) = self.matrix.apply(xmax, ymax);
         let (left, right) = (left + shift_x, right + shift_x);

@@ -9,7 +9,7 @@ use crate::assets::types::effect_params::{
 };
 use crate::rendering::cube_array::CubeHandle;
 use crate::rendering::gpu_slab::{GpuSlab, SlabElement};
-use crate::rendering::lighting::cell_lighting::srgb_to_linear;
+use crate::rendering::srgb::srgb_to_linear;
 use crate::rendering::texture_streaming::view_binding::ViewBinding;
 
 pub const MAX_TEXTURES: u32 = 8192;

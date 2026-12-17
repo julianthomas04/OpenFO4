@@ -1,27 +1,33 @@
-//! The loading screen's script locks clips to the visible rectangle's safe zone with
+//! The interface scripts lock clips to the visible rectangle's safe zone with
 //! `GlobalFunc.LockToSafeRect`: it moves a clip's registration point to the anchor, and the clip's
-//! contents follow. The anchors the screen uses are the left edge, which moves a clip sideways
-//! only, and the bottom-right corner.
+//! contents follow. The loading screen uses the left edge, which moves a clip sideways only, and
+//! the bottom-right corner; the HUD uses the bottom centre, half way between the safe zone's left
+//! and right edges. The module knows neither the HUD nor the menus, so both may depend on it.
 
 use crate::rendering::game_settings::SafeZone;
-use crate::rendering::hud::layout::Layout;
 use crate::ui_layout::{PlacementKey, UiLayout, UiLayoutError};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Anchor {
+pub enum SafeRectAnchor {
     Left,
     BottomRight,
+    BottomCenter,
 }
 
-impl Anchor {
+impl SafeRectAnchor {
     /// The stage offset that puts a clip's registration point, authored at `origin`, on this
-    /// anchor of the safe zone inside the visible rectangle of the stage fitted by `fit`.
-    pub fn shift(self, fit: &Layout, safe_zone: SafeZone, origin: (f32, f32)) -> (f32, f32) {
-        let [left, _, right, bottom] = fit.visible_stage_rect();
+    /// anchor of the safe zone inside `visible`, the visible rectangle of the stage as
+    /// `[xmin, ymin, xmax, ymax]`.
+    pub fn shift(self, visible: [f32; 4], safe_zone: SafeZone, origin: (f32, f32)) -> (f32, f32) {
+        let [left, _, right, bottom] = visible;
         match self {
             Self::Left => (left + safe_zone.x - origin.0, 0.0),
             Self::BottomRight => (
                 right - safe_zone.x - origin.0,
+                bottom - safe_zone.y - origin.1,
+            ),
+            Self::BottomCenter => (
+                f32::midpoint(left, right) - origin.0,
                 bottom - safe_zone.y - origin.1,
             ),
         }
@@ -82,27 +88,44 @@ mod tests {
         assert!(error.to_string().contains("Menu_mc/Clip"), "{error}");
     }
 
+    const SQUARE: [f32; 4] = [0.0, 0.0, 1280.0, 720.0];
+
     #[test]
     fn the_left_anchor_moves_a_clip_sideways_to_the_safe_zones_left_edge() {
-        let fit = Layout::for_stage(1280.0, 720.0, 1280.0, 720.0);
-        assert_eq!(Anchor::Left.shift(&fit, SAFE, ORIGIN), (50.0 - 139.0, 0.0));
+        assert_eq!(
+            SafeRectAnchor::Left.shift(SQUARE, SAFE, ORIGIN),
+            (50.0 - 139.0, 0.0)
+        );
     }
 
     #[test]
     fn the_left_anchor_follows_the_visible_rectangle_of_a_wider_screen() {
-        let fit = Layout::for_stage(1280.0, 720.0, 2560.0, 1080.0);
-        let [left, ..] = fit.visible_stage_rect();
-        assert!(left < 0.0);
+        let wide = [-110.0, 0.0, 1390.0, 720.0];
         assert_eq!(
-            Anchor::Left.shift(&fit, SAFE, ORIGIN).0,
-            left + 50.0 - 139.0
+            SafeRectAnchor::Left.shift(wide, SAFE, ORIGIN).0,
+            -110.0 + 50.0 - 139.0
         );
     }
 
     #[test]
     fn the_bottom_right_anchor_puts_the_registration_point_inside_the_safe_zone() {
-        let fit = Layout::for_stage(1280.0, 720.0, 1280.0, 720.0);
-        let (x, y) = Anchor::BottomRight.shift(&fit, SAFE, ORIGIN);
+        let (x, y) = SafeRectAnchor::BottomRight.shift(SQUARE, SAFE, ORIGIN);
         assert_eq!((ORIGIN.0 + x, ORIGIN.1 + y), (1280.0 - 50.0, 720.0 - 36.0));
+    }
+
+    #[test]
+    fn the_bottom_centre_anchor_centres_the_registration_point_above_the_safe_zones_bottom() {
+        for (visible, centre_x, bottom) in [
+            (SQUARE, 640.0, 720.0),
+            ([0.0, -60.0, 1280.0, 780.0], 640.0, 780.0),
+            ([-200.0, 0.0, 1480.0, 720.0], 640.0, 720.0),
+        ] {
+            let (x, y) = SafeRectAnchor::BottomCenter.shift(visible, SAFE, ORIGIN);
+            assert_eq!(
+                (ORIGIN.0 + x, ORIGIN.1 + y),
+                (centre_x, bottom - 36.0),
+                "{visible:?}"
+            );
+        }
     }
 }

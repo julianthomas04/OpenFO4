@@ -9,7 +9,9 @@ use crate::assets::db::story_manager::{NodeQuest, StoryManagerTree, StoryNode, S
 use crate::conditions::test_support::{condition, record_param, with_params};
 use crate::conditions::{GET_EVENT_DATA, GET_IN_CURRENT_LOCATION};
 use crate::sim::pipboy::inventory::ItemDetails;
-use crate::sim::pipboy::{InventoryCategory, ItemDefinition, ItemKind, PipBoyCatalog};
+use crate::sim::pipboy::{
+    InventoryCategory, ItemDefinition, ItemKind, MarkerDiscoveryStart, PipBoyCatalog,
+};
 use crate::sim::quests::debug_commands::{
     DebugCommandError, DebugQuestCommand, parse_debug_script,
 };
@@ -163,10 +165,13 @@ fn sim_with(nodes: Vec<StoryNode>, rows: &QuestWorldRows) -> SimWorld {
     let quests = catalog(vec![quest(Q1, 0), quest(Q2, 0), quest(Q3, 0)]);
     sim.install_quests(Arc::clone(&quests), RefTypes::default());
     sim.install_world_facts(WorldFacts::build(rows, &quests));
-    sim.set_pipboy_catalog(Arc::new(PipBoyCatalog {
-        items: vec![widget()],
-        ..PipBoyCatalog::default()
-    }));
+    sim.set_pipboy_catalog(
+        Arc::new(PipBoyCatalog {
+            items: vec![widget()],
+            ..PipBoyCatalog::default()
+        }),
+        MarkerDiscoveryStart::All,
+    );
     sim.install_story_manager(Arc::new(StoryManagerTree::new(nodes).unwrap()));
     sim
 }

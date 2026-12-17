@@ -4,6 +4,7 @@ use crate::assets::ini::IniError;
 use crate::assets::pipboy_art::ArtManifestError;
 use crate::audio::AudioError;
 use crate::game_flow::spawn_locations::SpawnLocationError;
+use crate::rendering::hud::HudArtError;
 use crate::rendering::menu::MenuError;
 use crate::rendering::pipboy::perk_grid::PerkGridError;
 use crate::rendering::pipboy::world_map_texture::WorldMapTextureError;
@@ -62,6 +63,8 @@ pub enum StartupError {
     EyeHeights(#[from] EyeHeightsError),
     #[error("cannot create the HUD: {0:#}")]
     Hud(anyhow::Error),
+    #[error("HUD art: {0}")]
+    HudArt(#[from] HudArtError),
     #[error("cannot create the Pip-Boy: {0:#}")]
     Pipboy(anyhow::Error),
     #[error("cannot start the world clock: {0:#}")]
@@ -80,6 +83,8 @@ pub enum StartupError {
     PlayerOwners(anyhow::Error),
     #[error("cannot load the walk-in entrance settings: {0:#}")]
     WalkInSettings(anyhow::Error),
+    #[error("cannot load the compass settings: {0:#}")]
+    CompassSettings(anyhow::Error),
     #[error("Pip-Boy world map: {0}")]
     PipboyWorldMap(#[from] WorldMapTextureError),
     #[error("Pip-Boy map marker art: {0}")]

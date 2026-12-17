@@ -64,11 +64,5 @@ pub fn solid_fill(movie: &str, key: &str, shape: &Shape) -> Result<[f32; 4], UiL
 /// [`solid_fill`] after the colour transform the shape is shown with.
 pub fn shown_fill(movie: &str, key: &str, shape: &Shape) -> Result<[f32; 4], UiLayoutError> {
     let fill = solid_fill(movie, key, shape)?;
-    let transform = shape.placement.world.color;
-    let mut shown = [0.0; 4];
-    for channel in 0..4 {
-        let added = transform.add[channel] / OPAQUE;
-        shown[channel] = (fill[channel] * transform.mult[channel] + added).clamp(0.0, 1.0);
-    }
-    Ok(shown)
+    Ok(shape.placement.world.color.apply(fill))
 }

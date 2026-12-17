@@ -852,3 +852,34 @@ fn a_layout_missing_the_hp_text_aborts_with_its_key() {
             .contains("Menu_mc/BottomBar_mc/Info_mc:StatsPage/HP_tf")
     );
 }
+
+#[test]
+fn a_player_marker_start_value_is_two_numbers_or_an_error_naming_the_switch() {
+    assert_eq!(
+        super::parse_player_marker("-72379, 80148.5").unwrap(),
+        (-72379.0, 80148.5)
+    );
+    for bad in ["", "5", "1,2,3", "a,b", "1,", "nan,1", "1,inf"] {
+        let message = super::parse_player_marker(bad).unwrap_err().to_string();
+        assert!(
+            message.contains("OPENFO4_PLAYER_MARKER"),
+            "{bad}: {message}"
+        );
+    }
+}
+
+#[test]
+fn an_unknown_marker_start_value_is_an_error_naming_the_switch() {
+    use crate::sim::pipboy::MarkerDiscoveryStart;
+    assert_eq!(
+        super::parse_marker_discovery("authored").unwrap(),
+        MarkerDiscoveryStart::Authored
+    );
+    let message = super::parse_marker_discovery("some")
+        .unwrap_err()
+        .to_string();
+    assert!(
+        message.contains("OPENFO4_MAP_MARKERS") && message.contains("'some'"),
+        "{message}"
+    );
+}

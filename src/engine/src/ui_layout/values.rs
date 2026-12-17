@@ -83,6 +83,9 @@ impl Matrix {
     }
 }
 
+/// The range `add` is written in: a full channel is 255.
+const COLOR_ADD_UNIT: f32 = 255.0;
+
 /// Per channel `out = in * mult + add`, channels r, g, b, a; `add` in 0..255 units.
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
 pub struct ColorTransform {
@@ -95,6 +98,25 @@ impl ColorTransform {
         mult: [1.0; 4],
         add: [0.0; 4],
     };
+
+    /// The transform that applies `self` first and `outer` after it.
+    #[must_use]
+    pub fn then(&self, outer: &Self) -> Self {
+        Self {
+            mult: std::array::from_fn(|channel| self.mult[channel] * outer.mult[channel]),
+            add: std::array::from_fn(|channel| {
+                self.add[channel] * outer.mult[channel] + outer.add[channel]
+            }),
+        }
+    }
+
+    /// The colour `[r, g, b, a]` (0 to 1) after the transform, clamped to 0 to 1.
+    pub fn apply(&self, rgba: [f32; 4]) -> [f32; 4] {
+        std::array::from_fn(|channel| {
+            (rgba[channel] * self.mult[channel] + self.add[channel] / COLOR_ADD_UNIT)
+                .clamp(0.0, 1.0)
+        })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]

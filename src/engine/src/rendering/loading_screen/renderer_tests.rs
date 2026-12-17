@@ -13,8 +13,8 @@ use super::{
 };
 use crate::bethesda_space::{UNITS_TO_ENGINE, position_to_engine};
 use crate::rendering::gpu_test::{f16_bits_to_f32, linear_to_srgb_byte, read_mip, test_device};
-use crate::rendering::lighting::cell_lighting::srgb_to_linear;
 use crate::rendering::placed_light::linear_colour;
+use crate::rendering::srgb::srgb_to_linear;
 
 const SIZE: (u32, u32) = (320, 180);
 const BLACK: wgpu::Color = wgpu::Color::BLACK;

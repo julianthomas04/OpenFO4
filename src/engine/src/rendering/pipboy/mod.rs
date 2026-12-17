@@ -52,12 +52,14 @@ use crate::rendering::egui_pass::{EguiPass, EguiTarget};
 use crate::rendering::game_settings::SafeZone;
 use crate::rendering::gpu_profiler::{GpuPass, GpuProfiler};
 use crate::rendering::ui_colour::{UiColourSet, UiColours};
-use crate::sim::pipboy::{PipBoyAction, PipBoyActionError, PipBoySnapshot};
+use crate::sim::pipboy::{MarkerDiscoveryStart, PipBoyAction, PipBoyActionError, PipBoySnapshot};
 use crate::ui_layout::set_text::SetTextKeys;
 use crate::ui_layout::{KeyGroup, TranslateKey, UiLayout, UiLayoutError};
 
 const OPEN_ENV: &str = "OPENFO4_PIPBOY_OPEN";
 const SELECT_ENV: &str = "OPENFO4_PIPBOY_SELECT";
+const MARKER_DISCOVERY_ENV: &str = "OPENFO4_MAP_MARKERS";
+const PLAYER_MARKER_ENV: &str = "OPENFO4_PLAYER_MARKER";
 const LAYER_NAME: &str = "pipboy";
 const HINT_LAYER_NAME: &str = "pipboy-hints";
 
@@ -80,6 +82,44 @@ impl PipBoyEnv {
             .map_err(|error| anyhow::anyhow!("{SELECT_ENV}: not a row number ({error})"))?;
         Ok(Self { open, select_row })
     }
+}
+
+/// Which map markers are known at the start: `OPENFO4_MAP_MARKERS=all` (the default) or
+/// `authored`, the markers the data authors as visible.
+pub fn marker_discovery_from_env() -> anyhow::Result<MarkerDiscoveryStart> {
+    crate::utils::optional_env_var(MARKER_DISCOVERY_ENV)
+        .map_or(Ok(MarkerDiscoveryStart::default()), |text| {
+            parse_marker_discovery(&text)
+        })
+}
+
+fn parse_marker_discovery(text: &str) -> anyhow::Result<MarkerDiscoveryStart> {
+    MarkerDiscoveryStart::parse(text).ok_or_else(|| {
+        anyhow::anyhow!("{MARKER_DISCOVERY_ENV}: '{text}' is neither 'all' nor 'authored'")
+    })
+}
+
+/// Where the player-set map marker starts: `OPENFO4_PLAYER_MARKER=x,y`, Bethesda world units in the
+/// starting exterior worldspace; unset places none. The marker is placed once the player has
+/// spawned, through the action the map places one with, so the map and the compass show it. Like
+/// the map's placement it takes the player's height, so there is no z to give.
+pub fn player_marker_from_env() -> anyhow::Result<Option<(f32, f32)>> {
+    crate::utils::optional_env_var(PLAYER_MARKER_ENV)
+        .map(|text| parse_player_marker(&text))
+        .transpose()
+}
+
+fn parse_player_marker(text: &str) -> anyhow::Result<(f32, f32)> {
+    let invalid = || anyhow::anyhow!("{PLAYER_MARKER_ENV}: '{text}' is not 'x,y' in game units");
+    let (x, y) = text.split_once(',').ok_or_else(invalid)?;
+    let parse = |part: &str| {
+        part.trim()
+            .parse::<f32>()
+            .ok()
+            .filter(|value| value.is_finite())
+            .ok_or_else(invalid)
+    };
+    Ok((parse(x)?, parse(y)?))
 }
 
 pub(crate) static SET_TEXT: SetTextKeys = SetTextKeys::new("PipboyMenu");

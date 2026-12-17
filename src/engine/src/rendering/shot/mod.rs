@@ -1,13 +1,15 @@
 //! Dev-only screenshot mode: `OPENFO4_SHOT=<file.png>` starts in the world with the camera parked
 //! at the spawn, waits until the world around it is ready, writes one frame without any
-//! interface and quits. With `OPENFO4_SHOT_LOADSCREEN=<editor id or form key>` as well, it then
+//! interface and quits; with `OPENFO4_SHOT_HUD=1` the HUD stays in the frame and the shot waits
+//! until the player has spawned. With `OPENFO4_SHOT_LOADSCREEN=<editor id or form key>` as well, it then
 //! opens that loading screen over the world with its camera pinned, waits until its background,
 //! model and panel are shown, and photographs that instead.
 //!
 //! With `OPENFO4_SHOT_FIRST_PERSON=1` the player walks at the spawn instead of a parked free
 //! camera, so the first-person body is drawn; `OPENFO4_PIPBOY_OPEN` then opens the Pip-Boy and
 //! the shot waits until it is open. The wrist screen is part of the scene and is painted; the
-//! window interface (HUD, hint bar, developer UI) stays hidden.
+//! window interface (hint bar, developer UI, and the HUD unless `OPENFO4_SHOT_HUD=1`) stays
+//! hidden.
 //!
 //! With `OPENFO4_SHOT_INPUT=<timeline>` the shot replays timed input from the first-person view
 //! once the world is ready, instead of writing one frame, and `OPENFO4_SHOT` names the folder it
@@ -23,8 +25,8 @@ use std::time::{Duration, Instant};
 use winit::dpi::PhysicalSize;
 
 pub use config::{
-    ReplayRequest, SHOT_ENV, SHOT_INPUT_ENV, SHOT_LOADING_SCREEN_ENV, ShotConfig, ShotConfigError,
-    shot_parks_camera, shot_requested,
+    ReplayRequest, SHOT_ENV, SHOT_HUD_ENV, SHOT_INPUT_ENV, SHOT_LOADING_SCREEN_ENV, ShotConfig,
+    ShotConfigError, shot_parks_camera, shot_requested,
 };
 pub use gate::Blocker;
 

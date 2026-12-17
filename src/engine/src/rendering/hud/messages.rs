@@ -40,11 +40,20 @@ const MAX_STEP_SECONDS: f32 = 0.25;
 /// pixel), at the capture's HUD opacity (1: the brackets read opaque); n counts independent events
 /// (frames in brackets). Times are from the start of the line (its first ink), 50 ms sampling.
 /// - Backdrop: over the mid-grey floor the interior read (43-45, 72-73, 38-39) where the scene
-///   read (101-107, 96-101, 86-91); n = 2 scenes, spread +-1.5 levels. The fit used is a blend in
-///   linear light, which is what the engine's sRGB surface does: alpha 0.815, colour (0, 69, 0),
-///   mean error 2.3-4.0 levels. Alternatives that fit the same pairs: a blend in sRGB space
-///   (alpha 0.68, colour (12, 56, 11); alpha 0.535, colour (0, 53, 0)), which the engine cannot
-///   draw. The data is underdetermined; not measured: the backdrop over a dark scene.
+///   read (101-107, 96-101, 86-91); n = 2 scenes, spread +-1.5 levels. The fit used is a blend on
+///   display values, as the HUD blends ([`super::pipeline`]), of the HUD colour times a factor:
+///   alpha 0.60 and factor 0.215 at the capture's HUD colour (19-20, 255, 22-23). Over the dark
+///   and the light end of the scene that gives (42.9, 71.3, 37.3) and (45.3, 73.3, 39.3): from
+///   0.1 (red), 0.7 (green) and 0.7 (blue) below the measured ranges at the dark end to 0.3 above
+///   them in every channel at the light end. It is fitted to one interior over one kind of
+///   background, so alpha and factor are not determined separately: within 4 levels of the ranges
+///   (the tolerance of the test) alpha runs from 0.565 to 0.64 and the factor from 0.185 to
+///   0.245. That the colour follows the HUD colour is not measured for this backdrop; it is
+///   assumed as for every other element. Supporting it, not proving it: the compass panel
+///   measured a factor of 0.224 ([`super::compass_panel`]), and the dimmed backdrop of the
+///   container menu's list, measured by another session at 1600x900 to blend on display values
+///   too, came out near 0.2 times the HUD colour at alpha 0.61 (that element's numbers are not
+///   this one's). Not measured: the backdrop over a dark scene, or at another HUD colour.
 /// - Box: x 64.0-407.2, y 77.6-109.6 for every text (n = 5 events, about 200 frames, spread
 ///   <= 1 px): fixed, not fitted to the text.
 /// - Fade-in (n = 3, +-25 ms): the frame appears before the text. At the first ink only the
@@ -84,10 +93,19 @@ pub(super) struct FrameLead {
     pub brackets: f32,
 }
 
+/// Alpha of the backdrop: 0.60, between 0.565 and 0.64 where the fit stays within 4 levels of the
+/// measured interior (see [`MessageListLook`]); not separable from [`BACKDROP_COLOUR_FACTOR`].
+const BACKDROP_ALPHA: f32 = 0.60;
+
+/// The backdrop's colour as a fraction of the HUD colour in display bytes: 0.215, between 0.185
+/// and 0.245 where the fit stays within 4 levels of the measured interior (see
+/// [`MessageListLook`]); not separable from [`BACKDROP_ALPHA`].
+const BACKDROP_COLOUR_FACTOR: f32 = 0.215;
+
 pub(super) const OBSERVED: MessageListLook = MessageListLook {
     backdrop: BackdropLook {
-        colour: [0, 69, 0],
-        alpha: 0.815,
+        colour_factor: BACKDROP_COLOUR_FACTOR,
+        alpha: BACKDROP_ALPHA,
     },
     frame_lead: FrameLead {
         backdrop: 1.0,
@@ -117,10 +135,10 @@ pub(super) struct Measured {
     pub ink_top: f32,
     pub baseline: f32,
     pub inset_left: f32,
-    /// The HUD colour of the brackets, (19-20, 255, 22-23).
-    pub hud_colour: [u8; 3],
     /// Backdrop scenes, per channel the lowest and highest value.
     pub scene: [[f32; 2]; 3],
+    /// The HUD colour of the capture, per channel the lowest and highest byte.
+    pub hud_colour: [[f32; 2]; 3],
     pub interior: [[f32; 2]; 3],
     /// Milliseconds after the line starts: the text full (180-200), the fade-out duration of the
     /// text (200) and the whole box gone (2250), and how far the movie's track may be off them.
@@ -143,8 +161,8 @@ pub(super) const MEASURED: Measured = Measured {
     ink_top: 85.6,
     baseline: 100.0,
     inset_left: 12.0,
-    hud_colour: [19, 255, 22],
     scene: [[101.0, 107.0], [96.0, 101.0], [86.0, 91.0]],
+    hud_colour: [[19.0, 20.0], [255.0, 255.0], [22.0, 23.0]],
     interior: [[43.0, 45.0], [72.0, 73.0], [38.0, 39.0]],
     text_full_ms: 190,
     text_fade_out_ms: 200,
@@ -403,7 +421,7 @@ impl MessagesWidget {
     }
 
     /// The brackets, then the backdrop (a flat rectangle is pushed after every shadowed one).
-    pub(super) fn emit(&self, qb: &mut QuadBuilder, layout: &Layout) {
+    pub(super) fn emit(&self, qb: &mut QuadBuilder, layout: &Layout, tint: &UiTint) {
         let Some(frame) = &self.frame else {
             return;
         };
@@ -411,7 +429,7 @@ impl MessagesWidget {
             brackets.emit(qb, layout, frame.rect, frame.brackets);
         }
         if self.spec.backdrop.is_some() {
-            BackdropSpec::emit(qb, frame.rect, self.look.backdrop, frame.backdrop);
+            BackdropSpec::emit(qb, frame.rect, self.look.backdrop, tint, frame.backdrop);
         }
     }
 
@@ -551,8 +569,6 @@ pub(super) mod tests {
     use super::*;
     use crate::rendering::hud::quad::recorded_rects;
     use crate::rendering::hud::shadow;
-    use crate::rendering::lighting::cell_lighting::srgb_to_linear;
-    use crate::rendering::ui_colour::linear_to_srgb_u8;
     use crate::ui_layout::test_support::{
         FIXTURE_REGULAR_CLASS, instance, literal, synthesized_layout,
     };
@@ -743,7 +759,7 @@ pub(super) mod tests {
 
     const LOOK: MessageListLook = MessageListLook {
         backdrop: BackdropLook {
-            colour: [0, 255, 0],
+            colour_factor: 0.5,
             alpha: 0.5,
         },
         frame_lead: FrameLead {
@@ -806,7 +822,7 @@ pub(super) mod tests {
             shadow,
             [0.0, 0.0, 0.0, 0.6],
         );
-        widget.emit(&mut qb, &Layout::hud_stage(fb));
+        widget.emit(&mut qb, &Layout::hud_stage(fb), &TINT);
         qb.finish();
         recorded_rects(&verts, (fb.0 as f32, fb.1 as f32))
     }
@@ -931,7 +947,11 @@ pub(super) mod tests {
 
     #[test]
     fn the_engine_shadow_is_the_measured_bracket_shadow() {
-        assert!((shadow::QUAD_OFFSET_STAGE_PX - MEASURED.shadow_offset).abs() <= 0.2);
+        let at_1600x900 = Layout::hud_stage((1600, 900)).s(shadow::QUAD_OFFSET_STAGE_PX);
+        assert!(
+            (at_1600x900 - MEASURED.shadow_offset).abs() <= 0.2,
+            "{at_1600x900}"
+        );
     }
 
     #[test]
@@ -1086,7 +1106,7 @@ pub(super) mod tests {
 
     #[test]
     fn the_shadow_of_the_text_fades_with_the_text() {
-        let full = TINT.shadow_alpha(shadow::TEXT_ALPHA);
+        let full = TINT.shadow_alpha(shadow::ALPHA);
         let shadow_alpha = |widget: &MessagesWidget| widget.items()[0].shadow.unwrap().colour[3];
         let mut widget = widget();
         push(&mut widget, "a line");
@@ -1312,52 +1332,45 @@ pub(super) mod tests {
         assert_eq!(emitted(&widget, HD).len(), 6);
     }
 
-    /// What the engine puts on screen over `scene` (8-bit sRGB): the quad's linear colour times
-    /// the HUD tint, blended in linear light with the scene, encoded by the sRGB surface.
-    fn on_screen(look: BackdropLook, tint: [f32; 3], scene: [f32; 3]) -> [f32; 3] {
-        let mut out = [0.0; 3];
-        for channel in 0..3 {
-            let quad = srgb_to_linear(look.colour[channel]) * tint[channel];
-            let behind = srgb_to_linear(scene[channel] as u8);
-            let blended = look.alpha * quad + (1.0 - look.alpha) * behind;
-            out[channel] = f32::from(linear_to_srgb_u8(blended));
-        }
-        out
+    /// What the engine puts on screen over `scene` (8-bit sRGB): `colour` blended over it with
+    /// `alpha` on display values.
+    fn on_screen(colour: [f32; 3], alpha: f32, scene: [f32; 3]) -> [f32; 3] {
+        std::array::from_fn(|channel| alpha * colour[channel] + (1.0 - alpha) * scene[channel])
     }
 
     #[test]
     fn the_measured_backdrop_lands_on_the_measured_interior_the_way_the_engine_blends() {
         const TOLERANCE_LEVELS: f32 = 4.0;
-        let tint = MEASURED
-            .hud_colour
-            .map(|channel| f32::from(channel) / 255.0);
+        let look = OBSERVED.backdrop;
         for end in 0..2 {
             let scene = MEASURED.scene.map(|range| range[end]);
-            let shown = on_screen(OBSERVED.backdrop, tint, scene);
-            for channel in 0..3 {
-                let [low, high] = MEASURED.interior[channel];
-                assert!(
-                    shown[channel] >= low - TOLERANCE_LEVELS
-                        && shown[channel] <= high + TOLERANCE_LEVELS,
-                    "channel {channel}: {} against {low}..{high} over {}",
-                    shown[channel],
-                    scene[channel]
-                );
+            for hud_end in 0..2 {
+                let colour = MEASURED
+                    .hud_colour
+                    .map(|range| range[hud_end] * look.colour_factor);
+                let shown = on_screen(colour, look.alpha, scene);
+                for channel in 0..3 {
+                    let [low, high] = MEASURED.interior[channel];
+                    assert!(
+                        shown[channel] >= low - TOLERANCE_LEVELS
+                            && shown[channel] <= high + TOLERANCE_LEVELS,
+                        "channel {channel}: {} against {low}..{high} over {}",
+                        shown[channel],
+                        scene[channel]
+                    );
+                }
             }
         }
     }
 
     #[test]
-    fn the_rejected_srgb_space_fit_would_miss_the_measured_interior_in_the_engine() {
-        let tint = MEASURED
-            .hud_colour
-            .map(|channel| f32::from(channel) / 255.0);
-        let rejected = BackdropLook {
-            colour: [12, 56, 11],
-            alpha: 0.68,
-        };
-        let shown = on_screen(rejected, tint, MEASURED.scene.map(|range| range[0]));
-        assert!(shown[0] > MEASURED.interior[0][1] + 10.0, "{shown:?}");
+    fn the_linear_light_fit_would_miss_the_measured_interior_on_display_values() {
+        let shown = on_screen(
+            [0.0, 69.0, 0.0],
+            0.815,
+            MEASURED.scene.map(|range| range[0]),
+        );
+        assert!(shown[0] < MEASURED.interior[0][0] - 10.0, "{shown:?}");
     }
 
     /// The life of one line against the measured times, from the line's start: the frame is

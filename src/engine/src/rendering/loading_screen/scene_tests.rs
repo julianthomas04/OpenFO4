@@ -14,9 +14,9 @@ use super::{
 };
 use crate::assets::ini::GameIni;
 use crate::rendering::gpu_test::{read_mip, test_device};
-use crate::rendering::lighting::cell_lighting::srgb_unit_to_linear;
 use crate::rendering::lighting::tonemap_settings::ImageSpaceCinematic;
 use crate::rendering::post::tonemap::lut_table::{LUT_SIZE, LutTable, strip_dds};
+use crate::rendering::srgb::srgb_unit_to_linear;
 
 /// The menu's target: the plain view of an 8 bit swapchain, holding encoded colour.
 const TARGET_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;

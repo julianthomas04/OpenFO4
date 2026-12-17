@@ -83,6 +83,7 @@ pub mod render_pipelines;
 mod reveal_texture_check;
 mod rollover_prompt;
 pub(crate) mod row_pose;
+pub(crate) mod safe_rect;
 pub mod scene_copy;
 pub mod scene_overrides;
 pub mod shaders;
@@ -90,6 +91,7 @@ pub mod shadows;
 pub mod shot;
 pub mod skeleton_overlay;
 pub mod skinning;
+pub(crate) mod srgb;
 mod startup_reads;
 mod stream_settle;
 pub(crate) mod svg_raster;
@@ -313,12 +315,14 @@ impl WorldspaceOption {
 /// loads, the "<editor id> (<`form_key`>)" (or bare `form_key`) menu text, the
 /// synthetic grid the interior is keyed at, and the player start position — the
 /// grid and start are derived from the cell's placed-object anchor, computed
-/// once at boot so a load runs no DB query.
+/// once at boot so a load runs no DB query. `north_rotation_degrees` is the Z
+/// rotation of the cell's `NorthMarker` (0 without one), which turns the compass.
 struct InteriorOption {
     form_key: String,
     label: String,
     grid: (i32, i32),
     start_pos: Vec3,
+    north_rotation_degrees: f32,
 }
 
 /// Frames the `OPENFO4_AUTO_ACTIVATE` dev hook waits between hops (~3s at 60fps)
@@ -893,6 +897,18 @@ impl State {
         self.toast_queue.push((message, toast_type));
     }
 
+    /// The compass rotation of the interior a teleport arrives in; 0 for an exterior arrival and
+    /// for an interior without a `NorthMarker`.
+    fn interior_north_rotation_degrees(&self, target: &ResolvedTarget) -> f32 {
+        if !target.is_interior {
+            return 0.0;
+        }
+        self.interiors
+            .iter()
+            .find(|interior| interior.form_key == target.cell_form_key)
+            .map_or(0.0, |interior| interior.north_rotation_degrees)
+    }
+
     /// Build the debug interior dropdown: every interior cell, each with a start
     /// position derived from its placed-object anchor (Bethesda -> engine
     /// space) and the grid it loads at. DB open/query failures are logged and
@@ -912,6 +928,11 @@ impl State {
                 return Vec::new();
             }
         };
+        // A failed read leaves every interior with north at 0, reported once.
+        let norths = db.get_interior_north_rotations().unwrap_or_else(|e| {
+            tracing::warn!("interior north markers not read ({e:#}); the compass keeps north at 0");
+            std::collections::HashMap::new()
+        });
         // Per-cell anchors (Bethesda units) -> engine-space start positions.
         // A query failure just drops every anchor; interiors then fall back
         // to the origin start below.
@@ -945,11 +966,15 @@ impl State {
                 // fall back to the origin — the player falls / can free-fly.
                 let start_pos = starts.get(&form_key).copied().unwrap_or(Vec3::ZERO);
                 let grid = WorldStreamer::camera_to_grid(start_pos);
+                let north_rotation_degrees = norths
+                    .get(&form_key)
+                    .map_or(0.0, |radians| radians.to_degrees() as f32);
                 Some(InteriorOption {
                     form_key,
                     label,
                     grid,
                     start_pos,
+                    north_rotation_degrees,
                 })
             })
             .collect()
@@ -1780,13 +1805,16 @@ impl State {
             &layout::ui_layout_dir(asset_server.asset_location()),
         ))?);
         ui_layout.validate(&[&pipboy::LAYOUT_KEYS, &hud::LAYOUT_KEYS, &menu::LAYOUT_KEYS])?;
-        let hud = hud::HudRenderer::new(
+        let mut hud = hud::HudRenderer::new(
             &device,
             &queue,
             surface_format,
             &ui_fonts,
             &ui_layout,
             settings.ui_colours.tint_for(UiColourSet::HudOverlay),
+            settings.safe_zone,
+            settings.show_compass,
+            settings.compass_markers,
         )
         .map_err(StartupError::Hud)?;
         let version_overlay = version_overlay::VersionOverlay::new(
@@ -1801,6 +1829,7 @@ impl State {
             ArtLibrary::load(Path::new(asset_server.asset_location()))
                 .map_err(|error| StartupError::Pipboy(error.into()))?,
         );
+        let hud_art_library = Arc::clone(&art_library);
         let menu = MenuRenderer::new(
             &device,
             &queue,
@@ -1823,6 +1852,8 @@ impl State {
         )
         .map_err(StartupError::Pipboy)?;
         let pipboy_env = PipBoyEnv::from_env().map_err(StartupError::Pipboy)?;
+        let marker_discovery = pipboy::marker_discovery_from_env().map_err(StartupError::Pipboy)?;
+        let player_marker = pipboy::player_marker_from_env().map_err(StartupError::Pipboy)?;
         let capture = CaptureConfig::from_env()
             .map_err(|error| StartupError::Pipboy(error.into()))?
             .map(|capture_config| PipBoyCapture::new(&capture_config))
@@ -1950,6 +1981,9 @@ impl State {
             too_heavy_text,
             quest_texts,
             walk_in,
+            compass_location_range_units,
+            compass_icon_fade_start_units,
+            compass_marker_laws,
             player_movement,
             buoyancy_table,
             quest_catalog,
@@ -2081,9 +2115,32 @@ impl State {
             pipboy.load_world_map(&device, &queue, &map.texture_key)?;
             pipboy.require_marker_art(map.markers.iter().map(|marker| marker.marker_type))?;
         }
+        let hud_art = hud::HudArt::load(
+            &hud_art_library,
+            pipboy_catalog
+                .world_map
+                .iter()
+                .flat_map(|map| map.markers.iter().map(|marker| marker.marker_type)),
+            settings.compass_markers.height(),
+        )?;
+        drop(hud_art_library);
+        hud.install_art(
+            hud_art,
+            hud::CompassMarkerConfig {
+                distances: hud::MarkerDistances {
+                    fade_start: compass_icon_fade_start_units,
+                    location_range: compass_location_range_units,
+                },
+                laws: compass_marker_laws,
+            },
+        );
         pipboy.load_perk_grid(&device, &queue, surface_format)?;
         let pipboy_catalog = Arc::new(pipboy_catalog);
-        sim.set_pipboy_catalog(Arc::clone(&pipboy_catalog));
+        sim.set_pipboy_catalog(Arc::clone(&pipboy_catalog), marker_discovery);
+        sim.set_compass_location_range(compass_location_range_units);
+        if let Some((x, y)) = player_marker {
+            sim.set_start_player_marker(x, y);
+        }
 
         let cull_stats = CullStatsReadback::new(&device);
         let gpu_profiler = GpuProfiler::new(&device, &queue);
@@ -2970,8 +3027,10 @@ impl State {
         // pyramid above already consumed the depth buffer, so the HUD must not
         // touch it. Drawn before egui so the developer menu paints over the HUD.
         // The Pip-Boy replaces the HUD while it is open.
-        // A shot shows the world alone: no HUD, Pip-Boy, version line or developer UI.
+        // A shot shows the world alone, plus the HUD when asked: never the Pip-Boy, version line
+        // or developer UI.
         let shows_interface = !self.shot_active();
+        let shows_hud = shows_interface || self.shot_shows_hud();
         let pipboy_open = self.sim.pipboy_snapshot().model.open;
         self.pipboy.sync_open(pipboy_open);
         if pipboy_open && shows_interface && !skip.skips(DebugPass::PipBoy) {
@@ -2987,12 +3046,12 @@ impl State {
             );
         }
         // Over the open Pip-Boy the HUD holds only its message list (`update_over_pipboy`).
-        if shows_interface && !skip.skips(DebugPass::Hud) {
+        if shows_hud && !skip.skips(DebugPass::Hud) {
             self.hud.render(
                 &self.device,
                 &self.queue,
                 &mut encoder,
-                &view,
+                hud::DisplayView(&overlay_view),
                 &self.gpu_profiler,
             );
         }
@@ -4070,8 +4129,8 @@ impl State {
                 .interiors
                 .iter()
                 .find(|i| i.form_key == fk)
-                .map(|i| (i.grid, i.start_pos));
-            if let Some((grid, start_pos)) = target {
+                .map(|i| (i.grid, i.start_pos, i.north_rotation_degrees));
+            if let Some((grid, start_pos, north_rotation_degrees)) = target {
                 let plan = self.plan_transition(Destination::picked(
                     crate::loading_screen::Place::Interior,
                     &fk,
@@ -4082,6 +4141,9 @@ impl State {
                 })?;
                 self.begin_transition(&plan);
                 self.sim.apply(SimCommand::SetInteriorMode(true));
+                self.sim.apply(SimCommand::SetInteriorNorthRotation {
+                    degrees: north_rotation_degrees,
+                });
                 self.input_mode = InputMode::Walk;
                 self.apply_stream_teleport(start);
             } else {
@@ -4151,6 +4213,9 @@ impl State {
             })?;
             self.begin_transition(&plan);
             self.sim.apply(SimCommand::SetInteriorMode(t.is_interior));
+            self.sim.apply(SimCommand::SetInteriorNorthRotation {
+                degrees: self.interior_north_rotation_degrees(&t),
+            });
             self.input_mode = InputMode::Walk;
             if let Some(yaw) = t.yaw {
                 self.camera_controller.set_look(yaw, 0.0);
@@ -4186,11 +4251,15 @@ impl State {
                 } else {
                     self.camera_controller.update_camera(&mut self.camera, dt);
                 }
-                // Keep dynamic clutter simulating around the free camera. Neutral
-                // input so stale held keys don't drift the parked player (it is
-                // teleported back to the camera on the fly->walk handoff anyway).
+                // Keep dynamic clutter simulating around the free camera. No movement
+                // so stale held keys don't drift the parked player (it is
+                // teleported back to the camera on the fly->walk handoff anyway); the
+                // view still goes in, for the compass and the Pip-Boy arrow.
                 self.sim
-                    .apply(SimCommand::SetPlayerInput(PlayerInput::default()));
+                    .apply(SimCommand::SetPlayerInput(PlayerInput::looking(
+                        self.camera_controller.yaw(),
+                        self.camera_controller.pitch(),
+                    )));
                 self.sim.tick(dt);
             }
             InputMode::Walk => {
@@ -4245,10 +4314,14 @@ impl State {
         };
         let aim_hud = aim_hud(self.aimed_interactible, ordinary, entrance.as_ref());
         let mut hud_snapshot = self.sim.hud_snapshot();
-        hud_snapshot.visible &= self.flow.hud_visible();
+        hud_snapshot.visible = self.hud_shown(&hud_snapshot);
         if pipboy_open {
-            self.hud
-                .update_over_pipboy(&hud_snapshot, dt, self.config.width, self.config.height);
+            self.hud.update_over_pipboy(
+                &hud_snapshot,
+                dt,
+                self.config.width,
+                self.config.height,
+            )?;
         } else {
             self.hud.update(
                 &hud_snapshot,
@@ -4258,7 +4331,7 @@ impl State {
                 dt,
                 self.config.width,
                 self.config.height,
-            );
+            )?;
         }
 
         drop(hud_span);
@@ -5244,6 +5317,7 @@ fBlockMaximumDistance=120000.0
 fDefault1stPersonFOV=85
 fDefaultWorldFOV=75
 fSafeZoneXWide=50.0
+bShowCompass=0
 iHUDColorR=51
 iHUDColorG=229
 iHUDColorB=77

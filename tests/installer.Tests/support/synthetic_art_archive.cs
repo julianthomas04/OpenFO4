@@ -44,7 +44,7 @@ namespace InstallerTests
             var movies = new Dictionary<string, ArtMovie>(StringComparer.OrdinalIgnoreCase);
             void Add(string source, byte[] content) => movies[source] = new ArtMovie(source, content);
 
-            foreach (string page in new[] { PipboyArtCatalog.StatsPage, PipboyArtCatalog.DataPage, PipboyArtCatalog.Shell, PipboyArtCatalog.LoadingScreen })
+            foreach (string page in new[] { PipboyArtCatalog.StatsPage, PipboyArtCatalog.DataPage, PipboyArtCatalog.Shell, PipboyArtCatalog.LoadingScreen, PipboyArtCatalog.HudMenu })
                 Add(page, Plain());
             Add(PipboyArtCatalog.InventoryPage, WithDamageTypes(damageTypes));
             Add(PipboyArtCatalog.MapPage, WithMarkerClasses(markers ?? ["FirstMarker", "SecondMarker"]));

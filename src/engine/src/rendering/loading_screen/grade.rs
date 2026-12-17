@@ -148,8 +148,8 @@ mod tests {
     use rusqlite::Connection;
 
     use super::*;
-    use crate::rendering::lighting::cell_lighting::srgb_unit_to_linear;
     use crate::rendering::loading_screen::test_support::graded;
+    use crate::rendering::srgb::srgb_unit_to_linear;
 
     fn ini(text: &str) -> GameIni {
         GameIni::from_texts([text])

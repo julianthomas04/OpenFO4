@@ -136,12 +136,6 @@ fn union_rect<'a>(parts: impl Iterator<Item = &'a ShapePart>) -> Rect {
     parts.fold(Rect::NOTHING, |bounds, part| bounds.union(part.rect))
 }
 
-/// The size of one stage pixel in the shape's own pixels, which a hairline stroke measures.
-fn stage_pixel(matrix: &Matrix) -> [f32; 2] {
-    let size = |scale: f32| if scale == 0.0 { 1.0 } else { 1.0 / scale.abs() };
-    [size(matrix.a), size(matrix.d)]
-}
-
 /// The boxes `shape` paints, from its recorded outline: its fills and strokes, placed by
 /// `matrix` and coloured under the shape's world colour transform.
 fn outline_parts(
@@ -150,7 +144,7 @@ fn outline_parts(
     matrix: &Matrix,
 ) -> Result<Vec<ShapePart>, UiLayoutError> {
     axis_aligned(key, matrix)?;
-    let parts = outline::parts(shape, stage_pixel(matrix))
+    let parts = outline::parts(shape, outline::stage_pixel(matrix))
         .map_err(|error| UiLayoutError::unresolved(key.movie, key.path, error.to_string()))?;
     Ok(parts
         .iter()

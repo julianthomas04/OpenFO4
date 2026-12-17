@@ -114,8 +114,8 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::rendering::lighting::cell_lighting::srgb_unit_to_linear;
     use crate::rendering::lighting::time_of_day::TimeSlot;
+    use crate::rendering::srgb::srgb_unit_to_linear;
     use crate::rendering::weather::clouds::fixtures::{clouds, layer};
     use crate::rendering::weather::definition::WeatherDef;
     use crate::rendering::weather::frame::fixtures::{

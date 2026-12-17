@@ -7,6 +7,7 @@ use winit::dpi::PhysicalSize;
 use crate::rendering::frame_capture::{InvalidCaptureSize, capture_size, size_from_env};
 use crate::rendering::pipboy_capture::CAPTURE_DIR_ENV;
 use crate::rendering::shot::replay::ReplaySetupError;
+use crate::utils::parse_flag;
 
 pub const SHOT_ENV: &str = "OPENFO4_SHOT";
 /// Names the loading screen (editor id or form key) to photograph instead of the world.
@@ -14,6 +15,9 @@ pub const SHOT_LOADING_SCREEN_ENV: &str = "OPENFO4_SHOT_LOADSCREEN";
 /// Photographs the first-person view: the player walks at the spawn, so the arms and an opened
 /// Pip-Boy (`OPENFO4_PIPBOY_OPEN`) are in the frame, instead of a parked free camera.
 const SHOT_FIRST_PERSON_ENV: &str = "OPENFO4_SHOT_FIRST_PERSON";
+/// With `1` the shot keeps the HUD (health, action points, crosshair, compass and the other
+/// widgets it draws) in the frame.
+pub const SHOT_HUD_ENV: &str = "OPENFO4_SHOT_HUD";
 const SETTLE_FRAMES_ENV: &str = "OPENFO4_SHOT_SETTLE_FRAMES";
 /// Names an input timeline to replay once the world is ready; `OPENFO4_SHOT` then names the
 /// folder the replay writes into (see `shot::replay`).
@@ -74,6 +78,14 @@ pub enum ShotConfigError {
     FixedDtWithoutInput,
     #[error(transparent)]
     Replay(#[from] ReplaySetupError),
+    #[error("{SHOT_HUD_ENV}={0:?} is not 1/true/0/false")]
+    InvalidHud(String),
+    #[error("{SHOT_HUD_ENV} needs {SHOT_ENV}, which names the .png to write")]
+    HudWithoutShot,
+    #[error(
+        "{SHOT_HUD_ENV}=1 and {SHOT_LOADING_SCREEN_ENV} cannot be set together: a loading screen has no HUD"
+    )]
+    HudWithLoadingScreen,
 }
 
 /// A replay of an input timeline in place of the single frame.
@@ -97,6 +109,8 @@ pub struct ShotConfig {
     pub first_person: bool,
     /// With a replay, `path` is the folder it writes into.
     pub replay: Option<ReplayRequest>,
+    /// The HUD is drawn into the frame, and the shot waits until it is visible.
+    pub hud: bool,
 }
 
 /// The environment variables the shot mode reads, as given.
@@ -110,6 +124,7 @@ struct ShotEnv {
     input: Option<String>,
     fixed_dt: Option<String>,
     camera_parked: bool,
+    hud: Option<String>,
     pipboy_capture_set: bool,
 }
 
@@ -148,6 +163,7 @@ impl ShotConfig {
             input: crate::utils::optional_env_var(SHOT_INPUT_ENV),
             fixed_dt: crate::utils::optional_env_var(FIXED_DT_ENV),
             camera_parked: crate::rendering::camera_frozen(crate::utils::env_flag),
+            hud: crate::utils::optional_env_var(SHOT_HUD_ENV),
             pipboy_capture_set: std::env::var_os(CAPTURE_DIR_ENV).is_some(),
         })
     }
@@ -162,6 +178,8 @@ impl ShotConfig {
                 Err(ShotConfigError::InputWithoutShot)
             } else if env.fixed_dt.is_some() {
                 Err(ShotConfigError::FixedDtWithoutInput)
+            } else if env.hud.is_some() {
+                Err(ShotConfigError::HudWithoutShot)
             } else {
                 Ok(None)
             };
@@ -203,6 +221,14 @@ impl ShotConfig {
         if first_person && env.camera_parked {
             return Err(ShotConfigError::FirstPersonWithParkedCamera);
         }
+        let hud = env
+            .hud
+            .map(|text| parse_flag(&text).ok_or_else(|| ShotConfigError::InvalidHud(text.clone())))
+            .transpose()?
+            .unwrap_or(false);
+        if hud && loading_screen.is_some() {
+            return Err(ShotConfigError::HudWithLoadingScreen);
+        }
         Ok(Some(Self {
             path,
             window_size: capture_size(env.size.as_deref())?,
@@ -212,6 +238,7 @@ impl ShotConfig {
             loading_screen,
             first_person,
             replay,
+            hud,
         }))
     }
 }
@@ -374,6 +401,64 @@ mod tests {
     }
 
     #[test]
+    fn the_hud_is_off_unless_switched_on() {
+        let plain = ShotConfig::parse(shot("view.png")).unwrap().unwrap();
+        assert!(!plain.hud);
+        for (text, expected) in [
+            ("1", true),
+            (" TRUE ", true),
+            ("0", false),
+            ("false", false),
+        ] {
+            let env = ShotEnv {
+                hud: Some(text.to_owned()),
+                ..shot("view.png")
+            };
+            let config = ShotConfig::parse(env).unwrap().unwrap();
+            assert_eq!(config.hud, expected, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn an_invalid_hud_switch_is_rejected() {
+        for text in ["yes", "2", ""] {
+            let env = ShotEnv {
+                hud: Some(text.to_owned()),
+                ..shot("view.png")
+            };
+            assert_eq!(
+                ShotConfig::parse(env),
+                Err(ShotConfigError::InvalidHud(text.to_owned())),
+                "{text:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_hud_without_the_path_to_write_is_rejected() {
+        let env = ShotEnv {
+            hud: Some("1".to_owned()),
+            ..ShotEnv::default()
+        };
+        assert_eq!(ShotConfig::parse(env), Err(ShotConfigError::HudWithoutShot));
+    }
+
+    #[test]
+    fn the_hud_cannot_be_kept_in_a_loading_screen_shot() {
+        let env = |hud: &str| ShotEnv {
+            hud: Some(hud.to_owned()),
+            loading_screen: Some("LSDog".to_owned()),
+            ..shot("view.png")
+        };
+        assert_eq!(
+            ShotConfig::parse(env("1")),
+            Err(ShotConfigError::HudWithLoadingScreen)
+        );
+        let config = ShotConfig::parse(env("0")).unwrap().unwrap();
+        assert!(!config.hud);
+    }
+
+    #[test]
     fn the_pipboy_capture_cannot_run_alongside() {
         let env = ShotEnv {
             pipboy_capture_set: true,
@@ -433,6 +518,21 @@ mod tests {
             input: Some(input.to_owned()),
             ..shot("out/run")
         }
+    }
+
+    #[test]
+    fn the_hud_can_be_kept_in_a_replay() {
+        let env = ShotEnv {
+            hud: Some("1".to_owned()),
+            ..replay("walk.timeline")
+        };
+        let config = ShotConfig::parse(env).unwrap().unwrap();
+        assert!(config.hud);
+        assert_eq!(
+            config.replay.map(|replay| replay.input),
+            Some(PathBuf::from("walk.timeline"))
+        );
+        assert!(config.first_person);
     }
 
     #[test]

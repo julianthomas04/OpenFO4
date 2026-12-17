@@ -12,6 +12,8 @@ use glyphon::{
     SwashCache, TextArea, TextAtlas, TextBounds, TextRenderer, Viewport,
 };
 
+use super::quad::PxRect;
+use super::shadow::{copy_alpha, sweep_steps};
 use crate::rendering::ui_fonts::UiFonts;
 use crate::ui_layout::scaleform_text::{FieldGeometry, VerticalAlign, fit_size};
 use crate::ui_layout::values::Align;
@@ -56,6 +58,9 @@ pub struct TextItem {
     pub wrap_width: Option<f32>,
     /// The height in framebuffer pixels below which no line is drawn, or `None` for no limit.
     pub max_height: Option<f32>,
+    /// The framebuffer rectangle the text, shadow included, is cut to, or `None` for the whole
+    /// framebuffer.
+    pub clip: Option<PxRect>,
 }
 
 /// The framebuffer rectangle a text item's lines cover: the left edge of its longest line (so
@@ -69,11 +74,23 @@ pub struct TextExtent {
     pub height: f32,
 }
 
+/// How far, in stage pixels, the right edge of a field may differ from the left edge's move for
+/// the field to count as moved rather than resized: the edges are the same sum of a base and an
+/// offset up to the rounding of `f32`.
+const SIDEWAYS_TOLERANCE: f32 = 1e-3;
+
 struct Placed {
     index: usize,
     left: f32,
     top: f32,
     colour: [u8; 4],
+}
+
+/// An item as the last successful [`FieldText::prepare`] shaped it, and where its buffer's
+/// top-left corner then went.
+struct Prepared {
+    item: TextItem,
+    origin: (f32, f32),
 }
 
 pub struct FieldText {
@@ -82,8 +99,9 @@ pub struct FieldText {
     atlas: TextAtlas,
     viewport: Viewport,
     renderer: TextRenderer,
+    /// The buffer of item `i` holds `prepared[i]` shaped, while `stale` is false.
     buffers: Vec<Buffer>,
-    prepared: Vec<TextItem>,
+    prepared: Vec<Prepared>,
     prepared_for: (u32, u32),
     stale: bool,
     measured: Option<(TextItem, TextExtent)>,
@@ -130,8 +148,9 @@ impl FieldText {
     }
 
     /// Shapes `items` and uploads their glyphs for a framebuffer of `fb` pixels. Nothing is redone
-    /// when the items and the framebuffer are those of the last successful call. Call before the
-    /// render pass that [`Self::render_into`] draws in.
+    /// when the items and the framebuffer are those of the last successful call, and an item at
+    /// the same index that only moved sideways since then is placed again without being shaped
+    /// again. Call before the render pass that [`Self::render_into`] draws in.
     pub fn prepare(
         &mut self,
         device: &wgpu::Device,
@@ -139,9 +158,16 @@ impl FieldText {
         fb: (u32, u32),
         items: &[TextItem],
     ) {
-        if !self.stale && self.prepared_for == fb && self.prepared == items {
+        if !self.stale
+            && self.prepared_for == fb
+            && self.prepared.iter().map(|done| &done.item).eq(items)
+        {
             return;
         }
+        if self.stale || self.prepared_for != fb {
+            self.prepared.clear();
+        }
+        self.prepared.truncate(items.len());
         self.viewport.update(
             queue,
             Resolution {
@@ -153,18 +179,12 @@ impl FieldText {
             let buffer = Buffer::new(&mut self.font_system, Metrics::new(1.0, 1.0));
             self.buffers.push(buffer);
         }
-        let mut placed = Vec::with_capacity(items.len() * 2);
+        let mut placed = Vec::with_capacity(items.iter().map(|item| shadow_copies(item) + 1).sum());
         for (index, item) in items.iter().enumerate() {
-            let origin = shape(&mut self.font_system, &mut self.buffers[index], item);
+            let origin = self.origin_of(index, item);
             placed.extend(placements(index, origin, item));
         }
 
-        let bounds = TextBounds {
-            left: 0,
-            top: 0,
-            right: fb.0 as i32,
-            bottom: fb.1 as i32,
-        };
         let areas = placed.iter().map(|place| {
             let [r, g, b, a] = place.colour;
             TextArea {
@@ -172,7 +192,7 @@ impl FieldText {
                 left: place.left,
                 top: place.top,
                 scale: 1.0,
-                bounds,
+                bounds: text_bounds(fb, items[place.index].clip),
                 default_color: Color::rgba(r, g, b, a),
                 custom_glyphs: &[],
             }
@@ -189,8 +209,6 @@ impl FieldText {
             Ok(()) => {
                 self.stale = false;
                 self.prepared_for = fb;
-                self.prepared.clear();
-                self.prepared.extend_from_slice(items);
             }
             Err(error) => {
                 self.stale = true;
@@ -199,12 +217,97 @@ impl FieldText {
         }
     }
 
+    /// The top-left corner of the buffer of `item`, the item at `index`: from what the last call
+    /// shaped there when `item` is that item or only moved sideways, else by shaping it into the
+    /// buffer. Records `item` as the one shaped at `index`.
+    fn origin_of(&mut self, index: usize, item: &TextItem) -> (f32, f32) {
+        let Some(done) = self.prepared.get_mut(index) else {
+            let origin = shape(&mut self.font_system, &mut self.buffers[index], item);
+            self.prepared.push(Prepared {
+                item: item.clone(),
+                origin,
+            });
+            return origin;
+        };
+        if done.item == *item {
+            return done.origin;
+        }
+        if let Some(shift) = sideways_shift(&done.item, item) {
+            done.item.geometry = item.geometry;
+            done.origin.0 += shift * item.map.scale;
+            return done.origin;
+        }
+        let origin = shape(&mut self.font_system, &mut self.buffers[index], item);
+        *done = Prepared {
+            item: item.clone(),
+            origin,
+        };
+        origin
+    }
+
     /// Draws what [`Self::prepare`] uploaded.
     pub fn render_into(&self, pass: &mut wgpu::RenderPass<'_>) {
         if let Err(error) = self.renderer.render(&self.atlas, &self.viewport, pass) {
             tracing::warn!("UI text render failed: {error}");
         }
     }
+}
+
+/// The rectangle glyphon cuts a text area to: `clip` (whole pixels, rounded to the nearest) inside
+/// the framebuffer of `fb` pixels, or the whole framebuffer.
+fn text_bounds(fb: (u32, u32), clip: Option<PxRect>) -> TextBounds {
+    let (width, height) = (fb.0 as i32, fb.1 as i32);
+    let Some(clip) = clip else {
+        return TextBounds {
+            left: 0,
+            top: 0,
+            right: width,
+            bottom: height,
+        };
+    };
+    TextBounds {
+        left: (clip.x.round() as i32).clamp(0, width),
+        top: (clip.y.round() as i32).clamp(0, height),
+        right: ((clip.x + clip.w).round() as i32).clamp(0, width),
+        bottom: ((clip.y + clip.h).round() as i32).clamp(0, height),
+    }
+}
+
+/// How far right, in stage pixels, `item` lies from `previous` when the two are the same text in
+/// the same field that has moved horizontally and nothing else, so that shaping `item` would give
+/// the shape of `previous` at a place that far (times the scale) to the right; `None` otherwise.
+/// The field's two horizontal edges must have moved alike to within [`SIDEWAYS_TOLERANCE`].
+fn sideways_shift(previous: &TextItem, item: &TextItem) -> Option<f32> {
+    let TextItem {
+        text,
+        family,
+        geometry,
+        map,
+        shrink,
+        colour,
+        shadow,
+        wrap_width,
+        max_height,
+        clip,
+    } = previous;
+    let (before, now) = (geometry, &item.geometry);
+    let shift = now.left - before.left;
+    let unmoved = FieldGeometry {
+        left: before.left,
+        right: before.right,
+        ..*now
+    };
+    let same = *text == item.text
+        && *family == item.family
+        && unmoved == *before
+        && *map == item.map
+        && *shrink == item.shrink
+        && *colour == item.colour
+        && *shadow == item.shadow
+        && *wrap_width == item.wrap_width
+        && *max_height == item.max_height
+        && *clip == item.clip;
+    (same && ((now.right - before.right) - shift).abs() <= SIDEWAYS_TOLERANCE).then_some(shift)
 }
 
 /// The width of the first line in `buffer` after shaping `item.text` at `size` stage pixels,
@@ -298,15 +401,35 @@ fn snapped_top(baseline_y: f32, line_y: f32) -> f32 {
     baseline_y.round() - line_y.round()
 }
 
-/// The areas `item` is drawn in when its buffer's top-left corner is at `(left, top)`: its shadow,
-/// then the text. glyphon truncates the top to a whole pixel (the left keeps quarter-pixel bins),
-/// so the shadow's vertical offset is rounded or a small one would be lost.
+/// The number of copies that sweep the shadow of `item`, none without a shadow. The vertical reach
+/// and steps are rounded to whole pixels (see [`placements`]).
+fn shadow_copies(item: &TextItem) -> usize {
+    item.shadow.map_or(0, |shadow| {
+        sweep_steps(shadow.offset).count() * sweep_steps(shadow.offset.round()).count()
+    })
+}
+
+/// The areas `item` is drawn in when its buffer's top-left corner is at `(left, top)`: the copies
+/// that sweep its shadow from the text's own place to the shadow offset (see [`sweep_steps`]), then
+/// the text. glyphon truncates the top to a whole pixel (the left keeps quarter-pixel bins), so the
+/// shadow's vertical reach and steps are rounded to whole pixels or a small one would be lost.
+///
+/// The copies overlap, so each carries the alpha ([`copy_alpha`]) at which all of them together
+/// give the shadow's alpha; the alpha byte is rounded, so they give it to within about 0.01.
 fn placements(index: usize, (left, top): (f32, f32), item: &TextItem) -> Vec<Placed> {
-    let shadow = item.shadow.map(|shadow| Placed {
-        index,
-        left: left + shadow.offset,
-        top: top + shadow.offset.round(),
-        colour: shadow.colour,
+    let copies = shadow_copies(item);
+    let shadow = item.shadow.into_iter().flat_map(|shadow| {
+        let across = sweep_steps(shadow.offset);
+        let [r, g, b, alpha] = shadow.colour;
+        let per_copy = (copy_alpha(f32::from(alpha) / 255.0, copies) * 255.0).round() as u8;
+        sweep_steps(shadow.offset.round()).flat_map(move |down| {
+            across.clone().map(move |right| Placed {
+                index,
+                left: left + right,
+                top: top + down.round(),
+                colour: [r, g, b, per_copy],
+            })
+        })
     });
     let text = Placed {
         index,
@@ -314,7 +437,7 @@ fn placements(index: usize, (left, top): (f32, f32), item: &TextItem) -> Vec<Pla
         top,
         colour: item.colour,
     };
-    shadow.into_iter().chain([text]).collect()
+    shadow.chain([text]).collect()
 }
 
 /// The rectangle the lines of `item` cover once shaped.
@@ -355,8 +478,34 @@ pub(super) fn baselines_of(font_system: &mut FontSystem, item: &TextItem) -> Vec
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::rendering::hud::shadow::MAX_SWEEP_STEP_PX;
     use crate::rendering::ui_fonts::test_support as fonts;
     use crate::ui_layout::scaleform_text::FontMetrics;
+
+    fn bounds_of(bounds: TextBounds) -> [i32; 4] {
+        [bounds.left, bounds.top, bounds.right, bounds.bottom]
+    }
+
+    #[test]
+    fn text_without_a_clip_is_cut_at_the_framebuffer_only() {
+        assert_eq!(
+            bounds_of(text_bounds((1920, 1080), None)),
+            [0, 0, 1920, 1080]
+        );
+    }
+
+    #[test]
+    fn text_with_a_clip_is_cut_to_it_inside_the_framebuffer() {
+        let clip = |x, y, w, h| Some(PxRect { x, y, w, h });
+        assert_eq!(
+            bounds_of(text_bounds((1920, 1080), clip(732.0, 0.0, 456.0, 1080.0))),
+            [732, 0, 1188, 1080]
+        );
+        assert_eq!(
+            bounds_of(text_bounds((1920, 1080), clip(-50.0, -5.0, 3000.0, 2000.0))),
+            [0, 0, 1920, 1080]
+        );
+    }
 
     #[test]
     fn the_screen_map_scales_then_shifts() {
@@ -395,6 +544,86 @@ mod tests {
             shadow: None,
             wrap_width,
             max_height: None,
+            clip: None,
+        }
+    }
+
+    fn aligned_item(align: Align, scale: f32) -> TextItem {
+        let metrics = FontMetrics {
+            ascent: 0.9,
+            descent: 0.2,
+        };
+        TextItem {
+            geometry: FieldGeometry::content_box((0.0, 0.0), COLUMN, 100.0, 16.0, align, metrics),
+            map: ScreenMap {
+                origin: (5.0, 7.0),
+                scale,
+            },
+            ..item(None)
+        }
+    }
+
+    fn shaped_origin(item: &TextItem) -> (f32, f32) {
+        let mut font_system = fonts::ui_fonts().font_system();
+        let mut buffer = Buffer::new(&mut font_system, Metrics::new(1.0, 1.0));
+        shape(&mut font_system, &mut buffer, item)
+    }
+
+    #[test]
+    fn an_item_moved_sideways_lands_where_shaping_it_again_puts_it() {
+        for align in [Align::Left, Align::Center, Align::Right] {
+            let before = aligned_item(align, 2.0);
+            let after = TextItem {
+                geometry: before.geometry.translated(37.3, 0.0),
+                ..before.clone()
+            };
+            let shift = sideways_shift(&before, &after).expect("only moved sideways");
+            let (left_before, top_before) = shaped_origin(&before);
+            let (left_after, top_after) = shaped_origin(&after);
+            assert!(
+                (left_before + shift * 2.0 - left_after).abs() < 1e-3,
+                "{align:?}: {left_before} + {shift} x 2 against {left_after}"
+            );
+            assert_eq!(top_before, top_after, "{align:?}");
+        }
+    }
+
+    #[test]
+    fn an_item_that_changed_in_any_other_way_is_not_a_sideways_move() {
+        let before = aligned_item(Align::Left, 2.0);
+        let moved = |geometry: FieldGeometry| TextItem {
+            geometry,
+            ..before.clone()
+        };
+        assert_eq!(sideways_shift(&before, &before), Some(0.0));
+        let others = [
+            TextItem {
+                text: "Other".to_owned(),
+                ..before.clone()
+            },
+            TextItem {
+                colour: [1; 4],
+                ..before.clone()
+            },
+            TextItem {
+                map: ScreenMap {
+                    scale: 3.0,
+                    ..before.map
+                },
+                ..before.clone()
+            },
+            moved(before.geometry.translated(5.0, 1.0)),
+            moved(FieldGeometry {
+                right: before.geometry.right + 5.0,
+                ..before.geometry
+            }),
+            moved(FieldGeometry {
+                size: before.geometry.size + 1.0,
+                ..before.geometry.translated(5.0, 0.0)
+            }),
+        ];
+        for other in &others {
+            assert_eq!(sideways_shift(&before, other), None, "{other:?}");
         }
     }
 
@@ -533,20 +762,71 @@ mod tests {
     }
 
     #[test]
-    fn the_shadow_moves_down_by_the_rounded_offset_and_right_by_the_exact_one() {
-        for offset in [0.84_f32, 1.4, 1.75, 2.5] {
+    fn the_shadow_copies_cover_the_box_to_the_offset_rounded_down_and_exact_right() {
+        for offset in [0.84_f32, 1.4, 1.75, 2.5, 3.2] {
             let mut item = item(None);
             item.shadow = Some(Shadow {
                 offset,
                 colour: [0, 0, 0, 255],
             });
             let placed = placements(7, (10.3, 20.0), &item);
-            let [shadow, text] = placed.as_slice() else {
-                panic!("a shadow and the text, got {} areas", placed.len());
-            };
-            assert_eq!(shadow.top - text.top, offset.round(), "offset {offset}");
-            assert!((shadow.left - text.left - offset).abs() < 1e-4);
-            assert_eq!((shadow.index, text.index), (7, 7));
+            let (text, shadows) = placed.split_last().expect("the text is placed");
+            assert_eq!(text.colour, item.colour);
+            assert!(shadows.iter().all(|copy| copy.colour == [0, 0, 0, 255]));
+            assert_eq!(shadows.len(), shadow_copies(&item), "{offset}");
+            assert!(placed.iter().all(|area| area.index == 7));
+            let mut downs: Vec<f32> = shadows.iter().map(|copy| copy.top - text.top).collect();
+            let mut rights: Vec<f32> = shadows.iter().map(|copy| copy.left - text.left).collect();
+            for steps in [&mut downs, &mut rights] {
+                steps.sort_by(f32::total_cmp);
+                steps.dedup_by(|a, b| (*a - *b).abs() < 1e-4);
+            }
+            assert_eq!(
+                shadows.len(),
+                downs.len() * rights.len(),
+                "every pair: {offset}"
+            );
+            assert_eq!(downs.first(), Some(&0.0));
+            assert_eq!(downs.last(), Some(&offset.round()));
+            assert!(downs.iter().all(|down| down.fract() == 0.0), "{downs:?}");
+            assert!(rights[0].abs() < 1e-4);
+            assert!(
+                (rights[rights.len() - 1] - offset).abs() < 1e-4,
+                "{rights:?}"
+            );
+            for steps in [&downs, &rights] {
+                assert!(
+                    steps
+                        .windows(2)
+                        .all(|pair| pair[1] - pair[0] <= MAX_SWEEP_STEP_PX + 1e-4),
+                    "{steps:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_copies_of_a_translucent_text_shadow_stack_to_its_alpha() {
+        for offset in [0.84_f32, 2.0, 2.5, 3.2] {
+            for alpha in [128_u8, 40] {
+                let mut item = item(None);
+                item.shadow = Some(Shadow {
+                    offset,
+                    colour: [0, 0, 0, alpha],
+                });
+                let placed = placements(0, (0.0, 0.0), &item);
+                let shadows = &placed[..placed.len() - 1];
+                let transparent: f32 = shadows
+                    .iter()
+                    .map(|copy| 1.0 - f32::from(copy.colour[3]) / 255.0)
+                    .product();
+                let stacked = 1.0 - transparent;
+                assert!(
+                    (stacked - f32::from(alpha) / 255.0).abs() < 0.01,
+                    "offset {offset}, alpha {alpha}: {} copies give {stacked}",
+                    shadows.len()
+                );
+            }
         }
     }
 

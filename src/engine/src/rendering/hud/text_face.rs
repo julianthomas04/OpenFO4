@@ -54,6 +54,7 @@ impl TextFace {
             shadow: Some(shadow::text(geometry.size, map.scale, tint)),
             wrap_width: None,
             max_height: None,
+            clip: None,
         }
     }
 }

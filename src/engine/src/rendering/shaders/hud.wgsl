@@ -4,6 +4,10 @@
 // FO4's white/greyscale art * fPipboyEffectColor multiply (Pip-Boy green).
 // A vertex's tint weight blends that multiply away for colours that must reach
 // the screen as they are (a warning); the opacity always applies.
+//
+// The target is a view without sRGB encoding, so the blend works on display values. `fs_main`
+// writes the colour as it is handed over (display values); `fs_from_linear` takes linear-light
+// colours and tint, multiplies them there and encodes the product once.
 
 struct HudTint {
     color: vec3<f32>,
@@ -31,8 +35,18 @@ fn vs_main(
     return out;
 }
 
-@fragment
-fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+fn tinted(in: VsOut) -> vec4<f32> {
     let rgb = mix(in.color.rgb, in.color.rgb * tint.color, in.tint_weight);
     return vec4<f32>(rgb, in.color.a * tint.opacity);
+}
+
+@fragment
+fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+    return tinted(in);
+}
+
+@fragment
+fn fs_from_linear(in: VsOut) -> @location(0) vec4<f32> {
+    let linear = tinted(in);
+    return vec4<f32>(linear_to_srgb(linear.rgb), linear.a);
 }

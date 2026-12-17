@@ -57,7 +57,9 @@ pub use carry::{CarriedInfo, GrabRefusal, ReleaseReason};
 pub use commands::{AddedObjects, KinematicPose, PlayerInput, SimCommand, look_direction};
 pub use footstep_clock::{JumpWindupMismatch, jump_windup_mismatch};
 pub use globals::GlobalStore;
-pub use hud::{CrosshairState, HudSnapshot, MeterFill};
+pub use hud::{
+    CompassFeed, CompassMarker, CompassMarkerKind, CrosshairState, HudSnapshot, MeterFill,
+};
 pub use inventory_event::{InventoryEvent, ItemGrantError};
 pub use physics::pick::{PickClass, PickRay};
 pub use player::{CENTER_ABOVE_FEET, EyeHeights, EyeHeightsError, PlayerMovement};
@@ -247,6 +249,14 @@ pub struct SimWorld {
     steps_last_tick: u32,
     warned_substep_clamp: bool,
     pipboy: pipboy::PipBoyModel,
+    /// A start-up request to place the player-set marker at this Bethesda world `(x, y)`, carried
+    /// out once the player stands in the world.
+    pending_player_marker: Option<(f32, f32)>,
+    /// How far a location marker may be to show on the compass, in game units.
+    compass_location_range_units: Option<f32>,
+    /// Z rotation in degrees of the `NorthMarker` of the interior the player is in; 0 without one.
+    /// Read only in interior mode.
+    interior_north_rotation_degrees: f32,
     world_clock: WorldClock,
     /// Until a climate is installed there is no weather.
     weather: Option<WeatherCycle>,
@@ -280,6 +290,9 @@ impl SimWorld {
             steps_last_tick: 0,
             warned_substep_clamp: false,
             pipboy: pipboy::PipBoyModel::new(Arc::default()),
+            pending_player_marker: None,
+            compass_location_range_units: None,
+            interior_north_rotation_degrees: 0.0,
             world_clock,
             weather: None,
             fold_hold: false,
@@ -508,6 +521,9 @@ impl SimWorld {
                 };
             }
             SimCommand::SetInteriorMode(enabled) => self.physics.set_interior_mode(enabled),
+            SimCommand::SetInteriorNorthRotation { degrees } => {
+                self.interior_north_rotation_degrees = degrees;
+            }
             SimCommand::ReleaseKinematicPoses(entities) => {
                 self.physics.release_kinematic_poses(&entities);
             }
@@ -694,6 +710,7 @@ impl SimWorld {
     /// per-command spans are `trace` level: see them with
     /// `RUST_LOG=openfo4=trace OPENFO4_LOG_SPANS=1`.
     pub fn tick(&mut self, frame_dt: f32) {
+        self.place_pending_player_marker();
         if self.pipboy.open {
             self.accumulator = 0.0;
             self.steps_last_tick = 0;
@@ -888,7 +905,7 @@ impl SimWorld {
         Vec3::new(horizontal.x, self.player.vertical_vel, horizontal.y)
     }
 
-    /// Read-only HUD feed for the native overlay (HP/AP/crosshair). Mirrors
+    /// Read-only HUD feed for the native overlay (HP/AP/crosshair/compass). Mirrors
     /// [`player_debug`](Self::player_debug): gameplay values are derived here,
     /// the render layer reads only final numbers. The crosshair carries the
     /// movement-bloom radius; the render layer may override the state to
@@ -909,23 +926,85 @@ impl SimWorld {
             hp: MeterFill::new(hp, hp_max),
             ap: MeterFill::new(ap, ap_max),
             crosshair,
+            compass: CompassFeed {
+                heading_deg: self.compass_heading_degrees(),
+                markers: self.exterior_position().map_or_else(Vec::new, |origin| {
+                    hud::compass_markers(origin, self.compass_location_range_units, &self.pipboy)
+                }),
+            },
         }
     }
 
-    /// Installs the Pip-Boy definitions loaded at startup and builds the model over them.
-    pub fn set_pipboy_catalog(&mut self, catalog: Arc<pipboy::PipBoyCatalog>) {
-        self.pipboy = pipboy::PipBoyModel::new(catalog);
+    /// The compass heading, unrounded: the camera's, turned by the north of the interior in an
+    /// interior. The Pip-Boy map arrow keeps the raw yaw, as it points on the exterior world map.
+    fn compass_heading_degrees(&self) -> f32 {
+        let yaw = self.input.yaw;
+        if self.physics.interior_mode() {
+            crate::bethesda_space::interior_compass_heading_degrees(
+                yaw,
+                self.interior_north_rotation_degrees,
+            )
+        } else {
+            crate::bethesda_space::exact_compass_heading_degrees(yaw)
+        }
+    }
+
+    /// Installs the Pip-Boy definitions loaded at startup and builds the model over them, with
+    /// the map markers known as `discovery` says.
+    pub fn set_pipboy_catalog(
+        &mut self,
+        catalog: Arc<pipboy::PipBoyCatalog>,
+        discovery: pipboy::MarkerDiscoveryStart,
+    ) {
+        self.pipboy = pipboy::PipBoyModel::with_marker_discovery(catalog, discovery);
+    }
+
+    /// Asks for the player-set marker to be placed at the Bethesda world position `(x, y)` (game
+    /// units) as soon as the player has spawned, through the action the Pip-Boy map places it with.
+    /// Like the map, the marker takes the player's height at that moment.
+    pub fn set_start_player_marker(&mut self, x: f32, y: f32) {
+        self.pending_player_marker = Some((x, y));
+    }
+
+    fn place_pending_player_marker(&mut self) {
+        let Some((x, y)) = self.pending_player_marker else {
+            return;
+        };
+        let Some(body) = self.player_body() else {
+            return;
+        };
+        self.pending_player_marker = None;
+        let ground = crate::bethesda_space::position_to_engine(x, y, 0.0);
+        self.apply_pipboy(pipboy::PipBoyAction::PlaceCustomMarker(Vec3::new(
+            ground.x,
+            body.feet.y,
+            ground.z,
+        )));
+    }
+
+    /// Installs the distance, in game units, within which location markers show on the compass.
+    pub fn set_compass_location_range(&mut self, units: f32) {
+        self.compass_location_range_units = Some(units);
+    }
+
+    /// Where the player is for the Pip-Boy arrow and the compass markers: the feet, in an
+    /// exterior only. In fly mode, a development mode without a counterpart in the original, the
+    /// markers are placed from the parked body while the heading follows the camera, so they do
+    /// not follow the camera's position. A screenshot freezes the camera at the body's position
+    /// and is not affected.
+    fn exterior_position(&self) -> Option<Vec3> {
+        if self.physics.interior_mode() {
+            None
+        } else {
+            self.player_body().map(|body| body.feet)
+        }
     }
 
     /// Read-only Pip-Boy feed for the render layer, valid for this frame.
     pub fn pipboy_snapshot(&self) -> pipboy::PipBoySnapshot<'_> {
         let (hp, hp_max) = self.player.health();
         let (ap, ap_max) = self.player.action_points();
-        let position = if self.physics.interior_mode() {
-            None
-        } else {
-            self.player_body().map(|body| body.feet)
-        };
+        let position = self.exterior_position();
         pipboy::PipBoySnapshot {
             model: &self.pipboy,
             clock: self.world_clock.date(),
@@ -1703,6 +1782,46 @@ mod tests {
         assert_eq!(hud.crosshair, CrosshairState::Hidden);
     }
 
+    #[test]
+    fn the_compass_faces_where_the_camera_looks() {
+        let mut sim = SimWorld::new(
+            PlayerMovement::default(),
+            EyeHeights::default(),
+            WorldClock::fixture(),
+        );
+        for (yaw, heading) in [
+            (-std::f32::consts::FRAC_PI_2, 0.0),
+            (0.0, 90.0),
+            (std::f32::consts::PI, 270.0),
+        ] {
+            sim.apply(SimCommand::SetPlayerInput(PlayerInput {
+                yaw,
+                ..PlayerInput::default()
+            }));
+            let read = sim.hud_snapshot().compass.heading_deg;
+            assert!((read - heading).abs() < 1e-3, "yaw {yaw}: {read}");
+        }
+    }
+
+    #[test]
+    fn a_view_only_input_turns_the_compass_and_not_the_player() {
+        const YAW: f32 = 0.75;
+        let mut sim = SimWorld::new(
+            PlayerMovement::default(),
+            EyeHeights::default(),
+            WorldClock::fixture(),
+        );
+        sim.apply(SimCommand::SetPlayerInput(PlayerInput::looking(YAW, 0.3)));
+        let heading = crate::bethesda_space::exact_compass_heading_degrees(YAW);
+        assert!((sim.hud_snapshot().compass.heading_deg - heading).abs() < 1e-3);
+        assert_ne!(heading, 90.0, "the default yaw would pass as well");
+        assert_eq!(sim.pipboy_snapshot().vitals.heading_yaw, YAW);
+        assert_eq!(sim.input.pitch, 0.3);
+        assert_eq!(sim.input.move_dir, Vec2::ZERO);
+        assert!(!sim.input.jump && !sim.input.sprint && !sim.input.crouch);
+        assert_eq!(sim.input.spin, 0);
+    }
+
     mod world_clock_commands {
         use super::*;
         use commands::ClockEdit;
@@ -2225,10 +2344,13 @@ mod item_pickup_tests {
 
     fn sim_with_item_on_the_ground() -> SimWorld {
         let mut sim = world_with(&[pinned_prop(SPAWN_AT + Vec3::new(5.0, -2.5, 0.0))]);
-        sim.set_pipboy_catalog(Arc::new(PipBoyCatalog {
-            items: vec![definition()],
-            ..PipBoyCatalog::default()
-        }));
+        sim.set_pipboy_catalog(
+            Arc::new(PipBoyCatalog {
+                items: vec![definition()],
+                ..PipBoyCatalog::default()
+            }),
+            pipboy::MarkerDiscoveryStart::All,
+        );
         sim
     }
 
@@ -2450,10 +2572,13 @@ mod item_pickup_tests {
     /// A grounded player holding `STOCK` units of the widget.
     fn sim_with_stock() -> (SimWorld, pipboy::ItemId) {
         let mut sim = world_with(&[]);
-        sim.set_pipboy_catalog(Arc::new(PipBoyCatalog {
-            items: vec![definition()],
-            ..PipBoyCatalog::default()
-        }));
+        sim.set_pipboy_catalog(
+            Arc::new(PipBoyCatalog {
+                items: vec![definition()],
+                ..PipBoyCatalog::default()
+            }),
+            pipboy::MarkerDiscoveryStart::All,
+        );
         let stack = sim
             .pipboy
             .inventory
@@ -2766,5 +2891,150 @@ mod item_pickup_tests {
                 .remove_ref(refr_entity_id(DROPPED_REF))
                 .is_some()
         );
+    }
+}
+
+#[cfg(test)]
+mod compass_marker_tests {
+    use super::pipboy::{MapMarker, MarkerDiscoveryStart, PipBoyCatalog, WorldMap};
+    use super::test_world::{SPAWN_AT, spawned_at, tick, world_in, world_with};
+    use super::*;
+    use crate::bethesda_space::position_to_engine;
+    use crate::sim::collision::{CellColliderBatch, TerrainColliderSpec, TerrainCollision};
+
+    /// The terrain height the start-up marker test stands the player at, so the marker's height is
+    /// not the zero a missing height would also give.
+    const PLATEAU_HEIGHT: f32 = 40.0;
+
+    const RANGE_UNITS: f32 = 5000.0;
+
+    fn sim_with_a_marker_north_of_the_spawn() -> SimWorld {
+        let mut sim = spawned_at(world_with(&[]), SPAWN_AT);
+        let feet = sim.player_body().unwrap().feet;
+        let map = WorldMap {
+            worldspace: "ws".to_owned(),
+            texture_key: String::new(),
+            projection: pipboy::WorldMapProjection::COMMONWEALTH,
+            markers: vec![MapMarker {
+                id: pipboy::MapMarkerId("north".to_owned()),
+                name: "north".to_owned(),
+                marker_type: 4,
+                flags: 0,
+                position: feet + position_to_engine(0.0, 1000.0, 0.0),
+                discovered: false,
+                can_fast_travel: false,
+            }],
+        };
+        sim.set_pipboy_catalog(
+            Arc::new(PipBoyCatalog {
+                world_map: Some(map),
+                ..PipBoyCatalog::default()
+            }),
+            MarkerDiscoveryStart::Authored,
+        );
+        sim.set_compass_location_range(RANGE_UNITS);
+        sim
+    }
+
+    #[test]
+    fn an_exterior_feed_lists_the_marker_with_the_model_s_discovery_state() {
+        let sim = sim_with_a_marker_north_of_the_spawn();
+        let markers = sim.hud_snapshot().compass.markers;
+        assert_eq!(markers.len(), 1);
+        assert!(markers[0].bearing_deg.abs() < 1e-3);
+        assert!((markers[0].distance_units - 1000.0).abs() < 1e-2);
+        assert_eq!(
+            markers[0].kind,
+            CompassMarkerKind::Location {
+                marker_type: 4,
+                discovered: false
+            }
+        );
+    }
+
+    #[test]
+    fn a_start_up_player_marker_is_placed_once_the_player_stands_and_shows_on_the_compass() {
+        let plateau = CellColliderBatch {
+            terrain: TerrainCollision::Present(TerrainColliderSpec::flat(PLATEAU_HEIGHT)),
+            objects: vec![],
+        };
+        let mut sim = world_in(plateau, &[]);
+        sim.set_start_player_marker(0.0, 3000.0);
+        sim.tick(0.0);
+        assert_eq!(sim.hud_snapshot().compass.markers, Vec::new());
+        sim.apply(SimCommand::SpawnPlayer {
+            pos: SPAWN_AT + Vec3::Y * PLATEAU_HEIGHT,
+        });
+        tick(&mut sim, 2);
+        sim.tick(0.0);
+        let feet = sim.player_body().unwrap().feet;
+        assert!(
+            feet.y > PLATEAU_HEIGHT / 2.0,
+            "the player stands on the plateau: {feet:?}"
+        );
+        let target = position_to_engine(0.0, 3000.0, 0.0);
+        assert_eq!(
+            sim.pipboy.custom_marker,
+            Some(Vec3::new(target.x, feet.y, target.z))
+        );
+        let markers = sim.hud_snapshot().compass.markers;
+        assert_eq!(markers.len(), 1);
+        assert_eq!(markers[0].kind, CompassMarkerKind::PlayerSet);
+    }
+
+    #[test]
+    fn an_interior_feed_has_no_markers_not_even_the_player_set_one() {
+        let mut sim = sim_with_a_marker_north_of_the_spawn();
+        sim.pipboy.custom_marker = Some(Vec3::ZERO);
+        assert_eq!(sim.hud_snapshot().compass.markers.len(), 2);
+        sim.apply(SimCommand::SetInteriorMode(true));
+        assert_eq!(sim.hud_snapshot().compass.markers, Vec::new());
+    }
+
+    fn heading_facing(sim: &mut SimWorld, angle_degrees: f32) -> f32 {
+        let yaw = crate::bethesda_space::yaw_from_rotation_z(angle_degrees.to_radians());
+        sim.apply(SimCommand::SetPlayerInput(PlayerInput::looking(yaw, 0.0)));
+        sim.hud_snapshot().compass.heading_deg
+    }
+
+    fn assert_heading(read: f32, expected: f32) {
+        assert!(
+            (read - expected).abs() < 1e-2,
+            "read {read}, expected {expected}"
+        );
+    }
+
+    #[test]
+    fn an_interior_heading_is_the_angle_minus_the_cell_s_north_marker_rotation() {
+        let mut sim = spawned_at(world_with(&[]), SPAWN_AT);
+        sim.apply(SimCommand::SetInteriorMode(true));
+        sim.apply(SimCommand::SetInteriorNorthRotation { degrees: 300.0 });
+        for (angle, expected) in [(0.0, 60.0), (90.0, 150.0), (205.0, 265.0)] {
+            assert_heading(heading_facing(&mut sim, angle), expected);
+        }
+    }
+
+    #[test]
+    fn an_interior_without_a_north_marker_reads_the_angle() {
+        let mut sim = spawned_at(world_with(&[]), SPAWN_AT);
+        sim.apply(SimCommand::SetInteriorMode(true));
+        sim.apply(SimCommand::SetInteriorNorthRotation { degrees: 0.0 });
+        assert_heading(heading_facing(&mut sim, 205.0), 205.0);
+    }
+
+    #[test]
+    fn an_exterior_heading_ignores_a_north_rotation_left_from_an_interior() {
+        let mut sim = spawned_at(world_with(&[]), SPAWN_AT);
+        sim.apply(SimCommand::SetInteriorMode(true));
+        sim.apply(SimCommand::SetInteriorNorthRotation { degrees: 300.0 });
+        sim.apply(SimCommand::SetInteriorMode(false));
+        assert_heading(heading_facing(&mut sim, 205.0), 205.0);
+    }
+
+    #[test]
+    fn there_are_no_markers_before_the_player_has_spawned() {
+        let mut sim = world_with(&[]);
+        sim.pipboy.custom_marker = Some(Vec3::ZERO);
+        assert_eq!(sim.hud_snapshot().compass.markers, Vec::new());
     }
 }

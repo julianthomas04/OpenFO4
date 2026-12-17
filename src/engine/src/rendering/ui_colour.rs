@@ -3,6 +3,7 @@
 //! screen-space hint bar use, and the Pip-Boy colour (`fPipboyEffectColor*`) the Pip-Boy pages use.
 
 use crate::assets::ini::{GameIni, IniError, IniKey};
+use crate::rendering::srgb::{linear_to_srgb_unit, srgb_to_linear};
 
 const HUD_R: IniKey = IniKey::new("Interface", "iHUDColorR");
 const HUD_G: IniKey = IniKey::new("Interface", "iHUDColorG");
@@ -12,8 +13,9 @@ const PIPBOY_R: IniKey = IniKey::new("Pipboy", "fPipboyEffectColorR");
 const PIPBOY_G: IniKey = IniKey::new("Pipboy", "fPipboyEffectColorG");
 const PIPBOY_B: IniKey = IniKey::new("Pipboy", "fPipboyEffectColorB");
 
-/// The largest value of a HUD colour channel; the channel is `value / HUD_CHANNEL_MAX`. The game
-/// applies only values from 2 to 255; every whole number from 0 to 255 is accepted here.
+/// The largest value of a HUD colour channel. The channel is an 8-bit display value: it is the
+/// byte opaque HUD art shows on screen. The game applies only values from 2 to 255; every whole
+/// number from 0 to 255 is accepted here.
 const HUD_CHANNEL_MAX: i32 = 255;
 
 /// Only what the HUD draws has an opacity setting; every other surface is fully opaque.
@@ -56,7 +58,7 @@ impl UiColours {
     pub fn from_ini(ini: &GameIni) -> Result<Self, IniError> {
         let hud_channel = |key| -> Result<f32, IniError> {
             let value = ini.require_in_range::<i32>(key, 0..=HUD_CHANNEL_MAX)?;
-            Ok(value as f32 / HUD_CHANNEL_MAX as f32)
+            Ok(srgb_to_linear(value as u8))
         };
         let hud_overlay = UiTint {
             color: [
@@ -87,7 +89,9 @@ impl UiColours {
     }
 }
 
-/// A colour-multiply and opacity; the uniform the HUD shader reads.
+/// A colour-multiply and opacity; the uniform the HUD shader reads. The colour is linear light:
+/// the HUD shader encodes the tinted colour, so an 8-bit display colour has to be decoded to get
+/// here.
 #[repr(C)]
 #[derive(Debug, Copy, Clone, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct UiTint {
@@ -95,17 +99,12 @@ pub struct UiTint {
     pub opacity: f32,
 }
 
-/// Linear (0..1) -> 8-bit sRGB, matching the GPU's automatic linear->sRGB encode
-/// when the quad shader writes `color * tint` to the sRGB swapchain. Keeps text drawn
-/// with a CPU colour the same on-screen colour as the bars.
+/// Linear (0..1) -> 8-bit sRGB, matching the encode of the HUD shader when it writes
+/// `color * tint`. Keeps text drawn with a CPU colour the same on-screen colour as the bars.
 pub fn linear_to_srgb_u8(c: f32) -> u8 {
-    let c = c.clamp(0.0, 1.0);
-    let s = if c <= 0.003_130_8 {
-        12.92 * c
-    } else {
-        1.055 * c.powf(1.0 / 2.4) - 0.055
-    };
-    (s * 255.0).round().clamp(0.0, 255.0) as u8
+    (linear_to_srgb_unit(c.clamp(0.0, 1.0)) * 255.0)
+        .round()
+        .clamp(0.0, 255.0) as u8
 }
 
 impl UiTint {
@@ -121,8 +120,8 @@ impl UiTint {
     }
 
     /// The tint as the colour of native text: 8-bit sRGB, with the HUD opacity as alpha. The
-    /// bars are coloured by the shader in linear light and encoded by the sRGB surface; text
-    /// goes through glyphon unencoded, so it is encoded here to look the same.
+    /// bars are coloured by the shader in linear light and encoded by it; text goes through
+    /// glyphon unencoded, so it is encoded here to look the same.
     pub fn text_rgba(&self) -> [u8; 4] {
         let [r, g, b] = self.srgb_bytes();
         [r, g, b, alpha_byte(self.opacity)]
@@ -242,13 +241,9 @@ fPipboyEffectColorB=0.3
 ",
         ))
         .unwrap();
-        assert_eq!(
-            colours.tint_for(UiColourSet::HudOverlay),
-            UiTint {
-                color: [0.2, 0.4, 1.0],
-                opacity: 0.4
-            }
-        );
+        let hud = colours.tint_for(UiColourSet::HudOverlay);
+        assert_eq!(hud.srgb_bytes(), [51, 102, 255]);
+        assert_eq!(hud.opacity, 0.4);
         assert_eq!(
             colours.tint_for(UiColourSet::Pipboy),
             UiTint {
@@ -259,16 +254,33 @@ fPipboyEffectColorB=0.3
     }
 
     #[test]
-    fn the_hud_channels_are_whole_numbers_over_255() {
+    fn the_hud_channels_are_whole_display_bytes_stored_as_linear_light() {
         let colours = UiColours::from_ini(&hud_ini(
             "iHUDColorG=0
 ",
         ))
         .unwrap();
-        assert_eq!(
-            colours.tint_for(UiColourSet::HudOverlay).color,
-            [0.2, 0.0, 1.0]
-        );
+        let tint = colours.tint_for(UiColourSet::HudOverlay);
+        assert_eq!(tint.color[1], 0.0);
+        assert_eq!(tint.color[2], 1.0);
+        assert_eq!(tint.srgb_bytes(), [51, 0, 255]);
+        assert!(tint.color[0] < 51.0 / 255.0, "decoded, not divided by 255");
+    }
+
+    #[test]
+    fn the_hud_colour_of_the_ini_is_the_byte_that_opaque_art_shows() {
+        for value in [0_u8, 1, 2, 18, 21, 51, 75, 128, 200, 254, 255] {
+            let ini = hud_ini(&format!(
+                "iHUDColorR={value}
+iHUDColorG={value}
+iHUDColorB={value}
+"
+            ));
+            let hud = UiColours::from_ini(&ini)
+                .unwrap()
+                .tint_for(UiColourSet::HudOverlay);
+            assert_eq!(hud.srgb_bytes(), [value; 3], "{value}");
+        }
     }
 
     #[test]
