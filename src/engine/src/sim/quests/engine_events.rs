@@ -471,6 +471,44 @@ mod tests {
     }
 
     #[test]
+    fn a_take_all_raises_the_story_event_of_an_added_item_with_the_same_data() {
+        let [root, child] = quest_node(
+            "N1",
+            *b"AIPL",
+            Q2,
+            vec![
+                is_form(*b"F1", ITEM),
+                has_value(*b"V1", rules::acquire_type_of_pickup()),
+                has_value(*b"V2", 3),
+            ],
+        );
+        let mut sim = begun(vec![root, child]);
+
+        sim.record_inventory_event(InventoryEvent::TakenAll {
+            form_key: ITEM.to_owned(),
+            count: 3,
+        });
+
+        assert!(running(&sim, Q2));
+    }
+
+    #[test]
+    fn storing_in_a_container_raises_no_story_event() {
+        for code in [*b"AIPL", *b"REMP"] {
+            let [root, child] = quest_node("N1", code, Q2, vec![]);
+            let mut sim = begun(vec![root, child]);
+
+            sim.record_inventory_event(InventoryEvent::Stored {
+                form_key: ITEM.to_owned(),
+                count: 2,
+            });
+
+            assert!(!running(&sim, Q2), "{code:?} was raised by a store");
+            assert_eq!(sim.drain_inventory_events().len(), 1);
+        }
+    }
+
+    #[test]
     fn a_drop_raises_the_item_the_remove_type_and_the_count() {
         let [root, child] = quest_node(
             "N1",
