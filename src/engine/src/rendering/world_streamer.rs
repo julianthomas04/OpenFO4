@@ -8772,4 +8772,83 @@ mod tests {
 
         assert_eq!(reposed, plain);
     }
+
+    /// Where the sights of the placed Hunting Rifle `1D2C50` stand in Bethesda world units, from
+    /// the assembly and the REFR matrix the streamer uses.
+    #[test]
+    #[ignore = "needs a converted installation: set OPENFO4_INSTALL_DIR"]
+    fn the_placed_hunting_rifle_shows_its_sights_in_bethesda_world_units() {
+        use crate::assets::db::test_support::installed_database_path;
+        use crate::assets::types::weapon_assembly::assemble;
+        use crate::assets::types::weapon_model::read_connect_info;
+        use crate::assets::{AssetRootEnv, resolve_asset_root};
+
+        let db = DbClient::new(&installed_database_path()).unwrap();
+        let root = resolve_asset_root(
+            &AssetRootEnv::from_process(),
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")),
+        )
+        .unwrap();
+        let weapon = db.get_weapon_model("04F46A:Fallout4.esm").unwrap().unwrap();
+        let mods: HashMap<String, ModRow> = db
+            .get_mod_models(&weapon.default_mods)
+            .unwrap()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|row| (row.form_key, row.row))
+            .collect();
+        let base_model = weapon.model_path.as_deref().unwrap();
+        let assembly = assemble(
+            base_model,
+            Arc::new(read_connect_info(&root, base_model).unwrap()),
+            &weapon.default_mods,
+            |key| mods.get(key).cloned(),
+            |path| read_connect_info(&root, path).ok().map(Arc::new),
+        );
+
+        let mut object = PlacedObject::runtime(
+            "1D2C50:Fallout4.esm".to_owned(),
+            "04F46A:Fallout4.esm".to_owned(),
+            [-94129.5234375, 11610.43359375, 6065.98974609375],
+            0.0,
+            1,
+        );
+        object.rotation_x = 1.9569785594940186;
+        object.rotation_y = 0.4081871509552002;
+        object.rotation_z = 4.9825639724731445;
+        let world = refr_world(&object);
+        let at = |weapon_space: Mat4| {
+            bethesda_space::position_from_engine(
+                world.transform_point3(weapon_space.transform_point3(Vec3::ZERO)),
+            )
+        };
+        let point = |name: &str| {
+            assembly
+                .parts()
+                .find_map(|part| {
+                    part.connect
+                        .parents
+                        .iter()
+                        .find(|point| point.name.eq_ignore_ascii_case(name))
+                        .map(|point| part.part_to_weapon * point.node_world * point.local)
+                })
+                .unwrap_or_else(|| panic!("no point {name}"))
+        };
+        let front_sight = assembly
+            .mods
+            .iter()
+            .flat_map(|part| &part.moved_nodes)
+            .find(|node| node.name == "CFrontSight")
+            .unwrap()
+            .node_to_weapon;
+        let (receiver, rear_sight, muzzle) = (Mat4::IDENTITY, point("P-Scope"), point("P-Muzzle"));
+
+        let direction = (at(muzzle) - at(receiver)).normalize();
+        println!("front sight (CFrontSight) {}", at(front_sight));
+        println!("muzzle (P-Muzzle) {}", at(muzzle));
+        println!("rear sight (P-Scope) {}", at(rear_sight));
+        println!("receiver origin {}", at(receiver));
+        println!("barrel direction receiver->muzzle {direction}");
+        assert!((direction.length() - 1.0).abs() < 1e-5);
+    }
 }
