@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use super::allow_list::allowed_project;
 use super::model_index::{IndexError, ModelGraphIndex, model_key};
-use super::object_graph::ObjectGraph;
+use super::running::ObjectGraph;
 use crate::anim::behavior::{CompileError, CompiledBehavior, compile};
 use crate::anim::rig::AnimationRig;
 use crate::anim::subgraphs::{BehaviorFileError, BehaviorFiles};

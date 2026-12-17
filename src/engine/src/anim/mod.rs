@@ -27,6 +27,8 @@ mod real_install_furniture_activate;
 #[cfg(test)]
 mod real_install_movement_type;
 #[cfg(test)]
+mod real_install_object_graph;
+#[cfg(test)]
 mod real_install_self_animation;
 pub mod rig;
 pub mod sampler;

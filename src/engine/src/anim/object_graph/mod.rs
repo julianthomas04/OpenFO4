@@ -4,9 +4,9 @@
 pub mod allow_list;
 mod graphs;
 pub mod model_index;
-mod object_graph;
+mod running;
 #[cfg(test)]
 pub(crate) mod test_support;
 
 pub use graphs::{GraphLoadError, ObjectGraphs};
-pub use object_graph::{EventReply, IgnoredEvent, ObjectGraph, RigClips};
+pub use running::{EventReply, IgnoredEvent, ObjectGraph, RigClips};
