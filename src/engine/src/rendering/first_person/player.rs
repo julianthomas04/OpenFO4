@@ -296,9 +296,7 @@ impl FirstPersonPlayer {
                 other => tracing::trace!(target: ANIMATION_EVENT_TARGET, "{other:?}"),
             }
         }
-        for model in self.weapon.models() {
-            model.note_texture_demand(gpu.residency);
-        }
+        self.weapon.note_texture_demand(gpu.residency);
         let view = look
             .zip(sim.player_eye())
             .map(|((yaw, pitch), eye)| BodyView {
@@ -316,9 +314,12 @@ impl FirstPersonPlayer {
                 .pipboy
                 .show(characters, &shown.carrier)
                 .and_then(|()| match self.weapon.held_mut() {
-                    Some(held) => {
-                        held.show(characters, &shown.carrier, gpu.residency, gpu.texture_array)
-                    }
+                    Some(held) => held.show(
+                        characters,
+                        &shown.carrier,
+                        gpu.residency,
+                        gpu.texture_array.view_binding(),
+                    ),
                     None => Ok(()),
                 })
                 .map(|()| shown.camera)

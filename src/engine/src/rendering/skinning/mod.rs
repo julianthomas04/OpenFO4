@@ -23,7 +23,7 @@ use bind_layout::{SkinnedBindLayout, SkinnedFrameBuffers};
 use character::{CharacterId, CharacterInstance, CharacterKind};
 use cull::CullPlanes;
 pub use cull::CullViews;
-use gpu_mesh::GpuSkinnedPart;
+use gpu_mesh::{GpuSkinnedMesh, GpuSkinnedPart};
 pub use materials::MaterialOverride;
 use materials::{CharacterGpuContext, SurfaceKind};
 use rig::{CreatureDef, CreatureLoadError, CreatureRig, PropModel};
@@ -282,11 +282,13 @@ impl CharacterSystem {
     /// Characters are always at full detail: the streamer's demand sweep knows nothing of them.
     pub fn note_texture_demand(&self, residency: &mut TextureResidency) {
         for character in &self.characters {
-            for mesh in &character.rig().meshes {
-                for handle in mesh.texture_refs() {
-                    residency.note_demand(handle.slot, f32::INFINITY);
-                }
-            }
+            residency.note_full_detail(
+                character
+                    .rig()
+                    .meshes
+                    .iter()
+                    .flat_map(GpuSkinnedMesh::texture_refs),
+            );
         }
     }
 

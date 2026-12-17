@@ -70,7 +70,7 @@ use crate::rendering::texture_streaming::demand::{
 };
 use crate::rendering::texture_streaming::material::{MaterialSource, build_gpu_material};
 use crate::rendering::texture_streaming::read_failure::ReadFailure;
-use crate::rendering::texture_streaming::readiness::TextureReadiness;
+use crate::rendering::texture_streaming::readiness::{TextureReadiness, unready_textures, verdict};
 use crate::rendering::texture_streaming::role::{Admission, admit_texture};
 use crate::rendering::texture_streaming::{
     ResidencyPolicy, TextureResidency, residency, uv_density,
@@ -2619,7 +2619,7 @@ impl WorldStreamer {
             let array = &*targets.texture_array;
             let grass = &*targets.grass;
             self.staging.judge(|res, waited| {
-                staging::verdict(
+                verdict(
                     Self::cell_textures(res, grass)
                         .map(|handle| TextureReadiness::of_handle(residency, array, handle)),
                     waited,
@@ -2674,19 +2674,11 @@ impl WorldStreamer {
             .staging
             .get(ring, grid)
             .expect("an overdue cell is staged");
-        let waiting = Self::cell_textures(&cell.res, targets.grass)
-            .filter_map(|handle| {
-                match TextureReadiness::of_handle(targets.residency, targets.texture_array, handle)
-                {
-                    TextureReadiness::Ready => None,
-                    TextureReadiness::Unbound => Some(format!(
-                        "{} (loaded, not yet in the material bind group)",
-                        targets.residency.describe(handle)
-                    )),
-                    TextureReadiness::Loading => Some(targets.residency.describe(handle)),
-                }
-            })
-            .collect();
+        let waiting = unready_textures(
+            targets.residency,
+            targets.texture_array.view_binding(),
+            Self::cell_textures(&cell.res, targets.grass),
+        );
         BrokenAsset::TexturesOverdue {
             grid,
             lod: ring == Ring::Lod,

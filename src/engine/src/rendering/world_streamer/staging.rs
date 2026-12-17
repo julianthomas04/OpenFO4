@@ -10,53 +10,7 @@ use std::time::{Duration, Instant};
 use super::{CellResources, GpuPlacedLight, LightModelRef, NavMesh, ShadowLampSource};
 use crate::rendering::animated_objects::AnimatedRefr;
 use crate::rendering::ragdoll_objects::RagdollRefr;
-use crate::rendering::texture_streaming::readiness::TextureReadiness;
-
-/// How long a staged cell may wait for its textures before the load counts as hung.
-pub(super) const TEXTURE_READY_DEADLINE: Duration = Duration::from_secs(30);
-
-/// The longest step one update adds to a staged cell's wait, so a stall of the whole process
-/// (a debugger, a suspended window) is not taken for a hung texture.
-const MAX_WAIT_STEP: Duration = Duration::from_millis(250);
-
-/// What to do with a staged cell this update.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Verdict {
-    Promote,
-    /// Some texture is not ready yet. `only_unbound`: every one that is not is merely waiting
-    /// for the next bind group rebuild.
-    Wait {
-        only_unbound: bool,
-    },
-    /// Some texture is still not ready after `TEXTURE_READY_DEADLINE`.
-    Overdue,
-}
-
-pub(super) fn verdict(
-    textures: impl IntoIterator<Item = TextureReadiness>,
-    waited: Duration,
-) -> Verdict {
-    let mut ready = true;
-    let mut only_unbound = true;
-    for texture in textures {
-        match texture {
-            TextureReadiness::Ready => {}
-            TextureReadiness::Unbound => ready = false,
-            TextureReadiness::Loading => {
-                ready = false;
-                only_unbound = false;
-                break;
-            }
-        }
-    }
-    if ready {
-        Verdict::Promote
-    } else if waited >= TEXTURE_READY_DEADLINE {
-        Verdict::Overdue
-    } else {
-        Verdict::Wait { only_unbound }
-    }
-}
+use crate::rendering::texture_streaming::readiness::{Verdict, WaitClock};
 
 /// What a full cell hands over only once it is drawn: what lights, simulates or is walked on by
 /// the AI follows what the player sees.
@@ -98,7 +52,7 @@ pub(super) struct Staging {
     full: HashMap<(i32, i32), StagedCell>,
     lod: HashMap<(i32, i32), StagedCell>,
     next_sequence: u64,
-    last_update: Option<Instant>,
+    clock: WaitClock,
 }
 
 impl Staging {
@@ -188,11 +142,7 @@ impl Staging {
 
     /// Adds the time since the previous update to every staged cell's wait.
     pub(super) fn advance(&mut self, now: Instant) {
-        let step = self
-            .last_update
-            .map_or(Duration::ZERO, |last| now.saturating_duration_since(last))
-            .min(MAX_WAIT_STEP);
-        self.last_update = Some(now);
+        let step = self.clock.step(now);
         for cell in self.full.values_mut().chain(self.lod.values_mut()) {
             cell.waited += step;
         }
@@ -200,7 +150,7 @@ impl Staging {
 
     /// Forgets the previous update, for frames on which the streamer does not run (menus).
     pub(super) fn suspend(&mut self) {
-        self.last_update = None;
+        self.clock.suspend();
     }
 
     /// The verdict on every staged cell, with the ready ones oldest first. `verdict_of` judges
@@ -243,67 +193,10 @@ pub(super) struct Judgement {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::rendering::texture_streaming::readiness::{
+        MAX_WAIT_STEP, TEXTURE_READY_DEADLINE, TextureReadiness, verdict,
+    };
     use TextureReadiness::{Loading, Ready, Unbound};
-
-    #[test]
-    fn a_cell_without_textures_is_promoted_at_once() {
-        assert_eq!(verdict([], Duration::ZERO), Verdict::Promote);
-    }
-
-    #[test]
-    fn a_cell_is_promoted_only_when_every_texture_is_ready() {
-        assert_eq!(verdict([Ready, Ready], Duration::ZERO), Verdict::Promote);
-        assert_eq!(
-            verdict([Ready, Loading], Duration::ZERO),
-            Verdict::Wait {
-                only_unbound: false
-            }
-        );
-    }
-
-    #[test]
-    fn a_cell_waiting_only_for_the_bind_group_says_so() {
-        assert_eq!(
-            verdict([Ready, Unbound], Duration::ZERO),
-            Verdict::Wait { only_unbound: true }
-        );
-        assert_eq!(
-            verdict([Unbound, Loading], Duration::ZERO),
-            Verdict::Wait {
-                only_unbound: false
-            }
-        );
-    }
-
-    #[test]
-    fn the_verdict_stops_reading_at_the_first_loading_texture() {
-        let textures = [Ready, Loading]
-            .into_iter()
-            .chain(std::iter::from_fn(|| panic!("read past a loading texture")));
-        assert_eq!(
-            verdict(textures, Duration::ZERO),
-            Verdict::Wait {
-                only_unbound: false
-            }
-        );
-    }
-
-    #[test]
-    fn a_cell_still_waiting_at_the_deadline_is_overdue() {
-        let just_before = TEXTURE_READY_DEADLINE.saturating_sub(Duration::from_millis(1));
-        assert_eq!(
-            verdict([Loading], just_before),
-            Verdict::Wait {
-                only_unbound: false
-            }
-        );
-        assert_eq!(verdict([Loading], TEXTURE_READY_DEADLINE), Verdict::Overdue);
-        assert_eq!(
-            verdict([Ready], TEXTURE_READY_DEADLINE),
-            Verdict::Promote,
-            "a cell that became ready in time is not overdue"
-        );
-    }
 
     #[test]
     fn a_staged_cell_can_be_changed_in_place() {

@@ -2,15 +2,22 @@
 //! its model on the current body and whether the animation has it drawn.
 
 use super::weapon::HeldWeapon;
+use crate::rendering::texture_streaming::residency::TextureResidency;
 
-/// A weapon model that can be taken out of sight without being unloaded.
+/// A weapon model that can be taken out of sight without being unloaded and that asks for its
+/// textures.
 pub trait Holdable {
     fn set_hidden(&mut self, hidden: bool);
+    fn note_texture_demand(&self, residency: &mut TextureResidency);
 }
 
 impl Holdable for HeldWeapon {
     fn set_hidden(&mut self, hidden: bool) {
         Self::set_hidden(self, hidden);
+    }
+
+    fn note_texture_demand(&self, residency: &mut TextureResidency) {
+        Self::note_texture_demand(self, residency);
     }
 }
 
@@ -75,9 +82,16 @@ impl<W: Holdable> CarriedWeapon<W> {
         self.held.as_mut()
     }
 
-    /// Every model that is loaded: the one in the hand and the one waiting for the old weapon's
-    /// holster, whose textures should already be loading by the time it takes the hand.
-    pub fn models(&self) -> impl Iterator<Item = &W> {
+    /// Asks for the textures of every loaded model: the one in the hand and the one waiting for
+    /// the old weapon's holster, whose textures should already be loading by the time it takes
+    /// the hand.
+    pub fn note_texture_demand(&self, residency: &mut TextureResidency) {
+        for model in self.models() {
+            model.note_texture_demand(residency);
+        }
+    }
+
+    fn models(&self) -> impl Iterator<Item = &W> {
         self.held
             .iter()
             .chain(self.pending.as_ref().and_then(Handover::model))
@@ -146,6 +160,9 @@ impl<W: Holdable> CarriedWeapon<W> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::rendering::gpu_driven::TextureHandle;
+    use crate::rendering::texture_streaming::ResidencyPolicy;
+    use crate::rendering::texture_streaming::demand::FULL_DETAIL;
 
     #[derive(Debug, PartialEq)]
     struct Model {
@@ -157,6 +174,35 @@ mod tests {
         fn set_hidden(&mut self, hidden: bool) {
             self.hidden = hidden;
         }
+
+        fn note_texture_demand(&self, residency: &mut TextureResidency) {
+            residency.note_full_detail([texture_of(self.name)]);
+        }
+    }
+
+    const NAMES: [&str; 3] = ["pistol", "rifle", "shotgun"];
+
+    fn texture_of(name: &str) -> TextureHandle {
+        let slot = NAMES.iter().position(|known| *known == name).unwrap();
+        TextureHandle {
+            slot: u32::try_from(slot).unwrap(),
+            generation: 1,
+        }
+    }
+
+    fn demanded_names(carried: &CarriedWeapon<Model>) -> Vec<&'static str> {
+        let mut residency = TextureResidency::new(
+            ResidencyPolicy {
+                global_skip: 0,
+                max_anisotropy: 16,
+            },
+            "no-such-asset-root",
+        );
+        carried.note_texture_demand(&mut residency);
+        NAMES
+            .into_iter()
+            .filter(|name| residency.sweep_demand(texture_of(name).slot) == FULL_DETAIL)
+            .collect()
     }
 
     #[allow(
@@ -176,10 +222,6 @@ mod tests {
 
     fn names(models: &[Model]) -> Vec<&'static str> {
         models.iter().map(|model| model.name).collect()
-    }
-
-    fn names_of(carried: &CarriedWeapon<Model>) -> Vec<&'static str> {
-        carried.models().map(|model| model.name).collect()
     }
 
     fn in_hand(carried: &mut CarriedWeapon<Model>) -> Option<(&'static str, bool)> {
@@ -306,35 +348,35 @@ mod tests {
     }
 
     #[test]
-    fn the_loaded_models_are_the_one_in_the_hand_and_the_one_waiting_for_the_holster() {
+    fn demand_covers_the_model_in_the_hand_and_the_one_waiting_for_the_holster() {
         let mut carried = CarriedWeapon::default();
-        assert_eq!(carried.models().count(), 0);
+        assert_eq!(demanded_names(&carried), Vec::<&str>::new());
 
         let _ = carried.change_to(Some("pistol".into()), Some(model("pistol")));
-        assert_eq!(names_of(&carried), ["pistol"]);
+        assert_eq!(demanded_names(&carried), ["pistol"]);
 
         let _ = carried.set_drawn(true);
         let _ = carried.change_to(Some("rifle".into()), Some(model("rifle")));
-        assert_eq!(names_of(&carried), ["pistol", "rifle"]);
+        assert_eq!(demanded_names(&carried), ["pistol", "rifle"]);
 
         let _ = carried.change_to(Some("shotgun".into()), Some(model("shotgun")));
         assert_eq!(
-            names_of(&carried),
+            demanded_names(&carried),
             ["pistol", "shotgun"],
             "a second change drops the model that never came into the hand"
         );
 
         let _ = carried.set_drawn(false);
-        assert_eq!(names_of(&carried), ["shotgun"]);
+        assert_eq!(demanded_names(&carried), ["shotgun"]);
     }
 
     #[test]
-    fn no_model_is_loaded_while_the_one_waiting_for_the_holster_has_none() {
+    fn a_handover_without_a_model_asks_for_no_textures() {
         let mut carried = drawn_pistol();
         let _ = carried.change_to(None, None);
-        assert_eq!(names_of(&carried), ["pistol"]);
+        assert_eq!(demanded_names(&carried), ["pistol"]);
         let _ = carried.set_drawn(false);
-        assert_eq!(carried.models().count(), 0);
+        assert_eq!(demanded_names(&carried), Vec::<&str>::new());
     }
 
     #[test]

@@ -3,6 +3,7 @@
 pub mod attachment;
 pub mod body;
 mod carried;
+mod held_textures;
 pub mod outfit;
 pub mod player;
 #[cfg(test)]

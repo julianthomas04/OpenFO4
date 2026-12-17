@@ -578,10 +578,10 @@ impl TextureArray {
         self.binding.mark_bound();
     }
 
-    /// Whether the material bind group samples the view now in `slot`: one put in since the
-    /// last rebuild is not drawn yet.
-    pub fn view_bound(&self, slot: u32) -> bool {
-        self.binding.is_bound(slot)
+    /// Which views the material bind group samples: one put in since the last rebuild is not
+    /// drawn yet.
+    pub fn view_binding(&self) -> &ViewBinding {
+        &self.binding
     }
 
     /// Whether some slot holds a view the material bind group does not sample yet.
