@@ -1082,10 +1082,10 @@ fn every_installed_script_runs_its_events_without_panicking() {
     assert!(report.panics.is_empty(), "panics in {:?}", report.panics);
     assert_errors_within(
         &report,
-        14_792,
-        1_252,
+        14_789,
+        1_251,
         &[
-            (NONE_CALL, 10_872),
+            (NONE_CALL, 10_869),
             (NONE_ARRAY, 1_518),
             (NONE_PROPERTY, 687),
             (NO_FUNCTION, 240),
