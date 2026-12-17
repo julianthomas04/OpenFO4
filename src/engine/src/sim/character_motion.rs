@@ -728,6 +728,93 @@ mod tests {
         );
     }
 
+    /// Capsules with a centre off the body position and an axis off the horizontal, one of them
+    /// the Eyebot's bumper (12 degrees off z), whose placement the yaw sign and the lowest point
+    /// can each be told from.
+    fn off_centre_shapes() -> [CharacterShape; 2] {
+        let tilt = 12.0_f32.to_radians();
+        let axis = Vec3::new(0.0, tilt.sin(), tilt.cos());
+        let eyebot_half = axis * 0.534;
+        let eyebot_centre = Vec3::new(0.0, -0.342, -1.062);
+        [
+            CharacterShape::oriented(
+                eyebot_centre - eyebot_half,
+                eyebot_centre + eyebot_half,
+                3.004,
+            ),
+            CharacterShape::oriented(Vec3::new(0.0, 2.0, -3.0), Vec3::new(0.0, 3.5, 11.0), 2.5),
+        ]
+    }
+
+    const YAW_SWEEP: [f32; 8] = [0.0, 0.6, 1.5, 2.4, 3.2, 4.0, 5.0, -1.1];
+
+    #[test]
+    fn a_wall_stops_an_off_centre_capsule_by_its_reach_towards_the_wall_at_every_yaw() {
+        let wall = world_with_block(100.0);
+        for shape in off_centre_shapes() {
+            for yaw in YAW_SWEEP {
+                let mut motion = CharacterMotion::new(shape, limits());
+                motion.face(yaw);
+                let reach_to_the_wall = shape
+                    .segment()
+                    .iter()
+                    .map(|end| end.x * yaw.cos() + end.z * yaw.sin())
+                    .fold(f32::MIN, f32::max)
+                    + shape.radius();
+                let end = walk_at_the_face(&motion, &wall);
+                assert!(
+                    (end.x - (FACE_X - reach_to_the_wall)).abs() < 0.3,
+                    "{shape:?} at yaw {yaw} ended at x = {}, expected {}",
+                    end.x,
+                    FACE_X - reach_to_the_wall
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn an_off_centre_capsule_stands_on_the_ground_it_is_over_at_every_yaw() {
+        let physics = world_with_block(1.0);
+        for shape in off_centre_shapes() {
+            for yaw in YAW_SWEEP {
+                let mut motion = CharacterMotion::new(shape, limits());
+                motion.face(yaw);
+                let floating = Vec3::new(FACE_X - 50.0, 0.03 + motion.origin_above_feet(), Z);
+                let resting = motion.resting_on(&physics, floating, None, 9.0);
+                assert!(
+                    resting.footing_height.abs() < 0.01
+                        && (resting.float_above_rest - 0.03).abs() < 0.01,
+                    "{shape:?} at yaw {yaw}: {resting:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_soles_below_a_tilted_capsule_are_the_ground_it_rests_on() {
+        let physics = world_with_block(1.0);
+        for shape in off_centre_shapes() {
+            let motion = CharacterMotion::new(shape, limits());
+            let mut pos = Vec3::new(FACE_X - 50.0, 6.0, Z);
+            for _ in 0..120 {
+                let movement = motion.move_within_step_limit(
+                    &physics,
+                    pos,
+                    Vec3::new(0.0, -0.5, 0.0),
+                    FIXED_DT,
+                    false,
+                    0.0,
+                );
+                pos += movement.translation;
+            }
+            assert!(
+                motion.soles_below(pos).y.abs() < 0.2,
+                "{shape:?} came to rest with its soles at {}",
+                motion.soles_below(pos).y
+            );
+        }
+    }
+
     #[test]
     fn the_ground_glues_a_capsule_within_the_stick_reach_and_lets_it_fall_beyond() {
         let physics = world_with_block(1.0);

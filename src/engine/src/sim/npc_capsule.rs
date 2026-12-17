@@ -285,6 +285,39 @@ mod tests {
     }
 
     #[test]
+    fn a_capsule_tilted_off_the_z_axis_keeps_the_side_its_higher_end_is_on() {
+        let eyebot = capsule(
+            "CharacterBumper",
+            "[0.0, -0.342, -1.062]",
+            "[0.6285883, 0.0, 0.0, 0.7777382]",
+            3.004,
+            7.077,
+        );
+        let half = 7.077 / 2.0 - 3.004;
+        let tilt = std::f32::consts::FRAC_PI_2 - 2.0 * 0.6285883_f32.atan2(0.7777382);
+        let reach = Vec3::new(0.0, tilt.sin(), tilt.cos()) * half;
+        let centre = Vec3::new(0.0, -0.342, -1.062);
+        assert_segment(
+            read(&[eyebot]).unwrap().shape,
+            [centre - reach, centre + reach],
+        );
+    }
+
+    #[test]
+    fn a_convex_hull_on_the_controller_node_does_not_hide_its_capsule() {
+        let hull = r#"{"type": "convex", "node": "CharacterController", "layer": 30, "vertices": [[0,0,0],[1,0,0],[0,1,0],[0,0,1]], "convex_radius": 0.07}"#;
+        let controller = capsule("CharacterController", "[0, 8, 1.6]", UPRIGHT, 5.1, 15.7);
+        for shapes in [
+            [hull.to_owned(), controller.clone()],
+            [controller, hull.to_owned()],
+        ] {
+            let walking = read(&shapes).unwrap();
+            assert_eq!(walking.node, WalkingNode::CharacterController);
+            assert_eq!(walking.shape.radius(), 5.1);
+        }
+    }
+
+    #[test]
     fn a_name_that_repeats_gives_its_first_capsule() {
         let first = capsule("CharacterController", "[0, 30, 0]", UPRIGHT, 15.0, 90.0);
         let second = capsule("CharacterController", "[0, 40, 0]", UPRIGHT, 16.0, 80.0);

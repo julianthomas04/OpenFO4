@@ -323,8 +323,9 @@ mod tests {
     use crate::sim::physics::test_support::ground_batch;
     use crate::sim::player::{PLAYER_SHAPE, WALKING_LIMITS};
     use crate::sim::player_movement::PlayerMovement;
-    use crate::sim::test_world::{flat_world, prop_box, tick, world_in, world_with};
-    use crate::sim::{EyeHeights, SimWorld, WorldClock};
+    use crate::sim::test_world::{flat_world, prop_box, prop_entity, tick, world_in, world_with};
+    use crate::sim::{EyeHeights, KinematicPose, SimWorld, WorldClock};
+    use glam::Quat;
 
     const A: NpcBodyId = NpcBodyId(7);
     const B: NpcBodyId = NpcBodyId(8);
@@ -630,6 +631,72 @@ mod tests {
             !body.grounded && body.feet.y < ground - 1.0,
             "it did not fall with the ground gone: {body:?}"
         );
+    }
+
+    #[test]
+    fn a_sleeping_body_wakes_when_the_platform_it_stands_on_is_moved_away() {
+        let mut platform = prop_box(
+            "meshes\\platform.glb",
+            Vec3::new(200.0, 5.0, -100.0),
+            Vec3::new(30.0, 5.0, 30.0),
+        );
+        platform.shape.joint = Some(0);
+        let mut sim = world_with(&[platform]);
+        spawn(&mut sim, A, Vec3::new(200.0, 10.0, -100.0), PLAYER_SHAPE);
+        tick(&mut sim, TICKS_TO_SLEEP);
+        assert_eq!(sim.npc_awake_count(), 0);
+        assert!((sim.npc_body_state(A).unwrap().feet.y - 10.0).abs() < 0.1);
+
+        sim.set_kinematic_poses(&[KinematicPose {
+            entity: prop_entity(0),
+            joint: 0,
+            translation: Vec3::new(200.0, -105.0, -100.0),
+            rotation: Quat::IDENTITY,
+        }]);
+        tick(&mut sim, 60);
+        let body = sim.npc_body_state(A).unwrap();
+        assert!(body.grounded && body.feet.y.abs() < 0.1, "{body:?}");
+    }
+
+    #[test]
+    fn a_sleeping_body_wakes_when_its_cell_is_unloaded_and_stays_put_until_it_returns() {
+        let mut sim = sleeping_world();
+        let asleep_at = sim.npc_body_state(A).unwrap();
+        sim.apply(SimCommand::RemoveCellColliders { grid: (0, 0) });
+        tick(&mut sim, 60);
+        assert_eq!(sim.npc_awake_count(), 1);
+        assert_eq!(sim.npc_body_state(A).unwrap().feet, asleep_at.feet);
+    }
+
+    #[test]
+    fn a_body_ordered_to_walk_never_sleeps_however_slowly() {
+        let mut sim = flat_world();
+        spawn(&mut sim, A, Vec3::new(100.0, 0.0, -100.0), PLAYER_SHAPE);
+        sim.set_npc_order(A, walk_east(SLEEP_MOTION_EPSILON));
+        tick(&mut sim, TICKS_TO_SLEEP * 2);
+        assert_eq!(sim.npc_awake_count(), 1);
+    }
+
+    #[test]
+    fn a_body_falling_onto_the_ground_is_not_asleep_before_it_stands_on_it() {
+        let mut sim = world_in(CellColliderBatch::default(), &[]);
+        spawn(&mut sim, A, Vec3::new(200.0, 40.0, -100.0), PLAYER_SHAPE);
+        tick(&mut sim, 5);
+        sim.apply(SimCommand::AddCellColliders {
+            grid: (0, 0),
+            batch: Arc::new(ground_batch()),
+            baked: None,
+        });
+        let mut asleep_while_airborne = false;
+        for _ in 0..TICKS_TO_SLEEP * 4 {
+            tick(&mut sim, 1);
+            let body = sim.npc_body_state(A).unwrap();
+            asleep_while_airborne |= sim.npc_awake_count() == 0 && !body.grounded;
+        }
+        assert!(!asleep_while_airborne);
+        let body = sim.npc_body_state(A).unwrap();
+        assert!(body.grounded && body.feet.y.abs() < 0.1, "{body:?}");
+        assert_eq!(sim.npc_awake_count(), 0, "it never came to rest");
     }
 
     #[test]
