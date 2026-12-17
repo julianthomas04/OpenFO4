@@ -1,51 +1,11 @@
-//! The shaded background a HUD component draws behind its content: the game renders it with a
-//! native shader the movie only names (`ShadedBackgroundMethod` "Shader", type "normal"), so the
-//! engine draws one flat translucent rectangle in the colour and alpha the original was measured
-//! to produce.
+//! The look of the shaded background a HUD component draws behind its content (declared in the
+//! movie, see [`BackdropSpec`]): one flat translucent rectangle in the colour and alpha the
+//! original was measured to produce.
 
 use super::quad::{PxRect, QuadBuilder};
+use crate::rendering::scaleform::shaded_background::BackdropSpec;
 use crate::rendering::srgb::srgb_unit_to_linear;
 use crate::rendering::ui_colour::UiTint;
-use crate::ui_layout::{LiteralKey, UiLayout, UiLayoutError, key_check_fields};
-
-const SHADER_METHOD: &str = "Shader";
-const NORMAL_TYPE: &str = "normal";
-
-pub(crate) struct BackdropKeys {
-    pub(crate) shows: LiteralKey,
-    pub(crate) method: LiteralKey,
-    pub(crate) kind: LiteralKey,
-}
-
-key_check_fields!(BackdropKeys {
-    shows,
-    method,
-    kind
-});
-
-/// The backdrop keys of the component whose setting literals start with `$prefix`.
-macro_rules! backdrop_keys {
-    ($movie:expr, $prefix:expr) => {
-        $crate::rendering::hud::backdrop::BackdropKeys {
-            shows: $crate::ui_layout::LiteralKey::flags(
-                $movie,
-                concat!($prefix, ".bUseShadedBackground="),
-                1,
-            ),
-            method: $crate::ui_layout::LiteralKey::texts(
-                $movie,
-                concat!($prefix, ".ShadedBackgroundMethod="),
-                1,
-            ),
-            kind: $crate::ui_layout::LiteralKey::texts(
-                $movie,
-                concat!($prefix, ".ShadedBackgroundType="),
-                1,
-            ),
-        }
-    };
-}
-pub(crate) use backdrop_keys;
 
 /// What the backdrop looks like: not in the movie, measured in the original.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -56,33 +16,7 @@ pub(super) struct BackdropLook {
     pub alpha: f32,
 }
 
-/// A component's backdrop: the one kind the HUD draws, so nothing to hold.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct BackdropSpec;
-
 impl BackdropSpec {
-    /// `None` when the component draws no backdrop; an error naming the literal when the method or
-    /// the type is not the one the HUD draws.
-    pub(crate) fn resolve(
-        layout: &UiLayout,
-        keys: &BackdropKeys,
-    ) -> Result<Option<Self>, UiLayoutError> {
-        if !layout.lit_flag(&keys.shows, 0)? {
-            return Ok(None);
-        }
-        for (key, drawn) in [(&keys.method, SHADER_METHOD), (&keys.kind, NORMAL_TYPE)] {
-            let value = layout.lit_string(key, 0)?;
-            if value != drawn {
-                return Err(UiLayoutError::unresolved(
-                    key.movie,
-                    key.path,
-                    format!("the shaded background '{value}' is not the '{drawn}' the HUD draws"),
-                ));
-            }
-        }
-        Ok(Some(Self))
-    }
-
     /// One flat rectangle over `frame`: the look's factor times the HUD colour's bytes, decoded
     /// to linear light and not tinted again, so it reaches the screen as those display values;
     /// its alpha times `alpha`.
@@ -104,49 +38,6 @@ impl BackdropSpec {
 mod tests {
     use super::*;
     use crate::rendering::hud::quad::{UNTINTED, recorded_rects};
-    use crate::ui_layout::test_support::{literal, synthesized_layout};
-    use serde_json::json;
-
-    const PREFIX: &str = "Fixture.setProp#Comp";
-
-    fn keys() -> BackdropKeys {
-        backdrop_keys!("Fixture", "Fixture.setProp#Comp")
-    }
-
-    fn layout_of(shows: bool, method: &str, kind: &str) -> UiLayout {
-        let overlay = json!({"literals": {
-            format!("{PREFIX}.bUseShadedBackground="): literal(&json!(shows)),
-            format!("{PREFIX}.ShadedBackgroundMethod="): literal(&json!(method)),
-            format!("{PREFIX}.ShadedBackgroundType="): literal(&json!(kind)),
-        }});
-        synthesized_layout(&[&keys()], &[("Fixture", overlay)])
-    }
-
-    #[test]
-    fn a_component_without_a_shaded_background_has_none() {
-        let layout = layout_of(false, "Shader", "normal");
-        assert_eq!(BackdropSpec::resolve(&layout, &keys()).unwrap(), None);
-    }
-
-    #[test]
-    fn the_shader_method_of_the_normal_type_is_the_one_the_hud_draws() {
-        let layout = layout_of(true, "Shader", "normal");
-        assert_eq!(
-            BackdropSpec::resolve(&layout, &keys()).unwrap(),
-            Some(BackdropSpec)
-        );
-    }
-
-    #[test]
-    fn another_method_or_type_is_refused_naming_its_literal() {
-        let method = BackdropSpec::resolve(&layout_of(true, "Blur", "normal"), &keys());
-        let message = method.unwrap_err().to_string();
-        assert!(message.contains("ShadedBackgroundMethod"), "{message}");
-        assert!(message.contains("Blur"), "{message}");
-        let kind = BackdropSpec::resolve(&layout_of(true, "Shader", "inverted"), &keys());
-        let message = kind.unwrap_err().to_string();
-        assert!(message.contains("ShadedBackgroundType"), "{message}");
-    }
 
     #[test]
     fn the_rectangle_is_the_hud_colour_times_the_factor_with_the_alpha_scaled() {

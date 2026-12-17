@@ -55,7 +55,6 @@
 
 use std::sync::Arc;
 
-use super::backdrop::{BackdropKeys, BackdropSpec, backdrop_keys};
 use super::bracket::{BracketKeys, BracketSpec, bracket_keys};
 use super::fade::{Fade, FadeTiming};
 use super::field_text::{ScreenMap, TextExtent, TextItem};
@@ -67,6 +66,7 @@ use super::quad::{PxRect, QuadBuilder};
 use super::shape::{StageBox, StageRect, outline_boxes};
 use super::text_face::{TextFace, TextShadow};
 use super::warning::{WARNING_RGB, warning_linear};
+use crate::rendering::scaleform::shaded_background::{BackdropKeys, BackdropSpec, backdrop_keys};
 use crate::rendering::ui_colour::UiTint;
 use crate::sim::quick_loot::QuickLootSnapshot;
 use crate::ui_layout::button_hint::ButtonHintKeys;

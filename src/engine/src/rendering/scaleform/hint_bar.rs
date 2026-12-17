@@ -16,9 +16,10 @@ use egui::{Color32, Painter, Pos2, Rect, Vec2};
 
 use super::paint::{faded, fill, panel_fill};
 use super::scaleform_text::{FieldSpec, FieldStyle, TextAutoSize, natural_width, paint_field};
+use super::shaded_background::{BackdropKeys, BackdropSpec, backdrop_keys};
 use super::shapes::{Bracket, Shade, alpha_at_frame, rect_of};
 use crate::rendering::game_settings::SafeZone;
-use crate::rendering::hud::backdrop::{BackdropKeys, BackdropSpec, backdrop_keys};
+
 use crate::ui_layout::button_hint::{
     ButtonHintKeys, ButtonHintRules, HintBounds, HintRowPlacement,
 };
@@ -38,7 +39,7 @@ struct HintBarKeys {
     left_bracket: ShapeKey,
     right_bracket: ShapeKey,
     hint: ButtonHintKeys,
-    backdrop: BackdropKeys,
+    shaded_background: BackdropKeys,
     flash: PlacementKey,
     holder_symbol: SymbolTimelineKey,
     flash_loop: LiteralKey,
@@ -60,7 +61,7 @@ static KEYS: HintBarKeys = HintBarKeys {
         "[Shared.AS3.BSButtonHintBar]/ButtonBracket_Right_mc/@1",
     ),
     hint: ButtonHintKeys::of(MOVIE),
-    backdrop: backdrop_keys!(
+    shaded_background: backdrop_keys!(
         MOVIE,
         "ButtonBarMenu_fla.ButtonBarHolder_1.__setProp_ButtonHintBar_mc_ButtonBarHolder_Layer1_0#ButtonHintBar_mc"
     ),
@@ -83,7 +84,7 @@ key_check_fields!(HintBarKeys {
     left_bracket,
     right_bracket,
     hint,
-    backdrop,
+    shaded_background,
     flash,
     holder_symbol,
     flash_loop,
@@ -236,7 +237,8 @@ impl ScreenFit {
 pub struct MoviePlacement {
     /// The bar clip's registration point in the movie.
     pub origin: Pos2,
-    /// The shaded background behind the brackets and the hints.
+    /// The menu's own backdrop behind the brackets and the hints, drawn whatever the bar's
+    /// document declares.
     pub backdrop: Shade,
 }
 
@@ -343,7 +345,10 @@ impl HintBarLayout {
             right_bracket: Bracket::resolve(layout, &KEYS.right_bracket, false)?,
             key_field,
             hint,
-            shaded_background: BackdropSpec::resolve(layout, &KEYS.backdrop)?,
+            shaded_background: BackdropSpec::resolve_when_declared(
+                layout,
+                &KEYS.shaded_background,
+            )?,
             row_extent: row_extent(&key_field.geometry, &label.geometry),
             label,
             flash_alphas: flash_alphas(layout)?,
@@ -403,8 +408,9 @@ impl HintBarLayout {
     }
 
     /// Paints `hints` as the button bar menu shows them, centred at the bottom of the screen's
-    /// safe rectangle, in a painter whose coordinates are the fit's movie units. `seconds`
-    /// drives the flashing.
+    /// safe rectangle, in a painter whose coordinates are the fit's movie units, over the shaded
+    /// background the bar's document declares (none when it declares none). `seconds` drives the
+    /// flashing.
     #[allow(
         clippy::too_many_arguments,
         reason = "one call per frame from each menu"
@@ -432,7 +438,8 @@ impl HintBarLayout {
     }
 
     /// Paints `hints` in the menu's own movie, on a painter whose coordinates are the movie's:
-    /// the bar sits at `placement.origin` over a shaded background.
+    /// the bar sits at `placement.origin` over the menu's own `placement.backdrop`, not over the
+    /// shaded background of the bar's document.
     pub fn paint_in_movie(
         &self,
         painter: &Painter,
@@ -462,7 +469,7 @@ impl HintBarLayout {
         painter: &Painter,
         layout: &UiLayout,
         bar: Pos2,
-        backdrop: Option<Color32>,
+        shade: Option<Color32>,
         tint: Color32,
         hints: &[ButtonHint],
         seconds: f64,
@@ -482,7 +489,7 @@ impl HintBarLayout {
         };
         let left_origin = Pos2::new(left - self.left_bracket.bounds().width(), bar.y);
         let right_origin = Pos2::new(right, bar.y);
-        if let Some(backdrop) = backdrop {
+        if let Some(shade) = shade {
             let hints_box = Rect::from_min_max(
                 Pos2::new(left, bar.y + self.row_extent[0]),
                 Pos2::new(right, bar.y + self.row_extent[1]),
@@ -494,7 +501,7 @@ impl HintBarLayout {
                         .bounds()
                         .translate(right_origin.to_vec2()),
                 );
-            fill(painter, shaded, backdrop);
+            fill(painter, shaded, shade);
         }
         self.left_bracket.paint(painter, tint, left_origin);
         self.right_bracket.paint(painter, tint, right_origin);
@@ -552,9 +559,9 @@ pub(crate) fn shaded_background_literals(shaded: bool) -> serde_json::Value {
     use serde_json::json;
 
     json!({"literals": {
-        KEYS.backdrop.shows.path: literal(&json!(shaded)),
-        KEYS.backdrop.method.path: literal(&json!("Shader")),
-        KEYS.backdrop.kind.path: literal(&json!("normal")),
+        KEYS.shaded_background.shows.path: literal(&json!(shaded)),
+        KEYS.shaded_background.method.path: literal(&json!("Shader")),
+        KEYS.shaded_background.kind.path: literal(&json!("normal")),
     }})
 }
 
@@ -637,7 +644,7 @@ mod tests {
         (HintBarLayout::resolve(&layout).unwrap(), layout)
     }
 
-    fn the_rects_painted_for(shaded: bool, hints: &[ButtonHint]) -> (HintBarLayout, Vec<Rect>) {
+    fn shapes_painted_for(shaded: bool, hints: &[ButtonHint]) -> (HintBarLayout, Vec<egui::Shape>) {
         let (bar, layout) = bar(shaded);
         let ctx = egui::Context::default();
         let defaults = egui::FontDefinitions::default();
@@ -665,15 +672,41 @@ mod tests {
         };
         paint(&ctx);
         let output = paint(&ctx);
-        let rects = output
+        let shapes = output
             .shapes
+            .into_iter()
+            .map(|clipped| clipped.shape)
+            .collect();
+        (bar, shapes)
+    }
+
+    fn is_shade(shape: &egui::Shape) -> bool {
+        matches!(shape, egui::Shape::Rect(rect) if rect.fill == panel_fill(TINT))
+    }
+
+    fn the_rects_painted_for(shaded: bool, hints: &[ButtonHint]) -> (HintBarLayout, Vec<Rect>) {
+        let (bar, shapes) = shapes_painted_for(shaded, hints);
+        let rects = shapes
             .iter()
-            .filter_map(|clipped| match &clipped.shape {
-                egui::Shape::Rect(rect) if rect.fill == panel_fill(TINT) => Some(rect.rect),
-                _ => None,
-            })
+            .filter(|shape| is_shade(shape))
+            .map(egui::Shape::visual_bounding_rect)
             .collect();
         (bar, rects)
+    }
+
+    #[test]
+    fn the_shade_is_drawn_before_the_brackets_and_the_hint_text() {
+        let (_, shapes) = shapes_painted_for(true, &hints());
+        let shade = shapes.iter().position(is_shade).expect("a shade");
+        assert_eq!(shapes.iter().filter(|shape| is_shade(shape)).count(), 1);
+        assert_eq!(shade, 0, "something is drawn under the shade: {shapes:?}");
+        assert!(
+            shapes.len() > 1
+                && shapes
+                    .iter()
+                    .any(|shape| matches!(shape, egui::Shape::Text(_))),
+            "the brackets and the text follow the shade"
+        );
     }
 
     fn hints() -> [ButtonHint; 2] {
