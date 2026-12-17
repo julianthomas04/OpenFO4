@@ -11,6 +11,7 @@ mod auto_activate;
 mod auto_anim;
 mod auto_character;
 pub mod boot;
+mod boot_layout_keys;
 pub mod broken_asset;
 pub mod camera;
 #[cfg(test)]
@@ -2087,15 +2088,7 @@ impl State {
         let ui_layout = std::sync::Arc::new(crate::ui_layout::UiLayout::open(Path::new(
             &layout::ui_layout_dir(asset_server.asset_location()),
         ))?);
-        ui_layout.validate(&[
-            &pipboy::LAYOUT_KEYS,
-            &hud::LAYOUT_KEYS,
-            &menu::LAYOUT_KEYS,
-            &container_menu::LAYOUT_KEYS,
-            &scaleform::cursor::LAYOUT_KEYS,
-            &scaleform::vignette::LAYOUT_KEYS,
-            &quick_loot_input::TRANSFER_KEYS,
-        ])?;
+        ui_layout.validate(&boot_layout_keys::boot_key_checks())?;
         let transfer_keys = quick_loot_input::transfer_key_codes(&ui_layout)?;
         let mut hud = hud::HudRenderer::new(
             &device,
