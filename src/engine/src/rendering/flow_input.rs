@@ -7,6 +7,7 @@ use winit::keyboard::KeyCode;
 use super::grab_input::SpinButton;
 use super::load_transition::routed_art_key;
 use super::pipboy_key::{self, PipboyKeyInput};
+use super::mouse_capture::MouseOwner;
 use super::quick_loot_input;
 use super::stream_settle::{self, ColliderSettle, StreamReport};
 use super::{ResolvedTarget, State};
@@ -110,9 +111,8 @@ impl State {
         self.flow.developer_window_visible() && !self.loading_screen_preview_open()
     }
 
-    /// Whether gameplay owns the mouse: the cursor is hidden and confined to the window.
-    pub fn mouse_captured(&self) -> bool {
-        self.mouse_capture.is_locked()
+    pub fn mouse_owner(&self) -> MouseOwner {
+        self.mouse_capture.owner()
     }
 
     /// Whether the player asked to quit from the main menu.

@@ -7,6 +7,7 @@ use crate::papyrus::ScriptVm;
 use crate::rendering::State;
 use crate::rendering::boot::{BootContext, StartupInputs};
 use crate::rendering::fatal_runtime_error::FatalRuntimeError;
+use crate::rendering::mouse_capture::MouseOwner;
 use crate::rendering::pipboy_capture::CaptureConfig;
 use crate::rendering::shot::ShotConfig;
 use crate::startup::{BootState, CancelToken, StartupError, run_startup, spawn_worker};
@@ -27,16 +28,16 @@ const BOOT_FRAME_INTERVAL: Duration = Duration::from_millis(33);
 
 /// Whether the debug UI is offered `event`. Pointer and keyboard input is the game's while the
 /// developer window is hidden (menus, loading); pointer and wheel input is also the game's while
-/// the mouse is captured: the hidden cursor can rest over a debug UI area (it drifts into the
+/// the game owns the mouse: the hidden cursor can rest over a debug UI area (it drifts into the
 /// corner the developer menu and the toasts draw in), which would swallow the wheel and clicks
 /// the game needs. Everything else the UI needs to stay in step with the window.
 fn debug_ui_takes(
     event: &WindowEvent,
     developer_window_visible: bool,
-    mouse_captured: bool,
+    mouse_owner: MouseOwner,
 ) -> bool {
     if is_pointer(event) {
-        developer_window_visible && !mouse_captured
+        developer_window_visible && mouse_owner == MouseOwner::Desktop
     } else if is_keyboard(event) {
         developer_window_visible
     } else {
@@ -298,7 +299,7 @@ impl ApplicationHandler for App {
         if debug_ui_takes(
             &event,
             state.developer_window_visible(),
-            state.mouse_captured(),
+            state.mouse_owner(),
         ) {
             let response = state.debug_ui.handle_event(&state.window, &event);
             if response.consumed {
@@ -447,35 +448,42 @@ mod tests {
     #[test]
     fn the_game_keeps_pointer_input_while_the_debug_window_is_hidden() {
         for event in pointer_and_wheel_events() {
-            for captured in [false, true] {
-                assert!(!debug_ui_takes(&event, false, captured), "{event:?}");
+            for owner in [MouseOwner::Game, MouseOwner::Desktop] {
+                assert!(!debug_ui_takes(&event, false, owner), "{event:?}");
             }
         }
     }
 
     #[test]
-    fn the_debug_ui_gets_every_event_while_its_window_is_shown_and_the_mouse_released() {
+    fn the_debug_ui_gets_every_event_while_its_window_is_shown_and_the_desktop_owns_the_mouse() {
         for event in pointer_and_wheel_events()
             .into_iter()
             .chain(window_state_events())
         {
-            assert!(debug_ui_takes(&event, true, false), "{event:?}");
+            assert!(
+                debug_ui_takes(&event, true, MouseOwner::Desktop),
+                "{event:?}"
+            );
         }
     }
 
     #[test]
-    fn the_game_keeps_the_wheel_and_the_pointer_while_the_mouse_is_captured() {
+    fn the_game_keeps_the_wheel_and_the_pointer_while_the_game_owns_the_mouse() {
         for event in pointer_and_wheel_events() {
-            assert!(!debug_ui_takes(&event, true, true), "{event:?}");
+            assert!(!debug_ui_takes(&event, true, MouseOwner::Game), "{event:?}");
         }
     }
 
     #[test]
-    fn the_debug_ui_follows_the_window_whether_or_not_it_is_shown_or_the_mouse_is_captured() {
+    fn the_debug_ui_follows_the_window_whatever_the_window_visibility_or_mouse_owner() {
         for event in window_state_events() {
-            for (visible, captured) in [(false, false), (false, true), (true, false), (true, true)]
-            {
-                assert!(debug_ui_takes(&event, visible, captured), "{event:?}");
+            for (visible, owner) in [
+                (false, MouseOwner::Game),
+                (false, MouseOwner::Desktop),
+                (true, MouseOwner::Game),
+                (true, MouseOwner::Desktop),
+            ] {
+                assert!(debug_ui_takes(&event, visible, owner), "{event:?}");
             }
         }
     }

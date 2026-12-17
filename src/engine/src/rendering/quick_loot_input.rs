@@ -315,7 +315,7 @@ mod tests {
     }
 
     #[test]
-    fn two_replayed_notches_down_and_one_up_leave_the_second_of_three_stacks_selected() {
+    fn wheel_notches_reaching_the_games_wheel_handler_move_the_selection_one_stack_per_notch() {
         let mut game = Gameplay {
             sim: crate::sim::quick_loot::tests::world_looking_into_three_stack_bin(),
             wheel: ListWheel::default(),
