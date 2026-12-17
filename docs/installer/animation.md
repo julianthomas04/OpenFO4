@@ -21,4 +21,6 @@ meshes folder, lower case and `/` separated; a model ends in `.nif` and a
 project in `.hkx`. The converted project is the project path with `.hkx`
 replaced by `.project.json`. The converted folders keep the archive's casing, so
 a path is matched without regard to case. The index is read from the staged
-NIFs, so it is written once all mesh archives are extracted.
+NIFs, so it is written once all mesh archives are extracted. The index is not
+written when a staged NIF cannot be read, unless the installer lists that model
+as allowed to be unreadable. The list is empty.
