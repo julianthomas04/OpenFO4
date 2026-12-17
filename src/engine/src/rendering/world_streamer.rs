@@ -7413,7 +7413,7 @@ pub(crate) mod real_install {
             .collect()
     }
 
-    fn installed_streamer() -> WorldStreamer {
+    pub(super) fn installed_streamer() -> WorldStreamer {
         let db_path = installed_database_path();
         let asset_root = resolve_asset_root(
             &AssetRootEnv::from_process(),
@@ -7437,7 +7437,7 @@ pub(crate) mod real_install {
         .expect("the streamer starts on the installed database")
     }
 
-    fn installed_db() -> DbClient {
+    pub(super) fn installed_db() -> DbClient {
         DbClient::new(&installed_database_path()).expect("the installed database opens")
     }
 
@@ -8918,6 +8918,96 @@ mod tests {
                         );
                     }
                 }
+            }
+        }
+    }
+
+    /// The parts of a placed weapon, taken through the streamer's own assembly and loaders, draw
+    /// and collide as the plain files do: a repose never empties a part.
+    #[test]
+    #[ignore = "needs a converted installation: set OPENFO4_INSTALL_DIR"]
+    fn every_part_of_the_placed_hunting_rifle_draws_and_collides_as_its_plain_file_does() {
+        let streamer = real_install::installed_streamer();
+        let shared = &streamer.worker_shared;
+        let info = shared
+            .base_object_lookup
+            .get("04F46A:Fallout4.esm")
+            .expect("the Hunting Rifle is a base object");
+        let weapon = info.weapon.as_ref().expect("the Hunting Rifle is a weapon");
+        let placed = shared
+            .weapons
+            .placed(weapon, &info.model_path, &shared.collision_manifest);
+        assert_eq!(placed.skip, None);
+
+        for part in &placed.parts {
+            let plain_path = file_of(&part.mesh_path);
+            let (posed, plain) = (
+                parse_glb_submeshes(shared, &part.mesh_path),
+                parse_glb_submeshes(shared, plain_path),
+            );
+            let (posed_shapes, plain_shapes) = (
+                load_collision_shapes(shared, &part.mesh_path),
+                load_collision_shapes(shared, plain_path),
+            );
+            println!(
+                "{plain_path}: draw {} collision {} | submeshes {} / {} | shapes {} / {}",
+                part.draw,
+                part.collision.is_some(),
+                posed.len(),
+                plain.len(),
+                posed_shapes.len(),
+                plain_shapes.len()
+            );
+            assert_eq!(posed.len(), plain.len(), "{plain_path}: meshes");
+            assert_eq!(posed.has_content(), plain.has_content(), "{plain_path}");
+            assert_eq!(
+                posed_shapes.len(),
+                plain_shapes.len(),
+                "{plain_path}: shapes"
+            );
+            if part.draw {
+                assert!(posed.has_content(), "{plain_path} draws nothing");
+            }
+            if part.collision.is_some() {
+                assert!(!posed_shapes.is_empty(), "{plain_path} has no collider");
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "needs a converted installation: set OPENFO4_INSTALL_DIR"]
+    fn dump_the_hunting_rifle_groups_of_sandy_coves() {
+        let streamer = real_install::installed_streamer();
+        let db = real_install::installed_db();
+        let WorkerResponse::Full(result) = process_request(
+            &CellRequest::Interior {
+                cell_form_key: "0252BF:Fallout4.esm".to_owned(),
+                grid: (0, 0),
+                epoch: 0,
+            },
+            &db,
+            &streamer.worker_shared,
+        ) else {
+            panic!("an interior request answers with a full cell");
+        };
+        for group in &result.meshes {
+            if group
+                .model_path
+                .to_ascii_lowercase()
+                .contains("huntingrifle")
+                || group
+                    .model_path
+                    .to_ascii_lowercase()
+                    .contains("308smallmag")
+            {
+                println!(
+                    "group {} submeshes {} instances {} first {:?} locals {}",
+                    &group.model_path[..group.model_path.len().min(90)],
+                    group.submeshes.len(),
+                    group.transforms.len(),
+                    group.transforms.first().map(|m| m.w_axis),
+                    group.locals.len()
+                );
             }
         }
     }
