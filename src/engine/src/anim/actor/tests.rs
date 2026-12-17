@@ -1179,3 +1179,89 @@ fn the_seed_of_the_assets_decides_the_graphs_random_start() {
     let again: Vec<f32> = seeds.iter().map(|&seed| drawn_arm_x(seed)).collect();
     assert_eq!(again, drawn, "equal seeds draw equal starts");
 }
+
+mod loadout_swaps {
+    use super::super::loadout::{DrawSync, GraphState, Loadout, SlotAction, SwapFade, SwapRequest};
+    use super::*;
+
+    struct StubGraph;
+
+    impl GraphState for StubGraph {
+        fn single_play_left(&self) -> Option<f32> {
+            None
+        }
+
+        fn in_state_left_on(&self, _name: &str) -> bool {
+            true
+        }
+    }
+
+    fn observe(loadout: &mut Loadout, raised: &[&str], events: &mut Vec<ActorEvent>) {
+        loadout.observe(
+            &FIRST_PERSON_BINDINGS,
+            &raised.iter().copied(),
+            &[],
+            &StubGraph,
+            DT,
+            events,
+        );
+    }
+
+    fn plan(loadout: &mut Loadout, events: &mut Vec<ActorEvent>) -> Option<SlotAction> {
+        loadout.plan(&FIRST_PERSON_BINDINGS, events)
+    }
+
+    /// A drawn weapon with the Pip-Boy raised over it, then closed with `closing` asked for.
+    fn pipboy_closed_with(closing: &[ActorCommand], events: &mut Vec<ActorEvent>) -> Loadout {
+        let bindings = &FIRST_PERSON_BINDINGS;
+        let mut loadout = Loadout::unarmed();
+        loadout.command(&equip(), events);
+        plan(&mut loadout, events);
+        observe(&mut loadout, &[], events);
+        loadout.command(&ActorCommand::PipboyOpen, events);
+        plan(&mut loadout, events);
+        observe(&mut loadout, &[bindings.pipboy.raised], events);
+        loadout.command(&ActorCommand::PipboyClose, events);
+        for command in closing {
+            loadout.command(command, events);
+        }
+        plan(&mut loadout, events);
+        observe(&mut loadout, &[bindings.pipboy.lowered], events);
+        loadout
+    }
+
+    fn swap_back(closing: &[ActorCommand]) -> (SwapRequest, Vec<ActorEvent>) {
+        let mut events = Vec::new();
+        let mut loadout = pipboy_closed_with(closing, &mut events);
+        events.clear();
+        match plan(&mut loadout, &mut events) {
+            Some(SlotAction::Swap(request)) => (request, events),
+            other => panic!("the Pip-Boy graph was not replaced: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_different_weapon_after_the_pipboy_starts_in_its_draw_state_without_an_equip_event() {
+        let (request, events) = swap_back(&[equip()]);
+        assert_eq!(request.then_send, None);
+        assert!(matches!(request.fade, SwapFade::Linear(_)), "{request:?}");
+        assert_eq!(
+            request.draw_sync,
+            DrawSync::Write(FIRST_PERSON_BINDINGS.weapon.draw_sync_normal)
+        );
+        assert_eq!(
+            events,
+            [ActorEvent::HolsterStarted, ActorEvent::DrawStarted]
+        );
+    }
+
+    #[test]
+    fn the_same_weapon_after_the_pipboy_starts_from_the_graphs_initial_draw_state() {
+        let (request, events) = swap_back(&[]);
+        assert_eq!(request.then_send, None);
+        assert!(matches!(request.fade, SwapFade::Linear(_)), "{request:?}");
+        assert_eq!(request.draw_sync, DrawSync::Initial);
+        assert!(!events.contains(&ActorEvent::HolsterStarted), "{events:?}");
+        assert!(!events.contains(&ActorEvent::DrawStarted), "{events:?}");
+    }
+}
