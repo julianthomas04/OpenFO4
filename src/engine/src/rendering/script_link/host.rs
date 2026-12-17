@@ -5,9 +5,10 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use super::{LOG_TARGET, PLAYER_REF, identity, player_form};
+use crate::conditions::PLAYER_BASE;
 use crate::papyrus::{HostForm, HostIdentity, HostView};
 use crate::rendering::world_streamer::{
-    CellScripts, EnableIndex, EnableOverlay, ScriptPlacement, native_type_of,
+    BaseForm, CellScripts, EnableIndex, EnableOverlay, ScriptPlacement, native_type_of,
 };
 use crate::sim::{EntityId, refr_entity_id};
 
@@ -18,6 +19,8 @@ pub(crate) struct RefState {
     pub initially_enabled: bool,
     /// The player activates it in the original (see `ScriptPlacement::activated`).
     pub activated: bool,
+    /// Its base form, when the data names one.
+    pub base: Option<BaseForm>,
     /// Its cell is drawn.
     pub loaded: bool,
     /// The engine built its 3D when its cell was drawn this time (it was enabled then, or a
@@ -124,6 +127,7 @@ impl ScriptWorld {
                     native_type: placement.native_type,
                     initially_enabled: placement.initially_enabled,
                     activated: placement.activated,
+                    base: placement.base.clone(),
                     loaded: true,
                     placed: built,
                     drawn: false,
@@ -165,6 +169,7 @@ impl ScriptWorld {
                     native_type: placement.native_type,
                     initially_enabled: placement.initially_enabled,
                     activated: placement.activated,
+                    base: placement.base.clone(),
                     loaded: false,
                     placed: false,
                     drawn: false,
@@ -406,5 +411,19 @@ impl HostView for ScriptWorld {
 
     fn is_destroyed(&self, form: &HostIdentity) -> bool {
         ScriptWorld::is_destroyed(self, &form.key)
+    }
+
+    /// The player's base is its fixed player record; a placed reference's is the one its data names.
+    fn base_object(&self, form: &HostIdentity) -> Option<HostForm> {
+        let (key, native_type) = if form.key == PLAYER_REF {
+            (PLAYER_BASE, "ActorBase")
+        } else {
+            let base = self.refs.get(&form.key)?.base.as_ref()?;
+            (base.key.as_str(), base.native_type)
+        };
+        Some(HostForm {
+            identity: identity(key),
+            native_type: native_type.to_owned(),
+        })
     }
 }

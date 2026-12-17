@@ -450,6 +450,26 @@ mod tests {
     }
 
     #[test]
+    fn get_base_object_returns_the_base_form_the_host_knows_and_none_without_one() {
+        let body = func("OnInit")
+            .local("base", "Form")
+            .method("GetBaseObject", id("self"), "base", vec![])
+            .trace(id("base"));
+        let mut harness = harness_with(on_init(body.clone()));
+        assert_eq!(traces(&run(&mut harness).0), ["None"]);
+
+        let mut harness = Harness::new(Scripts::with_base_types().add(on_init(body)));
+        harness
+            .host
+            .bases
+            .insert(REF.to_owned(), host_form("base", "Furniture"));
+        harness.attach(REF, "T");
+
+        assert_eq!(traces(&run(&mut harness).0), ["[Furniture <base>]"]);
+        assert_eq!(harness.vm.stats().errors, 0);
+    }
+
+    #[test]
     fn without_a_player_get_player_returns_none() {
         let mut harness = harness_with(on_init(player_in_combat_body()));
 

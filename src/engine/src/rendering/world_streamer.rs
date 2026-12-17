@@ -105,8 +105,8 @@ mod cell_scripts;
 use cell_collision::{CollisionGroups, CollisionPlacements, RefCollision, mesh_ref_collision};
 pub(crate) use cell_scripts::ScriptData;
 pub(crate) use cell_scripts::{
-    CellScripts, EnableIndex, EnableOverlay, PersistentScripts, QuestScriptsRead, ScriptCellEvent,
-    ScriptPlacement, native_type_of,
+    BaseForm, CellScripts, EnableIndex, EnableOverlay, PersistentScripts, QuestScriptsRead,
+    ScriptCellEvent, ScriptPlacement, native_type_of,
 };
 pub(crate) use script_visibility::VisibilityError;
 mod effect_shapes;

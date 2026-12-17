@@ -33,6 +33,40 @@ pub(crate) fn native_type_of(object_type: Option<&str>) -> &'static str {
     }
 }
 
+/// The native script type of a base record by its record signature, as the Creation Kit names
+/// the script types; `Form` for a record type without a script type of its own here.
+pub(crate) fn base_native_type_of(record_type: &str) -> &'static str {
+    match record_type {
+        "NPC_" => "ActorBase",
+        "ACTI" => "Activator",
+        "TACT" => "TalkingActivator",
+        "FURN" => "Furniture",
+        "DOOR" => "Door",
+        "CONT" => "Container",
+        "STAT" => "Static",
+        "FLOR" => "Flora",
+        "WEAP" => "Weapon",
+        "ARMO" => "Armor",
+        "BOOK" => "Book",
+        "KEYM" => "Key",
+        "MISC" => "MiscObject",
+        "ALCH" => "Potion",
+        "AMMO" => "Ammo",
+        "LIGH" => "Light",
+        "TERM" => "Terminal",
+        "NOTE" => "Note",
+        "LVLN" => "LeveledActor",
+        _ => "Form",
+    }
+}
+
+/// The base form of a placed reference.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct BaseForm {
+    pub key: String,
+    pub native_type: &'static str,
+}
+
 /// The base record types whose references the player activates in the original: activators
 /// (talking ones too), furniture, doors, containers, actors, terminals and flora. Items are taken
 /// and movable statics grabbed instead, whatever scripts they carry.
@@ -57,6 +91,8 @@ pub(crate) struct ScriptPlacement {
     /// The player activates it in the original (by its base record type), so its scripts make
     /// it a target even where the engine has no default action for it.
     pub activated: bool,
+    /// Its base form, when the data names one.
+    pub base: Option<BaseForm>,
 }
 
 /// What the scripts of a full-detail cell need, built on the worker.
@@ -355,11 +391,16 @@ impl ScriptData {
                     .as_deref()
                     .and_then(|base| record_types.get(base))
                     .map(String::as_str);
+                let base = obj.base_object.as_ref().map(|key| BaseForm {
+                    key: key.clone(),
+                    native_type: record_type.map_or("Form", base_native_type_of),
+                });
                 Some(ScriptPlacement {
                     key: obj.form_key.clone()?,
                     native_type: native_type_of(obj.object_type.as_deref()),
                     initially_enabled: !obj.initially_hidden,
                     activated: is_activated_kind(record_type, obj.object_type.as_deref()),
+                    base,
                 })
             })
             .collect();
@@ -410,6 +451,14 @@ mod tests {
             "ObjectReference"
         );
         assert_eq!(native_type_of(None), "ObjectReference");
+    }
+
+    #[test]
+    fn a_base_record_is_typed_as_the_scripts_name_it_and_an_unlisted_one_is_a_form() {
+        assert_eq!(base_native_type_of("NPC_"), "ActorBase");
+        assert_eq!(base_native_type_of("FURN"), "Furniture");
+        assert_eq!(base_native_type_of("ALCH"), "Potion");
+        assert_eq!(base_native_type_of("QUST"), "Form");
     }
 
     #[test]

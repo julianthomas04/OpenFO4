@@ -199,6 +199,7 @@ fn base_types() -> Vec<ObjectBuilder> {
                     .param("abBlocked", "Bool")
                     .param("abHideActivateText", "Bool"),
             )
+            .function(native("GetBaseObject").returns("Form"))
             .function(native("Is3DLoaded").returns("Bool"))
             .function(native("SetDestroyed").param("abDestroyed", "Bool"))
             .function(native("IsDestroyed").returns("Bool"))
@@ -408,6 +409,8 @@ pub struct FakeHost {
     pub destroyed: HashSet<String>,
     /// By (form key, keyword key).
     pub linked: HashMap<(String, Option<String>), HostForm>,
+    /// By reference key.
+    pub bases: HashMap<String, HostForm>,
 }
 
 impl HostView for FakeHost {
@@ -434,6 +437,10 @@ impl HostView for FakeHost {
 
     fn is_destroyed(&self, form: &HostIdentity) -> bool {
         self.destroyed.contains(&form.key)
+    }
+
+    fn base_object(&self, form: &HostIdentity) -> Option<HostForm> {
+        self.bases.get(&form.key).cloned()
     }
 }
 

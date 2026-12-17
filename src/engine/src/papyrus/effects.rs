@@ -26,6 +26,9 @@ pub trait HostView {
     fn is_3d_loaded(&self, form: &HostIdentity) -> bool;
     fn is_in_combat(&self, form: &HostIdentity) -> bool;
     fn is_destroyed(&self, form: &HostIdentity) -> bool;
+    /// The base form of the reference `form`, typed as the scripts know it; `None` for a reference
+    /// the host has no base for.
+    fn base_object(&self, form: &HostIdentity) -> Option<HostForm>;
 }
 
 /// What a script asks the host to do. Effects come out of a run in the order they were made.

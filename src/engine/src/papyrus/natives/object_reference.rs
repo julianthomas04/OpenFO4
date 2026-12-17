@@ -24,6 +24,11 @@ pub(super) const NATIVES: &[NativeEntry] = &[
     },
     NativeEntry {
         script: SCRIPT,
+        function: "GetBaseObject",
+        call: get_base_object,
+    },
+    NativeEntry {
+        script: SCRIPT,
         function: "HasDirectLOS",
         call: has_direct_los,
     },
@@ -185,6 +190,14 @@ fn get_linked_ref(call: &mut NativeCall<'_>) -> Result<NativeOutcome, NativeErro
     let keyword = call.object(0)?.map(|object| call.identity(object));
     let linked = call.host.linked_ref(&form, keyword.as_ref());
     Ok(NativeOutcome::Return(call.host_object(linked)))
+}
+
+/// `Form GetBaseObject()`: the base form of this reference as the host knows it; None for
+/// a reference the host knows no base of.
+fn get_base_object(call: &mut NativeCall<'_>) -> Result<NativeOutcome, NativeError> {
+    let form = call.self_identity()?;
+    let base = call.host.base_object(&form);
+    Ok(NativeOutcome::Return(call.host_object(base)))
 }
 
 /// `BlockActivation(bool abBlocked = true, bool abHideActivateText = false)`
