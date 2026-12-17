@@ -482,6 +482,36 @@ mod tests {
     }
 
     #[test]
+    fn a_corner_exactly_the_radius_away_is_passed() {
+        let corners = path(&[Vec3::new(RATES.corner_radius, 0.0, 0.0), Vec3::new(9.0, 0.0, 0.0)]);
+
+        let followed = PathFollower::default().step(
+            &corners,
+            &standing(Vec3::ZERO, 0.0),
+            RATES,
+            FIXED_DT,
+        );
+
+        assert_eq!(followed.next_corner, 1);
+    }
+
+    #[test]
+    fn a_different_path_starts_at_its_first_corner_however_far_the_last_one_got() {
+        let first = path(&[Vec3::new(50.0, 0.0, 0.0), Vec3::new(90.0, 0.0, 0.0)]);
+        let second = path(&[Vec3::new(0.0, 0.0, -40.0), Vec3::new(5.0, 0.0, -40.0)]);
+        let mut follower = PathFollower::default();
+        let on_second_corner = standing(Vec3::new(50.0, 0.0, 0.0), 0.0);
+        assert_eq!(
+            follower.step(&first, &on_second_corner, RATES, FIXED_DT).next_corner,
+            1
+        );
+
+        let restarted = follower.step(&second, &on_second_corner, RATES, FIXED_DT);
+
+        assert_eq!(restarted.next_corner, 0);
+    }
+
+    #[test]
     fn a_different_path_starts_over_and_the_same_path_is_continued() {
         let first = path(&[Vec3::ZERO, Vec3::new(5.0, 0.0, 0.0)]);
         let second = path(&[Vec3::ZERO, Vec3::new(5.0, 0.0, 0.0)]);
