@@ -176,6 +176,13 @@ fn base_types() -> Vec<ObjectBuilder> {
                     .param("asAnimation", "String")
                     .param("asEventName", "String"),
             )
+            .function(
+                native("HasDirectLOS")
+                    .returns("Bool")
+                    .param("akTarget", "ObjectReference")
+                    .param("asSourceNode", "String")
+                    .param("asTargetNode", "String"),
+            )
             .function(native("Enable").param("abFadeIn", "Bool"))
             .function(native("Disable").param("abFadeOut", "Bool"))
             .function(native("EnableNoWait").param("abFadeIn", "Bool"))
@@ -477,6 +484,8 @@ pub struct FakeQuests {
     pub globals: HashMap<String, f32>,
     /// Quests whose `Start` is refused.
     pub unstartable: HashSet<String>,
+    /// The `(source, target)` pairs that see each other.
+    pub sight: HashSet<(String, String)>,
 }
 
 impl FakeQuests {
@@ -893,6 +902,11 @@ impl QuestHost for FakeQuests {
             .ok_or_else(|| QuestHostError::UnknownForm(global.key.clone()))?;
         *slot = value;
         Ok(())
+    }
+
+    fn has_direct_los(&self, source: &HostIdentity, target: &HostIdentity) -> bool {
+        self.sight
+            .contains(&(source.key.clone(), target.key.clone()))
     }
 }
 

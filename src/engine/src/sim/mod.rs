@@ -1186,6 +1186,13 @@ impl SimWorld {
             .map(|(_, translation)| translation)
     }
 
+    /// Whether the player's eye sees the centre of the reference `ref_key` (see
+    /// `PhysicsContext::sees_reference`); `None` without an eye or without a loaded collider of
+    /// the reference.
+    pub fn player_sees_reference(&self, ref_key: &str) -> Option<bool> {
+        self.physics.sees_reference(self.player_eye()?, ref_key)
+    }
+
     /// The first-person eye heights the player was built with.
     pub fn eye_heights(&self) -> EyeHeights {
         self.player.eye_heights()

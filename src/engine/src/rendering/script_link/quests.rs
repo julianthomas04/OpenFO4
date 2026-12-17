@@ -510,4 +510,19 @@ impl QuestHost for QuestSeam<'_> {
             .set_global_value(&global.key, value)
             .map_err(refused)
     }
+
+    /// ASSUMED: only the player's eye is known as a place to look from; every other source sees
+    /// nothing.
+    fn has_direct_los(&self, source: &HostIdentity, target: &HostIdentity) -> bool {
+        if source.key != super::PLAYER_REF {
+            crate::utils::warn_once(&format!("los-source:{}", source.key), || {
+                format!(
+                    "HasDirectLOS from {}: only the player's sight is known, it sees nothing",
+                    source.key
+                )
+            });
+            return false;
+        }
+        self.sim.player_sees_reference(&target.key).unwrap_or(false)
+    }
 }

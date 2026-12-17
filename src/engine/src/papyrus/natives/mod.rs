@@ -393,6 +393,62 @@ mod tests {
         assert_eq!(harness.vm.stats().errors, 0);
     }
 
+    /// The player asks whether it has direct line of sight to `target`, naming `nodes`.
+    fn player_looks_at(target: crate::papyrus::pex::Value, nodes: [&str; 2]) -> FunctionBuilder {
+        func("OnInit")
+            .local("player", "Actor")
+            .local("seen", "Bool")
+            .global_call("Game", "GetPlayer", "player", vec![])
+            .method(
+                "HasDirectLOS",
+                id("player"),
+                "seen",
+                vec![target, string(nodes[0]), string(nodes[1])],
+            )
+            .op(
+                crate::papyrus::opcode::Opcode::Assign,
+                [id("result"), id("seen")],
+            )
+    }
+
+    fn sight_harness(target: crate::papyrus::pex::Value, nodes: [&str; 2]) -> Harness {
+        let mut harness = harness_with(on_init(player_looks_at(target, nodes)));
+        harness.host.player = Some(host_form("player", "Actor"));
+        harness
+    }
+
+    #[test]
+    fn has_direct_los_answers_what_the_host_sees() {
+        for (seen, expected) in [(true, Value::Bool(true)), (false, Value::Bool(false))] {
+            let mut harness = harness_with(on_init(player_looks_at(id("self"), ["", ""])));
+            harness.host.player = Some(host_form("player", "Actor"));
+            if seen {
+                harness
+                    .quests
+                    .sight
+                    .insert(("player".to_owned(), REF.to_owned()));
+            }
+
+            assert_eq!(run(&mut harness).1, expected);
+            assert_eq!(harness.vm.stats().errors, 0);
+        }
+    }
+
+    #[test]
+    fn has_direct_los_sees_no_none_target_and_runs_without_errors_for_a_named_node() {
+        let mut harness = sight_harness(none(), ["", ""]);
+        assert_eq!(run(&mut harness).1, Value::Bool(false));
+        assert_eq!(harness.vm.stats().errors, 0);
+
+        let mut harness = sight_harness(id("self"), ["Head", "Chest"]);
+        harness
+            .quests
+            .sight
+            .insert(("player".to_owned(), REF.to_owned()));
+        assert_eq!(run(&mut harness).1, Value::Bool(true));
+        assert_eq!(harness.vm.stats().errors, 0);
+    }
+
     #[test]
     fn without_a_player_get_player_returns_none() {
         let mut harness = harness_with(on_init(player_in_combat_body()));

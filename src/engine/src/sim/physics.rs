@@ -1791,6 +1791,7 @@ mod audit;
 mod carried;
 mod pass_sleep_state;
 pub(super) mod pick;
+mod sight;
 
 #[cfg(test)]
 mod authored_pose_tests;

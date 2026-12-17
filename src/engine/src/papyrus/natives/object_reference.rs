@@ -24,6 +24,11 @@ pub(super) const NATIVES: &[NativeEntry] = &[
     },
     NativeEntry {
         script: SCRIPT,
+        function: "HasDirectLOS",
+        call: has_direct_los,
+    },
+    NativeEntry {
+        script: SCRIPT,
         function: "Enable",
         call: enable,
     },
@@ -115,6 +120,31 @@ fn play_animation_and_wait(call: &mut NativeCall<'_>) -> Result<NativeOutcome, N
         token,
     });
     Ok(NativeOutcome::Host(token))
+}
+
+/// `bool HasDirectLOS(ObjectReference akTarget, string asSourceNode = "", string asTargetNode =
+/// "")`: whether nothing solid lies between this reference and the target, the host's call.
+///
+/// ASSUMED: it is geometry only, with no field of view, and a named node is not looked up: the
+/// line runs between the references themselves, and a name is logged once. A None target is not
+/// seen.
+fn has_direct_los(call: &mut NativeCall<'_>) -> Result<NativeOutcome, NativeError> {
+    let source = call.self_identity()?;
+    let Some(target) = call.object(0)?.map(|object| call.identity(object)) else {
+        return Ok(NativeOutcome::Return(Value::Bool(false)));
+    };
+    for (index, node) in [call.string(1)?, call.string(2)?].into_iter().enumerate() {
+        if !node.is_empty() {
+            let which = if index == 0 { "source" } else { "target" };
+            crate::utils::warn_once(&format!("los-node:{node}"), || {
+                format!(
+                    "HasDirectLOS: the {which} node {node:?} is not looked up, the references themselves are used"
+                )
+            });
+        }
+    }
+    let seen = call.quests.has_direct_los(&source, &target);
+    Ok(NativeOutcome::Return(Value::Bool(seen)))
 }
 
 /// `Enable(bool abFadeIn = false)`, and `EnableNoWait(bool abFadeIn = false)`, which is documented

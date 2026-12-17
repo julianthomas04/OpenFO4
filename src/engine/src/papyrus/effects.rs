@@ -243,6 +243,11 @@ pub trait QuestHost {
     // Global variables
     fn global_value(&self, global: &HostIdentity) -> QuestResult<f32>;
     fn set_global_value(&mut self, global: &HostIdentity, value: f32) -> QuestResult<()>;
+
+    // Sight
+    /// Whether `source` has a direct line of sight to `target`: geometry only, with no field of
+    /// view. False when the host cannot look from `source` or at `target`.
+    fn has_direct_los(&self, source: &HostIdentity, target: &HostIdentity) -> bool;
 }
 
 /// The host of a run without a quest system: every call names an unknown form.
@@ -413,6 +418,9 @@ impl QuestHost for NoQuests {
     }
     fn collection_remove_all(&mut self, alias: &HostIdentity) -> QuestResult<()> {
         unknown(alias)
+    }
+    fn has_direct_los(&self, _: &HostIdentity, _: &HostIdentity) -> bool {
+        false
     }
     fn global_value(&self, global: &HostIdentity) -> QuestResult<f32> {
         unknown(global)
