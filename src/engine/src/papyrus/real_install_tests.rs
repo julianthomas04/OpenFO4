@@ -1026,7 +1026,7 @@ const NO_PROPERTY: &str = "The object has no property _";
 const NO_FUNCTION: &str = "Unable to call _ - the object has no such function";
 /// Natives that name a form the run does not hold: the run attaches each script alone to a
 /// dummy form, so an alias script's own alias is no alias of the quest system, and registrations
-/// for custom and remote events with a None sender fail.
+/// for custom, remote and animation events with a None sender fail.
 const NATIVE_FAILED: &str = "A native function failed";
 
 /// Fails when the errors grew past what was measured: the totals, and each class (a class not
@@ -1082,8 +1082,8 @@ fn every_installed_script_runs_its_events_without_panicking() {
     assert!(report.panics.is_empty(), "panics in {:?}", report.panics);
     assert_errors_within(
         &report,
-        14_776,
-        1_250,
+        14_792,
+        1_252,
         &[
             (NONE_CALL, 10_872),
             (NONE_ARRAY, 1_518),
@@ -1091,7 +1091,7 @@ fn every_installed_script_runs_its_events_without_panicking() {
             (NO_FUNCTION, 240),
             (NONE_STRUCT, 201),
             (NO_PROPERTY, 195),
-            (NATIVE_FAILED, 918),
+            (NATIVE_FAILED, 934),
             ("Array index N is out of range for N elements", 136),
             ("Divide by zero", 8),
             ("Cannot change the state of a form without a script", 1),
