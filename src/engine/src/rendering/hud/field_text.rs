@@ -500,7 +500,7 @@ pub(super) fn baselines_of(font_system: &mut FontSystem, item: &TextItem) -> Vec
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::rendering::hud::shadow::MAX_SWEEP_STEP_PX;
+    use crate::rendering::scaleform::shadow::MAX_SWEEP_STEP_PX;
     use crate::rendering::ui_fonts::test_support as fonts;
     use crate::ui_layout::scaleform_text::FontMetrics;
 
