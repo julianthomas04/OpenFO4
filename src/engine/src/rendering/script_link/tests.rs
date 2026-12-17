@@ -500,7 +500,6 @@ fn a_door_still_in_motion_sends_no_event() {
 }
 
 #[test]
-#[ignore = "defect: door_settled does not check is_inert, so a disabled door still hears OnOpen; whether the game does the same is assumed"]
 fn a_door_disabled_while_it_moved_hears_nothing_when_it_settles() {
     let mut link = door_link();
 
@@ -523,7 +522,6 @@ fn a_door_without_a_handler_for_the_event_and_a_reference_without_scripts_get_no
 }
 
 #[test]
-#[ignore = "defect: door_settled does not check is_inert, so a destroyed door still hears OnOpen; whether the game does the same is assumed"]
 fn a_destroyed_door_hears_nothing_when_it_settles() {
     let destroyed_door = script("DestroyedDoor")
         .parent("ObjectReference")

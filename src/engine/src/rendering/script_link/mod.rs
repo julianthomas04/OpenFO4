@@ -650,9 +650,10 @@ impl ScriptLink {
     }
 
     /// The activated object `key` finished opening or closing: its scripts, and those of the
-    /// aliases holding it, hear `OnOpen` or `OnClose` with the reference that activated it.
+    /// aliases holding it, hear `OnOpen` or `OnClose` with the reference that activated it; a
+    /// destroyed or disabled one hears nothing, as it hears no activation.
     pub(crate) fn door_settled(&mut self, key: &str, state: DoorState, cause: Option<String>) {
-        if !self.enabled {
+        if !self.enabled || self.is_inert(key) {
             return;
         }
         let event = match state {
