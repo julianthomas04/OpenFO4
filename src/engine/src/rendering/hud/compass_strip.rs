@@ -158,6 +158,24 @@ mod tests {
         assert!((strip.px_per_degree() - 168.0 / HALF_ANGLE_DEG).abs() < 1e-6);
     }
 
+    /// Vanilla capture job `20261214-0057-hud_compass_strip`: `k = 3.020 +- 0.0015` stage pixels
+    /// per degree for the bar whose end tick centre is 151 stage pixels from the holder.
+    #[test]
+    fn the_scale_of_the_game_bar_is_the_vanilla_scale() {
+        let strip = Strip::resolve("M", "bar", 640.0, &bar()).unwrap();
+        assert!((strip.px_per_degree() - 3.020).abs() <= 0.0015);
+    }
+
+    /// Same job: the letters show at 45 degrees off the view and are gone at 50.
+    #[test]
+    fn a_mark_shows_at_45_degrees_and_is_gone_at_50_as_in_vanilla() {
+        let strip = Strip::with_scale(3.0);
+        for side in [1.0, -1.0] {
+            assert!(strip.offset(side * 45.0).is_some(), "{side}");
+            assert_eq!(strip.offset(side * 50.0), None, "{side}");
+        }
+    }
+
     #[test]
     fn the_clip_edge_is_the_outer_edge_of_the_bar_from_the_holder() {
         let strip = Strip::resolve("M", "bar", 640.0, &bar()).unwrap();

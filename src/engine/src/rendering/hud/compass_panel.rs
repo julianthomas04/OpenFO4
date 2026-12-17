@@ -182,6 +182,32 @@ pub(super) mod tests {
         }
     }
 
+    /// The vanilla fit of `hud-compass_panel-blend-analysis.md` (28 frames at 1920 x 1080 of the
+    /// capture jobs `20261214-0057-hud_compass_strip` and `20261214-0603-hud_compass_b1080`): the
+    /// 95 % intervals of the alpha at stage y 650 and 656, with the clip top at stage y 638.
+    #[test]
+    fn the_alpha_lies_in_the_vanilla_intervals_at_stage_rows_650_and_656() {
+        const CLIP_TOP_STAGE_Y: f32 = 638.0;
+        for (stage_y, vanilla) in [(650.0, 0.312..=0.316), (656.0, 0.463..=0.469)] {
+            let alpha = MEASURED.alpha_at(stage_y - CLIP_TOP_STAGE_Y);
+            assert!(vanilla.contains(&alpha), "stage y {stage_y}: {alpha}");
+        }
+    }
+
+    /// Same fit: the colour is 0.221..0.226 of the HUD colour in display bytes, about
+    /// (4.0, 57.1, 4.7) for the HUD colour (18, 255, 21). The slack covers the byte encoding.
+    #[test]
+    fn the_colour_lies_in_the_vanilla_interval_of_the_hud_colour_in_display_bytes() {
+        const ENCODING_SLACK_BYTES: f32 = 0.01;
+        let [r, g, b, _] = panel(22.0)[0].color;
+        for (linear, hud) in [r, g, b].into_iter().zip(HUD_BYTES) {
+            let display = linear_to_srgb_unit(linear) * 255.0;
+            let hud = f32::from(hud);
+            let vanilla = 0.221 * hud - ENCODING_SLACK_BYTES..=0.226 * hud + ENCODING_SLACK_BYTES;
+            assert!(vanilla.contains(&display), "HUD byte {hud}: {display}");
+        }
+    }
+
     #[test]
     fn the_measured_alpha_stays_between_clear_and_opaque_over_the_clip() {
         for depth in [0.0, 22.0] {
