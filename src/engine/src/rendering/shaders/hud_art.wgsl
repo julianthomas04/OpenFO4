@@ -12,10 +12,9 @@
 // A shadow quad (shadow alpha above 0) draws the black drop shadow beneath its art: the art swept
 // down and right by the reach, which the CPU made as a raster of its own (`swept` in
 // `hud/fine_raster.rs`) that the quad's swept offset points at. The pixel's swept coverage is
-// filtered over its footprint like the art's; less the art's coverage it is the black the art
-// leaves visible. The alpha is set so that once the art is blended over it, the pixel shows the
-// art over its own coverage, black over the rest of the swept coverage and the world only
-// beyond: under the art's left and top edges no shadow darkens the world.
+// filtered over its footprint like the art's, is the alpha of the black the art is blended over:
+// the shadow lies plainly under the art, as the original draws it, so the world shows through
+// the art's partly covered rim pixels by the rim's share of the shadow, not undimmed.
 
 struct HudTint {
     color: vec3<f32>,
@@ -112,10 +111,6 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         let colour = min(linear_to_srgb(tint.color) * in.colour_weight, vec3<f32>(1.0));
         return vec4<f32>(colour, art_alpha);
     }
-    // Blended beneath the art at `art_alpha`, this leaves the world `1 - darkness * (swept - own)
-    // - art_alpha` of the pixel: black over the swept coverage the art does not cover.
     let darkness = in.shadow * tint.opacity;
-    let black = max(covered.swept - covered.own, 0.0);
-    let alpha = select(darkness * black / (1.0 - art_alpha), 0.0, art_alpha >= 1.0);
-    return vec4<f32>(0.0, 0.0, 0.0, clamp(alpha, 0.0, 1.0));
+    return vec4<f32>(0.0, 0.0, 0.0, clamp(darkness * covered.swept, 0.0, 1.0));
 }

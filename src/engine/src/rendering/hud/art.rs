@@ -603,7 +603,8 @@ impl<'a> ArtBuilder<'a> {
     /// the icon's full opacity, so a dimmed icon keeps its black shadow. The shadow is the icon
     /// swept down and right by the prepared shadow offset, on a quad grown right and down to the
     /// pixel the sweep ends in: black right of every right edge and below every bottom edge,
-    /// nothing under the icon's own left and top edges. It is cut at `clip` like the icon.
+    /// and under the icon itself, where its partly covered rim shows it. It is cut at `clip` like
+    /// the icon.
     pub fn frame(
         &mut self,
         frame: ArtFrame,

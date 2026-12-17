@@ -634,9 +634,9 @@ mod tests {
 
     /// Checks every pixel around the art `rect` (symbol-local) of `opacity` drawn by `probe`:
     /// the art's share is its area times its opacity, the black share the area of the art swept
-    /// by the reach less the art's share, and nothing outside the probe's clip; each within
-    /// [`EDGE_ERROR`] for every edge of its region near the pixel. The black region of opaque art
-    /// has no edge along the art's left and top edges, so no black is allowed beside them.
+    /// by the reach times what the art leaves uncovered (the shadow lies under the art), and nothing
+    /// outside the probe's clip; each within [`EDGE_ERROR`] for every edge of its region near the
+    /// pixel. Nothing of the shadow lies beside the art's left and top edges.
     fn assert_drawn(bytes: &[u8], probe: Probe, rect: [f32; 4], opacity: f32) {
         let art = probe.on_screen(rect);
         let reach = probe.reach();
@@ -663,7 +663,7 @@ mod tests {
                 } else {
                     (0.0, 0.0)
                 };
-                let black_expected = swept_expected - art_expected;
+                let black_expected = swept_expected * (1.0 - art_expected);
                 let (art_share, world) = shares(bytes, width, pixel);
                 let black = 1.0 - art_share - world;
                 let art_edges = edges_near(art, pixel);
@@ -672,9 +672,8 @@ mod tests {
                     (art_share - art_expected).abs() <= art_tolerance,
                     "{pixel:?}: art {art_share} vs {art_expected} (art {art:?})"
                 );
-                let under_art = if opacity < 1.0 { art_edges } else { 0 };
                 let black_edges =
-                    edges_near(right_band, pixel) + edges_near(bottom_band, pixel) + under_art;
+                    edges_near(right_band, pixel) + edges_near(bottom_band, pixel) + art_edges;
                 let black_tolerance = BYTE_ERROR + EDGE_ERROR * black_edges as f32;
                 assert!(
                     (black - black_expected).abs() <= black_tolerance,
@@ -745,6 +744,30 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The original draws the shadow plainly under the art: on the partly covered rim pixels of
+    /// the art's left and top edges the world keeps a weight of 0.182 on average (n = 35, capture
+    /// job `20261214-1431-hud_compass_d1080`, frames v9000 to v900), about `(1 - c)^2` for the
+    /// coverage `c` of such a pixel, not the `1 - c` of art with no shadow beneath its rim (which
+    /// let the rim overshoot the core colour: engine shot `strip_1002987` `p10000_h16`, pixel
+    /// 966, 964, green 117 against the core's 112). Here the pixel the art's left edge halves.
+    #[test]
+    fn the_shadow_lies_under_the_arts_own_partly_covered_rim_pixels() {
+        let Some((device, queue)) = test_device(GPU_TEST) else {
+            return;
+        };
+        let fb = (1920, 1080);
+        let rect = [-6.0, -4.0, 5.0, 3.0];
+        let at = placing(fb, (rect[0], rect[1]), 1.0, (1000.5, 600.0));
+        let probe = Probe::at(fb, at);
+        let bytes = drawn_probe(&device, &queue, &rects_svg(&[(rect, 1.0)]), probe);
+        let (art, world) = shares(&bytes, fb.0, (1000, 605));
+        assert!((art - 0.5).abs() <= 2.0 * BYTE_ERROR, "art {art}");
+        assert!(
+            (world - 0.25).abs() <= 2.0 * BYTE_ERROR,
+            "world {world} against 0.25 (0.5 without a shadow under the rim)"
+        );
     }
 
     #[test]
@@ -963,7 +986,7 @@ mod tests {
     /// The black share of each pixel of the `columns` x `rows` pixels from the pixel `first` of
     /// the framebuffer, that the art `svg` drawn by `probe` leaves of its shadow, by the
     /// reference: the union of the art's fine coverage shifted by every offset in `0..=sweep`
-    /// texels on both axes, less the art's coverage, averaged over the pixel. The art's bounds
+    /// texels on both axes, averaged over the pixel, times what the art's coverage leaves. The art's bounds
     /// start on a pixel border, so its fine texels (four a pixel, the first after one of lead)
     /// line up with the pixels.
     fn reference_black(
@@ -993,7 +1016,7 @@ mod tests {
         let (left, top) = (first.0 as usize, first.1 as usize);
         (top..top + rows)
             .flat_map(|y| (left..left + columns).map(move |x| y * width + x))
-            .map(|at| (swept[at] - own[at]).max(0.0))
+            .map(|at| swept[at] * (1.0 - own[at]))
             .collect()
     }
 

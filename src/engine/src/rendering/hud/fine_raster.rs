@@ -8,7 +8,8 @@
 //! pixel at the largest size put an edge within 1/16 px of its place.
 //!
 //! The shadow is the art swept down and right by the shadow reach, black and opaque in the
-//! original, its edges as crisp as the art's, and nothing of it left of or above the art. The
+//! original, its edges as crisp as the art's, and nothing of it left of or above the art's own
+//! extent (beneath the art it shows only through the art's partly covered rim). The
 //! swept art is the union of the art shifted over every offset in `0..=reach` texels on both
 //! axes, and the most of a box is the most of its rows' most: a sliding maximum along the rows,
 //! then along the columns. [`swept`] makes it for one reach, rounded to whole texels, which is
