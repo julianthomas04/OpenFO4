@@ -461,8 +461,8 @@ impl CharacterMotion {
                 compute_impact_geometry_on_penetration: true,
             },
         )?;
-        // The witness lies in the frame of the capsule, which the body turns about the vertical axis.
-        let contact_above_center = (self.facing * hit.witness2).y;
+        // Turning the capsule about the vertical axis leaves the height of the witness as it is.
+        let contact_above_center = hit.witness2.y;
         let below_the_rim = self.shape.lower_end().y - contact_above_center;
         let height = center.y - hit.time_of_impact + contact_above_center;
         (below_the_rim > offset && height >= soles - offset).then_some(StaticFooting {
