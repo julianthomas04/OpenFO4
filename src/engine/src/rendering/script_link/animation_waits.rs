@@ -5,8 +5,8 @@
 use super::LOG_TARGET;
 use crate::papyrus::LatentToken;
 
-/// The seconds a wait outlasts the clip it started: the clip may be replaced by another before it
-/// passes the marker, and then nothing else would end the wait.
+/// The seconds a wait outlasts the clip it started: a reversed or replaced clip never passes the
+/// marker, and then nothing else would end the wait.
 const SLACK_SECONDS: f32 = 1.0;
 
 struct Wait {
@@ -25,7 +25,10 @@ pub(super) struct AnimationWaits {
 }
 
 impl AnimationWaits {
+    /// A script asks for `clip` on the reference `key` and waits for its `event`. The clip replaces
+    /// whatever played on the reference, so the scripts that waited on that end with false.
     pub(super) fn begin(&mut self, token: LatentToken, key: &str, clip: &str, event: &str) {
+        self.replaced(key);
         self.waiting.push(Wait {
             token,
             key: key.to_owned(),
@@ -45,6 +48,14 @@ impl AnimationWaits {
         match outcome {
             Ok(seconds) => self.waiting[index].remaining = Some(seconds + SLACK_SECONDS),
             Err(reason) => self.end(index, &reason),
+        }
+    }
+
+    /// Another clip took the place of the one playing on `key`: whoever waited on that one resumes
+    /// with false.
+    pub(super) fn replaced(&mut self, key: &str) {
+        while let Some(index) = self.waiting.iter().position(|wait| wait.key == key) {
+            self.end(index, "another clip replaced it");
         }
     }
 

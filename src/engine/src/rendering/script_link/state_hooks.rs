@@ -99,11 +99,12 @@ impl State {
                 }
             }
             Some(DefaultAction::Animate(entity)) => {
-                if let Err(error) = self
+                match self
                     .animated_objects
                     .toggle(entity, activator.map(str::to_owned))
                 {
-                    tracing::warn!("activation: {error}");
+                    Ok(()) => self.scripts.animation_replaced(key),
+                    Err(error) => tracing::warn!("activation: {error}"),
                 }
             }
             None => {}

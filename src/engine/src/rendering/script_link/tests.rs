@@ -5726,6 +5726,29 @@ mod animation_wait {
     }
 
     #[test]
+    fn a_second_clip_a_script_plays_on_the_reference_ends_the_wait_with_false() {
+        let (mut link, _, token) = waiting();
+        link.animation_wait_started(token, Ok(5.3));
+
+        link.apply(vec![crate::papyrus::ScriptEffect::PlayAnimation {
+            target: crate::rendering::script_link::identity(WAITER),
+            name: "Idle".to_owned(),
+        }]);
+
+        assert_eq!(run(&mut link), [message("False")]);
+    }
+
+    #[test]
+    fn an_activation_that_moves_the_object_ends_the_wait_with_false() {
+        let (mut link, _, token) = waiting();
+        link.animation_wait_started(token, Ok(5.3));
+
+        link.animation_replaced(WAITER);
+
+        assert_eq!(run(&mut link), [message("False")]);
+    }
+
+    #[test]
     fn a_marker_before_the_engine_started_the_clip_does_not_resume_the_script() {
         let (mut link, _, token) = waiting();
 
@@ -5808,7 +5831,6 @@ mod animation_wait {
     }
 
     #[test]
-    #[ignore = "ASSUMED original behaviour: PlayAnimationAndWait on a reference that waits already replaces its clip, so the first wait ends false; here both resume true on the marker of the second clip"]
     fn a_second_wait_on_the_reference_ends_the_first_with_false() {
         let (mut link, _, first) = waiting();
         link.animation_wait_started(first, Ok(5.3));
@@ -5819,19 +5841,6 @@ mod animation_wait {
         link.animation_event(WAITER, "TransitionComplete".to_owned());
 
         assert_eq!(run(&mut link), [message("False"), message("True")]);
-    }
-
-    #[test]
-    fn two_waits_on_the_reference_both_resume_with_true_when_the_marker_of_the_same_clip_comes() {
-        let (mut link, _, first) = waiting();
-        link.animation_wait_started(first, Ok(5.3));
-        link.activate(WAITER, Some(&player_form().identity));
-        let second = token_of(run(&mut link));
-        link.animation_wait_started(second, Ok(5.3));
-
-        link.animation_event(WAITER, "TransitionComplete".to_owned());
-
-        assert_eq!(run(&mut link), [message("True"), message("True")]);
     }
 
     #[test]

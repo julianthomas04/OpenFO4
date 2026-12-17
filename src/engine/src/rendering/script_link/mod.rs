@@ -796,6 +796,11 @@ impl ScriptLink {
         }
     }
 
+    /// The engine's own motion (an activation) took the place of the clip playing on `key`.
+    pub(crate) fn animation_replaced(&mut self, key: &str) {
+        self.animation_waits.replaced(key);
+    }
+
     /// The engine tried to start the clip of a `PlayAnimationAndWait`: it plays for `Ok` seconds,
     /// or cannot play for the reason in `Err`, and the script resumes with false.
     pub(crate) fn animation_wait_started(
@@ -1190,6 +1195,7 @@ impl ScriptLink {
                 }
                 ScriptEffect::Trace { text, severity } => trace(&text, severity),
                 ScriptEffect::PlayAnimation { target, name } => {
+                    self.animation_waits.replaced(&target.key);
                     actions.push(EngineAction::PlayAnimation {
                         reference: target.key,
                         clip: name,
