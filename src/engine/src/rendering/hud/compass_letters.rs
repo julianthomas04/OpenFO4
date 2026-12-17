@@ -262,6 +262,49 @@ pub(super) mod tests {
         assert_near(texts[1].1, 640.0 + 45.0 * SCALE);
     }
 
+    /// The letters' font size in the game's `HUDMenu` (`Direction_tf`, stage pixels).
+    const GAME_LETTER_SIZE: f64 = 19.0;
+    /// Measured shadow offset of the letter N at 1920x1080 in the original: 2.0 px in x and y,
+    /// +- 0.1 (capture job `20261217-1044-hud_compass_l`).
+    const MEASURED_OFFSET_PX: f32 = 2.0;
+    const MEASURED_TOLERANCE_PX: f32 = 0.1;
+
+    #[test]
+    fn a_letter_at_the_games_font_size_has_the_measured_shadow_offset_at_1080p() {
+        let (mut characters, instances) = symbol_parts();
+        characters["101"]["size"] = json!(GAME_LETTER_SIZE);
+        let parts = json!({"characters": characters, "instances": instances});
+        let layout = UiLayout::from_documents(
+            &translate(),
+            &font_config_json(),
+            &[(MOVIE, &movie_json(MOVIE, &parts))],
+        )
+        .unwrap();
+        let spec = LetterSpec::resolve(&layout).unwrap();
+        let mut verts: Vec<HudVertex> = Vec::new();
+        let mut items = Vec::new();
+        let mut qb = QuadBuilder::new(&mut verts, 1920.0, 1080.0, 0.0, [0.0; 4]);
+        spec.emit(
+            &mut qb,
+            &mut items,
+            &Layout::hud_stage((1920, 1080)),
+            HOLDER,
+            Strip::with_scale(SCALE),
+            0.0,
+            &TINT,
+        );
+        qb.finish();
+        let offset = items[0]
+            .shadow
+            .as_ref()
+            .expect("letters have a shadow")
+            .offset;
+        assert!(
+            (offset - MEASURED_OFFSET_PX).abs() <= MEASURED_TOLERANCE_PX,
+            "{offset} px against the measured {MEASURED_OFFSET_PX} px"
+        );
+    }
+
     #[test]
     fn the_letters_take_the_translated_text() {
         let translated = translate().replace("\"N\"", "\"Nord\"");

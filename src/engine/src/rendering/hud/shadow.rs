@@ -83,8 +83,9 @@ pub fn copy_alpha(alpha: f32, copies: usize) -> f32 {
 /// Colour of a quad's shadow: black at [`ALPHA`].
 pub const QUAD_COLOUR: [f32; 4] = [0.0, 0.0, 0.0, ALPHA];
 /// Offset of a text shadow as a fraction of the font height. An earlier rule, not fitted to the
-/// measurement of 2.0 +- 0.1 px on the compass letters at 1920x1080: it gives that only for a font
-/// 19 stage pixels tall (the letters' size was not checked), so text follows this rule and quads
+/// measurement of 2.0 +- 0.1 px on the compass letters at 1920x1080 (capture job
+/// `20261217-1044-hud_compass_l`): it gives that for the letters' font, 19 stage pixels tall in
+/// the game's `HUDMenu` (1.995 px at 1080p), so text follows this rule and quads
 /// and art the fixed [`QUAD_OFFSET_STAGE_PX`], and the two are not unified without evidence of
 /// how the original's text offset varies with the font height.
 pub const TEXT_OFFSET_EM: f32 = 0.07;
