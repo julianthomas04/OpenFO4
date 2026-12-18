@@ -589,21 +589,22 @@ impl AnimatedObjects {
         Ok(played)
     }
 
+    /// Whether the activatable object is open or on its way there; `None` when it is not resident
+    /// or not activatable.
+    pub fn target_is_open(&self, entity: EntityId) -> Option<bool> {
+        self.states
+            .get(&entity)
+            .filter(|state| state.activatable)
+            .map(|state| state.target == DoorState::Open)
+    }
+
     /// Opens (`open`) or closes the object, unless it is already on its way there or there:
     /// reverses one moving the other way. True when it set out.
     pub fn move_to(&mut self, entity: EntityId, open: bool) -> Result<bool, ActivationError> {
-        let target = if open {
-            DoorState::Open
-        } else {
-            DoorState::Closed
-        };
         let already = self
-            .states
-            .get(&entity)
-            .filter(|state| state.activatable)
+            .target_is_open(entity)
             .ok_or(ActivationError::NotResident(entity))?
-            .target
-            == target;
+            == open;
         if already {
             return Ok(false);
         }
@@ -967,6 +968,26 @@ pub(crate) mod tests {
 
         assert!((x_of(&objects, "wire") - 3.0).abs() < 1e-5);
         assert!(objects.has_updates(), "the held pose reaches the rows");
+    }
+
+    #[test]
+    fn the_target_tells_where_an_activatable_object_heads_and_nothing_for_others() {
+        let rig = rig(&[("Open", Cycle::Clamp), ("Close", Cycle::Clamp)]);
+        let mut objects = AnimatedObjects::default();
+        objects.apply_events(vec![placed("c", &rig, true), placed("s", &rig, false)]);
+        let lid = refr_entity_id("c");
+
+        let at_rest = objects.target_is_open(lid);
+        objects.move_to(lid, true).unwrap();
+        let opening = objects.target_is_open(lid);
+        objects.move_to(lid, false).unwrap();
+        let closing = objects.target_is_open(lid);
+
+        assert_eq!(at_rest, Some(false));
+        assert_eq!(opening, Some(true));
+        assert_eq!(closing, Some(false), "reversed mid-motion");
+        assert_eq!(objects.target_is_open(refr_entity_id("s")), None);
+        assert_eq!(objects.target_is_open(refr_entity_id("gone")), None);
     }
 
     #[test]

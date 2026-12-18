@@ -227,28 +227,20 @@ impl LidsOnFrameTime {
                 continue;
             }
             released.push(waiting.lid);
-            let mut feedback = ScreenFeedback::default();
-            move_lid(
-                lids,
-                &waiting.ref_key,
-                waiting.motion == LidMotion::Open,
-                &mut feedback,
-            );
             let past_deadline = (-waiting.seconds_left).min(frame_dt);
-            let emptied_while_closed = waiting.motion == LidMotion::Emptied
-                && feedback.moved_lids.is_empty()
-                && lids.contains(waiting.lid);
-            if emptied_while_closed {
-                move_lid(lids, &waiting.ref_key, true, &mut feedback);
-                let mut close = PendingLid::new(
-                    &waiting.ref_key,
-                    LidMotion::Close,
-                    EMPTIED_CLOSED_LID_CLOSES_AFTER_SECONDS
-                        - QUICK_LOOT_LID_LAG_SECONDS
-                        - past_deadline,
-                );
-                close.counting = true;
-                self.pending.push(close);
+            let mut feedback = ScreenFeedback::default();
+            match waiting.motion {
+                LidMotion::Open => move_lid(lids, &waiting.ref_key, true, &mut feedback),
+                LidMotion::Close => move_lid(lids, &waiting.ref_key, false, &mut feedback),
+                LidMotion::Emptied => match lids.target_is_open(waiting.lid) {
+                    Some(false) => {
+                        move_lid(lids, &waiting.ref_key, true, &mut feedback);
+                        if !feedback.moved_lids.is_empty() {
+                            self.queue_hold_close(&waiting.ref_key, past_deadline);
+                        }
+                    }
+                    Some(true) | None => move_lid(lids, &waiting.ref_key, false, &mut feedback),
+                },
             }
             self.started.extend(
                 feedback
@@ -258,6 +250,20 @@ impl LidsOnFrameTime {
             );
             self.set_moving(feedback.moved_lids);
         }
+    }
+
+    /// Queues the close that ends the hold of a lid an emptying take opened from closed: due
+    /// [`EMPTIED_CLOSED_LID_CLOSES_AFTER_SECONDS`] after the take, the opening having been due
+    /// `past_deadline` before the end of this frame. Assumption, unmeasured: a lid still closing
+    /// when the take empties its container opens and holds the same way.
+    fn queue_hold_close(&mut self, ref_key: &str, past_deadline: f32) {
+        let mut close = PendingLid::new(
+            ref_key,
+            LidMotion::Close,
+            EMPTIED_CLOSED_LID_CLOSES_AFTER_SECONDS - QUICK_LOOT_LID_LAG_SECONDS - past_deadline,
+        );
+        close.counting = true;
+        self.pending.push(close);
     }
 
     /// The clip clock of this frame; a lid whose clip ended is forgotten, by `playing`.
@@ -970,6 +976,38 @@ mod tests {
                     .seconds(lid(), 0.0, MEASURED_CLOSE_AFTER_TAKE);
             assert!((advance - 0.01).abs() < 1e-5, "{advance}");
             assert!(heads_for(&mut lids, false));
+        }
+
+        #[test]
+        fn the_hold_close_is_due_the_measured_time_after_the_take() {
+            let mut on_frame_time = LidsOnFrameTime::default();
+
+            on_frame_time.queue_hold_close(BIN_REF, 0.01);
+
+            let [close] = on_frame_time.pending.as_slice() else {
+                panic!("one close queued: {:?}", on_frame_time.pending);
+            };
+            assert_eq!(close.motion, LidMotion::Close);
+            let expected = MEASURED_CLOSE_AFTER_TAKE - MEASURED_LAG - 0.01;
+            assert!((close.seconds_left - expected).abs() < 1e-6, "{close:?}");
+            assert!(close.counting, "counts from the next frame on");
+        }
+
+        /// Chosen, unmeasured: a lid still closing when the take empties its container opens, holds
+        /// and closes as a closed one does.
+        #[test]
+        fn the_take_that_empties_a_container_whose_lid_is_closing_opens_holds_and_closes_it() {
+            let mut lids = lids_with_closed_cabinet();
+            lids.move_to(lid(), true).unwrap();
+            lids.move_to(lid(), false).unwrap();
+            let mut on_frame_time = LidsOnFrameTime::default();
+            on_frame_time.schedule_quick_loot_take(BIN_REF, LidMotion::Emptied);
+
+            release_after(&mut on_frame_time, &mut lids, MEASURED_LAG);
+            assert!(heads_for(&mut lids, true), "opens again");
+            on_frame_time.release_due(MEASURED_CLOSE_AFTER_TAKE - MEASURED_LAG + 0.002, &mut lids);
+
+            assert!(heads_for(&mut lids, false), "closes after the hold");
         }
 
         #[test]
