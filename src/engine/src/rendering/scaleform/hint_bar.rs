@@ -6,8 +6,10 @@
 //! Every menu that shows hints (the Pip-Boy shell, the perk chart) resolves one
 //! [`HintBarLayout`]. A menu whose bar sits at the bottom of the screen paints it with
 //! [`HintBarLayout::paint`] on a painter set up by [`ScreenFit`], over the shaded background the
-//! document gives the bar (the panels' dim, [`panel_fill`]); a menu that places the bar in its
-//! own movie and shades it (the perk chart) paints it with [`HintBarLayout::paint_in_movie`].
+//! document gives the bar (the panels' dim, [`panel_fill`]) and with the text's drop shadow; a menu
+//! that places the bar in its own movie and shades it (the perk chart) paints it with
+//! [`HintBarLayout::paint_in_movie`], which draws the backdrop and the text shadow its
+//! [`MoviePlacement`] gives, as the document does not say per menu.
 
 use std::ops::Range;
 
@@ -15,7 +17,7 @@ use egui::emath::TSTransform;
 use egui::{Color32, Painter, Pos2, Rect, Vec2};
 
 use super::paint::{faded, fill, panel_fill};
-use super::scaleform_text::{FieldSpec, FieldStyle, TextAutoSize, natural_width};
+use super::scaleform_text::{FieldSpec, FieldStyle, TextAutoSize, natural_width, paint_field};
 use super::shaded_background::{BackdropKeys, BackdropSpec, backdrop_keys};
 use super::shadow::{PixelShadow, paint_pixel_shadowed};
 use super::shapes::{Bracket, Shade, alpha_at_frame, rect_of};
@@ -33,7 +35,8 @@ use crate::ui_layout::{
 
 const MOVIE: &str = "ButtonBarMenu";
 
-/// The hint text's drop shadow. The document stores none; (b) measured in the original at 1600x900
+/// The hint text's drop shadow of the `ButtonBarMenu` bar (the container screen and the Pip-Boy);
+/// the perk chart's bar has none (see `MoviePlacement::text_shadow`). The document stores none; (b) measured in the original at 1600x900
 /// on the container screen's bar (frames `cl_open_2` of job `20261214-2057-cl_xfer_click2`, and
 /// `xv_B1_post` and `xv_P40_post` of `20261217-1218-cl_xfer_camera_v2`) and the Pip-Boy's
 /// (`pq_list` of job `20261215-0045-quests_pipboy_quests`), on straight glyph edges with held-out
@@ -46,7 +49,7 @@ const MOVIE: &str = "ButtonBarMenu";
 /// is not derived from egui's text coverage curve (its default alpha is not linear in coverage); it
 /// is what the engine's capture wp33 matched on screen: fit 0.039 against the vanilla held-out
 /// 0.061 and 0.088 and a noise floor of 0.03 to 0.04 (note, section "On screen").
-const HINT_SHADOW: PixelShadow = PixelShadow {
+pub(crate) const HINT_SHADOW: PixelShadow = PixelShadow {
     shift_px: 1.0,
     black_copies: 6,
     bleed_share: 0.075,
@@ -259,6 +262,8 @@ pub struct MoviePlacement {
     /// The menu's own backdrop behind the brackets and the hints, drawn whatever the bar's
     /// document declares.
     pub backdrop: Shade,
+    /// The menu's own text shadow, or none where the original draws none.
+    pub text_shadow: Option<PixelShadow>,
 }
 
 /// The hint bar resolved from the layout.
@@ -450,6 +455,7 @@ impl HintBarLayout {
             layout,
             holder + self.bar_offset,
             self.shaded_background.map(|_| panel_fill(tint)),
+            Some(HINT_SHADOW),
             tint,
             hints,
             seconds,
@@ -473,6 +479,7 @@ impl HintBarLayout {
             layout,
             placement.origin,
             Some(placement.backdrop.colour(tint)),
+            placement.text_shadow,
             tint,
             hints,
             seconds,
@@ -489,6 +496,7 @@ impl HintBarLayout {
         layout: &UiLayout,
         bar: Pos2,
         shade: Option<Color32>,
+        text_shadow: Option<PixelShadow>,
         tint: Color32,
         hints: &[ButtonHint],
         seconds: f64,
@@ -525,7 +533,15 @@ impl HintBarLayout {
         self.left_bracket.paint(painter, tint, left_origin);
         self.right_bracket.paint(painter, tint, right_origin);
         for ((hint, row), x) in hints.iter().zip(&rows).zip(origins) {
-            self.paint_hint(painter, tint, hint, row, Vec2::new(x, bar.y), seconds);
+            self.paint_hint(
+                painter,
+                tint,
+                text_shadow,
+                hint,
+                row,
+                Vec2::new(x, bar.y),
+                seconds,
+            );
         }
     }
 
@@ -533,6 +549,7 @@ impl HintBarLayout {
         &self,
         painter: &Painter,
         tint: Color32,
+        text_shadow: Option<PixelShadow>,
         hint: &ButtonHint,
         row: &HintRow,
         origin: Vec2,
@@ -545,22 +562,40 @@ impl HintBarLayout {
             enabled_alpha
         };
         let key_colour = faded(self.key_field.shade.colour(tint), key_alpha);
-        paint_pixel_shadowed(
+        paint_text(
             painter,
             &self.key_field.translated(origin).geometry,
             &row.key,
             Self::style(&self.key_field, key_colour),
-            HINT_SHADOW,
+            text_shadow,
         );
         let label_colour = faded(self.label.shade.colour(tint), enabled_alpha);
         let label_origin = origin + Vec2::new(row.label_shift, 0.0);
-        paint_pixel_shadowed(
+        paint_text(
             painter,
             &self.label.translated(label_origin).geometry,
             &row.label,
             Self::style(&self.label, label_colour),
-            HINT_SHADOW,
+            text_shadow,
         );
+    }
+}
+
+/// Draws a hint's text over its shadow, if the menu has one.
+fn paint_text(
+    painter: &Painter,
+    geometry: &FieldGeometry,
+    text: &str,
+    style: FieldStyle,
+    shadow: Option<PixelShadow>,
+) {
+    match shadow {
+        Some(shadow) => {
+            paint_pixel_shadowed(painter, geometry, text, style, shadow);
+        }
+        None => {
+            paint_field(painter, geometry, text, style);
+        }
     }
 }
 
@@ -750,6 +785,62 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    fn black_texts(shapes: &[egui::Shape]) -> usize {
+        texts(shapes)
+            .iter()
+            .filter(|(_, colour)| *colour == Color32::BLACK)
+            .count()
+    }
+
+    #[test]
+    fn a_bar_without_a_text_shadow_draws_no_black_text_and_the_ordinary_bar_does() {
+        let (bar, layout) = bar(Some(true));
+        let placement = |text_shadow| MoviePlacement {
+            origin: Pos2::new(640.0, 600.0),
+            backdrop: Shade::WHITE,
+            text_shadow,
+        };
+        let drawn = |text_shadow| {
+            let ctx = egui::Context::default();
+            let defaults = egui::FontDefinitions::default();
+            let bytes = defaults.font_data["Ubuntu-Light"].font.to_vec();
+            ctx.set_fonts(PipBoyFonts::new(bytes.clone(), bytes).definitions());
+            let run = || {
+                let mut output = ctx.run_ui(egui::RawInput::default(), |_| {
+                    let painter = ctx.layer_painter(egui::LayerId::new(
+                        egui::Order::Foreground,
+                        egui::Id::new("movie bar"),
+                    ));
+                    bar.paint_in_movie(
+                        &painter,
+                        &layout,
+                        &placement(text_shadow),
+                        TINT,
+                        &hints(),
+                        0.0,
+                    );
+                });
+                output.textures_delta.clear();
+                output
+            };
+            run();
+            let shapes: Vec<egui::Shape> = run()
+                .shapes
+                .into_iter()
+                .map(|clipped| clipped.shape)
+                .collect();
+            shapes
+        };
+        assert_eq!(black_texts(&drawn(None)), 0);
+        assert_eq!(texts(&drawn(None)).len(), hints().len() * 2);
+        assert!(black_texts(&drawn(Some(HINT_SHADOW))) > 0);
+        let (_, shapes) = shapes_painted_for(Some(true), &hints());
+        assert_eq!(
+            black_texts(&shapes),
+            hints().len() * 2 * HINT_SHADOW.black_copies
+        );
     }
 
     #[test]
