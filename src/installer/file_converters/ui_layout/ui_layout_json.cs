@@ -199,6 +199,15 @@ namespace AssetConverter.UiLayout
                 json.WriteBoolean("onTop", top);
         }
 
+        /// <summary>An object of reasons by name, for the names an adjacent section could not give a value.</summary>
+        public static void Reasons(Utf8JsonWriter json, string section, IReadOnlyDictionary<string, string> reasons)
+        {
+            json.WriteStartObject(section);
+            foreach ((string name, string reason) in reasons)
+                json.WriteString(name, reason);
+            json.WriteEndObject();
+        }
+
         public static string Invariant(int value) => value.ToString(CultureInfo.InvariantCulture);
     }
 }

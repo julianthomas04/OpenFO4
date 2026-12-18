@@ -264,7 +264,7 @@ namespace InstallerTests
             }, "frame1");
 
             Assert.DoesNotContain("Pkg.Widget", map.FrameScripts.Keys);
-            Assert.Contains("conditionally", map.Unresolved["Pkg.Widget#<frame scripts>"]);
+            Assert.Contains("conditionally", map.UnresolvedFrameScripts["Pkg.Widget"]);
         }
 
         [Fact]
@@ -272,7 +272,7 @@ namespace InstallerTests
         {
             var map = FrameScriptMap((a, c) => Register(a, c, (0, "ghost")), "frame1");
 
-            Assert.Contains("ghost", map.Unresolved["Pkg.Widget#<frame scripts>"]);
+            Assert.Contains("ghost", map.UnresolvedFrameScripts["Pkg.Widget"]);
         }
 
         [Fact]
@@ -280,7 +280,7 @@ namespace InstallerTests
         {
             var map = FrameScriptMap((a, c) => Register(a, c, (0, "frame1"), (0, "frame2")), "frame1", "frame2");
 
-            Assert.Contains("twice", map.Unresolved["Pkg.Widget#<frame scripts>"]);
+            Assert.Contains("twice", map.UnresolvedFrameScripts["Pkg.Widget"]);
         }
 
         [Fact]

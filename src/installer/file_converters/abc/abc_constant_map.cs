@@ -15,10 +15,10 @@ namespace AssetConverter.Abc
     /// <item><c>SuperClasses</c>: the class each defined class extends, by qualified name, where every definition agrees.</item>
     /// <item><c>CallSites</c>, keyed <c>Class.method</c>: every call instruction of the method that takes arguments, in bytecode order, with the
     /// branch conditions guarding it; a method with no such call has no entry. The pairing of an argument with its branch is kept here, which
-    /// <c>Literals</c> loses by listing the constants of all call sites together.</item>
+    /// <c>Literals</c> loses by listing the constants of all call sites together. <c>UnresolvedCallSites</c> names the methods whose call sites cannot be told.</item>
     /// <item><c>FrameScripts</c>, keyed by class: the method each frame (1-based) of its timeline runs, from the unconditional
     /// <c>addFrameScript</c> registrations of its constructor; a class whose registrations are conditional, repeated or name no method of
-    /// the class is unresolved instead.</item>
+    /// the class is in <c>UnresolvedFrameScripts</c> instead.</item>
     /// <item><c>ReferenceLists</c>, keyed <c>Class.member</c>: a member the initialiser assigns an array literal of looked-up names (the
     /// names the list holds, qualified where they are classes, in order); such a member is in no other map. Keyed
     /// <c>Class.method#signature</c>: the two or more names a call argument receives where it is only ever a looked-up name or a
@@ -34,7 +34,9 @@ namespace AssetConverter.Abc
         IReadOnlyDictionary<string, string> SuperClasses,
         IReadOnlyDictionary<string, IReadOnlyList<string>> ReferenceLists,
         IReadOnlyDictionary<string, IReadOnlyList<AbcCallSite>> CallSites,
-        IReadOnlyDictionary<string, IReadOnlyDictionary<int, string>> FrameScripts);
+        IReadOnlyDictionary<string, IReadOnlyDictionary<int, string>> FrameScripts,
+        IReadOnlyDictionary<string, string> UnresolvedCallSites,
+        IReadOnlyDictionary<string, string> UnresolvedFrameScripts);
 
     internal static class AbcConstantExtractor
     {
@@ -76,19 +78,18 @@ namespace AssetConverter.Abc
             /// <summary>The call keys whose names are no single order: their calls lie on exclusive branches or in a loop.</summary>
             public HashSet<string> UnorderedNameLists { get; } = new(StringComparer.Ordinal);
 
-            /// <summary>The call sites by method name; their key in <see cref="Keys"/> is <see cref="CallSitesKey"/>.</summary>
             public Dictionary<string, IReadOnlyList<AbcCallSite>> CallSites { get; } = new(StringComparer.Ordinal);
 
-            /// <summary>The frame scripts by class; their key in <see cref="Keys"/> is <see cref="FrameScriptsKey"/>.</summary>
+            /// <summary>The methods whose call sites cannot be told, by method name, with the reason.</summary>
+            public Dictionary<string, string> UnresolvedCallSites { get; } = new(StringComparer.Ordinal);
+
             public Dictionary<string, IReadOnlyDictionary<int, string>> FrameScripts { get; } = new(StringComparer.Ordinal);
 
-            public IEnumerable<string> Keys => Constants.Keys.Concat(Literals.Keys).Concat(Statics.Keys).Concat(Unresolved.Keys).Concat(ReferenceLists.Keys).Concat(UnorderedNameLists)
-                .Concat(CallSites.Keys.Select(CallSitesKey)).Concat(FrameScripts.Keys.Select(FrameScriptsKey));
+            /// <summary>The classes whose frame scripts cannot be told, by class name, with the reason.</summary>
+            public Dictionary<string, string> UnresolvedFrameScripts { get; } = new(StringComparer.Ordinal);
+
+            public IEnumerable<string> Keys => Constants.Keys.Concat(Literals.Keys).Concat(Statics.Keys).Concat(Unresolved.Keys).Concat(ReferenceLists.Keys).Concat(UnorderedNameLists);
         }
-
-        private static string CallSitesKey(string method) => $"{method}#<call sites>";
-
-        private static string FrameScriptsKey(string className) => $"{className}#<frame scripts>";
 
         private static AbcConstantMap MergeBlocks(List<BlockResult> blocks)
         {
@@ -99,8 +100,6 @@ namespace AssetConverter.Abc
             var unresolved = new SortedDictionary<string, string>(StringComparer.Ordinal);
             var superClasses = new SortedDictionary<string, string>(StringComparer.Ordinal);
             var referenceLists = new SortedDictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal);
-            var callSites = new SortedDictionary<string, IReadOnlyList<AbcCallSite>>(StringComparer.Ordinal);
-            var frameScripts = new SortedDictionary<string, IReadOnlyDictionary<int, string>>(StringComparer.Ordinal);
             foreach (var definitions in blocks.SelectMany(b => b.SuperClasses).GroupBy(p => p.Key, StringComparer.Ordinal))
             {
                 int distinct = definitions.Select(p => p.Value).Distinct(StringComparer.Ordinal).Count();
@@ -122,10 +121,6 @@ namespace AssetConverter.Abc
                     unresolved[key] = reason;
                 foreach ((string key, IReadOnlyList<string> names) in block.ReferenceLists.Where(p => counts[p.Key] == 1))
                     referenceLists[key] = names;
-                foreach ((string method, IReadOnlyList<AbcCallSite> sites) in block.CallSites.Where(p => counts[CallSitesKey(p.Key)] == 1))
-                    callSites[method] = sites;
-                foreach ((string className, IReadOnlyDictionary<int, string> scripts) in block.FrameScripts.Where(p => counts[FrameScriptsKey(p.Key)] == 1))
-                    frameScripts[className] = scripts;
             }
             foreach (BlockResult block in blocks)
                 ResolveStatics(block, constants, folded, literals, unresolved);
@@ -140,11 +135,26 @@ namespace AssetConverter.Abc
                 literals.Remove(key);
                 referenceLists.Remove(key);
             }
-            foreach (string method in callSites.Keys.Where(method => unresolved.ContainsKey(CallSitesKey(method))).ToList())
-                callSites.Remove(method);
-            foreach (string className in frameScripts.Keys.Where(className => unresolved.ContainsKey(FrameScriptsKey(className))).ToList())
-                frameScripts.Remove(className);
-            return new AbcConstantMap(constants, folded, literals, unresolved, superClasses, referenceLists, callSites, frameScripts);
+            (var callSites, var unresolvedCallSites) = MergeNamed(blocks.Select(b => b.CallSites), blocks.Select(b => b.UnresolvedCallSites));
+            (var frameScripts, var unresolvedFrameScripts) = MergeNamed(blocks.Select(b => b.FrameScripts), blocks.Select(b => b.UnresolvedFrameScripts));
+            return new AbcConstantMap(constants, folded, literals, unresolved, superClasses, referenceLists, callSites, frameScripts, unresolvedCallSites, unresolvedFrameScripts);
+        }
+
+        /// <summary>The values of one kind from every ABC block: a name defined in several blocks has no single value and is unresolved.</summary>
+        private static (SortedDictionary<string, T> Values, SortedDictionary<string, string> Unresolved) MergeNamed<T>(
+            IEnumerable<Dictionary<string, T>> values, IEnumerable<Dictionary<string, string>> unresolved)
+        {
+            var valueBlocks = values.ToList();
+            var unresolvedBlocks = unresolved.ToList();
+            var counts = valueBlocks.SelectMany(b => b.Keys).Concat(unresolvedBlocks.SelectMany(b => b.Keys)).GroupBy(k => k, StringComparer.Ordinal)
+                .ToDictionary(g => g.Key, g => g.Count(), StringComparer.Ordinal);
+            var mergedValues = new SortedDictionary<string, T>(valueBlocks.SelectMany(b => b).Where(p => counts[p.Key] == 1).ToDictionary(p => p.Key, p => p.Value), StringComparer.Ordinal);
+            var mergedUnresolved = new SortedDictionary<string, string>(StringComparer.Ordinal);
+            foreach ((string name, int count) in counts.Where(p => p.Value > 1))
+                mergedUnresolved[name] = $"defined in {count} ABC blocks";
+            foreach ((string name, string reason) in unresolvedBlocks.SelectMany(b => b).Where(p => counts[p.Key] == 1))
+                mergedUnresolved[name] = reason;
+            return (mergedValues, mergedUnresolved);
         }
 
         /// <summary>
@@ -223,7 +233,7 @@ namespace AssetConverter.Abc
                     foreach (string key in distinct.SelectMany(m => LiteralKeys(name, analysed[m])).Distinct())
                         result.Unresolved[Displayed(key)] = $"the method name '{name}' names {distinct.Count} methods";
                     if (distinct.Any(m => analysed[m].CallSites.Count > 0))
-                        result.Unresolved[CallSitesKey(name)] = $"the method name '{name}' names {distinct.Count} methods";
+                        result.UnresolvedCallSites[name] = $"the method name '{name}' names {distinct.Count} methods";
                     continue;
                 }
                 foreach ((string key, AbcLiteralList list, IReadOnlyList<int> origins) in LiteralLists(name, analysed[distinct[0]]))
@@ -383,42 +393,20 @@ namespace AssetConverter.Abc
             _ => "",
         };
 
-        private const string RegisterFrameScript = "addFrameScript";
-
         private static void ResolveFrameScripts(AbcFile abc, Dictionary<int, AbcMethodLiterals> analysed, BlockResult result)
         {
             foreach (AbcInstance instance in abc.Instances)
             {
-                var registrations = (analysed.GetValueOrDefault(instance.Initializer)?.OwnCalls ?? []).Where(call => call.Method == RegisterFrameScript).ToList();
+                var registrations = (analysed.GetValueOrDefault(instance.Initializer)?.OwnCalls ?? []).Where(call => call.Method == AbcFrameScriptRegistrations.Register).ToList();
                 if (registrations.Count == 0)
                     continue;
                 string className = abc.QualifiedName(instance.Name);
                 var methods = instance.Traits.Where(t => t.Kind == AbcTraitKind.Method).Select(t => abc.LocalName(t.Name)).ToHashSet(StringComparer.Ordinal);
-                var scripts = new SortedDictionary<int, string>();
-                string? problem = null;
-                foreach (AbcOwnCall registration in registrations)
-                {
-                    if (!registration.Unconditional)
-                        problem = $"{RegisterFrameScript} is called conditionally";
-                    else if (registration.Arguments.Count % 2 != 0)
-                        problem = $"{RegisterFrameScript} is called with {registration.Arguments.Count} arguments, which pair no frame with a method";
-                    for (int a = 0; problem is null && a + 1 < registration.Arguments.Count; a += 2)
-                    {
-                        AbcCallArgument frame = registration.Arguments[a], method = registration.Arguments[a + 1];
-                        if (frame.Literal is not int index || index < 0)
-                            problem = $"{RegisterFrameScript} names the frame '{frame.Description}', which is not a frame index";
-                        else if (!methods.Contains(method.Description))
-                            problem = $"{RegisterFrameScript} names '{method.Description}' for frame {index + 1}, which is not a method of the class";
-                        else if (!scripts.TryAdd(index + 1, method.Description))
-                            problem = $"{RegisterFrameScript} registers frame {index + 1} twice";
-                    }
-                    if (problem is not null)
-                        break;
-                }
-                if (problem is null)
+                (IReadOnlyDictionary<int, string>? scripts, string? problem) = AbcFrameScriptRegistrations.Read(registrations, methods);
+                if (scripts is not null)
                     result.FrameScripts[className] = scripts;
                 else
-                    result.Unresolved[FrameScriptsKey(className)] = problem;
+                    result.UnresolvedFrameScripts[className] = problem!;
             }
         }
 

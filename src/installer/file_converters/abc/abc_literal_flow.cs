@@ -203,6 +203,7 @@ namespace AssetConverter.Abc
             private readonly HashSet<int> _straight = [];
             private readonly Dictionary<int, BranchCondition> _conditions = [];
             private readonly List<(int Index, string Callee, List<FlowValue> Arguments)> _calls = [];
+            private AbcGuardAnalysis? _guards;
             private HashSet<int>[] _dominators = [];
             private HashSet<int> _inCycle = [];
             private HashSet<int> _inLoop = [];
@@ -226,6 +227,7 @@ namespace AssetConverter.Abc
                 _recording = true;
                 foreach (Block block in blocks.Where(b => b.Entry is not null))
                     Transfer(block, block.Entry!);
+                _guards = BuildGuardAnalysis();
                 return new AbcMethodLiterals(CollectUses(), _assignments, Closures(), _ownCalls, [.. _staticUses.Distinct()], SequencedArguments(), CallSites());
             }
 
@@ -288,33 +290,21 @@ namespace AssetConverter.Abc
 
             private static string Displayed(string description) => description.Replace(Unknown, "?", StringComparison.Ordinal);
 
-            /// <summary>
-            /// The conditions of the branches whose one edge the instruction lies behind, outermost first. An edge guards the code it
-            /// alone leads to: a block with another way in (the join after an <c>if</c>) belongs to neither edge.
-            /// </summary>
-            private List<AbcGuard> GuardsAt(int index)
-            {
-                int at = _blocks.FindIndex(block => index >= block.Start && index < block.End);
-                if (at < 0)
-                    return [];
-                var guards = new List<(int Depth, AbcGuard Guard)>();
-                for (int branch = 0; branch < _blocks.Count; branch++)
-                {
-                    if (!_conditions.TryGetValue(_blocks[branch].End - 1, out BranchCondition? condition))
-                        continue;
-                    int fallthrough = _blocks.FindIndex(block => block.Start == _blocks[branch].End);
-                    int taken = _blocks[branch].Successors.FirstOrDefault(successor => successor != fallthrough, -1);
-                    if (fallthrough < 0 || taken < 0)
-                        continue;
-                    bool onTaken = IsBehindEdge(at, branch, taken), onFallthrough = IsBehindEdge(at, branch, fallthrough);
-                    if (onTaken != onFallthrough)
-                        guards.Add((_dominators[branch].Count, new AbcGuard(condition.Structured, onTaken == condition.TakenWhenTrue)));
-                }
-                return guards.OrderBy(g => g.Depth).Select(g => g.Guard).ToList();
-            }
+            private IReadOnlyList<AbcGuard> GuardsAt(int index) =>
+                _guards!.GuardsOf(_blocks.FindIndex(block => index >= block.Start && index < block.End));
 
-            private bool IsBehindEdge(int block, int branch, int successor) =>
-                _blocks[successor].Predecessors.Distinct().SequenceEqual([branch]) && _dominators[block].Contains(successor);
+            private AbcGuardAnalysis BuildGuardAnalysis() =>
+                new(_blocks.Select(block => (IReadOnlyList<int>)block.Successors.Distinct().ToList()).ToList(),
+                    _blocks.Select(Branch).ToList(), _dominators);
+
+            private AbcBranch? Branch(Block block)
+            {
+                if (!_conditions.TryGetValue(block.End - 1, out BranchCondition? condition))
+                    return null;
+                int fallthrough = _blocks.FindIndex(other => other.Start == block.End);
+                int taken = block.Successors.FirstOrDefault(successor => successor != fallthrough, -1);
+                return fallthrough < 0 || taken < 0 ? null : new AbcBranch(condition.Structured, condition.TakenWhenTrue, taken, fallthrough);
+            }
 
             private List<int> Closures() =>
                 code.Where(i => i.Mnemonic == "newfunction").Select(i => i.Operands[0]).ToList();
