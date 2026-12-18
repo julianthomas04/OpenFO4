@@ -25,6 +25,7 @@ fn take_freed_textures(delta: &mut egui::TexturesDelta) -> Vec<egui::TextureId> 
 /// context needs a renderer of its own.
 pub struct EguiPass {
     renderer: egui_wgpu::Renderer,
+    target_format: wgpu::TextureFormat,
 }
 
 /// Where and how one frame of egui output is drawn.
@@ -57,7 +58,16 @@ impl EguiPass {
                 ..Default::default()
             },
         );
-        Self { renderer }
+        Self {
+            renderer,
+            target_format: surface_format,
+        }
+    }
+
+    /// The format of the views this pass draws into; whatever a paint callback of the pass renders
+    /// must target the same.
+    pub fn target_format(&self) -> wgpu::TextureFormat {
+        self.target_format
     }
 
     pub fn draw(

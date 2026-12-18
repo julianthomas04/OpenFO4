@@ -2443,7 +2443,7 @@ impl State {
                 laws: compass_marker_laws,
             },
         );
-        pipboy.load_perk_grid(&device, &queue, surface_format)?;
+        pipboy.load_perk_grid(&device, &queue)?;
         let pipboy_catalog = Arc::new(pipboy_catalog);
         sim.set_pipboy_catalog(Arc::clone(&pipboy_catalog), marker_discovery);
         sim.set_compass_location_range(compass_location_range_units);

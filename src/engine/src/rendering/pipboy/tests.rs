@@ -1203,13 +1203,3 @@ fn on_the_wrist_the_shell_sits_centred_in_the_glass_with_the_originals_margins()
             );
     assert!((drawn.center() - content_centre).length() < 1e-2);
 }
-
-#[test]
-fn the_perk_overlay_renders_in_the_encoded_view_of_either_swapchain_order() {
-    use super::perk_grid_target;
-    use wgpu::TextureFormat::{Bgra8Unorm, Bgra8UnormSrgb, Rgba8Unorm, Rgba8UnormSrgb};
-
-    assert_eq!(perk_grid_target(Rgba8UnormSrgb), Rgba8Unorm);
-    assert_eq!(perk_grid_target(Bgra8UnormSrgb), Bgra8Unorm);
-    assert_eq!(perk_grid_target(Bgra8Unorm), Bgra8Unorm);
-}

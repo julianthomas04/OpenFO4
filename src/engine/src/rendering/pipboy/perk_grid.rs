@@ -85,7 +85,7 @@ struct OverlayBinding {
 struct MultiplyResources {
     pipeline: wgpu::RenderPipeline,
     overlays: [OverlayBinding; 2],
-    target_is_srgb: bool,
+    target_format: wgpu::TextureFormat,
 }
 
 fn view_size(view: &wgpu::TextureView) -> Vec2 {
@@ -113,7 +113,6 @@ pub fn load(
     queue: &wgpu::Queue,
     pass: &mut EguiPass,
     asset_root: &str,
-    target_format: wgpu::TextureFormat,
 ) -> Result<PerkGridTextures, PerkGridError> {
     let top = load_view(device, queue, asset_root, PerkGridTexture::Top)?;
     let bottom = load_view(device, queue, asset_root, PerkGridTexture::Bottom)?;
@@ -131,15 +130,18 @@ pub fn load(
         overlay_top_size: view_size(&overlay_top),
         overlay_bottom_size: view_size(&overlay_bottom),
     };
-    pass.insert_callback_resource(MultiplyResources::new(
-        device,
-        target_format,
-        [&overlay_top, &overlay_bottom],
-    ));
+    let resources = MultiplyResources::for_pass(device, pass, [&overlay_top, &overlay_bottom]);
+    pass.insert_callback_resource(resources);
     Ok(textures)
 }
 
 impl MultiplyResources {
+    /// The overlay pipeline for the views `pass` draws into: the callback runs inside the pass
+    /// and so must render in its target format, whatever that is.
+    fn for_pass(device: &wgpu::Device, pass: &EguiPass, overlays: [&wgpu::TextureView; 2]) -> Self {
+        Self::new(device, pass.target_format(), overlays)
+    }
+
     fn new(
         device: &wgpu::Device,
         target_format: wgpu::TextureFormat,
@@ -213,7 +215,7 @@ impl MultiplyResources {
         Self {
             pipeline: create_pipeline(device, target_format, &layout),
             overlays,
-            target_is_srgb: target_format.is_srgb(),
+            target_format,
         }
     }
 }
@@ -318,7 +320,7 @@ impl CallbackTrait for MultiplyOverlay {
             uv_min: uv.min.into(),
             uv_max: uv.max.into(),
             alpha: self.alpha,
-            target_is_srgb: f32::from(u8::from(resources.target_is_srgb)),
+            target_is_srgb: f32::from(u8::from(resources.target_format.is_srgb())),
             padding: [0.0; 2],
         };
         queue.write_buffer(
@@ -636,6 +638,22 @@ mod tests {
                 .unwrap_or_else(|error| panic!("{error}"));
             assert_eq!(view_size(&view), Vec2::splat(2048.0), "{}", texture.key());
         }
+    }
+
+    #[test]
+    fn the_overlay_pipeline_renders_in_the_format_the_pass_draws_in() {
+        let Some((device, queue)) = crate::rendering::gpu_test::test_device("perk_overlay_format")
+        else {
+            return;
+        };
+        let overlay = texture(&device, &queue, [0; 4]);
+        let surface = wgpu::TextureFormat::Rgba8UnormSrgb;
+        let pass = EguiPass::in_display_space(&device, surface);
+
+        let resources = MultiplyResources::for_pass(&device, &pass, [&overlay, &overlay]);
+
+        assert_eq!(resources.target_format, pass.target_format());
+        assert!(!resources.target_format.is_srgb());
     }
 
     #[test]
