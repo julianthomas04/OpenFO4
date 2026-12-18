@@ -169,6 +169,23 @@ namespace InstallerTests
             Assert.Equal(["takeButton", "Pkg.Beta"], map.ReferenceLists["Pkg.Widget.Fill#SetHints(0)"]);
         }
 
+        [Fact]
+        public void ReferenceLists_StaticMemberOfAClassReadOnBothBranchesAsCallArgument_IsItsName()
+        {
+            var map = Extract(WidgetMethod("Fill", (a, c) =>
+            {
+                c.FindPropStrict(a.Name("SetHints")).GetLocal(1);
+                int otherwise = c.IfFalse();
+                c.GetLex(a.Name("Beta", "Pkg")).GetProperty(a.Name("X"));
+                int join = c.Jump();
+                c.Here(otherwise).GetLex(a.Name("Beta", "Pkg")).GetProperty(a.Name("X"));
+                c.Here(join).CallPropVoid(a.Name("SetHints"), 1);
+                return c.FindPropStrict(a.Name("SetHints")).GetLex(a.Name("exitButton")).CallPropVoid(a.Name("SetHints"), 1);
+            }, parameters: 1));
+
+            Assert.Equal(["Pkg.Beta.X", "exitButton"], map.ReferenceLists.GetValueOrDefault("Pkg.Widget.Fill#SetHints(0)"));
+        }
+
         private const int PackageInternalNamespace = 0x17;
 
         [Fact]

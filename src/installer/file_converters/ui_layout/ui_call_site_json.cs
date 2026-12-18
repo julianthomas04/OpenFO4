@@ -48,8 +48,7 @@ namespace AssetConverter.UiLayout
                     foreach (AbcChoice choice in argument.Choices)
                     {
                         json.WriteStartObject();
-                        json.WritePropertyName("value");
-                        UiLayoutJson.Value(json, choice.Literal);
+                        OperandProperties(json, choice.Value);
                         Guards(json, choice.Guards);
                         json.WriteEndObject();
                     }
@@ -66,18 +65,40 @@ namespace AssetConverter.UiLayout
         {
             if (guards.Count == 0)
                 return;
-            json.WriteStartArray("guards");
+            json.WritePropertyName("guards");
+            GuardArray(json, guards);
+        }
+
+        private static void GuardArray(Utf8JsonWriter json, IReadOnlyList<AbcGuard> guards)
+        {
+            json.WriteStartArray();
             foreach (AbcGuard guard in guards)
+                Guard(json, guard);
+            json.WriteEndArray();
+        }
+
+        private static void Guard(Utf8JsonWriter json, AbcGuard guard)
+        {
+            json.WriteStartObject();
+            if (guard.UnknownReason is { } reason)
+                json.WriteString("unknown", reason);
+            else if (guard.AnyOf is { } alternatives)
             {
-                json.WriteStartObject();
-                json.WriteString("op", guard.Condition.Operator);
-                Operand(json, "left", guard.Condition.Left);
-                if (guard.Condition.Right is { } right)
+                json.WriteStartArray("anyOf");
+                foreach (IReadOnlyList<AbcGuard> alternative in alternatives)
+                    GuardArray(json, alternative);
+                json.WriteEndArray();
+            }
+            else
+            {
+                AbcCondition condition = guard.Condition!;
+                json.WriteString("op", condition.Operator);
+                Operand(json, "left", condition.Left);
+                if (condition.Right is { } right)
                     Operand(json, "right", right);
                 json.WriteBoolean("whenTrue", guard.WhenTrue);
-                json.WriteEndObject();
             }
-            json.WriteEndArray();
+            json.WriteEndObject();
         }
 
         private static void Operand(Utf8JsonWriter json, string name, AbcSiteValue operand)

@@ -124,6 +124,37 @@ namespace InstallerTests.UiLayout
         }
 
         [Fact]
+        public void Write_DisjunctionAndConditionalArgument_GiveAnyOfGuardsAndChoicesWithTheirSources()
+        {
+            var abc = new AbcBuilder();
+            var code = new AbcCode().GetLocal0().PushScope().GetLocal(1);
+            int then = code.IfTrue();
+            code.GetLocal(2);
+            int end = code.IfFalse();
+            code.Here(then).GetLex(abc.Name("Ext")).GetLocal(1);
+            int otherwise = code.IfFalse();
+            code.PushString(abc.String("A"));
+            int join = code.Jump();
+            code.Here(otherwise).GetLocal0().CallProperty(abc.Name("pick"), 0);
+            code.Here(join).CallPropVoid(abc.Name("call"), 1);
+            code.Here(end);
+            int press = abc.Function(code.ReturnVoid().ToArray(), parameters: 2, localCount: 4);
+            abc.Class("Lib", "Panel", 0, abc.Method(), abc.Method(), [new AbcMethodTraitSpec(abc.Name("press"), press)], null);
+            var swf = new SwfMovieBuilder();
+            swf.Abc("synth", abc.Build());
+            swf.Root.ShowFrame();
+
+            var call = Write(swf.Build()).RootElement.GetProperty("callSites").GetProperty("Lib.Panel.press").EnumerateArray().Single();
+
+            var alternatives = call.GetProperty("guards").EnumerateArray().Single().GetProperty("anyOf").EnumerateArray().ToList();
+            Assert.Equal(2, alternatives.Count);
+            Assert.Equal(2, alternatives[1].GetArrayLength());
+            var choices = call.GetProperty("args").EnumerateArray().Single().GetProperty("choices").EnumerateArray().ToList();
+            Assert.Equal("A", choices.Single(c => c.GetProperty("kind").GetString() == "literal").GetProperty("value").GetString());
+            Assert.Equal("pick()", choices.Single(c => c.GetProperty("kind").GetString() == "callResult").GetProperty("source").GetString());
+        }
+
+        [Fact]
         public void Write_RegisteredFrameScripts_GiveTheMethodOfEachOneBasedFrame()
         {
             var abc = new AbcBuilder();

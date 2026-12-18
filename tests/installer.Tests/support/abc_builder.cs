@@ -338,6 +338,16 @@ namespace InstallerTests
             return this;
         }
 
+        /// <summary>Points the branch <paramref name="handle"/> at the earlier offset <paramref name="target"/>.</summary>
+        public AbcCode HereAt(int handle, int target)
+        {
+            int relative = target - (handle + 3);
+            _code[handle] = (byte)relative;
+            _code[handle + 1] = (byte)(relative >> 8);
+            _code[handle + 2] = (byte)(relative >> 16);
+            return this;
+        }
+
         /// <summary>A branch back to <paramref name="target"/>.</summary>
         public AbcCode JumpTo(int target)
         {

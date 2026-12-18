@@ -45,11 +45,21 @@ namespace AssetConverter.Abc
         public const string Truthy = "truthy";
     }
 
-    /// <summary>A condition and the truth value it has on the way to the guarded code. A <c>!=</c> or <c>!&lt;</c> test is a comparison with <paramref name="WhenTrue"/> false.</summary>
-    internal sealed record AbcGuard(AbcCondition Condition, bool WhenTrue);
+    /// <summary>
+    /// What must hold for the code to run: a condition and the truth value it has on the way to the code (a <c>!=</c> or <c>!&lt;</c> test is
+    /// a comparison with <paramref name="WhenTrue"/> false); or, when the condition cannot be derived, <paramref name="UnknownReason"/>
+    /// with no condition; or <paramref name="AnyOf"/>, the code runs when every guard of any one of the alternatives holds.
+    /// A guard that cannot be derived is stated, never left out: code with no guards runs on every path.
+    /// </summary>
+    internal sealed record AbcGuard(AbcCondition? Condition, bool WhenTrue, string? UnknownReason = null, IReadOnlyList<IReadOnlyList<AbcGuard>>? AnyOf = null)
+    {
+        public static AbcGuard Unknown(string reason) => new(null, false, reason);
 
-    /// <summary>A constant an argument can be, and the guards of the code that produces it.</summary>
-    internal sealed record AbcChoice(object Literal, IReadOnlyList<AbcGuard> Guards);
+        public static AbcGuard Either(IReadOnlyList<IReadOnlyList<AbcGuard>> alternatives) => new(null, false, null, alternatives);
+    }
+
+    /// <summary>A value an argument can be on one path (a constant, or a source when it is not one) and the guards of that path.</summary>
+    internal sealed record AbcChoice(AbcSiteValue Value, IReadOnlyList<AbcGuard> Guards);
 
     /// <summary>
     /// An argument of a call. <paramref name="Choices"/> pairs each constant the argument may be with the branches that select it

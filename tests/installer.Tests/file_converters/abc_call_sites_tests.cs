@@ -172,7 +172,7 @@ namespace InstallerTests
             });
 
             var site = Assert.Single(sites);
-            Assert.Equal(["$1", "ready"], site.Guards.Select(g => g.Condition.Left.Source));
+            Assert.Equal(["$1", "ready"], site.Guards.Select(g => g.Condition!.Left.Source));
             Assert.Equal([true, false], site.Guards.Select(g => g.WhenTrue));
         }
 
@@ -196,7 +196,7 @@ namespace InstallerTests
             var argument = Assert.Single(site.Arguments);
             Assert.Equal(AbcSiteValueKind.Computed, argument.Value.Kind);
             var condition = new AbcCondition("truthy", new AbcSiteValue(AbcSiteValueKind.Parameter, "$1"), null);
-            Assert.Equal(["SoundA", "SoundB"], argument.Choices.Select(choice => choice.Literal));
+            Assert.Equal(["SoundA", "SoundB"], argument.Choices.Select(choice => choice.Value.Literal));
             Assert.Equal([new AbcGuard(condition, true)], argument.Choices[0].Guards);
             Assert.Equal([new AbcGuard(condition, false)], argument.Choices[1].Guards);
         }
@@ -281,6 +281,214 @@ namespace InstallerTests
             var map = FrameScriptMap((a, c) => Register(a, c, (0, "frame1"), (0, "frame2")), "frame1", "frame2");
 
             Assert.Contains("twice", map.UnresolvedFrameScripts["Pkg.Widget"]);
+        }
+
+        private static AbcCondition Truthy(string source) => new(AbcCondition.Truthy, new AbcSiteValue(AbcSiteValueKind.Parameter, source), null);
+
+        [Fact]
+        public void CallSites_DisjunctionOfTwoTests_IsGuardedByEitherWayOfPassingThem()
+        {
+            var sites = Sites((a, c) =>
+            {
+                Parameter(c);
+                int then = c.IfTrue();
+                c.GetLocal(2);
+                int end = c.IfFalse();
+                c.Here(then);
+                ExternalCall(a, c, Text(a, "either"));
+                return c.Here(end);
+            }, parameters: 2);
+
+            var guard = Assert.Single(Assert.Single(sites).Guards);
+            Assert.Null(guard.UnknownReason);
+            Assert.Equal(2, guard.AnyOf!.Count);
+            Assert.Equal([new AbcGuard(Truthy("$1"), true)], guard.AnyOf[0]);
+            Assert.Equal([new AbcGuard(Truthy("$1"), false), new AbcGuard(Truthy("$2"), true)], guard.AnyOf[1]);
+        }
+
+        [Fact]
+        public void CallSites_ConjunctionOfTwoTests_ListsBothGuards()
+        {
+            var sites = Sites((a, c) =>
+            {
+                Parameter(c);
+                int first = c.IfFalse();
+                c.GetLocal(2);
+                int second = c.IfFalse();
+                ExternalCall(a, c, Text(a, "both"));
+                c.Here(first);
+                return c.Here(second);
+            }, parameters: 2);
+
+            Assert.Equal([new AbcGuard(Truthy("$1"), true), new AbcGuard(Truthy("$2"), true)], Assert.Single(sites).Guards);
+        }
+
+        private static byte[] S24(int value) => [(byte)value, (byte)(value >> 8), (byte)(value >> 16)];
+
+        [Fact]
+        public void CallSites_SwitchCaseBodies_AreMarkedUnknownNeverUnguarded()
+        {
+            var sites = Sites((a, c) =>
+            {
+                Parameter(c);
+                byte[] caseA = ExternalCall(a, new AbcCode(), Text(a, "A")).ReturnVoid().ToArray();
+                byte[] caseB = ExternalCall(a, new AbcCode(), Text(a, "B")).ReturnVoid().ToArray();
+                const int switchLength = 11;
+                return c.Raw([0x1B, .. S24(switchLength + caseA.Length + caseB.Length), 0x01, .. S24(switchLength), .. S24(switchLength + caseA.Length)])
+                    .Raw(caseA).Raw(caseB).ReturnVoid();
+            });
+
+            Assert.Equal(2, sites.Count);
+            Assert.All(sites, site => Assert.Contains(site.Guards, guard => guard.UnknownReason is not null));
+        }
+
+        [Fact]
+        public void CallSites_CatchHandlerBody_IsMarkedUnknownNeverUnguarded()
+        {
+            var abc = new AbcBuilder();
+            var code = new AbcCode().GetLocal0().PushScope();
+            int from = code.Offset;
+            code.PushByte(1).Pop();
+            int to = code.Offset;
+            code.ReturnVoid();
+            int target = code.Offset;
+            code.Pop();
+            ExternalCall(abc, code, Text(abc, "recover"));
+            int method = abc.Body(abc.Method(), code.ReturnVoid().ToArray(), 3, [(from, to, target)]);
+            abc.Class("Pkg", "Widget", 0, abc.Method(), abc.Method(), [new AbcMethodTraitSpec(abc.Name("onPress"), method, 1)], null);
+
+            var sites = AbcConstantExtractor.Extract([("block", AbcReader.Read(abc.Build()))], "Test").CallSites[Method];
+
+            Assert.Contains(Assert.Single(sites).Guards, guard => guard.UnknownReason is not null);
+        }
+
+        [Fact]
+        public void CallSites_WhileLoopBody_IsGuardedByTheLoopTest()
+        {
+            var sites = Sites((a, c) =>
+            {
+                int toTest = c.Jump();
+                int body = c.Offset;
+                c.Label();
+                ExternalCall(a, c, Text(a, "again"));
+                c.Here(toTest);
+                Parameter(c);
+                int back = c.IfTrue();
+                return c.HereAt(back, body);
+            });
+
+            Assert.Equal([new AbcGuard(Truthy("$1"), true)], Assert.Single(sites).Guards);
+        }
+
+        [Fact]
+        public void CallSites_DoWhileBody_IsNotReportedAsGuardedByItsOwnTest()
+        {
+            var sites = Sites((a, c) =>
+            {
+                int body = c.Offset;
+                c.Label();
+                ExternalCall(a, c, Text(a, "first"));
+                Parameter(c);
+                int back = c.IfTrue();
+                return c.HereAt(back, body);
+            });
+
+            Assert.DoesNotContain(Assert.Single(sites).Guards, guard => guard.Condition is not null);
+        }
+
+        [Fact]
+        public void CallSites_ThousandsOfBranches_AreAnalysedInBoundedTime()
+        {
+            var abc = new AbcBuilder();
+            var code = new AbcCode().GetLocal0().PushScope();
+            const int branches = 1500;
+            for (int i = 0; i < branches; i++)
+            {
+                Parameter(code);
+                int skip = code.IfFalse();
+                ExternalCall(abc, code, Text(abc, "x"));
+                code.Here(skip);
+            }
+            int method = abc.Function(code.ReturnVoid().ToArray(), 1, 3);
+            abc.Class("Pkg", "Widget", 0, abc.Method(), abc.Method(), [new AbcMethodTraitSpec(abc.Name("onPress"), method, 1)], null);
+            var file = AbcReader.Read(abc.Build());
+
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            var sites = AbcConstantExtractor.Extract([("block", file)], "Test").CallSites[Method];
+            watch.Stop();
+
+            Assert.Equal(branches, sites.Count);
+            Assert.Single(sites[^1].Guards);
+            Assert.True(watch.Elapsed < TimeSpan.FromSeconds(3), $"3000 blocks took {watch.Elapsed.TotalSeconds:F1} s; the analysis must stay near-linear in the blocks (bound generous for slow CI machines).");
+        }
+
+        [Fact]
+        public void CallSites_ParameterOverwrittenByAConstant_IsThatConstant()
+        {
+            var site = Assert.Single(Sites((a, c) => ExternalCall(a, c.PushString(a.String("snd")).Op(0x63, 1), Parameter)));
+
+            Assert.Equal(new AbcSiteValue(AbcSiteValueKind.Literal, "\"snd\"", "snd"), site.Arguments[0].Value);
+        }
+
+        [Fact]
+        public void CallSites_LocalAssignedAConstant_IsThatConstant()
+        {
+            var site = Assert.Single(Sites((a, c) => ExternalCall(a, c.PushString(a.String("snd")).Op(0x63, 2), x => x.GetLocal(2))));
+
+            Assert.Equal("snd", site.Arguments[0].Value.Literal);
+        }
+
+        [Fact]
+        public void CallSites_LocalNeverAssigned_IsNotALiteral()
+        {
+            var site = Assert.Single(Sites((a, c) => ExternalCall(a, c, x => x.GetLocal(2))));
+
+            Assert.Null(site.Arguments[0].Value.Literal);
+            Assert.NotEqual(AbcSiteValueKind.Literal, site.Arguments[0].Value.Kind);
+        }
+
+        [Fact]
+        public void CallSites_LocalAssignedOnOnePathOnly_IsNotALiteralAndListsBothArms()
+        {
+            var site = Assert.Single(Sites((a, c) =>
+            {
+                Text(a, "x")(c).Op(0x63, 2);
+                Parameter(c);
+                int skip = c.IfFalse();
+                Text(a, "y")(c).Op(0x63, 2);
+                c.Here(skip);
+                return ExternalCall(a, c, x => x.GetLocal(2));
+            }));
+
+            var argument = Assert.Single(site.Arguments);
+            Assert.Null(argument.Value.Literal);
+            Assert.Equal(["x", "y"], argument.Choices.Select(choice => choice.Value.Literal).Order());
+            Assert.Equal([new AbcGuard(Truthy("$1"), true)], argument.Choices.Single(choice => choice.Value.Literal is "y").Guards);
+            Assert.Equal([new AbcGuard(Truthy("$1"), false)], argument.Choices.Single(choice => choice.Value.Literal is "x").Guards);
+        }
+
+        [Fact]
+        public void CallSites_ConditionalExpressionWithACallResultArm_ListsTheNonConstantArmWithItsSource()
+        {
+            var site = Assert.Single(Sites((a, c) =>
+            {
+                c.GetLex(a.Name("Ext"));
+                Parameter(c);
+                int otherwise = c.IfFalse();
+                Text(a, "fixed")(c);
+                int end = c.Jump();
+                c.Here(otherwise);
+                c.GetLocal0().CallProperty(a.Name("pick"), 0);
+                c.Here(end);
+                return c.CallPropVoid(a.Name("call"), 1);
+            }));
+
+            var argument = Assert.Single(site.Arguments);
+            Assert.Null(argument.Value.Literal);
+            var computed = argument.Choices.Single(choice => choice.Value.Literal is null);
+            Assert.Equal(new AbcSiteValue(AbcSiteValueKind.CallResult, "pick()"), computed.Value);
+            Assert.Equal([new AbcGuard(Truthy("$1"), false)], computed.Guards);
+            Assert.Equal("fixed", argument.Choices.Single(choice => choice.Value.Literal is not null).Value.Literal);
         }
 
         [Fact]
