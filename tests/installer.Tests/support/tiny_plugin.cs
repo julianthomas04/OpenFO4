@@ -26,7 +26,7 @@ namespace InstallerTests
 
         readonly Fallout4Mod _mod = new(ModKey.FromNameAndExtension(PluginFileName), Fallout4Release.Fallout4);
         readonly Dictionary<string, string> _formKeys = new();
-        readonly List<(FunctionConditionData Data, string ActorValueEditorId)> _pendingRecordParameters = new();
+        readonly List<(FunctionConditionData Data, string RecordEditorId)> _pendingRecordParameters = new();
         readonly Cell _exterior;
         readonly Cell _interior;
         readonly Cell _persistentCell;
@@ -227,14 +227,18 @@ namespace InstallerTests
             return record;
         }
 
+        /// <summary>A perk condition comparing the base value of an actor value with a constant.</summary>
+        public Condition ActorValueCondition(string actorValueEditorId, CompareOperator compare, float value) =>
+            RecordParameterCondition(Condition.Function.GetBaseValue, actorValueEditorId, compare, value);
+
         /// <summary>
-        /// A perk condition comparing the base value of an actor value with a constant. Mutagen writes a generic function
-        /// condition's record parameter from its raw number, which holds the master index, so it is set when the plugin is written.
+        /// A condition whose first parameter names a record. Mutagen writes a generic function condition's record parameter
+        /// from its raw number, which holds the master index, so it is set when the plugin is written.
         /// </summary>
-        public Condition ActorValueCondition(string actorValueEditorId, CompareOperator compare, float value)
+        public Condition RecordParameterCondition(Condition.Function function, string recordEditorId, CompareOperator compare, float value)
         {
-            var data = new FunctionConditionData { Function = Condition.Function.GetBaseValue };
-            _pendingRecordParameters.Add((data, actorValueEditorId));
+            var data = new FunctionConditionData { Function = function };
+            _pendingRecordParameters.Add((data, recordEditorId));
             return new ConditionFloat { CompareOperator = compare, ComparisonValue = value, Data = data };
         }
 
@@ -243,6 +247,13 @@ namespace InstallerTests
             uint ownIndex = (uint)_mod.EnumerateFormLinks().Select(link => link.FormKey.ModKey).Where(modKey => modKey != _mod.ModKey).Distinct().Count();
             foreach (var (data, editorId) in _pendingRecordParameters)
                 data.ParameterOneNumber = (int)((ownIndex << 24) | FormKeyOf(editorId).ID);
+        }
+
+        public EquipType AddEquipType(string editorId)
+        {
+            var record = _mod.EquipTypes.AddNew(editorId);
+            Register(editorId, record.FormKey);
+            return record;
         }
 
         public Climate AddClimate(string editorId, Action<Climate>? configure = null)
