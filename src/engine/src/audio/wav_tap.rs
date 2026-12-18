@@ -4,14 +4,24 @@
 //! The audio thread never waits for the disk: it copies each block of frames into a buffer from a
 //! fixed pool and queues it for a writer thread, which gives the buffer back after writing it. A
 //! block that finds no free buffer or no room in the queue is dropped and counted; the count is
-//! reported with the recording's end. The writer keeps the header's sizes up to date while it
-//! writes, so a recording that is cut short is still readable up to its last refresh.
+//! reported with the recording's end, and the gap is filled with silence so that the frame index
+//! of the file stays the audio clock's (`audio::clock`) and events can be looked up in it. The
+//! writer keeps the header's sizes up to date while it writes, so a recording that is cut short
+//! is still readable up to its last refresh.
+//!
+//! The tap sits on the main track before the track's own volume and clamp, so it records the mix
+//! as the tracks below made it: if the main volume ever leaves unity, the recording is not what
+//! reaches the speakers. A sound an event announces is in the file from the block after the
+//! event's `sample_frame`.
+//!
+//! No file exists before `PendingWavTap::start`, which the audio calls once the output device is
+//! open: without a device nothing is created.
 
 use std::fs::File;
 use std::io::{self, BufWriter, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::thread::JoinHandle;
 
 use crossbeam_channel::{Receiver, Sender, TrySendError, bounded};
@@ -29,10 +39,14 @@ const FACT_CHUNK_BYTES: u32 = 4;
 const HEADER_BYTES: usize = 56;
 /// The chunks of the header that count towards the `RIFF` size, besides the data.
 const RIFF_BODY_BYTES: u32 = 48;
+/// What a WAV file can hold: its sizes are 32 bits.
 const MAX_DATA_BYTES: u64 = u32::MAX as u64 - RIFF_BODY_BYTES as u64;
 /// How many blocks can wait for the writer; also how many buffers circulate.
 const POOL_BLOCKS: usize = 256;
 const WRITE_BUFFER_BYTES: usize = 64 * 1024;
+const SILENCE_FRAMES_PER_WRITE: usize = 4096;
+static SILENCE: [u8; SILENCE_FRAMES_PER_WRITE * FRAME_BYTES as usize] =
+    [0; SILENCE_FRAMES_PER_WRITE * FRAME_BYTES as usize];
 
 #[derive(Debug, thiserror::Error)]
 pub enum WavTapError {
@@ -56,19 +70,24 @@ pub enum WavTapError {
 pub struct WavSummary {
     pub sample_rate: u32,
     pub frames: u64,
-    /// Blocks the audio thread could not queue and left out; each is a gap in the recording.
+    /// Blocks the audio thread could not queue and left out; each is a gap of silence in the
+    /// recording.
     pub dropped_blocks: u64,
     pub dropped_frames: u64,
 }
 
 #[derive(Default)]
-struct DropStats {
-    blocks: AtomicU64,
-    frames: AtomicU64,
+struct TapStats {
+    dropped_blocks: AtomicU64,
+    dropped_frames: AtomicU64,
+    /// What the backend told the effect; the file's rate when no block ever arrived.
+    sample_rate: AtomicU32,
 }
 
 struct Block {
     sample_rate: u32,
+    /// Where the block begins in the main track's frames, counted from the first one.
+    start_frame: u64,
     samples: Vec<f32>,
 }
 
@@ -82,22 +101,29 @@ struct WavTap {
     queue: Sender<Message>,
     free: Receiver<Vec<f32>>,
     recycle: Sender<Vec<f32>>,
-    stats: Arc<DropStats>,
+    stats: Arc<TapStats>,
     sample_rate: u32,
+    /// The frames of the track seen so far, dropped blocks included.
+    rendered: u64,
 }
 
 impl WavTap {
+    fn set_sample_rate(&mut self, sample_rate: u32) {
+        self.sample_rate = sample_rate;
+        self.stats.sample_rate.store(sample_rate, Ordering::Relaxed);
+    }
+
     fn drop_block(&self, frames: usize) {
-        self.stats.blocks.fetch_add(1, Ordering::Relaxed);
+        self.stats.dropped_blocks.fetch_add(1, Ordering::Relaxed);
         self.stats
-            .frames
+            .dropped_frames
             .fetch_add(frames as u64, Ordering::Relaxed);
     }
 }
 
 impl Effect for WavTap {
     fn init(&mut self, sample_rate: u32, internal_buffer_size: usize) {
-        self.sample_rate = sample_rate;
+        self.set_sample_rate(sample_rate);
         for _ in 0..POOL_BLOCKS {
             let buffer = Vec::with_capacity(internal_buffer_size * usize::from(CHANNELS));
             if self.recycle.try_send(buffer).is_err() {
@@ -107,10 +133,12 @@ impl Effect for WavTap {
     }
 
     fn on_change_sample_rate(&mut self, sample_rate: u32) {
-        self.sample_rate = sample_rate;
+        self.set_sample_rate(sample_rate);
     }
 
     fn process(&mut self, input: &mut [Frame], _dt: f64, _info: &Info) {
+        let start_frame = self.rendered;
+        self.rendered += input.len() as u64;
         let Ok(mut samples) = self.free.try_recv() else {
             self.drop_block(input.len());
             return;
@@ -119,6 +147,7 @@ impl Effect for WavTap {
         samples.extend(input.iter().flat_map(|frame| [frame.left, frame.right]));
         let block = Block {
             sample_rate: self.sample_rate,
+            start_frame,
             samples,
         };
         match self.queue.try_send(Message::Block(block)) {
@@ -144,41 +173,74 @@ impl EffectBuilder for WavTapBuilder {
     }
 }
 
+/// A recording whose effect is on the track but whose file does not exist yet.
+pub struct PendingWavTap {
+    path: PathBuf,
+    incoming: Receiver<Message>,
+    queue: Sender<Message>,
+    recycle: Sender<Vec<f32>>,
+    stats: Arc<TapStats>,
+    max_data_bytes: u64,
+}
+
+/// The effect to put on the main track and the recording it feeds. The blocks it sees wait in
+/// the queue until `PendingWavTap::start`.
+pub fn create(path: &Path) -> (WavTapBuilder, PendingWavTap) {
+    let (queue, incoming) = bounded(POOL_BLOCKS + 1);
+    let (recycle, free) = bounded(POOL_BLOCKS);
+    let stats = Arc::new(TapStats::default());
+    let tap = WavTap {
+        queue: queue.clone(),
+        free,
+        recycle: recycle.clone(),
+        stats: stats.clone(),
+        sample_rate: 0,
+        rendered: 0,
+    };
+    let pending = PendingWavTap {
+        path: path.to_path_buf(),
+        incoming,
+        queue,
+        recycle,
+        stats,
+        max_data_bytes: MAX_DATA_BYTES,
+    };
+    (WavTapBuilder(tap), pending)
+}
+
+impl PendingWavTap {
+    /// A smaller limit than the WAV format's, for tests of the limit.
+    #[cfg(test)]
+    fn with_data_limit(mut self, max_data_bytes: u64) -> Self {
+        self.max_data_bytes = max_data_bytes;
+        self
+    }
+
+    /// Creates the file and starts the writer thread.
+    pub fn start(self) -> Result<WavTapHandle, WavTapError> {
+        let mut output = WavFile::create(&self.path, self.max_data_bytes)?;
+        let writer = std::thread::Builder::new()
+            .name("audio-mix-recording".to_string())
+            .spawn({
+                let stats = self.stats.clone();
+                let (incoming, recycle) = (self.incoming, self.recycle);
+                move || write_blocks(&mut output, &incoming, &recycle, &stats)
+            })
+            .map_err(WavTapError::Spawn)?;
+        Ok(WavTapHandle {
+            path: self.path,
+            queue: self.queue,
+            writer: Some(writer),
+        })
+    }
+}
+
 /// The main thread's side: ends the recording and reports how it went. Dropping it ends the
 /// recording too, and logs a problem instead of returning it.
 pub struct WavTapHandle {
     path: PathBuf,
     queue: Sender<Message>,
     writer: Option<JoinHandle<Result<WavSummary, WavTapError>>>,
-}
-
-/// Creates the file and starts the writer thread. The builder goes on the track to record.
-pub fn create(path: &Path) -> Result<(WavTapBuilder, WavTapHandle), WavTapError> {
-    let mut output = WavFile::create(path)?;
-    let (queue, incoming) = bounded(POOL_BLOCKS + 1);
-    let (recycle, free) = bounded(POOL_BLOCKS);
-    let stats = Arc::new(DropStats::default());
-    let writer = std::thread::Builder::new()
-        .name("audio-mix-recording".to_string())
-        .spawn({
-            let recycle = recycle.clone();
-            let stats = stats.clone();
-            move || write_blocks(&mut output, &incoming, &recycle, &stats)
-        })
-        .map_err(WavTapError::Spawn)?;
-    let tap = WavTap {
-        queue: queue.clone(),
-        free,
-        recycle,
-        stats: stats.clone(),
-        sample_rate: 0,
-    };
-    let handle = WavTapHandle {
-        path: path.to_path_buf(),
-        queue,
-        writer: Some(writer),
-    };
-    Ok((WavTapBuilder(tap), handle))
 }
 
 impl WavTapHandle {
@@ -188,7 +250,7 @@ impl WavTapHandle {
             .expect("a handle that has not ended its recording still has its writer")
     }
 
-    /// None when the recording has ended already.
+    /// `None` when the recording has ended already.
     fn end(&mut self) -> Option<Result<WavSummary, WavTapError>> {
         let writer = self.writer.take()?;
         // The queue is gone when the writer failed; its result says why.
@@ -226,13 +288,14 @@ fn report_drops(path: &Path, summary: &WavSummary) {
 struct WavFile {
     path: PathBuf,
     writer: BufWriter<File>,
+    max_data_bytes: u64,
     sample_rate: u32,
     frames: u64,
     frames_at_refresh: u64,
 }
 
 impl WavFile {
-    fn create(path: &Path) -> Result<Self, WavTapError> {
+    fn create(path: &Path, max_data_bytes: u64) -> Result<Self, WavTapError> {
         let io_error = |source| WavTapError::Io {
             path: path.to_path_buf(),
             source,
@@ -246,6 +309,7 @@ impl WavFile {
         Ok(Self {
             path: path.to_path_buf(),
             writer,
+            max_data_bytes,
             sample_rate: 0,
             frames: 0,
             frames_at_refresh: 0,
@@ -269,17 +333,41 @@ impl WavFile {
                 to: block.sample_rate,
             });
         }
+        self.write_silence(block.start_frame.saturating_sub(self.frames))?;
         let frames = (block.samples.len() / usize::from(CHANNELS)) as u64;
-        if (self.frames + frames) * FRAME_BYTES > MAX_DATA_BYTES {
-            return Err(WavTapError::TooLarge {
-                path: self.path.clone(),
-            });
-        }
+        self.reserve(frames)?;
         for sample in &block.samples {
             self.writer
                 .write_all(&sample.to_le_bytes())
                 .map_err(|source| self.io(source))?;
         }
+        self.advance(frames)
+    }
+
+    /// Fills the frames of blocks that were dropped.
+    fn write_silence(&mut self, mut frames: u64) -> Result<(), WavTapError> {
+        while frames > 0 {
+            let chunk = frames.min(SILENCE_FRAMES_PER_WRITE as u64);
+            self.reserve(chunk)?;
+            self.writer
+                .write_all(&SILENCE[..(chunk * FRAME_BYTES) as usize])
+                .map_err(|source| self.io(source))?;
+            self.advance(chunk)?;
+            frames -= chunk;
+        }
+        Ok(())
+    }
+
+    fn reserve(&self, frames: u64) -> Result<(), WavTapError> {
+        if (self.frames + frames) * FRAME_BYTES > self.max_data_bytes {
+            return Err(WavTapError::TooLarge {
+                path: self.path.clone(),
+            });
+        }
+        Ok(())
+    }
+
+    fn advance(&mut self, frames: u64) -> Result<(), WavTapError> {
         self.frames += frames;
         if self.frames - self.frames_at_refresh >= u64::from(self.sample_rate) {
             self.refresh_header()?;
@@ -304,12 +392,13 @@ impl WavFile {
 
 /// Writes the blocks that arrive until the finish message or the end of the queue. A failure is
 /// logged once and returned at the end; the writer then reads on without writing, so the audio
-/// thread is never held up.
+/// thread is never held up. The header is finalized after a failure too, so that what was written
+/// stays readable.
 fn write_blocks(
     output: &mut WavFile,
     incoming: &Receiver<Message>,
     recycle: &Sender<Vec<f32>>,
-    stats: &DropStats,
+    stats: &TapStats,
 ) -> Result<WavSummary, WavTapError> {
     let mut failure = None;
     while let Ok(Message::Block(block)) = incoming.recv() {
@@ -322,18 +411,19 @@ fn write_blocks(
         // The pool has room for every buffer, so this cannot find it full.
         let _ = recycle.try_send(block.samples);
     }
-    if failure.is_none()
-        && let Err(error) = output.refresh_header()
-    {
-        failure = Some(error);
+    if output.sample_rate == 0 {
+        output.sample_rate = stats.sample_rate.load(Ordering::Relaxed);
+    }
+    if let Err(error) = output.refresh_header() {
+        failure.get_or_insert(error);
     }
     failure.map_or_else(
         || {
             Ok(WavSummary {
                 sample_rate: output.sample_rate,
                 frames: output.frames,
-                dropped_blocks: stats.blocks.load(Ordering::Relaxed),
-                dropped_frames: stats.frames.load(Ordering::Relaxed),
+                dropped_blocks: stats.dropped_blocks.load(Ordering::Relaxed),
+                dropped_frames: stats.dropped_frames.load(Ordering::Relaxed),
             })
         },
         Err,
@@ -387,8 +477,7 @@ mod tests {
         u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap())
     }
 
-    fn recording_manager(path: &Path) -> (AudioManager<MockBackend>, WavTapHandle) {
-        let (tap, handle) = create(path).unwrap();
+    fn manager_with(tap: WavTapBuilder) -> AudioManager<MockBackend> {
         let settings = AudioManagerSettings {
             backend_settings: MockBackendSettings {
                 sample_rate: SAMPLE_RATE,
@@ -396,7 +485,12 @@ mod tests {
             main_track_builder: MainTrackBuilder::new().with_effect(tap),
             ..AudioManagerSettings::default()
         };
-        (AudioManager::new(settings).unwrap(), handle)
+        AudioManager::new(settings).unwrap()
+    }
+
+    fn recording_manager(path: &Path) -> (AudioManager<MockBackend>, WavTapHandle) {
+        let (tap, pending) = create(path);
+        (manager_with(tap), pending.start().unwrap())
     }
 
     fn play_sine(manager: &mut AudioManager<MockBackend>) {
@@ -495,6 +589,21 @@ mod tests {
     }
 
     #[test]
+    fn a_recording_without_any_block_has_no_frames_and_the_backends_rate() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("mix.wav");
+        let (_manager, handle) = recording_manager(&path);
+
+        let summary = handle.finish().unwrap();
+
+        assert_eq!((summary.frames, summary.sample_rate), (0, SAMPLE_RATE));
+        let bytes = std::fs::read(&path).unwrap();
+        assert_eq!(bytes.len(), HEADER_BYTES);
+        assert_eq!(u32_at(&bytes, 24), SAMPLE_RATE);
+        assert_eq!(u32_at(&bytes, 52), 0);
+    }
+
+    #[test]
     fn a_recording_that_is_still_running_has_a_readable_header() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("mix.wav");
@@ -525,16 +634,32 @@ mod tests {
     }
 
     #[test]
+    fn nothing_is_created_before_the_recording_starts() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("mix.wav");
+
+        let (tap, pending) = create(&path);
+        let mut manager = manager_with(tap);
+        render_buffers(&mut manager, 2);
+        assert!(!path.exists());
+
+        let handle = pending.start().unwrap();
+        let summary = handle.finish().unwrap();
+        assert_eq!(summary.frames, (2 * BUFFER_FRAMES) as u64);
+    }
+
+    #[test]
     fn blocks_that_find_no_free_buffer_are_dropped_and_counted_without_waiting() {
         let (queue, incoming) = bounded(POOL_BLOCKS + 1);
         let (recycle, free) = bounded(POOL_BLOCKS);
-        let stats = Arc::new(DropStats::default());
+        let stats = Arc::new(TapStats::default());
         let mut tap = WavTap {
             queue,
             free,
             recycle,
             stats: stats.clone(),
             sample_rate: 0,
+            rendered: 0,
         };
         tap.init(SAMPLE_RATE, BUFFER_FRAMES);
         let mut frames = [Frame::ZERO; BUFFER_FRAMES];
@@ -546,10 +671,84 @@ mod tests {
         }
 
         assert_eq!(incoming.len(), POOL_BLOCKS);
-        assert_eq!(stats.blocks.load(Ordering::Relaxed), extra as u64);
+        assert_eq!(stats.dropped_blocks.load(Ordering::Relaxed), extra as u64);
         assert_eq!(
-            stats.frames.load(Ordering::Relaxed),
+            stats.dropped_frames.load(Ordering::Relaxed),
             (extra * BUFFER_FRAMES) as u64
+        );
+    }
+
+    #[test]
+    fn a_block_the_audio_thread_drops_is_a_gap_of_silence_in_the_recording() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("mix.wav");
+        let (builder, pending) = create(&path);
+        let mut tap = builder.0;
+        tap.init(SAMPLE_RATE, BUFFER_FRAMES);
+        let info = kira::info::MockInfoBuilder::new().build();
+        let dt = 1.0 / f64::from(SAMPLE_RATE);
+        let block = |tap: &mut WavTap, value: f32| {
+            let mut frames = [Frame::from_mono(value); BUFFER_FRAMES];
+            tap.process(&mut frames, dt, &info);
+        };
+
+        block(&mut tap, 1.0);
+        let pool: Vec<_> = std::iter::from_fn(|| tap.free.try_recv().ok()).collect();
+        block(&mut tap, 2.0);
+        tap.recycle.try_send(Vec::new()).unwrap();
+        block(&mut tap, 3.0);
+        let summary = pending.start().unwrap().finish().unwrap();
+        drop(pool);
+
+        assert_eq!(
+            (
+                summary.frames,
+                summary.dropped_blocks,
+                summary.dropped_frames
+            ),
+            (3 * BUFFER_FRAMES as u64, 1, BUFFER_FRAMES as u64)
+        );
+        let samples = samples_of(&std::fs::read(&path).unwrap());
+        let block_samples = BUFFER_FRAMES * 2;
+        assert!(
+            samples[..block_samples]
+                .iter()
+                .all(|s| s.to_bits() == 1.0_f32.to_bits())
+        );
+        assert!(
+            samples[block_samples..2 * block_samples]
+                .iter()
+                .all(|s| *s == 0.0)
+        );
+        assert!(
+            samples[2 * block_samples..]
+                .iter()
+                .all(|s| s.to_bits() == 3.0_f32.to_bits())
+        );
+    }
+
+    #[test]
+    fn the_frames_of_dropped_blocks_are_filled_with_silence() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("mix.wav");
+        let mut file = WavFile::create(&path, MAX_DATA_BYTES).unwrap();
+        let block = |start_frame, value| Block {
+            sample_rate: SAMPLE_RATE,
+            start_frame,
+            samples: vec![value; 4],
+        };
+
+        file.write_block(&block(0, 1.0)).unwrap();
+        file.write_block(&block(5, 2.0)).unwrap();
+        file.refresh_header().unwrap();
+
+        assert_eq!(file.frames, 7);
+        let samples = samples_of(&std::fs::read(&path).unwrap());
+        assert_eq!(
+            samples,
+            [
+                1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 2.0, 2.0, 2.0, 2.0
+            ]
         );
     }
 
@@ -558,7 +757,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("missing").join("mix.wav");
 
-        let error = create(&path).err().unwrap();
+        let error = create(&path).1.start().err().unwrap();
 
         assert!(
             matches!(&error, WavTapError::Io { path: named, .. } if *named == path),
@@ -567,7 +766,7 @@ mod tests {
     }
 
     #[test]
-    fn a_change_of_sample_rate_is_reported_when_the_recording_ends() {
+    fn a_change_of_sample_rate_is_reported_and_what_was_written_stays_readable() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("mix.wav");
         let (mut manager, handle) = recording_manager(&path);
@@ -585,5 +784,27 @@ mod tests {
             ),
             "{error}"
         );
+        let bytes = std::fs::read(&path).unwrap();
+        assert_eq!(u32_at(&bytes, 52) as usize, 2 * BUFFER_FRAMES * 8);
+    }
+
+    #[test]
+    fn a_recording_over_the_size_limit_stops_with_an_error_and_a_valid_header() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("mix.wav");
+        let (tap, pending) = create(&path);
+        let mut manager = manager_with(tap);
+        let handle = pending
+            .with_data_limit((4 * BUFFER_FRAMES) as u64 * FRAME_BYTES)
+            .start()
+            .unwrap();
+
+        render_buffers(&mut manager, 10);
+
+        let error = handle.finish().unwrap_err();
+        assert!(matches!(error, WavTapError::TooLarge { .. }), "{error}");
+        let bytes = std::fs::read(&path).unwrap();
+        assert_eq!(u32_at(&bytes, 52) as usize, 4 * BUFFER_FRAMES * 8);
+        assert_eq!(bytes.len(), HEADER_BYTES + 4 * BUFFER_FRAMES * 8);
     }
 }

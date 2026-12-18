@@ -165,11 +165,8 @@ impl MusicOutput {
     }
 
     fn record_failure(&self, file_key: &str, error: &AudioError) {
-        self.events.record_with(|| {
-            AudioEvent::new(EventKind::Fail)
-                .with_file(file_key)
-                .with_reason(error)
-        });
+        self.events
+            .record_with(|| AudioEvent::failed(file_key, error));
     }
 
     /// Fades the sound out over `fade`; the caller keeps it until it has stopped.

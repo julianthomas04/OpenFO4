@@ -8,6 +8,7 @@ use kira::{AudioManager, AudioManagerSettings, DefaultBackend};
 use super::animation_sounds::AnimationSounds;
 use super::backend::AudioBackend;
 use super::backend_errors::BackendErrorReporter;
+use super::clock::AudioClock;
 use super::diagnostics::AudioDiagnostics;
 use super::error::AudioError;
 use super::event_log::JsonlSink;
@@ -20,7 +21,7 @@ use super::one_shots::{OneShotSoundError, OneShotSounds};
 use super::place::PlaceSnapshot;
 use super::settings::MenuMusicSettings;
 use super::sfx_output::SfxOutput;
-use super::wav_tap::{self, WavTapHandle};
+use super::wav_tap::{self, PendingWavTap, WavTapHandle};
 use super::weather::{WeatherAudio, WeatherAudioInput, WeatherPlay, report_disabled};
 use super::weather_output::WeatherOutput;
 use super::world_music::WorldMusic;
@@ -89,39 +90,43 @@ pub struct AudioSystem<B: AudioBackend = DefaultBackend> {
 
 impl AudioSystem {
     /// Opens the default audio device. A device that cannot be opened is logged and leaves the
-    /// game silent (`None`); a music file that is missing or cannot be decoded is a broken
-    /// install and an error, and so is a file `diagnostics` asks for that cannot be written.
+    /// game silent (`None`), without creating any file of `diagnostics`; a music file that is
+    /// missing or cannot be decoded is a broken install and an error, and so is a file
+    /// `diagnostics` asks for that cannot be written.
     pub fn open_default(
         asset_root: &Path,
         settings: MenuMusicSettings,
         diagnostics: &AudioDiagnostics,
     ) -> Result<Option<Self>, AudioError> {
-        let event_sink = diagnostics
-            .event_log
-            .as_deref()
-            .map(JsonlSink::create)
-            .transpose()?;
-        let mut manager_settings = AudioManagerSettings::default();
-        let mix_recording = diagnostics
-            .mix_wav
-            .as_deref()
-            .map(wav_tap::create)
-            .transpose()?
-            .map(|(tap, recording)| {
-                manager_settings.main_track_builder = MainTrackBuilder::new().with_effect(tap);
-                recording
-            });
+        let mut main_track = MainTrackBuilder::new();
+        let clock = diagnostics.is_requested().then(|| {
+            let (effect, clock) = AudioClock::new();
+            main_track.add_effect(effect);
+            clock
+        });
+        let recording = diagnostics.mix_wav.as_deref().map(|path| {
+            let (effect, recording) = wav_tap::create(path);
+            main_track.add_effect(effect);
+            recording
+        });
+        let manager_settings = AudioManagerSettings {
+            main_track_builder: main_track,
+            ..AudioManagerSettings::default()
+        };
         let mut audio = match Self::new(manager_settings, asset_root, settings) {
             Err(AudioError::Device(cause)) => {
                 tracing::error!("audio is disabled, cannot open the audio device: {cause}");
+                if diagnostics.is_requested() {
+                    tracing::warn!("audio diagnostics ignored: no audio device");
+                }
                 return Ok(None);
             }
             other => other?,
         };
-        if let Some(sink) = event_sink {
-            audio.set_event_sink(Box::new(sink))?;
+        if let (Some(path), Some(clock)) = (diagnostics.event_log.as_deref(), clock) {
+            audio.set_event_sink(Box::new(JsonlSink::create(path)?), clock);
         }
-        audio.mix_recording = mix_recording;
+        audio.mix_recording = recording.map(PendingWavTap::start).transpose()?;
         Ok(Some(audio))
     }
 }
@@ -166,14 +171,15 @@ impl<B: AudioBackend> AudioSystem<B> {
         })
     }
 
-    /// Records what the audio plays to sink from now on; the audio clock counts from now.
-    pub fn set_event_sink(&mut self, sink: Box<dyn AudioEventSink>) -> Result<(), AudioError> {
-        let events = AudioEventRecorder::new(sink)?;
+    /// Records what the audio plays to `sink` from now on, stamped by `clock`, which counts the
+    /// frames the backend renders (see `audio::clock`) and has to be driven by an effect on the
+    /// main track.
+    pub fn set_event_sink(&mut self, sink: Box<dyn AudioEventSink>, clock: AudioClock) {
+        let events = AudioEventRecorder::new(sink, clock);
         self.output.set_events(events.clone());
         self.sfx.set_events(events.clone());
         self.weather_output.set_events(events.clone());
         self.events = events;
-        Ok(())
     }
 
     /// Lets the world music play from `Phase::Revealing` on.
@@ -287,7 +293,7 @@ impl<B: AudioBackend> AudioSystem<B> {
     pub fn sync(&mut self, frame: impl Into<AudioFrame>) -> Result<(), AudioError> {
         let frame = frame.into();
         self.clock += frame.dt;
-        self.events.advance(self.clock);
+        self.events.advance();
         self.phase = frame.phase;
         self.report_backend_errors();
         self.check_music_streams()?;

@@ -38,7 +38,7 @@ impl AudioEventSink for MemorySink {
 
 impl RecordedEvents {
     pub fn start(&self) -> Option<AudioStart> {
-        lock(&self.0).start
+        lock(&self.0).start.clone()
     }
 
     pub fn events(&self) -> Vec<AudioEvent> {

@@ -10,3 +10,10 @@ pub struct AudioDiagnostics {
     /// `audio::wav_tap`).
     pub mix_wav: Option<PathBuf>,
 }
+
+impl AudioDiagnostics {
+    /// Whether anything is asked for.
+    pub fn is_requested(&self) -> bool {
+        self.event_log.is_some() || self.mix_wav.is_some()
+    }
+}

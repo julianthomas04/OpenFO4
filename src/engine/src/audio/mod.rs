@@ -4,6 +4,7 @@
 pub mod animation_sounds;
 mod backend;
 mod backend_errors;
+pub mod clock;
 mod decibels;
 mod decoded_files;
 mod diagnostics;

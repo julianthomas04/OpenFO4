@@ -89,7 +89,8 @@ impl Stream {
 }
 
 struct PlayingLoop {
-    descriptor: DescriptorId,
+    /// Every descriptor the file plays for; the events name each of them.
+    descriptors: Vec<DescriptorId>,
     stream: Stream,
     /// The gain the loop was last given; a change of it is a tween towards the new gain.
     gain_db: f32,
@@ -146,11 +147,11 @@ impl WeatherOutput {
         for action in plan_loops(&active, &wanted) {
             match action {
                 LoopAction::Start {
-                    descriptor,
+                    descriptors,
                     file_key,
                     gain_db,
                     playback_rate,
-                } => self.start(descriptor, file_key, gain_db, playback_rate),
+                } => self.start(descriptors, file_key, gain_db, playback_rate),
                 LoopAction::SetGain { file_key, gain_db } => self.set_gain(&file_key, gain_db),
                 LoopAction::Stop { file_key } => self.stop(&file_key),
             }
@@ -205,24 +206,24 @@ impl WeatherOutput {
 
     fn start(
         &mut self,
-        descriptor: DescriptorId,
+        descriptors: Vec<DescriptorId>,
         file_key: String,
         gain_db: f32,
         playback_rate: f64,
     ) {
         match self.play(&file_key, |path| loop_data(path, gain_db, playback_rate)) {
             Ok(stream) => {
-                self.events.record_with(|| {
-                    AudioEvent::new(EventKind::LoopStart)
-                        .with_descriptor(&descriptor)
-                        .with_file(&file_key)
-                        .with_gain(gain_db)
-                        .with_rate(playback_rate)
-                });
+                record_loop(
+                    &self.events,
+                    EventKind::LoopStart,
+                    &descriptors,
+                    &file_key,
+                    |event| event.with_gain(gain_db).with_rate(playback_rate),
+                );
                 self.loops.insert(
                     file_key,
                     PlayingLoop {
-                        descriptor,
+                        descriptors,
                         stream,
                         gain_db,
                     },
@@ -239,25 +240,26 @@ impl WeatherOutput {
                 .handle
                 .set_volume(Decibels(gain_db), fade_tween(LOOP_FADE));
             playing.gain_db = gain_db;
-            self.events.record_with(|| {
-                AudioEvent::new(EventKind::Volume)
-                    .with_descriptor(&playing.descriptor)
-                    .with_file(file_key)
-                    .with_gain(gain_db)
-                    .with_fade(LOOP_FADE)
-            });
+            record_loop(
+                &self.events,
+                EventKind::Volume,
+                &playing.descriptors,
+                file_key,
+                |event| event.with_gain(gain_db).with_fade(LOOP_FADE),
+            );
         }
     }
 
     fn stop(&mut self, file_key: &str) {
         if let Some(mut playing) = self.loops.remove(file_key) {
             playing.stream.handle.stop(fade_tween(LOOP_FADE));
-            self.events.record_with(|| {
-                AudioEvent::new(EventKind::Stop)
-                    .with_descriptor(&playing.descriptor)
-                    .with_file(file_key)
-                    .with_fade(LOOP_FADE)
-            });
+            record_loop(
+                &self.events,
+                EventKind::Stop,
+                &playing.descriptors,
+                file_key,
+                |event| event.with_fade(LOOP_FADE),
+            );
             self.finishing.push(playing.stream);
         }
     }
@@ -286,11 +288,9 @@ impl WeatherOutput {
 
     /// Leaves the file out from now on and says why, the first time.
     fn fail(&mut self, file_key: &str, failure: &SoundFailure) {
-        self.events.record_with(|| {
-            AudioEvent::new(EventKind::Fail)
-                .with_file(file_key)
-                .with_reason(failure)
-        });
+        self.events
+            .record_with(|| AudioEvent::failed(file_key, failure));
+
         if self.failed.insert(file_key.to_string()) {
             tracing::error!(
                 target: LOG_TARGET,
@@ -308,6 +308,25 @@ impl WeatherOutput {
     #[cfg(test)]
     pub fn sound_count(&self) -> usize {
         self.loops.len() + self.finishing.len()
+    }
+}
+
+/// One event per descriptor the loop's file plays for, `shape` adding what the kind carries.
+fn record_loop(
+    events: &AudioEventRecorder,
+    kind: EventKind,
+    descriptors: &[DescriptorId],
+    file_key: &str,
+    shape: impl Fn(AudioEvent) -> AudioEvent,
+) {
+    for descriptor in descriptors {
+        events.record_with(|| {
+            shape(
+                AudioEvent::new(kind)
+                    .with_descriptor(descriptor)
+                    .with_file(file_key),
+            )
+        });
     }
 }
 
@@ -336,6 +355,7 @@ mod tests {
     use kira::{Frame, Tween};
 
     use super::*;
+    use crate::audio::clock::AudioClock;
     use crate::audio::sound_mix::LayerMix;
     use crate::audio::test_support::{
         HALF_SECOND_SAMPLES, PeakReader, RecordedEvents, SAMPLE_RATE, SharedBuffer, memory_sink,
@@ -456,8 +476,10 @@ mod tests {
 
         fn record_events(&mut self) -> RecordedEvents {
             let (sink, recorded) = memory_sink();
-            self.output
-                .set_events(AudioEventRecorder::new(Box::new(sink)).unwrap());
+            self.output.set_events(AudioEventRecorder::new(
+                Box::new(sink),
+                AudioClock::started(SAMPLE_RATE),
+            ));
             recorded
         }
 
@@ -507,7 +529,7 @@ mod tests {
             self.output.loops.insert(
                 file_key.to_string(),
                 PlayingLoop {
-                    descriptor: descriptor(file_key),
+                    descriptors: vec![descriptor(file_key)],
                     stream,
                     gain_db: LOUDEST,
                 },
@@ -917,6 +939,76 @@ mod tests {
         assert_eq!(events[2].fade_s, Some(LOOP_FADE.as_secs_f64()));
         assert_eq!(events[3].file_key.as_deref(), Some(BOOM));
         assert_eq!(events[3].playback_rate, Some(1.5));
+    }
+
+    #[test]
+    fn a_loop_that_fails_while_playing_is_recorded_as_a_failure() {
+        let mut rig = Rig::new();
+        let recorded = rig.record_events();
+        rig.start_broken_loop(WIND);
+
+        wait_until("the failure to be noticed", || {
+            rig.notice_failures();
+            rig.output.sound_count() == 0
+        });
+
+        let events = recorded.events();
+        assert_eq!(recorded.kinds(), [EventKind::Fail]);
+        assert_eq!(events[0].file_key.as_deref(), Some(WIND));
+        assert!(
+            events[0]
+                .reason
+                .as_deref()
+                .unwrap()
+                .contains("failed to decode"),
+            "{:?}",
+            events[0].reason
+        );
+    }
+
+    #[test]
+    fn a_thunder_layer_that_cannot_be_played_is_recorded_as_a_failure() {
+        let mut rig = Rig::new();
+        let recorded = rig.record_events();
+
+        rig.output.play_thunder(&[layer(ABSENT, LOUDEST, AS_IS)]);
+
+        let events = recorded.events();
+        assert_eq!(recorded.kinds(), [EventKind::Fail]);
+        assert_eq!(events[0].file_key.as_deref(), Some(ABSENT));
+    }
+
+    #[test]
+    fn every_descriptor_a_merged_loop_plays_for_is_recorded() {
+        let mut rig = Rig::new();
+        let recorded = rig.record_events();
+        let named = |key: &str, gain_db| LoopTarget {
+            descriptor: descriptor(key),
+            file_key: WIND.to_string(),
+            gain_db,
+            playback_rate: AS_IS,
+        };
+
+        rig.output
+            .follow(&[named("breeze", -12.0), named("gusts", -12.0)]);
+        rig.output.follow(&[]);
+
+        let named_events: Vec<_> = recorded
+            .events()
+            .into_iter()
+            .map(|event| (event.kind, event.descriptor_form_key.unwrap()))
+            .collect();
+        let breeze = |kind| (kind, "breeze".to_string());
+        let gusts = |kind| (kind, "gusts".to_string());
+        assert_eq!(
+            named_events,
+            [
+                breeze(EventKind::LoopStart),
+                gusts(EventKind::LoopStart),
+                breeze(EventKind::Stop),
+                gusts(EventKind::Stop)
+            ]
+        );
     }
 
     #[test]

@@ -649,3 +649,80 @@ fn a_waiting_type_change_does_not_wait_through_a_gap_between_sub_tracks() {
 
     assert_eq!(plan(&world.audio), Some(single_plan("music/b.flac")));
 }
+
+mod events {
+    use super::*;
+    use crate::audio::clock::AudioClock;
+    use crate::audio::events::EventKind;
+    use crate::audio::test_support::{RecordedEvents, memory_sink};
+
+    fn recording(world: &mut World) -> RecordedEvents {
+        let (sink, recorded) = memory_sink();
+        world
+            .audio
+            .set_event_sink(Box::new(sink), AudioClock::started(SAMPLE_RATE));
+        recorded
+    }
+
+    #[test]
+    fn an_abrupt_type_change_records_the_fade_out_of_the_old_music_and_the_start_of_the_new() {
+        let mut world = world_with(two_types(0.1, 0.1));
+        let recorded = recording(&mut world);
+
+        in_world(&mut world.audio, "ws1");
+        in_world(&mut world.audio, "ws2");
+
+        let events = recorded.events();
+        let kinds: Vec<_> = events.iter().map(|event| event.kind).collect();
+        assert_eq!(
+            kinds,
+            [
+                EventKind::MusicStart,
+                EventKind::MusicStop,
+                EventKind::MusicStart
+            ]
+        );
+        assert_eq!(events[0].file_key.as_deref(), Some("music/a.flac"));
+        assert_eq!(events[1].file_key.as_deref(), Some("music/a.flac"));
+        assert!((events[1].fade_s.unwrap() - 0.1).abs() < 1e-6);
+        assert_eq!(events[2].file_key.as_deref(), Some("music/b.flac"));
+    }
+
+    #[test]
+    fn leaving_the_world_records_the_stop_of_the_playing_music() {
+        let mut world = world_with(two_types(0.1, 0.1));
+        let recorded = recording(&mut world);
+        in_world(&mut world.audio, "ws1");
+
+        world.audio.sync(Phase::MainMenu).unwrap();
+
+        let stop = recorded
+            .events()
+            .into_iter()
+            .find(|event| event.kind == EventKind::MusicStop)
+            .unwrap();
+        assert_eq!(stop.file_key.as_deref(), Some("music/a.flac"));
+        assert!(stop.fade_s.is_some());
+    }
+
+    #[test]
+    fn a_track_that_ends_by_itself_is_recorded_as_stopped_without_a_fade() {
+        let mut world = world_with(queueing_types());
+        let recorded = recording(&mut world);
+        in_world(&mut world.audio, "ws1");
+
+        wait_until("the track to end", || {
+            render(&mut world.audio, SAMPLE_RATE, Duration::from_millis(100));
+            tick(&mut world.audio, 0.0, 9.0);
+            recorded.kinds().contains(&EventKind::MusicStop)
+        });
+
+        let stop = recorded
+            .events()
+            .into_iter()
+            .find(|event| event.kind == EventKind::MusicStop)
+            .unwrap();
+        assert_eq!(stop.file_key.as_deref(), Some("music/a.flac"));
+        assert_eq!(stop.fade_s, None);
+    }
+}

@@ -6,20 +6,18 @@ use std::io;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, SystemTime, SystemTimeError, UNIX_EPOCH};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
+use super::clock::AudioClock;
 use super::sound_resolve::LayerPlay;
 use crate::assets::db::sound_catalog::SoundDescriptor;
 
-const NANOS_PER_SECOND: f64 = 1_000_000_000.0;
-
-/// What happened to a sound. More kinds are added as the engine learns to do more; readers match
-/// on the name and skip kinds they do not know.
+/// What happened to a sound. Kinds are added as the engine learns to do more; a reader of the
+/// written file has to skip a kind it does not know.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-#[non_exhaustive]
 pub enum EventKind {
     /// A one-shot sound started.
     Play,
@@ -36,15 +34,16 @@ pub enum EventKind {
     Fail,
 }
 
-/// The sound descriptor a sound was resolved from.
+/// The sound descriptor a sound was resolved from. The keys are shared, so that copying the
+/// identity along with a resolved sound, every frame for a weather loop, allocates nothing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DescriptorId {
-    pub form_key: String,
-    pub editor_id: Option<String>,
+    pub form_key: Arc<str>,
+    pub editor_id: Option<Arc<str>>,
 }
 
 impl DescriptorId {
-    pub fn new(form_key: impl Into<String>, editor_id: Option<String>) -> Self {
+    pub fn new(form_key: impl Into<Arc<str>>, editor_id: Option<Arc<str>>) -> Self {
         Self {
             form_key: form_key.into(),
             editor_id,
@@ -52,7 +51,10 @@ impl DescriptorId {
     }
 
     pub fn of(descriptor: &SoundDescriptor) -> Self {
-        Self::new(descriptor.form_key.clone(), descriptor.editor_id.clone())
+        Self::new(
+            descriptor.form_key.as_str(),
+            descriptor.editor_id.as_deref().map(Arc::from),
+        )
     }
 }
 
@@ -60,10 +62,14 @@ impl DescriptorId {
 /// out of the written record.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AudioEvent {
-    /// The audio clock, in seconds, when the event was recorded; the clock advances once per
-    /// frame, so every event of a frame has the same time.
-    pub time_s: f64,
-    /// How many frames the audio had run when the event was recorded; 0 before the first.
+    /// The sample frames the audio had rendered when the event was recorded (see
+    /// `audio::clock`): the sound starts in the block that follows, so this is early by up to
+    /// one backend buffer. The same count indexes the frames of the WAV recording.
+    pub sample_frame: u64,
+    /// `sample_frame` in seconds; `None` while the sample rate is not known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time_s: Option<f64>,
+    /// How many game frames the audio had run when the event was recorded; 0 before the first.
     pub frame: u64,
     pub kind: EventKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -95,10 +101,11 @@ pub struct AudioEvent {
 }
 
 impl AudioEvent {
-    /// An event with its time and frame still to be set by the recorder.
+    /// An event with its clock fields still to be set by the recorder.
     pub fn new(kind: EventKind) -> Self {
         Self {
-            time_s: 0.0,
+            sample_frame: 0,
+            time_s: None,
             frame: 0,
             kind,
             descriptor_editor_id: None,
@@ -123,10 +130,17 @@ impl AudioEvent {
             .with_rate(layer.mix.playback_rate)
     }
 
+    /// A sound that failed: the file and why, to which the caller adds what else it knows.
+    pub fn failed(file_key: &str, reason: &impl ToString) -> Self {
+        Self::new(EventKind::Fail)
+            .with_file(file_key)
+            .with_reason(reason)
+    }
+
     #[must_use]
     pub fn with_descriptor(mut self, descriptor: &DescriptorId) -> Self {
-        self.descriptor_editor_id.clone_from(&descriptor.editor_id);
-        self.descriptor_form_key = Some(descriptor.form_key.clone());
+        self.descriptor_editor_id = descriptor.editor_id.as_deref().map(str::to_string);
+        self.descriptor_form_key = Some(descriptor.form_key.to_string());
         self
     }
 
@@ -161,20 +175,16 @@ impl AudioEvent {
     }
 }
 
-/// When the audio clock was at zero, as Unix time, for lining the events up with a recording made
-/// beside the engine.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// The reference of the clock the events are stamped by, written once, before the first event.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AudioStart {
-    pub unix_ns: u64,
-}
-
-impl AudioStart {
-    pub fn now() -> Result<Self, EventSinkError> {
-        let nanos = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
-        Ok(Self {
-            unix_ns: u64::try_from(nanos).map_err(|_| EventSinkError::ClockRange)?,
-        })
-    }
+    /// The Unix time in nanoseconds at which the first chunk was rendered (see `audio::clock`);
+    /// `None` only when `note` says why.
+    pub unix_ns: Option<u64>,
+    pub sample_rate: Option<u32>,
+    /// Set when the reference could not be given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -183,10 +193,6 @@ pub enum EventSinkError {
     Io { path: PathBuf, source: io::Error },
     #[error("cannot encode an audio event: {0}")]
     Encode(#[from] serde_json::Error),
-    #[error("the system clock is before the Unix epoch: {0}")]
-    Clock(#[from] SystemTimeError),
-    #[error("the Unix time in nanoseconds does not fit in 64 bits")]
-    ClockRange,
 }
 
 /// Where the events go. `begin` is called once, before the first event.
@@ -195,22 +201,85 @@ pub trait AudioEventSink: Send {
     fn record(&mut self, event: &AudioEvent) -> Result<(), EventSinkError>;
 }
 
+/// How many events wait for the first rendered chunk. The game starts its music on its first
+/// frame, before the backend has rendered anything, so a few events normally wait for a few
+/// milliseconds; more than this means the audio is not rendering at all.
+const MAX_WAITING_EVENTS: usize = 1024;
+
+const NO_BLOCK_NOTE: &str = "the audio had rendered nothing when the recording ended";
+
+struct SinkState {
+    sink: Box<dyn AudioEventSink>,
+    begun: bool,
+    /// Events recorded before the clock started, in order.
+    waiting: Vec<AudioEvent>,
+    /// Events that did not fit in `waiting`.
+    lost: u64,
+}
+
+impl SinkState {
+    fn new(sink: Box<dyn AudioEventSink>) -> Self {
+        Self {
+            sink,
+            begun: false,
+            waiting: Vec::new(),
+            lost: 0,
+        }
+    }
+
+    /// Begins the sink once the clock has started, or when `force` is set with the reason the
+    /// clock never did, and writes the events that waited.
+    fn begin_if_ready(&mut self, clock: &AudioClock, failures: &AtomicU64, force: bool) {
+        let unix_ns = clock.start_unix_ns();
+        if self.begun || (!force && unix_ns.is_none()) {
+            return;
+        }
+        self.begun = true;
+        let start = AudioStart {
+            unix_ns,
+            sample_rate: clock.sample_rate(),
+            note: unix_ns.is_none().then(|| NO_BLOCK_NOTE.to_string()),
+        };
+        note(failures, self.sink.begin(start));
+        if self.lost > 0 {
+            tracing::error!(
+                "{} audio events were lost: the audio rendered nothing while {MAX_WAITING_EVENTS} \
+                 events were recorded",
+                self.lost
+            );
+        }
+        for event in std::mem::take(&mut self.waiting) {
+            note(failures, self.sink.record(&event));
+        }
+    }
+}
+
+/// Counts a failed write and logs the first one in full.
+fn note(failures: &AtomicU64, result: Result<(), EventSinkError>) {
+    if let Err(error) = result
+        && failures.fetch_add(1, Ordering::Relaxed) == 0
+    {
+        tracing::error!("cannot record audio events, later failures are only counted: {error}");
+    }
+}
+
 struct Shared {
-    sink: Mutex<Box<dyn AudioEventSink>>,
-    clock_ns: AtomicU64,
+    sink: Mutex<SinkState>,
+    clock: AudioClock,
     frame: AtomicU64,
     failures: AtomicU64,
 }
 
 impl Drop for Shared {
     fn drop(&mut self) {
+        let state = self.sink.get_mut().unwrap_or_else(PoisonError::into_inner);
+        state.begin_if_ready(&self.clock, &self.failures, true);
         let failures = *self.failures.get_mut();
         if failures > 0 {
             tracing::error!("{failures} audio events could not be written");
         }
     }
 }
-
 /// What every place that starts or stops a sound reports to. Cloning gives another handle to the
 /// same sink; the default recorder has no sink and does nothing.
 #[derive(Clone, Default)]
@@ -219,46 +288,48 @@ pub struct AudioEventRecorder {
 }
 
 impl AudioEventRecorder {
-    /// A recorder that writes to `sink`, with the audio clock at zero now.
-    pub fn new(mut sink: Box<dyn AudioEventSink>) -> Result<Self, EventSinkError> {
-        sink.begin(AudioStart::now()?)?;
-        Ok(Self {
+    /// A recorder that writes to `sink`, stamping events by `clock`. The sink is begun, with the
+    /// clock's reference, once the clock has started; events wait until then.
+    pub fn new(sink: Box<dyn AudioEventSink>, clock: AudioClock) -> Self {
+        Self {
             shared: Some(Arc::new(Shared {
-                sink: Mutex::new(sink),
-                clock_ns: AtomicU64::new(0),
+                sink: Mutex::new(SinkState::new(sink)),
+
+                clock,
                 frame: AtomicU64::new(0),
                 failures: AtomicU64::new(0),
             })),
-        })
-    }
-
-    /// Sets the audio clock and counts one more frame; call once per frame.
-    pub fn advance(&self, clock: Duration) {
-        if let Some(shared) = &self.shared {
-            let nanos = u64::try_from(clock.as_nanos()).unwrap_or(u64::MAX);
-            shared.clock_ns.store(nanos, Ordering::Relaxed);
-            shared.frame.fetch_add(1, Ordering::Relaxed);
         }
     }
 
-    /// Records the event `build` makes, stamped with the clock and the frame. Without a sink
-    /// `build` is not called. A write that fails is logged, the first one in full.
+    /// Counts one more game frame, and lets the events that wait out if the clock has started;
+    /// call once per frame.
+    pub fn advance(&self) {
+        if let Some(shared) = &self.shared {
+            shared.frame.fetch_add(1, Ordering::Relaxed);
+            let mut state = shared.sink.lock().unwrap_or_else(PoisonError::into_inner);
+            state.begin_if_ready(&shared.clock, &shared.failures, false);
+        }
+    }
+
+    /// Records the event `build` makes, stamped with the audio clock and the game frame. Without
+    /// a sink `build` is not called. A write that fails is logged, the first one in full.
     pub fn record_with(&self, build: impl FnOnce() -> AudioEvent) {
         let Some(shared) = &self.shared else {
             return;
         };
         let mut event = build();
-        event.time_s = shared.clock_ns.load(Ordering::Relaxed) as f64 / NANOS_PER_SECOND;
+        event.sample_frame = shared.clock.frames();
+        event.time_s = shared.clock.seconds(event.sample_frame);
         event.frame = shared.frame.load(Ordering::Relaxed);
-        let result = shared
-            .sink
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .record(&event);
-        if let Err(error) = result
-            && shared.failures.fetch_add(1, Ordering::Relaxed) == 0
-        {
-            tracing::error!("cannot record audio events, later failures are only counted: {error}");
+        let mut state = shared.sink.lock().unwrap_or_else(PoisonError::into_inner);
+        state.begin_if_ready(&shared.clock, &shared.failures, false);
+        if state.begun {
+            note(&shared.failures, state.sink.record(&event));
+        } else if state.waiting.len() < MAX_WAITING_EVENTS {
+            state.waiting.push(event);
+        } else {
+            state.lost += 1;
         }
     }
 }

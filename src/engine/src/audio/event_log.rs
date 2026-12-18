@@ -1,5 +1,6 @@
 //! The audio events as a file of JSON lines. The first line is the audio start (`audio.start`,
-//! the Unix time in nanoseconds of the audio clock's zero), every other line one event.
+//! the Unix time of the first rendered block and the sample rate, see `audio::clock`), every other
+//! line one event.
 
 use std::fs::File;
 use std::io::Write;
@@ -80,10 +81,15 @@ mod tests {
         let path = dir.path().join("events.jsonl");
         let mut sink = JsonlSink::create(&path).unwrap();
         let mut play = AudioEvent::new(EventKind::Play);
-        play.time_s = 1.5;
+        play.time_s = Some(1.5);
         play.frame = 90;
 
-        sink.begin(AudioStart { unix_ns: 42 }).unwrap();
+        sink.begin(AudioStart {
+            unix_ns: Some(42),
+            sample_rate: Some(8000),
+            note: None,
+        })
+        .unwrap();
         sink.record(&play).unwrap();
         sink.record(&AudioEvent::new(EventKind::MusicStop)).unwrap();
 
@@ -91,6 +97,7 @@ mod tests {
         assert_eq!(lines.len(), 3);
         assert_eq!(lines[0]["record"], "audio.start");
         assert_eq!(lines[0]["unix_ns"], 42);
+        assert_eq!(lines[0]["sample_rate"], 8000);
         assert_eq!(lines[1]["record"], "event");
         assert_eq!(lines[1]["kind"], "play");
         assert_eq!(lines[2]["kind"], "music_stop");
@@ -109,7 +116,8 @@ mod tests {
             .with_file("sound/fx/obj/lever.flac")
             .with_gain(-12.5)
             .with_rate(0.75);
-        event.time_s = 3.25;
+        event.sample_frame = 26_000;
+        event.time_s = Some(3.25);
         event.frame = 195;
         event.position = Some([1.0, -2.0, 3.5]);
         event.instance_id = Some(7);

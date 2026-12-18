@@ -45,7 +45,7 @@ impl SfxOutput {
     /// Starts the file below the audio folder; it plays to its end without a handle. The first
     /// play of a file decodes it. A file that cannot be decoded or a track that cannot take
     /// another sound is an error.
-    pub fn play(&mut self, file_key: &str, settings: EffectSettings) -> Result<(), AudioError> {
+    fn play(&mut self, file_key: &str, settings: EffectSettings) -> Result<(), AudioError> {
         let data = self
             .files
             .get(file_key)?
