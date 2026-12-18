@@ -637,6 +637,20 @@ CREATE TABLE IF NOT EXISTS placed_location_ref_types (
     PRIMARY KEY (ref, ord)
 );
 
+-- XPRM of every kept REFR: the volume a trigger, sound zone, fog or sandbox-location reference describes.
+-- The volume is centred on the reference's own position and oriented by its rotation (placed_objects, Bethesda space, rotation in radians).
+CREATE TABLE IF NOT EXISTS placed_primitives (
+    ref TEXT PRIMARY KEY,               -- placed_objects.form_key
+    type INTEGER NOT NULL,              -- 0 none, 1 box, 2 sphere, 3 plane, 4 line, 5 ellipsoid
+    bounds_x REAL NOT NULL,             -- XPRM Bounds in game units as the plugin reader gives them: twice the raw value on every axis, so a box's full edge length and a sphere's diameter (halved by the engine)
+    bounds_y REAL NOT NULL,
+    bounds_z REAL NOT NULL,
+    color_r INTEGER NOT NULL,           -- editor display colour, 0..255
+    color_g INTEGER NOT NULL,
+    color_b INTEGER NOT NULL,
+    unknown REAL NOT NULL               -- the float after the colour (xEdit: Unknown); meaning not documented
+);
+
 -- The reference lists of a location (LCTN). list is static (ACSR/LCSR/RCSR), unique (ACUN/LCUN/RCUN) or persistent (ACPR/LCPR/RCPR).
 -- is_actor is 1 for the actor-cell lists (AC..), 0 for the location-cell lists (LC..) and NULL for the reference-cell lists (RC..).
 -- Per list: static fills ref (marker), ref_type, at_location, grid; unique fills actor_base, ref, at_location; persistent fills ref,

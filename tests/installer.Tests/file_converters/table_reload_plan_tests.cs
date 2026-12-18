@@ -184,7 +184,7 @@ namespace InstallerTests
         {
             var withoutRecords = ESMLoader.AllJobs.Where(job => job.RecordTypes.Length == 0).SelectMany(job => job.Tables).Order(StringComparer.Ordinal);
 
-            Assert.Equal(["cell_places", "location_music", "placed_location_ref_types", "region_areas", "region_music", "worldspace_music"], withoutRecords);
+            Assert.Equal(["cell_places", "location_music", "placed_location_ref_types", "placed_primitives", "region_areas", "region_music", "worldspace_music"], withoutRecords);
         }
 
         [Fact]

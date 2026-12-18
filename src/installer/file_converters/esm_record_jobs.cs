@@ -299,6 +299,7 @@ namespace AssetConverter
         WorldspaceMusicJob(),
         RegionMusicJob(),
         PlacedLocationRefTypesJob(),
+        PlacedPrimitivesJob(),
         ];
 
         internal static readonly RecordJob WorldspaceJob = new(["worldspaces", "map_markers"], ["WRLD"],

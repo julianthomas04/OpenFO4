@@ -24,6 +24,15 @@ namespace AssetConverter
             return cells;
         }
 
+        /// <summary>Every cell the cell load reads: the worldspace cells and the top-level interiors.</summary>
+        internal static IEnumerable<ICellGetter> AllCells(IFallout4ModGetter file, ReadFailureTally readFailures) =>
+            file.Worldspaces.SelectMany(worldspace => WorldspaceCells(worldspace, readFailures)).Concat(TopLevelCells(file, readFailures));
+
+        /// <summary>The references the cell load turns into placed_objects rows, in cell order.</summary>
+        internal static IEnumerable<IPlacedGetter> PlacedReferencesOf(IFallout4ModGetter file, ReadFailureTally readFailures) => AllCells(file, readFailures)
+            .SelectMany(cell => (cell.Persistent ?? []).Concat(cell.Temporary ?? []))
+            .Where(PlacedReferences.IsKept);
+
         private static List<ICellGetter> TopLevelCells(IFallout4ModGetter file, ReadFailureTally readFailures)
         {
             var cells = new List<ICellGetter>();
