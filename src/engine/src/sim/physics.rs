@@ -516,7 +516,7 @@ impl PhysicsContext {
             origin,
             dir,
             max_dist,
-            static_scene_query_filter(),
+            static_scene_query_filter(false),
         )
         .map(|(_, dist)| dist)
     }

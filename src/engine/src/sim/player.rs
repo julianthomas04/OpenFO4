@@ -275,7 +275,7 @@ impl PlayerState {
             hp_max: PLACEHOLDER_MAX_HP,
             ap: PLACEHOLDER_MAX_AP,
             ap_max: PLACEHOLDER_MAX_AP,
-            motion: CharacterMotion::new(PLAYER_SHAPE, WALKING_LIMITS),
+            motion: CharacterMotion::new(PLAYER_SHAPE, WALKING_LIMITS).seeing_npc_bodies(),
         }
     }
 

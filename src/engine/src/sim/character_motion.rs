@@ -229,6 +229,9 @@ pub(super) struct CharacterMotion {
     /// The turn of the capsule about the vertical axis: identity until the body is turned.
     facing: Quat,
     controller: KinematicCharacterController,
+    /// Whether the collide-and-slide counts the colliders of NPC bodies as walls. Every other
+    /// query of the character, the ground under it included, never sees them.
+    sees_npc_bodies: bool,
 }
 
 /// A static point the capsule rests on.
@@ -242,15 +245,16 @@ struct StaticFooting {
 }
 
 /// Queries over the static scene the character controller collides with.
-fn static_scene(physics: &PhysicsContext) -> QueryPipeline<'_> {
+fn static_scene(physics: &PhysicsContext, sees_npc_bodies: bool) -> QueryPipeline<'_> {
     physics
         .world
-        .query_pipeline_with_filter(static_scene_query_filter())
+        .query_pipeline_with_filter(static_scene_query_filter(sees_npc_bodies))
 }
 
 impl CharacterMotion {
     pub(super) fn new(shape: CharacterShape, limits: MotionLimits) -> Self {
         Self {
+            sees_npc_bodies: false,
             shape,
             limits,
             capsule: Capsule::new(shape.segment[0], shape.segment[1], shape.radius),
@@ -270,6 +274,12 @@ impl CharacterMotion {
                 normal_nudge_factor: 1.0e-4,
             },
         }
+    }
+
+    /// The same character, now stopped and slid along by the colliders of NPC bodies.
+    pub(super) fn seeing_npc_bodies(mut self) -> Self {
+        self.sees_npc_bodies = true;
+        self
     }
 
     pub(super) fn capsule(&self) -> &Capsule {
@@ -377,7 +387,7 @@ impl CharacterMotion {
     ) -> EffectiveCharacterMovement {
         controller.move_shape(
             dt,
-            &static_scene(physics),
+            &static_scene(physics, self.sees_npc_bodies),
             &self.capsule,
             &self.pose(start),
             desired,
@@ -395,7 +405,7 @@ impl CharacterMotion {
     /// check keeps cliff faces from grabbing the capsule at ledge lips. Taller drops — real
     /// ledges — still fall naturally.
     pub(super) fn ground_stick_drop(&self, physics: &PhysicsContext, center: Vec3) -> Option<f32> {
-        let (_, hit) = static_scene(physics).cast_shape(
+        let (_, hit) = static_scene(physics, false).cast_shape(
             &self.pose(center),
             -Vec3::Y,
             &self.capsule,
@@ -450,7 +460,7 @@ impl CharacterMotion {
         // A point touching the rounded bottom below its rim more than this far down lies below the
         // soles less the gap.
         let deepest_footing = self.capsule.radius + offset;
-        let (_, hit) = static_scene(physics).cast_shape(
+        let (_, hit) = static_scene(physics, false).cast_shape(
             &self.pose(center),
             -Vec3::Y,
             &self.capsule,
@@ -486,6 +496,7 @@ mod tests {
     use super::*;
     use crate::sim::FIXED_DT;
     use crate::sim::collision::{ColShape, PartShape};
+    use crate::sim::mirror::NPC_BODY_GROUP;
     use crate::sim::physics::test_support::{
         GROUND_CELL, bake, ground_batch, object_group, placement,
     };
@@ -598,6 +609,53 @@ mod tests {
             }
         }
         pos
+    }
+
+    /// Flat ground and, standing on it with its near face at `FACE_X`, a body collider as an NPC's
+    /// would be: `top` high, in the group of NPC bodies.
+    fn world_with_npc_body(top: f32) -> PhysicsContext {
+        let mut physics = PhysicsContext::new();
+        physics.add_cell(GROUND_CELL, &ground_batch(), None);
+        physics.world.insert_collider(
+            ColliderBuilder::cuboid(20.0, top / 2.0, 50.0)
+                .translation(Vec3::new(FACE_X + 20.0, top / 2.0, Z))
+                .collision_groups(InteractionGroups::new(
+                    NPC_BODY_GROUP,
+                    Group::ALL,
+                    InteractionTestMode::And,
+                )),
+            None,
+        );
+        physics.step();
+        physics
+    }
+
+    #[test]
+    fn only_a_character_that_sees_npc_bodies_is_stopped_by_one() {
+        let body = world_with_npc_body(100.0);
+        let sees = motion(2.5, 12.6).seeing_npc_bodies();
+        let ignores = motion(2.5, 12.6);
+
+        let stopped = walk_at_the_face(&sees, &body);
+        let passed = walk_at_the_face(&ignores, &body);
+
+        assert!((stopped.x - (FACE_X - 2.5)).abs() < 0.2, "{stopped}");
+        assert!(passed.x > FACE_X, "{passed}");
+    }
+
+    #[test]
+    fn what_a_character_rests_on_is_never_the_collider_of_an_npc_body() {
+        let body = world_with_npc_body(1.0);
+        let sees = motion(2.5, 12.6).seeing_npc_bodies();
+        let on_top = Vec3::new(FACE_X + 10.0, 1.0 + sees.origin_above_feet(), Z);
+
+        let resting = sees.resting_on(&body, on_top, None, 0.0);
+
+        assert_eq!(resting.footing_height, 0.0);
+        assert!(
+            sees.ground_stick_drop(&body, on_top)
+                .is_some_and(|drop| drop > 0.5)
+        );
     }
 
     #[test]
