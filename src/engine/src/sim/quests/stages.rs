@@ -25,6 +25,13 @@ pub(super) enum StageSource {
     Shutdown,
 }
 
+/// A way a quest ends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Ending {
+    Completed,
+    Failed,
+}
+
 impl QuestSystem {
     pub(crate) fn set_stage(
         &mut self,
@@ -87,20 +94,55 @@ impl QuestSystem {
         world: &WorldInputs<'_>,
         scripts: &ScriptContext<'_>,
     ) -> Result<(), QuestError> {
+        self.end_quest(key, Ending::Completed, world, scripts)
+    }
+
+    /// Fails the quest as the fail flag of a shown log entry does. No script function does this
+    /// on its own; the debug switch does.
+    pub(crate) fn fail_quest(
+        &mut self,
+        key: &QuestKey,
+        world: &WorldInputs<'_>,
+        scripts: &ScriptContext<'_>,
+    ) -> Result<(), QuestError> {
+        self.end_quest(key, Ending::Failed, world, scripts)
+    }
+
+    fn end_quest(
+        &mut self,
+        key: &QuestKey,
+        ending: Ending,
+        world: &WorldInputs<'_>,
+        scripts: &ScriptContext<'_>,
+    ) -> Result<(), QuestError> {
         let (_, state) = self
             .known(key)
             .ok_or_else(|| QuestError::UnknownQuest(key.clone()))?;
-        if state.completed {
-            return Ok(());
-        }
         let running = state.is_running();
-        self.state_mut(key).completed = true;
-        self.sink
-            .notice(QuestNotice::Completed { quest: key.clone() });
-        if running && rules::completion_stops_quest() {
+        if self.mark_ended(key, ending) && running && rules::completion_stops_quest() {
             self.commit_stop(key, world, scripts);
         }
         Ok(())
+    }
+
+    /// Sets the completed or failed flag and queues its notice; `false` if it was set already.
+    fn mark_ended(&mut self, key: &QuestKey, ending: Ending) -> bool {
+        let state = self.state_mut(key);
+        let (flag, notice) = match ending {
+            Ending::Completed => (
+                &mut state.completed,
+                QuestNotice::Completed { quest: key.clone() },
+            ),
+            Ending::Failed => (
+                &mut state.failed,
+                QuestNotice::Failed { quest: key.clone() },
+            ),
+        };
+        if std::mem::replace(flag, true) {
+            return false;
+        }
+        self.sink.notice(notice);
+        true
     }
 
     /// The stage sequence: marks the stage done, reports the passing log entries and applies the
@@ -142,18 +184,18 @@ impl QuestSystem {
             Some(entry) => state.shown_entries.insert(index, entry.index),
             None => state.shown_entries.remove(&index),
         };
-        let completes = shown.is_some_and(LogEntry::completes_quest) && !state.completed;
-        let fails = shown.is_some_and(LogEntry::fails_quest) && !state.failed;
-        state.completed |= completes;
-        state.failed |= fails;
+        if let Some(entry) = shown {
+            self.sink.notice(QuestNotice::LogUpdated {
+                quest: key.clone(),
+                stage: index,
+                entry: entry.index,
+            });
+        }
         let running = state.is_running();
-        if completes {
-            self.sink
-                .notice(QuestNotice::Completed { quest: key.clone() });
-        }
-        if fails {
-            self.sink.notice(QuestNotice::Failed { quest: key.clone() });
-        }
+        let completes =
+            shown.is_some_and(LogEntry::completes_quest) && self.mark_ended(key, Ending::Completed);
+        let fails =
+            shown.is_some_and(LogEntry::fails_quest) && self.mark_ended(key, Ending::Failed);
         let ended = completes || fails;
         if ended && running && source != StageSource::Shutdown && rules::completion_stops_quest() {
             self.commit_stop(key, world, scripts);

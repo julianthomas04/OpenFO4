@@ -186,8 +186,8 @@ impl QuestFeedback {
                 // (`completequest` on `FFDiamondCity08`) and job `20261215-0227-quests_hud_stage_flag`
                 // (`setstage FFDiamondCity02 100`, a stage that sets the complete flag); each showed
                 // only a "+0077 XP" popup within 20 s. Script-driven completions in normal play are not
-                // measured and may show a completion line.
-                QuestNotice::Completed { .. } => {}
+                // measured and may show a completion line. A log entry's notice is not measured either.
+                QuestNotice::Completed { .. } | QuestNotice::LogUpdated { .. } => {}
                 QuestNotice::Failed { quest } => {
                     Self::ended(
                         &quest,

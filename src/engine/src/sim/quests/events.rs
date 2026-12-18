@@ -74,6 +74,17 @@ pub enum QuestNotice {
         state: ObjectiveFlags,
         forced: bool,
     },
+    /// A stage set picked a log entry to show. Sent for every shown entry, also one without
+    /// text: the data holds 8138 text-less entries among 9058, 296 of them with the complete or
+    /// fail flag, so an empty entry is the shown entry for the flags. Whether vanilla announces
+    /// an empty entry is not measured; the reader tells it by
+    /// [`SimWorld::quest_log_text`](crate::sim::SimWorld::quest_log_text) giving `None`. Sent
+    /// before the `Completed` or `Failed` the same entry causes.
+    LogUpdated {
+        quest: QuestKey,
+        stage: u16,
+        entry: u32,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

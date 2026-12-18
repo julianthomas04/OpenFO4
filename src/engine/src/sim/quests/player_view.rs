@@ -55,17 +55,24 @@ fn visible_to_player(quest: &Quest, view: &QuestStateView<'_>) -> bool {
 /// The text of the latest log entry shown. To measure: "latest" is the highest stage with a
 /// shown entry, not the one set last.
 fn latest_log_text<'a>(quest: &'a Quest, view: &QuestStateView<'_>) -> Option<&'a str> {
-    view.shown_entries.iter().rev().find_map(|(stage, index)| {
-        quest
-            .stages
-            .get(stage)?
-            .log_entries
-            .iter()
-            .find(|entry| entry.index == *index)?
-            .text
-            .as_deref()
-            .filter(|text| !text.trim().is_empty())
-    })
+    view.shown_entries
+        .iter()
+        .rev()
+        .find_map(|(stage, index)| log_entry_text(quest, *stage, *index))
+}
+
+/// The text of a log entry; `None` for an entry that is missing or has none (most entries have
+/// none, see `QuestNotice::LogUpdated`).
+fn log_entry_text(quest: &Quest, stage: u16, entry: u32) -> Option<&str> {
+    quest
+        .stages
+        .get(&stage)?
+        .log_entries
+        .iter()
+        .find(|log_entry| log_entry.index == entry)?
+        .text
+        .as_deref()
+        .filter(|text| !text.trim().is_empty())
 }
 
 struct TokenSource<'a> {
@@ -168,6 +175,13 @@ impl SimWorld {
             .text
             .as_deref()
             .filter(|text| !text.trim().is_empty())?;
+        Some(self.quest_text(quest, text))
+    }
+
+    /// The text of a log entry, tokens resolved like the other quest texts; `None` for an entry
+    /// without text or one the quest does not have.
+    pub fn quest_log_text(&self, quest: &QuestKey, stage: u16, entry: u32) -> Option<String> {
+        let text = log_entry_text(self.quests.catalog().quest(quest.as_str())?, stage, entry)?;
         Some(self.quest_text(quest, text))
     }
 
@@ -443,6 +457,27 @@ mod tests {
         assert!(!has_player_text(&named, &displayed));
         named.name = None;
         assert!(!has_player_text(&named, &displayed));
+    }
+
+    #[test]
+    fn a_log_entry_text_has_its_tokens_resolved_and_an_entry_without_text_has_none() {
+        let mut record = named_quest();
+        record
+            .stages
+            .get_mut(&10)
+            .unwrap()
+            .log_entries
+            .push(entry(1, 0, vec![]));
+        let sim = sim_with(vec![record]);
+
+        assert_eq!(
+            sim.quest_log_text(&qk(NAMED), 10, 0).as_deref(),
+            Some("Entry 3")
+        );
+        assert_eq!(sim.quest_log_text(&qk(NAMED), 10, 1), None);
+        assert_eq!(sim.quest_log_text(&qk(NAMED), 10, 7), None);
+        assert_eq!(sim.quest_log_text(&qk(NAMED), 99, 0), None);
+        assert_eq!(sim.quest_log_text(&qk(UNNAMED), 10, 0), None);
     }
 
     #[test]

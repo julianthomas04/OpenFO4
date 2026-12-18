@@ -198,6 +198,7 @@ fn a_stage_set_on_a_stopped_quest_gives_the_start_sequence_then_the_stage_sequen
         harness.notices(),
         [
             QuestNotice::Started { quest: qk(Q1) },
+            log_updated(Q1, 10, 0),
             QuestNotice::Completed { quest: qk(Q1) },
         ]
     );
@@ -227,6 +228,7 @@ fn a_completing_startup_stage_reports_the_start_notice_before_the_completion() {
         harness.notices(),
         [
             QuestNotice::Started { quest: qk(Q1) },
+            log_updated(Q1, 5, 0),
             QuestNotice::Completed { quest: qk(Q1) },
         ]
     );
