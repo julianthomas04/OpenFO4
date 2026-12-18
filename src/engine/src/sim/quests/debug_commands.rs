@@ -369,10 +369,10 @@ impl SimWorld {
                 }
             }
             DebugQuestCommand::CompleteQuest(quest) => {
-                QuestCommand::CompleteQuest(self.debug_quest(quest)?)
+                QuestCommand::CompleteQuest(self.unended_debug_quest(quest)?)
             }
             DebugQuestCommand::FailQuest(quest) => {
-                QuestCommand::FailQuest(self.debug_quest(quest)?)
+                QuestCommand::FailQuest(self.unended_debug_quest(quest)?)
             }
             DebugQuestCommand::SetActive(quest) => QuestCommand::SetActive {
                 quest: self.debug_quest(quest)?,
@@ -429,6 +429,24 @@ impl SimWorld {
                 Some(QuestKey::new(quest.form_key.as_str()))
             })
             .ok_or_else(|| DebugCommandError::UnknownQuest(name.to_owned()))
+    }
+
+    /// The quest, if it neither completed nor failed yet. The quest system lets a quest end both
+    /// ways; the switch refuses a second ending so a capture never shows that state by accident.
+    fn unended_debug_quest(&self, name: &str) -> Result<QuestKey, DebugCommandError> {
+        let key = self.debug_quest(name)?;
+        let state = self.quests.state_view(&key);
+        let ended = match state {
+            Some(state) if state.completed => Some("completed"),
+            Some(state) if state.failed => Some("failed"),
+            _ => None,
+        };
+        match ended {
+            Some(how) => Err(DebugCommandError::Refused(format!(
+                "the quest {name} has already {how}"
+            ))),
+            None => Ok(key),
+        }
     }
 
     fn write_quest_dump(&self, path: &std::path::Path) -> Result<(), DebugCommandError> {

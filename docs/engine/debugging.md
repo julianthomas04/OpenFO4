@@ -48,8 +48,8 @@ OPENFO4_QUESTS="start MQ102; wait 3; showobjective MQ102 10; wait 8; completeque
 | `showobjective <quest> <index>` | Displays the objective. |
 | `completeobjective <quest> <index>` | Completes the objective. |
 | `failobjective <quest> <index>` | Fails the objective. |
-| `completequest <quest>` | Completes the quest, as the script function does. |
-| `failquest <quest>` | Fails the quest, as a log entry with the fail flag does. |
+| `completequest <quest>` | Completes the quest, as the script function does. Refused, and logged, if the quest completed or failed already. |
+| `failquest <quest>` | Fails the quest, as a log entry with the fail flag does. Refused, and logged, if the quest completed or failed already. |
 | `setactive <quest>` | Sets the quest's active flag, the one tracking it in the Pip-Boy sets. |
 | `storyevent <CODE> [<member>=<value>...]` | Raises the story event with this four-letter code, as the engine does for `CLOC` (the player's location changed), `AIPL` and `REMP` (an item joined or left the player). The members are `K1` (keyword), `L1` and `L2` (locations), `R1` and `R2` (references), `F1` (a form, written `<RECD>/<form key>`) and `V1` and `V2` (integers); locations, references and keywords are form keys. The log names the quests the event started. |
 | `dump <path>` | Writes the state of every quest that ran or changed as JSON. The path is the rest of the command, so it may hold spaces but no `;`, and quotes are part of it. A relative path is relative to the game's working directory. |

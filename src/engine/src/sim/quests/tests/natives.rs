@@ -386,8 +386,9 @@ fn the_debug_commands_give_the_notices_the_script_calls_give() {
     let objective_notices = sim.drain_quest_notices();
     sim.run_quest_debug_script("failquest NativeQuest; failquest NativeQuest");
     let fail_notices = sim.drain_quest_notices();
-    sim.run_quest_debug_script(&format!("completequest {Q1}; completequest {Q1}"));
-    let complete_notices = sim.drain_quest_notices();
+    let mut other = started_sim();
+    other.run_quest_debug_script(&format!("completequest {Q1}; completequest {Q1}"));
+    let complete_notices = other.drain_quest_notices();
 
     let failed = ObjectiveFlags {
         displayed: true,
@@ -488,4 +489,33 @@ fn consumers_that_read_one_drained_slice_see_the_same_notices() {
 
     assert_eq!(first, second);
     assert_eq!(first, drained);
+}
+
+#[test]
+fn a_debug_command_refuses_to_end_a_quest_that_ended_already_and_leaves_it_as_it_was() {
+    for (first, second, reason) in [
+        ("completequest", "failquest", "completed"),
+        ("failquest", "completequest", "failed"),
+        ("failquest", "failquest", "failed"),
+    ] {
+        let mut sim = started_sim();
+        sim.run_quest_debug_script(&format!("{first} NativeQuest"));
+        drop(sim.drain_quest_notices());
+        let before = sim.quest_state(&qk(Q1)).map(|s| (s.completed, s.failed));
+        let command = crate::sim::quests::parse_debug_script(&format!("{second} NativeQuest"))
+            .remove(0)
+            .unwrap();
+
+        let result = sim.run_quest_debug(&command);
+
+        let Err(crate::sim::DebugCommandError::Refused(message)) = result else {
+            panic!("{first} then {second}: {result:?}");
+        };
+        assert!(message.contains(reason), "{message}");
+        assert_eq!(sim.drain_quest_notices(), []);
+        assert_eq!(
+            sim.quest_state(&qk(Q1)).map(|s| (s.completed, s.failed)),
+            before
+        );
+    }
 }
