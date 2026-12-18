@@ -1,5 +1,7 @@
 pub mod activators;
 pub mod addon_nodes;
+pub mod animation_sounds;
+pub mod armor_addons;
 pub mod cells;
 pub mod collision_layers;
 pub mod conditions;
@@ -33,6 +35,7 @@ pub mod perks;
 pub mod placed_objects;
 pub mod quest_world;
 pub mod quests;
+pub mod race_subgraphs;
 mod rows;
 pub mod schema;
 pub mod sound_catalog;
@@ -46,11 +49,15 @@ pub(crate) mod test_support;
 pub mod trees;
 pub mod water_placement;
 pub mod waters;
+pub mod weapon_models;
+pub mod weapon_sounds;
 pub mod weapons;
 pub mod weather;
 pub mod weather_library;
 pub mod worldspace_lineage;
 pub mod worldspaces;
+
+use std::collections::HashMap;
 
 use rusqlite::{Connection, OpenFlags};
 use tracing::instrument;
@@ -77,7 +84,7 @@ use crate::assets::db::{
     trees::Tree,
     water_placement::{CellWater, LodWaterQuad, PlacedWaterRef, WorldspaceWater},
     waters::Water,
-    weapons::{ModModelRow, WeaponRow},
+    weapons::{ModKeywordRow, ModModelRow, WeaponRow},
     worldspace_lineage::{ParentLink, owner_index, parent_use, walk_parents},
     worldspaces::Worldspace,
 };
@@ -206,6 +213,24 @@ impl DbClient {
         item_sounds::ItemSoundCatalog::from_connection(&self.conn)
     }
 
+    /// Every sound descriptor, found by editor id, for the sounds animations play; errors when the
+    /// installer has not extracted the sound tables or a record names a descriptor, output model or
+    /// category that does not exist.
+    #[instrument(skip(self))]
+    pub fn get_animation_sound_catalog(
+        &self,
+    ) -> anyhow::Result<animation_sounds::AnimationSoundCatalog> {
+        animation_sounds::AnimationSoundCatalog::from_connection(&self.conn)
+    }
+
+    /// The sounds each weapon plays when drawn and holstered, by weapon form key.
+    #[instrument(skip(self))]
+    pub fn get_weapon_equip_sounds(
+        &self,
+    ) -> anyhow::Result<HashMap<String, weapon_sounds::WeaponEquipSounds>> {
+        weapon_sounds::load(&self.conn)
+    }
+
     /// The sound descriptors reachable from the weather sound descriptors `roots`, with the output
     /// models and categories they name; errors when the installer has not extracted the sound
     /// tables, a root is not a sound descriptor or a row is malformed.
@@ -314,6 +339,51 @@ impl DbClient {
             0 | 1 => Ok(form_keys.pop()),
             count => anyhow::bail!("{count} keywords have the editor id '{editor_id}'"),
         }
+    }
+
+    /// The subgraph rows the race itself stores, in record order; empty for a race that takes
+    /// its subgraphs from a template. Errors when the installer has not extracted them.
+    #[instrument(skip(self))]
+    pub fn get_race_subgraph_rows(
+        &self,
+        race: &str,
+    ) -> anyhow::Result<Vec<race_subgraphs::RaceSubgraphRow>> {
+        race_subgraphs::RaceSubgraphRow::list_for_race(&self.conn, race)
+    }
+
+    /// The race the race takes its subgraphs from; errors when the race is unknown.
+    #[instrument(skip(self))]
+    pub fn get_race_template(&self, race: &str) -> anyhow::Result<Option<String>> {
+        race_subgraphs::template_race(&self.conn, race)
+    }
+
+    /// The addons the armor is worn through, in record order; errors when a link names an addon
+    /// the database lacks.
+    #[instrument(skip(self))]
+    pub fn get_armor_addons(
+        &self,
+        armor: &str,
+    ) -> anyhow::Result<Vec<armor_addons::ArmorAddonRow>> {
+        armor_addons::ArmorAddonRow::list_for_armor(&self.conn, armor)
+    }
+
+    /// The addon index the armor's default mods select, see [`armor_addons::default_addon_index`].
+    #[instrument(skip(self))]
+    pub fn get_default_addon_index(&self, armor: &str) -> anyhow::Result<Option<u32>> {
+        armor_addons::default_addon_index(&self.conn, armor)
+    }
+
+    /// The naked-skin armor and the armor race of the race; errors when the race is unknown.
+    #[instrument(skip(self))]
+    pub fn get_race_outfit(&self, race: &str) -> anyhow::Result<armor_addons::RaceOutfit> {
+        armor_addons::race_outfit(&self.conn, race)
+    }
+
+    /// The form key of the race with this editor id; `None` when no race has it, an error when
+    /// several do.
+    #[instrument(skip(self))]
+    pub fn get_race_form_key(&self, editor_id: &str) -> anyhow::Result<Option<String>> {
+        race_subgraphs::race_form_key(&self.conn, editor_id)
     }
 
     #[instrument(skip(self))]
@@ -593,9 +663,49 @@ impl DbClient {
         ModModelRow::get_for_keys(form_keys, &self.conn).map(Some)
     }
 
+    /// The models `form_key` is drawn from in the first-person view; `None` when it is not a
+    /// weapon. Fails for a database converted before the installer extracted the weapons' first-person
+    /// models and default mods.
+    #[instrument(skip(self))]
+    pub fn get_weapon_model(
+        &self,
+        form_key: &str,
+    ) -> anyhow::Result<Option<weapon_models::WeaponModelRow>> {
+        anyhow::ensure!(
+            self.schema.weapon_assembly_available(),
+            "the database predates weapon assembly"
+        );
+        weapon_models::WeaponModelRow::get(&self.conn, form_key)
+    }
+
+    /// The keywords of each weapon with its default mods on (see
+    /// `assets::types::weapon_keywords`), by weapon form key. A database converted before the
+    /// installer extracted the default combination gives the records' own keywords.
+    #[instrument(skip(self))]
+    pub fn get_weapon_keywords(&self) -> anyhow::Result<HashMap<String, Vec<String>>> {
+        let items = self.get_items()?;
+        let Some(weapons) = self.get_weapons()? else {
+            return Ok(weapons::weapon_keywords(&items, &[], &[]));
+        };
+        let mods: Vec<String> = weapons
+            .iter()
+            .flat_map(|weapon| weapon.default_mods.iter().flatten().cloned())
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let edits = ModKeywordRow::get_for_keys(&mods, &self.conn)?;
+        Ok(weapons::weapon_keywords(&items, &weapons, &edits))
+    }
+
     #[instrument(skip(self))]
     pub fn get_movement_type(&self, editor_id: &str) -> anyhow::Result<MovementType> {
         MovementType::get(editor_id, &self.conn)
+    }
+
+    /// Every movement type record, each read on its own.
+    #[instrument(skip(self))]
+    pub fn get_movement_types(&self) -> anyhow::Result<Vec<anyhow::Result<MovementType>>> {
+        MovementType::get_all(&self.conn)
     }
 
     #[instrument(skip(self))]

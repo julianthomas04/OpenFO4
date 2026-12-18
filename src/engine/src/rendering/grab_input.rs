@@ -134,6 +134,16 @@ pub(super) enum SpinButton {
     Right,
 }
 
+/// What R, down as the Ready/Reload key, tells the sim when it ends.
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub(super) enum ReadyKeyEnd {
+    /// The key was let go.
+    Released,
+    /// The press no longer counts and must not act: R now belongs to a carried body, or its
+    /// release can no longer be seen.
+    Cancelled,
+}
+
 /// What the carry controls depend on outside themselves, read from the engine when needed.
 #[derive(Copy, Clone, Debug, Default)]
 pub(super) struct CarryContext {
@@ -224,6 +234,8 @@ pub(super) struct GrabInput {
     activate: ActivateKey,
     /// When R went down, while a throw is charging.
     throw_since: Option<Instant>,
+    /// R went down as the Ready/Reload key and the sim has not been told it ended.
+    ready_down: bool,
     left_held: bool,
     right_held: bool,
 }
@@ -241,6 +253,7 @@ impl GrabInput {
             grab_hold,
             activate: ActivateKey::default(),
             throw_since: None,
+            ready_down: false,
             left_held: false,
             right_held: false,
         }
@@ -317,6 +330,31 @@ impl GrabInput {
         carrying.then_some(GrabAction::Carry(CarryCommand::Throw { charge_secs }))
     }
 
+    /// R went down without a body carried: the sim takes it as the Ready/Reload key.
+    pub fn ready_pressed(&mut self) {
+        self.ready_down = true;
+    }
+
+    /// R was let go: ends its press as the Ready/Reload key, if it was one. With a body carried
+    /// the press is cancelled; the release of R belongs to the body then, not to the weapon.
+    pub fn ready_released(&mut self, carrying: bool) -> Option<ReadyKeyEnd> {
+        std::mem::take(&mut self.ready_down).then_some(if carrying {
+            ReadyKeyEnd::Cancelled
+        } else {
+            ReadyKeyEnd::Released
+        })
+    }
+
+    /// A body is now carried: a press of R as the Ready/Reload key no longer counts, so the hold
+    /// does not draw or holster the weapon of a player who carries.
+    pub fn carry_started(&mut self) -> Option<ReadyKeyEnd> {
+        self.cancel_ready()
+    }
+
+    fn cancel_ready(&mut self) -> Option<ReadyKeyEnd> {
+        std::mem::take(&mut self.ready_down).then_some(ReadyKeyEnd::Cancelled)
+    }
+
     /// A spin button's physical state, tracked whatever the gate: the gate applies to the spin
     /// it produces.
     pub fn spin_button(&mut self, button: SpinButton, pressed: bool) {
@@ -382,9 +420,12 @@ impl GrabInput {
         self.throw_since = None;
     }
 
-    /// Forgets every key and button, for when their releases can no longer be seen.
-    pub fn reset(&mut self) {
+    /// Forgets every key and button, for when their releases can no longer be seen; a press of R
+    /// as the Ready/Reload key is cancelled.
+    pub fn reset(&mut self) -> Option<ReadyKeyEnd> {
+        let ready = self.cancel_ready();
         *self = Self::new(self.grab_hold);
+        ready
     }
 }
 
@@ -920,6 +961,41 @@ mod tests {
         input.reset();
         assert_eq!(input.spin(true), 0);
         assert_eq!(input.throw_released(true, clock.at(1500)), None);
+    }
+
+    #[test]
+    fn a_ready_press_released_without_a_carried_body_ends_as_a_release_once() {
+        let mut input = GrabInput::default();
+        input.ready_pressed();
+        assert_eq!(input.ready_released(false), Some(ReadyKeyEnd::Released));
+        assert_eq!(input.ready_released(false), None, "no press since");
+    }
+
+    /// Press R, grab a body with E, let go of R: the release belongs to the body, not to the
+    /// weapon.
+    #[test]
+    fn a_ready_press_released_while_carrying_is_cancelled() {
+        let mut input = GrabInput::default();
+        input.ready_pressed();
+        assert_eq!(input.ready_released(true), Some(ReadyKeyEnd::Cancelled));
+    }
+
+    #[test]
+    fn a_carry_started_while_ready_is_down_cancels_it_and_its_release_ends_nothing() {
+        let mut input = GrabInput::default();
+        input.ready_pressed();
+        assert_eq!(input.carry_started(), Some(ReadyKeyEnd::Cancelled));
+        assert_eq!(input.ready_released(true), None);
+        assert_eq!(input.carry_started(), None, "nothing down to cancel");
+    }
+
+    #[test]
+    fn a_reset_cancels_a_ready_press_whose_release_cannot_be_seen_any_more() {
+        let mut input = GrabInput::default();
+        assert_eq!(input.reset(), None);
+        input.ready_pressed();
+        assert_eq!(input.reset(), Some(ReadyKeyEnd::Cancelled));
+        assert_eq!(input.ready_released(false), None);
     }
 
     #[test]

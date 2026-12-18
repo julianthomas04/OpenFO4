@@ -54,7 +54,9 @@ use crate::shared_cache::SharedCache;
 /// blobs of the previous format.
 /// The bump to 8 retires the terrain entries of v7, which the heightfield built at load no longer
 /// reads.
-const COLLIDER_CACHE_VERSION: u32 = 8;
+/// The bump to 9 retires the weapon part blobs baked at the file's own shape poses: a part whose
+/// node subtree is reposed (`model_repose`) bakes its shapes at their new poses under a new key.
+const COLLIDER_CACHE_VERSION: u32 = 9;
 
 pub(crate) const TRIMESH_FLAGS: TriMeshFlags = TriMeshFlags::FIX_INTERNAL_EDGES
     .union(TriMeshFlags::MERGE_DUPLICATE_VERTICES)
@@ -1915,7 +1917,8 @@ mod tests {
     #[test]
     fn blobs_baked_before_layer_filtering_live_in_an_older_version_directory() {
         let current = physics_cache_dir("install/assets");
-        assert_eq!(current.file_name().unwrap(), "v8");
+        assert_eq!(current.file_name().unwrap(), "v9");
+        assert_ne!(current.file_name().unwrap(), "v8");
         assert_ne!(current.file_name().unwrap(), "v5");
         assert_ne!(current.file_name().unwrap(), "v6");
         assert_ne!(current.file_name().unwrap(), "v7");

@@ -4,6 +4,7 @@ pub mod addon_nodes;
 mod aim_log;
 pub mod anim_debug_panel;
 pub mod animated_objects;
+mod animation_audio;
 #[cfg(test)]
 mod attack_p5_quest_texts;
 mod auto_anim;
@@ -24,6 +25,7 @@ mod drop_log;
 pub mod effects;
 pub mod egui_pass;
 pub mod fatal_runtime_error;
+pub mod first_person;
 mod flow_input;
 pub mod foot_surface;
 pub mod fps;
@@ -66,7 +68,10 @@ pub mod particles;
 pub mod perf_log;
 mod pick_settings;
 pub mod pipboy;
+mod pipboy_camera_trace;
 pub mod pipboy_capture;
+mod pipboy_frame;
+mod pipboy_key;
 pub mod placed_light;
 pub mod post;
 mod quest_feedback;
@@ -101,6 +106,7 @@ pub mod ui_colour;
 pub mod ui_fonts;
 pub mod version_overlay;
 pub mod vertex;
+mod viewmodel_view;
 mod walk_in;
 mod walk_in_hook;
 mod walk_in_trace;
@@ -121,7 +127,6 @@ use winit::{keyboard::KeyCode, window::Window};
 use crate::anim::character_assets::FIRST_PERSON_ASSETS_DIR;
 use crate::anim::clip_library::ClipLibrary;
 use crate::anim::first_person_eye::read_first_person_camera;
-use crate::anim::marker_timeline::load_gait_timings;
 use crate::assets::AssetServer;
 use crate::assets::layout;
 use crate::assets::pipboy_art::ArtLibrary;
@@ -134,6 +139,7 @@ use crate::audio::{
 use crate::bethesda_space::UNITS_FROM_ENGINE;
 use crate::conditions::GameTime;
 use crate::game_flow::{GameFlow, Phase, SpawnLocation, SpawnPlace, StartMode};
+use crate::rendering::first_person::player::FirstPersonPlayer;
 use crate::rendering::water::ssr::constants::Surroundings;
 use crate::rendering::{
     anim_debug_panel::{AnimDebugPanel, characters_section},
@@ -200,13 +206,13 @@ use crate::rendering::{
     },
     skeleton_overlay::{OverlayView, SkeletonOverlay},
     skinning::{
-        CharacterSystem, gpu_mesh::GpuSkinnedMesh, materials::CharacterGpuContext,
-        pipelines::SkinnedPipelines, scene::Visibility,
+        CharacterSystem, CullViews, character::RenderLayer, gpu_mesh::GpuSkinnedMesh,
+        materials::CharacterGpuContext, pipelines::SkinnedPipelines, scene::Visibility,
     },
     texture::Texture,
     texture_streaming::{
         ResidencyPolicy, TextureFeedback, TextureResidency, demand::ScreenView,
-        readiness::TextureReadiness,
+        pinned::FramePinnedTextures, readiness::TextureReadiness,
     },
     water::{CameraWater, WaterSetting, WaterStage, water_panel},
     weather::{
@@ -233,6 +239,7 @@ use crate::water_world::{Scope as WaterScope, SharedWaterWorld, WaterWorld, phys
 use activation::{Activation, TeleportRefusal, teleport_gate};
 use addon_nodes::AddonFx;
 use animated_objects::AnimatedObjects;
+use animation_audio::{load_animation_sounds, play_player_sounds};
 use auto_anim::AutoAnim;
 use auto_character::AutoCharacters;
 use boot::{BootParts, GpuContext, StartupInputs, StateInputs};
@@ -242,7 +249,7 @@ use drop_flow::{DropRefusal, handle_all, refuse_drop, return_abandoned, settle_d
 use drop_log::drop_request_line;
 use effects::stage::{EffectFrameInputs, EffectStage};
 use grab_input::{
-    AimTarget, CarryContext, GrabAction, GrabInput, carry_key_counts, spin_gate_open,
+    AimTarget, CarryContext, GrabAction, GrabInput, ReadyKeyEnd, carry_key_counts, spin_gate_open,
 };
 use item_drop::{Dropper, dropped_spec, placement};
 use item_feedback::{inventory_log_line, item_sound_of, load_item_sounds};
@@ -259,6 +266,7 @@ use material_rebuild::MaterialDirt;
 use menu::{MenuRenderer, OverlayForeground, PanelContent};
 use particles::CameraBasis;
 use pick_settings::PickSettings;
+use pipboy_key::{PipboyKey, PipboyKeyHost, PipboyKeyInput, TabEvent};
 use quest_feedback::QuestFeedback;
 use quest_panel::{QuestPanelState, quest_panel};
 use ragdoll_objects::RagdollObjects;
@@ -473,6 +481,17 @@ enum InputMode {
 const SPRINT_FOV_ADJUST: f32 = 10.0;
 const FOV_ADJUST_PER_SEC: f32 = 45.0;
 
+/// The sprint widening the view ramps towards. Gated on the sprint toggle actually moving (W
+/// held), the proxy for FO4's sprint camera state, as the sim acts on the keys: the Pip-Boy
+/// session stills the player and with it the widening.
+fn sprint_fov_target(input_mode: InputMode, sim: &SimWorld) -> f32 {
+    if input_mode == InputMode::Walk && sim.player_sprints_forward() {
+        SPRINT_FOV_ADJUST
+    } else {
+        0.0
+    }
+}
+
 /// Where the streamer has the player, as walk-in entrances are filed.
 fn player_location(streamer: &WorldStreamer) -> PlayerLocation<'_> {
     match streamer.current_interior() {
@@ -541,6 +560,47 @@ impl WalkKeys {
             crouch_active: self.crouch_active,
             ..Self::default()
         };
+    }
+
+    /// Forgets that Shift and Ctrl are down. They only tell a key-down from a repeat, and the
+    /// release of a key the Pip-Boy takes never arrives here, so a stale flag would swallow the
+    /// next press. The movement keys stay as they are: the sim holds the player still meanwhile.
+    fn release_modifier_edges(&mut self) {
+        self.sprint_held = false;
+        self.crouch_held = false;
+    }
+
+    /// Follows the physical state of a movement key. Sprint lives and dies with W, and a strafe
+    /// or a step back ends it.
+    fn follow_direction_key(&mut self, code: KeyCode, pressed: bool) {
+        match code {
+            KeyCode::KeyW => {
+                self.forward = pressed;
+                if !pressed {
+                    self.sprint_active = false;
+                }
+            }
+            KeyCode::KeyS => {
+                self.backward = pressed;
+                if pressed {
+                    self.sprint_active = false;
+                }
+            }
+            KeyCode::KeyA => {
+                self.left = pressed;
+                if pressed {
+                    self.sprint_active = false;
+                }
+            }
+            KeyCode::KeyD => {
+                self.right = pressed;
+                if pressed {
+                    self.sprint_active = false;
+                }
+            }
+            KeyCode::Space => self.jump = pressed,
+            _ => {}
+        }
     }
 }
 
@@ -650,6 +710,9 @@ pub struct State {
 
     // Depth
     depth_texture: Texture,
+    /// Depth of the viewmodel pass, cleared every frame so first-person meshes never clip
+    /// into the world depth in `depth_texture`.
+    viewmodel_depth: Texture,
     hiz_pipeline: HizPipeline,
     /// False until the pyramid holds a rendered frame (startup, resize); the
     /// cull shader skips the occlusion test while false.
@@ -679,6 +742,7 @@ pub struct State {
 
     // Skinned characters
     characters: CharacterSystem,
+    first_person: FirstPersonPlayer,
     skinned_pipelines: SkinnedPipelines,
     anim_panel: AnimDebugPanel,
 
@@ -797,6 +861,8 @@ pub struct State {
     release_cursor: bool,
     walk_keys: WalkKeys,
     grab_input: GrabInput,
+    /// Tab as the Pip-Boy key: the menu opens or closes at its release.
+    pipboy_key: PipboyKey,
     /// Reach and grab hold of the E key, from one source.
     pick: PickSettings,
     /// Base world FOV in Bethesda convention (horizontal at a 16:9 base) of the walk and fly
@@ -804,6 +870,8 @@ pub struct State {
     /// draws the world with that key in first person and ignores `fDefaultWorldFOV` there; what
     /// its free camera uses is not captured.
     world_fov_beth: f32,
+    /// The view as the Pip-Boy left it this frame, the viewmodel's field of view with it.
+    wrist_camera: pipboy_camera_trace::WristCamera,
     /// Additive FOV adjust in Beth degrees, ramped toward its target each
     /// frame, like the vanilla camera's FOV adjust. Sprint widens through this
     /// channel.
@@ -1090,6 +1158,17 @@ impl State {
         self.walk_in_play_state(pipboy_open).walk_in_live()
     }
 
+    /// Sprint FOV widening: ramps the additive adjust toward its target.
+    fn advance_fov_adjust(&mut self, dt: f32) {
+        let target = sprint_fov_target(self.input_mode, &self.sim);
+        let max_step = FOV_ADJUST_PER_SEC * dt;
+        self.fov_adjust = if (target - self.fov_adjust).abs() <= max_step {
+            target
+        } else {
+            self.fov_adjust + max_step * (target - self.fov_adjust).signum()
+        };
+    }
+
     /// Queues the teleport of the walk-in door the player entered, if any.
     fn sample_walk_in(&mut self, pipboy_open: bool, dt: f32) {
         self.walk_in_fired = None;
@@ -1330,7 +1409,8 @@ impl State {
         self.apply_grab_action(action);
     }
 
-    /// R went down or up in walk mode: charges and throws the carried body.
+    /// R (Ready/Reload) went down or up in walk mode: with a body carried it charges and throws
+    /// it, otherwise it draws or holsters the weapon.
     fn handle_throw_key(&mut self, is_pressed: bool, is_repeat: bool, is_synthetic: bool) {
         if !carry_key_counts(self.carry_controls_live(), is_repeat, is_synthetic) {
             return;
@@ -1338,10 +1418,28 @@ impl State {
         let carrying = self.sim.carried().is_some();
         let now = Instant::now();
         if is_pressed {
-            self.grab_input.throw_pressed(carrying, now);
+            if carrying {
+                self.grab_input.throw_pressed(carrying, now);
+            } else {
+                self.grab_input.ready_pressed();
+                self.sim.apply(SimCommand::ReadyWeapon { pressed: true });
+            }
         } else {
             let action = self.grab_input.throw_released(carrying, now);
             self.apply_grab_action(action);
+            let ready = self.grab_input.ready_released(carrying);
+            self.end_ready_key(ready);
+        }
+    }
+
+    /// Tells the sim how a press of R as the Ready/Reload key ended.
+    fn end_ready_key(&mut self, end: Option<ReadyKeyEnd>) {
+        match end {
+            None => {}
+            Some(ReadyKeyEnd::Released) => {
+                self.sim.apply(SimCommand::ReadyWeapon { pressed: false });
+            }
+            Some(ReadyKeyEnd::Cancelled) => self.sim.apply(SimCommand::CancelReadyWeapon),
         }
     }
 
@@ -1360,6 +1458,10 @@ impl State {
             Some(GrabAction::Carry(command)) => {
                 self.sim.apply(command.into_sim_command());
                 self.follow_carry_outcome();
+                if self.sim.carried().is_some() {
+                    let ready = self.grab_input.carry_started();
+                    self.end_ready_key(ready);
+                }
             }
             Some(GrabAction::PickUp(entity)) => self.pick_up_item(entity),
             Some(GrabAction::ReportTooHeavy) => {
@@ -1542,6 +1644,7 @@ impl State {
         timer.mark("gpu_context")?;
 
         let depth_texture = Texture::create_depth_texture(&device, &config, "depth_texture");
+        let viewmodel_depth = Texture::create_depth_texture(&device, &config, "viewmodel_depth");
 
         // Camera. Base FOV comes from the game INI cascade the installer
         // copies (step 2d), validated at startup.
@@ -1859,9 +1962,12 @@ impl State {
             .map(|capture_config| PipBoyCapture::new(&capture_config))
             .transpose()
             .map_err(|error| StartupError::Pipboy(error.into()))?;
-        let shot = shot::ShotConfig::from_env()?
-            .map(shot::ShotSession::new)
-            .transpose()?;
+        if capture.is_some() {
+            pipboy.force_overlay();
+        }
+        let shot_config = shot::ShotConfig::from_env()?;
+        let graph_seed = shot::ShotConfig::graph_seed(shot_config.as_ref());
+        let shot = shot_config.map(shot::ShotSession::new).transpose()?;
         if capture.is_some() || shot.is_some() {
             config.usage |= wgpu::TextureUsages::COPY_SRC;
         }
@@ -2063,12 +2169,6 @@ impl State {
         let footstep_catalog = crate::assets::db::DbClient::new(&db_path)
             .and_then(|db| db.get_footstep_catalog())
             .map_err(StartupError::Footsteps)?;
-        let gait_timings = load_gait_timings(&mut first_person_clips)
-            .map_err(|error| StartupError::Footsteps(error.into()))?;
-        if let Some(mismatch) = crate::sim::jump_windup_mismatch(&gait_timings) {
-            tracing::warn!("{mismatch}");
-        }
-        sim.install_gait_timings(gait_timings);
         let foot_surface = foot_surface::FootSurface::new(
             crate::assets::db::DbClient::new(&db_path).map_err(StartupError::Footsteps)?,
             footstep_catalog.landscape_materials.clone(),
@@ -2087,6 +2187,13 @@ impl State {
                 seed_from_clock(),
             ) {
                 audio.set_item_sounds(item_sounds);
+            }
+            if let Some(animation_sounds) = load_animation_sounds(
+                &db_path,
+                Path::new(&layout::audio_dir(asset_server.asset_location())),
+                seed_from_clock(),
+            ) {
+                audio.set_animation_sounds(animation_sounds);
             }
             if let Some(weather_sounds) =
                 weather_library.as_ref().map(sound_table).and_then(|table| {
@@ -2141,6 +2248,32 @@ impl State {
         if let Some((x, y)) = player_marker {
             sim.set_start_player_marker(x, y);
         }
+        if let Some(form_keys) = crate::sim::dev_equip::dev_equip_from_env()? {
+            sim.dev_equip(&form_keys)?;
+        }
+        let (mut texture_array, mut texture_residency, mut material_registry) =
+            (texture_array, texture_residency, material_registry);
+        let mut character_gpu = CharacterGpuContext {
+            device: &device,
+            queue: &queue,
+            texture_array: &mut texture_array,
+            residency: &mut texture_residency,
+            material_registry: &mut material_registry,
+            cube_array: &mut cube_array,
+        };
+        let screen_material = pipboy
+            .register_screen_material(&mut character_gpu)
+            .map_err(|error| StartupError::Pipboy(error.into()))?;
+        let first_person = FirstPersonPlayer::boot(
+            asset_server.asset_location(),
+            crate::assets::db::DbClient::new(&db_path).map_err(StartupError::Database)?,
+            &mut sim,
+            &mut character_gpu,
+            screen_material,
+            settings.mouse_look,
+            graph_seed,
+        )?;
+        timer.mark("first_person")?;
 
         let cull_stats = CullStatsReadback::new(&device);
         let gpu_profiler = GpuProfiler::new(&device, &queue);
@@ -2216,6 +2349,7 @@ impl State {
             bokeh_gate: settings.bokeh_gate,
             cached_vp: Mat4::IDENTITY,
             depth_texture,
+            viewmodel_depth,
             hiz_pipeline,
             hiz_valid: false,
             debug_skip: DebugSkip::from_env(),
@@ -2232,6 +2366,7 @@ impl State {
             splatmaps,
             material_registry,
             characters,
+            first_person,
             skinned_pipelines,
             anim_panel: AnimDebugPanel::default(),
             object_indirect,
@@ -2300,8 +2435,18 @@ impl State {
             release_cursor,
             walk_keys: WalkKeys::default(),
             grab_input: GrabInput::new(pick.grab_hold()),
+            pipboy_key: PipboyKey::new(settings.pipboy_key),
             pick,
             world_fov_beth,
+            wrist_camera: pipboy_camera_trace::WristCamera {
+                presence: crate::sim::pipboy::PipBoyPresence::Down,
+                followed: None,
+                world_vertical_fov_degrees: beth_fov_to_vertical(world_fov_beth),
+                viewmodel_vertical_fov_degrees: beth_fov_to_vertical(
+                    pipboy_frame::FIRST_PERSON_MESH_FOV_BASE,
+                ),
+                glass: None,
+            },
             fov_adjust: 0.0,
             collision_wireframe: false,
             navmesh_overlay: NavmeshOverlay::new(crate::utils::env_flag(
@@ -2516,6 +2661,7 @@ impl State {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("Render Encoder"),
             });
+        self.paint_pipboy_screen(&mut encoder);
 
         let encode_cull_span = tracing::info_span!("encode_cull").entered();
         // Clear draw counts unconditionally: the cull dispatches below are skipped
@@ -2681,8 +2827,8 @@ impl State {
         // Characters swap the instance group for their own; the static draws
         // after them need theirs back.
         let show_fx = self.show_fx;
-        let draw_skinned = |pass: &mut wgpu::RenderPass, blended: bool| {
-            let drew = skinned.draw(pass, Visibility::Camera, |part| {
+        let draw_skinned = |pass: &mut wgpu::RenderPass, layer: RenderLayer, blended: bool| {
+            let drew = skinned.draw(pass, Visibility::Camera(layer), |part| {
                 let material = &part.material;
                 (material.kind.is_blended() == blended && (show_fx || !part.hidden_by_default))
                     .then(|| skinned_pipelines.pipeline(material.kind, material.two_sided))
@@ -2735,7 +2881,7 @@ impl State {
                 for bucket in 0..gpu_driven::FIRST_AFTER_TERRAIN_BUCKET {
                     draw_bucket(&mut render_pass, bucket);
                 }
-                draw_skinned(&mut render_pass, false);
+                draw_skinned(&mut render_pass, RenderLayer::World, false);
 
                 // Terrain
                 render_pass.set_pipeline(&self.terrain_pipeline.pipeline);
@@ -2905,7 +3051,7 @@ impl State {
                 for bucket in gpu_driven::TRANSLUCENT_BUCKETS {
                     draw_bucket(&mut render_pass, bucket);
                 }
-                draw_skinned(&mut render_pass, true);
+                draw_skinned(&mut render_pass, RenderLayer::World, true);
 
                 // Heat haze: distorts the opaque scene copy, before the effects.
                 if self
@@ -2956,6 +3102,43 @@ impl State {
                     &frame,
                 );
             }
+        }
+
+        // Viewmodels draw last into the already depth-of-field-blurred colour with a depth buffer
+        // of their own: nothing in the world can occlude them, they still occlude each other,
+        // and the world depth the HiZ pyramid and the overlays read stays untouched. They are
+        // projected with the first-person field of view (`pipboy_frame::follow_wrist`).
+        let viewmodel_layer = Visibility::Camera(RenderLayer::Viewmodel);
+        if !world_skipped && skinned.any_admitted(viewmodel_layer) {
+            let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("Viewmodel Pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: self.post.hdr_view(),
+                    resolve_target: None,
+                    depth_slice: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                occlusion_query_set: None,
+                timestamp_writes: self
+                    .gpu_profiler
+                    .render_writes(GpuPass::FirstPerson, SpanPart::Whole),
+                multiview_mask: None,
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &self.viewmodel_depth.view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(0.0),
+                        store: wgpu::StoreOp::Discard,
+                    }),
+                    stencil_ops: None,
+                }),
+            });
+            bind_world_groups(&mut render_pass);
+            self.frame_binding.bind_viewmodel(&mut render_pass);
+            draw_skinned(&mut render_pass, RenderLayer::Viewmodel, false);
+            draw_skinned(&mut render_pass, RenderLayer::Viewmodel, true);
         }
         drop(encode_world_span);
 
@@ -3031,20 +3214,7 @@ impl State {
         // or developer UI.
         let shows_interface = !self.shot_active();
         let shows_hud = shows_interface || self.shot_shows_hud();
-        let pipboy_open = self.sim.pipboy_snapshot().model.open;
-        self.pipboy.sync_open(pipboy_open);
-        if pipboy_open && shows_interface && !skip.skips(DebugPass::PipBoy) {
-            let snapshot = self.sim.pipboy_snapshot();
-            self.pipboy.render(
-                &self.device,
-                &self.queue,
-                &mut encoder,
-                &view,
-                [self.config.width, self.config.height],
-                &self.gpu_profiler,
-                &snapshot,
-            );
-        }
+        self.render_pipboy_window(&mut encoder, &view, shows_interface);
         // Over the open Pip-Boy the HUD holds only its message list (`update_over_pipboy`).
         if shows_hud && !skip.skips(DebugPass::Hud) {
             self.hud.render(
@@ -3985,6 +4155,15 @@ impl State {
         Ok(())
     }
 
+    fn play_animation_sounds(&mut self) -> Result<(), AudioError> {
+        let sounds = self.sim.drain_player_sounds();
+        play_player_sounds(
+            &sounds,
+            self.input_mode != InputMode::Fly,
+            self.audio.as_mut(),
+        )
+    }
+
     /// Starts or stops the menu video with the menu and uploads the newest frame. A video that
     /// fails is given up for the run and the menu stays black; the game goes on.
     fn sync_menu_video(&mut self) {
@@ -4007,6 +4186,7 @@ impl State {
 
     fn sync_audio(&mut self, dt: f32) -> Result<(), AudioError> {
         self.play_footsteps()?;
+        self.play_animation_sounds()?;
         if self.audio.is_none() {
             return Ok(());
         }
@@ -4241,6 +4421,10 @@ impl State {
         if self.freeze_camera {
             self.input_mode = InputMode::Fly;
         }
+        pipboy_key::follow(
+            self,
+            PipboyKeyInput::Frame(Duration::from_secs_f32(dt.max(0.0))),
+        );
         if !self.carry_controls_live() {
             self.release_carry_input();
         }
@@ -4280,6 +4464,23 @@ impl State {
         }
 
         drop(sim_tick_span);
+        let look = (self.input_mode == InputMode::Walk)
+            .then(|| (self.camera_controller.yaw(), self.camera_controller.pitch()));
+        let followed = self.first_person.sync(
+            &mut self.characters,
+            &mut self.sim,
+            &mut CharacterGpuContext {
+                device: &self.device,
+                queue: &self.queue,
+                texture_array: &mut self.texture_array,
+                residency: &mut self.texture_residency,
+                material_registry: &mut self.material_registry,
+                cube_array: &mut self.cube_array,
+            },
+            look,
+        );
+        self.advance_fov_adjust(dt);
+        self.follow_pipboy_wrist(followed);
         self.follow_carry_outcome();
         // After the camera follows the player: placement needs this frame's eye and look direction.
         self.auto_characters.tick(
@@ -4336,20 +4537,6 @@ impl State {
 
         drop(hud_span);
         let lighting_frame_span = tracing::info_span!("lighting_frame").entered();
-        // Sprint FOV widening: ramp the additive adjust toward its target.
-        // Gated on the sprint toggle actually moving (W held), the proxy for
-        // FO4's sprint camera state.
-        let sprinting = self.input_mode == InputMode::Walk
-            && self.walk_keys.sprint_active
-            && self.walk_keys.forward;
-        let target = if sprinting { SPRINT_FOV_ADJUST } else { 0.0 };
-        let max_step = FOV_ADJUST_PER_SEC * dt;
-        self.fov_adjust = if (target - self.fov_adjust).abs() <= max_step {
-            target
-        } else {
-            self.fov_adjust + max_step * (target - self.fov_adjust).signum()
-        };
-        self.camera.fovy = beth_fov_to_vertical(self.world_fov_beth + self.fov_adjust);
         self.lighting.sync_environment(
             self.streamer.current_interior(),
             self.interior_lighting.as_ref(),
@@ -4474,6 +4661,18 @@ impl State {
         }
         let frame_uniform_write_span = tracing::info_span!("frame_uniform_write").entered();
         self.frame_binding.write(&self.queue, &frame_uniform);
+        let viewmodel_pose = viewmodel_view::viewmodel_pose(
+            &self.camera,
+            self.wrist_camera.followed.as_ref().map(|view| &view.pose),
+        );
+        let viewmodel_frame = viewmodel_view::viewmodel_frame_uniform(
+            &frame_uniform,
+            &self.camera,
+            &viewmodel_pose,
+            self.wrist_camera.viewmodel_vertical_fov_degrees,
+        );
+        self.frame_binding
+            .write_viewmodel(&self.queue, &viewmodel_frame);
         let exposure = self.lighting.exposure.gpu_params(dt);
         let exposure = if self.shot_adapts_at_once() {
             exposure.adapted_at_once()
@@ -4486,13 +4685,11 @@ impl State {
 
         drop(frame_uniform_write_span);
         let eye = self.camera.eye;
-        // Without the sprint widening: the narrowest field of view the camera
-        // takes is the one that shows textures largest.
-        self.streamer.set_screen(ScreenView {
-            vertical_fov: beth_fov_to_vertical(self.world_fov_beth).to_radians(),
-            width: self.config.width,
-            height: self.config.height,
-        });
+        self.streamer.set_screen(pipboy_frame::streaming_screen(
+            beth_fov_to_vertical(self.world_fov_beth),
+            self.camera.fovy,
+            (self.config.width, self.config.height),
+        ));
         self.streamer
             .set_player_level(self.sim.pipboy_snapshot().model.character.progression.level);
         let stream = self.with_stream_targets(asset_server, |streamer, targets| {
@@ -4553,7 +4750,10 @@ impl State {
         let characters_span = tracing::info_span!("characters").entered();
         self.characters.update(
             world_dt,
-            &self.cached_vp,
+            CullViews {
+                world: &self.cached_vp,
+                viewmodel: &viewmodel_frame.view_proj,
+            },
             &mut CharacterGpuContext {
                 device: &self.device,
                 queue: &self.queue,
@@ -4563,9 +4763,12 @@ impl State {
                 cube_array: &mut self.cube_array,
             },
         );
-        self.characters
-            .note_texture_demand(&mut self.texture_residency);
-        self.grass.note_texture_demand(&mut self.texture_residency);
+        FramePinnedTextures {
+            characters: &self.characters,
+            grass: &self.grass,
+            pipboy: &self.pipboy,
+        }
+        .note_demand(&mut self.texture_residency);
         drop(characters_span);
         let collision_wireframe_span = tracing::info_span!("collision_wireframe").entered();
         if self.collision_wireframe {
@@ -4587,6 +4790,7 @@ impl State {
             },
             &self.animated_objects,
             &self.characters,
+            viewmodel_pose.eye,
         );
         // The object slab uploads per-cell ranges inside the streamer; here we
         // only learn whether its buffer handle moved (growth). Terrain and
@@ -4830,6 +5034,8 @@ impl State {
 
             self.depth_texture =
                 Texture::create_depth_texture(&self.device, &self.config, "depth_texture");
+            self.viewmodel_depth =
+                Texture::create_depth_texture(&self.device, &self.config, "viewmodel_depth");
 
             self.post.resize(&self.device, width, height);
             self.pipboy.set_window_size(width, height);
@@ -4894,7 +5100,32 @@ impl State {
         );
     }
 
+    /// A key event of the window: whether it was Tab and the Pip-Boy key took it.
+    pub fn route_tab_key(
+        &mut self,
+        code: KeyCode,
+        is_pressed: bool,
+        is_repeat: bool,
+        is_synthetic: bool,
+    ) -> bool {
+        let event = TabEvent {
+            is_pressed,
+            is_repeat,
+            is_synthetic,
+        };
+        pipboy_key::route_tab(self, code, event)
+    }
+
+    /// The developer window consumed a key event: a Tab press whose release it may take too is
+    /// forgotten.
+    pub fn developer_window_took_key(&mut self, code: KeyCode) {
+        pipboy_key::developer_window_took(self, code);
+    }
+
     fn open_pipboy(&mut self, key: OpenKey) {
+        if self.sim.ignores_pipboy_press(&PipBoyAction::Open) {
+            return;
+        }
         if let OpenKey::Page(page) = key {
             self.pipboy.screen_mut().show_page(page);
         }
@@ -4917,25 +5148,32 @@ impl State {
     /// modes, and with them the carried body. The spin buttons keep their physical state.
     fn release_held_movement(&mut self) {
         self.walk_keys.release_held();
+        self.release_carry_and_fly_keys();
+    }
+
+    fn release_carry_and_fly_keys(&mut self) {
         self.release_carry_input();
         for code in FLY_CAMERA_KEYS {
             self.camera_controller.handle_key(code, false);
         }
     }
 
-    /// Follows the model's open flag: opening frees the mouse, drops held movement keys and the
-    /// developer menu's keyboard focus,
-    /// closing restores the capture the player had.
+    /// Follows the model's open flag: opening frees the mouse, drops the carried body, the fly
+    /// camera's keys and the developer menu's keyboard focus, and closing restores the capture the
+    /// player had. The walking keys stay: the sim holds the player still until the arm is down, and
+    /// the Pip-Boy's key events keep them current meanwhile (`track_walk_key`).
     fn sync_pipboy_session(&mut self, open: bool) {
         if open == self.pipboy_was_open {
             return;
         }
         self.pipboy_was_open = open;
+        pipboy_key::follow(self, PipboyKeyInput::MenuChanged);
         if open {
             self.capture_before_pipboy = self.mouse_capture.is_locked();
             self.mouse_capture.set_locked(false);
             self.debug_ui.release_keyboard_focus();
-            self.release_held_movement();
+            self.walk_keys.release_modifier_edges();
+            self.release_carry_and_fly_keys();
         } else {
             self.mouse_capture.set_locked(self.capture_before_pipboy);
         }
@@ -4994,32 +5232,9 @@ impl State {
             // state across a toggle. Only the active mode's map drives.
             self.camera_controller.handle_key(code, is_pressed);
             match code {
-                KeyCode::KeyW => {
-                    self.walk_keys.forward = is_pressed;
-                    if !is_pressed {
-                        // Sprint lives and dies with W.
-                        self.walk_keys.sprint_active = false;
-                    }
+                KeyCode::KeyW | KeyCode::KeyS | KeyCode::KeyA | KeyCode::KeyD | KeyCode::Space => {
+                    self.walk_keys.follow_direction_key(code, is_pressed);
                 }
-                KeyCode::KeyS => {
-                    self.walk_keys.backward = is_pressed;
-                    if is_pressed {
-                        self.walk_keys.sprint_active = false;
-                    }
-                }
-                KeyCode::KeyA => {
-                    self.walk_keys.left = is_pressed;
-                    if is_pressed {
-                        self.walk_keys.sprint_active = false;
-                    }
-                }
-                KeyCode::KeyD => {
-                    self.walk_keys.right = is_pressed;
-                    if is_pressed {
-                        self.walk_keys.sprint_active = false;
-                    }
-                }
-                KeyCode::Space => self.walk_keys.jump = is_pressed,
                 KeyCode::ShiftLeft => {
                     if is_pressed && !self.walk_keys.sprint_held {
                         if self.walk_keys.sprint_active {
@@ -5132,6 +5347,7 @@ impl State {
 #[cfg(test)]
 mod walk_keys_tests {
     use super::WalkKeys;
+    use winit::keyboard::KeyCode;
 
     #[test]
     fn releasing_held_keys_keeps_the_sprint_and_crouch_toggles() {
@@ -5149,6 +5365,72 @@ mod walk_keys_tests {
 
         assert!(!keys.forward && !keys.jump && !keys.sprint_held && !keys.crouch_held);
         assert!(keys.sprint_active && keys.crouch_active);
+    }
+
+    #[test]
+    fn what_the_pipboy_session_forgets_is_only_the_shift_and_ctrl_edges() {
+        let mut keys = WalkKeys {
+            forward: true,
+            left: true,
+            jump: true,
+            sprint_held: true,
+            crouch_held: true,
+            sprint_active: true,
+            crouch_active: true,
+            ..WalkKeys::default()
+        };
+
+        keys.release_modifier_edges();
+
+        assert!(keys.forward && keys.left && keys.jump);
+        assert!(!keys.sprint_held && !keys.crouch_held);
+        assert!(keys.sprint_active && keys.crouch_active);
+    }
+
+    #[test]
+    fn a_walk_key_followed_from_the_pipboy_s_events_is_held_or_released_as_the_player_left_it() {
+        let mut keys = WalkKeys {
+            forward: true,
+            sprint_active: true,
+            ..WalkKeys::default()
+        };
+
+        keys.follow_direction_key(KeyCode::KeyD, true);
+        assert!(keys.forward && keys.right);
+        assert!(!keys.sprint_active, "a strafe ends the sprint");
+
+        keys.follow_direction_key(KeyCode::KeyW, false);
+        keys.follow_direction_key(KeyCode::KeyD, false);
+        assert!(!keys.forward && !keys.right);
+    }
+}
+
+#[cfg(test)]
+mod sprint_fov_tests {
+    use super::{InputMode, SPRINT_FOV_ADJUST, sprint_fov_target};
+    use crate::sim::commands::PlayerInput;
+    use crate::sim::pipboy::PipBoyAction;
+    use crate::sim::test_world::{SPAWN_AT, flat_world, hold, running, spawned_at};
+    use crate::sim::{FIXED_DT, SimCommand};
+
+    /// The sprint keys stay held through the Pip-Boy; the widening follows the player, who stops
+    /// with the open, not the keys.
+    #[test]
+    fn the_view_widens_for_a_walking_sprint_and_not_while_the_pipboy_stills_the_player() {
+        let mut sim = spawned_at(flat_world(), SPAWN_AT);
+        hold(
+            &mut sim,
+            PlayerInput {
+                sprint: true,
+                ..running(0.0)
+            },
+        );
+        sim.tick(FIXED_DT);
+        assert_eq!(sprint_fov_target(InputMode::Walk, &sim), SPRINT_FOV_ADJUST);
+        assert_eq!(sprint_fov_target(InputMode::Fly, &sim), 0.0);
+
+        sim.apply(SimCommand::PipBoy(PipBoyAction::Open));
+        assert_eq!(sprint_fov_target(InputMode::Walk, &sim), 0.0);
     }
 }
 
@@ -5194,6 +5476,41 @@ mod destination_tests {
             }
         );
         assert_eq!(destination.cell, "");
+    }
+}
+
+impl PipboyKeyHost for State {
+    fn pipboy_key_mut(&mut self) -> &mut PipboyKey {
+        &mut self.pipboy_key
+    }
+
+    fn menu_open(&self) -> bool {
+        self.pipboy_open()
+    }
+
+    /// Whether the keyboard drives the game: no menu, loading screen or preview takes it.
+    fn keyboard_live(&self) -> bool {
+        self.flow.gameplay_input_enabled() && !self.loading_screen_preview_open()
+    }
+
+    fn open_menu(&mut self) {
+        self.open_pipboy(OpenKey::Last);
+    }
+
+    fn close_menu(&mut self) {
+        self.pipboy.request_close(&self.sim.pipboy_snapshot());
+        self.flush_pipboy_actions();
+    }
+
+    fn give_to_open_pipboy(&mut self, code: KeyCode, pressed: bool) {
+        self.track_walk_key(code, pressed);
+        self.pipboy
+            .handle_key(code, pressed, &self.sim.pipboy_snapshot());
+        self.flush_pipboy_actions();
+    }
+
+    fn give_to_game(&mut self, code: KeyCode, pressed: bool) {
+        self.handle_key(code, pressed, false, false);
     }
 }
 
@@ -5334,6 +5651,10 @@ iMinGrassSize=30
 fGrassStartFadeDistance=3000.0
 fGrassMinStartFadeDistance=500.0
 fGrassMaxStartFadeDistance=8000.0
+[Controls]
+fMouseHeadingXScale=.03
+fMouseHeadingYScale=.025
+fMouseHeadingSensitivity=0.05
 ";
 
     /// [`FULL_INI`] with the settings in `overrides` (INI text) replaced.

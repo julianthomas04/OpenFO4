@@ -22,6 +22,11 @@ pub enum BrokenAsset {
         waited: Duration,
         waiting: Vec<String>,
     },
+    /// The weapon in the player's hand waited `waited` for the textures in `waiting`.
+    HeldWeaponTexturesOverdue {
+        waited: Duration,
+        waiting: Vec<String>,
+    },
 }
 
 impl fmt::Display for BrokenAsset {
@@ -46,6 +51,12 @@ impl fmt::Display for BrokenAsset {
                 if *lod { "LOD" } else { "full-detail" },
                 grid.0,
                 grid.1,
+                waited.as_secs_f32(),
+                waiting.join(", "),
+            ),
+            Self::HeldWeaponTexturesOverdue { waited, waiting } => write!(
+                f,
+                "the textures of the weapon in hand are not ready after {:.1}s: {}",
                 waited.as_secs_f32(),
                 waiting.join(", "),
             ),
@@ -137,13 +148,20 @@ mod tests {
                 "'b.dds' (resident)".to_owned(),
             ],
         };
-        let report = BrokenAssets(vec![texture("a.dds"), lod_cell, overdue]).to_string();
+        let held_weapon = BrokenAsset::HeldWeaponTexturesOverdue {
+            waited: Duration::from_secs(30),
+            waiting: vec!["'c.dds' (waiting for its read to start)".to_owned()],
+        };
+        let report =
+            BrokenAssets(vec![texture("a.dds"), lod_cell, overdue, held_weapon]).to_string();
         assert_eq!(
             report,
-            "3 broken asset(s): texture 'a.dds' is broken: invalid DDS; \
+            "4 broken asset(s): texture 'a.dds' is broken: invalid DDS; \
              LOD cell (-3, 12) failed to load: the cell row has no form_key; \
              the textures of the full-detail cell (4, -2) are not ready after 30.0s: \
-             'a.dds' (read in flight), 'b.dds' (resident)"
+             'a.dds' (read in flight), 'b.dds' (resident); \
+             the textures of the weapon in hand are not ready after 30.0s: \
+             'c.dds' (waiting for its read to start)"
         );
     }
 }

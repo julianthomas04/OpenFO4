@@ -39,6 +39,7 @@ gpu_passes! {
     WaterSsr => "water ssr",
     Water => "water",
     Rain => "rain",
+    FirstPerson => "first person",
     HizBuild => "hiz build",
     AutoExposure => "auto exposure",
     Tonemap => "tonemap",

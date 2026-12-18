@@ -1,12 +1,16 @@
 pub mod bind_layout;
 pub mod character;
 pub mod creatures;
+mod cull;
 pub mod gpu_mesh;
 pub mod materials;
 pub mod pipelines;
 pub mod rig;
 pub mod scene;
+pub mod skin_joints;
 pub mod skin_vertex;
+#[cfg(test)]
+pub(crate) mod test_fixtures;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, mpsc};
@@ -17,14 +21,15 @@ use glam::Mat4;
 use crate::rendering::frustum::Aabb;
 use bind_layout::{SkinnedBindLayout, SkinnedFrameBuffers};
 use character::{CharacterId, CharacterInstance, CharacterKind};
-use gpu_mesh::GpuSkinnedPart;
+use cull::CullPlanes;
+pub use cull::CullViews;
+use gpu_mesh::{GpuSkinnedMesh, GpuSkinnedPart};
 pub use materials::MaterialOverride;
 use materials::{CharacterGpuContext, SurfaceKind};
 use rig::{CreatureDef, CreatureLoadError, CreatureRig, PropModel};
 use scene::{PartDraw, SkinnedScene};
 
 use crate::rendering::{
-    frustum,
     gpu_driven::{
         GpuInstance, INSTANCE_FLAGS_BLEND, INSTANCE_FLAGS_MULTIPLY, INSTANCE_FLAGS_TWO_SIDED,
     },
@@ -204,6 +209,22 @@ impl CharacterSystem {
             .find(|character| character.id == id)
     }
 
+    /// Adds a character of an already loaded rig at once, e.g. the first-person body
+    /// (`CharacterKind::FirstPerson`). The rig is not cached: despawning the last
+    /// character that holds it releases its textures.
+    pub fn spawn_first_person(&mut self, rig: Arc<CreatureRig>, transform: Mat4) -> CharacterId {
+        let id = CharacterId(self.next_id);
+        self.next_id += 1;
+        self.characters.push(CharacterInstance::new(
+            id,
+            CharacterKind::FirstPerson,
+            rig,
+            transform,
+        ));
+        self.roster_changed = true;
+        id
+    }
+
     pub fn queue_despawn(&mut self, id: CharacterId) {
         self.pending_despawns.push(id);
     }
@@ -221,7 +242,7 @@ impl CharacterSystem {
         self.spawn_error.as_deref()
     }
 
-    pub fn update(&mut self, dt: f32, view_proj: &Mat4, gpu: &mut CharacterGpuContext) {
+    pub fn update(&mut self, dt: f32, views: CullViews<'_>, gpu: &mut CharacterGpuContext) {
         self.apply_pending(gpu);
         self.visible.clear();
         if self.characters.is_empty() {
@@ -244,7 +265,7 @@ impl CharacterSystem {
                 &self.palette_bases,
             );
         }
-        self.cull(view_proj);
+        self.cull(views);
         self.log_stats();
     }
 
@@ -261,11 +282,13 @@ impl CharacterSystem {
     /// Characters are always at full detail: the streamer's demand sweep knows nothing of them.
     pub fn note_texture_demand(&self, residency: &mut TextureResidency) {
         for character in &self.characters {
-            for mesh in &character.rig().meshes {
-                for handle in mesh.texture_refs() {
-                    residency.note_demand(handle.slot, f32::INFINITY);
-                }
-            }
+            residency.note_full_detail(
+                character
+                    .rig()
+                    .meshes
+                    .iter()
+                    .flat_map(GpuSkinnedMesh::texture_refs),
+            );
         }
     }
 
@@ -275,7 +298,11 @@ impl CharacterSystem {
         for region in self.retired_shadow_regions.drain(..) {
             invalidations.region(region);
         }
-        for character in &mut self.characters {
+        for character in self
+            .characters
+            .iter_mut()
+            .filter(|character| character.kind().casts_shadow())
+        {
             if let Some(region) = character.take_shadow_region() {
                 invalidations.region(region);
             }
@@ -302,11 +329,19 @@ impl CharacterSystem {
             };
             let character = self.characters.remove(position);
             self.roster_changed = true;
-            self.retired_shadow_regions
-                .push(character.shadow_footprint());
+            if character.kind().casts_shadow() {
+                self.retired_shadow_regions
+                    .push(character.shadow_footprint());
+            }
             let rig = Arc::clone(character.rig_handle());
             drop(character);
-            if Arc::strong_count(&rig) == 2 {
+            let cache_handles = self
+                .rigs
+                .values()
+                .chain(self.prop_rigs.values())
+                .filter(|cached| Arc::ptr_eq(cached, &rig))
+                .count();
+            if Arc::strong_count(&rig) == 1 + cache_handles {
                 self.rigs.retain(|_, cached| !Arc::ptr_eq(cached, &rig));
                 self.prop_rigs
                     .retain(|_, cached| !Arc::ptr_eq(cached, &rig));
@@ -517,12 +552,13 @@ impl CharacterSystem {
         }
     }
 
-    fn cull(&mut self, view_proj: &Mat4) {
-        let planes = frustum::clip_planes(view_proj);
+    fn cull(&mut self, views: CullViews<'_>) {
+        let planes = CullPlanes::new(views);
         self.visible.extend(
-            self.world_bounds
+            self.characters
                 .iter()
-                .map(|bounds| !bounds.is_outside(&planes)),
+                .zip(&self.world_bounds)
+                .map(|(character, bounds)| planes.sees(character.kind().layer(), bounds)),
         );
     }
 

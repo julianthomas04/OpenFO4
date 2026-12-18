@@ -50,6 +50,11 @@ struct FrameUniform {
     to_shadow: vec4<f32>,
     // x: the share of its dry albedo the landscape keeps in this frame's rain.
     landscape: vec4<f32>,
+    // x: 1 minus the ratio of the viewmodel camera's half-angle tangent to the world camera's;
+    // 0 for passes through the world camera.
+    // yzw: the world position of the origin the viewmodel's vertices are relative to (the view's
+    // eye); zero for the world passes, whose vertices are world positions.
+    viewmodel: vec4<f32>,
 };
 
 @group(1) @binding(0) var<uniform> frame: FrameUniform;

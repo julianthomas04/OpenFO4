@@ -35,13 +35,14 @@ namespace AssetConverter.Havok
         public ulong U64(long offset) { Require(offset, 8, "u64"); return BinaryPrimitives.ReadUInt64LittleEndian(_data.AsSpan((int)offset)); }
         public float F32(long offset) { Require(offset, 4, "f32"); return BinaryPrimitives.ReadSingleLittleEndian(_data.AsSpan((int)offset)); }
 
+        /// <summary>The UTF-8 string at <paramref name="offset"/>, which must end with a NUL within <paramref name="maxLength"/> bytes and the buffer.</summary>
         public string CString(long offset, int maxLength, string what)
         {
             Require(offset, 1, what);
             int limit = (int)Math.Min(_data.Length, offset + maxLength);
             int end = Array.IndexOf(_data, (byte)0, (int)offset, limit - (int)offset);
             if (end < 0)
-                throw new HavokFormatException($"{what}: unterminated string at {offset}");
+                throw new HavokFormatException($"{what}: no string terminator within the {limit - (int)offset} bytes available from offset {offset}");
             return Encoding.UTF8.GetString(_data, (int)offset, end - (int)offset);
         }
 

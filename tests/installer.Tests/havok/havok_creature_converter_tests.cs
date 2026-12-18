@@ -21,12 +21,22 @@ namespace InstallerTests.Havok
         private static readonly HkBone[] RagdollBones = [new("Ragdoll_Root", -1, Vector3.Zero, Quaternion.Identity, Vector3.One)];
 
         private readonly ArchiveTempDir _dir = new();
+        private readonly bool _stageLayout;
 
-        public string Source => Path.Combine(_dir.Path, "staging");
+        /// <param name="stageLayout">Lay the trees out as <see cref="AssetConverter.HavokAnimationStage"/> expects them: Meshes/Actors under <see cref="StagingRoot"/> and Actors under <see cref="MeshesOut"/>.</param>
+        public CreatureFixture(bool stageLayout = false) => _stageLayout = stageLayout;
 
-        public string Output => Path.Combine(_dir.Path, "assets");
+        public string StagingRoot => Path.Combine(_dir.Path, "staging");
+
+        public string MeshesOut => Path.Combine(_dir.Path, "assets");
+
+        public string Source => _stageLayout ? Path.Combine(StagingRoot, "Meshes", "Actors") : StagingRoot;
+
+        public string Output => _stageLayout ? Path.Combine(MeshesOut, "Actors") : MeshesOut;
 
         public string CreatureSource => Path.Combine(Source, "Dog");
+
+        public string CreatureUnitOutput => Path.Combine(Output, "Dog");
 
         public string CreatureOutput => Path.Combine(Output, "Dog", "CharacterAssets");
 
@@ -46,11 +56,11 @@ namespace InstallerTests.Havok
             return this;
         }
 
-        public CreatureFixture WithClip(string relativePath, string skeletonName = "Root", short[]? trackToBone = null, int frames = 3)
+        public CreatureFixture WithClip(string relativePath, string skeletonName = "Root", short[]? trackToBone = null, int frames = 3, byte blendHint = 0)
         {
             var map = trackToBone ?? [0, 1, 2];
             var animation = new HkInterleavedSpec(Duration: frames - 1, Tracks: map.Length, Frames: frames);
-            WriteSource("Animations/" + relativePath, HkaFile.Build([], [new HkBindingSpec(skeletonName, map, 0, animation)]));
+            WriteSource("Animations/" + relativePath, HkaFile.Build([], [new HkBindingSpec(skeletonName, map, blendHint, animation)]));
             return this;
         }
 

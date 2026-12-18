@@ -22,8 +22,8 @@ namespace AssetConverter.Havok
     public enum HavokBlendHint
     {
         Normal = 0,
-        Additive = 1,
-        AdditiveDeprecated = 2,
+        AdditiveDeprecated = 1,
+        Additive = 2,
     }
 
     public sealed class HavokAnimationBinding

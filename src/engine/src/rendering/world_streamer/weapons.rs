@@ -12,6 +12,7 @@ use super::{GroupInstances, GroupKey};
 
 use crate::assets::db::weapons::{ModModelRow, WeaponRow};
 use crate::assets::types::glb_key::glb_key;
+use crate::assets::types::model_repose::variant_path;
 use crate::assets::types::weapon_assembly::{self, ConnectInfo, ModRow};
 use crate::assets::types::weapon_model::read_connect_info;
 use crate::sim::collision::{CollisionMeta, PartLocal, Placement, manifest_key};
@@ -261,9 +262,10 @@ pub(super) fn place_weapon(
     let parts: Vec<PlacedPart> = assembly
         .parts()
         .map(|part| {
-            let mesh_path = glb_key(&part.model_path);
+            let file = glb_key(&part.model_path);
+            let mesh_path = variant_path(&file, &part.reposes());
             PlacedPart {
-                collision: part_collision(manifest, &mesh_path),
+                collision: part_collision(manifest, &file),
                 mesh_path,
                 part_to_weapon: part.part_to_weapon,
                 draw: part.connect.has_geometry,
@@ -494,7 +496,8 @@ mod tests {
     use glam::{Quat, Vec3};
 
     use super::*;
-    use crate::assets::types::weapon_assembly::ParentPoint;
+    use crate::assets::types::model_repose::parse_variant_path;
+    use crate::assets::types::weapon_assembly::{ChildNode, ParentPoint};
 
     #[test]
     fn a_placed_weapon_holds_an_item_body_when_dynamic_and_a_dropped_one_also_when_static() {
@@ -565,6 +568,7 @@ mod tests {
                     local: Mat4::from_translation(Vec3::new(1.0, 2.0, 3.0)),
                 }],
                 child_root: None,
+                child_nodes: vec![],
                 has_geometry: false,
                 rejected: vec![],
             }
@@ -572,6 +576,7 @@ mod tests {
             ConnectInfo {
                 parents: vec![],
                 child_root: Some(Mat4::IDENTITY),
+                child_nodes: vec![],
                 has_geometry: true,
                 rejected: vec![],
             }
@@ -600,6 +605,96 @@ mod tests {
         );
     }
 
+    /// The base with a second point `P-Sight`, and a grip whose file keeps the node `CSight`
+    /// four units behind the origin.
+    fn sighted_connect_info(path: &str) -> Arc<ConnectInfo> {
+        let mut info = (*connect_info(path)).clone();
+        if path == BASE_MODEL {
+            info.parents.push(ParentPoint {
+                name: "P-Sight".to_owned(),
+                node_world: Mat4::IDENTITY,
+                local: Mat4::from_translation(Vec3::new(5.0, 0.0, 0.0)),
+            });
+        } else {
+            info.child_nodes.push(ChildNode {
+                name: "CSight".to_owned(),
+                slot: "Sight".to_owned(),
+                node_world: Mat4::from_translation(Vec3::new(0.0, 0.0, -4.0)),
+            });
+        }
+        Arc::new(info)
+    }
+
+    fn place_gun(connect: fn(&str) -> Arc<ConnectInfo>) -> PlacedWeapon {
+        let manifest = manifest(&[
+            ("meshes\\weapons\\gun\\dummy.glb", true, Some(0.5)),
+            (GRIP_MESH, true, Some(1.0)),
+        ]);
+        place_weapon(&base(), BASE_MODEL, &mods(), &manifest, |path| {
+            Some(connect(path))
+        })
+    }
+
+    #[test]
+    fn a_part_whose_node_sits_at_a_point_of_another_part_is_the_file_with_that_subtree_reposed() {
+        let placed = place_gun(sighted_connect_info);
+        let plain = place_gun(connect_info);
+
+        let grip = &placed.parts[1];
+
+        let (file, reposes) = parse_variant_path(&grip.mesh_path).unwrap();
+        assert_eq!(file, GRIP_MESH);
+        assert_eq!(reposes.len(), 1);
+        assert_eq!(reposes[0].node, "CSight");
+        assert_matrices_close(
+            reposes[0].delta,
+            Mat4::from_translation(Vec3::new(4.0, -2.0, 1.0)),
+        );
+        assert_eq!(grip.part_to_weapon, plain.parts[1].part_to_weapon);
+        assert_eq!(grip.collision, plain.parts[1].collision);
+        assert!(grip.draw);
+    }
+
+    #[test]
+    fn a_weapon_without_moved_nodes_keeps_its_plain_mesh_paths_and_collision() {
+        let placed = place_gun(connect_info);
+
+        let paths: Vec<&str> = placed
+            .parts
+            .iter()
+            .map(|part| part.mesh_path.as_str())
+            .collect();
+
+        assert_eq!(paths, ["meshes\\weapons\\gun\\dummy.glb", GRIP_MESH]);
+        assert!(placed.parts.iter().all(|part| part.collision.is_some()));
+    }
+
+    #[test]
+    fn reposing_a_part_changes_only_the_mesh_key_of_its_draw_group_and_collision_placement() {
+        let reposed = place_gun(sighted_connect_info);
+        let (plain_placements, plain_groups) = expand(&place_gun(connect_info), Some("R"));
+        let (placements, groups) = expand(&reposed, Some("R"));
+        let group_key = |path: &str| (path.to_owned(), false, false, None, None, true);
+
+        assert_eq!(groups.len(), plain_groups.len());
+        assert_eq!(placements.len(), plain_placements.len());
+        let plain_rows = &plain_groups[&group_key(GRIP_MESH)];
+        let rows = &groups[&group_key(&reposed.parts[1].mesh_path)];
+        assert_eq!(rows.transforms, plain_rows.transforms);
+        assert_eq!(rows.locals, plain_rows.locals);
+        assert_eq!(rows.entities, plain_rows.entities);
+        let plain_placement = &plain_placements[GRIP_MESH][0];
+        let placement = &placements[&reposed.parts[1].mesh_path][0];
+        assert_eq!(placement.translation, plain_placement.translation);
+        assert_eq!(placement.rotation, plain_placement.rotation);
+        assert_eq!(placement.scale, plain_placement.scale);
+        let pose = |placement: &Placement| {
+            placement
+                .part_local
+                .map(|local| (local.translation, local.rotation))
+        };
+        assert_eq!(pose(placement), pose(plain_placement));
+    }
     #[test]
     fn the_trace_line_follows_the_contract_format() {
         let manifest = manifest(&[

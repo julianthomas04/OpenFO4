@@ -1,11 +1,11 @@
-using System.Text.Json;
 using AssetConverter.Pipeline;
 
 namespace AssetConverter.Havok
 {
     public sealed record HavokCreatureReport(
         string Name, int SkeletonBones, int ClipsOk, int ClipsFailed, int NonAnimationFiles, int Packs, long BytesWritten,
-        IReadOnlyList<string> Errors, IReadOnlyList<string> Warnings, int TracksDropped);
+        IReadOnlyList<string> Errors, IReadOnlyList<string> Warnings, int TracksDropped,
+        HavokBehaviorReport Behaviors);
 
     /// <summary>
     /// Converts one <see cref="HavokSkeletonUnit"/> into one *.anims.glb clip pack per immediate Animations subfolder and a
@@ -20,24 +20,26 @@ namespace AssetConverter.Havok
         public const string LegacySkeletonOutputName = "skeleton.skel.glb";
         public const string IndexOutputName = "skeleton.anims.json";
         public const string PackSuffix = ".anims.glb";
+
         public const string RootPackName = "root";
 
         private const int InFlightPerWorker = 2;
         private const string ClipSearchPattern = "*.hkx";
-        private static readonly JsonSerializerOptions IndexJsonOptions = new() { WriteIndented = true, PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
 
         private sealed record ClipSource(string Name, string Path, string Pack);
 
         private sealed record ClipOutcome(ClipSource Source, IReadOnlyList<HavokClip>? Clips, string? Error, bool NonAnimation, string? Warning = null, int DroppedTracks = 0);
 
-        private sealed record PackIndexEntry(string File, IReadOnlyList<string> Clips);
+        /// <param name="AdditiveClips">The clips whose animation binding blend hint is additive or additiveDeprecated; every other clip is a normal pose clip.</param>
+        /// <param name="ClipBlendHints">The blend hint of each clip, parallel to <paramref name="Clips"/>: normal, additive or additiveDeprecated.</param>
+        private sealed record PackIndexEntry(string File, IReadOnlyList<string> Clips, IReadOnlyList<string> AdditiveClips, IReadOnlyList<string> ClipBlendHints);
 
         private sealed record AnimationIndex(string Skeleton, IReadOnlyList<PackIndexEntry> Packs);
 
         /// <param name="memory">Admits each pack, from its decode to its save, against the install's memory.</param>
         public static HavokCreatureReport Convert(HavokSkeletonUnit unit, int degreeOfParallelism, MemoryBudget memory, CancellationToken ct)
         {
-            DeleteStaleOutputs(unit.OutputDir);
+            DeleteStaleOutputs(unit);
             if (!File.Exists(unit.RenderSkeletonPath))
                 throw new HavokRenderSkeletonMissingException(unit.Label, unit.RenderSkeletonPath);
 
@@ -54,14 +56,17 @@ namespace AssetConverter.Havok
             string indexPath = Path.Combine(unit.OutputDir, IndexOutputName);
             WriteIndex(indexPath, RelativeReference(unit.OutputDir, unit.RenderSkeletonPath), written);
 
+            var behaviors = HavokBehaviorUnitConverter.Convert(unit, skeleton.BoneNames, ct);
+
             return new HavokCreatureReport(
                 unit.Label, skeleton.BoneNames.Count,
                 ClipsOk: packResults.Sum(r => r.ClipsOk), ClipsFailed: packResults.Sum(r => r.ClipsFailed),
                 NonAnimationFiles: packResults.Sum(r => r.NonAnimation),
-                Packs: written.Count, BytesWritten: written.Sum(r => r.Bytes) + new FileInfo(indexPath).Length,
-                Errors: packResults.SelectMany(r => r.Errors).ToList(),
-                Warnings: packResults.SelectMany(r => r.Warnings).ToList(),
-                TracksDropped: packResults.Sum(r => r.TracksDropped));
+                Packs: written.Count, BytesWritten: written.Sum(r => r.Bytes) + new FileInfo(indexPath).Length + behaviors.BytesWritten,
+                Errors: packResults.SelectMany(r => r.Errors).Concat(behaviors.Errors).ToList(),
+                Warnings: packResults.SelectMany(r => r.Warnings).Concat(behaviors.Warnings).ToList(),
+                TracksDropped: packResults.Sum(r => r.TracksDropped),
+                Behaviors: behaviors);
         }
 
         private sealed record PackResult(PackIndexEntry? Index, long Bytes, int ClipsOk, int ClipsFailed, int NonAnimation, IReadOnlyList<string> Errors,
@@ -131,6 +136,8 @@ namespace AssetConverter.Havok
             var warnings = new List<string>();
             int tracksDropped = 0;
             var clipNames = new List<string>();
+            var additiveClips = new List<string>();
+            var blendHints = new List<string>();
             var packWriter = new HavokGltfWriter.ClipPack(skeleton);
             int nonAnimation = 0;
             int decodeFailures = 0;
@@ -149,6 +156,8 @@ namespace AssetConverter.Havok
                 {
                     packWriter.Add(clip);
                     clipNames.Add(clip.Name);
+                    blendHints.Add(BlendHintName(clip.BlendHint));
+                    if (clip.BlendHint != HavokBlendHint.Normal) additiveClips.Add(clip.Name);
                 }
             }
 
@@ -166,8 +175,16 @@ namespace AssetConverter.Havok
                 errors.Add($"{pack}: pack not written: {e.GetType().Name}: {e.Message}");
                 return new PackResult(null, 0, 0, decodeFailures + clipNames.Count, nonAnimation, errors, warnings, tracksDropped);
             }
-            return new PackResult(new PackIndexEntry(fileName, clipNames), new FileInfo(path).Length, clipNames.Count, decodeFailures, nonAnimation, errors, warnings, tracksDropped);
+            return new PackResult(new PackIndexEntry(fileName, clipNames, additiveClips, blendHints), new FileInfo(path).Length, clipNames.Count, decodeFailures, nonAnimation, errors, warnings, tracksDropped);
         }
+
+        private static string BlendHintName(HavokBlendHint hint) => hint switch
+        {
+            HavokBlendHint.Normal => "normal",
+            HavokBlendHint.Additive => "additive",
+            HavokBlendHint.AdditiveDeprecated => "additiveDeprecated",
+            _ => throw new ArgumentOutOfRangeException(nameof(hint), hint, null),
+        };
 
         /// <summary>A clip that vanished counts as empty here; reading it later reports the error on its outcome.</summary>
         private static long ClipLength(string path)
@@ -248,7 +265,7 @@ namespace AssetConverter.Havok
                 .OrderBy(p => p.File.StartsWith(RootPackName + PackSuffix, StringComparison.OrdinalIgnoreCase) ? 0 : 1)
                 .ThenBy(p => p.File, StringComparer.OrdinalIgnoreCase)
                 .ToList();
-            File.WriteAllText(path, JsonSerializer.Serialize(new AnimationIndex(skeletonReference, packs), IndexJsonOptions));
+            AtomicPublish.File(path, HavokJson.Serialize(new AnimationIndex(skeletonReference, packs)));
         }
 
         /// <summary>The skeleton path as seen from the index file, '/' separated.</summary>
@@ -256,12 +273,15 @@ namespace AssetConverter.Havok
             Path.GetRelativePath(indexDir, skeletonPath).Replace('\\', '/');
 
         /// <summary>A failed unit must not leave packs, an index or the retired skeleton.skel.glb from an earlier run that no longer match its source.</summary>
-        private static void DeleteStaleOutputs(string assetsOut)
+        private static void DeleteStaleOutputs(HavokSkeletonUnit unit)
         {
+            HavokBehaviorUnitConverter.DeleteStaleOutputs(unit);
+            string assetsOut = unit.OutputDir;
             if (!Directory.Exists(assetsOut)) return;
             foreach (string stale in Directory.EnumerateFiles(assetsOut, "*" + PackSuffix))
                 File.Delete(stale);
             File.Delete(Path.Combine(assetsOut, IndexOutputName));
+            File.Delete(Path.Combine(assetsOut, IndexOutputName + AtomicPublish.TemporarySuffix));
             File.Delete(Path.Combine(assetsOut, LegacySkeletonOutputName));
         }
     }

@@ -66,7 +66,35 @@ namespace InstallerTests.Havok
             return payload;
         }
 
+        /// <summary>An hkArray of string pointers.</summary>
+        public void StringArray(int field, params string[] items)
+        {
+            int payload = Array(field, PointerSize, items.Length);
+            for (int i = 0; i < items.Length; i++) StringField(payload + i * PointerSize, items[i]);
+        }
+
+        /// <summary>An hkArray of pointers to the given objects.</summary>
+        public void PointerArray(int field, params int[] targets)
+        {
+            int payload = Array(field, PointerSize, targets.Length);
+            for (int i = 0; i < targets.Length; i++) Ptr(payload + i * PointerSize, targets[i]);
+        }
+
+        public void F32Array(int field, params float[] values)
+        {
+            int payload = Array(field, 4, values.Length);
+            for (int i = 0; i < values.Length; i++) F32(payload + i * 4, values[i]);
+        }
+
+        public void I16Array(int field, params short[] values)
+        {
+            int payload = Array(field, 2, values.Length);
+            for (int i = 0; i < values.Length; i++) I16(payload + i * 2, values[i]);
+        }
+
         public void U8(int offset, byte value) => _data[offset] = value;
+
+        public void I8(int offset, sbyte value) => _data[offset] = unchecked((byte)value);
 
         public void U16(int offset, ushort value) => Write(offset, BitConverter.GetBytes(value));
 

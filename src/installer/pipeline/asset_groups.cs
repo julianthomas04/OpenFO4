@@ -30,8 +30,8 @@ namespace AssetConverter.Pipeline
             new(AssetGroup.Video, "video", 1, []),
             new(AssetGroup.Meshes, "meshes", 1, [AssetGroup.Animations, AssetGroup.TexturesDatabase]),
             new(AssetGroup.Collision, "collision", 3, []),
-            new(AssetGroup.Animations, "animations", 1, []),
-            new(AssetGroup.TexturesDatabase, "textures-database", 6, []),
+            new(AssetGroup.Animations, "animations", 2, []),
+            new(AssetGroup.TexturesDatabase, "textures-database", 7, []),
         ];
 
         private static readonly Dictionary<AssetGroup, Entry> ByGroup = Table.ToDictionary(entry => entry.Group);

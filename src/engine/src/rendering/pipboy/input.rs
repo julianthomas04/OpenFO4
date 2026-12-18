@@ -5,7 +5,7 @@ use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::keyboard::{KeyCode, PhysicalKey};
 
 use super::nav::Page;
-use super::stage::StageFit;
+use super::screen_mapping::WindowToStage;
 use super::tab::{HintKey, NavInput, PointerButton};
 
 /// What a key means while the Pip-Boy is open.
@@ -41,7 +41,6 @@ impl From<Binding> for ShellInput {
 /// The key table while the Pip-Boy is open. Digits and `-`/`=` pick a favourites slot; the
 /// hint keys are the ones the hint bar names.
 const KEY_BINDINGS: &[(KeyCode, Binding)] = &[
-    (KeyCode::Tab, Binding::Close),
     (KeyCode::Escape, Binding::Close),
     (KeyCode::KeyA, Binding::PrevPage),
     (KeyCode::KeyD, Binding::NextPage),
@@ -93,7 +92,8 @@ const KEY_BINDINGS: &[(KeyCode, Binding)] = &[
 /// Keys that keep acting while held.
 const REPEATING: [NavInput; 2] = [NavInput::Up, NavInput::Down];
 
-/// What a key does while the Pip-Boy is closed: open it.
+/// What a key does while the Pip-Boy is closed: open it. Tab is not here: it opens the menu at its
+/// release, which `pipboy_key` decides.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OpenKey {
     /// Open where it was last left.
@@ -102,7 +102,6 @@ pub enum OpenKey {
 }
 
 const OPEN_KEYS: &[(KeyCode, OpenKey)] = &[
-    (KeyCode::Tab, OpenKey::Last),
     (KeyCode::KeyI, OpenKey::Page(Page::Inv)),
     (KeyCode::KeyJ, OpenKey::Page(Page::Data)),
     (KeyCode::KeyK, OpenKey::Page(Page::Stat)),
@@ -163,19 +162,25 @@ pub struct Translated {
 pub struct InputTranslator {
     /// Last cursor position in window pixels; survives the Pip-Boy closing and opening.
     cursor_px: Option<Pos2>,
+    /// The last pointer position on the stage, in stage pixels.
+    last_on_stage: Option<Pos2>,
+    /// The primary button went down on the stage and is still held.
+    pressed_on_stage: bool,
     dragging: Option<PointerButton>,
     wheel_remainder: f32,
 }
 
 impl InputTranslator {
-    /// The pointer in stage pixels under `fit`, once a cursor position has been seen.
-    pub fn pointer(&self, fit: StageFit) -> Option<Pos2> {
-        self.cursor_px.map(|px| fit.window_to_stage(px))
+    /// The pointer in stage pixels, once a cursor position has been seen and while it is on the
+    /// stage.
+    pub fn pointer(&self, stage: &impl WindowToStage) -> Option<Pos2> {
+        self.cursor_px.and_then(|px| stage.window_to_stage(px))
     }
 
     /// Forgets the button and wheel state of the last session; the cursor position stays.
     pub fn begin_session(&mut self) {
         self.dragging = None;
+        self.pressed_on_stage = false;
         self.wheel_remainder = 0.0;
     }
 
@@ -190,6 +195,8 @@ impl InputTranslator {
     fn lose_pointer(&mut self) -> Option<ShellInput> {
         let had_cursor = self.cursor_px.take().is_some();
         let had_drag = self.dragging.take().is_some();
+        self.last_on_stage = None;
+        self.pressed_on_stage = false;
         (had_cursor || had_drag).then_some(ShellInput::Nav(NavInput::PointerLeft))
     }
 
@@ -202,6 +209,23 @@ impl InputTranslator {
             return Some(ShellInput::Nav(NavInput::DragEnded(button)));
         }
         None
+    }
+
+    /// A press on the stage clicks; its release releases, also off the stage, where it lands at
+    /// the last position on the stage so the press does not stay held.
+    fn primary_button(&mut self, pressed: bool, stage: &impl WindowToStage) -> Option<ShellInput> {
+        let at = self.pointer(stage);
+        if at.is_some() {
+            self.last_on_stage = at;
+        }
+        let was_pressed_on_stage =
+            std::mem::replace(&mut self.pressed_on_stage, pressed && at.is_some());
+        let input = if pressed {
+            NavInput::Clicked(at?)
+        } else {
+            NavInput::Released(at.or(self.last_on_stage.filter(|_| was_pressed_on_stage))?)
+        };
+        Some(ShellInput::Nav(input))
     }
 
     /// Adds `notches` to the sub-notch remainder and returns the whole notches now due.
@@ -217,7 +241,7 @@ impl InputTranslator {
 
     /// Keyboard, mouse button, wheel and cursor events are consumed; everything else (resize,
     /// redraw, close, focus) passes through untouched.
-    pub fn translate(&mut self, event: &WindowEvent, fit: StageFit) -> Translated {
+    pub fn translate(&mut self, event: &WindowEvent, stage: &impl WindowToStage) -> Translated {
         let mut out = Translated::default();
         match event {
             WindowEvent::KeyboardInput { event, .. } => {
@@ -232,17 +256,22 @@ impl InputTranslator {
             }
             WindowEvent::CursorMoved { .. } => {
                 out.consumed = true;
-                let previous = self.pointer(fit);
+                let previous = self.pointer(stage);
                 self.observe(event);
-                if let Some(now) = self.pointer(fit) {
-                    if let (Some(button), Some(previous)) = (self.dragging, previous) {
-                        out.inputs.push(ShellInput::Nav(NavInput::Dragged {
-                            delta: now - previous,
-                            button,
-                        }));
+                match (self.pointer(stage), previous) {
+                    (Some(now), previous) => {
+                        if let (Some(button), Some(previous)) = (self.dragging, previous) {
+                            out.inputs.push(ShellInput::Nav(NavInput::Dragged {
+                                delta: now - previous,
+                                button,
+                            }));
+                        }
+                        self.last_on_stage = Some(now);
+                        out.inputs
+                            .push(ShellInput::Nav(NavInput::PointerMoved(now)));
                     }
-                    out.inputs
-                        .push(ShellInput::Nav(NavInput::PointerMoved(now)));
+                    (None, Some(_)) => out.inputs.push(ShellInput::Nav(NavInput::PointerLeft)),
+                    (None, None) => {}
                 }
             }
             WindowEvent::MouseInput { state, button, .. } => {
@@ -252,13 +281,7 @@ impl InputTranslator {
                     MouseButton::Left => {
                         out.inputs
                             .extend(self.track_drag(PointerButton::Primary, pressed));
-                        if let Some(at) = self.pointer(fit) {
-                            out.inputs.push(ShellInput::Nav(if pressed {
-                                NavInput::Clicked(at)
-                            } else {
-                                NavInput::Released(at)
-                            }));
-                        }
+                        out.inputs.extend(self.primary_button(pressed, stage));
                     }
                     MouseButton::Right => out
                         .inputs
@@ -291,6 +314,7 @@ impl InputTranslator {
 #[allow(clippy::float_cmp, reason = "exact literals")]
 mod tests {
     use super::*;
+    use crate::rendering::pipboy::stage::StageFit;
     use egui::Vec2;
     use winit::dpi::PhysicalPosition;
     use winit::event::DeviceId;
@@ -366,8 +390,8 @@ mod tests {
     }
 
     #[test]
-    fn open_keys_cover_tab_and_every_page_shortcut() {
-        assert_eq!(open_key(KeyCode::Tab), Some(OpenKey::Last));
+    fn open_keys_cover_every_page_shortcut_but_not_tab() {
+        assert_eq!(open_key(KeyCode::Tab), None);
         assert_eq!(open_key(KeyCode::KeyI), Some(OpenKey::Page(Page::Inv)));
         assert_eq!(open_key(KeyCode::KeyJ), Some(OpenKey::Page(Page::Data)));
         assert_eq!(open_key(KeyCode::KeyK), Some(OpenKey::Page(Page::Stat)));
@@ -404,12 +428,19 @@ mod tests {
     #[test]
     fn a_repeating_or_released_open_key_does_not_open() {
         assert_eq!(
-            open_key_press(KeyCode::Tab, true, false),
-            Some(OpenKey::Last)
+            open_key_press(KeyCode::KeyI, true, false),
+            Some(OpenKey::Page(Page::Inv))
         );
-        assert_eq!(open_key_press(KeyCode::Tab, true, true), None);
+        assert_eq!(open_key_press(KeyCode::KeyI, true, true), None);
         assert_eq!(open_key_press(KeyCode::KeyI, false, false), None);
         assert_eq!(open_key_press(KeyCode::KeyW, true, false), None);
+    }
+
+    #[test]
+    fn tab_neither_presses_nor_releases_into_a_shell_input() {
+        for pressed in [true, false] {
+            assert_eq!(translate_key(KeyCode::Tab, pressed, false), None);
+        }
     }
 
     #[test]
@@ -422,7 +453,7 @@ mod tests {
     #[test]
     fn the_cursor_is_reported_in_stage_pixels_and_consumed() {
         let mut translator = InputTranslator::default();
-        let result = translator.translate(&cursor_at(300.0, 40.0), fit());
+        let result = translator.translate(&cursor_at(300.0, 40.0), &fit());
 
         assert!(result.consumed);
         assert_eq!(
@@ -436,12 +467,12 @@ mod tests {
     #[test]
     fn a_click_lands_at_the_last_pointer_position_and_a_held_button_drags() {
         let mut translator = InputTranslator::default();
-        translator.translate(&cursor_at(300.0, 40.0), fit());
+        translator.translate(&cursor_at(300.0, 40.0), &fit());
 
-        let press = translator.translate(&left_button(ElementState::Pressed), fit());
-        let moved = translator.translate(&cursor_at(310.0, 40.0), fit());
-        let release = translator.translate(&left_button(ElementState::Released), fit());
-        let after = translator.translate(&cursor_at(320.0, 40.0), fit());
+        let press = translator.translate(&left_button(ElementState::Pressed), &fit());
+        let moved = translator.translate(&cursor_at(310.0, 40.0), &fit());
+        let release = translator.translate(&left_button(ElementState::Released), &fit());
+        let after = translator.translate(&cursor_at(320.0, 40.0), &fit());
 
         assert_eq!(
             press.inputs,
@@ -473,17 +504,17 @@ mod tests {
     #[test]
     fn a_held_right_button_drags_without_clicking() {
         let mut translator = InputTranslator::default();
-        translator.translate(&cursor_at(300.0, 40.0), fit());
+        translator.translate(&cursor_at(300.0, 40.0), &fit());
         let right = |state| WindowEvent::MouseInput {
             device_id: DeviceId::dummy(),
             state,
             button: MouseButton::Right,
         };
 
-        let press = translator.translate(&right(ElementState::Pressed), fit());
-        let moved = translator.translate(&cursor_at(310.0, 40.0), fit());
-        let release = translator.translate(&right(ElementState::Released), fit());
-        let after = translator.translate(&cursor_at(320.0, 40.0), fit());
+        let press = translator.translate(&right(ElementState::Pressed), &fit());
+        let moved = translator.translate(&cursor_at(310.0, 40.0), &fit());
+        let release = translator.translate(&right(ElementState::Released), &fit());
+        let after = translator.translate(&cursor_at(320.0, 40.0), &fit());
 
         assert!(press.consumed && press.inputs.is_empty());
         assert_eq!(
@@ -511,10 +542,10 @@ mod tests {
             phase: winit::event::TouchPhase::Moved,
         };
 
-        let first = translator.translate(&wheel(30.0), fit());
-        let second = translator.translate(&wheel(30.0), fit());
-        let third = translator.translate(&wheel(10.0), fit());
-        let fourth = translator.translate(&wheel(20.0), fit());
+        let first = translator.translate(&wheel(30.0), &fit());
+        let second = translator.translate(&wheel(30.0), &fit());
+        let third = translator.translate(&wheel(10.0), &fit());
+        let fourth = translator.translate(&wheel(20.0), &fit());
 
         assert_eq!(first.inputs, []);
         assert_eq!(
@@ -542,8 +573,8 @@ mod tests {
         translator.observe(&cursor_at(300.0, 40.0));
         translator.begin_session();
 
-        assert_eq!(translator.pointer(fit()), Some(Pos2::new(100.0, 20.0)));
-        let press = translator.translate(&left_button(ElementState::Pressed), fit());
+        assert_eq!(translator.pointer(&fit()), Some(Pos2::new(100.0, 20.0)));
+        let press = translator.translate(&left_button(ElementState::Pressed), &fit());
         assert_eq!(
             press.inputs,
             vec![ShellInput::Nav(NavInput::Clicked(Pos2::new(100.0, 20.0)))]
@@ -553,7 +584,7 @@ mod tests {
     #[test]
     fn a_click_before_the_pointer_was_seen_is_consumed_without_an_input() {
         let mut translator = InputTranslator::default();
-        let result = translator.translate(&left_button(ElementState::Pressed), fit());
+        let result = translator.translate(&left_button(ElementState::Pressed), &fit());
         assert!(result.consumed && result.inputs.is_empty());
     }
 
@@ -566,7 +597,7 @@ mod tests {
             WindowEvent::CloseRequested,
             WindowEvent::Focused(true),
         ] {
-            assert_eq!(translator.translate(&event, fit()), Translated::default());
+            assert_eq!(translator.translate(&event, &fit()), Translated::default());
         }
     }
 
@@ -579,15 +610,81 @@ mod tests {
             WindowEvent::Focused(false),
         ] {
             let mut translator = InputTranslator::default();
-            translator.translate(&cursor_at(300.0, 40.0), fit());
-            translator.translate(&left_button(ElementState::Pressed), fit());
+            translator.translate(&cursor_at(300.0, 40.0), &fit());
+            translator.translate(&left_button(ElementState::Pressed), &fit());
 
-            let result = translator.translate(&event, fit());
+            let result = translator.translate(&event, &fit());
 
             assert_eq!(result.inputs, vec![ShellInput::Nav(NavInput::PointerLeft)]);
-            assert_eq!(translator.pointer(fit()), None);
-            let after = translator.translate(&cursor_at(310.0, 40.0), fit());
+            assert_eq!(translator.pointer(&fit()), None);
+            let after = translator.translate(&cursor_at(310.0, 40.0), &fit());
             assert_eq!(after.inputs.len(), 1, "no drag survives");
         }
+    }
+
+    /// A stage reached only through its left half, as the wrist screen is only where it is seen.
+    struct LeftHalf;
+
+    impl WindowToStage for LeftHalf {
+        fn window_to_stage(&self, window_px: Pos2) -> Option<Pos2> {
+            (window_px.x < 100.0).then_some(window_px)
+        }
+    }
+
+    #[test]
+    fn a_cursor_off_the_stage_neither_points_nor_clicks_but_is_consumed() {
+        let mut translator = InputTranslator::default();
+        let moved = translator.translate(&cursor_at(150.0, 40.0), &LeftHalf);
+        assert_eq!(
+            moved,
+            Translated {
+                consumed: true,
+                inputs: Vec::new()
+            }
+        );
+        assert_eq!(translator.pointer(&LeftHalf), None);
+        let press = translator.translate(&left_button(ElementState::Pressed), &LeftHalf);
+        assert_eq!(press.inputs, []);
+        let back = translator.translate(&cursor_at(50.0, 40.0), &LeftHalf);
+        assert_eq!(
+            back.inputs,
+            [ShellInput::Nav(NavInput::PointerMoved(Pos2::new(
+                50.0, 40.0
+            )))]
+        );
+    }
+
+    #[test]
+    fn leaving_the_stage_reports_the_pointer_gone_and_a_release_off_it_still_releases() {
+        let mut translator = InputTranslator::default();
+        translator.translate(&cursor_at(50.0, 40.0), &LeftHalf);
+        let press = translator.translate(&left_button(ElementState::Pressed), &LeftHalf);
+        assert_eq!(
+            press.inputs,
+            [ShellInput::Nav(NavInput::Clicked(Pos2::new(50.0, 40.0)))]
+        );
+        translator.translate(&cursor_at(60.0, 40.0), &LeftHalf);
+
+        let left = translator.translate(&cursor_at(150.0, 40.0), &LeftHalf);
+        assert_eq!(left.inputs, [ShellInput::Nav(NavInput::PointerLeft)]);
+        let still_off = translator.translate(&cursor_at(160.0, 40.0), &LeftHalf);
+        assert_eq!(still_off.inputs, [], "reported once");
+
+        let release = translator.translate(&left_button(ElementState::Released), &LeftHalf);
+        assert_eq!(
+            release.inputs,
+            [
+                ShellInput::Nav(NavInput::DragEnded(PointerButton::Primary)),
+                ShellInput::Nav(NavInput::Released(Pos2::new(60.0, 40.0)))
+            ]
+        );
+        let press_off = translator.translate(&left_button(ElementState::Pressed), &LeftHalf);
+        let release_off = translator.translate(&left_button(ElementState::Released), &LeftHalf);
+        assert_eq!(press_off.inputs, []);
+        assert_eq!(
+            release_off.inputs,
+            [ShellInput::Nav(NavInput::DragEnded(PointerButton::Primary))],
+            "a press that began off the stage releases nothing on it"
+        );
     }
 }

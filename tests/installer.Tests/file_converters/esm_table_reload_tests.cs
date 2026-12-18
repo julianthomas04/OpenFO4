@@ -246,5 +246,30 @@ namespace InstallerTests
 
             Assert.Equal("RedSwap", Scalar<string>("SELECT editor_id FROM material_swaps"));
         }
+
+        [Fact]
+        public async Task Reload_RacesArmorsWeaponsAndArmorAddons_RestoresTheSelfAnimationTables()
+        {
+            var before = new[] { "race_subgraphs ORDER BY race, ordinal", "armor_addon_links ORDER BY armor, ordinal", "armor_addons ORDER BY form_key", "races ORDER BY form_key", "weapons ORDER BY form_key" }
+                .ToDictionary(query => query, query => Dump($"SELECT * FROM {query}"));
+            Assert.NotEmpty(before["race_subgraphs ORDER BY race, ordinal"]);
+            Execute("DELETE FROM race_subgraphs");
+            Execute("DELETE FROM armor_addon_links");
+            Execute("UPDATE armor_addons SET male_model = 'tampered.nif', race = NULL");
+            Execute("UPDATE weapons SET fp_model_path = 'tampered.nif', equip_sound = NULL");
+            Execute("UPDATE races SET behavior_graph = NULL, template_race = NULL");
+
+            await Reload("races", "armors", "weapons", "armor_addons");
+
+            Assert.All(before, entry => Assert.Equal(entry.Value, Dump($"SELECT * FROM {entry.Key}")));
+        }
+
+        [Fact]
+        public void ReloadPlan_ForRaces_IncludesTheSubgraphTable()
+        {
+            Assert.Contains("race_subgraphs", TableReloadPlan.Create(["races"]).Tables);
+            Assert.Contains("armor_addon_links", TableReloadPlan.Create(["armors"]).Tables);
+            Assert.Contains("RACE", TableReloadPlan.Create(["race_subgraphs"]).RecordTypes);
+        }
     }
 }

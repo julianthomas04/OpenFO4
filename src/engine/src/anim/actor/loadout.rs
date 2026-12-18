@@ -1,0 +1,521 @@
+//! Which graph fills the actor's swap slot (unarmed, a weapon's, the Pip-Boy's) and the graph-driven
+//! transitions between them: a weapon is drawn and sheathed by its graph, the Pip-Boy is raised
+//! and lowered by its graph, and only then does the slot change.
+
+use super::bindings::GraphBindings;
+use super::inputs::ActorCommand;
+use super::outputs::{ActorEvent, WeaponStance};
+use crate::anim::behavior::Annotation;
+
+/// Longest a graph-driven transition may take; past it the transition completes without the
+/// graph's event, so a graph that never raises it cannot hold the slot forever.
+pub(crate) const TRANSITION_TIMEOUT_SECONDS: f32 = 5.0;
+
+/// What the animator does to the graph slot this tick.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum SlotAction {
+    Swap(SwapRequest),
+    /// An event for the graph in the slot, delivered this tick.
+    Send(&'static str),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct SwapRequest {
+    pub target: SwapTarget,
+    /// What the draw state handover variable holds when the swap takes effect.
+    pub draw_sync: DrawSync,
+    /// Sent in the tick the swap takes effect, once the swapped-in graph runs and before the
+    /// tick's pose is built.
+    pub then_send: Option<&'static str>,
+    pub fade: SwapFade,
+}
+
+/// How the graph in the slot gives way to the new one.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum SwapFade {
+    /// As the transition `then_send` takes in the new graph says; at once without an event.
+    EntryTransition,
+    /// Plays on and fades linearly into the new graph over the given seconds; zero switches at
+    /// once.
+    Linear(f32),
+}
+
+/// What the draw state handover variable (`iSyncWeaponDrawState`) is made to hold for a swap.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum DrawSync {
+    /// Left as it is.
+    Keep,
+    /// Written, and kept written every tick afterwards.
+    Write(i32),
+    /// Put back to the initial value the graphs declare, and no longer written. The graph that
+    /// swaps back in then starts in the state its own start state binding picks for that value,
+    /// as when a graph without the variable (the Pip-Boy's) stood in between.
+    Initial,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum SwapTarget {
+    Unarmed,
+    Weapon { keywords: Vec<String> },
+    Pipboy,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Slot {
+    Unarmed,
+    /// The weapon of this equip serial.
+    Weapon(u64),
+    Pipboy,
+}
+
+/// What the loadout reads from the graphs after a tick.
+pub(super) trait GraphState {
+    /// The longest any active single-play clip still plays, in seconds; `None` without one.
+    fn single_play_left(&self) -> Option<f32>;
+    /// Whether the graphs are in a state they leave on the event `name`.
+    fn in_state_left_on(&self, name: &str) -> bool;
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Phase {
+    Steady,
+    Drawing {
+        elapsed: f32,
+    },
+    Sheathing {
+        elapsed: f32,
+    },
+    /// The sheathe ended; the unarmed graph goes in next.
+    Sheathed,
+    /// The Pip-Boy was told to raise and has not reported it raised.
+    Raising {
+        elapsed: f32,
+    },
+    Lowering {
+        elapsed: f32,
+    },
+    /// The Pip-Boy graph asked to leave; the graph it replaced goes back in next, blending in
+    /// over `blend_seconds`.
+    Lowered {
+        blend_seconds: f32,
+    },
+}
+
+#[derive(Clone, Debug)]
+struct Weapon {
+    /// Tells equips apart, also two equips of the same weapon.
+    serial: u64,
+    keywords: Vec<String>,
+    /// False once its graph failed to swap in; it is not tried again.
+    animatable: bool,
+    equip_complete: bool,
+}
+
+#[derive(Debug)]
+pub(super) struct Loadout {
+    weapon: Option<Weapon>,
+    drawn: bool,
+    pipboy_wanted: bool,
+    /// Seconds the Pip-Boy's lowering clip still plays, blending out, after its graph left the
+    /// slot; the arm counts as down once it has played out.
+    lowering_left: Option<f32>,
+    /// False once the Pip-Boy graph failed to swap in; the Pip-Boy then raises and lowers at once.
+    pipboy_available: bool,
+    slot: Slot,
+    /// The slot the Pip-Boy replaced.
+    before_pipboy: Slot,
+    phase: Phase,
+    weapon_visible: bool,
+    next_serial: u64,
+}
+
+impl Loadout {
+    /// An actor with the unarmed graph in its slot.
+    pub fn unarmed() -> Self {
+        Self {
+            weapon: None,
+            drawn: false,
+            pipboy_wanted: false,
+            lowering_left: None,
+            pipboy_available: true,
+            slot: Slot::Unarmed,
+            before_pipboy: Slot::Unarmed,
+            phase: Phase::Steady,
+            weapon_visible: false,
+            next_serial: 0,
+        }
+    }
+
+    pub fn command(&mut self, command: &ActorCommand, out: &mut Vec<ActorEvent>) {
+        match command {
+            ActorCommand::Draw => self.drawn = true,
+            ActorCommand::Sheathe => self.drawn = false,
+            ActorCommand::Equip { keywords } => {
+                self.weapon = Some(Weapon {
+                    serial: self.next_serial,
+                    keywords: keywords.clone(),
+                    animatable: true,
+                    equip_complete: false,
+                });
+                self.next_serial += 1;
+                self.drawn = true;
+            }
+            ActorCommand::Unequip => self.weapon = None,
+            ActorCommand::PipboyOpen | ActorCommand::PipboyClose if self.pipboy_arm_moving() => {
+                tracing::debug!("animation: {command:?} ignored while the Pip-Boy arm moves");
+            }
+            ActorCommand::PipboyOpen => {
+                if !self.pipboy_wanted && !self.pipboy_available {
+                    out.push(ActorEvent::PipboyRaised);
+                }
+                self.pipboy_wanted = true;
+            }
+            ActorCommand::PipboyClose => {
+                if self.pipboy_wanted && !self.pipboy_available {
+                    out.push(ActorEvent::PipboyLowered);
+                }
+                self.pipboy_wanted = false;
+            }
+            ActorCommand::Jump => {}
+        }
+    }
+
+    /// Vanilla ignores a Pip-Boy open or close given while the arm raises or lowers (capture
+    /// `game-harness_selfanim-pipboy-timing-capture.md`, trials T2 and T3), so no such press is
+    /// held back or queued.
+    fn pipboy_arm_moving(&self) -> bool {
+        self.lowering_left.is_some()
+            || self.slot == Slot::Pipboy
+                && matches!(self.phase, Phase::Raising { .. } | Phase::Lowering { .. })
+    }
+
+    /// Whether the Pip-Boy graph is in the slot and has not yet asked to give it back. It asks
+    /// while its lowering clip still plays, so this ends before the arm counts as down.
+    pub fn pipboy_holds_slot(&self) -> bool {
+        self.slot == Slot::Pipboy && !matches!(self.phase, Phase::Lowered { .. })
+    }
+
+    /// The next step towards what the commands asked for, if the slot can take one now.
+    pub fn plan(
+        &mut self,
+        bindings: &GraphBindings,
+        out: &mut Vec<ActorEvent>,
+    ) -> Option<SlotAction> {
+        if self.pipboy_wanted && self.pipboy_available {
+            return self.raise_pipboy(bindings, out);
+        }
+        if self.slot == Slot::Pipboy {
+            return match self.phase {
+                Phase::Lowering { .. } => None,
+                Phase::Lowered { blend_seconds } => {
+                    Some(self.leave_pipboy(bindings, blend_seconds, out))
+                }
+                _ => {
+                    self.phase = Phase::Lowering { elapsed: 0.0 };
+                    Some(SlotAction::Send(bindings.pipboy.close))
+                }
+            };
+        }
+        match self.phase {
+            Phase::Sheathed => {
+                self.phase = Phase::Steady;
+                self.slot = Slot::Unarmed;
+                return Some(swap(
+                    SwapTarget::Unarmed,
+                    DrawSync::Keep,
+                    Some(bindings.weapon.base_state),
+                ));
+            }
+            Phase::Steady => {}
+            _ => return None,
+        }
+        let wanted = self.wanted_weapon().map(|weapon| weapon.serial);
+        match self.slot {
+            Slot::Unarmed => wanted.map(|serial| self.start_draw(serial, bindings, out)),
+            Slot::Weapon(serial) if wanted != Some(serial) => {
+                out.push(ActorEvent::HolsterStarted);
+                self.phase = Phase::Sheathing { elapsed: 0.0 };
+                Some(SlotAction::Send(bindings.weapon.unequip))
+            }
+            Slot::Weapon(_) | Slot::Pipboy => None,
+        }
+    }
+
+    /// Reads what the graph raised and which annotations its clips crossed this tick, and the
+    /// state `graph` is in after it.
+    ///
+    /// A draw ends once the weapon graph is in the state it leaves on `unequip`, its ready state:
+    /// before it the graphs drop a holster. The events of the draws differ by graph: the gun
+    /// graph's fast draw raises `shown` twice before that state, the melee graph's only once, on
+    /// entering it.
+    ///
+    /// The Pip-Boy graph asks to leave before its lowering clip ends. Its graph is replaced then,
+    /// with the clip blending out over the time it has left, and the arm counts as down once that
+    /// clip has played out, as vanilla's view follows the clip to its end.
+    pub fn observe<'e>(
+        &mut self,
+        bindings: &GraphBindings,
+        graph_events: &(impl Iterator<Item = &'e str> + Clone),
+        annotations: &[Annotation],
+        graph: &impl GraphState,
+        dt: f32,
+        out: &mut Vec<ActorEvent>,
+    ) {
+        let raised = |name: &str| graph_events.clone().any(|event| event == name);
+        if let Some(left) = self.lowering_left {
+            let left = left - dt;
+            self.lowering_left = if left <= 0.0 {
+                out.push(ActorEvent::PipboyLowered);
+                None
+            } else {
+                Some(left)
+            };
+        }
+        match self.phase {
+            Phase::Drawing { elapsed } => {
+                if raised(bindings.weapon.shown) {
+                    self.show_weapon(out);
+                }
+                let elapsed = elapsed + dt;
+                if graph.in_state_left_on(bindings.weapon.unequip)
+                    || timed_out("weapon draw", elapsed)
+                {
+                    self.complete_equip(out);
+                    self.phase = Phase::Steady;
+                } else {
+                    self.phase = Phase::Drawing { elapsed };
+                }
+            }
+            Phase::Sheathing { elapsed } => {
+                if bindings.weapon.hidden.iter().any(|&name| raised(name)) {
+                    self.hide_weapon(out);
+                }
+                let elapsed = elapsed + dt;
+                if raised(bindings.weapon.base_state) || timed_out("weapon sheathe", elapsed) {
+                    self.hide_weapon(out);
+                    self.phase = Phase::Sheathed;
+                } else {
+                    self.phase = Phase::Sheathing { elapsed };
+                }
+            }
+            Phase::Raising { elapsed } => {
+                let elapsed = elapsed + dt;
+                self.phase =
+                    if raised(bindings.pipboy.raised) || timed_out("Pip-Boy raise", elapsed) {
+                        Phase::Steady
+                    } else {
+                        Phase::Raising { elapsed }
+                    };
+            }
+            Phase::Lowering { elapsed } => {
+                let elapsed = elapsed + dt;
+                let lowered = bindings.pipboy.lowered;
+                let asked_to_leave = raised(lowered)
+                    || annotations
+                        .iter()
+                        .any(|annotation| annotation.text == lowered);
+                self.phase = if asked_to_leave {
+                    let clip_left = graph.single_play_left().unwrap_or(0.0).max(0.0);
+                    if clip_left > 0.0 {
+                        self.lowering_left = Some(clip_left);
+                    } else {
+                        out.push(ActorEvent::PipboyLowered);
+                    }
+                    Phase::Lowered {
+                        blend_seconds: clip_left,
+                    }
+                } else if timed_out("Pip-Boy lowering", elapsed) {
+                    out.push(ActorEvent::PipboyLowered);
+                    Phase::Lowered { blend_seconds: 0.0 }
+                } else {
+                    Phase::Lowering { elapsed }
+                };
+            }
+            Phase::Steady | Phase::Sheathed | Phase::Lowered { .. } => {}
+        }
+        if self.slot == Slot::Pipboy && raised(bindings.pipboy.raised) {
+            out.push(ActorEvent::PipboyRaised);
+        }
+    }
+
+    /// The swap `target` could not be done; the graph that was in the slot keeps running.
+    pub fn swap_failed(&mut self, target: &SwapTarget, out: &mut Vec<ActorEvent>) {
+        self.phase = Phase::Steady;
+        match target {
+            SwapTarget::Pipboy => {
+                self.pipboy_available = false;
+                self.slot = self.before_pipboy;
+                if matches!(self.slot, Slot::Weapon(_)) {
+                    self.show_weapon(out);
+                }
+                out.push(ActorEvent::PipboyRaised);
+            }
+            SwapTarget::Weapon { .. } => {
+                if let Some(weapon) = &mut self.weapon {
+                    weapon.animatable = false;
+                }
+                self.hide_weapon(out);
+                self.slot = Slot::Unarmed;
+            }
+            SwapTarget::Unarmed => self.slot = Slot::Unarmed,
+        }
+    }
+
+    fn raise_pipboy(
+        &mut self,
+        bindings: &GraphBindings,
+        out: &mut Vec<ActorEvent>,
+    ) -> Option<SlotAction> {
+        if self.slot == Slot::Pipboy {
+            return match self.phase {
+                Phase::Lowered { .. } => {
+                    self.phase = Phase::Raising { elapsed: 0.0 };
+                    Some(SlotAction::Send(bindings.pipboy.open))
+                }
+                _ => None,
+            };
+        }
+        self.hide_weapon(out);
+        self.before_pipboy = self.slot;
+        self.slot = Slot::Pipboy;
+        self.phase = Phase::Raising { elapsed: 0.0 };
+        Some(swap(
+            SwapTarget::Pipboy,
+            DrawSync::Keep,
+            Some(bindings.pipboy.open),
+        ))
+    }
+
+    /// Puts back the weapon that was drawn before the Pip-Boy, redrawn by the graph's fast draw, or
+    /// starts what the commands asked for meanwhile; the new graph blends in over `blend_seconds`.
+    fn leave_pipboy(
+        &mut self,
+        bindings: &GraphBindings,
+        blend_seconds: f32,
+        out: &mut Vec<ActorEvent>,
+    ) -> SlotAction {
+        let mut action = self.replace_pipboy(bindings, out);
+        if let SlotAction::Swap(request) = &mut action {
+            request.fade = SwapFade::Linear(blend_seconds);
+            // The draw handover variable already starts the weapon graph in its draw state, so the
+            // equip event would only restart that state and play its annotations a second time.
+            request.then_send = None;
+        }
+        action
+    }
+
+    fn replace_pipboy(
+        &mut self,
+        bindings: &GraphBindings,
+        out: &mut Vec<ActorEvent>,
+    ) -> SlotAction {
+        self.phase = Phase::Steady;
+        let wanted = self.wanted_weapon().map(|weapon| weapon.serial);
+        let comes_back = matches!(
+            (self.before_pipboy, wanted),
+            (Slot::Weapon(before), Some(serial)) if before == serial
+        );
+        if matches!(self.before_pipboy, Slot::Weapon(_)) && !comes_back {
+            out.push(ActorEvent::HolsterStarted);
+        }
+        match (self.before_pipboy, wanted) {
+            (Slot::Weapon(before), Some(serial)) if before == serial => {
+                self.slot = Slot::Weapon(serial);
+                self.show_weapon(out);
+                self.complete_equip(out);
+                // The gun graph's fast draw ignores `unEquip` like the normal draw, so a holster
+                // asked for meanwhile waits for its end.
+                self.phase = Phase::Drawing { elapsed: 0.0 };
+                swap(self.weapon_target(), DrawSync::Initial, None)
+            }
+            (_, Some(serial)) => self.start_draw(serial, bindings, out),
+            (_, None) => {
+                self.slot = Slot::Unarmed;
+                swap(SwapTarget::Unarmed, DrawSync::Keep, None)
+            }
+        }
+    }
+
+    fn start_draw(
+        &mut self,
+        serial: u64,
+        bindings: &GraphBindings,
+        out: &mut Vec<ActorEvent>,
+    ) -> SlotAction {
+        out.push(ActorEvent::DrawStarted);
+        self.slot = Slot::Weapon(serial);
+        self.phase = Phase::Drawing { elapsed: 0.0 };
+        swap(
+            self.weapon_target(),
+            DrawSync::Write(bindings.weapon.draw_sync_normal),
+            Some(bindings.weapon.equip),
+        )
+    }
+
+    /// What the commands so far ask for: the graphs follow within a few ticks.
+    pub fn stance(&self) -> WeaponStance {
+        match (&self.weapon, self.drawn) {
+            (None, _) => WeaponStance::NoWeapon,
+            (Some(_), false) => WeaponStance::Holstered,
+            (Some(_), true) => WeaponStance::Drawn,
+        }
+    }
+
+    fn weapon_target(&self) -> SwapTarget {
+        SwapTarget::Weapon {
+            keywords: self
+                .weapon
+                .as_ref()
+                .map_or_else(Vec::new, |weapon| weapon.keywords.clone()),
+        }
+    }
+
+    fn wanted_weapon(&self) -> Option<&Weapon> {
+        self.weapon
+            .as_ref()
+            .filter(|weapon| self.drawn && weapon.animatable)
+    }
+
+    fn complete_equip(&mut self, out: &mut Vec<ActorEvent>) {
+        self.show_weapon(out);
+        if let Some(weapon) = &mut self.weapon
+            && !weapon.equip_complete
+        {
+            weapon.equip_complete = true;
+            out.push(ActorEvent::EquipComplete);
+        }
+    }
+
+    fn show_weapon(&mut self, out: &mut Vec<ActorEvent>) {
+        if !self.weapon_visible {
+            self.weapon_visible = true;
+            out.push(ActorEvent::WeaponShown);
+        }
+    }
+
+    fn hide_weapon(&mut self, out: &mut Vec<ActorEvent>) {
+        if self.weapon_visible {
+            self.weapon_visible = false;
+            out.push(ActorEvent::WeaponHidden);
+        }
+    }
+}
+
+fn swap(target: SwapTarget, draw_sync: DrawSync, then_send: Option<&'static str>) -> SlotAction {
+    SlotAction::Swap(SwapRequest {
+        target,
+        draw_sync,
+        then_send,
+        fade: SwapFade::EntryTransition,
+    })
+}
+
+fn timed_out(transition: &str, elapsed: f32) -> bool {
+    let timed_out = elapsed > TRANSITION_TIMEOUT_SECONDS;
+    if timed_out {
+        tracing::warn!(
+            "animation: the {transition} did not end within {TRANSITION_TIMEOUT_SECONDS} s; moving on without the graph"
+        );
+    }
+    timed_out
+}

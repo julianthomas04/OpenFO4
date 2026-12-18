@@ -377,7 +377,7 @@ fn travelled_in_one_second(sim: &mut SimWorld, sprint: bool) -> f32 {
 
 #[test]
 fn a_heavy_carry_forces_walking_speed_even_while_sprinting() {
-    let walk = PlayerMovement::default().walk_speed;
+    let walk = PlayerMovement::default().standing.walk.forward;
     for sprint in [false, true] {
         let mut sim = carrying(&[big_crate(CRATE_AT + Vec3::Y * 0.5, 100.0)]);
         let travelled = travelled_in_one_second(&mut sim, sprint);
@@ -392,7 +392,10 @@ fn a_heavy_carry_forces_walking_speed_even_while_sprinting() {
 #[test]
 fn a_light_carry_leaves_running_and_sprinting_unchanged() {
     let movement = PlayerMovement::default();
-    for (sprint, speed) in [(false, movement.run_speed), (true, movement.sprint_speed)] {
+    for (sprint, speed) in [
+        (false, movement.standing.run.forward),
+        (true, movement.standing.sprint),
+    ] {
         let mut sim = light_crate_carried();
         let travelled = travelled_in_one_second(&mut sim, sprint);
         assert!(

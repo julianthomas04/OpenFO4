@@ -26,6 +26,9 @@ use crate::assets::types::grass_placement::GrassSettings;
 use crate::assets::types::material_name::MaterialName;
 use crate::assets::types::mesh::CpuMesh;
 use crate::assets::types::model_extras::ModelExtras;
+use crate::assets::types::model_repose::{
+    NodeRepose, adjustments_by_name, file_of, parse_variant_path,
+};
 use crate::assets::types::terrain;
 use crate::assets::types::texture::{self, TexturePayload};
 use crate::assets::types::water_shader::WaterShaderToken;
@@ -70,7 +73,7 @@ use crate::rendering::texture_streaming::demand::{
 };
 use crate::rendering::texture_streaming::material::{MaterialSource, build_gpu_material};
 use crate::rendering::texture_streaming::read_failure::ReadFailure;
-use crate::rendering::texture_streaming::readiness::TextureReadiness;
+use crate::rendering::texture_streaming::readiness::{TextureReadiness, unready_textures, verdict};
 use crate::rendering::texture_streaming::role::{Admission, admit_texture};
 use crate::rendering::texture_streaming::{
     ResidencyPolicy, TextureResidency, residency, uv_density,
@@ -87,6 +90,7 @@ use crate::sim::collision::{
     TerrainCollision, load_manifest, load_sidecar_file, manifest_key,
 };
 use crate::sim::collision_box::CollisionBox;
+use crate::sim::collision_repose::repose_shapes;
 use crate::sim::pipboy::ItemKind;
 use crate::sim::{EntityId, PlayerPlace, SimCommand, refr_entity_id};
 use crate::utils::{drop_off_thread, warn_once};
@@ -2619,7 +2623,7 @@ impl WorldStreamer {
             let array = &*targets.texture_array;
             let grass = &*targets.grass;
             self.staging.judge(|res, waited| {
-                staging::verdict(
+                verdict(
                     Self::cell_textures(res, grass)
                         .map(|handle| TextureReadiness::of_handle(residency, array, handle)),
                     waited,
@@ -2674,19 +2678,11 @@ impl WorldStreamer {
             .staging
             .get(ring, grid)
             .expect("an overdue cell is staged");
-        let waiting = Self::cell_textures(&cell.res, targets.grass)
-            .filter_map(|handle| {
-                match TextureReadiness::of_handle(targets.residency, targets.texture_array, handle)
-                {
-                    TextureReadiness::Ready => None,
-                    TextureReadiness::Unbound => Some(format!(
-                        "{} (loaded, not yet in the material bind group)",
-                        targets.residency.describe(handle)
-                    )),
-                    TextureReadiness::Loading => Some(targets.residency.describe(handle)),
-                }
-            })
-            .collect();
+        let waiting = unready_textures(
+            targets.residency,
+            targets.texture_array.view_binding(),
+            Self::cell_textures(&cell.res, targets.grass),
+        );
         BrokenAsset::TexturesOverdue {
             grid,
             lod: ring == Ring::Lod,
@@ -5140,8 +5136,24 @@ fn retain_deferred_drop(
 /// decode, once per path — never per placed instance or per cell). An animated
 /// model yields one part per mesh node, vertices kept in the node's space.
 fn parse_glb_submeshes(shared: &WorkerShared, path: &str) -> Arc<PreparedModel> {
-    let full_path = format!("{}/{}", shared.asset_root, path);
-    let model = match load_model(&full_path, path, is_havok_dynamic(shared, path)) {
+    let (file, reposes) = match parse_variant_path(path) {
+        Ok(parsed) => parsed,
+        Err(error) => {
+            crate::utils::warn_once(&format!("model-path:{path}"), || {
+                format!("model path {path:?} is unusable ({error}); refs using it render nothing")
+            });
+            return Arc::new(PreparedModel::of_submeshes(Vec::new()));
+        }
+    };
+    let full_path = format!("{}/{}", shared.asset_root, file);
+    let loaded = load_posed_model(
+        &shared.asset_root,
+        file,
+        path,
+        reposes,
+        is_havok_dynamic(shared, path),
+    );
+    let model = match loaded {
         Ok(ModelAsset {
             model: LoadedModel::Static(meshes),
             extras,
@@ -5207,6 +5219,17 @@ fn load_model(
 
 fn load_static_model(full_path: &str) -> Result<ModelAsset, ModelLoadError> {
     let model = CpuMesh::load_model(full_path)?;
+    Ok(ModelAsset {
+        model: LoadedModel::Static(model.meshes),
+        extras: model.extras,
+    })
+}
+
+fn load_static_model_reposed(
+    full_path: &str,
+    reposes: &[NodeRepose],
+) -> Result<ModelAsset, ModelLoadError> {
+    let model = CpuMesh::load_model_reposed(full_path, reposes)?;
     Ok(ModelAsset {
         model: LoadedModel::Static(model.meshes),
         extras: model.extras,
@@ -5288,8 +5311,82 @@ fn load_collider_sidecar(
     path: &str,
     layers: &PlayerCollisionLayers,
 ) -> Option<SidecarData> {
-    let stem = path.strip_suffix(".glb")?;
-    load_sidecar_file(&format!("{asset_root}/{stem}.col.json"), layers)
+    let (file, reposes) = match parse_variant_path(path) {
+        Ok(parsed) => parsed,
+        Err(error) => {
+            crate::utils::warn_once(&format!("collision-model-path:{path}"), || {
+                format!("collision: model path {path:?} is unusable ({error}); no collider")
+            });
+            return None;
+        }
+    };
+    let stem = file.strip_suffix(".glb")?;
+    let mut sidecar = load_sidecar_file(&format!("{asset_root}/{stem}.col.json"), layers)?;
+    let applied = applied_reposes(asset_root, file, reposes);
+    if !applied.reposes.is_empty() {
+        sidecar.shapes = Arc::new(repose_shapes(&sidecar.shapes, &applied.shape_deltas));
+    }
+    Some(sidecar)
+}
+
+/// The reposes of a model path that its model can take.
+struct AppliedReposes {
+    reposes: Vec<NodeRepose>,
+    /// The delta of each model node whose collision shapes follow a repose.
+    shape_deltas: HashMap<String, Mat4>,
+}
+
+/// `reposes` when the model can take all of them, else none: the mesh and the colliders of a
+/// model that cannot take them (a node it lacks, an unreadable file) both stay where the file
+/// keeps them, and one warning per model says why.
+fn applied_reposes(asset_root: &str, file: &str, reposes: Vec<NodeRepose>) -> AppliedReposes {
+    let none = || AppliedReposes {
+        reposes: Vec::new(),
+        shape_deltas: HashMap::new(),
+    };
+    if reposes.is_empty() {
+        return none();
+    }
+    let document = match gltf::Gltf::open(format!("{asset_root}/{file}")) {
+        Ok(gltf) => gltf.document,
+        Err(error) => {
+            crate::utils::warn_once(&format!("repose-unreadable:{file}"), || {
+                format!(
+                    "model {file} is unreadable ({error}); its moved nodes stay where it keeps them"
+                )
+            });
+            return none();
+        }
+    };
+    match adjustments_by_name(&document, &reposes) {
+        Ok(shape_deltas) => AppliedReposes {
+            reposes,
+            shape_deltas,
+        },
+        Err(error) => {
+            crate::utils::warn_once(&format!("repose-node:{file}"), || {
+                format!("model {file}: {error}; its moved nodes stay where it keeps them")
+            });
+            none()
+        }
+    }
+}
+
+/// The model of `file` with the reposes it can take; the plain model when it can take none.
+fn load_posed_model(
+    asset_root: &str,
+    file: &str,
+    path: &str,
+    reposes: Vec<NodeRepose>,
+    havok_dynamic: bool,
+) -> Result<ModelAsset, ModelLoadError> {
+    let full_path = format!("{asset_root}/{file}");
+    let applied = applied_reposes(asset_root, file, reposes);
+    if applied.reposes.is_empty() {
+        load_model(&full_path, path, havok_dynamic)
+    } else {
+        load_static_model_reposed(&full_path, &applied.reposes)
+    }
 }
 
 /// The box around the collision a dropped `form_key` gets, in its model space: the base model's,
@@ -5331,7 +5428,7 @@ fn item_collision_box(shared: &WorkerShared, form_key: &str) -> Result<Collision
 
 /// `foo.glb` -> `{asset_root}/foo.col.json`, the sidecar carrying the ragdoll bodies.
 fn ragdoll_sidecar_path(asset_root: &str, path: &str) -> Option<String> {
-    let stem = path.strip_suffix(".glb")?;
+    let stem = file_of(path).strip_suffix(".glb")?;
     Some(format!("{asset_root}/{stem}.col.json"))
 }
 
@@ -7316,7 +7413,7 @@ pub(crate) mod real_install {
             .collect()
     }
 
-    fn installed_streamer() -> WorldStreamer {
+    pub(super) fn installed_streamer() -> WorldStreamer {
         let db_path = installed_database_path();
         let asset_root = resolve_asset_root(
             &AssetRootEnv::from_process(),
@@ -7340,7 +7437,7 @@ pub(crate) mod real_install {
         .expect("the streamer starts on the installed database")
     }
 
-    fn installed_db() -> DbClient {
+    pub(super) fn installed_db() -> DbClient {
         DbClient::new(&installed_database_path()).expect("the installed database opens")
     }
 
@@ -7374,6 +7471,7 @@ mod tests {
     use super::placeholders::Effective;
     use super::world_edits::AddedObject;
     use super::*;
+    use crate::assets::types::model_repose::variant_path;
     use crate::leveled_items::{LeveledLists, resolve};
     use crate::random::SplitMix64;
     use crate::sim::pipboy::character::STARTING_LEVEL;
@@ -8518,5 +8616,361 @@ mod tests {
     fn placements_demand_without_placements_is_no_demand() {
         let view = DemandView::default();
         assert_eq!(placements_demand(&view, 1.0, std::iter::empty()), NO_DEMAND);
+    }
+
+    struct ReposedModel {
+        root: tempfile::TempDir,
+    }
+
+    impl ReposedModel {
+        const FILE: &'static str = "meshes/x.glb";
+
+        fn new() -> Self {
+            let root = tempfile::tempdir().unwrap();
+            std::fs::create_dir_all(root.path().join("meshes")).unwrap();
+            std::fs::write(
+                root.path().join(Self::FILE),
+                r#"{"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],"nodes":[
+                    {"name":"Root","children":[1,3]},
+                    {"name":"CSight","children":[2]},
+                    {"name":"Post","mesh":0},
+                    {"name":"Body","mesh":0}],
+                    "meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],
+                    "buffers":[{"byteLength":36,"uri":"data:application/octet-stream;base64,AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAA"}],
+                    "bufferViews":[{"buffer":0,"byteLength":36}],
+                    "accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]}]}"#,
+            )
+            .unwrap();
+            std::fs::write(
+                root.path().join("meshes/x.col.json"),
+                r#"{"shapes":[
+                    {"type":"sphere","radius":1.0,"center":[0,0,-4],"node":"Post"},
+                    {"type":"sphere","radius":1.0,"center":[0,0,0],"node":"Body"},
+                    {"type":"sphere","radius":1.0,"center":[1,2,3]}]}"#,
+            )
+            .unwrap();
+            Self { root }
+        }
+
+        fn shapes(&self, path: &str) -> Vec<String> {
+            let root = self.root.path().to_str().unwrap();
+            load_collider_sidecar(root, path, &PlayerCollisionLayers::all_solid())
+                .unwrap()
+                .shapes
+                .iter()
+                .map(|part| format!("{:?}", part.shape))
+                .collect()
+        }
+    }
+
+    fn sight_repose(node: &str) -> Vec<NodeRepose> {
+        vec![NodeRepose {
+            node: node.to_owned(),
+            delta: Mat4::from_translation(Vec3::new(0.0, 0.0, 2.5)),
+        }]
+    }
+
+    #[test]
+    fn a_path_without_reposes_loads_its_sidecar_shapes_as_the_file_has_them() {
+        let model = ReposedModel::new();
+        let root = model.root.path().to_str().unwrap();
+        let direct = load_sidecar_file(
+            &format!("{root}/meshes/x.col.json"),
+            &PlayerCollisionLayers::all_solid(),
+        )
+        .unwrap();
+        let direct: Vec<String> = direct
+            .shapes
+            .iter()
+            .map(|part| format!("{:?}", part.shape))
+            .collect();
+
+        assert_eq!(model.shapes(ReposedModel::FILE), direct);
+    }
+
+    #[test]
+    fn a_reposed_path_moves_the_shapes_under_the_node_and_no_other_shape() {
+        let model = ReposedModel::new();
+        let plain = model.shapes(ReposedModel::FILE);
+
+        let reposed = model.shapes(&variant_path(ReposedModel::FILE, &sight_repose("CSight")));
+
+        assert_eq!(reposed.len(), plain.len());
+        assert_ne!(reposed[0], plain[0]);
+        assert!(reposed[0].contains("-1.5"), "{}", reposed[0]);
+        assert_eq!(reposed[1], plain[1]);
+        assert_eq!(reposed[2], plain[2]);
+    }
+
+    fn node_positions(model: &ReposedModel, reposes: Vec<NodeRepose>) -> Vec<Vec<[f32; 3]>> {
+        let root = model.root.path().to_str().unwrap();
+        let path = variant_path(ReposedModel::FILE, &reposes);
+        let LoadedModel::Static(meshes) =
+            load_posed_model(root, ReposedModel::FILE, &path, reposes, false)
+                .unwrap()
+                .model
+        else {
+            unreachable!("the test model has no skeleton")
+        };
+        meshes
+            .iter()
+            .map(|mesh| mesh.vertices.iter().map(|vertex| vertex.position).collect())
+            .collect()
+    }
+
+    #[test]
+    fn a_reposed_model_moves_the_mesh_under_the_node_and_no_other_mesh() {
+        let model = ReposedModel::new();
+        let plain = node_positions(&model, vec![]);
+
+        let reposed = node_positions(&model, sight_repose("CSight"));
+
+        assert_eq!(reposed.len(), plain.len());
+        assert_ne!(reposed[0], plain[0]);
+        assert_eq!(reposed[1], plain[1]);
+    }
+
+    #[test]
+    fn a_repose_of_a_node_the_model_lacks_leaves_mesh_and_shapes_both_where_they_were() {
+        let model = ReposedModel::new();
+        let path = variant_path(ReposedModel::FILE, &sight_repose("CGone"));
+
+        assert_eq!(
+            node_positions(&model, sight_repose("CGone")),
+            node_positions(&model, vec![])
+        );
+        assert_eq!(model.shapes(&path), model.shapes(ReposedModel::FILE));
+    }
+
+    #[test]
+    fn an_unreadable_model_takes_no_repose() {
+        let applied = applied_reposes("no/such/root", "meshes/x.glb", sight_repose("CSight"));
+
+        assert_eq!(applied.reposes, Vec::<NodeRepose>::new());
+        assert_eq!(applied.shape_deltas, HashMap::new());
+    }
+
+    #[test]
+    fn a_reposed_path_has_the_sidecar_path_of_its_file() {
+        let reposed = variant_path(ReposedModel::FILE, &sight_repose("CSight"));
+
+        assert_eq!(
+            ragdoll_sidecar_path("root", &reposed),
+            Some("root/meshes/x.col.json".to_owned())
+        );
+        assert_eq!(
+            ragdoll_sidecar_path("root", &reposed),
+            ragdoll_sidecar_path("root", ReposedModel::FILE)
+        );
+    }
+    #[test]
+    fn a_repose_of_a_node_the_model_lacks_leaves_every_shape_where_it_was() {
+        let model = ReposedModel::new();
+        let plain = model.shapes(ReposedModel::FILE);
+
+        let reposed = model.shapes(&variant_path(ReposedModel::FILE, &sight_repose("CGone")));
+
+        assert_eq!(reposed, plain);
+    }
+
+    /// Where the sights of the placed Hunting Rifle `1D2C50` stand in Bethesda world units, from
+    /// the assembly and the REFR matrix the streamer uses.
+    #[test]
+    #[ignore = "needs a converted installation: set OPENFO4_INSTALL_DIR"]
+    #[allow(
+        clippy::unreadable_literal,
+        clippy::excessive_precision,
+        reason = "the reference poses are copied verbatim from the database"
+    )]
+    fn the_placed_hunting_rifle_shows_its_sights_in_bethesda_world_units() {
+        use crate::assets::db::test_support::installed_database_path;
+        use crate::assets::types::model_repose::adjustments_by_name;
+        use crate::assets::types::weapon_assembly::assemble;
+        use crate::assets::types::weapon_model::read_connect_info;
+        use crate::assets::{AssetRootEnv, resolve_asset_root};
+
+        let db = DbClient::new(&installed_database_path()).unwrap();
+        let root = resolve_asset_root(
+            &AssetRootEnv::from_process(),
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")),
+        )
+        .unwrap();
+        let weapon = db.get_weapon_model("04F46A:Fallout4.esm").unwrap().unwrap();
+        let mods: HashMap<String, ModRow> = db
+            .get_mod_models(&weapon.default_mods)
+            .unwrap()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|row| (row.form_key, row.row))
+            .collect();
+        let base_model = weapon.model_path.as_deref().unwrap();
+        let assembly = assemble(
+            base_model,
+            Arc::new(read_connect_info(&root, base_model).unwrap()),
+            &weapon.default_mods,
+            |key| mods.get(key).cloned(),
+            |path| read_connect_info(&root, path).ok().map(Arc::new),
+        );
+
+        let refs = [
+            (
+                "1D2C50:Fallout4.esm",
+                [-94129.5234375, 11610.43359375, 6065.98974609375],
+                [1.9569785594940186, 0.4081871509552002, 4.9825639724731445],
+            ),
+            (
+                "14BFE5:Fallout4.esm",
+                [5494.80712890625, 1102.7833251953125, 7050.7685546875],
+                [-1.5703288316726685, -1.147631049156189, 4.712162971496582],
+            ),
+        ];
+        for (ref_key, position, rotation) in refs {
+            let mut object = PlacedObject::runtime(
+                ref_key.to_owned(),
+                "04F46A:Fallout4.esm".to_owned(),
+                position,
+                0.0,
+                1,
+            );
+            object.rotation_x = rotation[0];
+            object.rotation_y = rotation[1];
+            object.rotation_z = rotation[2];
+            let world = refr_world(&object);
+            let at = |weapon_space: Mat4| {
+                bethesda_space::position_from_engine(
+                    world.transform_point3(weapon_space.transform_point3(Vec3::ZERO)),
+                )
+            };
+            let point = |name: &str| {
+                assembly
+                    .parts()
+                    .find_map(|part| {
+                        part.connect
+                            .parents
+                            .iter()
+                            .find(|point| point.name.eq_ignore_ascii_case(name))
+                            .map(|point| part.part_to_weapon * point.node_world * point.local)
+                    })
+                    .unwrap_or_else(|| panic!("no point {name}"))
+            };
+            let front_sight = assembly
+                .mods
+                .iter()
+                .flat_map(|part| &part.moved_nodes)
+                .find(|node| node.name == "CFrontSight")
+                .unwrap()
+                .node_to_weapon;
+            let (receiver, rear_sight, muzzle) =
+                (Mat4::IDENTITY, point("P-Scope"), point("P-Muzzle"));
+
+            let direction = (at(muzzle) - at(receiver)).normalize();
+            println!("{ref_key} front sight (CFrontSight) {}", at(front_sight));
+            println!("{ref_key} muzzle (P-Muzzle) {}", at(muzzle));
+            println!("{ref_key} rear sight (P-Scope) {}", at(rear_sight));
+            println!("{ref_key} receiver origin {}", at(receiver));
+            println!("{ref_key} barrel direction receiver->muzzle {direction}");
+            assert!((direction.length() - 1.0).abs() < 1e-5);
+
+            for part in assembly
+                .mods
+                .iter()
+                .filter(|part| !part.moved_nodes.is_empty())
+            {
+                let file = crate::assets::types::glb_key::glb_key(&part.model_path);
+                let stem = file.strip_suffix(".glb").unwrap();
+                let Some(sidecar) = crate::sim::collision::load_sidecar_file(
+                    &format!("{}/{stem}.col.json", root.to_str().unwrap()),
+                    &PlayerCollisionLayers::all_solid(),
+                ) else {
+                    continue;
+                };
+                let document = gltf::Gltf::open(root.join(&file)).unwrap().document;
+                let reposes = part.reposes();
+                let deltas = adjustments_by_name(&document, &reposes).unwrap();
+                let moved = crate::sim::collision_repose::repose_shapes(&sidecar.shapes, &deltas);
+                for (plain, moved) in sidecar.shapes.iter().zip(&moved) {
+                    for (label, shape) in [("plain", plain), ("reposed", moved)] {
+                        let crate::sim::collision::ColShape::Convex {
+                            center,
+                            rotation,
+                            vertices,
+                            ..
+                        } = &shape.shape
+                        else {
+                            continue;
+                        };
+                        let corners: Vec<Vec3> = vertices
+                            .iter()
+                            .map(|vertex| {
+                                bethesda_space::position_from_engine(
+                                    world.transform_point3(
+                                        part.part_to_weapon
+                                            .transform_point3(*center + *rotation * *vertex),
+                                    ),
+                                )
+                            })
+                            .collect();
+                        let min = corners.iter().copied().reduce(Vec3::min).unwrap();
+                        let max = corners.iter().copied().reduce(Vec3::max).unwrap();
+                        println!(
+                            "{ref_key} {label} shape of node {:?}: world {min} .. {max}",
+                            shape.node
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// The parts of a placed weapon, taken through the streamer's own assembly and loaders, draw
+    /// and collide as the plain files do: a repose never empties a part.
+    #[test]
+    #[ignore = "needs a converted installation: set OPENFO4_INSTALL_DIR"]
+    fn every_part_of_the_placed_hunting_rifle_draws_and_collides_as_its_plain_file_does() {
+        let streamer = real_install::installed_streamer();
+        let shared = &streamer.worker_shared;
+        let info = shared
+            .base_object_lookup
+            .get("04F46A:Fallout4.esm")
+            .expect("the Hunting Rifle is a base object");
+        let weapon = info.weapon.as_ref().expect("the Hunting Rifle is a weapon");
+        let placed = shared
+            .weapons
+            .placed(weapon, &info.model_path, &shared.collision_manifest);
+        assert_eq!(placed.skip, None);
+
+        for part in &placed.parts {
+            let plain_path = file_of(&part.mesh_path);
+            let (posed, plain) = (
+                parse_glb_submeshes(shared, &part.mesh_path),
+                parse_glb_submeshes(shared, plain_path),
+            );
+            let (posed_shapes, plain_shapes) = (
+                load_collision_shapes(shared, &part.mesh_path),
+                load_collision_shapes(shared, plain_path),
+            );
+            println!(
+                "{plain_path}: draw {} collision {} | submeshes {} / {} | shapes {} / {}",
+                part.draw,
+                part.collision.is_some(),
+                posed.len(),
+                plain.len(),
+                posed_shapes.len(),
+                plain_shapes.len()
+            );
+            assert_eq!(posed.len(), plain.len(), "{plain_path}: meshes");
+            assert_eq!(posed.has_content(), plain.has_content(), "{plain_path}");
+            assert_eq!(
+                posed_shapes.len(),
+                plain_shapes.len(),
+                "{plain_path}: shapes"
+            );
+            if part.draw {
+                assert!(posed.has_content(), "{plain_path} draws nothing");
+            }
+            if part.collision.is_some() {
+                assert!(!posed_shapes.is_empty(), "{plain_path} has no collider");
+            }
+        }
     }
 }

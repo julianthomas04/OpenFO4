@@ -4,7 +4,14 @@ namespace AssetConverter.Havok
     /// One skeleton plus the clips bound to it. All paths are absolute: the Havok skeleton and clip sources live in staging,
     /// the outputs and the NIF-converted render skeleton live under the converted meshes folder.
     /// </summary>
-    public sealed record HavokSkeletonUnit(string Label, string SkeletonHkxPath, string AnimationsDir, string OutputDir, string RenderSkeletonPath);
+    /// <param name="BehaviorSourceDir">
+    /// The unit's folder in staging, which holds the Behaviors and Characters folders and the project file beside CharacterAssets; null
+    /// when the unit's behavior files cannot be told apart from those of other units.
+    /// </param>
+    /// <param name="BehaviorOutputDir">The matching folder under the converted meshes; set with <paramref name="BehaviorSourceDir"/>.</param>
+    public sealed record HavokSkeletonUnit(
+        string Label, string SkeletonHkxPath, string AnimationsDir, string OutputDir, string RenderSkeletonPath,
+        string? BehaviorSourceDir = null, string? BehaviorOutputDir = null);
 
     /// <summary>
     /// Finds the units to convert: every folder with CharacterAssets/skeleton.hkx, plus a small explicit table for creatures
@@ -17,6 +24,8 @@ namespace AssetConverter.Havok
         /// <summary>
         /// Turret clips sit in one Animations subfolder per variant, each next to its own skeleton (the clips' track counts equal
         /// the bone counts of these skeletons). ViciousDog ships no skeleton: its clips bind Dogmeat_Root, the Dogmeat skeleton.
+        /// The overrides convert no behavior files: the turret variants share one Behaviors folder across three skeletons, and ViciousDog
+        /// has none of its own.
         /// </summary>
         private static readonly IReadOnlyList<Override> Overrides = new[]
         {
@@ -54,7 +63,8 @@ namespace AssetConverter.Havok
                 string outputAssets = Path.Combine(actorsOutput, relative, HavokCreatureConverter.AssetsFolder);
                 units.Add(new HavokSkeletonUnit(
                     relative.Replace('\\', '/'), skeleton, Path.Combine(unitDir, HavokCreatureConverter.AnimationsFolder),
-                    outputAssets, Path.Combine(outputAssets, HavokCreatureConverter.RenderSkeletonName)));
+                    outputAssets, Path.Combine(outputAssets, HavokCreatureConverter.RenderSkeletonName),
+                    unitDir, Path.Combine(actorsOutput, relative)));
             }
 
             foreach (var entry in Overrides)

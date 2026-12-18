@@ -10,7 +10,8 @@ use thiserror::Error;
 
 use super::gltf_import::{AnimationAsset, ImportError};
 use super::pose::{PoseError, local_to_model};
-use super::skeleton::Skeleton;
+use super::pose_ops::AdditiveMode;
+use super::skeleton::{Skeleton, SkeletonError};
 use crate::assets::layout::MESHES_DIR;
 
 pub const ANIM_INDEX_FILE: &str = "skeleton.anims.json";
@@ -30,6 +31,11 @@ pub enum AnimIndexError {
     Malformed {
         path: String,
         source: serde_json::Error,
+    },
+    #[error("animation index '{path}': {source}")]
+    BlendHints {
+        path: String,
+        source: BlendHintMismatch,
     },
 }
 
@@ -66,6 +72,8 @@ pub enum SkeletonLoadError {
     File(#[from] AnimationFileError),
     #[error("skeleton '{0}' has no joints")]
     Empty(String),
+    #[error("rig of clip pack '{path}' does not fit the skeleton: {source}")]
+    Rig { path: String, source: SkeletonError },
 }
 
 /// One clip pack as listed by the converter's index: the clip names are known
@@ -74,6 +82,72 @@ pub enum SkeletonLoadError {
 pub struct ClipPackEntry {
     pub file: String,
     pub clips: Vec<String>,
+    /// The clips of `clips` that store deltas to add onto another pose. An index written before
+    /// the converter listed them has none.
+    #[serde(default, rename = "additiveClips")]
+    pub additive_clips: Vec<String>,
+    /// The Havok blend hint of each clip of `clips`, in the same order. Older indexes have none.
+    #[serde(default, rename = "clipBlendHints")]
+    pub clip_blend_hints: Option<Vec<ClipBlendHint>>,
+}
+
+/// How a clip combines with the pose below it: the blend hint of its Havok animation binding.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum ClipBlendHint {
+    Normal,
+    /// `ADDITIVE`: deltas in the joint's own frame.
+    Additive,
+    /// `ADDITIVE_DEPRECATED`: deltas in the parent's frame.
+    AdditiveDeprecated,
+}
+
+/// A pack whose blend hints do not pair up with its clips.
+#[derive(Debug, Error, PartialEq, Eq)]
+#[error("pack '{pack}' has {hints} blend hints for {clips} clips")]
+pub struct BlendHintMismatch {
+    pub pack: String,
+    pub hints: usize,
+    pub clips: usize,
+}
+
+impl ClipPackEntry {
+    /// Blend hints, when present, must name every clip.
+    pub fn check_blend_hints(&self) -> Result<(), BlendHintMismatch> {
+        match &self.clip_blend_hints {
+            Some(hints) if hints.len() != self.clips.len() => Err(BlendHintMismatch {
+                pack: self.file.clone(),
+                hints: hints.len(),
+                clips: self.clips.len(),
+            }),
+            _ => Ok(()),
+        }
+    }
+
+    /// Each additive clip of the pack with the order its deltas apply in. Without blend hints the
+    /// clips of `additiveClips` count as deprecated-style additive, the convention used so far.
+    pub fn additive_modes(&self) -> Result<Vec<(&str, AdditiveMode)>, BlendHintMismatch> {
+        self.check_blend_hints()?;
+        Ok(match &self.clip_blend_hints {
+            Some(hints) => self
+                .clips
+                .iter()
+                .zip(hints)
+                .filter_map(|(clip, hint)| match hint {
+                    ClipBlendHint::Normal => None,
+                    ClipBlendHint::Additive => Some((clip.as_str(), AdditiveMode::Local)),
+                    ClipBlendHint::AdditiveDeprecated => {
+                        Some((clip.as_str(), AdditiveMode::Parent))
+                    }
+                })
+                .collect(),
+            None => self
+                .additive_clips
+                .iter()
+                .map(|clip| (clip.as_str(), AdditiveMode::Parent))
+                .collect(),
+        })
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -110,6 +184,21 @@ impl CharacterAssets {
     pub fn load_skeleton(&self) -> Result<Skeleton, SkeletonLoadError> {
         load_skeleton(&self.skeleton_path)
     }
+
+    /// The skeleton plus the bones of the rig the clips are authored on that it lacks, e.g. the
+    /// weapon bones the converted render skeleton does not carry. The packs of a folder share
+    /// one rig, so the first pack gives it.
+    pub fn load_rig_skeleton(&self) -> Result<Skeleton, SkeletonLoadError> {
+        let skeleton = self.load_skeleton()?;
+        let Some(pack) = self.packs.first() else {
+            return Ok(skeleton);
+        };
+        let path = format!("{}/{}", self.dir, pack.file);
+        let rig = load_skeleton_only(&path)?;
+        skeleton
+            .extended_with(&rig)
+            .map_err(|source| SkeletonLoadError::Rig { path, source })
+    }
 }
 
 fn read_index(path: &str) -> Result<AnimIndex, AnimIndexError> {
@@ -122,10 +211,19 @@ fn read_index(path: &str) -> Result<AnimIndex, AnimIndexError> {
             source,
         },
     })?;
-    serde_json::from_str(&text).map_err(|source| AnimIndexError::Malformed {
-        path: path.to_owned(),
-        source,
-    })
+    let index: AnimIndex =
+        serde_json::from_str(&text).map_err(|source| AnimIndexError::Malformed {
+            path: path.to_owned(),
+            source,
+        })?;
+    for pack in &index.packs {
+        pack.check_blend_hints()
+            .map_err(|source| AnimIndexError::BlendHints {
+                path: path.to_owned(),
+                source,
+            })?;
+    }
+    Ok(index)
 }
 
 /// Resolves the index's `skeleton` against the index folder (both relative to
@@ -175,6 +273,18 @@ pub fn load_animation_file(path: &str) -> Result<AnimationAsset, AnimationFileEr
         });
     }
     AnimationAsset::load(path).map_err(|source| AnimationFileError::Import {
+        path: path.to_owned(),
+        source,
+    })
+}
+
+fn load_skeleton_only(path: &str) -> Result<Skeleton, AnimationFileError> {
+    if !Path::new(path).is_file() {
+        return Err(AnimationFileError::Missing {
+            path: path.to_owned(),
+        });
+    }
+    AnimationAsset::load_skeleton_only(path).map_err(|source| AnimationFileError::Import {
         path: path.to_owned(),
         source,
     })
@@ -280,6 +390,58 @@ mod tests {
         ));
     }
 
+    fn open_index(text: &str) -> Result<CharacterAssets, CharacterAssetsError> {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("meshes/Unit");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(ANIM_INDEX_FILE), text).unwrap();
+        CharacterAssets::open(root.path().to_str().unwrap(), "meshes/Unit")
+    }
+
+    #[test]
+    fn blend_hints_are_read_per_clip() {
+        let assets = open_index(
+            r#"{"skeleton":"rig.glb","packs":[{"file":"P.glb","clips":["A","B"],
+                "clipBlendHints":["normal","additive"]}]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            assets.packs[0].clip_blend_hints,
+            Some(vec![ClipBlendHint::Normal, ClipBlendHint::Additive])
+        );
+        assert_eq!(
+            assets.packs[0].additive_modes(),
+            Ok(vec![("B", AdditiveMode::Local)])
+        );
+    }
+
+    #[test]
+    fn an_index_without_blend_hints_still_loads() {
+        let assets =
+            open_index(r#"{"skeleton":"rig.glb","packs":[{"file":"P.glb","clips":["A"]}]}"#)
+                .unwrap();
+        assert_eq!(assets.packs[0].clip_blend_hints, None);
+    }
+
+    #[test]
+    fn blend_hints_that_do_not_match_the_clips_are_a_load_error() {
+        let result = open_index(
+            r#"{"skeleton":"rig.glb","packs":[{"file":"P.glb","clips":["A","B"],
+                "clipBlendHints":["normal"]}]}"#,
+        );
+        assert!(matches!(
+            result,
+            Err(CharacterAssetsError::Index(AnimIndexError::BlendHints {
+                source: BlendHintMismatch {
+                    hints: 1,
+                    clips: 2,
+                    ..
+                },
+                ..
+            }))
+        ));
+    }
+
     #[test]
     fn a_malformed_index_is_reported() {
         let root = tempfile::tempdir().unwrap();
@@ -309,6 +471,88 @@ mod tests {
         assert_eq!(assets.skeleton_path, format!("{root}/meshes/Unit/rig.glb"));
         assert!(matches!(
             assets.load_skeleton(),
+            Err(SkeletonLoadError::File(AnimationFileError::Missing { .. }))
+        ));
+    }
+
+    /// A character folder with a skeleton of `skeleton_nodes` and, when `rig_nodes` is given, one
+    /// clip pack whose rig is `rig_nodes` (glTF node lists as JSON).
+    fn rig_folder(
+        skeleton_nodes: &str,
+        rig_nodes: Option<&str>,
+    ) -> (tempfile::TempDir, CharacterAssets) {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("meshes/Unit");
+        std::fs::create_dir_all(&dir).unwrap();
+        let glb = |nodes: &str| {
+            glb_container(
+                &format!(
+                    r#"{{"asset":{{"version":"2.0"}},"scene":0,"scenes":[{{"nodes":[0]}}],"nodes":[{nodes}]}}"#
+                ),
+                &[],
+            )
+        };
+        std::fs::write(dir.join("rig.glb"), glb(skeleton_nodes)).unwrap();
+        let packs = match rig_nodes {
+            Some(nodes) => {
+                std::fs::write(dir.join("Pack.glb"), glb(nodes)).unwrap();
+                r#"[{"file":"Pack.glb","clips":[]}]"#
+            }
+            None => "[]",
+        };
+        std::fs::write(
+            dir.join(ANIM_INDEX_FILE),
+            format!(r#"{{"skeleton":"rig.glb","packs":{packs}}}"#),
+        )
+        .unwrap();
+        let assets = CharacterAssets::open(root.path().to_str().unwrap(), "meshes/Unit").unwrap();
+        (root, assets)
+    }
+
+    const BODY_NODES: &str = r#"{"name":"Root","children":[1]},{"name":"Hand"}"#;
+
+    #[test]
+    fn the_rig_skeleton_adds_the_bones_of_the_first_packs_rig_below_their_parents() {
+        let (_root, assets) = rig_folder(
+            BODY_NODES,
+            Some(
+                r#"{"name":"Root","children":[1]},{"name":"Hand","children":[2]},{"name":"WEAPON"}"#,
+            ),
+        );
+        let skeleton = assets.load_rig_skeleton().unwrap();
+        assert_eq!(skeleton.len(), 3);
+        assert_eq!(skeleton.index_of("Hand"), Some(1), "existing indices stay");
+        assert_eq!(skeleton.index_of("WEAPON"), Some(2));
+        assert_eq!(skeleton.parents()[2], Some(1));
+    }
+
+    #[test]
+    fn without_clip_packs_the_rig_skeleton_is_the_skeleton() {
+        let (_root, assets) = rig_folder(BODY_NODES, None);
+        let skeleton = assets.load_rig_skeleton().unwrap();
+        assert_eq!(skeleton.len(), assets.load_skeleton().unwrap().len());
+        assert_eq!(skeleton.index_of("WEAPON"), None);
+    }
+
+    #[test]
+    fn a_rig_bone_whose_parent_is_unknown_is_reported_with_the_pack() {
+        let (_root, assets) = rig_folder(
+            BODY_NODES,
+            Some(r#"{"name":"Elsewhere","children":[1]},{"name":"WEAPON"}"#),
+        );
+        let Err(SkeletonLoadError::Rig { path, source }) = assets.load_rig_skeleton() else {
+            panic!("the rig does not fit the skeleton");
+        };
+        assert!(path.ends_with("Pack.glb"), "{path}");
+        assert!(matches!(source, SkeletonError::UnplacedBone { name } if name == "Elsewhere"));
+    }
+
+    #[test]
+    fn a_missing_first_pack_file_is_reported() {
+        let (root, assets) = rig_folder(BODY_NODES, Some(BODY_NODES));
+        std::fs::remove_file(root.path().join("meshes/Unit/Pack.glb")).unwrap();
+        assert!(matches!(
+            assets.load_rig_skeleton(),
             Err(SkeletonLoadError::File(AnimationFileError::Missing { .. }))
         ));
     }

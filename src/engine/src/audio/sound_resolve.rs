@@ -186,6 +186,25 @@ pub fn resolve_layers(
     missing_files: &HashSet<String>,
     rng: &mut dyn RandomSource,
 ) -> Result<Vec<LayerPlay>, LayersError> {
+    resolve_layers_placed(
+        sounds,
+        ctx,
+        key,
+        missing_files,
+        SourcePlacement::Speakers,
+        rng,
+    )
+}
+
+/// `resolve_layers` for sources with the stated placement.
+pub fn resolve_layers_placed(
+    sounds: &SoundCatalog,
+    ctx: &dyn ConditionContext,
+    key: &str,
+    missing_files: &HashSet<String>,
+    placement: SourcePlacement,
+    rng: &mut dyn RandomSource,
+) -> Result<Vec<LayerPlay>, LayersError> {
     let mut layers = Vec::new();
     collect_layers(
         sounds,
@@ -193,6 +212,7 @@ pub fn resolve_layers(
         key,
         &mut Vec::new(),
         missing_files,
+        placement,
         rng,
         &mut layers,
     )?;
@@ -205,6 +225,7 @@ fn collect_layers(
     key: &str,
     path: &mut Vec<String>,
     missing_files: &HashSet<String>,
+    placement: SourcePlacement,
     rng: &mut dyn RandomSource,
     layers: &mut Vec<LayerPlay>,
 ) -> Result<(), LayersError> {
@@ -219,13 +240,28 @@ fn collect_layers(
         COMPOUND_DESCRIPTOR => {
             path.push(key.to_string());
             for child in &descriptor.children {
-                collect_layers(sounds, ctx, child, path, missing_files, rng, layers)?;
+                collect_layers(
+                    sounds,
+                    ctx,
+                    child,
+                    path,
+                    missing_files,
+                    placement,
+                    rng,
+                    layers,
+                )?;
             }
             path.pop();
             Ok(())
         }
         STANDARD_DESCRIPTOR_TYPE => {
-            layers.extend(one_shot_layer(sounds, descriptor, missing_files, rng)?);
+            layers.extend(one_shot_layer_placed(
+                sounds,
+                descriptor,
+                missing_files,
+                placement,
+                rng,
+            )?);
             Ok(())
         }
         descriptor_type => Err(SoundError::UnsupportedDescriptor {

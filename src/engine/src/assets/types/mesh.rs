@@ -9,6 +9,7 @@ use crate::assets::types::effect_material::{EffectMaterial, RefractionMaterial};
 use crate::assets::types::model_extras::{
     ExtrasError, ModelExtras, effect_material, has_hidden_mesh, hidden_nodes, refraction_material,
 };
+use crate::assets::types::model_repose::{NodeRepose, adjustments_by_node};
 use crate::assets::types::skinned_mesh::RestPose;
 use crate::rendering::vertex::Vertex;
 
@@ -70,6 +71,9 @@ struct Collector<'a> {
     /// Culled nodes (see `model_extras::hidden_nodes`): their meshes are not
     /// drawable, but emitter source geometry is still collected.
     hidden_nodes: &'a [bool],
+    /// Per node index, the model-space matrix applied to its baked vertices; empty when no node
+    /// is reposed.
+    adjustments: &'a [Option<Mat4>],
 }
 
 impl Collector<'_> {
@@ -96,9 +100,33 @@ impl Collector<'_> {
         if self.hidden_nodes[node.index()] {
             return;
         }
+        let adjustment = self.adjustments.get(node.index()).copied().flatten();
         match node.skin() {
-            Some(skin) => self.collect_skinned_primitives(node, &mesh, &skin, transform),
-            None => CpuMesh::collect_primitives(&mesh, self.buffers, transform, &mut self.meshes),
+            Some(skin) => {
+                if adjustment.is_some() {
+                    crate::utils::warn_once(
+                        &format!(
+                            "repose-skinned:{}:{}",
+                            self.source,
+                            node.name().unwrap_or("")
+                        ),
+                        || {
+                            format!(
+                                "{}: skinned mesh node {:?} cannot be reposed; it stays where the file keeps it",
+                                self.source,
+                                node.name().unwrap_or("")
+                            )
+                        },
+                    );
+                }
+                self.collect_skinned_primitives(node, &mesh, &skin, transform);
+            }
+            None => CpuMesh::collect_primitives(
+                &mesh,
+                self.buffers,
+                adjustment.map_or(transform, |adjustment| adjustment * transform),
+                &mut self.meshes,
+            ),
         }
     }
 
@@ -246,7 +274,8 @@ impl CpuMesh {
         source: &str,
     ) -> anyhow::Result<Vec<Self>> {
         let hidden = hidden_nodes(document);
-        let (meshes, _) = Self::collect_all(document, buffers, source, &HashSet::new(), &hidden);
+        let (meshes, _) =
+            Self::collect_all(document, buffers, source, &HashSet::new(), &hidden, &[]);
         if meshes.is_empty() && !has_hidden_mesh(document, &hidden) {
             anyhow::bail!("file has no meshes");
         }
@@ -263,10 +292,29 @@ impl CpuMesh {
             .map_err(|error| anyhow::anyhow!("{path}: {error}"))
     }
 
+    /// The model of the file with the subtrees of the named nodes posed by `reposes`.
+    pub fn load_model_reposed(path: &str, reposes: &[NodeRepose]) -> anyhow::Result<LoadedModel> {
+        let gltf = gltf::Gltf::open(path)?;
+        let base = std::path::Path::new(path).parent();
+        let buffers = gltf::import_buffers(&gltf.document, base, gltf.blob)?;
+        let adjustments = adjustments_by_node(&gltf.document, reposes)?;
+        Self::model_from_document_adjusted(&gltf.document, &buffers, path, &adjustments)
+            .map_err(|error| anyhow::anyhow!("{path}: {error}"))
+    }
+
     pub fn model_from_document(
         document: &gltf::Document,
         buffers: &[gltf::buffer::Data],
         source: &str,
+    ) -> anyhow::Result<LoadedModel> {
+        Self::model_from_document_adjusted(document, buffers, source, &[])
+    }
+
+    fn model_from_document_adjusted(
+        document: &gltf::Document,
+        buffers: &[gltf::buffer::Data],
+        source: &str,
+        adjustments: &[Option<Mat4>],
     ) -> anyhow::Result<LoadedModel> {
         let extras = ModelExtras::from_document(document);
         for rejected in &extras.rejected {
@@ -286,6 +334,7 @@ impl CpuMesh {
             source,
             &extras.emitter_mesh_nodes(),
             &extras.hidden_nodes,
+            adjustments,
         );
         if meshes.is_empty()
             && emitter_meshes.is_empty()
@@ -307,6 +356,7 @@ impl CpuMesh {
         source: &str,
         emitter_nodes: &HashSet<String>,
         hidden_nodes: &[bool],
+        adjustments: &[Option<Mat4>],
     ) -> (Vec<Self>, HashMap<String, Vec<Self>>) {
         let mut collector = Collector {
             document,
@@ -317,6 +367,7 @@ impl CpuMesh {
             emitter_nodes,
             emitter_meshes: HashMap::new(),
             hidden_nodes,
+            adjustments,
         };
 
         for scene in document.scenes() {
@@ -543,6 +594,44 @@ mod tests {
         assert_eq!(meshes.len(), 1);
         assert!(close(meshes[0].vertices[0].position, [1.0, 2.0, 3.0]));
         assert!(close(meshes[0].vertices[1].position, [2.0, 2.0, 3.0]));
+    }
+
+    fn load_reposed(doc: &Value, reposes: &[NodeRepose]) -> Vec<CpuMesh> {
+        let gltf = gltf::Gltf::from_slice(&glb(doc, &positions_bin())).unwrap();
+        let buffers = gltf::import_buffers(&gltf.document, None, gltf.blob).unwrap();
+        let adjustments = adjustments_by_node(&gltf.document, reposes).unwrap();
+        CpuMesh::model_from_document_adjusted(&gltf.document, &buffers, "test.glb", &adjustments)
+            .unwrap()
+            .meshes
+    }
+
+    #[test]
+    fn a_reposed_subtree_moves_and_every_other_mesh_keeps_its_exact_vertices() {
+        let nodes = json!([
+            {"children": [1, 3], "translation": [10, 0, 0]},
+            {"name": "CSight", "children": [2], "translation": [0, 0, -4]},
+            {"mesh": 0, "translation": [0, 1, 0]},
+            {"name": "Body", "mesh": 0}
+        ]);
+        let doc = triangle_doc(nodes, json!([0]), &json!({}));
+        let delta = Mat4::from_translation(Vec3::new(0.0, 0.0, 2.5));
+
+        let before = load_reposed(&doc, &[]);
+        let after = load_reposed(
+            &doc,
+            &[NodeRepose {
+                node: "CSight".to_owned(),
+                delta,
+            }],
+        );
+
+        assert_eq!(after.len(), before.len());
+        assert!(close(before[0].vertices[0].position, [10.0, 1.0, -4.0]));
+        assert!(close(after[0].vertices[0].position, [10.0, 1.0, -1.5]));
+        let positions = |mesh: &CpuMesh| -> Vec<[f32; 3]> {
+            mesh.vertices.iter().map(|vertex| vertex.position).collect()
+        };
+        assert_eq!(positions(&after[1]), positions(&before[1]));
     }
 
     #[test]

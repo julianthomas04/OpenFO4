@@ -13,9 +13,9 @@ use super::{
     InteriorLightingCatalog, InteriorOption, MaterialBuoyancy, PlayerMovement, ResolvedTarget,
     State, WorldspaceOption, material_buoyancy_table,
     walk_in::{EntranceDistances, WalkInTriggers},
-    world_streamer,
 };
 use crate::assets::db::DbClient;
+use crate::assets::db::movement_types::MovementType;
 use crate::assets::db::quests::QuestCatalog;
 use crate::assets::db::story_manager::StoryManagerTree;
 use crate::assets::db::teleports::TeleportRecord;
@@ -191,31 +191,48 @@ impl StartupDbReads {
         }
     }
 
-    /// Player ground speeds come from the `Player_Default_MT` MOVT record (Beth u/s in the DB ->
-    /// engine u/s via SCALE). A missing row or pre-movt-extraction DB falls back to the same
-    /// vanilla values baked into Default.
+    /// Player ground speeds come from the MOVT records (Beth u/s in the DB -> engine u/s via
+    /// SCALE): every record by its name, for the movement types the player's graph tags, and
+    /// `Player_Default_MT` and `NPC_Sneaking` for a player without a tag, and the jump height of
+    /// `fJumpHeightMin`. Each record is read on its own: a record that is missing or unreadable,
+    /// or a pre-movt-extraction DB, leaves what it would have set at the vanilla values baked into
+    /// Default.
     fn load_player_movement(db_path: &str) -> PlayerMovement {
-        let movement = DbClient::new(db_path)
-            .and_then(|db| db.get_movement_type("Player_Default_MT"))
-            .map_or_else(
-                |e| {
-                    tracing::warn!("Player_Default_MT speeds not loaded ({e}); using defaults");
-                    PlayerMovement::default()
-                },
-                |mt| PlayerMovement {
-                    walk_speed: mt.forward_walk * world_streamer::SCALE,
-                    run_speed: mt.forward_run * world_streamer::SCALE,
-                    sprint_speed: mt.forward_sprint * world_streamer::SCALE,
-                },
-            );
+        let db = match DbClient::new(db_path) {
+            Ok(db) => db,
+            Err(e) => {
+                tracing::warn!("player movement not loaded ({e}); using defaults");
+                return PlayerMovement::default();
+            }
+        };
+        let movement = match db.get_movement_types() {
+            Ok(records) => PlayerMovement::from_records(&readable_records(records)),
+            Err(e) => {
+                tracing::warn!("player movement records not loaded ({e}); using defaults");
+                PlayerMovement::default()
+            }
+        }
+        .with_jump_height_from(&db);
         tracing::info!(
-            "player movement: walk {:.2} u/s, run {:.2} u/s, sprint {:.2} u/s",
-            movement.walk_speed,
-            movement.run_speed,
-            movement.sprint_speed
+            "player movement: run {:.2} u/s standing, {:.2} u/s sneaking without a tag; {} movement types for tags; jump {:.2} u high",
+            movement.standing.run.forward,
+            movement.sneaking.run.forward,
+            movement.by_name.len(),
+            movement.jump_height
         );
         movement
     }
+}
+
+fn readable_records(records: Vec<anyhow::Result<MovementType>>) -> Vec<MovementType> {
+    records
+        .into_iter()
+        .filter_map(|record| {
+            record
+                .inspect_err(|e| tracing::warn!("movement record not loaded ({e})"))
+                .ok()
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -233,5 +250,96 @@ mod tests {
                 "{mode:?}"
             );
         }
+    }
+
+    #[test]
+    fn the_jump_height_of_the_database_reaches_the_player_movement() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("data.db");
+        crate::assets::db::test_support::database_file_with(
+            &path,
+            "INSERT INTO game_settings (form_key, editor_id, value_type, value_float)
+             VALUES ('1:T.esm', 'fJumpHeightMin', 'float', 60.0);",
+        );
+        let movement = StartupDbReads::load_player_movement(path.to_str().unwrap());
+        assert_eq!(movement.jump_height, 6.0);
+    }
+
+    #[test]
+    fn an_unreadable_record_is_left_out_and_the_others_stay() {
+        let speeds = crate::assets::db::movement_types::DirectionalSpeeds {
+            forward: 2.0,
+            back: 1.0,
+            left: 2.0,
+            right: 2.0,
+        };
+        let readable = |editor_id: &str| MovementType {
+            editor_id: editor_id.to_owned(),
+            name: editor_id.to_owned(),
+            walk: speeds,
+            run: speeds,
+            forward_sprint: 3.0,
+        };
+        let records = readable_records(vec![
+            Ok(readable("A_MT")),
+            Err(anyhow::anyhow!("broken")),
+            Ok(readable("B_MT")),
+        ]);
+        assert_eq!(records, [readable("A_MT"), readable("B_MT")]);
+    }
+
+    #[test]
+    #[ignore = "needs the converted database in the install"]
+    fn the_install_gives_the_baked_in_defaults_and_the_weapon_and_sneak_types_by_direction() {
+        let install = std::env::var("OPENFO4_INSTALL_DIR").expect("OPENFO4_INSTALL_DIR");
+        let path = format!("{install}/assets/data/data.db");
+        let db = DbClient::new(&path).expect("the install database");
+        let movement = PlayerMovement::from_records(&readable_records(
+            db.get_movement_types().expect("movement types"),
+        ));
+        let scaled = |beth_speed: f32| beth_speed * crate::bethesda_space::UNITS_TO_ENGINE;
+        let defaults = PlayerMovement::default();
+        let close = |a: f32, b: f32| (a - b).abs() < 0.01;
+        for (posture, record, default) in [
+            ("standing", movement.standing, defaults.standing),
+            ("sneaking", movement.sneaking, defaults.sneaking),
+        ] {
+            for (gait, a, b) in [
+                ("walk", record.walk, default.walk),
+                ("run", record.run, default.run),
+            ] {
+                for (a, b) in [
+                    (a.forward, b.forward),
+                    (a.back, b.back),
+                    (a.left, b.left),
+                    (a.right, b.right),
+                ] {
+                    assert!(close(a, b), "{posture} {gait}: {a} vs {b}");
+                }
+            }
+            assert!(
+                close(record.sprint, default.sprint),
+                "{posture} sprint: {} vs {}",
+                record.sprint,
+                default.sprint
+            );
+        }
+        for name in ["PlayerPistol", "NPCGun"] {
+            let run = movement.by_name[name].run;
+            assert_eq!(
+                [run.forward, run.back, run.left, run.right],
+                [
+                    scaled(359.54),
+                    scaled(270.0),
+                    scaled(359.54),
+                    scaled(359.54)
+                ],
+                "{name}"
+            );
+        }
+        assert_eq!(
+            movement.by_name["NPCSneaking"].run,
+            crate::sim::DirectionalSpeeds::uniform(scaled(205.0))
+        );
     }
 }

@@ -230,6 +230,14 @@ impl Inventory {
         listed
     }
 
+    /// The weapon in the player's hand: the first equipped weapon stack. The one place that
+    /// decides, for the animation and for the weapon model alike.
+    pub fn equipped_weapon(&self) -> Option<&InventoryItem> {
+        self.items
+            .iter()
+            .find(|item| item.equipped && item.weapon_stats().is_some())
+    }
+
     /// Total weight carried, every stack counted.
     pub fn carried_weight(&self) -> f32 {
         self.items
@@ -327,6 +335,32 @@ mod tests {
         balanced.weight = 8.0;
         balanced.value = 200;
         inventory_of(vec![heavy, fast, balanced, aid("Stimpak", 40.0, None)])
+    }
+
+    #[test]
+    fn the_equipped_weapon_is_the_first_equipped_weapon_stack() {
+        let mut spare = weapon("Spare", 1.0, 1.0);
+        spare.equipped = false;
+        let mut vest = aid("Vest", 1.0, None);
+        vest.equipped = true;
+        let mut first = weapon("First", 1.0, 1.0);
+        first.equipped = true;
+        let mut second = weapon("Second", 1.0, 1.0);
+        second.equipped = true;
+        let inventory = inventory_of(vec![spare, vest, first, second]);
+        assert_eq!(
+            inventory.equipped_weapon().map(|item| item.name.as_str()),
+            Some("First")
+        );
+    }
+
+    #[test]
+    fn without_an_equipped_weapon_stack_nothing_is_in_hand() {
+        let mut vest = aid("Vest", 1.0, None);
+        vest.equipped = true;
+        let inventory = inventory_of(vec![weapon("Spare", 1.0, 1.0), vest]);
+        assert_eq!(inventory.equipped_weapon(), None);
+        assert_eq!(Inventory::default().equipped_weapon(), None);
     }
 
     #[test]

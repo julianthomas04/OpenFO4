@@ -934,7 +934,7 @@ mod tests {
             button: MouseButton::Left,
         };
         let mut feed = |event: &WindowEvent, page: &mut MapPage, harness: &mut Harness| {
-            for input in translator.translate(event, fit).inputs {
+            for input in translator.translate(event, &fit).inputs {
                 if let ShellInput::Nav(nav) = input {
                     harness.send(page, &model, nav);
                 }

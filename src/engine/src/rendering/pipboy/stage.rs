@@ -92,6 +92,16 @@ impl StageFit {
         }
     }
 
+    /// The stage scaled uniformly so that its part `content` (stage pixels) fits `area` (pixels),
+    /// centred in it.
+    pub fn content_within(content: Rect, area: Rect) -> Self {
+        let scale = (area.width() / content.width()).min(area.height() / content.height());
+        Self {
+            scale,
+            origin_px: area.center() - content.center().to_vec2() * scale,
+        }
+    }
+
     /// The stage's top-left in egui points, where the painter's stage space starts.
     pub fn origin_points(&self) -> Vec2 {
         self.origin_px.to_vec2() / self.scale
@@ -149,6 +159,23 @@ mod tests {
         let fit = fit(Vec2::new(320.0, 180.0), 1920.0, 1080.0);
         assert!((fit.scale - 6.0).abs() < 1e-6);
         assert!(fit.origin_px.x.abs() < 1e-3 && fit.origin_px.y.abs() < 1e-3);
+    }
+
+    #[test]
+    fn the_content_of_a_stage_fits_and_centres_in_an_area() {
+        let content = Rect::from_min_max(Pos2::new(50.0, 20.0), Pos2::new(350.0, 220.0));
+        let wide = Rect::from_min_max(Pos2::new(100.0, 50.0), Pos2::new(900.0, 450.0));
+        let fit = StageFit::content_within(content, wide);
+        assert!((fit.scale - 2.0).abs() < 1e-6);
+        let placed = |stage: Pos2| fit.origin_px + stage.to_vec2() * fit.scale;
+        assert!((placed(content.center()) - wide.center()).length() < 1e-4);
+        assert!(
+            (placed(content.min).y - wide.min.y).abs() < 1e-4,
+            "fills the height"
+        );
+        let narrow = Rect::from_min_max(Pos2::new(10.0, 0.0), Pos2::new(160.0, 500.0));
+        let fit = StageFit::content_within(content, narrow);
+        assert!((fit.scale - 0.5).abs() < 1e-6, "fills the width");
     }
 
     #[test]

@@ -1,5 +1,5 @@
 //! The egui draw sequence shared by the developer menu and the Pip-Boy screen: tessellate, apply the
-//! texture deltas, draw into a colour target with `LoadOp::Load`, free dropped textures.
+//! texture deltas, draw into a colour target (over its content or cleared), free dropped textures.
 
 use wgpu::{CommandEncoder, Device, Queue, TextureView};
 
@@ -34,6 +34,9 @@ pub struct EguiTarget<'a> {
     pub pixels_per_point: f32,
     /// The profiler span the pass is timed under.
     pub profiled_as: GpuPass,
+    /// Clear the target to this colour first instead of drawing over its content (an offscreen
+    /// target).
+    pub clear: Option<wgpu::Color>,
 }
 
 impl EguiPass {
@@ -83,7 +86,7 @@ impl EguiPass {
                     resolve_target: None,
                     depth_slice: None,
                     ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Load,
+                        load: target.clear.map_or(wgpu::LoadOp::Load, wgpu::LoadOp::Clear),
                         store: wgpu::StoreOp::Store,
                     },
                 })],
@@ -101,6 +104,23 @@ impl EguiPass {
         }
 
         for id in take_freed_textures(&mut textures_delta) {
+            self.renderer.free_texture(&id);
+        }
+    }
+
+    /// Uploads and frees the textures `delta` names at once and leaves it empty, for output that is
+    /// drawn later or not at all: its shapes no longer use the textures it frees.
+    pub fn apply_textures(
+        &mut self,
+        device: &Device,
+        queue: &Queue,
+        delta: &mut egui::TexturesDelta,
+    ) {
+        for (id, image_delta) in take_texture_updates(delta) {
+            self.renderer
+                .update_texture(device, queue, id, &image_delta);
+        }
+        for id in take_freed_textures(delta) {
             self.renderer.free_texture(&id);
         }
     }

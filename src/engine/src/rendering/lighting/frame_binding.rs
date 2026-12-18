@@ -59,11 +59,78 @@ fn depth_texture_entry(
     }
 }
 
+/// The frame group twice over: the world passes' and the viewmodel pass's, which differ only in
+/// the uniform (the viewmodel camera's projection) and share every other resource.
 pub struct FrameBinding {
     pub layout: wgpu::BindGroupLayout,
     bind_group: wgpu::BindGroup,
     buffer: wgpu::Buffer,
+    viewmodel_bind_group: wgpu::BindGroup,
+    viewmodel_buffer: wgpu::Buffer,
     lamp_shadow_buffer: wgpu::Buffer,
+}
+
+/// What both frame groups bind besides their uniform.
+struct SharedResources<'a> {
+    shadow_maps: &'a ShadowMaps,
+    lamp_shadow_atlas: &'a wgpu::TextureView,
+    clusters: &'a ClusterBuffers,
+    lamp_shadow_buffer: &'a wgpu::Buffer,
+}
+
+fn uniform_buffer(device: &wgpu::Device, label: &str, initial: &FrameUniform) -> wgpu::Buffer {
+    device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some(label),
+        contents: bytemuck::bytes_of(initial),
+        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+    })
+}
+
+fn frame_bind_group(
+    device: &wgpu::Device,
+    label: &str,
+    layout: &wgpu::BindGroupLayout,
+    uniform: &wgpu::Buffer,
+    shared: &SharedResources<'_>,
+) -> wgpu::BindGroup {
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some(label),
+        layout,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: UNIFORM_BINDING,
+                resource: uniform.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: SHADOW_MAP_BINDING,
+                resource: wgpu::BindingResource::TextureView(shared.shadow_maps.array_view()),
+            },
+            wgpu::BindGroupEntry {
+                binding: SHADOW_SAMPLER_BINDING,
+                resource: wgpu::BindingResource::Sampler(shared.shadow_maps.comparison_sampler()),
+            },
+            wgpu::BindGroupEntry {
+                binding: VISIBLE_LIGHTS_BINDING,
+                resource: shared.clusters.visible_lights.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: CLUSTER_LIGHT_COUNTS_BINDING,
+                resource: shared.clusters.cluster_light_counts.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: CLUSTER_LIGHT_INDICES_BINDING,
+                resource: shared.clusters.cluster_light_indices.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: LAMP_SHADOW_ATLAS_BINDING,
+                resource: wgpu::BindingResource::TextureView(shared.lamp_shadow_atlas),
+            },
+            wgpu::BindGroupEntry {
+                binding: LAMP_SHADOW_TABLE_BINDING,
+                resource: shared.lamp_shadow_buffer.as_entire_binding(),
+            },
+        ],
+    })
 }
 
 impl FrameBinding {
@@ -97,61 +164,35 @@ impl FrameBinding {
             ],
         });
 
-        let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("frame_uniform_buffer"),
-            contents: bytemuck::bytes_of(initial),
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-        });
+        let buffer = uniform_buffer(device, "frame_uniform_buffer", initial);
+        let viewmodel_buffer = uniform_buffer(device, "viewmodel_frame_uniform_buffer", initial);
         let lamp_shadow_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("lamp_shadow_table"),
             size: std::mem::size_of::<GpuShadowLampTable>() as u64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-
-        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("frame_bind_group"),
-            layout: &layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: UNIFORM_BINDING,
-                    resource: buffer.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: SHADOW_MAP_BINDING,
-                    resource: wgpu::BindingResource::TextureView(shadow_maps.array_view()),
-                },
-                wgpu::BindGroupEntry {
-                    binding: SHADOW_SAMPLER_BINDING,
-                    resource: wgpu::BindingResource::Sampler(shadow_maps.comparison_sampler()),
-                },
-                wgpu::BindGroupEntry {
-                    binding: VISIBLE_LIGHTS_BINDING,
-                    resource: clusters.visible_lights.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: CLUSTER_LIGHT_COUNTS_BINDING,
-                    resource: clusters.cluster_light_counts.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: CLUSTER_LIGHT_INDICES_BINDING,
-                    resource: clusters.cluster_light_indices.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: LAMP_SHADOW_ATLAS_BINDING,
-                    resource: wgpu::BindingResource::TextureView(lamp_shadow_atlas),
-                },
-                wgpu::BindGroupEntry {
-                    binding: LAMP_SHADOW_TABLE_BINDING,
-                    resource: lamp_shadow_buffer.as_entire_binding(),
-                },
-            ],
-        });
+        let shared = SharedResources {
+            shadow_maps,
+            lamp_shadow_atlas,
+            clusters,
+            lamp_shadow_buffer: &lamp_shadow_buffer,
+        };
+        let bind_group = frame_bind_group(device, "frame_bind_group", &layout, &buffer, &shared);
+        let viewmodel_bind_group = frame_bind_group(
+            device,
+            "viewmodel_frame_bind_group",
+            &layout,
+            &viewmodel_buffer,
+            &shared,
+        );
 
         Self {
             layout,
             bind_group,
             buffer,
+            viewmodel_bind_group,
+            viewmodel_buffer,
             lamp_shadow_buffer,
         }
     }
@@ -160,8 +201,17 @@ impl FrameBinding {
         pass.set_bind_group(FRAME_GROUP, &self.bind_group, &[]);
     }
 
+    /// Binds the frame group of the viewmodel pass in place of the world passes'.
+    pub fn bind_viewmodel(&self, pass: &mut wgpu::RenderPass<'_>) {
+        pass.set_bind_group(FRAME_GROUP, &self.viewmodel_bind_group, &[]);
+    }
+
     pub fn write(&self, queue: &wgpu::Queue, uniform: &FrameUniform) {
         queue.write_buffer(&self.buffer, 0, bytemuck::bytes_of(uniform));
+    }
+
+    pub fn write_viewmodel(&self, queue: &wgpu::Queue, uniform: &FrameUniform) {
+        queue.write_buffer(&self.viewmodel_buffer, 0, bytemuck::bytes_of(uniform));
     }
 
     pub fn write_lamp_shadows(&self, queue: &wgpu::Queue, table: &GpuShadowLampTable) {

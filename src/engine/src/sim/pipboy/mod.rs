@@ -8,6 +8,7 @@ pub mod character;
 pub mod inventory;
 pub mod map;
 pub mod perks;
+pub mod presence;
 pub mod quests;
 pub mod radio;
 pub mod stats;
@@ -31,6 +32,7 @@ pub use inventory::{
 };
 pub use map::{MapMarker, MapMarkerId, MarkerDiscoveryStart, WorldMap, WorldMapProjection};
 pub use perks::{OwnedPerks, PerkDefinition, PerkId};
+pub use presence::PipBoyPresence;
 pub use quests::{Quest, QuestId};
 pub use radio::{Radio, StationId};
 pub use stats::StatCategory;

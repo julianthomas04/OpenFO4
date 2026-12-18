@@ -13,6 +13,7 @@ use crate::bethesda_space::yaw_from_rotation_z;
 use crate::platform::window_routing::{InputTarget, route_window_input};
 use crate::rendering::State;
 use crate::rendering::frame_capture::FrameReadback;
+use crate::rendering::pipboy_key;
 use crate::rendering::shot::{Progress, ShotError};
 
 fn wheel_event(lines: f32) -> WindowEvent {
@@ -159,13 +160,7 @@ impl State {
 
     /// A key as the window would deliver it: to the Pip-Boy while it is open, else to the game.
     fn inject_key(&mut self, code: KeyCode, pressed: bool) {
-        if self.pipboy_open() {
-            self.pipboy
-                .handle_key(code, pressed, &self.sim.pipboy_snapshot());
-            self.flush_pipboy_actions();
-        } else {
-            self.handle_key(code, pressed, false, false);
-        }
+        pipboy_key::inject_key(self, code, pressed);
     }
 
     /// Turns the view as raw mouse motion would, converted to mouse counts at the controller's
@@ -290,7 +285,7 @@ mod tests {
     #[test]
     fn the_pip_boy_scrolls_by_a_replayed_wheel_as_by_a_real_notch() {
         let mut translator = InputTranslator::default();
-        let translated = translator.translate(&wheel_event(3.0), fit());
+        let translated = translator.translate(&wheel_event(3.0), &fit());
         assert!(translated.consumed);
         assert_eq!(
             translated.inputs,
@@ -301,7 +296,7 @@ mod tests {
     #[test]
     fn the_pip_boy_sees_a_replayed_pointer_at_its_window_pixels() {
         let mut translator = InputTranslator::default();
-        let translated = translator.translate(&pointer_event(300.0, 40.0), fit());
+        let translated = translator.translate(&pointer_event(300.0, 40.0), &fit());
         assert!(translated.consumed);
         assert_eq!(
             translated.inputs,

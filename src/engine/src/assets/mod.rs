@@ -1,4 +1,5 @@
 pub mod db;
+pub mod first_person_outfit;
 pub mod handle;
 pub mod ini;
 pub mod layout;

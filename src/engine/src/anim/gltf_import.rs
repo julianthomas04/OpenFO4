@@ -154,33 +154,21 @@ impl AnimationAsset {
         Self::from_document(&gltf.document, &buffers)
     }
 
+    /// The node hierarchy of the file at `path` alone, without reading its clips or buffers.
+    pub fn load_skeleton_only(path: &str) -> Result<Skeleton, ImportError> {
+        let gltf = gltf::Gltf::open(path)?;
+        Ok(read_hierarchy(&gltf.document)?.skeleton)
+    }
+
     pub fn from_document(
         document: &gltf::Document,
         buffers: &[gltf::buffer::Data],
     ) -> Result<Self, ImportError> {
-        let nodes: Vec<gltf::Node> = document.nodes().collect();
-        let (order, parent_of_node) = joint_order(document, &nodes)?;
-        let joint_of_node: HashMap<usize, JointIndex> = order
-            .iter()
-            .enumerate()
-            .map(|(joint, &node)| (node, joint as JointIndex))
-            .collect();
-
-        let mut names = Vec::with_capacity(order.len());
-        let mut parents = Vec::with_capacity(order.len());
-        let mut rest = Vec::with_capacity(order.len());
-        let mut anim_joints = Vec::new();
-        for (joint, &node_index) in order.iter().enumerate() {
-            let node = &nodes[node_index];
-            names.push(node_name(node)?);
-            parents.push(parent_of_node.get(&node_index).map(|p| joint_of_node[p]));
-            rest.push(rest_transform(node));
-            let extras: NodeExtras = parse_extras(node.extras(), || format!("node {node_index}"))?;
-            if extras.anim {
-                anim_joints.push(joint as JointIndex);
-            }
-        }
-        let skeleton = Skeleton::new(names, parents, rest)?;
+        let Hierarchy {
+            skeleton,
+            anim_joints,
+            joint_of_node,
+        } = read_hierarchy(document)?;
 
         let mut warnings = Vec::new();
         let clips = import_clips(document, buffers, &joint_of_node, &skeleton, &mut warnings)?;
@@ -193,6 +181,42 @@ impl AnimationAsset {
             warnings,
         })
     }
+}
+
+struct Hierarchy {
+    skeleton: Skeleton,
+    anim_joints: Vec<JointIndex>,
+    joint_of_node: HashMap<usize, JointIndex>,
+}
+
+fn read_hierarchy(document: &gltf::Document) -> Result<Hierarchy, ImportError> {
+    let nodes: Vec<gltf::Node> = document.nodes().collect();
+    let (order, parent_of_node) = joint_order(document, &nodes)?;
+    let joint_of_node: HashMap<usize, JointIndex> = order
+        .iter()
+        .enumerate()
+        .map(|(joint, &node)| (node, joint as JointIndex))
+        .collect();
+
+    let mut names = Vec::with_capacity(order.len());
+    let mut parents = Vec::with_capacity(order.len());
+    let mut rest = Vec::with_capacity(order.len());
+    let mut anim_joints = Vec::new();
+    for (joint, &node_index) in order.iter().enumerate() {
+        let node = &nodes[node_index];
+        names.push(node_name(node)?);
+        parents.push(parent_of_node.get(&node_index).map(|p| joint_of_node[p]));
+        rest.push(rest_transform(node));
+        let extras: NodeExtras = parse_extras(node.extras(), || format!("node {node_index}"))?;
+        if extras.anim {
+            anim_joints.push(joint as JointIndex);
+        }
+    }
+    Ok(Hierarchy {
+        skeleton: Skeleton::new(names, parents, rest)?,
+        anim_joints,
+        joint_of_node,
+    })
 }
 
 fn node_name(node: &gltf::Node) -> Result<String, ImportError> {

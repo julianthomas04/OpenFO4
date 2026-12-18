@@ -8,6 +8,8 @@ use super::skeleton::Trs;
 pub enum SampleError {
     #[error("pose has {pose} joints but the clip was bound to a skeleton of {bound}")]
     PoseSizeMismatch { pose: usize, bound: usize },
+    #[error("animated-joint flags cover {flags} joints but the pose has {pose}")]
+    AnimatedFlagsMismatch { flags: usize, pose: usize },
     #[error("binding has {binding} tracks but the clip has {clip}")]
     BindingMismatch { binding: usize, clip: usize },
     #[error("cursors cover {cursors} tracks but the clip has {clip}")]
@@ -68,7 +70,8 @@ fn sample_keys<T: Interpolate>(keys: &Keys<T>, t: f32, cursor: &mut SampleCursor
     let times = keys.times();
     let values = keys.values();
     let last = times.len() - 1;
-    if t <= times[0] {
+    // `!(t > first)` also catches NaN, which would otherwise index before the first key.
+    if !(t > times[0]) {
         return values[0];
     }
     if t >= times[last] {
@@ -91,6 +94,39 @@ pub fn sample(
     cursors: &mut ClipCursors,
     time: f32,
     pose: &mut [Trs],
+) -> Result<(), SampleError> {
+    sample_tracks(clip, binding, cursors, time, pose, |_| {})
+}
+
+/// Like [`sample`], and sets `animated_joints[j]` for every joint the clip drives
+/// (all other entries are cleared), so partial blends touch only those joints.
+pub fn sample_reporting_animated(
+    clip: &Clip,
+    binding: &ClipBinding,
+    cursors: &mut ClipCursors,
+    time: f32,
+    pose: &mut [Trs],
+    animated_joints: &mut [bool],
+) -> Result<(), SampleError> {
+    if animated_joints.len() != pose.len() {
+        return Err(SampleError::AnimatedFlagsMismatch {
+            flags: animated_joints.len(),
+            pose: pose.len(),
+        });
+    }
+    animated_joints.fill(false);
+    sample_tracks(clip, binding, cursors, time, pose, |joint| {
+        animated_joints[joint] = true;
+    })
+}
+
+fn sample_tracks(
+    clip: &Clip,
+    binding: &ClipBinding,
+    cursors: &mut ClipCursors,
+    time: f32,
+    pose: &mut [Trs],
+    mut on_animated_joint: impl FnMut(usize),
 ) -> Result<(), SampleError> {
     if pose.len() != binding.joint_count() {
         return Err(SampleError::PoseSizeMismatch {
@@ -119,6 +155,9 @@ pub fn sample(
     {
         let Some(joint) = joint else { continue };
         let local = &mut pose[joint as usize];
+        if track.translation.is_some() || track.rotation.is_some() || track.scale.is_some() {
+            on_animated_joint(joint as usize);
+        }
         if let Some(keys) = &track.translation {
             local.translation = sample_keys(keys, time, &mut cursor[0]);
         }
@@ -233,6 +272,23 @@ mod tests {
         let mut f = linear_x(&[1.0, 2.0], &[10.0, 20.0]);
         assert_eq!(f.sample_at(-5.0)[0].translation.x, 10.0);
         assert_eq!(f.sample_at(0.0)[0].translation.x, 10.0);
+    }
+
+    #[test]
+    fn a_nan_time_holds_the_first_value_for_linear_and_step_tracks() {
+        for mode in [Interpolation::Linear, Interpolation::Step] {
+            let mut f = Fixture::new(
+                &["a"],
+                vec![translation_track(
+                    "a",
+                    &[1.0, 2.0, 3.0],
+                    &[10.0, 20.0, 30.0],
+                    mode,
+                )],
+            );
+            f.sample_at(2.5);
+            assert_eq!(f.sample_at(f32::NAN)[0].translation.x, 10.0, "{mode:?}");
+        }
     }
 
     #[test]
@@ -386,6 +442,81 @@ mod tests {
                 binding: 0,
                 clip: 1
             }
+        ));
+    }
+
+    #[test]
+    fn reporting_variant_flags_only_animated_joints_and_matches_sample() {
+        let mut f = Fixture::new(
+            &["a", "b", "c"],
+            vec![translation_track(
+                "b",
+                &[0.0, 2.0],
+                &[10.0, 20.0],
+                Interpolation::Linear,
+            )],
+        );
+        let mut animated = vec![true; 3];
+        let mut pose = f.pose.clone();
+        sample_reporting_animated(
+            &f.clip,
+            &f.binding,
+            &mut f.cursors,
+            0.5,
+            &mut pose,
+            &mut animated,
+        )
+        .unwrap();
+        assert_eq!(animated, vec![false, true, false]);
+        assert_eq!(pose[1].translation.x, 12.5);
+        assert_eq!(pose[0], Trs::IDENTITY);
+    }
+
+    #[test]
+    fn reporting_variant_skips_tracks_without_channels_and_unbound_nodes() {
+        let empty = NodeTrack {
+            node_name: "a".to_owned(),
+            translation: None,
+            rotation: None,
+            scale: None,
+        };
+        let mut f = Fixture::new(
+            &["a", "b"],
+            vec![
+                empty,
+                translation_track("missing", &[0.0, 1.0], &[0.0, 1.0], Interpolation::Linear),
+            ],
+        );
+        let mut animated = vec![false; 2];
+        let mut pose = f.pose.clone();
+        sample_reporting_animated(
+            &f.clip,
+            &f.binding,
+            &mut f.cursors,
+            0.5,
+            &mut pose,
+            &mut animated,
+        )
+        .unwrap();
+        assert_eq!(animated, vec![false, false]);
+    }
+
+    #[test]
+    fn reporting_variant_rejects_a_flag_slice_of_the_wrong_length() {
+        let mut f = linear_x(&[0.0, 1.0], &[0.0, 1.0]);
+        let mut pose = f.pose.clone();
+        let err = sample_reporting_animated(
+            &f.clip,
+            &f.binding,
+            &mut f.cursors,
+            0.5,
+            &mut pose,
+            &mut [false; 2],
+        )
+        .unwrap_err();
+        assert!(matches!(
+            err,
+            SampleError::AnimatedFlagsMismatch { flags: 2, pose: 1 }
         ));
     }
 

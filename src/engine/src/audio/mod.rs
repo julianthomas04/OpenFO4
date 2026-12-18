@@ -1,6 +1,7 @@
-//! Game audio: the menu and world music, the player footsteps and the weather sounds; see
+//! Game audio: the menu and world music, the player footsteps and animation sounds and the weather sounds; see
 //! `docs/engine/audio-and-video.md`.
 
+pub mod animation_sounds;
 mod backend;
 mod backend_errors;
 mod decibels;
@@ -34,6 +35,7 @@ mod tests;
 #[cfg(test)]
 mod world_tests;
 
+pub use animation_sounds::AnimationSounds;
 pub use backend::AudioBackend;
 pub use error::AudioError;
 pub use footsteps::{FootstepError, Footsteps};

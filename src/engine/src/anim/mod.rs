@@ -1,4 +1,6 @@
 pub mod active_set;
+pub mod actor;
+pub mod behavior;
 pub mod binding;
 pub mod character_assets;
 pub mod clip;
@@ -6,15 +8,30 @@ pub mod clip_library;
 pub mod clip_roles;
 pub mod first_person_eye;
 pub mod gltf_import;
-pub mod marker_timeline;
 pub mod player;
 pub mod pose;
+pub mod pose_ops;
+#[cfg(test)]
+mod ready_weapon_real_install;
+#[cfg(test)]
+mod real_install_camera_control;
+#[cfg(test)]
+mod real_install_first_person_motion;
+#[cfg(test)]
+mod real_install_first_person_view;
+#[cfg(test)]
+mod real_install_footsteps;
+#[cfg(test)]
+mod real_install_movement_type;
+#[cfg(test)]
+mod real_install_self_animation;
 pub mod rig;
 pub mod sampler;
 pub mod scalar_track;
 pub mod skeleton;
+pub mod subgraphs;
 #[cfg(test)]
-mod test_glb;
+pub(crate) mod test_glb;
 
 pub use active_set::ActiveSet;
 pub use binding::{BindError, ClipBinding};

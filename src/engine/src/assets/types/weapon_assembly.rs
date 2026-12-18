@@ -8,7 +8,9 @@ use std::sync::Arc;
 
 use glam::Mat4;
 
+use super::mesh::node_world_matrices;
 use super::model_extras::{ExtrasError, ModelExtras};
+use super::model_repose::NodeRepose;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ParentPoint {
@@ -28,6 +30,17 @@ pub struct RejectedConnect {
     pub reason: String,
 }
 
+/// A node named `C<Slot>` (`CFrontSight`): the child end of the connect point `P-<Slot>` that a
+/// placed part may carry. The file keeps it where it stands for the one part it was made for.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChildNode {
+    pub name: String,
+    /// The name without its leading `C`.
+    pub slot: String,
+    /// Model-space matrix of the node.
+    pub node_world: Mat4,
+}
+
 const CONNECT_KINDS: [&str; 2] = ["connect_parents", "connect_children"];
 
 /// What assembly needs from one model file.
@@ -37,6 +50,8 @@ pub struct ConnectInfo {
     pub parents: Vec<ParentPoint>,
     /// `None` when the model carries no `connect_children.root`.
     pub child_root: Option<Mat4>,
+    /// The `C<Slot>` nodes, in glTF index order; read from the document only.
+    pub child_nodes: Vec<ChildNode>,
     /// Whether the model file has any mesh node; the dummy root of a gun does not.
     pub has_geometry: bool,
     /// Connect-point extras the reader dropped; the caller reports them.
@@ -48,6 +63,7 @@ impl ConnectInfo {
     pub fn from_document(document: &gltf::Document) -> Self {
         let mut info = Self::from_extras(&ModelExtras::from_document(document));
         info.has_geometry = document.nodes().any(|node| node.mesh().is_some());
+        info.child_nodes = child_nodes(document);
         info
     }
 
@@ -83,10 +99,28 @@ impl ConnectInfo {
         Self {
             parents,
             child_root,
+            child_nodes: Vec::new(),
             has_geometry: false,
             rejected,
         }
     }
+}
+
+fn child_nodes(document: &gltf::Document) -> Vec<ChildNode> {
+    let worlds = node_world_matrices(document);
+    document
+        .nodes()
+        .filter_map(|node| {
+            let name = node.name()?;
+            let slot = name.strip_prefix('C')?;
+            slot.starts_with(|first: char| first.is_ascii_uppercase())
+                .then(|| ChildNode {
+                    name: name.to_owned(),
+                    slot: slot.to_owned(),
+                    node_world: worlds[node.index()],
+                })
+        })
+        .collect()
 }
 
 fn error_kind(error: &ExtrasError) -> &'static str {
@@ -107,14 +141,43 @@ pub struct ModRow {
     pub attach_point_name: Option<String>,
 }
 
+/// A `C<Slot>` node of a part that sits at the `P-<Slot>` point of another placed part instead of
+/// where its own file keeps it, with everything below it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MovedNode {
+    pub name: String,
+    /// Weapon-space matrix the node takes.
+    pub node_to_weapon: Mat4,
+    /// The matrix that carries the node's subtree from where its file keeps it to where it
+    /// takes, in the part's model space.
+    pub model_delta: Mat4,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct WeaponPart {
     /// Model path as stored in the database (or the weapon's base model).
     pub model_path: String,
     pub part_to_weapon: Mat4,
+    /// The slot of the attach point the part was placed with, lower case; `None` for the base.
+    pub attach_slot: Option<String>,
+    /// Empty for the base and for parts with no node that finds its point.
+    pub moved_nodes: Vec<MovedNode>,
     /// `None` for the base model.
     pub mod_key: Option<String>,
     pub connect: Arc<ConnectInfo>,
+}
+
+impl WeaponPart {
+    /// The subtree moves of this part, for a model that carries them (see `model_repose`).
+    pub fn reposes(&self) -> Vec<NodeRepose> {
+        self.moved_nodes
+            .iter()
+            .map(|node| NodeRepose {
+                node: node.name.clone(),
+                delta: node.model_delta,
+            })
+            .collect()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -127,6 +190,9 @@ pub struct Assembly {
     pub unmatched: Vec<String>,
     /// Mod form keys without a row or whose model could not be read.
     pub unresolved: Vec<String>,
+    /// `<model path>:<node name>` of every `C<Slot>` node (not of the part's own attach slot)
+    /// that no other placed part has a `P-<Slot>` point for; it stays where its file keeps it.
+    pub unplaced_nodes: Vec<String>,
     /// Placed parts without a `connect_children.root`.
     pub no_root: usize,
     /// Mod form keys that appear more than once in the default combination;
@@ -150,25 +216,71 @@ struct Pending {
     connect: Arc<ConnectInfo>,
 }
 
-/// Connect point name an attach point `ap_<kind>_<slot>` connects to: `p-<slot>`.
-fn parent_point_name(attach_point: &str) -> String {
-    let slot = attach_point
+/// The slot of an attach point `ap_<kind>_<slot>`, lower case.
+fn attach_slot(attach_point: &str) -> String {
+    attach_point
         .rsplit_once('_')
-        .map_or(attach_point, |(_, slot)| slot);
-    format!("p-{}", slot.to_ascii_lowercase())
+        .map_or(attach_point, |(_, slot)| slot)
+        .to_ascii_lowercase()
 }
 
-fn attach_transform(placed: &Assembly, pending: &Pending) -> Option<Mat4> {
-    let wanted = parent_point_name(pending.attach_point.as_deref()?);
-    placed.parts().find_map(|parent| {
+/// Where the connect point `P-<slot>` of the first of `parents` that has it lies in weapon space.
+fn point_in_weapon<'a>(
+    mut parents: impl Iterator<Item = &'a WeaponPart>,
+    slot: &str,
+) -> Option<Mat4> {
+    let wanted = format!("p-{slot}");
+    parents.find_map(|parent| {
         let point = parent
             .connect
             .parents
             .iter()
             .find(|point| point.name.eq_ignore_ascii_case(&wanted))?;
-        let child_root = pending.connect.child_root.unwrap_or(Mat4::IDENTITY);
-        Some(parent.part_to_weapon * point.node_world * point.local * child_root)
+        Some(parent.part_to_weapon * point.node_world * point.local)
     })
+}
+
+fn attach_transform(placed: &Assembly, pending: &Pending) -> Option<Mat4> {
+    let slot = attach_slot(pending.attach_point.as_deref()?);
+    let child_root = pending.connect.child_root.unwrap_or(Mat4::IDENTITY);
+    Some(point_in_weapon(placed.parts(), &slot)? * child_root)
+}
+
+/// Gives every part's `C<Slot>` nodes the place of the `P-<Slot>` point of another placed part.
+/// A node of the slot the part itself attaches to stays: the part's root is at that point already.
+/// A node no other placed part has the point for stays where its file keeps it and is listed in
+/// `Assembly::unplaced_nodes`.
+fn move_child_nodes(assembly: &mut Assembly) {
+    let mut unplaced = Vec::new();
+    let moved: Vec<Vec<MovedNode>> = assembly
+        .mods
+        .iter()
+        .map(|part| {
+            let mut moved = Vec::new();
+            for node in &part.connect.child_nodes {
+                let slot = node.slot.to_ascii_lowercase();
+                if part.attach_slot.as_deref() == Some(slot.as_str()) {
+                    continue;
+                }
+                let others = assembly.parts().filter(|other| !std::ptr::eq(*other, part));
+                match point_in_weapon(others, &slot) {
+                    Some(node_to_weapon) => moved.push(MovedNode {
+                        name: node.name.clone(),
+                        node_to_weapon,
+                        model_delta: part.part_to_weapon.inverse()
+                            * node_to_weapon
+                            * node.node_world.inverse(),
+                    }),
+                    None => unplaced.push(format!("{}:{}", part.model_path, node.name)),
+                }
+            }
+            moved
+        })
+        .collect();
+    for (part, moved_nodes) in assembly.mods.iter_mut().zip(moved) {
+        part.moved_nodes = moved_nodes;
+    }
+    assembly.unplaced_nodes = unplaced;
 }
 
 /// Positions the default mods of one weapon. `mod_row` and `connect_info`
@@ -185,12 +297,15 @@ pub fn assemble(
         base: WeaponPart {
             model_path: base_model_path.to_owned(),
             part_to_weapon: Mat4::IDENTITY,
+            attach_slot: None,
+            moved_nodes: Vec::new(),
             mod_key: None,
             connect: base_connect,
         },
         mods: Vec::new(),
         unmatched: Vec::new(),
         unresolved: Vec::new(),
+        unplaced_nodes: Vec::new(),
         no_root: 0,
         duplicates: Vec::new(),
     };
@@ -231,6 +346,8 @@ pub fn assemble(
                     assembly.mods.push(WeaponPart {
                         model_path: part.model_path,
                         part_to_weapon,
+                        attach_slot: part.attach_point.as_deref().map(attach_slot),
+                        moved_nodes: Vec::new(),
                         mod_key: Some(part.mod_key),
                         connect: part.connect,
                     });
@@ -243,6 +360,7 @@ pub fn assemble(
             break;
         }
     }
+    move_child_nodes(&mut assembly);
     assembly.unmatched = pending
         .into_iter()
         .map(|part| {
@@ -303,6 +421,7 @@ mod tests {
         Arc::new(ConnectInfo {
             parents,
             child_root,
+            child_nodes: vec![],
             has_geometry: true,
             rejected: vec![],
         })
@@ -581,9 +700,9 @@ mod tests {
 
     #[test]
     fn attach_point_resolves_to_its_last_segment_lower_cased() {
-        assert_eq!(parent_point_name("ap_Gun_UniversalOffset_Range"), "p-range");
-        assert_eq!(parent_point_name("ap_gun_receiver"), "p-receiver");
-        assert_eq!(parent_point_name("ap_melee_Material"), "p-material");
+        assert_eq!(attach_slot("ap_Gun_UniversalOffset_Range"), "range");
+        assert_eq!(attach_slot("ap_gun_receiver"), "receiver");
+        assert_eq!(attach_slot("ap_melee_Material"), "material");
     }
 
     #[test]
@@ -765,5 +884,168 @@ mod tests {
         assert_eq!(connect.rejected.len(), 1);
         assert_eq!(connect.rejected[0].node_name, "Receiver");
         assert_eq!(connect.rejected[0].kind, "connect_parents");
+    }
+
+    fn child_node(name: &str, at: [f32; 3]) -> ChildNode {
+        ChildNode {
+            name: name.to_owned(),
+            slot: name[1..].to_owned(),
+            node_world: pose(at, IDENTITY_Q),
+        }
+    }
+
+    fn sights(child_nodes: Vec<ChildNode>) -> Arc<ConnectInfo> {
+        Arc::new(ConnectInfo {
+            parents: vec![],
+            child_root: Some(Mat4::IDENTITY),
+            child_nodes,
+            has_geometry: true,
+            rejected: vec![],
+        })
+    }
+
+    /// A receiver that carries the scope point and a barrel with the front sight point, the way
+    /// the Hunting Rifle's receiver and stock do.
+    fn receiver_with_barrel() -> Fixture {
+        let receiver = info(
+            vec![
+                point("P-Scope", Mat4::IDENTITY, [0.0, 0.5, -1.0], IDENTITY_Q),
+                point("P-Barrel", Mat4::IDENTITY, [0.0, 0.0, -2.0], IDENTITY_Q),
+            ],
+            Some(Mat4::IDENTITY),
+        );
+        let barrel = info(
+            vec![point(
+                "P-FrontSight",
+                Mat4::IDENTITY,
+                [0.0, 0.1, -3.0],
+                IDENTITY_Q,
+            )],
+            Some(Mat4::IDENTITY),
+        );
+        Fixture::default()
+            .part(
+                "receiver",
+                Some("ap_gun_receiver"),
+                Some("r.nif"),
+                Some(receiver),
+            )
+            .part("barrel", Some("ap_gun_Barrel"), Some("b.nif"), Some(barrel))
+    }
+
+    #[test]
+    fn a_child_node_takes_the_place_of_the_matching_point_of_another_part() {
+        let fixture = receiver_with_barrel().part(
+            "sights",
+            Some("ap_gun_Scope"),
+            Some("s.nif"),
+            Some(sights(vec![child_node("CFrontSight", [0.0, 0.0, -4.0])])),
+        );
+        let result = fixture.assemble(receiver_base(), &["receiver", "barrel", "sights"]);
+        let sights = &result.mods[2];
+        assert_pose(sights.part_to_weapon, [0.0, 0.5, -1.0], IDENTITY_Q);
+        assert_eq!(sights.moved_nodes.len(), 1);
+        assert_eq!(sights.moved_nodes[0].name, "CFrontSight");
+        assert_pose(
+            sights.moved_nodes[0].node_to_weapon,
+            [0.0, 0.1, -5.0],
+            IDENTITY_Q,
+        );
+    }
+
+    #[test]
+    fn a_child_node_finds_a_point_of_a_part_placed_after_its_own() {
+        let fixture = receiver_with_barrel().part(
+            "sights",
+            Some("ap_gun_Scope"),
+            Some("s.nif"),
+            Some(sights(vec![child_node("CFrontSight", [0.0; 3])])),
+        );
+        let result = fixture.assemble(receiver_base(), &["sights", "receiver", "barrel"]);
+        let sights = result
+            .mods
+            .iter()
+            .find(|part| part.model_path == "s.nif")
+            .unwrap();
+        assert_pose(
+            sights.moved_nodes[0].node_to_weapon,
+            [0.0, 0.1, -5.0],
+            IDENTITY_Q,
+        );
+    }
+
+    #[test]
+    fn a_child_node_of_the_slot_the_part_attaches_to_stays_in_its_file() {
+        let fixture = receiver_with_barrel().part(
+            "muzzle",
+            Some("ap_gun_Barrel"),
+            Some("m.nif"),
+            Some(sights(vec![child_node("CBarrel", [0.0, 0.0, 0.5])])),
+        );
+        let result = fixture.assemble(receiver_base(), &["receiver", "barrel", "muzzle"]);
+        assert_eq!(result.mods[2].moved_nodes, Vec::<MovedNode>::new());
+        assert_eq!(result.unplaced_nodes, Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_child_node_without_a_point_anywhere_stays_in_its_file_and_is_reported() {
+        let fixture = receiver_with_barrel().part(
+            "sights",
+            Some("ap_gun_Scope"),
+            Some("s.nif"),
+            Some(sights(vec![
+                child_node("CNuke", [0.0; 3]),
+                child_node("CFrontSight", [0.0; 3]),
+            ])),
+        );
+        let result = fixture.assemble(receiver_base(), &["receiver", "barrel", "sights"]);
+        let moved: Vec<&str> = result.mods[2]
+            .moved_nodes
+            .iter()
+            .map(|node| node.name.as_str())
+            .collect();
+        assert_eq!(moved, ["CFrontSight"]);
+        assert_eq!(result.unplaced_nodes, ["s.nif:CNuke"]);
+    }
+
+    #[test]
+    fn a_child_node_does_not_take_a_point_of_its_own_part() {
+        let own = Arc::new(ConnectInfo {
+            parents: vec![point("P-FrontSight", Mat4::IDENTITY, [9.0; 3], IDENTITY_Q)],
+            child_root: Some(Mat4::IDENTITY),
+            child_nodes: vec![child_node("CFrontSight", [0.0; 3])],
+            has_geometry: true,
+            rejected: vec![],
+        });
+        let fixture =
+            receiver_with_barrel().part("sights", Some("ap_gun_Scope"), Some("s.nif"), Some(own));
+        let result = fixture.assemble(receiver_base(), &["receiver", "sights"]);
+        assert_eq!(result.mods[1].moved_nodes, Vec::<MovedNode>::new());
+        assert_eq!(result.unplaced_nodes, ["s.nif:CFrontSight"]);
+    }
+
+    #[test]
+    fn child_nodes_are_the_nodes_named_c_and_a_capital_with_their_model_transform() {
+        let doc = serde_json::json!({
+            "asset": {"version": "2.0"},
+            "nodes": [
+                {"name": "Root", "children": [1, 2, 3]},
+                {"name": "CFrontSight", "translation": [0, 0, -4]},
+                {"name": "Collision"},
+                {"name": "C"}
+            ]
+        });
+        let bytes = doc.to_string().into_bytes();
+        let document = gltf::Gltf::from_slice(&bytes).unwrap().document;
+        let connect = ConnectInfo::from_document(&document);
+        assert_eq!(connect.child_nodes.len(), 1);
+        assert_eq!(connect.child_nodes[0].name, "CFrontSight");
+        assert_eq!(connect.child_nodes[0].slot, "FrontSight");
+        assert_eq!(
+            connect.child_nodes[0]
+                .node_world
+                .transform_point3(Vec3::ZERO),
+            Vec3::new(0.0, 0.0, -4.0)
+        );
     }
 }

@@ -59,7 +59,7 @@ impl PickSettings {
         Ok(Self {
             reach: length_or(ini, PICK_LENGTH, DEFAULT_REACH_GAME_UNITS)?,
             radius: radius_or(ini, PICK_RADIUS, DEFAULT_RADIUS_GAME_UNITS)?,
-            grab_hold: delay_or(ini, Z_KEY_DELAY, DEFAULT_GRAB_HOLD)?,
+            grab_hold: ini.duration_or_built_in(Z_KEY_DELAY, DEFAULT_GRAB_HOLD)?,
         })
     }
 
@@ -123,24 +123,6 @@ fn game_units_or(read: Option<f32>, key: IniKey, default_game_units: f32) -> f32
         note_default(key, &format!("{default_game_units} game units"));
         default_game_units
     }))
-}
-
-/// The setting in seconds as a duration.
-fn delay_or(ini: &GameIni, key: IniKey, default: Duration) -> Result<Duration, IniError> {
-    let seconds = ini.optional_valid::<f32>(
-        key,
-        "a finite number of seconds above 0 that a duration can hold",
-        |seconds| {
-            seconds.is_finite() && *seconds > 0.0 && Duration::try_from_secs_f32(*seconds).is_ok()
-        },
-    )?;
-    Ok(seconds.map_or_else(
-        || {
-            note_default(key, &format!("{default:?}"));
-            default
-        },
-        Duration::from_secs_f32,
-    ))
 }
 
 #[cfg(test)]

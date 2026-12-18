@@ -177,6 +177,7 @@ namespace InstallerTests
             DescribeInterior(plugin);
             NavMeshFixture.Describe(plugin);
             DescribePipboyRecords(plugin);
+            SelfAnimationFixture.Describe(plugin);
         }
 
         public const string FixtureMapImage = @"Interface\Pip-Boy\FixtureMap_d.dds";
@@ -314,6 +315,16 @@ namespace InstallerTests
             plugin.AddWeapon("TestPistolNoDefault", @"Weapons\Test\Dummy.nif", weapon =>
                 weapon.ObjectTemplates = [new ObjectTemplate<Weapon.Property> { Name = "Only", AddonIndex = -1 }]);
             plugin.AddWeapon("TestGrenade", @"Weapons\Grenade.nif");
+            plugin.AddArmor("TestArmorWithDefaultMods", armor => armor.ObjectTemplates = [
+                new ObjectTemplate<Armor.Property> { Name = "Alternative", AddonIndex = -1 },
+                new ObjectTemplate<Armor.Property>
+                {
+                    Name = "Default",
+                    AddonIndex = -1,
+                    Default = true,
+                    Includes = [new ObjectTemplateInclude { Mod = new FormLink<IObjectModificationGetter>(plugin.FormKeyOf("ModGrip")) }],
+                },
+            ]);
         }
 
         public const int StackCount = 37;

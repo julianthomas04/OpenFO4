@@ -10,25 +10,30 @@ mod carry;
 mod collider_user_data;
 pub mod collision;
 pub mod collision_box;
+pub mod collision_repose;
 mod command_budget;
 pub mod commands;
+pub mod dev_equip;
 mod drop_body_log;
 mod dynamic_body;
 mod dynamic_contact;
-mod footstep_clock;
 pub mod globals;
 pub mod hud;
 mod inventory_event;
 mod kinematic;
 mod mirror;
+pub mod mouse_look;
 mod physics;
 pub mod pipboy;
 mod player;
+pub mod player_anim;
+mod player_movement;
 pub mod quests;
 mod ragdoll;
 mod ragdoll_pose;
 pub mod ragdoll_spec;
 mod ragdoll_tuning;
+pub(crate) mod ready_weapon;
 mod rounded_hull;
 mod sidecar_hash;
 mod solid_mass;
@@ -45,24 +50,24 @@ use std::time::{Duration, Instant};
 
 use glam::{Quat, Vec3};
 
-use crate::footsteps::{FootstepEvent, GaitTimings, SurfaceMaterial};
+use crate::footsteps::{FootstepEvent, SurfaceMaterial};
 use crate::utils::warn_once;
 use crate::weather::WeatherRollTable;
 
 use command_budget::{Deferred, DeferredQueue};
-use footstep_clock::{FootstepClock, TickObservation};
 use weather::{WeatherCycle, WeatherStep};
 
 pub use carry::{CarriedInfo, GrabRefusal, ReleaseReason};
 pub use commands::{AddedObjects, KinematicPose, PlayerInput, SimCommand, look_direction};
-pub use footstep_clock::{JumpWindupMismatch, jump_windup_mismatch};
 pub use globals::GlobalStore;
 pub use hud::{
     CompassFeed, CompassMarker, CompassMarkerKind, CrosshairState, HudSnapshot, MeterFill,
 };
 pub use inventory_event::{InventoryEvent, ItemGrantError};
+pub use mouse_look::MouseLookSettings;
 pub use physics::pick::{PickClass, PickRay};
-pub use player::{CENTER_ABOVE_FEET, EyeHeights, EyeHeightsError, PlayerMovement};
+pub use player::{CENTER_ABOVE_FEET, EyeHeights, EyeHeightsError};
+pub use player_movement::{DirectionalSpeeds, MovementSpeeds, PlayerMovement};
 pub use quests::{
     AliasError, AliasFillCause, AliasKey, AliasKind, AliasTarget, CreatePlacement,
     CreatedReference, DebugCommandError, DebugQuestCommand, DeferredFill, FillFailure, FormRef,
@@ -144,6 +149,10 @@ pub const FIXED_DT: f32 = 1.0 / 60.0;
 /// Most fixed steps one frame may run (4 steps = 15 fps floor before the sim
 /// slows down). Normal frame rates never reach it, so stepping is unchanged.
 const MAX_SUBSTEPS_PER_TICK: u32 = 4;
+
+/// The most time one frame advances the world and the player's animation by: the time of
+/// [`MAX_SUBSTEPS_PER_TICK`] fixed steps. A longer frame slows both down together.
+const MAX_FRAME_SECONDS: f32 = MAX_SUBSTEPS_PER_TICK as f32 * FIXED_DT;
 
 /// World-space size of one exterior cell. The streamer asserts its own
 /// constant equals this one (single contract, two modules).
@@ -263,8 +272,8 @@ pub struct SimWorld {
     /// While set, `tick` does not advance and collider adds are queued.
     fold_hold: bool,
     pending_colliders: DeferredQueue<CellPayload>,
-    footstep_clock: FootstepClock,
     footsteps: Vec<FootstepEvent>,
+    player_sounds: Vec<String>,
     inventory_events: Vec<InventoryEvent>,
     /// Why the latest refused grab was refused, until taken.
     grab_refusal: Option<GrabRefusal>,
@@ -276,6 +285,7 @@ pub struct SimWorld {
     ref_types: RefTypes,
     /// Empty until `install_world_facts`.
     world_facts: WorldFacts,
+    player_animation: Option<Box<player_anim::PlayerAnimation>>,
 }
 
 impl SimWorld {
@@ -297,26 +307,27 @@ impl SimWorld {
             weather: None,
             fold_hold: false,
             pending_colliders: DeferredQueue::new(),
-            footstep_clock: FootstepClock::default(),
             footsteps: Vec::new(),
+            player_sounds: Vec::new(),
             inventory_events: Vec::new(),
             grab_refusal: None,
             quests: quests::QuestSystem::default(),
             globals: GlobalStore::default(),
             ref_types: RefTypes::default(),
             world_facts: WorldFacts::default(),
+            player_animation: None,
         }
-    }
-
-    /// Installs the cycle timings the footstep clock replays; until then the
-    /// player makes no footstep events.
-    pub fn install_gait_timings(&mut self, timings: GaitTimings) {
-        self.footstep_clock.install(timings);
     }
 
     /// Footstep events since the last drain, in the order they happened.
     pub fn drain_footsteps(&mut self) -> Vec<FootstepEvent> {
         std::mem::take(&mut self.footsteps)
+    }
+
+    /// The sounds the player's animation played since the last drain, by the editor id of the
+    /// sound descriptor, in the order they happened.
+    pub fn drain_player_sounds(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.player_sounds)
     }
 
     /// Inventory events since the last drain, in the order they happened.
@@ -357,9 +368,10 @@ impl SimWorld {
         self.weather.as_ref().map(WeatherCycle::snapshot)
     }
 
-    /// The seconds of world time a frame of `dt` seconds carries: none while the Pip-Boy is open.
+    /// The seconds of world time a frame of `dt` seconds carries: none while the Pip-Boy pauses
+    /// the world.
     pub fn world_dt(&self, dt: f32) -> f32 {
-        if self.pipboy.open { 0.0 } else { dt }
+        if self.world_paused() { 0.0 } else { dt }
     }
 
     /// Advances the world clock and the weather for one frame. The clock runs only in gameplay
@@ -513,13 +525,7 @@ impl SimWorld {
                 self.physics.release(ReleaseReason::Teleported);
                 self.player.request_spawn(pos, player::SpawnSnap::Down);
             }
-            SimCommand::SetPlayerInput(input) => {
-                self.input = if self.pipboy.open {
-                    input.without_movement()
-                } else {
-                    input
-                };
-            }
+            SimCommand::SetPlayerInput(input) => self.input = input,
             SimCommand::SetInteriorMode(enabled) => self.physics.set_interior_mode(enabled),
             SimCommand::SetInteriorNorthRotation { degrees } => {
                 self.interior_north_rotation_degrees = degrees;
@@ -530,6 +536,9 @@ impl SimWorld {
             SimCommand::ReleaseAllKinematicPoses => self.physics.release_all_kinematic_poses(),
             SimCommand::SetRagdollSettings(settings) => self.physics.set_ragdoll_settings(settings),
             SimCommand::PipBoy(action) => self.apply_pipboy(action),
+            SimCommand::SetWeaponDrawn(drawn) => self.set_weapon_drawn(drawn),
+            SimCommand::ReadyWeapon { pressed } => self.ready_weapon_key(pressed),
+            SimCommand::CancelReadyWeapon => self.cancel_ready_weapon_key(),
             SimCommand::SetWorldClock(edit) => self.apply_clock_edit(edit),
             SimCommand::SetWeather(edit) => self.apply_weather_edit(edit),
             SimCommand::Quest(command) => self.apply_quest(&command),
@@ -672,6 +681,23 @@ impl SimWorld {
     }
 
     fn apply_pipboy(&mut self, action: pipboy::PipBoyAction) {
+        let open_or_close = matches!(
+            action,
+            pipboy::PipBoyAction::Open | pipboy::PipBoyAction::Close
+        );
+        if self.ignores_pipboy_press(&action) {
+            tracing::info!(
+                "sim: Pip-Boy {action:?} ignored: the arm is {:?}",
+                self.pipboy_presence()
+            );
+            return;
+        }
+        if open_or_close {
+            tracing::info!(
+                "sim: Pip-Boy {action:?} accepted, the arm is {:?}",
+                self.pipboy_presence()
+            );
+        }
         if matches!(action, pipboy::PipBoyAction::Drop { .. }) && !self.player.grounded {
             self.pipboy.reject(pipboy::PipBoyActionError::Airborne);
             return;
@@ -695,9 +721,37 @@ impl SimWorld {
             });
         }
         if self.pipboy.open {
-            self.input = self.input.without_movement();
             self.physics.release(ReleaseReason::MenuOpened);
         }
+    }
+
+    /// The latest player input as the player acts on it: the keys the player holds stay in
+    /// `input` through the Pip-Boy, but the player stands still while the Pip-Boy holds them (see
+    /// [`Self::pipboy_holds_player`]) and walks on if the key is still held by then.
+    fn walking_input(&self) -> commands::PlayerInput {
+        if self.pipboy_holds_player() {
+            self.input.without_movement()
+        } else {
+            self.input
+        }
+    }
+
+    /// Whether the player runs forward with the sprint toggle on, as the player acts on the input:
+    /// not while the Pip-Boy is open or its arm is not down, however the keys are held.
+    pub fn player_sprints_forward(&self) -> bool {
+        let input = self.walking_input();
+        input.sprint && input.move_dir.y > 0.0
+    }
+
+    /// Whether `action`, an open or close made while the arm raises or lowers the Pip-Boy, is
+    /// dropped without queueing it, as vanilla does with a tap inside the motion. The question is
+    /// asked when the action is made, the release of Tab; see [`pipboy::PipBoyPresence::is_moving`]
+    /// for the unmeasured case of a press that began during the motion.
+    pub fn ignores_pipboy_press(&self, action: &pipboy::PipBoyAction) -> bool {
+        matches!(
+            action,
+            pipboy::PipBoyAction::Open | pipboy::PipBoyAction::Close
+        ) && self.pipboy_presence().is_moving()
     }
 
     /// Fixed-step accumulator loop. While the fold is held it does nothing and
@@ -706,23 +760,27 @@ impl SimWorld {
     /// state. Capped at [`MAX_SUBSTEPS_PER_TICK`] steps
     /// worth of time so a slow frame never spirals into ever more catch-up
     /// steps (each step makes the next frame slower); beyond the cap the sim
-    /// runs in slow motion rather than stalling the frame. The per-substep and
+    /// runs in slow motion rather than stalling the frame. The player's
+    /// animation steps once per call, after the fixed steps, by `frame_dt` capped like the
+    /// steps, so animation and movement slow down together below 15 fps. The per-substep and
     /// per-command spans are `trace` level: see them with
     /// `RUST_LOG=openfo4=trace OPENFO4_LOG_SPANS=1`.
     pub fn tick(&mut self, frame_dt: f32) {
         self.place_pending_player_marker();
-        if self.pipboy.open {
-            self.accumulator = 0.0;
+        if let Some(animation) = self.player_animation.as_deref_mut() {
+            animation.observe_look(self.input.yaw, self.input.pitch, frame_dt);
+        }
+        if self.world_paused() {
             self.steps_last_tick = 0;
+            self.animate_player_while_paused(frame_dt);
             return;
         }
         if self.fold_hold {
             self.steps_last_tick = 0;
             return;
         }
-        let max_accumulated = MAX_SUBSTEPS_PER_TICK as f32 * FIXED_DT;
         let wanted = self.accumulator + frame_dt.max(0.0);
-        let dropped = wanted - max_accumulated;
+        let dropped = wanted - MAX_FRAME_SECONDS;
         if dropped > f32::EPSILON && !self.warned_substep_clamp {
             self.warned_substep_clamp = true;
             tracing::warn!(
@@ -730,10 +788,11 @@ impl SimWorld {
                 frame_dt * 1000.0
             );
         }
-        self.accumulator = wanted.min(max_accumulated);
+        self.accumulator = wanted.min(MAX_FRAME_SECONDS);
         let substeps_span =
             tracing::info_span!("sim_substeps", steps = tracing::field::Empty).entered();
         let mut steps = 0u32;
+        let mut launched = false;
         while self.accumulator >= FIXED_DT {
             self.accumulator -= FIXED_DT;
             // Fold collider changes into the broad-phase BVH before the
@@ -741,11 +800,12 @@ impl SimWorld {
             // entirely — with a static-only world there is nothing to
             // simulate, and stepping 200k+ static colliders per tick was a
             // frame killer (the broad phase re-optimizes its tree per step).
+            let input = self.walking_input();
             self.physics.update_water(self.player.pos);
             self.physics.drive_carried(
                 self.player.eye_after_next_step(FIXED_DT),
                 self.view(),
-                self.input.spin,
+                input.spin,
                 FIXED_DT,
             );
             let needs_step = {
@@ -757,44 +817,24 @@ impl SimWorld {
             }
             {
                 let _span = tracing::trace_span!("sim_player_step").entered();
-                player::step_player(&mut self.player, &self.input, &mut self.physics, FIXED_DT);
+                player::step_player(&mut self.player, &input, &mut self.physics, FIXED_DT);
             }
-            self.step_footsteps();
+            launched |= self.player.launched;
             steps += 1;
         }
         substeps_span.record("steps", steps);
         self.steps_last_tick = steps;
-    }
-
-    fn step_footsteps(&mut self) {
-        let player = &self.player;
-        let displacement = (player.pos - player.prev_pos) * Vec3::new(1.0, 0.0, 1.0);
-        let observation = TickObservation {
-            completed: player.step_completed,
-            grounded: player.grounded,
-            crouching: player.crouching,
-            sprint: self.input.sprint && !self.physics.carry_forces_walk(),
-            horizontal_displacement: displacement.length(),
-            launched: player.launched,
-        };
-        let output = self.footstep_clock.update(&observation);
-        let Some(gait) = output.gait.filter(|_| !output.tags.is_empty()) else {
-            return;
-        };
-        let surface = self.surface_under_feet();
-        self.footsteps
-            .extend(
-                output
-                    .tags
-                    .into_iter()
-                    .map(|tag| FootstepEvent { tag, gait, surface }),
-            );
+        drop(substeps_span);
+        self.step_player_animation(frame_dt, launched);
     }
 
     /// What the soles stand on, sampled once per call.
-    fn surface_under_feet(&self) -> SurfaceMaterial {
-        let (origin, reach) = self.player.sole_probe();
-        self.physics.ground_surface(origin, reach)
+    fn surface_under_feet(
+        player: &player::PlayerState,
+        physics: &physics::PhysicsContext,
+    ) -> SurfaceMaterial {
+        let (origin, reach) = player.sole_probe();
+        physics.ground_surface(origin, reach)
     }
 
     /// First-person eye position, interpolated between the last two fixed
@@ -804,8 +844,14 @@ impl SimWorld {
     /// streamer) back to the old cell, unloading the very colliders the
     /// pending ground-snap is waiting on.
     pub fn player_eye(&self) -> Option<Vec3> {
-        self.interpolated_player_center()
-            .map(|center| self.player.eye_above(center))
+        self.player_placed()
+            .then(|| self.player.eye_between_steps(self.interp_alpha()))
+    }
+
+    /// How far the player's stance puts the eye below the standing height, in engine units: zero
+    /// standing, the sneak shift sneaking. The first-person camera bone moves by it as well.
+    pub fn player_eye_drop(&self) -> f32 {
+        self.player.eye_drop()
     }
 
     /// The interpolated body of the player; `None` under the same conditions as
@@ -822,14 +868,16 @@ impl SimWorld {
     /// The capsule centre between the last two fixed steps; `None` under the same conditions as
     /// [`player_eye`](Self::player_eye).
     fn interpolated_player_center(&self) -> Option<Vec3> {
-        if !self.player.spawned || self.player.pending_spawn.is_some() {
-            return None;
-        }
-        Some(
+        self.player_placed().then(|| {
             self.player
                 .prev_pos
-                .lerp(self.player.pos, self.interp_alpha()),
-        )
+                .lerp(self.player.pos, self.interp_alpha())
+        })
+    }
+
+    /// Whether the player stands in the world: spawned, and no teleport waits for its ground.
+    fn player_placed(&self) -> bool {
+        self.player.spawned && self.player.pending_spawn.is_none()
     }
 
     /// Moves the bodies' water entries since the last call into `out`
@@ -899,7 +947,8 @@ impl SimWorld {
     }
 
     /// The player body's engine-space velocity: the horizontal velocity of the last fixed step
-    /// and the vertical one.
+    /// and the vertical one. The vertical velocity is the one at the end of that step; the capsule
+    /// moved by the mean of its start and end velocities.
     pub fn player_velocity(&self) -> Vec3 {
         let horizontal = self.player.horizontal_vel;
         Vec3::new(horizontal.x, self.player.vertical_vel, horizontal.y)
@@ -1193,6 +1242,8 @@ fn trace_dropped_bodies(physics: &physics::PhysicsContext, batch: &collision::Ce
 #[cfg(test)]
 mod carry_tests;
 #[cfg(test)]
+mod interior_spawn_real_install_tests;
+#[cfg(test)]
 mod spawn_real_install_tests;
 #[cfg(test)]
 pub(crate) mod test_world;
@@ -1319,8 +1370,10 @@ mod tests {
         sim.apply(SimCommand::PipBoy(action));
     }
 
+    /// Without an animated player there is no raise to wait for: the Pip-Boy pauses the world as
+    /// soon as it opens. The animated player's timing is tested in `player_anim`.
     #[test]
-    fn no_steps_run_while_the_pipboy_is_open() {
+    fn without_an_animated_player_no_steps_run_while_the_pipboy_is_open() {
         let mut sim = SimWorld::new(
             PlayerMovement::default(),
             EyeHeights::default(),
@@ -1332,7 +1385,7 @@ mod tests {
     }
 
     #[test]
-    fn closing_the_pipboy_resumes_stepping_without_a_catch_up_burst() {
+    fn without_an_animated_player_closing_the_pipboy_resumes_stepping_without_a_catch_up_burst() {
         let mut sim = SimWorld::new(
             PlayerMovement::default(),
             EyeHeights::default(),
@@ -1346,7 +1399,7 @@ mod tests {
     }
 
     #[test]
-    fn opening_the_pipboy_clears_the_latched_movement_input() {
+    fn the_player_acts_on_no_movement_once_the_pipboy_opened_but_keeps_the_heading() {
         let mut sim = SimWorld::new(
             PlayerMovement::default(),
             EyeHeights::default(),
@@ -1360,9 +1413,10 @@ mod tests {
             ..PlayerInput::default()
         }));
         pipboy(&mut sim, pipboy::PipBoyAction::Open);
-        assert_eq!(sim.input.move_dir, Vec2::ZERO);
-        assert!(!sim.input.jump && !sim.input.sprint);
-        assert_eq!(sim.input.yaw, 1.5, "the camera heading is kept");
+        let walking = sim.walking_input();
+        assert_eq!(walking.move_dir, Vec2::ZERO);
+        assert!(!walking.jump && !walking.sprint);
+        assert_eq!(walking.yaw, 1.5, "the camera heading is kept");
     }
 
     #[test]
@@ -1473,9 +1527,10 @@ mod tests {
             yaw: 2.0,
             ..PlayerInput::default()
         }));
-        assert_eq!(sim.input.move_dir, Vec2::ZERO);
-        assert!(!sim.input.jump && !sim.input.sprint);
-        assert_eq!(sim.input.yaw, 2.0);
+        let walking = sim.walking_input();
+        assert_eq!(walking.move_dir, Vec2::ZERO);
+        assert!(!walking.jump && !walking.sprint);
+        assert_eq!(walking.yaw, 2.0);
     }
 
     #[test]
@@ -1491,7 +1546,24 @@ mod tests {
             move_dir: Vec2::Y,
             ..PlayerInput::default()
         }));
-        assert_eq!(sim.input.move_dir, Vec2::Y);
+        assert_eq!(sim.walking_input().move_dir, Vec2::Y);
+    }
+
+    #[test]
+    fn movement_input_given_before_the_pipboy_opened_is_acted_on_again_once_it_closed() {
+        let mut sim = SimWorld::new(
+            PlayerMovement::default(),
+            EyeHeights::default(),
+            WorldClock::fixture(),
+        );
+        sim.apply(SimCommand::SetPlayerInput(PlayerInput {
+            move_dir: Vec2::Y,
+            ..PlayerInput::default()
+        }));
+        pipboy(&mut sim, pipboy::PipBoyAction::Open);
+        assert_eq!(sim.walking_input().move_dir, Vec2::ZERO);
+        pipboy(&mut sim, pipboy::PipBoyAction::Close);
+        assert_eq!(sim.walking_input().move_dir, Vec2::Y);
     }
 
     mod collider_queue {
@@ -1902,7 +1974,7 @@ mod tests {
         }
 
         #[test]
-        fn an_open_pipboy_stops_the_clock_and_the_world_time_of_the_frame() {
+        fn without_an_animated_player_an_open_pipboy_stops_the_clock_and_the_world_time() {
             let mut sim = SimWorld::new(
                 PlayerMovement::default(),
                 EyeHeights::default(),

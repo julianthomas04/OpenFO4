@@ -14,7 +14,9 @@ use super::skeleton::{JointIndex, Skeleton};
 
 /// The bone at the character's feet.
 const ROOT_BONE: &str = "Root";
-const CAMERA_BONE: &str = "Camera";
+pub const CAMERA_BONE: &str = "Camera";
+/// The joint whose local y translation the clips key the first-person field of view with.
+pub const CAMERA_CONTROL_BONE: &str = "Camera Control";
 const SNEAK_OFFSET_CLIP: &str = "Common/SneakOffset";
 /// Engine units the keys of the sneak offset may differ by and still be one offset.
 const OFFSET_KEY_TOLERANCE: f32 = 1e-4;

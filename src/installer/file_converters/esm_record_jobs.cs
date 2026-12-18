@@ -69,6 +69,41 @@ namespace AssetConverter
         }
     }
 
+    internal static class ModelPaths
+    {
+        // Lower-case like every model_path column (ModelPathNormalizer cannot reach columns it does not know by name); a blank path is none.
+        public static string? Lower(string? path) => string.IsNullOrWhiteSpace(path) ? null : path.ToLowerInvariant();
+    }
+
+    // ARMA: the worn models of an armor per sex, third person and first person.
+    internal sealed class ArmorAddonProcessor : BaseRecordProcessor<IArmorAddonGetter>
+    {
+        protected override async Task ProcessSpecificRecordAsync(IArmorAddonGetter record, string formKey, SqliteConnection conn, SqliteTransaction transaction)
+        {
+            const string sql = @"INSERT OR REPLACE INTO armor_addons
+                    (form_key, editor_id, race, additional_races, biped_slots, male_model, female_model, male_fp_model, female_fp_model,
+                     priority_male, priority_female, skin_texture_male, skin_texture_female)
+                VALUES (@FormKey, @EditorId, @Race, @AdditionalRaces, @BipedSlots, @MaleModel, @FemaleModel, @MaleFpModel, @FemaleFpModel,
+                     @PriorityMale, @PriorityFemale, @SkinTextureMale, @SkinTextureFemale)";
+            await conn.ExecuteAsync(sql, new
+            {
+                FormKey = formKey,
+                EditorId = record.EditorID,
+                Race = LinkKey.Text(record.Race),
+                AdditionalRaces = SafeSerialize(FormKeyStrings.Of(record.AdditionalRaces)),
+                BipedSlots = record.BodyTemplate is { } template ? (long?)template.FirstPersonFlags : null,
+                MaleModel = ModelPaths.Lower(record.WorldModel?.Male?.File),
+                FemaleModel = ModelPaths.Lower(record.WorldModel?.Female?.File),
+                MaleFpModel = ModelPaths.Lower(record.FirstPersonModel?.Male?.File),
+                FemaleFpModel = ModelPaths.Lower(record.FirstPersonModel?.Female?.File),
+                PriorityMale = (int?)record.Priority?.Male,
+                PriorityFemale = (int?)record.Priority?.Female,
+                SkinTextureMale = record.SkinTexture?.Male is { } male ? LinkKey.Text(male) : null,
+                SkinTextureFemale = record.SkinTexture?.Female is { } female ? LinkKey.Text(female) : null
+            }, transaction);
+        }
+    }
+
     public partial class ESMLoader
     {
         private static RawScans ScanRawEsm(string path, ReadFailureTally readFailures)
@@ -134,10 +169,10 @@ namespace AssetConverter
         Job<IGameSettingGetter>("GMST", ["game_settings"], f => f.GameSettings, _ => new GameSettingsProcessor()),
         Job<IGlobalGetter>("GLOB", ["globals"], f => f.Globals, _ => new GlobalsProcessor()),
         Job<IKeywordGetter>("KYWD", ["keywords"], f => f.Keywords, _ => new KeywordProcessor()),
-        Job<IRaceGetter>("RACE", ["races"], f => f.Races, _ => new RaceProcessor()),
+        Job<IRaceGetter>("RACE", ["races", "race_subgraphs"], f => f.Races, _ => new RaceProcessor()),
         Job<INpcGetter>("NPC_", ["npcs", "npc_factions"], f => f.Npcs, loader => new NpcProcessor { ReadFailures = loader.ReadFailures }),
         Job<IWeaponGetter>("WEAP", ["items", "weapons"], f => f.Weapons, _ => new WeaponProcessor()),
-        Job<IArmorGetter>("ARMO", ["items", "armors"], f => f.Armors, _ => new ArmorProcessor()),
+        Job<IArmorGetter>("ARMO", ["items", "armors", "armor_addon_links"], f => f.Armors, _ => new ArmorProcessor()),
         Job<IAmmunitionGetter>("AMMO", ["items"], f => f.Ammunitions, _ => new AmmoProcessor()),
         Job<IMiscItemGetter>("MISC", ["items", "misc_components"], f => f.MiscItems, _ => new MiscItemProcessor()),
         Job<IBookGetter>("BOOK", ["items"], f => f.Books, _ => new BookProcessor()),
@@ -207,7 +242,7 @@ namespace AssetConverter
         Simple<IAimModelGetter>("AMDL", "aim_models", f => f.AimModels),
         Simple<IAnimatedObjectGetter>("ANIO", "animated_objects", f => f.AnimatedObjects),
         Simple<IAnimationSoundTagSetGetter>("ASTS", "animation_sound_tag_sets", f => f.AnimationSoundTagSets),
-        Simple<IArmorAddonGetter>("ARMA", "armor_addons", f => f.ArmorAddons),
+        Job<IArmorAddonGetter>("ARMA", ["armor_addons"], f => f.ArmorAddons, _ => new ArmorAddonProcessor()),
         Simple<IArtObjectGetter>("ARTO", "art_objects", f => f.ArtObjects),
         Simple<IAssociationTypeGetter>("ASTP", "association_types", f => f.AssociationTypes),
         Simple<IAttractionRuleGetter>("AIRU", "attraction_rules", f => f.AttractionRules),

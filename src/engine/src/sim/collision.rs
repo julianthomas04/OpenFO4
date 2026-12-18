@@ -10,6 +10,7 @@ use glam::{Quat, Vec3};
 use super::CELL_SIZE_WORLD;
 use super::water_materials::WaterBodyProps;
 use crate::assets::db::collision_layers::{LayerSolidity, PlayerCollisionLayers};
+use crate::assets::types::model_repose::file_of;
 use crate::assets::types::terrain::{TERRAIN_QUADS, TERRAIN_VERTS};
 use crate::bethesda_space::ENGINE_UNITS_PER_METER;
 
@@ -315,9 +316,10 @@ pub fn load_sidecar_file(
 /// matching how the installer's worker builds keys ("meshes\\<rel>.glb" lowercased,
 /// `/`->`\`). The runtime path starts with the `meshes\` root and may carry a `/`
 /// from a MODL string (`model_path` is lowercased in the DB but not separator-
-/// normalized), so both transforms are needed.
+/// normalized), so both transforms are needed. A reposed model (`model_repose`) has its file's
+/// metadata.
 pub fn manifest_key(mesh_path: &str) -> String {
-    mesh_path.replace('/', "\\").to_lowercase()
+    file_of(mesh_path).replace('/', "\\").to_lowercase()
 }
 
 /// Load the collision metadata manifest the installer emits next to the loose
@@ -980,6 +982,21 @@ mod tests {
                 &all_solid()
             )
             .is_none()
+        );
+    }
+
+    #[test]
+    fn a_reposed_model_has_the_manifest_key_of_its_file() {
+        let reposed = crate::assets::types::model_repose::variant_path(
+            "meshes/Weapons/Gun.glb",
+            &[crate::assets::types::model_repose::NodeRepose {
+                node: "CSight".to_owned(),
+                delta: glam::Mat4::from_translation(Vec3::X),
+            }],
+        );
+        assert_eq!(
+            manifest_key(&reposed),
+            manifest_key("meshes/Weapons/Gun.glb")
         );
     }
 

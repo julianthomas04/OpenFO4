@@ -31,17 +31,27 @@ namespace AssetConverter
                 ["dont_use_all"] = include.DontUseAll,
             }).ToArray());
 
-        public static string? DefaultMods(IWeaponGetter weapon)
+        public static string? DefaultMods(IWeaponGetter weapon) => DefaultMods(weapon.ObjectTemplates);
+
+        public static string? DefaultMods(IArmorGetter armor) => DefaultMods(armor.ObjectTemplates);
+
+        public static string? ObjectTemplates(IWeaponGetter weapon) => ObjectTemplates(weapon.ObjectTemplates);
+
+        public static string? ObjectTemplates(IArmorGetter armor) => ObjectTemplates(armor.ObjectTemplates);
+
+        static string? DefaultMods<TProperty>(IEnumerable<IObjectTemplateGetter<TProperty>>? templates)
+            where TProperty : struct, Enum
         {
-            var template = weapon.ObjectTemplates?.FirstOrDefault(candidate => candidate.Default);
+            var template = templates?.FirstOrDefault(candidate => candidate.Default);
             if (template == null) return null;
             return StringArray(template.Includes.Select(include => include.Mod.FormKey.ToString())).ToJsonString();
         }
 
-        public static string? ObjectTemplates(IWeaponGetter weapon)
+        static string? ObjectTemplates<TProperty>(IEnumerable<IObjectTemplateGetter<TProperty>>? templates)
+            where TProperty : struct, Enum
         {
-            if (weapon.ObjectTemplates == null) return null;
-            var combinations = weapon.ObjectTemplates.Select((template, index) => (JsonNode?)new JsonObject
+            if (templates == null) return null;
+            var combinations = templates.Select((template, index) => (JsonNode?)new JsonObject
             {
                 ["index"] = index,
                 ["addon_index"] = template.AddonIndex,

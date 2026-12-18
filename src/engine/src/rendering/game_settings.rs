@@ -13,6 +13,7 @@ use crate::rendering::hud::CompassMarkerSettings;
 use crate::rendering::loading_screen::{LoadScreenLut, ModelControls, SceneLights};
 use crate::rendering::local_lights::LightFade;
 use crate::rendering::pick_settings::PickSettings;
+use crate::rendering::pipboy_key::PipboyKeySettings;
 use crate::rendering::post::depth_of_field::BokehGate;
 use crate::rendering::post::night_sky::SunSizes;
 use crate::rendering::shadows::lamps::LampShadowConfig;
@@ -21,6 +22,7 @@ use crate::rendering::texture_streaming::TextureStreamingConfig;
 use crate::rendering::ui_colour::UiColours;
 use crate::rendering::water::WaterConfig;
 use crate::rendering::world_streamer::MAX_GRIDS_TO_LOAD;
+use crate::sim::MouseLookSettings;
 use crate::video::MenuVideoSettings;
 
 /// The key the world is drawn with in first person: vanilla ignores `fDefaultWorldFOV` there.
@@ -53,7 +55,8 @@ impl SafeZone {
 pub struct GameSettings {
     /// The first-person field of view in Bethesda degrees, horizontal at 16:9 (`fDefault1stPersonFOV`).
     /// Captures show vanilla draws the world with it in first person and ignores `fDefaultWorldFOV`
-    /// there.
+    /// there. The first-person meshes do not follow it: they keep their size when it is 30
+    /// (`pipboy_frame::FIRST_PERSON_MESH_FOV_BASE`).
     pub first_person_fov_beth: f32,
     pub ui_colours: UiColours,
     pub safe_zone: SafeZone,
@@ -82,6 +85,10 @@ pub struct GameSettings {
     pub menu_video: MenuVideoSettings,
     /// What E reaches and how long a hold grabs.
     pub pick: PickSettings,
+    /// How the view's turns reach the player's graph as mouse input.
+    pub mouse_look: MouseLookSettings,
+    /// How long Tab may stay down and still open the Pip-Boy.
+    pub pipboy_key: PipboyKeySettings,
 }
 
 impl GameSettings {
@@ -126,6 +133,8 @@ impl GameSettings {
             menu_music: MenuMusicSettings::from_ini(ini)?,
             menu_video: MenuVideoSettings::from_ini(ini)?,
             pick: PickSettings::from_ini(ini)?,
+            mouse_look: MouseLookSettings::from_ini(ini)?,
+            pipboy_key: PipboyKeySettings::from_ini(ini)?,
         })
     }
 }
@@ -181,6 +190,32 @@ mod tests {
         assert!((settings.pick.reach() - 30.0).abs() < 1e-5);
         assert!((settings.pick.radius() - 4.0).abs() < 1e-5);
         assert_eq!(settings.pick.grab_hold(), std::time::Duration::from_secs(1));
+    }
+
+    #[test]
+    fn the_mouse_look_settings_of_the_ini_reach_the_game_settings() {
+        let settings = GameSettings::from_ini(&ini_with("")).unwrap();
+        let controls = GameIni::from_texts([
+            "[Controls]\nfMouseHeadingXScale=.03\nfMouseHeadingYScale=.025\nfMouseHeadingSensitivity=0.05\n",
+        ]);
+        assert_eq!(
+            settings.mouse_look,
+            MouseLookSettings::from_ini(&controls).unwrap()
+        );
+    }
+
+    #[test]
+    fn the_pipboy_light_delay_of_the_ini_reaches_the_game_settings() {
+        let default = GameSettings::from_ini(&ini_with("")).unwrap();
+        assert_eq!(
+            default.pipboy_key.light_delay(),
+            std::time::Duration::from_millis(300)
+        );
+        let set = GameSettings::from_ini(&ini_with("[Controls]\nfPipboyLightDelay=0.5\n")).unwrap();
+        assert_eq!(
+            set.pipboy_key.light_delay(),
+            std::time::Duration::from_millis(500)
+        );
     }
 
     #[test]
@@ -290,6 +325,58 @@ mod tests {
         assert!((other_first_person_key - 63.0).abs() < 1e-6);
 
         assert_eq!(world_fov("", Some(55.0)), 55.0);
+    }
+
+    /// The world follows `fDefault1stPersonFOV`; the first-person meshes keep their own base,
+    /// with the Pip-Boy down or up, as the frame's view sets both from the setting's world angle.
+    #[test]
+    fn the_meshes_keep_their_angle_where_the_first_person_setting_moves_the_world() {
+        use crate::rendering::beth_fov_to_vertical;
+        use crate::rendering::camera::Camera;
+        use crate::rendering::first_person::body::{CameraPose, FollowedView};
+        use crate::rendering::pipboy_frame::{WristFrame, follow_wrist};
+        use crate::sim::pipboy::PipBoyPresence;
+        let raised = FollowedView {
+            pose: CameraPose {
+                eye: glam::Vec3::ZERO,
+                forward: glam::Vec3::NEG_Z,
+                up: glam::Vec3::Y,
+            },
+            camera_control: -5.5909,
+        };
+        let angles = |setting: f32, presence: PipBoyPresence, followed: Option<&FollowedView>| {
+            let settings =
+                GameSettings::from_ini(&ini_with(&format!("fDefault1stPersonFOV={setting}\n")))
+                    .unwrap();
+            let mut camera = Camera {
+                eye: glam::Vec3::ZERO,
+                target: glam::Vec3::NEG_Z,
+                up: glam::Vec3::Y,
+                aspect: 16.0 / 9.0,
+                fovy: 1.0,
+                znear: 0.1,
+                zfar: 1000.0,
+            };
+            let frame = WristFrame {
+                open: !presence.is_down(),
+                presence,
+                world_vertical_fov_degrees: beth_fov_to_vertical(settings.world_fov_beth(None)),
+                sprint_fov_adjust_beth: 0.0,
+            };
+            let view = follow_wrist(&mut camera, frame, followed, |_| None);
+            (camera.fovy, view.viewmodel_vertical_fov_degrees)
+        };
+        for (presence, followed) in [
+            (PipBoyPresence::Down, None),
+            (PipBoyPresence::Up, Some(&raised)),
+        ] {
+            let (_, default_mesh) = angles(80.0, presence, followed);
+            for setting in [30.0, 85.0] {
+                let (world, mesh) = angles(setting, presence, followed);
+                assert_eq!(world, beth_fov_to_vertical(setting), "{presence:?}");
+                assert_eq!(mesh, default_mesh, "setting {setting}, {presence:?}");
+            }
+        }
     }
 
     #[test]

@@ -143,6 +143,25 @@ pub fn drop_crate(sim: &mut SimWorld, at: Vec3) -> super::EntityId {
     super::refr_entity_id(DROPPED_REF)
 }
 
+/// Adds flat ground to every cell within `radius` cells of cell (0, 0) but that cell itself, so the
+/// player can travel further than one cell.
+pub fn add_flat_cells_around(sim: &mut SimWorld, radius: i32) {
+    for x in -radius..=radius {
+        for y in -radius..=radius {
+            if (x, y) == (0, 0) {
+                continue;
+            }
+            let batch = ground_batch();
+            let baked = bake(&batch, &[]);
+            sim.apply(SimCommand::AddCellColliders {
+                grid: (x, y),
+                batch: Arc::new(batch),
+                baked: Some(baked),
+            });
+        }
+    }
+}
+
 pub fn flat_world() -> SimWorld {
     world_with(&[])
 }

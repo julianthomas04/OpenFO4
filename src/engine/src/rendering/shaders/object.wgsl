@@ -19,12 +19,14 @@ fn object_vertex_output(
 ) -> VertexOutput {
     let model = instances[instance_id].transform;
     let model3 = mat3x3<f32>(model[0].xyz, model[1].xyz, model[2].xyz);
-    let world_pos = model * vec4<f32>(position, 1.0);
+    // Relative to `frame.viewmodel.yzw` in the viewmodel pass, so the large world coordinates
+    // never enter the vertex's position; the fragment stages get the world position back.
+    let frame_pos = model * vec4<f32>(position, 1.0);
 
     var out: VertexOutput;
     out.tex_coords = tex_coords;
-    out.clip_position = frame.view_proj * world_pos;
-    out.world_pos = world_pos.xyz;
+    out.clip_position = frame.view_proj * frame_pos;
+    out.world_pos = frame_pos.xyz + frame.viewmodel.yzw;
     out.world_normal = cofactor_normal_matrix(model3) * normal;
     out.world_tangent = model3 * tangent.xyz;
     out.tangent_w = tangent.w * handedness(model3);

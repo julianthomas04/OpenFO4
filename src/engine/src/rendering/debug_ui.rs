@@ -78,6 +78,7 @@ impl DebugUi {
             size_in_pixels: [config.width, config.height],
             pixels_per_point: self.ctx.pixels_per_point(),
             profiled_as: GpuPass::Egui,
+            clear: None,
         };
         self.pass.draw(
             device,

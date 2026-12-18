@@ -6,6 +6,7 @@ use winit::keyboard::KeyCode;
 
 use super::grab_input::SpinButton;
 use super::load_transition::routed_art_key;
+use super::pipboy_key::{self, PipboyKeyInput};
 use super::stream_settle::{self, ColliderSettle, StreamReport};
 use super::{ResolvedTarget, State};
 use crate::game_flow::{FlowAction, FlowEvent, Phase, SpawnLocation, StreamCounts};
@@ -59,6 +60,12 @@ impl State {
         }
     }
 
+    /// Follows a walk key's physical state while the Pip-Boy takes the key: the player stands
+    /// still meanwhile, and what is held when the arm is down is what walks on.
+    pub fn track_walk_key(&mut self, code: KeyCode, pressed: bool) {
+        self.walk_keys.follow_direction_key(code, pressed);
+    }
+
     pub fn handle_pointer_pressed(&mut self) {
         let art_shown = self.art_shown();
         self.load_screens
@@ -78,7 +85,9 @@ impl State {
     /// release.
     pub fn handle_focus_lost(&mut self) {
         self.load_screens.focus_lost();
-        self.grab_input.reset();
+        let ready = self.grab_input.reset();
+        self.end_ready_key(ready);
+        pipboy_key::follow(self, PipboyKeyInput::FocusLost);
     }
 
     /// `lines` is the wheel's travel in lines, positive away from the user.

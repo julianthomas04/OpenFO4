@@ -13,11 +13,17 @@ const SCHEMA: &str = include_str!("../../../../installer/file_converters/esm_sch
 /// The real schema in memory; `statements` run on it before the client reads it, and may drop
 /// columns to stand for a database from an older installer.
 pub(crate) fn database_with(statements: &str) -> DbClient {
+    open_database_with(statements).unwrap()
+}
+
+/// [`database_with`] that hands back the error of opening a database whose schema `statements`
+/// left torn.
+pub(crate) fn open_database_with(statements: &str) -> anyhow::Result<DbClient> {
     let conn = Connection::open_in_memory().unwrap();
     conn.execute_batch(SCHEMA).unwrap();
     conn.execute_batch("PRAGMA foreign_keys = OFF;").unwrap();
     conn.execute_batch(statements).unwrap();
-    DbClient::from_connection(conn).unwrap()
+    DbClient::from_connection(conn)
 }
 
 /// [`database_with`] written to the file `path`, for code that opens the database by path.

@@ -17,6 +17,7 @@ use winit::{
     dpi::PhysicalSize,
     event::{ElementState, KeyEvent, MouseButton, StartCause, WindowEvent},
     event_loop::{ActiveEventLoop, ControlFlow},
+    keyboard::KeyCode,
     window::{Fullscreen, Icon, Window, WindowId},
 };
 
@@ -28,6 +29,25 @@ const BOOT_FRAME_INTERVAL: Duration = Duration::from_millis(33);
 /// the window.
 fn debug_ui_takes(event: &WindowEvent, developer_window_visible: bool) -> bool {
     developer_window_visible || !is_pointer_or_keyboard(event)
+}
+
+/// The key a keyboard event names and whether it went down; `None` for other events and for keys
+/// the engine does not know.
+fn keyboard_key(event: &WindowEvent) -> Option<(KeyCode, bool)> {
+    let WindowEvent::KeyboardInput {
+        event:
+            KeyEvent {
+                physical_key,
+                logical_key,
+                state,
+                ..
+            },
+        ..
+    } = event
+    else {
+        return None;
+    };
+    resolve_key_code(*physical_key, logical_key).map(|code| (code, state.is_pressed()))
 }
 
 fn is_pointer_or_keyboard(event: &WindowEvent) -> bool {
@@ -241,16 +261,46 @@ impl ApplicationHandler for App {
         {
             state.track_mouse_button(button, button_state.is_pressed());
         }
+        // Also before it can be consumed: a walk key let go over the developer window while the
+        // Pip-Boy is open would stay held, and the player would walk off once the arm is down.
+        // Letting go never starts a movement, so no release is held back from the walk keys.
+        if state.pipboy_open()
+            && let Some((code, false)) = keyboard_key(&event)
+        {
+            state.track_walk_key(code, false);
+        }
         // Let the debug ui consume the event first if applicable, else handle it ourselves.
         if debug_ui_takes(&event, state.developer_window_visible()) {
             let response = state.debug_ui.handle_event(&state.window, &event);
             if response.consumed {
+                if let Some((code, _)) = keyboard_key(&event) {
+                    state.developer_window_took_key(code);
+                }
                 return;
             }
         }
 
+        // Tab opens or closes the Pip-Boy when it is released, so it is followed whether the
+        // menu is open or not.
+        if let Some((code, pressed)) = keyboard_key(&event)
+            && let WindowEvent::KeyboardInput {
+                event: KeyEvent { repeat, .. },
+                is_synthetic,
+                ..
+            } = &event
+            && state.route_tab_key(code, pressed, *repeat, *is_synthetic)
+        {
+            return;
+        }
+
         // The Pip-Boy, when open, takes every keyboard and mouse event the developer menu left;
-        // cursor moves and wheel notches it leaves go to the game here.
+        // cursor moves and wheel notches it leaves go to the game here. Its key events keep the
+        // held walk keys current, so the player walks on once the arm is down.
+        if state.pipboy_open()
+            && let Some((code, pressed)) = keyboard_key(&event)
+        {
+            state.track_walk_key(code, pressed);
+        }
         if route_window_input(&mut **state, &event) {
             return;
         }

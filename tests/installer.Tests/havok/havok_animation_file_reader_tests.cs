@@ -50,7 +50,7 @@ namespace InstallerTests.Havok
 
             var read = Assert.Single(file.Bindings);
             Assert.Equal("Root", read.OriginalSkeletonName);
-            Assert.Equal(HavokBlendHint.Additive, read.BlendHint);
+            Assert.Equal(HavokBlendHint.AdditiveDeprecated, read.BlendHint);
             Assert.Equal(new short[] { 2, 0 }, read.TransformTrackToBoneIndices);
             Assert.Equal(3, read.Animation.FrameCount);
             Assert.Equal(1f, read.Animation.FrameDuration);
