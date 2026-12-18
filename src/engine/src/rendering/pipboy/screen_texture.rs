@@ -73,7 +73,9 @@ impl ScreenTexture {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: sample_format,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_SRC,
             view_formats,
         });
         let view = |format| {
@@ -95,6 +97,11 @@ impl ScreenTexture {
 
     pub fn render_view(&self) -> &wgpu::TextureView {
         &self.render_view
+    }
+
+    #[cfg(test)]
+    pub fn texture(&self) -> &wgpu::Texture {
+        &self.texture
     }
 
     pub fn size(&self) -> [u32; 2] {

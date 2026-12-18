@@ -768,6 +768,17 @@ pub struct PipBoy {
     opened_at: Option<Instant>,
 }
 
+/// The renderer of the stage and the wrist screen it draws into when the Pip-Boy is on the wrist.
+fn stage_pass_and_wrist_screen(
+    device: &wgpu::Device,
+    surface_format: wgpu::TextureFormat,
+) -> (EguiPass, ScreenTexture) {
+    let pass = EguiPass::in_display_space(device, surface_format);
+    // The wrist and the window share the display-space pass, so both blend on encoded values.
+    let screen_texture = ScreenTexture::new(device, pass.target_format());
+    (pass, screen_texture)
+}
+
 impl PipBoy {
     pub fn new(
         device: &wgpu::Device,
@@ -779,8 +790,7 @@ impl PipBoy {
         safe_zone: SafeZone,
     ) -> anyhow::Result<Self> {
         let fonts = PipBoyFonts::load(Path::new(&layout::fonts_dir(asset_root)))?;
-        let pass = EguiPass::in_display_space(device, surface_format);
-        let screen_texture = ScreenTexture::new(device, pass.target_format());
+        let (pass, screen_texture) = stage_pass_and_wrist_screen(device, surface_format);
         Ok(Self {
             screen: PipBoyScreen::new(fonts, art_library, layout, colours, safe_zone)?,
             pass,
