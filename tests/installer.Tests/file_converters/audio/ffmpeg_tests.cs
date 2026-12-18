@@ -116,11 +116,14 @@ namespace InstallerTests.Audio
         [Fact]
         public void AProgramThatCannotBeLaunchedFailsExplicitly()
         {
-            string notAProgram = _dir.Write("not-a-program.exe", [1, 2, 3, 4]);
+            const int sharingViolation = 32;
+            string lockedProgram = _dir.Write("locked-program.exe", [1, 2, 3, 4]);
+            using var held = new FileStream(lockedProgram, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
 
-            var error = Assert.Throws<FfmpegException>(() => new Ffmpeg(ToolCommand.Program(notAProgram)).Run([], [1], Ct));
+            var error = Assert.Throws<FfmpegException>(() => new Ffmpeg(ToolCommand.Program(lockedProgram)).Run([], [1], Ct));
 
             Assert.Contains("Could not launch ffmpeg", error.Message, StringComparison.Ordinal);
+            Assert.Contains($"win32 err {sharingViolation}", error.Message, StringComparison.Ordinal);
         }
 
         [Fact]
