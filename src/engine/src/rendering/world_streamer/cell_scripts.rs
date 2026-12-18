@@ -552,11 +552,9 @@ mod tests {
     fn the_persistent_references_with_scripts_are_read_with_their_links_and_no_volumes() {
         let db = crate::assets::db::test_support::database_with(&format!(
             "{CELL}
-            {}
             UPDATE placed_objects SET is_persistent = 1 WHERE form_key = 'LEVER';
             INSERT INTO placed_linked_refs VALUES ('LEVER', 0, NULL, 'PISTOL');
-            INSERT INTO placed_primitives VALUES ('LEVER', 1, 100, 100, 100, 0, 0, 0, 0);",
-            crate::assets::db::test_support::PLACED_PRIMITIVES_TABLE
+            INSERT INTO placed_primitives VALUES ('LEVER', 1, 100, 100, 100, 0, 0, 0, 0);"
         ));
         let root = tempfile::tempdir().unwrap();
         let data = ScriptData::new(&db, root.path());
@@ -575,7 +573,6 @@ mod tests {
     fn only_a_reference_that_carries_scripts_gets_a_trigger_volume() {
         let db = crate::assets::db::test_support::database_with(&format!(
             "{CELL}
-            {}
             INSERT INTO placed_primitives VALUES
               ('LEVER', 1, 100, 100, 100, 0, 0, 0, 0), ('BOX', 1, 100, 100, 100, 0, 0, 0, 0);
             INSERT INTO placed_objects (form_key, cell_form_key, base_object, object_type,
@@ -584,8 +581,7 @@ mod tests {
             INSERT INTO collision_layers (form_key, editor_id, layer_index, flags, collides_with)
              VALUES ('A', 'L_CHARCONTROLLER', 30, 0, '[\"B\"]'),
                     ('B', 'L_CHARBUMPER', 56, 0, '[\"A\"]'),
-                    ('T', 'L_TRIGGER', 12, 3, '[\"A\"]');",
-            crate::assets::db::test_support::PLACED_PRIMITIVES_TABLE
+                    ('T', 'L_TRIGGER', 12, 3, '[\"A\"]');"
         ));
 
         let cell = cell_of(&db).unwrap();

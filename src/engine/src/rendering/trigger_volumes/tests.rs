@@ -166,7 +166,7 @@ mod built {
     use super::*;
     use crate::assets::db::DbClient;
     use crate::assets::db::collision_layers::fixtures::dropping_layer;
-    use crate::assets::db::test_support::{PLACED_PRIMITIVES_TABLE, database_with};
+    use crate::assets::db::test_support::database_with;
     use crate::bethesda_space::position_to_engine;
 
     /// The trigger layer of [`dropping_layer`], which the fixture makes deaf to the player.
@@ -215,7 +215,7 @@ mod built {
 
     #[test]
     fn a_box_primitive_stands_at_its_reference_turned_and_scaled() {
-        let db = database_with(&format!("{PLACED_PRIMITIVES_TABLE}{TURNED_BOX}"));
+        let db = database_with(TURNED_BOX);
         let root = tempfile::tempdir().unwrap();
 
         let volumes = build(&db, root.path(), trigger_layers());
@@ -239,7 +239,7 @@ mod built {
 
     #[test]
     fn primitives_give_no_volume_when_their_layer_ignores_the_player() {
-        let db = database_with(&format!("{PLACED_PRIMITIVES_TABLE}{TURNED_BOX}"));
+        let db = database_with(TURNED_BOX);
         let root = tempfile::tempdir().unwrap();
 
         let volumes = build(&db, root.path(), dropping_layer(DEAF_LAYER));
@@ -249,7 +249,7 @@ mod built {
 
     #[test]
     fn a_database_without_primitives_still_gives_the_model_volumes() {
-        let db = database_with(MODEL_REF);
+        let db = database_with(&format!("DROP TABLE placed_primitives;{MODEL_REF}"));
         let root = tempfile::tempdir().unwrap();
         write_sidecar(root.path());
 
@@ -284,7 +284,7 @@ mod built {
 
     #[test]
     fn only_the_model_shape_on_a_trigger_layer_the_player_sets_off_is_a_volume() {
-        let db = database_with(&format!("{PLACED_PRIMITIVES_TABLE}{MODEL_REF}"));
+        let db = database_with(MODEL_REF);
         let root = tempfile::tempdir().unwrap();
         write_sidecar(root.path());
 
