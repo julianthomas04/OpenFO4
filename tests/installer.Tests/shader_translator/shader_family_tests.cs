@@ -95,9 +95,8 @@ namespace InstallerTests.ShaderTranslation
         public void Translate_FamilyAlongsideExplicitShaders_TranslatesBoth()
         {
             using var root = new TempAssetRoot();
-            string json = FamilyJson.Replace("\"shaders\":[]", """
-                "shaders":[{"name":"extra_vs","blob":0,"stage":"vertex"}]
-                """);
+            string extra = FxpBuilder.ManifestEntry("extra_vs", CopyInputToOutputVertex(SharedRegisterInputs), "vertex");
+            string json = FamilyJson.Replace("\"shaders\":[]", $"\"shaders\":[{extra}]");
 
             int count = ShaderTranslateStep.Translate(TwoVertexOnePixelArchive(), FamilyManifest(json), root.Path);
 
@@ -189,7 +188,7 @@ namespace InstallerTests.ShaderTranslation
         {
             using var root = new TempAssetRoot();
             string json = FamilyJson.Replace("\"shaders\":[]", """
-                "shaders":[{"name":"FX_VS_00000015","blob":0,"stage":"vertex"}]
+                "shaders":[{"name":"FX_VS_00000015","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","stage":"vertex"}]
                 """);
 
             Assert.Throws<ShaderManifestException>(() => ShaderTranslateStep.Translate(TwoVertexOnePixelArchive(), FamilyManifest(json), root.Path));

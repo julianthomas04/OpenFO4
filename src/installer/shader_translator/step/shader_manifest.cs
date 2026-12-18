@@ -15,9 +15,18 @@ namespace AssetConverter.ShaderTranslation.Installation
         TextureOverride TextureOverride,
         string? UavFormat);
 
+    /// <summary>Where a manifest shader's DXBC comes from in the shader archive.</summary>
+    public abstract record ShaderSource;
+
+    /// <summary>The first archive entry (lowest blob id) whose DXBC has this lowercase hex SHA-256; stable across game builds that reorder the archive.</summary>
+    public sealed record ShaderHashSource(string Sha256) : ShaderSource;
+
+    /// <summary>One specific archive entry; used by families, which are located by their FXP group.</summary>
+    public sealed record ShaderBlobSource(int BlobId) : ShaderSource;
+
     public sealed record ManifestShader(
         string Name,
-        int Blob,
+        ShaderSource Source,
         ShaderStage Stage,
         NanPolicy NanPolicy,
         IReadOnlyList<ManifestBinding> Bindings);

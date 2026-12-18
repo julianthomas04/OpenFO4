@@ -1,4 +1,3 @@
-using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using AssetConverter.Progress;
@@ -53,10 +52,11 @@ namespace AssetConverter.ShaderTranslation.Installation
                 InstallProgress.AddTotal(progressPhase, shaders.Count);
                 InstallProgress.SealTotal(progressPhase);
                 var translated = new List<TranslatedShader>(shaders.Count);
+                var resolver = new ShaderSourceResolver(fxp);
                 foreach (var shader in shaders)
                 {
                     ct.ThrowIfCancellationRequested();
-                    translated.Add(TranslateOne(fxp, shader, tempDir));
+                    translated.Add(TranslateOne(resolver, shader, tempDir));
                     InstallProgress.Tick(progressPhase);
                 }
                 InstallProgress.SetDetail(progressPhase, "writing shader files");
@@ -79,13 +79,13 @@ namespace AssetConverter.ShaderTranslation.Installation
         private sealed record TranslatedShader(TranslatedShaderEntry Entry, PendingShaderFile File);
 
         /// <summary>Translates in memory; <see cref="ShaderFileWriter"/> writes all the files afterwards.</summary>
-        private static TranslatedShader TranslateOne(FxpFile fxp, ManifestShader shader, string outputDir)
+        private static TranslatedShader TranslateOne(ShaderSourceResolver resolver, ManifestShader shader, string outputDir)
         {
-            string label = $"shader '{shader.Name}' (blob {shader.Blob})";
+            string label = $"shader '{shader.Name}'";
             try
             {
-                var entry = fxp.Entries.FirstOrDefault(e => e.BlobId == shader.Blob)
-                    ?? throw new ShaderTranslateStepException($"{label}: the shader archive has no such blob (it has {fxp.Entries.Count}).");
+                var (entry, sha256) = resolver.Resolve(shader);
+                label = $"{label} (blob {entry.BlobId})";
                 var program = Sm5Decoder.Decode(entry.Dxbc);
                 if (program.Stage != shader.Stage)
                     throw new ShaderTranslateStepException($"{label}: manifest says {shader.Stage} but the blob is a {program.Stage} shader.");
@@ -93,7 +93,7 @@ namespace AssetConverter.ShaderTranslation.Installation
 
                 string file = $"{shader.Name}.wgsl";
                 var pending = new PendingShaderFile(Path.Combine(outputDir, file), new UTF8Encoding(false).GetBytes(emitted.Wgsl), label);
-                var shaderEntry = new TranslatedShaderEntry(shader.Name, file, StageName(shader.Stage), shader.Blob, Convert.ToHexString(SHA256.HashData(entry.Dxbc.Span)).ToLowerInvariant(), emitted.Inputs, emitted.Outputs);
+                var shaderEntry = new TranslatedShaderEntry(shader.Name, file, StageName(shader.Stage), entry.BlobId, sha256, emitted.Inputs, emitted.Outputs);
                 return new TranslatedShader(shaderEntry, pending);
             }
             catch (ShaderTranslateStepException)

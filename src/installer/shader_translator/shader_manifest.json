@@ -2,7 +2,7 @@
   "shaders": [
     {
       "name": "dof_coc",
-      "blob": 3666,
+      "sha256": "88920b180accdf441e719f43d128b4cc4ba8fae14a4250f2d0f0ba8df133b6dd",
       "stage": "fragment",
       "bindings": [
         {
@@ -30,7 +30,7 @@
     },
     {
       "name": "dof_blur_h",
-      "blob": 3668,
+      "sha256": "b6c27ae5c70414fc8dbf9f6a5765cbd609a08197a0ea1f978b261ef784140df5",
       "stage": "fragment",
       "bindings": [
         {
@@ -58,7 +58,7 @@
     },
     {
       "name": "dof_blur_diag",
-      "blob": 3670,
+      "sha256": "2c86e232f30f08e436ea971dd78615b817232095e04ee2aa6da4982033cba73b",
       "stage": "fragment",
       "bindings": [
         {
@@ -86,7 +86,7 @@
     },
     {
       "name": "dof_resolve",
-      "blob": 3672,
+      "sha256": "7384e34b338f8085e59c7fc14d633bd8cf9b996893a28789b747526a3137c94d",
       "stage": "fragment",
       "bindings": [
         {
@@ -121,7 +121,7 @@
     },
     {
       "name": "dof_resolve_fogged",
-      "blob": 3674,
+      "sha256": "2716f52fbafc374253da9945966c917788ef148dde474ad6f663034d1ccfc672",
       "stage": "fragment",
       "bindings": [
         {
@@ -156,13 +156,13 @@
     },
     {
       "name": "ssr_raytrace_vs",
-      "blob": 3881,
+      "sha256": "6a98eaf84e45d6caff2dea483e2d4f588b3dcdc4ed71afe674f90d6130437a47",
       "stage": "vertex",
       "bindings": []
     },
     {
       "name": "ssr_raytrace_ps",
-      "blob": 3882,
+      "sha256": "f9b0de8b319ec88f70eae63f1907af61fb71a02af23003288a9e9389b6e88fc0",
       "stage": "fragment",
       "bindings": [
         {
@@ -225,7 +225,7 @@
     },
     {
       "name": "ssr_blur_h_vs",
-      "blob": 3883,
+      "sha256": "cd159e733c4cb500183eaebaa1775e50f0503a10ab46f1a6d0eb26d6871c313a",
       "stage": "vertex",
       "bindings": [
         {
@@ -239,7 +239,7 @@
     },
     {
       "name": "ssr_blur_v_vs",
-      "blob": 3885,
+      "sha256": "2154b0aca2f042b410de277f058e06ea94b0af8555894307efd31a1e2c6b5761",
       "stage": "vertex",
       "bindings": [
         {
@@ -253,7 +253,7 @@
     },
     {
       "name": "ssr_blur_ps",
-      "blob": 3884,
+      "sha256": "a749613328bcdae4a4bd2af608837ed33a8616fd3e18d1aea3354cdba7d31854",
       "stage": "fragment",
       "bindings": [
         {
@@ -274,7 +274,7 @@
     },
     {
       "name": "ssr_hiz_camera_cs",
-      "blob": 3860,
+      "sha256": "ef20d359786072cb736f2c73a798036a45a5455d6edf1abe8dab2c7e8329662b",
       "stage": "compute",
       "bindings": [
         {
@@ -320,7 +320,7 @@
     },
     {
       "name": "ssr_hiz_mips_cs",
-      "blob": 3861,
+      "sha256": "fa33d7e426fcdfecee3cebee9bb4c256d1782ce4d64a2d355084cf138a338bda",
       "stage": "compute",
       "bindings": [
         {
@@ -350,7 +350,7 @@
     },
     {
       "name": "water_vs_basic",
-      "blob": 1952,
+      "sha256": "f2601b172c653e70ebfd9d5d22edfbe251b179065f1a5d574f6d51d82b45b487",
       "stage": "vertex",
       "bindings": [
         {
@@ -378,7 +378,7 @@
     },
     {
       "name": "water_vs_wading",
-      "blob": 1973,
+      "sha256": "1d6fb1e2b9962a10bdfa9045277b01669da36c21be84ff4b29dc831a41590f6c",
       "stage": "vertex",
       "bindings": [
         {
@@ -406,7 +406,7 @@
     },
     {
       "name": "water_vs_lod",
-      "blob": 2021,
+      "sha256": "fe68aa9bbdfcbffe62b214ec093621ce1143dadf6f931f4b98fa994cd371f3fa",
       "stage": "vertex",
       "bindings": [
         {
@@ -434,7 +434,7 @@
     },
     {
       "name": "water_vs_lod_ssr",
-      "blob": 2024,
+      "sha256": "fe68aa9bbdfcbffe62b214ec093621ce1143dadf6f931f4b98fa994cd371f3fa",
       "stage": "vertex",
       "bindings": [
         {
@@ -462,7 +462,7 @@
     },
     {
       "name": "water_vs_underwater",
-      "blob": 2035,
+      "sha256": "1d6fb1e2b9962a10bdfa9045277b01669da36c21be84ff4b29dc831a41590f6c",
       "stage": "vertex",
       "bindings": [
         {
@@ -490,7 +490,7 @@
     },
     {
       "name": "water_vs_position",
-      "blob": 2052,
+      "sha256": "aff358e42037a553a1f67fe4f793c8482c02071d9ba43abe3ece7a7b45b8b107",
       "stage": "vertex",
       "bindings": [
         {
@@ -518,7 +518,7 @@
     },
     {
       "name": "water_vs_ray_setup",
-      "blob": 2001,
+      "sha256": "f2601b172c653e70ebfd9d5d22edfbe251b179065f1a5d574f6d51d82b45b487",
       "stage": "vertex",
       "bindings": [
         {
@@ -546,7 +546,7 @@
     },
     {
       "name": "water_vs_ray_setup_wading",
-      "blob": 2009,
+      "sha256": "1d6fb1e2b9962a10bdfa9045277b01669da36c21be84ff4b29dc831a41590f6c",
       "stage": "vertex",
       "bindings": [
         {
@@ -574,7 +574,7 @@
     },
     {
       "name": "water_vs_ray_setup_lod",
-      "blob": 2023,
+      "sha256": "fe68aa9bbdfcbffe62b214ec093621ce1143dadf6f931f4b98fa994cd371f3fa",
       "stage": "vertex",
       "bindings": [
         {
@@ -602,7 +602,7 @@
     },
     {
       "name": "water_ps_depth",
-      "blob": 2072,
+      "sha256": "c78b5156c3b1e4849419f6dcf264721135f5244cf7337e6231f353d8b0a849ab",
       "stage": "fragment",
       "bindings": [
         {
@@ -757,7 +757,7 @@
     },
     {
       "name": "water_ps_depth_interior",
-      "blob": 2118,
+      "sha256": "ae3aa5ee0b649ecc77b63009ddc8970ff9d7fadce916d69de07d961ab3a8e4f0",
       "stage": "fragment",
       "bindings": [
         {
@@ -912,7 +912,7 @@
     },
     {
       "name": "water_ps_refraction",
-      "blob": 2054,
+      "sha256": "77d416aa498e81b7ea5a71b4567964c3dda0f47d715b132281dd833d7cd63a7f",
       "stage": "fragment",
       "bindings": [
         {
@@ -1067,7 +1067,7 @@
     },
     {
       "name": "water_ps_lod",
-      "blob": 2119,
+      "sha256": "b4b8846ba7845eae97061b1cb3c3a4324e98cf45329d3d8e78d78a12cff7ef3b",
       "stage": "fragment",
       "bindings": [
         {
@@ -1222,7 +1222,7 @@
     },
     {
       "name": "water_ps_lod_ssr",
-      "blob": 2122,
+      "sha256": "cae01d39439fbe78dfb617de4cdc525bc7a6f7a54aea496a279b97d1b0233660",
       "stage": "fragment",
       "bindings": [
         {
@@ -1377,7 +1377,7 @@
     },
     {
       "name": "water_ps_underwater",
-      "blob": 2133,
+      "sha256": "504fd99c1ed5214d448ff9b88f810ca4b47729d22127bd1754e4493a9039a28c",
       "stage": "fragment",
       "bindings": [
         {
@@ -1532,7 +1532,7 @@
     },
     {
       "name": "water_ps_depth_fog",
-      "blob": 2146,
+      "sha256": "79d0d2b92a93ad65e20834bcdfd50865ec8bcdf56ef34f158fb3910228f5273a",
       "stage": "fragment",
       "bindings": [
         {
@@ -1687,7 +1687,7 @@
     },
     {
       "name": "water_ps_mask_surface",
-      "blob": 2136,
+      "sha256": "ce9b1b4f78321720cc05ad9cc55b5e5ca32c0d5e353a823f5d125918ed524bfe",
       "stage": "fragment",
       "bindings": [
         {
@@ -1842,7 +1842,7 @@
     },
     {
       "name": "water_ps_mask_wading",
-      "blob": 2139,
+      "sha256": "5cd7cf93ea510902d31ccc68fbd9e84207bd05668d6f96646d2222743e71c0d0",
       "stage": "fragment",
       "bindings": [
         {
@@ -1997,7 +1997,7 @@
     },
     {
       "name": "water_ps_ray_setup",
-      "blob": 2100,
+      "sha256": "3c2c16405aa22d928d92edf399361b7c5ec201a71b4094a16219043dcd1e64c7",
       "stage": "fragment",
       "bindings": [
         {
@@ -2152,7 +2152,7 @@
     },
     {
       "name": "water_ps_ray_setup_wading",
-      "blob": 2107,
+      "sha256": "7f26bd477126d2163baa4741444aec9df90afa7ca9bb106e3951d1f7e51e8559",
       "stage": "fragment",
       "bindings": [
         {
@@ -2307,7 +2307,7 @@
     },
     {
       "name": "water_ps_ray_setup_lod",
-      "blob": 2121,
+      "sha256": "136f6d241733a4e0548e63fe67eedf8648f5f7781ca1afd72068f1bb0d040796",
       "stage": "fragment",
       "bindings": [
         {
@@ -2462,13 +2462,13 @@
     },
     {
       "name": "disp_fullscreen_vs",
-      "blob": 3774,
+      "sha256": "6a98eaf84e45d6caff2dea483e2d4f588b3dcdc4ed71afe674f90d6130437a47",
       "stage": "vertex",
       "bindings": []
     },
     {
       "name": "disp_tex_offset_ps",
-      "blob": 3775,
+      "sha256": "ea2d9cec452e64b8650f551d40c68d009b6f07c2dc6428ca5984710528468bee",
       "stage": "fragment",
       "bindings": [
         {
@@ -2496,7 +2496,7 @@
     },
     {
       "name": "disp_splat_vs",
-      "blob": 3776,
+      "sha256": "ef25f1abdf854cdd56e9e8445768f37a0608c45304802558ee6d4497681eefd3",
       "stage": "vertex",
       "bindings": [
         {
@@ -2510,19 +2510,19 @@
     },
     {
       "name": "disp_splat_ps",
-      "blob": 3777,
+      "sha256": "b2d4ef5fd25c451004f0847b34de64f794105cecdae6c6cf9d2bb597a5330bbd",
       "stage": "fragment",
       "bindings": []
     },
     {
       "name": "disp_step_vs",
-      "blob": 3780,
+      "sha256": "78a7a550dc95cb1a28fe7914e6a45bb586db7cdc22c77e2f02e30df5e05ea889",
       "stage": "vertex",
       "bindings": []
     },
     {
       "name": "disp_step_ps",
-      "blob": 3781,
+      "sha256": "988853962c0e18b1239340e1582b6934f70833b8ddd2d36db9da843504b1e99b",
       "stage": "fragment",
       "bindings": [
         {
@@ -2550,7 +2550,7 @@
     },
     {
       "name": "grass_vs",
-      "blob": 2383,
+      "sha256": "c49a450203b6ed286197a35bac6989013983372010fdd7a15bc5c73c57b128d3",
       "stage": "vertex",
       "bindings": [
         {

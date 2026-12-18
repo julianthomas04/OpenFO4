@@ -43,7 +43,7 @@ namespace AssetConverter.ShaderTranslation.Installation
                         $"{label}: descriptor 0x{entry.Descriptor:x8} appears twice among {(vertex ? "vertex" : "pixel")} shaders (blobs {seen[(stage, entry.Descriptor)]} and {entry.BlobId}).");
                 shaders.Add(new ManifestShader(
                     ManifestFamily.ExpandName(family.NameTemplate, vertex ? "vs" : "ps", entry.Descriptor),
-                    entry.BlobId,
+                    new ShaderBlobSource(entry.BlobId),
                     stage,
                     family.NanPolicy,
                     vertex ? family.VertexBindings : family.PixelBindings));

@@ -19,6 +19,9 @@ namespace AssetConverter.ShaderTranslation.Installation
         [GeneratedRegex(@"^(cb|t|s|u)(0|[1-9][0-9]{0,8})$")]
         private static partial Regex RegisterPattern();
 
+        [GeneratedRegex("^[0-9a-f]{64}$")]
+        private static partial Regex Sha256Pattern();
+
         [GeneratedRegex(@"^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$", RegexOptions.IgnoreCase)]
         private static partial Regex WindowsReservedFileNamePattern();
 
@@ -97,19 +100,21 @@ namespace AssetConverter.ShaderTranslation.Installation
         private static ManifestShader ParseShader(JsonElement element, string where)
         {
             var obj = RequireObject(element, where);
-            CheckFields(obj, ["name", "blob", "stage", "nan_policy", "bindings"], where);
+            if (obj.TryGetProperty("blob", out _))
+                throw new ShaderManifestException($"{where}: the 'blob' field is no longer supported; identify the shader by 'sha256' (the SHA-256 of its DXBC) instead.");
+            CheckFields(obj, ["name", "sha256", "stage", "nan_policy", "bindings"], where);
             string name = RequireString(Require(obj, "name", where), $"{where}.name");
             if (!IdentifierPattern().IsMatch(name) || name.StartsWith("__", StringComparison.Ordinal))
                 throw new ShaderManifestException($"{where}: shader name '{name}' is not a valid WGSL identifier.");
             where = $"{where} ('{name}')";
-            int blob = RequireNonNegativeInt(Require(obj, "blob", where), $"{where}.blob");
+            string sha256 = RequireSha256(Require(obj, "sha256", where), $"{where}.sha256");
             var stage = ParseStage(RequireString(Require(obj, "stage", where), $"{where}.stage"), where);
             var nan = ParseNanPolicy(obj, where);
             var bindings = obj.TryGetProperty("bindings", out var bindingsElement)
                 ? ParseBindings(bindingsElement, $"{where}.bindings")
                 : [];
             CheckBindingUniqueness(bindings, where);
-            return new ManifestShader(name, blob, stage, nan, bindings);
+            return new ManifestShader(name, new ShaderHashSource(sha256), stage, nan, bindings);
         }
 
         private static NanPolicy ParseNanPolicy(JsonElement obj, string where)
@@ -283,6 +288,14 @@ namespace AssetConverter.ShaderTranslation.Installation
             JsonValueKind.False => false,
             _ => throw new ShaderManifestException($"{where}: expected true or false."),
         };
+
+        private static string RequireSha256(JsonElement element, string where)
+        {
+            string value = RequireString(element, where);
+            return Sha256Pattern().IsMatch(value)
+                ? value
+                : throw new ShaderManifestException($"{where}: expected 64 lowercase hex characters (the SHA-256 of the shader's DXBC).");
+        }
 
         private static int RequireNonNegativeInt(JsonElement element, string where)
         {

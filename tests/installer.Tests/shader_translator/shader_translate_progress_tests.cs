@@ -19,7 +19,7 @@ namespace InstallerTests.ShaderTranslation
             new([], [new FxpEntry(0, 0, 0, ReadOnlyMemory<byte>.Empty, FxpBuilder.TinyDxbc(ShaderStage.Vertex))]);
 
         private static ShaderManifest Manifest(int shaders) => ShaderManifestReader.Parse(
-            "{\"shaders\":[" + string.Join(",", Enumerable.Range(0, shaders).Select(i => $"{{\"name\":\"tiny_{i}_vs\",\"blob\":0,\"stage\":\"vertex\"}}")) + "]}");
+            "{\"shaders\":[" + string.Join(",", Enumerable.Range(0, shaders).Select(i => $"{{\"name\":\"tiny_{i}_vs\",\"sha256\":\"{FxpBuilder.Sha256(FxpBuilder.TinyDxbc(ShaderStage.Vertex))}\",\"stage\":\"vertex\"}}")) + "]}");
 
         private static StepSnapshot Step() => InstallProgress.Model!.GetSnapshot().Steps.Single();
 
