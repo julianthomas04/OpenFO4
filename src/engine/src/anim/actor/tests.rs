@@ -16,6 +16,9 @@ use crate::anim::clip::{Clip, Cycle, Interpolation, Keys, NodeTrack};
 use crate::anim::subgraphs::{PathClipSource, Perspective, Role, Subgraph, SubgraphSelector};
 
 const DT: f32 = 1.0 / 60.0;
+/// The longest a test waits for the graph to reach a state; every clip of the fixtures ends well
+/// within it, so reaching it means the state is never reached.
+const MAX_WAIT_SECONDS: f32 = 30.0;
 const UNARMED: &str = r"Behaviors\Unarmed.hkx";
 const GUN: &str = r"Behaviors\Gun.hkx";
 const PIPBOY: &str = r"Behaviors\Pipboy.hkx";
@@ -401,6 +404,22 @@ impl Actor {
     fn arm_x(&self) -> f32 {
         self.animator.current_pose()[1].translation.x
     }
+
+    /// Idles one tick at a time until `done` holds (checked before the first tick and after
+    /// each); fails naming `what` once `MAX_WAIT_SECONDS` have passed without it.
+    fn idle_until(&mut self, what: &str, mut done: impl FnMut(&Self) -> bool) {
+        let ticks = (MAX_WAIT_SECONDS / DT) as u32;
+        for _ in 0..ticks {
+            if done(self) {
+                return;
+            }
+            self.idle(DT, &[]);
+        }
+        assert!(
+            done(self),
+            "gave up waiting {MAX_WAIT_SECONDS} s for {what}"
+        );
+    }
 }
 
 /// The pose shows the state whose clip holds `Arm` at `x`.
@@ -547,9 +566,9 @@ fn drawn_weapon_with_pipboy_left_of(draws: WeaponDraws) -> Actor {
     actor.idle(1.0, &[ActorCommand::PipboyOpen]);
     let before = actor.events.len();
     actor.idle(DT, &[ActorCommand::PipboyClose]);
-    while !actor.events[before..].contains(&ActorEvent::WeaponShown) {
-        actor.idle(DT, &[]);
-    }
+    actor.idle_until("the weapon to be shown", |a| {
+        a.events[before..].contains(&ActorEvent::WeaponShown)
+    });
     actor
 }
 
@@ -687,9 +706,9 @@ fn a_pipboy_opened_during_the_fast_draw_hides_the_weapon_and_redraws_it_after_th
 
     let before = actor.events.len();
     actor.idle(DT, &[ActorCommand::PipboyClose]);
-    while !actor.events[before..].contains(&ActorEvent::PipboyLowered) {
-        actor.idle(DT, &[]);
-    }
+    actor.idle_until("the Pip-Boy to be lowered", |a| {
+        a.events[before..].contains(&ActorEvent::PipboyLowered)
+    });
     actor.idle(0.1, &[]);
     actor.idle(DT, &[ActorCommand::Sheathe]);
     assert_arm(&actor, GUN_EQUIP_FAST);
@@ -707,15 +726,13 @@ fn the_fast_draw_after_the_pipboy_repeats_and_a_normal_draw_still_draws_normally
     actor.idle(1.0, &[]);
     actor.idle(1.0, &[ActorCommand::PipboyOpen]);
     actor.idle(DT, &[ActorCommand::PipboyClose]);
-    while actor
-        .events
-        .iter()
-        .filter(|e| **e == ActorEvent::PipboyLowered)
-        .count()
-        < 2
-    {
-        actor.idle(DT, &[]);
-    }
+    actor.idle_until("the Pip-Boy to be lowered twice", |a| {
+        a.events
+            .iter()
+            .filter(|e| **e == ActorEvent::PipboyLowered)
+            .count()
+            >= 2
+    });
     actor.idle(DT, &[]);
     assert_arm(&actor, GUN_EQUIP_FAST);
     actor.idle(1.0, &[]);
@@ -743,9 +760,9 @@ fn a_turn_damped_before_the_pipboy_is_not_carried_through_it() {
 
     actor.idle(1.5, &[ActorCommand::PipboyOpen]);
     actor.idle(DT, &[ActorCommand::PipboyClose]);
-    while !actor.events.contains(&ActorEvent::PipboyLowered) {
-        actor.idle(DT, &[]);
-    }
+    actor.idle_until("the Pip-Boy to be lowered", |a| {
+        a.events.contains(&ActorEvent::PipboyLowered)
+    });
     actor.idle(DT, &[]);
     assert_arm(&actor, UNARMED_IDLE);
     assert_eq!(damped(&actor), 0.0);
@@ -858,11 +875,11 @@ fn the_graph_that_replaces_the_pipboy_blends_in_linearly_over_the_rest_of_the_lo
     let mut actor = actor();
     actor.idle(1.5, &[ActorCommand::PipboyOpen]);
     actor.idle(DT, &[ActorCommand::PipboyClose]);
-    let mut arms = vec![actor.arm_x()];
-    while !actor.events.contains(&ActorEvent::PipboyLowered) {
-        actor.idle(DT, &[]);
-        arms.push(actor.arm_x());
-    }
+    let mut arms = Vec::new();
+    actor.idle_until("the Pip-Boy to be lowered", |a| {
+        arms.push(a.arm_x());
+        a.events.contains(&ActorEvent::PipboyLowered)
+    });
 
     let blend_from = arms
         .iter()
@@ -1084,9 +1101,9 @@ fn a_draw_during_the_blend_after_the_pipboy_chains_a_blend_instead_of_dropping_t
     assert_arm(&actor, UNARMED_IDLE);
     actor.idle(1.5, &[ActorCommand::PipboyOpen]);
     actor.idle(DT, &[ActorCommand::PipboyClose]);
-    while (actor.arm_x() - PIPBOY_DOWN).abs() < 1e-5 {
-        actor.idle(DT, &[]);
-    }
+    actor.idle_until("the arm to leave the Pip-Boy's down pose", |a| {
+        (a.arm_x() - PIPBOY_DOWN).abs() >= 1e-5
+    });
     let mut arms = arm_series(&mut actor, 2.0 * DT, &[]);
     let pipboy_step = arms[1] - arms[0];
     assert!(
@@ -1131,9 +1148,9 @@ fn a_blended_draw_ends_when_the_weapon_graph_in_the_slot_is_ready() {
     actor.idle(1.5, &[ActorCommand::Sheathe]);
     actor.idle(1.5, &[ActorCommand::PipboyOpen]);
     actor.idle(DT, &[ActorCommand::PipboyClose]);
-    while (actor.arm_x() - PIPBOY_DOWN).abs() < 1e-5 {
-        actor.idle(DT, &[]);
-    }
+    actor.idle_until("the arm to leave the Pip-Boy's down pose", |a| {
+        (a.arm_x() - PIPBOY_DOWN).abs() >= 1e-5
+    });
     actor.idle(0.3, &[ActorCommand::Draw]);
     let early = actor.idle(DT, &[ActorCommand::Sheathe]);
     assert!(

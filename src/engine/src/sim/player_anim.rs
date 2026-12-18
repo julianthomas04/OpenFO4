@@ -837,9 +837,9 @@ mod tests {
                 ..PlayerInput::default()
             },
         );
-        while position(&sim).y < ground + 0.3 {
-            sim.tick(FIXED_DT);
-        }
+        tick_until(&mut sim, "the jump to rise 0.3 above the ground", |sim| {
+            position(sim).y >= ground + 0.3
+        });
         hold(&mut sim, PlayerInput::default());
         assert!(!sim.player.grounded);
         sim
@@ -899,6 +899,21 @@ mod tests {
         assert_eq!(sim.pipboy_presence(), PipBoyPresence::Down);
     }
 
+    /// The longest a test waits for the world to reach a state; reaching it means it never does.
+    const MAX_WAIT_SECONDS: f32 = 30.0;
+
+    /// Ticks `sim` until `done` holds (checked before the first tick), failing naming `what` once
+    /// `MAX_WAIT_SECONDS` have passed.
+    fn tick_until(sim: &mut SimWorld, what: &str, done: impl Fn(&SimWorld) -> bool) {
+        for _ in 0..(MAX_WAIT_SECONDS / FIXED_DT) as usize {
+            if done(sim) {
+                return;
+            }
+            sim.tick(FIXED_DT);
+        }
+        assert!(done(sim), "gave up waiting {MAX_WAIT_SECONDS} s for {what}");
+    }
+
     /// How far the player moved while `sim` runs for `seconds`.
     fn travelled(sim: &mut SimWorld, seconds: f32) -> f32 {
         let from = position(sim);
@@ -949,9 +964,9 @@ mod tests {
             "the player walks while the lowering clip plays out"
         );
 
-        while sim.pipboy_presence() != PipBoyPresence::Down {
-            sim.tick(FIXED_DT);
-        }
+        tick_until(&mut sim, "the Pip-Boy to be down", |sim| {
+            sim.pipboy_presence() == PipBoyPresence::Down
+        });
         assert!(
             travelled(&mut sim, 0.3) > 1.0,
             "the key is still held, the player walks on"

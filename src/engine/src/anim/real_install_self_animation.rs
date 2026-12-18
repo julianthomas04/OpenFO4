@@ -713,6 +713,25 @@ pub(super) fn animated_player(install: &Install) -> SimWorld {
     sim
 }
 
+/// The longest a test waits for an animation event; reaching it means the event never comes.
+const MAX_WAIT_SECONDS: f32 = 30.0;
+
+/// Ticks `sim` one step at a time until `wanted` is among `events` (checked before the first
+/// tick), failing naming it once `MAX_WAIT_SECONDS` have passed.
+fn tick_until_event(sim: &mut SimWorld, events: &mut Vec<ActorEvent>, wanted: &ActorEvent) {
+    for _ in 0..(MAX_WAIT_SECONDS / FIXED_DT) as usize {
+        if events.contains(wanted) {
+            return;
+        }
+        sim.tick(FIXED_DT);
+        events.extend(sim.drain_player_anim_events());
+    }
+    assert!(
+        events.contains(wanted),
+        "gave up waiting {MAX_WAIT_SECONDS} s for {wanted:?}"
+    );
+}
+
 fn run(mut sim: SimWorld, seconds: f32, events: &mut Vec<ActorEvent>) -> SimWorld {
     for _ in 0..(seconds / FIXED_DT).round() as usize {
         sim.tick(FIXED_DT);
@@ -1113,10 +1132,7 @@ fn the_drawn_pistol_comes_back_from_the_pipboy_by_the_fast_draw_with_no_frame_at
     let mut sim = run(sim, PIPBOY_SECONDS, &mut Vec::new());
     sim.apply(SimCommand::PipBoy(PipBoyAction::Close));
     let mut events = Vec::new();
-    while !events.contains(&ActorEvent::WeaponShown) {
-        sim.tick(FIXED_DT);
-        events.extend(sim.drain_player_anim_events());
-    }
+    tick_until_event(&mut sim, &mut events, &ActorEvent::WeaponShown);
 
     let mut frames = vec![(
         state_names(&sim),
@@ -1165,10 +1181,7 @@ fn a_holster_asked_for_during_the_fast_draw_after_the_pipboy_plays_once_the_draw
         let mut sim = run(sim, PIPBOY_SECONDS, &mut Vec::new());
         sim.apply(SimCommand::PipBoy(PipBoyAction::Close));
         let mut events = Vec::new();
-        while !events.contains(&ActorEvent::WeaponShown) {
-            sim.tick(FIXED_DT);
-            events.extend(sim.drain_player_anim_events());
-        }
+        tick_until_event(&mut sim, &mut events, &ActorEvent::WeaponShown);
         let mut sim = run(sim, seconds_after_swap, &mut events);
         assert!(
             state_names(&sim)
@@ -1386,10 +1399,7 @@ fn a_holster_asked_for_right_after_the_pipboy_with_a_melee_weapon_plays_without_
     let mut sim = run(sim, PIPBOY_SECONDS, &mut Vec::new());
     sim.apply(SimCommand::PipBoy(PipBoyAction::Close));
     let mut events = Vec::new();
-    while !events.contains(&ActorEvent::PipboyLowered) {
-        sim.tick(FIXED_DT);
-        events.extend(sim.drain_player_anim_events());
-    }
+    tick_until_event(&mut sim, &mut events, &ActorEvent::PipboyLowered);
     let mut sim = run(sim, 0.1, &mut events);
 
     sim.apply(SimCommand::SetWeaponDrawn(false));

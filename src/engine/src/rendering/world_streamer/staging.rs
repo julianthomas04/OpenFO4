@@ -296,11 +296,21 @@ mod tests {
         staging.advance(now);
         staged(&mut staging, Ring::Lod, (3, 4), 2);
         staged(&mut staging, Ring::Lod, (3, 5), 0);
-        while staging.get(Ring::Lod, (3, 4)).map(StagedCell::waited) < Some(TEXTURE_READY_DEADLINE)
-        {
+        let steps = TEXTURE_READY_DEADLINE.as_millis() / MAX_WAIT_STEP.as_millis() + 1;
+        for _ in 0..steps {
+            if staging.get(Ring::Lod, (3, 4)).map(StagedCell::waited)
+                >= Some(TEXTURE_READY_DEADLINE)
+            {
+                break;
+            }
             now += MAX_WAIT_STEP;
             staging.advance(now);
         }
+        assert_eq!(
+            staging.get(Ring::Lod, (3, 4)).map(StagedCell::waited),
+            Some(TEXTURE_READY_DEADLINE),
+            "the cell never waited out the deadline"
+        );
 
         let judgement = staging.judge(by_marker_verdict);
 
