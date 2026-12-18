@@ -177,7 +177,10 @@ CREATE TABLE IF NOT EXISTS npcs (
     confidence INTEGER,
     flags TEXT,                         -- JSON
     appearance TEXT,                    -- JSON: Face morphs, hair, etc.
-    ai_data TEXT                        -- JSON
+    ai_data TEXT,                       -- JSON
+    template TEXT,                      -- TPLT: NPC_ or LVLN form_key the actor takes data from
+    template_flags INTEGER,             -- ACBS template flags: which slots the actor inherits (Traits 0x1, Stats 0x2, Factions 0x4, Spell list 0x8, AI data 0x10, AI packages 0x20, Model or animation 0x40, Base data 0x80, Inventory 0x100, Script 0x200, Default package list 0x400, Attack data 0x800, Keywords 0x1000)
+    keywords TEXT                       -- JSON: KWDA form_keys
 );
 
 CREATE INDEX IF NOT EXISTS idx_npcs_race ON npcs(race);
@@ -192,6 +195,17 @@ CREATE TABLE IF NOT EXISTS npc_factions (
 
 CREATE INDEX IF NOT EXISTS idx_npc_factions_npc ON npc_factions(npc);
 
+-- TPTA: the actor each template slot of an NPC names; slots whose entry is null have no row.
+-- npcs.template_flags decides whether a slot is inherited, and the entry here gives the template for that slot.
+-- Open question: whether a slot flagged as inherited with a null entry falls back to npcs.template (TPLT). Decide from real data.
+-- slot: 0 Traits, 1 Stats, 2 Factions, 3 Spell list, 4 AI data, 5 AI packages, 6 Model or animation, 7 Base data,
+-- 8 Inventory, 9 Script, 10 Default package list, 11 Attack data, 12 Keywords; slot n is flag bit 1 << n.
+CREATE TABLE IF NOT EXISTS npc_template_actors (
+    npc TEXT NOT NULL,                  -- npcs.form_key
+    slot INTEGER NOT NULL,
+    template TEXT NOT NULL,             -- NPC_ or LVLN form_key
+    PRIMARY KEY (npc, slot)
+);
 -- Factions
 CREATE TABLE IF NOT EXISTS factions (
     form_key TEXT PRIMARY KEY REFERENCES records(form_key),

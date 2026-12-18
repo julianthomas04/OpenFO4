@@ -170,7 +170,7 @@ namespace AssetConverter
         Job<IGlobalGetter>("GLOB", ["globals"], f => f.Globals, _ => new GlobalsProcessor()),
         Job<IKeywordGetter>("KYWD", ["keywords"], f => f.Keywords, _ => new KeywordProcessor()),
         Job<IRaceGetter>("RACE", ["races", "race_subgraphs"], f => f.Races, _ => new RaceProcessor()),
-        Job<INpcGetter>("NPC_", ["npcs", "npc_factions"], f => f.Npcs, loader => new NpcProcessor { ReadFailures = loader.ReadFailures }),
+        Job<INpcGetter>("NPC_", ["npcs", "npc_factions", "npc_template_actors"], f => f.Npcs, loader => new NpcProcessor { ReadFailures = loader.ReadFailures }),
         Job<IWeaponGetter>("WEAP", ["items", "weapons"], f => f.Weapons, _ => new WeaponProcessor()),
         Job<IArmorGetter>("ARMO", ["items", "armors", "armor_addon_links"], f => f.Armors, _ => new ArmorProcessor()),
         Job<IAmmunitionGetter>("AMMO", ["items"], f => f.Ammunitions, _ => new AmmoProcessor()),

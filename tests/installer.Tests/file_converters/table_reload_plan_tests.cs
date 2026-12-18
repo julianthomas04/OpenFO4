@@ -32,11 +32,11 @@ namespace InstallerTests
         }
 
         [Fact]
-        public void Create_NpcFactionsTable_PlansTheNpcJobWithItsFactionRows()
+        public void Create_NpcFactionsTable_PlansTheNpcJobWithItsFactionAndTemplateRows()
         {
             var plan = TableReloadPlan.Create(["npc_factions"]);
 
-            Assert.Equal(["npc_factions", "npcs"], plan.Tables);
+            Assert.Equal(["npc_factions", "npc_template_actors", "npcs"], plan.Tables);
             Assert.Equal(["NPC_"], plan.RecordTypes);
         }
 

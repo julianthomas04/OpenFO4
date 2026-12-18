@@ -708,6 +708,9 @@ namespace AssetConverter
             ("armor_addons", "priority_female", "INTEGER"),
             ("armor_addons", "skin_texture_male", "TEXT"),
             ("armor_addons", "skin_texture_female", "TEXT"),
+            ("npcs", "template", "TEXT"),
+            ("npcs", "template_flags", "INTEGER"),
+            ("npcs", "keywords", "TEXT"),
         };
 
         private async Task AddColumnIfMissingAsync(string table, string column, string type)
@@ -1413,8 +1416,10 @@ namespace AssetConverter
         protected override async Task ProcessSpecificRecordAsync(INpcGetter record, string formKey, SqliteConnection conn, SqliteTransaction transaction)
         {
             const string sql = @"
-                INSERT OR REPLACE INTO npcs (form_key, editor_id, name, race, class, voice_type, health, magicka, stamina, level, disposition, aggression, confidence, flags, appearance, ai_data)
-                VALUES (@FormKey, @EditorId, @Name, @Race, @Class, @VoiceType, @Health, @Magicka, @Stamina, @Level, @Disposition, @Aggression, @Confidence, @Flags, @Appearance, @AiData)";
+                INSERT OR REPLACE INTO npcs (form_key, editor_id, name, race, class, voice_type, health, magicka, stamina, level, disposition, aggression, confidence, flags, appearance, ai_data,
+                                             template, template_flags, keywords)
+                VALUES (@FormKey, @EditorId, @Name, @Race, @Class, @VoiceType, @Health, @Magicka, @Stamina, @Level, @Disposition, @Aggression, @Confidence, @Flags, @Appearance, @AiData,
+                        @Template, @TemplateFlags, @Keywords)";
 
             short level = 0;
             level = ReadFailures.Read("NPC_ Level", record.EditorID, () => (short)((dynamic)record.Level).Level, (short)0);
@@ -1449,12 +1454,18 @@ namespace AssetConverter
                 Confidence = (int)record.Confidence,
                 Flags = flags,
                 Appearance = SafeSerialize(record.Weight),
-                AiData = aiData
+                AiData = aiData,
+                Template = LinkKey.Text(record.DefaultTemplate),
+                TemplateFlags = (int)record.UseTemplateActors,
+                Keywords = SafeSerialize(FormKeyStrings.Of(record.Keywords))
             }, transaction);
 
             const string factionSql = "INSERT INTO npc_factions (npc, faction, rank) VALUES (@Npc, @Faction, @Rank)";
             foreach (var membership in record.Factions)
                 await conn.ExecuteAsync(factionSql, new { Npc = formKey, Faction = membership.Faction.FormKey.ToString(), Rank = (int)membership.Rank }, transaction);
+
+            await conn.ExecuteAsync("INSERT OR REPLACE INTO npc_template_actors (npc, slot, template) VALUES (@Npc, @Slot, @Template)",
+                NpcTemplateSlots.Rows(formKey, record.TemplateActors), transaction);
         }
 
         protected override void PrintSummary()
