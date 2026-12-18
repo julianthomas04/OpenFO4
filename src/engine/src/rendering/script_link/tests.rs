@@ -216,6 +216,73 @@ fn a_streamed_in_reference_runs_oninit_then_oncellattach_then_onload() {
 }
 
 #[test]
+fn a_fade_and_a_forced_weather_come_back_as_engine_actions_in_the_order_of_the_calls() {
+    use crate::papyrus::test_pex::float;
+    use crate::papyrus::{FadeColour, PropertyValue, ScreenFadeRequest};
+    const CLEAR: &str = "02B52A:Fallout4.esm";
+    let sky = script("Sky")
+        .parent("ObjectReference")
+        .variable("::TheWeather_var", "Weather", none())
+        .auto_property("TheWeather", "Weather", "::TheWeather_var")
+        .function(
+            func("OnInit")
+                .global_call(
+                    "Game",
+                    "FadeOutGame",
+                    "::nonevar",
+                    vec![
+                        boolean(true),
+                        boolean(false),
+                        float(1.0),
+                        float(2.0),
+                        boolean(true),
+                    ],
+                )
+                .method(
+                    "ForceActive",
+                    id("::TheWeather_var"),
+                    "::nonevar",
+                    vec![boolean(true)],
+                ),
+        );
+    let mut link = link_with(base_types().add(sky));
+    let mut sky_cell = cell(&["R"], &[]);
+    Arc::get_mut(&mut sky_cell).unwrap().scripts.insert(
+        "R".to_owned(),
+        vec![AttachedScript {
+            name: "Sky".to_owned(),
+            properties: vec![PropertyInput {
+                name: "TheWeather".to_owned(),
+                value: PropertyValue::Object {
+                    form: CLEAR.to_owned(),
+                    alias: None,
+                },
+            }],
+        }],
+    );
+    load(&mut link, &sky_cell);
+
+    let actions = run(&mut link);
+
+    assert_eq!(
+        actions,
+        [
+            EngineAction::FadeScreen(ScreenFadeRequest {
+                fading_out: true,
+                colour: FadeColour::White,
+                delay_seconds: 1.0,
+                duration_seconds: 2.0,
+                stay_faded: true,
+            }),
+            EngineAction::ForceWeather {
+                weather: CLEAR.to_owned(),
+                hold: true
+            },
+        ]
+    );
+}
+
+#[test]
 fn a_reference_that_streams_out_and_back_keeps_its_scripts_without_a_second_oninit() {
     let mut link = link_with(base_types().add(lifecycle()));
     let cell = cell(&["R"], &[("R", "Lifecycle")]);
@@ -2785,15 +2852,17 @@ fn real_install_the_player_free_after_the_pod_is_inside_the_stage_0_trigger() {
     );
 }
 
-/// The stage 10 trigger `051877` of MQ102 in `Vault111Ext`, which runs `vaultExitCommonWealthSCRIPT`:
-/// the script takes the player's controls through an `InputEnableLayer`, waits, and only then sets
-/// stage 10. The player standing in the volume must see the controls go off and come back, and
-/// MQ102 reach stage 10 with no script error. Run with `OPENFO4_INSTALL_DIR=<install> cargo test
-/// --lib real_install_the_vault_exit_trigger -- --ignored --nocapture`.
-#[test]
-#[ignore = "needs a converted installation with assets/scripts (OPENFO4_INSTALL_DIR)"]
-fn real_install_the_vault_exit_trigger_locks_the_controls_and_sets_mq102_stage_10() {
-    use crate::papyrus::ControlSet;
+/// What the player standing in the stage 10 trigger `051877` of MQ102 in `Vault111Ext` makes
+/// happen: the actions the engine is told, the quest, and the link after the script ran.
+struct VaultExitRun {
+    link: Linked,
+    quest: crate::sim::QuestKey,
+    actions: Vec<EngineAction>,
+}
+
+/// The trigger `051877` runs `vaultExitCommonWealthSCRIPT`: the script takes the player's controls
+/// through an `InputEnableLayer`, forces the weather, fades in, waits, and only then sets stage 10.
+fn run_the_vault_exit_trigger() -> VaultExitRun {
     use crate::sim::quests::ScriptContext;
     const VAULT_EXIT_TRIGGER: &str = "051877:Fallout4.esm";
     const VAULT_111_EXT: &str = "00DD41:Fallout4.esm";
@@ -2827,6 +2896,26 @@ fn real_install_the_vault_exit_trigger_locks_the_controls_and_sets_mq102_stage_1
         }
     }
     actions.extend(run_until_idle(&mut link));
+    VaultExitRun {
+        link,
+        quest,
+        actions,
+    }
+}
+
+/// The outcomes of the route: the controls go off and come back, the screen fades in from black
+/// after two seconds, `CommonwealthClear` becomes the weather, and MQ102 reaches stage 10. Run with
+/// `OPENFO4_INSTALL_DIR=<install> cargo test --lib
+/// real_install_the_vault_exit_trigger_has_its_outcomes -- --ignored --nocapture`.
+#[test]
+#[ignore = "needs a converted installation with assets/scripts (OPENFO4_INSTALL_DIR)"]
+fn real_install_the_vault_exit_trigger_has_its_outcomes() {
+    use crate::papyrus::{ControlSet, FadeColour, ScreenFadeRequest};
+    let VaultExitRun {
+        link,
+        quest,
+        actions,
+    } = run_the_vault_exit_trigger();
 
     let told: Vec<ControlSet> = actions
         .iter()
@@ -2836,8 +2925,6 @@ fn real_install_the_vault_exit_trigger_locks_the_controls_and_sets_mq102_stage_1
         })
         .collect();
     println!("controls told to the engine: {told:?}");
-    let stats = link.stats().unwrap();
-    assert_eq!(stats.errors, 0, "{:?}", stats.errors_by_kind);
     assert!(
         told.iter().any(|disabled| !disabled.is_empty()),
         "the script switched no control off: {told:?}"
@@ -2848,6 +2935,37 @@ fn real_install_the_vault_exit_trigger_locks_the_controls_and_sets_mq102_stage_1
         "the layer was not released"
     );
     assert!(link.sim.quest_is_stage_done(&quest, 10).unwrap());
+    let fades: Vec<&EngineAction> = actions
+        .iter()
+        .filter(|action| matches!(action, EngineAction::FadeScreen(_)))
+        .collect();
+    let fade_in_from_black_after_two_seconds = EngineAction::FadeScreen(ScreenFadeRequest {
+        fading_out: false,
+        colour: FadeColour::Black,
+        delay_seconds: 2.0,
+        duration_seconds: 0.5,
+        stay_faded: false,
+    });
+    assert_eq!(fades, [&fade_in_from_black_after_two_seconds]);
+    let weather = EngineAction::ForceWeather {
+        weather: "02B52A:Fallout4.esm".to_owned(),
+        hold: false,
+    };
+    assert!(
+        actions.contains(&weather),
+        "CommonwealthClear was not forced: {actions:?}"
+    );
+}
+
+/// The route runs without a script error. Run with `OPENFO4_INSTALL_DIR=<install> cargo test --lib
+/// real_install_the_vault_exit_trigger_runs_without_script_errors -- --ignored --nocapture`.
+#[test]
+#[ignore = "needs a converted installation with assets/scripts (OPENFO4_INSTALL_DIR)"]
+fn real_install_the_vault_exit_trigger_runs_without_script_errors() {
+    let VaultExitRun { link, .. } = run_the_vault_exit_trigger();
+
+    let stats = link.stats().unwrap();
+    assert_eq!(stats.errors, 0, "{:?}", stats.errors_by_kind);
 }
 
 /// The 5 x 5 exterior cells with the most scripted trigger volumes of the install (centred on
@@ -5035,6 +5153,72 @@ mod quest_read_ahead {
                 &probe.gaps[..probe.gaps.len().min(3)]
             );
         }
+    }
+
+    /// Seconds of script time the new game runs for in [`real_install_a_new_game_start_makes_no_screen_fade`].
+    const NEW_GAME_SCRIPT_SECONDS: f32 = 300.0;
+    const NEW_GAME_FRAME_SECONDS: f32 = 0.25;
+
+    /// Starting the start-game quests, with their start-stage fragments and `OnInit`s, must not
+    /// fade the screen: a shot of the new game would otherwise wait on, or be taken through, a
+    /// cover no player asked for. Run with `OPENFO4_INSTALL_DIR=<install> cargo test --lib
+    /// real_install_a_new_game_start_makes_no_screen_fade -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "needs a converted installation with assets/scripts (OPENFO4_INSTALL_DIR)"]
+    fn real_install_a_new_game_start_makes_no_screen_fade() {
+        let _ = tracing_subscriber::fmt()
+            .with_env_filter("openfo4::papyrus=warn")
+            .with_test_writer()
+            .try_init();
+        let mut session = installed_quests();
+        let mut actions = Vec::new();
+        let mut frames = 0_u32;
+        while !session.link.quests_ready() {
+            actions.extend(session.link.tick(0.016));
+            frames += 1;
+            assert!(frames < 200_000, "the quests never get ready");
+        }
+        let link = &mut session.link;
+        link.sim.set_quest_script_events(true);
+        let mut pending = true;
+        crate::rendering::new_game::begin_when_ready(
+            &mut pending,
+            &link.link,
+            link.vm.as_ref(),
+            &mut link.sim,
+        );
+        assert!(!pending, "the new game did not begin");
+
+        let steps = (NEW_GAME_SCRIPT_SECONDS / NEW_GAME_FRAME_SECONDS) as u32;
+        for step in 0..steps {
+            let frame = link.tick_with_budget(
+                NEW_GAME_FRAME_SECONDS,
+                &mut InstructionBudget::new(1_000_000),
+            );
+            let fades: Vec<&EngineAction> = frame
+                .iter()
+                .filter(|action| matches!(action, EngineAction::FadeScreen(_)))
+                .collect();
+            assert!(
+                fades.is_empty(),
+                "a start-game quest fades the screen {:.2} s after the new game began: {fades:?}; change the tracing filter of this test to openfo4::papyrus=debug to see which script",
+                step as f32 * NEW_GAME_FRAME_SECONDS
+            );
+            actions.extend(frame);
+        }
+
+        let stats = link.stats().unwrap();
+        println!(
+            "{} actions in {NEW_GAME_SCRIPT_SECONDS} s of script time, {} errors",
+            actions.len(),
+            stats.errors
+        );
+        assert!(
+            !actions
+                .iter()
+                .any(|action| matches!(action, EngineAction::FadeScreen(_))),
+            "a start-game quest fades the screen before the new game began"
+        );
     }
 }
 
