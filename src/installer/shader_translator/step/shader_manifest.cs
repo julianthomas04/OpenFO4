@@ -15,20 +15,30 @@ namespace AssetConverter.ShaderTranslation.Installation
         TextureOverride TextureOverride,
         string? UavFormat);
 
+    /// <summary>Where a manifest shader's DXBC comes from in the shader archive.</summary>
+    public abstract record ShaderSource;
+
+    /// <summary>The first archive entry (lowest blob id) whose DXBC has this lowercase hex SHA-256; stable across game builds that reorder the archive.</summary>
+    public sealed record ShaderHashSource(string Sha256) : ShaderSource;
+
+    /// <summary>One specific archive entry; used by families, which are located by their FXP group.</summary>
+    public sealed record ShaderBlobSource(int BlobId) : ShaderSource;
+
     public sealed record ManifestShader(
         string Name,
-        int Blob,
+        ShaderSource Source,
         ShaderStage Stage,
         NanPolicy NanPolicy,
         IReadOnlyList<ManifestBinding> Bindings);
 
     /// <summary>
     /// A family of shaders that is expanded from the shader archive: every blob of FXP group <see cref="FxpGroup"/> becomes one shader named
-    /// by <see cref="NameTemplate"/> (placeholders <c>{stage}</c> = vs|ps and <c>{descriptor:x8}</c>). The header counts are asserted so another game build fails loudly.
+    /// by <see cref="NameTemplate"/> (placeholders <c>{stage}</c> = vs|ps and <c>{descriptor:x8}</c>). <see cref="Fingerprint"/> is checked first by <see cref="FxpFamilyLocator"/> so another game build fails loudly; the header counts are asserted as well.
     /// </summary>
     public sealed record ManifestFamily(
         string Family,
         int FxpGroup,
+        string Fingerprint,
         string NameTemplate,
         int VertexCount,
         int PixelCount,

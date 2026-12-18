@@ -1,6 +1,7 @@
 using System.Globalization;
 using AssetConverter.ShaderTranslation.Archive;
 using AssetConverter.ShaderTranslation.Dxbc;
+using AssetConverter.ShaderTranslation.Installation;
 using NiflySharp.Blocks;
 
 namespace AssetConverter
@@ -328,22 +329,21 @@ namespace AssetConverter
         }
     }
 
-    /// <summary>Effect family (shader archive group 4) read from the game's FXP: descriptors and the linking signatures.</summary>
+    /// <summary>The manifest's effect family read from the game's FXP: descriptors and the linking signatures. The group is located and verified like the shader translation does.</summary>
     internal sealed class FxpEffectShaderCatalog : IEffectShaderCatalog
     {
-        public const int EffectGroup = 4;
+        public const string FamilyName = "effect";
 
         private readonly Dictionary<uint, Lazy<ShaderInterface>> _vertex = new();
         private readonly Dictionary<uint, Lazy<ShaderInterface>> _pixel = new();
 
         private sealed record ShaderInterface(IReadOnlyList<SignatureElement> Inputs, IReadOnlyList<SignatureElement> Outputs);
 
-        public FxpEffectShaderCatalog(FxpFile fxp)
+        /// <exception cref="ShaderTranslateStepException">The archive does not hold the family the manifest describes.</exception>
+        public FxpEffectShaderCatalog(FxpFile fxp, ManifestFamily family)
         {
-            if (EffectGroup >= fxp.Groups.Count)
-                throw new InvalidDataException($"The shader archive has only {fxp.Groups.Count} groups; the effect family is group {EffectGroup}.");
-            int vertexCount = (int)fxp.Groups[EffectGroup].VertexShaderCount;
-            var entries = fxp.Entries.Where(e => e.GroupIndex == EffectGroup).OrderBy(e => e.BlobId).ToList();
+            var (header, entries) = FxpFamilyLocator.Locate(fxp, family);
+            int vertexCount = (int)header.VertexShaderCount;
             for (int i = 0; i < entries.Count; i++)
             {
                 var entry = entries[i];
@@ -353,9 +353,19 @@ namespace AssetConverter
             }
         }
 
-        /// <summary>Reads the effect family from the game's shader archive (<c>Data\Fallout4 - Shaders.ba2</c> under the install folder).</summary>
-        public static FxpEffectShaderCatalog FromGameInstall(string fo4Location) =>
-            new(ShaderArchiveReader.ReadFxp(AssetConverter.ShaderTranslation.Installation.ShaderTranslateStep.ShadersArchivePath(fo4Location)));
+        /// <summary>Reads the effect family from the game's shader archive (<c>Data\Fallout4 - Shaders.ba2</c> under the install folder), located through the checked-in manifest.</summary>
+        /// <exception cref="ShaderManifestException">The manifest is invalid or declares no effect family.</exception>
+        /// <exception cref="ShaderTranslateStepException">The archive does not hold the family the manifest describes.</exception>
+        public static FxpEffectShaderCatalog FromGameInstall(string fo4Location)
+        {
+            var manifest = ShaderManifestReader.ReadFile(InstallerPaths.Require(ShaderManifestReader.RepoRelativePath));
+            return new(ShaderArchiveReader.ReadFxp(ShaderTranslateStep.ShadersArchivePath(fo4Location)), SelectFamily(manifest));
+        }
+
+        /// <exception cref="ShaderManifestException">The manifest declares no effect family.</exception>
+        internal static ManifestFamily SelectFamily(ShaderManifest manifest) =>
+            manifest.Families.FirstOrDefault(f => f.Family == FamilyName)
+                ?? throw new ShaderManifestException($"The shader manifest declares no '{FamilyName}' family.");
 
         public bool HasVertexShader(uint descriptor) => _vertex.ContainsKey(descriptor);
 

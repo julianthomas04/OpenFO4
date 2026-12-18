@@ -44,8 +44,11 @@ namespace InstallerTests.ShaderTranslation
 
         private static ShaderManifest Manifest(string json) => ShaderManifestReader.Parse(json);
 
-        private const string PixelEntry = """{"name":"copy_ps","blob":1,"stage":"fragment","bindings":[{"register":"cb0","name":"copy_cb0","group":1,"binding":2}]}""";
-        private const string VertexEntry = """{"name":"tiny_vs","blob":0,"stage":"vertex"}""";
+        private const string CopyBindings = ""","bindings":[{"register":"cb0","name":"copy_cb0","group":1,"binding":2}]""";
+        private static readonly string PixelEntry = FxpBuilder.ManifestEntry("copy_ps", PixelCopyingCb0(), "fragment", CopyBindings);
+        private static readonly string VertexEntry = FxpBuilder.ManifestEntry("tiny_vs", TinyVertex(), "vertex");
+
+        private const string ExternalBindings = ""","bindings":[{"register":"cb0","name":"frame.cb0","group":0,"binding":0,"external":true}]""";
 
         private static ShaderManifest TwoShaderManifest() => Manifest($$"""{"shaders":[{{PixelEntry}},{{VertexEntry}}]}""");
 
@@ -111,7 +114,7 @@ namespace InstallerTests.ShaderTranslation
         }
 
         [Fact]
-        public void Translate_BlobMissingFromArchive_ThrowsAndLeavesNoShadersFolder()
+        public void Translate_ShaderMissingFromArchive_ThrowsAndLeavesNoShadersFolder()
         {
             using var root = new TempAssetRoot();
 
@@ -119,7 +122,7 @@ namespace InstallerTests.ShaderTranslation
                 ShaderTranslateStep.Translate(Archive(TinyVertex()), TwoShaderManifest(), root.Path));
 
             Assert.Contains("copy_ps", ex.Message);
-            Assert.Contains("blob 1", ex.Message);
+            Assert.Contains("is not the expected one", ex.Message);
             Assert.False(Directory.Exists(root.Shaders));
             Assert.Empty(Directory.GetDirectories(root.Path));
         }
@@ -130,7 +133,7 @@ namespace InstallerTests.ShaderTranslation
             using var root = new TempAssetRoot();
             ShaderTranslateStep.Translate(Archive(TinyVertex(), PixelCopyingCb0()), TwoShaderManifest(), root.Path);
             string before = File.ReadAllText(Path.Combine(root.Shaders, "manifest.json"));
-            var failing = Manifest($$"""{"shaders":[{{VertexEntry}},{"name":"bad_ps","blob":2,"stage":"fragment"}]}""");
+            var failing = Manifest($$"""{"shaders":[{{VertexEntry}},{{FxpBuilder.ManifestEntry("bad_ps", UnsupportedPixel(), "fragment")}}]}""");
 
             var ex = Assert.Throws<ShaderTranslateStepException>(() =>
                 ShaderTranslateStep.Translate(Archive(TinyVertex(), PixelCopyingCb0(), UnsupportedPixel()), failing, root.Path));
@@ -146,7 +149,7 @@ namespace InstallerTests.ShaderTranslation
         public void Translate_StageMismatchBetweenManifestAndBlob_Throws()
         {
             using var root = new TempAssetRoot();
-            var manifest = Manifest("""{"shaders":[{"name":"x","blob":0,"stage":"fragment"}]}""");
+            var manifest = Manifest($"{{\"shaders\":[{FxpBuilder.ManifestEntry("x", TinyVertex(), "fragment")}]}}");
 
             var ex = Assert.Throws<ShaderTranslateStepException>(() => ShaderTranslateStep.Translate(Archive(TinyVertex()), manifest, root.Path));
 
@@ -157,7 +160,7 @@ namespace InstallerTests.ShaderTranslation
         public void Translate_RegisterMissingFromManifestBindings_ThrowsUnmappedResourceWithShaderContext()
         {
             using var root = new TempAssetRoot();
-            var manifest = Manifest("""{"shaders":[{"name":"copy_ps","blob":0,"stage":"fragment"}]}""");
+            var manifest = Manifest($"{{\"shaders\":[{FxpBuilder.ManifestEntry("copy_ps", PixelCopyingCb0(), "fragment")}]}}");
 
             var ex = Assert.Throws<ShaderTranslateStepException>(() => ShaderTranslateStep.Translate(Archive(PixelCopyingCb0()), manifest, root.Path));
 
@@ -171,7 +174,7 @@ namespace InstallerTests.ShaderTranslation
             using var root = new TempAssetRoot();
 
             Assert.Throws<ShaderTranslateStepException>(() =>
-                ShaderTranslateStep.Translate(Archive([1, 2, 3]), Manifest("""{"shaders":[{"name":"x","blob":0,"stage":"vertex"}]}"""), root.Path));
+                ShaderTranslateStep.Translate(Archive([1, 2, 3]), Manifest($"{{\"shaders\":[{FxpBuilder.ManifestEntry("x", [1, 2, 3], "vertex")}]}}"), root.Path));
         }
 
         [Fact]
@@ -193,7 +196,7 @@ namespace InstallerTests.ShaderTranslation
         public void Translate_ExternalDottedBinding_IsPastedVerbatim()
         {
             using var root = new TempAssetRoot();
-            var manifest = Manifest("""{"shaders":[{"name":"copy_ps","blob":0,"stage":"fragment","bindings":[{"register":"cb0","name":"frame.cb0","group":0,"binding":0,"external":true}]}]}""");
+            var manifest = Manifest($"{{\"shaders\":[{FxpBuilder.ManifestEntry("copy_ps", PixelCopyingCb0(), "fragment", ExternalBindings)}]}}");
 
             ShaderTranslateStep.Translate(Archive(PixelCopyingCb0()), manifest, root.Path);
 

@@ -12,7 +12,7 @@ namespace InstallerTests.ShaderTranslation
         private static ShaderManifest Parse(string json) => ShaderManifestReader.Parse(json);
 
         private static string OneShader(string shaderFields = "", string bindings = "") =>
-            $$"""{"shaders":[{"name":"water_ps","blob":12,"stage":"fragment"{{shaderFields}}{{(bindings.Length > 0 ? $",\"bindings\":[{bindings}]" : "")}}}]}""";
+            $$"""{"shaders":[{"name":"water_ps","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","stage":"fragment"{{shaderFields}}{{(bindings.Length > 0 ? $",\"bindings\":[{bindings}]" : "")}}}]}""";
 
         private static string Binding(string register = "cb0", string name = "water_cb0", string extra = "") =>
             $$"""{"register":"{{register}}","name":"{{name}}","group":1,"binding":3{{extra}}}""";
@@ -27,7 +27,7 @@ namespace InstallerTests.ShaderTranslation
         public void Parse_FullEntry_MapsEveryField()
         {
             var manifest = Parse("""
-                {"shaders":[{"name":"hiz","blob":3860,"stage":"compute","nan_policy":"d3d_strict","bindings":[
+                {"shaders":[{"name":"hiz","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","stage":"compute","nan_policy":"d3d_strict","bindings":[
                   {"register":"cb0","name":"hiz_cb0","group":0,"binding":0},
                   {"register":"t0","name":"hiz_depth","group":0,"binding":1,"texture_override":"depth"},
                   {"register":"s2","name":"hiz_s2","group":0,"binding":2},
@@ -36,7 +36,8 @@ namespace InstallerTests.ShaderTranslation
                 """);
 
             var shader = Assert.Single(manifest.Shaders);
-            Assert.Equal(("hiz", 3860, ShaderStage.Compute, NanPolicy.D3dStrict), (shader.Name, shader.Blob, shader.Stage, shader.NanPolicy));
+            Assert.Equal(new ShaderHashSource("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"), shader.Source);
+            Assert.Equal(("hiz", ShaderStage.Compute, NanPolicy.D3dStrict), (shader.Name, shader.Stage, shader.NanPolicy));
             Assert.Equal(
                 [
                     new ManifestBinding(RegisterKind.ConstantBuffer, 0, "hiz_cb0", 0, 0, false, TextureOverride.None, null),
@@ -59,8 +60,8 @@ namespace InstallerTests.ShaderTranslation
 
         [Theory]
         [InlineData("""{"shaders":[],"extra":1}""")]
-        [InlineData("""{"shaders":[{"name":"a","blob":1,"stage":"vertex","colour":"x"}]}""")]
-        [InlineData("""{"shaders":[{"name":"a","blob":1,"stage":"vertex","bindings":[{"register":"cb0","name":"n","group":0,"binding":0,"nope":1}]}]}""")]
+        [InlineData("""{"shaders":[{"name":"a","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","stage":"vertex","colour":"x"}]}""")]
+        [InlineData("""{"shaders":[{"name":"a","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","stage":"vertex","bindings":[{"register":"cb0","name":"n","group":0,"binding":0,"nope":1}]}]}""")]
         [InlineData("""{"shaders":[],"shaders":[]}""")]
         public void Parse_UnknownOrDuplicateFields_Throw(string json)
         {
@@ -71,7 +72,7 @@ namespace InstallerTests.ShaderTranslation
         public void Parse_DuplicateShaderNames_Throw()
         {
             var ex = Assert.Throws<ShaderManifestException>(() => Parse("""
-                {"shaders":[{"name":"a","blob":1,"stage":"vertex"},{"name":"a","blob":2,"stage":"fragment"}]}
+                {"shaders":[{"name":"a","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","stage":"vertex"},{"name":"a","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","stage":"fragment"}]}
                 """));
 
             Assert.Contains("duplicate shader name 'a'", ex.Message);
@@ -148,20 +149,23 @@ namespace InstallerTests.ShaderTranslation
         [InlineData("compute", ShaderStage.Compute)]
         public void Parse_Stage_MapsToShaderStage(string stage, ShaderStage expected)
         {
-            var shader = Assert.Single(Parse($$"""{"shaders":[{"name":"a","blob":0,"stage":"{{stage}}"}]}""").Shaders);
+            var shader = Assert.Single(Parse($$"""{"shaders":[{"name":"a","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","stage":"{{stage}}"}]}""").Shaders);
 
             Assert.Equal(expected, shader.Stage);
         }
 
         [Theory]
-        [InlineData("""{"shaders":[{"name":"a","blob":0,"stage":"geometry"}]}""")]
-        [InlineData("""{"shaders":[{"name":"a","blob":-1,"stage":"vertex"}]}""")]
-        [InlineData("""{"shaders":[{"name":"a","blob":1.5,"stage":"vertex"}]}""")]
-        [InlineData("""{"shaders":[{"name":"a","blob":"1","stage":"vertex"}]}""")]
+        [InlineData("""{"shaders":[{"name":"a","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","stage":"geometry"}]}""")]
+        [InlineData("""{"shaders":[{"name":"a","sha256":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","stage":"vertex"}]}""")]
+        [InlineData("""{"shaders":[{"name":"a","sha256":"abc","stage":"vertex"}]}""")]
+        [InlineData("""{"shaders":[{"name":"a","sha256":1,"stage":"vertex"}]}""")]
         [InlineData("""{"shaders":[{"name":"a","stage":"vertex"}]}""")]
-        [InlineData("""{"shaders":[{"name":"__a","blob":1,"stage":"vertex"}]}""")]
-        [InlineData("""{"shaders":[{"name":"a-b","blob":1,"stage":"vertex"}]}""")]
-        [InlineData("""{"shaders":[{"name":"a","blob":1,"stage":"vertex","nan_policy":"strict"}]}""")]
+        [InlineData("""{"shaders":[{"name":"a","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","stage":"vertex"}]}""")]
+        [InlineData("""{"shaders":[{"name":"a","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaag","stage":"vertex"}]}""")]
+        [InlineData("""{"shaders":[{"name":"a","blob":1,"stage":"vertex"}]}""")]
+        [InlineData("""{"shaders":[{"name":"__a","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","stage":"vertex"}]}""")]
+        [InlineData("""{"shaders":[{"name":"a-b","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","stage":"vertex"}]}""")]
+        [InlineData("""{"shaders":[{"name":"a","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","stage":"vertex","nan_policy":"strict"}]}""")]
         [InlineData("""{"shaders":{}}""")]
         [InlineData("[]")]
         [InlineData("{")]
@@ -169,6 +173,23 @@ namespace InstallerTests.ShaderTranslation
         public void Parse_InvalidShaderEntries_Throw(string json)
         {
             Assert.Throws<ShaderManifestException>(() => Parse(json));
+        }
+
+        [Fact]
+        public void Parse_LegacyBlobField_ThrowsPointingAtSha256()
+        {
+            var ex = Assert.Throws<ShaderManifestException>(() => Parse("""{"shaders":[{"name":"a","blob":1,"sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","stage":"vertex"}]}"""));
+
+            Assert.Contains("'blob'", ex.Message);
+            Assert.Contains("sha256", ex.Message);
+        }
+
+        [Fact]
+        public void Parse_MissingSha256_NamesTheField()
+        {
+            var ex = Assert.Throws<ShaderManifestException>(() => Parse("""{"shaders":[{"name":"a","stage":"vertex"}]}"""));
+
+            Assert.Contains("missing field 'sha256'", ex.Message);
         }
 
         [Theory]

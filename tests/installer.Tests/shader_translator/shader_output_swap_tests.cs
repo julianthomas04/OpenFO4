@@ -41,9 +41,9 @@ namespace InstallerTests.ShaderTranslation
         private static FxpFile TinyArchive() =>
             new([], [new FxpEntry(0, 0, 0, ReadOnlyMemory<byte>.Empty, FxpBuilder.TinyDxbc(ShaderStage.Vertex))]);
 
-        private static ShaderManifest TinyManifest() => ShaderManifestReader.Parse("""{"shaders":[{"name":"tiny_vs","blob":0,"stage":"vertex"}]}""");
+        private static ShaderManifest TinyManifest() => ShaderManifestReader.Parse($"{{\"shaders\":[{FxpBuilder.ManifestEntry("tiny_vs", FxpBuilder.TinyDxbc(ShaderStage.Vertex), "vertex")}]}}");
 
-        private static ShaderManifest MissingBlobManifest() => ShaderManifestReader.Parse("""{"shaders":[{"name":"gone","blob":5,"stage":"vertex"}]}""");
+        private static ShaderManifest MissingShaderManifest() => ShaderManifestReader.Parse("""{"shaders":[{"name":"gone","sha256":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","stage":"vertex"}]}""");
 
         private static int Translate(TempAssetRoot root, ScriptedDirectoryOperations operations, List<string>? warnings = null, ShaderManifest? manifest = null) =>
             ShaderTranslateStep.Translate(TinyArchive(), manifest ?? TinyManifest(), root.Path, operations, message => warnings?.Add(message), -1, TestContext.Current.CancellationToken);
@@ -178,7 +178,7 @@ namespace InstallerTests.ShaderTranslation
             using var root = new TempAssetRoot();
             PlantShaders(Sibling(root, ".old-aaaa"));
 
-            Assert.Throws<ShaderTranslateStepException>(() => Translate(root, new ScriptedDirectoryOperations(), manifest: MissingBlobManifest()));
+            Assert.Throws<ShaderTranslateStepException>(() => Translate(root, new ScriptedDirectoryOperations(), manifest: MissingShaderManifest()));
 
             Assert.Equal("previous", File.ReadAllText(Path.Combine(root.Shaders, OldMarkerFile)));
             Assert.Empty(Leftovers(root));
@@ -196,7 +196,7 @@ namespace InstallerTests.ShaderTranslation
             Directory.SetLastWriteTimeUtc(older, new DateTime(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc));
             Directory.SetLastWriteTimeUtc(newer, new DateTime(2021, 1, 1, 0, 0, 0, DateTimeKind.Utc));
 
-            Assert.Throws<ShaderTranslateStepException>(() => Translate(root, new ScriptedDirectoryOperations(), manifest: MissingBlobManifest()));
+            Assert.Throws<ShaderTranslateStepException>(() => Translate(root, new ScriptedDirectoryOperations(), manifest: MissingShaderManifest()));
 
             Assert.Equal("newer", File.ReadAllText(Path.Combine(root.Shaders, OldMarkerFile)));
             Assert.Empty(Leftovers(root));
@@ -210,7 +210,7 @@ namespace InstallerTests.ShaderTranslation
             Directory.CreateDirectory(Sibling(root, ".tmp-cafe"));
             PlantShaders(Sibling(root, ".old-cafe"));
 
-            Assert.Throws<ShaderTranslateStepException>(() => Translate(root, new ScriptedDirectoryOperations(), manifest: MissingBlobManifest()));
+            Assert.Throws<ShaderTranslateStepException>(() => Translate(root, new ScriptedDirectoryOperations(), manifest: MissingShaderManifest()));
 
             Assert.Equal("previous", File.ReadAllText(Path.Combine(root.Shaders, OldMarkerFile)));
             Assert.Empty(Leftovers(root));
@@ -254,7 +254,7 @@ namespace InstallerTests.ShaderTranslation
         public void Translate_FailedRun_ReleasesTheLockForTheNextRun()
         {
             using var root = new TempAssetRoot();
-            Assert.Throws<ShaderTranslateStepException>(() => Translate(root, new ScriptedDirectoryOperations(), manifest: MissingBlobManifest()));
+            Assert.Throws<ShaderTranslateStepException>(() => Translate(root, new ScriptedDirectoryOperations(), manifest: MissingShaderManifest()));
 
             Translate(root, new ScriptedDirectoryOperations());
 
@@ -306,7 +306,7 @@ namespace InstallerTests.ShaderTranslation
         public void Translate_UnexpectedExceptionWhileWritingAShader_NamesTheShader()
         {
             using var root = new TempAssetRoot();
-            var manifest = new ShaderManifest([new ManifestShader("bad\0name", 0, ShaderStage.Vertex, NanPolicy.Unspecified, [])]);
+            var manifest = new ShaderManifest([new ManifestShader("bad\0name", new ShaderBlobSource(0), ShaderStage.Vertex, NanPolicy.Unspecified, [])]);
 
             var ex = Assert.Throws<ShaderTranslateStepException>(() => Translate(root, new ScriptedDirectoryOperations(), manifest: manifest));
 
