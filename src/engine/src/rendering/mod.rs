@@ -101,6 +101,7 @@ pub(crate) mod safe_rect;
 pub mod scaleform;
 pub mod scene_copy;
 pub mod scene_overrides;
+mod script_controls;
 mod script_link;
 #[cfg(test)]
 pub(crate) use script_link::test_access as script_link_access;
@@ -1505,6 +1506,9 @@ impl State {
 
     /// E went down or up in walk mode: activates the aimed door, or grabs or drops a body.
     fn handle_activate_key(&mut self, is_pressed: bool, is_repeat: bool, is_synthetic: bool) {
+        if !script_controls::activating_allowed(self.disabled_controls) {
+            return;
+        }
         if !carry_key_counts(self.carry_controls_live(), is_repeat, is_synthetic) {
             return;
         }
@@ -5510,6 +5514,9 @@ impl State {
     }
 
     fn open_pipboy(&mut self, key: OpenKey) {
+        if !script_controls::pipboy_open_allowed(self.disabled_controls, key) {
+            return;
+        }
         if self.sim.ignores_pipboy_press(&PipBoyAction::Open) {
             return;
         }
@@ -5756,7 +5763,7 @@ impl State {
             (i32::from(self.walk_keys.right) - i32::from(self.walk_keys.left)) as f32,
             (i32::from(self.walk_keys.forward) - i32::from(self.walk_keys.backward)) as f32,
         );
-        PlayerInput {
+        let wanted = PlayerInput {
             move_dir: move_dir.normalize_or_zero(),
             yaw: self.camera_controller.yaw(),
             pitch: self.camera_controller.pitch(),
@@ -5768,7 +5775,8 @@ impl State {
             jump: self.walk_keys.jump,
             sprint: self.walk_keys.sprint_active,
             crouch: self.walk_keys.crouch_active,
-        }
+        };
+        script_controls::permitted_player_input(wanted, self.disabled_controls)
     }
 }
 

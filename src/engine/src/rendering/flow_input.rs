@@ -9,6 +9,7 @@ use super::load_transition::routed_art_key;
 use super::mouse_capture::MouseOwner;
 use super::pipboy_key::{self, PipboyKeyInput};
 use super::quick_loot_input;
+use super::script_controls;
 use super::stream_settle::{self, ColliderSettle, StreamReport};
 use super::{ResolvedTarget, State};
 use crate::game_flow::{FlowAction, FlowEvent, Phase, SpawnLocation, StreamCounts};
@@ -39,7 +40,10 @@ fn spin_button(button: MouseButton) -> Option<SpinButton> {
 
 impl State {
     pub fn handle_mouse_motion(&mut self, dx: f64, dy: f64) {
-        if self.flow.gameplay_input_enabled() && !self.loading_screen_preview_open() {
+        if self.flow.gameplay_input_enabled()
+            && !self.loading_screen_preview_open()
+            && script_controls::looking_allowed(self.disabled_controls)
+        {
             self.mouse_capture
                 .steer(&mut self.camera_controller, dx, dy);
         }
