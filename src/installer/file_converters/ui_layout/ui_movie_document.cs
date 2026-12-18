@@ -8,7 +8,7 @@ namespace AssetConverter.UiLayout
 {
     /// <summary>
     /// Writes the layout document of one movie: header and source fingerprint, stage, timelines, every character, the instance paths,
-    /// and the ActionScript constants (<c>constants</c>, <c>literals</c>, <c>unresolved</c>). The engine's
+    /// and the ActionScript constants (<c>constants</c>, <c>literals</c>, <c>callSites</c>, <c>unresolved</c>). The engine's
     /// loader mirrors the schema.
     /// </summary>
     internal static class UiMovieDocument
@@ -541,6 +541,7 @@ namespace AssetConverter.UiLayout
                 json.WriteEndArray();
             }
             json.WriteEndObject();
+            UiCallSiteJson.Write(json, scripts.CallSites);
             json.WriteStartObject("unresolved");
             foreach ((string key, string reason) in scripts.Unresolved.Concat(instanceUnresolved).OrderBy(p => p.Key, StringComparer.Ordinal))
                 json.WriteString(key, reason);

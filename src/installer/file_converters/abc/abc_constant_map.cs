@@ -13,6 +13,9 @@ namespace AssetConverter.Abc
     /// <item><c>Unresolved</c>: keys that exist but have no single value, with the reason (assigned twice, computed, conditional, a
     /// signature with an operand that cannot be described, ...); a bare class name when its definitions extend different classes.</item>
     /// <item><c>SuperClasses</c>: the class each defined class extends, by qualified name, where every definition agrees.</item>
+    /// <item><c>CallSites</c>, keyed <c>Class.method</c>: every call instruction of the method that takes arguments, in bytecode order, with the
+    /// branch conditions guarding it; a method with no such call has no entry. The pairing of an argument with its branch is kept here, which
+    /// <c>Literals</c> loses by listing the constants of all call sites together.</item>
     /// <item><c>ReferenceLists</c>, keyed <c>Class.member</c>: a member the initialiser assigns an array literal of looked-up names (the
     /// names the list holds, qualified where they are classes, in order); such a member is in no other map. Keyed
     /// <c>Class.method#signature</c>: the two or more names a call argument receives where it is only ever a looked-up name or a
@@ -26,7 +29,8 @@ namespace AssetConverter.Abc
         IReadOnlyDictionary<string, AbcLiteralList> Literals,
         IReadOnlyDictionary<string, string> Unresolved,
         IReadOnlyDictionary<string, string> SuperClasses,
-        IReadOnlyDictionary<string, IReadOnlyList<string>> ReferenceLists);
+        IReadOnlyDictionary<string, IReadOnlyList<string>> ReferenceLists,
+        IReadOnlyDictionary<string, IReadOnlyList<AbcCallSite>> CallSites);
 
     internal static class AbcConstantExtractor
     {
@@ -68,8 +72,14 @@ namespace AssetConverter.Abc
             /// <summary>The call keys whose names are no single order: their calls lie on exclusive branches or in a loop.</summary>
             public HashSet<string> UnorderedNameLists { get; } = new(StringComparer.Ordinal);
 
-            public IEnumerable<string> Keys => Constants.Keys.Concat(Literals.Keys).Concat(Statics.Keys).Concat(Unresolved.Keys).Concat(ReferenceLists.Keys).Concat(UnorderedNameLists);
+            /// <summary>The call sites by method name; their key in <see cref="Keys"/> is <see cref="CallSitesKey"/>.</summary>
+            public Dictionary<string, IReadOnlyList<AbcCallSite>> CallSites { get; } = new(StringComparer.Ordinal);
+
+            public IEnumerable<string> Keys => Constants.Keys.Concat(Literals.Keys).Concat(Statics.Keys).Concat(Unresolved.Keys).Concat(ReferenceLists.Keys).Concat(UnorderedNameLists)
+                .Concat(CallSites.Keys.Select(CallSitesKey));
         }
+
+        private static string CallSitesKey(string method) => $"{method}#<call sites>";
 
         private static AbcConstantMap MergeBlocks(List<BlockResult> blocks)
         {
@@ -80,6 +90,7 @@ namespace AssetConverter.Abc
             var unresolved = new SortedDictionary<string, string>(StringComparer.Ordinal);
             var superClasses = new SortedDictionary<string, string>(StringComparer.Ordinal);
             var referenceLists = new SortedDictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal);
+            var callSites = new SortedDictionary<string, IReadOnlyList<AbcCallSite>>(StringComparer.Ordinal);
             foreach (var definitions in blocks.SelectMany(b => b.SuperClasses).GroupBy(p => p.Key, StringComparer.Ordinal))
             {
                 int distinct = definitions.Select(p => p.Value).Distinct(StringComparer.Ordinal).Count();
@@ -101,6 +112,8 @@ namespace AssetConverter.Abc
                     unresolved[key] = reason;
                 foreach ((string key, IReadOnlyList<string> names) in block.ReferenceLists.Where(p => counts[p.Key] == 1))
                     referenceLists[key] = names;
+                foreach ((string method, IReadOnlyList<AbcCallSite> sites) in block.CallSites.Where(p => counts[CallSitesKey(p.Key)] == 1))
+                    callSites[method] = sites;
             }
             foreach (BlockResult block in blocks)
                 ResolveStatics(block, constants, folded, literals, unresolved);
@@ -115,7 +128,9 @@ namespace AssetConverter.Abc
                 literals.Remove(key);
                 referenceLists.Remove(key);
             }
-            return new AbcConstantMap(constants, folded, literals, unresolved, superClasses, referenceLists);
+            foreach (string method in callSites.Keys.Where(method => unresolved.ContainsKey(CallSitesKey(method))).ToList())
+                callSites.Remove(method);
+            return new AbcConstantMap(constants, folded, literals, unresolved, superClasses, referenceLists, callSites);
         }
 
         /// <summary>
@@ -193,6 +208,8 @@ namespace AssetConverter.Abc
                 {
                     foreach (string key in distinct.SelectMany(m => LiteralKeys(name, analysed[m])).Distinct())
                         result.Unresolved[Displayed(key)] = $"the method name '{name}' names {distinct.Count} methods";
+                    if (distinct.Any(m => analysed[m].CallSites.Count > 0))
+                        result.Unresolved[CallSitesKey(name)] = $"the method name '{name}' names {distinct.Count} methods";
                     continue;
                 }
                 foreach ((string key, AbcLiteralList list, IReadOnlyList<int> origins) in LiteralLists(name, analysed[distinct[0]]))
@@ -212,6 +229,8 @@ namespace AssetConverter.Abc
                     else
                         result.UnorderedNameLists.Add(key);
                 }
+                if (analysed[distinct[0]].CallSites.Count > 0)
+                    result.CallSites[name] = analysed[distinct[0]].CallSites;
                 foreach (var group in analysed[distinct[0]].StaticUses.GroupBy(u => $"{name}#{u.Signature}", StringComparer.Ordinal))
                 {
                     if (group.Key.Contains(AbcValues.Undescribable, StringComparison.Ordinal))

@@ -42,9 +42,10 @@ namespace AssetConverter.Abc
     /// <param name="OwnCalls">The calls of the method's own object or scope, in bytecode order.</param>
     /// <param name="StaticUses">The static members passed as call arguments; their values are known only once the movie's constants are.</param>
     /// <param name="Arguments">Every call argument, as names where it is a lookup or a literal list of lookups, in no particular order.</param>
+    /// <param name="CallSites">Every call instruction that takes arguments, with the branch conditions guarding it, in bytecode order.</param>
     internal sealed record AbcMethodLiterals(
         IReadOnlyList<AbcLiteralUse> Uses, IReadOnlyList<AbcMemberAssignment> Assignments, IReadOnlyList<int> Closures, IReadOnlyList<AbcOwnCall> OwnCalls,
-        IReadOnlyList<AbcStaticUse> StaticUses, IReadOnlyList<AbcCallArgumentNames> Arguments);
+        IReadOnlyList<AbcStaticUse> StaticUses, IReadOnlyList<AbcCallArgumentNames> Arguments, IReadOnlyList<AbcCallSite> CallSites);
 
     /// <summary>
     /// Follows every constant of a method body through the operand stack to the instruction that consumes it, over all control-flow paths
@@ -78,8 +79,10 @@ namespace AssetConverter.Abc
             public static readonly FlowValue Other = new(ImmutableSortedSet<int>.Empty, true, Unknown, null, false, null);
 
             public FlowValue(ImmutableSortedSet<int> origins, bool maybeOther, string description, object? literal, bool folded, ImmutableArray<(string Suffix, FlowValue Value)>? parts, string? reference = null,
-                ImmutableSortedSet<(int Origin, string Member)>? statics = null, string? lookup = null, string? referencedClass = null)
+                ImmutableSortedSet<(int Origin, string Member)>? statics = null, string? lookup = null, string? referencedClass = null,
+                AbcSiteValueKind kind = AbcSiteValueKind.Unknown)
             {
+                Kind = kind;
                 Reference = reference;
                 Lookup = lookup;
                 ReferencedClass = referencedClass;
@@ -117,24 +120,31 @@ namespace AssetConverter.Abc
             /// <summary>The static members (<c>Class.member</c>, by qualified class) the value is on some path, with the instruction that read each.</summary>
             public ImmutableSortedSet<(int Origin, string Member)> Statics { get; }
 
+            /// <summary>Where the value comes from, for the call sites that report a value which is not a single constant.</summary>
+            public AbcSiteValueKind Kind { get; }
+
             public bool IsPure => Literal is not null;
 
-            public static FlowValue Described(string description) => new(ImmutableSortedSet<int>.Empty, true, description, null, false, null);
+            public static FlowValue Described(string description, AbcSiteValueKind kind = AbcSiteValueKind.Unknown) =>
+                new(ImmutableSortedSet<int>.Empty, true, description, null, false, null, kind: kind);
 
             /// <param name="ofClass">Whether the member is read off a looked-up class, which makes it a plain lookup.</param>
             public static FlowValue StaticMember(string description, int origin, string member, bool ofClass) =>
-                new(ImmutableSortedSet<int>.Empty, true, description, null, false, null, null, ImmutableSortedSet.Create((origin, member)), ofClass ? member : null);
+                new(ImmutableSortedSet<int>.Empty, true, description, null, false, null, null, ImmutableSortedSet.Create((origin, member)), ofClass ? member : null,
+                    kind: AbcSiteValueKind.Property);
 
             public static FlowValue Referenced(string description, string qualifiedName, bool namesClass) =>
-                new(ImmutableSortedSet<int>.Empty, true, description, null, false, null, qualifiedName, lookup: qualifiedName, referencedClass: namesClass ? qualifiedName : null);
+                new(ImmutableSortedSet<int>.Empty, true, description, null, false, null, qualifiedName, lookup: qualifiedName, referencedClass: namesClass ? qualifiedName : null,
+                    kind: AbcSiteValueKind.Property);
 
-            public static FlowValue OwnProperty(string name) => new(ImmutableSortedSet<int>.Empty, true, name, null, false, null, lookup: name);
+            public static FlowValue OwnProperty(string name) =>
+                new(ImmutableSortedSet<int>.Empty, true, name, null, false, null, lookup: name, kind: AbcSiteValueKind.Property);
 
             public static FlowValue Constant(int origin, object value, bool folded) =>
-                new(ImmutableSortedSet.Create(origin), false, AbcValues.Describe(value), value, folded, null);
+                new(ImmutableSortedSet.Create(origin), false, AbcValues.Describe(value), value, folded, null, kind: AbcSiteValueKind.Literal);
 
             public static FlowValue Composite(string description, ImmutableArray<(string, FlowValue)> parts) =>
-                new(ImmutableSortedSet<int>.Empty, true, description, null, false, parts);
+                new(ImmutableSortedSet<int>.Empty, true, description, null, false, parts, kind: AbcSiteValueKind.Computed);
 
             public FlowValue Merge(FlowValue other)
             {
@@ -145,13 +155,14 @@ namespace AssetConverter.Abc
                 string description = Description == other.Description ? Description : Unknown;
                 bool samePure = IsPure && other.IsPure && Origins.SetEquals(other.Origins) && Equals(Literal, other.Literal);
                 bool sameParts = Parts is { } mine && other.Parts is { } theirs && mine.SequenceEqual(theirs);
+                AbcSiteValueKind kind = samePure ? AbcSiteValueKind.Literal : Kind == other.Kind && Kind != AbcSiteValueKind.Literal ? Kind : AbcSiteValueKind.Unknown;
                 return new FlowValue(origins, maybeOther, description, samePure ? Literal : null, samePure && Folded, sameParts ? Parts : null,
                     Reference == other.Reference ? Reference : null, Statics.Union(other.Statics), Lookup == other.Lookup ? Lookup : null,
-                    ReferencedClass == other.ReferencedClass ? ReferencedClass : null);
+                    ReferencedClass == other.ReferencedClass ? ReferencedClass : null, kind);
             }
 
             public bool Equals(FlowValue? other) =>
-                other is not null && MaybeOther == other.MaybeOther && Description == other.Description && Equals(Literal, other.Literal)
+                other is not null && MaybeOther == other.MaybeOther && Description == other.Description && Equals(Literal, other.Literal) && Kind == other.Kind
                 && Folded == other.Folded && Reference == other.Reference && Lookup == other.Lookup && ReferencedClass == other.ReferencedClass && Origins.SetEquals(other.Origins) && Statics.SetEquals(other.Statics)
                 && (Parts is { } mine ? other.Parts is { } theirs && mine.SequenceEqual(theirs) : other.Parts is null);
 
@@ -159,6 +170,9 @@ namespace AssetConverter.Abc
 
             public override int GetHashCode() => HashCode.Combine(Description, Origins.Count, MaybeOther);
         }
+
+        /// <summary>What a conditional branch tests, as an expression for descriptions and as a condition for call sites; the branch is taken when the test is <paramref name="TakenWhenTrue"/>.</summary>
+        private sealed record BranchCondition(string Description, AbcCondition Structured, bool TakenWhenTrue);
 
         private sealed class Block(int start, int end)
         {
@@ -187,7 +201,8 @@ namespace AssetConverter.Abc
             private readonly List<AbcStaticUse> _staticUses = [];
             private readonly List<(int Index, string Signature, IReadOnlyList<string>? Names, bool IsList)> _arguments = [];
             private readonly HashSet<int> _straight = [];
-            private readonly Dictionary<int, (string Condition, bool TakenWhenTrue)> _conditions = [];
+            private readonly Dictionary<int, BranchCondition> _conditions = [];
+            private readonly List<(int Index, string Callee, List<FlowValue> Arguments)> _calls = [];
             private HashSet<int>[] _dominators = [];
             private HashSet<int> _inCycle = [];
             private HashSet<int> _inLoop = [];
@@ -198,7 +213,7 @@ namespace AssetConverter.Abc
             public AbcMethodLiterals Run()
             {
                 if (code.Count == 0)
-                    return new AbcMethodLiterals([], [], [], [], [], []);
+                    return new AbcMethodLiterals([], [], [], [], [], [], []);
                 List<Block> blocks = BuildBlocks();
                 MarkUnconditional(blocks);
                 _dominators = Dominators(blocks);
@@ -211,7 +226,7 @@ namespace AssetConverter.Abc
                 _recording = true;
                 foreach (Block block in blocks.Where(b => b.Entry is not null))
                     Transfer(block, block.Entry!);
-                return new AbcMethodLiterals(CollectUses(), _assignments, Closures(), _ownCalls, [.. _staticUses.Distinct()], SequencedArguments());
+                return new AbcMethodLiterals(CollectUses(), _assignments, Closures(), _ownCalls, [.. _staticUses.Distinct()], SequencedArguments(), CallSites());
             }
 
             private static int[] BlockOfEachInstruction(List<Block> blocks, int instructions)
@@ -252,6 +267,54 @@ namespace AssetConverter.Abc
                 }
                 return false;
             }
+
+            private List<AbcCallSite> CallSites() =>
+                _calls.OrderBy(call => code[call.Index].Offset)
+                    .Select(call => new AbcCallSite(code[call.Index].Offset, Displayed(call.Callee), call.Arguments.Select(SiteArgument).ToList(), GuardsAt(call.Index)))
+                    .ToList();
+
+            private AbcSiteArgument SiteArgument(FlowValue argument)
+            {
+                var choices = argument.Literal is null
+                    ? argument.Origins.Select(origin => new AbcChoice(_originValues[origin], GuardsAt(_indexByOffset[origin]))).ToList()
+                    : [];
+                return new AbcSiteArgument(Operand(argument), choices);
+            }
+
+            private static AbcSiteValue Operand(FlowValue value) =>
+                value.Literal is { } literal
+                    ? new AbcSiteValue(AbcSiteValueKind.Literal, value.Description, literal)
+                    : new AbcSiteValue(value.Kind, Displayed(value.Description));
+
+            private static string Displayed(string description) => description.Replace(Unknown, "?", StringComparison.Ordinal);
+
+            /// <summary>
+            /// The conditions of the branches whose one edge the instruction lies behind, outermost first. An edge guards the code it
+            /// alone leads to: a block with another way in (the join after an <c>if</c>) belongs to neither edge.
+            /// </summary>
+            private List<AbcGuard> GuardsAt(int index)
+            {
+                int at = _blocks.FindIndex(block => index >= block.Start && index < block.End);
+                if (at < 0)
+                    return [];
+                var guards = new List<(int Depth, AbcGuard Guard)>();
+                for (int branch = 0; branch < _blocks.Count; branch++)
+                {
+                    if (!_conditions.TryGetValue(_blocks[branch].End - 1, out BranchCondition? condition))
+                        continue;
+                    int fallthrough = _blocks.FindIndex(block => block.Start == _blocks[branch].End);
+                    int taken = _blocks[branch].Successors.FirstOrDefault(successor => successor != fallthrough, -1);
+                    if (fallthrough < 0 || taken < 0)
+                        continue;
+                    bool onTaken = IsBehindEdge(at, branch, taken), onFallthrough = IsBehindEdge(at, branch, fallthrough);
+                    if (onTaken != onFallthrough)
+                        guards.Add((_dominators[branch].Count, new AbcGuard(condition.Structured, onTaken == condition.TakenWhenTrue)));
+                }
+                return guards.OrderBy(g => g.Depth).Select(g => g.Guard).ToList();
+            }
+
+            private bool IsBehindEdge(int block, int branch, int successor) =>
+                _blocks[successor].Predecessors.Distinct().SequenceEqual([branch]) && _dominators[block].Contains(successor);
 
             private List<int> Closures() =>
                 code.Where(i => i.Mnemonic == "newfunction").Select(i => i.Operands[0]).ToList();
@@ -499,7 +562,7 @@ namespace AssetConverter.Abc
             }
 
             private static FlowValue Redescribed(FlowValue value, string description) =>
-                new(value.Origins, value.MaybeOther, description, value.Literal, value.Folded, value.Parts);
+                new(value.Origins, value.MaybeOther, description, value.Literal, value.Folded, value.Parts, kind: AbcSiteValueKind.Computed);
 
             /// <summary>
             /// The description of a value two paths give when they split at one conditional branch (a conditional expression, a short-circuit
@@ -528,8 +591,8 @@ namespace AssetConverter.Abc
                 string takenValue = arriving[firstTaken.Value ? 0 : 1].Stack[slot].Description;
                 string otherValue = arriving[firstTaken.Value ? 1 : 0].Stack[slot].Description;
                 return condition.TakenWhenTrue
-                    ? $"({condition.Condition}?{takenValue}:{otherValue})"
-                    : $"({condition.Condition}?{otherValue}:{takenValue})";
+                    ? $"({condition.Description}?{takenValue}:{otherValue})"
+                    : $"({condition.Description}?{otherValue}:{takenValue})";
             }
 
             private ImmutableList<FlowValue> Transfer(Block block, ImmutableList<FlowValue> entry)
@@ -598,6 +661,14 @@ namespace AssetConverter.Abc
             private static string Prefix(FlowValue receiver) =>
                 receiver.Description is This or Scope ? "" : receiver.Description + ".";
 
+            private FlowValue Register(int register) =>
+                FlowValue.Described($"${register}", register >= 1 && register <= ParameterCount ? AbcSiteValueKind.Parameter : AbcSiteValueKind.Local);
+
+            private int ParameterCount =>
+                body.Method >= 0 && body.Method < abc.Methods.Count
+                    ? abc.Methods[body.Method].ParameterCount
+                    : throw new AbcFormatException($"{where}: the body names method {body.Method}, but the file has {abc.Methods.Count}.");
+
             private string SlotName(int slot)
             {
                 AbcTrait? trait = body.Traits.FirstOrDefault(t => t.SlotId == slot);
@@ -626,7 +697,7 @@ namespace AssetConverter.Abc
                         return;
                     case "pushdouble":
                         double number = PoolValue(abc.Doubles, operands[0], "double");
-                        stack.Add(double.IsFinite(number) ? Literal(offset, number, false) : FlowValue.Described(AbcValues.Describe(number)));
+                        stack.Add(double.IsFinite(number) ? Literal(offset, number, false) : FlowValue.Described(AbcValues.Describe(number), AbcSiteValueKind.Constant));
                         return;
                     case "pushstring":
                         stack.Add(Literal(offset, abc.String(operands[0]), false));
@@ -638,25 +709,25 @@ namespace AssetConverter.Abc
                         stack.Add(Literal(offset, false, false));
                         return;
                     case "pushnull":
-                        stack.Add(FlowValue.Described("null"));
+                        stack.Add(FlowValue.Described("null", AbcSiteValueKind.Constant));
                         return;
                     case "pushundefined":
-                        stack.Add(FlowValue.Described("undefined"));
+                        stack.Add(FlowValue.Described("undefined", AbcSiteValueKind.Constant));
                         return;
                     case "pushnan":
-                        stack.Add(FlowValue.Described("NaN"));
+                        stack.Add(FlowValue.Described("NaN", AbcSiteValueKind.Constant));
                         return;
                     case "pushnamespace":
-                        stack.Add(FlowValue.Described("namespace"));
+                        stack.Add(FlowValue.Described("namespace", AbcSiteValueKind.Constant));
                         return;
                     case "getlocal0":
-                        stack.Add(FlowValue.Described(This));
+                        stack.Add(FlowValue.Described(This, AbcSiteValueKind.This));
                         return;
                     case "getlocal1" or "getlocal2" or "getlocal3":
-                        stack.Add(FlowValue.Described($"${mnemonic[^1]}"));
+                        stack.Add(Register(mnemonic[^1] - '0'));
                         return;
                     case "getlocal":
-                        stack.Add(FlowValue.Described($"${operands[0]}"));
+                        stack.Add(Register(operands[0]));
                         return;
                     case "setlocal0" or "setlocal1" or "setlocal2" or "setlocal3":
                         Use(Pop(stack, 1, instruction)[0], $"${mnemonic[^1]}=");
@@ -692,7 +763,7 @@ namespace AssetConverter.Abc
                         return;
                     case "getlex":
                         stack.Add(GlobalValues.Contains(abc.LocalName(operands[0])) && QualifiedReference(operands[0]) == abc.LocalName(operands[0])
-                            ? FlowValue.Described(abc.LocalName(operands[0]))
+                            ? FlowValue.Described(abc.LocalName(operands[0]), AbcSiteValueKind.Constant)
                             : FlowValue.Referenced(abc.LocalName(operands[0]), QualifiedReference(operands[0]), NamesClass(operands[0])));
                         return;
                     case "getproperty":
@@ -703,10 +774,10 @@ namespace AssetConverter.Abc
                             runtime.ForEach(v => Use(v, $"{values[0].Description}[]"));
                             string member = Name(operands[0], runtime);
                             string description = name.HasRuntimeName ? values[0].Description + member : Prefix(values[0]) + member;
-                            stack.Add(name.HasRuntimeName ? FlowValue.Described(description)
+                            stack.Add(name.HasRuntimeName ? FlowValue.Described(description, AbcSiteValueKind.Property)
                                 : values[0].Reference is { } owner ? FlowValue.StaticMember(description, instruction.Offset, $"{owner}.{member}", values[0].ReferencedClass is not null)
                                 : values[0].Description is This or Scope ? FlowValue.OwnProperty(member)
-                                : FlowValue.Described(description));
+                                : FlowValue.Described(description, AbcSiteValueKind.Property));
                             return;
                         }
                     case "getsuper":
@@ -714,7 +785,7 @@ namespace AssetConverter.Abc
                             AbcMultiname name = abc.Multiname(operands[0]);
                             var values = Pop(stack, 1 + name.RuntimeOperands, instruction);
                             values.Skip(1).ToList().ForEach(v => Use(v, "super[]"));
-                            stack.Add(FlowValue.Described("super." + Name(operands[0], values.Skip(1).ToList())));
+                            stack.Add(FlowValue.Described("super." + Name(operands[0], values.Skip(1).ToList()), AbcSiteValueKind.Property));
                             return;
                         }
                     case "setproperty" or "initproperty" or "setsuper":
@@ -745,7 +816,7 @@ namespace AssetConverter.Abc
                     case "getslot":
                         {
                             FlowValue receiver = Pop(stack, 1, instruction)[0];
-                            stack.Add(FlowValue.Described(Prefix(receiver) + SlotName(operands[0])));
+                            stack.Add(FlowValue.Described(Prefix(receiver) + SlotName(operands[0]), AbcSiteValueKind.Property));
                             return;
                         }
                     case "setslot":
@@ -755,7 +826,7 @@ namespace AssetConverter.Abc
                             return;
                         }
                     case "getglobalslot":
-                        stack.Add(FlowValue.Described($"global.slot{operands[0]}"));
+                        stack.Add(FlowValue.Described($"global.slot{operands[0]}", AbcSiteValueKind.Property));
                         return;
                     case "setglobalslot":
                         Use(Pop(stack, 1, instruction)[0], $"global.slot{operands[0]}=");
@@ -776,6 +847,7 @@ namespace AssetConverter.Abc
                             var arguments = values.Skip(1 + name.RuntimeOperands).ToList();
                             for (int a = 0; a < arguments.Count; a++)
                                 UseArgument(arguments[a], $"{callee}({a})", index);
+                            RecordCall(index, callee, arguments);
                             if (!mnemonic.StartsWith("callsuper", StringComparison.Ordinal) && mnemonic != "constructprop" && !name.HasRuntimeName
                                 && receiver.Description is This or Scope)
                                 RecordOwnCall(member, arguments, index);
@@ -790,6 +862,7 @@ namespace AssetConverter.Abc
                             Use(values[1], $"<call receiver>");
                             for (int a = 2; a < values.Count; a++)
                                 UseArgument(values[a], $"{callee}({a - 2})", index);
+                            RecordCall(index, callee, values.Skip(2).ToList());
                             stack.Add(Called(callee));
                             return;
                         }
@@ -799,6 +872,8 @@ namespace AssetConverter.Abc
                             string callee = (mnemonic == "construct" ? "new " : "") + values[0].Description;
                             for (int a = 1; a < values.Count; a++)
                                 UseArgument(values[a], $"{callee}({a - 1})", mnemonic == "construct" ? index : null);
+                            if (mnemonic == "construct")
+                                RecordCall(index, callee, values.Skip(1).ToList());
                             FlowValue constructed = Called(callee);
                             stack.Add(constructed.Description == VectorLiteral ? FlowValue.Composite(VectorLiteral, []) : constructed);
                             return;
@@ -808,6 +883,7 @@ namespace AssetConverter.Abc
                             var values = Pop(stack, 1 + operands[0], instruction);
                             for (int a = 1; a < values.Count; a++)
                                 UseArgument(values[a], $"super({a - 1})", index);
+                            RecordCall(index, "super", values.Skip(1).ToList());
                             return;
                         }
                     case "callmethod" or "callstatic":
@@ -816,6 +892,7 @@ namespace AssetConverter.Abc
                             string callee = $"{mnemonic}{operands[0]}";
                             for (int a = 1; a < values.Count; a++)
                                 UseArgument(values[a], $"{callee}({a - 1})", index);
+                            RecordCall(index, callee, values.Skip(1).ToList());
                             stack.Add(Called(callee));
                             return;
                         }
@@ -845,7 +922,7 @@ namespace AssetConverter.Abc
                             return;
                         }
                     case "newfunction":
-                        stack.Add(FlowValue.Described("function"));
+                        stack.Add(FlowValue.Described("function", AbcSiteValueKind.Constant));
                         return;
                     case "newclass":
                         Use(Pop(stack, 1, instruction)[0], "<newclass>");
@@ -864,7 +941,7 @@ namespace AssetConverter.Abc
                         {
                             FlowValue tested = Pop(stack, 1, instruction)[0];
                             Use(tested, "if");
-                            _conditions[index] = (tested.Description, mnemonic == "iftrue");
+                            _conditions[index] = new BranchCondition(tested.Description, new AbcCondition(AbcCondition.Truthy, Operand(tested), null), mnemonic == "iftrue");
                             return;
                         }
                     case "lookupswitch":
@@ -879,7 +956,8 @@ namespace AssetConverter.Abc
                 {
                     var pair = Pop(stack, 2, instruction);
                     UseOperands(pair, comparison);
-                    _conditions[index] = ($"({pair[0].Description}{comparison}{pair[1].Description})", !BranchesWhenFalse.Contains(mnemonic));
+                    _conditions[index] = new BranchCondition($"({pair[0].Description}{comparison}{pair[1].Description})",
+                        new AbcCondition(comparison, Operand(pair[0]), Operand(pair[1])), !BranchesWhenFalse.Contains(mnemonic));
                     return;
                 }
                 if (BinaryOperators.TryGetValue(mnemonic, out string? symbol))
@@ -891,14 +969,14 @@ namespace AssetConverter.Abc
                         return;
                     }
                     UseOperands(pair, symbol);
-                    stack.Add(FlowValue.Described($"({pair[0].Description}{symbol}{pair[1].Description})"));
+                    stack.Add(FlowValue.Described($"({pair[0].Description}{symbol}{pair[1].Description})", AbcSiteValueKind.Computed));
                     return;
                 }
                 if (KeywordOperators.TryGetValue(mnemonic, out string? keyword))
                 {
                     var pair = Pop(stack, 2, instruction);
                     UseOperands(pair, keyword);
-                    stack.Add(FlowValue.Described($"({pair[0].Description}{keyword}{pair[1].Description})"));
+                    stack.Add(FlowValue.Described($"({pair[0].Description}{keyword}{pair[1].Description})", AbcSiteValueKind.Computed));
                     return;
                 }
                 if (UnaryOperators.TryGetValue(mnemonic, out string? format))
@@ -910,14 +988,14 @@ namespace AssetConverter.Abc
                         return;
                     }
                     Use(operand, $"<{mnemonic}>");
-                    stack.Add(FlowValue.Described(string.Format(System.Globalization.CultureInfo.InvariantCulture, format, operand.Description)));
+                    stack.Add(FlowValue.Described(string.Format(System.Globalization.CultureInfo.InvariantCulture, format, operand.Description), AbcSiteValueKind.Computed));
                     return;
                 }
                 if (mnemonic == "istype")
                 {
                     FlowValue operand = Pop(stack, 1, instruction)[0];
                     Use(operand, "<istype>");
-                    stack.Add(FlowValue.Described($"({operand.Description} is {abc.LocalName(operands[0])})"));
+                    stack.Add(FlowValue.Described($"({operand.Description} is {abc.LocalName(operands[0])})", AbcSiteValueKind.Computed));
                     return;
                 }
                 if (mnemonic.StartsWith("convert_", StringComparison.Ordinal) || mnemonic.StartsWith("coerce", StringComparison.Ordinal) || mnemonic == "astype")
@@ -941,13 +1019,13 @@ namespace AssetConverter.Abc
                 if (operand.Literal is null && operand.Origins.All(o => AbcValues.Convert(mnemonic, type, _originValues[o]) is { } c && Unchanged(c, _originValues[o])))
                     return operand;
                 Use(operand, $"<{mnemonic}>");
-                return FlowValue.Described($"{type ?? ConversionNames.GetValueOrDefault(mnemonic, mnemonic)}({operand.Description})");
+                return FlowValue.Described($"{type ?? ConversionNames.GetValueOrDefault(mnemonic, mnemonic)}({operand.Description})", AbcSiteValueKind.Computed);
             }
 
             private static bool Unchanged(object converted, object value) => converted.GetType() == value.GetType() && Equals(converted, value);
 
             /// <summary>The result of a call, described by its callee alone so the key does not carry the argument values.</summary>
-            private static FlowValue Called(string callee) => FlowValue.Described(callee + "()");
+            private static FlowValue Called(string callee) => FlowValue.Described(callee + "()", AbcSiteValueKind.CallResult);
 
             private void UseOperands(List<FlowValue> pair, string symbol)
             {
@@ -974,7 +1052,7 @@ namespace AssetConverter.Abc
                     return;
                 FlowValue filled = index.Literal is int next && next == parts.Length && element.Lookup is not null
                     ? FlowValue.Composite(VectorLiteral, parts.Add(($"[{next}]", element)))
-                    : FlowValue.Described(VectorLiteral);
+                    : FlowValue.Described(VectorLiteral, AbcSiteValueKind.Computed);
                 for (int i = 0; i < stack.Count; i++)
                     if (ReferenceEquals(stack[i], vector))
                         stack[i] = filled;
@@ -1009,6 +1087,12 @@ namespace AssetConverter.Abc
                 abc.Multiname(multiname).Kind is AbcMultinameKind.QName or AbcMultinameKind.QNameA or AbcMultinameKind.Multiname or AbcMultinameKind.MultinameA
                     ? abc.QualifiedName(multiname)
                     : abc.LocalName(multiname);
+
+            private void RecordCall(int index, string callee, List<FlowValue> arguments)
+            {
+                if (_recording && arguments.Count > 0)
+                    _calls.Add((index, callee, arguments));
+            }
 
             private void RecordOwnCall(string method, List<FlowValue> arguments, int index)
             {

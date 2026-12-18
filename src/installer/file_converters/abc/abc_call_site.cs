@@ -1,0 +1,66 @@
+namespace AssetConverter.Abc
+{
+    /// <summary>Where the value of an operand comes from.</summary>
+    internal enum AbcSiteValueKind
+    {
+        /// <summary>Exactly one number, string or boolean constant on every path; <see cref="AbcSiteValue.Literal"/> holds it.</summary>
+        Literal,
+
+        /// <summary>A constant the bytecode cannot fold into a value (<c>null</c>, <c>undefined</c>, <c>NaN</c>, a function or namespace).</summary>
+        Constant,
+
+        /// <summary>A parameter of the method, named by its local register (<c>$1</c> is the first parameter).</summary>
+        Parameter,
+
+        /// <summary>A local register that is not a parameter, or a scope variable.</summary>
+        Local,
+
+        /// <summary>The method's own object.</summary>
+        This,
+
+        /// <summary>A property, slot or looked-up name (<c>mode</c>, <c>owner.sound</c>, <c>SomeClass</c>).</summary>
+        Property,
+
+        /// <summary>The result of a call, named by its callee (<c>getSound()</c>).</summary>
+        CallResult,
+
+        /// <summary>An operator's result, a conversion, a conditional expression or a composite value.</summary>
+        Computed,
+
+        /// <summary>A value the walker does not model.</summary>
+        Unknown,
+    }
+
+    /// <summary>One side of a comparison or one call argument, with the source of a value that is not a single constant.</summary>
+    /// <param name="Source">The expression that produces the value, as the walker writes it (<c>$1</c>, <c>mode</c>, <c>getSound()</c>, a quoted string).</param>
+    /// <param name="Literal">The constant, set exactly when <paramref name="Kind"/> is <see cref="AbcSiteValueKind.Literal"/>.</param>
+    internal sealed record AbcSiteValue(AbcSiteValueKind Kind, string Source, object? Literal = null);
+
+    /// <summary>
+    /// What a conditional branch tests: a comparison <c>Left Operator Right</c> (<c>==</c>, <c>===</c>, <c>&lt;</c>, <c>&lt;=</c>, <c>&gt;</c>,
+    /// <c>&gt;=</c>), or <see cref="Truthy"/> with no right operand for a branch on the truth of one value.
+    /// </summary>
+    internal sealed record AbcCondition(string Operator, AbcSiteValue Left, AbcSiteValue? Right)
+    {
+        public const string Truthy = "truthy";
+    }
+
+    /// <summary>A condition and the truth value it has on the way to the guarded code. A <c>!=</c> or <c>!&lt;</c> test is a comparison with <paramref name="WhenTrue"/> false.</summary>
+    internal sealed record AbcGuard(AbcCondition Condition, bool WhenTrue);
+
+    /// <summary>A constant an argument can be, and the guards of the code that produces it.</summary>
+    internal sealed record AbcChoice(object Literal, IReadOnlyList<AbcGuard> Guards);
+
+    /// <summary>
+    /// An argument of a call. <paramref name="Choices"/> pairs each constant the argument may be with the branches that select it
+    /// (a conditional expression); it is empty for a value that is one constant or no constant.
+    /// </summary>
+    internal sealed record AbcSiteArgument(AbcSiteValue Value, IReadOnlyList<AbcChoice> Choices);
+
+    /// <summary>
+    /// One call instruction with its arguments and the branch conditions guarding it, outermost first: a condition is listed when the
+    /// call lies on only one of the branch's two edges. A call that runs on every path from a branch is not guarded by it.
+    /// </summary>
+    /// <param name="Offset">The bytecode offset of the call instruction within its method.</param>
+    internal sealed record AbcCallSite(int Offset, string Callee, IReadOnlyList<AbcSiteArgument> Arguments, IReadOnlyList<AbcGuard> Guards);
+}

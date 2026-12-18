@@ -1,0 +1,102 @@
+using System.Text.Json;
+using AssetConverter.Abc;
+
+namespace AssetConverter.UiLayout
+{
+    /// <summary>
+    /// The <c>callSites</c> section of a layout document: <c>"Class.method": [call, ...]</c>, the calls in bytecode order.
+    /// <list type="bullet">
+    /// <item>call: <c>{"offset", "callee", "args": [argument, ...], "guards": [guard, ...]}</c>; <c>guards</c> is left out when empty.</item>
+    /// <item>operand: <c>{"kind": "literal", "value": constant}</c>, or <c>{"kind": k, "source": expression}</c> for any other value, where
+    /// <c>k</c> is <c>constant</c>, <c>parameter</c> (<c>$1</c> is the first), <c>local</c>, <c>this</c>, <c>property</c>, <c>callResult</c>,
+    /// <c>computed</c> or <c>unknown</c>; <c>source</c> shows <c>?</c> where the walker could not describe a part.</item>
+    /// <item>argument: an operand, plus <c>choices: [{"value": constant, "guards": [guard, ...]}, ...]</c> (<c>guards</c> left out when empty) when
+    /// it may be one of several constants (a conditional expression), each with the guards of the code that produces it.</item>
+    /// <item>guard: <c>{"op": o, "left": operand, "right": operand, "whenTrue": bool}</c>, guards outermost first, meaning the code runs only when
+    /// <c>left o right</c> is <c>whenTrue</c>; <c>o</c> is <c>==</c>, <c>===</c>, <c>&lt;</c>, <c>&lt;=</c>, <c>&gt;</c> or <c>&gt;=</c>, or <c>truthy</c> with
+    /// no <c>right</c> for a branch on the truth of <c>left</c>.</item>
+    /// </list>
+    /// </summary>
+    internal static class UiCallSiteJson
+    {
+        public static void Write(Utf8JsonWriter json, IReadOnlyDictionary<string, IReadOnlyList<AbcCallSite>> callSites)
+        {
+            json.WriteStartObject("callSites");
+            foreach ((string method, IReadOnlyList<AbcCallSite> sites) in callSites)
+            {
+                json.WriteStartArray(method);
+                foreach (AbcCallSite site in sites)
+                    Call(json, site);
+                json.WriteEndArray();
+            }
+            json.WriteEndObject();
+        }
+
+        private static void Call(Utf8JsonWriter json, AbcCallSite site)
+        {
+            json.WriteStartObject();
+            json.WriteNumber("offset", site.Offset);
+            json.WriteString("callee", site.Callee);
+            json.WriteStartArray("args");
+            foreach (AbcSiteArgument argument in site.Arguments)
+            {
+                json.WriteStartObject();
+                OperandProperties(json, argument.Value);
+                if (argument.Choices.Count > 0)
+                {
+                    json.WriteStartArray("choices");
+                    foreach (AbcChoice choice in argument.Choices)
+                    {
+                        json.WriteStartObject();
+                        json.WritePropertyName("value");
+                        UiLayoutJson.Value(json, choice.Literal);
+                        Guards(json, choice.Guards);
+                        json.WriteEndObject();
+                    }
+                    json.WriteEndArray();
+                }
+                json.WriteEndObject();
+            }
+            json.WriteEndArray();
+            Guards(json, site.Guards);
+            json.WriteEndObject();
+        }
+
+        private static void Guards(Utf8JsonWriter json, IReadOnlyList<AbcGuard> guards)
+        {
+            if (guards.Count == 0)
+                return;
+            json.WriteStartArray("guards");
+            foreach (AbcGuard guard in guards)
+            {
+                json.WriteStartObject();
+                json.WriteString("op", guard.Condition.Operator);
+                Operand(json, "left", guard.Condition.Left);
+                if (guard.Condition.Right is { } right)
+                    Operand(json, "right", right);
+                json.WriteBoolean("whenTrue", guard.WhenTrue);
+                json.WriteEndObject();
+            }
+            json.WriteEndArray();
+        }
+
+        private static void Operand(Utf8JsonWriter json, string name, AbcSiteValue operand)
+        {
+            json.WriteStartObject(name);
+            OperandProperties(json, operand);
+            json.WriteEndObject();
+        }
+
+        private static void OperandProperties(Utf8JsonWriter json, AbcSiteValue operand)
+        {
+            json.WriteString("kind", JsonNamingPolicy.CamelCase.ConvertName(operand.Kind.ToString()));
+            if (operand.Literal is { } literal)
+            {
+                json.WritePropertyName("value");
+                UiLayoutJson.Value(json, literal);
+            }
+            else
+                json.WriteString("source", operand.Source);
+        }
+    }
+}

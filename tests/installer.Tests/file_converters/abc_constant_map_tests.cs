@@ -169,21 +169,34 @@ namespace InstallerTests
             Assert.Equal(["takeButton", "Pkg.Beta"], map.ReferenceLists["Pkg.Widget.Fill#SetHints(0)"]);
         }
 
-        /// <summary>Sets element <paramref name="index"/> of the vector on top of the stack, keeping the vector there, as a vector literal does.</summary>
-        private static AbcCode VectorElement(AbcBuilder a, AbcCode c, sbyte index, Func<AbcCode, AbcCode> element) =>
-            element(c.Op(0x2A).PushByte(index)).SetProperty(a.RuntimeName());
+        private const int PackageInternalNamespace = 0x17;
 
-        private static AbcCode NewVector(AbcBuilder a, AbcCode c, sbyte length) =>
-            c.GetLex(a.Name("Vector")).GetLex(a.Name("Data", "Pkg")).Op(0x53, 1).PushByte(length).Op(0x42, 1);
+        [Fact]
+        public void ReferenceLists_LookupThatALoopTurnsFromAClassIntoNoClass_GivesNoStaticMemberName()
+        {
+            var map = Extract(WidgetMethod("Fill", (a, c) =>
+            {
+                c.FindPropStrict(a.Name("SetHints")).GetLex(a.Name("Beta", "Pkg"));
+                int head = c.Offset;
+                c.Label().GetLocal(1);
+                int exit = c.IfFalse();
+                c.Pop().GetLex(a.Name("Beta", "Pkg", PackageInternalNamespace)).JumpTo(head);
+                c.Here(exit).GetProperty(a.Name("X")).CallPropVoid(a.Name("SetHints"), 1);
+                return c.FindPropStrict(a.Name("SetHints")).GetLex(a.Name("exitButton")).CallPropVoid(a.Name("SetHints"), 1);
+            }, parameters: 1));
+
+            Assert.DoesNotContain("Pkg.Widget.Fill#SetHints(0)", map.ReferenceLists.Keys);
+            Assert.DoesNotContain(map.ReferenceLists.Values, names => names.Contains("Pkg.Beta.X"));
+        }
 
         [Fact]
         public void ReferenceLists_VectorLiteralOfNamesAsCallArgument_IsItsNamesInOrder()
         {
             var map = Extract(WidgetMethod("Fill", (a, c) =>
             {
-                NewVector(a, c.FindPropStrict(a.Name("SetHints")), 2);
-                VectorElement(a, c, 0, code => code.GetLocal0().GetProperty(a.Name("takeButton")));
-                VectorElement(a, c, 1, code => code.GetLex(a.Name("exitButton")));
+                c.FindPropStrict(a.Name("SetHints")).NewVector(a, 2);
+                c.VectorElement(a, 0, code => code.GetLocal0().GetProperty(a.Name("takeButton")));
+                c.VectorElement(a, 1, code => code.GetLex(a.Name("exitButton")));
                 return c.CallPropVoid(a.Name("SetHints"), 1);
             }));
 
@@ -195,9 +208,9 @@ namespace InstallerTests
         {
             var map = Extract(WidgetMethod("Fill", (a, c) =>
             {
-                NewVector(a, c.FindPropStrict(a.Name("SetHints")), 2);
-                VectorElement(a, c, 0, code => code.GetLocal0().GetProperty(a.Name("takeButton")));
-                VectorElement(a, c, 1, code => code.GetLocal(1));
+                c.FindPropStrict(a.Name("SetHints")).NewVector(a, 2);
+                c.VectorElement(a, 0, code => code.GetLocal0().GetProperty(a.Name("takeButton")));
+                c.VectorElement(a, 1, code => code.GetLocal(1));
                 return c.CallPropVoid(a.Name("SetHints"), 1);
             }, parameters: 1));
 
@@ -209,9 +222,9 @@ namespace InstallerTests
         {
             var map = Extract(WidgetMethod("Fill", (a, c) =>
             {
-                NewVector(a, c.FindPropStrict(a.Name("SetHints")), 2);
-                VectorElement(a, c, 1, code => code.GetLocal0().GetProperty(a.Name("takeButton")));
-                VectorElement(a, c, 0, code => code.GetLex(a.Name("exitButton")));
+                c.FindPropStrict(a.Name("SetHints")).NewVector(a, 2);
+                c.VectorElement(a, 1, code => code.GetLocal0().GetProperty(a.Name("takeButton")));
+                c.VectorElement(a, 0, code => code.GetLex(a.Name("exitButton")));
                 return c.CallPropVoid(a.Name("SetHints"), 1);
             }));
 

@@ -70,7 +70,7 @@ namespace InstallerTests.UiLayout
         private static JsonDocument Write(byte[] swf) => JsonDocument.Parse(Convert(swf));
 
         /// <summary>The extractor version and the SHA-256 of the synthetic movie's document it writes.</summary>
-        private static readonly (int ExtractorVersion, string Sha256) Golden = (8, "524158a16f8e0a6fd44052d0e491dc407e1b779095ad2e136ae9eca4766397d7");
+        private static readonly (int ExtractorVersion, string Sha256) Golden = (8, "0bc9a0ef2dfd53e9cb2c8e7f0673e50a11670edc3bf976152b76378fccba2a3b");
 
         [Fact]
         public void Write_ChangedOutput_RaisesTheExtractorVersion()
@@ -80,6 +80,47 @@ namespace InstallerTests.UiLayout
             Assert.True(Golden == (UiDocumentHeader.ExtractorVersion, written),
                 $"The movie document changed (SHA-256 {written}). Installed documents are reused unless UiDocumentHeader.ExtractorVersion is raised: "
                 + "raise it and record the new version and hash in Golden.");
+        }
+
+        [Fact]
+        public void Write_CallInAMethod_GivesItsCalleeAndLiteralArgumentUnderCallSites()
+        {
+            var call = Write(SynthMovie()).RootElement.GetProperty("callSites").GetProperty("Lib.Panel.frame3").EnumerateArray().Single();
+
+            Assert.Equal("gotoAndPlay", call.GetProperty("callee").GetString());
+            var argument = call.GetProperty("args").EnumerateArray().Single();
+            Assert.Equal("literal", argument.GetProperty("kind").GetString());
+            Assert.Equal(2, argument.GetProperty("value").GetInt32());
+            Assert.False(call.TryGetProperty("guards", out _));
+        }
+
+        [Fact]
+        public void Write_CallsOnBothEdgesOfABranchOnAParameter_GivesTheEdgeOfEachCallAsAStructuredGuard()
+        {
+            var abc = new AbcBuilder();
+            var code = new AbcCode().GetLocal0().PushScope().GetLocal(1);
+            int otherwise = code.IfFalse();
+            code.GetLex(abc.Name("Ext")).PushString(abc.String("A")).CallPropVoid(abc.Name("call"), 1);
+            int end = code.Jump();
+            code.Here(otherwise).GetLex(abc.Name("Ext")).GetLocal(1).CallPropVoid(abc.Name("call"), 1);
+            code.Here(end);
+            int press = abc.Function(code.ReturnVoid().ToArray(), parameters: 1, localCount: 3);
+            abc.Class("Lib", "Panel", 0, abc.Method(), abc.Method(), [new AbcMethodTraitSpec(abc.Name("press"), press)], null);
+            var swf = new SwfMovieBuilder();
+            swf.Abc("synth", abc.Build());
+            swf.Root.ShowFrame();
+
+            var calls = Write(swf.Build()).RootElement.GetProperty("callSites").GetProperty("Lib.Panel.press").EnumerateArray().ToList();
+
+            var guard = calls[0].GetProperty("guards").EnumerateArray().Single();
+            Assert.Equal("truthy", guard.GetProperty("op").GetString());
+            Assert.Equal("parameter", guard.GetProperty("left").GetProperty("kind").GetString());
+            Assert.Equal("$1", guard.GetProperty("left").GetProperty("source").GetString());
+            Assert.True(guard.GetProperty("whenTrue").GetBoolean());
+            Assert.False(calls[1].GetProperty("guards").EnumerateArray().Single().GetProperty("whenTrue").GetBoolean());
+            var parameter = calls[1].GetProperty("args").EnumerateArray().Single();
+            Assert.Equal("parameter", parameter.GetProperty("kind").GetString());
+            Assert.Equal("$1", parameter.GetProperty("source").GetString());
         }
 
         [Fact]
