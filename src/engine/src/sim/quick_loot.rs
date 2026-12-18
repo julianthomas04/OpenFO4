@@ -152,14 +152,16 @@ pub struct QuickLootSnapshot<'a> {
 /// a take on an open one does not move it (so a take asks to open), and the take that empties the
 /// container closes it. Measured in job `20261218-1609-cl_lid_lookaway`: losing the list (a look
 /// away of 4.8 s or 0.385 s, or walking out of reach) closes a part-looted open drawer, a look that
-/// keeps the list (pitch down, 5.16 s) does not, and aiming alone never opens one. Differs, not
-/// built: there a take that empties a closed drawer opens it, holds 0.57 s and closes it; here it
-/// moves nothing. Unmeasured: a take that leaves stacks, within about 0.3 s of the transfer screen
-/// closing, reverses the closing lid back to open.
+/// keeps the list (pitch down, 5.16 s) does not, aiming alone never opens one, and the take that
+/// empties a closed drawer opens it, holds it and closes it. Unmeasured: a take that leaves
+/// stacks, within about 0.3 s of the transfer screen closing, reverses the closing lid back to
+/// open.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LidMotion {
     Open,
     Close,
+    /// The take emptied the container: an open lid closes, a closed one opens and closes again.
+    Emptied,
 }
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
@@ -302,8 +304,8 @@ impl SimWorld {
     /// The player takes the selected stack of the container `ref_key`, which must be the one
     /// looked into: the units join the inventory as a pickup does, with its event, and the
     /// selection follows the list (see [`Self::container_contents_changed`]). On `Err` nothing
-    /// changed. On `Ok` the container's lid is asked to open, or to close when the take emptied
-    /// the container.
+    /// changed. On `Ok` the container's lid is asked to open, or told that the take emptied the
+    /// container.
     ///
     /// A take moves the whole stack (measured in the original, job `cl_quick`: a tap and a 1.2 s
     /// hold of E each took a stack of 5 whole).
@@ -336,7 +338,7 @@ impl SimWorld {
             .filled(ref_key)
             .is_none_or(|contents| contents.items.is_empty());
         Ok(if emptied {
-            LidMotion::Close
+            LidMotion::Emptied
         } else {
             LidMotion::Open
         })
@@ -1047,11 +1049,11 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_take_that_empties_the_container_asks_the_lid_to_close() {
+    fn the_take_that_empties_the_container_tells_the_lid_so() {
         let mut sim = world_looking_into_bin();
 
         assert_eq!(sim.take_selected(BIN_REF), Ok(LidMotion::Open));
-        assert_eq!(sim.take_selected(BIN_REF), Ok(LidMotion::Close));
+        assert_eq!(sim.take_selected(BIN_REF), Ok(LidMotion::Emptied));
     }
 
     #[test]

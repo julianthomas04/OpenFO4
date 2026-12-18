@@ -71,6 +71,14 @@ fn move_screen_lid(world: &mut ScreenWorld<'_>, open: bool, feedback: &mut Scree
 /// at once.
 pub const QUICK_LOOT_LID_LAG_SECONDS: f32 = 0.05;
 
+/// Seconds from a quick-loot take that empties a closed container to its lid starting to close
+/// again; the lid opens after [`QUICK_LOOT_LID_LAG_SECONDS`] and holds open in between. Measured in
+/// the original at 60 fps, job `20261218-1609-cl_lid_lookaway` segment 6 (the only stack of the
+/// closed drawer, a 100 ms tap of E), one sample, each time +-0.017 s: the list changed at 1.329 s,
+/// the drawer moved from 1.378 s to 1.712 s, held, and started to close at 2.262 s, 0.933 s after
+/// the take (a hold of 0.55 s after the opening's last motion).
+pub const EMPTIED_CLOSED_LID_CLOSES_AFTER_SECONDS: f32 = 0.933;
+
 fn move_lid(lids: &mut AnimatedObjects, ref_key: &str, open: bool, feedback: &mut ScreenFeedback) {
     let entity = refr_entity_id(ref_key);
     if !lids.contains(entity) {
@@ -93,6 +101,18 @@ struct PendingLid {
     /// Whether a frame has passed since the take. The take came in during the frame that releases
     /// it first, at a moment the frame does not know, so that frame does not count.
     counting: bool,
+}
+
+impl PendingLid {
+    fn new(ref_key: &str, motion: LidMotion, seconds_left: f32) -> Self {
+        Self {
+            ref_key: ref_key.to_owned(),
+            lid: refr_entity_id(ref_key),
+            motion,
+            seconds_left,
+            counting: false,
+        }
+    }
 }
 
 /// The lids that run on the frame's own time, and the quick-loot lids waiting to start. Each
@@ -155,13 +175,8 @@ impl LidsOnFrameTime {
     }
 
     fn schedule(&mut self, ref_key: &str, motion: LidMotion) {
-        self.pending.push(PendingLid {
-            ref_key: ref_key.to_owned(),
-            lid: refr_entity_id(ref_key),
-            motion,
-            seconds_left: QUICK_LOOT_LID_LAG_SECONDS,
-            counting: false,
-        });
+        self.pending
+            .push(PendingLid::new(ref_key, motion, QUICK_LOOT_LID_LAG_SECONDS));
     }
 
     /// Voids the quick-loot takes still waiting to move the lids `claimed`.
@@ -207,6 +222,21 @@ impl LidsOnFrameTime {
                 &mut feedback,
             );
             let past_deadline = (-waiting.seconds_left).min(frame_dt);
+            let emptied_while_closed = waiting.motion == LidMotion::Emptied
+                && feedback.moved_lids.is_empty()
+                && lids.contains(waiting.lid);
+            if emptied_while_closed {
+                move_lid(lids, &waiting.ref_key, true, &mut feedback);
+                let mut close = PendingLid::new(
+                    &waiting.ref_key,
+                    LidMotion::Close,
+                    EMPTIED_CLOSED_LID_CLOSES_AFTER_SECONDS
+                        - QUICK_LOOT_LID_LAG_SECONDS
+                        - past_deadline,
+                );
+                close.counting = true;
+                self.pending.push(close);
+            }
             self.started.extend(
                 feedback
                     .moved_lids
@@ -830,6 +860,87 @@ mod tests {
 
             assert_eq!(last, [refr_entity_id(BIN_REF)]);
             assert!(heads_for(&mut lids, false));
+        }
+
+        /// The original's close after an emptying take on a closed drawer, from the take, written
+        /// out so that a changed production constant does not move the expectation along.
+        const MEASURED_CLOSE_AFTER_TAKE: f32 = 0.933;
+
+        #[test]
+        fn the_take_that_empties_a_closed_container_opens_its_lid_holds_it_and_closes_it() {
+            let mut sim = world_looking_into_with(vec![entry(GIZMO, 1)], None);
+            let mut lids = lids_with_closed_cabinet();
+            let mut on_frame_time = LidsOnFrameTime::default();
+            let motion = sim.take_selected(BIN_REF).unwrap();
+            on_frame_time.schedule_quick_loot_take(BIN_REF, motion);
+
+            release_after(&mut on_frame_time, &mut lids, MEASURED_LAG);
+            assert!(heads_for(&mut lids, true), "opens after the lag");
+            on_frame_time.release_due(MEASURED_CLOSE_AFTER_TAKE - MEASURED_LAG - 0.002, &mut lids);
+            assert!(heads_for(&mut lids, true), "held until the measured close");
+            on_frame_time.release_due(0.004, &mut lids);
+
+            assert!(heads_for(&mut lids, false), "closes after the hold");
+        }
+
+        /// The emptied list stays the container's, so the aim kept on it every frame neither cuts
+        /// the hold short nor adds a close.
+        #[test]
+        fn an_emptied_container_kept_in_aim_holds_its_lid_for_the_whole_hold() {
+            let mut sim = world_looking_into_with(vec![entry(GIZMO, 1)], None);
+            let mut lids = lids_with_closed_cabinet();
+            let mut on_frame_time = LidsOnFrameTime::default();
+            let motion = sim.take_selected(BIN_REF).unwrap();
+            on_frame_time.schedule_quick_loot_take(BIN_REF, motion);
+            on_frame_time.release_due(0.0, &mut lids);
+            let frame = 0.01;
+            let frames_before_close = ((MEASURED_CLOSE_AFTER_TAKE - 0.005) / frame) as usize;
+
+            for _ in 0..frames_before_close {
+                aim(&mut sim, &mut on_frame_time, true);
+                on_frame_time.release_due(frame, &mut lids);
+            }
+            assert!(heads_for(&mut lids, true), "held through the aim syncs");
+            for _ in 0..100 {
+                aim(&mut sim, &mut on_frame_time, true);
+                on_frame_time.release_due(frame, &mut lids);
+            }
+
+            assert!(heads_for(&mut lids, false), "closed once, after the hold");
+            assert!(on_frame_time.pending.is_empty(), "nothing else queued");
+        }
+
+        #[test]
+        fn the_close_after_the_hold_starts_by_the_time_past_its_deadline() {
+            let mut lids = lids_with_closed_cabinet();
+            let mut on_frame_time = LidsOnFrameTime::default();
+            on_frame_time.schedule_quick_loot_take(BIN_REF, LidMotion::Emptied);
+            on_frame_time.release_due(0.0, &mut lids);
+            on_frame_time.release_due(MEASURED_LAG + 0.01, &mut lids);
+
+            on_frame_time.release_due(MEASURED_CLOSE_AFTER_TAKE - MEASURED_LAG, &mut lids);
+
+            let advance =
+                on_frame_time
+                    .clock(|_| true)
+                    .seconds(lid(), 0.0, MEASURED_CLOSE_AFTER_TAKE);
+            assert!((advance - 0.01).abs() < 1e-5, "{advance}");
+            assert!(heads_for(&mut lids, false));
+        }
+
+        #[test]
+        fn the_take_that_empties_an_open_container_closes_it_without_opening_it_again() {
+            let (mut sim, mut lids, mut on_frame_time) = partly_looted_open_bin();
+            let motion = sim.take_selected(BIN_REF).unwrap();
+            on_frame_time.schedule_quick_loot_take(BIN_REF, motion);
+            release_after(&mut on_frame_time, &mut lids, MEASURED_LAG);
+            assert!(heads_for(&mut lids, false), "closes at once");
+
+            for _ in 0..80 {
+                on_frame_time.release_due(0.016, &mut lids);
+            }
+
+            assert!(heads_for(&mut lids, false), "no hold and no second close");
         }
 
         #[test]
