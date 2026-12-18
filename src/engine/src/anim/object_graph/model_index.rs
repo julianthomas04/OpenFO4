@@ -42,8 +42,14 @@ pub enum IndexError {
         path: String,
         source: serde_json::Error,
     },
-    #[error("the behavior graph index lists the model '{model}' under several spellings")]
-    DuplicateModel { model: String },
+    #[error(
+        "the behavior graph index lists the model '{model}' twice, as '{first}' and '{second}'"
+    )]
+    DuplicateModel {
+        model: String,
+        first: String,
+        second: String,
+    },
     #[error(
         "the behavior graph index '{path}' has version {found}, the engine reads {SUPPORTED_VERSION}"
     )]
@@ -110,14 +116,24 @@ impl ModelGraphIndex {
     pub fn from_models(
         models: impl IntoIterator<Item = (String, Vec<String>)>,
     ) -> Result<Self, IndexError> {
-        let mut keyed = HashMap::new();
+        let mut keyed: HashMap<String, (String, Vec<String>)> = HashMap::new();
         for (model, projects) in models {
             let key = model_key(&model);
-            if keyed.insert(key.clone(), projects).is_some() {
-                return Err(IndexError::DuplicateModel { model: key });
+            if let Some((first, _)) = keyed.get(&key) {
+                return Err(IndexError::DuplicateModel {
+                    model: key,
+                    first: first.clone(),
+                    second: model,
+                });
             }
+            keyed.insert(key, (model, projects));
         }
-        Ok(Self { models: keyed })
+        Ok(Self {
+            models: keyed
+                .into_iter()
+                .map(|(key, (_, projects))| (key, projects))
+                .collect(),
+        })
     }
 
     /// The allow-listed graph project the model engages, if the model names one.
@@ -236,7 +252,14 @@ mod tests {
 
         assert!(matches!(
             result,
-            Err(IndexError::DuplicateModel { model }) if model == "furniture/pod.nif"
+            Err(IndexError::DuplicateModel { ref model, ref first, ref second })
+                if model == "furniture/pod.nif"
+                    && first == "Furniture/Pod.nif"
+                    && second == "furniture\\pod.nif"
         ));
+        assert_eq!(
+            result.unwrap_err().to_string(),
+            r"the behavior graph index lists the model 'furniture/pod.nif' twice, as 'Furniture/Pod.nif' and 'furniture\pod.nif'"
+        );
     }
 }

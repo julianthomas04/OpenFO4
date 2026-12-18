@@ -7880,6 +7880,43 @@ mod tests {
     }
 
     #[test]
+    fn the_workers_load_the_installs_graph_index_so_its_models_engage_a_graph() {
+        let root = tempfile::tempdir().unwrap();
+        let meshes = root.path().join("meshes");
+        std::fs::create_dir_all(&meshes).unwrap();
+        std::fs::write(
+            meshes.join("behavior_graphs.json"),
+            r#"{"version":1,"models":{"furniture/cryopod/cryopod02.nif":["genericbehaviors/stagescycle/stagescycle.hkx"]}}"#,
+        )
+        .unwrap();
+        let db = crate::assets::db::test_support::database_with("");
+
+        let (shared, _) = WorkerShared::load(
+            &db,
+            root.path().to_str().unwrap(),
+            Arc::new(Mutex::new(HashSet::new())),
+            ResidencyPolicy {
+                global_skip: 0,
+                max_anisotropy: 1,
+            },
+            GrassSettings::from_ini(&crate::assets::ini::GameIni::from_texts([
+                "[Grass]\niMinGrassSize=20\n",
+            ]))
+            .unwrap(),
+            Arc::new(AtomicUsize::new(1)),
+            Arc::new(AtomicU64::new(0)),
+        )
+        .unwrap();
+
+        assert_eq!(
+            shared
+                .graph_index
+                .engaged_project(r"meshes\Furniture\CryoPod\CryoPod02.glb"),
+            Some("genericbehaviors/stagescycle/stagescycle.hkx")
+        );
+    }
+
+    #[test]
     fn a_placement_whose_model_engages_a_graph_is_admitted_without_activation_or_a_loop() {
         let pod = r"meshes\Furniture\CryoPod\CryoPod02.glb";
         let other = r"meshes\Props\Crate.glb";
