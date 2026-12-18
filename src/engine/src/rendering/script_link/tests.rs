@@ -5959,10 +5959,10 @@ mod alias_activation {
 
     /// Records the machine's debug lines of the script link.
     #[derive(Clone, Default)]
-    struct LinkLog(Arc<Mutex<Vec<String>>>);
+    pub(super) struct LinkLog(Arc<Mutex<Vec<String>>>);
 
     impl LinkLog {
-        fn lines(&self) -> Vec<String> {
+        pub(super) fn lines(&self) -> Vec<String> {
             self.0.lock().unwrap().clone()
         }
     }
@@ -6308,8 +6308,15 @@ mod animation_wait {
     //! `PlayAnimationAndWait`: the script resumes with true when the marker of the clip comes, and
     //! with false, at once or when the clip should have ended, when it cannot.
 
+    use super::alias_activation::LinkLog;
     use super::*;
+    use crate::anim::object_graph::test_support::POD_PROJECT;
     use crate::papyrus::LatentToken;
+    use crate::rendering::animated_objects::AnimatedObjects;
+    use crate::rendering::animated_objects::tests::graphs::{
+        objects_with_a_failing_graph, pod_objects_for,
+    };
+    use crate::rendering::script_link::animation_play::{AwaitedEvent, play_for_script};
 
     const WAITER: &str = "W";
 
@@ -6456,17 +6463,212 @@ mod animation_wait {
         assert_eq!(frames(&mut link, 0.1, 8), [message("False")]);
     }
 
-    #[test]
-    fn a_second_clip_a_script_plays_on_the_reference_ends_the_wait_with_false() {
-        let (mut link, _, token) = waiting();
-        link.animation_wait_started(token, Ok(5.3));
+    /// Pumps the objects and the link `count` frames of `dt` seconds, handing the markers the
+    /// objects raised to the scripts as the frame does; what the link made the engine do.
+    fn pump(
+        objects: &mut AnimatedObjects,
+        link: &mut Linked,
+        dt: f32,
+        count: usize,
+    ) -> Vec<EngineAction> {
+        (0..count)
+            .flat_map(|_| {
+                objects.tick(dt);
+                for marker in objects.take_markers() {
+                    link.animation_event(&marker.key, marker.name);
+                }
+                link.tick_with_budget(dt, &mut InstructionBudget::new(100_000))
+            })
+            .collect()
+    }
 
-        link.apply(vec![crate::papyrus::ScriptEffect::PlayAnimation {
-            target: crate::rendering::script_link::identity(WAITER),
-            name: "Idle".to_owned(),
-        }]);
+    fn await_marker(token: LatentToken) -> AwaitedEvent<'static> {
+        AwaitedEvent {
+            token,
+            event: "TransitionComplete",
+        }
+    }
+
+    #[test]
+    fn a_graph_state_change_does_not_end_the_wait_and_the_transition_complete_of_the_graph_does() {
+        let (mut link, _, token) = waiting();
+        let (_root, mut objects) = pod_objects_for(WAITER, &[POD_PROJECT]);
+        let log = LinkLog::default();
+        let subscriber = tracing_subscriber::layer::SubscriberExt::with(
+            tracing_subscriber::registry(),
+            log.clone(),
+        );
+
+        let (before, at_the_end) = tracing::subscriber::with_default(subscriber, || {
+            play_for_script(
+                &mut objects,
+                &mut link,
+                WAITER,
+                "Stage2",
+                Some(await_marker(token)),
+            );
+            (
+                pump(&mut objects, &mut link, 0.1, 19),
+                pump(&mut objects, &mut link, 0.1, 5),
+            )
+        });
+
+        assert_eq!(before, [], "the wait runs through the transition");
+        assert_eq!(
+            at_the_end,
+            [message("True")],
+            "the graph's own marker ends it"
+        );
+        let lines = log.lines();
+        assert!(
+            lines.iter().any(|line| line.contains(
+                "PlayAnimationAndWait(\"Stage2\", \"TransitionComplete\") on W: the event came"
+            )),
+            "{lines:?}"
+        );
+    }
+
+    #[test]
+    fn a_graph_that_took_the_event_gives_the_wait_the_time_left_of_its_clip_and_a_second() {
+        let (mut link, _, token) = waiting();
+        let (_root, mut objects) = pod_objects_for(WAITER, &[POD_PROJECT]);
+        play_for_script(
+            &mut objects,
+            &mut link,
+            WAITER,
+            "Stage2",
+            Some(await_marker(token)),
+        );
+
+        // 2 s of clip and 1 s of slack, in frames of 1/16 s: 48 of them.
+        assert_eq!(frames(&mut link, 0.0625, 47), []);
+        assert_eq!(frames(&mut link, 0.0625, 1), [message("False")]);
+    }
+
+    #[test]
+    fn a_graph_that_ignores_the_event_ends_the_wait_at_once_and_leaves_the_other_waits_alone() {
+        let (mut link, _, first) = waiting();
+        let (_root, mut objects) = pod_objects_for(WAITER, &[POD_PROJECT]);
+        play_for_script(
+            &mut objects,
+            &mut link,
+            WAITER,
+            "Stage2",
+            Some(await_marker(first)),
+        );
+        link.activate(WAITER, Some(&player_form().identity));
+        let second = token_of(run(&mut link));
+
+        play_for_script(
+            &mut objects,
+            &mut link,
+            WAITER,
+            "Stage2",
+            Some(await_marker(second)),
+        );
+
+        assert_eq!(run(&mut link), [message("False")], "the second wait");
+        assert_eq!(pump(&mut objects, &mut link, 0.1, 24), [message("True")]);
+    }
+
+    #[test]
+    fn a_plain_event_a_graph_ignores_replaces_nothing_and_one_it_takes_ends_the_waits() {
+        let (mut link, _, token) = waiting();
+        let (_root, mut objects) = pod_objects_for(WAITER, &[POD_PROJECT]);
+        play_for_script(
+            &mut objects,
+            &mut link,
+            WAITER,
+            "Stage2",
+            Some(await_marker(token)),
+        );
+
+        play_for_script(&mut objects, &mut link, WAITER, "Stage1", None);
+        assert_eq!(run(&mut link), [], "the graph ignored it");
+
+        objects.tick(2.5);
+        play_for_script(&mut objects, &mut link, WAITER, "Stage1", None);
+        assert_eq!(run(&mut link), [message("False")], "the graph took it");
+    }
+
+    #[test]
+    fn an_object_without_a_graph_plays_the_clip_and_the_wait_ends_true_on_its_marker() {
+        let (mut link, _, token) = waiting();
+        let (_root, mut objects) = pod_objects_for(WAITER, &[]);
+
+        play_for_script(
+            &mut objects,
+            &mut link,
+            WAITER,
+            "Stage2Transition",
+            Some(await_marker(token)),
+        );
+
+        assert_eq!(pump(&mut objects, &mut link, 0.1, 19), []);
+        assert_eq!(pump(&mut objects, &mut link, 0.1, 5), [message("True")]);
+    }
+
+    #[test]
+    fn an_object_without_a_graph_whose_clip_lacks_the_marker_ends_the_wait_at_once() {
+        let (mut link, _, token) = waiting();
+        let (_root, mut objects) = pod_objects_for(WAITER, &[]);
+
+        play_for_script(
+            &mut objects,
+            &mut link,
+            WAITER,
+            "Stage2",
+            Some(await_marker(token)),
+        );
 
         assert_eq!(run(&mut link), [message("False")]);
+    }
+
+    #[test]
+    fn a_clip_a_script_plays_on_an_object_without_a_graph_ends_the_waits_on_it() {
+        let (mut link, _, token) = waiting();
+        let (_root, mut objects) = pod_objects_for(WAITER, &[]);
+        play_for_script(
+            &mut objects,
+            &mut link,
+            WAITER,
+            "Stage2Transition",
+            Some(await_marker(token)),
+        );
+
+        play_for_script(&mut objects, &mut link, WAITER, "Stage2", None);
+
+        assert_eq!(run(&mut link), [message("False")]);
+    }
+
+    #[test]
+    fn a_graph_that_fails_ends_the_wait_with_false_and_logs_an_error() {
+        let (mut link, _, token) = waiting();
+        let (_root, mut objects) = objects_with_a_failing_graph(WAITER);
+        let log = LinkLog::default();
+        let subscriber = tracing_subscriber::layer::SubscriberExt::with(
+            tracing_subscriber::registry(),
+            log.clone(),
+        );
+
+        tracing::subscriber::with_default(subscriber, || {
+            play_for_script(
+                &mut objects,
+                &mut link,
+                WAITER,
+                "Stage2",
+                Some(await_marker(token)),
+            );
+        });
+
+        assert_eq!(run(&mut link), [message("False")]);
+        let lines = log.lines();
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.contains("its behavior graph failed")),
+            "{lines:?}"
+        );
     }
 
     #[test]
@@ -6698,4 +6900,126 @@ fn the_sit_state_of_an_actor_is_reported_on_the_first_ask_only() {
     assert!(!link.world.first_sit_state_ask("0B0001:Test.esm"));
     assert!(link.world.first_sit_state_ask("0B0002:Test.esm"));
     assert!(!link.world.first_sit_state_ask("0B0002:Test.esm"));
+}
+
+mod lever_chain {
+    //! The alias forward of the spouse pod: its script blocks the pod's own activation and, on
+    //! `OnActivate`, activates the lever linked to it for the same activator.
+
+    use super::*;
+    use crate::anim::Cycle;
+    use crate::rendering::animated_objects::tests::rig;
+    use crate::rendering::animated_objects::{AnimatedObjectEvent, AnimatedObjects, Settled};
+    use crate::sim::refr_entity_id;
+
+    const POD: &str = "04A012:Fallout4.esm";
+    const SPOUSE_LEVER: &str = "0A179F:Fallout4.esm";
+
+    /// `MQ102SpousePodScript`: blocks the pod, and forwards its activation to the linked lever.
+    fn pod_forward() -> ObjectBuilder {
+        script("PodForward")
+            .parent("ObjectReference")
+            .function(func("OnInit").method(
+                "BlockActivation",
+                id("self"),
+                "::nonevar",
+                vec![boolean(true), boolean(false)],
+            ))
+            .function(
+                func("OnActivate")
+                    .param("akActionRef", "ObjectReference")
+                    .local("::lever", "ObjectReference")
+                    .method("GetLinkedRef", id("self"), "::lever", vec![none()])
+                    .method(
+                        "Activate",
+                        id("::lever"),
+                        "::nonevar",
+                        vec![id("akActionRef"), boolean(false)],
+                    ),
+            )
+    }
+
+    fn chain() -> Linked {
+        let cell = Arc::new(CellScripts {
+            placements: vec![placement(POD, true), placement(SPOUSE_LEVER, true)],
+            scripts: HashMap::from([
+                (POD.to_owned(), vec![attached("PodForward")]),
+                (SPOUSE_LEVER.to_owned(), vec![attached("DoorReporter")]),
+            ]),
+            linked: HashMap::from([(POD.to_owned(), link(SPOUSE_LEVER))]),
+            ..CellScripts::default()
+        });
+        let mut link = link_with(base_types().add(pod_forward()).add(door_reporter()));
+        load(&mut link, &cell);
+        run(&mut link);
+        link
+    }
+
+    /// What the frame does for the actions the link asks of the engine: the activation of an
+    /// animated object, then the objects' settled events handed back to the scripts.
+    fn engine_frame(
+        link: &mut Linked,
+        objects: &mut AnimatedObjects,
+        actions: Vec<EngineAction>,
+    ) -> Vec<Settled> {
+        for action in actions {
+            if let EngineAction::DefaultActivation { key, activator } = action {
+                objects
+                    .toggle(refr_entity_id(&key), activator)
+                    .expect("the lever opens");
+            }
+        }
+        for _ in 0..15 {
+            objects.tick(0.1);
+        }
+        let settled = objects.take_settled();
+        for done in &settled {
+            link.door_settled(&done.key, done.state, done.cause.clone());
+        }
+        settled
+    }
+
+    #[test]
+    fn a_script_activating_the_lever_opens_it_for_the_player_while_the_pod_stays_blocked() {
+        let mut link = chain();
+        let mut objects = AnimatedObjects::default();
+        objects.apply_events(vec![AnimatedObjectEvent::Added(
+            crate::rendering::animated_objects::AnimatedRefr {
+                entity: refr_entity_id(SPOUSE_LEVER),
+                model_path: "lever.glb".to_owned(),
+                form_key: SPOUSE_LEVER.to_owned(),
+                world: glam::Mat4::IDENTITY,
+                rig: rig(&[("Open", Cycle::Clamp)]),
+                activatable: true,
+                kind: crate::rendering::animated_objects::ActivatorKind::Other,
+                graph_project: None,
+            },
+        )]);
+        let player = player_form().identity;
+
+        let outcome = link.activate(POD, Some(&player));
+        let actions = run(&mut link);
+
+        assert_eq!(
+            outcome,
+            Activation::Blocked,
+            "the pod does nothing of its own"
+        );
+        assert_eq!(
+            actions,
+            [EngineAction::DefaultActivation {
+                key: SPOUSE_LEVER.to_owned(),
+                activator: Some(player.key.clone()),
+            }],
+            "the script activates the lever, for the player"
+        );
+        let settled = engine_frame(&mut link, &mut objects, actions);
+        assert_eq!(settled.len(), 1);
+        assert_eq!(settled[0].cause.as_deref(), Some(player.key.as_str()));
+        assert_eq!(
+            run(&mut link),
+            [message("opened by the player")],
+            "the lever's scripts hear OnOpen with the player as the activator"
+        );
+    }
 }

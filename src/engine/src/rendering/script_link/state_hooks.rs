@@ -3,15 +3,15 @@
 
 use std::sync::Arc;
 
+use super::animation_play::{self, AwaitedEvent};
 use super::{Activation, EngineAction, LOG_TARGET, player_form};
 use crate::papyrus::{HostIdentity, ScriptVm};
 use crate::rendering::State;
 use crate::rendering::activation::Activation as DefaultAction;
-use crate::rendering::animated_objects::PlayedClip;
 use crate::rendering::trigger_volumes::PlayerCapsule;
 use crate::rendering::weather::force::apply_force;
 use crate::rendering::world_streamer::VisibilityError;
-use crate::sim::{EntityId, SimCommand, refr_entity_id};
+use crate::sim::{EntityId, SimCommand};
 
 /// Whether a pick-up goes ahead as far as scripts are concerned.
 pub(in crate::rendering) enum PickupGate {
@@ -117,7 +117,13 @@ impl State {
         match action {
             EngineAction::Message(text) => self.hud.show_message(Arc::from(text)),
             EngineAction::PlayAnimation { reference, clip } => {
-                self.play_clip(&reference, &clip);
+                animation_play::play_for_script(
+                    &mut self.animated_objects,
+                    &mut self.scripts,
+                    &reference,
+                    &clip,
+                    None,
+                );
             }
             EngineAction::PlayAnimationAndWait {
                 reference,
@@ -125,20 +131,16 @@ impl State {
                 event,
                 token,
             } => {
-                let outcome = self
-                    .play_clip(&reference, &clip)
-                    .ok_or_else(|| "the clip cannot be played".to_owned())
-                    .and_then(|played| {
-                        if played.has_marker(&event) {
-                            Ok(played.length)
-                        } else {
-                            Err(format!(
-                                "the clip {:?} has no marker {event:?}",
-                                played.name
-                            ))
-                        }
-                    });
-                self.scripts.animation_wait_started(token, outcome);
+                animation_play::play_for_script(
+                    &mut self.animated_objects,
+                    &mut self.scripts,
+                    &reference,
+                    &clip,
+                    Some(AwaitedEvent {
+                        token,
+                        event: &event,
+                    }),
+                );
             }
             EngineAction::Hide(key) => self.hide_reference(&key),
             EngineAction::Show(key) => self.show_reference(&key),
@@ -158,31 +160,6 @@ impl State {
     /// A script forced the sky weather to `weather`.
     fn force_weather(&mut self, weather: &str, hold: bool) {
         apply_force(self.weather.library(), &mut self.sim, weather, hold);
-    }
-
-    /// A script plays the clip `clip` on `reference`; what started, when something did.
-    fn play_clip(&mut self, reference: &str, clip: &str) -> Option<PlayedClip> {
-        match self
-            .animated_objects
-            .play_named(refr_entity_id(reference), clip)
-        {
-            Ok(played) => {
-                tracing::info!(
-                    target: LOG_TARGET,
-                    "PlayAnimation({clip:?}) on {reference}: started {:?} ({:.3} s), its last pose holds",
-                    played.name,
-                    played.length
-                );
-                Some(played)
-            }
-            Err(error) => {
-                tracing::warn!(
-                    target: LOG_TARGET,
-                    "PlayAnimation({clip:?}) on {reference} plays nothing: {error}"
-                );
-                None
-            }
-        }
     }
 
     /// A script disabled `key`: its rows, bodies and colliders leave the drawn world.

@@ -26,10 +26,10 @@ pub(super) struct AnimationWaits {
 }
 
 impl AnimationWaits {
-    /// A script asks for `clip` on the reference `key` and waits for its `event`. The clip replaces
-    /// whatever played on the reference, so the scripts that waited on that end with false.
+    /// A script asks for `clip` (a clip name, or the event of the object's behavior graph) on the
+    /// reference `key` and waits for its `event`. The wait starts counting once the engine says
+    /// how the request went ([`Self::started`]).
     pub(super) fn begin(&mut self, token: LatentToken, key: &str, clip: &str, event: &str) {
-        self.replaced(key);
         self.waiting.push(Wait {
             token,
             key: key.to_owned(),
@@ -39,15 +39,21 @@ impl AnimationWaits {
         });
     }
 
-    /// The engine tried to start the clip of the wait `token`: it plays for `Ok` seconds, or
-    /// could not play for the reason in `Err`.
+    /// The engine tried to start the animation of the wait `token`: it plays for `Ok` seconds, and
+    /// then replaces what played on the reference, or does not play for the reason in `Err`.
     pub(super) fn started(&mut self, token: LatentToken, outcome: Result<f32, String>) {
         let Some(index) = self.waiting.iter().position(|wait| wait.token == token) else {
             tracing::warn!(target: LOG_TARGET, "no script waits for the animation wait {token:?}");
             return;
         };
         match outcome {
-            Ok(seconds) => self.waiting[index].remaining = Some(seconds + SLACK_SECONDS),
+            Ok(seconds) => {
+                let key = self.waiting[index].key.clone();
+                self.replaced_except(&key, Some(token));
+                if let Some(wait) = self.waiting.iter_mut().find(|wait| wait.token == token) {
+                    wait.remaining = Some(seconds + SLACK_SECONDS);
+                }
+            }
             Err(reason) => self.end(index, &reason),
         }
     }
@@ -55,7 +61,16 @@ impl AnimationWaits {
     /// Another clip took the place of the one playing on `key`: whoever waited on that one resumes
     /// with false.
     pub(super) fn replaced(&mut self, key: &str) {
-        while let Some(index) = self.waiting.iter().position(|wait| wait.key == key) {
+        self.replaced_except(key, None);
+    }
+
+    /// [`Self::replaced`], leaving the wait `keep` (the one of the request that replaced it).
+    pub(super) fn replaced_except(&mut self, key: &str, keep: Option<LatentToken>) {
+        while let Some(index) = self
+            .waiting
+            .iter()
+            .position(|wait| wait.key == key && Some(wait.token) != keep)
+        {
             self.end(index, "another clip replaced it");
         }
     }
@@ -81,6 +96,15 @@ impl AnimationWaits {
                     && same_animation_event(&wait.event, name)
             });
         self.waiting = waiting;
+        for wait in &reached {
+            tracing::info!(
+                target: LOG_TARGET,
+                "PlayAnimationAndWait({:?}, {:?}) on {}: the event came, the script resumes with true",
+                wait.clip,
+                wait.event,
+                wait.key
+            );
+        }
         self.completed
             .extend(reached.into_iter().map(|wait| (wait.token, true)));
     }

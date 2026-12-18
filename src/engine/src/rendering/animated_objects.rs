@@ -1814,16 +1814,25 @@ pub(crate) mod tests {
         assert_eq!(objects.take_settled(), []);
     }
 
-    mod graphs {
+    pub(crate) mod graphs {
         use super::*;
         use crate::anim::object_graph::ObjectGraphs;
         use crate::anim::object_graph::test_support::{
             POD_MODEL_KEY, POD_PROJECT, pod_index, pod_rig, write_pod_unit,
         };
 
-        const POD: &str = "pod";
+        pub(crate) const POD: &str = "pod";
 
-        fn pod_objects(projects: &[&str]) -> (tempfile::TempDir, AnimatedObjects) {
+        pub(crate) fn pod_objects(projects: &[&str]) -> (tempfile::TempDir, AnimatedObjects) {
+            pod_objects_for(POD, projects)
+        }
+
+        /// The pod model placed as the reference `key`, engaged to its graph when `projects`
+        /// allow it.
+        pub(crate) fn pod_objects_for(
+            key: &str,
+            projects: &[&str],
+        ) -> (tempfile::TempDir, AnimatedObjects) {
             let root = tempfile::tempdir().unwrap();
             write_pod_unit(root.path());
             let graphs = ObjectGraphs::new(root.path().to_str().unwrap());
@@ -1831,11 +1840,11 @@ pub(crate) mod tests {
             let project = pod_index(projects)
                 .engaged_project(POD_MODEL_KEY)
                 .map(str::to_owned);
-            objects.apply_events(vec![placed_pod(POD, project)]);
+            objects.apply_events(vec![placed_pod(key, project)]);
             (root, objects)
         }
 
-        fn placed_pod(key: &str, graph_project: Option<String>) -> AnimatedObjectEvent {
+        pub(crate) fn placed_pod(key: &str, graph_project: Option<String>) -> AnimatedObjectEvent {
             AnimatedObjectEvent::Added(AnimatedRefr {
                 entity: refr_entity_id(key),
                 model_path: POD_MODEL_KEY.to_owned(),
@@ -2004,23 +2013,27 @@ pub(crate) mod tests {
             ));
         }
 
-        #[test]
-        fn a_graph_whose_pose_does_not_fit_the_model_fails_the_event_instead_of_ignoring_it() {
-            let (_root, mut objects) = pod_objects(&[POD_PROJECT]);
-            let entity = refr_entity_id("narrow");
-            objects.apply_events(vec![placed(
-                "narrow",
-                &rig(&[("Open", Cycle::Clamp)]),
-                true,
-            )]);
+        /// An object whose graph poses more joints than its model has, so that its events fail.
+        pub(crate) fn objects_with_a_failing_graph(
+            key: &str,
+        ) -> (tempfile::TempDir, AnimatedObjects) {
+            let (root, mut objects) = pod_objects_for(POD, &[POD_PROJECT]);
+            let entity = refr_entity_id(key);
+            objects.apply_events(vec![placed(key, &rig(&[("Open", Cycle::Clamp)]), true)]);
             let mut graph = objects
                 .graphs
-                .engage(POD_PROJECT, POD_MODEL_KEY, &pod_rig(), "narrow")
+                .engage(POD_PROJECT, POD_MODEL_KEY, &pod_rig(), key)
                 .unwrap();
             graph.tick(0.0).unwrap();
             objects.states.get_mut(&entity).unwrap().graph = Some(graph);
+            (root, objects)
+        }
 
-            let reply = objects.send_event(entity, "Stage2");
+        #[test]
+        fn a_graph_whose_pose_does_not_fit_the_model_fails_the_event_instead_of_ignoring_it() {
+            let (_root, mut objects) = objects_with_a_failing_graph("narrow");
+
+            let reply = objects.send_event(refr_entity_id("narrow"), "Stage2");
 
             assert!(matches!(reply, GraphReply::Failed(_)), "{reply:?}");
         }

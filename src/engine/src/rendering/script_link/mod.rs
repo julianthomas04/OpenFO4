@@ -19,6 +19,7 @@
 //! `OnTriggerLeave` with the player as the action reference; only the player can set off a
 //! trigger today (see [`crate::rendering::trigger_volumes`]).
 
+mod animation_play;
 mod animation_waits;
 mod budget;
 mod host;
@@ -833,9 +834,17 @@ impl ScriptLink {
         }
     }
 
-    /// The engine's own motion (an activation) took the place of the clip playing on `key`.
+    /// The engine's own motion (an activation), or an event a behavior graph took, replaced what
+    /// played on `key`: the scripts waiting on that end with false.
     pub(crate) fn animation_replaced(&mut self, key: &str) {
         self.animation_waits.replaced(key);
+    }
+
+    /// A request of the script wait `token` replaced what played on `key`, but the wait itself
+    /// cannot succeed (the clip lacks its marker, or nothing plays on); the other waits on `key`
+    /// end with false.
+    pub(crate) fn animation_replaced_by(&mut self, key: &str, token: LatentToken) {
+        self.animation_waits.replaced_except(key, Some(token));
     }
 
     /// The engine tried to start the clip of a `PlayAnimationAndWait`: it plays for `Ok` seconds,
@@ -1232,7 +1241,6 @@ impl ScriptLink {
                 }
                 ScriptEffect::Trace { text, severity } => trace(&text, severity),
                 ScriptEffect::PlayAnimation { target, name } => {
-                    self.animation_waits.replaced(&target.key);
                     actions.push(EngineAction::PlayAnimation {
                         reference: target.key,
                         clip: name,
