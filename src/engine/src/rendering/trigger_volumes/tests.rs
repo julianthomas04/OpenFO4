@@ -77,6 +77,25 @@ fn the_capsule_enters_when_its_side_touches_the_volume() {
     assert_eq!(clear, [left("T")]);
 }
 
+/// A player whose soles stand below the box bottom still sets it off while the capsule reaches
+/// into it, as with the stage 0 trigger of MQ102; it stays out only once the head is below it.
+#[test]
+fn soles_below_the_box_bottom_enter_while_the_capsule_reaches_into_the_box() {
+    let mut occupancy = TriggerOccupancy::default();
+    occupancy.add(&[cube("T", Vec3::ZERO, 10.0)]);
+    let capsule_height = 2.0 * (HALF_CYLINDER + RADIUS);
+    let centre_with_soles_at = |soles: f32| Vec3::new(0.0, soles + capsule_height / 2.0, 0.0);
+
+    let soles_just_below = occupancy.detect(&player_at(centre_with_soles_at(-11.0)), |_| true);
+    let head_just_below = occupancy.detect(
+        &player_at(centre_with_soles_at(-10.0 - capsule_height - 0.1)),
+        |_| true,
+    );
+
+    assert_eq!(soles_just_below, [entered("T")]);
+    assert_eq!(head_just_below, [left("T")]);
+}
+
 /// A reference with two volumes is one trigger: moving from one into the other is no crossing.
 #[test]
 fn a_reference_with_two_volumes_is_left_only_when_the_player_is_in_neither() {
