@@ -19,6 +19,15 @@ use crate::sim::pipboy::quests::{
 };
 use crate::utils::warn_once;
 
+/// What the quest record says about the kind of quest, as stored: the HUD and the Pip-Boy sort and
+/// announce by it. The flags are the raw record flags and the type the record's type name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QuestClass {
+    pub quest_type: Option<String>,
+    pub flags: u32,
+    pub priority: u8,
+}
+
 /// A displayed, unfinished objective of a running quest, with a place the engine knows for it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct QuestTarget {
@@ -150,6 +159,16 @@ impl SimWorld {
             .state_view(quest)
             .zip(self.quests.catalog().quest(quest.as_str()))
             .is_some_and(|(view, record)| visible_to_player(record, &view))
+    }
+
+    /// The type, flags and priority of the quest record; None for an unknown quest.
+    pub fn quest_class(&self, quest: &QuestKey) -> Option<QuestClass> {
+        let record = self.quests.catalog().quest(quest.as_str())?;
+        Some(QuestClass {
+            quest_type: record.quest_type.clone(),
+            flags: record.flags,
+            priority: record.priority,
+        })
     }
 
     /// The quest's name for the player, tokens resolved; `None` for a quest without one.
@@ -457,6 +476,26 @@ mod tests {
         assert!(!has_player_text(&named, &displayed));
         named.name = None;
         assert!(!has_player_text(&named, &displayed));
+    }
+
+    #[test]
+    fn a_quest_class_gives_the_type_flags_and_priority_of_the_record_and_none_for_an_unknown_quest()
+    {
+        let mut record = named_quest();
+        record.quest_type = Some("Misc".into());
+        record.flags = 0x11;
+        record.priority = 60;
+        let sim = sim_with(vec![record]);
+
+        assert_eq!(
+            sim.quest_class(&qk(NAMED)),
+            Some(QuestClass {
+                quest_type: Some("Misc".into()),
+                flags: 0x11,
+                priority: 60,
+            })
+        );
+        assert_eq!(sim.quest_class(&qk("FFFFFF:Test.esm")), None);
     }
 
     #[test]

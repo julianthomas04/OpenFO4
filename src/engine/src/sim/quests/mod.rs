@@ -54,7 +54,7 @@ pub use keys::{
     AliasKey, AliasKind, FormRef, LocationKey, QuestKey, RefKey, RefScriptType, ScriptObject,
     ScriptObjectEntry, ScriptRef,
 };
-pub use player_view::QuestTarget;
+pub use player_view::{QuestClass, QuestTarget};
 pub use script_vars::{NoScriptVariables, ScriptContext, ScriptVariables};
 pub use seam::QuestStateView;
 pub use state::AliasContent;
