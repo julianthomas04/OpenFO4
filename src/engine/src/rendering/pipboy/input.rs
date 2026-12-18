@@ -6,8 +6,6 @@ use winit::keyboard::{KeyCode, PhysicalKey};
 
 use super::nav::Page;
 use super::screen_mapping::WindowToStage;
-use super::tab::{HintKey, NavInput, PointerButton};
-use super::stage::StageFit;
 use crate::rendering::scaleform::hint_bar::HintKey;
 use crate::rendering::scaleform::nav_input::{NavInput, PointerButton};
 use crate::rendering::wheel::wheel_lines;

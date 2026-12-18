@@ -26,6 +26,13 @@ pub(super) fn menu_route(
     }
 }
 
+/// Whether the walk keys follow the keyboard through the open menu: any menu takes the keys, so a
+/// walk key let go meanwhile would otherwise stay held, and the player would walk off once the
+/// menu is gone (the Pip-Boy does the same for its arm; see `track_walk_key`).
+pub(super) fn menu_keeps_walk_keys_current(open_menu: Option<Menu>) -> bool {
+    open_menu.is_some()
+}
+
 /// What a key that may open the transfer screen or throw a carried body does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum TransferOrThrow {
@@ -53,6 +60,13 @@ pub(super) fn transfer_or_throw(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_open_menu_keeps_the_walk_keys_current_and_no_menu_leaves_them_to_the_world() {
+        assert!(menu_keeps_walk_keys_current(Some(Menu::PipBoy)));
+        assert!(menu_keeps_walk_keys_current(Some(Menu::Container)));
+        assert!(!menu_keeps_walk_keys_current(None));
+    }
 
     #[test]
     fn the_open_container_screen_takes_the_pipboy_key_so_tab_never_opens_the_pipboy() {

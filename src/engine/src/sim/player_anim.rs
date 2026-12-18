@@ -9,7 +9,8 @@ use std::f32::consts::{PI, TAU};
 
 use glam::Vec2;
 
-use super::pipboy::{ItemId, PipBoyModel, PipBoyPresence};
+use super::inventory::ItemId;
+use super::pipboy::{PipBoyModel, PipBoyPresence};
 use super::player::PlayerState;
 use super::ready_weapon::{ReadyEdge, ReadyKey};
 use super::{FIXED_DT, MAX_FRAME_SECONDS, MouseLookSettings, SimWorld};
@@ -708,11 +709,9 @@ mod tests {
     use super::*;
     use crate::anim::actor::WeaponStance;
     use crate::anim::actor::tests::test_animator;
+    use crate::sim::inventory::{InventoryCategory, InventoryItem, ItemDetails, WeaponStats};
     use crate::sim::mouse_look::tests::{original_settings, pitch_of_counts, yaw_of_counts};
     use crate::sim::pipboy::PipBoyAction;
-    use crate::sim::pipboy::inventory::{
-        InventoryCategory, InventoryItem, ItemDetails, WeaponStats,
-    };
     use crate::sim::ready_weapon::HOLSTER_HOLD_SECONDS;
     use crate::sim::test_world::{
         SPAWN_AT, flat_world, hold, position, prop_box, running, spawned_at, tick, world_with,

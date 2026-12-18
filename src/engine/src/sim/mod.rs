@@ -13,10 +13,10 @@ pub mod collision_box;
 pub mod collision_repose;
 mod command_budget;
 pub mod commands;
-pub mod dev_equip;
 pub mod container_menu;
 pub mod container_overrides;
 pub mod containers;
+pub mod dev_equip;
 mod drop_body_log;
 mod dynamic_body;
 mod dynamic_contact;
@@ -403,7 +403,8 @@ impl SimWorld {
         }
     }
 
-    /// The player lets go of a carried body while a menu is open; the player stands still through\n    /// pipboy_holds_player.
+    /// The player lets go of a carried body while a menu is open; the player stands still through
+    /// `pipboy_holds_player`.
     fn hold_for_open_menu(&mut self) {
         if self.open_menu().is_some() {
             self.physics.release(ReleaseReason::MenuOpened);
@@ -867,7 +868,6 @@ impl SimWorld {
             animation.observe_look(self.input.yaw, self.input.pitch, frame_dt);
         }
         if self.world_paused() {
-            self.accumulator = 0.0;
             self.steps_last_tick = 0;
             self.animate_player_while_paused(frame_dt);
             return;
@@ -1511,6 +1511,7 @@ mod tests {
     /// Without an animated player there is no raise to wait for: the Pip-Boy pauses the world as
     /// soon as it opens. The animated player's timing is tested in `player_anim`.
     #[test]
+    fn without_an_animated_player_no_steps_run_while_the_pipboy_is_open() {
         let mut sim = SimWorld::new(
             PlayerMovement::default(),
             EyeHeights::default(),

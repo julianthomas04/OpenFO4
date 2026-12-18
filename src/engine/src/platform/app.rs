@@ -288,9 +288,9 @@ impl ApplicationHandler for App {
             state.track_mouse_button(button, button_state.is_pressed());
         }
         // Also before it can be consumed: a walk key let go over the developer window while the
-        // Pip-Boy is open would stay held, and the player would walk off once the arm is down.
+        // menu is open would stay held, and the player would walk off once the menu is gone.
         // Letting go never starts a movement, so no release is held back from the walk keys.
-        if state.pipboy_open()
+        if state.menu_keeps_walk_keys_current()
             && let Some((code, false)) = keyboard_key(&event)
         {
             state.track_walk_key(code, false);
@@ -326,7 +326,7 @@ impl ApplicationHandler for App {
         // The open menu takes every keyboard and mouse event the developer menu left; cursor
         // moves and wheel notches it leaves go to the game here. The Pip-Boy's key events keep the
         // held walk keys current, so the player walks on once the arm is down.
-        if state.pipboy_open()
+        if state.menu_keeps_walk_keys_current()
             && let Some((code, pressed)) = keyboard_key(&event)
         {
             state.track_walk_key(code, pressed);

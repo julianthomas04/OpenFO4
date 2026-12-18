@@ -318,7 +318,7 @@ mod tests {
     use std::sync::Arc;
 
     use super::*;
-    use crate::sim::pipboy::inventory::{
+    use crate::sim::inventory::{
         ApparelStats, DamageType, DamageValue, InventoryCategory, InventoryItem, ItemDetails,
         ItemId, WeaponStats,
     };

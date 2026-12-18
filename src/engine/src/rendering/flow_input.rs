@@ -6,8 +6,8 @@ use winit::keyboard::KeyCode;
 
 use super::grab_input::SpinButton;
 use super::load_transition::routed_art_key;
-use super::pipboy_key::{self, PipboyKeyInput};
 use super::mouse_capture::MouseOwner;
+use super::pipboy_key::{self, PipboyKeyInput};
 use super::quick_loot_input;
 use super::stream_settle::{self, ColliderSettle, StreamReport};
 use super::{ResolvedTarget, State};

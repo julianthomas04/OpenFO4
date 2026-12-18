@@ -11,11 +11,8 @@ pub mod nav;
 pub mod notice;
 pub mod pages;
 pub mod perk_grid;
-pub mod scaleform_text;
 pub mod screen_mapping;
 pub mod screen_texture;
-pub mod scrolling_list;
-pub mod shapes;
 pub mod stage;
 pub mod summary;
 pub mod tab;
@@ -35,7 +32,6 @@ use winit::keyboard::KeyCode;
 use self::bottom_bar::{BarInputs, BottomBarLayout};
 use self::grid_view::GridViewHint;
 use self::header::{Chrome, ChromeHit, HeaderLayout};
-use self::hint_bar::{HintBarLayout, ScreenFit};
 use self::input::{InputTranslator, ShellInput};
 use self::nav::{Nav, Screen, Step};
 use self::notice::{NoticeLine, PERK_CHART_LINE_TOP, SHELL_LINE_TOP};
@@ -51,13 +47,13 @@ use crate::assets::pipboy_art::{ArtLibrary, ArtManifestError};
 use crate::rendering::egui_pass::{EguiPass, EguiTarget};
 use crate::rendering::game_settings::SafeZone;
 use crate::rendering::gpu_profiler::{GpuPass, GpuProfiler};
-use crate::rendering::skinning::materials::CharacterGpuContext;
-use crate::rendering::texture_streaming::residency::TextureResidency;
 use crate::rendering::hud::DisplayView;
 use crate::rendering::scaleform::art::ArtCache;
 use crate::rendering::scaleform::fonts::PipBoyFonts;
-use crate::rendering::scaleform::hint_bar::{self, ButtonHint, HintBarLayout, HintKey};
+use crate::rendering::scaleform::hint_bar::{self, ButtonHint, HintBarLayout, HintKey, ScreenFit};
 use crate::rendering::scaleform::nav_input::NavInput;
+use crate::rendering::skinning::materials::CharacterGpuContext;
+use crate::rendering::texture_streaming::residency::TextureResidency;
 use crate::rendering::ui_colour::{UiColourSet, UiColours};
 use crate::sim::pipboy::{MarkerDiscoveryStart, PipBoyAction, PipBoyActionError, PipBoySnapshot};
 use crate::ui_layout::set_text::SetTextKeys;
@@ -267,7 +263,7 @@ pub struct PipBoyScreen {
     /// The hint bar's context.
     hint_ctx: egui::Context,
     /// The hints the shell asked for this frame, painted after it.
-    hints: Vec<tab::ButtonHint>,
+    hints: Vec<ButtonHint>,
     /// Where the wrist screen is; `None` shows the stage over the window.
     wrist: Option<WristScreen>,
     /// Full white in the Pip-Boy colour: the pages, header, bottom bar and message line.

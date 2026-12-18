@@ -3466,7 +3466,11 @@ impl State {
         // or developer UI.
         let shows_interface = !self.shot_active();
         let shows_hud = shows_interface || self.shot_shows_hud();
-        self.render_pipboy_window(&mut encoder, hud::DisplayView(&overlay_view), shows_interface);
+        self.render_pipboy_window(
+            &mut encoder,
+            hud::DisplayView(&overlay_view),
+            shows_interface,
+        );
         // The container screen stands in for the HUD while it is open, so a shot that keeps the
         // HUD keeps the screen too: a replay photographs it with `OPENFO4_SHOT_HUD=1`.
         let container_menu = self.sim.container_menu();
@@ -5360,6 +5364,11 @@ impl State {
     }
 
     /// Whether the Pip-Boy is up and owns the keyboard and mouse.
+    /// Whether the walk keys must follow the keyboard although a menu takes it.
+    pub fn menu_keeps_walk_keys_current(&self) -> bool {
+        key_routes::menu_keeps_walk_keys_current(self.sim.open_menu())
+    }
+
     pub fn pipboy_open(&self) -> bool {
         self.open_menu() == Some(Menu::PipBoy)
     }
@@ -5504,7 +5513,7 @@ impl State {
     /// Follows the open menu: opening one frees the mouse, drops the carried body, the fly
     /// camera's keys and the developer menu's keyboard focus, closing the last restores the capture
     /// the player had. The walking keys stay: the sim holds the player still until the arm is
-    /// down, and the Pip-Boy's key events keep them current meanwhile (	rack_walk_key).
+    /// down, and the Pip-Boy's key events keep them current meanwhile (`track_walk_key`).
     fn sync_menu_session(&mut self) {
         let change = self
             .menu_session
@@ -5544,7 +5553,7 @@ impl State {
             return;
         }
         let pipboy_key = pipboy::input::open_key_press(code, is_pressed, is_repeat);
-        match key_routes::menu_route(self.open_menu(), pipboy_key) {
+        match key_routes::menu_route(self.sim.open_menu(), pipboy_key) {
             Some(key_routes::MenuRoute::ContainerScreen) => {
                 let event = container_menu::input::KeyEvent {
                     code,
@@ -5873,6 +5882,10 @@ impl PipboyKeyHost for State {
     }
 
     /// Whether the keyboard drives the game: no menu, loading screen or preview takes it.
+    fn menu_takes_tab_press(&self) -> bool {
+        self.sim.open_menu() == Some(Menu::Container)
+    }
+
     fn keyboard_live(&self) -> bool {
         self.flow.gameplay_input_enabled() && !self.loading_screen_preview_open()
     }

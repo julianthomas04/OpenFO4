@@ -61,7 +61,6 @@ pub mod worldspaces;
 
 use std::collections::HashMap;
 
-use rusqlite::{Connection, OpenFlags};
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use tracing::instrument;
 

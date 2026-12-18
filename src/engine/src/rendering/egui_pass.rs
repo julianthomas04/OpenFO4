@@ -249,6 +249,7 @@ mod tests {
             size_in_pixels: [SIDE, SIDE],
             pixels_per_point: 1.0,
             profiled_as: GpuPass::Hud,
+            clear: None,
         };
         pass.draw(
             &device,

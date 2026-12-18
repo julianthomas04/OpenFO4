@@ -94,7 +94,6 @@ use crate::sim::collision::{
 };
 use crate::sim::collision_box::CollisionBox;
 use crate::sim::collision_repose::repose_shapes;
-use crate::sim::pipboy::ItemKind;
 use crate::sim::inventory::ItemKind;
 use crate::sim::{EntityId, PlayerPlace, SimCommand, refr_entity_id};
 use crate::utils::{drop_off_thread, warn_once};
@@ -6158,8 +6157,9 @@ fn placed_container_of(
     obj: &PlacedObject,
     base_key: &str,
     kind: ContainerRefKind,
+    overlay: &HashMap<String, bool>,
 ) -> Option<PlacedContainer> {
-    let registers = spawns(obj) && kind.container_base && !kind.is_marker && !kind.is_lod;
+    let registers = spawns(obj, overlay) && kind.container_base && !kind.is_marker && !kind.is_lod;
     let form_key = obj
         .form_key
         .as_deref()
@@ -6503,7 +6503,14 @@ fn assemble_cell_payload<'a>(
             || shared.scripts.overlay.snapshot(),
             |scripts| Arc::clone(&scripts.enable_state),
         );
-        for (obj, model) in walk_refs(placements, is_lod, rolls, shared, overlay, place_lights) {
+        for (obj, model) in walk_refs(
+            placements,
+            is_lod,
+            rolls,
+            shared,
+            Arc::clone(&overlay),
+            place_lights,
+        ) {
             let MeshRef {
                 mesh_path,
                 info,
@@ -6577,6 +6584,7 @@ fn assemble_cell_payload<'a>(
                     is_lod,
                     dropped,
                 },
+                &overlay,
             ));
 
             if let (false, Some(form_key)) = (is_lod, obj.form_key.as_deref()) {
@@ -7805,7 +7813,7 @@ mod tests {
     #[test]
     fn a_placed_container_registers_under_its_ref_key_with_its_base() {
         assert_eq!(
-            placed_container_of(&chest_ref(), CHEST_BASE, PLACED_CHEST),
+            placed_container_of(&chest_ref(), CHEST_BASE, PLACED_CHEST, &HashMap::new()),
             Some(PlacedContainer {
                 entity: refr_entity_id(CHEST_REF),
                 ref_key: CHEST_REF.to_owned(),
@@ -7823,7 +7831,8 @@ mod tests {
             ..chest_ref()
         };
 
-        let container = placed_container_of(&owned, CHEST_BASE, PLACED_CHEST).unwrap();
+        let container =
+            placed_container_of(&owned, CHEST_BASE, PLACED_CHEST, &HashMap::new()).unwrap();
 
         assert_eq!(container.owner.as_deref(), Some("0D0001:Test.esm"));
     }
@@ -7837,7 +7846,8 @@ mod tests {
             ..chest_ref()
         };
 
-        let container = placed_container_of(&locked, CHEST_BASE, PLACED_CHEST).unwrap();
+        let container =
+            placed_container_of(&locked, CHEST_BASE, PLACED_CHEST, &HashMap::new()).unwrap();
 
         assert_eq!(
             container.lock,
@@ -7871,7 +7881,7 @@ mod tests {
         ];
         for kind in cases {
             assert_eq!(
-                placed_container_of(&chest_ref(), CHEST_BASE, kind),
+                placed_container_of(&chest_ref(), CHEST_BASE, kind, &HashMap::new()),
                 None,
                 "{kind:?}"
             );
@@ -7888,9 +7898,28 @@ mod tests {
             form_key: None,
             ..chest_ref()
         };
-        assert_eq!(placed_container_of(&hidden, CHEST_BASE, PLACED_CHEST), None);
         assert_eq!(
-            placed_container_of(&unkeyed, CHEST_BASE, PLACED_CHEST),
+            placed_container_of(&hidden, CHEST_BASE, PLACED_CHEST, &HashMap::new()),
+            None
+        );
+        assert_eq!(
+            placed_container_of(&unkeyed, CHEST_BASE, PLACED_CHEST, &HashMap::new()),
+            None
+        );
+    }
+
+    #[test]
+    fn a_container_the_scripts_disabled_does_not_register_and_one_they_enabled_does() {
+        let hidden = PlacedObject {
+            initially_hidden: true,
+            ..chest_ref()
+        };
+        let enabled = HashMap::from([(CHEST_REF.to_owned(), true)]);
+        let disabled = HashMap::from([(CHEST_REF.to_owned(), false)]);
+
+        assert!(placed_container_of(&hidden, CHEST_BASE, PLACED_CHEST, &enabled).is_some());
+        assert_eq!(
+            placed_container_of(&chest_ref(), CHEST_BASE, PLACED_CHEST, &disabled),
             None
         );
     }

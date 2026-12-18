@@ -285,6 +285,7 @@ impl ContainerMenuOverlay {
             size_in_pixels,
             pixels_per_point: frame.fit.scale,
             profiled_as: GpuPass::Hud,
+            clear: None,
         };
         self.pass.draw(
             device,

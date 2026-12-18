@@ -515,6 +515,7 @@ impl VignetteLayer {
             size_in_pixels,
             pixels_per_point: 1.0,
             profiled_as: GpuPass::Hud,
+            clear: None,
         };
         self.pass
             .draw(device, queue, encoder, profiler, &target, &self.ctx, output);
