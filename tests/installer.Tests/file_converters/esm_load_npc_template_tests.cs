@@ -4,6 +4,7 @@ using AssetConverter.Pipeline;
 using Dapper;
 using Microsoft.Data.Sqlite;
 using Mutagen.Bethesda.Fallout4;
+using Mutagen.Bethesda.Plugins;
 using Xunit;
 
 namespace InstallerTests
@@ -92,6 +93,42 @@ namespace InstallerTests
             Assert.Equal(0L, connection.ExecuteScalar<long>("SELECT COUNT(*) FROM npc_template_actors WHERE npc = @key", new { key = plugin["Loner"] }));
         }
 
+        // The engine reads slot n as flag bit 1 << n, so each TPTA entry must land on the slot whose use flag it pairs with.
+        [Fact]
+        public async Task TemplateActors_EachEntryLandsOnTheSlotOfItsUseFlag()
+        {
+            var plugin = new TinyPlugin();
+            var templates = Enum.GetValues<Npc.TemplateActorType>().Where(flag => flag != 0).ToDictionary(flag => flag, flag => plugin.AddNpc($"Template{flag}"));
+            Assert.Equal(13, templates.Count);
+            plugin.AddNpc("Guard", npc =>
+            {
+                FormKey Of(Npc.TemplateActorType flag) => templates[flag].FormKey;
+                npc.TemplateActors = new TemplateActors
+                {
+                    TraitTemplate = { FormKey = Of(Npc.TemplateActorType.Traits) },
+                    StatsTemplate = { FormKey = Of(Npc.TemplateActorType.Stats) },
+                    FactionsTemplate = { FormKey = Of(Npc.TemplateActorType.Factions) },
+                    SpellListTemplate = { FormKey = Of(Npc.TemplateActorType.SpellList) },
+                    AiDataTemplate = { FormKey = Of(Npc.TemplateActorType.AiData) },
+                    AiPackagesTemplate = { FormKey = Of(Npc.TemplateActorType.AiPackages) },
+                    ModelOrAnimationTemplate = { FormKey = Of(Npc.TemplateActorType.ModelOrAnimation) },
+                    BaseDataTemplate = { FormKey = Of(Npc.TemplateActorType.BaseData) },
+                    InventoryTemplate = { FormKey = Of(Npc.TemplateActorType.Inventory) },
+                    ScriptTemplate = { FormKey = Of(Npc.TemplateActorType.Script) },
+                    DefPackListTemplate = { FormKey = Of(Npc.TemplateActorType.DefPackList) },
+                    AttackDataTemplate = { FormKey = Of(Npc.TemplateActorType.AttackData) },
+                    KeywordsTemplate = { FormKey = Of(Npc.TemplateActorType.Keywords) },
+                };
+            });
+
+            using var connection = await LoadAsync(plugin);
+            var stored = connection.Query<(long Slot, string Template)>("SELECT slot, template FROM npc_template_actors WHERE npc = @key", new { key = plugin["Guard"] }).ToDictionary(row => row.Slot, row => row.Template);
+
+            Assert.Equal(13, stored.Count);
+            foreach (var (flag, template) in templates)
+                Assert.Equal(template.FormKey.ToString(), stored[(long)Math.Log2((double)flag)]);
+        }
+
         [Fact]
         public void NpcTemplateActorsTable_ReloadsWithTheNpcJobAndNothingElse()
         {
@@ -128,8 +165,10 @@ namespace InstallerTests
             await new ESMLoader(_dbPath) { Memory = MemoryBudget.Unlimited() }.LoadESMAsync(esmPath, ct: TestContext.Current.CancellationToken);
             using (var connection = Open())
             {
-                connection.Execute("DELETE FROM npc_template_actors");
-                connection.Execute("UPDATE npcs SET template_flags = NULL, keywords = NULL");
+                connection.Execute("DROP TABLE npc_template_actors");
+                connection.Execute("ALTER TABLE npcs DROP COLUMN template");
+                connection.Execute("ALTER TABLE npcs DROP COLUMN template_flags");
+                connection.Execute("ALTER TABLE npcs DROP COLUMN keywords");
             }
 
             await new ESMLoader(_dbPath) { Memory = MemoryBudget.Unlimited() }.ReloadTablesAsync(esmPath, TableReloadPlan.Create(["npc_template_actors"]), TestContext.Current.CancellationToken);
@@ -137,6 +176,7 @@ namespace InstallerTests
             using var reloaded = Open();
             Assert.Equal(1L, reloaded.ExecuteScalar<long>("SELECT COUNT(*) FROM npc_template_actors"));
             Assert.Equal(0L, reloaded.ExecuteScalar<long>("SELECT COUNT(*) FROM npcs WHERE template_flags IS NULL"));
+            Assert.Equal(plugin["TemplateNpc"], reloaded.ExecuteScalar<string>("SELECT template FROM npc_template_actors"));
         }
     }
 }
