@@ -53,7 +53,15 @@ namespace AssetConverter
         /// of every parameter, so for a number (a stage, a packed event member) the link names no record and is not stored.
         /// </summary>
         private static string? FormParameter(Condition.ParameterType type, IFormLinkGetter<IFallout4MajorRecordGetter> link) =>
-            type.GetCategory() == Condition.ParameterCategory.Form ? LinkKey.Text(link) : null;
+            NamesARecord(type) ? LinkKey.Text(link) : null;
+
+        /// <summary>
+        /// Mutagen files the actor value and the equipment type under numbers, as the older games store them as enum indices. Fallout 4
+        /// stores both as the form id of an AVIF and an EQUP record (xEdit's Fallout 4 definitions: wbActorValue and ptEquipType).
+        /// </summary>
+        private static bool NamesARecord(Condition.ParameterType type) =>
+            type.GetCategory() == Condition.ParameterCategory.Form
+            || type is Condition.ParameterType.ActorValue or Condition.ParameterType.EquipType;
     }
 
     /// <summary>Writes the conditions of one owner (a form key or a row id) into a condition table whose owner column is named by the caller.</summary>
