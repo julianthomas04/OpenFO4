@@ -1571,8 +1571,9 @@ impl State {
         }
     }
 
-    /// Tells the sim which placed container the crosshair rests on, when that changes. A locked
-    /// container is none: it shows its locked prompt, not the list.
+    /// Tells the sim which placed container the crosshair rests on, when that changes, and closes
+    /// the lid of the container whose list that took away. A locked container is none: it shows
+    /// its locked prompt, not the list.
     fn sync_aimed_container(&mut self, aim: AimTarget) {
         let entity = match aim {
             AimTarget::Container(entity) => Some(entity),
@@ -1590,7 +1591,9 @@ impl State {
                 base: container.base.clone(),
                 stealing: is_stealing(container.owner.as_deref(), &self.player_owners),
             });
-        self.sim.set_aimed_container(aimed);
+        if let Some(left) = self.sim.set_aimed_container(aimed) {
+            self.container_menu.schedule_target_lost_lid(&left);
+        }
     }
 
     /// Whether the quick-loot list shows and takes the inputs that move its selection and open

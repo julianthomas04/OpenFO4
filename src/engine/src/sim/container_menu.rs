@@ -952,12 +952,17 @@ pub(crate) mod tests {
         ));
         sim.install_container_menu_rules(rules());
         sim.restore_units(COIL, 3).unwrap();
-        sim.set_aimed_container(Some(AimedContainer {
+        sim.set_aimed_container(Some(the_bin()));
+        sim
+    }
+
+    /// The aim at the test bin.
+    pub(crate) fn the_bin() -> AimedContainer {
+        AimedContainer {
             ref_key: BIN_REF.to_owned(),
             base: BIN.to_owned(),
             stealing: false,
-        }));
-        sim
+        }
     }
 
     /// Gives the bin's stack at `index` a record the catalog does not know, so it cannot move.

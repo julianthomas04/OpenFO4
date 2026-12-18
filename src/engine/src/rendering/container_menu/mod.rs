@@ -188,6 +188,11 @@ impl ContainerMenuOverlay {
         self.lids.schedule_quick_loot_take(ref_key, motion);
     }
 
+    /// Has the lid of the container whose quick-loot list the aim lost close, as a take's would.
+    pub fn schedule_target_lost_lid(&mut self, ref_key: &str) {
+        self.lids.schedule_target_lost(ref_key);
+    }
+
     /// Lets the frame's own time pass for the lids waiting to start, and starts those that are due.
     pub fn release_due_lids(&mut self, frame_dt: f32, lids: &mut AnimatedObjects) {
         self.lids.release_due(frame_dt, lids);

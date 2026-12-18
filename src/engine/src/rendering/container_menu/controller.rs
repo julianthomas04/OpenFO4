@@ -142,6 +142,19 @@ impl LidsOnFrameTime {
     /// Queues the lid of the container `ref_key` to move as a quick-loot take asked (see
     /// [`LidMotion`]) [`QUICK_LOOT_LID_LAG_SECONDS`] after the take's own frame.
     pub fn schedule_quick_loot_take(&mut self, ref_key: &str, motion: LidMotion) {
+        self.schedule(ref_key, motion);
+    }
+
+    /// Queues the lid of the container `ref_key`, whose quick-loot list the aim just lost, to
+    /// close; a lid that is closed stays as it is. The original closed the drawer within 0.39 s
+    /// of a look away (job `20261218-1609-cl_lid_lookaway`, drawer out of view, so neither the
+    /// start nor the speed was measured); the take's lag and the container's own `Close` sequence
+    /// fit that bound and are assumed, not measured.
+    pub fn schedule_target_lost(&mut self, ref_key: &str) {
+        self.schedule(ref_key, LidMotion::Close);
+    }
+
+    fn schedule(&mut self, ref_key: &str, motion: LidMotion) {
         self.pending.push(PendingLid {
             ref_key: ref_key.to_owned(),
             lid: refr_entity_id(ref_key),
@@ -451,7 +464,7 @@ mod tests {
         use crate::anim::Cycle;
         use crate::rendering::animated_objects::tests::{placed, rig};
         use crate::sim::container_menu::tests::{
-            BIN_REF, GIZMO, PISTOL, SPROCKET, entry, world_looking_into_with,
+            BIN_REF, GIZMO, PISTOL, SPROCKET, entry, the_bin, world_looking_into_with,
         };
 
         fn lids_with_closed_cabinet() -> AnimatedObjects {
@@ -714,6 +727,85 @@ mod tests {
 
             on_frame_time.release_due(0.016, &mut lids);
             assert!(heads_for(&mut lids, false), "the later one followed");
+        }
+
+        /// Takes a stack that leaves others, so the lid opens, and runs the take until it started.
+        fn open_by_a_take(
+            sim: &mut SimWorld,
+            lids: &mut AnimatedObjects,
+            on_frame_time: &mut LidsOnFrameTime,
+        ) {
+            let motion = sim.take_selected(BIN_REF).unwrap();
+            on_frame_time.schedule_quick_loot_take(BIN_REF, motion);
+            release_after(on_frame_time, lids, MEASURED_LAG);
+        }
+
+        /// Follows an aim change as the frame loop does: a lost list asks its lid to close.
+        fn aim(sim: &mut SimWorld, on_frame_time: &mut LidsOnFrameTime, at_bin: bool) {
+            if let Some(left) = sim.set_aimed_container(at_bin.then(the_bin)) {
+                on_frame_time.schedule_target_lost(&left);
+            }
+        }
+
+        fn partly_looted_open_bin() -> (SimWorld, AnimatedObjects, LidsOnFrameTime) {
+            let mut sim = world_looking_into_with(vec![entry(GIZMO, 1), entry(SPROCKET, 1)], None);
+            let mut lids = lids_with_closed_cabinet();
+            let mut on_frame_time = LidsOnFrameTime::default();
+            open_by_a_take(&mut sim, &mut lids, &mut on_frame_time);
+            (sim, lids, on_frame_time)
+        }
+
+        #[test]
+        fn losing_the_list_of_a_partly_looted_container_closes_its_lid_after_the_take_lag() {
+            let (mut sim, mut lids, mut on_frame_time) = partly_looted_open_bin();
+
+            aim(&mut sim, &mut on_frame_time, false);
+            on_frame_time.release_due(0.0, &mut lids);
+            on_frame_time.release_due(MEASURED_LAG - 0.001, &mut lids);
+            assert!(heads_for(&mut lids, true), "still open within the lag");
+            on_frame_time.release_due(0.002, &mut lids);
+
+            assert!(heads_for(&mut lids, false));
+        }
+
+        #[test]
+        fn keeping_the_list_leaves_the_lid_open() {
+            let (mut sim, mut lids, mut on_frame_time) = partly_looted_open_bin();
+
+            aim(&mut sim, &mut on_frame_time, true);
+            release_after(&mut on_frame_time, &mut lids, 5.16);
+
+            assert!(heads_for(&mut lids, true));
+        }
+
+        #[test]
+        fn aiming_at_and_away_from_a_container_without_a_take_moves_nothing() {
+            let mut sim = world_looking_into_with(vec![entry(GIZMO, 1), entry(SPROCKET, 1)], None);
+            let mut lids = lids_with_closed_cabinet();
+            let mut on_frame_time = LidsOnFrameTime::default();
+
+            aim(&mut sim, &mut on_frame_time, false);
+            aim(&mut sim, &mut on_frame_time, true);
+            release_after(&mut on_frame_time, &mut lids, 1.0);
+
+            assert!(!lids.is_playing(lid()));
+            assert!(heads_for(&mut lids, false));
+        }
+
+        /// The shortest look away measured, 0.385 s, closed the drawer.
+        #[test]
+        fn a_short_look_away_closes_the_lid_and_the_return_does_not_reopen_it() {
+            let (mut sim, mut lids, mut on_frame_time) = partly_looted_open_bin();
+
+            aim(&mut sim, &mut on_frame_time, false);
+            on_frame_time.release_due(0.0, &mut lids);
+            on_frame_time.release_due(0.016, &mut lids);
+            aim(&mut sim, &mut on_frame_time, true);
+            for _ in 0..30 {
+                on_frame_time.release_due(0.016, &mut lids);
+            }
+
+            assert!(heads_for(&mut lids, false));
         }
 
         #[test]
