@@ -57,6 +57,13 @@ pub enum AliasTarget {
 }
 
 /// What the engine shows the player (HUD, Pip-Boy); scripts have no handler for these.
+///
+/// ASSUMED order, not measured in the original game: the notices come out in the order the
+/// operations ran, and nothing sorts them. A start gives `Started` before the notices of its
+/// startup stages. One stage set gives `LogUpdated` for its shown entry, then the `Completed` or
+/// `Failed` that entry causes. `ObjectiveChanged` comes from the call that changes the objective;
+/// the fragment of a stage runs after the stage set, so its objective notices follow the stage's
+/// own. A repeated stage gives `LogUpdated` again but `Completed` or `Failed` only once.
 #[derive(Clone, Debug, PartialEq)]
 pub enum QuestNotice {
     Started {

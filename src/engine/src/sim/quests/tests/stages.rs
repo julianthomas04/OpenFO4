@@ -8,6 +8,7 @@ use crate::sim::quests::errors::{
 use crate::sim::quests::events::{QuestEvent, QuestNotice};
 use crate::sim::quests::fill::FillOutcome;
 use crate::sim::quests::keys::AliasKind;
+use crate::sim::quests::objectives::ObjectiveChange;
 use crate::sim::quests::state::QuestState;
 use crate::sim::quests::test_support::*;
 
@@ -437,4 +438,53 @@ fn failing_an_unknown_quest_is_an_error_that_queues_nothing() {
         Err(QuestError::UnknownQuest(qk(Q2)))
     );
     assert_eq!(harness.notices(), []);
+}
+
+/// The order is what the code produces, not a measured vanilla order: see [`QuestNotice`].
+#[test]
+fn notices_come_out_in_the_order_the_operations_ran() {
+    let record = with_stage(
+        with_stage(
+            with_objectives(quest(Q1, 0), &[10]),
+            5,
+            STARTUP,
+            vec![entry(0, 0, vec![])],
+        ),
+        10,
+        0,
+        vec![entry(0, COMPLETES, vec![])],
+    );
+    let mut harness = Harness::plain(vec![record]);
+
+    harness.start(Q1).unwrap();
+    let after_start = harness.notices();
+    harness.set_stage(Q1, 10).unwrap();
+    harness
+        .system
+        .set_objective(
+            &qk(Q1),
+            10,
+            ObjectiveChange::Displayed {
+                value: true,
+                force: false,
+            },
+        )
+        .unwrap();
+    let after_stage = harness.notices();
+
+    assert_eq!(
+        after_start,
+        [
+            QuestNotice::Started { quest: qk(Q1) },
+            log_updated(Q1, 5, 0)
+        ]
+    );
+    assert!(matches!(
+        after_stage.as_slice(),
+        [
+            QuestNotice::LogUpdated { stage: 10, .. },
+            QuestNotice::Completed { .. },
+            QuestNotice::ObjectiveChanged { objective: 10, .. },
+        ]
+    ));
 }
