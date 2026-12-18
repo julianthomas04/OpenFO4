@@ -1,10 +1,57 @@
 //! One placed object's running behavior graph: events in, pose and event stream out.
 
+use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::sync::Arc;
 
 use super::rig_clips::RigClips;
-use crate::anim::behavior::{AnimOutput, BehaviorInstance, CompiledBehavior, VariableError};
+use crate::anim::behavior::{
+    AnimOutput, BehaviorInstance, CompiledBehavior, EventId, NameTable, VariableError,
+};
 use crate::anim::skeleton::Trs;
+
+/// Two events of a graph whose names differ only in case: a name from a script cannot choose
+/// between them.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("the graph's events '{first}' and '{second}' differ only in case")]
+pub struct EventsDifferOnlyInCase {
+    pub first: String,
+    pub second: String,
+}
+
+/// A graph's events by the name a script gives, compared without regard to ASCII case: the
+/// game's own scripts name graph events in another case than the graph does (the extendable
+/// catwalk's `Default2StateActivator` plays `stage2` on a `StagesCycle` graph whose event is
+/// `Stage2`). The graph's own text keys keep matching exactly.
+#[derive(Debug)]
+pub struct ScriptEvents {
+    by_folded_name: HashMap<String, EventId>,
+}
+
+impl ScriptEvents {
+    pub fn new(names: &NameTable) -> Result<Self, EventsDifferOnlyInCase> {
+        let mut by_folded_name = HashMap::with_capacity(names.event_count());
+        for id in (0..names.event_count()).map(|index| EventId(index as u32)) {
+            let name = names.event_name(id);
+            match by_folded_name.entry(name.to_ascii_lowercase()) {
+                Entry::Occupied(taken) => {
+                    return Err(EventsDifferOnlyInCase {
+                        first: names.event_name(*taken.get()).to_owned(),
+                        second: name.to_owned(),
+                    });
+                }
+                Entry::Vacant(free) => {
+                    free.insert(id);
+                }
+            }
+        }
+        Ok(Self { by_folded_name })
+    }
+
+    fn find(&self, name: &str) -> Option<EventId> {
+        self.by_folded_name.get(&name.to_ascii_lowercase()).copied()
+    }
+}
 
 /// Why a running graph did not take an event.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -27,6 +74,7 @@ pub enum EventReply {
 
 pub struct ObjectGraph {
     instance: BehaviorInstance,
+    events: Arc<ScriptEvents>,
     output: AnimOutput,
     /// Event names and text keys since the last [`Self::take_stream`], in the order of
     /// [`Self::collect_output`].
@@ -36,12 +84,18 @@ pub struct ObjectGraph {
 }
 
 impl ObjectGraph {
-    /// A graph at its start state, its sequences taken from `clips`. `seed` fixes the graph's
-    /// random choices.
-    pub fn new(compiled: Arc<CompiledBehavior>, clips: &mut RigClips, seed: u64) -> Self {
+    /// A graph at its start state, its sequences taken from `clips` and the events scripts send
+    /// looked up in `events`. `seed` fixes the graph's random choices.
+    pub fn new(
+        compiled: Arc<CompiledBehavior>,
+        events: Arc<ScriptEvents>,
+        clips: &mut RigClips,
+        seed: u64,
+    ) -> Self {
         let instance = BehaviorInstance::new(compiled, seed, clips);
         Self {
             instance,
+            events,
             output: AnimOutput::default(),
             stream: Vec::new(),
             path_before: Vec::new(),
@@ -91,13 +145,13 @@ impl ObjectGraph {
         Ok(())
     }
 
-    /// Delivers the graph event `name` (compared exactly) if the graph is in a state that takes
-    /// it, and ticks by zero seconds so the new state's first pose, its time left and the events
-    /// it raised at once are in place when this returns. The answer is decided before the tick: a
-    /// transition that has a condition can still refuse afterwards, which the graphs of the
-    /// allow-list do not have.
+    /// Delivers the graph event `name` (a script's name, see [`ScriptEvents`]) if the graph is in
+    /// a state that takes it, and ticks by zero seconds so the new state's first pose, its time
+    /// left and the events it raised at once are in place when this returns. The answer is
+    /// decided before the tick: a transition that has a condition can still refuse afterwards,
+    /// which the graphs of the allow-list do not have.
     pub fn send_event(&mut self, name: &str) -> Result<EventReply, VariableError> {
-        let Some(event) = self.instance.names().event_id(name) else {
+        let Some(event) = self.events.find(name) else {
             return Ok(EventReply::Ignored(IgnoredEvent::UnknownEvent {
                 event: name.to_owned(),
             }));
@@ -115,6 +169,18 @@ impl ObjectGraph {
         Ok(EventReply::Accepted {
             time_left: self.instance.single_play_left(),
         })
+    }
+
+    /// The graph's event that `name` names once its surrounding blanks are cut, for a name the
+    /// graph does not know as given; scripts get no such match.
+    pub fn near_event(&self, name: &str) -> Option<&str> {
+        let trimmed = name.trim();
+        if trimmed == name || self.events.find(name).is_some() {
+            return None;
+        }
+        self.events
+            .find(trimmed)
+            .map(|event| self.instance.names().event_name(event))
     }
 
     /// Whether the graph shows a still pose that only an event can change: no transition is
@@ -174,12 +240,16 @@ mod tests {
         )
     }
 
+    fn running(compiled: Arc<CompiledBehavior>, clips: &mut RigClips) -> ObjectGraph {
+        let events = Arc::new(ScriptEvents::new(compiled.names()).unwrap());
+        ObjectGraph::new(compiled, events, clips, 1)
+    }
+
     fn running_pod() -> ObjectGraph {
         let (graph, root) = pod_graph();
-        let mut graph = ObjectGraph::new(
+        let mut graph = running(
             compiled(&graph, root),
             &mut RigClips::new(&pod_rig(), "pod"),
-            1,
         );
         graph.tick(0.0).unwrap();
         graph.take_stream();
@@ -210,11 +280,7 @@ mod tests {
             held_clip("First", 0.1, 1.0, Cycle::Clamp, vec![]),
             held_clip("Second", 0.1, 5.0, Cycle::Clamp, vec![]),
         ]);
-        let mut graph = ObjectGraph::new(
-            compiled(&graph, machine),
-            &mut RigClips::new(&rig, "pair"),
-            1,
-        );
+        let mut graph = running(compiled(&graph, machine), &mut RigClips::new(&rig, "pair"));
         graph.tick(0.0).unwrap();
         graph
     }
@@ -238,8 +304,7 @@ mod tests {
     fn pod_with_real_durations() -> ObjectGraph {
         let (graph, root) = pod_graph();
         let rig = rig_of(pod_sequences_lasting(5.3333, 4.8333));
-        let mut graph =
-            ObjectGraph::new(compiled(&graph, root), &mut RigClips::new(&rig, "pod"), 1);
+        let mut graph = running(compiled(&graph, root), &mut RigClips::new(&rig, "pod"));
         graph.tick(0.0).unwrap();
         graph.take_stream();
         graph
@@ -389,14 +454,61 @@ mod tests {
         assert_eq!(graph.take_stream(), Vec::<String>::new());
     }
 
+    /// The extendable catwalk (`0A3A59:Fallout4.esm`, `IndCat1WayExtendable01`) runs the
+    /// `StagesCycle` graph, whose event is `Stage2`; its `Default2StateActivator` property
+    /// `openAnim` asks for `stage2`.
     #[test]
-    fn an_event_matches_by_exact_name_so_another_case_is_unknown() {
+    fn a_script_names_an_event_whatever_its_case_as_the_catwalk_asks_for_stage2() {
         let mut graph = running_pod();
 
-        assert!(matches!(
-            graph.send_event("stage2").unwrap(),
-            EventReply::Ignored(IgnoredEvent::UnknownEvent { .. })
-        ));
+        let reply = graph.send_event("stage2").unwrap();
+
+        assert!(matches!(reply, EventReply::Accepted { .. }), "{reply:?}");
+        assert_eq!(graph.state_path(), "stage2Transition");
+    }
+
+    #[test]
+    fn a_name_with_surrounding_blanks_is_unknown_and_the_graph_names_its_near_match() {
+        let mut graph = running_pod();
+
+        let reply = graph.send_event(" stage2 ").unwrap();
+
+        assert!(
+            matches!(
+                reply,
+                EventReply::Ignored(IgnoredEvent::UnknownEvent { .. })
+            ),
+            "{reply:?}"
+        );
+        assert_eq!(graph.near_event(" stage2 "), Some("Stage2"));
+        assert_eq!(graph.near_event("Stage2"), None, "a known name");
+        assert_eq!(graph.near_event(" Dance "), None, "no event after cutting");
+        assert_eq!(graph.state_path(), "stage1State");
+    }
+
+    #[test]
+    fn two_events_differing_only_in_case_are_refused_naming_both() {
+        let mut graph = Graph::new("Twins.hkx");
+        let upper = graph.event("Reset");
+        graph.event("reset");
+        let clip = graph.sequence("IdleClip", "Idle");
+        let state = graph.state(
+            "idle",
+            0,
+            clip,
+            vec![transition_with(upper, 0, None, None, &[])],
+        );
+        let machine = graph.machine("M", &[state], 0, vec![]);
+
+        let refused = ScriptEvents::new(compiled(&graph, machine).names()).unwrap_err();
+
+        assert_eq!(
+            refused,
+            EventsDifferOnlyInCase {
+                first: "Reset".to_owned(),
+                second: "reset".to_owned(),
+            }
+        );
     }
 
     #[test]

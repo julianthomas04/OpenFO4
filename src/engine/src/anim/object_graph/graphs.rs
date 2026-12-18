@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use super::model_index::model_key;
 use super::rig_clips::RigClips;
-use super::running::ObjectGraph;
+use super::running::{EventsDifferOnlyInCase, ObjectGraph, ScriptEvents};
 use crate::anim::behavior::{CompileError, CompiledBehavior, compile};
 use crate::anim::rig::AnimationRig;
 use crate::anim::subgraphs::{BehaviorFileError, BehaviorFiles};
@@ -29,6 +29,8 @@ pub enum GraphLoadError {
     NoRootBehavior { character: String },
     #[error(transparent)]
     Compile(Box<CompileError>),
+    #[error(transparent)]
+    EventCase(#[from] EventsDifferOnlyInCase),
 }
 
 /// The folder below `meshes_dir` that `components` name, found without regard to case: the
@@ -100,10 +102,12 @@ fn compile_project(
     Ok(compiled)
 }
 
-/// What the objects of one model share: the compiled graph and the model's sequences.
+/// What the objects of one model share: the compiled graph, its events by a script's name and the
+/// model's sequences.
 #[derive(Clone)]
 struct Shared {
     compiled: Arc<CompiledBehavior>,
+    events: Arc<ScriptEvents>,
     clips: RigClips,
 }
 
@@ -114,8 +118,10 @@ fn load(
     rig: &AnimationRig,
 ) -> Result<Shared, GraphLoadError> {
     let compiled = compile_project(asset_root, &key.0, rig)?;
+    let events = ScriptEvents::new(compiled.names())?;
     Ok(Shared {
         compiled: Arc::new(compiled),
+        events: Arc::new(events),
         clips: RigClips::new(rig, &key.1),
     })
 }
@@ -179,6 +185,7 @@ impl ObjectGraphs {
         let seed = xxhash_rust::xxh3::xxh3_64(seed_key.as_bytes());
         Ok(ObjectGraph::new(
             shared.compiled,
+            shared.events,
             &mut shared.clips.clone(),
             seed,
         ))
@@ -240,6 +247,30 @@ mod tests {
 
         assert!(first.contains("meshes"), "{first}");
         assert_eq!(first, second);
+    }
+
+    #[test]
+    fn a_graph_with_two_events_differing_only_in_case_is_unavailable_naming_both() {
+        let (root, mut graphs) = graphs_over_pod_unit();
+        let behavior = root
+            .path()
+            .join("meshes/GenericBehaviors/StagesCycle/Behaviors/Behavior.behavior.json");
+        let mut document: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&behavior).unwrap()).unwrap();
+        document["events"]
+            .as_array_mut()
+            .unwrap()
+            .push("stage2".into());
+        std::fs::write(&behavior, document.to_string()).unwrap();
+
+        let refused = graphs.engage(POD_PROJECT, POD_MODEL_KEY, &pod_rig(), "ref");
+
+        assert!(
+            matches!(&refused, Err(GraphUnavailable::Load(reason))
+                if reason.contains("'Stage2' and 'stage2' differ only in case")),
+            "{:?}",
+            refused.err()
+        );
     }
 
     #[test]

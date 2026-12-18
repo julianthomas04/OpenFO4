@@ -359,8 +359,11 @@ impl AnimatedObjectState {
                 self.copy_graph_pose(&graph)
             }
             Ok(EventReply::Ignored(ref reason)) => {
+                let near = graph.near_event(name).map_or_default(|event| {
+                    format!(" (the graph has '{event}', without the blanks)")
+                });
                 warn!(
-                    "anim: {} in graph {}, state {}, ignored the event '{name}': {reason}",
+                    "anim: {} in graph {}, state {}, ignored the event '{name}': {reason}{near}",
                     self.refr,
                     graph.graph_name(),
                     graph.state_path()
@@ -2095,6 +2098,44 @@ pub(crate) mod tests {
                     "{warning}"
                 );
             }
+        }
+
+        #[test]
+        fn an_event_with_surrounding_blanks_is_ignored_and_the_warning_names_the_near_match() {
+            let (_root, mut objects) = pod_objects(&[POD_PROJECT]);
+            let log = SharedBuffer::default();
+            let guard = log.capture("warn");
+
+            let reply = objects.send_event(refr_entity_id(POD), "stage2 ");
+            drop(guard);
+
+            assert!(
+                matches!(
+                    reply,
+                    GraphReply::Ignored(IgnoredEvent::UnknownEvent { .. })
+                ),
+                "{reply:?}"
+            );
+            let log = log.drain();
+            assert!(
+                log.contains("ignored the event 'stage2 '")
+                    && log.contains("(the graph has 'Stage2', without the blanks)"),
+                "{log}"
+            );
+        }
+
+        #[test]
+        fn a_script_event_in_another_case_moves_the_graph() {
+            let (_root, mut objects) = pod_objects(&[POD_PROJECT]);
+
+            let reply = objects.send_event(refr_entity_id(POD), "stage2");
+
+            assert_eq!(
+                reply,
+                GraphReply::Accepted {
+                    time_left: Some(2.0)
+                }
+            );
         }
 
         #[test]
