@@ -65,6 +65,8 @@ namespace AssetConverter.Abc
         /// <summary>The description of a constructed vector (<c>new Vector.&lt;T&gt;(n)</c>): the applied type is described by its base alone.</summary>
         private const string VectorLiteral = "new Vector()()";
         private const int MaxDescriptionLength = 1000;
+        /// <summary>The most blocks a method may have: far above the largest method of the game's interface movies; a method beyond it is rejected by name, not analysed.</summary>
+        public const int MaxBlocksPerMethod = 20000;
         private const int MaxVisitsPerBlock = 64;
         private const int MaxValueDepth = 6;
         private const int WidenAfterVisits = 24;
@@ -247,7 +249,7 @@ namespace AssetConverter.Abc
             private readonly Dictionary<int, BranchCondition> _conditions = [];
             private readonly List<(int Index, string Callee, List<FlowValue> Arguments)> _calls = [];
             private AbcGuardAnalysis? _guards;
-            private HashSet<int>[] _dominators = [];
+            private AbcDominatorTree _dominators = new([], []);
             private HashSet<int> _inCycle = [];
             private HashSet<int> _inLoop = [];
             private List<Block> _blocks = [];
@@ -260,7 +262,8 @@ namespace AssetConverter.Abc
                     return new AbcMethodLiterals([], [], [], [], [], [], []);
                 List<Block> blocks = BuildBlocks();
                 MarkUnconditional(blocks);
-                _dominators = Dominators(blocks);
+                _dominators = new AbcDominatorTree(blocks.Select(block => (IReadOnlyList<int>)block.Successors.Distinct().ToList()).ToList(),
+                    Enumerable.Range(0, blocks.Count).Where(k => blocks[k].Initial is not null).ToList());
                 _inCycle = BlocksInCycles(blocks);
                 _inLoop = _inCycle.SelectMany(k => Enumerable.Range(blocks[k].Start, blocks[k].End - blocks[k].Start)).ToHashSet();
                 _blocks = blocks;
@@ -347,18 +350,30 @@ namespace AssetConverter.Abc
 
             private static string Displayed(string description) => description.Replace(Unknown, "?", StringComparison.Ordinal);
 
-            private IReadOnlyList<AbcGuard> GuardsAt(int index) =>
-                _guards!.GuardsOf(_blocks.FindIndex(block => index >= block.Start && index < block.End));
+            private IReadOnlyList<AbcGuard> GuardsAt(int index) => _guards!.GuardsOf(_blockOf[index]);
 
             private AbcGuardAnalysis BuildGuardAnalysis() =>
-                new(_blocks.Select(block => (IReadOnlyList<int>)block.Successors.Distinct().ToList()).ToList(),
+                new(_blocks.Select(GuardSuccessors).ToList(),
                     _blocks.Select(Branch).ToList(), _dominators, Enumerable.Range(0, _blocks.Count).Where(k => _blocks[k].Initial is not null && _blocks[k].Start != 0).ToList());
+
+            /// <summary>The successors of a block for guards: a block that ends in a throw continues in the handlers guarding it, so the code after a try is not guarded by the throw.</summary>
+            private IReadOnlyList<int> GuardSuccessors(Block block)
+            {
+                List<int> successors = block.Successors.Distinct().ToList();
+                if (successors.Count > 0 || code[block.End - 1].Opcode != AbcOpcodes.Throw)
+                    return successors;
+                List<int> handlers = HandlerBlocks(block, _blocks).Distinct().ToList();
+                return handlers.Count > 0 ? handlers : successors;
+            }
+
+            private int BlockStartingAt(int index) =>
+                index < _blockOf.Length && _blockOf[index] is var block and >= 0 && _blocks[block].Start == index ? block : -1;
 
             private AbcBranch? Branch(Block block)
             {
                 if (!_conditions.TryGetValue(block.End - 1, out BranchCondition? condition))
                     return null;
-                int fallthrough = _blocks.FindIndex(other => other.Start == block.End);
+                int fallthrough = BlockStartingAt(block.End);
                 int taken = block.Successors.FirstOrDefault(successor => successor != fallthrough, -1);
                 return fallthrough < 0 || taken < 0 ? null : new AbcBranch(condition.Structured, condition.TakenWhenTrue, taken, fallthrough);
             }
@@ -391,7 +406,9 @@ namespace AssetConverter.Abc
                     successors.Add(IndexOf(instruction.BranchTarget));
                 if (!AbcOpcodes.EndsFlow(instruction.Opcode))
                     successors.Add(index + 1);
-                return successors.Where(s => s < code.Count).ToList();
+                if (successors.Any(s => s >= code.Count))
+                    throw new AbcFormatException($"{where}: reachable control leaves the code without returning at offset {instruction.Offset}.");
+                return successors;
             }
 
             /// <summary>
@@ -449,6 +466,8 @@ namespace AssetConverter.Abc
                         end++;
                     blocks.Add(new Block(start, end));
                 }
+                if (blocks.Count > MaxBlocksPerMethod)
+                    throw new AbcFormatException($"{where}: the method has {blocks.Count} basic blocks, more than the {MaxBlocksPerMethod} the reader analyses.");
                 var blockByStart = blocks.Select((b, k) => (b.Start, k)).ToDictionary(p => p.Start, p => p.k);
                 foreach (Block block in blocks)
                     block.Successors.AddRange(Successors(block.End - 1).Select(t => blockByStart[t]));
@@ -470,29 +489,16 @@ namespace AssetConverter.Abc
             /// </summary>
             private void MarkUnconditional(List<Block> blocks)
             {
-                var all = Enumerable.Range(0, blocks.Count).ToHashSet();
-                var successors = blocks.Select(block => block.Successors.Concat(HandlerBlocks(block, blocks)).Distinct().ToList()).ToArray();
-                var postDominators = blocks.Select((block, k) => IsReturn(block) ? new HashSet<int> { k } : new HashSet<int>(all)).ToArray();
-                for (bool changed = true; changed;)
-                {
-                    changed = false;
-                    for (int k = blocks.Count - 1; k >= 0; k--)
-                    {
-                        if (successors[k].Count == 0)
-                            continue;
-                        var next = new HashSet<int>(postDominators[successors[k][0]]);
-                        foreach (int successor in successors[k].Skip(1))
-                            next.IntersectWith(postDominators[successor]);
-                        next.Add(k);
-                        if (!next.SetEquals(postDominators[k]))
-                        {
-                            postDominators[k] = next;
-                            changed = true;
-                        }
-                    }
-                }
+                var successors = blocks.Select(block => block.Successors.Concat(HandlerBlocks(block, blocks)).Distinct().ToList()).ToList();
+                var predecessors = blocks.Select(_ => new List<int>()).ToList();
+                for (int k = 0; k < blocks.Count; k++)
+                    successors[k].ForEach(successor => predecessors[successor].Add(k));
+                var postDominators = new AbcDominatorTree(predecessors, Enumerable.Range(0, blocks.Count).Where(k => IsReturn(blocks[k])).ToList());
                 int entry = blocks.FindIndex(b => b.Start == 0);
-                foreach (int k in postDominators[entry])
+                var postDominatingEntry = new List<int>();
+                for (int k = entry; postDominators.IsReachable(entry) && k != -1; k = postDominators.ImmediateDominator(k))
+                    postDominatingEntry.Add(k);
+                foreach (int k in postDominators.IsReachable(entry) ? postDominatingEntry : Enumerable.Range(0, blocks.Count))
                     for (int index = blocks[k].Start; index < blocks[k].End; index++)
                         _straight.Add(index);
             }
@@ -506,54 +512,11 @@ namespace AssetConverter.Abc
 
             private bool IsReturn(Block block) => block.Successors.Count == 0 && code[block.End - 1].Opcode != AbcOpcodes.Throw;
 
-            /// <summary>The blocks that dominate each block: every path from a root (the entry or a handler) to it passes through them.</summary>
-            private static HashSet<int>[] Dominators(List<Block> blocks)
-            {
-                var all = Enumerable.Range(0, blocks.Count).ToHashSet();
-                var dominators = blocks.Select((block, k) => block.Initial is not null ? new HashSet<int> { k } : new HashSet<int>(all)).ToArray();
-                for (bool changed = true; changed;)
-                {
-                    changed = false;
-                    for (int k = 0; k < blocks.Count; k++)
-                    {
-                        if (blocks[k].Initial is not null || blocks[k].Predecessors.Count == 0)
-                            continue;
-                        var next = new HashSet<int>(dominators[blocks[k].Predecessors[0]]);
-                        foreach (int predecessor in blocks[k].Predecessors.Skip(1))
-                            next.IntersectWith(dominators[predecessor]);
-                        next.Add(k);
-                        if (!next.SetEquals(dominators[k]))
-                        {
-                            dominators[k] = next;
-                            changed = true;
-                        }
-                    }
-                }
-                return dominators;
-            }
-
             /// <summary>The blocks control can come back to: a value merged there may differ on every turn of the loop.</summary>
-            private static HashSet<int> BlocksInCycles(List<Block> blocks)
-            {
-                var inCycle = new HashSet<int>();
-                for (int k = 0; k < blocks.Count; k++)
-                {
-                    var seen = new HashSet<int>();
-                    var pending = new Stack<int>(blocks[k].Successors);
-                    while (pending.Count > 0)
-                    {
-                        int next = pending.Pop();
-                        if (next == k)
-                        {
-                            inCycle.Add(k);
-                            break;
-                        }
-                        if (seen.Add(next))
-                            blocks[next].Successors.ForEach(pending.Push);
-                    }
-                }
-                return inCycle;
-            }
+            private static HashSet<int> BlocksInCycles(List<Block> blocks) =>
+                AbcStronglyConnectedComponents.Of(blocks.Select(block => (IReadOnlyList<int>)block.Successors).ToList())
+                    .Where(component => component.Count > 1 || blocks[component[0]].Successors.Contains(component[0]))
+                    .SelectMany(component => component).ToHashSet();
 
             /// <summary>
             /// Propagates stacks to a fixed point. A block's entry is recomputed from the exits of all its predecessors each time one
@@ -561,10 +524,12 @@ namespace AssetConverter.Abc
             /// </summary>
             private void Solve(List<Block> blocks)
             {
-                var work = new Queue<int>(blocks.Select((b, k) => (b, k)).Where(p => p.b.Entry is not null).Select(p => p.k));
+                int[] rank = ReversePostOrderRanks(blocks);
+                var work = new SortedSet<(int Rank, int Block)>(blocks.Select((b, k) => (b, k)).Where(p => p.b.Entry is not null).Select(p => (rank[p.k], p.k)));
                 while (work.Count > 0)
                 {
-                    int current = work.Dequeue();
+                    int current = work.Min.Block;
+                    work.Remove(work.Min);
                     Block block = blocks[current];
                     if (++block.Visits > MaxVisitsPerBlock)
                         throw new AbcFormatException($"{where}: the operand stack does not settle at offset {code[block.Start].Offset}.");
@@ -581,10 +546,43 @@ namespace AssetConverter.Abc
                         if (next.Entry is null || !entry.SequenceEqual(next.Entry))
                         {
                             next.Entry = entry;
-                            work.Enqueue(successor);
+                            work.Add((rank[successor], successor));
                         }
                     }
                 }
+            }
+
+            /// <summary>The position of each block in a reverse post-order from the roots: a block is solved after the blocks that lead to it (loops aside), and waiting copies of one block are one entry.</summary>
+            private static int[] ReversePostOrderRanks(List<Block> blocks)
+            {
+                var finished = new List<int>();
+                var seen = new bool[blocks.Count];
+                var pending = new Stack<(int Block, int Next)>();
+                foreach (int root in Enumerable.Range(0, blocks.Count).Where(k => blocks[k].Initial is not null && !seen[k]))
+                {
+                    seen[root] = true;
+                    pending.Push((root, 0));
+                    while (pending.Count > 0)
+                    {
+                        (int block, int next) = pending.Pop();
+                        if (next >= blocks[block].Successors.Count)
+                        {
+                            finished.Add(block);
+                            continue;
+                        }
+                        pending.Push((block, next + 1));
+                        int child = blocks[block].Successors[next];
+                        if (!seen[child])
+                        {
+                            seen[child] = true;
+                            pending.Push((child, 0));
+                        }
+                    }
+                }
+                var rank = new int[blocks.Count];
+                for (int i = 0; i < finished.Count; i++)
+                    rank[finished[^(i + 1)]] = i;
+                return rank;
             }
 
             /// <summary>The entry stack of a block: the stacks of every path into it that has been reached so far, merged slot by slot.</summary>
@@ -641,7 +639,7 @@ namespace AssetConverter.Abc
             {
                 if (_inCycle.Contains(at) || arriving.Count != 2 || arriving.Any(a => a.Predecessor is null || a.Stack[slot].Description.Contains(Unknown, StringComparison.Ordinal)))
                     return Unknown;
-                int? split = _dominators[at].Where(d => d != at).Select(d => (int?)d).MaxBy(d => _dominators[d!.Value].Count);
+                int? split = _dominators.ImmediateDominator(at) is var nearest and >= 0 ? nearest : null;
                 if (split is not { } branch || !_conditions.TryGetValue(blocks[branch].End - 1, out var condition))
                     return Unknown;
                 int fallthrough = blocks.FindIndex(b => b.Start == blocks[branch].End);
@@ -651,7 +649,7 @@ namespace AssetConverter.Abc
 
                 bool? Taken(int predecessor) =>
                     predecessor == branch ? (at == taken) != (at == fallthrough) ? at == taken : null
-                    : _dominators[predecessor].Contains(taken) != _dominators[predecessor].Contains(fallthrough) ? _dominators[predecessor].Contains(taken) : null;
+                    : _dominators.Dominates(taken, predecessor) != _dominators.Dominates(fallthrough, predecessor) ? _dominators.Dominates(taken, predecessor) : null;
 
                 bool? firstTaken = Taken(arriving[0].Predecessor!.Value), secondTaken = Taken(arriving[1].Predecessor!.Value);
                 if (firstTaken is null || secondTaken is null || firstTaken == secondTaken)
