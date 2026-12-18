@@ -10,7 +10,7 @@ namespace AssetConverter.Abc
     /// The conditions that must hold for a block to run, from control dependence: a block depends on the edge of a branch when every path
     /// from that edge reaches the block but the branch's other paths may miss it. A block that depends on one edge needs that edge's
     /// condition and those of the branch's own block; one that depends on several edges runs by any of them (<c>a || b</c>), stated as
-    /// <see cref="AbcGuard.Either"/>. What the analysis cannot derive (a multi-way branch, an exception handler, a loop whose body
+    /// <see cref="AbcGuard.Either"/>. What the analysis cannot derive (a multi-way branch, a loop whose body
     /// runs before its test, blocks whose guards depend on each other, code that never returns) is an <see cref="AbcGuard.Unknown"/>
     /// guard, never an empty list. Every block's guards are derived once, dependencies first, so the answer does not depend on the order
     /// in which blocks are asked for, and no recursion follows a chain of nested branches.
@@ -23,24 +23,39 @@ namespace AssetConverter.Abc
         private readonly AbcDominatorTree _dominators;
         private readonly IReadOnlyList<IReadOnlyList<AbcGuard>> _guards;
         private readonly int _maxNesting;
+        private readonly AbcGuard[]? _everywhere;
 
         /// <param name="successors">The distinct successor blocks of each block.</param>
         /// <param name="branches">The conditional branch ending each block, or <c>null</c> for a block that does not end in one.</param>
-        /// <param name="dominators">The dominator tree of the blocks, rooted at the entry and at every handler.</param>
+        /// <param name="dominators">The dominator tree of the blocks, rooted at the entry.</param>
         /// <param name="maxNesting">The most guards one block may have; more throws <see cref="AbcGuardNestingException"/>.</param>
-        /// <param name="handlers">The blocks control enters when an exception is caught.</param>
-        public AbcGuardAnalysis(IReadOnlyList<IReadOnlyList<int>> successors, IReadOnlyList<AbcBranch?> branches, AbcDominatorTree dominators, int maxNesting, IReadOnlyList<int> handlers)
+        public AbcGuardAnalysis(IReadOnlyList<IReadOnlyList<int>> successors, IReadOnlyList<AbcBranch?> branches, AbcDominatorTree dominators, int maxNesting)
         {
             _maxNesting = maxNesting;
             _successors = successors;
             _branches = branches;
             _dominators = dominators;
-            _guards = Derive(handlers);
+            _guards = Derive();
         }
 
-        /// <summary>The guards of the code that runs after the edges <paramref name="path"/> were taken, each edge a block and its successor (<c>-1</c> for a handler's entry).</summary>
+        private AbcGuardAnalysis(int blockCount, AbcGuard everywhere)
+        {
+            _everywhere = [everywhere];
+            _successors = [];
+            _branches = [];
+            _dominators = new AbcDominatorTree([], []);
+            _guards = Enumerable.Repeat<IReadOnlyList<AbcGuard>>(_everywhere, blockCount).ToList();
+        }
+
+        /// <summary>
+        /// An analysis that derives nothing: every block, and every path to one, has the single <paramref name="reason"/> as an unknown guard.
+        /// Used for methods whose control flow the analysis does not model, such as those with exception handlers, where any instruction may throw.
+        /// </summary>
+        public static AbcGuardAnalysis Unanalysed(int blockCount, string reason) => new(blockCount, AbcGuard.Unknown(reason));
+
+        /// <summary>The guards of the code that runs after the edges <paramref name="path"/> were taken, each edge a block and its successor (<c>-1</c> for the entry of the method, which runs unconditionally).</summary>
         public IReadOnlyList<AbcGuard> GuardsOfPath(IEnumerable<(int From, int To)> path) =>
-            path.SelectMany(edge => edge.From == NoBlock ? [AbcGuard.Unknown("in an exception handler")] : GuardsOf(edge.From).Concat(GuardsOfEdge(edge.From, edge.To))).Distinct().ToList();
+            _everywhere?.ToList() ?? path.Where(edge => edge.From != NoBlock).SelectMany(edge => GuardsOf(edge.From).Concat(GuardsOfEdge(edge.From, edge.To))).Distinct().ToList();
 
         public IReadOnlyList<AbcGuard> GuardsOf(int block) => _guards[block];
 
@@ -49,7 +64,7 @@ namespace AssetConverter.Abc
             : _branches[from] is { } branch ? [new AbcGuard(branch.Condition, (to == branch.Taken) == branch.TakenWhenTrue)]
             : [AbcGuard.Unknown("a multi-way branch")];
 
-        private IReadOnlyList<AbcGuard>[] Derive(IReadOnlyList<int> handlers)
+        private IReadOnlyList<AbcGuard>[] Derive()
         {
             int count = _successors.Count;
             AbcDominatorTree postDominators = PostDominators();
@@ -59,10 +74,7 @@ namespace AssetConverter.Abc
             var dependsOn = new List<int>[count];
             for (int block = 0; block < count; block++)
             {
-                fixedGuards[block] =
-                    handlers.Any(handler => _dominators.Dominates(handler, block)) ? [AbcGuard.Unknown("in an exception handler")]
-                    : !postDominators.IsReachable(block) ? [AbcGuard.Unknown("no path from it leads to a return")]
-                    : null;
+                fixedGuards[block] = !postDominators.IsReachable(block) ? [AbcGuard.Unknown("no path from it leads to a return")] : null;
                 edges[block] = fixedGuards[block] is null ? dependences[block].Where(edge => edge.Branch != block).ToList() : [];
                 dependsOn[block] = edges[block].Where(edge => !RunsBeforeItsTest(edge, block)).Select(edge => edge.Branch).Distinct().ToList();
             }

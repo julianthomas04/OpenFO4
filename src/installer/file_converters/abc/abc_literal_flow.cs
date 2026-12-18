@@ -351,7 +351,7 @@ namespace AssetConverter.Abc
                 if (value.Literal is not null)
                     return [];
                 if (value.ArmsLost)
-                    return [new AbcChoice(new AbcSiteValue(AbcSiteValueKind.Unknown, "?"), [AbcGuard.Unknown("too many paths to list")])];
+                    return [new AbcChoice(new AbcSiteValue(AbcSiteValueKind.Unknown, "?"), body.Exceptions.Count > 0 ? _guards!.GuardsOfPath([]) : [AbcGuard.Unknown("too many paths to list")])];
                 return (value.Arms ?? []).Select(arm => new AbcChoice(Operand(arm.Value), _guards!.GuardsOfPath(arm.Path))).ToList();
             }
 
@@ -371,19 +371,14 @@ namespace AssetConverter.Abc
                 }
             }
 
+            /// <summary>
+            /// Any instruction in a method with exception handlers may throw and continue in a handler, a flow the guard analysis does not model:
+            /// every guard of such a method is unknown. The values the walker tracks stay sound, as a handler starts with unknown locals.
+            /// </summary>
             private AbcGuardAnalysis BuildGuardAnalysis() =>
-                new(_blocks.Select(GuardSuccessors).ToList(),
-                    _blocks.Select(Branch).ToList(), _dominators, MaxBranchNesting, Enumerable.Range(0, _blocks.Count).Where(k => _blocks[k].Initial is not null && _blocks[k].Start != 0).ToList());
-
-            /// <summary>The successors of a block for guards: a block that ends in a throw continues in the handlers guarding it, so the code after a try is not guarded by the throw.</summary>
-            private IReadOnlyList<int> GuardSuccessors(Block block)
-            {
-                List<int> successors = block.Successors.Distinct().ToList();
-                if (successors.Count > 0 || code[block.End - 1].Opcode != AbcOpcodes.Throw)
-                    return successors;
-                List<int> handlers = HandlerBlocks(block, _blocks).Distinct().ToList();
-                return handlers.Count > 0 ? handlers : successors;
-            }
+                body.Exceptions.Count > 0
+                    ? AbcGuardAnalysis.Unanalysed(_blocks.Count, "method has exception handlers")
+                    : new(_blocks.Select(block => (IReadOnlyList<int>)block.Successors.Distinct().ToList()).ToList(), _blocks.Select(Branch).ToList(), _dominators, MaxBranchNesting);
 
             private int BlockStartingAt(int index) =>
                 index < _blockOf.Length && _blockOf[index] is var block and >= 0 && _blocks[block].Start == index ? block : -1;

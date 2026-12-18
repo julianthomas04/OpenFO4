@@ -21,7 +21,7 @@ namespace InstallerTests
         }
 
         [Fact]
-        public void TryBodyThrowingConditionally_PostTryCodeIsNotGuarded()
+        public void TryBodyThrowingConditionally_PostTryCodeHasOnlyTheHandlerGuard()
         {
             var a = new AbcBuilder();
             var c = new AbcCode().GetLocal0().PushScope();
@@ -38,7 +38,7 @@ namespace InstallerTests
             Call(a, c, "after");
             c.ReturnVoid();
             var sites = Extract(a, c.ToArray(), exceptions: [(from, to, handler)]);
-            Assert.Empty(Assert.Single(sites).Guards);
+            Assert.Equal("method has exception handlers", Assert.Single(Assert.Single(sites).Guards).UnknownReason);
         }
 
         [Fact]
@@ -123,6 +123,36 @@ namespace InstallerTests
             Assert.True(watch.Elapsed < TimeSpan.FromSeconds(10) && allocated < 400_000_000, $"{count} ifs took {watch.Elapsed.TotalSeconds:F1} s and allocated {allocated / 1_000_000} MB (bounds generous for slow CI machines).");
         }
 
+        /// <summary>Measured with 4999 ifs behind one jump (exactly 10000 blocks): about 0.5 s, 140 MB allocated and 35 MB peak above the baseline.</summary>
+        [Theory]
+        [InlineData(0, true)]
+        [InlineData(1, false)]
+        public void MethodAtTheBlockLimit_IsAnalysedInBoundedTimeAndMemoryAndOneMoreIsRejected(int extraJumps, bool analysed)
+        {
+            var a = new AbcBuilder();
+            var c = new AbcCode().GetLocal0().PushScope();
+            for (int i = 0; i <= extraJumps; i++)
+                c.Here(c.Jump());
+            for (int i = 0; i < 4999; i++)
+            {
+                c.GetLocal(1);
+                int skip = c.IfFalse();
+                Call(a, c, "x");
+                c.Here(skip);
+            }
+            c.ReturnVoid();
+            byte[] code = c.ToArray();
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+
+            if (analysed)
+                Assert.Equal(4999, Extract(a, code).Count);
+            else
+                Assert.Contains($"{AbcLiteralFlow.MaxBlocksPerMethod + 1} basic blocks", Assert.Throws<AbcFormatException>(() => Extract(a, code)).Message);
+
+            long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+            Assert.True(watch.Elapsed < TimeSpan.FromSeconds(20) && allocated < 1_000_000_000, $"took {watch.Elapsed.TotalSeconds:F1} s and allocated {allocated / 1_000_000} MB (bounds generous for slow CI machines).");
+        }
         [Theory]
         [InlineData(100)]
         [InlineData(200)]
@@ -335,8 +365,8 @@ namespace InstallerTests
                 var successors = Enumerable.Range(0, n).Select(i => (IReadOnlyList<int>)(rng.Next(5) == 0 ? [] : Enumerable.Range(0, rng.Next(1, 3)).Select(_ => rng.Next(n)).Distinct().ToList())).ToList();
                 var branches = successors.Select((s, i) => s.Count == 2 ? new AbcBranch(new AbcCondition(AbcCondition.Truthy, new AbcSiteValue(AbcSiteValueKind.Parameter, $"${i}"), null), true, s[0], s[1]) : null).ToList();
                 var tree = new AbcDominatorTree(successors, [0]);
-                var ascending = new AbcGuardAnalysis(successors, branches, tree, int.MaxValue, []);
-                var shuffled = new AbcGuardAnalysis(successors, branches, tree, int.MaxValue, []);
+                var ascending = new AbcGuardAnalysis(successors, branches, tree, int.MaxValue);
+                var shuffled = new AbcGuardAnalysis(successors, branches, tree, int.MaxValue);
 
                 var expected = Enumerable.Range(0, n).Select(i => Show(ascending.GuardsOf(i))).ToList();
                 var order = Enumerable.Range(0, n).OrderBy(_ => rng.Next()).ToList();
