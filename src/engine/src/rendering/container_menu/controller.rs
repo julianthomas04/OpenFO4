@@ -511,6 +511,7 @@ mod tests {
     mod lid {
         use super::*;
         use crate::anim::Cycle;
+        use crate::rendering::animated_objects::AnimatedObjectEvent;
         use crate::rendering::animated_objects::tests::{placed, rig};
         use crate::sim::container_menu::tests::{
             BIN_REF, GIZMO, PISTOL, SPROCKET, entry, the_bin, world_looking_into_with,
@@ -976,6 +977,41 @@ mod tests {
                     .seconds(lid(), 0.0, MEASURED_CLOSE_AFTER_TAKE);
             assert!((advance - 0.01).abs() < 1e-5, "{advance}");
             assert!(heads_for(&mut lids, false));
+        }
+
+        /// Opens a closed lid through an emptying take and leaves its hold's close waiting.
+        fn holding_after_an_emptying_take() -> (AnimatedObjects, LidsOnFrameTime) {
+            let mut lids = lids_with_closed_cabinet();
+            let mut on_frame_time = LidsOnFrameTime::default();
+            on_frame_time.schedule_quick_loot_take(BIN_REF, LidMotion::Emptied);
+            release_after(&mut on_frame_time, &mut lids, MEASURED_LAG);
+            (lids, on_frame_time)
+        }
+
+        #[test]
+        fn the_screen_taking_control_voids_the_waiting_close_of_a_hold() {
+            let (mut lids, mut on_frame_time) = holding_after_an_emptying_take();
+
+            on_frame_time.follow_screen(&ScreenFeedback {
+                claimed_lids: vec![lid()],
+                ..ScreenFeedback::default()
+            });
+            on_frame_time.release_due(MEASURED_CLOSE_AFTER_TAKE, &mut lids);
+
+            assert!(heads_for(&mut lids, true), "the screen owns the lid now");
+        }
+
+        #[test]
+        fn a_lid_unloaded_during_its_hold_is_left_alone() {
+            let (mut lids, mut on_frame_time) = holding_after_an_emptying_take();
+            lids.apply_events(vec![AnimatedObjectEvent::Removed(lid())]);
+
+            on_frame_time.release_due(MEASURED_CLOSE_AFTER_TAKE, &mut lids);
+
+            assert!(!lids.contains(lid()));
+            assert!(on_frame_time.pending.is_empty(), "the close was spent");
+            let clock = on_frame_time.clock(|entity| lids.is_playing(entity));
+            assert_eq!(clock.seconds(lid(), 0.0, 0.016), 0.0, "nothing set moving");
         }
 
         #[test]
