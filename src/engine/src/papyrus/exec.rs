@@ -19,13 +19,6 @@ use super::scheduler::{Fatal, Frame, LatentToken, RunContext, Stack, StackState,
 use super::types::TypeRef;
 use super::value::{self, ArrayRef, ObjectValue, StructRef, Value};
 
-/// Whether every native call is logged (see `Machine::trace_native_call`): the environment switch
-/// `OPENFO4_PAPYRUS_TRACE_CALLS`, read once.
-fn call_trace_enabled() -> bool {
-    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ENABLED.get_or_init(|| crate::utils::env_flag("OPENFO4_PAPYRUS_TRACE_CALLS", false))
-}
-
 /// The documented size limit of arrays created by scripts.
 const MAX_SCRIPT_ARRAY_LENGTH: usize = 128;
 
@@ -739,7 +732,7 @@ impl Machine {
     ) -> StepResult {
         let function = &callee.function;
         let native = self.natives.get(&function.script, &function.name);
-        if call_trace_enabled() {
+        if self.trace_calls {
             self.trace_native_call(stack, function, native.is_some());
         }
         let Some(native) = native else {

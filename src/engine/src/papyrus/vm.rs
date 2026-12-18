@@ -370,6 +370,11 @@ impl ScriptVm {
     pub(crate) fn machine(&self) -> &Machine {
         &self.machine
     }
+
+    #[cfg(test)]
+    pub(crate) fn machine_mut(&mut self) -> &mut Machine {
+        &mut self.machine
+    }
 }
 
 #[cfg(test)]
