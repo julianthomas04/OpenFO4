@@ -26,7 +26,8 @@ order, in the menu start as well as with `OPENFO4_SKIP_MENU`. The commands befor
 the first `wait` run in the frame the new game begins, right after the start-game
 quests started, whether or not the world is shown yet. `wait <seconds>` holds back
 the commands after it until that many seconds have passed in frames where the
-world is shown and not paused, such as by the Pip-Boy. The seconds may be
+world is shown and the Pip-Boy is closed; the developer menu and other menus
+do not hold a `wait`. The seconds may be
 fractional, and `wait 0` lets the next such frame through. The commands between
 two waits run in one frame. A capture that has to start on a visible world
 begins with `wait 0`. Each command is logged with the frame number and the

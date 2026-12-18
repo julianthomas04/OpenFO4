@@ -4455,12 +4455,12 @@ impl State {
     }
 
     /// Runs the `OPENFO4_QUESTS` commands that are due this frame.
-    fn tick_quest_debug(&mut self, dt: f32) {
+    fn tick_quest_debug(&mut self, dt: f32, world_shown: bool) {
         let Some(mut runner) = self.quest_debug.take() else {
             return;
         };
         let frame = crate::sim::DebugFrame {
-            world_shown: self.world_is_shown(),
+            world_shown,
             paused: self.sim.pipboy_snapshot().model.open,
             dt,
         };
@@ -4474,10 +4474,9 @@ impl State {
     /// in this body that takes the same `notices` slice; none drains the queue itself, so none
     /// can use up or reorder what another reads. A consumer decides itself when to show or play a
     /// notice (the HUD feedback holds its lines while the world is hidden). Called every frame,
-    /// also with no notices.
-    fn dispatch_quest_notices(&mut self, notices: &[QuestNotice]) {
+    /// also with no notices. `world_shown` is whether the player can see the world this frame.
+    fn dispatch_quest_notices(&mut self, notices: &[QuestNotice], world_shown: bool) {
         let lines = self.quest_feedback.lines(notices.to_vec(), &self.sim);
-        let world_shown = self.world_is_shown();
         for line in self.quest_feedback.release(lines, world_shown) {
             self.hud.show_message(line);
         }
@@ -4570,11 +4569,11 @@ impl State {
         ) {
             self.quest_debug = Some(runner);
         }
-        self.tick_quest_debug(dt);
+        let world_shown = self.world_is_shown();
+        self.tick_quest_debug(dt, world_shown);
         // Drained every frame, also in the menu, so the queue stays short.
         let quest_notices = self.sim.drain_quest_notices();
-        self.dispatch_quest_notices(&quest_notices);
-        let world_shown = self.world_is_shown();
+        self.dispatch_quest_notices(&quest_notices, world_shown);
         // Nothing is loaded and nothing simulates until the player picks a spawn.
         if self.flow.phase().shows_menu() {
             self.drive_pipboy_capture(dt);

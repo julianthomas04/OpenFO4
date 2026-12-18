@@ -11,7 +11,7 @@ use crate::sim::SimWorld;
 pub struct DebugFrame {
     /// The player can see the world: no loading screen or fade covers it.
     pub world_shown: bool,
-    /// Something pauses the world, such as the Pip-Boy.
+    /// The Pip-Boy is open; nothing else counts as a pause.
     pub paused: bool,
     /// Seconds the frame took.
     pub dt: f32,
