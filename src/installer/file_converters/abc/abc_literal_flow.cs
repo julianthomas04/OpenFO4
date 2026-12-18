@@ -65,8 +65,15 @@ namespace AssetConverter.Abc
         /// <summary>The description of a constructed vector (<c>new Vector.&lt;T&gt;(n)</c>): the applied type is described by its base alone.</summary>
         private const string VectorLiteral = "new Vector()()";
         private const int MaxDescriptionLength = 1000;
-        /// <summary>The most blocks a method may have: far above the largest method of the game's interface movies; a method beyond it is rejected by name, not analysed.</summary>
-        public const int MaxBlocksPerMethod = 20000;
+        /// <summary>
+        /// The most blocks a method may have, far above the largest method of the game's interface movies (measured 18 Dec 2026). A method beyond it is rejected by name, not analysed.
+        /// </summary>
+        public const int MaxBlocksPerMethod = 10000;
+
+        /// <summary>
+        /// The most branches that may nest around one call, far above the deepest nesting of the game's interface movies (measured 18 Dec 2026).
+        /// </summary>
+        public const int MaxBranchNesting = 200;
         private const int MaxVisitsPerBlock = 64;
         private const int MaxValueDepth = 6;
         private const int WidenAfterVisits = 24;
@@ -273,7 +280,7 @@ namespace AssetConverter.Abc
                 _recording = true;
                 foreach (Block block in blocks.Where(b => b.Entry is not null))
                     Transfer(block, block.Entry!);
-                _guards = BuildGuardAnalysis();
+                _guards = BuildGuardAnalysisOf(where);
                 return new AbcMethodLiterals(CollectUses(), _assignments, Closures(), _ownCalls, [.. _staticUses.Distinct()], SequencedArguments(), CallSites());
             }
 
@@ -352,9 +359,21 @@ namespace AssetConverter.Abc
 
             private IReadOnlyList<AbcGuard> GuardsAt(int index) => _guards!.GuardsOf(_blockOf[index]);
 
+            private AbcGuardAnalysis BuildGuardAnalysisOf(string method)
+            {
+                try
+                {
+                    return BuildGuardAnalysis();
+                }
+                catch (AbcGuardNestingException nesting)
+                {
+                    throw new AbcFormatException($"{method}: {nesting.Message}");
+                }
+            }
+
             private AbcGuardAnalysis BuildGuardAnalysis() =>
                 new(_blocks.Select(GuardSuccessors).ToList(),
-                    _blocks.Select(Branch).ToList(), _dominators, Enumerable.Range(0, _blocks.Count).Where(k => _blocks[k].Initial is not null && _blocks[k].Start != 0).ToList());
+                    _blocks.Select(Branch).ToList(), _dominators, MaxBranchNesting, Enumerable.Range(0, _blocks.Count).Where(k => _blocks[k].Initial is not null && _blocks[k].Start != 0).ToList());
 
             /// <summary>The successors of a block for guards: a block that ends in a throw continues in the handlers guarding it, so the code after a try is not guarded by the throw.</summary>
             private IReadOnlyList<int> GuardSuccessors(Block block)

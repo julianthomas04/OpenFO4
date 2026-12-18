@@ -1,5 +1,8 @@
 namespace AssetConverter.Abc
 {
+    /// <summary>Branches nest deeper than the analysis allows; the caller names the method.</summary>
+    internal sealed class AbcGuardNestingException(string message) : Exception(message);
+
     /// <summary>The conditional branch that ends a block: what it tests, whether it jumps when the test is true, and its two successors.</summary>
     internal sealed record AbcBranch(AbcCondition Condition, bool TakenWhenTrue, int Taken, int Fallthrough);
 
@@ -19,13 +22,16 @@ namespace AssetConverter.Abc
         private readonly IReadOnlyList<AbcBranch?> _branches;
         private readonly AbcDominatorTree _dominators;
         private readonly IReadOnlyList<IReadOnlyList<AbcGuard>> _guards;
+        private readonly int _maxNesting;
 
         /// <param name="successors">The distinct successor blocks of each block.</param>
         /// <param name="branches">The conditional branch ending each block, or <c>null</c> for a block that does not end in one.</param>
         /// <param name="dominators">The dominator tree of the blocks, rooted at the entry and at every handler.</param>
+        /// <param name="maxNesting">The most guards one block may have; more throws <see cref="AbcGuardNestingException"/>.</param>
         /// <param name="handlers">The blocks control enters when an exception is caught.</param>
-        public AbcGuardAnalysis(IReadOnlyList<IReadOnlyList<int>> successors, IReadOnlyList<AbcBranch?> branches, AbcDominatorTree dominators, IReadOnlyList<int> handlers)
+        public AbcGuardAnalysis(IReadOnlyList<IReadOnlyList<int>> successors, IReadOnlyList<AbcBranch?> branches, AbcDominatorTree dominators, int maxNesting, IReadOnlyList<int> handlers)
         {
+            _maxNesting = maxNesting;
             _successors = successors;
             _branches = branches;
             _dominators = dominators;
@@ -76,12 +82,13 @@ namespace AssetConverter.Abc
             var alternatives = edges.Select(edge => RunsBeforeItsTest(edge, block)
                 ? [AbcGuard.Unknown("a loop whose body runs before its test")]
                 : (IReadOnlyList<AbcGuard>)[.. guards[edge.Branch], .. GuardsOfEdge(edge.Branch, edge.Successor)]).ToList();
-            return alternatives.Count switch
+            List<AbcGuard> combined = alternatives.Count switch
             {
                 0 => [],
                 1 => [.. alternatives[0]],
                 _ => [AbcGuard.Either(alternatives)],
             };
+            return combined.Count > _maxNesting ? throw new AbcGuardNestingException($"branches nest more than {_maxNesting} deep around the code at block {block}.") : combined;
         }
 
         /// <summary>Whether the edge leads back into code that already ran before the branch tested it (a loop entered at its body, or the block dominating its own branch).</summary>

@@ -100,7 +100,7 @@ namespace InstallerTests
 
         [Theory]
         [InlineData(3000)]
-        [InlineData(6000)]
+        [InlineData(4900)]
         public void SequentialIfs_StayNearLinearInTimeAndMemory(int count)
         {
             var a = new AbcBuilder();
@@ -124,8 +124,8 @@ namespace InstallerTests
         }
 
         [Theory]
+        [InlineData(100)]
         [InlineData(200)]
-        [InlineData(4000)]
         public void NestedIfs_AreGuardedOnceEachWithoutOverflowingTheStack(int depth)
         {
             var a = new AbcBuilder();
@@ -145,6 +145,28 @@ namespace InstallerTests
             Assert.Equal(depth, sites[0].Guards.Count);
         }
 
+        [Fact]
+        public void NestedIfsBeyondTheLimit_AreRejectedNamingTheMethod()
+        {
+            var a = new AbcBuilder();
+            var c = new AbcCode().GetLocal0().PushScope();
+            var skips = new List<int>();
+            for (int i = 0; i <= AbcLiteralFlow.MaxBranchNesting; i++)
+            {
+                c.GetLocal(1);
+                skips.Add(c.IfFalse());
+            }
+            Call(a, c, "deep");
+            skips.Reverse();
+            foreach (int skip in skips)
+                c.Here(skip);
+            c.ReturnVoid();
+
+            var thrown = Assert.Throws<AbcFormatException>(() => Extract(a, c.ToArray()));
+
+            Assert.Contains("Pkg.Widget.onPress", thrown.Message);
+            Assert.Contains("nest more than", thrown.Message);
+        }
         [Fact]
         public void RandomGraphs_GuardsAreSound()
         {
@@ -313,8 +335,8 @@ namespace InstallerTests
                 var successors = Enumerable.Range(0, n).Select(i => (IReadOnlyList<int>)(rng.Next(5) == 0 ? [] : Enumerable.Range(0, rng.Next(1, 3)).Select(_ => rng.Next(n)).Distinct().ToList())).ToList();
                 var branches = successors.Select((s, i) => s.Count == 2 ? new AbcBranch(new AbcCondition(AbcCondition.Truthy, new AbcSiteValue(AbcSiteValueKind.Parameter, $"${i}"), null), true, s[0], s[1]) : null).ToList();
                 var tree = new AbcDominatorTree(successors, [0]);
-                var ascending = new AbcGuardAnalysis(successors, branches, tree, []);
-                var shuffled = new AbcGuardAnalysis(successors, branches, tree, []);
+                var ascending = new AbcGuardAnalysis(successors, branches, tree, int.MaxValue, []);
+                var shuffled = new AbcGuardAnalysis(successors, branches, tree, int.MaxValue, []);
 
                 var expected = Enumerable.Range(0, n).Select(i => Show(ascending.GuardsOf(i))).ToList();
                 var order = Enumerable.Range(0, n).OrderBy(_ => rng.Next()).ToList();
