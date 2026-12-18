@@ -7,6 +7,7 @@ mod commands;
 mod conditions;
 mod created;
 mod debug_commands;
+mod debug_runner;
 mod engine_events;
 mod errors;
 mod events;
@@ -38,6 +39,7 @@ pub use created::{CreatePlacement, CreatedReference};
 pub use debug_commands::{
     DebugCommandError, DebugQuestCommand, QuestOverviewRow, parse_debug_script,
 };
+pub use debug_runner::{DebugFrame, DebugQuestRunner};
 pub use errors::{
     AliasError, AliasFillCause, DeferredFill, FillFailure, GlobalError, InstanceGlobalError,
     ObjectiveError, OwnerLookupError, QuestError, ResetError, ResetOutcome, ResolveError,

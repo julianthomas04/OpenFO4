@@ -21,23 +21,35 @@ sessions are kept. `RUST_LOG` sets the filter.
 
 ### Quests
 
-`OPENFO4_QUESTS` holds quest commands separated by `;`. They run once, right
-after the start-game quests started at the beginning of a new game, in the menu
-start as well as with `OPENFO4_SKIP_MENU`. A command that does not parse or that
-the quest system refuses is logged and the rest still run. The developer menu shows
-the error of a refused command.
+`OPENFO4_QUESTS` holds quest commands separated by `;`. They run once, in written
+order, in the menu start as well as with `OPENFO4_SKIP_MENU`. The commands before
+the first `wait` run in the frame the new game begins, right after the start-game
+quests started, whether or not the world is shown yet. `wait <seconds>` holds back
+the commands after it until that many seconds have passed in frames where the
+world is shown and not paused, such as by the Pip-Boy. The seconds may be
+fractional, and `wait 0` lets the next such frame through. The commands between
+two waits run in one frame. A capture that has to start on a visible world
+begins with `wait 0`. Each command is logged with the frame number and the
+game time, the seconds that counted, since the new game began. A command that
+does not parse or that the quest system refuses is logged and the rest still
+run. The developer menu shows the error of a refused command.
 
 ```
-OPENFO4_QUESTS="start MQ102; setstage MQ102 10; showobjective MQ102 1; dump quests.json"
+OPENFO4_QUESTS="start MQ102; wait 3; showobjective MQ102 10; wait 8; completequest MQ102; dump quests.json"
 ```
 
 | Command | Effect |
 |---|---|
+| `wait <seconds>` | Holds back the commands after it, see above. |
 | `start <quest>` | Starts the quest. |
 | `stop <quest>` | Stops the quest. |
 | `setstage <quest> <stage>` | Sets the current stage. |
 | `showobjective <quest> <index>` | Displays the objective. |
 | `completeobjective <quest> <index>` | Completes the objective. |
+| `failobjective <quest> <index>` | Fails the objective. |
+| `completequest <quest>` | Completes the quest, as the script function does. |
+| `failquest <quest>` | Fails the quest, as a log entry with the fail flag does. |
+| `setactive <quest>` | Sets the quest's active flag, the one tracking it in the Pip-Boy sets. |
 | `storyevent <CODE> [<member>=<value>...]` | Raises the story event with this four-letter code, as the engine does for `CLOC` (the player's location changed), `AIPL` and `REMP` (an item joined or left the player). The members are `K1` (keyword), `L1` and `L2` (locations), `R1` and `R2` (references), `F1` (a form, written `<RECD>/<form key>`) and `V1` and `V2` (integers); locations, references and keywords are form keys. The log names the quests the event started. |
 | `dump <path>` | Writes the state of every quest that ran or changed as JSON. The path is the rest of the command, so it may hold spaces but no `;`, and quotes are part of it. A relative path is relative to the game's working directory. |
 

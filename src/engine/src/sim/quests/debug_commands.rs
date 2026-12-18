@@ -2,6 +2,7 @@
 //! developer menu run it), and a JSON dump of the quest state.
 
 use std::path::PathBuf;
+use std::time::Duration;
 
 use serde_json::{Value, json};
 
@@ -31,6 +32,15 @@ pub enum DebugQuestCommand {
         quest: String,
         objective: i32,
     },
+    FailObjective {
+        quest: String,
+        objective: i32,
+    },
+    CompleteQuest(String),
+    FailQuest(String),
+    SetActive(String),
+    /// Holds back the commands after it; only the timed runner can carry it out.
+    Wait(Duration),
     /// Raises a story event as if the engine had.
     StoryEvent(DebugStoryEvent),
     /// Writes the state of every quest that has any as JSON.
@@ -70,6 +80,10 @@ pub enum DebugCommandError {
         command: &'static str,
         value: String,
     },
+    #[error("wait: {0:?} is not a number of seconds, zero or more")]
+    BadWait(String),
+    #[error("wait cannot run outside the timed runner")]
+    WaitWithoutRunner,
     #[error("storyevent: {0:?} is not a four-letter event code")]
     BadEventCode(String),
     #[error("storyevent: {0:?} is not <member>=<value>")]
@@ -119,6 +133,24 @@ fn parse_command(text: &str) -> Result<DebugQuestCommand, DebugCommandError> {
                 quest_and_number("completeobjective", "<quest> <objective>", arguments)?;
             Ok(DebugQuestCommand::CompleteObjective { quest, objective })
         }
+        "failobjective" => {
+            let (quest, objective) =
+                quest_and_number("failobjective", "<quest> <objective>", arguments)?;
+            Ok(DebugQuestCommand::FailObjective { quest, objective })
+        }
+        "completequest" => Ok(DebugQuestCommand::CompleteQuest(one_quest(
+            "completequest",
+            arguments,
+        )?)),
+        "failquest" => Ok(DebugQuestCommand::FailQuest(one_quest(
+            "failquest",
+            arguments,
+        )?)),
+        "setactive" => Ok(DebugQuestCommand::SetActive(one_quest(
+            "setactive",
+            arguments,
+        )?)),
+        "wait" => parse_wait(arguments).map(DebugQuestCommand::Wait),
         "storyevent" => parse_story_event(arguments).map(DebugQuestCommand::StoryEvent),
         "dump" if arguments.is_empty() => Err(DebugCommandError::MissingArgument {
             command: "dump",
@@ -128,6 +160,25 @@ fn parse_command(text: &str) -> Result<DebugQuestCommand, DebugCommandError> {
         "dump" => Ok(DebugQuestCommand::Dump(PathBuf::from(arguments))),
         _ => Err(DebugCommandError::UnknownCommand(verb.to_owned())),
     }
+}
+
+fn parse_wait(arguments: &str) -> Result<Duration, DebugCommandError> {
+    let seconds = arguments
+        .parse::<f64>()
+        .ok()
+        .filter(|seconds| seconds.is_finite());
+    seconds
+        .and_then(|seconds| Duration::try_from_secs_f64(seconds).ok())
+        .ok_or_else(|| {
+            if arguments.is_empty() {
+                DebugCommandError::MissingArgument {
+                    command: "wait",
+                    expected: "<seconds>",
+                }
+            } else {
+                DebugCommandError::BadWait(arguments.to_owned())
+            }
+        })
 }
 
 fn parse_story_event(arguments: &str) -> Result<DebugStoryEvent, DebugCommandError> {
@@ -310,6 +361,24 @@ impl SimWorld {
                     completed: true,
                 }
             }
+            DebugQuestCommand::FailObjective { quest, objective } => {
+                QuestCommand::SetObjectiveFailed {
+                    quest: self.debug_quest(quest)?,
+                    objective: *objective,
+                    failed: true,
+                }
+            }
+            DebugQuestCommand::CompleteQuest(quest) => {
+                QuestCommand::CompleteQuest(self.debug_quest(quest)?)
+            }
+            DebugQuestCommand::FailQuest(quest) => {
+                QuestCommand::FailQuest(self.debug_quest(quest)?)
+            }
+            DebugQuestCommand::SetActive(quest) => QuestCommand::SetActive {
+                quest: self.debug_quest(quest)?,
+                active: true,
+            },
+            DebugQuestCommand::Wait(_) => return Err(DebugCommandError::WaitWithoutRunner),
             DebugQuestCommand::StoryEvent(typed) => return self.raise_typed_story_event(typed),
             DebugQuestCommand::Dump(path) => return self.write_quest_dump(path),
         };
@@ -643,5 +712,60 @@ mod tests {
                 objective: -1
             }]
         );
+    }
+
+    #[test]
+    fn the_quest_end_commands_and_setactive_parse_with_their_arguments() {
+        assert_eq!(
+            ok("failobjective MQ102 3; completequest MQ102; failquest MQ102; setactive MQ102"),
+            [
+                DebugQuestCommand::FailObjective {
+                    quest: "MQ102".into(),
+                    objective: 3
+                },
+                DebugQuestCommand::CompleteQuest("MQ102".into()),
+                DebugQuestCommand::FailQuest("MQ102".into()),
+                DebugQuestCommand::SetActive("MQ102".into()),
+            ]
+        );
+        assert_eq!(
+            parse_debug_script("failquest").remove(0),
+            Err(DebugCommandError::MissingArgument {
+                command: "failquest",
+                expected: "<quest>"
+            })
+        );
+    }
+
+    #[test]
+    fn a_wait_takes_whole_and_fractional_seconds() {
+        assert_eq!(
+            ok("wait 3; WAIT 0.5; wait 0"),
+            [
+                DebugQuestCommand::Wait(Duration::from_secs(3)),
+                DebugQuestCommand::Wait(Duration::from_millis(500)),
+                DebugQuestCommand::Wait(Duration::ZERO),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_wait_without_a_usable_number_of_seconds_is_refused() {
+        let error = |script: &str| parse_debug_script(script).remove(0).unwrap_err();
+
+        assert_eq!(
+            error("wait"),
+            DebugCommandError::MissingArgument {
+                command: "wait",
+                expected: "<seconds>"
+            }
+        );
+        for bad in ["soon", "-1", "NaN", "inf", "1 2"] {
+            assert_eq!(
+                error(&format!("wait {bad}")),
+                DebugCommandError::BadWait(bad.into()),
+                "{bad}"
+            );
+        }
     }
 }

@@ -9,7 +9,7 @@ use crate::sim::quests::errors::{
     AliasError, GlobalError, InstanceGlobalError, ObjectiveError, OwnerLookupError, QuestError,
     ResetError, ResetOutcome, ResolveError, StageError, StartError, StartOutcome,
 };
-use crate::sim::quests::events::{QuestEvent, QuestNotice};
+use crate::sim::quests::events::{ObjectiveFlags, QuestEvent, QuestNotice};
 use crate::sim::quests::facts::RefTypes;
 use crate::sim::quests::keys::{AliasKind, LocationKey, RefKey, RefScriptType, ScriptObject};
 use crate::sim::quests::test_support::*;
@@ -369,4 +369,123 @@ fn a_quest_command_runs_the_operation_and_a_refused_one_changes_nothing() {
         .filter(|record| matches!(record.event, QuestEvent::StageSet { stage: 10, .. }))
         .count();
     assert_eq!(stage_sets, 1);
+}
+
+fn started_sim() -> SimWorld {
+    let mut sim = sim();
+    sim.quest_start(&qk(Q1), &scripts()).unwrap();
+    drop(sim.drain_quest_notices());
+    sim
+}
+
+#[test]
+fn the_debug_commands_give_the_notices_the_script_calls_give() {
+    let mut sim = started_sim();
+
+    sim.run_quest_debug_script("showobjective NativeQuest 1; failobjective NativeQuest 1");
+    let objective_notices = sim.drain_quest_notices();
+    sim.run_quest_debug_script("failquest NativeQuest; failquest NativeQuest");
+    let fail_notices = sim.drain_quest_notices();
+    sim.run_quest_debug_script(&format!("completequest {Q1}; completequest {Q1}"));
+    let complete_notices = sim.drain_quest_notices();
+
+    let failed = ObjectiveFlags {
+        displayed: true,
+        completed: false,
+        failed: true,
+    };
+    assert!(matches!(
+        objective_notices.last(),
+        Some(QuestNotice::ObjectiveChanged { objective: 1, state, .. }) if *state == failed
+    ));
+    assert_eq!(fail_notices, [QuestNotice::Failed { quest: qk(Q1) }]);
+    assert_eq!(complete_notices, [QuestNotice::Completed { quest: qk(Q1) }]);
+}
+
+#[test]
+fn setactive_marks_the_quest_active() {
+    let mut sim = started_sim();
+    assert_eq!(sim.quest_is_active(&qk(Q1)), Ok(false));
+
+    sim.run_quest_debug_script("setactive NativeQuest");
+
+    assert_eq!(sim.quest_is_active(&qk(Q1)), Ok(true));
+}
+
+#[test]
+fn a_wait_is_refused_outside_the_timed_runner_and_the_commands_around_it_still_run() {
+    let mut sim = started_sim();
+
+    assert_eq!(
+        sim.run_quest_debug(&crate::sim::DebugQuestCommand::Wait(
+            std::time::Duration::ZERO
+        )),
+        Err(crate::sim::DebugCommandError::WaitWithoutRunner)
+    );
+    sim.run_quest_debug_script("setactive NativeQuest; wait 1; completequest NativeQuest");
+
+    assert_eq!(sim.quest_is_active(&qk(Q1)), Ok(true));
+    assert_eq!(sim.quest_is_completed(&qk(Q1)), Ok(true));
+}
+
+fn produce_a_frame_of_notices(sim: &mut SimWorld) {
+    sim.quest_start(&qk(Q1), &scripts()).unwrap();
+    sim.quest_set_objective_displayed(&qk(Q1), 1, true, false)
+        .unwrap();
+    sim.quest_set_current_stage_id(&qk(Q1), 10, &scripts())
+        .unwrap();
+    sim.quest_complete_quest(&qk(Q1), &scripts()).unwrap();
+}
+
+/// The notice outlet drains once a frame and hands the same slice to each consumer, so what
+/// matters here is that a drain returns every notice once, in production order.
+#[test]
+fn a_drain_returns_every_notice_of_a_frame_once_in_production_order() {
+    let mut sim = sim();
+    produce_a_frame_of_notices(&mut sim);
+
+    let drained = sim.drain_quest_notices();
+
+    let kinds: Vec<&str> = drained
+        .iter()
+        .map(|notice| match notice {
+            QuestNotice::Started { .. } => "started",
+            QuestNotice::ObjectiveChanged { .. } => "objective",
+            QuestNotice::LogUpdated { .. } => "log",
+            QuestNotice::Completed { .. } => "completed",
+            QuestNotice::Failed { .. } => "failed",
+        })
+        .collect();
+    assert_eq!(kinds, ["started", "objective", "log", "completed"]);
+    assert_eq!(sim.drain_quest_notices(), []);
+}
+
+#[test]
+fn notices_stay_queued_across_any_number_of_sim_steps_until_the_next_drain() {
+    let mut sim = sim();
+    produce_a_frame_of_notices(&mut sim);
+    let clock_frame = crate::sim::ClockFrame {
+        in_game: true,
+        world_dt: 0.016,
+    };
+
+    for _ in 0..120 {
+        sim.advance_world_clock(clock_frame);
+    }
+    sim.run_quest_debug_script("setactive NativeQuest");
+
+    assert_eq!(sim.drain_quest_notices().len(), 4);
+}
+
+#[test]
+fn consumers_that_read_one_drained_slice_see_the_same_notices() {
+    let mut sim = sim();
+    produce_a_frame_of_notices(&mut sim);
+    let drained = sim.drain_quest_notices();
+    let read = |notices: &[QuestNotice]| notices.to_vec();
+
+    let (first, second) = (read(&drained), read(&drained));
+
+    assert_eq!(first, second);
+    assert_eq!(first, drained);
 }
