@@ -16,6 +16,7 @@ use kira::{AudioManager, Decibels, PlaySoundError, PlaybackRate};
 
 use super::backend::AudioBackend;
 use super::error::AudioError;
+use super::events::{AudioEvent, AudioEventRecorder, DescriptorId, EventKind};
 use super::loop_plan::{LoopAction, LoopTarget, plan_loops};
 use super::music_output::{fade_tween, open_stream};
 use super::sound_resolve::LayerPlay;
@@ -88,6 +89,7 @@ impl Stream {
 }
 
 struct PlayingLoop {
+    descriptor: DescriptorId,
     stream: Stream,
     /// The gain the loop was last given; a change of it is a tween towards the new gain.
     gain_db: f32,
@@ -103,6 +105,7 @@ pub struct WeatherOutput {
     finishing: Vec<Stream>,
     /// The files that failed; they are left out from then on.
     failed: HashSet<String>,
+    events: AudioEventRecorder,
 }
 
 impl WeatherOutput {
@@ -118,7 +121,12 @@ impl WeatherOutput {
             loops: BTreeMap::new(),
             finishing: Vec::new(),
             failed: HashSet::new(),
+            events: AudioEventRecorder::default(),
         })
+    }
+
+    pub fn set_events(&mut self, events: AudioEventRecorder) {
+        self.events = events;
     }
 
     /// Brings the playing loops to the wanted ones, as `plan_loops` plans it: new loops stream in
@@ -138,10 +146,11 @@ impl WeatherOutput {
         for action in plan_loops(&active, &wanted) {
             match action {
                 LoopAction::Start {
+                    descriptor,
                     file_key,
                     gain_db,
                     playback_rate,
-                } => self.start(file_key, gain_db, playback_rate),
+                } => self.start(descriptor, file_key, gain_db, playback_rate),
                 LoopAction::SetGain { file_key, gain_db } => self.set_gain(&file_key, gain_db),
                 LoopAction::Stop { file_key } => self.stop(&file_key),
             }
@@ -155,7 +164,11 @@ impl WeatherOutput {
                 continue;
             }
             match self.play(&layer.file_key, |path| thunder_data(path, layer)) {
-                Ok(stream) => self.finishing.push(stream),
+                Ok(stream) => {
+                    self.events
+                        .record_with(|| AudioEvent::of_layer(EventKind::Play, layer));
+                    self.finishing.push(stream);
+                }
                 Err(failure) => self.fail(&layer.file_key, &failure),
             }
         }
@@ -190,10 +203,30 @@ impl WeatherOutput {
         }
     }
 
-    fn start(&mut self, file_key: String, gain_db: f32, playback_rate: f64) {
+    fn start(
+        &mut self,
+        descriptor: DescriptorId,
+        file_key: String,
+        gain_db: f32,
+        playback_rate: f64,
+    ) {
         match self.play(&file_key, |path| loop_data(path, gain_db, playback_rate)) {
             Ok(stream) => {
-                self.loops.insert(file_key, PlayingLoop { stream, gain_db });
+                self.events.record_with(|| {
+                    AudioEvent::new(EventKind::LoopStart)
+                        .with_descriptor(&descriptor)
+                        .with_file(&file_key)
+                        .with_gain(gain_db)
+                        .with_rate(playback_rate)
+                });
+                self.loops.insert(
+                    file_key,
+                    PlayingLoop {
+                        descriptor,
+                        stream,
+                        gain_db,
+                    },
+                );
             }
             Err(failure) => self.fail(&file_key, &failure),
         }
@@ -206,12 +239,25 @@ impl WeatherOutput {
                 .handle
                 .set_volume(Decibels(gain_db), fade_tween(LOOP_FADE));
             playing.gain_db = gain_db;
+            self.events.record_with(|| {
+                AudioEvent::new(EventKind::Volume)
+                    .with_descriptor(&playing.descriptor)
+                    .with_file(file_key)
+                    .with_gain(gain_db)
+                    .with_fade(LOOP_FADE)
+            });
         }
     }
 
     fn stop(&mut self, file_key: &str) {
         if let Some(mut playing) = self.loops.remove(file_key) {
             playing.stream.handle.stop(fade_tween(LOOP_FADE));
+            self.events.record_with(|| {
+                AudioEvent::new(EventKind::Stop)
+                    .with_descriptor(&playing.descriptor)
+                    .with_file(file_key)
+                    .with_fade(LOOP_FADE)
+            });
             self.finishing.push(playing.stream);
         }
     }
@@ -240,6 +286,11 @@ impl WeatherOutput {
 
     /// Leaves the file out from now on and says why, the first time.
     fn fail(&mut self, file_key: &str, failure: &SoundFailure) {
+        self.events.record_with(|| {
+            AudioEvent::new(EventKind::Fail)
+                .with_file(file_key)
+                .with_reason(failure)
+        });
         if self.failed.insert(file_key.to_string()) {
             tracing::error!(
                 target: LOG_TARGET,
@@ -287,9 +338,9 @@ mod tests {
     use super::*;
     use crate::audio::sound_mix::LayerMix;
     use crate::audio::test_support::{
-        HALF_SECOND_SAMPLES, PeakReader, SAMPLE_RATE, SharedBuffer, mock_manager_settings,
-        peak_when_heard, render_manager, render_manager_paced, sine_flac, wait_until,
-        write_audio_file,
+        HALF_SECOND_SAMPLES, PeakReader, RecordedEvents, SAMPLE_RATE, SharedBuffer, memory_sink,
+        mock_manager_settings, peak_when_heard, render_manager, render_manager_paced, sine_flac,
+        wait_until, write_audio_file,
     };
 
     const WIND: &str = "sound/fx/amb/wind.flac";
@@ -347,8 +398,13 @@ mod tests {
         root
     }
 
+    fn descriptor(file_key: &str) -> DescriptorId {
+        DescriptorId::new(file_key, None)
+    }
+
     fn layer(file_key: &str, gain_db: f32, playback_rate: f64) -> LayerPlay {
         LayerPlay {
+            descriptor: descriptor(file_key),
             file_key: file_key.to_string(),
             mix: LayerMix {
                 playback_rate,
@@ -389,12 +445,20 @@ mod tests {
             let targets: Vec<LoopTarget> = targets
                 .iter()
                 .map(|&(file_key, gain_db)| LoopTarget {
+                    descriptor: descriptor(file_key),
                     file_key: file_key.to_string(),
                     gain_db,
                     playback_rate: AS_IS,
                 })
                 .collect();
             self.output.follow(&targets);
+        }
+
+        fn record_events(&mut self) -> RecordedEvents {
+            let (sink, recorded) = memory_sink();
+            self.output
+                .set_events(AudioEventRecorder::new(Box::new(sink)).unwrap());
+            recorded
         }
 
         fn render(&mut self, duration: Duration) {
@@ -443,6 +507,7 @@ mod tests {
             self.output.loops.insert(
                 file_key.to_string(),
                 PlayingLoop {
+                    descriptor: descriptor(file_key),
                     stream,
                     gain_db: LOUDEST,
                 },
@@ -606,6 +671,7 @@ mod tests {
     fn a_loop_plays_at_the_pitch_it_starts_with() {
         let mut rig = Rig::new();
         let at_rate = |file_key: &str, playback_rate: f64| LoopTarget {
+            descriptor: descriptor(file_key),
             file_key: file_key.to_string(),
             gain_db: LOUDEST,
             playback_rate,
@@ -820,5 +886,57 @@ mod tests {
         let logged = log.drain();
         assert_eq!(reports(&logged).len(), 1, "{logged}");
         assert!(logged.contains("cannot be played"), "{logged}");
+    }
+
+    #[test]
+    fn loops_and_thunder_are_recorded_from_start_to_stop() {
+        let mut rig = Rig::new();
+        let recorded = rig.record_events();
+
+        rig.follow(&[(WIND, -6.0)]);
+        rig.follow(&[(WIND, -12.0)]);
+        rig.follow(&[]);
+        rig.output.play_thunder(&[layer(BOOM, -3.0, 1.5)]);
+
+        let events = recorded.events();
+        let kinds: Vec<_> = events.iter().map(|event| event.kind).collect();
+        assert_eq!(
+            kinds,
+            [
+                EventKind::LoopStart,
+                EventKind::Volume,
+                EventKind::Stop,
+                EventKind::Play
+            ]
+        );
+        assert_eq!(events[0].file_key.as_deref(), Some(WIND));
+        assert_eq!(events[0].descriptor_form_key.as_deref(), Some(WIND));
+        assert_eq!(events[0].gain_db, Some(-6.0));
+        assert_eq!(events[0].playback_rate, Some(AS_IS));
+        assert_eq!(events[1].gain_db, Some(-12.0));
+        assert_eq!(events[2].fade_s, Some(LOOP_FADE.as_secs_f64()));
+        assert_eq!(events[3].file_key.as_deref(), Some(BOOM));
+        assert_eq!(events[3].playback_rate, Some(1.5));
+    }
+
+    #[test]
+    fn a_loop_that_cannot_be_opened_is_recorded_as_a_failure() {
+        let mut rig = Rig::new();
+        let recorded = rig.record_events();
+
+        rig.follow(&[(ABSENT, LOUDEST)]);
+
+        let events = recorded.events();
+        assert_eq!(recorded.kinds(), [EventKind::Fail]);
+        assert_eq!(events[0].file_key.as_deref(), Some(ABSENT));
+        assert!(
+            events[0]
+                .reason
+                .as_deref()
+                .unwrap()
+                .contains("cannot be opened"),
+            "{:?}",
+            events[0].reason
+        );
     }
 }

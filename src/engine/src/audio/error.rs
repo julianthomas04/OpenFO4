@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use kira::sound::FromFileError;
 use kira::{PlaySoundError, ResourceLimitReached};
 
+use super::events::EventSinkError;
 use super::footsteps::FootstepError;
 use super::one_shots::OneShotSoundError;
 use super::world_music::WorldMusicError;
@@ -64,4 +65,6 @@ pub enum AudioError {
     Footsteps(#[from] FootstepError),
     #[error(transparent)]
     OneShotSounds(#[from] OneShotSoundError),
+    #[error(transparent)]
+    EventLog(#[from] EventSinkError),
 }

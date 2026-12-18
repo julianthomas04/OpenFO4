@@ -13,6 +13,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+use super::events::DescriptorId;
 use super::sound_mix::{LayerMix, MixError, SourcePlacement, is_looping};
 use crate::assets::db::sound_catalog::{
     COMPOUND_DESCRIPTOR, STANDARD_DESCRIPTOR_TYPE, SoundCatalog, SoundDescriptor, SoundOutputModel,
@@ -24,6 +25,8 @@ use crate::random::RandomSource;
 /// One sound to start: the file below the audio folder and how it plays.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LayerPlay {
+    /// The standard descriptor the layer was resolved from.
+    pub descriptor: DescriptorId,
     pub file_key: String,
     pub mix: LayerMix,
 }
@@ -125,7 +128,11 @@ pub fn resolve_loop(
     };
     let mix = LayerMix::steady(descriptor, model, &sounds.categories)
         .map_err(|source| mix_error(descriptor, source))?;
-    Ok(Some(LayerPlay { file_key, mix }))
+    Ok(Some(LayerPlay {
+        descriptor: DescriptorId::of(descriptor),
+        file_key,
+        mix,
+    }))
 }
 
 /// Draw order: the file, then the pitch variance, then the volume variance. `None` when every
@@ -162,7 +169,11 @@ pub fn one_shot_layer_placed(
     };
     let mix = LayerMix::draw_placed(descriptor, model, &sounds.categories, placement, rng)
         .map_err(|source| mix_error(descriptor, source))?;
-    Ok(Some(LayerPlay { file_key, mix }))
+    Ok(Some(LayerPlay {
+        descriptor: DescriptorId::of(descriptor),
+        file_key,
+        mix,
+    }))
 }
 
 #[derive(Debug, thiserror::Error, PartialEq)]

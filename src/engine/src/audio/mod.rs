@@ -7,6 +7,7 @@ mod backend_errors;
 mod decibels;
 mod decoded_files;
 mod error;
+pub mod events;
 mod file_probe;
 pub mod footsteps;
 pub mod item_sounds;
@@ -29,6 +30,8 @@ pub mod world_music;
 pub mod world_music_loader;
 mod world_playback;
 
+#[cfg(test)]
+mod event_tests;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
 #[cfg(test)]

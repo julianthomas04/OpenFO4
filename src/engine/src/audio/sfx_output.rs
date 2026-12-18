@@ -8,6 +8,7 @@ use kira::{AudioManager, Decibels, PlaybackRate};
 use super::backend::AudioBackend;
 use super::decoded_files::DecodedFiles;
 use super::error::AudioError;
+use super::events::{AudioEvent, AudioEventRecorder, EventKind};
 use super::sound_resolve::LayerPlay;
 
 /// How one effect is played.
@@ -20,6 +21,7 @@ pub struct EffectSettings {
 pub struct SfxOutput {
     track: TrackHandle,
     files: DecodedFiles,
+    events: AudioEventRecorder,
 }
 
 impl SfxOutput {
@@ -32,7 +34,12 @@ impl SfxOutput {
                 .add_sub_track(TrackBuilder::new())
                 .map_err(AudioError::SfxTrack)?,
             files: DecodedFiles::new(audio_dir),
+            events: AudioEventRecorder::default(),
         })
+    }
+
+    pub fn set_events(&mut self, events: AudioEventRecorder) {
+        self.events = events;
     }
 
     /// Starts the file below the audio folder; it plays to its end without a handle. The first
@@ -53,15 +60,21 @@ impl SfxOutput {
             })
     }
 
-    /// Plays one resolved layer at its own pitch and level.
+    /// Plays one resolved layer at its own pitch and level, and records that it played or why it
+    /// did not.
     pub fn play_layer(&mut self, layer: &LayerPlay) -> Result<(), AudioError> {
-        self.play(
+        let result = self.play(
             &layer.file_key,
             EffectSettings {
                 playback_rate: layer.mix.playback_rate,
                 gain_db: layer.mix.gain_db,
             },
-        )
+        );
+        self.events.record_with(|| match &result {
+            Ok(()) => AudioEvent::of_layer(EventKind::Play, layer),
+            Err(error) => AudioEvent::of_layer(EventKind::Fail, layer).with_reason(error),
+        });
+        result
     }
 
     #[cfg(test)]

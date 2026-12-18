@@ -3,6 +3,7 @@
 
 mod audio_files;
 pub mod catalog;
+mod events;
 mod flac;
 pub mod footsteps;
 pub mod item_sounds;
@@ -12,6 +13,7 @@ mod mock_audio;
 pub mod weather;
 
 pub use audio_files::write_audio_file;
+pub use events::{MemorySink, RecordedEvents, memory_sink};
 pub use flac::{sine_flac, undecodable_flac};
 pub use log_capture::SharedBuffer;
 pub use meter::{PeakMeterBuilder, PeakReader, peak_meter};

@@ -8,6 +8,7 @@ use super::animation_sounds::AnimationSounds;
 use super::backend::AudioBackend;
 use super::backend_errors::BackendErrorReporter;
 use super::error::AudioError;
+use super::events::{AudioEventRecorder, AudioEventSink};
 use super::footsteps::Footsteps;
 use super::item_sounds::{ItemSoundKind, ItemSounds};
 use super::music::{MusicCommand, MusicDirector};
@@ -77,6 +78,7 @@ pub struct AudioSystem<B: AudioBackend = DefaultBackend> {
     /// The time the frames have added up to; plan timers run on it.
     clock: Duration,
     backend_errors: BackendErrorReporter,
+    events: AudioEventRecorder,
 }
 
 impl AudioSystem {
@@ -110,7 +112,7 @@ impl<B: AudioBackend> AudioSystem<B> {
         }
         let mut manager = AudioManager::new(manager_settings)
             .map_err(|error| AudioError::Device(B::describe_setup_error(&error)))?;
-        let output = MusicOutput::new(&mut manager)?;
+        let output = MusicOutput::new(&mut manager, audio_dir.clone())?;
         let sfx = SfxOutput::new(&mut manager, audio_dir.clone())?;
         let weather_output = WeatherOutput::new(&mut manager, audio_dir.clone())?;
         Ok(Self {
@@ -132,7 +134,18 @@ impl<B: AudioBackend> AudioSystem<B> {
             menu_path,
             clock: Duration::ZERO,
             backend_errors: BackendErrorReporter::default(),
+            events: AudioEventRecorder::default(),
         })
+    }
+
+    /// Records what the audio plays to sink from now on; the audio clock counts from now.
+    pub fn set_event_sink(&mut self, sink: Box<dyn AudioEventSink>) -> Result<(), AudioError> {
+        let events = AudioEventRecorder::new(sink)?;
+        self.output.set_events(events.clone());
+        self.sfx.set_events(events.clone());
+        self.weather_output.set_events(events.clone());
+        self.events = events;
+        Ok(())
     }
 
     /// Lets the world music play from `Phase::Revealing` on.
@@ -246,6 +259,7 @@ impl<B: AudioBackend> AudioSystem<B> {
     pub fn sync(&mut self, frame: impl Into<AudioFrame>) -> Result<(), AudioError> {
         let frame = frame.into();
         self.clock += frame.dt;
+        self.events.advance(self.clock);
         self.phase = frame.phase;
         self.report_backend_errors();
         self.check_music_streams()?;
@@ -350,7 +364,7 @@ impl<B: AudioBackend> AudioSystem<B> {
     fn fade_out_menu(&mut self) {
         let fade = self.settings.fade;
         if let Some(menu) = &mut self.menu {
-            menu.stop(fade);
+            self.output.stop(menu, fade);
         }
     }
 

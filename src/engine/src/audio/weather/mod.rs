@@ -139,6 +139,7 @@ impl WeatherAudio {
         {
             if let Some(play) = self.loop_play(&descriptor)? {
                 targets.push(LoopTarget {
+                    descriptor: play.descriptor,
                     file_key: play.file_key,
                     gain_db: play.mix.gain_db + amplitude_to_db(level),
                     playback_rate: play.mix.playback_rate,
