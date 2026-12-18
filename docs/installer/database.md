@@ -69,6 +69,15 @@ Entries of an interior cell, which has no grid, carry (32767, 32767) in `grid_x`
 trap-kind references, which have no `placed_objects` row. Its job reads only the placed references, so reloading it leaves
 `cells` alone.
 
+`placed_primitives` holds the `XPRM` primitive of each placed reference the cell load keeps: its shape (`type`: 0 none, 1 box, 2 sphere,
+3 plane, 4 line, 5 ellipsoid), bounds, display colour and the unknown float behind the colour. The plugin reader library doubles the
+bounds it reads, so the stored bounds are a box's full edge length and a sphere's diameter, and the engine halves them. Its job reads
+only the placed references, so reloading it leaves `cells` alone.
+
+`npcs.template` is the NPC's `TPLT` template and `npcs.template_flags` its raw template-use word, which says which of the 13 template
+slots the NPC inherits. `npc_template_actors` holds the actor each slot names, one row per slot whose `TPTA` entry is set; slot `n` is
+flag bit `1 << n`. `npcs.keywords` is a JSON array of the NPC's keyword form keys in record order, NULL when it has none. The three are
+filled by the `NPC_` job.
 These LCTN subrecords are not read, so their data is not in the database. Each has an actor-cell (`AC..`) and a location-cell
 (`LC..`) form, and the encounter cell also a reference-cell (`RC..`) form; the names are the ones Mutagen gives them:
 
