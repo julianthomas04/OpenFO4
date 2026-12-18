@@ -12,7 +12,9 @@ use tracing::{debug, error, info, warn};
 use super::row_pose::{PoseSource, RowPose};
 use super::skeleton_overlay::PosedSkeleton;
 use crate::anim::behavior::VariableError;
-use crate::anim::object_graph::{EventReply, IgnoredEvent, ObjectGraph, ObjectGraphs};
+use crate::anim::object_graph::{
+    EventReply, GraphUnavailable, IgnoredEvent, ObjectGraph, ObjectGraphs,
+};
 use crate::anim::{
     ActiveSet, AnimPlayer, AnimationRig, ClipCursors, Cycle, FiredMarker, PoseError, SampleError,
     Trs, local_to_model, sample,
@@ -93,6 +95,14 @@ pub enum ActivationError {
         "{0}: its behavior graph owns its animation; neither an activation nor a clip played by name moves it"
     )]
     OwnedByGraph(String),
+    #[error(
+        "{reference}: its behavior graph {graph} is unavailable ({reason}); neither an activation nor a clip played by name moves it"
+    )]
+    GraphUnavailable {
+        reference: String,
+        graph: String,
+        reason: String,
+    },
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -142,6 +152,17 @@ pub struct MarkerReached {
     pub name: String,
 }
 
+/// What moves an object.
+enum Animator {
+    /// Its clips: by activation, by name, or its looping sequence.
+    Clips,
+    /// The behavior graph of an object on the allow-list.
+    Graph(Box<ObjectGraph>),
+    /// The allow-listed graph `project`, which cannot run for the `reason`: nothing moves the
+    /// object.
+    GraphUnavailable { project: String, reason: String },
+}
+
 pub struct AnimatedObjectState {
     refr: String,
     model: Arc<AnimationRig>,
@@ -167,8 +188,7 @@ pub struct AnimatedObjectState {
     /// marker once per played animation, also when the motion is reversed and passes it again.
     /// A looping clip passes its markers every cycle and tells about each pass.
     reported: Vec<usize>,
-    /// The behavior graph that owns the object's animation, for an object on the allow-list.
-    graph: Option<ObjectGraph>,
+    animator: Animator,
 }
 
 impl AnimatedObjectState {
@@ -191,36 +211,88 @@ impl AnimatedObjectState {
             activated: false,
             cause: None,
             reported: Vec::new(),
-            graph: None,
+            animator: Animator::Clips,
         }
     }
 
-    /// Hands the object's animation to `graph`: one tick by zero seconds puts the start state's
-    /// first pose on the model. What that tick raised is dropped, as the object was not asked to
-    /// do anything. False (the object keeps its clips) when the graph cannot pose the model.
-    fn engage(&mut self, mut graph: ObjectGraph) -> bool {
-        let posed = graph
-            .tick(0.0)
-            .map_err(TickError::from)
-            .and_then(|()| self.copy_graph_pose(&graph));
-        if let Err(error) = posed {
-            error!(
-                "anim: {} keeps its clips, its graph {} cannot start: {error}",
-                self.refr,
-                graph.graph_name()
-            );
-            return false;
+    /// Hands the object's animation to the graph of `project`, or, when it is unavailable or
+    /// cannot pose the model, to nothing: the object then refuses its clips too. One tick by zero
+    /// seconds puts the start state's first pose on the model; what that tick raised is dropped,
+    /// as the object was not asked to do anything. True once the graph runs.
+    fn engage(&mut self, project: &str, graph: Result<ObjectGraph, GraphUnavailable>) -> bool {
+        let started = graph
+            .map_err(|unavailable| unavailable.to_string())
+            .and_then(|mut graph| {
+                graph
+                    .tick(0.0)
+                    .map_err(TickError::from)
+                    .and_then(|()| self.copy_graph_pose(&graph))
+                    .map(|()| graph)
+                    .map_err(|error| format!("it cannot start: {error}"))
+            });
+        match started {
+            Ok(mut graph) => {
+                let dropped = graph.take_stream();
+                debug!(
+                    "anim: {} runs graph {} in {}; {} start events not forwarded",
+                    self.refr,
+                    graph.graph_name(),
+                    graph.state_path(),
+                    dropped.len()
+                );
+                self.animator = Animator::Graph(Box::new(graph));
+                true
+            }
+            Err(reason) => {
+                error!(
+                    "anim: {} runs no graph, its graph {project} is unavailable: {reason}; nothing moves it",
+                    self.refr
+                );
+                self.animator = Animator::GraphUnavailable {
+                    project: project.to_owned(),
+                    reason,
+                };
+                false
+            }
         }
-        let dropped = graph.take_stream();
-        debug!(
-            "anim: {} runs graph {} in {}; {} start events not forwarded",
-            self.refr,
-            graph.graph_name(),
-            graph.state_path(),
-            dropped.len()
-        );
-        self.graph = Some(graph);
-        true
+    }
+
+    /// The running graph, taken out so that the state can be changed beside it; hand it back with
+    /// [`Self::restore_graph`].
+    fn take_graph(&mut self) -> Option<Box<ObjectGraph>> {
+        match std::mem::replace(&mut self.animator, Animator::Clips) {
+            Animator::Graph(graph) => Some(graph),
+            other => {
+                self.animator = other;
+                None
+            }
+        }
+    }
+
+    fn restore_graph(&mut self, graph: Box<ObjectGraph>) {
+        self.animator = Animator::Graph(graph);
+    }
+
+    fn running_graph(&self) -> Option<&ObjectGraph> {
+        match &self.animator {
+            Animator::Graph(graph) => Some(graph),
+            Animator::Clips | Animator::GraphUnavailable { .. } => None,
+        }
+    }
+
+    /// Refuses a clip on an object whose graph owns its animation, or whose graph cannot run.
+    fn refuse_unless_clips(&self) -> Result<(), ActivationError> {
+        match &self.animator {
+            Animator::Clips => Ok(()),
+            Animator::Graph(_) => Err(ActivationError::OwnedByGraph(self.refr.clone())),
+            Animator::GraphUnavailable { project, reason } => {
+                Err(ActivationError::GraphUnavailable {
+                    reference: self.refr.clone(),
+                    graph: project.clone(),
+                    reason: reason.clone(),
+                })
+            }
+        }
     }
 
     /// Copies the graph's pose over the local pose and refreshes the model pose.
@@ -247,7 +319,7 @@ impl AnimatedObjectState {
         dt: f32,
         markers: &mut Vec<MarkerReached>,
     ) -> Result<bool, TickError> {
-        let Some(mut graph) = self.graph.take() else {
+        let Some(mut graph) = self.take_graph() else {
             return Ok(true);
         };
         let result = graph
@@ -259,7 +331,7 @@ impl AnimatedObjectState {
         }
         self.forward(&mut graph, markers);
         let settled = graph.is_settled();
-        self.graph = Some(graph);
+        self.restore_graph(graph);
         result.map(|()| settled)
     }
 
@@ -280,7 +352,7 @@ impl AnimatedObjectState {
         name: &str,
         markers: &mut Vec<MarkerReached>,
     ) -> Option<Result<EventReply, TickError>> {
-        let mut graph = self.graph.take()?;
+        let mut graph = self.take_graph()?;
         let reply = graph.send_event(name).map_err(TickError::from);
         let posed = match reply {
             Ok(EventReply::Accepted { time_left }) => {
@@ -296,7 +368,7 @@ impl AnimatedObjectState {
             _ => Ok(()),
         };
         self.forward(&mut graph, markers);
-        self.graph = Some(graph);
+        self.restore_graph(graph);
         Some(posed.and(reply))
     }
 
@@ -361,9 +433,7 @@ impl AnimatedObjectState {
     }
 
     fn start(&mut self, clip: usize, from_end: bool) -> Result<(), ActivationError> {
-        if self.graph.is_some() {
-            return Err(ActivationError::OwnedByGraph(self.refr.clone()));
-        }
+        self.refuse_unless_clips()?;
         let duration = self.model.asset.clips[clip].duration();
         let (time, speed) = if from_end {
             (duration, -1.0)
@@ -458,8 +528,10 @@ impl AnimatedObjectState {
         fired: &mut Vec<FiredMarker>,
         reached_markers: &mut Vec<MarkerReached>,
     ) -> Result<bool, TickError> {
-        if self.graph.is_some() {
-            return self.advance_graph(dt, reached_markers);
+        match self.animator {
+            Animator::Clips => {}
+            Animator::Graph(_) => return self.advance_graph(dt, reached_markers),
+            Animator::GraphUnavailable { .. } => return Ok(true),
         }
         let (Some(player), Some(cursors)) = (&mut self.player, &mut self.cursors) else {
             return Ok(true);
@@ -624,14 +696,18 @@ impl AnimatedObjects {
                     self.active.remove(entity);
                     self.released.push(entity);
                     self.drop_markers_of(entity);
-                    let graph = refr.graph_project.as_deref().and_then(|project| {
-                        self.graphs
-                            .engage(project, &refr.model_path, &refr.rig, &refr.form_key)
+                    let graph = refr.graph_project.clone().map(|project| {
+                        let graph = self.graphs.engage(
+                            &project,
+                            &refr.model_path,
+                            &refr.rig,
+                            &refr.form_key,
+                        );
+                        (project, graph)
                     });
                     let mut state = AnimatedObjectState::new(refr);
-                    let engaged = graph.is_some_and(|graph| state.engage(graph));
-                    let running = if engaged {
-                        true
+                    let running = if let Some((project, graph)) = graph {
+                        state.engage(&project, graph)
                     } else if let Some(&clip) = self.held.get(&entity) {
                         state.hold_end_of(clip);
                         true
@@ -735,6 +811,7 @@ impl AnimatedObjects {
             .states
             .get_mut(&entity)
             .ok_or(ActivationError::NotResident(entity))?;
+        state.refuse_unless_clips()?;
         let clips = &state.model.asset.clips;
         let clip = clips
             .iter()
@@ -785,11 +862,20 @@ impl AnimatedObjects {
     /// Sends the graph event `name` to the object's behavior graph, as a script's `PlayAnimation`
     /// does for an object that runs one. A graph never plays a clip by name instead: an event it
     /// does not take is [`GraphReply::Ignored`], reported with the object, graph, state and event.
-    /// [`GraphReply::NoGraph`] for an object without a graph and for one that is not resident.
+    /// [`GraphReply::NoGraph`] for an object without a graph and for one that is not resident;
+    /// [`GraphReply::Failed`] for one whose allow-listed graph is unavailable.
     pub fn send_event(&mut self, entity: EntityId, name: &str) -> GraphReply {
         let Some(state) = self.states.get_mut(&entity) else {
             return GraphReply::NoGraph;
         };
+        if let Animator::GraphUnavailable { project, reason } = &state.animator {
+            let failure = format!("its behavior graph {project} is unavailable: {reason}");
+            error!(
+                "anim: {} could not take the event '{name}': {failure}",
+                state.refr
+            );
+            return GraphReply::Failed(failure);
+        }
         let Some(reply) = state.send_graph_event(name, &mut self.markers) else {
             return GraphReply::NoGraph;
         };
@@ -802,7 +888,7 @@ impl AnimatedObjects {
                 warn!(
                     "anim: {} ignored the event '{name}': {reason} (graph {})",
                     state.refr,
-                    state.graph.as_ref().map_or("", ObjectGraph::graph_name),
+                    state.running_graph().map_or("", ObjectGraph::graph_name),
                 );
                 GraphReply::Ignored(reason)
             }
@@ -1843,6 +1929,7 @@ pub(crate) mod tests {
         use crate::anim::object_graph::test_support::{
             POD_MODEL_KEY, POD_PROJECT, pod_index, pod_rig, write_pod_unit,
         };
+        use crate::audio::test_support::SharedBuffer;
 
         pub(crate) const POD: &str = "pod";
 
@@ -2082,8 +2169,97 @@ pub(crate) mod tests {
                 .engage(POD_PROJECT, POD_MODEL_KEY, &pod_rig(), key)
                 .unwrap();
             graph.tick(0.0).unwrap();
-            objects.states.get_mut(&entity).unwrap().graph = Some(graph);
+            objects.states.get_mut(&entity).unwrap().animator = Animator::Graph(Box::new(graph));
             (root, objects)
+        }
+
+        /// Pod objects `keys` whose allow-listed graph has no converted unit; what was logged at
+        /// error level while they were placed.
+        pub(crate) fn pods_without_their_unit(keys: &[&str]) -> (AnimatedObjects, String) {
+            let root = tempfile::tempdir().unwrap();
+            let mut objects =
+                AnimatedObjects::with_graphs(ObjectGraphs::new(root.path().to_str().unwrap()));
+            let log = SharedBuffer::default();
+            let guard = log.capture("error");
+            objects.apply_events(
+                keys.iter()
+                    .map(|key| placed_pod(key, Some(POD_PROJECT.to_owned())))
+                    .collect(),
+            );
+            drop(guard);
+            (objects, log.drain())
+        }
+
+        #[test]
+        fn every_object_whose_graph_is_unavailable_logs_it_with_the_graph_and_the_reason() {
+            let (_, log) = pods_without_their_unit(&["one", "two"]);
+
+            for key in ["one", "two"] {
+                assert!(
+                    log.lines().any(|line| line.contains("ERROR")
+                        && line.contains(&format!("anim: {key} runs no graph"))
+                        && line.contains(POD_PROJECT)
+                        && line.contains("cannot be loaded")),
+                    "{key}: {log}"
+                );
+            }
+        }
+
+        #[test]
+        fn an_object_whose_graph_is_unavailable_refuses_clips_by_name_and_activation_naming_the_graph()
+         {
+            let (mut objects, _) = pods_without_their_unit(&[POD]);
+            let entity = refr_entity_id(POD);
+            let is_the_refusal = |error: &ActivationError| {
+                matches!(error, ActivationError::GraphUnavailable { reference, graph, reason }
+                    if reference == POD && graph == POD_PROJECT && reason.contains("cannot be loaded"))
+            };
+
+            let by_name = objects.play_named(entity, "Stage2Transition").unwrap_err();
+            let activation = objects.toggle(entity, None).unwrap_err();
+            tick_for(&mut objects, 30);
+
+            assert!(is_the_refusal(&by_name), "{by_name}");
+            assert!(is_the_refusal(&activation), "{activation}");
+            assert!(
+                (x_of(&objects, POD) - crate::anim::behavior::tests::REST_X).abs() < 1e-4,
+                "nothing moved it"
+            );
+            assert!(!objects.has_updates());
+            assert!(objects.held.is_empty());
+        }
+
+        #[test]
+        fn a_clip_cannot_be_started_on_an_object_whose_graph_is_unavailable() {
+            let (mut objects, _) = pods_without_their_unit(&[POD]);
+            let state = objects.states.get_mut(&refr_entity_id(POD)).unwrap();
+
+            assert!(matches!(
+                state.start(0, false),
+                Err(ActivationError::GraphUnavailable { .. })
+            ));
+        }
+
+        #[test]
+        fn an_event_for_an_object_whose_graph_is_unavailable_fails_with_the_reason() {
+            let (mut objects, _) = pods_without_their_unit(&[POD]);
+
+            let reply = objects.send_event(refr_entity_id(POD), "Stage2");
+
+            assert!(
+                matches!(&reply, GraphReply::Failed(reason)
+                    if reason.contains(POD_PROJECT) && reason.contains("cannot be loaded")),
+                "{reply:?}"
+            );
+        }
+
+        #[test]
+        fn an_object_without_a_graph_in_the_index_keeps_playing_clips_by_name() {
+            let (_root, mut objects) = pod_objects(&[]);
+
+            let played = objects.play_named(refr_entity_id(POD), "Stage2Transition");
+
+            assert!(played.is_ok(), "{played:?}");
         }
 
         #[test]

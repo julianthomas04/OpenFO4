@@ -9,6 +9,6 @@ mod running;
 #[cfg(test)]
 pub(crate) mod test_support;
 
-pub use graphs::{GraphLoadError, ObjectGraphs};
+pub use graphs::{GraphLoadError, GraphUnavailable, ObjectGraphs};
 pub use rig_clips::RigClips;
 pub use running::{EventReply, IgnoredEvent, ObjectGraph};
