@@ -1512,7 +1512,7 @@ fn column_group_present(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::assets::db::test_support::database_with;
+    use crate::assets::db::test_support::{database_with, open_database_with};
 
     #[test]
     fn the_installer_schema_has_the_placed_primitives_table() {
@@ -1534,9 +1534,9 @@ mod tests {
 
     #[test]
     fn a_placed_primitives_table_missing_a_column_the_engine_reads_is_an_error() {
-        let db = database_with("ALTER TABLE placed_primitives DROP COLUMN bounds_z;");
-
-        let error = DbSchema::detect(&db.conn).unwrap_err();
+        let error = open_database_with("ALTER TABLE placed_primitives DROP COLUMN bounds_z;")
+            .err()
+            .expect("a torn placed_primitives table must not open");
 
         assert!(format!("{error:#}").contains("bounds_z"), "{error:#}");
     }
