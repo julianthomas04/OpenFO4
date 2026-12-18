@@ -159,20 +159,26 @@ one fade.
 After the delay a flat colour ramps linearly over the duration, black or white
 when `abBlackFade` is false. A fade-out goes to full cover and a fade-in back to
 the picture. A call replaces the running fade and goes on from its cover. A
-fade-out holds its cover with `abStayFaded`; without it the cover clears when
-the ramp ends (ASSUMED, no caller of the first quests does it).
+fade-out holds its cover with `abStayFaded`; without it the cover holds for
+`FULL_COVER_HOLD_WITHOUT_STAY_SECONDS` and then cuts back to the picture, with
+no ramp.
 
-The cover is drawn over the world, the HUD and the Pip-Boy, and under the
-loading screen, the menus and the developer UI (`rendering/screen_fade_frame.rs`).
-A shot waits until no cover remains (`Blocker::ScreenFade`).
+The cover is drawn over the world and under the HUD, the loading screen, the
+menus and the developer UI (`rendering/screen_fade_frame.rs`). A black cover
+takes the HUD's opacity down with it, to nothing at full cover, and brings up
+the loading screen's busy glyph; a white cover leaves the HUD as it is
+(`Cover::hud_opacity`). The capture cannot tell whether the original ties the
+HUD to the fade or switches to a loading-style state: both give the same
+pixels. A shot waits until no cover remains (`Blocker::ScreenFade`).
 
-Two behaviours are not confirmed against the original. Each is one constant in
-`rendering/screen_fade.rs`:
+The rules below were measured on the original in the capture
+`20261218-2206-qp_fade` and live in `rendering/screen_fade.rs`:
 
-| Constant | Value | Meaning |
-|---|---|---|
-| `FADE_IN_ON_CLEAR_SCREEN_STARTS_FROM_FULL_COVER` | true (ASSUMED) | A fade-in asked of a clear screen cuts to full cover, holds through the delay and then rises. False makes such a call do nothing visible. |
-| `FADE_DRAWS_OVER_HUD` | true (ASSUMED) | The fade covers the HUD as well as the world. False draws it between the world and the HUD. |
+| Rule | Value |
+|---|---|
+| `FADE_IN_FROM_CLEAR_STARTS_COVERED` | true: a fade-in asked of a clear screen cuts to full cover (at +0.3 s), holds through the delay and then rises. |
+| `FULL_COVER_HOLD_WITHOUT_STAY_SECONDS` | 0.15 s: a fade-out without `abStayFaded` cuts back 0.1 to 0.2 s after full cover. |
+| `Cover::hud_opacity` | Black: 1 minus the cover. White: 1. The compass shows at 61 % at about 50 % black cover, is gone at full black and is at full brightness over full white. |
 
 ## Weather
 
@@ -188,6 +194,9 @@ not pick from is logged and ignored.
   released. The weather cycle has no hold, so the weather is forced once, the
   next roll may change it, and the call is logged once. `Weather.ReleaseOverride`
   is not bound.
+- The fades take longer than the original's and start earlier. Measured in
+  `20261218-2206-qp_fade`, a 3 s fade takes 2.4 to 2.9 s, a 2 s fade 1.8 to
+  1.9 s, and a fade without a delay starts about 0.4 s after the call.
 - The exit of Vault 111 also runs two image-space effects, `VaultExitImod`
   (04290B, 27 s) and `BlackHalfSecond` (054797). `VaultExitImod` is black until
   1.5 s and clear by 6 s, blurs the picture until about 23 s and over-exposes it
