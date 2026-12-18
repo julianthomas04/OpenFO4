@@ -19,6 +19,13 @@ use super::scheduler::{Fatal, Frame, LatentToken, RunContext, Stack, StackState,
 use super::types::TypeRef;
 use super::value::{self, ArrayRef, ObjectValue, StructRef, Value};
 
+/// Whether every native call is logged (see `Machine::trace_native_call`): the environment switch
+/// `OPENFO4_PAPYRUS_TRACE_CALLS`, read once.
+fn call_trace_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| crate::utils::env_flag("OPENFO4_PAPYRUS_TRACE_CALLS", false))
+}
+
 /// The documented size limit of arrays created by scripts.
 const MAX_SCRIPT_ARRAY_LENGTH: usize = 128;
 
@@ -688,6 +695,40 @@ impl Machine {
         Ok(Step::Continue)
     }
 
+    /// Logs a native call with the script function making it and the form its script is on: at
+    /// debug level, and at warn level, naming the native, when it is unbound. Only with
+    /// `OPENFO4_PAPYRUS_TRACE_CALLS`; the lines carry the log's own timestamp.
+    fn trace_native_call(&self, stack: &Stack, native: &FunctionDef, bound: bool) {
+        let (caller, host) = stack.frames.last().map_or_else(
+            || (String::from("?"), String::from("?")),
+            |frame| {
+                let host = match &frame.self_value {
+                    Value::Object(object) => self.world.forms.get(object.form).identity.key.clone(),
+                    _ => String::from("-"),
+                };
+                (
+                    format!("{}.{}", frame.function.script, frame.function.name),
+                    host,
+                )
+            },
+        );
+        if bound {
+            tracing::debug!(
+                target: super::LOG_TARGET,
+                "call {caller} on {host} -> native {}.{}",
+                native.script,
+                native.name
+            );
+        } else {
+            tracing::warn!(
+                target: super::LOG_TARGET,
+                "call {caller} on {host} -> UNBOUND native {}.{}",
+                native.script,
+                native.name
+            );
+        }
+    }
+
     fn call_native(
         &mut self,
         stack: &mut Stack,
@@ -697,7 +738,11 @@ impl Machine {
         context: &mut RunContext<'_>,
     ) -> StepResult {
         let function = &callee.function;
-        let Some(native) = self.natives.get(&function.script, &function.name) else {
+        let native = self.natives.get(&function.script, &function.name);
+        if call_trace_enabled() {
+            self.trace_native_call(stack, function, native.is_some());
+        }
+        let Some(native) = native else {
             self.record_unbound(&function.script, &function.name);
             self.write(stack, dest, function.return_type.default_value())?;
             return Ok(Step::Continue);
