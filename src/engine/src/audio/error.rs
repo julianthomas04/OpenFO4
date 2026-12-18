@@ -6,6 +6,7 @@ use kira::{PlaySoundError, ResourceLimitReached};
 use super::events::EventSinkError;
 use super::footsteps::FootstepError;
 use super::one_shots::OneShotSoundError;
+use super::wav_tap::WavTapError;
 use super::world_music::WorldMusicError;
 use crate::assets::layout::AudioKeyError;
 
@@ -67,4 +68,6 @@ pub enum AudioError {
     OneShotSounds(#[from] OneShotSoundError),
     #[error(transparent)]
     EventLog(#[from] EventSinkError),
+    #[error(transparent)]
+    MixRecording(#[from] WavTapError),
 }

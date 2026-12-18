@@ -2,6 +2,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use kira::sound::PlaybackState;
+use kira::track::MainTrackBuilder;
 use kira::{AudioManager, AudioManagerSettings, DefaultBackend};
 
 use super::animation_sounds::AnimationSounds;
@@ -19,6 +20,7 @@ use super::one_shots::{OneShotSoundError, OneShotSounds};
 use super::place::PlaceSnapshot;
 use super::settings::MenuMusicSettings;
 use super::sfx_output::SfxOutput;
+use super::wav_tap::{self, WavTapHandle};
 use super::weather::{WeatherAudio, WeatherAudioInput, WeatherPlay, report_disabled};
 use super::weather_output::WeatherOutput;
 use super::world_music::WorldMusic;
@@ -81,6 +83,8 @@ pub struct AudioSystem<B: AudioBackend = DefaultBackend> {
     clock: Duration,
     backend_errors: BackendErrorReporter,
     events: AudioEventRecorder,
+    /// Declared last: the recording ends when the audio is dropped, after the output has stopped.
+    mix_recording: Option<WavTapHandle>,
 }
 
 impl AudioSystem {
@@ -97,7 +101,17 @@ impl AudioSystem {
             .as_deref()
             .map(JsonlSink::create)
             .transpose()?;
-        let mut audio = match Self::new(AudioManagerSettings::default(), asset_root, settings) {
+        let mut manager_settings = AudioManagerSettings::default();
+        let mix_recording = diagnostics
+            .mix_wav
+            .as_deref()
+            .map(wav_tap::create)
+            .transpose()?
+            .map(|(tap, recording)| {
+                manager_settings.main_track_builder = MainTrackBuilder::new().with_effect(tap);
+                recording
+            });
+        let mut audio = match Self::new(manager_settings, asset_root, settings) {
             Err(AudioError::Device(cause)) => {
                 tracing::error!("audio is disabled, cannot open the audio device: {cause}");
                 return Ok(None);
@@ -107,6 +121,7 @@ impl AudioSystem {
         if let Some(sink) = event_sink {
             audio.set_event_sink(Box::new(sink))?;
         }
+        audio.mix_recording = mix_recording;
         Ok(Some(audio))
     }
 }
@@ -147,6 +162,7 @@ impl<B: AudioBackend> AudioSystem<B> {
             clock: Duration::ZERO,
             backend_errors: BackendErrorReporter::default(),
             events: AudioEventRecorder::default(),
+            mix_recording: None,
         })
     }
 

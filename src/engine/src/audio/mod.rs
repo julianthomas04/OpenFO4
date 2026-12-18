@@ -26,6 +26,7 @@ mod sfx_output;
 pub mod sound_mix;
 pub mod sound_resolve;
 mod system;
+pub mod wav_tap;
 pub mod weather;
 mod weather_output;
 pub mod world_music;

@@ -6,4 +6,7 @@ use std::path::PathBuf;
 pub struct AudioDiagnostics {
     /// The file the audio events are written to as JSON lines (see `audio::event_log`).
     pub event_log: Option<PathBuf>,
+    /// The 32-bit float WAV file the mix of everything that plays is written to (see
+    /// `audio::wav_tap`).
+    pub mix_wav: Option<PathBuf>,
 }
