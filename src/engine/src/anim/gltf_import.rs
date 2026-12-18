@@ -462,15 +462,22 @@ fn import_clip(
         .fold(0.0_f32, f32::max);
     let duration = extras.stop.map_or(latest_key, |stop| stop - start);
 
+    // A key one float step above `stop` is the stop time as the source's decimal rounded it. Its
+    // offset from `start` can be several steps of the duration, so it is snapped here, in source
+    // time, where both values are known.
+    let marker_time = |t: f32| match extras.stop {
+        Some(stop) if t > stop && t <= stop.next_up() => duration,
+        _ => t - start,
+    };
     let markers = extras
         .text_keys
         .into_iter()
         .map(|k| Marker {
-            time: k.t - start,
+            time: marker_time(k.t),
             text: k.key,
         })
         .chain(extras.annotations.into_iter().map(|a| Marker {
-            time: a.t - start,
+            time: marker_time(a.t),
             text: a.text,
         }))
         .collect();
@@ -754,6 +761,43 @@ mod tests {
         let times = clip.tracks()[0].translation.as_ref().unwrap().times();
         assert_eq!(times, &[0.0, 1.0]);
         assert_eq!(clip.duration(), 0.5);
+    }
+
+    #[test]
+    fn a_text_key_one_float_step_past_stop_lands_on_the_end_whatever_the_start() {
+        let stop = 10.0_f32 + 4.8333;
+        let past = stop.next_up();
+        for start in [0.0_f32, 10.0] {
+            let extras = format!(
+                r#"{{"start":{start},"stop":{stop},"text_keys":[{{"t":{past},"key":"end"}}],"annotations":[{{"t":{past},"text":"note"}}]}}"#
+            );
+            let list = [linear_translation_clip("c", &extras)];
+
+            let asset = import(TWO_NODES, &animations(&list)).unwrap();
+
+            let clip = &asset.clips[0];
+            assert_eq!(clip.duration(), stop - start);
+            assert!(
+                clip.markers().iter().all(|m| m.time == clip.duration()),
+                "start {start}: {:?} vs {}",
+                clip.markers(),
+                clip.duration()
+            );
+        }
+    }
+
+    #[test]
+    fn a_text_key_two_float_steps_past_stop_stays_past_the_end() {
+        let stop = 10.0_f32 + 4.8333;
+        let past = stop.next_up().next_up();
+        let extras =
+            format!(r#"{{"start":10.0,"stop":{stop},"text_keys":[{{"t":{past},"key":"late"}}]}}"#);
+        let list = [linear_translation_clip("c", &extras)];
+
+        let asset = import(TWO_NODES, &animations(&list)).unwrap();
+
+        let clip = &asset.clips[0];
+        assert!(clip.markers()[0].time > clip.duration());
     }
 
     #[test]
