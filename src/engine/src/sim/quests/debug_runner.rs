@@ -22,6 +22,16 @@ impl DebugFrame {
     fn counts(self) -> bool {
         self.world_shown && !self.paused
     }
+
+    /// The seconds the frame adds to the game time and to a `wait`: none for a frame that does
+    /// not count or a frame time that is not a positive number.
+    fn counted_seconds(self) -> f64 {
+        if self.counts() && self.dt.is_finite() && self.dt > 0.0 {
+            f64::from(self.dt)
+        } else {
+            0.0
+        }
+    }
 }
 
 /// When the commands before the first `wait` run.
@@ -91,9 +101,7 @@ impl DebugQuestRunner {
     }
 
     pub fn tick(&mut self, target: &mut impl DebugCommandTarget, frame: DebugFrame) {
-        if frame.counts() {
-            self.game_seconds += f64::from(frame.dt);
-        }
+        self.game_seconds += frame.counted_seconds();
         self.advance_wait(frame);
         while self.wait_left.is_none() && gate_open(self.after_wait, self.leading, frame) {
             let Some(step) = self.steps.pop_front() else {
@@ -120,11 +128,7 @@ impl DebugQuestRunner {
         let Some(left) = self.wait_left else {
             return;
         };
-        let left = if frame.counts() {
-            left - f64::from(frame.dt)
-        } else {
-            left
-        };
+        let left = left - frame.counted_seconds();
         self.wait_left = (left > 0.0).then_some(left);
     }
 
@@ -293,5 +297,21 @@ mod tests {
         runner.tick(&mut recorder, SHOWN);
 
         assert!(runner.is_finished());
+    }
+
+    #[test]
+    fn a_wait_does_not_end_on_a_frame_time_that_is_not_a_positive_number() {
+        for dt in [f32::NAN, -10.0, f32::INFINITY, f32::NEG_INFINITY] {
+            let mut runner = DebugQuestRunner::new("wait 5; start A");
+            let mut recorder = Recorder::default();
+            let odd = DebugFrame { dt, ..SHOWN };
+
+            runner.tick(&mut recorder, SHOWN);
+            runner.tick(&mut recorder, odd);
+            runner.tick(&mut recorder, odd);
+
+            assert_eq!(recorder.ran, [], "dt {dt}");
+            assert!(!runner.is_finished(), "dt {dt}");
+        }
     }
 }
