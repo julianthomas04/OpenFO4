@@ -116,6 +116,8 @@ trigger volume; the volumes of model shapes are unaffected.
   would.
 - `SetDisabledControls` carries the player controls scripts have switched off
   (see [Player controls](#player-controls)).
+- `FadeScreen` starts the screen fade (see [Screen fade](#screen-fade)).
+- `ForceWeather` sets the sky weather (see [Weather](#weather)).
 
 ## Player controls
 
@@ -145,6 +147,53 @@ The machine reports the combined set once per change as
 The layer keeps the state of the other controls (Fighting, VATS, Favorites,
 CamSwitch, FastTravel, ZKey) and answers queries about it, but the engine has
 no input to take away for them.
+
+## Screen fade
+
+`Game.FadeOutGame(abFadingOut, abBlackFade, afSecsBeforeFade, afFadeDuration,
+abStayFaded)` becomes `ScriptEffect::FadeScreen`. The call does not make the
+script wait: `rendering/screen_fade.rs` times the delay and the fade on script
+time, the world seconds `Utility.Wait` counts in, and every script shares the
+one fade.
+
+After the delay a flat colour ramps linearly over the duration, black or white
+when `abBlackFade` is false. A fade-out goes to full cover and a fade-in back to
+the picture. A call replaces the running fade and goes on from its cover. A
+fade-out holds its cover with `abStayFaded`; without it the cover clears when
+the ramp ends (ASSUMED, no caller of the first quests does it).
+
+The cover is drawn over the world, the HUD and the Pip-Boy, and under the
+loading screen, the menus and the developer UI (`rendering/screen_fade_frame.rs`).
+A shot waits until no cover remains (`Blocker::ScreenFade`).
+
+Two behaviours are not confirmed against the original. Each is one constant in
+`rendering/screen_fade.rs`:
+
+| Constant | Value | Meaning |
+|---|---|---|
+| `FADE_IN_ON_CLEAR_SCREEN_STARTS_FROM_FULL_COVER` | true (ASSUMED) | A fade-in asked of a clear screen cuts to full cover, holds through the delay and then rises. False makes such a call do nothing visible. |
+| `FADE_DRAWS_OVER_HUD` | true (ASSUMED) | The fade covers the HUD as well as the world. False draws it between the world and the HUD. |
+
+## Weather
+
+`Weather.ForceActive(abOverride)` becomes `ScriptEffect::ForceWeather`. The link
+looks the weather's form key up in the climate's `WeatherLibrary`
+(`rendering/weather/force.rs`) and applies `WeatherEdit::Force`, which settles
+the weather at once and ends a running transition. A weather the climate does
+not pick from is logged and ignored.
+
+## Known differences from the original
+
+- `Weather.ForceActive(abOverride = true)` keeps the weather until it is
+  released. The weather cycle has no hold, so the weather is forced once, the
+  next roll may change it, and the call is logged once. `Weather.ReleaseOverride`
+  is not bound.
+- The exit of Vault 111 also runs two image-space effects, `VaultExitImod`
+  (04290B, 27 s) and `BlackHalfSecond` (054797). `VaultExitImod` is black until
+  1.5 s and clear by 6 s, blurs the picture until about 23 s and over-exposes it
+  until about 27 s. They are not applied, because `ImageSpaceModifier.Apply` is not bound, so the engine shows
+  only the fade of `vaultExitCommonWealthSCRIPT`: black for its 2 s delay and
+  clear after a further 0.5 s.
 
 ## Developer tools
 
