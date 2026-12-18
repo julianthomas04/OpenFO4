@@ -131,6 +131,29 @@ namespace InstallerTests
             Assert.Equal(0, reloaded.ExecuteScalar<long>("SELECT COUNT(*) FROM placed_objects WHERE base_object <> 'untouched by the reload'"));
         }
 
+        // The installer reads one plugin, but a reload may read another that overrides the same references: the later read wins.
+        [Fact]
+        public async Task ReloadingFromALaterPlugin_ReplacesThePrimitiveOfTheSameRef()
+        {
+            string earlier = PluginWithOneBox(Box(120f, 80f, 40f)).Write(_directory.Path);
+            using (await LoadAsync(earlier)) { }
+            string later = PluginWithOneBox(Box(10f, 20f, 30f)).Write(_directory.Path);
+
+            await new ESMLoader(_dbPath) { Memory = MemoryBudget.Unlimited() }.ReloadTablesAsync(later, TableReloadPlan.Create(["placed_primitives"]), TestContext.Current.CancellationToken);
+
+            using var reloaded = Open();
+            var rows = reloaded.Query<(double X, double Y, double Z)>("SELECT bounds_x, bounds_y, bounds_z FROM placed_primitives").ToList();
+            Assert.Equal([(10.0, 20.0, 30.0)], rows);
+        }
+
+        static TinyPlugin PluginWithOneBox(PlacedPrimitive primitive)
+        {
+            var plugin = new TinyPlugin();
+            plugin.AddWorldspace("VolumeWorld");
+            plugin.AddStatic("VolumeBase", "volume.nif");
+            plugin.PlaceInExterior("BoxRef", "VolumeBase", placed => placed.Primitive = primitive);
+            return plugin;
+        }
         // The bytes of the plugin's only XPRM subrecord: signature, 2-byte size, then the three bound floats.
         static float[] RawXprmBounds(string esmPath)
         {
