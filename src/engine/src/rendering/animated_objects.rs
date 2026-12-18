@@ -397,9 +397,6 @@ impl AnimatedObjectState {
     }
 
     fn toggle(&mut self, cause: Option<String>) -> Result<(), ActivationError> {
-        if self.graph.is_some() {
-            return Err(ActivationError::OwnedByGraph(self.refr.clone()));
-        }
         let in_motion = self.is_in_motion();
         if let (Some(player), true) = (self.player.as_mut(), in_motion) {
             let reversed = -player.speed();
