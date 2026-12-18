@@ -166,11 +166,16 @@ impl LidsOnFrameTime {
     }
 
     /// Tells the sim which placed container the aim rests on, `None` for none, and closes the lid
-    /// of the container whose quick-loot list that took away.
+    /// of the container whose quick-loot list that took away, unless the transfer screen shows
+    /// that container: the screen owns its lid and closes it with itself.
     pub fn follow_aim(&mut self, sim: &mut SimWorld, aimed: Option<AimedContainer>) {
-        if let Some(left) = sim.set_aimed_container(aimed) {
-            self.schedule_target_lost(&left);
+        let Some(left) = sim.set_aimed_container(aimed) else {
+            return;
+        };
+        if sim.container_menu_ref() == Some(left.as_str()) {
+            return;
         }
+        self.schedule_target_lost(&left);
     }
 
     /// Queues the lid of the container `ref_key`, whose quick-loot list the aim just lost, to
@@ -801,6 +806,25 @@ mod tests {
             on_frame_time.release_due(0.002, &mut lids);
 
             assert!(heads_for(&mut lids, false));
+        }
+
+        #[test]
+        fn losing_the_list_while_the_screen_shows_the_container_leaves_its_lid_to_the_screen() {
+            let (mut sim, mut lids, mut on_frame_time) = partly_looted_open_bin();
+            let mut screen = ScreenFeedback::default();
+            open(
+                &mut ScreenWorld {
+                    sim: &mut sim,
+                    lids: &mut lids,
+                },
+                &mut screen,
+            );
+            on_frame_time.follow_screen(&screen);
+
+            aim(&mut sim, &mut on_frame_time, false);
+            release_after(&mut on_frame_time, &mut lids, 1.0);
+
+            assert!(heads_for(&mut lids, true), "open while the screen shows it");
         }
 
         #[test]
