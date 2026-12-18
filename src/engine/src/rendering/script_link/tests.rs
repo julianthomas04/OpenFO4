@@ -2646,6 +2646,145 @@ fn real_install_the_player_walking_across_the_tripwire_sets_it_off() {
     assert!(link.world.is_destroyed(TRIPWIRE));
 }
 
+/// The trigger references of the first quest, MQ102 "Out of Time", with the cell each stands in
+/// (`placed_objects`): `defaultrefontriggerenter` at stages 0, 3, 20, 55 (four), 60 and 70, and
+/// the `vaultExitCommonWealthSCRIPT` volume that sets stage 10.
+const MQ102_TRIGGERS: [(&str, &str); 10] = [
+    ("01ED87:Fallout4.esm", VAULT_111_CRYO),
+    ("01EE87:Fallout4.esm", VAULT_111_CRYO),
+    ("051877:Fallout4.esm", "00DD41:Fallout4.esm"),
+    ("06F0F0:Fallout4.esm", "00DD3F:Fallout4.esm"),
+    ("01D2C0:Fallout4.esm", "018AA2:Fallout4.esm"),
+    ("01D2C2:Fallout4.esm", "018AA2:Fallout4.esm"),
+    ("01D2C3:Fallout4.esm", "018AA2:Fallout4.esm"),
+    ("01D2C4:Fallout4.esm", "018AA2:Fallout4.esm"),
+    ("01D279:Fallout4.esm", "00DDDF:Fallout4.esm"),
+    ("01D315:Fallout4.esm", "017DF7:Fallout4.esm"),
+];
+
+/// The stage 0 trigger beside the player's pod in Vault 111.
+const POD_TRIGGER: &str = "01ED87:Fallout4.esm";
+
+/// A second stage 10 trigger of MQ102 (`defaultrefontriggerenter`) that the data places
+/// initially disabled, with the cell it stands in.
+const DISABLED_STAGE_10_TRIGGER: (&str, &str) = ("01D15D:Fallout4.esm", "00DD41:Fallout4.esm");
+
+/// Where the player stands, free, after leaving the pod: game units, soles. Measured in vanilla,
+/// job `20261217-1744-bg_q13v2_makestate` (642.24, -411.20, -59.61).
+const FREE_AFTER_POD_GAME: [f32; 3] = [642.24, -411.20, -59.61];
+
+/// The player's capsule standing with its soles at `feet` (engine space).
+fn player_standing_at(feet: glam::Vec3) -> crate::rendering::trigger_volumes::PlayerCapsule {
+    crate::rendering::trigger_volumes::PlayerCapsule::new(&crate::sim::PlayerCapsuleSpec {
+        center: feet + glam::Vec3::Y * crate::sim::CENTER_ABOVE_FEET,
+        half_cylinder: 3.8,
+        radius: 2.5,
+    })
+}
+
+fn volumes_of<'a>(
+    cell: &'a CellScripts,
+    key: &'a str,
+) -> impl Iterator<Item = &'a crate::rendering::trigger_volumes::TriggerVolume> {
+    cell.triggers.iter().filter(move |volume| volume.key == key)
+}
+
+fn entered_key(crossings: &[crate::rendering::trigger_volumes::Crossing], key: &str) -> bool {
+    crossings
+        .iter()
+        .any(|crossing| crossing.entered && crossing.key == key)
+}
+
+#[test]
+#[ignore = "needs a converted installation with assets/scripts (OPENFO4_INSTALL_DIR)"]
+fn real_install_every_mq102_trigger_has_a_volume_and_starts_enabled() {
+    let installed = InstalledCells::open();
+    for (reference, cell_key) in MQ102_TRIGGERS {
+        let cell = installed.interior(cell_key);
+
+        let placement = cell
+            .placements
+            .iter()
+            .find(|placement| placement.key == reference)
+            .unwrap_or_else(|| panic!("{reference} is not placed in {cell_key}"));
+
+        assert!(
+            volumes_of(&cell, reference).next().is_some(),
+            "{reference} in {cell_key} has no trigger volume"
+        );
+        assert!(
+            placement.initially_enabled,
+            "{reference} in {cell_key} starts disabled, so its volume is dead until a script enables it"
+        );
+    }
+}
+
+#[test]
+#[ignore = "needs a converted installation with assets/scripts (OPENFO4_INSTALL_DIR)"]
+fn real_install_the_initially_disabled_trigger_is_not_entered_while_disabled() {
+    use crate::rendering::trigger_volumes::TriggerOccupancy;
+    let (reference, cell_key) = DISABLED_STAGE_10_TRIGGER;
+    let installed = InstalledCells::open();
+    let cell = installed.interior(cell_key);
+    let mut link = installed.link();
+    load(&mut link, &cell);
+    run_until_idle(&mut link);
+    let volume = volumes_of(&cell, reference)
+        .next()
+        .unwrap_or_else(|| panic!("{reference} has no trigger volume"));
+    let (mins, maxs) = volume.bounds();
+    let middle = (mins + maxs) / 2.0;
+    let player = player_standing_at(glam::Vec3::new(middle.x, mins.y, middle.z));
+    let mut occupancy = TriggerOccupancy::default();
+    occupancy.add(&cell.triggers);
+    assert!(link.world.is_inert(reference), "{reference} is not inert");
+
+    let while_disabled = occupancy.detect(&player, |key| !link.world.is_inert(key));
+    let if_it_were_enabled = occupancy.detect(&player, |_| true);
+
+    assert!(
+        !entered_key(&while_disabled, reference),
+        "the disabled {reference} was entered: {while_disabled:?}"
+    );
+    assert!(
+        entered_key(&if_it_were_enabled, reference),
+        "the player is not inside the volume of {reference}, so this test proves nothing: {if_it_were_enabled:?}"
+    );
+}
+
+/// The soles stand below the stage 0 trigger's box, so a point test would miss it; the capsule
+/// reaches into it, which is what the game's character controller does too.
+#[test]
+#[ignore = "needs a converted installation with assets/scripts (OPENFO4_INSTALL_DIR)"]
+fn real_install_the_player_free_after_the_pod_is_inside_the_stage_0_trigger() {
+    use crate::bethesda_space::position_to_engine;
+    use crate::rendering::trigger_volumes::TriggerOccupancy;
+    let installed = InstalledCells::open();
+    let cell = installed.interior(VAULT_111_CRYO);
+    let [x, y, z] = FREE_AFTER_POD_GAME;
+    let feet = position_to_engine(x, y, z);
+    let volume = volumes_of(&cell, POD_TRIGGER)
+        .next()
+        .unwrap_or_else(|| panic!("{POD_TRIGGER} has no trigger volume"));
+    let (mins, maxs) = volume.bounds();
+    println!("{POD_TRIGGER} box {mins} to {maxs}, soles at {feet}");
+    let mut occupancy = TriggerOccupancy::default();
+    occupancy.add(&cell.triggers);
+
+    let crossings = occupancy.detect(&player_standing_at(feet), |_| true);
+
+    assert!(
+        mins.y > feet.y,
+        "the soles are no longer below the box (box bottom {}, soles {}); the capsule test is not what decides this any more",
+        mins.y,
+        feet.y
+    );
+    assert!(
+        entered_key(&crossings, POD_TRIGGER),
+        "the player free after the pod does not touch {POD_TRIGGER}: {crossings:?}"
+    );
+}
+
 /// The 5 x 5 exterior cells with the most scripted trigger volumes of the install (centred on
 /// Commonwealth (5, -3), by a count over the database): the player walks from volume to volume,
 /// entering and leaving one each few frames. Prints the cost.
