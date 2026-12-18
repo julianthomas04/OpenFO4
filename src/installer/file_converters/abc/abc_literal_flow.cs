@@ -66,6 +66,8 @@ namespace AssetConverter.Abc
         private const string VectorLiteral = "new Vector()()";
         private const int MaxDescriptionLength = 1000;
         private const int MaxVisitsPerBlock = 64;
+        private const int MaxValueDepth = 6;
+        private const int WidenAfterVisits = 24;
         private const int MaxArms = 8;
         private const int MaxArmPath = 16;
 
@@ -85,6 +87,7 @@ namespace AssetConverter.Abc
                 AbcSiteValueKind kind = AbcSiteValueKind.Unknown, FlowValue? content = null, ImmutableList<Arm>? arms = null, bool armsLost = false)
             {
                 Content = content;
+                Depth = 1 + new[] { content?.Depth ?? 0, (parts ?? []).Select(p => p.Value.Depth).DefaultIfEmpty(0).Max(), (arms ?? []).Select(a => a.Value.Depth).DefaultIfEmpty(0).Max() }.Max();
                 Arms = arms;
                 ArmsLost = armsLost;
                 Kind = kind;
@@ -137,7 +140,14 @@ namespace AssetConverter.Abc
             /// <summary>Set when the paths that met are too many or run in a loop to list.</summary>
             public bool ArmsLost { get; }
 
+            /// <summary>How deeply values nest in this one (register contents, array elements, merged arms); a loop that nests a value in itself would never settle.</summary>
+            public int Depth { get; }
+
             public bool IsPure => Literal is not null;
+
+            /// <summary>The value with what it is lost (its description, constant, parts, contents and arms), keeping the constants and statics that may reach it.</summary>
+            public FlowValue Widened() =>
+                new(Origins, true, Unknown, null, false, null, null, Statics, null, null, AbcSiteValueKind.Unknown, null, null, true);
 
             public static FlowValue Register(string description, AbcSiteValueKind kind, FlowValue content) =>
                 new(ImmutableSortedSet<int>.Empty, true, description, null, false, null, kind: kind, content: content);
@@ -566,6 +576,8 @@ namespace AssetConverter.Abc
                     {
                         Block next = blocks[successor];
                         ImmutableList<FlowValue> entry = Join(blocks, successor);
+                        if (next.Entry is not null && next.Visits > WidenAfterVisits)
+                            entry = [.. entry.Select((value, slot) => slot < next.Entry.Count && value.Equals(next.Entry[slot]) ? value : value.Widened())];
                         if (next.Entry is null || !entry.SequenceEqual(next.Entry))
                         {
                             next.Entry = entry;
@@ -725,7 +737,7 @@ namespace AssetConverter.Abc
             private void WriteRegister(List<FlowValue> stack, int register, FlowValue value)
             {
                 Use(value, $"${register}=");
-                stack[register] = value;
+                stack[register] = value.Depth > MaxValueDepth ? value.Widened() : value;
             }
 
             private IEnumerable<FlowValue> EntryLocals() =>

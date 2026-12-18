@@ -491,6 +491,83 @@ namespace InstallerTests
             Assert.Equal("fixed", argument.Choices.Single(choice => choice.Value.Literal is not null).Value.Literal);
         }
 
+        private static AbcCode NestedLoops(AbcBuilder a, AbcCode c, int depth)
+        {
+            if (depth == 0)
+                return c;
+            int toTest = c.Jump();
+            int body = c.Offset;
+            c.Label();
+            Parameter(c);
+            int skip = c.IfFalse();
+            Text(a, $"level{depth}")(c).Op(0x63, 2);
+            c.Here(skip);
+            Parameter(c);
+            int ternary = c.IfFalse();
+            Text(a, $"t{depth}")(c);
+            int join = c.Jump();
+            c.Here(ternary);
+            Text(a, $"u{depth}")(c);
+            c.Here(join).Op(0x63, 3);
+            NestedLoops(a, c, depth - 1);
+            c.Here(toTest);
+            Parameter(c);
+            int back = c.IfTrue();
+            return c.HereAt(back, body);
+        }
+
+        [Fact]
+        public void CallSites_NestedLoopsAssigningRegistersAndTernaries_SettleInsteadOfThrowing()
+        {
+            var sites = Sites((a, c) => ExternalCall(a, NestedLoops(a, c, 5), x => x.GetLocal(2), x => x.GetLocal(3)));
+
+            var site = Assert.Single(sites);
+            Assert.All(site.Arguments, argument => Assert.Null(argument.Value.Literal));
+        }
+
+        /// <summary>A loop that stores the previous value of a register in another: the contents nest one level deeper on every turn.</summary>
+        [Fact]
+        public void CallSites_LoopCarryingARegisterIntoAnother_SettlesAndIsNotALiteral()
+        {
+            var site = Assert.Single(Sites((a, c) =>
+            {
+                Text(a, "start")(c).Op(0x63, 2);
+                int toTest = c.Jump();
+                int body = c.Offset;
+                c.Label();
+                c.GetLocal(2).Op(0x63, 3);
+                Parameter(c).Op(0x63, 2);
+                c.Here(toTest);
+                Parameter(c);
+                int back = c.IfTrue();
+                c.HereAt(back, body);
+                return ExternalCall(a, c, x => x.GetLocal(2), x => x.GetLocal(3));
+            }));
+
+            Assert.All(site.Arguments, argument => Assert.Null(argument.Value.Literal));
+        }
+
+        /// <summary>A loop that wraps a register in an array literal: the composite value nests one level deeper on every turn.</summary>
+        [Fact]
+        public void CallSites_LoopWrappingARegisterInAnArray_SettlesAndIsNotALiteral()
+        {
+            var site = Assert.Single(Sites((a, c) =>
+            {
+                Text(a, "start")(c).Op(0x63, 2);
+                int toTest = c.Jump();
+                int body = c.Offset;
+                c.Label();
+                c.GetLocal(2).PushByte(1).Op(0x56, 2).Op(0x63, 2);
+                c.Here(toTest);
+                Parameter(c);
+                int back = c.IfTrue();
+                c.HereAt(back, body);
+                return ExternalCall(a, c, x => x.GetLocal(2));
+            }));
+
+            Assert.Null(site.Arguments[0].Value.Literal);
+        }
+
         [Fact]
         public void CallSites_CallWithoutArguments_IsNotRecorded()
         {
