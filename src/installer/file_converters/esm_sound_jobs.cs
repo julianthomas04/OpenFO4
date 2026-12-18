@@ -45,7 +45,7 @@ namespace AssetConverter
             };
         }
 
-        private static int RawPercentByte(Percent percent) => (int)Math.Round(percent.Value * PercentByteScale);
+        public static int RawPercentByte(Percent percent) => (int)Math.Round(percent.Value * PercentByteScale);
     }
 
     internal sealed class SoundDescriptorProcessor : BaseRecordProcessor<ISoundDescriptorGetter>
@@ -109,26 +109,74 @@ namespace AssetConverter
         }
     }
 
+    /// <summary>The ATTN distance and curve columns of one SOPM; all NULL when the record has no ATTN.</summary>
+    internal sealed record SoundAttenuationRow(
+        double? FadeInStart, double? FadeInEnd, double? FadeOutStart, double? FadeOutEnd,
+        int? FadeInCurve1, int? FadeInCurve2, int? FadeInCurve3, int? FadeInCurve4,
+        int? FadeOutCurve1, int? FadeOutCurve2, int? FadeOutCurve3, int? FadeOutCurve4)
+    {
+        public static SoundAttenuationRow Map(IDynamicAttentuationValuesGetter? attenuation) => attenuation is null
+            ? new SoundAttenuationRow(null, null, null, null, null, null, null, null, null, null, null, null)
+            : new SoundAttenuationRow(
+                attenuation.FadeInDistanceStart, attenuation.FadeInDistanceEnd, attenuation.FadeOutDistanceStart, attenuation.FadeOutDistanceEnd,
+                attenuation.FadeInCurveValue1, attenuation.FadeInCurveValue2, attenuation.FadeInCurveValue3, attenuation.FadeInCurveValue4,
+                attenuation.FadeOutCurveValue1, attenuation.FadeOutCurveValue2, attenuation.FadeOutCurveValue3, attenuation.FadeOutCurveValue4);
+    }
+
     internal sealed class SoundOutputModelProcessor : BaseRecordProcessor<ISoundOutputModelGetter>
     {
         private const double CentidbPerDb = 100.0;
 
         protected override async Task ProcessSpecificRecordAsync(ISoundOutputModelGetter record, string formKey, SqliteConnection conn, SqliteTransaction transaction)
         {
+            var parameters = new DynamicParameters(SoundAttenuationRow.Map(record.DynamicAttentuation));
+            parameters.AddDynamicParams(new
+            {
+                FormKey = formKey,
+                EditorId = record.EditorID,
+                OutputType = (int?)record.Type,
+                StaticAttenuationDb = record.StaticAttenuation is { } staticAttenuation ? Math.Round(staticAttenuation * CentidbPerDb) / CentidbPerDb : (double?)null,
+                Flags = record.Data is { } data ? (int?)data.Flags : null,
+                ReverbSendPercent = record.Data is { } reverb ? SoundDescriptorMapper.RawPercentByte(reverb.ReverbSendPercent) : (int?)null,
+                EffectChain = LinkKey.Text(record.EffectChain),
+            });
             await conn.ExecuteAsync(
-                @"INSERT OR REPLACE INTO sound_output_models (form_key, editor_id, output_type, static_attenuation_db)
-                  VALUES (@FormKey, @EditorId, @OutputType, @StaticAttenuationDb)",
-                new
-                {
-                    FormKey = formKey,
-                    EditorId = record.EditorID,
-                    OutputType = (int?)record.Type,
-                    StaticAttenuationDb = record.StaticAttenuation is { } attenuation ? Math.Round(attenuation * CentidbPerDb) / CentidbPerDb : (double?)null,
-                }, transaction);
+                @"INSERT OR REPLACE INTO sound_output_models
+                    (form_key, editor_id, output_type, static_attenuation_db, flags, reverb_send_percent, effect_chain,
+                     fade_in_start, fade_in_end, fade_out_start, fade_out_end,
+                     fade_in_curve_1, fade_in_curve_2, fade_in_curve_3, fade_in_curve_4,
+                     fade_out_curve_1, fade_out_curve_2, fade_out_curve_3, fade_out_curve_4)
+                  VALUES (@FormKey, @EditorId, @OutputType, @StaticAttenuationDb, @Flags, @ReverbSendPercent, @EffectChain,
+                          @FadeInStart, @FadeInEnd, @FadeOutStart, @FadeOutEnd,
+                          @FadeInCurve1, @FadeInCurve2, @FadeInCurve3, @FadeInCurve4,
+                          @FadeOutCurve1, @FadeOutCurve2, @FadeOutCurve3, @FadeOutCurve4)",
+                parameters, transaction);
 
             var channels = SoundOutputChannelRows.Map(record.OutputChannels)
                 .Select(row => new { Model = formKey, Ord = row.Channel, row.Speaker, row.Percent }).ToList();
             await conn.ExecuteAsync("INSERT OR REPLACE INTO sound_output_channels (model, ord, speaker, percent) VALUES (@Model, @Ord, @Speaker, @Percent)", channels, transaction);
+        }
+    }
+
+    internal sealed class AudioCategorySnapshotProcessor : BaseRecordProcessor<IAudioCategorySnapshotGetter>
+    {
+        protected override async Task ProcessSpecificRecordAsync(IAudioCategorySnapshotGetter record, string formKey, SqliteConnection conn, SqliteTransaction transaction)
+        {
+            await conn.ExecuteAsync("INSERT OR REPLACE INTO audio_category_snapshots (form_key, editor_id, priority) VALUES (@FormKey, @EditorId, @Priority)",
+                new { FormKey = formKey, EditorId = record.EditorID, Priority = (int?)record.Priority }, transaction);
+
+            var multipliers = (record.Multipliers ?? []).Select((entry, ord) => new
+            {
+                Snapshot = formKey,
+                Ord = ord,
+                Category = entry.Category.IsNull
+                    ? throw new UnsupportedEsmDataException($"SCSN {formKey} ({record.EditorID}): multiplier {ord} has a null category.")
+                    : entry.Category.FormKey.ToString(),
+                entry.Multiplier,
+            }).ToList();
+            await conn.ExecuteAsync(
+                "INSERT OR REPLACE INTO audio_category_snapshot_multipliers (snapshot, ord, category, multiplier) VALUES (@Snapshot, @Ord, @Category, @Multiplier)",
+                multipliers, transaction);
         }
     }
 

@@ -163,6 +163,123 @@ namespace InstallerTests
             Assert.Equal(0L, percents.Single(row => row.Ord == 1 && row.Speaker == "R").Percent);
         }
 
+        static readonly string[] AttenuationColumns =
+        [
+            "fade_in_start", "fade_in_end", "fade_out_start", "fade_out_end",
+            "fade_in_curve_1", "fade_in_curve_2", "fade_in_curve_3", "fade_in_curve_4",
+            "fade_out_curve_1", "fade_out_curve_2", "fade_out_curve_3", "fade_out_curve_4",
+        ];
+
+        [Fact]
+        public async Task OutputModel_StoresAttenuationFlagsReverbSendAndEffectChain()
+        {
+            var plugin = new TinyPlugin();
+            var chain = plugin.AddAudioEffectChain("Chain", _ => { });
+            plugin.AddSoundOutputModel("Attenuated", model =>
+            {
+                model.Data = new SoundOutputData
+                {
+                    Flags = SoundOutputModel.Flag.AttenuatesWithDistance | SoundOutputModel.Flag.AppliesDoppler,
+                    ReverbSendPercent = new Percent(40 / PercentByte),
+                };
+                model.DynamicAttentuation = new DynamicAttentuationValues
+                {
+                    FadeInDistanceStart = 10f,
+                    FadeInDistanceEnd = 20.5f,
+                    FadeOutDistanceStart = 150f,
+                    FadeOutDistanceEnd = 1000f,
+                    FadeInCurveValue1 = 0,
+                    FadeInCurveValue2 = 50,
+                    FadeInCurveValue3 = 80,
+                    FadeInCurveValue4 = 95,
+                    FadeOutCurveValue1 = 75,
+                    FadeOutCurveValue2 = 40,
+                    FadeOutCurveValue3 = 20,
+                    FadeOutCurveValue4 = 0,
+                };
+                model.EffectChain = new FormLinkNullable<IAudioEffectChainGetter>(chain.FormKey);
+            });
+
+            using var connection = await LoadAsync(plugin);
+            var row = (IDictionary<string, object?>)connection.QuerySingle("SELECT * FROM sound_output_models WHERE form_key = @key", new { key = plugin["Attenuated"] });
+
+            Assert.Equal(5L, row["flags"]);
+            Assert.Equal(40L, row["reverb_send_percent"]);
+            Assert.Equal(plugin["Chain"], row["effect_chain"]);
+            Assert.Equal<object?[]>(
+                [10.0, 20.5, 150.0, 1000.0, 0L, 50L, 80L, 95L, 75L, 40L, 20L, 0L],
+                AttenuationColumns.Select(column => row[column]).ToArray());
+        }
+
+        [Fact]
+        public async Task OutputModel_WithoutAttenuationOrData_StoresNullNotZeros()
+        {
+            var plugin = new TinyPlugin();
+            plugin.AddSoundOutputModel("Bare", model => model.Type = SoundOutputModel.TypeEnum.DefinedSpeakerOutput);
+
+            using var connection = await LoadAsync(plugin);
+            var row = (IDictionary<string, object?>)connection.QuerySingle("SELECT * FROM sound_output_models WHERE form_key = @key", new { key = plugin["Bare"] });
+
+            Assert.All(AttenuationColumns.Concat(["flags", "reverb_send_percent", "effect_chain", "data"]), column => Assert.Null(row[column]));
+        }
+
+        [Fact]
+        public async Task CategorySnapshot_StoresThePriorityAndTheMultipliersInOrder()
+        {
+            var plugin = new TinyPlugin();
+            var music = plugin.AddSoundCategory("Music", _ => { });
+            var voice = plugin.AddSoundCategory("Voice", _ => { });
+            plugin.AddAudioCategorySnapshot("Quiet", snapshot =>
+            {
+                snapshot.Priority = 7;
+                snapshot.Multipliers.AddRange(
+                [
+                    new AudioCategoryMultiplier { Category = new FormLink<ISoundCategoryGetter>(voice.FormKey), Multiplier = 0.25f },
+                    new AudioCategoryMultiplier { Category = new FormLink<ISoundCategoryGetter>(music.FormKey), Multiplier = 1.5f },
+                ]);
+            });
+            plugin.AddAudioCategorySnapshot("Empty", snapshot => snapshot.Priority = 0);
+
+            using var connection = await LoadAsync(plugin);
+            var rows = connection.Query<(long Ord, string Category, double Multiplier)>("SELECT ord, category, multiplier FROM audio_category_snapshot_multipliers WHERE snapshot = @key ORDER BY ord", new { key = plugin["Quiet"] }).ToList();
+
+            Assert.Equal(7L, connection.ExecuteScalar<long>("SELECT priority FROM audio_category_snapshots WHERE form_key = @key", new { key = plugin["Quiet"] }));
+            Assert.Equal([(0L, plugin["Voice"], 0.25), (1L, plugin["Music"], 1.5)], rows);
+            Assert.Equal(0L, connection.ExecuteScalar<long>("SELECT priority FROM audio_category_snapshots WHERE form_key = @key", new { key = plugin["Empty"] }));
+            Assert.Equal(0L, connection.ExecuteScalar<long>("SELECT COUNT(*) FROM audio_category_snapshot_multipliers WHERE snapshot = @key", new { key = plugin["Empty"] }));
+        }
+
+        [Fact]
+        public async Task CategorySnapshot_WithANullCategoryLink_FailsTheImportNamingTheMultiplier()
+        {
+            var plugin = new TinyPlugin();
+            plugin.AddAudioCategorySnapshot("Broken", snapshot => snapshot.Multipliers.Add(
+                new AudioCategoryMultiplier { Category = new FormLink<ISoundCategoryGetter>(FormKey.Null), Multiplier = 1f }));
+
+            var error = await Assert.ThrowsAsync<UnsupportedEsmDataException>(() => LoadAsync(plugin));
+
+            Assert.Contains("multiplier 0 has a null category", error.Message);
+        }
+
+        [Fact]
+        public async Task SoundCategory_StoresMenuSliderAndFrequencyMultipliers()
+        {
+            var plugin = new TinyPlugin();
+            var slider = plugin.AddSoundCategory("Slider", _ => { });
+            plugin.AddSoundCategory("Linked", category =>
+            {
+                category.MenuSlider = new FormLinkNullable<ISoundCategoryGetter>(slider.FormKey);
+                category.MinFrequencyMultiplier = 0.5f;
+                category.SidechainTargetMultiplier = 0.75f;
+            });
+
+            using var connection = await LoadAsync(plugin);
+            var linked = connection.QuerySingle("SELECT menu_slider, min_frequency_multiplier, sidechain_target_multiplier FROM sound_categories WHERE form_key = @key", new { key = plugin["Linked"] });
+
+            Assert.Equal((plugin["Slider"], 0.5, 0.75), (linked.menu_slider, linked.min_frequency_multiplier, linked.sidechain_target_multiplier));
+            Assert.Null(connection.ExecuteScalar<string?>("SELECT menu_slider FROM sound_categories WHERE form_key = @key", new { key = plugin["Slider"] }));
+        }
+
         [Fact]
         public void FootstepSetGroups_ReadTheStoredArrayInReverseGroupOrder()
         {
