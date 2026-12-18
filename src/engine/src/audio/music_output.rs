@@ -221,7 +221,7 @@ impl MusicOutput {
     }
 }
 
-/// Records the stop of a sound once, with its fade; None for a sound that ended by itself.
+/// Records the stop of a sound once, with its fade; `None` for a sound that ended by itself.
 fn record_stop(events: &AudioEventRecorder, sound: &mut Playing, fade: Option<Duration>) {
     if std::mem::replace(&mut sound.stop_recorded, true) {
         return;
