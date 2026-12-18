@@ -150,9 +150,12 @@ pub struct QuickLootSnapshot<'a> {
 ///
 /// Measured in the original, job `20261214-1215-cl_quick`: a take on a closed drawer opens it and
 /// a take on an open one does not move it (so a take asks to open), and the take that empties the
-/// container closes it. Assumption, unmeasured: aiming away after an opening take, and a take that
-/// empties a closed container, move nothing. Unmeasured too: a take that leaves stacks, within
-/// about 0.3 s of the transfer screen closing, reverses the closing lid back to open.
+/// container closes it. Measured in job `20261218-1609-cl_lid_lookaway`: losing the list (a look
+/// away of 4.8 s or 0.385 s, or walking out of reach) closes a part-looted open drawer, a look that
+/// keeps the list (pitch down, 5.16 s) does not, and aiming alone never opens one. Differs, not
+/// built: there a take that empties a closed drawer opens it, holds 0.57 s and closes it; here it
+/// moves nothing. Unmeasured: a take that leaves stacks, within about 0.3 s of the transfer screen
+/// closing, reverses the closing lid back to open.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LidMotion {
     Open,
@@ -178,17 +181,26 @@ impl SimWorld {
     /// at another container selects its first stack (assumption, not yet measured in vanilla:
     /// the selection is not kept across looking away). A container whose record is unknown is
     /// logged once and shows no list.
-    pub fn set_aimed_container(&mut self, aimed: Option<AimedContainer>) {
+    ///
+    /// Returns the container the list looked into before, when the change took it away: its lid
+    /// is asked to close (see [`LidMotion`]).
+    pub fn set_aimed_container(&mut self, aimed: Option<AimedContainer>) -> Option<String> {
         let current = self
             .quick_loot
             .looked_into
             .as_ref()
             .map(|looked_into| looked_into.ref_key.as_str());
         if current == aimed.as_ref().map(|aimed| aimed.ref_key.as_str()) {
-            return;
+            return None;
         }
+        let left = self
+            .quick_loot
+            .looked_into
+            .take()
+            .map(|looked_into| looked_into.ref_key);
         self.quick_loot.looked_into = aimed.and_then(|aimed| self.look_into(aimed));
         self.quick_loot.changed();
+        left
     }
 
     fn look_into(&mut self, aimed: AimedContainer) -> Option<LookedInto> {
@@ -517,6 +529,32 @@ pub(crate) mod tests {
         let mut sim = world_with_bin();
         sim.set_aimed_container(Some(aimed(BIN_REF, BIN)));
         sim
+    }
+
+    #[test]
+    fn losing_the_list_names_the_container_it_looked_into() {
+        let mut looked_away = world_looking_into_bin();
+        let mut turned_to_another = world_looking_into_bin();
+
+        let away = looked_away.set_aimed_container(None);
+        let other = turned_to_another.set_aimed_container(Some(aimed(OTHER_BIN_REF, BIN)));
+
+        assert_eq!(away.as_deref(), Some(BIN_REF));
+        assert_eq!(other.as_deref(), Some(BIN_REF));
+    }
+
+    #[test]
+    fn keeping_or_gaining_a_list_names_no_container() {
+        let mut sim = world_with_bin();
+
+        let gained = sim.set_aimed_container(Some(aimed(BIN_REF, BIN)));
+        let kept = sim.set_aimed_container(Some(aimed(BIN_REF, BIN)));
+        sim.set_aimed_container(None);
+        let regained = sim.set_aimed_container(Some(aimed(BIN_REF, BIN)));
+
+        assert_eq!(gained, None);
+        assert_eq!(kept, None);
+        assert_eq!(regained, None);
     }
 
     #[test]
