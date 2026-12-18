@@ -250,12 +250,13 @@ impl AnimatedObjectState {
         let Some(mut graph) = self.graph.take() else {
             return Ok(true);
         };
-        let before = graph.state_path();
         let result = graph
             .tick(dt)
             .map_err(TickError::from)
             .and_then(|()| self.copy_graph_pose(&graph));
-        self.log_state_change(&before, &graph);
+        if let Some((from, to)) = graph.state_move() {
+            debug!("anim: graph {} state {from} -> {to}", self.refr);
+        }
         self.forward(&mut graph, markers);
         let settled = graph.is_settled();
         self.graph = Some(graph);
@@ -272,14 +273,6 @@ impl AnimatedObjectState {
         }));
     }
 
-    /// Logs the graph's move from the state path `before` to its current one, when it moved.
-    fn log_state_change(&self, before: &str, graph: &ObjectGraph) {
-        let after = graph.state_path();
-        if after != before {
-            debug!("anim: graph {} state {before} -> {after}", self.refr);
-        }
-    }
-
     /// Sends `name` to the object's graph and, when it took it, poses the model in the new
     /// state's first pose. `None` when the object runs no graph.
     fn send_graph_event(
@@ -288,17 +281,16 @@ impl AnimatedObjectState {
         markers: &mut Vec<MarkerReached>,
     ) -> Option<Result<EventReply, TickError>> {
         let mut graph = self.graph.take()?;
-        let before = graph.state_path();
         let reply = graph.send_event(name).map_err(TickError::from);
         let posed = match reply {
             Ok(EventReply::Accepted { time_left }) => {
                 debug!(
-                    "anim: {} took the event '{name}' in graph {}: state {before} -> {}, time_left {time_left:?}",
+                    "anim: {} took the event '{name}' in graph {}: state {} -> {}, time_left {time_left:?}",
                     self.refr,
                     graph.graph_name(),
+                    graph.state_path_before(),
                     graph.state_path()
                 );
-                self.log_state_change(&before, &graph);
                 self.copy_graph_pose(&graph)
             }
             _ => Ok(()),
@@ -634,6 +626,7 @@ impl AnimatedObjects {
                     let entity = refr.entity;
                     self.active.remove(entity);
                     self.released.push(entity);
+                    self.drop_markers_of(entity);
                     let graph = refr.graph_project.as_deref().and_then(|project| {
                         self.graphs
                             .engage(project, &refr.model_path, &refr.rig, &refr.form_key)
@@ -658,9 +651,9 @@ impl AnimatedObjects {
                     self.states.insert(entity, state);
                 }
                 AnimatedObjectEvent::Removed(entity) => {
+                    self.drop_markers_of(entity);
                     if let Some(state) = self.states.remove(&entity) {
                         self.settled.retain(|settled| settled.key != state.refr);
-                        self.markers.retain(|marker| marker.key != state.refr);
                     }
                     self.active.remove(entity);
                     self.released.push(entity);
@@ -677,6 +670,14 @@ impl AnimatedObjects {
         }
         if auto_loops > 0 {
             info!("auto-play loops: {auto_loops} refs");
+        }
+    }
+
+    /// Forgets the graph events and text keys of the object's earlier state that no script has
+    /// taken: they belong to an object that is gone or has just been placed anew.
+    fn drop_markers_of(&mut self, entity: EntityId) {
+        if let Some(state) = self.states.get(&entity) {
+            self.markers.retain(|marker| marker.key != state.refr);
         }
     }
 
@@ -2044,6 +2045,21 @@ pub(crate) mod tests {
                 objects.held.is_empty(),
                 "no clip is remembered for a reload"
             );
+        }
+
+        #[test]
+        fn an_object_placed_anew_without_a_removal_loses_the_markers_its_scripts_never_took() {
+            let (_root, mut objects) = pod_objects(&[POD_PROJECT]);
+            let entity = refr_entity_id(POD);
+            objects.send_event(entity, "Stage2");
+            objects.apply_events(vec![placed_pod("other", Some(POD_PROJECT.to_owned()))]);
+            objects.send_event(refr_entity_id("other"), "Stage2");
+
+            objects.apply_events(vec![placed_pod(POD, Some(POD_PROJECT.to_owned()))]);
+
+            let kept = objects.take_markers();
+            assert_eq!(kept.len(), 1, "{kept:?}");
+            assert_eq!(kept[0].key, "other");
         }
 
         #[test]

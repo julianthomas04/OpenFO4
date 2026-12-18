@@ -31,6 +31,8 @@ pub struct ObjectGraph {
     /// Event names and text keys since the last [`Self::take_stream`], in the order of
     /// [`Self::collect_output`].
     stream: Vec<String>,
+    /// The active state path before the last [`Self::tick`] or accepted [`Self::send_event`].
+    path_before: Vec<Arc<str>>,
 }
 
 impl ObjectGraph {
@@ -42,6 +44,7 @@ impl ObjectGraph {
             instance,
             output: AnimOutput::default(),
             stream: Vec::new(),
+            path_before: Vec::new(),
         }
     }
 
@@ -68,8 +71,21 @@ impl ObjectGraph {
         self.output.active_state_path.join("/")
     }
 
+    /// The state path before the last tick or accepted event, joined with `/`.
+    pub fn state_path_before(&self) -> String {
+        self.path_before.join("/")
+    }
+
+    /// The state path before and after the last tick or accepted event, when it moved. Costs
+    /// nothing unless the path changed, so a caller may ask every tick.
+    pub fn state_move(&self) -> Option<(String, String)> {
+        (self.path_before != self.output.active_state_path)
+            .then(|| (self.state_path_before(), self.state_path()))
+    }
+
     /// Advances the graph by `dt` seconds.
     pub fn tick(&mut self, dt: f32) -> Result<(), VariableError> {
+        self.path_before.clone_from(&self.output.active_state_path);
         self.instance.tick_into(dt, &[], &[], &mut self.output)?;
         self.collect_output();
         Ok(())
@@ -92,6 +108,7 @@ impl ObjectGraph {
                 event: name.to_owned(),
             }));
         }
+        self.path_before.clone_from(&self.output.active_state_path);
         self.instance
             .tick_into(0.0, &[], &[event], &mut self.output)?;
         self.collect_output();
@@ -306,6 +323,29 @@ mod tests {
                 EventReply::Accepted { .. }
             ));
         }
+    }
+
+    #[test]
+    fn the_state_move_names_both_paths_when_a_tick_or_event_changed_the_state_and_nothing_when_not()
+    {
+        let mut graph = running_pod();
+        graph.tick(0.01).unwrap();
+        assert_eq!(graph.state_move(), None);
+
+        graph.send_event("Stage2").unwrap();
+        assert_eq!(
+            graph.state_move(),
+            Some(("stage1State".to_owned(), "stage2Transition".to_owned()))
+        );
+        assert_eq!(graph.state_path_before(), "stage1State");
+
+        graph.tick(0.5).unwrap();
+        assert_eq!(graph.state_move(), None);
+        graph.tick(2.0).unwrap();
+        assert_eq!(
+            graph.state_move(),
+            Some(("stage2Transition".to_owned(), "stage2State".to_owned()))
+        );
     }
 
     #[test]
