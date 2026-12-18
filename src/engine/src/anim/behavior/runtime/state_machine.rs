@@ -263,6 +263,7 @@ fn find_transition<'a>(
         (triggered && condition_passes(ctx, transition)).then_some((candidate.to, transition))
     })
 }
+
 /// The fade an effect describes, and how it treats a transition to the same state.
 fn effect_spec(
     ctx: &mut Ctx<'_>,

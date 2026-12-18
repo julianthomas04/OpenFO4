@@ -198,7 +198,7 @@ pub(in crate::anim::behavior) fn in_state_left_on(view: View<'_>, event: EventId
         })
 }
 
-/// Whether an active state machine or selector of iew, or of a graph swapped into it, is still
+/// Whether an active state machine or selector of `view`, or of a graph swapped into it, is still
 /// cross-fading between children.
 pub(in crate::anim::behavior) fn is_blending(view: View<'_>) -> bool {
     view.behavior
