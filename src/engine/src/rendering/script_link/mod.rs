@@ -38,8 +38,8 @@ use std::time::{Duration, Instant};
 use crate::assets::db::scripts::ScriptFragment;
 use crate::assets::script_files::{QUEST_SCRIPTS, REFERENCE_SCRIPTS, SCRIPT_REACH};
 use crate::papyrus::{
-    Budget, HostForm, HostIdentity, LOG_TARGET, LatentToken, ScriptEffect, ScriptSource, ScriptVm,
-    TimeBudget, Value, VmStats,
+    Budget, ControlSet, HostForm, HostIdentity, LOG_TARGET, LatentToken, ScriptEffect,
+    ScriptSource, ScriptVm, TimeBudget, Value, VmStats,
 };
 use crate::random::RandomSource;
 use crate::rendering::animated_objects::DoorState;
@@ -108,6 +108,8 @@ pub(crate) enum EngineAction {
         key: String,
         activator: Option<String>,
     },
+    /// The player controls scripts have switched off now.
+    SetDisabledControls(ControlSet),
 }
 
 /// What the machine is built from: `Send`, so it can travel with `State` and be turned into a
@@ -1227,6 +1229,9 @@ impl ScriptLink {
                 } => self.world.set_blocked(&target.key, blocked, hide_text),
                 ScriptEffect::SetDestroyed { target, destroyed } => {
                     self.world.set_destroyed(&target.key, destroyed);
+                }
+                ScriptEffect::SetDisabledControls(disabled) => {
+                    actions.push(EngineAction::SetDisabledControls(disabled));
                 }
                 ScriptEffect::Activate {
                     target,

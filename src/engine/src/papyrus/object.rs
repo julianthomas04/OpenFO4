@@ -6,6 +6,7 @@ use std::rc::Rc;
 use super::class::ScriptClass;
 use super::effects::{HostForm, HostIdentity};
 use super::events::Delivery;
+use super::input_layers::InputLayers;
 use super::name::Name;
 use super::registrations::Registrations;
 use super::scheduler::StackId;
@@ -90,6 +91,7 @@ pub(crate) struct World {
     pub forms: FormTable,
     pub instances: Instances,
     pub registrations: Registrations,
+    pub input_layers: InputLayers,
     next_timer_sequence: u64,
 }
 

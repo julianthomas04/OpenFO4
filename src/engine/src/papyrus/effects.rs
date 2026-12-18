@@ -1,5 +1,6 @@
 //! The boundary to the host: what scripts may ask about the world and what they ask it to do.
 
+use super::controls::ControlSet;
 use super::scheduler::LatentToken;
 
 /// How the host names a form: its own id when it has one, and the textual form key.
@@ -72,6 +73,9 @@ pub enum ScriptEffect {
         target: HostIdentity,
         destroyed: bool,
     },
+    /// The player controls that are off now, the union over every live `InputEnableLayer`; sent
+    /// whenever that set changes, so the latest one is the one in force.
+    SetDisabledControls(ControlSet),
 }
 
 /// Why the quest system refused a call. A native logs it once and answers the default of its

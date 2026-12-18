@@ -143,6 +143,7 @@ impl State {
             EngineAction::DefaultActivation { key, activator } => {
                 self.default_activation(&key, activator.as_deref());
             }
+            EngineAction::SetDisabledControls(disabled) => self.disabled_controls = disabled,
         }
     }
 

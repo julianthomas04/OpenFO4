@@ -888,6 +888,8 @@ pub struct State {
     freeze_camera: bool,
     release_cursor: bool,
     walk_keys: WalkKeys,
+    /// The player controls scripts have switched off (the union over their input layers).
+    disabled_controls: crate::papyrus::ControlSet,
     grab_input: GrabInput,
     /// Tab as the Pip-Boy key: the menu opens or closes at its release.
     pipboy_key: PipboyKey,
@@ -2686,6 +2688,7 @@ impl State {
             freeze_camera,
             release_cursor,
             walk_keys: WalkKeys::default(),
+            disabled_controls: crate::papyrus::ControlSet::NONE,
             grab_input: GrabInput::new(pick.grab_hold()),
             pipboy_key: PipboyKey::new(settings.pipboy_key),
             pick,

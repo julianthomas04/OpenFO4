@@ -17,6 +17,7 @@ mod alias;
 mod debug;
 mod game;
 mod global_variable;
+mod input_enable_layer;
 mod math;
 mod object_reference;
 mod quest;
@@ -84,6 +85,8 @@ pub(crate) enum NativeError {
     NoSelf,
     #[error("it needs a script instance, but was called on a form without one")]
     NoInstance,
+    #[error("the input layer was deleted")]
+    LayerGone,
     #[error(transparent)]
     Quests(#[from] QuestHostError),
 }
@@ -112,12 +115,13 @@ pub(crate) struct NativeTable {
     entries: HashMap<(Name, Name), NativeFn>,
 }
 
-const STANDARD: [&[NativeEntry]; 10] = [
+const STANDARD: [&[NativeEntry]; 11] = [
     actor::NATIVES,
     alias::NATIVES,
     debug::NATIVES,
     game::NATIVES,
     global_variable::NATIVES,
+    input_enable_layer::NATIVES,
     math::NATIVES,
     object_reference::NATIVES,
     quest::NATIVES,

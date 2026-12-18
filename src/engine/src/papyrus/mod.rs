@@ -13,11 +13,13 @@ mod attack_events_tests;
 mod attack_tests;
 mod class;
 mod code;
+pub mod controls;
 pub mod effects;
 pub mod error;
 mod events;
 pub use events::{animation_event_name, same_animation_event};
 mod exec;
+mod input_layers;
 mod library;
 mod link;
 mod machine;
@@ -30,6 +32,7 @@ pub mod properties;
 mod reader;
 #[cfg(test)]
 mod real_install_tests;
+mod references;
 mod registrations;
 mod scheduler;
 #[cfg(test)]
@@ -41,6 +44,7 @@ pub mod value;
 mod variables;
 mod vm;
 
+pub use controls::{ControlSet, PlayerControl};
 pub use effects::{
     HostForm, HostIdentity, HostView, NoQuests, QuestHost, QuestHostError, QuestResult,
     ScriptEffect, VariableReader,
