@@ -29,7 +29,7 @@ namespace AssetConverter.ShaderTranslation.Installation
         /// Lowercase hex SHA-256 over <c>u32le(entry count) || u32le(vertex shader count)</c>, then per entry in ascending blob id
         /// <c>u32le(descriptor) || sha256(Dxbc)</c> (the 32 raw hash bytes). It binds the group's size, vertex/pixel split, order, descriptors and every shader's bytes.
         /// </summary>
-        public static string Fingerprint(FxpFile fxp, int fxpGroup) => Fingerprint(ReadGroup(fxp, fxpGroup));
+        internal static string Fingerprint(FxpFile fxp, int fxpGroup) => Fingerprint(ReadGroup(fxp, fxpGroup));
 
         private static string Fingerprint(FxpFamilyGroup group)
         {
@@ -54,6 +54,6 @@ namespace AssetConverter.ShaderTranslation.Installation
             hash.AppendData(word);
         }
 
-        private const string UnexpectedArchive = "This game version's shader archive (Fallout4 - Shaders.ba2 / Shaders011.fxp) is not the expected one.";
+        internal const string UnexpectedArchive = "This game version's shader archive (Fallout4 - Shaders.ba2 / Shaders011.fxp) is not the expected one.";
     }
 }

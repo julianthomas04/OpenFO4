@@ -354,13 +354,18 @@ namespace AssetConverter
         }
 
         /// <summary>Reads the effect family from the game's shader archive (<c>Data\Fallout4 - Shaders.ba2</c> under the install folder), located through the checked-in manifest.</summary>
+        /// <exception cref="ShaderManifestException">The manifest is invalid or declares no effect family.</exception>
+        /// <exception cref="ShaderTranslateStepException">The archive does not hold the family the manifest describes.</exception>
         public static FxpEffectShaderCatalog FromGameInstall(string fo4Location)
         {
             var manifest = ShaderManifestReader.ReadFile(InstallerPaths.Require(ShaderManifestReader.RepoRelativePath));
-            var family = manifest.Families.FirstOrDefault(f => f.Family == FamilyName)
-                ?? throw new ShaderManifestException($"The shader manifest declares no '{FamilyName}' family.");
-            return new(ShaderArchiveReader.ReadFxp(ShaderTranslateStep.ShadersArchivePath(fo4Location)), family);
+            return new(ShaderArchiveReader.ReadFxp(ShaderTranslateStep.ShadersArchivePath(fo4Location)), SelectFamily(manifest));
         }
+
+        /// <exception cref="ShaderManifestException">The manifest declares no effect family.</exception>
+        internal static ManifestFamily SelectFamily(ShaderManifest manifest) =>
+            manifest.Families.FirstOrDefault(f => f.Family == FamilyName)
+                ?? throw new ShaderManifestException($"The shader manifest declares no '{FamilyName}' family.");
 
         public bool HasVertexShader(uint descriptor) => _vertex.ContainsKey(descriptor);
 

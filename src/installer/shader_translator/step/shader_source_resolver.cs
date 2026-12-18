@@ -33,7 +33,7 @@ namespace AssetConverter.ShaderTranslation.Installation
             _entriesByHash.Value.TryGetValue(sha256, out var entry)
                 ? new ResolvedShaderSource(entry, sha256)
                 : throw new ShaderTranslateStepException(
-                    $"shader '{name}': no entry of the shader archive has the SHA-256 {sha256}. This game version's shader archive (Fallout4 - Shaders.ba2 / Shaders011.fxp) is not the expected one.");
+                    $"shader '{name}': no entry of the shader archive has the SHA-256 {sha256}. {FxpFamilyLocator.UnexpectedArchive}");
 
         private ResolvedShaderSource ResolveByBlob(string name, int blobId)
         {

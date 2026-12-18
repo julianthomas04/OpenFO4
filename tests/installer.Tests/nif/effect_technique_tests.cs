@@ -263,6 +263,25 @@ namespace InstallerTests.Nif
         }
 
         [Fact]
+        public void SelectFamily_ManifestWithSeveralFamilies_PicksTheEffectOne()
+        {
+            var effect = EffectCatalogFixture.Family("effect-fingerprint");
+            var manifest = new ShaderManifest([], [effect with { Family = "other", FxpGroup = 1 }, effect]);
+
+            Assert.Same(effect, FxpEffectShaderCatalog.SelectFamily(manifest));
+        }
+
+        [Fact]
+        public void SelectFamily_ManifestWithoutAnEffectFamily_IsRejected()
+        {
+            var manifest = new ShaderManifest([], [EffectCatalogFixture.Family("fingerprint") with { Family = "other" }]);
+
+            var ex = Assert.Throws<ShaderManifestException>(() => FxpEffectShaderCatalog.SelectFamily(manifest));
+
+            Assert.Contains("declares no 'effect' family", ex.Message);
+        }
+
+        [Fact]
         public void Catalog_ArchiveWithAChangedEffectGroup_IsRejectedBeforeAnythingIsPaired()
         {
             var vertex = Vertex([], []);
