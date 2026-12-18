@@ -699,9 +699,10 @@ pub(super) struct Dressed {
 /// sim, either before the player is placed (as the dev option does) or after it.
 pub(super) fn animated_player(install: &Install) -> SimWorld {
     let mut sim = flat_world();
-    sim.set_pipboy_catalog(Arc::new(
-        load_pipboy_catalog(&install.db).expect("Pip-Boy catalog"),
-    ));
+    sim.set_pipboy_catalog(
+        Arc::new(load_pipboy_catalog(&install.db).expect("Pip-Boy catalog")),
+        crate::sim::pipboy::MarkerDiscoveryStart::All,
+    );
     let animation = load_first_person_animation(&install.assets, &install.db, GraphSeed::Fixed)
         .expect("first-person animation");
     sim.install_player_animation(Box::new(PlayerAnimation::new(

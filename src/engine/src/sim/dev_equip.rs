@@ -144,10 +144,13 @@ mod tests {
 
     fn world_with_items(items: Vec<ItemDefinition>) -> SimWorld {
         let mut sim = flat_world();
-        sim.set_pipboy_catalog(Arc::new(PipBoyCatalog {
-            items,
-            ..PipBoyCatalog::default()
-        }));
+        sim.set_pipboy_catalog(
+            Arc::new(PipBoyCatalog {
+                items,
+                ..PipBoyCatalog::default()
+            }),
+            crate::sim::pipboy::MarkerDiscoveryStart::All,
+        );
         sim
     }
 

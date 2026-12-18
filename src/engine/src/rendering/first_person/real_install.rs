@@ -414,9 +414,10 @@ fn dev_equip_puts_the_10mm_in_the_hand_and_the_leather_arm_on_the_body_through_t
     let install = Install::open();
     let arm = install.armor(LEATHER_LEFT_ARM);
     let mut sim = flat_world();
-    sim.set_pipboy_catalog(Arc::new(
-        load_pipboy_catalog(&install.db).expect("Pip-Boy catalog"),
-    ));
+    sim.set_pipboy_catalog(
+        Arc::new(load_pipboy_catalog(&install.db).expect("Pip-Boy catalog")),
+        crate::sim::pipboy::MarkerDiscoveryStart::All,
+    );
 
     sim.dev_equip(&[TEN_MM.to_owned(), arm.clone()])
         .unwrap_or_else(|error| panic!("{error}"));
@@ -490,9 +491,10 @@ mod raised_pipboy {
     impl Arm {
         pub fn new(install: &Install) -> Self {
             let mut sim = flat_world();
-            sim.set_pipboy_catalog(Arc::new(
-                load_pipboy_catalog(&install.db).expect("Pip-Boy catalog"),
-            ));
+            sim.set_pipboy_catalog(
+                Arc::new(load_pipboy_catalog(&install.db).expect("Pip-Boy catalog")),
+                crate::sim::pipboy::MarkerDiscoveryStart::All,
+            );
             let animation =
                 load_first_person_animation(&install.assets, &install.db, GraphSeed::Fixed)
                     .expect("first-person animation");
