@@ -1251,6 +1251,7 @@ impl ScriptLink {
                     name,
                     event,
                     token,
+                    ..
                 } => {
                     self.animation_waits
                         .begin(token, &target.key, &name, &event);

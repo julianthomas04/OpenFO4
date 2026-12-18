@@ -750,6 +750,7 @@ impl Machine {
                 .function
                 .script,
             args,
+            calling_function: stack.frames.last().map(|frame| &*frame.function),
             world: &mut self.world,
             host: context.host,
             quests: &mut *context.quests,

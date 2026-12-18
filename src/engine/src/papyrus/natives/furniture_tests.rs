@@ -138,6 +138,7 @@ fn both_natives_refuse_a_call_without_a_self_object() {
             self_value: Value::None,
             caller: &Name::new("T"),
             args: &args,
+            calling_function: None,
             world: &mut world,
             host: &FakeHost::default(),
             quests: &mut quests,

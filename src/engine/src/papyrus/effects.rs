@@ -69,12 +69,13 @@ pub enum ScriptEffect {
         name: String,
     },
     /// A latent call: the script waits until the host completes `token` with whether the event
-    /// came.
+    /// came. `caller` names the waiting script function as `Script.Function`.
     PlayAnimationAndWait {
         target: HostIdentity,
         name: String,
         event: String,
         token: LatentToken,
+        caller: String,
     },
     /// `default_processing_only`: the target does its default activation without telling its
     /// own scripts.
