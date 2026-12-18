@@ -298,6 +298,22 @@ fn a_uniform_picture_meters_its_own_luminance() {
 }
 
 #[test]
+fn a_picture_smaller_than_a_tile_in_both_axes_meters_its_own_luminance() {
+    let Some(mut meter) = Meter::new("auto exposure tiny") else {
+        return;
+    };
+    for size in [UVec2::new(3, 2), UVec2::new(1, 1)] {
+        let state = meter.picture_of(size, |_, _| 0.375, &unclamped());
+        assert_within(
+            state.adapted_luminance,
+            0.375,
+            1e-5,
+            &format!("{size} adapted luminance"),
+        );
+    }
+}
+
+#[test]
 fn a_small_bright_detail_does_not_step_the_mean_as_it_moves() {
     let Some(mut meter) = Meter::new("auto exposure moving detail") else {
         return;
