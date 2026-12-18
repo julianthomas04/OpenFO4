@@ -2785,6 +2785,71 @@ fn real_install_the_player_free_after_the_pod_is_inside_the_stage_0_trigger() {
     );
 }
 
+/// The stage 10 trigger `051877` of MQ102 in `Vault111Ext`, which runs `vaultExitCommonWealthSCRIPT`:
+/// the script takes the player's controls through an `InputEnableLayer`, waits, and only then sets
+/// stage 10. The player standing in the volume must see the controls go off and come back, and
+/// MQ102 reach stage 10 with no script error. Run with `OPENFO4_INSTALL_DIR=<install> cargo test
+/// --lib real_install_the_vault_exit_trigger -- --ignored --nocapture`.
+#[test]
+#[ignore = "needs a converted installation with assets/scripts (OPENFO4_INSTALL_DIR)"]
+fn real_install_the_vault_exit_trigger_locks_the_controls_and_sets_mq102_stage_10() {
+    use crate::papyrus::ControlSet;
+    use crate::sim::quests::ScriptContext;
+    const VAULT_EXIT_TRIGGER: &str = "051877:Fallout4.esm";
+    const VAULT_111_EXT: &str = "00DD41:Fallout4.esm";
+    let installed = InstalledCells::open();
+    let cell = installed.interior(VAULT_111_EXT);
+    let mut link = installed.link();
+    link.sim = installed_new_game_world();
+    let quest = link
+        .sim
+        .quest_key_by_editor_id("MQ102")
+        .expect("the catalog has MQ102");
+    link.sim
+        .quest_set_current_stage_id(&quest, 0, &ScriptContext::without_scripts())
+        .expect("SetStage(0) on MQ102");
+    load(&mut link, &cell);
+    run_until_idle(&mut link);
+    let volume = volumes_of(&cell, VAULT_EXIT_TRIGGER)
+        .next()
+        .unwrap_or_else(|| panic!("{VAULT_EXIT_TRIGGER} has no trigger volume"));
+    let (mins, maxs) = volume.bounds();
+    let middle = (mins + maxs) / 2.0;
+    let player = player_standing_at(glam::Vec3::new(middle.x, mins.y, middle.z));
+    assert!(!link.sim.quest_is_stage_done(&quest, 10).unwrap());
+
+    link.detect_triggers(&player);
+    let mut actions = Vec::new();
+    for _ in 0..200 {
+        actions.extend(link.tick_with_budget(0.25, &mut InstructionBudget::new(1_000_000)));
+        if link.sim.quest_is_stage_done(&quest, 10).unwrap() {
+            break;
+        }
+    }
+    actions.extend(run_until_idle(&mut link));
+
+    let told: Vec<ControlSet> = actions
+        .iter()
+        .filter_map(|action| match action {
+            EngineAction::SetDisabledControls(disabled) => Some(*disabled),
+            _ => None,
+        })
+        .collect();
+    println!("controls told to the engine: {told:?}");
+    let stats = link.stats().unwrap();
+    assert_eq!(stats.errors, 0, "{:?}", stats.errors_by_kind);
+    assert!(
+        told.iter().any(|disabled| !disabled.is_empty()),
+        "the script switched no control off: {told:?}"
+    );
+    assert_eq!(
+        told.last(),
+        Some(&ControlSet::NONE),
+        "the layer was not released"
+    );
+    assert!(link.sim.quest_is_stage_done(&quest, 10).unwrap());
+}
+
 /// The 5 x 5 exterior cells with the most scripted trigger volumes of the install (centred on
 /// Commonwealth (5, -3), by a count over the database): the player walks from volume to volume,
 /// entering and leaving one each few frames. Prints the cost.
