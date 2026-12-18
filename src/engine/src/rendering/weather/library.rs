@@ -52,6 +52,15 @@ impl WeatherLibrary {
         self.weathers.get(id.index())
     }
 
+    /// The weather of the library whose form is `form_key`, compared without regard to case;
+    /// `None` for a weather the climate does not pick from.
+    pub fn id_of(&self, form_key: &str) -> Option<WeatherId> {
+        self.weathers
+            .iter()
+            .position(|weather| weather.form_key.eq_ignore_ascii_case(form_key))
+            .map(WeatherId::new)
+    }
+
     /// The most likely weather of the climate, the one the world starts on.
     pub fn initial(&self) -> WeatherId {
         self.initial
@@ -198,6 +207,14 @@ mod tests {
         let library = build(TWO_WEATHERS).unwrap();
         assert_eq!(library.get(WeatherId::new(1)).unwrap().form_key, "B");
         assert_eq!(library.get(WeatherId::new(2)), None);
+    }
+
+    #[test]
+    fn a_weather_is_found_by_its_form_key_ignoring_case_and_an_unknown_key_is_not() {
+        let library = build(TWO_WEATHERS).unwrap();
+        assert_eq!(library.id_of("B"), Some(WeatherId::new(1)));
+        assert_eq!(library.id_of("b"), Some(WeatherId::new(1)));
+        assert_eq!(library.id_of("C"), None);
     }
 
     #[test]

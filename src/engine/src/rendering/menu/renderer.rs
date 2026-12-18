@@ -130,6 +130,8 @@ pub struct MenuRenderer {
     /// The overlay's panel rectangles. Its own buffer, because the queue's writes of both layers
     /// land before the frame's passes run.
     foreground_quads: QuadLayer,
+    /// The scripted screen fade's rectangle.
+    fade_quads: QuadLayer,
     text: FieldText,
     video: VideoLayer,
     loading_icon: LoadingIcon,
@@ -177,6 +179,7 @@ impl MenuRenderer {
             tint_bind_group,
             quads: QuadLayer::new(device),
             foreground_quads: QuadLayer::new(device),
+            fade_quads: QuadLayer::new(device),
             text: FieldText::new(device, queue, format, fonts, glyphon::ColorMode::Web),
             video: VideoLayer::new(device, format),
             loading_icon,
@@ -310,6 +313,39 @@ impl MenuRenderer {
 
         let mut pass = Self::begin_pass(encoder, "Menu Backdrop Pass", view, wgpu::LoadOp::Load);
         self.quads
+            .draw(&mut pass, &self.pipeline, &self.tint_bind_group);
+    }
+
+    /// Encodes the pass of a flat `colour` layer of opacity `alpha` over `view`'s contents, the
+    /// scripted screen fade. Its rectangle has a buffer of its own: the writes of every layer land
+    /// before the frame's passes run.
+    pub fn render_screen_fade(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        view: &wgpu::TextureView,
+        fb: (u32, u32),
+        colour: [f32; 3],
+        alpha: f32,
+    ) {
+        let [r, g, b] = colour;
+        let mut verts = std::mem::take(&mut self.fade_quads.verts);
+        let mut quads = QuadBuilder::new(&mut verts, fb.0 as f32, fb.1 as f32, 0.0, [0.0; 4]);
+        quads.rect(
+            PxRect {
+                x: 0.0,
+                y: 0.0,
+                w: fb.0 as f32,
+                h: fb.1 as f32,
+            },
+            [r, g, b, alpha.clamp(0.0, 1.0)],
+        );
+        self.fade_quads.verts = verts;
+        self.fade_quads.upload(device, queue);
+
+        let mut pass = Self::begin_pass(encoder, "Screen Fade Pass", view, wgpu::LoadOp::Load);
+        self.fade_quads
             .draw(&mut pass, &self.pipeline, &self.tint_bind_group);
     }
 

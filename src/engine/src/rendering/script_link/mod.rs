@@ -38,8 +38,8 @@ use std::time::{Duration, Instant};
 use crate::assets::db::scripts::ScriptFragment;
 use crate::assets::script_files::{QUEST_SCRIPTS, REFERENCE_SCRIPTS, SCRIPT_REACH};
 use crate::papyrus::{
-    Budget, ControlSet, HostForm, HostIdentity, LOG_TARGET, LatentToken, ScriptEffect,
-    ScriptSource, ScriptVm, TimeBudget, Value, VmStats,
+    Budget, ControlSet, HostForm, HostIdentity, LOG_TARGET, LatentToken, ScreenFadeRequest,
+    ScriptEffect, ScriptSource, ScriptVm, TimeBudget, Value, VmStats,
 };
 use crate::random::RandomSource;
 use crate::rendering::animated_objects::DoorState;
@@ -83,7 +83,7 @@ pub(crate) enum Activation {
 }
 
 /// What the engine does because of a script effect.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) enum EngineAction {
     /// A HUD line.
     Message(String),
@@ -110,6 +110,14 @@ pub(crate) enum EngineAction {
     },
     /// The player controls scripts have switched off now.
     SetDisabledControls(ControlSet),
+    /// The screen fades as the script asked.
+    FadeScreen(ScreenFadeRequest),
+    /// The sky weather named by its form key becomes the weather now; `hold` is set when the script
+    /// wants it kept until released.
+    ForceWeather {
+        weather: String,
+        hold: bool,
+    },
 }
 
 /// What the machine is built from: `Send`, so it can travel with `State` and be turned into a
@@ -1232,6 +1240,15 @@ impl ScriptLink {
                 }
                 ScriptEffect::SetDisabledControls(disabled) => {
                     actions.push(EngineAction::SetDisabledControls(disabled));
+                }
+                ScriptEffect::FadeScreen(request) => {
+                    actions.push(EngineAction::FadeScreen(request));
+                }
+                ScriptEffect::ForceWeather { weather, hold } => {
+                    actions.push(EngineAction::ForceWeather {
+                        weather: weather.key,
+                        hold,
+                    });
                 }
                 ScriptEffect::Activate {
                     target,

@@ -249,7 +249,20 @@ fn base_types() -> Vec<ObjectBuilder> {
                     .param("asFuncName", "String")
                     .param("aParams", "Var[]"),
             ),
-        script("Game").function(native("GetPlayer").global().returns("Actor")),
+        script("Game")
+            .function(native("GetPlayer").global().returns("Actor"))
+            .function(
+                native("FadeOutGame")
+                    .global()
+                    .param("abFadingOut", "Bool")
+                    .param("abBlackFade", "Bool")
+                    .param("afSecsBeforeFade", "Float")
+                    .param("afFadeDuration", "Float")
+                    .param("abStayFaded", "Bool"),
+            ),
+        script("Weather")
+            .parent("Form")
+            .function(native("ForceActive").param("abOverride", "Bool")),
         input_enable_layer_type(),
         script("Location").parent("Form"),
         script("GlobalVariable")

@@ -76,6 +76,32 @@ pub enum ScriptEffect {
     /// The player controls that are off now, the union over every live `InputEnableLayer`; sent
     /// whenever that set changes, so the latest one is the one in force.
     SetDisabledControls(ControlSet),
+    /// The screen fades as `Game.FadeOutGame` asked; the host times it.
+    FadeScreen(ScreenFadeRequest),
+    /// The sky weather becomes `weather` now. `hold` is `Weather.ForceActive`'s `abOverride`:
+    /// the script wants it to stay until released.
+    ForceWeather {
+        weather: HostIdentity,
+        hold: bool,
+    },
+}
+
+/// The colour a scripted screen fade goes to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FadeColour {
+    Black,
+    White,
+}
+
+/// One call of `Game.FadeOutGame`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ScreenFadeRequest {
+    /// Towards the colour when true, back to the picture when false.
+    pub fading_out: bool,
+    pub colour: FadeColour,
+    pub delay_seconds: f32,
+    pub duration_seconds: f32,
+    pub stay_faded: bool,
 }
 
 /// Why the quest system refused a call. A native logs it once and answers the default of its

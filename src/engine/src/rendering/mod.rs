@@ -101,6 +101,8 @@ pub(crate) mod safe_rect;
 pub mod scaleform;
 pub mod scene_copy;
 pub mod scene_overrides;
+pub mod screen_fade;
+mod screen_fade_frame;
 mod script_controls;
 mod script_link;
 #[cfg(test)]
@@ -891,6 +893,8 @@ pub struct State {
     walk_keys: WalkKeys,
     /// The player controls scripts have switched off (the union over their input layers).
     disabled_controls: crate::papyrus::ControlSet,
+    /// The screen fade `Game.FadeOutGame` drives.
+    screen_fade: screen_fade::ScreenFade,
     grab_input: GrabInput,
     /// Tab as the Pip-Boy key: the menu opens or closes at its release.
     pipboy_key: PipboyKey,
@@ -2693,6 +2697,7 @@ impl State {
             release_cursor,
             walk_keys: WalkKeys::default(),
             disabled_controls: crate::papyrus::ControlSet::NONE,
+            screen_fade: screen_fade::ScreenFade::default(),
             grab_input: GrabInput::new(pick.grab_hold()),
             pipboy_key: PipboyKey::new(settings.pipboy_key),
             pick,
@@ -3477,6 +3482,9 @@ impl State {
         // or developer UI.
         let shows_interface = !self.shot_active();
         let shows_hud = shows_interface || self.shot_shows_hud();
+        if !screen_fade::FADE_DRAWS_OVER_HUD {
+            self.render_screen_fade(&mut encoder, &output.texture);
+        }
         self.render_pipboy_window(
             &mut encoder,
             hud::DisplayView(&overlay_view),
@@ -3519,6 +3527,9 @@ impl State {
                 hud::DisplayView(&overlay_view),
                 &self.gpu_profiler,
             );
+        }
+        if screen_fade::FADE_DRAWS_OVER_HUD {
+            self.render_screen_fade(&mut encoder, &output.texture);
         }
         self.flush_pipboy_actions();
         drop(encode_post_span);

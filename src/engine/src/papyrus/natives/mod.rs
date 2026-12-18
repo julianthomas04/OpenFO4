@@ -23,6 +23,7 @@ mod object_reference;
 mod quest;
 mod script_object;
 mod utility;
+mod weather;
 
 use std::collections::HashMap;
 
@@ -115,7 +116,7 @@ pub(crate) struct NativeTable {
     entries: HashMap<(Name, Name), NativeFn>,
 }
 
-const STANDARD: [&[NativeEntry]; 11] = [
+const STANDARD: [&[NativeEntry]; 12] = [
     actor::NATIVES,
     alias::NATIVES,
     debug::NATIVES,
@@ -127,6 +128,7 @@ const STANDARD: [&[NativeEntry]; 11] = [
     quest::NATIVES,
     script_object::NATIVES,
     utility::NATIVES,
+    weather::NATIVES,
 ];
 
 /// Every native the machine implements, across all files.
@@ -279,6 +281,8 @@ fn acknowledge(result: QuestResult<()>) -> Result<NativeOutcome, NativeError> {
     answer(result, |()| Value::None)
 }
 
+#[cfg(test)]
+mod fade_weather_tests;
 #[cfg(test)]
 mod quest_tests;
 

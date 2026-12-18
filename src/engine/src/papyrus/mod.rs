@@ -46,8 +46,8 @@ mod vm;
 
 pub use controls::{ControlSet, PlayerControl};
 pub use effects::{
-    HostForm, HostIdentity, HostView, NoQuests, QuestHost, QuestHostError, QuestResult,
-    ScriptEffect, VariableReader,
+    FadeColour, HostForm, HostIdentity, HostView, NoQuests, QuestHost, QuestHostError, QuestResult,
+    ScreenFadeRequest, ScriptEffect, VariableReader,
 };
 pub use error::{PexError, PexErrorKind};
 pub use library::{LoadError, ScriptOutline, ScriptSource};

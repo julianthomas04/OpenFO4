@@ -9,8 +9,10 @@ use crate::rendering::State;
 use crate::rendering::activation::Activation as DefaultAction;
 use crate::rendering::animated_objects::PlayedClip;
 use crate::rendering::trigger_volumes::PlayerCapsule;
+use crate::rendering::weather::force::force_edit;
 use crate::rendering::world_streamer::VisibilityError;
 use crate::sim::{EntityId, SimCommand, refr_entity_id};
+use crate::utils::warn_once;
 
 /// Whether a pick-up goes ahead as far as scripts are concerned.
 pub(in crate::rendering) enum PickupGate {
@@ -57,6 +59,7 @@ impl State {
         for action in actions {
             self.apply_engine_action(action);
         }
+        self.screen_fade.advance(world_dt);
     }
 
     /// The player activates `key` (E on the aimed reference, or the dev hook).
@@ -144,6 +147,25 @@ impl State {
                 self.default_activation(&key, activator.as_deref());
             }
             EngineAction::SetDisabledControls(disabled) => self.disabled_controls = disabled,
+            EngineAction::FadeScreen(request) => self.screen_fade.request(request),
+            EngineAction::ForceWeather { weather, hold } => self.force_weather(&weather, hold),
+        }
+    }
+
+    /// A script forced the sky weather to `weather`. The cycle has no hold, so `hold` is a known
+    /// difference: the weather is forced and the next roll may change it.
+    fn force_weather(&mut self, weather: &str, hold: bool) {
+        if hold {
+            warn_once("force-weather-hold", || {
+                "Weather.ForceActive(abOverride = true) forces the weather but does not hold it: the weather cycle has no hold, so the next roll may change it".to_owned()
+            });
+        }
+        match force_edit(self.weather.library(), weather) {
+            Ok(edit) => {
+                tracing::info!(target: LOG_TARGET, "ForceActive: {weather} is the weather now");
+                self.sim.apply(SimCommand::SetWeather(edit));
+            }
+            Err(error) => tracing::warn!(target: LOG_TARGET, "ForceActive on {weather}: {error}"),
         }
     }
 
