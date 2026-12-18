@@ -46,6 +46,7 @@ What the installer writes and the engine reads is described in
 | [installer/collision.md](installer/collision.md) | Collision extraction |
 | [installer/animation.md](installer/animation.md) | Havok animation conversion |
 | [installer/database.md](installer/database.md) | Converting plugin records into the database |
+| [installer/scripts.md](installer/scripts.md) | Compiled scripts and the script tables |
 | [installer/interface.md](installer/interface.md) | UI layout, fonts and Pip-Boy art |
 | [installer/audio-and-video.md](installer/audio-and-video.md) | Audio and video conversion |
 | [installer/shader-translation.md](installer/shader-translation.md) | Translating the game's shaders to WGSL |

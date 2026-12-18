@@ -17,6 +17,7 @@ The OpenFO4 executable sits at the install root.
 | `assets/interface/` | Installer | Fonts, UI layout documents and Pip-Boy art |
 | `assets/data/` | Installer | The database and the game's INI files |
 | `assets/shaders/` | Installer | Shaders |
+| `assets/scripts/` | Installer | The game's compiled Papyrus scripts, byte for byte |
 | `staging/` | Installer | Intermediate files, removed after a successful install |
 | `install.log` | Installer | The installer's log |
 | `.openfo4-install` | Installer | Marks the folder as an OpenFO4 install |
@@ -35,6 +36,11 @@ matches the converted output.
 The folder and file names are defined in `src/installer/install_layout.cs`. The
 tests in the engine's `src/engine/src/assets/layout.rs` compare its names
 against that file and fail when the two sides disagree.
+
+A compiled script sits below `assets/scripts/` at its path below the game's
+`Scripts` folder, lowercased. The script tables of the database name a script
+as the game does, with `:` between namespaces, so `Fragments:Quests:QF_X` is
+`assets/scripts/fragments/quests/qf_x.pex`.
 
 ## Install marker
 
