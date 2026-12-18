@@ -234,6 +234,13 @@ pub(super) struct CharacterMotion {
     sees_npc_bodies: bool,
 }
 
+/// What one collide-and-slide made of a desired translation.
+pub(super) struct Movement {
+    pub effective: EffectiveCharacterMovement,
+    /// The colliders of NPC bodies the movement ran into, each as often as the controller met it.
+    pub npc_body_hits: Vec<ColliderHandle>,
+}
+
 /// A static point the capsule rests on.
 struct StaticFooting {
     height: f32,
@@ -313,7 +320,8 @@ impl CharacterMotion {
         center - Vec3::Y * self.origin_above_feet()
     }
 
-    fn pose(&self, center: Vec3) -> Pose {
+    /// The pose of the capsule when the body position is `center`.
+    pub(super) fn pose(&self, center: Vec3) -> Pose {
         Pose::from_parts(center, self.facing)
     }
 
@@ -347,7 +355,7 @@ impl CharacterMotion {
         dt: f32,
         grounded: bool,
         footing_height: f32,
-    ) -> EffectiveCharacterMovement {
+    ) -> Movement {
         let soles = self.soles_below(start).y;
         let reference = self.step_reference(grounded, footing_height, soles);
         let soles_sag = (reference - soles).max(0.0);
@@ -359,10 +367,10 @@ impl CharacterMotion {
             ..self.controller
         };
         let movement = self.move_capsule(&controller, physics, start, desired, dt);
-        if movement.translation.y <= desired.y {
+        if movement.effective.translation.y <= desired.y {
             return movement;
         }
-        let end = start + movement.translation;
+        let end = start + movement.effective.translation;
         let within_limit = self
             .static_footing(physics, end, self.soles_below(end).y)
             .is_some_and(|footing| footing.height - reference <= self.limits.step_up);
@@ -384,15 +392,24 @@ impl CharacterMotion {
         start: Vec3,
         desired: Vec3,
         dt: f32,
-    ) -> EffectiveCharacterMovement {
-        controller.move_shape(
+    ) -> Movement {
+        let mut npc_body_hits = Vec::new();
+        let effective = controller.move_shape(
             dt,
             &static_scene(physics, self.sees_npc_bodies),
             &self.capsule,
             &self.pose(start),
             desired,
-            |_| {},
-        )
+            |collision| {
+                if physics.is_npc_body_collider(collision.handle) {
+                    npc_body_hits.push(collision.handle);
+                }
+            },
+        );
+        Movement {
+            effective,
+            npc_body_hits,
+        }
     }
 
     /// How far down a capsule centred at `center` that walked off the ground is glued back onto
@@ -600,8 +617,8 @@ mod tests {
                 grounded,
                 footing_height,
             );
-            pos += movement.translation;
-            grounded = movement.grounded;
+            pos += movement.effective.translation;
+            grounded = movement.effective.grounded;
             if grounded {
                 footing_height = motion
                     .resting_on(physics, pos, None, footing_height)
@@ -863,7 +880,7 @@ mod tests {
                     false,
                     0.0,
                 );
-                pos += movement.translation;
+                pos += movement.effective.translation;
             }
             assert!(
                 motion.soles_below(pos).y.abs() < 0.2,

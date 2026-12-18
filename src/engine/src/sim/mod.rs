@@ -69,7 +69,7 @@ use crate::weather::WeatherRollTable;
 
 use character_motion::{CharacterShape, MotionLimits};
 use command_budget::{Deferred, DeferredQueue};
-use npc_body::{NpcBodyId, NpcBodyState, NpcOrder};
+use npc_body::{NpcBodyId, NpcBodyState, NpcOrder, PlayerContact};
 use weather::{WeatherCycle, WeatherStep};
 
 pub use carry::{CarriedInfo, GrabRefusal, ReleaseReason};
@@ -927,7 +927,7 @@ impl SimWorld {
             launched |= self.player.launched;
             {
                 let _span = tracing::trace_span!("sim_npc_step").entered();
-                self.npc_bodies.step(&self.physics, FIXED_DT);
+                self.npc_bodies.step(&mut self.physics, FIXED_DT);
             }
             steps += 1;
         }
@@ -947,12 +947,37 @@ impl SimWorld {
         shape: CharacterShape,
         limits: MotionLimits,
     ) {
-        self.npc_bodies.spawn(id, feet, yaw, shape, limits);
+        self.npc_bodies
+            .spawn(id, feet, yaw, shape, limits, &mut self.physics);
     }
 
     /// Removes a body; returns whether there was one.
     pub fn remove_npc_body(&mut self, id: NpcBodyId) -> bool {
-        self.npc_bodies.remove(id)
+        self.npc_bodies.remove(id, &mut self.physics)
+    }
+
+    /// Whether the bodies of NPCs are solid for the player: the colliders of those that stand or
+    /// step aside stop it. Off, the player walks through every body.
+    pub fn set_solid_npc_bodies(&mut self, solid: bool) {
+        self.physics.set_solid_npc_bodies(solid);
+        self.npc_bodies.resync_colliders(&mut self.physics);
+    }
+
+    /// The bodies the player ran into since the last call, each once, with where the player stood
+    /// and was heading. A body removed since is not among them.
+    pub fn drain_player_contacts(&mut self) -> Vec<PlayerContact> {
+        let player_feet = player::soles_below(self.player.pos);
+        let player_velocity = self.player.horizontal_vel;
+        self.player
+            .take_npc_body_contacts()
+            .into_iter()
+            .filter_map(|handle| self.npc_bodies.owner_of(handle))
+            .map(|body| PlayerContact {
+                body,
+                player_feet,
+                player_velocity,
+            })
+            .collect()
     }
 
     /// Sets what a body does from its next step on; returns whether there is such a body.
@@ -1440,6 +1465,8 @@ fn trace_dropped_bodies(physics: &physics::PhysicsContext, batch: &collision::Ce
 mod carry_tests;
 #[cfg(test)]
 mod interior_spawn_real_install_tests;
+#[cfg(test)]
+mod npc_solid_tests;
 #[cfg(test)]
 mod spawn_real_install_tests;
 #[cfg(test)]

@@ -2,6 +2,8 @@
 //! is gone and walks where its order sends it, through the same collide-and-slide and ground
 //! glue as the player ([`CharacterMotion`], [`Footing`]). A body knows nothing of the player:
 //! it is not shoved by dynamic bodies, does not stand on them, and neither blocks nor wakes them.
+//! It is a wall to the player alone, through a collider of its own that it keeps where it stands
+//! while its order is a solid one (see [`NpcOrder::is_solid`]).
 //! A body that holds and has come to rest sleeps, which costs one comparison per step; it wakes on
 //! an order that differs from the one it has and when the static scene changes under it (the
 //! generation of the queryable colliders, `PhysicsContext::collider_generation`, moves exactly
@@ -10,6 +12,7 @@
 use std::collections::HashMap;
 
 use glam::{Vec2, Vec3};
+use rapier3d::prelude::ColliderHandle;
 
 use super::character_motion::{CharacterMotion, CharacterShape, Footing, MotionLimits};
 use super::physics::PhysicsContext;
@@ -37,8 +40,14 @@ pub enum NpcOrder {
     /// Stand where it is, facing the way it faces; gravity still holds it to the ground.
     Hold,
     /// Walk at `velocity` (world x and z, units per second) and face `yaw`: radians about the
-    /// vertical axis, 0 facing engine -Z, the same as the AI's yaw.
-    Move { velocity: Vec2, yaw: f32 },
+    /// vertical axis, 0 facing engine -Z, the same as the AI's yaw. A body on its own path is not
+    /// `solid`: the player passes through it, as it would a body it cannot see coming; one that
+    /// steps out of the player's way is.
+    Move {
+        velocity: Vec2,
+        yaw: f32,
+        solid: bool,
+    },
     /// Stand where it is and turn towards `yaw` by the shorter way, at most `turning_speed`
     /// radians per second; once there it faces `yaw` and, like a hold, sleeps.
     Face { yaw: f32, turning_speed: f32 },
@@ -50,6 +59,28 @@ impl NpcOrder {
     /// way.
     fn stands_in_place(self) -> bool {
         matches!(self, Self::Hold | Self::Face { .. })
+    }
+
+    /// Whether the player is stopped by a body that follows the order: one that stands or turns
+    /// in place is, and so is a step out of the way; a walk along a path is not.
+    pub fn is_solid(self) -> bool {
+        match self {
+            Self::Hold | Self::Face { .. } => true,
+            Self::Move { solid, .. } => solid,
+        }
+    }
+
+    /// The same order, solid if it is a move.
+    #[must_use]
+    pub fn solid(self) -> Self {
+        match self {
+            Self::Move { velocity, yaw, .. } => Self::Move {
+                velocity,
+                yaw,
+                solid: true,
+            },
+            other => other,
+        }
     }
 }
 
@@ -64,6 +95,16 @@ fn turned_towards(yaw: f32, target: f32, most: f32) -> f32 {
     } else {
         turn_yaw_towards(yaw, target, most)
     }
+}
+
+/// A body the player ran into, and where the player stood and was heading when the frame ended.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PlayerContact {
+    pub body: NpcBodyId,
+    pub player_feet: Vec3,
+    /// Horizontal velocity, x and z, that the player's input asks for: the body that holds the
+    /// player does not slow it.
+    pub player_velocity: Vec2,
 }
 
 /// A body as the rest of the game reads it.
@@ -104,6 +145,10 @@ struct NpcBody {
     order: NpcOrder,
     footing: Footing,
     rest: Rest,
+    collider: ColliderHandle,
+    /// Where and facing which way the collider stands in the world; `None` while it is switched
+    /// off.
+    collider_at: Option<(Vec3, f32)>,
 }
 
 impl NpcBody {
@@ -130,6 +175,26 @@ impl NpcBody {
 
     fn wake(&mut self) {
         self.rest = Rest::Awake { still_ticks: 0 };
+    }
+
+    fn is_awake(&self) -> bool {
+        matches!(self.rest, Rest::Awake { .. })
+    }
+
+    /// Puts the collider where the body stands, or switches it off, as the order and the setting
+    /// of the world want; touches the world only when that is not where it is already.
+    fn sync_collider(&mut self, physics: &mut PhysicsContext) {
+        let solid =
+            self.pending_feet.is_none() && self.order.is_solid() && physics.solid_npc_bodies();
+        let wanted = solid.then_some((self.pos, self.yaw));
+        if wanted == self.collider_at {
+            return;
+        }
+        physics.place_npc_body_collider(
+            self.collider,
+            wanted.map(|(position, _)| self.motion.pose(position)),
+        );
+        self.collider_at = wanted;
     }
 
     fn face(&mut self, yaw: f32) {
@@ -176,7 +241,7 @@ impl NpcBody {
         }
         let horizontal = match self.order {
             NpcOrder::Hold => Vec2::ZERO,
-            NpcOrder::Move { velocity, yaw } => {
+            NpcOrder::Move { velocity, yaw, .. } => {
                 self.face(yaw);
                 velocity
             }
@@ -192,14 +257,17 @@ impl NpcBody {
             horizontal.y,
         ) * dt;
         let was_grounded = self.footing.grounded;
-        let movement = self.motion.move_within_step_limit(
-            physics,
-            self.pos,
-            desired,
-            dt,
-            was_grounded,
-            self.footing.height,
-        );
+        let movement = self
+            .motion
+            .move_within_step_limit(
+                physics,
+                self.pos,
+                desired,
+                dt,
+                was_grounded,
+                self.footing.height,
+            )
+            .effective;
         self.pos += movement.translation;
         self.footing.grounded = movement.grounded;
         self.footing.settle(
@@ -221,23 +289,28 @@ impl NpcBody {
 pub struct NpcBodies {
     bodies: Vec<NpcBody>,
     index: HashMap<NpcBodyId, usize>,
+    /// Whose collider is whose, for what the player ran into.
+    owners: HashMap<ColliderHandle, NpcBodyId>,
 }
 
 impl NpcBodies {
     /// Adds a body that will stand with its soles on the ground below `feet`, holding. Replaces
     /// the body of the same id, if any.
-    pub fn spawn(
+    pub(super) fn spawn(
         &mut self,
         id: NpcBodyId,
         feet: Vec3,
         yaw: f32,
         shape: CharacterShape,
         limits: MotionLimits,
+        physics: &mut PhysicsContext,
     ) {
-        self.remove(id);
+        self.remove(id, physics);
         self.index.insert(id, self.bodies.len());
         let mut motion = CharacterMotion::new(shape, limits);
         motion.face(yaw);
+        let collider = physics.insert_npc_body_collider(motion.capsule());
+        self.owners.insert(collider, id);
         self.bodies.push(NpcBody {
             id,
             motion,
@@ -247,15 +320,19 @@ impl NpcBodies {
             order: NpcOrder::Hold,
             footing: Footing::airborne(),
             rest: Rest::Awake { still_ticks: 0 },
+            collider,
+            collider_at: None,
         });
     }
 
-    /// Removes a body; returns whether there was one.
-    pub fn remove(&mut self, id: NpcBodyId) -> bool {
+    /// Removes a body and its collider; returns whether there was one.
+    pub(super) fn remove(&mut self, id: NpcBodyId, physics: &mut PhysicsContext) -> bool {
         let Some(slot) = self.index.remove(&id) else {
             return false;
         };
-        self.bodies.swap_remove(slot);
+        let removed = self.bodies.swap_remove(slot);
+        self.owners.remove(&removed.collider);
+        physics.remove_npc_body_collider(removed.collider);
         if let Some(moved) = self.bodies.get(slot) {
             self.index.insert(moved.id, slot);
         }
@@ -305,10 +382,28 @@ impl NpcBodies {
         self.bodies.is_empty()
     }
 
-    /// Steps every body over the static scene by one fixed step.
-    pub(super) fn step(&mut self, physics: &PhysicsContext, dt: f32) {
+    /// The body whose collider `handle` is, if it still has one.
+    pub(super) fn owner_of(&self, handle: ColliderHandle) -> Option<NpcBodyId> {
+        self.owners.get(&handle).copied()
+    }
+
+    /// Steps every body over the static scene by one fixed step, and moves the collider of each
+    /// that was awake to where it ended.
+    pub(super) fn step(&mut self, physics: &mut PhysicsContext, dt: f32) {
         for body in &mut self.bodies {
+            let was_awake = body.is_awake();
             body.step(physics, dt);
+            if was_awake {
+                body.sync_collider(physics);
+            }
+        }
+    }
+
+    /// Brings every collider in line with the setting of the world, which a sleeping body would
+    /// not notice by itself.
+    pub(super) fn resync_colliders(&mut self, physics: &mut PhysicsContext) {
+        for body in &mut self.bodies {
+            body.sync_collider(physics);
         }
     }
 }
@@ -339,6 +434,7 @@ mod tests {
         NpcOrder::Move {
             velocity: Vec2::new(speed, 0.0),
             yaw: 0.0,
+            solid: false,
         }
     }
 
@@ -441,6 +537,7 @@ mod tests {
             NpcOrder::Move {
                 velocity: Vec2::new(30.0, 0.0),
                 yaw: 1.5,
+                solid: false,
             },
         );
         tick(&mut sim, 5);
@@ -460,6 +557,7 @@ mod tests {
             NpcOrder::Move {
                 velocity: Vec2::new(30.0, 0.0),
                 yaw: 1.5,
+                solid: false,
             },
         );
         tick(&mut sim, 60);
@@ -514,6 +612,7 @@ mod tests {
                 NpcOrder::Move {
                     velocity: Vec2::new(60.0, 0.0),
                     yaw,
+                    solid: false,
                 },
             );
         };
@@ -780,6 +879,7 @@ mod tests {
             NpcOrder::Move {
                 velocity: Vec2::ZERO,
                 yaw: 0.0,
+                solid: false,
             },
         );
         tick(&mut sim, TICKS_TO_SLEEP * 2);

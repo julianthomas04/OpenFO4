@@ -12,6 +12,7 @@
 use std::sync::Arc;
 
 use glam::{Vec2, Vec3};
+use rapier3d::prelude::ColliderHandle;
 
 use super::character_motion::{
     CharacterMotion, CharacterShape, Footing, GRAVITY, MotionLimits, center_above_feet,
@@ -253,6 +254,8 @@ pub(crate) struct PlayerState {
     ap: f32,
     ap_max: f32,
     motion: CharacterMotion,
+    /// The colliders of NPC bodies the player ran into since they were last taken, each once.
+    npc_body_contacts: Vec<ColliderHandle>,
 }
 
 impl PlayerState {
@@ -276,6 +279,20 @@ impl PlayerState {
             ap: PLACEHOLDER_MAX_AP,
             ap_max: PLACEHOLDER_MAX_AP,
             motion: CharacterMotion::new(PLAYER_SHAPE, WALKING_LIMITS).seeing_npc_bodies(),
+            npc_body_contacts: Vec::new(),
+        }
+    }
+
+    /// The colliders of NPC bodies the player ran into since the last call.
+    pub(super) fn take_npc_body_contacts(&mut self) -> Vec<ColliderHandle> {
+        std::mem::take(&mut self.npc_body_contacts)
+    }
+
+    fn note_npc_body_hits(&mut self, hits: Vec<ColliderHandle>) {
+        for hit in hits {
+            if !self.npc_body_contacts.contains(&hit) {
+                self.npc_body_contacts.push(hit);
+            }
         }
     }
 
@@ -529,6 +546,8 @@ pub(crate) fn step_player(
             state.footing.height,
         )
     };
+    state.note_npc_body_hits(movement.npc_body_hits);
+    let movement = movement.effective;
     let horizontal = Vec3::new(movement.translation.x, 0.0, movement.translation.z);
     let allowed = {
         let _span = tracing::info_span!("sim_char_shove").entered();

@@ -167,6 +167,7 @@ fn steer(body: &NpcBodyState, corner: Vec3, rates: FollowRates, dt: f32) -> Opti
     Some(NpcOrder::Move {
         velocity: offset / distance * rates.speed.min(distance / dt),
         yaw: turn_yaw_towards(body.yaw, heading, rates.turning_speed * dt),
+        solid: false,
     })
 }
 

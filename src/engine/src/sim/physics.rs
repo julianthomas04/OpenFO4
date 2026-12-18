@@ -368,6 +368,12 @@ pub(crate) struct PhysicsContext {
     /// sleep-eligible right before the next real step, not at the pass: every
     /// zero-time step (a fold) resets rapier's sleep timer.
     settled_awaiting_step: Vec<RigidBodyHandle>,
+    /// A collider of an NPC body was added, moved, switched or removed since the last step: the
+    /// pipeline owes a step before a query sees it. Kept apart from `dirty`, whose step moves the
+    /// generation of the queryable scene and wakes every sleeping NPC body.
+    npc_colliders_changed: bool,
+    /// Whether the bodies of NPCs are solid for the player, see `npc_colliders`.
+    solid_npc_bodies: bool,
     /// Kinematic stand-in for the player capsule, created on first sync. Lets
     /// rapier's contact-start wake handle sleeping clutter the player touches.
     player_mirror: Option<KinematicMirror>,
@@ -450,6 +456,8 @@ impl PhysicsContext {
             activation,
             awaiting_contact_pass: Vec::new(),
             settled_awaiting_step: Vec::new(),
+            npc_colliders_changed: false,
+            solid_npc_bodies: false,
             player_mirror: None,
             mirror_settle_steps: 0,
             kinematic: KinematicBodies::default(),
@@ -624,6 +632,7 @@ impl PhysicsContext {
     /// wakes bodies and resumes stepping.
     pub fn needs_step(&self) -> bool {
         self.dirty
+            || self.npc_colliders_changed
             || self.mirror_settle_steps > 0
             || self.kinematic.needs_step()
             || self.ragdolls.needs_step(&self.world)
@@ -731,6 +740,7 @@ impl PhysicsContext {
             self.change_counter += 1;
         }
         self.dirty = ragdoll_changed_colliders;
+        self.npc_colliders_changed = false;
         self.mirror_settle_steps = self.mirror_settle_steps.saturating_sub(1);
         self.kinematic.step_done();
         self.last_step_micros = t.elapsed().as_micros() as u64;
@@ -755,6 +765,7 @@ impl PhysicsContext {
             self.change_counter += 1;
         }
         self.dirty = false;
+        self.npc_colliders_changed = false;
     }
 
     /// A zero-time pipeline step, then the settling of the bodies that waited for it. Every
@@ -1800,6 +1811,7 @@ fn ragdoll_placement(
 
 mod audit;
 mod carried;
+mod npc_colliders;
 mod pass_sleep_state;
 pub(super) mod pick;
 mod sight;
