@@ -1,18 +1,18 @@
 //! The one full-screen fade scripts drive with `Game.FadeOutGame`: a flat colour over the picture
 //! whose cover runs from a delay through a linear ramp, and stays or clears at the end.
+//!
+//! The rules below were measured on the original in the capture `20261218-2206-qp_fade`.
 
 use crate::papyrus::{FadeColour, ScreenFadeRequest};
 use crate::utils::warn_once;
 
-/// ASSUMED (vanilla capture `qp_fade` pending): a fade-in asked of a clear screen starts at full
-/// cover, so the picture cuts to the colour, holds through the delay and then rises. The quest
-/// that leaves Vault 111 fades in at the moment the loading black hides the cut; false would make
-/// such a call do nothing visible.
-pub const FADE_IN_ON_CLEAR_SCREEN_STARTS_FROM_FULL_COVER: bool = true;
+/// A fade-in asked of a clear screen cuts to full cover at once (+0.3 s in the capture), holds
+/// through the delay and then rises linearly. Confirmed by `20261218-2206-qp_fade`.
+pub const FADE_IN_FROM_CLEAR_STARTS_COVERED: bool = true;
 
-/// ASSUMED (vanilla capture `qp_fade` pending): the fade is drawn over the HUD as well as the
-/// world; false draws it between the world and the HUD.
-pub const FADE_DRAWS_OVER_HUD: bool = true;
+/// How long a fade-out that does not stay faded holds its full cover before the picture cuts
+/// back, a cut and no ramp: 0.1 to 0.2 s in `20261218-2206-qp_fade`.
+pub const FULL_COVER_HOLD_WITHOUT_STAY_SECONDS: f32 = 0.15;
 
 /// How much of the picture the fade hides, and in which colour.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -20,6 +20,32 @@ pub struct Cover {
     pub colour: FadeColour,
     /// Opacity of the colour, above 0 and at most 1.
     pub alpha: f32,
+    /// How long the cover has been up without a break.
+    pub seconds: f64,
+}
+
+impl Cover {
+    /// The opacity the HUD is drawn with under this cover. The fade lies under the HUD. A black
+    /// fade takes the HUD's own opacity down with it, linearly, to nothing at full cover; a
+    /// white fade leaves the HUD as it is. Measured in `20261218-2206-qp_fade`: the compass at
+    /// 61 % at about 50 % cover, gone at full black, at full brightness over full white. The
+    /// capture cannot tell whether the original ties the HUD to the fade or switches to a
+    /// loading-style state; both give these pixels.
+    pub fn hud_opacity(&self) -> f32 {
+        match self.colour {
+            FadeColour::Black => 1.0 - self.alpha,
+            FadeColour::White => 1.0,
+        }
+    }
+
+    /// The opacity of the busy glyph that comes with a black cover: it rises with the cover and
+    /// stays at full black, and white fades show none (`20261218-2206-qp_fade`).
+    pub fn busy_glyph_opacity(&self) -> f32 {
+        match self.colour {
+            FadeColour::Black => self.alpha,
+            FadeColour::White => 0.0,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -34,25 +60,30 @@ struct Ramp {
 
 #[derive(Debug)]
 pub struct ScreenFade {
-    from_full_cover_on_clear: bool,
+    from_cover_on_clear: bool,
     colour: FadeColour,
     alpha: f32,
     ramp: Option<Ramp>,
+    /// Time left of the hold at full cover before the picture cuts back.
+    release_in: Option<f32>,
+    covered_seconds: f64,
 }
 
 impl Default for ScreenFade {
     fn default() -> Self {
-        Self::new(FADE_IN_ON_CLEAR_SCREEN_STARTS_FROM_FULL_COVER)
+        Self::new(FADE_IN_FROM_CLEAR_STARTS_COVERED)
     }
 }
 
 impl ScreenFade {
-    pub fn new(from_full_cover_on_clear: bool) -> Self {
+    pub fn new(from_cover_on_clear: bool) -> Self {
         Self {
-            from_full_cover_on_clear,
+            from_cover_on_clear,
             colour: FadeColour::Black,
             alpha: 0.0,
             ramp: None,
+            release_in: None,
+            covered_seconds: 0.0,
         }
     }
 
@@ -60,15 +91,16 @@ impl ScreenFade {
     /// that cover, with its own delay.
     pub fn request(&mut self, request: ScreenFadeRequest) {
         let clear = self.ramp.is_none() && self.alpha == 0.0;
-        if clear && !request.fading_out && self.from_full_cover_on_clear {
+        if clear && !request.fading_out && self.from_cover_on_clear {
             self.alpha = 1.0;
         }
         if request.fading_out && !request.stay_faded {
             warn_once("fade-out-without-stay", || {
-                "FadeOutGame fades out without staying faded: the cover is taken to clear again when the fade ends (ASSUMED)".to_owned()
+                "FadeOutGame fades out without staying faded: the picture cuts back after a short hold at full cover".to_owned()
             });
         }
         self.colour = request.colour;
+        self.release_in = None;
         self.ramp = Some(Ramp {
             delay_left: request.delay_seconds.max(0.0),
             elapsed: 0.0,
@@ -81,10 +113,32 @@ impl ScreenFade {
 
     /// Moves the fade `dt` seconds on.
     pub fn advance(&mut self, dt: f32) {
+        let dt = dt.max(0.0);
+        if self.alpha > 0.0 {
+            self.covered_seconds += f64::from(dt);
+        } else {
+            self.covered_seconds = 0.0;
+        }
+        self.advance_hold(dt);
+        self.advance_ramp(dt);
+    }
+
+    fn advance_hold(&mut self, dt: f32) {
+        let Some(left) = &mut self.release_in else {
+            return;
+        };
+        *left -= dt;
+        if *left <= 0.0 {
+            self.release_in = None;
+            self.alpha = 0.0;
+            self.covered_seconds = 0.0;
+        }
+    }
+
+    fn advance_ramp(&mut self, dt: f32) {
         let Some(ramp) = &mut self.ramp else {
             return;
         };
-        let dt = dt.max(0.0);
         let after_delay = (dt - ramp.delay_left).max(0.0);
         ramp.delay_left = (ramp.delay_left - dt).max(0.0);
         if ramp.delay_left > 0.0 {
@@ -98,8 +152,10 @@ impl ScreenFade {
         };
         self.alpha = ramp.from + (ramp.to - ramp.from) * progress;
         if progress >= 1.0 {
-            let holds = ramp.to > 0.0 && ramp.stay_faded;
-            self.alpha = if holds { 1.0 } else { 0.0 };
+            self.alpha = ramp.to;
+            if ramp.to > 0.0 && !ramp.stay_faded {
+                self.release_in = Some(FULL_COVER_HOLD_WITHOUT_STAY_SECONDS);
+            }
             self.ramp = None;
         }
     }
@@ -109,7 +165,13 @@ impl ScreenFade {
         (self.alpha > 0.0).then_some(Cover {
             colour: self.colour,
             alpha: self.alpha,
+            seconds: self.covered_seconds,
         })
+    }
+
+    /// The opacity the HUD is drawn with now.
+    pub fn hud_opacity(&self) -> f32 {
+        self.cover().map_or(1.0, |cover| cover.hud_opacity())
     }
 
     pub fn covers_world(&self) -> bool {
@@ -143,6 +205,10 @@ mod tests {
         fade.cover().map_or(0.0, |cover| cover.alpha)
     }
 
+    fn painted(fade: &ScreenFade) -> Option<(FadeColour, f32)> {
+        fade.cover().map(|cover| (cover.colour, cover.alpha))
+    }
+
     fn run(fade: &mut ScreenFade, seconds: f32) {
         let steps = (seconds / STEP).round() as u32;
         for _ in 0..steps {
@@ -168,26 +234,83 @@ mod tests {
         run(&mut screen, 0.5);
         assert_eq!(alpha(&screen), 0.5);
         run(&mut screen, 0.5);
-        assert_eq!(
-            screen.cover(),
-            Some(Cover {
-                colour: FadeColour::Black,
-                alpha: 1.0
-            })
-        );
+        assert_eq!(painted(&screen), Some((FadeColour::Black, 1.0)));
         run(&mut screen, 10.0);
         assert_eq!(alpha(&screen), 1.0, "a stayed fade holds");
     }
 
     #[test]
-    fn a_fade_out_that_does_not_stay_clears_when_it_ends() {
+    fn a_fade_out_that_does_not_stay_holds_full_cover_briefly_and_then_cuts_back() {
         let mut screen = ScreenFade::default();
         screen.request(fade(true, FadeColour::Black, 0.0, 1.0, false));
 
         run(&mut screen, 0.75);
         assert_eq!(alpha(&screen), 0.75);
         run(&mut screen, 0.25);
-        assert!(!screen.covers_world());
+        assert_eq!(alpha(&screen), 1.0, "full cover is reached, not skipped");
+        screen.advance(FULL_COVER_HOLD_WITHOUT_STAY_SECONDS * 0.5);
+        assert_eq!(alpha(&screen), 1.0, "and held");
+        screen.advance(FULL_COVER_HOLD_WITHOUT_STAY_SECONDS * 0.6);
+        assert!(!screen.covers_world(), "the cut is at once, not a ramp");
+    }
+
+    #[test]
+    fn a_new_request_during_the_hold_at_full_cover_ends_the_cut_back() {
+        let mut screen = ScreenFade::default();
+        screen.request(fade(true, FadeColour::Black, 0.0, 0.0, false));
+        screen.advance(0.0);
+
+        screen.request(fade(true, FadeColour::Black, 0.0, 0.0, true));
+        run(&mut screen, 1.0);
+
+        assert_eq!(alpha(&screen), 1.0);
+    }
+
+    #[test]
+    fn a_black_cover_takes_the_hud_down_with_it_and_a_white_one_leaves_it() {
+        let mut screen = ScreenFade::default();
+        assert_eq!(screen.hud_opacity(), 1.0);
+        screen.request(fade(true, FadeColour::Black, 0.0, 1.0, true));
+        run(&mut screen, 0.5);
+        assert_eq!(screen.hud_opacity(), 0.5);
+        run(&mut screen, 0.5);
+        assert_eq!(screen.hud_opacity(), 0.0);
+
+        screen.request(fade(true, FadeColour::White, 0.0, 1.0, true));
+        run(&mut screen, 1.0);
+        assert_eq!(painted(&screen), Some((FadeColour::White, 1.0)));
+        assert_eq!(screen.hud_opacity(), 1.0);
+    }
+
+    #[test]
+    fn the_busy_glyph_rises_with_a_black_cover_only() {
+        let black = Cover {
+            colour: FadeColour::Black,
+            alpha: 0.4,
+            seconds: 1.0,
+        };
+        let white = Cover {
+            colour: FadeColour::White,
+            ..black
+        };
+
+        assert_eq!(black.busy_glyph_opacity(), 0.4);
+        assert_eq!(white.busy_glyph_opacity(), 0.0);
+    }
+
+    #[test]
+    fn the_cover_counts_the_time_it_has_been_up_and_starts_over_after_it_cleared() {
+        let mut screen = ScreenFade::default();
+        screen.request(fade(true, FadeColour::Black, 0.0, 0.0, true));
+        run(&mut screen, 1.0);
+        assert_eq!(screen.cover().unwrap().seconds, 0.75);
+
+        screen.request(fade(false, FadeColour::Black, 0.0, 0.0, false));
+        run(&mut screen, 0.5);
+        screen.request(fade(true, FadeColour::Black, 0.0, 0.0, true));
+        run(&mut screen, 0.25);
+
+        assert_eq!(screen.cover().unwrap().seconds, 0.0);
     }
 
     #[test]
@@ -197,13 +320,7 @@ mod tests {
 
         run(&mut screen, 5.0);
 
-        assert_eq!(
-            screen.cover(),
-            Some(Cover {
-                colour: FadeColour::White,
-                alpha: 0.5
-            })
-        );
+        assert_eq!(painted(&screen), Some((FadeColour::White, 0.5)));
     }
 
     #[test]
@@ -269,13 +386,7 @@ mod tests {
         screen.request(fade(true, FadeColour::White, 0.0, 1.0, true));
         run(&mut screen, 1.0);
 
-        assert_eq!(
-            screen.cover(),
-            Some(Cover {
-                colour: FadeColour::White,
-                alpha: 1.0
-            })
-        );
+        assert_eq!(painted(&screen), Some((FadeColour::White, 1.0)));
         run(&mut screen, 10.0);
         assert_eq!(alpha(&screen), 1.0, "the replaced fade never fires");
     }

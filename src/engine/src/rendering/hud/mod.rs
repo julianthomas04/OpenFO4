@@ -491,6 +491,8 @@ pub struct HudRenderer {
     pipeline: HudPipeline,
     art_pipeline: HudArtPipeline,
     tint_bind_group: wgpu::BindGroup,
+    /// The uniform behind `tint_bind_group`, rewritten each frame with the frame's opacity.
+    tint_buffer: wgpu::Buffer,
     vbuf: VertexBuffer,
     art_vbuf: VertexBuffer,
     panel_vbuf: VertexBuffer,
@@ -572,12 +574,13 @@ impl HudRenderer {
             fonts,
             TEXT_COLOUR_MODE,
         );
-        let tint_bind_group = pipeline.create_tint_bind_group(device, &tint);
+        let (tint_bind_group, tint_buffer) = pipeline.create_tint_uniform(device, &tint);
         let vertex_bytes = |verts: u64, stride: usize| verts * stride as u64;
         Ok(Self {
             pipeline,
             art_pipeline,
             tint_bind_group,
+            tint_buffer,
             vbuf: VertexBuffer::new(
                 device,
                 "hud_vbuf",
@@ -684,15 +687,31 @@ impl HudRenderer {
         encoder: &mut wgpu::CommandEncoder,
         view: DisplayView<'_>,
         profiler: &GpuProfiler,
+        opacity: f32,
     ) {
         // Hidden until the player spawns: no pass at all (saves the full-screen
         // load/store while the world streams in).
         if !self.scene.visible {
             return;
         }
+        let opacity = opacity.clamp(0.0, 1.0);
+        if opacity <= 0.0 {
+            return;
+        }
+        let tint = UiTint {
+            opacity: self.scene.tint.opacity * opacity,
+            ..self.scene.tint
+        };
+        queue.write_buffer(&self.tint_buffer, 0, bytemuck::bytes_of(&tint));
         // Upload text glyphs/positions (no encoder needed) and the vertices before the pass.
-        self.text
-            .prepare(device, queue, self.scene.fb, &self.scene.text_items);
+        let faded_text;
+        let text_items = if opacity < 1.0 {
+            faded_text = faded_items(&self.scene.text_items, opacity);
+            &faded_text
+        } else {
+            &self.scene.text_items
+        };
+        self.text.prepare(device, queue, self.scene.fb, text_items);
         let panel_verts = &self.scene.panel_verts;
         if !panel_verts.is_empty() {
             self.panel_vbuf
@@ -774,12 +793,43 @@ impl HudRenderer {
     }
 }
 
+/// `items` with the opacity of their text and shadows scaled by `opacity`.
+fn faded_items(items: &[TextItem], opacity: f32) -> Vec<TextItem> {
+    items
+        .iter()
+        .map(|item| TextItem {
+            colour: faded_colour(item.colour, opacity),
+            shadow: item.shadow.map(|shadow| field_text::Shadow {
+                colour: faded_colour(shadow.colour, opacity),
+                ..shadow
+            }),
+            ..item.clone()
+        })
+        .collect()
+}
+
+fn faded_colour([r, g, b, a]: [u8; 4], opacity: f32) -> [u8; 4] {
+    [r, g, b, (f32::from(a) * opacity).round() as u8]
+}
+
 /// The crosshair to draw: the activate shape over any visible one when something can be activated.
 fn requested_crosshair(current: CrosshairState, activate: bool) -> CrosshairState {
     if activate && current != CrosshairState::Hidden {
         CrosshairState::Activate
     } else {
         current
+    }
+}
+
+#[cfg(test)]
+mod fade_tests {
+    use super::*;
+
+    #[test]
+    fn the_alpha_scales_with_the_opacity_and_the_colour_stays() {
+        assert_eq!(faded_colour([10, 20, 30, 200], 0.5), [10, 20, 30, 100]);
+        assert_eq!(faded_colour([5, 6, 7, 255], 0.5), [5, 6, 7, 128]);
+        assert_eq!(faded_colour([5, 6, 7, 255], 1.0), [5, 6, 7, 255]);
     }
 }
 

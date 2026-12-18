@@ -3482,9 +3482,8 @@ impl State {
         // or developer UI.
         let shows_interface = !self.shot_active();
         let shows_hud = shows_interface || self.shot_shows_hud();
-        if !screen_fade::FADE_DRAWS_OVER_HUD {
-            self.render_screen_fade(&mut encoder, &output.texture);
-        }
+        let loading_overlay_up = self.overlay_view().alpha > 0.0;
+        self.render_screen_fade(&mut encoder, &output.texture, loading_overlay_up);
         self.render_pipboy_window(
             &mut encoder,
             hud::DisplayView(&overlay_view),
@@ -3526,10 +3525,8 @@ impl State {
                 &mut encoder,
                 hud::DisplayView(&overlay_view),
                 &self.gpu_profiler,
+                self.screen_fade.hud_opacity(),
             );
-        }
-        if screen_fade::FADE_DRAWS_OVER_HUD {
-            self.render_screen_fade(&mut encoder, &output.texture);
         }
         self.flush_pipboy_actions();
         drop(encode_post_span);
