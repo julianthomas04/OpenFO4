@@ -53,6 +53,8 @@ use crate::rendering::game_settings::SafeZone;
 use crate::rendering::gpu_profiler::{GpuPass, GpuProfiler};
 use crate::rendering::skinning::materials::CharacterGpuContext;
 use crate::rendering::texture_streaming::residency::TextureResidency;
+use crate::rendering::hud::DisplayView;
+use crate::rendering::post::tonemap::ui_gamma_format;
 use crate::rendering::scaleform::art::ArtCache;
 use crate::rendering::scaleform::fonts::PipBoyFonts;
 use crate::rendering::scaleform::hint_bar::{self, ButtonHint, HintBarLayout, HintKey};
@@ -752,6 +754,14 @@ impl WindowFrame {
     }
 }
 
+/// The format the perk chart's multiply overlay renders in: the view the window pass draws
+/// through, so the overlay multiplies the same encoded values the pass blends. A native texture
+/// registered with the pass is stored non-sRGB (`create_texture` demotes it), which egui's shaders
+/// read as display values in either output space, so the images do not depend on this choice.
+fn perk_grid_target(surface_format: wgpu::TextureFormat) -> wgpu::TextureFormat {
+    ui_gamma_format(surface_format)
+}
+
 /// The Pip-Boy as the frame loop sees it: the CPU screen, the wrist screen's texture and an egui
 /// renderer for each of its two contexts.
 pub struct PipBoy {
@@ -784,9 +794,9 @@ impl PipBoy {
         let fonts = PipBoyFonts::load(Path::new(&layout::fonts_dir(asset_root)))?;
         Ok(Self {
             screen: PipBoyScreen::new(fonts, art_library, layout, colours, safe_zone)?,
-            pass: EguiPass::new(device, surface_format),
-            hint_pass: EguiPass::new(device, surface_format),
-            screen_texture: ScreenTexture::new(device, surface_format),
+            pass: EguiPass::in_display_space(device, surface_format),
+            hint_pass: EguiPass::in_display_space(device, surface_format),
+            screen_texture: ScreenTexture::new(device, ui_gamma_format(surface_format)),
             overlay_only: overlay_from_env()?,
             screen_lit: true,
             open: false,
@@ -855,8 +865,9 @@ impl PipBoy {
         self.screen.art_library.require_marker_clips(marker_types)
     }
 
-    /// Loads the perk chart's poster textures and installs the overlay's multiply pipeline; run
-    /// once at startup.
+    /// Loads the perk chart's poster textures and installs the overlay's multiply pipeline into
+    /// the view the pass draws through ([`ui_gamma_format`] of `surface_format`); run once at
+    /// startup.
     pub fn load_perk_grid(
         &mut self,
         device: &wgpu::Device,
@@ -868,7 +879,7 @@ impl PipBoy {
             queue,
             &mut self.pass,
             &self.asset_root,
-            surface_format,
+            perk_grid_target(surface_format),
         )?;
         self.screen.set_perk_grid(textures);
         Ok(())
@@ -1010,7 +1021,7 @@ impl PipBoy {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
-        view: &wgpu::TextureView,
+        view: DisplayView<'_>,
         size_in_pixels: [u32; 2],
         profiler: &GpuProfiler,
     ) {
@@ -1020,7 +1031,7 @@ impl PipBoy {
         if let Some((output, pixels_per_point)) = frame.stage {
             let target = EguiTarget {
                 label: "Pip-Boy Pass",
-                view,
+                view: view.0,
                 size_in_pixels,
                 pixels_per_point,
                 profiled_as: GpuPass::Hud,
@@ -1039,7 +1050,7 @@ impl PipBoy {
         if let Some(hints) = frame.hints {
             let target = EguiTarget {
                 label: "Pip-Boy Hint Pass",
-                view,
+                view: view.0,
                 size_in_pixels,
                 pixels_per_point: hints.pixels_per_point,
                 profiled_as: GpuPass::Hud,

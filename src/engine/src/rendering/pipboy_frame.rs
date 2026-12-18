@@ -9,6 +9,7 @@ use super::beth_fov_to_vertical;
 use super::camera::Camera;
 use super::debug_skip::DebugPass;
 use super::first_person::body::{CameraPose, FollowedView};
+use super::hud::DisplayView;
 use super::pipboy::screen_mapping::ProjectedScreen;
 use super::pipboy_camera_trace::WristCamera;
 use super::texture_streaming::demand::ScreenView;
@@ -198,7 +199,7 @@ impl State {
     pub(super) fn render_pipboy_window(
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
-        view: &wgpu::TextureView,
+        view: DisplayView<'_>,
         shows_interface: bool,
     ) {
         if !shows_interface || self.debug_skip.skips(DebugPass::PipBoy) {

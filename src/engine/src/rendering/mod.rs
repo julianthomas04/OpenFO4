@@ -3465,7 +3465,7 @@ impl State {
         // or developer UI.
         let shows_interface = !self.shot_active();
         let shows_hud = shows_interface || self.shot_shows_hud();
-        self.render_pipboy_window(&mut encoder, &view, shows_interface);
+        self.render_pipboy_window(&mut encoder, hud::DisplayView(&overlay_view), shows_interface);
         // The container screen stands in for the HUD while it is open, so a shot that keeps the
         // HUD keeps the screen too: a replay photographs it with `OPENFO4_SHOT_HUD=1`.
         let container_menu = self.sim.container_menu();
