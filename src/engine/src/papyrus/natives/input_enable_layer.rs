@@ -3,11 +3,15 @@
 //! to the host as `ScriptEffect::SetDisabledControls`. A layer ends when a script deletes it or
 //! when nothing names it any more (`Machine::release_unreferenced_layers`).
 //!
-//! ASSUMED (the `.pex` gives the signatures only):
-//! - `Enable<Control>(abEnable)` switches the control back on for `true` and off for `false`;
-//! - `Is<Control>Enabled` answers for this layer alone, not for the combination;
-//! - `Reset` switches every control of this layer back on and keeps the layer.
-
+//! Behaviour as the Creation Kit wiki documents it
+//! (<https://falloutck.uesp.net/wiki/InputEnableLayer_Script>):
+//! - `Is<Control>Enabled` answers for this layer alone, not for the combination of all layers
+//!   (`IsMovementEnabled - InputEnableLayer`);
+//! - `Reset` clears every disable of this layer and keeps the layer (`Reset - InputEnableLayer`);
+//! - a false argument of `DisablePlayerControls` leaves its control as it is.
+//!
+//! ASSUMED, the wiki pages give no more than "enables or disables": `Enable<Control>(abEnable)`
+//! switches the control back on for `true` and off for `false`.
 use super::{NativeCall, NativeEntry, NativeError, NativeOutcome, done};
 use crate::papyrus::controls::{ControlSet, PlayerControl};
 use crate::papyrus::object::FormHandle;
