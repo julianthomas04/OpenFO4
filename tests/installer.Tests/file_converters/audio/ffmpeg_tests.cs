@@ -114,10 +114,11 @@ namespace InstallerTests.Audio
         }
 
         [Fact]
-        public void AProgramThatCannotBeLaunchedFailsExplicitly()
+        public void AProgramThatIsLockedAgainstLaunchingFailsExplicitlyWithItsWin32Code()
         {
             const int sharingViolation = 32;
             string lockedProgram = _dir.Write("locked-program.exe", [1, 2, 3, 4]);
+            // A held-open file is refused by CreateProcess with a sharing violation before any image is loaded, unlike an invalid image, which makes Windows show an "Unsupported 16-Bit Application" dialog.
             using var held = new FileStream(lockedProgram, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
 
             var error = Assert.Throws<FfmpegException>(() => new Ffmpeg(ToolCommand.Program(lockedProgram)).Run([], [1], Ct));
