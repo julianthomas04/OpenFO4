@@ -23,6 +23,11 @@ pub(super) enum Deferred<A> {
         grid: CellGrid,
         radius: i32,
     },
+    /// Take every body and collider of one reference out of a registered cell.
+    RemoveRef {
+        grid: CellGrid,
+        ref_key: String,
+    },
 }
 
 pub(super) struct DeferredQueue<A> {
@@ -53,6 +58,11 @@ impl<A> DeferredQueue<A> {
             .push_back(Deferred::AddObjects { grid, payload });
     }
 
+    pub(super) fn push_remove_ref(&mut self, grid: CellGrid, ref_key: String) {
+        self.entries
+            .push_back(Deferred::RemoveRef { grid, ref_key });
+    }
+
     /// A centre move supersedes the one queued right before it: nothing sits
     /// between them to observe the older value.
     pub(super) fn push_physics_center(&mut self, grid: CellGrid, radius: i32) {
@@ -63,12 +73,13 @@ impl<A> DeferredQueue<A> {
             .push_back(Deferred::PhysicsCenter { grid, radius });
     }
 
-    /// Drops the queued adds of `grid`, the objects added to it included.
+    /// Drops the queued adds of `grid`, the objects added to it included, and the removals in
+    /// it, which have nothing left to remove.
     pub(super) fn cancel_add(&mut self, grid: CellGrid) {
         self.entries.retain(|entry| match entry {
-            Deferred::AddCell { grid: queued, .. } | Deferred::AddObjects { grid: queued, .. } => {
-                *queued != grid
-            }
+            Deferred::AddCell { grid: queued, .. }
+            | Deferred::AddObjects { grid: queued, .. }
+            | Deferred::RemoveRef { grid: queued, .. } => *queued != grid,
             Deferred::PhysicsCenter { .. } => true,
         });
     }
@@ -116,6 +127,7 @@ mod tests {
         Add(CellGrid, &'static str),
         Objects(CellGrid, &'static str),
         Center(CellGrid, i32),
+        RemoveRef(CellGrid, String),
     }
 
     fn queue_of(adds: &[(CellGrid, &'static str)]) -> DeferredQueue<&'static str> {
@@ -143,6 +155,7 @@ mod tests {
                     Deferred::AddCell { grid, payload } => Applied::Add(grid, payload),
                     Deferred::AddObjects { grid, payload } => Applied::Objects(grid, payload),
                     Deferred::PhysicsCenter { grid, radius } => Applied::Center(grid, radius),
+                    Deferred::RemoveRef { grid, ref_key } => Applied::RemoveRef(grid, ref_key),
                 });
             },
         );
@@ -211,6 +224,24 @@ mod tests {
         assert_eq!(
             applied,
             vec![Applied::Add((0, 0), "a"), Applied::Add((2, 0), "c")]
+        );
+    }
+
+    #[test]
+    fn a_queued_removal_follows_the_add_it_removes_from_and_is_cancelled_with_its_cell() {
+        let mut queue = queue_of(&[((0, 0), "a"), ((1, 0), "b")]);
+        queue.push_remove_ref((0, 0), "R0".to_owned());
+        queue.push_remove_ref((1, 0), "R1".to_owned());
+        queue.cancel_add((1, 0));
+
+        let applied = drain(&mut queue, Duration::MAX, ONE_ADD);
+
+        assert_eq!(
+            applied,
+            vec![
+                Applied::Add((0, 0), "a"),
+                Applied::RemoveRef((0, 0), "R0".to_owned())
+            ]
         );
     }
 

@@ -7,6 +7,7 @@ pub mod animated_objects;
 mod animation_audio;
 #[cfg(test)]
 mod attack_p5_quest_texts;
+mod auto_activate;
 mod auto_anim;
 mod auto_character;
 pub mod boot;
@@ -91,6 +92,9 @@ pub(crate) mod row_pose;
 pub(crate) mod safe_rect;
 pub mod scene_copy;
 pub mod scene_overrides;
+mod script_link;
+#[cfg(test)]
+pub(crate) use script_link::test_access as script_link_access;
 pub mod shaders;
 pub mod shadows;
 pub mod shot;
@@ -102,6 +106,7 @@ mod stream_settle;
 pub(crate) mod svg_raster;
 pub mod texture;
 pub mod texture_streaming;
+pub(crate) mod trigger_volumes;
 pub mod ui_colour;
 pub mod ui_fonts;
 pub mod version_overlay;
@@ -236,10 +241,11 @@ use crate::startup::{StartupError, StartupTimer};
 use crate::utils;
 use crate::video::{MenuVideo, VideoCommand, VideoError};
 use crate::water_world::{Scope as WaterScope, SharedWaterWorld, WaterWorld, physics_query};
-use activation::{Activation, TeleportRefusal, teleport_gate};
+use activation::{TeleportRefusal, teleport_gate};
 use addon_nodes::AddonFx;
 use animated_objects::AnimatedObjects;
 use animation_audio::{load_animation_sounds, play_player_sounds};
+use auto_activate::AutoActivate;
 use auto_anim::AutoAnim;
 use auto_character::AutoCharacters;
 use boot::{BootParts, GpuContext, StartupInputs, StateInputs};
@@ -249,7 +255,8 @@ use drop_flow::{DropRefusal, handle_all, refuse_drop, return_abandoned, settle_d
 use drop_log::drop_request_line;
 use effects::stage::{EffectFrameInputs, EffectStage};
 use grab_input::{
-    AimTarget, CarryContext, GrabAction, GrabInput, ReadyKeyEnd, carry_key_counts, spin_gate_open,
+    AimTarget, CarryContext, GrabAction, GrabInput, ReadyKeyEnd, RefActivation, carry_key_counts,
+    spin_gate_open,
 };
 use item_drop::{Dropper, dropped_spec, placement};
 use item_feedback::{inventory_log_line, item_sound_of, load_item_sounds};
@@ -816,7 +823,8 @@ pub struct State {
     quest_panel: QuestPanelState,
     /// Whether the new game began or is due: the player passed the menu, or the start skipped it.
     new_game_begun: bool,
-    /// The new game is due but its quests did not start yet (see `new_game::begin_when_ready`).
+    /// The new game is due but its quests did not start yet: they wait for the scripts of the
+    /// quests and aliases (see `new_game::begin_when_ready`).
     new_game_pending: bool,
     /// The same catalog the sim holds, so the item prompt never goes through the Pip-Boy.
     pipboy_catalog: Arc<crate::sim::pipboy::PipBoyCatalog>,
@@ -834,9 +842,8 @@ pub struct State {
     /// activation dispatch (both interior and worldspace branches, and the round
     /// trip) be exercised in headless/automated runs where OS input can't be
     /// injected into the window.
-    auto_activate: Vec<String>,
-    auto_idx: usize,
-    auto_cooldown: u32,
+    /// Dev override (`OPENFO4_AUTO_ACTIVATE`): references activated without keyboard input.
+    auto_activate: AutoActivate,
     /// Dev override (`OPENFO4_AUTO_WALK_IN="ref1,ref2,..."`): walk the player into the listed
     /// walk-in doors so the real detector fires.
     walk_in_hook: WalkInDevHook,
@@ -850,6 +857,8 @@ pub struct State {
     ragdoll_objects: RagdollObjects,
     /// Dev override (`OPENFO4_AUTO_ANIM="ref1,ref2,..."`): toggle those objects' animations.
     auto_anim: AutoAnim,
+    /// The Papyrus virtual machine and the scripted references it runs.
+    scripts: script_link::ScriptLink,
     /// Dev override (`OPENFO4_AUTO_CHARACTER`): spawn skinned characters playing given clips.
     auto_characters: AutoCharacters,
     reveal_texture_check: RevealTextureCheck,
@@ -1297,10 +1306,19 @@ impl State {
     }
 
     /// What the ref is to the pick: the one place that tells a door, an item and a solid apart,
-    /// for the ball and for `aim_target_of` alike.
+    /// for the ball and for `aim_target_of` alike (see `grab_input::ref_pick_class`).
     fn pick_class_of(&self, ref_id: &str) -> PickClass {
-        grab_input::pick_class(
-            activation::resolve(ref_id, &self.teleports, &self.animated_objects).is_some(),
+        grab_input::ref_pick_class(
+            RefActivation {
+                inert: self.scripts.is_inert(ref_id),
+                engine_default: activation::resolve(
+                    ref_id,
+                    &self.teleports,
+                    &self.animated_objects,
+                )
+                .is_some(),
+                scripted_target: self.scripts.is_scripted_target(ref_id),
+            },
             || self.streamer.world_item(refr_entity_id(ref_id)).is_some(),
         )
     }
@@ -1365,24 +1383,64 @@ impl State {
         Ok(())
     }
 
-    /// E-press: queues the aimed load door's teleport or toggles the aimed animated object.
+    /// Carries out the `OPENFO4_AUTO_ACTIVATE` step due this frame through the path E takes
+    /// (`player_activates`). A step waits while its reference is in no drawn cell or, for a load
+    /// door, while a teleport would be refused (loading, a teleport pending); one that waits too
+    /// long is skipped with a warning (see `auto_activate`).
+    fn drive_auto_activate(&mut self, dt: f32) {
+        let spawned = self.sim.player_eye().is_some();
+        let Some((index, step)) = self.auto_activate.due(dt, spawned) else {
+            return;
+        };
+        let reference = step.reference.clone();
+        match self.auto_step_blocker(&reference) {
+            None => {
+                tracing::info!("OPENFO4_AUTO_ACTIVATE[{index}]: activate {reference}");
+                self.player_activates(&reference);
+                self.auto_activate.consume();
+            }
+            Some(blocker) => match self.auto_activate.wait() {
+                auto_activate::StepWait::Started => {
+                    tracing::info!("OPENFO4_AUTO_ACTIVATE[{index}]: {reference} waits: {blocker}");
+                }
+                auto_activate::StepWait::Continues => {}
+                auto_activate::StepWait::GaveUp => {
+                    tracing::warn!(
+                        "OPENFO4_AUTO_ACTIVATE[{index}]: {reference} skipped after {}s: {blocker}",
+                        auto_activate::STEP_WAIT_LIMIT_SECONDS
+                    );
+                    self.auto_activate.consume();
+                }
+            },
+        }
+    }
+
+    /// Why the auto-activate step on `reference` cannot be carried out this frame, if it can't.
+    fn auto_step_blocker(&self, reference: &str) -> Option<String> {
+        let drawn = self.streamer.holds_reference(refr_entity_id(reference))
+            || self.scripts.is_resident(reference);
+        if !drawn {
+            return Some("it is in no drawn cell".to_owned());
+        }
+        if self.teleports.contains_key(reference) {
+            return teleport_gate(
+                self.flow.transition_active(),
+                self.sim.player_eye().is_some(),
+                self.pending_teleport.is_some(),
+            )
+            .err()
+            .map(|refusal| refusal.to_string());
+        }
+        None
+    }
+
+    /// E-press: the aimed reference's scripts hear of it, and unless they blocked it the aimed
+    /// load door teleports or the aimed animated object toggles.
     fn activate_aimed(&mut self) {
         let Some(ref_id) = self.aimed_ref() else {
             return;
         };
-        match activation::resolve(&ref_id, &self.teleports, &self.animated_objects) {
-            Some(Activation::Teleport) => {
-                if let Err(refusal) = self.queue_teleport(&ref_id) {
-                    tracing::debug!("activation of {ref_id} refused: {refusal}");
-                }
-            }
-            Some(Activation::Animate(entity)) => {
-                if let Err(error) = self.animated_objects.toggle(entity) {
-                    tracing::warn!("activation: {error}");
-                }
-            }
-            None => {}
-        }
+        self.player_activates(&ref_id);
     }
 
     fn carry_context(&self) -> CarryContext {
@@ -1474,6 +1532,11 @@ impl State {
     /// grants the units (nothing changed on failure), then the streamer takes the item out of
     /// the world. A second request for the same entity ends at the lookup.
     fn pick_up_item(&mut self, entity: EntityId) {
+        let scripted = match self.scripts_before_pickup(entity) {
+            script_link::PickupGate::Refused => return,
+            script_link::PickupGate::Unknown => None,
+            script_link::PickupGate::Allowed(key) => Some(key),
+        };
         let Some(item) = self.streamer.world_item(entity) else {
             tracing::warn!("pickup of {entity:?} refused: it is not a placed item");
             return;
@@ -1493,6 +1556,9 @@ impl State {
             tracing::error!(
                 "pickup of {entity:?} was granted but the item stays in the world: {error}"
             );
+        }
+        if let Some(key) = scripted {
+            self.scripts_after_pickup(&key);
         }
     }
 
@@ -2094,6 +2160,8 @@ impl State {
             buoyancy_table,
             quest_catalog,
             story_manager,
+            quest_attachments,
+            script_fragments,
             globals,
             ref_types,
             world_facts,
@@ -2307,6 +2375,22 @@ impl State {
             preview: LoadScreenPreview::default(),
         };
         let pick = settings.pick;
+        let scripts = if streamer.scripts_available() {
+            script_link::ScriptLink::new(
+                streamer.script_files(),
+                Box::new(crate::random::SplitMix64::new(seed_from_clock())),
+                (streamer.enable_overlay(), streamer.enable_index()),
+                settings.script_budget,
+            )
+            .with_persistent_scripts(streamer.persistent_scripts())
+            .with_quest_scripts(script_link::QuestScripts::from_attachments(
+                quest_attachments,
+            ))
+            .with_quest_scripts_read(streamer.quest_scripts_read())
+            .with_stage_fragments(script_fragments)
+        } else {
+            script_link::ScriptLink::off(streamer.enable_overlay())
+        };
         Ok(Box::new(Self {
             surface,
             device,
@@ -2408,16 +2492,7 @@ impl State {
             aim_trace: aim_log::AimTrace::default(),
             walk_in,
             pending_teleport: spawn_target,
-            auto_activate: std::env::var("OPENFO4_AUTO_ACTIVATE")
-                .ok()
-                .map_or_default(|s| {
-                    s.split(',')
-                        .map(|x| x.trim().to_string())
-                        .filter(|x| !x.is_empty())
-                        .collect()
-                }),
-            auto_idx: 0,
-            auto_cooldown: 0,
+            auto_activate: AutoActivate::from_env(AUTO_ACTIVATE_COOLDOWN_FRAMES),
             walk_in_hook: WalkInDevHook::from_list(
                 &std::env::var("OPENFO4_AUTO_WALK_IN").unwrap_or_default(),
                 AUTO_ACTIVATE_COOLDOWN_FRAMES,
@@ -2427,6 +2502,7 @@ impl State {
             animated_objects: AnimatedObjects::default(),
             ragdoll_objects: RagdollObjects::default(),
             auto_anim: AutoAnim::from_env(),
+            scripts,
             auto_characters: AutoCharacters::from_env(),
             reveal_texture_check: RevealTextureCheck::default(),
             sim,
@@ -3728,6 +3804,8 @@ impl State {
                                 }
                             });
 
+                        script_link::scripts_section(ui, &self.scripts);
+
                         egui::CollapsingHeader::new("Navmesh")
                             .default_open(false)
                             .show(ui, |ui| {
@@ -4223,14 +4301,23 @@ impl State {
     }
 
     #[tracing::instrument(skip_all, name = "update")]
-    pub fn update(&mut self, asset_server: &mut AssetServer) -> Result<(), FatalRuntimeError> {
+    pub fn update(
+        &mut self,
+        asset_server: &mut AssetServer,
+        scripts: Option<&mut crate::papyrus::ScriptVm>,
+    ) -> Result<(), FatalRuntimeError> {
         self.device_loss.check()?;
         let frame_start = Instant::now();
         self.fps_utils.tick();
         let dt = self.replay_frame(self.fps_utils.dt().unwrap_or(0.0));
         self.flow.tick(dt);
         self.sync_menu_video();
-        new_game::begin_when_ready(&mut self.new_game_pending, &mut self.sim);
+        new_game::begin_when_ready(
+            &mut self.new_game_pending,
+            &self.scripts,
+            scripts.as_deref(),
+            &mut self.sim,
+        );
         // Drained every frame, also in the menu, so the queue stays short.
         let quest_notices = self.sim.drain_quest_notices();
         let quest_lines = self.quest_feedback.lines(quest_notices, &self.sim);
@@ -4331,35 +4418,7 @@ impl State {
             }
         }
 
-        // Dev override: teleport through OPENFO4_AUTO_ACTIVATE's door sequence, one
-        // hop per readiness window (player spawned + a cooldown). Drives the
-        // activation dispatch directly by ref where OS input can't be injected;
-        // the raycast path itself is covered by the is_interactible readout.
-        if self.auto_idx < self.auto_activate.len() {
-            if self.auto_cooldown > 0 {
-                self.auto_cooldown -= 1;
-            } else if self.sim.player_eye().is_some() {
-                let r = self.auto_activate[self.auto_idx].clone();
-                let hop_consumed = match self.queue_teleport(&r) {
-                    Ok(()) => {
-                        tracing::info!("OPENFO4_AUTO_ACTIVATE[{}]: {r}", self.auto_idx);
-                        true
-                    }
-                    Err(refusal @ TeleportRefusal::UnknownSource(_)) => {
-                        tracing::warn!("OPENFO4_AUTO_ACTIVATE: {refusal}");
-                        true
-                    }
-                    Err(refusal) => {
-                        tracing::debug!("OPENFO4_AUTO_ACTIVATE: {r} deferred: {refusal}");
-                        false
-                    }
-                };
-                if hop_consumed {
-                    self.auto_idx += 1;
-                    self.auto_cooldown = AUTO_ACTIVATE_COOLDOWN_FRAMES;
-                }
-            }
-        }
+        self.drive_auto_activate(dt);
 
         self.tick_walk_in_hook();
 
@@ -4416,6 +4475,7 @@ impl State {
         self.sync_load_screen(dt);
 
         self.tick_animated_objects(world_dt);
+        self.tick_scripts(scripts, world_dt);
 
         let sim_tick_span = tracing::info_span!("sim_tick").entered();
         if self.freeze_camera {
@@ -4508,7 +4568,9 @@ impl State {
         } else {
             self.item_prompt_cache.clear();
             self.door_prompts.prompt_for(
-                aimed_ref.as_deref(),
+                aimed_ref
+                    .as_deref()
+                    .filter(|ref_id| self.scripts.shows_prompt(ref_id)),
                 |ref_id| self.teleports.contains_key(ref_id),
                 |ref_id| self.animated_objects.door(refr_entity_id(ref_id)),
             )

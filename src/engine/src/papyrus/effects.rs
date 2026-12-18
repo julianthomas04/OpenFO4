@@ -1,0 +1,434 @@
+//! The boundary to the host: what scripts may ask about the world and what they ask it to do.
+
+use super::scheduler::LatentToken;
+
+/// How the host names a form: its own id when it has one, and the textual form key.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct HostIdentity {
+    pub host_id: Option<u64>,
+    pub key: String,
+}
+
+/// A form the host knows, with the native script type of its kind (`ObjectReference`, `Actor`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostForm {
+    pub identity: HostIdentity,
+    pub native_type: String,
+}
+
+/// Read-only questions the natives ask the host. One production implementation in the engine,
+/// one fake in the tests: the virtual machine must not depend on engine state.
+pub trait HostView {
+    fn player(&self) -> Option<HostForm>;
+    fn is_enabled(&self, form: &HostIdentity) -> bool;
+    /// The reference linked to `form`, through `keyword` or through the unnamed link.
+    fn linked_ref(&self, form: &HostIdentity, keyword: Option<&HostIdentity>) -> Option<HostForm>;
+    fn is_3d_loaded(&self, form: &HostIdentity) -> bool;
+    fn is_in_combat(&self, form: &HostIdentity) -> bool;
+    fn is_destroyed(&self, form: &HostIdentity) -> bool;
+    /// The base form of the reference `form`, typed as the scripts know it; `None` for a reference
+    /// the host has no base for.
+    fn base_object(&self, form: &HostIdentity) -> Option<HostForm>;
+}
+
+/// What a script asks the host to do. Effects come out of a run in the order they were made.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ScriptEffect {
+    Notify(String),
+    Trace {
+        text: String,
+        severity: i32,
+    },
+    MessageBox(String),
+    PlayAnimation {
+        target: HostIdentity,
+        name: String,
+    },
+    /// A latent call: the script waits until the host completes `token` with whether the event
+    /// came.
+    PlayAnimationAndWait {
+        target: HostIdentity,
+        name: String,
+        event: String,
+        token: LatentToken,
+    },
+    /// `default_processing_only`: the target does its default activation without telling its
+    /// own scripts.
+    Activate {
+        target: HostIdentity,
+        activator: Option<HostIdentity>,
+        default_processing_only: bool,
+    },
+    SetEnabled {
+        target: HostIdentity,
+        enabled: bool,
+    },
+    BlockActivation {
+        target: HostIdentity,
+        blocked: bool,
+        hide_text: bool,
+    },
+    SetDestroyed {
+        target: HostIdentity,
+        destroyed: bool,
+    },
+}
+
+/// Why the quest system refused a call. A native logs it once and answers the default of its
+/// return type.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum QuestHostError {
+    /// The key names no form of the kind the call needs.
+    #[error("{0} is not known to the quest system")]
+    UnknownForm(String),
+    /// The quest system knows the form but refuses the call; the text is its own explanation.
+    #[error("{0}")]
+    Refused(String),
+}
+
+pub type QuestResult<T> = Result<T, QuestHostError>;
+
+/// Read-only access to script variables for the conditions the quest system evaluates while it
+/// runs a call. Int, Float and Bool variables answer as `f32` (Bool as 0 or 1); anything else, a
+/// missing variable or a script without an instance answers `None`.
+pub trait VariableReader {
+    /// The variable on the scripts attached to the quest, whichever script declares it.
+    fn quest_variable(&self, quest: &HostIdentity, variable: &str) -> Option<f32>;
+    /// The variable of the named script attached to the reference.
+    fn reference_variable(
+        &self,
+        reference: &HostIdentity,
+        script: &str,
+        variable: &str,
+    ) -> Option<f32>;
+}
+
+/// The quest, alias and global variable operations the natives call. Every method works at once
+/// and answers at once, so a read after a write in the same function sees the write. Aliases are
+/// named by their own key, a reference or location by its identity; a reference handed in carries
+/// its native type, and one handed out does too, so a cast to `Actor` works on it.
+///
+/// A write that evaluates conditions gets a [`VariableReader`] over the machine's scripts.
+pub trait QuestHost {
+    // Quest run state
+    fn quest_start(
+        &mut self,
+        quest: &HostIdentity,
+        variables: &dyn VariableReader,
+    ) -> QuestResult<()>;
+    fn quest_stop(
+        &mut self,
+        quest: &HostIdentity,
+        variables: &dyn VariableReader,
+    ) -> QuestResult<()>;
+    fn quest_reset(
+        &mut self,
+        quest: &HostIdentity,
+        variables: &dyn VariableReader,
+    ) -> QuestResult<()>;
+    fn quest_is_running(&self, quest: &HostIdentity) -> QuestResult<bool>;
+    fn quest_is_starting(&self, quest: &HostIdentity) -> QuestResult<bool>;
+    fn quest_is_stopping(&self, quest: &HostIdentity) -> QuestResult<bool>;
+    fn quest_is_stopped(&self, quest: &HostIdentity) -> QuestResult<bool>;
+    fn quest_is_active(&self, quest: &HostIdentity) -> QuestResult<bool>;
+    fn quest_is_completed(&self, quest: &HostIdentity) -> QuestResult<bool>;
+    fn quest_set_active(&mut self, quest: &HostIdentity, active: bool) -> QuestResult<()>;
+    fn quest_complete_quest(
+        &mut self,
+        quest: &HostIdentity,
+        variables: &dyn VariableReader,
+    ) -> QuestResult<()>;
+
+    // Stages
+    fn quest_current_stage_id(&self, quest: &HostIdentity) -> QuestResult<i32>;
+    fn quest_is_stage_done(&self, quest: &HostIdentity, stage: i32) -> QuestResult<bool>;
+    fn quest_set_current_stage_id(
+        &mut self,
+        quest: &HostIdentity,
+        stage: i32,
+        variables: &dyn VariableReader,
+    ) -> QuestResult<()>;
+
+    // Objectives
+    fn quest_has_objective(&self, quest: &HostIdentity, objective: i32) -> QuestResult<bool>;
+    fn quest_is_objective_displayed(
+        &self,
+        quest: &HostIdentity,
+        objective: i32,
+    ) -> QuestResult<bool>;
+    fn quest_is_objective_completed(
+        &self,
+        quest: &HostIdentity,
+        objective: i32,
+    ) -> QuestResult<bool>;
+    fn quest_is_objective_failed(&self, quest: &HostIdentity, objective: i32) -> QuestResult<bool>;
+    fn quest_set_objective_displayed(
+        &mut self,
+        quest: &HostIdentity,
+        objective: i32,
+        displayed: bool,
+        force: bool,
+    ) -> QuestResult<()>;
+    fn quest_set_objective_completed(
+        &mut self,
+        quest: &HostIdentity,
+        objective: i32,
+        completed: bool,
+    ) -> QuestResult<()>;
+    fn quest_set_objective_failed(
+        &mut self,
+        quest: &HostIdentity,
+        objective: i32,
+        failed: bool,
+    ) -> QuestResult<()>;
+    fn quest_complete_all_objectives(&mut self, quest: &HostIdentity) -> QuestResult<()>;
+    fn quest_fail_all_objectives(&mut self, quest: &HostIdentity) -> QuestResult<()>;
+
+    // Aliases of a quest, and quest text
+    /// The alias object of a quest, with the native type of its kind (`ReferenceAlias`,
+    /// `RefCollectionAlias` or `LocationAlias`).
+    fn quest_alias(&self, quest: &HostIdentity, alias_id: i32) -> QuestResult<HostForm>;
+    /// Whether the global is in the quest's text globals, after snapshotting it when it is.
+    fn quest_update_current_instance_global(
+        &mut self,
+        quest: &HostIdentity,
+        global: &HostIdentity,
+    ) -> QuestResult<bool>;
+
+    // Every alias
+    fn alias_owning_quest(&self, alias: &HostIdentity) -> QuestResult<HostForm>;
+
+    // Reference aliases
+    fn ref_alias_reference(&self, alias: &HostIdentity) -> QuestResult<Option<HostForm>>;
+    fn ref_alias_force_ref_to(
+        &mut self,
+        alias: &HostIdentity,
+        reference: &HostForm,
+    ) -> QuestResult<()>;
+    fn ref_alias_clear(&mut self, alias: &HostIdentity) -> QuestResult<()>;
+    fn ref_alias_apply_to_ref(
+        &mut self,
+        alias: &HostIdentity,
+        reference: &HostIdentity,
+    ) -> QuestResult<()>;
+    fn ref_alias_remove_from_ref(
+        &mut self,
+        alias: &HostIdentity,
+        reference: &HostIdentity,
+    ) -> QuestResult<()>;
+
+    // Location aliases
+    fn location_alias_location(&self, alias: &HostIdentity) -> QuestResult<Option<HostForm>>;
+    fn location_alias_force_location_to(
+        &mut self,
+        alias: &HostIdentity,
+        location: &HostIdentity,
+    ) -> QuestResult<()>;
+    fn location_alias_clear(&mut self, alias: &HostIdentity) -> QuestResult<()>;
+
+    // Collection aliases
+    fn collection_count(&self, alias: &HostIdentity) -> QuestResult<i32>;
+    fn collection_get_at(&self, alias: &HostIdentity, index: i32) -> QuestResult<HostForm>;
+    fn collection_find(
+        &self,
+        alias: &HostIdentity,
+        reference: &HostIdentity,
+    ) -> QuestResult<Option<i32>>;
+    fn collection_add_ref(&mut self, alias: &HostIdentity, reference: &HostForm)
+    -> QuestResult<()>;
+    fn collection_remove_ref(
+        &mut self,
+        alias: &HostIdentity,
+        reference: &HostIdentity,
+    ) -> QuestResult<()>;
+    fn collection_remove_all(&mut self, alias: &HostIdentity) -> QuestResult<()>;
+
+    // Global variables
+    fn global_value(&self, global: &HostIdentity) -> QuestResult<f32>;
+    fn set_global_value(&mut self, global: &HostIdentity, value: f32) -> QuestResult<()>;
+
+    // Sight
+    /// Whether `source` has a direct line of sight to `target`: geometry only, with no field of
+    /// view. False when the host cannot look from `source` or at `target`.
+    fn has_direct_los(&self, source: &HostIdentity, target: &HostIdentity) -> bool;
+}
+
+/// The host of a run without a quest system: every call names an unknown form.
+pub struct NoQuests;
+
+fn unknown<T>(form: &HostIdentity) -> QuestResult<T> {
+    Err(QuestHostError::UnknownForm(form.key.clone()))
+}
+
+impl QuestHost for NoQuests {
+    fn quest_start(&mut self, quest: &HostIdentity, _: &dyn VariableReader) -> QuestResult<()> {
+        unknown(quest)
+    }
+    fn quest_stop(&mut self, quest: &HostIdentity, _: &dyn VariableReader) -> QuestResult<()> {
+        unknown(quest)
+    }
+    fn quest_reset(&mut self, quest: &HostIdentity, _: &dyn VariableReader) -> QuestResult<()> {
+        unknown(quest)
+    }
+    fn quest_is_running(&self, quest: &HostIdentity) -> QuestResult<bool> {
+        unknown(quest)
+    }
+    fn quest_is_starting(&self, quest: &HostIdentity) -> QuestResult<bool> {
+        unknown(quest)
+    }
+    fn quest_is_stopping(&self, quest: &HostIdentity) -> QuestResult<bool> {
+        unknown(quest)
+    }
+    fn quest_is_stopped(&self, quest: &HostIdentity) -> QuestResult<bool> {
+        unknown(quest)
+    }
+    fn quest_is_active(&self, quest: &HostIdentity) -> QuestResult<bool> {
+        unknown(quest)
+    }
+    fn quest_is_completed(&self, quest: &HostIdentity) -> QuestResult<bool> {
+        unknown(quest)
+    }
+    fn quest_set_active(&mut self, quest: &HostIdentity, _: bool) -> QuestResult<()> {
+        unknown(quest)
+    }
+    fn quest_complete_quest(
+        &mut self,
+        quest: &HostIdentity,
+        _: &dyn VariableReader,
+    ) -> QuestResult<()> {
+        unknown(quest)
+    }
+    fn quest_current_stage_id(&self, quest: &HostIdentity) -> QuestResult<i32> {
+        unknown(quest)
+    }
+    fn quest_is_stage_done(&self, quest: &HostIdentity, _: i32) -> QuestResult<bool> {
+        unknown(quest)
+    }
+    fn quest_set_current_stage_id(
+        &mut self,
+        quest: &HostIdentity,
+        _: i32,
+        _: &dyn VariableReader,
+    ) -> QuestResult<()> {
+        unknown(quest)
+    }
+    fn quest_has_objective(&self, quest: &HostIdentity, _: i32) -> QuestResult<bool> {
+        unknown(quest)
+    }
+    fn quest_is_objective_displayed(&self, quest: &HostIdentity, _: i32) -> QuestResult<bool> {
+        unknown(quest)
+    }
+    fn quest_is_objective_completed(&self, quest: &HostIdentity, _: i32) -> QuestResult<bool> {
+        unknown(quest)
+    }
+    fn quest_is_objective_failed(&self, quest: &HostIdentity, _: i32) -> QuestResult<bool> {
+        unknown(quest)
+    }
+    fn quest_set_objective_displayed(
+        &mut self,
+        quest: &HostIdentity,
+        _: i32,
+        _: bool,
+        _: bool,
+    ) -> QuestResult<()> {
+        unknown(quest)
+    }
+    fn quest_set_objective_completed(
+        &mut self,
+        quest: &HostIdentity,
+        _: i32,
+        _: bool,
+    ) -> QuestResult<()> {
+        unknown(quest)
+    }
+    fn quest_set_objective_failed(
+        &mut self,
+        quest: &HostIdentity,
+        _: i32,
+        _: bool,
+    ) -> QuestResult<()> {
+        unknown(quest)
+    }
+    fn quest_complete_all_objectives(&mut self, quest: &HostIdentity) -> QuestResult<()> {
+        unknown(quest)
+    }
+    fn quest_fail_all_objectives(&mut self, quest: &HostIdentity) -> QuestResult<()> {
+        unknown(quest)
+    }
+    fn quest_alias(&self, quest: &HostIdentity, _: i32) -> QuestResult<HostForm> {
+        unknown(quest)
+    }
+    fn quest_update_current_instance_global(
+        &mut self,
+        quest: &HostIdentity,
+        _: &HostIdentity,
+    ) -> QuestResult<bool> {
+        unknown(quest)
+    }
+    fn alias_owning_quest(&self, alias: &HostIdentity) -> QuestResult<HostForm> {
+        unknown(alias)
+    }
+    fn ref_alias_reference(&self, alias: &HostIdentity) -> QuestResult<Option<HostForm>> {
+        unknown(alias)
+    }
+    fn ref_alias_force_ref_to(&mut self, alias: &HostIdentity, _: &HostForm) -> QuestResult<()> {
+        unknown(alias)
+    }
+    fn ref_alias_clear(&mut self, alias: &HostIdentity) -> QuestResult<()> {
+        unknown(alias)
+    }
+    fn ref_alias_apply_to_ref(
+        &mut self,
+        alias: &HostIdentity,
+        _: &HostIdentity,
+    ) -> QuestResult<()> {
+        unknown(alias)
+    }
+    fn ref_alias_remove_from_ref(
+        &mut self,
+        alias: &HostIdentity,
+        _: &HostIdentity,
+    ) -> QuestResult<()> {
+        unknown(alias)
+    }
+    fn location_alias_location(&self, alias: &HostIdentity) -> QuestResult<Option<HostForm>> {
+        unknown(alias)
+    }
+    fn location_alias_force_location_to(
+        &mut self,
+        alias: &HostIdentity,
+        _: &HostIdentity,
+    ) -> QuestResult<()> {
+        unknown(alias)
+    }
+    fn location_alias_clear(&mut self, alias: &HostIdentity) -> QuestResult<()> {
+        unknown(alias)
+    }
+    fn collection_count(&self, alias: &HostIdentity) -> QuestResult<i32> {
+        unknown(alias)
+    }
+    fn collection_get_at(&self, alias: &HostIdentity, _: i32) -> QuestResult<HostForm> {
+        unknown(alias)
+    }
+    fn collection_find(&self, alias: &HostIdentity, _: &HostIdentity) -> QuestResult<Option<i32>> {
+        unknown(alias)
+    }
+    fn collection_add_ref(&mut self, alias: &HostIdentity, _: &HostForm) -> QuestResult<()> {
+        unknown(alias)
+    }
+    fn collection_remove_ref(&mut self, alias: &HostIdentity, _: &HostIdentity) -> QuestResult<()> {
+        unknown(alias)
+    }
+    fn collection_remove_all(&mut self, alias: &HostIdentity) -> QuestResult<()> {
+        unknown(alias)
+    }
+    fn has_direct_los(&self, _: &HostIdentity, _: &HostIdentity) -> bool {
+        false
+    }
+    fn global_value(&self, global: &HostIdentity) -> QuestResult<f32> {
+        unknown(global)
+    }
+    fn set_global_value(&mut self, global: &HostIdentity, _: f32) -> QuestResult<()> {
+        unknown(global)
+    }
+}

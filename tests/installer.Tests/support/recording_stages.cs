@@ -69,6 +69,8 @@ namespace InstallerTests
 
         public void ExtractColourLuts() => Record(nameof(ExtractColourLuts));
 
+        public void InstallScripts() => Record(nameof(InstallScripts));
+
         public void TranslateShaders() => Record(nameof(TranslateShaders));
 
         public void ExtractInterfaceAssets() => Record(nameof(ExtractInterfaceAssets));

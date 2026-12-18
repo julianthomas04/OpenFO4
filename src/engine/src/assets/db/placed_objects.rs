@@ -328,6 +328,30 @@ impl PlacedObject {
             })?
             .collect::<Result<Vec<_>, _>>()?)
     }
+
+    /// Every persistent placed reference, in any cell of any worldspace or interior, that owns a
+    /// `ref` script attachment row or whose base form owns a `base` one, in database order. A
+    /// reference whose rows all take scripts away is among them; the merge of its rows drops it.
+    pub fn get_scripted_persistent(
+        conn: &rusqlite::Connection,
+        schema: DbSchema,
+    ) -> anyhow::Result<Vec<Self>> {
+        let mut stmt = conn.prepare(&format!(
+            "SELECT {}
+             FROM placed_objects po
+             WHERE po.is_persistent = 1
+               AND (po.form_key IN (SELECT owner_form_key FROM script_attachments
+                                    WHERE owner_kind = 'ref')
+                    OR po.base_object IN (SELECT owner_form_key FROM script_attachments
+                                          WHERE owner_kind = 'base'))
+             ORDER BY po.rowid",
+            select_columns(schema, "po.")
+        ))?;
+
+        Ok(stmt
+            .query_map([], row_to_placed_object)?
+            .collect::<Result<Vec<_>, _>>()?)
+    }
 }
 
 /// A placed actor (ACHR): `placed_objects` rows whose `object_type` is a placed NPC.
@@ -567,6 +591,29 @@ mod tests {
 
         assert!((degrees_of("CambridgePD01") - 300.0).abs() < 0.01);
         assert!((degrees_of("ConcordMuseum01") - 137.29).abs() < 0.01);
+    }
+
+    #[test]
+    fn scripted_persistent_references_are_read_from_every_cell_by_own_or_base_scripts() {
+        let db = database_with(
+            "INSERT INTO cells (form_key, is_interior) VALUES ('INTERIOR', 1), ('EXTERIOR', 0);
+             INSERT INTO placed_objects (form_key, cell_form_key, base_object, object_type,
+                 is_persistent, position_x, position_y, position_z, rotation_x, rotation_y, rotation_z)
+             VALUES ('OWN', 'INTERIOR', 'PLAIN', 'PlacedObject', 1, 0, 0, 0, 0, 0, 0),
+                    ('BASED', 'EXTERIOR', 'SCRIPTED', 'PlacedObject', 1, 0, 0, 0, 0, 0, 0),
+                    ('TEMPORARY', 'INTERIOR', 'SCRIPTED', 'PlacedObject', 0, 0, 0, 0, 0, 0, 0),
+                    ('UNSCRIPTED', 'EXTERIOR', 'PLAIN', 'PlacedObject', 1, 0, 0, 0, 0, 0, 0),
+                    ('QUESTLIKE', 'EXTERIOR', 'QUEST', 'PlacedObject', 1, 0, 0, 0, 0, 0, 0);
+             INSERT INTO script_attachments VALUES
+               ('OWN', 'ref', NULL, 0, 'S', 0, '[]'),
+               ('SCRIPTED', 'base', NULL, 0, 'S', 0, '[]'),
+               ('QUEST', 'quest', NULL, 0, 'S', 0, '[]');",
+        );
+
+        let refs = db.get_scripted_persistent_objects().unwrap();
+
+        let keys: Vec<&str> = refs.iter().filter_map(|r| r.form_key.as_deref()).collect();
+        assert_eq!(keys, ["OWN", "BASED"]);
     }
 
     #[test]

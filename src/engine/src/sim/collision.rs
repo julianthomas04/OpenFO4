@@ -241,6 +241,9 @@ pub struct SidecarData {
     pub shapes: Arc<Vec<PartShape>>,
     /// Shapes left out because their layer never touches the player.
     pub dropped_for_player: usize,
+    /// The shapes on a trigger layer the player sets off (among the dropped ones): trigger
+    /// volumes, never colliders.
+    pub triggers: Arc<Vec<PartShape>>,
 }
 
 // The `.col.json` may also carry top-level `dynamic`/`mass`; serde ignores them
@@ -299,6 +302,13 @@ fn lenient_layer<'de, D: serde::Deserializer<'de>>(
             .and_then(|layer| u8::try_from(layer).ok())
             .map_or(ShapeLayer::Unreadable, ShapeLayer::Valid),
     })
+}
+
+/// The loose sidecar of a converted model: `foo.glb` -> `{asset_root}/foo.col.json`; `None` for a
+/// path that is not a `.glb`.
+pub fn sidecar_path(asset_root: &str, glb_path: &str) -> Option<String> {
+    let stem = glb_path.strip_suffix(".glb")?;
+    Some(format!("{asset_root}/{stem}.col.json"))
 }
 
 /// Read and parse a loose `.col.json` sidecar file. `None` = missing, unreadable,
@@ -381,7 +391,8 @@ impl ManifestRow {
 /// path, used only for diagnostics. `None` means the payload was unparseable —
 /// the caller spawns no collider. Malformed individual shapes are skipped with a
 /// warning instead of failing the whole sidecar. Shapes on a layer that never
-/// touches the player (per `layers`) are left out before baking.
+/// touches the player (per `layers`) are left out before baking; those on a trigger
+/// layer the player sets off are kept apart as trigger volumes.
 pub fn parse_sidecar_bytes(
     bytes: &[u8],
     label: &str,
@@ -394,10 +405,32 @@ pub fn parse_sidecar_bytes(
             return None;
         }
     };
-    let (solid, dropped_for_player) = keep_player_solid(raw.shapes, layers, label);
-    let total = solid.len();
-    let shapes: Vec<PartShape> = solid
-        .into_iter()
+    let PlayerSplit {
+        solid,
+        triggers,
+        dropped,
+    } = keep_player_solid(raw.shapes, layers, label);
+    let total = solid.len() + triggers.len();
+    let shapes = convert_part_shapes(solid);
+    let triggers = convert_part_shapes(triggers);
+    let converted = shapes.len() + triggers.len();
+    if converted < total {
+        tracing::warn!(
+            "collision: {} of {} shapes malformed in {label}",
+            total - converted,
+            total
+        );
+    }
+    Some(SidecarData {
+        shapes: Arc::new(shapes),
+        dropped_for_player: dropped,
+        triggers: Arc::new(triggers),
+    })
+}
+
+/// The well-formed ones of `raw`; a malformed shape is left out.
+fn convert_part_shapes(raw: Vec<RawShape>) -> Vec<PartShape> {
+    raw.into_iter()
         .filter_map(|raw| {
             let node = raw.node.clone();
             let material = raw.material.unwrap_or(0);
@@ -408,30 +441,28 @@ pub fn parse_sidecar_bytes(
                 material,
             })
         })
-        .collect();
-    if shapes.len() < total {
-        tracing::warn!(
-            "collision: {} of {} shapes malformed in {label}",
-            total - shapes.len(),
-            total
-        );
-    }
-    Some(SidecarData {
-        shapes: Arc::new(shapes),
-        dropped_for_player,
-    })
+        .collect()
 }
 
-/// The shapes that can touch the player, and how many were left out.
+/// A sidecar's shapes by what they are to the player.
+struct PlayerSplit {
+    /// Shapes that can touch the player.
+    solid: Vec<RawShape>,
+    /// Left out of `solid`: shapes on a trigger layer the player sets off.
+    triggers: Vec<RawShape>,
+    /// How many shapes were left out of `solid`, `triggers` among them.
+    dropped: usize,
+}
+
+/// The shapes that can touch the player, apart from the trigger shapes the player sets off.
 fn keep_player_solid(
     shapes: Vec<RawShape>,
     layers: &PlayerCollisionLayers,
     label: &str,
-) -> (Vec<RawShape>, usize) {
+) -> PlayerSplit {
     let total = shapes.len();
-    let kept: Vec<RawShape> = shapes
-        .into_iter()
-        .filter(|shape| {
+    let (kept, left_out): (Vec<RawShape>, Vec<RawShape>) =
+        shapes.into_iter().partition(|shape| {
             let layer = match shape.layer {
                 ShapeLayer::Absent => None,
                 ShapeLayer::Valid(layer) => Some(layer),
@@ -456,10 +487,20 @@ fn keep_player_solid(
                     true
                 }
             }
+        });
+    let dropped = total - kept.len();
+    let triggers = left_out
+        .into_iter()
+        .filter(|shape| match shape.layer {
+            ShapeLayer::Valid(layer) => layers.is_player_trigger(Some(layer)),
+            ShapeLayer::Absent | ShapeLayer::Unreadable => false,
         })
         .collect();
-    let dropped = total - kept.len();
-    (kept, dropped)
+    PlayerSplit {
+        solid: kept,
+        triggers,
+        dropped,
+    }
 }
 
 /// The installer's bound on a convex radius, in Havok metres (the largest radius in the game
@@ -859,6 +900,44 @@ mod tests {
         let nodes: Vec<_> = parsed.shapes.iter().map(|s| s.node.as_deref()).collect();
         assert_eq!(nodes, [Some("wall"), Some("unknown row"), Some("no layer")]);
         assert_eq!(parsed.dropped_for_player, 2);
+    }
+
+    #[test]
+    fn a_shape_on_a_trigger_layer_the_player_sets_off_is_a_trigger_and_no_collider() {
+        let sidecar = json!({
+            "shapes": [
+                { "type": "sphere", "radius": 1.0, "layer": 1, "node": "peg" },
+                { "type": "sphere", "radius": 1.0, "layer": 12, "node": "wire" },
+                { "type": "sphere", "layer": 12, "node": "malformed wire" },
+                { "type": "sphere", "radius": 1.0, "layer": 15, "node": "noncollidable" },
+            ],
+        });
+
+        let parsed = parse_sidecar_bytes(
+            &serde_json::to_vec(&sidecar).unwrap(),
+            "test",
+            &sample_layers(),
+        )
+        .unwrap();
+
+        let nodes = |shapes: &[PartShape]| -> Vec<String> {
+            shapes.iter().filter_map(|s| s.node.clone()).collect()
+        };
+        assert_eq!(nodes(&parsed.shapes), ["peg"]);
+        assert_eq!(nodes(&parsed.triggers), ["wire"]);
+        assert_eq!(parsed.dropped_for_player, 3);
+    }
+
+    #[test]
+    fn without_layer_knowledge_no_shape_is_a_trigger() {
+        let sidecar = json!({ "shapes": [{ "type": "sphere", "radius": 1.0, "layer": 12 }] });
+
+        let parsed =
+            parse_sidecar_bytes(&serde_json::to_vec(&sidecar).unwrap(), "test", &all_solid())
+                .unwrap();
+
+        assert_eq!(parsed.shapes.len(), 1);
+        assert!(parsed.triggers.is_empty());
     }
 
     #[test]

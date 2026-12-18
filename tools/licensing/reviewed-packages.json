@@ -18370,44 +18370,6 @@
       }
     },
     {
-      "id": "nuget:MoonSharp/2.0.0",
-      "version": "2.0.0",
-      "licenseExpression": "NOASSERTION",
-      "reviewStatus": "blocked",
-      "role": "development",
-      "origin": {
-        "url": "http://www.moonsharp.org/"
-      },
-      "modifications": "Unmodified NuGet package; package bytes pinned by packages.lock.json contentHash.",
-      "licenseFiles": [
-        {
-          "path": "tools/licensing/licenses/nuget/xanathar-moonsharp-master/LICENSE",
-          "sha256": "0d42aedd4c41975a7c4e616703db9423c4bea0e5108e57e045809a2cb9fb386c",
-          "url": "https://raw.githubusercontent.com/xanathar/moonsharp/master/LICENSE"
-        }
-      ],
-      "sourceInputs": [],
-      "runtimeFiles": [],
-      "metadataFiles": [
-        {
-          "path": "{nuget}/moonsharp/2.0.0/moonsharp.nuspec",
-          "sha256": "0ab418dfca10f1c3115f3b093386229d37b30174634852633c70be7020866438"
-        }
-      ],
-      "reason": "Collected upstream license text; version-specific grant or corresponding source still requires verification.",
-      "assetEvidence": {
-        "target": "net8.0/win-x64",
-        "selectedRuntimeAssets": [],
-        "note": "NuGet selection only; final publish conflict resolution and runtime-pack replacement require release receipt."
-      },
-      "inclusionStatus": "development-tool-or-test",
-      "sourceRequired": false,
-      "attribution": {
-        "authors": "Marco.Mastropaolo",
-        "copyright": "(c) 2014-2016, Marco Mastropaolo"
-      }
-    },
-    {
       "id": "nuget:Mutagen.Bethesda/0.50.1",
       "version": "0.50.1",
       "licenseExpression": "GPL-3.0-only",

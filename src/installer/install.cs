@@ -6,7 +6,6 @@ using AssetConverter;
 using AssetConverter.Audio;
 using AssetConverter.InstallerUi;
 using AssetConverter.Logging;
-using AssetConverter.PapyrusLua;
 using AssetConverter.Pipeline;
 using AssetConverter.Progress;
 using AssetConverter.ShaderTranslation.Installation;
@@ -32,12 +31,6 @@ var devMemory = new Lazy<MemoryBudget>(() =>
     return budget;
 });
 
-// Dev subcommands for the Papyrus transpiler. Not part of the main pipeline.
-// Usage:
-//   installer pex-dump <path-to.pex>            -> JSON dump of parsed model
-//   installer pex-parse-all <scripts-dir>       -> parse every .pex, write summary log
-//   installer pex-emit <path-to.pex>            -> emit skeletal Lua to stdout
-//   installer pex-emit-all <scripts-dir> <out>  -> transpile every .pex to <out>/
 if (args.Length > 0 && InstallerPaths.IsPackaged && !args[0].StartsWith("--", StringComparison.Ordinal))
 {
     Console.Error.WriteLine($"ERROR: '{args[0]}' is a development command; the packaged installer takes only options such as {LaunchArguments.HeadlessFlag}.");
@@ -50,22 +43,6 @@ if (args.Length > 0)
 {
     switch (args[0])
     {
-        case "pex-dump":
-            if (args.Length < 2) { Console.Error.WriteLine("pex-dump requires a path"); return; }
-            PapyrusLuaTranspiler.DumpPexAsJson(args[1]);
-            return;
-        case "pex-parse-all":
-            if (args.Length < 2) { Console.Error.WriteLine("pex-parse-all requires a scripts directory"); return; }
-            PapyrusLuaTranspiler.ParseAllPex(args[1], Path.Combine(Environment.CurrentDirectory, "papyrus_reader.log"));
-            return;
-        case "pex-emit":
-            if (args.Length < 2) { Console.Error.WriteLine("pex-emit requires a path"); return; }
-            PapyrusLuaTranspiler.EmitLua(args[1]);
-            return;
-        case "pex-emit-all":
-            if (args.Length < 3) { Console.Error.WriteLine("pex-emit-all requires <scripts-dir> <out-dir>"); return; }
-            PapyrusLuaTranspiler.ConvertToLuaBatched(args[1], args[2], Path.Combine(Environment.CurrentDirectory, "papyrus_lua.log"));
-            return;
         case "bench-ba2":
             {
                 // Dev/bench-only: extract one BA2 with either the legacy serial
@@ -182,6 +159,24 @@ if (args.Length > 0 && !args[0].StartsWith("--", StringComparison.Ordinal))
                 new PipelineStages(devLocations, devMemory.Value, CancellationToken.None).EnsureStagedMeshArchives();
                 CollisionRegeneration.Run(devLocations, () => ExtractCollisionFromStaging(stagingRoot, meshesOut, devMemory.Value));
                 Console.WriteLine($"Collision sidecars regenerated in {ProgressFormatter.Invariant.Duration(tColOnly.Elapsed)}");
+                return;
+            }
+        case ScriptsCommand.Name:
+            {
+                // Dev-only re-run of the scripts group against an existing install: every compiled script from the game's archives into
+                // assets\scripts and the script tables of the existing database, nothing else; the marker records the group once it is complete.
+                // Usage: installer scripts-only [--install-dir <folder>] [--game-dir <folder>]
+                if (args.Length != 1)
+                {
+                    Console.Error.WriteLine(ScriptsCommand.Usage);
+                    Environment.ExitCode = InstallSession.ExitFailed;
+                    return;
+                }
+                var tScripts = Stopwatch.StartNew();
+                int exitCode = ScriptsCommand.Run(devLocations, devMemory.Value, Console.Error);
+                Environment.ExitCode = exitCode;
+                if (exitCode != InstallSession.ExitFailed)
+                    Console.WriteLine($"Scripts installed in {ProgressFormatter.Invariant.Duration(tScripts.Elapsed)}");
                 return;
             }
         case "addn-only":

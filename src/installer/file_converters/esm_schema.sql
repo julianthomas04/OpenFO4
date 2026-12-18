@@ -1029,7 +1029,6 @@ CREATE TABLE IF NOT EXISTS activators (
     editor_id TEXT,
     name TEXT,
     model_path TEXT,
-    script TEXT,
     activation_sound TEXT,
     flags TEXT,                         -- JSON
     is_marker INTEGER DEFAULT 0,        -- ESM major record flag 0x800000
@@ -1671,3 +1670,89 @@ CREATE TABLE IF NOT EXISTS transforms (
 );
 CREATE TABLE IF NOT EXISTS zooms                     (form_key TEXT PRIMARY KEY, editor_id TEXT);
 CREATE TABLE IF NOT EXISTS damage_types              (form_key TEXT PRIMARY KEY, editor_id TEXT);
+
+-- ============================================
+-- SCRIPTS
+-- Filled by the installer's `scripts` group (and the dev command `scripts-only`) from Fallout4.esm, after the
+-- rest of the database: VMAD script attachments and fragments, linked references, keywords. No foreign keys: the
+-- tables are refilled on their own, inside one transaction. Form keys use the format of every other table
+-- ('075039:Fallout4.esm'). Deleted records are left out, and so are the placed references placed_objects has no
+-- row for (deleted, without a base, or placed traps).
+-- ============================================
+
+-- One row per script attached to an owner, in the order the record lists them.
+-- owner_kind:
+--   'ref'      a placed reference (REFR, ACHR): the reference's own scripts
+--   'base'     the own scripts of any other record (activators, doors, containers, furniture, lights, statics,
+--              movable statics, terminals, items, NPCs, magic effects, scenes, packages, perks, dialogue infos, ...)
+--   'quest'    a quest's own scripts
+--   'alias'    the scripts of one quest alias, alias_id names the alias (owner_form_key is the quest)
+--   'fragment' the script holding the fragment functions of a quest, scene, package, perk, dialogue info or terminal
+--              (one per owner, ord 0), whose functions script_fragments lists
+-- flags: the script entry's flags as stored (0 local, 1 inherited, 2 removed, 3 inherited and removed).
+-- properties: JSON array of {"name": text, "flags": int, "type": text, "value": ...}, in record order, flags as
+-- stored (1 edited, 3 removed). type and value:
+--   "none"     null
+--   "object"   {"form_key": text or null, "alias": int}: form_key null is a None object, alias -1 means no alias
+--   "string"   text, exactly as stored
+--   "int"      integer
+--   "float"    number, the shortest text that reads back as the same 32-bit float, or "NaN", "Infinity", "-Infinity"
+--   "bool"     true or false
+--   "variable" integer: the raw 32-bit value as Mutagen reads it, not a typed value
+--   "struct"   array of members, each a {"name", "flags", "type", "value"} object as above
+--   "object_array", "string_array", "int_array", "float_array", "bool_array", "variable_array": array of the
+--              element type's values
+--   "struct_array" array of structs, each an array of members
+CREATE TABLE IF NOT EXISTS script_attachments (
+    owner_form_key TEXT NOT NULL,
+    owner_kind TEXT NOT NULL,
+    alias_id INTEGER,                   -- quest alias id for owner_kind 'alias', NULL otherwise
+    ord INTEGER NOT NULL,               -- position in the owner's script list (per alias for 'alias')
+    script_name TEXT NOT NULL,          -- as written in the record, namespaces separated by ':'
+    flags INTEGER NOT NULL,
+    properties TEXT NOT NULL            -- JSON, see above
+);
+
+CREATE INDEX IF NOT EXISTS idx_script_attachments_owner ON script_attachments(owner_form_key);
+CREATE INDEX IF NOT EXISTS idx_script_attachments_script ON script_attachments(script_name);
+
+-- One row per fragment function, in record order (ord). kind and the index columns it fills:
+--   'quest_stage'   stage (the stage number) and stage_index (the log entry index)
+--   'perk'          fragment_index (the perk entry)
+--   'terminal'      fragment_index (the menu item)
+--   'package_begin', 'package_end', 'package_change'
+--   'scene_begin', 'scene_end'
+--   'scene_phase'   fragment_index (the phase) and flags (1 on start, 2 on completion)
+--   'info_begin', 'info_end'
+-- script_name and function_name are the record's, as written. The record's unknown fields are not stored.
+CREATE TABLE IF NOT EXISTS script_fragments (
+    owner_form_key TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    ord INTEGER NOT NULL,
+    stage INTEGER,
+    stage_index INTEGER,
+    fragment_index INTEGER,
+    flags INTEGER,
+    script_name TEXT NOT NULL,
+    function_name TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_script_fragments_owner ON script_fragments(owner_form_key);
+
+-- XLKR of every kept reference (REFR and ACHR); keyword is NULL for a null-keyword link.
+CREATE TABLE IF NOT EXISTS placed_linked_refs (
+    ref TEXT NOT NULL,                  -- placed_objects.form_key
+    ord INTEGER NOT NULL,
+    keyword TEXT,
+    target TEXT NOT NULL,
+    PRIMARY KEY (ref, ord)
+);
+
+-- The keywords of every keyword-carrying record (items and locations included, whose keywords JSON columns stay).
+CREATE TABLE IF NOT EXISTS form_keywords (
+    form_key TEXT NOT NULL,
+    keyword_form_key TEXT NOT NULL,
+    PRIMARY KEY (form_key, keyword_form_key)
+);
+
+CREATE INDEX IF NOT EXISTS idx_form_keywords_keyword ON form_keywords(keyword_form_key);

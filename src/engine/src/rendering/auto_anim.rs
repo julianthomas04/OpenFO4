@@ -47,7 +47,7 @@ impl AutoAnim {
         }
         self.elapsed = 0.0;
         for key in &self.refs {
-            match objects.toggle(refr_entity_id(key)) {
+            match objects.toggle(refr_entity_id(key), None) {
                 Ok(()) => info!("{ENV_VAR}: toggled {key}"),
                 Err(ActivationError::NotResident(_)) => {
                     if self.reported_absent.insert(key.clone()) {

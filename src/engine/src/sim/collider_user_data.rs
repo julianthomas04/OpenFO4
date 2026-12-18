@@ -71,6 +71,9 @@ pub(super) fn unpack_path(user_data: u128) -> u32 {
     (user_data >> 64) as u32
 }
 
+/// The bits `pack_ref` writes: a collider belongs to a reference when these equal its packing.
+pub(super) const REF_BITS: u128 = !((1 << 96) - 1);
+
 pub(super) fn pack_ref(form_id: u32, plugin_slot: u32) -> u128 {
     (u128::from(form_id & 0xFF_FFFF) << 96) | (u128::from(plugin_slot) << 120)
 }

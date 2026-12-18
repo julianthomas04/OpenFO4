@@ -1,5 +1,6 @@
 using AssetConverter.Audio;
 using AssetConverter.Progress;
+using AssetConverter.Scripts;
 using AssetConverter.ShaderTranslation.Installation;
 using AssetConverter.UiLayout;
 using AssetConverter.Video;
@@ -437,6 +438,15 @@ namespace AssetConverter.Pipeline
             };
             int phase = InstallProgress.BeginPhase(InstallSteps.BuildDatabase, null);
             await loader.LoadESMAsync(_paths.StagedEsm, ct: _ct, progressPhase: phase).ConfigureAwait(false);
+            InstallProgress.EndPhase(phase);
+        }
+
+        /// <summary>The string tables are extracted again unless the staging folder still holds the current ones; the plugin is localized.</summary>
+        public void InstallScripts()
+        {
+            int phase = InstallProgress.BeginPhase(InstallSteps.InstallScripts, null);
+            var strings = StringTables.Extract(_paths.Fo4Location, _paths.StagingRoot, Language);
+            ScriptInstall.RunAsync(_paths, strings, _memory, phase, _ct).GetAwaiter().GetResult();
             InstallProgress.EndPhase(phase);
         }
 

@@ -1,0 +1,5888 @@
+//! The script link with compiled test scripts and hand-built cells: what the engine is told to do
+//! when scripted references stream, are activated and run.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
+
+use super::{Activation, EngineAction, ScriptLink, player_form};
+use crate::assets::db::scripts::{AttachedScript, EnableChild, EnableChildren, LinkedRef};
+use crate::papyrus::opcode::Opcode;
+use crate::papyrus::test_pex::{
+    FunctionBuilder, ObjectBuilder, boolean, func, id, int, none, script, string,
+};
+use crate::papyrus::test_vm::{FunctionExt, Scripts};
+use crate::papyrus::{Budget, ScriptVm, VmStats};
+use crate::papyrus::{InstructionBudget, PropertyInput};
+use crate::random::test_support::ScriptedRandom;
+use crate::rendering::animated_objects::DoorState;
+use crate::rendering::world_streamer::{
+    CellScripts, EnableIndex, EnableOverlay, ScriptCellEvent, ScriptPlacement,
+};
+use crate::sim::SimWorld;
+use crate::sim::test_world::flat_world;
+
+const SKELETON: &str = "0AB6AF:Fallout4.esm";
+const FURNITURE: &str = "075039:Fallout4.esm";
+const MARKER: &str = "0A77B4:Fallout4.esm";
+const ROACH: &str = "09F3F1:Fallout4.esm";
+const OPPOSITE: &str = "000AAA:Test.esm";
+const LEVER: &str = "0A17A5:Fallout4.esm";
+
+/// A link with the machine the platform app would build from it.
+struct Linked {
+    link: ScriptLink,
+    vm: Option<ScriptVm>,
+    /// The simulation the scripts' quest natives reach; it knows no quest until a test installs
+    /// some.
+    sim: SimWorld,
+}
+
+fn started(mut link: ScriptLink) -> Linked {
+    let vm = link.take_setup().map(super::ScriptSetup::start);
+    Linked {
+        link,
+        vm,
+        sim: flat_world(),
+    }
+}
+
+/// The quest system of the converted install after the new game began, built and begun as the
+/// engine does: the catalog installed, the quest and alias scripts attached, their variables
+/// read by the quest conditions.
+pub(crate) fn installed_new_game_world() -> SimWorld {
+    let mut session = quest_read_ahead::installed_quests();
+    let mut frames = 0_u32;
+    while !session.link.quests_ready() {
+        session.link.tick(0.016);
+        frames += 1;
+        assert!(frames < 200_000, "the quests never get ready");
+    }
+    let link = &mut session.link;
+    link.sim.set_quest_script_events(true);
+    let mut pending = true;
+    crate::rendering::new_game::begin_when_ready(
+        &mut pending,
+        &link.link,
+        link.vm.as_ref(),
+        &mut link.sim,
+    );
+    assert!(!pending, "the new game did not begin");
+    session.link.sim
+}
+
+impl Linked {
+    fn tick_with_budget(&mut self, dt: f32, budget: &mut dyn Budget) -> Vec<EngineAction> {
+        self.link
+            .tick_with_budget(self.vm.as_mut(), dt, budget, &mut self.sim)
+    }
+
+    /// A frame whose script work began at `started`.
+    fn tick_from(&mut self, dt: f32, started: std::time::Instant) -> Vec<EngineAction> {
+        self.link.tick(self.vm.as_mut(), dt, started, &mut self.sim)
+    }
+
+    fn tick(&mut self, dt: f32) -> Vec<EngineAction> {
+        self.link.tick(
+            self.vm.as_mut(),
+            dt,
+            std::time::Instant::now(),
+            &mut self.sim,
+        )
+    }
+
+    fn stats(&self) -> Option<VmStats> {
+        self.vm.as_ref().map(ScriptVm::stats)
+    }
+}
+
+impl std::ops::Deref for Linked {
+    type Target = ScriptLink;
+
+    fn deref(&self) -> &ScriptLink {
+        &self.link
+    }
+}
+
+impl std::ops::DerefMut for Linked {
+    fn deref_mut(&mut self) -> &mut ScriptLink {
+        &mut self.link
+    }
+}
+
+fn link_with(scripts: Scripts) -> Linked {
+    started(ScriptLink::new(
+        scripts.source(),
+        Box::new(ScriptedRandom::silent()),
+        enables(),
+        Duration::from_millis(1),
+    ))
+}
+
+fn run(link: &mut Linked) -> Vec<EngineAction> {
+    link.tick_with_budget(0.0, &mut InstructionBudget::new(100_000))
+}
+
+fn message(text: &str) -> EngineAction {
+    EngineAction::Message(text.to_owned())
+}
+
+/// `Debug.Notification(text)`, which comes back as a HUD line.
+fn notify(f: FunctionBuilder, text: &str) -> FunctionBuilder {
+    f.global_call("Debug", "Notification", "::nonevar", vec![string(text)])
+}
+
+fn base_types() -> Scripts {
+    Scripts::with_base_types()
+}
+
+fn placement(key: &str, initially_enabled: bool) -> ScriptPlacement {
+    ScriptPlacement {
+        key: key.to_owned(),
+        native_type: "ObjectReference",
+        initially_enabled,
+        activated: true,
+        base: None,
+    }
+}
+
+/// A reference the player takes or grabs rather than activates (an item, a movable static).
+fn taken_placement(key: &str) -> ScriptPlacement {
+    ScriptPlacement {
+        activated: false,
+        ..placement(key, true)
+    }
+}
+
+fn attached(name: &str) -> AttachedScript {
+    AttachedScript {
+        name: name.to_owned(),
+        properties: Vec::<PropertyInput>::new(),
+    }
+}
+
+/// A cell of enabled references; `scripted` names the script each scripted reference carries.
+fn cell(keys: &[&str], scripted: &[(&str, &str)]) -> Arc<CellScripts> {
+    Arc::new(CellScripts {
+        placements: keys.iter().map(|key| placement(key, true)).collect(),
+        scripts: scripted
+            .iter()
+            .map(|(key, name)| ((*key).to_owned(), vec![attached(name)]))
+            .collect(),
+        ..CellScripts::default()
+    })
+}
+
+/// The cell loads, built with the enable state scripts set by now, as a cell worker reads it.
+fn load(link: &mut Linked, cell: &Arc<CellScripts>) -> Vec<String> {
+    let read = Arc::new(CellScripts {
+        placements: cell.placements.clone(),
+        scripts: cell.scripts.clone(),
+        linked: cell.linked.clone(),
+        enable_state: link.world.enable_snapshot(),
+        triggers: cell.triggers.clone(),
+    });
+    link.apply_cell_events(vec![ScriptCellEvent::Loaded(read)])
+}
+
+/// Reports every lifecycle event it gets as a HUD line.
+fn lifecycle() -> ObjectBuilder {
+    let mut builder = script("Lifecycle").parent("ObjectReference");
+    for event in [
+        "OnInit",
+        "OnCellAttach",
+        "OnLoad",
+        "OnUnload",
+        "OnCellDetach",
+    ] {
+        builder = builder.function(notify(func(event), event));
+    }
+    builder
+}
+
+#[test]
+fn a_streamed_in_reference_runs_oninit_then_oncellattach_then_onload() {
+    let mut link = link_with(base_types().add(lifecycle()));
+    load(&mut link, &cell(&["R"], &[("R", "Lifecycle")]));
+
+    assert_eq!(
+        run(&mut link),
+        [
+            message("OnInit"),
+            message("OnCellAttach"),
+            message("OnLoad")
+        ]
+    );
+}
+
+#[test]
+fn a_reference_that_streams_out_and_back_keeps_its_scripts_without_a_second_oninit() {
+    let mut link = link_with(base_types().add(lifecycle()));
+    let cell = cell(&["R"], &[("R", "Lifecycle")]);
+    load(&mut link, &cell);
+    run(&mut link);
+
+    link.apply_cell_events(vec![ScriptCellEvent::Unloaded(Arc::clone(&cell))]);
+    let unloaded = run(&mut link);
+    link.apply_cell_events(vec![ScriptCellEvent::Loaded(Arc::clone(&cell))]);
+    let reloaded = run(&mut link);
+
+    assert_eq!(unloaded, [message("OnUnload"), message("OnCellDetach")]);
+    assert_eq!(reloaded, [message("OnCellAttach"), message("OnLoad")]);
+    assert_eq!(link.stats().unwrap().instances, 1);
+}
+
+#[test]
+fn a_teardown_of_every_cell_unloads_the_scripted_references() {
+    let mut link = link_with(base_types().add(lifecycle()));
+    load(&mut link, &cell(&["R"], &[("R", "Lifecycle")]));
+    run(&mut link);
+
+    link.apply_cell_events(vec![ScriptCellEvent::Cleared]);
+
+    assert_eq!(
+        run(&mut link),
+        [message("OnUnload"), message("OnCellDetach")]
+    );
+}
+
+#[test]
+fn a_disabled_reference_gets_its_oninit_but_no_onload() {
+    let mut link = link_with(base_types().add(lifecycle()));
+    let cell = Arc::new(CellScripts {
+        placements: vec![placement("R", false)],
+        scripts: HashMap::from([("R".to_owned(), vec![attached("Lifecycle")])]),
+        ..CellScripts::default()
+    });
+    load(&mut link, &cell);
+
+    assert_eq!(run(&mut link), [message("OnInit")]);
+}
+
+#[test]
+fn a_script_is_read_only_when_a_reference_carrying_it_is_first_attached_and_only_once() {
+    let requests = Arc::new(Mutex::new(Vec::<String>::new()));
+    let seen = Arc::clone(&requests);
+    let files = base_types().add(lifecycle()).source();
+    let mut link = started(ScriptLink::new(
+        move |name: &str| {
+            seen.lock().unwrap().push(name.to_owned());
+            files(name)
+        },
+        Box::new(ScriptedRandom::silent()),
+        enables(),
+        Duration::from_millis(1),
+    ));
+    let lifecycle_reads = || {
+        requests
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|name| name.eq_ignore_ascii_case("Lifecycle"))
+            .count()
+    };
+
+    assert_eq!(lifecycle_reads(), 0);
+    load(
+        &mut link,
+        &cell(&["A", "B"], &[("A", "Lifecycle"), ("B", "Lifecycle")]),
+    );
+    run(&mut link);
+    assert_eq!(lifecycle_reads(), 1);
+}
+
+#[test]
+fn a_missing_compiled_script_leaves_the_other_scripts_of_the_reference_running() {
+    let mut link = link_with(base_types().add(lifecycle()));
+    let cell = Arc::new(CellScripts {
+        placements: vec![placement("R", true)],
+        scripts: HashMap::from([(
+            "R".to_owned(),
+            vec![attached("NoSuchScript"), attached("Lifecycle")],
+        )]),
+        ..CellScripts::default()
+    });
+    load(&mut link, &cell);
+
+    assert_eq!(
+        run(&mut link),
+        [
+            message("OnInit"),
+            message("OnCellAttach"),
+            message("OnLoad")
+        ]
+    );
+    assert_eq!(link.stats().unwrap().instances, 1);
+}
+
+/// Says whether the player activated it.
+fn activation_reporter() -> ObjectBuilder {
+    script("Reporter").parent("ObjectReference").function(
+        func("OnActivate")
+            .param("akActionRef", "ObjectReference")
+            .local("::player", "Actor")
+            .local("::is_player", "Bool")
+            .global_call("Game", "GetPlayer", "::player", vec![])
+            .op(
+                Opcode::CmpEq,
+                [id("::is_player"), id("akActionRef"), id("::player")],
+            )
+            .op(Opcode::JmpF, [id("::is_player"), int(3)])
+            .global_call(
+                "Debug",
+                "Notification",
+                "::nonevar",
+                vec![string("by the player")],
+            )
+            .op(Opcode::Jmp, [int(2)])
+            .global_call(
+                "Debug",
+                "Notification",
+                "::nonevar",
+                vec![string("by someone else")],
+            ),
+    )
+}
+
+#[test]
+fn activation_tells_the_scripts_with_the_player_as_the_activator() {
+    let mut link = link_with(base_types().add(activation_reporter()));
+    load(&mut link, &cell(&["R"], &[("R", "Reporter")]));
+    run(&mut link);
+
+    let outcome = link.activate("R", Some(&player_form().identity));
+
+    assert_eq!(outcome, Activation::Default);
+    assert_eq!(run(&mut link), [message("by the player")]);
+}
+
+/// The shape of `Vault111LeverScript`: blocks its own activation on init, reacts on activate.
+fn lever() -> ObjectBuilder {
+    script("Lever")
+        .parent("ObjectReference")
+        .function(func("OnInit").method(
+            "BlockActivation",
+            id("self"),
+            "::nonevar",
+            vec![boolean(true), boolean(false)],
+        ))
+        .function(notify(
+            func("OnActivate").param("akActionRef", "ObjectReference"),
+            "lever pulled",
+        ))
+}
+
+#[test]
+fn a_blocked_reference_skips_the_default_action_but_its_scripts_still_hear_of_it() {
+    let mut link = link_with(base_types().add(lever()));
+    load(&mut link, &cell(&[LEVER], &[(LEVER, "Lever")]));
+    run(&mut link);
+
+    let outcome = link.activate(LEVER, Some(&player_form().identity));
+
+    assert_eq!(outcome, Activation::Blocked);
+    assert_eq!(run(&mut link), [message("lever pulled")]);
+    assert!(
+        link.is_scripted_target(LEVER),
+        "a blocked reference stays aimable"
+    );
+    assert!(link.shows_prompt(LEVER));
+}
+
+#[test]
+fn a_destroyed_reference_is_no_target_and_hears_nothing() {
+    let destroyer = script("Destroyer")
+        .parent("ObjectReference")
+        .function(func("OnInit").method(
+            "SetDestroyed",
+            id("self"),
+            "::nonevar",
+            vec![boolean(true)],
+        ))
+        .function(notify(
+            func("OnActivate").param("akActionRef", "ObjectReference"),
+            "activated",
+        ));
+    let mut link = link_with(base_types().add(destroyer));
+    load(&mut link, &cell(&["R"], &[("R", "Destroyer")]));
+    run(&mut link);
+
+    assert!(!link.is_scripted_target("R"));
+    assert_eq!(
+        link.activate("R", Some(&player_form().identity)),
+        Activation::Inert
+    );
+    assert_eq!(run(&mut link), []);
+}
+
+/// Says who opened the door (the player or not) and whether anyone closed it.
+fn door_reporter() -> ObjectBuilder {
+    script("DoorReporter")
+        .parent("ObjectReference")
+        .function(
+            func("OnOpen")
+                .param("akActionRef", "ObjectReference")
+                .local("::player", "Actor")
+                .local("::is_player", "Bool")
+                .global_call("Game", "GetPlayer", "::player", vec![])
+                .op(
+                    Opcode::CmpEq,
+                    [id("::is_player"), id("akActionRef"), id("::player")],
+                )
+                .op(Opcode::JmpF, [id("::is_player"), int(3)])
+                .global_call(
+                    "Debug",
+                    "Notification",
+                    "::nonevar",
+                    vec![string("opened by the player")],
+                )
+                .op(Opcode::Jmp, [int(2)])
+                .global_call(
+                    "Debug",
+                    "Notification",
+                    "::nonevar",
+                    vec![string("opened by someone else")],
+                ),
+        )
+        .function(
+            func("OnClose")
+                .param("akActionRef", "ObjectReference")
+                .local("::nobody", "Bool")
+                .op(Opcode::CmpEq, [id("::nobody"), id("akActionRef"), none()])
+                .op(Opcode::JmpF, [id("::nobody"), int(3)])
+                .global_call(
+                    "Debug",
+                    "Notification",
+                    "::nonevar",
+                    vec![string("closed by nobody")],
+                )
+                .op(Opcode::Jmp, [int(2)])
+                .global_call(
+                    "Debug",
+                    "Notification",
+                    "::nonevar",
+                    vec![string("closed by someone")],
+                ),
+        )
+}
+
+fn door_link() -> Linked {
+    let mut link = link_with(base_types().add(door_reporter()));
+    load(&mut link, &cell(&["D"], &[("D", "DoorReporter")]));
+    run(&mut link);
+    link
+}
+
+#[test]
+fn a_door_that_finished_opening_tells_its_scripts_who_opened_it_and_closing_tells_them_too() {
+    let mut link = door_link();
+    let player = player_form().identity.key.clone();
+
+    link.door_settled("D", DoorState::Open, Some(player.clone()));
+    let opened = run(&mut link);
+    link.door_settled("D", DoorState::Closed, None);
+    let closed_by_nobody = run(&mut link);
+    link.door_settled("D", DoorState::Closed, Some(player));
+    let closed_by_someone = run(&mut link);
+
+    assert_eq!(opened, [message("opened by the player")]);
+    assert_eq!(closed_by_nobody, [message("closed by nobody")]);
+    assert_eq!(closed_by_someone, [message("closed by someone")]);
+}
+
+#[test]
+fn a_door_still_in_motion_sends_no_event() {
+    let mut link = door_link();
+
+    link.door_settled("D", DoorState::Opening, None);
+    link.door_settled("D", DoorState::Closing, None);
+
+    assert_eq!(run(&mut link), []);
+}
+
+#[test]
+fn a_door_disabled_while_it_moved_hears_nothing_when_it_settles() {
+    let mut link = door_link();
+
+    link.world.set_enabled("D", false);
+    link.door_settled("D", DoorState::Open, None);
+
+    assert_eq!(run(&mut link), []);
+}
+
+#[test]
+fn a_door_without_a_handler_for_the_event_and_a_reference_without_scripts_get_none() {
+    let mut link = link_with(base_types().add(lever()));
+    load(&mut link, &cell(&["D", "PLAIN"], &[("D", "Lever")]));
+    run(&mut link);
+
+    link.door_settled("D", DoorState::Open, None);
+    link.door_settled("PLAIN", DoorState::Closed, None);
+
+    assert_eq!(run(&mut link), []);
+}
+
+#[test]
+fn a_destroyed_door_hears_nothing_when_it_settles() {
+    let destroyed_door = script("DestroyedDoor")
+        .parent("ObjectReference")
+        .function(func("OnInit").method(
+            "SetDestroyed",
+            id("self"),
+            "::nonevar",
+            vec![boolean(true)],
+        ))
+        .function(notify(
+            func("OnOpen").param("akActionRef", "ObjectReference"),
+            "opened",
+        ));
+    let mut link = link_with(base_types().add(destroyed_door));
+    load(&mut link, &cell(&["D"], &[("D", "DestroyedDoor")]));
+    run(&mut link);
+
+    link.door_settled("D", DoorState::Open, None);
+
+    assert_eq!(run(&mut link), []);
+}
+
+#[test]
+fn a_reference_that_is_not_loaded_hears_nothing_when_it_settles() {
+    let mut link = door_link();
+
+    link.door_settled("GONE", DoorState::Open, None);
+
+    assert_eq!(run(&mut link), []);
+}
+
+#[test]
+fn a_link_with_scripts_off_queues_no_event_when_a_door_settles() {
+    let mut link = ScriptLink::off(EnableOverlay::default());
+
+    link.door_settled("D", DoorState::Open, Some("player".to_owned()));
+
+    assert!(link.queue.is_empty());
+}
+
+#[test]
+#[ignore = "pins an assumption: the scripts of a reference whose cell unloaded still take the queued event; the game's behaviour is not documented"]
+fn a_door_whose_cell_unloaded_before_the_event_was_served_hears_nothing() {
+    let cell = cell(&["D"], &[("D", "DoorReporter")]);
+    let mut link = link_with(base_types().add(door_reporter()));
+    load(&mut link, &cell);
+    run(&mut link);
+
+    link.door_settled("D", DoorState::Open, None);
+    link.apply_cell_events(vec![ScriptCellEvent::Unloaded(Arc::clone(&cell))]);
+
+    assert_eq!(run(&mut link), []);
+}
+
+#[test]
+fn every_script_attached_to_a_door_hears_it_open() {
+    let second_reporter = script("SecondDoorReporter")
+        .parent("ObjectReference")
+        .function(notify(
+            func("OnOpen").param("akActionRef", "ObjectReference"),
+            "second heard open",
+        ));
+    let mut link = link_with(base_types().add(door_reporter()).add(second_reporter));
+    let cell = Arc::new(CellScripts {
+        placements: vec![placement("D", true)],
+        scripts: HashMap::from([(
+            "D".to_owned(),
+            vec![attached("DoorReporter"), attached("SecondDoorReporter")],
+        )]),
+        ..CellScripts::default()
+    });
+    load(&mut link, &cell);
+    run(&mut link);
+
+    link.door_settled("D", DoorState::Open, None);
+
+    assert_eq!(
+        run(&mut link),
+        [
+            message("opened by someone else"),
+            message("second heard open")
+        ]
+    );
+}
+
+/// The shape of `V111PipboySkeletonScript`: the player, out of combat, activates the linked
+/// reference as the player, and the skeleton enters a state that ignores activation and is
+/// destroyed.
+fn skeleton() -> ObjectBuilder {
+    script("V111PipboySkeletonScript")
+        .parent("ObjectReference")
+        .function(
+            func("OnActivate")
+                .param("akActionRef", "ObjectReference")
+                .local("::player", "Actor")
+                .local("::ok", "Bool")
+                .local("::fighting", "Bool")
+                .local("::linked", "ObjectReference")
+                .global_call("Game", "GetPlayer", "::player", vec![])
+                .op(
+                    Opcode::CmpEq,
+                    [id("::ok"), id("akActionRef"), id("::player")],
+                )
+                .op(Opcode::JmpF, [id("::ok"), int(7)])
+                .method("IsInCombat", id("::player"), "::fighting", vec![])
+                .op(Opcode::JmpT, [id("::fighting"), int(5)])
+                .method(
+                    "GotoState",
+                    id("self"),
+                    "::nonevar",
+                    vec![string("hasbeentriggered")],
+                )
+                .method("GetLinkedRef", id("self"), "::linked", vec![none()])
+                .method(
+                    "Activate",
+                    id("::linked"),
+                    "::nonevar",
+                    vec![id("::player"), boolean(false)],
+                )
+                .method("SetDestroyed", id("self"), "::nonevar", vec![boolean(true)]),
+        )
+        .state(
+            "hasbeentriggered",
+            [func("OnActivate").param("akActionRef", "ObjectReference")],
+        )
+}
+
+/// The shape of `MQ102PipboyTakeFurnitureScript`: the player, out of combat, disables the
+/// linked reference.
+fn pipboy_furniture() -> ObjectBuilder {
+    script("MQ102PipboyTakeFurnitureScript")
+        .parent("ObjectReference")
+        .function(
+            func("OnActivate")
+                .param("akActionRef", "ObjectReference")
+                .local("::player", "Actor")
+                .local("::ok", "Bool")
+                .local("::fighting", "Bool")
+                .local("::linked", "ObjectReference")
+                .global_call("Game", "GetPlayer", "::player", vec![])
+                .op(
+                    Opcode::CmpEq,
+                    [id("::ok"), id("akActionRef"), id("::player")],
+                )
+                .op(Opcode::JmpF, [id("::ok"), int(5)])
+                .method("IsInCombat", id("::player"), "::fighting", vec![])
+                .op(Opcode::JmpT, [id("::fighting"), int(3)])
+                .method("GetLinkedRef", id("self"), "::linked", vec![none()])
+                .method("Disable", id("::linked"), "::nonevar", vec![boolean(false)]),
+        )
+}
+
+fn link(target: &str) -> Vec<LinkedRef> {
+    vec![LinkedRef {
+        keyword: None,
+        target: target.to_owned(),
+        target_object_type: Some("PlacedObjectBinaryOverlay".to_owned()),
+    }]
+}
+
+/// The Pip-Boy corner of `Vault111Cryo`: the skeleton linked to the furniture, the furniture linked to
+/// the enable marker, which is the enable parent of a roach and of an opposite child.
+fn pipboy_corner() -> Arc<CellScripts> {
+    Arc::new(CellScripts {
+        placements: vec![
+            placement(SKELETON, true),
+            placement(FURNITURE, true),
+            placement(MARKER, true),
+            placement(ROACH, true),
+            placement(OPPOSITE, false),
+        ],
+        scripts: HashMap::from([
+            (
+                SKELETON.to_owned(),
+                vec![attached("V111PipboySkeletonScript")],
+            ),
+            (
+                FURNITURE.to_owned(),
+                vec![attached("MQ102PipboyTakeFurnitureScript")],
+            ),
+        ]),
+        linked: HashMap::from([
+            (SKELETON.to_owned(), link(FURNITURE)),
+            (FURNITURE.to_owned(), link(MARKER)),
+        ]),
+        ..CellScripts::default()
+    })
+}
+
+/// The enable-parent index of the Pip-Boy corner, read: the marker is the enable parent of a
+/// roach and of an opposite child.
+fn corner_index() -> EnableIndex {
+    let children = EnableChildren::from_iter([
+        (
+            MARKER.to_owned(),
+            EnableChild {
+                child: ROACH.to_owned(),
+                opposite: false,
+            },
+        ),
+        (
+            MARKER.to_owned(),
+            EnableChild {
+                child: OPPOSITE.to_owned(),
+                opposite: true,
+            },
+        ),
+    ]);
+    Arc::new(OnceLock::from(children))
+}
+
+/// A fresh enable overlay and the corner's enable-parent index.
+fn enables() -> (EnableOverlay, EnableIndex) {
+    (EnableOverlay::default(), corner_index())
+}
+
+fn corner_link() -> Linked {
+    let mut link = link_with(base_types().add(skeleton()).add(pipboy_furniture()));
+    load(&mut link, &pipboy_corner());
+    run(&mut link);
+    link
+}
+
+#[test]
+fn activating_the_skeleton_activates_the_furniture_which_disables_the_marker_and_its_children() {
+    let mut link = corner_link();
+
+    let first = link.activate(SKELETON, Some(&player_form().identity));
+    let skeleton_ran = run(&mut link);
+    let furniture_ran = run(&mut link);
+
+    assert_eq!(first, Activation::Default);
+    assert_eq!(
+        skeleton_ran,
+        [EngineAction::DefaultActivation {
+            key: FURNITURE.to_owned(),
+            activator: Some(player_form().identity.key.clone()),
+        }]
+    );
+    assert_eq!(
+        furniture_ran,
+        [
+            EngineAction::Hide(MARKER.to_owned()),
+            EngineAction::Hide(ROACH.to_owned()),
+            EngineAction::Show(OPPOSITE.to_owned()),
+        ]
+    );
+    assert_eq!(link.stats().unwrap().errors, 0);
+}
+
+#[test]
+fn a_disable_made_before_the_enable_parent_index_is_read_reaches_the_children_once_it_is() {
+    let index = EnableIndex::default();
+    let mut link = started(ScriptLink::new(
+        base_types()
+            .add(skeleton())
+            .add(pipboy_furniture())
+            .source(),
+        Box::new(ScriptedRandom::silent()),
+        (EnableOverlay::default(), Arc::clone(&index)),
+        Duration::from_millis(1),
+    ));
+    load(&mut link, &pipboy_corner());
+    run(&mut link);
+    link.activate(SKELETON, Some(&player_form().identity));
+    run(&mut link);
+
+    let before = run(&mut link);
+    let filled = corner_index().get().cloned().unwrap();
+    index.set(filled).unwrap();
+    let after = run(&mut link);
+
+    assert_eq!(before, [EngineAction::Hide(MARKER.to_owned())]);
+    assert_eq!(
+        after,
+        [
+            EngineAction::Hide(ROACH.to_owned()),
+            EngineAction::Show(OPPOSITE.to_owned()),
+        ]
+    );
+}
+
+#[test]
+fn a_destroyed_or_disabled_reference_shows_no_prompt() {
+    let mut link = corner_link();
+    link.activate(SKELETON, Some(&player_form().identity));
+    run(&mut link);
+    run(&mut link);
+
+    assert!(!link.shows_prompt(SKELETON), "destroyed");
+    assert!(!link.shows_prompt(MARKER), "disabled");
+    assert!(link.shows_prompt(FURNITURE));
+}
+
+#[test]
+fn the_second_activation_of_the_skeleton_does_nothing() {
+    let mut link = corner_link();
+    link.activate(SKELETON, Some(&player_form().identity));
+    run(&mut link);
+    run(&mut link);
+
+    assert!(!link.is_scripted_target(SKELETON));
+    assert_eq!(
+        link.activate(SKELETON, Some(&player_form().identity)),
+        Activation::Inert
+    );
+    assert_eq!(run(&mut link), []);
+}
+
+#[test]
+fn someone_other_than_the_player_activating_the_skeleton_changes_nothing() {
+    let mut link = corner_link();
+    let npc = super::identity("NPC");
+
+    link.activate(SKELETON, Some(&npc));
+
+    assert_eq!(run(&mut link), []);
+    assert!(link.is_scripted_target(SKELETON));
+}
+
+#[test]
+fn a_disable_lasts_the_session_and_a_cell_loaded_before_it_comes_back_with_the_references_to_hide()
+{
+    let overlay = EnableOverlay::default();
+    let mut link = started(ScriptLink::new(
+        base_types()
+            .add(skeleton())
+            .add(pipboy_furniture())
+            .source(),
+        Box::new(ScriptedRandom::silent()),
+        (overlay.clone(), corner_index()),
+        Duration::from_millis(1),
+    ));
+    let corner = pipboy_corner();
+    load(&mut link, &corner);
+    run(&mut link);
+    link.activate(SKELETON, Some(&player_form().identity));
+    run(&mut link);
+    run(&mut link);
+
+    link.apply_cell_events(vec![ScriptCellEvent::Unloaded(Arc::clone(&corner))]);
+    // The cell was read before the disable, so its load built them.
+    let read_before_the_disable = Arc::clone(&corner);
+    let stale = link.apply_cell_events(vec![ScriptCellEvent::Loaded(read_before_the_disable)]);
+
+    let recorded = overlay.snapshot();
+    assert_eq!(recorded.get(MARKER), Some(&false));
+    assert_eq!(recorded.get(ROACH), Some(&false));
+    assert_eq!(recorded.get(OPPOSITE), Some(&true));
+    assert_eq!(stale, [MARKER.to_owned(), ROACH.to_owned()]);
+    assert!(link.is_inert(MARKER) && link.is_inert(ROACH) && !link.is_inert(OPPOSITE));
+}
+
+#[test]
+fn enabling_a_disabled_parent_enables_its_child_and_disables_its_opposite_child() {
+    let enabler = script("Enabler")
+        .parent("ObjectReference")
+        .function(func("OnInit").method("Enable", id("self"), "::nonevar", vec![boolean(false)]));
+    let mut link = link_with(base_types().add(enabler));
+    let marker_cell = Arc::new(CellScripts {
+        placements: vec![
+            placement(MARKER, false),
+            placement(ROACH, false),
+            placement(OPPOSITE, true),
+        ],
+        scripts: HashMap::from([(MARKER.to_owned(), vec![attached("Enabler")])]),
+        ..CellScripts::default()
+    });
+    load(&mut link, &marker_cell);
+
+    assert_eq!(
+        run(&mut link),
+        [
+            EngineAction::Show(MARKER.to_owned()),
+            EngineAction::Show(ROACH.to_owned()),
+            EngineAction::Hide(OPPOSITE.to_owned()),
+        ]
+    );
+}
+
+#[test]
+fn without_script_data_nothing_attaches_and_activation_keeps_the_engine_default() {
+    let mut link = started(ScriptLink::off(EnableOverlay::default()));
+    load(&mut link, &cell(&["R"], &[("R", "Lifecycle")]));
+
+    assert!(link.stats().is_none());
+    assert!(!link.is_scripted_target("R"));
+    assert_eq!(
+        link.activate("R", Some(&player_form().identity)),
+        Activation::Default
+    );
+    assert_eq!(run(&mut link), []);
+}
+
+/// The shape of `MQ102PistolTakeScript` on a placed item: reports its activation, and the move
+/// into the player's inventory out of no container.
+fn take_reporter() -> ObjectBuilder {
+    script("TakeReporter")
+        .parent("ObjectReference")
+        .function(notify(
+            func("OnActivate").param("akActionRef", "ObjectReference"),
+            "activated",
+        ))
+        .function(
+            func("OnContainerChanged")
+                .param("akNewContainer", "ObjectReference")
+                .param("akOldContainer", "ObjectReference")
+                .local("::player", "Actor")
+                .local("::to_player", "Bool")
+                .local("::from_world", "Bool")
+                .global_call("Game", "GetPlayer", "::player", vec![])
+                .op(
+                    Opcode::CmpEq,
+                    [id("::to_player"), id("akNewContainer"), id("::player")],
+                )
+                .op(
+                    Opcode::CmpEq,
+                    [id("::from_world"), id("akOldContainer"), none()],
+                )
+                .op(Opcode::JmpF, [id("::to_player"), int(3)])
+                .op(Opcode::JmpF, [id("::from_world"), int(2)])
+                .global_call(
+                    "Debug",
+                    "Notification",
+                    "::nonevar",
+                    vec![string("taken by the player from the world")],
+                ),
+        )
+}
+
+fn item_link() -> Linked {
+    let mut link = link_with(base_types().add(take_reporter()).add(lever()));
+    let cell = Arc::new(CellScripts {
+        placements: vec![taken_placement("PISTOL"), taken_placement("LOCKED")],
+        scripts: HashMap::from([
+            ("PISTOL".to_owned(), vec![attached("TakeReporter")]),
+            ("LOCKED".to_owned(), vec![attached("Lever")]),
+        ]),
+        ..CellScripts::default()
+    });
+    load(&mut link, &cell);
+    run(&mut link);
+    link
+}
+
+#[test]
+fn a_scripted_item_is_no_activation_target_but_a_scripted_activator_is() {
+    let link = item_link();
+    let corner = corner_link();
+
+    assert!(!link.is_scripted_target("PISTOL"));
+    assert!(corner.is_scripted_target(SKELETON));
+}
+
+#[test]
+fn taking_a_scripted_item_sends_onactivate_then_oncontainerchanged_from_the_world_to_the_player() {
+    let mut link = item_link();
+
+    let outcome = link.activate("PISTOL", Some(&player_form().identity));
+    link.taken("PISTOL", &player_form().identity);
+
+    assert_eq!(outcome, Activation::Default);
+    assert_eq!(
+        run(&mut link),
+        [
+            message("activated"),
+            message("taken by the player from the world")
+        ]
+    );
+    assert_eq!(link.stats().unwrap().errors, 0);
+}
+
+#[test]
+fn an_item_whose_scripts_block_activation_is_not_taken() {
+    let mut link = item_link();
+
+    assert_eq!(
+        link.activate("LOCKED", Some(&player_form().identity)),
+        Activation::Blocked
+    );
+}
+
+#[test]
+fn a_scripted_item_is_found_by_its_entity() {
+    let link = item_link();
+
+    assert_eq!(
+        link.key_of(crate::sim::refr_entity_id("PISTOL")),
+        Some("PISTOL")
+    );
+    assert_eq!(link.key_of(crate::sim::refr_entity_id("ELSEWHERE")), None);
+}
+
+const VAULT_111_CRYO: &str = "0016D8:Fallout4.esm";
+/// The quest of `V111BedScript`'s `DialogueVault111` property.
+const DIALOGUE_VAULT_111: &str = "01ED62:Fallout4.esm";
+/// The stage `V111BedScript` asks `DialogueVault111` about.
+const V111_BED_STAGE_ASKED: i32 = 200;
+
+/// Every `ref` and `base` script of `Vault111Cryo` from the real database with the real compiled
+/// scripts: `OnInit` and `OnLoad` run, then the player activates the Pip-Boy skeleton twice.
+/// Prints the engine actions, the statistics, the unbound natives and the errors; asserts only
+/// what the data predicts. Run with `OPENFO4_INSTALL_DIR=<install> cargo test --lib
+/// real_install_pipboy_corner -- --ignored --nocapture`.
+#[test]
+#[ignore = "needs a converted installation with assets/scripts (OPENFO4_INSTALL_DIR)"]
+fn real_install_pipboy_corner_runs_the_vault_111_cryo_scripts() {
+    use crate::assets::db::test_support::installed_database;
+    use crate::assets::{AssetRootEnv, resolve_asset_root};
+    use crate::rendering::world_streamer::ScriptData;
+
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter("openfo4::papyrus=info")
+        .with_test_writer()
+        .try_init();
+    let root = resolve_asset_root(
+        &AssetRootEnv::from_process(),
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")),
+    )
+    .expect("set OPENFO4_INSTALL_DIR to a converted installation");
+    let db = installed_database();
+    let placed = db.get_placed_objects(VAULT_111_CRYO).unwrap();
+    let data = ScriptData::new(&db, &root);
+    data.load_enable_index(&db);
+    let cell = data
+        .cell(&db, placed.iter())
+        .expect("the install has the script tables");
+    let attachments: usize = cell.scripts.values().map(Vec::len).sum();
+    println!(
+        "cell {VAULT_111_CRYO}: {} references, {} scripted, {attachments} attachments",
+        cell.placements.len(),
+        cell.scripts.len()
+    );
+    let mut link = started(ScriptLink::new(
+        Arc::clone(&data.prefetch),
+        Box::new(crate::random::SplitMix64::new(1)),
+        (EnableOverlay::default(), Arc::clone(&data.enable_index)),
+        Duration::from_millis(1),
+    ));
+    link.sim = installed_new_game_world();
+    let tick = |link: &mut Linked| {
+        let mut actions = Vec::new();
+        for _ in 0..4 {
+            actions.extend(link.tick_with_budget(0.1, &mut InstructionBudget::new(1_000_000)));
+        }
+        actions
+    };
+
+    load(&mut link, &cell);
+    let startup = tick(&mut link);
+    println!("after OnInit and OnLoad: {} actions", startup.len());
+    for action in &startup {
+        println!("  {action:?}");
+    }
+
+    let first = link.activate(SKELETON, Some(&player_form().identity));
+    let after_first = tick(&mut link);
+    println!("first activation of {SKELETON}: {first:?}");
+    for action in &after_first {
+        println!("  {action:?}");
+    }
+    let second = link.activate(SKELETON, Some(&player_form().identity));
+    let after_second = tick(&mut link);
+    println!("second activation of {SKELETON}: {second:?}");
+    for action in &after_second {
+        println!("  {action:?}");
+    }
+
+    let stats = link.stats().unwrap();
+    println!(
+        "stats: {} instances, {} live stacks, {} instructions, {} errors",
+        stats.instances, stats.stacks_alive, stats.instructions_executed, stats.errors
+    );
+    println!("unbound natives:");
+    for (name, count) in &stats.unbound_natives {
+        println!("  {name}: {count}");
+    }
+
+    assert!(after_first.contains(&EngineAction::DefaultActivation {
+        key: FURNITURE.to_owned(),
+        activator: Some(player_form().identity.key.clone()),
+    }));
+    assert!(after_first.contains(&EngineAction::Hide(MARKER.to_owned())));
+    assert_eq!(second, Activation::Inert);
+    assert_eq!(after_second, []);
+    assert_eq!(stats.errors, 0, "{:?}", stats.errors_by_kind);
+    let quest = crate::sim::QuestKey::new(DIALOGUE_VAULT_111);
+    assert_eq!(
+        link.sim.quest_is_running(&quest),
+        Ok(true),
+        "the quest the beds ask is a start-game quest"
+    );
+    assert_eq!(
+        link.sim.quest_is_stage_done(&quest, V111_BED_STAGE_ASKED),
+        Ok(false),
+        "no stage is done at a new game, so the beds stay usable"
+    );
+}
+
+fn quest_types() -> Scripts {
+    base_types()
+        .add(
+            script("Quest")
+                .parent("Form")
+                .function(func("IsRunningUnbound").native().returns("Bool")),
+        )
+        .add(
+            script("ReferenceAlias")
+                .parent("ScriptObject")
+                .function(func("GetReference").native().returns("ObjectReference")),
+        )
+}
+
+fn object_property(name: &str, form: &str, alias: Option<i32>) -> PropertyInput {
+    PropertyInput {
+        name: name.to_owned(),
+        value: crate::papyrus::PropertyValue::Object {
+            form: form.to_owned(),
+            alias,
+        },
+    }
+}
+
+/// An alias-typed property value (205 in the real data) carries the quest's form key and an alias
+/// id. It must not make the quest an alias for a later `Quest` property of the same quest.
+#[test]
+fn an_alias_property_does_not_change_what_its_quest_is_to_other_scripts() {
+    let holder = script("AliasHolder")
+        .parent("ObjectReference")
+        .variable("::Al_var", "ReferenceAlias", none())
+        .auto_property("Al", "ReferenceAlias", "::Al_var");
+    let user = script("QuestUser")
+        .parent("ObjectReference")
+        .variable("::Q_var", "Quest", none())
+        .auto_property("Q", "Quest", "::Q_var")
+        .function(func("OnInit").local("running", "Bool").method(
+            "IsRunningUnbound",
+            id("::Q_var"),
+            "running",
+            vec![],
+        ));
+    let mut link = link_with(quest_types().add(holder).add(user));
+    let cell = Arc::new(CellScripts {
+        placements: vec![placement("A", true), placement("B", true)],
+        scripts: HashMap::from([
+            (
+                "A".to_owned(),
+                vec![AttachedScript {
+                    name: "AliasHolder".to_owned(),
+                    properties: vec![object_property("Al", "QUEST", Some(3))],
+                }],
+            ),
+            (
+                "B".to_owned(),
+                vec![AttachedScript {
+                    name: "QuestUser".to_owned(),
+                    properties: vec![object_property("Q", "QUEST", None)],
+                }],
+            ),
+        ]),
+        ..CellScripts::default()
+    });
+    load(&mut link, &cell);
+    run(&mut link);
+
+    let stats = link.stats().unwrap();
+    assert_eq!(
+        stats.unbound_natives.get("Quest.IsRunningUnbound"),
+        Some(&1)
+    );
+    assert_eq!(stats.errors, 0);
+}
+
+// Attack tests of the engine wiring (review of 64374b8..ef6868b). The ignored ones demonstrate
+// open defects and pass once those are fixed.
+
+fn reporter_cell() -> Arc<CellScripts> {
+    cell(&["R"], &[("R", "Reporter")])
+}
+
+#[test]
+fn a_frame_without_budget_runs_none_of_ten_thousand_queued_activations() {
+    let mut link = link_with(base_types().add(activation_reporter()));
+    load(&mut link, &reporter_cell());
+    run(&mut link);
+    for _ in 0..10_000 {
+        link.activate("R", Some(&player_form().identity));
+    }
+
+    let spent = link.tick_with_budget(0.0, &mut InstructionBudget::new(0));
+    let next = link.tick_with_budget(0.0, &mut InstructionBudget::new(1_000));
+
+    assert_eq!(spent, []);
+    assert!(
+        !next.is_empty() && next.len() < 10_000,
+        "a small budget runs some, not all: {}",
+        next.len()
+    );
+}
+
+/// Every queued activation is one budget step: a frame whose budget has three steps left hands
+/// three of them to the machine.
+#[test]
+fn queued_work_reaches_the_machine_one_budget_step_each() {
+    let mut link = link_with(base_types().add(activation_reporter()));
+    load(&mut link, &reporter_cell());
+    run(&mut link);
+    for _ in 0..10 {
+        link.activate("R", Some(&player_form().identity));
+    }
+
+    link.tick_with_budget(0.0, &mut StepLimit { steps: 3 });
+
+    assert_eq!(link.queued(), 7);
+}
+
+/// Unlimited instructions, `steps` steps.
+struct StepLimit {
+    steps: usize,
+}
+
+impl Budget for StepLimit {
+    fn take(&mut self) -> bool {
+        true
+    }
+
+    fn take_step(&mut self) -> bool {
+        let left = self.steps > 0;
+        self.steps = self.steps.saturating_sub(1);
+        left
+    }
+}
+
+/// Unlimited steps, no instructions: a frame attaches everything queued and runs no script.
+struct AttachesOnly;
+
+impl Budget for AttachesOnly {
+    fn take(&mut self) -> bool {
+        false
+    }
+
+    fn take_step(&mut self) -> bool {
+        true
+    }
+}
+
+/// Wall-clock measurement of one frame with 10,000 queued activations at the documented 1.2 ms.
+#[test]
+#[ignore = "wall-clock measurement, run by hand: timing depends on the machine and its load"]
+fn one_frame_with_ten_thousand_queued_activations_stays_near_the_time_budget() {
+    let mut link = started(ScriptLink::new(
+        base_types().add(activation_reporter()).source(),
+        Box::new(ScriptedRandom::silent()),
+        enables(),
+        Duration::from_micros(1200),
+    ));
+    load(&mut link, &reporter_cell());
+    link.tick(0.0);
+    let posting = std::time::Instant::now();
+    for _ in 0..10_000 {
+        link.activate("R", Some(&player_form().identity));
+    }
+    let posted_in = posting.elapsed();
+
+    let started = std::time::Instant::now();
+    let actions = link.tick(0.0);
+    let took = started.elapsed();
+
+    let mut handled = actions.len();
+    let mut frames = 1;
+    let mut slowest = took;
+    while handled < 10_000 && frames < 10_000 {
+        let frame = std::time::Instant::now();
+        handled += link.tick(0.0).len();
+        slowest = slowest.max(frame.elapsed());
+        frames += 1;
+    }
+    println!(
+        "posting 10,000 activations: {posted_in:?}; first frame: {took:?}, {} handlers ran; all {handled} handled after {frames} frames, slowest frame {slowest:?}",
+        actions.len()
+    );
+    assert!(slowest < Duration::from_millis(5), "{slowest:?}");
+}
+
+/// Reports its lifecycle and disables itself when activated.
+fn self_disabler() -> ObjectBuilder {
+    let mut builder = script("SelfDisabler").parent("ObjectReference");
+    for event in ["OnLoad", "OnUnload"] {
+        builder = builder.function(notify(func(event), event));
+    }
+    builder.function(
+        func("OnActivate")
+            .param("akActionRef", "ObjectReference")
+            .method("Disable", id("self"), "::nonevar", vec![boolean(false)]),
+    )
+}
+
+/// The original unloads the 3D of a reference a script disables, so every `OnLoad` it got is
+/// followed by one `OnUnload`, at the disable, and none more when the cell leaves.
+#[test]
+fn a_drawn_reference_a_script_disables_gets_its_onunload() {
+    let mut link = link_with(base_types().add(self_disabler()));
+    let cell = cell(&["R"], &[("R", "SelfDisabler")]);
+    load(&mut link, &cell);
+    run(&mut link);
+    link.activate("R", Some(&player_form().identity));
+    let mut heard = run(&mut link);
+    heard.extend(run(&mut link));
+
+    link.apply_cell_events(vec![ScriptCellEvent::Unloaded(Arc::clone(&cell))]);
+    heard.extend(run(&mut link));
+
+    assert_eq!(
+        heard
+            .iter()
+            .filter(|action| **action == message("OnUnload"))
+            .count(),
+        1,
+        "{heard:?}"
+    );
+}
+
+/// Enables its linked reference when activated.
+fn linked_enabler() -> ObjectBuilder {
+    script("LinkedEnabler").parent("ObjectReference").function(
+        func("OnActivate")
+            .param("akActionRef", "ObjectReference")
+            .local("::linked", "ObjectReference")
+            .method("GetLinkedRef", id("self"), "::linked", vec![none()])
+            .method("Enable", id("::linked"), "::nonevar", vec![boolean(false)]),
+    )
+}
+
+/// The base form of a reference: the player's fixed record, a placed reference's own as its data
+/// named and typed it, and none for a reference without one or one the scripts never heard of.
+#[test]
+fn the_base_object_of_a_reference_is_what_its_data_names_and_the_player_has_its_own() {
+    use crate::papyrus::HostView;
+    let mut link = link_with(base_types().add(lifecycle()));
+    let cell = Arc::new(CellScripts {
+        placements: vec![
+            ScriptPlacement {
+                base: Some(crate::rendering::world_streamer::BaseForm {
+                    key: "0A0001:Fallout4.esm".to_owned(),
+                    native_type: "Furniture",
+                }),
+                ..placement("WITH", true)
+            },
+            placement("WITHOUT", true),
+        ],
+        ..CellScripts::default()
+    });
+    load(&mut link, &cell);
+
+    let base = |key: &str| link.world.base_object(&super::identity(key));
+
+    let furniture = base("WITH").expect("the data names a base");
+    assert_eq!(
+        (
+            furniture.identity.key.as_str(),
+            furniture.native_type.as_str()
+        ),
+        ("0A0001:Fallout4.esm", "Furniture")
+    );
+    assert_eq!(base("WITHOUT"), None);
+    assert_eq!(base("GONE"), None);
+    let player = base(super::PLAYER_REF).expect("the player has a base");
+    assert_eq!(
+        (player.identity.key.as_str(), player.native_type.as_str()),
+        ("000007:Fallout4.esm", "ActorBase")
+    );
+}
+
+/// A script enables a reference after the cell worker read the enable state and before the cell
+/// is drawn: the load did not build it, so it has no 3D to load.
+#[test]
+fn a_reference_a_script_enables_while_its_cell_is_loading_gets_no_onload() {
+    use crate::papyrus::HostView;
+    let mut link = link_with(base_types().add(lifecycle()));
+    let read_before_the_enable = Arc::new(CellScripts {
+        placements: vec![placement("R", false)],
+        scripts: HashMap::from([("R".to_owned(), vec![attached("Lifecycle")])]),
+        ..CellScripts::default()
+    });
+    link.world.set_enabled("R", true);
+
+    link.apply_cell_events(vec![ScriptCellEvent::Loaded(read_before_the_enable)]);
+    let heard = run(&mut link);
+
+    assert_eq!(only_lifecycle(&heard), []);
+    assert!(!link.world.is_3d_loaded(&super::identity("R")));
+}
+
+#[test]
+fn a_reference_disabled_when_its_cell_loaded_is_shown_but_gets_no_onload_or_onunload() {
+    let cell = Arc::new(CellScripts {
+        placements: vec![placement("SWITCH", true), placement("R", false)],
+        scripts: HashMap::from([
+            ("SWITCH".to_owned(), vec![attached("LinkedEnabler")]),
+            ("R".to_owned(), vec![attached("Lifecycle")]),
+        ]),
+        linked: HashMap::from([("SWITCH".to_owned(), link("R"))]),
+        ..CellScripts::default()
+    });
+    let mut link = link_with(base_types().add(lifecycle()).add(linked_enabler()));
+    load(&mut link, &cell);
+    run(&mut link);
+
+    link.activate("SWITCH", Some(&player_form().identity));
+    let mut enabled = run(&mut link);
+    enabled.extend(run(&mut link));
+    link.apply_cell_events(vec![ScriptCellEvent::Unloaded(Arc::clone(&cell))]);
+    let unloaded = run(&mut link);
+
+    assert_eq!(enabled, [EngineAction::Show("R".to_owned())]);
+    assert_eq!(unloaded, []);
+}
+
+/// What the engine reports back decides: a reference it cannot draw after all hears its 3D
+/// leave and stays without it until its cell loads again.
+#[test]
+fn a_reference_the_engine_cannot_draw_hears_onunload_and_no_later_onload() {
+    let mut link = link_with(base_types().add(flipper()));
+    let cell = cell(&["R"], &[("R", "Flipper")]);
+    load(&mut link, &cell);
+    run(&mut link);
+
+    link.engine_cannot_draw("R");
+    let heard = run(&mut link);
+    link.activate("R", Some(&player_form().identity));
+    let mut flipped = run(&mut link);
+    flipped.extend(run(&mut link));
+
+    assert_eq!(only_lifecycle(&heard), [message("OnUnload")]);
+    assert_eq!(only_lifecycle(&flipped), []);
+}
+
+#[test]
+fn a_taken_item_is_not_3d_loaded() {
+    use crate::papyrus::HostView;
+    let mut link = item_link();
+
+    link.taken("PISTOL", &player_form().identity);
+
+    assert!(!link.world.is_3d_loaded(&super::identity("PISTOL")));
+}
+
+/// What entering a cell costs per frame: its scripted references attach over several frames,
+/// each frame within the script budget (which also pays for following the cell in) plus the one
+/// step under way when it ran out, and the scripts the cell worker did not read ahead are read on
+/// the frame thread ("reads on demand", each a possible stall). `slowest_allowed` covers the
+/// budget plus the costliest single step: linking one large script.
+fn measure_entering(cell_form_key: &str, slowest_allowed: Duration) {
+    use crate::assets::db::test_support::installed_database;
+    use crate::assets::{AssetRootEnv, resolve_asset_root};
+    use crate::rendering::world_streamer::ScriptData;
+
+    let root = resolve_asset_root(
+        &AssetRootEnv::from_process(),
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")),
+    )
+    .expect("set OPENFO4_INSTALL_DIR to a converted installation");
+    let db = installed_database();
+    let placed = db.get_placed_objects(cell_form_key).unwrap();
+    let data = ScriptData::new(&db, &root);
+    data.load_enable_index(&db);
+    let cell = data
+        .cell(&db, placed.iter())
+        .expect("the install has the script tables");
+    let mut link = started(ScriptLink::new(
+        Arc::clone(&data.prefetch),
+        Box::new(crate::random::SplitMix64::new(1)),
+        (EnableOverlay::default(), Arc::clone(&data.enable_index)),
+        Duration::from_micros(1200),
+    ));
+
+    let frame = std::time::Instant::now();
+    load(&mut link, &cell);
+    link.tick_from(0.016, frame);
+    let mut slowest = frame.elapsed();
+    let mut frames = 1;
+    while (link.queued() > 0 || frames < 120) && frames < 2_000 {
+        let frame = std::time::Instant::now();
+        link.tick_from(0.016, frame);
+        slowest = slowest.max(frame.elapsed());
+        frames += 1;
+    }
+
+    let instances = link.stats().unwrap().instances;
+    println!(
+        "cell {cell_form_key}: {} scripted references, {instances} instances, attached in {frames} frames (at least 120 run), slowest frame {slowest:?}, {} reads on demand",
+        cell.scripts.len(),
+        data.prefetch.reads_on_demand()
+    );
+    assert_eq!(link.queued(), 0);
+    assert_eq!(data.prefetch.reads_on_demand(), 0);
+    assert!(slowest < slowest_allowed, "{slowest:?}");
+}
+
+#[test]
+#[ignore = "wall-clock measurement, run by hand; needs a converted installation with assets/scripts (OPENFO4_INSTALL_DIR)"]
+fn real_install_entering_the_start_cell_stays_within_one_frame_budget() {
+    measure_entering(VAULT_111_CRYO, Duration::from_millis(5));
+}
+
+#[test]
+#[ignore = "wall-clock measurement, run by hand; needs a converted installation with assets/scripts (OPENFO4_INSTALL_DIR)"]
+fn real_install_entering_back_street_apparel_stays_within_one_frame_budget() {
+    // Linking WorkshopParentScript alone takes 7 to 8 ms with the engine unoptimised (test
+    // profile).
+    measure_entering("04E4D6:Fallout4.esm", Duration::from_millis(12));
+}
+
+// Attack tests of the wiring fixes (review of 2a4ac4e..0863723). The ignored ones demonstrate
+// open defects and pass once those are fixed.
+
+fn only_lifecycle(heard: &[EngineAction]) -> Vec<EngineAction> {
+    heard
+        .iter()
+        .filter(|action| [message("OnLoad"), message("OnUnload")].contains(action))
+        .cloned()
+        .collect()
+}
+
+/// Disables, enables and disables itself again when activated, and reports its 3D coming and
+/// going.
+fn flipper() -> ObjectBuilder {
+    let mut builder = script("Flipper").parent("ObjectReference");
+    for event in ["OnLoad", "OnUnload", "OnCellDetach"] {
+        builder = builder.function(notify(func(event), event));
+    }
+    builder.function(
+        func("OnActivate")
+            .param("akActionRef", "ObjectReference")
+            .method("Disable", id("self"), "::nonevar", vec![boolean(false)])
+            .method("Enable", id("self"), "::nonevar", vec![boolean(false)])
+            .method("Enable", id("self"), "::nonevar", vec![boolean(false)])
+            .method("Disable", id("self"), "::nonevar", vec![boolean(false)]),
+    )
+}
+
+#[test]
+fn hide_show_hide_in_one_handler_pairs_every_onload_with_one_onunload() {
+    let mut link = link_with(base_types().add(flipper()));
+    let cell = cell(&["R"], &[("R", "Flipper")]);
+    load(&mut link, &cell);
+    let mut heard = run(&mut link);
+    link.activate("R", Some(&player_form().identity));
+    let flipped = run(&mut link);
+    heard.extend(flipped.iter().cloned());
+    heard.extend(run(&mut link));
+    link.apply_cell_events(vec![ScriptCellEvent::Unloaded(Arc::clone(&cell))]);
+    heard.extend(run(&mut link));
+
+    assert_eq!(
+        flipped,
+        [
+            EngineAction::Hide("R".to_owned()),
+            EngineAction::Show("R".to_owned()),
+            EngineAction::Hide("R".to_owned()),
+        ]
+    );
+    assert_eq!(
+        only_lifecycle(&heard),
+        [
+            message("OnLoad"),
+            message("OnUnload"),
+            message("OnLoad"),
+            message("OnUnload"),
+        ]
+    );
+    assert!(heard.contains(&message("OnCellDetach")));
+}
+
+/// A cell that leaves and comes back before any of its queued attaches reached the machine: the
+/// reference is attached once and hears its stays in order.
+#[test]
+fn a_cell_that_unloads_and_reloads_while_its_attaches_are_queued_attaches_once_in_order() {
+    let mut link = link_with(base_types().add(lifecycle()));
+    let cell = cell(&["R"], &[("R", "Lifecycle")]);
+    load(&mut link, &cell);
+    link.apply_cell_events(vec![ScriptCellEvent::Unloaded(Arc::clone(&cell))]);
+    load(&mut link, &cell);
+
+    assert_eq!(
+        run(&mut link),
+        [
+            message("OnInit"),
+            message("OnCellAttach"),
+            message("OnLoad"),
+            message("OnUnload"),
+            message("OnCellDetach"),
+            message("OnCellAttach"),
+            message("OnLoad"),
+        ]
+    );
+    assert_eq!(link.stats().unwrap().instances, 1);
+}
+
+/// Many queued attaches: each is one step, so a frame with three steps attaches three references
+/// and runs none of their handlers.
+#[test]
+fn queued_attaches_of_a_large_cell_take_one_budget_step_each() {
+    let keys: Vec<String> = (0..10).map(|index| format!("R{index}")).collect();
+    let refs: Vec<&str> = keys.iter().map(String::as_str).collect();
+    let scripted: Vec<(&str, &str)> = refs.iter().map(|key| (*key, "Lifecycle")).collect();
+    let mut link = link_with(base_types().add(lifecycle()));
+    load(&mut link, &cell(&refs, &scripted));
+    let queued = link.queued();
+
+    let actions = link.tick_with_budget(0.0, &mut StepLimit { steps: 3 });
+
+    assert_eq!(
+        queued, 30,
+        "an attach, OnCellAttach and OnLoad per reference"
+    );
+    assert_eq!(link.queued(), 27);
+    assert_eq!(actions, []);
+    assert_eq!(link.stats().unwrap().instances, 3);
+}
+
+#[test]
+fn a_spent_time_budget_feeds_nothing_to_the_machine() {
+    let mut link = started(ScriptLink::new(
+        base_types().add(lifecycle()).source(),
+        Box::new(ScriptedRandom::silent()),
+        enables(),
+        Duration::ZERO,
+    ));
+    load(&mut link, &cell(&["R"], &[("R", "Lifecycle")]));
+
+    let actions = link.tick(0.0);
+
+    assert_eq!(actions, []);
+    assert_eq!(link.queued(), 3);
+}
+
+/// Before the enable-parent index is read, a script disables the marker and then enables the
+/// roach, its child. Read in time, the index makes the roach end enabled (the later call wins);
+/// read late, the replayed marker change overrides the later explicit enable of the roach.
+#[test]
+fn a_child_enabled_after_its_parent_was_disabled_stays_enabled_when_the_index_arrives_late() {
+    let index = EnableIndex::default();
+    let mut link = started(ScriptLink::new(
+        base_types().source(),
+        Box::new(ScriptedRandom::silent()),
+        (EnableOverlay::default(), Arc::clone(&index)),
+        Duration::from_millis(1),
+    ));
+    load(&mut link, &pipboy_corner());
+    link.world.set_enabled(MARKER, false);
+    link.world.set_enabled(ROACH, true);
+
+    index.set(corner_index().get().cloned().unwrap()).unwrap();
+    run(&mut link);
+
+    assert!(!link.is_inert(ROACH), "the later Enable of the roach wins");
+}
+
+/// The same calls with the index read from the start: the reference outcome for the test above.
+#[test]
+fn a_child_enabled_after_its_parent_was_disabled_stays_enabled_with_the_index_read() {
+    let mut link = link_with(base_types());
+    load(&mut link, &pipboy_corner());
+    link.world.set_enabled(MARKER, false);
+    link.world.set_enabled(ROACH, true);
+
+    run(&mut link);
+
+    assert!(!link.is_inert(ROACH));
+    assert!(link.is_inert(MARKER));
+}
+
+/// Changes of one parent made and undone before the index is read: once it is, the parent itself
+/// shows no change, only its children follow its last state.
+#[test]
+fn a_parent_disabled_and_enabled_again_before_the_index_is_read_sends_no_spurious_actions() {
+    let index = EnableIndex::default();
+    let mut link = started(ScriptLink::new(
+        base_types().source(),
+        Box::new(ScriptedRandom::silent()),
+        (EnableOverlay::default(), Arc::clone(&index)),
+        Duration::from_millis(1),
+    ));
+    load(&mut link, &pipboy_corner());
+    link.world.set_enabled(MARKER, false);
+    link.world.set_enabled(MARKER, true);
+
+    index.set(corner_index().get().cloned().unwrap()).unwrap();
+    let after = run(&mut link);
+
+    assert!(
+        !after.contains(&EngineAction::Hide(MARKER.to_owned()))
+            && !after.contains(&EngineAction::Show(MARKER.to_owned())),
+        "{after:?}"
+    );
+    assert!(!link.is_inert(MARKER) && !link.is_inert(ROACH));
+}
+
+/// Disables and enables itself once it is taken; reports its 3D coming.
+fn taken_flipper() -> ObjectBuilder {
+    script("TakenFlipper")
+        .parent("ObjectReference")
+        .function(notify(func("OnLoad"), "OnLoad"))
+        .function(
+            func("OnContainerChanged")
+                .param("akNewContainer", "ObjectReference")
+                .param("akOldContainer", "ObjectReference")
+                .method("Disable", id("self"), "::nonevar", vec![boolean(false)])
+                .method("Enable", id("self"), "::nonevar", vec![boolean(false)]),
+        )
+}
+
+/// An item in the player's inventory has no 3D in the world, whatever its enable state does.
+#[test]
+fn a_taken_item_enabled_again_gets_no_onload() {
+    let mut link = link_with(base_types().add(taken_flipper()));
+    let cell = Arc::new(CellScripts {
+        placements: vec![taken_placement("ITEM")],
+        scripts: HashMap::from([("ITEM".to_owned(), vec![attached("TakenFlipper")])]),
+        ..CellScripts::default()
+    });
+    load(&mut link, &cell);
+    run(&mut link);
+
+    link.activate("ITEM", Some(&player_form().identity));
+    link.taken("ITEM", &player_form().identity);
+    let mut heard = run(&mut link);
+    heard.extend(run(&mut link));
+
+    assert!(!heard.contains(&message("OnLoad")), "{heard:?}");
+}
+
+/// The stated limit: a reference disabled when its cell loaded is never drawn while the cell
+/// stays. Its scripts must not be told its 3D loaded.
+#[test]
+fn a_reference_the_engine_cannot_draw_is_not_3d_loaded_after_enable() {
+    use crate::papyrus::HostView;
+    let cell = Arc::new(CellScripts {
+        placements: vec![placement("SWITCH", true), placement("R", false)],
+        scripts: HashMap::from([
+            ("SWITCH".to_owned(), vec![attached("LinkedEnabler")]),
+            ("R".to_owned(), vec![attached("Lifecycle")]),
+        ]),
+        linked: HashMap::from([("SWITCH".to_owned(), link("R"))]),
+        ..CellScripts::default()
+    });
+    let mut link = link_with(base_types().add(lifecycle()).add(linked_enabler()));
+    load(&mut link, &cell);
+    run(&mut link);
+
+    link.activate("SWITCH", Some(&player_form().identity));
+    run(&mut link);
+    run(&mut link);
+
+    assert!(!link.world.is_3d_loaded(&super::identity("R")));
+}
+
+// Attack tests of fix round 2 (review of 93ab71f..d0c19e8). The ignored ones demonstrate open
+// defects and pass once those are fixed.
+
+/// A picked-up item has no 3D in the world; its scripts were told it loaded once. When its cell
+/// leaves and comes back, the engine draws it again (a cell forgets what was taken from it), and
+/// the scripts hear a second `OnLoad` without an `OnUnload` in between.
+#[test]
+fn a_taken_item_whose_cell_reloads_hears_onload_and_onunload_strictly_in_turn() {
+    let mut link = link_with(base_types().add(lifecycle()));
+    let cell = Arc::new(CellScripts {
+        placements: vec![taken_placement("ITEM")],
+        scripts: HashMap::from([("ITEM".to_owned(), vec![attached("Lifecycle")])]),
+        ..CellScripts::default()
+    });
+    load(&mut link, &cell);
+    let mut heard = run(&mut link);
+
+    link.taken("ITEM", &player_form().identity);
+    heard.extend(run(&mut link));
+    link.apply_cell_events(vec![ScriptCellEvent::Unloaded(Arc::clone(&cell))]);
+    heard.extend(run(&mut link));
+    load(&mut link, &cell);
+    heard.extend(run(&mut link));
+
+    let lifecycle = only_lifecycle(&heard);
+    assert!(
+        lifecycle.windows(2).all(|pair| pair[0] != pair[1]),
+        "{lifecycle:?}"
+    );
+}
+
+/// The enable-parent tree of the property tests: three levels, with opposite children.
+const TREE_KEYS: [&str; 7] = ["A", "B", "C", "D", "E", "F", "G"];
+
+fn tree_index() -> EnableChildren {
+    let child = |parent: &str, child: &str, opposite: bool| {
+        (
+            parent.to_owned(),
+            EnableChild {
+                child: child.to_owned(),
+                opposite,
+            },
+        )
+    };
+    EnableChildren::from_iter([
+        child("A", "B", false),
+        child("A", "C", true),
+        child("B", "D", false),
+        child("B", "E", true),
+        child("C", "F", false),
+        child("D", "G", true),
+    ])
+}
+
+fn tree_cell(initially_enabled: &[bool]) -> Arc<CellScripts> {
+    Arc::new(CellScripts {
+        placements: TREE_KEYS
+            .iter()
+            .zip(initially_enabled)
+            .map(|(key, enabled)| placement(key, *enabled))
+            .collect(),
+        ..CellScripts::default()
+    })
+}
+
+/// Replays the enable changes the world reports onto the states before them: every change must
+/// be a real change, and the replay must end where the world says it is.
+fn replayed(shown: &mut HashMap<String, bool>, changes: &[(String, bool)]) {
+    for (key, enabled) in changes {
+        let before = shown.insert(key.clone(), *enabled);
+        assert_ne!(
+            before,
+            Some(*enabled),
+            "a change of {key} that changes nothing"
+        );
+    }
+}
+
+fn enable_states(world: &super::host::ScriptWorld) -> Vec<bool> {
+    TREE_KEYS.iter().map(|key| world.is_enabled(key)).collect()
+}
+
+proptest::proptest! {
+    /// Enable changes made before the enable-parent index is read end, once it is, exactly where
+    /// the same calls end with the index read from the start, and the changes reported on the way
+    /// are each a real change that together lead there.
+    #[test]
+    fn a_late_enable_parent_index_ends_where_an_index_read_in_time_ends(
+        initially_enabled in proptest::collection::vec(proptest::bool::ANY, 7),
+        calls in proptest::collection::vec((0_usize..7, proptest::bool::ANY), 1..10),
+    ) {
+        let cell = tree_cell(&initially_enabled);
+        let read_index: EnableIndex = Arc::new(OnceLock::from(tree_index()));
+        let mut in_time = super::host::ScriptWorld::new(EnableOverlay::default(), read_index);
+        in_time.cell_loaded(&cell);
+        for (key, enabled) in &calls {
+            in_time.set_enabled(TREE_KEYS[*key], *enabled);
+        }
+
+        let late_index = EnableIndex::default();
+        let mut late = super::host::ScriptWorld::new(EnableOverlay::default(), Arc::clone(&late_index));
+        late.cell_loaded(&cell);
+        let mut shown: HashMap<String, bool> = TREE_KEYS
+            .iter()
+            .map(|key| ((*key).to_owned(), late.is_enabled(key)))
+            .collect();
+        for (key, enabled) in &calls {
+            let changes = late.set_enabled(TREE_KEYS[*key], *enabled);
+            replayed(&mut shown, &changes);
+        }
+        late_index.set(tree_index()).unwrap();
+        let changes = late.propagate_waiting();
+        replayed(&mut shown, &changes);
+
+        proptest::prop_assert_eq!(enable_states(&late), enable_states(&in_time), "calls {:?}", calls);
+        let shown_states: Vec<bool> = TREE_KEYS.iter().map(|key| shown[*key]).collect();
+        proptest::prop_assert_eq!(shown_states, enable_states(&late));
+    }
+}
+
+/// What the engine holds of one reference in the pairing property test.
+#[derive(Debug, Default)]
+struct EngineRef {
+    cell_drawn: bool,
+    built: bool,
+    hidden: bool,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Step {
+    Load,
+    Unload,
+    SetEnabled(bool),
+    Run,
+}
+
+fn step_strategy() -> impl proptest::strategy::Strategy<Value = Step> {
+    use proptest::prelude::*;
+    prop_oneof![
+        Just(Step::Load),
+        Just(Step::Unload),
+        any::<bool>().prop_map(Step::SetEnabled),
+        Just(Step::Run),
+    ]
+}
+
+/// Carries out a hide or show as the streamer does: a reference it did not build, or one whose
+/// cell is not drawn, is `NotDrawn`.
+fn engine_applies(link: &mut Linked, engine: &mut EngineRef, actions: Vec<EngineAction>) {
+    for action in actions {
+        let hide = match action {
+            EngineAction::Hide(_) => true,
+            EngineAction::Show(_) => false,
+            _ => continue,
+        };
+        if engine.cell_drawn && engine.built {
+            engine.hidden = hide;
+        } else {
+            link.engine_cannot_draw("R");
+        }
+    }
+}
+
+proptest::proptest! {
+    /// Whatever the order of loads, unloads, enables and disables: `OnLoad` and `OnUnload`
+    /// alternate starting with `OnLoad`, and `Is3DLoaded` is true exactly while the engine has the
+    /// reference's 3D in the world.
+    #[test]
+    fn onload_and_onunload_alternate_and_is_3d_loaded_follows_the_engine(
+        initially_enabled in proptest::bool::ANY,
+        steps in proptest::collection::vec(step_strategy(), 1..25),
+    ) {
+        use crate::papyrus::HostView;
+        let mut link = link_with(base_types().add(lifecycle()));
+        let cell = Arc::new(CellScripts {
+            placements: vec![placement("R", initially_enabled)],
+            scripts: HashMap::from([("R".to_owned(), vec![attached("Lifecycle")])]),
+            ..CellScripts::default()
+        });
+        let mut engine = EngineRef::default();
+        let mut set_by_script = None;
+        let mut heard = Vec::new();
+        for step in steps.iter().copied().chain([Step::Unload, Step::Run]) {
+            match step {
+                Step::Load if !engine.cell_drawn => {
+                    engine = EngineRef {
+                        cell_drawn: true,
+                        built: set_by_script.unwrap_or(initially_enabled),
+                        hidden: false,
+                    };
+                    let stale = load(&mut link, &cell);
+                    let hides = stale.into_iter().map(EngineAction::Hide).collect();
+                    engine_applies(&mut link, &mut engine, hides);
+                }
+                Step::Unload if engine.cell_drawn => {
+                    engine.cell_drawn = false;
+                    link.apply_cell_events(vec![ScriptCellEvent::Unloaded(Arc::clone(&cell))]);
+                }
+                Step::SetEnabled(enabled) => {
+                    set_by_script = Some(enabled);
+                    let actions = link.apply(vec![crate::papyrus::ScriptEffect::SetEnabled {
+                        target: super::identity("R"),
+                        enabled,
+                    }]);
+                    engine_applies(&mut link, &mut engine, actions);
+                }
+                Step::Run => heard.extend(run(&mut link)),
+                Step::Load | Step::Unload => {}
+            }
+            let engine_has_3d = engine.cell_drawn && engine.built && !engine.hidden;
+            proptest::prop_assert_eq!(
+                link.world.is_3d_loaded(&super::identity("R")),
+                engine_has_3d,
+                "after {:?} in {:?}", step, steps
+            );
+        }
+        let lifecycle = only_lifecycle(&heard);
+        let alternates = lifecycle
+            .iter()
+            .enumerate()
+            .all(|(index, event)| *event == message(if index % 2 == 0 { "OnLoad" } else { "OnUnload" }));
+        proptest::prop_assert!(alternates && lifecycle.len().is_multiple_of(2), "{:?} from {:?}", lifecycle, steps);
+    }
+}
+
+/// `Known` stands for a script the machine loaded before any read-ahead reached it
+/// (`ObjectReference` and `Actor` when it starts, or a script a running script reached deeper than
+/// the read-ahead goes). The read-ahead reads it again with what it reaches, and no preload step
+/// takes those, since the machine knows `Known`: they wait for the rest of the session. Once they
+/// fill the waiting bytes, no later cell's scripts are read ahead.
+#[test]
+fn scripts_read_ahead_behind_a_script_the_machine_knew_never_stop_later_read_ahead() {
+    use crate::assets::script_files::{SCRIPT_REACH, ScriptPrefetch};
+    use crate::papyrus::test_pex::func;
+    let files = base_types()
+        .add(
+            script("Known")
+                .parent("ObjectReference")
+                .function(func("F").local("x", "Big")),
+        )
+        .add(
+            script("Child")
+                .parent("ObjectReference")
+                .function(func("F").local("x", "Known")),
+        )
+        .add(lifecycle())
+        .source();
+    let big = vec![0_u8; 17 * 1024 * 1024];
+    let source = move |name: &str| {
+        if name.eq_ignore_ascii_case("Big") {
+            Some(big.clone())
+        } else {
+            files(name)
+        }
+    };
+    let prefetch = Arc::new(ScriptPrefetch::new(source));
+    let mut link = started(ScriptLink::new(
+        Arc::clone(&prefetch),
+        Box::new(ScriptedRandom::silent()),
+        enables(),
+        Duration::from_millis(1),
+    ));
+    link.vm.as_mut().unwrap().preload("Known").unwrap();
+    prefetch.read_ahead(["Child"], SCRIPT_REACH);
+    load(&mut link, &cell(&["C"], &[("C", "Child")]));
+    while link.queued() > 0 {
+        run(&mut link);
+    }
+    let before = prefetch.reads_on_demand();
+
+    prefetch.read_ahead(["Lifecycle"], SCRIPT_REACH);
+    load(&mut link, &cell(&["L"], &[("L", "Lifecycle")]));
+    while link.queued() > 0 {
+        run(&mut link);
+    }
+
+    assert_eq!(
+        prefetch.reads_on_demand(),
+        before,
+        "Lifecycle was read on the frame thread"
+    );
+}
+
+/// What the script data thread reads at start-up is all the machine reads when it starts.
+#[test]
+fn the_reference_base_types_read_ahead_at_start_up_leave_the_machine_start_nothing_to_read() {
+    use crate::assets::script_files::{QUEST_SCRIPTS, REFERENCE_SCRIPTS, ScriptPrefetch};
+    let prefetch = Arc::new(ScriptPrefetch::new(base_types().source()));
+    prefetch.read_ahead(REFERENCE_SCRIPTS.into_iter().chain(QUEST_SCRIPTS), 0);
+
+    let _link = started(ScriptLink::new(
+        Arc::clone(&prefetch),
+        Box::new(ScriptedRandom::silent()),
+        enables(),
+        Duration::from_millis(1),
+    ));
+
+    assert_eq!(prefetch.reads_on_demand(), 0);
+}
+
+// Attack tests of fix round 3 (review of 0d7f156..0aecc4d).
+
+/// A step of the split-load property test: a cell worker reads the enable state (`Read`) and the
+/// cell is drawn later with what it read (`Promote`), scripts and the player acting in between.
+#[derive(Debug, Clone, Copy)]
+enum SplitStep {
+    Read,
+    Promote,
+    Unload,
+    SetEnabled(bool),
+    Take,
+    Run,
+}
+
+fn split_step_strategy() -> impl proptest::strategy::Strategy<Value = SplitStep> {
+    use proptest::prelude::*;
+    prop_oneof![
+        Just(SplitStep::Read),
+        Just(SplitStep::Promote),
+        Just(SplitStep::Unload),
+        any::<bool>().prop_map(SplitStep::SetEnabled),
+        Just(SplitStep::Take),
+        Just(SplitStep::Run),
+    ]
+}
+
+proptest::proptest! {
+    /// The load split as the streamer runs it: the worker reads the enable state, then the cell
+    /// is drawn from that read, or dropped unseen when it unloads first. Whatever scripts enable
+    /// or disable around both, and whether the player takes the reference: `OnLoad` and
+    /// `OnUnload` alternate starting with `OnLoad`, and `Is3DLoaded` is true exactly while the
+    /// engine has the reference's 3D in the world.
+    #[test]
+    fn onload_and_onunload_pair_whatever_happens_between_the_worker_read_and_the_draw(
+        initially_enabled in proptest::bool::ANY,
+        steps in proptest::collection::vec(split_step_strategy(), 1..30),
+    ) {
+        use crate::papyrus::HostView;
+        let mut link = link_with(base_types().add(lifecycle()));
+        let placements = vec![placement("R", initially_enabled)];
+        let scripts = HashMap::from([("R".to_owned(), vec![attached("Lifecycle")])]);
+        let mut engine = EngineRef::default();
+        let mut read: Option<Arc<HashMap<String, bool>>> = None;
+        let mut drawn_cell: Option<Arc<CellScripts>> = None;
+        let mut heard = Vec::new();
+        for step in steps.iter().copied().chain([SplitStep::Unload, SplitStep::Run]) {
+            match step {
+                SplitStep::Read if drawn_cell.is_none() && read.is_none() => {
+                    read = Some(link.world.enable_snapshot());
+                }
+                SplitStep::Promote => {
+                    if let Some(enable_state) = read.take() {
+                        let cell = Arc::new(CellScripts {
+                            placements: placements.clone(),
+                            scripts: scripts.clone(),
+                            linked: HashMap::new(),
+                            enable_state,
+                            triggers: Vec::new(),
+                        });
+                        engine = EngineRef {
+                            cell_drawn: true,
+                            built: cell.built(&cell.placements[0]),
+                            hidden: false,
+                        };
+                        let stale = link.apply_cell_events(vec![ScriptCellEvent::Loaded(Arc::clone(&cell))]);
+                        let hides = stale.into_iter().map(EngineAction::Hide).collect();
+                        engine_applies(&mut link, &mut engine, hides);
+                        drawn_cell = Some(cell);
+                    }
+                }
+                SplitStep::Unload => {
+                    read = None;
+                    if let Some(cell) = drawn_cell.take() {
+                        engine.cell_drawn = false;
+                        link.apply_cell_events(vec![ScriptCellEvent::Unloaded(cell)]);
+                    }
+                }
+                SplitStep::SetEnabled(enabled) => {
+                    let actions = link.apply(vec![crate::papyrus::ScriptEffect::SetEnabled {
+                        target: super::identity("R"),
+                        enabled,
+                    }]);
+                    engine_applies(&mut link, &mut engine, actions);
+                }
+                SplitStep::Take if engine.cell_drawn && engine.built && !engine.hidden => {
+                    engine.built = false;
+                    link.taken("R", &player_form().identity);
+                }
+                SplitStep::Run => heard.extend(run(&mut link)),
+                SplitStep::Read | SplitStep::Take => {}
+            }
+            let engine_has_3d = engine.cell_drawn && engine.built && !engine.hidden;
+            proptest::prop_assert_eq!(
+                link.world.is_3d_loaded(&super::identity("R")),
+                engine_has_3d,
+                "after {:?} in {:?}", step, steps
+            );
+        }
+        let lifecycle = only_lifecycle(&heard);
+        let alternates = lifecycle
+            .iter()
+            .enumerate()
+            .all(|(index, event)| *event == message(if index % 2 == 0 { "OnLoad" } else { "OnUnload" }));
+        proptest::prop_assert!(alternates && lifecycle.len().is_multiple_of(2), "{:?} from {:?}", lifecycle, steps);
+    }
+}
+
+/// The work queued ahead of the first attach: preloads by name, then `ATTACH`.
+fn queued_until_the_attach(link: &Linked) -> Vec<String> {
+    let mut queued = Vec::new();
+    for work in &link.link.queue {
+        match work {
+            super::Work::Preload(name) => queued.push(name.clone()),
+            super::Work::Attach { .. } => {
+                queued.push("ATTACH".to_owned());
+                break;
+            }
+            super::Work::Post { .. }
+            | super::Work::AnimationEvent { .. }
+            | super::Work::Call { .. }
+            | super::Work::Reset { .. } => {}
+        }
+    }
+    queued
+}
+
+/// `Chained` names `Second` in its code, `Second` names `Third`, and so on; another cell read
+/// the chain ahead further than an attach of `Chained` reaches.
+#[test]
+fn an_attach_preloads_the_scripts_its_code_reaches_before_it_runs_and_no_further_than_its_reach() {
+    use crate::assets::script_files::{SCRIPT_REACH, ScriptPrefetch};
+    use crate::papyrus::test_pex::func;
+    let reaching = |name: &str, reached: &str| {
+        script(name)
+            .parent("ObjectReference")
+            .function(func("F").local("x", reached))
+    };
+    let prefetch = Arc::new(ScriptPrefetch::new(
+        base_types()
+            .add(reaching("Chained", "Second"))
+            .add(reaching("Second", "Third"))
+            .add(reaching("Third", "Fourth"))
+            .add(reaching("Fourth", "Fifth"))
+            .add(script("Fifth").parent("ObjectReference"))
+            .source(),
+    ));
+    let mut link = started(ScriptLink::new(
+        Arc::clone(&prefetch),
+        Box::new(ScriptedRandom::silent()),
+        enables(),
+        Duration::from_millis(1),
+    ));
+    prefetch.read_ahead(["Chained"], SCRIPT_REACH + 2);
+    load(&mut link, &cell(&["R"], &[("R", "Chained")]));
+
+    link.tick_with_budget(0.0, &mut InstructionBudget::new(0));
+
+    assert_eq!(
+        queued_until_the_attach(&link),
+        ["Third", "Second", "Chained", "ATTACH"]
+    );
+}
+
+/// `Chained` names `Alpha` and `Beta`; `Alpha` names `Beta`; `Beta` names `Leaf`. `Leaf` is two
+/// steps from `Chained` through `Beta`, within the reach, however `Beta` was met first.
+#[test]
+fn an_attach_preloads_a_script_within_reach_by_a_short_path_although_a_long_one_met_its_carrier_first()
+ {
+    use crate::assets::script_files::{SCRIPT_REACH, ScriptPrefetch};
+    use crate::papyrus::test_pex::func;
+    let prefetch = Arc::new(ScriptPrefetch::new(
+        base_types()
+            .add(
+                script("Chained")
+                    .parent("ObjectReference")
+                    .function(func("F").local("x", "Alpha").local("y", "Beta")),
+            )
+            .add(
+                script("Alpha")
+                    .parent("ObjectReference")
+                    .function(func("F").local("x", "Beta")),
+            )
+            .add(
+                script("Beta")
+                    .parent("ObjectReference")
+                    .function(func("F").local("x", "Leaf")),
+            )
+            .add(script("Leaf").parent("ObjectReference"))
+            .source(),
+    ));
+    let mut link = started(ScriptLink::new(
+        Arc::clone(&prefetch),
+        Box::new(ScriptedRandom::silent()),
+        enables(),
+        Duration::from_millis(1),
+    ));
+    prefetch.read_ahead(["Chained"], SCRIPT_REACH);
+    load(&mut link, &cell(&["R"], &[("R", "Chained")]));
+
+    link.tick_with_budget(0.0, &mut InstructionBudget::new(0));
+
+    let queued = queued_until_the_attach(&link);
+    assert!(queued.contains(&"Leaf".to_owned()), "{queued:?}");
+}
+
+/// Reports its trigger events and keeps the reference that set off the last enter.
+fn tripwire() -> ObjectBuilder {
+    script("Tripwire")
+        .parent("ObjectReference")
+        .variable("::who", "ObjectReference", none())
+        .function(notify(
+            func("OnTriggerEnter")
+                .param("akActionRef", "ObjectReference")
+                .op(Opcode::Assign, [id("::who"), id("akActionRef")]),
+            "OnTriggerEnter",
+        ))
+        .function(notify(
+            func("OnTriggerLeave").param("akActionRef", "ObjectReference"),
+            "OnTriggerLeave",
+        ))
+}
+
+/// Scripted reference `T` with a cube trigger of half-extent 10 at the origin, and `PLAIN`, a
+/// scripted reference without a volume.
+fn trigger_cell() -> Arc<CellScripts> {
+    use crate::rendering::trigger_volumes::{TriggerVolume, VolumeSource};
+    use rapier3d::prelude::{Pose, SharedShape};
+    let scripted = cell(&["T", "PLAIN"], &[("T", "Tripwire"), ("PLAIN", "Tripwire")]);
+    Arc::new(CellScripts {
+        placements: scripted.placements.clone(),
+        scripts: scripted.scripts.clone(),
+        triggers: vec![TriggerVolume::new(
+            "T".to_owned(),
+            VolumeSource::Primitive,
+            Pose::IDENTITY,
+            SharedShape::cuboid(10.0, 10.0, 10.0),
+        )],
+        ..CellScripts::default()
+    })
+}
+
+fn player_at(x: f32) -> crate::rendering::trigger_volumes::PlayerCapsule {
+    crate::rendering::trigger_volumes::PlayerCapsule::new(&crate::sim::PlayerCapsuleSpec {
+        center: glam::Vec3::new(x, 0.0, 0.0),
+        half_cylinder: 3.8,
+        radius: 2.5,
+    })
+}
+
+const INSIDE: f32 = 0.0;
+const OUTSIDE: f32 = 50.0;
+
+fn trigger_link() -> Linked {
+    let mut link = link_with(base_types().add(tripwire()));
+    load(&mut link, &trigger_cell());
+    run(&mut link);
+    link
+}
+
+#[test]
+fn the_player_walking_through_a_trigger_sends_one_enter_with_the_player_then_one_leave() {
+    use crate::papyrus::{ScriptVariable, VariableValue};
+    let mut link = trigger_link();
+
+    link.detect_triggers(&player_at(OUTSIDE));
+    let before = run(&mut link);
+    link.detect_triggers(&player_at(INSIDE));
+    let entering = run(&mut link);
+    link.detect_triggers(&player_at(1.0));
+    let standing = run(&mut link);
+    link.detect_triggers(&player_at(OUTSIDE));
+    let leaving = run(&mut link);
+
+    assert_eq!(before, []);
+    assert_eq!(entering, [message("OnTriggerEnter")]);
+    assert_eq!(standing, []);
+    assert_eq!(leaving, [message("OnTriggerLeave")]);
+    let who = link.vm.as_mut().unwrap().script_variable(
+        &super::identity("T"),
+        Some(&[]),
+        "Tripwire",
+        "::who",
+    );
+    assert_eq!(
+        who,
+        ScriptVariable::Value(VariableValue::Form(super::PLAYER_REF.to_owned()))
+    );
+}
+
+#[test]
+fn a_cell_unloading_with_the_player_inside_a_trigger_sends_its_leave() {
+    let mut link = link_with(base_types().add(tripwire()).add(lifecycle()));
+    let cell = trigger_cell();
+    load(&mut link, &cell);
+    run(&mut link);
+    link.detect_triggers(&player_at(INSIDE));
+    run(&mut link);
+
+    link.apply_cell_events(vec![ScriptCellEvent::Unloaded(Arc::clone(&cell))]);
+    let unloaded = run(&mut link);
+    link.detect_triggers(&player_at(INSIDE));
+    let after = run(&mut link);
+
+    assert_eq!(unloaded, [message("OnTriggerLeave")]);
+    assert_eq!(after, []);
+}
+
+#[test]
+fn a_teardown_of_every_cell_with_the_player_inside_a_trigger_sends_its_leave() {
+    let mut link = trigger_link();
+    link.detect_triggers(&player_at(INSIDE));
+    run(&mut link);
+
+    link.apply_cell_events(vec![ScriptCellEvent::Cleared]);
+
+    assert_eq!(run(&mut link), [message("OnTriggerLeave")]);
+}
+
+#[test]
+fn a_disabled_trigger_is_not_set_off() {
+    let mut link = trigger_link();
+    link.world.set_enabled("T", false);
+
+    link.detect_triggers(&player_at(INSIDE));
+
+    assert_eq!(run(&mut link), []);
+}
+
+/// The cell unload says a trigger leaving the world with the player inside is left (ASSUMED: its
+/// 3D is gone); a trigger disabled with the player inside leaves the world the same way, so
+/// enabling it again enters it after a leave, not a second time in a row.
+#[test]
+fn a_trigger_disabled_with_the_player_inside_and_enabled_again_alternates_enter_and_leave() {
+    let mut link = trigger_link();
+    let mut events = Vec::new();
+
+    link.detect_triggers(&player_at(INSIDE));
+    events.extend(run(&mut link));
+    link.world.set_enabled("T", false);
+    link.detect_triggers(&player_at(INSIDE));
+    events.extend(run(&mut link));
+    link.world.set_enabled("T", true);
+    link.detect_triggers(&player_at(INSIDE));
+    events.extend(run(&mut link));
+
+    assert_eq!(
+        events,
+        [
+            message("OnTriggerEnter"),
+            message("OnTriggerLeave"),
+            message("OnTriggerEnter")
+        ]
+    );
+}
+
+/// Every crossing is queued work: a frame without budget runs none and drops none.
+#[test]
+fn trigger_events_wait_in_the_queue_when_the_frame_has_no_budget() {
+    let mut link = trigger_link();
+    link.detect_triggers(&player_at(INSIDE));
+
+    let starved = link.tick_with_budget(0.0, &mut InstructionBudget::new(0));
+    let next = run(&mut link);
+
+    assert_eq!(starved, []);
+    assert_eq!(next, [message("OnTriggerEnter")]);
+}
+
+#[test]
+fn with_scripts_off_no_trigger_is_followed() {
+    let mut link = ScriptLink::off(EnableOverlay::default());
+    link.apply_cell_events(vec![ScriptCellEvent::Loaded(trigger_cell())]);
+
+    link.detect_triggers(&player_at(INSIDE));
+
+    assert_eq!(link.trigger_volume_count(), 0);
+    assert_eq!(link.queued(), 0);
+}
+
+/// The real script data of the full-detail cells, read as the cell worker reads them, with the
+/// asset root.
+struct InstalledCells {
+    db: crate::assets::db::DbClient,
+    data: crate::rendering::world_streamer::ScriptData,
+}
+
+impl InstalledCells {
+    fn open() -> Self {
+        use crate::assets::db::test_support::installed_database;
+        use crate::assets::{AssetRootEnv, resolve_asset_root};
+        use crate::rendering::world_streamer::ScriptData;
+        let root = resolve_asset_root(
+            &AssetRootEnv::from_process(),
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")),
+        )
+        .expect("set OPENFO4_INSTALL_DIR to a converted installation");
+        let db = installed_database();
+        let data = ScriptData::new(&db, &root);
+        data.load_enable_index(&db);
+        Self { db, data }
+    }
+
+    fn cell<'a>(
+        &self,
+        placed: impl Iterator<Item = &'a crate::assets::db::placed_objects::PlacedObject>,
+    ) -> Arc<CellScripts> {
+        self.data
+            .cell(&self.db, placed)
+            .expect("the install has the script tables")
+    }
+
+    fn interior(&self, cell_form_key: &str) -> Arc<CellScripts> {
+        let placed = self.db.get_placed_objects(cell_form_key).unwrap();
+        self.cell(placed.iter())
+    }
+
+    /// A link as the engine builds it: it attaches the persistent references once
+    /// `ScriptData::load_persistent` read them.
+    fn link(&self) -> Linked {
+        started(
+            ScriptLink::new(
+                Arc::clone(&self.data.prefetch),
+                Box::new(crate::random::SplitMix64::new(1)),
+                (
+                    EnableOverlay::default(),
+                    Arc::clone(&self.data.enable_index),
+                ),
+                Duration::from_micros(1200),
+            )
+            .with_persistent_scripts(Arc::clone(&self.data.persistent)),
+        )
+    }
+}
+
+/// How many scripted references of `cell` got a volume, from which source.
+fn print_volumes(name: &str, cell: &CellScripts) {
+    use crate::rendering::trigger_volumes::VolumeSource;
+    use std::collections::HashSet;
+    let refs_from = |source: VolumeSource| {
+        cell.triggers
+            .iter()
+            .filter(|volume| volume.source == source)
+            .map(|volume| volume.key.as_str())
+            .collect::<HashSet<_>>()
+    };
+    let primitive = refs_from(VolumeSource::Primitive);
+    let sidecar = refs_from(VolumeSource::Sidecar);
+    println!(
+        "{name}: {} scripted references, {} with a volume ({} from a primitive, {} from a model trigger shape), {} volumes",
+        cell.scripts.len(),
+        primitive.union(&sidecar).count(),
+        primitive.len(),
+        sidecar.len(),
+        cell.triggers.len()
+    );
+}
+
+/// Frames with the player capsule (soles at each point of `path`, engine space) tested against
+/// the drawn volumes, then the frame's script work within the 1.2 ms budget. Returns the slowest
+/// frame, the mean and longest detection, and the engine actions of every frame.
+fn walk(link: &mut Linked, path: &[glam::Vec3]) -> Walked {
+    use crate::rendering::trigger_volumes::PlayerCapsule;
+    let mut slowest = Duration::ZERO;
+    let mut detecting = Duration::ZERO;
+    let mut longest_detection = Duration::ZERO;
+    let mut actions = Vec::new();
+    for feet in path {
+        let player = PlayerCapsule::new(&crate::sim::PlayerCapsuleSpec {
+            center: *feet + glam::Vec3::Y * crate::sim::CENTER_ABOVE_FEET,
+            half_cylinder: 3.8,
+            radius: 2.5,
+        });
+        let frame = std::time::Instant::now();
+        link.detect_triggers(&player);
+        let detection = frame.elapsed();
+        actions.extend(link.tick_from(0.016, frame));
+        slowest = slowest.max(frame.elapsed());
+        detecting += detection;
+        longest_detection = longest_detection.max(detection);
+    }
+    let frames = u32::try_from(path.len().max(1)).unwrap();
+    Walked {
+        slowest,
+        mean_detection: detecting / frames,
+        longest_detection,
+        actions,
+    }
+}
+
+struct Walked {
+    slowest: Duration,
+    mean_detection: Duration,
+    longest_detection: Duration,
+    actions: Vec<EngineAction>,
+}
+
+/// Runs every queued attach and its events, outside any measured frame; returns their actions.
+fn run_until_idle(link: &mut Linked) -> Vec<EngineAction> {
+    let mut actions = Vec::new();
+    for _ in 0..2_000 {
+        if link.queued() == 0 {
+            break;
+        }
+        actions.extend(link.tick_with_budget(0.016, &mut InstructionBudget::new(1_000_000)));
+    }
+    actions.extend(link.tick_with_budget(0.016, &mut InstructionBudget::new(1_000_000)));
+    actions
+}
+
+const BACK_STREET_APPAREL: &str = "04E4D6:Fallout4.esm";
+const TRIPWIRE: &str = "21A157:Fallout4.esm";
+
+/// The tripwire `21A157` in `BackStreetApparel01`: the player walks across its wire (x 792 to
+/// 928 at y 639, z 2 to 8 game units) and its scripts hear `OnTriggerEnter`. What its `Active`
+/// state's handler does on the way out of that state shows in the engine: it plays the trip
+/// animation and destroys the trap. The state itself has no host reader; with
+/// `openfo4::papyrus=debug` the log shows `event OnTriggerEnter -> 21A157:Fallout4.esm`. Prints the
+/// volumes of that cell and of the start cell, and the cost. Run with
+/// `OPENFO4_INSTALL_DIR=<install> cargo test --lib real_install_the_player -- --ignored
+/// --nocapture`.
+#[test]
+#[ignore = "needs a converted installation with assets/scripts (OPENFO4_INSTALL_DIR)"]
+fn real_install_the_player_walking_across_the_tripwire_sets_it_off() {
+    use crate::bethesda_space::position_to_engine;
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter("openfo4::papyrus=info")
+        .with_test_writer()
+        .try_init();
+    let installed = InstalledCells::open();
+    print_volumes(VAULT_111_CRYO, &installed.interior(VAULT_111_CRYO));
+    let cell = installed.interior(BACK_STREET_APPAREL);
+    print_volumes(BACK_STREET_APPAREL, &cell);
+    assert!(
+        cell.triggers.iter().any(|volume| volume.key == TRIPWIRE),
+        "the tripwire has a volume"
+    );
+    let mut link = installed.link();
+    load(&mut link, &cell);
+    let mut actions = run_until_idle(&mut link);
+    let destroyed_before = link.world.is_destroyed(TRIPWIRE);
+
+    let path: Vec<glam::Vec3> = (0..=70)
+        .map(|step| position_to_engine(860.0, 500.0 + 4.0 * step as f32, 0.0))
+        .collect();
+    let walked = walk(&mut link, &path);
+    actions.extend(walked.actions.iter().cloned());
+    actions.extend(run_until_idle(&mut link));
+
+    println!(
+        "{} frames across the wire: slowest frame {:?}, detection {:?} per frame (longest {:?}) over {} volumes",
+        path.len(),
+        walked.slowest,
+        walked.mean_detection,
+        walked.longest_detection,
+        link.trigger_volume_count()
+    );
+    let tripped = EngineAction::PlayAnimation {
+        reference: TRIPWIRE.to_owned(),
+        clip: "Trip".to_owned(),
+    };
+    assert!(!destroyed_before);
+    assert!(actions.contains(&tripped), "{actions:?}");
+    assert!(link.world.is_destroyed(TRIPWIRE));
+}
+
+/// The 5 x 5 exterior cells with the most scripted trigger volumes of the install (centred on
+/// Commonwealth (5, -3), by a count over the database): the player walks from volume to volume,
+/// entering and leaving one each few frames. Prints the cost.
+#[test]
+#[ignore = "wall-clock measurement, run by hand; needs a converted installation with assets/scripts (OPENFO4_INSTALL_DIR)"]
+fn real_install_trigger_detection_cost_in_the_busiest_exterior_grid() {
+    const COMMONWEALTH: &str = "00003C:Fallout4.esm";
+    const CENTRE: (i32, i32) = (5, -3);
+    let installed = InstalledCells::open();
+    let persistent = installed
+        .db
+        .get_worldspace_persistent_objects(COMMONWEALTH)
+        .unwrap();
+    let mut link = installed.link();
+    let mut scripted = 0;
+    let mut feet_at_centres: Vec<glam::Vec3> = Vec::new();
+    for gx in CENTRE.0 - 2..=CENTRE.0 + 2 {
+        for gy in CENTRE.1 - 2..=CENTRE.1 + 2 {
+            let Some(cell_key) = installed
+                .db
+                .get_cell(gx, gy, COMMONWEALTH)
+                .unwrap()
+                .form_key
+            else {
+                continue;
+            };
+            let placed = installed.db.get_placed_objects(&cell_key).unwrap();
+            let here = persistent.iter().filter(|obj| {
+                crate::sim::world_to_grid(crate::bethesda_space::position_to_engine(
+                    obj.position_x as f32,
+                    obj.position_y as f32,
+                    obj.position_z as f32,
+                )) == (gx, gy)
+            });
+            let cell = installed.cell(placed.iter().chain(here));
+            scripted += cell.scripts.len();
+            feet_at_centres.extend(cell.triggers.iter().map(|volume| {
+                let (mins, maxs) = volume.bounds();
+                (mins + maxs) / 2.0 - glam::Vec3::Y * crate::sim::CENTER_ABOVE_FEET
+            }));
+            load(&mut link, &cell);
+        }
+    }
+    run_until_idle(&mut link);
+    let path: Vec<glam::Vec3> = feet_at_centres
+        .iter()
+        .flat_map(|feet| [*feet, *feet, *feet + glam::Vec3::Y * 1_000.0])
+        .collect();
+
+    let walked = walk(&mut link, &path);
+
+    println!(
+        "Commonwealth 5 x 5 around {CENTRE:?}: {scripted} scripted references, {} volumes; {} frames: slowest frame {:?}, detection {:?} per frame (longest {:?})",
+        link.trigger_volume_count(),
+        path.len(),
+        walked.slowest,
+        walked.mean_detection,
+        walked.longest_detection
+    );
+    assert!(link.trigger_volume_count() > 0);
+}
+
+// Persistent references: attached at session start, before their cell is ever drawn.
+
+/// The persistent references with scripts as their background read gives them: `scripts` names
+/// the scripts each one carries.
+fn persistent(scripts: &[(&str, &[&str])]) -> Arc<CellScripts> {
+    Arc::new(CellScripts {
+        placements: scripts
+            .iter()
+            .map(|(key, _)| placement(key, true))
+            .collect(),
+        scripts: scripts
+            .iter()
+            .map(|(key, names)| {
+                (
+                    (*key).to_owned(),
+                    names.iter().map(|name| attached(name)).collect(),
+                )
+            })
+            .collect(),
+        ..CellScripts::default()
+    })
+}
+
+/// A link whose persistent references were read before its first frame.
+fn persistent_link(scripts: Scripts, persistent: Arc<CellScripts>) -> Linked {
+    started(
+        ScriptLink::new(
+            scripts.source(),
+            Box::new(ScriptedRandom::silent()),
+            enables(),
+            Duration::from_millis(1),
+        )
+        .with_persistent_scripts(Arc::new(OnceLock::from(persistent))),
+    )
+}
+
+/// A frame without budget steps: the link takes the persistent references and queues their
+/// attaches, and none reaches the machine.
+fn queue_the_persistent_attaches(link: &mut Linked) {
+    link.tick_with_budget(0.0, &mut StepLimit { steps: 0 });
+}
+
+#[test]
+fn a_persistent_reference_runs_oninit_at_session_start_without_its_cell() {
+    let mut link = persistent_link(
+        base_types().add(lifecycle()),
+        persistent(&[("P", &["Lifecycle"])]),
+    );
+
+    assert_eq!(run(&mut link), [message("OnInit")]);
+    assert!(!link.is_resident("P"));
+    assert_eq!(link.stats().unwrap().instances, 1);
+}
+
+#[test]
+fn a_persistent_reference_whose_cell_loads_later_hears_oncellattach_and_onload_without_a_second_oninit()
+ {
+    let mut link = persistent_link(
+        base_types().add(lifecycle()),
+        persistent(&[("P", &["Lifecycle"])]),
+    );
+    run(&mut link);
+
+    load(&mut link, &cell(&["P"], &[("P", "Lifecycle")]));
+
+    assert_eq!(run(&mut link), [message("OnCellAttach"), message("OnLoad")]);
+    assert_eq!(link.stats().unwrap().instances, 1);
+}
+
+/// The script `Tagged<tag>`: reports `OnInit`, `OnCellAttach`, `OnLoad`, `OnActivate` and
+/// `OnTriggerEnter` as `<tag> <event>`, so the order across references shows. A reference's
+/// events wait for its `OnInit` to return, so `OnInit` of other references may come between.
+fn tagged(tag: &str) -> ObjectBuilder {
+    tagged_without_oninit(tag).function(notify(func("OnInit"), &format!("{tag} OnInit")))
+}
+
+/// [`tagged`] without `OnInit`: its events run as soon as they reach the machine.
+fn tagged_without_oninit(tag: &str) -> ObjectBuilder {
+    let mut builder = script(&format!("Tagged{tag}")).parent("ObjectReference");
+    for event in ["OnCellAttach", "OnLoad"] {
+        builder = builder.function(notify(func(event), &format!("{tag} {event}")));
+    }
+    for event in ["OnActivate", "OnTriggerEnter"] {
+        builder = builder.function(notify(
+            func(event).param("akActionRef", "ObjectReference"),
+            &format!("{tag} {event}"),
+        ));
+    }
+    builder
+}
+
+fn said(tag: &str, event: &str) -> EngineAction {
+    message(&format!("{tag} {event}"))
+}
+
+/// The events `tag` reported among `actions`, in order.
+fn heard_by<'a>(actions: &'a [EngineAction], tag: &str) -> Vec<&'a str> {
+    let prefix = format!("{tag} ");
+    actions
+        .iter()
+        .filter_map(|action| match action {
+            EngineAction::Message(text) => text.strip_prefix(&prefix),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Every tag's script, and the references named by the tags, each carrying its own.
+fn tagged_scripts(tags: &[&str]) -> (Scripts, Arc<CellScripts>) {
+    let scripts = tags
+        .iter()
+        .fold(base_types(), |scripts, tag| scripts.add(tagged(tag)));
+    let references = Arc::new(CellScripts {
+        placements: tags.iter().map(|tag| placement(tag, true)).collect(),
+        scripts: tags
+            .iter()
+            .map(|tag| ((*tag).to_owned(), vec![attached(&format!("Tagged{tag}"))]))
+            .collect(),
+        ..CellScripts::default()
+    });
+    (scripts, references)
+}
+
+/// Persistent references named by `tags` whose attaches wait, and a link that runs each script.
+fn waiting_persistent(scripts: &[&str], persistent: &[&str]) -> Linked {
+    let (scripts, _) = tagged_scripts(scripts);
+    let (_, references) = tagged_scripts(persistent);
+    let mut link = persistent_link(scripts, references);
+    queue_the_persistent_attaches(&mut link);
+    link
+}
+
+/// Frames that each hand the machine one piece of queued work and then run its scripts to the
+/// end (the machine's run takes budget steps too, so a one-step frame alone would run nothing),
+/// until no work waits; their actions in order.
+fn step_by_step(linked: &mut Linked) -> Vec<EngineAction> {
+    let mut actions = Vec::new();
+    for _ in 0..1_000 {
+        if linked.queued() == 0 {
+            break;
+        }
+        actions.extend(linked.tick_with_budget(0.0, &mut StepLimit { steps: 1 }));
+        let Linked { link, vm, .. } = linked;
+        let effects = vm.as_mut().unwrap().run_with_budget(
+            0.0,
+            &mut InstructionBudget::new(100_000),
+            &link.world,
+        );
+        actions.extend(link.apply(effects));
+    }
+    actions
+}
+
+/// `P2`'s cell loads while both attaches still wait: `P2` attaches first and hears its `OnInit`
+/// before its `OnLoad`; `P1` follows.
+#[test]
+fn a_cell_loading_while_its_persistent_reference_waits_to_attach_runs_its_oninit_first() {
+    let mut link = waiting_persistent(&["P1", "P2"], &["P1", "P2"]);
+
+    load(&mut link, &tagged_scripts(&["P2"]).1);
+
+    let heard = step_by_step(&mut link);
+    assert_eq!(heard.first(), Some(&said("P2", "OnInit")));
+    assert_eq!(heard_by(&heard, "P2"), ["OnInit", "OnCellAttach", "OnLoad"]);
+    assert_eq!(heard_by(&heard, "P1"), ["OnInit"]);
+    assert_eq!(link.stats().unwrap().instances, 2);
+}
+
+/// The persistent attaches are queued before the arrival cell loads; `A` has no `OnInit`, so its
+/// events show the moment they reach the machine.
+#[test]
+fn a_drawn_cell_s_work_runs_before_the_persistent_attaches_waiting_at_session_start() {
+    let (scripts, persistent) = tagged_scripts(&["P1", "P2"]);
+    let mut link = persistent_link(scripts.add(tagged_without_oninit("A")), persistent);
+    queue_the_persistent_attaches(&mut link);
+
+    load(&mut link, &cell(&["A"], &[("A", "TaggedA")]));
+
+    assert_eq!(
+        step_by_step(&mut link),
+        [
+            said("A", "OnCellAttach"),
+            said("A", "OnLoad"),
+            said("P1", "OnInit"),
+            said("P2", "OnInit"),
+        ]
+    );
+}
+
+#[test]
+fn getlinkedref_of_a_persistent_reference_whose_cell_was_never_drawn_finds_its_link() {
+    use crate::papyrus::{ScriptVariable, VariableValue};
+    let linker = script("Linker")
+        .parent("ObjectReference")
+        .variable("::linked", "ObjectReference", none())
+        .function(func("OnInit").method("GetLinkedRef", id("self"), "::linked", vec![none()]));
+    let read = persistent(&[("P", &["Linker"])]);
+    let with_link = Arc::new(CellScripts {
+        placements: read.placements.clone(),
+        scripts: read.scripts.clone(),
+        linked: HashMap::from([("P".to_owned(), link("T"))]),
+        ..CellScripts::default()
+    });
+    let mut link = persistent_link(base_types().add(linker), with_link);
+
+    run(&mut link);
+
+    let linked = link.vm.as_mut().unwrap().script_variable(
+        &super::identity("P"),
+        Some(&[]),
+        "Linker",
+        "::linked",
+    );
+    assert_eq!(
+        linked,
+        ScriptVariable::Value(VariableValue::Form("T".to_owned()))
+    );
+    assert_eq!(link.stats().unwrap().errors, 0);
+}
+
+#[test]
+fn activating_a_persistent_reference_still_waiting_to_attach_runs_its_oninit_first() {
+    let mut link = waiting_persistent(&["P1", "P2"], &["P1", "P2"]);
+
+    let outcome = link.activate("P2", Some(&player_form().identity));
+
+    assert_eq!(outcome, Activation::Default);
+    let heard = step_by_step(&mut link);
+    assert_eq!(heard.first(), Some(&said("P2", "OnInit")));
+    assert_eq!(heard_by(&heard, "P2"), ["OnInit", "OnActivate"]);
+    assert_eq!(heard_by(&heard, "P1"), ["OnInit"]);
+}
+
+/// `T` is persistent; its trigger cell loads and the player stands in the volume before its
+/// attach reached the machine.
+#[test]
+fn a_trigger_crossing_of_a_persistent_reference_still_waiting_to_attach_comes_after_its_oninit() {
+    let mut link = waiting_persistent(&["T", "P"], &["T", "P"]);
+    let drawn = tagged_scripts(&["T"]).1;
+    load(
+        &mut link,
+        &Arc::new(CellScripts {
+            placements: drawn.placements.clone(),
+            scripts: drawn.scripts.clone(),
+            triggers: trigger_cell().triggers.clone(),
+            ..CellScripts::default()
+        }),
+    );
+
+    link.detect_triggers(&player_at(INSIDE));
+
+    let heard = step_by_step(&mut link);
+    assert_eq!(heard.first(), Some(&said("T", "OnInit")));
+    assert_eq!(
+        heard_by(&heard, "T"),
+        ["OnInit", "OnCellAttach", "OnLoad", "OnTriggerEnter"]
+    );
+    assert_eq!(heard_by(&heard, "P"), ["OnInit"]);
+}
+
+/// The start-up queue shares the frame budget with the machine's run: a drawn cell's events
+/// reach the machine first, and must run in that frame, not once the start-up queue is empty. The
+/// frame has 8 steps; the cell's three and five attaches use them all, and the run gets none.
+#[test]
+fn a_drawn_cell_s_events_run_in_their_frame_while_start_up_attaches_still_wait() {
+    let (scripts, persistent) = tagged_scripts(&["P1", "P2", "P3", "P4", "P5", "P6"]);
+    let mut link = persistent_link(scripts.add(tagged_without_oninit("A")), persistent);
+    queue_the_persistent_attaches(&mut link);
+    load(&mut link, &cell(&["A"], &[("A", "TaggedA")]));
+
+    let frame = link.tick_with_budget(0.0, &mut StepLimit { steps: 8 });
+
+    assert_eq!(heard_by(&frame, "A"), ["OnCellAttach", "OnLoad"]);
+}
+
+/// More persistent references than one hand-over slice: the last tags are not handed to the
+/// start-up queue by the first frame.
+fn beyond_the_first_slice() -> (Vec<String>, String) {
+    let tags: Vec<String> = (0..super::HandOver::SLICE + 44)
+        .map(|index| format!("F{index}"))
+        .collect();
+    let last = tags.last().unwrap().clone();
+    (tags, last)
+}
+
+#[test]
+fn activating_a_persistent_reference_not_yet_handed_over_still_reaches_its_scripts() {
+    let (tags, last) = beyond_the_first_slice();
+    let tags: Vec<&str> = tags.iter().map(String::as_str).collect();
+    let mut link = waiting_persistent(&tags, &tags);
+
+    link.activate(&last, Some(&player_form().identity));
+
+    let heard = step_by_step(&mut link);
+    assert_eq!(heard_by(&heard, &last), ["OnInit", "OnActivate"]);
+}
+
+#[test]
+fn a_trigger_crossing_of_a_persistent_reference_not_yet_handed_over_still_reaches_its_scripts() {
+    let (tags, last) = beyond_the_first_slice();
+    let tags: Vec<&str> = tags.iter().map(String::as_str).collect();
+    let mut link = waiting_persistent(&tags, &tags);
+    let mut volumes = trigger_cell().triggers.clone();
+    volumes[0] = crate::rendering::trigger_volumes::TriggerVolume::new(
+        last.clone(),
+        crate::rendering::trigger_volumes::VolumeSource::Primitive,
+        rapier3d::prelude::Pose::IDENTITY,
+        rapier3d::prelude::SharedShape::cuboid(10.0, 10.0, 10.0),
+    );
+    load(
+        &mut link,
+        &Arc::new(CellScripts {
+            triggers: volumes,
+            ..CellScripts::default()
+        }),
+    );
+
+    link.detect_triggers(&player_at(INSIDE));
+
+    let heard = step_by_step(&mut link);
+    assert_eq!(heard_by(&heard, &last), ["OnInit", "OnTriggerEnter"]);
+}
+
+const MEMORY_LOUNGER: &str = "17F2DF:Fallout4.esm";
+const TOGGLE_BUTTON: &str = "0E6AFC:Fallout4.esm";
+const BREAKER_MASTER: &str = "1167BF:Fallout4.esm";
+
+/// What a session start cost and left behind.
+struct SessionStart {
+    link: Linked,
+    installed: InstalledCells,
+    persistent: Arc<CellScripts>,
+    /// Frames until both queues were empty.
+    frames: u32,
+    slowest: Duration,
+    /// The first frame, which takes the read persistent references over.
+    first_frame: Duration,
+    /// Script time of every frame, the 120 after the queues emptied too.
+    total: Duration,
+    /// The background read of the persistent references.
+    read: Duration,
+    /// Working set grown over the frames, in KiB; `None` where it cannot be read.
+    grown_kib: Option<i64>,
+}
+
+/// How a session start hands the persistent attaches to the machine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Attaching {
+    /// As the engine does: frames of 1.2 ms, `OnInit`s run as their attach lands.
+    InFrames,
+    /// Every attach before any `OnInit` runs: frames that only attach, then the run.
+    AllBeforeAnyOnInit,
+}
+
+fn start_session(attaching: Attaching) -> SessionStart {
+    let installed = InstalledCells::open();
+    let read_started = std::time::Instant::now();
+    installed.data.load_persistent(&installed.db);
+    let read = read_started.elapsed();
+    let persistent = Arc::clone(installed.data.persistent.get().expect("the read is done"));
+    let mut link = installed.link();
+    let before = working_set_kib();
+    let (mut frames, mut slowest, mut total) = (0_u32, Duration::ZERO, Duration::ZERO);
+    let mut first_frame = None;
+    if attaching == Attaching::AllBeforeAnyOnInit {
+        while link.queued() > 0 || frames == 0 {
+            let frame = std::time::Instant::now();
+            link.tick_with_budget(0.016, &mut AttachesOnly);
+            first_frame.get_or_insert(frame.elapsed());
+            slowest = slowest.max(frame.elapsed());
+            total += frame.elapsed();
+            frames += 1;
+            assert!(frames < 200_000, "the queues never empty");
+        }
+    }
+    while link.queued() > 0 || frames == 0 {
+        let frame = std::time::Instant::now();
+        link.tick_from(0.016, frame);
+        first_frame.get_or_insert(frame.elapsed());
+        slowest = slowest.max(frame.elapsed());
+        total += frame.elapsed();
+        frames += 1;
+        assert!(frames < 200_000, "the queues never empty");
+    }
+    for _ in 0..120 {
+        let frame = std::time::Instant::now();
+        link.tick_from(0.016, frame);
+        slowest = slowest.max(frame.elapsed());
+        total += frame.elapsed();
+    }
+    let grown_kib = before
+        .zip(working_set_kib())
+        .map(|(before, after)| i64::try_from(after).unwrap() - i64::try_from(before).unwrap());
+    SessionStart {
+        link,
+        installed,
+        persistent,
+        frames,
+        slowest,
+        first_frame: first_frame.expect("the first frame ran"),
+        total,
+        read,
+        grown_kib,
+    }
+}
+
+/// This process's working set in KiB, from `tasklist` (Windows); `None` elsewhere or when it
+/// cannot be read.
+fn working_set_kib() -> Option<u64> {
+    let output = std::process::Command::new("tasklist")
+        .args([
+            "/FI",
+            &format!("PID eq {}", std::process::id()),
+            "/FO",
+            "CSV",
+            "/NH",
+        ])
+        .output()
+        .ok()?;
+    // One CSV line whose last field is the working set, `"12,345 K"` (separators by locale).
+    let text = String::from_utf8_lossy(&output.stdout);
+    let digits: String = text
+        .trim()
+        .rsplit("\",\"")
+        .next()?
+        .chars()
+        .filter(char::is_ascii_digit)
+        .collect();
+    digits.parse().ok()
+}
+
+/// Script errors by kind, and by script, function and kind.
+fn errors_by_kind(
+    link: &Linked,
+) -> (
+    std::collections::BTreeMap<String, u64>,
+    HashMap<String, u64>,
+) {
+    let mut by_kind = std::collections::BTreeMap::new();
+    let mut by_place = HashMap::new();
+    let vm = link.vm.as_ref().unwrap();
+    for ((script, function, kind), count) in &vm.machine().diagnostics.occurrences {
+        *by_kind.entry(format!("{kind:?}")).or_insert(0) += count;
+        *by_place
+            .entry(format!("{script}.{function} {kind:?}"))
+            .or_insert(0) += count;
+    }
+    (by_kind, by_place)
+}
+
+fn print_session_start(name: &str, start: &SessionStart) {
+    let stats = start.link.stats().unwrap();
+    let mut unbound: Vec<(&String, &u64)> = stats.unbound_natives.iter().collect();
+    unbound.sort_by(|a, b| b.1.cmp(a.1).then(a.0.cmp(b.0)));
+    println!(
+        "{name}: {} persistent references with scripts, read in {:?}; {} instances; queues empty after {} frames; slowest frame {:?}; first frame (hand-over) {:?}; script time {:?}; working set grown {:?} KiB; {} errors; {} reads on demand",
+        start.persistent.scripts.len(),
+        start.read,
+        stats.instances,
+        start.frames,
+        start.slowest,
+        start.first_frame,
+        start.total,
+        start.grown_kib,
+        stats.errors,
+        start.installed.data.prefetch.reads_on_demand()
+    );
+    println!("  top unbound natives:");
+    for (native, count) in unbound.iter().take(10) {
+        println!("    {native}: {count}");
+    }
+}
+
+/// Session start with no cell drawn, as the engine runs it: every persistent reference that
+/// carries scripts is attached and runs its `OnInit`. The original showed these values in its
+/// console right after a main-menu `coc` to a far cell. Then the same start with every attach
+/// done before any `OnInit` runs, to measure the errors of calls into references whose attach
+/// still waits. Prints the cost and both error breakdowns. Run with
+/// `OPENFO4_INSTALL_DIR=<install> cargo test --lib real_install_session_start -- --ignored
+/// --nocapture`.
+#[test]
+#[ignore = "wall-clock measurement, run by hand; needs a converted installation with assets/scripts (OPENFO4_INSTALL_DIR)"]
+fn real_install_session_start_attaches_every_persistent_reference() {
+    use crate::papyrus::{ScriptVariable, VariableValue};
+    let mut designed = start_session(Attaching::InFrames);
+    let all_first = start_session(Attaching::AllBeforeAnyOnInit);
+
+    print_session_start("in frames", &designed);
+    print_session_start("every attach before any OnInit", &all_first);
+    let (designed_kinds, designed_places) = errors_by_kind(&designed.link);
+    let (all_first_kinds, all_first_places) = errors_by_kind(&all_first.link);
+    println!("errors by kind (in frames / every attach first):");
+    let kinds: std::collections::BTreeSet<&String> = designed_kinds
+        .keys()
+        .chain(all_first_kinds.keys())
+        .collect();
+    for kind in kinds {
+        println!(
+            "  {kind}: {} / {}",
+            designed_kinds.get(kind).unwrap_or(&0),
+            all_first_kinds.get(kind).unwrap_or(&0)
+        );
+    }
+    let mut differing: Vec<(&String, i64)> = designed_places
+        .keys()
+        .chain(all_first_places.keys())
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .map(|place| {
+            let count = |places: &HashMap<String, u64>| {
+                i64::try_from(*places.get(place).unwrap_or(&0)).unwrap()
+            };
+            (place, count(&designed_places) - count(&all_first_places))
+        })
+        .filter(|(_, difference)| *difference != 0)
+        .collect();
+    differing.sort_by_key(|(place, difference)| (-difference.abs(), (*place).clone()));
+    println!("largest differences (in frames minus every attach first):");
+    for (place, difference) in differing.iter().take(10) {
+        println!("  {place}: {difference:+}");
+    }
+
+    let persistent = Arc::clone(&designed.persistent);
+    let vm = designed.link.vm.as_mut().unwrap();
+    let mut variable = |key: &str, script: &str, name: &str| {
+        let attached = AttachedScript::properties_of(&persistent.scripts[key], script);
+        vm.script_variable(&super::identity(key), attached, script, name)
+    };
+    let form = |key: &str| ScriptVariable::Value(VariableValue::Form(key.to_owned()));
+    let lounger = variable(MEMORY_LOUNGER, "MemoryLoungerActivationScript", "doOnce");
+    let toggle = variable(TOGGLE_BUTTON, "DN151_ToggleButtonScript", "myToggleButton");
+    let breaker: Vec<ScriptVariable> = ["Breaker", "Lid", "OffTrigger", "OnTrigger"]
+        .iter()
+        .map(|name| variable(BREAKER_MASTER, "CircuitBreakerMasterScript", name))
+        .collect();
+    assert_eq!(designed.link.world_counts().loaded, 0, "no cell is drawn");
+    assert_eq!(lounger, ScriptVariable::Value(VariableValue::Int(1)));
+    assert!(designed.link.world.blocked(MEMORY_LOUNGER).is_some());
+    assert_eq!(toggle, form(TOGGLE_BUTTON));
+    assert_eq!(
+        breaker,
+        [
+            form("1167BB:Fallout4.esm"),
+            form("1167BC:Fallout4.esm"),
+            form("1167BD:Fallout4.esm"),
+            form("1167BE:Fallout4.esm"),
+        ]
+    );
+    assert_eq!(designed.link.queued(), 0);
+    assert_eq!(designed.installed.data.prefetch.reads_on_demand(), 0);
+}
+
+mod quest_seam {
+    //! The scripts' quest natives reach a small real quest system through the link.
+
+    use std::collections::BTreeMap;
+
+    use super::*;
+    use crate::assets::db::quests::{Alias, AliasFill, AliasKind, Quest, QuestCatalog, QuestStage};
+    use crate::papyrus::{PropertyValue, ScriptVariable, VariableValue};
+    use crate::sim::{AliasKey, QuestKey, RefKey, RefScriptType, RefTypes, ScriptRef};
+
+    const QUEST: &str = "0A0001:Test.esm";
+    const OTHER_QUEST: &str = "0A0002:Test.esm";
+    const STAGE: i32 = 7;
+    /// The alias flag of an alias a start may leave empty.
+    const ALIAS_OPTIONAL: u32 = 0x2;
+
+    pub(super) fn quest(form_key: &str) -> Quest {
+        Quest {
+            form_key: form_key.to_owned(),
+            editor_id: None,
+            name: None,
+            priority: 0,
+            quest_type: None,
+            flags: 0,
+            event: None,
+            text_globals: Vec::new(),
+            stages: BTreeMap::new(),
+            objectives: BTreeMap::new(),
+            aliases: BTreeMap::new(),
+            dialogue_conditions: Vec::new(),
+            event_conditions: Vec::new(),
+        }
+    }
+
+    pub(super) fn with_stage(mut quest: Quest, index: u16) -> Quest {
+        quest.stages.insert(
+            index,
+            QuestStage {
+                index,
+                flags: 0,
+                log_entries: Vec::new(),
+            },
+        );
+        quest
+    }
+
+    pub(super) fn with_alias(mut quest: Quest, alias_id: u32, kind: AliasKind) -> Quest {
+        let ord = u32::try_from(quest.aliases.len()).unwrap();
+        quest.aliases.insert(
+            alias_id,
+            Alias {
+                row_id: i64::from(alias_id),
+                alias_id,
+                ord,
+                kind,
+                name: None,
+                flags: Some(ALIAS_OPTIONAL),
+                fill: AliasFill::None,
+                closest_to_alias: None,
+                force_into_alias: None,
+                display_name: None,
+                display_text: None,
+                max_initial_fill: None,
+                forms: Vec::new(),
+                linked_aliases: Vec::new(),
+                conditions: Vec::new(),
+            },
+        );
+        quest
+    }
+
+    pub(super) fn install(sim: &mut SimWorld, quests: Vec<Quest>) {
+        let catalog = QuestCatalog {
+            quests: quests
+                .into_iter()
+                .map(|quest| (quest.form_key.clone(), quest))
+                .collect(),
+            ..QuestCatalog::default()
+        };
+        sim.install_quests(Arc::new(catalog), RefTypes::default());
+    }
+
+    fn object_property(name: &str, form: &str) -> PropertyInput {
+        PropertyInput {
+            name: name.to_owned(),
+            value: PropertyValue::Object {
+                form: form.to_owned(),
+                alias: None,
+            },
+        }
+    }
+
+    /// `QuestUser` on the reference `R`: its `OnInit` starts the quest, sets a stage and puts the
+    /// reference itself into the alias, then reports whether the alias answers with the reference.
+    fn quest_user() -> ObjectBuilder {
+        let mut builder = script("QuestUser").parent("ObjectReference");
+        for (name, ty) in [("TheQuest", "Quest"), ("TheAlias", "ReferenceAlias")] {
+            let variable = format!("::{name}_var");
+            builder = builder
+                .variable(&variable, ty, none())
+                .auto_property(name, ty, &variable);
+        }
+        builder.function(
+            func("OnInit")
+                .local("started", "Bool")
+                .local("staged", "Bool")
+                .local("held", "ObjectReference")
+                .local("same", "Bool")
+                .method("Start", id("::TheQuest_var"), "started", vec![])
+                .method(
+                    "SetCurrentStageID",
+                    id("::TheQuest_var"),
+                    "staged",
+                    vec![int(STAGE)],
+                )
+                .method(
+                    "ForceRefTo",
+                    id("::TheAlias_var"),
+                    "::nonevar",
+                    vec![id("self")],
+                )
+                .method("GetReference", id("::TheAlias_var"), "held", vec![])
+                .op(Opcode::CmpEq, [id("same"), id("held"), id("self")])
+                .op(Opcode::JmpF, [id("started"), int(4)])
+                .op(Opcode::JmpF, [id("staged"), int(3)])
+                .op(Opcode::JmpF, [id("same"), int(2)])
+                .global_call(
+                    "Debug",
+                    "Notification",
+                    "::nonevar",
+                    vec![string("started, staged and filled")],
+                ),
+        )
+    }
+
+    fn cell_of_quest_user(alias_form: &str) -> Arc<CellScripts> {
+        Arc::new(CellScripts {
+            placements: vec![placement("R", true)],
+            scripts: HashMap::from([(
+                "R".to_owned(),
+                vec![AttachedScript {
+                    name: "QuestUser".to_owned(),
+                    properties: vec![
+                        object_property("TheQuest", QUEST),
+                        object_property("TheAlias", alias_form),
+                    ],
+                }],
+            )]),
+            ..CellScripts::default()
+        })
+    }
+
+    fn quest_link() -> Linked {
+        let mut link = link_with(base_types().add(quest_user()));
+        let pod = with_alias(
+            with_stage(quest(QUEST), STAGE as u16),
+            1,
+            AliasKind::Reference,
+        );
+        install(&mut link.sim, vec![pod, quest(OTHER_QUEST)]);
+        link
+    }
+
+    #[test]
+    fn a_script_starts_a_quest_sets_its_stage_and_fills_its_alias_in_the_quest_system() {
+        let mut link = quest_link();
+        let quest = QuestKey::new(QUEST);
+        let alias = AliasKey::new(quest.clone(), 1);
+        load(&mut link, &cell_of_quest_user(&alias.to_string()));
+
+        let actions = run(&mut link);
+
+        assert_eq!(actions, [message("started, staged and filled")]);
+        assert_eq!(link.sim.quest_is_running(&quest), Ok(true));
+        assert_eq!(link.sim.quest_get_current_stage_id(&quest), Ok(STAGE));
+        assert_eq!(
+            link.sim.ref_alias_get_reference(&alias),
+            Ok(Some(ScriptRef {
+                key: RefKey::new("R"),
+                script_type: RefScriptType::ObjectReference,
+            }))
+        );
+        assert_eq!(
+            link.sim.quest_is_running(&QuestKey::new(OTHER_QUEST)),
+            Ok(false)
+        );
+        assert_eq!(link.stats().unwrap().errors, 0);
+    }
+
+    #[test]
+    fn a_native_naming_an_alias_the_quest_does_not_have_answers_its_default_and_counts_an_error() {
+        let mut link = quest_link();
+        load(&mut link, &cell_of_quest_user("0A0001:Test.esm#alias9"));
+
+        let actions = run(&mut link);
+
+        assert_eq!(actions, []);
+        assert_eq!(
+            link.sim.quest_get_current_stage_id(&QuestKey::new(QUEST)),
+            Ok(STAGE)
+        );
+        assert_eq!(link.stats().unwrap().errors, 2);
+    }
+
+    fn alias_value(name: &str, quest: &str, alias_id: i32) -> PropertyInput {
+        PropertyInput {
+            name: name.to_owned(),
+            value: PropertyValue::Object {
+                form: quest.to_owned(),
+                alias: Some(alias_id),
+            },
+        }
+    }
+
+    fn cell_with(script: &str, properties: Vec<PropertyInput>) -> Arc<CellScripts> {
+        Arc::new(CellScripts {
+            placements: vec![placement("R", true)],
+            scripts: HashMap::from([(
+                "R".to_owned(),
+                vec![AttachedScript {
+                    name: script.to_owned(),
+                    properties,
+                }],
+            )]),
+            ..CellScripts::default()
+        })
+    }
+
+    fn form_type(link: &Linked, key: &str) -> String {
+        let machine = link.vm.as_ref().unwrap().machine();
+        let form = machine
+            .world
+            .forms
+            .find(&super::super::identity(key))
+            .expect("a known form");
+        machine
+            .world
+            .forms
+            .get(form)
+            .known_type()
+            .expect("a known type")
+            .to_string()
+    }
+
+    #[test]
+    fn an_alias_valued_property_is_the_alias_object_the_script_can_call() {
+        let mut link = quest_link();
+        let quest = QuestKey::new(QUEST);
+        let alias = AliasKey::new(quest.clone(), 1);
+        let properties = vec![
+            object_property("TheQuest", QUEST),
+            alias_value("TheAlias", QUEST, 1),
+        ];
+        load(&mut link, &cell_with("QuestUser", properties));
+
+        let actions = run(&mut link);
+
+        assert_eq!(actions, [message("started, staged and filled")]);
+        assert_eq!(
+            link.sim.ref_alias_get_reference(&alias),
+            Ok(Some(ScriptRef {
+                key: RefKey::new("R"),
+                script_type: RefScriptType::ObjectReference,
+            }))
+        );
+        assert_eq!(link.stats().unwrap().errors, 0);
+    }
+
+    #[test]
+    fn quest_and_alias_values_are_typed_by_the_quest_system_whatever_the_script_declares() {
+        let declares = ["TheQuest", "TheCollection", "TheReference"]
+            .into_iter()
+            .fold(
+                script("Declares").parent("ObjectReference"),
+                |builder, name| {
+                    let ty = if name == "TheQuest" { "Quest" } else { "Alias" };
+                    let variable = format!("::{name}_var");
+                    builder
+                        .variable(&variable, ty, none())
+                        .auto_property(name, ty, &variable)
+                },
+            );
+        let mut link = link_with(base_types().add(declares));
+        let quest = with_alias(
+            with_alias(quest(QUEST), 1, AliasKind::Reference),
+            2,
+            AliasKind::Collection,
+        );
+        install(&mut link.sim, vec![quest]);
+        let properties = vec![
+            object_property("TheQuest", QUEST),
+            alias_value("TheCollection", QUEST, 2),
+            alias_value("TheReference", QUEST, 1),
+        ];
+        load(&mut link, &cell_with("Declares", properties));
+
+        run(&mut link);
+
+        assert_eq!(form_type(&link, QUEST), "Quest");
+        assert_eq!(
+            form_type(&link, &format!("{QUEST}#alias2")),
+            "RefCollectionAlias"
+        );
+        assert_eq!(
+            form_type(&link, &format!("{QUEST}#alias1")),
+            "ReferenceAlias"
+        );
+        assert_eq!(link.stats().unwrap().errors, 0);
+    }
+
+    #[test]
+    fn an_alias_value_of_a_quest_the_system_does_not_know_still_holds_none() {
+        let mut link = quest_link();
+        let properties = vec![
+            object_property("TheQuest", QUEST),
+            alias_value("TheAlias", "0A0FFF:Test.esm", 1),
+        ];
+        load(&mut link, &cell_with("QuestUser", properties));
+
+        run(&mut link);
+
+        assert_eq!(
+            link.vm.as_mut().unwrap().script_variable(
+                &super::super::identity("R"),
+                None,
+                "QuestUser",
+                "::TheAlias_var"
+            ),
+            ScriptVariable::Value(VariableValue::None)
+        );
+    }
+}
+
+mod quest_attach {
+    //! The scripts of quests and aliases are attached from the quest system's listing.
+
+    use super::quest_seam::{install, quest, with_alias};
+    use super::*;
+    use crate::assets::db::quests::AliasKind;
+    use crate::assets::db::scripts::QuestAttachment;
+    use crate::rendering::script_link::QuestScripts;
+
+    const QUEST: &str = "0A0001:Test.esm";
+
+    fn attachment(owner: &str, kind: &str, alias_id: Option<i64>, script: &str) -> QuestAttachment {
+        QuestAttachment {
+            owner: owner.to_owned(),
+            kind: kind.to_owned(),
+            alias_id,
+            script: script.to_owned(),
+            properties: Vec::new(),
+        }
+    }
+
+    /// A script of `parent` that reports `text` when it starts.
+    fn announcing(name: &str, parent: &str, text: &str) -> ObjectBuilder {
+        script(name)
+            .parent(parent)
+            .function(notify(func("OnInit"), text))
+    }
+
+    fn scripted_quests() -> Linked {
+        let scripts = base_types()
+            .add(announcing("QuestScript", "Quest", "quest"))
+            .add(announcing("FragmentScript", "Quest", "fragment"))
+            .add(announcing("AliasScript", "ReferenceAlias", "alias"));
+        let link = ScriptLink::new(
+            scripts.source(),
+            Box::new(ScriptedRandom::silent()),
+            enables(),
+            Duration::from_millis(1),
+        )
+        .with_quest_scripts(QuestScripts::from_attachments(vec![
+            attachment(QUEST, "fragment", None, "FragmentScript"),
+            attachment(QUEST, "alias", Some(1), "AliasScript"),
+            attachment(QUEST, "quest", None, "QuestScript"),
+            attachment("0A0F00:Test.esm", "fragment", None, "FragmentScript"),
+        ]));
+        let mut linked = started(link);
+        let quests = with_alias(quest(QUEST), 1, AliasKind::Reference);
+        install(&mut linked.sim, vec![quests]);
+        linked
+    }
+
+    #[test]
+    fn a_quest_gets_its_own_scripts_then_its_fragment_scripts_and_each_alias_its_own() {
+        let mut link = scripted_quests();
+
+        assert!(!link.quests_ready());
+        let actions = run(&mut link);
+
+        assert!(link.quests_ready());
+        assert_eq!(
+            actions,
+            [message("quest"), message("fragment"), message("alias")]
+        );
+        assert_eq!(link.stats().unwrap().instances, 3);
+        assert_eq!(link.stats().unwrap().errors, 0);
+    }
+
+    #[test]
+    fn the_pass_attaches_one_script_object_per_step_and_the_quests_are_ready_when_their_oninit_ran()
+    {
+        let mut link = scripted_quests();
+
+        link.tick_with_budget(0.0, &mut StepLimit { steps: 1 });
+        assert!(!link.quests_ready(), "the alias still waits");
+
+        link.tick_with_budget(0.0, &mut AttachesOnly);
+        assert_eq!(link.vm.as_ref().unwrap().stats().instances, 3);
+        assert!(!link.quests_ready(), "their OnInit still waits");
+
+        run(&mut link);
+        assert!(link.quests_ready());
+    }
+
+    #[test]
+    fn scripts_off_have_nothing_to_wait_for() {
+        let link = ScriptLink::off(EnableOverlay::default());
+
+        assert!(link.quests_ready());
+    }
+}
+
+mod new_game {
+    //! The new game begins once the scripts of the quests and aliases are attached.
+
+    use super::quest_seam::{install, quest, with_stage};
+    use super::*;
+    use crate::assets::db::conditions::{Comparand, CompareOp};
+    use crate::assets::db::quests::{LogEntry, Quest};
+    use crate::assets::db::scripts::QuestAttachment;
+    use crate::conditions::GET_VM_QUEST_VARIABLE;
+    use crate::conditions::test_support::{condition, record_param, text_param, with_params};
+    use crate::rendering::new_game::begin_when_ready;
+    use crate::rendering::script_link::QuestScripts;
+    use crate::sim::QuestKey;
+
+    const QUEST: &str = "0A0001:Test.esm";
+    const START_GAME_ENABLED: u32 = 0x1;
+    const STARTUP_STAGE: u32 = 0x2;
+    const STAGE: u16 = 10;
+    const COUNT: i32 = 3;
+
+    /// A start-game quest whose start-up stage shows its log entry only while the quest's script
+    /// variable `count` is [`COUNT`].
+    fn start_game_quest() -> Quest {
+        let mut quest = with_stage(quest(QUEST), STAGE);
+        quest.flags = START_GAME_ENABLED;
+        let stage = quest.stages.get_mut(&STAGE).unwrap();
+        stage.flags = STARTUP_STAGE;
+        stage.log_entries.push(LogEntry {
+            row_id: 1,
+            index: 0,
+            flags: 0,
+            text: None,
+            next_quest: None,
+            conditions: vec![with_params(
+                condition(
+                    GET_VM_QUEST_VARIABLE,
+                    CompareOp::Equal,
+                    Comparand::Value(COUNT as f32),
+                ),
+                record_param(QUEST),
+                text_param("count"),
+            )],
+        });
+        quest
+    }
+
+    fn counting_link() -> Linked {
+        let counting = script("Counting")
+            .parent("Quest")
+            .variable("count", "Int", int(COUNT));
+        let link = ScriptLink::new(
+            base_types().add(counting).source(),
+            Box::new(ScriptedRandom::silent()),
+            enables(),
+            Duration::from_millis(1),
+        )
+        .with_quest_scripts(QuestScripts::from_attachments(vec![QuestAttachment {
+            owner: QUEST.to_owned(),
+            kind: "quest".to_owned(),
+            alias_id: None,
+            script: "Counting".to_owned(),
+            properties: Vec::new(),
+        }]));
+        let mut linked = started(link);
+        install(&mut linked.sim, vec![start_game_quest()]);
+        linked
+    }
+
+    fn shows_entry(sim: &SimWorld) -> bool {
+        let view = sim.quest_state(&QuestKey::new(QUEST)).expect("the quest");
+        view.running && view.shown_entries.get(&STAGE) == Some(&0)
+    }
+
+    fn running(sim: &SimWorld) -> bool {
+        sim.quest_is_running(&QuestKey::new(QUEST)) == Ok(true)
+    }
+
+    #[test]
+    fn the_new_game_waits_for_the_attach_pass_and_the_init_and_then_reads_the_attach_time_variable()
+    {
+        let mut link = counting_link();
+        let mut pending = true;
+        begin_when_ready(&mut pending, &link.link, link.vm.as_ref(), &mut link.sim);
+        assert!(pending, "no script is attached yet");
+        assert!(!running(&link.sim));
+
+        link.tick_with_budget(0.0, &mut AttachesOnly);
+        begin_when_ready(&mut pending, &link.link, link.vm.as_ref(), &mut link.sim);
+        assert!(pending, "the attached script's init still waits");
+
+        run(&mut link);
+        begin_when_ready(&mut pending, &link.link, link.vm.as_ref(), &mut link.sim);
+
+        assert!(!pending);
+        assert!(shows_entry(&link.sim), "the condition read count == 3");
+    }
+
+    #[test]
+    fn a_new_game_that_began_before_the_scripts_cannot_read_their_variables() {
+        let mut sim = crate::sim::test_world::flat_world();
+        install(&mut sim, vec![start_game_quest()]);
+        let nothing = ScriptLink::off(EnableOverlay::default());
+        let mut pending = true;
+
+        begin_when_ready(&mut pending, &nothing, None, &mut sim);
+
+        assert!(!pending);
+        assert!(running(&sim), "the quest starts");
+        assert!(!shows_entry(&sim), "its condition cannot be answered");
+    }
+
+    #[test]
+    fn a_new_game_that_is_not_due_starts_nothing_and_one_that_began_does_not_begin_twice() {
+        let mut link = counting_link();
+        run(&mut link);
+        let mut pending = false;
+
+        begin_when_ready(&mut pending, &link.link, link.vm.as_ref(), &mut link.sim);
+
+        assert!(!running(&link.sim));
+        pending = true;
+        begin_when_ready(&mut pending, &link.link, link.vm.as_ref(), &mut link.sim);
+        link.sim
+            .quest_stop(
+                &QuestKey::new(QUEST),
+                &crate::sim::ScriptContext::without_scripts(),
+            )
+            .unwrap();
+        begin_when_ready(&mut pending, &link.link, link.vm.as_ref(), &mut link.sim);
+        assert!(!running(&link.sim), "the second call did nothing");
+    }
+}
+
+mod quest_events {
+    //! What the quest system reports reaches the scripts of quests, aliases and fragments.
+
+    use super::quest_seam::{install, quest, with_alias, with_stage};
+    use super::*;
+    use crate::assets::db::conditions::{Comparand, CompareOp};
+    use crate::assets::db::quests::{AliasKind, LogEntry, Quest};
+    use crate::assets::db::scripts::{QuestAttachment, ScriptFragment};
+    use crate::conditions::GET_VM_QUEST_VARIABLE;
+    use crate::conditions::test_support::{condition, record_param, text_param, with_params};
+    use crate::rendering::script_link::{EventArg, QuestScripts, VmVariables, Work};
+    use crate::sim::{AliasKey, QuestKey, RefKey, RefScriptType, ScriptContext, ScriptRef};
+
+    const QUEST: &str = "0A0001:Test.esm";
+    const COUNT: i32 = 3;
+    const REFERENCE_ALIAS: u32 = 1;
+    const COLLECTION_ALIAS: u32 = 2;
+
+    fn say(f: FunctionBuilder, variable: &str) -> FunctionBuilder {
+        f.ensure_local("::say", "String")
+            .op(Opcode::Cast, [id("::say"), id(variable)])
+            .global_call("Debug", "Notification", "::nonevar", vec![id("::say")])
+    }
+
+    fn handler(event: &str, text: &str) -> FunctionBuilder {
+        notify(func(event), text)
+    }
+
+    fn quest_script() -> ObjectBuilder {
+        let on_stage_set = func("OnStageSet")
+            .param("auiStageID", "Int")
+            .param("auiItemID", "Int");
+        let on_stage_set = say(say(on_stage_set, "auiStageID"), "auiItemID");
+        script("QuestScript")
+            .parent("Quest")
+            .variable("count", "Int", int(COUNT))
+            .function(handler("OnInit", "attached"))
+            .function(handler("OnQuestInit", "quest init"))
+            .function(handler("OnQuestShutdown", "shutdown"))
+            .function(handler("OnReset", "reset"))
+            .function(on_stage_set)
+    }
+
+    fn set_stage(f: FunctionBuilder, stage: i32) -> FunctionBuilder {
+        f.method(
+            "SetCurrentStageID",
+            id("self"),
+            "::nonevar",
+            vec![int(stage)],
+        )
+    }
+
+    fn fragment_script() -> ObjectBuilder {
+        script("FragmentScript")
+            .parent("Quest")
+            .function(handler("Fragment_10_0", "fragment 0"))
+            .function(handler("Fragment_10_1", "fragment 1"))
+            .function(set_stage(handler("Fragment_20_0", "chain 20"), 30))
+            .function(handler("Fragment_30_0", "chain 30"))
+    }
+
+    fn alias_script() -> ObjectBuilder {
+        script("AliasScript")
+            .parent("ReferenceAlias")
+            .function(handler("OnAliasInit", "alias init"))
+            .function(
+                handler("OnActivate", "alias activated").param("akActivator", "ObjectReference"),
+            )
+    }
+
+    fn collection_script() -> ObjectBuilder {
+        let on_activate = func("OnActivate")
+            .param("akSenderRef", "ObjectReference")
+            .param("akActivator", "ObjectReference")
+            .local("nobody", "Bool")
+            .op(Opcode::CmpEq, [id("nobody"), id("akSenderRef"), none()])
+            .op(Opcode::JmpT, [id("nobody"), int(2)]);
+        script("CollectionScript")
+            .parent("RefCollectionAlias")
+            .function(handler("OnAliasInit", "collection init"))
+            .function(notify(on_activate, "collection heard its sender"))
+    }
+
+    fn attachment(kind: &str, alias_id: Option<i64>, script: &str) -> QuestAttachment {
+        QuestAttachment {
+            owner: QUEST.to_owned(),
+            kind: kind.to_owned(),
+            alias_id,
+            script: script.to_owned(),
+            properties: Vec::new(),
+        }
+    }
+
+    fn fragment(stage: i64, entry: i64, function: &str) -> ScriptFragment {
+        ScriptFragment {
+            owner: QUEST.to_owned(),
+            kind: "quest_stage".to_owned(),
+            stage: Some(stage),
+            stage_index: Some(entry),
+            fragment_index: Some(0),
+            flags: None,
+            script: "FragmentScript".to_owned(),
+            function: function.to_owned(),
+        }
+    }
+
+    fn entry(index: u32, count: i32) -> LogEntry {
+        LogEntry {
+            row_id: i64::from(index) + 1,
+            index,
+            flags: 0,
+            text: None,
+            next_quest: None,
+            conditions: vec![with_params(
+                condition(
+                    GET_VM_QUEST_VARIABLE,
+                    CompareOp::Equal,
+                    Comparand::Value(count as f32),
+                ),
+                record_param(QUEST),
+                text_param("count"),
+            )],
+        }
+    }
+
+    fn open_entry(index: u32) -> LogEntry {
+        LogEntry {
+            conditions: Vec::new(),
+            ..entry(index, 0)
+        }
+    }
+
+    fn quest_with_stages() -> Quest {
+        let mut quest = with_alias(
+            with_stage(quest(QUEST), 10),
+            REFERENCE_ALIAS,
+            AliasKind::Reference,
+        );
+        quest = with_alias(quest, COLLECTION_ALIAS, AliasKind::Collection);
+        quest = with_stage(with_stage(quest, 20), 30);
+        // Stage 10 has two entries; only the second passes.
+        quest.stages.get_mut(&10).unwrap().log_entries = vec![entry(0, 99), entry(1, COUNT)];
+        quest.stages.get_mut(&20).unwrap().log_entries = vec![open_entry(0)];
+        quest.stages.get_mut(&30).unwrap().log_entries = vec![open_entry(0)];
+        quest
+    }
+
+    /// The quests' scripts attached (the quest's `OnInit` said so), nothing started.
+    fn scripted() -> Linked {
+        let scripts = base_types()
+            .add(quest_script())
+            .add(fragment_script())
+            .add(alias_script())
+            .add(collection_script());
+        let link = ScriptLink::new(
+            scripts.source(),
+            Box::new(ScriptedRandom::silent()),
+            enables(),
+            Duration::from_millis(1),
+        )
+        .with_quest_scripts(QuestScripts::from_attachments(vec![
+            attachment("quest", None, "QuestScript"),
+            attachment("fragment", None, "FragmentScript"),
+            attachment("alias", Some(1), "AliasScript"),
+            attachment("alias", Some(2), "CollectionScript"),
+        ]))
+        .with_stage_fragments(vec![
+            fragment(10, 0, "Fragment_10_0"),
+            fragment(10, 1, "Fragment_10_1"),
+            fragment(20, 0, "Fragment_20_0"),
+            fragment(30, 0, "Fragment_30_0"),
+        ]);
+        let mut linked = started(link);
+        install(&mut linked.sim, vec![quest_with_stages()]);
+        assert_eq!(run(&mut linked), [message("attached")]);
+        linked
+    }
+
+    /// Lends the quest system what a script native would: the machine's variables.
+    fn with_scripts<T>(
+        link: &mut Linked,
+        call: impl FnOnce(&mut SimWorld, &ScriptContext<'_>) -> T,
+    ) -> T {
+        let vm = link.vm.as_ref().unwrap();
+        call(
+            &mut link.sim,
+            &ScriptContext {
+                variables: &VmVariables(vm),
+            },
+        )
+    }
+
+    fn start_quest(link: &mut Linked) {
+        with_scripts(link, |sim, scripts| {
+            sim.quest_start(&QuestKey::new(QUEST), scripts)
+        })
+        .unwrap();
+    }
+
+    fn started_quest() -> Linked {
+        let mut link = scripted();
+        start_quest(&mut link);
+        assert_eq!(run(&mut link), [message("quest init")]);
+        link
+    }
+
+    fn texts(link: &mut Linked) -> Vec<EngineAction> {
+        let actions = run(link);
+        let stats = link.stats().unwrap();
+        assert_eq!(stats.errors, 0, "{:?}", stats.errors_by_kind);
+        actions
+    }
+
+    fn reference(key: &str) -> ScriptRef {
+        ScriptRef {
+            key: RefKey::new(key),
+            script_type: RefScriptType::ObjectReference,
+        }
+    }
+
+    fn alias(id: u32) -> AliasKey {
+        AliasKey::new(QuestKey::new(QUEST), id)
+    }
+
+    #[test]
+    fn event_arguments_arrive_as_the_types_they_were_built_as() {
+        let mut on_probe = func("OnProbe")
+            .param("count", "Int")
+            .param("flag", "Bool")
+            .param("ratio", "Float")
+            .param("text", "String")
+            .param("quest", "Quest")
+            .local("running", "Bool");
+        for variable in ["count", "flag", "ratio", "text"] {
+            on_probe = say(on_probe, variable);
+        }
+        let on_probe = say(
+            on_probe.method("IsRunning", id("quest"), "running", vec![]),
+            "running",
+        );
+        let probe = script("Probe").parent("ObjectReference").function(on_probe);
+        let mut link = link_with(base_types().add(probe));
+        install(&mut link.sim, vec![quest(QUEST)]);
+        link.sim
+            .quest_start(&QuestKey::new(QUEST), &ScriptContext::without_scripts())
+            .unwrap();
+        load(&mut link, &cell(&["R"], &[("R", "Probe")]));
+
+        link.post(
+            "OnProbe",
+            "R",
+            vec![
+                EventArg::Int(5),
+                EventArg::Bool(true),
+                EventArg::Float(0.5),
+                EventArg::String("hi".to_owned()),
+                EventArg::typed(QUEST, "Quest"),
+            ],
+        );
+
+        assert_eq!(
+            texts(&mut link),
+            [
+                message("5"),
+                message("True"),
+                message("0.500000"),
+                message("hi"),
+                message("True"),
+            ]
+        );
+    }
+
+    #[test]
+    fn work_call_runs_the_named_function_with_its_arguments() {
+        let target = script("Target")
+            .parent("ObjectReference")
+            .function(say(func("Take").param("count", "Int"), "count"));
+        let mut link = link_with(base_types().add(target));
+        load(&mut link, &cell(&["R"], &[("R", "Target")]));
+        run(&mut link);
+
+        link.queue.push_back(Work::Call {
+            form: "R".to_owned(),
+            script: "Target".to_owned(),
+            function: "Take".to_owned(),
+            args: vec![EventArg::Int(7)],
+        });
+
+        assert_eq!(texts(&mut link), [message("7")]);
+    }
+
+    #[test]
+    fn a_started_quest_hears_onquestinit() {
+        let mut link = scripted();
+
+        start_quest(&mut link);
+
+        assert_eq!(texts(&mut link), [message("quest init")]);
+    }
+
+    #[test]
+    fn a_stage_set_runs_only_the_reported_entry_s_fragment_then_onstageset() {
+        let mut link = started_quest();
+
+        with_scripts(&mut link, |sim, scripts| {
+            sim.quest_set_current_stage_id(&QuestKey::new(QUEST), 10, scripts)
+        })
+        .unwrap();
+
+        assert_eq!(
+            texts(&mut link),
+            [message("fragment 1"), message("10"), message("1")]
+        );
+    }
+
+    #[test]
+    fn a_stage_chain_set_from_fragments_completes_in_one_frame() {
+        let mut link = started_quest();
+        with_scripts(&mut link, |sim, scripts| {
+            sim.quest_set_current_stage_id(&QuestKey::new(QUEST), 20, scripts)
+        })
+        .unwrap();
+
+        let actions = texts(&mut link);
+
+        assert_eq!(
+            actions,
+            [
+                message("chain 20"),
+                message("20"),
+                message("0"),
+                message("chain 30"),
+                message("30"),
+                message("0"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_filled_alias_hears_onaliasinit_and_a_collection_only_for_its_first_member() {
+        let mut link = started_quest();
+
+        link.sim
+            .ref_alias_force_ref_to(&alias(REFERENCE_ALIAS), &reference("R"))
+            .unwrap();
+        link.sim
+            .collection_add_ref(&alias(COLLECTION_ALIAS), &reference("R"))
+            .unwrap();
+        link.sim
+            .collection_add_ref(&alias(COLLECTION_ALIAS), &reference("S"))
+            .unwrap();
+
+        assert_eq!(
+            texts(&mut link),
+            [message("alias init"), message("collection init")]
+        );
+    }
+
+    #[test]
+    fn an_event_of_a_reference_reaches_the_script_of_the_alias_holding_it() {
+        let mut link = started_quest();
+        link.sim
+            .ref_alias_force_ref_to(&alias(REFERENCE_ALIAS), &reference("R"))
+            .unwrap();
+        run(&mut link);
+
+        link.activate("R", Some(&player_form().identity));
+
+        assert_eq!(texts(&mut link), [message("alias activated")]);
+    }
+
+    #[test]
+    fn a_collection_alias_hears_the_event_with_the_reference_as_its_sender() {
+        let mut link = started_quest();
+        link.sim
+            .collection_add_ref(&alias(COLLECTION_ALIAS), &reference("R"))
+            .unwrap();
+        run(&mut link);
+
+        link.activate("R", Some(&player_form().identity));
+
+        assert_eq!(texts(&mut link), [message("collection heard its sender")]);
+    }
+
+    #[test]
+    fn a_reference_an_alias_let_go_no_longer_reaches_it() {
+        let mut link = started_quest();
+        link.sim
+            .ref_alias_force_ref_to(&alias(REFERENCE_ALIAS), &reference("R"))
+            .unwrap();
+        run(&mut link);
+        link.sim.ref_alias_clear(&alias(REFERENCE_ALIAS)).unwrap();
+        run(&mut link);
+
+        link.activate("R", Some(&player_form().identity));
+
+        assert_eq!(texts(&mut link), []);
+    }
+
+    #[test]
+    fn a_reset_lets_the_shutdown_run_before_the_scripts_are_attached_again() {
+        let mut link = started_quest();
+
+        with_scripts(&mut link, |sim, scripts| {
+            sim.quest_reset(&QuestKey::new(QUEST), scripts)
+        })
+        .unwrap();
+
+        // Whether the quest system starts the quest again afterwards is its own rule: only the
+        // order up to the new instance's `OnReset` is the wiring's.
+        let actions = texts(&mut link);
+        assert_eq!(
+            actions[..3],
+            [message("shutdown"), message("attached"), message("reset")]
+        );
+    }
+
+    mod attack {
+        //! Defects in how the quest system's events reach the scripts.
+
+        use super::*;
+        use crate::sim::LocationKey;
+
+        const LOCATION_ALIAS: u32 = 3;
+
+        fn custom(
+            scripts: Vec<ObjectBuilder>,
+            attachments: Vec<QuestAttachment>,
+            quest: Quest,
+        ) -> Linked {
+            let mut types = base_types();
+            for script in scripts {
+                types = types.add(script);
+            }
+            let link = ScriptLink::new(
+                types.source(),
+                Box::new(ScriptedRandom::silent()),
+                enables(),
+                Duration::from_millis(1),
+            )
+            .with_quest_scripts(QuestScripts::from_attachments(attachments));
+            let mut linked = started(link);
+            install(&mut linked.sim, vec![quest]);
+            run(&mut linked);
+            linked
+        }
+
+        fn quest_scripts_on(script_name: &str) -> Vec<QuestAttachment> {
+            vec![attachment("quest", None, script_name)]
+        }
+
+        #[test]
+        fn an_alias_filled_just_before_an_activation_still_hears_it_after_its_init() {
+            let mut link = started_quest();
+            link.sim
+                .ref_alias_force_ref_to(&alias(REFERENCE_ALIAS), &reference("R"))
+                .unwrap();
+
+            link.activate("R", Some(&player_form().identity));
+
+            assert_eq!(
+                texts(&mut link),
+                [message("alias init"), message("alias activated")]
+            );
+        }
+
+        #[test]
+        fn a_location_alias_fill_runs_onaliasinit() {
+            let script = script("LocScript")
+                .parent("LocationAlias")
+                .function(handler("OnAliasInit", "location init"));
+            let quest = with_alias(quest(QUEST), LOCATION_ALIAS, AliasKind::Location);
+            let mut attachments = quest_scripts_on("QuestScript");
+            attachments.push(attachment(
+                "alias",
+                Some(i64::from(LOCATION_ALIAS)),
+                "LocScript",
+            ));
+            let mut link = custom(vec![quest_script(), script], attachments, quest);
+            start_quest(&mut link);
+            run(&mut link);
+
+            link.sim
+                .location_alias_force_location_to(
+                    &AliasKey::new(QuestKey::new(QUEST), LOCATION_ALIAS),
+                    &LocationKey::new("0B0001:Test.esm"),
+                )
+                .unwrap();
+
+            assert_eq!(texts(&mut link), [message("location init")]);
+        }
+
+        #[test]
+        fn an_alias_hears_onaliasshutdown_when_its_quest_stops_not_when_it_is_cleared() {
+            let script = script("ShutScript")
+                .parent("ReferenceAlias")
+                .function(handler("OnAliasShutdown", "alias shutdown"));
+            let mut attachments = quest_scripts_on("QuestScript");
+            attachments.push(attachment("alias", Some(1), "ShutScript"));
+            let mut link = custom(
+                vec![quest_script(), script],
+                attachments,
+                quest_with_stages(),
+            );
+            start_quest(&mut link);
+            run(&mut link);
+            link.sim
+                .ref_alias_force_ref_to(&alias(REFERENCE_ALIAS), &reference("R"))
+                .unwrap();
+            run(&mut link);
+
+            link.sim.ref_alias_clear(&alias(REFERENCE_ALIAS)).unwrap();
+            assert_eq!(texts(&mut link), []);
+
+            link.sim
+                .ref_alias_force_ref_to(&alias(REFERENCE_ALIAS), &reference("R"))
+                .unwrap();
+            run(&mut link);
+            with_scripts(&mut link, |sim, scripts| {
+                sim.quest_stop(&QuestKey::new(QUEST), scripts)
+            })
+            .unwrap();
+            assert_eq!(
+                texts(&mut link),
+                [message("alias shutdown"), message("shutdown")]
+            );
+        }
+
+        fn waiter() -> ObjectBuilder {
+            script("Waiter")
+                .parent("Quest")
+                .function(func("OnQuestInit").global_call(
+                    "Utility",
+                    "Wait",
+                    "::nonevar",
+                    vec![crate::papyrus::test_pex::float(1.0e9)],
+                ))
+        }
+
+        #[test]
+        fn a_reset_does_not_wait_for_ever_for_a_stack_that_waits() {
+            let mut link = custom(vec![waiter()], quest_scripts_on("Waiter"), quest(QUEST));
+            start_quest(&mut link);
+            run(&mut link);
+
+            with_scripts(&mut link, |sim, scripts| {
+                sim.quest_reset(&QuestKey::new(QUEST), scripts)
+            })
+            .unwrap();
+            for _ in 0..10 {
+                link.tick(1.0);
+            }
+
+            assert!(link.resets.is_empty(), "the reset is still parked");
+        }
+
+        #[test]
+        fn a_reset_waits_for_a_shutdown_that_finishes_within_one_long_frame() {
+            let shutdown = script("Waiter")
+                .parent("Quest")
+                .function(notify(
+                    func("OnQuestShutdown").global_call(
+                        "Utility",
+                        "Wait",
+                        "::nonevar",
+                        vec![crate::papyrus::test_pex::float(1.0)],
+                    ),
+                    "shutdown finished",
+                ))
+                .function(handler("OnReset", "reset"));
+            let mut link = custom(vec![shutdown], quest_scripts_on("Waiter"), quest(QUEST));
+            start_quest(&mut link);
+            run(&mut link);
+            with_scripts(&mut link, |sim, scripts| {
+                sim.quest_stop(&QuestKey::new(QUEST), scripts)
+            })
+            .unwrap();
+            link.tick(0.0);
+            with_scripts(&mut link, |sim, scripts| {
+                sim.quest_reset(&QuestKey::new(QUEST), scripts)
+            })
+            .unwrap();
+            link.tick(0.0);
+
+            let actions = link.tick(10.0);
+
+            assert!(
+                actions.contains(&message("shutdown finished")),
+                "the reset counted the frame before the scripts ran it: {actions:?}"
+            );
+        }
+
+        #[test]
+        fn an_event_posted_while_an_alias_held_the_reference_reaches_it_though_it_is_cleared_before_the_serve()
+         {
+            let mut link = started_quest();
+            link.sim
+                .ref_alias_force_ref_to(&alias(REFERENCE_ALIAS), &reference("R"))
+                .unwrap();
+            run(&mut link);
+
+            link.activate("R", Some(&player_form().identity));
+            link.sim.ref_alias_clear(&alias(REFERENCE_ALIAS)).unwrap();
+
+            assert_eq!(texts(&mut link), [message("alias activated")]);
+        }
+
+        #[test]
+        fn a_reset_waits_for_a_waiting_shutdown_to_finish() {
+            let shutdown = script("Waiter")
+                .parent("Quest")
+                .function(func("OnQuestShutdown").global_call(
+                    "Utility",
+                    "Wait",
+                    "::nonevar",
+                    vec![crate::papyrus::test_pex::float(2.0)],
+                ))
+                .function(handler("OnReset", "reset"));
+            let mut link = custom(vec![shutdown], quest_scripts_on("Waiter"), quest(QUEST));
+            start_quest(&mut link);
+            run(&mut link);
+            with_scripts(&mut link, |sim, scripts| {
+                sim.quest_stop(&QuestKey::new(QUEST), scripts)
+            })
+            .unwrap();
+            link.tick(0.0);
+            with_scripts(&mut link, |sim, scripts| {
+                sim.quest_reset(&QuestKey::new(QUEST), scripts)
+            })
+            .unwrap();
+
+            link.tick(0.5);
+            assert!(
+                !link.resets.is_empty(),
+                "the reset did not wait for the shutdown"
+            );
+            for _ in 0..4 {
+                link.tick(1.0);
+            }
+
+            assert!(link.resets.is_empty());
+        }
+    }
+}
+
+mod attack_binding_c {
+    //! Defects found by attacking the quest binding.
+
+    use super::quest_seam::{install, quest, with_stage};
+    use super::*;
+    use crate::assets::db::conditions::{Comparand, CompareOp};
+    use crate::assets::db::quests::LogEntry;
+    use crate::assets::db::scripts::QuestAttachment;
+    use crate::conditions::GET_VM_QUEST_VARIABLE;
+    use crate::conditions::test_support::{condition, record_param, text_param, with_params};
+    use crate::rendering::new_game::begin_when_ready;
+    use crate::rendering::script_link::QuestScripts;
+    use crate::sim::QuestKey;
+
+    const QUEST: &str = "0A0001:Test.esm";
+    const STAGE: u16 = 10;
+    const COUNT: i32 = 3;
+
+    /// A start-game quest whose start-up stage shows its entry only while the quest's script
+    /// variable `count` is [`COUNT`], and whose script sets `count` in `OnInit`.
+    fn quest_whose_oninit_sets_the_variable() -> Linked {
+        let mut start_quest = with_stage(quest(QUEST), STAGE);
+        start_quest.flags = 0x1;
+        let stage = start_quest.stages.get_mut(&STAGE).unwrap();
+        stage.flags = 0x2;
+        stage.log_entries.push(LogEntry {
+            row_id: 1,
+            index: 0,
+            flags: 0,
+            text: None,
+            next_quest: None,
+            conditions: vec![with_params(
+                condition(
+                    GET_VM_QUEST_VARIABLE,
+                    CompareOp::Equal,
+                    Comparand::Value(COUNT as f32),
+                ),
+                record_param(QUEST),
+                text_param("count"),
+            )],
+        });
+        let counting = script("Counting")
+            .parent("Quest")
+            .variable("count", "Int", int(0))
+            .function(func("OnInit").op(Opcode::Assign, [id("count"), int(COUNT)]));
+        let link = ScriptLink::new(
+            base_types().add(counting).source(),
+            Box::new(ScriptedRandom::silent()),
+            enables(),
+            Duration::from_millis(1),
+        )
+        .with_quest_scripts(QuestScripts::from_attachments(vec![QuestAttachment {
+            owner: QUEST.to_owned(),
+            kind: "quest".to_owned(),
+            alias_id: None,
+            script: "Counting".to_owned(),
+            properties: Vec::new(),
+        }]));
+        let mut linked = started(link);
+        install(&mut linked.sim, vec![start_quest]);
+        linked
+    }
+
+    /// Vanilla initialises a quest's scripts (`OnInit`) before the quest starts; here the new
+    /// game begins the moment the pass is done, even when the frame's budget ended before the
+    /// `OnInit` ran.
+    #[test]
+    fn the_new_game_reads_variables_after_the_oninit_of_the_attached_scripts_ran() {
+        let mut link = quest_whose_oninit_sets_the_variable();
+        let mut pending = true;
+
+        link.tick_with_budget(0.0, &mut AttachesOnly);
+        begin_when_ready(&mut pending, &link.link, link.vm.as_ref(), &mut link.sim);
+        assert!(pending, "the quest script's OnInit has not run");
+
+        run(&mut link);
+        begin_when_ready(&mut pending, &link.link, link.vm.as_ref(), &mut link.sim);
+
+        let view = link.sim.quest_state(&QuestKey::new(QUEST)).expect("quest");
+        assert!(!pending);
+        assert_eq!(view.shown_entries.get(&STAGE), Some(&0));
+    }
+}
+
+mod quest_read_ahead {
+    //! The quest and alias scripts are read ahead off the frame thread, and the attach pass
+    //! starts when that is done.
+
+    use super::quest_seam::{install, quest};
+    use super::*;
+    use crate::assets::db::scripts::QuestAttachment;
+    use crate::assets::script_files::{
+        QUEST_SCRIPTS, REFERENCE_SCRIPTS, SCRIPT_REACH, ScriptPrefetch,
+    };
+    use crate::rendering::script_link::QuestScripts;
+    use crate::rendering::world_streamer::QuestScriptsRead;
+
+    const QUEST: &str = "0A0001:Test.esm";
+
+    fn scripts() -> Scripts {
+        base_types().add(script("QuestBase").parent("Quest")).add(
+            script("QuestScript")
+                .parent("QuestBase")
+                .function(notify(func("OnInit"), "quest")),
+        )
+    }
+
+    #[test]
+    fn the_pass_waits_for_the_read_ahead_and_then_links_from_memory() {
+        let prefetch = Arc::new(ScriptPrefetch::new(scripts().source()));
+        prefetch.read_ahead(REFERENCE_SCRIPTS.into_iter().chain(QUEST_SCRIPTS), 0);
+        let read = QuestScriptsRead::default();
+        let link = ScriptLink::new(
+            Arc::clone(&prefetch),
+            Box::new(ScriptedRandom::silent()),
+            enables(),
+            Duration::from_millis(1),
+        )
+        .with_quest_scripts(QuestScripts::from_attachments(vec![QuestAttachment {
+            owner: QUEST.to_owned(),
+            kind: "quest".to_owned(),
+            alias_id: None,
+            script: "QuestScript".to_owned(),
+            properties: Vec::new(),
+        }]))
+        .with_quest_scripts_read(Arc::clone(&read));
+        let mut link = started(link);
+        install(&mut link.sim, vec![quest(QUEST)]);
+
+        let waiting = run(&mut link);
+
+        assert_eq!(waiting, []);
+        assert!(!link.quests_ready(), "the scripts are not read ahead yet");
+        assert_eq!(link.stats().unwrap().instances, 0);
+
+        prefetch.read_ahead(["QuestScript"], SCRIPT_REACH);
+        read.set(()).expect("set once");
+        let attached = run(&mut link);
+
+        assert_eq!(attached, [message("quest")]);
+        assert!(link.quests_ready());
+        assert_eq!(link.stats().unwrap().instances, 1);
+        assert_eq!(
+            prefetch.reads_on_demand(),
+            0,
+            "a script was read on the frame"
+        );
+    }
+
+    /// The quest system and scripts of the converted install as the engine builds them at
+    /// start-up, the scripts read ahead as the start-up thread reads them.
+    pub(super) struct InstalledQuests {
+        pub(super) link: Linked,
+        pub(super) prefetch: Arc<ScriptPrefetch<crate::assets::script_files::InstalledScripts>>,
+    }
+
+    pub(super) fn installed_quests() -> InstalledQuests {
+        use crate::assets::db::test_support::installed_database_path;
+        use crate::game_flow::StartMode;
+        let installed = InstalledCells::open();
+        installed.data.read_reference_scripts_ahead();
+        installed.data.read_quest_scripts_ahead(&installed.db);
+        let reads = crate::rendering::startup_reads::StartupDbReads::load(
+            &installed_database_path(),
+            StartMode::Direct,
+        )
+        .expect("the install's start-up reads");
+        let prefetch = Arc::clone(&installed.data.prefetch);
+        let mut link = started(
+            ScriptLink::new(
+                Arc::clone(&prefetch),
+                Box::new(crate::random::SplitMix64::new(1)),
+                (
+                    EnableOverlay::default(),
+                    Arc::clone(&installed.data.enable_index),
+                ),
+                Duration::from_micros(1200),
+            )
+            .with_quest_scripts(QuestScripts::from_attachments(reads.quest_attachments))
+            .with_stage_fragments(reads.script_fragments)
+            .with_quest_scripts_read(Arc::clone(&installed.data.quest_scripts_read)),
+        );
+        link.sim.install_globals(reads.globals);
+        link.sim.install_quests(
+            Arc::new(reads.quest_catalog.expect("the install has quests")),
+            reads.ref_types,
+        );
+        link.sim.install_world_facts(reads.world_facts);
+        InstalledQuests { link, prefetch }
+    }
+
+    #[test]
+    #[ignore = "wall-clock measurement, run by hand; needs a converted installation with assets/scripts (OPENFO4_INSTALL_DIR)"]
+    fn real_install_the_quest_attach_pass_reads_no_file_on_the_frame_thread() {
+        let mut session = installed_quests();
+        let (mut frames, mut slowest) = (0_u32, Duration::ZERO);
+
+        while !session.link.quests_ready() {
+            let frame = std::time::Instant::now();
+            session.link.tick_from(0.016, frame);
+            slowest = slowest.max(frame.elapsed());
+            frames += 1;
+            assert!(frames < 200_000, "the quests never get ready");
+        }
+
+        let stats = session.link.stats().unwrap();
+        println!(
+            "quest scripts: ready after {frames} frames, slowest {slowest:?}, {} instances, {} errors, {} frame-thread reads, {} read-ahead scripts dropped for the 16 MiB cap",
+            stats.instances,
+            stats.errors,
+            session.prefetch.reads_on_demand(),
+            session.prefetch.dropped_for_size()
+        );
+        assert_eq!(session.prefetch.reads_on_demand(), 0);
+    }
+
+    #[test]
+    #[ignore = "wall-clock measurement, run by hand; needs a converted installation with assets/scripts (OPENFO4_INSTALL_DIR)"]
+    fn real_install_the_start_up_read_aheads_are_timed_apart() {
+        use crate::assets::script_files::InstalledScripts;
+        use crate::papyrus::{Name, PexFile, ScriptSource};
+        let installed = InstalledCells::open();
+        let timed = |label: &str, run: &dyn Fn() -> Option<(usize, usize)>| {
+            let started = std::time::Instant::now();
+            let counts = run();
+            let (scripts, bytes) = counts.unwrap_or_default();
+            println!(
+                "{label}: {scripts} scripts, {bytes} bytes, {:?}",
+                started.elapsed()
+            );
+        };
+        timed("native types", &|| {
+            let report = installed.data.read_reference_scripts_ahead();
+            Some((report.scripts, report.bytes))
+        });
+        timed("quest, alias and fragment scripts", &|| {
+            let report = installed.data.read_quest_scripts_ahead(&installed.db);
+            Some((report.scripts, report.bytes))
+        });
+        timed("enable index", &|| {
+            installed.data.load_enable_index(&installed.db);
+            None
+        });
+        timed("persistent references", &|| {
+            installed.data.load_persistent(&installed.db);
+            None
+        });
+
+        let attachments = installed.db.get_quest_attachments().unwrap();
+        let mut names: Vec<&str> = attachments.iter().map(|a| a.script.as_str()).collect();
+        names.sort_unstable();
+        names.dedup();
+        let root = crate::assets::resolve_asset_root(
+            &crate::assets::AssetRootEnv::from_process(),
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")),
+        )
+        .unwrap();
+        let files = InstalledScripts::new(&root);
+        for threads in [1, 8, 1, 8] {
+            let prefetch = ScriptPrefetch::new(InstalledScripts::new(&root));
+            let started = std::time::Instant::now();
+            let report = prefetch.read_ahead_across(&names, SCRIPT_REACH, threads);
+            println!(
+                "read-ahead on {threads} threads: {} scripts, {:?}",
+                report.scripts,
+                started.elapsed()
+            );
+        }
+        let (mut read, mut parse, mut bytes_total) = (Duration::ZERO, Duration::ZERO, 0_usize);
+        let mut slowest = (Duration::ZERO, "");
+        for name in &names {
+            let started = std::time::Instant::now();
+            let bytes = files.load(name).unwrap_or_default();
+            let read_took = started.elapsed();
+            let started = std::time::Instant::now();
+            let file = PexFile::parse(&bytes).ok();
+            let _ = file.as_ref().and_then(|f| {
+                f.object(&Name::new(name))
+                    .map(crate::papyrus::pex::Object::referenced_scripts)
+            });
+            let parse_took = started.elapsed();
+            read += read_took;
+            parse += parse_took;
+            bytes_total += bytes.len();
+            slowest = slowest.max((read_took + parse_took, name));
+        }
+        println!(
+            "{} distinct attached scripts, {bytes_total} bytes: file reads {read:?}, parse and outline {parse:?}, slowest {:?} ({})",
+            names.len(),
+            slowest.0,
+            slowest.1
+        );
+    }
+
+    /// Times the budget calls of one frame: the gap before each call is the work done since the
+    /// previous one, so the longest gaps name the slow steps.
+    struct Probe {
+        inner: crate::papyrus::TimeBudget,
+        last: std::time::Instant,
+        gaps: Vec<(Duration, &'static str, usize)>,
+        calls: usize,
+    }
+
+    impl Probe {
+        fn new(started: std::time::Instant, budget: Duration) -> Self {
+            Self {
+                inner: crate::papyrus::TimeBudget::until(started + budget),
+                last: started,
+                gaps: Vec::new(),
+                calls: 0,
+            }
+        }
+
+        fn note(&mut self, kind: &'static str) {
+            let now = std::time::Instant::now();
+            self.gaps.push((now - self.last, kind, self.calls));
+            self.calls += 1;
+            self.last = now;
+        }
+    }
+
+    impl Budget for Probe {
+        fn take(&mut self) -> bool {
+            self.note("run");
+            self.inner.take()
+        }
+
+        fn take_step(&mut self) -> bool {
+            self.note("step");
+            self.inner.take_step()
+        }
+    }
+
+    /// Where the frames after `begin_new_game` spend their time on the real install.
+    #[test]
+    #[ignore = "wall-clock measurement, run by hand; needs a converted installation with assets/scripts (OPENFO4_INSTALL_DIR)"]
+    fn real_install_the_frames_after_the_new_game_begins_stay_within_the_budget() {
+        let mut session = installed_quests();
+        let mut frames = 0_u32;
+        while !session.link.quests_ready() {
+            session.link.tick(0.016);
+            frames += 1;
+            assert!(frames < 200_000, "the quests never get ready");
+        }
+        let link = &mut session.link;
+        let begun = std::time::Instant::now();
+        link.sim.set_quest_script_events(true);
+        let mut pending = true;
+        crate::rendering::new_game::begin_when_ready(
+            &mut pending,
+            &link.link,
+            link.vm.as_ref(),
+            &mut link.sim,
+        );
+        println!("begin_new_game: {:?}", begun.elapsed());
+        let budget = Duration::from_micros(1200);
+        for frame in 0..60 {
+            let started = std::time::Instant::now();
+            let mut probe = Probe::new(started, budget);
+            link.tick_with_budget(0.016, &mut probe);
+            let total = started.elapsed();
+            probe.gaps.sort_by_key(|gap| std::cmp::Reverse(gap.0));
+            println!(
+                "frame {frame}: {total:?}, {} budget calls, queued {}, worst gaps {:?}",
+                probe.calls,
+                link.link.queued(),
+                &probe.gaps[..probe.gaps.len().min(3)]
+            );
+        }
+    }
+}
+
+mod alias_activation {
+    //! A reference only an alias script handles `OnActivate` for is a target of the player's
+    //! activation, and what that script does to it holds.
+
+    use super::quest_seam::{install, quest, with_alias};
+    use super::*;
+    use crate::assets::db::quests::AliasKind;
+    use crate::assets::db::scripts::QuestAttachment;
+    use crate::rendering::script_link::QuestScripts;
+    use crate::sim::{AliasKey, QuestKey, RefKey, RefScriptType, ScriptRef};
+
+    const QUEST: &str = "0A0001:Test.esm";
+    const POD: &str = "04A012:Fallout4.esm";
+
+    /// Blocks the activation of the reference it is filled with and hides the prompt, and
+    /// hears the activation: what the spouse pod's alias script does on the real install.
+    fn blocking_reference_alias() -> ObjectBuilder {
+        script("PodAlias")
+            .parent("ReferenceAlias")
+            .function(
+                func("OnAliasInit")
+                    .local("held", "ObjectReference")
+                    .method("GetReference", id("self"), "held", vec![])
+                    .method(
+                        "BlockActivation",
+                        id("held"),
+                        "::nonevar",
+                        vec![boolean(true), boolean(true)],
+                    ),
+            )
+            .function(notify(
+                func("OnActivate").param("akActionRef", "ObjectReference"),
+                "alias heard",
+            ))
+    }
+
+    fn silent_reference_alias() -> ObjectBuilder {
+        script("QuietAlias")
+            .parent("ReferenceAlias")
+            .function(notify(func("OnAliasInit"), "quiet"))
+    }
+
+    fn collection_alias() -> ObjectBuilder {
+        script("PodCollection")
+            .parent("RefCollectionAlias")
+            .function(notify(
+                func("OnActivate")
+                    .param("akSender", "ObjectReference")
+                    .param("akActionRef", "ObjectReference"),
+                "collection heard",
+            ))
+    }
+
+    fn linked(script_name: &str, kind: AliasKind) -> Linked {
+        let scripts = base_types()
+            .add(blocking_reference_alias())
+            .add(silent_reference_alias())
+            .add(collection_alias())
+            .add(door_alias())
+            .add(clip_alias())
+            .add(door_collection());
+        let link = ScriptLink::new(
+            scripts.source(),
+            Box::new(ScriptedRandom::silent()),
+            enables(),
+            Duration::from_millis(1),
+        )
+        .with_quest_scripts(QuestScripts::from_attachments(vec![QuestAttachment {
+            owner: QUEST.to_owned(),
+            kind: "alias".to_owned(),
+            alias_id: Some(1),
+            script: script_name.to_owned(),
+            properties: Vec::new(),
+        }]));
+        let mut linked = started(link);
+        install(&mut linked.sim, vec![with_alias(quest(QUEST), 1, kind)]);
+        linked
+            .sim
+            .quest_start(
+                &QuestKey::new(QUEST),
+                &crate::sim::ScriptContext::without_scripts(),
+            )
+            .unwrap();
+        run(&mut linked);
+        linked
+    }
+
+    fn alias() -> AliasKey {
+        AliasKey::new(QuestKey::new(QUEST), 1)
+    }
+
+    fn pod() -> ScriptRef {
+        ScriptRef {
+            key: RefKey::new(POD),
+            script_type: RefScriptType::ObjectReference,
+        }
+    }
+
+    fn player() -> crate::papyrus::HostIdentity {
+        player_form().identity
+    }
+
+    #[test]
+    fn a_reference_an_alias_with_an_activate_handler_holds_is_a_scripted_target_until_it_is_cleared()
+     {
+        let mut link = linked("PodAlias", AliasKind::Reference);
+        assert!(!link.is_scripted_target(POD));
+
+        link.sim.ref_alias_force_ref_to(&alias(), &pod()).unwrap();
+        run(&mut link);
+        assert!(link.is_scripted_target(POD));
+
+        link.sim.ref_alias_clear(&alias()).unwrap();
+        run(&mut link);
+        assert!(!link.is_scripted_target(POD));
+    }
+
+    #[test]
+    fn an_alias_script_without_an_activate_handler_makes_its_reference_no_target() {
+        let mut link = linked("QuietAlias", AliasKind::Reference);
+
+        link.sim.ref_alias_force_ref_to(&alias(), &pod()).unwrap();
+
+        assert_eq!(run(&mut link), [message("quiet")]);
+        assert!(!link.is_scripted_target(POD));
+    }
+
+    #[test]
+    fn activating_the_reference_reaches_the_alias_script_whose_block_holds() {
+        let mut link = linked("PodAlias", AliasKind::Reference);
+        link.sim.ref_alias_force_ref_to(&alias(), &pod()).unwrap();
+        run(&mut link);
+
+        let outcome = link.activate(POD, Some(&player()));
+
+        assert_eq!(outcome, Activation::Blocked);
+        assert_eq!(run(&mut link), [message("alias heard")]);
+        assert!(!link.shows_prompt(POD), "the alias script hid the prompt");
+    }
+
+    /// Hears a door open and close: the alias script of the lever beside the spouse pod.
+    fn door_alias() -> ObjectBuilder {
+        script("DoorAlias")
+            .parent("ReferenceAlias")
+            .function(notify(
+                func("OnOpen").param("akActionRef", "ObjectReference"),
+                "alias heard open",
+            ))
+            .function(notify(
+                func("OnClose").param("akActionRef", "ObjectReference"),
+                "alias heard close",
+            ))
+    }
+
+    /// Registers for the animation event `Stage2` of the reference it is filled with and hears it.
+    fn clip_alias() -> ObjectBuilder {
+        script("ClipAlias")
+            .parent("ReferenceAlias")
+            .function(
+                func("OnAliasInit")
+                    .local("held", "ObjectReference")
+                    .method("GetReference", id("self"), "held", vec![])
+                    .method(
+                        "RegisterForAnimationEvent",
+                        id("self"),
+                        "::nonevar",
+                        vec![id("held"), string("Stage2")],
+                    ),
+            )
+            .function(notify(
+                func("OnAnimationEvent")
+                    .param("akSource", "ObjectReference")
+                    .param("asEventName", "String"),
+                "alias heard marker",
+            ))
+    }
+
+    #[test]
+    fn a_marker_of_the_clip_reaches_the_alias_registered_for_it_and_nobody_else() {
+        let mut link = linked("ClipAlias", AliasKind::Reference);
+        link.sim.ref_alias_force_ref_to(&alias(), &pod()).unwrap();
+        run(&mut link);
+
+        link.animation_event(POD, "Stage3".to_owned());
+        link.animation_event("0A0000:Fallout4.esm", "Stage2".to_owned());
+        assert_eq!(run(&mut link), []);
+
+        link.animation_event(POD, "stage2".to_owned());
+        assert_eq!(run(&mut link), [message("alias heard marker")]);
+    }
+
+    fn door_collection() -> ObjectBuilder {
+        script("DoorCollection")
+            .parent("RefCollectionAlias")
+            .function(notify(
+                func("OnOpen")
+                    .param("akSender", "ObjectReference")
+                    .param("akActionRef", "ObjectReference"),
+                "collection heard open",
+            ))
+    }
+
+    #[test]
+    fn the_alias_holding_a_door_hears_it_open_and_close() {
+        let mut link = linked("DoorAlias", AliasKind::Reference);
+        link.sim.ref_alias_force_ref_to(&alias(), &pod()).unwrap();
+        run(&mut link);
+
+        link.door_settled(POD, DoorState::Open, Some(player().key));
+        link.door_settled(POD, DoorState::Closed, Some(player().key));
+
+        assert_eq!(
+            run(&mut link),
+            [message("alias heard open"), message("alias heard close")]
+        );
+    }
+
+    #[test]
+    fn an_alias_that_was_cleared_before_the_door_settled_hears_nothing() {
+        let mut link = linked("DoorAlias", AliasKind::Reference);
+        link.sim.ref_alias_force_ref_to(&alias(), &pod()).unwrap();
+        run(&mut link);
+        link.sim.ref_alias_clear(&alias()).unwrap();
+        run(&mut link);
+
+        link.door_settled(POD, DoorState::Open, Some(player().key));
+
+        assert_eq!(run(&mut link), []);
+    }
+
+    #[test]
+    fn a_collection_alias_holding_a_door_hears_it_open_with_the_door_as_sender() {
+        let mut link = linked("DoorCollection", AliasKind::Collection);
+        link.sim.collection_add_ref(&alias(), &pod()).unwrap();
+        run(&mut link);
+
+        link.door_settled(POD, DoorState::Open, Some(player().key));
+
+        assert_eq!(run(&mut link), [message("collection heard open")]);
+    }
+
+    #[test]
+    fn a_reference_in_a_collection_alias_with_an_activate_handler_is_a_target_too() {
+        let mut link = linked("PodCollection", AliasKind::Collection);
+        link.sim.collection_add_ref(&alias(), &pod()).unwrap();
+        run(&mut link);
+        assert!(link.is_scripted_target(POD));
+
+        link.activate(POD, Some(&player()));
+
+        assert_eq!(run(&mut link), [message("collection heard")]);
+    }
+
+    /// The spouse pod of `Vault111Cryo`, filled into an alias of the start-game quest
+    /// `DialogueVault111` whose script blocks its activation and handles `OnActivate`.
+    #[test]
+    #[ignore = "needs a converted installation with assets/scripts (OPENFO4_INSTALL_DIR)"]
+    fn real_install_the_spouse_pod_is_a_target_and_its_activation_reaches_the_alias_script() {
+        use super::quest_read_ahead::installed_quests;
+        use crate::rendering::new_game::begin_when_ready;
+        let mut session = installed_quests();
+        let link = &mut session.link;
+        while !link.quests_ready() {
+            link.tick_from(0.016, std::time::Instant::now());
+        }
+
+        let mut pending = true;
+        begin_when_ready(&mut pending, &link.link, link.vm.as_ref(), &mut link.sim);
+        for _ in 0..600 {
+            link.tick_from(0.016, std::time::Instant::now());
+        }
+
+        assert!(!pending);
+        assert!(link.is_scripted_target(POD), "no alias script handles it");
+        for _ in 0..600 {
+            link.tick_from(0.016, std::time::Instant::now());
+        }
+        let queued = link.queued();
+        let errors = link.stats().unwrap().errors;
+
+        assert_eq!(link.activate(POD, Some(&player())), Activation::Blocked);
+        assert_eq!(
+            link.queued(),
+            queued + 1,
+            "no event was queued for the alias"
+        );
+        for _ in 0..600 {
+            link.tick_from(0.016, std::time::Instant::now());
+        }
+
+        assert_eq!(
+            link.queued(),
+            queued,
+            "the alias script did not take the event"
+        );
+        assert_eq!(link.stats().unwrap().errors, errors);
+    }
+
+    /// The spouse pod model `CryoPod02`, loaded from the install as the streamer loads it, placed
+    /// as the animated reference `POD`.
+    fn installed_spouse_pod() -> crate::rendering::animated_objects::AnimatedObjects {
+        use crate::assets::types::animated_mesh::LoadedModel;
+        use crate::rendering::animated_objects::{
+            ActivatorKind, AnimatedObjectEvent, AnimatedObjects, AnimatedRefr,
+        };
+        use crate::sim::refr_entity_id;
+
+        let database = crate::assets::db::test_support::installed_database_path();
+        let assets = std::path::Path::new(&database)
+            .ancestors()
+            .nth(2)
+            .expect("the database lies in the data folder of the assets");
+        let path = assets.join("meshes/Furniture/CryoPod/CryoPod02.glb");
+        let path = path.to_str().expect("the install path is UTF-8");
+        let LoadedModel::Animated(model) = LoadedModel::load(path)
+            .expect("the spouse pod model loads")
+            .model
+        else {
+            panic!("the spouse pod model carries no animation");
+        };
+        let mut objects = AnimatedObjects::default();
+        objects.apply_events(vec![AnimatedObjectEvent::Added(AnimatedRefr {
+            entity: refr_entity_id(POD),
+            model_path: path.to_owned(),
+            form_key: POD.to_owned(),
+            world: glam::Mat4::IDENTITY,
+            rig: model.rig,
+            activatable: true,
+            kind: ActivatorKind::Other,
+        })]);
+        objects
+    }
+
+    /// The stage of `DialogueVault111` whose fragment registers for the animation event.
+    const REGISTERING_STAGE: i32 = 56;
+    /// The stage its `OnAnimationEvent` sets, as the run shows it.
+    const STAGE_SET_BY_THE_EVENT: i32 = 58;
+
+    /// The stages of `DialogueVault111` that are done.
+    fn stages_done(link: &Linked) -> Vec<i32> {
+        let quest = crate::sim::QuestKey::new(DIALOGUE_VAULT_111);
+        (0..=1000)
+            .filter(|&stage| link.sim.quest_is_stage_done(&quest, stage) == Ok(true))
+            .collect()
+    }
+
+    /// The start-game quest registers for the `TransitionComplete` of the spouse pod; the pod's
+    /// own clip `Stage2Transition` passes that marker, and the quest's `OnAnimationEvent` sets
+    /// the next stage.
+    #[test]
+    #[ignore = "needs a converted installation with assets/scripts and the spouse pod model (OPENFO4_INSTALL_DIR)"]
+    fn real_install_the_spouse_pod_clip_marker_reaches_the_quest_and_it_sets_its_stage() {
+        use super::quest_read_ahead::installed_quests;
+        use crate::rendering::new_game::begin_when_ready;
+        let mut session = installed_quests();
+        let link = &mut session.link;
+        while !link.quests_ready() {
+            link.tick_from(0.016, std::time::Instant::now());
+        }
+        link.sim.set_quest_script_events(true);
+        let mut pending = true;
+        begin_when_ready(&mut pending, &link.link, link.vm.as_ref(), &mut link.sim);
+        assert!(!pending);
+        link.sim.run_quest_debug_script(&format!(
+            "setstage {DIALOGUE_VAULT_111} {REGISTERING_STAGE}"
+        ));
+        for _ in 0..600 {
+            link.tick_from(0.016, std::time::Instant::now());
+        }
+        let before = stages_done(link);
+        assert!(
+            before.contains(&REGISTERING_STAGE),
+            "the quest did not reach its stage {REGISTERING_STAGE}: {before:?}"
+        );
+        for _ in 0..600 {
+            link.tick_from(0.016, std::time::Instant::now());
+        }
+        assert_eq!(stages_done(link), before, "the quest was not at rest");
+
+        let mut pod = installed_spouse_pod();
+        let played = pod
+            .play_named(crate::sim::refr_entity_id(POD), "Stage2Transition")
+            .expect("the pod plays its clip");
+        let mut markers = Vec::new();
+        for _ in 0..((played.length / 0.016) as usize + 2) {
+            pod.tick(0.016);
+            markers.extend(pod.take_markers());
+        }
+        assert!(
+            markers
+                .iter()
+                .any(|marker| marker.name == "TransitionComplete"),
+            "the clip passed {markers:?}"
+        );
+        let log = LinkLog::default();
+        let subscriber = tracing_subscriber::layer::SubscriberExt::with(
+            tracing_subscriber::registry(),
+            log.clone(),
+        );
+        tracing::subscriber::with_default(subscriber, || {
+            for marker in markers {
+                link.animation_event(&marker.key, marker.name);
+            }
+            for _ in 0..600 {
+                link.tick_from(0.016, std::time::Instant::now());
+            }
+        });
+
+        let newly_done: Vec<i32> = stages_done(link)
+            .into_iter()
+            .filter(|stage| !before.contains(stage))
+            .collect();
+        assert_eq!(newly_done, [STAGE_SET_BY_THE_EVENT]);
+        let log = log.lines();
+        assert!(
+            !log.iter().any(|line| line.contains("HasDirectLOS")),
+            "the stage's line of sight question is unanswered: {log:?}"
+        );
+        assert!(
+            !log.iter().any(|line| line.contains("on a None object")),
+            "the stage still calls on a None object: {log:?}"
+        );
+    }
+
+    /// Records the machine's debug lines of the script link.
+    #[derive(Clone, Default)]
+    struct LinkLog(Arc<Mutex<Vec<String>>>);
+
+    impl LinkLog {
+        fn lines(&self) -> Vec<String> {
+            self.0.lock().unwrap().clone()
+        }
+    }
+
+    impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for LinkLog {
+        fn on_event(
+            &self,
+            event: &tracing::Event<'_>,
+            _: tracing_subscriber::layer::Context<'_, S>,
+        ) {
+            struct Message(String);
+            impl tracing::field::Visit for Message {
+                fn record_debug(
+                    &mut self,
+                    field: &tracing::field::Field,
+                    value: &dyn std::fmt::Debug,
+                ) {
+                    if field.name() == "message" {
+                        self.0 = format!("{value:?}");
+                    }
+                }
+            }
+            let mut message = Message(String::new());
+            event.record(&mut message);
+            self.0.lock().unwrap().push(message.0);
+        }
+    }
+
+    /// The lever beside the spouse pod of `Vault111Cryo` (an animated door) and the alias of
+    /// `DialogueVault111` that holds it.
+    const SPOUSE_LEVER: &str = "0A179F:Fallout4.esm";
+    const SPOUSE_LEVER_ALIAS: u32 = 7;
+
+    #[test]
+    #[ignore = "needs a converted installation with assets/scripts (OPENFO4_INSTALL_DIR)"]
+    fn real_install_the_spouse_lever_opening_and_closing_reaches_its_alias_script() {
+        use super::quest_read_ahead::installed_quests;
+        use crate::rendering::new_game::begin_when_ready;
+        use tracing_subscriber::layer::SubscriberExt;
+        let mut session = installed_quests();
+        let link = &mut session.link;
+        while !link.quests_ready() {
+            link.tick_from(0.016, std::time::Instant::now());
+        }
+        let mut pending = true;
+        begin_when_ready(&mut pending, &link.link, link.vm.as_ref(), &mut link.sim);
+        for _ in 0..1200 {
+            link.tick_from(0.016, std::time::Instant::now());
+        }
+        assert!(!pending);
+        let log = LinkLog::default();
+        let subscriber = tracing_subscriber::registry().with(log.clone());
+
+        tracing::subscriber::with_default(subscriber, || {
+            link.activate(SPOUSE_LEVER, Some(&player()));
+            link.door_settled(SPOUSE_LEVER, DoorState::Open, Some(player().key));
+            link.door_settled(SPOUSE_LEVER, DoorState::Closed, Some(player().key));
+            for _ in 0..600 {
+                link.tick_from(0.016, std::time::Instant::now());
+            }
+        });
+
+        let alias = AliasKey::new(QuestKey::new("01ED62:Fallout4.esm"), SPOUSE_LEVER_ALIAS);
+        let log = log.lines();
+        for event in ["OnOpen", "OnClose"] {
+            assert!(
+                log.contains(&format!("event {event} -> {alias}")),
+                "the alias script never took {event}: {log:?}"
+            );
+        }
+    }
+
+    /// The lever script's own call: `OnOpen` plays the clip `Stage2` on the spouse pod and waits
+    /// for its marker `TransitionComplete`; however the engine answers, the script goes on.
+    #[test]
+    #[ignore = "needs a converted installation with assets/scripts (OPENFO4_INSTALL_DIR)"]
+    fn real_install_the_spouse_lever_opening_plays_the_pod_clip_and_waits_for_its_marker() {
+        use super::quest_read_ahead::installed_quests;
+        use crate::rendering::new_game::begin_when_ready;
+        let mut session = installed_quests();
+        let link = &mut session.link;
+        while !link.quests_ready() {
+            link.tick_from(0.016, std::time::Instant::now());
+        }
+        let mut pending = true;
+        begin_when_ready(&mut pending, &link.link, link.vm.as_ref(), &mut link.sim);
+        for _ in 0..1200 {
+            link.tick_from(0.016, std::time::Instant::now());
+        }
+        let errors = link.stats().unwrap().errors;
+
+        link.door_settled(SPOUSE_LEVER, DoorState::Open, Some(player().key));
+        let mut waits = Vec::new();
+        for _ in 0..600 {
+            waits.extend(
+                link.tick_from(0.016, std::time::Instant::now())
+                    .into_iter()
+                    .filter(|action| matches!(action, EngineAction::PlayAnimationAndWait { .. })),
+            );
+        }
+
+        let [
+            EngineAction::PlayAnimationAndWait {
+                reference,
+                clip,
+                event,
+                token,
+            },
+        ] = waits.as_slice()
+        else {
+            panic!("the lever asked for {waits:?}");
+        };
+        assert_eq!(
+            (reference.as_str(), clip.as_str(), event.as_str()),
+            (POD, "Stage2", "TransitionComplete")
+        );
+        link.animation_wait_started(*token, Err("the clip cannot be played".to_owned()));
+        for _ in 0..60 {
+            link.tick_from(0.016, std::time::Instant::now());
+        }
+        assert_eq!(link.stats().unwrap().errors, errors);
+    }
+}
+
+mod objective_natives {
+    //! The objective natives pass their arguments to the quest system in the order they declare.
+
+    use super::quest_seam::{install, quest};
+    use super::*;
+    use crate::assets::db::quests::Objective;
+    use crate::assets::db::scripts::QuestAttachment;
+    use crate::rendering::script_link::QuestScripts;
+    use crate::sim::QuestKey;
+
+    const QUEST: &str = "0A0001:Test.esm";
+    const SHOWN: i32 = 5;
+    const HIDDEN_AGAIN: i32 = 6;
+
+    fn calling(function: FunctionBuilder, objective: i32, flags: [bool; 2]) -> FunctionBuilder {
+        function.method(
+            "SetObjectiveDisplayed",
+            id("self"),
+            "::nonevar",
+            vec![int(objective), boolean(flags[0]), boolean(flags[1])],
+        )
+    }
+
+    #[test]
+    fn set_objective_displayed_passes_displayed_and_force_in_that_order() {
+        let objectives = script("ObjectiveUser").parent("Quest").function(calling(
+            calling(
+                calling(
+                    func("OnInit").local("started", "Bool").method(
+                        "Start",
+                        id("self"),
+                        "started",
+                        vec![],
+                    ),
+                    SHOWN,
+                    [true, false],
+                ),
+                HIDDEN_AGAIN,
+                [true, false],
+            ),
+            HIDDEN_AGAIN,
+            [false, true],
+        ));
+        let link = ScriptLink::new(
+            base_types().add(objectives).source(),
+            Box::new(ScriptedRandom::silent()),
+            enables(),
+            Duration::from_millis(1),
+        )
+        .with_quest_scripts(QuestScripts::from_attachments(vec![QuestAttachment {
+            owner: QUEST.to_owned(),
+            kind: "quest".to_owned(),
+            alias_id: None,
+            script: "ObjectiveUser".to_owned(),
+            properties: Vec::new(),
+        }]));
+        let mut link = started(link);
+        let mut with_objectives = quest(QUEST);
+        for index in [SHOWN, HIDDEN_AGAIN] {
+            let index = u16::try_from(index).unwrap();
+            with_objectives.objectives.insert(
+                index,
+                Objective {
+                    index,
+                    flags: 0,
+                    text: None,
+                    targets: Vec::new(),
+                },
+            );
+        }
+        install(&mut link.sim, vec![with_objectives]);
+
+        run(&mut link);
+
+        let quest = QuestKey::new(QUEST);
+        assert_eq!(link.stats().unwrap().errors, 0);
+        assert_eq!(
+            link.sim.quest_is_objective_displayed(&quest, SHOWN),
+            Ok(true)
+        );
+        assert_eq!(
+            link.sim.quest_is_objective_displayed(&quest, HIDDEN_AGAIN),
+            Ok(false),
+            "displayed false with force true hides it"
+        );
+    }
+}
+
+mod attack_binding_e {
+    //! An alias script that changes state keeps the activation target set right.
+
+    use super::quest_seam::{install, quest, with_alias};
+    use super::*;
+    use crate::assets::db::quests::AliasKind;
+    use crate::assets::db::scripts::QuestAttachment;
+    use crate::rendering::script_link::QuestScripts;
+    use crate::sim::{AliasKey, QuestKey, RefKey, RefScriptType, ScriptRef};
+
+    const QUEST: &str = "0A0001:Test.esm";
+    const POD: &str = "04A012:Fallout4.esm";
+
+    fn attach(owner_kind: &str, alias_id: Option<i64>, script: &str) -> QuestAttachment {
+        QuestAttachment {
+            owner: QUEST.to_owned(),
+            kind: owner_kind.to_owned(),
+            alias_id,
+            script: script.to_owned(),
+            properties: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn an_alias_script_that_enters_the_state_with_its_activate_handler_in_oninit_makes_a_target() {
+        let aliased = script("Switching")
+            .parent("ReferenceAlias")
+            .function(func("OnAliasInit").method(
+                "GotoState",
+                id("self"),
+                "::nonevar",
+                vec![string("Ready")],
+            ))
+            .state(
+                "Ready",
+                [func("OnActivate").param("akActionRef", "ObjectReference")],
+            );
+        let link = ScriptLink::new(
+            base_types().add(aliased).source(),
+            Box::new(ScriptedRandom::silent()),
+            enables(),
+            Duration::from_millis(1),
+        )
+        .with_quest_scripts(QuestScripts::from_attachments(vec![attach(
+            "alias",
+            Some(1),
+            "Switching",
+        )]));
+        let mut linked = started(link);
+        install(
+            &mut linked.sim,
+            vec![with_alias(quest(QUEST), 1, AliasKind::Reference)],
+        );
+        linked
+            .sim
+            .quest_start(
+                &QuestKey::new(QUEST),
+                &crate::sim::ScriptContext::without_scripts(),
+            )
+            .unwrap();
+        run(&mut linked);
+        let alias = AliasKey::new(QuestKey::new(QUEST), 1);
+        let pod = ScriptRef {
+            key: RefKey::new(POD),
+            script_type: RefScriptType::ObjectReference,
+        };
+
+        linked.sim.ref_alias_force_ref_to(&alias, &pod).unwrap();
+        run(&mut linked);
+        run(&mut linked);
+
+        assert!(
+            linked.is_scripted_target(POD),
+            "the alias is in Ready, which handles OnActivate"
+        );
+    }
+}
+
+mod endless_oninit {
+    //! A quest script that waits in `OnInit` for good must not stall the new game.
+
+    use super::quest_seam::{install, quest};
+    use super::*;
+    use crate::assets::db::scripts::QuestAttachment;
+    use crate::papyrus::test_pex::float;
+    use crate::rendering::new_game::begin_when_ready;
+    use crate::rendering::script_link::QuestScripts;
+
+    const QUEST: &str = "0A0001:Test.esm";
+
+    #[test]
+    fn a_quest_script_whose_oninit_waits_forever_does_not_stop_the_new_game_for_good() {
+        let forever = script("Forever").parent("Quest").function(
+            func("OnInit")
+                .global_call("Utility", "Wait", "::nonevar", vec![float(1.0)])
+                .op(Opcode::Jmp, [int(-1)]),
+        );
+        let attachment = QuestAttachment {
+            owner: QUEST.to_owned(),
+            kind: "quest".to_owned(),
+            alias_id: None,
+            script: "Forever".to_owned(),
+            properties: Vec::new(),
+        };
+        let link = ScriptLink::new(
+            base_types().add(forever).source(),
+            Box::new(ScriptedRandom::silent()),
+            enables(),
+            Duration::from_millis(1),
+        )
+        .with_quest_scripts(QuestScripts::from_attachments(vec![attachment]));
+        let mut linked = started(link);
+        install(&mut linked.sim, vec![quest(QUEST)]);
+        let mut pending = true;
+
+        for _ in 0..600 {
+            linked.tick_with_budget(1.0, &mut InstructionBudget::new(100_000));
+            begin_when_ready(
+                &mut pending,
+                &linked.link,
+                linked.vm.as_ref(),
+                &mut linked.sim,
+            );
+        }
+
+        assert!(!pending, "ten game minutes later the new game still waits");
+    }
+}
+
+mod animation_wait {
+    //! `PlayAnimationAndWait`: the script resumes with true when the marker of the clip comes, and
+    //! with false, at once or when the clip should have ended, when it cannot.
+
+    use super::*;
+    use crate::papyrus::LatentToken;
+
+    const WAITER: &str = "W";
+
+    /// `count` frames of `dt` seconds; what they made the engine do.
+    fn frames(link: &mut Linked, dt: f32, count: usize) -> Vec<EngineAction> {
+        (0..count)
+            .flat_map(|_| link.tick_with_budget(dt, &mut InstructionBudget::new(100_000)))
+            .collect()
+    }
+
+    fn waiter() -> ObjectBuilder {
+        script("Waiter").parent("ObjectReference").function(
+            func("OnActivate")
+                .param("akActionRef", "ObjectReference")
+                .local("ok", "Bool")
+                .local("text", "String")
+                .method(
+                    "PlayAnimationAndWait",
+                    id("self"),
+                    "ok",
+                    vec![string("Stage2"), string("TransitionComplete")],
+                )
+                .op(Opcode::Cast, [id("text"), id("ok")])
+                .global_call("Debug", "Notification", "::nonevar", vec![id("text")]),
+        )
+    }
+
+    /// The waiter has asked the engine to play its clip; the token of its wait.
+    fn waiting() -> (Linked, Arc<CellScripts>, LatentToken) {
+        let cell = cell(&[WAITER], &[(WAITER, "Waiter")]);
+        let mut link = link_with(base_types().add(waiter()));
+        load(&mut link, &cell);
+        run(&mut link);
+        link.activate(WAITER, Some(&player_form().identity));
+        let actions = run(&mut link);
+        let token = actions
+            .into_iter()
+            .find_map(|action| match action {
+                EngineAction::PlayAnimationAndWait {
+                    reference,
+                    clip,
+                    event,
+                    token,
+                } => {
+                    assert_eq!(
+                        (reference.as_str(), clip.as_str(), event.as_str()),
+                        (WAITER, "Stage2", "TransitionComplete")
+                    );
+                    Some(token)
+                }
+                _ => None,
+            })
+            .expect("the call asks the engine to play the clip");
+        (link, cell, token)
+    }
+
+    #[test]
+    fn the_script_resumes_with_true_when_the_clip_passes_the_marker() {
+        let (mut link, _, token) = waiting();
+        link.animation_wait_started(token, Ok(5.3));
+
+        link.animation_event("OTHER", "TransitionComplete".to_owned());
+        link.animation_event(WAITER, "Stage3".to_owned());
+        assert_eq!(run(&mut link), [], "another reference or marker");
+
+        link.animation_event(WAITER, "transitioncomplete".to_owned());
+        assert_eq!(run(&mut link), [message("True")]);
+    }
+
+    #[test]
+    fn the_script_resumes_with_false_at_once_when_the_clip_cannot_start_or_lacks_the_marker() {
+        for reason in [
+            "the model has no clip named Stage2",
+            "the clip has no marker",
+        ] {
+            let (mut link, _, token) = waiting();
+
+            link.animation_wait_started(token, Err(reason.to_owned()));
+
+            assert_eq!(run(&mut link), [message("False")], "{reason}");
+        }
+    }
+
+    #[test]
+    fn the_script_resumes_with_false_when_its_reference_unloads_while_the_clip_plays() {
+        let (mut link, cell, token) = waiting();
+        link.animation_wait_started(token, Ok(5.3));
+
+        link.apply_cell_events(vec![ScriptCellEvent::Unloaded(cell)]);
+
+        assert_eq!(run(&mut link), [message("False")]);
+    }
+
+    #[test]
+    fn the_script_resumes_with_false_when_its_reference_is_disabled_while_the_clip_plays() {
+        let (mut link, _, token) = waiting();
+        link.animation_wait_started(token, Ok(5.3));
+
+        link.apply(vec![crate::papyrus::ScriptEffect::SetEnabled {
+            target: crate::rendering::script_link::identity(WAITER),
+            enabled: false,
+        }]);
+
+        assert_eq!(run(&mut link), [message("False")]);
+    }
+
+    #[test]
+    fn the_script_resumes_with_false_when_the_clip_ends_without_the_marker() {
+        let (mut link, _, token) = waiting();
+        link.animation_wait_started(token, Ok(2.0));
+
+        assert_eq!(frames(&mut link, 0.1, 20), []);
+        assert_eq!(frames(&mut link, 0.1, 12), [message("False")]);
+    }
+
+    /// The clip player moves a clip by at most `clip_seconds` of a frame, so a long frame moves the wait
+    /// no further than that either.
+    #[test]
+    fn a_long_frame_moves_the_wait_no_further_than_it_moves_the_clip() {
+        let (mut link, _, token) = waiting();
+        link.animation_wait_started(token, Ok(2.0));
+
+        assert_eq!(frames(&mut link, 5.0, 1), []);
+        assert_eq!(frames(&mut link, 0.1, 20), []);
+        assert_eq!(frames(&mut link, 0.1, 10), [message("False")]);
+    }
+
+    #[test]
+    fn every_frame_above_the_cap_moves_the_wait_by_the_cap() {
+        let (mut link, _, token) = waiting();
+        link.animation_wait_started(token, Ok(0.5));
+
+        assert_eq!(frames(&mut link, 0.15, 14), []);
+        assert_eq!(frames(&mut link, 0.15, 2), [message("False")]);
+    }
+
+    #[test]
+    fn a_frame_of_a_negative_length_does_not_give_the_wait_time_back() {
+        let (mut link, _, token) = waiting();
+        link.animation_wait_started(token, Ok(0.5));
+
+        assert_eq!(frames(&mut link, 0.1, 10), []);
+        assert_eq!(frames(&mut link, -5.0, 3), []);
+        assert_eq!(frames(&mut link, 0.1, 8), [message("False")]);
+    }
+
+    #[test]
+    fn a_second_clip_a_script_plays_on_the_reference_ends_the_wait_with_false() {
+        let (mut link, _, token) = waiting();
+        link.animation_wait_started(token, Ok(5.3));
+
+        link.apply(vec![crate::papyrus::ScriptEffect::PlayAnimation {
+            target: crate::rendering::script_link::identity(WAITER),
+            name: "Idle".to_owned(),
+        }]);
+
+        assert_eq!(run(&mut link), [message("False")]);
+    }
+
+    #[test]
+    fn an_activation_that_moves_the_object_ends_the_wait_with_false() {
+        let (mut link, _, token) = waiting();
+        link.animation_wait_started(token, Ok(5.3));
+
+        link.animation_replaced(WAITER);
+
+        assert_eq!(run(&mut link), [message("False")]);
+    }
+
+    #[test]
+    fn a_marker_before_the_engine_started_the_clip_does_not_resume_the_script() {
+        let (mut link, _, token) = waiting();
+
+        link.animation_event(WAITER, "TransitionComplete".to_owned());
+        assert_eq!(run(&mut link), []);
+
+        link.animation_wait_started(token, Ok(5.3));
+        link.animation_event(WAITER, "TransitionComplete".to_owned());
+        assert_eq!(run(&mut link), [message("True")]);
+    }
+
+    #[test]
+    fn a_wait_ends_with_false_when_the_clip_and_its_slack_have_passed_to_the_instant() {
+        let (mut link, _, token) = waiting();
+        link.animation_wait_started(token, Ok(0.5));
+
+        // 1.5 s of clip time and slack, in frames of 1/16 s: 24 of them, in whole binary fractions.
+        assert_eq!(frames(&mut link, 0.0625, 23), []);
+        assert_eq!(frames(&mut link, 0.0625, 1), [message("False")]);
+    }
+    fn token_of(actions: Vec<EngineAction>) -> LatentToken {
+        actions
+            .into_iter()
+            .find_map(|action| match action {
+                EngineAction::PlayAnimationAndWait { token, .. } => Some(token),
+                _ => None,
+            })
+            .expect("the call asks the engine to play the clip")
+    }
+
+    #[test]
+    fn a_wait_that_ended_with_the_marker_does_not_resume_again_on_timeout_or_unload() {
+        let (mut link, cell, token) = waiting();
+        link.animation_wait_started(token, Ok(0.5));
+        link.animation_event(WAITER, "TransitionComplete".to_owned());
+        assert_eq!(run(&mut link), [message("True")]);
+
+        let later = link.tick_with_budget(5.0, &mut InstructionBudget::new(100_000));
+        link.apply_cell_events(vec![ScriptCellEvent::Unloaded(cell)]);
+
+        assert_eq!(later, []);
+        assert_eq!(run(&mut link), []);
+    }
+
+    #[test]
+    fn ticks_of_no_time_never_time_a_wait_out() {
+        let (mut link, _, token) = waiting();
+        link.animation_wait_started(token, Ok(0.0));
+
+        for _ in 0..50 {
+            assert_eq!(run(&mut link), []);
+        }
+
+        link.animation_event(WAITER, "TransitionComplete".to_owned());
+        assert_eq!(run(&mut link), [message("True")]);
+    }
+
+    #[test]
+    fn a_marker_that_comes_in_the_frame_of_the_deadline_beats_the_deadline() {
+        let (mut link, _, token) = waiting();
+        link.animation_wait_started(token, Ok(2.0));
+
+        link.animation_event(WAITER, "TransitionComplete".to_owned());
+
+        assert_eq!(
+            link.tick_with_budget(3.0, &mut InstructionBudget::new(100_000)),
+            [message("True")]
+        );
+    }
+
+    #[test]
+    fn a_marker_names_surrounding_whitespace_does_not_stop_the_wait_from_resuming() {
+        let (mut link, _, token) = waiting();
+        link.animation_wait_started(token, Ok(5.3));
+
+        link.animation_event(WAITER, " TransitionComplete ".to_owned());
+
+        assert_eq!(run(&mut link), [message("True")]);
+    }
+
+    #[test]
+    fn a_second_wait_on_the_reference_ends_the_first_with_false() {
+        let (mut link, _, first) = waiting();
+        link.animation_wait_started(first, Ok(5.3));
+        link.activate(WAITER, Some(&player_form().identity));
+        let second = token_of(run(&mut link));
+        link.animation_wait_started(second, Ok(5.3));
+
+        link.animation_event(WAITER, "TransitionComplete".to_owned());
+
+        assert_eq!(run(&mut link), [message("False"), message("True")]);
+    }
+
+    #[test]
+    fn a_wait_whose_start_comes_after_its_reference_unloaded_resumes_nothing_twice() {
+        let (mut link, cell, token) = waiting();
+        link.apply_cell_events(vec![ScriptCellEvent::Unloaded(cell)]);
+        assert_eq!(run(&mut link), [message("False")]);
+
+        link.animation_wait_started(token, Ok(5.3));
+        link.animation_event(WAITER, "TransitionComplete".to_owned());
+
+        assert_eq!(run(&mut link), []);
+    }
+}

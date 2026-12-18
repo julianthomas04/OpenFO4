@@ -25,6 +25,9 @@ physics engine types never leave the module.
 
 The main thread runs the event loop, the update, the simulation tick and
 rendering. Background threads only load and prepare data.
+The Papyrus machine is built on the thread that runs the frame and is lent to
+every update; `State` holds only the script link that queues work for it (see
+[scripting.md](scripting.md)).
 
 ## Errors
 
@@ -48,6 +51,8 @@ units. `bethesda_space.rs` owns the conversion.
 | `rendering/` | `State` and the GPU frame | [rendering/](rendering/README.md) |
 | `sim/` | Gameplay state and physics | [simulation.md](simulation.md) |
 | `sim/quests/` | Quest state, aliases and the Story Manager | [quests.md](quests.md) |
+| `papyrus/` | Compiled scripts and the virtual machine that runs them | [scripting.md](scripting.md) |
+| `rendering/script_link/` | The seam between the engine and the script machine | [scripting.md](scripting.md) |
 | `water_world/` | The world-side water model | [simulation.md](simulation.md) |
 | `navmesh/` | Runtime navigation meshes | [navmesh.md](navmesh.md) |
 | `anim/` | Skeletons, clips and pose playback | [characters.md](characters.md) |

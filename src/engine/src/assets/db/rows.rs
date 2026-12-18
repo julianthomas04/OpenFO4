@@ -30,6 +30,14 @@ pub(super) fn query_by_keys<T>(
     Ok(found)
 }
 
+/// Keys per `IN (...)` list, well below `SQLite`'s parameter limit.
+pub(super) const KEYS_PER_QUERY: usize = 500;
+
+/// `count` comma-separated `?` placeholders.
+pub(super) fn placeholders(count: usize) -> String {
+    vec!["?"; count].join(", ")
+}
+
 pub(super) fn narrow<T: TryFrom<i64>>(value: i64, column: &str, row: &str) -> anyhow::Result<T> {
     T::try_from(value).map_err(|_| anyhow::anyhow!("{row}: {column} {value} is out of range"))
 }

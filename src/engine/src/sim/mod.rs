@@ -178,6 +178,15 @@ pub fn world_to_grid(pos: Vec3) -> CellGrid {
     )
 }
 
+/// The player's upright collision capsule, in engine space.
+#[derive(Debug, Copy, Clone, PartialEq)]
+pub struct PlayerCapsuleSpec {
+    pub center: Vec3,
+    /// Half the length of the cylinder between the caps.
+    pub half_cylinder: f32,
+    pub radius: f32,
+}
+
 /// The spawned player's body, for what reacts to where its feet are.
 #[derive(Debug, Copy, Clone, PartialEq)]
 pub struct PlayerBody {
@@ -491,6 +500,13 @@ impl SimWorld {
                     self.pending_colliders.push_add_objects(grid, payload);
                 } else {
                     apply_collider_work(&mut self.physics, Deferred::AddObjects { grid, payload });
+                }
+            }
+            SimCommand::RemoveRefColliders { grid, ref_key } => {
+                if self.defers_colliders() {
+                    self.pending_colliders.push_remove_ref(grid, ref_key);
+                } else {
+                    apply_collider_work(&mut self.physics, Deferred::RemoveRef { grid, ref_key });
                 }
             }
             SimCommand::RemoveCellColliders { grid } => {
@@ -865,6 +881,24 @@ impl SimWorld {
         })
     }
 
+    /// The player's collision capsule where the last fixed step left it (not interpolated); `None`
+    /// under the same conditions as [`player_eye`](Self::player_eye).
+    pub fn player_capsule(&self) -> Option<PlayerCapsuleSpec> {
+        if !self.player_is_placed() {
+            return None;
+        }
+        Some(PlayerCapsuleSpec {
+            center: self.player.pos,
+            half_cylinder: player::HALF_CYLINDER,
+            radius: player::RADIUS,
+        })
+    }
+
+    /// Spawned onto the ground and not waiting for a teleport's destination collision.
+    fn player_is_placed(&self) -> bool {
+        self.player.spawned && self.player.pending_spawn.is_none()
+    }
+
     /// The capsule centre between the last two fixed steps; `None` under the same conditions as
     /// [`player_eye`](Self::player_eye).
     fn interpolated_player_center(&self) -> Option<Vec3> {
@@ -1152,6 +1186,13 @@ impl SimWorld {
             .map(|(_, translation)| translation)
     }
 
+    /// Whether the player's eye sees the centre of the reference `ref_key` (see
+    /// `PhysicsContext::sees_reference`); `None` without an eye or without a loaded collider of
+    /// the reference.
+    pub fn player_sees_reference(&self, ref_key: &str) -> Option<bool> {
+        self.physics.sees_reference(self.player_eye()?, ref_key)
+    }
+
     /// The first-person eye heights the player was built with.
     pub fn eye_heights(&self) -> EyeHeights {
         self.player.eye_heights()
@@ -1200,6 +1241,13 @@ fn apply_collider_work(physics: &mut physics::PhysicsContext, work: Deferred<Cel
         Deferred::PhysicsCenter { grid, radius } => {
             let _span = tracing::trace_span!("sim_set_physics_center").entered();
             physics.set_physics_center(grid, radius);
+        }
+        Deferred::RemoveRef { grid, ref_key } => {
+            if !physics.remove_ref_colliders(grid, &ref_key) {
+                tracing::debug!(
+                    "sim: {ref_key} has no body or collider in cell {grid:?} to remove"
+                );
+            }
         }
     }
 }

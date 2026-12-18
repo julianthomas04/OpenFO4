@@ -52,6 +52,21 @@ The HUD lines for quests take their leading words from the game settings
 `sQuestFailed`, `sHUDCompleted` and `sHUDFailed`. A setting that is missing or blank is logged
 once and its lines show the text alone.
 
+### Scripts
+
+The "Scripts" section of the developer menu shows the script machine's
+statistics, see [scripting](scripting.md#developer-tools). The machine and the
+script link log under the target `openfo4::papyrus`.
+
+`OPENFO4_AUTO_ACTIVATE="<ref>[@<seconds>],..."` activates references in order
+without input, as the player activates them with E: the scripts hear it first,
+then the engine's default action runs, so a load door teleports. `<ref>` is a
+placed reference's form key. `@<seconds>` makes a step due that many seconds
+after the player spawned; a step without it is due 180 frames after the previous
+step. A step waits while its reference is in no drawn cell or its door cannot
+teleport yet, for 30 seconds at most, then it is skipped with a warning. An
+entry that cannot be read is reported and left out.
+
 ## Environment switches
 
 All environment switches start with `OPENFO4_`. An invalid value for an optional

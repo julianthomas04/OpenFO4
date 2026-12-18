@@ -15,7 +15,7 @@ namespace InstallerTests.Pipeline
         public void ThePersistedIdsAreTheOnesTheMarkerFormatPromises()
         {
             Assert.Equal(
-                ["shaders", "interface", "audio", "video", "meshes", "collision", "animations", "textures-database"],
+                ["shaders", "interface", "audio", "video", "meshes", "collision", "animations", "textures-database", "scripts"],
                 AssetGroups.All.Select(AssetGroups.Id));
         }
 
@@ -61,10 +61,10 @@ namespace InstallerTests.Pipeline
         }
 
         [Fact]
-        public void MeshesPullInAnimationsAndTexturesDatabase()
+        public void MeshesPullInAnimationsTexturesDatabaseAndTheScriptsWrittenIntoThatDatabase()
         {
             Assert.Equal(
-                new[] { AssetGroup.Meshes, AssetGroup.Animations, AssetGroup.TexturesDatabase }.Order(),
+                new[] { AssetGroup.Meshes, AssetGroup.Animations, AssetGroup.TexturesDatabase, AssetGroup.Scripts }.Order(),
                 AssetGroups.WithDependents([AssetGroup.Meshes]).Order());
         }
 
@@ -72,7 +72,7 @@ namespace InstallerTests.Pipeline
         public void TheClosureOfSeveralGroupsIsTheUnionOfTheirs()
         {
             Assert.Equal(
-                new[] { AssetGroup.Shaders, AssetGroup.Meshes, AssetGroup.Animations, AssetGroup.TexturesDatabase }.Order(),
+                new[] { AssetGroup.Shaders, AssetGroup.Meshes, AssetGroup.Animations, AssetGroup.TexturesDatabase, AssetGroup.Scripts }.Order(),
                 AssetGroups.WithDependents([AssetGroup.Shaders, AssetGroup.Meshes]).Order());
         }
 

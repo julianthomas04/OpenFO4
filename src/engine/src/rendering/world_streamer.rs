@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::Path;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
@@ -18,6 +19,7 @@ use crate::assets::db::lights::Light;
 use crate::assets::db::material_swaps::SwapEntry;
 use crate::assets::db::placed_objects::PlacedObject;
 use crate::assets::layout::{TEXTURES_DIR, below_meshes, collision_manifest_path, texture_key};
+use crate::assets::script_files::{InstalledScripts, ScriptPrefetch};
 use crate::assets::types::animated_mesh::{AnimatedModel, LoadedModel, ModelAsset, ModelLoadError};
 use crate::assets::types::effect_params::{EffectBlend, EffectParams, EnvParams};
 use crate::assets::types::glb_key::glb_key;
@@ -99,7 +101,14 @@ use one_shot::OneShot;
 use staging::{DeferredSpawn, Ring, StagedCell, Staging};
 
 mod cell_collision;
+mod cell_scripts;
 use cell_collision::{CollisionGroups, CollisionPlacements, RefCollision, mesh_ref_collision};
+pub(crate) use cell_scripts::ScriptData;
+pub(crate) use cell_scripts::{
+    BaseForm, CellScripts, EnableIndex, EnableOverlay, PersistentScripts, QuestScriptsRead,
+    ScriptCellEvent, ScriptPlacement, native_type_of,
+};
+pub(crate) use script_visibility::VisibilityError;
 mod effect_shapes;
 pub(crate) use effect_shapes::{AddonAttachment, AttachmentKey};
 use effect_shapes::{
@@ -122,6 +131,7 @@ pub(crate) use physics_prebake::{PrebakeProgress, prebake_install};
 mod placeholders;
 mod ref_model;
 mod row_poses;
+mod script_visibility;
 mod weapons;
 mod world_edits;
 use load_pacing::{IntegrationProgress, LoadFrameMeter, integration_must_stop};
@@ -669,9 +679,10 @@ struct PreparedMeshGroup {
     /// The mesh's sidecar describes a ragdoll: its rows are tracked per entity
     /// so the skinned replacement can hide and restore them.
     ragdoll: bool,
-    /// Per-transform REFR entity id (parallel to `transforms`), populated only
-    /// when `dynamic` or the mesh is an animated model (empty otherwise). Keys
-    /// the dynamic-instance row map so a pose maps back to its instance slots.
+    /// Per-transform REFR entity id (parallel to `transforms`) of a full-detail cell, empty for
+    /// LOD cells. Keys the rows of every reference (`CellResources::ref_rows`) and, for
+    /// dynamic, ragdoll and animated meshes, the dynamic-instance row map so a pose maps back to
+    /// its instance slots.
     entities: Vec<Option<EntityId>>,
 }
 
@@ -727,6 +738,8 @@ struct CellLoadResult {
     load_failure: Option<String>,
     /// Pick-upable placed references that got a body. Always empty for LOD cells.
     items: Vec<PlacedItem>,
+    /// The script data of the cell's references; `None` for LOD cells and without script tables.
+    scripts: Option<Arc<CellScripts>>,
 }
 
 impl CellLoadResult {
@@ -750,6 +763,7 @@ impl CellLoadResult {
             navmeshes: Vec::new(),
             load_failure: None,
             items: Vec::new(),
+            scripts: None,
         }
     }
 }
@@ -1032,6 +1046,14 @@ struct CellResources {
     items: HashMap<EntityId, PlacedItem>,
     /// What the player changed in this cell; forgotten with the cell.
     edits: CellEdits,
+    /// The script data of a full-detail cell, handed to the scripts when the cell is drawn and
+    /// taken back when it leaves.
+    scripts: Option<Arc<CellScripts>>,
+    /// The instance rows of every placed reference of a full-detail cell, by entity, so scripts
+    /// can hide and show any of them.
+    ref_rows: HashMap<EntityId, Vec<script_visibility::RowSlot>>,
+    /// The references scripts hid while the cell is drawn, with what showing them puts back.
+    hidden: HashMap<EntityId, script_visibility::HiddenRef>,
 }
 
 /// Per-frame time budget for releasing cells that left the rings.
@@ -1307,6 +1329,8 @@ pub struct WorldStreamer {
     /// Animated objects entering or leaving residency, drained each frame by
     /// the animation runtime.
     animated_events: Vec<AnimatedObjectEvent>,
+    /// Script cell events since the last `take_script_events`.
+    script_events: Vec<ScriptCellEvent>,
     ragdoll_events: Vec<RagdollEvent>,
     /// `(center, radius)` of the last `SetPhysicsCenter` pushed. The command is
     /// re-pushed only when the center/radius changes or the collision ring gains
@@ -1328,6 +1352,8 @@ pub struct WorldStreamer {
     pose_run: Vec<GpuInstance>,
     /// Items taken out of the world whose rows `apply_pending_hides` has not hidden yet.
     pending_hides: PendingHides,
+    /// References scripts hid or showed whose slab rows `apply_pending_hides` has not written yet.
+    slot_writes: Vec<script_visibility::SlotWrite>,
     /// Allocates the reference keys of dropped items.
     runtime_ref_keys: RuntimeRefKeys,
     /// Dropped items whose payload the workers are building, by entity.
@@ -1514,6 +1540,9 @@ impl WorldStreamer {
         // t=0 behind whichever worker runs the one-shot ~33k-row query (see
         // worldspace_persistents).
         Self::spawn_persistent_prefetch(db_path, &shared, worldspace);
+        if shared.scripts.available {
+            Self::spawn_script_data_read(db_path, &shared);
+        }
 
         Ok(Self {
             db_worker_tx: tx_req,
@@ -1546,6 +1575,7 @@ impl WorldStreamer {
             physics_radius: loaded_grid.radius(),
             entity_cell: HashMap::new(),
             animated_events: Vec::new(),
+            script_events: Vec::new(),
             ragdoll_events: Vec::new(),
             last_physics_center: ((i32::MIN, i32::MIN), i32::MIN),
             collision_sync_key: None,
@@ -1555,6 +1585,7 @@ impl WorldStreamer {
             pose_order: Vec::new(),
             pose_run: Vec::new(),
             pending_hides: PendingHides::default(),
+            slot_writes: Vec::new(),
             runtime_ref_keys: RuntimeRefKeys::new(),
             pending_drops: HashMap::new(),
             buffered_runtime: VecDeque::new(),
@@ -2502,6 +2533,7 @@ impl WorldStreamer {
                 .drain(..)
                 .map(|item| (item.entity, item))
                 .collect(),
+            scripts: result.scripts.take(),
             ..CellResources::default()
         };
 
@@ -2515,9 +2547,9 @@ impl WorldStreamer {
             }
         }
         Self::add_cell_grass(&mut res, &result.grass, &result.grass_models, targets);
-        // Index the dynamic REFRs now: their bodies simulate while the cell is staged, and the
-        // pose readback keeps its rows where the bodies are by the time it is drawn.
-        for entity in res.dynamic_instances.keys() {
+        // Index the REFRs now: dynamic bodies simulate while the cell is staged, and the pose
+        // readback keeps their rows where the bodies are by the time it is drawn.
+        for entity in res.ref_rows.keys() {
             self.entity_cell.insert(*entity, grid);
         }
         let spawn = DeferredSpawn {
@@ -2733,6 +2765,10 @@ impl WorldStreamer {
         res.ragdoll_entities = spawn.ragdoll_refs.iter().map(|refr| refr.entity).collect();
         self.ragdoll_events
             .extend(spawn.ragdoll_refs.into_iter().map(RagdollEvent::Added));
+        if let Some(scripts) = &res.scripts {
+            self.script_events
+                .push(ScriptCellEvent::Loaded(Arc::clone(scripts)));
+        }
         self.loaded.insert(grid, res);
         self.mark_loaded_changed();
     }
@@ -2771,7 +2807,7 @@ impl WorldStreamer {
     /// so it holds no slab ranges or navigation meshes and is not in the tallies.
     fn drop_staged(&mut self, res: &CellResources, targets: &mut StreamTargets) {
         self.demand_stale = true;
-        for entity in res.dynamic_instances.keys() {
+        for entity in res.ref_rows.keys() {
             self.entity_cell.remove(entity);
         }
         if res.has_grass {
@@ -2824,6 +2860,13 @@ impl WorldStreamer {
                 .get_mut(Ring::Full, grid)
                 .map(|cell| &mut cell.res),
         }
+    }
+
+    /// Whether a drawn or staged full-detail cell holds the placed reference `entity`.
+    pub(crate) fn holds_reference(&self, entity: EntityId) -> bool {
+        self.entity_cell
+            .get(&entity)
+            .is_some_and(|&grid| self.full_cell(grid).is_some())
     }
 
     /// The placed item behind `entity`, in the drawn or staged full-detail cell that holds it.
@@ -3162,7 +3205,7 @@ impl WorldStreamer {
 
     fn forget_cell_entities(&mut self, res: &CellResources) {
         self.nav.retire(&res.nav_meshes);
-        for entity in res.dynamic_instances.keys() {
+        for entity in res.ref_rows.keys() {
             self.entity_cell.remove(entity);
         }
         self.animated_events.extend(
@@ -3175,6 +3218,10 @@ impl WorldStreamer {
                 .iter()
                 .map(|entity| RagdollEvent::Removed(*entity)),
         );
+        if let Some(scripts) = &res.scripts {
+            self.script_events
+                .push(ScriptCellEvent::Unloaded(Arc::clone(scripts)));
+        }
     }
 
     /// Ragdoll-capable objects that entered or left residency since the last call.
@@ -3185,6 +3232,41 @@ impl WorldStreamer {
     /// Animated objects that entered or left residency since the last call.
     pub(crate) fn take_animated_events(&mut self) -> Vec<AnimatedObjectEvent> {
         std::mem::take(&mut self.animated_events)
+    }
+
+    /// Full-detail cells with script data that were drawn or left since the last call.
+    pub(crate) fn take_script_events(&mut self) -> Vec<ScriptCellEvent> {
+        std::mem::take(&mut self.script_events)
+    }
+
+    /// Whether the database holds the script data; without it scripts stay off.
+    pub(crate) fn scripts_available(&self) -> bool {
+        self.worker_shared.scripts.available
+    }
+
+    /// The compiled scripts the cell workers read ahead, the source of the script machine.
+    pub(crate) fn script_files(&self) -> Arc<ScriptPrefetch<InstalledScripts>> {
+        Arc::clone(&self.worker_shared.scripts.prefetch)
+    }
+
+    /// Every enable-parent relation, once its background read finished.
+    pub(crate) fn enable_index(&self) -> EnableIndex {
+        Arc::clone(&self.worker_shared.scripts.enable_index)
+    }
+
+    /// The persistent references' script data, once its background read finished.
+    pub(crate) fn persistent_scripts(&self) -> PersistentScripts {
+        Arc::clone(&self.worker_shared.scripts.persistent)
+    }
+
+    /// Whether the quest and alias scripts are read ahead, once the background read is done.
+    pub(crate) fn quest_scripts_read(&self) -> QuestScriptsRead {
+        Arc::clone(&self.worker_shared.scripts.quest_scripts_read)
+    }
+
+    /// The enable state scripts set this session, which every later cell load honours.
+    pub(crate) fn enable_overlay(&self) -> EnableOverlay {
+        self.worker_shared.scripts.overlay.clone()
     }
 
     /// Release queued cells oldest-first until `budget` is spent (at least one
@@ -3847,6 +3929,14 @@ impl WorldStreamer {
             // instance); recorded after the push so group_idx is final and a
             // submesh skipped on mega-allocation failure contributes none.
             let group_idx = res.object_groups.len();
+            for (instance_idx, entity) in group.entities.iter().enumerate() {
+                if let Some(entity) = entity {
+                    res.ref_rows
+                        .entry(*entity)
+                        .or_default()
+                        .push((group_idx, instance_idx));
+                }
+            }
             let moving_joint = prepared
                 .anim
                 .as_ref()
@@ -4240,6 +4330,7 @@ impl WorldStreamer {
         // physics-center tracker so the new content's first ring sync re-pushes.
         self.entity_cell.clear();
         self.pending_hides.clear();
+        self.slot_writes.clear();
         self.buffered_runtime.clear();
         for (_, PendingDrop { spec, .. }) in std::mem::take(&mut self.pending_drops) {
             self.abandon_drop(spec, "the world was torn down");
@@ -4248,6 +4339,8 @@ impl WorldStreamer {
         self.animated_events.push(AnimatedObjectEvent::Cleared);
         self.ragdoll_events.clear();
         self.ragdoll_events.push(RagdollEvent::Cleared);
+        self.script_events.clear();
+        self.script_events.push(ScriptCellEvent::Cleared);
         self.last_physics_center = ((i32::MIN, i32::MIN), i32::MIN);
 
         // Supersede the in-flight pipeline: bump the generation, then purge the
@@ -4573,6 +4666,35 @@ impl WorldStreamer {
         }
     }
 
+    /// On a background thread, reads ahead the scripts every placed reference's scripts extend,
+    /// then the enable-parent index (see `EnableIndex`), then the persistent references' script
+    /// data (see `PersistentScripts`). Opens its own read-only connection from the path; a spawn
+    /// or open failure leaves both empty: Enable and Disable then reach no children, and
+    /// persistent references attach only when their cell is drawn.
+    fn spawn_script_data_read(db_path: &str, shared: &Arc<WorkerShared>) {
+        let thread_shared = shared.clone();
+        let db_path = db_path.to_string();
+        let spawned = thread::Builder::new()
+            .name("script_data".into())
+            .spawn(move || {
+                crate::utils::lower_thread_priority();
+                let _quest_scripts_mark = thread_shared.scripts.mark_quest_scripts_read_on_exit();
+                thread_shared.scripts.read_reference_scripts_ahead();
+                match DbClient::new(&db_path) {
+                    Ok(db) => {
+                        thread_shared.scripts.read_quest_scripts_ahead(&db);
+                        thread_shared.scripts.load_enable_index(&db);
+                        thread_shared.scripts.load_persistent(&db);
+                    }
+                    Err(e) => error!("script data: failed to open DB: {e}"),
+                }
+            });
+        if let Err(e) = spawned {
+            error!("script data: failed to spawn thread: {e}");
+            shared.scripts.mark_quest_scripts_read();
+        }
+    }
+
     /// Take the collider commands accumulated so far this frame. The switch
     /// path uses this to apply its `RemoveCellColliders` to the sim *before*
     /// the player is teleported (see the caller); `update_gpu_driven` drains
@@ -4878,6 +5000,8 @@ struct WorkerShared {
     /// discards a pulled request whose epoch no longer matches, draining the
     /// superseded backlog at pull cost instead of fully processing it.
     epoch: Arc<AtomicU64>,
+    /// The script data full-detail cells read, and the enable state scripts set.
+    scripts: ScriptData,
 }
 
 /// The parts of an install the cell workers could not read and replaced with a fallback, each
@@ -5024,6 +5148,7 @@ impl WorkerShared {
             persistent_by_grid: Mutex::new(HashMap::new()),
             active_workers,
             epoch,
+            scripts: ScriptData::new(db, Path::new(asset_root)),
         };
         Ok((shared, fallbacks))
     }
@@ -5912,6 +6037,11 @@ fn process_request(request: &CellRequest, db: &DbClient, shared: &WorkerShared) 
                 .get(&(gx, gy))
                 .map_or(&[], std::vec::Vec::as_slice);
 
+            if !is_lod {
+                result.scripts = shared
+                    .scripts
+                    .cell(db, placed_objects.iter().chain(persistent_objs.iter()));
+            }
             assemble_cell_payload(
                 &mut result,
                 placed_objects.iter().chain(persistent_objs.iter()),
@@ -5951,6 +6081,7 @@ fn process_request(request: &CellRequest, db: &DbClient, shared: &WorkerShared) 
                     return wrap(result);
                 }
             };
+            result.scripts = shared.scripts.cell(db, placed_objects.iter());
             assemble_cell_payload(
                 &mut result,
                 placed_objects.iter(),
@@ -6286,7 +6417,13 @@ fn assemble_cell_payload<'a>(
     };
     {
         let _span = info_span!("resolve_transforms", count = placement_count).entered();
-        for (obj, model) in walk_refs(placements, is_lod, rolls, shared, place_lights) {
+        // The enable state the cell's script data was read with, so the scripts learn exactly
+        // which references this load built.
+        let overlay = result.scripts.as_ref().map_or_else(
+            || shared.scripts.overlay.snapshot(),
+            |scripts| Arc::clone(&scripts.enable_state),
+        );
+        for (obj, model) in walk_refs(placements, is_lod, rolls, shared, overlay, place_lights) {
             let MeshRef {
                 mesh_path,
                 info,
@@ -6434,8 +6571,6 @@ fn assemble_cell_payload<'a>(
             if let Some(submeshes) = resolved.get(&path) {
                 if submeshes.has_content() {
                     let ragdoll = groups.ragdoll_paths.contains(&path);
-                    let tracks_entities =
-                        dynamic || ragdoll || (!is_lod && is_animated_model(submeshes));
                     let overrides = swap
                         .as_ref()
                         .and_then(|s| shared.swap_entries.get(s))
@@ -6494,11 +6629,7 @@ fn assemble_cell_payload<'a>(
                         overrides,
                         dynamic,
                         ragdoll,
-                        entities: if tracks_entities {
-                            entities
-                        } else {
-                            Vec::new()
-                        },
+                        entities: if is_lod { Vec::new() } else { entities },
                     });
                 } else if is_marker {
                     // Marker NIFs whose shapes were all stripped at

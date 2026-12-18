@@ -47,6 +47,33 @@ pub(super) fn pick_class(is_activator: bool, is_item: impl FnOnce() -> bool) -> 
     }
 }
 
+/// What a placed reference is to activation, as far as the pick cares.
+#[derive(Copy, Clone, PartialEq, Eq, Debug, Default)]
+pub(super) struct RefActivation {
+    /// Destroyed or disabled by a script.
+    pub inert: bool,
+    /// The engine acts on it: a load door or an activatable animated object.
+    pub engine_default: bool,
+    /// Its scripts make it a target (`ScriptLink::is_scripted_target`).
+    pub scripted_target: bool,
+}
+
+/// What a placed reference is to the pick: an inert one is a plain solid (no prompt, no widened
+/// aim, never taken), else an activator when the engine or its scripts act on it, else an item
+/// or a solid.
+pub(super) fn ref_pick_class(
+    reference: RefActivation,
+    is_item: impl FnOnce() -> bool,
+) -> PickClass {
+    if reference.inert {
+        return PickClass::Solid;
+    }
+    pick_class(
+        reference.engine_default || reference.scripted_target,
+        is_item,
+    )
+}
+
 impl AimTarget {
     /// What the crosshair rests on for a ref of `class`: a door or animated object, an item (and
     /// what its body allows), a loose body, or nothing. Only the closures of the branches taken
@@ -635,6 +662,44 @@ mod tests {
         );
         assert_eq!(pick_class(false, || true), PickClass::Item);
         assert_eq!(pick_class(false, || false), PickClass::Solid);
+    }
+
+    fn reference(inert: bool, engine_default: bool, scripted_target: bool) -> RefActivation {
+        RefActivation {
+            inert,
+            engine_default,
+            scripted_target,
+        }
+    }
+
+    #[test]
+    fn a_reference_its_scripts_make_a_target_is_an_activator() {
+        assert_eq!(
+            ref_pick_class(reference(false, false, true), || true),
+            PickClass::Activator
+        );
+    }
+
+    #[test]
+    fn a_scripted_item_that_is_no_scripted_target_stays_an_item() {
+        assert_eq!(
+            ref_pick_class(reference(false, false, false), || true),
+            PickClass::Item
+        );
+    }
+
+    #[test]
+    fn a_destroyed_or_disabled_reference_is_a_plain_solid_whatever_else_it_is() {
+        for (engine_default, scripted_target, item) in [
+            (true, false, false),
+            (false, true, false),
+            (false, false, true),
+        ] {
+            assert_eq!(
+                ref_pick_class(reference(true, engine_default, scripted_target), || item),
+                PickClass::Solid
+            );
+        }
     }
 
     #[test]

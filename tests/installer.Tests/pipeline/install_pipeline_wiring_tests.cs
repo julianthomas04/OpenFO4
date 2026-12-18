@@ -52,9 +52,11 @@ namespace InstallerTests.Pipeline
 
         private string TextureSentinel => Path.Combine(Locations.TexturesOut, "a.dds");
 
+        private string ScriptSentinel => Path.Combine(Locations.ScriptsOut, "a.pex");
+
         private string TextureMarker => Path.Combine(Locations.StagingRoot, ".Fallout4 - Textures1.ba2.extracted-direct");
 
-        public static TheoryData<string> Changes() => ["audio", "collision", "animations", "meshes", "textures-database", "nothing", "everything"];
+        public static TheoryData<string> Changes() => ["audio", "collision", "animations", "meshes", "textures-database", "scripts", "nothing", "everything"];
 
         private static AssetGroup Group(string id) => AssetGroups.TryFromId(id, out var group) ? group : throw new ArgumentException(id);
 
@@ -62,7 +64,7 @@ namespace InstallerTests.Pipeline
         private ReconversionPlan InstalledExcept(string missing)
         {
             Locations.CreateOutputDirectories();
-            foreach (string sentinel in new[] { FontSentinel, AudioSentinel, VideoSentinel, CollisionSentinel, TextureSentinel, Locations.DatabasePath, TextureMarker })
+            foreach (string sentinel in new[] { FontSentinel, AudioSentinel, VideoSentinel, CollisionSentinel, TextureSentinel, ScriptSentinel, Locations.DatabasePath, TextureMarker })
             {
                 Directory.CreateDirectory(Path.GetDirectoryName(sentinel)!);
                 File.WriteAllText(sentinel, "old");
@@ -102,6 +104,7 @@ namespace InstallerTests.Pipeline
             When(AssetGroup.TexturesDatabase, nameof(IPipelineStages.OpenAndIndexTextureArchives), nameof(IPipelineStages.CopyGameData), nameof(IPipelineStages.ExtractTextures),
                 nameof(IPipelineStages.ExtractColourLuts), nameof(IPipelineStages.BakePalettes), nameof(IPipelineStages.LoadDatabase), nameof(IPipelineStages.ScanLodWater),
                 nameof(IPipelineStages.FinalizeDatabase));
+            When(AssetGroup.Scripts, nameof(IPipelineStages.InstallScripts));
             if (new[] { AssetGroup.Meshes, AssetGroup.Collision, AssetGroup.Animations, AssetGroup.TexturesDatabase }.Any(plan.Reconverts))
                 calls.Add(nameof(IPipelineStages.ExtractMeshArchives));
             return calls;
@@ -141,6 +144,7 @@ namespace InstallerTests.Pipeline
             Assert.Equal(!plan.Reconverts(AssetGroup.TexturesDatabase), File.Exists(TextureSentinel));
             Assert.Equal(!plan.Reconverts(AssetGroup.TexturesDatabase), File.Exists(Locations.DatabasePath));
             Assert.Equal(!plan.Reconverts(AssetGroup.TexturesDatabase), File.Exists(TextureMarker));
+            Assert.Equal(!plan.Reconverts(AssetGroup.Scripts), File.Exists(ScriptSentinel));
         }
 
         [Fact]
@@ -174,6 +178,45 @@ namespace InstallerTests.Pipeline
             Assert.DoesNotContain(AssetGroup.Animations, recorded);
             Assert.DoesNotContain(AssetGroup.TexturesDatabase, recorded);
             Assert.Contains(AssetGroup.Shaders, recorded);
+        }
+
+        [Fact]
+        public async Task AFailedScriptInstallFailsTheRunAndLeavesOnlyTheScriptsGroupOutOfTheMarker()
+        {
+            var plan = InstalledExcept("scripts");
+            var stages = new RecordingStages(Locations);
+            var failure = new InvalidOperationException("the script tables could not be written");
+            stages.OnCall(nameof(IPipelineStages.InstallScripts), () => throw failure);
+
+            var thrown = await Assert.ThrowsAsync<InvalidOperationException>(() => Finishes(Pipeline(plan, stages)));
+
+            Assert.Same(failure, thrown);
+            Assert.Equal(AssetGroups.All.Where(group => group != AssetGroup.Scripts).Order(), Recorded());
+        }
+
+        [Fact]
+        public async Task ThePhysicsCacheBakeWaitsForTheScriptTables()
+        {
+            var plan = InstalledExcept("scripts");
+            var stages = new RecordingStages(Locations);
+            using var bakeStarted = new ManualResetEventSlim();
+            bool scriptsDone = false, scriptsDoneAtTheBake = false;
+            // A bake that does not wait would start while the script install still holds on, which ends the hold early; a bake that waits is
+            // never seen by it, so the hold runs out.
+            stages.OnCall(nameof(IPipelineStages.InstallScripts), () =>
+            {
+                bakeStarted.Wait(TimeSpan.FromMilliseconds(500), Ct);
+                scriptsDone = true;
+            });
+            stages.OnCall(nameof(IPipelineStages.BakePhysicsCache), () =>
+            {
+                scriptsDoneAtTheBake = scriptsDone;
+                bakeStarted.Set();
+            });
+
+            await Finishes(Pipeline(plan, stages));
+
+            Assert.True(scriptsDoneAtTheBake);
         }
 
         [Fact]

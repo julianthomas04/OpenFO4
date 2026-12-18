@@ -1955,6 +1955,45 @@ mod item_removal {
     }
 
     #[test]
+    fn removing_a_reference_takes_its_collider_or_body_and_leaves_its_neighbour() {
+        for kind in [
+            Kind::Dynamic { mass: WIDGET_MASS },
+            Kind::Pinned,
+            Kind::Static,
+        ] {
+            let mut context = context_with(wake_context(), kind);
+            let colliders = context.collider_count();
+
+            assert!(context.remove_ref_colliders(GROUND_CELL, WIDGET_REF));
+
+            assert_eq!(context.collider_count(), colliders - 1);
+            assert!(!context.dyn_bodies.contains_key(&widget()));
+            assert!(!context.remove_ref_colliders(GROUND_CELL, WIDGET_REF));
+            assert!(!context.remove_ref_colliders(GROUND_CELL, UNPLACED_REF));
+        }
+    }
+
+    #[test]
+    fn a_removed_static_reference_comes_back_as_added_objects() {
+        let mut context = context_with(wake_context(), Kind::Static);
+        let colliders = context.collider_count();
+        context.remove_ref_colliders(GROUND_CELL, WIDGET_REF);
+        let (mut batch, baked) = widgets_of(Kind::Static);
+        batch.terrain = TerrainCollision::Absent;
+        for group in &mut batch.objects {
+            group
+                .placements
+                .retain(|placement| placement.ref_key.as_deref() == Some(WIDGET_REF));
+        }
+
+        context
+            .add_objects(GROUND_CELL, &batch, Some(&baked), &HashSet::new())
+            .unwrap();
+
+        assert_eq!(context.collider_count(), colliders);
+    }
+
+    #[test]
     fn a_cell_registered_again_with_the_skip_set_keeps_the_picked_up_body_gone() {
         let (batch, baked) = widgets_of(Kind::Dynamic { mass: WIDGET_MASS });
         let mut context = wake_context();
@@ -3298,5 +3337,353 @@ mod contact_pass_pairs {
         context.fold();
 
         assert!(is_armed(&context, lower) && is_armed(&context, upper));
+    }
+}
+
+/// Attack tests of taking one reference's bodies and colliders out of its cell and back (review
+/// of 2a4ac4e..0863723). The ignored ones demonstrate open defects and pass once those are fixed.
+mod script_visibility_attack {
+    use super::*;
+    use crate::sim::physics::test_support::body_probe;
+
+    const WIDGET_PATH: &str = "meshes\\widget.glb";
+    const WIDGET_REF: &str = "0F7B01:Test.esm";
+    const RIDER_PATH: &str = "meshes\\rider.glb";
+    const RIDER_REF: &str = "0F7B02:Test.esm";
+    const WIDGET_AT: Vec3 = Vec3::new(120.0, 1.0, -90.0);
+
+    /// The widget alone, as `colliders_of` hands it back when a script shows it again.
+    fn widget_only(dynamic: bool) -> (CellColliderBatch, BakedCellColliders) {
+        let mut batch = ground_batch();
+        batch.terrain = TerrainCollision::Absent;
+        batch.objects.push(object_group(
+            WIDGET_PATH,
+            vec![placement(WIDGET_REF, WIDGET_AT)],
+            dynamic,
+            dynamic.then_some(CRATE_MASS),
+        ));
+        let baked = bake(&batch, &[(WIDGET_PATH, vec![box_shape(1.0)])]);
+        (batch, baked)
+    }
+
+    fn cell_with_widget(dynamic: bool) -> PhysicsContext {
+        let mut batch = ground_batch();
+        batch.objects.push(object_group(
+            WIDGET_PATH,
+            vec![placement(WIDGET_REF, WIDGET_AT)],
+            dynamic,
+            dynamic.then_some(CRATE_MASS),
+        ));
+        let baked = bake(&batch, &[(WIDGET_PATH, vec![box_shape(1.0)])]);
+        let mut context = wake_context();
+        context.add_cell(GROUND_CELL, &batch, Some(&baked));
+        context.set_physics_center(GROUND_CELL, 2);
+        context
+    }
+
+    #[test]
+    fn hide_show_hide_leaves_the_reference_out_and_its_cell_unloads_clean() {
+        for dynamic in [false, true] {
+            let mut context = cell_with_widget(dynamic);
+            let with_widget = context.collider_count();
+            let (batch, baked) = widget_only(dynamic);
+
+            assert!(context.remove_ref_colliders(GROUND_CELL, WIDGET_REF));
+            context
+                .add_objects(GROUND_CELL, &batch, Some(&baked), &HashSet::new())
+                .unwrap();
+            let shown = context.collider_count();
+            assert!(context.remove_ref_colliders(GROUND_CELL, WIDGET_REF));
+            let hidden_again = context.collider_count();
+            context.remove_cell(GROUND_CELL);
+
+            assert_eq!(shown, with_widget, "dynamic {dynamic}");
+            assert_eq!(hidden_again, with_widget - 1, "dynamic {dynamic}");
+            assert_eq!(context.collider_count(), 0, "dynamic {dynamic}");
+            assert!(context.dyn_bodies.is_empty());
+        }
+    }
+
+    /// A moving body resting on a static reference falls when a script disables the reference.
+    #[test]
+    fn a_body_resting_on_a_removed_static_reference_falls() {
+        let mut batch = ground_batch();
+        batch.objects.push(object_group(
+            WIDGET_PATH,
+            vec![placement(WIDGET_REF, WIDGET_AT)],
+            false,
+            None,
+        ));
+        batch.objects.push(object_group(
+            RIDER_PATH,
+            vec![placement(RIDER_REF, WIDGET_AT + Vec3::new(0.0, 2.0, 0.0))],
+            true,
+            Some(CRATE_MASS),
+        ));
+        let baked = bake(
+            &batch,
+            &[
+                (WIDGET_PATH, vec![box_shape(1.0)]),
+                (RIDER_PATH, vec![box_shape(1.0)]),
+            ],
+        );
+        let mut context = sleeping_context();
+        context.add_cell(GROUND_CELL, &batch, Some(&baked));
+        context.set_physics_center(GROUND_CELL, 2);
+        let rider = refr_entity_id(RIDER_REF);
+        run_ticks(&mut context, 200);
+        let resting_height = body_probe(&context, rider).translation.y;
+        assert!(body_probe(&context, rider).sleeping);
+
+        assert!(context.remove_ref_colliders(GROUND_CELL, WIDGET_REF));
+        run_ticks(&mut context, 60);
+
+        assert!(body_probe(&context, rider).translation.y < resting_height - 1.0);
+    }
+
+    fn ragdoll_sidecar(dir: &std::path::Path) -> String {
+        let sidecar = dir.join("body.col.json");
+        std::fs::write(
+            &sidecar,
+            serde_json::to_vec(&json!({
+                "version": 2,
+                "bodies": [{
+                    "node": "Pelvis", "mass": 2.0, "anchor": false, "damping": [0.1, 0.1],
+                    "rest": { "t": [0.0, 3.0, 0.0], "r": [0.0, 0.0, 0.0, 1.0] },
+                    "shapes": [{ "type": "sphere", "radius": 0.5 }],
+                    "node_parent": null,
+                }],
+                "constraints": [],
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        sidecar.to_str().unwrap().to_owned()
+    }
+
+    /// The stated limit leaves a ragdoll in the world when its reference is hidden; showing it
+    /// must not build a second one whose first is then never removed with its cell.
+    #[test]
+    fn a_ragdoll_reference_hidden_and_shown_leaves_nothing_behind_when_its_cell_unloads() {
+        let dir = tempfile::tempdir().unwrap();
+        let sidecar = ragdoll_sidecar(dir.path());
+        let ragdoll_group = || {
+            let mut group = object_group(
+                WIDGET_PATH,
+                vec![placement(WIDGET_REF, WIDGET_AT)],
+                true,
+                Some(CRATE_MASS),
+            );
+            group.ragdoll_sidecar = Some(sidecar.clone());
+            group
+        };
+        let mut batch = ground_batch();
+        batch.objects.push(ragdoll_group());
+        let baked = bake(&batch, &[(WIDGET_PATH, vec![box_shape(1.0)])]);
+        let mut context = sleeping_context();
+        context.add_cell(GROUND_CELL, &batch, Some(&baked));
+        context.set_physics_center(GROUND_CELL, 2);
+        context.step();
+        let registered = context.collider_count();
+        let shown = CellColliderBatch {
+            terrain: TerrainCollision::Absent,
+            objects: vec![ragdoll_group()],
+        };
+
+        context.remove_ref_colliders(GROUND_CELL, WIDGET_REF);
+        context
+            .add_objects(GROUND_CELL, &shown, Some(&baked), &HashSet::new())
+            .unwrap();
+        context.step();
+        let after_show = context.collider_count();
+        context.remove_cell(GROUND_CELL);
+        // The terrain leaves the world at the next sync of the terrain field.
+        context.step();
+        let left_behind = context.collider_count();
+
+        assert_eq!(
+            (after_show, left_behind),
+            (registered, 0),
+            "one ragdoll, not two, and nothing outlives its cell"
+        );
+    }
+
+    // Attack tests of fix round 2 (review of 93ab71f..d0c19e8).
+
+    /// A cell holding a ragdoll reference, stepped once so its ragdoll is in the world.
+    fn cell_with_ragdoll(sidecar: &str) -> PhysicsContext {
+        let mut group = object_group(
+            WIDGET_PATH,
+            vec![placement(WIDGET_REF, WIDGET_AT)],
+            true,
+            Some(CRATE_MASS),
+        );
+        group.ragdoll_sidecar = Some(sidecar.to_owned());
+        let mut batch = ground_batch();
+        batch.objects.push(group);
+        let baked = bake(&batch, &[(WIDGET_PATH, vec![box_shape(1.0)])]);
+        let mut context = sleeping_context();
+        context.add_cell(GROUND_CELL, &batch, Some(&baked));
+        context.set_physics_center(GROUND_CELL, 2);
+        context.step();
+        context
+    }
+
+    /// The ground cell alone, stepped once: what is left once the ragdoll reference is gone.
+    fn bare_cell() -> PhysicsContext {
+        let batch = ground_batch();
+        let baked = bake(&batch, &[]);
+        let mut context = sleeping_context();
+        context.add_cell(GROUND_CELL, &batch, Some(&baked));
+        context.set_physics_center(GROUND_CELL, 2);
+        context.step();
+        context
+    }
+
+    #[test]
+    fn a_hidden_ragdoll_reference_leaves_no_collider_in_the_world_while_hidden() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut context = cell_with_ragdoll(&ragdoll_sidecar(dir.path()));
+        let with_ragdoll = context.collider_count();
+
+        assert!(context.remove_ref_colliders(GROUND_CELL, WIDGET_REF));
+        context.step();
+
+        assert!(with_ragdoll > bare_cell().collider_count());
+        assert_eq!(context.collider_count(), bare_cell().collider_count());
+    }
+
+    /// The step the fix added after `remove_cell` in the test above only lets the terrain go: with
+    /// the same calls, a cell that never held the ragdoll keeps exactly as many colliders.
+    #[test]
+    fn right_after_its_cell_unloads_a_shown_ragdoll_reference_leaves_only_what_a_bare_cell_leaves()
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let sidecar = ragdoll_sidecar(dir.path());
+        let mut context = cell_with_ragdoll(&sidecar);
+        let mut group = object_group(
+            WIDGET_PATH,
+            vec![placement(WIDGET_REF, WIDGET_AT)],
+            true,
+            Some(CRATE_MASS),
+        );
+        group.ragdoll_sidecar = Some(sidecar);
+        let shown = CellColliderBatch {
+            terrain: TerrainCollision::Absent,
+            objects: vec![group],
+        };
+        let baked = bake(&shown, &[(WIDGET_PATH, vec![box_shape(1.0)])]);
+        let mut bare = bare_cell();
+
+        context.remove_ref_colliders(GROUND_CELL, WIDGET_REF);
+        context
+            .add_objects(GROUND_CELL, &shown, Some(&baked), &HashSet::new())
+            .unwrap();
+        context.step();
+        context.remove_cell(GROUND_CELL);
+        bare.remove_cell(GROUND_CELL);
+
+        assert_eq!(context.collider_count(), bare.collider_count());
+    }
+
+    #[test]
+    fn a_cell_whose_only_ragdoll_reference_was_removed_owns_no_ragdoll() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut context = cell_with_ragdoll(&ragdoll_sidecar(dir.path()));
+
+        context.remove_ref_colliders(GROUND_CELL, WIDGET_REF);
+
+        assert!(
+            !context
+                .ragdolls
+                .remove_cell(&mut context.world, GROUND_CELL)
+        );
+    }
+
+    // Attack tests of fix round 3 (review of 0d7f156..0aecc4d).
+
+    const UPPER_RIDER_REF: &str = "0F7B03:Test.esm";
+
+    /// Two riders stacked on the widget built from `widget` and `shape`, all asleep after they
+    /// settled. Returns the riders' resting heights.
+    fn sleeping_stack_on(
+        widget: ObjectColliderGroup,
+        shape: PartShape,
+    ) -> (PhysicsContext, [f32; 2]) {
+        let mut batch = ground_batch();
+        batch.objects.push(widget);
+        batch.objects.push(object_group(
+            RIDER_PATH,
+            vec![
+                placement(RIDER_REF, WIDGET_AT + Vec3::new(0.0, 2.0, 0.0)),
+                placement(UPPER_RIDER_REF, WIDGET_AT + Vec3::new(0.0, 4.0, 0.0)),
+            ],
+            true,
+            Some(CRATE_MASS),
+        ));
+        let baked = bake(
+            &batch,
+            &[
+                (WIDGET_PATH, vec![shape]),
+                (RIDER_PATH, vec![box_shape(1.0)]),
+            ],
+        );
+        let mut context = sleeping_context();
+        context.add_cell(GROUND_CELL, &batch, Some(&baked));
+        context.set_physics_center(GROUND_CELL, 2);
+        run_ticks(&mut context, 200);
+        let heights = [RIDER_REF, UPPER_RIDER_REF].map(|rider| {
+            let probe = body_probe(&context, refr_entity_id(rider));
+            assert!(probe.sleeping, "{rider} settled asleep");
+            probe.translation.y
+        });
+        (context, heights)
+    }
+
+    /// A sleeping stack of two falls when a script disables what it rests on, whatever kind of
+    /// body or collider that is: static, moving, pinned or an animated (kinematic) part.
+    #[test]
+    fn a_sleeping_stack_falls_when_its_support_of_any_kind_is_removed() {
+        use crate::sim::physics::test_support::pinned_group;
+        let at = || vec![placement(WIDGET_REF, WIDGET_AT)];
+        let animated_part = PartShape {
+            joint: Some(1),
+            ..box_shape(1.0)
+        };
+        let supports = [
+            (
+                "static",
+                object_group(WIDGET_PATH, at(), false, None),
+                box_shape(1.0),
+            ),
+            (
+                "moving",
+                object_group(WIDGET_PATH, at(), true, Some(CRATE_MASS)),
+                box_shape(1.0),
+            ),
+            ("pinned", pinned_group(WIDGET_PATH, at()), box_shape(1.0)),
+            (
+                "kinematic",
+                object_group(WIDGET_PATH, at(), false, None),
+                animated_part,
+            ),
+        ];
+        for (kind, widget, shape) in supports {
+            let (mut context, resting) = sleeping_stack_on(widget, shape);
+
+            assert!(
+                context.remove_ref_colliders(GROUND_CELL, WIDGET_REF),
+                "{kind}"
+            );
+            run_ticks(&mut context, 60);
+
+            for (rider, rest) in [RIDER_REF, UPPER_RIDER_REF].into_iter().zip(resting) {
+                let height = body_probe(&context, refr_entity_id(rider)).translation.y;
+                assert!(
+                    height < rest - 1.0,
+                    "{kind}: {rider} stayed at {height} (rested at {rest})"
+                );
+            }
+        }
     }
 }

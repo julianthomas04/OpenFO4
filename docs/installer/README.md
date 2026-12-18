@@ -24,7 +24,7 @@ was cancelled.
 
 `BakePhysicsCache` is the last step before cleanup. It is not an asset group,
 so it runs on every install, even when every group is kept. Its lane waits for
-the meshes, collision and tail (`FinalizeDatabase`) lanes, and the game files are already
+the meshes, collision, tail (`FinalizeDatabase`) and scripts lanes, and the game files are already
 installed by then. The step starts the installed `openfo4.exe` with
 `--bake-physics-cache` and `OPENFO4_INSTALL_DIR` set to the install root, and
 the engine writes `cache/` (see [simulation](../engine/simulation.md#collider-cache)).
@@ -115,12 +115,15 @@ id, a revision and the groups built from its output:
 | `collision` | collision sidecars next to the GLBs |
 | `animations` | clip packs and their index |
 | `textures-database` | textures and `data.db` |
+| `scripts` | compiled scripts and the script tables of `data.db` |
 
-`animations` and `textures-database` are built from the output of `meshes`:
-converting the meshes again converts them again as well. Textures and the
-database are one group because neither can run without the other. Texture bakes
-overwrite the extracted pixels in place, the originals exist only in `staging/`,
-and the database reads the bakes back.
+`animations` and `textures-database` are built from the output of `meshes`, and
+`scripts` from the output of `textures-database`: converting a group again
+converts the groups built from it as well. Textures and the database are one
+group because neither can run without the other. Texture bakes overwrite the
+extracted pixels in place, the originals exist only in `staging/`, and the
+database reads the bakes back. The `scripts` group is described in
+[scripts.md](scripts.md).
 
 Each group's revision is recorded in the
 [install marker](../install-contract.md#install-marker) as the group finishes; a group is left out when an archive it reads failed to

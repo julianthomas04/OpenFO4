@@ -89,6 +89,11 @@ stores the event function in the low 16 bits of `param1_num` and the two charact
 
 `messages.body` is the message's text.
 
+The script tables (`script_attachments`, `script_fragments`,
+`placed_linked_refs` and `form_keywords`) are not part of the import that builds
+the database. The `scripts` group fills them afterwards, see
+[scripts.md](scripts.md).
+
 ## Finalization
 
 Material swaps are resolved at install time into final texture paths, so the

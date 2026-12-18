@@ -33,11 +33,13 @@ pub mod navigation_meshes;
 pub mod npc_factions;
 pub mod perks;
 pub mod placed_objects;
+pub mod placed_primitives;
 pub mod quest_world;
 pub mod quests;
 pub mod race_subgraphs;
 mod rows;
 pub mod schema;
+pub mod scripts;
 pub mod sound_catalog;
 pub mod special_attributes;
 pub mod static_collections;
@@ -546,6 +548,91 @@ impl DbClient {
     #[instrument(skip(self, cells))]
     pub fn get_placed_objects_batched(&self, cells: &[Cell]) -> anyhow::Result<Vec<PlacedObject>> {
         PlacedObject::get_for_cells(cells, &self.conn, self.schema)
+    }
+
+    /// Whether the script tables are present; without them no reference carries scripts.
+    pub fn scripts_available(&self) -> bool {
+        self.schema.script_tables_present
+    }
+
+    /// The scripts of each placed reference, its base form's merged with its own (see
+    /// `scripts::merge_attachments`), by reference key; empty without the script tables.
+    pub fn get_ref_scripts(
+        &self,
+        owners: &[scripts::ScriptOwner<'_>],
+    ) -> anyhow::Result<std::collections::HashMap<String, Vec<scripts::AttachedScript>>> {
+        if !self.scripts_available() {
+            return Ok(std::collections::HashMap::new());
+        }
+        scripts::ref_scripts(&self.conn, owners)
+    }
+
+    /// The linked references of `refs`, by reference; empty without the script tables.
+    pub fn get_linked_refs(
+        &self,
+        refs: &[&str],
+    ) -> anyhow::Result<std::collections::HashMap<String, Vec<scripts::LinkedRef>>> {
+        if !self.scripts_available() {
+            return Ok(std::collections::HashMap::new());
+        }
+        scripts::linked_refs(&self.conn, refs)
+    }
+
+    /// The quest, alias and fragment script attachments not removed; empty without the script
+    /// tables.
+    pub fn get_quest_attachments(&self) -> anyhow::Result<Vec<scripts::QuestAttachment>> {
+        if !self.scripts_available() {
+            return Ok(Vec::new());
+        }
+        scripts::quest_attachments(&self.conn)
+    }
+
+    /// Every fragment function row; empty without the script tables.
+    pub fn get_script_fragments(&self) -> anyhow::Result<Vec<scripts::ScriptFragment>> {
+        if !self.scripts_available() {
+            return Ok(Vec::new());
+        }
+        scripts::script_fragments(&self.conn)
+    }
+
+    /// The record type (`ACTI`, `MISC`, ...) of every form of `forms` the database knows, by form
+    /// key.
+    pub fn get_record_types(
+        &self,
+        forms: &[&str],
+    ) -> anyhow::Result<std::collections::HashMap<String, String>> {
+        scripts::record_types(&self.conn, forms)
+    }
+
+    /// The XPRM primitive volumes of `refs`, by reference; an error without the
+    /// `placed_primitives` table.
+    pub fn get_placed_primitives(
+        &self,
+        refs: &[&str],
+    ) -> anyhow::Result<std::collections::HashMap<String, placed_primitives::PlacedPrimitive>> {
+        placed_primitives::of_refs(&self.conn, refs)
+    }
+
+    /// The model path of every base form of `bases` that has one, by form key.
+    pub fn get_base_model_paths(
+        &self,
+        bases: &[&str],
+    ) -> anyhow::Result<std::collections::HashMap<String, String>> {
+        placed_primitives::base_model_paths(&self.conn, bases)
+    }
+
+    /// Every enable-parent relation, by parent.
+    pub fn get_enable_children(&self) -> anyhow::Result<scripts::EnableChildren> {
+        scripts::enable_children(&self.conn)
+    }
+
+    /// The persistent placed references that carry scripts, own or of their base form, in every
+    /// cell; empty without the script tables.
+    pub fn get_scripted_persistent_objects(&self) -> anyhow::Result<Vec<PlacedObject>> {
+        if !self.scripts_available() {
+            return Ok(Vec::new());
+        }
+        PlacedObject::get_scripted_persistent(&self.conn, self.schema)
     }
 
     #[instrument(skip(self))]

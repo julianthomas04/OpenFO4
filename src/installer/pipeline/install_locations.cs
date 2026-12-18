@@ -22,6 +22,8 @@ namespace AssetConverter.Pipeline
 
         public string VideoOut => Path.Combine(AssetsRoot, InstallLayout.VideoFolder);
 
+        public string ScriptsOut => Path.Combine(AssetsRoot, InstallLayout.ScriptsFolder);
+
         /// <summary>The database and the game INI cascade.</summary>
         public string DataOut => Path.Combine(AssetsRoot, InstallLayout.DataFolder);
 
@@ -71,6 +73,11 @@ namespace AssetConverter.Pipeline
         /// <exception cref="IOException">The marker could not be written.</exception>
         public void RecordGroupAtCurrentRevision(AssetGroup group) =>
             AssetVersionMarker.Update(OwnershipMarker, installed => installed?.Recording(group, AssetGroups.CurrentRevisions[group]));
+
+        /// <summary>Removes <paramref name="group"/> from the marker of an install, since its output is about to change; nothing changes where there is no readable marker.</summary>
+        /// <exception cref="IOException">The marker could not be written.</exception>
+        public void WithdrawGroup(AssetGroup group) =>
+            AssetVersionMarker.UpdateReadable(OwnershipMarker, installed => installed.Keeping(new HashSet<AssetGroup>(AssetGroups.All.Where(other => other != group))));
 
         /// <summary>
         /// Whether the install root is, or has been, an OpenFO4 install: it carries the ownership marker, or (installs from before the

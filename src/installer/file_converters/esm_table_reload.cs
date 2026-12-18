@@ -43,6 +43,10 @@ namespace AssetConverter
             RecordTypes = jobs.SelectMany(j => j.RecordTypes).Distinct().ToList();
         }
 
+        /// <summary>The plan that re-fills every table of <paramref name="jobs"/>, jobs outside <see cref="ESMLoader.AllJobs"/> included.</summary>
+        internal static TableReloadPlan ForJobs(IReadOnlyList<RecordJob> jobs) =>
+            new(jobs.SelectMany(job => job.Tables).Distinct().ToList(), jobs);
+
         public static IReadOnlyList<string> ValidTables { get; } =
             ESMLoader.AllJobs.SelectMany(j => j.Tables).Distinct().Order(StringComparer.Ordinal).ToList();
 
@@ -159,6 +163,7 @@ namespace AssetConverter
                 int rows = await conn.ExecuteAsync($"DELETE FROM {table}", transaction: transaction);
                 Console.WriteLine($"  Cleared {table} ({rows} rows)");
             }
+            if (plan.RecordTypes.Count == 0) return;
             int records = await conn.ExecuteAsync(
                 "DELETE FROM records WHERE record_type IN @Types", new { Types = plan.RecordTypes }, transaction);
             Console.WriteLine($"  Cleared {records} records rows ({string.Join(", ", plan.RecordTypes)})");

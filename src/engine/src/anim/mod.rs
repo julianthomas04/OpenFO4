@@ -38,7 +38,7 @@ pub use binding::{BindError, ClipBinding};
 pub use clip::{Clip, ClipError, Cycle, Interpolation, Keys, Marker, NodeTrack};
 pub use clip_roles::ClipRoles;
 pub use gltf_import::{AnimationAsset, ImportError, ImportWarning, SkinData};
-pub use player::{AnimPlayer, FiredMarker, PlayState};
+pub use player::{AnimPlayer, FiredMarker, PlayState, clip_seconds};
 pub use pose::{PoseError, local_to_model};
 pub use rig::{AnimationRig, RigError};
 pub use sampler::{ClipCursors, SampleCursor, SampleError, sample};

@@ -114,9 +114,10 @@ impl WorldStreamer {
         self.pose_order = order;
     }
 
-    /// Whether `remove_world_item` queued a hide that `apply_pending_hides` has not written yet.
+    /// Whether `remove_world_item` or a script queued a hide or show that
+    /// `apply_pending_hides` has not written yet.
     pub(crate) fn has_pending_hides(&self) -> bool {
-        !self.pending_hides.is_empty()
+        !self.pending_hides.is_empty() || !self.slot_writes.is_empty()
     }
 
     /// Hides the rows of every item removed since the last call (CPU mirror and, once the cell
@@ -158,10 +159,11 @@ impl WorldStreamer {
         }
         hides.clear();
         self.pending_hides = hides;
+        self.apply_slot_writes(targets);
     }
 
     /// Coalesce the queued row writes into contiguous runs, one slab write each.
-    fn flush_pose_writes(&mut self, slab_offset: u32, targets: &mut StreamTargets) {
+    pub(super) fn flush_pose_writes(&mut self, slab_offset: u32, targets: &mut StreamTargets) {
         self.pose_writes.sort_unstable_by_key(|&(local, _)| local);
         let mut start = 0;
         while start < self.pose_writes.len() {

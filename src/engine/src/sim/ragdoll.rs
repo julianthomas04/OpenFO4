@@ -539,9 +539,15 @@ impl RagdollManager {
     }
 
     /// Registers a placement. It shows its legacy colliders, posed as authored,
-    /// unless the entity has a remembered pose: then it respawns at that pose.
+    /// unless the entity has a remembered pose: then it respawns at that pose. An entity is
+    /// registered once: by its cell's load, or by a show after the hide removed it.
     pub fn add_slot(&mut self, world: &mut PhysicsWorld, placement: RagdollPlacement) {
         let entity = placement.entity;
+        debug_assert!(
+            !self.slots.contains_key(&entity),
+            "ragdoll: {} is registered twice",
+            placement.ref_key
+        );
         let poke = form_id_of(&placement.ref_key).is_some_and(|id| self.poke_ids.contains(&id));
         self.by_cell.entry(placement.grid).or_default().push(entity);
         self.slots.insert(
@@ -572,20 +578,44 @@ impl RagdollManager {
             return false;
         };
         for entity in entities {
-            let Some(slot) = self.slots.remove(&entity) else {
-                continue;
-            };
-            self.publish_authored.remove(&entity);
-            if let Some(live) = self.live.remove(&entity) {
-                if live.ever_moved {
-                    self.remember_pose(world, entity, &live);
-                }
-                despawn_bodies(world, &live);
-                self.reconcile_pending = true;
+            self.drop_slot(world, entity);
+        }
+        true
+    }
+
+    /// Removes the ragdoll of one entity of the cell (a reference a script disabled), its live
+    /// bodies and its legacy colliders. True when it had one.
+    pub fn remove_entity(
+        &mut self,
+        world: &mut PhysicsWorld,
+        grid: CellGrid,
+        entity: EntityId,
+    ) -> bool {
+        if let Some(owned) = self.by_cell.get_mut(&grid) {
+            owned.retain(|owned| *owned != entity);
+            if owned.is_empty() {
+                self.by_cell.remove(&grid);
             }
-            for handle in slot.legacy {
-                world.remove_collider(handle);
+        }
+        self.drop_slot(world, entity)
+    }
+
+    /// Takes the entity's slot out with everything it holds in the world, remembering the pose
+    /// of a ragdoll that moved. True when it had a slot.
+    fn drop_slot(&mut self, world: &mut PhysicsWorld, entity: EntityId) -> bool {
+        let Some(slot) = self.slots.remove(&entity) else {
+            return false;
+        };
+        self.publish_authored.remove(&entity);
+        if let Some(live) = self.live.remove(&entity) {
+            if live.ever_moved {
+                self.remember_pose(world, entity, &live);
             }
+            despawn_bodies(world, &live);
+            self.reconcile_pending = true;
+        }
+        for handle in slot.legacy {
+            world.remove_collider(handle);
         }
         true
     }

@@ -12,9 +12,10 @@ use tracing::{debug, error, info};
 use super::row_pose::{PoseSource, RowPose};
 use super::skeleton_overlay::PosedSkeleton;
 use crate::anim::{
-    ActiveSet, AnimPlayer, AnimationRig, ClipCursors, FiredMarker, PoseError, SampleError, Trs,
-    local_to_model, sample,
+    ActiveSet, AnimPlayer, AnimationRig, ClipCursors, Cycle, FiredMarker, PoseError, SampleError,
+    Trs, local_to_model, sample,
 };
+use crate::papyrus::{animation_event_name, same_animation_event};
 use crate::sim::{EntityId, KinematicPose, SimCommand};
 
 /// Where in its loop a looping static starts, as a fraction of the clip: derived from the ref,
@@ -75,6 +76,12 @@ pub enum ActivationError {
     NotResident(EntityId),
     #[error("{0}: the model has no clips to play")]
     NoClips(String),
+    #[error("{reference}: the model has no clip named {wanted:?}, only {available:?}")]
+    NoClipNamed {
+        reference: String,
+        wanted: String,
+        available: Vec<String>,
+    },
     #[error("{0}: could not reset the pose before playing: {1}")]
     Pose(String, #[source] TickError),
 }
@@ -85,6 +92,25 @@ pub enum TickError {
     Sample(#[from] SampleError),
     #[error(transparent)]
     Pose(#[from] PoseError),
+}
+
+/// An activated object that finished opening or closing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Settled {
+    pub key: String,
+    /// `Open` or `Closed`.
+    pub state: DoorState,
+    /// The reference whose activation started the motion, or last reversed it; `None` when the
+    /// activation names none.
+    pub cause: Option<String>,
+}
+
+/// A named marker an object's playing clip passed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MarkerReached {
+    pub key: String,
+    /// The marker's text exactly as the converted model gives it.
+    pub name: String,
 }
 
 pub struct AnimatedObjectState {
@@ -103,6 +129,15 @@ pub struct AnimatedObjectState {
     /// Responds to activation; false for statics that merely loop.
     activatable: bool,
     kind: ActivatorKind,
+    /// Whether the playing clip is an open or close motion an activation started (not a clip a
+    /// script played), so that its end is reported as `Settled`.
+    activated: bool,
+    /// The activator of that motion.
+    cause: Option<String>,
+    /// The markers of the playing clip a script was told about since it started: scripts hear a
+    /// marker once per played animation, also when the motion is reversed and passes it again.
+    /// A looping clip passes its markers every cycle and tells about each pass.
+    reported: Vec<usize>,
 }
 
 impl AnimatedObjectState {
@@ -122,6 +157,9 @@ impl AnimatedObjectState {
             door_state: DoorState::Closed,
             target: DoorState::Closed,
             activatable,
+            activated: false,
+            cause: None,
+            reported: Vec::new(),
         }
     }
 
@@ -139,13 +177,18 @@ impl AnimatedObjectState {
 
     /// Writes a pose clip's single state over the local pose and refreshes the model pose.
     fn apply_pose_clip(&mut self, clip: usize) -> Result<(), TickError> {
+        self.apply_clip_at(clip, 0.0)
+    }
+
+    /// Writes the state of `clip` at `time` over the local pose and refreshes the model pose.
+    fn apply_clip_at(&mut self, clip: usize, time: f32) -> Result<(), TickError> {
         let asset = &self.model.asset;
         let mut cursors = ClipCursors::new(&asset.clips[clip]);
         sample(
             &asset.clips[clip],
             self.model.binding(clip),
             &mut cursors,
-            0.0,
+            time,
             &mut self.local_pose,
         )?;
         local_to_model(&asset.skeleton, &self.local_pose, &mut self.model_pose)?;
@@ -196,10 +239,24 @@ impl AnimatedObjectState {
             .map_err(|error| ActivationError::Pose(self.refr.clone(), error))?;
         self.player = Some(AnimPlayer::new(clip, time, speed));
         self.cursors = Some(ClipCursors::new(&self.model.asset.clips[clip]));
+        self.reported.clear();
         Ok(())
     }
 
-    fn toggle(&mut self) -> Result<(), ActivationError> {
+    /// The settled event of an activated motion whose marker was passed while its clip still
+    /// plays: an activation now replaces that clip, so the event is owed before it.
+    fn reached_settle(&self) -> Option<Settled> {
+        if self.player.is_none() || self.is_in_motion() || !self.activated {
+            return None;
+        }
+        Some(Settled {
+            key: self.refr.clone(),
+            state: self.door_state,
+            cause: self.cause.clone(),
+        })
+    }
+
+    fn toggle(&mut self, cause: Option<String>) -> Result<(), ActivationError> {
         let in_motion = self.is_in_motion();
         if let (Some(player), true) = (self.player.as_mut(), in_motion) {
             let reversed = -player.speed();
@@ -209,6 +266,7 @@ impl AnimatedObjectState {
                 _ => (DoorState::Opening, DoorState::Open),
             };
             info!("anim: reverse {} speed={reversed}", self.refr);
+            self.cause = cause;
             return Ok(());
         }
         let roles = self.model.roles();
@@ -232,7 +290,21 @@ impl AnimatedObjectState {
             }
             (self.door_state, self.target) = (DoorState::Closing, DoorState::Closed);
         }
+        self.activated = true;
+        self.cause = cause;
         Ok(())
+    }
+
+    /// Puts a freshly loaded object into the last pose of `clip`, played on it earlier; the tick
+    /// that follows writes the pose to its rows.
+    fn hold_end_of(&mut self, clip: usize) {
+        let end = self.model.asset.clips[clip].duration();
+        if let Err(error) = self.apply_clip_at(clip, end) {
+            error!(
+                "anim: {} keeps its rest pose, the end of its last played clip failed: {error}",
+                self.refr
+            );
+        }
     }
 
     fn is_in_motion(&self) -> bool {
@@ -240,7 +312,12 @@ impl AnimatedObjectState {
     }
 
     /// Advances the playing clip and refreshes the pose; true once it finished.
-    fn advance(&mut self, dt: f32, fired: &mut Vec<FiredMarker>) -> Result<bool, TickError> {
+    fn advance(
+        &mut self,
+        dt: f32,
+        fired: &mut Vec<FiredMarker>,
+        reached_markers: &mut Vec<MarkerReached>,
+    ) -> Result<bool, TickError> {
         let (Some(player), Some(cursors)) = (&mut self.player, &mut self.cursors) else {
             return Ok(true);
         };
@@ -260,9 +337,9 @@ impl AnimatedObjectState {
             &mut self.model_pose,
         )?;
 
-        for marker in fired
+        for (index, marker) in fired
             .iter()
-            .map(|fired| &clip.markers()[fired.marker_index])
+            .map(|fired| (fired.marker_index, &clip.markers()[fired.marker_index]))
         {
             debug!(
                 "anim: marker {} {} {:?} at {:.3}",
@@ -271,7 +348,20 @@ impl AnimatedObjectState {
                 marker.text,
                 marker.time
             );
-            let reached = match marker.text.trim().to_ascii_lowercase().as_str() {
+            let looping = clip.cycle() == Cycle::Loop;
+            if looping || !self.reported.contains(&index) {
+                if !looping {
+                    self.reported.push(index);
+                }
+                reached_markers.push(MarkerReached {
+                    key: self.refr.clone(),
+                    name: marker.text.clone(),
+                });
+            }
+            let reached = match animation_event_name(&marker.text)
+                .to_ascii_lowercase()
+                .as_str()
+            {
                 "opened" => Some(DoorState::Open),
                 "closed" => Some(DoorState::Closed),
                 _ => None,
@@ -330,15 +420,41 @@ pub struct AnimatedDoor<'a> {
     pub target: DoorState,
 }
 
+/// A clip a script played on an object, which then holds the clip's last pose.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlayedClip {
+    pub name: String,
+    /// Seconds.
+    pub length: f32,
+    /// The text of every marker the clip carries.
+    pub markers: Vec<String>,
+}
+
+impl PlayedClip {
+    /// Whether the clip carries a marker named `event`, whatever its case.
+    pub fn has_marker(&self, event: &str) -> bool {
+        self.markers
+            .iter()
+            .any(|marker| same_animation_event(marker, event))
+    }
+}
+
 #[derive(Default)]
 pub struct AnimatedObjects {
     states: HashMap<EntityId, AnimatedObjectState>,
+    /// The clip a script played last on each object, by entity, for the session: an object
+    /// streamed in again starts in that clip's last pose, as the original keeps it.
+    held: HashMap<EntityId, usize>,
     active: ActiveSet<EntityId>,
     fired: Vec<FiredMarker>,
     /// Entities whose pose changed this frame, for the row writer.
     updated: Vec<EntityId>,
     kinematic: Vec<KinematicPose>,
     finished: Vec<EntityId>,
+    /// Objects that reached their open or closed state since the last `take_settled`.
+    settled: Vec<Settled>,
+    /// Markers the playing clips passed since the last `take_markers`, in the order they fired.
+    markers: Vec<MarkerReached>,
     /// Entities whose remembered kinematic poses the sim must forget.
     released: Vec<EntityId>,
     released_all: bool,
@@ -354,7 +470,10 @@ impl AnimatedObjects {
                     self.active.remove(entity);
                     self.released.push(entity);
                     let mut state = AnimatedObjectState::new(refr);
-                    let running = if state.activatable {
+                    let running = if let Some(&clip) = self.held.get(&entity) {
+                        state.hold_end_of(clip);
+                        true
+                    } else if state.activatable {
                         state.settle_closed_pose()
                     } else {
                         let started = state.start_auto_loop();
@@ -367,12 +486,17 @@ impl AnimatedObjects {
                     self.states.insert(entity, state);
                 }
                 AnimatedObjectEvent::Removed(entity) => {
-                    self.states.remove(&entity);
+                    if let Some(state) = self.states.remove(&entity) {
+                        self.settled.retain(|settled| settled.key != state.refr);
+                        self.markers.retain(|marker| marker.key != state.refr);
+                    }
                     self.active.remove(entity);
                     self.released.push(entity);
                 }
                 AnimatedObjectEvent::Cleared => {
                     self.states.clear();
+                    self.settled.clear();
+                    self.markers.clear();
                     self.active = ActiveSet::new();
                     self.released.clear();
                     self.released_all = true;
@@ -403,16 +527,61 @@ impl AnimatedObjects {
         })
     }
 
-    /// Opens a closed object, closes an open one, reverses one mid-motion.
-    pub fn toggle(&mut self, entity: EntityId) -> Result<(), ActivationError> {
+    /// Opens a closed object, closes an open one, reverses one mid-motion. `cause` is the
+    /// reference that activated it, reported with the `Settled` that ends the motion.
+    pub fn toggle(
+        &mut self,
+        entity: EntityId,
+        cause: Option<String>,
+    ) -> Result<(), ActivationError> {
         let state = self
             .states
             .get_mut(&entity)
             .filter(|state| state.activatable)
             .ok_or(ActivationError::NotResident(entity))?;
-        state.toggle()?;
+        let owed = state.reached_settle();
+        state.toggle(cause)?;
+        self.settled.extend(owed);
+        self.held.remove(&entity);
         self.active.insert(entity);
         Ok(())
+    }
+
+    /// Plays the clip named `name` (case-insensitive) on the object once from its start, as a
+    /// script's `PlayAnimation` asks, and holds its last pose afterwards, also when the object
+    /// streams in again; the open/closed state it is heading for stays. A motion an activation
+    /// started still settles when this clip ends; a clip played on its own settles nothing.
+    pub fn play_named(
+        &mut self,
+        entity: EntityId,
+        name: &str,
+    ) -> Result<PlayedClip, ActivationError> {
+        let state = self
+            .states
+            .get_mut(&entity)
+            .ok_or(ActivationError::NotResident(entity))?;
+        let clips = &state.model.asset.clips;
+        let clip = clips
+            .iter()
+            .position(|clip| clip.name().eq_ignore_ascii_case(name))
+            .ok_or_else(|| ActivationError::NoClipNamed {
+                reference: state.refr.clone(),
+                wanted: name.to_owned(),
+                available: clips.iter().map(|clip| clip.name().to_owned()).collect(),
+            })?;
+        let played = PlayedClip {
+            name: clips[clip].name().to_owned(),
+            length: clips[clip].duration(),
+            markers: clips[clip]
+                .markers()
+                .iter()
+                .map(|marker| marker.text.clone())
+                .collect(),
+        };
+        state.start(clip, false)?;
+        self.held.insert(entity, clip);
+        self.active.insert(entity);
+        Ok(played)
     }
 
     /// Advances every playing clip by `dt`. Costs nothing when none plays.
@@ -428,12 +597,19 @@ impl AnimatedObjects {
                 self.finished.push(entity);
                 continue;
             };
-            match state.advance(dt, &mut self.fired) {
+            match state.advance(dt, &mut self.fired, &mut self.markers) {
                 Ok(finished) => {
                     self.updated.push(entity);
                     state.push_kinematic_poses(entity, &mut self.kinematic);
                     if finished {
                         self.finished.push(entity);
+                        if std::mem::take(&mut state.activated) {
+                            self.settled.push(Settled {
+                                key: state.refr.clone(),
+                                state: state.door_state,
+                                cause: state.cause.take(),
+                            });
+                        }
                     }
                 }
                 Err(error) => {
@@ -441,6 +617,8 @@ impl AnimatedObjects {
                     state.player = None;
                     state.cursors = None;
                     state.door_state = state.target;
+                    state.activated = false;
+                    state.cause = None;
                     self.finished.push(entity);
                 }
             }
@@ -448,6 +626,18 @@ impl AnimatedObjects {
         for entity in &self.finished {
             self.active.remove(*entity);
         }
+    }
+
+    /// The objects an activation opened or closed since the last call. Doors, containers and the
+    /// other activators the engine animates all appear here; a clip a script played does not.
+    pub fn take_settled(&mut self) -> Vec<Settled> {
+        std::mem::take(&mut self.settled)
+    }
+
+    /// The named markers the playing clips passed since the last call, for the toggle clips and
+    /// the clips a script played alike.
+    pub fn take_markers(&mut self) -> Vec<MarkerReached> {
+        std::mem::take(&mut self.markers)
     }
 
     /// This frame's world poses for the kinematic bodies; valid until the next tick.
@@ -523,10 +713,16 @@ impl PoseSource for AnimatedPoses<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::anim::clip::Marker;
     use crate::anim::{AnimationAsset, Clip, Cycle, Interpolation, Keys, NodeTrack, Skeleton};
     use crate::sim::refr_entity_id;
 
     fn rig(clips: &[(&str, Cycle)]) -> Arc<AnimationRig> {
+        rig_with_markers(clips, &[])
+    }
+
+    /// Every clip carries the markers `(time, text)`.
+    fn rig_with_markers(clips: &[(&str, Cycle)], markers: &[(f32, &str)]) -> Arc<AnimationRig> {
         let skeleton = Skeleton::new(
             vec!["node".to_owned()],
             vec![None],
@@ -553,7 +749,14 @@ mod tests {
                     rotation: None,
                     scale: None,
                 };
-                Clip::new((*name).to_owned(), 1.0, *cycle, vec![track], vec![]).unwrap()
+                let markers = markers
+                    .iter()
+                    .map(|&(time, text)| Marker {
+                        time,
+                        text: text.to_owned(),
+                    })
+                    .collect();
+                Clip::new((*name).to_owned(), 1.0, *cycle, vec![track], markers).unwrap()
             })
             .collect();
         let asset = AnimationAsset {
@@ -605,6 +808,128 @@ mod tests {
 
     fn x_of(objects: &AnimatedObjects, key: &str) -> f32 {
         objects.states[&refr_entity_id(key)].model_pose[0].w_axis.x
+    }
+
+    #[test]
+    fn play_named_starts_the_clip_of_that_name_whatever_its_case() {
+        let rig = rig(&[("AnimIdle01", Cycle::Clamp), ("AnimPlay01", Cycle::Clamp)]);
+        let mut objects = AnimatedObjects::default();
+        objects.apply_events(vec![placed("f", &rig, true)]);
+
+        objects
+            .play_named(refr_entity_id("f"), "animplay01")
+            .unwrap();
+        tick_for(&mut objects, 5);
+
+        let state = &objects.states[&refr_entity_id("f")];
+        assert_eq!(state.player.as_ref().map(AnimPlayer::clip), Some(1));
+        assert!((x_of(&objects, "f") - 0.5).abs() < 1e-3);
+    }
+
+    #[test]
+    fn a_played_clip_names_the_markers_it_carries_whatever_their_case() {
+        let rig = rig_with_markers(&[("Stage2", Cycle::Clamp)], &[(0.5, "TransitionComplete")]);
+        let mut objects = AnimatedObjects::default();
+        objects.apply_events(vec![placed("f", &rig, true)]);
+
+        let played = objects.play_named(refr_entity_id("f"), "stage2").unwrap();
+
+        assert!(played.has_marker("transitioncomplete"));
+        assert!(!played.has_marker("Stage3"));
+    }
+
+    #[test]
+    fn play_named_refuses_a_clip_the_model_lacks_and_an_absent_object() {
+        let rig = rig(&[("AnimIdle01", Cycle::Clamp)]);
+        let mut objects = AnimatedObjects::default();
+        objects.apply_events(vec![placed("f", &rig, true)]);
+
+        assert!(matches!(
+            objects.play_named(refr_entity_id("f"), "stage2"),
+            Err(ActivationError::NoClipNamed { available, .. }) if available == ["AnimIdle01"]
+        ));
+        assert!(matches!(
+            objects.play_named(refr_entity_id("gone"), "AnimIdle01"),
+            Err(ActivationError::NotResident(_))
+        ));
+    }
+
+    /// The shape of the tripwire model: a fallback open clip `Set` and a one-frame clip `Trip`
+    /// whose single key turns the node away from its rest pose.
+    fn tripwire_rig() -> Arc<AnimationRig> {
+        let skeleton = Skeleton::new(
+            vec!["node".to_owned()],
+            vec![None],
+            vec![Trs {
+                translation: Vec3::ZERO,
+                rotation: glam::Quat::IDENTITY,
+                scale: Vec3::ONE,
+            }],
+        )
+        .unwrap();
+        let held = |name: &str, x: f32| {
+            let track = NodeTrack {
+                node_name: "node".to_owned(),
+                translation: Some(
+                    Keys::new(vec![0.0], vec![Vec3::X * x], Interpolation::Linear).unwrap(),
+                ),
+                rotation: None,
+                scale: None,
+            };
+            Clip::new(
+                name.to_owned(),
+                0.033_333,
+                Cycle::Clamp,
+                vec![track],
+                vec![],
+            )
+            .unwrap()
+        };
+        let asset = AnimationAsset {
+            skeleton,
+            anim_joints: vec![],
+            clips: vec![held("Set", 1.0), held("Trip", 3.0)],
+            skins: vec![],
+            warnings: vec![],
+        };
+        Arc::new(AnimationRig::new(asset).unwrap())
+    }
+
+    #[test]
+    fn a_one_frame_clip_played_by_name_ends_in_its_pose_and_holds_it() {
+        let rig = tripwire_rig();
+        let mut objects = AnimatedObjects::default();
+        objects.apply_events(vec![placed("wire", &rig, true)]);
+        objects.toggle(refr_entity_id("wire"), None).unwrap();
+        tick_for(&mut objects, 2);
+
+        let played = objects.play_named(refr_entity_id("wire"), "trip").unwrap();
+        objects.tick(1.0 / 60.0);
+        let first_frame = x_of(&objects, "wire");
+        tick_for(&mut objects, 100);
+
+        assert_eq!(played.name, "Trip");
+        assert!((played.length - 0.033_333).abs() < 1e-6);
+        assert!((first_frame - 3.0).abs() < 1e-5, "{first_frame}");
+        assert!((x_of(&objects, "wire") - 3.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn an_object_that_streams_in_again_starts_in_the_last_pose_a_script_played() {
+        let rig = tripwire_rig();
+        let mut objects = AnimatedObjects::default();
+        objects.apply_events(vec![placed("wire", &rig, true)]);
+        objects.play_named(refr_entity_id("wire"), "Trip").unwrap();
+        tick_for(&mut objects, 2);
+
+        objects.apply_events(vec![
+            AnimatedObjectEvent::Removed(refr_entity_id("wire")),
+            placed("wire", &rig, true),
+        ]);
+        objects.tick(1.0 / 60.0);
+
+        assert!((x_of(&objects, "wire") - 3.0).abs() < 1e-5);
+        assert!(objects.has_updates(), "the held pose reaches the rows");
     }
 
     #[test]
@@ -677,7 +1002,7 @@ mod tests {
         objects.apply_events(vec![placed("s", &rig, false)]);
         assert!(!objects.contains(refr_entity_id("s")));
         assert!(matches!(
-            objects.toggle(refr_entity_id("s")),
+            objects.toggle(refr_entity_id("s"), None),
             Err(ActivationError::NotResident(_))
         ));
     }
@@ -690,7 +1015,7 @@ mod tests {
         tick_for(&mut objects, 5);
         assert!(x_of(&objects, "d").abs() < 1e-6);
         assert!(objects.contains(refr_entity_id("d")));
-        objects.toggle(refr_entity_id("d")).unwrap();
+        objects.toggle(refr_entity_id("d"), None).unwrap();
         tick_for(&mut objects, 5);
         assert!((x_of(&objects, "d") - 0.5).abs() < 1e-4);
     }
@@ -722,17 +1047,17 @@ mod tests {
         let entity = refr_entity_id("d");
         assert_eq!(target_of(&objects, "d"), DoorState::Closed);
 
-        objects.toggle(entity).unwrap();
+        objects.toggle(entity, None).unwrap();
         assert_eq!(target_of(&objects, "d"), DoorState::Open, "opening");
         tick_for(&mut objects, 3);
         assert_eq!(target_of(&objects, "d"), DoorState::Open, "still opening");
 
-        objects.toggle(entity).unwrap();
+        objects.toggle(entity, None).unwrap();
         assert_eq!(target_of(&objects, "d"), DoorState::Closed, "closing");
 
         tick_for(&mut objects, 15);
         assert_eq!(target_of(&objects, "d"), DoorState::Closed, "closed");
-        objects.toggle(entity).unwrap();
+        objects.toggle(entity, None).unwrap();
         tick_for(&mut objects, 15);
         assert_eq!(target_of(&objects, "d"), DoorState::Open, "open");
     }
@@ -758,5 +1083,474 @@ mod tests {
         objects.apply_events(vec![AnimatedObjectEvent::Removed(refr_entity_id("s"))]);
         tick_for(&mut objects, 5);
         assert!(!objects.has_updates());
+    }
+
+    #[test]
+    fn the_markers_a_toggle_clip_and_a_played_clip_pass_are_taken_once_as_the_model_spells_them() {
+        let markers = [(0.25, "Stage2"), (0.5, "Sound: Open")];
+        let rig = rig_with_markers(&[("Open", Cycle::Clamp), ("Play", Cycle::Clamp)], &markers);
+        let mut objects = AnimatedObjects::default();
+        objects.apply_events(vec![placed("d", &rig, true)]);
+        let entity = refr_entity_id("d");
+        let reached = |names: &[&str]| -> Vec<MarkerReached> {
+            names
+                .iter()
+                .map(|name| MarkerReached {
+                    key: "d".to_owned(),
+                    name: (*name).to_owned(),
+                })
+                .collect()
+        };
+
+        objects.toggle(entity, None).unwrap();
+        tick_for(&mut objects, 15);
+        assert_eq!(objects.take_markers(), reached(&["Stage2", "Sound: Open"]));
+        assert_eq!(objects.take_markers(), [], "taken once");
+
+        objects.play_named(entity, "Play").unwrap();
+        tick_for(&mut objects, 15);
+        assert_eq!(objects.take_markers(), reached(&["Stage2", "Sound: Open"]));
+    }
+
+    #[test]
+    fn an_activated_object_settles_open_then_closed_each_with_its_activator() {
+        let rig = rig(&[("Open", Cycle::Clamp)]);
+        let mut objects = AnimatedObjects::default();
+        objects.apply_events(vec![placed("d", &rig, true)]);
+        let entity = refr_entity_id("d");
+
+        objects.toggle(entity, Some("player".to_owned())).unwrap();
+        tick_for(&mut objects, 5);
+        assert_eq!(objects.take_settled(), [], "still opening");
+        tick_for(&mut objects, 10);
+        let opened = objects.take_settled();
+        objects.toggle(entity, None).unwrap();
+        tick_for(&mut objects, 15);
+        let closed = objects.take_settled();
+
+        let settled = |state, cause: Option<&str>| Settled {
+            key: "d".to_owned(),
+            state,
+            cause: cause.map(str::to_owned),
+        };
+        assert_eq!(opened, [settled(DoorState::Open, Some("player"))]);
+        assert_eq!(closed, [settled(DoorState::Closed, None)]);
+        assert_eq!(objects.take_settled(), [], "reported once");
+    }
+
+    #[test]
+    fn an_object_reversed_mid_motion_settles_closed_with_the_last_activator() {
+        let rig = rig(&[("Open", Cycle::Clamp)]);
+        let mut objects = AnimatedObjects::default();
+        objects.apply_events(vec![placed("d", &rig, true)]);
+        let entity = refr_entity_id("d");
+
+        objects.toggle(entity, Some("first".to_owned())).unwrap();
+        tick_for(&mut objects, 3);
+        objects.toggle(entity, Some("second".to_owned())).unwrap();
+        tick_for(&mut objects, 15);
+
+        let settled = objects.take_settled();
+        assert_eq!(settled.len(), 1);
+        assert_eq!(settled[0].state, DoorState::Closed);
+        assert_eq!(settled[0].cause.as_deref(), Some("second"));
+    }
+
+    #[test]
+    fn a_clip_a_script_played_settles_nothing() {
+        let rig = rig(&[("Open", Cycle::Clamp), ("Idle", Cycle::Clamp)]);
+        let mut objects = AnimatedObjects::default();
+        objects.apply_events(vec![placed("d", &rig, true)]);
+
+        objects.play_named(refr_entity_id("d"), "Idle").unwrap();
+        tick_for(&mut objects, 15);
+
+        assert_eq!(objects.take_settled(), []);
+    }
+
+    #[test]
+    fn an_activatable_whose_only_clip_is_a_clamped_motion_opens_with_it_and_settles_open() {
+        let rig = rig(&[("Idle", Cycle::Clamp)]);
+        let mut objects = AnimatedObjects::default();
+        objects.apply_events(vec![placed("a", &rig, true)]);
+
+        objects.toggle(refr_entity_id("a"), None).unwrap();
+        tick_for(&mut objects, 15);
+
+        assert_eq!(
+            objects.take_settled(),
+            [Settled {
+                key: "a".to_owned(),
+                state: DoorState::Open,
+                cause: None
+            }]
+        );
+    }
+
+    #[test]
+    fn an_activatable_with_only_a_looping_clip_refuses_activation_and_settles_nothing() {
+        let rig = rig(&[("Idle", Cycle::Loop)]);
+        let mut objects = AnimatedObjects::default();
+        objects.apply_events(vec![placed("a", &rig, true)]);
+
+        let result = objects.toggle(refr_entity_id("a"), Some("player".to_owned()));
+        tick_for(&mut objects, 15);
+
+        assert!(matches!(result, Err(ActivationError::NoClips(_))));
+        assert_eq!(objects.take_settled(), []);
+    }
+
+    #[test]
+    fn an_object_toggled_twice_before_any_tick_settles_closed_once_with_the_second_activator() {
+        let rig = rig(&[("Open", Cycle::Clamp)]);
+        let mut objects = AnimatedObjects::default();
+        objects.apply_events(vec![placed("d", &rig, true)]);
+        let entity = refr_entity_id("d");
+
+        objects.toggle(entity, Some("first".to_owned())).unwrap();
+        objects.toggle(entity, Some("second".to_owned())).unwrap();
+        tick_for(&mut objects, 15);
+
+        assert_eq!(
+            objects.take_settled(),
+            [Settled {
+                key: "d".to_owned(),
+                state: DoorState::Closed,
+                cause: Some("second".to_owned())
+            }]
+        );
+    }
+
+    #[test]
+    fn a_clip_a_script_played_while_an_activated_motion_ran_does_not_cancel_its_settled_event() {
+        let rig = rig(&[("Open", Cycle::Clamp), ("Idle", Cycle::Clamp)]);
+        let mut objects = AnimatedObjects::default();
+        objects.apply_events(vec![placed("d", &rig, true)]);
+        let entity = refr_entity_id("d");
+
+        objects.toggle(entity, Some("player".to_owned())).unwrap();
+        tick_for(&mut objects, 3);
+        objects.play_named(entity, "Idle").unwrap();
+        tick_for(&mut objects, 15);
+
+        let settled = objects.take_settled();
+        assert_eq!(settled.len(), 1);
+        assert_eq!(settled[0].state, DoorState::Open);
+    }
+
+    #[test]
+    fn an_object_closed_again_after_its_opened_marker_still_settles_open_before_it_settles_closed()
+    {
+        let rig = rig_with_markers(&[("Open", Cycle::Clamp)], &[(0.5, "opened")]);
+        let mut objects = AnimatedObjects::default();
+        objects.apply_events(vec![placed_as("d", &rig, true, door_named(None))]);
+        let entity = refr_entity_id("d");
+
+        objects.toggle(entity, Some("first".to_owned())).unwrap();
+        tick_for(&mut objects, 7);
+        assert_eq!(target_of(&objects, "d"), DoorState::Open);
+        objects.toggle(entity, Some("second".to_owned())).unwrap();
+        tick_for(&mut objects, 15);
+
+        let states: Vec<_> = objects
+            .take_settled()
+            .into_iter()
+            .map(|settled| settled.state)
+            .collect();
+        assert_eq!(states, [DoorState::Open, DoorState::Closed]);
+    }
+
+    #[test]
+    fn a_motion_that_failed_to_play_settles_nothing_and_leaves_no_stale_activator_behind() {
+        let rig = rig(&[("Open", Cycle::Clamp), ("Idle", Cycle::Clamp)]);
+        let mut objects = AnimatedObjects::default();
+        objects.apply_events(vec![placed("d", &rig, true)]);
+        let entity = refr_entity_id("d");
+        objects.toggle(entity, Some("player".to_owned())).unwrap();
+        let state = objects.states.get_mut(&entity).unwrap();
+        state.local_pose.pop();
+
+        tick_for(&mut objects, 15);
+        assert_eq!(objects.take_settled(), []);
+
+        let state = objects.states.get_mut(&entity).unwrap();
+        state.local_pose = rig.rest_local().to_vec();
+        objects.play_named(entity, "Idle").unwrap();
+        tick_for(&mut objects, 15);
+        assert_eq!(objects.take_settled(), []);
+    }
+
+    fn marker_names_taken_from(objects: &mut AnimatedObjects) -> Vec<String> {
+        objects
+            .take_markers()
+            .into_iter()
+            .map(|marker| marker.name)
+            .collect()
+    }
+
+    fn played_with_marker_at(time: f32, cycle: Cycle) -> AnimatedObjects {
+        let rig = rig_with_markers(&[("Play", cycle)], &[(time, "mark")]);
+        let mut objects = AnimatedObjects::default();
+        objects.apply_events(vec![placed("d", &rig, true)]);
+        objects.play_named(refr_entity_id("d"), "Play").unwrap();
+        objects
+    }
+
+    #[test]
+    fn a_marker_at_the_start_of_a_played_clip_is_passed_once() {
+        let mut objects = played_with_marker_at(0.0, Cycle::Clamp);
+
+        tick_for(&mut objects, 15);
+
+        assert_eq!(marker_names_taken_from(&mut objects), ["mark"]);
+    }
+
+    #[test]
+    fn a_marker_at_the_very_end_of_a_played_clip_is_passed_once_however_the_time_is_stepped() {
+        let missed: Vec<u32> = [10_u32, 16, 40]
+            .into_iter()
+            .filter(|&steps| {
+                let mut objects = played_with_marker_at(1.0, Cycle::Clamp);
+                for _ in 0..steps {
+                    objects.tick(1.0 / steps as f32);
+                }
+                objects.tick(0.1);
+                marker_names_taken_from(&mut objects) != ["mark"]
+            })
+            .collect();
+
+        assert_eq!(missed, Vec::<u32>::new(), "steps that lost the marker");
+    }
+
+    #[test]
+    fn a_looping_clip_passes_its_marker_in_every_loop() {
+        let mut objects = played_with_marker_at(0.5, Cycle::Loop);
+
+        tick_for(&mut objects, 23);
+
+        assert_eq!(marker_names_taken_from(&mut objects), ["mark", "mark"]);
+    }
+
+    #[test]
+    fn ticks_of_no_time_pass_no_marker_twice() {
+        let mut objects = played_with_marker_at(0.5, Cycle::Clamp);
+
+        objects.tick(0.0);
+        tick_for(&mut objects, 6);
+        objects.tick(0.0);
+        objects.tick(0.0);
+
+        assert_eq!(marker_names_taken_from(&mut objects), ["mark"]);
+    }
+
+    #[test]
+    fn a_motion_reversed_after_its_marker_does_not_pass_the_marker_again_on_the_way_back() {
+        let mut objects = played_with_marker_at(0.5, Cycle::Clamp);
+        let entity = refr_entity_id("d");
+        objects.toggle(entity, None).unwrap();
+        tick_for(&mut objects, 7);
+        let on_the_way_out = marker_names_taken_from(&mut objects);
+
+        objects.toggle(entity, None).unwrap();
+        tick_for(&mut objects, 15);
+
+        assert_eq!(on_the_way_out, ["mark"]);
+        assert_eq!(
+            marker_names_taken_from(&mut objects),
+            [] as [&str; 0],
+            "the clip passes the marker again backwards"
+        );
+    }
+
+    #[test]
+    fn a_motion_reversed_twice_passes_its_marker_once_in_all() {
+        let mut objects = played_with_marker_at(0.5, Cycle::Clamp);
+        let entity = refr_entity_id("d");
+        objects.toggle(entity, None).unwrap();
+        tick_for(&mut objects, 7);
+        objects.toggle(entity, None).unwrap();
+        tick_for(&mut objects, 3);
+        objects.toggle(entity, None).unwrap();
+        tick_for(&mut objects, 15);
+
+        assert_eq!(marker_names_taken_from(&mut objects), ["mark"]);
+    }
+
+    #[test]
+    fn a_motion_reversed_before_its_marker_passes_it_once_when_it_goes_on() {
+        let mut objects = played_with_marker_at(0.5, Cycle::Clamp);
+        let entity = refr_entity_id("d");
+        objects.toggle(entity, None).unwrap();
+        tick_for(&mut objects, 3);
+        objects.toggle(entity, None).unwrap();
+        tick_for(&mut objects, 2);
+        objects.toggle(entity, None).unwrap();
+        tick_for(&mut objects, 15);
+
+        assert_eq!(marker_names_taken_from(&mut objects), ["mark"]);
+    }
+
+    #[test]
+    fn the_same_clip_played_again_passes_its_marker_again() {
+        let mut objects = played_with_marker_at(0.5, Cycle::Clamp);
+        let entity = refr_entity_id("d");
+        tick_for(&mut objects, 7);
+        objects.play_named(entity, "Play").unwrap();
+        tick_for(&mut objects, 15);
+
+        assert_eq!(marker_names_taken_from(&mut objects), ["mark", "mark"]);
+    }
+
+    #[test]
+    fn a_looping_clip_keeps_no_record_of_the_markers_it_passed() {
+        let mut objects = played_with_marker_at(0.5, Cycle::Loop);
+        for _ in 0..2_000 {
+            objects.tick(0.1);
+        }
+        let state = &objects.states[&refr_entity_id("d")];
+
+        assert!(
+            state.reported.len() <= 1,
+            "{} entries after 200 s of a 1 s loop",
+            state.reported.len()
+        );
+    }
+
+    #[test]
+    fn a_motion_that_a_script_clip_replaced_settles_with_the_activator_and_the_state_it_headed_for()
+    {
+        let rig = rig(&[("Open", Cycle::Clamp), ("Idle", Cycle::Clamp)]);
+        let mut objects = AnimatedObjects::default();
+        objects.apply_events(vec![placed("d", &rig, true)]);
+        let entity = refr_entity_id("d");
+
+        objects.toggle(entity, Some("player".to_owned())).unwrap();
+        tick_for(&mut objects, 3);
+        objects.play_named(entity, "Idle").unwrap();
+        tick_for(&mut objects, 15);
+
+        assert_eq!(
+            objects.take_settled(),
+            [Settled {
+                key: "d".to_owned(),
+                state: DoorState::Open,
+                cause: Some("player".to_owned())
+            }]
+        );
+    }
+
+    #[test]
+    fn a_script_clip_replaced_by_a_script_clip_passes_only_the_markers_of_the_second() {
+        let rig = rig_with_markers(&[("A", Cycle::Clamp)], &[(0.5, "mark")]);
+        let mut objects = AnimatedObjects::default();
+        objects.apply_events(vec![placed("d", &rig, true)]);
+        let entity = refr_entity_id("d");
+        objects.play_named(entity, "A").unwrap();
+        tick_for(&mut objects, 3);
+
+        objects.play_named(entity, "A").unwrap();
+        tick_for(&mut objects, 7);
+
+        assert_eq!(marker_names_taken_from(&mut objects), ["mark"]);
+    }
+
+    #[test]
+    fn a_played_clip_finds_its_marker_whatever_blanks_the_model_puts_around_it() {
+        let rig = rig_with_markers(&[("Play", Cycle::Clamp)], &[(0.5, " TransitionComplete ")]);
+        let mut objects = AnimatedObjects::default();
+        objects.apply_events(vec![placed("d", &rig, true)]);
+
+        let played = objects.play_named(refr_entity_id("d"), "Play").unwrap();
+
+        assert!(played.has_marker("TransitionComplete"));
+    }
+
+    #[test]
+    fn an_activation_during_a_script_clip_on_an_open_object_settles_only_the_close() {
+        let rig = rig(&[("Open", Cycle::Clamp), ("Idle", Cycle::Clamp)]);
+        let mut objects = AnimatedObjects::default();
+        objects.apply_events(vec![placed("d", &rig, true)]);
+        let entity = refr_entity_id("d");
+        objects.toggle(entity, None).unwrap();
+        tick_for(&mut objects, 15);
+        objects.take_settled();
+        objects.play_named(entity, "Idle").unwrap();
+        tick_for(&mut objects, 3);
+
+        objects.toggle(entity, None).unwrap();
+        tick_for(&mut objects, 15);
+
+        let states: Vec<_> = objects
+            .take_settled()
+            .into_iter()
+            .map(|s| s.state)
+            .collect();
+        assert_eq!(states, [DoorState::Closed]);
+    }
+    fn two_objects_that_passed_a_marker() -> AnimatedObjects {
+        let rig = rig_with_markers(&[("Open", Cycle::Clamp)], &[(0.5, "mark")]);
+        let mut objects = AnimatedObjects::default();
+        objects.apply_events(vec![placed("a", &rig, true), placed("b", &rig, true)]);
+        for key in ["a", "b"] {
+            objects.play_named(refr_entity_id(key), "Open").unwrap();
+        }
+        tick_for(&mut objects, 15);
+        assert!(!objects.markers.is_empty(), "the clip passed no marker");
+        objects
+    }
+
+    #[test]
+    fn clearing_the_objects_drops_the_markers_not_yet_taken() {
+        let mut objects = two_objects_that_passed_a_marker();
+
+        objects.apply_events(vec![AnimatedObjectEvent::Cleared]);
+
+        assert_eq!(objects.take_markers(), []);
+    }
+
+    #[test]
+    fn removing_an_object_drops_its_markers_not_yet_taken_and_keeps_the_others() {
+        let mut objects = two_objects_that_passed_a_marker();
+
+        objects.apply_events(vec![AnimatedObjectEvent::Removed(refr_entity_id("a"))]);
+
+        let keys: Vec<_> = objects
+            .take_markers()
+            .into_iter()
+            .map(|marker| marker.key)
+            .collect();
+        assert!(
+            !keys.is_empty() && keys.iter().all(|key| key == "b"),
+            "{keys:?}"
+        );
+    }
+
+    #[test]
+    fn clearing_the_objects_drops_the_settled_events_not_yet_taken() {
+        let rig = rig(&[("Open", Cycle::Clamp)]);
+        let mut objects = AnimatedObjects::default();
+        objects.apply_events(vec![placed("d", &rig, true)]);
+        objects
+            .toggle(refr_entity_id("d"), Some("player".to_owned()))
+            .unwrap();
+        tick_for(&mut objects, 15);
+
+        objects.apply_events(vec![AnimatedObjectEvent::Cleared]);
+
+        assert_eq!(objects.take_settled(), []);
+    }
+
+    #[test]
+    fn removing_an_object_drops_its_settled_event_not_yet_taken() {
+        let rig = rig(&[("Open", Cycle::Clamp)]);
+        let mut objects = AnimatedObjects::default();
+        objects.apply_events(vec![placed("d", &rig, true)]);
+        let entity = refr_entity_id("d");
+        objects.toggle(entity, Some("player".to_owned())).unwrap();
+        tick_for(&mut objects, 15);
+
+        objects.apply_events(vec![AnimatedObjectEvent::Removed(entity)]);
+
+        assert_eq!(objects.take_settled(), []);
     }
 }

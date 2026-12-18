@@ -1,18 +1,23 @@
 //! What a placed reference draws and collides as, shared by cell assembly and anything that has
 //! to walk a cell's references the same way.
 
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use super::cell_scripts::is_enabled;
 use super::placeholders::{CellRoll, Effective};
 use super::weapons::WeaponBase;
 use super::{BaseObjectInfo, WorkerShared};
 use crate::assets::db::placed_objects::PlacedObject;
 use crate::assets::types::glb_key::glb_key;
 
-/// Whether a placed reference spawns at all, by its installer-resolved initial enable state
-/// (`InitiallyDisabled` flag + XESP chains). It replaces the old per-field checks, which were wrong
-/// in both directions: a non-opposite child of an enabled parent is visible, an opposite child of
-/// an enabled parent (the XESP->PlayerRef trick) is permanently hidden.
-pub(super) fn spawns(obj: &PlacedObject) -> bool {
-    !obj.initially_hidden
+/// Whether a placed reference spawns at all: by the enable state scripts gave it this session
+/// (`overlay`), else by its installer-resolved initial enable state (`InitiallyDisabled` flag +
+/// XESP chains). The latter replaces the old per-field checks, which were wrong in both
+/// directions: a non-opposite child of an enabled parent is visible, an opposite child of an
+/// enabled parent (the XESP->PlayerRef trick) is permanently hidden.
+pub(super) fn spawns(obj: &PlacedObject, overlay: &HashMap<String, bool>) -> bool {
+    is_enabled(overlay, obj)
 }
 
 /// Whether a spawned reference draws and collides on its own in a cell of this detail. At full
@@ -35,17 +40,19 @@ pub(super) enum Rolls {
 /// The one walk over a cell's references that both cell assembly and the physics cache bake
 /// make: in placement order, each reference that spawns and stands alone, with every model it
 /// stands for (exactly one unless `Rolls::Every`). `on_spawned` sees each spawned reference
-/// before the precombined skip, in order with the yielded models.
+/// before the precombined skip, in order with the yielded models. `overlay` is the enable state
+/// scripts set, as the load read it.
 pub(super) fn walk_refs<'a, 's>(
     placements: impl Iterator<Item = &'a PlacedObject>,
     is_lod: bool,
     rolls: Rolls,
     shared: &'s WorkerShared,
+    overlay: Arc<HashMap<String, bool>>,
     mut on_spawned: impl FnMut(&'a PlacedObject),
 ) -> impl Iterator<Item = (&'a PlacedObject, RefModel<'s>)> {
     let is_item = move |key: &str| shared.base_object_lookup.contains_key(key);
     placements
-        .filter(|obj| spawns(obj))
+        .filter(move |obj| spawns(obj, &overlay))
         .filter(|obj| obj.base_object.is_some())
         .inspect(move |obj| on_spawned(obj))
         .filter(move |obj| stands_alone(obj, is_lod))

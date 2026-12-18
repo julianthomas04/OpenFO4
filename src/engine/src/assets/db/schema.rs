@@ -326,6 +326,32 @@ const STORY_MANAGER_CONDITION_TABLE: (&str, &str) = ("story_manager_node_conditi
 const STORY_MANAGER_TABLES_FIX: &str =
     "esm-only --tables story_manager_nodes,story_manager_node_quests,story_manager_node_conditions";
 
+const SCRIPT_ATTACHMENT_COLUMNS: &[&str] = &[
+    "owner_form_key",
+    "owner_kind",
+    "alias_id",
+    "ord",
+    "script_name",
+    "flags",
+    "properties",
+];
+const SCRIPT_FRAGMENT_COLUMNS: &[&str] = &[
+    "owner_form_key",
+    "kind",
+    "ord",
+    "stage",
+    "stage_index",
+    "fragment_index",
+    "flags",
+    "script_name",
+    "function_name",
+];
+const LINKED_REF_COLUMNS: &[&str] = &["ref", "ord", "keyword", "target"];
+const FORM_KEYWORD_COLUMNS: &[&str] = &["form_key", "keyword_form_key"];
+
+/// The installer command that fills the script tables of an existing install.
+pub const SCRIPT_TABLES_FIX: &str = "scripts-only";
+
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub enum ColumnGroup {
     Light,
@@ -374,6 +400,10 @@ pub enum ColumnGroup {
     NpcTemplate,
     NpcKeywords,
     PlacedLinkedRefs,
+    ScriptAttachment,
+    ScriptFragment,
+    LinkedRef,
+    FormKeyword,
 }
 
 impl std::fmt::Display for ColumnGroup {
@@ -425,6 +455,10 @@ impl std::fmt::Display for ColumnGroup {
             Self::NpcTemplate => "NPC template",
             Self::NpcKeywords => "NPC keywords",
             Self::PlacedLinkedRefs => "placed linked references",
+            Self::ScriptAttachment => "script attachment",
+            Self::ScriptFragment => "script fragment",
+            Self::LinkedRef => "linked reference",
+            Self::FormKeyword => "form keyword",
         })
     }
 }
@@ -614,6 +648,8 @@ pub enum SchemaError {
     PartialQuestTables { missing: Vec<&'static str> },
     #[error("the Story Manager data is present in some tables but missing from {}; the database is half converted, re-run the installer", missing.join(", "))]
     PartialStoryManagerTables { missing: Vec<&'static str> },
+    #[error("the script data is present in some tables but missing from the {} tables; the database is half converted, re-run the installer with `{SCRIPT_TABLES_FIX}`", missing.iter().map(ToString::to_string).collect::<Vec<_>>().join(" and "))]
+    PartialScriptTables { missing: Vec<ColumnGroup> },
     #[error("table `{table}` has only some of its {group} columns; missing: {}", missing.join(", "))]
     PartialColumnGroup {
         group: ColumnGroup,
@@ -684,6 +720,9 @@ pub struct DbSchema {
     pub npc_keyword_column_present: bool,
     /// `placed_linked_refs`.
     pub placed_linked_refs_table_present: bool,
+    /// The script attachment, script fragment, linked reference and form keyword tables, all or
+    /// none. Without them scripts stay off.
+    pub script_tables_present: bool,
 }
 
 impl DbSchema {
@@ -939,6 +978,7 @@ impl DbSchema {
                 "placed_linked_refs",
                 PLACED_LINKED_REF_COLUMNS,
             )?,
+            script_tables_present: script_tables_present(conn)?,
         })
     }
 
@@ -1079,6 +1119,11 @@ impl DbSchema {
             if !self.cell_name_column_present {
                 tracing::warn!(
                     "cells.name column missing (database predates the cell name export); doors into interior cells show no name. Fix: run the installer with `{CELL_AND_REGION_TABLES_FIX}`"
+                );
+            }
+            if !self.script_tables_present {
+                tracing::warn!(
+                    "script tables missing (database predates the script data export); scripts stay off. Fix: run the installer with `{SCRIPT_TABLES_FIX}`"
                 );
             }
             if !self.region_map_column_present {
@@ -1268,27 +1313,73 @@ fn table_columns(conn: &Connection, table: &str) -> anyhow::Result<Vec<String>> 
         .collect::<Result<Vec<_>, _>>()?)
 }
 
-/// Whether the load screen, load screen condition and transform tables are all complete. Absent
-/// everywhere is a database from before the export; a mix means a half converted database.
-fn load_screen_tables_present(conn: &Connection) -> anyhow::Result<bool> {
-    let groups = [
-        (ColumnGroup::LoadScreen, "load_screens", LOAD_SCREEN_COLUMNS),
-        (
-            ColumnGroup::LoadScreenCondition,
-            "load_screen_conditions",
-            LOAD_SCREEN_CONDITION_COLUMNS,
-        ),
-        (ColumnGroup::Transform, "transforms", TRANSFORM_COLUMNS),
-    ];
+/// Whether the script tables are all complete. Absent everywhere is a database from before the
+/// script data export; a mix means a half converted database.
+fn script_tables_present(conn: &Connection) -> anyhow::Result<bool> {
+    let (present, missing) = partition_groups(
+        conn,
+        &[
+            (
+                ColumnGroup::ScriptAttachment,
+                "script_attachments",
+                SCRIPT_ATTACHMENT_COLUMNS,
+            ),
+            (
+                ColumnGroup::ScriptFragment,
+                "script_fragments",
+                SCRIPT_FRAGMENT_COLUMNS,
+            ),
+            (
+                ColumnGroup::LinkedRef,
+                "placed_linked_refs",
+                LINKED_REF_COLUMNS,
+            ),
+            (
+                ColumnGroup::FormKeyword,
+                "form_keywords",
+                FORM_KEYWORD_COLUMNS,
+            ),
+        ],
+    )?;
+    if present.is_empty() || missing.is_empty() {
+        Ok(missing.is_empty())
+    } else {
+        Err(SchemaError::PartialScriptTables { missing }.into())
+    }
+}
+
+/// The groups of `groups` that are complete and those that are absent; a partial group is an error.
+fn partition_groups(
+    conn: &Connection,
+    groups: &[(ColumnGroup, &'static str, &[&'static str])],
+) -> anyhow::Result<(Vec<ColumnGroup>, Vec<ColumnGroup>)> {
     let mut present = Vec::new();
     let mut missing = Vec::new();
-    for (group, table, columns) in groups {
+    for &(group, table, columns) in groups {
         if column_group_present(conn, group, table, columns)? {
             present.push(group);
         } else {
             missing.push(group);
         }
     }
+    Ok((present, missing))
+}
+
+/// Whether the load screen, load screen condition and transform tables are all complete. Absent
+/// everywhere is a database from before the export; a mix means a half converted database.
+fn load_screen_tables_present(conn: &Connection) -> anyhow::Result<bool> {
+    let (present, missing) = partition_groups(
+        conn,
+        &[
+            (ColumnGroup::LoadScreen, "load_screens", LOAD_SCREEN_COLUMNS),
+            (
+                ColumnGroup::LoadScreenCondition,
+                "load_screen_conditions",
+                LOAD_SCREEN_CONDITION_COLUMNS,
+            ),
+            (ColumnGroup::Transform, "transforms", TRANSFORM_COLUMNS),
+        ],
+    )?;
     if present.is_empty() || missing.is_empty() {
         Ok(missing.is_empty())
     } else {

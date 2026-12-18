@@ -11,7 +11,7 @@ use self::pass_sleep_state::PassSleepState;
 use super::bake::{BakedCellColliders, CachedShape, RagdollBake, ShapeKey};
 use super::carry::{ReleaseReason, THROW_MAX_SPEED};
 use super::collider_user_data::{
-    ColliderTag, pack_grid, pack_path, pack_ref, unpack_path, unpack_ref,
+    ColliderTag, REF_BITS, pack_grid, pack_path, pack_ref, unpack_path, unpack_ref,
 };
 use super::collision::{CellColliderBatch, ObjectColliderGroup, Placement, TerrainCollision};
 use super::commands::KinematicPose;
@@ -485,18 +485,20 @@ impl PhysicsContext {
     /// 24-bit hex id + interned plugin slot. 0 (= no attribution) for keys
     /// that don't fit the scheme.
     fn pack_ref_key(&mut self, ref_key: Option<&str>) -> u128 {
-        let Some((hex, plugin)) = ref_key.and_then(|k| k.split_once(':')) else {
+        let Some((form_id, plugin)) = ref_key.and_then(split_ref_key) else {
             return 0;
         };
-        let Ok(form_id) = u32::from_str_radix(hex, 16) else {
-            return 0;
-        };
-        if form_id > 0xFF_FFFF {
-            return 0;
-        }
         // Out of plugin slots: drop attribution.
         self.plugin_slot(plugin)
             .map_or(0, |slot| pack_ref(form_id, slot))
+    }
+
+    /// The packing `pack_ref_key` gave `ref_key`, without interning its plugin: `None` when no
+    /// collider can carry it (a plugin no placement registered, a key outside the scheme).
+    fn packed_ref_key(&self, ref_key: &str) -> Option<u128> {
+        let (form_id, plugin) = split_ref_key(ref_key)?;
+        let slot = self.plugin_index.get(plugin)?;
+        Some(pack_ref(form_id, *slot))
     }
 
     /// What the ray from `origin` along `dir` hits first: mesh path (or
@@ -1406,6 +1408,39 @@ impl PhysicsContext {
         Some(grid)
     }
 
+    /// Takes every body and collider of the reference `ref_key` out of the registered cell
+    /// `grid` (a reference a script disabled): its moving or pinned body, the kinematic bodies of
+    /// its animated parts and its static colliders, found by the reference bits of their
+    /// `user_data`. Bodies that rested on it wake: removing a collider wakes the bodies touching
+    /// it. True when anything was removed.
+    pub fn remove_ref_colliders(&mut self, grid: CellGrid, ref_key: &str) -> bool {
+        let entity = refr_entity_id(ref_key);
+        let mut removed = self.remove_ref(entity).is_some();
+        removed |= self.kinematic.remove_entity(&mut self.world, grid, entity);
+        removed |= self.ragdolls.remove_entity(&mut self.world, grid, entity);
+        if let Some(ref_bits) = self.packed_ref_key(ref_key)
+            && let Some(handles) = self.cell_colliders.get_mut(&grid)
+        {
+            let world = &mut self.world;
+            let before = handles.len();
+            handles.retain(|&handle| {
+                let owned = world
+                    .colliders
+                    .get(handle)
+                    .is_some_and(|collider| collider.user_data & REF_BITS == ref_bits);
+                if owned {
+                    world.remove_collider(handle);
+                }
+                !owned
+            });
+            removed |= handles.len() < before;
+        }
+        if removed {
+            self.dirty = true;
+        }
+        removed
+    }
+
     /// Apply a player shove to `handle` (at `point`, or through its centre of
     /// mass) and bound the speed it leaves, so the push can't drive a light
     /// prop faster than soft-CCD can catch in one step.
@@ -1756,6 +1791,7 @@ mod audit;
 mod carried;
 mod pass_sleep_state;
 pub(super) mod pick;
+mod sight;
 
 #[cfg(test)]
 mod authored_pose_tests;
@@ -1769,3 +1805,11 @@ pub(super) mod test_support;
 mod tests;
 #[cfg(test)]
 mod water_tests;
+
+/// A form key ("001ED5:Fallout4.esm") as its 24-bit form id and its plugin; `None` outside that
+/// scheme.
+fn split_ref_key(ref_key: &str) -> Option<(u32, &str)> {
+    let (hex, plugin) = ref_key.split_once(':')?;
+    let form_id = u32::from_str_radix(hex, 16).ok()?;
+    (form_id <= 0xFF_FFFF).then_some((form_id, plugin))
+}

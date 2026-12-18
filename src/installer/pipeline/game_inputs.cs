@@ -29,7 +29,8 @@ namespace AssetConverter.Pipeline
     /// path and size of the game's master (<c>Fallout4.esm</c>), its archives (<c>Fallout4 - *.ba2</c>) and its videos
     /// (<c>Data\Video\*.bk2</c>). No file content and no last write time is read: the platform may re-stamp files that did not change. A game update
     /// that adds, removes or resizes one of these files changes it; downloadable content and mods, which the installer does not read, do not, and
-    /// neither does a change that keeps a file's size.
+    /// neither does a change that keeps a file's size. The <c>scripts</c> group also reads the archives of downloadable and Creation Club content and
+    /// <c>Fallout4.ccc</c>, which this does not cover: a change to a script in those archives is not detected, and <c>scripts-only</c> refreshes it.
     /// </summary>
     internal static class GameFingerprint
     {

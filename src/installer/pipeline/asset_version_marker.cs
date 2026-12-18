@@ -120,6 +120,17 @@ namespace AssetConverter.Pipeline
             }
         }
 
+        /// <summary>Rewrites the record as <paramref name="change"/> returns it; the marker stays as it is when there is no readable record.</summary>
+        /// <exception cref="IOException">The marker could not be read or written.</exception>
+        public static void UpdateReadable(string path, Func<InstalledAssets, InstalledAssets> change, Action<TimeSpan>? wait = null)
+        {
+            lock (UpdateLock)
+            {
+                if (ReadForUpdate(path) is { } installed)
+                    Write(path, change(installed), wait);
+            }
+        }
+
         private static InstalledAssets? ReadForUpdate(string path)
         {
             try

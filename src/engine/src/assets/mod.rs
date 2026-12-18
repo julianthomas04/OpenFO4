@@ -7,6 +7,7 @@ pub mod pipboy_art;
 pub mod pipboy_catalog;
 pub mod pipboy_playback;
 pub mod resolve;
+pub mod script_files;
 pub mod sky_game_settings;
 pub mod types;
 pub mod world_clock_start;
