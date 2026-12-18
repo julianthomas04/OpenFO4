@@ -7,6 +7,7 @@ pub mod animated_objects;
 mod animation_audio;
 #[cfg(test)]
 mod attack_p5_quest_texts;
+mod audio_diagnostics;
 mod auto_activate;
 mod auto_anim;
 mod auto_character;
@@ -2374,6 +2375,7 @@ impl State {
         let mut audio = AudioSystem::open_default(
             Path::new(asset_server.asset_location()),
             settings.menu_music,
+            &audio_diagnostics::from_env(),
         )?;
         if let Some(audio) = &mut audio {
             let world_music = load_world_music(

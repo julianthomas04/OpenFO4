@@ -7,7 +7,9 @@ use kira::{AudioManager, AudioManagerSettings, DefaultBackend};
 use super::animation_sounds::AnimationSounds;
 use super::backend::AudioBackend;
 use super::backend_errors::BackendErrorReporter;
+use super::diagnostics::AudioDiagnostics;
 use super::error::AudioError;
+use super::event_log::JsonlSink;
 use super::events::{AudioEventRecorder, AudioEventSink};
 use super::footsteps::Footsteps;
 use super::item_sounds::{ItemSoundKind, ItemSounds};
@@ -84,18 +86,28 @@ pub struct AudioSystem<B: AudioBackend = DefaultBackend> {
 impl AudioSystem {
     /// Opens the default audio device. A device that cannot be opened is logged and leaves the
     /// game silent (`None`); a music file that is missing or cannot be decoded is a broken
-    /// install and an error.
+    /// install and an error, and so is a file `diagnostics` asks for that cannot be written.
     pub fn open_default(
         asset_root: &Path,
         settings: MenuMusicSettings,
+        diagnostics: &AudioDiagnostics,
     ) -> Result<Option<Self>, AudioError> {
-        match Self::new(AudioManagerSettings::default(), asset_root, settings) {
+        let event_sink = diagnostics
+            .event_log
+            .as_deref()
+            .map(JsonlSink::create)
+            .transpose()?;
+        let mut audio = match Self::new(AudioManagerSettings::default(), asset_root, settings) {
             Err(AudioError::Device(cause)) => {
                 tracing::error!("audio is disabled, cannot open the audio device: {cause}");
-                Ok(None)
+                return Ok(None);
             }
-            other => other.map(Some),
+            other => other?,
+        };
+        if let Some(sink) = event_sink {
+            audio.set_event_sink(Box::new(sink))?;
         }
+        Ok(Some(audio))
     }
 }
 

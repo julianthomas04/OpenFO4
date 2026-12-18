@@ -3,7 +3,8 @@
 use std::path::Path;
 use std::time::Duration;
 
-use super::events::EventKind;
+use super::event_log::JsonlSink;
+use super::events::{AudioEvent, EventKind};
 use super::item_sounds::{ItemSoundKind, ItemSounds};
 use super::test_support::item_sounds::{
     PISTOL, PISTOL_PICKUP, PISTOL_PICKUP_FILE, all_files, catalog,
@@ -157,4 +158,27 @@ fn without_a_sink_sounds_play_and_nothing_is_recorded() {
         .unwrap();
 
     assert_eq!(rig.recorded.kinds(), Vec::<EventKind>::new());
+}
+
+#[test]
+fn a_system_with_a_json_lines_sink_writes_the_start_and_the_events_to_the_file() {
+    let mut rig = rig_with_sink(false);
+    let path = rig.root.path().join("events.jsonl");
+    rig.audio
+        .set_event_sink(Box::new(JsonlSink::create(&path).unwrap()))
+        .unwrap();
+    rig.audio.sync(Phase::InGame).unwrap();
+
+    rig.audio
+        .play_item_sound(PISTOL, ItemSoundKind::PickUp)
+        .unwrap();
+
+    let text = std::fs::read_to_string(&path).unwrap();
+    let [start, event] = text.lines().collect::<Vec<_>>().try_into().unwrap();
+    let start: serde_json::Value = serde_json::from_str(start).unwrap();
+    assert_eq!(start["record"], "audio.start");
+    assert!(start["unix_ns"].is_u64());
+    let event: AudioEvent = serde_json::from_str(event).unwrap();
+    assert_eq!(event.kind, EventKind::Play);
+    assert_eq!(event.file_key.as_deref(), Some(PISTOL_PICKUP_FILE));
 }

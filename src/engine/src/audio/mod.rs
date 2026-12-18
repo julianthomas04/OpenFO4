@@ -6,7 +6,9 @@ mod backend;
 mod backend_errors;
 mod decibels;
 mod decoded_files;
+mod diagnostics;
 mod error;
+pub mod event_log;
 pub mod events;
 mod file_probe;
 pub mod footsteps;
@@ -41,6 +43,7 @@ mod world_tests;
 
 pub use animation_sounds::AnimationSounds;
 pub use backend::AudioBackend;
+pub use diagnostics::AudioDiagnostics;
 pub use error::AudioError;
 pub use footsteps::{FootstepError, Footsteps};
 pub use item_sounds::{ItemSoundError, ItemSoundKind, ItemSounds};
