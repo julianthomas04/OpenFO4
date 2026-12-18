@@ -114,6 +114,37 @@ trigger volume; the volumes of model shapes are unaffected.
   reference leaves the world, or after the clip's length plus one second.
 - `Activate` runs the engine's default activation of the target, as the player
   would.
+- `SetDisabledControls` carries the player controls scripts have switched off
+  (see [Player controls](#player-controls)).
+
+## Player controls
+
+A script takes controls away from the player through an `InputEnableLayer`
+(`papyrus/natives/input_enable_layer.rs`). Each layer holds the controls it
+switched off, and a control is off while any live layer holds it
+(`papyrus/input_layers.rs`). A layer ends when its script deletes it or when
+no script variable, stack or waiting event names it any more
+(`papyrus/references.rs`), so a script that ends or is detached gives its
+controls back.
+
+The machine reports the combined set once per change as
+`ScriptEffect::SetDisabledControls`; `State::disabled_controls` keeps it.
+`rendering/script_controls.rs` applies it to the input:
+
+| Control | Effect |
+|---|---|
+| Movement | No walking and no jump |
+| Jumping | No jump |
+| Sprinting, Running | No sprint |
+| Sneaking | No crouch |
+| Looking | Mouse motion does not turn the camera |
+| Activate | The activate key does nothing |
+| Menu | The Pip-Boy does not open |
+| JournalTabs | The keys that open a Pip-Boy page directly do nothing |
+
+The layer keeps the state of the other controls (Fighting, VATS, Favorites,
+CamSwitch, FastTravel, ZKey) and answers queries about it, but the engine has
+no input to take away for them.
 
 ## Developer tools
 
