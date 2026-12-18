@@ -273,13 +273,6 @@ impl AnimatedObjectState {
         self.animator = Animator::Graph(graph);
     }
 
-    fn running_graph(&self) -> Option<&ObjectGraph> {
-        match &self.animator {
-            Animator::Graph(graph) => Some(graph),
-            Animator::Clips | Animator::GraphUnavailable { .. } => None,
-        }
-    }
-
     /// Refuses a clip on an object whose graph owns its animation, or whose graph cannot run.
     fn refuse_unless_clips(&self) -> Result<(), ActivationError> {
         match &self.animator {
@@ -365,7 +358,16 @@ impl AnimatedObjectState {
                 );
                 self.copy_graph_pose(&graph)
             }
-            _ => Ok(()),
+            Ok(EventReply::Ignored(ref reason)) => {
+                warn!(
+                    "anim: {} in graph {}, state {}, ignored the event '{name}': {reason}",
+                    self.refr,
+                    graph.graph_name(),
+                    graph.state_path()
+                );
+                Ok(())
+            }
+            Err(_) => Ok(()),
         };
         self.forward(&mut graph, markers);
         self.restore_graph(graph);
@@ -884,14 +886,7 @@ impl AnimatedObjects {
                 self.active.insert(entity);
                 GraphReply::Accepted { time_left }
             }
-            Ok(EventReply::Ignored(reason)) => {
-                warn!(
-                    "anim: {} ignored the event '{name}': {reason} (graph {})",
-                    state.refr,
-                    state.running_graph().map_or("", ObjectGraph::graph_name),
-                );
-                GraphReply::Ignored(reason)
-            }
+            Ok(EventReply::Ignored(reason)) => GraphReply::Ignored(reason),
             Err(error) => {
                 error!(
                     "anim: {} could not take the event '{name}': {error}",
@@ -2065,6 +2060,30 @@ pub(crate) mod tests {
             ));
             assert!((x_of(&objects, POD) - 1.0).abs() < 1e-4);
             assert_eq!(objects.take_markers(), Vec::<MarkerReached>::new());
+        }
+
+        #[test]
+        fn an_ignored_event_is_warned_about_with_the_object_graph_state_and_event() {
+            let (_root, mut objects) = pod_objects(&[POD_PROJECT]);
+            let log = SharedBuffer::default();
+            let guard = log.capture("trace");
+
+            objects.send_event(refr_entity_id(POD), "Stage1");
+            objects.send_event(refr_entity_id(POD), "Dance");
+            drop(guard);
+
+            let log = log.drain();
+            let warnings: Vec<&str> = log.lines().filter(|line| line.contains("WARN")).collect();
+            assert_eq!(warnings.len(), 2, "{log}");
+            for (warning, event) in warnings.iter().zip(["Stage1", "Dance"]) {
+                assert!(
+                    warning.contains(&format!("anim: {POD} in graph "))
+                        && warning.contains(&format!(
+                            "Behavior.hkx, state stage1State, ignored the event '{event}'"
+                        )),
+                    "{warning}"
+                );
+            }
         }
 
         #[test]
