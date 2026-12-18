@@ -828,6 +828,21 @@ mod tests {
         }
 
         #[test]
+        fn the_screen_taking_control_voids_a_waiting_look_away_close() {
+            let (mut sim, mut lids, mut on_frame_time) = partly_looted_open_bin();
+            aim(&mut sim, &mut on_frame_time, false);
+            on_frame_time.release_due(0.0, &mut lids);
+
+            on_frame_time.follow_screen(&ScreenFeedback {
+                claimed_lids: vec![lid()],
+                ..ScreenFeedback::default()
+            });
+            on_frame_time.release_due(MEASURED_LAG, &mut lids);
+
+            assert!(heads_for(&mut lids, true), "the look-away close was voided");
+        }
+
+        #[test]
         fn keeping_the_list_leaves_the_lid_open() {
             let (mut sim, mut lids, mut on_frame_time) = partly_looted_open_bin();
 
