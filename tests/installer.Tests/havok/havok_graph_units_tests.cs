@@ -1,20 +1,28 @@
 using AssetConverter;
 using AssetConverter.Havok;
 using AssetConverter.Pipeline;
+using AssetConverter.Progress;
 using Xunit;
 
 namespace InstallerTests.Havok
 {
     /// <summary>The units that are only a behavior graph (furniture, generic behavior sets): found outside Actors, converted without a skeleton.</summary>
+    [Collection("Console redirection")]
     public sealed class HavokGraphUnitsTests : IDisposable
     {
         private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
         private readonly CreatureFixture _fx = new(stageLayout: true);
 
+        public HavokGraphUnitsTests() => InstallProgress.Start([new StepDefinition(InstallSteps.ConvertAnimations)]);
+
         private string StagedMeshes => Path.Combine(_fx.StagingRoot, "Meshes");
 
-        public void Dispose() => _fx.Dispose();
+        public void Dispose()
+        {
+            InstallProgress.Stop();
+            _fx.Dispose();
+        }
 
         private void Stage(string relative, byte[] bytes)
         {

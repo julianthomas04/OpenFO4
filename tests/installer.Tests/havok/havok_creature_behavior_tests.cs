@@ -2,11 +2,13 @@ using System.Text.Json;
 using AssetConverter;
 using AssetConverter.Havok;
 using AssetConverter.Pipeline;
+using AssetConverter.Progress;
 using Xunit;
 
 namespace InstallerTests.Havok
 {
     // The stage hook: behavior, character and project files live outside the unit's Animations folder.
+    [Collection("Console redirection")]
     public class HavokCreatureBehaviorTests
     {
         private static CancellationToken Ct => TestContext.Current.CancellationToken;
@@ -60,7 +62,16 @@ namespace InstallerTests.Havok
             using var fx = new CreatureFixture(stageLayout: true).WithSkeleton(ragdollFirst: false).WithRenderSkeleton()
                 .WithSourceFile("Behaviors/Root.hkx", BehaviorFile()).WithSourceFile("Other.hkx", NonBehaviorFile());
 
-            var summary = HavokAnimationStage.Convert(fx.StagingRoot, fx.MeshesOut, MemoryBudget.Unlimited(), Ct);
+            InstallProgress.Start([new StepDefinition(InstallSteps.ConvertAnimations)]);
+            HavokAnimationStage.Summary summary;
+            try
+            {
+                summary = HavokAnimationStage.Convert(fx.StagingRoot, fx.MeshesOut, MemoryBudget.Unlimited(), Ct);
+            }
+            finally
+            {
+                InstallProgress.Stop();
+            }
 
             Assert.Equal((1, 0, 1), (summary.BehaviorsConverted, summary.BehaviorsFailed, summary.NonBehaviorFiles));
         }
