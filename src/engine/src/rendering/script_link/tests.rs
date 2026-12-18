@@ -6642,6 +6642,33 @@ mod animation_wait {
     }
 
     #[test]
+    fn a_clip_by_name_on_an_object_a_graph_owns_is_refused_and_logged() {
+        let (_root, mut objects) = pod_objects_for(WAITER, &[POD_PROJECT]);
+        let log = LinkLog::default();
+        let subscriber = tracing_subscriber::layer::SubscriberExt::with(
+            tracing_subscriber::registry(),
+            log.clone(),
+        );
+
+        let played = tracing::subscriber::with_default(subscriber, || {
+            crate::rendering::script_link::animation_play::start_clip(
+                &mut objects,
+                WAITER,
+                "Stage2Transition",
+            )
+        });
+
+        assert!(played.is_none());
+        let lines = log.lines();
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.contains("plays nothing") && line.contains("behavior graph")),
+            "{lines:?}"
+        );
+    }
+
+    #[test]
     fn a_graph_that_fails_ends_the_wait_with_false_and_logs_an_error() {
         let (mut link, _, token) = waiting();
         let (_root, mut objects) = objects_with_a_failing_graph(WAITER);

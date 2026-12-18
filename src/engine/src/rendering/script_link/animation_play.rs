@@ -91,7 +91,11 @@ fn play_clip(
     }
 }
 
-fn start_clip(objects: &mut AnimatedObjects, reference: &str, name: &str) -> Option<PlayedClip> {
+pub(super) fn start_clip(
+    objects: &mut AnimatedObjects,
+    reference: &str,
+    name: &str,
+) -> Option<PlayedClip> {
     match objects.play_named(refr_entity_id(reference), name) {
         Ok(played) => {
             tracing::info!(

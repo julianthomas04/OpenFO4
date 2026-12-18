@@ -89,7 +89,9 @@ pub enum ActivationError {
     },
     #[error("{0}: could not reset the pose before playing: {1}")]
     Pose(String, #[source] TickError),
-    #[error("{0}: its behavior graph owns its animation; activation does not move it")]
+    #[error(
+        "{0}: its behavior graph owns its animation; neither an activation nor a clip played by name moves it"
+    )]
     OwnedByGraph(String),
 }
 
@@ -2000,6 +2002,25 @@ pub(crate) mod tests {
             objects.tick(5.0);
             objects.apply_events(vec![AnimatedObjectEvent::Cleared]);
             assert_eq!(objects.take_markers(), Vec::<MarkerReached>::new());
+        }
+
+        #[test]
+        fn a_clip_played_by_name_is_refused_on_an_object_a_graph_owns_and_nothing_plays() {
+            let (_root, mut objects) = pod_objects(&[POD_PROJECT]);
+
+            let refusal = objects.play_named(refr_entity_id(POD), "Stage2Transition");
+
+            assert!(matches!(refusal, Err(ActivationError::OwnedByGraph(_))));
+            objects.tick(1.0);
+            assert!(
+                (x_of(&objects, POD) - 1.0).abs() < 1e-4,
+                "the pose did not move"
+            );
+            assert_eq!(objects.take_markers(), Vec::<MarkerReached>::new());
+            assert!(
+                objects.held.is_empty(),
+                "no clip is remembered for a reload"
+            );
         }
 
         #[test]
