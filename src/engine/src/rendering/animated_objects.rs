@@ -250,10 +250,12 @@ impl AnimatedObjectState {
         let Some(mut graph) = self.graph.take() else {
             return Ok(true);
         };
+        let before = graph.state_path();
         let result = graph
             .tick(dt)
             .map_err(TickError::from)
             .and_then(|()| self.copy_graph_pose(&graph));
+        self.log_state_change(&before, &graph);
         self.forward(&mut graph, markers);
         let settled = graph.is_settled();
         self.graph = Some(graph);
@@ -261,10 +263,21 @@ impl AnimatedObjectState {
     }
 
     fn forward(&self, graph: &mut ObjectGraph, markers: &mut Vec<MarkerReached>) {
-        markers.extend(graph.take_stream().into_iter().map(|name| MarkerReached {
-            key: self.refr.clone(),
-            name,
+        markers.extend(graph.take_stream().into_iter().map(|name| {
+            debug!("anim: graph {} raised '{name}'", self.refr);
+            MarkerReached {
+                key: self.refr.clone(),
+                name,
+            }
         }));
+    }
+
+    /// Logs the graph's move from the state path `before` to its current one, when it moved.
+    fn log_state_change(&self, before: &str, graph: &ObjectGraph) {
+        let after = graph.state_path();
+        if after != before {
+            debug!("anim: graph {} state {before} -> {after}", self.refr);
+        }
     }
 
     /// Sends `name` to the object's graph and, when it took it, poses the model in the new
@@ -275,9 +288,19 @@ impl AnimatedObjectState {
         markers: &mut Vec<MarkerReached>,
     ) -> Option<Result<EventReply, TickError>> {
         let mut graph = self.graph.take()?;
+        let before = graph.state_path();
         let reply = graph.send_event(name).map_err(TickError::from);
         let posed = match reply {
-            Ok(EventReply::Accepted { .. }) => self.copy_graph_pose(&graph),
+            Ok(EventReply::Accepted { time_left }) => {
+                debug!(
+                    "anim: {} took the event '{name}' in graph {}: state {before} -> {}, time_left {time_left:?}",
+                    self.refr,
+                    graph.graph_name(),
+                    graph.state_path()
+                );
+                self.log_state_change(&before, &graph);
+                self.copy_graph_pose(&graph)
+            }
             _ => Ok(()),
         };
         self.forward(&mut graph, markers);
