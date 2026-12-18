@@ -1591,9 +1591,7 @@ impl State {
                 base: container.base.clone(),
                 stealing: is_stealing(container.owner.as_deref(), &self.player_owners),
             });
-        if let Some(left) = self.sim.set_aimed_container(aimed) {
-            self.container_menu.schedule_target_lost_lid(&left);
-        }
+        self.container_menu.follow_aim(&mut self.sim, aimed);
     }
 
     /// Whether the quick-loot list shows and takes the inputs that move its selection and open

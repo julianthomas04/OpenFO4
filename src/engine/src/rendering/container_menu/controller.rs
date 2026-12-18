@@ -7,7 +7,7 @@ use super::input::ScreenAction;
 use super::sounds::SoundRecords;
 use crate::rendering::animated_objects::AnimatedObjects;
 use crate::sim::container_menu::ContainerMenuError;
-use crate::sim::quick_loot::LidMotion;
+use crate::sim::quick_loot::{AimedContainer, LidMotion};
 use crate::sim::{EntityId, SimWorld, refr_entity_id};
 
 /// What the frame loop carries out after the screen acted: sound records to play once and lines
@@ -165,12 +165,20 @@ impl LidsOnFrameTime {
         self.schedule(ref_key, motion);
     }
 
+    /// Tells the sim which placed container the aim rests on, `None` for none, and closes the lid
+    /// of the container whose quick-loot list that took away.
+    pub fn follow_aim(&mut self, sim: &mut SimWorld, aimed: Option<AimedContainer>) {
+        if let Some(left) = sim.set_aimed_container(aimed) {
+            self.schedule_target_lost(&left);
+        }
+    }
+
     /// Queues the lid of the container `ref_key`, whose quick-loot list the aim just lost, to
     /// close; a lid that is closed stays as it is. The original closed the drawer within 0.39 s
     /// of a look away (job `20261218-1609-cl_lid_lookaway`, drawer out of view, so neither the
     /// start nor the speed was measured); the take's lag and the container's own `Close` sequence
     /// fit that bound and are assumed, not measured.
-    pub fn schedule_target_lost(&mut self, ref_key: &str) {
+    fn schedule_target_lost(&mut self, ref_key: &str) {
         self.schedule(ref_key, LidMotion::Close);
     }
 
@@ -770,11 +778,8 @@ mod tests {
             release_after(on_frame_time, lids, MEASURED_LAG);
         }
 
-        /// Follows an aim change as the frame loop does: a lost list asks its lid to close.
         fn aim(sim: &mut SimWorld, on_frame_time: &mut LidsOnFrameTime, at_bin: bool) {
-            if let Some(left) = sim.set_aimed_container(at_bin.then(the_bin)) {
-                on_frame_time.schedule_target_lost(&left);
-            }
+            on_frame_time.follow_aim(sim, at_bin.then(the_bin));
         }
 
         fn partly_looted_open_bin() -> (SimWorld, AnimatedObjects, LidsOnFrameTime) {

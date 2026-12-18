@@ -71,9 +71,9 @@ use crate::rendering::hud::DisplayView;
 use crate::rendering::scaleform::fonts::{FontError, PipBoyFonts};
 use crate::rendering::scaleform::vignette::VignetteLayer;
 use crate::rendering::ui_colour::UiColours;
-use crate::sim::EntityId;
 use crate::sim::container_menu::{ContainerMenuRules, ContainerMenuSnapshot};
-use crate::sim::quick_loot::LidMotion;
+use crate::sim::quick_loot::{AimedContainer, LidMotion};
+use crate::sim::{EntityId, SimWorld};
 use crate::ui_layout::{UiLayout, UiLayoutError};
 
 #[derive(Debug, thiserror::Error)]
@@ -188,9 +188,9 @@ impl ContainerMenuOverlay {
         self.lids.schedule_quick_loot_take(ref_key, motion);
     }
 
-    /// Has the lid of the container whose quick-loot list the aim lost close, as a take's would.
-    pub fn schedule_target_lost_lid(&mut self, ref_key: &str) {
-        self.lids.schedule_target_lost(ref_key);
+    /// See [`LidsOnFrameTime::follow_aim`].
+    pub fn follow_aim(&mut self, sim: &mut SimWorld, aimed: Option<AimedContainer>) {
+        self.lids.follow_aim(sim, aimed);
     }
 
     /// Lets the frame's own time pass for the lids waiting to start, and starts those that are due.
