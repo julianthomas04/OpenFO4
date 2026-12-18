@@ -13,9 +13,9 @@ struct State {
     exposure: f32,
 }
 
-const GRID: u32 = 64u;
+const TILES_PER_AXIS: u32 = 32u;
+const TILE_COUNT: u32 = TILES_PER_AXIS * TILES_PER_AXIS;
 const THREADS: u32 = 256u;
-const SAMPLES_PER_THREAD: u32 = GRID * GRID / THREADS;
 const MIN_LUMINANCE: f32 = 1e-4;
 const MAX_LUMINANCE: f32 = 1e6;
 const EXPONENT_MASK: u32 = 0x7f800000u;
@@ -23,6 +23,8 @@ const EXPONENT_MASK: u32 = 0x7f800000u;
 @group(0) @binding(0) var hdr_scene: texture_2d<f32>;
 @group(0) @binding(1) var<uniform> params: Params;
 @group(0) @binding(2) var<storage, read_write> state: State;
+
+@group(0) @binding(3) var<storage, read_write> tile_sums: array<f32, TILE_COUNT>;
 
 var<workgroup> partial_sums: array<f32, THREADS>;
 
@@ -51,27 +53,53 @@ fn adapt(adapted: f32, measured: f32) -> f32 {
     return adapted + (measured - adapted) * params.adaptation;
 }
 
-@compute @workgroup_size(256)
-fn main(@builtin(local_invocation_index) thread: u32) {
-    let size = vec2<f32>(textureDimensions(hdr_scene));
-    var total = 0.0;
-    for (var i = 0u; i < SAMPLES_PER_THREAD; i = i + 1u) {
-        let sample_index = thread + i * THREADS;
-        let uv = (vec2<f32>(f32(sample_index % GRID), f32(sample_index / GRID)) + 0.5) / f32(GRID);
-        let rgb = textureLoad(hdr_scene, vec2<i32>(uv * size), 0).rgb;
-        total += sample_luminance(rgb);
-    }
-    partial_sums[thread] = total;
-
+// Sums `partial_sums` over the workgroup into `partial_sums[0]`.
+fn reduce_partial_sums(thread: u32) {
     for (var stride = THREADS / 2u; stride > 0u; stride = stride / 2u) {
         workgroupBarrier();
         if thread < stride {
             partial_sums[thread] += partial_sums[thread + stride];
         }
     }
+}
 
+// One workgroup per tile of the 32x32 grid laid over the picture. The integer division makes the
+// tiles an exact partition: every pixel belongs to one tile, and a picture smaller than the grid
+// leaves some tiles empty.
+@compute @workgroup_size(256)
+fn reduce(
+    @builtin(workgroup_id) tile: vec3<u32>,
+    @builtin(local_invocation_index) thread: u32,
+) {
+    let size = textureDimensions(hdr_scene);
+    let first = tile.xy * size / TILES_PER_AXIS;
+    let end = (tile.xy + 1u) * size / TILES_PER_AXIS;
+    let extent = end - first;
+    var total = 0.0;
+    for (var index = thread; index < extent.x * extent.y; index = index + THREADS) {
+        let pixel = first + vec2<u32>(index % extent.x, index / extent.x);
+        total += sample_luminance(textureLoad(hdr_scene, pixel, 0).rgb);
+    }
+    partial_sums[thread] = total;
+
+    reduce_partial_sums(thread);
     if thread == 0u {
-        let measured = partial_sums[0] / f32(GRID * GRID);
+        tile_sums[tile.y * TILES_PER_AXIS + tile.x] = partial_sums[0];
+    }
+}
+
+@compute @workgroup_size(256)
+fn adapt_exposure(@builtin(local_invocation_index) thread: u32) {
+    var total = 0.0;
+    for (var tile = thread; tile < TILE_COUNT; tile = tile + THREADS) {
+        total += tile_sums[tile];
+    }
+    partial_sums[thread] = total;
+
+    reduce_partial_sums(thread);
+    if thread == 0u {
+        let size = vec2<f32>(textureDimensions(hdr_scene));
+        let measured = partial_sums[0] / (size.x * size.y);
         let adapted = adapt(state.adapted_luminance, measured);
         state.adapted_luminance = adapted;
         let automatic = clamp(params.target_luminance / adapted, params.min_exposure, params.max_exposure);

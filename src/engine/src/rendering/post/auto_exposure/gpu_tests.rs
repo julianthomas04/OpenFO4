@@ -1,18 +1,21 @@
 //! The auto exposure pass on the GPU: which luminance statistic it meters, how the image space's
 //! limits bound the exposure, and how the adapted luminance follows a brighter or darker picture.
 
-use glam::{UVec2, Vec4};
+use glam::UVec2;
+use wgpu::util::DeviceExt;
 
 use super::{AutoExposure, AutoExposureParams, STATE_BYTES};
 use crate::rendering::{
     gpu_profiler::GpuProfiler,
-    gpu_test::{map_read, test_device},
+    gpu_test::{extent, f32_to_f16_bits, map_read, test_device, through_f16},
     lighting::{sky_measured::SUN_DISC_BRIGHTNESS, state::ExposureReadout},
-    post::dof_test_support::{hdr_texture, view_of},
+    post::{dof_test_support::view_of, hdr_target::HDR_FORMAT},
 };
 
-/// One texel per sample of the metering grid.
+/// The size of the picture the tests meter unless they name another.
 const SIZE: UVec2 = UVec2::new(64, 64);
+/// The brightest luminance a half-float scene target holds.
+const MAX_HALF: f32 = 65504.0;
 const TARGET: f32 = 0.09;
 
 fn params(min: f32, max: f32) -> AutoExposureParams {
@@ -41,7 +44,7 @@ struct Meter {
 impl Meter {
     fn new(test: &str) -> Option<Self> {
         let (device, queue) = test_device(test)?;
-        let scene = Self::scene(&device, &queue, |_, _| 1.0);
+        let scene = Self::scene(&device, &queue, SIZE, |_, _| 1.0);
         let exposure = AutoExposure::new(&device, &view_of(&scene));
         let profiler = GpuProfiler::new(&device, &queue);
         Some(Self {
@@ -52,22 +55,36 @@ impl Meter {
         })
     }
 
-    /// A grey picture whose texel at (x, y) has `luminance(x, y)`.
+    /// A grey picture of `size` whose texel at (x, y) has `luminance(x, y)`, which may be
+    /// negative, infinite or NaN.
     fn scene(
         device: &wgpu::Device,
         queue: &wgpu::Queue,
+        size: UVec2,
         luminance: impl Fn(u32, u32) -> f32,
     ) -> wgpu::Texture {
-        let texels: Vec<Vec4> = (0..SIZE.y)
-            .flat_map(|y| (0..SIZE.x).map(move |x| (x, y)))
-            .map(|(x, y)| Vec4::new(luminance(x, y), luminance(x, y), luminance(x, y), 1.0))
+        let bytes: Vec<u8> = (0..size.y)
+            .flat_map(|y| (0..size.x).map(move |x| (x, y)))
+            .flat_map(|(x, y)| {
+                let grey = half_bits(luminance(x, y));
+                [grey, grey, grey, half_bits(1.0)]
+            })
+            .flat_map(u16::to_le_bytes)
             .collect();
-        hdr_texture(
-            device,
+        device.create_texture_with_data(
             queue,
-            SIZE,
-            &texels,
-            wgpu::TextureUsages::TEXTURE_BINDING,
+            &wgpu::TextureDescriptor {
+                label: Some("auto_exposure_test_scene"),
+                size: extent(size),
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: HDR_FORMAT,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            },
+            wgpu::util::TextureDataOrder::LayerMajor,
+            &bytes,
         )
     }
 
@@ -82,7 +99,16 @@ impl Meter {
         luminance: impl Fn(u32, u32) -> f32,
         params: &AutoExposureParams,
     ) -> ExposureReadout {
-        let scene = Self::scene(&self.device, &self.queue, luminance);
+        self.picture_of(SIZE, luminance, params)
+    }
+
+    fn picture_of(
+        &mut self,
+        size: UVec2,
+        luminance: impl Fn(u32, u32) -> f32,
+        params: &AutoExposureParams,
+    ) -> ExposureReadout {
+        let scene = Self::scene(&self.device, &self.queue, size, luminance);
         self.exposure.rebind_source(&self.device, &view_of(&scene));
         self.exposure.write_params(&self.queue, params);
         let readback = self.device.create_buffer(&wgpu::BufferDescriptor {
@@ -101,13 +127,52 @@ impl Meter {
     }
 }
 
+fn half_bits(value: f32) -> u16 {
+    if value.is_nan() {
+        0x7e00
+    } else if value.is_infinite() {
+        if value > 0.0 { 0x7c00 } else { 0xfc00 }
+    } else {
+        f32_to_f16_bits(value)
+    }
+}
+
 const RELATIVE_TOLERANCE: f32 = 1e-3;
 
-fn assert_near(actual: f32, expected: f32, what: &str) {
+fn assert_within(actual: f32, expected: f32, tolerance: f32, what: &str) {
     assert!(
-        (actual / expected - 1.0).abs() < RELATIVE_TOLERANCE,
+        (actual / expected - 1.0).abs() < tolerance,
         "{what}: {actual}, expected {expected}"
     );
+}
+
+fn assert_near(actual: f32, expected: f32, what: &str) {
+    assert_within(actual, expected, RELATIVE_TOLERANCE, what);
+}
+
+/// The mean luminance of a finite picture of `size` as the meter defines it, in double precision.
+fn reference_mean(size: UVec2, luminance: impl Fn(u32, u32) -> f32) -> f32 {
+    let total: f64 = (0..size.y)
+        .flat_map(|y| (0..size.x).map(move |x| (x, y)))
+        .map(|(x, y)| f64::from(through_f16(luminance(x, y))).clamp(1e-4, 1e6))
+        .sum();
+    (total / f64::from(size.x * size.y)) as f32
+}
+
+/// A texture-like pattern whose every region differs, in binary fractions a half float holds.
+fn busy(x: u32, y: u32) -> f32 {
+    0.0625 + ((x * 7 + y * 3) % 16) as f32 / 16.0
+}
+
+/// `busy`, with `bright` on the last column, the last row and the first texel.
+fn with_bright_edges(size: UVec2, bright: f32) -> impl Fn(u32, u32) -> f32 {
+    move |x, y| {
+        if x == size.x - 1 || y == size.y - 1 || (x, y) == (0, 0) {
+            bright
+        } else {
+            busy(x, y)
+        }
+    }
 }
 
 #[test]
@@ -209,7 +274,142 @@ fn one_hot_texel_counts_fully_in_the_mean() {
     assert_near(state.exposure, TARGET / mean, "exposure");
     assert!(
         mean / ground - 1.0 > 10.0 * RELATIVE_TOLERANCE,
-        "one of 4096 samples must move the mean measurably, not by {}",
+        "one of 4096 texels must move the mean measurably, not by {}",
         mean / ground
     );
+}
+
+fn assert_metered(meter: &mut Meter, size: UVec2, luminance: impl Fn(u32, u32) -> f32, what: &str) {
+    let state = meter.picture_of(size, &luminance, &unclamped());
+    assert_near(
+        state.adapted_luminance,
+        reference_mean(size, &luminance),
+        what,
+    );
+}
+
+#[test]
+fn a_uniform_picture_meters_its_own_luminance() {
+    let Some(mut meter) = Meter::new("auto exposure uniform") else {
+        return;
+    };
+    let state = meter.picture_of(UVec2::new(1920, 1080), |_, _| 0.375, &unclamped());
+    assert_within(state.adapted_luminance, 0.375, 1e-5, "adapted luminance");
+}
+
+#[test]
+fn a_small_bright_detail_does_not_step_the_mean_as_it_moves() {
+    let Some(mut meter) = Meter::new("auto exposure moving detail") else {
+        return;
+    };
+    let size = UVec2::new(320, 180);
+    let background = 0.039_062_5;
+    let spot = 20.0;
+    let spot_texels = 9.0;
+    let expected = background + spot_texels * (spot - background) / (size.x * size.y) as f32;
+    let metered: Vec<f32> = (0..24)
+        .map(|frame| {
+            let state = meter.picture_of(
+                size,
+                |x, y| {
+                    let inside =
+                        |origin: u32, at: u32| at >= origin + frame && at < origin + frame + 3;
+                    if inside(100, x) && inside(60, y) {
+                        spot
+                    } else {
+                        background
+                    }
+                },
+                &unclamped(),
+            );
+            state.adapted_luminance
+        })
+        .collect();
+    let brightest = metered.iter().copied().fold(f32::MIN, f32::max);
+    let darkest = metered.iter().copied().fold(f32::MAX, f32::min);
+    assert!(
+        brightest / darkest <= 1.0 + 1e-4,
+        "the mean stepped from {darkest} to {brightest} while the detail moved"
+    );
+    assert_near(darkest, expected, "adapted luminance");
+}
+
+#[test]
+fn every_pixel_counts_including_the_last_row_and_column() {
+    let Some(mut meter) = Meter::new("auto exposure edges") else {
+        return;
+    };
+    let size = UVec2::new(203, 117);
+    assert_metered(
+        &mut meter,
+        size,
+        with_bright_edges(size, 8.0),
+        "bright edges",
+    );
+}
+
+#[test]
+fn a_picture_narrower_than_a_tile_is_metered_whole() {
+    let Some(mut meter) = Meter::new("auto exposure narrow") else {
+        return;
+    };
+    assert_metered(&mut meter, UVec2::new(20, 900), busy, "20x900");
+}
+
+#[test]
+fn the_meter_follows_the_picture_through_resizes() {
+    let Some(mut meter) = Meter::new("auto exposure resize") else {
+        return;
+    };
+    for size in [
+        UVec2::new(1920, 1080),
+        UVec2::new(203, 117),
+        UVec2::new(2560, 1440),
+        UVec2::new(64, 64),
+    ] {
+        assert_metered(
+            &mut meter,
+            size,
+            with_bright_edges(size, 8.0),
+            &format!("{size}"),
+        );
+    }
+}
+
+#[test]
+fn the_largest_picture_the_device_allows_is_metered_whole() {
+    let Some(mut meter) = Meter::new("auto exposure largest picture") else {
+        return;
+    };
+    let longest = meter.device.limits().max_texture_dimension_2d;
+    for size in [UVec2::new(longest, 64), UVec2::new(64, longest)] {
+        assert_metered(
+            &mut meter,
+            size,
+            with_bright_edges(size, 1000.0),
+            &format!("{size}"),
+        );
+    }
+}
+
+#[test]
+fn every_texel_is_guarded_on_its_own() {
+    let Some(mut meter) = Meter::new("auto exposure guard") else {
+        return;
+    };
+    for (texel, counted) in [
+        (f32::NAN, 1e-4),
+        (f32::INFINITY, 1e-4),
+        (f32::NEG_INFINITY, 1e-4),
+        (-1.0, 1e-4),
+        (0.0, 1e-4),
+        (MAX_HALF, MAX_HALF),
+    ] {
+        let state = meter.frame(texel, 1.0, &unclamped());
+        assert_near(
+            state.adapted_luminance,
+            f32::midpoint(counted, 1.0),
+            &format!("half the picture {texel}"),
+        );
+    }
 }

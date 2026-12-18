@@ -38,15 +38,26 @@ impl AutoExposureParams {
     }
 }
 
+/// Tiles per axis of the grid the meter lays over the picture, whatever its size. A tile covers
+/// `width / 32 x height / 32` pixels, so the largest picture the device allows (8192 x 8192 at the
+/// default wgpu limits) needs no more than the 1024 sums the buffer holds.
+const TILES_PER_AXIS: u32 = 32;
+const TILE_SUMS_BYTES: u64 =
+    (TILES_PER_AXIS * TILES_PER_AXIS) as u64 * std::mem::size_of::<f32>() as u64;
+
 /// Measures the mean luminance of the HDR target on the GPU and adapts
-/// the exposure the tonemap reads towards it. `ExposureReadout` doubles as the
-/// layout of the state buffer, which starts zeroed: the first frame snaps.
+/// the exposure the tonemap reads towards it. The mean covers every pixel: one dispatch sums the
+/// guarded luminance of each tile, a second sums the tiles and adapts.
+/// `ExposureReadout` doubles as the layout of the state buffer, which starts zeroed: the first
+/// frame snaps.
 pub struct AutoExposure {
-    pipeline: wgpu::ComputePipeline,
+    reduce_pipeline: wgpu::ComputePipeline,
+    adapt_pipeline: wgpu::ComputePipeline,
     layout: wgpu::BindGroupLayout,
     bind_group: wgpu::BindGroup,
     params: wgpu::Buffer,
     pub state: wgpu::Buffer,
+    tile_sums: wgpu::Buffer,
     ring: ReadbackRing,
 }
 
@@ -88,6 +99,16 @@ impl AutoExposure {
                     },
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: false },
+                        has_dynamic_offset: false,
+                        min_binding_size: wgpu::BufferSize::new(TILE_SUMS_BYTES),
+                    },
+                    count: None,
+                },
             ],
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -95,14 +116,18 @@ impl AutoExposure {
             bind_group_layouts: &[Some(&layout)],
             immediate_size: 0,
         });
-        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: Some("auto_exposure_pipeline"),
-            layout: Some(&pipeline_layout),
-            module: &shader,
-            entry_point: Some("main"),
-            compilation_options: wgpu::PipelineCompilationOptions::default(),
-            cache: None,
-        });
+        let pipeline = |label, entry_point| {
+            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some(label),
+                layout: Some(&pipeline_layout),
+                module: &shader,
+                entry_point: Some(entry_point),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                cache: None,
+            })
+        };
+        let reduce_pipeline = pipeline("auto_exposure_reduce_pipeline", "reduce");
+        let adapt_pipeline = pipeline("auto_exposure_adapt_pipeline", "adapt_exposure");
 
         let params = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("auto_exposure_params"),
@@ -115,21 +140,36 @@ impl AutoExposure {
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
             mapped_at_creation: false,
         });
-        let bind_group = Self::create_bind_group(device, &layout, hdr_view, &params, &state);
+        let tile_sums = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("auto_exposure_tile_sums"),
+            size: TILE_SUMS_BYTES,
+            usage: wgpu::BufferUsages::STORAGE,
+            mapped_at_creation: false,
+        });
+        let bind_group =
+            Self::create_bind_group(device, &layout, hdr_view, &params, &state, &tile_sums);
 
         Self {
-            pipeline,
+            reduce_pipeline,
+            adapt_pipeline,
             layout,
             bind_group,
             params,
             state,
+            tile_sums,
             ring: ReadbackRing::new(device, "auto_exposure", STATE_BYTES),
         }
     }
 
     pub fn rebind_source(&mut self, device: &wgpu::Device, hdr_view: &wgpu::TextureView) {
-        self.bind_group =
-            Self::create_bind_group(device, &self.layout, hdr_view, &self.params, &self.state);
+        self.bind_group = Self::create_bind_group(
+            device,
+            &self.layout,
+            hdr_view,
+            &self.params,
+            &self.state,
+            &self.tile_sums,
+        );
     }
 
     pub fn write_params(&self, queue: &wgpu::Queue, params: &AutoExposureParams) {
@@ -142,8 +182,10 @@ impl AutoExposure {
                 label: Some("auto_exposure"),
                 timestamp_writes: profiler.compute_writes(GpuPass::AutoExposure, SpanPart::Whole),
             });
-            pass.set_pipeline(&self.pipeline);
             pass.set_bind_group(0, &self.bind_group, &[]);
+            pass.set_pipeline(&self.reduce_pipeline);
+            pass.dispatch_workgroups(TILES_PER_AXIS, TILES_PER_AXIS, 1);
+            pass.set_pipeline(&self.adapt_pipeline);
             pass.dispatch_workgroups(1, 1, 1);
         }
         if let Some(slot) = self.ring.acquire() {
@@ -174,6 +216,7 @@ impl AutoExposure {
         hdr_view: &wgpu::TextureView,
         params: &wgpu::Buffer,
         state: &wgpu::Buffer,
+        tile_sums: &wgpu::Buffer,
     ) -> wgpu::BindGroup {
         device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("auto_exposure_bind_group"),
@@ -190,6 +233,10 @@ impl AutoExposure {
                 wgpu::BindGroupEntry {
                     binding: 2,
                     resource: state.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: tile_sums.as_entire_binding(),
                 },
             ],
         })
