@@ -33,11 +33,12 @@ namespace AssetConverter.ShaderTranslation.Installation
 
     /// <summary>
     /// A family of shaders that is expanded from the shader archive: every blob of FXP group <see cref="FxpGroup"/> becomes one shader named
-    /// by <see cref="NameTemplate"/> (placeholders <c>{stage}</c> = vs|ps and <c>{descriptor:x8}</c>). The header counts are asserted so another game build fails loudly.
+    /// by <see cref="NameTemplate"/> (placeholders <c>{stage}</c> = vs|ps and <c>{descriptor:x8}</c>). <see cref="Fingerprint"/> is checked first by <see cref="FxpFamilyLocator"/> so another game build fails loudly; the header counts are asserted as well.
     /// </summary>
     public sealed record ManifestFamily(
         string Family,
         int FxpGroup,
+        string Fingerprint,
         string NameTemplate,
         int VertexCount,
         int PixelCount,

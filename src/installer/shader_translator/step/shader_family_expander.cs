@@ -19,14 +19,11 @@ namespace AssetConverter.ShaderTranslation.Installation
         private static List<ManifestShader> ExpandFamily(FxpFile fxp, ManifestFamily family)
         {
             string label = $"family '{family.Family}' (FXP group {family.FxpGroup})";
-            if (family.FxpGroup >= fxp.Groups.Count)
-                throw new ShaderTranslateStepException($"{label}: the shader archive has only {fxp.Groups.Count} groups.");
-            var header = fxp.Groups[family.FxpGroup];
+            var (header, entries) = FxpFamilyLocator.Locate(fxp, family);
             if (header.VertexShaderCount != family.VertexCount || header.PixelShaderCount != family.PixelCount)
                 throw new ShaderTranslateStepException(
                     $"{label}: the group header says {header.VertexShaderCount} vertex / {header.PixelShaderCount} pixel shaders but the manifest expects {family.VertexCount} / {family.PixelCount}; this is a different game build.");
 
-            var entries = fxp.Entries.Where(e => e.GroupIndex == family.FxpGroup).OrderBy(e => e.BlobId).ToList();
             if (entries.Count != family.VertexCount + family.PixelCount)
                 throw new ShaderTranslateStepException(
                     $"{label}: the group holds {entries.Count} entries but the manifest expects {family.VertexCount + family.PixelCount}.");

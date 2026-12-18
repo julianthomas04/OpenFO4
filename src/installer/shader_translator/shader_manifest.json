@@ -2581,6 +2581,7 @@
     {
       "family": "effect",
       "fxp_group": 4,
+      "fingerprint": "6526d3dabb039164c4176e6beda8353a4c9366a89e325489c9996459b87297b1",
       "name": "effect_{stage}_{descriptor:x8}",
       "vertex_count": 474,
       "pixel_count": 968,

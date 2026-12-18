@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using System.Text.Json;
 using AssetConverter.ShaderTranslation;
 using AssetConverter.ShaderTranslation.Archive;
@@ -37,11 +38,12 @@ namespace InstallerTests.ShaderTranslation
             [("TEXCOORD", 0, 1, 0x3), ("TEXCOORD", 1, 1, 0xC)];
 
         private const string FamilyJson = """
-            {"shaders":[],"families":[{"family":"fx","fxp_group":0,"name":"fx_{stage}_{descriptor:x8}","vertex_count":2,"pixel_count":1,
+            {"shaders":[],"families":[{"family":"fx","fxp_group":0,"fingerprint":"{FINGERPRINT}","name":"fx_{stage}_{descriptor:x8}","vertex_count":2,"pixel_count":1,
               "bindings":{"vertex":[],"fragment":[{"register":"cb0","name":"fx_frame.ps_cb0","external":true}]}}]}
             """;
 
-        private static ShaderManifest FamilyManifest(string json = FamilyJson) => ShaderManifestReader.Parse(json);
+        private static ShaderManifest FamilyManifest(FxpFile? fxp = null, string json = FamilyJson) =>
+            ShaderManifestReader.Parse(json.Replace("{FINGERPRINT}", FxpFamilyLocator.Fingerprint(fxp ?? TwoVertexOnePixelArchive(), 0), StringComparison.Ordinal));
 
         private static FxpFile TwoVertexOnePixelArchive() => Archive(2, 1,
             (0x15, CopyInputToOutputVertex(SharedRegisterInputs)),
@@ -98,7 +100,7 @@ namespace InstallerTests.ShaderTranslation
             string extra = FxpBuilder.ManifestEntry("extra_vs", CopyInputToOutputVertex(SharedRegisterInputs), "vertex");
             string json = FamilyJson.Replace("\"shaders\":[]", $"\"shaders\":[{extra}]");
 
-            int count = ShaderTranslateStep.Translate(TwoVertexOnePixelArchive(), FamilyManifest(json), root.Path);
+            int count = ShaderTranslateStep.Translate(TwoVertexOnePixelArchive(), FamilyManifest(json: json), root.Path);
 
             Assert.Equal(4, count);
             Assert.True(File.Exists(Path.Combine(root.Shaders, "extra_vs.wgsl")));
@@ -125,7 +127,7 @@ namespace InstallerTests.ShaderTranslation
                 (0x15, CopyInputToOutputVertex(SharedRegisterInputs)),
                 (0x15, PixelCopyingCb0()));
 
-            var ex = Assert.Throws<ShaderTranslateStepException>(() => ShaderTranslateStep.Translate(fxp, FamilyManifest(), root.Path));
+            var ex = Assert.Throws<ShaderTranslateStepException>(() => ShaderTranslateStep.Translate(fxp, FamilyManifest(fxp), root.Path));
 
             Assert.Contains("0x00000015", ex.Message);
             Assert.Contains("blobs 0 and 1", ex.Message);
@@ -140,7 +142,7 @@ namespace InstallerTests.ShaderTranslation
             using var root = new TempAssetRoot();
             var fxp = new FxpFile([new FxpGroupHeader(vertexCount, 0, 0, pixelCount, 0)], TwoVertexOnePixelArchive().Entries);
 
-            var ex = Assert.Throws<ShaderTranslateStepException>(() => ShaderTranslateStep.Translate(fxp, FamilyManifest(), root.Path));
+            var ex = Assert.Throws<ShaderTranslateStepException>(() => ShaderTranslateStep.Translate(fxp, FamilyManifest(fxp), root.Path));
 
             Assert.Contains("different game build", ex.Message);
         }
@@ -152,7 +154,7 @@ namespace InstallerTests.ShaderTranslation
             var full = TwoVertexOnePixelArchive();
             var fxp = new FxpFile(full.Groups, full.Entries.Take(2).ToList());
 
-            var ex = Assert.Throws<ShaderTranslateStepException>(() => ShaderTranslateStep.Translate(fxp, FamilyManifest(), root.Path));
+            var ex = Assert.Throws<ShaderTranslateStepException>(() => ShaderTranslateStep.Translate(fxp, FamilyManifest(fxp), root.Path));
 
             Assert.Contains("holds 2 entries", ex.Message);
         }
@@ -163,7 +165,7 @@ namespace InstallerTests.ShaderTranslation
             using var root = new TempAssetRoot();
             string json = FamilyJson.Replace("\"fxp_group\":0", "\"fxp_group\":4");
 
-            var ex = Assert.Throws<ShaderTranslateStepException>(() => ShaderTranslateStep.Translate(TwoVertexOnePixelArchive(), FamilyManifest(json), root.Path));
+            var ex = Assert.Throws<ShaderTranslateStepException>(() => ShaderTranslateStep.Translate(TwoVertexOnePixelArchive(), FamilyManifest(json: json), root.Path));
 
             Assert.Contains("only 1 groups", ex.Message);
         }
@@ -177,7 +179,7 @@ namespace InstallerTests.ShaderTranslation
                 .Instruction(Opcode.Ret, 0).BuildDxbc();
             var fxp = Archive(2, 1, (0x15, CopyInputToOutputVertex(SharedRegisterInputs)), (0x35, CopyInputToOutputVertex(SharedRegisterInputs)), (0x15, unsupported));
 
-            var ex = Assert.Throws<ShaderTranslateStepException>(() => ShaderTranslateStep.Translate(fxp, FamilyManifest(), root.Path));
+            var ex = Assert.Throws<ShaderTranslateStepException>(() => ShaderTranslateStep.Translate(fxp, FamilyManifest(fxp), root.Path));
 
             Assert.Contains("fx_ps_00000015", ex.Message);
             Assert.False(Directory.Exists(root.Shaders));
@@ -191,7 +193,129 @@ namespace InstallerTests.ShaderTranslation
                 "shaders":[{"name":"FX_VS_00000015","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","stage":"vertex"}]
                 """);
 
-            Assert.Throws<ShaderManifestException>(() => ShaderTranslateStep.Translate(TwoVertexOnePixelArchive(), FamilyManifest(json), root.Path));
+            Assert.Throws<ShaderManifestException>(() => ShaderTranslateStep.Translate(TwoVertexOnePixelArchive(), FamilyManifest(json: json), root.Path));
+        }
+
+        private const string UnexpectedArchive = "not the expected one";
+
+        private static ShaderTranslateStepException TranslationFailure(FxpFile archive, ShaderManifest manifest, TempAssetRoot root)
+        {
+            var ex = Assert.Throws<ShaderTranslateStepException>(() => ShaderTranslateStep.Translate(archive, manifest, root.Path));
+            Assert.False(Directory.Exists(root.Shaders));
+            return ex;
+        }
+
+        [Fact]
+        public void Fingerprint_IsTheSha256OfCountsAndPerEntryDescriptorAndDxbcHash()
+        {
+            var fxp = TwoVertexOnePixelArchive();
+            using var layout = new MemoryStream();
+            using (var writer = new BinaryWriter(layout, System.Text.Encoding.UTF8, leaveOpen: true))
+            {
+                writer.Write(3u);
+                writer.Write(2u);
+                foreach (var entry in fxp.Entries)
+                {
+                    writer.Write(entry.Descriptor);
+                    writer.Write(SHA256.HashData(entry.Dxbc.Span));
+                }
+            }
+
+            Assert.Equal(Convert.ToHexString(SHA256.HashData(layout.ToArray())).ToLowerInvariant(), FxpFamilyLocator.Fingerprint(fxp, 0));
+        }
+
+        [Fact]
+        public void Fingerprint_FollowsBlobIdOrderNotTheOrderOfTheEntryList()
+        {
+            var fxp = TwoVertexOnePixelArchive();
+            var shuffled = new FxpFile(fxp.Groups, fxp.Entries.Reverse().ToList());
+
+            Assert.Equal(FxpFamilyLocator.Fingerprint(fxp, 0), FxpFamilyLocator.Fingerprint(shuffled, 0));
+        }
+
+        [Fact]
+        public void Translate_Family_MatchingFingerprint_KeepsTheOutputNames()
+        {
+            using var root = new TempAssetRoot();
+
+            ShaderTranslateStep.Translate(TwoVertexOnePixelArchive(), FamilyManifest(), root.Path);
+
+            Assert.Equal(["fx_ps_00000015.wgsl", "fx_vs_00000015.wgsl", "fx_vs_00000035.wgsl", "manifest.json"], Directory.GetFiles(root.Shaders).Select(Path.GetFileName).Order());
+        }
+
+        [Fact]
+        public void Translate_Family_ShadersInAnotherGroupThanTheManifestNames_Throw()
+        {
+            using var root = new TempAssetRoot();
+            var good = TwoVertexOnePixelArchive();
+            var shiftedEntries = good.Entries.Select(e => e with { GroupIndex = 1 }).ToList();
+            var shifted = new FxpFile([new FxpGroupHeader(0, 0, 0, 0, 0), good.Groups[0]], shiftedEntries);
+
+            var ex = TranslationFailure(shifted, FamilyManifest(good), root);
+
+            Assert.Contains("family 'fx'", ex.Message);
+            Assert.Contains(UnexpectedArchive, ex.Message);
+        }
+
+        [Fact]
+        public void Translate_Family_ReorderedEntries_Throw()
+        {
+            using var root = new TempAssetRoot();
+            var good = TwoVertexOnePixelArchive();
+            var swapped = new[] { good.Entries[1] with { BlobId = 0 }, good.Entries[0] with { BlobId = 1 }, good.Entries[2] };
+
+            var ex = TranslationFailure(new FxpFile(good.Groups, swapped), FamilyManifest(good), root);
+
+            Assert.Contains("family 'fx'", ex.Message);
+            Assert.Contains(UnexpectedArchive, ex.Message);
+        }
+
+        [Fact]
+        public void Translate_Family_OneChangedDxbcByte_Throws()
+        {
+            using var root = new TempAssetRoot();
+            var good = TwoVertexOnePixelArchive();
+            byte[] changed = good.Entries[2].Dxbc.ToArray();
+            changed[^1] ^= 0x01;
+            var entries = good.Entries.Take(2).Append(good.Entries[2] with { Dxbc = changed }).ToList();
+
+            var ex = TranslationFailure(new FxpFile(good.Groups, entries), FamilyManifest(good), root);
+
+            Assert.Contains(UnexpectedArchive, ex.Message);
+        }
+
+        [Fact]
+        public void Translate_Family_ChangedEntryCount_Throws()
+        {
+            using var root = new TempAssetRoot();
+            var good = TwoVertexOnePixelArchive();
+            var extra = good.Entries.Append(good.Entries[2] with { BlobId = 3, Descriptor = 0x99 }).ToList();
+
+            var ex = TranslationFailure(new FxpFile([new FxpGroupHeader(2, 0, 0, 2, 0)], extra), FamilyManifest(good), root);
+
+            Assert.Contains(UnexpectedArchive, ex.Message);
+        }
+
+        [Fact]
+        public void Translate_Family_ChangedVertexPixelSplit_Throws()
+        {
+            using var root = new TempAssetRoot();
+            var good = TwoVertexOnePixelArchive();
+
+            var ex = TranslationFailure(new FxpFile([new FxpGroupHeader(1, 0, 0, 2, 0)], good.Entries), FamilyManifest(good), root);
+
+            Assert.Contains(UnexpectedArchive, ex.Message);
+        }
+
+        [Fact]
+        public void Translate_Family_GroupMissingFromTheArchive_StatesTheUnexpectedArchive()
+        {
+            using var root = new TempAssetRoot();
+            string json = FamilyJson.Replace("\"fxp_group\":0", "\"fxp_group\":4");
+
+            var ex = TranslationFailure(TwoVertexOnePixelArchive(), FamilyManifest(json: json), root);
+
+            Assert.Contains(UnexpectedArchive, ex.Message);
         }
 
         [Fact]
@@ -256,9 +380,9 @@ namespace InstallerTests.ShaderTranslation
                 .Instruction(Opcode.Mov, 0, Dst(OperandType.Output, 0, 0xF), Src(OperandType.Input, 1, AllComponents))
                 .Instruction(Opcode.Ret, 0).BuildDxbc();
             var fxp = Archive(1, 0, (0x1, noSignature));
-            string json = """{"shaders":[],"families":[{"family":"fx","fxp_group":0,"name":"fx_{stage}_{descriptor:x8}","vertex_count":1,"pixel_count":0,"bindings":{"vertex":[],"fragment":[]}}]}""";
+            string json = """{"shaders":[],"families":[{"family":"fx","fxp_group":0,"fingerprint":"{FINGERPRINT}","name":"fx_{stage}_{descriptor:x8}","vertex_count":1,"pixel_count":0,"bindings":{"vertex":[],"fragment":[]}}]}""";
 
-            using var doc = TranslateToManifest(fxp, FamilyManifest(json), root);
+            using var doc = TranslateToManifest(fxp, FamilyManifest(fxp, json), root);
 
             var input = Assert.Single(doc.RootElement.GetProperty("shaders").EnumerateArray().Single().GetProperty("inputs").EnumerateArray());
             Assert.Equal(("", 0, 0x7), (input.GetProperty("semantic").GetString(), input.GetProperty("index").GetInt32(), input.GetProperty("mask").GetInt32()));
@@ -274,7 +398,7 @@ namespace InstallerTests.ShaderTranslation
     public class ShaderManifestFamilyReaderTests
     {
         private static string Family(string name = "fx_{stage}_{descriptor:x8}", string group = "4", string extra = "", string family = "fx", string bindings = """{"vertex":[],"fragment":[]}""") =>
-            $$"""{"family":"{{family}}","fxp_group":{{group}},"name":"{{name}}","vertex_count":474,"pixel_count":968{{extra}},"bindings":{{bindings}}}""";
+            $$"""{"family":"{{family}}","fxp_group":{{group}},"fingerprint":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","name":"{{name}}","vertex_count":474,"pixel_count":968{{extra}},"bindings":{{bindings}}}""";
 
         private static ShaderManifest Parse(params string[] families) =>
             ShaderManifestReader.Parse($$"""{"shaders":[],"families":[{{string.Join(",", families)}}]}""");
@@ -288,7 +412,7 @@ namespace InstallerTests.ShaderTranslation
                 """));
 
             var family = Assert.Single(manifest.Families);
-            Assert.Equal(("fx", 4, "fx_{stage}_{descriptor:x8}", 474, 968, NanPolicy.D3dStrict), (family.Family, family.FxpGroup, family.NameTemplate, family.VertexCount, family.PixelCount, family.NanPolicy));
+            Assert.Equal(("fx", 4, new string('a', 64), "fx_{stage}_{descriptor:x8}", 474, 968, NanPolicy.D3dStrict), (family.Family, family.FxpGroup, family.Fingerprint, family.NameTemplate, family.VertexCount, family.PixelCount, family.NanPolicy));
             Assert.Equal([new ManifestBinding(RegisterKind.ConstantBuffer, 12, "fx_frame.cb12", 0, 0, true, TextureOverride.None, null)], family.VertexBindings);
             Assert.Equal([new ManifestBinding(RegisterKind.Resource, 3, "fx_t3", 0, 0, true, TextureOverride.Depth, null)], family.PixelBindings);
         }
@@ -340,6 +464,7 @@ namespace InstallerTests.ShaderTranslation
 
             var family = Assert.Single(manifest.Families);
             Assert.Equal(("effect", 4, "effect_{stage}_{descriptor:x8}", 474, 968), (family.Family, family.FxpGroup, family.NameTemplate, family.VertexCount, family.PixelCount));
+            Assert.Equal("6526d3dabb039164c4176e6beda8353a4c9366a89e325489c9996459b87297b1", family.Fingerprint);
             Assert.All(family.VertexBindings.Concat(family.PixelBindings), b => Assert.True(b.External));
             Assert.Equal(TextureOverride.Depth, family.PixelBindings.Single(b => b is { Kind: RegisterKind.Resource, Register: 3 }).TextureOverride);
         }

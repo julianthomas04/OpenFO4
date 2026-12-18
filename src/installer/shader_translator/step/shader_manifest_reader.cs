@@ -141,12 +141,13 @@ namespace AssetConverter.ShaderTranslation.Installation
         private static ManifestFamily ParseFamily(JsonElement element, string where)
         {
             var obj = RequireObject(element, where);
-            CheckFields(obj, ["family", "fxp_group", "name", "vertex_count", "pixel_count", "nan_policy", "bindings"], where);
+            CheckFields(obj, ["family", "fxp_group", "fingerprint", "name", "vertex_count", "pixel_count", "nan_policy", "bindings"], where);
             string family = RequireString(Require(obj, "family", where), $"{where}.family");
             if (!IdentifierPattern().IsMatch(family))
                 throw new ShaderManifestException($"{where}: family '{family}' is not an identifier.");
             where = $"{where} ('{family}')";
             int group = RequireNonNegativeInt(Require(obj, "fxp_group", where), $"{where}.fxp_group");
+            string fingerprint = RequireSha256(Require(obj, "fingerprint", where), $"{where}.fingerprint");
             string template = RequireString(Require(obj, "name", where), $"{where}.name");
             CheckNameTemplate(template, where);
             int vertexCount = RequireNonNegativeInt(Require(obj, "vertex_count", where), $"{where}.vertex_count");
@@ -159,7 +160,7 @@ namespace AssetConverter.ShaderTranslation.Installation
             var pixelBindings = ParseBindings(Require(bindingsObject, "fragment", $"{where}.bindings"), $"{where}.bindings.fragment");
             CheckBindingUniqueness(vertexBindings, $"{where}.bindings.vertex");
             CheckBindingUniqueness(pixelBindings, $"{where}.bindings.fragment");
-            return new ManifestFamily(family, group, template, vertexCount, pixelCount, nan, vertexBindings, pixelBindings);
+            return new ManifestFamily(family, group, fingerprint, template, vertexCount, pixelCount, nan, vertexBindings, pixelBindings);
         }
 
         private static void CheckNameTemplate(string template, string where)
@@ -294,7 +295,7 @@ namespace AssetConverter.ShaderTranslation.Installation
             string value = RequireString(element, where);
             return Sha256Pattern().IsMatch(value)
                 ? value
-                : throw new ShaderManifestException($"{where}: expected 64 lowercase hex characters (the SHA-256 of the shader's DXBC).");
+                : throw new ShaderManifestException($"{where}: expected 64 lowercase hex characters (a SHA-256).");
         }
 
         private static int RequireNonNegativeInt(JsonElement element, string where)
