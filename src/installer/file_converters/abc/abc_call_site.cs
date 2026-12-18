@@ -62,14 +62,15 @@ namespace AssetConverter.Abc
     internal sealed record AbcChoice(AbcSiteValue Value, IReadOnlyList<AbcGuard> Guards);
 
     /// <summary>
-    /// An argument of a call. <paramref name="Choices"/> pairs each constant the argument may be with the branches that select it
-    /// (a conditional expression); it is empty for a value that is one constant or no constant.
+    /// An argument of a call. <paramref name="Choices"/> lists every value the argument may be on the paths that met (a conditional
+    /// expression, a register assigned on one path): constants and non-constant arms with their source, each with the guards of its path.
+    /// It is empty for a value that no paths met, and states one unknown choice when the paths are too many to list.
     /// </summary>
     internal sealed record AbcSiteArgument(AbcSiteValue Value, IReadOnlyList<AbcChoice> Choices);
 
     /// <summary>
-    /// One call instruction with its arguments and the branch conditions guarding it, outermost first: a condition is listed when the
-    /// call lies on only one of the branch's two edges. A call that runs on every path from a branch is not guarded by it.
+    /// One call instruction with its arguments and the conditions guarding it, outermost first (see <see cref="AbcGuardAnalysis"/>). A call
+    /// with no guards runs on every path that returns; a guard that cannot be derived is listed as unknown.
     /// </summary>
     /// <param name="Offset">The bytecode offset of the call instruction within its method.</param>
     internal sealed record AbcCallSite(int Offset, string Callee, IReadOnlyList<AbcSiteArgument> Arguments, IReadOnlyList<AbcGuard> Guards);
