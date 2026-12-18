@@ -959,6 +959,17 @@ impl AnimatedObjects {
         std::mem::take(&mut self.markers)
     }
 
+    /// How many markers wait for [`Self::take_markers`]; with [`Self::markers_after`], what a
+    /// call in between raised.
+    pub fn pending_markers(&self) -> usize {
+        self.markers.len()
+    }
+
+    /// The markers raised since [`Self::pending_markers`] answered `count`, not yet taken.
+    pub fn markers_after(&self, count: usize) -> &[MarkerReached] {
+        self.markers.get(count..).unwrap_or_default()
+    }
+
     /// This frame's world poses for the kinematic bodies; valid until the next tick.
     pub fn kinematic_poses(&self) -> &[KinematicPose] {
         &self.kinematic

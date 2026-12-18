@@ -41,7 +41,7 @@ fn set_door_target(
     }
     let moved = objects.move_to(entity, open)?;
     if moved {
-        waits.replaced_started(reference);
+        waits.replaced(reference);
     }
     Ok(moved)
 }
@@ -53,6 +53,7 @@ mod tests {
     use crate::papyrus::{HostIdentity, LatentToken, ScriptEffect};
     use crate::rendering::animated_objects::tests::{placed, rig};
     use crate::rendering::animated_objects::{ActivatorKind, AnimatedObjectEvent, DoorState};
+    use crate::rendering::script_link::animation_waits::WaitStart;
     use crate::rendering::script_link::{EngineAction, ScriptLink};
     use crate::rendering::world_streamer::EnableOverlay;
 
@@ -140,11 +141,16 @@ mod tests {
         let mut objects = objects();
         let mut waits = AnimationWaits::default();
         let queued = LatentToken(1);
-        waits.begin(queued, DOOR, "Open", "Done");
+        waits.begin(queued, DOOR, "Open", "Done", "Door.OnActivate");
         assert!(set_door_target(&mut objects, &mut waits, DOOR, true).unwrap());
         assert_eq!(waits.take_completed(), Vec::new());
 
-        waits.started(queued, Ok(1.0));
+        waits.started(
+            queued,
+            WaitStart::Playing {
+                clip_length: Some(1.0),
+            },
+        );
         assert!(!set_door_target(&mut objects, &mut waits, DOOR, true).unwrap());
         assert_eq!(waits.take_completed(), Vec::new());
 

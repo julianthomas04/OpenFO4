@@ -58,6 +58,7 @@ const ON_ACTIVATE: &str = "OnActivate";
 const ON_OPEN: &str = "OnOpen";
 const ON_CLOSE: &str = "OnClose";
 use animation_waits::AnimationWaits;
+pub(crate) use animation_waits::WaitStart;
 use host::ScriptWorld;
 pub(super) use panel::scripts_section;
 use quest_events::{Holder, MIN_TRANSLATED_PER_FRAME, QuestEvents, StageFragments};
@@ -834,27 +835,16 @@ impl ScriptLink {
         }
     }
 
-    /// The engine's own motion (an activation), or an event a behavior graph took, replaced what
-    /// played on `key`: the scripts waiting on that end with false.
+    /// The engine's own motion (an activation), a clip a script played, or an event a behavior
+    /// graph took for a script that does not wait, replaced what played on `key`: the scripts
+    /// waiting on that end with false.
     pub(crate) fn animation_replaced(&mut self, key: &str) {
         self.animation_waits.replaced(key);
     }
 
-    /// A request of the script wait `token` replaced what played on `key`, but the wait itself
-    /// cannot succeed (the clip lacks its marker, or nothing plays on); the other waits on `key`
-    /// end with false.
-    pub(crate) fn animation_replaced_by(&mut self, key: &str, token: LatentToken) {
-        self.animation_waits.replaced_except(key, Some(token));
-    }
-
-    /// The engine tried to start the clip of a `PlayAnimationAndWait`: it plays for `Ok` seconds,
-    /// or cannot play for the reason in `Err`, and the script resumes with false.
-    pub(crate) fn animation_wait_started(
-        &mut self,
-        token: LatentToken,
-        outcome: Result<f32, String>,
-    ) {
-        self.animation_waits.started(token, outcome);
+    /// The engine answered the request of a `PlayAnimationAndWait`; see [`WaitStart`].
+    pub(crate) fn animation_wait_started(&mut self, token: LatentToken, start: WaitStart) {
+        self.animation_waits.started(token, start);
     }
 
     /// Queues the quest system's events the budget lets the frame translate behind the work
@@ -1251,10 +1241,10 @@ impl ScriptLink {
                     name,
                     event,
                     token,
-                    ..
+                    caller,
                 } => {
                     self.animation_waits
-                        .begin(token, &target.key, &name, &event);
+                        .begin(token, &target.key, &name, &event, &caller);
                     actions.push(EngineAction::PlayAnimationAndWait {
                         reference: target.key,
                         clip: name,

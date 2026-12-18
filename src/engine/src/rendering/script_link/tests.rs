@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
-use super::{Activation, EngineAction, ScriptLink, identity, player_form};
+use super::{Activation, EngineAction, ScriptLink, WaitStart, identity, player_form};
 use crate::assets::db::scripts::{AttachedScript, EnableChild, EnableChildren, LinkedRef};
 use crate::papyrus::opcode::Opcode;
 use crate::papyrus::test_pex::{
@@ -5959,11 +5959,27 @@ mod alias_activation {
 
     /// Records the machine's debug lines of the script link.
     #[derive(Clone, Default)]
-    pub(super) struct LinkLog(Arc<Mutex<Vec<String>>>);
+    pub(super) struct LinkLog(Arc<Mutex<Vec<(tracing::Level, String)>>>);
 
     impl LinkLog {
         pub(super) fn lines(&self) -> Vec<String> {
-            self.0.lock().unwrap().clone()
+            self.0
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|(_, line)| line.clone())
+                .collect()
+        }
+
+        /// The lines logged at `level`.
+        pub(super) fn lines_at(&self, level: tracing::Level) -> Vec<String> {
+            self.0
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(at, _)| *at == level)
+                .map(|(_, line)| line.clone())
+                .collect()
         }
     }
 
@@ -5987,7 +6003,10 @@ mod alias_activation {
             }
             let mut message = Message(String::new());
             event.record(&mut message);
-            self.0.lock().unwrap().push(message.0);
+            self.0
+                .lock()
+                .unwrap()
+                .push((*event.metadata().level(), message.0));
         }
     }
 
@@ -6079,7 +6098,10 @@ mod alias_activation {
             (reference.as_str(), clip.as_str(), event.as_str()),
             (POD, "Stage2", "TransitionComplete")
         );
-        link.animation_wait_started(*token, Err("the clip cannot be played".to_owned()));
+        link.animation_wait_started(
+            *token,
+            WaitStart::NotPlayed("the clip cannot be played".to_owned()),
+        );
         for _ in 0..60 {
             link.tick_from(0.016, std::time::Instant::now());
         }
@@ -6305,8 +6327,9 @@ mod endless_oninit {
 }
 
 mod animation_wait {
-    //! `PlayAnimationAndWait`: the script resumes with true when the marker of the clip comes, and
-    //! with false, at once or when the clip should have ended, when it cannot.
+    //! `PlayAnimationAndWait`: the script resumes with true when the event of its animation comes,
+    //! and with false, at once or when a clip should have ended, when it cannot. A behavior
+    //! graph's wait has no time limit.
 
     use super::alias_activation::LinkLog;
     use super::*;
@@ -6314,7 +6337,7 @@ mod animation_wait {
     use crate::papyrus::LatentToken;
     use crate::rendering::animated_objects::AnimatedObjects;
     use crate::rendering::animated_objects::tests::graphs::{
-        objects_with_a_failing_graph, pod_objects_for,
+        objects_with_a_failing_graph, pod_objects_for, pods_without_their_unit,
     };
     use crate::rendering::script_link::animation_play::{AwaitedEvent, play_for_script};
 
@@ -6327,8 +6350,17 @@ mod animation_wait {
             .collect()
     }
 
-    fn waiter() -> ObjectBuilder {
-        script("Waiter").parent("ObjectReference").function(
+    /// The engine's answer for a clip of `seconds` that carries the awaited marker.
+    fn playing(seconds: f32) -> WaitStart {
+        WaitStart::Playing {
+            clip_length: Some(seconds),
+        }
+    }
+
+    /// `name` waits on activation for the `event` of the animation `clip` on its reference and
+    /// tells how the wait ended as a HUD line, `<label>True` or `<label>False`.
+    fn waiter_named(name: &str, label: &str, clip: &str, event: &str) -> ObjectBuilder {
+        script(name).parent("ObjectReference").function(
             func("OnActivate")
                 .param("akActionRef", "ObjectReference")
                 .local("ok", "Bool")
@@ -6337,46 +6369,57 @@ mod animation_wait {
                     "PlayAnimationAndWait",
                     id("self"),
                     "ok",
-                    vec![string("Stage2"), string("TransitionComplete")],
+                    vec![string(clip), string(event)],
                 )
                 .op(Opcode::Cast, [id("text"), id("ok")])
+                .op(Opcode::StrCat, [id("text"), string(label), id("text")])
                 .global_call("Debug", "Notification", "::nonevar", vec![id("text")]),
         )
     }
 
-    /// The waiter has asked the engine to play its clip; the token of its wait.
-    fn waiting() -> (Linked, Arc<CellScripts>, LatentToken) {
-        let cell = cell(&[WAITER], &[(WAITER, "Waiter")]);
-        let mut link = link_with(base_types().add(waiter()));
-        load(&mut link, &cell);
-        run(&mut link);
-        link.activate(WAITER, Some(&player_form().identity));
-        let actions = run(&mut link);
-        let token = actions
+    /// The wait requests among `actions`, in order: reference, clip, event and token.
+    fn wait_requests(actions: Vec<EngineAction>) -> Vec<(String, String, String, LatentToken)> {
+        actions
             .into_iter()
-            .find_map(|action| match action {
+            .filter_map(|action| match action {
                 EngineAction::PlayAnimationAndWait {
                     reference,
                     clip,
                     event,
                     token,
-                } => {
-                    assert_eq!(
-                        (reference.as_str(), clip.as_str(), event.as_str()),
-                        (WAITER, "Stage2", "TransitionComplete")
-                    );
-                    Some(token)
-                }
+                } => Some((reference, clip, event, token)),
                 _ => None,
             })
+            .collect()
+    }
+
+    /// The waiter has asked the engine to play `Stage2` and waits for `TransitionComplete`; the
+    /// token of its wait.
+    fn waiting() -> (Linked, Arc<CellScripts>, LatentToken) {
+        waiting_for("Stage2", "TransitionComplete")
+    }
+
+    /// The waiter has asked the engine to play `clip` and waits for `event`; the token of its wait.
+    fn waiting_for(clip: &str, event: &str) -> (Linked, Arc<CellScripts>, LatentToken) {
+        let cell = cell(&[WAITER], &[(WAITER, "Waiter")]);
+        let mut link = link_with(base_types().add(waiter_named("Waiter", "", clip, event)));
+        load(&mut link, &cell);
+        run(&mut link);
+        link.activate(WAITER, Some(&player_form().identity));
+        let [(reference, asked, awaited, token)]: [_; 1] = wait_requests(run(&mut link))
+            .try_into()
             .expect("the call asks the engine to play the clip");
+        assert_eq!(
+            (reference.as_str(), asked.as_str(), awaited.as_str()),
+            (WAITER, clip, event)
+        );
         (link, cell, token)
     }
 
     #[test]
     fn the_script_resumes_with_true_when_the_clip_passes_the_marker() {
         let (mut link, _, token) = waiting();
-        link.animation_wait_started(token, Ok(5.3));
+        link.animation_wait_started(token, playing(5.3));
 
         link.animation_event("OTHER", "TransitionComplete".to_owned());
         link.animation_event(WAITER, "Stage3".to_owned());
@@ -6394,7 +6437,7 @@ mod animation_wait {
         ] {
             let (mut link, _, token) = waiting();
 
-            link.animation_wait_started(token, Err(reason.to_owned()));
+            link.animation_wait_started(token, WaitStart::NotPlayed(reason.to_owned()));
 
             assert_eq!(run(&mut link), [message("False")], "{reason}");
         }
@@ -6403,7 +6446,7 @@ mod animation_wait {
     #[test]
     fn the_script_resumes_with_false_when_its_reference_unloads_while_the_clip_plays() {
         let (mut link, cell, token) = waiting();
-        link.animation_wait_started(token, Ok(5.3));
+        link.animation_wait_started(token, playing(5.3));
 
         link.apply_cell_events(vec![ScriptCellEvent::Unloaded(cell)]);
 
@@ -6413,7 +6456,7 @@ mod animation_wait {
     #[test]
     fn the_script_resumes_with_false_when_its_reference_is_disabled_while_the_clip_plays() {
         let (mut link, _, token) = waiting();
-        link.animation_wait_started(token, Ok(5.3));
+        link.animation_wait_started(token, playing(5.3));
 
         link.apply(vec![crate::papyrus::ScriptEffect::SetEnabled {
             target: crate::rendering::script_link::identity(WAITER),
@@ -6426,7 +6469,7 @@ mod animation_wait {
     #[test]
     fn the_script_resumes_with_false_when_the_clip_ends_without_the_marker() {
         let (mut link, _, token) = waiting();
-        link.animation_wait_started(token, Ok(2.0));
+        link.animation_wait_started(token, playing(2.0));
 
         assert_eq!(frames(&mut link, 0.1, 20), []);
         assert_eq!(frames(&mut link, 0.1, 12), [message("False")]);
@@ -6437,7 +6480,7 @@ mod animation_wait {
     #[test]
     fn a_long_frame_moves_the_wait_no_further_than_it_moves_the_clip() {
         let (mut link, _, token) = waiting();
-        link.animation_wait_started(token, Ok(2.0));
+        link.animation_wait_started(token, playing(2.0));
 
         assert_eq!(frames(&mut link, 5.0, 1), []);
         assert_eq!(frames(&mut link, 0.1, 20), []);
@@ -6447,7 +6490,7 @@ mod animation_wait {
     #[test]
     fn every_frame_above_the_cap_moves_the_wait_by_the_cap() {
         let (mut link, _, token) = waiting();
-        link.animation_wait_started(token, Ok(0.5));
+        link.animation_wait_started(token, playing(0.5));
 
         assert_eq!(frames(&mut link, 0.15, 14), []);
         assert_eq!(frames(&mut link, 0.15, 2), [message("False")]);
@@ -6456,7 +6499,7 @@ mod animation_wait {
     #[test]
     fn a_frame_of_a_negative_length_does_not_give_the_wait_time_back() {
         let (mut link, _, token) = waiting();
-        link.animation_wait_started(token, Ok(0.5));
+        link.animation_wait_started(token, playing(0.5));
 
         assert_eq!(frames(&mut link, 0.1, 10), []);
         assert_eq!(frames(&mut link, -5.0, 3), []);
@@ -6522,15 +6565,15 @@ mod animation_wait {
         let lines = log.lines();
         assert!(
             lines.iter().any(|line| line.contains(
-                "PlayAnimationAndWait(\"Stage2\", \"TransitionComplete\") on W: the event came"
+                "PlayAnimationAndWait(\"Stage2\", \"TransitionComplete\") by Waiter.OnActivate on W: the event came"
             )),
             "{lines:?}"
         );
     }
 
     #[test]
-    fn a_graph_that_took_the_event_gives_the_wait_the_time_left_of_its_clip_and_a_second() {
-        let (mut link, _, token) = waiting();
+    fn a_graph_wait_has_no_timeout_and_lasts_until_its_event_or_its_reference_unloads() {
+        let (mut link, cell, token) = waiting();
         let (_root, mut objects) = pod_objects_for(WAITER, &[POD_PROJECT]);
         play_for_script(
             &mut objects,
@@ -6540,9 +6583,146 @@ mod animation_wait {
             Some(await_marker(token)),
         );
 
-        // 2 s of clip and 1 s of slack, in frames of 1/16 s: 48 of them.
-        assert_eq!(frames(&mut link, 0.0625, 47), []);
-        assert_eq!(frames(&mut link, 0.0625, 1), [message("False")]);
+        assert_eq!(
+            frames(&mut link, 0.1, 600),
+            [],
+            "a minute without the event"
+        );
+        link.apply_cell_events(vec![ScriptCellEvent::Unloaded(cell)]);
+        assert_eq!(run(&mut link), [message("False")]);
+    }
+
+    #[test]
+    fn a_graph_event_that_leaves_no_clip_playing_keeps_the_script_waiting_for_its_event() {
+        let (mut link, _, token) = waiting_for("TransitionComplete", "Stage1Done");
+        let (_root, mut objects) = pod_objects_for(WAITER, &[POD_PROJECT]);
+        play_for_script(&mut objects, &mut link, WAITER, "Stage2", None);
+        objects.tick(1.0);
+        let log = LinkLog::default();
+        let subscriber = tracing_subscriber::layer::SubscriberExt::with(
+            tracing_subscriber::registry(),
+            log.clone(),
+        );
+
+        tracing::subscriber::with_default(subscriber, || {
+            play_for_script(
+                &mut objects,
+                &mut link,
+                WAITER,
+                "TransitionComplete",
+                Some(AwaitedEvent {
+                    token,
+                    event: "Stage1Done",
+                }),
+            );
+        });
+
+        assert!(
+            log.lines().iter().any(|line| line.contains(
+                "PlayAnimation(\"TransitionComplete\") on W: its behavior graph took the event, None s of clip left"
+            )),
+            "{:?}",
+            log.lines()
+        );
+        assert_eq!(frames(&mut link, 0.1, 100), [], "the wait goes on");
+        link.animation_event(WAITER, "Stage1Done".to_owned());
+        assert_eq!(run(&mut link), [message("True")]);
+    }
+
+    #[test]
+    fn an_event_the_graph_raises_while_it_takes_the_request_ends_the_wait_with_true_at_once() {
+        let (mut link, _, token) = waiting_for("Stage2", "SoundPlay.Open");
+        let (_root, mut objects) = pod_objects_for(WAITER, &[POD_PROJECT]);
+
+        play_for_script(
+            &mut objects,
+            &mut link,
+            WAITER,
+            "Stage2",
+            Some(AwaitedEvent {
+                token,
+                event: "SoundPlay.Open",
+            }),
+        );
+
+        assert_eq!(
+            run(&mut link),
+            [message("True")],
+            "before any marker reaches the scripts"
+        );
+    }
+
+    /// What the frame does for the wait requests among `actions`, in order.
+    fn engine_plays(objects: &mut AnimatedObjects, link: &mut Linked, actions: Vec<EngineAction>) {
+        for (reference, clip, event, token) in wait_requests(actions) {
+            play_for_script(
+                objects,
+                link,
+                &reference,
+                &clip,
+                Some(AwaitedEvent {
+                    token,
+                    event: &event,
+                }),
+            );
+        }
+    }
+
+    #[test]
+    fn two_waits_asked_in_one_frame_are_each_decided_by_their_own_request() {
+        let cell = Arc::new(CellScripts {
+            placements: vec![placement(WAITER, true)],
+            scripts: HashMap::from([(
+                WAITER.to_owned(),
+                vec![attached("FirstWaiter"), attached("SecondWaiter")],
+            )]),
+            ..CellScripts::default()
+        });
+        let mut link = link_with(
+            base_types()
+                .add(waiter_named(
+                    "FirstWaiter",
+                    "first ",
+                    "Stage2",
+                    "TransitionComplete",
+                ))
+                .add(waiter_named(
+                    "SecondWaiter",
+                    "second ",
+                    "Stage2",
+                    "TransitionComplete",
+                )),
+        );
+        load(&mut link, &cell);
+        run(&mut link);
+        let (_root, mut objects) = pod_objects_for(WAITER, &[POD_PROJECT]);
+        let log = LinkLog::default();
+        let subscriber = tracing_subscriber::layer::SubscriberExt::with(
+            tracing_subscriber::registry(),
+            log.clone(),
+        );
+
+        let (at_once, later) = tracing::subscriber::with_default(subscriber, || {
+            link.activate(WAITER, Some(&player_form().identity));
+            let actions = run(&mut link);
+            assert_eq!(wait_requests(actions.clone()).len(), 2, "{actions:?}");
+            engine_plays(&mut objects, &mut link, actions);
+            (run(&mut link), pump(&mut objects, &mut link, 0.1, 25))
+        });
+
+        assert_eq!(
+            at_once,
+            [message("second False")],
+            "the graph took the first request and ignored the second"
+        );
+        assert_eq!(later, [message("first True")]);
+        let errors = log.lines_at(tracing::Level::ERROR);
+        assert_eq!(
+            errors,
+            [
+                "PlayAnimationAndWait(\"Stage2\", \"TransitionComplete\") by SecondWaiter.OnActivate on W: its behavior graph ignored the event \"Stage2\", the script resumes with false"
+            ],
+        );
     }
 
     #[test]
@@ -6642,34 +6822,7 @@ mod animation_wait {
     }
 
     #[test]
-    fn a_clip_by_name_on_an_object_a_graph_owns_is_refused_and_logged() {
-        let (_root, mut objects) = pod_objects_for(WAITER, &[POD_PROJECT]);
-        let log = LinkLog::default();
-        let subscriber = tracing_subscriber::layer::SubscriberExt::with(
-            tracing_subscriber::registry(),
-            log.clone(),
-        );
-
-        let played = tracing::subscriber::with_default(subscriber, || {
-            crate::rendering::script_link::animation_play::start_clip(
-                &mut objects,
-                WAITER,
-                "Stage2Transition",
-            )
-        });
-
-        assert!(played.is_none());
-        let lines = log.lines();
-        assert!(
-            lines
-                .iter()
-                .any(|line| line.contains("plays nothing") && line.contains("behavior graph")),
-            "{lines:?}"
-        );
-    }
-
-    #[test]
-    fn a_graph_that_fails_ends_the_wait_with_false_and_logs_an_error() {
+    fn a_graph_that_fails_ends_the_wait_with_false_and_is_logged_as_an_error_once() {
         let (mut link, _, token) = waiting();
         let (_root, mut objects) = objects_with_a_failing_graph(WAITER);
         let log = LinkLog::default();
@@ -6689,19 +6842,43 @@ mod animation_wait {
         });
 
         assert_eq!(run(&mut link), [message("False")]);
-        let lines = log.lines();
+        let errors = log.lines_at(tracing::Level::ERROR);
+        assert_eq!(errors.len(), 1, "{errors:?}");
         assert!(
-            lines
-                .iter()
-                .any(|line| line.contains("its behavior graph failed")),
-            "{lines:?}"
+            errors[0].contains("W could not take the event 'Stage2'"),
+            "{errors:?}"
         );
+        assert!(
+            log.lines_at(tracing::Level::WARN)
+                .iter()
+                .any(|line| line.contains(
+                    "by Waiter.OnActivate on W ends without the event: its behavior graph failed"
+                )),
+            "{:?}",
+            log.lines()
+        );
+    }
+
+    #[test]
+    fn a_graph_wait_on_an_object_whose_graph_is_unavailable_ends_with_false() {
+        let (mut link, _, token) = waiting();
+        let (mut objects, _) = pods_without_their_unit(&[WAITER]);
+
+        play_for_script(
+            &mut objects,
+            &mut link,
+            WAITER,
+            "Stage2",
+            Some(await_marker(token)),
+        );
+
+        assert_eq!(run(&mut link), [message("False")]);
     }
 
     #[test]
     fn an_activation_that_moves_the_object_ends_the_wait_with_false() {
         let (mut link, _, token) = waiting();
-        link.animation_wait_started(token, Ok(5.3));
+        link.animation_wait_started(token, playing(5.3));
 
         link.animation_replaced(WAITER);
 
@@ -6715,7 +6892,7 @@ mod animation_wait {
         link.animation_event(WAITER, "TransitionComplete".to_owned());
         assert_eq!(run(&mut link), []);
 
-        link.animation_wait_started(token, Ok(5.3));
+        link.animation_wait_started(token, playing(5.3));
         link.animation_event(WAITER, "TransitionComplete".to_owned());
         assert_eq!(run(&mut link), [message("True")]);
     }
@@ -6723,7 +6900,7 @@ mod animation_wait {
     #[test]
     fn a_wait_ends_with_false_when_the_clip_and_its_slack_have_passed_to_the_instant() {
         let (mut link, _, token) = waiting();
-        link.animation_wait_started(token, Ok(0.5));
+        link.animation_wait_started(token, playing(0.5));
 
         // 1.5 s of clip time and slack, in frames of 1/16 s: 24 of them, in whole binary fractions.
         assert_eq!(frames(&mut link, 0.0625, 23), []);
@@ -6742,7 +6919,7 @@ mod animation_wait {
     #[test]
     fn a_wait_that_ended_with_the_marker_does_not_resume_again_on_timeout_or_unload() {
         let (mut link, cell, token) = waiting();
-        link.animation_wait_started(token, Ok(0.5));
+        link.animation_wait_started(token, playing(0.5));
         link.animation_event(WAITER, "TransitionComplete".to_owned());
         assert_eq!(run(&mut link), [message("True")]);
 
@@ -6756,7 +6933,7 @@ mod animation_wait {
     #[test]
     fn ticks_of_no_time_never_time_a_wait_out() {
         let (mut link, _, token) = waiting();
-        link.animation_wait_started(token, Ok(0.0));
+        link.animation_wait_started(token, playing(0.0));
 
         for _ in 0..50 {
             assert_eq!(run(&mut link), []);
@@ -6769,7 +6946,7 @@ mod animation_wait {
     #[test]
     fn a_marker_that_comes_in_the_frame_of_the_deadline_beats_the_deadline() {
         let (mut link, _, token) = waiting();
-        link.animation_wait_started(token, Ok(2.0));
+        link.animation_wait_started(token, playing(2.0));
 
         link.animation_event(WAITER, "TransitionComplete".to_owned());
 
@@ -6782,7 +6959,7 @@ mod animation_wait {
     #[test]
     fn a_marker_names_surrounding_whitespace_does_not_stop_the_wait_from_resuming() {
         let (mut link, _, token) = waiting();
-        link.animation_wait_started(token, Ok(5.3));
+        link.animation_wait_started(token, playing(5.3));
 
         link.animation_event(WAITER, " TransitionComplete ".to_owned());
 
@@ -6792,10 +6969,10 @@ mod animation_wait {
     #[test]
     fn a_second_wait_on_the_reference_ends_the_first_with_false() {
         let (mut link, _, first) = waiting();
-        link.animation_wait_started(first, Ok(5.3));
+        link.animation_wait_started(first, playing(5.3));
         link.activate(WAITER, Some(&player_form().identity));
         let second = token_of(run(&mut link));
-        link.animation_wait_started(second, Ok(5.3));
+        link.animation_wait_started(second, playing(5.3));
 
         link.animation_event(WAITER, "TransitionComplete".to_owned());
 
@@ -6808,7 +6985,7 @@ mod animation_wait {
         link.apply_cell_events(vec![ScriptCellEvent::Unloaded(cell)]);
         assert_eq!(run(&mut link), [message("False")]);
 
-        link.animation_wait_started(token, Ok(5.3));
+        link.animation_wait_started(token, playing(5.3));
         link.animation_event(WAITER, "TransitionComplete".to_owned());
 
         assert_eq!(run(&mut link), []);
