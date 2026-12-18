@@ -885,6 +885,123 @@ namespace InstallerTests
         }
 
         [Fact]
+        public void Literals_BranchCompiledOr_DescribesBothOperands()
+        {
+            var map = Extract(WidgetMethod("Or", (a, c) =>
+            {
+                c.GetLocal0().GetLocal(1).PushByte(0);
+                int one = c.Branch(0x17);
+                c.GetLocal(2);
+                int zero = c.IfFalse();
+                c.Here(one).PushByte(1);
+                int end = c.Jump();
+                c.Here(zero).PushByte(0);
+                return c.Here(end).PushByte(7).Add().SetProperty(a.Name("x"));
+            }, parameters: 2));
+
+            Assert.Equal([7], map.Literals["Pkg.Widget.Or#(($1>0)?1:($2?1:0))+"].Values);
+            Assert.DoesNotContain("Pkg.Widget.Or#(($1>0)?1:0)+", map.Literals.Keys);
+        }
+
+        [Fact]
+        public void Literals_BranchCompiledAnd_DescribesBothOperands()
+        {
+            var map = Extract(WidgetMethod("And", (a, c) =>
+            {
+                c.GetLocal0().GetLocal(1).PushByte(0);
+                int zero = c.Branch(0x0E);
+                c.GetLocal(2);
+                int alsoZero = c.IfFalse();
+                c.PushByte(1);
+                int end = c.Jump();
+                c.Here(zero).Here(alsoZero).PushByte(0);
+                return c.Here(end).PushByte(7).Add().SetProperty(a.Name("x"));
+            }, parameters: 2));
+
+            Assert.Equal([7], map.Literals["Pkg.Widget.And#(($1>0)?($2?1:0):0)+"].Values);
+            Assert.DoesNotContain("Pkg.Widget.And#(($1>0)?1:0)+", map.Literals.Keys);
+        }
+
+        [Fact]
+        public void Literals_NestedConditional_DescribesEveryConditionOnce()
+        {
+            var map = Extract(WidgetMethod("Nest", (a, c) =>
+            {
+                c.GetLocal0().GetLocal(1);
+                int outerElse = c.IfFalse();
+                c.GetLocal(2);
+                int innerElse = c.IfFalse();
+                c.PushByte(1);
+                int innerEnd = c.Jump();
+                c.Here(innerElse).PushByte(2);
+                c.Here(innerEnd);
+                int outerEnd = c.Jump();
+                c.Here(outerElse).PushByte(3);
+                return c.Here(outerEnd).PushByte(7).Add().SetProperty(a.Name("x"));
+            }, parameters: 2));
+
+            Assert.Equal([7], map.Literals["Pkg.Widget.Nest#($1?($2?1:2):3)+"].Values);
+        }
+
+        [Fact]
+        public void Literals_LoopInAnArm_IsNotDescribed()
+        {
+            var map = Extract(WidgetMethod("Wait", (a, c) =>
+            {
+                c.GetLocal0().GetLocal(1);
+                int elseArm = c.IfFalse();
+                c.Label();
+                int loop = c.Offset;
+                c.GetLocal(2);
+                c.HereAt(c.IfTrue(), loop);
+                c.PushByte(1);
+                int end = c.Jump();
+                c.Here(elseArm).PushByte(0);
+                return c.Here(end).PushByte(7).Add().SetProperty(a.Name("x"));
+            }, parameters: 2));
+
+            Assert.DoesNotContain(map.Literals.Keys, key => key.Contains("?1:0", StringComparison.Ordinal));
+        }
+
+        [Fact]
+        public void Literals_ConditionThatCannotBeDescribed_KeepsItsGapInTheConditional()
+        {
+            var map = Extract(WidgetMethod("Opaque", (a, c) =>
+            {
+                c.GetLex(a.Name("Ext")).GetLocal(1).GetLocal(2).Op(0x23);
+                int elseArm = c.IfFalse();
+                c.PushByte(5);
+                int end = c.Jump();
+                c.Here(elseArm).PushByte(6);
+                return c.Here(end).CallPropVoid(a.Name("call"), 1);
+            }, parameters: 2));
+
+            Assert.Equal("(??5:6)", map.CallSites["Pkg.Widget.Opaque"].Single().Arguments[0].Value.Source);
+        }
+
+        [Fact]
+        public void Literals_ConditionalWhoseBranchesLoopBack_AreUnresolvedNotShortened()
+        {
+            var map = Extract(WidgetMethod("Spin", (a, c) =>
+            {
+                c.GetLocal0();
+                int loop = c.Offset;
+                c.Label().GetLocal(1).PushByte(0);
+                int exit = c.Branch(0x17);
+                c.GetLocal(2);
+                int zero = c.IfFalse();
+                c.PushByte(1);
+                int end = c.Jump();
+                c.Here(zero).JumpTo(loop);
+                c.Here(exit).PushByte(0);
+                return c.Here(end).PushByte(7).Add().SetProperty(a.Name("x"));
+            }, parameters: 2));
+
+            Assert.DoesNotContain(map.Literals.Keys, key => key.Contains("?1:0", StringComparison.Ordinal));
+            Assert.Contains("Pkg.Widget.Spin#?+", map.Unresolved.Keys);
+        }
+
+        [Fact]
         public void Literals_ValueChangedAroundALoop_AreUnresolved()
         {
             var map = Extract(WidgetMethod("Count", (a, c) =>

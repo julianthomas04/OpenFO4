@@ -76,6 +76,7 @@ namespace AssetConverter.Abc
         public const int MaxBranchNesting = 200;
         private const int MaxVisitsPerBlock = 64;
         private const int MaxValueDepth = 6;
+        private const int MaxDecisionBlocks = 32;
         private const int WidenAfterVisits = 24;
         private const int MaxArms = 8;
         private const int MaxArmPath = 16;
@@ -342,7 +343,7 @@ namespace AssetConverter.Abc
                 FlowValue value = Resolve(read);
                 return value.Literal is { } literal
                     ? new AbcSiteValue(AbcSiteValueKind.Literal, value.Description, literal)
-                    : new AbcSiteValue(value.Kind, Displayed(value.Description));
+                    : new AbcSiteValue(value.Kind, Displayed(value.Description), HasGap: value.Description.Contains(Unknown, StringComparison.Ordinal));
             }
 
             /// <summary>The values a value that is not one constant may be, each with the guards of the paths that bring it; a stated unknown when the paths are too many to list.</summary>
@@ -540,7 +541,7 @@ namespace AssetConverter.Abc
             {
                 int[] rank = ReversePostOrderRanks(blocks);
                 var work = new SortedSet<(int Rank, int Block)>(blocks.Select((b, k) => (b, k)).Where(p => p.b.Entry is not null).Select(p => (rank[p.k], p.k)));
-                while (work.Count > 0)
+                while (work.Count > 0 || RefreshStaleJoins(blocks, rank, work))
                 {
                     int current = work.Min.Block;
                     work.Remove(work.Min);
@@ -564,6 +565,25 @@ namespace AssetConverter.Abc
                         }
                     }
                 }
+            }
+
+            /// <summary>
+            /// A merge describes its value by the conditions on the way to it, which a block rewrites each time its own entry changes without its exit
+            /// having to change: once the stacks settle, every merge outside a loop is described again from the final conditions.
+            /// </summary>
+            private bool RefreshStaleJoins(List<Block> blocks, int[] rank, SortedSet<(int Rank, int Block)> work)
+            {
+                for (int k = 0; k < blocks.Count; k++)
+                {
+                    if (blocks[k].Entry is null || blocks[k].Predecessors.Count == 0 || _inCycle.Contains(k))
+                        continue;
+                    ImmutableList<FlowValue> entry = Join(blocks, k);
+                    if (entry.SequenceEqual(blocks[k].Entry!))
+                        continue;
+                    blocks[k].Entry = entry;
+                    work.Add((rank[k], k));
+                }
+                return work.Count > 0;
             }
 
             /// <summary>The position of each block in a reverse post-order from the roots: a block is solved after the blocks that lead to it (loops aside), and waiting copies of one block are one entry.</summary>
@@ -645,35 +665,73 @@ namespace AssetConverter.Abc
                 new(value.Origins, value.MaybeOther, description, value.Literal, value.Folded, value.Parts, kind: AbcSiteValueKind.Computed);
 
             /// <summary>
-            /// The description of a value two paths give when they split at one conditional branch (a conditional expression, a short-circuit
-            /// <c>&amp;&amp;</c> or <c>||</c>): <c>(condition?valueWhenTrue:valueWhenFalse)</c>. Any other merge of differently described values,
-            /// and every merge inside a loop, cannot be described.
+            /// The description of a value two paths give when they split at a conditional branch (a conditional expression, a short-circuit
+            /// <c>&amp;&amp;</c> or <c>||</c>): the decisions from that branch down to the merge, as <c>(condition?valueWhenTrue:valueWhenFalse)</c>,
+            /// nested for every further branch on the way and left out where both outcomes are the same. A path that never reaches the
+            /// merge or leaves the region of the branch, a loop on the way, a merge in a loop, a register the text names that a block of the region
+            /// writes (the text would read it at another moment) or an arm that cannot be described makes the value undescribable; a condition that cannot be described stays in the text as a gap.
             /// </summary>
             private string ConditionalDescription(List<Block> blocks, int at, List<(int? Predecessor, ImmutableList<FlowValue> Stack)> arriving, int slot)
             {
-                if (_inCycle.Contains(at) || arriving.Count != 2 || arriving.Any(a => a.Predecessor is null || a.Stack[slot].Description.Contains(Unknown, StringComparison.Ordinal)))
+                int split = _dominators.ImmediateDominator(at);
+                if (split < 0 || _inCycle.Contains(at) || _inCycle.Contains(split) || arriving.Count != 2 || arriving.Any(a => a.Predecessor is null || a.Stack[slot].Description.Contains(Unknown, StringComparison.Ordinal)))
                     return Unknown;
-                int? split = _dominators.ImmediateDominator(at) is var nearest and >= 0 ? nearest : null;
-                if (split is not { } branch || !_conditions.TryGetValue(blocks[branch].End - 1, out var condition))
-                    return Unknown;
-                int fallthrough = blocks.FindIndex(b => b.Start == blocks[branch].End);
-                int taken = blocks[branch].Successors.FirstOrDefault(s => s != fallthrough, -1);
-                if (fallthrough < 0 || taken < 0)
+                var valueFrom = arriving.ToDictionary(a => a.Predecessor!.Value, a => a.Stack[slot].Description);
+                if (blocks[at].Predecessors.Distinct().Any(predecessor => !valueFrom.ContainsKey(predecessor)))
                     return Unknown;
 
-                bool? Taken(int predecessor) =>
-                    predecessor == branch ? (at == taken) != (at == fallthrough) ? at == taken : null
-                    : _dominators.Dominates(taken, predecessor) != _dominators.Dominates(fallthrough, predecessor) ? _dominators.Dominates(taken, predecessor) : null;
+                var described = new Dictionary<int, string?>();
+                var inProgress = new HashSet<int>();
 
-                bool? firstTaken = Taken(arriving[0].Predecessor!.Value), secondTaken = Taken(arriving[1].Predecessor!.Value);
-                if (firstTaken is null || secondTaken is null || firstTaken == secondTaken)
-                    return Unknown;
-                string takenValue = arriving[firstTaken.Value ? 0 : 1].Stack[slot].Description;
-                string otherValue = arriving[firstTaken.Value ? 1 : 0].Stack[slot].Description;
-                return condition.TakenWhenTrue
-                    ? $"({condition.Description}?{takenValue}:{otherValue})"
-                    : $"({condition.Description}?{otherValue}:{takenValue})";
+                string? Edge(int from, int to) => to == at ? valueFrom[from] : Block(to);
+
+                string? Block(int node)
+                {
+                    if (described.TryGetValue(node, out string? known))
+                        return known;
+                    if (described.Count >= MaxDecisionBlocks || !inProgress.Add(node))
+                        return null;
+                    string? text = Decision(node);
+                    inProgress.Remove(node);
+                    return described[node] = text;
+                }
+
+                string? Decision(int node)
+                {
+                    List<int> successors = blocks[node].Successors.Distinct().ToList();
+                    if (successors.Count == 1)
+                        return Edge(node, successors[0]);
+                    int fallthrough = successors.FirstOrDefault(s => blocks[s].Start == blocks[node].End, -1);
+                    if (successors.Count != 2 || fallthrough < 0 || !_conditions.TryGetValue(blocks[node].End - 1, out BranchCondition? condition))
+                        return null;
+                    string? whenFallsThrough = Edge(node, fallthrough);
+                    string? whenTaken = Edge(node, successors.First(s => s != fallthrough));
+                    if (whenFallsThrough is null || whenTaken is null)
+                        return null;
+                    if (whenFallsThrough == whenTaken)
+                        return whenTaken;
+                    return condition.TakenWhenTrue
+                        ? $"({condition.Description}?{whenTaken}:{whenFallsThrough})"
+                        : $"({condition.Description}?{whenFallsThrough}:{whenTaken})";
+                }
+
+                string? description = Block(split);
+                return description is null || WritesRegisterNamedIn(description, described.Keys) ? Unknown : description;
             }
+
+            /// <summary>Whether a block writes a register the description names: the description would then read the register at another moment than the one it describes.</summary>
+            private bool WritesRegisterNamedIn(string description, IEnumerable<int> blocksOfRegion) =>
+                blocksOfRegion.SelectMany(RegistersWrittenIn).Distinct()
+                    .Any(register => System.Text.RegularExpressions.Regex.IsMatch(description, $@"\${register}(?!\d)"));
+
+            private IEnumerable<int> RegistersWrittenIn(int block) =>
+                Enumerable.Range(_blocks[block].Start, _blocks[block].End - _blocks[block].Start).SelectMany(index => code[index].Mnemonic switch
+                {
+                    "setlocal0" or "setlocal1" or "setlocal2" or "setlocal3" => [code[index].Mnemonic[^1] - '0'],
+                    "setlocal" or "inclocal" or "declocal" or "inclocal_i" or "declocal_i" or "kill" => [code[index].Operands[0]],
+                    "hasnext2" => [code[index].Operands[0], code[index].Operands[1]],
+                    _ => Array.Empty<int>(),
+                });
 
             private ImmutableList<FlowValue> Transfer(Block block, ImmutableList<FlowValue> entry)
             {

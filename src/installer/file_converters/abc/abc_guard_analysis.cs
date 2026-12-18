@@ -23,6 +23,7 @@ namespace AssetConverter.Abc
         private readonly AbcDominatorTree _dominators;
         private readonly IReadOnlyList<IReadOnlyList<AbcGuard>> _guards;
         private readonly int _maxNesting;
+        private readonly Dictionary<(int From, int To), IReadOnlyList<AbcGuard>> _edgeGuards = [];
         private readonly AbcGuard[]? _everywhere;
 
         /// <param name="successors">The distinct successor blocks of each block.</param>
@@ -55,11 +56,30 @@ namespace AssetConverter.Abc
 
         /// <summary>The guards of the code that runs after the edges <paramref name="path"/> were taken, each edge a block and its successor (<c>-1</c> for the entry of the method, which runs unconditionally).</summary>
         public IReadOnlyList<AbcGuard> GuardsOfPath(IEnumerable<(int From, int To)> path) =>
-            _everywhere?.ToList() ?? path.Where(edge => edge.From != NoBlock).SelectMany(edge => GuardsOf(edge.From).Concat(GuardsOfEdge(edge.From, edge.To))).Distinct().ToList();
+            _everywhere?.ToList() ?? WithoutRepeats(path.Where(edge => edge.From != NoBlock).SelectMany(edge => GuardsOf(edge.From).Concat(GuardsOfEdge(edge.From, edge.To))));
+
+        /// <summary>
+        /// Drops a guard that repeats an earlier one. A guard with a part that could not be described is a repeat only when it is the very guard
+        /// derived before: two branches whose conditions both read <c>?</c> are two conditions, and keeping one would make the code look less
+        /// conditional than it is.
+        /// </summary>
+        private static List<AbcGuard> WithoutRepeats(IEnumerable<AbcGuard> guards)
+        {
+            var seenByValue = new HashSet<AbcGuard>();
+            var seenByReference = new HashSet<AbcGuard>(ReferenceEqualityComparer.Instance);
+            return guards.Where(guard => guard.TestsSomethingUndescribed ? seenByReference.Add(guard) : seenByValue.Add(guard)).ToList();
+        }
 
         public IReadOnlyList<AbcGuard> GuardsOf(int block) => _guards[block];
 
-        private IReadOnlyList<AbcGuard> GuardsOfEdge(int from, int to) =>
+        private IReadOnlyList<AbcGuard> GuardsOfEdge(int from, int to)
+        {
+            if (!_edgeGuards.TryGetValue((from, to), out IReadOnlyList<AbcGuard>? guards))
+                _edgeGuards[(from, to)] = guards = DeriveEdgeGuards(from, to);
+            return guards;
+        }
+
+        private IReadOnlyList<AbcGuard> DeriveEdgeGuards(int from, int to) =>
             _successors[from].Count < 2 ? []
             : _branches[from] is { } branch ? [new AbcGuard(branch.Condition, (to == branch.Taken) == branch.TakenWhenTrue)]
             : [AbcGuard.Unknown("a multi-way branch")];

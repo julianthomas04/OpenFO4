@@ -34,7 +34,8 @@ namespace AssetConverter.Abc
     /// <summary>One side of a comparison or one call argument, with the source of a value that is not a single constant.</summary>
     /// <param name="Source">The expression that produces the value, as the walker writes it (<c>$1</c>, <c>mode</c>, <c>getSound()</c>, a quoted string).</param>
     /// <param name="Literal">The constant, set exactly when <paramref name="Kind"/> is <see cref="AbcSiteValueKind.Literal"/>.</param>
-    internal sealed record AbcSiteValue(AbcSiteValueKind Kind, string Source, object? Literal = null);
+    /// <param name="HasGap">Whether the walker could not describe a part of <paramref name="Source"/> (shown as <c>?</c>): two such values with the same text may still be different values.</param>
+    internal sealed record AbcSiteValue(AbcSiteValueKind Kind, string Source, object? Literal = null, bool HasGap = false);
 
     /// <summary>
     /// What a conditional branch tests: a comparison <c>Left Operator Right</c> (<c>==</c>, <c>===</c>, <c>&lt;</c>, <c>&lt;=</c>, <c>&gt;</c>,
@@ -56,6 +57,9 @@ namespace AssetConverter.Abc
         public static AbcGuard Unknown(string reason) => new(null, false, reason);
 
         public static AbcGuard Either(IReadOnlyList<IReadOnlyList<AbcGuard>> alternatives) => new(null, false, null, alternatives);
+
+        /// <summary>Whether a condition of the guard has a part the walker could not describe, so another guard with the same text may test something else.</summary>
+        public bool TestsSomethingUndescribed => Condition is { } condition && (condition.Left.HasGap || condition.Right is { HasGap: true });
     }
 
     /// <summary>A value an argument can be on one path (a constant, or a source when it is not one) and the guards of that path.</summary>
