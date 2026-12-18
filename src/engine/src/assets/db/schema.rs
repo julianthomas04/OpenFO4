@@ -1540,4 +1540,29 @@ mod tests {
 
         assert!(format!("{error:#}").contains("bounds_z"), "{error:#}");
     }
+
+    #[test]
+    fn the_installer_schema_turns_off_the_npc_template_and_keyword_warnings() {
+        let db = database_with("");
+
+        let schema = DbSchema::detect(&db.conn).unwrap();
+
+        assert!(schema.npc_template_columns_present);
+        assert!(schema.npc_keyword_column_present);
+    }
+
+    #[test]
+    fn a_database_without_the_npc_template_and_keyword_columns_reports_them_missing() {
+        let db = database_with(
+            "DROP TABLE npc_template_actors;
+             ALTER TABLE npcs DROP COLUMN template;
+             ALTER TABLE npcs DROP COLUMN template_flags;
+             ALTER TABLE npcs DROP COLUMN keywords;",
+        );
+
+        let schema = DbSchema::detect(&db.conn).unwrap();
+
+        assert!(!schema.npc_template_columns_present);
+        assert!(!schema.npc_keyword_column_present);
+    }
 }
