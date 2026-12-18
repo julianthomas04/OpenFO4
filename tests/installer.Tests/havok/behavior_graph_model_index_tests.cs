@@ -32,7 +32,7 @@ namespace InstallerTests.Havok
         private static Dictionary<string, string[]> Flat(BehaviorGraphModelIndexResult result) =>
             result.Models.ToDictionary(model => model.Key, model => model.Value.ToArray());
 
-        private static IReadOnlyDictionary<string, IReadOnlyList<string>> Models(params (string Model, string[] Projects)[] models) =>
+        private static Dictionary<string, IReadOnlyList<string>> Models(params (string Model, string[] Projects)[] models) =>
             models.ToDictionary(model => model.Model, model => (IReadOnlyList<string>)model.Projects);
 
         private static BehaviorGraphModelIndexResult Result(int read, string[] unreadable, int indexed, int problems) =>
