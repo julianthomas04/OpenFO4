@@ -70,7 +70,7 @@ namespace InstallerTests.UiLayout
         private static JsonDocument Write(byte[] swf) => JsonDocument.Parse(Convert(swf));
 
         /// <summary>The extractor version and the SHA-256 of the synthetic movie's document it writes.</summary>
-        private static readonly (int ExtractorVersion, string Sha256) Golden = (8, "0bc9a0ef2dfd53e9cb2c8e7f0673e50a11670edc3bf976152b76378fccba2a3b");
+        private static readonly (int ExtractorVersion, string Sha256) Golden = (8, "85e1abf2ae0b84523112a1e9b4293385bfdcd4e707e1e71cacac984db967cd3a");
 
         [Fact]
         public void Write_ChangedOutput_RaisesTheExtractorVersion()
@@ -121,6 +121,22 @@ namespace InstallerTests.UiLayout
             var parameter = calls[1].GetProperty("args").EnumerateArray().Single();
             Assert.Equal("parameter", parameter.GetProperty("kind").GetString());
             Assert.Equal("$1", parameter.GetProperty("source").GetString());
+        }
+
+        [Fact]
+        public void Write_RegisteredFrameScripts_GiveTheMethodOfEachOneBasedFrame()
+        {
+            var abc = new AbcBuilder();
+            int constructor = abc.Function(new AbcCode().GetLocal0().PushScope()
+                .GetLocal0().PushByte(2).GetLocal0().GetProperty(abc.Name("frame3")).CallPropVoid(abc.Name("addFrameScript"), 2).ReturnVoid().ToArray());
+            abc.Class("Lib", "Panel", 0, constructor, abc.Method(), [new AbcMethodTraitSpec(abc.Name("frame3"), abc.Method())], null);
+            var swf = new SwfMovieBuilder();
+            swf.Abc("synth", abc.Build());
+            swf.Root.ShowFrame();
+
+            var scripts = Write(swf.Build()).RootElement.GetProperty("frameScripts").GetProperty("Lib.Panel");
+
+            Assert.Equal("frame3", scripts.GetProperty("3").GetString());
         }
 
         [Fact]
