@@ -2,19 +2,20 @@
 
 The quest system (`sim/quests/`) holds the live state of every quest, the
 operations that change it and the Story Manager that starts quests from events.
-It is plain data inside the [simulation](simulation.md): there is no script
-machine in the engine, and the quest system exposes the functions and queues a
-script machine would use (see [the script seam](#the-script-seam)).
+It is plain data inside the [simulation](simulation.md). The script machine
+(see [scripting](scripting.md)) reaches it through the functions and queues
+described in [the script seam](#the-script-seam).
 
-## Without a script machine
+## Without scripts
 
 The quest system itself does everything the data decides: starting, stopping
 and resetting quests, setting stages, choosing log entries, showing, completing
 and failing objectives, filling aliases and dispatching story events. It
 evaluates the conditions the data attaches to all of these.
 
-What a script would do is left undone. No stage fragment, `OnQuestInit` or
-other handler runs, so nothing a script would set up happens. Conditions that
+What a script would do is left undone where scripts are off, or where a call
+runs without them: no stage fragment, `OnQuestInit` or other handler runs.
+Conditions that
 read script variables (`GetVMQuestVariable`, `GetVMScriptVariable`) cannot be
 answered. A condition that cannot be answered counts as not passed, and the
 evaluation records which function it was. That is logged once per log entry or
@@ -44,8 +45,10 @@ this order:
 3. The commands of the `OPENFO4_QUESTS` switch run (see
    [debugging](debugging.md#quests)).
 
-The first moment any quest condition is evaluated is step 1, so a script
-machine's attach pass belongs between the installs and `begin_new_game`.
+The first moment any quest condition is evaluated is step 1. The script
+machine's attach pass for quest and alias scripts runs between the installs and
+`begin_new_game`, and `begin_new_game` waits for it, so conditions read the
+variables of scripts that ran `OnInit`.
 
 ## Quest state
 
@@ -166,7 +169,7 @@ locations, `R1` and `R2` references, `F1` a form with its record type, `V1` and
 
 ## The script seam
 
-A script machine would sit between three things, and each is in
+The script machine sits between three things, and each is in
 `sim/quests/`.
 
 Functions. `natives.rs` holds every quest, alias and global function the script
@@ -185,15 +188,15 @@ Two queues report what happened. Script events (`QuestEvent`: started, stopped,
 reset, an element entering or leaving an alias, a stage set with its passing
 log entries) are for the script side. They carry a sequence number that is
 never reused in a session, and they are recorded only while
-`set_quest_script_events` is on. Notices (`QuestNotice`) are for the engine's
+`set_quest_script_events` is on, which the script link does. Notices (`QuestNotice`) are for the engine's
 own display: they are always queued and the renderer drains them each frame.
 Neither queue drops anything, and either logs a warning when it grows long
 because nobody drains it.
 
 Script variables. Every operation that may evaluate conditions takes a
 `ScriptContext`, which lends the `ScriptVariables` trait to read the variables
-conditions ask about. It reads only and runs no script code. The engine passes
-`ScriptContext::without_scripts()`, which answers nothing.
+conditions ask about. It reads only and runs no script code. The new game and
+the calls of scripts pass the machine's variables.
 
 ## Rules to measure
 
