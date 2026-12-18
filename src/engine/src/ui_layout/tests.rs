@@ -56,11 +56,36 @@ fn fixture() -> UiLayout {
             "constants": {"Shared.A.RATE": 0.65, "Shared.A.NAME": "x", "Shared.A.ON": true},
             "literals": {"Shared.A.run#go()": {"values": [1, 2]}},
             "referenceLists": {"Shared.A.run#push(0)": ["firstMember", "secondMember"]},
+            "callSites": {"Shared.A.run": [{
+                "offset": 7, "callee": "Ext.call",
+                "args": [{"kind": "literal", "value": "SoundA"},
+                         {"kind": "parameter", "source": "$1",
+                          "choices": [{"kind": "callResult", "source": "pick()", "guards": [{"unknown": "in an exception handler"}]}]}],
+                "guards": [{"anyOf": [[{"op": "truthy", "left": {"kind": "parameter", "source": "$1"}, "whenTrue": true}],
+                                      [{"unknown": "a multi-way branch"}]]}],
+            }]},
+            "unresolvedCallSites": {"Shared.A.other": "defined in 2 ABC blocks"},
+            "frameScripts": {"Shared.A": {"1": "frame1", "5": "frame5"}},
+            "unresolvedFrameScripts": {"Shared.B": "addFrameScript is called conditionally"},
             "unresolved": {"Shared.A.COMPUTED": "computed from an expression",
                            "Bar/Twice": "2 instances are named 'Twice' at frame 1"},
         }),
     );
     layout_with_movie(MOVIE, &movie)
+}
+
+/// The installer exports `callSites`, `frameScripts` and their unresolved sections for tools that read the layout JSON; the
+/// engine does not read them and must keep loading a movie that carries them (the fixture carries all four).
+#[test]
+fn the_call_site_and_frame_script_sections_are_ignored() {
+    let layout = fixture();
+    assert_close(
+        layout
+            .lit_number(&LiteralKey::new(MOVIE, "Shared.A.run#go()", 2), 0)
+            .unwrap(),
+        1.0,
+    );
+    assert!(layout.get(&FlagKey::new(MOVIE, "Shared.A.ON")).unwrap());
 }
 
 #[test]
