@@ -3,8 +3,9 @@
 
 use super::{
     Actor, DT, FURNITURE, FURNITURE_ENTRY_SECONDS, FURNITURE_MIDPOINT, FURNITURE_POSE,
-    FURNITURE_SECONDS, GUN_READY, PIPBOY_UP, UNARMED_IDLE, WeaponDraws, actor_of, actor_with,
-    assert_arm, count, equip, furniture_clip, furniture_graph, standing,
+    FURNITURE_SECONDS, GUN, GUN_READY, PIPBOY, PIPBOY_UP, UNARMED, UNARMED_ENTRY_SECONDS,
+    UNARMED_IDLE, WEAPON_ENTRY_SECONDS, WeaponDraws, actor_of, actor_with, assert_arm, count,
+    equip, furniture_clip, furniture_graph, gun_graph, pipboy_graph, standing, unarmed_graph,
 };
 use crate::anim::actor::{ActorCommand, ActorEvent, FurniturePhase, TRANSITION_TIMEOUT_SECONDS};
 use crate::anim::behavior::AnnotationFilter;
@@ -116,6 +117,26 @@ fn leaving_shows_the_unarmed_graphs_own_pose_at_once_and_clears_the_phase() {
     assert_arm(&actor, UNARMED_IDLE);
 }
 
+/// Leaving cuts to the unarmed graph although that graph has an entry transition: sending its
+/// base-state event on the swap would fade the furniture pose out over that transition's blend, so
+/// from the first tick the pose is the unarmed graph's with nothing of the furniture pose mixed in.
+#[test]
+fn leaving_cuts_to_the_unarmed_graph_even_when_it_has_an_entry_transition() {
+    let behaviors = TestBehaviors::default()
+        .with(UNARMED, unarmed_graph(Some(UNARMED_ENTRY_SECONDS)))
+        .with(GUN, gun_graph(WeaponDraws::Gun, Some(WEAPON_ENTRY_SECONDS)))
+        .with(PIPBOY, pipboy_graph())
+        .with(FURNITURE, furniture_graph("singlePlay"));
+    let mut actor = actor_of(&ROLES, behaviors).unwrap();
+    actor.idle(0.5, &[enter()]);
+    actor.idle_until("the end", |actor| phase(actor) == FurniturePhase::Ended);
+
+    actor.idle(DT, &[ActorCommand::LeaveFurniture]);
+    for _ in 0..((UNARMED_ENTRY_SECONDS / DT) as usize + 4) {
+        assert_arm(&actor, UNARMED_IDLE);
+        actor.idle(DT, &[]);
+    }
+}
 #[test]
 fn leaving_before_the_end_gives_the_slot_back_as_well() {
     let mut actor = furniture_actor();
