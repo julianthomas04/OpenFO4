@@ -1476,6 +1476,8 @@ mod interior_spawn_real_install_tests;
 #[cfg(test)]
 mod npc_solid_tests;
 #[cfg(test)]
+mod platform_carry_tests;
+#[cfg(test)]
 mod spawn_real_install_tests;
 #[cfg(test)]
 pub(crate) mod test_world;

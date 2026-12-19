@@ -13,6 +13,7 @@ use crate::sim::collision::{
     CellColliderBatch, ColShape, ObjectColliderGroup, PartLocal, PartShape, Placement,
     TerrainColliderSpec, TerrainCollision,
 };
+use crate::sim::mirror::KinematicMirror;
 use crate::sim::{CellGrid, EntityId};
 
 /// The cell holding the ground quad and, in most tests, the objects.
@@ -173,6 +174,20 @@ pub struct BodyProbe {
     pub linvel: Vec3,
     pub sleeping: bool,
     pub dynamic: bool,
+}
+
+/// The pose of the one kinematic body that is not the player's mirror: the animated part a test
+/// placed and drove through `set_kinematic_poses`.
+pub fn animated_body_pose(context: &PhysicsContext) -> (Vec3, Quat) {
+    let mirror = context.player_mirror.as_ref().map(KinematicMirror::body);
+    let mut animated = context
+        .world
+        .bodies
+        .iter()
+        .filter(|(handle, body)| body.is_kinematic() && Some(*handle) != mirror);
+    let (_, body) = animated.next().expect("an animated kinematic body exists");
+    assert!(animated.next().is_none(), "exactly one animated body");
+    (body.translation(), *body.rotation())
 }
 
 /// The current state of the dynamic body of `entity`.
