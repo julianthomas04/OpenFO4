@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 use rusqlite::Connection;
 
 use crate::assets::db::conditions::{Condition, load_conditions};
-use crate::assets::db::music::SoundCategory;
+use crate::assets::db::music::{SoundCategory, load_sound_categories};
 use crate::assets::db::rows::{collect_rows, narrow, real32, required};
 
 /// `descriptor_type` of a standard descriptor, the only kind that carries the BNAM mix values and looping flags.
@@ -52,6 +52,29 @@ pub struct SoundOutputModel {
     pub output_type: u32,
     pub static_attenuation_db: f32,
     pub channels: Vec<OutputChannel>,
+    pub distance_attenuation: DistanceAttenuation,
+}
+
+/// What the model's ATTN record says about the loss of level with distance, in game units and
+/// percent of the amplitude.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AttenuationData {
+    pub fade_in_start: f32,
+    pub fade_in_end: f32,
+    pub fade_out_start: f32,
+    pub fade_out_end: f32,
+    pub fade_in_curve: [u8; 4],
+    pub fade_out_curve: [u8; 4],
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub enum DistanceAttenuation {
+    /// The database predates the extraction of the ATTN columns, so nothing is known.
+    #[default]
+    NotExtracted,
+    /// The model has no ATTN record.
+    Absent,
+    Data(AttenuationData),
 }
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct SoundCatalog {
@@ -84,7 +107,10 @@ impl SoundCatalog {
             catalog.descriptors.insert(key, descriptor);
         }
         let mut models = load_output_models(conn)?;
-        let mut categories = load_categories(conn)?;
+        let mut categories: HashMap<String, SoundCategory> = load_sound_categories(conn)?
+            .into_iter()
+            .map(|category| (category.form_key.clone(), category))
+            .collect();
         let mut pending_categories: Vec<String> = Vec::new();
         for descriptor in catalog.descriptors.values() {
             if let Some(model) = &descriptor.output_model
@@ -305,55 +331,125 @@ fn load_output_models(conn: &Connection) -> anyhow::Result<HashMap<String, Sound
             percent: narrow(percent, "percent", &name)?,
         });
     }
+    let extracted = attenuation_columns_present(conn)?;
+    let attenuation_columns = if extracted {
+        ATTENUATION_COLUMNS.join(", ")
+    } else {
+        ATTENUATION_COLUMNS
+            .iter()
+            .map(|column| format!("NULL AS {column}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
     collect_rows(
         conn,
-        "SELECT form_key, editor_id, output_type, static_attenuation_db FROM sound_output_models \
-         ORDER BY form_key",
+        &format!(
+            "SELECT form_key, editor_id, output_type, static_attenuation_db, {attenuation_columns} \
+             FROM sound_output_models ORDER BY form_key"
+        ),
         |row| {
+            let mut attenuation = [None::<f64>; ATTENUATION_COLUMNS.len()];
+            for (index, value) in attenuation.iter_mut().enumerate() {
+                *value = row.get::<_, Option<f64>>(4 + index)?;
+            }
             Ok((
                 row.get::<_, String>(0)?,
                 row.get::<_, Option<String>>(1)?,
                 row.get::<_, Option<i64>>(2)?,
                 row.get::<_, Option<f64>>(3)?,
+                attenuation,
             ))
         },
     )?
     .into_iter()
-    .map(|(form_key, editor_id, output_type, attenuation)| {
-        let name = format!("sound output model {form_key}");
-        let model = SoundOutputModel {
-            output_type: narrow(
-                required(output_type, "output_type", &name)?,
-                "output_type",
-                &name,
-            )?,
-            static_attenuation_db: real32(required(attenuation, "static_attenuation_db", &name)?),
-            channels: channels.remove(&form_key).unwrap_or_default(),
-            form_key: form_key.clone(),
-            editor_id,
-        };
-        Ok((form_key, model))
-    })
+    .map(
+        |(form_key, editor_id, output_type, static_attenuation, record)| {
+            let name = format!("sound output model {form_key}");
+            let model = SoundOutputModel {
+                output_type: narrow(
+                    required(output_type, "output_type", &name)?,
+                    "output_type",
+                    &name,
+                )?,
+                static_attenuation_db: real32(required(
+                    static_attenuation,
+                    "static_attenuation_db",
+                    &name,
+                )?),
+                channels: channels.remove(&form_key).unwrap_or_default(),
+                distance_attenuation: read_distance_attenuation(extracted, &record, &name)?,
+                form_key: form_key.clone(),
+                editor_id,
+            };
+            Ok((form_key, model))
+        },
+    )
     .collect()
 }
 
-fn load_categories(conn: &Connection) -> anyhow::Result<HashMap<String, SoundCategory>> {
-    Ok(collect_rows(
-        conn,
-        "SELECT form_key, editor_id, parent, static_attenuation FROM sound_categories \
-         ORDER BY form_key",
-        |row| {
-            Ok(SoundCategory {
-                form_key: row.get(0)?,
-                editor_id: row.get(1)?,
-                parent: row.get(2)?,
-                static_multiplier: row.get::<_, Option<f64>>(3)?.map(real32),
-            })
-        },
-    )?
-    .into_iter()
-    .map(|category| (category.form_key.clone(), category))
-    .collect())
+const ATTENUATION_COLUMNS: [&str; 12] = [
+    "fade_in_start",
+    "fade_in_end",
+    "fade_out_start",
+    "fade_out_end",
+    "fade_in_curve_1",
+    "fade_in_curve_2",
+    "fade_in_curve_3",
+    "fade_in_curve_4",
+    "fade_out_curve_1",
+    "fade_out_curve_2",
+    "fade_out_curve_3",
+    "fade_out_curve_4",
+];
+
+/// Whether the `ATTN` columns exist: a database from before their extraction has none of them,
+/// and a database with only some of them is broken.
+fn attenuation_columns_present(conn: &Connection) -> anyhow::Result<bool> {
+    let mut stmt = conn.prepare("SELECT name FROM pragma_table_info('sound_output_models')")?;
+    let existing = stmt
+        .query_map([], |row| row.get::<_, String>(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    let present = ATTENUATION_COLUMNS
+        .iter()
+        .filter(|column| existing.iter().any(|name| name == *column))
+        .count();
+    match present {
+        0 => Ok(false),
+        count if count == ATTENUATION_COLUMNS.len() => Ok(true),
+        _ => anyhow::bail!(
+            "sound_output_models has only some of the ATTN columns; run the installer again"
+        ),
+    }
+}
+
+fn read_distance_attenuation(
+    extracted: bool,
+    record: &[Option<f64>; ATTENUATION_COLUMNS.len()],
+    row: &str,
+) -> anyhow::Result<DistanceAttenuation> {
+    if !extracted {
+        return Ok(DistanceAttenuation::NotExtracted);
+    }
+    if record.iter().all(Option::is_none) {
+        return Ok(DistanceAttenuation::Absent);
+    }
+    let value = |index: usize| required(record[index], ATTENUATION_COLUMNS[index], row);
+    let curve = |first: usize| -> anyhow::Result<[u8; 4]> {
+        let mut curve = [0; 4];
+        for (offset, point) in curve.iter_mut().enumerate() {
+            let percent = value(first + offset)?;
+            *point = narrow(percent as i64, ATTENUATION_COLUMNS[first + offset], row)?;
+        }
+        Ok(curve)
+    };
+    Ok(DistanceAttenuation::Data(AttenuationData {
+        fade_in_start: real32(value(0)?),
+        fade_in_end: real32(value(1)?),
+        fade_out_start: real32(value(2)?),
+        fade_out_end: real32(value(3)?),
+        fade_in_curve: curve(4)?,
+        fade_out_curve: curve(8)?,
+    }))
 }
 
 #[cfg(test)]
@@ -578,5 +674,134 @@ mod tests {
         let error = load(&conn, &[GRANDCHILD]).unwrap_err();
 
         assert!(error.to_string().contains("parent cycle"), "{error}");
+    }
+
+    fn model_of(catalog: &SoundCatalog) -> &SoundOutputModel {
+        &catalog.output_models[MODEL]
+    }
+
+    fn set_model_column(conn: &Connection, column: &str, value: f64) {
+        conn.execute(
+            &format!("UPDATE sound_output_models SET {column} = ?1 WHERE form_key = ?2"),
+            rusqlite::params![Value::Real(value), MODEL],
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn a_model_without_an_attn_record_has_no_distance_attenuation() {
+        let catalog = load(&connection(), &[ROOT]).unwrap();
+
+        assert_eq!(
+            model_of(&catalog).distance_attenuation,
+            DistanceAttenuation::Absent
+        );
+    }
+
+    #[test]
+    fn the_attn_record_of_a_model_is_read_in_game_units_and_percent() {
+        let conn = connection();
+        for (column, value) in [
+            ("fade_in_start", 0.0),
+            ("fade_in_end", 0.0),
+            ("fade_out_start", 150.0),
+            ("fade_out_end", 4000.0),
+            ("fade_in_curve_1", 100.0),
+            ("fade_in_curve_2", 100.0),
+            ("fade_in_curve_3", 100.0),
+            ("fade_in_curve_4", 100.0),
+            ("fade_out_curve_1", 50.0),
+            ("fade_out_curve_2", 20.0),
+            ("fade_out_curve_3", 5.0),
+            ("fade_out_curve_4", 0.0),
+        ] {
+            set_model_column(&conn, column, value);
+        }
+
+        let catalog = load(&conn, &[ROOT]).unwrap();
+
+        assert_eq!(
+            model_of(&catalog).distance_attenuation,
+            DistanceAttenuation::Data(AttenuationData {
+                fade_in_start: 0.0,
+                fade_in_end: 0.0,
+                fade_out_start: 150.0,
+                fade_out_end: 4000.0,
+                fade_in_curve: [100; 4],
+                fade_out_curve: [50, 20, 5, 0],
+            })
+        );
+    }
+
+    #[test]
+    fn an_attn_record_with_a_missing_value_is_an_error_naming_the_model() {
+        let conn = connection();
+        set_model_column(&conn, "fade_out_end", 4000.0);
+
+        let message = format!("{:#}", load(&conn, &[ROOT]).unwrap_err());
+
+        assert!(message.contains(MODEL), "{message}");
+        assert!(message.contains("is NULL"), "{message}");
+    }
+
+    #[test]
+    fn a_database_without_the_attn_columns_leaves_the_attenuation_not_extracted() {
+        let conn = connection();
+        for column in ATTENUATION_COLUMNS {
+            conn.execute_batch(&format!(
+                "ALTER TABLE sound_output_models DROP COLUMN {column};"
+            ))
+            .unwrap();
+        }
+
+        let catalog = load(&conn, &[ROOT]).unwrap();
+
+        assert_eq!(
+            model_of(&catalog).distance_attenuation,
+            DistanceAttenuation::NotExtracted
+        );
+    }
+
+    #[test]
+    fn a_database_with_only_some_attn_columns_is_an_error() {
+        let conn = connection();
+        conn.execute_batch("ALTER TABLE sound_output_models DROP COLUMN fade_in_start;")
+            .unwrap();
+
+        let message = format!("{:#}", load(&conn, &[ROOT]).unwrap_err());
+
+        assert!(
+            message.contains("only some of the ATTN columns; run the installer again"),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn the_flags_of_a_category_are_read_from_their_decimal_text() {
+        let conn = connection();
+        conn.execute(
+            "UPDATE sound_categories SET flags = '24' WHERE form_key = ?1",
+            [CATEGORY],
+        )
+        .unwrap();
+
+        let catalog = load(&conn, &[ROOT]).unwrap();
+
+        assert_eq!(catalog.categories[CATEGORY].flags, 24);
+        assert_eq!(catalog.categories[CATEGORY_PARENT].flags, 0);
+    }
+
+    #[test]
+    fn category_flags_that_are_not_a_number_are_an_error_naming_the_category() {
+        let conn = connection();
+        conn.execute(
+            "UPDATE sound_categories SET flags = 'pause' WHERE form_key = ?1",
+            [CATEGORY],
+        )
+        .unwrap();
+
+        let message = format!("{:#}", load(&conn, &[ROOT]).unwrap_err());
+
+        assert!(message.contains(CATEGORY), "{message}");
     }
 }

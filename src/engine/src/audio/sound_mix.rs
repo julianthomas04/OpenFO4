@@ -331,7 +331,7 @@ fn category_chain_db(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::assets::db::sound_catalog::OutputChannel;
+    use crate::assets::db::sound_catalog::{DistanceAttenuation, OutputChannel};
     use crate::random::test_support::ScriptedRandom;
 
     const MIDDLE: f32 = 0.5;
@@ -372,6 +372,7 @@ mod tests {
             output_type: 1,
             static_attenuation_db: attenuation_db,
             channels,
+            distance_attenuation: DistanceAttenuation::Absent,
         }
     }
 
@@ -392,6 +393,7 @@ mod tests {
             editor_id: None,
             parent: parent.map(ToString::to_string),
             static_multiplier: multiplier,
+            flags: 0,
         }
     }
 

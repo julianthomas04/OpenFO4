@@ -98,6 +98,7 @@ fn category(
         editor_id: Some(editor_id.to_string()),
         parent: parent.map(str::to_string),
         static_multiplier: multiplier,
+        flags: 0,
     }
 }
 

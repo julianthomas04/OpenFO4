@@ -54,6 +54,14 @@ pub(super) fn flag(value: i64, column: &str, row: &str) -> anyhow::Result<bool> 
     }
 }
 
+/// The flags of a sound category, stored as decimal integer text; no flags when the column is NULL.
+pub(super) fn category_flags(text: Option<&str>, row: &str) -> anyhow::Result<u32> {
+    text.map_or(Ok(0), |text| {
+        text.parse()
+            .map_err(|_| anyhow::anyhow!("{row}: flags `{text}` is not an unsigned integer"))
+    })
+}
+
 #[expect(
     clippy::cast_possible_truncation,
     reason = "the database stores f32 values widened to REAL"

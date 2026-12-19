@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 use rusqlite::Connection;
 
 use crate::assets::db::conditions::{Condition, load_conditions, load_globals};
-use crate::assets::db::rows::{collect_rows, flag, narrow, real32, required};
+use crate::assets::db::rows::{category_flags, collect_rows, flag, narrow, real32, required};
 use crate::assets::db::schema::require_music_tables;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -86,6 +86,9 @@ pub struct SoundCategory {
     pub parent: Option<String>,
     /// The static volume multiplier, 0..1; `None` when the record has none.
     pub static_multiplier: Option<f32>,
+    /// The category flags (FNAM): 0x08 pauses the sounds of the category while a menu is open,
+    /// at once, 0x10 pauses them with a fade.
+    pub flags: u32,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -437,20 +440,32 @@ fn load_region_areas(conn: &Connection) -> anyhow::Result<Vec<RegionArea>> {
         .collect()
 }
 
-fn load_sound_categories(conn: &Connection) -> anyhow::Result<Vec<SoundCategory>> {
+pub(super) fn load_sound_categories(conn: &Connection) -> anyhow::Result<Vec<SoundCategory>> {
     collect_rows(
         conn,
-        "SELECT form_key, editor_id, parent, static_attenuation FROM sound_categories \
+        "SELECT form_key, editor_id, parent, static_attenuation, flags FROM sound_categories \
          ORDER BY form_key",
         |row| {
-            Ok(SoundCategory {
-                form_key: row.get(0)?,
-                editor_id: row.get(1)?,
-                parent: row.get(2)?,
-                static_multiplier: row.get::<_, Option<f64>>(3)?.map(real32),
-            })
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, Option<String>>(1)?,
+                row.get::<_, Option<String>>(2)?,
+                row.get::<_, Option<f64>>(3)?,
+                row.get::<_, Option<String>>(4)?,
+            ))
         },
-    )
+    )?
+    .into_iter()
+    .map(|(form_key, editor_id, parent, multiplier, flags)| {
+        Ok(SoundCategory {
+            flags: category_flags(flags.as_deref(), &format!("sound category {form_key}"))?,
+            form_key,
+            editor_id,
+            parent,
+            static_multiplier: multiplier.map(real32),
+        })
+    })
+    .collect()
 }
 
 const COORDINATE_BYTES: usize = 4;
@@ -810,6 +825,34 @@ mod tests {
         assert_eq!(categories[0].static_multiplier, Some(0.5));
         assert_eq!(categories[1].parent.as_deref(), Some("A:Fallout4.esm"));
         assert_eq!(categories[1].static_multiplier, None);
+    }
+
+    #[test]
+    fn loads_the_flags_of_a_sound_category_from_their_decimal_text() {
+        let conn = connection();
+        for (key, flags) in [
+            ("A:Fallout4.esm", Value::Null),
+            ("B:Fallout4.esm", text("24")),
+        ] {
+            insert(
+                &conn,
+                "sound_categories",
+                &[
+                    ("form_key", text(key)),
+                    ("editor_id", text(key)),
+                    ("static_attenuation", real(0.25)),
+                    ("flags", flags),
+                ],
+            );
+        }
+
+        let categories = MusicCatalog::from_connection(&conn)
+            .unwrap()
+            .sound_categories;
+
+        assert_eq!(categories[0].flags, 0);
+        assert_eq!(categories[1].flags, 24);
+        assert_eq!(categories[1].static_multiplier, Some(0.25));
     }
 
     #[test]
