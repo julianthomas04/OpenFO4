@@ -7,7 +7,7 @@
 use std::collections::HashSet;
 use std::path::Path;
 
-use super::file_probe::{ProbeError, probe_sounds, require_directory};
+use super::file_probe::{ProbeError, SoundFiles, probe_sounds, require_directory};
 use super::sound_mix::SourcePlacement;
 use super::sound_resolve::{LayerPlay, SoundError, reachable_sounds, resolve_one_shot_placed};
 use crate::assets::db::sound_catalog::SoundCatalog;
@@ -31,7 +31,7 @@ pub enum OneShotSoundError {
 pub struct OneShotSounds {
     sounds: SoundCatalog,
     rng: SplitMix64,
-    missing_files: HashSet<String>,
+    files: SoundFiles,
     /// Roots [`Self::each`] left out because they could not be used; they play nothing.
     left_out: HashSet<String>,
 }
@@ -54,15 +54,15 @@ impl OneShotSounds {
         seed: u64,
     ) -> Result<Self, OneShotSoundError> {
         let reachable = reachable_sounds(&sounds, roots.iter().copied())?;
-        let missing_files = probe_sounds(label, &reachable, audio_dir)?;
+        let files = probe_sounds(label, &reachable, audio_dir)?;
         let mut rng = SplitMix64::new(seed);
         for root in roots {
-            resolve_one_shot_placed(&sounds, root, &missing_files, PLACEMENT, &mut rng)?;
+            resolve_one_shot_placed(&sounds, root, &files, PLACEMENT, &mut rng)?;
         }
         Ok(Self {
             sounds,
             rng,
-            missing_files,
+            files,
             left_out: HashSet::new(),
         })
     }
@@ -78,11 +78,11 @@ impl OneShotSounds {
     ) -> Result<Self, ProbeError> {
         require_directory(audio_dir)?;
         let mut rng = SplitMix64::new(seed);
-        let mut missing_files = HashSet::new();
+        let mut files = SoundFiles::default();
         let mut left_out = HashSet::new();
         for LabelledRoot { root, label } in roots {
             match ready_root(&sounds, root, label, audio_dir, &mut rng) {
-                Ok(missing) => missing_files.extend(missing),
+                Ok(probed) => files.extend(probed),
                 Err(error) => {
                     tracing::warn!("{label} {root} is left out and silent: {error}");
                     left_out.insert((*root).to_owned());
@@ -92,7 +92,7 @@ impl OneShotSounds {
         Ok(Self {
             sounds,
             rng,
-            missing_files,
+            files,
             left_out,
         })
     }
@@ -103,26 +103,20 @@ impl OneShotSounds {
         if self.left_out.contains(key) {
             return Ok(None);
         }
-        resolve_one_shot_placed(
-            &self.sounds,
-            key,
-            &self.missing_files,
-            PLACEMENT,
-            &mut self.rng,
-        )
+        resolve_one_shot_placed(&self.sounds, key, &self.files, PLACEMENT, &mut self.rng)
     }
 }
 
-/// Probes the files `root` can reach and rehearses it once; the files found absent come back.
+/// Probes the files `root` can reach and rehearses it once; what the probe learned comes back.
 fn ready_root(
     sounds: &SoundCatalog,
     root: &str,
     label: &str,
     audio_dir: &Path,
     rng: &mut SplitMix64,
-) -> Result<HashSet<String>, OneShotSoundError> {
+) -> Result<SoundFiles, OneShotSoundError> {
     let reachable = reachable_sounds(sounds, [root])?;
-    let missing = probe_sounds(label, &reachable, audio_dir)?;
-    resolve_one_shot_placed(sounds, root, &missing, PLACEMENT, rng)?;
-    Ok(missing)
+    let files = probe_sounds(label, &reachable, audio_dir)?;
+    resolve_one_shot_placed(sounds, root, &files, PLACEMENT, rng)?;
+    Ok(files)
 }

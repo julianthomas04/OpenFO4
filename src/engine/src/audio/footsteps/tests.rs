@@ -51,7 +51,7 @@ fn resolved(
         &world(),
         event,
         material,
-        &HashSet::new(),
+        &SoundFiles::default(),
         &mut SplitMix64::new(SEED),
     )
 }
@@ -279,7 +279,7 @@ mod compound_layers {
             situation,
             run_right(),
             Some(DIRT),
-            &HashSet::new(),
+            &SoundFiles::default(),
             &mut SplitMix64::new(SEED),
         )
         .unwrap()
@@ -417,7 +417,7 @@ mod layer_values {
                     &world(),
                     run_right(),
                     Some(STONE),
-                    &HashSet::new(),
+                    &SoundFiles::default(),
                     &mut rng,
                 )
                 .unwrap()

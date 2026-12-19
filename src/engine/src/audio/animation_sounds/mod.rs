@@ -16,7 +16,7 @@ mod tests;
 use std::collections::HashSet;
 use std::path::PathBuf;
 
-use super::file_probe::{ProbeError, probe_sounds};
+use super::file_probe::{ProbeError, SoundFiles, probe_sounds};
 use super::sound_mix::SourcePlacement;
 pub use super::sound_resolve::LayerPlay;
 use super::sound_resolve::{LayersError, reachable_sounds, resolve_layers_placed};
@@ -46,7 +46,7 @@ pub struct AnimationSounds {
     context: FreshWorldContext,
     audio_dir: PathBuf,
     rng: SplitMix64,
-    missing_files: HashSet<String>,
+    files: SoundFiles,
     /// Descriptors whose files were probed.
     probed: HashSet<String>,
     /// Names that failed and were warned about.
@@ -61,7 +61,7 @@ impl AnimationSounds {
             context: FreshWorldContext::new(0.0, []),
             audio_dir,
             rng: SplitMix64::new(seed),
-            missing_files: HashSet::new(),
+            files: SoundFiles::default(),
             probed: HashSet::new(),
             silenced: HashSet::new(),
         }
@@ -107,7 +107,7 @@ impl AnimationSounds {
         if !self.probed.contains(key) {
             let sounds = reachable_sounds(&self.catalog.sounds, [key.as_str()])
                 .map_err(LayersError::from)?;
-            self.missing_files
+            self.files
                 .extend(probe_sounds("animation sound", &sounds, &self.audio_dir)?);
             self.probed.insert(key.clone());
         }
@@ -115,7 +115,7 @@ impl AnimationSounds {
             &self.catalog.sounds,
             &self.context,
             key,
-            &self.missing_files,
+            &self.files,
             PLACEMENT,
             &mut self.rng,
         )?)

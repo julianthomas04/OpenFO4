@@ -33,7 +33,7 @@ use levels::{LoopLevel, loop_levels};
 use thunder::{DueThunder, ThunderQueue};
 
 use super::decibels::amplitude_to_db;
-use super::file_probe::probe_sounds;
+use super::file_probe::{SoundFiles, probe_sounds};
 use super::loop_plan::LoopTarget;
 use super::sound_resolve::{
     LayerPlay, lookup_descriptor, reachable_sounds, resolve_layers, resolve_loop,
@@ -65,7 +65,7 @@ pub struct WeatherAudio {
     table: WeatherSoundTable,
     context: FreshWorldContext,
     rng: SplitMix64,
-    missing_files: HashSet<String>,
+    files: SoundFiles,
     /// What each looping descriptor plays, decided on first use so that a loop keeps its file;
     /// `None` when every file of the descriptor is missing.
     loops: HashMap<String, Option<LayerPlay>>,
@@ -85,13 +85,13 @@ impl WeatherAudio {
         seed: u64,
     ) -> Result<Self, WeatherAudioError> {
         let reachable = reachable_sounds(&sounds, table.descriptors())?;
-        let missing_files = probe_sounds("weather sound", &reachable, audio_dir)?;
+        let files = probe_sounds("weather sound", &reachable, audio_dir)?;
         let mut audio = Self {
             sounds,
             table,
             context: outdoor_context(),
             rng: SplitMix64::new(seed),
-            missing_files,
+            files,
             loops: HashMap::new(),
             thunder: ThunderQueue::default(),
         };
@@ -101,7 +101,7 @@ impl WeatherAudio {
 
     /// The file keys known to be absent from the install.
     pub fn missing_files(&self) -> &HashSet<String> {
-        &self.missing_files
+        self.files.missing()
     }
 
     /// What plays at `now`, the time the frames have added up to, for the weather `input` describes
@@ -166,7 +166,7 @@ impl WeatherAudio {
     /// What `descriptor` loops with whatever its conditions; the first call decides the file.
     fn resolved_loop(&mut self, descriptor: &str) -> Result<Option<LayerPlay>, WeatherAudioError> {
         if !self.loops.contains_key(descriptor) {
-            let play = resolve_loop(&self.sounds, descriptor, &self.missing_files, &mut self.rng)?;
+            let play = resolve_loop(&self.sounds, descriptor, &self.files, &mut self.rng)?;
             self.loops.insert(descriptor.to_string(), play);
         }
         Ok(self.loops.get(descriptor).cloned().flatten())
@@ -208,7 +208,7 @@ impl WeatherAudio {
                 &self.sounds,
                 &self.context,
                 descriptor,
-                &self.missing_files,
+                &self.files,
                 &mut self.rng,
             )?);
         }
@@ -240,7 +240,7 @@ impl WeatherAudio {
                 &self.sounds,
                 &self.context,
                 descriptor,
-                &self.missing_files,
+                &self.files,
                 &mut self.rng,
             )?;
         }

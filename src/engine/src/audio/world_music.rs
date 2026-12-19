@@ -13,7 +13,7 @@ use kira::Decibels;
 use kira::sound::FromFileError;
 
 use super::decibels::amplitude_to_db;
-use super::file_probe::{ProbeError, probe_files};
+use super::file_probe::{FlacHeaderError, ProbeError, probe_files};
 use super::music_output::open_stream;
 use super::music_stack::pick;
 use super::place::{Candidate, PlaceError, PlaceIndex, PlaceSnapshot};
@@ -58,6 +58,14 @@ pub enum WorldMusicError {
         path: PathBuf,
         source: FromFileError,
     },
+    #[error(
+        "music {path} has no usable FLAC header; the installer converts it \
+         from the game, so run the installer again: {source}"
+    )]
+    MusicHeader {
+        path: PathBuf,
+        source: FlacHeaderError,
+    },
     #[error("the sound category {MUSIC_CATEGORY_EDITOR_ID} does not exist")]
     MusicCategoryMissing,
     #[error("the sound category {0} has no volume multiplier")]
@@ -74,6 +82,7 @@ impl From<ProbeError> for WorldMusicError {
             ProbeError::DirectoryMissing(path) => Self::AudioDirectoryMissing(path),
             ProbeError::Check { path, source } => Self::FileCheck { path, source },
             ProbeError::Open { path, source, .. } => Self::MusicFile { path, source },
+            ProbeError::Header { path, source, .. } => Self::MusicHeader { path, source },
         }
     }
 }

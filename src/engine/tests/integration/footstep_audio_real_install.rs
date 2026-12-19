@@ -6,13 +6,13 @@
 
 use crate::common;
 
-use std::collections::HashSet;
 use std::path::PathBuf;
 
 use openfo4::assets::db::DbClient;
 use openfo4::assets::db::footsteps::FootstepCatalog;
 use openfo4::assets::layout::audio_dir;
 use openfo4::audio::footsteps::{Footsteps, Resolution, resolve};
+use openfo4::audio::sound_resolve::SoundFiles;
 use openfo4::conditions::FreshWorldContext;
 use openfo4::footsteps::{FootTag, FootstepEvent, Gait, SurfaceMaterial};
 use openfo4::random::SplitMix64;
@@ -98,7 +98,7 @@ fn dirt_and_stone_resolve_to_existing_files_for_every_gait() {
                 &context,
                 event,
                 Some(material),
-                &HashSet::new(),
+                &SoundFiles::default(),
                 &mut rng,
             )
             .unwrap_or_else(|error| panic!("{name} {gait:?} {tag:?}: {error}"));

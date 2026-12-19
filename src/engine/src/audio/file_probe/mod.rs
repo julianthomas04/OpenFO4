@@ -1,11 +1,17 @@
 //! Startup check of the converted sound files a feature can play: absent files are skipped and
 //! logged once, every other problem is an error.
 
-use std::collections::{BTreeSet, HashSet};
+mod flac_header;
+mod sound_files;
+
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use kira::sound::FromFileError;
+
+pub use flac_header::FlacHeaderError;
+pub use sound_files::{SoundFileInfo, SoundFiles};
 
 use super::music_output::open_stream;
 use super::sound_resolve::ReachableSound;
@@ -27,6 +33,15 @@ pub enum ProbeError {
         label: String,
         path: PathBuf,
         source: FromFileError,
+    },
+    #[error(
+        "{label} {path} has no usable FLAC header; the installer converts it from the game, \
+         so run the installer again: {source}"
+    )]
+    Header {
+        label: String,
+        path: PathBuf,
+        source: FlacHeaderError,
     },
 }
 
@@ -62,19 +77,32 @@ pub(super) fn probe_files<'a>(
     Ok(missing)
 }
 
-/// `probe_files` for the files of `sounds`, each opened as playback opens it. A sound left with no
-/// file is logged once as `<label> <descriptor> has no file left; it is silent`.
+/// `probe_files` for the files of `sounds`, each opened as playback opens it, and the header of
+/// every present file read. A sound left with no file is logged once as
+/// `<label> <descriptor> has no file left; it is silent`. A present file without a usable FLAC
+/// header is an error.
 pub(super) fn probe_sounds(
     label: &str,
     sounds: &[ReachableSound],
     audio_dir: &Path,
-) -> Result<HashSet<String>, ProbeError> {
-    let file_keys = sounds
+) -> Result<SoundFiles, ProbeError> {
+    let file_keys: BTreeSet<&str> = sounds
         .iter()
-        .flat_map(|sound| sound.file_keys.iter().map(String::as_str));
-    let missing = probe_files(label, file_keys, audio_dir, |path| {
+        .flat_map(|sound| sound.file_keys.iter().map(String::as_str))
+        .collect();
+    let missing = probe_files(label, file_keys.iter().copied(), audio_dir, |path| {
         open_stream(path, false).map(|_| ())
     })?;
+    let mut present = HashMap::new();
+    for file_key in file_keys.iter().filter(|key| !missing.contains(**key)) {
+        let path = audio_dir.join(file_key);
+        let info = flac_header::read_stream_info(&path).map_err(|source| ProbeError::Header {
+            label: label.to_string(),
+            path,
+            source,
+        })?;
+        present.insert((*file_key).to_string(), info);
+    }
     for sound in sounds
         .iter()
         .filter(|sound| sound.file_keys.iter().all(|key| missing.contains(key)))
@@ -84,7 +112,7 @@ pub(super) fn probe_sounds(
             sound.descriptor
         );
     }
-    Ok(missing)
+    Ok(SoundFiles::new(missing, present))
 }
 
 pub(super) fn require_directory(audio_dir: &Path) -> Result<(), ProbeError> {
@@ -141,9 +169,9 @@ mod tests {
         let _guard = log.capture("openfo4=warn");
         let sounds = [sound("a", &[PRESENT, ABSENT]), sound("b", &[ABSENT])];
 
-        let missing = probe_sounds("test sound", &sounds, &audio_dir(&root)).unwrap();
+        let files = probe_sounds("test sound", &sounds, &audio_dir(&root)).unwrap();
 
-        assert_eq!(missing, HashSet::from([ABSENT.to_string()]));
+        assert_eq!(files.missing(), &HashSet::from([ABSENT.to_string()]));
         let logged = log.drain();
         let missing_lines = logged.lines().filter(|line| line.contains("is missing"));
         assert_eq!(missing_lines.count(), 1, "{logged}");
@@ -195,10 +223,28 @@ mod tests {
             &undecodable_flac(SAMPLE_RATE, HALF_SECOND_SAMPLES),
         );
 
-        let missing =
+        let files =
             probe_sounds("test sound", &[sound("a", &[PRESENT])], &audio_dir(&root)).unwrap();
 
-        assert_eq!(missing, HashSet::new());
+        assert_eq!(files.missing(), &HashSet::new());
+    }
+
+    #[test]
+    fn a_present_file_is_probed_for_its_channels_sample_rate_and_length() {
+        let root = install();
+
+        let files =
+            probe_sounds("test sound", &[sound("a", &[PRESENT])], &audio_dir(&root)).unwrap();
+
+        assert_eq!(
+            files.info(PRESENT),
+            Some(&SoundFileInfo {
+                channels: 1,
+                sample_rate: SAMPLE_RATE,
+                frames: u64::from(HALF_SECOND_SAMPLES),
+            })
+        );
+        assert_eq!(files.info(ABSENT), None);
     }
 
     #[test]
