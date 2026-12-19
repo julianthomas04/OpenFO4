@@ -5,7 +5,7 @@
 //! One resolver serves every caller that names descriptors freely (animations, scripts), so the
 //! catalog is held once and a file is probed once.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::path::PathBuf;
 
 use super::file_probe::{SoundFiles, SoundProbeError, probe_sounds};
@@ -119,6 +119,19 @@ impl LazySoundResolver {
             placement,
             &mut self.rng,
         )?)
+    }
+
+    /// The files of the descriptor with the editor id `name`, and of the descriptors it reaches,
+    /// that the probe found missing from the install, in file key order.
+    pub fn missing_files_of_name(&mut self, name: &str) -> Result<Vec<String>, SoundResolveError> {
+        let key = self.form_key_of(name)?.to_owned();
+        self.probe(&key)?;
+        let missing: BTreeSet<String> = reachable_sounds(&self.catalog.sounds, [key.as_str()])?
+            .into_iter()
+            .flat_map(|sound| sound.file_keys)
+            .filter(|file_key| self.files.is_missing(file_key))
+            .collect();
+        Ok(missing.into_iter().collect())
     }
 
     fn probe(&mut self, key: &str) -> Result<(), SoundResolveError> {

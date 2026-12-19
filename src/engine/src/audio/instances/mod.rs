@@ -70,12 +70,33 @@ pub enum InstanceError {
     NoListener,
     #[error(transparent)]
     Resolve(#[from] SoundResolveError),
-    #[error("no file of the sound is in the install")]
-    NoFile,
+    #[error("no layer of the sound applies: its conditions did not hold")]
+    NoLayers,
+    #[error("files of the sound are missing from the install: {}", .0.join(", "))]
+    MissingFiles(Vec<String>),
     #[error(transparent)]
     Loop(#[from] LoopError),
     #[error(transparent)]
     Play(#[from] AudioError),
+}
+
+/// Logs a failure once per script and descriptor; both are matched ignoring case, as editor ids
+/// are.
+#[derive(Default)]
+struct FailureLog {
+    reported: HashSet<(String, String)>,
+}
+
+impl FailureLog {
+    fn report(&mut self, script: &str, descriptor: &str, error: &InstanceError) {
+        let key = (script.to_ascii_lowercase(), descriptor.to_ascii_lowercase());
+        if self.reported.insert(key) {
+            tracing::error!(
+                target: LOG_TARGET,
+                "script {script} cannot play the sound {descriptor}: {error}"
+            );
+        }
+    }
 }
 
 struct RunningLayer {
@@ -133,8 +154,7 @@ impl Instance {
 pub struct SoundInstances {
     running: HashMap<u64, Instance>,
     loops: Option<SoundFileLoops>,
-    /// The (script, descriptor) pairs whose failure was logged.
-    reported: HashSet<(String, String)>,
+    failures: FailureLog,
     /// Where the listener was in the latest frame, in game units.
     listener: Option<Vec3>,
     menu_open: bool,
@@ -176,7 +196,8 @@ impl SoundInstances {
     /// layer it resolves to, as one instance. With a `source` (game units) it stands in the world
     /// and fades with the distance to the listener, otherwise it sounds at the listener. A sound
     /// that cannot start is logged as an error once per script and descriptor, and returns
-    /// `NO_INSTANCE`.
+    /// `NO_INSTANCE`; a sound of which only some files are missing plays without them and logs
+    /// the same error naming them.
     pub fn play(
         &mut self,
         sfx: &mut SfxOutput,
@@ -185,10 +206,10 @@ impl SoundInstances {
         descriptor: &str,
         source: Option<Vec3>,
     ) -> u64 {
-        match self.try_play(sfx, resolver, descriptor, source) {
+        match self.try_play(sfx, resolver, script, descriptor, source) {
             Ok(id) => id,
             Err(error) => {
-                self.report_failure(script, descriptor, &error);
+                self.failures.report(script, descriptor, &error);
                 NO_INSTANCE
             }
         }
@@ -198,6 +219,7 @@ impl SoundInstances {
         &mut self,
         sfx: &mut SfxOutput,
         resolver: Option<&mut LazySoundResolver>,
+        script: &str,
         descriptor: &str,
         source: Option<Vec3>,
     ) -> Result<u64, InstanceError> {
@@ -212,8 +234,17 @@ impl SoundInstances {
             UNPOSITIONED
         };
         let layers = resolver.instance_layers_of_name(descriptor, placement)?;
+        let missing = resolver.missing_files_of_name(descriptor)?;
         if layers.is_empty() {
-            return Err(InstanceError::NoFile);
+            return Err(if missing.is_empty() {
+                InstanceError::NoLayers
+            } else {
+                InstanceError::MissingFiles(missing)
+            });
+        }
+        if !missing.is_empty() {
+            self.failures
+                .report(script, descriptor, &InstanceError::MissingFiles(missing));
         }
         let levels = Levels {
             volume: 1.0,
@@ -240,19 +271,6 @@ impl SoundInstances {
         );
         Ok(id)
     }
-
-    fn report_failure(&mut self, script: &str, descriptor: &str, error: &InstanceError) {
-        if self
-            .reported
-            .insert((script.to_owned(), descriptor.to_owned()))
-        {
-            tracing::error!(
-                target: LOG_TARGET,
-                "script {script} cannot play the sound {descriptor}: {error}"
-            );
-        }
-    }
-
     /// Cuts every instance at once and forgets them: the world they sounded in is gone.
     pub fn stop_all(&mut self, sfx: &SfxOutput) {
         for (_, mut instance) in self.running.drain() {

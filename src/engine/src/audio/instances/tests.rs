@@ -7,13 +7,16 @@ use super::*;
 use crate::assets::db::animation_sounds::AnimationSoundCatalog;
 use crate::assets::db::sound_catalog::{AttenuationData, DistanceAttenuation};
 use crate::assets::db::sound_file_loops::SoundFileLoop;
+use crate::audio::clock::AudioClock;
+use crate::audio::events::EventKind;
 use crate::audio::menu_pause::MENU_PAUSE_FADE;
 use crate::audio::test_support::footsteps::{
-    SPRINT_FILE, STONE_FILE, all_files, catalog as sound_tables, compound, standard,
+    SPRINT_FILE, STONE_FILE, all_files, catalog as sound_tables, compound, first_person, standard,
 };
 use crate::audio::test_support::{
-    HALF_SECOND_SAMPLES, MockAudio, PeakReader, SAMPLE_RATE, SEED, SharedBuffer, flac_of_samples,
-    mock_manager_settings, render, render_buffer, sine_flac, undecodable_flac, write_audio_file,
+    HALF_SECOND_SAMPLES, MockAudio, PeakReader, RecordedEvents, SAMPLE_RATE, SEED, SharedBuffer,
+    flac_of_samples, memory_sink, mock_manager_settings, render, render_buffer, sine_flac,
+    undecodable_flac, write_audio_file,
 };
 use crate::audio::{AudioFrame, AudioSystem, LazySoundResolver, MenuMusicSettings};
 use crate::game_flow::Phase;
@@ -28,6 +31,7 @@ struct Rig {
     root: tempfile::TempDir,
     audio: MockAudio,
     peak: PeakReader,
+    events: RecordedEvents,
 }
 
 impl Rig {
@@ -44,7 +48,9 @@ impl Rig {
                 &sine_flac(SAMPLE_RATE, HALF_SECOND_SAMPLES),
             );
         }
-        let (manager_settings, peak) = mock_manager_settings(SAMPLE_RATE);
+        let (mut manager_settings, peak) = mock_manager_settings(SAMPLE_RATE);
+        let (clock_effect, clock) = AudioClock::new();
+        manager_settings.main_track_builder.add_effect(clock_effect);
         let mut audio = AudioSystem::new(
             manager_settings,
             root.path(),
@@ -64,7 +70,14 @@ impl Rig {
         if let Some(loops) = loops {
             audio.set_sound_loops(loops);
         }
-        let mut rig = Self { root, audio, peak };
+        let (sink, events) = memory_sink();
+        audio.set_event_sink(Box::new(sink), clock);
+        let mut rig = Self {
+            root,
+            audio,
+            peak,
+            events,
+        };
         rig.sync();
         rig
     }
@@ -1006,5 +1019,136 @@ mod tracks_and_worlds {
 
         assert_ne!(rig.play(), NO_INSTANCE);
         assert!(rig.peak_over(SHORT) > 0.0);
+    }
+}
+
+mod failures {
+    use super::*;
+
+    const NEVER: &str = "Never";
+
+    fn error_log_of(rig: &mut Rig, plays: &[(&str, &str)]) -> (Vec<u64>, String) {
+        let log = SharedBuffer::default();
+        let _guard = log.capture("openfo4::audio::instances=error");
+        let ids = plays
+            .iter()
+            .map(|(script, name)| rig.audio.play_script_sound(script, name, None))
+            .collect();
+        (ids, log.drain())
+    }
+
+    fn rig_with_a_sound_no_condition_lets_play() -> Rig {
+        let mut catalog = catalog(true);
+        catalog.sounds.descriptors.insert(
+            "never".into(),
+            standard("never", &[STONE_FILE], first_person(0.0)),
+        );
+        catalog
+            .by_editor_id
+            .insert(NEVER.to_ascii_lowercase(), "never".to_owned());
+        Rig::from_catalog(catalog, Some(SoundFileLoops::default()))
+    }
+
+    #[test]
+    fn a_sound_whose_conditions_all_fail_says_so_and_not_that_a_file_is_missing() {
+        let mut rig = rig_with_a_sound_no_condition_lets_play();
+
+        let (ids, logged) = error_log_of(&mut rig, &[(SCRIPT, NEVER)]);
+
+        assert_eq!(ids, [NO_INSTANCE]);
+        assert!(logged.contains("conditions"), "{logged}");
+        assert!(!logged.contains("missing"), "{logged}");
+    }
+
+    #[test]
+    fn a_sound_whose_files_are_all_missing_names_them() {
+        let mut rig = Rig::looping();
+        std::fs::remove_file(rig.root.path().join("audio").join(STONE_FILE)).unwrap();
+
+        let (ids, logged) = error_log_of(&mut rig, &[(SCRIPT, SOUND)]);
+
+        assert_eq!(ids, [NO_INSTANCE]);
+        assert!(logged.contains("missing"), "{logged}");
+        assert!(logged.contains(STONE_FILE), "{logged}");
+    }
+
+    #[test]
+    fn a_compound_with_a_missing_file_plays_the_rest_and_logs_the_missing_file_once() {
+        let mut rig = two_layer_rig(true);
+        std::fs::remove_file(rig.root.path().join("audio").join(SPRINT_FILE)).unwrap();
+
+        let (ids, logged) = error_log_of(&mut rig, &[(SCRIPT, BOTH), (SCRIPT, BOTH)]);
+
+        assert!(ids.iter().all(|id| *id != NO_INSTANCE), "{ids:?}");
+        assert_eq!(logged.lines().count(), 1, "{logged}");
+        assert!(logged.contains(SPRINT_FILE), "{logged}");
+        assert!(rig.peak_over(SHORT) > 0.0);
+    }
+
+    #[test]
+    fn a_failure_is_logged_once_whatever_the_case_of_the_script_and_the_descriptor() {
+        let mut rig = Rig::looping();
+
+        let (_, logged) = error_log_of(
+            &mut rig,
+            &[
+                ("QuestScript", "NoSuchSound"),
+                ("questscript", "NOSUCHSOUND"),
+                ("QUESTSCRIPT", "nosuchsound"),
+            ],
+        );
+
+        assert_eq!(logged.lines().count(), 1, "{logged}");
+    }
+
+    #[test]
+    fn a_loop_that_repeats_a_finite_number_of_times_fails_naming_the_file() {
+        let loops = SoundFileLoops::new([(
+            STONE_FILE.to_owned(),
+            SoundFileLoop {
+                loop_start: 100,
+                loop_end: 200,
+                play_count: 3,
+                sample_rate: SAMPLE_RATE,
+            },
+        )]);
+        let mut rig = Rig::new(true, Some(loops));
+
+        let (ids, logged) = error_log_of(&mut rig, &[(SCRIPT, SOUND)]);
+
+        assert_eq!(ids, [NO_INSTANCE]);
+        assert!(logged.contains(STONE_FILE), "{logged}");
+        assert!(logged.contains("3 times"), "{logged}");
+    }
+
+    fn stops_recorded(rig: &Rig) -> usize {
+        rig.events
+            .kinds()
+            .into_iter()
+            .filter(|kind| *kind == EventKind::Stop)
+            .count()
+    }
+
+    #[test]
+    fn stopping_records_a_stop_for_each_layer_still_playing_and_none_for_one_that_ended() {
+        let mut rig = two_layer_rig(false);
+        write_audio_file(rig.root.path(), SPRINT_FILE, &sine_flac(SAMPLE_RATE, 800));
+        let id = rig.play_named(BOTH);
+        render(&mut rig.audio, SAMPLE_RATE, FILE_LENGTH / 2);
+
+        rig.audio.stop_script_sound(id);
+
+        assert_eq!(stops_recorded(&rig), 1);
+    }
+
+    #[test]
+    fn stopping_an_instance_whose_layers_all_ended_records_no_stop() {
+        let mut rig = Rig::one_shot();
+        let id = rig.play();
+        render(&mut rig.audio, SAMPLE_RATE, FILE_LENGTH * 2);
+
+        rig.audio.stop_script_sound(id);
+
+        assert_eq!(stops_recorded(&rig), 0);
     }
 }

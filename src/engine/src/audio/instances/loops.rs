@@ -26,6 +26,10 @@ pub enum LoopError {
         loop_end: u64,
         frames: u64,
     },
+    #[error(
+        "the loop of {file_key} repeats {play_count} times; only loops that repeat endlessly play"
+    )]
+    FiniteCount { file_key: String, play_count: u32 },
     #[error("the file {file_key} was not probed, so its loop cannot be placed")]
     Unprobed { file_key: String },
 }
@@ -59,6 +63,12 @@ pub fn loop_region(
             file_key: file_key.to_owned(),
             loop_end: row.loop_end,
             frames: info.frames,
+        });
+    }
+    if row.play_count != 0 {
+        return Err(LoopError::FiniteCount {
+            file_key: file_key.to_owned(),
+            play_count: row.play_count,
         });
     }
     Ok(Region::from(
@@ -155,6 +165,26 @@ mod tests {
             loop_region(FILE, Some(&info(8_000, 4_000)), &loops_of(1, 4_000, 8_000)).unwrap_err();
 
         assert!(matches!(error, LoopError::EndsBeyondFile { .. }), "{error}");
+    }
+
+    #[test]
+    fn a_loop_that_repeats_a_finite_number_of_times_is_an_error_naming_the_file() {
+        let mut loops_table = loops_of(1_000, 3_000, 8_000);
+        let row = *loops_table.get(FILE).unwrap();
+        loops_table = SoundFileLoops::new([(
+            FILE.to_owned(),
+            SoundFileLoop {
+                play_count: 2,
+                ..row
+            },
+        )]);
+
+        let error = loop_region(FILE, Some(&info(8_000, 4_000)), &loops_table).unwrap_err();
+
+        assert!(
+            matches!(&error, LoopError::FiniteCount { file_key, play_count: 2 } if file_key == FILE),
+            "{error}"
+        );
     }
 
     #[test]
