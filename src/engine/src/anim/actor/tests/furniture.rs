@@ -1,0 +1,311 @@
+//! The furniture slot of the animator: a furniture's graph plays its clip once in the swap slot
+//! and reports its end, and the actor's own graphs come back when it leaves.
+
+use super::{
+    Actor, DT, FURNITURE, FURNITURE_ENTRY_SECONDS, FURNITURE_MIDPOINT, FURNITURE_POSE,
+    FURNITURE_SECONDS, GUN_READY, PIPBOY_UP, UNARMED_IDLE, WeaponDraws, actor_of, actor_with,
+    assert_arm, count, equip, furniture_graph, standing,
+};
+use crate::anim::actor::{ActorCommand, ActorEvent, FurniturePhase, TRANSITION_TIMEOUT_SECONDS};
+use crate::anim::behavior::AnnotationFilter;
+use crate::anim::behavior::tests::TestBehaviors;
+use crate::anim::subgraphs::Role;
+
+const START_ANNOTATION: &str = "CullBone.PipboyBone";
+const ROLES: [Role; 4] = [Role::Mt, Role::Weapon, Role::Pipboy, Role::Furniture];
+
+fn furniture_actor() -> Actor {
+    actor_with(&ROLES, WeaponDraws::Gun).unwrap()
+}
+
+fn enter() -> ActorCommand {
+    ActorCommand::EnterFurniture {
+        keywords: vec!["0A56D7:Fallout4.esm".to_owned()],
+    }
+}
+
+fn phase(actor: &Actor) -> FurniturePhase {
+    actor.animator.furniture_phase()
+}
+
+fn clip_time(actor: &Actor) -> f32 {
+    let clips = actor.animator.active_clip_states();
+    assert_eq!(clips.len(), 1, "one clip plays: {clips:?}");
+    clips[0].time
+}
+
+/// Ticks until `seconds` have passed with `commands` given on the first tick; returns the raw names
+/// each tick raised, in order.
+fn names_per_tick(actor: &mut Actor, seconds: f32, commands: &[ActorCommand]) -> Vec<Vec<String>> {
+    let ticks = (seconds / DT).round() as usize;
+    (0..ticks)
+        .map(|tick| {
+            let commands = if tick == 0 { commands } else { &[] };
+            actor
+                .animator
+                .tick(DT, &standing(), commands, &mut actor.events)
+                .unwrap();
+            actor
+                .animator
+                .raised_names(AnnotationFilter::All)
+                .map(str::to_owned)
+                .collect()
+        })
+        .collect()
+}
+
+fn names(ticks: &[Vec<String>]) -> Vec<&str> {
+    ticks.iter().flatten().map(String::as_str).collect()
+}
+
+#[test]
+fn the_clip_plays_once_and_the_end_is_reported_when_it_has_played_out_and_held() {
+    let mut actor = furniture_actor();
+    actor.idle(0.5, &[]);
+    assert_eq!(phase(&actor), FurniturePhase::Inactive);
+
+    let mut events = actor.idle(DT, &[enter()]);
+    assert_eq!(phase(&actor), FurniturePhase::Playing);
+    let mut playing_for = DT;
+    while phase(&actor) == FurniturePhase::Playing {
+        events.extend(actor.idle(DT, &[]));
+        playing_for += DT;
+        assert!(
+            playing_for <= 2.0 * FURNITURE_SECONDS,
+            "the end never came: clip at {}",
+            clip_time(&actor)
+        );
+    }
+
+    assert_eq!(phase(&actor), FurniturePhase::Ended);
+    assert!(
+        (playing_for - FURNITURE_SECONDS).abs() <= 2.0 * DT,
+        "ended after {playing_for} s of a {FURNITURE_SECONDS} s clip"
+    );
+    assert!((clip_time(&actor) - FURNITURE_SECONDS).abs() < 1e-4);
+    assert_arm(&actor, FURNITURE_POSE);
+    assert!(
+        events.is_empty(),
+        "the furniture clip's annotations are no actor events: {events:?}"
+    );
+
+    events.extend(actor.idle(5.0, &[]));
+    assert_eq!(phase(&actor), FurniturePhase::Ended);
+    assert!(
+        (clip_time(&actor) - FURNITURE_SECONDS).abs() < 1e-4,
+        "the clip holds its end instead of wrapping: {}",
+        clip_time(&actor)
+    );
+    assert_arm(&actor, FURNITURE_POSE);
+    assert!(
+        events.is_empty(),
+        "nothing follows the end, in particular no lowered Pip-Boy: {events:?}"
+    );
+}
+
+#[test]
+fn leaving_blends_the_unarmed_graph_back_in_and_clears_the_phase() {
+    let mut actor = furniture_actor();
+    actor.idle(0.5, &[enter()]);
+    actor.idle_until("the end", |actor| phase(actor) == FurniturePhase::Ended);
+
+    actor.idle(DT, &[ActorCommand::LeaveFurniture]);
+    assert_eq!(phase(&actor), FurniturePhase::Inactive);
+    assert!(
+        actor.arm_x() > UNARMED_IDLE && actor.arm_x() < FURNITURE_POSE,
+        "the furniture pose blends out: arm at {}",
+        actor.arm_x()
+    );
+    actor.idle(2.0, &[]);
+    assert_arm(&actor, UNARMED_IDLE);
+}
+
+#[test]
+fn leaving_before_the_end_gives_the_slot_back_as_well() {
+    let mut actor = furniture_actor();
+    actor.idle(0.5, &[enter()]);
+    assert_eq!(phase(&actor), FurniturePhase::Playing);
+
+    actor.idle(DT, &[ActorCommand::LeaveFurniture]);
+    actor.idle(2.0, &[]);
+    assert_eq!(phase(&actor), FurniturePhase::Inactive);
+    assert_arm(&actor, UNARMED_IDLE);
+}
+
+#[test]
+fn the_pipboy_and_the_weapon_wait_for_the_actor_to_leave() {
+    let mut actor = furniture_actor();
+    actor.idle(0.5, &[enter()]);
+    let ignored = actor.idle(
+        0.3,
+        &[ActorCommand::PipboyOpen, equip(), ActorCommand::PipboyClose],
+    );
+    assert!(ignored.is_empty(), "{ignored:?}");
+    assert_arm(&actor, FURNITURE_POSE);
+    assert_eq!(phase(&actor), FurniturePhase::Playing);
+
+    actor.idle_until("the end", |actor| phase(actor) == FurniturePhase::Ended);
+    let events = actor.idle(3.0, &[ActorCommand::LeaveFurniture]);
+    assert!(events.contains(&ActorEvent::DrawStarted), "{events:?}");
+    assert_eq!(count(&events, &ActorEvent::PipboyRaised), 0);
+    assert!(events.contains(&ActorEvent::EquipComplete), "{events:?}");
+    assert_arm(&actor, GUN_READY);
+}
+
+#[test]
+fn the_weapon_in_hand_is_hidden_for_the_furniture_and_drawn_again_after_it() {
+    let mut actor = furniture_actor();
+    let drawn = actor.idle(3.0, &[equip()]);
+    assert!(drawn.contains(&ActorEvent::EquipComplete), "{drawn:?}");
+
+    let entering = actor.idle(DT, &[enter()]);
+    assert_eq!(entering, [ActorEvent::WeaponHidden]);
+    actor.idle_until("the end", |actor| phase(actor) == FurniturePhase::Ended);
+
+    actor.idle(DT, &[ActorCommand::LeaveFurniture]);
+    let events = actor.idle(3.0, &[]);
+    assert!(events.contains(&ActorEvent::DrawStarted), "{events:?}");
+    assert!(events.contains(&ActorEvent::WeaponShown), "{events:?}");
+    assert_arm(&actor, GUN_READY);
+}
+
+#[test]
+fn a_furniture_asked_for_while_the_pipboy_is_up_starts_once_the_pipboy_is_down() {
+    let mut actor = furniture_actor();
+    actor.idle(1.5, &[ActorCommand::PipboyOpen]);
+    assert_arm(&actor, PIPBOY_UP);
+
+    actor.idle(1.0, &[enter()]);
+    assert_eq!(phase(&actor), FurniturePhase::Starting);
+    assert_arm(&actor, PIPBOY_UP);
+
+    actor.idle(DT, &[ActorCommand::PipboyClose]);
+    actor.idle_until("the furniture to play", |actor| {
+        phase(actor) == FurniturePhase::Playing
+    });
+    actor.idle(FURNITURE_ENTRY_SECONDS + 0.2, &[]);
+    assert_arm(&actor, FURNITURE_POSE);
+}
+
+#[test]
+fn a_furniture_without_a_subgraph_fails_and_the_actor_keeps_its_graphs() {
+    let mut actor = actor_with(&[Role::Mt, Role::Weapon], WeaponDraws::Gun).unwrap();
+    actor.idle(3.0, &[equip()]);
+    assert_arm(&actor, GUN_READY);
+
+    let events = actor.idle(DT, &[enter()]);
+    assert_eq!(phase(&actor), FurniturePhase::Failed);
+    assert_eq!(events, [ActorEvent::WeaponHidden, ActorEvent::WeaponShown]);
+
+    let later = actor.idle(3.0, &[]);
+    assert!(later.is_empty(), "no retry loop: {later:?}");
+    assert_eq!(phase(&actor), FurniturePhase::Failed);
+    assert_arm(&actor, GUN_READY);
+
+    actor.idle(DT, &[ActorCommand::LeaveFurniture]);
+    assert_eq!(phase(&actor), FurniturePhase::Inactive);
+    assert_arm(&actor, GUN_READY);
+}
+
+#[test]
+fn a_furniture_graph_that_cannot_be_loaded_fails_the_same_way() {
+    let behaviors = TestBehaviors::default()
+        .with(super::UNARMED, super::unarmed_graph(None))
+        .with(super::GUN, super::gun_graph(WeaponDraws::Gun, None))
+        .with(super::PIPBOY, super::pipboy_graph());
+    let mut actor = actor_of(&ROLES, behaviors).unwrap();
+    actor.idle(0.5, &[]);
+
+    actor.idle(DT, &[enter()]);
+    assert_eq!(phase(&actor), FurniturePhase::Failed);
+    actor.idle(1.0, &[]);
+    assert_eq!(phase(&actor), FurniturePhase::Failed);
+    assert_arm(&actor, UNARMED_IDLE);
+}
+
+#[test]
+fn a_furniture_graph_without_a_single_play_clip_ends_after_the_transition_timeout() {
+    let behaviors = TestBehaviors::default()
+        .with(super::UNARMED, super::unarmed_graph(None))
+        .with(FURNITURE, furniture_graph("looping"));
+    let mut actor = actor_of(&[Role::Mt, Role::Furniture], behaviors).unwrap();
+    actor.idle(0.5, &[]);
+
+    actor.idle(TRANSITION_TIMEOUT_SECONDS - 1.0, &[enter()]);
+    assert_eq!(phase(&actor), FurniturePhase::Starting);
+    actor.idle(2.0, &[]);
+    assert_eq!(phase(&actor), FurniturePhase::Ended);
+}
+
+#[test]
+fn a_second_entry_while_in_furniture_changes_nothing() {
+    let mut actor = furniture_actor();
+    actor.idle(0.5, &[enter()]);
+    let time = clip_time(&actor);
+
+    actor.idle(DT, &[enter()]);
+    assert_eq!(phase(&actor), FurniturePhase::Playing);
+    assert!(clip_time(&actor) > time, "the clip plays on, not restarted");
+}
+
+/// The start event enters the furniture graph's one state again from itself, which plays the clip
+/// from its start once more: an annotation at the very start of the clip fires in the swap-in step
+/// and again in the step after the restart.
+#[test]
+fn the_start_event_restarts_the_clip_so_an_annotation_at_its_start_fires_twice() {
+    let mut actor = furniture_actor();
+    actor.idle(0.5, &[]);
+
+    let ticks = names_per_tick(&mut actor, 4.0 * FURNITURE_SECONDS, &[enter()]);
+
+    let starts: Vec<usize> = ticks
+        .iter()
+        .enumerate()
+        .filter(|(_, raised)| raised.iter().any(|name| name == START_ANNOTATION))
+        .map(|(tick, _)| tick)
+        .collect();
+    assert_eq!(starts, [0, 1]);
+}
+
+#[test]
+fn the_names_come_graph_events_first_then_annotations_in_clip_time_order() {
+    let mut actor = furniture_actor();
+    actor.idle(0.5, &[]);
+
+    let ticks = names_per_tick(&mut actor, 4.0 * FURNITURE_SECONDS, &[enter()]);
+
+    let after_the_start: Vec<&str> = names(&ticks)
+        .into_iter()
+        .filter(|name| *name != START_ANNOTATION)
+        .collect();
+    assert_eq!(
+        after_the_start,
+        [
+            "idleChairSittingNoPerspectiveSwitch",
+            "pipboyIdleRoot",
+            "ReevaluateGraphState",
+            "idleChairGetUp",
+        ]
+    );
+    let midpoint = ticks
+        .iter()
+        .find(|raised| raised.iter().any(|name| name == "pipboyIdleRoot"))
+        .unwrap();
+    assert_eq!(
+        midpoint,
+        &["idleChairSittingNoPerspectiveSwitch", "pipboyIdleRoot"],
+        "the graph event of the frame that crosses {FURNITURE_MIDPOINT} s comes before its annotation"
+    );
+}
+
+#[test]
+fn a_blend_in_of_the_furniture_graph_shows_the_unarmed_pose_first() {
+    let mut actor = furniture_actor();
+    actor.idle(0.5, &[]);
+    actor.idle(DT, &[enter()]);
+    assert!(
+        actor.arm_x() < FURNITURE_POSE,
+        "the furniture blends in from the unarmed pose: arm at {}",
+        actor.arm_x()
+    );
+}

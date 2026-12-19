@@ -29,6 +29,12 @@ pub enum ActorCommand {
         keywords: Vec<String>,
     },
     Unequip,
+    /// Play the animation of a furniture (its record's keyword form keys); ignored while the
+    /// actor already uses one.
+    EnterFurniture {
+        keywords: Vec<String>,
+    },
+    LeaveFurniture,
     PipboyOpen,
     PipboyClose,
     Jump,

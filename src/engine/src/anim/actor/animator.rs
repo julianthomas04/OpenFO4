@@ -2,6 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use super::bindings::GraphBindings;
+use super::furniture::{FORCE_FIRST_PERSON, FurniturePhase, forces_first_person};
 use super::inputs::{ActorCommand, LocomotionSignals};
 use super::loadout::{
     DrawSync, GraphState, Loadout, SlotAction, SwapFade, SwapRequest, SwapTarget,
@@ -223,6 +224,12 @@ impl ActorAnimator {
         self.loadout.pipboy_holds_slot()
     }
 
+    /// Where the furniture animation is after the last tick. The slot keeps the end of a
+    /// furniture's clip until the actor is told to leave.
+    pub fn furniture_phase(&self) -> FurniturePhase {
+        self.loadout.furniture_phase()
+    }
+
     /// The scalar value of the graph variable `name` after the last tick; `None` when no loaded
     /// graph declares it or it holds no scalar.
     pub fn variable(&self, name: &str) -> Option<f32> {
@@ -290,6 +297,11 @@ impl ActorAnimator {
                 }
             }
             Err(error) => {
+                if let SwapTarget::Furniture { keywords } = &request.target {
+                    tracing::warn!(
+                        "animation: the furniture with keywords {keywords:?} cannot be animated: {error}"
+                    );
+                }
                 warn_once(&format!("actor-swap:{error}"), || {
                     format!("animation: {error}; the current graph keeps playing")
                 });
@@ -326,6 +338,14 @@ impl ActorAnimator {
             SwapTarget::Unarmed => (Situation::Unarmed, "unarmed"),
             SwapTarget::Weapon { keywords } => (Situation::Weapon { keywords }, "weapon"),
             SwapTarget::Pipboy => (Situation::Pipboy, "Pip-Boy"),
+            SwapTarget::Furniture { keywords } => {
+                if !forces_first_person(keywords) {
+                    tracing::debug!(
+                        "animation: furniture {keywords:?} lacks the keyword {FORCE_FIRST_PERSON}; animated in first person all the same"
+                    );
+                }
+                (Situation::Furniture { keywords }, "furniture")
+            }
         };
         let subgraph = self
             .assets

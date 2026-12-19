@@ -5,6 +5,7 @@
 mod animator;
 mod bindings;
 pub mod first_person;
+mod furniture;
 mod inputs;
 mod loadout;
 mod locomotion;
@@ -17,6 +18,7 @@ pub use bindings::{
     AnnotationBindings, GraphBindings, LocomotionBindings, LookBindings, PipboyBindings,
     WeaponBindings,
 };
+pub use furniture::{FORCE_FIRST_PERSON, FurniturePhase, forces_first_person};
 pub use inputs::{ActorCommand, LocomotionSignals};
 #[cfg(test)]
 pub(crate) use loadout::TRANSITION_TIMEOUT_SECONDS;
