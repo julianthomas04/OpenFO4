@@ -96,6 +96,32 @@ namespace InstallerTests.ShaderTranslation
             Assert.False(binding.DefaultedUavFormat);
         }
 
+        [Theory]
+        [InlineData(FloatReturn, "rgba32float")]
+        [InlineData(UintReturn, "rgba32uint")]
+        public void Sequential_TypedUavNeverAccessed_KeepsAllFourChannels(uint returnToken, string expected)
+        {
+            Assert.Equal(expected, SequentialBinding(TypedUav(returnToken)).UavFormat);
+        }
+
+        [Fact]
+        public void Emit_TypedUavNeverAccessed_DeclaresAWriteTextureInTheDefaultFormat()
+        {
+            string wgsl = Emit(TypedUav(FloatReturn).Instruction(Opcode.Ret, 0)).Wgsl;
+
+            Assert.Contains("var blob_u0: texture_storage_2d<rgba32float, write>;", wgsl);
+        }
+
+        [Fact]
+        public void Emit_TypedUavTouchedOnlyByAnAtomic_IsStillRejectedAsNotABuffer()
+        {
+            var asm = TypedUav(UintReturn).Instruction(Opcode.AtomicIadd, 0, Uav(0, 0xF), Reg(0), Reg(1)).Instruction(Opcode.Ret, 0);
+
+            Assert.Equal("rgba32uint", SequentialBinding(asm).UavFormat);
+            var ex = Assert.Throws<WgslUnsupportedException>(() => Emit(asm));
+            Assert.Contains("typed UAV", ex.Message);
+        }
+
         [Fact]
         public void Emit_WithoutBindingMap_DeclaresTheDefaultFormatAndMarksTheStandIn()
         {
