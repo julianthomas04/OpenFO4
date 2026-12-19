@@ -122,7 +122,8 @@ impl Visit {
     }
 
     fn first_ended(&self) -> &Frame {
-        let index = self.frames
+        let index = self
+            .frames
             .iter()
             .position(|frame| frame.phase == FurniturePhase::Ended)
             .expect("an Ended frame");
@@ -297,7 +298,10 @@ fn pipboy_idle_root_reaches_the_p1_buffer_once_in_the_frame_that_crosses_its_tim
         .iter()
         .find(|(text, _)| *text == "pipboyIdleRoot")
         .unwrap();
-    let frames: Vec<_> = visit.frames.iter().enumerate()
+    let frames: Vec<_> = visit
+        .frames
+        .iter()
+        .enumerate()
         .filter(|(_, frame)| frame.names.iter().any(|name| name == "pipboyIdleRoot"))
         .map(|(index, _)| index + 1)
         .collect();

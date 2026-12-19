@@ -371,7 +371,10 @@ impl ActorAnimator {
         let anim_paths = subgraph.anim_paths.clone();
         if matches!(target, SwapTarget::Furniture { .. })
             && let Some(file) = self.assets.behaviors.behavior(&graph)
-            && !file.events.iter().any(|event| event == super::furniture::START_EVENT)
+            && !file
+                .events
+                .iter()
+                .any(|event| event == super::furniture::START_EVENT)
         {
             return Err(AnimatorError::MissingFurnitureStart {
                 graph,

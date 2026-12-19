@@ -268,8 +268,11 @@ fn a_furniture_graph_that_cannot_be_loaded_fails_the_same_way() {
 #[test]
 fn a_furniture_graph_missing_its_start_event_fails_without_replacing_the_graph() {
     let mut furniture = furniture_graph("singlePlay");
-    let event = furniture.events.iter_mut()
-        .find(|event| *event == "activateStartFromStand").unwrap();
+    let event = furniture
+        .events
+        .iter_mut()
+        .find(|event| *event == "activateStartFromStand")
+        .unwrap();
     *event = "otherStart".to_owned();
     let behaviors = TestBehaviors::default()
         .with(UNARMED, unarmed_graph(None))

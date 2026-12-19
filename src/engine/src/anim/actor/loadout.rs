@@ -387,7 +387,9 @@ impl Loadout {
             self.furniture_exit_failed = true;
             self.slot = Slot::Furniture;
             self.furniture = FurnitureProgress::Failed;
-            tracing::warn!("animation: failed to restore the unarmed graph after furniture; furniture graph remains");
+            tracing::warn!(
+                "animation: failed to restore the unarmed graph after furniture; furniture graph remains"
+            );
             return;
         }
         match target {
@@ -442,7 +444,9 @@ impl Loadout {
 
     fn want_furniture(&mut self, keywords: &[String]) {
         if self.slot == Slot::Furniture || self.furniture_wanted.is_some() {
-            tracing::warn!("animation: asked to use furniture while another entry is pending or active; ignored");
+            tracing::warn!(
+                "animation: asked to use furniture while another entry is pending or active; ignored"
+            );
             return;
         }
         self.furniture_wanted = Some(keywords.to_vec());
