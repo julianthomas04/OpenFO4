@@ -145,24 +145,32 @@ def is_shipped(component, cargo_ids, nuget_ids):
     return component.get('role') == 'runtime'
 
 
+def pinned_inputs(component):
+    for kind in ('licenseFiles', 'sourceInputs'):
+        for entry in component.get(kind, []):
+            if 'fromSource' in entry:
+                continue
+            yield entry
+            yield from entry.get('additionalSources', [])
+
+
+def input_problem(repo, entry):
+    if 'path' not in entry or 'sha256' not in entry:
+        return 'entry lacks path/sha256'
+    try:
+        path = resolve_input(repo, entry['path'])
+    except ReleaseError as error:
+        return str(error)
+    if path.is_file():
+        return None if digest(path) == entry['sha256'] else f'hash mismatch: {path}'
+    if path.resolve().is_relative_to((repo / 'build/cache').resolve()):
+        return None
+    return f'missing: {path}'
+
+
 def input_problems(repo, components):
-    problems = []
-    for component in components:
-        for kind in ('licenseFiles', 'sourceInputs'):
-            for entry in component.get(kind, []):
-                if 'fromSource' in entry:
-                    continue
-                try:
-                    path = resolve_input(repo, entry['path'])
-                except ReleaseError as error:
-                    problems.append(f'{component["id"]}: {error}')
-                    continue
-                if path.is_file():
-                    if digest(path) != entry['sha256']:
-                        problems.append(f'{component["id"]}: hash mismatch: {path}')
-                elif not path.resolve().is_relative_to((repo / 'build/cache').resolve()):
-                    problems.append(f'{component["id"]}: missing: {path}')
-    return problems
+    return [f'{component["id"]}: {problem}' for component in components for entry in pinned_inputs(component)
+            if (problem := input_problem(repo, entry))]
 
 
 def inventory_problems(repo, cargo_ids, nuget_ids):

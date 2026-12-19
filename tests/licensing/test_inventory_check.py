@@ -88,6 +88,28 @@ class InventoryCheckTests(TempRepo):
         (problem,) = self.problems(["cargo:serde/1.0.0"])
         self.assertIn("Nonportable input path", problem)
 
+    def test_an_entry_without_path_or_hash_is_reported(self):
+        malformed = component("cargo:serde/1.0.0")
+        malformed["licenseFiles"] = [{"path": "LICENSE"}]
+        malformed["sourceInputs"] = [{"sha256": hashlib.sha256(LICENSE_BYTES).hexdigest()}]
+        self.write_ledger(malformed)
+        self.assertEqual(["cargo:serde/1.0.0: entry lacks path/sha256"] * 2, self.problems(["cargo:serde/1.0.0"]))
+
+    def test_license_files_extracted_from_a_source_archive_are_left_to_prepare(self):
+        extracted = component("cargo:serde/1.0.0")
+        extracted["licenseFiles"] = [{"path": "docs/COPYING", "sha256": "0" * 64,
+                                      "fromSource": {"path": "build/cache/legal-sources/serde.tar.xz", "member": "COPYING"}}]
+        self.write_ledger(extracted)
+        self.assertEqual([], self.problems(["cargo:serde/1.0.0"]))
+
+    def test_additional_sources_are_verified(self):
+        supplemented = component("nuget:nifly/0.1.0")
+        supplemented["sourceInputs"] = [{"path": "build/cache/legal-sources/nifly.zip", "sha256": "0" * 64,
+                                         "additionalSources": [{"path": "LICENSE", "sha256": "0" * 64}]}]
+        self.write_ledger(supplemented)
+        (problem,) = self.problems(nuget_ids=["nuget:nifly/0.1.0"])
+        self.assertIn("nuget:nifly/0.1.0: hash mismatch", problem)
+
 
 class CheckCommandTests(TempRepo):
     def setUp(self):
