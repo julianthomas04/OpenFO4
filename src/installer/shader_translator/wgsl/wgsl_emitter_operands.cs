@@ -5,9 +5,9 @@ namespace AssetConverter.ShaderTranslation.Wgsl
 {
     internal sealed partial class WgslEmitter
     {
-        private static List<int> Slots(int slotMask) => Enumerable.Range(0, 4).Where(s => (slotMask >> s & 1) != 0).ToList();
+        internal static List<int> Slots(int slotMask) => Enumerable.Range(0, 4).Where(s => (slotMask >> s & 1) != 0).ToList();
 
-        private static int DestinationMask(Operand dst) =>
+        internal static int DestinationMask(Operand dst) =>
             dst.ComponentCount != 4 ? (dst.Type == OperandType.Null ? 0xF : 0x1) : dst.Mode == SelectionMode.Mask ? dst.Mask : 0xF;
 
         private static int SlotMaskOf(int count) => (1 << count) - 1;

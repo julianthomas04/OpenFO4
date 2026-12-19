@@ -93,6 +93,8 @@ namespace InstallerTests.ShaderTranslation
             [nameof(StrictSaturate)] = StrictSaturate,
             [nameof(SharedMemoryWithBarrier)] = SharedMemoryWithBarrier,
             [nameof(HalfFloatConversions)] = HalfFloatConversions,
+            [nameof(LodTexture2D)] = LodTexture2D,
+            [nameof(TypedUavDefaultFormats)] = TypedUavDefaultFormats,
         };
 
         public static TheoryData<string> Cases() => [.. Shaders.Keys];
@@ -151,6 +153,23 @@ namespace InstallerTests.ShaderTranslation
         private static Sm5Assembler HalfFloatConversions() => Scalar()
             .Instruction(Opcode.F32ToF16, 0, Temp(0, 1), RegScalar(1, X))
             .Instruction(Opcode.F16ToF32, 0, Temp(1), Reg(2));
+
+        private static Sm5Assembler LodTexture2D() => Pixel().SamplerDeclaration(0).ResourceDeclaration(0, ResourceDimension.Texture2D).Temps(2)
+            .Instruction(Opcode.Lod, 0, Temp(0, 0b0111), Reg(1, Swz(X, Y, X, X)), Resource(0, Swz(X, Y, X, X)), Sampler(0));
+
+        private static Sm5Assembler UavDeclaration(Sm5Assembler asm, int register, uint returnToken) =>
+            asm.Declaration(Opcode.DclUavTyped, (uint)ResourceDimension.Texture2D, [OperandToken(OperandType.UnorderedAccessView, 1, 0, 0, 0, [0]), (uint)register], [returnToken]);
+
+        private static Sm5Assembler TypedUavDefaultFormats()
+        {
+            var asm = UavDeclaration(UavDeclaration(UavDeclaration(Compute().Declaration(Opcode.DclThreadGroup, 0, [8u], [8u], [1u]), 0, 0x4444), 1, 0x5555), 2, 0x3333).Temps(2);
+            return asm
+                .Instruction(Opcode.LdUavTyped, 0, Temp(1, 0b0001), Reg(0), UavSource(0, AllComponents))
+                .Instruction(Opcode.StoreUavTyped, 0, Uav(0, 0xF), Reg(0), Reg(1))
+                .Instruction(Opcode.StoreUavTyped, 0, Uav(1, 0xF), Reg(0), Reg(1))
+                .Instruction(Opcode.LdUavTyped, 0, Temp(1, 0b0011), Reg(0), UavSource(2, AllComponents))
+                .Instruction(Opcode.Ret, 0);
+        }
 
         private static string Wrapper(Sm5Assembler asm, string name)
         {

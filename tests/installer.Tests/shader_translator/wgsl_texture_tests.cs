@@ -231,5 +231,68 @@ namespace InstallerTests.ShaderTranslation
             var ex = Assert.Throws<WgslUnsupportedException>(() => Body(asm));
             Assert.Contains("Sampler", ex.Message);
         }
+
+        private static Sm5Assembler LodOf(Sm5Assembler asm, int destinationMask = 0b0100, uint[]? resourceSwizzle = null) =>
+            asm.Instruction(Opcode.Lod, 0, Temp(0, destinationMask), Reg(1, Swz(X, Y, X, X)), Resource(0, resourceSwizzle ?? Swz(X, X, X, X)), Sampler(0));
+
+        [Fact]
+        public void Lod_Texture2DInPixelShader_ClampsTheDerivativeBasedLodToTheMipCount()
+        {
+            string wgsl = Body(LodOf(WithTexture(ResourceDimension.Texture2D)));
+
+            Assert.Contains("textureDimensions(blob_t0, 0)", wgsl);
+            Assert.Matches(@"dpdx\(tmp\d+\)", wgsl);
+            Assert.Matches(@"dpdy\(tmp\d+\)", wgsl);
+            Assert.Matches(@"let tmp\d+ = \(log2\(max\(max\(dot\((tmp\d+), \1\), dot\((tmp\d+), \2\)\), 1\.0e-30\)\) \* 0\.5\);", wgsl);
+            Assert.Matches(@"let tmp\d+ = vec4<f32>\(clamp\((tmp\d+), 0\.0, f32\(textureNumLevels\(blob_t0\) - 1u\)\), \1, 0\.0, 0\.0\);", wgsl);
+            Assert.Matches(@"r0\.z = tmp\d+\.x;", wgsl);
+        }
+
+        [Fact]
+        public void Lod_UnclampedComponent_IsTheSecondLaneOfTheResult()
+        {
+            string wgsl = Body(LodOf(WithTexture(ResourceDimension.Texture2D), 0b0010, Swz(Y, Y, Y, Y)));
+
+            Assert.Matches(@"r0\.y = tmp\d+\.y;", wgsl);
+        }
+
+        [Fact]
+        public void Lod_ResourceSwizzle_PicksTheWrittenComponent()
+        {
+            string wgsl = Body(LodOf(WithTexture(ResourceDimension.Texture2D), 0b0001, Swz(Z, Z, Z, Z)));
+
+            Assert.Matches(@"r0\.x = tmp\d+\.z;", wgsl);
+        }
+
+        [Fact]
+        public void Lod_EmitsTheStandInMarker()
+        {
+            string wgsl = Body(LodOf(WithTexture(ResourceDimension.Texture2D)));
+
+            Assert.Contains("// Stand-in L2:", wgsl);
+        }
+
+        [Theory]
+        [InlineData(ResourceDimension.Texture1D)]
+        [InlineData(ResourceDimension.Texture3D)]
+        [InlineData(ResourceDimension.TextureCube)]
+        [InlineData(ResourceDimension.Texture2DArray)]
+        public void Lod_OnNon2DTexture_IsRejected(ResourceDimension dimension)
+        {
+            var ex = Assert.Throws<WgslUnsupportedException>(() => Body(LodOf(WithTexture(dimension))));
+
+            Assert.Contains("lod", ex.Message);
+            Assert.Contains(dimension.ToString(), ex.Message);
+        }
+
+        [Fact]
+        public void Lod_OutsidePixelShaders_IsRejectedBecauseThereAreNoDerivatives()
+        {
+            var vertex = new Sm5Assembler(ShaderStage.Vertex).ResourceDeclaration(0, ResourceDimension.Texture2D).SamplerDeclaration(0).Temps(3);
+
+            var ex = Assert.Throws<WgslUnsupportedException>(() => Body(LodOf(vertex)));
+
+            Assert.Contains("lod outside pixel shaders", ex.Message);
+        }
     }
 }
