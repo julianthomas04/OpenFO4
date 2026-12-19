@@ -3,7 +3,7 @@ use std::path::Path;
 use super::*;
 use crate::assets::db::item_sounds::ItemSoundCatalog;
 use crate::assets::db::sound_catalog::{COMPOUND_DESCRIPTOR, SoundDescriptor};
-use crate::audio::file_probe::ProbeError;
+use crate::audio::file_probe::{ProbeError, SoundProbeError};
 use crate::audio::test_support::item_sounds::{
     JACKET, JACKET_PUT_DOWN, JACKET_PUT_DOWN_FILE, NOTE, PISTOL, PISTOL_PICKUP, PISTOL_PICKUP_FILE,
     SCRAP, TONIC, TONIC_PICKUP, TONIC_PICKUP_FILE, TONIC_PUT_DOWN, TONIC_PUT_DOWN_FILE,
@@ -131,7 +131,9 @@ mod startup {
         let root = tempfile::tempdir().unwrap();
         assert!(matches!(
             open(root.path(), catalog()),
-            Err(ItemSoundError::Probe(ProbeError::DirectoryMissing(_)))
+            Err(ItemSoundError::Probe(SoundProbeError::Probe(
+                ProbeError::DirectoryMissing(_)
+            )))
         ));
     }
 
@@ -141,7 +143,9 @@ mod startup {
         write_audio_file(root.path(), PISTOL_PICKUP_FILE, &[]);
         assert!(matches!(
             open(root.path(), catalog()),
-            Err(ItemSoundError::Probe(ProbeError::Open { .. }))
+            Err(ItemSoundError::Probe(SoundProbeError::Probe(
+                ProbeError::Open { .. }
+            )))
         ));
     }
 

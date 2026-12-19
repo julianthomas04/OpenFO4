@@ -14,6 +14,7 @@ use std::path::Path;
 
 pub use resolve::descriptor_for;
 
+use super::file_probe::SoundFiles;
 pub use super::one_shots::OneShotSoundError as ItemSoundError;
 use super::one_shots::OneShotSounds;
 pub use super::sound_resolve::LayerPlay;
@@ -53,6 +54,11 @@ impl ItemSounds {
             sounds,
             reported: HashSet::new(),
         })
+    }
+
+    /// What the startup probe found for every file an item sound can reach.
+    pub fn sound_files(&self) -> &SoundFiles {
+        self.sounds.sound_files()
     }
 
     /// The sound `kind` plays for `item`: its own descriptor, else its slot's default. `None` when

@@ -270,6 +270,7 @@ fn channel_gain(
     }
     checked_share(model, left)
 }
+
 fn checked_share(model: &SoundOutputModel, percent: i32) -> Result<f32, MixError> {
     if percent < 0 {
         return Err(MixError::NegativeChannelShare {

@@ -14,7 +14,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use super::events::DescriptorId;
-pub use super::file_probe::{SoundFileInfo, SoundFiles};
+pub use super::file_probe::{SoundFileInfo, SoundFileState, SoundFiles};
 use super::sound_mix::{FileChannels, LayerMix, MixError, SourcePlacement, is_looping};
 use crate::assets::db::sound_catalog::{
     COMPOUND_DESCRIPTOR, STANDARD_DESCRIPTOR_TYPE, SoundCatalog, SoundDescriptor, SoundOutputModel,
@@ -64,29 +64,25 @@ pub enum SoundError {
 /// Every file of the catalog's descriptors as the probe reports a mono file, except the missing.
 #[cfg(test)]
 pub fn mono_files_of(sounds: &SoundCatalog, missing: &[&str]) -> SoundFiles {
-    let mut absent = HashSet::new();
-    let mut present = HashMap::new();
-    for key in sounds
-        .descriptors
-        .values()
-        .flat_map(|descriptor| descriptor_file_keys(descriptor).unwrap())
-    {
-        if missing.contains(&key.as_str()) {
-            absent.insert(key);
-        } else {
-            present.insert(
-                key,
-                SoundFileInfo {
-                    channels: 1,
-                    sample_rate: 48_000,
-                    frames: 4_800,
-                },
-            );
-        }
-    }
-    SoundFiles::new(absent, present)
+    SoundFiles::new(
+        sounds
+            .descriptors
+            .values()
+            .flat_map(|descriptor| descriptor_file_keys(descriptor).unwrap())
+            .map(|key| {
+                let state = if missing.contains(&key.as_str()) {
+                    SoundFileState::Missing
+                } else {
+                    SoundFileState::Present(SoundFileInfo {
+                        channels: 1,
+                        sample_rate: 48_000,
+                        frames: 4_800,
+                    })
+                };
+                (key, state)
+            }),
+    )
 }
-
 fn lookup<'a, T>(
     map: &'a HashMap<String, T>,
     kind: &'static str,
@@ -444,17 +440,14 @@ mod tests {
     }
 
     fn files_with_channels(channels: u8) -> SoundFiles {
-        SoundFiles::new(
-            HashSet::new(),
-            HashMap::from([(
-                STONE_FILE.to_string(),
-                SoundFileInfo {
-                    channels,
-                    sample_rate: 48_000,
-                    frames: 4_800,
-                },
-            )]),
-        )
+        SoundFiles::new([(
+            STONE_FILE.to_string(),
+            SoundFileState::Present(SoundFileInfo {
+                channels,
+                sample_rate: 48_000,
+                frames: 4_800,
+            }),
+        )])
     }
 
     fn stone_one_shot(sounds: &SoundCatalog, files: &SoundFiles) -> Result<LayerPlay, SoundError> {

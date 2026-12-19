@@ -16,7 +16,7 @@ mod tests;
 use std::collections::HashSet;
 use std::path::PathBuf;
 
-use super::file_probe::{ProbeError, SoundFiles, probe_sounds};
+use super::file_probe::{SoundFiles, SoundProbeError, probe_sounds};
 use super::sound_mix::SourcePlacement;
 pub use super::sound_resolve::LayerPlay;
 use super::sound_resolve::{LayersError, reachable_sounds, resolve_layers_placed};
@@ -38,7 +38,7 @@ pub enum AnimationSoundError {
     #[error(transparent)]
     Resolve(#[from] LayersError),
     #[error(transparent)]
-    Probe(#[from] ProbeError),
+    Probe(#[from] SoundProbeError),
 }
 
 pub struct AnimationSounds {

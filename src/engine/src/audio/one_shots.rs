@@ -7,7 +7,7 @@
 use std::collections::HashSet;
 use std::path::Path;
 
-use super::file_probe::{ProbeError, SoundFiles, probe_sounds, require_directory};
+use super::file_probe::{ProbeError, SoundFiles, SoundProbeError, probe_sounds, require_directory};
 use super::sound_mix::SourcePlacement;
 use super::sound_resolve::{LayerPlay, SoundError, reachable_sounds, resolve_one_shot_placed};
 use crate::assets::db::sound_catalog::SoundCatalog;
@@ -24,7 +24,7 @@ pub enum OneShotSoundError {
     #[error(transparent)]
     Resolve(#[from] SoundError),
     #[error(transparent)]
-    Probe(#[from] ProbeError),
+    Probe(#[from] SoundProbeError),
 }
 
 /// The descriptors of a catalog, ready to play once each.
@@ -95,6 +95,11 @@ impl OneShotSounds {
             files,
             left_out,
         })
+    }
+
+    /// What the startup probe found for every file the descriptors can reach.
+    pub fn sound_files(&self) -> &SoundFiles {
+        &self.files
     }
 
     /// What the descriptor `key` plays this time; `None` when every file of it is absent or

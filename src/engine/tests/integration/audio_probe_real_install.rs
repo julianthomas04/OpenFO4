@@ -1,6 +1,6 @@
 //! What the start-up probe of the sound files costs on a converted installation: the time to build
 //! the footstep, item and weather sound tables as start-up does, next to the old existence check
-//! and a bare header read over the same files.
+//! over the same files, and checks what the probe found.
 //!
 //! Ignored by default (needs an installation converted with the sound tables and audio). Run with
 //! `OPENFO4_INSTALL_DIR=<install> cargo test --release --test integration audio_probe_real_install -- --ignored --nocapture`.
@@ -9,8 +9,6 @@
 use crate::common;
 
 use std::collections::BTreeSet;
-use std::fs::File;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -18,13 +16,12 @@ use openfo4::assets::db::DbClient;
 use openfo4::assets::layout::audio_dir;
 use openfo4::audio::footsteps::{Footsteps, resolve::reachable_sounds as footstep_sounds};
 use openfo4::audio::item_sounds::ItemSounds;
-use openfo4::audio::sound_resolve::{descriptor_file_keys, reachable_sounds};
+use openfo4::audio::sound_resolve::{SoundFiles, descriptor_file_keys, reachable_sounds};
 use openfo4::audio::weather::{WeatherSoundTable, load_weather_audio};
 use openfo4::game_flow::spawn_locations::COMMONWEALTH;
 use openfo4::rendering::weather::WeatherLibrary;
 
 const SEED: u64 = 1;
-const STREAM_INFO_BYTES: usize = 42;
 const PASSES: usize = 2;
 
 fn database_path() -> String {
@@ -47,17 +44,21 @@ fn exists_all(audio: &Path, keys: &BTreeSet<String>) -> usize {
         .count()
 }
 
-fn read_headers(audio: &Path, keys: &BTreeSet<String>) -> usize {
-    let mut buffer = [0u8; STREAM_INFO_BYTES];
-    keys.iter()
-        .filter(|key| {
-            File::open(audio.join(key))
-                .and_then(|mut file| file.read_exact(&mut buffer))
-                .is_ok()
-        })
-        .count()
+/// Every file is absent or states one or two channels, a sample rate and a length.
+fn assert_probed(label: &str, files: &SoundFiles, keys: &BTreeSet<String>) {
+    let mut present = 0;
+    for key in keys.iter().filter(|key| !files.is_missing(key)) {
+        let info = files
+            .info(key)
+            .unwrap_or_else(|| panic!("{label} {key} was not probed"));
+        assert!(
+            (1..=2).contains(&info.channels) && info.sample_rate > 0 && info.frames > 0,
+            "{label} {key}: {info:?}"
+        );
+        present += 1;
+    }
+    assert!(present > 0, "{label} has no present file");
 }
-
 fn weather_table(db: &DbClient) -> WeatherSoundTable {
     let library = WeatherLibrary::load(db, COMMONWEALTH).unwrap();
     WeatherSoundTable::new(
@@ -119,12 +120,15 @@ fn the_start_up_probe_of_the_sound_files_is_timed() {
         let (weather, weather_time) =
             timed(|| load_weather_audio(&database_path(), weather_table(&db), &audio).unwrap());
         let (_, exists_time) = timed(|| exists_all(&audio, &union));
-        let (_, headers_time) = timed(|| read_headers(&audio, &union));
         println!(
             "pass {pass}: footsteps {footsteps_time:?}, items {items_time:?}, weather {weather_time:?} \
-             (sum {:?}); exists over the distinct files {exists_time:?}; bare header read over them {headers_time:?}",
+             (sum {:?}); exists over the distinct files {exists_time:?};",
             footsteps_time + items_time + weather_time
         );
-        drop((footsteps, items, weather));
+        if pass == PASSES {
+            assert_probed("footstep sound", footsteps.sound_files(), &footstep_keys);
+            assert_probed("item sound", items.sound_files(), &item_keys);
+            assert_probed("weather sound", weather.sound_files(), &weather_keys);
+        }
     }
 }

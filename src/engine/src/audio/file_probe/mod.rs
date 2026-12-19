@@ -4,14 +4,14 @@
 mod flac_header;
 mod sound_files;
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashSet};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use kira::sound::FromFileError;
 
 pub use flac_header::FlacHeaderError;
-pub use sound_files::{SoundFileInfo, SoundFiles};
+pub use sound_files::{SoundFileInfo, SoundFileState, SoundFiles};
 
 use super::music_output::open_stream;
 use super::sound_resolve::ReachableSound;
@@ -34,6 +34,12 @@ pub enum ProbeError {
         path: PathBuf,
         source: FromFileError,
     },
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum SoundProbeError {
+    #[error(transparent)]
+    Probe(#[from] ProbeError),
     #[error(
         "{label} {path} has no usable FLAC header; the installer converts it from the game, \
          so run the installer again: {source}"
@@ -85,7 +91,7 @@ pub(super) fn probe_sounds(
     label: &str,
     sounds: &[ReachableSound],
     audio_dir: &Path,
-) -> Result<SoundFiles, ProbeError> {
+) -> Result<SoundFiles, SoundProbeError> {
     let file_keys: BTreeSet<&str> = sounds
         .iter()
         .flat_map(|sound| sound.file_keys.iter().map(String::as_str))
@@ -93,15 +99,21 @@ pub(super) fn probe_sounds(
     let missing = probe_files(label, file_keys.iter().copied(), audio_dir, |path| {
         open_stream(path, false).map(|_| ())
     })?;
-    let mut present = HashMap::new();
-    for file_key in file_keys.iter().filter(|key| !missing.contains(**key)) {
-        let path = audio_dir.join(file_key);
-        let info = flac_header::read_stream_info(&path).map_err(|source| ProbeError::Header {
-            label: label.to_string(),
-            path,
-            source,
-        })?;
-        present.insert((*file_key).to_string(), info);
+    let mut states = Vec::with_capacity(file_keys.len());
+    for file_key in &file_keys {
+        let state = if missing.contains(*file_key) {
+            SoundFileState::Missing
+        } else {
+            let path = audio_dir.join(file_key);
+            let info =
+                flac_header::read_stream_info(&path).map_err(|source| SoundProbeError::Header {
+                    label: label.to_string(),
+                    path,
+                    source,
+                })?;
+            SoundFileState::Present(info)
+        };
+        states.push(((*file_key).to_string(), state));
     }
     for sound in sounds
         .iter()
@@ -112,7 +124,7 @@ pub(super) fn probe_sounds(
             sound.descriptor
         );
     }
-    Ok(SoundFiles::new(missing, present))
+    Ok(SoundFiles::new(states))
 }
 
 pub(super) fn require_directory(audio_dir: &Path) -> Result<(), ProbeError> {
@@ -171,7 +183,7 @@ mod tests {
 
         let files = probe_sounds("test sound", &sounds, &audio_dir(&root)).unwrap();
 
-        assert_eq!(files.missing(), &HashSet::from([ABSENT.to_string()]));
+        assert_eq!(files.missing(), BTreeSet::from([ABSENT]));
         let logged = log.drain();
         let missing_lines = logged.lines().filter(|line| line.contains("is missing"));
         assert_eq!(missing_lines.count(), 1, "{logged}");
@@ -209,7 +221,7 @@ mod tests {
         let error = probe_sounds("test sound", &[], &audio_dir(&root)).unwrap_err();
 
         assert!(
-            matches!(&error, ProbeError::DirectoryMissing(path) if *path == audio_dir(&root)),
+            matches!(&error, SoundProbeError::Probe(ProbeError::DirectoryMissing(path)) if *path == audio_dir(&root)),
             "{error:?}"
         );
     }
@@ -226,7 +238,7 @@ mod tests {
         let files =
             probe_sounds("test sound", &[sound("a", &[PRESENT])], &audio_dir(&root)).unwrap();
 
-        assert_eq!(files.missing(), &HashSet::new());
+        assert_eq!(files.missing(), BTreeSet::new());
     }
 
     #[test]
@@ -291,7 +303,7 @@ mod tests {
 
     #[test]
     fn a_header_that_states_no_length_names_the_file_in_its_message() {
-        let error = ProbeError::Header {
+        let error = SoundProbeError::Header {
             label: "test sound".to_string(),
             path: PathBuf::from("sound/present.flac"),
             source: FlacHeaderError::NoLength,
@@ -306,7 +318,7 @@ mod tests {
     }
     #[test]
     fn a_header_that_states_no_sample_rate_names_the_file_in_its_message() {
-        let error = ProbeError::Header {
+        let error = SoundProbeError::Header {
             label: "test sound".to_string(),
             path: PathBuf::from("sound/present.flac"),
             source: FlacHeaderError::NoSampleRate,
@@ -328,7 +340,7 @@ mod tests {
             probe_sounds("test sound", &[sound("a", &[PRESENT])], &audio_dir(&root)).unwrap_err();
 
         assert!(
-            matches!(&error, ProbeError::Open { label, path, .. }
+            matches!(&error, SoundProbeError::Probe(ProbeError::Open { label, path, .. })
                 if label == "test sound" && path.ends_with("present.flac")),
             "{error:?}"
         );

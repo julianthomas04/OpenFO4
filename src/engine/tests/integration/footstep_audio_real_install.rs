@@ -113,7 +113,7 @@ fn dirt_and_stone_resolve_to_existing_files_for_every_gait() {
 fn the_default_set_opens_and_only_the_sources_the_game_never_shipped_are_missing() {
     let footsteps = Footsteps::new(catalog(), &audio_folder(), SEED).unwrap();
     let missing = footsteps.missing_files();
-    for file_key in missing {
+    for file_key in &missing {
         assert!(
             UNSHIPPED_FOLDERS
                 .iter()

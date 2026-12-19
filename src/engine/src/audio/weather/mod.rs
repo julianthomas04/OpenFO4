@@ -20,7 +20,7 @@ mod table;
 mod tests;
 mod thunder;
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 use std::time::Duration;
 
@@ -100,8 +100,13 @@ impl WeatherAudio {
     }
 
     /// The file keys known to be absent from the install.
-    pub fn missing_files(&self) -> &HashSet<String> {
+    pub fn missing_files(&self) -> BTreeSet<&str> {
         self.files.missing()
+    }
+
+    /// What the startup probe found for every file a weather sound can reach.
+    pub fn sound_files(&self) -> &SoundFiles {
+        &self.files
     }
 
     /// What plays at `now`, the time the frames have added up to, for the weather `input` describes

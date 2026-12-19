@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use super::*;
 use crate::assets::db::sound_catalog::SoundCatalog;
-use crate::audio::file_probe::ProbeError;
+use crate::audio::file_probe::{ProbeError, SoundProbeError};
 use crate::audio::sound_resolve::SoundError;
 use crate::audio::test_support::footsteps::{
     DIRT_FIRST_PERSON_FILES, DIRT_QUIET_FILE, SNEAK_FILE, STONE_FILE, all_files,
@@ -144,7 +144,10 @@ mod resolving {
         write_audio_file(root.path(), STONE_FILE, &[]);
         let error = sounds(root.path()).try_sound(STONE_NAME).unwrap_err();
         assert!(
-            matches!(error, AnimationSoundError::Probe(ProbeError::Open { .. })),
+            matches!(
+                error,
+                AnimationSoundError::Probe(SoundProbeError::Probe(ProbeError::Open { .. }))
+            ),
             "{error}"
         );
     }
