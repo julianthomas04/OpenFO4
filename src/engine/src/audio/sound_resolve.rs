@@ -238,28 +238,86 @@ pub fn resolve_layers_placed(
     rng: &mut dyn RandomSource,
 ) -> Result<Vec<LayerPlay>, LayersError> {
     let mut layers = Vec::new();
-    collect_layers(
-        sounds,
-        ctx,
-        key,
-        &mut Vec::new(),
-        files,
-        placement,
-        rng,
-        &mut layers,
-    )?;
+    walk_standard_descriptors(sounds, ctx, key, &mut Vec::new(), &mut |descriptor| {
+        layers.extend(one_shot_layer_placed(
+            sounds, descriptor, files, placement, rng,
+        )?);
+        Ok(())
+    })?;
     Ok(layers)
 }
 
-fn collect_layers(
+/// One layer of a sound that starts as an instance: its mix is steady when its descriptor loops.
+#[derive(Debug, Clone, PartialEq)]
+pub struct InstanceLayer {
+    pub play: LayerPlay,
+    pub looping: bool,
+}
+
+/// The layers of the descriptor `key`, walked as `resolve_layers_placed` walks them, for a sound
+/// that starts as an instance: a layer whose descriptor loops takes the steady pitch and gain of
+/// a loop (no variance) and says it loops, any other layer draws its variance as a one-shot does.
+pub fn resolve_instance_layers(
+    sounds: &SoundCatalog,
+    ctx: &dyn ConditionContext,
+    key: &str,
+    files: &SoundFiles,
+    placement: SourcePlacement,
+    rng: &mut dyn RandomSource,
+) -> Result<Vec<InstanceLayer>, LayersError> {
+    let mut layers = Vec::new();
+    walk_standard_descriptors(sounds, ctx, key, &mut Vec::new(), &mut |descriptor| {
+        layers.extend(instance_layer(sounds, descriptor, files, placement, rng)?);
+        Ok(())
+    })?;
+    Ok(layers)
+}
+
+fn instance_layer(
+    sounds: &SoundCatalog,
+    descriptor: &SoundDescriptor,
+    files: &SoundFiles,
+    placement: SourcePlacement,
+    rng: &mut dyn RandomSource,
+) -> Result<Option<InstanceLayer>, SoundError> {
+    let model = output_model(sounds, descriptor)?;
+    let Some(file_key) = pick_file(descriptor, files, rng)? else {
+        return Ok(None);
+    };
+    let channels = file_channels(descriptor, files, &file_key)?;
+    let looping = is_looping(descriptor);
+    let mix = if looping {
+        LayerMix::steady_placed(descriptor, model, &sounds.categories, channels, placement)
+    } else {
+        LayerMix::draw_placed(
+            descriptor,
+            model,
+            &sounds.categories,
+            channels,
+            placement,
+            rng,
+        )
+    }
+    .map_err(|source| mix_error(descriptor, source))?;
+    Ok(Some(InstanceLayer {
+        play: LayerPlay {
+            descriptor: DescriptorId::of(descriptor),
+            file_key,
+            mix,
+        },
+        looping,
+    }))
+}
+
+/// Calls `visit` for every standard descriptor that plays when `key` is played: its compound
+/// children are walked depth first in record order, and a descriptor whose conditions fail plays
+/// nothing, children included.
+fn walk_standard_descriptors(
     sounds: &SoundCatalog,
     ctx: &dyn ConditionContext,
     key: &str,
     path: &mut Vec<String>,
-    files: &SoundFiles,
-    placement: SourcePlacement,
-    rng: &mut dyn RandomSource,
-    layers: &mut Vec<LayerPlay>,
+    visit: &mut dyn FnMut(&SoundDescriptor) -> Result<(), SoundError>,
 ) -> Result<(), LayersError> {
     if path.iter().any(|ancestor| ancestor == key) {
         return Err(LayersError::Cycle(key.to_string()));
@@ -272,17 +330,12 @@ fn collect_layers(
         COMPOUND_DESCRIPTOR => {
             path.push(key.to_string());
             for child in &descriptor.children {
-                collect_layers(sounds, ctx, child, path, files, placement, rng, layers)?;
+                walk_standard_descriptors(sounds, ctx, child, path, visit)?;
             }
             path.pop();
             Ok(())
         }
-        STANDARD_DESCRIPTOR_TYPE => {
-            layers.extend(one_shot_layer_placed(
-                sounds, descriptor, files, placement, rng,
-            )?);
-            Ok(())
-        }
+        STANDARD_DESCRIPTOR_TYPE => Ok(visit(descriptor)?),
         descriptor_type => Err(SoundError::UnsupportedDescriptor {
             descriptor: key.to_string(),
             descriptor_type,

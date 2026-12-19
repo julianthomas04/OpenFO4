@@ -14,6 +14,7 @@ use super::error::AudioError;
 use super::event_log::JsonlSink;
 use super::events::{AudioEventRecorder, AudioEventSink};
 use super::footsteps::Footsteps;
+use super::instances::SoundInstances;
 use super::item_sounds::{ItemSoundKind, ItemSounds};
 use super::lazy_resolver::LazySoundResolver;
 use super::music::{MusicCommand, MusicDirector};
@@ -27,6 +28,7 @@ use super::weather::{WeatherAudio, WeatherAudioInput, WeatherPlay, report_disabl
 use super::weather_output::WeatherOutput;
 use super::world_music::WorldMusic;
 use super::world_playback::WorldPlayback;
+use crate::assets::db::sound_file_loops::SoundFileLoops;
 use crate::assets::layout;
 use crate::conditions::GameTime;
 use crate::footsteps::FootstepEvent;
@@ -73,6 +75,7 @@ pub struct AudioSystem<B: AudioBackend = DefaultBackend> {
     animation_sounds: AnimationSounds,
     /// The sound records [`Self::play_sound_once`] plays.
     one_shots: Option<OneShotSounds>,
+    script_sounds: SoundInstances,
     /// `None` while there are no weather sounds, and for good once their data failed.
     weather: Option<WeatherAudio>,
     /// The phase of the latest frame; footsteps, item sounds and weather play only in a gameplay phase.
@@ -177,6 +180,7 @@ impl<B: AudioBackend> AudioSystem<B> {
             sound_resolver: None,
             animation_sounds: AnimationSounds::default(),
             one_shots: None,
+            script_sounds: SoundInstances::default(),
             weather: None,
             phase: Phase::MainMenu,
             menu: None,
@@ -270,6 +274,34 @@ impl<B: AudioBackend> AudioSystem<B> {
         Ok(())
     }
 
+    /// Lets script sounds loop where the installer found the loop points of their files.
+    pub fn set_sound_loops(&mut self, loops: SoundFileLoops) {
+        self.script_sounds.set_loops(loops);
+    }
+
+    /// Starts the sound of the descriptor with the editor id descriptor for script and returns
+    /// the id of the instance, or 0 when it cannot start (an error logged once per script and
+    /// descriptor, never fatal).
+    pub fn play_script_sound(&mut self, script: &str, descriptor: &str) -> u64 {
+        self.script_sounds.play(
+            &mut self.sfx,
+            self.sound_resolver.as_mut(),
+            script,
+            descriptor,
+        )
+    }
+
+    /// Cuts the script sound instance id; an unknown or finished id is ignored.
+    pub fn stop_script_sound(&mut self, id: u64) {
+        self.script_sounds.stop(&self.sfx, id);
+    }
+
+    /// Sets the volume of the script sound instance id (linear, 0 to 1, on top of its descriptor's
+    /// gain); an unknown or finished id is ignored.
+    pub fn set_script_sound_volume(&mut self, id: u64, volume: f32) {
+        self.script_sounds.set_volume(&self.sfx, id, volume);
+    }
+
     /// Plays the sound the animation names by the editor id of its descriptor; dropped outside the
     /// gameplay phases (`in_world`) and while no animation sounds are set, like `play_footstep`. A name that cannot be played is silent (see `AnimationSounds`); a file that
     /// cannot be decoded or played is a fatal error.
@@ -317,6 +349,7 @@ impl<B: AudioBackend> AudioSystem<B> {
         self.events.advance();
         self.phase = frame.phase;
         self.report_backend_errors();
+        self.script_sounds.remove_finished();
         self.check_music_streams()?;
         for command in self.director.update(frame.phase) {
             self.apply(command)?;
@@ -360,6 +393,11 @@ impl<B: AudioBackend> AudioSystem<B> {
         self.world
             .as_ref()
             .map_or_else(Vec::new, WorldPlayback::sound_file_names)
+    }
+
+    #[cfg(test)]
+    pub(super) fn live_script_sounds(&self) -> usize {
+        self.script_sounds.len()
     }
 
     #[cfg(test)]

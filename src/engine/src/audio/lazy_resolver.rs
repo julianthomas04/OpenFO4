@@ -11,7 +11,8 @@ use std::path::PathBuf;
 use super::file_probe::{SoundFiles, SoundProbeError, probe_sounds};
 use super::sound_mix::SourcePlacement;
 use super::sound_resolve::{
-    LayerPlay, LayersError, SoundError, reachable_sounds, resolve_layers_placed,
+    InstanceLayer, LayerPlay, LayersError, SoundError, reachable_sounds, resolve_instance_layers,
+    resolve_layers_placed,
 };
 use crate::assets::db::animation_sounds::AnimationSoundCatalog;
 use crate::conditions::FreshWorldContext;
@@ -95,6 +96,25 @@ impl LazySoundResolver {
             &self.catalog.sounds,
             &self.context,
             key,
+            &self.files,
+            placement,
+            &mut self.rng,
+        )?)
+    }
+
+    /// The layers the descriptor with the editor id `name` starts as one instance: like
+    /// `layers_of_name`, but a layer whose descriptor loops is steady and says it loops.
+    pub fn instance_layers_of_name(
+        &mut self,
+        name: &str,
+        placement: SourcePlacement,
+    ) -> Result<Vec<InstanceLayer>, SoundResolveError> {
+        let key = self.form_key_of(name)?.to_owned();
+        self.probe(&key)?;
+        Ok(resolve_instance_layers(
+            &self.catalog.sounds,
+            &self.context,
+            &key,
             &self.files,
             placement,
             &mut self.rng,

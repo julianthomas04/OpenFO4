@@ -175,20 +175,29 @@ impl LayerMix {
         categories: &HashMap<String, SoundCategory>,
         channels: FileChannels,
     ) -> Result<Self, MixError> {
+        Self::steady_placed(
+            descriptor,
+            model,
+            categories,
+            channels,
+            SourcePlacement::Speakers,
+        )
+    }
+
+    /// `steady` for a source with the stated placement.
+    pub fn steady_placed(
+        descriptor: &SoundDescriptor,
+        model: &SoundOutputModel,
+        categories: &HashMap<String, SoundCategory>,
+        channels: FileChannels,
+        placement: SourcePlacement,
+    ) -> Result<Self, MixError> {
         Ok(Self {
             playback_rate: playback_rate(descriptor, 0.0)?,
-            gain_db: gain_db(
-                descriptor,
-                model,
-                categories,
-                channels,
-                SourcePlacement::Speakers,
-                0.0,
-            )?,
+            gain_db: gain_db(descriptor, model, categories, channels, placement, 0.0)?,
         })
     }
 }
-
 fn playback_rate(descriptor: &SoundDescriptor, variance: f32) -> Result<f64, MixError> {
     let rate = 1.0 + (f64::from(descriptor.freq_shift_pct) + f64::from(variance)) / 100.0;
     if rate > 0.0 {

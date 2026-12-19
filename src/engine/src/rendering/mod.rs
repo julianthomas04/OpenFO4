@@ -262,7 +262,7 @@ use crate::water_world::{Scope as WaterScope, SharedWaterWorld, WaterWorld, phys
 use activation::{Activation, TeleportRefusal, teleport_gate};
 use addon_nodes::AddonFx;
 use animated_objects::AnimatedObjects;
-use animation_audio::{load_animation_sounds, play_player_sounds};
+use animation_audio::{load_animation_sounds, load_sound_file_loops, play_player_sounds};
 use auto_activate::AutoActivate;
 use auto_anim::AutoAnim;
 use auto_character::AutoCharacters;
@@ -2413,6 +2413,9 @@ impl State {
                 seed_from_clock(),
             ) {
                 audio.set_sound_resolver(sound_resolver);
+            }
+            if let Some(loops) = load_sound_file_loops(&db_path) {
+                audio.set_sound_loops(loops);
             }
             if let Some(weather_sounds) =
                 weather_library.as_ref().map(sound_table).and_then(|table| {
