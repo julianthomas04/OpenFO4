@@ -10,6 +10,7 @@ pub mod item_sounds;
 mod log_capture;
 mod meter;
 mod mock_audio;
+mod no_device;
 pub mod weather;
 
 pub use audio_files::write_audio_file;
@@ -21,6 +22,7 @@ pub use mock_audio::{
     MockAudio, mock_manager_settings, peak_when_heard, render, render_buffer, render_manager,
     render_manager_buffer, render_manager_paced, render_paced, wait_until,
 };
+pub use no_device::NoDeviceBackend;
 
 pub const SAMPLE_RATE: u32 = 8000;
 /// Half a second of audio at `SAMPLE_RATE`.

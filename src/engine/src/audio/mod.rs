@@ -36,6 +36,8 @@ mod world_playback;
 
 #[cfg(test)]
 mod event_tests;
+#[cfg(test)]
+mod open_tests;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
 #[cfg(test)]

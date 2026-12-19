@@ -81,7 +81,7 @@ pub struct AudioSystem<B: AudioBackend = DefaultBackend> {
     audio_dir: PathBuf,
     menu_path: PathBuf,
     /// The time the frames have added up to; plan timers run on it.
-    clock: Duration,
+    plan_time: Duration,
     backend_errors: BackendErrorReporter,
     events: AudioEventRecorder,
     /// Declared last: the recording ends when the audio is dropped, after the output has stopped.
@@ -98,6 +98,26 @@ impl AudioSystem {
         settings: MenuMusicSettings,
         diagnostics: &AudioDiagnostics,
     ) -> Result<Option<Self>, AudioError> {
+        Self::open_with(
+            |main_track_builder| AudioManagerSettings {
+                main_track_builder,
+                ..AudioManagerSettings::default()
+            },
+            asset_root,
+            settings,
+            diagnostics,
+        )
+    }
+}
+impl<B: AudioBackend> AudioSystem<B> {
+    /// `open_default` for any backend: `manager_settings` makes the backend's settings around the
+    /// main track, which carries the effects `diagnostics` asks for.
+    pub(super) fn open_with(
+        manager_settings: impl FnOnce(MainTrackBuilder) -> AudioManagerSettings<B>,
+        asset_root: &Path,
+        settings: MenuMusicSettings,
+        diagnostics: &AudioDiagnostics,
+    ) -> Result<Option<Self>, AudioError> {
         let mut main_track = MainTrackBuilder::new();
         let clock = diagnostics.is_requested().then(|| {
             let (effect, clock) = AudioClock::new();
@@ -109,11 +129,7 @@ impl AudioSystem {
             main_track.add_effect(effect);
             recording
         });
-        let manager_settings = AudioManagerSettings {
-            main_track_builder: main_track,
-            ..AudioManagerSettings::default()
-        };
-        let mut audio = match Self::new(manager_settings, asset_root, settings) {
+        let mut audio = match Self::new(manager_settings(main_track), asset_root, settings) {
             Err(AudioError::Device(cause)) => {
                 tracing::error!("audio is disabled, cannot open the audio device: {cause}");
                 if diagnostics.is_requested() {
@@ -129,9 +145,6 @@ impl AudioSystem {
         audio.mix_recording = recording.map(PendingWavTap::start).transpose()?;
         Ok(Some(audio))
     }
-}
-
-impl<B: AudioBackend> AudioSystem<B> {
     pub fn new(
         manager_settings: AudioManagerSettings<B>,
         asset_root: &Path,
@@ -164,7 +177,7 @@ impl<B: AudioBackend> AudioSystem<B> {
             settings,
             audio_dir,
             menu_path,
-            clock: Duration::ZERO,
+            plan_time: Duration::ZERO,
             backend_errors: BackendErrorReporter::default(),
             events: AudioEventRecorder::default(),
             mix_recording: None,
@@ -292,7 +305,7 @@ impl<B: AudioBackend> AudioSystem<B> {
     /// weather sound data that fails turns the weather sounds off (see `WeatherOutput`).
     pub fn sync(&mut self, frame: impl Into<AudioFrame>) -> Result<(), AudioError> {
         let frame = frame.into();
-        self.clock += frame.dt;
+        self.plan_time += frame.dt;
         self.events.advance();
         self.phase = frame.phase;
         self.report_backend_errors();
@@ -303,7 +316,7 @@ impl<B: AudioBackend> AudioSystem<B> {
         if let Some(world) = &mut self.world {
             world.sync(
                 &mut self.output,
-                self.clock,
+                self.plan_time,
                 frame.time,
                 frame.place.as_ref(),
             )?;
@@ -416,7 +429,7 @@ impl<B: AudioBackend> AudioSystem<B> {
             return WeatherPlay::default();
         };
         let input = input.filter(|_| in_world(self.phase));
-        match weather.update(input, time, self.clock) {
+        match weather.update(input, time, self.plan_time) {
             Ok(play) => play,
             Err(error) => {
                 report_disabled(&error);
