@@ -11,7 +11,8 @@ use super::swap::StartOrder;
 use crate::anim::behavior::Annotation;
 
 /// Longest a graph-driven transition may take; past it the transition completes without the
-/// graph's event, so a graph that never raises it cannot hold the slot forever.
+/// graph's event, so a graph that never raises it cannot hold the slot forever. This limit is ours,
+/// not derived from graph data.
 pub(crate) const TRANSITION_TIMEOUT_SECONDS: f32 = 5.0;
 
 /// What the animator does to the graph slot this tick.
@@ -636,7 +637,7 @@ pub(super) fn timed_out(transition: &str, elapsed: f32) -> bool {
     let timed_out = elapsed > TRANSITION_TIMEOUT_SECONDS;
     if timed_out {
         tracing::warn!(
-            "animation: the {transition} did not end within {TRANSITION_TIMEOUT_SECONDS} s; moving on without the graph"
+            "animation: the {transition} did not end within {TRANSITION_TIMEOUT_SECONDS} s; treating the transition as complete"
         );
     }
     timed_out
