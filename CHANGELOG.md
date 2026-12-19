@@ -14,7 +14,7 @@
 - World drawn with fDefault1stPersonFOV in first person
 - Rain draws one streak per drop instead of the entire atlas
 
-## Built from `184835f`
+### Built from `184835f`
 
 # 07.11.2026 (0.2.0-alpha)
 
