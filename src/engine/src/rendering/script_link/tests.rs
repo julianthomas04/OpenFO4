@@ -15,7 +15,7 @@ use crate::papyrus::test_vm::{FunctionExt, Scripts};
 use crate::papyrus::{Budget, HostIdentity, HostView, ScriptEffect, ScriptVm, SitState, VmStats};
 use crate::papyrus::{InstructionBudget, PropertyInput};
 use crate::random::test_support::ScriptedRandom;
-use crate::rendering::animated_objects::DoorState;
+use crate::rendering::animated_objects::{DoorState, MarkerReached};
 use crate::rendering::world_streamer::{
     CellScripts, EnableIndex, EnableOverlay, ScriptCellEvent, ScriptPlacement,
 };
@@ -5635,6 +5635,24 @@ mod alias_activation {
         assert_eq!(run(&mut link), [message("alias heard marker")]);
     }
 
+    #[test]
+    fn the_frame_hands_the_markers_of_the_clips_to_the_scripts() {
+        let mut link = linked("ClipAlias", AliasKind::Reference);
+        link.sim.ref_alias_force_ref_to(&alias(), &pod()).unwrap();
+        run(&mut link);
+        let marker = |key: &str| MarkerReached {
+            key: key.to_owned(),
+            name: "Stage2".to_owned(),
+        };
+
+        link.link.follow_frame(
+            &mut link.sim,
+            vec![marker("0A0000:Fallout4.esm"), marker(POD)],
+        );
+
+        assert_eq!(run(&mut link), [message("alias heard marker")]);
+    }
+
     /// Registers for the animation event `FootLeft` of the player and hears it.
     fn player_watcher() -> ObjectBuilder {
         script("PlayerWatcher")
@@ -5694,14 +5712,14 @@ mod alias_activation {
             [],
             "nothing is delivered before the frame's drain"
         );
-        link.link.player_animation_events(&mut link.sim);
+        link.link.follow_frame(&mut link.sim, Vec::new());
 
         assert_eq!(
             run(&mut link),
             vec![message("heard the player step"); steps],
             "FootRight and the sound are not registered for"
         );
-        link.link.player_animation_events(&mut link.sim);
+        link.link.follow_frame(&mut link.sim, Vec::new());
         assert_eq!(run(&mut link), [], "a name is delivered once");
     }
 
@@ -6639,11 +6657,11 @@ fn the_world_answers_the_sit_state_of_the_furniture_the_sim_last_reported() {
 
     link.set_player_furniture(Some(furniture(SEAT, FurniturePhase::Seated)));
     assert_eq!(link.world.sit_state(&player), SitState::Sitting);
-    assert!(link.world.is_furniture_in_use(&identity(SEAT), false));
+    assert!(link.world.is_furniture_in_use(&identity(SEAT)));
 
     link.set_player_furniture(None);
     assert_eq!(link.world.sit_state(&player), SitState::NotSitting);
-    assert!(!link.world.is_furniture_in_use(&identity(SEAT), false));
+    assert!(!link.world.is_furniture_in_use(&identity(SEAT)));
 }
 
 #[test]
@@ -6655,4 +6673,18 @@ fn another_actor_is_not_sitting_whatever_the_player_does() {
         link.world.sit_state(&identity("0B0001:Test.esm")),
         SitState::NotSitting
     );
+}
+
+#[test]
+fn the_frame_replaces_the_furniture_the_scripts_know_with_the_one_the_sim_reports() {
+    let mut link = link_with(base_types());
+    link.set_player_furniture(Some(furniture(SEAT, FurniturePhase::Seated)));
+
+    link.link.follow_frame(&mut link.sim, Vec::new());
+
+    assert_eq!(
+        link.world.sit_state(&player_form().identity),
+        SitState::NotSitting
+    );
+    assert!(!link.world.is_furniture_in_use(&identity(SEAT)));
 }

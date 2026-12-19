@@ -527,7 +527,7 @@ impl HostView for FakeHost {
             .unwrap_or(SitState::NotSitting)
     }
 
-    fn is_furniture_in_use(&self, form: &HostIdentity, _ignore_reserved: bool) -> bool {
+    fn is_furniture_in_use(&self, form: &HostIdentity) -> bool {
         self.furniture_in_use.contains(&form.key)
     }
 

@@ -259,6 +259,6 @@ fn is_furniture_in_use(call: &mut NativeCall<'_>) -> Result<NativeOutcome, Nativ
         });
     }
     Ok(NativeOutcome::Return(Value::Bool(
-        call.host.is_furniture_in_use(&furniture, ignore_reserved),
+        call.host.is_furniture_in_use(&furniture),
     )))
 }

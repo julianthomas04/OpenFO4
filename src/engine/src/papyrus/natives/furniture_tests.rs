@@ -109,3 +109,47 @@ fn is_furniture_in_use_answers_the_host_whether_or_not_reservations_are_ignored(
         assert_eq!(furniture_in_use(false, ignore_reserved), Value::Bool(false));
     }
 }
+
+#[test]
+fn both_natives_refuse_a_call_without_a_self_object() {
+    use crate::papyrus::effects::NoQuests;
+    use crate::papyrus::name::Name;
+    use crate::papyrus::natives::{NativeCall, NativeError, NativeTable};
+    use crate::papyrus::object::World;
+    use crate::papyrus::test_vm::FakeHost;
+    use crate::random::test_support::ScriptedRandom;
+
+    let table = NativeTable::standard();
+    for (script, function, args) in [
+        ("Actor", "GetSitState", Vec::new()),
+        (
+            "ObjectReference",
+            "IsFurnitureInUse",
+            vec![Value::Bool(false)],
+        ),
+    ] {
+        let native = table
+            .get(&Name::new(script), &Name::new(function))
+            .unwrap_or_else(|| panic!("{script}.{function} is not bound"));
+        let (mut world, mut quests, mut effects, mut posts) =
+            (World::default(), NoQuests, Vec::new(), Vec::new());
+        let mut random = ScriptedRandom::silent();
+        let mut call = NativeCall {
+            self_value: Value::None,
+            args: &args,
+            world: &mut world,
+            host: &FakeHost::default(),
+            quests: &mut quests,
+            effects: &mut effects,
+            posts: &mut posts,
+            random: &mut random,
+            latent_token: crate::papyrus::LatentToken(0),
+        };
+
+        assert_eq!(
+            native(&mut call).err(),
+            Some(NativeError::NoSelf),
+            "{function}"
+        );
+    }
+}

@@ -47,16 +47,13 @@ impl State {
         if let Some(player) = self.sim.player_capsule() {
             self.scripts.detect_triggers(&PlayerCapsule::new(&player));
         }
-        self.scripts
-            .set_player_furniture(self.sim.player_furniture());
+
         for settled in self.animated_objects.take_settled() {
             self.scripts
                 .door_settled(&settled.key, settled.state, settled.cause);
         }
-        for marker in self.animated_objects.take_markers() {
-            self.scripts.animation_event(&marker.key, marker.name);
-        }
-        self.scripts.player_animation_events(&mut self.sim);
+        self.scripts
+            .follow_frame(&mut self.sim, self.animated_objects.take_markers());
         let actions = self.scripts.tick(vm, world_dt, started, &mut self.sim);
         for action in actions {
             self.apply_engine_action(action);

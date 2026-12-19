@@ -43,7 +43,7 @@ use crate::papyrus::{
     ScriptEffect, ScriptSource, ScriptVm, TimeBudget, Value, VmStats,
 };
 use crate::random::RandomSource;
-use crate::rendering::animated_objects::DoorState;
+use crate::rendering::animated_objects::{DoorState, MarkerReached};
 use crate::rendering::trigger_volumes::{PlayerCapsule, TriggerOccupancy};
 use crate::rendering::world_streamer::{
     CellScripts, EnableIndex, EnableOverlay, PersistentScripts, QuestScriptsRead, ScriptCellEvent,
@@ -715,9 +715,15 @@ impl ScriptLink {
         });
     }
 
-    /// The names the player's animation raised since the last frame reach the scripts registered
-    /// for them on the player, through the same path as the markers of any other clip.
-    pub(crate) fn player_animation_events(&mut self, sim: &mut SimWorld) {
+    /// What the frame's simulation and clips tell the scripts before they run: the furniture the
+    /// player is in, the markers the clips of references passed, and the names the player's own
+    /// animation raised since the last frame, which reach the scripts registered for them on the
+    /// player through the same path as any other marker.
+    pub(crate) fn follow_frame(&mut self, sim: &mut SimWorld, markers: Vec<MarkerReached>) {
+        self.set_player_furniture(sim.player_furniture());
+        for marker in markers {
+            self.animation_event(&marker.key, marker.name);
+        }
         for name in sim.drain_player_raised_names() {
             self.animation_event(PLAYER_REF, name);
         }

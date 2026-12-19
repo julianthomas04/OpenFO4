@@ -1,6 +1,7 @@
 //! What the scripts may ask about the world, and the per-reference state scripts change: enable
 //! state, blocked activation, destruction.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -69,6 +70,9 @@ pub(crate) struct ScriptWorld {
     destroyed: HashSet<String>,
     /// The furniture the player is in, as the sim last reported it.
     player_furniture: Option<PlayerFurniture>,
+    /// The actors whose sit state was asked for although only the player's is modelled, so each
+    /// is logged once without building a key per call.
+    sit_state_asked: RefCell<HashSet<String>>,
 }
 
 impl ScriptWorld {
@@ -85,11 +89,20 @@ impl ScriptWorld {
             blocked: HashMap::new(),
             destroyed: HashSet::new(),
             player_furniture: None,
+            sit_state_asked: RefCell::default(),
         }
     }
 
     pub(crate) fn set_player_furniture(&mut self, furniture: Option<PlayerFurniture>) {
         self.player_furniture = furniture;
+    }
+
+    fn warn_sit_state_not_modelled(&self, key: &str) {
+        let mut asked = self.sit_state_asked.borrow_mut();
+        if !asked.contains(key) {
+            tracing::warn!("actor furniture state not modelled: {key} answers not sitting");
+            asked.insert(key.to_owned());
+        }
     }
 
     pub(crate) fn state(&self, key: &str) -> Option<&RefState> {
@@ -449,12 +462,7 @@ impl HostView for ScriptWorld {
     /// logged once per actor.
     fn sit_state(&self, form: &HostIdentity) -> SitState {
         if form.key != PLAYER_REF {
-            crate::utils::warn_once(&format!("sit-state:{}", form.key), || {
-                format!(
-                    "actor furniture state not modelled: {} answers not sitting",
-                    form.key
-                )
-            });
+            self.warn_sit_state_not_modelled(&form.key);
             return SitState::NotSitting;
         }
         sit_state_of(
@@ -464,7 +472,7 @@ impl HostView for ScriptWorld {
         )
     }
 
-    fn is_furniture_in_use(&self, form: &HostIdentity, _ignore_reserved: bool) -> bool {
+    fn is_furniture_in_use(&self, form: &HostIdentity) -> bool {
         self.player_furniture
             .as_ref()
             .is_some_and(|furniture| furniture.reference == form.key)
