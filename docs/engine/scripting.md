@@ -114,6 +114,104 @@ trigger volume; the volumes of model shapes are unaffected.
   reference leaves the world, or after the clip's length plus one second.
 - `Activate` runs the engine's default activation of the target, as the player
   would.
+- `SetDisabledControls` carries the player controls scripts have switched off
+  (see [Player controls](#player-controls)).
+- `FadeScreen` starts the screen fade (see [Screen fade](#screen-fade)).
+- `ForceWeather` sets the sky weather (see [Weather](#weather)).
+
+## Player controls
+
+A script takes controls away from the player through an `InputEnableLayer`
+(`papyrus/natives/input_enable_layer.rs`). Each layer holds the controls it
+switched off, and a control is off while any live layer holds it
+(`papyrus/input_layers.rs`). A layer ends when its script deletes it or when
+no script variable, stack or waiting event names it any more
+(`papyrus/references.rs`), so a script that ends or is detached gives its
+controls back.
+
+The machine reports the combined set once per change as
+`ScriptEffect::SetDisabledControls`; `State::disabled_controls` keeps it.
+`rendering/script_controls.rs` applies it to the input:
+
+| Control | Effect |
+|---|---|
+| Movement | No walking and no jump |
+| Jumping | No jump |
+| Sprinting, Running | No sprint |
+| Sneaking | No crouch |
+| Looking | Mouse motion does not turn the camera |
+| Activate | The activate key does nothing |
+| Menu | The Pip-Boy does not open |
+| JournalTabs | The keys that open a Pip-Boy page directly do nothing |
+
+The layer keeps the state of the other controls (Fighting, VATS, Favorites,
+CamSwitch, FastTravel, ZKey) and answers queries about it, but the engine has
+no input to take away for them.
+
+## Screen fade
+
+`Game.FadeOutGame(abFadingOut, abBlackFade, afSecsBeforeFade, afFadeDuration,
+abStayFaded)` becomes `ScriptEffect::FadeScreen`. The call does not make the
+script wait: `rendering/screen_fade.rs` times the delay and the fade on script
+time, the world seconds `Utility.Wait` counts in, and every script shares the
+one fade.
+
+After the delay a flat colour ramps linearly over the duration, black or white
+when `abBlackFade` is false. A fade-out goes to full cover and a fade-in back to
+the picture. A call replaces the running fade and goes on from its cover. A
+fade-out holds its cover with `abStayFaded`; without it the cover holds for
+`FULL_COVER_HOLD_WITHOUT_STAY_SECONDS` and then cuts back to the picture, with
+no ramp.
+
+The cover is drawn over the world and under the HUD, the loading screen, the
+menus and the developer UI (`rendering/screen_fade_frame.rs`). A black cover
+takes the HUD's opacity down with it, to nothing at full cover, and brings up
+the loading screen's busy glyph; a white cover leaves the HUD as it is
+(`Cover::hud_opacity`). The capture cannot tell whether the original ties the
+HUD to the fade or switches to a loading-style state: both give the same
+pixels. A shot waits until no cover remains (`Blocker::ScreenFade`), so a fade
+with `abStayFaded` blocks it until the shot's 300 s timeout (`SHOT_TIMEOUT`). The
+Pip-Boy draws above the fade.
+
+The rules below were measured on the original in the capture
+`20261218-2206-qp_fade` and live in `rendering/screen_fade.rs`:
+
+| Rule | Value |
+|---|---|
+| `FADE_IN_FROM_CLEAR_STARTS_COVERED` | true: a fade-in asked of a clear screen cuts to full cover (at +0.3 s), holds through the delay and then rises. |
+| `FULL_COVER_HOLD_WITHOUT_STAY_SECONDS` | 0.15 s: a fade-out without `abStayFaded` cuts back 0.1 to 0.2 s after full cover. |
+| `Cover::hud_opacity` | Black: 1 minus the cover. White: 1. The compass shows at 61 % at about 50 % black cover, is gone at full black and is at full brightness over full white. |
+
+## Weather
+
+`Weather.ForceActive(abOverride)` becomes `ScriptEffect::ForceWeather`. The link
+looks the weather's form key up in the climate's `WeatherLibrary`
+(`rendering/weather/force.rs`) and applies `WeatherEdit::Force`, which settles
+the weather at once and ends a running transition. A weather the climate does
+not pick from is logged and ignored.
+
+## Known differences from the original
+
+- `Weather.ForceActive(abOverride = true)` keeps the weather until it is
+  released. The weather cycle has no hold, so the weather is forced once, the
+  next roll may change it, and the call is logged once. `Weather.ReleaseOverride`
+  is not bound.
+- The fades take longer than the original's and start earlier. Measured in
+  `20261218-2206-qp_fade`, a 3 s fade takes 2.4 to 2.9 s, a 2 s fade 1.8 to
+  1.9 s, and a fade without a delay starts about 0.4 s after the call.
+- A fade that asks for another colour while a cover is held takes that colour
+  at once: a held white cover turns black the moment a black fade-in is asked.
+  The original's behaviour is not measured.
+- The fade runs on world time, so it stands still while the Pip-Boy holds the
+  world (ASSUMED). A capture that decides it starts a fade with a long delay and
+  opens the Pip-Boy during the delay.
+- The exit of Vault 111 also runs two image-space effects, `VaultExitImod`
+  (04290B, 27 s) and `BlackHalfSecond` (054797). `VaultExitImod` is black until
+  1.5 s and clear by 6 s, blurs the picture until about 23 s and over-exposes it
+  until about 27 s. They are not applied, because `ImageSpaceModifier.Apply` is
+  not bound, so the engine shows only the fade of
+  `vaultExitCommonWealthSCRIPT`: black for its 2 s delay and clear after a
+  further 0.5 s.
 
 ## Developer tools
 

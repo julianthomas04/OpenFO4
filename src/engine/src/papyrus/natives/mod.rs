@@ -17,11 +17,13 @@ mod alias;
 mod debug;
 mod game;
 mod global_variable;
+mod input_enable_layer;
 mod math;
 mod object_reference;
 mod quest;
 mod script_object;
 mod utility;
+mod weather;
 
 use std::collections::HashMap;
 
@@ -84,6 +86,10 @@ pub(crate) enum NativeError {
     NoSelf,
     #[error("it needs a script instance, but was called on a form without one")]
     NoInstance,
+    #[error("the input layer was deleted")]
+    LayerGone,
+    #[error("{name} is {value}, which is no time, so the call does nothing")]
+    NotATime { name: &'static str, value: f32 },
     #[error(transparent)]
     Quests(#[from] QuestHostError),
 }
@@ -112,17 +118,19 @@ pub(crate) struct NativeTable {
     entries: HashMap<(Name, Name), NativeFn>,
 }
 
-const STANDARD: [&[NativeEntry]; 10] = [
+const STANDARD: [&[NativeEntry]; 12] = [
     actor::NATIVES,
     alias::NATIVES,
     debug::NATIVES,
     game::NATIVES,
     global_variable::NATIVES,
+    input_enable_layer::NATIVES,
     math::NATIVES,
     object_reference::NATIVES,
     quest::NATIVES,
     script_object::NATIVES,
     utility::NATIVES,
+    weather::NATIVES,
 ];
 
 /// Every native the machine implements, across all files.
@@ -275,6 +283,8 @@ fn acknowledge(result: QuestResult<()>) -> Result<NativeOutcome, NativeError> {
     answer(result, |()| Value::None)
 }
 
+#[cfg(test)]
+mod fade_weather_tests;
 #[cfg(test)]
 mod quest_tests;
 

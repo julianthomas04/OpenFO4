@@ -249,7 +249,21 @@ fn base_types() -> Vec<ObjectBuilder> {
                     .param("asFuncName", "String")
                     .param("aParams", "Var[]"),
             ),
-        script("Game").function(native("GetPlayer").global().returns("Actor")),
+        script("Game")
+            .function(native("GetPlayer").global().returns("Actor"))
+            .function(
+                native("FadeOutGame")
+                    .global()
+                    .param("abFadingOut", "Bool")
+                    .param("abBlackFade", "Bool")
+                    .param("afSecsBeforeFade", "Float")
+                    .param("afFadeDuration", "Float")
+                    .param("abStayFaded", "Bool"),
+            ),
+        script("Weather")
+            .parent("Form")
+            .function(native("ForceActive").param("abOverride", "Bool")),
+        input_enable_layer_type(),
         script("Location").parent("Form"),
         script("GlobalVariable")
             .parent("Form")
@@ -290,6 +304,64 @@ fn base_types() -> Vec<ObjectBuilder> {
             .function(native("GetLocation").returns("Location"))
             .function(native("Clear")),
     ]
+}
+
+/// The parameters of `DisablePlayerControls` and `EnablePlayerControls`, as the `.pex` names them.
+const PLAYER_CONTROLS_PARAMETERS: [&str; 11] = [
+    "abMovement",
+    "abFighting",
+    "abCamSwitch",
+    "abLooking",
+    "abSneaking",
+    "abMenu",
+    "abActivate",
+    "abJournalTabs",
+    "abVATS",
+    "abFavorites",
+    "abRunning",
+];
+
+/// The single controls of `InputEnableLayer`, as `Enable<name>` and `Is<name>Enabled`.
+const SINGLE_CONTROLS: [&str; 15] = [
+    "Activate",
+    "VATS",
+    "CamSwitch",
+    "FastTravel",
+    "Favorites",
+    "Fighting",
+    "Journal",
+    "Jumping",
+    "Looking",
+    "Menu",
+    "Movement",
+    "Running",
+    "Sprinting",
+    "ZKey",
+    "Sneaking",
+];
+
+/// `InputEnableLayer` with the natives its `.pex` declares.
+fn input_enable_layer_type() -> ObjectBuilder {
+    let player_controls = |name: &str| {
+        PLAYER_CONTROLS_PARAMETERS
+            .into_iter()
+            .fold(native(name), |function, parameter| {
+                function.param(parameter, "Bool")
+            })
+    };
+    let mut layer = script("InputEnableLayer")
+        .parent("ScriptObject")
+        .function(native("Create").global().returns("InputEnableLayer"))
+        .function(native("Delete"))
+        .function(native("Reset"))
+        .function(player_controls("DisablePlayerControls"))
+        .function(player_controls("EnablePlayerControls"));
+    for control in SINGLE_CONTROLS {
+        layer = layer
+            .function(native(&format!("Enable{control}")).param("abEnable", "Bool"))
+            .function(native(&format!("Is{control}Enabled")).returns("Bool"));
+    }
+    layer
 }
 
 /// `Quest` with the natives its `.pex` declares.

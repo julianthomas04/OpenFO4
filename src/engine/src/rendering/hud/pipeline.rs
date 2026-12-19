@@ -135,19 +135,30 @@ impl HudPipeline {
 
     /// The bind group holding `tint`, the colour and opacity every HUD vertex is multiplied by.
     pub fn create_tint_bind_group(&self, device: &wgpu::Device, tint: &UiTint) -> wgpu::BindGroup {
+        self.create_tint_uniform(device, tint).0
+    }
+
+    /// Like [`Self::create_tint_bind_group`], with the buffer the bind group reads, so the tint
+    /// can be rewritten.
+    pub fn create_tint_uniform(
+        &self,
+        device: &wgpu::Device,
+        tint: &UiTint,
+    ) -> (wgpu::BindGroup, wgpu::Buffer) {
         let tint_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("hud_tint"),
             contents: bytemuck::bytes_of(tint),
-            usage: wgpu::BufferUsages::UNIFORM,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
-        device.create_bind_group(&wgpu::BindGroupDescriptor {
+        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("hud_tint_bg"),
             layout: &self.tint_layout,
             entries: &[wgpu::BindGroupEntry {
                 binding: 0,
                 resource: tint_buffer.as_entire_binding(),
             }],
-        })
+        });
+        (bind_group, tint_buffer)
     }
 }
 

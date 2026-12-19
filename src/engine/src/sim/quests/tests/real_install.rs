@@ -155,7 +155,7 @@ pub(super) struct RealWorld {
     pub(super) catalog: Arc<QuestCatalog>,
     globals: GlobalStore,
     facts: RefTypes,
-    world: WorldFacts,
+    pub(super) world: WorldFacts,
     clock: crate::sim::world_clock::WorldClock,
     form_keywords_present: bool,
 }

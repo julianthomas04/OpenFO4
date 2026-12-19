@@ -51,7 +51,14 @@ fn started(mut link: ScriptLink) -> Linked {
 /// engine does: the catalog installed, the quest and alias scripts attached, their variables
 /// read by the quest conditions.
 pub(crate) fn installed_new_game_world() -> SimWorld {
-    let mut session = quest_read_ahead::installed_quests();
+    installed_new_game(false).link.sim
+}
+
+/// The session the game has once the new game began: the link of the quest scripts and stage
+/// fragments with the quests ready and begun, and, with `persistent`, the persistent references
+/// read and attached (the start-up queue has run empty).
+fn installed_new_game(persistent: bool) -> quest_read_ahead::InstalledQuests {
+    let mut session = quest_read_ahead::installed_quests_reading(persistent);
     let mut frames = 0_u32;
     while !session.link.quests_ready() {
         session.link.tick(0.016);
@@ -68,7 +75,8 @@ pub(crate) fn installed_new_game_world() -> SimWorld {
         &mut link.sim,
     );
     assert!(!pending, "the new game did not begin");
-    session.link.sim
+    run_until_idle(&mut session.link);
+    session
 }
 
 impl Linked {
@@ -211,6 +219,73 @@ fn a_streamed_in_reference_runs_oninit_then_oncellattach_then_onload() {
             message("OnInit"),
             message("OnCellAttach"),
             message("OnLoad")
+        ]
+    );
+}
+
+#[test]
+fn a_fade_and_a_forced_weather_come_back_as_engine_actions_in_the_order_of_the_calls() {
+    use crate::papyrus::test_pex::float;
+    use crate::papyrus::{FadeColour, PropertyValue, ScreenFadeRequest};
+    const CLEAR: &str = "02B52A:Fallout4.esm";
+    let sky = script("Sky")
+        .parent("ObjectReference")
+        .variable("::TheWeather_var", "Weather", none())
+        .auto_property("TheWeather", "Weather", "::TheWeather_var")
+        .function(
+            func("OnInit")
+                .global_call(
+                    "Game",
+                    "FadeOutGame",
+                    "::nonevar",
+                    vec![
+                        boolean(true),
+                        boolean(false),
+                        float(1.0),
+                        float(2.0),
+                        boolean(true),
+                    ],
+                )
+                .method(
+                    "ForceActive",
+                    id("::TheWeather_var"),
+                    "::nonevar",
+                    vec![boolean(true)],
+                ),
+        );
+    let mut link = link_with(base_types().add(sky));
+    let mut sky_cell = cell(&["R"], &[]);
+    Arc::get_mut(&mut sky_cell).unwrap().scripts.insert(
+        "R".to_owned(),
+        vec![AttachedScript {
+            name: "Sky".to_owned(),
+            properties: vec![PropertyInput {
+                name: "TheWeather".to_owned(),
+                value: PropertyValue::Object {
+                    form: CLEAR.to_owned(),
+                    alias: None,
+                },
+            }],
+        }],
+    );
+    load(&mut link, &sky_cell);
+
+    let actions = run(&mut link);
+
+    assert_eq!(
+        actions,
+        [
+            EngineAction::FadeScreen(ScreenFadeRequest {
+                fading_out: true,
+                colour: FadeColour::White,
+                delay_seconds: 1.0,
+                duration_seconds: 2.0,
+                stay_faded: true,
+            }),
+            EngineAction::ForceWeather {
+                weather: CLEAR.to_owned(),
+                hold: true
+            },
         ]
     );
 }
@@ -2468,7 +2543,14 @@ struct InstalledCells {
 }
 
 impl InstalledCells {
+    /// The data the game has once a session started: the persistent references' scripts are read too.
     fn open() -> Self {
+        let installed = Self::open_without_persistent();
+        installed.data.load_persistent(&installed.db);
+        installed
+    }
+
+    fn open_without_persistent() -> Self {
         use crate::assets::db::test_support::installed_database;
         use crate::assets::{AssetRootEnv, resolve_asset_root};
         use crate::rendering::world_streamer::ScriptData;
@@ -2578,15 +2660,19 @@ struct Walked {
 }
 
 /// Runs every queued attach and its events, outside any measured frame; returns their actions.
+/// The first tick runs before the queues are looked at: it is the one that takes the read
+/// persistent references over into the start-up queue.
 fn run_until_idle(link: &mut Linked) -> Vec<EngineAction> {
-    let mut actions = Vec::new();
+    let tick =
+        |link: &mut Linked| link.tick_with_budget(0.016, &mut InstructionBudget::new(1_000_000));
+    let mut actions = tick(link);
     for _ in 0..2_000 {
         if link.queued() == 0 {
             break;
         }
-        actions.extend(link.tick_with_budget(0.016, &mut InstructionBudget::new(1_000_000)));
+        actions.extend(tick(link));
     }
-    actions.extend(link.tick_with_budget(0.016, &mut InstructionBudget::new(1_000_000)));
+    actions.extend(tick(link));
     actions
 }
 
@@ -2646,6 +2732,411 @@ fn real_install_the_player_walking_across_the_tripwire_sets_it_off() {
     assert!(link.world.is_destroyed(TRIPWIRE));
 }
 
+/// The trigger references of the first quest, MQ102 "Out of Time", with the cell each stands in
+/// (`placed_objects`): `defaultrefontriggerenter` at stages 0, 3, 20, 55 (four), 60 and 70, and
+/// the `vaultExitCommonWealthSCRIPT` volume that sets stage 10.
+const MQ102_TRIGGERS: [(&str, &str); 10] = [
+    ("01ED87:Fallout4.esm", VAULT_111_CRYO),
+    ("01EE87:Fallout4.esm", VAULT_111_CRYO),
+    ("051877:Fallout4.esm", "00DD41:Fallout4.esm"),
+    ("06F0F0:Fallout4.esm", "00DD3F:Fallout4.esm"),
+    ("01D2C0:Fallout4.esm", "018AA2:Fallout4.esm"),
+    ("01D2C2:Fallout4.esm", "018AA2:Fallout4.esm"),
+    ("01D2C3:Fallout4.esm", "018AA2:Fallout4.esm"),
+    ("01D2C4:Fallout4.esm", "018AA2:Fallout4.esm"),
+    ("01D279:Fallout4.esm", "00DDDF:Fallout4.esm"),
+    ("01D315:Fallout4.esm", "017DF7:Fallout4.esm"),
+];
+
+/// The stage 0 trigger beside the player's pod in Vault 111.
+const POD_TRIGGER: &str = "01ED87:Fallout4.esm";
+
+/// A second stage 10 trigger of MQ102 (`defaultrefontriggerenter`) that the data places
+/// initially disabled, with the cell it stands in.
+const DISABLED_STAGE_10_TRIGGER: (&str, &str) = ("01D15D:Fallout4.esm", "00DD41:Fallout4.esm");
+
+/// Where the player stands, free, after leaving the pod: game units, soles. Measured in vanilla,
+/// job `20261217-1744-bg_q13v2_makestate` (642.24, -411.20, -59.61).
+const FREE_AFTER_POD_GAME: [f32; 3] = [642.24, -411.20, -59.61];
+
+/// The player's capsule standing with its soles at `feet` (engine space).
+fn player_standing_at(feet: glam::Vec3) -> crate::rendering::trigger_volumes::PlayerCapsule {
+    crate::rendering::trigger_volumes::PlayerCapsule::new(&crate::sim::PlayerCapsuleSpec {
+        center: feet + glam::Vec3::Y * crate::sim::CENTER_ABOVE_FEET,
+        half_cylinder: 3.8,
+        radius: 2.5,
+    })
+}
+
+fn volumes_of<'a>(
+    cell: &'a CellScripts,
+    key: &'a str,
+) -> impl Iterator<Item = &'a crate::rendering::trigger_volumes::TriggerVolume> {
+    cell.triggers.iter().filter(move |volume| volume.key == key)
+}
+
+fn entered_key(crossings: &[crate::rendering::trigger_volumes::Crossing], key: &str) -> bool {
+    crossings
+        .iter()
+        .any(|crossing| crossing.entered && crossing.key == key)
+}
+
+#[test]
+#[ignore = "needs a converted installation with assets/scripts (OPENFO4_INSTALL_DIR)"]
+fn real_install_every_mq102_trigger_has_a_volume_and_starts_enabled() {
+    let installed = InstalledCells::open();
+    for (reference, cell_key) in MQ102_TRIGGERS {
+        let cell = installed.interior(cell_key);
+
+        let placement = cell
+            .placements
+            .iter()
+            .find(|placement| placement.key == reference)
+            .unwrap_or_else(|| panic!("{reference} is not placed in {cell_key}"));
+
+        assert!(
+            volumes_of(&cell, reference).next().is_some(),
+            "{reference} in {cell_key} has no trigger volume"
+        );
+        assert!(
+            placement.initially_enabled,
+            "{reference} in {cell_key} starts disabled, so its volume is dead until a script enables it"
+        );
+    }
+}
+
+#[test]
+#[ignore = "needs a converted installation with assets/scripts (OPENFO4_INSTALL_DIR)"]
+fn real_install_the_initially_disabled_trigger_is_not_entered_while_disabled() {
+    use crate::rendering::trigger_volumes::TriggerOccupancy;
+    let (reference, cell_key) = DISABLED_STAGE_10_TRIGGER;
+    let installed = InstalledCells::open();
+    let cell = installed.interior(cell_key);
+    let mut link = installed.link();
+    load(&mut link, &cell);
+    run_until_idle(&mut link);
+    hold_the_clock_as_the_intro_does(&mut link);
+    let volume = volumes_of(&cell, reference)
+        .next()
+        .unwrap_or_else(|| panic!("{reference} has no trigger volume"));
+    let (mins, maxs) = volume.bounds();
+    let middle = (mins + maxs) / 2.0;
+    let player = player_standing_at(glam::Vec3::new(middle.x, mins.y, middle.z));
+    let mut occupancy = TriggerOccupancy::default();
+    occupancy.add(&cell.triggers);
+    assert!(link.world.is_inert(reference), "{reference} is not inert");
+
+    let while_disabled = occupancy.detect(&player, |key| !link.world.is_inert(key));
+    let if_it_were_enabled = occupancy.detect(&player, |_| true);
+
+    assert!(
+        !entered_key(&while_disabled, reference),
+        "the disabled {reference} was entered: {while_disabled:?}"
+    );
+    assert!(
+        entered_key(&if_it_were_enabled, reference),
+        "the player is not inside the volume of {reference}, so this test proves nothing: {if_it_were_enabled:?}"
+    );
+}
+
+/// The soles stand below the stage 0 trigger's box, so a point test would miss it; the capsule
+/// reaches into it, which is what the game's character controller does too.
+#[test]
+#[ignore = "needs a converted installation with assets/scripts (OPENFO4_INSTALL_DIR)"]
+fn real_install_the_player_free_after_the_pod_is_inside_the_stage_0_trigger() {
+    use crate::bethesda_space::position_to_engine;
+    use crate::rendering::trigger_volumes::TriggerOccupancy;
+    let installed = InstalledCells::open();
+    let cell = installed.interior(VAULT_111_CRYO);
+    let [x, y, z] = FREE_AFTER_POD_GAME;
+    let feet = position_to_engine(x, y, z);
+    let volume = volumes_of(&cell, POD_TRIGGER)
+        .next()
+        .unwrap_or_else(|| panic!("{POD_TRIGGER} has no trigger volume"));
+    let (mins, maxs) = volume.bounds();
+    println!("{POD_TRIGGER} box {mins} to {maxs}, soles at {feet}");
+    let mut occupancy = TriggerOccupancy::default();
+    occupancy.add(&cell.triggers);
+
+    let crossings = occupancy.detect(&player_standing_at(feet), |_| true);
+
+    assert!(
+        mins.y > feet.y,
+        "the soles are no longer below the box (box bottom {}, soles {}); the capsule test is not what decides this any more",
+        mins.y,
+        feet.y
+    );
+    assert!(
+        entered_key(&crossings, POD_TRIGGER),
+        "the player free after the pod does not touch {POD_TRIGGER}: {crossings:?}"
+    );
+}
+
+/// What the player standing in the stage 10 trigger `051877` of MQ102 in `Vault111Ext` makes
+/// happen: the actions the engine is told, the quest, and the link after the script ran.
+struct VaultExitRun {
+    link: Linked,
+    quest: crate::sim::QuestKey,
+    actions: Vec<EngineAction>,
+    /// Every script error counted up to the moment before the trigger event is delivered: the
+    /// persistent references, the new game's quests and the load of the cell.
+    errors_before_the_trigger: ScriptErrors,
+}
+
+/// Script errors counted where they happen (not once per message like the log), by script, function
+/// and kind.
+type ScriptErrors = std::collections::BTreeMap<(String, String, String), u64>;
+
+fn script_errors(link: &Linked) -> ScriptErrors {
+    let diagnostics = &link
+        .vm
+        .as_ref()
+        .expect("the link has a machine")
+        .machine()
+        .diagnostics;
+    diagnostics
+        .occurrences
+        .iter()
+        .map(|((script, function, kind), count)| {
+            (
+                (
+                    script.to_string(),
+                    function.to_string(),
+                    format!("{kind:?}"),
+                ),
+                *count,
+            )
+        })
+        .collect()
+}
+
+fn errors_since(now: &ScriptErrors, before: &ScriptErrors) -> ScriptErrors {
+    now.iter()
+        .filter_map(|(key, count)| {
+            let new = count - before.get(key).copied().unwrap_or(0);
+            (new > 0).then(|| (key.clone(), new))
+        })
+        .collect()
+}
+
+/// The errors grouped by kind: how many distinct script and function pairs, how many occurrences,
+/// and the pairs with most of them.
+fn print_error_table(title: &str, errors: &ScriptErrors) {
+    let mut kinds = std::collections::BTreeMap::<&str, Vec<(&str, &str, u64)>>::default();
+    for ((script, function, kind), count) in errors {
+        kinds
+            .entry(kind)
+            .or_default()
+            .push((script, function, *count));
+    }
+    println!(
+        "{title}: {} occurrences in {} script and function pairs",
+        errors.values().sum::<u64>(),
+        errors.len()
+    );
+    for (kind, mut rows) in kinds {
+        rows.sort_by_key(|row| std::cmp::Reverse(row.2));
+        let top: Vec<String> = rows
+            .iter()
+            .take(3)
+            .map(|(script, function, count)| format!("{script}.{function} x{count}"))
+            .collect();
+        println!(
+            "  {kind}: {} distinct, {} occurrences; top: {}",
+            rows.len(),
+            rows.iter().map(|row| row.2).sum::<u64>(),
+            top.join(", ")
+        );
+    }
+}
+
+/// MQ102's stage 0 fragment waits three seconds and then sets the `TimeScale` global to 0, holding the clock
+/// through the intro; the player reaches the exit trigger long after that. Plays the world until it did, so
+/// the trigger fires in the order of the game.
+fn hold_the_clock_as_the_intro_does(link: &mut Linked) {
+    for _ in 0..200 {
+        if link.sim.world_clock().time_scale() == 0.0 {
+            return;
+        }
+        link.tick_with_budget(0.25, &mut InstructionBudget::new(1_000_000));
+    }
+    panic!("the stage 0 fragment never held the clock");
+}
+
+/// The trigger `051877` runs `vaultExitCommonWealthSCRIPT`: the script takes the player's controls
+/// through an `InputEnableLayer`, forces the weather, fades in, waits, and only then sets stage 10.
+fn run_the_vault_exit_trigger() -> VaultExitRun {
+    use crate::sim::quests::ScriptContext;
+    const VAULT_EXIT_TRIGGER: &str = "051877:Fallout4.esm";
+    const VAULT_111_EXT: &str = "00DD41:Fallout4.esm";
+    let quest_read_ahead::InstalledQuests {
+        mut link,
+        installed,
+        ..
+    } = installed_new_game(true);
+    let cell = installed.interior(VAULT_111_EXT);
+    let quest = link
+        .sim
+        .quest_key_by_editor_id("MQ102")
+        .expect("the catalog has MQ102");
+    link.sim
+        .quest_set_current_stage_id(&quest, 0, &ScriptContext::without_scripts())
+        .expect("SetStage(0) on MQ102");
+    load(&mut link, &cell);
+    run_until_idle(&mut link);
+    hold_the_clock_as_the_intro_does(&mut link);
+    let volume = volumes_of(&cell, VAULT_EXIT_TRIGGER)
+        .next()
+        .unwrap_or_else(|| panic!("{VAULT_EXIT_TRIGGER} has no trigger volume"));
+    let (mins, maxs) = volume.bounds();
+    let middle = (mins + maxs) / 2.0;
+    let player = player_standing_at(glam::Vec3::new(middle.x, mins.y, middle.z));
+    assert!(!link.sim.quest_is_stage_done(&quest, 10).unwrap());
+    assert!(
+        link.vm
+            .as_ref()
+            .unwrap()
+            .handles_event(&super::identity(RESPEC_TRIGGER), "OnTriggerEnter"),
+        "{RESPEC_TRIGGER} has no vaultExitElevatorSCRIPT instance, so it is not a known reference"
+    );
+    assert!(
+        link.link.world.is_enabled(RESPEC_TRIGGER),
+        "{RESPEC_TRIGGER} is disabled before the trigger, so its being disabled afterwards proves nothing"
+    );
+
+    let errors_before_the_trigger = script_errors(&link);
+    link.detect_triggers(&player);
+    let mut actions = Vec::new();
+    for _ in 0..200 {
+        actions.extend(link.tick_with_budget(0.25, &mut InstructionBudget::new(1_000_000)));
+        if link.sim.quest_is_stage_done(&quest, 10).unwrap() {
+            break;
+        }
+    }
+    actions.extend(run_until_idle(&mut link));
+    assert!(
+        link.sim.quest_is_stage_done(&quest, 10).unwrap(),
+        "the trigger did not take the quest to stage 10: nothing of the route ran"
+    );
+    VaultExitRun {
+        link,
+        quest,
+        actions,
+        errors_before_the_trigger,
+    }
+}
+
+/// The elevator's trigger reference. MQ102's stage 10 fragment calls
+/// `(RespecTriggerREF as vaultExitElevatorSCRIPT).DeleteMyInputLayer()` and disables it. With the
+/// elevator's own layer `RespecEnableLayer` unset (only the elevator's `OnTriggerEnter` makes it) that
+/// call raises no error and deletes no layer (checked by a direct call that counted the
+/// `InputEnableLayer.Delete` natives), so the layer of `vaultExitCommonWealthSCRIPT` is released by the
+/// sweep for layers nothing names.
+const RESPEC_TRIGGER: &str = "08C94A:Fallout4.esm";
+
+/// What each version of this test supported: v1 (no persistent references, no quest scripts): stage 10
+/// reached, the controls locked and released, the release only by the sweep for layers nothing names. v2
+/// (persistent references attached): the elevator instance exists, the release still only by the sweep, the
+/// stage 10 fragment never ran. v3 (the quest link, as the game): the fragment runs and disables the
+/// elevator trigger, the release is still the sweep (the fragment's `DeleteMyInputLayer` has no layer of
+/// the elevator to delete).
+///
+/// The outcomes of the route: the controls go off and come back, the screen fades in from black
+/// after two seconds, `CommonwealthClear` becomes the weather, and MQ102 reaches stage 10. Run with
+/// `OPENFO4_INSTALL_DIR=<install> cargo test --lib
+/// real_install_the_vault_exit_trigger_has_its_outcomes -- --ignored --nocapture`.
+#[test]
+#[ignore = "needs a converted installation with assets/scripts (OPENFO4_INSTALL_DIR)"]
+fn real_install_the_vault_exit_trigger_has_its_outcomes() {
+    use crate::papyrus::{ControlSet, FadeColour, ScreenFadeRequest};
+    let VaultExitRun {
+        link,
+        quest,
+        actions,
+        ..
+    } = run_the_vault_exit_trigger();
+
+    let told: Vec<ControlSet> = actions
+        .iter()
+        .filter_map(|action| match action {
+            EngineAction::SetDisabledControls(disabled) => Some(*disabled),
+            _ => None,
+        })
+        .collect();
+    println!("controls told to the engine: {told:?}");
+    assert!(
+        told.iter().any(|disabled| !disabled.is_empty()),
+        "the script switched no control off: {told:?}"
+    );
+    assert_eq!(
+        told.last(),
+        Some(&ControlSet::NONE),
+        "the layer was not released"
+    );
+    assert!(link.sim.quest_is_stage_done(&quest, 10).unwrap());
+    assert_eq!(
+        link.sim.world_clock().time_scale(),
+        20.0,
+        "the trigger script did not restore the time scale the intro held at 0"
+    );
+    assert!(
+        !link.link.world.is_enabled(RESPEC_TRIGGER),
+        "the stage 10 fragment did not run to its end: it disables {RESPEC_TRIGGER}"
+    );
+    let fades: Vec<&EngineAction> = actions
+        .iter()
+        .filter(|action| matches!(action, EngineAction::FadeScreen(_)))
+        .collect();
+    let fade_in_from_black_after_two_seconds = EngineAction::FadeScreen(ScreenFadeRequest {
+        fading_out: false,
+        colour: FadeColour::Black,
+        delay_seconds: 2.0,
+        duration_seconds: 0.5,
+        stay_faded: false,
+    });
+    assert_eq!(fades, [&fade_in_from_black_after_two_seconds]);
+    let weather = EngineAction::ForceWeather {
+        weather: "02B52A:Fallout4.esm".to_owned(),
+        hold: false,
+    };
+    assert!(
+        actions.contains(&weather),
+        "CommonwealthClear was not forced: {actions:?}"
+    );
+}
+
+/// The route runs without a script error: none is counted from the moment the trigger event is
+/// delivered on. The errors are counted where they happen, so one a start-up script raised before the
+/// trigger cannot hide a route error of the same message, and what comes before the trigger belongs
+/// to the start-up test. A script still working off start-up events after the delivery counts here
+/// too, which fails the test loudly instead of hiding an error. Run with
+/// `OPENFO4_INSTALL_DIR=<install> cargo test --lib
+/// real_install_the_vault_exit_trigger_runs_without_script_errors -- --ignored --nocapture`.
+#[test]
+#[ignore = "needs a converted installation with assets/scripts (OPENFO4_INSTALL_DIR)"]
+fn real_install_the_vault_exit_trigger_runs_without_script_errors() {
+    let run = run_the_vault_exit_trigger();
+    let route = errors_since(&script_errors(&run.link), &run.errors_before_the_trigger);
+    print_error_table("errors after the trigger", &route);
+    assert!(route.is_empty(), "{route:?}");
+}
+
+/// The start-up runs without a script error: attaching the persistent references and the new game's
+/// quests, and loading the cell, up to the moment before the trigger. It runs to a defined point (the
+/// start-up queue idle), never for a time: the number of errors depends on how far the start-up scripts
+/// get. Prints the table of its errors on every run. Run with `OPENFO4_INSTALL_DIR=<install> cargo test --lib
+/// real_install_the_start_up_runs_without_script_errors -- --ignored --nocapture`.
+#[test]
+#[ignore = "needs a converted installation with assets/scripts (OPENFO4_INSTALL_DIR)"]
+fn real_install_the_start_up_runs_without_script_errors() {
+    let run = run_the_vault_exit_trigger();
+    print_error_table("start-up errors", &run.errors_before_the_trigger);
+    assert!(
+        run.errors_before_the_trigger.is_empty(),
+        "{} script and function pairs raised errors before the trigger",
+        run.errors_before_the_trigger.len()
+    );
+}
 /// The 5 x 5 exterior cells with the most scripted trigger volumes of the install (centred on
 /// Commonwealth (5, -3), by a count over the database): the player walks from volume to volume,
 /// entering and leaving one each few frames. Prints the cost.
@@ -3063,7 +3554,7 @@ enum Attaching {
 }
 
 fn start_session(attaching: Attaching) -> SessionStart {
-    let installed = InstalledCells::open();
+    let installed = InstalledCells::open_without_persistent();
     let read_started = std::time::Instant::now();
     installed.data.load_persistent(&installed.db);
     let read = read_started.elapsed();
@@ -4615,13 +5106,23 @@ mod quest_read_ahead {
     /// start-up, the scripts read ahead as the start-up thread reads them.
     pub(super) struct InstalledQuests {
         pub(super) link: Linked,
+        pub(super) installed: InstalledCells,
         pub(super) prefetch: Arc<ScriptPrefetch<crate::assets::script_files::InstalledScripts>>,
     }
 
     pub(super) fn installed_quests() -> InstalledQuests {
+        installed_quests_reading(false)
+    }
+
+    /// The link as the engine builds it for a new game; `persistent` reads the persistent
+    /// references too, which the link then attaches.
+    pub(super) fn installed_quests_reading(persistent: bool) -> InstalledQuests {
         use crate::assets::db::test_support::installed_database_path;
         use crate::game_flow::StartMode;
-        let installed = InstalledCells::open();
+        let installed = InstalledCells::open_without_persistent();
+        if persistent {
+            installed.data.load_persistent(&installed.db);
+        }
         installed.data.read_reference_scripts_ahead();
         installed.data.read_quest_scripts_ahead(&installed.db);
         let reads = crate::rendering::startup_reads::StartupDbReads::load(
@@ -4640,6 +5141,7 @@ mod quest_read_ahead {
                 ),
                 Duration::from_micros(1200),
             )
+            .with_persistent_scripts(Arc::clone(&installed.data.persistent))
             .with_quest_scripts(QuestScripts::from_attachments(reads.quest_attachments))
             .with_stage_fragments(reads.script_fragments)
             .with_quest_scripts_read(Arc::clone(&installed.data.quest_scripts_read)),
@@ -4650,7 +5152,11 @@ mod quest_read_ahead {
             reads.ref_types,
         );
         link.sim.install_world_facts(reads.world_facts);
-        InstalledQuests { link, prefetch }
+        InstalledQuests {
+            link,
+            installed,
+            prefetch,
+        }
     }
 
     #[test]
@@ -4683,7 +5189,7 @@ mod quest_read_ahead {
     fn real_install_the_start_up_read_aheads_are_timed_apart() {
         use crate::assets::script_files::InstalledScripts;
         use crate::papyrus::{Name, PexFile, ScriptSource};
-        let installed = InstalledCells::open();
+        let installed = InstalledCells::open_without_persistent();
         let timed = |label: &str, run: &dyn Fn() -> Option<(usize, usize)>| {
             let started = std::time::Instant::now();
             let counts = run();
@@ -4831,6 +5337,79 @@ mod quest_read_ahead {
                 &probe.gaps[..probe.gaps.len().min(3)]
             );
         }
+    }
+
+    /// Seconds of script time the new game runs for in [`real_install_a_new_game_start_makes_no_screen_fade`].
+    const NEW_GAME_SCRIPT_SECONDS: f32 = 300.0;
+    const NEW_GAME_FRAME_SECONDS: f32 = 0.25;
+
+    /// Starting the start-game quests, with their start-stage fragments and `OnInit`s, must not
+    /// fade the screen: a shot of the new game would otherwise wait on, or be taken through, a
+    /// cover no player asked for. Run with `OPENFO4_INSTALL_DIR=<install> cargo test --lib
+    /// real_install_a_new_game_start_makes_no_screen_fade -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "needs a converted installation with assets/scripts (OPENFO4_INSTALL_DIR)"]
+    fn real_install_a_new_game_start_makes_no_screen_fade() {
+        let _ = tracing_subscriber::fmt()
+            .with_env_filter("openfo4::papyrus=warn")
+            .with_test_writer()
+            .try_init();
+        let mut session = installed_quests();
+        let mut actions = Vec::new();
+        let mut frames = 0_u32;
+        while !session.link.quests_ready() {
+            actions.extend(session.link.tick(0.016));
+            frames += 1;
+            assert!(frames < 200_000, "the quests never get ready");
+        }
+        let link = &mut session.link;
+        link.sim.set_quest_script_events(true);
+        let mut pending = true;
+        crate::rendering::new_game::begin_when_ready(
+            &mut pending,
+            &link.link,
+            link.vm.as_ref(),
+            &mut link.sim,
+        );
+        assert!(!pending, "the new game did not begin");
+        let executed_before = link.stats().unwrap().instructions_executed;
+
+        let steps = (NEW_GAME_SCRIPT_SECONDS / NEW_GAME_FRAME_SECONDS) as u32;
+        for step in 0..steps {
+            let frame = link.tick_with_budget(
+                NEW_GAME_FRAME_SECONDS,
+                &mut InstructionBudget::new(1_000_000),
+            );
+            let fades: Vec<&EngineAction> = frame
+                .iter()
+                .filter(|action| matches!(action, EngineAction::FadeScreen(_)))
+                .collect();
+            assert!(
+                fades.is_empty(),
+                "a start-game quest fades the screen {:.2} s after the new game began: {fades:?}; change the tracing filter of this test to openfo4::papyrus=debug to see which script",
+                step as f32 * NEW_GAME_FRAME_SECONDS
+            );
+            actions.extend(frame);
+        }
+
+        let stats = link.stats().unwrap();
+        assert!(
+            stats.instances > 0 && stats.instructions_executed > executed_before,
+            "no quest script ran after the new game began ({} instances, {} instructions), so the absence of a fade proves nothing",
+            stats.instances,
+            stats.instructions_executed - executed_before
+        );
+        println!(
+            "{} actions in {NEW_GAME_SCRIPT_SECONDS} s of script time, {} errors",
+            actions.len(),
+            stats.errors
+        );
+        assert!(
+            !actions
+                .iter()
+                .any(|action| matches!(action, EngineAction::FadeScreen(_))),
+            "a start-game quest fades the screen before the new game began"
+        );
     }
 }
 

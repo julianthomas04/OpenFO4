@@ -7,6 +7,7 @@ pub mod clouds;
 pub mod data;
 pub mod definition;
 pub mod error;
+pub mod force;
 pub mod frame;
 pub mod library;
 pub mod panel;

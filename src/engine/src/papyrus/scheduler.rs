@@ -277,6 +277,9 @@ impl Machine {
                 }
             }
         }
+        if let Some(disabled) = self.world.input_layers.take_change() {
+            effects.push(ScriptEffect::SetDisabledControls(disabled));
+        }
         effects
     }
 
@@ -343,6 +346,8 @@ impl Machine {
         if let Some(instance) = stack.init_of {
             self.complete_init(instance);
         }
+        drop(stack);
+        self.release_unreferenced_layers();
     }
 
     /// Wakes the sleeping stacks whose wait is over, earliest first.

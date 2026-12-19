@@ -101,6 +101,9 @@ pub(crate) mod safe_rect;
 pub mod scaleform;
 pub mod scene_copy;
 pub mod scene_overrides;
+pub mod screen_fade;
+mod screen_fade_frame;
+mod script_controls;
 mod script_link;
 #[cfg(test)]
 pub(crate) use script_link::test_access as script_link_access;
@@ -888,6 +891,10 @@ pub struct State {
     freeze_camera: bool,
     release_cursor: bool,
     walk_keys: WalkKeys,
+    /// The player controls scripts have switched off (the union over their input layers).
+    disabled_controls: crate::papyrus::ControlSet,
+    /// The screen fade `Game.FadeOutGame` drives.
+    screen_fade: screen_fade::ScreenFade,
     grab_input: GrabInput,
     /// Tab as the Pip-Boy key: the menu opens or closes at its release.
     pipboy_key: PipboyKey,
@@ -1503,6 +1510,9 @@ impl State {
 
     /// E went down or up in walk mode: activates the aimed door, or grabs or drops a body.
     fn handle_activate_key(&mut self, is_pressed: bool, is_repeat: bool, is_synthetic: bool) {
+        if !script_controls::activating_allowed(self.disabled_controls) {
+            return;
+        }
         if !carry_key_counts(self.carry_controls_live(), is_repeat, is_synthetic) {
             return;
         }
@@ -2686,6 +2696,8 @@ impl State {
             freeze_camera,
             release_cursor,
             walk_keys: WalkKeys::default(),
+            disabled_controls: crate::papyrus::ControlSet::NONE,
+            screen_fade: screen_fade::ScreenFade::default(),
             grab_input: GrabInput::new(pick.grab_hold()),
             pipboy_key: PipboyKey::new(settings.pipboy_key),
             pick,
@@ -3470,6 +3482,8 @@ impl State {
         // or developer UI.
         let shows_interface = !self.shot_active();
         let shows_hud = shows_interface || self.shot_shows_hud();
+        let loading_overlay_up = self.overlay_view().alpha > 0.0;
+        self.render_screen_fade(&mut encoder, &output.texture, loading_overlay_up);
         self.render_pipboy_window(
             &mut encoder,
             hud::DisplayView(&overlay_view),
@@ -3511,6 +3525,7 @@ impl State {
                 &mut encoder,
                 hud::DisplayView(&overlay_view),
                 &self.gpu_profiler,
+                self.screen_fade.hud_opacity(),
             );
         }
         self.flush_pipboy_actions();
@@ -5507,6 +5522,9 @@ impl State {
     }
 
     fn open_pipboy(&mut self, key: OpenKey) {
+        if !script_controls::pipboy_open_allowed(self.disabled_controls, key) {
+            return;
+        }
         if self.sim.ignores_pipboy_press(&PipBoyAction::Open) {
             return;
         }
@@ -5753,7 +5771,7 @@ impl State {
             (i32::from(self.walk_keys.right) - i32::from(self.walk_keys.left)) as f32,
             (i32::from(self.walk_keys.forward) - i32::from(self.walk_keys.backward)) as f32,
         );
-        PlayerInput {
+        let wanted = PlayerInput {
             move_dir: move_dir.normalize_or_zero(),
             yaw: self.camera_controller.yaw(),
             pitch: self.camera_controller.pitch(),
@@ -5765,7 +5783,8 @@ impl State {
             jump: self.walk_keys.jump,
             sprint: self.walk_keys.sprint_active,
             crouch: self.walk_keys.crouch_active,
-        }
+        };
+        script_controls::permitted_player_input(wanted, self.disabled_controls)
     }
 }
 

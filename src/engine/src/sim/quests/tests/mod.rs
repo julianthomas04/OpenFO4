@@ -25,6 +25,7 @@ mod lifecycle;
 mod natives;
 mod near_alias;
 mod objectives;
+mod real_first_quest;
 mod real_install;
 mod real_story;
 mod seam;

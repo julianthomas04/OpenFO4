@@ -306,6 +306,7 @@ impl Machine {
             }
             self.world.instances.remove(instance);
         }
+        self.release_unreferenced_layers();
     }
 
     /// The stacks with a frame in the instance, or that start in it.

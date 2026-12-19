@@ -20,6 +20,8 @@ pub struct ShotFrame {
     pub loading_screen_pending: bool,
     /// The loading screen and its fade are gone.
     pub world_shown: bool,
+    /// A scripted screen fade still covers the picture.
+    pub screen_faded: bool,
     /// The HUD is to be photographed and is not visible yet.
     pub hud_pending: bool,
     /// No cell of the detail or LOD ring is still loading or waiting to be integrated.
@@ -43,6 +45,7 @@ pub struct ShotFrame {
 pub enum Blocker {
     LoadingScreen,
     Loading,
+    ScreenFade,
     Cells,
     Textures(u32),
     Materials,
@@ -61,6 +64,7 @@ impl fmt::Display for Blocker {
                 "the loading screen's background, model and panel are not all shown yet"
             ),
             Self::Loading => write!(f, "the loading screen is still up"),
+            Self::ScreenFade => write!(f, "a scripted screen fade still covers the picture"),
             Self::Cells => write!(f, "cells are still streaming"),
             Self::Textures(pending) => write!(f, "{pending} texture reads are still pending"),
             Self::Materials => write!(f, "the material bind group is not yet rebuilt"),
@@ -138,6 +142,8 @@ impl ShotGate {
             Some(Blocker::LoadingScreen)
         } else if !frame.world_shown {
             Some(Blocker::Loading)
+        } else if frame.screen_faded {
+            Some(Blocker::ScreenFade)
         } else if !frame.cells_streamed {
             Some(Blocker::Cells)
         } else if frame.textures_pending > 0 {
@@ -180,6 +186,7 @@ mod tests {
         ShotFrame {
             loading_screen_pending: false,
             world_shown: true,
+            screen_faded: false,
             hud_pending: false,
             cells_streamed: true,
             textures_pending: 0,
@@ -233,6 +240,10 @@ mod tests {
             },
             ShotFrame {
                 world_shown: false,
+                ..ready()
+            },
+            ShotFrame {
+                screen_faded: true,
                 ..ready()
             },
             ShotFrame {

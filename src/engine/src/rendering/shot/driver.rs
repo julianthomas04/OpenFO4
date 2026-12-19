@@ -145,6 +145,7 @@ impl State {
         ShotFrame {
             loading_screen_pending,
             world_shown: self.flow.phase() == Phase::InGame && self.flow.overlay_alpha() == 0.0,
+            screen_faded: self.screen_fade.covers_world(),
             hud_pending: self.shot_shows_hud() && !self.hud_shown(&self.sim.hud_snapshot()),
             cells_streamed: self.streamer.fully_streamed(),
             textures_pending: self.texture_residency.stats.pending,

@@ -30,7 +30,7 @@ pub struct GameClock {
 pub enum ClockError {
     #[error("hour {0} is outside 0..=24")]
     HourOutOfRange(f32),
-    #[error("time scale {0} is not a finite number in (0, {MAX_TIME_SCALE}]")]
+    #[error("time scale {0} is not a finite number in [0, {MAX_TIME_SCALE}]")]
     InvalidTimeScale(f32),
     #[error("{year}-{month}-{day} is not a calendar date")]
     InvalidDate { year: u16, month: u8, day: u8 },
@@ -218,8 +218,12 @@ fn validate_hour(hour: f32) -> Result<(), ClockError> {
     }
 }
 
+/// A time scale of 0 holds the clock: the console's `set timescale to 0` is accepted by the original, and the
+/// game clock holds (ASSUMED: no capture reads `GameHour` twice with real time in between; the capture jobs
+/// `cl_world_dim2` to `cl_world_dim4` of 15 Dec 2026 use it for a fixed sun and their stills agree in
+/// brightness). Clouds and foliage keep moving in real time. ASSUMED: nothing else changes at 0.
 fn validate_time_scale(time_scale: f32) -> Result<(), ClockError> {
-    if time_scale > 0.0 && time_scale <= MAX_TIME_SCALE {
+    if (0.0..=MAX_TIME_SCALE).contains(&time_scale) {
         Ok(())
     } else {
         Err(ClockError::InvalidTimeScale(time_scale))
@@ -319,8 +323,8 @@ mod tests {
             ClockError::HourOutOfRange(24.5)
         );
         assert_eq!(
-            rejected(|s| s.time_scale = 0.0),
-            ClockError::InvalidTimeScale(0.0)
+            rejected(|s| s.time_scale = -1.0),
+            ClockError::InvalidTimeScale(-1.0)
         );
     }
 
@@ -451,18 +455,64 @@ mod tests {
     }
 
     #[test]
-    fn the_time_scale_accepts_the_range_up_to_the_maximum_and_nothing_else() {
+    fn the_time_scale_accepts_the_range_from_zero_to_the_maximum_and_nothing_else() {
         let mut clock = WorldClock::fixture();
-        for good in [0.001, 1.0, 20.0, 500.0, MAX_TIME_SCALE] {
+        for good in [0.0, 0.001, 1.0, 20.0, 500.0, MAX_TIME_SCALE] {
             clock.set_time_scale(good).unwrap();
             assert_eq!(clock.time_scale(), good);
         }
-        for bad in [0.0, -1.0, MAX_TIME_SCALE * 2.0, f32::NAN, f32::INFINITY] {
+        for bad in [
+            -1.0,
+            -0.5,
+            -0.001,
+            -f32::MIN_POSITIVE,
+            MAX_TIME_SCALE * 2.0,
+            f32::NAN,
+            f32::INFINITY,
+        ] {
             clock.set_time_scale(1.5).unwrap();
             let error = clock.set_time_scale(bad).unwrap_err();
             assert!(matches!(error, ClockError::InvalidTimeScale(_)), "{bad}");
             assert_eq!(clock.time_scale(), 1.5, "{bad}");
         }
+    }
+
+    #[test]
+    fn a_start_at_time_scale_zero_holds_the_clock_from_the_first_frame() {
+        let mut clock = WorldClock::new(ClockStart {
+            time_scale: 0.0,
+            ..ClockStart::fixture()
+        })
+        .unwrap();
+        let held = clock.total_hours();
+
+        clock.advance(600.0);
+
+        assert_eq!(clock.total_hours(), held);
+    }
+
+    #[test]
+    fn a_start_at_a_negative_time_scale_is_refused() {
+        for bad in [-0.5, -0.001] {
+            let error = WorldClock::new(ClockStart {
+                time_scale: bad,
+                ..ClockStart::fixture()
+            })
+            .unwrap_err();
+            assert_eq!(error, ClockError::InvalidTimeScale(bad));
+        }
+    }
+
+    #[test]
+    fn a_clock_at_time_scale_zero_holds_and_runs_on_again_when_the_scale_is_restored() {
+        let mut clock = clock_at(2287, 10, 23, 11.0);
+        clock.set_time_scale(0.0).unwrap();
+        let held = (clock.minute_of_day(), clock.total_hours());
+        clock.advance(600.0);
+        assert_eq!((clock.minute_of_day(), clock.total_hours()), held);
+        clock.set_time_scale(20.0).unwrap();
+        clock.advance(3.0);
+        assert_eq!(clock.date().minute_of_day, 11 * 60 + 1);
     }
 
     #[test]

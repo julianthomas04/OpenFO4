@@ -9,6 +9,7 @@ use crate::rendering::State;
 use crate::rendering::activation::Activation as DefaultAction;
 use crate::rendering::animated_objects::PlayedClip;
 use crate::rendering::trigger_volumes::PlayerCapsule;
+use crate::rendering::weather::force::apply_force;
 use crate::rendering::world_streamer::VisibilityError;
 use crate::sim::{EntityId, SimCommand, refr_entity_id};
 
@@ -57,6 +58,7 @@ impl State {
         for action in actions {
             self.apply_engine_action(action);
         }
+        self.screen_fade.advance(world_dt);
     }
 
     /// The player activates `key` (E on the aimed reference, or the dev hook).
@@ -143,7 +145,15 @@ impl State {
             EngineAction::DefaultActivation { key, activator } => {
                 self.default_activation(&key, activator.as_deref());
             }
+            EngineAction::SetDisabledControls(disabled) => self.disabled_controls = disabled,
+            EngineAction::FadeScreen(request) => self.screen_fade.request(request),
+            EngineAction::ForceWeather { weather, hold } => self.force_weather(&weather, hold),
         }
+    }
+
+    /// A script forced the sky weather to `weather`.
+    fn force_weather(&mut self, weather: &str, hold: bool) {
+        apply_force(self.weather.library(), &mut self.sim, weather, hold);
     }
 
     /// A script plays the clip `clip` on `reference`; what started, when something did.

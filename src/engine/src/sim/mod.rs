@@ -2194,7 +2194,7 @@ mod tests {
             );
             let start = sim.world_clock().minute_of_day();
             edit(&mut sim, ClockEdit::SetTimeScale(60.0));
-            edit(&mut sim, ClockEdit::SetTimeScale(0.0));
+            edit(&mut sim, ClockEdit::SetTimeScale(-1.0));
             run_seconds(&mut sim, 60.0);
             assert_eq!(sim.world_clock().minute_of_day(), start + 60.0);
         }
