@@ -16,6 +16,7 @@
     Skip the repo guard (no game-derived material in the tree) and its tests.
 .PARAMETER SkipLicensing
     Skip the release licensing inventory check (every shipped Cargo dependency and every NuGet package in the release lock files has a reviewed entry whose license and source inputs match).
+    The check needs both cargo and dotnet, so -SkipRust and -SkipDotnet skip it as well.
 .PARAMETER SkipDeps
     Skip cargo-deny and cargo-machete.
 .PARAMETER SkipNaga
@@ -147,7 +148,7 @@ if (-not $SkipPython) {
     Invoke-Step 'python: unittest (licensing inventory check)' { python -m unittest discover -s tests/licensing -v }
 }
 
-if (-not $SkipLicensing) {
+if (-not ($SkipLicensing -or $SkipRust -or $SkipDotnet)) {
     Assert-Tool 'python' 'https://www.python.org/downloads/'
     Assert-Tool 'cargo' 'https://rustup.rs'
     Assert-Tool 'dotnet' 'https://dotnet.microsoft.com/download'
