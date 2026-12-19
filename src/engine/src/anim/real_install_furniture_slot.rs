@@ -122,10 +122,16 @@ impl Visit {
     }
 
     fn first_ended(&self) -> &Frame {
-        self.frames
+        let index = self.frames
             .iter()
-            .find(|frame| frame.phase == FurniturePhase::Ended)
-            .expect("an Ended frame")
+            .position(|frame| frame.phase == FurniturePhase::Ended)
+            .expect("an Ended frame");
+        let ended = &self.frames[index];
+        let previous = &self.frames[index - 1];
+        assert_eq!(previous.phase, FurniturePhase::Playing);
+        assert!(previous.clip_time < ended.clip_time);
+        assert!(ended.clip_time - previous.clip_time <= FIXED_DT + 1e-4);
+        ended
     }
 
     fn phases(&self) -> Vec<FurniturePhase> {
@@ -291,6 +297,11 @@ fn pipboy_idle_root_reaches_the_p1_buffer_once_in_the_frame_that_crosses_its_tim
         .iter()
         .find(|(text, _)| *text == "pipboyIdleRoot")
         .unwrap();
+    let frames: Vec<_> = visit.frames.iter().enumerate()
+        .filter(|(_, frame)| frame.names.iter().any(|name| name == "pipboyIdleRoot"))
+        .map(|(index, _)| index + 1)
+        .collect();
+    assert_eq!(frames, [1103]);
     assert_within_the_frame_after(
         &visit.times_of("pipboyIdleRoot"),
         "pipboyIdleRoot",
