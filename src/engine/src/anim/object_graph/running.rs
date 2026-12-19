@@ -6,7 +6,8 @@ use std::sync::Arc;
 
 use super::rig_clips::RigClips;
 use crate::anim::behavior::{
-    AnimOutput, BehaviorInstance, CompiledBehavior, EventId, NameTable, VariableError,
+    AnimOutput, BehaviorInstance, CompiledBehavior, EventId, NameTable, UnanimatedChannels,
+    VariableError,
 };
 use crate::anim::skeleton::Trs;
 
@@ -102,14 +103,17 @@ pub struct ObjectGraph {
 
 impl ObjectGraph {
     /// A graph at its start state, its sequences taken from `clips` and the events scripts send
-    /// looked up in `events`. `seed` fixes the graph's random choices.
+    /// looked up in `events`. `seed` fixes the graph's random choices. A channel the playing
+    /// sequences do not key stays where the object last showed it, as the cryo pod's collision
+    /// pusher stays out while the open pod's `Stage2` sequence does not key it.
     pub fn new(
         compiled: Arc<CompiledBehavior>,
         events: Arc<ScriptEvents>,
         clips: &mut RigClips,
         seed: u64,
     ) -> Self {
-        let instance = BehaviorInstance::new(compiled, seed, clips);
+        let mut instance = BehaviorInstance::new(compiled, seed, clips);
+        instance.set_unanimated_channels(UnanimatedChannels::HoldLast);
         Self {
             instance,
             events,
@@ -622,5 +626,397 @@ mod tests {
         graph.tick(2.0).unwrap();
         assert_eq!(graph.state_path(), "stage2State");
         assert!(!graph.is_settled(), "a looping clip never settles");
+    }
+
+    mod unanimated_channels {
+        use glam::{Quat, Vec3};
+        use serde_json::json;
+
+        use super::*;
+        use crate::anim::behavior::tests::{REST_X, tick, tick_event, transition};
+        use crate::anim::clip::{Clip, Interpolation, Keys, NodeTrack};
+        use crate::anim::rig::AnimationRig;
+
+        const CLIP_SECONDS: f32 = 0.1;
+        const SLID_X: f32 = 3.0;
+        const ARM_X: f32 = 2.0;
+        const TOLERANCE: f32 = 1e-4;
+        const RAMP_SECONDS: f32 = 1.0;
+
+        fn turned(angle: f32) -> Quat {
+            Quat::from_rotation_z(angle)
+        }
+
+        fn constant<T: Clone>(value: T) -> Keys<T> {
+            Keys::new(
+                vec![0.0, CLIP_SECONDS],
+                vec![value.clone(), value],
+                Interpolation::Linear,
+            )
+            .unwrap()
+        }
+
+        fn track(joint: &str, x: Option<f32>, angle: Option<f32>) -> NodeTrack {
+            NodeTrack {
+                node_name: joint.to_owned(),
+                translation: x.map(|x| constant(Vec3::new(x, 0.0, 0.0))),
+                rotation: angle.map(|angle| constant(turned(angle))),
+                scale: None,
+            }
+        }
+
+        fn clip(name: &str, tracks: Vec<NodeTrack>) -> Clip {
+            Clip::new(name.to_owned(), CLIP_SECONDS, Cycle::Clamp, tracks, vec![]).unwrap()
+        }
+
+        /// `Turn` keys only the rotation of `Root`; `Slide` keys the translation and rotation of
+        /// `Root` and the translation of `Arm`; `Ramp` moves `Root`'s x by one per second.
+        fn turn_and_slide() -> Arc<AnimationRig> {
+            let ramp = NodeTrack {
+                node_name: "Root".to_owned(),
+                translation: Some(
+                    Keys::new(
+                        vec![0.0, RAMP_SECONDS],
+                        vec![Vec3::ZERO, Vec3::new(RAMP_SECONDS, 0.0, 0.0)],
+                        Interpolation::Linear,
+                    )
+                    .unwrap(),
+                ),
+                rotation: None,
+                scale: None,
+            };
+            rig_of(vec![
+                clip("Turn", vec![track("Root", None, Some(0.5))]),
+                clip(
+                    "Slide",
+                    vec![
+                        track("Root", Some(SLID_X), Some(1.0)),
+                        track("Arm", Some(ARM_X), None),
+                    ],
+                ),
+                Clip::new(
+                    "Ramp".to_owned(),
+                    RAMP_SECONDS,
+                    Cycle::Clamp,
+                    vec![ramp],
+                    vec![],
+                )
+                .unwrap(),
+            ])
+        }
+
+        /// Starts in `turn`; `Go` slides, `Back` turns again (blending over `back_blend` seconds
+        /// when given), `Lose` goes to a state whose sequence the model lacks, `Blend` to one that
+        /// turns through a blender and `Switch` to one that turns `Root` through a bone switch.
+        /// From `turn`, `Ramp` goes to a state that plays `Ramp`, and `Back` returns.
+        fn turn_and_slide_graph(back_blend: Option<f32>) -> Arc<CompiledBehavior> {
+            let mut graph = Graph::new("TurnAndSlide.hkx");
+            let go = graph.event("Go");
+            let back = graph.event("Back");
+            let lose = graph.event("Lose");
+            let blend = graph.event("Blend");
+            let switch_event = graph.event("Switch");
+            let ramp_event = graph.event("Ramp");
+            let ramp_clip = graph.sequence("RampClip", "Ramp");
+            let ramping = graph.state("ramping", 5, ramp_clip, vec![transition(back, 0)]);
+            let turn_clip = graph.sequence("TurnClip", "Turn");
+            let slide_clip = graph.sequence("SlideClip", "Slide");
+            let missing_clip = graph.sequence("MissingClip", "Missing");
+            let blended_turn_clip = graph.sequence("BlendedTurnClip", "Turn");
+            let blended_turn = graph.blender_child(blended_turn_clip, 1.0, None);
+            let blender = graph.blender("TurnBlender", &[blended_turn], &[]);
+            let back_effect = back_blend.map(|seconds| graph.blend_effect(seconds, "linear"));
+            let turn = graph.state(
+                "turn",
+                0,
+                turn_clip,
+                vec![transition(go, 1), transition(ramp_event, 5)],
+            );
+            let slide = graph.state(
+                "slide",
+                1,
+                slide_clip,
+                vec![
+                    transition_with(back, 0, None, back_effect, &[]),
+                    transition(lose, 2),
+                    transition(blend, 3),
+                    transition(switch_event, 4),
+                ],
+            );
+            let gone = graph.state("gone", 2, missing_clip, vec![]);
+            let blended = graph.state("blended", 3, blender, vec![]);
+            let switched_turn_clip = graph.sequence("SwitchedTurnClip", "Turn");
+            let root_only = graph.node(
+                "hkbBoneWeightArray",
+                None,
+                json!({ "boneWeights": { "Root": 1.0 } }),
+            );
+            let switched_turn = graph.node(
+                "BSBoneSwitchGeneratorBoneData",
+                None,
+                json!({ "generator": switched_turn_clip, "boneWeights": root_only }),
+            );
+            let switch = graph.node(
+                "BSBoneSwitchGenerator",
+                Some("TurnSwitch"),
+                json!({ "defaultGenerator": null, "children": [switched_turn] }),
+            );
+            let switched = graph.state("switched", 4, switch, vec![]);
+            let machine = graph.machine(
+                "M",
+                &[turn, slide, gone, blended, switched, ramping],
+                0,
+                vec![],
+            );
+            compiled(&graph, machine)
+        }
+
+        /// The graph after `Slide` played to its end and stood still.
+        fn slid(graph: &mut ObjectGraph) {
+            graph.tick(0.0).unwrap();
+            graph.send_event("Go").unwrap();
+            graph.tick(2.0 * CLIP_SECONDS).unwrap();
+            assert_eq!(graph.state_path(), "slide");
+        }
+
+        fn slid_graph(back_blend: Option<f32>) -> ObjectGraph {
+            let mut graph = running(
+                turn_and_slide_graph(back_blend),
+                &mut RigClips::new(&turn_and_slide(), "turner"),
+            );
+            slid(&mut graph);
+            graph
+        }
+
+        fn assert_x(actual: f32, expected: f32, what: &str) {
+            assert!(
+                (actual - expected).abs() < TOLERANCE,
+                "{what}: x = {actual}, expected {expected}"
+            );
+        }
+
+        fn assert_turned(actual: Quat, angle: f32, what: &str) {
+            let off = actual.angle_between(turned(angle));
+            assert!(off < TOLERANCE, "{what}: {off} rad off {angle}");
+        }
+
+        #[test]
+        fn a_channel_the_next_clip_does_not_key_holds_its_last_value() {
+            let mut graph = slid_graph(None);
+
+            graph.send_event("Back").unwrap();
+            graph.tick(0.05).unwrap();
+
+            assert_eq!(graph.state_path(), "turn");
+            let [root, arm] = graph.pose() else {
+                panic!("two joints")
+            };
+            assert_x(
+                root.translation.x,
+                SLID_X,
+                "Root's translation Turn does not key",
+            );
+            assert_turned(root.rotation, 0.5, "Root's rotation Turn keys");
+            assert_x(
+                arm.translation.x,
+                ARM_X,
+                "Arm, which Turn does not key at all",
+            );
+        }
+
+        #[test]
+        fn a_moving_channel_holds_the_value_of_the_last_frame_not_an_earlier_one() {
+            let mut graph = running(
+                turn_and_slide_graph(None),
+                &mut RigClips::new(&turn_and_slide(), "turner"),
+            );
+            graph.tick(0.0).unwrap();
+            graph.send_event("Ramp").unwrap();
+            for _ in 0..3 {
+                graph.tick(0.1).unwrap();
+            }
+            let shown = graph.pose()[0].translation.x;
+
+            graph.send_event("Back").unwrap();
+            let first = graph.pose()[0].translation.x;
+            graph.tick(0.05).unwrap();
+
+            assert_eq!(graph.state_path(), "turn");
+            assert_x(first, shown, "the first pose of turn");
+            assert_x(graph.pose()[0].translation.x, shown, "a frame into turn");
+        }
+
+        #[test]
+        fn the_pose_an_event_shows_without_time_passing_is_held_too() {
+            let mut graph = running(
+                turn_and_slide_graph(None),
+                &mut RigClips::new(&turn_and_slide(), "turner"),
+            );
+            graph.tick(0.0).unwrap();
+            graph.send_event("Go").unwrap();
+            assert_x(
+                graph.pose()[0].translation.x,
+                SLID_X,
+                "the first pose of slide",
+            );
+
+            graph.send_event("Back").unwrap();
+            graph.tick(0.05).unwrap();
+
+            assert_eq!(graph.state_path(), "turn");
+            assert_x(
+                graph.pose()[0].translation.x,
+                SLID_X,
+                "Root's translation Turn does not key",
+            );
+            assert_x(
+                graph.pose()[1].translation.x,
+                ARM_X,
+                "Arm, which Turn does not key at all",
+            );
+        }
+
+        #[test]
+        fn an_unbound_sequence_holds_the_whole_pose() {
+            let mut graph = slid_graph(None);
+
+            graph.send_event("Lose").unwrap();
+            graph.tick(0.05).unwrap();
+
+            assert_eq!(graph.state_path(), "gone");
+            let [root, arm] = graph.pose() else {
+                panic!("two joints")
+            };
+            assert_x(root.translation.x, SLID_X, "Root's translation");
+            assert_turned(root.rotation, 1.0, "Root's rotation");
+            assert_x(arm.translation.x, ARM_X, "Arm's translation");
+        }
+
+        #[test]
+        fn a_clip_under_a_blender_holds_what_it_does_not_key_too() {
+            assert_a_turn_through("Blend", "blended");
+        }
+
+        #[test]
+        fn a_clip_under_a_bone_switch_holds_what_it_does_not_key_too() {
+            assert_a_turn_through("Switch", "switched");
+        }
+
+        /// After `event` the graph turns in `state` and holds every other channel.
+        fn assert_a_turn_through(event: &str, state: &str) {
+            let mut graph = slid_graph(None);
+
+            graph.send_event(event).unwrap();
+            graph.tick(0.05).unwrap();
+
+            assert_eq!(graph.state_path(), state);
+            let [root, arm] = graph.pose() else {
+                panic!("two joints")
+            };
+            assert_x(
+                root.translation.x,
+                SLID_X,
+                "Root's translation Turn does not key",
+            );
+            assert_turned(root.rotation, 0.5, "Root's rotation Turn keys");
+            assert_x(
+                arm.translation.x,
+                ARM_X,
+                "Arm, which Turn does not key at all",
+            );
+        }
+
+        #[test]
+        fn a_player_instance_still_returns_unkeyed_channels_to_rest() {
+            let mut instance = BehaviorInstance::new(
+                turn_and_slide_graph(None),
+                1,
+                &mut RigClips::new(&turn_and_slide(), "player"),
+            );
+            tick(&mut instance, 0.0);
+            tick_event(&mut instance, 0.0, "Go");
+            tick(&mut instance, 2.0 * CLIP_SECONDS);
+
+            tick_event(&mut instance, 0.0, "Back");
+            let output = tick(&mut instance, 0.05);
+
+            let [root, arm] = output.local_pose.as_slice() else {
+                panic!("two joints")
+            };
+            assert_x(
+                root.translation.x,
+                REST_X,
+                "Root's translation Turn does not key",
+            );
+            assert_turned(root.rotation, 0.5, "Root's rotation Turn keys");
+            assert_x(
+                arm.translation.x,
+                REST_X,
+                "Arm, which Turn does not key at all",
+            );
+        }
+
+        #[test]
+        fn a_cross_fade_fades_an_outgoing_only_channel_toward_the_shown_pose() {
+            let mut graph = slid_graph(Some(0.5));
+
+            graph.send_event("Back").unwrap();
+            for when in ["halfway", "at the blend's end"] {
+                graph.tick(0.25).unwrap();
+                let [root, arm] = graph.pose() else {
+                    panic!("two joints")
+                };
+                assert_x(root.translation.x, SLID_X, when);
+                assert_x(arm.translation.x, ARM_X, when);
+            }
+            assert_turned(
+                graph.pose()[0].rotation,
+                0.5,
+                "the incoming Turn at full weight",
+            );
+        }
+
+        #[test]
+        fn the_cross_fade_turns_halfway_while_it_holds_the_rest() {
+            let mut graph = slid_graph(Some(0.5));
+
+            graph.send_event("Back").unwrap();
+            graph.tick(0.25).unwrap();
+
+            assert_turned(
+                graph.pose()[0].rotation,
+                0.75,
+                "halfway from Slide's to Turn's",
+            );
+        }
+
+        #[test]
+        fn a_re_added_object_starts_from_rest() {
+            let rig = turn_and_slide();
+            let compiled = turn_and_slide_graph(None);
+            let mut clips = RigClips::new(&rig, "turner");
+            let mut placed_first = running(Arc::clone(&compiled), &mut clips);
+            slid(&mut placed_first);
+            drop(placed_first);
+
+            let mut placed_again = running(compiled, &mut clips);
+            placed_again.tick(0.0).unwrap();
+
+            assert_eq!(placed_again.state_path(), "turn");
+            let [root, arm] = placed_again.pose() else {
+                panic!("two joints")
+            };
+            assert_x(
+                root.translation.x,
+                REST_X,
+                "Root's translation Turn does not key",
+            );
+            assert_turned(root.rotation, 0.5, "Root's rotation Turn keys");
+            assert_x(
+                arm.translation.x,
+                REST_X,
+                "Arm, which Turn does not key at all",
+            );
+        }
     }
 }

@@ -2,6 +2,30 @@ use super::*;
 use crate::anim::behavior::Value;
 
 #[test]
+fn a_blender_without_weight_shows_the_reference_pose_also_when_unanimated_channels_hold() {
+    let mut graph = Graph::new("Behaviors/Test.hkx");
+    let go = graph.event("Go");
+    let held_clip = graph.clip("HeldClip", "Held.hkx", "looping");
+    let idle_clip = graph.clip("IdleClip", "Idle.hkx", "looping");
+    let idle = graph.blender_child(idle_clip, 0.0, None);
+    let blender = graph.blender("Unweighted", &[idle], &[]);
+    let held = graph.state("Held", 0, held_clip, vec![transition(go, 1)]);
+    let reference = graph.state("Reference", 1, blender, vec![]);
+    let machine = graph.machine("M", &[held, reference], 0, vec![]);
+    let mut clips = TestClips::default()
+        .with("Held.hkx", constant_clip("Held", 1.0, 1.0))
+        .with("Idle.hkx", constant_clip("Idle", 1.0, 9.0));
+    let mut instance = instance(&graph.file(machine), &mut clips);
+    instance.set_unanimated_channels(crate::anim::behavior::UnanimatedChannels::HoldLast);
+    assert_close(root_x(&tick(&mut instance, 0.1)), 1.0);
+
+    tick_event(&mut instance, 0.0, "Go");
+    let output = tick(&mut instance, 0.1);
+
+    assert_close(root_x(&output), REST_X);
+}
+
+#[test]
 fn blender_weights_follow_bound_variables() {
     let mut graph = Graph::new("Behaviors/Test.hkx");
     let walk_weight = graph.variable("WalkWeight", "real", json!(0.0));

@@ -18,6 +18,47 @@ fn an_additive_blender_child_applies_on_top_of_the_full_pose_blend() {
 }
 
 #[test]
+fn an_additive_layer_applies_to_rest_not_to_the_held_pose() {
+    let mut graph = Graph::new("Behaviors/Test.hkx");
+    let clip = graph.clip("Lean", "Lean.hkx", "looping");
+    let mut clips = TestClips::default().with_additive("Lean.hkx", delta_clip("Lean", 2.0));
+    let mut instance = instance(&graph.file(clip), &mut clips);
+    instance.set_unanimated_channels(crate::anim::behavior::UnanimatedChannels::HoldLast);
+    for _ in 0..10 {
+        let output = tick(&mut instance, 0.1);
+        assert_close(root_x(&output), REST_X + 2.0);
+    }
+}
+
+#[test]
+fn an_additive_bone_switch_child_applies_to_rest_not_to_the_held_pose() {
+    let mut graph = Graph::new("Behaviors/Test.hkx");
+    let lean = graph.clip("Lean", "Lean.hkx", "looping");
+    let root_only = graph.node(
+        "hkbBoneWeightArray",
+        None,
+        json!({ "boneWeights": { "Root": 1.0 } }),
+    );
+    let child = graph.node(
+        "BSBoneSwitchGeneratorBoneData",
+        None,
+        json!({ "generator": lean, "boneWeights": root_only }),
+    );
+    let switch = graph.node(
+        "BSBoneSwitchGenerator",
+        Some("LeanSwitch"),
+        json!({ "defaultGenerator": null, "children": [child] }),
+    );
+    let mut clips = TestClips::default().with_additive("Lean.hkx", delta_clip("Lean", 2.0));
+    let mut instance = instance(&graph.file(switch), &mut clips);
+    instance.set_unanimated_channels(crate::anim::behavior::UnanimatedChannels::HoldLast);
+    for _ in 0..10 {
+        let output = tick(&mut instance, 0.1);
+        assert_close(root_x(&output), REST_X + 2.0);
+    }
+}
+
+#[test]
 fn an_additive_root_output_applies_to_the_reference_pose() {
     let mut graph = Graph::new("Behaviors/Test.hkx");
     let clip = graph.clip("Lean", "Lean.hkx", "looping");

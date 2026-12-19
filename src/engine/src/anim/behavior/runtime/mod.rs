@@ -18,6 +18,7 @@ use std::collections::HashSet;
 
 use super::names::{EventId, MaskId, PointerTarget, StoreRefused, Value, ValueSlot, VariableStore};
 use crate::anim::pose_ops::BoneWeights;
+use crate::anim::skeleton::Trs;
 use crate::random::RandomSource;
 use crate::utils::{debug_once, warn_once};
 use clip::Crossed;
@@ -166,9 +167,17 @@ pub(super) struct Ctx<'a> {
     /// to a variable a modifier writes later in the tick keeps last tick's value whether or not the
     /// graph raised an event, as vanilla's look sway shows (no frozen frame at a graph event).
     pub copy_inputs: bool,
+    /// The pose the instance last showed, when channels no generator animates hold it; `None`
+    /// when they return to the reference pose.
+    pub held: Option<&'a [Trs]>,
 }
 
 impl<'a> Ctx<'a> {
+    /// What a channel no generator animates shows: the held pose, or else the reference pose.
+    pub fn base(&self) -> &'a [Trs] {
+        self.held.unwrap_or(&self.behavior.rest_pose)
+    }
+
     fn kind(&self, id: NodeId) -> &'a NodeKind {
         &self.behavior.node(id).kind
     }
@@ -607,10 +616,11 @@ fn set_phase(ctx: &mut Ctx<'_>, id: NodeId, phase: f32) {
     }
 }
 
-/// Writes the pose of generator `id` into `out` (reset to the reference pose, covering nothing).
+/// Writes the pose of generator `id` into `out` (reset to [`Ctx::base`], covering nothing).
 pub(super) fn generate(ctx: &mut Ctx<'_>, id: NodeId, out: &mut PoseBuf) {
     let behavior = ctx.behavior;
     let rest = &behavior.rest_pose;
+    let base = ctx.base();
     match &behavior.node(id).kind {
         NodeKind::Clip(_) | NodeKind::Sequence(_) => generate_clip(ctx, id, out),
         NodeKind::StateMachine(machine) => state_machine::generate_machine(ctx, id, machine, out),
@@ -627,7 +637,7 @@ pub(super) fn generate(ctx: &mut Ctx<'_>, id: NodeId, out: &mut PoseBuf) {
                 let Some(generator) = data.generator else {
                     continue;
                 };
-                let mut child_pose = ctx.scratch.pool.take(rest);
+                let mut child_pose = ctx.scratch.pool.take(base);
                 generate_absolute(ctx, generator, &mut child_pose);
                 if let Some(mask) = ctx.mask(data.mask, data.mask_binding) {
                     report_pose_error(ctx, id, out.overlay(&child_pose, mask));
@@ -665,7 +675,7 @@ fn generate_absolute(ctx: &mut Ctx<'_>, id: NodeId, out: &mut PoseBuf) {
 }
 
 fn generate_clip(ctx: &mut Ctx<'_>, id: NodeId, out: &mut PoseBuf) {
-    let behavior = ctx.behavior;
+    let base = ctx.base();
     let NodeData::Clip(clip) = &mut ctx.states[id.index()].data else {
         return;
     };
@@ -692,7 +702,7 @@ fn generate_clip(ctx: &mut Ctx<'_>, id: NodeId, out: &mut PoseBuf) {
             }
         }
         Err(error) => {
-            out.reset(&behavior.rest_pose);
+            out.reset(base);
             ctx.warn_node(id, "sample", || format!("cannot sample its clip: {error}"));
         }
     }

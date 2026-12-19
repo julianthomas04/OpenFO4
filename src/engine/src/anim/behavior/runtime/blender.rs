@@ -378,6 +378,7 @@ pub(super) fn deliver_event(ctx: &mut Ctx<'_>, node: &BlenderNode, event: EventI
 pub(super) fn generate_blend(ctx: &mut Ctx<'_>, id: NodeId, node: &BlenderNode, out: &mut PoseBuf) {
     let behavior = ctx.behavior;
     let rest = &behavior.rest_pose;
+    let base = ctx.base();
     let blender = std::mem::take(state(ctx, id));
     if let Some(mode) = blender.delta_mode {
         out.identity_delta(mode);
@@ -392,7 +393,7 @@ pub(super) fn generate_blend(ctx: &mut Ctx<'_>, id: NodeId, node: &BlenderNode, 
         let Some(generator) = info.generator else {
             continue;
         };
-        let mut pose = ctx.scratch.pool.take(rest);
+        let mut pose = ctx.scratch.pool.take(base);
         generate_absolute(ctx, generator, &mut pose);
         let mask = ctx.mask(info.mask, info.mask_binding);
         if let Err(error) = out.accumulate(&pose, weight, mask) {

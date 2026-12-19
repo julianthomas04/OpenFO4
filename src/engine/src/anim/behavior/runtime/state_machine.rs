@@ -488,14 +488,13 @@ fn generate_layer_poses(
     if let Some(mode) = mode {
         out.identity_delta(mode);
     }
-    let behavior = ctx.behavior;
-    let rest = &behavior.rest_pose;
-    let mut animating = AnimatingWeights::new(rest.len());
+    let base = ctx.base();
+    let mut animating = AnimatingWeights::new(base.len());
     for (index, &(target, weight)) in layers.iter().enumerate() {
         let Some(generator) = generator_of(target).filter(|_| weight > 0.0) else {
             continue;
         };
-        let mut layer = ctx.scratch.pool.take(rest);
+        let mut layer = ctx.scratch.pool.take(base);
         let same_kind = in_layer(ctx, id, index, |ctx| {
             let same_kind = output_is_additive(ctx.view(), generator) == additive;
             if same_kind {
@@ -515,7 +514,7 @@ fn generate_layer_poses(
         }
         ctx.scratch.pool.give(layer);
     }
-    if let Err(error) = out.fill_unanimated_share(&animating, rest) {
+    if let Err(error) = out.fill_unanimated_share(&animating, base) {
         ctx.warn_node(id, "fade-blend", || format!("cross-fade failed: {error}"));
     }
 }

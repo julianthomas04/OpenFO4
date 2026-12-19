@@ -92,8 +92,32 @@ pub enum SwapBlend<'e> {
     EntryTransition(&'e str),
 }
 
+/// What a channel shows that no generator animates in a tick.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum UnanimatedChannels {
+    /// The reference pose.
+    #[default]
+    Rest,
+    /// The value the instance showed last; the reference pose before the first tick.
+    HoldLast,
+}
+
+impl UnanimatedChannels {
+    /// The pose such channels keep: `last` when they hold, none when they return to rest.
+    fn held(self, last: &[Trs]) -> Option<&[Trs]> {
+        match self {
+            Self::Rest => None,
+            Self::HoldLast => Some(last),
+        }
+    }
+}
+
 pub struct BehaviorInstance {
     behavior: Arc<CompiledBehavior>,
+    unanimated: UnanimatedChannels,
+    /// The last tick's pose, which the channels no generator animates keep in
+    /// [`UnanimatedChannels::HoldLast`].
+    held_pose: Vec<Trs>,
     states: Vec<NodeState>,
     variables: VariableStore,
     /// Each variable's initial value, as the first graph that declares it gives it.
@@ -124,8 +148,11 @@ impl BehaviorInstance {
         let variables = behavior.initial_values.clone();
         let initial_values = all_values(&variables);
         let names = behavior.names.clone();
+        let held_pose = behavior.rest_pose.clone();
         let mut instance = Self {
             behavior,
+            unanimated: UnanimatedChannels::Rest,
+            held_pose,
             states,
             variables,
             initial_values,
@@ -141,6 +168,13 @@ impl BehaviorInstance {
         };
         instance.bind_clips(clips);
         instance
+    }
+
+    /// Sets what the channels no generator animates show from the next tick on; held channels
+    /// start from the reference pose.
+    pub fn set_unanimated_channels(&mut self, unanimated: UnanimatedChannels) {
+        self.unanimated = unanimated;
+        self.held_pose.clone_from(&self.behavior.rest_pose);
     }
 
     /// Scripts the graph's random choices; the seed given to [`Self::new`] no longer matters.
@@ -430,6 +464,7 @@ impl BehaviorInstance {
             delivery: self.delivery,
             run_modifiers: false,
             copy_inputs: false,
+            held: self.unanimated.held(&self.held_pose),
         };
         if !ctx.states[root.index()].active {
             run_pass(&mut ctx, root, 0.0);
@@ -459,7 +494,8 @@ impl BehaviorInstance {
             );
         }
 
-        let mut pose = ctx.scratch.pool.take(&behavior.rest_pose);
+        let base = ctx.base();
+        let mut pose = ctx.scratch.pool.take(base);
         generate(&mut ctx, root, &mut pose);
         if let Err(error) = pose.resolve_additive(&behavior.rest_pose) {
             warn_once(
@@ -484,6 +520,9 @@ impl BehaviorInstance {
         std::mem::swap(&mut out.annotations, &mut self.scratch.annotations);
         out.graph_events.clear();
         std::mem::swap(&mut out.graph_events, &mut self.scratch.all_raised);
+        if self.unanimated == UnanimatedChannels::HoldLast {
+            self.held_pose.copy_from_slice(&out.local_pose);
+        }
         Ok(())
     }
 }
