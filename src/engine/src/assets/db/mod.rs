@@ -43,6 +43,7 @@ pub mod scenes;
 pub mod schema;
 pub mod scripts;
 pub mod sound_catalog;
+pub mod sound_file_loops;
 pub mod special_attributes;
 pub mod static_collections;
 pub mod statics;
@@ -232,6 +233,12 @@ impl DbClient {
         &self,
     ) -> anyhow::Result<animation_sounds::AnimationSoundCatalog> {
         animation_sounds::AnimationSoundCatalog::from_connection(&self.conn)
+    }
+
+    /// The loop points of the sound files; errors when the installer has not extracted them (a database from before they were, which the installer must run again for).
+    #[instrument(skip(self))]
+    pub fn get_sound_file_loops(&self) -> anyhow::Result<sound_file_loops::SoundFileLoops> {
+        sound_file_loops::SoundFileLoops::from_connection(&self.conn)
     }
 
     /// The sounds each weapon plays when drawn and holstered, by weapon form key.
