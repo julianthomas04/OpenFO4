@@ -38,8 +38,8 @@ which builds the bindings when the translator is given none, chooses
 from the declared return type, the channel count from the channels the loads
 read (all four when the UAV is only stored to or never loaded). A UAV that is
 both read and written with more than one channel is rejected, because WGSL
-allows `read_write` only for one 32-bit channel. A `uav_format` in a manifest binding
-always wins, and a manifest binding without one is still an error. The
+allows `read_write` only for one 32-bit channel. A `uav_format` in a manifest
+binding always wins, and a manifest binding without one is still an error. The
 default is not faithful in channel width and in unorm, snorm and half
 quantisation, which differ when the game's texture is not 32 bits per channel.
 
@@ -48,8 +48,10 @@ shaders on 2D textures, the only case translated, it is emulated as the base-2
 logarithm of the larger screen-space derivative of the coordinate in texels.
 The first component is clamped to `[0, mip count - 1]` of the bound texture,
 the second is left unclamped. A zero derivative is floored to a finite value
-(about -49.8) where hardware gives negative infinity. In non-uniform control
-flow the derivatives are indeterminate in WGSL, where D3D computes them across
-the quad. The emulation is not faithful to the hardware's derivative precision
-and LOD rounding, to anisotropic filtering, to the sampler's minimum and
-maximum LOD and bias, and to the mip count of the game's own texture.
+(about -49.8) where hardware gives negative infinity. WGSL's uniformity
+analysis rejects derivatives in non-uniform control flow unless the diagnostic
+is switched off, which `WgslPrelude` does; their values there are then
+indeterminate, where D3D computes them across the quad. The emulation is not
+faithful to the hardware's derivative precision and LOD rounding, to
+anisotropic filtering, to the sampler's minimum and maximum LOD and bias, and
+to the mip count of the game's own texture.
