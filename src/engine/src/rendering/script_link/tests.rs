@@ -51,7 +51,14 @@ fn started(mut link: ScriptLink) -> Linked {
 /// engine does: the catalog installed, the quest and alias scripts attached, their variables
 /// read by the quest conditions.
 pub(crate) fn installed_new_game_world() -> SimWorld {
-    let mut session = quest_read_ahead::installed_quests();
+    installed_new_game(false).link.sim
+}
+
+/// The session the game has once the new game began: the link of the quest scripts and stage
+/// fragments with the quests ready and begun, and, with `persistent`, the persistent references
+/// read and attached (the start-up queue has run empty).
+fn installed_new_game(persistent: bool) -> quest_read_ahead::InstalledQuests {
+    let mut session = quest_read_ahead::installed_quests_reading(persistent);
     let mut frames = 0_u32;
     while !session.link.quests_ready() {
         session.link.tick(0.016);
@@ -68,7 +75,8 @@ pub(crate) fn installed_new_game_world() -> SimWorld {
         &mut link.sim,
     );
     assert!(!pending, "the new game did not begin");
-    session.link.sim
+    run_until_idle(&mut session.link);
+    session
 }
 
 impl Linked {
@@ -2877,10 +2885,12 @@ fn run_the_vault_exit_trigger() -> VaultExitRun {
     use crate::sim::quests::ScriptContext;
     const VAULT_EXIT_TRIGGER: &str = "051877:Fallout4.esm";
     const VAULT_111_EXT: &str = "00DD41:Fallout4.esm";
-    let installed = InstalledCells::open();
+    let quest_read_ahead::InstalledQuests {
+        mut link,
+        installed,
+        ..
+    } = installed_new_game(true);
     let cell = installed.interior(VAULT_111_EXT);
-    let mut link = installed.link();
-    link.sim = installed_new_game_world();
     let quest = link
         .sim
         .quest_key_by_editor_id("MQ102")
@@ -2914,12 +2924,20 @@ fn run_the_vault_exit_trigger() -> VaultExitRun {
     }
 }
 
-/// The persistent reference of MQ102's stage 10 fragment, `(RespecTriggerREF as
-/// vaultExitElevatorSCRIPT).DeleteMyInputLayer()`: its script keeps the layer `RespecEnableLayer`,
-/// which only its own `OnTriggerEnter` makes, so the stage 10 fragment never deletes the layer of
-/// `vaultExitCommonWealthSCRIPT`; that one is released by the sweep for layers nothing names.
+/// The elevator's trigger reference, which MQ102's stage 10 fragment disables after it calls
+/// `(RespecTriggerREF as vaultExitElevatorSCRIPT).DeleteMyInputLayer()`. That call reaches the
+/// elevator's own layer `RespecEnableLayer`, which only the elevator's `OnTriggerEnter` makes and which
+/// is None on this route, so it deletes no layer: the layer of `vaultExitCommonWealthSCRIPT` is released
+/// by the sweep for layers nothing names.
 const RESPEC_TRIGGER: &str = "08C94A:Fallout4.esm";
 
+/// What each version of this test supported: v1 (no persistent references, no quest scripts): stage 10
+/// reached, the controls locked and released, the release only by the sweep for layers nothing names. v2
+/// (persistent references attached): the elevator instance exists, the release still only by the sweep, the
+/// stage 10 fragment never ran. v3 (the quest link, as the game): the fragment runs and disables the
+/// elevator trigger, the release is still the sweep (the fragment's `DeleteMyInputLayer` has no layer of
+/// the elevator to delete).
+///
 /// The outcomes of the route: the controls go off and come back, the screen fades in from black
 /// after two seconds, `CommonwealthClear` becomes the weather, and MQ102 reaches stage 10. Run with
 /// `OPENFO4_INSTALL_DIR=<install> cargo test --lib
@@ -2961,6 +2979,10 @@ fn real_install_the_vault_exit_trigger_has_its_outcomes() {
         "the layer was not released"
     );
     assert!(link.sim.quest_is_stage_done(&quest, 10).unwrap());
+    assert!(
+        !link.link.world.is_enabled(RESPEC_TRIGGER),
+        "the stage 10 fragment did not run to its end: it disables {RESPEC_TRIGGER}"
+    );
     let fades: Vec<&EngineAction> = actions
         .iter()
         .filter(|action| matches!(action, EngineAction::FadeScreen(_)))
@@ -4963,13 +4985,23 @@ mod quest_read_ahead {
     /// start-up, the scripts read ahead as the start-up thread reads them.
     pub(super) struct InstalledQuests {
         pub(super) link: Linked,
+        pub(super) installed: InstalledCells,
         pub(super) prefetch: Arc<ScriptPrefetch<crate::assets::script_files::InstalledScripts>>,
     }
 
     pub(super) fn installed_quests() -> InstalledQuests {
+        installed_quests_reading(false)
+    }
+
+    /// The link as the engine builds it for a new game; `persistent` reads the persistent
+    /// references too, which the link then attaches.
+    pub(super) fn installed_quests_reading(persistent: bool) -> InstalledQuests {
         use crate::assets::db::test_support::installed_database_path;
         use crate::game_flow::StartMode;
         let installed = InstalledCells::open_without_persistent();
+        if persistent {
+            installed.data.load_persistent(&installed.db);
+        }
         installed.data.read_reference_scripts_ahead();
         installed.data.read_quest_scripts_ahead(&installed.db);
         let reads = crate::rendering::startup_reads::StartupDbReads::load(
@@ -4988,6 +5020,7 @@ mod quest_read_ahead {
                 ),
                 Duration::from_micros(1200),
             )
+            .with_persistent_scripts(Arc::clone(&installed.data.persistent))
             .with_quest_scripts(QuestScripts::from_attachments(reads.quest_attachments))
             .with_stage_fragments(reads.script_fragments)
             .with_quest_scripts_read(Arc::clone(&installed.data.quest_scripts_read)),
@@ -4998,7 +5031,11 @@ mod quest_read_ahead {
             reads.ref_types,
         );
         link.sim.install_world_facts(reads.world_facts);
-        InstalledQuests { link, prefetch }
+        InstalledQuests {
+            link,
+            installed,
+            prefetch,
+        }
     }
 
     #[test]
