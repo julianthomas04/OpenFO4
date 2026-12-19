@@ -125,6 +125,8 @@ use fire_hooks::{
 };
 pub(crate) use fire_hooks::{LightKey, ModelLight, ParticleHost};
 use item_boxes::ItemBoxes;
+#[cfg(test)]
+mod catwalk_carry_real_install_tests;
 mod load_pacing;
 #[cfg(test)]
 mod moving_collision_real_install_tests;
@@ -7640,8 +7642,8 @@ pub(crate) mod real_install {
     use std::sync::{Arc, Mutex};
 
     use super::{
-        CellLoadResult, CellRequest, PlacedContainer, PlacedItem, WorkerResponse, WorldStreamer,
-        process_request,
+        AnimatedRefr, CellLoadResult, CellRequest, PlacedContainer, PlacedItem, WorkerResponse,
+        WorldStreamer, process_request,
     };
     use crate::assets::db::DbClient;
     use crate::assets::db::test_support::installed_database_path;
@@ -7669,6 +7671,7 @@ pub(crate) mod real_install {
         pub(crate) baked_colliders: BakedCellColliders,
         pub(crate) containers: Vec<PlacedContainer>,
         pub(crate) items: Vec<PlacedItem>,
+        pub(crate) animated_refs: Vec<AnimatedRefr>,
     }
 
     /// The interior cell `cell_form_key` as the streaming worker builds it.
@@ -7692,6 +7695,7 @@ pub(crate) mod real_install {
                 .expect("the interior's collision is baked"),
             containers: result.containers,
             items: result.items,
+            animated_refs: result.animated_refs,
         }
     }
 
