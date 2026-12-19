@@ -68,7 +68,8 @@ struct Firing {
     frame_end: f32,
 }
 
-/// The firings of the first pass over the clip; the pass ends at the frame that wraps it.
+/// The firings of the first pass over the clip. The frame that wraps it keeps only the markers
+/// from before the wrap: the ones after it belong to the second pass.
 fn play_through(clip: &Clip) -> Vec<Firing> {
     let mut player = AnimPlayer::new(0, START_SECONDS, NORMAL_SPEED);
     let frame_limit = (clip.duration() / FRAME_SECONDS).ceil() as usize + 2;
@@ -78,12 +79,18 @@ fn play_through(clip: &Clip) -> Vec<Firing> {
         let before = player.time();
         fired.clear();
         player.advance(FRAME_SECONDS, clip, &mut fired);
-        firings.extend(fired.iter().map(|marker| Firing {
-            text: clip.markers()[marker.marker_index].text.clone(),
-            time: marker.time,
-            frame_end: player.time(),
-        }));
-        if player.is_finished() || player.time() < before {
+        let ended = player.is_finished() || player.time() < before;
+        firings.extend(
+            fired
+                .iter()
+                .filter(|marker| !ended || marker.time >= before)
+                .map(|marker| Firing {
+                    text: clip.markers()[marker.marker_index].text.clone(),
+                    time: marker.time,
+                    frame_end: player.time(),
+                }),
+        );
+        if ended {
             break;
         }
     }
