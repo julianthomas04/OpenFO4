@@ -34,6 +34,7 @@ pub enum QuestCommand {
         active: bool,
     },
     CompleteQuest(QuestKey),
+    FailQuest(QuestKey),
 }
 
 impl SimWorld {
@@ -90,6 +91,9 @@ impl SimWorld {
             QuestCommand::CompleteQuest(quest) => self
                 .quest_complete_quest(quest, &scripts)
                 .map_err(error_text),
+            QuestCommand::FailQuest(quest) => {
+                self.quest_fail_quest(quest, &scripts).map_err(error_text)
+            }
         }
     }
 }

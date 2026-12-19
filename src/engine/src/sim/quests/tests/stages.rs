@@ -8,6 +8,7 @@ use crate::sim::quests::errors::{
 use crate::sim::quests::events::{QuestEvent, QuestNotice};
 use crate::sim::quests::fill::FillOutcome;
 use crate::sim::quests::keys::AliasKind;
+use crate::sim::quests::objectives::ObjectiveChange;
 use crate::sim::quests::state::QuestState;
 use crate::sim::quests::test_support::*;
 
@@ -128,12 +129,15 @@ fn the_first_passing_entry_decides_completion_and_a_later_ones_flag_does_nothing
     running(&mut harness, Q1);
 
     harness.set_stage(Q1, 10).unwrap();
-    assert_eq!(harness.notices(), []);
+    assert_eq!(harness.notices(), [log_updated(Q1, 10, 0)]);
     harness.set_stage(Q1, 20).unwrap();
 
     assert_eq!(
         harness.notices(),
-        [QuestNotice::Completed { quest: qk(Q1) }]
+        [
+            log_updated(Q1, 20, 0),
+            QuestNotice::Completed { quest: qk(Q1) }
+        ]
     );
     let state = harness.state(Q1);
     assert!(state.completed && !state.failed && state.is_running());
@@ -153,7 +157,14 @@ fn a_failing_entry_fails_the_quest_once() {
     harness.set_stage(Q1, 10).unwrap();
     harness.set_stage(Q1, 10).unwrap();
 
-    assert_eq!(harness.notices(), [QuestNotice::Failed { quest: qk(Q1) }]);
+    assert_eq!(
+        harness.notices(),
+        [
+            log_updated(Q1, 10, 0),
+            QuestNotice::Failed { quest: qk(Q1) },
+            log_updated(Q1, 10, 0),
+        ]
+    );
 }
 
 #[test]
@@ -345,4 +356,135 @@ fn completing_a_quest_reports_it_once_and_leaves_it_running() {
         harness.run(|system, world, scripts| system.complete_quest(&qk(Q2), world, scripts)),
         Err(QuestError::UnknownQuest(qk(Q2)))
     );
+}
+
+#[test]
+fn a_stage_gives_a_log_notice_for_the_shown_entry_only_even_when_it_has_no_text() {
+    let record = with_stage(
+        with_stage(
+            quest(Q1, 0),
+            10,
+            0,
+            vec![
+                entry(0, 0, vec![stage_done_is(Q1, 5, true)]),
+                entry(1, 0, vec![]),
+                entry(2, 0, vec![]),
+            ],
+        ),
+        20,
+        0,
+        vec![entry(0, 0, vec![stage_done_is(Q1, 5, true)])],
+    );
+    let mut harness = Harness::plain(vec![record]);
+    running(&mut harness, Q1);
+
+    harness.set_stage(Q1, 10).unwrap();
+    assert_eq!(harness.notices(), [log_updated(Q1, 10, 1)]);
+    harness.set_stage(Q1, 20).unwrap();
+
+    assert_eq!(harness.notices(), []);
+    assert_eq!(harness.state(Q1).shown_entries.get(&10), Some(&1));
+    assert_eq!(harness.state(Q1).shown_entries.get(&20), None);
+}
+
+#[test]
+fn a_stage_without_log_entries_gives_no_log_notice() {
+    let mut harness = Harness::plain(vec![with_stage(quest(Q1, 0), 10, 0, vec![])]);
+    running(&mut harness, Q1);
+
+    harness.set_stage(Q1, 10).unwrap();
+
+    assert_eq!(harness.notices(), []);
+}
+
+#[test]
+fn failing_a_quest_sets_the_flag_once_like_the_fail_flag_of_an_entry_and_leaves_it_running() {
+    let by_entry = with_stage(
+        quest(Q1, ALLOW_REPEATED_STAGES),
+        10,
+        0,
+        vec![entry(0, FAILS, vec![])],
+    );
+    let mut stage_harness = Harness::plain(vec![by_entry]);
+    running(&mut stage_harness, Q1);
+    stage_harness.set_stage(Q1, 10).unwrap();
+    let mut harness = Harness::plain(vec![quest(Q1, 0)]);
+    running(&mut harness, Q1);
+
+    for _ in 0..2 {
+        harness
+            .run(|system, world, scripts| system.fail_quest(&qk(Q1), world, scripts))
+            .unwrap();
+    }
+
+    assert_eq!(harness.notices(), [QuestNotice::Failed { quest: qk(Q1) }]);
+    let (by_command, by_entry) = (harness.state(Q1), stage_harness.state(Q1));
+    assert_eq!(
+        (
+            by_command.failed,
+            by_command.completed,
+            by_command.is_running()
+        ),
+        (by_entry.failed, by_entry.completed, by_entry.is_running())
+    );
+}
+
+#[test]
+fn failing_an_unknown_quest_is_an_error_that_queues_nothing() {
+    let mut harness = Harness::plain(vec![quest(Q1, 0)]);
+
+    assert_eq!(
+        harness.run(|system, world, scripts| system.fail_quest(&qk(Q2), world, scripts)),
+        Err(QuestError::UnknownQuest(qk(Q2)))
+    );
+    assert_eq!(harness.notices(), []);
+}
+
+/// The order is what the code produces, not a measured vanilla order: see [`QuestNotice`].
+#[test]
+fn notices_come_out_in_the_order_the_operations_ran() {
+    let record = with_stage(
+        with_stage(
+            with_objectives(quest(Q1, 0), &[10]),
+            5,
+            STARTUP,
+            vec![entry(0, 0, vec![])],
+        ),
+        10,
+        0,
+        vec![entry(0, COMPLETES, vec![])],
+    );
+    let mut harness = Harness::plain(vec![record]);
+
+    harness.start(Q1).unwrap();
+    let after_start = harness.notices();
+    harness.set_stage(Q1, 10).unwrap();
+    harness
+        .system
+        .set_objective(
+            &qk(Q1),
+            10,
+            ObjectiveChange::Displayed {
+                value: true,
+                force: false,
+            },
+        )
+        .unwrap();
+    let after_stage = harness.notices();
+
+    assert_eq!(
+        after_start,
+        [
+            QuestNotice::Started { quest: qk(Q1) },
+            log_updated(Q1, 5, 0)
+        ]
+    );
+    assert!(matches!(
+        after_stage.as_slice(),
+        [
+            QuestNotice::LogUpdated { stage: 10, .. },
+            QuestNotice::Completed { .. },
+            QuestNotice::ObjectiveChanged { objective: 10, .. },
+        ]
+    ));
 }

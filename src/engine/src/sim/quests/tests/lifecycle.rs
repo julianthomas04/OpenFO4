@@ -82,7 +82,13 @@ fn a_start_fills_the_aliases_then_reports_the_start_then_sets_the_startup_stages
             stage_set(Q1, 20, &[]),
         ]
     );
-    assert_eq!(harness.notices(), [QuestNotice::Started { quest: qk(Q1) }]);
+    assert_eq!(
+        harness.notices(),
+        [
+            QuestNotice::Started { quest: qk(Q1) },
+            log_updated(Q1, 10, 0)
+        ]
+    );
     let state = harness.state(Q1);
     assert!(state.is_running());
     assert_eq!(state.current_stage, 20);

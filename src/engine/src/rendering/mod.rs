@@ -246,7 +246,8 @@ use crate::sim::pipboy::PipBoyAction;
 use crate::sim::quick_loot::{AimedContainer, QuickLootTakeError};
 use crate::sim::{
     ClockFrame, DynamicPose, EntityId, EyeHeights, InventoryEvent, MaterialBuoyancy, PickClass,
-    PlayerInput, PlayerMovement, RayHit, SimCommand, SimWorld, refr_entity_id, water_physics,
+    PlayerInput, PlayerMovement, QuestNotice, RayHit, SimCommand, SimWorld, refr_entity_id,
+    water_physics,
 };
 use crate::spawn_cell::SpawnCellTarget;
 use crate::startup::{StartupError, StartupTimer};
@@ -840,6 +841,8 @@ pub struct State {
     /// The new game is due but its quests did not start yet: they wait for the scripts of the
     /// quests and aliases (see `new_game::begin_when_ready`).
     new_game_pending: bool,
+    /// The `OPENFO4_QUESTS` script while commands of it are due.
+    quest_debug: Option<crate::sim::DebugQuestRunner>,
     /// The same catalog the sim holds, so the item prompt never goes through the Pip-Boy.
     pipboy_catalog: Arc<crate::sim::pipboy::PipBoyCatalog>,
     /// The texts shown while aiming at a locked container, resolved at boot.
@@ -2659,6 +2662,7 @@ impl State {
             quest_panel: QuestPanelState::default(),
             new_game_begun,
             new_game_pending: new_game_begun,
+            quest_debug: None,
             pipboy_catalog,
             prompt_cache: AimPromptCache::default(),
             aim_trace: aim_log::AimTrace::default(),
@@ -4450,6 +4454,34 @@ impl State {
         Ok(())
     }
 
+    /// Runs the `OPENFO4_QUESTS` commands that are due this frame.
+    fn tick_quest_debug(&mut self, dt: f32, world_shown: bool) {
+        let Some(mut runner) = self.quest_debug.take() else {
+            return;
+        };
+        let frame = crate::sim::DebugFrame {
+            world_shown,
+            paused: self.sim.pipboy_snapshot().model.open,
+            dt,
+        };
+        runner.tick(&mut self.sim, frame);
+        self.quest_debug = (!runner.is_finished()).then_some(runner);
+    }
+
+    /// The only reader of the quest notice queue: `update` drains it once per frame, before the
+    /// menu return and so also while a menu is open, and calls this with the whole batch in
+    /// production order. Every consumer of quest notices (the HUD lines, later sound) is one call
+    /// in this body that takes the same `notices` slice; none drains the queue itself, so none
+    /// can use up or reorder what another reads. A consumer decides itself when to show or play a
+    /// notice (the HUD feedback holds its lines while the world is hidden). Called every frame,
+    /// also with no notices. `world_shown` is whether the player can see the world this frame.
+    fn dispatch_quest_notices(&mut self, notices: &[QuestNotice], world_shown: bool) {
+        let lines = self.quest_feedback.lines(notices.to_vec(), &self.sim);
+        for line in self.quest_feedback.release(lines, world_shown) {
+            self.hud.show_message(line);
+        }
+    }
+
     fn play_animation_sounds(&mut self) -> Result<(), AudioError> {
         let sounds = self.sim.drain_player_sounds();
         play_player_sounds(
@@ -4529,19 +4561,19 @@ impl State {
         let dt = self.replay_frame(self.fps_utils.dt().unwrap_or(0.0));
         self.flow.tick(dt);
         self.sync_menu_video();
-        new_game::begin_when_ready(
+        if let Some(runner) = new_game::begin_when_ready(
             &mut self.new_game_pending,
             &self.scripts,
             scripts.as_deref(),
             &mut self.sim,
-        );
+        ) {
+            self.quest_debug = Some(runner);
+        }
+        let world_shown = self.world_is_shown();
+        self.tick_quest_debug(dt, world_shown);
         // Drained every frame, also in the menu, so the queue stays short.
         let quest_notices = self.sim.drain_quest_notices();
-        let quest_lines = self.quest_feedback.lines(quest_notices, &self.sim);
-        let world_shown = self.world_is_shown();
-        for line in self.quest_feedback.release(quest_lines, world_shown) {
-            self.hud.show_message(line);
-        }
+        self.dispatch_quest_notices(&quest_notices, world_shown);
         // Nothing is loaded and nothing simulates until the player picks a spawn.
         if self.flow.phase().shows_menu() {
             self.drive_pipboy_capture(dt);

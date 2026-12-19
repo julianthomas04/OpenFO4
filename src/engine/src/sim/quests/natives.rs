@@ -314,6 +314,15 @@ impl SimWorld {
         self.quests.complete_quest(quest, &world!(self), scripts)
     }
 
+    /// Not a script function: see `QuestSystem::fail_quest`.
+    pub fn quest_fail_quest(
+        &mut self,
+        quest: &QuestKey,
+        scripts: &ScriptContext<'_>,
+    ) -> Result<(), QuestError> {
+        self.quests.fail_quest(quest, &world!(self), scripts)
+    }
+
     pub fn quest_complete_all_objectives(
         &mut self,
         quest: &QuestKey,

@@ -75,6 +75,12 @@ the ones whose conditions pass; the first of them is the one shown, and its
 flags can complete or fail the quest. Setting a stage that is done is refused
 unless the quest allows repeated stages.
 
+Most log entries have no text, and many of those carry the complete or fail
+flag, so an entry without text is the shown entry like any other. Every shown
+entry is reported as a notice (`LogUpdated`) before the completion or failure it
+causes. `SimWorld::quest_log_text` gives the entry's text with its tokens
+resolved, and nothing for an entry without text.
+
 ### Objectives
 
 An objective has three flags: displayed, completed and failed. Every change that

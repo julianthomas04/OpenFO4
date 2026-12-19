@@ -87,7 +87,13 @@ fn the_first_passing_entry_is_shown_and_only_its_fail_flag_applies() {
     harness.set_stage(Q1, 10).unwrap();
 
     assert_eq!(harness.events(), [stage_set(Q1, 10, &[1, 2])]);
-    assert_eq!(harness.notices(), [QuestNotice::Failed { quest: qk(Q1) }]);
+    assert_eq!(
+        harness.notices(),
+        [
+            log_updated(Q1, 10, 1),
+            QuestNotice::Failed { quest: qk(Q1) }
+        ]
+    );
     let state = harness.state(Q1);
     assert!(state.failed);
     assert!(!state.completed);
@@ -114,7 +120,11 @@ fn a_repeated_stage_reports_again_but_does_not_complete_a_completed_quest_twice(
     );
     assert_eq!(
         harness.notices(),
-        [QuestNotice::Completed { quest: qk(Q1) }]
+        [
+            log_updated(Q1, 10, 0),
+            QuestNotice::Completed { quest: qk(Q1) },
+            log_updated(Q1, 10, 0),
+        ]
     );
 }
 

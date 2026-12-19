@@ -96,6 +96,14 @@ pub(super) fn entry(index: u32, flags: u32, conditions: Vec<Condition>) -> LogEn
     }
 }
 
+pub(super) fn log_updated(quest: &str, stage: u16, entry: u32) -> QuestNotice {
+    QuestNotice::LogUpdated {
+        quest: qk(quest),
+        stage,
+        entry,
+    }
+}
+
 pub(super) fn with_stage(
     mut quest: Quest,
     index: u16,

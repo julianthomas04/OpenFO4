@@ -7,6 +7,7 @@ mod commands;
 mod conditions;
 mod created;
 mod debug_commands;
+mod debug_runner;
 mod engine_events;
 mod errors;
 mod events;
@@ -38,6 +39,7 @@ pub use created::{CreatePlacement, CreatedReference};
 pub use debug_commands::{
     DebugCommandError, DebugQuestCommand, QuestOverviewRow, parse_debug_script,
 };
+pub use debug_runner::{DebugFrame, DebugQuestRunner};
 pub use errors::{
     AliasError, AliasFillCause, DeferredFill, FillFailure, GlobalError, InstanceGlobalError,
     ObjectiveError, OwnerLookupError, QuestError, ResetError, ResetOutcome, ResolveError,
@@ -52,7 +54,7 @@ pub use keys::{
     AliasKey, AliasKind, FormRef, LocationKey, QuestKey, RefKey, RefScriptType, ScriptObject,
     ScriptObjectEntry, ScriptRef,
 };
-pub use player_view::QuestTarget;
+pub use player_view::{QuestClass, QuestTarget};
 pub use script_vars::{NoScriptVariables, ScriptContext, ScriptVariables};
 pub use seam::QuestStateView;
 pub use state::AliasContent;

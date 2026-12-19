@@ -57,6 +57,13 @@ pub enum AliasTarget {
 }
 
 /// What the engine shows the player (HUD, Pip-Boy); scripts have no handler for these.
+///
+/// ASSUMED order, not measured in the original game: the notices come out in the order the
+/// operations ran, and nothing sorts them. A start gives `Started` before the notices of its
+/// startup stages. One stage set gives `LogUpdated` for its shown entry, then the `Completed` or
+/// `Failed` that entry causes. `ObjectiveChanged` comes from the call that changes the objective;
+/// the fragment of a stage runs after the stage set, so its objective notices follow the stage's
+/// own. A repeated stage gives `LogUpdated` again but `Completed` or `Failed` only once.
 #[derive(Clone, Debug, PartialEq)]
 pub enum QuestNotice {
     Started {
@@ -73,6 +80,17 @@ pub enum QuestNotice {
         objective: u16,
         state: ObjectiveFlags,
         forced: bool,
+    },
+    /// A stage set picked a log entry to show. Sent for every shown entry, also one without
+    /// text: the data holds 8138 text-less entries among 9058, 296 of them with the complete or
+    /// fail flag, so an empty entry is the shown entry for the flags. Whether vanilla announces
+    /// an empty entry is not measured; the reader tells it by
+    /// [`SimWorld::quest_log_text`](crate::sim::SimWorld::quest_log_text) giving `None`. Sent
+    /// before the `Completed` or `Failed` the same entry causes.
+    LogUpdated {
+        quest: QuestKey,
+        stage: u16,
+        entry: u32,
     },
 }
 
