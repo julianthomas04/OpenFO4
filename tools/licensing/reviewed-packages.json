@@ -3597,31 +3597,31 @@
       "runtimeFiles": []
     },
     {
-      "id": "cargo:form_urlencoded/1.2.2",
-      "version": "1.2.2",
+      "id": "cargo:form_urlencoded/1.2.3",
+      "version": "1.2.3",
       "licenseExpression": "MIT OR Apache-2.0",
       "reviewStatus": "approved",
       "role": "runtime",
       "origin": {
         "url": "https://github.com/servo/rust-url",
-        "revision": "91377f48bf35011d042aa5abef9e7f2a0a625aaa"
+        "revision": "ad1c66cbff6e318393d872641e30589ff9687b9c"
       },
       "modifications": "No repository patch declared; upstream source archive pinned by Cargo.lock checksum.",
       "licenseFiles": [
         {
-          "path": "{cargo}/form_urlencoded-1.2.2/LICENSE-APACHE",
+          "path": "{cargo}/form_urlencoded-1.2.3/LICENSE-APACHE",
           "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"
         },
         {
-          "path": "{cargo}/form_urlencoded-1.2.2/LICENSE-MIT",
+          "path": "{cargo}/form_urlencoded-1.2.3/LICENSE-MIT",
           "sha256": "20c7855c364d57ea4c97889a5e8d98470a9952dade37bd9248b9a54431670e5e"
         }
       ],
       "sourceInputs": [
         {
-          "url": "https://static.crates.io/crates/form_urlencoded/form_urlencoded-1.2.2.crate",
-          "sha256": "cb4cb245038516f5f85277875cdaa4f7d2c9a0fa0468de06ed190163b1581fcf",
-          "path": "{cargo-cache}/form_urlencoded-1.2.2.crate"
+          "url": "https://static.crates.io/crates/form_urlencoded/form_urlencoded-1.2.3.crate",
+          "sha256": "afa489199eaffb1211795df1c6236ce1ad0d41a6fa45250add73e3b02420f06e",
+          "path": "{cargo-cache}/form_urlencoded-1.2.3.crate"
         }
       ],
       "runtimeFiles": []
@@ -5725,31 +5725,27 @@
       "runtimeFiles": []
     },
     {
-      "id": "cargo:libsqlite3-sys/0.38.2",
-      "version": "0.38.2",
+      "id": "cargo:libsqlite3-sys/0.40.0",
+      "version": "0.40.0",
       "licenseExpression": "MIT",
       "reviewStatus": "approved",
       "role": "runtime",
       "origin": {
         "url": "https://github.com/rusqlite/rusqlite",
-        "revision": "e88f112bef7899234a497baed5cc3c3d553deeb8"
+        "revision": "812d63147ebea21c9c3de4db9e556f2e4e9f8161"
       },
       "modifications": "No repository patch declared; upstream source archive pinned by Cargo.lock checksum.",
       "licenseFiles": [
         {
-          "path": "{cargo}/libsqlite3-sys-0.38.2/LICENSE",
+          "path": "{cargo}/libsqlite3-sys-0.40.0/LICENSE",
           "sha256": "c10c1f27337546471e5f7e4e97fdd398b35b9d4e126115dcd22de8d8e65abf6f"
-        },
-        {
-          "path": "{cargo}/libsqlite3-sys-0.38.2/sqlcipher/LICENSE",
-          "sha256": "ea4fcb309f14a22065e1ea45362d494d320012249ed865fe9c7c0946db754131"
         }
       ],
       "sourceInputs": [
         {
-          "url": "https://static.crates.io/crates/libsqlite3-sys/libsqlite3-sys-0.38.2.crate",
-          "sha256": "f1d20bef17f513b9b3004532233187769cd072d790971f4e4da0e346eb6401e8",
-          "path": "{cargo-cache}/libsqlite3-sys-0.38.2.crate"
+          "url": "https://static.crates.io/crates/libsqlite3-sys/libsqlite3-sys-0.40.0.crate",
+          "sha256": "b06e69070b7e12262b0cd90832f0a7396f142a2b330181255562decf9f0c6215",
+          "path": "{cargo-cache}/libsqlite3-sys-0.40.0.crate"
         }
       ],
       "runtimeFiles": []
@@ -8142,31 +8138,31 @@
       "runtimeFiles": []
     },
     {
-      "id": "cargo:pin-project-lite/0.2.17",
-      "version": "0.2.17",
+      "id": "cargo:pin-project-lite/0.2.19",
+      "version": "0.2.19",
       "licenseExpression": "Apache-2.0 OR MIT",
       "reviewStatus": "approved",
       "role": "runtime",
       "origin": {
         "url": "https://github.com/taiki-e/pin-project-lite",
-        "revision": "3bdf763446aa78f90e3bdac1ef583e014832ab4c"
+        "revision": "84b4841c36fc562b54b8c4be8f31d741cf20dc83"
       },
       "modifications": "No repository patch declared; upstream source archive pinned by Cargo.lock checksum.",
       "licenseFiles": [
         {
-          "path": "{cargo}/pin-project-lite-0.2.17/LICENSE-APACHE",
+          "path": "{cargo}/pin-project-lite-0.2.19/LICENSE-APACHE",
           "sha256": "0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594"
         },
         {
-          "path": "{cargo}/pin-project-lite-0.2.17/LICENSE-MIT",
+          "path": "{cargo}/pin-project-lite-0.2.19/LICENSE-MIT",
           "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
         }
       ],
       "sourceInputs": [
         {
-          "url": "https://static.crates.io/crates/pin-project-lite/pin-project-lite-0.2.17.crate",
-          "sha256": "a89322df9ebe1c1578d689c92318e070967d1042b512afbe49518723f4e6d5cd",
-          "path": "{cargo-cache}/pin-project-lite-0.2.17.crate"
+          "url": "https://static.crates.io/crates/pin-project-lite/pin-project-lite-0.2.19.crate",
+          "sha256": "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe",
+          "path": "{cargo-cache}/pin-project-lite-0.2.19.crate"
         }
       ],
       "runtimeFiles": []
@@ -9739,27 +9735,27 @@
       "runtimeFiles": []
     },
     {
-      "id": "cargo:rusqlite/0.40.2",
-      "version": "0.40.2",
+      "id": "cargo:rusqlite/0.42.0",
+      "version": "0.42.0",
       "licenseExpression": "MIT",
       "reviewStatus": "approved",
       "role": "runtime",
       "origin": {
         "url": "https://github.com/rusqlite/rusqlite",
-        "revision": "e88f112bef7899234a497baed5cc3c3d553deeb8"
+        "revision": "812d63147ebea21c9c3de4db9e556f2e4e9f8161"
       },
       "modifications": "No repository patch declared; upstream source archive pinned by Cargo.lock checksum.",
       "licenseFiles": [
         {
-          "path": "{cargo}/rusqlite-0.40.2/LICENSE",
+          "path": "{cargo}/rusqlite-0.42.0/LICENSE",
           "sha256": "c10c1f27337546471e5f7e4e97fdd398b35b9d4e126115dcd22de8d8e65abf6f"
         }
       ],
       "sourceInputs": [
         {
-          "url": "https://static.crates.io/crates/rusqlite/rusqlite-0.40.2.crate",
-          "sha256": "23f2a97da3e3873c73cb2a2e71b35c40ff95e0b1eefa8d72d8499a6928c3b5b3",
-          "path": "{cargo-cache}/rusqlite-0.40.2.crate"
+          "url": "https://static.crates.io/crates/rusqlite/rusqlite-0.42.0.crate",
+          "sha256": "a4edff0039f148731aee2fd80f76dbfeb12d204ab3d1c544838d34e02151049b",
+          "path": "{cargo-cache}/rusqlite-0.42.0.crate"
         }
       ],
       "runtimeFiles": []
@@ -10347,31 +10343,31 @@
       "runtimeFiles": []
     },
     {
-      "id": "cargo:serde_json/1.0.151",
-      "version": "1.0.151",
+      "id": "cargo:serde_json/1.0.157",
+      "version": "1.0.157",
       "licenseExpression": "MIT OR Apache-2.0",
       "reviewStatus": "approved",
       "role": "runtime",
       "origin": {
         "url": "https://github.com/serde-rs/json",
-        "revision": "de8500740cdcabffb9734f503e4889def823cf10"
+        "revision": "fb0e0849a5f39efdf2847519d762fd130ec9f290"
       },
       "modifications": "No repository patch declared; upstream source archive pinned by Cargo.lock checksum.",
       "licenseFiles": [
         {
-          "path": "{cargo}/serde_json-1.0.151/LICENSE-APACHE",
+          "path": "{cargo}/serde_json-1.0.157/LICENSE-APACHE",
           "sha256": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a"
         },
         {
-          "path": "{cargo}/serde_json-1.0.151/LICENSE-MIT",
+          "path": "{cargo}/serde_json-1.0.157/LICENSE-MIT",
           "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
         }
       ],
       "sourceInputs": [
         {
-          "url": "https://static.crates.io/crates/serde_json/serde_json-1.0.151.crate",
-          "sha256": "c841b55ecdae098c80dcae9cf767f6f8a0c2cdb3416bbef72181df4d0fe73f14",
-          "path": "{cargo-cache}/serde_json-1.0.151.crate"
+          "url": "https://static.crates.io/crates/serde_json/serde_json-1.0.157.crate",
+          "sha256": "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc",
+          "path": "{cargo-cache}/serde_json-1.0.157.crate"
         }
       ],
       "runtimeFiles": []
@@ -11539,31 +11535,31 @@
       "runtimeFiles": []
     },
     {
-      "id": "cargo:thiserror/2.0.18",
-      "version": "2.0.18",
+      "id": "cargo:thiserror/2.0.21",
+      "version": "2.0.21",
       "licenseExpression": "MIT OR Apache-2.0",
       "reviewStatus": "approved",
       "role": "runtime",
       "origin": {
         "url": "https://github.com/dtolnay/thiserror",
-        "revision": "dc0f6a23a3fb6ae34ef117133ec43650450c4b32"
+        "revision": "b1827ee06f81a7d7f954e676771e19a97f9f8e3b"
       },
       "modifications": "No repository patch declared; upstream source archive pinned by Cargo.lock checksum.",
       "licenseFiles": [
         {
-          "path": "{cargo}/thiserror-2.0.18/LICENSE-APACHE",
+          "path": "{cargo}/thiserror-2.0.21/LICENSE-APACHE",
           "sha256": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a"
         },
         {
-          "path": "{cargo}/thiserror-2.0.18/LICENSE-MIT",
+          "path": "{cargo}/thiserror-2.0.21/LICENSE-MIT",
           "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
         }
       ],
       "sourceInputs": [
         {
-          "url": "https://static.crates.io/crates/thiserror/thiserror-2.0.18.crate",
-          "sha256": "4288b5bcbc7920c07a1149a35cf9590a2aa808e0bc1eafaade0b80947865fbc4",
-          "path": "{cargo-cache}/thiserror-2.0.18.crate"
+          "url": "https://static.crates.io/crates/thiserror/thiserror-2.0.21.crate",
+          "sha256": "09e52cb86a36cede5cb101bf8908837b3e4c6e5e59fe7fd85c23fb56200d189e",
+          "path": "{cargo-cache}/thiserror-2.0.21.crate"
         }
       ],
       "runtimeFiles": []
@@ -11599,31 +11595,31 @@
       "runtimeFiles": []
     },
     {
-      "id": "cargo:thiserror-impl/2.0.18",
-      "version": "2.0.18",
+      "id": "cargo:thiserror-impl/2.0.21",
+      "version": "2.0.21",
       "licenseExpression": "MIT OR Apache-2.0",
       "reviewStatus": "approved",
       "role": "runtime",
       "origin": {
         "url": "https://github.com/dtolnay/thiserror",
-        "revision": "dc0f6a23a3fb6ae34ef117133ec43650450c4b32"
+        "revision": "b1827ee06f81a7d7f954e676771e19a97f9f8e3b"
       },
       "modifications": "No repository patch declared; upstream source archive pinned by Cargo.lock checksum.",
       "licenseFiles": [
         {
-          "path": "{cargo}/thiserror-impl-2.0.18/LICENSE-APACHE",
+          "path": "{cargo}/thiserror-impl-2.0.21/LICENSE-APACHE",
           "sha256": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a"
         },
         {
-          "path": "{cargo}/thiserror-impl-2.0.18/LICENSE-MIT",
+          "path": "{cargo}/thiserror-impl-2.0.21/LICENSE-MIT",
           "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
         }
       ],
       "sourceInputs": [
         {
-          "url": "https://static.crates.io/crates/thiserror-impl/thiserror-impl-2.0.18.crate",
-          "sha256": "ebc4ee7f67670e9b64d05fa4253e753e016c6c95ff35b89b7941d6b856dec1d5",
-          "path": "{cargo-cache}/thiserror-impl-2.0.18.crate"
+          "url": "https://static.crates.io/crates/thiserror-impl/thiserror-impl-2.0.21.crate",
+          "sha256": "fe5197923287db20a58125f0bc85c062f7f2c892de97b18c356f9efb14b28524",
+          "path": "{cargo-cache}/thiserror-impl-2.0.21.crate"
         }
       ],
       "runtimeFiles": []
@@ -12755,31 +12751,31 @@
       "runtimeFiles": []
     },
     {
-      "id": "cargo:url/2.5.8",
-      "version": "2.5.8",
+      "id": "cargo:url/2.5.9",
+      "version": "2.5.9",
       "licenseExpression": "MIT OR Apache-2.0",
       "reviewStatus": "approved",
       "role": "runtime",
       "origin": {
         "url": "https://github.com/servo/rust-url",
-        "revision": "d6ea13c5f8e7e6e627f6390161b3e185bda5e5ce"
+        "revision": "ad1c66cbff6e318393d872641e30589ff9687b9c"
       },
       "modifications": "No repository patch declared; upstream source archive pinned by Cargo.lock checksum.",
       "licenseFiles": [
         {
-          "path": "{cargo}/url-2.5.8/LICENSE-APACHE",
+          "path": "{cargo}/url-2.5.9/LICENSE-APACHE",
           "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"
         },
         {
-          "path": "{cargo}/url-2.5.8/LICENSE-MIT",
+          "path": "{cargo}/url-2.5.9/LICENSE-MIT",
           "sha256": "b38f11f6096706e6de553dabe2a7ed142d59b6fa8c97e290c67496154745cdd5"
         }
       ],
       "sourceInputs": [
         {
-          "url": "https://static.crates.io/crates/url/url-2.5.8.crate",
-          "sha256": "ff67a8a4397373c3ef660812acab3268222035010ab8680ec4215f38ba3d0eed",
-          "path": "{cargo-cache}/url-2.5.8.crate"
+          "url": "https://static.crates.io/crates/url/url-2.5.9.crate",
+          "sha256": "f00cd2407bb42c0ef17be88d4cf020f5cceffd121665bac9b8b9493a369b3b1a",
+          "path": "{cargo-cache}/url-2.5.9.crate"
         }
       ],
       "runtimeFiles": []
