@@ -136,6 +136,7 @@ pub(super) struct Loadout {
     /// The keywords of the furniture the actor was asked to use, until it is asked to leave.
     furniture_wanted: Option<Vec<String>>,
     furniture: FurnitureProgress,
+    leaving_furniture: bool,
     slot: Slot,
     /// The slot the Pip-Boy or the furniture replaced.
     before_overlay: Slot,
@@ -155,6 +156,7 @@ impl Loadout {
             pipboy_available: true,
             furniture_wanted: None,
             furniture: FurnitureProgress::Inactive,
+            leaving_furniture: false,
             slot: Slot::Unarmed,
             before_overlay: Slot::Unarmed,
             phase: Phase::Steady,
@@ -226,9 +228,7 @@ impl Loadout {
         out: &mut Vec<ActorEvent>,
     ) -> Option<SlotAction> {
         if self.slot == Slot::Furniture {
-            return self
-                .furniture_wanted
-                .is_none()
+            return (self.furniture_wanted.is_none() && self.furniture != FurnitureProgress::Failed)
                 .then(|| self.leave_furniture());
         }
         if self.furniture_wanted.is_some() && self.can_enter_furniture() {
@@ -379,6 +379,13 @@ impl Loadout {
     /// The swap `target` could not be done; the graph that was in the slot keeps running.
     pub fn swap_failed(&mut self, target: &SwapTarget, out: &mut Vec<ActorEvent>) {
         self.phase = Phase::Steady;
+        if self.leaving_furniture {
+            self.leaving_furniture = false;
+            self.slot = Slot::Furniture;
+            self.furniture = FurnitureProgress::Failed;
+            tracing::warn!("animation: failed to restore the unarmed graph after furniture; furniture graph remains");
+            return;
+        }
         match target {
             SwapTarget::Pipboy => {
                 self.pipboy_available = false;
@@ -399,6 +406,10 @@ impl Loadout {
             }
             SwapTarget::Unarmed => self.slot = Slot::Unarmed,
         }
+    }
+
+    pub fn swap_succeeded(&mut self) {
+        self.leaving_furniture = false;
     }
 
     /// Puts the slot back to what an overlay (the Pip-Boy, a furniture) replaced, whose graph
@@ -469,6 +480,7 @@ impl Loadout {
     fn leave_furniture(&mut self) -> SlotAction {
         self.slot = Slot::Unarmed;
         self.furniture = FurnitureProgress::Inactive;
+        self.leaving_furniture = true;
         swap(SwapTarget::Unarmed, DrawSync::Keep, None)
     }
 
@@ -628,4 +640,20 @@ pub(super) fn timed_out(transition: &str, elapsed: f32) -> bool {
         );
     }
     timed_out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failed_furniture_exit_keeps_the_furniture_slot_and_reports_failure() {
+        let mut loadout = Loadout::unarmed();
+        loadout.slot = Slot::Furniture;
+        loadout.furniture = FurnitureProgress::Ended;
+        loadout.leave_furniture();
+        loadout.swap_failed(&SwapTarget::Unarmed, &mut Vec::new());
+        assert_eq!(loadout.slot, Slot::Furniture);
+        assert_eq!(loadout.furniture_phase(), FurniturePhase::Failed);
+    }
 }

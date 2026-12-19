@@ -293,6 +293,7 @@ impl ActorAnimator {
         };
         match self.swap_in(&request.target, blend) {
             Ok(()) => {
+                self.loadout.swap_succeeded();
                 self.apply_draw_sync(request.draw_sync);
                 if let Some(event) = request.then_send {
                     match (self.instance.names().event_id(event), request.start_order) {
