@@ -5753,8 +5753,8 @@ mod alias_activation {
 
         link.link.follow_frame(
             &mut link.sim,
-            vec![marker("0A0000:Fallout4.esm"), marker(POD)],
             Vec::new(),
+            vec![marker("0A0000:Fallout4.esm"), marker(POD)],
         );
 
         assert_eq!(run(&mut link), [message("alias heard marker")]);
@@ -7307,6 +7307,35 @@ mod animation_wait {
             objects.send_event(refr_entity_id(WAITER), "Stage1"),
             GraphReply::Failed(_)
         ));
+    }
+
+    #[test]
+    fn a_marker_the_new_state_of_an_object_placed_anew_raises_does_not_end_a_wait_on_the_old_one() {
+        let (mut link, _, token) = waiting_for("Spin", "Key");
+        let keys_every_twentieth: Vec<_> =
+            (0..20).map(|step| (step as f32 / 20.0, "Key")).collect();
+        let spinner = crate::rendering::animated_objects::tests::rig_with_markers(
+            &[("Spin", crate::anim::Cycle::Loop)],
+            &keys_every_twentieth,
+        );
+        let place = || crate::rendering::animated_objects::tests::placed(WAITER, &spinner, false);
+        let mut objects = AnimatedObjects::default();
+        objects.apply_events(vec![place()]);
+        link.animation_wait_started(token, playing(5.0));
+        assert_eq!(
+            pump(&mut objects, &mut link, 0.0, 1),
+            [],
+            "the loop still waits"
+        );
+
+        objects.apply_events(vec![place()]);
+        let resumed = pump(&mut objects, &mut link, 0.1, 1);
+
+        assert_eq!(
+            resumed,
+            [message("False")],
+            "the loop the new placement starts passes a Key in every frame"
+        );
     }
 
     #[test]

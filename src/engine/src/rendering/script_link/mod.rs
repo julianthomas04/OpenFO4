@@ -720,18 +720,18 @@ impl ScriptLink {
     }
 
     /// What the frame's simulation and animated objects tell the scripts before they run: the
-    /// furniture the player is in, what the animations of references raised or can no longer
-    /// raise ([`Self::hear_object_animation`]), and the names the player's own animation raised
+    /// furniture the player is in, what the animations of references can no longer raise and
+    /// what they raised ([`Self::hear_object_animation`]), and the names the player's own animation raised
     /// since the last frame, which reach the scripts registered for them on the player through
     /// the same path as any other marker.
     pub(crate) fn follow_frame(
         &mut self,
         sim: &mut SimWorld,
-        markers: Vec<MarkerReached>,
         lost: Vec<AnimationLost>,
+        markers: Vec<MarkerReached>,
     ) {
         self.set_player_furniture(sim.player_furniture());
-        self.hear_object_animation(markers, lost);
+        self.hear_object_animation(lost, markers);
         for name in sim.drain_player_raised_names() {
             self.animation_event(PLAYER_REF, name);
         }
@@ -863,18 +863,20 @@ impl ScriptLink {
         self.animation_waits.lost(lost);
     }
 
-    /// What the animations of references raised since the last call (`markers`), and which can
-    /// no longer raise what scripts wait for (`lost`).
+    /// Which animations of references can no longer raise what scripts wait for (`lost`), then
+    /// what they raised (`markers`), since the last call. The losses go first: an object placed
+    /// anew loses its old state before the new one can raise anything in that frame, so a marker
+    /// of the new state never ends a wait on the old one.
     pub(crate) fn hear_object_animation(
         &mut self,
-        markers: Vec<MarkerReached>,
         lost: Vec<AnimationLost>,
+        markers: Vec<MarkerReached>,
     ) {
-        for marker in markers {
-            self.animation_event(&marker.key, marker.name);
-        }
         for lost in lost {
             self.animation_lost(&lost);
+        }
+        for marker in markers {
+            self.animation_event(&marker.key, marker.name);
         }
     }
 

@@ -1181,7 +1181,10 @@ pub(crate) mod tests {
     }
 
     /// Every clip carries the markers `(time, text)`.
-    fn rig_with_markers(clips: &[(&str, Cycle)], markers: &[(f32, &str)]) -> Arc<AnimationRig> {
+    pub(crate) fn rig_with_markers(
+        clips: &[(&str, Cycle)],
+        markers: &[(f32, &str)],
+    ) -> Arc<AnimationRig> {
         let skeleton = Skeleton::new(
             vec!["node".to_owned()],
             vec![None],

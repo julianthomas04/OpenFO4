@@ -34,10 +34,10 @@ pub(crate) fn play_for_script(
     hand_over(objects, scripts);
 }
 
-/// Hands the scripts the markers the objects raised and the objects whose animation can no
-/// longer raise what a script waits for, since the last call.
+/// Hands the scripts what the objects' animations can no longer raise and what they raised since
+/// the last call; see [`ScriptLink::hear_object_animation`].
 pub(crate) fn hand_over(objects: &mut AnimatedObjects, scripts: &mut ScriptLink) {
-    scripts.hear_object_animation(objects.take_markers(), objects.take_lost());
+    scripts.hear_object_animation(objects.take_lost(), objects.take_markers());
 }
 
 fn request(
