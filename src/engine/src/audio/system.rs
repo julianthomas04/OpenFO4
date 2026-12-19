@@ -16,7 +16,7 @@ use super::event_log::JsonlSink;
 use super::events::{AudioEventRecorder, AudioEventSink};
 use super::footsteps::Footsteps;
 use super::hud_sounds::{HUD_SOUND_SOURCE, HudSoundEvent};
-use super::instances::{NO_INSTANCE, SCRIPT_SOUND_CAPACITY, SoundInstances};
+use super::instances::{InstanceError, SCRIPT_SOUND_CAPACITY, SoundInstances};
 use super::item_sounds::{ItemSoundKind, ItemSounds};
 use super::lazy_resolver::LazySoundResolver;
 use super::music::{MusicCommand, MusicDirector};
@@ -314,11 +314,11 @@ impl<B: AudioBackend> AudioSystem<B> {
         source: Option<Vec3>,
     ) -> u64 {
         if !in_world(self.phase) {
-            tracing::debug!(
-                "script sound {descriptor} of {script} dropped in phase {:?}",
-                self.phase
+            return self.script_sounds.refuse(
+                script,
+                descriptor,
+                &InstanceError::NotInWorld(self.phase),
             );
-            return NO_INSTANCE;
         }
         self.script_sounds.play(
             &mut self.script_output,

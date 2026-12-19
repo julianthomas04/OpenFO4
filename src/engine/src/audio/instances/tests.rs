@@ -472,6 +472,33 @@ fn catalog_pausing_with(flags: u32) -> AnimationSoundCatalog {
 mod positioned {
     use super::*;
 
+    #[test]
+    fn a_frame_without_a_listener_keeps_the_last_known_one() {
+        let mut rig = Rig::looping();
+        let listener = Vec3::ZERO;
+        rig.sync_with(Some(listener), false);
+        rig.play_at(Vec3::new(10.0, 0.0, 0.0));
+        let near = rig.peak_over(SHORT);
+
+        rig.sync_with(None, false);
+
+        assert!((rig.peak_over(SHORT) - near).abs() < 1e-3);
+    }
+
+    #[test]
+    fn a_source_that_is_not_a_finite_point_fails_loudly_and_plays_nothing() {
+        let mut rig = Rig::looping();
+        rig.sync_with(Some(Vec3::ZERO), false);
+        let log = SharedBuffer::default();
+        let _guard = log.capture("openfo4=error");
+
+        let id = rig.play_at(Vec3::new(f32::NAN, 0.0, 0.0));
+
+        assert_eq!(id, NO_INSTANCE);
+        assert!(log.drain().contains("not a finite point"));
+        assert_eq!(rig.live(), 0);
+    }
+
     const LISTENER: Vec3 = Vec3::new(1_000.0, 2_000.0, 3_000.0);
 
     fn rig() -> Rig {
@@ -709,15 +736,16 @@ mod menus {
 
         rig.sync_with(None, true);
         let during = rig.peak_over(MENU_PAUSE_FADE / 5);
-        rig.peak_over(MENU_PAUSE_FADE * 2);
+        let near_end = rig.peak_over(MENU_PAUSE_FADE * 3 / 5);
+        rig.peak_over(MENU_PAUSE_FADE);
 
         assert!(during > 0.0);
+        assert!(near_end > 0.0, "it fell silent before the fade was over");
         assert_eq!(rig.peak_over(SHORT), 0.0);
     }
 
     #[test]
     fn a_resumed_one_shot_goes_on_from_where_it_was_paused() {
-        let mut rig = rig(PAUSE_AT_ONCE);
         let mut one_shot = Rig::from_catalog(
             {
                 let mut catalog = catalog(false);
@@ -740,7 +768,56 @@ mod menus {
         one_shot.sync_with(None, false);
 
         assert_eq!(one_shot.live(), 0, "it started over instead of resuming");
+    }
+
+    #[test]
+    fn a_menu_reopened_before_the_close_was_read_still_ends_paused() {
+        let mut rig = rig(PAUSE_AT_ONCE);
+        rig.play();
+        rig.sync_with(None, true);
+        rig.peak_over(SHORT);
+
         rig.sync_with(None, false);
+        rig.sync_with(None, true);
+        rig.peak_over(SHORT);
+        rig.sync_with(None, true);
+        rig.peak_over(SHORT);
+
+        assert_eq!(rig.peak_over(SHORT), 0.0);
+    }
+
+    #[test]
+    fn a_menu_closed_before_the_open_was_read_still_ends_playing() {
+        let mut rig = rig(PAUSE_AT_ONCE);
+        rig.play();
+        rig.peak_over(SHORT);
+
+        rig.sync_with(None, true);
+        rig.sync_with(None, false);
+        rig.peak_over(SHORT);
+        rig.sync_with(None, false);
+        rig.peak_over(SHORT);
+
+        assert!(rig.peak_over(SHORT) > 0.0);
+    }
+
+    #[test]
+    fn a_sound_started_under_a_menu_gets_its_level_back_when_it_begins() {
+        let mut rig = rig(PAUSE_AT_ONCE);
+        let plain = {
+            rig.play();
+            rig.peak_over(SHORT)
+        };
+        let mut held = self::rig(PAUSE_AT_ONCE);
+        held.sync_with(None, true);
+        held.play();
+        held.sync_with(None, false);
+        held.peak_over(SHORT);
+        held.sync_with(None, false);
+
+        let after = held.peak_over(SHORT);
+
+        assert!((after - plain).abs() < 1e-3, "{after} against {plain}");
     }
 
     #[test]
@@ -999,15 +1076,18 @@ mod tracks_and_worlds {
     }
 
     #[test]
-    fn a_sound_started_outside_the_world_gets_no_id_and_no_error() {
+    fn a_sound_started_outside_the_world_gets_no_id_and_an_error_once() {
         let mut rig = Rig::looping();
         rig.audio.sync(AudioFrame::from(Phase::Loading)).unwrap();
         let log = SharedBuffer::default();
-        let _guard = log.capture("openfo4=warn");
+        let _guard = log.capture("openfo4=error");
 
         assert_eq!(rig.play(), NO_INSTANCE);
+        assert_eq!(rig.play(), NO_INSTANCE);
 
-        assert_eq!(log.drain(), "");
+        let logged = log.drain();
+        assert_eq!(logged.matches(SCRIPT).count(), 1, "{logged}");
+        assert!(logged.contains("Loading"), "{logged}");
         assert_eq!(rig.live(), 0);
     }
 

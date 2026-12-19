@@ -32,6 +32,7 @@ use super::sfx_output::SfxOutput;
 use super::sound_mix::SourcePlacement;
 use super::sound_resolve::{InstanceLayer, SoundLength, length_of_layers};
 use crate::assets::db::sound_file_loops::SoundFileLoops;
+use crate::game_flow::Phase;
 use crate::utils::finite_or_zero;
 pub use loops::LoopError;
 
@@ -68,6 +69,10 @@ pub enum InstanceError {
     NoResolver,
     #[error("the sound has a position but the listener's is not known yet")]
     NoListener,
+    #[error("the sound's position {0} is not a finite point")]
+    InvalidSource(Vec3),
+    #[error("the world is not running (phase {0:?}), so the sound cannot play")]
+    NotInWorld(Phase),
     #[error(transparent)]
     Resolve(#[from] SoundResolveError),
     #[error("no layer of the sound applies: its conditions did not hold")]
@@ -102,6 +107,8 @@ impl FailureLog {
 struct RunningLayer {
     handle: StaticSoundHandle,
     layer: InstanceLayer,
+    /// Started while a menu was open: silent and held at its start until the menu closes.
+    held: bool,
 }
 
 impl RunningLayer {
@@ -142,7 +149,7 @@ struct Instance {
 
 impl Instance {
     fn apply_gain(&mut self) {
-        for running in &mut self.layers {
+        for running in self.layers.iter_mut().filter(|running| !running.held) {
             let gain_db = self.levels.gain_db(&running.layer);
             running
                 .handle
@@ -173,10 +180,12 @@ impl SoundInstances {
     }
 
     /// Takes in the latest frame: where the listener is, and whether a menu is open. A listener
-    /// that moved re-levels the positioned instances; a menu that opened pauses the layers of the
-    /// categories that pause, and one that closed resumes them from where they were.
+    /// that moved re-levels the positioned instances (a frame without one keeps the last known);
+    /// a menu that opened pauses the layers of the categories that pause, and one that closed
+    /// resumes them from where they were. The wanted state is asserted every frame because kira
+    /// reads pause and resume from separate single-slot commands, which can swallow each other.
     pub fn update(&mut self, listener: Option<Vec3>, menu_open: bool) {
-        if listener != self.listener {
+        if listener.is_some() && listener != self.listener {
             self.listener = listener;
             for instance in self.running.values_mut() {
                 if instance.levels.source.is_some() {
@@ -185,12 +194,19 @@ impl SoundInstances {
                 }
             }
         }
-        if menu_open != self.menu_open {
-            self.menu_open = menu_open;
-            for running in self.running.values_mut().flat_map(|i| &mut i.layers) {
-                set_paused(running, menu_open);
+        self.menu_open = menu_open;
+        for instance in self.running.values_mut() {
+            for running in &mut instance.layers {
+                hold_menu_state(running, &instance.levels, menu_open);
             }
         }
+    }
+
+    /// Logs that a sound of `script` was refused for `error` before it reached the instances,
+    /// once per script and descriptor, and returns `NO_INSTANCE`.
+    pub fn refuse(&mut self, script: &str, descriptor: &str, error: &InstanceError) -> u64 {
+        self.failures.report(script, descriptor, error);
+        NO_INSTANCE
     }
 
     /// Starts the sound of the descriptor with the editor id `descriptor` for `script`: every
@@ -226,6 +242,9 @@ impl SoundInstances {
     ) -> Result<u64, InstanceError> {
         let loops = self.loops.as_ref().ok_or(InstanceError::LoopsNotLoaded)?;
         let resolver = resolver.ok_or(InstanceError::NoResolver)?;
+        if let Some(source) = source.filter(|source| !source.is_finite()) {
+            return Err(InstanceError::InvalidSource(source));
+        }
         if source.is_some() && self.listener.is_none() {
             return Err(InstanceError::NoListener);
         }
@@ -275,6 +294,7 @@ impl SoundInstances {
         );
         Ok(id)
     }
+
     /// How long the instance `id` plays; none for an id that is 0, unknown or finished.
     pub fn length_of(&self, id: u64) -> Option<SoundLength> {
         self.running.get(&id).map(|instance| instance.length)
@@ -342,39 +362,55 @@ fn start_layer(
         None
     };
     let mut play = layer.play.clone();
-    play.mix.gain_db = levels.gain_db(&layer);
-    let handle = sfx.start_layer(&play, region)?;
-    let mut running = RunningLayer { handle, layer };
-    if menu_open {
-        pause_at_once(&mut running);
-    }
-    Ok(running)
-}
-
-/// Pauses or resumes the layer if its category is one a menu pauses.
-fn set_paused(running: &mut RunningLayer, paused: bool) {
-    let Some(pause) = running.layer.menu_pause else {
-        return;
-    };
-    let tween = Tween {
-        duration: pause.duration(),
-        ..Tween::default()
-    };
-    if paused {
-        running.handle.pause(tween);
+    let held = menu_open && layer.menu_pause.is_some();
+    play.mix.gain_db = if held {
+        Decibels::SILENCE.0
     } else {
-        running.handle.resume(tween);
-    }
-}
-
-/// Holds a layer that starts while a menu is open, if its category pauses, before it is heard: it
-/// begins from its start when the menu closes (measured).
-fn pause_at_once(running: &mut RunningLayer) {
-    if running.layer.menu_pause.is_some() {
+        levels.gain_db(&layer)
+    };
+    let handle = sfx.start_layer(&play, region)?;
+    let mut running = RunningLayer {
+        handle,
+        layer,
+        held,
+    };
+    if held {
         running.handle.pause(Tween {
             duration: Duration::ZERO,
             ..Tween::default()
         });
+    }
+    Ok(running)
+}
+
+/// Brings the layer to what the menu asks of it, if its category is one a menu pauses; it only
+/// sends a command when the layer is not already there, so a command another one swallowed is
+/// sent again the next frame. A layer held since its start pauses and resumes without a fade and
+/// gets its level back when it begins.
+fn hold_menu_state(running: &mut RunningLayer, levels: &Levels, menu_open: bool) {
+    let Some(pause) = running.layer.menu_pause else {
+        return;
+    };
+    let state = running.handle.state();
+    let tween = Tween {
+        duration: if running.held {
+            Duration::ZERO
+        } else {
+            pause.duration()
+        },
+        ..Tween::default()
+    };
+    if menu_open {
+        if state == PlaybackState::Playing {
+            running.handle.pause(tween);
+        }
+    } else if matches!(state, PlaybackState::Pausing | PlaybackState::Paused) {
+        if running.held {
+            running.held = false;
+            let gain_db = levels.gain_db(&running.layer);
+            running.handle.set_volume(Decibels(gain_db), tween);
+        }
+        running.handle.resume(tween);
     }
 }
 
