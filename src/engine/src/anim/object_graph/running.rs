@@ -62,6 +62,10 @@ impl ScriptEvents {
     fn name(&self, event: EventId) -> &str {
         &self.names[event.0 as usize]
     }
+
+    fn names(&self) -> impl Iterator<Item = &str> {
+        self.names.iter().map(String::as_str)
+    }
 }
 
 /// Why a running graph did not take an event.
@@ -86,6 +90,8 @@ pub enum EventReply {
 pub struct ObjectGraph {
     instance: BehaviorInstance,
     events: Arc<ScriptEvents>,
+    /// The text keys of the clips the graph's sequences can play.
+    text_keys: Arc<[String]>,
     output: AnimOutput,
     /// Event names and text keys since the last [`Self::take_stream`], in the order of
     /// [`Self::collect_output`].
@@ -107,6 +113,7 @@ impl ObjectGraph {
         Self {
             instance,
             events,
+            text_keys: clips.text_keys(),
             output: AnimOutput::default(),
             stream: Vec::new(),
             path_before: Vec::new(),
@@ -115,6 +122,15 @@ impl ObjectGraph {
 
     pub fn instance(&self) -> &BehaviorInstance {
         &self.instance
+    }
+
+    /// Every name the graph can ever put into [`Self::take_stream`]: its events and the text keys
+    /// of the clips it can play, as the graph spells them. The graph never swaps in another graph
+    /// or binds other clips, so nothing else can come.
+    pub fn raisable_names(&self) -> impl Iterator<Item = &str> {
+        self.events
+            .names()
+            .chain(self.text_keys.iter().map(String::as_str))
     }
 
     /// The file of the graph's root behavior.
@@ -549,6 +565,47 @@ mod tests {
         graph.tick(2.0).unwrap();
         assert_eq!(graph.take_stream(), ["TransitionComplete", "Entered"]);
         assert!(graph.take_stream().is_empty(), "taken once");
+    }
+
+    #[test]
+    fn the_raisable_names_are_the_graphs_events_and_the_text_keys_of_its_clips() {
+        let graph = running_pod();
+
+        let mut names: Vec<&str> = graph.raisable_names().collect();
+        names.sort_unstable();
+
+        assert_eq!(
+            names,
+            [
+                "Entered",
+                "SoundPlay.Open",
+                "Stage1",
+                "Stage2",
+                "TransitionComplete",
+                "TransitionComplete"
+            ],
+            "an event of the graph and a text key of its clips"
+        );
+    }
+
+    #[test]
+    fn every_name_the_stream_carries_is_raisable() {
+        let mut graph = running_pod();
+        let mut streamed = Vec::new();
+        for event in ["Stage2", "Stage1", "Stage2"] {
+            graph.send_event(event).unwrap();
+            streamed.extend(graph.take_stream());
+            graph.tick(2.5).unwrap();
+            streamed.extend(graph.take_stream());
+        }
+
+        assert!(streamed.len() >= 6, "{streamed:?}");
+        for name in &streamed {
+            assert!(
+                graph.raisable_names().any(|raisable| raisable == name),
+                "{name}"
+            );
+        }
     }
 
     #[test]

@@ -6649,7 +6649,7 @@ mod animation_wait {
 
     #[test]
     fn a_graph_event_that_leaves_no_clip_playing_keeps_the_script_waiting_for_its_event() {
-        let (mut link, _, token) = waiting_for("TransitionComplete", "Stage1Done");
+        let (mut link, _, token) = waiting_for("TransitionComplete", "SoundPlay.Open");
         let (_root, mut objects) = pod_objects_for(WAITER, &[POD_PROJECT]);
         play_for_script(&mut objects, &mut link, WAITER, "Stage2", None);
         objects.tick(1.0);
@@ -6667,7 +6667,7 @@ mod animation_wait {
                 "TransitionComplete",
                 Some(AwaitedEvent {
                     token,
-                    event: "Stage1Done",
+                    event: "SoundPlay.Open",
                 }),
             );
         });
@@ -6680,7 +6680,7 @@ mod animation_wait {
             log.lines()
         );
         assert_eq!(frames(&mut link, 0.1, 100), [], "the wait goes on");
-        link.animation_event(WAITER, "Stage1Done".to_owned());
+        link.animation_event(WAITER, "SoundPlay.Open".to_owned());
         assert_eq!(run(&mut link), [message("True")]);
     }
 
@@ -7252,6 +7252,80 @@ mod animation_wait {
             objects.send_event(refr_entity_id(WAITER), "Stage1"),
             GraphReply::Failed(_)
         ));
+    }
+
+    #[test]
+    fn a_graph_wait_for_a_name_the_graph_can_never_raise_ends_with_false_and_an_error_at_once() {
+        let (mut link, _, token) = waiting_for("Stage2", "Stage3");
+        let (_root, mut objects) = pod_objects_for(WAITER, &[POD_PROJECT]);
+
+        let ((), errors) = errors_while(|| {
+            play_for_script(
+                &mut objects,
+                &mut link,
+                WAITER,
+                "Stage2",
+                Some(AwaitedEvent {
+                    token,
+                    event: "Stage3",
+                }),
+            );
+        });
+
+        assert_eq!(run(&mut link), [message("False")]);
+        assert_eq!(
+            errors,
+            [format!(
+                "PlayAnimationAndWait(\"Stage2\", \"Stage3\") by Waiter.OnActivate on W ends without the event: its behavior graph {POD_PROJECT} has no event or text key \"Stage3\""
+            )]
+        );
+    }
+
+    #[test]
+    fn a_request_the_graph_takes_but_whose_name_it_cannot_raise_still_ends_the_earlier_waits() {
+        let (mut link, _, first) = waiting_for("TransitionComplete", "Stage3");
+        let (_root, mut objects) = pod_objects_for(WAITER, &[POD_PROJECT]);
+        play_for_script(&mut objects, &mut link, WAITER, "Stage2", None);
+        link.animation_wait_started(first, WaitStart::Playing { clip_length: None });
+        link.activate(WAITER, Some(&player_form().identity));
+        let second = token_of(run(&mut link));
+
+        play_for_script(
+            &mut objects,
+            &mut link,
+            WAITER,
+            "TransitionComplete",
+            Some(AwaitedEvent {
+                token: second,
+                event: "Stage3",
+            }),
+        );
+
+        assert_eq!(
+            run(&mut link),
+            [message("False"), message("False")],
+            "the graph took the event, which replaces what the first waited on"
+        );
+    }
+
+    #[test]
+    fn a_graph_wait_finds_its_event_in_another_case_and_with_blanks_around_it() {
+        const AWAITED: &str = " transitioncomplete ";
+        let (mut link, _, token) = waiting_for("Stage2", AWAITED);
+        let (_root, mut objects) = pod_objects_for(WAITER, &[POD_PROJECT]);
+
+        play_for_script(
+            &mut objects,
+            &mut link,
+            WAITER,
+            "Stage2",
+            Some(AwaitedEvent {
+                token,
+                event: AWAITED,
+            }),
+        );
+
+        assert_eq!(pump(&mut objects, &mut link, 0.1, 25), [message("True")]);
     }
 
     #[test]

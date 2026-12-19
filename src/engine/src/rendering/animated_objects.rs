@@ -1016,6 +1016,19 @@ impl AnimatedObjects {
         }
     }
 
+    /// Why the behavior graph running on the object can never raise `name`, matched as a
+    /// script's wait matches it: none of its events and none of its clips' text keys is that name.
+    /// `None` when it can, and for an object that runs no graph.
+    pub fn cannot_raise(&self, entity: EntityId, name: &str) -> Option<String> {
+        let Animator::Graph { project, graph } = &self.states.get(&entity)?.animator else {
+            return None;
+        };
+        (!graph
+            .raisable_names()
+            .any(|raisable| same_animation_event(raisable, name)))
+        .then(|| format!("its behavior graph {project} has no event or text key {name:?}"))
+    }
+
     /// Advances every playing clip by `dt`. Costs nothing when none plays.
     pub fn tick(&mut self, dt: f32) {
         self.tick_each(|_| dt);
@@ -2526,6 +2539,31 @@ pub(crate) mod tests {
             objects.tick(0.1);
 
             assert!(!objects.updated.contains(&refr_entity_id("narrow")));
+        }
+
+        #[test]
+        fn a_graph_cannot_raise_a_name_that_is_none_of_its_events_and_text_keys() {
+            let (_root, mut objects) = pod_objects(&[POD_PROJECT]);
+            objects.apply_events(vec![placed_pod("clips", None)]);
+            let pod = refr_entity_id(POD);
+
+            for raisable in ["Entered", "soundplay.open", " TransitionComplete "] {
+                assert_eq!(objects.cannot_raise(pod, raisable), None, "{raisable}");
+            }
+            assert_eq!(
+                objects.cannot_raise(pod, "Stage3"),
+                Some(format!(
+                    "its behavior graph {POD_PROJECT} has no event or text key \"Stage3\""
+                ))
+            );
+            assert_eq!(
+                objects.cannot_raise(refr_entity_id("clips"), "Stage3"),
+                None
+            );
+            assert_eq!(
+                objects.cannot_raise(refr_entity_id("elsewhere"), "Stage3"),
+                None
+            );
         }
 
         #[test]

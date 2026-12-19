@@ -15,21 +15,24 @@ pub(super) enum Outside {
     PastEnd,
 }
 
-/// The markers of `clip` that lie outside its time span. The importer snaps a key that is one
-/// float step past the stop time onto the end, so any marker past the end is further out than
-/// rounding explains.
+/// Where `marker` lies outside the time span of `clip`, if it does. The importer snaps a key that
+/// is one float step past the stop time onto the end, so any marker past the end is further out
+/// than rounding explains.
+fn outside(clip: &Clip, marker: &Marker) -> Option<Outside> {
+    if marker.time < 0.0 {
+        Some(Outside::BeforeStart)
+    } else if marker.time > clip.duration() {
+        Some(Outside::PastEnd)
+    } else {
+        None
+    }
+}
+
+/// The markers of `clip` that lie outside its time span.
 pub(super) fn stray_markers(clip: &Clip) -> Vec<(&Marker, Outside)> {
     clip.markers()
         .iter()
-        .filter_map(|marker| {
-            if marker.time < 0.0 {
-                Some((marker, Outside::BeforeStart))
-            } else if marker.time > clip.duration() {
-                Some((marker, Outside::PastEnd))
-            } else {
-                None
-            }
-        })
+        .filter_map(|marker| outside(clip, marker).map(|place| (marker, place)))
         .collect()
 }
 
@@ -38,6 +41,8 @@ pub(super) fn stray_markers(clip: &Clip) -> Vec<(&Marker, Outside)> {
 #[derive(Clone)]
 pub struct RigClips {
     by_name: Arc<HashMap<String, BoundClip>>,
+    /// The text keys those clips can fire, each spelling once: a stray one never fires.
+    text_keys: Arc<[String]>,
 }
 
 impl RigClips {
@@ -74,9 +79,29 @@ impl RigClips {
                 ),
             }
         }
+        let mut text_keys: Vec<String> = by_name
+            .values()
+            .flat_map(|bound| {
+                bound
+                    .clip
+                    .markers()
+                    .iter()
+                    .filter(|marker| outside(&bound.clip, marker).is_none())
+                    .map(|marker| marker.text.clone())
+            })
+            .collect();
+        text_keys.sort_unstable();
+        text_keys.dedup();
         Self {
             by_name: Arc::new(by_name),
+            text_keys: text_keys.into(),
         }
+    }
+
+    /// Every text key a graph can cross in these clips, the stray ones left out, shared by the
+    /// clones.
+    pub fn text_keys(&self) -> Arc<[String]> {
+        Arc::clone(&self.text_keys)
     }
 }
 
@@ -123,6 +148,23 @@ mod tests {
             stray,
             [("early", Outside::BeforeStart), ("late", Outside::PastEnd)]
         );
+    }
+
+    #[test]
+    fn the_text_keys_are_those_inside_their_clips_each_once() {
+        let rig = rig_of(vec![
+            clip_with(vec![
+                marker(-0.5, "early"),
+                marker(0.0, "start"),
+                marker(DURATION, "end"),
+                marker(DURATION.next_up(), "late"),
+            ]),
+            held_clip("Closing", 1.0, 1.0, Cycle::Clamp, vec![marker(0.5, "end")]),
+        ]);
+
+        let keys = RigClips::new(&rig, "pod").text_keys();
+
+        assert_eq!(*keys, ["end".to_owned(), "start".to_owned()]);
     }
 
     #[test]

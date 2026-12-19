@@ -4,8 +4,8 @@
 //! the world or is disabled. A clip that never passes the event also ends its wait; a behavior
 //! graph's wait lasts until the event comes or the graph stops.
 //!
-//! An end the behavior graph causes is logged as an error: it ignored or failed the request, or
-//! stopped, failed or was placed anew while the script waited. Every other end
+//! An end the behavior graph causes is logged as an error: it ignored or failed the request, cannot
+//! raise the event, or stopped, failed or was placed anew while the script waited. Every other end
 //! without the event is a warning, as the game's own scripts meet them: the reference unloads, is
 //! disabled or is cleared with every cell, another animation replaces the one waited on, or a clip
 //! cannot play, lacks the marker, ends without it or is placed anew.
@@ -35,12 +35,18 @@ pub(crate) enum WaitStart {
     /// The reference's behavior graph failed the request, for the reason: it is given up, and
     /// nothing it raised counts.
     GraphFailed(String),
+    /// The reference's behavior graph took the request but can never raise the event, for the
+    /// reason.
+    GraphCannotRaise(String),
 }
 
 impl WaitStart {
     /// Whether the animation asked for replaced what played on the reference.
     pub(super) fn replaces(&self) -> bool {
-        matches!(self, Self::Playing { .. } | Self::PlayingWithoutEvent(_))
+        matches!(
+            self,
+            Self::Playing { .. } | Self::PlayingWithoutEvent(_) | Self::GraphCannotRaise(_)
+        )
     }
 }
 
@@ -129,7 +135,7 @@ impl AnimationWaits {
             WaitStart::IgnoredByGraph => {
                 self.end(&wait, "its behavior graph ignored it", Severity::Error);
             }
-            WaitStart::GraphFailed(reason) => {
+            WaitStart::GraphFailed(reason) | WaitStart::GraphCannotRaise(reason) => {
                 self.end(&wait, &reason, Severity::Error);
             }
         }
